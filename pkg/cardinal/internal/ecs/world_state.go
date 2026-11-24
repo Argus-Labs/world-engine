@@ -276,6 +276,7 @@ func (ws *worldState) moveEntity(eid EntityID, newComponents bitmap.Bitmap) {
 
 	// Update the archetype mapping.
 	ws.setArchetype(eid.index(), newAid)
+
 	if len(ws.observers) != 0 {
 		oldArchetype.components.Range(func(cid uint32) {
 			if !newComponents.Contains(cid) {
@@ -402,6 +403,7 @@ func (ws *worldState) getComponent[T Component](eid EntityID) (T, error) {
 // component to remove doesn't exist.
 func (ws *worldState) removeComponent[T Component](eid EntityID) error {
 	ws.guardWrite("Remove")
+
 	var zero T
 
 	aid, exists := ws.archetypeOf(eid)
@@ -495,6 +497,7 @@ const invalidComponentID ComponentID = maxComponentID + 1
 // commits it at the end. Thus a bad snapshot does not change the live world.
 func (ws *worldState) fromProto(pb *cardinalv1.WorldState) error {
 	ws.guardWrite("FromProto")
+
 	if pb == nil {
 		return eris.New("snapshot has no world state")
 	}
