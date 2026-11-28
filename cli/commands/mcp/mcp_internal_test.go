@@ -769,6 +769,8 @@ func TestFlattenWorldState_WhereEvaluatesUint64AboveMaxInt64Exactly(t *testing.T
 	t.Parallel()
 
 	const maxUint64 = ^uint64(0)
+	// IDs of entities 1, 2 and 3 at generation 1, as get_state reports them.
+	const id1, id2, id3 = "4294967297", "4294967298", "4294967299"
 	// Entities 1, 2, 3 hold 42, 2^63 and MaxUint64 at the top level, in a nested map and in an array.
 	// Prev is one less, since expr can't parse an integer literal above MaxInt64.
 	world := &cardinalv1.WorldState{Components: []string{"Balance"}}
@@ -780,7 +782,7 @@ func TestFlattenWorldState_WhereEvaluatesUint64AboveMaxInt64Exactly(t *testing.T
 		require.NoError(t, err)
 
 		world.Entities = append(world.Entities, &cardinalv1.Entity{
-			Id: uint64(i + 1), Components: []uint32{0}, Payloads: [][]byte{blob},
+			Id: 1<<32 | uint64(i+1), Components: []uint32{0}, Payloads: [][]byte{blob},
 		})
 	}
 
@@ -790,29 +792,29 @@ func TestFlattenWorldState_WhereEvaluatesUint64AboveMaxInt64Exactly(t *testing.T
 		where string
 		want  []string
 	}{
-		{where: "Balance.Amount == 42", want: []string{"1"}},
-		{where: "Balance.Amount > 0", want: []string{"1", "2", "3"}},
+		{where: "Balance.Amount == 42", want: []string{id1}},
+		{where: "Balance.Amount > 0", want: []string{id1, id2, id3}},
 		{where: "Balance.Amount < 0", want: nil},
 		{where: "Balance.Amount == -1", want: nil},
-		{where: "Balance.Amount != -1", want: []string{"1", "2", "3"}},
-		{where: "Balance.Amount > int(_id)", want: []string{"1", "2", "3"}},
+		{where: "Balance.Amount != -1", want: []string{id1, id2, id3}},
+		{where: "Balance.Amount > int(_id)", want: []string{id2, id3}}, // _id is a decimal string above 2^32
 		{where: "Balance.Amount == 9223372036854775807", want: nil},
-		{where: "Balance.Amount > 9223372036854775807", want: []string{"2", "3"}},
-		{where: "Balance.Amount <= 9223372036854775807", want: []string{"1"}},
+		{where: "Balance.Amount > 9223372036854775807", want: []string{id2, id3}},
+		{where: "Balance.Amount <= 9223372036854775807", want: []string{id1}},
 		{where: "Balance.Amount == Balance.Prev", want: nil},
-		{where: "Balance.Amount > Balance.Prev", want: []string{"1", "2", "3"}},
-		{where: "Balance.Amount - 1 == Balance.Prev", want: []string{"1", "2", "3"}},
-		{where: "Balance.Prev + 1 == Balance.Amount", want: []string{"1", "2", "3"}},
-		{where: "Balance.Amount + 1 > Balance.Amount", want: []string{"1", "2", "3"}},
-		{where: "Balance.Amount * 2 > Balance.Amount", want: []string{"1", "2", "3"}},
-		{where: "Balance.Amount % 10 == 5", want: []string{"3"}},
-		{where: "Balance.Amount % 10 == 8", want: []string{"2"}},
+		{where: "Balance.Amount > Balance.Prev", want: []string{id1, id2, id3}},
+		{where: "Balance.Amount - 1 == Balance.Prev", want: []string{id1, id2, id3}},
+		{where: "Balance.Prev + 1 == Balance.Amount", want: []string{id1, id2, id3}},
+		{where: "Balance.Amount + 1 > Balance.Amount", want: []string{id1, id2, id3}},
+		{where: "Balance.Amount * 2 > Balance.Amount", want: []string{id1, id2, id3}},
+		{where: "Balance.Amount % 10 == 5", want: []string{id3}},
+		{where: "Balance.Amount % 10 == 8", want: []string{id2}},
 		{where: "Balance.Amount in [-1]", want: nil},
 		{where: "Balance.Amount in -1..1", want: nil},
 		{where: "-1 in Balance.History", want: nil},
-		{where: "Balance.Amount in Balance.History", want: []string{"1", "2", "3"}},
-		{where: "Balance.Limits.Max > 0", want: []string{"1", "2", "3"}},
-		{where: "Balance.History[0] > 0", want: []string{"1", "2", "3"}},
+		{where: "Balance.Amount in Balance.History", want: []string{id1, id2, id3}},
+		{where: "Balance.Limits.Max > 0", want: []string{id1, id2, id3}},
+		{where: "Balance.History[0] > 0", want: []string{id1, id2, id3}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.where, func(t *testing.T) {
@@ -831,7 +833,7 @@ func TestFlattenWorldState_WhereEvaluatesUint64AboveMaxInt64Exactly(t *testing.T
 	t.Run("modulo by zero is an error", func(t *testing.T) {
 		t.Parallel()
 
-		filter, err := compileStateFilter(GetStateInput{Where: `_id == "3" && Balance.Amount % 0 == 0`})
+		filter, err := compileStateFilter(GetStateInput{Where: `_id == "` + id3 + `" && Balance.Amount % 0 == 0`})
 		require.NoError(t, err)
 
 		_, err = flattenWorldState(world, -1, filter, descriptors)
@@ -843,7 +845,7 @@ func TestFlattenWorldState_WhereEvaluatesUint64AboveMaxInt64Exactly(t *testing.T
 	t.Run("matches return the exact uint64", func(t *testing.T) {
 		t.Parallel()
 
-		filter, err := compileStateFilter(GetStateInput{Where: `_id == "3" && Balance.Amount > 0`})
+		filter, err := compileStateFilter(GetStateInput{Where: `_id == "` + id3 + `" && Balance.Amount > 0`})
 		require.NoError(t, err)
 
 		got, err := flattenWorldState(world, -1, filter, descriptors)
