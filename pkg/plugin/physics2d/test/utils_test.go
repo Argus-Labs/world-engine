@@ -15,7 +15,7 @@ import (
 
 // makeWorld creates a Cardinal world at 60 Hz with the physics plugin installed, returning the
 // world and the registered plugin instance (queries and Reset are methods on it).
-// World gravity is set from gravity; plugin tick rate matches the world tick rate.
+// World gravity is set from gravity; the plugin steps at the world tick rate.
 // Workers stays at the serial default (0); use makeWorldWorkers for a parallel world.
 func makeWorld(t *testing.T, gravity physics.Vec2) (*cardinal.World, *physics.Plugin) {
 	t.Helper()
@@ -30,9 +30,8 @@ func makeWorldWorkers(t *testing.T, gravity physics.Vec2, workers int) (*cardina
 	w.RegisterComponent[harnessTag]()
 
 	p := physics.NewPlugin(physics.Config{
-		Gravity:  gravity,
-		TickRate: 60,
-		Workers:  workers,
+		Gravity: gravity,
+		Workers: workers,
 	})
 	w.RegisterPlugin(p)
 
@@ -42,12 +41,18 @@ func makeWorldWorkers(t *testing.T, gravity physics.Vec2, workers int) (*cardina
 // newWorld creates a Cardinal world at 60 Hz with no plugin installed.
 func newWorld(t *testing.T) *cardinal.World {
 	t.Helper()
+	return newWorldAt(t, 60)
+}
+
+// newWorldAt is newWorld at tickRate ticks per second.
+func newWorldAt(t *testing.T, tickRate float64) *cardinal.World {
+	t.Helper()
 
 	debug := true
 	w, err := cardinal.NewWorld(cardinal.WorldOptions{
 		Project:             "wb-test",
 		ShardID:             "0",
-		TickRate:            60,
+		TickRate:            tickRate,
 		SnapshotStorageType: snapshot.StorageTypeNop,
 		SnapshotRate:        1_000_000,
 		Debug:               &debug,

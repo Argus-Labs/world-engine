@@ -20,10 +20,9 @@ w.RegisterPlugin(physics)
 w.StartGame()
 ```
 
-Each tick steps the simulation by one tick of the world's clock, `1 / w.TickRate()`, which
-includes a deployment's `tick_rate` override, so bodies cover the same distance per second at
-any rate. `Config.TickRate` applies only to a world without a tick rate: a
-`cardinal.TestWorld` or `cardinal.RunDST`.
+The plugin has no tick rate of its own. Each tick steps the simulation by one tick of the world's
+clock, `1 / w.TickRate()`, so bodies cover the same distance per second at any tick rate. A world
+without a tick rate, a `cardinal.TestWorld` or `cardinal.RunDST`, steps by 1/60 s.
 
 `RegisterPlugin` registers the physics components and the plugin's `Init` and `PreUpdate`
 systems. Systems in one hook run in registration order, so a game system that must run

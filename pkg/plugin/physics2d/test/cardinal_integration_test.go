@@ -827,8 +827,7 @@ func TestPhysics2D_CardinalIntegration(t *testing.T) {
 	w.RegisterSystem(&sceneInitSystem{}, cardinal.WithPhase(cardinal.Init))
 
 	plugin := physics.NewPlugin(physics.Config{
-		Gravity:  physics.Vec2{X: 0, Y: -10},
-		TickRate: 60,
+		Gravity: physics.Vec2{X: 0, Y: -10},
 	})
 	w.RegisterPlugin(plugin)
 	// Gameplay system moves the manual body each tick (before physics reconcile).

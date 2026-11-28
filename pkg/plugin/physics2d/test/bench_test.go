@@ -39,9 +39,8 @@ func benchWorld(b *testing.B, gravity physics.Vec2, workers int) (*cardinal.Worl
 	w.RegisterComponent[harnessTag]()
 
 	plugin := physics.NewPlugin(physics.Config{
-		Gravity:  gravity,
-		TickRate: 60,
-		Workers:  workers,
+		Gravity: gravity,
+		Workers: workers,
 	})
 	w.RegisterPlugin(plugin)
 
