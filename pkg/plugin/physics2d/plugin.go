@@ -98,14 +98,12 @@ type (
 	CircleSweepResult  = physicsquery.CircleSweepResult
 )
 
-// Config holds plugin options for simulation and stepping.
+// Config holds plugin options for simulation and stepping. The step size is not one of them: each
+// tick steps the physics world by one tick of the world's clock, 1/World.TickRate, or by 1/60 s in
+// a world without a tick rate (cardinal.TestWorld, RunDST).
 type Config struct {
 	// Gravity is applied to the Box2D world (world gravity vector).
 	Gravity Vec2
-	// TickRate is simulation steps per second: each Cardinal tick steps the physics world by 1/TickRate.
-	// Match cardinal.WorldOptions.TickRate so simulated time advances one tick of wall-clock intent per tick.
-	// Zero or negative defaults to 60 (same as historical FixedDT 1/60).
-	TickRate float64
 	// SubStepCount is the number of sub-steps per physics step. Zero defaults to 4.
 	SubStepCount int
 	// Workers is the number of workers the physics step may use
@@ -148,12 +146,12 @@ func (p *Plugin) Register(w *cardinal.World) {
 			"create a separate plugin instance per world"))
 	}
 
-	tickRate := p.config.TickRate
-	if tickRate <= 0 {
-		tickRate = 60
+	// Step one tick of the world's clock, so a body covers the same distance each second at any tick
+	// rate. A world without a tick rate leaves fixedDT at 0, which the runtime steps at 60 Hz.
+	var fixedDT float64
+	if rate := w.TickRate(); rate > 0 {
+		fixedDT = 1 / rate
 	}
-
-	fixedDT := 1.0 / tickRate
 
 	rt := internal.NewRuntime(p.config.Gravity, fixedDT, p.config.SubStepCount, p.config.Workers)
 	rt.Reset()

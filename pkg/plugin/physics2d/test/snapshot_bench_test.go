@@ -61,8 +61,7 @@ func snapshotBenchWorld(b *testing.B, rate uint32, bodies, warmup int) *cardinal
 	// Zero gravity, together with restingBodiesSystem's spacing, is what makes one tick equal to
 	// the next: nothing accelerates, nothing collides, nothing changes state.
 	w.RegisterPlugin(physics.NewPlugin(physics.Config{
-		Gravity:  physics.Vec2{},
-		TickRate: 60,
+		Gravity: physics.Vec2{},
 	}))
 	w.RegisterSystem(restingBodiesSystem(bodies), cardinal.WithPhase(cardinal.Init))
 	initCardinalECS(w)

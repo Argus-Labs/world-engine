@@ -17,8 +17,7 @@ import (
 	physics "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
 )
 
-// TickRate is the simulation rate for both Cardinal and the physics plugin.
-// The two must match or simulated time drifts from tick time.
+// TickRate is the world's tick rate, which the physics plugin steps at.
 const TickRate = 60.0
 
 // TailTicks is how many extra ticks run after the last scheduled step, so a
@@ -386,7 +385,6 @@ func (r *Runner) BuildWorld(cfg Config) (*cardinal.World, error) {
 	// two worlds panics.
 	r.plugin = physics.NewPlugin(physics.Config{
 		Gravity:      cfg.Gravity,
-		TickRate:     TickRate,
 		SubStepCount: cfg.SubStepCount,
 		Workers:      cfg.Workers,
 	})
