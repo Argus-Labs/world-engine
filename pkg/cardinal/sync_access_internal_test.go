@@ -12,7 +12,6 @@ import (
 	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/argus-labs/world-engine/pkg/micro"
 	iscv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/isc/v1"
-	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -105,8 +104,8 @@ func newAccessFixture(t *testing.T, players ...string) *accessFixture {
 		w.RegisterComponent[syncLoadout]()
 		w.RegisterComponent[syncPrivate]()
 		w.EnableSync(func(player string) bool { return f.admitted[player] })
-		w.RegisterCommand[accessCast](syncstate.FromPlayers)
-		w.RegisterCommand[accessRelay](syncstate.FromShards)
+		w.RegisterCommand[accessCast](FromPlayers)
+		w.RegisterCommand[accessRelay](FromShards)
 		w.RegisterEvent[accessSpawn]()
 		w.RegisterEvent[accessHit]()
 		w.RegisterSystem(accessCastHandler{f.casts})
@@ -170,6 +169,8 @@ func (f *accessFixture) received(player string) []string {
 
 func players(names ...string) immutable.Slice[string] { return immutable.SliceOf(names...) }
 
+func groupIDs(ids ...EntityID) immutable.Slice[EntityID] { return immutable.SliceOf(ids...) }
+
 func revisionOf(t *testing.T, f syncstate.Frame) uint64 {
 	t.Helper()
 	require.Len(t, f.Records, 1)
@@ -178,13 +179,13 @@ func revisionOf(t *testing.T, f syncstate.Frame) uint64 {
 }
 
 // value is a component as a frame carries it.
-func (f *accessFixture) value(t *testing.T, name string, presence uint64, component any) syncstate.Value {
+func (f *accessFixture) value(t *testing.T, name string, component any) syncstate.Value {
 	t.Helper()
 
 	data, err := schema.Serialize(component.(schema.Serializable))
 	require.NoError(t, err)
 
-	return syncstate.Value{Component: syncIndex(t, f.World, name), Presence: presence, Data: data}
+	return syncstate.Value{Component: syncIndex(t, f.World, name), Data: data}
 }
 
 // Each row of the fold table in the design: what a reader held, what the change gives, and
@@ -205,20 +206,20 @@ func TestSyncFoldTable(t *testing.T) {
 
 	// Spawn: nothing held, a row given: record and access.
 	alice, bob := f.frame(t, "alice"), f.frame(t, "bob")
-	assert.Equal(t, []syncstate.Record{{Ref: ref, Revision: 1, Presence: 1, Components: []syncstate.Value{
-		f.value(t, "health", 1, syncHealth{HP: 10}), f.value(t, "loadout", 1, syncLoadout{WeaponID: "wand"}),
+	assert.Equal(t, []syncstate.Record{{Ref: ref, Revision: 1, Components: []syncstate.Value{
+		f.value(t, "health", syncHealth{HP: 10}), f.value(t, "loadout", syncLoadout{WeaponID: "wand"}),
 	}}}, alice.Records)
 	assert.Equal(t, []syncstate.Grant{{Ref: ref, Access: syncstate.Authority}}, alice.Access)
 	assert.Equal(t, []syncstate.Grant{{Ref: ref, Access: syncstate.View}}, bob.Access)
 	assert.Equal(t, alice.Records, bob.Records, "records are shared state; access travels apart")
 	f.quiet(t, "carol")
 
-	// Kept view, revision rose, entity presence unchanged: a patch holding only what changed.
+	// Kept view, revision rose: a patch holding only what changed.
 	e.Set(syncHealth{HP: 9})
 	f.Tick()
 
 	patch := syncstate.Patch{
-		Ref: ref, Revision: 2, Changed: []syncstate.Value{f.value(t, "health", 1, syncHealth{HP: 9})},
+		Ref: ref, Revision: 2, Changed: []syncstate.Value{f.value(t, "health", syncHealth{HP: 9})},
 	}
 	for _, p := range []string{"alice", "bob"} {
 		fr := f.frame(t, p)
@@ -236,15 +237,15 @@ func TestSyncFoldTable(t *testing.T) {
 	f.Tick()
 	carol := f.frame(t, "carol")
 	assert.Empty(t, carol.Patches)
-	assert.Equal(t, []syncstate.Record{{Ref: ref, Revision: 3, Presence: 1, Components: []syncstate.Value{
-		f.value(t, "health", 1, syncHealth{HP: 8}), f.value(t, "loadout", 1, syncLoadout{WeaponID: "wand"}),
+	assert.Equal(t, []syncstate.Record{{Ref: ref, Revision: 3, Components: []syncstate.Value{
+		f.value(t, "health", syncHealth{HP: 8}), f.value(t, "loadout", syncLoadout{WeaponID: "wand"}),
 	}}}, carol.Records)
 	assert.Equal(t, []syncstate.Grant{{Ref: ref, Access: syncstate.View}}, carol.Access)
 
 	for _, p := range []string{"alice", "bob"} {
 		fr := f.frame(t, p)
 		assert.Equal(t, []syncstate.Patch{{Ref: ref, Revision: 3, Changed: []syncstate.Value{
-			f.value(t, "health", 1, syncHealth{HP: 8}),
+			f.value(t, "health", syncHealth{HP: 8}),
 		}}}, fr.Patches, p)
 		assert.Empty(t, fr.Records, p)
 		assert.Empty(t, fr.Access, p)
@@ -259,35 +260,22 @@ func TestSyncFoldTable(t *testing.T) {
 		assert.Equal(t, dropped, f.frame(t, p).Patches, p)
 	}
 
-	// A re-added component arrives in Changed with its new presence.
+	// A re-added component arrives in Changed.
 	e.Set(syncLoadout{WeaponID: "bow"})
 	f.Tick()
-	readded := f.frame(t, "bob").Patches
-	require.Len(t, readded, 1)
-	require.Len(t, readded[0].Changed, 1)
-	added := readded[0].Changed[0]
-	assert.Greater(t, added.Presence, uint64(1), "a new presence")
-	assert.Equal(t, []syncstate.Patch{{Ref: ref, Revision: 5, Changed: []syncstate.Value{
-		f.value(t, "loadout", added.Presence, syncLoadout{WeaponID: "bow"}),
-	}}}, readded)
 
-	for _, p := range []string{"alice", "carol"} {
-		assert.Equal(t, readded, f.frame(t, p).Patches, p)
+	wantReadded := []syncstate.Patch{{Ref: ref, Revision: 5, Changed: []syncstate.Value{
+		f.value(t, "loadout", syncLoadout{WeaponID: "bow"}),
+	}}}
+	for _, p := range []string{"alice", "bob", "carol"} {
+		assert.Equal(t, wantReadded, f.frame(t, p).Patches, p)
 	}
 
-	// Removed and re-added between two publications with equal data: only its presence changed.
+	// Removed and re-added in the same tick with equal data: no net state change.
 	e.Remove[syncLoadout]()
 	e.Set(syncLoadout{WeaponID: "bow"})
 	f.Tick()
-	again := f.frame(t, "bob").Patches
-	require.Len(t, again, 1)
-	require.Len(t, again[0].Changed, 1)
-	assert.Greater(t, again[0].Changed[0].Presence, added.Presence)
-	assert.Equal(t, []syncstate.Patch{{Ref: ref, Revision: 6, Changed: []syncstate.Value{
-		f.value(t, "loadout", again[0].Changed[0].Presence, syncLoadout{WeaponID: "bow"}),
-	}}}, again)
-	f.frame(t, "alice")
-	f.frame(t, "carol")
+	f.quiet(t, "alice", "bob", "carol")
 
 	// Kept view, revision rose and promoted: a patch and a grant.
 	e.Set(syncHealth{HP: 7})
@@ -303,22 +291,6 @@ func TestSyncFoldTable(t *testing.T) {
 	f.Tick()
 	f.frame(t, "bob")
 	f.quiet(t, "alice", "carol")
-
-	// Entity presence changed (sync removed and re-added): every holder gets the whole record,
-	// and no grant, since access did not change.
-	e.Remove[syncstate.Entity]()
-	e.Set(syncstate.Entity{})
-	f.Tick()
-
-	for _, p := range []string{"alice", "bob", "carol"} {
-		fr := f.frame(t, p)
-		assert.Empty(t, fr.Patches, p)
-		assert.Empty(t, fr.Access, p)
-		require.Len(t, fr.Records, 1, p)
-		assert.Equal(t, uint64(8), fr.Records[0].Revision, p)
-		assert.Greater(t, fr.Records[0].Presence, uint64(1), "%s: a new entity presence", p)
-		assert.Equal(t, ref, fr.Records[0].Ref, p)
-	}
 
 	// Promoted: view to authority gives access only, and does not bump the revision.
 	e.Set(syncstate.Authorities{Players: players("alice", "bob")})
@@ -354,12 +326,12 @@ func TestSyncFoldTable(t *testing.T) {
 	e.Set(syncstate.Viewers{Players: players("bob")})
 	f.Tick()
 	bob = f.frame(t, "bob")
-	assert.Equal(t, uint64(8), revisionOf(t, bob), "access changes never bump the revision")
+	assert.Equal(t, uint64(6), revisionOf(t, bob), "access changes never bump the revision")
 	assert.Equal(t, []syncstate.Grant{{Ref: ref, Access: syncstate.View}}, bob.Access)
 	f.quiet(t, "alice", "carol")
 
 	// A list rewrite that changes nobody's access sends nothing.
-	e.Set(syncstate.Viewers{Players: players("bob"), Groups: players("nobody")})
+	e.Set(syncstate.Viewers{Players: players("bob"), Groups: groupIDs(EntityID(999))})
 	f.Tick()
 	f.quiet(t, "alice", "bob", "carol")
 
@@ -448,7 +420,7 @@ func TestSyncCommandVerdicts(t *testing.T) {
 	assert.Equal(t, avatar.ID(), (*f.casts)[0].target.ID())
 	assert.True(t, (*f.casts)[0].target.Alive())
 
-	got := map[string][]syncstate.Reason{}
+	got := map[string][]Reason{}
 
 	for _, p := range []string{"alice", "bob", "dave"} {
 		for _, r := range f.rejections(t, p) {
@@ -458,13 +430,13 @@ func TestSyncCommandVerdicts(t *testing.T) {
 
 	assert.Equal(
 		t,
-		[]syncstate.Reason{syncstate.StaleTarget, syncstate.StaleTarget},
+		[]Reason{StaleTarget, StaleTarget},
 		got["alice"],
 		"another lifetime; gone",
 	)
-	assert.Equal(t, []syncstate.Reason{syncstate.NoAuthority, syncstate.StaleTarget, syncstate.ShardOnly}, got["bob"],
+	assert.Equal(t, []Reason{NoAuthority, StaleTarget, ShardOnly}, got["bob"],
 		"views but no authority; cannot view, so existence is not revealed; shard-only command")
-	assert.Equal(t, []syncstate.Reason{syncstate.StaleTarget}, got["dave"], "authority never bypasses admission")
+	assert.Equal(t, []Reason{StaleTarget}, got["dave"], "authority never bypasses admission")
 }
 
 // A command is judged by what the server last published, not by the live world.
@@ -495,13 +467,13 @@ func authorityIDs(w *World, player string) []EntityID {
 func TestSyncAuthorityOf(t *testing.T) {
 	f := newAccessFixture(t, "alice", "bob")
 	team := f.Create[accessTeam]()
-	team.Set(syncstate.Group{GroupName: "red", Players: players("alice", "bob")})
+	team.Set(syncstate.Group{Players: players("alice", "bob")})
 
 	mine := f.Create[syncAvatar]()
 	mine.Set(syncstate.Authorities{Players: players("alice")})
 
 	turret := f.Create[syncAvatar]()
-	turret.Set(syncstate.Authorities{Groups: players("red")})
+	turret.Set(syncstate.Authorities{Groups: groupIDs(team.ID())})
 	f.Create[syncAvatar]() // nobody can target it
 	plain := f.Create[accessPlain]()
 	plain.Set(syncstate.Authorities{Players: players("alice")}) // not synced: never yielded
@@ -542,7 +514,7 @@ func TestSyncAuthorityOfReadsTheLiveWorld(t *testing.T) {
 		return entry != nil && entry.id == e.SyncID()
 	}
 
-	var avatar, team, dup, turret Entity
+	var avatar, team, turret Entity
 
 	f.during(func(w *World) { // spawn
 		avatar = w.Create[syncAvatar]()
@@ -562,22 +534,16 @@ func TestSyncAuthorityOfReadsTheLiveWorld(t *testing.T) {
 	})
 	f.during(func(w *World) { // a group created and changed
 		turret = w.Create[syncAvatar]()
-		turret.Set(syncstate.Authorities{Groups: players("red", "blue")}) // blue never exists
-		assert.Empty(t, authorityIDs(w, "alice"), "unknown group names have no members")
-		team = w.Create[accessTeam]()
-		team.Set(syncstate.Group{GroupName: "red", Players: players("alice")})
+		team = w.Create[accessPlain]()
+		turret.Set(syncstate.Authorities{Groups: groupIDs(team.ID(), EntityID(999))}) // 999 never exists
+		assert.Empty(t, authorityIDs(w, "alice"), "entity without Group has no members")
+		team.Set(syncstate.Group{Players: players("alice")})
 		assert.Equal(t, []EntityID{turret.ID()}, authorityIDs(w, "alice"), "same-tick group creation")
 		assert.Empty(t, authorityIDs(w, "bob"))
 	})
 	f.during(func(w *World) {
-		team.Set(syncstate.Group{GroupName: "red", Players: players("bob")})
+		team.Set(syncstate.Group{Players: players("bob")})
 		assert.Empty(t, authorityIDs(w, "alice"), "same-tick membership change")
-		assert.Equal(t, []EntityID{turret.ID()}, authorityIDs(w, "bob"))
-
-		dup = w.Create[accessTeam]()
-		dup.Set(syncstate.Group{GroupName: "red", Players: players("bob")})
-		assert.Empty(t, authorityIDs(w, "bob"), "a duplicate name has no members")
-		dup.Destroy()
 		assert.Equal(t, []EntityID{turret.ID()}, authorityIDs(w, "bob"))
 
 		f.admitted["bob"] = false
@@ -601,49 +567,34 @@ func TestSyncAuthorityOfNeedsSync(t *testing.T) {
 func TestSyncGroupsFailClosed(t *testing.T) {
 	f := newAccessFixture(t, "alice", "bob")
 
-	var logs bytes.Buffer
-
-	f.tel.Logger = zerolog.New(&logs)
+	team := f.Create[struct{}]() // no sync.Group yet
 	e := f.Create[syncAvatar]()
-	e.Set(syncstate.Viewers{Groups: players("team")})
+	e.Set(syncstate.Viewers{Groups: groupIDs(team.ID(), EntityID(999))})
 	f.Tick()
-	f.quiet(t, "alice", "bob") // an unknown name has no members
+	f.quiet(t, "alice", "bob") // entity without sync.Group and unknown ID have no members
 
-	team := f.Create[accessTeam]()
-	team.Set(syncstate.Group{GroupName: "team", Players: players("bob")})
+	team.Set(syncstate.Group{Players: players("bob")})
 	f.Tick()
 	assert.Len(t, f.frame(t, "bob").Records, 1)
 	f.quiet(t, "alice")
 
-	// Two groups with one name: the name has no members, and the engine logs an error.
-	dup := f.Create[accessTeam]()
-	dup.Set(syncstate.Group{GroupName: "team", Players: players("alice")})
-	f.Tick()
-	assert.Equal(t, []syncstate.Ref{refOf(e)}, f.frame(t, "bob").Removed)
-	f.quiet(t, "alice")
-	assert.Contains(t, logs.String(), "not unique")
-
-	dup.Destroy()
-	f.Tick()
-	assert.Len(t, f.frame(t, "bob").Records, 1)
-
-	// One membership change applies to every entity that names the group.
+	// One membership change applies to every entity that references the group.
 	other := f.Create[syncAvatar]()
-	other.Set(syncstate.Authorities{Groups: players("team")})
+	other.Set(syncstate.Authorities{Groups: groupIDs(team.ID())})
 	f.Tick()
 	syncFrames(t, f.subs["alice"])
 	syncFrames(t, f.subs["bob"])
-	team.Set(syncstate.Group{GroupName: "team", Players: players("alice", "bob")})
+	team.Set(syncstate.Group{Players: players("alice", "bob")})
 	f.Tick()
 	alice := f.frame(t, "alice")
-	assert.Len(t, alice.Records, 1, "alice gains view of the entity that names the group")
+	assert.Len(t, alice.Records, 1, "alice gains view of the entity that references the group")
 	assert.ElementsMatch(t, []syncstate.Grant{
 		{Ref: refOf(e), Access: syncstate.View}, {Ref: refOf(other), Access: syncstate.Authority},
 	}, alice.Access)
 	f.quiet(t, "bob")
 
-	// Renaming the group empties the old name.
-	team.Set(syncstate.Group{GroupName: "renamed", Players: players("alice", "bob")})
+	// Removing sync.Group empties the group for every referencing entity.
+	team.Remove[syncstate.Group]()
 	f.Tick()
 
 	for _, p := range []string{"alice", "bob"} {
@@ -652,12 +603,25 @@ func TestSyncGroupsFailClosed(t *testing.T) {
 		assert.Equal(t, []syncstate.Grant{{Ref: refOf(other), Access: syncstate.View}}, fr.Access, p)
 	}
 
+	// Re-adding sync.Group and then destroying the entity also revokes access cleanly.
+	team.Set(syncstate.Group{Players: players("bob")})
+	f.Tick()
+	assert.Len(t, f.frame(t, "bob").Records, 1)
+	f.quiet(t, "alice")
+
 	// Group members never reach the wire, even on a synced entity.
 	team.Set(syncstate.Entity{})
 	f.Tick()
 	record := f.frame(t, "bob").Records
 	require.Len(t, record, 1)
 	assert.Empty(t, record[0].Components)
+	syncFrames(t, f.subs["alice"])
+
+	teamRef := refOf(team)
+	team.Destroy()
+	f.Tick()
+	assert.ElementsMatch(t, []syncstate.Ref{refOf(e), teamRef}, f.frame(t, "bob").Removed)
+	syncFrames(t, f.subs["alice"])
 
 	contract, err := f.SyncContract().CanonicalJSON()
 	require.NoError(t, err)
@@ -792,12 +756,12 @@ func TestSyncFrameLayoutGolden(t *testing.T) {
 	// dave's baseline: [Open, Stream, Sequence, Time, Records, Patches, Removed, Access]
 	want := cat(
 		[]byte{0x98},
-		[]byte{0x94, 0x02}, str(fingerprint), str(e.SyncID().Session), second, // Open, with the heartbeat
-		[]byte{0x03, 0x01},                                // stream 3 (alice 1, bob 2), sequence 1
-		[]byte{0xcd, 0x07, 0xd0},                          // time: 2,000 ms since the Unix epoch
-		[]byte{0x91, 0x94}, ref, []byte{0x01, 0x01, 0x92}, // one record: ref, revision 1, presence 1, two values
-		[]byte{0x93, 0x00, 0x01}, bin(t, syncHealth{HP: 7, MaxHP: 9}), // health: index 0, presence 1
-		[]byte{0x93, 0x01, 0x01}, bin(t, syncLoadout{WeaponID: "wand"}), // loadout: index 1, presence 1
+		[]byte{0x94, 0x03}, str(fingerprint), str(e.SyncID().Session), second, // Open, version 3, with the heartbeat
+		[]byte{0x03, 0x01},                          // stream 3 (alice 1, bob 2), sequence 1
+		[]byte{0xcd, 0x07, 0xd0},                    // time: 2,000 ms since the Unix epoch
+		[]byte{0x91, 0x93}, ref, []byte{0x01, 0x92}, // one 3-element record: ref, revision 1, two values
+		[]byte{0x92, 0x00}, bin(t, syncHealth{HP: 7, MaxHP: 9}), // health: index 0
+		[]byte{0x92, 0x01}, bin(t, syncLoadout{WeaponID: "wand"}), // loadout: index 1
 		[]byte{0xc0, 0xc0},                    // no patches, no removals
 		[]byte{0x91, 0x92}, ref, []byte{0x01}, // one grant: ref, view
 	)
@@ -811,8 +775,8 @@ func TestSyncFrameLayoutGolden(t *testing.T) {
 	f.Tick()
 
 	moved := bin(t, syncLoadout{WeaponID: "bow", Ammo: 3})
-	// a patch: ref, revision 2, one changed value (loadout, presence 1), nothing dropped
-	patch := cat([]byte{0x94}, ref, []byte{0x02, 0x91, 0x93, 0x01, 0x01}, moved, []byte{0xc0})
+	// a patch: ref, revision 2, one changed 2-element value (loadout), nothing dropped
+	patch := cat([]byte{0x94}, ref, []byte{0x02, 0x91, 0x92, 0x01}, moved, []byte{0xc0})
 
 	for player, stream := range map[string]byte{"alice": 1, "bob": 2, "dave": 3} {
 		sequence := byte(4)
@@ -829,19 +793,22 @@ func TestSyncFrameLayoutGolden(t *testing.T) {
 	}
 }
 
-// Entities whose lists name different groups that do not exist yet share no policy: creating one
-// of the groups changes access only on the entity that names it.
+// Entities whose lists reference different group entities that do not have sync.Group yet share
+// no policy: adding sync.Group to one changes access only on the entity that references it.
 func TestSyncPolicyTellsUnknownGroupsApart(t *testing.T) {
 	f := newAccessFixture(t, "alice")
+	redTeam := f.Create[accessPlain]()
+	blueTeam := f.Create[accessPlain]()
+
 	red := f.Create[syncAvatar]()
-	red.Set(syncstate.Viewers{Groups: players("red")})
+	red.Set(syncstate.Viewers{Groups: groupIDs(redTeam.ID())})
 
 	blue := f.Create[syncAvatar]()
-	blue.Set(syncstate.Viewers{Groups: players("blue")})
+	blue.Set(syncstate.Viewers{Groups: groupIDs(blueTeam.ID())})
 	f.Tick()
 	f.quiet(t, "alice")
-	team := f.Create[accessTeam]()
-	team.Set(syncstate.Group{GroupName: "blue", Players: players("alice")})
+
+	blueTeam.Set(syncstate.Group{Players: players("alice")})
 	f.Tick()
 	fr := f.frame(t, "alice")
 	assert.Equal(t, []syncstate.Grant{{Ref: refOf(blue), Access: syncstate.View}}, fr.Access)

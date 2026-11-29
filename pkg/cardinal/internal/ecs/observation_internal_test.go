@@ -66,7 +66,8 @@ func TestReadOnly_RefusesEveryWrite(t *testing.T) {
 
 			_ = w.FromProto(state)
 		},
-		"EmitSystemEvent": func(w *World, _ EntityID) { _ = w.EmitSystemEvent(testutils.SimpleSystemEvent{Value: 1}) },
+		"EmitSystemEvent":   func(w *World, _ EntityID) { _ = w.EmitSystemEvent(testutils.SimpleSystemEvent{Value: 1}) },
+		"ClearSystemEvents": func(w *World, _ EntityID) { w.ClearSystemEvents() },
 	}
 	for op, write := range writes {
 		t.Run(op, func(t *testing.T) {
@@ -118,4 +119,32 @@ func TestObserve_ObserverCannotWriteToTheWorld(t *testing.T) {
 	writeBack = false
 
 	assert.NotPanics(t, func() { w.Create() })
+}
+
+func TestReadObserved_DirectComponentIDsInOrder(t *testing.T) {
+	t.Parallel()
+
+	w := NewWorld()
+	cidA, err := w.RegisterComponent[testutils.ComponentA]()
+	require.NoError(t, err)
+	cidB, err := w.RegisterComponent[testutils.ComponentB]()
+	require.NoError(t, err)
+	cidC, err := w.RegisterComponent[testutils.ComponentC]()
+	require.NoError(t, err)
+
+	eid := w.Create()
+	require.NoError(t, w.Set(eid, testutils.ComponentA{X: 10}))
+	require.NoError(t, w.Set(eid, testutils.ComponentC{Counter: 30}))
+
+	var indices []int
+
+	err = w.ReadObserved(eid, []ComponentID{cidC, cidB, cidA}, func(index int, data []byte) {
+		indices = append(indices, index)
+
+		assert.NotEmpty(t, data)
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []int{0, 2}, indices, "emits present components in requested slice order")
+
+	assert.ErrorIs(t, w.ReadObserved(EntityID(999), []ComponentID{cidA}, func(int, []byte) {}), ErrEntityNotFound)
 }

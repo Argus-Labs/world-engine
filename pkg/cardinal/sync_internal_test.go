@@ -61,7 +61,7 @@ func newSyncFixture(t *testing.T, admit func(string) bool) (*TestWorld, *streamS
 func openStream(tb testing.TB, s *service, player string, events ...string) *streamSubscriber {
 	ctx, cancel := context.WithCancelCause(tb.Context())
 	sub := &streamSubscriber{
-		ctx: ctx, cancel: cancel, events: map[string]struct{}{}, queueReady: make(chan struct{}, 1),
+		ctx: ctx, cancel: cancel, events: map[string]uint64{}, queueReady: make(chan struct{}, 1),
 	}
 	addSubscriptions(sub, []*cardinalv1.EventSubscription{{Events: events}})
 	s.addSubscriber(player, sub)
@@ -177,10 +177,8 @@ func (c *syncClient) apply(f syncstate.Frame) (bool, error) {
 		switch {
 		case recorded[rec.Ref]:
 			return false, fmt.Errorf("records %v twice", rec.Ref)
-		case ok && !removed[rec.Ref.Entity] && h.Ref != rec.Ref:
+		case ok && !removed[rec.Ref.Entity]:
 			return false, fmt.Errorf("records %v over %v without a removal", rec.Ref, h.Ref)
-		case ok && !removed[rec.Ref.Entity] && rec.Revision <= h.Revision:
-			return false, fmt.Errorf("records %v at revision %d after %d", rec.Ref, rec.Revision, h.Revision)
 		}
 
 		recorded[rec.Ref] = true
@@ -273,9 +271,9 @@ func (c *syncClient) apply(f syncstate.Frame) (bool, error) {
 }
 
 // merge applies a patch to a held record: changed components replace or add, dropped components
-// go, the revision becomes the patch's, and the entity presence stays.
+// go, and the revision becomes the patch's.
 func merge(h syncstate.Record, pa syncstate.Patch) syncstate.Record {
-	out := syncstate.Record{Ref: h.Ref, Revision: pa.Revision, Presence: h.Presence}
+	out := syncstate.Record{Ref: h.Ref, Revision: pa.Revision}
 	for _, v := range h.Components {
 		if !slices.Contains(pa.Dropped, v.Component) && !slices.Contains(componentsOf(pa.Changed), v.Component) {
 			out.Components = append(out.Components, v)
@@ -382,7 +380,7 @@ func TestSyncBaselinePrivacyAndDirtyPublication(t *testing.T) {
 	require.Equal(t, record.Revision+1, frames[0].Patches[0].Revision)
 }
 
-func TestSyncReuseAndPresenceNeverAlias(t *testing.T) {
+func TestSyncReuseAndStateMirrorDiffs(t *testing.T) {
 	w, sub := newSyncFixture(t, func(string) bool { return true })
 	// only returns the one frame the tick sent.
 	only := func() syncstate.Frame {
@@ -398,25 +396,34 @@ func TestSyncReuseAndPresenceNeverAlias(t *testing.T) {
 
 	first := only().Records[0]
 
+	// Pure state-mirror: removing and re-adding sync.Entity or a component with equal bytes in
+	// the same tick produces no net diff.
 	entity.Remove[syncstate.Entity]()
 	entity.Set(syncstate.Entity{})
-	w.Tick()
-
-	restated := only()
-	require.Empty(t, restated.Patches)
-	require.Len(t, restated.Records, 1, "a new entity presence restates the whole record")
-	second := restated.Records[0]
-	require.NotEqual(t, first.Presence, second.Presence)
 	entity.Remove[syncHealth]()
 	entity.Set(syncHealth{HP: 7})
 	w.Tick()
+	requireHeartbeat(t, syncFrames(t, sub), "same-tick remove+readd with equal bytes publishes no state diff")
 
-	patched := only()
-	require.Empty(t, patched.Records)
-	require.Len(t, patched.Patches, 1, "the same data under a new component presence")
-	third := patched.Patches[0]
-	require.Len(t, third.Changed, 1)
-	require.NotEqual(t, second.Components[0].Presence, third.Changed[0].Presence)
+	// Across ticks: tick T drops the component, tick T+1 adds it back in a patch.
+	entity.Remove[syncHealth]()
+	w.Tick()
+
+	dropped := only()
+	require.Empty(t, dropped.Records)
+	require.Equal(t, []syncstate.Patch{{
+		Ref: first.Ref, Revision: 2, Dropped: []uint16{syncIndex(t, w.World, "health")},
+	}}, dropped.Patches)
+
+	entity.Set(syncHealth{HP: 7})
+	w.Tick()
+
+	readded := only()
+	require.Empty(t, readded.Records)
+	require.Len(t, readded.Patches, 1)
+	require.Equal(t, uint64(3), readded.Patches[0].Revision)
+	require.Len(t, readded.Patches[0].Changed, 1)
+
 	entity.Destroy()
 
 	next := w.Create[syncAvatar]()
@@ -441,22 +448,17 @@ func TestSyncCommitPrecedesOccurrenceAndRecoveryIsQuiet(t *testing.T) {
 	w.Broadcast(syncHurt{Amount: 100})
 	entity.Set(syncHealth{HP: 20})
 	w.Tick()
-	require.Len(t, sub.queue, 3)
+	// Tick-atomic: one state frame carrying the end-of-tick state, followed by the tick's events.
+	require.Len(t, sub.queue, 2)
 	require.Equal(t, syncstate.EventName, sub.queue[0].response.GetEvent().GetName())
 	require.Equal(t, "hurt", sub.queue[1].response.GetEvent().GetName())
-	require.Equal(t, syncstate.EventName, sub.queue[2].response.GetEvent().GetName())
 	frames := syncFrames(t, sub)
-	require.Len(t, frames, 2)
-
-	for _, f := range frames {
-		require.Len(t, f.Patches, 1)
-		require.Len(t, f.Patches[0].Changed, 1)
-	}
+	require.Len(t, frames, 1)
+	require.Len(t, frames[0].Patches, 1)
+	require.Len(t, frames[0].Patches[0].Changed, 1)
 
 	var health syncHealth
 	require.NoError(t, msgpack.Unmarshal(frames[0].Patches[0].Changed[0].Data, &health))
-	require.Zero(t, health.HP)
-	require.NoError(t, msgpack.Unmarshal(frames[1].Patches[0].Changed[0].Data, &health))
 	require.Equal(t, 20, health.HP)
 	// A reconnect: the new stream gets a baseline and none of the tick's occurrences, which
 	// belong to the stream that was open when they happened.
@@ -524,13 +526,26 @@ func TestSyncInitializationPublishesOnlyTheFinishedEntity(t *testing.T) {
 }
 
 func TestSyncMetadataWithoutEnableKeepsLegacyEventDelivery(t *testing.T) {
-	w := NewTestWorld(t, func(w *World) { w.RegisterComponent[syncHealth](); w.RegisterEvent[syncHurt]() })
+	w := NewTestWorld(t, func(w *World) {
+		w.RegisterComponent[syncHealth]()
+		w.RegisterComponent[syncPrivate]()
+		w.RegisterEvent[syncHurt]()
+		w.RegisterEvent[accessSpawn]()
+	})
 	w.World.events.RegisterHandler(event.KindDefault, w.service.publishDefaultEvent)
-	sub := openStream(t, w.service, "balance", "hurt")
+	sub := openStream(t, w.service, "balance", "hurt", "access_spawn")
+	e := w.Create[syncAvatar]()
 	w.SendTo("balance", syncHurt{Amount: 3})
+	w.SendTo("balance", accessSpawn{Entity: uint32(e.ID())})
 	w.Tick()
-	require.Len(t, sub.queue, 1)
+	require.Len(t, sub.queue, 2)
 	require.Equal(t, "hurt", sub.queue[0].response.GetEvent().GetName())
+	require.Equal(t, "access_spawn", sub.queue[1].response.GetEvent().GetName())
+
+	var spawn accessSpawn
+	require.NoError(t, msgpack.Unmarshal(sub.queue[1].response.GetEvent().GetPayload(), &spawn))
+	require.Empty(t, spawn.SyncSession, "sync.Event is not stamped when sync is disabled")
+	require.Zero(t, spawn.SyncIncarnation, "sync.Event is not stamped when sync is disabled")
 }
 
 func TestSyncNewSubscriberCannotReceiveBeforeTickBaseline(t *testing.T) {
@@ -570,7 +585,7 @@ func (syncReply) Name() string { return "reply" }
 func TestSyncRevocationClearsStateWithoutDroppingCleanupOrRefusal(t *testing.T) {
 	admitted := true
 	w, sub := newSyncFixture(t, func(string) bool { return admitted })
-	sub.events["reply"] = struct{}{}
+	sub.events["reply"] = 1
 
 	w.Create[syncAvatar]()
 	w.Tick()

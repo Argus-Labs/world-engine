@@ -8,10 +8,20 @@ import (
 
 // check asserts, at the end of every tick in development builds, that the publisher's derived
 // state equals what it is derived from: every seated reader's slot bits equal the list test,
-// each policy lists exactly the entities whose entries use it, and each entry's components are in
-// ascending index order.
+// each policy lists exactly the entities whose entries use it, fast-path caches match policies,
+// and each entry's components are in ascending index order.
 func (p *syncPublisher) check() {
 	indexed := 0
+
+	if p.publicPolicy != nil {
+		assert.That(p.policies[p.publicPolicy.key] == p.publicPolicy && p.publicPolicy.public,
+			"cached public policy missing from policies table")
+	}
+
+	for owner, pol := range p.ownerPolicies {
+		assert.That(p.policies[pol.key] == pol && pol.singleOwner == owner,
+			"cached single-owner policy for %q out of sync with policies table", owner)
+	}
 
 	for key, pol := range p.policies {
 		assert.That(len(pol.entities) > 0 && !pol.stale && pol.key == key,
@@ -35,13 +45,13 @@ func (p *syncPublisher) check() {
 		})
 	}
 
-	for name, g := range p.groups {
+	for gid, g := range p.groups {
 		p.forSeated(func(slot int, player string) {
 			_, member := g.members[player]
 			assert.That(
 				g.mask.has(slot) == member,
-				"sync group %q has the wrong bit for %s in slot %d",
-				name,
+				"sync group entity %d has the wrong bit for %s in slot %d",
+				gid,
 				player,
 				slot,
 			)

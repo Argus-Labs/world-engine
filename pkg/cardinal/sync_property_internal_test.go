@@ -96,20 +96,20 @@ type propHit struct {
 func (propHit) Name() string         { return "prop_hit" }
 func (e propHit) SyncEntity() uint32 { return e.Entity }
 
-var (
-	propPlayers = []string{"alice", "bob", "carol", "dave"}
-	propGroups  = []string{"red", "blue", "party"}
+var propPlayers = []string{"alice", "bob", "carol", "dave"}
+
+const (
+	propMaxEntities = 6
+	propMaxGroups   = 4
 )
 
-const propMaxEntities = 6
-
 // propDropped is the verdict on a repeat of an admitted command: no handler, no rejection.
-const propDropped syncstate.Reason = "dropped"
+const propDropped Reason = "dropped"
 
 // propJudged is a command with an ID, and the verdict it got.
 type propJudged struct {
 	cmd     propPoke
-	verdict syncstate.Reason
+	verdict Reason
 	at      int64
 }
 
@@ -162,7 +162,7 @@ type propClient struct {
 
 	fresh    bool         // a new connection: nothing may arrive before its baseline
 	events   map[int]bool // event N received
-	rejected map[string]syncstate.CommandRejected
+	rejected map[string]CommandRejected
 }
 
 type propReader struct {
@@ -194,8 +194,8 @@ type propSim struct {
 	w         *TestWorld
 	readers   []*propReader
 	seen      []propCommandSeen
-	rejects   map[string]syncstate.CommandRejected // recorded command_rejected sends: recipient/name -> payload
-	verdicts  map[string]syncstate.Reason          // expected: sender/name -> reason ("" accepted)
+	rejects   map[string]CommandRejected // recorded command_rejected sends: recipient/name -> payload
+	verdicts  map[string]Reason          // expected: sender/name -> reason ("" accepted)
 	targets   map[string]EntityID
 	ids       map[string]uint64       // sender/name -> the CommandID sent
 	sent      map[string]propPoke     // sender/prop_poke -> the command sent
@@ -206,7 +206,6 @@ type propSim struct {
 	debug     map[string]string
 	events    []*propEvent
 	lastTruth map[syncstate.ID]map[string]syncstate.Access // the lists each published lifetime was last captured with
-	ended     map[syncstate.ID]map[string]syncstate.Access // the same, for lifetimes that ended this tick
 	destroyed []syncstate.ID                               // lifetimes destroyed this tick
 	nextN     int
 	err       error
@@ -228,30 +227,30 @@ func (s *propSim) synced(n EntityID) bool {
 	return e.Alive() && e.Has[syncstate.Entity]()
 }
 
-func (s *propSim) groupMembers() map[string][][]string {
-	out := map[string][][]string{}
+func (s *propSim) groupMembers() map[EntityID][]string {
+	out := map[EntityID][]string{}
 
 	for e := range s.w.Contains[propGroupRefs]().Iter() {
 		g := e.Get[syncstate.Group]()
-		out[g.GroupName] = append(out[g.GroupName], slices.Collect(g.Players.Values()))
+		out[e.ID()] = slices.Collect(g.Players.Values())
 	}
 
 	return out
 }
 
 // truth is one player's access to one entity from its lists alone; admission is separate.
-func (s *propSim) truth(player string, n EntityID, groups map[string][][]string) syncstate.Access {
+func (s *propSim) truth(player string, n EntityID, groups map[EntityID][]string) syncstate.Access {
 	if !s.synced(n) {
 		return syncstate.None
 	}
 
-	in := func(players, names immutable.Slice[string]) bool {
+	in := func(players immutable.Slice[string], gids immutable.Slice[EntityID]) bool {
 		if immutable.Contains(players, player) {
 			return true
 		}
 
-		for name := range names.Values() {
-			if m := groups[name]; len(m) == 1 && slices.Contains(m[0], player) {
+		for gid := range gids.Values() {
+			if slices.Contains(groups[gid], player) {
 				return true
 			}
 		}
@@ -288,22 +287,19 @@ func (s *propSim) truths(n EntityID) map[string]syncstate.Access {
 	return out
 }
 
-// captured follows a publication point: published lifetimes still synced take their lists now;
-// the others end, and keep their last lists until the end of the tick. final also publishes the
-// lifetimes that are new this tick.
-func (s *propSim) captured(final bool) {
-	for id, last := range s.lastTruth {
+// captured follows the tick's Commit: published lifetimes still synced take their lists now;
+// removed ones are dropped; new synced lifetimes are added.
+func (s *propSim) captured() {
+	for id := range s.lastTruth {
 		n := EntityID(id.Entity)
 		if !s.synced(n) || s.w.Entity(n).SyncID() != id {
 			delete(s.lastTruth, id)
-			s.ended[id] = last
 		}
 	}
 
 	for _, n := range s.w.World.world.LiveEntityIDs() {
-		id := s.w.Entity(n).SyncID()
-		if _, published := s.lastTruth[id]; s.synced(n) && (published || final) {
-			s.lastTruth[id] = s.truths(n)
+		if s.synced(n) {
+			s.lastTruth[s.w.Entity(n).SyncID()] = s.truths(n)
 		}
 	}
 }
@@ -349,7 +345,7 @@ func (s *propSim) newPropClient() *propClient {
 	return &propClient{
 		syncClient: newSyncClient(s.w.SyncContract()),
 		events:     map[int]bool{},
-		rejected:   map[string]syncstate.CommandRejected{},
+		rejected:   map[string]CommandRejected{},
 	}
 }
 
@@ -375,7 +371,7 @@ func (s *propSim) drain(r *propReader) {
 
 			r.client.events[payload.N] = true
 		case "command_rejected":
-			var payload syncstate.CommandRejected
+			var payload CommandRejected
 			if err := msgpack.Unmarshal(evt.GetPayload(), &payload); err != nil {
 				s.failf("%s: decode rejection: %v", r.name, err)
 			}
@@ -396,7 +392,7 @@ func (s *propSim) receive(r *propReader, data []byte) {
 		return
 	}
 	// Encode once: the wire bytes are exactly what encoding the frame's structs produces.
-	if again := encodeSync(f); !bytes.Equal(again, data) {
+	if again := syncstate.Encode(f); !bytes.Equal(again, data) {
 		s.failf("%s: frame bytes differ from the struct encoding", r.name)
 	}
 
@@ -415,13 +411,7 @@ func (s *propSim) receive(r *propReader, data []byte) {
 		s.stats["empty deltas (heartbeats)"]++
 		r.heartbeats++
 	}
-	// Every revision of a lifetime a reader holds reaches it, so a patch, or a record over a held
-	// lifetime, is exactly one revision on.
-	removed := map[syncstate.Ref]bool{}
-	for _, ref := range f.Removed {
-		removed[ref] = true
-	}
-
+	// Every revision of a lifetime a reader holds reaches it, so a patch is exactly one revision on.
 	for _, pa := range f.Patches {
 		h := c.held[pa.Ref.Entity]
 		if h.Ref == pa.Ref && pa.Revision != h.Revision+1 {
@@ -433,17 +423,6 @@ func (s *propSim) receive(r *propReader, data []byte) {
 				s.stats["patches that keep a held component"]++
 				break
 			}
-		}
-	}
-
-	for _, rec := range f.Records {
-		if h, ok := c.held[rec.Ref.Entity]; f.Open == nil && ok && h.Ref == rec.Ref && !removed[rec.Ref] {
-			if rec.Revision != h.Revision+1 || rec.Presence == h.Presence {
-				s.failf("%s: record %v at revision %d presence %d over revision %d presence %d",
-					r.name, rec.Ref, rec.Revision, rec.Presence, h.Revision, h.Presence)
-			}
-
-			s.stats["records over a held lifetime (new entity presence)"]++
 		}
 	}
 
@@ -489,10 +468,6 @@ func (s *propSim) decode(r *propReader, rec syncstate.Record) propHeld {
 	contract := s.w.SyncContract()
 
 	for _, v := range rec.Components {
-		if v.Presence == 0 {
-			s.failf("%s: component %d of %v has presence 0", r.name, v.Component, rec.Ref)
-		}
-
 		switch name := contract.Components[v.Component].Name; name {
 		case propValue{}.Name():
 			var value propValue
@@ -532,13 +507,32 @@ func (s *propSim) names(from []string) immutable.Slice[string] {
 	return immutable.SliceOf(out...)
 }
 
+func (s *propSim) groupRefs() immutable.Slice[EntityID] {
+	var candidates []EntityID
+	for e := range s.w.Contains[propGroupRefs]().Iter() {
+		candidates = append(candidates, e.ID())
+	}
+
+	candidates = append(candidates, EntityID(99), EntityID(100))
+
+	var out []EntityID
+
+	for _, gid := range candidates {
+		if s.rng.IntN(3) == 0 {
+			out = append(out, gid)
+		}
+	}
+
+	return immutable.SliceOf(out...)
+}
+
 func (s *propSim) setLists(e Entity) {
 	if s.rng.IntN(4) == 0 {
 		e.Remove[syncstate.Viewers]()
 		return
 	}
 
-	e.Set(syncstate.Viewers{Players: s.names(propPlayers), Groups: s.names(propGroups)})
+	e.Set(syncstate.Viewers{Players: s.names(propPlayers), Groups: s.groupRefs()})
 }
 
 func (s *propSim) setAuthorities(e Entity) {
@@ -547,7 +541,7 @@ func (s *propSim) setAuthorities(e Entity) {
 		return
 	}
 
-	e.Set(syncstate.Authorities{Players: s.names(propPlayers), Groups: s.names(propGroups)})
+	e.Set(syncstate.Authorities{Players: s.names(propPlayers), Groups: s.groupRefs()})
 }
 
 // entities returns the live entities that are not group holders.
@@ -611,9 +605,6 @@ func (s *propSim) emit(id syncstate.ID) {
 	alive := s.w.Entity(n).Alive() && s.w.Entity(n).SyncID() == id
 
 	last, published := s.lastTruth[id]
-	if ended, ok := s.ended[id]; ok {
-		last, published = ended, true
-	}
 
 	switch {
 	case alive && s.synced(n):
@@ -632,7 +623,6 @@ func (s *propSim) emit(id syncstate.ID) {
 		propSend(s.w, ev.recipient, propSpawn{Event: stamp, Entity: id.Entity, N: ev.n})
 	}
 
-	s.captured(false)
 	s.events = append(s.events, ev)
 }
 
@@ -653,19 +643,12 @@ func (s *propSim) groupOp() {
 	}
 
 	switch k := s.rng.IntN(4); {
-	case k == 0 || len(holders) == 0:
+	case (k == 0 && len(holders) < propMaxGroups) || len(holders) == 0:
 		e := s.w.Create[propGroupRefs]()
-		e.Set(syncstate.Group{GroupName: propGroups[s.rng.IntN(len(propGroups))], Players: s.names(propPlayers)})
-	case k == 1:
+		e.Set(syncstate.Group{Players: s.names(propPlayers)})
+	case k == 1 || k == 2:
 		e := s.w.Entity(holders[s.rng.IntN(len(holders))])
-		g := e.Get[syncstate.Group]()
-		g.Players = s.names(propPlayers)
-		e.Set(g)
-	case k == 2:
-		e := s.w.Entity(holders[s.rng.IntN(len(holders))])
-		g := e.Get[syncstate.Group]()
-		g.GroupName = propGroups[s.rng.IntN(len(propGroups))]
-		e.Set(g)
+		e.Set(syncstate.Group{Players: s.names(propPlayers)})
 	default:
 		s.w.Entity(holders[s.rng.IntN(len(holders))]).Destroy()
 	}
@@ -792,7 +775,7 @@ func (s *propSim) op() {
 // sendCommands queues this tick's commands and records the verdict each must get. The target's
 // truth is the world now, which is what the last tick published; admission is judged at drain.
 func (s *propSim) sendCommands() {
-	s.verdicts, s.targets, s.debug = map[string]syncstate.Reason{}, map[string]EntityID{}, map[string]string{}
+	s.verdicts, s.targets, s.debug = map[string]Reason{}, map[string]EntityID{}, map[string]string{}
 	s.ids, s.sent, s.repeats = map[string]uint64{}, map[string]propPoke{}, map[string]bool{}
 	s.judgedAt = int64(s.w.TickHeight())
 
@@ -830,14 +813,14 @@ func (s *propSim) sendCommands() {
 		}
 
 		n := EntityID(target.Entity)
-		want := syncstate.StaleTarget
+		want := StaleTarget
 
 		if s.synced(n) && s.w.Entity(n).SyncID() == target {
 			switch s.truth(player, n, s.groupMembers()) {
 			case syncstate.Authority:
 				want = ""
 			case syncstate.View:
-				want = syncstate.NoAuthority
+				want = NoAuthority
 			case syncstate.None:
 			}
 		}
@@ -867,7 +850,7 @@ func (s *propSim) sendCommands() {
 		s.w.Command(player, cmd)
 
 		if s.rng.IntN(4) == 0 {
-			s.verdicts[player+"/prop_shard_only"] = syncstate.ShardOnly
+			s.verdicts[player+"/prop_shard_only"] = ShardOnly
 			s.w.Command(player, propShardOnly{})
 		}
 	}
@@ -889,7 +872,7 @@ func (s *propSim) sendCommands() {
 			panic(err)
 		}
 
-		s.verdicts[command.ShardSender(shard).ID()+"/prop_poke"] = syncstate.PlayerOnly
+		s.verdicts[command.ShardSender(shard).ID()+"/prop_poke"] = PlayerOnly
 	}
 }
 
@@ -915,7 +898,7 @@ func (s *propSim) recent(player string) (propJudged, bool) {
 // checkCommands compares the verdicts with the truth. Admission is judged when the tick drains
 // the commands, before this tick's operations.
 func (s *propSim) checkCommands(admitted map[string]bool) {
-	got := map[string]syncstate.Reason{}
+	got := map[string]Reason{}
 	for key, r := range s.rejects {
 		got[key] = r.Reason
 		if r.CommandID != s.ids[key] {
@@ -937,9 +920,9 @@ func (s *propSim) checkCommands(admitted map[string]bool) {
 
 	for key, want := range s.verdicts {
 		player, name, _ := strings.Cut(key, "/")
-		if (want == "" || want == syncstate.NoAuthority) && !s.repeats[key] {
+		if (want == "" || want == NoAuthority) && !s.repeats[key] {
 			if !admitted[player] {
-				want = syncstate.StaleTarget
+				want = StaleTarget
 			}
 		}
 
@@ -950,7 +933,7 @@ func (s *propSim) checkCommands(admitted map[string]bool) {
 		reason, known := got[key]
 
 		switch want { //nolint:exhaustive // the rest leave a verdict
-		case syncstate.PlayerOnly: // a shard has no stream: the rejection is only logged
+		case PlayerOnly: // a shard has no stream: the rejection is only logged
 			if known {
 				s.failf("command %s from a shard reached a handler", key)
 			}
@@ -988,11 +971,11 @@ func (s *propSim) checkCommands(admitted map[string]bool) {
 }
 
 // countUnobserved counts the verdicts that leave neither a handler run nor a rejection.
-func countUnobserved(v map[string]syncstate.Reason) int {
+func countUnobserved(v map[string]Reason) int {
 	n := 0
 
 	for _, r := range v {
-		if r == syncstate.PlayerOnly || r == propDropped {
+		if r == PlayerOnly || r == propDropped {
 			n++
 		}
 	}
@@ -1005,13 +988,13 @@ func countUnobserved(v map[string]syncstate.Reason) int {
 // -------------------------------------------------------------------------------------------------
 
 func (s *propSim) step() {
-	s.seen, s.rejects, s.events = nil, map[string]syncstate.CommandRejected{}, nil
-	s.destroyed, s.ended = nil, map[syncstate.ID]map[string]syncstate.Access{}
+	s.seen, s.rejects, s.events = nil, map[string]CommandRejected{}, nil
+	s.destroyed = nil
 
 	reset := s.rng.IntN(60) == 0
 	if reset { // only between ticks, as the debug service does; it drops queued commands
 		s.w.World.reset()
-		s.verdicts = map[string]syncstate.Reason{}
+		s.verdicts = map[string]Reason{}
 		s.judged = map[string][]propJudged{} // the test clock rewinds; IDs from before are not reused
 	} else {
 		s.sendCommands()
@@ -1024,7 +1007,7 @@ func (s *propSim) step() {
 
 	s.w.Tick() // judges the commands, then runs propOps
 
-	s.captured(true)
+	s.captured()
 
 	// An event about a lifetime that is published at the end of the tick is judged by its lists then.
 	for _, ev := range s.events {
@@ -1048,7 +1031,7 @@ func (s *propSim) step() {
 			}
 		}
 
-		r.client.rejected = map[string]syncstate.CommandRejected{}
+		r.client.rejected = map[string]CommandRejected{}
 	}
 
 	if !reset {
@@ -1181,7 +1164,7 @@ func (s *propSim) checkReplicas() {
 }
 
 // expectedHeld is what an open reader should hold: every live entity the truth grants it, with its values.
-func (s *propSim) expectedHeld(player string, groups map[string][][]string) map[uint32]propHeld {
+func (s *propSim) expectedHeld(player string, groups map[EntityID][]string) map[uint32]propHeld {
 	want := map[uint32]propHeld{}
 
 	for _, n := range s.w.World.world.LiveEntityIDs() {
@@ -1256,7 +1239,6 @@ func runSyncProperty(t *testing.T, seed uint64, ticks int, stats map[string]int)
 		seed:      seed,
 		rng:       rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)),
 		lastTruth: map[syncstate.ID]map[string]syncstate.Access{},
-		ended:     map[syncstate.ID]map[string]syncstate.Access{},
 		judged:    map[string][]propJudged{},
 		stats:     stats,
 	}
@@ -1272,8 +1254,8 @@ func runSyncProperty(t *testing.T, seed uint64, ticks int, stats map[string]int)
 
 			return false
 		})
-		w.RegisterCommand[propPoke](syncstate.FromPlayers)
-		w.RegisterCommand[propShardOnly](syncstate.FromShards)
+		w.RegisterCommand[propPoke](FromPlayers)
+		w.RegisterCommand[propShardOnly](FromShards)
 		w.RegisterEvent[propSpawn]()
 		w.RegisterEvent[propHit]()
 		w.RegisterSystem(propHandler{&s.seen}, WithPhase(PreUpdate))
@@ -1281,7 +1263,7 @@ func runSyncProperty(t *testing.T, seed uint64, ticks int, stats map[string]int)
 	})
 	s.w.tel.Logger = zerolog.Nop()
 	s.w.World.events.RegisterHandler(event.KindDefault, func(ctx context.Context, evt event.Event) error {
-		if rejected, ok := evt.Payload.(syncstate.CommandRejected); ok {
+		if rejected, ok := evt.Payload.(CommandRejected); ok {
 			s.rejects[evt.Recipient+"/"+rejected.Command] = rejected
 		}
 

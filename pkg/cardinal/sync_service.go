@@ -1,94 +1,111 @@
 package cardinal
 
 import (
-	"context"
-	"encoding/binary"
-	"math"
 	"math/bits"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/event"
 	syncstate "github.com/argus-labs/world-engine/pkg/cardinal/sync"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	iscv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/isc/v1"
-	"github.com/vmihailenco/msgpack/v5"
-	"github.com/vmihailenco/msgpack/v5/msgpcode"
 	"google.golang.org/protobuf/proto"
 )
 
-// The log items queued as event.KindSync, in order with the tick's other events.
-type (
-	// syncCommit is one capture's transitions.
-	syncCommit []syncTransition
-	// syncOpen starts a stream for a reader: a baseline of every current entry it may view.
-	syncOpen struct {
-		slot       int
-		subscriber *streamSubscriber
-		generation uint64
-	}
-	// syncClose ends a reader's stream. A reader still subscribed is told to drop its view.
-	syncClose struct {
-		slot  int
-		clear bool
-	}
-)
+// syncSubscription is one world_sync subscriber snapshot taken at Commit under service.mu.
+type syncSubscription struct {
+	player     string
+	subscriber *streamSubscriber
+	generation uint64
+}
 
-// reconcileSync runs after the tick's last capture. It reads the subscriptions once, under the
-// service lock, and queues an open or close for every reader whose stream must change. Opens and
-// closes follow the tick's commits, so a baseline reads the entries directly.
-func (w *World) reconcileSync() {
+// snapshotSyncSubscribers reads active subscriptions once under the service lock and caches every
+// connected player's admission verdict inside Commit so dispatch and Settle reuse it without
+// calling user code per event.
+func (w *World) snapshotSyncSubscribers() {
 	p := w.sync
-	if !p.enabled() {
-		return
-	}
-
-	type stream struct {
-		player     string
-		subscriber *streamSubscriber
-		generation uint64
-	}
-
 	s := w.service
+
 	s.mu.RLock()
 
-	subscribed := make([]stream, 0, len(s.subscribers))
+	subscribed := p.reconcileList[:0]
+	players := p.snapshotPlayers[:0]
+
 	for player, sub := range s.subscribers {
-		if sub.wantsSync() {
-			subscribed = append(subscribed, stream{player, sub, sub.syncGeneration})
+		if sub.ctx.Err() != nil {
+			continue
+		}
+
+		players = append(players, player)
+
+		if gen, ok := sub.events[syncstate.EventName]; ok {
+			subscribed = append(subscribed, syncSubscription{
+				player:     player,
+				subscriber: sub,
+				generation: gen,
+			})
 		}
 	}
 
 	s.mu.RUnlock()
-	slices.SortFunc(subscribed, func(a, b stream) int { return strings.Compare(a.player, b.player) })
 
-	want := map[string]stream{}
-	revoked := map[string]stream{}
+	slices.Sort(players)
+
+	for _, player := range players {
+		_ = p.isAdmitted(player)
+	}
+
+	p.snapshotPlayers = players[:0]
+
+	slices.SortFunc(subscribed, func(a, b syncSubscription) int { return strings.Compare(a.player, b.player) })
+	p.reconcileList = subscribed
+}
+
+// reconcileSync runs at Settle, after the tick's client events have dispatched, using the
+// subscriptions and cached admission verdicts captured at Commit. It closes departed or revoked
+// streams (sending clearing baselines to revoked subscribers) and opens new streams with baselines.
+func (w *World) reconcileSync() {
+	p := w.sync
+	subscribed := p.reconcileList
+	p.reconcileList = subscribed[:0]
+
+	want := make(map[string]syncSubscription, len(subscribed))
+	revoked := map[string]syncSubscription{}
 
 	for _, c := range subscribed {
-		if p.admit(c.player) {
+		if p.isAdmitted(c.player) {
 			want[c.player] = c
 		} else {
 			revoked[c.player] = c
 		}
 	}
 
-	same := func(r syncReader, c stream, ok bool) bool {
+	same := func(r syncReader, c syncSubscription, ok bool) bool {
 		return ok && c.subscriber == r.subscriber && c.generation == r.generation
 	}
-	for slot, r := range p.roster.readers {
+
+	for slot := range p.roster.readers {
 		if !p.roster.live.has(slot) {
 			continue
 		}
 
-		if c, ok := want[r.player]; same(r, c, ok) {
+		r := &p.roster.readers[slot]
+		if c, ok := want[r.player]; same(*r, c, ok) {
 			continue
 		}
 
 		c, ok := revoked[r.player]
+		clearView := same(*r, c, ok)
+
 		p.roster.leave(r.player)
-		w.events.Enqueue(event.Event{Kind: event.KindSync, Payload: syncClose{slot: slot, clear: same(r, c, ok)}})
+		p.roster.live.put(slot, false)
+
+		if clearView {
+			r.stream, r.sequence = p.nextStream(), 0
+			w.sendSync(r, syncClears, syncDelta{})
+		}
+
+		r.subscriber = nil
 	}
 
 	for _, c := range subscribed {
@@ -102,73 +119,34 @@ func (w *World) reconcileSync() {
 		}
 
 		slot := p.seat(c.player)
-		w.events.Enqueue(event.Event{Kind: event.KindSync, Payload: syncOpen{slot, c.subscriber, c.generation}})
+		r := &p.roster.readers[slot]
+		r.subscriber, r.generation, r.stream, r.sequence = c.subscriber, c.generation, p.nextStream(), 0
+		p.roster.live.put(slot, true)
+		w.sendSync(r, syncOpens, p.baseline(slot))
 	}
 }
 
-// wantsSync reports whether the stream asks for world_sync. A cancelled stream does not, even
-// while its handler is still blocked writing to it: nothing more reaches that client, so its reader
-// leaves its seat. Requires service.mu.
-func (s *streamSubscriber) wantsSync() bool {
-	_, ok := s.events[syncstate.EventName]
-	return ok && s.ctx.Err() == nil
-}
-
-// dispatchSync handles one sync log item, in order with the tick's other events. It reads only
-// the log and the publisher, never the live world.
-func (w *World) dispatchSync(_ context.Context, evt event.Event) error {
-	p := w.sync
-
-	switch item := evt.Payload.(type) {
-	case syncCommit:
-		deltas := p.emptyDeltas()
-		p.fold(item, deltas)
-
-		for slot := range deltas {
-			if !deltas[slot].empty() {
-				w.sendSync(&p.roster.readers[slot], syncContinues, deltas[slot])
-			}
-		}
-	case syncOpen:
-		r := &p.roster.readers[item.slot]
-		r.subscriber, r.generation, r.stream, r.sequence = item.subscriber, item.generation, p.nextStream(), 0
-		p.roster.live.put(item.slot, true)
-		w.sendSync(r, syncOpens, p.baseline(item.slot))
-	case syncClose:
-		r := &p.roster.readers[item.slot]
-		p.roster.live.put(item.slot, false)
-
-		if item.clear {
-			r.stream, r.sequence = p.nextStream(), 0
-			w.sendSync(r, syncClears, syncDelta{})
-		}
-
-		r.subscriber = nil
-	}
-
-	return nil
-}
-
-// settleSync ends the tick's publication: open readers due a heartbeat get one, slots freed
-// during the tick become reusable, policies no entry uses are dropped, and development builds
-// check the derived state.
+// settleSync ends the tick's publication: stream opens and closes run after client events, open
+// readers due a heartbeat get one, freed slots become reusable, unused policies are dropped, and
+// development builds check the derived state.
 func (w *World) settleSync() {
 	p := w.sync
 	if !p.enabled() {
 		return
 	}
 
+	w.reconcileSync()
 	w.heartbeatSync()
 	p.roster.release()
-	clear(p.retired)
 	p.sweep()
 	p.check()
+	clear(p.admitted)
 }
 
 // heartbeatMillis is sync.Heartbeat as Open.Heartbeat carries it.
 const heartbeatMillis = uint64(syncstate.Heartbeat / time.Millisecond)
 
-// heartbeatSync keeps the promise of sync.Heartbeat once the tick's log has been dispatched: an
+// heartbeatSync keeps the promise of sync.Heartbeat once the tick's frames and opens have run: an
 // open reader whose last frame is a heartbeat or more old gets an empty delta. A reader that got
 // a frame this tick is never due.
 func (w *World) heartbeatSync() {
@@ -245,13 +223,22 @@ func (w *World) sendSync(r *syncReader, start syncStart, d syncDelta) {
 			p.fingerprint = fingerprint
 		}
 
-		open = encodeSync(syncstate.Open{
+		open = syncstate.Encode(syncstate.Open{
 			Version: syncstate.ProtocolVersion, Fingerprint: p.fingerprint, Session: w.world.Session(),
 			Heartbeat: heartbeat,
 		})
 	}
 
-	payload := appendFrame(nil, open, r.stream, r.sequence, elapsed, d)
+	payload := syncstate.AppendFrame(nil, syncstate.RawFrame{
+		Open:     open,
+		Stream:   r.stream,
+		Sequence: r.sequence,
+		Time:     elapsed,
+		Records:  d.records,
+		Patches:  d.patches,
+		Removed:  d.removed,
+		Access:   d.access,
+	})
 	evt := &iscv1.Event{Name: syncstate.EventName, Payload: payload}
 	// A full queue ends the stream as lagged; the next reconcile closes its slot.
 	_ = r.subscriber.enqueue(&cardinalv1.StartEventStreamResponse{Address: w.address, Event: evt}, proto.Size(evt))
@@ -272,92 +259,4 @@ func (p *syncPublisher) emptyDeltas() []syncDelta {
 	}
 
 	return deltas
-}
-
-// appendFrame appends one reader's frame to b, byte for byte what encodeSync makes of the
-// sync.Frame it stands for: an array in field order and the smallest integer encodings. An empty
-// list is written as nil, as the engine always writes it. Records and patches are copied as
-// encoded once at capture. open is the encoded Open of a baseline, nil on a delta; elapsed is the
-// frame's Time.
-func appendFrame(b []byte, open []byte, stream, sequence, elapsed uint64, d syncDelta) []byte {
-	const refMax, grantMax = 1 + 5 + 9, 1 + (1 + 5 + 9) + 1 // [entity, incarnation], [ref, access]
-
-	size := 1 + max(1, len(open)) + 3*9 + 4*5 + len(d.removed)*refMax + len(d.access)*grantMax
-	for _, raw := range d.records {
-		size += len(raw)
-	}
-
-	for _, raw := range d.patches {
-		size += len(raw)
-	}
-
-	b = slices.Grow(b, size)
-
-	b = append(b, msgpcode.FixedArrayLow|8) // the frame's eight fields
-	if open == nil {
-		b = append(b, msgpcode.Nil)
-	} else {
-		b = append(b, open...)
-	}
-
-	b = appendUint(b, stream)
-	b = appendUint(b, sequence)
-	b = appendUint(b, elapsed)
-	b = appendRaw(b, d.records)
-	b = appendRaw(b, d.patches)
-
-	b = appendArrayLen(b, len(d.removed))
-	for _, ref := range d.removed {
-		b = appendRef(b, ref)
-	}
-
-	b = appendArrayLen(b, len(d.access))
-	for _, g := range d.access {
-		b = appendUint(appendRef(append(b, msgpcode.FixedArrayLow|2), g.Ref), uint64(g.Access))
-	}
-
-	return b
-}
-
-func appendRaw(b []byte, list []msgpack.RawMessage) []byte {
-	b = appendArrayLen(b, len(list))
-	for _, raw := range list {
-		b = append(b, raw...)
-	}
-
-	return b
-}
-
-func appendRef(b []byte, ref syncstate.Ref) []byte {
-	return appendUint(appendUint(append(b, msgpcode.FixedArrayLow|2), uint64(ref.Entity)), ref.Incarnation)
-}
-
-// appendArrayLen appends a list's array header, or nil for an empty list.
-func appendArrayLen(b []byte, n int) []byte {
-	switch {
-	case n == 0:
-		return append(b, msgpcode.Nil)
-	case n < 16:
-		return append(b, msgpcode.FixedArrayLow|byte(n)) //nolint:gosec // 0 < n < 16
-	case n <= math.MaxUint16:
-		return binary.BigEndian.AppendUint16(append(b, msgpcode.Array16), uint16(n))
-	}
-	// A frame's list is far shorter than 2^32.
-	return binary.BigEndian.AppendUint32(append(b, msgpcode.Array32), uint32(n)) //nolint:gosec // see above
-}
-
-// appendUint appends n in its smallest MessagePack encoding, as UseCompactInts does.
-func appendUint(b []byte, n uint64) []byte {
-	switch {
-	case n <= math.MaxInt8:
-		return append(b, byte(n))
-	case n <= math.MaxUint8:
-		return append(b, msgpcode.Uint8, byte(n))
-	case n <= math.MaxUint16:
-		return binary.BigEndian.AppendUint16(append(b, msgpcode.Uint16), uint16(n))
-	case n <= math.MaxUint32:
-		return binary.BigEndian.AppendUint32(append(b, msgpcode.Uint32), uint32(n))
-	}
-
-	return binary.BigEndian.AppendUint64(append(b, msgpcode.Uint64), n)
 }

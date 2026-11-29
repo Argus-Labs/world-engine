@@ -60,37 +60,35 @@ func (w *World) Identity(eid EntityID) (string, uint64) {
 // Session returns the session every lifetime Identity returns belongs to; "" before Observe.
 func (w *World) Session() string { return w.state.session }
 
-// ReadObserved encodes only the requested columns, once for this publication boundary.
-// The caller owns all returned bytes. Call only on the tick goroutine.
-func (w *World) ReadObserved(eid EntityID, names []string) (map[string][]byte, error) {
+// ReadObserved encodes each component in cids that eid holds and passes its index in cids and
+// encoded bytes to fn, in cids order. The caller owns data. Call only on the tick goroutine.
+func (w *World) ReadObserved(eid EntityID, cids []ComponentID, fn func(index int, data []byte)) error {
 	aid, ok := w.state.entityArch.get(eid)
 	if !ok {
-		return nil, ErrEntityNotFound
+		return ErrEntityNotFound
 	}
 
 	arch := w.state.archetypes[aid]
-	row, _ := arch.rows.get(eid)
 
-	result := make(map[string][]byte, len(names))
-	for _, name := range names {
-		cid, err := w.state.components.getID(name)
-		if err != nil {
-			return nil, err
-		}
+	row, ok := arch.rows.get(eid)
+	if !ok {
+		return ErrEntityNotFound
+	}
 
+	for i, cid := range cids {
 		if !arch.components.Contains(cid) {
 			continue
 		}
 
 		data, err := arch.columns[arch.components.CountTo(cid)].encode(row)
 		if err != nil {
-			return nil, err
+			return err
 		}
 
-		result[name] = data
+		fn(i, data)
 	}
 
-	return result, nil
+	return nil
 }
 
 func (ws *worldState) notify(m Mutation) {

@@ -19,7 +19,6 @@ import (
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/command"
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/event"
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/schema"
-	syncstate "github.com/argus-labs/world-engine/pkg/cardinal/sync"
 	"github.com/argus-labs/world-engine/pkg/micro"
 	"github.com/argus-labs/world-engine/pkg/telemetry/trace"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
@@ -281,16 +280,13 @@ func (s *service) registerCommandHandler(name string) {
 // -------------------------------------------------------------------------------------------------
 
 type streamSubscriber struct {
-	player string // Whose stream this is. Set by addSubscriber, before the stream can be found.
-	ctx    context.Context
-	cancel context.CancelCauseFunc // Ends the stream's handler; the cause says why (superseded, lagged).
-	events map[string]struct{}     // Guarded by service.mu.
-	stream *connect.ServerStream[cardinalv1.StartEventStreamResponse]
-	lagged *time.Timer // Armed during each write; ends the stream as lagged when it fires.
-
-	// Counts world_sync subscriptions, so the tick can tell a fresh one from the one its sync
-	// stream was opened for. Guarded by service.mu.
-	syncGeneration uint64
+	player     string // Whose stream this is. Set by addSubscriber, before the stream can be found.
+	ctx        context.Context
+	cancel     context.CancelCauseFunc // Ends the stream's handler; the cause says why (superseded, lagged).
+	events     map[string]uint64       // Event name -> subscription generation. Guarded by service.mu.
+	generation uint64                  // Incremented on each new subscription on this stream. Guarded by service.mu.
+	stream     *connect.ServerStream[cardinalv1.StartEventStreamResponse]
+	lagged     *time.Timer // Armed during each write; ends the stream as lagged when it fires.
 
 	// Events waiting for the stream's handler, its only writer, which drains them in order.
 	queueMu     sync.Mutex
@@ -582,7 +578,7 @@ func (s *service) StartEventStream(
 	subscriber := &streamSubscriber{
 		ctx:        ctx,
 		cancel:     cancel,
-		events:     make(map[string]struct{}),
+		events:     make(map[string]uint64),
 		stream:     stream,
 		lagged:     time.AfterFunc(streamLagLimit, func() { cancel(errStreamLagged) }),
 		queueReady: make(chan struct{}, 1),
@@ -725,11 +721,10 @@ func (s *service) removeSubscriber(playerID string, subscriber *streamSubscriber
 func addSubscriptions(subscriber *streamSubscriber, subscriptions []*cardinalv1.EventSubscription) {
 	for _, subscription := range subscriptions {
 		for _, eventName := range subscription.GetEvents() {
-			if _, exists := subscriber.events[eventName]; !exists && eventName == syncstate.EventName {
-				subscriber.syncGeneration++
+			if _, exists := subscriber.events[eventName]; !exists {
+				subscriber.generation++
+				subscriber.events[eventName] = subscriber.generation
 			}
-
-			subscriber.events[eventName] = struct{}{}
 		}
 	}
 }
@@ -786,9 +781,7 @@ func (s *service) publishDefaultEvent(ctx context.Context, evt event.Event) erro
 	// or leaving.
 	subscribers, recipient, waiters := s.eventReach(eventPb.GetName(), evt.Recipient)
 
-	if evt.Recipient != "" && (recipient == nil || !admits(evt.Audience, evt.Recipient, recipient)) {
-		subscribers = nil
-
+	if evt.Recipient != "" && recipient == nil {
 		s.log.Debug().
 			Str("recipient", evt.Recipient).
 			Str("event", eventPb.GetName()).
@@ -796,10 +789,16 @@ func (s *service) publishDefaultEvent(ctx context.Context, evt event.Event) erro
 	}
 
 	if evt.Audience != nil {
-		if evt.Recipient == "" {
-			subscribers = slices.DeleteFunc(subscribers, func(subscriber *streamSubscriber) bool {
-				return !evt.Audience.Admits(subscriber.player, subscriber)
-			})
+		before := len(subscribers)
+		subscribers = slices.DeleteFunc(subscribers, func(subscriber *streamSubscriber) bool {
+			return !evt.Audience.Admits(subscriber.player, subscriber)
+		})
+
+		if evt.Recipient != "" && before > 0 && len(subscribers) == 0 {
+			s.log.Debug().
+				Str("recipient", evt.Recipient).
+				Str("event", eventPb.GetName()).
+				Msg("event denied by audience")
 		}
 
 		waiters = slices.DeleteFunc(waiters, func(w replyWaiter) bool {
@@ -898,12 +897,6 @@ func (s *service) eventReach(
 type replyWaiter struct {
 	player string
 	reply  chan *iscv1.Event
-}
-
-// admits reports whether audience lets player receive an event on stream. A nil audience admits
-// everyone.
-func admits(audience event.Audience, player string, stream *streamSubscriber) bool {
-	return audience == nil || audience.Admits(player, stream)
 }
 
 // EventStream makes the subscriber the event.Stream audiences are asked about.

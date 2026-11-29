@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/command"
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
@@ -96,13 +95,13 @@ func (w *World) ensureSync() *syncPublisher {
 	}
 
 	p := &syncPublisher{
-		components:   map[ecs.ComponentID]syncstate.ComponentSchema{},
-		presence:     map[EntityID]map[ecs.ComponentID]uint64{},
-		groupHolders: map[EntityID]struct{}{},
-		groups:       map[string]*syncGroup{},
-		policies:     map[string]*syncPolicy{},
-		retired:      map[syncstate.ID]*syncEntry{},
-		roster:       syncRoster{slotOf: map[string]int{}},
+		admitted:      map[string]bool{},
+		components:    map[ecs.ComponentID]syncstate.ComponentSchema{},
+		groups:        map[EntityID]*syncGroup{},
+		groupsReset:   true,
+		policies:      map[string]*syncPolicy{},
+		ownerPolicies: map[string]*syncPolicy{},
+		roster:        syncRoster{slotOf: map[string]int{}},
 	}
 	p.marker = registerBuiltin[syncstate.Entity](w)
 	p.group = registerBuiltin[syncstate.Group](w)
@@ -111,7 +110,6 @@ func (w *World) ensureSync() *syncPublisher {
 	w.sync = p
 	w.world.Observe(p.observe)
 	w.hookSync()
-	w.events.RegisterHandler(event.KindSync, w.dispatchSync)
 
 	return p
 }
@@ -134,20 +132,29 @@ func (w *World) registerSync(t reflect.Type, name string, cid ecs.ComponentID) {
 	if exposed {
 		p := w.ensureSync()
 		p.components[cid] = c
-		p.names, p.index, p.fingerprint = nil, nil, ""
+		p.wireCIDs, p.fingerprint = nil, ""
 	}
 }
 
-// captureSync is a publication barrier before every event and at the end of a tick. It queues
-// the transitions of dirty entities as one log item, in order with the tick's events.
-func (w *World) captureSync(final bool) {
-	if !w.sync.enabled() {
-		return
+// targeted is a command that embeds sync.Target.
+type targeted interface {
+	SyncTarget() syncstate.ID
+}
+
+// registerSyncCommand installs sync's command hook only when a registered command embeds
+// sync.Target, so non-sync worlds without targeted commands pay no sync hook overhead.
+func (w *World) registerSyncCommand(zero Command) {
+	if _, ok := zero.(targeted); ok {
+		w.hookSync()
+	}
+}
+
+func targetEntityID(payload any) (EntityID, bool) {
+	if t, ok := payload.(targeted); ok {
+		return EntityID(t.SyncTarget().Entity), true
 	}
 
-	if commit := w.sync.capture(w, final); len(commit) > 0 {
-		w.events.Enqueue(event.Event{Kind: event.KindSync, Payload: syncCommit(commit)})
-	}
+	return 0, false
 }
 
 // stampedEvent is an event that names one entity lifetime through an embedded sync.Event.
@@ -157,9 +164,9 @@ type stampedEvent interface {
 }
 
 // stampSync stamps an event about an entity with that entity's current lifetime, unless the
-// sender already captured one with sync.For. payload points at the event.
+// sender already captured one with sync.For. Does nothing when sync is disabled.
 func (w *World) stampSync(payload any) {
-	if w.sync == nil {
+	if !w.sync.enabled() {
 		return
 	}
 
@@ -182,10 +189,8 @@ type syncAudience struct {
 }
 
 // syncAudience returns who may receive an event at dispatch, or nil for the default delivery;
-// payload points at the event. It captures the fallback an event about an entity is judged by if
-// the lifetime has no entry at dispatch: the live lists if the lifetime is synced now, else its
-// last published entry, kept until the end of the tick it ended in. It reads access lists and no
-// component state.
+// payload points at the event. Because sync captures once per tick at Commit, an entity destroyed
+// during the tick still has its last published entry in p.entries at emit time.
 func (w *World) syncAudience(payload any) *syncAudience {
 	p := w.sync
 	if !p.enabled() {
@@ -207,16 +212,13 @@ func (w *World) syncAudience(payload any) *syncAudience {
 	audience.id, audience.stamped = stamped.SyncIdentity(stamped.SyncEntity()), true
 	n := EntityID(audience.id.Entity)
 
-	p.refreshGroups(w)
-
 	last := p.entry(n)
 	switch live, synced := p.lifetime(w, n); {
 	case synced && live == audience.id:
+		p.refreshGroups(w)
 		audience.fallback = p.policyOf(readLists(w, n), last)
 	case last != nil && last.id == audience.id:
 		audience.fallback = last.policy
-	case p.retired[audience.id] != nil: // destroyed this tick, and already captured
-		audience.fallback = p.retired[audience.id].policy
 	case w.Entity(n).Alive() && w.Entity(n).SyncID() == audience.id:
 		audience.ungated = true // alive, and never synced as this lifetime: not about synced state
 	}
@@ -240,7 +242,7 @@ func (a *syncAudience) policy() (*syncPolicy, bool) {
 
 // Admits reports whether player may receive the event on stream, or as a reply waiter when stream
 // is nil. An occurrence needs the player's open sync stream; any stamped event needs view access
-// to its entity, and admission.
+// to its entity and tick-cached admission.
 func (a *syncAudience) Admits(player string, stream event.Stream) bool {
 	p := a.publisher
 
@@ -255,186 +257,91 @@ func (a *syncAudience) Admits(player string, stream event.Stream) bool {
 		return !gated || p.access(pol, player) >= syncstate.View
 	}
 
-	return !gated || (p.access(pol, player) >= syncstate.View && p.admit(player))
+	return !gated || (p.access(pol, player) >= syncstate.View && p.isAdmitted(player))
 }
 
-// targeted is a command that embeds sync.Target.
-type targeted interface {
-	SyncTarget() syncstate.ID
-	SyncCommandID() uint64
-}
-
-// How long, in the tick's server time, and how many per player, judged command IDs are
-// remembered. A client that retries a command for longer than this may have it applied twice.
-const (
-	commandMemoryAge       = 30 * time.Second
-	commandMemoryPerPlayer = 256
-)
-
-// judgedCommand is the verdict on one command ID, "" if it was admitted.
-type judgedCommand struct {
-	id      uint64
-	at      time.Time // the timestamp of the tick that judged it
-	verdict syncstate.Reason
-}
-
-// commandMemory holds, per player, the judged command IDs oldest first. It lives on the tick and
-// is not persisted. A player with nothing remembered has no entry.
-type commandMemory map[string][]judgedCommand
-
-// recall returns the verdict a player's command ID got, if it is remembered. ID 0 never is.
-func (m commandMemory) recall(player string, id uint64) (syncstate.Reason, bool) {
-	if id == 0 {
-		return "", false
-	}
-
-	for _, c := range m[player] {
-		if c.id == id {
-			return c.verdict, true
-		}
-	}
-
-	return "", false
-}
-
-// remember records a verdict, dropping the player's oldest past commandMemoryPerPlayer.
-func (m commandMemory) remember(player string, c judgedCommand) {
-	if c.id == 0 {
-		return
-	}
-
-	m[player] = append(m[player], c)
-	if over := len(m[player]) - commandMemoryPerPlayer; over > 0 {
-		m[player] = slices.Delete(m[player], 0, over)
-	}
-}
-
-// forget drops every verdict commandMemoryAge old or older at now, and every player left empty.
-func (m commandMemory) forget(now time.Time) {
-	for player, judged := range m {
-		young := slices.IndexFunc(judged, func(c judgedCommand) bool { return now.Sub(c.at) < commandMemoryAge })
-		switch young {
-		case -1:
-			delete(m, player)
-		case 0:
-		default:
-			m[player] = slices.Delete(judged, 0, young)
-		}
-	}
-}
-
-// hookSync registers sync's hooks with the tick, once. A world that registers a command judges
-// its commands; the hooks that publish do nothing until EnableSync.
+// hookSync registers sync's hooks with the tick, once.
 func (w *World) hookSync() {
-	if w.hooks != nil {
+	if w.syncHooked {
 		return
 	}
 
-	w.judged, w.admitted = commandMemory{}, map[string]bool{}
-	w.hooks = plugin.New(w.world)
+	if w.hooks == nil {
+		w.hooks = plugin.New(w.world)
+	}
+
+	w.syncHooked = true
 	w.hooks.Register(plugin.Hooks{
 		Name:   "sync",
-		Begin:  w.beginJudging,
-		Admit:  w.judgeCommand,
+		Begin:  w.beginSync,
+		Admit:  w.judgeSyncTarget,
 		Emit:   w.emitSync,
 		Commit: w.commitSync,
 		Settle: w.settleSync,
 	})
 }
 
-// beginJudging forgets, before the tick's first command is judged, the verdicts that have aged
-// out and what EnableSync's predicate said about last tick's senders.
-func (w *World) beginJudging() {
-	w.judged.forget(w.Timestamp())
-	clear(w.admitted)
+func (w *World) beginSync() {
+	if w.sync != nil {
+		clear(w.sync.admitted)
+	}
 }
 
-// judgeCommand rejects a command its sender may not send, before any handler sees it. A target is
-// judged by what the server last published. A player's repeat of a remembered command ID is not
-// judged again: it gets the first verdict, and never reaches a handler.
-func (w *World) judgeCommand(cmd command.Command) plugin.Verdict {
-	var id uint64
-	if t, ok := cmd.Payload.(targeted); ok {
-		id = t.SyncCommandID()
+// judgeSyncTarget checks a targeted command against what the server last published.
+func (w *World) judgeSyncTarget(cmd command.Command) plugin.Verdict {
+	target, ok := cmd.Payload.(targeted)
+	if !ok {
+		return plugin.Verdict{}
 	}
 
-	var reason syncstate.Reason
+	player, isPlayer := cmd.Sender.Player()
 
-	repeat := false
-
-	player, isPlayer := cmd.Sender.Player() // only players' IDs are remembered
-	if isPlayer {
-		reason, repeat = w.judged.recall(player, id)
+	p := w.sync
+	if !p.enabled() || !isPlayer {
+		return plugin.Verdict{Outcome: plugin.Rejected, Reason: string(StaleTarget)}
 	}
 
-	if !repeat {
-		reason = w.commandVerdict(cmd)
-		if isPlayer {
-			w.judged.remember(player, judgedCommand{id: id, at: w.Timestamp(), verdict: reason})
-		}
-	}
-
-	switch {
-	case reason != "":
-		return plugin.Verdict{Outcome: plugin.Rejected, Reason: string(reason), CommandID: id}
-	case repeat:
-		return plugin.Verdict{Outcome: plugin.Dropped}
+	if reason := p.judge(player, p.isAdmitted(player), target.SyncTarget()); reason != "" {
+		return plugin.Verdict{Outcome: plugin.Rejected, Reason: string(reason)}
 	}
 
 	return plugin.Verdict{}
 }
 
-// commandVerdict judges a command no earlier verdict covers; "" admits it.
-func (w *World) commandVerdict(cmd command.Command) syncstate.Reason {
-	player, isPlayer := cmd.Sender.Player()
-	switch w.commandSenders[cmd.Name] {
-	case syncstate.FromPlayers:
-		if !isPlayer {
-			return syncstate.PlayerOnly
-		}
-	case syncstate.FromShards:
-		if isPlayer {
-			return syncstate.ShardOnly
-		}
-	}
-
-	target, ok := cmd.Payload.(targeted)
-	if !ok {
-		return ""
-	}
-
-	p := w.sync
-	if !p.enabled() || !isPlayer {
-		return syncstate.StaleTarget // only an admitted player can hold authority
-	}
-
-	allowed, known := w.admitted[player]
-	if !known {
-		allowed = p.admit(player)
-		w.admitted[player] = allowed
-	}
-
-	return p.judge(player, allowed, target.SyncTarget())
-}
-
-// emitSync is sync's part in sending an event. It stamps the event, narrows a client event to
-// the readers who may see it, and publishes the changes made before it, so they arrive first.
+// emitSync stamps a client event and narrows it to the readers who may see it.
 func (w *World) emitSync(e *plugin.Emit) {
+	if !w.sync.enabled() {
+		return
+	}
+
 	w.stampSync(e.Payload)
 
-	if e.Kind != plugin.SystemEvent {
-		// Before the capture below can drop a destroyed entity's last entry.
-		if audience := w.syncAudience(e.Payload); audience != nil {
-			e.Narrow(audience)
+	if audience := w.syncAudience(e.Payload); audience != nil {
+		e.Narrow(audience)
+	}
+}
+
+// commitSync captures the tick's synced state once, dispatches world_sync delta frames to open
+// streams before the tick's client events run, and snapshots subscriber admission for dispatch
+// and Settle.
+func (w *World) commitSync() {
+	p := w.sync
+	if !p.enabled() {
+		return
+	}
+
+	clear(p.admitted)
+
+	if commit := p.capture(w); len(commit) > 0 {
+		deltas := p.emptyDeltas()
+		p.fold(commit, deltas)
+
+		for slot := range deltas {
+			if !deltas[slot].empty() {
+				w.sendSync(&p.roster.readers[slot], syncContinues, deltas[slot])
+			}
 		}
 	}
 
-	w.captureSync(false)
-}
-
-// commitSync publishes what the tick's systems left behind: the last capture, then an open or a
-// close for every reader whose stream must change.
-func (w *World) commitSync() {
-	w.captureSync(true)
-	w.reconcileSync()
+	w.snapshotSyncSubscribers()
 }

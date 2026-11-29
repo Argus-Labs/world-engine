@@ -70,6 +70,19 @@ type Payload interface {
 	schema.Serializable
 }
 
+// Idempotent makes a command retry-safe. Embed it in any command struct (sync.Target embeds it
+// automatically). Cardinal judges each nonzero CommandID a player sends once and remembers the
+// verdict for 30 s of server time, at most 256 IDs per player, oldest dropped first. A repeat
+// never reaches a handler: a repeat of an admitted command is dropped, and a repeat of a rejected
+// one is rejected again, so a client may send the same payload again until it hears back. 0 means
+// no ID: every copy is judged. The memory is not persisted across shard restarts.
+type Idempotent struct {
+	CommandID uint64
+}
+
+// SyncCommandID returns the command's ID, or 0 if it has none.
+func (i Idempotent) SyncCommandID() uint64 { return i.CommandID }
+
 // ID is a unique identifier for a command type, used for bookkeeping and performance boosts.
 type ID = uint32
 

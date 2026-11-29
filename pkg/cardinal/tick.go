@@ -4,10 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/command"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/plugin"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
-	syncstate "github.com/argus-labs/world-engine/pkg/cardinal/sync"
 	"github.com/argus-labs/world-engine/pkg/telemetry/trace"
 	"github.com/rotisserie/eris"
 	"go.opentelemetry.io/otel/attribute"
@@ -215,43 +212,6 @@ func (w *World) dispatchEvents(ctx context.Context) {
 	}
 
 	w.service.drainInterShardCommands()
-}
-
-// admitCommands asks the hooks about each of the tick's commands before any system reads them. It
-// removes every command a hook does not admit, and tells each rejected player why.
-func (w *World) admitCommands() {
-	if w.hooks == nil {
-		return
-	}
-
-	type rejection struct {
-		cmd     command.Command
-		verdict plugin.Verdict
-	}
-
-	var rejected []rejection
-
-	w.commands.Retain(func(cmd command.Command) bool {
-		verdict := w.hooks.Admit(cmd)
-		if verdict.Outcome == plugin.Rejected {
-			rejected = append(rejected, rejection{cmd, verdict})
-		}
-
-		return verdict.Outcome == plugin.Admitted
-	})
-	// Reply only once every command is judged: sending publishes pending changes first.
-	for _, r := range rejected {
-		if player, ok := r.cmd.Sender.Player(); ok {
-			w.SendTo(player, syncstate.CommandRejected{
-				Command: r.cmd.Name, Reason: syncstate.Reason(r.verdict.Reason), CommandID: r.verdict.CommandID,
-			})
-
-			continue
-		}
-
-		w.tel.Logger.Warn().Str("command", r.cmd.Name).Str("sender", r.cmd.Sender.ID()).
-			Str("reason", r.verdict.Reason).Msg("rejected a command from another shard")
-	}
 }
 
 // encodeSnapshot encodes component payloads, then marshals the complete protobuf container once.

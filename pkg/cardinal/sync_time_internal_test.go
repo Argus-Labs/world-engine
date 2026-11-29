@@ -38,8 +38,9 @@ func syncKind(f syncstate.Frame) string {
 
 // A client rebuilds server time by adding Times: a baseline's is its tick's Unix milliseconds, a
 // delta's the milliseconds since the stream's previous frame. The sum at every frame is that
-// frame's tick time, across deltas, two frames in one tick, an empty delta, and the baselines of a
-// revocation and a readmission on the same reader.
+// frame's tick time, across deltas, a tick that both mutates state and broadcasts an event
+// (tick-atomic: one delta frame), an empty delta, and the baselines of a revocation and a
+// readmission on the same reader.
 func TestSyncTimesAddUpToEachFrameTick(t *testing.T) {
 	admitted := true
 	w, sub := newSyncFixture(t, func(string) bool { return admitted })
@@ -56,7 +57,7 @@ func TestSyncTimesAddUpToEachFrameTick(t *testing.T) {
 		switch at {
 		case 50:
 			e.Set(syncHealth{HP: 1})
-		case 100: // two commits in one tick: an event is a publication barrier
+		case 100: // tick-atomic: mutations around an event publish once at Commit
 			e.Set(syncHealth{HP: 2})
 			w.Broadcast(syncHurt{Amount: 1})
 			e.Set(syncHealth{HP: 3})
@@ -86,7 +87,6 @@ func TestSyncTimesAddUpToEachFrameTick(t *testing.T) {
 		{0, "baseline", startMs, 1000},
 		{50, "delta", 50, 0},
 		{100, "delta", 50, 0},
-		{100, "delta", 0, 0},
 		{1100, "empty", 1000, 0},
 		{1150, "baseline", startMs + 1150, 0}, // clearing a revoked view promises no heartbeat
 		{1200, "baseline", startMs + 1200, 1000},

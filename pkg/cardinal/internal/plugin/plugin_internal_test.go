@@ -55,7 +55,7 @@ func TestRunner_AdmitStopsAtTheFirstVerdictThatDoesNotAdmit(t *testing.T) {
 	t.Parallel()
 
 	for name, verdict := range map[string]Verdict{
-		"rejected": {Outcome: Rejected, Reason: "no_authority", CommandID: 7},
+		"rejected": {Outcome: Rejected, Reason: "no_authority"},
 		"dropped":  {Outcome: Dropped},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -128,22 +128,31 @@ func TestRunner_NarrowedEventNeedsEveryAudience(t *testing.T) {
 	assert.True(t, audience.Admits("bob", nil), "both audiences admit bob")
 	assert.False(t, audience.Admits("carol", nil), "only the second audience admits carol")
 	assert.False(t, audience.Admits("dave", nil))
-
-	assert.Nil(t, r.Emit(SystemEvent, new(int), ""), "a system event has no audience to narrow")
 }
 
-// A hook that sends an event of its own still reads the event it was called for afterwards.
+// A hook that sends an event of its own still reads the event it was called for afterwards, even
+// when an inner emit panics and the outer hook recovers it.
 func TestRunner_EmitHookThatEmitsKeepsItsEvent(t *testing.T) {
 	t.Parallel()
 
 	r := New(ecs.NewWorld())
-	outer, inner := "outer", "inner"
+	outer, inner, exploding := "outer", "inner", "exploding"
 
 	var after []any
 
 	r.Register(Hooks{Name: "relay", Emit: func(e *Emit) {
-		if e.Payload == &outer {
+		switch e.Payload {
+		case &exploding:
+			panic("boom")
+		case &outer:
 			assert.Nil(t, r.Emit(Targeted, &inner, "bob"))
+
+			func() {
+				defer func() { _ = recover() }()
+
+				_ = r.Emit(Targeted, &exploding, "carol")
+			}()
+
 			e.Narrow(only{"alice": true})
 		}
 

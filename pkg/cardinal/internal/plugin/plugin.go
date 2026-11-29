@@ -18,7 +18,7 @@ type Hooks struct {
 
 	Begin  func()                        // Start of the tick, before any command is judged.
 	Admit  func(command.Command) Verdict // Each drained command, before any system reads it.
-	Emit   func(*Emit)                   // Each client event or system event, before it is queued.
+	Emit   func(*Emit)                   // Each client event, before it is queued.
 	Commit func()                        // After the last system, before the tick's events are dispatched.
 	Settle func()                        // After the tick's events are dispatched.
 }
@@ -34,18 +34,16 @@ const (
 
 // Verdict is a hook's ruling on one command. The zero Verdict admits it.
 type Verdict struct {
-	Outcome   Outcome
-	Reason    string // Why a Rejected command was removed.
-	CommandID uint64 // The ID the rejection names; 0 if the command had none.
+	Outcome Outcome
+	Reason  string // Why a Rejected command was removed.
 }
 
 // EmitKind is what a system is sending.
 type EmitKind uint8
 
 const (
-	Broadcast   EmitKind = iota // A client event for every subscribed stream.
-	Targeted                    // A client event for one player.
-	SystemEvent                 // An event for systems later in the tick. It has no audience.
+	Broadcast EmitKind = iota // A client event for every subscribed stream.
+	Targeted                  // A client event for one player.
 )
 
 // Emit is one event on its way to the queue. It is valid only during the hook's call.
@@ -61,7 +59,7 @@ type Emit struct {
 // narrow one event more than once, a recipient must be admitted by every audience.
 func (e *Emit) Narrow(audience event.Audience) {
 	switch {
-	case audience == nil || e.Kind == SystemEvent:
+	case audience == nil:
 	case e.audience == nil:
 		e.audience = audience
 	default:
@@ -165,8 +163,10 @@ func (r *Runner) Emit(kind EmitKind, payload any, recipient string) event.Audien
 		return nil
 	}
 	// A hook holds a pointer to r.emit for the length of its call. Putting the outer event back
-	// keeps that true when a hook sends an event of its own.
+	// in a defer keeps that true when a hook sends an event of its own, even if an inner hook
+	// panics and the outer hook recovers it.
 	outer := r.emit
+	defer func() { r.emit = outer }()
 
 	r.emit = Emit{Kind: kind, Payload: payload, Recipient: recipient}
 	for i := range r.registrants {
@@ -175,10 +175,7 @@ func (r *Runner) Emit(kind EmitKind, payload any, recipient string) event.Audien
 		}
 	}
 
-	audience := r.emit.audience
-	r.emit = outer
-
-	return audience
+	return r.emit.audience
 }
 
 // Commit runs the Commit hooks.

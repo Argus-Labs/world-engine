@@ -35,17 +35,17 @@ func castWithID(target syncstate.ID, id uint64) accessCast {
 }
 
 // rejections returns the command_rejected events player received, and clears its queue.
-func (f *accessFixture) rejections(t *testing.T, player string) []syncstate.CommandRejected {
+func (f *accessFixture) rejections(t *testing.T, player string) []CommandRejected {
 	t.Helper()
 
-	var got []syncstate.CommandRejected
+	var got []CommandRejected
 
 	for _, q := range f.subs[player].queue {
 		if q.response.GetEvent().GetName() != "command_rejected" {
 			continue
 		}
 
-		var r syncstate.CommandRejected
+		var r CommandRejected
 		require.NoError(t, msgpack.Unmarshal(q.response.GetEvent().GetPayload(), &r))
 		got = append(got, r)
 	}
@@ -55,8 +55,8 @@ func (f *accessFixture) rejections(t *testing.T, player string) []syncstate.Comm
 	return got
 }
 
-func rejected(reason syncstate.Reason, id uint64) syncstate.CommandRejected {
-	return syncstate.CommandRejected{Command: "access_cast", Reason: reason, CommandID: id}
+func rejected(reason Reason, id uint64) CommandRejected {
+	return CommandRejected{Command: "access_cast", Reason: reason, CommandID: id}
 }
 
 // A retry of an admitted command, in a later tick or the same one, never runs the handler again.
@@ -86,7 +86,7 @@ func TestSyncCommandIDRepeatOfRejectedIsRejectedAgain(t *testing.T) {
 
 	f.Command("bob", castWithID(avatar, 9))
 	f.Tick()
-	assert.Equal(t, []syncstate.CommandRejected{rejected(syncstate.NoAuthority, 9)}, f.rejections(t, "bob"))
+	assert.Equal(t, []CommandRejected{rejected(NoAuthority, 9)}, f.rejections(t, "bob"))
 
 	f.Entity(EntityID(avatar.Entity)).Set(syncstate.Authorities{Players: players("alice", "bob")})
 	f.Tick() // publishes bob's authority
@@ -97,7 +97,7 @@ func TestSyncCommandIDRepeatOfRejectedIsRejectedAgain(t *testing.T) {
 	f.Tick()
 	assert.Empty(t, *f.casts, "a repeat of a rejected command never reaches the handler")
 	assert.Equal(t,
-		[]syncstate.CommandRejected{rejected(syncstate.NoAuthority, 9), rejected(syncstate.NoAuthority, 9)},
+		[]CommandRejected{rejected(NoAuthority, 9), rejected(NoAuthority, 9)},
 		f.rejections(t, "bob"), "each copy gets the first rejection again")
 
 	f.Command("bob", castWithID(avatar, 10))
@@ -124,7 +124,7 @@ func TestSyncCommandIDsArePerPlayer(t *testing.T) {
 	f.Command("alice", castWithID(avatar, 6)) // rejected: alice lost authority
 	f.Command("bob", castWithID(avatar, 6))
 	f.Tick()
-	assert.Equal(t, []syncstate.CommandRejected{rejected(syncstate.NoAuthority, 6)}, f.rejections(t, "alice"))
+	assert.Equal(t, []CommandRejected{rejected(NoAuthority, 6)}, f.rejections(t, "alice"))
 	assert.Empty(t, f.rejections(t, "bob"))
 	assert.Len(t, *f.casts, 3, "alice's rejection does not reject bob's command")
 }
@@ -148,14 +148,14 @@ func TestSyncCommandIDsAreForgottenAfter30Seconds(t *testing.T) {
 	f.Command("bob", castWithID(avatar, 21))
 	f.Tick() // 29 s after the first copies
 	assert.Len(t, *f.casts, 1, "still remembered at 29 s")
-	assert.Equal(t, []syncstate.CommandRejected{rejected(syncstate.NoAuthority, 21)}, f.rejections(t, "bob"))
+	assert.Equal(t, []CommandRejected{rejected(NoAuthority, 21)}, f.rejections(t, "bob"))
 
 	f.Entity(EntityID(avatar.Entity)).Set(syncstate.Authorities{Players: players("alice", "bob")})
 	f.Command("alice", castWithID(avatar, 20))
 	f.Command("bob", castWithID(avatar, 21))
 	f.Tick() // 30 s after: both are judged afresh, against what the tick before published
 	assert.Len(t, *f.casts, 2, "alice's 20 is admitted again")
-	assert.Equal(t, []syncstate.CommandRejected{rejected(syncstate.NoAuthority, 21)}, f.rejections(t, "bob"),
+	assert.Equal(t, []CommandRejected{rejected(NoAuthority, 21)}, f.rejections(t, "bob"),
 		"bob's 21 is judged again: the authority it now has was not yet published")
 
 	for f.TickHeight() < judgedAt+61 {
@@ -193,7 +193,7 @@ func TestSyncCommandIDZeroIsNeverDeduplicated(t *testing.T) {
 	f.Command("alice", castWithID(avatar, 0))
 	f.Tick()
 	assert.Len(t, *f.casts, 3)
-	assert.Equal(t, []syncstate.CommandRejected{rejected(syncstate.NoAuthority, 0)}, f.rejections(t, "bob"))
+	assert.Equal(t, []CommandRejected{rejected(NoAuthority, 0)}, f.rejections(t, "bob"))
 }
 
 // With two commands of one kind in flight, each rejection names the command it rejects.
@@ -205,9 +205,9 @@ func TestSyncCommandRejectionNamesItsCommandID(t *testing.T) {
 	f.Command("bob", castWithID(avatar, 40))
 	f.Command("bob", castWithID(stale, 41))
 	f.Tick()
-	assert.Equal(t, []syncstate.CommandRejected{
-		rejected(syncstate.NoAuthority, 40),
-		rejected(syncstate.StaleTarget, 41),
+	assert.Equal(t, []CommandRejected{
+		rejected(NoAuthority, 40),
+		rejected(StaleTarget, 41),
 	}, f.rejections(t, "bob"))
 }
 

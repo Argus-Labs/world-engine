@@ -48,7 +48,7 @@ func newHookBenchWorld(b *testing.B, emitter hookBenchEmitter, readers int) (*Te
 		w.RegisterComponent[syncHealth]()
 		w.RegisterComponent[syncPrivate]()
 		w.EnableSync(func(string) bool { return true })
-		w.RegisterCommand[hookBenchPing](syncstate.FromPlayers)
+		w.RegisterCommand[hookBenchPing](FromPlayers)
 		w.RegisterEvent[hookBenchNote]()
 		w.RegisterEvent[accessSpawn]()
 		w.RegisterSystem(emitter)
@@ -61,7 +61,7 @@ func newHookBenchWorld(b *testing.B, emitter hookBenchEmitter, readers int) (*Te
 	for i := range readers {
 		ctx, cancel := context.WithCancelCause(b.Context())
 		sub := &streamSubscriber{
-			ctx: ctx, cancel: cancel, queueReady: make(chan struct{}, 1), events: map[string]struct{}{},
+			ctx: ctx, cancel: cancel, queueReady: make(chan struct{}, 1), events: map[string]uint64{},
 		}
 		addSubscriptions(sub, []*cardinalv1.EventSubscription{{Events: []string{
 			syncstate.EventName, "hook_bench_note", "access_spawn",

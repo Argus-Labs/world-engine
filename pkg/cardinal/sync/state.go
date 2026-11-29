@@ -28,10 +28,12 @@ type Event struct {
 }
 
 func (e *Event) SetSyncIdentity(id ID) {
-	if e.SyncSession == "" && e.SyncIncarnation == 0 {
-		e.SyncSession = id.Session
-		e.SyncIncarnation = id.Incarnation
+	if e.SyncSession != "" && e.SyncIncarnation != 0 {
+		return
 	}
+
+	e.SyncSession = id.Session
+	e.SyncIncarnation = id.Incarnation
 }
 
 // SyncIdentity returns the stamped lifetime of the entity numbered entity.

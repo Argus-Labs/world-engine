@@ -53,7 +53,7 @@ func TestSyncMultipleUnrelatedComponents(t *testing.T) {
 	}
 	contract, err := ExportSyncContract(register)
 	require.NoError(t, err)
-	require.JSONEq(t, `{"version":2,"components":[
+	require.JSONEq(t, `{"version":3,"components":[
 		{"name":"cosmetics","fields":[{"name":"Opacity","type":"float32"},{"name":"Tint","type":"uint32"}]},
 		{"name":"loadout","fields":[
 			{"name":"Ammo","type":"uint16"},{"name":"Equipped","type":"bool"},{"name":"WeaponID","type":"string"}
@@ -122,12 +122,12 @@ func TestSyncMultipleUnrelatedComponents(t *testing.T) {
 	require.Equal(t, uint64(1000), base.Open.Heartbeat)
 	require.Equal(t, uint64(1_762_950_000_050), base.Time, "a baseline's Time is its tick's Unix ms")
 	require.Equal(t, []syncstate.Record{
-		{Ref: refOf(a), Revision: 1, Presence: 1, Components: []syncstate.Value{
-			{Component: cosmetics, Presence: 1, Data: data(syncCosmetics{Tint: ^uint32(0), Opacity: 0.5})},
-			{Component: loadout, Presence: 1, Data: data(syncLoadout{WeaponID: "wand"})},
+		{Ref: refOf(a), Revision: 1, Components: []syncstate.Value{
+			{Component: cosmetics, Data: data(syncCosmetics{Tint: ^uint32(0), Opacity: 0.5})},
+			{Component: loadout, Data: data(syncLoadout{WeaponID: "wand"})},
 		}},
-		{Ref: refOf(b), Revision: 1, Presence: 1, Components: []syncstate.Value{
-			{Component: loadout, Presence: 1, Data: data(syncLoadout{WeaponID: "axe", Ammo: 2})},
+		{Ref: refOf(b), Revision: 1, Components: []syncstate.Value{
+			{Component: loadout, Data: data(syncLoadout{WeaponID: "axe", Ammo: 2})},
 		}},
 	}, base.Records)
 	require.Equal(t, []syncstate.Grant{
@@ -139,7 +139,7 @@ func TestSyncMultipleUnrelatedComponents(t *testing.T) {
 	tick(step)
 	require.Equal(t, syncstate.Frame{Stream: 1, Sequence: 2, Time: 50, Patches: []syncstate.Patch{{
 		Ref: refOf(a), Revision: 2, Changed: []syncstate.Value{
-			{Component: loadout, Presence: 1, Data: data(syncLoadout{WeaponID: "sword", Ammo: 7, Equipped: true})},
+			{Component: loadout, Data: data(syncLoadout{WeaponID: "sword", Ammo: 7, Equipped: true})},
 		},
 	}}}, next())
 	require.Len(t, held(a).Components, 2, "the patch kept cosmetics")
@@ -152,20 +152,14 @@ func TestSyncMultipleUnrelatedComponents(t *testing.T) {
 	}}}, next())
 	require.Equal(t, []uint16{loadout}, componentsOf(held(a).Components))
 
-	// 4. A patch that adds a component, with a presence the client has not seen.
+	// 4. A patch that adds a component back.
 	a.Set(syncCosmetics{Tint: 0, Opacity: 1})
 	tick(step)
-
-	added := next()
-	require.Len(t, added.Patches, 1)
-	require.Len(t, added.Patches[0].Changed, 1)
-	presence := added.Patches[0].Changed[0].Presence
-	require.Greater(t, presence, uint64(1))
 	require.Equal(t, syncstate.Frame{Stream: 1, Sequence: 4, Time: 50, Patches: []syncstate.Patch{{
 		Ref: refOf(a), Revision: 4, Changed: []syncstate.Value{
-			{Component: cosmetics, Presence: presence, Data: data(syncCosmetics{Tint: 0, Opacity: 1})},
+			{Component: cosmetics, Data: data(syncCosmetics{Tint: 0, Opacity: 1})},
 		},
-	}}}, added)
+	}}}, next())
 
 	// 5. Only a grant: a is promoted, and no revision moves.
 	a.Set(syncstate.Authorities{Players: players("observer")})
@@ -184,8 +178,8 @@ func TestSyncMultipleUnrelatedComponents(t *testing.T) {
 	b.Set(syncstate.Viewers{Players: players("observer")})
 	tick(step)
 	require.Equal(t, syncstate.Frame{Stream: 1, Sequence: 7, Time: 50,
-		Records: []syncstate.Record{{Ref: refOf(b), Revision: 1, Presence: 1, Components: []syncstate.Value{
-			{Component: loadout, Presence: 1, Data: data(syncLoadout{WeaponID: "axe", Ammo: 2})},
+		Records: []syncstate.Record{{Ref: refOf(b), Revision: 1, Components: []syncstate.Value{
+			{Component: loadout, Data: data(syncLoadout{WeaponID: "axe", Ammo: 2})},
 		}}},
 		Access: []syncstate.Grant{{Ref: refOf(b), Access: syncstate.View}},
 	}, next())

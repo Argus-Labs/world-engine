@@ -21,7 +21,6 @@ import (
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/introspect"
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/plugin"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
-	syncstate "github.com/argus-labs/world-engine/pkg/cardinal/sync"
 	"github.com/argus-labs/world-engine/pkg/micro"
 	"github.com/argus-labs/world-engine/pkg/telemetry"
 	"github.com/argus-labs/world-engine/pkg/telemetry/posthog"
@@ -62,11 +61,11 @@ type World struct {
 	started    bool                                // Set by init; Register* methods panic afterwards
 	hooks      *plugin.Runner                      // Hooks the tick runs; nil until something registers one
 
-	sync           *syncPublisher               // Sync state the tick publishes; nil until a sync type is registered
-	commandSenders map[string]syncstate.Senders // Command name -> who may send it; absent: anyone
-	judged         commandMemory                // Verdicts on players' recent command IDs; set by hookSync
-	admitted       map[string]bool              // EnableSync's verdict on each sender judged this tick; set by hookSync
-	systemEventTap func(ecs.SystemEvent)        // Sees each emitted system event; set only by TestWorld
+	sync           *syncPublisher        // Sync state the tick publishes; nil until a sync type is registered
+	syncHooked     bool                  // Set once sync's tick hooks are registered with hooks
+	commandSenders map[string]Senders    // Command name -> who may send it; absent: anyone
+	judged         commandMemory         // Verdicts on players' recent command IDs
+	systemEventTap func(ecs.SystemEvent) // Sees each emitted system event; set only by TestWorld
 }
 
 // NewWorld creates a game world with the specified options.
@@ -414,11 +413,11 @@ func (w *World) Logger() *zerolog.Logger {
 // RegisterCommand registers a command type before world startup. Registering it again is a no-op.
 // The service accepts a command from clients only once it is registered here.
 //
-// senders limits who may send it, such as sync.FromPlayers; without one, players and shards both
-// may. A command that embeds sync.Target reaches handlers only when its sender has authority over
-// the target. Cardinal replies to each player whose command it drops with sync.CommandRejected,
-// and judges a player's repeat of a Target.CommandID only once.
-func (w *World) RegisterCommand[T Command](senders ...syncstate.Senders) {
+// senders limits who may send it, such as FromPlayers; without one, players and shards both may.
+// A command that embeds sync.Target reaches handlers only when its sender has authority over the
+// target. Cardinal replies to each player whose command it rejects with CommandRejected, and
+// judges a player's repeat of an Idempotent CommandID only once.
+func (w *World) RegisterCommand[T Command](senders ...Senders) {
 	if w.started {
 		panic(ErrWorldStarted)
 	}
@@ -427,21 +426,21 @@ func (w *World) RegisterCommand[T Command](senders ...syncstate.Senders) {
 
 	name := zero.Name()
 
-	var allowed syncstate.Senders
+	var allowed Senders
 	for _, s := range senders {
 		allowed |= s
 	}
 
 	if w.commandSenders == nil {
-		w.commandSenders = map[string]syncstate.Senders{}
+		w.commandSenders = map[string]Senders{}
 	}
 
 	if _, declared := w.commandSenders[name]; !declared {
 		w.commandSenders[name] = allowed
 	}
 
-	w.RegisterEvent[syncstate.CommandRejected]()
-	w.hookSync()
+	w.RegisterEvent[CommandRejected]()
+	w.registerSyncCommand(zero)
 
 	if _, err := w.commands.Register(name, command.NewQueue[T]()); err != nil {
 		panic(eris.Wrapf(err, "failed to register command %s", name))
@@ -478,8 +477,8 @@ func (w *World) Commands[T Command]() iter.Seq[CommandContext[T]] {
 			assert.That(isT, "mismatched command type passed to command context")
 
 			var target Entity
-			if t, hasTarget := any(payload).(targeted); hasTarget {
-				target = w.Entity(EntityID(t.SyncTarget().Entity))
+			if eid, hasTarget := targetEntityID(payload); hasTarget {
+				target = w.Entity(eid)
 			}
 
 			if !yield(CommandContext[T]{Payload: payload, sender: cmd.Sender, target: target}) {
@@ -649,8 +648,6 @@ func (w *World) SystemEvents[T ecs.SystemEvent]() iter.Seq[T] {
 // registered with RegisterSystemEvent, in release builds too: an unregistered emit dropped
 // silently would leave every later SystemEvents reader empty.
 func (w *World) EmitSystemEvent[T ecs.SystemEvent](systemEvent T) {
-	w.hooks.Emit(plugin.SystemEvent, &systemEvent, "")
-
 	if err := w.world.EmitSystemEvent(systemEvent); err != nil {
 		panic(eris.Wrapf(err, "system event %T is not registered; call RegisterSystemEvent before StartGame",
 			systemEvent))

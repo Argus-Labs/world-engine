@@ -38,7 +38,7 @@ func TestSyncAppendFrameMatchesReflectiveEncoding(t *testing.T) {
 		return syncstate.Ref{Entity: uint32(num()), Incarnation: num()}
 	}
 	raw := func() msgpack.RawMessage {
-		return encodeSync(syncstate.Patch{Ref: ref(), Revision: num(), Dropped: []uint16{uint16(rng.Uint32())}})
+		return syncstate.Encode(syncstate.Patch{Ref: ref(), Revision: num(), Dropped: []uint16{uint16(rng.Uint32())}})
 	}
 	list := func(n int, nilWhenEmpty bool) int {
 		if n == 0 && nilWhenEmpty {
@@ -100,11 +100,14 @@ func TestSyncAppendFrameMatchesReflectiveEncoding(t *testing.T) {
 				Version: syncstate.ProtocolVersion, Fingerprint: fmt.Sprintf("%064x", i), Session: "session",
 				Heartbeat: num(),
 			}
-			open = encodeSync(*want.Open)
+			open = syncstate.Encode(*want.Open)
 		}
 
-		got := appendFrame(nil, open, want.Stream, want.Sequence, want.Time, d)
-		require.Equal(t, encodeSync(want), got, "frame %d", i)
+		got := syncstate.AppendFrame(nil, syncstate.RawFrame{
+			Open: open, Stream: want.Stream, Sequence: want.Sequence, Time: want.Time,
+			Records: d.records, Patches: d.patches, Removed: d.removed, Access: d.access,
+		})
+		require.Equal(t, syncstate.Encode(want), got, "frame %d", i)
 	}
 }
 
@@ -123,20 +126,22 @@ func BenchmarkSyncFrameAssembly(b *testing.B) {
 
 	var d syncDelta
 	for n := range 2600 {
-		d.patches = append(d.patches, encodeSync(syncstate.Patch{
+		d.patches = append(d.patches, syncstate.AppendPatch(nil, syncstate.Patch{
 			Ref: syncstate.Ref{Entity: uint32(n), Incarnation: 1}, Revision: 1000,
-			Changed: []syncstate.Value{{Component: 3, Presence: 1, Data: data}},
+			Changed: []syncstate.Value{{Component: 3, Data: data}},
 		}))
 	}
 
 	b.Run("reflect", func(b *testing.B) {
 		for b.Loop() {
-			_ = encodeSync(reflectFrame{Stream: 7, Sequence: 9000, Time: 50, Patches: d.patches})
+			_ = syncstate.Encode(reflectFrame{Stream: 7, Sequence: 9000, Time: 50, Patches: d.patches})
 		}
 	})
 	b.Run("append", func(b *testing.B) {
 		for b.Loop() {
-			_ = appendFrame(nil, nil, 7, 9000, 50, d)
+			_ = syncstate.AppendFrame(nil, syncstate.RawFrame{
+				Stream: 7, Sequence: 9000, Time: 50, Patches: d.patches,
+			})
 		}
 	})
 }
