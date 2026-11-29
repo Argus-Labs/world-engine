@@ -97,6 +97,7 @@ func (w *World) ensureSync() *syncPublisher {
 	p := &syncPublisher{
 		admitted:      map[string]bool{},
 		components:    map[ecs.ComponentID]syncstate.ComponentSchema{},
+		dirtyGroups:   map[EntityID]struct{}{},
 		groups:        map[EntityID]*syncGroup{},
 		groupsReset:   true,
 		policies:      map[string]*syncPolicy{},
@@ -159,8 +160,8 @@ func targetEntityID(payload any) (EntityID, bool) {
 
 // stampedEvent is an event that names one entity lifetime through an embedded sync.Event.
 type stampedEvent interface {
-	SyncEntity() uint32
-	SyncIdentity(entity uint32) syncstate.ID
+	SyncEntity() uint64
+	SyncIdentity(entity uint64) syncstate.ID
 }
 
 // stampSync stamps an event about an entity with that entity's current lifetime, unless the
@@ -171,7 +172,7 @@ func (w *World) stampSync(payload any) {
 	}
 
 	if stamped, ok := payload.(interface {
-		SyncEntity() uint32
+		SyncEntity() uint64
 		SetSyncIdentity(syncstate.ID)
 	}); ok {
 		stamped.SetSyncIdentity(w.Entity(EntityID(stamped.SyncEntity())).SyncID())

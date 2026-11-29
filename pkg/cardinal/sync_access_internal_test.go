@@ -2,10 +2,13 @@ package cardinal
 
 import (
 	"bytes"
+	"encoding/binary"
+	"math"
 	"testing"
 	"time"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/command"
+	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/event"
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/schema"
 	syncstate "github.com/argus-labs/world-engine/pkg/cardinal/sync"
@@ -31,21 +34,21 @@ func (accessRelay) Name() string { return "access_relay" }
 type accessSpawn struct {
 	syncstate.Event
 
-	Entity uint32
+	Entity uint64
 }
 
 func (accessSpawn) Name() string         { return "access_spawn" }
-func (e accessSpawn) SyncEntity() uint32 { return e.Entity }
+func (e accessSpawn) SyncEntity() uint64 { return e.Entity }
 
 type accessHit struct {
 	syncstate.Event
 	syncstate.Occurrence
 
-	Entity uint32
+	Entity uint64
 }
 
 func (accessHit) Name() string         { return "access_hit" }
-func (e accessHit) SyncEntity() uint32 { return e.Entity }
+func (e accessHit) SyncEntity() uint64 { return e.Entity }
 
 type accessTeam struct{ Group syncstate.Group }
 
@@ -335,13 +338,14 @@ func TestSyncFoldTable(t *testing.T) {
 	f.Tick()
 	f.quiet(t, "alice", "bob", "carol")
 
-	// Numeric ID reused within a tick: removed, then record and access, in one frame.
+	// Table index reused within a tick: removed, then record and access, in one frame.
 	e.Destroy()
 
 	next := f.Create[syncAvatar]()
 	next.Set(syncHealth{HP: 1})
 	f.Tick()
-	require.Equal(t, e.ID(), next.ID())
+	require.Equal(t, ecs.EntityIndex(e.ID()), ecs.EntityIndex(next.ID()))
+	require.NotEqual(t, e.ID(), next.ID())
 
 	for _, p := range []string{"alice", "bob"} {
 		fr := f.frame(t, p)
@@ -498,6 +502,10 @@ func TestSyncAuthorityOf(t *testing.T) {
 	// Ascending entity IDs, whichever archetype holds each entity: the lower ID lands in an
 	// archetype created later.
 	low, high := f.Create[syncAvatar](), f.Create[syncAvatar]()
+	if low.ID() > high.ID() {
+		low, high = high, low
+	}
+
 	require.Less(t, low.ID(), high.ID())
 	high.Set(syncstate.Authorities{Players: players("bob")})
 	low.Set(syncstate.Viewers{Players: players("bob")})
@@ -663,14 +671,14 @@ func TestSyncEventsReachOnlyViewers(t *testing.T) {
 
 	// Spawn code that broadcasts before it narrows Viewers is judged at the end of the tick.
 	e := f.Create[syncAvatar]()
-	f.Broadcast(accessSpawn{Entity: uint32(e.ID())})
+	f.Broadcast(accessSpawn{Entity: uint64(e.ID())})
 	e.Set(syncstate.Viewers{Players: players("alice")})
 	f.Tick()
 	assert.Equal(t, []string{"access_spawn"}, f.received("alice"))
 	assert.Empty(t, f.received("bob"))
 
 	// An occurrence reaches only open readers who can view its entity.
-	f.Broadcast(accessHit{Entity: uint32(e.ID())})
+	f.Broadcast(accessHit{Entity: uint64(e.ID())})
 	f.Tick()
 	assert.Equal(t, []string{"access_hit"}, f.received("alice"))
 	assert.Empty(t, f.received("bob"))
@@ -687,8 +695,8 @@ func TestSyncEventsReachOnlyViewers(t *testing.T) {
 
 	// An event about an entity that is not synced is not gated by access.
 	plain := f.Create[accessPlain]()
-	f.Broadcast(accessSpawn{Entity: uint32(plain.ID())})
-	f.Broadcast(accessHit{Entity: uint32(plain.ID())})
+	f.Broadcast(accessSpawn{Entity: uint64(plain.ID())})
+	f.Broadcast(accessHit{Entity: uint64(plain.ID())})
 	f.Tick()
 	assert.Equal(t, []string{"access_spawn", "access_hit"}, f.received("alice"))
 	assert.Equal(t, []string{"access_spawn", "access_hit"}, f.received("bob"))
@@ -700,8 +708,8 @@ func TestSyncEventsReachOnlyViewers(t *testing.T) {
 	f.Tick() // bob's sync stream closes
 	f.received("alice")
 	f.received("bob")
-	f.Broadcast(accessHit{Entity: uint32(public.ID())})
-	f.Broadcast(accessSpawn{Entity: uint32(public.ID())})
+	f.Broadcast(accessHit{Entity: uint64(public.ID())})
+	f.Broadcast(accessSpawn{Entity: uint64(public.ID())})
 	f.Tick()
 	assert.Equal(t, []string{"access_spawn"}, f.received("bob"))
 }
@@ -723,9 +731,10 @@ func TestSyncFrameLayoutGolden(t *testing.T) {
 	f.admitted["dave"] = true
 	f.Tick()
 	require.Equal(t, time.Unix(2, 0), f.Timestamp(), "dave's baseline is at 2,000 ms")
-	require.Less(t, uint32(e.ID()), uint32(128))
+	require.Greater(t, uint64(e.ID()), uint64(math.MaxUint32))
 	require.Less(t, e.SyncID().Incarnation, uint64(128))
-	ref := []byte{0x92, byte(e.ID()), byte(e.SyncID().Incarnation)}
+	ref := binary.BigEndian.AppendUint64([]byte{0x92, 0xcf}, uint64(e.ID()))
+	ref = append(ref, byte(e.SyncID().Incarnation))
 	bin := func(t *testing.T, component any) []byte {
 		t.Helper()
 

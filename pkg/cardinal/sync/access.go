@@ -45,7 +45,7 @@ type Target struct {
 	command.Idempotent
 
 	TargetSession     string
-	TargetEntity      uint32
+	TargetEntity      uint64
 	TargetIncarnation uint64
 }
 

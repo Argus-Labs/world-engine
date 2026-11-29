@@ -296,9 +296,9 @@ func TestSyncSubscriptionsRaceTheTick(t *testing.T) {
 
 	w.Tick()
 
-	want := map[uint32]syncstate.ID{}
+	want := map[uint64]syncstate.ID{}
 	for _, e := range live {
-		want[uint32(e.ID())] = e.SyncID()
+		want[uint64(e.ID())] = e.SyncID()
 	}
 
 	for _, sub := range final {
@@ -310,7 +310,7 @@ func TestSyncSubscriptionsRaceTheTick(t *testing.T) {
 
 // checkSyncStream replays one subscriber's sync frames with the client's checks and returns
 // what the last stream holds.
-func checkSyncStream(t *testing.T, w *TestWorld, sub *streamSubscriber) (map[uint32]syncstate.ID, bool) {
+func checkSyncStream(t *testing.T, w *TestWorld, sub *streamSubscriber) (map[uint64]syncstate.ID, bool) {
 	t.Helper()
 
 	client := newSyncClient(w.SyncContract())
@@ -327,7 +327,7 @@ func checkSyncStream(t *testing.T, w *TestWorld, sub *streamSubscriber) (map[uin
 		require.NoError(t, err)
 	}
 
-	held := map[uint32]syncstate.ID{}
+	held := map[uint64]syncstate.ID{}
 	for n, r := range client.held {
 		held[n] = client.id(r.Ref)
 	}

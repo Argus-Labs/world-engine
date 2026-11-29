@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/event"
 	syncstate "github.com/argus-labs/world-engine/pkg/cardinal/sync"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
@@ -95,8 +96,8 @@ type syncClient struct {
 	sequence    uint64
 	time        uint64                      // the stream's server time: its frames' Times added up
 	heartbeat   uint64                      // the stream's promise, in ms; 0: none
-	held        map[uint32]syncstate.Record // by entity, as a whole record would carry it
-	access      map[uint32]syncstate.Access
+	held        map[uint64]syncstate.Record // by entity, as a whole record would carry it
+	access      map[uint64]syncstate.Access
 }
 
 func newSyncClient(contract syncstate.Contract) *syncClient {
@@ -114,7 +115,7 @@ func newSyncClient(contract syncstate.Contract) *syncClient {
 }
 
 func (c *syncClient) clear() {
-	c.held, c.access = map[uint32]syncstate.Record{}, map[uint32]syncstate.Access{}
+	c.held, c.access = map[uint64]syncstate.Record{}, map[uint64]syncstate.Access{}
 }
 
 // holds reports whether the client holds the lifetime id.
@@ -163,7 +164,7 @@ func (c *syncClient) apply(f syncstate.Frame) (bool, error) {
 		return nil
 	}
 
-	removed, recorded := map[uint32]bool{}, map[syncstate.Ref]bool{}
+	removed, recorded := map[uint64]bool{}, map[syncstate.Ref]bool{}
 	for _, r := range f.Removed {
 		if h, ok := held[r.Entity]; !ok || h.Ref != r || removed[r.Entity] {
 			return false, fmt.Errorf("removes %v, which it does not hold", r)
@@ -432,7 +433,8 @@ func TestSyncReuseAndStateMirrorDiffs(t *testing.T) {
 
 	frame := only()
 
-	require.Equal(t, entity.ID(), next.ID())
+	require.Equal(t, ecs.EntityIndex(entity.ID()), ecs.EntityIndex(next.ID()))
+	require.NotEqual(t, entity.ID(), next.ID())
 	require.NotEqual(t, first.Ref, refOf(next))
 	require.Equal(t, []syncstate.Ref{first.Ref}, frame.Removed)
 	require.Equal(t, refOf(next), frame.Records[0].Ref)
@@ -536,7 +538,7 @@ func TestSyncMetadataWithoutEnableKeepsLegacyEventDelivery(t *testing.T) {
 	sub := openStream(t, w.service, "balance", "hurt", "access_spawn")
 	e := w.Create[syncAvatar]()
 	w.SendTo("balance", syncHurt{Amount: 3})
-	w.SendTo("balance", accessSpawn{Entity: uint32(e.ID())})
+	w.SendTo("balance", accessSpawn{Entity: uint64(e.ID())})
 	w.Tick()
 	require.Len(t, sub.queue, 2)
 	require.Equal(t, "hurt", sub.queue[0].response.GetEvent().GetName())
@@ -706,4 +708,86 @@ func TestSyncComponentIndexIsContractOrder(t *testing.T) {
 	}
 
 	require.Equal(t, []string{"Zeta", "alpha", "beta"}, names)
+}
+
+func TestSyncSameTickDestroyAndRespawnAtSameIndex(t *testing.T) {
+	f := newAccessFixture(t, "alice")
+	client := newSyncClient(f.SyncContract())
+
+	e1 := f.Create[syncAvatar]()
+	e1.Set(syncHealth{HP: 10, MaxHP: 10})
+	f.Tick()
+
+	for _, fr := range syncFrames(t, f.subs["alice"]) {
+		_, err := client.apply(fr)
+		require.NoError(t, err)
+	}
+
+	// Re-open with baseline verified, then destroy e1 and respawn e2 at the exact same index in one tick.
+	f.connect(t, "bob")
+	f.admitted["bob"] = true
+	f.Tick()
+
+	bobClient := newSyncClient(f.SyncContract())
+	for _, fr := range syncFrames(t, f.subs["bob"]) {
+		_, err := bobClient.apply(fr)
+		require.NoError(t, err)
+	}
+
+	require.True(t, bobClient.holds(e1.SyncID()))
+
+	id1 := e1.SyncID()
+	ref1 := refOf(e1)
+	idx1 := ecs.EntityIndex(e1.ID())
+
+	require.True(t, e1.Destroy())
+
+	e2 := f.Create[syncAvatar]()
+	e2.Set(syncHealth{HP: 20, MaxHP: 20})
+	require.Equal(t, idx1, ecs.EntityIndex(e2.ID()), "respawned entity reuses index 0")
+	require.NotEqual(t, e1.ID(), e2.ID(), "respawned entity has a newer generation")
+	f.Tick()
+
+	frames := syncFrames(t, f.subs["bob"])
+	require.Len(t, frames, 1)
+	require.Equal(t, []syncstate.Ref{ref1}, frames[0].Removed)
+	require.Len(t, frames[0].Records, 1)
+	require.Equal(t, refOf(e2), frames[0].Records[0].Ref)
+	require.Equal(t, []syncstate.Grant{{Ref: refOf(e2), Access: syncstate.View}}, frames[0].Access)
+
+	_, err := bobClient.apply(frames[0])
+	require.NoError(t, err)
+	require.False(t, bobClient.holds(id1))
+	require.True(t, bobClient.holds(e2.SyncID()))
+}
+
+func TestSyncSameTickGroupDestroyAndRespawnFailsClosed(t *testing.T) {
+	f := newAccessFixture(t, "alice", "bob")
+
+	g1 := f.Create[accessTeam]()
+	g1.Set(syncstate.Group{Players: players("alice")})
+
+	e := f.Create[syncAvatar]()
+	e.Set(syncstate.Viewers{Groups: groupIDs(g1.ID())})
+	f.Tick()
+
+	fr := f.frame(t, "alice")
+	require.Len(t, fr.Records, 1)
+	require.Equal(t, refOf(e), fr.Records[0].Ref)
+	f.quiet(t, "bob")
+
+	// Destroy g1 and respawn g2 at the same table index with bob added: e still points at g1's
+	// generational ID, so alice loses visibility and bob must never gain visibility.
+	idx1 := ecs.EntityIndex(g1.ID())
+	require.True(t, g1.Destroy())
+
+	g2 := f.Create[accessTeam]()
+	g2.Set(syncstate.Group{Players: players("alice", "bob")})
+	require.Equal(t, idx1, ecs.EntityIndex(g2.ID()), "respawned group reuses index")
+	require.NotEqual(t, g1.ID(), g2.ID(), "respawned group has a newer generation")
+	f.Tick()
+
+	fr = f.frame(t, "alice")
+	require.Equal(t, []syncstate.Ref{refOf(e)}, fr.Removed)
+	f.quiet(t, "bob")
 }

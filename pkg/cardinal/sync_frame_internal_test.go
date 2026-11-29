@@ -35,7 +35,7 @@ func TestSyncAppendFrameMatchesReflectiveEncoding(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
 	num := func() uint64 { return widths[rng.IntN(len(widths))] }
 	ref := func() syncstate.Ref {
-		return syncstate.Ref{Entity: uint32(num()), Incarnation: num()}
+		return syncstate.Ref{Entity: num(), Incarnation: num()}
 	}
 	raw := func() msgpack.RawMessage {
 		return syncstate.Encode(syncstate.Patch{Ref: ref(), Revision: num(), Dropped: []uint16{uint16(rng.Uint32())}})
@@ -127,7 +127,7 @@ func BenchmarkSyncFrameAssembly(b *testing.B) {
 	var d syncDelta
 	for n := range 2600 {
 		d.patches = append(d.patches, syncstate.AppendPatch(nil, syncstate.Patch{
-			Ref: syncstate.Ref{Entity: uint32(n), Incarnation: 1}, Revision: 1000,
+			Ref: syncstate.Ref{Entity: uint64(n), Incarnation: 1}, Revision: 1000,
 			Changed: []syncstate.Value{{Component: 3, Data: data}},
 		}))
 	}

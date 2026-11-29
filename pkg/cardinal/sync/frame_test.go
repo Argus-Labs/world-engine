@@ -72,7 +72,7 @@ func TestAppendRecordAndPatchMatchReflectiveEncoding(t *testing.T) {
 	binLens := []int{-1, 0, 1, 255, 256, 65535, 65536}
 	rng := rand.New(rand.NewPCG(3, 4))
 	num := func() uint64 { return widths[rng.IntN(len(widths))] }
-	ref := func() syncstate.Ref { return syncstate.Ref{Entity: uint32(num()), Incarnation: num()} }
+	ref := func() syncstate.Ref { return syncstate.Ref{Entity: num(), Incarnation: num()} }
 	val := func(i int) syncstate.Value {
 		var data []byte
 
@@ -131,7 +131,7 @@ func TestAppendFrameMatchesReflectiveEncoding(t *testing.T) {
 	widths := []uint64{0, 1, 127, 128, 255, 256, 65535, 65536, math.MaxUint32, math.MaxUint32 + 1, math.MaxUint64}
 	rng := rand.New(rand.NewPCG(5, 6))
 	num := func() uint64 { return widths[rng.IntN(len(widths))] }
-	ref := func() syncstate.Ref { return syncstate.Ref{Entity: uint32(num()), Incarnation: num()} }
+	ref := func() syncstate.Ref { return syncstate.Ref{Entity: num(), Incarnation: num()} }
 
 	for i := range 100 {
 		rf := syncstate.RawFrame{

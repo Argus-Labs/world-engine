@@ -40,23 +40,24 @@ func (b *bitset) or(o bitset) {
 	}
 }
 
-// entitySet is a set of entity IDs whose iteration costs its size, not its capacity.
-type entitySet struct {
+// indexSet is a set of dense entity indices whose iteration costs its size, not its capacity.
+type indexSet struct {
 	in   bitset
-	list []EntityID
+	list []uint32
 }
 
-func (s *entitySet) add(n EntityID) {
-	if !s.in.has(int(n)) {
-		s.in.put(int(n), true)
-		s.list = append(s.list, n)
+func (s *indexSet) add(idx uint32) {
+	i := int(idx)
+	if !s.in.has(i) {
+		s.in.put(i, true)
+		s.list = append(s.list, idx)
 	}
 }
 
-func (s *entitySet) take() []EntityID {
+func (s *indexSet) take() []uint32 {
 	out := s.list
-	for _, n := range out {
-		s.in.put(int(n), false)
+	for _, idx := range out {
+		s.in.put(int(idx), false)
 	}
 
 	s.list = nil

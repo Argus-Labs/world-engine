@@ -148,7 +148,7 @@ func TestSyncAdmitPredicateCachedAcrossDispatchEvents(t *testing.T) {
 	admitCalls = 0
 
 	for range 10 {
-		w.Broadcast(accessSpawn{Entity: uint32(e.ID())})
+		w.Broadcast(accessSpawn{Entity: uint64(e.ID())})
 	}
 
 	w.Tick()

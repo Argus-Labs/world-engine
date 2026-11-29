@@ -60,17 +60,34 @@ func (w *World) Identity(eid EntityID) (string, uint64) {
 // Session returns the session every lifetime Identity returns belongs to; "" before Observe.
 func (w *World) Session() string { return w.state.session }
 
+// EntityIndex returns an entity ID's table index, stripping its generation.
+func EntityIndex(id EntityID) uint32 { return id.index() }
+
+// LiveEntityAt returns the live entity occupying table index, if any.
+func (w *World) LiveEntityAt(index uint32) (EntityID, bool) {
+	if uint64(index) >= uint64(len(w.state.entityArch)) {
+		return 0, false
+	}
+
+	record := w.state.entityArch[index]
+	if record.archetype == noArchetype {
+		return 0, false
+	}
+
+	return newEntityID(index, record.generation), true
+}
+
 // ReadObserved encodes each component in cids that eid holds and passes its index in cids and
 // encoded bytes to fn, in cids order. The caller owns data. Call only on the tick goroutine.
 func (w *World) ReadObserved(eid EntityID, cids []ComponentID, fn func(index int, data []byte)) error {
-	aid, ok := w.state.entityArch.get(eid)
+	aid, ok := w.state.archetypeOf(eid)
 	if !ok {
 		return ErrEntityNotFound
 	}
 
 	arch := w.state.archetypes[aid]
 
-	row, ok := arch.rows.get(eid)
+	row, ok := arch.rows.get(eid.index())
 	if !ok {
 		return ErrEntityNotFound
 	}

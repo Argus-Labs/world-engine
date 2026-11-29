@@ -38,7 +38,6 @@ func (e *syncEntry) ref() syncstate.Ref { return syncstate.RefOf(e.id) }
 // syncTransition is one entity's tick transition. It carries the entry it replaces, so what each
 // reader held before is derived from it and no per-reader rows are stored.
 type syncTransition struct {
-	entity   EntityID
 	old, now *syncEntry // nil: no entry
 	// patch moves a reader holding old to now, encoded once for every such reader. It is set
 	// when now is a later revision of the same lifetime.
@@ -56,12 +55,12 @@ type syncPublisher struct {
 	authorities ecs.ComponentID
 	fingerprint string
 
-	dirty       entitySet // entities whose synced components or access lists changed
-	dirtyGroups entitySet // entities whose sync.Group changed or was destroyed
-	groupsReset bool      // true on init or after world reset/restore: rescan sync.Group entities once
+	dirty       indexSet              // entity table indices whose synced components or access lists changed
+	dirtyGroups map[EntityID]struct{} // full entity IDs whose sync.Group changed or was destroyed
+	groupsReset bool                  // true on init or after world reset/restore: rescan sync.Group entities once
 
-	entries         []*syncEntry // by entity ID
-	pos             []int        // by entity ID: its index in its policy's entities
+	entries         []*syncEntry // by entity table index
+	pos             []int        // by entity table index: its index in its policy's entities
 	groups          map[EntityID]*syncGroup
 	policies        map[string]*syncPolicy
 	publicPolicy    *syncPolicy
@@ -88,39 +87,43 @@ func (p *syncPublisher) isAdmitted(player string) bool {
 	return allowed
 }
 
-func (p *syncPublisher) entry(n EntityID) *syncEntry {
-	if int(n) < len(p.entries) {
-		return p.entries[n]
+func (p *syncPublisher) entryAt(idx uint32) *syncEntry {
+	if uint64(idx) < uint64(len(p.entries)) {
+		return p.entries[idx]
 	}
 
 	return nil
 }
 
+func (p *syncPublisher) entry(n EntityID) *syncEntry {
+	return p.entryAt(ecs.EntityIndex(n))
+}
+
 // put is the only writer of entries, so it is the only writer of policy.entities.
-func (p *syncPublisher) put(n EntityID, now *syncEntry) {
-	for len(p.entries) <= int(n) {
+func (p *syncPublisher) put(idx uint32, now *syncEntry) {
+	for uint64(len(p.entries)) <= uint64(idx) {
 		p.entries = append(p.entries, nil)
 		p.pos = append(p.pos, 0)
 	}
 
-	old := p.entries[n]
+	old := p.entries[idx]
 	if old != nil && (now == nil || now.policy != old.policy) {
-		list, i := old.policy.entities, p.pos[n]
+		list, i := old.policy.entities, p.pos[idx]
 		last := list[len(list)-1]
 		list[i], p.pos[last] = last, i
 		old.policy.entities = list[:len(list)-1]
 	}
 
 	if now != nil && (old == nil || now.policy != old.policy) {
-		p.pos[n] = len(now.policy.entities)
-		now.policy.entities = append(now.policy.entities, n)
+		p.pos[idx] = len(now.policy.entities)
+		now.policy.entities = append(now.policy.entities, idx)
 	}
 
-	p.entries[n] = now
+	p.entries[idx] = now
 }
 
-// observe records which entities or group entities to look at again. It runs inside ECS writes, so
-// it reads nothing from the world.
+// observe records which entity indices or group entities to look at again. It runs inside ECS
+// writes, so it reads nothing from the world.
 func (p *syncPublisher) observe(m ecs.Mutation) {
 	if p.admit == nil {
 		return
@@ -128,24 +131,24 @@ func (p *syncPublisher) observe(m ecs.Mutation) {
 
 	switch m.Kind {
 	case ecs.Reset:
-		for n, e := range p.entries {
+		for idx, e := range p.entries {
 			if e != nil {
-				p.dirty.add(EntityID(n))
+				p.dirty.add(uint32(idx))
 			}
 		}
 
 		p.groupsReset = true
 	case ecs.Created:
-		p.dirty.add(m.Entity)
+		p.dirty.add(ecs.EntityIndex(m.Entity))
 	case ecs.Destroyed:
-		p.dirty.add(m.Entity)
+		p.dirty.add(ecs.EntityIndex(m.Entity))
 
 		if _, held := p.groups[m.Entity]; held {
-			p.dirtyGroups.add(m.Entity)
+			p.dirtyGroups[m.Entity] = struct{}{}
 		}
 	case ecs.ComponentSet, ecs.ComponentAdded, ecs.ComponentRemoved:
 		if m.Component == p.group {
-			p.dirtyGroups.add(m.Entity)
+			p.dirtyGroups[m.Entity] = struct{}{}
 			return
 		}
 
@@ -154,7 +157,7 @@ func (p *syncPublisher) observe(m ecs.Mutation) {
 			return
 		}
 
-		p.dirty.add(m.Entity)
+		p.dirty.add(ecs.EntityIndex(m.Entity))
 	}
 }
 
@@ -168,28 +171,37 @@ func (p *syncPublisher) lifetime(w *World, n EntityID) (syncstate.ID, bool) {
 	return e.SyncID(), true
 }
 
-// capture builds the tick's transitions for every dirty entity whose entry differs from its last
-// published one. Marking too much dirty is always safe: an equal entry publishes nothing.
+// capture builds the tick's transitions for every dirty entity index whose entry differs from its
+// last published one. Marking too much dirty is always safe: an equal entry publishes nothing.
 func (p *syncPublisher) capture(w *World) []syncTransition {
 	p.refreshGroups(w)
 
-	ids := p.dirty.take()
-	if len(ids) == 0 {
+	indices := p.dirty.take()
+	if len(indices) == 0 {
 		return nil
 	}
 
-	slices.Sort(ids)
-	ids = slices.Compact(ids)
+	slices.Sort(indices)
 
 	var out []syncTransition
 
-	for _, n := range ids {
-		old := p.entry(n)
+	for _, idx := range indices {
+		old := p.entryAt(idx)
 
-		id, synced := p.lifetime(w, n)
+		var (
+			id     syncstate.ID
+			synced bool
+		)
+
+		liveEntity, alive := w.world.LiveEntityAt(idx)
+		if alive {
+			id, synced = p.lifetime(w, liveEntity)
+		}
+
 		if old != nil && (!synced || id != old.id) { // gone or replaced
-			out = append(out, syncTransition{entity: n, old: old})
-			p.put(n, nil)
+			out = append(out, syncTransition{old: old})
+
+			p.put(idx, nil)
 
 			old = nil
 		}
@@ -198,9 +210,9 @@ func (p *syncPublisher) capture(w *World) []syncTransition {
 			continue
 		}
 
-		now := p.read(w, n, id, old)
+		now := p.read(w, liveEntity, id, old)
 
-		t := syncTransition{entity: n, old: old, now: now}
+		t := syncTransition{old: old, now: now}
 		switch {
 		case old == nil:
 			now.revision = 1
@@ -217,7 +229,7 @@ func (p *syncPublisher) capture(w *World) []syncTransition {
 			now.record = encodeRecord(now)
 		}
 
-		p.put(n, now)
+		p.put(idx, now)
 
 		out = append(out, t)
 	}

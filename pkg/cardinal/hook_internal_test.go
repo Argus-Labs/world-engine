@@ -119,7 +119,7 @@ func TestHook_AudiencesNarrowTogetherWithSync(t *testing.T) {
 		f.received(player)
 	}
 
-	f.during(func(w *World) { w.Broadcast(accessSpawn{Entity: uint32(avatar.ID())}) })
+	f.during(func(w *World) { w.Broadcast(accessSpawn{Entity: uint64(avatar.ID())}) })
 
 	assert.NotContains(t, f.received("alice"), "access_spawn", "sync admits alice, the other audience does not")
 	assert.Contains(t, f.received("bob"), "access_spawn", "both admit bob")

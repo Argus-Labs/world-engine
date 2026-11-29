@@ -78,23 +78,23 @@ func (propShardOnly) Name() string { return "prop_shard_only" }
 type propSpawn struct {
 	syncstate.Event
 
-	Entity uint32
+	Entity uint64
 	N      int
 }
 
 func (propSpawn) Name() string         { return "prop_spawn" }
-func (e propSpawn) SyncEntity() uint32 { return e.Entity }
+func (e propSpawn) SyncEntity() uint64 { return e.Entity }
 
 type propHit struct {
 	syncstate.Event
 	syncstate.Occurrence
 
-	Entity uint32
+	Entity uint64
 	N      int
 }
 
 func (propHit) Name() string         { return "prop_hit" }
-func (e propHit) SyncEntity() uint32 { return e.Entity }
+func (e propHit) SyncEntity() uint64 { return e.Entity }
 
 var propPlayers = []string{"alice", "bob", "carol", "dave"}
 
@@ -809,7 +809,7 @@ func (s *propSim) sendCommands() {
 				target.Session = "elsewhere"
 			}
 		} else {
-			target = syncstate.ID{Entity: uint32(s.rng.IntN(propMaxEntities))}
+			target = syncstate.ID{Entity: uint64(s.rng.IntN(propMaxEntities))}
 		}
 
 		n := EntityID(target.Entity)
@@ -1129,12 +1129,12 @@ func (s *propSim) checkReplicas() {
 	for _, r := range s.readers {
 		open := r.sub != nil && r.subscribed && r.admitted
 
-		want := map[uint32]propHeld{}
+		want := map[uint64]propHeld{}
 		if open {
 			want = s.expectedHeld(r.name, groups)
 		}
 
-		got := map[uint32]propHeld{}
+		got := map[uint64]propHeld{}
 		for k, rec := range r.client.held {
 			got[k] = s.decode(r, rec)
 			// What it holds, patches merged, is the record a baseline would send it now.
@@ -1164,8 +1164,8 @@ func (s *propSim) checkReplicas() {
 }
 
 // expectedHeld is what an open reader should hold: every live entity the truth grants it, with its values.
-func (s *propSim) expectedHeld(player string, groups map[EntityID][]string) map[uint32]propHeld {
-	want := map[uint32]propHeld{}
+func (s *propSim) expectedHeld(player string, groups map[EntityID][]string) map[uint64]propHeld {
+	want := map[uint64]propHeld{}
 
 	for _, n := range s.w.World.world.LiveEntityIDs() {
 		a := s.truth(player, n, groups)
@@ -1184,7 +1184,7 @@ func (s *propSim) expectedHeld(player string, groups map[EntityID][]string) map[
 			h.tag, h.hasTag = e.Get[propTag]().T, true
 		}
 
-		want[uint32(n)] = h
+		want[uint64(n)] = h
 	}
 
 	return want
@@ -1202,10 +1202,14 @@ func (s *propSim) checkAuthorityOf(midTick bool) {
 				want = append(want, n)
 			}
 
-			if e := s.w.sync.entry(n); r.admitted && e != nil && e.policy.access(r.name) == syncstate.Authority {
+			if e := s.w.sync.entry(n); r.admitted && e != nil && e.id == s.w.Entity(n).SyncID() &&
+				e.policy.access(r.name) == syncstate.Authority {
 				published = append(published, n)
 			}
 		}
+
+		slices.Sort(want)
+		slices.Sort(published)
 
 		for e := range s.w.AuthorityOf(r.name) {
 			got = append(got, e.ID())

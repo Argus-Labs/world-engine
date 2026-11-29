@@ -97,7 +97,7 @@ func TestSyncMultipleUnrelatedComponents(t *testing.T) {
 	held := func(e Entity) syncstate.Record {
 		t.Helper()
 
-		h, ok := client.held[uint32(e.ID())]
+		h, ok := client.held[uint64(e.ID())]
 		require.True(t, ok)
 
 		return h

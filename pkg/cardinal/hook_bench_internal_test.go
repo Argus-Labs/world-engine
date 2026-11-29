@@ -32,7 +32,7 @@ func (s hookBenchEmitter) Run(w *World) {
 	}
 
 	for range s.spawns {
-		w.Broadcast(accessSpawn{Entity: uint32(*s.about)})
+		w.Broadcast(accessSpawn{Entity: uint64(*s.about)})
 	}
 }
 

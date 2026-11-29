@@ -69,7 +69,7 @@ type syncPolicy struct {
 	singleOwner string          // fast path: no sync.Viewers, single authority player, no groups
 	view        bitset          // slots named by viewers
 	auth        bitset          // slots named by authorities
-	entities    []EntityID      // entities whose current entry uses this policy
+	entities    []uint32        // entity table indices whose current entry uses this policy
 }
 
 // words returns one word of "may view" and "has authority", indexed by slot.
@@ -350,7 +350,7 @@ func (p *syncPublisher) mask(bits *bitset, l *syncList, resolved resolvedList) {
 // to a scan only after a world reset or restore. An unchanged group keeps its pointer, so policies
 // referencing it stay current. Only entities of policies referencing a replaced group are rechecked.
 func (p *syncPublisher) refreshGroups(w *World) {
-	if !p.groupsReset && len(p.dirtyGroups.list) == 0 {
+	if !p.groupsReset && len(p.dirtyGroups) == 0 {
 		return
 	}
 
@@ -365,7 +365,7 @@ func (p *syncPublisher) refreshGroups(w *World) {
 
 func (p *syncPublisher) reloadAllGroups(w *World) {
 	p.groupsReset = false
-	p.dirtyGroups.take()
+	clear(p.dirtyGroups)
 
 	next := map[EntityID]*syncGroup{}
 
@@ -384,7 +384,10 @@ func (p *syncPublisher) reloadAllGroups(w *World) {
 }
 
 func (p *syncPublisher) refreshDirtyGroups(w *World) {
-	for _, gid := range p.dirtyGroups.take() {
+	gids := slices.Sorted(maps.Keys(p.dirtyGroups))
+	clear(p.dirtyGroups)
+
+	for _, gid := range gids {
 		e := w.Entity(gid)
 		if !e.Alive() || !e.Has[syncstate.Group]() {
 			delete(p.groups, gid)
@@ -408,8 +411,8 @@ func (p *syncPublisher) invalidateStalePolicies() {
 		}
 
 		if pol.stale {
-			for _, n := range pol.entities {
-				p.dirty.add(n)
+			for _, idx := range pol.entities {
+				p.dirty.add(idx)
 			}
 		}
 	}

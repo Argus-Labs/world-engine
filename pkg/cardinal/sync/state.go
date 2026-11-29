@@ -13,15 +13,15 @@ type Entity struct{}
 
 func (Entity) Name() string { return "sync" }
 
-// ID names one entity lifetime. Numeric entity IDs alone can be reused.
+// ID names one entity lifetime. Numeric entity IDs alone can be reused across world resets.
 type ID struct {
 	Session     string
-	Entity      uint32
+	Entity      uint64
 	Incarnation uint64
 }
 
 // Event carries the identity of a game occurrence or spawn. Its containing payload supplies
-// SyncEntity() uint32. Cardinal stamps it when first emitted, before a numeric ID can be reused.
+// SyncEntity() uint64. Cardinal stamps it when first emitted, before a numeric ID can be reused.
 type Event struct {
 	SyncSession     string
 	SyncIncarnation uint64
@@ -37,7 +37,7 @@ func (e *Event) SetSyncIdentity(id ID) {
 }
 
 // SyncIdentity returns the stamped lifetime of the entity numbered entity.
-func (e *Event) SyncIdentity(entity uint32) ID {
+func (e *Event) SyncIdentity(entity uint64) ID {
 	return ID{Session: e.SyncSession, Entity: entity, Incarnation: e.SyncIncarnation}
 }
 

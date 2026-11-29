@@ -148,3 +148,31 @@ func TestReadObserved_DirectComponentIDsInOrder(t *testing.T) {
 
 	assert.ErrorIs(t, w.ReadObserved(EntityID(999), []ComponentID{cidA}, func(int, []byte) {}), ErrEntityNotFound)
 }
+
+func TestLiveEntityAt_TracksGenerationAcrossReuse(t *testing.T) {
+	t.Parallel()
+
+	w := NewWorld()
+
+	_, ok := w.LiveEntityAt(0)
+	assert.False(t, ok, "empty table has no entity at index 0")
+
+	first := w.Create()
+	idx := EntityIndex(first)
+	got, ok := w.LiveEntityAt(idx)
+	require.True(t, ok)
+	assert.Equal(t, first, got)
+
+	require.True(t, w.Destroy(first))
+
+	_, ok = w.LiveEntityAt(idx)
+	assert.False(t, ok, "destroyed slot reports absent")
+
+	second := w.Create()
+	assert.Equal(t, idx, EntityIndex(second), "min-heap reuses freed index")
+	assert.NotEqual(t, first, second, "reused index advances generation")
+
+	got, ok = w.LiveEntityAt(idx)
+	require.True(t, ok)
+	assert.Equal(t, second, got)
+}

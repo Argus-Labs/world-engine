@@ -28,9 +28,9 @@ func (p *syncPublisher) check() {
 			"sync policy %q kept with %d entities, stale=%v", key, len(pol.entities), pol.stale)
 
 		indexed += len(pol.entities)
-		for _, n := range pol.entities {
-			assert.That(p.entry(n) != nil && p.entry(n).policy == pol,
-				"sync policy %q lists entity %d, which does not use it", key, n)
+		for _, idx := range pol.entities {
+			assert.That(p.entryAt(idx) != nil && p.entryAt(idx).policy == pol,
+				"sync policy %q lists entity index %d, which does not use it", key, idx)
 		}
 
 		p.forSeated(func(slot int, player string) {

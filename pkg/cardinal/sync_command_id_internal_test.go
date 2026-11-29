@@ -268,7 +268,7 @@ func TestSyncCommandIDSurvivesTheWireEncoding(t *testing.T) {
 			require.NoError(t, e.EncodeString("TargetSession"))
 			require.NoError(t, e.EncodeString(stale.Session))
 			require.NoError(t, e.EncodeString("TargetEntity"))
-			require.NoError(t, e.EncodeUint(uint64(stale.Entity)))
+			require.NoError(t, e.EncodeUint(stale.Entity))
 			require.NoError(t, e.EncodeString("TargetIncarnation"))
 			require.NoError(t, e.EncodeUint(stale.Incarnation))
 			require.NoError(t, e.EncodeString("CommandID"))

@@ -55,7 +55,7 @@ type Open struct {
 type Ref struct {
 	_msgpack struct{} `msgpack:",as_array"` //nolint:unused // msgpack reads the tag: encode as an array
 
-	Entity      uint32
+	Entity      uint64
 	Incarnation uint64
 }
 
@@ -155,7 +155,7 @@ func Encode(v any) []byte {
 // stands for: an array in field order and the smallest integer encodings. An empty list is written
 // as nil. Records and patches are copied as encoded once at capture.
 func AppendFrame(b []byte, f RawFrame) []byte {
-	const refMax, grantMax = 1 + 5 + 9, 1 + (1 + 5 + 9) + 1 // [entity, incarnation], [ref, access]
+	const refMax, grantMax = 1 + 9 + 9, 1 + (1 + 9 + 9) + 1 // [entity, incarnation], [ref, access]
 
 	size := 1 + max(1, len(f.Open)) + 3*9 + 4*5 + len(f.Removed)*refMax + len(f.Access)*grantMax
 	for _, raw := range f.Records {
@@ -197,7 +197,7 @@ func AppendFrame(b []byte, f RawFrame) []byte {
 // AppendRecord appends one encoded Record to b, byte for byte identical to Encode(rec) when empty
 // slices are nil.
 func AppendRecord(b []byte, rec Record) []byte {
-	const headerMax = 1 + (1 + 5 + 9) + 9 + 5 // [ref, revision, components]
+	const headerMax = 1 + (1 + 9 + 9) + 9 + 5 // [ref, revision, components]
 
 	size := headerMax + valuesSize(rec.Components)
 	b = slices.Grow(b, size)
@@ -212,7 +212,7 @@ func AppendRecord(b []byte, rec Record) []byte {
 // AppendPatch appends one encoded Patch to b, byte for byte identical to Encode(patch) when empty
 // slices are nil.
 func AppendPatch(b []byte, patch Patch) []byte {
-	const headerMax = 1 + (1 + 5 + 9) + 9 + 5 + 5 // [ref, revision, changed, dropped]
+	const headerMax = 1 + (1 + 9 + 9) + 9 + 5 + 5 // [ref, revision, changed, dropped]
 
 	size := headerMax + valuesSize(patch.Changed) + len(patch.Dropped)*3
 	b = slices.Grow(b, size)
@@ -259,7 +259,7 @@ func appendRaw(b []byte, list []msgpack.RawMessage) []byte {
 }
 
 func appendRef(b []byte, ref Ref) []byte {
-	return appendUint(appendUint(append(b, msgpcode.FixedArrayLow|2), uint64(ref.Entity)), ref.Incarnation)
+	return appendUint(appendUint(append(b, msgpcode.FixedArrayLow|2), ref.Entity), ref.Incarnation)
 }
 
 // appendBin appends raw bytes in their smallest MessagePack binary encoding, or nil for a nil slice.
