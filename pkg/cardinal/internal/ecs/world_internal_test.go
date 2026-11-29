@@ -9,19 +9,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// -------------------------------------------------------------------------------------------------
-// Model-based fuzzing world lifecycle operations
-// -------------------------------------------------------------------------------------------------
-// This test verifies World lifecycle correctness by applying random sequences of Tick and Reset
-// operations and comparing the observed execution order against the fixed sequential model.
-// -------------------------------------------------------------------------------------------------
-
 func TestWorld_ModelFuzz(t *testing.T) {
 	t.Parallel()
 	prng := testutils.NewRand(t)
 
 	world := NewWorld()
-	_, err := world.RegisterSystemEvent[testutils.SimpleSystemEvent]()
+	evQueue, err := world.RegisterSystemEvent[testutils.SimpleSystemEvent]()
 	require.NoError(t, err)
 
 	numInitSystems := prng.IntN(5) + 1
@@ -42,63 +35,51 @@ func TestWorld_ModelFuzz(t *testing.T) {
 	expectedTickOrder := make([]string, 0)
 	tickOrder := make([]string, 0)
 
-	for _, hook := range []Phase{PreUpdate, Update, PostUpdate} {
+	for _, phase := range []Phase{PreUpdate, Update, PostUpdate} {
 		numSystems := prng.IntN(5) + 1
 		for systemID := range numSystems {
-			name := fmt.Sprintf("%d-%d", hook, systemID)
+			name := fmt.Sprintf("%d-%d", phase, systemID)
 			expectedTickOrder = append(expectedTickOrder, name)
 
-			world.systems[hook] = append(world.systems[hook], systemMetadata{
+			world.systems[phase] = append(world.systems[phase], systemMetadata{
 				name: name,
 				fn: func() {
 					tickOrder = append(tickOrder, name)
 
-					if hook == Update {
-						require.NoError(t, world.EmitSystemEvent(testutils.SimpleSystemEvent{Value: 1}))
+					if phase == Update {
+						evQueue.Emit(testutils.SimpleSystemEvent{Value: 1})
 					}
 				},
 			})
 		}
 	}
 
-	// Property: Init runs init systems exactly once and in registration order.
 	world.Init()
 	assert.Equal(t, expectedInitOrder, initOrder)
 
 	const (
-		opsMax  = 1 << 12 // 4096 operations
+		opsMax  = 1 << 12
 		opTick  = "tick"
 		opReset = "reset"
 	)
 
-	// Randomize operation weights.
 	operations := []string{opTick, opReset}
 	weights := testutils.RandOpWeights(prng, operations)
 
-	// Check the world against the sequential model by running the same lifecycle operations.
 	for range opsMax {
 		switch testutils.RandWeightedOp(prng, weights) {
 		case opTick:
 			tickOrder = tickOrder[:0]
 
 			world.Tick()
-
-			// Property: Tick runs systems in hook order and registration order.
 			assert.Equal(t, expectedTickOrder, tickOrder)
-
-			systemEvents, err := world.GetSystemEvents[testutils.SimpleSystemEvent]()
-			require.NoError(t, err)
-
-			// Property: system events are cleared after each tick.
-			assert.Empty(t, systemEvents, "system event should be cleared after tick")
+			assert.Empty(t, evQueue.Events(), "system event should be cleared after tick")
 
 		case opReset:
 			initOrder = initOrder[:0]
 
 			world.Reset()
 			world.Init()
-
-			// Property: Reset allows Init to re-run init systems in registration order.
 			assert.Equal(t, expectedInitOrder, initOrder)
 
 		default:

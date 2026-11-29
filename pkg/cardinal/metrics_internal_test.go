@@ -75,17 +75,18 @@ func attrs(kvs ...attribute.KeyValue) attribute.Distinct {
 
 // slowFirstTickSystem broadcasts one event per tick and holds its first tick past the tick interval.
 type slowFirstTickSystem struct {
-	delay time.Duration
-	runs  int
+	events Event[testutils.SimpleEvent]
+	delay  time.Duration
+	runs   int
 }
 
-func (s *slowFirstTickSystem) Run(w *World) {
+func (s *slowFirstTickSystem) Run(_ *World) {
 	if s.runs == 0 {
 		time.Sleep(s.delay)
 	}
 
 	s.runs++
-	w.Broadcast(testutils.SimpleEvent{Value: s.runs})
+	s.events.Broadcast(testutils.SimpleEvent{Value: s.runs})
 }
 
 // TestTickRecordsMetrics runs two ticks at 10 Hz, the first held past its 100ms budget, with one
@@ -106,8 +107,8 @@ func TestTickRecordsMetrics(t *testing.T) {
 	})
 	require.NoError(t, err)
 	w.RegisterCommand[testutils.SimpleCommand]()
-	w.RegisterEvent[testutils.SimpleEvent]()
-	w.RegisterSystem(&slowFirstTickSystem{delay: 150 * time.Millisecond})
+	events := w.RegisterEvent[testutils.SimpleEvent]()
+	w.RegisterSystem(&slowFirstTickSystem{events: events, delay: 150 * time.Millisecond})
 	w.init()
 
 	enqueueCommand := func() {

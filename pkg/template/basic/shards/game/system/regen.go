@@ -6,11 +6,12 @@ import (
 	"github.com/argus-labs/world-engine/pkg/cardinal"
 )
 
-type RegenSystem struct{}
+type RegenSystem struct {
+	Health cardinal.Component[component.Health]
+}
 
-func (s *RegenSystem) Run(w *cardinal.World) {
-	// Contains matches every entity with Health, whatever else it carries.
-	for health := range w.Contains[struct{ component.Health }]().Iter() {
-		health.Set(component.Health{HP: health.Get[component.Health]().HP + 10})
+func (s *RegenSystem) Run(_ *cardinal.World) {
+	for _, health := range s.Health.All() {
+		health.HP += 10
 	}
 }

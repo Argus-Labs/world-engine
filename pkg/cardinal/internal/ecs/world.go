@@ -1,7 +1,7 @@
 package ecs
 
 import (
-	"sync"
+	"math/bits"
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/assert"
@@ -13,14 +13,10 @@ import (
 // World represents the root ECS state.
 type World struct {
 	state               *worldState
-	initialized         bool                  // True once Init has completed; reset to false by Reset
-	systems             [4][]systemMetadata   // Systems for each hook (PreUpdate, Update, PostUpdate, Init)
-	systemEvents        systemEventManager    // Manages system events
-	onComponentRegister func(Component) error // Callback called when a component is registered
-
-	// searchSnapshots reuses IterEntities buffers so a search doesn't allocate once warm. A pool
-	// rather than one buffer keeps nested, interleaved, and concurrent read-only searches safe.
-	searchSnapshots sync.Pool
+	initialized         bool                              // True once Init has completed; reset to false by Reset
+	systems             [4][]systemMetadata               // Systems for each phase (PreUpdate, Update, PostUpdate, Init)
+	systemEvents        systemEventManager                // Manages system events
+	onComponentRegister func(name string, zero any) error // Callback invoked on component registration
 }
 
 // NewWorld creates a new World instance.
@@ -47,10 +43,8 @@ func (w *World) Init() {
 func (w *World) Tick() {
 	assert.That(w.initialized, "Tick called before initialization")
 
-	// Clear system events after each tick.
 	defer w.systemEvents.clear()
 
-	// Run the systems sequentially.
 	for _, phase := range []Phase{PreUpdate, Update, PostUpdate} {
 		for _, system := range w.systems[phase] {
 			system.fn()
@@ -64,7 +58,8 @@ func (w *World) ClearSystemEvents() {
 }
 
 // Reset clears the world state back to its initial empty state.
-// Components remain registered but all entities and archetypes are cleared.
+// Components remain registered (keeping caller Store handles valid) while all entities and
+// component instances are cleared.
 func (w *World) Reset() {
 	w.state.reset()
 	w.systemEvents.clear()
@@ -89,7 +84,7 @@ func (w *World) Schedules() []ScheduleInfo {
 	return schedules
 }
 
-// LiveEntityIDs returns the IDs that are currently present in the world.
+// LiveEntityIDs returns the IDs currently alive in the world in ascending entity-index order.
 // This exists only for testing helpers such as DST and e2e fuzzing.
 func (w *World) LiveEntityIDs() []EntityID {
 	w.state.mu.Lock()
@@ -97,18 +92,19 @@ func (w *World) LiveEntityIDs() []EntityID {
 
 	ids := make([]EntityID, 0)
 
-	for index, record := range w.state.entityArch {
-		if record.archetype == noArchetype {
+	for index, rec := range w.state.entities {
+		if !rec.alive {
 			continue
 		}
 
-		ids = append(ids, newEntityID(uint32(index), record.generation))
+		ids = append(ids, newEntityID(uint32(index), rec.generation))
 	}
 
 	return ids
 }
 
-func (w *World) OnComponentRegister(callback func(zero Component) error) {
+// OnComponentRegister sets the callback invoked when a component type is registered.
+func (w *World) OnComponentRegister(callback func(name string, zero any) error) {
 	w.onComponentRegister = callback
 }
 
@@ -124,11 +120,7 @@ func (w *World) ToProto() (*cardinalv1.WorldState, error) {
 // FromProto populates the World's state from a proto message.
 // This should only be called after the World has been properly initialized with components registered.
 func (w *World) FromProto(pb *cardinalv1.WorldState) error {
-	if err := w.state.fromProto(pb); err != nil {
-		return err
-	}
-
-	return nil
+	return w.state.fromProto(pb)
 }
 
 // EncodeState appends a serialized WorldState for test harnesses and serializability checks.
@@ -152,109 +144,78 @@ func (w *World) EncodeState(buf []byte) []byte {
 // -------------------------------------------------------------------------------------------------
 
 // CheckWorld checks structural ECS invariants that must always hold regardless of game logic.
-// It fails the test with a descriptive message on the first violation found.
 func (w *World) CheckWorld(t *testing.T) {
 	t.Helper()
 
 	ws := w.state
 
-	// Invariant: void archetype (index 0) always exists, has no components, and no columns.
-	require.NotEmpty(t, ws.archetypes, "archetypes array is empty (missing void archetype)")
-	require.Equal(t, 0, ws.archetypes[voidArchetypeID].components.Count(),
-		"void archetype has non-empty components bitmap")
-	require.Empty(t, ws.archetypes[voidArchetypeID].columns,
-		"void archetype has columns")
+	require.Len(t, ws.stores, int(ws.components.nextID), "stores len != components nextID")
 
-	// Collect all live entities from archetypes (ground truth).
-	liveEntities := make(map[EntityID]int)
-
-	for aid, arch := range ws.archetypes {
-		// Invariant: archetype ID matches its index in the array.
-		require.Equal(t, aid, arch.id, "archetype at index %d has id %d", aid, arch.id)
-
-		// Invariant: compCount matches components.Count() and len(columns).
-		require.Equal(t, arch.components.Count(), arch.compCount,
-			"archetype %d: compCount %d != components.Count() %d",
-			aid, arch.compCount, arch.components.Count())
-		require.Equal(t, len(arch.columns), arch.compCount,
-			"archetype %d: len(columns) %d != compCount %d",
-			aid, len(arch.columns), arch.compCount)
-
-		// Invariant: every column length matches entity count.
-		for _, col := range arch.columns {
-			require.Equal(t, len(arch.entities), col.len(),
-				"archetype %d: column %s length %d != entity count %d",
-				aid, col.name(), col.len(), len(arch.entities))
-		}
-
-		// Invariant: every bit in the components bitmap corresponds to a registered component.
-		arch.components.Range(func(cid uint32) {
-			require.Less(t, cid, ws.components.nextID,
-				"archetype %d: component ID %d not registered (nextID=%d)",
-				aid, cid, ws.components.nextID)
-		})
-
-		// Invariant: rows sparseSet is a bijection between entities and row indices [0, len).
-		rowsSeen := make(map[int]EntityID, len(arch.entities))
-		for _, eid := range arch.entities {
-			row, exists := arch.rows.get(eid.index())
-			require.True(t, exists,
-				"archetype %d: entity %d has no row entry", aid, eid)
-			require.Less(t, row, len(arch.entities),
-				"archetype %d: entity %d row %d out of bounds (len=%d)",
-				aid, eid, row, len(arch.entities))
-			otherEid, dup := rowsSeen[row]
-			require.False(t, dup,
-				"archetype %d: entities %d and %d share row %d", aid, otherEid, eid, row)
-			rowsSeen[row] = eid
-		}
-
-		// Invariant: no entity appears in multiple archetypes.
-		for _, eid := range arch.entities {
-			existingAid, exists := liveEntities[eid]
-			require.False(t, exists, "entity %d in archetype %d and %d", eid, existingAid, aid)
-			liveEntities[eid] = aid
-		}
+	expectedPerStore := make([]map[uint32]struct{}, len(ws.stores))
+	for cid := range ws.stores {
+		expectedPerStore[cid] = make(map[uint32]struct{})
 	}
 
-	// Invariant: the entity table matches archetype membership, including the generation.
-	for eid, expectedAid := range liveEntities {
-		require.Less(t, int(eid.index()), len(ws.entityArch), "entity %d index beyond the entity table", eid)
-		record := ws.entityArch[eid.index()]
-		require.Equal(t, expectedAid, int(record.archetype),
-			"entity %d: entity table archetype=%d but in archetype %d", eid, record.archetype, expectedAid)
-		require.Equal(t, record.generation, eid.generation(),
-			"entity %d: entity table generation=%d", eid, record.generation)
-	}
+	liveCount := 0
 
-	// Invariant: no index has generation 0, and every occupied entry corresponds to a live entity.
-	for index, record := range ws.entityArch {
-		require.NotEqual(t, uint32(0), record.generation, "index %d has generation 0", index)
+	for index, rec := range ws.entities {
+		require.NotEqual(t, uint32(0), rec.generation, "index %d has generation 0", index)
 
-		if record.archetype == noArchetype {
+		idx := uint32(index)
+		if !rec.alive {
+			require.Zero(t, rec.mask, "dead index %d has non-zero mask %x", index, rec.mask)
+
+			if ws.extraMasks != nil {
+				_, exists := ws.extraMasks[idx]
+				require.False(t, exists, "dead index %d still in extraMasks", index)
+			}
+
 			continue
 		}
 
-		eid := newEntityID(uint32(index), record.generation)
-		_, exists := liveEntities[eid]
-		require.True(t, exists,
-			"entity table has entity %d -> archetype %d but entity not in any archetype", eid, record.archetype)
+		liveCount++
+
+		for m := rec.mask; m != 0; {
+			cid := bits.TrailingZeros64(m)
+			m &= m - 1
+
+			require.Less(t, cid, len(ws.stores), "entity %d mask bit %d out of range", index, cid)
+			expectedPerStore[cid][idx] = struct{}{}
+		}
+
+		if ws.extraMasks != nil {
+			if bm, exists := ws.extraMasks[idx]; exists {
+				require.Positive(t, bm.Count(), "entity %d has empty extraMasks entry", index)
+				bm.Range(func(cid uint32) {
+					require.GreaterOrEqual(t, cid, uint32(64), "extraMasks holds cid %d < 64", cid)
+					require.Less(t, int(cid), len(ws.stores), "entity %d extraMask cid %d out of range", index, cid)
+					expectedPerStore[cid][idx] = struct{}{}
+				})
+			}
+		}
 	}
 
-	// Invariant: free list has no duplicates, and every free index is unoccupied.
+	// Free heap must contain every dead index exactly once and satisfy the min-heap invariant.
 	freeSeen := make(map[uint32]struct{}, len(ws.free))
-	for _, index := range ws.free {
+	for i, index := range ws.free {
 		_, dup := freeSeen[index]
 		require.False(t, dup, "duplicate free index %d", index)
 		freeSeen[index] = struct{}{}
 
-		require.Less(t, int(index), len(ws.entityArch), "free index %d beyond the entity table", index)
-		record := ws.entityArch[index]
-		require.Equal(t, int32(noArchetype), record.archetype, "index %d is both free and live", index)
+		require.Less(t, int(index), len(ws.entities), "free index %d beyond entity table", index)
+		require.False(t, ws.entities[index].alive, "index %d is both free and alive", index)
+
+		if i > 0 {
+			parent := (i - 1) / 2
+			require.LessOrEqual(t, ws.free[parent], index, "free min-heap violated at %d", i)
+		}
 	}
 
-	// Invariant: every index is live or free (no gaps).
-	require.Len(t, ws.entityArch, len(liveEntities)+len(ws.free),
-		"entity table has %d entries but live=%d + free=%d",
-		len(ws.entityArch), len(liveEntities), len(ws.free))
+	require.Len(t, ws.entities, liveCount+len(ws.free),
+		"entity table has %d entries but live=%d + free=%d", len(ws.entities), liveCount, len(ws.free))
+
+	// Check every store's slabs, freelist, sparse pages, and 2-level presence bitset.
+	for cid, store := range ws.stores {
+		store.checkInvariants(t, expectedPerStore[cid])
+	}
 }

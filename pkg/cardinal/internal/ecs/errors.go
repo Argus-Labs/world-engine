@@ -3,20 +3,21 @@ package ecs
 import "github.com/rotisserie/eris"
 
 var (
-	// ErrEntityNotFound is returned when attempting to operate on a non-existent entity
-	// or when an entity cannot be found in the expected location.
+	// ErrEntityNotFound is returned when attempting to operate on a non-existent or destroyed entity.
 	ErrEntityNotFound = eris.New("entity does not exist")
 
-	// ErrComponentNotFound is returned when attempting to operate on a component that isn't
-	// registered (used) in any systems.
+	// ErrComponentNotFound is returned when looking up a component type that is not registered.
 	ErrComponentNotFound = eris.New("component is not registered")
 
-	// ErrSystemEventNotFound is returned when attempting to operate on a system event that isn't
-	// registered (used) in any systems.
+	// ErrComponentNotPresent is returned when a live entity does not have the requested component.
+	ErrComponentNotPresent = eris.New("entity does not have component")
+
+	// ErrSystemEventNotFound is returned when looking up a system event type that is not registered.
 	ErrSystemEventNotFound = eris.New("system event is not registered")
 
-	// ErrArchetypeMismatch is returned when an entity's archetype doesn't match the search criteria.
-	ErrArchetypeMismatch = eris.New("entity archetype does not match search")
+	// ErrSingleNoResult is returned by Single when zero entities match.
+	ErrSingleNoResult = eris.New("expected exactly 1 result, got 0")
 
-	ErrInvalidMatch = eris.New("invalid match type")
+	// ErrSingleMultipleResult is returned by Single when more than one entity matches.
+	ErrSingleMultipleResult = eris.New("expected exactly 1 result, got more than 1")
 )

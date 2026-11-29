@@ -669,27 +669,40 @@ func countSubscriptions(subscriptions []*cardinalv1.EventSubscription) int {
 
 // TODO: move away from this centralized approach to a actor model for easier(?) synchronization.
 
+func extractEventPayload(payload any) (string, []byte, bool, error) {
+	switch p := payload.(type) {
+	case event.EncodedPayload:
+		return p.Name, p.Data, true, nil
+	case event.Payload:
+		return p.Name(), nil, false, nil
+	default:
+		return "", nil, false, eris.Errorf("invalid event payload type: %T", payload)
+	}
+}
+
 //nolint:gocognit // Put everything here so you can understand the logic in one place.
 func (s *service) publishDefaultEvent(ctx context.Context, evt event.Event) error {
-	payload, ok := evt.Payload.(event.Payload)
-	if !ok {
-		return eris.Errorf("invalid event payload type: %T", evt.Payload)
-	}
-
-	_, span := trace.New(ctx, spanEventPublish, oteltrace.WithAttributes(
-		attrEventName.String(payload.Name()), attrEventRecipient.String(evt.Recipient)))
-	defer span.End()
-
-	payloadPb, err := schema.Serialize(payload)
+	eventName, payloadPb, encoded, err := extractEventPayload(evt.Payload)
 	if err != nil {
-		err = eris.Wrapf(err, "failed to encode event %q", payload.Name())
-		span.SetError(err)
-
 		return err
 	}
 
+	_, span := trace.New(ctx, spanEventPublish, oteltrace.WithAttributes(
+		attrEventName.String(eventName), attrEventRecipient.String(evt.Recipient)))
+	defer span.End()
+
+	if !encoded {
+		payloadPb, err = schema.Serialize(evt.Payload)
+		if err != nil {
+			err = eris.Wrapf(err, "failed to encode event %q", eventName)
+			span.SetError(err)
+
+			return err
+		}
+	}
+
 	eventPb := &iscv1.Event{
-		Name:    payload.Name(),
+		Name:    eventName,
 		Payload: payloadPb,
 	}
 
@@ -900,22 +913,39 @@ func (s *service) drainInterShardCommands() {
 }
 
 func (s *service) publishInterShardCommand(ctx context.Context, evt event.Event) error {
-	isc, ok := evt.Payload.(command.Command)
-	if !ok {
+	switch p := evt.Payload.(type) {
+	case event.EncodedPayload:
+		assert.That(p.Address != nil, "inter shard command has nil address")
+		assert.That(s.interShard != nil, "inter shard command published before the service started")
+
+		s.interShard.enqueue(ctx, p.Address, p.Name, p.Data)
+
+		return nil
+	case command.Command:
+		assert.That(p.Address != nil, "inter shard command has nil address")
+		assert.That(s.interShard != nil, "inter shard command published before the service started")
+
+		name := p.Name
+		if name == "" {
+			var err error
+
+			name, err = schema.ValueName(p.Payload)
+			if err != nil {
+				return eris.Wrap(err, "failed to resolve inter shard command name")
+			}
+		}
+
+		payload, err := schema.Serialize(p.Payload)
+		if err != nil {
+			return eris.Wrapf(err, "failed to encode inter shard command %q", name)
+		}
+
+		s.interShard.enqueue(ctx, p.Address, name, payload)
+
+		return nil
+	default:
 		return eris.Errorf("invalid inter shard command %v", evt.Payload)
 	}
-
-	assert.That(isc.Address != nil, "inter shard command has nil address")
-	assert.That(s.interShard != nil, "inter shard command published before the service started")
-
-	payload, err := schema.Serialize(isc.Payload)
-	if err != nil {
-		return eris.Wrapf(err, "failed to encode inter shard command %q", isc.Payload.Name())
-	}
-
-	s.interShard.enqueue(ctx, isc.Address, isc.Payload.Name(), payload)
-
-	return nil
 }
 
 // -------------------------------------------------------------------------------------------------

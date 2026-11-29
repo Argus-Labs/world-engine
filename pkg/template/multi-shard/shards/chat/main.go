@@ -18,14 +18,19 @@ func main() {
 		panic(err.Error())
 	}
 
-	w.RegisterComponent[component.UserTag]()
-	w.RegisterComponent[component.Chat]()
+	userTags := w.RegisterComponent[component.UserTag]()
+	chats := w.RegisterComponent[component.Chat]()
 
-	w.RegisterCommand[command.UserChat]()
+	userChatCmd := w.RegisterCommand[command.UserChat]()
 
-	w.RegisterEvent[event.UserChat]()
+	userChatEvent := w.RegisterEvent[event.UserChat]()
 
-	w.RegisterSystem(&system.UserChatSystem{})
+	w.RegisterSystem(&system.UserChatSystem{
+		UserTags:  userTags,
+		Chats:     chats,
+		Commands:  userChatCmd,
+		UserChats: userChatEvent,
+	})
 
 	w.StartGame()
 }

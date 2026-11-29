@@ -9,7 +9,6 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/introspect"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/schema"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
@@ -53,12 +52,12 @@ func (d *debugModule) publishState(data []byte) {
 // -------------------------------------------------------------------------------------------------
 
 // register adds a world type to introspection. It is a no-op when debug is disabled.
-func (d *debugModule) register(kind introspect.Kind, value schema.Serializable) error {
+func (d *debugModule) register(kind introspect.Kind, name string, value any) error {
 	if d == nil {
 		return nil
 	}
 
-	if err := d.catalog.Register(kind, value); err != nil {
+	if err := d.catalog.Register(kind, name, value); err != nil {
 		return eris.Wrap(err, "failed to register introspection type")
 	}
 

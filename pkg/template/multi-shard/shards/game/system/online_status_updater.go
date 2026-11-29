@@ -9,34 +9,24 @@ import (
 	"github.com/argus-labs/world-engine/pkg/cardinal"
 )
 
-// onlinePlayer matches every entity carrying an online status and a player tag, whatever else
-// it holds.
-type onlinePlayer struct {
-	OnlineStatus component.OnlineStatus
-	PlayerTag    component.PlayerTag
+type OnlineStatusUpdater struct {
+	Players         cardinal.PairQuery[component.OnlineStatus, component.PlayerTag]
+	PlayerDeparture cardinal.Event[event.PlayerDeparture]
 }
 
-type OnlineStatusUpdater struct{}
-
 func (s *OnlineStatusUpdater) Run(w *cardinal.World) {
-	for player := range w.Contains[onlinePlayer]().Iter() {
-		entity := player.ID()
-		status := player.Get[component.OnlineStatus]()
-		isOnline := status.Online
-		lastActive := status.LastActive
-
+	for entity, player := range s.Players.All() {
 		// If the player has not been active for 5 minutes, set them to offline
-		if isOnline && time.Since(lastActive) > 5*time.Minute {
-			player.Set(component.OnlineStatus{Online: false, LastActive: lastActive})
-			tag := player.Get[component.PlayerTag]()
+		if player.A.Online && time.Since(player.A.LastActive) > 5*time.Minute {
+			player.A.Online = false
 
-			w.Broadcast(event.PlayerDeparture{
-				ArgusAuthID: tag.ArgusAuthID,
+			s.PlayerDeparture.Broadcast(event.PlayerDeparture{
+				ArgusAuthID: player.B.ArgusAuthID,
 			})
 
 			w.Logger().Info().
 				Uint64("entity", uint64(entity)).
-				Msgf("Player %s (id: %s) is offline", tag.ArgusAuthName, tag.ArgusAuthID)
+				Msgf("Player %s (id: %s) is offline", player.B.ArgusAuthName, player.B.ArgusAuthID)
 		}
 	}
 }

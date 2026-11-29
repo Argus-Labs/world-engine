@@ -14,6 +14,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/event"
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/introspect"
+	"github.com/argus-labs/world-engine/pkg/cardinal/internal/schema"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/argus-labs/world-engine/pkg/testutils"
@@ -36,7 +37,7 @@ func TestIntrospectAdvertisesReflectionMetadata(t *testing.T) {
 
 	d := newIntrospectionTestModule()
 	for _, kind := range []introspect.Kind{introspect.Command, introspect.Component, introspect.Event} {
-		require.NoError(t, d.register(kind, introspectionSample{}))
+		require.NoError(t, d.register(kind, introspectionSample{}.Name(), introspectionSample{}))
 	}
 
 	require.NoError(t, d.finalizeCatalog())
@@ -64,34 +65,36 @@ func TestDebugRegistrationIsNilSafe(t *testing.T) {
 	t.Parallel()
 
 	var d *debugModule
-	require.NoError(t, d.register(introspect.Command, introspectionSample{}))
-}
-
-type snapshotArchetype struct {
-	Position  Position3D
-	Health    Health2
-	Inventory Inventory
+	require.NoError(t, d.register(introspect.Command, introspectionSample{}.Name(), introspectionSample{}))
 }
 
 func seedSnapshotWorld(t *testing.T, w *World) {
 	t.Helper()
 
+	pos := w.Component[Position3D]()
+	health := w.Component[Health2]()
+	inv := w.Component[Inventory]()
+
 	for i := range 5 {
-		e := w.Create[snapshotArchetype]()
-		e.Set(Position3D{X: float64(i), Y: float64(i) * 2, Z: -1})
-		e.Set(Health2{Current: 100 - i, Max: 100})
-		e.Set(Inventory{Items: immutable.SliceOf("sword", "potion"), Capacity: 10 + i})
+		e := w.Create()
+		pos.Set(e, Position3D{X: float64(i), Y: float64(i) * 2, Z: -1})
+		health.Set(e, Health2{Current: 100 - i, Max: 100})
+		inv.Set(e, Inventory{Items: immutable.SliceOf("sword", "potion"), Capacity: 10 + i})
 	}
 
-	e := w.Create[snapshotArchetype]()
-	e.Set(Position3D{X: 42})
-	require.True(t, e.Destroy())
+	e := w.Create()
+	pos.Set(e, Position3D{X: 42})
+	require.True(t, w.Destroy(e))
 }
 
 // TestDebugGetStatePublishesEveryTick checks snapshot content and ownership after each tick.
 func TestDebugGetStatePublishesEveryTick(t *testing.T) {
 	w := newDebugStateWorld(t)
 	seedSnapshotWorld(t, w)
+
+	pos := w.Component[Position3D]()
+	health := w.Component[Health2]()
+	inv := w.Component[Inventory]()
 
 	for range 12 {
 		resp, err := w.debug.GetState(
@@ -103,8 +106,10 @@ func TestDebugGetStatePublishesEveryTick(t *testing.T) {
 		frozen, err := proto.MarshalOptions{Deterministic: true}.Marshal(held)
 		require.NoError(t, err)
 
-		e := w.Create[snapshotArchetype]()
-		e.Set(Position3D{X: float64(w.currentTick.height)})
+		e := w.Create()
+		pos.Set(e, Position3D{X: float64(w.currentTick.height)})
+		health.Set(e, Health2{})
+		inv.Set(e, Inventory{})
 
 		completed := w.currentTick.height
 		w.Tick(time.Now())
@@ -214,22 +219,20 @@ func TestResetClearsSystemEventsThroughShippedPath(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, w.debug)
 
-	_, err = w.world.RegisterSystemEvent[testutils.SimpleSystemEvent]()
-	require.NoError(t, err)
+	sysEvt := w.RegisterSystemEvent[testutils.SimpleSystemEvent]()
 
 	var observed []testutils.SimpleSystemEvent
 
 	const emitVal = 7
 
-	require.NoError(t, w.world.RegisterSystem("emit-on-init", ecs.Init, func() {
-		require.NoError(t, w.world.EmitSystemEvent(testutils.SimpleSystemEvent{Value: emitVal}))
-	}))
-	require.NoError(t, w.world.RegisterSystem("receive-on-update", ecs.Update, func() {
-		evs, err := w.world.GetSystemEvents[testutils.SimpleSystemEvent]()
-		require.NoError(t, err)
-
-		observed = append(observed, evs...)
-	}))
+	w.AddSystem(func(*World) {
+		sysEvt.Emit(testutils.SimpleSystemEvent{Value: emitVal})
+	}, WithPhase(Init))
+	w.AddSystem(func(*World) {
+		for ev := range sysEvt.All() {
+			observed = append(observed, ev)
+		}
+	}, WithPhase(Update))
 
 	w.world.Init()          // first Init: emits one event
 	w.reset()               // shipped reset: Reset()+Init() emits again
@@ -244,11 +247,12 @@ func TestResetClearsSystemEventsThroughShippedPath(t *testing.T) {
 // cardinal Broadcast/SendTo API has no guard against use inside an Init system, so a game may
 // emit a "world initialized" event here that clients expect on the first tick.
 type broadcastOnInitSystem struct {
-	value int
+	events Event[testutils.SimpleEvent]
+	value  int
 }
 
-func (s *broadcastOnInitSystem) Run(w *World) {
-	w.Broadcast(testutils.SimpleEvent{Value: s.value})
+func (s *broadcastOnInitSystem) Run(_ *World) {
+	s.events.Broadcast(testutils.SimpleEvent{Value: s.value})
 }
 
 // TestResetPreservesInitEmittedClientEvents verifies that the shipped cardinal reset() path
@@ -273,19 +277,22 @@ func TestResetPreservesInitEmittedClientEvents(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, w.debug)
 
-	w.RegisterEvent[testutils.SimpleEvent]()
+	simpleEvents := w.RegisterEvent[testutils.SimpleEvent]()
 
 	const emitVal = 42
 
 	require.NotPanics(t, func() {
-		w.RegisterSystem(&broadcastOnInitSystem{value: emitVal}, WithPhase(Init))
+		w.RegisterSystem(&broadcastOnInitSystem{events: simpleEvents, value: emitVal}, WithPhase(Init))
 	})
 
 	var observed []testutils.SimpleEvent
 
 	w.events.RegisterHandler(event.KindDefault, func(_ context.Context, e event.Event) error {
-		if payload, ok := e.Payload.(testutils.SimpleEvent); ok {
-			observed = append(observed, payload)
+		if ep, ok := e.Payload.(event.EncodedPayload); ok && ep.Name == (testutils.SimpleEvent{}).Name() {
+			var decoded testutils.SimpleEvent
+			require.NoError(t, schema.Deserialize(ep.Data, &decoded))
+
+			observed = append(observed, decoded)
 		}
 
 		return nil

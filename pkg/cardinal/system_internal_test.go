@@ -43,9 +43,8 @@ func TestRegisterSystem_RunReceivesItsWorld(t *testing.T) {
 	t.Parallel()
 
 	first, second := newCommandWorld(t), newCommandWorld(t)
-	for _, w := range []*World{first, second} {
-		w.RegisterComponent[testutils.ComponentA]()
-	}
+	aFirst := first.RegisterComponent[testutils.ComponentA]()
+	aSecond := second.RegisterComponent[testutils.ComponentA]()
 
 	system := &worldProbeSystem{}
 	first.RegisterSystem(system)
@@ -54,9 +53,9 @@ func TestRegisterSystem_RunReceivesItsWorld(t *testing.T) {
 	first.currentTick.height = 10
 	second.currentTick.height = 20
 
-	first.Create[entityTestArchetype]().Set(testutils.ComponentA{X: 1})
-	second.Create[entityTestArchetype]().Set(testutils.ComponentA{X: 2})
-	second.Create[entityTestArchetype]().Set(testutils.ComponentA{X: 3})
+	aFirst.Set(first.Create(), testutils.ComponentA{X: 1})
+	aSecond.Set(second.Create(), testutils.ComponentA{X: 2})
+	aSecond.Set(second.Create(), testutils.ComponentA{X: 3})
 	enqueueCommand(t, first, testutils.SimpleCommand{Value: 11}, "first")
 	enqueueCommand(t, second, testutils.SimpleCommand{Value: 22}, "second")
 	first.commands.Drain()
@@ -99,6 +98,7 @@ func TestRegisterSystem_RejectsNil(t *testing.T) {
 	w := &World{world: ecs.NewWorld()}
 
 	require.Panics(t, func() { w.RegisterSystem(nil) })
+	require.Panics(t, func() { w.AddSystem(nil) })
 
 	var typedNil *privateStateSystem
 
@@ -106,7 +106,7 @@ func TestRegisterSystem_RejectsNil(t *testing.T) {
 	require.NotPanics(t, func() { w.RegisterSystem(registeringSystem{}) })
 }
 
-func TestRegisterSystem_InitHook(t *testing.T) {
+func TestRegisterSystem_InitHookAndAddSystem(t *testing.T) {
 	t.Parallel()
 
 	w := &World{world: ecs.NewWorld()}
@@ -114,12 +114,17 @@ func TestRegisterSystem_InitHook(t *testing.T) {
 	system := &privateStateSystem{dependency: &count}
 	w.RegisterSystem(system, WithPhase(Init))
 
+	ticks := 0
+
+	w.AddSystem(func(*World) { ticks++ })
+
 	w.world.Init()
 	w.world.Tick()
 	w.world.Tick()
 
 	require.Equal(t, 1, count)
 	require.Equal(t, []int{1}, system.scratch)
+	require.Equal(t, 2, ticks)
 }
 
 // TestRegister_RejectsAfterStart: registration closes when init runs the first system, so nothing
@@ -133,6 +138,7 @@ func TestRegister_RejectsAfterStart(t *testing.T) {
 		"event":        func(w *World) { w.RegisterEvent[testutils.SimpleEvent]() },
 		"system event": func(w *World) { w.RegisterSystemEvent[testutils.SimpleSystemEvent]() },
 		"system":       func(w *World) { w.RegisterSystem(&privateStateSystem{dependency: new(int)}) },
+		"add system":   func(w *World) { w.AddSystem(func(*World) {}) },
 		"plugin":       func(w *World) { w.RegisterPlugin(noopPlugin{}) },
 	}
 	for kind, register := range registrations {
@@ -185,16 +191,19 @@ type worldProbeSystem struct {
 }
 
 func (s *worldProbeSystem) Run(w *World) {
+	compA := w.Component[testutils.ComponentA]()
+	cmds := w.Command[testutils.SimpleCommand]()
+
 	run := worldProbeRun{tick: w.TickHeight()}
-	for entity := range w.Contains[entityTestArchetype]().Iter() {
-		run.contains = append(run.contains, entity.Get[testutils.ComponentA]().X)
+	for _, a := range compA.All() {
+		run.contains = append(run.contains, a.X)
 	}
 
-	for entity := range w.Exact[entityTestArchetype]().Iter() {
-		run.exact = append(run.exact, entity.Get[testutils.ComponentA]().X)
+	for eid := range Query(compA).Exact().All() {
+		run.exact = append(run.exact, compA.MustGet(eid).X)
 	}
 
-	for cmd := range w.Commands[testutils.SimpleCommand]() {
+	for cmd := range cmds.All() {
 		run.commands = append(run.commands, cmd.Payload.Value)
 	}
 
@@ -217,9 +226,6 @@ func (s *privateStateSystem) Run(w *World) {
 // -------------------------------------------------------------------------------------------------
 // Commands smoke tests
 // -------------------------------------------------------------------------------------------------
-// Commands is a light wrapper over command.Manager, which is already tested. Here, we just check
-// that registration gates the iterator and that the regular command operations work correctly.
-// -------------------------------------------------------------------------------------------------
 
 func TestCommands_Smoke(t *testing.T) {
 	t.Parallel()
@@ -228,13 +234,13 @@ func TestCommands_Smoke(t *testing.T) {
 		t.Parallel()
 		prng := testutils.NewRand(t)
 		w := newCommandWorld(t)
+		cmds := w.Command[testutils.SimpleCommand]()
 
 		count := prng.IntN(100)
 		model := make([]testutils.SimpleCommand, count)
 
 		senders := make([]command.Sender, count)
 		for i := range count {
-			// Bounded to avoid JSON float64 precision loss.
 			model[i] = testutils.SimpleCommand{Value: prng.IntN(1_000_000)}
 
 			senders[i] = command.PlayerSender(testutils.RandString(prng, 8))
@@ -248,9 +254,10 @@ func TestCommands_Smoke(t *testing.T) {
 		}
 
 		w.commands.Drain()
+		assert.Equal(t, len(model), cmds.Len())
 
 		var results []CommandContext[testutils.SimpleCommand]
-		for ctx := range w.Commands[testutils.SimpleCommand]() {
+		for ctx := range cmds.All() {
 			results = append(results, ctx)
 		}
 
@@ -266,10 +273,11 @@ func TestCommands_Smoke(t *testing.T) {
 		t.Parallel()
 
 		w := newCommandWorld(t)
+		cmds := w.Command[testutils.SimpleCommand]()
 		w.commands.Drain()
 
 		count := 0
-		for range w.Commands[testutils.SimpleCommand]() {
+		for range cmds.All() {
 			count++
 		}
 
@@ -280,6 +288,7 @@ func TestCommands_Smoke(t *testing.T) {
 		t.Parallel()
 
 		w := newCommandWorld(t)
+		cmds := w.Command[testutils.SimpleCommand]()
 
 		for i := range 10 {
 			enqueueCommand(t, w, testutils.SimpleCommand{Value: i}, "player")
@@ -288,7 +297,7 @@ func TestCommands_Smoke(t *testing.T) {
 		w.commands.Drain()
 
 		count := 0
-		for range w.Commands[testutils.SimpleCommand]() {
+		for range cmds.All() {
 			count++
 			break
 		}
@@ -296,45 +305,44 @@ func TestCommands_Smoke(t *testing.T) {
 		assert.Equal(t, 1, count)
 	})
 
-	t.Run("register twice is a no-op", func(t *testing.T) {
+	t.Run("register twice returns same handle", func(t *testing.T) {
 		t.Parallel()
 
 		w := newCommandWorld(t)
-		require.NotPanics(t, func() { w.RegisterCommand[testutils.SimpleCommand]() })
+		cmds := w.RegisterCommand[testutils.SimpleCommand]()
 
 		enqueueCommand(t, w, testutils.SimpleCommand{Value: 1}, "player")
 		w.commands.Drain()
 
 		count := 0
-		for range w.Commands[testutils.SimpleCommand]() {
+		for range cmds.All() {
 			count++
 		}
 
 		assert.Equal(t, 1, count)
 	})
 
-	t.Run("unregistered command panics", func(t *testing.T) {
+	t.Run("unregistered command lookup panics", func(t *testing.T) {
 		t.Parallel()
 
 		w := &World{world: ecs.NewWorld(), commands: command.NewManager()}
 
-		require.Panics(t, func() { w.Commands[testutils.SimpleCommand]() })
+		require.Panics(t, func() { w.Command[testutils.SimpleCommand]() })
 	})
 
-	// A type that shares a registered command's name is not that command. Both checks run before
-	// any payload is read, so they hold in release builds, where assert.That is compiled out.
 	t.Run("type sharing a registered name panics", func(t *testing.T) {
 		t.Parallel()
 
 		w := newCommandWorld(t)
+		cmds := w.Command[testutils.SimpleCommand]()
 		enqueueCommand(t, w, testutils.SimpleCommand{Value: 42}, "player")
 		w.commands.Drain()
 
 		require.Panics(t, func() { w.RegisterCommand[impostorCommand]() })
-		require.Panics(t, func() { w.Commands[impostorCommand]() })
+		require.Panics(t, func() { w.Command[impostorCommand]() })
 
 		var values []int
-		for cmd := range w.Commands[testutils.SimpleCommand]() {
+		for cmd := range cmds.All() {
 			values = append(values, cmd.Payload.Value)
 		}
 
@@ -390,9 +398,6 @@ func enqueueCommandFrom(t *testing.T, w *World, payload command.Payload, sender 
 // -------------------------------------------------------------------------------------------------
 // Events smoke tests
 // -------------------------------------------------------------------------------------------------
-// Broadcast and SendTo are light wrappers over event.Manager, which is already tested. Here, we
-// just check that registration gates them and that the regular event operations work correctly.
-// -------------------------------------------------------------------------------------------------
 
 func TestEvents_Smoke(t *testing.T) {
 	t.Parallel()
@@ -400,7 +405,7 @@ func TestEvents_Smoke(t *testing.T) {
 	t.Run("round trip", func(t *testing.T) {
 		t.Parallel()
 		prng := testutils.NewRand(t)
-		w := newEventWorld(t)
+		w, events := newEventWorld(t)
 
 		count := prng.IntN(100)
 
@@ -410,66 +415,79 @@ func TestEvents_Smoke(t *testing.T) {
 		}
 
 		for _, evt := range model {
-			w.Broadcast(evt)
+			events.Broadcast(evt)
 		}
 
 		collected := dispatchEvents(t, w)
 		assert.Len(t, collected, len(model), "completeness: expected %d events, got %d", len(model), len(collected))
 
 		for i, evt := range collected {
-			payload, ok := evt.Payload.(testutils.SimpleEvent)
-			assert.True(t, ok, "event payload type mismatch at index %d", i)
-			assert.Equal(t, model[i], payload, "round-trip integrity: event mismatch at index %d", i)
+			ep, ok := evt.Payload.(event.EncodedPayload)
+			require.True(t, ok, "event payload type mismatch at index %d", i)
+
+			var decoded testutils.SimpleEvent
+			require.NoError(t, schema.Deserialize(ep.Data, &decoded))
+			assert.Equal(t, model[i], decoded, "round-trip integrity: event mismatch at index %d", i)
 			assert.Empty(t, evt.Recipient, "broadcast events have no recipient")
 		}
 	})
 
 	t.Run("send to", func(t *testing.T) {
 		t.Parallel()
-		w := newEventWorld(t)
+		w, events := newEventWorld(t)
 
-		w.SendTo("player", testutils.SimpleEvent{Value: 7})
+		events.SendTo("player", testutils.SimpleEvent{Value: 7})
 
 		collected := dispatchEvents(t, w)
 		require.Len(t, collected, 1)
-		assert.Equal(t, testutils.SimpleEvent{Value: 7}, collected[0].Payload)
+
+		ep, ok := collected[0].Payload.(event.EncodedPayload)
+		require.True(t, ok)
+
+		var decoded testutils.SimpleEvent
+		require.NoError(t, schema.Deserialize(ep.Data, &decoded))
+		assert.Equal(t, testutils.SimpleEvent{Value: 7}, decoded)
 		assert.Equal(t, "player", collected[0].Recipient)
 	})
 
 	t.Run("emit empty", func(t *testing.T) {
 		t.Parallel()
-		w := newEventWorld(t)
+		w, _ := newEventWorld(t)
 
 		assert.Empty(t, dispatchEvents(t, w))
 	})
 
-	t.Run("register twice is a no-op", func(t *testing.T) {
+	t.Run("register twice returns handle", func(t *testing.T) {
 		t.Parallel()
-		w := newEventWorld(t)
-		require.NotPanics(t, func() { w.RegisterEvent[testutils.SimpleEvent]() })
+		w, _ := newEventWorld(t)
+		events := w.RegisterEvent[testutils.SimpleEvent]()
 
-		w.Broadcast(testutils.SimpleEvent{Value: 1})
+		events.Broadcast(testutils.SimpleEvent{Value: 1})
 		assert.Len(t, dispatchEvents(t, w), 1)
 	})
 
-	t.Run("unregistered event panics", func(t *testing.T) {
+	t.Run("unregistered event lookup panics", func(t *testing.T) {
 		t.Parallel()
 
 		w := &World{events: event.NewManager(1024)}
 
-		require.Panics(t, func() { w.Broadcast(testutils.SimpleEvent{Value: 1}) })
-		require.Panics(t, func() { w.SendTo("player", testutils.SimpleEvent{Value: 1}) })
+		require.Panics(t, func() { w.Event[testutils.SimpleEvent]() })
+
+		var zero Event[testutils.SimpleEvent]
+
+		require.Panics(t, func() { zero.Broadcast(testutils.SimpleEvent{Value: 1}) })
+		require.Panics(t, func() { zero.SendTo("player", testutils.SimpleEvent{Value: 1}) })
 	})
 }
 
 // newEventWorld returns a world with the event manager wired and SimpleEvent registered.
-func newEventWorld(t *testing.T) *World {
+func newEventWorld(t *testing.T) (*World, Event[testutils.SimpleEvent]) {
 	t.Helper()
 
 	w := &World{events: event.NewManager(1024)}
-	w.RegisterEvent[testutils.SimpleEvent]()
+	events := w.RegisterEvent[testutils.SimpleEvent]()
 
-	return w
+	return w, events
 }
 
 // dispatchEvents runs the world's default event handlers and returns every event they received.
@@ -490,10 +508,6 @@ func dispatchEvents(t *testing.T, w *World) []event.Event {
 // -------------------------------------------------------------------------------------------------
 // System events smoke tests
 // -------------------------------------------------------------------------------------------------
-// EmitSystemEvent and SystemEvents are light wrappers over the ECS system event manager, which is
-// already tested. Here, we just check that registration gates them and that the regular system
-// event operations work correctly.
-// -------------------------------------------------------------------------------------------------
 
 func TestSystemEvents_Smoke(t *testing.T) {
 	t.Parallel()
@@ -501,7 +515,7 @@ func TestSystemEvents_Smoke(t *testing.T) {
 	t.Run("round trip", func(t *testing.T) {
 		t.Parallel()
 		prng := testutils.NewRand(t)
-		w := newSystemEventWorld(t)
+		_, sysEvents := newSystemEventWorld(t)
 
 		count := prng.IntN(10_000)
 
@@ -510,13 +524,15 @@ func TestSystemEvents_Smoke(t *testing.T) {
 			model[i] = testutils.SimpleSystemEvent{Value: prng.Int()}
 		}
 
-		for _, event := range model {
-			w.EmitSystemEvent(event)
+		for _, evt := range model {
+			sysEvents.Emit(evt)
 		}
 
+		assert.Equal(t, len(model), sysEvents.Len())
+
 		var results []testutils.SimpleSystemEvent
-		for event := range w.SystemEvents[testutils.SimpleSystemEvent]() {
-			results = append(results, event)
+		for evt := range sysEvents.All() {
+			results = append(results, evt)
 		}
 
 		assert.Len(t, results, len(model), "completeness: expected %d events, got %d", len(model), len(results))
@@ -529,10 +545,10 @@ func TestSystemEvents_Smoke(t *testing.T) {
 	t.Run("empty iteration", func(t *testing.T) {
 		t.Parallel()
 
-		w := newSystemEventWorld(t)
+		_, sysEvents := newSystemEventWorld(t)
 
 		count := 0
-		for range w.SystemEvents[testutils.SimpleSystemEvent]() {
+		for range sysEvents.All() {
 			count++
 		}
 
@@ -542,14 +558,14 @@ func TestSystemEvents_Smoke(t *testing.T) {
 	t.Run("early termination", func(t *testing.T) {
 		t.Parallel()
 
-		w := newSystemEventWorld(t)
+		_, sysEvents := newSystemEventWorld(t)
 
 		for i := range 10 {
-			w.EmitSystemEvent(testutils.SimpleSystemEvent{Value: i})
+			sysEvents.Emit(testutils.SimpleSystemEvent{Value: i})
 		}
 
 		count := 0
-		for range w.SystemEvents[testutils.SimpleSystemEvent]() {
+		for range sysEvents.All() {
 			count++
 			break
 		}
@@ -557,74 +573,75 @@ func TestSystemEvents_Smoke(t *testing.T) {
 		assert.Equal(t, 1, count)
 	})
 
-	t.Run("register twice is a no-op", func(t *testing.T) {
+	t.Run("register twice returns same handle", func(t *testing.T) {
 		t.Parallel()
 
-		w := newSystemEventWorld(t)
-		require.NotPanics(t, func() { w.RegisterSystemEvent[testutils.SimpleSystemEvent]() })
+		w, sysEvents := newSystemEventWorld(t)
+		again := w.RegisterSystemEvent[testutils.SimpleSystemEvent]()
 
-		w.EmitSystemEvent(testutils.SimpleSystemEvent{Value: 1})
+		sysEvents.Emit(testutils.SimpleSystemEvent{Value: 1})
 
 		count := 0
-		for range w.SystemEvents[testutils.SimpleSystemEvent]() {
+		for range again.All() {
 			count++
 		}
 
 		assert.Equal(t, 1, count)
 	})
 
-	t.Run("unregistered system event panics", func(t *testing.T) {
+	t.Run("unregistered system event lookup panics", func(t *testing.T) {
 		t.Parallel()
 
 		w := &World{world: ecs.NewWorld()}
 
-		require.Panics(t, func() { w.EmitSystemEvent(testutils.SimpleSystemEvent{Value: 1}) })
-		require.Panics(t, func() { w.SystemEvents[testutils.SimpleSystemEvent]() })
+		require.Panics(t, func() { w.SystemEvent[testutils.SimpleSystemEvent]() })
+
+		var zero SystemEvent[testutils.SimpleSystemEvent]
+
+		require.Panics(t, func() { zero.Emit(testutils.SimpleSystemEvent{Value: 1}) })
+		require.Panics(t, func() {
+			for range zero.All() {
+			}
+		})
 	})
 }
 
 // newSystemEventWorld returns a world with SimpleSystemEvent registered.
-func newSystemEventWorld(t *testing.T) *World {
+func newSystemEventWorld(t *testing.T) (*World, SystemEvent[testutils.SimpleSystemEvent]) {
 	t.Helper()
 
 	w := &World{world: ecs.NewWorld()}
-	w.RegisterSystemEvent[testutils.SimpleSystemEvent]()
+	se := w.RegisterSystemEvent[testutils.SimpleSystemEvent]()
 
-	return w
+	return w, se
 }
 
 // -------------------------------------------------------------------------------------------------
-// Search, Contains, Exact, smoke tests
-// -------------------------------------------------------------------------------------------------
-// Search and Entity are light wrappers over the world state operations, which are already
-// tested. Here, we just check if the regular query operations work. The archetype bitmap is
-// resolved on the first Contains/Exact call per world and cached; if the operations work, that
-// resolution works.
+// Query smoke tests
 // -------------------------------------------------------------------------------------------------
 
-func TestSearch_Smoke(t *testing.T) {
+func TestQuery_Smoke(t *testing.T) {
 	t.Parallel()
 
 	t.Run("iter contains", func(t *testing.T) {
 		t.Parallel()
 		prng := testutils.NewRand(t)
-		fixture := newSearchFixture(t)
+		fixture := newQueryFixture(t)
 
-		// Create random movers and singles; only movers should appear in Iter.
 		var expectedIDs []EntityID
 
 		for range prng.IntN(100) {
 			if testutils.RandBool(prng) {
-				eid := fixture.Movers.Create()
-				expectedIDs = append(expectedIDs, eid.ID())
+				eid := fixture.createMover()
+				expectedIDs = append(expectedIDs, eid)
 			} else {
-				fixture.Singles.Create()
+				fixture.createSingle()
 			}
 		}
 
 		var moverIDs []EntityID
-		for eid := range fixture.Movers.Iter() {
-			moverIDs = append(moverIDs, eid.ID())
+		for eid := range fixture.Movers.All() {
+			moverIDs = append(moverIDs, eid)
 		}
 
 		assert.Equal(t, expectedIDs, moverIDs)
@@ -633,225 +650,119 @@ func TestSearch_Smoke(t *testing.T) {
 	t.Run("iter exact", func(t *testing.T) {
 		t.Parallel()
 		prng := testutils.NewRand(t)
-		fixture := newSearchFixture(t)
+		fixture := newQueryFixture(t)
 
-		// Create random singles and movers; only singles should appear in Iter.
 		var expectedIDs []EntityID
 
 		for range prng.IntN(100) {
 			if testutils.RandBool(prng) {
-				eid := fixture.Singles.Create()
-				expectedIDs = append(expectedIDs, eid.ID())
+				eid := fixture.createSingle()
+				expectedIDs = append(expectedIDs, eid)
 			} else {
-				fixture.Movers.Create()
+				fixture.createMover()
 			}
 		}
 
 		var singleIDs []EntityID
-		for eid := range fixture.Singles.Iter() {
-			singleIDs = append(singleIDs, eid.ID())
+		for eid := range fixture.Singles.All() {
+			singleIDs = append(singleIDs, eid)
 		}
 
 		assert.Equal(t, expectedIDs, singleIDs)
 	})
 
-	t.Run("get by id", func(t *testing.T) {
+	t.Run("get and match", func(t *testing.T) {
 		t.Parallel()
 		prng := testutils.NewRand(t)
-		fixture := newSearchFixture(t)
+		fixture := newQueryFixture(t)
 
 		compB := testutils.ComponentB{
 			ID: prng.Uint64(), Label: testutils.RandString(prng, 8), Enabled: testutils.RandBool(prng)}
-		mover := fixture.Movers.Create()
-		moverID := mover.ID()
-		mover.Set(testutils.ComponentA{X: prng.Float64(), Y: prng.Float64(), Z: prng.Float64()})
-		mover.Set(compB)
+		moverID := fixture.createMover()
+		fixture.A.Set(moverID, testutils.ComponentA{X: prng.Float64(), Y: prng.Float64(), Z: prng.Float64()})
+		fixture.B.Set(moverID, compB)
 
-		single := fixture.Singles.Create()
+		singleID := fixture.createSingle()
+		fixture.A.Set(singleID, testutils.ComponentA{X: prng.Float64(), Y: prng.Float64(), Z: prng.Float64()})
 
-		singleID := single.ID()
-		single.Set(testutils.ComponentA{X: prng.Float64(), Y: prng.Float64(), Z: prng.Float64()})
+		_, gotB, ok := fixture.Movers.Get(moverID)
+		require.True(t, ok)
+		assert.Equal(t, compB, *gotB)
 
-		// Success: correct archetype.
-		moverResult, err := fixture.Movers.GetByID(moverID)
-		require.NoError(t, err)
-		assert.Equal(t, compB, moverResult.Get[testutils.ComponentB]())
+		_, _, ok = fixture.Movers.Get(singleID)
+		assert.False(t, ok)
+		assert.False(t, fixture.Singles.Has(moverID))
+		assert.True(t, fixture.Singles.Has(singleID))
 
-		// Wrong archetype.
-		_, err = fixture.Movers.GetByID(singleID)
-		require.ErrorIs(t, err, ecs.ErrArchetypeMismatch)
-
-		_, err = fixture.Singles.GetByID(moverID)
-		require.ErrorIs(t, err, ecs.ErrArchetypeMismatch)
-
-		// Nonexistent entity.
-		_, err = fixture.Movers.GetByID(999)
-		require.ErrorIs(t, err, ecs.ErrEntityNotFound)
-	})
-
-	t.Run("get set remove", func(t *testing.T) {
-		t.Parallel()
-		prng := testutils.NewRand(t)
-		fixture := newSearchFixture(t)
-
-		mover := fixture.Movers.Create()
-
-		eid := mover.ID()
-
-		// Get returns zero value before Set.
-		assert.Equal(t, testutils.ComponentA{}, mover.Get[testutils.ComponentA]())
-
-		// Set then Get round-trips the value.
-		compA := testutils.ComponentA{X: prng.Float64(), Y: prng.Float64(), Z: prng.Float64()}
-		mover.Set(compA)
-		assert.Equal(t, compA, mover.Get[testutils.ComponentA]())
-
-		// Overwrite with a new value.
-		compA2 := testutils.ComponentA{X: prng.Float64(), Y: prng.Float64(), Z: prng.Float64()}
-		mover.Set(compA2)
-		assert.Equal(t, compA2, mover.Get[testutils.ComponentA]())
-
-		// Remove changes the archetype, so the entity no longer matches Movers.
-		mover.Remove[testutils.ComponentA]()
-
-		_, err := fixture.Movers.GetByID(eid)
-		require.ErrorIs(t, err, ecs.ErrArchetypeMismatch)
-	})
-
-	t.Run("destroy", func(t *testing.T) {
-		t.Parallel()
-		fixture := newSearchFixture(t)
-
-		entity := fixture.Movers.Create()
-
-		// Destroy succeeds once, then fails on the same ID.
-		assert.True(t, entity.Destroy())
-		assert.False(t, entity.Destroy())
-	})
-
-	t.Run("filter", func(t *testing.T) {
-		t.Parallel()
-		fixture := newSearchFixture(t)
-
-		mover1 := fixture.Movers.Create()
-
-		eid1 := mover1.ID()
-		mover1.Set(testutils.ComponentB{ID: 1, Label: "one", Enabled: true})
-
-		mover2 := fixture.Movers.Create()
-
-		eid2 := mover2.ID()
-		mover2.Set(testutils.ComponentB{ID: 2, Label: "two", Enabled: false})
-
-		mover3 := fixture.Movers.Create()
-
-		eid3 := mover3.ID()
-		mover3.Set(testutils.ComponentB{ID: 3, Label: "three", Enabled: true})
-
-		allIDs := []EntityID{eid1, eid2, eid3}
-		expectedIDs := []EntityID{eid1, eid3}
-
-		var results []EntityID
-		for eid := range fixture.Movers.Iter().Filter(func(mover Entity) bool {
-			return mover.Get[testutils.ComponentB]().Enabled
-		}) {
-			results = append(results, eid.ID())
-		}
-
-		assert.Equal(t, expectedIDs, results)
-
-		var nilPredicateResults []EntityID
-		for eid := range fixture.Movers.Iter().Filter(nil) {
-			nilPredicateResults = append(nilPredicateResults, eid.ID())
-		}
-
-		assert.Equal(t, allIDs, nilPredicateResults)
-	})
-
-	t.Run("limit", func(t *testing.T) {
-		t.Parallel()
-		prng := testutils.NewRand(t)
-		fixture := newSearchFixture(t)
-
-		count := prng.IntN(100) + 1
-
-		expectedIDs := make([]EntityID, 0, count)
-		for range count {
-			eid := fixture.Movers.Create()
-			expectedIDs = append(expectedIDs, eid.ID())
-		}
-
-		limit := uint32(prng.IntN(count) + 1)
-
-		var results []EntityID
-		for eid := range fixture.Movers.Iter().Limit(limit) {
-			results = append(results, eid.ID())
-		}
-
-		assert.Equal(t, expectedIDs[:limit], results)
-
-		var overLimitResults []EntityID
-		for eid := range fixture.Movers.Iter().Limit(uint32(count + 10)) {
-			overLimitResults = append(overLimitResults, eid.ID())
-		}
-
-		assert.Equal(t, expectedIDs, overLimitResults)
+		_, _, ok = fixture.Movers.Get(999)
+		assert.False(t, ok)
 	})
 
 	t.Run("single", func(t *testing.T) {
 		t.Parallel()
 		prng := testutils.NewRand(t)
 
-		// Exactly one result.
-		exactlyOneFixture := newSearchFixture(t)
-		mover := exactlyOneFixture.Movers.Create()
+		exactlyOneFixture := newQueryFixture(t)
+		mover := exactlyOneFixture.createMover()
 		compB := testutils.ComponentB{
 			ID:      prng.Uint64(),
 			Label:   testutils.RandString(prng, 8),
 			Enabled: testutils.RandBool(prng),
 		}
-		mover.Set(compB)
+		exactlyOneFixture.B.Set(mover, compB)
 
-		result, err := exactlyOneFixture.Movers.Iter().Single()
+		result, _, gotB, err := exactlyOneFixture.Movers.Single()
 		require.NoError(t, err)
 		assert.Equal(t, mover, result)
-		assert.Equal(t, compB, result.Get[testutils.ComponentB]())
+		assert.Equal(t, compB, *gotB)
 
-		// No results.
-		emptyFixture := newSearchFixture(t)
-		_, err = emptyFixture.Movers.Iter().Single()
+		emptyFixture := newQueryFixture(t)
+		_, _, _, err = emptyFixture.Movers.Single()
 		require.ErrorIs(t, err, ErrSingleNoResult)
 
-		// Multiple results.
-		multipleFixture := newSearchFixture(t)
-		multipleFixture.Movers.Create()
-		multipleFixture.Movers.Create()
-		_, err = multipleFixture.Movers.Iter().Single()
+		multipleFixture := newQueryFixture(t)
+		multipleFixture.createMover()
+		multipleFixture.createMover()
+		_, _, _, err = multipleFixture.Movers.Single()
 		require.ErrorIs(t, err, ErrSingleMultipleResult)
 	})
 }
 
-type moverArchetype struct {
-	A testutils.ComponentA
-	B testutils.ComponentB
+type queryFixture struct {
+	W       *World
+	A       Component[testutils.ComponentA]
+	B       Component[testutils.ComponentB]
+	Movers  PairQuery[testutils.ComponentA, testutils.ComponentB]
+	Singles EntityQuery
 }
 
-// searchFixture holds the two searches the smoke tests exercise, resolved once against a fresh
-// world so each test body can use them like the fields a system used to declare.
-type searchFixture struct {
-	Movers  Search
-	Singles Search
+func (f *queryFixture) createMover() EntityID {
+	eid := f.W.Create()
+	f.A.Set(eid, testutils.ComponentA{})
+	f.B.Set(eid, testutils.ComponentB{})
+
+	return eid
 }
 
-func newSearchFixture(t *testing.T) *searchFixture {
+func (f *queryFixture) createSingle() EntityID {
+	eid := f.W.Create()
+	f.A.Set(eid, testutils.ComponentA{})
+
+	return eid
+}
+
+func newQueryFixture(t *testing.T) *queryFixture {
 	t.Helper()
 
 	w := &World{world: ecs.NewWorld()}
-	w.RegisterComponent[testutils.ComponentA]()
-	w.RegisterComponent[testutils.ComponentB]()
+	a := w.RegisterComponent[testutils.ComponentA]()
+	b := w.RegisterComponent[testutils.ComponentB]()
 
-	return &searchFixture{
-		Movers:  w.Contains[moverArchetype](),
-		Singles: w.Exact[struct{ A testutils.ComponentA }](),
+	return &queryFixture{
+		W:       w,
+		A:       a,
+		B:       b,
+		Movers:  Query2(a, b),
+		Singles: Query(a).Exact(),
 	}
 }

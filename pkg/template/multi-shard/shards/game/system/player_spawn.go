@@ -13,52 +13,55 @@ import (
 )
 
 type PlayerSpawnSystem struct {
-	ChatWorld cardinal.OtherWorld
+	ChatWorld   cardinal.OtherWorld
+	Tags        cardinal.Component[component.PlayerTag]
+	Positions   cardinal.Component[component.Position]
+	Online      cardinal.Component[component.OnlineStatus]
+	Commands    cardinal.Command[command.PlayerSpawn]
+	PlayerSpawn cardinal.Event[event.PlayerSpawn]
 }
 
 func (s *PlayerSpawnSystem) Run(w *cardinal.World) {
 	// Index the players already in the world so a repeated spawn reuses the existing entity.
 	// Reading the world each tick keeps this correct after a snapshot restore.
 	existing := make(map[string]bool)
-	for player := range w.Exact[Player]().Iter() {
-		existing[player.Get[component.PlayerTag]().ArgusAuthID] = true
+	for _, tag := range s.Tags.All() {
+		existing[tag.ArgusAuthID] = true
 	}
 
-	for cmd := range w.Commands[command.PlayerSpawn]() {
-		command := cmd.Payload
+	for cmd := range s.Commands.All() {
+		payload := cmd.Payload
 
 		// Regardless of whether the player exists or not, we emit a spawn event
 		// Because the act of spawning is also creating (if they don’t already exist)
-		w.Broadcast(event.PlayerSpawn{
-			ArgusAuthID:   command.ArgusAuthID,
-			ArgusAuthName: command.ArgusAuthName,
-			X:             command.X,
-			Y:             command.Y,
+		s.PlayerSpawn.Broadcast(event.PlayerSpawn{
+			ArgusAuthID:   payload.ArgusAuthID,
+			ArgusAuthName: payload.ArgusAuthName,
+			X:             payload.X,
+			Y:             payload.Y,
 		})
 
-		if existing[command.ArgusAuthID] {
-			w.Logger().Info().Msgf("Player with ID %s already exists, skipping creation", command.ArgusAuthID)
+		if existing[payload.ArgusAuthID] {
+			w.Logger().Info().Msgf("Player with ID %s already exists, skipping creation", payload.ArgusAuthID)
 			continue
 		}
 
-		player := w.Create[Player]()
+		id := w.Create()
+		s.Tags.Set(id, component.PlayerTag{ArgusAuthID: payload.ArgusAuthID, ArgusAuthName: payload.ArgusAuthName})
+		s.Positions.Set(id, component.Position{X: int(payload.X), Y: int(payload.Y)})
+		s.Online.Set(id, component.OnlineStatus{Online: true, LastActive: time.Now()})
 
-		id := player.ID()
-		player.Set(component.PlayerTag{ArgusAuthID: command.ArgusAuthID, ArgusAuthName: command.ArgusAuthName})
-		player.Set(component.Position{X: int(command.X), Y: int(command.Y)})
-		player.Set(component.OnlineStatus{Online: true, LastActive: time.Now()})
-
-		existing[command.ArgusAuthID] = true
+		existing[payload.ArgusAuthID] = true
 
 		w.Logger().Info().
 			Uint64("entity", uint64(id)).
-			Msgf("Created player %s (id: %s)", command.ArgusAuthName, command.ArgusAuthID)
+			Msgf("Created player %s (id: %s)", payload.ArgusAuthName, payload.ArgusAuthID)
 
 		// Inform chat shard about the spawn
 		w.SendToShard(s.ChatWorld, chatcommand.UserChat{
-			ArgusAuthID:   command.ArgusAuthID,
-			ArgusAuthName: command.ArgusAuthName,
-			Message:       fmt.Sprintf("%s joined at (%s)", command.ArgusAuthName, w.Timestamp().Format(time.RFC3339)),
+			ArgusAuthID:   payload.ArgusAuthID,
+			ArgusAuthName: payload.ArgusAuthName,
+			Message:       fmt.Sprintf("%s joined at (%s)", payload.ArgusAuthName, w.Timestamp().Format(time.RFC3339)),
 		})
 	}
 }

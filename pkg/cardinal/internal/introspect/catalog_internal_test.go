@@ -44,7 +44,7 @@ func TestCatalogDescribesImmutableMap(t *testing.T) {
 	t.Parallel()
 
 	c := NewCatalog()
-	require.NoError(t, c.Register(Command, mapped{}))
+	require.NoError(t, c.Register(Command, mapped{}.Name(), mapped{}))
 	require.NoError(t, c.Finalize())
 	root := c.Commands()[0].GetJsonSchema().AsMap()
 	properties := resolve(t, root, root)["properties"].(map[string]any)
@@ -65,14 +65,14 @@ func TestCatalogLifecycle(t *testing.T) {
 
 	c := NewCatalog()
 	for _, kind := range []Kind{Command, Component, Event} {
-		require.NoError(t, c.Register(kind, named("z")))
-		require.NoError(t, c.Register(kind, named("a")))
-		require.NoError(t, c.Register(kind, named("a")))
+		require.NoError(t, c.Register(kind, "z", named("z")))
+		require.NoError(t, c.Register(kind, "a", named("a")))
+		require.NoError(t, c.Register(kind, "a", named("a")))
 	}
 
 	require.NoError(t, c.Finalize())
 	require.NoError(t, c.Finalize())
-	require.ErrorContains(t, c.Register(Command, sample{}), "finalized")
+	require.ErrorContains(t, c.Register(Command, sample{}.Name(), sample{}), "finalized")
 
 	for _, types := range [][]string{
 		{c.Commands()[0].GetName(), c.Commands()[1].GetName()},
@@ -103,7 +103,7 @@ func TestCatalogMatchesMessagePack(t *testing.T) {
 		Bytes:  [2]byte{1, 2}, ByteList: immutable.SliceOf(byte(3), byte(4)),
 		Objects: []map[string]*sample{{"child": {Renamed: 10}, "absent": nil}}}
 	c := NewCatalog()
-	require.NoError(t, c.Register(Command, v))
+	require.NoError(t, c.Register(Command, v.Name(), v))
 	require.NoError(t, c.Finalize())
 	root := c.Commands()[0].GetJsonSchema().AsMap()
 	properties := resolve(t, root, root)["properties"].(map[string]any)
@@ -171,7 +171,7 @@ func TestCatalogDescribesTimestampAsString(t *testing.T) {
 	t.Parallel()
 
 	c := NewCatalog()
-	require.NoError(t, c.Register(Command, timestamped{}))
+	require.NoError(t, c.Register(Command, timestamped{}.Name(), timestamped{}))
 	require.NoError(t, c.Finalize())
 	root := c.Commands()[0].GetJsonSchema().AsMap()
 	properties := resolve(t, root, root)["properties"].(map[string]any)
@@ -214,7 +214,7 @@ func TestCatalogEmbeddingMatchesMessagePack(t *testing.T) {
 			t.Parallel()
 
 			c := NewCatalog()
-			require.NoError(t, c.Register(Command, value))
+			require.NoError(t, c.Register(Command, value.Name(), value))
 			require.NoError(t, c.Finalize())
 			root := c.Commands()[0].GetJsonSchema().AsMap()
 			properties := resolve(t, root, root)["properties"].(map[string]any)
@@ -244,7 +244,7 @@ func TestCatalogDescribesAddrAsString(t *testing.T) {
 	t.Parallel()
 
 	c := NewCatalog()
-	require.NoError(t, c.Register(Command, addressed{}))
+	require.NoError(t, c.Register(Command, addressed{}.Name(), addressed{}))
 	require.NoError(t, c.Finalize())
 	root := c.Commands()[0].GetJsonSchema().AsMap()
 	properties := resolve(t, root, root)["properties"].(map[string]any)

@@ -90,11 +90,14 @@ func (replyEvent) UnmarshalWire(b []byte) (any, error) {
 
 // replySystem drains replyCommand inputs every tick and broadcasts a replyEvent echoing each
 // command's ReplyID/Value — mirroring how a real game system emits a reply to SendCommandWithReply.
-type replySystem struct{}
+type replySystem struct {
+	cmds   Command[replyCommand]
+	events Event[replyEvent]
+}
 
-func (s *replySystem) Run(w *World) {
-	for ctx := range w.Commands[replyCommand]() {
-		w.Broadcast(replyEvent{ReplyID: ctx.Payload.ReplyID, Value: ctx.Payload.Value})
+func (s *replySystem) Run(_ *World) {
+	for ctx := range s.cmds.All() {
+		s.events.Broadcast(replyEvent{ReplyID: ctx.Payload.ReplyID, Value: ctx.Payload.Value})
 	}
 }
 
@@ -378,9 +381,10 @@ func newSCWRWorld(t *testing.T, prng *rand.Rand) *World {
 	w.service = newService(w, AuthModeDev, "")
 	w.events.RegisterHandler(event.KindDefault, w.service.publishDefaultEvent)
 	w.events.RegisterHandler(event.KindInterShardCommand, w.service.publishInterShardCommand)
-	w.RegisterCommand[replyCommand]()
-	w.RegisterEvent[replyEvent]()
-	require.NotPanics(t, func() { w.RegisterSystem(&replySystem{}) })
+	cmds := w.RegisterCommand[replyCommand]()
+	events := w.RegisterEvent[replyEvent]()
+
+	require.NotPanics(t, func() { w.RegisterSystem(&replySystem{cmds: cmds, events: events}) })
 
 	return w
 }
@@ -401,7 +405,7 @@ type scwrResult struct {
 // newSCWRRoutingFixture returns a fixture whose command queue signals each successful Enqueue.
 // SendCommandWithReply registers its waiter before enqueueing, so a signal means the request is
 // waiting for its reply.
-func newSCWRRoutingFixture(t *testing.T) (*service, *World, <-chan struct{}) {
+func newSCWRRoutingFixture(t *testing.T) (*service, *World, Event[testutils.SimpleEvent], <-chan struct{}) {
 	t.Helper()
 
 	waiting := make(chan struct{})
@@ -411,9 +415,9 @@ func newSCWRRoutingFixture(t *testing.T) (*service, *World, <-chan struct{}) {
 			tick:  func() { waiting <- struct{}{} },
 		}
 	})
-	w.RegisterEvent[testutils.SimpleEvent]()
+	events := w.RegisterEvent[testutils.SimpleEvent]()
 
-	return svc, w, waiting
+	return svc, w, events, waiting
 }
 
 // scwrStartRequest sends a SimpleCommand with reply as playerID in the background and returns once
@@ -463,11 +467,11 @@ func TestService_SendCommandWithReply_RoutesReplyByRecipient(t *testing.T) {
 
 	t.Run("targeted reply resolves only the recipient's request", func(t *testing.T) {
 		t.Parallel()
-		svc, w, waiting := newSCWRRoutingFixture(t)
+		svc, w, events, waiting := newSCWRRoutingFixture(t)
 		alice := scwrStartRequest(t, svc, w, waiting, "alice")
 		bob := scwrStartRequest(t, svc, w, waiting, "bob")
 
-		w.SendTo("bob", testutils.SimpleEvent{Value: 2})
+		events.SendTo("bob", testutils.SimpleEvent{Value: 2})
 		require.NoError(t, w.events.Dispatch(t.Context()))
 
 		bobResult := <-bob
@@ -480,7 +484,7 @@ func TestService_SendCommandWithReply_RoutesReplyByRecipient(t *testing.T) {
 		default:
 		}
 
-		w.SendTo("alice", testutils.SimpleEvent{Value: 1})
+		events.SendTo("alice", testutils.SimpleEvent{Value: 1})
 		require.NoError(t, w.events.Dispatch(t.Context()))
 
 		aliceResult := <-alice
@@ -496,11 +500,11 @@ func TestService_SendCommandWithReply_RoutesReplyByRecipient(t *testing.T) {
 
 	t.Run("broadcast resolves every pending request", func(t *testing.T) {
 		t.Parallel()
-		svc, w, waiting := newSCWRRoutingFixture(t)
+		svc, w, events, waiting := newSCWRRoutingFixture(t)
 		alice := scwrStartRequest(t, svc, w, waiting, "alice")
 		bob := scwrStartRequest(t, svc, w, waiting, "bob")
 
-		w.Broadcast(testutils.SimpleEvent{Value: 3})
+		events.Broadcast(testutils.SimpleEvent{Value: 3})
 		require.NoError(t, w.events.Dispatch(t.Context()))
 
 		for _, results := range []<-chan scwrResult{alice, bob} {

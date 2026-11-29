@@ -43,7 +43,7 @@ type DSTSetupFunc func(w *World)
 //	        w.RegisterComponent[component.MyComponent]()
 //	        w.RegisterSystem(&system.MySystem{})
 //	        // ... register all components and systems
-//	    }, []cardinal.Command{system.BootstrapCommand{Seed: 42}})
+//	    }, []any{system.BootstrapCommand{Seed: 42}})
 //	}
 //
 // preTestCommands are enqueued before randomized fuzz operations begin. This supports worlds that
@@ -52,7 +52,7 @@ type DSTSetupFunc func(w *World)
 // The number of ticks defaults to 1000 and can be overridden with -dst.ticks:
 //
 //	go test ./pkg/cardinal/... -dst.ticks=5000
-func RunDST(t *testing.T, setup DSTSetupFunc, preTestCommands []Command) {
+func RunDST(t *testing.T, setup DSTSetupFunc, preTestCommands []any) {
 	t.Helper()
 
 	prng := testutils.NewRand(t)
@@ -219,8 +219,8 @@ func newDSTFixture(t *testing.T, cfg dstConfig, setup DSTSetupFunc) *dstFixture 
 	})
 	w.events.RegisterHandler(event.KindInterShardCommand, func(_ context.Context, evt event.Event) error {
 		assert.Equal(t, event.KindInterShardCommand, evt.Kind, "nats: received wrong event kind")
-		isc, ok := evt.Payload.(command.Command)
-		assert.True(t, ok, "nats: ISC payload is %T, want command.Command", evt.Payload)
+		isc, ok := evt.Payload.(event.EncodedPayload)
+		assert.True(t, ok, "nats: ISC payload is %T, want event.EncodedPayload", evt.Payload)
 
 		if ok {
 			assert.NotEmpty(t, isc.Name, "nats: inter-shard command has empty name")
@@ -278,10 +278,8 @@ func (f *dstFixture) randCommand(t *testing.T, rng *rand.Rand, name string) *isc
 
 	val := reflect.New(f.cmdTypes[name]).Elem()
 	fillRandom(rng, val, f.world.world.LiveEntityIDs()) // Recursive so not inlined
-	p, ok := reflect.TypeAssert[command.Payload](val)
-	require.True(t, ok, "type assertion to command.Payload failed for %q", name)
 
-	payload, err := schema.Serialize(p)
+	payload, err := schema.Serialize(val.Interface())
 	require.NoError(t, err)
 
 	return &iscv1.Command{
@@ -291,14 +289,19 @@ func (f *dstFixture) randCommand(t *testing.T, rng *rand.Rand, name string) *isc
 	}
 }
 
-func (f *dstFixture) enqueueCommand(cmd Command) error {
+func (f *dstFixture) enqueueCommand(cmd any) error {
+	name, err := schema.ValueName(cmd)
+	if err != nil {
+		return err
+	}
+
 	payload, err := schema.Serialize(cmd)
 	if err != nil {
 		return err
 	}
 
 	return f.world.commands.Enqueue(context.Background(), &iscv1.Command{
-		Name:    cmd.Name(),
+		Name:    name,
 		Address: f.world.address,
 		Payload: payload,
 	}, command.PlayerSender("dst-pretest"))
@@ -399,11 +402,52 @@ func (f *filler) fill(v reflect.Value) {
 		}
 	case reflect.Slice:
 		f.slice(v)
+	case reflect.Map:
+		f.goMap(v)
+	case reflect.Pointer:
+		f.pointer(v)
 	case reflect.Array:
 		for i := range v.Len() {
 			f.fill(v.Index(i))
 		}
 	}
+}
+
+func (f *filler) goMap(v reflect.Value) {
+	if !f.enter(v.Type()) {
+		return
+	}
+	defer f.leave(v.Type())
+
+	n := f.prng.IntN(maxFillLen)
+	m := reflect.MakeMapWithSize(v.Type(), n)
+
+	for range n {
+		key := reflect.New(v.Type().Key()).Elem()
+		val := reflect.New(v.Type().Elem()).Elem()
+
+		f.fill(key)
+		f.fill(val)
+		m.SetMapIndex(key, val)
+	}
+
+	v.Set(m)
+}
+
+func (f *filler) pointer(v reflect.Value) {
+	if !f.enter(v.Type()) {
+		return
+	}
+	defer f.leave(v.Type())
+
+	if f.prng.IntN(2) == 0 {
+		v.Set(reflect.Zero(v.Type()))
+		return
+	}
+
+	elem := reflect.New(v.Type().Elem())
+	f.fill(elem.Elem())
+	v.Set(elem)
 }
 
 func (f *filler) structFields(v reflect.Value) {

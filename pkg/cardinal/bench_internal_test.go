@@ -5,16 +5,11 @@ import (
 	"encoding/gob"
 	"testing"
 
-	"github.com/argus-labs/world-engine/pkg/testutils"
-
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
 	"github.com/argus-labs/world-engine/pkg/immutable"
+	"github.com/argus-labs/world-engine/pkg/testutils"
 )
 
-// Bench component fixtures carry gob wire methods; these doubles only need to round-trip. The ENCODE
-// side is testutils.GobMarshal and
-// friends, shared so a fixture's SizeWire, AppendWire and MarshalWire cannot disagree. Only the
-// decode side is local, because it returns any — a decode factory — rather than T.
 func benchGobUnmarshal[T any](b []byte) (any, error) {
 	var v T
 	if err := gob.NewDecoder(bytes.NewReader(b)).Decode(&v); err != nil {
@@ -66,663 +61,140 @@ func (Physics) UnmarshalWire(b []byte) (any, error)     { return benchGobUnmarsh
 func (c NetworkSync) MarshalWire() []byte               { return testutils.GobMarshal(c) }
 func (NetworkSync) UnmarshalWire(b []byte) (any, error) { return benchGobUnmarshal[NetworkSync](b) }
 
-// Bench archetypes are resolved once per world by Create, Contains, and Exact, then cached.
-type arch1 struct{ Position Position3D }
-
-type arch2 struct {
-	Position Position3D
-	Velocity Velocity3D
+type benchHandles struct {
+	w      *World
+	pos    Component[Position3D]
+	vel    Component[Velocity3D]
+	health Component[Health2]
+	xform  Component[Transform]
+	inv    Component[Inventory]
+	stats  Component[PlayerStats]
+	ai     Component[AIBehavior]
+	rend   Component[Renderer]
+	phys   Component[Physics]
+	net    Component[NetworkSync]
 }
 
-type arch3 struct {
-	Position Position3D
-	Velocity Velocity3D
-	Health   Health2
+func newBenchHandles() benchHandles {
+	w := newBenchWorld()
+
+	return benchHandles{
+		w:      w,
+		pos:    w.Component[Position3D](),
+		vel:    w.Component[Velocity3D](),
+		health: w.Component[Health2](),
+		xform:  w.Component[Transform](),
+		inv:    w.Component[Inventory](),
+		stats:  w.Component[PlayerStats](),
+		ai:     w.Component[AIBehavior](),
+		rend:   w.Component[Renderer](),
+		phys:   w.Component[Physics](),
+		net:    w.Component[NetworkSync](),
+	}
 }
 
-type arch5 struct {
-	Position  Position3D
-	Velocity  Velocity3D
-	Health    Health2
-	Transform Transform
-	Inventory Inventory
+func (h benchHandles) create5(j int) EntityID {
+	e := h.w.Create()
+	h.pos.Set(e, Position3D{X: float64(j), Y: float64(j), Z: float64(j)})
+	h.vel.Set(e, Velocity3D{X: float64(j), Y: float64(j), Z: float64(j)})
+	h.health.Set(e, Health2{Current: j, Max: 100})
+	h.xform.Set(e, Transform{Scale: 1.0, Rotation: float64(j)})
+	h.inv.Set(e, Inventory{Items: immutable.SliceOf("item"), Capacity: 10})
+
+	return e
 }
 
-type arch6 struct {
-	Position    Position3D
-	Velocity    Velocity3D
-	Health      Health2
-	Transform   Transform
-	Inventory   Inventory
-	PlayerStats PlayerStats
-}
-
-type arch10 struct {
-	Position    Position3D
-	Velocity    Velocity3D
-	Health      Health2
-	Transform   Transform
-	Inventory   Inventory
-	PlayerStats PlayerStats
-	AIBehavior  AIBehavior
-	Renderer    Renderer
-	Physics     Physics
-	NetworkSync NetworkSync
+func (h benchHandles) create10(j int) {
+	e := h.create5(j)
+	h.stats.Set(e, PlayerStats{Level: j, Experience: j * 10, Strength: 10, Agility: 8})
+	h.ai.Set(e, AIBehavior{State: "idle", Target: 0, Aggression: 0.5, PatrolRange: 5.0})
+	h.rend.Set(e, Renderer{Model: "model", Texture: "texture", Visible: true, ZIndex: 1})
+	h.phys.Set(e, Physics{Mass: 1.0, Friction: 0.1, Restitution: 0.8, IsStatic: false})
+	h.net.Set(e, NetworkSync{
+		PlayerID: "player", LastUpdate: int64(j), SyncRate: 30.0,
+		IsDirty: false, Interpolate: true,
+	})
 }
 
 func BenchmarkCardinal_Entity_Create(b *testing.B) {
-	b.Run("1 component with archetype creation", func(b *testing.B) {
-		b.ResetTimer()
-
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
-
-			b.StartTimer()
-
-			entity := w.Create[arch1]()
-			entity.Set(Position3D{X: 1.0, Y: 2.0, Z: 3.0})
-			b.StopTimer()
-		}
-	})
-
-	b.Run("1 component existing archetype", func(b *testing.B) {
-		b.ResetTimer()
-
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
-
-			warmup := w.Create[arch1]()
-			warmup.Set(Position3D{X: 1.0, Y: 2.0, Z: 3.0})
-
-			b.StartTimer()
-
-			entity := w.Create[arch1]()
-			entity.Set(Position3D{X: 1.0, Y: 2.0, Z: 3.0})
-			b.StopTimer()
-		}
-	})
-
-	b.Run("5 components with archetype creation", func(b *testing.B) {
-		b.ResetTimer()
-
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
-
-			b.StartTimer()
-
-			entity := w.Create[arch5]()
-			entity.Set(Position3D{X: 1.0, Y: 2.0, Z: 3.0})
-			entity.Set(Velocity3D{X: 0.5, Y: 1.0, Z: -0.2})
-			entity.Set(Health2{Current: 100, Max: 100})
-			entity.Set(Transform{Scale: 1.0, Rotation: 0.0})
-			entity.Set(Inventory{Items: immutable.SliceOf("sword", "potion"), Capacity: 10})
-			b.StopTimer()
-		}
-	})
-
-	b.Run("5 components existing archetype", func(b *testing.B) {
-		b.ResetTimer()
-
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
-
-			warmup := w.Create[arch5]()
-			warmup.Set(Position3D{X: 1.0, Y: 2.0, Z: 3.0})
-			warmup.Set(Velocity3D{X: 0.5, Y: 1.0, Z: -0.2})
-			warmup.Set(Health2{Current: 100, Max: 100})
-			warmup.Set(Transform{Scale: 1.0, Rotation: 0.0})
-			warmup.Set(Inventory{Items: immutable.SliceOf("sword", "potion"), Capacity: 10})
-
-			b.StartTimer()
-
-			entity := w.Create[arch5]()
-			entity.Set(Position3D{X: 1.0, Y: 2.0, Z: 3.0})
-			entity.Set(Velocity3D{X: 0.5, Y: 1.0, Z: -0.2})
-			entity.Set(Health2{Current: 100, Max: 100})
-			entity.Set(Transform{Scale: 1.0, Rotation: 0.0})
-			entity.Set(Inventory{Items: immutable.SliceOf("sword", "potion"), Capacity: 10})
-			b.StopTimer()
-		}
-	})
-
-	b.Run("10 components with archetype creation", func(b *testing.B) {
-		b.ResetTimer()
-
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
-
-			b.StartTimer()
-
-			entity := w.Create[arch10]()
-			entity.Set(Position3D{X: 1.0, Y: 2.0, Z: 3.0})
-			entity.Set(Velocity3D{X: 0.5, Y: 1.0, Z: -0.2})
-			entity.Set(Health2{Current: 100, Max: 100})
-			entity.Set(Transform{Scale: 1.0, Rotation: 0.0})
-			entity.Set(Inventory{Items: immutable.SliceOf("sword", "potion"), Capacity: 10})
-			entity.Set(PlayerStats{Level: 5, Experience: 1000, Strength: 10, Agility: 8})
-			entity.Set(AIBehavior{State: "idle", Target: 0, Aggression: 0.5, PatrolRange: 5.0})
-			entity.Set(Renderer{Model: "player", Texture: "player.png", Visible: true, ZIndex: 1})
-			entity.Set(Physics{Mass: 1.0, Friction: 0.1, Restitution: 0.8, IsStatic: false})
-			entity.Set(
-				NetworkSync{PlayerID: "player1", LastUpdate: 0, SyncRate: 30.0, IsDirty: false, Interpolate: true})
-			b.StopTimer()
-		}
-	})
-
-	b.Run("10 components existing archetype", func(b *testing.B) {
-		b.ResetTimer()
-
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
-
-			warmup := w.Create[arch10]()
-			warmup.Set(Position3D{X: 1.0, Y: 2.0, Z: 3.0})
-			warmup.Set(Velocity3D{X: 0.5, Y: 1.0, Z: -0.2})
-			warmup.Set(Health2{Current: 100, Max: 100})
-			warmup.Set(Transform{Scale: 1.0, Rotation: 0.0})
-			warmup.Set(Inventory{Items: immutable.SliceOf("sword", "potion"), Capacity: 10})
-			warmup.Set(PlayerStats{Level: 5, Experience: 1000, Strength: 10, Agility: 8})
-			warmup.Set(AIBehavior{State: "idle", Target: 0, Aggression: 0.5, PatrolRange: 5.0})
-			warmup.Set(Renderer{Model: "player", Texture: "player.png", Visible: true, ZIndex: 1})
-			warmup.Set(Physics{Mass: 1.0, Friction: 0.1, Restitution: 0.8, IsStatic: false})
-			warmup.Set(
-				NetworkSync{PlayerID: "player1", LastUpdate: 0, SyncRate: 30.0, IsDirty: false, Interpolate: true})
-
-			b.StartTimer()
-
-			entity := w.Create[arch10]()
-			entity.Set(Position3D{X: 1.0, Y: 2.0, Z: 3.0})
-			entity.Set(Velocity3D{X: 0.5, Y: 1.0, Z: -0.2})
-			entity.Set(Health2{Current: 100, Max: 100})
-			entity.Set(Transform{Scale: 1.0, Rotation: 0.0})
-			entity.Set(Inventory{Items: immutable.SliceOf("sword", "potion"), Capacity: 10})
-			entity.Set(PlayerStats{Level: 5, Experience: 1000, Strength: 10, Agility: 8})
-			entity.Set(AIBehavior{State: "idle", Target: 0, Aggression: 0.5, PatrolRange: 5.0})
-			entity.Set(Renderer{Model: "player", Texture: "player.png", Visible: true, ZIndex: 1})
-			entity.Set(Physics{Mass: 1.0, Friction: 0.1, Restitution: 0.8, IsStatic: false})
-			entity.Set(
-				NetworkSync{PlayerID: "player1", LastUpdate: 0, SyncRate: 30.0, IsDirty: false, Interpolate: true})
-			b.StopTimer()
-		}
-	})
-}
-
-func BenchmarkCardinal_Entity_Destroy(b *testing.B) {
 	b.Run("1 component", func(b *testing.B) {
-		b.ResetTimer()
+		h := newBenchHandles()
 
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
+		b.ReportAllocs()
 
-			entity := w.Create[arch1]()
-			entity.Set(Position3D{X: 1.0, Y: 2.0, Z: 3.0})
-
-			b.StartTimer()
-
-			_ = entity.Destroy()
-
-			b.StopTimer()
+		for b.Loop() {
+			e := h.w.Create()
+			h.pos.Set(e, Position3D{X: 1.0, Y: 2.0, Z: 3.0})
 		}
 	})
 
 	b.Run("5 components", func(b *testing.B) {
-		b.ResetTimer()
+		h := newBenchHandles()
 
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
+		b.ReportAllocs()
 
-			entity := w.Create[arch5]()
-			entity.Set(Position3D{X: 1.0, Y: 2.0, Z: 3.0})
-			entity.Set(Velocity3D{X: 0.5, Y: 1.0, Z: -0.2})
-			entity.Set(Health2{Current: 100, Max: 100})
-			entity.Set(Transform{Scale: 1.0, Rotation: 0.0})
-			entity.Set(Inventory{Items: immutable.SliceOf("sword", "potion"), Capacity: 10})
-
-			b.StartTimer()
-
-			_ = entity.Destroy()
-
-			b.StopTimer()
+		for b.Loop() {
+			h.create5(1)
 		}
 	})
 
 	b.Run("10 components", func(b *testing.B) {
-		b.ResetTimer()
+		h := newBenchHandles()
 
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
+		b.ReportAllocs()
 
-			entity := w.Create[arch10]()
-			entity.Set(Position3D{X: 1.0, Y: 2.0, Z: 3.0})
-			entity.Set(Velocity3D{X: 0.5, Y: 1.0, Z: -0.2})
-			entity.Set(Health2{Current: 100, Max: 100})
-			entity.Set(Transform{Scale: 1.0, Rotation: 0.0})
-			entity.Set(Inventory{Items: immutable.SliceOf("sword", "potion"), Capacity: 10})
-			entity.Set(PlayerStats{Level: 5, Experience: 1000, Strength: 10, Agility: 8})
-			entity.Set(AIBehavior{State: "idle", Target: 0, Aggression: 0.5, PatrolRange: 5.0})
-			entity.Set(Renderer{Model: "player", Texture: "player.png", Visible: true, ZIndex: 1})
-			entity.Set(Physics{Mass: 1.0, Friction: 0.1, Restitution: 0.8, IsStatic: false})
-			entity.Set(
-				NetworkSync{PlayerID: "player1", LastUpdate: 0, SyncRate: 30.0, IsDirty: false, Interpolate: true})
-
-			b.StartTimer()
-
-			_ = entity.Destroy()
-
-			b.StopTimer()
+		for b.Loop() {
+			h.create10(1)
 		}
 	})
 }
 
-func BenchmarkCardinal_Component_Set(b *testing.B) {
-	b.Run("update existing component", func(b *testing.B) {
-		b.ResetTimer()
-
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
-
-			entity := w.Create[arch2]()
-			entity.Set(Position3D{X: 1.0, Y: 2.0, Z: 3.0})
-			entity.Set(Velocity3D{X: 0.5, Y: 1.0, Z: -0.2})
-
-			b.StartTimer()
-			entity.Set(Position3D{X: 10.0, Y: 20.0, Z: 30.0})
-			b.StopTimer()
-		}
-	})
-
-	b.Run("add new component", func(b *testing.B) {
-		b.ResetTimer()
-
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
-
-			entity := w.Create[arch1]()
-
-			entity.Set(Position3D{X: 1.0, Y: 2.0, Z: 3.0})
-
-			b.StartTimer()
-			entity.Set(Health2{Current: 100, Max: 100})
-			b.StopTimer()
-		}
-	})
-}
-
-func BenchmarkCardinal_Component_Remove(b *testing.B) {
-	b.Run("remove last component (delete entity)", func(b *testing.B) {
-		b.ResetTimer()
-
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
-
-			entity := w.Create[arch1]()
-			entity.Set(Position3D{X: 1.0, Y: 2.0, Z: 3.0})
-
-			b.StartTimer()
-			entity.Remove[Position3D]()
-			b.StopTimer()
-		}
-	})
-
-	b.Run("remove component from 5-component entity", func(b *testing.B) {
-		b.ResetTimer()
-
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
-
-			entity := w.Create[arch5]()
-			entity.Set(Position3D{X: 1.0, Y: 2.0, Z: 3.0})
-			entity.Set(Velocity3D{X: 0.5, Y: 1.0, Z: -0.2})
-			entity.Set(Health2{Current: 100, Max: 100})
-			entity.Set(Transform{Scale: 1.0, Rotation: 0.0})
-			entity.Set(Inventory{Items: immutable.SliceOf("sword"), Capacity: 10})
-
-			b.StartTimer()
-			entity.Remove[Velocity3D]()
-			b.StopTimer()
-		}
-	})
-}
-
-func BenchmarkCardinal_Component_Get(b *testing.B) {
-	b.Run("get component from 1-component entity", func(b *testing.B) {
-		b.ResetTimer()
-
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
-
-			entity := w.Create[arch1]()
-			entity.Set(Position3D{X: 1.0, Y: 2.0, Z: 3.0})
-
-			b.StartTimer()
-
-			_ = entity.Get[Position3D]()
-
-			b.StopTimer()
-		}
-	})
-
-	b.Run("get component from 5-component entity", func(b *testing.B) {
-		b.ResetTimer()
-
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
-
-			entity := w.Create[arch5]()
-			entity.Set(Position3D{X: 1.0, Y: 2.0, Z: 3.0})
-			entity.Set(Velocity3D{X: 0.5, Y: 1.0, Z: -0.2})
-			entity.Set(Health2{Current: 100, Max: 100})
-			entity.Set(Transform{Scale: 1.0, Rotation: 0.0})
-			entity.Set(Inventory{Items: immutable.SliceOf("sword"), Capacity: 10})
-
-			b.StartTimer()
-
-			_ = entity.Get[Position3D]()
-
-			b.StopTimer()
-		}
-	})
-}
-
-func BenchmarkCardinal_Iteration_Pure(b *testing.B) {
-	b.Run("Exact/1 component", func(b *testing.B) {
-		b.ResetTimer()
-
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
-
-			for j := range 100 {
-				entity := w.Create[arch1]()
-				entity.Set(Position3D{X: float64(j), Y: float64(j), Z: float64(j)})
-			}
-
-			search := w.Exact[arch1]()
-
-			b.StartTimer()
-
-			for result := range search.Iter() {
-				_ = result
-			}
-
-			b.StopTimer()
-		}
-	})
-
-	b.Run("Exact/5 components", func(b *testing.B) {
-		b.ResetTimer()
-
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
-
-			for j := range 100 {
-				entity := w.Create[arch5]()
-				entity.Set(Position3D{X: float64(j), Y: float64(j), Z: float64(j)})
-				entity.Set(Velocity3D{X: float64(j), Y: float64(j), Z: float64(j)})
-				entity.Set(Health2{Current: j, Max: 100})
-				entity.Set(Transform{Scale: 1.0, Rotation: float64(j)})
-				entity.Set(Inventory{Items: immutable.SliceOf("item"), Capacity: 10})
-			}
-
-			search := w.Exact[arch5]()
-
-			b.StartTimer()
-
-			for result := range search.Iter() {
-				_ = result
-			}
-
-			b.StopTimer()
-		}
-	})
-
-	b.Run("Exact/10 components", func(b *testing.B) {
-		b.ResetTimer()
-
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
-
-			for j := range 100 {
-				entity := w.Create[arch10]()
-				entity.Set(Position3D{X: float64(j), Y: float64(j), Z: float64(j)})
-				entity.Set(Velocity3D{X: float64(j), Y: float64(j), Z: float64(j)})
-				entity.Set(Health2{Current: j, Max: 100})
-				entity.Set(Transform{Scale: 1.0, Rotation: float64(j)})
-				entity.Set(Inventory{Items: immutable.SliceOf("item"), Capacity: 10})
-				entity.Set(PlayerStats{Level: j, Experience: j * 10, Strength: 10, Agility: 8})
-				entity.Set(AIBehavior{State: "idle", Target: 0, Aggression: 0.5, PatrolRange: 5.0})
-				entity.Set(Renderer{Model: "model", Texture: "texture", Visible: true, ZIndex: 1})
-				entity.Set(Physics{Mass: 1.0, Friction: 0.1, Restitution: 0.8, IsStatic: false})
-				entity.Set(NetworkSync{
-					PlayerID: "player", LastUpdate: int64(j), SyncRate: 30.0,
-					IsDirty: false, Interpolate: true,
-				})
-			}
-
-			search := w.Exact[arch10]()
-
-			b.StartTimer()
-
-			for result := range search.Iter() {
-				_ = result
-			}
-
-			b.StopTimer()
-		}
-	})
-
-	b.Run("Contains/1 from 1 component entities", func(b *testing.B) {
-		b.ResetTimer()
-
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
-
-			for j := range 100 {
-				entity := w.Create[arch1]()
-				entity.Set(Position3D{X: float64(j), Y: float64(j), Z: float64(j)})
-			}
-
-			search := w.Contains[arch1]()
-
-			b.StartTimer()
-
-			for result := range search.Iter() {
-				_ = result
-			}
-
-			b.StopTimer()
-		}
-	})
-
-	b.Run("Contains/3 from 5 component entities", func(b *testing.B) {
-		b.ResetTimer()
-
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
-
-			for j := range 100 {
-				entity := w.Create[arch5]()
-				entity.Set(Position3D{X: float64(j), Y: float64(j), Z: float64(j)})
-				entity.Set(Velocity3D{X: float64(j), Y: float64(j), Z: float64(j)})
-				entity.Set(Health2{Current: j, Max: 100})
-				entity.Set(Transform{Scale: 1.0, Rotation: float64(j)})
-				entity.Set(Inventory{Items: immutable.SliceOf("item"), Capacity: 10})
-			}
-
-			search := w.Contains[arch3]()
-
-			b.StartTimer()
-
-			for result := range search.Iter() {
-				_ = result
-			}
-
-			b.StopTimer()
-		}
-	})
-
-	b.Run("Contains/6 from 10 component entities", func(b *testing.B) {
-		b.ResetTimer()
-
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
-
-			for j := range 100 {
-				entity := w.Create[arch10]()
-				entity.Set(Position3D{X: float64(j), Y: float64(j), Z: float64(j)})
-				entity.Set(Velocity3D{X: float64(j), Y: float64(j), Z: float64(j)})
-				entity.Set(Health2{Current: j, Max: 100})
-				entity.Set(Transform{Scale: 1.0, Rotation: float64(j)})
-				entity.Set(Inventory{Items: immutable.SliceOf("item"), Capacity: 10})
-				entity.Set(PlayerStats{Level: j, Experience: j * 10, Strength: 10, Agility: 8})
-				entity.Set(AIBehavior{State: "idle", Target: 0, Aggression: 0.5, PatrolRange: 5.0})
-				entity.Set(Renderer{Model: "model", Texture: "texture", Visible: true, ZIndex: 1})
-				entity.Set(Physics{Mass: 1.0, Friction: 0.1, Restitution: 0.8, IsStatic: false})
-				entity.Set(NetworkSync{
-					PlayerID: "player", LastUpdate: int64(j), SyncRate: 30.0,
-					IsDirty: false, Interpolate: true,
-				})
-			}
-
-			search := w.Contains[arch6]()
-
-			b.StartTimer()
-
-			for result := range search.Iter() {
-				_ = result
-			}
-
-			b.StopTimer()
-		}
-	})
-}
-
-// benchRunSystem runs a caller-supplied closure so a benchmark can time work inside a tick.
-type benchRunSystem struct {
-	run func(*World)
-}
-
-func BenchmarkCardinal_Iteration_GetSet(b *testing.B) {
+func BenchmarkCardinal_Iteration_Mutate(b *testing.B) {
 	b.Run("1 component 100 entities", func(b *testing.B) {
-		b.ResetTimer()
+		h := newBenchHandles()
+		for j := range 100 {
+			e := h.w.Create()
+			h.pos.Set(e, Position3D{X: float64(j), Y: float64(j), Z: float64(j)})
+		}
 
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
+		b.ReportAllocs()
 
-			w.RegisterSystem(&benchRunSystem{run: func(w *World) {
-				for j := range 100 {
-					entity := w.Create[arch1]()
-					entity.Set(Position3D{X: float64(j), Y: float64(j), Z: float64(j)})
-				}
-			}}, WithPhase(Init))
-
-			w.RegisterSystem(&benchRunSystem{run: func(w *World) {
-				entities := w.Contains[arch1]()
-
-				b.StartTimer()
-
-				for entity := range entities.Iter() {
-					pos := entity.Get[Position3D]()
-					pos.X += 1.0
-					entity.Set(pos)
-				}
-
-				b.StopTimer()
-			}}, WithPhase(Update))
-
-			w.world.Init()
-			w.world.Tick()
-			w.world.Tick()
+		for b.Loop() {
+			for _, pos := range h.pos.All() {
+				pos.X += 1.0
+			}
 		}
 	})
 
 	b.Run("5 components 100 entities", func(b *testing.B) {
-		b.ResetTimer()
+		h := newBenchHandles()
+		for j := range 100 {
+			h.create5(j)
+		}
 
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
+		b.ReportAllocs()
 
-			w.RegisterSystem(&benchRunSystem{run: func(w *World) {
-				for j := range 100 {
-					entity := w.Create[arch5]()
-					entity.Set(Position3D{X: float64(j), Y: float64(j), Z: float64(j)})
-					entity.Set(Velocity3D{X: float64(j), Y: float64(j), Z: float64(j)})
-					entity.Set(Health2{Current: j, Max: 100})
-					entity.Set(Transform{Scale: 1.0, Rotation: float64(j)})
-					entity.Set(Inventory{Items: immutable.SliceOf("item"), Capacity: 10})
-				}
-			}}, WithPhase(Init))
-
-			w.RegisterSystem(&benchRunSystem{run: func(w *World) {
-				entities := w.Contains[arch5]()
-
-				b.StartTimer()
-
-				for entity := range entities.Iter() {
-					pos := entity.Get[Position3D]()
-					vel := entity.Get[Velocity3D]()
-					vel.X = pos.X * 0.1
-					vel.Y = pos.Y * 0.1
-					entity.Set(vel)
-				}
-
-				b.StopTimer()
-			}}, WithPhase(Update))
-
-			w.world.Init()
-			w.world.Tick()
-			w.world.Tick()
+		for b.Loop() {
+			for _, p := range Query2(h.pos, h.vel).All() {
+				p.B.X = p.A.X * 0.1
+				p.B.Y = p.A.Y * 0.1
+			}
 		}
 	})
 
 	b.Run("10 components 100 entities", func(b *testing.B) {
-		b.ResetTimer()
+		h := newBenchHandles()
+		for j := range 100 {
+			h.create10(j)
+		}
 
-		for i := 0; i < b.N; i++ {
-			w := newBenchWorld()
+		b.ReportAllocs()
 
-			w.RegisterSystem(&benchRunSystem{run: func(w *World) {
-				for j := range 100 {
-					entity := w.Create[arch10]()
-					entity.Set(Position3D{X: float64(j), Y: float64(j), Z: float64(j)})
-					entity.Set(Velocity3D{X: float64(j), Y: float64(j), Z: float64(j)})
-					entity.Set(Health2{Current: j, Max: 100})
-					entity.Set(Transform{Scale: 1.0, Rotation: float64(j)})
-					entity.Set(Inventory{Items: immutable.SliceOf("item"), Capacity: 10})
-					entity.Set(PlayerStats{Level: j, Experience: j * 10, Strength: 10, Agility: 8})
-					entity.Set(AIBehavior{State: "idle", Target: 0, Aggression: 0.5, PatrolRange: 5.0})
-					entity.Set(Renderer{Model: "model", Texture: "texture", Visible: true, ZIndex: 1})
-					entity.Set(Physics{Mass: 1.0, Friction: 0.1, Restitution: 0.8, IsStatic: false})
-					entity.Set(NetworkSync{
-						PlayerID: "player", LastUpdate: int64(j), SyncRate: 30.0,
-						IsDirty: false, Interpolate: true,
-					})
-				}
-			}}, WithPhase(Init))
-
-			w.RegisterSystem(&benchRunSystem{run: func(w *World) {
-				entities := w.Contains[arch10]()
-
-				b.StartTimer()
-
-				for entity := range entities.Iter() {
-					pos := entity.Get[Position3D]()
-					health := entity.Get[Health2]()
-
-					physics := entity.Get[Physics]()
-					physics.Mass = pos.X * 0.01
-					entity.Set(physics)
-
-					renderer := entity.Get[Renderer]()
-					renderer.Visible = health.Current > 50
-					entity.Set(renderer)
-				}
-
-				b.StopTimer()
-			}}, WithPhase(Update))
-
-			w.world.Init()
-			w.world.Tick()
-			w.world.Tick()
+		for b.Loop() {
+			for _, q := range Query4(h.pos, h.health, h.phys, h.rend).All() {
+				q.C.Mass = q.A.X * 0.01
+				q.D.Visible = q.B.Current > 50
+			}
 		}
 	})
 }
@@ -821,5 +293,3 @@ type NetworkSync struct {
 }
 
 func (NetworkSync) Name() string { return "NetworkSync" }
-
-func (s *benchRunSystem) Run(w *World) { s.run(w) }

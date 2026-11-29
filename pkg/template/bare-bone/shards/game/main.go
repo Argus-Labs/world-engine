@@ -14,10 +14,10 @@ func main() {
 	}
 
 	// Register components
-	// w.RegisterComponent[component.ExampleComponent]()
+	// example := w.RegisterComponent[component.ExampleComponent]()
 
 	// Register systems
-	// w.RegisterSystem(&system.ExampleSystem{})
+	// w.RegisterSystem(&system.ExampleSystem{Example: example})
 
 	w.StartGame()
 }

@@ -7,23 +7,22 @@ package cardinal
 import (
 	"context"
 	"fmt"
-	"iter"
 	"math"
 	"os/signal"
 	"reflect"
+	"runtime"
 	"syscall"
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/assert"
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/command"
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/event"
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/introspect"
+	"github.com/argus-labs/world-engine/pkg/cardinal/internal/schema"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	"github.com/argus-labs/world-engine/pkg/micro"
 	"github.com/argus-labs/world-engine/pkg/telemetry"
 	"github.com/argus-labs/world-engine/pkg/telemetry/trace"
-	"github.com/kelindar/bitmap"
 	"github.com/rotisserie/eris"
 	"github.com/rs/zerolog"
 	"go.opentelemetry.io/otel/attribute"
@@ -37,6 +36,12 @@ const addressService = ":8080"
 // debug Reset leaves. A label names the last completed tick and restore adds 1, so this label (0-1
 // as a uint64) restores to height 0.
 const labelBeforeTickZero uint64 = math.MaxUint64
+
+type registeredEventMeta struct {
+	name        string
+	attrs       []metric.AddOption
+	dynamicName bool
+}
 
 // World contains the game state and is the main Cardinal API.
 type World struct {
@@ -54,11 +59,10 @@ type World struct {
 	tel             telemetry.Telemetry   // Logs and traces
 	metrics         *worldMetrics         // Tick, command and event metrics; nil records nothing
 
-	archetypes map[reflect.Type]bitmap.Bitmap      // Component sets resolved from archetype structs
-	eventTypes map[reflect.Type][]metric.AddOption // Registered events, with the attributes they are counted under
-	started    bool                                // Set by init; Register* methods panic afterwards
+	eventTypes map[reflect.Type]registeredEventMeta // Registered events, with static names and metric attrs
+	started    bool                                 // Set by init; Register* / AddSystem panic afterwards
 
-	systemEventTap func(ecs.SystemEvent) // Sees each emitted system event; set only by TestWorld
+	systemEventTap func(name string, payload any) // Sees each emitted system event; set only by TestWorld
 }
 
 // NewWorld creates a game world with the specified options.
@@ -108,8 +112,8 @@ func NewWorld(opts WorldOptions) (*World, error) {
 	}
 
 	// Register components for introspection.
-	world.world.OnComponentRegister(func(zero ecs.Component) error {
-		return world.debug.register(introspect.Component, zero)
+	world.world.OnComponentRegister(func(name string, zero any) error {
+		return world.debug.register(introspect.Component, name, zero)
 	})
 
 	// Create the ConnectRPC client service.
@@ -526,7 +530,7 @@ func (w *World) RegisterPlugin(plugin Plugin) {
 // Systems
 // -------------------------------------------------------------------------------------------------
 
-// RegisterSystem registers a system for the hook in opts (Update by default). Register the
+// RegisterSystem registers a system for the phase in opts (Update by default). Register the
 // components, commands, events, and system events a system uses before StartGame.
 func (w *World) RegisterSystem(s System, opts ...SystemOption) {
 	if w.started {
@@ -549,18 +553,52 @@ func (w *World) RegisterSystem(s System, opts ...SystemOption) {
 
 	// The attributes are fixed per system, so they are built once here.
 	attrs := oteltrace.WithAttributes(attrSystemName.String(name), attrSystemHook.String(phaseName))
-	fn := func() { w.runSystem(s, name, attrs) }
+	fn := func() { w.runSystemFn(name, attrs, s.Run) }
 
 	if err := w.world.RegisterSystem(name, cfg.phase, fn); err != nil {
 		panic(eris.Wrapf(err, "error registering system"))
 	}
 }
 
-// runSystem runs s as a child span of the current tick (or init) span, named after the system so
-// trace views and per-span latency tell systems apart, and which s sees through Context while it
-// runs. When the tick span is not recording (tracing disabled or the tick sampled out) the child
-// would be discarded anyway, so it is skipped to keep the per-system cost at one interface call.
-func (w *World) runSystem(s System, name string, attrs oteltrace.SpanStartEventOption) {
+// AddSystem registers a system function for the phase in opts (Update by default). Use closures to
+// capture typed component, command, event, and system-event handles directly.
+func (w *World) AddSystem(fn func(*World), opts ...SystemOption) {
+	if w.started {
+		panic(ErrWorldStarted)
+	}
+
+	if fn == nil {
+		panic(eris.New("system function is nil"))
+	}
+
+	cfg := systemConfig{phase: Update}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+
+	name := funcName(fn)
+	phaseName := phaseToProto(cfg.phase).String()
+	attrs := oteltrace.WithAttributes(attrSystemName.String(name), attrSystemHook.String(phaseName))
+	wrapped := func() { w.runSystemFn(name, attrs, fn) }
+
+	if err := w.world.RegisterSystem(name, cfg.phase, wrapped); err != nil {
+		panic(eris.Wrapf(err, "error registering system"))
+	}
+}
+
+func funcName(fn func(*World)) string {
+	if f := runtime.FuncForPC(reflect.ValueOf(fn).Pointer()); f != nil && f.Name() != "" {
+		return f.Name()
+	}
+
+	return "func(*cardinal.World)"
+}
+
+// runSystemFn runs run as a child span of the current tick (or init) span, named after the system
+// so trace views and per-span latency tell systems apart, and which run sees through Context while
+// it runs. When the tick span is not recording (tracing disabled or the tick sampled out) the child
+// would be discarded anyway, so it is skipped to keep the per-system cost minimal.
+func (w *World) runSystemFn(name string, attrs oteltrace.SpanStartEventOption, run func(*World)) {
 	if tickCtx := w.traceCtx; oteltrace.SpanFromContext(tickCtx).IsRecording() {
 		ctx, span := trace.New(tickCtx, name, attrs)
 
@@ -569,7 +607,7 @@ func (w *World) runSystem(s System, name string, attrs oteltrace.SpanStartEventO
 		defer span.End()
 	}
 
-	s.Run(w)
+	run(w)
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -610,81 +648,78 @@ func (w *World) Logger() *zerolog.Logger {
 // Commands
 // -------------------------------------------------------------------------------------------------
 
-// RegisterCommand registers a command type before world startup. Registering it again is a no-op.
-// The service accepts a command from clients only once it is registered here.
-func (w *World) RegisterCommand[T Command]() {
+// RegisterCommand registers a command type before world startup and returns its typed Command[T]
+// handle. Registering the same type again returns the same handle.
+// Implementing Named is optional; when omitted, T's Go type name is used on the wire.
+func (w *World) RegisterCommand[T any]() Command[T] {
 	if w.started {
 		panic(ErrWorldStarted)
 	}
 
-	var zero T
+	name, err := schema.TypeName[T]()
+	if err != nil {
+		panic(eris.Wrapf(err, "failed to register command %T", *new(T)))
+	}
 
-	name := zero.Name()
-
-	if _, err := w.commands.Register(name, command.NewQueue[T]()); err != nil {
+	q, _, err := w.commands.RegisterTyped[T](name)
+	if err != nil {
 		panic(eris.Wrapf(err, "failed to register command %s", name))
 	}
 
-	if err := w.debug.register(introspect.Command, zero); err != nil {
+	var zero T
+	if err := w.debug.register(introspect.Command, name, zero); err != nil {
 		panic(eris.Wrapf(err, "failed to register command to debug module %s", name))
 	}
 
 	w.service.registerCommandHandler(name)
 	w.metrics.registerCommand(name)
+
+	return Command[T]{q: q}
 }
 
-// Commands yields the commands of type T received for the current tick. It panics if T was not
-// registered with RegisterCommand. Like ErrWorldStarted this is a plain panic, not assert.That:
-// registration is explicit, so a missing RegisterCommand is a user error that must also fail in
-// release builds instead of reading another command's queue.
-func (w *World) Commands[T Command]() iter.Seq[CommandContext[T]] {
-	var zero T
-
-	id, err := w.commands.Lookup[T]()
+// Command returns the typed handle for an already-registered command type T. It panics if T was
+// not registered with RegisterCommand.
+func (w *World) Command[T any]() Command[T] {
+	name, err := schema.TypeName[T]()
 	if err != nil {
 		panic(err)
 	}
 
-	commands, err := w.commands.Get(id)
-	assert.That(err == nil, "command %s has no queue", zero.Name())
-
-	return func(yield func(CommandContext[T]) bool) {
-		for _, cmd := range commands {
-			// The queue stores the decoded value as a Payload; recover the concrete type. Value
-			// semantics, no pointer: Serializable is satisfied by the value type.
-			payload, isT := cmd.Payload.(T)
-			assert.That(isT, "mismatched command type passed to command context")
-
-			if !yield(CommandContext[T]{Payload: payload, sender: cmd.Sender}) {
-				return
-			}
-		}
+	q, err := w.commands.LookupTyped[T](name)
+	if err != nil {
+		panic(err)
 	}
+
+	return Command[T]{q: q}
 }
 
-// SendToShard sends cmd to another shard, addressed by to. This is the first-class shard-to-shard send: the
-// world performs the send (it owns the event queue) and the address `to` is plain data with no behavior of
-// its own. It mirrors the client-facing SendCommand RPC — a shard sending to a shard is the same operation,
-// initiated in-engine.
-//
-// Fire-and-forget: cmd is encoded when events flush at end-of-tick, so it must not be mutated after this
-// call — a *Command whose fields change before the flush would send the mutated value. The send then
-// happens in the background, in order per target shard. A send that fails is not returned but is logged
-// at error level, because a dropped shard-to-shard command is serious.
-func (w *World) SendToShard(to OtherWorld, cmd command.Payload) {
+// SendToShard sends cmd to another shard, addressed by to. cmd is eagerly encoded with MessagePack
+// at this call site so subsequent mutations to slices or maps in cmd cannot affect the wire payload
+// and unencodable payloads fail immediately.
+func (w *World) SendToShard(to OtherWorld, cmd any) {
+	name, err := schema.ValueName(cmd)
+	if err != nil {
+		panic(eris.Wrapf(err, "SendToShard: invalid command %T", cmd))
+	}
+
 	if to.ShardID == "" {
-		w.Logger().Error().Str("command", cmd.Name()).Msg("SendToShard: empty target shard address, dropping command")
+		w.Logger().Error().Str("command", name).Msg("SendToShard: empty target shard address, dropping command")
 		return
 	}
-	// cmd is not checked against the registry here: it is encoded with MessagePack when events flush,
-	// so any command.Payload can be sent.
+
+	data, err := schema.Serialize(cmd)
+	if err != nil {
+		panic(fmt.Sprintf("encode %s: %v", name, err))
+	}
+
 	serviceAddress := micro.GetAddress(to.Project, to.ShardID)
 	w.events.Enqueue(event.Event{
 		Kind: event.KindInterShardCommand,
-		Payload: command.Command{
-			Name:    cmd.Name(),
+		Payload: event.EncodedPayload{
+			Name:    name,
+			Data:    data,
+			Type:    reflect.TypeOf(cmd),
 			Address: serviceAddress,
-			Payload: cmd,
 		},
 	})
 }
@@ -693,261 +728,174 @@ func (w *World) SendToShard(to OtherWorld, cmd command.Payload) {
 // Events
 // -------------------------------------------------------------------------------------------------
 
-// RegisterEvent registers an event type before world startup so it appears in introspection
-// metadata and can be sent. Registering it again is a no-op.
-func (w *World) RegisterEvent[T Event]() {
+// RegisterEvent registers a client-facing event type before world startup and returns its typed
+// Event[T] handle. Registering the same type again returns the same handle.
+// Implementing Named is optional; when omitted, T's Go type name is used on the wire.
+func (w *World) RegisterEvent[T any]() Event[T] {
 	if w.started {
 		panic(ErrWorldStarted)
 	}
 
+	name, err := schema.EventTypeName[T]()
+	if err != nil {
+		panic(eris.Wrapf(err, "failed to register event %T", *new(T)))
+	}
+
+	typ := reflect.TypeFor[T]()
+	if meta, exists := w.eventTypes[typ]; exists {
+		return Event[T]{
+			world:       w,
+			name:        meta.name,
+			typ:         typ,
+			attrs:       meta.attrs,
+			dynamicName: meta.dynamicName,
+		}
+	}
+
+	schema.Register[T]()
+
 	var zero T
-	if err := w.debug.register(introspect.Event, zero); err != nil {
-		panic(eris.Wrapf(err, "failed to register event to debug module %s", zero.Name()))
+	if err := w.debug.register(introspect.Event, name, zero); err != nil {
+		panic(eris.Wrapf(err, "failed to register event to debug module %s", name))
 	}
 
 	if w.eventTypes == nil {
-		w.eventTypes = make(map[reflect.Type][]metric.AddOption)
+		w.eventTypes = make(map[reflect.Type]registeredEventMeta)
 	}
 
-	w.eventTypes[reflect.TypeFor[T]()] = addOptions(attrEventType.String(fmt.Sprintf("%T", zero)))
+	_, isNamed := any(zero).(schema.Named)
+	meta := registeredEventMeta{
+		name:        name,
+		attrs:       addOptions(attrEventType.String(fmt.Sprintf("%T", zero))),
+		dynamicName: isNamed,
+	}
+	w.eventTypes[typ] = meta
+
+	return Event[T]{
+		world:       w,
+		name:        meta.name,
+		typ:         typ,
+		attrs:       meta.attrs,
+		dynamicName: meta.dynamicName,
+	}
 }
 
-// registeredEvent returns the attributes T's sends are counted under, and panics if T was not
-// registered with RegisterEvent. It checks the type, not Name(): some events derive their name from
-// instance data (e.g. request-scoped results), so only the type is stable at registration. A plain
-// panic, not assert.That, so it fires in release too.
-func (w *World) registeredEvent[T Event]() []metric.AddOption {
-	attrs, ok := w.eventTypes[reflect.TypeFor[T]()]
+// Event returns the typed handle for an already-registered event type T. It panics if T was not
+// registered with RegisterEvent.
+func (w *World) Event[T any]() Event[T] {
+	typ := reflect.TypeFor[T]()
+
+	meta, ok := w.eventTypes[typ]
 	if !ok {
 		panic(eris.Errorf("event %T is not registered; call RegisterEvent before StartGame", *new(T)))
 	}
 
-	return attrs
-}
-
-// Broadcast enqueues an event delivered to every open event stream at the end of the tick. It
-// panics if T was not registered with RegisterEvent.
-func (w *World) Broadcast[T Event](evt T) {
-	attrs := w.registeredEvent[T]()
-	w.events.Enqueue(event.Event{
-		Kind:    event.KindDefault,
-		Payload: evt,
-	})
-	w.metrics.countEvent(w.traceCtx, attrs)
-}
-
-// SendTo enqueues a targeted event that is delivered only to the named recipient (a player ID),
-// provided they have an open event stream subscribed to this event or a pending SendCommandWithReply
-// waiting for it. Otherwise the event is silently dropped. It panics if T was not registered with
-// RegisterEvent.
-//
-// Example:
-//
-//	if player, ok := cmd.Player(); ok {
-//		w.SendTo(player, Result{OK: true})
-//	}
-func (w *World) SendTo[T Event](recipient string, evt T) {
-	assert.That(recipient != "", "recipient must not be empty (use Broadcast for fan-out)")
-
-	attrs := w.registeredEvent[T]()
-	w.events.Enqueue(event.Event{
-		Kind:      event.KindDefault,
-		Payload:   evt,
-		Recipient: recipient,
-	})
-	w.metrics.countEvent(w.traceCtx, attrs)
+	return Event[T]{
+		world:       w,
+		name:        meta.name,
+		typ:         typ,
+		attrs:       meta.attrs,
+		dynamicName: meta.dynamicName,
+	}
 }
 
 // -------------------------------------------------------------------------------------------------
 // System Events
 // -------------------------------------------------------------------------------------------------
 
-// RegisterSystemEvent registers a system event type before world startup. System events carry
-// data between systems within one tick. Registering it again is a no-op.
-//
-// Example:
-//
-//	// Define a system event for player deaths.
-//	type PlayerDeath struct{ Nickname string }
-//
-//	func (PlayerDeath) Name() string { return "player-death" }
-//
-//	w.RegisterSystemEvent[PlayerDeath]()
-//
-//	// One system emits it.
-//	func (s *CombatSystem) Run(w *cardinal.World) {
-//	    w.EmitSystemEvent(PlayerDeath{Nickname: "Player1"})
-//	}
-//
-//	// Another system, later in the tick, receives it.
-//	func (s *GraveyardSystem) Run(w *cardinal.World) {
-//	    for death := range w.SystemEvents[PlayerDeath]() {
-//	        // Process the system event.
-//	    }
-//	}
-func (w *World) RegisterSystemEvent[T ecs.SystemEvent]() {
+// RegisterSystemEvent registers an intra-tick system event type before world startup and returns
+// its typed SystemEvent[T] handle. Registering the same type again returns the same handle.
+// Implementing Named is optional; when omitted, T's Go type name is used.
+func (w *World) RegisterSystemEvent[T any]() SystemEvent[T] {
 	if w.started {
 		panic(ErrWorldStarted)
 	}
 
-	var zero T
-	if _, err := w.world.RegisterSystemEvent[T](); err != nil {
-		panic(eris.Wrapf(err, "failed to register system event %s", zero.Name()))
+	q, err := w.world.RegisterSystemEvent[T]()
+	if err != nil {
+		panic(eris.Wrapf(err, "failed to register system event %T", *new(T)))
 	}
+
+	return SystemEvent[T]{world: w, q: q}
 }
 
-// SystemEvents yields the system events of type T emitted so far in the current tick. It panics if
-// T was not registered with RegisterSystemEvent, in release builds too.
-func (w *World) SystemEvents[T ecs.SystemEvent]() iter.Seq[T] {
-	systemEvents, err := w.world.GetSystemEvents[T]()
+// SystemEvent returns the typed handle for an already-registered system event type T. It panics if
+// T was not registered with RegisterSystemEvent.
+func (w *World) SystemEvent[T any]() SystemEvent[T] {
+	q, err := w.world.SystemEventQueue[T]()
 	if err != nil {
 		panic(eris.Wrapf(err, "system event %T is not registered; call RegisterSystemEvent before StartGame",
 			*new(T)))
 	}
 
-	return func(yield func(T) bool) {
-		for _, systemEvent := range systemEvents {
-			if !yield(systemEvent) {
-				return
-			}
-		}
-	}
-}
-
-// EmitSystemEvent emits a system event for systems later in the tick. It panics if T was not
-// registered with RegisterSystemEvent, in release builds too: an unregistered emit dropped
-// silently would leave every later SystemEvents reader empty.
-func (w *World) EmitSystemEvent[T ecs.SystemEvent](systemEvent T) {
-	if err := w.world.EmitSystemEvent(systemEvent); err != nil {
-		panic(eris.Wrapf(err, "system event %T is not registered; call RegisterSystemEvent before StartGame",
-			systemEvent))
-	}
-
-	if w.systemEventTap != nil {
-		w.systemEventTap(systemEvent)
-	}
+	return SystemEvent[T]{world: w, q: q}
 }
 
 // -------------------------------------------------------------------------------------------------
 // Components
 // -------------------------------------------------------------------------------------------------
 
-// RegisterComponent registers a component type before world startup. Every component
-// used by a system, archetype, or snapshot must be registered here; nothing registers
-// components implicitly. Register components before StartGame.
+// RegisterComponent registers a component type before world startup and returns its typed
+// Component[T] handle. Registering the same type again returns the same handle.
+// Implementing Named is optional; when omitted, T's Go type name is used in snapshots and debug UI.
 //
-// It panics if the component, or any field a snapshot stores, cannot be stored:
-//   - a slice, map, pointer, or interface, which would share memory with the stored component;
-//   - a chan, func, [unsafe.Pointer], method interface such as error, or non-empty struct with no
-//     exported fields, which a snapshot cannot hold;
-//   - a uintptr or complex number;
-//   - a type with its own MessagePack codec whose encoding method has a pointer receiver, that
-//     encodes but does not decode itself or the reverse, or that holds a reference;
-//   - an embedded field that supplies the struct's codec, since Go promotes it and the whole struct
-//     is then stored as that one value. Declare the struct's own codec, or give the field a name;
-//   - an embedded field of an unexported type that is not a struct, such as a named int, which a
-//     snapshot stores but a restore cannot write back.
-//
-// Hold a list in a fixed-size array or an immutable.Slice, and a lookup table in an immutable.Map,
-// instead. Their elements and values follow the same rules, and may be the type that holds them, as
-// in a tree. Fields tagged msgpack:"-" are not stored, so they are not checked.
-func (w *World) RegisterComponent[T ecs.Component]() {
+// Plain Go slices ([]T), maps (map[K]V with string or integer keys), and pointers (*T) are allowed
+// in components alongside immutable.Slice and immutable.Map. Registration still panics if T or any
+// stored field cannot be round-tripped in a snapshot (chan, func, [unsafe.Pointer], interfaces,
+// non-string/int map keys, uintptr, complex, non-empty structs with no exported fields, broken
+// custom codecs, or unexported embedded non-structs).
+func (w *World) RegisterComponent[T any]() Component[T] {
 	if w.started {
 		panic(ErrWorldStarted)
 	}
 
-	if _, err := w.world.RegisterComponent[T](); err != nil {
+	store, err := w.world.RegisterComponent[T]()
+	if err != nil {
 		panic(eris.Wrapf(err, "failed to register component %T", *new(T)))
 	}
+
+	return Component[T]{s: store}
 }
 
-// archetype resolves the registered component IDs declared by T's fields and caches the
-// result per type. The first call for a type walks the struct with reflection; later calls
-// are one map lookup.
-func (w *World) archetype[T any]() (bitmap.Bitmap, error) {
-	typ := reflect.TypeFor[T]()
-	if components, ok := w.archetypes[typ]; ok {
-		return components, nil
+// Component returns the typed handle for an already-registered component type T. It panics if T was
+// not registered with RegisterComponent.
+func (w *World) Component[T any]() Component[T] {
+	store, err := w.world.Store[T]()
+	if err != nil {
+		panic(err)
 	}
 
-	if typ.Kind() != reflect.Struct {
-		return nil, eris.Errorf("entity archetype must be a struct, got %v", typ)
-	}
-
-	var components bitmap.Bitmap
-	// Ranging over typ.Fields() heap-allocates on every call, cache hits included
-	// (TestEntity_SteadyStateAllocations).
-	for i := range typ.NumField() { //nolint:modernize // see above
-		field := typ.Field(i)
-
-		component, ok := reflect.TypeAssert[ecs.Component](reflect.Zero(field.Type))
-		if !ok || field.Type.Kind() != reflect.Struct {
-			return nil, eris.Errorf("field %s of archetype %v must be a component struct, got %v",
-				field.Name, typ, field.Type)
-		}
-
-		id, err := w.world.ComponentIDOf(component)
-		if err != nil {
-			return nil, eris.Wrapf(err, "cannot resolve component field %s of archetype %v", field.Name, typ)
-		}
-
-		components.Set(id)
-	}
-
-	if w.archetypes == nil {
-		w.archetypes = make(map[reflect.Type]bitmap.Bitmap)
-	}
-
-	w.archetypes[typ] = components
-
-	return components, nil
+	return Component[T]{s: store}
 }
 
 // -------------------------------------------------------------------------------------------------
 // Entities
 // -------------------------------------------------------------------------------------------------
 
-// Entity binds an ID to this world. It does not require the entity to exist, and an ID whose
-// entity was destroyed stays absent. Use Alive or Has to check before accessing an optional entity.
-func (w *World) Entity(id EntityID) Entity {
-	return Entity{world: w.world, id: id}
+// Create allocates a new live entity with no components and returns its generational EntityID.
+// Attach components with each Component[T].Set(eid, value) handle.
+func (w *World) Create() EntityID {
+	return w.world.Create()
 }
 
-// Create creates an entity with the zero-valued components declared by T, an archetype
-// struct whose fields are component types. It panics if any of them was not registered
-// with World.RegisterComponent.
-func (w *World) Create[T any]() Entity {
-	components, err := w.archetype[T]()
-	if err != nil {
-		panic(err)
+// Alive reports whether eid currently refers to a live entity in this world. An ID kept past its
+// entity's destruction stays absent even if a later entity reuses the same index.
+func (w *World) Alive(eid EntityID) bool {
+	return w.world.Alive(eid)
+}
+
+// Destroy removes eid and all of its components from the world. It returns false if eid is already
+// absent.
+func (w *World) Destroy(eid EntityID) bool {
+	return w.world.Destroy(eid)
+}
+
+// Entities returns an EntityQuery matching every live entity in this world. Chain With, Without,
+// or Exact to narrow the match.
+func (w *World) Entities() EntityQuery {
+	return EntityQuery{
+		world: w.world,
+		spec:  mustQuerySpec(w.world, nil, nil, false),
+		valid: true,
 	}
-
-	return w.Entity(w.world.CreateWithArchetype(components))
-}
-
-// -------------------------------------------------------------------------------------------------
-// Search
-// -------------------------------------------------------------------------------------------------
-
-// Contains returns a search for entities with every component in T, allowing extras. T is an
-// archetype: a struct whose fields are registered component types. It panics if any component in
-// T was not registered with RegisterComponent.
-func (w *World) Contains[T any]() Search {
-	return w.search[T](ecs.MatchContains)
-}
-
-// Exact returns a search for entities with exactly the components in T. T is an archetype: a
-// struct whose fields are registered component types. It panics if any component in T was not
-// registered with RegisterComponent.
-func (w *World) Exact[T any]() Search {
-	return w.search[T](ecs.MatchExact)
-}
-
-func (w *World) search[T any](match ecs.SearchMatch) Search {
-	components, err := w.archetype[T]()
-	if err != nil {
-		panic(err)
-	}
-
-	return Search{world: w.world, components: components, match: match}
 }

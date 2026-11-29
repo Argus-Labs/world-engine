@@ -14,7 +14,6 @@ import (
 	orderedmap "github.com/wk8/go-ordered-map/v2"
 	"google.golang.org/protobuf/types/known/structpb"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/schema"
 	"github.com/argus-labs/world-engine/pkg/immutable"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 )
@@ -34,7 +33,7 @@ const (
 // Catalog freezes registered payload metadata before the debug service starts.
 type Catalog struct {
 	finalized  bool
-	registered [3]map[string]schema.Serializable
+	registered [3]map[string]any
 	types      [3][]*cardinalv1.TypeSchema
 }
 
@@ -42,14 +41,14 @@ type Catalog struct {
 func NewCatalog() *Catalog {
 	c := &Catalog{}
 	for i := range c.registered {
-		c.registered[i] = make(map[string]schema.Serializable)
+		c.registered[i] = make(map[string]any)
 	}
 
 	return c
 }
 
-// Register adds a type before the catalog is finalized.
-func (c *Catalog) Register(kind Kind, value schema.Serializable) error {
+// Register adds a type under name before the catalog is finalized.
+func (c *Catalog) Register(kind Kind, name string, value any) error {
 	if c.finalized {
 		return eris.New("introspection catalog is finalized")
 	}
@@ -58,7 +57,6 @@ func (c *Catalog) Register(kind Kind, value schema.Serializable) error {
 		return eris.Errorf("unknown introspection kind: %d", kind)
 	}
 
-	name := value.Name()
 	if _, exists := c.registered[kind][name]; !exists {
 		c.registered[kind][name] = value
 	}
