@@ -177,7 +177,7 @@ func TestService_MountDebugServiceFinalizesIntrospection(t *testing.T) {
 
 	fixture := newServiceFixture(t, testutils.NewRand(t), false)
 	debug := newIntrospectionTestModule()
-	require.NoError(t, debug.register(introspect.Command, introspectionSample{}))
+	require.NoError(t, debug.register(introspect.Command, introspectionSample{}.Name(), introspectionSample{}))
 	fixture.world.debug = debug
 
 	mux := http.NewServeMux()

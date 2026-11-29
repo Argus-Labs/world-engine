@@ -46,7 +46,6 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/immutable"
 	physics "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
 	"github.com/stretchr/testify/require"
 )
@@ -191,24 +190,25 @@ func runGoldenScenarioWorkers(t *testing.T, sc goldenScenario, workers int) gold
 
 	// Single PostUpdate recorder: it runs after the physics pipeline (PreUpdate) so it observes
 	// the post-step ECS writeback and this tick's flushed contact events.
-	w.RegisterSystem(&goldenEventsSystem{run: func(w *cardinal.World) {
+	h := harnessHandlesOf(w)
+	w.AddSystem(func(w *cardinal.World) {
 		tick := int(w.TickHeight())
 
 		// Events: every tick. Kind order is fixed by this harness; order within a kind is the
 		// backend's emission order.
-		for e := range w.SystemEvents[physics.ContactBeginEvent]() {
+		for e := range h.contactBegin.All() {
 			trace.Events = append(trace.Events, goldenEventOf(tick, "contact_begin", false, e.ContactEventPayload))
 		}
 
-		for e := range w.SystemEvents[physics.ContactEndEvent]() {
+		for e := range h.contactEnd.All() {
 			trace.Events = append(trace.Events, goldenEventOf(tick, "contact_end", false, e.ContactEventPayload))
 		}
 
-		for e := range w.SystemEvents[physics.TriggerBeginEvent]() {
+		for e := range h.triggerBegin.All() {
 			trace.Events = append(trace.Events, goldenEventOf(tick, "trigger_begin", true, e.ContactEventPayload))
 		}
 
-		for e := range w.SystemEvents[physics.TriggerEndEvent]() {
+		for e := range h.triggerEnd.All() {
 			trace.Events = append(trace.Events, goldenEventOf(tick, "trigger_end", true, e.ContactEventPayload))
 		}
 
@@ -216,19 +216,16 @@ func runGoldenScenarioWorkers(t *testing.T, sc goldenScenario, workers int) gold
 		if tick%goldenSampleEvery == 0 || tick == lastTick {
 			bodies := []goldenBody{}
 
-			for row := range w.Exact[spawnArchetype]().Iter() {
-				eid := row.ID()
-				tr := row.Get[physics.Transform2D]()
-				vel := row.Get[physics.Velocity2D]()
+			for eid, q := range h.spawned.All() {
 				bodies = append(bodies, goldenBody{
 					Entity:   uint32(eid),
-					Role:     row.Get[harnessTag]().Role,
-					PosX:     goldenFloat(tr.Position.X),
-					PosY:     goldenFloat(tr.Position.Y),
-					Rotation: goldenFloat(tr.Rotation),
-					VelX:     goldenFloat(vel.Linear.X),
-					VelY:     goldenFloat(vel.Linear.Y),
-					AngVel:   goldenFloat(vel.Angular),
+					Role:     q.A.Role,
+					PosX:     goldenFloat(q.B.Position.X),
+					PosY:     goldenFloat(q.B.Position.Y),
+					Rotation: goldenFloat(q.B.Rotation),
+					VelX:     goldenFloat(q.C.Linear.X),
+					VelY:     goldenFloat(q.C.Linear.Y),
+					AngVel:   goldenFloat(q.C.Angular),
 				})
 			}
 
@@ -247,7 +244,7 @@ func runGoldenScenarioWorkers(t *testing.T, sc goldenScenario, workers int) gold
 				trace.Queries = append(trace.Queries, q)
 			}
 		}
-	}}, cardinal.WithPhase(cardinal.PostUpdate))
+	}, cardinal.WithPhase(cardinal.PostUpdate))
 
 	initCardinalECS(w)
 	tickN(t, w, sc.tickCount)
@@ -343,19 +340,15 @@ type goldenEntity struct {
 }
 
 func goldenSpawn(w *cardinal.World, entities func() []goldenEntity) {
-	w.RegisterSystem(&goldenSpawnSystem{run: func(w *cardinal.World) {
+	w.AddSystem(func(w *cardinal.World) {
 		if w.TickHeight() != 0 {
 			return
 		}
 
 		for _, e := range entities() {
-			row := w.Create[spawnArchetype]()
-			row.Set(harnessTag{Role: e.role})
-			row.Set(physics.Transform2D{Position: e.pos, Rotation: e.rotation})
-			row.Set(e.vel)
-			row.Set(e.body)
+			spawnBody(w, e.role, physics.Transform2D{Position: e.pos, Rotation: e.rotation}, e.vel, e.body)
 		}
-	}}, cardinal.WithPhase(cardinal.Init))
+	}, cardinal.WithPhase(cardinal.Init))
 }
 
 // ---------------------------------------------------------------------------
@@ -476,10 +469,10 @@ func goldenCapsuleChainGround() goldenScenario {
 						ShapeType: physics.ShapeTypeStaticChain,
 						// Box2D v3 chains are one-sided: right-to-left (decreasing X) winding
 						// gives upward-facing normals so bodies land on top.
-						ChainPoints: immutable.SliceOf(
-							physics.Vec2{X: 14, Y: 1}, physics.Vec2{X: 7, Y: -1}, physics.Vec2{X: 0, Y: -2},
-							physics.Vec2{X: -7, Y: -1}, physics.Vec2{X: -14, Y: 1},
-						),
+						ChainPoints: []physics.Vec2{
+							{X: 14, Y: 1}, {X: 7, Y: -1}, {X: 0, Y: -2},
+							{X: -7, Y: -1}, {X: -14, Y: 1},
+						},
 						Friction:     0.5,
 						CategoryBits: 0xFFFF,
 						MaskBits:     0xFFFF,
@@ -838,15 +831,3 @@ func goldenInDelta(t *testing.T, want, got, where string) {
 
 	require.InDelta(t, goldenParse(t, want, where), goldenParse(t, got, where), goldenDelta, where)
 }
-
-type goldenEventsSystem struct {
-	run func(w *cardinal.World)
-}
-
-func (s *goldenEventsSystem) Run(w *cardinal.World) { s.run(w) }
-
-type goldenSpawnSystem struct {
-	run func(w *cardinal.World)
-}
-
-func (s *goldenSpawnSystem) Run(w *cardinal.World) { s.run(w) }

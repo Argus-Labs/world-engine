@@ -75,7 +75,7 @@ const (
 )
 
 // Contact / trigger system events. Plugin.Register registers them; read them in a system that
-// runs after the pipeline with World.SystemEvents.
+// runs after the pipeline with World.SystemEvent.
 type (
 	FixtureFilterBits   = physicevent.FixtureFilterBits
 	ContactEventPayload = physicevent.ContactEventPayload
@@ -158,15 +158,19 @@ func (p *Plugin) Register(w *cardinal.World) {
 	rt := internal.NewRuntime(p.config.Gravity, fixedDT, p.config.SubStepCount, p.config.Workers)
 	rt.Reset()
 
-	RegisterComponents(w)
-	// The pipeline emits these each tick; registering them here is what makes
-	// World.EmitSystemEvent (and readers' World.SystemEvents) legal for them.
-	w.RegisterSystemEvent[physicevent.ContactBeginEvent]()
-	w.RegisterSystemEvent[physicevent.ContactEndEvent]()
-	w.RegisterSystemEvent[physicevent.TriggerBeginEvent]()
-	w.RegisterSystemEvent[physicevent.TriggerEndEvent]()
-	w.RegisterSystem(physicssystem.NewInitPhysicsSystem(rt), cardinal.WithPhase(cardinal.Init))
-	w.RegisterSystem(physicssystem.NewPhysicsPipelineSystem(rt), cardinal.WithPhase(cardinal.PreUpdate))
+	handles := physicssystem.Handles{
+		Transform:      w.RegisterComponent[component.Transform2D](),
+		Velocity:       w.RegisterComponent[component.Velocity2D](),
+		Body:           w.RegisterComponent[component.PhysicsBody2D](),
+		SingletonTag:   w.RegisterComponent[component.PhysicsSingletonTag](),
+		ActiveContacts: w.RegisterComponent[component.ActiveContacts](),
+		ContactBegin:   w.RegisterSystemEvent[physicevent.ContactBeginEvent](),
+		ContactEnd:     w.RegisterSystemEvent[physicevent.ContactEndEvent](),
+		TriggerBegin:   w.RegisterSystemEvent[physicevent.TriggerBeginEvent](),
+		TriggerEnd:     w.RegisterSystemEvent[physicevent.TriggerEndEvent](),
+	}
+	w.RegisterSystem(physicssystem.NewInitPhysicsSystem(rt, handles), cardinal.WithPhase(cardinal.Init))
+	w.RegisterSystem(physicssystem.NewPhysicsPipelineSystem(rt, handles), cardinal.WithPhase(cardinal.PreUpdate))
 
 	// Assigned last: a registration that panics above (for example a component name clash) leaves
 	// the instance unregistered, so it can still be registered on another world.

@@ -2,6 +2,7 @@ package schema
 
 import (
 	"bytes"
+	"cmp"
 	"encoding"
 	"fmt"
 	"math"
@@ -30,16 +31,103 @@ import (
 // encoding/gob, the last two added after stack exhaustion CVEs (CVE-2022-30633, CVE-2022-30635).
 const maxNestingDepth = 10000
 
-// Serializable is the interface all user-defined payload types must implement.
-type Serializable interface {
+// Named is optionally implemented by components, commands, events, and system events to supply a
+// wire or snapshot name independent of the Go type name. When omitted, the Go type name is used.
+type Named interface {
 	Name() string
 }
 
-// Serialize encodes a payload as MessagePack. Equal payloads encode to equal bytes, maps included.
-func Serialize(s Serializable) ([]byte, error) {
-	prepare(reflect.TypeOf(s))
+// Serializable is kept as an alias for Named.
+type Serializable = Named
 
-	data, err := msgpack.Marshal(s)
+// TypeName resolves the wire/snapshot name for a registered value type T.
+// Pointer and interface types are rejected so value semantics stay compile-time consistent.
+// If T implements Named with a value receiver, its Name() is used; implementing Name() only on *T
+// is rejected to prevent silent fallback to the Go type name.
+func TypeName[T any]() (string, error) {
+	return resolveTypeName[T](false)
+}
+
+// EventTypeName resolves the registration name for an event type T. Unlike components and commands,
+// an event that implements Named may derive its name per instance (returning "" on the zero value).
+func EventTypeName[T any]() (string, error) {
+	return resolveTypeName[T](true)
+}
+
+func resolveTypeName[T any](allowEmptyNamed bool) (string, error) {
+	typ := reflect.TypeFor[T]()
+	if typ == nil {
+		return "", eris.New("type cannot be an interface")
+	}
+
+	if typ.Kind() == reflect.Pointer {
+		return "", eris.Errorf("pointer type %v cannot be registered; register value type %v instead", typ, typ.Elem())
+	}
+
+	if typ.Kind() == reflect.Interface {
+		return "", eris.Errorf("interface type %v cannot be registered; register a concrete type", typ)
+	}
+
+	namedType := reflect.TypeFor[Named]()
+	if !typ.Implements(namedType) && reflect.PointerTo(typ).Implements(namedType) {
+		return "", eris.Errorf("type %v implements Name() with a pointer receiver; use a value receiver", typ)
+	}
+
+	var zero T
+	if named, ok := any(zero).(Named); ok {
+		name := named.Name()
+		if name == "" && !allowEmptyNamed {
+			return "", eris.Errorf("type %v returned an empty Name()", typ)
+		}
+
+		return name, nil
+	}
+
+	if typ.Name() == "" {
+		return "", eris.Errorf("anonymous type %v has no name; define a named type or implement Name() string", typ)
+	}
+
+	return typ.Name(), nil
+}
+
+// ValueName returns the wire name of a concrete value: its Name() if it implements Named, otherwise
+// its Go type name. Pointer values are dereferenced only to report an error; callers should pass
+// values.
+func ValueName(v any) (string, error) {
+	if v == nil {
+		return "", eris.New("value is nil")
+	}
+
+	typ := reflect.TypeOf(v)
+	if typ.Kind() == reflect.Pointer {
+		return "", eris.Errorf("pointer value %v is not allowed; pass value type %v instead", typ, typ.Elem())
+	}
+
+	if named, ok := v.(Named); ok {
+		name := named.Name()
+		if name == "" {
+			return "", eris.Errorf("value of type %v returned an empty Name()", typ)
+		}
+
+		return name, nil
+	}
+
+	if typ.Name() == "" {
+		return "", eris.Errorf("anonymous value of type %v has no name; implement Name() string", typ)
+	}
+
+	return typ.Name(), nil
+}
+
+// Serialize encodes a payload as MessagePack. Equal payloads encode to equal bytes, maps included.
+func Serialize(v any) ([]byte, error) {
+	if v == nil {
+		return nil, eris.New("failed to serialize: value is nil")
+	}
+
+	prepare(reflect.TypeOf(v))
+
+	data, err := msgpack.Marshal(v)
 	if err != nil {
 		return nil, eris.Wrap(err, "failed to serialize")
 	}
@@ -197,20 +285,123 @@ func registerTypes(t reflect.Type, seen map[reflect.Type]bool) {
 	}
 }
 
-// encodeSortedMap encodes a map with its entries ordered by their encoded keys, so equal maps encode
-// to equal bytes. msgpack otherwise writes entries in Go's random map order, and its own
-// SetSortMapKeys covers only map[string]string, map[string]bool and map[string]any.
+// encodeSortedMap encodes a map with its entries ordered deterministically by key, so equal maps
+// encode to equal bytes. String and integer keys sort directly without encoding each key twice;
+// other key kinds fall back to comparing their MessagePack bytes.
 func encodeSortedMap(e *msgpack.Encoder, v reflect.Value) error {
 	if v.IsNil() {
 		return e.EncodeNil()
 	}
 
+	n := v.Len()
+	if err := e.EncodeMapLen(n); err != nil {
+		return err
+	}
+
+	if n == 0 {
+		return nil
+	}
+
+	keyType := v.Type().Key()
+	if !EncodesItself(keyType) && !EncodesItself(reflect.PointerTo(keyType)) {
+		switch keyType.Kind() { //nolint:exhaustive // Other key kinds use encoded-byte fallback.
+		case reflect.String:
+			return encodeSortedStringMap(e, v, n)
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			return encodeSortedIntMap(e, v, n)
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			return encodeSortedUintMap(e, v, n)
+		}
+	}
+
+	return encodeSortedGenericMap(e, v, n)
+}
+
+func encodeSortedStringMap(e *msgpack.Encoder, v reflect.Value, n int) error {
+	type entry struct {
+		key   string
+		value reflect.Value
+	}
+
+	entries := make([]entry, 0, n)
+	for iter := v.MapRange(); iter.Next(); {
+		entries = append(entries, entry{key: iter.Key().String(), value: iter.Value()})
+	}
+
+	slices.SortFunc(entries, func(a, b entry) int { return cmp.Compare(a.key, b.key) })
+
+	for _, en := range entries {
+		if err := e.EncodeString(en.key); err != nil {
+			return err
+		}
+
+		if err := e.EncodeValue(en.value); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func encodeSortedIntMap(e *msgpack.Encoder, v reflect.Value, n int) error {
+	type entry struct {
+		key   int64
+		value reflect.Value
+	}
+
+	entries := make([]entry, 0, n)
+	for iter := v.MapRange(); iter.Next(); {
+		entries = append(entries, entry{key: iter.Key().Int(), value: iter.Value()})
+	}
+
+	slices.SortFunc(entries, func(a, b entry) int { return cmp.Compare(a.key, b.key) })
+
+	for _, en := range entries {
+		if err := e.EncodeInt(en.key); err != nil {
+			return err
+		}
+
+		if err := e.EncodeValue(en.value); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func encodeSortedUintMap(e *msgpack.Encoder, v reflect.Value, n int) error {
+	type entry struct {
+		key   uint64
+		value reflect.Value
+	}
+
+	entries := make([]entry, 0, n)
+	for iter := v.MapRange(); iter.Next(); {
+		entries = append(entries, entry{key: iter.Key().Uint(), value: iter.Value()})
+	}
+
+	slices.SortFunc(entries, func(a, b entry) int { return cmp.Compare(a.key, b.key) })
+
+	for _, en := range entries {
+		if err := e.EncodeUint(en.key); err != nil {
+			return err
+		}
+
+		if err := e.EncodeValue(en.value); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func encodeSortedGenericMap(e *msgpack.Encoder, v reflect.Value, n int) error {
 	type entry struct {
 		key   msgpack.RawMessage
 		value reflect.Value
 	}
 
-	entries := make([]entry, 0, v.Len())
+	entries := make([]entry, 0, n)
 
 	var buf bytes.Buffer
 
@@ -226,10 +417,6 @@ func encodeSortedMap(e *msgpack.Encoder, v reflect.Value) error {
 	}
 
 	slices.SortFunc(entries, func(a, b entry) int { return bytes.Compare(a.key, b.key) })
-
-	if err := e.EncodeMapLen(len(entries)); err != nil {
-		return err
-	}
 
 	for _, en := range entries {
 		if err := e.Encode(en.key); err != nil {

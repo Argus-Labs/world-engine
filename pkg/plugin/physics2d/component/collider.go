@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/argus-labs/world-engine/pkg/box2d"
-	"github.com/argus-labs/world-engine/pkg/immutable"
 )
 
 // MaxPolygonVertices is the most vertices a ShapeTypeConvexPolygon collider can carry. It is
@@ -75,7 +74,7 @@ type ColliderShape struct {
 	Radius         float64                  `json:"radius,omitempty"`
 	HalfExtents    Vec2                     `json:"half_extents"`
 	Vertices       [MaxPolygonVertices]Vec2 `json:"vertices,omitempty"`
-	ChainPoints    immutable.Slice[Vec2]    `json:"chain_points"`
+	ChainPoints    []Vec2                   `json:"chain_points"`
 	EdgeVertices   [2]Vec2                  `json:"edge_vertices,omitempty"`
 	CapsuleCenter1 Vec2                     `json:"capsule_center1"`
 	CapsuleCenter2 Vec2                     `json:"capsule_center2"`
@@ -191,7 +190,7 @@ func (s ColliderShape) validateGeometry() error {
 		}
 	}
 
-	for i, v := range s.ChainPoints.All() {
+	for i, v := range s.ChainPoints {
 		if err := validateVec2(fmt.Sprintf("chain_points[%d]", i), v); err != nil {
 			return err
 		}

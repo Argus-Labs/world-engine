@@ -5,7 +5,6 @@ import (
 	"math"
 	"testing"
 
-	"github.com/argus-labs/world-engine/pkg/immutable"
 	physics "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
 	phycomp "github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 	"github.com/stretchr/testify/require"
@@ -152,7 +151,7 @@ func TestValidate_ColliderShape_ValidChain(t *testing.T) {
 
 	err := phycomp.ColliderShape{
 		ShapeType:    phycomp.ShapeTypeStaticChain,
-		ChainPoints:  immutable.SliceOf(phycomp.Vec2{X: 0, Y: 0}, phycomp.Vec2{X: 5, Y: 1}),
+		ChainPoints:  []phycomp.Vec2{{X: 0, Y: 0}, {X: 5, Y: 1}},
 		CategoryBits: 0xFFFF,
 		MaskBits:     0xFFFF,
 	}.Validate()
@@ -164,10 +163,10 @@ func TestValidate_ColliderShape_ValidChainLoop(t *testing.T) {
 
 	err := phycomp.ColliderShape{
 		ShapeType: phycomp.ShapeTypeStaticChainLoop,
-		ChainPoints: immutable.SliceOf(
-			phycomp.Vec2{X: 0, Y: 0}, phycomp.Vec2{X: 5, Y: 0},
-			phycomp.Vec2{X: 5, Y: 5}, phycomp.Vec2{X: 0, Y: 5},
-		),
+		ChainPoints: []phycomp.Vec2{
+			{X: 0, Y: 0}, {X: 5, Y: 0},
+			{X: 5, Y: 5}, {X: 0, Y: 5},
+		},
 		CategoryBits: 0xFFFF,
 		MaskBits:     0xFFFF,
 	}.Validate()
@@ -341,7 +340,7 @@ func TestValidate_ColliderShape_NaNChainPoint(t *testing.T) {
 
 	err := phycomp.ColliderShape{
 		ShapeType:   phycomp.ShapeTypeStaticChain,
-		ChainPoints: immutable.SliceOf(phycomp.Vec2{X: 0, Y: 0}, phycomp.Vec2{X: 0, Y: math.Inf(1)}),
+		ChainPoints: []phycomp.Vec2{{X: 0, Y: 0}, {X: 0, Y: math.Inf(1)}},
 	}.Validate()
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "chain_points[1]")
@@ -400,12 +399,12 @@ func TestValidate_PhysicsBody2D_InvalidBodyType(t *testing.T) {
 
 	pb := phycomp.PhysicsBody2D{
 		BodyType: 99,
-		Shapes: immutable.SliceOf(phycomp.ColliderShape{
+		Shapes: []phycomp.ColliderShape{{
 			ShapeType:    phycomp.ShapeTypeCircle,
 			Radius:       1,
 			CategoryBits: 0xFFFF,
 			MaskBits:     0xFFFF,
-		}),
+		}},
 	}
 	err := pb.Validate()
 	require.Error(t, err)
@@ -541,7 +540,7 @@ func TestNewPhysicsBody2D_Defaults(t *testing.T) {
 	require.False(t, pb.FixedRotation)
 	require.InDelta(t, 0.0, pb.LinearDamping, 1e-12)
 	require.InDelta(t, 0.0, pb.AngularDamping, 1e-12)
-	require.Equal(t, 1, pb.Shapes.Len())
+	require.Len(t, pb.Shapes, 1)
 }
 
 func TestNewPhysicsBody2D_MultipleShapes(t *testing.T) {
@@ -557,7 +556,7 @@ func TestNewPhysicsBody2D_MultipleShapes(t *testing.T) {
 		},
 	}
 	pb := phycomp.NewPhysicsBody2D(phycomp.BodyTypeStatic, shapes...)
-	require.Equal(t, 2, pb.Shapes.Len())
+	require.Len(t, pb.Shapes, 2)
 }
 
 // ---------------------------------------------------------------------------
@@ -632,13 +631,13 @@ func TestUnmarshalPhysicsBody2D_FullPayload(t *testing.T) {
 	require.False(t, pb.SleepingAllowed)
 	require.True(t, pb.Bullet)
 	require.True(t, pb.FixedRotation)
-	require.Equal(t, 1, pb.Shapes.Len())
-	require.InDelta(t, 2.0, pb.Shapes.At(0).Density, 1e-12)
+	require.Len(t, pb.Shapes, 1)
+	require.InDelta(t, 2.0, pb.Shapes[0].Density, 1e-12)
 }
 
-// ChainPoints is an immutable.Slice, which carries its own MarshalJSON/UnmarshalJSON, so a
-// hand-written chain payload decodes and a body holding one round-trips. The ColliderShape doc
-// once said ChainPoints had no JSON form at all; this keeps that claim from coming back.
+// ChainPoints is a plain slice of Vec2 so a hand-written chain payload decodes and a body holding
+// one round-trips. The ColliderShape doc once said ChainPoints had no JSON form at all; this keeps
+// that claim from coming back.
 func TestPhysicsBody2D_ChainPointsJSONRoundTrips(t *testing.T) {
 	t.Parallel()
 
@@ -650,15 +649,15 @@ func TestPhysicsBody2D_ChainPointsJSONRoundTrips(t *testing.T) {
 
 	var pb phycomp.PhysicsBody2D
 	require.NoError(t, json.Unmarshal([]byte(data), &pb))
-	require.Equal(t, 1, pb.Shapes.Len())
+	require.Len(t, pb.Shapes, 1)
 
-	shape := pb.Shapes.At(0)
+	shape := pb.Shapes[0]
 	require.Equal(t, phycomp.ShapeTypeStaticChain, shape.ShapeType)
-	require.Equal(t, immutable.SliceOf(
-		phycomp.Vec2{X: 0, Y: 0},
-		phycomp.Vec2{X: 1, Y: 0},
-		phycomp.Vec2{X: 2, Y: 1},
-	), shape.ChainPoints, "hand-written chain_points decode in order")
+	require.Equal(t, []phycomp.Vec2{
+		{X: 0, Y: 0},
+		{X: 1, Y: 0},
+		{X: 2, Y: 1},
+	}, shape.ChainPoints, "hand-written chain_points decode in order")
 
 	out, err := json.Marshal(pb)
 	require.NoError(t, err)

@@ -6,13 +6,17 @@ import (
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 )
 
-// WritebackEntry holds the entity needed to write Box2D results back to components.
+// WritebackEntry holds the entity ID and direct mutable component pointers needed to write Box2D
+// results back to ECS storage without any per-entity registry lookup or Set barrier.
 type WritebackEntry struct {
-	Entity cardinal.Entity
+	ID        cardinal.EntityID
+	Transform *component.Transform2D
+	Velocity  *component.Velocity2D
+	Body      *component.PhysicsBody2D
 }
 
 // WritebackFromStepResults reads post-step positions, rotations, velocities, and awake state
-// from the Box2D world and writes them into the corresponding ECS Transform2D, Velocity2D,
+// from the Box2D world and writes them directly into the corresponding ECS Transform2D, Velocity2D,
 // and PhysicsBody2D components. It also updates the shadow state so the next ReconcileFromECS
 // tick sees no diff for these values.
 //
@@ -37,7 +41,7 @@ func (rt *Runtime) WritebackFromStepResults(entries []WritebackEntry) {
 
 	for i := range entries {
 		e := &entries[i]
-		id := e.Entity.ID()
+		id := e.ID
 
 		bodyID, ok := rt.Bodies[id]
 		if !ok {
@@ -48,7 +52,7 @@ func (rt *Runtime) WritebackFromStepResults(entries []WritebackEntry) {
 			continue
 		}
 
-		pb := e.Entity.Get[component.PhysicsBody2D]()
+		pb := e.Body
 		if pb.BodyType == component.BodyTypeStatic || pb.BodyType == component.BodyTypeManual {
 			continue
 		}
@@ -68,19 +72,18 @@ func (rt *Runtime) WritebackFromStepResults(entries []WritebackEntry) {
 			Angular: av,
 		}
 
-		e.Entity.Set(t)
-		e.Entity.Set(v)
+		*e.Transform = t
+		*e.Velocity = v
 
 		if pb.Active && pb.Awake != awake {
 			pb.Awake = awake
-			e.Entity.Set(pb)
 		}
 
 		// Update shadow so ReconcileFromECS sees no diff for these fields next tick.
 		if shadow, exists := rt.Shadow[id]; exists {
 			shadow.Transform = t
-
 			shadow.Velocity = v
+
 			if pb.Active {
 				shadow.PhysicsBody.Awake = awake
 			}

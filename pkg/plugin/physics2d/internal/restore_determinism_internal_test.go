@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 )
 
@@ -34,11 +33,11 @@ const (
 // as a snapshot would hold them (Awake=false, mirrored from the solver).
 func restoreSnapshotEntries() []PhysicsRebuildEntry {
 	box := func(hw, hh float64) ShapeSlice {
-		return immutable.SliceOf(component.ColliderShape{
+		return ShapeSlice{{
 			ShapeType: component.ShapeTypeBox, Density: 1, Friction: 0.6,
 			HalfExtents:  component.Vec2{X: hw, Y: hh},
 			CategoryBits: 1, MaskBits: ^uint64(0),
-		})
+		}}
 	}
 
 	out := []PhysicsRebuildEntry{{
@@ -78,7 +77,7 @@ func restoreBaseline() component.ActiveContacts {
 		})
 	}
 
-	return component.ActiveContacts{Pairs: immutable.SliceOf(pairs...)}
+	return component.ActiveContacts{Pairs: pairs}
 }
 
 // restoreAndFingerprint runs the real restore path — FullRebuildFromECS,

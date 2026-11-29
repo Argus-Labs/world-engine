@@ -10,46 +10,45 @@ import (
 	"github.com/argus-labs/world-engine/pkg/cardinal"
 )
 
-type MovePlayerSystem struct{}
+type MovePlayerSystem struct {
+	Players        cardinal.TripleQuery[component.PlayerTag, component.Position, component.OnlineStatus]
+	Commands       cardinal.Command[command.MovePlayer]
+	PlayerSpawn    cardinal.Event[event.PlayerSpawn]
+	PlayerMovement cardinal.Event[event.PlayerMovement]
+}
 
 func (s *MovePlayerSystem) Run(w *cardinal.World) {
-	players := w.Exact[Player]()
-	for cmd := range w.Commands[command.MovePlayer]() {
-		command := cmd.Payload
+	for cmd := range s.Commands.All() {
+		payload := cmd.Payload
 
-		for player := range players.Iter() {
-			entity := player.ID()
-			tag := player.Get[component.PlayerTag]()
-
-			if command.ArgusAuthID != tag.ArgusAuthID {
+		for entity, player := range s.Players.All() {
+			if payload.ArgusAuthID != player.A.ArgusAuthID {
 				continue
 			}
 
-			isOnline := player.Get[component.OnlineStatus]().Online
-
-			if !isOnline {
-				w.Broadcast(event.PlayerSpawn{
-					ArgusAuthID:   tag.ArgusAuthID,
-					ArgusAuthName: tag.ArgusAuthName,
-					X:             command.X,
-					Y:             command.Y,
+			if !player.C.Online {
+				s.PlayerSpawn.Broadcast(event.PlayerSpawn{
+					ArgusAuthID:   player.A.ArgusAuthID,
+					ArgusAuthName: player.A.ArgusAuthName,
+					X:             payload.X,
+					Y:             payload.Y,
 				})
 			}
 
-			player.Set(component.Position{X: int(command.X), Y: int(command.Y)})
-			player.Set(component.OnlineStatus{Online: true, LastActive: time.Now()})
+			player.B.X = int(payload.X)
+			player.B.Y = int(payload.Y)
+			player.C.Online = true
+			player.C.LastActive = time.Now()
 
-			w.Broadcast(event.PlayerMovement{
-				ArgusAuthID: tag.ArgusAuthID,
-				X:           command.X,
-				Y:           command.Y,
+			s.PlayerMovement.Broadcast(event.PlayerMovement{
+				ArgusAuthID: player.A.ArgusAuthID,
+				X:           payload.X,
+				Y:           payload.Y,
 			})
-
-			name := tag.ArgusAuthName
 
 			w.Logger().Info().
 				Uint64("entity", uint64(entity)).
-				Msgf("Player %s (id: %s) moved to %d, %d", name, tag.ArgusAuthID, command.X, command.Y)
+				Msgf("Player %s (id: %s) moved to %d, %d", player.A.ArgusAuthName, player.A.ArgusAuthID, payload.X, payload.Y)
 		}
 	}
 }

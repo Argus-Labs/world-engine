@@ -8,34 +8,37 @@ import (
 	"github.com/argus-labs/world-engine/pkg/cardinal"
 )
 
-type UserChatSystem struct{}
+type UserChatSystem struct {
+	UserTags  cardinal.Component[component.UserTag]
+	Chats     cardinal.Component[component.Chat]
+	Commands  cardinal.Command[command.UserChat]
+	UserChats cardinal.Event[event.UserChat]
+}
 
 func (s *UserChatSystem) Run(w *cardinal.World) {
-	for cmd := range w.Commands[command.UserChat]() {
-		command := cmd.Payload
+	for cmd := range s.Commands.All() {
+		payload := cmd.Payload
 
 		timestamp := w.Timestamp()
 
-		chat := w.Create[ChatRow]()
-
-		id := chat.ID()
-		chat.Set(component.UserTag{
-			ArgusAuthID:   command.ArgusAuthID,
-			ArgusAuthName: command.ArgusAuthName,
+		id := w.Create()
+		s.UserTags.Set(id, component.UserTag{
+			ArgusAuthID:   payload.ArgusAuthID,
+			ArgusAuthName: payload.ArgusAuthName,
 		})
-		chat.Set(component.Chat{
-			Message:   command.Message,
+		s.Chats.Set(id, component.Chat{
+			Message:   payload.Message,
 			Timestamp: timestamp,
 		})
 
 		w.Logger().Info().
 			Uint64("entity", uint64(id)).
-			Msgf("Created chat message %s (id: %s)", command.Message, command.ArgusAuthID)
+			Msgf("Created chat message %s (id: %s)", payload.Message, payload.ArgusAuthID)
 
-		w.Broadcast(event.UserChat{
-			ArgusAuthID:   command.ArgusAuthID,
-			ArgusAuthName: command.ArgusAuthName,
-			Message:       command.Message,
+		s.UserChats.Broadcast(event.UserChat{
+			ArgusAuthID:   payload.ArgusAuthID,
+			ArgusAuthName: payload.ArgusAuthName,
+			Message:       payload.Message,
 			Timestamp:     timestamp,
 		})
 	}

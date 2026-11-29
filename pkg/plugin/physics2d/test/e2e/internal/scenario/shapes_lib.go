@@ -9,8 +9,6 @@ package scenario
 import (
 	"fmt"
 
-	"github.com/argus-labs/world-engine/pkg/immutable"
-
 	physics "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
 	physcomp "github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 )
@@ -80,7 +78,7 @@ func capsule(c1, c2 physics.Vec2, radius float64) physics.ColliderShape {
 // chain builds an open static chain collider through the given points.
 func chain(points ...physics.Vec2) physics.ColliderShape {
 	s := base(physics.ShapeTypeStaticChain)
-	s.ChainPoints = immutable.SliceOf(points...)
+	s.ChainPoints = points
 
 	return s
 }
@@ -88,7 +86,7 @@ func chain(points ...physics.Vec2) physics.ColliderShape {
 // chainLoop builds a closed static chain collider; the last point joins the first.
 func chainLoop(points ...physics.Vec2) physics.ColliderShape {
 	s := base(physics.ShapeTypeStaticChainLoop)
-	s.ChainPoints = immutable.SliceOf(points...)
+	s.ChainPoints = points
 
 	return s
 }

@@ -16,39 +16,36 @@ import (
 // spawnBallAndFloor registers an Init system that creates a static floor at y=0 and a dynamic
 // ball at (x, 5) with a circle collider, and returns pointers that receive the created ids.
 func spawnBallAndFloor(w *cardinal.World, x float64, ballID *cardinal.EntityID) {
-	w.RegisterSystem(&ballAndFloorSystem{run: func(w *cardinal.World) {
+	w.AddSystem(func(w *cardinal.World) {
 		if w.TickHeight() != 0 {
 			return
 		}
 
-		floor := w.Create[spawnArchetype]()
-		floor.Set(harnessTag{Role: "floor"})
-		floor.Set(physics.Transform2D{Position: physics.Vec2{X: x, Y: 0}})
-		floor.Set(physics.Velocity2D{})
-		floor.Set(newRigid(physics.BodyTypeStatic, boxColliderShapes(10, 0.5)...))
+		spawnBody(w, "floor",
+			physics.Transform2D{Position: physics.Vec2{X: x, Y: 0}},
+			physics.Velocity2D{},
+			newRigid(physics.BodyTypeStatic, boxColliderShapes(10, 0.5)...),
+		)
 
-		ball := w.Create[spawnArchetype]()
-
-		id := ball.ID()
-		ball.Set(harnessTag{Role: "ball"})
-		ball.Set(physics.Transform2D{Position: physics.Vec2{X: x, Y: 5}})
-		ball.Set(physics.Velocity2D{})
-		ball.Set(newRigid(physics.BodyTypeDynamic, circleColliderShapes()...))
-
-		*ballID = id
-	}}, cardinal.WithPhase(cardinal.Init))
+		*ballID = spawnBody(w, "ball",
+			physics.Transform2D{Position: physics.Vec2{X: x, Y: 5}},
+			physics.Velocity2D{},
+			newRigid(physics.BodyTypeDynamic, circleColliderShapes()...),
+		)
+	}, cardinal.WithPhase(cardinal.Init))
 }
 
 // ballY reads the ball's current Y position through the plugin's raycast-free ECS view: a
 // PostUpdate probe system copies it into out each tick.
 func trackBallY(w *cardinal.World, out *float64) {
-	w.RegisterSystem(&ballYSystem{run: func(w *cardinal.World) {
-		for row := range w.Exact[spawnArchetype]().Iter() {
-			if row.Get[harnessTag]().Role == "ball" {
-				*out = row.Get[physics.Transform2D]().Position.Y
+	q := cardinal.Query2(w.Component[harnessTag](), w.Component[physics.Transform2D]())
+	w.AddSystem(func(_ *cardinal.World) {
+		for _, pair := range q.All() {
+			if pair.A.Role == "ball" {
+				*out = pair.B.Position.Y
 			}
 		}
-	}}, cardinal.WithPhase(cardinal.PostUpdate))
+	}, cardinal.WithPhase(cardinal.PostUpdate))
 }
 
 // TestMultiInstance_IndependentWorlds proves two plugins in one process simulate independently:
@@ -111,15 +108,3 @@ func TestMultiInstance_IndependentWorlds(t *testing.T) {
 	tickN(t, wA, 1)
 	require.NotNil(t, pA.Engine(), "world A engine rebuilt after Reset + tick")
 }
-
-type ballAndFloorSystem struct {
-	run func(w *cardinal.World)
-}
-
-func (s *ballAndFloorSystem) Run(w *cardinal.World) { s.run(w) }
-
-type ballYSystem struct {
-	run func(w *cardinal.World)
-}
-
-func (s *ballYSystem) Run(w *cardinal.World) { s.run(w) }

@@ -1,169 +1,167 @@
 package cardinal
 
-import "testing"
+import (
+	"testing"
 
-type perfArchetype struct {
-	Position Position3D
-	Velocity Velocity3D
+	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
+)
+
+type perfHandles struct {
+	w       *World
+	pos     Component[Position3D]
+	vel     Component[Velocity3D]
+	inv     Component[Inventory]
+	posVel  PairQuery[Position3D, Velocity3D]
+	allEnts EntityQuery
 }
 
-// newPerfEntityState resolves the search once so world setup and archetype resolution stay out of
-// steady-state measurements.
-func newPerfEntityState(t testing.TB) (*World, Search) {
+// newPerfEntityState resolves handles once so world setup stays out of steady-state measurements.
+func newPerfEntityState(t testing.TB) perfHandles {
 	t.Helper()
 
 	w := newBenchWorld()
+	pos := w.Component[Position3D]()
+	vel := w.Component[Velocity3D]()
 
-	return w, w.Contains[perfArchetype]()
+	return perfHandles{
+		w:       w,
+		pos:     pos,
+		vel:     vel,
+		inv:     w.Component[Inventory](),
+		posVel:  Query2(pos, vel),
+		allEnts: w.Entities(),
+	}
+}
+
+func (h perfHandles) createPair() EntityID {
+	eid := h.w.Create()
+	h.pos.Set(eid, Position3D{})
+	h.vel.Set(eid, Velocity3D{})
+
+	return eid
 }
 
 func BenchmarkEntityOperations(b *testing.B) {
 	b.Run("AddRemove", func(b *testing.B) {
-		_, entities := newPerfEntityState(b)
-		entity := entities.Create()
+		h := newPerfEntityState(b)
+		eid := h.createPair()
 
 		b.ReportAllocs()
 
 		for b.Loop() {
-			entity.Remove[Velocity3D]()
-			entity.Set(Velocity3D{X: 1})
+			h.vel.Remove(eid)
+			h.vel.Set(eid, Velocity3D{X: 1})
 		}
 
-		if !entity.Has[Velocity3D]() {
+		if !h.vel.Has(eid) {
 			b.Fatal("component was not restored")
 		}
 	})
-	b.Run("FilterLimitSingle", func(b *testing.B) {
-		_, entities := newPerfEntityState(b)
-		entity := entities.Create()
-		id := entity.ID()
-		entity.Set(Position3D{X: 1})
-		b.ReportAllocs()
-
-		for b.Loop() {
-			found, err := entities.Iter().Filter(func(e Entity) bool {
-				return e.Get[Position3D]().X == 1
-			}).Limit(1).Single()
-			if err != nil || found.ID() != id || found.Get[Position3D]().X != 1 {
-				b.Fatal("query returned an unexpected result")
-			}
-		}
-	})
 	b.Run("Get", func(b *testing.B) {
-		_, entities := newPerfEntityState(b)
-		entity := entities.Create()
-		entity.Set(Position3D{X: 1})
+		h := newPerfEntityState(b)
+		eid := h.createPair()
+		h.pos.Set(eid, Position3D{X: 1})
 
-		var value Position3D
+		var x float64
 
 		b.ReportAllocs()
 
 		for b.Loop() {
-			value = entity.Get[Position3D]()
+			p, ok := h.pos.Get(eid)
+			if !ok {
+				b.Fatal("missing component")
+			}
+
+			x = p.X
 		}
 
-		if value.X != 1 {
+		if x != 1 {
 			b.Fatal("unexpected component value")
 		}
 	})
-	b.Run("Set", func(b *testing.B) {
-		_, entities := newPerfEntityState(b)
-		entity := entities.Create()
+	b.Run("MutateInPlace", func(b *testing.B) {
+		h := newPerfEntityState(b)
+		eid := h.createPair()
+		h.pos.Set(eid, Position3D{X: 1})
 
 		b.ReportAllocs()
 
 		for b.Loop() {
-			entity.Set(Position3D{X: 1})
+			h.pos.MustGet(eid).X += 1
+		}
+	})
+	b.Run("Set", func(b *testing.B) {
+		h := newPerfEntityState(b)
+		eid := h.createPair()
+
+		b.ReportAllocs()
+
+		for b.Loop() {
+			h.pos.Set(eid, Position3D{X: 1})
 		}
 
-		if entity.Get[Position3D]().X != 1 {
+		if h.pos.MustGet(eid).X != 1 {
 			b.Fatal("component was not written")
 		}
 	})
 	b.Run("HasPresent", func(b *testing.B) {
-		_, entities := newPerfEntityState(b)
-		entity := entities.Create()
+		h := newPerfEntityState(b)
+		eid := h.createPair()
 
 		b.ReportAllocs()
 
 		for b.Loop() {
-			if !entity.Has[Position3D]() {
+			if !h.pos.Has(eid) {
 				b.Fatal("missing component")
 			}
 		}
 	})
 	b.Run("HasAbsent", func(b *testing.B) {
-		_, entities := newPerfEntityState(b)
-		entity := entities.Create()
+		h := newPerfEntityState(b)
+		eid := h.createPair()
 
 		b.ReportAllocs()
 
 		for b.Loop() {
-			if entity.Has[Inventory]() {
-				b.Fatal("unexpected component")
-			}
-		}
-	})
-	b.Run("HasUnregistered", func(b *testing.B) {
-		_, entities := newPerfEntityState(b)
-		entity := entities.Create()
-
-		b.ReportAllocs()
-
-		for b.Loop() {
-			if entity.Has[NetworkSync]() {
+			if h.inv.Has(eid) {
 				b.Fatal("unexpected component")
 			}
 		}
 	})
 	b.Run("HasMissingEntity", func(b *testing.B) {
-		w, _ := newPerfEntityState(b)
-		entity := w.Entity(999)
+		h := newPerfEntityState(b)
 
 		b.ReportAllocs()
 
 		for b.Loop() {
-			if entity.Has[Position3D]() {
+			if h.pos.Has(999) {
 				b.Fatal("unexpected entity")
 			}
 		}
 	})
 	b.Run("LookupGet", func(b *testing.B) {
-		_, entities := newPerfEntityState(b)
-		entity := entities.Create()
-		id := entity.ID()
-		entity.Set(Position3D{X: 1})
+		h := newPerfEntityState(b)
+		eid := h.createPair()
+		h.pos.Set(eid, Position3D{X: 1})
+
 		b.ReportAllocs()
 
 		for b.Loop() {
-			found, err := entities.GetByID(id)
-			if err != nil || found.Get[Position3D]().X != 1 {
+			p, _, ok := h.posVel.Get(eid)
+			if !ok || p.X != 1 {
 				b.Fatal("entity lookup failed")
 			}
 		}
 	})
 	b.Run("CreateDestroy", func(b *testing.B) {
-		_, entities := newPerfEntityState(b)
-		warmup := entities.Create()
-		warmup.Destroy()
+		h := newPerfEntityState(b)
+		warmup := h.createPair()
+		h.w.Destroy(warmup)
 		b.ReportAllocs()
 
 		for b.Loop() {
-			entity := entities.Create()
-			if !entity.Destroy() {
-				b.Fatal("entity was not destroyed")
-			}
-		}
-	})
-	b.Run("GenericCreateDestroy", func(b *testing.B) {
-		w, entities := newPerfEntityState(b)
-		warmup := entities.Create()
-		warmup.Destroy()
-		b.ReportAllocs()
-
-		for b.Loop() {
-			entity := w.Create[perfArchetype]()
-			if !entity.Destroy() {
+			eid := h.createPair()
+			if !h.w.Destroy(eid) {
 				b.Fatal("entity was not destroyed")
 			}
 		}
@@ -175,7 +173,7 @@ func BenchmarkEntityOperations(b *testing.B) {
 
 // benchmarkCreateGrowing creates entities into a world whose entity table keeps growing.
 func benchmarkCreateGrowing(b *testing.B) {
-	_, entities := newPerfEntityState(b)
+	h := newPerfEntityState(b)
 
 	b.ReportAllocs()
 
@@ -183,126 +181,294 @@ func benchmarkCreateGrowing(b *testing.B) {
 		if i == 1<<20 { // Keep the world from growing without bound.
 			b.StopTimer()
 
-			_, entities = newPerfEntityState(b)
+			h = newPerfEntityState(b)
 			i = 0
 
 			b.StartTimer()
 		}
 
-		entities.Create()
+		h.createPair()
 	}
 }
 
 // benchmarkDestroyCreate1024 destroys an entity and creates one in its place among 1024 live
 // entities, the free-list path.
 func benchmarkDestroyCreate1024(b *testing.B) {
-	_, entities := newPerfEntityState(b)
-	live := newPerfLiveEntities(entities)
+	h := newPerfEntityState(b)
+	live := newPerfLiveEntities(h)
 
 	b.ReportAllocs()
 
 	for i := 0; b.Loop(); i++ {
 		index := i % len(live)
-		if !live[index].Destroy() {
+		if !h.w.Destroy(live[index]) {
 			b.Fatal("entity was not destroyed")
 		}
 
-		live[index] = entities.Create()
+		live[index] = h.createPair()
 	}
 }
 
 func benchmarkAlive1024(b *testing.B) {
-	_, entities := newPerfEntityState(b)
-	live := newPerfLiveEntities(entities)
+	h := newPerfEntityState(b)
+	live := newPerfLiveEntities(h)
 
 	b.ReportAllocs()
 
 	for i := 0; b.Loop(); i++ {
-		if !live[i%len(live)].Alive() {
+		if !h.w.Alive(live[i%len(live)]) {
 			b.Fatal("entity not alive")
 		}
 	}
 }
 
 // newPerfLiveEntities creates 1024 entities, so lookups and reuse spread over a populated table.
-func newPerfLiveEntities(entities Search) []Entity {
-	live := make([]Entity, 1024)
+func newPerfLiveEntities(h perfHandles) []EntityID {
+	live := make([]EntityID, 1024)
 	for i := range live {
-		live[i] = entities.Create()
+		live[i] = h.createPair()
 	}
 
 	return live
 }
 
-func benchmarkEntityIteration[T any](b *testing.B) {
-	entities := newBenchWorld().Contains[T]()
-	for range 100 {
-		entities.Create()
-	}
-
-	b.ReportAllocs()
-
-	for b.Loop() {
-		count := 0
-		for range entities.Iter() {
-			count++
-		}
-
-		if count != 100 {
-			b.Fatal("iteration missed an entity")
-		}
-	}
-}
-
 func BenchmarkEntityIteration(b *testing.B) {
-	b.Run("1Component", benchmarkEntityIteration[arch1])
-	b.Run("5Components", benchmarkEntityIteration[arch5])
-	b.Run("10Components", benchmarkEntityIteration[arch10])
+	b.Run("1Component", func(b *testing.B) {
+		w := newBenchWorld()
+		pos := w.Component[Position3D]()
+
+		for i := range 100 {
+			eid := w.Create()
+			pos.Set(eid, Position3D{X: float64(i)})
+		}
+
+		b.ReportAllocs()
+
+		for b.Loop() {
+			count := 0
+
+			for _, p := range pos.All() {
+				p.X += 1
+				count++
+			}
+
+			if count != 100 {
+				b.Fatal("iteration missed an entity")
+			}
+		}
+	})
+
+	b.Run("Query2_100", func(b *testing.B) {
+		h := newPerfEntityState(b)
+		for i := range 100 {
+			eid := h.w.Create()
+			h.pos.Set(eid, Position3D{X: float64(i)})
+			h.vel.Set(eid, Velocity3D{X: 1})
+		}
+
+		b.ReportAllocs()
+
+		for b.Loop() {
+			count := 0
+
+			for _, p := range Query2(h.pos, h.vel).All() {
+				p.A.X += p.B.X
+				count++
+			}
+
+			if count != 100 {
+				b.Fatal("iteration missed an entity")
+			}
+		}
+	})
+
+	b.Run("Query2_Each_100", func(b *testing.B) {
+		h := newPerfEntityState(b)
+		for i := range 100 {
+			eid := h.w.Create()
+			h.pos.Set(eid, Position3D{X: float64(i)})
+			h.vel.Set(eid, Velocity3D{X: 1})
+		}
+
+		b.ReportAllocs()
+
+		for b.Loop() {
+			count := 0
+
+			Query2(h.pos, h.vel).Each(func(_ EntityID, pos *Position3D, vel *Velocity3D) {
+				pos.X += vel.X
+				count++
+			})
+
+			if count != 100 {
+				b.Fatal("iteration missed an entity")
+			}
+		}
+	})
+
+	b.Run("Query2_10000", func(b *testing.B) {
+		h := newPerfEntityState(b)
+		for i := range 10000 {
+			eid := h.w.Create()
+			h.pos.Set(eid, Position3D{X: float64(i)})
+			h.vel.Set(eid, Velocity3D{X: 1})
+		}
+
+		b.ReportAllocs()
+
+		for b.Loop() {
+			count := 0
+
+			for _, p := range Query2(h.pos, h.vel).All() {
+				p.A.X += p.B.X
+				count++
+			}
+
+			if count != 10000 {
+				b.Fatal("iteration missed an entity")
+			}
+		}
+	})
+
+	b.Run("Query2_Sparse100of10000", func(b *testing.B) {
+		h := newPerfEntityState(b)
+		for i := range 10000 {
+			eid := h.w.Create()
+			h.pos.Set(eid, Position3D{X: float64(i)})
+
+			if i%100 == 0 {
+				h.vel.Set(eid, Velocity3D{X: 1})
+			}
+		}
+
+		b.ReportAllocs()
+
+		for b.Loop() {
+			count := 0
+
+			for _, p := range Query2(h.pos, h.vel).All() {
+				p.A.X += p.B.X
+				count++
+			}
+
+			if count != 100 {
+				b.Fatal("iteration missed an entity")
+			}
+		}
+	})
 }
 
-// BenchmarkEntityRegistration measures world setup plus the reflection that resolves and
-// caches an archetype on its first Contains call.
-func BenchmarkEntityRegistration(b *testing.B) {
-	b.ReportAllocs()
-
-	for b.Loop() {
-		newPerfEntityState(b)
-	}
+type plainSliceComp struct {
+	Items []int
 }
 
-// Keep successful handle operations and expected absence checks off the heap.
-// Storage growth and component payload allocations are intentionally outside this contract.
+type plainMapComp struct {
+	Values map[int]int
+}
+
+func BenchmarkPlainGoCollectionsInComponent(b *testing.B) {
+	b.Run("SliceSetOne_256", func(b *testing.B) {
+		w := &World{world: ecs.NewWorld()}
+		comp := w.RegisterComponent[plainSliceComp]()
+		eid := w.Create()
+		comp.Set(eid, plainSliceComp{Items: make([]int, 256)})
+
+		b.ReportAllocs()
+
+		for i := 0; b.Loop(); i++ {
+			c := comp.MustGet(eid)
+			c.Items[128] = i
+		}
+	})
+
+	b.Run("MapSetExistingOne_256", func(b *testing.B) {
+		w := &World{world: ecs.NewWorld()}
+		comp := w.RegisterComponent[plainMapComp]()
+		eid := w.Create()
+
+		m := make(map[int]int, 256)
+		for i := range 256 {
+			m[i] = i
+		}
+
+		comp.Set(eid, plainMapComp{Values: m})
+
+		b.ReportAllocs()
+
+		for i := 0; b.Loop(); i++ {
+			c := comp.MustGet(eid)
+			c.Values[128] = i
+		}
+	})
+
+	b.Run("MapGetAll_4096", func(b *testing.B) {
+		w := &World{world: ecs.NewWorld()}
+		comp := w.RegisterComponent[plainMapComp]()
+		eid := w.Create()
+
+		m := make(map[int]int, 4096)
+		for i := range 4096 {
+			m[i] = i
+		}
+
+		comp.Set(eid, plainMapComp{Values: m})
+
+		b.ReportAllocs()
+
+		for b.Loop() {
+			c := comp.MustGet(eid)
+
+			sum := 0
+			for k := range 4096 {
+				sum += c.Values[k]
+			}
+
+			if sum == 0 {
+				b.Fatal("unexpected sum")
+			}
+		}
+	})
+}
+
+// Keep steady-state handle and query operations completely off the heap.
 func TestEntity_SteadyStateAllocations(t *testing.T) {
-	w, entities := newPerfEntityState(t)
-	entity := entities.Create()
-	id := entity.ID()
-	entity.Set(Position3D{X: 42})
+	h := newPerfEntityState(t)
+	eid := h.createPair()
+	h.pos.Set(eid, Position3D{X: 42})
 
-	missing := w.Entity(999)
+	// Warm up one create/destroy cycle so slabs and sparse pages exist.
+	warmup := h.createPair()
+	h.w.Destroy(warmup)
 
 	cases := []struct {
 		name string
 		run  func() bool
 	}{
-		{"Bind", func() bool { return w.Entity(id).Alive() }},
-		{"Get", func() bool { return entity.Get[Position3D]().X == 42 }},
+		{"Alive", func() bool { return h.w.Alive(eid) }},
+		{"Get", func() bool { p, ok := h.pos.Get(eid); return ok && p.X == 42 }},
+		{"MustGet", func() bool { return h.pos.MustGet(eid).X == 42 }},
 		{"Set", func() bool {
-			entity.Set(Position3D{X: 42})
-			return entity.Get[Position3D]().X == 42
+			h.pos.Set(eid, Position3D{X: 42})
+			return h.pos.MustGet(eid).X == 42
 		}},
-		{"HasPresent", func() bool { return entity.Has[Position3D]() }},
-		{"HasAbsent", func() bool { return !entity.Has[Inventory]() }},
-		{"HasUnregistered", func() bool { return !entity.Has[NetworkSync]() }},
-		{"HasMissingEntity", func() bool { return !missing.Has[Position3D]() }},
-		{"Lookup", func() bool {
-			found, err := entities.GetByID(id)
-			return err == nil && found.Get[Position3D]().X == 42
+		{"AddRemove", func() bool {
+			h.vel.Remove(eid)
+			h.vel.Set(eid, Velocity3D{X: 1})
+
+			return h.vel.Has(eid)
 		}},
-		{"Iterate", func() bool {
+		{"HasPresent", func() bool { return h.pos.Has(eid) }},
+		{"HasAbsent", func() bool { return !h.inv.Has(eid) }},
+		{"HasMissingEntity", func() bool { return !h.pos.Has(999) }},
+		{"Query2Get", func() bool {
+			p, _, ok := h.posVel.Get(eid)
+			return ok && p.X == 42
+		}},
+		{"ComponentAll", func() bool {
 			count := 0
 
-			for found := range entities.Iter() {
-				if found.Get[Position3D]().X != 42 {
+			for _, p := range h.pos.All() {
+				if p.X != 42 {
 					return false
 				}
 
@@ -311,9 +477,37 @@ func TestEntity_SteadyStateAllocations(t *testing.T) {
 
 			return count == 1
 		}},
-		{"GenericCreateDestroy", func() bool {
-			created := w.Create[perfArchetype]()
-			return created.Alive() && created.Destroy()
+		{"Query2All", func() bool {
+			count := 0
+
+			for _, pair := range Query2(h.pos, h.vel).All() {
+				if pair.A.X != 42 {
+					return false
+				}
+
+				count++
+			}
+
+			return count == 1
+		}},
+		{"Query2Each", func() bool {
+			count := 0
+
+			Query2(h.pos, h.vel).Each(func(_ EntityID, p *Position3D, _ *Velocity3D) {
+				if p.X == 42 {
+					count++
+				}
+			})
+
+			return count == 1
+		}},
+		{"Query2Single", func() bool {
+			found, p, _, err := Query2(h.pos, h.vel).Single()
+			return err == nil && found == eid && p.X == 42
+		}},
+		{"CreateDestroy", func() bool {
+			created := h.createPair()
+			return h.w.Alive(created) && h.w.Destroy(created)
 		}},
 	}
 	for _, tc := range cases {
@@ -329,27 +523,5 @@ func TestEntity_SteadyStateAllocations(t *testing.T) {
 				t.Fatalf("expected zero steady-state allocations, got %g per operation", allocs)
 			}
 		})
-	}
-}
-
-// Function-valued query composition can retain callbacks. Bound its cost rather
-// than hiding those allocations behind the zero-allocation direct-operation tests.
-func TestEntity_QueryCompositionAllocations(t *testing.T) {
-	_, entities := newPerfEntityState(t)
-	id := entities.Create().ID()
-	ok := true
-	allocs := testing.AllocsPerRun(100, func() {
-		found, err := entities.Iter().Filter(func(e Entity) bool {
-			return e.Has[Position3D]()
-		}).Limit(1).Single()
-		ok = ok && err == nil && found.ID() == id
-	})
-
-	if !ok {
-		t.Fatal("query returned an unexpected result")
-	}
-
-	if allocs > 4 {
-		t.Fatalf("query composition exceeded its four-allocation budget: %g", allocs)
 	}
 }

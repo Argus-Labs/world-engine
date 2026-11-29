@@ -15,12 +15,6 @@ type snapshotBalance struct{ Coins int }
 
 func (snapshotBalance) Name() string { return "snapshot_balance" }
 
-type snapshotAccount struct{ Balance snapshotBalance }
-
-type snapshotSystemFunc func(*World)
-
-func (f snapshotSystemFunc) Run(w *World) { f(w) }
-
 func TestRunLoopPanicPreservesCompletedSnapshot(t *testing.T) {
 	for _, async := range []bool{false, true} {
 		t.Run(fmt.Sprintf("async=%t", async), func(t *testing.T) {
@@ -33,22 +27,25 @@ func TestRunLoopPanicPreservesCompletedSnapshot(t *testing.T) {
 			}
 
 			w.options.TickRate = 1000
-			w.RegisterComponent[snapshotBalance]()
+			balances := w.RegisterComponent[snapshotBalance]()
 
 			var sender, recipient EntityID
 
-			w.RegisterSystem(snapshotSystemFunc(func(w *World) {
+			w.AddSystem(func(w *World) {
 				if w.TickHeight() == 0 {
-					account := w.Create[snapshotAccount]()
-					account.Set(snapshotBalance{Coins: 100})
-					sender, recipient = account.ID(), w.Create[snapshotAccount]().ID()
+					sender = w.Create()
+					balances.Set(sender, snapshotBalance{Coins: 100})
+
+					recipient = w.Create()
+					balances.Set(recipient, snapshotBalance{})
 
 					return
 				}
 
-				w.Entity(sender).Set(snapshotBalance{Coins: 90})
+				balances.MustGet(sender).Coins = 90
+
 				panic("transfer interrupted before recipient credit")
-			}))
+			})
 
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -60,13 +57,13 @@ func TestRunLoopPanicPreservesCompletedSnapshot(t *testing.T) {
 
 			// Restart from the actual stored bytes, not the partially mutated live world.
 			restored := newTestWorld(t)
-			restored.RegisterComponent[snapshotBalance]()
+			restoredBalances := restored.RegisterComponent[snapshotBalance]()
 			restored.useSyncSnapshotStorage(w.snapshotStorage)
 			restored.init()
 			require.NoError(t, restored.restore(ctx))
 			assert.Equal(t, uint64(1), restored.TickHeight())
-			assert.Equal(t, 100, restored.Entity(sender).Get[snapshotBalance]().Coins)
-			assert.Equal(t, 0, restored.Entity(recipient).Get[snapshotBalance]().Coins)
+			assert.Equal(t, 100, restoredBalances.MustGet(sender).Coins)
+			assert.Equal(t, 0, restoredBalances.MustGet(recipient).Coins)
 		})
 	}
 }
@@ -83,17 +80,17 @@ func TestRunLoopShutdownPersistsUnsnapshottedTick(t *testing.T) {
 			}
 
 			w.options.SnapshotRate = 100
-			w.RegisterComponent[snapshotBalance]()
+			balances := w.RegisterComponent[snapshotBalance]()
 
 			var account EntityID
 
-			w.RegisterSystem(snapshotSystemFunc(func(w *World) {
+			w.AddSystem(func(w *World) {
 				if w.TickHeight() == 0 {
-					account = w.Create[snapshotAccount]().ID()
+					account = w.Create()
 				}
 
-				w.Entity(account).Set(snapshotBalance{Coins: 100 + int(w.TickHeight())})
-			}))
+				balances.Set(account, snapshotBalance{Coins: 100 + int(w.TickHeight())})
+			})
 
 			// Only tick 0 is a scheduled snapshot; shutdown must also save completed tick 2.
 			runSnapshotTicks(t, w, 3)
@@ -104,12 +101,12 @@ func TestRunLoopShutdownPersistsUnsnapshottedTick(t *testing.T) {
 			require.NoError(t, w.snapshotWriter.Drain(ctx))
 
 			restored := newTestWorld(t)
-			restored.RegisterComponent[snapshotBalance]()
+			restoredBalances := restored.RegisterComponent[snapshotBalance]()
 			restored.useSyncSnapshotStorage(w.snapshotStorage)
 			restored.init()
 			require.NoError(t, restored.restore(ctx))
 			assert.Equal(t, uint64(3), restored.TickHeight())
-			assert.Equal(t, 102, restored.Entity(account).Get[snapshotBalance]().Coins)
+			assert.Equal(t, 102, restoredBalances.MustGet(account).Coins)
 		})
 	}
 }
@@ -373,10 +370,10 @@ func TestRunLoopDebugResetSurvivesCleanRestart(t *testing.T) {
 					defer w.snapshotWriter.Stop(context.Background())
 				}
 
-				w.RegisterComponent[snapshotBalance]()
+				balances := w.RegisterComponent[snapshotBalance]()
 				// Created outside any system, so only the pre-reset snapshot holds it.
-				account := w.Create[snapshotAccount]()
-				account.Set(snapshotBalance{Coins: 123})
+				account := w.Create()
+				balances.Set(account, snapshotBalance{Coins: 123})
 				w.debug.setPaused(true)
 
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -418,7 +415,7 @@ func TestRunLoopDebugResetSurvivesCleanRestart(t *testing.T) {
 				require.NoError(t, restored.restore(ctx))
 				assert.False(
 					t,
-					restored.Entity(account.ID()).Alive(),
+					restored.Alive(account),
 					"the reset removed the entity; restart must not restore it",
 				)
 				assert.Equal(t, uint64(ticksAfterReset), restored.TickHeight(),

@@ -17,12 +17,30 @@ import (
 // is written in lane-local coordinates; Ctx translates on the way in and out.
 const LaneWidth = 300.0
 
-// ProbeRow is the archetype every harness-spawned body uses.
-type ProbeRow struct {
-	Probe     probe.Probe
-	Transform physics.Transform2D
-	Velocity  physics.Velocity2D
-	Body      physics.PhysicsBody2D
+// probeHandles bundles the registered component handles for harness probe entities.
+type probeHandles struct {
+	w      *cardinal.World
+	probe  cardinal.Component[probe.Probe]
+	t      cardinal.Component[physics.Transform2D]
+	v      cardinal.Component[physics.Velocity2D]
+	body   cardinal.Component[physics.PhysicsBody2D]
+	probes cardinal.QuadQuery[probe.Probe, physics.Transform2D, physics.Velocity2D, physics.PhysicsBody2D]
+}
+
+func newProbeHandles(w *cardinal.World) probeHandles {
+	p := w.Component[probe.Probe]()
+	t := w.Component[physics.Transform2D]()
+	v := w.Component[physics.Velocity2D]()
+	b := w.Component[physics.PhysicsBody2D]()
+
+	return probeHandles{
+		w:      w,
+		probe:  p,
+		t:      t,
+		v:      v,
+		body:   b,
+		probes: cardinal.Query4(p, t, v, b),
+	}
 }
 
 // Step is one scheduled action or assertion, run on the given tick after the
@@ -134,7 +152,7 @@ func (e LoggedEvent) Touches(a cardinal.EntityID) bool {
 // writing to ECS and subtracts it when reading back.
 type Ctx struct {
 	report     *Report
-	probes     cardinal.Search
+	h          probeHandles
 	events     *eventStore
 	plugin     *physics.Plugin
 	allowReset func()
@@ -192,12 +210,11 @@ func (c *Ctx) SpawnFull(
 	pb physics.PhysicsBody2D,
 ) cardinal.EntityID {
 	t.Position = c.toWorld(t.Position)
-	row := c.probes.Create()
-	id := row.ID()
-	row.Set(probe.Probe{Scenario: c.scenario, Label: label})
-	row.Set(t)
-	row.Set(v)
-	row.Set(pb)
+	id := c.h.w.Create()
+	c.h.probe.Set(id, probe.Probe{Scenario: c.scenario, Label: label})
+	c.h.t.Set(id, t)
+	c.h.v.Set(id, v)
+	c.h.body.Set(id, pb)
 	c.events.own(id, c.scenario, label)
 
 	return id
@@ -238,50 +255,50 @@ func (c *Ctx) SpawnSpinning(
 // It keeps working after the entity is destroyed, which matters for end events.
 func (c *Ctx) Label(id cardinal.EntityID) string { return c.events.label(id) }
 
-// Alive reports whether the entity still exists with the probe archetype.
+// Alive reports whether the entity still exists with the probe components.
 func (c *Ctx) Alive(id cardinal.EntityID) bool {
-	_, err := c.probes.GetByID(id)
-	return err == nil
+	_, _, _, _, ok := c.h.probes.Get(id)
+	return ok
 }
 
 // Pos returns the entity's lane-local position, or the zero vector if it is gone.
 func (c *Ctx) Pos(id cardinal.EntityID) physics.Vec2 {
-	row, err := c.probes.GetByID(id)
-	if err != nil {
+	_, t, _, _, ok := c.h.probes.Get(id)
+	if !ok {
 		return physics.Vec2{}
 	}
 
-	return c.toLocal(row.Get[physics.Transform2D]().Position)
+	return c.toLocal(t.Position)
 }
 
 // Rot returns the entity's rotation in radians.
 func (c *Ctx) Rot(id cardinal.EntityID) float64 {
-	row, err := c.probes.GetByID(id)
-	if err != nil {
+	_, t, _, _, ok := c.h.probes.Get(id)
+	if !ok {
 		return 0
 	}
 
-	return row.Get[physics.Transform2D]().Rotation
+	return t.Rotation
 }
 
 // Vel returns the entity's linear velocity.
 func (c *Ctx) Vel(id cardinal.EntityID) physics.Vec2 {
-	row, err := c.probes.GetByID(id)
-	if err != nil {
+	_, _, v, _, ok := c.h.probes.Get(id)
+	if !ok {
 		return physics.Vec2{}
 	}
 
-	return row.Get[physics.Velocity2D]().Linear
+	return v.Linear
 }
 
 // AngVel returns the entity's angular velocity.
 func (c *Ctx) AngVel(id cardinal.EntityID) float64 {
-	row, err := c.probes.GetByID(id)
-	if err != nil {
+	_, _, v, _, ok := c.h.probes.Get(id)
+	if !ok {
 		return 0
 	}
 
-	return row.Get[physics.Velocity2D]().Angular
+	return v.Angular
 }
 
 // Speed returns the magnitude of the entity's linear velocity.
@@ -290,95 +307,72 @@ func (c *Ctx) Speed(id cardinal.EntityID) float64 {
 	return math.Hypot(v.X, v.Y)
 }
 
-// Body returns a copy of the entity's PhysicsBody2D. Write edits back with SetBody.
+// Body returns a copy of the entity's PhysicsBody2D.
 func (c *Ctx) Body(id cardinal.EntityID) physics.PhysicsBody2D {
-	row, err := c.probes.GetByID(id)
-	if err != nil {
+	_, _, _, pb, ok := c.h.probes.Get(id)
+	if !ok {
 		return physics.PhysicsBody2D{}
 	}
 
-	return row.Get[physics.PhysicsBody2D]()
+	return *pb
 }
 
 // SetPos moves the entity to a lane-local position.
 func (c *Ctx) SetPos(id cardinal.EntityID, x, y float64) {
-	row, err := c.probes.GetByID(id)
-	if err != nil {
-		return
+	if _, t, _, _, ok := c.h.probes.Get(id); ok {
+		t.Position = c.toWorld(physics.Vec2{X: x, Y: y})
 	}
-
-	t := row.Get[physics.Transform2D]()
-	t.Position = c.toWorld(physics.Vec2{X: x, Y: y})
-	row.Set(t)
 }
 
 // SetRot sets the entity's rotation in radians.
 func (c *Ctx) SetRot(id cardinal.EntityID, radians float64) {
-	row, err := c.probes.GetByID(id)
-	if err != nil {
-		return
+	if _, t, _, _, ok := c.h.probes.Get(id); ok {
+		t.Rotation = radians
 	}
-
-	t := row.Get[physics.Transform2D]()
-	t.Rotation = radians
-	row.Set(t)
 }
 
 // SetVel sets the entity's linear velocity.
 func (c *Ctx) SetVel(id cardinal.EntityID, vx, vy float64) {
-	row, err := c.probes.GetByID(id)
-	if err != nil {
-		return
+	if _, _, v, _, ok := c.h.probes.Get(id); ok {
+		v.Linear = physics.Vec2{X: vx, Y: vy}
 	}
-
-	v := row.Get[physics.Velocity2D]()
-	v.Linear = physics.Vec2{X: vx, Y: vy}
-	row.Set(v)
 }
 
 // SetAngVel sets the entity's angular velocity.
 func (c *Ctx) SetAngVel(id cardinal.EntityID, angular float64) {
-	row, err := c.probes.GetByID(id)
-	if err != nil {
-		return
+	if _, _, v, _, ok := c.h.probes.Get(id); ok {
+		v.Angular = angular
 	}
-
-	v := row.Get[physics.Velocity2D]()
-	v.Angular = angular
-	row.Set(v)
 }
 
 // SetBody replaces the entity's PhysicsBody2D.
 func (c *Ctx) SetBody(id cardinal.EntityID, pb physics.PhysicsBody2D) {
-	row, err := c.probes.GetByID(id)
-	if err != nil {
-		return
+	if _, _, _, dst, ok := c.h.probes.Get(id); ok {
+		*dst = pb
 	}
-
-	row.Set(pb)
 }
 
-// EditBody reads the body, hands it to edit, and writes the result back.
+// EditBody hands the entity's stored PhysicsBody2D pointer to edit for in-place mutation.
 func (c *Ctx) EditBody(id cardinal.EntityID, edit func(pb *physics.PhysicsBody2D)) {
-	pb := c.Body(id)
-	edit(&pb)
-	c.SetBody(id, pb)
+	if _, _, _, pb, ok := c.h.probes.Get(id); ok {
+		edit(pb)
+	}
 }
 
-// EditShape applies edit to one shape of the entity's body and writes the body back. Shapes hands
-// out element copies, so a shape changes by being read out, edited, and put back with Set.
+// EditShape applies edit directly in place to one shape of the entity's body.
 func (c *Ctx) EditShape(id cardinal.EntityID, i int, edit func(sh *physics.ColliderShape)) {
 	c.EditBody(id, func(pb *physics.PhysicsBody2D) {
-		sh := pb.Shapes.At(i)
-		edit(&sh)
-		pb.Shapes.Set(i, sh)
+		edit(&pb.Shapes[i])
 	})
 }
 
 // Destroy removes the entity from the world.
 func (c *Ctx) Destroy(id cardinal.EntityID) bool {
-	entity, err := c.probes.GetByID(id)
-	return err == nil && entity.Destroy()
+	if _, _, _, _, ok := c.h.probes.Get(id); !ok {
+		return false
+	}
+
+	return c.h.w.Destroy(id)
 }
 
 // -----------------------------------------------------------------------------

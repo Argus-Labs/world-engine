@@ -22,13 +22,13 @@ func TestUserChatUsesTickTimestamp(t *testing.T) {
 	// A time unrelated to both the tick height and the wall clock.
 	timestamp := time.Date(2001, time.February, 3, 4, 5, 6, 0, time.UTC)
 
-	w.Command("alice", command.UserChat{ArgusAuthID: "alice", ArgusAuthName: "Alice", Message: "hello"})
+	w.SendCommand("alice", command.UserChat{ArgusAuthID: "alice", ArgusAuthName: "Alice", Message: "hello"})
 	w.World.Tick(timestamp)
 
-	chat, err := w.Contains[system.ChatRow]().Iter().Single()
+	_, _, chat, err := cardinal.Query2(w.Component[component.UserTag](), w.Component[component.Chat]()).Single()
 	require.NoError(t, err)
 
-	stored := chat.Get[component.Chat]()
+	stored := *chat
 	stored.Timestamp = stored.Timestamp.UTC()
 	assert.Equal(t, component.Chat{Message: "hello", Timestamp: timestamp}, stored)
 
@@ -45,15 +45,21 @@ func TestUserChatDeterministic(t *testing.T) {
 	t.Parallel()
 
 	cardinal.RequireDeterministic(t, registerChat, func(w *cardinal.TestWorld) {
-		w.Command("alice", command.UserChat{ArgusAuthID: "alice", ArgusAuthName: "Alice", Message: "hello"})
+		w.SendCommand("alice", command.UserChat{ArgusAuthID: "alice", ArgusAuthName: "Alice", Message: "hello"})
 		w.Tick()
 	})
 }
 
 func registerChat(w *cardinal.World) {
-	w.RegisterComponent[component.UserTag]()
-	w.RegisterComponent[component.Chat]()
-	w.RegisterCommand[command.UserChat]()
-	w.RegisterEvent[event.UserChat]()
-	w.RegisterSystem(&system.UserChatSystem{})
+	userTags := w.RegisterComponent[component.UserTag]()
+	chats := w.RegisterComponent[component.Chat]()
+	userChatCmd := w.RegisterCommand[command.UserChat]()
+	userChatEvent := w.RegisterEvent[event.UserChat]()
+
+	w.RegisterSystem(&system.UserChatSystem{
+		UserTags:  userTags,
+		Chats:     chats,
+		Commands:  userChatCmd,
+		UserChats: userChatEvent,
+	})
 }

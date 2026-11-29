@@ -8,8 +8,6 @@ import (
 	"sort"
 	"unsafe"
 
-	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/test/e2e/internal/probe"
-
 	"github.com/argus-labs/world-engine/pkg/cardinal"
 	physics "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
@@ -27,16 +25,6 @@ type CaptureRow struct {
 	Velocity  physics.Velocity2D
 	Body      physics.PhysicsBody2D
 	Entity    cardinal.EntityID
-}
-
-// SingletonRow is the plugin's own bookkeeping entity. It carries ActiveContacts,
-// the persisted record of which pairs have had a Begin emitted and not yet an End.
-// The physics step diffs it against Box2D's live contact list after a rebuild, so
-// if it does not survive a restore the rebuilt world replays every existing
-// overlap as a new contact.
-type SingletonRow struct {
-	Tag            physics.PhysicsSingletonTag
-	ActiveContacts physics.ActiveContacts
 }
 
 // Capture is every body in a world, keyed by its probe label, plus the plugin's
@@ -77,26 +65,41 @@ type postCaptureState struct {
 // capture copies every body's components into into, replacing whatever was
 // there. A fresh map is allocated each time, so a caller that copies the Capture
 // struct keeps that tick's state even as later ticks overwrite the field.
-func capture(probes, singleton cardinal.Search, into *Capture) {
+func capture(w *cardinal.World, into *Capture) {
+	h := newProbeHandles(w)
 	rows := make(map[string]CaptureRow, len(into.Rows))
 
-	for row := range probes.Iter() {
-		eid := row.ID()
-		p := row.Get[probe.Probe]()
-		rows[p.Label] = CaptureRow{
+	for eid, q := range h.probes.All() {
+		body := *q.D
+		if len(body.Shapes) > 0 {
+			body.Shapes = slices.Clone(body.Shapes)
+			for i := range body.Shapes {
+				if len(body.Shapes[i].ChainPoints) > 0 {
+					body.Shapes[i].ChainPoints = slices.Clone(body.Shapes[i].ChainPoints)
+				}
+			}
+		}
+
+		rows[q.A.Label] = CaptureRow{
 			Entity:    eid,
-			Transform: row.Get[physics.Transform2D](),
-			Velocity:  row.Get[physics.Velocity2D](),
-			Body:      row.Get[physics.PhysicsBody2D](),
+			Transform: *q.B,
+			Velocity:  *q.C,
+			Body:      body,
 		}
 	}
 
 	var pairs []physics.ContactPairEntry
 
+	singleton := cardinal.Query2(
+		w.Component[physics.PhysicsSingletonTag](),
+		w.Component[physics.ActiveContacts](),
+	)
+
 	count := 0
-	for row := range singleton.Iter() {
+	for _, pair := range singleton.All() {
 		count++
-		pairs = slices.AppendSeq(pairs, row.Get[physics.ActiveContacts]().Pairs.Values())
+
+		pairs = append(pairs, pair.B.Pairs...)
 	}
 	// Entry order is an implementation detail of the plugin's map iteration, so
 	// sort before comparing two worlds.
@@ -273,13 +276,13 @@ func compareRow(label string, w, g CaptureRow, tol float64) []Diff {
 	boolean("Body.Bullet", g.Body.Bullet, w.Body.Bullet)
 	boolean("Body.FixedRotation", g.Body.FixedRotation, w.Body.FixedRotation)
 
-	if g.Body.Shapes.Len() != w.Body.Shapes.Len() {
-		add("Body.Shapes<len>", g.Body.Shapes.Len(), w.Body.Shapes.Len())
+	if len(g.Body.Shapes) != len(w.Body.Shapes) {
+		add("Body.Shapes<len>", len(g.Body.Shapes), len(w.Body.Shapes))
 		return diffs
 	}
 
-	for i, want := range w.Body.Shapes.All() {
-		diffs = append(diffs, compareShape(label, i, want, g.Body.Shapes.At(i), tol)...)
+	for i, want := range w.Body.Shapes {
+		diffs = append(diffs, compareShape(label, i, want, g.Body.Shapes[i], tol)...)
 	}
 
 	return diffs
@@ -342,11 +345,11 @@ func compareShape(label string, i int, w, g physics.ColliderShape, tol float64) 
 		pt(fmt.Sprintf("Vertices[%d]", k), g.Vertices[k], w.Vertices[k])
 	}
 
-	if g.ChainPoints.Len() != w.ChainPoints.Len() {
-		add("ChainPoints<len>", g.ChainPoints.Len(), w.ChainPoints.Len())
+	if len(g.ChainPoints) != len(w.ChainPoints) {
+		add("ChainPoints<len>", len(g.ChainPoints), len(w.ChainPoints))
 	} else {
-		for k, want := range w.ChainPoints.All() {
-			pt(fmt.Sprintf("ChainPoints[%d]", k), g.ChainPoints.At(k), want)
+		for k, want := range w.ChainPoints {
+			pt(fmt.Sprintf("ChainPoints[%d]", k), g.ChainPoints[k], want)
 		}
 	}
 
@@ -358,9 +361,9 @@ func compareShape(label string, i int, w, g physics.ColliderShape, tol float64) 
 }
 
 func (s *preCaptureState) Run(w *cardinal.World) {
-	capture(w.Contains[ProbeRow](), w.Contains[SingletonRow](), s.into)
+	capture(w, s.into)
 }
 
 func (s *postCaptureState) Run(w *cardinal.World) {
-	capture(w.Contains[ProbeRow](), w.Contains[SingletonRow](), s.into)
+	capture(w, s.into)
 }

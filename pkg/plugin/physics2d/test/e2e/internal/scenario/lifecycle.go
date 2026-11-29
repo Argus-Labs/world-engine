@@ -198,7 +198,7 @@ func Lifecycle() harness.Scenario {
 					pb.BodyType = physics.BodyTypeDynamic
 				})
 				c.EditBody(s.multiShape, func(pb *physics.PhysicsBody2D) {
-					pb.Shapes.Append(atOffset(box(0.5, 0.5), 3, 0))
+					pb.Shapes = append(pb.Shapes, atOffset(box(0.5, 0.5), 3, 0))
 				})
 				c.EditShape(s.gripLater, 0, func(sh *physics.ColliderShape) {
 					sh.Friction = 0.9
@@ -246,7 +246,7 @@ func Lifecycle() harness.Scenario {
 			{Tick: removeTick, Do: func(c *harness.Ctx) {
 				frozenY := c.Pos(s.freezer).Y
 				c.EditBody(s.multiShape, func(pb *physics.PhysicsBody2D) {
-					pb.Shapes.Delete(1, pb.Shapes.Len())
+					pb.Shapes = pb.Shapes[:1]
 				})
 				c.SetVel(s.mover, crossSpeed, 0)
 				s.freezerY = frozenY

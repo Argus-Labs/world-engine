@@ -8,24 +8,20 @@ import (
 	"github.com/rotisserie/eris"
 )
 
-// SystemEventID is a unique identifier for a system event type.
-// It is used internally to track and manage system event types efficiently.
+// SystemEventID is a unique identifier for a registered system event type.
 type SystemEventID = uint32
 
-// maxSystemEventID is the maximum number of system event types that can be registered.
 const maxSystemEventID = math.MaxUint32 - 1
 
-// SystemEvent is an in-process event emitted by one system for another system to handle.
-type SystemEvent = schema.Serializable
+// SystemEvent is the optional interface for system events that provide a custom name.
+type SystemEvent = schema.Named
 
-// systemEventManager manages the registration and storage of system events.
 type systemEventManager struct {
-	nextID  SystemEventID            // The next system event ID
-	catalog map[string]SystemEventID // System event name -> System event ID
+	nextID  SystemEventID
+	catalog map[string]SystemEventID
 	events  []abstractSystemEventQueue
 }
 
-// newSystemEventManager creates a new systemEventManager.
 func newSystemEventManager() systemEventManager {
 	return systemEventManager{
 		nextID:  0,
@@ -34,124 +30,125 @@ func newSystemEventManager() systemEventManager {
 	}
 }
 
-// register registers a typed queue under a system event name. Registering the same type again
-// returns its existing ID. Reusing a name for another type returns an error.
-func (s *systemEventManager) register[T SystemEvent](name string) (SystemEventID, error) {
+func (s *systemEventManager) register[T any](name string) (*SystemEventQueue[T], SystemEventID, error) {
 	if name == "" {
-		return 0, eris.New("system event name cannot be empty")
+		return nil, 0, eris.New("system event name cannot be empty")
 	}
 
 	if seid, exists := s.catalog[name]; exists {
-		if _, ok := s.events[seid].(*systemEventQueue[T]); !ok {
-			return 0, eris.Errorf("system event %s already registered with a different type", name)
+		existing, ok := s.events[seid].(*SystemEventQueue[T])
+		if !ok {
+			return nil, 0, eris.Errorf("system event %s already registered with a different type", name)
 		}
 
-		return seid, nil
+		return existing, seid, nil
 	}
 
 	if s.nextID > maxSystemEventID {
-		return 0, eris.New("max number of system events exceeded")
+		return nil, 0, eris.New("max number of system events exceeded")
 	}
 
-	s.catalog[name] = s.nextID
-	queue := newSystemEventQueue[T]()
-	s.events = append(s.events, &queue)
+	seid := s.nextID
+	s.catalog[name] = seid
+	queue := newSystemEventQueue[T](name)
+	s.events = append(s.events, queue)
 	s.nextID++
 	assert.That(int(s.nextID) == len(s.events), "system event id doesn't match number of system events")
 
-	return s.nextID - 1, nil
+	return queue, seid, nil
 }
 
-// clear clears the system event buffer.
-func (s *systemEventManager) clear() {
-	for id := range s.events {
-		s.events[id].clear()
-		assert.That(s.events[id].len() == 0, "system events not cleared properly")
-	}
-}
-
-// enqueue enqueues a system event to be handled by another system. The system event must be
-// registered before calling this function. This function is not safe for concurrent use. It expects
-// the scheduler to correctly order systems so that there are no concurrent access to the slices.
-func (s *systemEventManager) enqueue[T SystemEvent](systemEvent T) error {
-	name := systemEvent.Name()
-
-	seid, exists := s.catalog[name]
-	if !exists {
-		return eris.Wrapf(ErrSystemEventNotFound, "system event %s", name)
-	}
-
-	queue, ok := s.events[seid].(*systemEventQueue[T])
-	assert.That(ok, "unexpected system event type %s", name)
-
-	queue.enqueue(systemEvent)
-
-	return nil
-}
-
-// get retrieves a list of system events for a given system event name. The system event must be
-// registered before calling this function.
-func (s *systemEventManager) get[T SystemEvent](name string) ([]T, error) {
+func (s *systemEventManager) lookup[T any](name string) (*SystemEventQueue[T], error) {
 	seid, exists := s.catalog[name]
 	if !exists {
 		return nil, eris.Wrapf(ErrSystemEventNotFound, "system event %s", name)
 	}
 
-	queue, ok := s.events[seid].(*systemEventQueue[T])
-	assert.That(ok, "unexpected system event type %s", name)
+	queue, ok := s.events[seid].(*SystemEventQueue[T])
+	if !ok {
+		return nil, eris.Wrapf(ErrSystemEventNotFound, "system event %s is registered with a different type", name)
+	}
 
-	return queue.get(), nil
+	return queue, nil
 }
 
-// RegisterSystemEvent registers a system event type with the world.
-func (w *World) RegisterSystemEvent[T SystemEvent]() (SystemEventID, error) {
-	var zero T
-	return w.systemEvents.register[T](zero.Name())
+func (s *systemEventManager) clear() {
+	for id := range s.events {
+		s.events[id].clear()
+		assert.That(s.events[id].Len() == 0, "system events not cleared properly")
+	}
+}
+
+// RegisterSystemEvent registers system event type T and returns its typed queue handle.
+// Re-registering the same type returns the existing queue.
+func (w *World) RegisterSystemEvent[T any]() (*SystemEventQueue[T], error) {
+	name, err := schema.TypeName[T]()
+	if err != nil {
+		return nil, err
+	}
+
+	queue, _, err := w.systemEvents.register[T](name)
+
+	return queue, err
+}
+
+// SystemEventQueue returns the typed queue handle for an already-registered system event type T.
+func (w *World) SystemEventQueue[T any]() (*SystemEventQueue[T], error) {
+	name, err := schema.TypeName[T]()
+	if err != nil {
+		return nil, err
+	}
+
+	return w.systemEvents.lookup[T](name)
 }
 
 // -------------------------------------------------------------------------------------------------
 // System Event Queues
 // -------------------------------------------------------------------------------------------------
 
-// abstractSystemEventQueue is an internal interface for generic system event queue operations.
 type abstractSystemEventQueue interface {
-	len() int
+	Len() int
 	clear()
 }
 
-var _ abstractSystemEventQueue = (*systemEventQueue[SystemEvent])(nil)
+var _ abstractSystemEventQueue = (*SystemEventQueue[struct{}])(nil)
 
-// systemEventQueue stores system event data of type T.
-type systemEventQueue[T SystemEvent] struct {
+// SystemEventQueue stores emitted system events of type T for the current tick.
+type SystemEventQueue[T any] struct {
+	name   string
 	events []T
 }
 
-// newSystemEventQueue creates a new queue with the specified event type.
-func newSystemEventQueue[T SystemEvent]() systemEventQueue[T] {
+func newSystemEventQueue[T any](name string) *SystemEventQueue[T] {
 	const initialEventBufferCapacity = 128
 
-	return systemEventQueue[T]{
+	return &SystemEventQueue[T]{
+		name:   name,
 		events: make([]T, 0, initialEventBufferCapacity),
 	}
 }
 
-// len returns the length of the system event slice.
-func (s *systemEventQueue[T]) len() int {
+// Name returns the registered system event name.
+func (s *SystemEventQueue[T]) Name() string {
+	return s.name
+}
+
+// Len returns the number of events emitted so far in the current tick.
+func (s *SystemEventQueue[T]) Len() int {
 	return len(s.events)
 }
 
-// clear removes all system events from the queue.
-func (s *systemEventQueue[T]) clear() {
+func (s *SystemEventQueue[T]) clear() {
 	clear(s.events) // Don't let the reused backing array keep cleared events reachable.
 	s.events = s.events[:0]
 }
 
-// get gets all events in queue order.
-func (s *systemEventQueue[T]) get() []T {
+// Events returns the events emitted so far in the current tick, in emission order.
+func (s *SystemEventQueue[T]) Events() []T {
 	return s.events
 }
 
-// enqueue appends a system event to the queue.
-func (s *systemEventQueue[T]) enqueue(systemEvent T) {
+// Emit appends one system event for systems running later in the current tick.
+func (s *SystemEventQueue[T]) Emit(systemEvent T) {
 	s.events = append(s.events, systemEvent)
 }

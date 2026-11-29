@@ -3,12 +3,24 @@ package event
 import (
 	"context"
 	"math"
+	"reflect"
 	"sync"
 
 	"github.com/argus-labs/world-engine/pkg/assert"
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/schema"
+	"github.com/argus-labs/world-engine/pkg/micro"
 	"github.com/rotisserie/eris"
 )
+
+// EncodedPayload holds a MessagePack payload encoded at the moment Broadcast, SendTo, or
+// SendToShard was called. Freezing bytes eagerly prevents subsequent mutations to caller slices or
+// maps from reaching the wire or TestWorld assertions.
+type EncodedPayload struct {
+	Name    string
+	Data    []byte
+	Type    reflect.Type
+	Address *micro.ServiceAddress
+}
 
 // Event represents an event emitted from a system.
 type Event struct {

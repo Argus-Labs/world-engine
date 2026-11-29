@@ -19,22 +19,44 @@ import (
 	"github.com/argus-labs/world-engine/pkg/micro"
 	"github.com/argus-labs/world-engine/pkg/telemetry"
 	iscv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/isc/v1"
+	"github.com/rotisserie/eris"
 	"github.com/rs/zerolog"
 	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
+type recordedEvent struct {
+	recipient string
+	name      string
+	data      []byte
+	payload   any
+}
+
+type recordedShardCommand struct {
+	address *micro.ServiceAddress
+	name    string
+	data    []byte
+	payload any
+}
+
+type recordedSystemEvent struct {
+	name    string
+	payload any
+}
+
 // TestWorld runs a game's systems inside a Go test, one step at a time. It embeds *World, so tests
-// seed and read state with the normal API (w.Create, w.Entity, w.Contains, w.EmitSystemEvent).
+// seed and read state with the normal API (w.Create, w.Component, w.SystemEvent, etc.).
 //
 //	func TestCombat(t *testing.T) {
 //	    w := cardinal.NewTestWorld(t, game.Register)
-//	    target := w.Create[game.Player]()
-//	    w.Command("alice", game.Attack{Target: target.ID(), Damage: 30})
-//	    w.RunSystem(&system.Combat{})
-//	    assert.Equal(t, game.Health{HP: 70}, target.Get[game.Health]())
+//	    health := w.Component[game.Health]()
+//	    target := w.Create()
+//	    health.Set(target, game.Health{HP: 100})
+//	    w.SendCommand("alice", game.Attack{Target: target, Damage: 30})
+//	    w.Tick()
+//	    assert.Equal(t, 70, health.MustGet(target).HP)
 //	}
 //
-// A step is RunSystem or Tick. Each step drains the queued commands, dispatches and encodes events
+// A step is RunSystem, RunFunc, or Tick. Each step drains the queued commands, dispatches events
 // and shard commands, encodes the world state as a snapshot would, and increments the tick height,
 // exactly as a production tick does. Events and ShardCommands return what the last step dispatched,
 // which is everything sent since the step before it, including sends from Init systems and from the
@@ -55,9 +77,9 @@ type TestWorld struct {
 	tb testing.TB
 
 	// Outputs of the last step.
-	events        []event.Event
-	shardCommands []command.Command
-	emitted       []ecs.SystemEvent
+	events        []recordedEvent
+	shardCommands []recordedShardCommand
+	emitted       []recordedSystemEvent
 
 	// Digests after init and after each step. Recorded only when non-nil, which only
 	// RequireDeterministic sets.
@@ -65,13 +87,13 @@ type TestWorld struct {
 }
 
 // Sent is an event that a step delivered with Broadcast or SendTo.
-type Sent[T Event] struct {
+type Sent[T any] struct {
 	Recipient string // "" for Broadcast
 	Payload   T
 }
 
 // ShardCommand is a command that a step sent to another shard with SendToShard.
-type ShardCommand[T Command] struct {
+type ShardCommand[T any] struct {
 	To      OtherWorld
 	Payload T
 }
@@ -112,23 +134,30 @@ func NewTestWorld(t testing.TB, setup func(w *World)) *TestWorld {
 	w.service = newService(w, AuthModeDev, "")
 
 	tw := &TestWorld{World: w, tb: t}
-	// Both handlers keep what a receiver would get: the payload encoded as the service does when it
-	// publishes, then decoded. A payload that cannot be serialized fails the step that sent it rather
-	// than a production tick, and a system that edits a value after sending it does not change the
-	// recorded output.
+	// Both handlers decode the eagerly encoded MessagePack bytes into a fresh value so tests see
+	// exactly what a receiver would get.
 	w.events.RegisterHandler(event.KindDefault, func(_ context.Context, evt event.Event) error {
-		payload, ok := evt.Payload.(event.Payload)
-		assert.That(ok, "event payload is %T, want event.Payload", evt.Payload)
-		evt.Payload = roundTrip(payload)
-		tw.events = append(tw.events, evt)
+		ep, ok := evt.Payload.(event.EncodedPayload)
+		assert.That(ok, "event payload is %T, want event.EncodedPayload", evt.Payload)
+		tw.events = append(tw.events, recordedEvent{
+			recipient: evt.Recipient,
+			name:      ep.Name,
+			data:      ep.Data,
+			payload:   decodePayload(ep.Name, ep.Type, ep.Data),
+		})
 
 		return nil
 	})
 	w.events.RegisterHandler(event.KindInterShardCommand, func(_ context.Context, evt event.Event) error {
-		cmd, ok := evt.Payload.(command.Command)
-		assert.That(ok, "inter-shard command payload is %T, want command.Command", evt.Payload)
-		cmd.Payload = roundTrip(cmd.Payload)
-		tw.shardCommands = append(tw.shardCommands, cmd)
+		ep, ok := evt.Payload.(event.EncodedPayload)
+		assert.That(ok, "inter-shard command payload is %T, want event.EncodedPayload", evt.Payload)
+
+		tw.shardCommands = append(tw.shardCommands, recordedShardCommand{
+			address: ep.Address,
+			name:    ep.Name,
+			data:    ep.Data,
+			payload: decodePayload(ep.Name, ep.Type, ep.Data),
+		})
 
 		return nil
 	})
@@ -141,44 +170,38 @@ func NewTestWorld(t testing.TB, setup func(w *World)) *TestWorld {
 	return tw
 }
 
-// roundTrip encodes p and decodes the bytes into a fresh value of the same type.
-func roundTrip[T schema.Serializable](p T) T {
-	data, err := schema.Serialize(p)
-	if err != nil {
-		panic(fmt.Sprintf("encode %s: %v", p.Name(), err))
+func decodePayload(name string, typ reflect.Type, data []byte) any {
+	decoded := reflect.New(typ)
+	if err := schema.Deserialize(data, decoded.Interface()); err != nil {
+		panic(fmt.Sprintf("decode %s: %v", name, err))
 	}
 
-	decoded := reflect.New(reflect.TypeOf(p))
-
-	err = schema.Deserialize(data, decoded.Interface())
-	if err != nil {
-		panic(fmt.Sprintf("decode %s: %v", p.Name(), err))
-	}
-
-	typed, ok := reflect.TypeAssert[T](decoded.Elem())
-	assert.That(ok, "decode %s returned %T, want %T", p.Name(), decoded, p)
-
-	return typed
+	return decoded.Elem().Interface()
 }
 
-// Command sends cmd from player the way a client does. The command is encoded, decoded by its
-// queue and read by Commands[T] during the next step only. It fails the test if the command type was
-// not registered in setup.
-func (w *TestWorld) Command(player string, cmd Command) {
+// SendCommand sends cmd from player the way a client does. The command is encoded, decoded by its
+// queue and read by its Command[T] handle during the next step only. It fails the test if the
+// command type was not registered in setup.
+func (w *TestWorld) SendCommand(player string, cmd any) {
 	w.tb.Helper()
+
+	name, err := schema.ValueName(cmd)
+	if err != nil {
+		w.tb.Fatalf("cardinal: invalid SendCommand %T: %v", cmd, err)
+	}
 
 	payload, err := schema.Serialize(cmd)
 	if err != nil {
-		w.tb.Fatalf("cardinal: encode Command %s: %v", cmd.Name(), err)
+		w.tb.Fatalf("cardinal: encode SendCommand %s: %v", name, err)
 	}
 
 	err = w.commands.Enqueue(context.Background(), &iscv1.Command{
-		Name:    cmd.Name(),
+		Name:    name,
 		Address: w.address,
 		Payload: payload,
 	}, command.PlayerSender(player))
 	if err != nil {
-		w.tb.Fatalf("cardinal: Command %s: %v", cmd.Name(), err)
+		w.tb.Fatalf("cardinal: SendCommand %s: %v", name, err)
 	}
 }
 
@@ -190,7 +213,22 @@ func (w *TestWorld) RunSystem(s System) {
 		defer w.world.ClearSystemEvents()
 
 		name := fmt.Sprintf("%T", s)
-		w.runSystem(s, name, oteltrace.WithAttributes(attrSystemName.String(name)))
+		w.runSystemFn(name, oteltrace.WithAttributes(attrSystemName.String(name)), s.Run)
+	})
+}
+
+// RunFunc runs a single system function as a step, mirroring RunSystem without requiring a System
+// wrapper type.
+func (w *TestWorld) RunFunc(fn func(*World)) {
+	if fn == nil {
+		panic(eris.New("system function is nil"))
+	}
+
+	w.runStep(func() {
+		defer w.world.ClearSystemEvents()
+
+		name := funcName(fn)
+		w.runSystemFn(name, oteltrace.WithAttributes(attrSystemName.String(name)), fn)
 	})
 }
 
@@ -199,20 +237,20 @@ func (w *TestWorld) Tick() {
 	w.runStep(w.world.Tick)
 }
 
-// StartGame fails the test. A TestWorld has no NATS connection or run loop; drive it with Tick or
-// RunSystem.
+// StartGame fails the test. A TestWorld has no NATS connection or run loop; drive it with Tick,
+// RunSystem, or RunFunc.
 func (w *TestWorld) StartGame() {
 	w.tb.Helper()
-	w.tb.Fatal("cardinal: StartGame called on a TestWorld; drive it with Tick or RunSystem")
+	w.tb.Fatal("cardinal: StartGame called on a TestWorld; drive it with Tick, RunSystem, or RunFunc")
 }
 
 // Events returns the events of type T that the last step dispatched, in the order they were sent.
-func (w *TestWorld) Events[T Event]() []Sent[T] {
+func (w *TestWorld) Events[T any]() []Sent[T] {
 	var sent []Sent[T]
 
 	for _, evt := range w.events {
-		if payload, ok := evt.Payload.(T); ok {
-			sent = append(sent, Sent[T]{Recipient: evt.Recipient, Payload: payload})
+		if payload, ok := evt.payload.(T); ok {
+			sent = append(sent, Sent[T]{Recipient: evt.recipient, Payload: payload})
 		}
 	}
 
@@ -221,10 +259,10 @@ func (w *TestWorld) Events[T Event]() []Sent[T] {
 
 // Emitted returns the system events of type T that systems emitted during the last step, in order.
 // Events the test emitted before the step are inputs and are not included.
-func (w *TestWorld) Emitted[T ecs.SystemEvent]() []T {
+func (w *TestWorld) Emitted[T any]() []T {
 	var emitted []T
 	for _, systemEvent := range w.emitted {
-		if typed, ok := systemEvent.(T); ok {
+		if typed, ok := systemEvent.payload.(T); ok {
 			emitted = append(emitted, typed)
 		}
 	}
@@ -233,19 +271,19 @@ func (w *TestWorld) Emitted[T ecs.SystemEvent]() []T {
 }
 
 // ShardCommands returns the commands of type T that the last step sent with SendToShard, in order.
-func (w *TestWorld) ShardCommands[T Command]() []ShardCommand[T] {
+func (w *TestWorld) ShardCommands[T any]() []ShardCommand[T] {
 	var sent []ShardCommand[T]
 
 	for _, cmd := range w.shardCommands {
-		payload, ok := cmd.Payload.(T)
+		payload, ok := cmd.payload.(T)
 		if !ok {
 			continue
 		}
 
 		sent = append(sent, ShardCommand[T]{
 			To: OtherWorld{
-				Project: cmd.Address.GetProject(),
-				ShardID: cmd.Address.GetServiceId(),
+				Project: cmd.address.GetProject(),
+				ShardID: cmd.address.GetServiceId(),
 			},
 			Payload: payload,
 		})
@@ -259,7 +297,9 @@ func (w *TestWorld) ShardCommands[T Command]() []ShardCommand[T] {
 func (w *TestWorld) runStep(run func()) {
 	w.events, w.shardCommands, w.emitted = nil, nil, nil
 	w.step(w.now(), func() {
-		w.systemEventTap = func(systemEvent ecs.SystemEvent) { w.emitted = append(w.emitted, systemEvent) }
+		w.systemEventTap = func(name string, payload any) {
+			w.emitted = append(w.emitted, recordedSystemEvent{name: name, payload: payload})
+		}
 		defer func() { w.systemEventTap = nil }()
 
 		run()
@@ -279,9 +319,9 @@ func (w *TestWorld) now() time.Time {
 // first step after which they differ in world state, events, shard commands or emitted system
 // events, or when they differ after script returns.
 //
-// Step 0 is the world after init. Step n is the nth RunSystem or Tick the script makes. Ticks the
-// script runs with w.World.Tick(timestamp) are not steps, so their effect is compared only when
-// script returns.
+// Step 0 is the world after init. Step n is the nth RunSystem, RunFunc, or Tick the script makes.
+// Ticks the script runs with w.World.Tick(timestamp) are not steps, so their effect is compared
+// only when script returns.
 //
 // The check compares two runs in one process, so it catches nondeterminism only when those runs
 // differ. Package state, unseeded randomness and nanosecond clock reads almost always do. Iteration
@@ -332,17 +372,20 @@ type stepDigest struct {
 func (w *TestWorld) digest() stepDigest {
 	var events, shardCommands, emitted []byte
 	for _, evt := range w.events {
-		payload, ok := evt.Payload.(schema.Serializable)
-		assert.That(ok, "event payload is %T, want schema.Serializable", evt.Payload)
-		events = appendPayload(appendString(events, evt.Recipient), payload)
+		events = appendEncodedPayload(appendString(events, evt.recipient), evt.name, evt.data)
 	}
 
 	for _, cmd := range w.shardCommands {
-		shardCommands = appendPayload(appendString(shardCommands, micro.String(cmd.Address)), cmd.Payload)
+		shardCommands = appendEncodedPayload(appendString(shardCommands, micro.String(cmd.address)), cmd.name, cmd.data)
 	}
 
 	for _, systemEvent := range w.emitted {
-		emitted = appendPayload(emitted, systemEvent)
+		payload, err := schema.Serialize(systemEvent.payload)
+		if err != nil {
+			panic(fmt.Sprintf("encode %s: %v", systemEvent.name, err))
+		}
+
+		emitted = appendEncodedPayload(emitted, systemEvent.name, payload)
 	}
 
 	return stepDigest{
@@ -375,18 +418,13 @@ func (d stepDigest) diff(other stepDigest) string {
 	return strings.Join(parts, ", ")
 }
 
-// appendString and appendPayload length-prefix every value, so adjacent values cannot run together.
+// appendString and appendEncodedPayload length-prefix every value, so adjacent values cannot run together.
 func appendString(b []byte, s string) []byte {
 	return append(binary.AppendUvarint(b, uint64(len(s))), s...)
 }
 
-func appendPayload(b []byte, p schema.Serializable) []byte {
-	payload, err := schema.Serialize(p)
-	if err != nil {
-		panic(fmt.Sprintf("encode %s: %v", p.Name(), err))
-	}
-
-	b = appendString(b, p.Name())
+func appendEncodedPayload(b []byte, name string, payload []byte) []byte {
+	b = appendString(b, name)
 	b = binary.AppendUvarint(b, uint64(len(payload)))
 
 	return append(b, payload...)

@@ -22,22 +22,22 @@ func TestQuery_EmptyOverlapMarshalsAsEmptyArray(t *testing.T) {
 	t.Parallel()
 	w, p := makeWorld(t, physics.Vec2{X: 0, Y: 0})
 
-	w.RegisterSystem(&emptyOverlapSystem{run: func(w *cardinal.World) {
+	w.AddSystem(func(w *cardinal.World) {
 		if w.TickHeight() != 0 {
 			return
 		}
 		// One body, parked far away from the region queried below.
-		row := w.Create[spawnArchetype]()
-		row.Set(harnessTag{Role: "far"})
-		row.Set(physics.Transform2D{Position: physics.Vec2{X: 500, Y: 500}})
-		row.Set(physics.Velocity2D{})
-		row.Set(newRigid(physics.BodyTypeStatic, physics.ColliderShape{
-			ShapeType:    physics.ShapeTypeBox,
-			HalfExtents:  physics.Vec2{X: 1, Y: 1},
-			CategoryBits: 0xFFFF,
-			MaskBits:     0xFFFF,
-		}))
-	}}, cardinal.WithPhase(cardinal.Init))
+		spawnBody(w, "far",
+			physics.Transform2D{Position: physics.Vec2{X: 500, Y: 500}},
+			physics.Velocity2D{},
+			newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+				ShapeType:    physics.ShapeTypeBox,
+				HalfExtents:  physics.Vec2{X: 1, Y: 1},
+				CategoryBits: 0xFFFF,
+				MaskBits:     0xFFFF,
+			}),
+		)
+	}, cardinal.WithPhase(cardinal.Init))
 
 	initCardinalECS(w)
 	tickN(t, w, 2)
@@ -54,9 +54,3 @@ func TestQuery_EmptyOverlapMarshalsAsEmptyArray(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `{"hits":[]}`, string(encoded))
 }
-
-type emptyOverlapSystem struct {
-	run func(w *cardinal.World)
-}
-
-func (s *emptyOverlapSystem) Run(w *cardinal.World) { s.run(w) }

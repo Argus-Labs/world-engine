@@ -20,7 +20,7 @@ type Command struct {
 	Name    string                // The command name
 	Address *micro.ServiceAddress // Service address this command is sent to
 	Sender  Sender                // Who sent the command; zero for a command this world sends
-	Payload Payload               // The command payload itself
+	Payload any                   // The command payload itself
 	Span    trace.SpanContext     // Span that enqueued the command; invalid when the caller was untraced
 }
 
@@ -166,6 +166,37 @@ func (m *Manager) Enqueue(ctx context.Context, command *iscv1.Command, sender Se
 	return m.queues[id].Enqueue(ctx, command, sender)
 }
 
+// RegisterTyped registers command type T under name and returns its typed queue.
+// Registering the same type again returns its existing queue.
+func (m *Manager) RegisterTyped[T any](name string) (*TypedQueue[T], ID, error) {
+	q := NewTypedQueue[T](name)
+
+	id, err := m.Register(name, q)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	existing, ok := m.queues[id].(*TypedQueue[T])
+	assert.That(ok, "registered command queue type mismatch")
+
+	return existing, id, nil
+}
+
+// LookupTyped returns the registered typed queue for T under name.
+func (m *Manager) LookupTyped[T any](name string) (*TypedQueue[T], error) {
+	id, exists := m.catalog[name]
+	if !exists {
+		return nil, eris.Errorf("command %s is not registered; call RegisterCommand before StartGame", name)
+	}
+
+	q, ok := m.queues[id].(*TypedQueue[T])
+	if !ok {
+		return nil, eris.Errorf("command %s is registered as %v, not %T", name, m.types[id], *new(T))
+	}
+
+	return q, nil
+}
+
 // Get retrieves a slice of commands given the command ID. The ID is returned from Register, and
 // callers are expected to store it for calls to Get. This API is used vs using the command's name
 // as the index as that requires an extra map lookup. We sacrifice extra complexity at the caller
@@ -180,16 +211,19 @@ func (m *Manager) Get(id ID) ([]Command, error) {
 
 // Lookup returns the ID registered for T. It fails when T's name is unregistered or registered to
 // another type, so a caller never reads another type's commands as T.
-func (m *Manager) Lookup[T Payload]() (ID, error) {
-	var zero T
+func (m *Manager) Lookup[T any]() (ID, error) {
+	name, err := schema.TypeName[T]()
+	if err != nil {
+		return 0, err
+	}
 
-	id, exists := m.catalog[zero.Name()]
+	id, exists := m.catalog[name]
 	if !exists {
-		return 0, eris.Errorf("command %s is not registered; call RegisterCommand before StartGame", zero.Name())
+		return 0, eris.Errorf("command %s is not registered; call RegisterCommand before StartGame", name)
 	}
 
 	if m.types[id] != reflect.TypeFor[T]() {
-		return 0, eris.Errorf("command %s is registered as %v, not %T", zero.Name(), m.types[id], zero)
+		return 0, eris.Errorf("command %s is registered as %v, not %T", name, m.types[id], *new(T))
 	}
 
 	return id, nil
@@ -219,6 +253,7 @@ func (m *Manager) Drain() []Command {
 func (m *Manager) Clear() {
 	for id := range m.queues {
 		m.queues[id].Drain(&m.commands[id])
+		m.queues[id].ClearCurrent()
 		clear(m.commands[id])
 		m.commands[id] = m.commands[id][:0]
 	}
@@ -235,7 +270,7 @@ func (m *Manager) Names() []string {
 }
 
 // Zero returns a zero-value instance of the named command's payload type.
-func (m *Manager) Zero(name string) Payload {
+func (m *Manager) Zero(name string) any {
 	id, exists := m.catalog[name]
 	assert.That(exists, "command doesn't exist")
 

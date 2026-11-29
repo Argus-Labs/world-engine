@@ -17,11 +17,15 @@ func (a AttackPlayerCommand) Name() string {
 	return "attack-player"
 }
 
-type AttackPlayerSystem struct{}
+type AttackPlayerSystem struct {
+	Players          cardinal.PairQuery[component.PlayerTag, component.Health]
+	Commands         cardinal.Command[AttackPlayerCommand]
+	PlayerDeath      cardinal.Event[event.PlayerDeath]
+	PlayerDeathEvent cardinal.SystemEvent[systemevent.PlayerDeath]
+}
 
 func (s *AttackPlayerSystem) Run(w *cardinal.World) {
-	players := w.Exact[Player]()
-	for cmd := range w.Commands[AttackPlayerCommand]() {
+	for cmd := range s.Commands.All() {
 		attacker, ok := cmd.Player()
 		if !ok {
 			continue // Only players attack; another shard has no one to send PlayerDeath to.
@@ -29,27 +33,23 @@ func (s *AttackPlayerSystem) Run(w *cardinal.World) {
 
 		command := cmd.Payload
 
-		for player := range players.Iter() {
-			entity := player.ID()
-			tag := player.Get[component.PlayerTag]()
-
-			if command.Target != tag.Nickname {
+		for entity, player := range s.Players.All() {
+			if command.Target != player.A.Nickname {
 				continue
 			}
 
-			newHealth := player.Get[component.Health]().HP - int(command.Damage)
-			if newHealth > 0 {
-				player.Set(component.Health{HP: newHealth})
-
+			player.B.HP -= int(command.Damage)
+			if player.B.HP > 0 {
 				w.Logger().Info().
 					Uint64("entity", uint64(entity)).
 					Msgf("Player %s received %d damage", command.Target, command.Damage)
 			} else {
-				player.Destroy()
+				nickname := player.A.Nickname
 
-				w.SendTo(attacker, event.PlayerDeath{Nickname: tag.Nickname})
+				w.Destroy(entity)
 
-				w.EmitSystemEvent(systemevent.PlayerDeath{Nickname: tag.Nickname})
+				s.PlayerDeath.SendTo(attacker, event.PlayerDeath{Nickname: nickname})
+				s.PlayerDeathEvent.Emit(systemevent.PlayerDeath{Nickname: nickname})
 
 				w.Logger().Info().Uint64("entity", uint64(entity)).Msgf("Player %s died", command.Target)
 			}

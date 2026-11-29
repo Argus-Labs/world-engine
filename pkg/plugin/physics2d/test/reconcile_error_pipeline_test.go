@@ -48,59 +48,43 @@ func TestReconcileErrorDoesNotSkipLaterEntities_Pipeline(t *testing.T) {
 
 	// Spawn A (lower ID) then B (higher ID). The plugin's Init system runs first and creates the
 	// physics singleton, so A and B get the next IDs in order.
-	w.RegisterSystem(&reconcileErrorPipelineSpawn{run: func(w *cardinal.World) {
+	w.AddSystem(func(w *cardinal.World) {
 		if w.TickHeight() != 0 {
 			return
 		}
 
 		spawn := func(x float64) cardinal.EntityID {
-			row := w.Create[spawnArchetype]()
-			id := row.ID()
-			row.Set(harnessTag{Role: "box"})
-			row.Set(physics.Transform2D{Position: physics.Vec2{X: x, Y: 50}})
-			row.Set(physics.Velocity2D{})
-			row.Set(newRigid(physics.BodyTypeDynamic, boxShape))
-
-			return id
+			return spawnBody(w, "box",
+				physics.Transform2D{Position: physics.Vec2{X: x, Y: 50}},
+				physics.Velocity2D{},
+				newRigid(physics.BodyTypeDynamic, boxShape),
+			)
 		}
 		idA = spawn(0)
 		idB = spawn(100)
-	}}, cardinal.WithPhase(cardinal.Init))
+	}, cardinal.WithPhase(cardinal.Init))
 
-	w.RegisterSystem(&reconcileErrorPipelineDriver{run: func(w *cardinal.World) {
+	transforms := w.Component[physics.Transform2D]()
+	bodies := w.Component[physics.PhysicsBody2D]()
+
+	w.AddSystem(func(w *cardinal.World) {
 		req := require.New(t)
 		tick := w.TickHeight()
 
 		read := func(id cardinal.EntityID) physics.Transform2D {
-			for row := range w.Exact[spawnArchetype]().Iter() {
-				if row.ID() == id {
-					return row.Get[physics.Transform2D]()
-				}
-			}
+			tr, ok := transforms.Get(id)
+			req.Truef(ok, "entity %d not found", id)
 
-			req.FailNowf("entity not found", "entity %d", id)
-
-			return physics.Transform2D{}
+			return *tr
 		}
 		setBody := func(id cardinal.EntityID, shapes ...physics.ColliderShape) {
-			for row := range w.Exact[spawnArchetype]().Iter() {
-				if row.ID() == id {
-					row.Set(newRigid(physics.BodyTypeDynamic, shapes...))
-					return
-				}
-			}
+			bodies.Set(id, newRigid(physics.BodyTypeDynamic, shapes...))
 		}
 
 		if tick == phaseApplyBreak && !brokeA {
-			for row := range w.Exact[spawnArchetype]().Iter() {
-				switch row.ID() {
-				case idA:
-					row.Set(physics.Transform2D{Position: physics.Vec2{X: 50, Y: 7}})
-					row.Set(newRigid(physics.BodyTypeDynamic)) // empty shapes -> reconcile fails
-				case idB:
-					row.Set(physics.Transform2D{Position: physics.Vec2{X: 200, Y: 200}})
-				}
-			}
+			transforms.Set(idA, physics.Transform2D{Position: physics.Vec2{X: 50, Y: 7}})
+			bodies.Set(idA, newRigid(physics.BodyTypeDynamic)) // empty shapes -> reconcile fails
+			transforms.Set(idB, physics.Transform2D{Position: physics.Vec2{X: 200, Y: 200}})
 
 			brokeA = true
 		}
@@ -128,18 +112,10 @@ func TestReconcileErrorDoesNotSkipLaterEntities_Pipeline(t *testing.T) {
 
 			verifiedResume = true
 		}
-	}}, cardinal.WithPhase(cardinal.PostUpdate))
+	}, cardinal.WithPhase(cardinal.PostUpdate))
 
 	initCardinalECS(w)
 	tickN(t, w, lastTick+1)
 
 	require.True(t, verifiedResume, "resume phase did not run; lastTick must reach %d", phaseVerifyResume)
 }
-
-type reconcileErrorPipelineSpawn struct{ run func(w *cardinal.World) }
-
-func (s *reconcileErrorPipelineSpawn) Run(w *cardinal.World) { s.run(w) }
-
-type reconcileErrorPipelineDriver struct{ run func(w *cardinal.World) }
-
-func (s *reconcileErrorPipelineDriver) Run(w *cardinal.World) { s.run(w) }

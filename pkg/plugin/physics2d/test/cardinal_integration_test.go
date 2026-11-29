@@ -12,7 +12,6 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
-	"github.com/argus-labs/world-engine/pkg/immutable"
 	physics "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
 	"github.com/stretchr/testify/require"
 )
@@ -47,13 +46,6 @@ func (harnessTag) UnmarshalWire(b []byte) (any, error) {
 func (c harnessTag) SizeWire() int { return len(c.MarshalWire()) }
 
 func (c harnessTag) AppendWire(b []byte) []byte { return append(b, c.MarshalWire()...) }
-
-type spawnArchetype struct {
-	Tag harnessTag
-	T   physics.Transform2D
-	V   physics.Velocity2D
-	PB  physics.PhysicsBody2D
-}
 
 var harness struct {
 	Floor, Ball, Sensor, FilterWall, Triangle cardinal.EntityID
@@ -113,14 +105,7 @@ func (s *sceneInitSystem) Run(w *cardinal.World) {
 		t physics.Transform2D,
 		pb physics.PhysicsBody2D,
 	) cardinal.EntityID {
-		row := w.Create[spawnArchetype]()
-		id := row.ID()
-		row.Set(harnessTag{Role: role})
-		row.Set(t)
-		row.Set(physics.Velocity2D{})
-		row.Set(pb)
-
-		return id
+		return spawnBody(w, role, t, physics.Velocity2D{}, pb)
 	}
 	mustCreateWithVel := func(
 		role string,
@@ -128,14 +113,7 @@ func (s *sceneInitSystem) Run(w *cardinal.World) {
 		v physics.Velocity2D,
 		pb physics.PhysicsBody2D,
 	) cardinal.EntityID {
-		row := w.Create[spawnArchetype]()
-		id := row.ID()
-		row.Set(harnessTag{Role: role})
-		row.Set(t)
-		row.Set(v)
-		row.Set(pb)
-
-		return id
+		return spawnBody(w, role, t, v, pb)
 	}
 
 	// Static floor (wide box), top at y=0.
@@ -210,10 +188,10 @@ func (s *sceneInitSystem) Run(w *cardinal.World) {
 		physics.Transform2D{Position: physics.Vec2{X: -15, Y: 0}},
 		newRigid(physics.BodyTypeStatic, physics.ColliderShape{
 			ShapeType: physics.ShapeTypeStaticChain,
-			ChainPoints: immutable.SliceOf(
-				physics.Vec2{X: 0, Y: 0}, physics.Vec2{X: 1.5, Y: 0.2},
-				physics.Vec2{X: 3, Y: 0.4}, physics.Vec2{X: 4, Y: 0.5},
-			),
+			ChainPoints: []physics.Vec2{
+				{X: 0, Y: 0}, {X: 1.5, Y: 0.2},
+				{X: 3, Y: 0.4}, {X: 4, Y: 0.5},
+			},
 			Friction:     0.4,
 			Density:      0,
 			CategoryBits: 0x0001,
@@ -312,15 +290,8 @@ func (s *manualMoveSystem) Run(w *cardinal.World) {
 		return
 	}
 
-	for row := range w.Exact[spawnArchetype]().Iter() {
-		eid := row.ID()
-		if eid == harness.ManualPlayer {
-			tr := row.Get[physics.Transform2D]()
-			tr.Position.X += 0.05
-			row.Set(tr)
-
-			break
-		}
+	if tr, ok := w.Component[physics.Transform2D]().Get(harness.ManualPlayer); ok {
+		tr.Position.X += 0.05
 	}
 }
 
@@ -360,9 +331,10 @@ func newVerifySystem(p *physics.Plugin) *verifySystem {
 		}
 
 		phase := atomic.LoadUint32(&crashPhase)
+		h := harnessHandlesOf(w)
 
 		// Collect physics2d system events emitted during this tick’s step (receivers clear each tick).
-		for e := range w.SystemEvents[physics.ContactBeginEvent]() {
+		for e := range h.contactBegin.All() {
 			if pairHas(e.EntityA, e.EntityB, harness.Ball, harness.Floor) {
 				atomic.AddUint32(&contactBeginCnt, 1)
 			}
@@ -372,7 +344,7 @@ func newVerifySystem(p *physics.Plugin) *verifySystem {
 			}
 		}
 
-		for e := range w.SystemEvents[physics.ContactEndEvent]() {
+		for e := range h.contactEnd.All() {
 			if pairHas(e.EntityA, e.EntityB, harness.Ball, harness.Floor) {
 				switch phase {
 				case 1:
@@ -383,13 +355,13 @@ func newVerifySystem(p *physics.Plugin) *verifySystem {
 			}
 		}
 
-		for e := range w.SystemEvents[physics.TriggerBeginEvent]() {
+		for e := range h.triggerBegin.All() {
 			if pairHas(e.EntityA, e.EntityB, harness.Ball, harness.Sensor) {
 				atomic.AddUint32(&triggerBeginCnt, 1)
 			}
 		}
 
-		for e := range w.SystemEvents[physics.TriggerEndEvent]() {
+		for e := range h.triggerEnd.All() {
 			if pairHas(e.EntityA, e.EntityB, harness.Ball, harness.Sensor) {
 				switch phase {
 				case 1:
@@ -401,12 +373,11 @@ func newVerifySystem(p *physics.Plugin) *verifySystem {
 		}
 
 		// --- Writeback verification: read ECS state written back by Box2D each tick ---
-		for row := range w.Exact[spawnArchetype]().Iter() {
-			eid := row.ID()
+		for eid, q := range h.spawned.All() {
 			switch eid {
 			case harness.Ball:
-				t := row.Get[physics.Transform2D]()
-				v := row.Get[physics.Velocity2D]()
+				t := *q.B
+				v := *q.C
 
 				if phase == 0 && tick < tickCrash1 {
 					ballPosYHistory = append(ballPosYHistory, t.Position.Y)
@@ -418,16 +389,16 @@ func newVerifySystem(p *physics.Plugin) *verifySystem {
 				}
 			case harness.SecondBall:
 				if phase == 0 {
-					pos := row.Get[physics.Transform2D]().Position
+					pos := q.B.Position
 					req.InDelta(20, pos.Y, 0.5,
 						"second ball (zero gravity) ECS Y must stay near spawn at tick %d", tick)
 				}
 			case harness.KinematicMover:
 				if phase == 0 && tick < tickCrash1 {
-					kinematicPosXHistory = append(kinematicPosXHistory, row.Get[physics.Transform2D]().Position.X)
+					kinematicPosXHistory = append(kinematicPosXHistory, q.B.Position.X)
 				}
 			case harness.ManualPlayer:
-				pos := row.Get[physics.Transform2D]().Position
+				pos := q.B.Position
 				if phase == 0 {
 					req.InDelta(manualSpawnPos.Y, pos.Y, epsilon,
 						"manual body Y unchanged at tick %d (writeback must not clobber)", tick)
@@ -439,7 +410,7 @@ func newVerifySystem(p *physics.Plugin) *verifySystem {
 				}
 			case harness.Spinner:
 				if phase == 0 && tick < tickCrash1 {
-					spinnerRotHistory = append(spinnerRotHistory, row.Get[physics.Transform2D]().Rotation)
+					spinnerRotHistory = append(spinnerRotHistory, q.B.Rotation)
 				}
 			}
 		}
@@ -496,7 +467,7 @@ func newVerifySystem(p *physics.Plugin) *verifySystem {
 		// Reconcile: destroy entity → Box2D body removed (triangle no longer in overlap query).
 		if tick == tickDestroyTriangle {
 			if atomic.CompareAndSwapUint32(&triangleGone, 0, 1) {
-				req.True(w.Entity(harness.Triangle).Destroy(), "Destroy(triangle)")
+				req.True(w.Destroy(harness.Triangle), "Destroy(triangle)")
 			}
 		}
 
@@ -507,16 +478,7 @@ func newVerifySystem(p *physics.Plugin) *verifySystem {
 		// Reconcile: ECS transform change only → SetTransform in Box2D (short ray proves new X).
 		if tick == tickMoveWall {
 			if atomic.CompareAndSwapUint32(&wallMoved, 0, 1) {
-				for row := range w.Exact[spawnArchetype]().Iter() {
-					eid := row.ID()
-					if eid == harness.FilterWall {
-						tr := row.Get[physics.Transform2D]()
-						tr.Position.X = 10
-						row.Set(tr)
-
-						break
-					}
-				}
+				h.transforms.MustGet(harness.FilterWall).Position.X = 10
 			}
 		}
 
@@ -527,21 +489,18 @@ func newVerifySystem(p *physics.Plugin) *verifySystem {
 		// Reconcile: new physics archetype mid-sim → create body on next PreUpdate.
 		if tick == tickCreateNewBox {
 			if atomic.CompareAndSwapUint32(&newBoxCreated, 0, 1) {
-				row := w.Create[spawnArchetype]()
-				id := row.ID()
-				row.Set(harnessTag{Role: "new_box"})
-				row.Set(physics.Transform2D{Position: physics.Vec2{X: 5, Y: 1}})
-				row.Set(physics.Velocity2D{})
-				row.Set(newRigid(physics.BodyTypeStatic, physics.ColliderShape{
-					ShapeType:    physics.ShapeTypeBox,
-					HalfExtents:  physics.Vec2{X: 0.5, Y: 0.5},
-					Friction:     0.5,
-					Density:      0,
-					CategoryBits: 0x0001,
-					MaskBits:     0xFFFF,
-				}))
-
-				harness.NewBox = id
+				harness.NewBox = spawnBody(w, "new_box",
+					physics.Transform2D{Position: physics.Vec2{X: 5, Y: 1}},
+					physics.Velocity2D{},
+					newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+						ShapeType:    physics.ShapeTypeBox,
+						HalfExtents:  physics.Vec2{X: 0.5, Y: 0.5},
+						Friction:     0.5,
+						Density:      0,
+						CategoryBits: 0x0001,
+						MaskBits:     0xFFFF,
+					}),
+				)
 			}
 		}
 
@@ -555,14 +514,7 @@ func newVerifySystem(p *physics.Plugin) *verifySystem {
 		if tick == tickCrash1 {
 			atomic.StoreUint32(&crashPhase, 1)
 
-			for row := range w.Exact[spawnArchetype]().Iter() {
-				eid := row.ID()
-				if eid == harness.Ball {
-					tr := row.Get[physics.Transform2D]()
-					tr.Position = physics.Vec2{X: 0, Y: 5.2}
-					row.Set(tr)
-				}
-			}
+			h.transforms.MustGet(harness.Ball).Position = physics.Vec2{X: 0, Y: 5.2}
 
 			p.Reset()
 
@@ -595,14 +547,7 @@ func newVerifySystem(p *physics.Plugin) *verifySystem {
 		if tick == tickCrash2 {
 			atomic.StoreUint32(&crashPhase, 2)
 
-			for row := range w.Exact[spawnArchetype]().Iter() {
-				eid := row.ID()
-				if eid == harness.Ball {
-					tr := row.Get[physics.Transform2D]()
-					tr.Position = physics.Vec2{X: 5, Y: 1.3}
-					row.Set(tr)
-				}
-			}
+			h.transforms.MustGet(harness.Ball).Position = physics.Vec2{X: 5, Y: 1.3}
 
 			p.Reset()
 

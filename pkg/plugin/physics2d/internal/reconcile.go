@@ -133,7 +133,7 @@ func sortedEntriesContainID(sorted []PhysicsRebuildEntry, id cardinal.EntityID) 
 
 // reconcileOneEntry creates a body if missing, no-ops if shadow matches live ECS, else patches the existing body.
 func (rt *Runtime) reconcileOneEntry(e PhysicsRebuildEntry) error {
-	if e.PhysicsBody.Shapes.Len() == 0 {
+	if len(e.PhysicsBody.Shapes) == 0 {
 		return fmt.Errorf("physics2d: entity %v: collider has no shapes", e.EntityID)
 	}
 
@@ -350,7 +350,7 @@ func (rt *Runtime) applyMutableShapeFixtures(
 	prev ShapeSlice,
 	live ShapeSlice,
 ) error {
-	for i, sh := range live.All() {
+	for i, sh := range live {
 		if err := sh.Validate(); err != nil {
 			return fmt.Errorf("physics2d: shapes[%d]: %w", i, err)
 		}
@@ -360,8 +360,8 @@ func (rt *Runtime) applyMutableShapeFixtures(
 
 	var densityTouched bool
 
-	for i, sh := range live.All() {
-		prevShape := prev.At(i)
+	for i, sh := range live {
+		prevShape := prev[i]
 		if ColliderShapeMutableFieldsEqual(prevShape, sh) {
 			continue
 		}

@@ -171,10 +171,10 @@ func (r *Runner) Plugin() *physics.Plugin { return r.plugin }
 // LastTick returns the final tick the loop will run.
 func (r *Runner) LastTick() uint64 { return r.lastTick }
 
-func (r *Runner) ctx(scenario *Scenario, probes cardinal.Search, tick uint64) *Ctx {
+func (r *Runner) ctx(scenario *Scenario, h probeHandles, tick uint64) *Ctx {
 	return &Ctx{
 		report:     r.report,
-		probes:     probes,
+		h:          h,
 		events:     r.events,
 		plugin:     r.plugin,
 		scenario:   scenario.Name,
@@ -217,28 +217,28 @@ type stepState struct {
 
 func (s *setupState) Run(w *cardinal.World) {
 	r := s.runner
-	probes := w.Contains[ProbeRow]()
+	h := newProbeHandles(w)
 
-	for _, s := range r.scenarios {
-		if s.Setup == nil {
+	for _, sc := range r.scenarios {
+		if sc.Setup == nil {
 			continue
 		}
 
-		s.Setup(r.ctx(s, probes, 0))
+		sc.Setup(r.ctx(sc, h, 0))
 	}
 }
 
 func (s *preStepState) Run(w *cardinal.World) {
 	r := s.runner
 	tick := w.TickHeight()
-	probes := w.Contains[ProbeRow]()
+	h := newProbeHandles(w)
 
-	for _, s := range r.scenarios {
-		if s.EachTick == nil {
+	for _, sc := range r.scenarios {
+		if sc.EachTick == nil {
 			continue
 		}
 
-		s.EachTick(r.ctx(s, probes, tick))
+		sc.EachTick(r.ctx(sc, h, tick))
 	}
 }
 
@@ -250,32 +250,32 @@ func (s *stepState) Run(w *cardinal.World) {
 	r := s.runner
 	tick := w.TickHeight()
 
-	for e := range w.SystemEvents[physics.ContactBeginEvent]() {
+	for e := range w.SystemEvent[physics.ContactBeginEvent]().All() {
 		r.events.record(ContactBegin, tick, e.ContactEventPayload)
 	}
 
-	for e := range w.SystemEvents[physics.ContactEndEvent]() {
+	for e := range w.SystemEvent[physics.ContactEndEvent]().All() {
 		r.events.record(ContactEnd, tick, e.ContactEventPayload)
 	}
 
-	for e := range w.SystemEvents[physics.TriggerBeginEvent]() {
+	for e := range w.SystemEvent[physics.TriggerBeginEvent]().All() {
 		r.events.record(TriggerBegin, tick, e.ContactEventPayload)
 	}
 
-	for e := range w.SystemEvents[physics.TriggerEndEvent]() {
+	for e := range w.SystemEvent[physics.TriggerEndEvent]().All() {
 		r.events.record(TriggerEnd, tick, e.ContactEventPayload)
 	}
 
-	probes := w.Contains[ProbeRow]()
-	r.watchNaN(probes, tick)
+	h := newProbeHandles(w)
+	r.watchNaN(h, tick)
 
-	for _, s := range r.scenarios {
-		for i := range s.Steps {
-			if s.Steps[i].Tick != tick || s.Steps[i].Do == nil {
+	for _, sc := range r.scenarios {
+		for i := range sc.Steps {
+			if sc.Steps[i].Tick != tick || sc.Steps[i].Do == nil {
 				continue
 			}
 
-			s.Steps[i].Do(r.ctx(s, probes, tick))
+			sc.Steps[i].Do(r.ctx(sc, h, tick))
 		}
 	}
 }
@@ -283,15 +283,14 @@ func (s *stepState) Run(w *cardinal.World) {
 // watchNaN fails once per entity the first time any of its physics scalars stops
 // being finite. A NaN anywhere in the pipeline poisons the whole Box2D island,
 // so catching the first one names the body actually at fault.
-func (r *Runner) watchNaN(probes cardinal.Search, tick uint64) {
-	for row := range probes.Iter() {
-		eid := row.ID()
+func (r *Runner) watchNaN(h probeHandles, tick uint64) {
+	for eid, q := range h.probes.All() {
 		if r.nanReported[eid] {
 			continue
 		}
 
-		t := row.Get[physics.Transform2D]()
-		v := row.Get[physics.Velocity2D]()
+		t := q.B
+		v := q.C
 		bad := ""
 
 		switch {
@@ -310,7 +309,7 @@ func (r *Runner) watchNaN(probes cardinal.Search, tick uint64) {
 		}
 
 		r.nanReported[eid] = true
-		p := row.Get[probe.Probe]()
+		p := q.A
 		r.report.Fail(p.Scenario, "no NaN/Inf in simulated state", tick,
 			"body %q (entity %d) went non-finite: %s", p.Label, eid, bad)
 	}
@@ -480,15 +479,12 @@ func (r *Runner) Digest(w *cardinal.World) (int, uint64) {
 	var rows []digestState
 
 	collect := func(w *cardinal.World) {
-		for row := range w.Contains[ProbeRow]().Iter() {
-			eid := row.ID()
-			p := row.Get[probe.Probe]()
-			t := row.Get[physics.Transform2D]()
-			v := row.Get[physics.Velocity2D]()
+		h := newProbeHandles(w)
+		for eid, q := range h.probes.All() {
 			rows = append(rows, digestState{
-				key: fmt.Sprintf("%s/%s/%d", p.Scenario, p.Label, eid),
-				px:  t.Position.X, py: t.Position.Y, rot: t.Rotation,
-				vx: v.Linear.X, vy: v.Linear.Y, av: v.Angular,
+				key: fmt.Sprintf("%s/%s/%d", q.A.Scenario, q.A.Label, eid),
+				px:  q.B.Position.X, py: q.B.Position.Y, rot: q.B.Rotation,
+				vx: q.C.Linear.X, vy: q.C.Linear.Y, av: q.C.Angular,
 			})
 		}
 	}

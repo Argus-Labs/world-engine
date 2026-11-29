@@ -20,7 +20,7 @@ import (
 // Benchmarks for Cardinal's snapshot path, measured through a real physics scene.
 //
 // These live in physics2d_test rather than pkg/cardinal because pkg/cardinal cannot import a plugin
-// (import cycle). They exercise production-shaped components, including nested immutable slices.
+// (import cycle). They exercise production-shaped components, including nested slices.
 //
 // The matrix deliberately runs with Debug off. Debug on forces the full ToProto graph build on every
 // tick regardless of SnapshotRate (World.Tick), which is not how production runs and
@@ -83,38 +83,38 @@ func restingBodiesSystem(count int) *restingBodiesFixture {
 			return
 		}
 
-		floor := w.Create[spawnArchetype]()
-		floor.Set(harnessTag{Role: "floor"})
-		floor.Set(physics.Transform2D{Position: physics.Vec2{X: 0, Y: -5}})
-		floor.Set(physics.Velocity2D{})
-		floor.Set(newRigid(physics.BodyTypeStatic, physics.ColliderShape{
-			ShapeType:    physics.ShapeTypeBox,
-			HalfExtents:  physics.Vec2{X: 200, Y: 1},
-			Friction:     0.5,
-			CategoryBits: 0xFFFF,
-			MaskBits:     0xFFFF,
-		}))
+		spawnBody(w, "floor",
+			physics.Transform2D{Position: physics.Vec2{X: 0, Y: -5}},
+			physics.Velocity2D{},
+			newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+				ShapeType:    physics.ShapeTypeBox,
+				HalfExtents:  physics.Vec2{X: 200, Y: 1},
+				Friction:     0.5,
+				CategoryBits: 0xFFFF,
+				MaskBits:     0xFFFF,
+			}),
+		)
 
 		cols := int(math.Ceil(math.Sqrt(float64(count))))
 		for i := range count {
 			col := i % cols
 			rowIdx := i / cols
-			r := w.Create[spawnArchetype]()
-			r.Set(harnessTag{Role: "ball"})
-			r.Set(physics.Transform2D{Position: physics.Vec2{
-				X: float64(col)*2.0 - float64(cols),
-				Y: float64(rowIdx)*2.0 + 5.0,
-			}})
-			r.Set(physics.Velocity2D{})
-			r.Set(newRigidNoGravity(physics.BodyTypeDynamic, physics.ColliderShape{
-				ShapeType:    physics.ShapeTypeCircle,
-				Radius:       0.5,
-				Density:      1,
-				Friction:     0.3,
-				Restitution:  0.2,
-				CategoryBits: 0xFFFF,
-				MaskBits:     0xFFFF,
-			}))
+			spawnBody(w, "ball",
+				physics.Transform2D{Position: physics.Vec2{
+					X: float64(col)*2.0 - float64(cols),
+					Y: float64(rowIdx)*2.0 + 5.0,
+				}},
+				physics.Velocity2D{},
+				newRigidNoGravity(physics.BodyTypeDynamic, physics.ColliderShape{
+					ShapeType:    physics.ShapeTypeCircle,
+					Radius:       0.5,
+					Density:      1,
+					Friction:     0.3,
+					Restitution:  0.2,
+					CategoryBits: 0xFFFF,
+					MaskBits:     0xFFFF,
+				}),
+			)
 		}
 	}}
 }

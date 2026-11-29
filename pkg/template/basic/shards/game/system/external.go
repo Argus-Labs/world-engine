@@ -22,11 +22,12 @@ func (CallExternalCommand) Name() string {
 }
 
 type CallExternalSystem struct {
+	Commands         cardinal.Command[CallExternalCommand]
 	MatchmakingWorld cardinal.OtherWorld
 }
 
 func (s *CallExternalSystem) Run(w *cardinal.World) {
-	for cmd := range w.Commands[CallExternalCommand]() {
+	for cmd := range s.Commands.All() {
 		w.Logger().Info().Msg("Received call-external message")
 
 		w.SendToShard(s.MatchmakingWorld, CreatePlayerCommand{

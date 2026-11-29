@@ -21,36 +21,33 @@ func spawnTwoShapeBody(t *testing.T, w *cardinal.World) *cardinal.EntityID {
 
 	entityID := new(cardinal.EntityID)
 
-	w.RegisterSystem(&spawnTwoShapeBodySystem{run: func(w *cardinal.World) {
+	w.AddSystem(func(w *cardinal.World) {
 		if w.TickHeight() != 0 {
 			return
 		}
 
-		row := w.Create[spawnArchetype]()
-		id := row.ID()
-		row.Set(harnessTag{Role: "lookup"})
-		row.Set(physics.Transform2D{Position: physics.Vec2{X: 1, Y: 2}})
-		row.Set(physics.Velocity2D{})
-		row.Set(newRigid(physics.BodyTypeStatic,
-			physics.ColliderShape{
-				ShapeType:    physics.ShapeTypeBox,
-				HalfExtents:  physics.Vec2{X: 0.5, Y: 0.5},
-				Density:      1,
-				CategoryBits: 0xFFFF,
-				MaskBits:     0xFFFF,
-			},
-			physics.ColliderShape{
-				ShapeType:    physics.ShapeTypeCircle,
-				Radius:       0.25,
-				Density:      1,
-				LocalOffset:  physics.Vec2{X: 1, Y: 0},
-				CategoryBits: 0xFFFF,
-				MaskBits:     0xFFFF,
-			},
-		))
-
-		*entityID = id
-	}}, cardinal.WithPhase(cardinal.Init))
+		*entityID = spawnBody(w, "lookup",
+			physics.Transform2D{Position: physics.Vec2{X: 1, Y: 2}},
+			physics.Velocity2D{},
+			newRigid(physics.BodyTypeStatic,
+				physics.ColliderShape{
+					ShapeType:    physics.ShapeTypeBox,
+					HalfExtents:  physics.Vec2{X: 0.5, Y: 0.5},
+					Density:      1,
+					CategoryBits: 0xFFFF,
+					MaskBits:     0xFFFF,
+				},
+				physics.ColliderShape{
+					ShapeType:    physics.ShapeTypeCircle,
+					Radius:       0.25,
+					Density:      1,
+					LocalOffset:  physics.Vec2{X: 1, Y: 0},
+					CategoryBits: 0xFFFF,
+					MaskBits:     0xFFFF,
+				},
+			),
+		)
+	}, cardinal.WithPhase(cardinal.Init))
 
 	return entityID
 }
@@ -92,11 +89,11 @@ func TestLookup_UnknownAndDestroyedEntity(t *testing.T) {
 	w, p := makeWorld(t, physics.Vec2{X: 0, Y: 0})
 	entityID := spawnTwoShapeBody(t, w)
 
-	w.RegisterSystem(&destroyLookupBodySystem{run: func(w *cardinal.World) {
+	w.AddSystem(func(w *cardinal.World) {
 		if w.TickHeight() == 5 {
-			require.True(t, w.Entity(*entityID).Destroy(), "Destroy(lookup entity)")
+			require.True(t, w.Destroy(*entityID), "Destroy(lookup entity)")
 		}
-	}}, cardinal.WithPhase(cardinal.Update))
+	}, cardinal.WithPhase(cardinal.Update))
 
 	initCardinalECS(w)
 	tickN(t, w, 3)
@@ -174,15 +171,3 @@ func TestLookup_EngineNilBeforeInitAndAfterReset(t *testing.T) {
 	require.False(t, ok)
 	require.Nil(t, shapeIDs)
 }
-
-type spawnTwoShapeBodySystem struct {
-	run func(w *cardinal.World)
-}
-
-func (s *spawnTwoShapeBodySystem) Run(w *cardinal.World) { s.run(w) }
-
-type destroyLookupBodySystem struct {
-	run func(w *cardinal.World)
-}
-
-func (s *destroyLookupBodySystem) Run(w *cardinal.World) { s.run(w) }

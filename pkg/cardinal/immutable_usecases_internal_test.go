@@ -89,16 +89,6 @@ type ucParty struct{ Members immutable.Slice[ucMember] }
 
 func (ucParty) Name() string { return "uc_party" }
 
-type ucRow struct {
-	Player    ucPlayer
-	Inventory ucInventory
-	Log       ucLog
-	Cooldowns ucCooldowns
-	Quests    ucQuests
-	Skills    ucSkills
-	Party     ucParty
-}
-
 // -------------------------------------------------------------------------------------------------
 // Commands, events and system events
 // -------------------------------------------------------------------------------------------------
@@ -179,41 +169,65 @@ func (ucQuestFinished) Name() string { return "uc_quest_finished" }
 // Systems
 // -------------------------------------------------------------------------------------------------
 
-func ucRegister(w *World) {
-	w.RegisterComponent[ucPlayer]()
-	w.RegisterComponent[ucInventory]()
-	w.RegisterComponent[ucLog]()
-	w.RegisterComponent[ucCooldowns]()
-	w.RegisterComponent[ucQuests]()
-	w.RegisterComponent[ucSkills]()
-	w.RegisterComponent[ucParty]()
-	w.RegisterCommand[ucPickup]()
-	w.RegisterCommand[ucCast]()
-	w.RegisterCommand[ucProgress]()
-	w.RegisterCommand[ucLearn]()
-	w.RegisterCommand[ucJoin]()
-	w.RegisterEvent[ucInventoryChanged]()
-	w.RegisterEvent[ucCastResult]()
-	w.RegisterEvent[ucQuestDone]()
-	w.RegisterSystemEvent[ucQuestFinished]()
+type ucHandles struct {
+	player    Component[ucPlayer]
+	inventory Component[ucInventory]
+	log       Component[ucLog]
+	cooldowns Component[ucCooldowns]
+	quests    Component[ucQuests]
+	skills    Component[ucSkills]
+	party     Component[ucParty]
 
-	w.RegisterSystem(&ucSpawn{}, WithHook(Init))
-	w.RegisterSystem(&ucPeekBefore{}, WithHook(PreUpdate))
-	w.RegisterSystem(&ucInventorySystem{})
-	w.RegisterSystem(&ucAbilitySystem{})
-	w.RegisterSystem(&ucQuestSystem{})
-	w.RegisterSystem(&ucRewardSystem{})
-	w.RegisterSystem(&ucAuditSystem{})
-	w.RegisterSystem(&ucSkillSystem{})
-	w.RegisterSystem(&ucPartySystem{})
-	w.RegisterSystem(&ucPickupLogSystem{})
-	w.RegisterSystem(&ucPeekAfter{}, WithHook(PostUpdate))
+	pickup   Command[ucPickup]
+	cast     Command[ucCast]
+	progress Command[ucProgress]
+	learn    Command[ucLearn]
+	join     Command[ucJoin]
+
+	invChanged Event[ucInventoryChanged]
+	castResult Event[ucCastResult]
+	questDone  Event[ucQuestDone]
+
+	questFinished SystemEvent[ucQuestFinished]
 }
 
-func ucFind(w *World, who uint8) Entity {
-	for e := range w.Contains[ucRow]().Iter() {
-		if e.Get[ucPlayer]().Who == who%ucPlayers {
-			return e
+func ucRegister(w *World) {
+	h := &ucHandles{
+		player:        w.RegisterComponent[ucPlayer](),
+		inventory:     w.RegisterComponent[ucInventory](),
+		log:           w.RegisterComponent[ucLog](),
+		cooldowns:     w.RegisterComponent[ucCooldowns](),
+		quests:        w.RegisterComponent[ucQuests](),
+		skills:        w.RegisterComponent[ucSkills](),
+		party:         w.RegisterComponent[ucParty](),
+		pickup:        w.RegisterCommand[ucPickup](),
+		cast:          w.RegisterCommand[ucCast](),
+		progress:      w.RegisterCommand[ucProgress](),
+		learn:         w.RegisterCommand[ucLearn](),
+		join:          w.RegisterCommand[ucJoin](),
+		invChanged:    w.RegisterEvent[ucInventoryChanged](),
+		castResult:    w.RegisterEvent[ucCastResult](),
+		questDone:     w.RegisterEvent[ucQuestDone](),
+		questFinished: w.RegisterSystemEvent[ucQuestFinished](),
+	}
+
+	w.RegisterSystem(&ucSpawn{h: h}, WithPhase(Init))
+	w.RegisterSystem(&ucPeekBefore{h: h}, WithPhase(PreUpdate))
+	w.RegisterSystem(&ucInventorySystem{h: h})
+	w.RegisterSystem(&ucAbilitySystem{h: h})
+	w.RegisterSystem(&ucQuestSystem{h: h})
+	w.RegisterSystem(&ucRewardSystem{h: h})
+	w.RegisterSystem(&ucAuditSystem{h: h})
+	w.RegisterSystem(&ucSkillSystem{h: h})
+	w.RegisterSystem(&ucPartySystem{h: h})
+	w.RegisterSystem(&ucPickupLogSystem{h: h})
+	w.RegisterSystem(&ucPeekAfter{h: h}, WithPhase(PostUpdate))
+}
+
+func (h *ucHandles) find(who uint8) EntityID {
+	for eid, p := range h.player.All() {
+		if p.Who == who%ucPlayers {
+			return eid
 		}
 	}
 
@@ -241,36 +255,41 @@ func ucAddToStack(s ucStack, n int32, from string) ucStack {
 	return s
 }
 
-type ucSpawn struct{}
+type ucSpawn struct{ h *ucHandles }
 
-func (*ucSpawn) Run(w *World) {
+func (s *ucSpawn) Run(w *World) {
 	for who := range uint8(ucPlayers) {
-		w.Create[ucRow]().Set(ucPlayer{Who: who})
+		e := w.Create()
+		s.h.player.Set(e, ucPlayer{Who: who})
+		s.h.inventory.Set(e, ucInventory{})
+		s.h.log.Set(e, ucLog{})
+		s.h.cooldowns.Set(e, ucCooldowns{})
+		s.h.quests.Set(e, ucQuests{})
+		s.h.skills.Set(e, ucSkills{})
+		s.h.party.Set(e, ucParty{})
 	}
 }
 
 // ucInventorySystem stacks picked-up items, removes a stack whose count drops to zero, and tells
 // clients which inventories changed.
-type ucInventorySystem struct{}
+type ucInventorySystem struct{ h *ucHandles }
 
-func (*ucInventorySystem) Run(w *World) {
+func (s *ucInventorySystem) Run(*World) {
 	var changed [ucPlayers]bool
 
-	for cmd := range w.Commands[ucPickup]() {
-		e := ucFind(w, cmd.Payload.Who)
+	for cmd := range s.h.pickup.All() {
+		e := s.h.find(cmd.Payload.Who)
 
-		inv := e.Get[ucInventory]()
+		inv := s.h.inventory.MustGet(e)
 		for id, n := range cmd.Payload.Items.All() {
-			s, _ := inv.Items.Get(id)
-			if s.Count+n <= 0 {
+			st, _ := inv.Items.Get(id)
+			if st.Count+n <= 0 {
 				inv.Items.Delete(id)
 				continue
 			}
 
-			inv.Items.Set(id, ucAddToStack(s, n, cmd.Payload.From))
+			inv.Items.Set(id, ucAddToStack(st, n, cmd.Payload.From))
 		}
-
-		e.Set(inv)
 
 		changed[cmd.Payload.Who%ucPlayers] = true
 		// This reader's copy. The pickup log system reads the same command later this tick.
@@ -282,67 +301,64 @@ func (*ucInventorySystem) Run(w *World) {
 			continue
 		}
 
-		inv := ucFind(w, uint8(who)).Get[ucInventory]()
-		w.Broadcast(ucInventoryChanged{Who: uint8(who), Items: inv.Items})
-		// Edits after Broadcast, through Slices nested in the values, must not reach the event.
-		for id, s := range inv.Items.All() {
-			s.From.Set(0, "after broadcast")
-			s.Count = -1
-			inv.Items.Set(id, s)
+		invCopy := *s.h.inventory.MustGet(s.h.find(uint8(who)))
+		s.h.invChanged.Broadcast(ucInventoryChanged{Who: uint8(who), Items: invCopy.Items})
+		// Edits on a value copy after Broadcast, through Slices nested in the values, must not
+		// reach the event or the world.
+		for id, st := range invCopy.Items.All() {
+			st.From.Set(0, "after broadcast")
+			st.Count = -1
+			invCopy.Items.Set(id, st)
 		}
 
-		inv.Items.Set(ucNoItem, ucStack{Count: 1})
+		invCopy.Items.Set(ucNoItem, ucStack{Count: 1})
 	}
 }
 
 // ucAbilitySystem expires cooldowns by deleting while ranging, as with a Go map, then casts an
 // ability when it is off cooldown and tells the caster every cooldown it now has.
-type ucAbilitySystem struct{}
+type ucAbilitySystem struct{ h *ucHandles }
 
-func (*ucAbilitySystem) Run(w *World) {
+func (s *ucAbilitySystem) Run(w *World) {
 	tick := w.TickHeight()
-	for e := range w.Contains[ucRow]().Iter() {
-		cd := e.Get[ucCooldowns]()
+
+	for _, cd := range s.h.cooldowns.All() {
 		for ability, at := range cd.ReadyAt.All() {
 			if at <= tick {
 				cd.ReadyAt.Delete(ability)
 			}
 		}
-
-		e.Set(cd)
 	}
 
-	for cmd := range w.Commands[ucCast]() {
+	for cmd := range s.h.cast.All() {
 		p := cmd.Payload
-		e := ucFind(w, p.Who)
+		e := s.h.find(p.Who)
 
-		cd, l := e.Get[ucCooldowns](), e.Get[ucLog]()
+		cd, l := s.h.cooldowns.MustGet(e), s.h.log.MustGet(e)
 		if cd.ReadyAt.Has(p.Ability) {
-			ucAppendLog(&l, tick, "blocked "+p.Ability)
+			ucAppendLog(l, tick, "blocked "+p.Ability)
 		} else {
 			cd.ReadyAt.Set(p.Ability, tick+uint64(p.Cooldown)+1)
-			ucAppendLog(&l, tick, "cast "+p.Ability)
-			w.SendTo(ucRecipient(p.Who), ucCastResult{Ability: p.Ability, ReadyAt: cd.ReadyAt})
+			ucAppendLog(l, tick, "cast "+p.Ability)
+			s.h.castResult.SendTo(ucRecipient(p.Who), ucCastResult{Ability: p.Ability, ReadyAt: cd.ReadyAt})
 		}
 
-		e.Set(cd)
-		e.Set(l)
-
-		for k := range cd.ReadyAt.Keys() {
-			cd.ReadyAt.Set(k, 0) // after SendTo and Set, so it must reach neither
+		cdCopy := *cd
+		for k := range cdCopy.ReadyAt.Keys() {
+			cdCopy.ReadyAt.Set(k, 0) // on a value copy after SendTo, so it must reach neither
 		}
 	}
 }
 
 // ucQuestSystem adds steps to a quest and, once it has ucQuestAt of them, removes the quest and
 // emits ucQuestFinished.
-type ucQuestSystem struct{}
+type ucQuestSystem struct{ h *ucHandles }
 
-func (*ucQuestSystem) Run(w *World) {
-	for cmd := range w.Commands[ucProgress]() {
+func (s *ucQuestSystem) Run(*World) {
+	for cmd := range s.h.progress.All() {
 		p := cmd.Payload
-		e := ucFind(w, p.Who)
-		q := e.Get[ucQuests]()
+		e := s.h.find(p.Who)
+		q := s.h.quests.MustGet(e)
 
 		steps, _ := q.Steps.Get(p.Quest)
 		for v := range p.Steps.Values() {
@@ -351,34 +367,30 @@ func (*ucQuestSystem) Run(w *World) {
 
 		if steps.Len() < ucQuestAt {
 			q.Steps.Set(p.Quest, steps)
-			e.Set(q)
-
 			continue
 		}
 
 		q.Steps.Delete(p.Quest)
-		e.Set(q)
 
 		done := ucQuestFinished{Who: p.Who % ucPlayers, Quest: p.Quest, Steps: steps}
-		w.EmitSystemEvent(done)
+		s.h.questFinished.Emit(done)
 		done.Steps.Set(0, 0xEE) // the emitter keeps editing its own value
 	}
 }
 
 // ucRewardSystem grants an item for each finished quest, then edits the system event it read.
-type ucRewardSystem struct{}
+type ucRewardSystem struct{ h *ucHandles }
 
-func (*ucRewardSystem) Run(w *World) {
+func (s *ucRewardSystem) Run(w *World) {
 	tick := w.TickHeight()
-	for done := range w.SystemEvents[ucQuestFinished]() {
-		e := ucFind(w, done.Who)
-		inv, l := e.Get[ucInventory](), e.Get[ucLog]()
-		s, _ := inv.Items.Get(ucReward)
+
+	for done := range s.h.questFinished.All() {
+		e := s.h.find(done.Who)
+		inv, l := s.h.inventory.MustGet(e), s.h.log.MustGet(e)
+		st, _ := inv.Items.Get(ucReward)
 		n := int32(done.Steps.Len())
-		inv.Items.Set(ucReward, ucAddToStack(s, n, "quest "+done.Quest))
-		ucAppendLog(&l, tick, "reward "+done.Quest)
-		e.Set(inv)
-		e.Set(l)
+		inv.Items.Set(ucReward, ucAddToStack(st, n, "quest "+done.Quest))
+		ucAppendLog(l, tick, "reward "+done.Quest)
 		// This reader's copy. The audit system reads the same event after this one.
 		done.Steps.Set(0, 0xDD)
 		done.Steps.Reset()
@@ -386,22 +398,22 @@ func (*ucRewardSystem) Run(w *World) {
 }
 
 // ucAuditSystem tells clients about every finished quest, with the steps that finished it.
-type ucAuditSystem struct{}
+type ucAuditSystem struct{ h *ucHandles }
 
-func (*ucAuditSystem) Run(w *World) {
-	for done := range w.SystemEvents[ucQuestFinished]() {
-		w.Broadcast(ucQuestDone(done))
+func (s *ucAuditSystem) Run(*World) {
+	for done := range s.h.questFinished.All() {
+		s.h.questDone.Broadcast(ucQuestDone(done))
 	}
 }
 
 // ucSkillSystem appends ranks to a skill in a two-level tree, keeping the last ucRankCap.
-type ucSkillSystem struct{}
+type ucSkillSystem struct{ h *ucHandles }
 
-func (*ucSkillSystem) Run(w *World) {
-	for cmd := range w.Commands[ucLearn]() {
+func (s *ucSkillSystem) Run(*World) {
+	for cmd := range s.h.learn.All() {
 		p := cmd.Payload
-		e := ucFind(w, p.Who)
-		sk := e.Get[ucSkills]()
+		e := s.h.find(p.Who)
+		sk := s.h.skills.MustGet(e)
 		branch, _ := sk.Tree.Get(p.Branch)
 
 		ranks, _ := branch.Get(p.Skill)
@@ -415,26 +427,23 @@ func (*ucSkillSystem) Run(w *World) {
 
 		branch.Set(p.Skill, ranks)
 		sk.Tree.Set(p.Branch, branch)
-		e.Set(sk)
 	}
 }
 
 // ucPartySystem disbands every party each fifth tick, then adds members in join order and records
 // the roles each one takes.
-type ucPartySystem struct{}
+type ucPartySystem struct{ h *ucHandles }
 
-func (*ucPartySystem) Run(w *World) {
+func (s *ucPartySystem) Run(w *World) {
 	if w.TickHeight()%5 == 0 {
-		for e := range w.Contains[ucRow]().Iter() {
-			p := e.Get[ucParty]()
+		for _, p := range s.h.party.All() {
 			p.Members.Reset()
-			e.Set(p)
 		}
 	}
 
-	for cmd := range w.Commands[ucJoin]() {
-		e := ucFind(w, cmd.Payload.Who)
-		p := e.Get[ucParty]()
+	for cmd := range s.h.join.All() {
+		e := s.h.find(cmd.Payload.Who)
+		p := s.h.party.MustGet(e)
 
 		i := p.Members.IndexFunc(func(m ucMember) bool { return m.Name == cmd.Payload.Member })
 		if i < 0 {
@@ -450,51 +459,55 @@ func (*ucPartySystem) Run(w *World) {
 		}
 
 		p.Members.Set(i, m)
-		e.Set(p)
-		// Edits after Set, including through the Slice nested in a member, must not reach the world.
+
+		// Edits on value copies after mutation, including through the Slice nested in a member,
+		// must not reach the world.
 		m.Roles.Set(0, "after set")
-		p.Members.Append(ucMember{Name: "after set"})
+
+		pCopy := *p
+		pCopy.Members.Append(ucMember{Name: "after set"})
 	}
 }
 
 // ucPickupLogSystem is the second reader of ucPickup. The inventory system emptied its own copy of
 // each command's Items, which must not change what this one reads.
-type ucPickupLogSystem struct{}
+type ucPickupLogSystem struct{ h *ucHandles }
 
-func (*ucPickupLogSystem) Run(w *World) {
+func (s *ucPickupLogSystem) Run(w *World) {
 	tick := w.TickHeight()
-	for cmd := range w.Commands[ucPickup]() {
-		e := ucFind(w, cmd.Payload.Who)
-		l := e.Get[ucLog]()
-		ucAppendLog(&l, tick, fmt.Sprintf("picked %d from %s", cmd.Payload.Items.Len(), cmd.Payload.From))
-		e.Set(l)
+
+	for cmd := range s.h.pickup.All() {
+		e := s.h.find(cmd.Payload.Who)
+		l := s.h.log.MustGet(e)
+		ucAppendLog(l, tick, fmt.Sprintf("picked %d from %s", cmd.Payload.Items.Len(), cmd.Payload.From))
 	}
 }
 
 type (
-	ucPeekBefore struct{}
-	ucPeekAfter  struct{}
+	ucPeekBefore struct{ h *ucHandles }
+	ucPeekAfter  struct{ h *ucHandles }
 )
 
-func (*ucPeekBefore) Run(w *World) { ucPeek(w) }
-func (*ucPeekAfter) Run(w *World)  { ucPeek(w) }
+func (s *ucPeekBefore) Run(*World) { ucPeek(s.h) }
+func (s *ucPeekAfter) Run(*World)  { ucPeek(s.h) }
 
-// ucPeek edits every collection it reads, at every level, and never calls Set.
-func ucPeek(w *World) {
-	for cmd := range w.Commands[ucPickup]() {
+// ucPeek edits value copies of every immutable collection it reads, at every level, verifying
+// structural copy-on-write isolation without mutating the stored components.
+func ucPeek(h *ucHandles) {
+	for cmd := range h.pickup.All() {
 		for id := range cmd.Payload.Items.Keys() {
 			cmd.Payload.Items.Set(id, -1000)
 		}
 	}
 
-	for cmd := range w.Commands[ucProgress]() {
+	for cmd := range h.progress.All() {
 		if cmd.Payload.Steps.Len() > 0 {
 			cmd.Payload.Steps.Set(0, 0xEE)
 		}
 	}
 
-	for e := range w.Contains[ucRow]().Iter() {
-		inv := e.Get[ucInventory]()
+	for e := range h.player.All() {
+		inv := *h.inventory.MustGet(e)
 		for id, s := range inv.Items.All() {
 			s.From.Set(0, "peek")
 			s.Count = -7
@@ -503,21 +516,21 @@ func ucPeek(w *World) {
 
 		inv.Items.Set(ucNoItem, ucStack{Count: 1})
 
-		l := e.Get[ucLog]()
+		l := *h.log.MustGet(e)
 		if l.Entries.Len() > 0 {
 			l.Entries.Set(0, ucAction{What: "peek"})
 		}
 
 		l.Entries.Reverse()
 
-		cd := e.Get[ucCooldowns]()
+		cd := *h.cooldowns.MustGet(e)
 		for k := range cd.ReadyAt.Keys() {
 			cd.ReadyAt.Set(k, 0)
 		}
 
 		cd.ReadyAt.Set("peek", 1)
 
-		q := e.Get[ucQuests]()
+		q := *h.quests.MustGet(e)
 		for name, steps := range q.Steps.All() {
 			if steps.Len() > 0 {
 				steps.Set(0, 0xEE)
@@ -527,7 +540,7 @@ func ucPeek(w *World) {
 			q.Steps.Set(name, steps)
 		}
 
-		sk := e.Get[ucSkills]()
+		sk := *h.skills.MustGet(e)
 		for b, branch := range sk.Tree.All() {
 			for s, ranks := range branch.All() {
 				if ranks.Len() > 0 {
@@ -541,7 +554,7 @@ func ucPeek(w *World) {
 			sk.Tree.Set(b, branch)
 		}
 
-		p := e.Get[ucParty]()
+		p := *h.party.MustGet(e)
 		for i, m := range p.Members.All() {
 			m.Roles.Set(0, "peek")
 			m.Name = "peek"
@@ -749,23 +762,31 @@ func ucSame[T any](v T) T { return v }
 func ucReadPlayers(t *testing.T, w *World) [ucPlayers]ucModelPlayer {
 	t.Helper()
 
+	player := w.Component[ucPlayer]()
+	inv := w.Component[ucInventory]()
+	log := w.Component[ucLog]()
+	cd := w.Component[ucCooldowns]()
+	quests := w.Component[ucQuests]()
+	skills := w.Component[ucSkills]()
+	party := w.Component[ucParty]()
+
 	var got [ucPlayers]ucModelPlayer
 
 	n := 0
-	for e := range w.Contains[ucRow]().Iter() {
+	for e, p := range player.All() {
 		n++
-		got[e.Get[ucPlayer]().Who] = ucModelPlayer{
-			Items:   ucGoItems(e.Get[ucInventory]().Items),
-			Log:     ucGoSlice(e.Get[ucLog]().Entries),
-			ReadyAt: ucGoMap(e.Get[ucCooldowns]().ReadyAt, ucSame[uint64]),
-			Quests:  ucGoMap(e.Get[ucQuests]().Steps, ucGoSlice[uint8]),
+		got[p.Who] = ucModelPlayer{
+			Items:   ucGoItems(inv.MustGet(e).Items),
+			Log:     ucGoSlice(log.MustGet(e).Entries),
+			ReadyAt: ucGoMap(cd.MustGet(e).ReadyAt, ucSame[uint64]),
+			Quests:  ucGoMap(quests.MustGet(e).Steps, ucGoSlice[uint8]),
 			Tree: ucGoMap(
-				e.Get[ucSkills]().Tree,
+				skills.MustGet(e).Tree,
 				func(b immutable.Map[string, immutable.Slice[int32]]) map[string][]int32 {
 					return ucGoMap(b, ucGoSlice[int32])
 				},
 			),
-			Members: ucGoMembers(e.Get[ucParty]().Members),
+			Members: ucGoMembers(party.MustGet(e).Members),
 		}
 	}
 
@@ -867,23 +888,23 @@ func ucRandomInputs(rng *rand.Rand) ucInputs {
 
 func (in ucInputs) send(w *TestWorld) {
 	for _, c := range in.pickups {
-		w.Command("client", c)
+		w.SendCommand("client", c)
 	}
 
 	for _, c := range in.casts {
-		w.Command("client", c)
+		w.SendCommand("client", c)
 	}
 
 	for _, c := range in.progress {
-		w.Command("client", c)
+		w.SendCommand("client", c)
 	}
 
 	for _, c := range in.learn {
-		w.Command("client", c)
+		w.SendCommand("client", c)
 	}
 
 	for _, c := range in.joins {
-		w.Command("client", c)
+		w.SendCommand("client", c)
 	}
 }
 

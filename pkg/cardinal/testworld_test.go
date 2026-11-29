@@ -19,17 +19,23 @@ func TestTestWorld_RunSystemRunsOnlyThatSystem(t *testing.T) {
 	t.Parallel()
 
 	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
-		w.RegisterComponent[testutils.ComponentA]()
-		w.RegisterComponent[testutils.ComponentB]()
-		w.RegisterSystem(&markA{})
-		w.RegisterSystem(&markB{})
+		a := w.RegisterComponent[testutils.ComponentA]()
+		b := w.RegisterComponent[testutils.ComponentB]()
+		w.RegisterSystem(&markA{a: a, b: b})
+		w.RegisterSystem(&markB{a: a, b: b})
 	})
-	entity := w.Create[marked]()
 
-	w.RunSystem(&markA{})
+	a := w.Component[testutils.ComponentA]()
+	b := w.Component[testutils.ComponentB]()
 
-	assert.Equal(t, testutils.ComponentA{X: 1}, entity.Get[testutils.ComponentA]())
-	assert.Equal(t, testutils.ComponentB{}, entity.Get[testutils.ComponentB]())
+	eid := w.Create()
+	a.Set(eid, testutils.ComponentA{})
+	b.Set(eid, testutils.ComponentB{})
+
+	w.RunSystem(&markA{a: a, b: b})
+
+	assert.Equal(t, testutils.ComponentA{X: 1}, *a.MustGet(eid))
+	assert.Equal(t, testutils.ComponentB{}, *b.MustGet(eid))
 }
 
 func TestTestWorld_CommandReachesOnlyTheNextStep(t *testing.T) {
@@ -38,9 +44,9 @@ func TestTestWorld_CommandReachesOnlyTheNextStep(t *testing.T) {
 	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
 		w.RegisterCommand[testutils.SimpleCommand]()
 	})
-	reader := &readCommands{}
+	reader := &readCommands{cmds: w.Command[testutils.SimpleCommand]()}
 
-	w.Command("alice", testutils.SimpleCommand{Value: 7})
+	w.SendCommand("alice", testutils.SimpleCommand{Value: 7})
 	w.RunSystem(reader)
 	require.Len(t, reader.got, 1)
 	assert.Equal(t, testutils.SimpleCommand{Value: 7}, reader.got[0].Payload)
@@ -60,7 +66,10 @@ func TestTestWorld_EventsAreTheLastStepsOutput(t *testing.T) {
 		w.RegisterEvent[testutils.AnotherEvent]()
 	})
 
-	w.RunSystem(&sendEvents{})
+	w.RunSystem(&sendEvents{
+		simple:  w.Event[testutils.SimpleEvent](),
+		another: w.Event[testutils.AnotherEvent](),
+	})
 	assert.Equal(t, []cardinal.Sent[testutils.SimpleEvent]{
 		{Recipient: "", Payload: testutils.SimpleEvent{Value: 1}},
 		{Recipient: "alice", Payload: testutils.SimpleEvent{Value: 2}},
@@ -81,20 +90,25 @@ func TestTestWorld_EncodesOutputsAsPublishingDoes(t *testing.T) {
 
 	for _, tc := range []struct {
 		name string
-		send func(w *cardinal.World)
+		send func(w *cardinal.World, events cardinal.Event[unencodable])
 	}{
-		{"event", func(w *cardinal.World) { w.Broadcast(unencodable{}) }},
-		{"shard command", func(w *cardinal.World) { w.SendToShard(lobby, unencodable{}) }},
+		{"event", func(_ *cardinal.World, events cardinal.Event[unencodable]) { events.Broadcast(unencodable{}) }},
+		{"shard command", func(w *cardinal.World, _ cardinal.Event[unencodable]) { w.SendToShard(lobby, unencodable{}) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			w := cardinal.NewTestWorld(t, func(w *cardinal.World) { w.RegisterEvent[unencodable]() })
+
+			var events cardinal.Event[unencodable]
+
+			w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+				events = w.RegisterEvent[unencodable]()
+			})
 
 			defer func() {
 				assert.Contains(t, fmt.Sprint(recover()), "encode unencodable: failed to serialize")
 			}()
 
-			w.RunSystem(systemFunc(tc.send))
+			w.RunFunc(func(w *cardinal.World) { tc.send(w, events) })
 		})
 	}
 }
@@ -103,20 +117,70 @@ func TestTestWorld_OutputsAreWhatAReceiverGets(t *testing.T) {
 	t.Parallel()
 
 	lobby := cardinal.OtherWorld{Project: "proj", ShardID: "lobby"}
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) { w.RegisterEvent[list]() })
+
+	var listEvents cardinal.Event[list]
+
+	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+		listEvents = w.RegisterEvent[list]()
+	})
 
 	values := []int{1}
 
-	w.RunSystem(systemFunc(func(w *cardinal.World) {
-		w.Broadcast(list{Values: values})
+	w.RunFunc(func(w *cardinal.World) {
+		listEvents.Broadcast(list{Values: values})
 		w.SendToShard(lobby, list{Values: values})
-	}))
-
-	values[0] = 2
+		// Mutating the slice immediately inside the same system must NOT affect the eagerly encoded
+		// wire bytes.
+		values[0] = 2
+	})
 
 	assert.Equal(t, []cardinal.Sent[list]{{Payload: list{Values: []int{1}}}}, w.Events[list]())
 	assert.Equal(t, []cardinal.ShardCommand[list]{{To: lobby, Payload: list{Values: []int{1}}}},
 		w.ShardCommands[list]())
+}
+
+func TestTestWorld_OptionalNameTypes(t *testing.T) {
+	t.Parallel()
+
+	type plainComp struct{ Score int }
+
+	type plainCmd struct{ Delta int }
+
+	type plainEvent struct{ Total int }
+
+	type plainSysEvent struct{ Reason string }
+
+	var (
+		comp   cardinal.Component[plainComp]
+		cmd    cardinal.Command[plainCmd]
+		evt    cardinal.Event[plainEvent]
+		sysEvt cardinal.SystemEvent[plainSysEvent]
+	)
+
+	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+		comp = w.RegisterComponent[plainComp]()
+		cmd = w.RegisterCommand[plainCmd]()
+		evt = w.RegisterEvent[plainEvent]()
+		sysEvt = w.RegisterSystemEvent[plainSysEvent]()
+		w.AddSystem(func(*cardinal.World) {
+			for c := range cmd.All() {
+				for _, p := range comp.All() {
+					p.Score += c.Payload.Delta
+					evt.Broadcast(plainEvent{Total: p.Score})
+					sysEvt.Emit(plainSysEvent{Reason: "scored"})
+				}
+			}
+		})
+	})
+
+	eid := w.Create()
+	comp.Set(eid, plainComp{Score: 10})
+	w.SendCommand("alice", plainCmd{Delta: 5})
+	w.Tick()
+
+	assert.Equal(t, 15, comp.MustGet(eid).Score)
+	assert.Equal(t, []cardinal.Sent[plainEvent]{{Payload: plainEvent{Total: 15}}}, w.Events[plainEvent]())
+	assert.Equal(t, []plainSysEvent{{Reason: "scored"}}, w.Emitted[plainSysEvent]())
 }
 
 func TestTestWorld_ShardCommandsAreTheLastStepsOutput(t *testing.T) {
@@ -141,18 +205,20 @@ func TestTestWorld_SystemEvents(t *testing.T) {
 		w.RegisterSystemEvent[testutils.SimpleSystemEvent]()
 		w.RegisterSystemEvent[hit]()
 	})
-	armor := &armor{}
+	simpleSys := w.SystemEvent[testutils.SimpleSystemEvent]()
+	hitSys := w.SystemEvent[hit]()
+	armor := &armor{in: simpleSys, out: hitSys}
 
 	// Emitted before the step: an input the system reads, not an output of the step.
-	w.EmitSystemEvent(testutils.SimpleSystemEvent{Value: 5})
+	simpleSys.Emit(testutils.SimpleSystemEvent{Value: 5})
 	w.RunSystem(armor)
 
 	assert.Equal(t, []testutils.SimpleSystemEvent{{Value: 5}}, armor.seen)
 	assert.Equal(t, []hit{{Damage: 10}}, w.Emitted[hit]())
 	assert.Empty(t, w.Emitted[testutils.SimpleSystemEvent]())
 	// The step clears system events, as the end of a tick does.
-	assert.Empty(t, slices.Collect(w.SystemEvents[testutils.SimpleSystemEvent]()))
-	assert.Empty(t, slices.Collect(w.SystemEvents[hit]()))
+	assert.Empty(t, slices.Collect(simpleSys.All()))
+	assert.Empty(t, slices.Collect(hitSys.All()))
 }
 
 func TestTestWorld_TickRunsHooksInOrderOnTheTestClock(t *testing.T) {
@@ -161,7 +227,7 @@ func TestTestWorld_TickRunsHooksInOrderOnTheTestClock(t *testing.T) {
 	var log []observation
 
 	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
-		// Registered out of hook order: Tick orders by hook, not by registration.
+		// Registered out of phase order: Tick orders by phase, not by registration.
 		w.RegisterSystem(&observe{hook: "post", log: &log}, cardinal.WithPhase(cardinal.PostUpdate))
 		w.RegisterSystem(&observe{hook: "update", log: &log})
 		w.RegisterSystem(&observe{hook: "pre", log: &log}, cardinal.WithPhase(cardinal.PreUpdate))
@@ -206,7 +272,7 @@ func TestTestWorld_Misuse(t *testing.T) {
 		tb := &fakeTB{}
 		w := cardinal.NewTestWorld(tb, func(*cardinal.World) {})
 
-		failure := tb.run(func() { w.Command("alice", testutils.SimpleCommand{Value: 1}) })
+		failure := tb.run(func() { w.SendCommand("alice", testutils.SimpleCommand{Value: 1}) })
 
 		assert.Contains(t, failure, "unregistered command: simple_command")
 	})
@@ -229,23 +295,31 @@ func TestRequireDeterministic_PassesAScriptThatReplays(t *testing.T) {
 	lobby := cardinal.OtherWorld{Project: "proj", ShardID: "lobby"}
 
 	cardinal.RequireDeterministic(t, func(w *cardinal.World) {
-		w.RegisterComponent[testutils.ComponentA]()
-		w.RegisterComponent[testutils.ComponentB]()
+		a := w.RegisterComponent[testutils.ComponentA]()
+		b := w.RegisterComponent[testutils.ComponentB]()
 		w.RegisterCommand[testutils.SimpleCommand]()
 		w.RegisterEvent[testutils.SimpleEvent]()
 		w.RegisterEvent[testutils.AnotherEvent]()
 		w.RegisterSystemEvent[testutils.SimpleSystemEvent]()
 		w.RegisterSystemEvent[hit]()
-		w.RegisterSystem(&markA{})
-		w.RegisterSystem(&markB{}, cardinal.WithPhase(cardinal.PostUpdate))
+		w.RegisterSystem(&markA{a: a, b: b})
+		w.RegisterSystem(&markB{a: a, b: b}, cardinal.WithPhase(cardinal.PostUpdate))
 	}, func(w *cardinal.TestWorld) {
-		w.Create[marked]()
-		w.Command("alice", testutils.SimpleCommand{Value: 7})
-		w.RunSystem(&readCommands{})
-		w.RunSystem(&sendEvents{})
+		eid := w.Create()
+		w.Component[testutils.ComponentA]().Set(eid, testutils.ComponentA{})
+		w.Component[testutils.ComponentB]().Set(eid, testutils.ComponentB{})
+		w.SendCommand("alice", testutils.SimpleCommand{Value: 7})
+		w.RunSystem(&readCommands{cmds: w.Command[testutils.SimpleCommand]()})
+		w.RunSystem(&sendEvents{
+			simple:  w.Event[testutils.SimpleEvent](),
+			another: w.Event[testutils.AnotherEvent](),
+		})
 		w.RunSystem(&sendToShard{to: lobby})
-		w.EmitSystemEvent(testutils.SimpleSystemEvent{Value: 5})
-		w.RunSystem(&armor{})
+		w.SystemEvent[testutils.SimpleSystemEvent]().Emit(testutils.SimpleSystemEvent{Value: 5})
+		w.RunSystem(&armor{
+			in:  w.SystemEvent[testutils.SimpleSystemEvent](),
+			out: w.SystemEvent[hit](),
+		})
 		w.Tick()
 	})
 }
@@ -262,15 +336,22 @@ func TestRequireDeterministic_NamesTheFirstStepThatDiffers(t *testing.T) {
 		system  func(w *cardinal.World, built int)
 	}{
 		{"world state", func(w *cardinal.World, built int) {
-			for entity := range w.Contains[marked]().Iter() {
-				entity.Set(testutils.ComponentA{X: float64(built)})
+			a := w.Component[testutils.ComponentA]()
+
+			b := w.Component[testutils.ComponentB]()
+			for _, pair := range cardinal.Query2(a, b).All() {
+				pair.A.X = float64(built)
 			}
 		}},
-		{"events", func(w *cardinal.World, built int) { w.Broadcast(testutils.SimpleEvent{Value: built}) }},
+		{"events", func(w *cardinal.World, built int) {
+			w.Event[testutils.SimpleEvent]().Broadcast(testutils.SimpleEvent{Value: built})
+		}},
 		{"shard commands", func(w *cardinal.World, built int) {
 			w.SendToShard(lobby, testutils.SimpleCommand{Value: built})
 		}},
-		{"emitted system events", func(w *cardinal.World, built int) { w.EmitSystemEvent(hit{Damage: built}) }},
+		{"emitted system events", func(w *cardinal.World, built int) {
+			w.SystemEvent[hit]().Emit(hit{Damage: built})
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.differs, func(t *testing.T) {
@@ -289,10 +370,12 @@ func TestRequireDeterministic_NamesTheFirstStepThatDiffers(t *testing.T) {
 
 			failure := tb.run(func() {
 				cardinal.RequireDeterministic(tb, setup, func(w *cardinal.TestWorld) {
-					w.Create[marked]()
+					eid := w.Create()
+					w.Component[testutils.ComponentA]().Set(eid, testutils.ComponentA{})
+					w.Component[testutils.ComponentB]().Set(eid, testutils.ComponentB{})
 					w.RunSystem(&noop{})
 					w.RunSystem(&noop{})
-					w.RunSystem(systemFunc(func(w *cardinal.World) { tt.system(w, built) }))
+					w.RunFunc(func(w *cardinal.World) { tt.system(w, built) })
 				})
 			})
 
@@ -326,19 +409,21 @@ func TestRequireDeterministic_ComparesTheWorldWhenTheScriptReturns(t *testing.T)
 	setup := func(w *cardinal.World) {
 		built++
 
-		w.RegisterComponent[testutils.ComponentA]()
-		w.RegisterComponent[testutils.ComponentB]()
-		w.RegisterSystem(systemFunc(func(w *cardinal.World) {
-			for entity := range w.Contains[marked]().Iter() {
-				entity.Set(testutils.ComponentA{X: float64(built)})
+		a := w.RegisterComponent[testutils.ComponentA]()
+		b := w.RegisterComponent[testutils.ComponentB]()
+		w.AddSystem(func(*cardinal.World) {
+			for _, pair := range cardinal.Query2(a, b).All() {
+				pair.A.X = float64(built)
 			}
-		}))
+		})
 	}
 	tb := &fakeTB{}
 
 	failure := tb.run(func() {
 		cardinal.RequireDeterministic(tb, setup, func(w *cardinal.TestWorld) {
-			w.Create[marked]()
+			eid := w.Create()
+			w.Component[testutils.ComponentA]().Set(eid, testutils.ComponentA{})
+			w.Component[testutils.ComponentB]().Set(eid, testutils.ComponentB{})
 			w.World.Tick(time.UnixMilli(1))
 		})
 	})
@@ -350,42 +435,46 @@ func TestRequireDeterministic_ComparesTheWorldWhenTheScriptReturns(t *testing.T)
 // Fixtures
 // -------------------------------------------------------------------------------------------------
 
-// marked is an archetype that markA and markB write to.
-type marked struct {
-	A testutils.ComponentA
-	B testutils.ComponentB
+type markA struct {
+	a cardinal.Component[testutils.ComponentA]
+	b cardinal.Component[testutils.ComponentB]
 }
 
-type markA struct{}
-
-func (*markA) Run(w *cardinal.World) {
-	for entity := range w.Contains[marked]().Iter() {
-		entity.Set(testutils.ComponentA{X: 1})
+func (s *markA) Run(*cardinal.World) {
+	for _, pair := range cardinal.Query2(s.a, s.b).All() {
+		pair.A.X = 1
 	}
 }
 
-type markB struct{}
+type markB struct {
+	a cardinal.Component[testutils.ComponentA]
+	b cardinal.Component[testutils.ComponentB]
+}
 
-func (*markB) Run(w *cardinal.World) {
-	for entity := range w.Contains[marked]().Iter() {
-		entity.Set(testutils.ComponentB{ID: 1})
+func (s *markB) Run(*cardinal.World) {
+	for _, pair := range cardinal.Query2(s.a, s.b).All() {
+		pair.B.ID = 1
 	}
 }
 
 type readCommands struct {
-	got []cardinal.CommandContext[testutils.SimpleCommand]
+	cmds cardinal.Command[testutils.SimpleCommand]
+	got  []cardinal.CommandContext[testutils.SimpleCommand]
 }
 
-func (s *readCommands) Run(w *cardinal.World) {
-	s.got = slices.Collect(w.Commands[testutils.SimpleCommand]())
+func (s *readCommands) Run(*cardinal.World) {
+	s.got = slices.Collect(s.cmds.All())
 }
 
-type sendEvents struct{}
+type sendEvents struct {
+	simple  cardinal.Event[testutils.SimpleEvent]
+	another cardinal.Event[testutils.AnotherEvent]
+}
 
-func (*sendEvents) Run(w *cardinal.World) {
-	w.Broadcast(testutils.SimpleEvent{Value: 1})
-	w.SendTo("bob", testutils.AnotherEvent{Data: "hi"})
-	w.SendTo("alice", testutils.SimpleEvent{Value: 2})
+func (s *sendEvents) Run(*cardinal.World) {
+	s.simple.Broadcast(testutils.SimpleEvent{Value: 1})
+	s.another.SendTo("bob", testutils.AnotherEvent{Data: "hi"})
+	s.simple.SendTo("alice", testutils.SimpleEvent{Value: 2})
 }
 
 type sendToShard struct {
@@ -400,20 +489,17 @@ type noop struct{}
 
 func (*noop) Run(*cardinal.World) {}
 
-// systemFunc adapts a function to a System.
-type systemFunc func(w *cardinal.World)
-
-func (f systemFunc) Run(w *cardinal.World) { f(w) }
-
 // armor records each SimpleSystemEvent it receives and emits a hit of twice its value.
 type armor struct {
+	in   cardinal.SystemEvent[testutils.SimpleSystemEvent]
+	out  cardinal.SystemEvent[hit]
 	seen []testutils.SimpleSystemEvent
 }
 
-func (s *armor) Run(w *cardinal.World) {
-	for evt := range w.SystemEvents[testutils.SimpleSystemEvent]() {
+func (s *armor) Run(*cardinal.World) {
+	for evt := range s.in.All() {
 		s.seen = append(s.seen, evt)
-		w.EmitSystemEvent(hit{Damage: evt.Value * 2})
+		s.out.Emit(hit{Damage: evt.Value * 2})
 	}
 }
 

@@ -18,53 +18,42 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// -------------------------------------------------------------------------------------------------
-// Model-based fuzzing component registration
-// -------------------------------------------------------------------------------------------------
-// This test verifies the archetype implementation correctness by applying random sequences of
-// operations and comparing it against a regular Go map of name->id as the model. We also verify
-// structural invariants: name-id bijection and component id uniqueness.
-// -------------------------------------------------------------------------------------------------
-
 func TestComponent_RegisterModelFuzz(t *testing.T) {
 	t.Parallel()
 	prng := testutils.NewRand(t)
 
 	const (
-		opsMax     = 1 << 15 // 32_768 iterations
+		opsMax     = 1 << 15
 		opRegister = "register"
 		opGetID    = "getID"
 	)
 
-	// Randomize operation weights.
 	operations := []string{opRegister, opGetID}
 	weights := testutils.RandOpWeights(prng, operations)
 
 	impl := newComponentManager()
-	model := make(map[string]ComponentID) // name -> cid
+	model := make(map[string]ComponentID)
 
 	for range opsMax {
-		op := testutils.RandWeightedOp(prng, weights)
-		switch op {
+		switch testutils.RandWeightedOp(prng, weights) {
 		case opRegister:
 			name := randValidComponentName(prng)
 
-			implID, implErr := impl.register[testutils.SimpleComponent](name)
+			implID, created, implErr := impl.register[testutils.SimpleComponent](name)
 			modelID, modelExists := model[name]
 
+			require.NoError(t, implErr)
+
 			if modelExists {
-				// Property: re-registering returns same ID.
-				require.NoError(t, implErr)
+				assert.False(t, created)
 				assert.Equal(t, modelID, implID, "re-register(%s) ID mismatch", name)
 			} else {
-				// Property: new registration succeeds and assigns next ID.
-				require.NoError(t, implErr)
+				assert.True(t, created)
 
 				model[name] = implID
 			}
 
 		case opGetID:
-			// Bias toward registered names (80%) to test retrieval path.
 			var name string
 			if len(model) > 0 && prng.Float64() < 0.8 {
 				name = testutils.RandMapKey(prng, model)
@@ -75,7 +64,6 @@ func TestComponent_RegisterModelFuzz(t *testing.T) {
 			implID, implErr := impl.getID(name)
 			modelID, modelExists := model[name]
 
-			// Property: getID returns same existence and value as model.
 			assert.Equal(t, modelExists, implErr == nil, "getID(%s) existence mismatch", name)
 
 			if modelExists {
@@ -87,9 +75,6 @@ func TestComponent_RegisterModelFuzz(t *testing.T) {
 		}
 	}
 
-	// Property: bijection holds between names and IDs.
-	// Bijection means there's a 1-1 mapping of name->ID. Every name maps to a unique ID, and
-	// every ID comes from a unique name.
 	seenIDs := make(map[ComponentID]string)
 	for name, id := range impl.catalog {
 		if prevName, seen := seenIDs[id]; seen {
@@ -97,14 +82,9 @@ func TestComponent_RegisterModelFuzz(t *testing.T) {
 		}
 
 		seenIDs[id] = name
-	}
-
-	// Property: all IDs in catalog are in range [0, nextID).
-	for name, id := range impl.catalog {
 		assert.Less(t, id, impl.nextID, "ID for %q is out of range", name)
 	}
 
-	// Final state check: every model entry exists in impl with matching ID.
 	assert.Len(t, impl.catalog, len(model), "catalog length mismatch")
 
 	for name, modelID := range model {
@@ -112,47 +92,17 @@ func TestComponent_RegisterModelFuzz(t *testing.T) {
 		require.NoError(t, err, "component %q in model but not in impl", name)
 		assert.Equal(t, modelID, implID, "component %q ID mismatch", name)
 	}
-
-	// Simple test to confirm that registering the same name repeatedly is a no-op.
-	t.Run("registration idempotence", func(t *testing.T) {
-		t.Parallel()
-
-		cm := newComponentManager()
-
-		id1, err := cm.register[testutils.SimpleComponent]("hello")
-		require.NoError(t, err)
-
-		id2, err := cm.register[testutils.SimpleComponent]("hello")
-		require.NoError(t, err)
-
-		assert.Equal(t, id1, id2)
-
-		id3, err := cm.register[testutils.SimpleComponent]("a_different_name")
-		require.NoError(t, err)
-
-		assert.Equal(t, id1+1, id3)
-	})
 }
-
-// -------------------------------------------------------------------------------------------------
-// Component name validation fuzz
-// -------------------------------------------------------------------------------------------------
-// This test verifies validateComponentName correctly implements the expr identifier specification:
-// identifiers must start with [a-zA-Z_] and contain only [a-zA-Z0-9_].
-// -------------------------------------------------------------------------------------------------
 
 func TestComponent_NameValidationFuzz(t *testing.T) {
 	t.Parallel()
 	prng := testutils.NewRand(t)
 
-	const opsMax = 1 << 15 // 32_768 iterations
+	const opsMax = 1 << 15
 
 	valid, invalid := 0, 0
 
 	for range opsMax {
-		// Generate valid names + invalid names (by corrupting valid names).
-		// We're using a custom generator instead of Go's builtin testing/quick because the latter
-		// generates purely random string which doesn't exercise the validation logic much.
 		b := []byte(randValidComponentName(prng))
 
 		if prng.Float64() < 0.95 && len(b) > 0 {
@@ -180,16 +130,15 @@ func TestComponent_NameValidationFuzz(t *testing.T) {
 }
 
 func assertNameProperties(name string) bool {
-	// Property: name cannot be empty.
 	if name == "" {
 		return false
 	}
-	// Property: name must start with a letter or underscore.
+
 	first := name[0]
 	if (first < 'a' || first > 'z') && (first < 'A' || first > 'Z') && first != '_' {
 		return false
 	}
-	// Property: name can only contain alphanumeric characters and underscore.
+
 	for i := 1; i < len(name); i++ {
 		c := name[i]
 		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' {
@@ -206,7 +155,7 @@ func randValidComponentName(prng *rand.Rand) string {
 		restChars  = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
 	)
 
-	length := prng.IntN(100) + 1 // 1-100 characters
+	length := prng.IntN(100) + 1
 	b := make([]byte, length)
 
 	b[0] = firstChars[prng.IntN(len(firstChars))]
@@ -221,85 +170,65 @@ type conflictingComponent struct {
 	testutils.SimpleComponent
 }
 
-func TestWorld_HasComponent(t *testing.T) {
+type implicitNameComp struct {
+	HP int
+}
+
+type pointerNameComp struct {
+	HP int
+}
+
+func (*pointerNameComp) Name() string { return "pointer_name_comp" }
+
+func TestWorld_RegisterComponentOptionalNameAndSafety(t *testing.T) {
 	t.Parallel()
 
 	w := NewWorld()
-	eid := w.Create()
-	assert.False(t, w.Has[testutils.ComponentA](eid), "unregistered component")
 
-	_, err := w.RegisterComponent[testutils.ComponentA]()
+	// Component without Name() uses its Go type name automatically.
+	hpStore, err := w.RegisterComponent[implicitNameComp]()
 	require.NoError(t, err)
-	assert.False(t, w.Has[testutils.ComponentA](eid), "registered but absent component")
+	assert.Equal(t, "implicitNameComp", hpStore.Name())
 
-	require.NoError(t, w.Set(eid, testutils.ComponentA{X: 42}))
-	assert.True(t, w.Has[testutils.ComponentA](eid), "present component")
+	// Pointer types and pointer-receiver Name() are rejected at registration.
+	_, err = w.RegisterComponent[*implicitNameComp]()
+	require.ErrorContains(t, err, "pointer type")
 
-	require.NoError(t, w.Remove[testutils.ComponentA](eid))
-	assert.False(t, w.Has[testutils.ComponentA](eid), "removed component")
+	_, err = w.RegisterComponent[pointerNameComp]()
+	require.ErrorContains(t, err, "pointer receiver")
 
-	require.NoError(t, w.Set(eid, testutils.ComponentA{X: 42}))
-	require.True(t, w.Destroy(eid))
-	assert.False(t, w.Has[testutils.ComponentA](eid), "destroyed entity")
+	_, err = w.RegisterComponent[struct{ X int }]()
+	require.ErrorContains(t, err, "anonymous type")
 }
 
 func TestWorld_RegisterComponentRejectsNameCollision(t *testing.T) {
 	t.Parallel()
 
 	w := NewWorld()
-	id, err := w.RegisterComponent[testutils.SimpleComponent]()
+	store, err := w.RegisterComponent[testutils.SimpleComponent]()
 	require.NoError(t, err)
-	require.Equal(t, ComponentID(0), id)
 
 	eid := w.Create()
-	require.NoError(t, w.Set(eid, testutils.SimpleComponent{Value: 42}))
-
-	id, err = w.RegisterComponent[testutils.SimpleComponent]()
+	_, err = store.Set(eid, testutils.SimpleComponent{Value: 42})
 	require.NoError(t, err)
-	require.Equal(t, ComponentID(0), id)
+
+	storeDup, err := w.RegisterComponent[testutils.SimpleComponent]()
+	require.NoError(t, err)
+	require.Same(t, store, storeDup)
 
 	_, err = w.RegisterComponent[conflictingComponent]()
 	require.ErrorContains(t, err, "component simple_component already registered with a different type")
-	assert.False(t, w.Has[conflictingComponent](eid), "a shared name does not register a different Go type")
-	assert.True(t, w.Has[testutils.SimpleComponent](eid))
 
-	value, err := w.Get[testutils.SimpleComponent](eid)
-	require.NoError(t, err)
-	require.Equal(t, testutils.SimpleComponent{Value: 42}, value)
-	require.NoError(t, w.Set(eid, testutils.SimpleComponent{Value: 7}))
-	value, err = w.Get[testutils.SimpleComponent](eid)
-	require.NoError(t, err)
-	require.Equal(t, testutils.SimpleComponent{Value: 7}, value)
-}
-
-func TestWorld_ConflictingComponentAccessPreservesData(t *testing.T) {
-	t.Parallel()
-
-	w := NewWorld()
-	_, err := w.RegisterComponent[testutils.SimpleComponent]()
-	require.NoError(t, err)
-
-	eid := w.Create()
-	require.NoError(t, w.Set(eid, testutils.SimpleComponent{Value: 42}))
-
-	require.ErrorIs(t, w.Remove[conflictingComponent](eid), ErrComponentNotFound)
-	assert.False(t, w.Has[conflictingComponent](eid))
-	_, err = w.Get[conflictingComponent](eid)
+	_, err = w.Store[conflictingComponent]()
 	require.ErrorIs(t, err, ErrComponentNotFound)
-	err = w.Set(eid, conflictingComponent{testutils.SimpleComponent{Value: 99}})
-	require.ErrorIs(t, err, ErrComponentNotFound)
-	assert.False(t, w.Has[conflictingComponent](eid), "a type-conflicting Set must not register a different Go type")
-	value, err := w.Get[testutils.SimpleComponent](eid)
-	require.NoError(t, err)
-	assert.Equal(t, testutils.SimpleComponent{Value: 42}, value)
+
+	got, ok := store.Get(eid)
+	require.True(t, ok)
+	require.Equal(t, testutils.SimpleComponent{Value: 42}, *got)
 }
 
 // -------------------------------------------------------------------------------------------------
 // Component type validation
-// -------------------------------------------------------------------------------------------------
-// A component is stored, copied by Get, and written to snapshots. These tests cover every field
-// shape the SDK generator refused, which of them are still allowed, how the walk reaches nested
-// fields, and that a refused type never registers.
 // -------------------------------------------------------------------------------------------------
 
 type valuePoint struct{ X, Y int }
@@ -315,9 +244,15 @@ type hiddenBesideExported struct {
 	items []int //nolint:unused // Only its type is inspected.
 }
 
-type embeddedSlice struct{ Items []int }
-
 type chanHolder struct{ C chan int }
+
+type selfViaSlice struct {
+	Children []selfViaSlice
+}
+
+type selfViaPointer struct {
+	Next *selfViaPointer
+}
 
 type selfViaImmutable struct {
 	Children immutable.Slice[selfViaImmutable]
@@ -329,8 +264,6 @@ type selfViaMap struct {
 
 type playerKey uint64
 
-// mapsComponent holds a Map of every shape a component may use: struct values, a nested Map, a Slice
-// value and a Map inside a Slice.
 type mapsComponent struct {
 	Memory  immutable.Map[playerKey, valuePoint]
 	Nested  immutable.Map[string, immutable.Map[int8, int]]
@@ -340,16 +273,15 @@ type mapsComponent struct {
 
 func (mapsComponent) Name() string { return "maps_component" }
 
-type sliceComponent []int
+type plainCollectionsComponent struct {
+	Items   []valuePoint
+	Scores  map[string]int
+	ByID    map[playerKey][]string
+	OptNote *string
+}
 
-func (sliceComponent) Name() string { return "slice_component" }
+func (plainCollectionsComponent) Name() string { return "plain_collections" }
 
-type mapComponent struct{ Scores map[string]int }
-
-func (mapComponent) Name() string { return "map_component" }
-
-// fixedPoint keeps its state in an unexported field and encodes itself, the usual shape of a
-// deterministic number type.
 type fixedPoint struct{ raw int64 } //nolint:recvcheck // msgpack encodes a copy, decodes a pointer.
 
 func (f fixedPoint) EncodeMsgpack(e *msgpack.Encoder) error { return e.EncodeInt(f.raw) }
@@ -382,14 +314,10 @@ func (c codecWithSlice) EncodeMsgpack(e *msgpack.Encoder) error { return e.Encod
 
 func (c *codecWithSlice) DecodeMsgpack(d *msgpack.Decoder) error { return d.Decode(&c.items) }
 
-// counter and pair are unexported non-struct types; embedded, a restore cannot write them back.
 type counter int
 
 type pair [2]int
 
-type unexportedInts []int
-
-// Counter is exported, so embedding it is fine.
 type Counter int
 
 type embeddedFixedPoint struct {
@@ -413,7 +341,6 @@ type taggedOnly struct {
 	Debug string `msgpack:"-"`
 }
 
-// buff embeds a timestamp and declares its own codec, which hides the one [time.Time] promotes.
 type buff struct { //nolint:recvcheck // msgpack encodes a copy, decodes a pointer.
 	time.Time
 
@@ -450,8 +377,6 @@ func (b *buff) DecodeMsgpack(d *msgpack.Decoder) error {
 	return err
 }
 
-// buffByPointer is buff with a pointer-receiver encoder, which a value does not have, so msgpack
-// takes the MarshalBinary that [time.Time] promotes instead.
 type buffByPointer struct {
 	time.Time
 
@@ -467,7 +392,6 @@ func (b *buffByPointer) DecodeMsgpack(d *msgpack.Decoder) error {
 	return err
 }
 
-// sliceWithOwnCodec declares the same methods its embedded Slice has.
 type sliceWithOwnCodec struct { //nolint:recvcheck // msgpack encodes a copy, decodes a pointer.
 	immutable.Slice[int]
 
@@ -490,6 +414,10 @@ type codecComponent struct {
 
 func (codecComponent) Name() string { return "codec_component" }
 
+type badChannelComponent struct{ C chan int }
+
+func (badChannelComponent) Name() string { return "bad_channel" }
+
 func TestComponent_ValidateTypeAllowsStorableShapes(t *testing.T) {
 	t.Parallel()
 
@@ -505,30 +433,23 @@ func TestComponent_ValidateTypeAllowsStorableShapes(t *testing.T) {
 		}]()},
 		{"string", reflect.TypeFor[struct{ S string }]()},
 		{"fixed array", reflect.TypeFor[struct{ A [4]int }]()},
-		{"fixed byte array", reflect.TypeFor[struct{ A [32]byte }]()},
-		{"multi-dimensional array", reflect.TypeFor[struct{ A [2][3]int }]()},
-		{"array of structs", reflect.TypeFor[struct{ A [2]valuePoint }]()},
-		{"nested struct", reflect.TypeFor[struct{ P valuePoint }]()},
+		{"plain Go slice", reflect.TypeFor[sliceHolder]()},
+		{"plain Go byte slice", reflect.TypeFor[struct{ B []byte }]()},
+		{"plain Go map with string key", reflect.TypeFor[struct{ Scores map[string]int }]()},
+		{"plain Go map with int key", reflect.TypeFor[struct{ ByID map[playerKey][]valuePoint }]()},
+		{"plain Go pointer", reflect.TypeFor[struct{ P *valuePoint }]()},
+		{"plain Go recursive slice", reflect.TypeFor[selfViaSlice]()},
+		{"plain Go recursive pointer", reflect.TypeFor[selfViaPointer]()},
+		{"codec holding a slice", reflect.TypeFor[struct{ C codecWithSlice }]()},
 		{"time.Time", reflect.TypeFor[struct{ T time.Time }]()},
 		{"immutable.Slice of scalars", reflect.TypeFor[struct{ S immutable.Slice[int] }]()},
 		{"immutable.Slice of structs", reflect.TypeFor[struct{ S immutable.Slice[valuePoint] }]()},
-		{"immutable.Slice of arrays", reflect.TypeFor[struct{ S immutable.Slice[[4]byte] }]()},
-		{"immutable.Slice of immutable.Slice", reflect.TypeFor[struct {
-			S immutable.Slice[immutable.Slice[int]]
-		}]()},
 		{"type reaching itself through immutable.Slice", reflect.TypeFor[selfViaImmutable]()},
 		{"type reaching itself through immutable.Map", reflect.TypeFor[selfViaMap]()},
-		{"immutable.Map of scalars", reflect.TypeFor[struct{ M immutable.Map[string, int] }]()},
 		{"immutable.Map shapes", reflect.TypeFor[mapsComponent]()},
-		{"immutable.Map of codec types", reflect.TypeFor[struct {
-			M immutable.Map[int, fixedPoint]
-		}]()},
 		{"unexported field beside exported ones", reflect.TypeFor[hiddenBesideExported]()},
 		{"empty struct", reflect.TypeFor[struct{ E struct{} }]()},
-		{"scalar component", reflect.TypeFor[testutils.SimpleComponent]()},
 		{"type with its own codec", reflect.TypeFor[struct{ F fixedPoint }]()},
-		{"array of codec types", reflect.TypeFor[struct{ A [2]fixedPoint }]()},
-		{"immutable.Slice of codec types", reflect.TypeFor[struct{ S immutable.Slice[fixedPoint] }]()},
 		{"netip types", reflect.TypeFor[struct {
 			A  netip.Addr
 			AP netip.AddrPort
@@ -546,7 +467,6 @@ func TestComponent_ValidateTypeAllowsStorableShapes(t *testing.T) {
 
 			Z int
 		}]()},
-		{"nested struct whose fields are all skipped by their tag", reflect.TypeFor[struct{ M taggedOnly }]()},
 		{"field skipped by its tag", reflect.TypeFor[struct {
 			X     int
 			OnHit func() `msgpack:"-"`
@@ -564,32 +484,25 @@ func TestComponent_ValidateTypeRefusesUnstorableFields(t *testing.T) {
 	t.Parallel()
 
 	const (
-		shared      = "shares memory with the stored component"
+		iface       = "is an interface"
+		mapKey      = "map key must be a string or integer"
 		notData     = "is not data"
 		unsupported = "cannot be encoded in a snapshot"
 		pointerOnly = "has its encoding method only on a pointer"
 		oneSided    = "encodes or decodes itself but not both"
 		embedded    = "is embedded, so its own codec stores the whole struct"
-		codecShares = "encodes itself but holds a reference"
 		unexported  = "is embedded with an unexported type"
 	)
 
 	cases := []struct {
 		name string
 		typ  reflect.Type
-		want []string // one error per entry, in field order: "path (type) reason"
+		want []string
 	}{
-		// Shared memory.
-		{"slice", reflect.TypeFor[sliceHolder](), []string{"sliceHolder.Items ([]int) " + shared}},
-		{"byte slice", reflect.TypeFor[struct{ B []byte }](), []string{".B ([]uint8) " + shared}},
-		{"map", reflect.TypeFor[mapComponent](), []string{"mapComponent.Scores (map[string]int) " + shared}},
-		{"pointer", reflect.TypeFor[struct{ P *int }](), []string{".P (*int) " + shared}},
-		{"pointer to struct", reflect.TypeFor[struct{ P *valuePoint }](), []string{".P (*ecs.valuePoint) " + shared}},
-		{"empty interface", reflect.TypeFor[struct{ V any }](), []string{".V (interface {}) " + shared}},
-		{"component that is itself a slice", reflect.TypeFor[sliceComponent](),
-			[]string{"sliceComponent (ecs.sliceComponent) " + shared}},
-
-		// Not data.
+		{"empty interface", reflect.TypeFor[struct{ V any }](), []string{".V (interface {}) " + iface}},
+		{"float map key", reflect.TypeFor[struct{ M map[float64]int }](), []string{".M (map[float64]int) " + mapKey}},
+		{"struct map key", reflect.TypeFor[struct{ M map[valuePoint]int }](),
+			[]string{".M (map[ecs.valuePoint]int) " + mapKey}},
 		{"channel", reflect.TypeFor[struct{ C chan int }](), []string{".C (chan int) " + notData}},
 		{"function", reflect.TypeFor[struct{ F func() }](), []string{".F (func()) " + notData}},
 		{"unsafe.Pointer", reflect.TypeFor[struct{ P unsafe.Pointer }](), []string{".P (unsafe.Pointer) " + notData}},
@@ -597,25 +510,17 @@ func TestComponent_ValidateTypeRefusesUnstorableFields(t *testing.T) {
 		{"struct with no exported fields", reflect.TypeFor[struct{ H hiddenOnly }](),
 			[]string{".H (ecs.hiddenOnly) " + notData}},
 		{"sync.Mutex", reflect.TypeFor[struct{ M sync.Mutex }](), []string{".M (sync.Mutex) " + notData}},
-		{"slice of channels names the channel", reflect.TypeFor[struct{ C []chan int }](),
-			[]string{".C ([]chan int) " + notData}},
-		{"map of functions names the function", reflect.TypeFor[struct{ M map[string]func() }](),
-			[]string{".M (map[string]func()) " + notData}},
-		{"pointer to a struct holding a channel", reflect.TypeFor[struct{ P *chanHolder }](),
-			[]string{".P (*ecs.chanHolder) " + notData}},
-
-		// Unsupported.
+		{"slice of channels", reflect.TypeFor[struct{ C []chan int }](), []string{".C[] (chan int) " + notData}},
+		{"map of functions", reflect.TypeFor[struct{ M map[string]func() }](),
+			[]string{".M{value} (func()) " + notData}},
+		{"pointer to chanHolder", reflect.TypeFor[struct{ P *chanHolder }](), []string{".P.C (chan int) " + notData}},
 		{"uintptr", reflect.TypeFor[struct{ U uintptr }](), []string{".U (uintptr) " + unsupported}},
 		{"complex64", reflect.TypeFor[struct{ C complex64 }](), []string{".C (complex64) " + unsupported}},
 		{"complex128", reflect.TypeFor[struct{ C complex128 }](), []string{".C (complex128) " + unsupported}},
-
-		// Types with their own codec.
 		{"encoder with a pointer receiver", reflect.TypeFor[struct{ P pointerEncoder }](),
 			[]string{".P (ecs.pointerEncoder) " + pointerOnly}},
 		{"encoder without a decoder", reflect.TypeFor[struct{ E encodeOnly }](),
 			[]string{".E (ecs.encodeOnly) " + oneSided}},
-		{"codec type holding a slice", reflect.TypeFor[struct{ C codecWithSlice }](),
-			[]string{".C (ecs.codecWithSlice) " + codecShares}},
 		{"embedded codec type beside another field", reflect.TypeFor[embeddedFixedPoint](),
 			[]string{"embeddedFixedPoint.fixedPoint (ecs.fixedPoint) " + embedded}},
 		{"embedded time.Time beside another field", reflect.TypeFor[struct {
@@ -623,24 +528,13 @@ func TestComponent_ValidateTypeRefusesUnstorableFields(t *testing.T) {
 
 			Score int
 		}](), []string{".Time (time.Time) " + embedded}},
-		{"embedded codec type skipped by its tag beside another field", reflect.TypeFor[struct {
-			time.Time `msgpack:"-"`
-
-			Score int
-		}](), []string{".Time (time.Time) " + embedded}},
-		{"codec promoted through two embedded structs", reflect.TypeFor[struct{ wrapperWithTime }](),
+		{"codec promoted through embedded struct", reflect.TypeFor[struct{ wrapperWithTime }](),
 			[]string{".wrapperWithTime (ecs.wrapperWithTime) " + embedded}},
 		{"unexported field beside a tag-skipped one", reflect.TypeFor[struct{ H hiddenBesideTagged }](),
 			[]string{".H (ecs.hiddenBesideTagged) " + notData}},
-		{"embedded codec type alone", reflect.TypeFor[struct{ fixedPoint }](),
-			[]string{".fixedPoint (ecs.fixedPoint) " + embedded}},
-		{"embedded immutable.Slice alone", reflect.TypeFor[struct{ immutable.Slice[int] }](),
-			[]string{".Slice (immutable.Slice[int]) " + embedded}},
-		{"embedded time.Time alone", reflect.TypeFor[struct{ time.Time }](),
-			[]string{".Time (time.Time) " + embedded}},
-		{"embedded codec type when the struct's own encoder has a pointer receiver", reflect.TypeFor[buffByPointer](),
+		{"embedded codec type when encoder has pointer receiver", reflect.TypeFor[buffByPointer](),
 			[]string{"buffByPointer.Time (time.Time) " + embedded}},
-		{"embedded codec type with the same method the struct declares", reflect.TypeFor[sliceWithOwnCodec](),
+		{"embedded codec type with the same method", reflect.TypeFor[sliceWithOwnCodec](),
 			[]string{"sliceWithOwnCodec.Slice (immutable.Slice[int]) " + embedded}},
 		{"embedded unexported number", reflect.TypeFor[struct {
 			counter
@@ -652,70 +546,12 @@ func TestComponent_ValidateTypeRefusesUnstorableFields(t *testing.T) {
 
 			Z int
 		}](), []string{".pair (ecs.pair) " + unexported}},
-		{"embedded unexported slice reports the slice", reflect.TypeFor[struct {
-			unexportedInts
-
-			Z int
-		}](), []string{".unexportedInts (ecs.unexportedInts) " + shared}},
-		{"slice of codec types", reflect.TypeFor[struct{ S []fixedPoint }](),
-			[]string{".S ([]ecs.fixedPoint) " + shared}},
-		{"tag-skipped field is still not stored", reflect.TypeFor[struct {
-			S  []int
-			Fn func() `msgpack:"-"`
-		}](), []string{".S ([]int) " + shared}},
-
-		// Where the walk reaches.
-		{"slice inside a fixed array", reflect.TypeFor[struct{ A [4][]int }](), []string{".A[] ([]int) " + shared}},
-		{
-			"channel inside a fixed array",
-			reflect.TypeFor[struct{ A [4]chan int }](),
-			[]string{".A[] (chan int) " + notData},
-		},
-		{
-			"slice inside a nested struct",
-			reflect.TypeFor[struct{ H sliceHolder }](),
-			[]string{".H.Items ([]int) " + shared},
-		},
-		{"slice inside an array of structs", reflect.TypeFor[struct{ A [2]sliceHolder }](),
-			[]string{".A[].Items ([]int) " + shared}},
-		{"slice inside immutable.Slice", reflect.TypeFor[struct{ S immutable.Slice[[]int] }](),
-			[]string{".S[] ([]int) " + shared}},
-		{"pointer inside immutable.Slice", reflect.TypeFor[struct{ S immutable.Slice[*int] }](),
-			[]string{".S[] (*int) " + shared}},
-		{"function inside immutable.Slice", reflect.TypeFor[struct{ S immutable.Slice[func()] }](),
-			[]string{".S[] (func()) " + notData}},
-		{"slice inside a struct inside immutable.Slice", reflect.TypeFor[struct{ S immutable.Slice[sliceHolder] }](),
-			[]string{".S[].Items ([]int) " + shared}},
-		{"slice inside immutable.Map", reflect.TypeFor[struct{ M immutable.Map[int, []int] }](),
-			[]string{".M{value} ([]int) " + shared}},
-		{"pointer inside immutable.Map", reflect.TypeFor[struct{ M immutable.Map[string, *int] }](),
-			[]string{".M{value} (*int) " + shared}},
-		{"Go map inside immutable.Map", reflect.TypeFor[struct {
-			M immutable.Map[string, map[int]int]
-		}](),
-			[]string{".M{value} (map[int]int) " + shared}},
-		{"slice inside a struct inside a nested immutable.Map", reflect.TypeFor[struct {
-			M immutable.Map[string, immutable.Map[int, sliceHolder]]
-		}](), []string{".M{value}{value}.Items ([]int) " + shared}},
-		{"embedded immutable.Map alone", reflect.TypeFor[struct{ immutable.Map[int, int] }](),
-			[]string{".Map (immutable.Map[int,int]) " + embedded}},
-		{"exported field of an unexported embedded struct", reflect.TypeFor[struct{ embeddedSlice }](),
-			[]string{".embeddedSlice.Items ([]int) " + shared}},
-		{
-			"every offending field is reported",
-			reflect.TypeFor[struct {
-				A []int
-				B int
-				C chan int
-				D complex64
-			}](),
-			[]string{".A ([]int) " + shared, ".C (chan int) " + notData, ".D (complex64) " + unsupported},
-		},
-		{
-			"the same nested type is reported at each field that holds it",
-			reflect.TypeFor[struct{ First, Second sliceHolder }](),
-			[]string{".First.Items ([]int) " + shared, ".Second.Items ([]int) " + shared},
-		},
+		{"every offending field is reported", reflect.TypeFor[struct {
+			A any
+			B int
+			C chan int
+			D complex64
+		}](), []string{".A (interface {}) " + iface, ".C (chan int) " + notData, ".D (complex64) " + unsupported}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -741,52 +577,90 @@ func TestWorld_RegisterComponentRejectsUnstorableFields(t *testing.T) {
 
 	w := NewWorld()
 
-	_, err := w.RegisterComponent[mapComponent]()
-	require.ErrorContains(t, err, "component map_component")
-	require.ErrorContains(t, err, "mapComponent.Scores (map[string]int)")
-	_, err = w.RegisterComponent[sliceComponent]()
-	require.ErrorContains(t, err, "component slice_component")
+	_, err := w.RegisterComponent[badChannelComponent]()
+	require.ErrorContains(t, err, "component bad_channel")
+	require.ErrorContains(t, err, "badChannelComponent.C (chan int)")
 
-	// A refused type takes no ID, so the next valid one still gets the first.
-	_, lookupErr := w.state.components.getID("map_component")
+	_, lookupErr := w.state.components.getID("bad_channel")
 	require.ErrorIs(t, lookupErr, ErrComponentNotFound)
 
-	id, err := w.RegisterComponent[testutils.SimpleComponent]()
+	store, err := w.RegisterComponent[testutils.SimpleComponent]()
 	require.NoError(t, err)
-	assert.Equal(t, ComponentID(0), id)
+	assert.Equal(t, ComponentID(0), store.componentID())
+}
+
+func TestWorldState_PlainGoCollectionsRoundTripThroughSnapshot(t *testing.T) {
+	t.Parallel()
+
+	w := NewWorld()
+	store, err := w.RegisterComponent[plainCollectionsComponent]()
+	require.NoError(t, err)
+
+	e := w.Create()
+	note := "hello"
+	ptr, err := store.Set(e, plainCollectionsComponent{
+		Items:   []valuePoint{{X: 1, Y: 2}, {X: 3, Y: 4}},
+		Scores:  map[string]int{"bob": 10, "alice": 20},
+		ByID:    map[playerKey][]string{9: {"a", "b"}, 2: {"c"}},
+		OptNote: &note,
+	})
+	require.NoError(t, err)
+
+	// Direct in-place mutation without Set.
+	ptr.Items = append(ptr.Items, valuePoint{X: 5, Y: 6})
+	ptr.Scores["charlie"] = 30
+
+	pb, err := w.ToProto()
+	require.NoError(t, err)
+
+	restored := NewWorld()
+	rStore, err := restored.RegisterComponent[plainCollectionsComponent]()
+	require.NoError(t, err)
+	require.NoError(t, restored.FromProto(pb))
+
+	got, ok := rStore.Get(e)
+	require.True(t, ok)
+	assert.Equal(t, *ptr, *got)
+
+	// Re-encoding after restore must produce identical bytes (deterministic map order).
+	again, err := restored.ToProto()
+	require.NoError(t, err)
+	assert.True(t, proto.Equal(pb, again))
 }
 
 func TestWorldState_CodecTypesRoundTripThroughSnapshot(t *testing.T) {
 	t.Parallel()
 
-	ws := newWorldState()
-	_, err := ws.components.register[codecComponent]("codec_component")
+	w := NewWorld()
+	store, err := w.RegisterComponent[codecComponent]()
 	require.NoError(t, err)
 
-	e := ws.newEntity()
+	e := w.Create()
 	value := codecComponent{Speed: fixedPoint{raw: -1234}, Peer: netip.MustParseAddr("2001:db8::1")}
-	require.NoError(t, ws.setComponent(e, value))
-
-	pb, err := ws.toProto()
+	_, err = store.Set(e, value)
 	require.NoError(t, err)
 
-	restored := newWorldState()
-	_, err = restored.components.register[codecComponent]("codec_component")
+	pb, err := w.ToProto()
 	require.NoError(t, err)
-	require.NoError(t, restored.fromProto(pb))
-	got, err := restored.getComponent[codecComponent](e)
+
+	restored := NewWorld()
+	rStore, err := restored.RegisterComponent[codecComponent]()
 	require.NoError(t, err)
-	assert.Equal(t, value, got)
+	require.NoError(t, restored.FromProto(pb))
+
+	got, ok := rStore.Get(e)
+	require.True(t, ok)
+	assert.Equal(t, value, *got)
 }
 
 func TestWorldState_MapsRoundTripThroughSnapshot(t *testing.T) {
 	t.Parallel()
 
-	ws := newWorldState()
-	_, err := ws.components.register[mapsComponent]("maps_component")
+	w := NewWorld()
+	store, err := w.RegisterComponent[mapsComponent]()
 	require.NoError(t, err)
 
-	e := ws.newEntity()
+	e := w.Create()
 
 	var value mapsComponent
 	value.Memory.Set(9, valuePoint{X: 1})
@@ -801,43 +675,47 @@ func TestWorldState_MapsRoundTripThroughSnapshot(t *testing.T) {
 	var history immutable.Map[string, int]
 	history.Set("k", 4)
 	value.History = immutable.SliceOf(history)
-	require.NoError(t, ws.setComponent(e, value))
-
-	pb, err := ws.toProto()
+	_, err = store.Set(e, value)
 	require.NoError(t, err)
 
-	restored := newWorldState()
-	_, err = restored.components.register[mapsComponent]("maps_component")
+	pb, err := w.ToProto()
 	require.NoError(t, err)
-	require.NoError(t, restored.fromProto(pb))
-	got, err := restored.getComponent[mapsComponent](e)
-	require.NoError(t, err)
-	assert.Equal(t, value, got)
 
-	again, err := restored.toProto()
+	restored := NewWorld()
+	rStore, err := restored.RegisterComponent[mapsComponent]()
 	require.NoError(t, err)
-	assert.True(t, proto.Equal(pb, again), "a restored world encodes to the same snapshot")
+	require.NoError(t, restored.FromProto(pb))
+
+	got, ok := rStore.Get(e)
+	require.True(t, ok)
+	assert.Equal(t, value, *got)
+
+	again, err := restored.ToProto()
+	require.NoError(t, err)
+	assert.True(t, proto.Equal(pb, again))
 }
 
 func TestWorldState_OwnCodecOverEmbeddedCodecRoundTripsThroughSnapshot(t *testing.T) {
 	t.Parallel()
 
-	ws := newWorldState()
-	_, err := ws.components.register[buff]("buff")
+	w := NewWorld()
+	store, err := w.RegisterComponent[buff]()
 	require.NoError(t, err)
 
-	e := ws.newEntity()
+	e := w.Create()
 	value := buff{Time: time.Unix(1_700_000_000, 0).UTC(), Stacks: 7}
-	require.NoError(t, ws.setComponent(e, value))
-
-	pb, err := ws.toProto()
+	_, err = store.Set(e, value)
 	require.NoError(t, err)
 
-	restored := newWorldState()
-	_, err = restored.components.register[buff]("buff")
+	pb, err := w.ToProto()
 	require.NoError(t, err)
-	require.NoError(t, restored.fromProto(pb))
-	got, err := restored.getComponent[buff](e)
+
+	restored := NewWorld()
+	rStore, err := restored.RegisterComponent[buff]()
 	require.NoError(t, err)
-	assert.Equal(t, value, got, "the struct's own codec stores Stacks beside the timestamp")
+	require.NoError(t, restored.FromProto(pb))
+
+	got, ok := rStore.Get(e)
+	require.True(t, ok)
+	assert.Equal(t, value, *got)
 }

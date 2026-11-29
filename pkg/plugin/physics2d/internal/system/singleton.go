@@ -4,14 +4,19 @@ import (
 	"errors"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
+	physicscomp "github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 	"github.com/rotisserie/eris"
 )
 
 // ensurePhysicsSingleton creates the plugin singleton entity if none exists. Call from Init
 // and PreUpdate reconcile so snapshot restore (which may skip Init) still has persisted
 // ActiveContacts storage before the first physics step.
-func ensurePhysicsSingleton(singleton cardinal.Search) {
-	_, err := singleton.Iter().Single()
+func ensurePhysicsSingleton(
+	w *cardinal.World,
+	tag cardinal.Component[physicscomp.PhysicsSingletonTag],
+	activeContacts cardinal.Component[physicscomp.ActiveContacts],
+) {
+	_, _, _, err := cardinal.Query2(tag, activeContacts).Exact().Single()
 	if err == nil {
 		return
 	}
@@ -21,8 +26,10 @@ func ensurePhysicsSingleton(singleton cardinal.Search) {
 	}
 
 	if !errors.Is(err, cardinal.ErrSingleNoResult) {
-		panic(eris.Wrap(err, "physics2d: singleton.Iter().Single()"))
+		panic(eris.Wrap(err, "physics2d: singleton.Single()"))
 	}
 
-	singleton.Create()
+	eid := w.Create()
+	tag.Set(eid, physicscomp.PhysicsSingletonTag{})
+	activeContacts.Set(eid, physicscomp.ActiveContacts{})
 }

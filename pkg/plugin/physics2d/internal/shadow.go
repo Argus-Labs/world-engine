@@ -1,34 +1,54 @@
 package internal
 
 import (
-	"github.com/argus-labs/world-engine/pkg/immutable"
+	"slices"
+
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 )
 
 // ShapeSlice is the compound collider list carried by PhysicsBody2D, named here so the
-// reconciler's signatures read as shapes rather than as their generic spelling.
-type ShapeSlice = immutable.Slice[component.ColliderShape]
+// reconciler's signatures read as shapes rather than as their slice spelling.
+type ShapeSlice = []component.ColliderShape
 
-// ShadowState is a snapshot of the ECS physics components last applied to Box2D for one entity.
-// It is a plain struct copy: an immutable.Slice never writes to storage it shares, so a later edit
-// to the live components cannot reach the Shapes held here.
+// ShadowState is a deep snapshot of the ECS physics components last applied to Box2D for one
+// entity. Shapes and ChainPoints are cloned on capture so in-place mutations to live ECS
+// components are detected on the next reconcile tick.
 type ShadowState struct {
 	Transform   component.Transform2D
 	Velocity    component.Velocity2D
 	PhysicsBody component.PhysicsBody2D
 }
 
-// NewShadowState returns a shadow snapshot of the given components.
+// NewShadowState returns a deep shadow snapshot of the given components.
 func NewShadowState(
 	t component.Transform2D,
 	v component.Velocity2D,
 	pb component.PhysicsBody2D,
 ) ShadowState {
+	pb.Shapes = cloneShapes(pb.Shapes)
+
 	return ShadowState{
 		Transform:   t,
 		Velocity:    v,
 		PhysicsBody: pb,
 	}
+}
+
+func cloneShapes(shapes ShapeSlice) ShapeSlice {
+	if len(shapes) == 0 {
+		return nil
+	}
+
+	cloned := make(ShapeSlice, len(shapes))
+	for i, s := range shapes {
+		if len(s.ChainPoints) > 0 {
+			s.ChainPoints = slices.Clone(s.ChainPoints)
+		}
+
+		cloned[i] = s
+	}
+
+	return cloned
 }
 
 // TransformDiffers reports whether the live transform differs from the shadow.
@@ -74,7 +94,7 @@ func (s ShadowState) PhysicsDiffers(
 
 // shapesDeepEqual compares shape lists including shape order and chain geometry.
 func shapesDeepEqual(a, b ShapeSlice) bool {
-	return a.EqualFunc(b, colliderShapeDeepEqual)
+	return slices.EqualFunc(a, b, colliderShapeDeepEqual)
 }
 
 func colliderShapeDeepEqual(a, b component.ColliderShape) bool {
@@ -96,7 +116,7 @@ func colliderShapeDeepEqual(a, b component.ColliderShape) bool {
 	}
 
 	return polygonVerticesEqual(a, b) &&
-		immutable.Equal(a.ChainPoints, b.ChainPoints) &&
+		slices.Equal(a.ChainPoints, b.ChainPoints) &&
 		a.EdgeVertices == b.EdgeVertices
 }
 
@@ -124,7 +144,7 @@ func polygonVerticesEqual(a, b component.ColliderShape) bool {
 // geometry. Differences confined to sensor flag, friction, restitution, density, or filter
 // (category, mask, group) are not structural and can be applied with fixture setters.
 func ShapesStructuralEqual(a, b ShapeSlice) bool {
-	return a.EqualFunc(b, colliderShapeStructuralEqual)
+	return slices.EqualFunc(a, b, colliderShapeStructuralEqual)
 }
 
 func colliderShapeStructuralEqual(a, b component.ColliderShape) bool {
@@ -137,7 +157,7 @@ func colliderShapeStructuralEqual(a, b component.ColliderShape) bool {
 		vec2Equal(a.CapsuleCenter1, b.CapsuleCenter1) &&
 		vec2Equal(a.CapsuleCenter2, b.CapsuleCenter2) &&
 		polygonVerticesEqual(a, b) &&
-		immutable.Equal(a.ChainPoints, b.ChainPoints) &&
+		slices.Equal(a.ChainPoints, b.ChainPoints) &&
 		a.EdgeVertices == b.EdgeVertices
 }
 

@@ -77,17 +77,17 @@ func (rt *Runtime) CreateBody(
 // by entityID. shapeIndex is the index i in shapes. Local offsets and rotations are
 // applied so geometry defined in shape space is placed correctly in body space.
 func (rt *Runtime) AttachColliderFixtures(entityID cardinal.EntityID, shapes ShapeSlice) error {
-	if shapes.Len() == 0 {
+	if len(shapes) == 0 {
 		return errors.New("physics2d: collider has no shapes")
 	}
 
-	for i, sh := range shapes.All() {
+	for i, sh := range shapes {
 		if err := sh.Validate(); err != nil {
 			return fmt.Errorf("physics2d: shapes[%d]: %w", i, err)
 		}
 	}
 
-	for i, sh := range shapes.All() {
+	for i, sh := range shapes {
 		if err := rt.attachShape(entityID, i, sh); err != nil {
 			return fmt.Errorf("physics2d: shapes[%d]: %w", i, err)
 		}
@@ -228,8 +228,8 @@ func (rt *Runtime) attachShape(
 		rt.registerShape(entityID, shapeIndex, rt.World.CreatePolygonShape(bodyID, &def, &polygon))
 
 	case component.ShapeTypeStaticChain, component.ShapeTypeStaticChainLoop:
-		pts := make([]box2d.Vec2, 0, sh.ChainPoints.Len())
-		for p := range sh.ChainPoints.Values() {
+		pts := make([]box2d.Vec2, 0, len(sh.ChainPoints))
+		for _, p := range sh.ChainPoints {
 			v := shapePointToBodySpace(p, sh.LocalOffset, sh.LocalRotation)
 			pts = append(pts, box2d.Vec2{X: v.X, Y: v.Y})
 		}

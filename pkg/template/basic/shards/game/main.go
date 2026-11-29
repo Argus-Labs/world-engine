@@ -21,26 +21,47 @@ func main() {
 		panic(err.Error())
 	}
 
-	w.RegisterComponent[component.PlayerTag]()
-	w.RegisterComponent[component.Health]()
-	w.RegisterComponent[component.Gravestone]()
+	tags := w.RegisterComponent[component.PlayerTag]()
+	health := w.RegisterComponent[component.Health]()
+	gravestones := w.RegisterComponent[component.Gravestone]()
 
-	w.RegisterCommand[system.CreatePlayerCommand]()
-	w.RegisterCommand[system.AttackPlayerCommand]()
-	w.RegisterCommand[system.CallExternalCommand]()
+	createPlayer := w.RegisterCommand[system.CreatePlayerCommand]()
+	attackPlayer := w.RegisterCommand[system.AttackPlayerCommand]()
+	callExternal := w.RegisterCommand[system.CallExternalCommand]()
 
-	w.RegisterEvent[event.NewPlayer]()
-	w.RegisterEvent[event.PlayerDeath]()
+	newPlayerEvent := w.RegisterEvent[event.NewPlayer]()
+	playerDeathEvent := w.RegisterEvent[event.PlayerDeath]()
 
-	w.RegisterSystemEvent[systemevent.PlayerDeath]()
+	playerDeathSysEvent := w.RegisterSystemEvent[systemevent.PlayerDeath]()
 
-	w.RegisterSystem(&system.PlayerSpawnerSystem{}, cardinal.WithPhase(cardinal.Init))
+	w.RegisterSystem(&system.PlayerSpawnerSystem{
+		Tags:   tags,
+		Health: health,
+	}, cardinal.WithPhase(cardinal.Init))
 
-	w.RegisterSystem(&system.CreatePlayerSystem{})
-	w.RegisterSystem(&system.RegenSystem{})
-	w.RegisterSystem(&system.AttackPlayerSystem{})
-	w.RegisterSystem(&system.GraveyardSystem{})
-	w.RegisterSystem(&system.CallExternalSystem{MatchmakingWorld: otherworld.Matchmaking()})
+	w.RegisterSystem(&system.CreatePlayerSystem{
+		Tags:      tags,
+		Health:    health,
+		Commands:  createPlayer,
+		NewPlayer: newPlayerEvent,
+	})
+	w.RegisterSystem(&system.RegenSystem{
+		Health: health,
+	})
+	w.RegisterSystem(&system.AttackPlayerSystem{
+		Players:          cardinal.Query2(tags, health),
+		Commands:         attackPlayer,
+		PlayerDeath:      playerDeathEvent,
+		PlayerDeathEvent: playerDeathSysEvent,
+	})
+	w.RegisterSystem(&system.GraveyardSystem{
+		Gravestones:  gravestones,
+		PlayerDeaths: playerDeathSysEvent,
+	})
+	w.RegisterSystem(&system.CallExternalSystem{
+		Commands:         callExternal,
+		MatchmakingWorld: otherworld.Matchmaking(),
+	})
 
 	w.StartGame()
 }

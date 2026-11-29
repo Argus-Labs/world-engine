@@ -1,141 +1,101 @@
 # Go ECS (Entity Component System)
 
-A high-performance Entity Component System (ECS) implementation in Go, designed for efficient game development and simulation systems.
+A high-performance Entity Component System (ECS) implementation in Go, designed for deterministic
+game simulation and direct in-place component mutation.
 
 ## Architecture Overview
 
-This ECS implementation follows an archetype-based design pattern, optimized for cache-friendly data layouts and efficient component access. The system is built around several key concepts:
+This ECS stores each component type in its own stable-slot paged `Store[T]`, paired with a 2-level
+presence bitset for deterministic ascending-index iteration and fast multi-component queries:
 
 ```text
 World
 ├── ComponentManager
-│   ├── Component Registry (map[string]ComponentTypeID)
-│   └── Column Factory ([]func() any)
+│   ├── Component Registry (map[string]ComponentID)
+│   └── Store Factories ([]storeFactory)
 │
-├── Entity Table ([]entityRecord, one per index: archetype + generation)
+├── Entity Table ([]entityRecord, one per index: alive, generation, born, inline 64-bit mask)
+│   ├── Extra Masks (map[uint32]bitmap.Bitmap, lazy for component IDs >= 64)
 │   └── Free Indices ([]uint32, min-heap)
 │
-└── Archetypes ([]archetype)
-    └── archetype
-       ├── Component Type Bitmap
-       ├── Rows (sparseSet: entity index to row)
-       ├── Entities ([]EntityID, dense, one per row)
-       └── Columns ([]abstractColumn)
-           ├── Column<T1> ([]T1, one per row)
-           └── Column<T2> ([]T2, one per row)
+└── Component Stores ([]abstractStore, indexed by ComponentID)
+    └── Store[T]
+        ├── Slabs ([]*[64]T, stable addresses, freelist-recycled slots)
+        ├── Sparse Pages ([]*[1024]uint32, entity index -> slot)
+        └── 2-Level Presence Bitset
+            ├── bits ([]uint64, 64 entities per word)
+            └── summary ([]uint64, 1 bit per non-zero bits word = 4,096 entities)
 ```
 
 ### Core Components
 
 1. **World (`World`)**:
-   - The root container managing all ECS state
-   - Handles component type registration
-   - Manages entity lifecycle and component operations
-   - Maintains archetype organization
+   - Root container managing ECS state, system schedules, and system events.
+   - Registers component types via `RegisterComponent[T]() (*Store[T], error)` and looks them up
+     via `Store[T]() (*Store[T], error)`.
+   - Handles entity creation, destruction, liveness checks, reset, and protobuf snapshot round-trips.
 
 2. **Entities (entity table)**:
-   - `EntityID` is a `uint64`: the index in the low 32 bits and the generation in the high 32 bits
-   - The entity table holds one entry per index: the entity's archetype and the index's current
-     generation. A lookup checks both, so it is one read from one slice
-   - Destroying an entity advances its index's generation. An ID kept past that point resolves as
-     not found, like a destroyed entity, even after a new entity reuses the index
-   - Generations start at 1, so the zero ID is never valid
-   - At most 2^32 - 1 indices (0 to `maxEntityIndex`), the same limit as before generations
-   - Freed indices are reused smallest first (a min-heap), so IDs depend only on the operations, not
-     on the order entities were freed. Replays and restores produce the same IDs
-   - A generation that passes its maximum wraps back to 1, skipping zero. An old ID can then match
-     again only after its index has been reused 2^32 - 1 times
-   - A snapshot stores every index's generation. Restore rebuilds the free indices from them, so IDs
-     taken before a snapshot are still valid (or still stale) after restore
-   - A world reset restarts generations, so a reset world issues the same IDs as a new one
+   - `EntityID` is a `uint64`: the index in the low 32 bits and the generation in the high 32 bits.
+   - Each index stores its current `generation`, `alive` flag, `born` epoch (for iteration safety
+     across same-index reuse), and an inline `uint64` mask for component IDs 0–63 (with a lazy
+     overflow bitmap for IDs >= 64).
+   - Destroying an entity clears only the stores set in its component mask, increments its
+     generation, and pushes its index onto a min-heap so freed indices are reused smallest-first.
+   - Generations start at 1 (so the zero ID is never valid) and wrap back to 1 on overflow.
+   - Snapshots store every index's generation. Restore rebuilds the free heap and atomically swaps
+     store data in place so existing `*Store[T]` handles remain valid across reset and restore.
 
-3. **Components**:
-   - Pure data containers attachable to entities
-   - Implements the `Component` interface
-   - Must provide a unique string identifier via `Name()`
-   - Registered with the world before use
-   - Stored in type-safe columns within archetypes
+3. **Stable-Slot Component Stores (`Store[T]`)**:
+   - Component values live in fixed-size `[64]T` slabs allocated on demand and recycled via a
+     per-store freelist. Values never move on add, remove, or growth.
+   - `Get(eid)` returns `(*T, bool)` directly into the slab so callers mutate component fields in
+     place without calling `Set` again. Pointers stay valid across entity creation, other entities'
+     destruction, and adding/removing other components.
+   - Removing a component or destroying an entity immediately zeroes the vacated slab slot so GC can
+     reclaim strings, slices, maps, or pointers.
+   - Paged `[1024]uint32` sparse tables map entity indices to slab slots while allocating only for
+     populated entity-index ranges.
 
-4. **Archetypes**:
-   - Groups entities sharing the same component types
-   - Uses bitmap-based component type tracking
-   - Enables efficient component operations and queries
-   - Automatically managed during entity mutations
-
-5. **Columns**:
-   - Type-safe component storage, one column per component type in the archetype
-   - Hold only component data. Row i of every column belongs to the entity in row i of the
-     archetype's entities
-
-### Key Design Features
-
-1. **Sparse Set Pattern**:
-   - Each archetype is a sparse set: `rows` is the sparse array (entity index to row), and
-     `entities` plus the columns are the dense arrays
-   - Removing an entity moves the last row into its place, so the dense arrays stay packed and
-     iteration touches only live entities
-   - The entity table is not a sparse set. It only answers which archetype an entity is in, so it
-     is one array indexed by entity index, with no dense half. Iteration already happens per
-     archetype
-
-2. **Type Safety**:
-   - Compile-time type checking for components
-   - Generic implementations for type-safe operations
-   - Clear error handling for runtime safety
-   - Strong typing for component registration
-
-3. **Memory Efficiency**:
-   - Component data stored contiguously
-   - Entity ID recycling
-   - Sparse storage for component data
-   - Bitmap-based type tracking
-   - Cache-friendly data layouts
-
-4. **Performance Optimizations**:
-   - O(1) component access
-   - Efficient entity creation and deletion
-   - Fast iteration over components
-   - Cache-coherent data structures
-   - Minimal runtime overhead
-
-## Internal Typed Operations
-
-Component access belongs to `worldState` through `setComponent`, `getComponent[T]`,
-and `removeComponent[T]`. Component and system-event managers use `register[T](name)`
-to create storage for the selected type. Callers no longer supply factories.
-
-System-event managers expose `enqueue(event)` and `get[T](name)`. The model tests use
-these same typed methods. The shared queue interface only supports clearing and
-checking lengths across event types. Component column factories remain necessary
-for creating archetypes and restoring snapshots from runtime component IDs.
+4. **2-Level Bitset Queries (`QuerySpec`, `Iter2`–`Iter4`)**:
+   - Every `Store[T]` maintains `bits` and `summary` bitsets indexed by entity index.
+   - Multi-component queries intersect `summary` words first (skipping 4,096 absent entities per
+     instruction), then intersect `bits` words (64 entities per instruction), yielding entities in
+     deterministic ascending index order.
+   - Iteration snapshots matched bitset words onto a 16-word stack buffer (1,024 entities with zero
+     allocations, falling back to a `sync.Pool` for larger worlds) and uses a version check so
+     structural mutations during iteration safely re-validate remaining entities without missing or
+     double-visiting any entity.
 
 ## Usage Example
 
 ```go
-// Define a component
+// Define a component (Name() is optional; defaults to the Go type name)
 type Position struct{ X, Y float32 }
-func (Position) Name() string { return "Position" }
 
 // Create a world and register components
 world := ecs.NewWorld()
-world.RegisterComponent[Position]()
+pos, err := world.RegisterComponent[Position]()
 
 // Create an entity and attach a component
 entity := world.Create()
-world.Set(entity, Position{X: 1, Y: 2})
+p, err := pos.Set(entity, Position{X: 1, Y: 2})
 
-// Modify components
-world.Set(entity, Position{X: 3, Y: 4})
+// Mutate directly in place without calling Set
+p.X = 3
 
 // Query components
-pos, err := world.Get[Position](entity)
-if err != nil {
-    // Handle error
+if p, ok := pos.Get(entity); ok {
+    p.Y = 4
 }
 
-// Remove components
-world.Remove[Position](entity)
+// Iterate all entities with Position
+for eid, p := range pos.All() {
+    p.X += 1
+    _ = eid
+}
 
-// Destroy entities
+// Remove component or destroy entity
+_ = pos.Remove(entity)
 world.Destroy(entity)
 ```

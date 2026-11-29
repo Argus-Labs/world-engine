@@ -3,8 +3,8 @@ package component
 import (
 	"errors"
 	"fmt"
+	"slices"
 
-	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/goccy/go-json"
 )
 
@@ -77,11 +77,11 @@ type PhysicsBody2D struct {
 	Bullet          bool     `json:"bullet"`
 	FixedRotation   bool     `json:"fixed_rotation"`
 
-	Shapes immutable.Slice[ColliderShape] `json:"shapes"`
+	Shapes []ColliderShape `json:"shapes"`
 }
 
 // NewPhysicsBody2D returns a PhysicsBody2D with the given body type, Box2D-compatible defaults
-// (Active=true, Awake=true, SleepingAllowed=true, GravityScale=1), and the provided shapes.
+// (Active=true, Awake=true, SleepingAllowed=true, GravityScale=1), and a copy of the provided shapes.
 func NewPhysicsBody2D(bodyType BodyType, shapes ...ColliderShape) PhysicsBody2D {
 	return PhysicsBody2D{
 		BodyType:        bodyType,
@@ -89,7 +89,7 @@ func NewPhysicsBody2D(bodyType BodyType, shapes ...ColliderShape) PhysicsBody2D 
 		Active:          true,
 		Awake:           true,
 		SleepingAllowed: true,
-		Shapes:          immutable.SliceOf(shapes...),
+		Shapes:          slices.Clone(shapes),
 	}
 }
 
@@ -126,7 +126,7 @@ func (p *PhysicsBody2D) UnmarshalJSON(data []byte) error {
 		SleepingAllowed: true,
 		Bullet:          aux.Bullet,
 		FixedRotation:   aux.FixedRotation,
-		Shapes:          immutable.SliceOf(aux.Shapes...),
+		Shapes:          aux.Shapes,
 	}
 	if aux.GravityScale != nil {
 		p.GravityScale = *aux.GravityScale
@@ -170,11 +170,11 @@ func (p PhysicsBody2D) Validate() error {
 		return fmt.Errorf("physics_body_2d.gravity_scale: must be finite, got %v", p.GravityScale)
 	}
 
-	if p.Shapes.Len() == 0 {
+	if len(p.Shapes) == 0 {
 		return errors.New("physics_body_2d.shapes: at least one ColliderShape is required")
 	}
 
-	for i, shape := range p.Shapes.All() {
+	for i, shape := range p.Shapes {
 		if err := shape.Validate(); err != nil {
 			return fmt.Errorf("physics_body_2d.shapes[%d]: %w", i, err)
 		}

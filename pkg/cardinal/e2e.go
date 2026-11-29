@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/command"
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/event"
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/schema"
 	"github.com/argus-labs/world-engine/pkg/micro"
@@ -216,8 +215,8 @@ func newE2EFixture(t *testing.T, setup E2ESetupFunc) *e2eFixture {
 	// "no responders" and drown useful signal in log noise.
 	w.events.RegisterHandler(event.KindInterShardCommand, func(_ context.Context, evt event.Event) error {
 		assert.Equal(t, event.KindInterShardCommand, evt.Kind, "nats: received wrong event kind")
-		isc, ok := evt.Payload.(command.Command)
-		assert.True(t, ok, "nats: ISC payload is %T, want command.Command", evt.Payload)
+		isc, ok := evt.Payload.(event.EncodedPayload)
+		assert.True(t, ok, "nats: ISC payload is %T, want event.EncodedPayload", evt.Payload)
 
 		if ok {
 			assert.NotEmpty(t, isc.Name, "nats: inter-shard command has empty name")
@@ -252,10 +251,8 @@ func (f *e2eFixture) randCommand(t *testing.T, rng *rand.Rand, name string) *isc
 
 	val := reflect.New(f.cmdTypes[name]).Elem()
 	fillRandom(rng, val, f.world.world.LiveEntityIDs())
-	p, ok := reflect.TypeAssert[command.Payload](val)
-	require.True(t, ok, "type assertion to command.Payload failed for %q", name)
 
-	payload, err := schema.Serialize(p)
+	payload, err := schema.Serialize(val.Interface())
 	require.NoError(t, err)
 
 	return &iscv1.Command{

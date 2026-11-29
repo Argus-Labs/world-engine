@@ -13,6 +13,53 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type harnessHandles struct {
+	tags         cardinal.Component[harnessTag]
+	transforms   cardinal.Component[physics.Transform2D]
+	velocities   cardinal.Component[physics.Velocity2D]
+	bodies       cardinal.Component[physics.PhysicsBody2D]
+	contactBegin cardinal.SystemEvent[physics.ContactBeginEvent]
+	contactEnd   cardinal.SystemEvent[physics.ContactEndEvent]
+	triggerBegin cardinal.SystemEvent[physics.TriggerBeginEvent]
+	triggerEnd   cardinal.SystemEvent[physics.TriggerEndEvent]
+	spawned      cardinal.QuadQuery[harnessTag, physics.Transform2D, physics.Velocity2D, physics.PhysicsBody2D]
+}
+
+func harnessHandlesOf(w *cardinal.World) harnessHandles {
+	tags := w.Component[harnessTag]()
+	transforms := w.Component[physics.Transform2D]()
+	velocities := w.Component[physics.Velocity2D]()
+	bodies := w.Component[physics.PhysicsBody2D]()
+
+	return harnessHandles{
+		tags:         tags,
+		transforms:   transforms,
+		velocities:   velocities,
+		bodies:       bodies,
+		contactBegin: w.SystemEvent[physics.ContactBeginEvent](),
+		contactEnd:   w.SystemEvent[physics.ContactEndEvent](),
+		triggerBegin: w.SystemEvent[physics.TriggerBeginEvent](),
+		triggerEnd:   w.SystemEvent[physics.TriggerEndEvent](),
+		spawned:      cardinal.Query4(tags, transforms, velocities, bodies),
+	}
+}
+
+func spawnBody(
+	w *cardinal.World,
+	role string,
+	t physics.Transform2D,
+	v physics.Velocity2D,
+	pb physics.PhysicsBody2D,
+) cardinal.EntityID {
+	id := w.Create()
+	w.Component[harnessTag]().Set(id, harnessTag{Role: role})
+	w.Component[physics.Transform2D]().Set(id, t)
+	w.Component[physics.Velocity2D]().Set(id, v)
+	w.Component[physics.PhysicsBody2D]().Set(id, pb)
+
+	return id
+}
+
 // makeWorld creates a Cardinal world at 60 Hz with the physics plugin installed, returning the
 // world and the registered plugin instance (queries and Reset are methods on it).
 // World gravity is set from gravity; plugin tick rate matches the world tick rate.

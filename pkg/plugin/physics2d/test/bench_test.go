@@ -86,22 +86,22 @@ func stepBenchScene(b *testing.B, n, workers int) {
 	w, _ := benchWorld(b, physics.Vec2{X: 0, Y: -10}, workers)
 	bodyCount := n
 
-	w.RegisterSystem(&stepBenchSystem{run: func(w *cardinal.World) {
+	w.AddSystem(func(w *cardinal.World) {
 		if w.TickHeight() != 0 {
 			return
 		}
 		// Static floor.
-		row := w.Create[spawnArchetype]()
-		row.Set(harnessTag{Role: "floor"})
-		row.Set(physics.Transform2D{Position: physics.Vec2{X: 0, Y: -5}})
-		row.Set(physics.Velocity2D{})
-		row.Set(newRigid(physics.BodyTypeStatic, physics.ColliderShape{
-			ShapeType:    physics.ShapeTypeBox,
-			HalfExtents:  physics.Vec2{X: 200, Y: 1},
-			Friction:     0.5,
-			CategoryBits: 0xFFFF,
-			MaskBits:     0xFFFF,
-		}))
+		spawnBody(w, "floor",
+			physics.Transform2D{Position: physics.Vec2{X: 0, Y: -5}},
+			physics.Velocity2D{},
+			newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+				ShapeType:    physics.ShapeTypeBox,
+				HalfExtents:  physics.Vec2{X: 200, Y: 1},
+				Friction:     0.5,
+				CategoryBits: 0xFFFF,
+				MaskBits:     0xFFFF,
+			}),
+		)
 
 		// Spawn N dynamic circles in a grid above the floor.
 		cols := int(math.Ceil(math.Sqrt(float64(bodyCount))))
@@ -111,21 +111,21 @@ func stepBenchScene(b *testing.B, n, workers int) {
 			x := float64(col)*2.0 - float64(cols)
 			y := float64(rowIdx)*2.0 + 5.0
 
-			r := w.Create[spawnArchetype]()
-			r.Set(harnessTag{Role: "ball"})
-			r.Set(physics.Transform2D{Position: physics.Vec2{X: x, Y: y}})
-			r.Set(physics.Velocity2D{})
-			r.Set(newRigid(physics.BodyTypeDynamic, physics.ColliderShape{
-				ShapeType:    physics.ShapeTypeCircle,
-				Radius:       0.5,
-				Density:      1,
-				Friction:     0.3,
-				Restitution:  0.2,
-				CategoryBits: 0xFFFF,
-				MaskBits:     0xFFFF,
-			}))
+			spawnBody(w, "ball",
+				physics.Transform2D{Position: physics.Vec2{X: x, Y: y}},
+				physics.Velocity2D{},
+				newRigid(physics.BodyTypeDynamic, physics.ColliderShape{
+					ShapeType:    physics.ShapeTypeCircle,
+					Radius:       0.5,
+					Density:      1,
+					Friction:     0.3,
+					Restitution:  0.2,
+					CategoryBits: 0xFFFF,
+					MaskBits:     0xFFFF,
+				}),
+			)
 		}
-	}}, cardinal.WithPhase(cardinal.Init))
+	}, cardinal.WithPhase(cardinal.Init))
 
 	initCardinalECS(w)
 	// Warm up: let bodies settle a bit.
@@ -251,26 +251,20 @@ func gridSpawnSystem(count int) *gridSpawnFixture {
 			x := float64(col)*spacing - float64(cols)*spacing/2
 			y := float64(rowIdx)*spacing - float64(cols)*spacing/2
 
-			r := w.Create[spawnArchetype]()
-			r.Set(harnessTag{Role: "grid"})
-			r.Set(physics.Transform2D{Position: physics.Vec2{X: x, Y: y}})
-			r.Set(physics.Velocity2D{})
-			r.Set(newRigid(physics.BodyTypeStatic, physics.ColliderShape{
-				ShapeType:    physics.ShapeTypeCircle,
-				Radius:       1.0,
-				Friction:     0.3,
-				CategoryBits: 0xFFFF,
-				MaskBits:     0xFFFF,
-			}))
+			spawnBody(w, "grid",
+				physics.Transform2D{Position: physics.Vec2{X: x, Y: y}},
+				physics.Velocity2D{},
+				newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+					ShapeType:    physics.ShapeTypeCircle,
+					Radius:       1.0,
+					Friction:     0.3,
+					CategoryBits: 0xFFFF,
+					MaskBits:     0xFFFF,
+				}),
+			)
 		}
 	}}
 }
-
-type stepBenchSystem struct {
-	run func(w *cardinal.World)
-}
-
-func (s *stepBenchSystem) Run(w *cardinal.World) { s.run(w) }
 
 type gridSpawnFixture struct {
 	run func(w *cardinal.World)
