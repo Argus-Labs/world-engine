@@ -15,11 +15,8 @@ import (
 )
 
 const (
-	DefaultTimeFormat           = "15:04:05.000"
-	DefaultCallerSkipFrameCount = 3 // set to 3 because logger wrapped in logger.go
-
-	NoColor   = true
-	UseCaller = false // for developer, if you want to expose line of code of caller
+	DefaultTimeFormat = "15:04:05.000"
+	NoColor           = true
 )
 
 // syncBuffer is a thread-safe wrapper around [bytes.Buffer].
@@ -62,31 +59,15 @@ var (
 	slogLogger *slog.Logger
 )
 
-//nolint:gochecknoinits // Common package init, should self init as it shouldn't have dependencies..
+//nolint:gochecknoinits // Common package init, redirects zerolog output into the in-memory log buffer
 func init() {
-	var (
-		lgr zerolog.Logger
-	)
-
 	zerolog.TimeFieldFormat = DefaultTimeFormat
-	zerolog.CallerSkipFrameCount = DefaultCallerSkipFrameCount
 
-	var writers zerolog.LevelWriter
-
-	consoleWriter := zerolog.ConsoleWriter{
+	log.Logger = zerolog.New(zerolog.ConsoleWriter{
 		Out:        logBuffer,
 		NoColor:    NoColor,
 		TimeFormat: DefaultTimeFormat,
-	}
-	writers = zerolog.MultiLevelWriter(consoleWriter)
-
-	lgr = zerolog.New(writers)
-
-	if UseCaller {
-		lgr = lgr.With().Caller().Logger()
-	}
-
-	log.Logger = lgr
+	})
 
 	slogLogger = slog.New(zerologHandler{})
 }
@@ -117,16 +98,50 @@ func (h zerologHandler) Handle(_ context.Context, r slog.Record) error {
 
 	evt = evt.Timestamp()
 	for _, a := range h.attrs {
-		evt = evt.Interface(a.Key, a.Value.Any())
+		evt = appendSlogAttr(evt, a)
 	}
 
 	r.Attrs(func(a slog.Attr) bool {
-		evt = evt.Interface(a.Key, a.Value.Any())
+		evt = appendSlogAttr(evt, a)
 		return true
 	})
 	evt.Msg(r.Message)
 
 	return nil
+}
+
+// appendSlogAttr encodes an [slog.Attr] onto a zerolog event without letting
+// errors marshal as `{}` through encoding/json.
+func appendSlogAttr(evt *zerolog.Event, a slog.Attr) *zerolog.Event {
+	if a.Equal(slog.Attr{}) {
+		return evt
+	}
+
+	v := a.Value.Resolve()
+	if err, ok := v.Any().(error); ok {
+		return evt.AnErr(a.Key, err)
+	}
+
+	switch v.Kind() {
+	case slog.KindString:
+		return evt.Str(a.Key, v.String())
+	case slog.KindInt64:
+		return evt.Int64(a.Key, v.Int64())
+	case slog.KindUint64:
+		return evt.Uint64(a.Key, v.Uint64())
+	case slog.KindFloat64:
+		return evt.Float64(a.Key, v.Float64())
+	case slog.KindBool:
+		return evt.Bool(a.Key, v.Bool())
+	case slog.KindDuration:
+		return evt.Dur(a.Key, v.Duration())
+	case slog.KindTime:
+		return evt.Time(a.Key, v.Time())
+	case slog.KindAny, slog.KindGroup, slog.KindLogValuer:
+		return evt.Interface(a.Key, v.Any())
+	default:
+		return evt.Interface(a.Key, v.Any())
+	}
 }
 
 func (h zerologHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
@@ -153,10 +168,9 @@ func SetVerboseMode(verbose bool) {
 	verboseMode.Store(verbose)
 }
 
-// PrintLogs print all stacked log.
+// PrintLogs prints all collected logs when verbose mode is enabled.
 func PrintLogs() {
 	if verboseMode.Load() {
-		// Extract the logs from the buffer and print them
 		logs := logBuffer.String()
 		if len(logs) > 0 {
 			fmt.Println()

@@ -2,18 +2,16 @@ package root
 
 import (
 	"context"
-	"os"
 	"slices"
 
 	"github.com/rotisserie/eris"
 
 	"github.com/argus-labs/world-engine/cli/internal/dependency"
-	"github.com/argus-labs/world-engine/cli/internal/logger"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 	"github.com/argus-labs/world-engine/cli/internal/tui/component/phasebox"
 	"github.com/argus-labs/world-engine/cli/pkg/docker"
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
-	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
+	"github.com/argus-labs/world-engine/cli/pkg/local"
 )
 
 // BuildCmd builds Cardinal shard images without starting any containers.
@@ -26,68 +24,41 @@ type BuildCmd struct {
 }
 
 func (c *BuildCmd) Run(ctx context.Context) error {
-	if err := dependency.Check(
-		dependency.Go,
-		dependency.Git,
-		dependency.Docker,
-		dependency.DockerDaemon,
-	); err != nil {
-		return err
-	}
-
 	telemetry.PosthogCaptureEvent("build-cardinal-command", map[string]any{
 		"debug": c.Debug,
 		"shard": c.Shard,
 	})
 
-	cwd, err := os.Getwd()
-	if err != nil {
-		return eris.Wrap(err, "failed to get current directory")
-	}
-
-	return docker.WithClient(cwd, c.Debug, &docker.ClientOptions{Logger: logger.Slog()},
-		func(cfg *service.Config, dockerClient *docker.Client) error {
-			services := service.GetServices(cfg, service.CardinalShardsFirst)
-			dockerServices := dockerClient.ResolveServices(services...)
-
-			if c.Shard != "" {
-				if !slices.ContainsFunc(cfg.WorldToml.Shards, func(s worldtoml.Shard) bool {
-					return s.ID == c.Shard
-				}) {
-					return eris.Errorf("shard %q not found in world.toml", c.Shard)
-				}
-
-				wantImage := service.CardinalShardImageName(cfg.Project, c.Shard)
-				filtered := make([]service.Service, 0, 1)
-
-				for _, s := range dockerServices {
-					if s.Image == wantImage {
-						filtered = append(filtered, s)
-					}
-				}
-
-				dockerServices = filtered
+	return withWorldRuntime(ctx, worldRuntimeOpts{
+		deps:  []dependency.Dependency{dependency.Go, dependency.Git, dependency.Docker, dependency.DockerDaemon},
+		debug: c.Debug,
+	}, func(_ *local.Runtime, cfg *service.Config, dockerClient *docker.Client) error {
+		var dockerServices []service.Service
+		if c.Shard != "" {
+			dockerServices = service.ShardBuildServices(cfg, c.Shard)
+			if len(dockerServices) == 0 {
+				return eris.Errorf("shard %q not found in world.toml", c.Shard)
 			}
+		} else {
+			dockerServices = append(service.ShardBuildServices(cfg), service.SourceGameServices(cfg)...)
+		}
 
-			if !slices.ContainsFunc(dockerServices, docker.IsCardinalService) {
-				return eris.New("no Cardinal shards found in this project")
-			}
+		if !slices.ContainsFunc(dockerServices, docker.IsCardinalService) {
+			return eris.New("no Cardinal shards found in this project")
+		}
 
-			dash := phasebox.Start(ctx, c.Progress)
-			defer dash.Complete()
+		dash := phasebox.Start(ctx, c.Progress)
+		defer dash.Complete()
 
-			return buildShards(ctx, dash, dockerClient, dockerServices)
-		},
-	)
+		return buildShards(ctx, dash, dockerClient, dockerServices)
+	})
 }
 
 // buildShards pulls build dependencies then builds every shard image. BuildKit
 // needs the FROM images already cached, so the pull must precede the build —
 // on a cold Docker cache the build otherwise fails with "no active sessions".
-// Mirrors [world start] and [world reload]; the build path has no platform
-// images, so extraImageRefs is nil. Only Cardinal services get pulled, since
-// the full list also holds NATS and image-kind services that have no FROM
-// image to pre-cache.
+// Only Cardinal/source-built services get pulled, so NATS/image-kind platform
+// services are never pre-pulled by the CI-only build command.
 func buildShards(
 	ctx context.Context,
 	dash *phasebox.Dashboard,
@@ -97,7 +68,7 @@ func buildShards(
 	buildServices := slices.DeleteFunc(slices.Clone(dockerServices), func(s service.Service) bool {
 		return !docker.IsCardinalService(s)
 	})
-	if err := pullBuildDeps(ctx, dash, b, buildServices, nil); err != nil {
+	if err := pullBuildDeps(ctx, dash, b, buildServices); err != nil {
 		return err
 	}
 

@@ -3,16 +3,12 @@ package root
 import (
 	"context"
 	"fmt"
-	"os"
-	"slices"
 	"time"
 
 	"github.com/rotisserie/eris"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/argus-labs/world-engine/cli/internal/dependency"
 	errorspkg "github.com/argus-labs/world-engine/cli/internal/errors"
-	"github.com/argus-labs/world-engine/cli/internal/logger"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 	"github.com/argus-labs/world-engine/cli/internal/tui/component/phasebox"
 	"github.com/argus-labs/world-engine/cli/pkg/docker"
@@ -33,33 +29,14 @@ func (c *ReloadCmd) Run(ctx context.Context) error {
 		"instances": c.Instances,
 	})
 
-	deps := []dependency.Dependency{dependency.Git, dependency.Docker, dependency.DockerDaemon}
-	if err := dependency.Check(deps...); err != nil {
-		return err
-	}
-
-	cwd, err := os.Getwd()
-	if err != nil {
-		return eris.Wrap(err, "failed to get current directory")
-	}
-
-	return docker.WithClient(cwd, c.Debug, &docker.ClientOptions{Logger: logger.Slog()},
-		func(cfg *service.Config, dockerClient *docker.Client) error {
-			// Reload covers shards only; path-kind [[services]] rebuild on `world start`.
-			rt := local.New(dockerClient, cfg)
-
-			running, err := rt.IsRunning(ctx)
-			if err != nil {
-				return err
-			}
-
-			if !running {
-				return eris.New("world is not running — start it with `world start`")
-			}
-
-			return reloadShards(ctx, rt, dockerClient, cfg, c.Instances, c.Purge)
-		},
-	)
+	return withWorldRuntime(ctx, worldRuntimeOpts{
+		deps:           []dependency.Dependency{dependency.Git, dependency.Docker, dependency.DockerDaemon},
+		debug:          c.Debug,
+		requireRunning: true,
+	}, func(rt *local.Runtime, cfg *service.Config, dockerClient *docker.Client) error {
+		// Reload covers shards only; path-kind [[services]] rebuild on `world start`.
+		return reloadShards(ctx, rt, dockerClient, cfg, c.Instances, c.Purge)
+	})
 }
 
 // reloadShards builds the targeted shards and recreates their containers. Shared
@@ -78,15 +55,13 @@ func reloadShards(
 		return err
 	}
 
-	targetIDs := targets.shardIDs
 	// This process does not serve the edge; the one that does built its routes from the
 	// world.toml it started with, so refuse a layout it would misroute.
 	if err := rt.CheckLayout(ctx); err != nil {
 		return err
 	}
 
-	services := dockerClient.ResolveServices(service.GetServices(cfg, service.CardinalShardsFirst)...)
-	dockerServices := filterCardinalServicesByID(services, cfg, targetIDs)
+	dockerServices := service.ShardBuildServices(cfg, targets.shardIDs...)
 
 	// One dashboard spans every box this reload opens (Image Pull, Build,
 	// optionally Purge, Shards) through a single bubbletea program, so
@@ -94,7 +69,7 @@ func reloadShards(
 	dash := phasebox.Start(ctx, progressForTerminal())
 	defer dash.Complete()
 
-	if err := pullBuildDeps(ctx, dash, dockerClient, dockerServices, nil); err != nil {
+	if err := pullBuildDeps(ctx, dash, dockerClient, dockerServices); err != nil {
 		return err
 	}
 
@@ -110,51 +85,36 @@ func reloadShards(
 // without a running daemon; *docker.Client satisfies it.
 type shardBuilder interface {
 	ImagesToPull(ctx context.Context, services []service.Service) []string
-	RefsToPull(ctx context.Context, refs []string) []string
 	PullImages(ctx context.Context, services []service.Service, progress func(docker.Progress)) error
-	PullImageRefs(ctx context.Context, refs []string, progress func(docker.Progress)) error
 	BuildCardinalImages(ctx context.Context, services []service.Service, progress func(docker.Progress)) error
 }
 
-// pullBuildDeps pulls shard base images and extraImageRefs in one "Image Pull" box.
+// pullBuildDeps pulls any missing or :latest images required by services in one "Image Pull" box.
 func pullBuildDeps(
 	ctx context.Context,
 	dash *phasebox.Dashboard,
 	dockerClient shardBuilder,
-	dockerServices []service.Service,
-	extraImageRefs []string,
+	services []service.Service,
 ) error {
-	// Dry-run both lists first: everything cached (the common case on repeat
-	// runs) means there's nothing to show — skip the box entirely instead of
-	// opening one that just collapses instantly to "0 image(s) pulled (0s)".
-	toPull := dockerClient.ImagesToPull(ctx, dockerServices)
-	toPullRefs := dockerClient.RefsToPull(ctx, extraImageRefs)
+	// Dry-run first: everything cached (the common case on repeat runs) means
+	// there's nothing to show — skip the box entirely instead of opening one
+	// that collapses instantly to "0 image(s) pulled (0s)".
+	toPull := dockerClient.ImagesToPull(ctx, services)
+	if len(toPull) == 0 {
+		return nil
+	}
 
-	if len(toPull) > 0 || len(toPullRefs) > 0 {
-		if err := dash.Run("Image Pull",
-			func(ctx context.Context, sess phasebox.Session) error {
-				g, gctx := errgroup.WithContext(ctx)
-				// Pre-pull build dependencies: BuildKit needs the FROM image already
-				// cached, or a fresh machine's first build fails with "no active sessions".
-				g.Go(func() error {
-					return dockerClient.PullImages(gctx, dockerServices, phasebox.PullProgress(sess))
-				})
-
-				if len(extraImageRefs) > 0 {
-					g.Go(func() error {
-						return dockerClient.PullImageRefs(gctx, extraImageRefs, phasebox.PullProgress(sess))
-					})
-				}
-
-				return g.Wait()
-			},
-			func(elapsed time.Duration) string {
-				total := len(toPull) + len(toPullRefs)
-				return fmt.Sprintf("%d image(s) pulled (%s)", total, elapsed.Round(time.Second))
-			},
-		); err != nil {
-			return eris.Wrap(err, "pull build dependencies")
-		}
+	if err := dash.Run("Image Pull",
+		func(ctx context.Context, sess phasebox.Session) error {
+			// Pre-pull build dependencies: BuildKit needs the FROM image already
+			// cached, or a fresh machine's first build fails with "no active sessions".
+			return dockerClient.PullImages(ctx, services, phasebox.PullProgress(sess))
+		},
+		func(elapsed time.Duration) string {
+			return fmt.Sprintf("%d image(s) pulled (%s)", len(toPull), elapsed.Round(time.Second))
+		},
+	); err != nil {
+		return eris.Wrap(err, "pull build dependencies")
 	}
 
 	return nil
@@ -185,11 +145,6 @@ func deployShardImages(
 ) error {
 	targetIDs := targets.shardIDs
 
-	deployShards := make([]local.DeployShard, 0, len(targetIDs))
-	for _, id := range targetIDs {
-		deployShards = append(deployShards, local.DeployShard{ID: id})
-	}
-
 	// Purge each shard independently. Redeploy still runs after purge errors so
 	// a failed wipe does not leave the shard undeployed.
 	var purgeErr error
@@ -208,9 +163,17 @@ func deployShardImages(
 				var errs []error
 
 				for _, shardID := range targetIDs {
-					if err := purgeAndRedeploy(ctx, sess, rt, shardID, instancesByShard[shardID]); err != nil {
+					err := rt.PurgeShard(ctx, shardID, instancesByShard[shardID], func(step string) {
+						sess.UpsertRow(shardID, shardID, step, phasebox.Active)
+					})
+					if err != nil {
+						sess.Fail(shardID, shardID, err)
 						errs = append(errs, err)
+
+						continue
 					}
+
+					sess.UpsertRow(shardID, shardID, "", phasebox.Done)
 				}
 
 				return errorspkg.JoinFailures(errs...)
@@ -228,7 +191,7 @@ func deployShardImages(
 	// the one worth reporting.
 	shardsErr := dash.Run("Shards",
 		func(ctx context.Context, sess phasebox.Session) error {
-			return rollShards(ctx, sess, rt, targets, deployShards, purgeErr == nil)
+			return rollShards(ctx, sess, rt, targets, targetIDs, purgeErr == nil)
 		},
 		func(elapsed time.Duration) string {
 			return fmt.Sprintf("reloaded %d shard(s) (%s)", len(targetIDs), elapsed.Round(time.Second))
@@ -236,40 +199,6 @@ func deployShardImages(
 	)
 	// Both halves' failures; a Ctrl+C'd half can't hide the other's.
 	return errorspkg.JoinFailures(eris.Wrap(purgeErr, "purge shard state"), shardsErr)
-}
-
-// purgeAndRedeploy removes the shard's containers and wipes the selected instances'
-// state; the following rollShards brings it back on the new image.
-func purgeAndRedeploy(
-	ctx context.Context, sess phasebox.Session, rt *local.Runtime,
-	shardID string, instanceIDs []string,
-) error {
-	sess.UpsertRow(shardID, shardID, "undeploying", phasebox.Active)
-
-	if err := rt.UndeployShard(ctx, shardID); err != nil {
-		sess.Fail(shardID, shardID, err)
-		return eris.Wrapf(err, "undeploy shard %s for purge", shardID)
-	}
-
-	var errs []error
-
-	for _, instanceID := range instanceIDs {
-		sess.UpsertRow(shardID, shardID, fmt.Sprintf("wiping state for %s", instanceID), phasebox.Active)
-
-		if err := rt.PurgeShardState(ctx, instanceID); err != nil {
-			errs = append(errs, eris.Wrapf(err, "wipe state for shard %s", instanceID))
-		}
-	}
-
-	// rollShards recreates the containers right after, so nothing redeploys here.
-	if err := errorspkg.JoinFailures(errs...); err != nil {
-		sess.Fail(shardID, shardID, err)
-		return err
-	}
-
-	sess.UpsertRow(shardID, shardID, "", phasebox.Done)
-
-	return nil
 }
 
 // shardRoller is the subset of *local.Runtime that rollShards drives: pruning
@@ -289,7 +218,7 @@ func rollShards(
 	sess phasebox.Session,
 	rt shardRoller,
 	targets reloadTargets,
-	deployShards []local.DeployShard,
+	shardIDs []string,
 	waitReady bool,
 ) error {
 	// Reload only rolls its targets, so nothing else reconciles the instance set.
@@ -297,12 +226,12 @@ func rollShards(
 		return eris.Wrap(err, "prune orphaned shards")
 	}
 
-	for _, s := range deployShards {
-		sess.UpsertRow(s.ID, s.ID, "recreating containers", phasebox.Active)
+	for _, id := range shardIDs {
+		sess.UpsertRow(id, id, "recreating containers", phasebox.Active)
 	}
 
 	opts := local.DeployOpts{
-		Shards: deployShards,
+		ShardIDs: shardIDs,
 		OnResult: func(shardID string, err error) {
 			if err != nil {
 				sess.Fail(shardID, shardID, err)
@@ -318,7 +247,7 @@ func rollShards(
 
 	if waitReady {
 		// Deploy recreates every instance in each targeted pool, so wait for the whole pool.
-		waitInstanceIDs := targets.poolInstances(opts.ShardIDs())
+		waitInstanceIDs := targets.poolInstances(opts.ShardIDs)
 
 		var ready, expected int
 		waitForShardsReadyRow(sess, func(onProgress func(ready, expected int)) {
@@ -412,23 +341,4 @@ func resolveReloadTargets(cfg *service.Config, instanceIDs []string) (reloadTarg
 	targets.poolInstances = cfg.WorldToml.PoolInstances
 
 	return targets, nil
-}
-
-// filterCardinalServicesByID returns the subset of services whose image name
-// matches one of the target shard IDs.
-func filterCardinalServicesByID(services []service.Service, cfg *service.Config, targetIDs []string) []service.Service {
-	want := make(map[string]struct{}, len(targetIDs))
-	for _, id := range targetIDs {
-		want[service.CardinalShardImageName(cfg.Project, id)] = struct{}{}
-	}
-
-	filtered := make([]service.Service, 0, len(targetIDs))
-	for _, s := range services {
-		if _, ok := want[s.Image]; ok &&
-			slices.IndexFunc(filtered, func(x service.Service) bool { return x.Image == s.Image }) < 0 {
-			filtered = append(filtered, s)
-		}
-	}
-
-	return filtered
 }

@@ -493,13 +493,3 @@ linters:
       - path: ^pkg/box2d/
         text: "G115"
         linters: [gosec]
-      # pkg/plugin/physics2d/test/e2e is the physics scenario suite: a reporting
-      # harness whose job is to print results (forbidigo), scenarios written as
-      # long declarative lists of checks (funlen), and testify-shaped assertion
-      # helpers that take a trailing message format (goprintffuncname).
-      # Correctness linters remain enabled.
-      - path: ^pkg/plugin/physics2d/test/e2e/
-        linters:
-          - forbidigo
-          - funlen
-          - goprintffuncname

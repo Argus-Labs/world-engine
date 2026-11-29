@@ -202,7 +202,7 @@ func TestCommandAndStateImmutableSlice(t *testing.T) {
 	state, err := msgpack.Marshal(target)
 	require.NoError(t, err)
 
-	components := entityComponents([]string{"Numbers"}, [][]byte{state}, componentDescriptors{"Numbers": schema})
+	components := entityComponents([]string{"Numbers"}, [][]byte{state}, knownComponents{"Numbers": {}})
 	filter, err := compileStateFilter(GetStateInput{Where: "Numbers.Nums[0] == 9007199254740993"})
 	require.NoError(t, err)
 	matched, err := filter.matchesWhere("1", components)
@@ -323,6 +323,6 @@ func TestMalformedMessagePackStateStaysRaw(t *testing.T) {
 	t.Parallel()
 	// {"M": {[]: 1}} has an array as a map key, which cannot be a Go map key.
 	blob := []byte{0x81, 0xa1, 'M', 0x81, 0x90, 0x01}
-	got := entityComponents([]string{"Bad"}, [][]byte{blob}, componentDescriptors{"Bad": {}})
+	got := entityComponents([]string{"Bad"}, [][]byte{blob}, knownComponents{"Bad": {}})
 	assert.Equal(t, blob, got["Bad"])
 }

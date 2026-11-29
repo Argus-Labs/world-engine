@@ -136,7 +136,7 @@ func TestDeployToleratesContainerGoneAfterInspect(t *testing.T) {
 func deployDemo(t *testing.T) error {
 	t.Helper()
 
-	cfg := &service.Config{Project: "demo", WorldToml: worldtoml.Config{
+	cfg := &service.Config{WorldToml: worldtoml.Config{
 		Organization: "o",
 		Project:      "demo",
 		Shards:       []worldtoml.Shard{{ID: "game-api", InstanceID: "game-api"}},
@@ -145,7 +145,7 @@ func deployDemo(t *testing.T) error {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = dc.Close() })
 
-	return New(dc, cfg).Deploy(context.Background(), DeployOpts{Shards: []DeployShard{{ID: "game-api"}}})
+	return New(dc, cfg).Deploy(context.Background(), DeployOpts{ShardIDs: []string{"game-api"}})
 }
 
 // fakeContainer is one container the fake daemon holds.

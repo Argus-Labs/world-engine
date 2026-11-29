@@ -100,7 +100,7 @@ type GetShardLogsOutput struct {
 }
 
 // registerGetShardLogsTool registers the get_shard_logs tool.
-func registerGetShardLogsTool(srv *server.MCPServer) {
+func (s *mcpServer) registerGetShardLogsTool(srv *server.MCPServer) {
 	getShardLogsTool := mcp.NewTool(
 		"get_shard_logs",
 		mcp.WithDescription(
@@ -109,11 +109,11 @@ func registerGetShardLogsTool(srv *server.MCPServer) {
 		mcp.WithInputSchema[GetShardLogsInput](),
 		mcp.WithOutputSchema[GetShardLogsOutput](),
 	)
-	srv.AddTool(getShardLogsTool, strictToolHandler(getShardLogsHandler))
+	srv.AddTool(getShardLogsTool, strictToolHandler(s.getShardLogsHandler))
 }
 
 // getShardLogsHandler resolves a shard's containers and returns their recent logs.
-func getShardLogsHandler(
+func (s *mcpServer) getShardLogsHandler(
 	ctx context.Context,
 	_ mcp.CallToolRequest,
 	args GetShardLogsInput,
@@ -128,24 +128,24 @@ func getShardLogsHandler(
 	ctx, cancel := ensureDeadline(ctx, defaultCommandTimeout)
 	defer cancel()
 
-	status, err := worldStatus(ctx, args.Project)
+	instances, err := s.worlds.listShardInstances(ctx, args.Project)
 	if err != nil {
 		return GetShardLogsOutput{}, err
 	}
 
 	instanceName := strings.TrimSpace(args.InstanceName)
 
-	containers := shardContainers(status, shardID, instanceName)
+	containers := shardContainers(instances, shardID, instanceName)
 	if len(containers) == 0 {
 		if instanceName != "" {
-			return GetShardLogsOutput{}, errInstanceNotFound(status, shardID, instanceName)
+			return GetShardLogsOutput{}, errInstanceNotFound(instances, shardID, instanceName)
 		}
 
 		return GetShardLogsOutput{}, eris.Errorf("no container found for shard %q", shardID)
 	}
 
 	logs, err := collectShardLogs(ctx, containers, func(name string) (string, error) {
-		return collectContainerLogs(ctx, args.Project, name, tail)
+		return s.worlds.collectContainerLogs(ctx, args.Project, name, tail)
 	})
 	if err != nil {
 		return GetShardLogsOutput{}, err

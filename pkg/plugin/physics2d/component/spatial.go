@@ -1,6 +1,10 @@
 package component
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+	"math"
+)
 
 // Vec2 is a 2D vector in world space, used by physics-facing components and APIs.
 type Vec2 struct {
@@ -54,6 +58,18 @@ func (v Velocity2D) Validate() error {
 
 	if !isFinite(v.Angular) {
 		return errors.New("velocity_2d.angular: must be finite")
+	}
+
+	return nil
+}
+
+func isFinite(f float64) bool {
+	return !math.IsNaN(f) && !math.IsInf(f, 0)
+}
+
+func validateVec2(field string, v Vec2) error {
+	if !isFinite(v.X) || !isFinite(v.Y) {
+		return fmt.Errorf("%s: must be finite (got %v, %v)", field, v.X, v.Y)
 	}
 
 	return nil

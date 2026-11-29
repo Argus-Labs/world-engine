@@ -1,0 +1,62 @@
+package telemetry
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestEnsureTimestampFilePath(t *testing.T) {
+	t.Run("creates store directory with 0700 permissions", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+
+		got, err := ensureTimestampFilePath()
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(home, storeDirName, timestampFile), got)
+
+		info, err := os.Stat(filepath.Join(home, storeDirName))
+		require.NoError(t, err)
+		assert.True(t, info.IsDir())
+
+		if runtime.GOOS != "windows" {
+			assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+		}
+	})
+
+	t.Run("tightens existing 0755 store directory to 0700", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX directory permissions not enforced on Windows")
+		}
+
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+
+		dir := filepath.Join(home, storeDirName)
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.Chmod(dir, 0o755))
+
+		_, err := ensureTimestampFilePath()
+		require.NoError(t, err)
+
+		info, err := os.Stat(dir)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	})
+
+	t.Run("rejects existing regular file at store path", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+
+		conflict := filepath.Join(home, storeDirName)
+		require.NoError(t, os.WriteFile(conflict, []byte("not a dir"), 0o600))
+
+		_, err := ensureTimestampFilePath()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "file with the same name")
+	})
+}

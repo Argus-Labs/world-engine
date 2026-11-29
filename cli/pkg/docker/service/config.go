@@ -6,9 +6,7 @@ import (
 
 type Config struct {
 	RootDir   string
-	Project   string
 	NATSURL   string
 	Debug     bool
-	Timeout   int
 	WorldToml worldtoml.Config
 }

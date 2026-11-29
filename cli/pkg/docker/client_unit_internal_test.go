@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/moby/moby/api/types/registry"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
@@ -61,10 +60,6 @@ id = "matchmaking"
 		t.Fatalf("expected Debug to be true")
 	}
 
-	if cfg.Project != "rampage" {
-		t.Fatalf("expected Project %q, got %q", "rampage", cfg.Project)
-	}
-
 	if cfg.WorldToml.Organization != "argus" || cfg.WorldToml.Project != "rampage" {
 		t.Fatalf("unexpected world.toml values: %+v", cfg.WorldToml)
 	}
@@ -84,41 +79,17 @@ func TestNewClientConfig_MissingWorldToml(t *testing.T) {
 	}
 }
 
-func TestPreparePullOptions_NoAuth(t *testing.T) {
+func TestPullOptions(t *testing.T) {
 	t.Parallel()
 
-	c := &Client{cfg: &service.Config{}, logger: slog.New(slog.DiscardHandler)}
-
-	opts, err := c.preparePullOptions(ocispec.Platform{OS: "linux", Architecture: "amd64"}, nil)
-	if err != nil {
-		t.Fatalf("preparePullOptions returned error: %v", err)
-	}
-
+	opts := pullOptions(ocispec.Platform{OS: "linux", Architecture: "amd64"})
 	if len(opts.Platforms) != 1 || opts.Platforms[0].OS != "linux" || opts.Platforms[0].Architecture != "amd64" {
 		t.Fatalf("expected platform linux/amd64, got %+v", opts.Platforms)
 	}
 
-	if opts.RegistryAuth != "" {
-		t.Fatalf("expected empty RegistryAuth when authConfig is nil")
-	}
-}
-
-func TestPreparePullOptions_WithAuth(t *testing.T) {
-	t.Parallel()
-
-	c := &Client{cfg: &service.Config{}, logger: slog.New(slog.DiscardHandler)}
-	auth := &registry.AuthConfig{
-		Username: "user",
-		Password: "pass",
-	}
-
-	opts, err := c.preparePullOptions(ocispec.Platform{}, auth)
-	if err != nil {
-		t.Fatalf("preparePullOptions with auth returned error: %v", err)
-	}
-
-	if opts.RegistryAuth == "" {
-		t.Fatalf("expected non-empty RegistryAuth when authConfig is provided")
+	empty := pullOptions(ocispec.Platform{})
+	if len(empty.Platforms) != 0 {
+		t.Fatalf("expected no platforms for empty spec, got %+v", empty.Platforms)
 	}
 }
 
@@ -183,7 +154,7 @@ func TestIsCardinalService(t *testing.T) {
 
 	// A real shard, as CardinalFromShard builds it: the build pipeline selects on the
 	// build target, so the fixture has to carry one.
-	cfg := &service.Config{Project: "demo", WorldToml: worldtoml.Config{Project: "demo"}}
+	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}}
 
 	shard := service.CardinalFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game", Path: "shards/game"}, 8081)
 	if !IsCardinalService(shard) {
@@ -254,7 +225,7 @@ func TestBuildCardinalImages_MissingShardPath(t *testing.T) {
 func TestIsCardinalService_IncludesPathKindGameServices(t *testing.T) {
 	t.Parallel()
 
-	cfg := &service.Config{Project: "demo", WorldToml: worldtoml.Config{Project: "demo"}}
+	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}}
 	built := service.GameServiceFromConfig(cfg, worldtoml.GameService{ID: "meta", Path: "services/meta"})
 	pulled := service.GameServiceFromConfig(cfg, worldtoml.GameService{ID: "db", Image: "postgres:16"})
 

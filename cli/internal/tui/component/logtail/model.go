@@ -15,10 +15,9 @@ import (
 	"github.com/argus-labs/world-engine/cli/pkg/worldstatus"
 )
 
-type LogLineMsg worldstatus.LogLine
+type logLineMsg worldstatus.LogLine
 
-// StreamEndedMsg reports that the log stream ended.
-type StreamEndedMsg struct{ Err error }
+type streamEndedMsg struct{ Err error }
 
 type actionResultMsg struct {
 	text string
@@ -42,9 +41,8 @@ func newKeyMap(canReload bool) keyMap {
 	return keys
 }
 
-// Model displays streamed logs and handles tail-session input.
-type Model struct {
-	ctx    context.Context
+type model struct {
+	ctx    context.Context //nolint:containedctx // passed to in-place ExtraAction hooks
 	keys   keyMap
 	legend tuikeys.Legend
 
@@ -58,9 +56,8 @@ type Model struct {
 	canceled bool
 }
 
-// New creates a log-tail model.
-func New(ctx context.Context, canReload bool, extras []ExtraAction) *Model {
-	return &Model{
+func newModel(ctx context.Context, canReload bool, extras []ExtraAction) *model {
+	return &model{
 		ctx:        ctx,
 		keys:       newKeyMap(canReload),
 		legend:     tuikeys.NewLegend(),
@@ -69,18 +66,9 @@ func New(ctx context.Context, canReload bool, extras []ExtraAction) *Model {
 	}
 }
 
-// Canceled reports that the user interrupted with Ctrl+C.
-func (m *Model) Canceled() bool { return m.canceled }
+func (m *model) Init() tea.Cmd { return nil }
 
-// Reload reports whether the user requested a reload.
-func (m *Model) Reload() bool { return m.reload }
-
-// Purge reports whether the requested reload should purge state first.
-func (m *Model) Purge() bool { return m.purge }
-
-func (m *Model) Init() tea.Cmd { return nil }
-
-func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	select {
 	case <-m.ctx.Done():
 		return m, tea.Quit
@@ -97,7 +85,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		return m.handleKey(msg)
 
-	case LogLineMsg:
+	case logLineMsg:
 		line := worldstatus.LogLine(msg)
 
 		label := line.InstanceName
@@ -119,7 +107,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		return m, tea.Println(m.fit(style.ForegroundPrint("✔ "+msg.text, style.Yellow)))
 
-	case StreamEndedMsg:
+	case streamEndedMsg:
 		var cmds []tea.Cmd
 		if msg.Err != nil && !eris.Is(msg.Err, context.Canceled) {
 			cmds = append(cmds, tea.Println(fmt.Sprintf("Error tailing shard logs: %v", msg.Err)))
@@ -134,14 +122,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // primaryBindings omits Ctrl+C because it is a terminal convention.
-func (m *Model) primaryBindings() []key.Binding {
+func (m *model) primaryBindings() []key.Binding {
 	return []key.Binding{
 		m.keys.Menu, m.keys.Reload.Reload, m.keys.Reload.PurgeReload,
 	}
 }
 
 // handleKey exits for session keys; extra actions run in place.
-func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.Menu):
 		return m, tea.Quit
@@ -171,7 +159,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 // fit wraps output before the terminal can overwrite the legend.
-func (m *Model) fit(line string) string {
+func (m *model) fit(line string) string {
 	if m.width <= 0 {
 		return line
 	}
@@ -180,7 +168,7 @@ func (m *Model) fit(line string) string {
 }
 
 // run executes an extra action without blocking Update.
-func (m *Model) run(action func(context.Context) (string, error)) tea.Cmd {
+func (m *model) run(action func(context.Context) (string, error)) tea.Cmd {
 	if action == nil {
 		return nil
 	}
@@ -191,7 +179,7 @@ func (m *Model) run(action func(context.Context) (string, error)) tea.Cmd {
 	}
 }
 
-func (m *Model) View() string {
+func (m *model) View() string {
 	legend := m.legend.View(m.primaryBindings(), secondaryBindings(m.extras))
 	return "\n" + style.ForegroundPrint(legend, style.Yellow) + "\n"
 }

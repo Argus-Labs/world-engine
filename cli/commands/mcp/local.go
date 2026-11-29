@@ -40,29 +40,24 @@ func resolveProject(project string) (string, error) {
 	return cfg.Project, nil
 }
 
-// worlds holds one Runtime per project this MCP process has started or reloaded.
-// The edge proxy for a started world runs here, in the MCP process, so routes
-// refreshed by a reload reach the proxy clients are talking to.
+// worlds holds one Runtime per project this MCP server has started or reloaded.
+// Each Runtime owns its in-process edge proxy, so routes refreshed by a reload
+// reach the proxy clients are talking to.
 type worlds struct {
 	mu       sync.Mutex
 	runtimes map[string]*local.Runtime
-	edges    map[string]*edgeRun
 	locks    map[string]*sync.Mutex
 }
 
-// edgeRun identifies one serveEdge call, so a goroutine that outlives its edge
-// cannot release ownership a newer edge now holds.
-type edgeRun struct{ cancel context.CancelFunc }
-
-//nolint:gochecknoglobals // process-wide registry of started worlds
-var started = &worlds{
-	runtimes: map[string]*local.Runtime{},
-	edges:    map[string]*edgeRun{},
-	locks:    map[string]*sync.Mutex{},
+func newWorlds() *worlds {
+	return &worlds{
+		runtimes: map[string]*local.Runtime{},
+		locks:    map[string]*sync.Mutex{},
+	}
 }
 
 // lock serializes tool calls on one project and returns the release. mcp-go runs tool
-// calls in parallel; open rewrites a runtime's config in place and the lifecycle tools
+// calls in parallel; open updates a runtime's config in place and the lifecycle tools
 // recreate its containers, so readers hold the lock too and never see a half-written
 // config or two reloads racing over the same containers. Not held across tool calls.
 func (w *worlds) lock(project string) func() {
@@ -82,25 +77,23 @@ func (w *worlds) lock(project string) func() {
 // open returns the Runtime for the world at worldPath, creating and caching it, with the
 // project locked until release is called.
 //
-// world.toml is re-read on every call and the cached runtime adopts it. `world mcp` is a
-// long-lived stdio server, so keeping the first snapshot would pin it for the whole
-// session: a shard added mid-session is built (buildWorldShards re-reads the file) but
-// invisible to Deploy, WaitForShardsReady and PruneOrphanedShards, which would report a
-// successful reload for a shard that never started. The runtime is updated in place
-// rather than replaced because it owns the running edge proxy; the Docker client holds
-// the same *service.Config, so one assignment refreshes both.
+// world.toml is re-read on every call and the cached runtime adopts it via SetConfig.
+// `world mcp` is a long-lived server, so keeping the first snapshot would pin it for
+// the whole session. The runtime is updated in place rather than replaced because it
+// owns the running edge proxy.
 func (w *worlds) open(worldPath string) (*local.Runtime, func(), error) {
 	cfg, err := docker.NewClientConfig(worldPath, false)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	release := w.lock(cfg.Project)
+	project := cfg.WorldToml.Project
+	release := w.lock(project)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if rt, ok := w.runtimes[cfg.Project]; ok {
-		*rt.Config() = *cfg
+	if rt, ok := w.runtimes[project]; ok {
+		rt.SetConfig(cfg)
 		return rt, release, nil
 	}
 
@@ -111,73 +104,45 @@ func (w *worlds) open(worldPath string) (*local.Runtime, func(), error) {
 	}
 
 	rt := local.New(dc, cfg)
-	w.runtimes[cfg.Project] = rt
+	w.runtimes[project] = rt
 
 	return rt, release, nil
 }
 
-// serveEdge starts the project's edge proxy if it is not already running. The bind is
-// synchronous, so a taken port is this call's error.
-func (w *worlds) serveEdge(rt *local.Runtime) error {
-	project := rt.Config().Project
-
+// forPreflight returns a Runtime configured with cfg for pre-build validation,
+// with the project locked until release is called. Unlike open, it does not cache
+// a new Runtime or leave a cached Runtime mutated after release, so a failed
+// preflight cannot pollute w.runtimes.
+func (w *worlds) forPreflight(cfg *service.Config) (*local.Runtime, func(), error) {
+	project := cfg.WorldToml.Project
+	release := w.lock(project)
 	w.mu.Lock()
-	defer w.mu.Unlock()
+	rt, ok := w.runtimes[project]
+	w.mu.Unlock()
 
-	if _, ok := w.edges[project]; ok {
-		return nil
+	if ok {
+		prevCfg := rt.Config()
+		rt.SetConfig(cfg)
+
+		return rt, func() {
+			rt.SetConfig(prevCfg)
+			release()
+		}, nil
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-
-	ln, err := rt.ListenEdge(ctx)
+	dc, err := docker.NewClient(cfg, &docker.ClientOptions{Logger: slog.Default()})
 	if err != nil {
-		cancel()
-		return err
+		release()
+		return nil, nil, eris.Wrap(err, "docker client")
 	}
 
-	run := &edgeRun{cancel: cancel}
-
-	go func() {
-		_ = rt.ServeEdgeOn(ctx, ln)
-		// Exited on its own (listener closed, accept error): release ownership, unless
-		// stopEdge already did or a newer serveEdge owns the edge now. Same locks as
-		// stopEdge, since ServeEdgeOn can return seconds after cancel.
-		done := w.lock(project)
-		defer done()
-
-		w.mu.Lock()
-		defer w.mu.Unlock()
-
-		if w.edges[project] == run {
-			delete(w.edges, project)
-			rt.ReleaseEdge()
-		}
-	}()
-
-	w.edges[project] = run
-
-	return nil
-}
-
-// stopEdge shuts the project's edge down, if this process runs one.
-func (w *worlds) stopEdge(project string) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	if run, ok := w.edges[project]; ok {
-		run.cancel()
-		delete(w.edges, project)
-
-		if rt, ok := w.runtimes[project]; ok {
-			rt.ReleaseEdge()
-		}
-	}
+	return local.New(dc, cfg), func() { _ = dc.Close(); release() }, nil
 }
 
 // reader returns a Runtime for reads on a project, with the project locked until done is
-// called: the cached one when this process started it, else one built from the project
-// label alone (no world.toml needed; status and logs come from the containers).
+// called: the cached one when this server started it (refreshed from world.toml if on disk),
+// else one built from the project label alone (no world.toml needed; status and logs come
+// from the containers).
 func (w *worlds) reader(project string) (*local.Runtime, func(), error) {
 	project, err := resolveProject(project)
 	if err != nil {
@@ -190,11 +155,11 @@ func (w *worlds) reader(project string) (*local.Runtime, func(), error) {
 	w.mu.Unlock()
 
 	if ok {
+		refreshCachedRuntimeConfig(rt)
 		return rt, release, nil
 	}
 
 	cfg := &service.Config{
-		Project:   project,
 		NATSURL:   service.NatsURL(project),
 		WorldToml: worldtoml.Config{Project: project},
 	}
@@ -208,9 +173,33 @@ func (w *worlds) reader(project string) (*local.Runtime, func(), error) {
 	return local.New(dc, cfg), func() { _ = dc.Close(); release() }, nil
 }
 
-// worldStatus reads the project's pools from its containers.
-func worldStatus(ctx context.Context, project string) ([]worldstatus.PoolStatus, error) {
-	rt, done, err := started.reader(project)
+// refreshCachedRuntimeConfig reloads world.toml from disk for a cached Runtime so
+// read tools reflect edits made outside MCP (such as pool_size changes or removed
+// shards). When world.toml is gone or renamed to another project, it clears stale
+// shard declarations while keeping RootDir so a restored world.toml is picked up.
+func refreshCachedRuntimeConfig(rt *local.Runtime) {
+	cur := rt.Config()
+	if cur == nil || cur.RootDir == "" {
+		return
+	}
+
+	fresh, err := docker.NewClientConfig(cur.RootDir, false)
+	if err == nil && fresh.WorldToml.Project == cur.WorldToml.Project {
+		rt.SetConfig(fresh)
+		return
+	}
+
+	project := cur.WorldToml.Project
+	rt.SetConfig(&service.Config{
+		RootDir:   cur.RootDir,
+		NATSURL:   service.NatsURL(project),
+		WorldToml: worldtoml.Config{Project: project},
+	})
+}
+
+// worldStatus reads the project's full pool status (including inspects and HTTP readiness probes).
+func (w *worlds) worldStatus(ctx context.Context, project string) ([]worldstatus.PoolStatus, error) {
+	rt, done, err := w.reader(project)
 	if err != nil {
 		return nil, err
 	}
@@ -222,6 +211,23 @@ func worldStatus(ctx context.Context, project string) ([]worldstatus.PoolStatus,
 	}
 
 	return status, nil
+}
+
+// listShardInstances lists shard containers for project in a single Docker list call
+// (no per-container inspect, no HTTP readiness probes).
+func (w *worlds) listShardInstances(ctx context.Context, project string) ([]local.ShardInstanceInfo, error) {
+	rt, done, err := w.reader(project)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+
+	instances, err := rt.ListShardInstances(ctx)
+	if err != nil {
+		return nil, eris.Wrap(err, "failed to list shard containers")
+	}
+
+	return instances, nil
 }
 
 // toShardPools converts the runtime status into the MCP status shape.
@@ -252,33 +258,24 @@ func toShardPools(status []worldstatus.PoolStatus) []ShardPool {
 	return pools
 }
 
-// poolFor returns a shard's pool, or an empty one when the shard has none. Scoping instance
-// lookups to the shard's own pool is what keeps a reference like "2" from resolving into a
-// different shard's pool.
-func poolFor(status []worldstatus.PoolStatus, shardID string) worldstatus.PoolStatus {
-	for _, pool := range status {
-		if pool.ShardID == shardID {
-			return pool
-		}
-	}
-
-	return worldstatus.PoolStatus{ShardID: shardID}
-}
-
 // shardContainers returns the container names backing a shard. With instanceName
 // empty, every instance of the pool; otherwise only the matching instance, using
 // lenient matching (see instanceMatches) so "game 5"/"game5"/"game-5"/"5" all
 // resolve to instance "game-5".
-func shardContainers(status []worldstatus.PoolStatus, shardID, instanceName string) []string {
+func shardContainers(instances []local.ShardInstanceInfo, shardID, instanceName string) []string {
 	var names []string
 
-	for _, inst := range poolFor(status, shardID).Instances {
-		if instanceName != "" && !instanceMatches(inst.Name, shardID, instanceName) {
+	for _, inst := range instances {
+		if inst.ShardID != shardID {
 			continue
 		}
 
-		if inst.Runtime != "" {
-			names = append(names, inst.Runtime)
+		if instanceName != "" && !instanceMatches(inst.InstanceName, shardID, instanceName) {
+			continue
+		}
+
+		if inst.Container != "" {
+			names = append(names, inst.Container)
 		}
 	}
 
@@ -334,10 +331,13 @@ func instanceMatches(instName, shardID, input string) bool {
 }
 
 // shardInstanceNames lists a shard's instance names, for "instance not found" errors.
-func shardInstanceNames(status []worldstatus.PoolStatus, shardID string) []string {
+func shardInstanceNames(instances []local.ShardInstanceInfo, shardID string) []string {
 	var names []string
-	for _, inst := range poolFor(status, shardID).Instances {
-		names = append(names, inst.Name)
+
+	for _, inst := range instances {
+		if inst.ShardID == shardID {
+			names = append(names, inst.InstanceName)
+		}
 	}
 
 	return names
@@ -345,32 +345,32 @@ func shardInstanceNames(status []worldstatus.PoolStatus, shardID string) []strin
 
 // errInstanceNotFound is the uniform "instance not found" error, listing the
 // shard's live instances so the caller can correct the reference.
-func errInstanceNotFound(status []worldstatus.PoolStatus, shardID, instanceName string) error {
+func errInstanceNotFound(instances []local.ShardInstanceInfo, shardID, instanceName string) error {
 	return eris.Errorf("instance %q not found for shard %q; available instances: %v",
-		instanceName, shardID, shardInstanceNames(status, shardID))
+		instanceName, shardID, shardInstanceNames(instances, shardID))
 }
 
 // resolveInstanceName canonicalizes a user-supplied instance reference for a
 // shard against the live instances (lenient matching, scoped to the shard's own
 // pool). Empty input defaults to the pool's first instance (the bare shard ID).
-func resolveInstanceName(ctx context.Context, project, shardID, instanceName string) (string, error) {
+func (w *worlds) resolveInstanceName(ctx context.Context, project, shardID, instanceName string) (string, error) {
 	instanceName = strings.TrimSpace(instanceName)
 	if instanceName == "" {
 		return shardID, nil
 	}
 
-	status, err := worldStatus(ctx, project)
+	instances, err := w.listShardInstances(ctx, project)
 	if err != nil {
 		return "", err
 	}
 
-	for _, inst := range poolFor(status, shardID).Instances {
-		if instanceMatches(inst.Name, shardID, instanceName) {
-			return inst.Name, nil
+	for _, inst := range instances {
+		if inst.ShardID == shardID && instanceMatches(inst.InstanceName, shardID, instanceName) {
+			return inst.InstanceName, nil
 		}
 	}
 
-	return "", errInstanceNotFound(status, shardID, instanceName)
+	return "", errInstanceNotFound(instances, shardID, instanceName)
 }
 
 // containerLogReader is the slice of *local.Runtime the one-shot log path uses, so it
@@ -385,8 +385,8 @@ type containerLogReader interface {
 }
 
 // collectContainerLogs returns up to tail lines of one container, following it for logWindow.
-func collectContainerLogs(ctx context.Context, project, container string, tail int32) (string, error) {
-	rt, done, err := started.reader(project)
+func (w *worlds) collectContainerLogs(ctx context.Context, project, container string, tail int32) (string, error) {
+	rt, done, err := w.reader(project)
 	if err != nil {
 		return "", err
 	}
@@ -433,7 +433,7 @@ func collectContainerLogsFrom(
 	return b.String(), nil
 }
 
-// deployedShard is one shard container's world identity, read from its labels.
+// deployedShard is one running shard pool's world identity, read from container labels.
 type deployedShard struct {
 	ShardID      string
 	Organization string
@@ -442,42 +442,27 @@ type deployedShard struct {
 
 // deployedShards lists the project's running shard pools with their organization/project
 // from container labels; a stopped or exited instance is not somewhere to send an RPC.
-func deployedShards(ctx context.Context, project string) ([]deployedShard, error) {
-	project, err := resolveProject(project)
+func (w *worlds) deployedShards(ctx context.Context, project string) ([]deployedShard, error) {
+	instances, err := w.listShardInstances(ctx, project)
 	if err != nil {
 		return nil, err
-	}
-
-	rt, done, err := started.reader(project)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-
-	cs, err := rt.Containers(ctx)
-	if err != nil {
-		return nil, eris.Wrap(err, "failed to list shard containers")
 	}
 
 	seen := map[string]bool{}
 
 	var out []deployedShard
 
-	for _, c := range cs {
-		id := c.Labels[service.ShardIDLabel]
-		if c.Labels[service.RoleLabel] != service.RoleShard || c.State != docker.ContainerRunning || seen[id] {
+	for _, inst := range instances {
+		if inst.State != docker.ContainerRunning || seen[inst.ShardID] {
 			continue
 		}
 
-		seen[id] = true
-		out = append(
-			out,
-			deployedShard{
-				ShardID:      id,
-				Organization: c.Labels[service.OrgLabel],
-				Project:      c.Labels[service.ProjectLabel],
-			},
-		)
+		seen[inst.ShardID] = true
+		out = append(out, deployedShard{
+			ShardID:      inst.ShardID,
+			Organization: inst.Organization,
+			Project:      inst.Project,
+		})
 	}
 
 	return out, nil
@@ -485,12 +470,12 @@ func deployedShards(ctx context.Context, project string) ([]deployedShard, error
 
 // resolveShardWorld returns the project of a deployed shard; an explicit project
 // short-circuits the lookup. The organization is no longer part of a shard's address.
-func resolveShardWorld(ctx context.Context, shardID, project string) (string, error) {
+func (w *worlds) resolveShardWorld(ctx context.Context, shardID, project string) (string, error) {
 	if project != "" {
 		return project, nil
 	}
 
-	shards, err := deployedShards(ctx, project)
+	shards, err := w.deployedShards(ctx, project)
 	if err != nil {
 		return "", err
 	}

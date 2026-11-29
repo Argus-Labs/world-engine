@@ -130,7 +130,7 @@ func main() {
 	err := ctx.Run()
 	if err != nil {
 		if logger.Verbose() {
-			logger.Errors(err)
+			logger.Slog().ErrorContext(realCtx, err.Error())
 		}
 		// Only print errors that should be shown to the user, non expected errors should be captured by Sentry
 		if pkgerrors.ShouldPrint(err) {

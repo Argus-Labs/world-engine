@@ -275,13 +275,13 @@ func newServiceFixture(t *testing.T, prng *rand.Rand, registerNATSEndpoints bool
 		// Registered after the client, so it runs first: queued sends finish before the client closes.
 		t.Cleanup(func() { svc.interShard.stop(context.Background()) })
 
-		microService, err := micro.NewService(client, address, &tel)
-		require.NoError(t, err)
+		microService := micro.NewService(client, address, &tel)
+
 		t.Cleanup(func() { _ = microService.Close() })
 
 		svc.microService = microService
 
-		require.NoError(t, microService.AddEndpoint("ping", svc.handlePing))
+		require.NoError(t, microService.AddPing())
 		require.NoError(t, svc.interShard.start(microService, svc.commands))
 		require.NoError(t, client.Flush())
 	}

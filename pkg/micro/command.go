@@ -139,6 +139,9 @@ func (s *Service) AddCommand(name string, handler CommandHandler) error {
 		return eris.Errorf("invalid command name %q", name)
 	}
 
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	key := commandEndpoint + "." + name
 	if _, ok := s.endpoints[key]; ok {
 		return eris.Wrap(ErrEndpointAlreadyExists, key)

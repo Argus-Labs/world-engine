@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,9 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/telemetry/posthog"
 	sentrygo "github.com/getsentry/sentry-go"
 	"github.com/rotisserie/eris"
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
 	collmetricpb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
@@ -342,9 +344,6 @@ func TestShutdownSkipsSentryForJoinedCancellation(t *testing.T) {
 	}))
 	t.Cleanup(func() { sentrygo.CurrentHub().BindClient(prev) })
 
-	ph, err := posthog.New(posthog.Options{})
-	require.NoError(t, err)
-
 	for _, tc := range shutdownErrorCases {
 		want := 0
 		if !tc.sentinel {
@@ -353,7 +352,7 @@ func TestShutdownSkipsSentryForJoinedCancellation(t *testing.T) {
 
 		t.Run(tc.name, func(t *testing.T) {
 			captured = nil
-			tel := Telemetry{posthog: ph, shutdown: func(context.Context) error { return tc.err }}
+			tel := Telemetry{shutdown: func(context.Context) error { return tc.err }}
 			require.ErrorIs(t, tel.Shutdown(t.Context()), tc.err)
 			require.Len(t, captured, want, tc.err.Error())
 		})
@@ -435,4 +434,246 @@ func TestOnlyContextSentinels(t *testing.T) {
 			require.Equal(t, tc.sentinel, onlyContextSentinels(tc.err))
 		})
 	}
+}
+
+// fakeSentryTransport records events and flushes without touching the network.
+type fakeSentryTransport struct {
+	mu      sync.Mutex
+	events  []*sentrygo.Event
+	flushes int
+}
+
+func (f *fakeSentryTransport) Configure(sentrygo.ClientOptions) {}
+
+func (f *fakeSentryTransport) SendEvent(event *sentrygo.Event) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.events = append(f.events, event)
+}
+
+func (f *fakeSentryTransport) Flush(time.Duration) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.flushes++
+
+	return true
+}
+
+func (f *fakeSentryTransport) FlushWithContext(context.Context) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.flushes++
+
+	return true
+}
+
+func (f *fakeSentryTransport) Close() {}
+
+func (f *fakeSentryTransport) snapshot() ([]*sentrygo.Event, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.events), f.flushes
+}
+
+func (f *fakeSentryTransport) reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.events = nil
+	f.flushes = 0
+}
+
+func TestRecoverAndFlush(t *testing.T) {
+	transport := &fakeSentryTransport{}
+	prev := sentrygo.CurrentHub().Client()
+
+	require.NoError(t, sentrygo.Init(sentrygo.ClientOptions{
+		DisableTelemetryBuffer: true,
+		Transport:              transport,
+	}))
+	t.Cleanup(func() { sentrygo.CurrentHub().BindClient(prev) })
+
+	tel := Telemetry{Logger: zerolog.Nop()}
+
+	t.Run("repanic=false catches panic and flushes Sentry", func(t *testing.T) {
+		transport.reset()
+
+		assert.NotPanics(t, func() {
+			defer tel.RecoverAndFlush(false)
+
+			panic("swallowed panic")
+		})
+
+		events, flushes := transport.snapshot()
+		require.Len(t, events, 1)
+		assert.Equal(t, "swallowed panic", events[0].Message)
+		assert.Equal(t, 1, flushes)
+	})
+
+	t.Run("repanic=true catches panic, flushes Sentry, and re-panics", func(t *testing.T) {
+		transport.reset()
+
+		assert.PanicsWithValue(t, "rethrown panic", func() {
+			defer tel.RecoverAndFlush(true)
+
+			panic("rethrown panic")
+		})
+
+		events, flushes := transport.snapshot()
+		require.Len(t, events, 1)
+		assert.Equal(t, "rethrown panic", events[0].Message)
+		assert.Equal(t, 1, flushes)
+	})
+
+	t.Run("normal return does not trigger Sentry flush", func(t *testing.T) {
+		transport.reset()
+
+		func() {
+			defer tel.RecoverAndFlush(true)
+		}()
+
+		func() {
+			defer tel.RecoverAndFlush(false)
+		}()
+
+		events, flushes := transport.snapshot()
+		assert.Empty(t, events)
+		assert.Zero(t, flushes)
+	})
+	t.Run("uninitialized Sentry still logs swallowed panic and re-panics when requested", func(t *testing.T) {
+		sentrygo.CurrentHub().BindClient(nil)
+
+		var logBuf bytes.Buffer
+
+		loggedTel := Telemetry{Logger: zerolog.New(&logBuf)}
+
+		assert.NotPanics(t, func() {
+			defer loggedTel.RecoverAndFlush(false)
+
+			panic("logged without sentry")
+		})
+		assert.Contains(t, logBuf.String(), "logged without sentry")
+
+		assert.PanicsWithValue(t, "repanic without sentry", func() {
+			defer loggedTel.RecoverAndFlush(true)
+
+			panic("repanic without sentry")
+		})
+	})
+}
+
+func TestZeroValueTelemetryDoesNotPanic(t *testing.T) {
+	tel := Telemetry{Logger: zerolog.Nop()}
+
+	assert.NotPanics(t, func() {
+		tel.CaptureEvent(context.Background(), "test-event", map[string]any{"k": "v"})
+		require.NoError(t, tel.Shutdown(context.Background()))
+	})
+}
+
+type deadlineRecordingTransport struct {
+	fakeSentryTransport
+
+	lastCtxDeadline time.Time
+	hadDeadline     bool
+}
+
+func (d *deadlineRecordingTransport) FlushWithContext(ctx context.Context) bool {
+	d.mu.Lock()
+	d.lastCtxDeadline, d.hadDeadline = ctx.Deadline()
+	d.flushes++
+	d.mu.Unlock()
+
+	return true
+}
+
+func TestShutdownSentryRespectsContext(t *testing.T) {
+	transport := &deadlineRecordingTransport{}
+	prev := sentrygo.CurrentHub().Client()
+
+	require.NoError(t, sentrygo.Init(sentrygo.ClientOptions{
+		DisableTelemetryBuffer: true,
+		Transport:              transport,
+	}))
+	t.Cleanup(func() { sentrygo.CurrentHub().BindClient(prev) })
+
+	t.Run("expired deadline skips flush", func(t *testing.T) {
+		transport.reset()
+
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+
+		shutdownSentry(ctx)
+
+		_, flushes := transport.snapshot()
+		assert.Zero(t, flushes)
+	})
+
+	t.Run("canceled context skips flush", func(t *testing.T) {
+		transport.reset()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		shutdownSentry(ctx)
+
+		_, flushes := transport.snapshot()
+		assert.Zero(t, flushes)
+	})
+
+	t.Run("live context bounds flush deadline", func(t *testing.T) {
+		transport.reset()
+
+		wantDeadline := time.Now().Add(200 * time.Millisecond)
+
+		ctx, cancel := context.WithDeadline(context.Background(), wantDeadline)
+		defer cancel()
+
+		shutdownSentry(ctx)
+
+		_, flushes := transport.snapshot()
+		assert.Equal(t, 1, flushes)
+		assert.True(t, transport.hadDeadline)
+		assert.False(t, transport.lastCtxDeadline.After(wantDeadline))
+	})
+}
+
+func TestNewFailureDoesNotOverwriteGlobalOtelProviders(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "127.0.0.1:4317")
+	t.Setenv("OTEL_EXPORTER_OTLP_INSECURE", "true")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "127.0.0.1:4317")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_INSECURE", "true")
+	t.Setenv("SENTRY_DSN", "://bad-dsn")
+
+	prevTP := otel.GetTracerProvider()
+	prevMP := otel.GetMeterProvider()
+
+	_, err := New(Options{ServiceName: "fail-sentry"})
+	require.Error(t, err)
+
+	assert.Equal(t, prevTP, otel.GetTracerProvider(), "failed New must not install a shut-down global tracer provider")
+	assert.Equal(t, prevMP, otel.GetMeterProvider(), "failed New must not install a shut-down global meter provider")
+}
+
+func TestConcurrentShutdownIsRaceFree(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "")
+	t.Setenv("SENTRY_DSN", "")
+	t.Setenv("POSTHOG_API_KEY", "")
+
+	tel, err := New(Options{ServiceName: "concurrent-shutdown"})
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			assert.NoError(t, tel.Shutdown(context.Background()))
+		})
+	}
+
+	wg.Wait()
 }

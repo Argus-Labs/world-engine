@@ -11,90 +11,57 @@ import (
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 )
 
-// ReconcileFromECS incrementally syncs the Box2D world from authoritative ECS entries
-// using shadow-copy diffing. It is the hot-path counterpart to FullRebuildFromECS.
+// reconcileFromECS incrementally syncs the Box2D world from authoritative ECS entries using
+// shadow-copy diffing. Entries are sorted in place by EntityID; duplicate IDs are an error.
 //
 // Structural vs mutable changes:
 //
-//   - Structural: anything that changes shape identity -- shape count/order, per-shape type,
-//     local offset/rotation, or geometry (radius, half-extents, vertices, chain points).
-//     Handled by destroying all shapes on the body and re-attaching from ECS.
+//   - Structural: shape count/order, per-shape type, IsSensor (immutable in Box2D v3), local
+//     offset/rotation, or geometry (radius, half-extents, vertices, chain points, edges,
+//     capsules). Handled by destroying all shapes on the body and re-attaching from ECS.
 //
-//   - Mutable: body transform, linear/angular velocity, body type/damping/gravity scale,
-//     and per-shape sensor, friction, restitution, density, and filter category/mask/group.
-//     Applied in place without recreating shapes.
+//   - Mutable: body transform, linear/angular velocity, body type/damping/gravity scale/flags,
+//     and per-shape friction, restitution, density, and filter (category, mask, group). Applied
+//     in place without recreating shapes.
 //
-// Requires a live world on this runtime (for example after an initial
-// FullRebuildFromECS). Entries are sorted by EntityID; duplicate IDs are an error. Entities
-// absent from entries are removed from the runtime (body destroyed, shadow dropped).
-//
-// ReconcileFromECS does not touch SuppressContactsStep or Emitter; it does not step the world.
-//
-// After world and duplicate-ID validation, all entries are attempted. Per-entity errors are
-// joined and returned for the pipeline to log, and failed entities are excluded from writeback
-// so their pending ECS edits can be retried.
-func (rt *Runtime) ReconcileFromECS(entries []PhysicsRebuildEntry) error {
-	if rt.World == nil {
-		return errors.New("physics2d: reconcile requires a live world (run FullRebuildFromECS first)")
+// After world and duplicate-ID validation, every entry is attempted. Per-entity errors are
+// joined and returned for the pipeline to log, and failed entities are recorded in
+// reconcileFailed so writeback skips them and leaves their pending ECS edits intact.
+func (rt *Runtime) reconcileFromECS(entries []physicsEntry) error {
+	if rt.world == nil {
+		return errors.New("physics2d: reconcile requires a live world (run fullRebuildFromECS first)")
 	}
 
-	sorted, err := rt.cloneSortAndCheckDuplicateReconcileEntries(entries)
-	if err != nil {
+	if err := sortAndCheckDuplicateIDs(entries, "reconcile"); err != nil {
 		return err
 	}
 
-	rt.destroyOrphanBodies(sorted)
+	rt.destroyOrphanBodies(entries)
 	clear(rt.reconcileFailed)
 
 	errs := rt.reconcileErrsScratch[:0]
-	for _, e := range sorted {
+	for _, e := range entries {
 		if err := rt.reconcileOneEntry(e); err != nil {
-			rt.reconcileFailed[e.EntityID] = struct{}{}
+			rt.reconcileFailed[e.entityID] = struct{}{}
 
 			errs = append(errs, err)
 		}
 	}
 
 	joined := errors.Join(errs...)
-	// Drop references to the per-entity errors so the scratch backing array does not pin
-	// their messages past this tick (see Runtime scratch RULE).
+	// Drop references to per-entity errors so the scratch backing array does not pin messages
+	// past this tick (see Runtime scratch RULE).
 	clear(errs)
 	rt.reconcileErrsScratch = clearScratchTail(errs)
 
 	return joined
 }
 
-// cloneSortAndCheckDuplicateReconcileEntries returns entries sorted by EntityID or an error if
-// any ID repeats. The returned slice is backed by rt.reconcileSortScratch (reused across ticks
-// to avoid re-cloning every reconcile); it is only valid until the next call. The scratch tail
-// past the new length is cleared per the Runtime scratch RULE: PhysicsRebuildEntry holds shape
-// and vertex slices, so a bare [:0] would pin component memory for destroyed entities after
-// the entity count shrinks.
-func (rt *Runtime) cloneSortAndCheckDuplicateReconcileEntries(
-	entries []PhysicsRebuildEntry,
-) ([]PhysicsRebuildEntry, error) {
-	rt.reconcileSortScratch = clearScratchTail(append(rt.reconcileSortScratch[:0], entries...))
-	sorted := rt.reconcileSortScratch
-	slices.SortFunc(sorted, func(a, b PhysicsRebuildEntry) int {
-		return cmp.Compare(a.EntityID, b.EntityID)
-	})
-
-	for i := 1; i < len(sorted); i++ {
-		if sorted[i].EntityID == sorted[i-1].EntityID {
-			return nil, fmt.Errorf("physics2d: duplicate entity_id %v in reconcile entries", sorted[i].EntityID)
-		}
-	}
-
-	return sorted, nil
-}
-
-// destroyOrphanBodies removes bodies (and shadow/active-contact rows) for entities not present
-// in sorted. Membership uses binary search on the EntityID-sorted entries, avoiding a per-tick
-// set allocation.
-func (rt *Runtime) destroyOrphanBodies(sorted []PhysicsRebuildEntry) {
+// destroyOrphanBodies removes tracked entities not present in sorted (in EntityID order).
+func (rt *Runtime) destroyOrphanBodies(sorted []physicsEntry) {
 	var orphans []cardinal.EntityID
 
-	for id := range rt.KnownEntities {
+	for id := range rt.bodies {
 		if !sortedEntriesContainID(sorted, id) {
 			orphans = append(orphans, id)
 		}
@@ -103,283 +70,193 @@ func (rt *Runtime) destroyOrphanBodies(sorted []PhysicsRebuildEntry) {
 	slices.SortFunc(orphans, cmp.Compare)
 
 	for _, id := range orphans {
-		rt.DestroyEntityBody(id)
-		delete(rt.KnownEntities, id)
-		delete(rt.Shadow, id)
-		rt.PruneActiveContactsInvolvingEntity(id)
+		rt.removeEntity(id)
 	}
 }
 
 // sortedEntriesContainID reports whether an EntityID-sorted entries slice contains id.
-// Index-based binary search: comparisons touch only the EntityID field instead of copying
-// whole PhysicsRebuildEntry values (transform, velocity and the collider with its shape slice)
-// on every step the way [slices.BinarySearchFunc]'s by-value comparator would.
-//
-// The midpoint is lo+(hi-lo)/2 rather than (lo+hi)/2: same overflow safety, but no unsigned
-// round trip, so no integer-conversion lint suppression is needed either.
-func sortedEntriesContainID(sorted []PhysicsRebuildEntry, id cardinal.EntityID) bool {
+// Index-based binary search touches only EntityID rather than copying whole physicsEntry values.
+func sortedEntriesContainID(sorted []physicsEntry, id cardinal.EntityID) bool {
 	lo, hi := 0, len(sorted)
 	for lo < hi {
 		mid := lo + (hi-lo)/2
-		if sorted[mid].EntityID < id {
+		if sorted[mid].entityID < id {
 			lo = mid + 1
 		} else {
 			hi = mid
 		}
 	}
 
-	return lo < len(sorted) && sorted[lo].EntityID == id
+	return lo < len(sorted) && sorted[lo].entityID == id
 }
 
-// reconcileOneEntry creates a body if missing, no-ops if shadow matches live ECS, else patches the existing body.
-func (rt *Runtime) reconcileOneEntry(e PhysicsRebuildEntry) error {
-	if e.PhysicsBody.Shapes.Len() == 0 {
-		return fmt.Errorf("physics2d: entity %v: collider has no shapes", e.EntityID)
-	}
-
-	prev, hadPrev := rt.Shadow[e.EntityID]
-
-	_, hadBody := rt.KnownEntities[e.EntityID]
-	if !hadBody {
-		if err := rt.createBodyForEntry(e); err != nil {
-			return fmt.Errorf("physics2d: entity %v: %w", e.EntityID, err)
+// reconcileOneEntry creates a body if missing, no-ops if shadow matches live ECS, else validates
+// once and patches the existing body in place.
+func (rt *Runtime) reconcileOneEntry(e physicsEntry) error {
+	tb, exists := rt.bodies[e.entityID]
+	if !exists {
+		if err := rt.createBodyWithCollider(e); err != nil {
+			return fmt.Errorf("physics2d: entity %v: %w", e.entityID, err)
 		}
 
 		return nil
 	}
 
-	if hadPrev && !prev.PhysicsDiffers(e.Transform, e.Velocity, e.PhysicsBody) {
+	paramsDiff := tb.shadow.bodyParamsDiffer(e.physicsBody)
+	transformDiff := tb.shadow.transformDiffer(e.transform)
+	velDiff := tb.shadow.velocityDiffer(e.velocity)
+	sDiff := classifyShapeDiff(tb.shadow.physicsBody.Shapes, e.physicsBody.Shapes)
+
+	if !paramsDiff && !transformDiff && !velDiff && sDiff == shapesUnchanged {
 		return nil
 	}
 
-	if err := rt.reconcileExistingBody(hadPrev, prev, e); err != nil {
-		return fmt.Errorf("physics2d: entity %v: %w", e.EntityID, err)
+	if err := validateEntry(e); err != nil {
+		return fmt.Errorf("physics2d: entity %v: %w", e.entityID, err)
 	}
 
-	rt.Shadow[e.EntityID] = NewShadowState(e.Transform, e.Velocity, e.PhysicsBody)
+	if err := rt.reconcileExistingBody(tb, e, paramsDiff, transformDiff, sDiff); err != nil {
+		return fmt.Errorf("physics2d: entity %v: %w", e.entityID, err)
+	}
+
+	tb.shadow = newShadowState(e.transform, e.velocity, e.physicsBody)
 
 	return nil
 }
 
-// createBodyForEntry builds a new body with shapes and records KnownEntities and Shadow.
-func (rt *Runtime) createBodyForEntry(e PhysicsRebuildEntry) error {
-	if err := rt.CreateBodyWithCollider(
-		e.EntityID,
-		e.Transform,
-		e.Velocity,
-		e.PhysicsBody,
-	); err != nil {
-		return err
-	}
-
-	rt.KnownEntities[e.EntityID] = struct{}{}
-	rt.Shadow[e.EntityID] = NewShadowState(e.Transform, e.Velocity, e.PhysicsBody)
-
-	return nil
-}
-
-// reconcileExistingBody applies component diffs to the body; rebuilds if shadow was missing or inconsistent.
+// reconcileExistingBody applies validated component diffs to tb's live Box2D body.
 func (rt *Runtime) reconcileExistingBody(
-	hadPrev bool,
-	prev ShadowState,
-	e PhysicsRebuildEntry,
+	tb *trackedBody,
+	e physicsEntry,
+	paramsDiff, transformDiff bool,
+	sDiff shapeDiff,
 ) error {
-	if !hadPrev {
-		// No shadow: treat as inconsistent; rebuild this body from scratch.
-		rt.DestroyEntityBody(e.EntityID)
-		delete(rt.KnownEntities, e.EntityID)
-		delete(rt.Shadow, e.EntityID)
-		rt.PruneActiveContactsInvolvingEntity(e.EntityID)
+	prev := tb.shadow
+	bodyID := tb.bodyID
 
-		return rt.createBodyForEntry(e)
+	if paramsDiff {
+		rt.applyBodyParamsInPlace(bodyID, e.physicsBody, prev.physicsBody.Awake)
 	}
 
-	if err := validatePhysicsRebuildEntry(e); err != nil {
-		return err
-	}
-
-	bodyID := rt.Bodies[e.EntityID]
-
-	if prev.BodyParamsDiffer(e.PhysicsBody) {
-		rt.applyBodyParamsInPlace(e.EntityID, e.PhysicsBody, prev.PhysicsBody.Awake)
-	}
-
-	if prev.TransformDiffers(e.Transform) {
-		rt.World.SetBodyTransform(bodyID,
-			box2d.Vec2{X: e.Transform.Position.X, Y: e.Transform.Position.Y},
-			box2d.MakeRot(e.Transform.Rotation))
-		// b2Body_SetTransform deliberately does not wake, so a teleport onto a sleeping
-		// island would raise no contact events. Wake the moved body — unless this same tick
-		// explicitly wrote Awake=false, which is intent and wins.
-		explicitSleep := prev.PhysicsBody.Awake && !e.PhysicsBody.Awake
-		if !explicitSleep {
-			rt.World.SetBodyAwake(bodyID, true)
+	// For Static and Manual bodies, ECS owns the pose and writeback never copies Box2D back to
+	// ECS. Always push Transform2D so a body that drifted in Box2D during a failed-reconcile
+	// window (leaving shadow equal to ECS) snaps back once ECS takes over its pose.
+	forcePoseSync := e.physicsBody.BodyType == component.BodyTypeManual ||
+		e.physicsBody.BodyType == component.BodyTypeStatic
+	if forcePoseSync || transformDiff {
+		rt.world.SetBodyTransform(bodyID,
+			box2d.Vec2{X: e.transform.Position.X, Y: e.transform.Position.Y},
+			box2d.MakeRot(e.transform.Rotation))
+		// SetBodyTransform deliberately does not wake, so a teleport onto a sleeping island
+		// would raise no contact events. Wake the moved body unless this same tick explicitly
+		// wrote Awake=false, which is intent and wins.
+		if transformDiff {
+			explicitSleep := prev.physicsBody.Awake && !e.physicsBody.Awake
+			if !explicitSleep {
+				rt.world.SetBodyAwake(bodyID, true)
+			}
 		}
 	}
 
-	if prev.ShapesDiffer(e.PhysicsBody) {
-		if err := rt.reconcileShapesChange(e.EntityID, prev.PhysicsBody.Shapes, e.PhysicsBody.Shapes); err != nil {
+	switch sDiff {
+	case shapesUnchanged:
+	case shapesMutableOnly:
+		rt.applyMutableShapeFixtures(tb, prev.physicsBody.Shapes, e.physicsBody.Shapes)
+	case shapesStructural:
+		rt.destroyAllShapes(tb)
+
+		if err := rt.attachColliderFixtures(tb, e.physicsBody.Shapes); err != nil {
+			rt.removeEntity(e.entityID)
 			return err
 		}
-	}
-	// Manual bodies always have zero velocity in Box2D (ECS owns position, not velocity).
-	// FixedRotation bodies always have zero angular velocity in Box2D (see CreateBody comment).
-	// For all other body types, push ECS velocity into Box2D when it changes.
-	//
-	// A body whose velocity Box2D does not track keeps the gameplay Velocity2D in its
-	// shadow, so on the tick it starts being tracked VelocityDiffers reports "no change"
-	// and the push would be skipped, leaving Box2D at zero where FullRebuildFromECS would
-	// have created the body born-moving. Force the push so both paths agree.
-	leftUntrackedVelocity := untrackedVelocity(prev.PhysicsBody.BodyType) &&
-		!untrackedVelocity(e.PhysicsBody.BodyType)
-	switch {
-	case e.PhysicsBody.BodyType == component.BodyTypeManual:
-		rt.World.SetBodyLinearVelocity(bodyID, box2d.Vec2{})
-		rt.World.SetBodyAngularVelocity(bodyID, 0)
-	case e.PhysicsBody.FixedRotation:
-		rt.World.SetBodyAngularVelocity(bodyID, 0)
 
-		if prev.VelocityDiffers(e.Velocity) || leftUntrackedVelocity {
-			rt.World.SetBodyLinearVelocity(bodyID, box2d.Vec2{X: e.Velocity.Linear.X, Y: e.Velocity.Linear.Y})
-		}
-	case prev.VelocityDiffers(e.Velocity) || leftUntrackedVelocity:
-		rt.World.SetBodyLinearVelocity(bodyID, box2d.Vec2{X: e.Velocity.Linear.X, Y: e.Velocity.Linear.Y})
-		rt.World.SetBodyAngularVelocity(bodyID, e.Velocity.Angular)
+		rt.pruneActiveContactsInvolvingEntity(e.entityID)
 	}
 
-	return nil
-}
+	// Push velocity whenever Box2D's effective velocity changed — covering direct Velocity2D
+	// edits as well as transitions into/out of Static, Manual, or FixedRotation so incremental
+	// reconcile agrees with fullRebuildFromECS. For BodyTypeManual, always push zero so a body
+	// that drifted in Box2D during a failed-reconcile window (leaving shadow at zero) cannot keep
+	// drifting once ECS takes over its pose.
+	prevLin, prevAng := effectiveBox2DVelocity(prev.physicsBody, prev.velocity)
+	lin, ang := effectiveBox2DVelocity(e.physicsBody, e.velocity)
+	forceManualZero := e.physicsBody.BodyType == component.BodyTypeManual
 
-// untrackedVelocity reports body types whose Box2D velocity is not driven by ECS: Manual
-// is forced to zero, Static ignores it. Writeback skips both (see WritebackFromStepResults),
-// so their shadow velocity is gameplay bookkeeping, not a mirror of Box2D.
-func untrackedVelocity(t component.BodyType) bool {
-	return t == component.BodyTypeManual || t == component.BodyTypeStatic
-}
-
-// reconcileShapesChange applies structural shape rebuild or in-place mutable updates when
-// shadow shapes differ from ECS.
-func (rt *Runtime) reconcileShapesChange(
-	entityID cardinal.EntityID,
-	prev, live ShapeSlice,
-) error {
-	if ShapesStructuralEqual(prev, live) {
-		return rt.applyMutableShapeFixtures(entityID, prev, live)
+	if forceManualZero || lin != prevLin {
+		rt.world.SetBodyLinearVelocity(bodyID, lin)
 	}
 
-	rt.destroyAllShapesForEntity(entityID)
-
-	if err := rt.AttachColliderFixtures(entityID, live); err != nil {
-		rt.DestroyEntityBody(entityID)
-		delete(rt.KnownEntities, entityID)
-		delete(rt.Shadow, entityID)
-		rt.PruneActiveContactsInvolvingEntity(entityID)
-
-		return err
-	}
-
-	rt.PruneActiveContactsInvolvingEntity(entityID)
-
-	return nil
-}
-
-// validatePhysicsRebuildEntry runs component Validate on each field for an existing-body update path.
-func validatePhysicsRebuildEntry(e PhysicsRebuildEntry) error {
-	if err := e.Transform.Validate(); err != nil {
-		return fmt.Errorf("physics2d: entity %v transform: %w", e.EntityID, err)
-	}
-
-	if err := e.Velocity.Validate(); err != nil {
-		return fmt.Errorf("physics2d: entity %v velocity: %w", e.EntityID, err)
-	}
-
-	if err := e.PhysicsBody.Validate(); err != nil {
-		return fmt.Errorf("physics2d: entity %v physics_body: %w", e.EntityID, err)
+	if forceManualZero || ang != prevAng {
+		rt.world.SetBodyAngularVelocity(bodyID, ang)
 	}
 
 	return nil
 }
 
 // applyBodyParamsInPlace sets body type, damping, gravity scale, and body flags in place.
-// prevAwake is the shadow's Awake. A param change that left Awake untouched counts as a
-// disturbance and wakes the body, so the new params act instead of waiting for an impact.
-func (rt *Runtime) applyBodyParamsInPlace(entityID cardinal.EntityID, pb component.PhysicsBody2D, prevAwake bool) {
-	bodyID, ok := rt.Bodies[entityID]
-	if !ok {
-		return
-	}
-
-	rt.World.SetBodyType(bodyID, mapBodyType(pb.BodyType))
-	rt.World.SetBodyLinearDamping(bodyID, pb.LinearDamping)
-	rt.World.SetBodyAngularDamping(bodyID, pb.AngularDamping)
-	rt.World.SetBodyGravityScale(bodyID, pb.GravityScale)
+// A param change that left Awake untouched counts as a disturbance and wakes the body.
+func (rt *Runtime) applyBodyParamsInPlace(bodyID box2d.BodyID, pb component.PhysicsBody2D, prevAwake bool) {
+	rt.world.SetBodyType(bodyID, mapBodyType(pb.BodyType))
+	rt.world.SetBodyLinearDamping(bodyID, pb.LinearDamping)
+	rt.world.SetBodyAngularDamping(bodyID, pb.AngularDamping)
+	rt.world.SetBodyGravityScale(bodyID, pb.GravityScale)
 	rt.setBodyEnabled(bodyID, pb.Active)
-	rt.World.SetBodyBullet(bodyID, pb.Bullet)
+	rt.world.SetBodyBullet(bodyID, pb.Bullet)
 	rt.setFixedRotation(bodyID, pb.FixedRotation)
-	rt.World.EnableBodySleep(bodyID, pb.SleepingAllowed)
+	rt.world.EnableBodySleep(bodyID, pb.SleepingAllowed)
 
 	awake := pb.Awake
 	if pb.Awake == prevAwake {
 		awake = true
 	}
 
-	rt.World.SetBodyAwake(bodyID, awake)
+	rt.world.SetBodyAwake(bodyID, awake)
 }
 
-// setBodyEnabled enables or disables the body only when the state actually changes,
-// matching the CGO bridge's bridge_set_body_enabled.
+// setBodyEnabled enables or disables the body only when the state actually changes.
 func (rt *Runtime) setBodyEnabled(bodyID box2d.BodyID, enabled bool) {
 	switch {
-	case enabled && !rt.World.IsBodyEnabled(bodyID):
-		rt.World.EnableBody(bodyID)
-	case !enabled && rt.World.IsBodyEnabled(bodyID):
-		rt.World.DisableBody(bodyID)
+	case enabled && !rt.world.IsBodyEnabled(bodyID):
+		rt.world.EnableBody(bodyID)
+	case !enabled && rt.world.IsBodyEnabled(bodyID):
+		rt.world.DisableBody(bodyID)
 	}
 }
 
 // setFixedRotation toggles the angular-Z motion lock, preserving the linear locks.
 func (rt *Runtime) setFixedRotation(bodyID box2d.BodyID, flag bool) {
-	locks := rt.World.BodyMotionLocks(bodyID)
+	locks := rt.world.BodyMotionLocks(bodyID)
 	locks.AngularZ = flag
-	rt.World.SetBodyMotionLocks(bodyID, locks)
+	rt.world.SetBodyMotionLocks(bodyID, locks)
 }
 
-// applyMutableShapeFixtures updates sensor, friction, restitution, density, and filter per shape index in place.
-func (rt *Runtime) applyMutableShapeFixtures(
-	entityID cardinal.EntityID,
-	prev ShapeSlice,
-	live ShapeSlice,
-) error {
-	for i, sh := range live.All() {
-		if err := sh.Validate(); err != nil {
-			return fmt.Errorf("physics2d: shapes[%d]: %w", i, err)
-		}
-	}
-
-	slots := rt.Shapes[entityID]
+// applyMutableShapeFixtures updates friction, restitution, density, and filter per shape index in
+// place for pre-validated shapes whose structure matches prev.
+func (rt *Runtime) applyMutableShapeFixtures(tb *trackedBody, prev, live shapeSlice) {
+	slots := tb.shapes
 
 	var densityTouched bool
 
 	for i, sh := range live.All() {
 		prevShape := prev.At(i)
-		if ColliderShapeMutableFieldsEqual(prevShape, sh) {
+		if colliderShapeMutableFieldsEqual(prevShape, sh) {
 			continue
 		}
 
 		if prevShape.Density != sh.Density {
 			densityTouched = true
 		}
-		// Chain slots hold a null ShapeID and are skipped, matching the CGO bridge
-		// (its per-shape setters could not resolve chain shape indices either).
+
+		// Chain slots hold a null ShapeID and are skipped by per-shape mutable setters.
 		if i >= len(slots) || slots[i].IsNull() {
 			continue
 		}
 
 		sid := slots[i]
-		rt.World.SetShapeFriction(sid, sh.Friction)
-		rt.World.SetShapeRestitution(sid, sh.Restitution)
-		rt.World.SetShapeDensity(sid, sh.Density, true)
-		rt.World.SetShapeFilter(sid, box2d.Filter{
+		rt.world.SetShapeFriction(sid, sh.Friction)
+		rt.world.SetShapeRestitution(sid, sh.Restitution)
+		rt.world.SetShapeDensity(sid, sh.Density, true)
+		rt.world.SetShapeFilter(sid, box2d.Filter{
 			CategoryBits: sh.CategoryBits,
 			MaskBits:     sh.MaskBits,
 			GroupIndex:   int(sh.GroupIndex),
@@ -387,10 +264,6 @@ func (rt *Runtime) applyMutableShapeFixtures(
 	}
 
 	if densityTouched {
-		if bodyID, ok := rt.Bodies[entityID]; ok {
-			rt.World.ApplyBodyMassFromShapes(bodyID)
-		}
+		rt.world.ApplyBodyMassFromShapes(tb.bodyID)
 	}
-
-	return nil
 }

@@ -1,20 +1,13 @@
 package micro
 
 import (
-	"context"
 	"net/url"
 	"time"
 
-	microv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/micro/v1"
 	"github.com/caarlos0/env/v11"
 	"github.com/nats-io/nats.go"
 	"github.com/rotisserie/eris"
 	"github.com/rs/zerolog"
-	"go.opentelemetry.io/otel"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/anypb"
 )
 
 // Client represents a NATS client with enhanced logging and error handling.
@@ -106,99 +99,6 @@ func NewClient(opts ...ClientOption) (*Client, error) {
 		Msg("Connected to NATS server")
 
 	return c, nil
-}
-
-// Request sends a request to a subject and waits for a response (request-reply pattern).
-// The timeout should be set in ctx. A non-OK response status is returned as a gRPC status
-// error carrying the response's code, message, and details.
-func (c *Client) Request(
-	ctx context.Context,
-	address *ServiceAddress,
-	endpoint string,
-	payload proto.Message,
-) (*microv1.Response, error) {
-	var (
-		anyPayload *anypb.Any
-		err        error
-	)
-
-	if payload != nil {
-		anyPayload, err = anypb.New(payload)
-		if err != nil {
-			return nil, eris.Wrap(err, "failed to create Any payload")
-		}
-	}
-
-	req := &microv1.Request{
-		ServiceAddress: address,
-		Payload:        anyPayload,
-	}
-
-	reqBytes, err := proto.Marshal(req)
-	if err != nil {
-		return nil, eris.Wrap(err, "failed to marshal request")
-	}
-
-	// Carry the caller's trace context so the service handler's span joins this trace.
-	reqMsg := &nats.Msg{Subject: Endpoint(address, endpoint), Data: reqBytes, Header: nats.Header{}}
-	otel.GetTextMapPropagator().Inject(ctx, headerCarrier(reqMsg.Header))
-
-	msg, err := c.RequestMsgWithContext(ctx, reqMsg)
-	if err != nil {
-		return nil, eris.Wrap(err, "failed to send request")
-	}
-
-	var res microv1.Response
-	if err := proto.Unmarshal(msg.Data, &res); err != nil {
-		return nil, eris.Wrap(err, "failed to unmarshal response")
-	}
-
-	// Check for application-level errors in the response status.
-	if st := res.GetStatus(); st.GetCode() != int32(codes.OK) {
-		return nil, status.ErrorProto(st)
-	}
-
-	return &res, nil
-}
-
-// RequestAndSubscribe sends a message to the send endpoint and waits for a message on the receive endpoint.
-// This is useful when the response comes on a different subject than the request (e.g., events).
-// The timeout should be set in ctx.
-func (c *Client) RequestAndSubscribe(
-	ctx context.Context,
-	sendAddress *ServiceAddress,
-	sendEndpoint string,
-	receiveAddress *ServiceAddress,
-	receiveEndpoint string,
-	payload proto.Message,
-) (*nats.Msg, error) {
-	receiveSubject := Endpoint(receiveAddress, receiveEndpoint)
-
-	// Subscribe BEFORE sending request to prevent race condition where response arrives
-	// before we're listening.
-	sub, err := c.SubscribeSync(receiveSubject)
-	if err != nil {
-		return nil, eris.Wrap(err, "failed to subscribe to receive subject")
-	}
-	defer func() {
-		if err := sub.Unsubscribe(); err != nil {
-			c.log.Warn().Err(err).Str("subject", receiveSubject).Msg("Failed to unsubscribe")
-		}
-	}()
-
-	// Send request. If it fails, return early without waiting for response.
-	_, err = c.Request(ctx, sendAddress, sendEndpoint, payload)
-	if err != nil {
-		return nil, eris.Wrap(err, "send failed")
-	}
-
-	// Wait for message on the subscription.
-	msg, err := sub.NextMsgWithContext(ctx)
-	if err != nil {
-		return nil, eris.Wrap(err, "failed to receive message")
-	}
-
-	return msg, nil
 }
 
 // Close gracefully closes the NATS connection and logs the event.

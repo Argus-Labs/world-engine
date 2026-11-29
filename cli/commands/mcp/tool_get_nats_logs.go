@@ -24,7 +24,7 @@ type GetNatsLogsOutput struct {
 }
 
 // registerGetNatsLogsTool registers the get_nats_logs tool.
-func registerGetNatsLogsTool(srv *server.MCPServer) {
+func (s *mcpServer) registerGetNatsLogsTool(srv *server.MCPServer) {
 	getNatsLogsTool := mcp.NewTool(
 		"get_nats_logs",
 		mcp.WithDescription(
@@ -33,11 +33,11 @@ func registerGetNatsLogsTool(srv *server.MCPServer) {
 		mcp.WithInputSchema[GetNatsLogsInput](),
 		mcp.WithOutputSchema[GetNatsLogsOutput](),
 	)
-	srv.AddTool(getNatsLogsTool, strictToolHandler(getNatsLogsHandler))
+	srv.AddTool(getNatsLogsTool, strictToolHandler(s.getNatsLogsHandler))
 }
 
 // getNatsLogsHandler fetches recent logs from the project's NATS container.
-func getNatsLogsHandler(
+func (s *mcpServer) getNatsLogsHandler(
 	ctx context.Context,
 	_ mcp.CallToolRequest,
 	args GetNatsLogsInput,
@@ -47,7 +47,12 @@ func getNatsLogsHandler(
 		return GetNatsLogsOutput{}, err
 	}
 
-	logs, err := collectContainerLogs(ctx, project, service.NatsContainerName(project), clampTail(args.TailLines))
+	logs, err := s.worlds.collectContainerLogs(
+		ctx,
+		project,
+		service.NatsContainerName(project),
+		clampTail(args.TailLines),
+	)
 	if err != nil {
 		return GetNatsLogsOutput{}, eris.Wrap(err, "failed to fetch NATS logs")
 	}

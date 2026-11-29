@@ -23,6 +23,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	physics "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
 	"github.com/stretchr/testify/require"
 )
 
@@ -54,9 +56,9 @@ func TestWorkersClampTicksWithoutPanic(t *testing.T) {
 			t.Parallel()
 
 			sc := goldenFallingCirclesFloor()
-			w, _ := makeWorldWorkers(t, sc.gravity, workers)
-			sc.setup(w)
-			initCardinalECS(w)
+			w, _ := makeWorldWorkers(t, sc.gravity, workers, func(w *cardinal.World, _ *physics.Plugin) {
+				sc.setup(w)
+			})
 			tickN(t, w, 30)
 		})
 	}

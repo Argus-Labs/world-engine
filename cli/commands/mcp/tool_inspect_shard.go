@@ -20,7 +20,7 @@ type InspectShardOutput struct {
 }
 
 // registerInspectShardTool registers the inspect_shard tool.
-func registerInspectShardTool(srv *server.MCPServer) {
+func (s *mcpServer) registerInspectShardTool(srv *server.MCPServer) {
 	inspectShardTool := mcp.NewTool(
 		"inspect_shard",
 		mcp.WithDescription(
@@ -30,11 +30,11 @@ func registerInspectShardTool(srv *server.MCPServer) {
 		mcp.WithInputSchema[InspectShardInput](),
 		mcp.WithOutputSchema[InspectShardOutput](),
 	)
-	srv.AddTool(inspectShardTool, strictToolHandler(inspectShardHandler))
+	srv.AddTool(inspectShardTool, strictToolHandler(s.inspectShardHandler))
 }
 
 // inspectShardHandler returns one shard pool's state.
-func inspectShardHandler(
+func (s *mcpServer) inspectShardHandler(
 	ctx context.Context,
 	_ mcp.CallToolRequest,
 	args InspectShardInput,
@@ -47,7 +47,7 @@ func inspectShardHandler(
 	ctx, cancel := ensureDeadline(ctx, defaultCommandTimeout)
 	defer cancel()
 
-	status, err := worldStatus(ctx, args.Project)
+	status, err := s.worlds.worldStatus(ctx, args.Project)
 	if err != nil {
 		return InspectShardOutput{}, err
 	}

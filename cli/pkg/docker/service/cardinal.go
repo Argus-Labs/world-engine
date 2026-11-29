@@ -39,19 +39,46 @@ const (
 	snapshotStorageType = "JETSTREAM"
 )
 
-// BuildCardinalShards returns one builder per pool-expanded instance, host port ShardHostPortBase+i.
-func BuildCardinalShards(cfg *Config) []Builder {
-	services := make([]Builder, 0, len(cfg.WorldToml.Shards))
+// CardinalShards returns one Service per pool-expanded instance, host port ShardHostPortBase+i.
+func CardinalShards(cfg *Config) []Service {
+	services := make([]Service, 0, len(cfg.WorldToml.Shards))
 	for i, sc := range cfg.WorldToml.Shards {
-		shardCfg := sc
-		hostPort := ShardHostPort(i)
-
-		services = append(services, func(c *Config) Service {
-			return CardinalFromShard(c, shardCfg, hostPort)
-		})
+		services = append(services, CardinalFromShard(cfg, sc, ShardHostPort(i)))
 	}
 
 	return services
+}
+
+// ShardBuildServices returns one Service per unique shard image in world.toml order.
+// When shardIDs is non-empty, only shards whose logical ID is in shardIDs are included.
+func ShardBuildServices(cfg *Config, shardIDs ...string) []Service {
+	var want map[string]struct{}
+	if len(shardIDs) > 0 {
+		want = make(map[string]struct{}, len(shardIDs))
+		for _, id := range shardIDs {
+			want[id] = struct{}{}
+		}
+	}
+
+	seen := make(map[string]struct{}, len(cfg.WorldToml.Shards))
+	out := make([]Service, 0, len(cfg.WorldToml.Shards))
+
+	for i, sh := range cfg.WorldToml.Shards {
+		if want != nil {
+			if _, ok := want[sh.ID]; !ok {
+				continue
+			}
+		}
+
+		if _, dup := seen[sh.ID]; dup {
+			continue
+		}
+
+		seen[sh.ID] = struct{}{}
+		out = append(out, CardinalFromShard(cfg, sh, ShardHostPort(i)))
+	}
+
+	return out
 }
 
 // ShardHostPort is the 127.0.0.1 port of the i-th instance in world.toml order.
@@ -167,17 +194,6 @@ func ProjectDBContainerName(project string) string {
 	return project + "-db"
 }
 
-// anyServiceUsesDB reports whether any [[services]] entry sets db = true.
-func anyServiceUsesDB(worldToml worldtoml.Config) bool {
-	for _, svc := range worldToml.Services {
-		if svc.DB {
-			return true
-		}
-	}
-
-	return false
-}
-
 // hasConfigDBService reports whether world.toml declares a config_db service
 // (the legacy, hand-declared project DB).
 func hasConfigDBService(worldToml worldtoml.Config) bool {
@@ -197,7 +213,8 @@ func NeedsAutoProjectDB(worldToml worldtoml.Config) bool {
 	return !hasConfigDBService(worldToml)
 }
 
-// ShardDBDSN is every shard's DB_DSN: the config_db service when declared, else "<project>-db". Never "".
+// ShardDBDSN is every shard's (and db = true service's) DB_DSN: the config_db
+// service when declared, else "<project>-db". Never "".
 func ShardDBDSN(worldToml worldtoml.Config) string {
 	if dsn := configDBDSN(worldToml); dsn != "" {
 		return dsn
@@ -213,21 +230,6 @@ func autoProjectDBDSN(project string) string {
 		"postgres://%s:%s@%s/%s?sslmode=disable",
 		configDBUser, configDBPassword, addr, project,
 	)
-}
-
-// projectDBDSN returns the shared DB_DSN — one database per project. It prefers a
-// declared config_db service (legacy), else the auto-provisioned "{project}-db".
-// Returns "" when the project uses no database.
-func projectDBDSN(worldToml worldtoml.Config) string {
-	if dsn := configDBDSN(worldToml); dsn != "" {
-		return dsn
-	}
-
-	if anyServiceUsesDB(worldToml) {
-		return autoProjectDBDSN(worldToml.Project)
-	}
-
-	return ""
 }
 
 // configDBDSN returns the DSN of the first config_db [[services]] entry, or "".

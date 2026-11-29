@@ -191,7 +191,15 @@ func (e *Edge) ServeListener(ctx context.Context, ln net.Listener) error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		_ = srv.Shutdown(shutdownCtx)
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			_ = srv.Close()
+		}
+
+		// Wait for srv.Serve(ln) to return so ln is guaranteed closed before
+		// ServeListener returns, even when ctx cancels before Serve tracks ln.
+		if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
 
 		return nil
 	case err := <-errCh:

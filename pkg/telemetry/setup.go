@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"runtime/debug"
-	"strings"
 	"sync"
 	"time"
 
@@ -24,101 +23,119 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 )
 
-// setupOpenTelemetry sets up OpenTelemetry for the service. It installs the global tracer
-// provider and propagator that trace.New relies on, and the global meter provider when a metrics
-// endpoint is set. It returns the logger, the resolved span link limit, and a shutdown function.
-// The globals are process-wide, so a process owns exactly one Telemetry: a second instance would
-// take over the first one's spans and metrics, and shutting either down stops both.
+type otelSetup struct {
+	logger    zerolog.Logger
+	linkLimit int
+	install   func()
+	shutdown  func(context.Context) error
+}
+
+// setupOpenTelemetry constructs OpenTelemetry providers for the service without installing them
+// globally until the caller invokes install(). Keeping global installation separate ensures a later
+// initialization failure (such as bad Sentry config) never leaves shut-down providers registered
+// process-wide. Once installed, the globals are process-wide, so a process owns one Telemetry.
 //
 // The resolved link limit mirrors what the tracer provider applies (OTEL_SPAN_LINK_COUNT_LIMIT,
 // default 128): it is threaded out so callers that pre-cap links (cardinal's tick span) can match
 // the provider's actual limit and never build links the SDK would drop. When tracing is disabled
 // (empty endpoint) no provider is constructed, but the limit is still resolved from the same env
 // source so a caller that later installs its own provider reading the same env stays in sync.
-func setupOpenTelemetry(
-	ctx context.Context,
-	opts Options,
-) (zerolog.Logger, int, func(context.Context) error, error) {
+func setupOpenTelemetry(ctx context.Context, cfg resolvedConfig) (otelSetup, error) {
 	var (
+		shutdownMu    sync.Mutex
 		shutdownFuncs []func(context.Context) error
-		err           error
 	)
 
 	// Providers shut down concurrently, so an exporter stalled on an unreachable collector cannot
 	// spend the deadline the others need for their final flush.
 	shutdown := func(ctx context.Context) error {
-		errs := make([]error, len(shutdownFuncs))
+		shutdownMu.Lock()
+		fns := shutdownFuncs
+		shutdownFuncs = nil
+		shutdownMu.Unlock()
+
+		errs := make([]error, len(fns))
 
 		var wg sync.WaitGroup
-		for i, fn := range shutdownFuncs {
+		for i, fn := range fns {
 			wg.Go(func() { errs[i] = fn(ctx) })
 		}
 
 		wg.Wait()
 
-		shutdownFuncs = nil
-
 		return errors.Join(errs...)
 	}
 
-	handleErr := func(inErr error) {
-		err = errors.Join(inErr, shutdown(ctx))
-	}
+	logger := newLogger(cfg)
 
-	// Setup logger first
-	logger := newLogger(opts)
-
-	// Resolve the span link limit the same way the SDK does (OTEL_SPAN_LINK_COUNT_LIMIT, default
-	// 128). Threaded out so link cappers share the provider's actual limit.
-	linkLimit := trace.NewSpanLimits().LinkCountLimit
+	// Resolve span limits once (OTEL_SPAN_LINK_COUNT_LIMIT, default 128) and pass the same limits
+	// into the tracer provider so link cappers and the SDK share one source of truth.
+	spanLimits := trace.NewSpanLimits()
+	linkLimit := spanLimits.LinkCountLimit
 
 	// An empty endpoint disables its signal: that global provider stays the SDK default no-op.
-	if opts.Endpoint == "" && opts.MetricsEndpoint == "" {
-		return logger, linkLimit, shutdown, nil
+	if cfg.traces.Endpoint == "" && cfg.metrics.Endpoint == "" {
+		return otelSetup{
+			logger:    logger,
+			linkLimit: linkLimit,
+			install:   func() {},
+			shutdown:  shutdown,
+		}, nil
 	}
 
-	res, err := newResource(opts)
+	res, err := newResource(cfg.serviceName)
 	if err != nil {
-		handleErr(err)
-		return logger, linkLimit, shutdown, err
+		return otelSetup{}, errors.Join(err, shutdown(ctx))
 	}
 
-	// Route exporter failures through the service logger instead of OTel's own stderr logger.
-	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
-		logger.Warn().Err(err).Msg("opentelemetry export failed")
-	}))
+	var tracerProvider *trace.TracerProvider
 
-	if opts.Endpoint != "" {
-		otel.SetTextMapPropagator(newPropagator())
-
-		tracerProvider, providerLinkLimit, err := newTracerProvider(ctx, res, opts)
+	if cfg.traces.Endpoint != "" {
+		tracerProvider, err = newTracerProvider(ctx, res, cfg, spanLimits)
 		if err != nil {
-			handleErr(err)
-			return logger, linkLimit, shutdown, err
+			return otelSetup{}, errors.Join(err, shutdown(ctx))
 		}
 
 		shutdownFuncs = append(shutdownFuncs, tracerProvider.Shutdown)
-		otel.SetTracerProvider(tracerProvider)
-
-		linkLimit = providerLinkLimit
 	}
 
-	if opts.MetricsEndpoint != "" {
-		meterProvider, err := newMeterProvider(ctx, res, opts)
+	var meterProvider *metric.MeterProvider
+
+	if cfg.metrics.Endpoint != "" {
+		meterProvider, err = newMeterProvider(ctx, res, cfg.metrics)
 		if err != nil {
-			handleErr(err)
-			return logger, linkLimit, shutdown, err
+			return otelSetup{}, errors.Join(err, shutdown(ctx))
 		}
 
 		shutdownFuncs = append(shutdownFuncs, meterProvider.Shutdown)
-		otel.SetMeterProvider(meterProvider)
 	}
 
-	return logger, linkLimit, shutdown, err
+	install := func() {
+		// Route exporter failures through the service logger instead of OTel's own stderr logger.
+		otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
+			logger.Warn().Err(err).Msg("opentelemetry export failed")
+		}))
+
+		if tracerProvider != nil {
+			otel.SetTextMapPropagator(newPropagator())
+			otel.SetTracerProvider(tracerProvider)
+		}
+
+		if meterProvider != nil {
+			otel.SetMeterProvider(meterProvider)
+		}
+	}
+
+	return otelSetup{
+		logger:    logger,
+		linkLimit: linkLimit,
+		install:   install,
+		shutdown:  shutdown,
+	}, nil
 }
 
-func newResource(opts Options) (*resource.Resource, error) {
-	attrs := []attribute.KeyValue{semconv.ServiceName(opts.ServiceName)}
+func newResource(serviceName string) (*resource.Resource, error) {
+	attrs := []attribute.KeyValue{semconv.ServiceName(serviceName)}
 	if v := resolveServiceVersion(); v != "" {
 		attrs = append(attrs, semconv.ServiceVersion(v))
 	}
@@ -161,15 +178,16 @@ func newPropagator() propagation.TextMapPropagator {
 	)
 }
 
-// exporterEndpointOptions maps a resolved endpoint onto exporter options. A URL endpoint is handed to the
-// exporter whole so its scheme selects the transport; a bare host:port is dialed with TLS unless insecure.
-func exporterEndpointOptions(endpoint string, insecure bool) []otlptracegrpc.Option {
-	if strings.Contains(endpoint, "://") {
-		return []otlptracegrpc.Option{otlptracegrpc.WithEndpointURL(endpoint)}
+// exporterEndpointOptions maps a resolved target onto trace exporter options. A URL endpoint is
+// handed to the exporter whole so its scheme selects the transport; a bare host:port is dialed
+// with TLS unless insecure.
+func exporterEndpointOptions(target exporterTarget) []otlptracegrpc.Option {
+	if target.isURL() {
+		return []otlptracegrpc.Option{otlptracegrpc.WithEndpointURL(target.Endpoint)}
 	}
 
-	options := []otlptracegrpc.Option{otlptracegrpc.WithEndpoint(endpoint)}
-	if insecure {
+	options := []otlptracegrpc.Option{otlptracegrpc.WithEndpoint(target.Endpoint)}
+	if target.Insecure {
 		options = append(options, otlptracegrpc.WithInsecure())
 	}
 
@@ -177,13 +195,13 @@ func exporterEndpointOptions(endpoint string, insecure bool) []otlptracegrpc.Opt
 }
 
 // metricExporterEndpointOptions is exporterEndpointOptions for the metric exporter.
-func metricExporterEndpointOptions(endpoint string, insecure bool) []otlpmetricgrpc.Option {
-	if strings.Contains(endpoint, "://") {
-		return []otlpmetricgrpc.Option{otlpmetricgrpc.WithEndpointURL(endpoint)}
+func metricExporterEndpointOptions(target exporterTarget) []otlpmetricgrpc.Option {
+	if target.isURL() {
+		return []otlpmetricgrpc.Option{otlpmetricgrpc.WithEndpointURL(target.Endpoint)}
 	}
 
-	options := []otlpmetricgrpc.Option{otlpmetricgrpc.WithEndpoint(endpoint)}
-	if insecure {
+	options := []otlpmetricgrpc.Option{otlpmetricgrpc.WithEndpoint(target.Endpoint)}
+	if target.Insecure {
 		options = append(options, otlpmetricgrpc.WithInsecure())
 	}
 
@@ -192,10 +210,12 @@ func metricExporterEndpointOptions(endpoint string, insecure bool) []otlpmetricg
 
 // newMeterProvider builds the SDK MeterProvider that pushes to the metrics endpoint every
 // OTEL_METRIC_EXPORT_INTERVAL (default 60s), and once more on shutdown.
-func newMeterProvider(ctx context.Context, res *resource.Resource, opts Options) (*metric.MeterProvider, error) {
-	exporter, err := otlpmetricgrpc.New(
-		ctx,
-		metricExporterEndpointOptions(opts.MetricsEndpoint, opts.MetricsInsecure)...)
+func newMeterProvider(
+	ctx context.Context,
+	res *resource.Resource,
+	target exporterTarget,
+) (*metric.MeterProvider, error) {
+	exporter, err := otlpmetricgrpc.New(ctx, metricExporterEndpointOptions(target)...)
 	if err != nil {
 		return nil, eris.Wrap(err, "failed to create OTLP metric exporter")
 	}
@@ -206,50 +226,42 @@ func newMeterProvider(ctx context.Context, res *resource.Resource, opts Options)
 	), nil
 }
 
-// newTracerProvider builds the SDK TracerProvider for the resolved config and returns it together
-// with the resolved span link limit. The limit is captured here — at the point the provider is
-// constructed, which is where the SDK reads OTEL_SPAN_LINK_COUNT_LIMIT — so the returned value is
-// the exact LinkCountLimit the provider will enforce. Callers thread it to link cappers so the
-// cap and the provider share one source of truth.
-func newTracerProvider(ctx context.Context, res *resource.Resource, opts Options) (*trace.TracerProvider, int, error) {
-	exporter, err := otlptracegrpc.New(ctx, exporterEndpointOptions(opts.Endpoint, opts.Insecure)...)
+// newTracerProvider builds the SDK TracerProvider for the resolved config and span limits.
+func newTracerProvider(
+	ctx context.Context,
+	res *resource.Resource,
+	cfg resolvedConfig,
+	spanLimits trace.SpanLimits,
+) (*trace.TracerProvider, error) {
+	exporter, err := otlptracegrpc.New(ctx, exporterEndpointOptions(cfg.traces)...)
 	if err != nil {
-		return nil, 0, eris.Wrap(err, "failed to create OTLP trace exporter")
+		return nil, eris.Wrap(err, "failed to create OTLP trace exporter")
 	}
 
 	var sampler trace.Sampler
 
-	switch opts.TraceSampleRate {
+	switch cfg.traceSampleRate {
 	case 1.0:
 		sampler = trace.AlwaysSample()
 	case 0.0:
 		sampler = trace.NeverSample()
 	default:
-		sampler = trace.ParentBased(trace.TraceIDRatioBased(opts.TraceSampleRate))
+		sampler = trace.ParentBased(trace.TraceIDRatioBased(cfg.traceSampleRate))
 	}
-
-	// Read the SDK's link limit at construction time (the same value NewTracerProvider applies
-	// when no WithSpanLimits is passed). Threading this out keeps a future explicit WithSpanLimits
-	// authoritative: the cap will track whatever the provider actually enforces.
-	linkLimit := trace.NewSpanLimits().LinkCountLimit
 
 	return trace.NewTracerProvider(
 		trace.WithBatcher(exporter),
 		trace.WithResource(res),
 		trace.WithSampler(sampler),
-	), linkLimit, nil
+		trace.WithRawSpanLimits(spanLimits),
+	), nil
 }
 
-// newLogger creates a trace-aware logger with the specified format.
-func newLogger(opts Options) zerolog.Logger {
-	level, err := zerolog.ParseLevel(opts.LogLevel)
-	if err != nil {
-		level = zerolog.InfoLevel
-	}
-
+// newLogger creates a logger with the validated level and format from cfg.
+func newLogger(cfg resolvedConfig) zerolog.Logger {
 	var writer io.Writer
 
-	switch opts.LogFormat {
+	switch cfg.logFormat {
 	case LogFormatPretty:
 		writer = zerolog.ConsoleWriter{
 			Out:        os.Stdout,
@@ -258,11 +270,11 @@ func newLogger(opts Options) zerolog.Logger {
 	case LogFormatJSON:
 		writer = os.Stdout
 	case LogFormatUndefined:
-		assert.That(true, "unreachable")
+		assert.That(false, "unreachable")
 	}
 
 	return zerolog.New(writer).
-		Level(level).
+		Level(cfg.logLevel).
 		With().
 		Timestamp().
 		Caller().

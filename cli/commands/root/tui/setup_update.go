@@ -9,7 +9,6 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/argus-labs/world-engine/cli/internal/tui/kit/steps"
 	"github.com/argus-labs/world-engine/cli/internal/tui/style"
 	"github.com/argus-labs/world-engine/cli/pkg/dnslabel"
 	"github.com/argus-labs/world-engine/cli/pkg/version"
@@ -23,13 +22,13 @@ func (m WorldSetupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleKey(msg)
 	case NewLogMsg:
 		return m.handleLog(msg)
-	case steps.SignalStepStartedMsg:
+	case stepStartedMsg:
 		return m.handleStepStarted(msg)
-	case steps.SignalStepCompletedMsg:
+	case stepCompletedMsg:
 		return m.handleStepCompleted(msg)
-	case steps.SignalStepErrorMsg:
+	case stepErrorMsg:
 		return m.handleStepError(msg)
-	case steps.SignalAllStepCompletedMsg:
+	case allStepsCompletedMsg:
 		return m, tea.Quit
 	case CloneFinishedMsg:
 		return m.handleCloneFinished(msg)
@@ -82,7 +81,7 @@ func (m WorldSetupModel) handleNameInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 			m.targetDir = filepath.Join(filepath.Dir(filepath.Clean(m.targetDir)), name)
 		}
 
-		return m, m.steps.CompleteStepCmd(nil)
+		return m, m.steps.completeStepCmd(nil)
 	}
 
 	// Clear validation error when the user edits the input
@@ -106,7 +105,7 @@ func (m WorldSetupModel) handleTemplateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) 
 				m.selectedTemplate = &item.template
 				m.showTemplateList = false
 
-				return m, m.steps.CompleteStepCmd(nil)
+				return m, m.steps.completeStepCmd(nil)
 			}
 		}
 	}
@@ -119,8 +118,8 @@ func (m WorldSetupModel) handleLog(msg NewLogMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m WorldSetupModel) handleStepStarted(msg steps.SignalStepStartedMsg) (tea.Model, tea.Cmd) {
-	switch setupStep(msg.Index) { //nolint:exhaustive // Do not need to handle stepName here
+func (m WorldSetupModel) handleStepStarted(msg stepStartedMsg) (tea.Model, tea.Cmd) {
+	switch msg.index { //nolint:exhaustive // Do not need to handle stepName here
 	case stepTemplate:
 		// If template was specified via --template flag, validate and use it
 		if m.templateFlag != "" {
@@ -136,7 +135,7 @@ func (m WorldSetupModel) handleStepStarted(msg steps.SignalStepStartedMsg) (tea.
 
 			return m, tea.Sequence(
 				NewLogCmd(style.ChevronIcon.Render()+"Using template: "+m.selectedTemplate.Name),
-				m.steps.CompleteStepCmd(nil),
+				m.steps.completeStepCmd(nil),
 			)
 		}
 
@@ -170,8 +169,8 @@ func (m WorldSetupModel) handleStepStarted(msg steps.SignalStepStartedMsg) (tea.
 	return m, nil
 }
 
-func (m WorldSetupModel) handleStepCompleted(msg steps.SignalStepCompletedMsg) (tea.Model, tea.Cmd) {
-	switch setupStep(msg.Index) { //nolint:exhaustive // Only specific steps need logging
+func (m WorldSetupModel) handleStepCompleted(msg stepCompletedMsg) (tea.Model, tea.Cmd) {
+	switch msg.index { //nolint:exhaustive // Only specific steps need logging
 	case stepTemplate:
 		if m.selectedTemplate != nil {
 			return m, NewLogCmd(style.ChevronIcon.Render() +
@@ -185,9 +184,9 @@ func (m WorldSetupModel) handleStepCompleted(msg steps.SignalStepCompletedMsg) (
 	return m, nil
 }
 
-func (m WorldSetupModel) handleStepError(msg steps.SignalStepErrorMsg) (tea.Model, tea.Cmd) {
+func (m WorldSetupModel) handleStepError(msg stepErrorMsg) (tea.Model, tea.Cmd) {
 	return m, tea.Sequence(
-		NewLogCmd(style.CrossIcon.Render()+"Error: "+msg.Err.Error()),
+		NewLogCmd(style.CrossIcon.Render()+"Error: "+msg.err.Error()),
 		tea.Quit,
 	)
 }
@@ -195,10 +194,10 @@ func (m WorldSetupModel) handleStepError(msg steps.SignalStepErrorMsg) (tea.Mode
 func (m WorldSetupModel) handleCloneFinished(msg CloneFinishedMsg) (tea.Model, tea.Cmd) {
 	if msg.Err != nil {
 		m.logs = append(m.logs, style.CrossIcon.Render()+msg.Err.Error())
-		return m, m.steps.CompleteStepCmd(msg.Err)
+		return m, m.steps.completeStepCmd(msg.Err)
 	}
 
-	return m, m.steps.CompleteStepCmd(nil)
+	return m, m.steps.completeStepCmd(nil)
 }
 
 func (m WorldSetupModel) handleTidyFinished(msg TidyFinishedMsg) (tea.Model, tea.Cmd) {
@@ -209,10 +208,10 @@ func (m WorldSetupModel) handleTidyFinished(msg TidyFinishedMsg) (tea.Model, tea
 				"Removed "+m.displayDir()+" — fix the issue above and run setup again with the same name.")
 		}
 
-		return m, m.steps.CompleteStepCmd(msg.Err)
+		return m, m.steps.completeStepCmd(msg.Err)
 	}
 
-	return m, m.steps.CompleteStepCmd(nil)
+	return m, m.steps.completeStepCmd(nil)
 }
 
 func (m WorldSetupModel) handleResize(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {

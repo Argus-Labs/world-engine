@@ -43,10 +43,7 @@ const startFailureAdvice = " (the world may be in a bad state — a purge usuall
 type WorldLifecycleInput struct {
 	Operation string `json:"operation"            jsonschema:"enum=start,enum=stop,enum=purge" jsonschema_description:"Lifecycle op. 'start' starts NATS, Postgres and the shards as containers — run/boot/launch it. 'stop' stops the containers and keeps database and NATS state — shut down/turn off/pause. 'purge' removes the world's containers, volumes and network — wipe/clean/nuke/reset/start over; this stops it too, so never pair a stop with it."`
 	WorldPath string `json:"world_path,omitempty"                                              jsonschema_description:"Path to the world project directory containing world.toml. Required for every operation: 'start' compiles and deploys its shards; 'stop' and 'purge' act on its containers."`
-	// Organization and Project are filled from world.toml for stop/purge.
-	Organization string `json:"-"`
-	Project      string `json:"-"`
-	Purge        bool   `json:"purge,omitempty" jsonschema_description:"Only valid with 'start': purge the world first so it comes up completely fresh — the 'clean everything and start it again' request. The 'purge' operation already wipes the world, and 'stop' deliberately preserves state."`
+	Purge     bool   `json:"purge,omitempty"                                                   jsonschema_description:"Only valid with 'start': purge the world first so it comes up completely fresh — the 'clean everything and start it again' request. The 'purge' operation already wipes the world, and 'stop' deliberately preserves state."`
 }
 
 // WorldLifecycleOutput is the structured output for the world_lifecycle tool.
@@ -61,7 +58,7 @@ type WorldLifecycleOutput struct {
 
 // registerWorldLifecycleTool registers the world_lifecycle tool — the MCP counterpart of
 // `world start` / `world stop` / `world purge`.
-func registerWorldLifecycleTool(srv *server.MCPServer) {
+func (s *mcpServer) registerWorldLifecycleTool(srv *server.MCPServer) {
 	tool := mcp.NewTool(
 		"world_lifecycle",
 		mcp.WithDescription(
@@ -86,11 +83,11 @@ func registerWorldLifecycleTool(srv *server.MCPServer) {
 		mcp.WithInputSchema[WorldLifecycleInput](),
 		mcp.WithOutputSchema[WorldLifecycleOutput](),
 	)
-	srv.AddTool(tool, strictToolHandler(worldLifecycleHandler))
+	srv.AddTool(tool, strictToolHandler(s.worldLifecycleHandler))
 }
 
 // worldLifecycleHandler applies a lifecycle operation to the local world.
-func worldLifecycleHandler(
+func (s *mcpServer) worldLifecycleHandler(
 	ctx context.Context,
 	_ mcp.CallToolRequest,
 	args WorldLifecycleInput,
@@ -127,32 +124,30 @@ func worldLifecycleHandler(
 
 	worldPath = filepath.Clean(worldPath)
 
-	// Build before taking the project: compiling can take minutes and touches no
+	// Build before taking the project lock: compiling can take minutes and touches no
 	// container, so status and log reads need not wait behind it. A compile error
 	// returns here with Docker untouched; a purge cannot fix code that doesn't compile.
 	var (
-		cfg        worldtoml.Config
-		deployOpts local.DeployOpts
-		err        error
+		cfg      worldtoml.Config
+		shardIDs []string
+		err      error
 	)
 	if op == lifecycleOpStart {
-		cfg, deployOpts, err = buildWorldShards(ctx, worldPath, "", true)
+		cfg, shardIDs, err = buildWorldImages(ctx, worldPath, "", true)
 		if err != nil {
 			return WorldLifecycleOutput{}, eris.Wrap(err, "build failed (did the shard code compile?)")
 		}
 	}
 
-	rt, release, err := started.open(worldPath)
+	rt, release, err := s.worlds.open(worldPath)
 	if err != nil {
 		return WorldLifecycleOutput{}, eris.Wrap(err, "open world")
 	}
 	defer release()
 
-	args.Organization, args.Project = rt.Config().WorldToml.Organization, rt.Config().Project
-
 	switch op {
 	case lifecycleOpStop:
-		started.stopEdge(args.Project)
+		rt.StopEdge()
 
 		if err := rt.Stop(ctx, nil); err != nil {
 			return WorldLifecycleOutput{}, eris.Wrap(err, "failed to stop world")
@@ -164,7 +159,7 @@ func worldLifecycleHandler(
 		}, nil
 
 	case lifecycleOpPurge:
-		started.stopEdge(args.Project)
+		rt.StopEdge()
 
 		if err := rt.Purge(ctx, false, nil); err != nil {
 			return WorldLifecycleOutput{}, eris.Wrap(err, "failed to purge world")
@@ -177,7 +172,7 @@ func worldLifecycleHandler(
 		}, nil
 	}
 
-	return startWorld(ctx, rt, cfg, deployOpts, args)
+	return startWorld(ctx, rt, cfg, shardIDs, args.Purge)
 }
 
 // startWorld optionally purges the existing containers, then starts the platform and
@@ -186,22 +181,14 @@ func startWorld(
 	ctx context.Context,
 	rt *local.Runtime,
 	cfg worldtoml.Config,
-	deployOpts local.DeployOpts,
-	args WorldLifecycleInput,
+	shardIDs []string,
+	purge bool,
 ) (WorldLifecycleOutput, error) {
-	if args.Purge {
-		started.stopEdge(cfg.Project)
+	if purge {
+		rt.StopEdge()
 
 		if err := rt.Purge(ctx, false, nil); err != nil {
 			return WorldLifecycleOutput{}, eris.Wrap(err, "failed to purge world before start")
-		}
-	}
-
-	// Before the platform restarts NATS, so a shard removed from world.toml cannot
-	// reconnect and snapshot first, nor hold a port the new instance set needs.
-	if !args.Purge {
-		if err := rt.PruneOrphanedShards(ctx); err != nil {
-			return WorldLifecycleOutput{}, eris.Wrap(err, "failed to prune orphaned shards"+startFailureAdvice)
 		}
 	}
 
@@ -209,7 +196,7 @@ func startWorld(
 		return WorldLifecycleOutput{}, eris.Wrap(err, "failed to start platform"+startFailureAdvice)
 	}
 
-	if err := rt.Deploy(ctx, deployOpts); err != nil {
+	if err := rt.Deploy(ctx, local.DeployOpts{ShardIDs: shardIDs}); err != nil {
 		return WorldLifecycleOutput{}, eris.Wrap(err, "failed to deploy shards"+startFailureAdvice)
 	}
 
@@ -217,17 +204,15 @@ func startWorld(
 		return WorldLifecycleOutput{}, eris.Wrap(err, "failed to deploy services"+startFailureAdvice)
 	}
 
-	if err := started.serveEdge(rt); err != nil {
+	if _, err := rt.StartEdge(context.Background()); err != nil {
 		return WorldLifecycleOutput{}, eris.Wrap(err, "failed to start the edge proxy")
 	}
 
 	ready, expected := rt.WaitForShardsReady(ctx, nil, nil) // a start brings up every instance
 
-	shardIDs := deployOpts.ShardIDs()
-
 	status := fmt.Sprintf("started %d shard(s) for %s/%s on Docker; API at %s/%s/<instance>",
 		len(shardIDs), cfg.Organization, cfg.Project, local.APIEndpoint, cfg.Project)
-	if args.Purge {
+	if purge {
 		status += " (all previous state wiped)"
 	}
 	// Reporting a clean start for a world that never came up would send the caller
@@ -239,7 +224,7 @@ func startWorld(
 
 	return WorldLifecycleOutput{
 		Operation:    lifecycleOpStart,
-		Purged:       args.Purge,
+		Purged:       purge,
 		Organization: cfg.Organization,
 		Project:      cfg.Project,
 		Shards:       shardIDs,

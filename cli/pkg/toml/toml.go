@@ -57,7 +57,6 @@ func Load(r io.Reader) (Config, error) {
 	return cfg, nil
 }
 
-//nolint:gocognit,funlen // This function is complex but it's ok for this use case.
 func validate(cfg *Config) error {
 	if cfg.Organization == "" {
 		return eris.New("world.toml is missing an Organization")
@@ -67,120 +66,35 @@ func validate(cfg *Config) error {
 		return eris.New("world.toml is missing an Project")
 	}
 
-	// Validate organization
 	if err := normalizeAndValidateString(&cfg.Organization, "organization"); err != nil {
 		return err
 	}
 
-	// Validate project
 	if err := normalizeAndValidateCanonicalName(&cfg.Project, "project"); err != nil {
 		return err
 	}
 
+	if err := validateShards(cfg); err != nil {
+		return err
+	}
+
+	if err := validateServices(cfg); err != nil {
+		return err
+	}
+
+	return validateAuth(&cfg.Auth)
+}
+
+func validateShards(cfg *Config) error {
 	if len(cfg.Shards) == 0 {
 		return eris.New("at least one shard is required")
 	}
 
-	seen := make(map[string]bool)
+	seen := make(map[string]bool, len(cfg.Shards))
 
 	for i := range cfg.Shards {
-		// Raw empty ID means the key is missing entirely
-		if cfg.Shards[i].ID == "" {
-			return eris.New(fmt.Sprintf("shards[%d].id is required", i))
-		}
-
-		// Normalize and validate in-place so changes persist
-		if err := normalizeAndValidateCanonicalName(&cfg.Shards[i].ID, "shardID"); err != nil {
+		if err := validateShard(i, &cfg.Shards[i], seen); err != nil {
 			return err
-		}
-
-		// Check duplicates after normalization to catch collisions like "shard 1" -> "shard1"
-		if seen[cfg.Shards[i].ID] {
-			return eris.New(fmt.Sprintf("duplicate shard id %q at index %d", cfg.Shards[i].ID, i))
-		}
-
-		// Set default path if not provided
-		if cfg.Shards[i].Path == "" {
-			cfg.Shards[i].Path = fmt.Sprintf("shards/%s/", cfg.Shards[i].ID)
-		}
-
-		seen[cfg.Shards[i].ID] = true
-
-		// Default pool_size: any non-positive value (zero or negative) means
-		// "run a single instance". TOML's int zero-value is also 0, so this
-		// also covers the "field omitted" case.
-		if cfg.Shards[i].PoolSize < 1 {
-			cfg.Shards[i].PoolSize = 1
-		}
-
-		// Upper-bound pool_size. A huge value (e.g. an extra-zero typo) would
-		// otherwise reach expandPools and fatal the process with a runtime
-		// out-of-memory in make([]Shard, 0, total), which is not recoverable.
-		// Reject it up front with a config error naming the field, mirroring
-		// tick_rate and resources below.
-		if cfg.Shards[i].PoolSize > maxShardPoolSize {
-			return eris.Errorf("shards[%d] (%s) pool_size %d exceeds maximum of %d",
-				i, cfg.Shards[i].ID, cfg.Shards[i].PoolSize, maxShardPoolSize)
-		}
-
-		// Validate shard log level. An empty value defaults to info; a
-		// non-empty value the runtime cannot accept is a config error and
-		// is returned here, mirroring validatePath/tick_rate/resources below.
-		if cfg.Shards[i].LogLevel == "" {
-			cfg.Shards[i].LogLevel = zerolog.InfoLevel.String()
-		} else if err := validateLogLevel(cfg.Shards[i].LogLevel, "shard: "+cfg.Shards[i].ID); err != nil {
-			return err
-		}
-
-		// Normalize shard mode against the chart's enum, so a value world.toml accepts
-		// cannot be one the chart would reject on a cluster.
-		cfg.Shards[i].Mode = strings.ToUpper(strings.TrimSpace(cfg.Shards[i].Mode))
-		switch cfg.Shards[i].Mode {
-		case "", ShardModeLeader, ShardModeFollower:
-		default:
-			return eris.Errorf("shards[%d] (%s) mode %q must be %s or %s",
-				i, cfg.Shards[i].ID, cfg.Shards[i].Mode, ShardModeLeader, ShardModeFollower)
-		}
-
-		// Validate shard path
-		if err := validatePath(cfg.Shards[i].Path); err != nil || cfg.Shards[i].Path == "" {
-			return err
-		}
-
-		// Validate tick_rate. Zero is allowed: the chart then omits CARDINAL_TICK_RATE
-		// and the shard binary falls back to its own default tick rate.
-		if cfg.Shards[i].TickRate < 0 {
-			return eris.New(fmt.Sprintf("shards[%d].tick_rate must be non-negative", i))
-		}
-
-		// Validate resources if present. requests.{cpu,memory} and limits.{cpu,memory}
-		// are all rendered, a zero reaches the API server as 0 and is rejected, and
-		// kubelet rejects a limit below its request. Enforce the full constraint here
-		// so the error names the world.toml field.
-		if r := cfg.Shards[i].Resources; r != nil {
-			if r.Requests.CPU < 1 || r.Requests.Memory < 1 {
-				return eris.New(fmt.Sprintf(
-					"shards[%d].resources.requests.cpu and .memory must each be >= 1 (got cpu=%d, memory=%d)",
-					i, r.Requests.CPU, r.Requests.Memory))
-			}
-
-			if r.Limits.CPU < 1 || r.Limits.Memory < 1 {
-				return eris.New(fmt.Sprintf(
-					"shards[%d].resources.limits.cpu and .memory must each be >= 1 (got cpu=%d, memory=%d)",
-					i, r.Limits.CPU, r.Limits.Memory))
-			}
-
-			if r.Limits.CPU < r.Requests.CPU {
-				return eris.New(fmt.Sprintf(
-					"shards[%d].resources.limits.cpu (%d) must be >= requests.cpu (%d)",
-					i, r.Limits.CPU, r.Requests.CPU))
-			}
-
-			if r.Limits.Memory < r.Requests.Memory {
-				return eris.New(fmt.Sprintf(
-					"shards[%d].resources.limits.memory (%d) must be >= requests.memory (%d)",
-					i, r.Limits.Memory, r.Requests.Memory))
-			}
 		}
 	}
 
@@ -194,11 +108,95 @@ func validate(cfg *Config) error {
 
 	cfg.Shards = expanded
 
-	if err := validateServices(cfg); err != nil {
+	return nil
+}
+
+func validateShard(i int, shard *Shard, seen map[string]bool) error {
+	if shard.ID == "" {
+		return eris.Errorf("shards[%d].id is required", i)
+	}
+
+	if err := normalizeAndValidateCanonicalName(&shard.ID, "shardID"); err != nil {
 		return err
 	}
 
-	return validateAuth(&cfg.Auth)
+	// Check duplicates after normalization to catch collisions like "shard 1" -> "shard1".
+	if seen[shard.ID] {
+		return eris.Errorf("duplicate shard id %q at index %d", shard.ID, i)
+	}
+
+	seen[shard.ID] = true
+
+	if shard.Path == "" {
+		shard.Path = fmt.Sprintf("shards/%s/", shard.ID)
+	}
+
+	// Default pool_size: any non-positive value (zero or negative) means "run a single instance".
+	if shard.PoolSize < 1 {
+		shard.PoolSize = 1
+	}
+
+	if shard.PoolSize > maxShardPoolSize {
+		return eris.Errorf("shards[%d] (%s) pool_size %d exceeds maximum of %d",
+			i, shard.ID, shard.PoolSize, maxShardPoolSize)
+	}
+
+	if shard.LogLevel == "" {
+		shard.LogLevel = zerolog.InfoLevel.String()
+	} else if err := validateLogLevel(shard.LogLevel, "shard: "+shard.ID); err != nil {
+		return err
+	}
+
+	// Normalize shard mode against the chart's enum so accepted values stay chart-valid.
+	shard.Mode = strings.ToUpper(strings.TrimSpace(shard.Mode))
+	switch shard.Mode {
+	case "", ShardModeLeader, ShardModeFollower:
+	default:
+		return eris.Errorf("shards[%d] (%s) mode %q must be %s or %s",
+			i, shard.ID, shard.Mode, ShardModeLeader, ShardModeFollower)
+	}
+
+	if err := validatePath(shard.Path); err != nil {
+		return err
+	}
+
+	if shard.TickRate < 0 {
+		return eris.Errorf("shards[%d].tick_rate must be non-negative", i)
+	}
+
+	return validateShardResources(i, shard.Resources)
+}
+
+func validateShardResources(i int, r *ShardResources) error {
+	if r == nil {
+		return nil
+	}
+
+	if r.Requests.CPU < 1 || r.Requests.Memory < 1 {
+		return eris.Errorf(
+			"shards[%d].resources.requests.cpu and .memory must each be >= 1 (got cpu=%d, memory=%d)",
+			i, r.Requests.CPU, r.Requests.Memory)
+	}
+
+	if r.Limits.CPU < 1 || r.Limits.Memory < 1 {
+		return eris.Errorf(
+			"shards[%d].resources.limits.cpu and .memory must each be >= 1 (got cpu=%d, memory=%d)",
+			i, r.Limits.CPU, r.Limits.Memory)
+	}
+
+	if r.Limits.CPU < r.Requests.CPU {
+		return eris.Errorf(
+			"shards[%d].resources.limits.cpu (%d) must be >= requests.cpu (%d)",
+			i, r.Limits.CPU, r.Requests.CPU)
+	}
+
+	if r.Limits.Memory < r.Requests.Memory {
+		return eris.Errorf(
+			"shards[%d].resources.limits.memory (%d) must be >= requests.memory (%d)",
+			i, r.Limits.Memory, r.Requests.Memory)
+	}
+
+	return nil
 }
 
 // validateServices validates the [[services]] section. Unlike shards there is no
@@ -210,7 +208,7 @@ func validateServices(cfg *Config) error {
 	for i := range cfg.Services {
 		svc := &cfg.Services[i]
 		if svc.ID == "" {
-			return eris.New(fmt.Sprintf("services[%d].id is required", i))
+			return eris.Errorf("services[%d].id is required", i)
 		}
 
 		if err := normalizeAndValidateCanonicalName(&svc.ID, "serviceID"); err != nil {
@@ -218,68 +216,28 @@ func validateServices(cfg *Config) error {
 		}
 
 		if seen[svc.ID] {
-			return eris.New(fmt.Sprintf("duplicate service id %q at index %d", svc.ID, i))
+			return eris.Errorf("duplicate service id %q at index %d", svc.ID, i)
 		}
 
 		seen[svc.ID] = true
 
 		// Exactly one of image (pulled) or path (built from source) must be set.
 		if (svc.Image == "") == (svc.Path == "") {
-			return eris.New(fmt.Sprintf("services[%d] (%s) must set exactly one of image or path", i, svc.ID))
+			return eris.Errorf("services[%d] (%s) must set exactly one of image or path", i, svc.ID)
 		}
 
 		// config_db (the shared project DB) and db (a consumer of that DB) are
 		// mutually exclusive: a single service cannot both provide and consume it.
 		if svc.ConfigDB && svc.DB {
-			return eris.New(fmt.Sprintf("services[%d] (%s) cannot set both config_db and db", i, svc.ID))
+			return eris.Errorf("services[%d] (%s) cannot set both config_db and db", i, svc.ID)
 		}
 
-		// One database per project: at most one config_db service (the shared
-		// project DB), and it must expose a single port (the Postgres port) so its
-		// derived DSN is unambiguous. A second config_db, or an ambiguous multi-port
-		// one, is a misconfiguration.
 		if svc.ConfigDB {
-			if configDBSeen {
-				return eris.New(
-					fmt.Sprintf(
-						"services[%d] (%s) declares config_db but another config_db service already exists; only one database per project is allowed",
-						i,
-						svc.ID,
-					),
-				)
+			if err := validateConfigDBService(i, svc, configDBSeen); err != nil {
+				return err
 			}
 
 			configDBSeen = true
-
-			if len(svc.Ports) > 1 {
-				return eris.New(
-					fmt.Sprintf(
-						"services[%d] (%s) config_db must declare at most one port (the Postgres port), got %d",
-						i,
-						svc.ID,
-						len(svc.Ports),
-					),
-				)
-			}
-			// config_db is a stock Postgres listening on 5432 in-network; a declared
-			// port publishes that same port to the host, so it must be 5432 (or be
-			// omitted) or the DSN and the host binding would diverge.
-			if len(svc.Ports) == 1 && svc.Ports[0] != 5432 {
-				return eris.New(
-					fmt.Sprintf(
-						"services[%d] (%s) config_db port must be 5432 (the Postgres port), got %d",
-						i,
-						svc.ID,
-						svc.Ports[0],
-					),
-				)
-			}
-			// The config_db is an auto-provisioned, pulled Postgres image; it
-			// cannot be built from source. Reject path so the misconfiguration
-			// surfaces here rather than as a confusing build attempt.
-			if svc.Path != "" {
-				return eris.New(fmt.Sprintf("services[%d] (%s) config_db must use image, not path", i, svc.ID))
-			}
 		}
 
 		// Docker requires the healthcheck Test array's first element to be CMD,
@@ -289,13 +247,9 @@ func validateServices(cfg *Config) error {
 			switch svc.Healthcheck[0] {
 			case "CMD", "CMD-SHELL", "NONE":
 			default:
-				return eris.New(
-					fmt.Sprintf(
-						"services[%d] (%s) healthcheck[0] must be CMD, CMD-SHELL, or NONE, got %q",
-						i,
-						svc.ID,
-						svc.Healthcheck[0],
-					),
+				return eris.Errorf(
+					"services[%d] (%s) healthcheck[0] must be CMD, CMD-SHELL, or NONE, got %q",
+					i, svc.ID, svc.Healthcheck[0],
 				)
 			}
 		}
@@ -308,13 +262,48 @@ func validateServices(cfg *Config) error {
 
 		for _, port := range svc.Ports {
 			if port < 1 || port > 65535 {
-				return eris.New(fmt.Sprintf("services[%d] (%s) port %d must be between 1 and 65535", i, svc.ID, port))
+				return eris.Errorf("services[%d] (%s) port %d must be between 1 and 65535", i, svc.ID, port)
 			}
 		}
 
 		if svc.Volume != "" && !strings.HasPrefix(svc.Volume, "/") {
-			return eris.New(fmt.Sprintf("services[%d] (%s) volume must be an absolute container path", i, svc.ID))
+			return eris.Errorf("services[%d] (%s) volume must be an absolute container path", i, svc.ID)
 		}
+	}
+
+	return nil
+}
+
+// validateConfigDBService enforces the single-database-per-project invariants on a
+// config_db [[services]] entry.
+func validateConfigDBService(i int, svc *GameService, configDBSeen bool) error {
+	if configDBSeen {
+		return eris.Errorf(
+			"services[%d] (%s) declares config_db but another config_db service already exists; "+
+				"only one database per project is allowed",
+			i, svc.ID,
+		)
+	}
+
+	if len(svc.Ports) > 1 {
+		return eris.Errorf(
+			"services[%d] (%s) config_db must declare at most one port (the Postgres port), got %d",
+			i, svc.ID, len(svc.Ports),
+		)
+	}
+	// config_db is a stock Postgres listening on 5432 in-network; a declared
+	// port publishes that same port to the host, so it must be 5432 (or be
+	// omitted) or the DSN and the host binding would diverge.
+	if len(svc.Ports) == 1 && svc.Ports[0] != 5432 {
+		return eris.Errorf(
+			"services[%d] (%s) config_db port must be 5432 (the Postgres port), got %d",
+			i, svc.ID, svc.Ports[0],
+		)
+	}
+	// The config_db is an auto-provisioned, pulled Postgres image; it
+	// cannot be built from source.
+	if svc.Path != "" {
+		return eris.Errorf("services[%d] (%s) config_db must use image, not path", i, svc.ID)
 	}
 
 	return nil
@@ -352,21 +341,21 @@ func expandPools(shards []Shard) ([]Shard, error) {
 			// dnslabel.MaxLength. Reject it here so the expanded ID the chart and
 			// Docker consume is always label-safe.
 			if len(instanceID) > dnslabel.MaxLength {
-				return nil, eris.New(fmt.Sprintf(
+				return nil, eris.Errorf(
 					"shard instance id %q exceeds the %d-character DNS-1123 label limit"+
 						" (from shard %q with pool_size %d); shorten the shard id or reduce pool_size",
 					instanceID, dnslabel.MaxLength, baseID, s.PoolSize,
-				))
+				)
 			}
 
 			entry.PoolSize = 1
 
 			entry.InstanceID = instanceID
 			if prev, ok := source[entry.InstanceID]; ok {
-				return nil, eris.New(fmt.Sprintf(
+				return nil, eris.Errorf(
 					"shard instance id %q is produced by both %q and %q; rename a shard or reduce pool_size",
 					entry.InstanceID, prev, baseID,
-				))
+				)
 			}
 
 			source[entry.InstanceID] = baseID

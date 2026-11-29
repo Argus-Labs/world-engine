@@ -1,37 +1,43 @@
 package internal
 
 import (
-	"sort"
-
 	"github.com/argus-labs/world-engine/pkg/box2d"
 	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/event"
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/query"
 )
 
-// ContactPairKey identifies a unique fixture-pair contact. Always normalized so that
-// (EntityA, ShapeIndexA) < (EntityB, ShapeIndexB) lexicographically.
-type ContactPairKey struct {
-	EntityA     cardinal.EntityID
-	ShapeIndexA int
-	EntityB     cardinal.EntityID
-	ShapeIndexB int
+// trackedBody holds all derived Box2D handles and the reconciler shadow snapshot for one entity.
+type trackedBody struct {
+	bodyID box2d.BodyID
+	// shapes is indexed by ColliderShape slot. Chain slots hold a null ShapeID because chains are
+	// tracked in chains and skipped by per-shape mutable setters.
+	shapes []box2d.ShapeID
+	chains []box2d.ChainID
+	shadow shadowState
 }
 
-// ContactPairInfo stores metadata for an active contact pair. FilterA/FilterB correspond to
-// (EntityA, ShapeIndexA) and (EntityB, ShapeIndexB) after normalization. Manifold fields are
+// contactPairKey identifies a unique fixture-pair contact. Always normalized so that
+// (entityA, shapeIndexA) < (entityB, shapeIndexB) lexicographically.
+type contactPairKey struct {
+	entityA     cardinal.EntityID
+	shapeIndexA int
+	entityB     cardinal.EntityID
+	shapeIndexB int
+}
+
+// contactPairInfo stores metadata for an active contact pair. filterA/filterB correspond to
+// (entityA, shapeIndexA) and (entityB, shapeIndexB) after normalization. Manifold fields are
 // best-effort from the last live sample (not serialized to snapshots).
-type ContactPairInfo struct {
-	IsSensor           bool
-	FilterA            event.FixtureFilterBits
-	FilterB            event.FixtureFilterBits
-	Normal             component.Vec2
-	NormalValid        bool
-	Point              component.Vec2
-	PointValid         bool
-	ManifoldPointCount int
+type contactPairInfo struct {
+	isSensor    bool
+	filterA     event.FixtureFilterBits
+	filterB     event.FixtureFilterBits
+	normal      component.Vec2
+	normalValid bool
+	point       component.Vec2
+	pointValid  bool
 }
 
 // Runtime owns derived physics state for one Cardinal world instance. ECS remains
@@ -40,77 +46,38 @@ type ContactPairInfo struct {
 // One Runtime belongs to exactly one physics2d.Plugin instance. The pure-Go Box2D backend is
 // per-instance state, so multiple live Runtimes in one process simulate independently.
 type Runtime struct {
-	// World is the pure-Go Box2D world owned by this runtime. Nil until the first
-	// FullRebuildFromECS and after Reset.
-	World *box2d.World
+	// world is the pure-Go Box2D world owned by this runtime. Nil until the first
+	// fullRebuildFromECS and after Reset.
+	world *box2d.World
 
-	// Bodies maps Cardinal entity ids to their Box2D body ids in World.
-	Bodies map[cardinal.EntityID]box2d.BodyID
+	// bodies maps tracked Cardinal entity IDs to their Box2D body, shapes, chains, and shadow.
+	bodies map[cardinal.EntityID]*trackedBody
 
-	// Shapes maps entity ids to per-collider-slot Box2D shape ids: slot i corresponds to
-	// ColliderShape index i. Chain slots hold a null ShapeID (chains are tracked in Chains)
-	// so per-shape mutable setters skip them, matching the CGO bridge behavior.
-	Shapes map[cardinal.EntityID][]box2d.ShapeID
-
-	// Chains maps entity ids to the chain shapes created for chain-type collider slots.
-	Chains map[cardinal.EntityID][]box2d.ChainID
-
-	// Gravity is the world gravity vector applied on world creation and on rebuild.
-	Gravity component.Vec2
-
-	// FixedDT is the simulated time advanced by one physics step, in seconds.
-	FixedDT float64
-
-	// SubStepCount is the number of solver sub-steps per physics step.
-	SubStepCount int
-
-	// Workers is the worker count handed to box2d.WorldDef.WorkerCount on world
-	// creation (0 = serial). Simulation results are byte-identical for every
-	// value, so it never participates in rebuild/restore determinism.
-	Workers int
-
-	// KnownEntities tracks which Cardinal entities have bodies in the Box2D world.
-	KnownEntities map[cardinal.EntityID]struct{}
-
-	// Shadow holds per-entity reconciler snapshots (diff against ECS each tick).
-	Shadow map[cardinal.EntityID]ShadowState
+	// Simulation configuration preserved across Reset.
+	gravity      component.Vec2
+	fixedDT      float64
+	subStepCount int
+	workers      int
 
 	// reconcileFailed tracks entity IDs whose reconcile failed in the most recent per-entity
-	// reconcile pass, so WritebackFromStepResults can skip them and leave their pending ECS
-	// edits intact for the next reconcile attempt. It is cleared once a ReconcileFromECS pass
-	// starts its entry loop, and by FullRebuildFromECS/Reset; the nil-world and duplicate-ID
-	// early returns leave it untouched.
+	// reconcile pass, so writeback can skip them and leave their pending ECS edits intact for the
+	// next reconcile attempt. Cleared once a reconcile pass starts its entry loop, and by
+	// fullRebuildFromECS/Reset; nil-world and duplicate-ID early returns leave it untouched.
 	reconcileFailed map[cardinal.EntityID]struct{}
 
-	// BufferedContacts collects contact events from the physics step for post-step flush.
-	BufferedContacts []BufferedContactEvent
+	// pendingEndEvents holds End events synthesized during reconcile when a body or its fixtures
+	// are destroyed while touching. They are emitted before the step's own Box2D events.
+	pendingEndEvents []contactEvent
 
-	// pendingEndEvents holds End events synthesized during reconcile, when a body or its
-	// fixtures are destroyed while touching. They are produced before the step but must
-	// survive until the step's own events are buffered, so they cannot live in
-	// BufferedContacts (which is reset per step). See PruneActiveContactsInvolvingEntity.
-	pendingEndEvents []BufferedContactEvent
+	// needsRebuildDiff is true after construction, Reset, and fullRebuildFromECS until the first
+	// post-rebuild step runs. On that step, activeContacts is loaded from the ECS singleton,
+	// persisted contact bodies are woken, and live contacts are diffed against the baseline
+	// instead of draining raw Box2D events (which would replay every existing overlap).
+	needsRebuildDiff bool
 
-	// Emitter is the current tick's contact flush sink, set by the step driver before Step
-	// and cleared in FlushBufferedContacts. Nil means skip emitting for this flush.
-	Emitter event.ContactEventEmitter
-
-	// SuppressContactsStep, when true, skips emitting contact/trigger begin/end for this step
-	// (e.g. first step after restore).
-	SuppressContactsStep bool
-
-	// ActiveContacts is the in-memory working copy of which Begin events have been emitted
-	// without a matching End. nil means "not yet loaded from ECS" (e.g. after Reset);
-	// the step system populates it from the persisted ActiveContacts component on first access.
-	ActiveContacts map[ContactPairKey]ContactPairInfo
-
-	// ActiveContactsDirty is set when ActiveContacts was mutated during the current flush.
-	// The step system checks this to decide whether to Set() the ECS component.
-	ActiveContactsDirty bool
-
-	// NoPersistedActiveContactsBaseline, when true, the next suppressed contact flush seeds
-	// ActiveContacts from the live contact list without emitting Begin/End (physics singleton entity missing).
-	NoPersistedActiveContactsBaseline bool
+	// activeContacts is the in-memory working copy of which Begin events have been emitted
+	// without a matching End. Loaded from the ECS singleton on the first post-rebuild step.
+	activeContacts map[contactPairKey]contactPairInfo
 
 	// ---------------------------------------------------------------------
 	// Per-tick scratch. RULE: every buffer reused across ticks lives here, not
@@ -127,74 +94,47 @@ type Runtime struct {
 	overlapScratch overlapCollector
 
 	// wakeOrderScratch sorts the post-rebuild wake set.
-	// Reused because a rebuild can recur on every restore.
 	wakeOrderScratch []cardinal.EntityID
 
-	// overlapHitsScratch is the gather buffer for OverlapAABB. Hits accumulate here
-	// across calls so the append growth ladder is paid once, not per query; the
-	// caller-owned result is then allocated exactly once at the final size.
+	// overlapHitsScratch accumulates OverlapAABB hits across calls so the append growth ladder
+	// is paid once; the caller-owned result is then allocated once at the final size.
 	overlapHitsScratch []query.AABBOverlapHit
 
 	// overlapProxyScratch is the query-box proxy handed to World.OverlapShape.
-	// OverlapShape parks the pointer in the engine's own query context, so a
-	// stack local would escape and cost an allocation per OverlapAABB call.
 	overlapProxyScratch box2d.ShapeProxy
 
-	// reconcileSortScratch backs the sorted entries clone in ReconcileFromECS, reused
-	// across ticks so the per-tick clone does not allocate. Only valid within one call.
-	reconcileSortScratch []PhysicsRebuildEntry
+	// entriesScratch backs the per-tick ECS gather sorted in place for rebuild and reconcile.
+	entriesScratch []physicsEntry
 
-	// reconcileErrsScratch backs the per-entity error slice joined in ReconcileFromECS,
-	// reused across ticks so a failing tick does not allocate. Cleared back to zero
-	// after the errors are joined so the backing array pins no error messages past the
-	// tick (see Runtime scratch RULE).
+	// reconcileErrsScratch backs the per-entity error slice joined in reconcileFromECS.
 	reconcileErrsScratch []error
 
-	// rebuildEntriesScratch and writebackScratch back the pipeline system's two
-	// per-tick archetype gathers (see RebuildEntriesScratch / WritebackScratch).
-	// They hold component values and entity handles, so their tails pin ECS
-	// memory for destroyed entities until cleared.
-	rebuildEntriesScratch []PhysicsRebuildEntry
-	writebackScratch      []WritebackEntry
-
-	// liveContactsScratch and contactDataScratch are reused by
-	// gatherLiveContactsInto, which runs up to twice per tick.
-	liveContactsScratch map[ContactPairKey]ContactPairInfo
+	// liveContactsScratch and contactDataScratch are reused by gatherLiveContactsInto.
+	liveContactsScratch map[contactPairKey]contactPairInfo
 	contactDataScratch  []box2d.ContactData
 
-	// seenContactsScratch stamps contact indices already folded into the
-	// current gather, so the second endpoint of a pair is discarded before it
-	// pays for two shapeIdentity resolutions. Indexed by the contact's packed
-	// index1; a slot counts as seen only when it holds gatherEpoch, which
-	// advances per gather so no clearing pass is needed.
+	// seenContactsScratch stamps contact indices already folded into the current gather,
+	// discarding the second endpoint before it pays for two shapeIdentity resolutions. Indexed
+	// by the contact's packed index1; a slot counts as seen only when it holds gatherEpoch.
 	seenContactsScratch []uint32
 	gatherEpoch         uint32
 }
 
-// clearScratchTail zeroes the unused capacity of a reused gather buffer. A bare
-// s = s[:0] followed by appends leaves everything past the new length reachable
-// from the backing array, which for these buffers means component values and
-// entity handles belonging to entities that no longer exist.
+// clearScratchTail zeroes the unused capacity of a reused gather buffer so elements past the new
+// length do not keep component values or references alive across ticks.
 func clearScratchTail[T any](s []T) []T {
 	clear(s[len(s):cap(s)])
 	return s
 }
 
-// defaultFixedDT is the step size used when a non-positive FixedDT is supplied (60 Hz).
+// defaultFixedDT is the step size used when a non-positive fixedDT is supplied (60 Hz).
 const defaultFixedDT = 1.0 / 60.0
 
-// defaultSubStepCount is the Box2D v3 friendly solver sub-step count used when a non-positive
-// SubStepCount is supplied.
+// defaultSubStepCount is the solver sub-step count used when a non-positive subSteps is supplied.
 const defaultSubStepCount = 4
 
-// NewRuntime returns an empty runtime with the given simulation parameters. Maps are
-// initialized; Emitter is nil. Non-positive fixedDT or subSteps fall back to 60 Hz / 4 sub-steps.
-// workers is the box2d.WorldDef.WorkerCount for worlds this runtime creates (0 = serial;
-// results are byte-identical for every value).
-// SuppressContactsStep is true so the next armed simulation step does not record contact
-// begin/end; the following FlushBufferedContacts clears suppression when that flush is
-// paired with an emitter (see contact_flush.go).
-// ActiveContacts is nil, signaling "load from ECS on next step".
+// NewRuntime returns an empty runtime with the given simulation parameters. Non-positive fixedDT
+// or subSteps fall back to 60 Hz / 4 sub-steps. workers is clamped to [0, box2d.MaxWorkers].
 func NewRuntime(gravity component.Vec2, fixedDT float64, subSteps, workers int) *Runtime {
 	if fixedDT <= 0 {
 		fixedDT = defaultFixedDT
@@ -203,9 +143,9 @@ func NewRuntime(gravity component.Vec2, fixedDT float64, subSteps, workers int) 
 	if subSteps <= 0 {
 		subSteps = defaultSubStepCount
 	}
-	// Clamp like the other knobs: box2d.NewWorld panics outside
-	// [0, MaxWorkers], and a plugin misconfiguration must not crash the
-	// first tick's world rebuild.
+
+	// Clamp like the other knobs: box2d.NewWorld panics outside [0, MaxWorkers], and a plugin
+	// misconfiguration must not crash the first tick's world rebuild.
 	if workers < 0 {
 		workers = 0
 	}
@@ -215,48 +155,32 @@ func NewRuntime(gravity component.Vec2, fixedDT float64, subSteps, workers int) 
 	}
 
 	return &Runtime{
-		Gravity:              gravity,
-		FixedDT:              fixedDT,
-		SubStepCount:         subSteps,
-		Workers:              workers,
-		Bodies:               make(map[cardinal.EntityID]box2d.BodyID),
-		Shapes:               make(map[cardinal.EntityID][]box2d.ShapeID),
-		Chains:               make(map[cardinal.EntityID][]box2d.ChainID),
-		KnownEntities:        make(map[cardinal.EntityID]struct{}),
-		Shadow:               make(map[cardinal.EntityID]ShadowState),
-		reconcileFailed:      make(map[cardinal.EntityID]struct{}),
-		BufferedContacts:     make([]BufferedContactEvent, 0),
-		SuppressContactsStep: true,
-		ActiveContacts:       nil,
+		gravity:          gravity,
+		fixedDT:          fixedDT,
+		subStepCount:     subSteps,
+		workers:          workers,
+		bodies:           make(map[cardinal.EntityID]*trackedBody),
+		reconcileFailed:  make(map[cardinal.EntityID]struct{}),
+		needsRebuildDiff: true,
 	}
 }
 
 // Reset drops all derived physics state on this runtime, returning it to the state of a freshly
 // constructed Runtime. If a Box2D world exists, it is destroyed first. Simulation parameters
-// (Gravity, FixedDT, SubStepCount, Workers) are preserved.
+// (gravity, fixedDT, subStepCount, workers) are preserved.
 func (rt *Runtime) Reset() {
-	if rt.World != nil {
-		rt.World.Destroy()
-		rt.World = nil
+	if rt.world != nil {
+		rt.world.Destroy()
+		rt.world = nil
 	}
 
-	rt.Bodies = make(map[cardinal.EntityID]box2d.BodyID)
-	rt.Shapes = make(map[cardinal.EntityID][]box2d.ShapeID)
-	rt.Chains = make(map[cardinal.EntityID][]box2d.ChainID)
-	rt.KnownEntities = make(map[cardinal.EntityID]struct{})
-	rt.Shadow = make(map[cardinal.EntityID]ShadowState)
+	rt.bodies = make(map[cardinal.EntityID]*trackedBody)
 	rt.reconcileFailed = make(map[cardinal.EntityID]struct{})
-	rt.BufferedContacts = make([]BufferedContactEvent, 0)
 	rt.pendingEndEvents = nil
-	rt.Emitter = nil
-	rt.SuppressContactsStep = true
-	rt.ActiveContacts = nil
-	rt.ActiveContactsDirty = false
-	rt.NoPersistedActiveContactsBaseline = false
-	rt.reconcileSortScratch = nil
+	rt.needsRebuildDiff = true
+	rt.activeContacts = nil
+	rt.entriesScratch = nil
 	rt.reconcileErrsScratch = nil
-	rt.rebuildEntriesScratch = nil
-	rt.writebackScratch = nil
 	rt.liveContactsScratch = nil
 	rt.contactDataScratch = nil
 	rt.seenContactsScratch = nil
@@ -265,178 +189,56 @@ func (rt *Runtime) Reset() {
 	rt.gatherEpoch = 0
 }
 
-// RebuildEntriesScratch returns the runtime-owned buffer for the pipeline
-// system's reconcile/rebuild gather, emptied and ready to append into. Hand the
-// grown slice back with KeepRebuildEntriesScratch so the capacity survives the
-// tick and the tail stops pinning ECS memory.
-func (rt *Runtime) RebuildEntriesScratch() []PhysicsRebuildEntry {
-	return rt.rebuildEntriesScratch[:0]
+// Engine returns the underlying Box2D world, or nil when no world exists.
+func (rt *Runtime) Engine() *box2d.World {
+	return rt.world
 }
 
-// KeepRebuildEntriesScratch stores the gathered slice back on the runtime and
-// clears everything past its length. Returns it for convenient chaining.
-func (rt *Runtime) KeepRebuildEntriesScratch(entries []PhysicsRebuildEntry) []PhysicsRebuildEntry {
-	rt.rebuildEntriesScratch = clearScratchTail(entries)
-	return entries
-}
-
-// WritebackScratch returns the runtime-owned buffer for the pipeline system's
-// writeback gather, emptied and ready to append into. Pair with
-// KeepWritebackScratch.
-func (rt *Runtime) WritebackScratch() []WritebackEntry {
-	return rt.writebackScratch[:0]
-}
-
-// KeepWritebackScratch stores the gathered slice back on the runtime and clears
-// everything past its length. WritebackEntry holds an entity handle, so an
-// uncleared tail keeps archetype storage for destroyed entities alive.
-func (rt *Runtime) KeepWritebackScratch(entries []WritebackEntry) []WritebackEntry {
-	rt.writebackScratch = clearScratchTail(entries)
-	return entries
-}
-
-// WorldExists reports whether this runtime's Box2D world has been created and is alive.
-func (rt *Runtime) WorldExists() bool {
-	return rt.World != nil
-}
-
-// BodyIDOf returns the Box2D body id tracked for entityID and whether one exists.
-// Read-only accessor for the plugin's public lookup API.
+// BodyIDOf returns the Box2D body ID tracked for entityID and whether one exists.
 func (rt *Runtime) BodyIDOf(entityID cardinal.EntityID) (box2d.BodyID, bool) {
-	bodyID, ok := rt.Bodies[entityID]
-	return bodyID, ok
+	if rt.world == nil {
+		return box2d.BodyID{}, false
+	}
+
+	tb, ok := rt.bodies[entityID]
+	if !ok {
+		return box2d.BodyID{}, false
+	}
+
+	return tb.bodyID, true
 }
 
-// ShapeIDsOf returns a copy of the per-collider-slot shape ids tracked for entityID and whether
+// ShapeIDsOf returns a copy of the per-collider-slot shape IDs tracked for entityID and whether
 // any exist. The copy keeps callers from mutating the runtime's own slice.
 func (rt *Runtime) ShapeIDsOf(entityID cardinal.EntityID) ([]box2d.ShapeID, bool) {
-	shapes, ok := rt.Shapes[entityID]
+	if rt.world == nil {
+		return nil, false
+	}
+
+	tb, ok := rt.bodies[entityID]
 	if !ok {
 		return nil, false
 	}
 
-	out := make([]box2d.ShapeID, len(shapes))
-	copy(out, shapes)
+	out := make([]box2d.ShapeID, len(tb.shapes))
+	copy(out, tb.shapes)
 
 	return out, true
 }
 
-// PruneActiveContactsInvolvingEntity removes every active-contact key that references entityID.
-// Call when that entity's body is destroyed or its fixtures are structurally replaced so
-// end-of-tick persistence and the next suppressed diff do not retain stale pair keys.
-//
-// Each pruned pair was touching, so its contact genuinely ends here. The engine does report
-// end-touch events for a destroyed body, but by the time they are drained the shapes are gone
-// and the records can no longer be resolved to entities, so those events are dropped (see
-// bufferContactEventsFromWorld). Synthesize the End from the persisted pair metadata instead
-// and hold it until the next flush; without this a consumer that latches state on Begin (an
-// "is grounded" flag, say) would never be told the contact ended.
-func (rt *Runtime) PruneActiveContactsInvolvingEntity(entityID cardinal.EntityID) {
-	if len(rt.ActiveContacts) == 0 {
+// removeEntity destroys the Box2D body for entityID, removes its tracking entry, and prunes any
+// persisted active-contact pairs involving it (synthesizing pending End events when activeContacts
+// is populated). No-op if the entity is not tracked.
+func (rt *Runtime) removeEntity(entityID cardinal.EntityID) {
+	tb, ok := rt.bodies[entityID]
+	if !ok {
 		return
 	}
 
-	for k, info := range rt.ActiveContacts {
-		if k.EntityA == entityID || k.EntityB == entityID {
-			rt.pendingEndEvents = append(rt.pendingEndEvents, makeContactEvent(ContactLifecycleEnd, k, info))
-			delete(rt.ActiveContacts, k)
-			rt.ActiveContactsDirty = true
-		}
-	}
-}
-
-// LoadActiveContactsFromComponent populates the in-memory working map from the persisted
-// ECS component. Called by the step system after a restore when ActiveContacts is nil.
-func (rt *Runtime) LoadActiveContactsFromComponent(ac component.ActiveContacts) {
-	rt.ActiveContacts = make(map[ContactPairKey]ContactPairInfo, ac.Pairs.Len())
-	for p := range ac.Pairs.Values() {
-		key := ContactPairKey{
-			EntityA:     p.EntityA,
-			ShapeIndexA: p.ShapeIndexA,
-			EntityB:     p.EntityB,
-			ShapeIndexB: p.ShapeIndexB,
-		}
-		rt.ActiveContacts[key] = ContactPairInfo{
-			IsSensor: p.IsSensor,
-			FilterA: event.FixtureFilterBits{
-				CategoryBits: p.FilterACategoryBits,
-				MaskBits:     p.FilterAMaskBits,
-				GroupIndex:   p.FilterAGroupIndex,
-			},
-			FilterB: event.FixtureFilterBits{
-				CategoryBits: p.FilterBCategoryBits,
-				MaskBits:     p.FilterBMaskBits,
-				GroupIndex:   p.FilterBGroupIndex,
-			},
-		}
+	if rt.world != nil {
+		rt.world.DestroyBody(tb.bodyID)
 	}
 
-	rt.ActiveContactsDirty = false
-}
-
-// ActiveContactsToComponent converts the working map to the ECS component format (sorted
-// slice for deterministic snapshots).
-func (rt *Runtime) ActiveContactsToComponent() component.ActiveContacts {
-	if rt.ActiveContacts == nil {
-		return component.ActiveContacts{}
-	}
-
-	pairs := make([]component.ContactPairEntry, 0, len(rt.ActiveContacts))
-	for key, info := range rt.ActiveContacts {
-		pairs = append(pairs, component.ContactPairEntry{
-			EntityA:             key.EntityA,
-			ShapeIndexA:         key.ShapeIndexA,
-			EntityB:             key.EntityB,
-			ShapeIndexB:         key.ShapeIndexB,
-			IsSensor:            info.IsSensor,
-			FilterACategoryBits: info.FilterA.CategoryBits,
-			FilterAMaskBits:     info.FilterA.MaskBits,
-			FilterAGroupIndex:   info.FilterA.GroupIndex,
-			FilterBCategoryBits: info.FilterB.CategoryBits,
-			FilterBMaskBits:     info.FilterB.MaskBits,
-			FilterBGroupIndex:   info.FilterB.GroupIndex,
-		})
-	}
-
-	sortContactPairEntries(pairs)
-
-	return component.ActiveContacts{Pairs: immutable.SliceOf(pairs...)}
-}
-
-// sortContactPairEntries sorts by (EntityA, ShapeIndexA, EntityB, ShapeIndexB) for
-// deterministic serialization.
-func sortContactPairEntries(pairs []component.ContactPairEntry) {
-	sort.Slice(pairs, func(i, j int) bool {
-		return lessContactPairEntry(pairs[i], pairs[j])
-	})
-}
-
-// lessContactPairEntry reports whether a should sort before b. Order matches
-// lessContactPairByEndpoints on the four endpoint fields only (filters/sensor are ignored);
-// used by sortContactPairEntries so ActiveContacts JSON snapshots are stable across map iteration.
-func lessContactPairEntry(a, b component.ContactPairEntry) bool {
-	return lessContactPairByEndpoints(
-		a.EntityA, a.ShapeIndexA, a.EntityB, a.ShapeIndexB,
-		b.EntityA, b.ShapeIndexA, b.EntityB, b.ShapeIndexB,
-	)
-}
-
-// lessContactPairByEndpoints compares (entityA, shapeIndexA, entityB, shapeIndexB) lexicographically.
-func lessContactPairByEndpoints(
-	aEA cardinal.EntityID, aSA int, aEB cardinal.EntityID, aSB int,
-	bEA cardinal.EntityID, bSA int, bEB cardinal.EntityID, bSB int,
-) bool {
-	if aEA != bEA {
-		return aEA < bEA
-	}
-
-	if aSA != bSA {
-		return aSA < bSA
-	}
-
-	if aEB != bEB {
-		return aEB < bEB
-	}
-
-	return aSB < bSB
+	delete(rt.bodies, entityID)
+	rt.pruneActiveContactsInvolvingEntity(entityID)
 }

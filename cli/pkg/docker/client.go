@@ -71,14 +71,9 @@ func (c *Client) Close() error {
 	return c.client.Close()
 }
 
-// ResolveServices resolves service builders into concrete service definitions.
-func (c *Client) ResolveServices(builders ...service.Builder) []service.Service {
-	services := make([]service.Service, 0, len(builders))
-	for _, sb := range builders {
-		services = append(services, sb(c.cfg))
-	}
-
-	return services
+// SetConfig updates the client's project config (used when world.toml is reloaded in-place).
+func (c *Client) SetConfig(cfg *service.Config) {
+	c.cfg = cfg
 }
 
 // PruneCardinalImages removes the Docker images world built for THIS project, as
@@ -184,9 +179,8 @@ func hasWorldImagePrefix(tag string, prefixes []string) bool {
 
 // builtImageNames is the set of image names this project's world.toml would build.
 func (c *Client) builtImageNames() map[string]struct{} {
-	names := CardinalBuildImageNames(
-		c.ResolveServices(service.GetServices(c.cfg, service.CardinalShardsFirst)...),
-	)
+	built := append(service.ShardBuildServices(c.cfg), service.SourceGameServices(c.cfg)...)
+	names := CardinalBuildImageNames(built)
 
 	owned := make(map[string]struct{}, len(names))
 	for _, n := range names {

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rotisserie/eris"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -26,31 +27,11 @@ func captureStdout(t *testing.T, fn func()) string {
 	fn()
 
 	_ = w.Close()
-	os.Stdout = orig //nolint:reassign // need to capture stdout
+	os.Stdout = orig //nolint:reassign // restore stdout
 	buf, _ := io.ReadAll(r)
 	_ = r.Close()
 
 	return string(buf)
-}
-
-func TestError_WritesToBuffer(t *testing.T) {
-	// Reset buffer to isolate test
-	logBuffer.Reset()
-
-	Error("error message")
-
-	out := logBuffer.String()
-	assert.Contains(t, out, "error message")
-}
-
-func TestErrors_LogErrors(t *testing.T) {
-	logBuffer.Reset()
-
-	err := errors.New("boom")
-	Errors(err)
-
-	out := logBuffer.String()
-	assert.Contains(t, out, "boom")
 }
 
 func TestPrintLogs_NoOutputWhenNotVerboseOrEmpty(t *testing.T) {
@@ -79,7 +60,7 @@ func TestPrintLogs_PrintsBufferedLogsWhenVerbose(t *testing.T) {
 	SetVerboseMode(true)
 
 	logBuffer.Reset()
-	Error("hello logs")
+	Slog().ErrorContext(context.Background(), "hello logs")
 
 	out := captureStdout(t, func() {
 		PrintLogs()
@@ -88,14 +69,6 @@ func TestPrintLogs_PrintsBufferedLogsWhenVerbose(t *testing.T) {
 	assert.Contains(t, out, "----- Log -----")
 	assert.Contains(t, out, "hello logs")
 }
-
-// Note: We intentionally skip invoking Fatal* helpers in tests, because zerolog's
-// Fatal always exits the process in this version (no Exit override available),
-// which would terminate the test process and prevent coverage recording.
-
-// ---------------------------------------------------------------------------
-// zerologHandler tests
-// ---------------------------------------------------------------------------
 
 func TestZerologHandler_Enabled_RespectsVerboseMode(t *testing.T) {
 	prev := Verbose()
@@ -224,4 +197,34 @@ func TestSlog_Integration_SilentWhenNotVerbose(t *testing.T) {
 	l.InfoContext(context.Background(), "should-not-appear")
 
 	assert.Empty(t, logBuffer.String())
+}
+
+type sampleLogValuer string
+
+func (v sampleLogValuer) LogValue() slog.Value {
+	return slog.StringValue("resolved:" + string(v))
+}
+
+func TestZerologHandler_Handle_FormatsErrorsAndLogValuers(t *testing.T) {
+	prev := Verbose()
+	defer SetVerboseMode(prev)
+
+	SetVerboseMode(true)
+	logBuffer.Reset()
+
+	Slog().With("ctx_err", errors.New("attached cause")).
+		ErrorContext(
+			context.Background(),
+			"operation failed",
+			"error", eris.Wrap(errors.New("boom"), "outer"),
+			"val", sampleLogValuer("ok"),
+		)
+
+	out := logBuffer.String()
+	assert.Contains(t, out, "operation failed")
+	assert.Contains(t, out, "attached cause")
+	assert.Contains(t, out, "outer: boom")
+	assert.Contains(t, out, "resolved:ok")
+	assert.NotContains(t, out, "error={}")
+	assert.NotContains(t, out, "ctx_err={}")
 }

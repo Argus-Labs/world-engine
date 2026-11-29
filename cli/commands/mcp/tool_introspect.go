@@ -39,7 +39,7 @@ type NamedSchema struct {
 // registerIntrospectTool registers the introspect tool. It retrieves metadata
 // about a shard's registered types (components, commands, events) by dialing the
 // shard's DebugService directly through the local edge (same path as send_command).
-func registerIntrospectTool(srv *server.MCPServer) {
+func (s *mcpServer) registerIntrospectTool(srv *server.MCPServer) {
 	introspectTool := mcp.NewTool(
 		"introspect",
 		mcp.WithDescription(
@@ -54,12 +54,12 @@ func registerIntrospectTool(srv *server.MCPServer) {
 		mcp.WithInputSchema[IntrospectInput](),
 		mcp.WithOutputSchema[IntrospectOutput](),
 	)
-	srv.AddTool(introspectTool, strictToolHandler(introspectHandler))
+	srv.AddTool(introspectTool, strictToolHandler(s.introspectHandler))
 }
 
 // introspectHandler retrieves a shard's type metadata by dialing its DebugService
 // directly through the local edge (mirrors the send_command tool's addressing).
-func introspectHandler(
+func (s *mcpServer) introspectHandler(
 	ctx context.Context,
 	_ mcp.CallToolRequest,
 	args IntrospectInput,
@@ -67,7 +67,7 @@ func introspectHandler(
 	ctx, cancel := ensureDeadline(ctx, defaultCommandTimeout)
 	defer cancel()
 
-	client, _, err := dialShardDebugService(ctx, debugTargetArgs{
+	client, _, err := s.worlds.dialShardDebugService(ctx, debugTargetArgs{
 		shardID:      args.ShardID,
 		instanceName: args.InstanceName,
 		project:      args.Project,
@@ -125,30 +125,30 @@ func fetchCommandSchema(
 	return nil, eris.Errorf("command %q not found on shard", commandName)
 }
 
-// componentDescriptors maps registered component names to their JSON Schemas.
-type componentDescriptors map[string]map[string]any
+// knownComponents is the set of registered component names advertised by a shard.
+type knownComponents map[string]struct{}
 
-// fetchComponentDescriptors identifies components that can be decoded as MessagePack.
+// fetchKnownComponents identifies components that can be decoded as MessagePack.
 // Components without metadata stay raw rather than failing the whole read.
-func fetchComponentDescriptors(
+func fetchKnownComponents(
 	ctx context.Context,
 	client cardinalv1connect.DebugServiceClient,
-) (componentDescriptors, error) {
+) (knownComponents, error) {
 	resp, err := introspectShardTypes(ctx, client)
 	if err != nil {
 		return nil, eris.Wrap(err, "failed to introspect shard for component schemas")
 	}
 
-	descriptors := make(componentDescriptors, len(resp.GetComponents()))
+	known := make(knownComponents, len(resp.GetComponents()))
 	for _, ts := range resp.GetComponents() {
 		if ts.GetJsonSchema() == nil {
 			continue
 		}
 
-		descriptors[ts.GetName()] = ts.GetJsonSchema().AsMap()
+		known[ts.GetName()] = struct{}{}
 	}
 
-	return descriptors, nil
+	return known, nil
 }
 
 // convertTypeSchemas retains the advertised JSON Schema verbatim, including $defs.

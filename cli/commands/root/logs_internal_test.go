@@ -74,7 +74,6 @@ func TestBuildLogTargets(t *testing.T) {
 			t.Parallel()
 
 			cfg := &service.Config{
-				Project:   "rampage",
 				WorldToml: worldtoml.Config{Project: "rampage", Shards: tt.shards},
 			}
 			rt := local.New(nil, cfg)

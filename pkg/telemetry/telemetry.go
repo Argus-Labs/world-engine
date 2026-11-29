@@ -3,15 +3,10 @@ package telemetry
 import (
 	"context"
 	"errors"
-	"io"
-	"os"
-	"time"
 
-	"github.com/argus-labs/world-engine/pkg/telemetry/posthog"
-	"github.com/argus-labs/world-engine/pkg/telemetry/sentry"
+	sentrygo "github.com/getsentry/sentry-go"
 	"github.com/rotisserie/eris"
 	"github.com/rs/zerolog"
-	"github.com/rs/zerolog/log"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -19,7 +14,7 @@ import (
 
 type Telemetry struct {
 	Logger      zerolog.Logger
-	posthog     *posthog.Client
+	posthog     *posthogClient
 	serviceName string
 
 	// maxCommandLinks is the resolved OpenTelemetry span link limit (OTEL_SPAN_LINK_COUNT_LIMIT,
@@ -31,42 +26,41 @@ type Telemetry struct {
 }
 
 func New(opts Options) (Telemetry, error) {
-	config, err := loadConfig()
+	envCfg, err := loadEnvConfig()
 	if err != nil {
-		return Telemetry{}, eris.Wrap(err, "failed to load otel config")
+		return Telemetry{}, eris.Wrap(err, "failed to load telemetry config")
 	}
 
-	options := newDefaultOptions()
-	config.applyToOptions(&options)
-	options.apply(opts)
-
-	if err := options.validate(); err != nil {
-		return Telemetry{}, eris.Wrap(err, "invalid otel options")
+	cfg, err := resolveConfig(envCfg, opts)
+	if err != nil {
+		return Telemetry{}, eris.Wrap(err, "invalid telemetry options")
 	}
 
 	ctx := context.Background()
 
-	logger, maxCommandLinks, shutdown, err := setupOpenTelemetry(ctx, options)
+	setup, err := setupOpenTelemetry(ctx, cfg)
 	if err != nil {
 		return Telemetry{}, eris.Wrap(err, "failed to setup telemetry")
 	}
 
-	err = sentry.New(options.SentryOptions)
-	if err != nil {
+	if err := initSentry(cfg.sentry); err != nil {
+		_ = setup.shutdown(ctx)
 		return Telemetry{}, eris.Wrap(err, "failed to setup sentry")
 	}
 
-	posthog, err := posthog.New(options.PosthogOptions)
-	if err != nil {
-		return Telemetry{}, eris.Wrap(err, "failed to setup posthog")
+	setup.install()
+
+	var posthog *posthogClient
+	if cfg.posthog.apiKey != "" {
+		posthog = newPosthogClient(cfg.posthog)
 	}
 
 	return Telemetry{
-		Logger:          logger,
+		Logger:          setup.logger,
 		posthog:         posthog,
-		serviceName:     options.ServiceName,
-		maxCommandLinks: maxCommandLinks,
-		shutdown:        shutdown,
+		serviceName:     cfg.serviceName,
+		maxCommandLinks: setup.linkLimit,
+		shutdown:        setup.shutdown,
 	}, nil
 }
 
@@ -145,12 +139,14 @@ func (t *Telemetry) Shutdown(ctx context.Context) error {
 		outErr = errors.Join(outErr, eris.Wrap(err, "otel shutdown"))
 	}
 
-	if err := t.posthog.Shutdown(); err != nil {
-		t.CaptureException(ctx, err)
-		outErr = errors.Join(outErr, eris.Wrap(err, "posthog shutdown"))
+	if t.posthog != nil {
+		if err := t.posthog.shutdown(); err != nil {
+			t.CaptureException(ctx, err)
+			outErr = errors.Join(outErr, eris.Wrap(err, "posthog shutdown"))
+		}
 	}
 
-	sentry.Shutdown(ctx, 5*time.Second)
+	shutdownSentry(ctx)
 
 	return outErr
 }
@@ -178,65 +174,39 @@ func (t *Telemetry) GetLoggerWithTrace(ctx context.Context, component string) ze
 
 // CaptureException captures an exception and sends it to Sentry.
 func (t *Telemetry) CaptureException(ctx context.Context, err error) {
-	sentry.CaptureException(ctx, err)
+	captureSentryException(ctx, err)
 }
 
-// RecoverAndFlush recovers from a panic and flushes buffered events to Sentry.
+// RecoverAndFlush recovers from a panic, reports it to Sentry when initialized, and flushes
+// buffered events. If repanic is true, the panic is rethrown after flushing to preserve crash
+// semantics. Must be invoked directly from a defer statement so recover observes the panic.
 func (t *Telemetry) RecoverAndFlush(repanic bool) {
-	sentry.RecoverAndFlush(repanic)
+	r := recover()
+	if r == nil {
+		return
+	}
+
+	if sentryIsInitialized() {
+		sentrygo.CurrentHub().Recover(r)
+		sentrygo.Flush(sentryFlushTimeout)
+	} else if !repanic {
+		t.Logger.Error().Interface("panic", r).Msg("recovered panic")
+	}
+
+	if repanic {
+		panic(r)
+	}
 }
 
 // CaptureEvent captures an event and sends it to PostHog.
 func (t *Telemetry) CaptureEvent(ctx context.Context, event string, properties map[string]any) {
-	err := t.posthog.Capture(ctx, event, properties)
-	if err != nil {
+	if t.posthog == nil {
+		return
+	}
+
+	if err := t.posthog.capture(ctx, event, properties); err != nil {
 		// If we fail to capture the event, we still want to capture the exception.
 		// We can track the error in Sentry but not cause user to fail the application.
 		t.CaptureException(ctx, err)
 	}
-}
-
-func init() { //nolint:gochecknoinits // Its fine
-	config, err := loadConfig()
-	if err != nil {
-		// Default to info level and JSON format.
-		zerolog.SetGlobalLevel(zerolog.InfoLevel)
-
-		log.Logger = zerolog.New(os.Stdout). //nolint:reassign // Its fine
-							With().
-							Timestamp().
-							Caller().
-							Logger()
-
-		return
-	}
-
-	opts := newDefaultOptions()
-	config.applyToOptions(&opts)
-
-	level, err := zerolog.ParseLevel(opts.LogLevel)
-	if err != nil {
-		level = zerolog.InfoLevel
-	}
-
-	zerolog.SetGlobalLevel(level)
-
-	var writer io.Writer = os.Stdout // Default to JSON
-	if opts.LogFormat == LogFormatPretty {
-		writer = zerolog.ConsoleWriter{
-			Out:        os.Stdout,
-			TimeFormat: time.RFC3339,
-		}
-	}
-
-	log.Logger = zerolog.New(writer). //nolint:reassign // Its fine
-						With().
-						Timestamp().
-						Caller().
-						Logger()
-}
-
-// GetGlobalLogger returns a component-specific logger using the global console logger.
-func GetGlobalLogger(component string) zerolog.Logger {
-	return log.With().Str("component", component).Logger()
 }

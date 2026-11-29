@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 	"testing"
@@ -45,7 +46,7 @@ func TestPoolPhase(t *testing.T) {
 }
 
 func TestPlatformContainersAndShardServices(t *testing.T) {
-	cfg := &service.Config{Project: "g", WorldToml: worldtoml.Config{
+	cfg := &service.Config{WorldToml: worldtoml.Config{
 		Organization: "o",
 		Project:      "g",
 		Shards: []worldtoml.Shard{
@@ -88,7 +89,7 @@ func TestPlatformContainersAndShardServices(t *testing.T) {
 }
 
 func TestRefreshRoutesIsStaticFromWorldToml(t *testing.T) {
-	cfg := &service.Config{Project: "g", WorldToml: worldtoml.Config{
+	cfg := &service.Config{WorldToml: worldtoml.Config{
 		Organization: "argus", Project: "g",
 		Shards: []worldtoml.Shard{{ID: "a", InstanceID: "a"}, {ID: "a", InstanceID: "a-2"}},
 	}}
@@ -318,7 +319,7 @@ func deadSocketDockerClient(t *testing.T) *docker.Client {
 	t.Helper()
 	t.Setenv("DOCKER_HOST", "unix:///nonexistent/docker.sock")
 
-	cfg := &service.Config{Project: "demo", WorldToml: worldtoml.Config{Project: "demo"}}
+	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}}
 
 	dc, err := docker.NewClient(cfg, nil)
 	if err != nil {
@@ -330,60 +331,170 @@ func deadSocketDockerClient(t *testing.T) *docker.Client {
 	return dc
 }
 
-// ReleaseEdge clears the ownership ListenEdge recorded.
-func TestReleaseEdge_ClearsServesEdge(t *testing.T) {
-	r := New(nil, &service.Config{Project: "g", WorldToml: worldtoml.Config{Project: "g"}})
-	r.servesEdge = true
-	r.ReleaseEdge()
+func TestStartStopEdge_TracksOwnershipAndCheckLayoutGuard(t *testing.T) {
+	r := New(deadSocketDockerClient(t), &service.Config{WorldToml: worldtoml.Config{Project: "demo"}})
+	r.SetEdgeAddr("127.0.0.1:0")
 
-	if r.servesEdge {
-		t.Fatal("ReleaseEdge must set servesEdge back to false")
-	}
+	errCh, err := r.StartEdge(context.Background())
+	require.NoError(t, err)
+	t.Cleanup(r.StopEdge)
+
+	// Calling StartEdge while already running is idempotent and returns the same channel.
+	errCh2, err := r.StartEdge(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, errCh, errCh2)
+
+	// While this runtime owns the edge, CheckLayout short-circuits without hitting Docker.
+	require.NoError(t, r.CheckLayout(context.Background()))
+
+	// StopEdge immediately releases ownership so CheckLayout resumes guarding against the dead socket.
+	r.StopEdge()
+	assert.False(t, r.servesEdge())
+	assert.Error(t, r.CheckLayout(context.Background()))
+
+	// A second StopEdge is a harmless no-op.
+	r.StopEdge()
+	assert.False(t, r.servesEdge())
 }
 
-// A second ReleaseEdge is a harmless no-op: ownership is already released, and the
-// reload guard must not be re-armed by a redundant stop.
-func TestReleaseEdge_Idempotent(t *testing.T) {
-	r := New(nil, &service.Config{Project: "g", WorldToml: worldtoml.Config{Project: "g"}})
-	r.ReleaseEdge()
-	r.ReleaseEdge()
+func TestCheckRunning(t *testing.T) {
+	t.Parallel()
 
-	if r.servesEdge {
-		t.Fatal("ReleaseEdge must keep servesEdge false")
-	}
+	assert.NoError(t, checkRunning(true, nil))
+
+	err := checkRunning(false, nil)
+	require.Error(t, err)
+	assert.Equal(t, "world is not running — start it with `world start`", err.Error())
+
+	cause := eris.New("cannot connect to docker endpoint")
+	err = checkRunning(false, cause)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "check world status")
+	assert.ErrorIs(t, err, cause)
 }
 
-// While this runtime owns the edge, CheckLayout short-circuits and never touches
-// Docker — the edge owner refreshes its own routes, so there is nothing to guard.
-func TestCheckLayout_ShortCircuitsWhileServingEdge(t *testing.T) {
-	// A nil docker client is safe here precisely because the short-circuit returns
-	// before it is dereferenced; if the guard ever stopped short-circuiting this
-	// test would panic on nil, which is the point.
-	r := New(nil, &service.Config{Project: "g", WorldToml: worldtoml.Config{Project: "g"}})
+func TestPurgeShard(t *testing.T) {
+	t.Parallel()
 
-	r.servesEdge = true
-	if err := r.CheckLayout(context.Background()); err != nil {
-		t.Fatalf("serving edge: CheckLayout = %v, want nil (short-circuit)", err)
-	}
+	t.Run("undeploys before wiping instances and reports steps", func(t *testing.T) {
+		t.Parallel()
+
+		var (
+			calls []string
+			steps []string
+		)
+
+		undeploy := func(_ context.Context, shardID string) error {
+			calls = append(calls, "undeploy:"+shardID)
+			return nil
+		}
+		wipe := func(_ context.Context, instanceID string) error {
+			calls = append(calls, "wipe:"+instanceID)
+			return nil
+		}
+
+		err := purgeShard(context.Background(), undeploy, wipe, "game", []string{"game", "game-2"}, func(step string) {
+			steps = append(steps, step)
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"undeploy:game", "wipe:game", "wipe:game-2"}, calls)
+		assert.Equal(t, []string{"undeploying", "wiping state for game", "wiping state for game-2"}, steps)
+	})
+
+	t.Run("undeploy failure short-circuits before wipe", func(t *testing.T) {
+		t.Parallel()
+
+		cause := eris.New("docker down")
+		wiped := false
+		undeploy := func(context.Context, string) error { return cause }
+		wipe := func(context.Context, string) error {
+			wiped = true
+			return nil
+		}
+
+		err := purgeShard(context.Background(), undeploy, wipe, "game", []string{"game"}, nil)
+		require.ErrorIs(t, err, cause)
+		assert.False(t, wiped, "wipe must not run when undeploy failed")
+	})
+
+	t.Run("real wipe failure is not masked by sibling context.Canceled", func(t *testing.T) {
+		t.Parallel()
+
+		realErr := eris.New("nats stream delete failed")
+		undeploy := func(context.Context, string) error { return nil }
+		wipe := func(_ context.Context, instanceID string) error {
+			if instanceID == "game" {
+				return realErr
+			}
+
+			return context.Canceled
+		}
+
+		err := purgeShard(context.Background(), undeploy, wipe, "game", []string{"game", "game-2"}, nil)
+		require.ErrorIs(t, err, realErr)
+		assert.NotErrorIs(t, err, context.Canceled,
+			"context.Canceled on a sibling instance must not poison a real wipe failure")
+	})
+
+	t.Run("cancel-only wipe returns context.Canceled", func(t *testing.T) {
+		t.Parallel()
+
+		undeploy := func(context.Context, string) error { return nil }
+		wipe := func(context.Context, string) error { return context.Canceled }
+
+		err := purgeShard(context.Background(), undeploy, wipe, "game", []string{"game", "game-2"}, nil)
+		require.ErrorIs(t, err, context.Canceled)
+	})
 }
 
-// After ReleaseEdge a runtime that once owned the edge no longer claims to, so
-// CheckLayout resumes its Docker-level layout check: it lists project containers,
-// which fails against the dead socket — proving the guard is no longer skipped.
-// Without the fix servesEdge stays true and CheckLayout keeps returning nil here.
-func TestCheckLayout_ResumesGuardAfterReleaseEdge(t *testing.T) {
-	r := New(deadSocketDockerClient(t), &service.Config{Project: "demo", WorldToml: worldtoml.Config{Project: "demo"}})
+func TestShardInstancesFromContainers(t *testing.T) {
+	t.Parallel()
 
-	r.servesEdge = true
-	if err := r.CheckLayout(context.Background()); err != nil {
-		t.Fatalf("serving edge: CheckLayout = %v, want nil (short-circuit)", err)
+	cs := []docker.ContainerSummary{
+		{Name: "p-nats", State: "running", Labels: service.Labels("p", service.RoleNATS, "", "")},
+		{
+			Name:  "p-game-2-shard",
+			State: "running",
+			Labels: map[string]string{
+				service.ProjectLabel:  "p",
+				service.OrgLabel:      "argus",
+				service.RoleLabel:     service.RoleShard,
+				service.ShardIDLabel:  "game",
+				service.InstanceLabel: "game-2",
+			},
+		},
+		{
+			Name:  "p-game-shard",
+			State: "exited",
+			Labels: map[string]string{
+				service.ProjectLabel:  "p",
+				service.OrgLabel:      "argus",
+				service.RoleLabel:     service.RoleShard,
+				service.ShardIDLabel:  "game",
+				service.InstanceLabel: "game",
+			},
+		},
 	}
 
-	r.ReleaseEdge()
-
-	if err := r.CheckLayout(context.Background()); err == nil {
-		t.Fatal("after ReleaseEdge: CheckLayout = nil, want a Docker error (guard resumed)")
-	}
+	got := shardInstancesFromContainers(cs)
+	assert.Equal(t, []ShardInstanceInfo{
+		{
+			ShardID:      "game",
+			InstanceName: "game",
+			Container:    "p-game-shard",
+			State:        "exited",
+			Organization: "argus",
+			Project:      "p",
+		},
+		{
+			ShardID:      "game",
+			InstanceName: "game-2",
+			Container:    "p-game-2-shard",
+			State:        "running",
+			Organization: "argus",
+			Project:      "p",
+		},
+	}, got)
 }
 
 func TestOrphanedShard(t *testing.T) {
@@ -563,5 +674,27 @@ func TestCheckLayout_LayoutComparison(t *testing.T) {
 				assert.Contains(t, err.Error(), tc.wantErr)
 			}
 		})
+	}
+}
+
+// StopEdge must wait until the TCP listener closes so an immediate StartEdge on
+// the same address never fails with "address already in use".
+func TestStartStopEdge_RebindsImmediately(t *testing.T) {
+	t.Parallel()
+
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	addr := probe.Addr().String()
+	require.NoError(t, probe.Close())
+
+	r := New(nil, &service.Config{WorldToml: worldtoml.Config{Project: "edge-rebind"}})
+	r.SetEdgeAddr(addr)
+	t.Cleanup(r.StopEdge)
+
+	for range 20 {
+		_, err := r.StartEdge(context.Background())
+		require.NoError(t, err)
+		r.StopEdge()
 	}
 }

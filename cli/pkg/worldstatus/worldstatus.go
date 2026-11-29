@@ -14,11 +14,11 @@ type PoolStatus struct {
 	Instances []InstanceStatus
 }
 
-// InstanceStatus is one pool instance (a container locally, a pod remotely).
+// InstanceStatus is one pool instance (a container locally).
 type InstanceStatus struct {
 	Name         string // instance id, e.g. "gameplay-2"
-	Runtime      string // container or pod name
-	Phase        string // container status / pod phase
+	Runtime      string // container name
+	Phase        string // container status
 	Ready        bool
 	RestartCount int32
 	Age          string
@@ -28,18 +28,15 @@ type InstanceStatus struct {
 type LogLine struct {
 	ShardID      string // pool id
 	InstanceName string
-	Source       string // container or pod name
+	Source       string // container name
 	Timestamp    string
 	Line         string
 }
 
-// LogsOpts selects what StreamShardLogs tails.
+// LogsOpts selects what StreamShardLogs / StreamContainerLogs tails.
 type LogsOpts struct {
-	Namespace     string // remote only
-	ShardIDs      []string
 	InstanceNames []string
 	TailLines     int32
-	Previous      bool          // remote only
 	FollowWindow  time.Duration // stop following after this long; 0 follows until ctx ends
 	// MissingIsError ends a local single-container stream with local.ErrContainerNotFound
 	// instead of treating a missing container as an empty stream.

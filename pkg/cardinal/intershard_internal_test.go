@@ -63,8 +63,7 @@ func TestInterShard_HungTargetIsolated(t *testing.T) {
 	release := make(chan struct{})
 	entered := make(chan struct{}, 1)
 	hungClient := NewTestClient(t)
-	hung, err := micro.NewService(hungClient, hungAddress, &telemetry.Telemetry{Logger: zerolog.Nop()})
-	require.NoError(t, err)
+	hung := micro.NewService(hungClient, hungAddress, &telemetry.Telemetry{Logger: zerolog.Nop()})
 	require.NoError(t, hung.AddCommand(testutils.SimpleCommand{}.Name(),
 		func(context.Context, micro.Command) error {
 			select {

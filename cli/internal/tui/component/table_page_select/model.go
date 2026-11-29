@@ -1,7 +1,6 @@
 package tablepageselect
 
 import (
-	"context"
 	"fmt"
 	"strconv"
 	"unicode"
@@ -22,7 +21,6 @@ type Model struct {
 	Rows       [][]string // excludes the rank cell; rank is auto-generated
 	Cursor     int        // global selected index across all rows
 	NumericBuf string
-	Ctx        context.Context
 	Aborted    bool
 	Canceled   bool
 	finalized  bool
@@ -47,8 +45,8 @@ const (
 	DefaultPageSize = 10
 )
 
-// InitialModel creates a new Model with the given columns, rows, context and default cursor.
-func InitialModel(ctx context.Context, prompt string, columns []string, rows [][]string, defaultIndex int) *Model {
+// InitialModel creates a new Model with the given columns, rows and default cursor.
+func InitialModel(prompt string, columns []string, rows [][]string, defaultIndex int) *Model {
 	if defaultIndex < 0 {
 		defaultIndex = 0
 	}
@@ -73,7 +71,6 @@ func InitialModel(ctx context.Context, prompt string, columns []string, rows [][
 		Columns:    columns,
 		Rows:       rows,
 		Cursor:     defaultIndex,
-		Ctx:        ctx,
 		PageSize:   DefaultPageSize,
 		legendKeys: defaultPickerLegendKeys(),
 		legend:     tuikeys.NewLegend(),
@@ -112,12 +109,6 @@ func (m *Model) Init() tea.Cmd { return nil }
 //
 //nolint:nestif // Common complexity in bubbletea update.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	select {
-	case <-m.Ctx.Done():
-		return m, tea.Quit
-	default:
-	}
-
 	if keyMsg, ok := msg.(tea.KeyMsg); ok {
 		switch keyMsg.String() {
 		case "up", "k":
@@ -200,8 +191,10 @@ func (m *Model) View() string {
 		s += fmt.Sprintf("\n%s: %s\n", m.Prompt, m.NumericBuf)
 	}
 
-	pg, total := m.currentPageIndex()+1, m.totalPages()
-	s += fmt.Sprintf("\n%s (Pg %d/%d)\n", m.legend.View(m.primaryBindings(), m.secondaryBindings()), pg, total)
+	if !m.finalized && !m.Aborted && !m.Canceled {
+		pg, total := m.currentPageIndex()+1, m.totalPages()
+		s += fmt.Sprintf("\n%s (Pg %d/%d)\n", m.legend.View(m.primaryBindings(), m.secondaryBindings()), pg, total)
+	}
 
 	return s
 }
@@ -291,7 +284,7 @@ func (m *Model) pageLeft() {
 
 	newStart := max(start-m.PageSize, 0)
 
-	pageLen := minInt(m.PageSize, len(m.Rows)-newStart)
+	pageLen := min(m.PageSize, len(m.Rows)-newStart)
 	if within >= pageLen {
 		within = pageLen - 1
 	}
@@ -316,7 +309,7 @@ func (m *Model) pageRight() {
 		return
 	}
 
-	pageLen := minInt(m.PageSize, len(m.Rows)-newStart)
+	pageLen := min(m.PageSize, len(m.Rows)-newStart)
 	if within >= pageLen {
 		within = pageLen - 1
 	}
@@ -368,7 +361,7 @@ func (m *Model) refreshTableRows() {
 	}
 
 	start := m.currentPageStart()
-	end := minInt(start+m.PageSize, len(m.Rows))
+	end := min(start+m.PageSize, len(m.Rows))
 
 	visible := make([]table.Row, 0, end-start)
 	for i := start; i < end; i++ {
@@ -412,12 +405,4 @@ func computeColumnWidths(columns []string, rows [][]string, maxColWidth int) []i
 	}
 
 	return widths
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-
-	return b
 }

@@ -22,7 +22,7 @@ w.StartGame()
 ```
 
 `RegisterPlugin` registers the physics components and the plugin's `Init` and `PreUpdate`
-systems. Systems in one hook run in registration order, so a game system that must run
+systems. Systems in one phase run in registration order, so a game system that must run
 **before** the plugin's (for example an `Init` spawner whose bodies the first rebuild should
 see) is registered before `RegisterPlugin`. That order needs no extra step for components: a
 system resolves its archetypes on its first `Contains`, `Exact`, or `Create` call inside `Run`,
@@ -54,7 +54,7 @@ body is created in the engine.
 | [`Velocity2D`](component/spatial.go) | Linear + angular velocity |
 | [`PhysicsBody2D`](component/physics_body.go) | Body kind, damping, flags, and the compound collider (`Shapes`) |
 
-Use the `NewPhysicsBody2D` constructor — bare struct literals leave
+Use `physics2d.NewPhysicsBody2D` — bare struct literals leave
 `Active`, `Awake`, `SleepingAllowed` at `false` and `GravityScale` at `0`,
 which produces an inactive, sleeping, gravity-less body.
 
@@ -66,51 +66,52 @@ import (
     "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
 )
 
-func SpawnBallSystem(ctx cardinal.WorldContext) error {
-    id, err := cardinal.Create(ctx,
-        physics2d.Transform2D{
-            Position: physics2d.Vec2{X: 0, Y: 10},
-            Rotation: 0,
+type ballRow struct {
+    Transform physics2d.Transform2D
+    Velocity  physics2d.Velocity2D
+    Body      physics2d.PhysicsBody2D
+}
+
+type spawnBallSystem struct{}
+
+func (*spawnBallSystem) Run(w *cardinal.World) {
+    ball := w.Create[ballRow]()
+    ball.Set(physics2d.Transform2D{
+        Position: physics2d.Vec2{X: 0, Y: 10},
+        Rotation: 0,
+    })
+    ball.Set(physics2d.Velocity2D{})
+    ball.Set(physics2d.NewPhysicsBody2D(
+        physics2d.BodyTypeDynamic,
+        physics2d.ColliderShape{
+            ShapeType:    physics2d.ShapeTypeCircle,
+            Radius:       0.5,
+            Density:      1.0,
+            Friction:     0.3,
+            Restitution:  0.2,
+            CategoryBits: 0x0001,
+            MaskBits:     0xFFFF,
         },
-        physics2d.Velocity2D{
-            Linear:  physics2d.Vec2{X: 0, Y: 0},
-            Angular: 0,
-        },
-        physics2d.NewPhysicsBody2D(
-            physics2d.BodyTypeDynamic,
-            physics2d.ColliderShape{
-                ShapeType:    physics2d.ShapeTypeCircle,
-                Radius:       0.5,
-                Density:      1.0,
-                Friction:     0.3,
-                Restitution:  0.2,
-                CategoryBits: 0x0001,
-                MaskBits:     0xFFFF,
-            },
-        ),
-    )
-    _ = id
-    return err
+    ))
 }
 ```
 
 ### Example: a static box (world geometry)
 
 ```go
-cardinal.Create(ctx,
-    physics2d.Transform2D{Position: physics2d.Vec2{X: 0, Y: 0}},
-    physics2d.Velocity2D{},
-    physics2d.NewPhysicsBody2D(
-        physics2d.BodyTypeStatic,
-        physics2d.ColliderShape{
-            ShapeType:    physics2d.ShapeTypeBox,
-            HalfExtents:  physics2d.Vec2{X: 25, Y: 1},
-            Friction:     0.5,
-            CategoryBits: 0x0002,
-            MaskBits:     0xFFFF,
-        },
-    ),
-)
+floor := w.Create[ballRow]()
+floor.Set(physics2d.Transform2D{Position: physics2d.Vec2{X: 0, Y: 0}})
+floor.Set(physics2d.Velocity2D{})
+floor.Set(physics2d.NewPhysicsBody2D(
+    physics2d.BodyTypeStatic,
+    physics2d.ColliderShape{
+        ShapeType:    physics2d.ShapeTypeBox,
+        HalfExtents:  physics2d.Vec2{X: 25, Y: 1},
+        Friction:     0.5,
+        CategoryBits: 0x0002,
+        MaskBits:     0xFFFF,
+    },
+))
 ```
 
 ### Body-type cheat sheet
@@ -310,9 +311,9 @@ func OverlapAll(physics *physics2d.Plugin, minX, minY, maxX, maxY float64) []car
 
 ## Contact events
 
-Contacts and triggers flow through Cardinal's system-event bus. The plugin's
-own pipeline system sets the emitter each tick and flushes
-`ContactBeginEvent` / `ContactEndEvent` / `TriggerBeginEvent` /
-`TriggerEndEvent` each tick. The events carry both entity IDs and both
-shape indices, so you can look up the exact `ColliderShape` that produced
-the contact.
+Contacts and triggers flow through Cardinal's system-event bus. Each tick, the
+plugin's pipeline system emits `ContactBeginEvent`, `ContactEndEvent`,
+`TriggerBeginEvent`, and `TriggerEndEvent` directly via `World.EmitSystemEvent`
+(read them in `Update` or `PostUpdate` systems with `World.SystemEvents`). The
+events carry both entity IDs and both shape indices, so you can look up the
+exact `ColliderShape` that produced the contact.

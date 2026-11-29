@@ -5,106 +5,115 @@ import (
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 )
 
-// ShapeSlice is the compound collider list carried by PhysicsBody2D, named here so the
-// reconciler's signatures read as shapes rather than as their generic spelling.
-type ShapeSlice = immutable.Slice[component.ColliderShape]
+// shapeSlice is the compound collider list carried by PhysicsBody2D.
+type shapeSlice = immutable.Slice[component.ColliderShape]
 
-// ShadowState is a snapshot of the ECS physics components last applied to Box2D for one entity.
-// It is a plain struct copy: an immutable.Slice never writes to storage it shares, so a later edit
-// to the live components cannot reach the Shapes held here.
-type ShadowState struct {
-	Transform   component.Transform2D
-	Velocity    component.Velocity2D
-	PhysicsBody component.PhysicsBody2D
+// shadowState is a snapshot of the ECS physics components last applied to Box2D for one entity.
+// It is a plain struct copy: immutable.Slice never mutates shared storage, so later edits to live
+// components cannot affect the shadow.
+type shadowState struct {
+	transform   component.Transform2D
+	velocity    component.Velocity2D
+	physicsBody component.PhysicsBody2D
 }
 
-// NewShadowState returns a shadow snapshot of the given components.
-func NewShadowState(
+func newShadowState(
 	t component.Transform2D,
 	v component.Velocity2D,
 	pb component.PhysicsBody2D,
-) ShadowState {
-	return ShadowState{
-		Transform:   t,
-		Velocity:    v,
-		PhysicsBody: pb,
+) shadowState {
+	return shadowState{
+		transform:   t,
+		velocity:    v,
+		physicsBody: pb,
 	}
 }
 
-// TransformDiffers reports whether the live transform differs from the shadow.
-func (s ShadowState) TransformDiffers(t component.Transform2D) bool {
-	return !vec2Equal(s.Transform.Position, t.Position) || s.Transform.Rotation != t.Rotation
+func (s shadowState) transformDiffer(t component.Transform2D) bool {
+	return !vec2Equal(s.transform.Position, t.Position) || s.transform.Rotation != t.Rotation
 }
 
-// VelocityDiffers reports whether the live velocity differs from the shadow.
-func (s ShadowState) VelocityDiffers(v component.Velocity2D) bool {
-	return !vec2Equal(s.Velocity.Linear, v.Linear) || s.Velocity.Angular != v.Angular
+func (s shadowState) velocityDiffer(v component.Velocity2D) bool {
+	return !vec2Equal(s.velocity.Linear, v.Linear) || s.velocity.Angular != v.Angular
 }
 
-// BodyParamsDiffer reports whether rigidbody simulation parameters differ from the shadow.
-func (s ShadowState) BodyParamsDiffer(p component.PhysicsBody2D) bool {
-	return s.PhysicsBody.BodyType != p.BodyType ||
-		s.PhysicsBody.LinearDamping != p.LinearDamping ||
-		s.PhysicsBody.AngularDamping != p.AngularDamping ||
-		s.PhysicsBody.GravityScale != p.GravityScale ||
-		s.PhysicsBody.Active != p.Active ||
-		s.PhysicsBody.Awake != p.Awake ||
-		s.PhysicsBody.SleepingAllowed != p.SleepingAllowed ||
-		s.PhysicsBody.Bullet != p.Bullet ||
-		s.PhysicsBody.FixedRotation != p.FixedRotation
+func (s shadowState) bodyParamsDiffer(p component.PhysicsBody2D) bool {
+	return s.physicsBody.BodyType != p.BodyType ||
+		s.physicsBody.LinearDamping != p.LinearDamping ||
+		s.physicsBody.AngularDamping != p.AngularDamping ||
+		s.physicsBody.GravityScale != p.GravityScale ||
+		s.physicsBody.Active != p.Active ||
+		s.physicsBody.Awake != p.Awake ||
+		s.physicsBody.SleepingAllowed != p.SleepingAllowed ||
+		s.physicsBody.Bullet != p.Bullet ||
+		s.physicsBody.FixedRotation != p.FixedRotation
 }
 
-// ShapesDiffer reports deep differences in compound collider data: shape count/order (topology),
-// per-shape type, transform, sensor, geometry, friction/restitution/density, and filter (category, mask, group).
-func (s ShadowState) ShapesDiffer(p component.PhysicsBody2D) bool {
-	return !shapesDeepEqual(s.PhysicsBody.Shapes, p.Shapes)
-}
+// shapeDiff classifies how a body's collider slice changed relative to its shadow.
+type shapeDiff uint8
 
-// PhysicsDiffers is true if any reconciled field differs from the given live components.
-func (s ShadowState) PhysicsDiffers(
-	t component.Transform2D,
-	v component.Velocity2D,
-	p component.PhysicsBody2D,
-) bool {
-	return s.TransformDiffers(t) ||
-		s.VelocityDiffers(v) ||
-		s.BodyParamsDiffer(p) ||
-		s.ShapesDiffer(p)
-}
+const (
+	shapesUnchanged shapeDiff = iota
+	shapesMutableOnly
+	shapesStructural
+)
 
-// shapesDeepEqual compares shape lists including shape order and chain geometry.
-func shapesDeepEqual(a, b ShapeSlice) bool {
-	return a.EqualFunc(b, colliderShapeDeepEqual)
+// classifyShapeDiff classifies changes between prev and live in a single pass.
+// EqualFunc short-circuits in O(1) when prev and live share immutable backing storage
+// (the steady state on every unchanged tick).
+func classifyShapeDiff(prev, live shapeSlice) shapeDiff {
+	if prev.Len() != live.Len() {
+		return shapesStructural
+	}
+
+	if prev.EqualFunc(live, colliderShapeDeepEqual) {
+		return shapesUnchanged
+	}
+
+	for i, liveShape := range live.All() {
+		if !colliderShapeStructuralEqual(prev.At(i), liveShape) {
+			return shapesStructural
+		}
+	}
+
+	return shapesMutableOnly
 }
 
 func colliderShapeDeepEqual(a, b component.ColliderShape) bool {
-	if a.ShapeType != b.ShapeType ||
-		!vec2Equal(a.LocalOffset, b.LocalOffset) ||
-		a.LocalRotation != b.LocalRotation ||
-		a.IsSensor != b.IsSensor ||
-		a.Radius != b.Radius ||
-		!vec2Equal(a.HalfExtents, b.HalfExtents) ||
-		!vec2Equal(a.CapsuleCenter1, b.CapsuleCenter1) ||
-		!vec2Equal(a.CapsuleCenter2, b.CapsuleCenter2) ||
-		a.Friction != b.Friction ||
-		a.Restitution != b.Restitution ||
-		a.Density != b.Density ||
-		a.CategoryBits != b.CategoryBits ||
-		a.MaskBits != b.MaskBits ||
-		a.GroupIndex != b.GroupIndex {
-		return false
-	}
+	return colliderShapeStructuralEqual(a, b) && colliderShapeMutableFieldsEqual(a, b)
+}
 
-	return polygonVerticesEqual(a, b) &&
+// colliderShapeStructuralEqual reports whether two shapes match on every field that requires
+// recreating the Box2D fixture: shape type, IsSensor (immutable in Box2D v3), local transform,
+// and geometry.
+func colliderShapeStructuralEqual(a, b component.ColliderShape) bool {
+	return a.ShapeType == b.ShapeType &&
+		a.IsSensor == b.IsSensor &&
+		vec2Equal(a.LocalOffset, b.LocalOffset) &&
+		a.LocalRotation == b.LocalRotation &&
+		a.Radius == b.Radius &&
+		vec2Equal(a.HalfExtents, b.HalfExtents) &&
+		vec2Equal(a.CapsuleCenter1, b.CapsuleCenter1) &&
+		vec2Equal(a.CapsuleCenter2, b.CapsuleCenter2) &&
+		polygonVerticesEqual(a, b) &&
 		immutable.Equal(a.ChainPoints, b.ChainPoints) &&
 		a.EdgeVertices == b.EdgeVertices
 }
 
+// colliderShapeMutableFieldsEqual compares per-shape fields that Box2D can update in place
+// without recreating the fixture: friction, restitution, density, and filter bits.
+func colliderShapeMutableFieldsEqual(a, b component.ColliderShape) bool {
+	return a.Friction == b.Friction &&
+		a.Restitution == b.Restitution &&
+		a.Density == b.Density &&
+		a.CategoryBits == b.CategoryBits &&
+		a.MaskBits == b.MaskBits &&
+		a.GroupIndex == b.GroupIndex
+}
+
 // polygonVerticesEqual compares the live polygon prefix, Vertices[:VertexCount], and nothing past
-// it. Slots beyond the count are not geometry — a shape narrowed from four vertices to three still
-// carries whatever the fourth held — so comparing the whole array would report a fixture change
-// that Box2D would not see. The count is clamped because this runs before Validate on the
-// reconcile path, where an out-of-range count is still possible.
+// it. Slots beyond the count are not geometry, so comparing the whole array would report a change
+// Box2D would not see. The count is clamped because this runs before Validate on reconcile.
 func polygonVerticesEqual(a, b component.ColliderShape) bool {
 	if a.VertexCount != b.VertexCount {
 		return false
@@ -117,39 +126,6 @@ func polygonVerticesEqual(a, b component.ColliderShape) bool {
 	}
 
 	return true
-}
-
-// ShapesStructuralEqual reports whether two shape lists match for Box2D fixture shape
-// definition: shape count/order (topology) and, per index, shape type, local transform, and
-// geometry. Differences confined to sensor flag, friction, restitution, density, or filter
-// (category, mask, group) are not structural and can be applied with fixture setters.
-func ShapesStructuralEqual(a, b ShapeSlice) bool {
-	return a.EqualFunc(b, colliderShapeStructuralEqual)
-}
-
-func colliderShapeStructuralEqual(a, b component.ColliderShape) bool {
-	return a.ShapeType == b.ShapeType &&
-		a.IsSensor == b.IsSensor && // Box2D v3: isSensor is immutable after creation
-		vec2Equal(a.LocalOffset, b.LocalOffset) &&
-		a.LocalRotation == b.LocalRotation &&
-		a.Radius == b.Radius &&
-		vec2Equal(a.HalfExtents, b.HalfExtents) &&
-		vec2Equal(a.CapsuleCenter1, b.CapsuleCenter1) &&
-		vec2Equal(a.CapsuleCenter2, b.CapsuleCenter2) &&
-		polygonVerticesEqual(a, b) &&
-		immutable.Equal(a.ChainPoints, b.ChainPoints) &&
-		a.EdgeVertices == b.EdgeVertices
-}
-
-// ColliderShapeMutableFieldsEqual compares per-shape fields that Box2D can update without
-// recreating the fixture shape.
-func ColliderShapeMutableFieldsEqual(a, b component.ColliderShape) bool {
-	return a.Friction == b.Friction &&
-		a.Restitution == b.Restitution &&
-		a.Density == b.Density &&
-		a.CategoryBits == b.CategoryBits &&
-		a.MaskBits == b.MaskBits &&
-		a.GroupIndex == b.GroupIndex
 }
 
 func vec2Equal(a, b component.Vec2) bool {

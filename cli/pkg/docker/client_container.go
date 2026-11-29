@@ -24,10 +24,6 @@ import (
 // preventing excessive log streaming with AI agents.
 const maxLogTailLines = 2000
 
-// maxLogSinceSeconds is the maximum time window for log retrieval (24 hours),
-// preventing requests for logs from days/weeks ago which could return huge volumes.
-const maxLogSinceSeconds = 86400 // 24 hours
-
 // maxLogBytes is the maximum total bytes to read from container logs (10MB),
 // protecting against OOM if log lines are extremely long.
 const maxLogBytes = 10 * 1024 * 1024
@@ -142,6 +138,10 @@ func (c *Client) CardinalHostPort(ctx context.Context, containerName string) (in
 		return 0, err
 	}
 
+	return cardinalHostPortFromInspect(containerName, inspect)
+}
+
+func cardinalHostPortFromInspect(containerName string, inspect container.InspectResponse) (int, error) {
 	debugPort := network.MustParsePort(strconv.Itoa(service.CardinalPort) + "/tcp")
 
 	var bindings []network.PortBinding
@@ -171,16 +171,8 @@ func (c *Client) CardinalHostPort(ctx context.Context, containerName string) (in
 	return hostPort, nil
 }
 
-// GetContainerLogs returns logs for the given container. It supports optional tail
-// and sinceSeconds filters so callers can limit the volume of logs returned.
-// If both tailLines and sinceSeconds are specified, logs are filtered by time first,
-// then limited to the specified number of tail lines.
-func (c *Client) GetContainerLogs(
-	ctx context.Context,
-	containerName string,
-	tailLines int,
-	sinceSeconds int,
-) (string, error) {
+// tailContainerLogs returns the last tailLines of demuxed stdout+stderr for one container.
+func (c *Client) tailContainerLogs(ctx context.Context, containerName string, tailLines int) (string, error) {
 	if containerName == "" {
 		return "", eris.New("container name cannot be empty")
 	}
@@ -190,20 +182,7 @@ func (c *Client) GetContainerLogs(
 		ShowStderr: true,
 		Timestamps: false,
 		Follow:     false,
-	}
-
-	// Bound the volume streamed back to an agent, same rule as the follow path.
-	opts.Tail = strconv.Itoa(clampTailLines(tailLines))
-
-	// Cap sinceSeconds to maxLogSinceSeconds (24 hours) to prevent requests
-	// for logs from days/weeks ago which could return huge volumes of data.
-	if sinceSeconds > maxLogSinceSeconds {
-		sinceSeconds = maxLogSinceSeconds
-	}
-
-	if sinceSeconds > 0 {
-		sinceTime := time.Now().Add(-time.Duration(sinceSeconds) * time.Second)
-		opts.Since = sinceTime.Format(time.RFC3339)
+		Tail:       strconv.Itoa(clampTailLines(tailLines)),
 	}
 
 	reader, err := c.client.ContainerLogs(ctx, containerName, opts)
@@ -212,10 +191,8 @@ func (c *Client) GetContainerLogs(
 	}
 	defer reader.Close()
 
-	// Limit total bytes read to protect against OOM from extremely long log lines.
 	limitedReader := io.LimitReader(reader, maxLogBytes)
-	// Docker multiplexes stdout and stderr with 8-byte frame headers; without demuxing,
-	// those bytes land in the text an agent reads.
+
 	var buf bytes.Buffer
 	if _, err := stdcopy.StdCopy(&buf, &buf, limitedReader); err != nil {
 		return "", eris.Wrapf(err, "failed to read logs for container %s", containerName)

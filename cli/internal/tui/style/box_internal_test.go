@@ -15,10 +15,15 @@ func stripANSI(s string) string {
 	return ansiRE.ReplaceAllString(s, "")
 }
 
+func multiSectionBox(sections []Section) string {
+	out, _ := MultiSectionBoxOpts(sections, BoxOpts{})
+	return out
+}
+
 func TestMultiSectionBox_FirstTitleOnTopBorder(t *testing.T) {
 	t.Parallel()
 
-	got := MultiSectionBox([]Section{
+	got := multiSectionBox([]Section{
 		{Title: "Cluster", Body: "hello world, this is a reasonably long body line"},
 	})
 	lines := strings.Split(got, "\n")
@@ -35,7 +40,7 @@ func TestMultiSectionBox_FirstTitleOnTopBorder(t *testing.T) {
 func TestMultiSectionBox_LaterTitlesOnDividerLines(t *testing.T) {
 	t.Parallel()
 
-	got := MultiSectionBox([]Section{
+	got := multiSectionBox([]Section{
 		{Title: "Image Pull", Body: "✓ 2 image(s) pulled (1s)"},
 		{Title: "Build", Body: "✓ 2 image(s) built (1s)"},
 	})
@@ -50,7 +55,7 @@ func TestMultiSectionBox_LaterTitlesOnDividerLines(t *testing.T) {
 func TestMultiSectionBox_TitleIsYellowBorderIsOrange(t *testing.T) {
 	t.Parallel()
 
-	got := MultiSectionBox([]Section{{Title: "Cluster", Body: "hi there"}})
+	got := multiSectionBox([]Section{{Title: "Cluster", Body: "hi there"}})
 	titleRendered := titleColor.Render(" Cluster ")
 	require.Contains(t, got, titleRendered, "title text should be rendered in the yellow title style")
 }
@@ -61,7 +66,7 @@ func TestMultiSectionBox_WidensToFitWidestSection(t *testing.T) {
 	// The first section's body is short; a later section's body is much
 	// wider — the whole box (including the first section's top border and
 	// content padding) must widen to fit it, since it's all one box.
-	got := MultiSectionBox([]Section{
+	got := multiSectionBox([]Section{
 		{Title: "Image Pull", Body: "x"},
 		{Title: "Build", Body: "a rather long line that forces the whole shared box to widen"},
 	})
@@ -79,14 +84,14 @@ func TestMultiSectionBox_LeavesEmbeddedContentStylingUntouched(t *testing.T) {
 	// A row line's inner content (e.g. a colored icon) must survive
 	// untouched — only the leading/trailing "│" get colorized.
 	styled := "\x1b[38;5;9m✗\x1b[0m failed row"
-	got := MultiSectionBox([]Section{{Title: "Section", Body: styled}})
+	got := multiSectionBox([]Section{{Title: "Section", Body: styled}})
 	require.Contains(t, got, styled, "embedded ANSI styling inside a row must not be stripped or altered")
 }
 
 func TestMultiSectionBox_Empty(t *testing.T) {
 	t.Parallel()
 
-	require.Equal(t, "", MultiSectionBox(nil))
+	require.Equal(t, "", multiSectionBox(nil))
 }
 
 func TestMultiSectionBoxOpts_ClampsToMaxWidth(t *testing.T) {

@@ -23,9 +23,8 @@ import (
 type fakeShardBuilder struct {
 	mu           sync.Mutex
 	imagesToPull []string
-	refsToPull   []string
+	pulledSvcs   []service.Service
 	pullErr      error
-	pullRefsErr  error
 	buildErr     error
 	calls        []string
 }
@@ -39,31 +38,14 @@ func (f *fakeShardBuilder) ImagesToPull(_ context.Context, _ []service.Service) 
 	return f.imagesToPull
 }
 
-func (f *fakeShardBuilder) RefsToPull(_ context.Context, _ []string) []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	f.calls = append(f.calls, "RefsToPull")
-
-	return f.refsToPull
-}
-
-func (f *fakeShardBuilder) PullImages(_ context.Context, _ []service.Service, _ func(docker.Progress)) error {
+func (f *fakeShardBuilder) PullImages(_ context.Context, svcs []service.Service, _ func(docker.Progress)) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.calls = append(f.calls, "PullImages")
+	f.pulledSvcs = append(f.pulledSvcs, svcs...)
 
 	return f.pullErr
-}
-
-func (f *fakeShardBuilder) PullImageRefs(_ context.Context, _ []string, _ func(docker.Progress)) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	f.calls = append(f.calls, "PullImageRefs")
-
-	return f.pullRefsErr
 }
 
 func (f *fakeShardBuilder) BuildCardinalImages(
@@ -92,7 +74,7 @@ func (f *fakeShardBuilder) callOrder() []string {
 // testShardServices builds one Cardinal shard service for the "demo" project,
 // matching what BuildCmd.Run produces for a single-shard world.toml.
 func testShardServices() []service.Service {
-	cfg := &service.Config{Project: "demo", WorldToml: worldtoml.Config{Project: "demo"}}
+	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}}
 
 	return []service.Service{
 		service.CardinalFromShard(
@@ -106,8 +88,7 @@ func testShardServices() []service.Service {
 // TestBuildShards_ColdCachePullsBeforeBuild is the primary regression guard:
 // on a cold Docker cache (ImagesToPull returns missing FROM images) the build
 // path must pull those images before building, or BuildKit fails with the
-// opaque "no active sessions". Before the fix, buildShards called
-// buildShardImages directly with no preceding pull.
+// opaque "no active sessions".
 func TestBuildShards_ColdCachePullsBeforeBuild(t *testing.T) {
 	t.Parallel()
 
@@ -137,8 +118,6 @@ func TestBuildShards_ColdCachePullsBeforeBuild(t *testing.T) {
 // TestBuildShards_WarmCacheSkipsPullStillBuilds verifies that when all FROM
 // images are cached (ImagesToPull returns empty) the "Image Pull" phase is
 // skipped entirely — PullImages is never called — but the build still runs.
-// This is the repeat-build case on CI runners and local developer machines;
-// skipping the pull keeps clean CI output (no "0 images pulled" box).
 func TestBuildShards_WarmCacheSkipsPullStillBuilds(t *testing.T) {
 	t.Parallel()
 
@@ -159,10 +138,7 @@ func TestBuildShards_WarmCacheSkipsPullStillBuilds(t *testing.T) {
 }
 
 // TestBuildShards_PullErrorPreventsBuild verifies that a pull failure stops the
-// build from running. The whole point of pre-pulling is to surface dependency
-// errors before BuildKit gets a chance to fail with the opaque "no active
-// sessions"; if the build ran anyway, a pull error would be silently followed
-// by a build crash.
+// build from running.
 func TestBuildShards_PullErrorPreventsBuild(t *testing.T) {
 	t.Parallel()
 
@@ -188,8 +164,7 @@ func TestBuildShards_PullErrorPreventsBuild(t *testing.T) {
 }
 
 // TestBuildShards_BuildErrorPropagates verifies a build failure is returned
-// (wrapped with the build message) and not swallowed. Uses a warm cache so
-// the pull phase is a no-op and only the build path is exercised.
+// (wrapped with the build message) and not swallowed.
 func TestBuildShards_BuildErrorPropagates(t *testing.T) {
 	t.Parallel()
 
@@ -210,11 +185,9 @@ func TestBuildShards_BuildErrorPropagates(t *testing.T) {
 	assert.Contains(t, err.Error(), "Failed to build Cardinal images")
 }
 
-// TestBuildShards_NoExtraImageRefs verifies the build path never calls
-// PullImageRefs: it has no platform images (extraImageRefs is nil), unlike
-// world start which passes platform images. This guards against accidentally
-// wiring platform image refs into the CI-only build command.
-func TestBuildShards_NoExtraImageRefs(t *testing.T) {
+// TestBuildShards_OnlyPullsCardinalServices verifies that non-Cardinal services
+// (such as NATS) passed into buildShards are excluded from PullImages.
+func TestBuildShards_OnlyPullsCardinalServices(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -222,13 +195,15 @@ func TestBuildShards_NoExtraImageRefs(t *testing.T) {
 	dash := phasebox.Start(ctx, phasebox.Plain)
 	defer dash.Complete()
 
+	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}}
+	mixed := append(testShardServices(), service.NATS(cfg))
+
 	fake := &fakeShardBuilder{
 		imagesToPull: []string{"golang:1.27.4-bookworm"},
 	}
 
-	require.NoError(t, buildShards(ctx, dash, fake, testShardServices()))
+	require.NoError(t, buildShards(ctx, dash, fake, mixed))
 
-	calls := fake.callOrder()
-	assert.NotContains(t, calls, "PullImageRefs",
-		"build path must not pull platform images (no extraImageRefs)")
+	require.Len(t, fake.pulledSvcs, 1)
+	assert.True(t, docker.IsCardinalService(fake.pulledSvcs[0]))
 }

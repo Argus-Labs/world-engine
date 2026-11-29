@@ -2,7 +2,6 @@ package root
 
 import (
 	"context"
-	"os"
 
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/rotisserie/eris"
@@ -10,8 +9,6 @@ import (
 	"github.com/argus-labs/world-engine/cli/internal/debug"
 	"github.com/argus-labs/world-engine/cli/internal/dependency"
 	errorspkg "github.com/argus-labs/world-engine/cli/internal/errors"
-	"github.com/argus-labs/world-engine/cli/internal/logger"
-	"github.com/argus-labs/world-engine/cli/internal/logs"
 	"github.com/argus-labs/world-engine/cli/internal/printer"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 	"github.com/argus-labs/world-engine/cli/internal/tui/component/logtail"
@@ -34,37 +31,18 @@ type LogsCmd struct {
 func (c *LogsCmd) Run(ctx context.Context) error {
 	telemetry.PosthogCaptureEvent("logs-cardinal-command", nil)
 
-	cwd, err := os.Getwd()
-	if err != nil {
-		return eris.Wrap(err, "failed to get current directory")
-	}
+	return withWorldRuntime(ctx, worldRuntimeOpts{
+		deps:           []dependency.Dependency{dependency.Git, dependency.Docker, dependency.DockerDaemon},
+		debug:          c.Debug,
+		requireRunning: true,
+	}, func(rt *local.Runtime, cfg *service.Config, dockerClient *docker.Client) error {
+		err := runLogSelectionEntry(ctx, rt, cfg, dockerClient)
+		if ctx.Err() != nil {
+			return errorspkg.NewSilent(ctx.Err())
+		}
 
-	deps := []dependency.Dependency{dependency.Git, dependency.Docker, dependency.DockerDaemon}
-	if err := dependency.Check(deps...); err != nil {
 		return err
-	}
-
-	return docker.WithClient(cwd, c.Debug, &docker.ClientOptions{Logger: logger.Slog()},
-		func(cfg *service.Config, dockerClient *docker.Client) error {
-			rt := local.New(dockerClient, cfg)
-
-			running, err := rt.IsRunning(ctx)
-			if err != nil {
-				return eris.Wrap(err, "check world status")
-			}
-
-			if !running {
-				return eris.New("world is not running — start it with `world start`")
-			}
-
-			err = runLogSelectionEntry(ctx, rt, cfg, dockerClient)
-			if ctx.Err() != nil {
-				return errorspkg.NewSilent(ctx.Err())
-			}
-
-			return err
-		},
-	)
+	})
 }
 
 // runLogSelectionEntry wires up the shard-reload callback and drops into the
@@ -139,7 +117,7 @@ func runShardLogSelectionLoop(
 
 		streamer, reloadFn, extras := dispatchLogTarget(rt, cfg, sel, onReload)
 
-		err = logs.TailLogsUntilEnterOrReload(ctx, streamer, reloadFn, extras)
+		err = logtail.Run(ctx, streamer, reloadFn, extras)
 		if err != nil {
 			if eris.Is(err, context.Canceled) {
 				return errorspkg.NewSilent(err)
@@ -197,11 +175,11 @@ func dispatchLogTarget(
 	cfg *service.Config,
 	sel *logTarget,
 	onReload func(ctx context.Context, instanceIDs []string, purge bool) error,
-) (logs.StreamFn, func(context.Context, bool) error, []logtail.ExtraAction) {
+) (logtail.StreamFn, func(context.Context, bool) error, []logtail.ExtraAction) {
 	if sel != nil && sel.IsPlatform() {
 		name := sel.Container
 		streamer := func(ctx context.Context, out chan<- worldstatus.LogLine) error {
-			return rt.StreamContainerLogs(ctx, name, worldstatus.LogsOpts{TailLines: logs.HistoryLines}, out)
+			return rt.StreamContainerLogs(ctx, name, worldstatus.LogsOpts{TailLines: logtail.HistoryLines}, out)
 		}
 
 		return streamer, nil, nil
@@ -220,7 +198,7 @@ func dispatchLogTarget(
 	streamer := func(ctx context.Context, out chan<- worldstatus.LogLine) error {
 		return rt.StreamShardLogs(ctx, worldstatus.LogsOpts{
 			InstanceNames: instanceNames,
-			TailLines:     logs.HistoryLines,
+			TailLines:     logtail.HistoryLines,
 		}, out)
 	}
 	reloadFn := func(rctx context.Context, purge bool) error {

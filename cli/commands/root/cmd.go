@@ -1,13 +1,20 @@
 package root
 
 import (
+	"context"
 	"os"
 	"runtime/debug"
 
 	"github.com/alecthomas/kong"
+	"github.com/rotisserie/eris"
 
 	"github.com/argus-labs/world-engine/cli/commands/debugger"
 	"github.com/argus-labs/world-engine/cli/commands/mcp"
+	"github.com/argus-labs/world-engine/cli/internal/dependency"
+	"github.com/argus-labs/world-engine/cli/internal/logger"
+	"github.com/argus-labs/world-engine/cli/pkg/docker"
+	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
+	"github.com/argus-labs/world-engine/cli/pkg/local"
 )
 
 // These variables are overridden by ldflags during build.
@@ -39,37 +46,24 @@ type Cmd struct {
 
 // GetEnv resolves runtime environment.
 func (c *Cmd) GetEnv() string {
-	env := "unknown env"
+	if env := os.Getenv("WORLD_CLI_ENV"); env != "" {
+		return env
+	}
 
 	if AppVersion != "" {
-		env = "PROD"
-		if os.Getenv("WORLD_CLI_ENV") != "" {
-			env = os.Getenv("WORLD_CLI_ENV")
-		}
-
-		return env
+		return "PROD"
 	}
 
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
-		if os.Getenv("WORLD_CLI_ENV") != "" {
-			return os.Getenv("WORLD_CLI_ENV")
-		}
-
-		return env
+		return "unknown env"
 	}
 
 	if info.Main.Version == "(devel)" {
-		env = "LOCAL"
-	} else {
-		env = "PROD"
+		return "LOCAL"
 	}
 
-	if os.Getenv("WORLD_CLI_ENV") != "" {
-		env = os.Getenv("WORLD_CLI_ENV")
-	}
-
-	return env
+	return "PROD"
 }
 
 // GetVersion resolves CLI version.
@@ -78,18 +72,51 @@ func (c *Cmd) GetVersion() string {
 		return AppVersion
 	}
 
-	version := "unknown version"
-
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
-		return version
+		return "unknown version"
 	}
 
 	if info.Main.Version == "(devel)" {
-		version = "v0.0.1-dev"
-	} else {
-		version = info.Main.Version
+		return "v0.0.1-dev"
 	}
 
-	return version
+	return info.Main.Version
+}
+
+type worldRuntimeOpts struct {
+	deps           []dependency.Dependency
+	debug          bool
+	requireRunning bool
+}
+
+// withWorldRuntime checks CLI dependencies, resolves the working directory,
+// opens a Docker client and local.Runtime on the project, optionally verifies
+// the world is running, and runs fn.
+func withWorldRuntime(
+	ctx context.Context,
+	opts worldRuntimeOpts,
+	fn func(rt *local.Runtime, cfg *service.Config, dc *docker.Client) error,
+) error {
+	if err := dependency.Check(opts.deps...); err != nil {
+		return err
+	}
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		return eris.Wrap(err, "failed to get current directory")
+	}
+
+	return docker.WithClient(cwd, opts.debug, &docker.ClientOptions{Logger: logger.Slog()},
+		func(cfg *service.Config, dc *docker.Client) error {
+			rt := local.New(dc, cfg)
+			if opts.requireRunning {
+				if err := rt.EnsureRunning(ctx); err != nil {
+					return err
+				}
+			}
+
+			return fn(rt, cfg, dc)
+		},
+	)
 }

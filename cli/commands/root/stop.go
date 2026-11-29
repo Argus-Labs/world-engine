@@ -10,7 +10,6 @@ import (
 	"golang.org/x/term"
 
 	"github.com/argus-labs/world-engine/cli/internal/dependency"
-	"github.com/argus-labs/world-engine/cli/internal/logger"
 	"github.com/argus-labs/world-engine/cli/internal/printer"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 	"github.com/argus-labs/world-engine/cli/internal/tui/component/phasebox"
@@ -25,20 +24,11 @@ type StopCmd struct{}
 func (c *StopCmd) Run(ctx context.Context) error {
 	telemetry.PosthogCaptureEvent("stop-cardinal-command", map[string]any{})
 
-	if err := dependency.Check(dependency.Docker, dependency.DockerDaemon); err != nil {
-		return err
-	}
-
-	cwd, err := os.Getwd()
-	if err != nil {
-		return eris.Wrap(err, "failed to get current directory")
-	}
-
-	err = docker.WithClient(cwd, false, &docker.ClientOptions{Logger: logger.Slog()},
-		func(cfg *service.Config, dockerClient *docker.Client) error {
-			return stopWorld(ctx, local.New(dockerClient, cfg), cfg)
-		},
-	)
+	err := withWorldRuntime(ctx, worldRuntimeOpts{
+		deps: []dependency.Dependency{dependency.Docker, dependency.DockerDaemon},
+	}, func(rt *local.Runtime, cfg *service.Config, _ *docker.Client) error {
+		return stopWorld(ctx, rt, cfg)
+	})
 	if err != nil {
 		return eris.Wrap(err, "stop world")
 	}

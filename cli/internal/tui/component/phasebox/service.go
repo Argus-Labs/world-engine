@@ -39,7 +39,7 @@ type Dashboard struct {
 	p      *tea.Program // nil with Plain progress
 	plain  io.Writer    // Plain progress's output; nil for the live box
 	done   chan struct{}
-	ctx    context.Context //nolint:containedctx // shared across every Run call in this dashboard's lifetime, mirroring spinner/multispinner's cancel-scoped session pattern
+	ctx    context.Context //nolint:containedctx // shared across every Run call in this dashboard's lifetime so Ctrl+C cancels active and subsequent sections
 	nextID atomic.Int64
 	once   sync.Once
 }
@@ -68,7 +68,7 @@ func Start(ctx context.Context, progress Progress) *Dashboard {
 	p := program.NewTeaProgram(newModel(cancel), tea.WithContext(dctx))
 	go func() {
 		if _, err := p.Run(); err != nil {
-			logger.Error("failed to run phasebox dashboard", "error", err)
+			logger.Slog().ErrorContext(dctx, "failed to run phasebox dashboard", "error", err)
 		}
 
 		close(done)

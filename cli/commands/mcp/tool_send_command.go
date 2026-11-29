@@ -41,7 +41,7 @@ type SendCommandOutput struct {
 
 // registerSendCommandTool registers the send_command tool.
 // It sends a command directly to a specific Cardinal shard.
-func registerSendCommandTool(srv *server.MCPServer) {
+func (s *mcpServer) registerSendCommandTool(srv *server.MCPServer) {
 	sendCommandTool := mcp.NewTool(
 		"send_command",
 		mcp.WithDescription(
@@ -56,11 +56,11 @@ func registerSendCommandTool(srv *server.MCPServer) {
 		mcp.WithInputSchema[SendCommandInput](),
 		mcp.WithOutputSchema[SendCommandOutput](),
 	)
-	srv.AddTool(sendCommandTool, strictToolHandler(sendCommandHandler))
+	srv.AddTool(sendCommandTool, strictToolHandler(s.sendCommandHandler))
 }
 
 // sendCommandHandler sends a command directly to the specified Cardinal shard.
-func sendCommandHandler(
+func (s *mcpServer) sendCommandHandler(
 	ctx context.Context,
 	_ mcp.CallToolRequest,
 	args SendCommandInput,
@@ -74,7 +74,7 @@ func sendCommandHandler(
 
 	// Resolve the shard's project from the container labels (no world.toml). The
 	// organization is not part of the address any more.
-	project, err := resolveShardWorld(ctx, args.ShardID, args.Project)
+	project, err := s.worlds.resolveShardWorld(ctx, args.ShardID, args.Project)
 	if err != nil {
 		return SendCommandOutput{}, eris.Wrap(err, "failed to resolve command world")
 	}
@@ -83,7 +83,7 @@ func sendCommandHandler(
 	// address the shard validates against. Empty instance_name resolves to the
 	// shard's first instance, preserving prior behavior; each instance has its own
 	// edge route and its own ECS state.
-	target, err := resolveShardTarget(
+	target, err := s.worlds.resolveShardTarget(
 		ctx, args.ShardID, args.InstanceName, args.ShardURL, project,
 	)
 	if err != nil {

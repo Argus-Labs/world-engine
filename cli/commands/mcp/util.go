@@ -127,11 +127,10 @@ type shardTarget struct {
 
 // resolveShardTarget resolves how to reach a shard instance and the
 // project.serviceId address Cardinal validates the request against (serviceId
-// is always the instance name, never the pool id). The organization only names
-// a route the edge still serves. A pinned shardURL skips instance lookup but not
-// project resolution; pair it with the matching instance_name or the shard
-// rejects the address.
-func resolveShardTarget(
+// is always the instance name, never the pool id). A pinned shardURL skips
+// instance lookup but not project resolution; pair it with the matching
+// instance_name or the shard rejects the address.
+func (w *worlds) resolveShardTarget(
 	ctx context.Context,
 	shardID, instanceName, shardURL, project string,
 ) (shardTarget, error) {
@@ -144,7 +143,7 @@ func resolveShardTarget(
 			instanceName = shardID
 		}
 	} else {
-		resolved, err := resolveInstanceName(ctx, project, shardID, instanceName)
+		resolved, err := w.resolveInstanceName(ctx, project, shardID, instanceName)
 		if err != nil {
 			return shardTarget{}, err
 		}
@@ -175,7 +174,7 @@ func ensureDeadline(ctx context.Context, fallback time.Duration) (context.Contex
 }
 
 // -------------------------------------------------------------------------------------------------
-// DebugService utilities (shared by the introspect and get_state tools)
+// DebugService utilities (shared by the introspect, get_state, and debug_control tools)
 // -------------------------------------------------------------------------------------------------
 
 // debugTargetArgs is the addressing subset shared by every tool that dials a
@@ -198,9 +197,9 @@ func newDebugServiceClient(shardURL string) cardinalv1connect.DebugServiceClient
 }
 
 // dialShardDebugService validates the shard id, resolves the shard's project from
-// the containers and then the target pool instance's edge URL, and returns a DebugService client aimed at it plus the resolved
-// target, so callers can report which instance actually answered.
-func dialShardDebugService(
+// the containers and then the target pool instance's edge URL, and returns a
+// DebugService client aimed at it plus the resolved target.
+func (w *worlds) dialShardDebugService(
 	ctx context.Context,
 	args debugTargetArgs,
 ) (cardinalv1connect.DebugServiceClient, shardTarget, error) {
@@ -209,12 +208,12 @@ func dialShardDebugService(
 		return nil, shardTarget{}, err
 	}
 
-	project, err := resolveShardWorld(ctx, shardID, args.project)
+	project, err := w.resolveShardWorld(ctx, shardID, args.project)
 	if err != nil {
 		return nil, shardTarget{}, err
 	}
 
-	target, err := resolveShardTarget(
+	target, err := w.resolveShardTarget(
 		ctx, shardID, args.instanceName, args.shardURL, project,
 	)
 	if err != nil {
@@ -288,51 +287,46 @@ func declaredArgNames[T any]() map[string]struct{} {
 }
 
 // -------------------------------------------------------------------------------------------------
-// World build + (re)deploy lifecycle helpers (shared by tools that compile local
-// shard source and run it: reload and world_lifecycle).
+// World build lifecycle helper (shared by reload and world_lifecycle)
 // -------------------------------------------------------------------------------------------------
 
-// buildWorldShards builds the world's Cardinal shard images via the local Docker
-// daemon and returns the world config plus the Deploy payload (project +
-// built image refs). An empty shardID builds every shard. It only builds images,
-// never touches containers, so it can run BEFORE any mutation — which is what
-// lets reload compile before it touches the running world.
-// withServices also builds path-kind [[services]]; pass it only when the caller
-// deploys them afterwards (world_lifecycle start), never for reload.
-func buildWorldShards(
+// buildWorldImages pulls dependencies and builds the world's Cardinal shard images
+// via Docker. An empty shardID builds every shard. withServices also builds
+// path-kind [[services]] and pre-pulls platform images (for start, not reload).
+// Touches no containers, so it runs outside the per-project lock.
+func buildWorldImages(
 	ctx context.Context,
 	worldPath, shardID string,
 	withServices bool,
-) (worldtoml.Config, local.DeployOpts, error) {
+) (worldtoml.Config, []string, error) {
 	var (
-		cfg        worldtoml.Config
-		deployOpts local.DeployOpts
+		cfg      worldtoml.Config
+		shardIDs []string
 	)
 
 	err := docker.WithClient(worldPath, false, &docker.ClientOptions{Logger: slog.Default()},
 		func(sc *service.Config, dockerClient *docker.Client) error {
-			buildServices := dockerClient.ResolveServices(service.BuildCardinalShards(sc)...)
+			var filter []string
+
 			if shardID != "" {
-				buildServices = filterShardServices(buildServices, sc, shardID)
-				if len(buildServices) == 0 {
-					return eris.Errorf("shard %q is not defined in world.toml", shardID)
-				}
-			}
-			// Only for callers that deploy services afterwards: reload never calls
-			// DeployServices, so building a service there would rebuild its image and
-			// leave the running container on the old one.
-			if withServices {
-				for _, gs := range sc.WorldToml.Services {
-					if gs.IsBuiltFromSource() {
-						buildServices = append(buildServices, service.GameServiceFromConfig(sc, gs))
-					}
-				}
+				filter = []string{shardID}
 			}
 
-			// Pull build dependencies (golang + runtime base) before building, or the
-			// first build on a fresh machine fails with BuildKit "no active sessions".
-			// A start also pulls the platform images here: Docker does not pull on
-			// ContainerCreate, so StartPlatform would fail with "No such image".
+			buildServices := service.ShardBuildServices(sc, filter...)
+			if shardID != "" && len(buildServices) == 0 {
+				return eris.Errorf("shard %q is not defined in world.toml", shardID)
+			}
+
+			// Only for callers that deploy services afterwards: reload never calls
+			// DeployServices, so building a service there would leave the running
+			// container on the old image.
+			if withServices {
+				buildServices = append(buildServices, service.SourceGameServices(sc)...)
+			}
+
+			// Pull build dependencies (golang + runtime base) before building, or
+			// a cold cache fails with BuildKit "no active sessions". A start also
+			// pulls platform images because ContainerCreate never pulls.
 			pullServices := buildServices
 			if withServices {
 				pullServices = append(slices.Clone(buildServices), service.PlatformServices(sc)...)
@@ -347,57 +341,21 @@ func buildWorldShards(
 			}
 
 			cfg = sc.WorldToml
-			deployOpts = local.DeployOpts{Shards: deployShardsFromConfig(sc, shardID)}
+
+			if shardID != "" {
+				shardIDs = []string{shardID}
+			} else {
+				shardIDs = sc.WorldToml.ShardIDs()
+			}
 
 			return nil
 		},
 	)
 	if err != nil {
-		return worldtoml.Config{}, local.DeployOpts{}, err
+		return worldtoml.Config{}, nil, err
 	}
 
-	return cfg, deployOpts, nil
-}
-
-// deployShardsFromConfig builds the Deploy payload: one entry per logical
-// shard ID (deduped — pools expand to multiple entries). An empty shardID includes every shard.
-func deployShardsFromConfig(cfg *service.Config, shardID string) []local.DeployShard {
-	seen := make(map[string]struct{}, len(cfg.WorldToml.Shards))
-
-	shards := make([]local.DeployShard, 0, len(cfg.WorldToml.Shards))
-	for _, s := range cfg.WorldToml.Shards {
-		if shardID != "" && s.ID != shardID {
-			continue
-		}
-
-		if _, ok := seen[s.ID]; ok {
-			continue
-		}
-
-		seen[s.ID] = struct{}{}
-		shards = append(shards, local.DeployShard{ID: s.ID})
-	}
-
-	return shards
-}
-
-// filterShardServices narrows the built services to one shard's image, deduped —
-// a pool's replicas share a single image, so it is built once.
-func filterShardServices(services []service.Service, cfg *service.Config, shardID string) []service.Service {
-	image := service.CardinalShardImageName(cfg.Project, shardID)
-	filtered := make([]service.Service, 0, 1)
-
-	for _, s := range services {
-		if s.Image != image {
-			continue
-		}
-
-		if !slices.ContainsFunc(filtered, func(x service.Service) bool { return x.Image == s.Image }) {
-			filtered = append(filtered, s)
-		}
-	}
-
-	return filtered
+	return cfg, shardIDs, nil
 }
 
 // requireShardID trims a shard id and rejects an empty one with the uniform error

@@ -20,7 +20,7 @@ func deadSocketSetup(t *testing.T) (*local.Runtime, *docker.Client, *service.Con
 	t.Helper()
 	t.Setenv("DOCKER_HOST", "unix:///nonexistent/docker.sock")
 
-	cfg := &service.Config{Project: "demo", WorldToml: worldtoml.Config{Project: "demo"}}
+	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}}
 	dc, err := docker.NewClient(cfg, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = dc.Close() })
@@ -49,6 +49,12 @@ func TestCancelSilencedByGate(t *testing.T) {
 			func(ctx context.Context) error {
 				_, err := rt.IsRunning(ctx)
 				return err
+			},
+		},
+		{
+			"EnsureRunning",
+			func(ctx context.Context) error {
+				return rt.EnsureRunning(ctx)
 			},
 		},
 	}

@@ -26,7 +26,7 @@ type DescribedWorld struct {
 
 // registerDescribeWorldTool registers the describe_world tool. It lists the
 // project's deployed shards, read from its container labels.
-func registerDescribeWorldTool(srv *server.MCPServer) {
+func (s *mcpServer) registerDescribeWorldTool(srv *server.MCPServer) {
 	describeWorldTool := mcp.NewTool(
 		"describe_world",
 		mcp.WithDescription(
@@ -37,11 +37,11 @@ func registerDescribeWorldTool(srv *server.MCPServer) {
 		mcp.WithSchemaAdditionalProperties(false),
 		mcp.WithOutputSchema[DescribeWorldOutput](),
 	)
-	srv.AddTool(describeWorldTool, strictToolHandler(describeWorldHandler))
+	srv.AddTool(describeWorldTool, strictToolHandler(s.describeWorldHandler))
 }
 
-// describeWorldHandler groups the running shards by world.
-func describeWorldHandler(
+// describeWorldHandler returns the deployed world and its running shards.
+func (s *mcpServer) describeWorldHandler(
 	ctx context.Context,
 	_ mcp.CallToolRequest,
 	args DescribeWorldInput,
@@ -49,29 +49,25 @@ func describeWorldHandler(
 	ctx, cancel := ensureDeadline(ctx, defaultCommandTimeout)
 	defer cancel()
 
-	shards, err := deployedShards(ctx, args.Project)
+	shards, err := s.worlds.deployedShards(ctx, args.Project)
 	if err != nil {
 		return DescribeWorldOutput{}, err
 	}
 
-	type worldKey struct{ org, project string }
-
-	order := make([]worldKey, 0)
-	byWorld := make(map[worldKey][]string)
-
-	for _, s := range shards {
-		k := worldKey{s.Organization, s.Project}
-		if _, ok := byWorld[k]; !ok {
-			order = append(order, k)
-		}
-
-		byWorld[k] = append(byWorld[k], s.ShardID)
+	if len(shards) == 0 {
+		return DescribeWorldOutput{Worlds: []DescribedWorld{}}, nil
 	}
 
-	worlds := make([]DescribedWorld, 0, len(order))
-	for _, k := range order {
-		worlds = append(worlds, DescribedWorld{Organization: k.org, Project: k.project, Shards: byWorld[k]})
+	ids := make([]string, len(shards))
+	for i, sh := range shards {
+		ids[i] = sh.ShardID
 	}
 
-	return DescribeWorldOutput{Worlds: worlds}, nil
+	return DescribeWorldOutput{
+		Worlds: []DescribedWorld{{
+			Organization: shards[0].Organization,
+			Project:      shards[0].Project,
+			Shards:       ids,
+		}},
+	}, nil
 }

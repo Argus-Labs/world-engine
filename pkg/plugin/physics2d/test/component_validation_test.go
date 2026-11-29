@@ -11,280 +11,159 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ---------------------------------------------------------------------------
-// Transform2D.Validate
-// ---------------------------------------------------------------------------
-
-func TestValidate_Transform2D_Valid(t *testing.T) {
+func TestValidate_Transform2D(t *testing.T) {
 	t.Parallel()
 
-	err := phycomp.Transform2D{
-		Position: phycomp.Vec2{X: 1, Y: -2.5},
-		Rotation: 3.14,
-	}.Validate()
-	require.NoError(t, err)
+	cases := []struct {
+		name    string
+		in      phycomp.Transform2D
+		wantErr string
+	}{
+		{"valid", phycomp.Transform2D{Position: phycomp.Vec2{X: 1, Y: -2.5}, Rotation: 3.14}, ""},
+		{"zero", phycomp.Transform2D{}, ""},
+		{"nan_position", phycomp.Transform2D{Position: phycomp.Vec2{X: math.NaN()}}, "position"},
+		{"inf_position", phycomp.Transform2D{Position: phycomp.Vec2{Y: math.Inf(1)}}, "position"},
+		{"nan_rotation", phycomp.Transform2D{Rotation: math.NaN()}, "rotation"},
+		{"inf_rotation", phycomp.Transform2D{Rotation: math.Inf(-1)}, "rotation"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := tc.in.Validate()
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
 }
 
-func TestValidate_Transform2D_ZeroIsValid(t *testing.T) {
+func TestValidate_Velocity2D(t *testing.T) {
 	t.Parallel()
-	require.NoError(t, phycomp.Transform2D{}.Validate())
+
+	cases := []struct {
+		name    string
+		in      phycomp.Velocity2D
+		wantErr string
+	}{
+		{"valid", phycomp.Velocity2D{Linear: phycomp.Vec2{X: 5, Y: -3}, Angular: 1.5}, ""},
+		{"zero", phycomp.Velocity2D{}, ""},
+		{"nan_linear", phycomp.Velocity2D{Linear: phycomp.Vec2{X: math.NaN()}}, "linear"},
+		{"inf_angular", phycomp.Velocity2D{Angular: math.Inf(1)}, "angular"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := tc.in.Validate()
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
 }
 
-func TestValidate_Transform2D_NaNPosition(t *testing.T) {
+func TestValidate_ColliderShape(t *testing.T) {
 	t.Parallel()
 
-	err := phycomp.Transform2D{
-		Position: phycomp.Vec2{X: math.NaN(), Y: 0},
-	}.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "position")
-}
+	validCircle := phycomp.ColliderShape{
+		ShapeType: phycomp.ShapeTypeCircle, Radius: 0.5, Density: 1, Friction: 0.3,
+		CategoryBits: 0xFFFF, MaskBits: 0xFFFF,
+	}
 
-func TestValidate_Transform2D_InfPosition(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.Transform2D{
-		Position: phycomp.Vec2{X: 0, Y: math.Inf(1)},
-	}.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "position")
-}
-
-func TestValidate_Transform2D_NaNRotation(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.Transform2D{Rotation: math.NaN()}.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "rotation")
-}
-
-func TestValidate_Transform2D_InfRotation(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.Transform2D{Rotation: math.Inf(-1)}.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "rotation")
-}
-
-// ---------------------------------------------------------------------------
-// Velocity2D.Validate
-// ---------------------------------------------------------------------------
-
-func TestValidate_Velocity2D_Valid(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.Velocity2D{
-		Linear:  phycomp.Vec2{X: 5, Y: -3},
-		Angular: 1.5,
-	}.Validate()
-	require.NoError(t, err)
-}
-
-func TestValidate_Velocity2D_ZeroIsValid(t *testing.T) {
-	t.Parallel()
-	require.NoError(t, phycomp.Velocity2D{}.Validate())
-}
-
-func TestValidate_Velocity2D_NaNLinear(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.Velocity2D{
-		Linear: phycomp.Vec2{X: math.NaN(), Y: 0},
-	}.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "linear")
-}
-
-func TestValidate_Velocity2D_InfAngular(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.Velocity2D{Angular: math.Inf(1)}.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "angular")
-}
-
-// ---------------------------------------------------------------------------
-// ColliderShape.Validate
-// ---------------------------------------------------------------------------
-
-func TestValidate_ColliderShape_ValidCircle(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.ColliderShape{
-		ShapeType:    phycomp.ShapeTypeCircle,
-		Radius:       0.5,
-		Density:      1,
-		Friction:     0.3,
-		CategoryBits: 0xFFFF,
-		MaskBits:     0xFFFF,
-	}.Validate()
-	require.NoError(t, err)
-}
-
-func TestValidate_ColliderShape_ValidBox(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.ColliderShape{
-		ShapeType:    phycomp.ShapeTypeBox,
-		HalfExtents:  phycomp.Vec2{X: 1, Y: 0.5},
-		Density:      1,
-		CategoryBits: 0xFFFF,
-		MaskBits:     0xFFFF,
-	}.Validate()
-	require.NoError(t, err)
-}
-
-func TestValidate_ColliderShape_ValidPolygon(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.ColliderShape{
-		ShapeType:    phycomp.ShapeTypeConvexPolygon,
-		CategoryBits: 0xFFFF,
-		MaskBits:     0xFFFF,
-	}.WithVertices(
-		phycomp.Vec2{X: 0, Y: 0}, phycomp.Vec2{X: 1, Y: 0}, phycomp.Vec2{X: 0.5, Y: 1},
-	).Validate()
-	require.NoError(t, err)
-}
-
-func TestValidate_ColliderShape_ValidChain(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.ColliderShape{
-		ShapeType:    phycomp.ShapeTypeStaticChain,
-		ChainPoints:  immutable.SliceOf(phycomp.Vec2{X: 0, Y: 0}, phycomp.Vec2{X: 5, Y: 1}),
-		CategoryBits: 0xFFFF,
-		MaskBits:     0xFFFF,
-	}.Validate()
-	require.NoError(t, err)
-}
-
-func TestValidate_ColliderShape_ValidChainLoop(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.ColliderShape{
-		ShapeType: phycomp.ShapeTypeStaticChainLoop,
-		ChainPoints: immutable.SliceOf(
-			phycomp.Vec2{X: 0, Y: 0}, phycomp.Vec2{X: 5, Y: 0},
-			phycomp.Vec2{X: 5, Y: 5}, phycomp.Vec2{X: 0, Y: 5},
-		),
-		CategoryBits: 0xFFFF,
-		MaskBits:     0xFFFF,
-	}.Validate()
-	require.NoError(t, err)
-}
-
-func TestValidate_ColliderShape_ValidEdge(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.ColliderShape{
-		ShapeType:    phycomp.ShapeTypeEdge,
-		EdgeVertices: [2]phycomp.Vec2{{X: 0, Y: 0}, {X: 3, Y: 0}},
-		CategoryBits: 0xFFFF,
-		MaskBits:     0xFFFF,
-	}.Validate()
-	require.NoError(t, err)
-}
-
-func TestValidate_ColliderShape_InvalidShapeType(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.ColliderShape{ShapeType: 99}.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "shape_type")
-}
-
-func TestValidate_ColliderShape_NaNRadius(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.ColliderShape{
-		ShapeType: phycomp.ShapeTypeCircle,
-		Radius:    math.NaN(),
-	}.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "radius")
-}
-
-func TestValidate_ColliderShape_NaNFriction(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.ColliderShape{
-		ShapeType: phycomp.ShapeTypeCircle,
-		Friction:  math.NaN(),
-	}.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "friction")
-}
-
-func TestValidate_ColliderShape_InfRestitution(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.ColliderShape{
-		ShapeType:   phycomp.ShapeTypeCircle,
-		Restitution: math.Inf(1),
-	}.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "restitution")
-}
-
-func TestValidate_ColliderShape_InfDensity(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.ColliderShape{
-		ShapeType: phycomp.ShapeTypeCircle,
-		Density:   math.Inf(-1),
-	}.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "density")
-}
-
-func TestValidate_ColliderShape_NaNLocalOffset(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.ColliderShape{
-		ShapeType:   phycomp.ShapeTypeCircle,
-		LocalOffset: phycomp.Vec2{X: math.NaN(), Y: 0},
-	}.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "local_offset")
-}
-
-func TestValidate_ColliderShape_InfLocalRotation(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.ColliderShape{
-		ShapeType:     phycomp.ShapeTypeCircle,
-		LocalRotation: math.Inf(1),
-	}.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "local_rotation")
-}
-
-// A polygon's vertex count is bounded by the Vertices array rather than by a runtime check, so
-// the only way to claim more vertices than a shape holds is to set VertexCount by hand — which is
-// what a corrupt wire payload decodes to, since VertexCount arrives verbatim while the repeated
-// Vertices field is truncated to the array's slots.
-func TestValidate_ColliderShape_VertexCountPastBound(t *testing.T) {
-	t.Parallel()
-
-	shape := phycomp.ColliderShape{ShapeType: phycomp.ShapeTypeConvexPolygon}.WithVertices(
+	pastBound := phycomp.ColliderShape{ShapeType: phycomp.ShapeTypeConvexPolygon}.WithVertices(
 		phycomp.Vec2{X: 0, Y: 0}, phycomp.Vec2{X: 1, Y: 0}, phycomp.Vec2{X: 0.5, Y: 1},
 	)
-	shape.VertexCount = phycomp.MaxPolygonVertices + 1
+	pastBound.VertexCount = phycomp.MaxPolygonVertices + 1
 
-	err := shape.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "vertex_count")
-	require.Nil(t, shape.PolygonVertices(), "an out-of-range count yields no vertices to hand Box2D")
-}
+	cases := []struct {
+		name    string
+		in      phycomp.ColliderShape
+		wantErr string
+	}{
+		{"valid_circle", validCircle, ""},
+		{"valid_box", phycomp.ColliderShape{
+			ShapeType: phycomp.ShapeTypeBox, HalfExtents: phycomp.Vec2{X: 1, Y: 0.5},
+			Density: 1, CategoryBits: 0xFFFF, MaskBits: 0xFFFF,
+		}, ""},
+		{"valid_polygon", phycomp.ColliderShape{
+			ShapeType: phycomp.ShapeTypeConvexPolygon, CategoryBits: 0xFFFF, MaskBits: 0xFFFF,
+		}.WithVertices(
+			phycomp.Vec2{X: 0, Y: 0}, phycomp.Vec2{X: 1, Y: 0}, phycomp.Vec2{X: 0.5, Y: 1},
+		), ""},
+		{"valid_chain", phycomp.ColliderShape{
+			ShapeType:    phycomp.ShapeTypeStaticChain,
+			ChainPoints:  immutable.SliceOf(phycomp.Vec2{X: 0, Y: 0}, phycomp.Vec2{X: 5, Y: 1}),
+			CategoryBits: 0xFFFF, MaskBits: 0xFFFF,
+		}, ""},
+		{"valid_chain_loop", phycomp.ColliderShape{
+			ShapeType: phycomp.ShapeTypeStaticChainLoop,
+			ChainPoints: immutable.SliceOf(
+				phycomp.Vec2{X: 0, Y: 0}, phycomp.Vec2{X: 5, Y: 0},
+				phycomp.Vec2{X: 5, Y: 5}, phycomp.Vec2{X: 0, Y: 5},
+			),
+			CategoryBits: 0xFFFF, MaskBits: 0xFFFF,
+		}, ""},
+		{"valid_edge", phycomp.ColliderShape{
+			ShapeType: phycomp.ShapeTypeEdge, EdgeVertices: [2]phycomp.Vec2{{X: 0, Y: 0}, {X: 3, Y: 0}},
+			CategoryBits: 0xFFFF, MaskBits: 0xFFFF,
+		}, ""},
+		{"invalid_shape_type", phycomp.ColliderShape{ShapeType: 99}, "shape_type"},
+		{"nan_radius", phycomp.ColliderShape{ShapeType: phycomp.ShapeTypeCircle, Radius: math.NaN()}, "radius"},
+		{"nan_friction", phycomp.ColliderShape{ShapeType: phycomp.ShapeTypeCircle, Friction: math.NaN()}, "friction"},
+		{"inf_restitution", phycomp.ColliderShape{
+			ShapeType: phycomp.ShapeTypeCircle, Restitution: math.Inf(1),
+		}, "restitution"},
+		{"inf_density", phycomp.ColliderShape{ShapeType: phycomp.ShapeTypeCircle, Density: math.Inf(-1)}, "density"},
+		{"nan_local_offset", phycomp.ColliderShape{
+			ShapeType: phycomp.ShapeTypeCircle, LocalOffset: phycomp.Vec2{X: math.NaN()},
+		}, "local_offset"},
+		{"inf_local_rotation", phycomp.ColliderShape{
+			ShapeType: phycomp.ShapeTypeCircle, LocalRotation: math.Inf(1),
+		}, "local_rotation"},
+		{"vertex_count_past_bound", pastBound, "vertex_count"},
+		{"negative_vertex_count", phycomp.ColliderShape{
+			ShapeType: phycomp.ShapeTypeConvexPolygon, VertexCount: -1,
+		}, "vertex_count"},
+		{"nan_vertex", phycomp.ColliderShape{ShapeType: phycomp.ShapeTypeConvexPolygon}.WithVertices(
+			phycomp.Vec2{X: 0, Y: 0}, phycomp.Vec2{X: math.NaN(), Y: 0}, phycomp.Vec2{X: 0, Y: 1},
+		), "vertices[1]"},
+		{"inf_chain_point", phycomp.ColliderShape{
+			ShapeType:   phycomp.ShapeTypeStaticChain,
+			ChainPoints: immutable.SliceOf(phycomp.Vec2{X: 0, Y: 0}, phycomp.Vec2{X: 0, Y: math.Inf(1)}),
+		}, "chain_points[1]"},
+		{"nan_edge_vertex", phycomp.ColliderShape{
+			ShapeType:    phycomp.ShapeTypeEdge,
+			EdgeVertices: [2]phycomp.Vec2{{X: math.NaN(), Y: 0}, {X: 1, Y: 0}},
+		}, "edge_vertices[0]"},
+		{"inf_half_extents", phycomp.ColliderShape{
+			ShapeType: phycomp.ShapeTypeBox, HalfExtents: phycomp.Vec2{X: math.Inf(1), Y: 1},
+		}, "half_extents"},
+	}
 
-func TestValidate_ColliderShape_NegativeVertexCount(t *testing.T) {
-	t.Parallel()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	shape := phycomp.ColliderShape{ShapeType: phycomp.ShapeTypeConvexPolygon, VertexCount: -1}
-	err := shape.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "vertex_count")
+			err := tc.in.Validate()
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+
+	require.Nil(t, pastBound.PolygonVertices(), "an out-of-range count yields no vertices to hand Box2D")
 }
 
 // An over-long vertex list is a bad asset, not a bug, so it has to reach Validate rather than end
@@ -301,11 +180,8 @@ func TestWithVertices_ReportsPastBoundInsteadOfPanicking(t *testing.T) {
 		shape = phycomp.ColliderShape{ShapeType: phycomp.ShapeTypeConvexPolygon}.WithVertices(tooMany...)
 	}, "a bad polygon must not take the shard down with it")
 
-	require.Equal(t, phycomp.MaxPolygonVertices+1, shape.VertexCount,
-		"the count the caller asked for is what makes the shape reportable; truncating it would hide the problem")
-	err := shape.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "vertex_count")
+	require.Equal(t, phycomp.MaxPolygonVertices+1, shape.VertexCount)
+	require.ErrorContains(t, shape.Validate(), "vertex_count")
 	require.Nil(t, shape.PolygonVertices(), "no vertices are handed to Box2D")
 }
 
@@ -324,215 +200,74 @@ func TestWithVertices_ZeroesTheUnusedTail(t *testing.T) {
 	require.Equal(t, phycomp.Vec2{}, three.Vertices[3], "the fourth vertex must not survive the narrowing")
 }
 
-func TestValidate_ColliderShape_NaNVertex(t *testing.T) {
+func TestValidate_PhysicsBody2D(t *testing.T) {
 	t.Parallel()
 
-	err := phycomp.ColliderShape{
-		ShapeType: phycomp.ShapeTypeConvexPolygon,
-	}.WithVertices(
-		phycomp.Vec2{X: 0, Y: 0}, phycomp.Vec2{X: math.NaN(), Y: 0}, phycomp.Vec2{X: 0, Y: 1},
-	).Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "vertices[1]")
-}
+	validBody := func(mod func(*phycomp.PhysicsBody2D)) phycomp.PhysicsBody2D {
+		pb := physics.NewPhysicsBody2D(phycomp.BodyTypeDynamic, circleColliderShapes()...)
+		if mod != nil {
+			mod(&pb)
+		}
 
-func TestValidate_ColliderShape_NaNChainPoint(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.ColliderShape{
-		ShapeType:   phycomp.ShapeTypeStaticChain,
-		ChainPoints: immutable.SliceOf(phycomp.Vec2{X: 0, Y: 0}, phycomp.Vec2{X: 0, Y: math.Inf(1)}),
-	}.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "chain_points[1]")
-}
-
-func TestValidate_ColliderShape_NaNEdgeVertex(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.ColliderShape{
-		ShapeType:    phycomp.ShapeTypeEdge,
-		EdgeVertices: [2]phycomp.Vec2{{X: math.NaN(), Y: 0}, {X: 1, Y: 0}},
-	}.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "edge_vertices[0]")
-}
-
-func TestValidate_ColliderShape_NaNHalfExtents(t *testing.T) {
-	t.Parallel()
-
-	err := phycomp.ColliderShape{
-		ShapeType:   phycomp.ShapeTypeBox,
-		HalfExtents: phycomp.Vec2{X: math.Inf(1), Y: 1},
-	}.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "half_extents")
-}
-
-// ---------------------------------------------------------------------------
-// PhysicsBody2D.Validate
-// ---------------------------------------------------------------------------
-
-func TestValidate_PhysicsBody2D_Valid(t *testing.T) {
-	t.Parallel()
-
-	pb := phycomp.NewPhysicsBody2D(phycomp.BodyTypeDynamic, phycomp.ColliderShape{
-		ShapeType:    phycomp.ShapeTypeCircle,
-		Radius:       0.5,
-		Density:      1,
-		CategoryBits: 0xFFFF,
-		MaskBits:     0xFFFF,
-	})
-	require.NoError(t, pb.Validate())
-}
-
-func TestValidate_PhysicsBody2D_NoShapes(t *testing.T) {
-	t.Parallel()
-
-	pb := phycomp.PhysicsBody2D{BodyType: phycomp.BodyTypeDynamic}
-	err := pb.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "shapes")
-}
-
-func TestValidate_PhysicsBody2D_InvalidBodyType(t *testing.T) {
-	t.Parallel()
-
-	pb := phycomp.PhysicsBody2D{
-		BodyType: 99,
-		Shapes: immutable.SliceOf(phycomp.ColliderShape{
-			ShapeType:    phycomp.ShapeTypeCircle,
-			Radius:       1,
-			CategoryBits: 0xFFFF,
-			MaskBits:     0xFFFF,
-		}),
+		return pb
 	}
-	err := pb.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "body_type")
-}
 
-func TestValidate_PhysicsBody2D_NaNLinearDamping(t *testing.T) {
-	t.Parallel()
-
-	pb := phycomp.NewPhysicsBody2D(phycomp.BodyTypeDynamic, phycomp.ColliderShape{
-		ShapeType:    phycomp.ShapeTypeCircle,
-		Radius:       0.5,
-		CategoryBits: 0xFFFF,
-		MaskBits:     0xFFFF,
-	})
-	pb.LinearDamping = math.NaN()
-	err := pb.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "linear_damping")
-}
-
-func TestValidate_PhysicsBody2D_InfAngularDamping(t *testing.T) {
-	t.Parallel()
-
-	pb := phycomp.NewPhysicsBody2D(phycomp.BodyTypeDynamic, phycomp.ColliderShape{
-		ShapeType:    phycomp.ShapeTypeCircle,
-		Radius:       0.5,
-		CategoryBits: 0xFFFF,
-		MaskBits:     0xFFFF,
-	})
-	pb.AngularDamping = math.Inf(1)
-	err := pb.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "angular_damping")
-}
-
-func TestValidate_PhysicsBody2D_NegativeLinearDamping(t *testing.T) {
-	t.Parallel()
-
-	pb := phycomp.NewPhysicsBody2D(phycomp.BodyTypeDynamic, circleColliderShapes()...)
-	pb.LinearDamping = -0.1
-	err := pb.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "linear_damping")
-	require.Contains(t, err.Error(), "non-negative")
-}
-
-func TestValidate_PhysicsBody2D_NegativeAngularDamping(t *testing.T) {
-	t.Parallel()
-
-	pb := phycomp.NewPhysicsBody2D(phycomp.BodyTypeDynamic, circleColliderShapes()...)
-	pb.AngularDamping = -1e-9
-	err := pb.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "angular_damping")
-	require.Contains(t, err.Error(), "non-negative")
-}
-
-func TestValidate_PhysicsBody2D_ZeroDampingIsValid(t *testing.T) {
-	t.Parallel()
-
-	pb := phycomp.NewPhysicsBody2D(phycomp.BodyTypeDynamic, circleColliderShapes()...)
-	pb.LinearDamping = 0
-	pb.AngularDamping = 0
-	require.NoError(t, pb.Validate())
-}
-
-func TestValidate_PhysicsBody2D_InfGravityScale(t *testing.T) {
-	t.Parallel()
-
-	pb := phycomp.NewPhysicsBody2D(phycomp.BodyTypeDynamic, phycomp.ColliderShape{
-		ShapeType:    phycomp.ShapeTypeCircle,
-		Radius:       0.5,
-		CategoryBits: 0xFFFF,
-		MaskBits:     0xFFFF,
-	})
-	pb.GravityScale = math.Inf(-1)
-	err := pb.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "gravity_scale")
-}
-
-func TestValidate_PhysicsBody2D_InvalidShape(t *testing.T) {
-	t.Parallel()
-
-	pb := phycomp.NewPhysicsBody2D(phycomp.BodyTypeDynamic, phycomp.ColliderShape{
-		ShapeType: 99,
-	})
-	err := pb.Validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "shapes[0]")
-}
-
-func TestValidate_PhysicsBody2D_AllBodyTypes(t *testing.T) {
-	t.Parallel()
-
-	shape := phycomp.ColliderShape{
-		ShapeType:    phycomp.ShapeTypeCircle,
-		Radius:       0.5,
-		CategoryBits: 0xFFFF,
-		MaskBits:     0xFFFF,
+	cases := []struct {
+		name     string
+		in       phycomp.PhysicsBody2D
+		wantErrs []string
+	}{
+		{"valid_dynamic", validBody(nil), nil},
+		{"zero_damping", validBody(func(p *phycomp.PhysicsBody2D) { p.LinearDamping = 0; p.AngularDamping = 0 }), nil},
+		{"no_shapes", phycomp.PhysicsBody2D{BodyType: phycomp.BodyTypeDynamic}, []string{"shapes"}},
+		{"invalid_body_type", phycomp.PhysicsBody2D{
+			BodyType: 99, Shapes: immutable.SliceOf(circleColliderShapes()...),
+		}, []string{"body_type"}},
+		{"nan_linear_damping", validBody(func(p *phycomp.PhysicsBody2D) { p.LinearDamping = math.NaN() }),
+			[]string{"linear_damping"}},
+		{"inf_angular_damping", validBody(func(p *phycomp.PhysicsBody2D) { p.AngularDamping = math.Inf(1) }),
+			[]string{"angular_damping"}},
+		{"neg_linear_damping", validBody(func(p *phycomp.PhysicsBody2D) { p.LinearDamping = -0.1 }),
+			[]string{"linear_damping", "non-negative"}},
+		{"neg_angular_damping", validBody(func(p *phycomp.PhysicsBody2D) { p.AngularDamping = -1e-9 }),
+			[]string{"angular_damping", "non-negative"}},
+		{"inf_gravity_scale", validBody(func(p *phycomp.PhysicsBody2D) { p.GravityScale = math.Inf(-1) }),
+			[]string{"gravity_scale"}},
+		{"invalid_shape", physics.NewPhysicsBody2D(phycomp.BodyTypeDynamic, phycomp.ColliderShape{ShapeType: 99}),
+			[]string{"shapes[0]"}},
 	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := tc.in.Validate()
+			if len(tc.wantErrs) == 0 {
+				require.NoError(t, err)
+				return
+			}
+
+			for _, sub := range tc.wantErrs {
+				require.ErrorContains(t, err, sub)
+			}
+		})
+	}
+
 	for _, bt := range []phycomp.BodyType{
 		phycomp.BodyTypeStatic,
 		phycomp.BodyTypeDynamic,
 		phycomp.BodyTypeKinematic,
 		phycomp.BodyTypeManual,
 	} {
-		require.NoError(t, phycomp.NewPhysicsBody2D(bt, shape).Validate(), "body type %d", bt)
+		require.NoError(t, physics.NewPhysicsBody2D(bt, circleColliderShapes()...).Validate(), "body type %d", bt)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// NewPhysicsBody2D constructor defaults
-// ---------------------------------------------------------------------------
 
 func TestNewPhysicsBody2D_Defaults(t *testing.T) {
 	t.Parallel()
 
-	shape := phycomp.ColliderShape{
-		ShapeType:    phycomp.ShapeTypeCircle,
-		Radius:       1,
-		CategoryBits: 0xFFFF,
-		MaskBits:     0xFFFF,
-	}
-	pb := phycomp.NewPhysicsBody2D(phycomp.BodyTypeDynamic, shape)
-	require.Equal(t, phycomp.BodyTypeDynamic, pb.BodyType)
+	pb := physics.NewPhysicsBody2D(physics.BodyTypeDynamic, circleColliderShapes()...)
+	require.Equal(t, physics.BodyTypeDynamic, pb.BodyType)
 	require.InDelta(t, 1.0, pb.GravityScale, 1e-12)
 	require.True(t, pb.Active)
 	require.True(t, pb.Awake)
@@ -542,31 +277,14 @@ func TestNewPhysicsBody2D_Defaults(t *testing.T) {
 	require.InDelta(t, 0.0, pb.LinearDamping, 1e-12)
 	require.InDelta(t, 0.0, pb.AngularDamping, 1e-12)
 	require.Equal(t, 1, pb.Shapes.Len())
+
+	multi := physics.NewPhysicsBody2D(physics.BodyTypeStatic, circleColliderShapes()[0], boxColliderShapes(1, 1)[0])
+	require.Equal(t, 2, multi.Shapes.Len())
 }
-
-func TestNewPhysicsBody2D_MultipleShapes(t *testing.T) {
-	t.Parallel()
-
-	shapes := []phycomp.ColliderShape{
-		{ShapeType: phycomp.ShapeTypeCircle, Radius: 0.5, CategoryBits: 0xFFFF, MaskBits: 0xFFFF},
-		{
-			ShapeType:    phycomp.ShapeTypeBox,
-			HalfExtents:  phycomp.Vec2{X: 1, Y: 1},
-			CategoryBits: 0xFFFF,
-			MaskBits:     0xFFFF,
-		},
-	}
-	pb := phycomp.NewPhysicsBody2D(phycomp.BodyTypeStatic, shapes...)
-	require.Equal(t, 2, pb.Shapes.Len())
-}
-
-// ---------------------------------------------------------------------------
-// PhysicsBody2D JSON unmarshal (defaults for missing fields)
-// ---------------------------------------------------------------------------
 
 func TestUnmarshalPhysicsBody2D_MissingFieldsGetDefaults(t *testing.T) {
 	t.Parallel()
-	// Minimal JSON: only body_type and shapes
+
 	data := `{
 		"body_type": 2,
 		"shapes": [{"shape_type": 1, "radius": 0.5, "category_bits": 65535, "mask_bits": 65535}]
@@ -636,13 +354,9 @@ func TestUnmarshalPhysicsBody2D_FullPayload(t *testing.T) {
 	require.InDelta(t, 2.0, pb.Shapes.At(0).Density, 1e-12)
 }
 
-// ChainPoints is an immutable.Slice, which carries its own MarshalJSON/UnmarshalJSON, so a
-// hand-written chain payload decodes and a body holding one round-trips. The ColliderShape doc
-// once said ChainPoints had no JSON form at all; this keeps that claim from coming back.
 func TestPhysicsBody2D_ChainPointsJSONRoundTrips(t *testing.T) {
 	t.Parallel()
 
-	// shape_type 4 is ShapeTypeStaticChain; a chain rides a static body.
 	data := `{
 		"body_type": 1,
 		"shapes": [{"shape_type": 4, "chain_points": [{"x":0,"y":0},{"x":1,"y":0},{"x":2,"y":1}]}]
@@ -658,23 +372,17 @@ func TestPhysicsBody2D_ChainPointsJSONRoundTrips(t *testing.T) {
 		phycomp.Vec2{X: 0, Y: 0},
 		phycomp.Vec2{X: 1, Y: 0},
 		phycomp.Vec2{X: 2, Y: 1},
-	), shape.ChainPoints, "hand-written chain_points decode in order")
+	), shape.ChainPoints)
 
 	out, err := json.Marshal(pb)
 	require.NoError(t, err)
 
 	var back phycomp.PhysicsBody2D
 	require.NoError(t, json.Unmarshal(out, &back))
-	require.Equal(t, pb, back, "a body holding chain points survives a JSON round trip")
+	require.Equal(t, pb, back)
 }
 
-// ---------------------------------------------------------------------------
-// Component Name() methods
-// ---------------------------------------------------------------------------
-
-// Event names are a wire contract: renaming one silently breaks every consumer
-// that subscribes by name, and nothing in the simulation would fail. Kept beside
-// the component names for that reason.
+// Event names are a wire contract: renaming one silently breaks consumers subscribing by name.
 func TestEventNames(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, "physics2d_contact_begin", physics.ContactBeginEvent{}.Name())

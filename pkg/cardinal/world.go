@@ -22,8 +22,6 @@ import (
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	"github.com/argus-labs/world-engine/pkg/micro"
 	"github.com/argus-labs/world-engine/pkg/telemetry"
-	"github.com/argus-labs/world-engine/pkg/telemetry/posthog"
-	"github.com/argus-labs/world-engine/pkg/telemetry/sentry"
 	"github.com/argus-labs/world-engine/pkg/telemetry/trace"
 	"github.com/kelindar/bitmap"
 	"github.com/rotisserie/eris"
@@ -82,14 +80,10 @@ func NewWorld(opts WorldOptions) (*World, error) {
 
 	// Initialize telemetry.
 	tel, err := telemetry.New(telemetry.Options{
-		ServiceName: "cardinal",
-		SentryOptions: sentry.Options{
-			Tags: options.getSentryTags(),
-		},
-		PosthogOptions: posthog.Options{
-			DistinctID:     options.Project,
-			BaseProperties: options.getPosthogBaseProperties(),
-		},
+		ServiceName:           "cardinal",
+		SentryTags:            options.getSentryTags(),
+		PosthogDistinctID:     options.Project,
+		PosthogBaseProperties: options.getPosthogBaseProperties(),
 	})
 	if err != nil {
 		return nil, eris.Wrap(err, "failed to initialize telemetry")

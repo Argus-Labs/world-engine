@@ -9,25 +9,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ---------------------------------------------------------------------------
-// Entity -> engine object lookup (Plugin.BodyID / Plugin.ShapeIDs), the
-// supported read-only companion to Plugin.Engine().
-// ---------------------------------------------------------------------------
-
 // spawnTwoShapeBody registers an Init system that creates one static entity with two collider
-// slots (box in slot 0, circle in slot 1) and returns a pointer to the assigned entity id.
-func spawnTwoShapeBody(t *testing.T, w *cardinal.World) *cardinal.EntityID {
-	t.Helper()
-
+// slots (box in slot 0, circle in slot 1) and returns a pointer to the assigned entity ID.
+func spawnTwoShapeBody(w *cardinal.World) *cardinal.EntityID {
 	entityID := new(cardinal.EntityID)
 
-	w.RegisterSystem(&spawnTwoShapeBodySystem{run: func(w *cardinal.World) {
-		if w.TickHeight() != 0 {
-			return
-		}
-
+	w.RegisterSystem(funcSystem(func(w *cardinal.World) {
 		row := w.Create[spawnArchetype]()
-		id := row.ID()
 		row.Set(harnessTag{Role: "lookup"})
 		row.Set(physics.Transform2D{Position: physics.Vec2{X: 1, Y: 2}})
 		row.Set(physics.Velocity2D{})
@@ -49,8 +37,8 @@ func spawnTwoShapeBody(t *testing.T, w *cardinal.World) *cardinal.EntityID {
 			},
 		))
 
-		*entityID = id
-	}}, cardinal.WithPhase(cardinal.Init))
+		*entityID = row.ID()
+	}), cardinal.WithPhase(cardinal.Init))
 
 	return entityID
 }
@@ -59,10 +47,12 @@ func spawnTwoShapeBody(t *testing.T, w *cardinal.World) *cardinal.EntityID {
 // the reconciler actually created for the entity (verified through Box2D userdata).
 func TestLookup_BodyAndShapeIDsForSpawnedEntity(t *testing.T) {
 	t.Parallel()
-	w, p := makeWorld(t, physics.Vec2{X: 0, Y: 0})
-	entityID := spawnTwoShapeBody(t, w)
 
-	initCardinalECS(w)
+	var entityID *cardinal.EntityID
+
+	w, p := makeWorld(t, physics.Vec2{}, func(w *cardinal.World, _ *physics.Plugin) {
+		entityID = spawnTwoShapeBody(w)
+	})
 	tickN(t, w, 3)
 
 	engine := p.Engine()
@@ -89,19 +79,14 @@ func TestLookup_BodyAndShapeIDsForSpawnedEntity(t *testing.T) {
 // runtime does not track.
 func TestLookup_UnknownAndDestroyedEntity(t *testing.T) {
 	t.Parallel()
-	w, p := makeWorld(t, physics.Vec2{X: 0, Y: 0})
-	entityID := spawnTwoShapeBody(t, w)
 
-	w.RegisterSystem(&destroyLookupBodySystem{run: func(w *cardinal.World) {
-		if w.TickHeight() == 5 {
-			require.True(t, w.Entity(*entityID).Destroy(), "Destroy(lookup entity)")
-		}
-	}}, cardinal.WithPhase(cardinal.Update))
+	var entityID *cardinal.EntityID
 
-	initCardinalECS(w)
+	w, p := makeWorld(t, physics.Vec2{}, func(w *cardinal.World, _ *physics.Plugin) {
+		entityID = spawnTwoShapeBody(w)
+	})
 	tickN(t, w, 3)
 
-	// Never-spawned entity id.
 	unknown := cardinal.EntityID(999_999)
 	_, ok := p.BodyID(unknown)
 	require.False(t, ok, "unknown entity has no body")
@@ -109,8 +94,8 @@ func TestLookup_UnknownAndDestroyedEntity(t *testing.T) {
 	require.False(t, ok, "unknown entity has no shapes")
 	require.Nil(t, shapeIDs)
 
-	// Destroyed entity: reconcile drops the body on the tick after Destroy.
-	tickN(t, w, 5)
+	require.True(t, w.Entity(*entityID).Destroy(), "Destroy(lookup entity)")
+	tickN(t, w, 2)
 
 	_, ok = p.BodyID(*entityID)
 	require.False(t, ok, "destroyed entity should no longer resolve to a body")
@@ -122,10 +107,12 @@ func TestLookup_UnknownAndDestroyedEntity(t *testing.T) {
 // TestLookup_ShapeIDsReturnsCopy checks the caller cannot corrupt the runtime's own slice.
 func TestLookup_ShapeIDsReturnsCopy(t *testing.T) {
 	t.Parallel()
-	w, p := makeWorld(t, physics.Vec2{X: 0, Y: 0})
-	entityID := spawnTwoShapeBody(t, w)
 
-	initCardinalECS(w)
+	var entityID *cardinal.EntityID
+
+	w, p := makeWorld(t, physics.Vec2{}, func(w *cardinal.World, _ *physics.Plugin) {
+		entityID = spawnTwoShapeBody(w)
+	})
 	tickN(t, w, 3)
 
 	first, ok := p.ShapeIDs(*entityID)
@@ -135,8 +122,6 @@ func TestLookup_ShapeIDsReturnsCopy(t *testing.T) {
 	original := make([]box2d.ShapeID, len(first))
 	copy(original, first)
 
-	// Scribble over the returned slice. Guard that zeroing is a real change, so the final
-	// comparison cannot pass trivially.
 	zeroed := make([]box2d.ShapeID, len(first))
 	require.NotEqual(t, zeroed, original, "shape ids should not already be zero values")
 	copy(first, zeroed)
@@ -151,38 +136,27 @@ func TestLookup_ShapeIDsReturnsCopy(t *testing.T) {
 func TestLookup_EngineNilBeforeInitAndAfterReset(t *testing.T) {
 	t.Parallel()
 
-	// Unregistered plugin: no runtime at all.
 	require.Nil(t, physics.NewPlugin(physics.Config{}).Engine())
 
-	w, p := makeWorld(t, physics.Vec2{X: 0, Y: 0})
-	entityID := spawnTwoShapeBody(t, w)
+	var entityID *cardinal.EntityID
 
-	// Registered but not yet reconciled: no world.
-	require.Nil(t, p.Engine(), "no world before the first reconcile")
-	_, ok := p.BodyID(*entityID)
-	require.False(t, ok, "no lookups before the first reconcile")
+	w, p := makeWorld(t, physics.Vec2{}, func(w *cardinal.World, p *physics.Plugin) {
+		// Registered, but Init has not run yet.
+		require.Nil(t, p.Engine(), "no world before the first reconcile")
+		_, ok := p.BodyID(cardinal.EntityID(1))
+		require.False(t, ok, "no lookups before the first reconcile")
 
-	initCardinalECS(w)
+		entityID = spawnTwoShapeBody(w)
+	})
+
 	tickN(t, w, 3)
 	require.NotNil(t, p.Engine())
 
 	p.Reset()
 	require.Nil(t, p.Engine(), "no world after Reset")
-	_, ok = p.BodyID(*entityID)
+	_, ok := p.BodyID(*entityID)
 	require.False(t, ok, "no lookups after Reset")
 	shapeIDs, ok := p.ShapeIDs(*entityID)
 	require.False(t, ok)
 	require.Nil(t, shapeIDs)
 }
-
-type spawnTwoShapeBodySystem struct {
-	run func(w *cardinal.World)
-}
-
-func (s *spawnTwoShapeBodySystem) Run(w *cardinal.World) { s.run(w) }
-
-type destroyLookupBodySystem struct {
-	run func(w *cardinal.World)
-}
-
-func (s *destroyLookupBodySystem) Run(w *cardinal.World) { s.run(w) }
