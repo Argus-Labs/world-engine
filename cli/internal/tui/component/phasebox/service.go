@@ -68,7 +68,7 @@ func Start(ctx context.Context, progress Progress) *Dashboard {
 	p := program.NewTeaProgram(newModel(cancel), tea.WithContext(dctx))
 	go func() {
 		if _, err := p.Run(); err != nil {
-			logger.Error("failed to run phasebox dashboard", "error", err)
+			logger.Slog().ErrorContext(dctx, "failed to run phasebox dashboard", "error", err)
 		}
 
 		close(done)

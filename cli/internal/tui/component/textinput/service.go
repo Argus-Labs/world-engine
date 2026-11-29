@@ -11,7 +11,6 @@ import (
 	"golang.org/x/term"
 
 	errorspkg "github.com/argus-labs/world-engine/cli/internal/errors"
-	"github.com/argus-labs/world-engine/cli/internal/printer"
 	"github.com/argus-labs/world-engine/cli/internal/tui/kit/program"
 )
 
@@ -62,8 +61,6 @@ func Confirm(prompt string, defaultValue string) (bool, error) {
 	if !ok {
 		return false, eris.New("invalid model")
 	}
-
-	printer.MoveCursorUp(1)
 
 	if mm.aborted {
 		return false, errorspkg.NewSilent(eris.New("input canceled"))

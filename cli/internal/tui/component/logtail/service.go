@@ -1,4 +1,4 @@
-package logs
+package logtail
 
 import (
 	"context"
@@ -7,7 +7,6 @@ import (
 	"github.com/rotisserie/eris"
 
 	"github.com/argus-labs/world-engine/cli/internal/printer"
-	"github.com/argus-labs/world-engine/cli/internal/tui/component/logtail"
 	"github.com/argus-labs/world-engine/cli/internal/tui/kit/program"
 	"github.com/argus-labs/world-engine/cli/pkg/worldstatus"
 )
@@ -20,18 +19,17 @@ const HistoryLines = 200
 // when the stream ends. Returns when the stream terminates or ctx is canceled.
 type StreamFn func(ctx context.Context, out chan<- worldstatus.LogLine) error
 
-// TailLogsUntilEnterOrReload runs the interactive tail view against any
-// streamer (shard logs, platform logs, …).
+// Run runs the interactive tail view against any streamer (shard logs, platform logs, ...).
 // Returns when the user presses ENTER or ctx is canceled. On 'r' (reload) or
 // ctrl+r (purge & reload), invokes onReload then re-opens the stream; reload
 // errors are printed, not returned — a failed reload shouldn't end the tail
-// session. onReload nil → reload hotkeys hidden + disabled. extras are the
+// session. onReload nil hides and disables reload hotkeys. extras are the
 // view's in-place actions, offered behind its legend toggle.
-func TailLogsUntilEnterOrReload(
+func Run(
 	ctx context.Context,
 	openStream StreamFn,
 	onReload func(ctx context.Context, purge bool) error,
-	extras []logtail.ExtraAction,
+	extras []ExtraAction,
 ) error {
 	if openStream == nil {
 		return eris.New("openStream cannot be nil")
@@ -47,11 +45,9 @@ func TailLogsUntilEnterOrReload(
 			streamErrCh <- openStream(tailCtx, linesCh)
 		}()
 
-		m := logtail.New(ctx, onReload != nil, extras)
+		m := newModel(ctx, onReload != nil, extras)
+
 		prog := program.NewTeaProgram(m)
-		// Forward the stream into the Program from outside it, same
-		// Send-driven pattern multispinner uses for its own externally-fed
-		// updates — the Program's Update loop reacts to each message.
 		go pumpLogLines(prog, linesCh, streamErrCh)
 
 		final, runErr := prog.Run()
@@ -66,16 +62,16 @@ func TailLogsUntilEnterOrReload(
 			return eris.Wrap(runErr, "run log tail view")
 		}
 
-		out, ok := final.(*logtail.Model)
+		out, ok := final.(*model)
 		if !ok {
 			return eris.New("failed to cast tail model")
 		}
 
 		switch {
-		case out.Canceled():
+		case out.canceled:
 			return context.Canceled
-		case out.Reload():
-			if rerr := onReload(ctx, out.Purge()); rerr != nil {
+		case out.reload:
+			if rerr := onReload(ctx, out.purge); rerr != nil {
 				printer.Errorf("Reload failed: %v\n", rerr)
 			} else {
 				printer.Infoln("✓ Reload complete — resuming tail")
@@ -93,8 +89,8 @@ func TailLogsUntilEnterOrReload(
 // no-op once the Program has exited.
 func pumpLogLines(prog *tea.Program, linesCh <-chan worldstatus.LogLine, streamErrCh <-chan error) {
 	for line := range linesCh {
-		prog.Send(logtail.LogLineMsg(line))
+		prog.Send(logLineMsg(line))
 	}
 
-	prog.Send(logtail.StreamEndedMsg{Err: <-streamErrCh})
+	prog.Send(streamEndedMsg{Err: <-streamErrCh})
 }

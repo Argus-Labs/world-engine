@@ -15,6 +15,11 @@ func stripANSI(s string) string {
 	return ansiRE.ReplaceAllString(s, "")
 }
 
+func MultiSectionBox(sections []Section) string {
+	out, _ := MultiSectionBoxOpts(sections, BoxOpts{})
+	return out
+}
+
 func TestMultiSectionBox_FirstTitleOnTopBorder(t *testing.T) {
 	t.Parallel()
 

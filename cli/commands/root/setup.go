@@ -11,13 +11,13 @@ type SetupCmd struct {
 	Template  string `                               help:"Template to use (skips interactive selection). Options: basic, demo, bare"                     short:"t"`
 }
 
-func (c *SetupCmd) Run(rootCmd *Cmd) error {
+func (c *SetupCmd) Run() error {
 	telemetry.PosthogCaptureEvent("setup-command", map[string]any{
 		"directory": c.Directory,
 		"template":  c.Template,
 	})
 
-	p := program.NewTeaProgram(tui.NewWorldSetupModel(c.Directory, rootCmd.GetEnv(), c.Template))
+	p := program.NewTeaProgram(tui.NewWorldSetupModel(c.Directory, c.Template))
 	if _, err := p.Run(); err != nil {
 		return err
 	}

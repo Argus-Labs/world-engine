@@ -2,7 +2,6 @@ package logger
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -26,31 +25,11 @@ func captureStdout(t *testing.T, fn func()) string {
 	fn()
 
 	_ = w.Close()
-	os.Stdout = orig //nolint:reassign // need to capture stdout
+	os.Stdout = orig //nolint:reassign // restore stdout
 	buf, _ := io.ReadAll(r)
 	_ = r.Close()
 
 	return string(buf)
-}
-
-func TestError_WritesToBuffer(t *testing.T) {
-	// Reset buffer to isolate test
-	logBuffer.Reset()
-
-	Error("error message")
-
-	out := logBuffer.String()
-	assert.Contains(t, out, "error message")
-}
-
-func TestErrors_LogErrors(t *testing.T) {
-	logBuffer.Reset()
-
-	err := errors.New("boom")
-	Errors(err)
-
-	out := logBuffer.String()
-	assert.Contains(t, out, "boom")
 }
 
 func TestPrintLogs_NoOutputWhenNotVerboseOrEmpty(t *testing.T) {
@@ -79,7 +58,7 @@ func TestPrintLogs_PrintsBufferedLogsWhenVerbose(t *testing.T) {
 	SetVerboseMode(true)
 
 	logBuffer.Reset()
-	Error("hello logs")
+	Slog().ErrorContext(context.Background(), "hello logs")
 
 	out := captureStdout(t, func() {
 		PrintLogs()
@@ -88,14 +67,6 @@ func TestPrintLogs_PrintsBufferedLogsWhenVerbose(t *testing.T) {
 	assert.Contains(t, out, "----- Log -----")
 	assert.Contains(t, out, "hello logs")
 }
-
-// Note: We intentionally skip invoking Fatal* helpers in tests, because zerolog's
-// Fatal always exits the process in this version (no Exit override available),
-// which would terminate the test process and prevent coverage recording.
-
-// ---------------------------------------------------------------------------
-// zerologHandler tests
-// ---------------------------------------------------------------------------
 
 func TestZerologHandler_Enabled_RespectsVerboseMode(t *testing.T) {
 	prev := Verbose()

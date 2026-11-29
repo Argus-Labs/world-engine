@@ -28,6 +28,7 @@ func TestModel_SubmitsDefaultOnEnter(t *testing.T) {
 	view := mm.View()
 	assert.Contains(t, view, "Enter project name:")
 	assert.Contains(t, view, "world-cli")
+	assert.NotContains(t, view, "(esc to quit)")
 }
 
 func TestModel_SubmitsTypedValue(t *testing.T) {

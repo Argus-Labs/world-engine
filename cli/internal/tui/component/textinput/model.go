@@ -5,7 +5,8 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/guumaster/logsymbols"
+
+	"github.com/argus-labs/world-engine/cli/internal/tui/style"
 )
 
 // model is a small Bubble Tea model that presents a focused text input
@@ -75,21 +76,20 @@ func (m model) View() string {
 		}
 
 		if m.finalized {
-			view += prompt + " " + m.finalValue + "\n\n"
-		} else {
+			view += prompt + " " + m.finalValue + "\n"
+		} else if !m.aborted {
 			view += prompt + " " + m.input.View() + "\n"
-			// If there's no error, insert a blank line before the hint
 			if m.errorMsg == "" {
 				view += "\n"
 			}
 		}
 	}
 
-	if !m.finalized && m.errorMsg != "" {
-		view += string(logsymbols.Error) + " Error: " + m.errorMsg + "\n"
+	if !m.finalized && !m.aborted && m.errorMsg != "" {
+		view += style.CrossIcon.Render() + "Error: " + m.errorMsg + "\n"
 	}
 
-	if m.hint != "" {
+	if !m.finalized && !m.aborted && m.hint != "" {
 		view += m.hint
 	}
 

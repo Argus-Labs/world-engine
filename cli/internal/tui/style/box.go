@@ -30,17 +30,6 @@ type Section struct {
 	Body  string
 }
 
-// MultiSectionBox renders every section inside ONE continuous bordered box
-// instead of one per section: the first title sits on the top border,
-// later ones on a divider line (`├─ Title ──┤`) instead of their own
-// top+bottom border. The box width fits the widest title/body line across
-// all sections, so later sections can widen the whole box on the next
-// render.
-func MultiSectionBox(sections []Section) string {
-	out, _ := MultiSectionBoxOpts(sections, BoxOpts{})
-	return out
-}
-
 // BoxOpts tunes MultiSectionBoxOpts for a box rendered in pieces (see
 // phasebox.Model, which commits finished sections to scrollback and keeps
 // only the live one in the frame).

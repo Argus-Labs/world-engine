@@ -27,7 +27,7 @@ func TestNewWorldSetupModel_RejectsOverLengthDirName(t *testing.T) {
 	t.Parallel()
 
 	longName := strings.Repeat("a", 64)
-	m := NewWorldSetupModel("/tmp/"+longName, "DEV", "")
+	m := NewWorldSetupModel("/tmp/"+longName, "")
 	require.Equal(t, projectNameErrMsg, m.nameErr)
 	require.True(t, m.projectNameInput.Focused(),
 		"input should be focused so the user can fix the over-length name")
@@ -39,7 +39,7 @@ func TestNewWorldSetupModel_AcceptsMaxLengthDirName(t *testing.T) {
 	t.Parallel()
 
 	maxName := strings.Repeat("a", 63)
-	m := NewWorldSetupModel("/tmp/"+maxName, "DEV", "")
+	m := NewWorldSetupModel("/tmp/"+maxName, "")
 	require.Empty(t, m.nameErr)
 	require.False(t, m.projectNameInput.Focused(),
 		"a valid arg name should skip the input step")
@@ -49,7 +49,7 @@ func TestNewWorldSetupModel_AcceptsMaxLengthDirName(t *testing.T) {
 func TestNewWorldSetupModel_AcceptsShortName(t *testing.T) {
 	t.Parallel()
 
-	m := NewWorldSetupModel("/tmp/my-game", "DEV", "")
+	m := NewWorldSetupModel("/tmp/my-game", "")
 	require.Empty(t, m.nameErr)
 	require.False(t, m.projectNameInput.Focused())
 }
@@ -60,7 +60,7 @@ func TestNewWorldSetupModel_AcceptsShortName(t *testing.T) {
 func TestHandleNameInputKey_RejectsOverLengthName(t *testing.T) {
 	t.Parallel()
 
-	m := NewWorldSetupModel("", "DEV", "")
+	m := NewWorldSetupModel("", "")
 	require.True(t, m.projectNameInput.Focused())
 
 	longName := strings.Repeat("a", 64)
@@ -79,7 +79,7 @@ func TestHandleNameInputKey_RejectsOverLengthName(t *testing.T) {
 func TestHandleNameInputKey_AcceptsMaxLengthName(t *testing.T) {
 	t.Parallel()
 
-	m := NewWorldSetupModel("", "DEV", "")
+	m := NewWorldSetupModel("", "")
 	require.True(t, m.projectNameInput.Focused())
 
 	maxName := strings.Repeat("a", 63)
@@ -103,7 +103,7 @@ func TestHandleNameInputKey_OverLengthDirRebasesOntoTypedName(t *testing.T) {
 	t.Parallel()
 
 	longName := strings.Repeat("a", 64)
-	m := NewWorldSetupModel("/tmp/"+longName, "DEV", "")
+	m := NewWorldSetupModel("/tmp/"+longName, "")
 	require.Equal(t, projectNameErrMsg, m.nameErr)
 	require.True(t, m.projectNameInput.Focused())
 
@@ -137,7 +137,7 @@ func TestHandleNameInputKey_OverLengthDirRebasesOntoTypedName(t *testing.T) {
 func TestHandleNameInputKey_InvalidCharsetDirRebasesOntoTypedName(t *testing.T) {
 	t.Parallel()
 
-	m := NewWorldSetupModel("/tmp/my_game", "DEV", "")
+	m := NewWorldSetupModel("/tmp/my_game", "")
 	require.Equal(t, projectNameErrMsg, m.nameErr)
 	require.True(t, m.projectNameInput.Focused())
 
@@ -159,7 +159,7 @@ func TestHandleNameInputKey_InvalidCharsetDirRebasesOntoTypedName(t *testing.T) 
 func TestHandleNameInputKey_TrailingSlashDirRebasesCorrectly(t *testing.T) {
 	t.Parallel()
 
-	m := NewWorldSetupModel("/tmp/my_game/", "DEV", "")
+	m := NewWorldSetupModel("/tmp/my_game/", "")
 	require.Equal(t, projectNameErrMsg, m.nameErr)
 
 	m.projectNameInput.SetValue("my-game")
@@ -177,7 +177,7 @@ func TestHandleNameInputKey_TrailingSlashDirRebasesCorrectly(t *testing.T) {
 func TestHandleNameInputKey_RelativeDirRebasesOntoTypedName(t *testing.T) {
 	t.Parallel()
 
-	m := NewWorldSetupModel("my_game", "DEV", "")
+	m := NewWorldSetupModel("my_game", "")
 	require.Equal(t, projectNameErrMsg, m.nameErr)
 
 	m.projectNameInput.SetValue("my-game")
@@ -196,7 +196,7 @@ func TestHandleNameInputKey_RelativeDirRebasesOntoTypedName(t *testing.T) {
 func TestHandleNameInputKey_NoDirDoesNotSetTargetDir(t *testing.T) {
 	t.Parallel()
 
-	m := NewWorldSetupModel("", "DEV", "")
+	m := NewWorldSetupModel("", "")
 	require.True(t, m.projectNameInput.Focused())
 	require.Empty(t, m.targetDir)
 

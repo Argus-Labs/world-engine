@@ -15,11 +15,8 @@ import (
 )
 
 const (
-	DefaultTimeFormat           = "15:04:05.000"
-	DefaultCallerSkipFrameCount = 3 // set to 3 because logger wrapped in logger.go
-
-	NoColor   = true
-	UseCaller = false // for developer, if you want to expose line of code of caller
+	DefaultTimeFormat = "15:04:05.000"
+	NoColor           = true
 )
 
 // syncBuffer is a thread-safe wrapper around [bytes.Buffer].
@@ -62,31 +59,15 @@ var (
 	slogLogger *slog.Logger
 )
 
-//nolint:gochecknoinits // Common package init, should self init as it shouldn't have dependencies..
+//nolint:gochecknoinits // Common package init, redirects zerolog output into the in-memory log buffer
 func init() {
-	var (
-		lgr zerolog.Logger
-	)
-
 	zerolog.TimeFieldFormat = DefaultTimeFormat
-	zerolog.CallerSkipFrameCount = DefaultCallerSkipFrameCount
 
-	var writers zerolog.LevelWriter
-
-	consoleWriter := zerolog.ConsoleWriter{
+	log.Logger = zerolog.New(zerolog.ConsoleWriter{
 		Out:        logBuffer,
 		NoColor:    NoColor,
 		TimeFormat: DefaultTimeFormat,
-	}
-	writers = zerolog.MultiLevelWriter(consoleWriter)
-
-	lgr = zerolog.New(writers)
-
-	if UseCaller {
-		lgr = lgr.With().Caller().Logger()
-	}
-
-	log.Logger = lgr
+	})
 
 	slogLogger = slog.New(zerologHandler{})
 }
@@ -153,10 +134,9 @@ func SetVerboseMode(verbose bool) {
 	verboseMode.Store(verbose)
 }
 
-// PrintLogs print all stacked log.
+// PrintLogs prints all collected logs when verbose mode is enabled.
 func PrintLogs() {
 	if verboseMode.Load() {
-		// Extract the logs from the buffer and print them
 		logs := logBuffer.String()
 		if len(logs) > 0 {
 			fmt.Println()

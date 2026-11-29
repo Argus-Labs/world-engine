@@ -8,7 +8,6 @@ import (
 	"github.com/rotisserie/eris"
 
 	errorspkg "github.com/argus-labs/world-engine/cli/internal/errors"
-	"github.com/argus-labs/world-engine/cli/internal/printer"
 	"github.com/argus-labs/world-engine/cli/internal/tui/kit/program"
 )
 
@@ -35,23 +34,19 @@ func RunWithHotkeys(
 		return -1, "", ErrNoItems
 	}
 
-	model := InitialModel(ctx, prompt, columns, rows, defaultIndex)
+	model := InitialModel(prompt, columns, rows, defaultIndex)
 	model.ExtraKeys = extraKeys
 
-	prog := program.NewTeaProgram(model)
+	prog := program.NewTeaProgram(model, tea.WithContext(ctx))
 
 	m, err := prog.Run()
 	if err != nil {
 		if errors.Is(err, tea.ErrInterrupted) || errors.Is(err, tea.ErrProgramKilled) {
-			return -1, "", context.Canceled // SIGINT without a TTY; same exit as ctrl+c in the picker
+			return -1, "", context.Canceled // SIGINT or canceled ctx; same exit as ctrl+c in the picker
 		}
 
 		return -1, "", eris.Wrap(err, "failed to run paginated select UI")
 	}
-
-	// Remove the trailing hint line so the next output starts cleanly.
-	printer.MoveCursorUp(1)
-	printer.ClearToEndOfLine()
 
 	out, ok := m.(*Model)
 	if !ok {

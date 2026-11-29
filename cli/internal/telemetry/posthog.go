@@ -7,14 +7,14 @@ import (
 
 	"github.com/denisbrodbeck/machineid"
 	"github.com/posthog/posthog-go"
+	"github.com/rotisserie/eris"
 	"github.com/rs/zerolog/log"
-
-	"github.com/argus-labs/world-engine/cli/internal/store"
 )
 
 const (
 	PostInstallationEvent = "World CLI Installation"
 	RunningEvent          = "World CLI Running"
+	storeDirName          = ".worldcli"
 	timestampFile         = "last_logged_time"
 )
 
@@ -27,76 +27,77 @@ var (
 	lastLoggedTime time.Time
 )
 
-// PosthogInit Posthog initialization.
+// PosthogInit initializes PostHog telemetry and updates the daily timestamp file.
 func PosthogInit(posthogAPIKey string) {
-	if posthogAPIKey != "" {
-		posthogClient = posthog.New(posthogAPIKey)
-		posthogInitialized = true
+	if posthogAPIKey == "" {
+		return
+	}
 
-		// get last logged time
-		lastTime, err := getLastLoggedTime()
-		if err != nil {
-			log.Err(err).Msg("Cannot get last logged time")
-		}
+	posthogClient = posthog.New(posthogAPIKey)
+	posthogInitialized = true
 
-		lastLoggedTime = lastTime
+	filePath, err := ensureTimestampFilePath()
+	if err != nil {
+		log.Err(err).Msg("Cannot prepare telemetry state directory")
+		return
+	}
 
-		// Update last visited timestamp
-		err = updateLastLoggedTime(time.Now())
-		if err != nil {
-			log.Err(err).Msg("Cannot update last logged time")
-		}
+	lastTime, err := readLastLoggedTime(filePath)
+	if err != nil {
+		log.Err(err).Msg("Cannot get last logged time")
+	}
+
+	lastLoggedTime = lastTime
+
+	if err := os.WriteFile(filePath, []byte(time.Now().Format(time.DateOnly)), 0o600); err != nil {
+		log.Err(err).Msg("Cannot update last logged time")
 	}
 }
 
-// getLastLoggedTime reads the last visited timestamp from the file.
-func getLastLoggedTime() (time.Time, error) {
-	filePath, err := getTimestampFilePath()
-	if err != nil {
-		return time.Time{}, err
-	}
-
-	if _, err = os.Stat(filePath); os.IsNotExist(err) {
-		// Return a zero time if the file does not exist
-		return time.Time{}, nil
-	}
-
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return time.Time{}, err
-	}
-
-	timestamp, err := time.Parse(time.DateOnly, string(data))
-	if err != nil {
-		return time.Time{}, err
-	}
-
-	return timestamp, nil
-}
-
-// getTimestampFilePath returns the path to the timestamp file.
-func getTimestampFilePath() (string, error) {
-	storeDir, err := store.SetupStoreDir()
+// ensureTimestampFilePath creates and tightens ~/.worldcli (0700) and returns the timestamp path.
+func ensureTimestampFilePath() (string, error) {
+	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
 
-	return filepath.Join(storeDir, timestampFile), nil
-}
+	dir := filepath.Join(homeDir, storeDirName)
 
-// updateLastLoggedTime updates the last visited timestamp in the file.
-func updateLastLoggedTime(timestamp time.Time) error {
-	filePath, err := getTimestampFilePath()
+	info, err := os.Stat(dir)
 	if err != nil {
-		return err
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+	} else if !info.IsDir() {
+		return "", eris.Errorf("cannot create store directory: a file with the same name %s already exists", dir)
 	}
 
-	data := []byte(timestamp.Format(time.DateOnly))
+	// 0700: preserve tight permissions in case legacy installs still hold credentials here.
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	// MkdirAll leaves an existing directory's mode alone, so older 0755 installs need tightening explicitly.
+	// #nosec G302 -- a directory needs its execute bit; 0700 is the tightest usable mode.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return "", err
+	}
 
-	return os.WriteFile(filePath, data, 0644) //nolint:gosec // not applicable
+	return filepath.Join(dir, timestampFile), nil
 }
 
-// isSameDay checks if two timestamps are from the same day.
+func readLastLoggedTime(filePath string) (time.Time, error) {
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return time.Time{}, nil
+		}
+
+		return time.Time{}, err
+	}
+
+	return time.Parse(time.DateOnly, string(data))
+}
+
 func isSameDay(time1, time2 time.Time) bool {
 	return time1.Year() == time2.Year() &&
 		time1.Month() == time2.Month() &&
@@ -112,14 +113,12 @@ func PosthogCaptureEvent(event string, properties map[string]any) {
 		return // skip duplicate daily RunningEvent
 	}
 
-	// Obtain the machine ID
 	machineID, err := machineid.ProtectedID("world-cli")
 	if err != nil {
 		log.Err(err).Msg("Cannot get machine id")
 		return
 	}
 
-	// Capture the event
 	err = posthogClient.Enqueue(posthog.Capture{
 		DistinctId: machineID,
 		Timestamp:  time.Now(),

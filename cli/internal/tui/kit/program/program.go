@@ -7,28 +7,12 @@ import (
 	"golang.org/x/term"
 )
 
-// Program An interface describing the parts of BubbleTea's Program that we actually use.
-type Program interface {
-	Start() error
-	Quit()
-}
-
-type (
-	StatusMsg   string
-	ProgressMsg *float64
-	PsqlMsg     *string
-)
-
-type StatusWriter struct {
-	Program
-}
-
-// NewTeaProgram will create a BubbleTea program that automatically sets the no input option
-// if you are not on a TTY, so you can run the debugger. Call it just as you would call tea.NewProgram().
+// NewTeaProgram creates a Bubble Tea program that disables TTY input when stderr is
+// not a terminal. Explicit caller options are appended after the default so callers
+// (such as tests supplying a custom reader with tea.WithInput) can override it.
 func NewTeaProgram(model tea.Model, opts ...tea.ProgramOption) *tea.Program {
 	if !term.IsTerminal(int(os.Stderr.Fd())) {
-		opts = append(opts, tea.WithInput(nil))
-		// opts = append(opts, tea.WithoutRenderer())
+		opts = append([]tea.ProgramOption{tea.WithInput(nil)}, opts...)
 	}
 
 	return tea.NewProgram(model, opts...)

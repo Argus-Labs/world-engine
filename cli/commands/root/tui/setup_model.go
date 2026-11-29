@@ -9,7 +9,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/rotisserie/eris"
 
-	"github.com/argus-labs/world-engine/cli/internal/tui/kit/steps"
 	"github.com/argus-labs/world-engine/cli/internal/tui/style"
 	"github.com/argus-labs/world-engine/cli/pkg/dnslabel"
 	"github.com/argus-labs/world-engine/cli/pkg/worldscaffold"
@@ -20,10 +19,6 @@ import (
 // input and the directory-argument path. The 63-character limit matches the
 // DNS-1123 label constraint enforced by dnslabel.IsCanonical.
 const projectNameErrMsg = "Name must use lowercase letters, numbers, and single hyphens (max 63 characters, e.g. my-game)"
-
-/////////////////////////
-// Bubble Tea Messages //
-/////////////////////////
 
 // CloneFinishedMsg signals that the async clone operation has completed.
 type CloneFinishedMsg struct {
@@ -48,15 +43,6 @@ func NewLogCmd(log string) tea.Cmd {
 	}
 }
 
-// TemplateSelectionCompleteMsg indicates template selection is complete.
-type TemplateSelectionCompleteMsg struct {
-	SelectedTemplate *worldscaffold.GameTemplate
-}
-
-//////////////////
-// List Adapter //
-//////////////////
-
 // templateItem implements list.Item for BubbleTea list component.
 type templateItem struct {
 	template worldscaffold.GameTemplate
@@ -66,14 +52,10 @@ func (i templateItem) Title() string       { return i.template.Name }
 func (i templateItem) Description() string { return i.template.Description }
 func (i templateItem) FilterValue() string { return i.template.Name }
 
-//////////////////////
-// Bubble Tea Model //
-//////////////////////
-
 // WorldSetupModel is the Bubble Tea model for the setup wizard.
 type WorldSetupModel struct {
 	logs             []string
-	steps            steps.Model
+	steps            stepListModel
 	projectNameInput textinput.Model
 	// targetDir stores the full destination path. projectNameInput stores only the project name.
 	// An empty targetDir selects the interactive input.
@@ -84,11 +66,10 @@ type WorldSetupModel struct {
 	showTemplateList bool
 	templateErr      error
 	nameErr          string // Inline validation error for the project name input
-	env              string
 }
 
 // NewWorldSetupModel creates a new setup model.
-func NewWorldSetupModel(directory, env, templateFlag string) WorldSetupModel {
+func NewWorldSetupModel(directory, templateFlag string) WorldSetupModel {
 	pnInput := textinput.New()
 	pnInput.Prompt = style.DoubleRightIcon.Render()
 	pnInput.Placeholder = "starter-game"
@@ -96,7 +77,6 @@ func NewWorldSetupModel(directory, env, templateFlag string) WorldSetupModel {
 
 	setupSteps := newSetupSteps()
 
-	// Create template list
 	templates := worldscaffold.GetAvailableTemplates()
 
 	templateItems := make([]list.Item, len(templates))
@@ -105,14 +85,10 @@ func NewWorldSetupModel(directory, env, templateFlag string) WorldSetupModel {
 	}
 
 	delegate := list.NewDefaultDelegate()
-	// List Item Colors
-	delegate.Styles.SelectedTitle = delegate.Styles.SelectedTitle.Foreground(lipgloss.Color("#ff8c00"))
-	delegate.Styles.SelectedDesc = delegate.Styles.SelectedDesc.Foreground(lipgloss.Color("#c45c00"))
-	// List Selection Indicator
-	delegate.Styles.SelectedTitle = delegate.Styles.SelectedTitle.Border(
-		lipgloss.NormalBorder(), false, false, false, true).BorderForeground(lipgloss.Color("#ff8c00"))
-	delegate.Styles.SelectedDesc = delegate.Styles.SelectedDesc.Border(
-		lipgloss.NormalBorder(), false, false, false, true).BorderForeground(lipgloss.Color("#ff8c00"))
+	delegate.Styles.SelectedTitle = delegate.Styles.SelectedTitle.Foreground(lipgloss.Color("#ff8c00")).
+		Border(lipgloss.NormalBorder(), false, false, false, true).BorderForeground(lipgloss.Color("#ff8c00"))
+	delegate.Styles.SelectedDesc = delegate.Styles.SelectedDesc.Foreground(lipgloss.Color("#c45c00")).
+		Border(lipgloss.NormalBorder(), false, false, false, true).BorderForeground(lipgloss.Color("#ff8c00"))
 
 	templateList := list.New(templateItems, delegate, 100, 30)
 	templateList.SetShowHelp(true)
@@ -122,13 +98,12 @@ func NewWorldSetupModel(directory, env, templateFlag string) WorldSetupModel {
 
 	var templateErr error
 	if len(templateItems) == 0 {
-		// The templates are deliberately hard coded, so this should never happen
 		templateErr = eris.New("no templates available - this is a configuration error")
 	}
 
 	nameErr := ""
-
 	targetDir := ""
+
 	if directory != "" {
 		targetDir = directory
 		dirName := filepath.Base(directory)
@@ -151,13 +126,11 @@ func NewWorldSetupModel(directory, env, templateFlag string) WorldSetupModel {
 		templateFlag:     templateFlag,
 		templateErr:      templateErr,
 		nameErr:          nameErr,
-		env:              env,
 	}
 }
 
 // Init returns an initial command for the application to run.
 func (m WorldSetupModel) Init() tea.Cmd {
-	// If there's a template configuration error, quit immediately
 	if m.templateErr != nil {
 		return tea.Quit
 	}
@@ -165,8 +138,8 @@ func (m WorldSetupModel) Init() tea.Cmd {
 	// invalid arg name falls through to the input so the user can fix it (the
 	// error is already set on the model).
 	if name := m.projectNameInput.Value(); name != "" && dnslabel.IsCanonical(name) {
-		return tea.Sequence(textinput.Blink, m.steps.StartCmd(), m.steps.CompleteStepCmd(nil))
+		return tea.Sequence(textinput.Blink, m.steps.startCmd(), m.steps.completeStepCmd(nil))
 	}
 
-	return tea.Sequence(textinput.Blink, m.steps.StartCmd())
+	return tea.Sequence(textinput.Blink, m.steps.startCmd())
 }

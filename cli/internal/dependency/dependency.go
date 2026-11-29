@@ -37,17 +37,19 @@ Learn how to install Docker: https://docs.docker.com/engine/install/`,
 		Help: `Docker daemon needs to be running.
 If you use Docker Desktop, make sure that you have ran it`,
 	}
-	AlwaysFail = Dependency{
-		Name:       "Always fails",
-		CmdFactory: func() *exec.Cmd { return exec.Command("false") },
-		Help:       `This dependency check will always fail. It can be used for testing.`,
-	}
 )
 
 type Dependency struct {
 	Name       string
 	CmdFactory CmdFactory
 	Help       string
+}
+
+// Status pairs a Dependency with whether its check succeeded.
+type Status struct {
+	Dependency
+
+	Installed bool
 }
 
 func (d Dependency) Check() error {
@@ -66,4 +68,22 @@ func Check(deps ...Dependency) error {
 	}
 
 	return errors.Join(errs...)
+}
+
+// CheckAll checks every dependency and returns per-dependency status alongside the joined error.
+func CheckAll(deps ...Dependency) ([]Status, error) {
+	statuses := make([]Status, 0, len(deps))
+
+	var errs error
+
+	for _, dep := range deps {
+		err := dep.Check()
+		statuses = append(statuses, Status{
+			Dependency: dep,
+			Installed:  err == nil,
+		})
+		errs = errors.Join(errs, err)
+	}
+
+	return statuses, errs
 }
