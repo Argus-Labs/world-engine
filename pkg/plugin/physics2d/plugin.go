@@ -1,8 +1,7 @@
 // Package physics2d is a Box2D-backed 2D physics plugin for Cardinal (pure-Go Box2D port in
 // pkg/box2d). ECS components live in component; simulation and reconciliation systems are
-// plugin-internal (internal/system) and are registered for you by Plugin.Register. All derived
-// physics state is owned by the Plugin instance (see Plugin.Reset); the package holds no
-// runtime state.
+// plugin-internal and are registered for you by Plugin.Register. All derived physics state is
+// owned by the Plugin instance (see Plugin.Reset); the package holds no runtime state.
 //
 // Usage:
 //
@@ -18,8 +17,8 @@
 //
 // Standard startup and snapshot recovery reconcile physics automatically. If a custom harness
 // replaces ECS state in an already-running world with FromProto, call Plugin.Reset to discard
-// derived solver and contact state. The next PhysicsPipelineSystem (PreUpdate) rebuilds from ECS
-// without stepping the simulation.
+// derived solver and contact state. The next PreUpdate pipeline tick rebuilds from ECS without
+// stepping the simulation.
 package physics2d
 
 import (
@@ -28,7 +27,6 @@ import (
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 	physicevent "github.com/argus-labs/world-engine/pkg/plugin/physics2d/event"
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/internal"
-	physicssystem "github.com/argus-labs/world-engine/pkg/plugin/physics2d/internal/system"
 	physicsquery "github.com/argus-labs/world-engine/pkg/plugin/physics2d/query"
 	"github.com/rotisserie/eris"
 )
@@ -74,6 +72,12 @@ const (
 	ShapeTypeCapsule         = component.ShapeTypeCapsule
 )
 
+// NewPhysicsBody2D returns a PhysicsBody2D with Box2D-compatible defaults
+// (Active=true, Awake=true, SleepingAllowed=true, GravityScale=1) and the provided shapes.
+func NewPhysicsBody2D(bodyType BodyType, shapes ...ColliderShape) PhysicsBody2D {
+	return component.NewPhysicsBody2D(bodyType, shapes...)
+}
+
 // Contact / trigger system events. Plugin.Register registers them; read them in a system that
 // runs after the pipeline with World.SystemEvents.
 type (
@@ -83,7 +87,6 @@ type (
 	ContactEndEvent     = physicevent.ContactEndEvent
 	TriggerBeginEvent   = physicevent.TriggerBeginEvent
 	TriggerEndEvent     = physicevent.TriggerEndEvent
-	ContactEventEmitter = physicevent.ContactEventEmitter
 )
 
 // Query API (v1): raycast, AABB overlap, circle sweep.
@@ -154,9 +157,7 @@ func (p *Plugin) Register(w *cardinal.World) {
 	}
 
 	fixedDT := 1.0 / tickRate
-
 	rt := internal.NewRuntime(p.config.Gravity, fixedDT, p.config.SubStepCount, p.config.Workers)
-	rt.Reset()
 
 	RegisterComponents(w)
 	// The pipeline emits these each tick; registering them here is what makes
@@ -165,8 +166,8 @@ func (p *Plugin) Register(w *cardinal.World) {
 	w.RegisterSystemEvent[physicevent.ContactEndEvent]()
 	w.RegisterSystemEvent[physicevent.TriggerBeginEvent]()
 	w.RegisterSystemEvent[physicevent.TriggerEndEvent]()
-	w.RegisterSystem(physicssystem.NewInitPhysicsSystem(rt), cardinal.WithPhase(cardinal.Init))
-	w.RegisterSystem(physicssystem.NewPhysicsPipelineSystem(rt), cardinal.WithPhase(cardinal.PreUpdate))
+	w.RegisterSystem(internal.NewInitSystem(rt), cardinal.WithPhase(cardinal.Init))
+	w.RegisterSystem(internal.NewPipelineSystem(rt), cardinal.WithPhase(cardinal.PreUpdate))
 
 	// Assigned last: a registration that panics above (for example a component name clash) leaves
 	// the instance unregistered, so it can still be registered on another world.
@@ -208,7 +209,7 @@ func (p *Plugin) Engine() *box2d.World {
 		return nil
 	}
 
-	return p.rt.World
+	return p.rt.Engine()
 }
 
 // BodyID returns the Box2D body id backing entityID, and whether the entity currently has one.
@@ -219,7 +220,7 @@ func (p *Plugin) Engine() *box2d.World {
 // reconcile, which may destroy and recreate the body. Look it up again each tick instead of
 // caching it.
 func (p *Plugin) BodyID(entityID cardinal.EntityID) (box2d.BodyID, bool) {
-	if p.rt == nil || !p.rt.WorldExists() {
+	if p.rt == nil {
 		return box2d.BodyID{}, false
 	}
 
@@ -234,7 +235,7 @@ func (p *Plugin) BodyID(entityID cardinal.EntityID) (box2d.BodyID, bool) {
 // It reports false under the same conditions as BodyID, and the ids carry the same lifetime:
 // valid only until the next tick's reconcile.
 func (p *Plugin) ShapeIDs(entityID cardinal.EntityID) ([]box2d.ShapeID, bool) {
-	if p.rt == nil || !p.rt.WorldExists() {
+	if p.rt == nil {
 		return nil, false
 	}
 
@@ -242,8 +243,8 @@ func (p *Plugin) ShapeIDs(entityID cardinal.EntityID) ([]box2d.ShapeID, bool) {
 }
 
 // Reset drops all derived physics simulation state (no world, no bodies, empty maps).
-// ECS components are unchanged. The next PhysicsPipelineSystem (PreUpdate) runs
-// FullRebuildFromECS from current physics entities without stepping the simulation.
+// ECS components are unchanged. The next PreUpdate pipeline tick rebuilds from current physics
+// entities without stepping the simulation.
 // It is a no-op on a plugin that has not been registered yet.
 func (p *Plugin) Reset() {
 	if p.rt == nil {
@@ -254,11 +255,11 @@ func (p *Plugin) Reset() {
 }
 
 // Raycast casts a ray along the segment from req.Origin to req.End and returns the closest hit.
-// Requires an initialized physics runtime with a live world (e.g. after FullRebuildFromECS).
-// A zero-length segment returns Hit=false. When Filter is nil, all category/mask pairs match and
-// sensors are skipped (same as Filter{CategoryBits: ^uint64(0), MaskBits: ^uint64(0), IncludeSensors: false}).
+// Requires an initialized physics runtime with a live world. A zero-length segment returns
+// Hit=false. When Filter is nil, all category/mask pairs match and sensors are skipped (same as
+// Filter{CategoryBits: ^uint64(0), MaskBits: ^uint64(0), IncludeSensors: false}).
 func (p *Plugin) Raycast(req RaycastRequest) RaycastResult {
-	if p.rt == nil || !p.rt.WorldExists() {
+	if p.rt == nil {
 		return RaycastResult{}
 	}
 
@@ -267,7 +268,7 @@ func (p *Plugin) Raycast(req RaycastRequest) RaycastResult {
 
 // OverlapAABB returns distinct (entity, shape index) pairs whose shapes overlap the world-space AABB.
 func (p *Plugin) OverlapAABB(req AABBOverlapRequest) AABBOverlapResult {
-	if p.rt == nil || !p.rt.WorldExists() {
+	if p.rt == nil {
 		return AABBOverlapResult{}
 	}
 
@@ -276,7 +277,7 @@ func (p *Plugin) OverlapAABB(req AABBOverlapRequest) AABBOverlapResult {
 
 // CircleSweep sweeps a circle from req.Start to req.End and returns the earliest TOI hit along that segment.
 func (p *Plugin) CircleSweep(req CircleSweepRequest) CircleSweepResult {
-	if p.rt == nil || !p.rt.WorldExists() {
+	if p.rt == nil {
 		return CircleSweepResult{}
 	}
 

@@ -3,9 +3,11 @@ package physics2d_test
 import (
 	"fmt"
 	"math"
+	"reflect"
 	"runtime"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
@@ -55,6 +57,27 @@ func benchTickN(w *cardinal.World, n int) {
 	}
 }
 
+// initCardinalECS runs the same step as the shard loop before the first Tick: build ECS schedules
+// and run Init-phase systems. Benchmarks use cardinal.NewWorld directly (not NewTestWorld, which
+// encodes a snapshot on every tick), so they reach Cardinal's embedded *ecs.World here.
+func initCardinalECS(w *cardinal.World) {
+	v := reflect.ValueOf(w).Elem()
+
+	f := v.FieldByName("world")
+	if !f.IsValid() {
+		panic("cardinal.World: missing embedded ecs world field")
+	}
+
+	inner := reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem()
+
+	m := inner.MethodByName("Init")
+	if !m.IsValid() {
+		panic("ecs.World: missing Init method")
+	}
+
+	m.Call(nil)
+}
+
 // ---------------------------------------------------------------------------
 // BenchmarkStep — N dynamic circles falling onto a static floor.
 // Measures broadphase + narrowphase + solver throughput per tick.
@@ -86,7 +109,7 @@ func stepBenchScene(b *testing.B, n, workers int) {
 	w, _ := benchWorld(b, physics.Vec2{X: 0, Y: -10}, workers)
 	bodyCount := n
 
-	w.RegisterSystem(&stepBenchSystem{run: func(w *cardinal.World) {
+	w.RegisterSystem(funcSystem(func(w *cardinal.World) {
 		if w.TickHeight() != 0 {
 			return
 		}
@@ -125,7 +148,7 @@ func stepBenchScene(b *testing.B, n, workers int) {
 				MaskBits:     0xFFFF,
 			}))
 		}
-	}}, cardinal.WithPhase(cardinal.Init))
+	}), cardinal.WithPhase(cardinal.Init))
 
 	initCardinalECS(w)
 	// Warm up: let bodies settle a bit.
@@ -236,8 +259,8 @@ func BenchmarkCircleSweep(b *testing.B) {
 }
 
 // gridSpawnSystem returns a system that spawns count static circles in a grid on tick 0.
-func gridSpawnSystem(count int) *gridSpawnFixture {
-	return &gridSpawnFixture{run: func(w *cardinal.World) {
+func gridSpawnSystem(count int) funcSystem {
+	return func(w *cardinal.World) {
 		if w.TickHeight() != 0 {
 			return
 		}
@@ -263,17 +286,5 @@ func gridSpawnSystem(count int) *gridSpawnFixture {
 				MaskBits:     0xFFFF,
 			}))
 		}
-	}}
+	}
 }
-
-type stepBenchSystem struct {
-	run func(w *cardinal.World)
-}
-
-func (s *stepBenchSystem) Run(w *cardinal.World) { s.run(w) }
-
-type gridSpawnFixture struct {
-	run func(w *cardinal.World)
-}
-
-func (s *gridSpawnFixture) Run(w *cardinal.World) { s.run(w) }

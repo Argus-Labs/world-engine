@@ -1,20 +1,14 @@
 package physics2d_test
 
 import (
-	"context"
 	"fmt"
 	"math"
-	"reflect"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	physics "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
-	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // Benchmarks for Cardinal's snapshot path, measured through a real physics scene.
@@ -23,12 +17,8 @@ import (
 // (import cycle). They exercise production-shaped components, including nested immutable slices.
 //
 // The matrix deliberately runs with Debug off. Debug on forces the full ToProto graph build on every
-// tick regardless of SnapshotRate (World.Tick), which is not how production runs and
-// makes per-tick numbers unusable as a snapshot-path baseline.
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+// tick regardless of SnapshotRate (World.Tick), which is not how production runs and makes per-tick
+// numbers unusable as a snapshot-path baseline.
 
 // snapshotBenchWarmupTicks is how far the scene is driven before any measurement, so that the
 // timed loop only ever sees the steady state (see BenchmarkSnapshotTick). Per-tick cost was
@@ -36,9 +26,7 @@ import (
 const snapshotBenchWarmupTicks = 600
 
 // snapshotBenchWorld creates a production-shaped world: debug off, Nop snapshot storage, and the
-// given snapshot rate. Rate 1_000_000 means "never snapshot" over a benchmark run. warmup is the
-// number of ticks run before returning; pass snapshotBenchWarmupTicks whenever the world is about
-// to be timed.
+// given snapshot rate. Rate 1_000_000 means "never snapshot" over a benchmark run.
 func snapshotBenchWorld(b *testing.B, rate uint32, bodies, warmup int) *cardinal.World {
 	b.Helper()
 	b.Setenv("LOG_LEVEL", "disabled")
@@ -58,8 +46,8 @@ func snapshotBenchWorld(b *testing.B, rate uint32, bodies, warmup int) *cardinal
 	}
 
 	w.RegisterComponent[harnessTag]()
-	// Zero gravity, together with restingBodiesSystem's spacing, is what makes one tick equal to
-	// the next: nothing accelerates, nothing collides, nothing changes state.
+	// Zero gravity, together with restingBodiesSystem's spacing, makes every tick identical:
+	// nothing accelerates, nothing collides, nothing changes state.
 	w.RegisterPlugin(physics.NewPlugin(physics.Config{
 		Gravity:  physics.Vec2{},
 		TickRate: 60,
@@ -72,13 +60,10 @@ func snapshotBenchWorld(b *testing.B, rate uint32, bodies, warmup int) *cardinal
 }
 
 // restingBodiesSystem spawns a static floor plus count dynamic circles on tick 0, in the same grid
-// and with the same components and shapes as BenchmarkStep's scene, but at rest: the circles carry
-// GravityScale 0 in a zero-gravity world, and the grid pitch of 2.0 against a radius of 0.5 leaves
-// a 1.0 gap, so no collider ever touches another. The entity count, archetype layout and component
-// payloads — everything the snapshot path costs money on — are unchanged by that; what changes is
-// that the scene stops evolving, which is what makes the benchmark reproducible.
-func restingBodiesSystem(count int) *restingBodiesFixture {
-	return &restingBodiesFixture{run: func(w *cardinal.World) {
+// and with the same components and shapes as BenchmarkStep's scene, but at rest: zero gravity and
+// a 1.0 gap between circles ensure the scene stops evolving so ns/op does not depend on b.N.
+func restingBodiesSystem(count int) funcSystem {
+	return func(w *cardinal.World) {
 		if w.TickHeight() != 0 {
 			return
 		}
@@ -116,96 +101,12 @@ func restingBodiesSystem(count int) *restingBodiesFixture {
 				MaskBits:     0xFFFF,
 			}))
 		}
-	}}
-}
-
-// worldStateProto reaches Cardinal's embedded *ecs.World and calls EncodeState, the same
-// reflection escape hatch initCardinalECS uses (physics2d_test cannot import cardinal/internal/ecs),
-// then decodes the bytes into the message the legacy benchmarks need.
-func worldStateProto(b *testing.B, w *cardinal.World) *cardinalv1.WorldState {
-	b.Helper()
-
-	v := reflect.ValueOf(w).Elem()
-
-	f := v.FieldByName("world")
-	if !f.IsValid() {
-		b.Fatal("cardinal.World: missing embedded ecs world field")
-	}
-
-	inner := reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem()
-
-	m := inner.MethodByName("EncodeState")
-	if !m.IsValid() {
-		b.Fatal("ecs.World: missing EncodeState method")
-	}
-
-	out := m.Call([]reflect.Value{reflect.ValueOf([]byte(nil))})
-
-	data, ok := reflect.TypeAssert[[]byte](out[0])
-	if !ok {
-		b.Fatalf("EncodeState returned %T, want []byte", out[0].Interface())
-	}
-
-	ws := &cardinalv1.WorldState{}
-	if err := proto.Unmarshal(data, ws); err != nil {
-		b.Fatalf("decode world state: %v", err)
-	}
-
-	return ws
-}
-
-// snapshotBenchEnvelope returns the snapshot envelope Cardinal hands to Storage.Store. Only the
-// shape of the graph matters here — the envelope is built once, outside any timed loop — so the
-// world is not warmed up.
-func snapshotBenchEnvelope(b *testing.B, bodies int) *cardinalv1.Snapshot {
-	b.Helper()
-	w := snapshotBenchWorld(b, 1_000_000, bodies, 1)
-
-	return &cardinalv1.Snapshot{
-		TickHeight: 1,
-		Timestamp:  timestamppb.New(time.Unix(0, 0)),
-		WorldState: worldStateProto(b, w),
-		Version:    snapshot.CurrentVersion,
 	}
 }
 
-// ---------------------------------------------------------------------------
-// BenchmarkSnapshotTick — whole-tick cost across the production configuration matrix.
-// ---------------------------------------------------------------------------
-
-// Rate 1_000_000 never snapshots (physics-only floor). Rate 50 is what every template ships. Rate 1
-// snapshots every tick, isolating the snapshot tick itself — the difference against rate 1_000_000
-// is the cost this optimization work targets.
-//
-// Comparability is the reason the scene is built the way it is. b.N ticks of the SAME world are
-// timed, so unless every tick does the same work, ns/op is a function of b.N: a run at one
-// -benchtime cannot be compared with a run at another, and neither can a before/after pair. An
-// evolving physics scene does not give that. The scene this benchmark used to run — the bodies of
-// BenchmarkStep, falling onto a floor and piling up — averaged (machine below, 1000 bodies, no
-// snapshots) 759 us/tick over ticks 0-200, 1139 us over ticks 200-400, and then drifted down to
-// 946 us by tick 3000: a 50% spread with nothing changed but how long the loop ran.
-//
-// So restingBodiesSystem builds a scene that cannot evolve, and snapshotBenchWarmupTicks drives it
-// past the point where per-tick cost settles before the timer starts. Every timed tick then
-// serializes the same world and steps the same physics. This deliberately is not a physics
-// throughput benchmark — BenchmarkStep is, and it keeps the falling scene.
-//
-// Re-verify after touching the scene, the warm-up or the tick path, by running two -benchtime
-// settings that differ by 4x and comparing ns/op column by column:
-//
-//	go test ./pkg/plugin/physics2d/test/ -run '^$' -bench 'BenchmarkSnapshotTick' -benchtime=300x
-//	go test ./pkg/plugin/physics2d/test/ -run '^$' -bench 'BenchmarkSnapshotTick' -benchtime=1200x
-//
-// Measured 2026-08-02 on darwin/arm64, Apple M5 Max, go1.26.5. ns/op at 300x vs 1200x, worst case
-// of the six sub-benchmarks 2.0% apart:
-//
-//	sub-benchmark              300x       1200x     delta
-//	Bodies_1000/Rate_1000000    299.1 us   300.8 us  +0.6%
-//	Bodies_1000/Rate_50         314.3 us   319.3 us  +1.6%
-//	Bodies_1000/Rate_1         1069.4 us  1048.2 us  -2.0%
-//	Bodies_5000/Rate_1000000   1503.5 us  1517.9 us  +1.0%
-//	Bodies_5000/Rate_50        1606.7 us  1599.8 us  -0.4%
-//	Bodies_5000/Rate_1         5047.3 us  5039.7 us  -0.2%
+// BenchmarkSnapshotTick measures whole-tick cost across the production configuration matrix.
+// Rate 1_000_000 never snapshots (physics-only floor), Rate 50 matches production templates, and
+// Rate 1 snapshots every tick.
 func BenchmarkSnapshotTick(b *testing.B) {
 	for _, bodies := range []int{1000, 5000} {
 		for _, rate := range []uint32{1_000_000, 50, 1} {
@@ -221,130 +122,3 @@ func BenchmarkSnapshotTick(b *testing.B) {
 		}
 	}
 }
-
-// ---------------------------------------------------------------------------
-// BenchmarkSnapshotStore — the storage write path, network excluded.
-// ---------------------------------------------------------------------------
-
-// Each sub-benchmark measures every serialization step a snapshot tick performs before any network
-// I/O, so the shapes are directly comparable:
-//
-//	LegacyDoubleMarshal — the pre-optimization path: cardinal marshals the WorldState, the backend
-//	                      unmarshals it, rebuilds the envelope and marshals it again.
-//	SingleMarshal       — one marshal of the whole envelope, the intermediate step: the backend was
-//	                      handed a message and serialized it exactly once.
-//	Nop                 — the default storage type, handed bytes and doing nothing with them.
-//
-// Storage takes []byte and marshals nothing. The engine builds a graph with MessagePack component
-// payloads and marshals its protobuf envelope once. SingleMarshal measures only that final marshal,
-// not the graph construction or component encoding. For the full cost see BenchmarkSnapshotTick.
-//
-// Historical protobuf-payload measurements, 2026-08-02 on darwin/arm64, Apple M5 Max, go1.26.5:
-// five runs at -benchtime=200x, per-run LegacyDoubleMarshal minus SingleMarshal, median taken
-// across the five. Unlike a whole tick, each iteration here re-serializes one fixed envelope, so
-// the loop is comparable at any -benchtime; the repeats are only against machine noise.
-//
-//	bodies  snapshot bytes  legacy (median)  single (median)  saved per snapshot
-//	  1000         157_765         199.0 us          47.7 us    151 us (range 148-158)
-//	  5000         877_089         999.4 us         222.1 us    777 us (range 742-820)
-//
-// Allocation deltas do not vary run to run: at 5000 bodies 20105 -> 1 allocations and
-// 4_748_910 -> 884_737 B, i.e. 20104 allocations and 3.86 MB of garbage removed per snapshot.
-type legacyDoubleMarshalStorage struct {
-	sink []byte
-}
-
-func (d *legacyDoubleMarshalStorage) Store(_ context.Context, snap *cardinalv1.Snapshot) error {
-	// The caller used to marshal the world state and pass the bytes down.
-	data, err := proto.MarshalOptions{Deterministic: true}.Marshal(snap.GetWorldState())
-	if err != nil {
-		return err
-	}
-	// The backend then threw those bytes away and rebuilt the envelope from scratch.
-	var worldState cardinalv1.WorldState
-	if err := proto.Unmarshal(data, &worldState); err != nil {
-		return err
-	}
-
-	out, err := proto.Marshal(&cardinalv1.Snapshot{
-		TickHeight: snap.GetTickHeight(),
-		Timestamp:  snap.GetTimestamp(),
-		WorldState: &worldState,
-		Version:    snap.GetVersion(),
-	})
-	if err != nil {
-		return err
-	}
-
-	d.sink = out
-
-	return nil
-}
-
-// singleMarshalStorage reproduces what JetStreamStorage.Store and S3Storage.Store do before they
-// touch the network: marshal the envelope once.
-type singleMarshalStorage struct {
-	sink []byte
-}
-
-func (s *singleMarshalStorage) Store(_ context.Context, snap *cardinalv1.Snapshot) error {
-	data, err := proto.MarshalOptions{Deterministic: true}.Marshal(snap)
-	if err != nil {
-		return err
-	}
-
-	s.sink = data
-
-	return nil
-}
-
-func BenchmarkSnapshotStore(b *testing.B) {
-	ctx := context.Background()
-
-	for _, bodies := range []int{1000, 5000} {
-		snap := snapshotBenchEnvelope(b, bodies)
-
-		encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(snap)
-		if err != nil {
-			b.Fatal(err)
-		}
-
-		snapshotBytes := float64(len(encoded))
-
-		nop := snapshot.NewNopStorage()
-
-		stores := []struct {
-			name  string
-			store func(context.Context, *cardinalv1.Snapshot) error
-		}{
-			// Handed bytes the engine already encoded, exactly as production does, so this row is
-			// the free baseline it claims to be. Marshaling here instead would just re-measure
-			// SingleMarshal, and with proto.Marshal — which is not how the engine encodes.
-			{"Nop", func(ctx context.Context, s *cardinalv1.Snapshot) error {
-				return nop.Store(ctx, s.GetTickHeight(), encoded)
-			}},
-			{"SingleMarshal", (&singleMarshalStorage{}).Store},
-			{"LegacyDoubleMarshal", (&legacyDoubleMarshalStorage{}).Store},
-		}
-		for _, tc := range stores {
-			b.Run(fmt.Sprintf("Bodies_%d/%s", bodies, tc.name), func(b *testing.B) {
-				b.ReportAllocs()
-				b.ResetTimer()
-
-				for range b.N {
-					if err := tc.store(ctx, snap); err != nil {
-						b.Fatal(err)
-					}
-				}
-
-				b.ReportMetric(snapshotBytes, "snapshot_bytes")
-			})
-		}
-	}
-}
-
-type restingBodiesFixture struct {
-	run func(w *cardinal.World)
-}
-
-func (s *restingBodiesFixture) Run(w *cardinal.World) { s.run(w) }

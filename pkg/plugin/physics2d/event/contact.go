@@ -16,8 +16,7 @@ type FixtureFilterBits struct {
 
 // ContactEventPayload is shared data for all flushed contact/trigger events.
 // Entity/fixture ordering and how filter/manifold fields are filled can differ between a
-// normal step (live Box2D callbacks) and recovery after a world rebuild; see
-// internal/contact_flush.go.
+// normal step (live Box2D events) and recovery after a world rebuild; see internal/contacts.go.
 type ContactEventPayload struct {
 	FilterA     FixtureFilterBits `json:"filter_a"`
 	FilterB     FixtureFilterBits `json:"filter_b"`
@@ -60,13 +59,3 @@ type TriggerEndEvent struct {
 }
 
 func (TriggerEndEvent) Name() string { return "physics2d_trigger_end" }
-
-// ContactEventEmitter is the per-step sink for flushed physics contact/trigger events. The physics
-// step driver assigns an implementation (PhysicsRuntime.Emitter) before World.Step and calls
-// FlushBufferedContacts after the step.
-type ContactEventEmitter interface {
-	EmitContactBegin(ContactBeginEvent)
-	EmitContactEnd(ContactEndEvent)
-	EmitTriggerBegin(TriggerBeginEvent)
-	EmitTriggerEnd(TriggerEndEvent)
-}

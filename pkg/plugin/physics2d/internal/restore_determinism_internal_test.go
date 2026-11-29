@@ -8,6 +8,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
+	"github.com/stretchr/testify/require"
 )
 
 // Restore determinism: the same snapshot restored twice in the same configuration must
@@ -32,8 +33,8 @@ const (
 
 // restoreSnapshotEntries is a ground plane plus crates that settled and fell asleep,
 // as a snapshot would hold them (Awake=false, mirrored from the solver).
-func restoreSnapshotEntries() []PhysicsRebuildEntry {
-	box := func(hw, hh float64) ShapeSlice {
+func restoreSnapshotEntries() []physicsEntry {
+	box := func(hw, hh float64) shapeSlice {
 		return immutable.SliceOf(component.ColliderShape{
 			ShapeType: component.ShapeTypeBox, Density: 1, Friction: 0.6,
 			HalfExtents:  component.Vec2{X: hw, Y: hh},
@@ -41,22 +42,22 @@ func restoreSnapshotEntries() []PhysicsRebuildEntry {
 		})
 	}
 
-	out := []PhysicsRebuildEntry{{
-		EntityID:  1,
-		Transform: component.Transform2D{Position: component.Vec2{Y: -1}},
-		PhysicsBody: component.PhysicsBody2D{
+	out := []physicsEntry{{
+		entityID:  1,
+		transform: component.Transform2D{Position: component.Vec2{Y: -1}},
+		physicsBody: component.PhysicsBody2D{
 			BodyType: component.BodyTypeStatic, Active: true, Awake: true,
 			SleepingAllowed: true, GravityScale: 1, Shapes: box(40, 1),
 		},
 	}}
 	for i := range restoreCrateCount {
-		out = append(out, PhysicsRebuildEntry{
-			EntityID: restoreCrate0 + cardinal.EntityID(i),
-			Transform: component.Transform2D{
+		out = append(out, physicsEntry{
+			entityID: restoreCrate0 + cardinal.EntityID(i),
+			transform: component.Transform2D{
 				Position: component.Vec2{X: float64(i)*0.35 - 0.4, Y: 0.5 + float64(i)*1.05},
 				Rotation: float64(i) * 0.11,
 			},
-			PhysicsBody: component.PhysicsBody2D{
+			physicsBody: component.PhysicsBody2D{
 				BodyType: component.BodyTypeDynamic, Active: true,
 				Awake:           false,
 				SleepingAllowed: true, GravityScale: 1, Shapes: box(0.5, 0.5),
@@ -81,30 +82,37 @@ func restoreBaseline() component.ActiveContacts {
 	return component.ActiveContacts{Pairs: immutable.SliceOf(pairs...)}
 }
 
-// restoreAndFingerprint runs the real restore path — FullRebuildFromECS,
-// LoadActiveContactsFromComponent, then steps — and returns every crate's exact pose.
+// restoreAndFingerprint runs the real restore path — fullRebuildFromECS,
+// loadActiveContactsFromComponent, then steps — and returns every crate's exact pose.
+// The first stepWorld runs wakePersistedContactEntities and clears needsRebuildDiff so the
+// remaining ticks exercise normal sleep/wake dynamics rather than re-waking every tick.
 func restoreAndFingerprint(t *testing.T, steps int) string {
 	t.Helper()
 
 	g := component.Vec2{Y: restoreGravity}
 
 	rt := NewRuntime(g, 1.0/60.0, 4, 0)
-	if err := rt.FullRebuildFromECS(g, restoreSnapshotEntries()); err != nil {
-		t.Fatalf("rebuild: %v", err)
-	}
+	require.NoError(t, rt.fullRebuildFromECS(restoreSnapshotEntries()))
 
-	rt.LoadActiveContactsFromComponent(restoreBaseline())
+	rt.loadActiveContactsFromComponent(restoreBaseline())
+	require.True(t, rt.needsRebuildDiff, "rebuild should arm needsRebuildDiff for the first step")
 
-	for range steps {
-		rt.Step() // the first call runs wakePersistedContactEntities
+	for i := range steps {
+		wasDiff := rt.stepWorld()
+		if i == 0 {
+			require.True(t, wasDiff, "first step after rebuild must run wake + rebuild diff")
+			require.False(t, rt.needsRebuildDiff, "needsRebuildDiff must clear after the first post-rebuild step")
+		} else {
+			require.False(t, wasDiff, "later ticks must run normal sleep/wake steps without re-waking")
+		}
 	}
 
 	var fp strings.Builder
 
 	for i := range restoreCrateCount {
-		bodyID := rt.Bodies[restoreCrate0+cardinal.EntityID(i)]
-		p := rt.World.BodyPosition(bodyID)
-		r := rt.World.BodyRotation(bodyID)
+		bodyID := rt.bodies[restoreCrate0+cardinal.EntityID(i)].bodyID
+		p := rt.world.BodyPosition(bodyID)
+		r := rt.world.BodyRotation(bodyID)
 		fmt.Fprintf(&fp, "%.17g,%.17g,%.17g,%.17g;", p.X, p.Y, r.C, r.S)
 	}
 

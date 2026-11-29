@@ -1,80 +1,88 @@
 package physics2d_test
 
 import (
-	"reflect"
 	"testing"
-	"time"
-	"unsafe"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	physics "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
-	phycomp "github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
-	"github.com/stretchr/testify/require"
 )
 
-// makeWorld creates a Cardinal world at 60 Hz with the physics plugin installed, returning the
-// world and the registered plugin instance (queries and Reset are methods on it).
-// World gravity is set from gravity; plugin tick rate matches the world tick rate.
-// Workers stays at the serial default (0); use makeWorldWorkers for a parallel world.
-func makeWorld(t *testing.T, gravity physics.Vec2) (*cardinal.World, *physics.Plugin) {
-	t.Helper()
-	return makeWorldWorkers(t, gravity, 0)
+// funcSystem adapts a plain function to cardinal.System for test setups.
+type funcSystem func(w *cardinal.World)
+
+func (f funcSystem) Run(w *cardinal.World) { f(w) }
+
+type harnessTag struct {
+	Role string `json:"role"`
 }
 
-// makeWorldWorkers is makeWorld with an explicit physics.Config.Workers value
-// (box2d.WorldDef.WorkerCount; results are byte-identical for every value).
-func makeWorldWorkers(t *testing.T, gravity physics.Vec2, workers int) (*cardinal.World, *physics.Plugin) {
-	t.Helper()
-	w := newWorld(t)
-	w.RegisterComponent[harnessTag]()
+func (harnessTag) Name() string { return "physics2d_e2e_harness_tag" }
 
-	p := physics.NewPlugin(physics.Config{
-		Gravity:  gravity,
-		TickRate: 60,
-		Workers:  workers,
-	})
-	w.RegisterPlugin(p)
-
-	return w, p
+type spawnArchetype struct {
+	Tag harnessTag
+	T   physics.Transform2D
+	V   physics.Velocity2D
+	PB  physics.PhysicsBody2D
 }
 
-// newWorld creates a Cardinal world at 60 Hz with no plugin installed.
-func newWorld(t *testing.T) *cardinal.World {
+// makeWorld creates a Cardinal TestWorld at 60 Hz with the physics plugin registered (serial
+// Workers: 0), runs setup (if non-nil) after registering the plugin, and runs Init systems.
+func makeWorld(
+	t *testing.T,
+	gravity physics.Vec2,
+	setup func(w *cardinal.World, p *physics.Plugin),
+) (*cardinal.TestWorld, *physics.Plugin) {
+	t.Helper()
+	return makeWorldWorkers(t, gravity, 0, setup)
+}
+
+// makeWorldWorkers is makeWorld with an explicit physics.Config.Workers value.
+func makeWorldWorkers(
+	t *testing.T,
+	gravity physics.Vec2,
+	workers int,
+	setup func(w *cardinal.World, p *physics.Plugin),
+) (*cardinal.TestWorld, *physics.Plugin) {
 	t.Helper()
 
-	debug := true
-	w, err := cardinal.NewWorld(cardinal.WorldOptions{
-		Project:             "wb-test",
-		ShardID:             "0",
-		TickRate:            60,
-		SnapshotStorageType: snapshot.StorageTypeNop,
-		SnapshotRate:        1_000_000,
-		Debug:               &debug,
-	})
-	require.NoError(t, err)
+	var p *physics.Plugin
 
-	return w
+	tw := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+		w.RegisterComponent[harnessTag]()
+
+		p = physics.NewPlugin(physics.Config{
+			Gravity:  gravity,
+			TickRate: 60,
+			Workers:  workers,
+		})
+		w.RegisterPlugin(p)
+
+		if setup != nil {
+			setup(w, p)
+		}
+	})
+
+	return tw, p
 }
 
 // newRigid returns a PhysicsBody2D with Active/Awake/SleepingAllowed true and GravityScale 1.
 func newRigid(bodyType physics.BodyType, shapes ...physics.ColliderShape) physics.PhysicsBody2D {
-	return phycomp.NewPhysicsBody2D(bodyType, shapes...)
+	return physics.NewPhysicsBody2D(bodyType, shapes...)
 }
 
-// newRigidNoGravity is like newRigid but GravityScale 0 (e.g. zero-gravity scene bodies).
+// newRigidNoGravity is like newRigid with GravityScale 0.
 func newRigidNoGravity(bodyType physics.BodyType, shapes ...physics.ColliderShape) physics.PhysicsBody2D {
-	r := phycomp.NewPhysicsBody2D(bodyType, shapes...)
+	r := physics.NewPhysicsBody2D(bodyType, shapes...)
 	r.GravityScale = 0
 
 	return r
 }
 
-func tickN(t *testing.T, w *cardinal.World, n int) {
+func tickN(t *testing.T, w *cardinal.TestWorld, n int) {
 	t.Helper()
 
 	for i := range n {
-		w.Tick(time.Unix(int64(i), 0))
+		w.Tick()
 
 		if t.Failed() {
 			t.Fatalf("failed at tick %d", i)
@@ -108,25 +116,4 @@ const epsilon = 0.001
 
 func pairHas(a, b, x, y cardinal.EntityID) bool {
 	return (a == x && b == y) || (a == y && b == x)
-}
-
-// initCardinalECS runs the same step as the shard loop before the first Tick: build ECS schedules
-// and run Init-hook systems. [ecs.World.Tick] asserts initialized; physics2d_test cannot import
-// cardinal/internal/ecs, so we call Init via reflection on Cardinal's embedded *ecs.World.
-func initCardinalECS(w *cardinal.World) {
-	v := reflect.ValueOf(w).Elem()
-
-	f := v.FieldByName("world")
-	if !f.IsValid() {
-		panic("cardinal.World: missing embedded ecs world field")
-	}
-
-	inner := reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem()
-
-	m := inner.MethodByName("Init")
-	if !m.IsValid() {
-		panic("ecs.World: missing Init method")
-	}
-
-	m.Call(nil)
 }

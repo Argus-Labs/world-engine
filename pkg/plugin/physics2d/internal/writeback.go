@@ -6,40 +6,27 @@ import (
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 )
 
-// WritebackEntry holds the entity needed to write Box2D results back to components.
-type WritebackEntry struct {
-	Entity cardinal.Entity
-}
-
-// WritebackFromStepResults reads post-step positions, rotations, velocities, and awake state
-// from the Box2D world and writes them into the corresponding ECS Transform2D, Velocity2D,
-// and PhysicsBody2D components. It also updates the shadow state so the next ReconcileFromECS
-// tick sees no diff for these values.
+// writeback reads post-step positions, rotations, velocities, and awake state from Box2D and
+// writes them into ECS Transform2D, Velocity2D, and PhysicsBody2D, updating each tracked body's
+// shadow so the next reconcile sees no diff.
 //
-// Iteration is driven by entries (ECS iteration order, EntityID-sorted), never by the
-// runtime's Go maps, so the write order is deterministic.
+// Iteration is driven by entities (ECS iteration order), never by Go maps, so write order is
+// deterministic. Writeback applies to dynamic and kinematic bodies only: static bodies never move
+// and manual bodies are ECS-owned. Entities whose reconcile failed in the most recent pass are
+// skipped so their pending ECS edits survive for the next attempt.
 //
-// Writeback applies to dynamic and kinematic bodies only. Static bodies never move.
-// Manual bodies (ECS BodyTypeManual) are skipped because ECS/gameplay code owns their
-// position. Since both BodyTypeKinematic and BodyTypeManual map to Box2D kinematic bodies,
-// the ECS body type is checked rather than the Box2D body type.
-//
-// Entities whose reconcile failed in the most recent pass are also skipped, so their pending
-// ECS edits survive for the next reconcile attempt.
-//
-// Awake is mirrored back on change so the component tracks solver sleep state instead of
-// freezing at its creation value. Disabled bodies are skipped: IsBodyAwake reads false for
-// them, which is disablement, not sleep.
-func (rt *Runtime) WritebackFromStepResults(entries []WritebackEntry) {
-	if rt.World == nil {
+// Awake is mirrored back on change so the component tracks solver sleep state instead of freezing
+// at its creation value. Disabled bodies are skipped because IsBodyAwake reads false for them due
+// to disablement rather than sleep.
+func (rt *Runtime) writeback(entities func(yield func(cardinal.Entity) bool)) {
+	if rt.world == nil {
 		return
 	}
 
-	for i := range entries {
-		e := &entries[i]
-		id := e.Entity.ID()
+	for entity := range entities {
+		id := entity.ID()
 
-		bodyID, ok := rt.Bodies[id]
+		tb, ok := rt.bodies[id]
 		if !ok {
 			continue
 		}
@@ -48,16 +35,17 @@ func (rt *Runtime) WritebackFromStepResults(entries []WritebackEntry) {
 			continue
 		}
 
-		pb := e.Entity.Get[component.PhysicsBody2D]()
+		pb := entity.Get[component.PhysicsBody2D]()
 		if pb.BodyType == component.BodyTypeStatic || pb.BodyType == component.BodyTypeManual {
 			continue
 		}
 
-		pos := rt.World.BodyPosition(bodyID)
-		angle := box2d.RotGetAngle(rt.World.BodyRotation(bodyID))
-		lv := rt.World.BodyLinearVelocity(bodyID)
-		av := rt.World.BodyAngularVelocity(bodyID)
-		awake := rt.World.IsBodyAwake(bodyID)
+		bodyID := tb.bodyID
+		pos := rt.world.BodyPosition(bodyID)
+		angle := box2d.RotGetAngle(rt.world.BodyRotation(bodyID))
+		lv := rt.world.BodyLinearVelocity(bodyID)
+		av := rt.world.BodyAngularVelocity(bodyID)
+		awake := rt.world.IsBodyAwake(bodyID)
 
 		t := component.Transform2D{
 			Position: component.Vec2{X: pos.X, Y: pos.Y},
@@ -68,24 +56,19 @@ func (rt *Runtime) WritebackFromStepResults(entries []WritebackEntry) {
 			Angular: av,
 		}
 
-		e.Entity.Set(t)
-		e.Entity.Set(v)
+		entity.Set(t)
+		entity.Set(v)
 
 		if pb.Active && pb.Awake != awake {
 			pb.Awake = awake
-			e.Entity.Set(pb)
+			entity.Set(pb)
 		}
 
-		// Update shadow so ReconcileFromECS sees no diff for these fields next tick.
-		if shadow, exists := rt.Shadow[id]; exists {
-			shadow.Transform = t
+		tb.shadow.transform = t
+		tb.shadow.velocity = v
 
-			shadow.Velocity = v
-			if pb.Active {
-				shadow.PhysicsBody.Awake = awake
-			}
-
-			rt.Shadow[id] = shadow
+		if pb.Active {
+			tb.shadow.physicsBody.Awake = awake
 		}
 	}
 }

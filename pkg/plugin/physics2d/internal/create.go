@@ -6,133 +6,109 @@ import (
 	"math"
 
 	"github.com/argus-labs/world-engine/pkg/box2d"
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 )
 
-// CreateBody creates a body in this runtime's Box2D world. It does not attach shapes;
-// use AttachColliderFixtures next.
-func (rt *Runtime) CreateBody(
-	entityID cardinal.EntityID,
-	transform component.Transform2D,
-	velocity component.Velocity2D,
-	pb component.PhysicsBody2D,
-) error {
-	if rt.World == nil {
-		return errors.New("physics2d: world does not exist")
+// validateEntry validates all three authoritative physics components of an ECS entry once.
+func validateEntry(e physicsEntry) error {
+	if err := e.transform.Validate(); err != nil {
+		return fmt.Errorf("transform: %w", err)
 	}
 
-	if _, exists := rt.Bodies[entityID]; exists {
-		return errors.New("physics2d: CreateBody failed (entity already has a body)")
+	if err := e.velocity.Validate(); err != nil {
+		return fmt.Errorf("velocity: %w", err)
 	}
 
-	if err := transform.Validate(); err != nil {
-		return fmt.Errorf("physics2d: transform: %w", err)
+	if err := e.physicsBody.Validate(); err != nil {
+		return fmt.Errorf("physics_body: %w", err)
 	}
 
-	if err := velocity.Validate(); err != nil {
-		return fmt.Errorf("physics2d: velocity: %w", err)
+	return nil
+}
+
+// effectiveBox2DVelocity returns the linear and angular velocities Box2D should hold for an entity.
+// Static and Manual bodies always have zero velocity in Box2D (ECS Velocity2D is gameplay
+// bookkeeping for them). FixedRotation bodies always have zero angular velocity in Box2D; Box2D's
+// angular lock only prevents torques from generating spin while still integrating an explicit
+// value. ECS Velocity2D.Angular is preserved as a gameplay value; if FixedRotation is later
+// disabled, the reconciler applies it naturally.
+func effectiveBox2DVelocity(pb component.PhysicsBody2D, vel component.Velocity2D) (box2d.Vec2, float64) {
+	if pb.BodyType == component.BodyTypeStatic || pb.BodyType == component.BodyTypeManual {
+		return box2d.Vec2{}, 0
 	}
 
-	if err := pb.Validate(); err != nil {
-		return fmt.Errorf("physics2d: physics_body: %w", err)
-	}
-
-	// Manual bodies have zero velocity in Box2D; ECS Velocity2D is a gameplay concept for them.
-	// FixedRotation bodies have zero angular velocity in Box2D; Box2D's FixedRotation flag
-	// only prevents torques from generating angular velocity but still integrates any explicit
-	// value. Zeroing matches Box2D's own SetFixedRotation() behavior and standard engine
-	// practice (Unity freezeRotation, Godot lock_rotation). ECS Velocity2D.Angular is
-	// preserved as a gameplay concept; if FixedRotation is later disabled, the ECS angular
-	// velocity is naturally applied via the reconciler.
-	vx, vy, av := velocity.Linear.X, velocity.Linear.Y, velocity.Angular
-	if pb.BodyType == component.BodyTypeManual {
-		vx, vy, av = 0, 0, 0
-	} else if pb.FixedRotation {
+	av := vel.Angular
+	if pb.FixedRotation {
 		av = 0
 	}
 
+	return box2d.Vec2{X: vel.Linear.X, Y: vel.Linear.Y}, av
+}
+
+// createBodyWithCollider validates e, creates its Box2D body, attaches all collider shapes, and
+// records the trackedBody entry. If shape attachment fails, the newly created body is destroyed
+// and rt.bodies is left unchanged.
+func (rt *Runtime) createBodyWithCollider(e physicsEntry) error {
+	if rt.world == nil {
+		return errors.New("world does not exist")
+	}
+
+	if _, exists := rt.bodies[e.entityID]; exists {
+		return errors.New("entity already has a body")
+	}
+
+	if err := validateEntry(e); err != nil {
+		return err
+	}
+
+	pb := e.physicsBody
+	linVel, angVel := effectiveBox2DVelocity(pb, e.velocity)
+
 	def := box2d.DefaultBodyDef()
 	def.Type = mapBodyType(pb.BodyType)
-	def.Position = box2d.Vec2{X: transform.Position.X, Y: transform.Position.Y}
-	def.Rotation = box2d.MakeRot(transform.Rotation)
-	def.LinearVelocity = box2d.Vec2{X: vx, Y: vy}
-	def.AngularVelocity = av
+	def.Position = box2d.Vec2{X: e.transform.Position.X, Y: e.transform.Position.Y}
+	def.Rotation = box2d.MakeRot(e.transform.Rotation)
+	def.LinearVelocity = linVel
+	def.AngularVelocity = angVel
 	def.LinearDamping = pb.LinearDamping
 	def.AngularDamping = pb.AngularDamping
 	def.GravityScale = pb.GravityScale
-	def.UserData = uint64(entityID)
+	def.UserData = uint64(e.entityID)
 	def.EnableSleep = pb.SleepingAllowed
 	def.IsAwake = pb.Awake
 	def.MotionLocks.AngularZ = pb.FixedRotation
 	def.IsBullet = pb.Bullet
 	def.IsEnabled = pb.Active
 
-	rt.Bodies[entityID] = rt.World.CreateBody(&def)
-
-	return nil
-}
-
-// AttachColliderFixtures creates one shape per ColliderShape on the body identified
-// by entityID. shapeIndex is the index i in shapes. Local offsets and rotations are
-// applied so geometry defined in shape space is placed correctly in body space.
-func (rt *Runtime) AttachColliderFixtures(entityID cardinal.EntityID, shapes ShapeSlice) error {
-	if shapes.Len() == 0 {
-		return errors.New("physics2d: collider has no shapes")
+	bodyID := rt.world.CreateBody(&def)
+	tb := &trackedBody{
+		bodyID: bodyID,
+		shadow: newShadowState(e.transform, e.velocity, pb),
 	}
 
-	for i, sh := range shapes.All() {
-		if err := sh.Validate(); err != nil {
-			return fmt.Errorf("physics2d: shapes[%d]: %w", i, err)
-		}
-	}
-
-	for i, sh := range shapes.All() {
-		if err := rt.attachShape(entityID, i, sh); err != nil {
-			return fmt.Errorf("physics2d: shapes[%d]: %w", i, err)
-		}
-	}
-
-	return nil
-}
-
-// CreateBodyWithCollider creates a body and attaches all shapes. If shape attachment
-// fails, the body is destroyed and an error is returned.
-func (rt *Runtime) CreateBodyWithCollider(
-	entityID cardinal.EntityID,
-	transform component.Transform2D,
-	velocity component.Velocity2D,
-	pb component.PhysicsBody2D,
-) error {
-	if err := rt.CreateBody(entityID, transform, velocity, pb); err != nil {
+	if err := rt.attachColliderFixtures(tb, pb.Shapes); err != nil {
+		rt.world.DestroyBody(bodyID)
 		return err
 	}
 
-	if err := rt.AttachColliderFixtures(entityID, pb.Shapes); err != nil {
-		rt.DestroyEntityBody(entityID)
-		return err
+	rt.bodies[e.entityID] = tb
+
+	return nil
+}
+
+// attachColliderFixtures attaches all pre-validated shapes in shapes to tb's body.
+func (rt *Runtime) attachColliderFixtures(tb *trackedBody, shapes shapeSlice) error {
+	for i, sh := range shapes.All() {
+		if err := rt.attachShape(tb, i, sh); err != nil {
+			return fmt.Errorf("shapes[%d]: %w", i, err)
+		}
 	}
 
 	return nil
 }
 
-// DestroyEntityBody destroys the Box2D body for entityID (with all attached shapes and
-// chains) and clears the runtime's body/shape/chain tracking for it. No-op when the entity
-// has no body.
-func (rt *Runtime) DestroyEntityBody(entityID cardinal.EntityID) {
-	bodyID, ok := rt.Bodies[entityID]
-	if !ok || rt.World == nil {
-		return
-	}
-
-	rt.World.DestroyBody(bodyID)
-	delete(rt.Bodies, entityID)
-	delete(rt.Shapes, entityID)
-	delete(rt.Chains, entityID)
-}
-
-// mapBodyType maps ECS BodyType to Box2D body types. Manual maps to kinematic
-// (same historical mapping as the CGO bridge).
+// mapBodyType maps ECS BodyType to Box2D body types. Manual maps to kinematic (ECS owns pose and
+// writeback is skipped).
 func mapBodyType(t component.BodyType) box2d.BodyType {
 	switch t {
 	case component.BodyTypeStatic:
@@ -142,13 +118,13 @@ func mapBodyType(t component.BodyType) box2d.BodyType {
 	case component.BodyTypeKinematic, component.BodyTypeManual:
 		return box2d.KinematicBody
 	default:
-		return box2d.StaticBody // static fallback
+		return box2d.StaticBody
 	}
 }
 
-// makeShapeDef builds the common shape definition. Mirrors the CGO bridge, which enabled
-// sensor and contact events on every shape (Box2D ignores EnableContactEvents on sensors,
-// and requires EnableSensorEvents on both the sensor and the visitor shape).
+// makeShapeDef builds the common Box2D shape definition. Sensor and contact events are enabled on
+// every shape (Box2D ignores EnableContactEvents on sensors and requires EnableSensorEvents on
+// both the sensor and the visitor).
 func makeShapeDef(shapeIndex int, sh component.ColliderShape) box2d.ShapeDef {
 	def := box2d.DefaultShapeDef()
 	def.UserData = uint64(uint32(shapeIndex)) //nolint:gosec // shape index is small and non-negative
@@ -165,30 +141,24 @@ func makeShapeDef(shapeIndex int, sh component.ColliderShape) box2d.ShapeDef {
 	return def
 }
 
-// registerShape stores a shape id at collider slot shapeIndex, growing the per-entity slot
-// slice with null sentinels as needed (chain slots stay null).
-func (rt *Runtime) registerShape(entityID cardinal.EntityID, shapeIndex int, sid box2d.ShapeID) {
-	slots := rt.Shapes[entityID]
-	for len(slots) <= shapeIndex {
-		slots = append(slots, box2d.ShapeID{})
+// registerShape stores sid at collider slot shapeIndex, padding earlier slots with null sentinels.
+func (tb *trackedBody) registerShape(shapeIndex int, sid box2d.ShapeID) {
+	for len(tb.shapes) <= shapeIndex {
+		tb.shapes = append(tb.shapes, box2d.ShapeID{})
 	}
 
-	slots[shapeIndex] = sid
-	rt.Shapes[entityID] = slots
+	tb.shapes[shapeIndex] = sid
 }
 
-// attachShape dispatches to the appropriate Box2D shape constructor based on shape type.
+// attachShape dispatches to the Box2D shape constructor matching sh.ShapeType.
 //
 //nolint:funlen // Keep all shape types in one function.
 func (rt *Runtime) attachShape(
-	entityID cardinal.EntityID,
+	tb *trackedBody,
 	shapeIndex int,
 	sh component.ColliderShape,
 ) error {
-	bodyID, ok := rt.Bodies[entityID]
-	if !ok {
-		return errors.New("physics2d: body does not exist")
-	}
+	bodyID := tb.bodyID
 
 	switch sh.ShapeType {
 	case component.ShapeTypeCircle:
@@ -197,14 +167,14 @@ func (rt *Runtime) attachShape(
 			Center: box2d.Vec2{X: sh.LocalOffset.X, Y: sh.LocalOffset.Y},
 			Radius: sh.Radius,
 		}
-		rt.registerShape(entityID, shapeIndex, rt.World.CreateCircleShape(bodyID, &def, &circle))
+		tb.registerShape(shapeIndex, rt.world.CreateCircleShape(bodyID, &def, &circle))
 
 	case component.ShapeTypeBox:
 		def := makeShapeDef(shapeIndex, sh)
 		center := box2d.Vec2{X: sh.LocalOffset.X, Y: sh.LocalOffset.Y}
 		rot := box2d.MakeRot(sh.LocalRotation)
 		polygon := box2d.MakeOffsetBox(sh.HalfExtents.X, sh.HalfExtents.Y, center, rot)
-		rt.registerShape(entityID, shapeIndex, rt.World.CreatePolygonShape(bodyID, &def, &polygon))
+		tb.registerShape(shapeIndex, rt.world.CreatePolygonShape(bodyID, &def, &polygon))
 
 	case component.ShapeTypeConvexPolygon:
 		src := sh.PolygonVertices()
@@ -220,12 +190,12 @@ func (rt *Runtime) attachShape(
 
 		hull := box2d.ComputeHull(verts)
 		if hull.Count == 0 {
-			return errors.New("AddPolygonShape failed") // degenerate polygon
+			return errors.New("AddPolygonShape failed")
 		}
 
 		def := makeShapeDef(shapeIndex, sh)
 		polygon := box2d.MakePolygon(&hull, 0)
-		rt.registerShape(entityID, shapeIndex, rt.World.CreatePolygonShape(bodyID, &def, &polygon))
+		tb.registerShape(shapeIndex, rt.world.CreatePolygonShape(bodyID, &def, &polygon))
 
 	case component.ShapeTypeStaticChain, component.ShapeTypeStaticChainLoop:
 		pts := make([]box2d.Vec2, 0, sh.ChainPoints.Len())
@@ -245,11 +215,10 @@ func (rt *Runtime) attachShape(
 		def.Filter.CategoryBits = sh.CategoryBits
 		def.Filter.MaskBits = sh.MaskBits
 		def.Filter.GroupIndex = int(sh.GroupIndex)
-		chainID := rt.World.CreateChain(bodyID, &def)
-		rt.Chains[entityID] = append(rt.Chains[entityID], chainID)
-		// Chain slots keep a null ShapeID: mutable per-shape setters skip them, matching
-		// the CGO bridge (chains were not registered in its shapes[] array either).
-		rt.registerShape(entityID, shapeIndex, box2d.ShapeID{})
+		chainID := rt.world.CreateChain(bodyID, &def)
+		tb.chains = append(tb.chains, chainID)
+		// Chain slots keep a null ShapeID so per-shape mutable setters skip them.
+		tb.registerShape(shapeIndex, box2d.ShapeID{})
 
 	case component.ShapeTypeEdge:
 		v1 := shapePointToBodySpace(sh.EdgeVertices[0], sh.LocalOffset, sh.LocalRotation)
@@ -259,7 +228,7 @@ func (rt *Runtime) attachShape(
 			Point1: box2d.Vec2{X: v1.X, Y: v1.Y},
 			Point2: box2d.Vec2{X: v2.X, Y: v2.Y},
 		}
-		rt.registerShape(entityID, shapeIndex, rt.World.CreateSegmentShape(bodyID, &def, &segment))
+		tb.registerShape(shapeIndex, rt.world.CreateSegmentShape(bodyID, &def, &segment))
 
 	case component.ShapeTypeCapsule:
 		c1 := shapePointToBodySpace(sh.CapsuleCenter1, sh.LocalOffset, sh.LocalRotation)
@@ -270,7 +239,7 @@ func (rt *Runtime) attachShape(
 			Center2: box2d.Vec2{X: c2.X, Y: c2.Y},
 			Radius:  sh.Radius,
 		}
-		rt.registerShape(entityID, shapeIndex, rt.World.CreateCapsuleShape(bodyID, &def, &capsule))
+		tb.registerShape(shapeIndex, rt.world.CreateCapsuleShape(bodyID, &def, &capsule))
 
 	default:
 		return fmt.Errorf("unknown shape_type %d", sh.ShapeType)
@@ -289,34 +258,26 @@ func shapePointToBodySpace(p, offset component.Vec2, localRot float64) component
 	return component.Vec2{X: rx + offset.X, Y: ry + offset.Y}
 }
 
-// destroyAllShapesForEntity destroys every non-chain shape and every chain on the entity's
-// body, then recomputes mass. Mirrors the CGO bridge's bridge_destroy_all_shapes: chains are
-// destroyed first (chain destruction frees its segment shapes), then remaining shapes are
-// enumerated from the body itself.
-func (rt *Runtime) destroyAllShapesForEntity(entityID cardinal.EntityID) {
-	bodyID, ok := rt.Bodies[entityID]
-	if !ok {
-		return
+// destroyAllShapes destroys every chain and non-chain shape on tb's body, then recomputes mass.
+// Chains are destroyed first so their segment shapes are freed before enumerating remaining shapes.
+func (rt *Runtime) destroyAllShapes(tb *trackedBody) {
+	for _, chainID := range tb.chains {
+		rt.world.DestroyChain(chainID)
 	}
 
-	for _, chainID := range rt.Chains[entityID] {
-		rt.World.DestroyChain(chainID)
-	}
+	tb.chains = nil
 
-	delete(rt.Chains, entityID)
-
-	count := rt.World.BodyShapeCount(bodyID)
+	count := rt.world.BodyShapeCount(tb.bodyID)
 	if count > 0 {
 		sids := make([]box2d.ShapeID, count)
 
-		got := rt.World.BodyShapes(bodyID, sids)
+		got := rt.world.BodyShapes(tb.bodyID, sids)
 		for i := range got {
-			rt.World.DestroyShape(sids[i], false)
+			rt.world.DestroyShape(sids[i], false)
 		}
 	}
 
-	delete(rt.Shapes, entityID)
+	tb.shapes = nil
 
-	// Recalculate mass after removing all shapes.
-	rt.World.ApplyBodyMassFromShapes(bodyID)
+	rt.world.ApplyBodyMassFromShapes(tb.bodyID)
 }

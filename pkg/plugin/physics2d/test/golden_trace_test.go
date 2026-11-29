@@ -177,9 +177,6 @@ func runGoldenScenario(t *testing.T, sc goldenScenario) goldenTrace {
 func runGoldenScenarioWorkers(t *testing.T, sc goldenScenario, workers int) goldenTrace {
 	t.Helper()
 
-	w, p := makeWorldWorkers(t, sc.gravity, workers)
-	sc.setup(w)
-
 	trace := goldenTrace{
 		Scenario:  sc.name,
 		TickCount: sc.tickCount,
@@ -189,67 +186,70 @@ func runGoldenScenarioWorkers(t *testing.T, sc goldenScenario, workers int) gold
 	}
 	lastTick := sc.tickCount - 1
 
-	// Single PostUpdate recorder: it runs after the physics pipeline (PreUpdate) so it observes
-	// the post-step ECS writeback and this tick's flushed contact events.
-	w.RegisterSystem(&goldenEventsSystem{run: func(w *cardinal.World) {
-		tick := int(w.TickHeight())
+	w, _ := makeWorldWorkers(t, sc.gravity, workers, func(w *cardinal.World, p *physics.Plugin) {
+		sc.setup(w)
 
-		// Events: every tick. Kind order is fixed by this harness; order within a kind is the
-		// backend's emission order.
-		for e := range w.SystemEvents[physics.ContactBeginEvent]() {
-			trace.Events = append(trace.Events, goldenEventOf(tick, "contact_begin", false, e.ContactEventPayload))
-		}
+		// Single PostUpdate recorder: it runs after the physics pipeline (PreUpdate) so it observes
+		// the post-step ECS writeback and this tick's flushed contact events.
+		w.RegisterSystem(funcSystem(func(w *cardinal.World) {
+			tick := int(w.TickHeight())
 
-		for e := range w.SystemEvents[physics.ContactEndEvent]() {
-			trace.Events = append(trace.Events, goldenEventOf(tick, "contact_end", false, e.ContactEventPayload))
-		}
-
-		for e := range w.SystemEvents[physics.TriggerBeginEvent]() {
-			trace.Events = append(trace.Events, goldenEventOf(tick, "trigger_begin", true, e.ContactEventPayload))
-		}
-
-		for e := range w.SystemEvents[physics.TriggerEndEvent]() {
-			trace.Events = append(trace.Events, goldenEventOf(tick, "trigger_end", true, e.ContactEventPayload))
-		}
-
-		// Body state: reduced cadence plus the final tick.
-		if tick%goldenSampleEvery == 0 || tick == lastTick {
-			bodies := []goldenBody{}
-
-			for row := range w.Exact[spawnArchetype]().Iter() {
-				eid := row.ID()
-				tr := row.Get[physics.Transform2D]()
-				vel := row.Get[physics.Velocity2D]()
-				bodies = append(bodies, goldenBody{
-					Entity:   uint32(eid),
-					Role:     row.Get[harnessTag]().Role,
-					PosX:     goldenFloat(tr.Position.X),
-					PosY:     goldenFloat(tr.Position.Y),
-					Rotation: goldenFloat(tr.Rotation),
-					VelX:     goldenFloat(vel.Linear.X),
-					VelY:     goldenFloat(vel.Linear.Y),
-					AngVel:   goldenFloat(vel.Angular),
-				})
+			// Events: every tick. Kind order is fixed by this harness; order within a kind is the
+			// backend's emission order.
+			for e := range w.SystemEvents[physics.ContactBeginEvent]() {
+				trace.Events = append(trace.Events, goldenEventOf(tick, "contact_begin", false, e.ContactEventPayload))
 			}
 
-			slices.SortFunc(bodies, func(a, b goldenBody) int { return cmp.Compare(a.Entity, b.Entity) })
-			trace.Frames = append(trace.Frames, goldenFrame{Tick: tick, Bodies: bodies})
-		}
+			for e := range w.SystemEvents[physics.ContactEndEvent]() {
+				trace.Events = append(trace.Events, goldenEventOf(tick, "contact_end", false, e.ContactEventPayload))
+			}
 
-		// Queries: scenario-controlled cadence.
-		if sc.queries != nil {
-			for _, q := range sc.queries(p, tick) {
-				q.Tick = tick
-				if q.Hits == nil {
-					q.Hits = []goldenQueryHit{}
+			for e := range w.SystemEvents[physics.TriggerBeginEvent]() {
+				trace.Events = append(trace.Events, goldenEventOf(tick, "trigger_begin", true, e.ContactEventPayload))
+			}
+
+			for e := range w.SystemEvents[physics.TriggerEndEvent]() {
+				trace.Events = append(trace.Events, goldenEventOf(tick, "trigger_end", true, e.ContactEventPayload))
+			}
+
+			// Body state: reduced cadence plus the final tick.
+			if tick%goldenSampleEvery == 0 || tick == lastTick {
+				bodies := []goldenBody{}
+
+				for row := range w.Exact[spawnArchetype]().Iter() {
+					eid := row.ID()
+					tr := row.Get[physics.Transform2D]()
+					vel := row.Get[physics.Velocity2D]()
+					bodies = append(bodies, goldenBody{
+						Entity:   uint32(eid),
+						Role:     row.Get[harnessTag]().Role,
+						PosX:     goldenFloat(tr.Position.X),
+						PosY:     goldenFloat(tr.Position.Y),
+						Rotation: goldenFloat(tr.Rotation),
+						VelX:     goldenFloat(vel.Linear.X),
+						VelY:     goldenFloat(vel.Linear.Y),
+						AngVel:   goldenFloat(vel.Angular),
+					})
 				}
 
-				trace.Queries = append(trace.Queries, q)
+				slices.SortFunc(bodies, func(a, b goldenBody) int { return cmp.Compare(a.Entity, b.Entity) })
+				trace.Frames = append(trace.Frames, goldenFrame{Tick: tick, Bodies: bodies})
 			}
-		}
-	}}, cardinal.WithPhase(cardinal.PostUpdate))
 
-	initCardinalECS(w)
+			// Queries: scenario-controlled cadence.
+			if sc.queries != nil {
+				for _, q := range sc.queries(p, tick) {
+					q.Tick = tick
+					if q.Hits == nil {
+						q.Hits = []goldenQueryHit{}
+					}
+
+					trace.Queries = append(trace.Queries, q)
+				}
+			}
+		}), cardinal.WithPhase(cardinal.PostUpdate))
+	})
+
 	tickN(t, w, sc.tickCount)
 
 	return trace
@@ -343,7 +343,7 @@ type goldenEntity struct {
 }
 
 func goldenSpawn(w *cardinal.World, entities func() []goldenEntity) {
-	w.RegisterSystem(&goldenSpawnSystem{run: func(w *cardinal.World) {
+	w.RegisterSystem(funcSystem(func(w *cardinal.World) {
 		if w.TickHeight() != 0 {
 			return
 		}
@@ -355,7 +355,7 @@ func goldenSpawn(w *cardinal.World, entities func() []goldenEntity) {
 			row.Set(e.vel)
 			row.Set(e.body)
 		}
-	}}, cardinal.WithPhase(cardinal.Init))
+	}), cardinal.WithPhase(cardinal.Init))
 }
 
 // ---------------------------------------------------------------------------
@@ -838,15 +838,3 @@ func goldenInDelta(t *testing.T, want, got, where string) {
 
 	require.InDelta(t, goldenParse(t, want, where), goldenParse(t, got, where), goldenDelta, where)
 }
-
-type goldenEventsSystem struct {
-	run func(w *cardinal.World)
-}
-
-func (s *goldenEventsSystem) Run(w *cardinal.World) { s.run(w) }
-
-type goldenSpawnSystem struct {
-	run func(w *cardinal.World)
-}
-
-func (s *goldenSpawnSystem) Run(w *cardinal.World) { s.run(w) }
