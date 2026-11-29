@@ -103,7 +103,7 @@ func (s *PhysicsPipelineSystem) Run(w *cardinal.World) {
 	// Gather buffers stay on Runtime so Reset can drop their component values and pointers.
 	// Keep* clears the unused tail. Systems in one world use this scratch sequentially.
 	// --- 1. Reconcile (ECS -> Box2D) ---
-	ensurePhysicsSingleton(w, s.handles.SingletonTag, s.handles.ActiveContacts)
+	ensurePhysicsSingleton(w, s.singleton, s.handles.SingletonTag, s.handles.ActiveContacts)
 
 	entries := rt.KeepRebuildEntriesScratch(
 		gatherRebuildEntries(rt.RebuildEntriesScratch(), s.bodies))

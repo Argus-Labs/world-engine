@@ -40,6 +40,8 @@ var ErrWorldStarted = eris.New(
 type systemConfig struct {
 	// The phase of the update cycle the system runs in.
 	phase ecs.Phase
+	// Optional explicit system name (useful for closures constructed by a factory).
+	name string
 }
 
 // SystemOption is a function that configures a systemConfig.
@@ -68,6 +70,12 @@ const (
 // WithPhase sets the phase a system runs in. Systems without it run in Update.
 func WithPhase(phase Phase) SystemOption {
 	return func(cfg *systemConfig) { cfg.phase = phase }
+}
+
+// WithName overrides the system name recorded in scheduler introspection and traces.
+// Useful with World.AddSystem when a factory registers multiple closures from the same function.
+func WithName(name string) SystemOption {
+	return func(cfg *systemConfig) { cfg.name = name }
 }
 
 // WithHook is the former name of WithPhase.

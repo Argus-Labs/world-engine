@@ -1,46 +1,23 @@
 # Systems
 
-A v0.16 system was a function plus a state struct whose fields were injected at
-registration. A v0.17 system is any type with `Run(w *cardinal.World)`, and everything the
-state struct held is a method on `w`, called at the point of use.
+A system is either a function `func(w *cardinal.World)` registered with `w.AddSystem(fn, opts...)`
+or a struct with `Run(w *cardinal.World)` registered with `w.RegisterSystem(&S{}, opts...)`.
+Store typed handles (`Component[T]`, `Command[T]`, `Event[T]`, `SystemEvent[T]`) and prebuilt
+queries (`PairQuery[A, B]`, etc.) as struct fields or close over them in `AddSystem`.
 
 ## Recipe for one system
 
-1. Rename the function `XSystem(state *XSystemState)` to a method
-   `func (s *XSystem) Run(w *cardinal.World)` on `type XSystem struct{}`.
-2. For each field of `XSystemState`, record the type it names (for bootstrap.md), then
-   delete the field and rewrite its uses with the table below.
-3. Fields that are not Cardinal types (config, caches, clients, other-world addresses)
-   become fields of `XSystem`, set where the system is constructed in `register`.
-   Package globals that existed only to reach a system can move there too.
-4. Replace `state.` with `w.` for the helpers in the table.
-5. Delete `XSystemState`.
+1. Give the system struct fields for the `Component[T]`, `Command[T]`, `Event[T]`,
+   `SystemEvent[T]` handles (or `PairQuery`/`TripleQuery`/`QuadQuery`) it touches — or write a
+   constructor `NewXSystem(w *cardinal.World)` that looks them up via `w.Component[T]()`,
+   `w.Command[T]()`, `w.Event[T]()`, `w.SystemEvent[T]()`.
+2. Rewrite `w.Commands[T]()` -> `s.Cmds.All()`, `w.Broadcast(e)` -> `s.Evts.Broadcast(e)`,
+   `w.SendTo(p, e)` -> `s.Evts.SendTo(p, e)`, `w.EmitSystemEvent(e)` -> `s.SysEvts.Emit(e)`,
+   `w.SystemEvents[T]()` -> `s.SysEvts.All()`.
+3. Rewrite entity/query operations to use component handles and `Query`/`Query2`–`Query4`
+   (references/entities.md).
 
-Before:
-
-```go
-type AttackPlayerSystemState struct {
-	cardinal.BaseSystemState
-	AttackPlayerCommands    cardinal.WithCommand[AttackPlayerCommand]
-	PlayerDeathSystemEvents cardinal.WithSystemEventEmitter[systemevent.PlayerDeath]
-	PlayerDeathEvents       cardinal.WithEvent[event.PlayerDeath]
-	Players                 PlayerSearch
-}
-
-func AttackPlayerSystem(state *AttackPlayerSystemState) {
-	for cmd := range state.AttackPlayerCommands.Iter() {
-		for entity, player := range state.Players.Iter() {
-			tag := player.Tag.Get()
-			// ...
-			state.Players.Destroy(entity)
-			state.PlayerDeathEvents.SendTo(cmd.Persona, event.PlayerDeath{Nickname: tag.Nickname})
-			state.PlayerDeathSystemEvents.Emit(systemevent.PlayerDeath{Nickname: tag.Nickname})
-		}
-	}
-}
-```
-
-After:
+Before (v0.17 / v0.18):
 
 ```go
 type AttackPlayerSystem struct{}
@@ -50,7 +27,7 @@ func (s *AttackPlayerSystem) Run(w *cardinal.World) {
 	for cmd := range w.Commands[AttackPlayerCommand]() {
 		attacker, ok := cmd.Player()
 		if !ok {
-			continue // Sent by another shard: no player to reply to.
+			continue
 		}
 		for player := range players.Iter() {
 			tag := player.Get[component.PlayerTag]()
@@ -63,51 +40,80 @@ func (s *AttackPlayerSystem) Run(w *cardinal.World) {
 }
 ```
 
+After (current):
+
+```go
+type AttackPlayerSystem struct {
+	Players     cardinal.PairQuery[component.PlayerTag, component.Health]
+	Attacks     cardinal.Command[AttackPlayerCommand]
+	Deaths      cardinal.Event[event.PlayerDeath]
+	DeathEvents cardinal.SystemEvent[systemevent.PlayerDeath]
+}
+
+func NewAttackPlayerSystem(w *cardinal.World) *AttackPlayerSystem {
+	tags := w.Component[component.PlayerTag]()
+	healths := w.Component[component.Health]()
+	return &AttackPlayerSystem{
+		Players:     cardinal.Query2(tags, healths).Exact(),
+		Attacks:     w.Command[AttackPlayerCommand](),
+		Deaths:      w.Event[event.PlayerDeath](),
+		DeathEvents: w.SystemEvent[systemevent.PlayerDeath](),
+	}
+}
+
+func (s *AttackPlayerSystem) Run(w *cardinal.World) {
+	for cmd := range s.Attacks.All() {
+		attacker, ok := cmd.Player()
+		if !ok {
+			continue
+		}
+		for id, p := range s.Players.All() {
+			nickname := p.A.Nickname
+			// ...
+			w.Destroy(id)
+			s.Deaths.SendTo(attacker, event.PlayerDeath{Nickname: nickname})
+			s.DeathEvents.Emit(systemevent.PlayerDeath{Nickname: nickname})
+		}
+	}
+}
+```
+
 ## Mapping
 
-| v0.16.7                                             | v0.17                                                         |
-| --------------------------------------------------- | ------------------------------------------------------------- |
-| embed `cardinal.BaseSystemState`                    | nothing; take `w *cardinal.World` in `Run`                    |
-| `state.Logger()`                                    | `w.Logger()`                                                  |
-| `state.Tick()`                                      | `w.TickHeight()`. Never `w.Tick(ts)`: that advances the world |
-| `state.Timestamp()`                                 | `w.Timestamp()`                                               |
-| `state.SendToShard(to, cmd)`                        | `w.SendToShard(to, cmd)`                                      |
-| `F cardinal.WithCommand[T]` + `state.F.Iter()`      | `w.Commands[T]()` (`cmd.Payload`, `cmd.Player()`, `cmd.Shard()`) |
-| `F cardinal.WithEvent[T]` + `.Broadcast(e)`         | `w.Broadcast(e)`                                              |
-| `F cardinal.WithEvent[T]` + `.SendTo(p, e)`         | `w.SendTo(p, e)`                                              |
-| `F cardinal.WithSystemEventEmitter[T]` + `.Emit(e)` | `w.EmitSystemEvent(e)`                                        |
-| `F cardinal.WithSystemEventReceiver[T]` + `.Iter()` | `w.SystemEvents[T]()`                                         |
-| `F cardinal.Contains[...]` / `Exact[...]` field     | `w.Contains[A]()` / `w.Exact[A]()` (entities.md)              |
-| `RegisterSystemV2` type with `Run()`                | add the `w *cardinal.World` parameter, drop the embed         |
-
-## Helpers that took state
-
-Helpers that took `*cardinal.BaseSystemState`, `cardinal.BaseSystemState` by value, or a
-whole `*XState` now take `w *cardinal.World` and whatever else they read. Helpers that took
-a search pointer take `cardinal.Search`, which is a small value; pass it by value. The old
-rule that searches must be passed by pointer (a copied search had nil Refs) no longer
-applies.
+| v0.16.7 / v0.17–v0.18                                               | Current API                                                                  |
+| ------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `state.Logger()` / `w.Logger()`                                     | `w.Logger()`                                                                 |
+| `state.Tick()` / `w.TickHeight()`                                   | `w.TickHeight()` (never `w.Tick(ts)`: that advances the world)               |
+| `state.Timestamp()` / `w.Timestamp()`                               | `w.Timestamp()`                                                              |
+| `state.SendToShard(to, cmd)` / `w.SendToShard(to, cmd)`             | `w.SendToShard(to, cmd)` (must pass a command struct, not a primitive)       |
+| `w.Commands[T]()` / `WithCommand[T].Iter()`                         | `s.Cmds.All()` (`cmd.Payload`, `cmd.Player()`, `cmd.Shard()`, `cmd.Sender()`) |
+| `w.Broadcast(e)` / `WithEvent[T].Broadcast(e)`                      | `s.Evts.Broadcast(e)`                                                        |
+| `w.SendTo(p, e)` / `WithEvent[T].SendTo(p, e)`                      | `s.Evts.SendTo(p, e)` (panics if `p == ""`, including in release builds)     |
+| `w.EmitSystemEvent(e)` / `WithSystemEventEmitter[T].Emit(e)`        | `s.SysEvts.Emit(e)`                                                          |
+| `w.SystemEvents[T]()` / `WithSystemEventReceiver[T].Iter()`         | `s.SysEvts.All()`                                                            |
+| `w.Contains[A]()` / `w.Exact[A]()`                                  | `cardinal.Query` / `Query2` / `Query3` / `Query4` (references/entities.md)   |
+| `w.RegisterSystem(&S{}, cardinal.WithHook(cardinal.PreUpdate))`     | `w.RegisterSystem(&S{}, cardinal.WithPhase(cardinal.PreUpdate))`             |
+| (new) inline closure system                                         | `w.AddSystem(func(w *cardinal.World) { ... }, cardinal.WithName("..."))`     |
 
 ## Gotchas
 
-- System names in traces and introspection are now `%T` of the instance (`*system.X`),
-  not `func(*system.XState)`. Update dashboards or tests that match on names.
-- A value-receiver `Run` is accepted but loses any state it mutates between ticks. Use
-  pointer receivers.
-- State kept on the system struct lives outside the ECS and outside snapshots, exactly like
-  the package globals it replaces. Keep game state in components.
-- There is still no world rand. Keep whatever the game did before.
+- Cache handles during setup rather than calling `w.Component[T]()`, `w.Command[T]()`,
+  `w.Event[T]()`, or `w.SystemEvent[T]()` inside hot inner loops: those lookup helpers perform a
+  registry lookup on each call.
+- Pass `cardinal.WithName("my-system")` on `AddSystem` or `RegisterSystem` to give a system an
+  explicit name in traces and logs (otherwise `RegisterSystem` uses `%T` and `AddSystem` uses the
+  function's runtime name).
+- A value-receiver `Run` loses any state mutated on the system struct between ticks; use pointer
+  receivers.
+- State kept on the system struct lives outside the ECS and outside snapshots. Keep game state in
+  components.
 
 ## Errors
 
-| You see                                                                                  | Fix                                                                     |
-| ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `undefined: cardinal.BaseSystemState` / `WithCommand` / `WithEvent` / `WithSystemEvent*` | Apply this recipe                                                       |
-| `state.Tick undefined`                                                                   | `w.TickHeight()`                                                        |
-| `have Run() want Run(*cardinal.World)`                                                   | Add the parameter                                                       |
-| `not enough arguments in call to w.Tick`                                                 | You meant `w.TickHeight()`                                              |
-| `system.X (value of type func(...)) is not a type` in `register`                         | The system is still a func. Convert it before registering `&X{}`        |
-| `state.Logger undefined` (or `Timestamp`, `SendToShard`)                                 | The embed is gone but the body is not converted: use `w.`               |
-| panic `command X is not registered; call RegisterCommand before StartGame`               | bootstrap.md                                                            |
-| panic `event *X is not registered`                                                       | You passed `&e`; pass the value, or register the type you actually send |
-| panic `system event X is not registered`                                                 | `RegisterSystemEvent[X]`                                                |
+| You see                                                                    | Fix                                                                      |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `w.Commands undefined` / `w.Broadcast undefined` / `w.SendTo undefined`    | Use `Command[T]`, `Event[T]`, `SystemEvent[T]` handles                   |
+| `w.EmitSystemEvent undefined` / `w.SystemEvents undefined`                 | Use `SystemEvent[T]` handle (`Emit` / `All`)                             |
+| `undefined: cardinal.BaseCommand` / `cardinal.BaseEvent`                   | Delete the embed; commands and events are plain structs                  |
+| panic `zero Command[T] handle` / `zero Event[T] handle`                    | Initialize handle from `w.Register*` or `w.Command[T]()` / `w.Event[T]()` |
+| panic `SendToShard: ... must be a struct`                                  | Pass a command struct value, not a pointer or primitive                  |

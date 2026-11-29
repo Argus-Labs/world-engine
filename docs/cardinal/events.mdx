@@ -8,13 +8,10 @@ Events are useful for triggering real-time UI updates, playing sound effects, or
 
 ## Defining Events
 
-Events are plain Go structs that embed `BaseEvent` and implement the `Event` interface. This interface requires a single `Name()` method that returns a **unique** string identifier.
+Events are plain Go structs — no marker interface or embedding is required. Implement `cardinal.Named` (`Name() string`) to set a stable wire event name (otherwise the bare Go struct name is used, which changes if the struct is renamed; instantiated generic types must implement `Name()`):
 
 ```go
-import "github.com/argus-labs/world-engine/pkg/cardinal"
-
 type PlayerDeathEvent struct {
-    cardinal.BaseEvent
     PlayerID string `json:"player_id"`
     KillerID string `json:"killer_id"`
 }
@@ -26,32 +23,35 @@ func (PlayerDeathEvent) Name() string {
 
 ## Emitting Events
 
-Just like with commands, you must register an event type with the world before `StartGame`:
+Just like with commands, you must register an event type with the world before `StartGame`. `RegisterEvent` returns a typed `cardinal.Event[T]` handle:
 
 ```go
-w.RegisterEvent[PlayerDeathEvent]()
+playerDeaths := w.RegisterEvent[PlayerDeathEvent]()
 ```
 
-In your system, use `w.Broadcast` to emit the event to every subscribed client:
+In your system, call `Broadcast` on the handle to emit the event to every subscribed client:
 
 ```go
-type CombatSystem struct{}
+type CombatSystem struct {
+    PlayerDeaths cardinal.Event[PlayerDeathEvent]
+}
 
 func (s *CombatSystem) Run(w *cardinal.World) {
     // Game logic that results in a player death...
 
-    w.Broadcast(PlayerDeathEvent{
+    s.PlayerDeaths.Broadcast(PlayerDeathEvent{
         PlayerID: "player-123",
         KillerID: "player-456",
     })
 }
 ```
 
-Use `w.SendTo(playerID, event)` instead, with a player ID from `cmd.Player()`, to deliver the event only to one player. If that player has no open event stream or pending command reply waiting for it, the event is dropped.
+Use `s.PlayerDeaths.SendTo(playerID, event)` instead, with a non-empty player ID from `cmd.Player()`, to deliver the event only to one player. If that player has no open event stream or pending command reply waiting for it, the event is dropped.
 
 <Note>
-  Just like with commands, an event type must be registered before it is sent. `Broadcast` and
-  `SendTo` panic for an unregistered event type.
+  Every event name must be unique on a world: registering two distinct Go types with the same wire
+  name panics. Using a zero-value `Event[T]` handle (one not obtained from `RegisterEvent` or
+  `w.Event[T]()`) also panics.
 </Note>
 
 ## Subscribing to Events

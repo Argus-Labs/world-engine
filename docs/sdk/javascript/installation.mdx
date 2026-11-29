@@ -132,10 +132,12 @@ func (a PlayerSpawnCommand) Name() string {
 	return "player-spawn"
 }
 
-type PlayerSpawnSystem struct{}
+type PlayerSpawnSystem struct {
+	Spawns cardinal.Command[PlayerSpawnCommand]
+}
 
 func (s *PlayerSpawnSystem) Run(w *cardinal.World) {
-	for cmd := range w.Commands[PlayerSpawnCommand]() {
+	for cmd := range s.Spawns.All() {
 		// ... code omitted for brevity
 	}
 }

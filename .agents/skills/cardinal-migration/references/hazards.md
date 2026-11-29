@@ -3,85 +3,72 @@
 Work through every item after the build is clean. For each, either fix the hits or record
 why none apply. Items marked (audit) are also reported by `scripts/audit.go`.
 
-## Registration
+## Registration and handles
 
-1. (audit) Missing registration panics mid-game, not at boot. `w.Contains/Exact/Create`,
-   `e.Set/Remove`, `w.Commands`, `w.Broadcast/SendTo`, `w.SystemEvents` and
-   `w.EmitSystemEvent` panic on the first call with an unregistered type. The audit check
-   is repo-wide: a type one shard registers hides the same type missing from another. In
-   a monorepo, run the audit on each shard directory, then `world sdk generate --no-emit`
-   and `RunDST` per shard. A per-shard run still reads `Name()` methods and archetype
-   structs from the whole enclosing module. The audit only sees a use where a composite
-   literal or type argument names the type (`w.Broadcast(E{})`, `e.Get[C]()`), not a
-   value passed through a variable (`w.SendTo(p, ev)`) or a helper. It credits a
-   plugin only when the `RegisterPlugin` argument traces to its constructor, and reports
-   any other argument for you to confirm by hand.
-2. `e.Has[C]()` returns false forever for an unregistered `C`, with no error.
-3. (audit) Events are keyed by Go type. `RegisterEvent[E]()` followed by
-   `w.Broadcast(&E{})` infers `*E` and panics. Send values.
-4. Two Go types with one component or system-event `Name()` panic at registration. This
-   includes game types that reuse a plugin's names and structs that embed a component.
-5. Two command types with one `Name()` are not detected. The first registered wins. A
-   command and an event may share a `Name()`: kinds have separate namespaces.
-6. Every Register* panics once the world has started, including calls from Init systems.
+1. (audit) Zero-value handles panic on use: a `Component[T]`, `Command[T]`, `Event[T]`,
+   `SystemEvent[T]`, or `Query*` field left uninitialized compiles and panics on its first call.
+   Initialize handles from `w.Register*` or `w.Component[T]()` / `w.Command[T]()` /
+   `w.Event[T]()` / `w.SystemEvent[T]()` during setup.
+2. (audit) Missing registration panics when `w.Component[T]()`, `w.Command[T]()`, `w.Event[T]()`,
+   or `w.SystemEvent[T]()` is called, or when a client sends an unregistered command. Run the
+   audit per shard directory and backstop with `cardinal.RunDST`.
+3. Two distinct Go types with the same component, event, or system-event wire name panic at
+   registration. This includes game types that reuse a plugin's names, structs that embed a
+   named component, or two structs with the same bare Go name in different packages that do not
+   implement `cardinal.Named`.
+4. Renaming a Go struct that does not implement `cardinal.Named` changes its wire/snapshot name.
+   Implement `Name() string` on client-facing commands/events and persisted components when wire
+   stability across renames matters. Unnamed generic instantiations (e.g. `Box[int]`) panic at
+   registration unless they implement `Name()`.
+5. Two command types with the same `Name()` are not detected; the first registered wins. A
+   command and an event may share a `Name()` (separate namespaces).
+6. Every `Register*` panics once the world has started, including calls from `Init` systems.
+7. `Event.SendTo(recipient, evt)` panics if `recipient == ""`, including in `-tags release`
+   builds. Use `Event.Broadcast(evt)` to broadcast.
+8. `w.SendToShard(to, cmd)` panics if `cmd` is a pointer or non-struct primitive (e.g. `42`,
+   `"hello"`), unless it is a struct implementing the command payload.
 
-## Entities
+## Component data, pointers, and determinism
 
-7. (audit) Passing a component instead of an archetype: `w.Contains[component.X]()`
-   panics; for an empty tag it silently matches every entity, and `w.Create[Tag]()`
-   creates an untagged entity.
-8. (audit) `e.Set(&c)` compiles and panics with `unexpected column type`. The audit flags
-   it only where the receiver traces to a World or Entity (a typed parameter or var,
-   `w.Create`, `w.Entity`, `Single`, or a search `range`). Grep for `Set(&`,
-   `Broadcast(&`, `SendTo(` and `EmitSystemEvent(&` to cover the rest.
-9. `e.Get[C]()` panics when `C` is absent. Old search rows always had their components.
-   Guard optional components with `Has`.
-10. Get/Set/Remove on a destroyed entity panic in release builds too. v0.16 returned zero
-    values silently under `-tags release`. Check `Alive()` where an entity may already be
-    gone this tick. `Destroy` on a destroyed entity returns false.
-11. Freed IDs are reused smallest-first. A stale stored ID can now resolve to a new entity,
-    and `Alive()` on it returns true. Clear stored IDs on destroy.
-12. `Limit(0)` yields nothing (it yielded one).
-13. `for x := range q.Iter()` still compiles when `x` is only logged, but `x` is now an
-    `Entity`, not an `EntityID`. Use `x.ID()` in logs and maps.
+9. **Shared mutable references diverge after snapshot restore:** components may hold plain Go
+   slices (`[]T`), maps (`map[K]V`), and non-cyclic pointers (`*T`), but every component must
+   exclusively own its mutable data. Never share a backing slice, map, or pointer target between
+   two entities or keep an external reference to mutate later. `TestWorld` and DST run an alias
+   detector on every snapshot and fail loudly if two components share mutable memory.
+10. **Plain Go maps iterate in random order:** ranging over a `map[K]V` inside a system is
+    non-deterministic. Sort keys (`slices.Sorted(maps.Keys(m))`) whenever iteration order can
+    affect state, events, or entity creation, or use `immutable.Map[K, V]` which iterates in
+    sorted key order.
+11. **Stale `*T` component pointers:** `Component[T].Get`, `MustGet`, `Set`, and queries return
+    direct `*T` pointers into paged component storage. Never retain a `*T` past `Remove`,
+    `Destroy`, snapshot restore, or world reset. Outside `-tags release`, freed slots are
+    quarantined until the end of the tick and writing through a stale `*T` panics loudly.
+12. **Recursive mutable cycles:** recursive pointer, slice, or map types (e.g.
+    `type Node struct{ Next *Node }`) panic at registration. Recursive trees through
+    `immutable.Slice` or `immutable.Map` remain allowed.
+13. **Cross-world `EntityID`:** `EntityID` values are scoped to one `World` instance. Never pass
+    an ID from one world to handles of another world, and never narrow `EntityID` to `uint32`
+    (which drops the 32-bit generation).
 
 ## Order and names
 
-14. System registration order within a hook is execution order, and same-tick system-event
-    delivery depends on it. Diff the new `register` against the recorded v0.16 order.
-15. System names in traces, introspection and debug tooling are now `*pkg.XSystem`, not
-    `func(*pkg.XSystemState)`.
+14. System registration order within a phase is execution order, and same-tick system-event
+    delivery depends on it. Diff the new `register` against the recorded order.
+15. System names in traces and logs default to `%T` for `RegisterSystem` and the function's
+    runtime name for `AddSystem`. Pass `cardinal.WithName("...")` if you want a custom stable
+    span name.
+16. Calling `w.Component[T]()` / `w.Command[T]()` / `w.Event[T]()` / `w.SystemEvent[T]()` does
+    a registry lookup — cache handles on the system struct or closure at registration time rather
+    than calling them inside hot inner loops.
 
-## Data and serialization
+## Operations and tests
 
-16. `immutable.Slice` encodes to JSON as an array (was `{}`). Affects logs and anything that
-    `json.Marshal`s components.
-17. `immutable.Slice` methods now edit the receiver (`c.Items.Append(x)`,
-    `c.Items.Set(i, x)`) and never write to storage another copy holds, so `Get`, `Set`,
-    plain assignment, commands, events and system events share its storage safely. Elements
-    that are pointers, Go slices or Go maps are still shared, as with any Go copy. In older versions
-    its derivations returned a Slice that had to be assigned back, and all but `Append` and
-    `Repeat` also edited the stored component's array before any `Set`. Remove
-    `immutable.Collect(c.Items.Values())` copies made only to protect the world. A change
-    still needs `e.Set(c)`. See older-versions.md, Wire shapes.
-18. Snapshots: see runtime.md. Snapshots from v0.16.8 or earlier must be deleted.
-
-## Operations
-
-19. Tracing samples every tick by default. Set `OTEL_TRACE_SAMPLE_RATE` in production.
-20. From v0.18.0, `CARDINAL_PPROF` is silently ignored and nothing listens on :6060. Run
-    `rg CARDINAL_PPROF` in the game repo and the deploy repo, delete it, and drop any
-    container port or scrape on 6060.
-
-## Tests
-
-21. (audit) A test that reflects into `cardinal.World`'s unexported `world` or `commands`
-    field still compiles and passes. It calls the ECS `Init` directly, so registration
-    never closes: a late Register* passes in the test and panics in production. Any
-    internal rename breaks it at run time. Port it to `cardinal.NewTestWorld`
-    (bootstrap.md, Testing one system).
-22. (audit) `go build` skips test files, and CI often runs without the repo's build tags.
-    For every build constraint the audit lists, run `go vet -tags <tags> ./...` and
-    `go test -tags <tags> ./...` with tags that satisfy it (`integration && release` needs
-    `-tags integration,release`). In one game, every `integration` test package of a shard
-    had stopped compiling at v0.17, unnoticed until the next upgrade.
+17. Tracing samples every tick by default. Set `OTEL_TRACE_SAMPLE_RATE` in production.
+18. `CARDINAL_PPROF` is silently ignored and nothing listens on :6060. Delete it from deploy
+    config along with any container port or scrape on 6060.
+19. (audit) A test that reflects into `cardinal.World`'s unexported `world` or `commands` field
+    still compiles until internal fields change. Port it to `cardinal.NewTestWorld`
+    (references/bootstrap.md).
+20. (audit) `go build` skips test files, and CI often runs without the repo's build tags. For
+    every build constraint the audit lists, run `go vet -tags <tags> ./...` and
+    `go test -tags <tags> ./...` with tags that satisfy it.

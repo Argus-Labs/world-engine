@@ -2,11 +2,10 @@ package ecs
 
 import (
 	"math/bits"
-	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/assert"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
-	"github.com/stretchr/testify/require"
+	"github.com/rotisserie/eris"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -31,6 +30,9 @@ func NewWorld() *World {
 func (w *World) Init() {
 	assert.That(!w.initialized, "Init called when world is already initialized")
 
+	w.state.beginTick()
+	defer w.state.endTick()
+
 	for _, system := range w.systems[Init] {
 		system.fn()
 	}
@@ -43,6 +45,8 @@ func (w *World) Init() {
 func (w *World) Tick() {
 	assert.That(w.initialized, "Tick called before initialization")
 
+	w.state.beginTick()
+	defer w.state.endTick()
 	defer w.systemEvents.clear()
 
 	for _, phase := range []Phase{PreUpdate, Update, PostUpdate} {
@@ -50,6 +54,29 @@ func (w *World) Tick() {
 			system.fn()
 		}
 	}
+}
+
+// BeginTick marks the start of a tick or isolated system run so freed component slots are
+// quarantined until EndTick (outside release builds).
+func (w *World) BeginTick() {
+	w.state.beginTick()
+}
+
+// EndTick flushes quarantined slots freed during the tick, panicking (outside release builds) if
+// any freed slot was mutated through a stale *T pointer after removal or entity destruction.
+func (w *World) EndTick() {
+	w.state.endTick()
+}
+
+// SetCheckAliases toggles shared slice/map/pointer alias detection on ToProto.
+func (w *World) SetCheckAliases(enabled bool) {
+	w.state.checkAliases = enabled
+}
+
+// CheckNoAliases scans all components containing mutable reference types and returns an error if
+// any two component fields share a backing slice, map, or pointer target.
+func (w *World) CheckNoAliases() error {
+	return w.state.checkNoAliases()
 }
 
 // ClearSystemEvents drops every pending system event, as Tick does when it returns.
@@ -144,30 +171,50 @@ func (w *World) EncodeState(buf []byte) []byte {
 // -------------------------------------------------------------------------------------------------
 
 // CheckWorld checks structural ECS invariants that must always hold regardless of game logic.
-func (w *World) CheckWorld(t *testing.T) {
-	t.Helper()
-
+func (w *World) CheckWorld() error {
 	ws := w.state
 
-	require.Len(t, ws.stores, int(ws.components.nextID), "stores len != components nextID")
+	if len(ws.stores) != int(ws.components.nextID) {
+		return eris.Errorf("stores len %d != components nextID %d", len(ws.stores), ws.components.nextID)
+	}
 
 	expectedPerStore := make([]map[uint32]struct{}, len(ws.stores))
 	for cid := range ws.stores {
 		expectedPerStore[cid] = make(map[uint32]struct{})
 	}
 
+	liveCount, err := ws.checkEntitiesInvariants(expectedPerStore)
+	if err != nil {
+		return err
+	}
+
+	if err := ws.checkFreeHeapInvariants(liveCount); err != nil {
+		return err
+	}
+
+	// Check every store's slabs, freelist, quarantine, sparse pages, and 2-level presence bitset.
+	for cid, store := range ws.stores {
+		if err := store.checkInvariants(expectedPerStore[cid]); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (ws *worldState) checkEntitiesInvariants(expectedPerStore []map[uint32]struct{}) (int, error) {
 	liveCount := 0
 
 	for index, rec := range ws.entities {
-		require.NotEqual(t, uint32(0), rec.generation, "index %d has generation 0", index)
+		if rec.generation == 0 {
+			return 0, eris.Errorf("index %d has generation 0", index)
+		}
 
 		idx := uint32(index)
-		if !rec.alive {
-			require.Zero(t, rec.mask, "dead index %d has non-zero mask %x", index, rec.mask)
 
-			if ws.extraMasks != nil {
-				_, exists := ws.extraMasks[idx]
-				require.False(t, exists, "dead index %d still in extraMasks", index)
+		if !rec.alive {
+			if err := ws.checkDeadEntityInvariants(index, idx, rec); err != nil {
+				return 0, err
 			}
 
 			continue
@@ -175,47 +222,115 @@ func (w *World) CheckWorld(t *testing.T) {
 
 		liveCount++
 
-		for m := rec.mask; m != 0; {
-			cid := bits.TrailingZeros64(m)
-			m &= m - 1
-
-			require.Less(t, cid, len(ws.stores), "entity %d mask bit %d out of range", index, cid)
-			expectedPerStore[cid][idx] = struct{}{}
+		if err := ws.collectEntityMask(index, idx, rec.mask, expectedPerStore); err != nil {
+			return 0, err
 		}
 
-		if ws.extraMasks != nil {
-			if bm, exists := ws.extraMasks[idx]; exists {
-				require.Positive(t, bm.Count(), "entity %d has empty extraMasks entry", index)
-				bm.Range(func(cid uint32) {
-					require.GreaterOrEqual(t, cid, uint32(64), "extraMasks holds cid %d < 64", cid)
-					require.Less(t, int(cid), len(ws.stores), "entity %d extraMask cid %d out of range", index, cid)
-					expectedPerStore[cid][idx] = struct{}{}
-				})
+		if err := ws.checkExtraMaskInvariants(idx, expectedPerStore); err != nil {
+			return 0, err
+		}
+	}
+
+	return liveCount, nil
+}
+
+func (ws *worldState) checkDeadEntityInvariants(index int, idx uint32, rec entityRecord) error {
+	if rec.mask != 0 {
+		return eris.Errorf("dead index %d has non-zero mask %x", index, rec.mask)
+	}
+
+	if ws.extraMasks != nil {
+		if _, exists := ws.extraMasks[idx]; exists {
+			return eris.Errorf("dead index %d still in extraMasks", index)
+		}
+	}
+
+	return nil
+}
+
+func (ws *worldState) collectEntityMask(
+	index int, idx uint32, mask uint64, expectedPerStore []map[uint32]struct{},
+) error {
+	for m := mask; m != 0; {
+		cid := bits.TrailingZeros64(m)
+		m &= m - 1
+
+		if cid >= len(ws.stores) {
+			return eris.Errorf("entity %d mask bit %d out of range", index, cid)
+		}
+
+		expectedPerStore[cid][idx] = struct{}{}
+	}
+
+	return nil
+}
+
+func (ws *worldState) checkExtraMaskInvariants(idx uint32, expectedPerStore []map[uint32]struct{}) error {
+	if ws.extraMasks == nil {
+		return nil
+	}
+
+	bm, exists := ws.extraMasks[idx]
+	if !exists {
+		return nil
+	}
+
+	if bm.Count() == 0 {
+		return eris.Errorf("entity %d has empty extraMasks entry", idx)
+	}
+
+	var rangeErr error
+
+	bm.Range(func(cid uint32) {
+		if rangeErr != nil {
+			return
+		}
+
+		if cid < 64 {
+			rangeErr = eris.Errorf("extraMasks holds cid %d < 64", cid)
+			return
+		}
+
+		if int(cid) >= len(ws.stores) {
+			rangeErr = eris.Errorf("entity %d extraMask cid %d out of range", idx, cid)
+			return
+		}
+
+		expectedPerStore[cid][idx] = struct{}{}
+	})
+
+	return rangeErr
+}
+
+func (ws *worldState) checkFreeHeapInvariants(liveCount int) error {
+	freeSeen := make(map[uint32]struct{}, len(ws.free))
+	for i, index := range ws.free {
+		if _, dup := freeSeen[index]; dup {
+			return eris.Errorf("duplicate free index %d", index)
+		}
+
+		freeSeen[index] = struct{}{}
+
+		if int(index) >= len(ws.entities) {
+			return eris.Errorf("free index %d beyond entity table", index)
+		}
+
+		if ws.entities[index].alive {
+			return eris.Errorf("index %d is both free and alive", index)
+		}
+
+		if i > 0 {
+			parent := (i - 1) / 2
+			if ws.free[parent] > index {
+				return eris.Errorf("free min-heap violated at %d", i)
 			}
 		}
 	}
 
-	// Free heap must contain every dead index exactly once and satisfy the min-heap invariant.
-	freeSeen := make(map[uint32]struct{}, len(ws.free))
-	for i, index := range ws.free {
-		_, dup := freeSeen[index]
-		require.False(t, dup, "duplicate free index %d", index)
-		freeSeen[index] = struct{}{}
-
-		require.Less(t, int(index), len(ws.entities), "free index %d beyond entity table", index)
-		require.False(t, ws.entities[index].alive, "index %d is both free and alive", index)
-
-		if i > 0 {
-			parent := (i - 1) / 2
-			require.LessOrEqual(t, ws.free[parent], index, "free min-heap violated at %d", i)
-		}
+	if len(ws.entities) != liveCount+len(ws.free) {
+		return eris.Errorf("entity table has %d entries but live=%d + free=%d",
+			len(ws.entities), liveCount, len(ws.free))
 	}
 
-	require.Len(t, ws.entities, liveCount+len(ws.free),
-		"entity table has %d entries but live=%d + free=%d", len(ws.entities), liveCount, len(ws.free))
-
-	// Check every store's slabs, freelist, sparse pages, and 2-level presence bitset.
-	for cid, store := range ws.stores {
-		store.checkInvariants(t, expectedPerStore[cid])
-	}
+	return nil
 }

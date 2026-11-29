@@ -131,17 +131,14 @@ func TestService_PublishDefaultEvent(t *testing.T) {
 func TestService_PublishInterShardCommand(t *testing.T) {
 	t.Parallel()
 
-	t.Run("unencodable payload", func(t *testing.T) {
+	t.Run("invalid payload", func(t *testing.T) {
 		t.Parallel()
 		fixture := newServiceFixture(t, testutils.NewRand(t), true)
 		err := fixture.svc.publishInterShardCommand(context.Background(), event.Event{
-			Kind: event.KindInterShardCommand,
-			Payload: command.Command{
-				Address: fixture.world.address,
-				Payload: unencodableEvent{},
-			},
+			Kind:    event.KindInterShardCommand,
+			Payload: unencodableEvent{},
 		})
-		require.ErrorContains(t, err, "failed to encode inter shard command")
+		require.ErrorContains(t, err, "invalid inter shard command")
 	})
 
 	t.Run("happy path", func(t *testing.T) {
@@ -156,10 +153,10 @@ func TestService_PublishInterShardCommand(t *testing.T) {
 		payload := testutils.SimpleCommand{Value: prng.IntN(1_000_000)}
 		err := fixtureA.svc.publishInterShardCommand(context.Background(), event.Event{
 			Kind: event.KindInterShardCommand,
-			Payload: command.Command{
+			Payload: event.EncodedPayload{
 				Name:    payload.Name(),
 				Address: fixtureB.world.address,
-				Payload: payload,
+				Data:    payload.MarshalWire(),
 			},
 		})
 		require.NoError(t, err)

@@ -62,6 +62,7 @@ type World struct {
 	metrics         *worldMetrics         // Tick, command and event metrics; nil records nothing
 
 	eventTypes map[reflect.Type]registeredEventMeta // Registered events, with static names and metric attrs
+	eventNames map[string]reflect.Type              // Static event wire name -> Go type (collision guard)
 	started    bool                                 // Set by init; Register* / AddSystem panic afterwards
 
 	systemEventTap func(name string, payload any) // Sees each emitted system event; set only by TestWorld
@@ -554,7 +555,11 @@ func (w *World) RegisterSystem(s System, opts ...SystemOption) {
 		opt(&cfg)
 	}
 
-	name := fmt.Sprintf("%T", s)
+	name := cfg.name
+	if name == "" {
+		name = fmt.Sprintf("%T", s)
+	}
+
 	phaseName := phaseToProto(cfg.phase).String()
 
 	// The attributes are fixed per system, so they are built once here.
@@ -567,7 +572,8 @@ func (w *World) RegisterSystem(s System, opts ...SystemOption) {
 }
 
 // AddSystem registers a system function for the phase in opts (Update by default). Use closures to
-// capture typed component, command, event, and system-event handles directly.
+// capture typed component, command, event, and system-event handles directly. Pass WithName when
+// registering multiple closures from the same factory function so each gets a distinct name.
 func (w *World) AddSystem(fn func(*World), opts ...SystemOption) {
 	if w.started {
 		panic(ErrWorldStarted)
@@ -582,7 +588,11 @@ func (w *World) AddSystem(fn func(*World), opts ...SystemOption) {
 		opt(&cfg)
 	}
 
-	name := funcName(fn)
+	name := cfg.name
+	if name == "" {
+		name = funcName(fn)
+	}
+
 	phaseName := phaseToProto(cfg.phase).String()
 	attrs := oteltrace.WithAttributes(attrSystemName.String(name), attrSystemHook.String(phaseName))
 	wrapped := func() { w.runSystemFn(name, attrs, fn) }
@@ -656,7 +666,10 @@ func (w *World) Logger() *zerolog.Logger {
 
 // RegisterCommand registers a command type before world startup and returns its typed Command[T]
 // handle. Registering the same type again returns the same handle.
-// Implementing Named is optional; when omitted, T's Go type name is used on the wire.
+// Implementing Named is optional; when omitted, T's bare Go type name is used on the wire (so
+// renaming the Go type renames the wire command unless Named is implemented). Registration panics
+// if T contains unserializable fields (chan, func, [unsafe.Pointer], interfaces, invalid map keys,
+// recursive mutable cycles, or broken custom codecs).
 func (w *World) RegisterCommand[T any]() Command[T] {
 	if w.started {
 		panic(ErrWorldStarted)
@@ -665,6 +678,10 @@ func (w *World) RegisterCommand[T any]() Command[T] {
 	name, err := schema.TypeName[T]()
 	if err != nil {
 		panic(eris.Wrapf(err, "failed to register command %T", *new(T)))
+	}
+
+	if err := ecs.ValidateType(reflect.TypeFor[T]()); err != nil {
+		panic(eris.Wrapf(err, "failed to register command %s", name))
 	}
 
 	q, _, err := w.commands.RegisterTyped[T](name)
@@ -684,7 +701,8 @@ func (w *World) RegisterCommand[T any]() Command[T] {
 }
 
 // Command returns the typed handle for an already-registered command type T. It panics if T was
-// not registered with RegisterCommand.
+// not registered with RegisterCommand. Prefer capturing the handle returned by RegisterCommand at
+// wiring time rather than calling Command on hot paths.
 func (w *World) Command[T any]() Command[T] {
 	name, err := schema.TypeName[T]()
 	if err != nil {
@@ -736,7 +754,9 @@ func (w *World) SendToShard(to OtherWorld, cmd any) {
 
 // RegisterEvent registers a client-facing event type before world startup and returns its typed
 // Event[T] handle. Registering the same type again returns the same handle.
-// Implementing Named is optional; when omitted, T's Go type name is used on the wire.
+// Implementing Named is optional; when omitted, T's bare Go type name is used on the wire (so
+// renaming the Go type renames the wire event unless Named is implemented). Registration panics on
+// wire-name collisions with a different type or if T contains unserializable fields.
 func (w *World) RegisterEvent[T any]() Event[T] {
 	if w.started {
 		panic(ErrWorldStarted)
@@ -748,6 +768,10 @@ func (w *World) RegisterEvent[T any]() Event[T] {
 	}
 
 	typ := reflect.TypeFor[T]()
+	if err := ecs.ValidateType(typ); err != nil {
+		panic(eris.Wrapf(err, "failed to register event %T", *new(T)))
+	}
+
 	if meta, exists := w.eventTypes[typ]; exists {
 		return Event[T]{
 			world:       w,
@@ -755,6 +779,12 @@ func (w *World) RegisterEvent[T any]() Event[T] {
 			typ:         typ,
 			attrs:       meta.attrs,
 			dynamicName: meta.dynamicName,
+		}
+	}
+
+	if name != "" {
+		if prev, exists := w.eventNames[name]; exists && prev != typ {
+			panic(eris.Errorf("event %s already registered with a different type: %v, not %v", name, prev, typ))
 		}
 	}
 
@@ -769,6 +799,10 @@ func (w *World) RegisterEvent[T any]() Event[T] {
 		w.eventTypes = make(map[reflect.Type]registeredEventMeta)
 	}
 
+	if w.eventNames == nil {
+		w.eventNames = make(map[string]reflect.Type)
+	}
+
 	_, isNamed := any(zero).(schema.Named)
 	meta := registeredEventMeta{
 		name:        name,
@@ -776,6 +810,10 @@ func (w *World) RegisterEvent[T any]() Event[T] {
 		dynamicName: isNamed,
 	}
 	w.eventTypes[typ] = meta
+
+	if name != "" {
+		w.eventNames[name] = typ
+	}
 
 	return Event[T]{
 		world:       w,
@@ -787,7 +825,8 @@ func (w *World) RegisterEvent[T any]() Event[T] {
 }
 
 // Event returns the typed handle for an already-registered event type T. It panics if T was not
-// registered with RegisterEvent.
+// registered with RegisterEvent. Prefer capturing the handle returned by RegisterEvent at wiring
+// time rather than calling Event on hot paths.
 func (w *World) Event[T any]() Event[T] {
 	typ := reflect.TypeFor[T]()
 
@@ -843,13 +882,22 @@ func (w *World) SystemEvent[T any]() SystemEvent[T] {
 
 // RegisterComponent registers a component type before world startup and returns its typed
 // Component[T] handle. Registering the same type again returns the same handle.
-// Implementing Named is optional; when omitted, T's Go type name is used in snapshots and debug UI.
+// Implementing Named is optional; when omitted, T's bare Go type name is used in snapshots and the
+// debug UI (so renaming the Go type breaks restores of older snapshots unless Named is implemented).
 //
 // Plain Go slices ([]T), maps (map[K]V with string or integer keys), and pointers (*T) are allowed
-// in components alongside immutable.Slice and immutable.Map. Registration still panics if T or any
-// stored field cannot be round-tripped in a snapshot (chan, func, [unsafe.Pointer], interfaces,
-// non-string/int map keys, uintptr, complex, non-empty structs with no exported fields, broken
-// custom codecs, or unexported embedded non-structs).
+// in components alongside immutable.Slice and immutable.Map, with two rules:
+//   - Exclusive ownership: never share a mutable slice backing array, map, or pointer between two
+//     components or entities (clone before attaching). Shared references alias live but restore as
+//     independent copies; TestWorld and RunDST detect aliasing automatically.
+//   - Determinism: Go randomizes iteration order over plain maps. When iteration order affects
+//     entity creation, events, or state transitions, sort keys with [slices.Sorted](maps.Keys(m)) or
+//     use cardinal.Map (immutable.Map), which iterates in sorted key order.
+//
+// Registration panics if T or any stored field cannot be round-tripped in a snapshot (chan, func,
+// [unsafe.Pointer], interfaces, non-string/int map keys, uintptr, complex, non-empty structs with
+// no exported fields, recursive mutable pointer/slice/map cycles, broken custom codecs, or
+// unexported embedded non-structs).
 func (w *World) RegisterComponent[T any]() Component[T] {
 	if w.started {
 		panic(ErrWorldStarted)
@@ -864,7 +912,8 @@ func (w *World) RegisterComponent[T any]() Component[T] {
 }
 
 // Component returns the typed handle for an already-registered component type T. It panics if T was
-// not registered with RegisterComponent.
+// not registered with RegisterComponent. This performs a registry lookup (allocating once), so
+// capture handles during world setup or once per system rather than per entity.
 func (w *World) Component[T any]() Component[T] {
 	store, err := w.world.Store[T]()
 	if err != nil {

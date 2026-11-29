@@ -13,10 +13,11 @@ import (
 // ActiveContacts storage before the first physics step.
 func ensurePhysicsSingleton(
 	w *cardinal.World,
+	singleton cardinal.PairQuery[physicscomp.PhysicsSingletonTag, physicscomp.ActiveContacts],
 	tag cardinal.Component[physicscomp.PhysicsSingletonTag],
 	activeContacts cardinal.Component[physicscomp.ActiveContacts],
 ) {
-	_, _, _, err := cardinal.Query2(tag, activeContacts).Exact().Single()
+	_, _, _, err := singleton.Single()
 	if err == nil {
 		return
 	}

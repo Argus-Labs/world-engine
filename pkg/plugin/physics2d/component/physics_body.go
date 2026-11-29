@@ -57,8 +57,8 @@ import (
 // When deserializing from JSON, missing fields are defaulted to their Box2D values automatically
 // via a custom UnmarshalJSON. Explicitly serialized false values are preserved exactly. Snapshots
 // encode component payloads as MessagePack rather than JSON: JSON is for hand-written
-// payloads and for logging, not for round-tripping a body the world is holding. (A Slice field such
-// as Shapes or ColliderShape.ChainPoints encodes as a plain JSON array — see immutable.Slice.)
+// payloads and for logging, not for round-tripping a body the world is holding. Shapes and
+// ColliderShape.ChainPoints are plain Go slices and encode as plain JSON arrays.
 //
 // Bullet and FixedRotation default to false (off), matching Box2D defaults.
 //
@@ -81,15 +81,23 @@ type PhysicsBody2D struct {
 }
 
 // NewPhysicsBody2D returns a PhysicsBody2D with the given body type, Box2D-compatible defaults
-// (Active=true, Awake=true, SleepingAllowed=true, GravityScale=1), and a copy of the provided shapes.
+// (Active=true, Awake=true, SleepingAllowed=true, GravityScale=1), and a deep copy of the provided
+// shapes (including each shape's ChainPoints) so bodies never alias backing slices.
 func NewPhysicsBody2D(bodyType BodyType, shapes ...ColliderShape) PhysicsBody2D {
+	cloned := slices.Clone(shapes)
+	for i := range cloned {
+		if len(cloned[i].ChainPoints) > 0 {
+			cloned[i].ChainPoints = slices.Clone(cloned[i].ChainPoints)
+		}
+	}
+
 	return PhysicsBody2D{
 		BodyType:        bodyType,
 		GravityScale:    1,
 		Active:          true,
 		Awake:           true,
 		SleepingAllowed: true,
-		Shapes:          slices.Clone(shapes),
+		Shapes:          cloned,
 	}
 }
 

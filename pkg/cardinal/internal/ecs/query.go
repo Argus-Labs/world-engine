@@ -96,7 +96,7 @@ func NewQuerySpec(w *World, include, exclude []AnyStore, exact bool) (QuerySpec,
 	}, nil
 }
 
-// WorldState returns the owning worldState of the query.
+// matchesIndex reports whether live entity index idx satisfies q's include, exclude, and exact rules.
 func (q *QuerySpec) matchesIndex(idx uint32) bool {
 	if int(idx) >= len(q.ws.entities) || !q.ws.entities[idx].alive {
 		return false
@@ -138,15 +138,7 @@ func (q *QuerySpec) MatchEntity(eid EntityID) (uint32, bool) {
 // Count returns the number of live entities currently matching q without touching component slabs.
 func (q *QuerySpec) Count() int {
 	if len(q.include) == 0 {
-		count := 0
-
-		for idx := range q.ws.entities {
-			if q.matchesIndex(uint32(idx)) {
-				count++
-			}
-		}
-
-		return count
+		return q.countNoInclude()
 	}
 
 	minSum := len(q.include[0].presenceSummary())
@@ -173,14 +165,29 @@ func (q *QuerySpec) Count() int {
 			sumWord &= sumWord - 1
 			wordIdx := g*slabSize + wBit
 
-			mask := q.wordMask(wordIdx)
-			if mask != 0 {
+			if mask := q.wordMask(wordIdx); mask != 0 {
 				total += bits.OnesCount64(mask)
 			}
 		}
 	}
 
 	return total
+}
+
+func (q *QuerySpec) countNoInclude() int {
+	if len(q.exclude) == 0 && !q.exact {
+		return len(q.ws.entities) - len(q.ws.free)
+	}
+
+	count := 0
+
+	for idx := range q.ws.entities {
+		if q.matchesIndex(uint32(idx)) {
+			count++
+		}
+	}
+
+	return count
 }
 
 // Single returns the sole matching entity and its index, or ErrSingleNoResult /

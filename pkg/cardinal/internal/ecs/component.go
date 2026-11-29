@@ -64,14 +64,15 @@ func validateComponentName(name string) error {
 	return nil
 }
 
-// validateComponentType reports every exported field of a component that cannot be stored cleanly
-// in a snapshot. Plain Go slices ([]T), maps (map[K]V with string or integer keys), and pointers
+// ValidateType reports every exported field of t that cannot be encoded cleanly in a snapshot or
+// wire payload. Plain Go slices ([]T), maps (map[K]V with string or integer keys), and pointers
 // (*T) are allowed because components are mutated directly in place via *T without a Set barrier.
 // Unserializable kinds (chan, func, [unsafe.Pointer], interfaces, uintptr, complex, unexported-only
-// structs, and broken custom codecs) are still rejected at registration.
-func validateComponentType(t reflect.Type) error {
+// structs, recursive pointer/slice/map cycles, and broken custom codecs) are rejected at
+// registration.
+func ValidateType(t reflect.Type) error {
 	var problems []fieldProblem
-	checkComponentField(t, t.Name(), map[reflect.Type]bool{}, &problems)
+	checkComponentField(t, t.Name(), 0, map[reflect.Type]int{}, &problems)
 
 	errs := make([]error, len(problems))
 	for i, p := range problems {
@@ -81,18 +82,40 @@ func validateComponentType(t reflect.Type) error {
 	return errors.Join(errs...)
 }
 
+func validateComponentType(t reflect.Type) error {
+	return ValidateType(t)
+}
+
 type fieldProblem struct {
 	path        string
 	typ         reflect.Type
 	reason, fix string
 }
 
-func checkComponentField(t reflect.Type, path string, visiting map[reflect.Type]bool, problems *[]fieldProblem) {
-	if visiting[t] || knownValueType(t) {
+func checkComponentField(
+	t reflect.Type, path string, mutDepth int, visiting map[reflect.Type]int, problems *[]fieldProblem,
+) {
+	if knownValueType(t) {
 		return
 	}
 
-	visiting[t] = true
+	if enterDepth, inStack := visiting[t]; inStack {
+		// Cycles passing only through persistent immutable.Slice / immutable.Map are strictly
+		// finite trees; cycles crossing any mutable Go pointer, slice, or map can form runtime
+		// reference cycles that stack-overflow snapshot encoding.
+		if mutDepth > enterDepth {
+			*problems = append(*problems, fieldProblem{
+				path:   path,
+				typ:    t,
+				reason: reasonRecursiveType,
+				fix:    fixRecursiveType,
+			})
+		}
+
+		return
+	}
+
+	visiting[t] = mutDepth
 	defer delete(visiting, t)
 
 	report := func(reason, fix string) {
@@ -100,13 +123,13 @@ func checkComponentField(t reflect.Type, path string, visiting map[reflect.Type]
 	}
 
 	if elem, ok := immutable.SliceElem(t); ok {
-		checkComponentField(elem, path+"[]", visiting, problems)
+		checkComponentField(elem, path+"[]", mutDepth, visiting, problems)
 		return
 	}
 
 	if key, value, ok := immutable.MapTypes(t); ok {
-		checkComponentField(key, path+"{key}", visiting, problems)
-		checkComponentField(value, path+"{value}", visiting, problems)
+		checkComponentField(key, path+"{key}", mutDepth, visiting, problems)
+		checkComponentField(value, path+"{value}", mutDepth, visiting, problems)
 
 		return
 	}
@@ -128,25 +151,27 @@ func checkComponentField(t reflect.Type, path string, visiting map[reflect.Type]
 	}
 
 	switch t.Kind() { //nolint:exhaustive // Scalars and strings are stored as they are.
-	case reflect.Array, reflect.Slice:
-		checkComponentField(t.Elem(), path+"[]", visiting, problems)
+	case reflect.Array:
+		checkComponentField(t.Elem(), path+"[]", mutDepth, visiting, problems)
+	case reflect.Slice:
+		checkComponentField(t.Elem(), path+"[]", mutDepth+1, visiting, problems)
 	case reflect.Pointer:
-		checkComponentField(t.Elem(), path, visiting, problems)
+		checkComponentField(t.Elem(), path, mutDepth+1, visiting, problems)
 	case reflect.Map:
 		if !validMapKey(t.Key()) {
 			report(reasonMapKey, fixMapKey)
 		} else {
-			checkComponentField(t.Key(), path+"{key}", visiting, problems)
+			checkComponentField(t.Key(), path+"{key}", mutDepth+1, visiting, problems)
 		}
 
-		checkComponentField(t.Elem(), path+"{value}", visiting, problems)
+		checkComponentField(t.Elem(), path+"{value}", mutDepth+1, visiting, problems)
 	case reflect.Struct:
 		if hidesState(t) {
 			report(reasonNotData, fixNotData)
 			return
 		}
 
-		checkStoredFields(t, path, visiting, problems)
+		checkStoredFields(t, path, mutDepth, visiting, problems)
 	case reflect.Interface:
 		if t.NumMethod() > 0 {
 			report(reasonNotData, fixNotData)
@@ -173,10 +198,12 @@ func validMapKey(t reflect.Type) bool {
 }
 
 // checkStoredFields checks each field of struct t that a snapshot stores.
-func checkStoredFields(t reflect.Type, path string, visiting map[reflect.Type]bool, problems *[]fieldProblem) {
+func checkStoredFields(
+	t reflect.Type, path string, mutDepth int, visiting map[reflect.Type]int, problems *[]fieldProblem,
+) {
 	for _, f := range storedFields(t) {
 		before := len(*problems)
-		checkComponentField(f.Type, path+"."+f.Name, visiting, problems)
+		checkComponentField(f.Type, path+"."+f.Name, mutDepth, visiting, problems)
 		// MessagePack stores an unexported embedded non-struct under its type name, but a restore
 		// cannot write to it. An embedded struct is fine: its exported fields are written directly.
 		if len(*problems) == before && f.Anonymous && !f.IsExported() && f.Type.Kind() != reflect.Struct {
@@ -264,6 +291,7 @@ const (
 		"field beside it"
 	reasonUnexportedEmbedded = "is embedded with an unexported type, so a snapshot stores it but a restore " +
 		"cannot write it back"
+	reasonRecursiveType = "forms a recursive type cycle that can overflow snapshot encoding"
 
 	fixInterface   = "use the concrete type it holds; if it varies, add a tag field and one field per variant"
 	fixMapKey      = "use a string or integer key type"
@@ -274,6 +302,7 @@ const (
 	fixOneSidedCodec      = "implement the matching method too, such as DecodeMsgpack beside EncodeMsgpack"
 	fixEmbeddedCodec      = "give it a field name"
 	fixUnexportedEmbedded = "give it an exported field name, or export its type"
+	fixRecursiveType      = "store flat entity IDs or indices instead of self-referential pointers, slices, or maps"
 )
 
 func hidesState(t reflect.Type) bool {

@@ -49,7 +49,7 @@ func (s *PlayerSpawnSystem) Run(w *cardinal.World) {
 		id := w.Create()
 		s.Tags.Set(id, component.PlayerTag{ArgusAuthID: payload.ArgusAuthID, ArgusAuthName: payload.ArgusAuthName})
 		s.Positions.Set(id, component.Position{X: int(payload.X), Y: int(payload.Y)})
-		s.Online.Set(id, component.OnlineStatus{Online: true, LastActive: time.Now()})
+		s.Online.Set(id, component.OnlineStatus{Online: true, LastActive: w.Timestamp()})
 
 		existing[payload.ArgusAuthID] = true
 

@@ -1,83 +1,89 @@
-# Entities, components and searches
+# Entities, components, and queries
 
-## Archetypes
+Archetype structs, `cardinal.Entity`, `cardinal.Search`, `w.Contains[A]()`, `w.Exact[A]()`,
+`w.Create[A]()`, and `w.Entity(id)` are replaced by typed `cardinal.Component[T]` handles,
+plain `cardinal.EntityID` values, and typed queries (`Query`, `Query2`, `Query3`, `Query4`).
 
-A search alias becomes a plain struct of component values. Keep the field names; they are
-now only documentation. Name the struct after the entity (`PlayerSearch` becomes `Player`).
+## Queries
+
+Build typed queries from your `Component[T]` handles:
 
 ```go
-// v0.16.7
-type PlayerSearch = cardinal.Exact[struct {
-	Tag    cardinal.Ref[component.PlayerTag]
-	Health cardinal.Ref[component.Health]
-}]
-
-// v0.17
+// v0.17 / v0.18
 type Player struct {
 	Tag    component.PlayerTag
 	Health component.Health
 }
-// use: w.Exact[Player]()  or  w.Contains[Player]()
+players := w.Exact[Player]()
+for e := range players.Iter() {
+	hp := e.Get[component.Health]()
+	hp.HP -= 10
+	e.Set(hp)
+}
+
+// Current
+players := cardinal.Query2(tags, healths).Exact()
+for id, p := range players.All() {
+	p.B.HP -= 10 // Mutates storage directly; no Set call needed.
+	_ = id
+}
 ```
 
-Anonymous and embedded forms work: `w.Contains[struct{ component.Health }]()`.
-The type argument must be a wrapper struct. Never pass a component itself:
-`w.Contains[component.Health]()` panics, and for an empty tag component
-`w.Contains[PlayerTag]()` silently matches every entity and `w.Create[PlayerTag]()`
-creates an entity without the tag.
+- Single component: iterate `healths.All()` directly (yields `EntityID, *Health`), or use
+  `cardinal.Query(tags).With(healths).Without(dead)`.
+- 2–4 components: `cardinal.Query2(a, b)`, `Query3(a, b, c)`, `Query4(a, b, c, d)` yield
+  `(EntityID, Pair/Triple/Quad)` with `.A`, `.B`, `.C`, `.D` pointers (`*A`, `*B`, ...), or use
+  `.Each(func(id, a, b) { ... })` for zero-overhead callbacks.
+- 5+ components: use `Query4(a, b, c, d).With(e)` and call `eHandle.MustGet(id)` inside the loop,
+  or `cardinal.Query(a, b, c, d, e)`.
+- All live entities: `w.Entities()` returns an `EntityQuery` matching every live entity
+  (`w.Entities().Count()` is O(1)).
 
 ## Mapping
 
-| v0.16.7                                     | v0.17                                                                           |
-| ------------------------------------------- | ------------------------------------------------------------------------------- |
-| `for id, row := range s.Iter()`             | `for e := range q.Iter()`; `id := e.ID()`                                       |
-| `for _, row := range s.Iter()`              | `for e := range q.Iter()`                                                       |
-| `for id := range s.Iter()`                  | `for e := range q.Iter()`; the variable is now an `Entity`, so fix `%v` logging |
-| `row.F.Get()`                               | `e.Get[C]()`                                                                    |
-| `row.F.Set(v)`                              | `e.Set(v)`                                                                      |
-| `row.F.Remove()`                            | `e.Remove[C]()`                                                                 |
-| (none)                                      | `e.Has[C]()`, `e.Alive()`                                                       |
-| `id, row := s.Create()` then `row.F.Set(v)` | `e := w.Create[A]()` then `e.Set(v)` (or `q.Create()`)                          |
-| `s.Destroy(id)`                             | `e.Destroy()` or `w.Entity(id).Destroy()`                                       |
-| `row, err := s.GetByID(id)`                 | `e, err := w.Exact[A]().GetByID(id)` (checks archetype)                         |
-| stored `EntityID` -> row                    | `w.Entity(id)` (no checks) or `GetByID` (checked)                               |
-| `id, row, err := it.Single()`               | `e, err := it.Single()`; same `ErrSingleNoResult` / `ErrSingleMultipleResult`   |
-| `Filter(func(id EntityID, row T) bool)`     | `Filter(func(e Entity) bool)`                                                   |
-| `Limit(n)`                                  | unchanged, except `Limit(0)` now yields nothing (it yielded one)                |
-| helper param `cardinal.Ref[C]`              | `cardinal.Entity`                                                               |
-| helper param `*PlayerSearch`                | `cardinal.Search` by value                                                      |
-| search embedded in the state struct         | `q := w.Contains[A]()` at the top of `Run`; `state.Iter()` becomes `q.Iter()`   |
-| search that may be unset (`s == nil`)       | `*cardinal.Search`, set with `new(w.Contains[A]())`. `Search` is not comparable |
+| v0.16.7 / v0.17–v0.18                                 | Current API                                                                  |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `e := w.Create[A]()` then `e.Set(a); e.Set(b)`        | `id := w.Create(); compsA.Set(id, a); compsB.Set(id, b)`                     |
+| `e.ID()` / `w.Entity(id)`                             | `id` is already a `cardinal.EntityID`; no `Entity` handle exists             |
+| `e.Alive()` / `w.Entity(id).Alive()`                  | `w.Alive(id)`                                                                |
+| `e.Destroy()` / `w.Entity(id).Destroy()`              | `w.Destroy(id)`                                                              |
+| `e.Has[C]()`                                          | `compsC.Has(id)`                                                             |
+| `v := e.Get[C]()` (value copy)                        | `p := compsC.MustGet(id)` or `p, ok := compsC.Get(id)` (direct `*C` pointer) |
+| `e.Set(v)`                                            | `compsC.Set(id, v)` (returns `*C`; mutating `*C` in place needs no `Set`)    |
+| `e.Remove[C]()`                                       | `compsC.Remove(id)`                                                          |
+| `w.Contains[A]().Iter()`                              | `cardinal.Query2(a, b).All()` (or `a.All()`, `Query`, `Query3`, `Query4`)    |
+| `w.Exact[A]().Iter()`                                 | `cardinal.Query2(a, b).Exact().All()`                                        |
+| `w.Contains[A]().GetByID(id)`                         | `a, b, ok := q.Get(id)` (or `q.Has(id)` on `EntityQuery`)                    |
+| `w.Contains[A]().Single()`                            | `id, a, b, err := q.Single()` (or `id, p, err := compsC.Single()`)           |
+| `w.Contains[A]().Filter(fn).Limit(n)`                 | `if !pred(...) { continue }` and `break` inside the `for ... range q.All()`  |
+| helper param `cardinal.Entity` or `cardinal.Ref[C]`   | `cardinal.EntityID` plus the `Component[C]` handles it touches               |
+| helper param `cardinal.Search`                        | `cardinal.EntityQuery` or `cardinal.PairQuery[A, B]` etc. (all value types)  |
 
-## Behavior that moved
+## Component data and storage rules
 
-- `Set` and `Remove` reach any registered component on the entity, not only the ones the
-  search declared. Adding a component to an entity no longer needs a second search.
-- `Get` panics if the component is absent. Old rows always had their declared components.
-  For optional components, check `e.Has[C]()` first.
-- Get/Set/Remove on a destroyed entity panic in every build. v0.16 guarded them with
-  `assert.That`, which is a no-op under `-tags release`, so release builds silently returned
-  zero values. Code that relied on that now crashes: check `e.Alive()` where an entity may
-  have been destroyed earlier in the same tick.
-- Freed IDs are reused smallest-first (v0.16 reused oldest-first). A stale ID kept in a
-  component or a package map can now point at a new entity sooner, and
-  `w.Entity(staleID).Alive()` returns true for the new occupant. Clear IDs on destroy, or
-  verify identity with a component value, not with `Alive`.
-
-## Storing references
-
-Store `e.ID()` (a `cardinal.EntityID`) in components, commands, maps and system fields.
-Rebind with `w.Entity(id)` or `GetByID` when you need it. Never keep an `Entity` across
-destruction or a world reset.
+- Components are plain Go structs (no `Name()` required unless pinning a wire/snapshot name or
+  using an instantiated generic type).
+- Plain Go slices (`[]T`), maps (`map[K]V`), and non-cyclic pointers (`*T`) are allowed alongside
+  `immutable.Slice[T]` and `immutable.Map[K, V]`.
+- **Exclusive ownership:** never share the same backing slice, map, or pointer between two
+  entities/components. `TestWorld` and DST detect shared mutable references and fail loudly.
+- **Plain Go maps iterate in random order:** sort keys (`slices.Sorted(maps.Keys(m))`) whenever
+  iteration order affects state or outputs, or use `immutable.Map[K, V]`.
+- **No recursive mutable cycles:** recursive `*T`, `[]T`, or `map[K]V` cycles are rejected at
+  registration. Trees via `immutable.Slice`/`immutable.Map` are allowed.
+- **Pointer lifetime:** never retain a `*T` across `Remove`, `Destroy`, snapshot restore, or
+  world reset. Outside `-tags release`, freed slots are quarantined and writing through a stale
+  `*T` panics at end of tick.
+- `EntityID` is a 64-bit `(generation << 32) | index` value; a destroyed entity's ID never
+  resolves to a new entity reusing its index. Do not narrow to `uint32` or pass across worlds.
 
 ## Errors
 
-| You see                                                                                  | Fix                                              |
-| ---------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| `undefined: cardinal.Ref` / `cardinal.Contains` / `cardinal.Exact`                       | Archetype struct + `w.Contains`/`w.Exact`        |
-| `range over ... permits only one iteration variable`                                     | `for e := range q.Iter()`                        |
-| `assignment mismatch: 3 variables but ... Single returns 2 values`                       | `e, err := ...Single()`                          |
-| panic `cannot resolve component field X of archetype A: ... component is not registered` | `RegisterComponent`                              |
-| panic `field X of archetype A must be a component struct`                                | You passed a component as the archetype; wrap it |
-| panic `unexpected column type` on `Set`                                                  | You passed a pointer; pass the value             |
-| `X does not satisfy ecs.Component (missing method AppendWire)`                           | Run `world sdk generate` (runtime.md)            |
+| You see                                                               | Fix                                                                 |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `undefined: cardinal.Entity` / `cardinal.Search` / `cardinal.Ref`     | Use `cardinal.EntityID`, `Component[T]`, and `Query`/`Query2`–`Query4` |
+| `w.Contains undefined` / `w.Exact undefined` / `w.Entity undefined`   | Use `cardinal.Query*` and `Component[T]` handles                    |
+| `too many type arguments` on `w.Create[A]()`                          | `id := w.Create()` takes no type args; attach components with `Set` |
+| panic `zero Component[T] handle`                                      | Obtain the handle from `w.RegisterComponent[T]()` or `w.Component[T]()` |
+| panic `stale pointer write` at end of tick                            | Do not write through `*T` after `Remove` or `Destroy`               |
+| panic `aliased mutable reference` in `TestWorld` / DST                | Clone slices/maps/pointers so each component exclusively owns its data |

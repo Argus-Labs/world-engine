@@ -22,20 +22,22 @@ w.StartGame()
 ```
 
 `RegisterPlugin` registers the physics components and the plugin's `Init` and `PreUpdate`
-systems. Systems in one hook run in registration order, so a game system that must run
+systems. Systems in one phase run in registration order, so a game system that must run
 **before** the plugin's (for example an `Init` spawner whose bodies the first rebuild should
-see) is registered before `RegisterPlugin`. That order needs no extra step for components: a
-system resolves its archetypes on its first `Contains`, `Exact`, or `Create` call inside `Run`,
-not when it is registered, and every `Register*` call panics once the world has started.
+see) is registered before `RegisterPlugin`. If your system reads or writes physics components,
+call `physics2d.RegisterComponents(w)` first to get typed `cardinal.Component[T]` handles
+before wiring your system — `RegisterPlugin` registering them again is a no-op, and every
+`Register*` call panics once the world has started.
 
 ```go
-w.RegisterSystem(&spawnBodiesSystem{}, cardinal.WithPhase(cardinal.Init))
+physics2d.RegisterComponents(w)
+w.RegisterSystem(&spawnBodiesSystem{
+    transforms: w.Component[physics2d.Transform2D](),
+    velocities: w.Component[physics2d.Velocity2D](),
+    bodies:     w.Component[physics2d.PhysicsBody2D](),
+}, cardinal.WithPhase(cardinal.Init))
 w.RegisterPlugin(physics)
 ```
-
-Only code that creates physics entities before `RegisterPlugin` runs (a test harness seeding
-a scene) needs the components earlier. Call `physics2d.RegisterComponents(w)` first;
-`RegisterPlugin` registering them again is a no-op.
 
 Keep the `*physics2d.Plugin` value: queries, `Engine`, and `Reset` are
 methods on it. All simulation state belongs to that instance — the package
@@ -66,51 +68,53 @@ import (
     "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
 )
 
-func SpawnBallSystem(ctx cardinal.WorldContext) error {
-    id, err := cardinal.Create(ctx,
-        physics2d.Transform2D{
-            Position: physics2d.Vec2{X: 0, Y: 10},
-            Rotation: 0,
+func spawnBall(
+    w *cardinal.World,
+    transforms cardinal.Component[physics2d.Transform2D],
+    velocities cardinal.Component[physics2d.Velocity2D],
+    bodies cardinal.Component[physics2d.PhysicsBody2D],
+) cardinal.EntityID {
+    id := w.Create()
+    transforms.Set(id, physics2d.Transform2D{
+        Position: physics2d.Vec2{X: 0, Y: 10},
+        Rotation: 0,
+    })
+    velocities.Set(id, physics2d.Velocity2D{
+        Linear:  physics2d.Vec2{X: 0, Y: 0},
+        Angular: 0,
+    })
+    bodies.Set(id, physics2d.NewPhysicsBody2D(
+        physics2d.BodyTypeDynamic,
+        physics2d.ColliderShape{
+            ShapeType:    physics2d.ShapeTypeCircle,
+            Radius:       0.5,
+            Density:      1.0,
+            Friction:     0.3,
+            Restitution:  0.2,
+            CategoryBits: 0x0001,
+            MaskBits:     0xFFFF,
         },
-        physics2d.Velocity2D{
-            Linear:  physics2d.Vec2{X: 0, Y: 0},
-            Angular: 0,
-        },
-        physics2d.NewPhysicsBody2D(
-            physics2d.BodyTypeDynamic,
-            physics2d.ColliderShape{
-                ShapeType:    physics2d.ShapeTypeCircle,
-                Radius:       0.5,
-                Density:      1.0,
-                Friction:     0.3,
-                Restitution:  0.2,
-                CategoryBits: 0x0001,
-                MaskBits:     0xFFFF,
-            },
-        ),
-    )
-    _ = id
-    return err
+    ))
+    return id
 }
 ```
 
 ### Example: a static box (world geometry)
 
 ```go
-cardinal.Create(ctx,
-    physics2d.Transform2D{Position: physics2d.Vec2{X: 0, Y: 0}},
-    physics2d.Velocity2D{},
-    physics2d.NewPhysicsBody2D(
-        physics2d.BodyTypeStatic,
-        physics2d.ColliderShape{
-            ShapeType:    physics2d.ShapeTypeBox,
-            HalfExtents:  physics2d.Vec2{X: 25, Y: 1},
-            Friction:     0.5,
-            CategoryBits: 0x0002,
-            MaskBits:     0xFFFF,
-        },
-    ),
-)
+ground := w.Create()
+transforms.Set(ground, physics2d.Transform2D{Position: physics2d.Vec2{X: 0, Y: 0}})
+velocities.Set(ground, physics2d.Velocity2D{})
+bodies.Set(ground, physics2d.NewPhysicsBody2D(
+    physics2d.BodyTypeStatic,
+    physics2d.ColliderShape{
+        ShapeType:    physics2d.ShapeTypeBox,
+        HalfExtents:  physics2d.Vec2{X: 25, Y: 1},
+        Friction:     0.5,
+        CategoryBits: 0x0002,
+        MaskBits:     0xFFFF,
+    },
+))
 ```
 
 ### Body-type cheat sheet
@@ -122,23 +126,19 @@ cardinal.Create(ctx,
 
 ### Compound colliders
 
-`PhysicsBody2D.Shapes` is an `immutable.Slice` — each entry is a child fixture
-with its own `LocalOffset`, `LocalRotation`, material, and filter. Shape
-identity is by index (slot `i` in `Shapes` ↔ fixture slot `i`), so don't
-reorder shapes after creation if you care about per-shape references in
-contact events.
+`PhysicsBody2D.Shapes` is a plain Go slice (`[]ColliderShape`) — each entry is a
+child fixture with its own `LocalOffset`, `LocalRotation`, material, and filter.
+Shape identity is by index (slot `i` in `Shapes` ↔ fixture slot `i`), so don't
+reorder shapes after creation if you care about per-shape references in contact
+events.
 
-Read it with `Len`, `At`, and `All`; edit it in place with `Set`, `Append`,
-`Delete` and friends, then `Set` the component. An edit changes only your copy,
-so the component is untouched until that `Set` — see
-[`immutable.Slice`](../../immutable/slice.go).
+Mutate `Shapes` directly through the `*PhysicsBody2D` pointer returned by the
+component handle (no `Set` call needed). Do not share the same backing slice
+between two entities:
 
 ```go
-pb := entity.Get[physics2d.PhysicsBody2D]()
-sh := pb.Shapes.At(0)
-sh.Friction = 0.9
-pb.Shapes.Set(0, sh)
-entity.Set(pb)
+pb := bodies.MustGet(eid)
+pb.Shapes[0].Friction = 0.9
 ```
 
 ### Polygon vertices
@@ -166,9 +166,7 @@ Past `MaxPolygonVertices`, `WithVertices` returns a shape that fails `Validate`
 (`vertex_count: must be between 0 and 8`) rather than truncating or panicking —
 an over-long polygon is a bad asset, and the reconciler refuses the fixture the
 same way it refuses any other bad geometry. `PolygonVertices()` reads back the
-live prefix. A chain has no such bound, so
-`ChainPoints` is an `immutable.Slice[Vec2]`; build one with
-`immutable.SliceOf(pts...)`.
+live prefix. A chain has no such bound, so `ChainPoints` is a plain `[]Vec2`.
 
 ## Built-in queries
 

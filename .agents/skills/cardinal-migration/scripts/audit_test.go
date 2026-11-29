@@ -54,46 +54,70 @@ func TestIgnoredDirectoriesSkipped(t *testing.T) {
 	assert.Equal(t, 0, code)
 }
 
-func TestPointerArgumentsReported(t *testing.T) {
+func TestRemovedV18APIReported(t *testing.T) {
 	t.Parallel()
 	root := writeTree(t, map[string]string{
 		"go.mod": goMod,
 		"main.go": `package main
 
-import (
-	"math/big"
+import "github.com/argus-labs/world-engine/pkg/cardinal"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-)
+type AttackCmd struct {
+	cardinal.BaseCommand
+}
 
 type SpawnSystem struct{}
 
 func (s *SpawnSystem) Run(w *cardinal.World) {
-	c := Health{HP: 10}
 	e := w.Create[Player]()
-	e.Set(&c)
-	ev := Died{}
-	w.Broadcast(&ev)
-	for p := range w.Contains[Player]().Iter() {
-		p.Set(&c)
+	w.Broadcast(Died{})
+	for range w.Commands[AttackCmd]() {
 	}
-	w.Entity(id).Set(&c)
-	e.Set(c)
-	var x, z big.Int
-	z.Set(&x)
-	n := new(big.Int)
-	n.Set(&x)
+	for range w.Contains[Player]().Iter() {
+	}
+	_ = w.Entity(e.ID())
 }
 `,
 	})
 
 	out, code := runAudit(root)
 
-	// Set is flagged on lines 14, 18 and 20; examples show one per file.
-	assert.Equal(t, `-    3  pointer passed to Set (pass the value)
-        main.go:14
--    1  pointer passed to Broadcast (pass the value)
-        main.go:16`, section(t, out, "Old API and hazards"))
+	body := section(t, out, "Old API and hazards")
+	assert.Contains(t, body, "cardinal.BaseCommand removed")
+	assert.Contains(t, body, "w.Create[A]() removed")
+	assert.Contains(t, body, "w.Broadcast(e) removed")
+	assert.Contains(t, body, "w.Commands[T]() removed")
+	assert.Contains(t, body, "w.Contains[A]() removed")
+	assert.Contains(t, body, "w.Entity(id) removed")
+	assert.Equal(t, 1, code)
+}
+
+func TestTypedHandleLookupsChecked(t *testing.T) {
+	t.Parallel()
+	root := writeTree(t, map[string]string{
+		"go.mod": goMod,
+		"main.go": `package main
+
+import "github.com/argus-labs/world-engine/pkg/cardinal"
+
+func register(w *cardinal.World) {
+	w.RegisterComponent[Health]()
+	_ = w.Component[Health]()
+	_ = w.Component[Position]()
+	_ = w.Command[Attack]()
+	_ = w.Event[Died]()
+	_ = w.SystemEvent[Killed]()
+}
+`,
+	})
+
+	out, code := runAudit(root)
+
+	assert.Equal(t, "- none", section(t, out, "Old API and hazards"))
+	assert.Equal(t, `- component example.com/game.Position (first use main.go:8)
+- command example.com/game.Attack (first use main.go:9)
+- event example.com/game.Died (first use main.go:10)
+- system event example.com/game.Killed (first use main.go:11)`, section(t, out, "Used but never registered"))
 	assert.Equal(t, 1, code)
 }
 
@@ -124,10 +148,11 @@ func register(w *cardinal.World) {
 	w.RegisterPlugin(noopPlugin{})
 }
 
-func spawn(e cardinal.Entity) {
-	e.Set(Health{})
-	e.Set(physics2d.Transform{})
-	e.Set(lobby.Player{})
+func spawn(w *cardinal.World) {
+	id := w.Create()
+	w.Component[Health]().Set(id, Health{})
+	w.Component[physics2d.Transform2D]().Set(id, physics2d.Transform2D{})
+	w.Component[lobby.Player]().Set(id, lobby.Player{})
 }
 `,
 	})
@@ -159,17 +184,18 @@ func register(w *cardinal.World) {
 	w.RegisterPlugin(lobbyPlugin)
 }
 
-func spawn(e cardinal.Entity) {
-	e.Set(Health{})
-	e.Set(physics2d.Transform{})
-	e.Set(lobby.Player{})
+func spawn(w *cardinal.World) {
+	id := w.Create()
+	w.Component[Health]().Set(id, Health{})
+	w.Component[physics2d.Transform2D]().Set(id, physics2d.Transform2D{})
+	w.Component[lobby.Player]().Set(id, lobby.Player{})
 }
 `,
 	})
 
 	out, code := runAudit(root)
 
-	assert.Equal(t, "- component github.com/argus-labs/world-engine/pkg/plugin/physics2d.Transform (first use main.go:17)",
+	assert.Equal(t, "- component github.com/argus-labs/world-engine/pkg/plugin/physics2d.Transform2D (first use main.go:18)",
 		section(t, out, "Used but never registered"))
 	assert.Equal(t, 1, code)
 }
@@ -232,7 +258,11 @@ func register(w *cardinal.World) {
 	out, code := runAudit(filepath.Join(root, "shards", "arena"))
 
 	assert.Equal(t, `-    1  component passed where an archetype belongs: wrap it in struct{ C }
-        main.go:13`, section(t, out, "Old API and hazards"))
+        main.go:13
+-    1  w.Contains[A]() removed (use cardinal.Query / Query2 / Query3 / Query4)
+        main.go:13
+-    1  w.Create[A]() removed (use w.Create() + Component[T].Set)
+        main.go:12`, section(t, out, "Old API and hazards"))
 	assert.Equal(t, "- component example.com/game/component.Health (first use main.go:12)",
 		section(t, out, "Used but never registered"))
 	assert.Equal(t, 1, code)

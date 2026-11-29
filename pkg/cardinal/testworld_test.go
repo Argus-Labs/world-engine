@@ -88,24 +88,38 @@ func TestTestWorld_EncodesOutputsAsPublishingDoes(t *testing.T) {
 
 	lobby := cardinal.OtherWorld{Project: "proj", ShardID: "lobby"}
 
+	t.Run("unencodable event rejected at registration", func(t *testing.T) {
+		t.Parallel()
+
+		require.Panics(t, func() {
+			cardinal.NewTestWorld(t, func(w *cardinal.World) {
+				w.RegisterEvent[unencodable]()
+			})
+		})
+	})
+
 	for _, tc := range []struct {
 		name string
-		send func(w *cardinal.World, events cardinal.Event[unencodable])
+		send func(w *cardinal.World, events cardinal.Event[failingCodecEvent])
 	}{
-		{"event", func(_ *cardinal.World, events cardinal.Event[unencodable]) { events.Broadcast(unencodable{}) }},
-		{"shard command", func(w *cardinal.World, _ cardinal.Event[unencodable]) { w.SendToShard(lobby, unencodable{}) }},
+		{"event", func(_ *cardinal.World, events cardinal.Event[failingCodecEvent]) {
+			events.Broadcast(failingCodecEvent{})
+		}},
+		{"shard command", func(w *cardinal.World, _ cardinal.Event[failingCodecEvent]) {
+			w.SendToShard(lobby, failingCodecEvent{})
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			var events cardinal.Event[unencodable]
+			var events cardinal.Event[failingCodecEvent]
 
 			w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
-				events = w.RegisterEvent[unencodable]()
+				events = w.RegisterEvent[failingCodecEvent]()
 			})
 
 			defer func() {
-				assert.Contains(t, fmt.Sprint(recover()), "encode unencodable: failed to serialize")
+				assert.Contains(t, fmt.Sprint(recover()), "encode failing_codec_event: failed to serialize")
 			}()
 
 			w.RunFunc(func(w *cardinal.World) { tc.send(w, events) })
@@ -525,6 +539,13 @@ func (hit) UnmarshalWire(b []byte) (any, error) {
 type unencodable struct{ Callback func() }
 
 func (unencodable) Name() string { return "unencodable" }
+
+// failingCodecEvent passes static type validation (valid two-sided codec) but fails at encode time.
+type failingCodecEvent struct{}
+
+func (failingCodecEvent) Name() string                    { return "failing_codec_event" }
+func (failingCodecEvent) MarshalBinary() ([]byte, error)  { return nil, errors.New("boom") }
+func (*failingCodecEvent) UnmarshalBinary(_ []byte) error { return nil }
 
 // list is an event and command with a slice field and a hand-written varint codec.
 type list struct {

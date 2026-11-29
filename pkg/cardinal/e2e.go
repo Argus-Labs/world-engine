@@ -125,7 +125,7 @@ sendLoop:
 	}
 
 	// Final validation after the world has fully stopped.
-	fix.world.world.CheckWorld(t)
+	require.NoError(t, fix.world.world.CheckWorld())
 	// Ensure the final world state remains serializable (a marshal failure panics).
 	fix.world.world.EncodeState(nil)
 }

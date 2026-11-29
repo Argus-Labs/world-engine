@@ -290,10 +290,10 @@ func TestInterShardCommandPropagatesTrace(t *testing.T) {
 	payload := testutils.SimpleCommand{Value: prng.IntN(1_000_000)}
 	require.NoError(t, fixtureA.svc.publishInterShardCommand(context.Background(), event.Event{
 		Kind: event.KindInterShardCommand,
-		Payload: command.Command{
+		Payload: event.EncodedPayload{
 			Name:    payload.Name(),
 			Address: fixtureB.world.address,
-			Payload: payload,
+			Data:    payload.MarshalWire(),
 		},
 	}))
 	fixtureA.svc.drainInterShardCommands() // what the tick does after dispatch

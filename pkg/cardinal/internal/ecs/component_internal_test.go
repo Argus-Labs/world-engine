@@ -246,14 +246,6 @@ type hiddenBesideExported struct {
 
 type chanHolder struct{ C chan int }
 
-type selfViaSlice struct {
-	Children []selfViaSlice
-}
-
-type selfViaPointer struct {
-	Next *selfViaPointer
-}
-
 type selfViaImmutable struct {
 	Children immutable.Slice[selfViaImmutable]
 }
@@ -438,8 +430,6 @@ func TestComponent_ValidateTypeAllowsStorableShapes(t *testing.T) {
 		{"plain Go map with string key", reflect.TypeFor[struct{ Scores map[string]int }]()},
 		{"plain Go map with int key", reflect.TypeFor[struct{ ByID map[playerKey][]valuePoint }]()},
 		{"plain Go pointer", reflect.TypeFor[struct{ P *valuePoint }]()},
-		{"plain Go recursive slice", reflect.TypeFor[selfViaSlice]()},
-		{"plain Go recursive pointer", reflect.TypeFor[selfViaPointer]()},
 		{"codec holding a slice", reflect.TypeFor[struct{ C codecWithSlice }]()},
 		{"time.Time", reflect.TypeFor[struct{ T time.Time }]()},
 		{"immutable.Slice of scalars", reflect.TypeFor[struct{ S immutable.Slice[int] }]()},

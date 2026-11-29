@@ -85,8 +85,9 @@ func RunDST(t *testing.T, setup DSTSetupFunc, preTestCommands []any) {
 			timestamp := time.Unix(int64(tick), 0)
 			fix.world.Tick(timestamp)
 
-			// Assert structural ECS invariants after every tick.
-			fix.world.world.CheckWorld(t)
+			// Assert structural ECS invariants and no shared mutable references after every tick.
+			require.NoError(t, fix.world.world.CheckWorld())
+			require.NoError(t, fix.world.world.CheckNoAliases())
 
 			tick++
 
@@ -108,7 +109,12 @@ func RunDST(t *testing.T, setup DSTSetupFunc, preTestCommands []any) {
 	}
 
 	// Final validation after all randomized operations complete.
-	fix.world.world.CheckWorld(t)
+	require.NoError(t, fix.world.world.CheckWorld())
+	require.NoError(t, fix.world.world.CheckNoAliases())
+
+	// Verify live vs. snapshot-restored worlds stay identical across subsequent ticks & commands
+	// (catches hidden aliasing or non-ECS state that round-trip encoding alone misses).
+	fix.verifyLiveVsRestored(t, prng, cfg, setup, cmdNames, tick)
 
 	// Ensure final world state remains serializable (a marshal failure panics).
 	fix.world.world.EncodeState(nil)
@@ -241,6 +247,7 @@ func newDSTFixture(t *testing.T, cfg dstConfig, setup DSTSetupFunc) *dstFixture 
 	w.snapshotWriter = snapshot.NewSyncWriter(storage, w.tel.GetLogger("snapshot"))
 
 	// Initialize ECS and run init systems under the init span, as run and reset do.
+	w.world.SetCheckAliases(true)
 	w.init()
 
 	// Cache concrete payload types for random command generation.
@@ -324,6 +331,53 @@ func (f *dstFixture) verifySnapshotRoundtrip(t *testing.T) {
 	require.True(t, proto.Equal(snap.GetWorldState(), restored),
 		"snapshot round trip: the restored world encodes differently from the snapshot at tick %d",
 		snap.GetTickHeight())
+}
+
+// verifyLiveVsRestored snapshots the live world, restores it into a fresh clone world, runs the
+// same commands and ticks on both, and asserts that both worlds still encode identically.
+// This catches shared-slice/map/pointer aliasing or unpersisted side state that diverges after a
+// crash restore even when a single round-trip encode matches.
+func (f *dstFixture) verifyLiveVsRestored(
+	t *testing.T, prng *rand.Rand, cfg dstConfig, setup DSTSetupFunc, cmdNames []string, nextTick int,
+) {
+	t.Helper()
+
+	const steps = 3
+
+	liveState, err := f.world.world.ToProto()
+	require.NoError(t, err)
+
+	clone := newDSTFixture(t, cfg, setup)
+	require.NoError(t, clone.world.world.FromProto(proto.CloneOf(liveState)))
+	clone.world.currentTick = f.world.currentTick
+
+	for step := range steps {
+		if len(cmdNames) > 0 {
+			cmdName := cmdNames[prng.IntN(len(cmdNames))]
+			cmd := f.randCommand(t, prng, cmdName)
+			sender := command.PlayerSender(testutils.RandString(prng, 8))
+
+			require.NoError(t, f.world.commands.Enqueue(context.Background(), proto.CloneOf(cmd), sender))
+			require.NoError(t, clone.world.commands.Enqueue(context.Background(), proto.CloneOf(cmd), sender))
+		}
+
+		ts := time.Unix(int64(nextTick+step), 0)
+		f.world.Tick(ts)
+		clone.world.Tick(ts)
+
+		a, err := f.world.world.ToProto()
+		require.NoError(t, err)
+
+		b, err := clone.world.world.ToProto()
+		require.NoError(t, err)
+
+		require.True(
+			t,
+			proto.Equal(a, b),
+			"live vs restored divergence after step %d (check for aliased slices/maps/pointers or non-deterministic logic)",
+			step,
+		)
+	}
 }
 
 // maxFillRepeats is how many times a type may appear inside itself while filling. A recursive type,

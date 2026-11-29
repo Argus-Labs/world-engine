@@ -45,24 +45,30 @@ func gatherRebuildEntries(
 
 // InitPhysicsSystem runs once at world init: FullRebuildFromECS from current ECS entities.
 type InitPhysicsSystem struct {
-	rt      *internal.Runtime
-	handles Handles
+	rt        *internal.Runtime
+	handles   Handles
+	bodies    cardinal.TripleQuery[physicscomp.Transform2D, physicscomp.Velocity2D, physicscomp.PhysicsBody2D]
+	singleton cardinal.PairQuery[physicscomp.PhysicsSingletonTag, physicscomp.ActiveContacts]
 }
 
 // NewInitPhysicsSystem returns the Init-phase system bound to rt and handles. The system creates
 // the singleton entity (if absent), then builds the Box2D world and bodies from ECS.
 func NewInitPhysicsSystem(rt *internal.Runtime, handles Handles) *InitPhysicsSystem {
-	return &InitPhysicsSystem{rt: rt, handles: handles}
+	return &InitPhysicsSystem{
+		rt:        rt,
+		handles:   handles,
+		bodies:    cardinal.Query3(handles.Transform, handles.Velocity, handles.Body),
+		singleton: cardinal.Query2(handles.SingletonTag, handles.ActiveContacts).Exact(),
+	}
 }
 
 func (s *InitPhysicsSystem) Run(w *cardinal.World) {
 	rt := s.rt
 
-	ensurePhysicsSingleton(w, s.handles.SingletonTag, s.handles.ActiveContacts)
+	ensurePhysicsSingleton(w, s.singleton, s.handles.SingletonTag, s.handles.ActiveContacts)
 
-	bodies := cardinal.Query3(s.handles.Transform, s.handles.Velocity, s.handles.Body)
 	entries := rt.KeepRebuildEntriesScratch(
-		gatherRebuildEntries(rt.RebuildEntriesScratch(), bodies))
+		gatherRebuildEntries(rt.RebuildEntriesScratch(), s.bodies))
 
 	if err := rt.FullRebuildFromECS(rt.Gravity, entries); err != nil {
 		panic(eris.Wrap(err, "physics2d: FullRebuildFromECS failed"))

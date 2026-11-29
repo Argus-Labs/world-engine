@@ -56,6 +56,8 @@ type worldState struct {
 	epoch         uint64    // Monotonic creation sequence (starts at 1; restored entities have born=0)
 	structVersion uint64    // Incremented on Create, Destroy, Set(attach), Remove, Reset, Restore
 	resetEpoch    uint64    // Incremented on Reset and Restore to abort in-flight iterators
+	inTick        bool      // True while a tick/system is executing; defers freed slot reuse until endTick
+	checkAliases  bool      // When true, toProto verifies no two components share slices/maps/pointers
 	wordPool      sync.Pool // Pooled bitWord slices for queries exceeding stackWordBufSize
 	mu            sync.Mutex
 }
@@ -318,10 +320,40 @@ func (ws *worldState) popFree() uint32 {
 // Serialization
 // -------------------------------------------------------------------------------------------------
 
+func (ws *worldState) beginTick() {
+	ws.inTick = true
+}
+
+func (ws *worldState) endTick() {
+	ws.inTick = false
+
+	for _, store := range ws.stores {
+		store.flushTickQuarantine()
+	}
+}
+
+func (ws *worldState) checkNoAliases() error {
+	tr := newAliasTracker()
+
+	for _, store := range ws.stores {
+		if err := store.checkAliasesInto(tr); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 // toProto captures an entity-major snapshot with independently encoded MessagePack payloads.
 // Entities are serialized in ascending index order and their components in ascending ComponentID
 // order, preserving full wire compatibility with snapshots and the World CLI debugger.
 func (ws *worldState) toProto() (*cardinalv1.WorldState, error) {
+	if ws.checkAliases {
+		if err := ws.checkNoAliases(); err != nil {
+			panic(err)
+		}
+	}
+
 	state := &cardinalv1.WorldState{
 		NextId:      uint32(len(ws.entities)), //nolint:gosec // bounded by maxEntityIndex
 		Components:  append([]string(nil), ws.components.names...),
