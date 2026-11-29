@@ -11,22 +11,21 @@ import (
 	"time"
 
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
-	"github.com/argus-labs/world-engine/cli/pkg/modfile"
 	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
 )
 
 // TestBuildCardinalImagesWithKo_BareBoneTemplate exercises the Cardinal image
 // build path using the bare-bone template world project embedded in this
-// repository. It uses ko to build a minimal shard and loads the resulting
-// image into the local Docker daemon.
+// repository and loads the resulting image into the local Docker daemon.
 func TestBuildCardinalImagesWithKo_BareBoneTemplate(t *testing.T) {
-	t.Log("This test requires a running Docker daemon, network access, and ko tooling.")
+	t.Log("This test requires a running Docker daemon and network access.")
 
 	// Resolve the test template directory relative to this file.
 	_, filename, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("runtime.Caller failed")
 	}
+
 	pkgDir := filepath.Dir(filename)
 	templateDir := filepath.Join(pkgDir, "test", "bare-bone-template")
 
@@ -42,46 +41,8 @@ func TestBuildCardinalImagesWithKo_BareBoneTemplate(t *testing.T) {
 		t.Fatalf("failed to load template world.toml: %v", err)
 	}
 
-	// Find the module root so ko builds from the Go module root rather than the
-	// test directory.
-	moduleRoot, ok := modfile.FindModuleRoot(pkgDir)
-	if !ok {
-		t.Skip("skipping Cardinal integration test; go.mod root not found")
-	}
-
-	// Adjust shard paths to point to the template shard package relative to the
-	// module root so ko can import it.
-	for i := range worldCfg.Shards {
-		if worldCfg.Shards[i].Path == "" {
-			worldCfg.Shards[i].Path = filepath.ToSlash(
-				filepath.Join(
-					"apps",
-					"world-cli",
-					"pkg",
-					"docker",
-					"test",
-					"bare-bone-template",
-					"shards",
-					worldCfg.Shards[i].ID,
-				),
-			)
-		} else {
-			worldCfg.Shards[i].Path = filepath.ToSlash(
-				filepath.Join(
-					"apps",
-					"world-cli",
-					"pkg",
-					"docker",
-					"test",
-					"bare-bone-template",
-					worldCfg.Shards[i].Path,
-				),
-			)
-		}
-	}
-
 	cfg := &service.Config{
-		RootDir:   moduleRoot,
+		RootDir:   templateDir,
 		Debug:     true,
 		NATSURL:   service.NatsURL(worldCfg.Project),
 		WorldToml: worldCfg,

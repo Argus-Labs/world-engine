@@ -21,7 +21,7 @@ tasks:
       runInCI: true
   test-integration:
     description: 'Run World CLI integration tests (requires Docker)'
-    command: 'go test -tags=integration -timeout=15m ./...'
+    command: 'go test -tags integration -timeout 15m ./...'
     options:
       runInCI: false
   build:
