@@ -130,6 +130,7 @@ func NewTestWorld(t testing.TB, setup func(w *World)) *TestWorld {
 		tel:     tel,
 		metrics: metrics,
 	}
+	w.world.SetCheckAliases(true)
 	// RegisterCommand records the command with the service. The service is never started.
 	w.service = newService(w, AuthModeDev, "")
 
@@ -210,6 +211,8 @@ func (w *TestWorld) SendCommand(player string, cmd any) {
 // It runs under a span named after the system like a registered system, without the hook attribute.
 func (w *TestWorld) RunSystem(s System) {
 	w.runStep(func() {
+		w.world.BeginTick()
+		defer w.world.EndTick()
 		defer w.world.ClearSystemEvents()
 
 		name := fmt.Sprintf("%T", s)
@@ -225,6 +228,8 @@ func (w *TestWorld) RunFunc(fn func(*World)) {
 	}
 
 	w.runStep(func() {
+		w.world.BeginTick()
+		defer w.world.EndTick()
 		defer w.world.ClearSystemEvents()
 
 		name := funcName(fn)

@@ -54,7 +54,7 @@ func TestWorldMethods_EntityLifecycle(t *testing.T) {
 
 	empty := w.Create()
 	require.True(t, w.Alive(empty))
-	w.CheckWorld(t)
+	require.NoError(t, w.CheckWorld())
 }
 
 func TestWorldMethods_SystemEvents(t *testing.T) {
@@ -314,7 +314,7 @@ func TestWorldMethods_IterWhileMutating(t *testing.T) {
 				}
 
 				assert.Equal(t, tc.want, visited, "matching entities must be visited in ascending order")
-				w.CheckWorld(t)
+				require.NoError(t, w.CheckWorld())
 			})
 		}
 	}

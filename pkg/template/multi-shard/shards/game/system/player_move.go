@@ -1,8 +1,6 @@
 package system
 
 import (
-	"time"
-
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/game/command"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/game/component"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/game/event"
@@ -38,7 +36,7 @@ func (s *MovePlayerSystem) Run(w *cardinal.World) {
 			player.B.X = int(payload.X)
 			player.B.Y = int(payload.Y)
 			player.C.Online = true
-			player.C.LastActive = time.Now()
+			player.C.LastActive = w.Timestamp()
 
 			s.PlayerMovement.Broadcast(event.PlayerMovement{
 				ArgusAuthID: player.A.ArgusAuthID,

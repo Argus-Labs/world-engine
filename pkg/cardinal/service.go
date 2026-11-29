@@ -913,39 +913,17 @@ func (s *service) drainInterShardCommands() {
 }
 
 func (s *service) publishInterShardCommand(ctx context.Context, evt event.Event) error {
-	switch p := evt.Payload.(type) {
-	case event.EncodedPayload:
-		assert.That(p.Address != nil, "inter shard command has nil address")
-		assert.That(s.interShard != nil, "inter shard command published before the service started")
-
-		s.interShard.enqueue(ctx, p.Address, p.Name, p.Data)
-
-		return nil
-	case command.Command:
-		assert.That(p.Address != nil, "inter shard command has nil address")
-		assert.That(s.interShard != nil, "inter shard command published before the service started")
-
-		name := p.Name
-		if name == "" {
-			var err error
-
-			name, err = schema.ValueName(p.Payload)
-			if err != nil {
-				return eris.Wrap(err, "failed to resolve inter shard command name")
-			}
-		}
-
-		payload, err := schema.Serialize(p.Payload)
-		if err != nil {
-			return eris.Wrapf(err, "failed to encode inter shard command %q", name)
-		}
-
-		s.interShard.enqueue(ctx, p.Address, name, payload)
-
-		return nil
-	default:
+	p, ok := evt.Payload.(event.EncodedPayload)
+	if !ok {
 		return eris.Errorf("invalid inter shard command %v", evt.Payload)
 	}
+
+	assert.That(p.Address != nil, "inter shard command has nil address")
+	assert.That(s.interShard != nil, "inter shard command published before the service started")
+
+	s.interShard.enqueue(ctx, p.Address, p.Name, p.Data)
+
+	return nil
 }
 
 // -------------------------------------------------------------------------------------------------

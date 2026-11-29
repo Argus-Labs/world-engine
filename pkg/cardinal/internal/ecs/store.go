@@ -3,12 +3,11 @@ package ecs
 import (
 	"iter"
 	"math/bits"
-	"testing"
+	"reflect"
 
 	"github.com/argus-labs/world-engine/pkg/assert"
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/schema"
 	"github.com/rotisserie/eris"
-	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -44,7 +43,9 @@ type abstractStore interface {
 	resetData()
 	swapData(other abstractStore)
 	newEmpty(ws *worldState) abstractStore
-	checkInvariants(t *testing.T, expectedEntities map[uint32]struct{})
+	flushTickQuarantine()
+	checkAliasesInto(tr *aliasTracker) error
+	checkInvariants(expectedEntities map[uint32]struct{}) error
 }
 
 type storeFactory func(ws *worldState, cid ComponentID, name string) abstractStore
@@ -55,10 +56,11 @@ type storeData[T any] struct {
 	// Stable-address slabs: each *[64]T is allocated once and never moved or reallocated.
 	// Pointers into a slab remain valid until that entity's component is removed/destroyed or
 	// the world is reset/restored.
-	slabs     []*[slabSize]T
-	nextSlot  uint32
-	freeSlots []uint32
-	count     int
+	slabs      []*[slabSize]T
+	nextSlot   uint32
+	freeSlots  []uint32
+	quarantine storeQuarantine
+	count      int
 
 	// Entity index -> data slot index, paged so sparse components allocate only for populated ranges.
 	sparse []*[sparsePageSize]uint32
@@ -80,19 +82,21 @@ type storeData[T any] struct {
 // adding/removing other components; they become invalid only when this entity's T is removed, this
 // entity is destroyed, or the world resets/restores.
 type Store[T any] struct {
-	ws   *worldState
-	cid  ComponentID
-	name string
-	data storeData[T]
+	ws             *worldState
+	cid            ComponentID
+	name           string
+	hasMutableRefs bool
+	data           storeData[T]
 }
 
 var _ abstractStore = (*Store[struct{}])(nil)
 
 func newStore[T any](ws *worldState, cid ComponentID, name string) *Store[T] {
 	return &Store[T]{
-		ws:   ws,
-		cid:  cid,
-		name: name,
+		ws:             ws,
+		cid:            cid,
+		name:           name,
+		hasMutableRefs: typeHasMutableRefs(reflect.TypeFor[T]()),
 	}
 }
 
@@ -319,7 +323,7 @@ func (s *Store[T]) removeUnchecked(idx uint32) {
 	s.data.slabs[slot>>slabShift][slot&slabMask] = zero
 
 	s.data.sparse[idx>>sparsePageShift][idx&sparsePageMask] = noSlot
-	s.data.freeSlots = append(s.data.freeSlots, slot)
+	s.quarantineSlot(slot)
 
 	wordIdx := idx >> slabShift
 	s.data.bits[wordIdx] &^= uint64(1) << (idx & slabMask)
@@ -527,31 +531,100 @@ func (s *Store[T]) newEmpty(ws *worldState) abstractStore {
 	return newStore[T](ws, s.cid, s.name)
 }
 
-func (s *Store[T]) checkInvariants(t *testing.T, expectedEntities map[uint32]struct{}) {
-	t.Helper()
+func (s *Store[T]) checkAliasesInto(tr *aliasTracker) error {
+	if !s.hasMutableRefs || s.data.count == 0 {
+		return nil
+	}
 
-	require.Len(t, expectedEntities, s.data.count,
-		"store %s: count=%d != expected entity mask count=%d", s.name, s.data.count, len(expectedEntities))
+	for g, sumWord := range s.data.summary {
+		for sumWord != 0 {
+			wBit := bits.TrailingZeros64(sumWord)
+			sumWord &= sumWord - 1
+			wordIdx := g*slabSize + wBit
+			mask := s.data.bits[wordIdx]
 
-	// Free slots must be unique and within [0, nextSlot).
-	freeSeen := make(map[uint32]struct{}, len(s.data.freeSlots))
+			for mask != 0 {
+				bit := bits.TrailingZeros64(mask)
+				mask &= mask - 1
+				idx := uint32(wordIdx*slabSize + bit) //nolint:gosec // bounded by maxEntityIndex
+				eid := newEntityID(idx, s.ws.entities[idx].generation)
+				ptr := s.SlotPtrUnchecked(idx)
+
+				if err := tr.scanValue(reflect.ValueOf(ptr).Elem(), eid, s.name, ""); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+func (s *Store[T]) checkInvariants(expectedEntities map[uint32]struct{}) error {
+	if len(expectedEntities) != s.data.count {
+		return eris.Errorf("store %s: count=%d != expected entity mask count=%d",
+			s.name, s.data.count, len(expectedEntities))
+	}
+
+	// Free and quarantined slots must be unique and within [0, nextSlot).
+	freeSeen := make(map[uint32]struct{}, len(s.data.freeSlots)+s.data.quarantine.len())
 	for _, slot := range s.data.freeSlots {
-		require.Less(t, slot, s.data.nextSlot, "store %s: free slot %d >= nextSlot %d", s.name, slot, s.data.nextSlot)
-		_, dup := freeSeen[slot]
-		require.False(t, dup, "store %s: duplicate free slot %d", s.name, slot)
+		if slot >= s.data.nextSlot {
+			return eris.Errorf("store %s: free slot %d >= nextSlot %d", s.name, slot, s.data.nextSlot)
+		}
+
+		if _, dup := freeSeen[slot]; dup {
+			return eris.Errorf("store %s: duplicate free slot %d", s.name, slot)
+		}
+
 		freeSeen[slot] = struct{}{}
 	}
 
-	require.Equal(t, int(s.data.nextSlot), s.data.count+len(s.data.freeSlots),
-		"store %s: nextSlot=%d != count(%d) + free(%d)", s.name, s.data.nextSlot, s.data.count, len(s.data.freeSlots))
+	var quarantineErr error
 
-	// Summary bitset must accurately summarize bits.
+	s.data.quarantine.forEach(func(slot uint32) {
+		if quarantineErr != nil {
+			return
+		}
+
+		if slot >= s.data.nextSlot {
+			quarantineErr = eris.Errorf("store %s: quarantined slot %d >= nextSlot %d", s.name, slot, s.data.nextSlot)
+			return
+		}
+
+		if _, dup := freeSeen[slot]; dup {
+			quarantineErr = eris.Errorf("store %s: duplicate quarantined slot %d", s.name, slot)
+			return
+		}
+
+		freeSeen[slot] = struct{}{}
+	})
+
+	if quarantineErr != nil {
+		return quarantineErr
+	}
+
+	if int(s.data.nextSlot) != s.data.count+len(s.data.freeSlots)+s.data.quarantine.len() {
+		return eris.Errorf("store %s: nextSlot=%d != count(%d) + free(%d) + quarantine(%d)",
+			s.name, s.data.nextSlot, s.data.count, len(s.data.freeSlots), s.data.quarantine.len())
+	}
+
+	if err := s.checkBitsetSummaryInvariants(); err != nil {
+		return err
+	}
+
+	return s.checkSparseAndPresenceInvariants(expectedEntities, freeSeen)
+}
+
+func (s *Store[T]) checkBitsetSummaryInvariants() error {
 	for w, word := range s.data.bits {
 		sumIdx := w >> slabShift
 		sumBit := uint64(1) << (w & slabMask)
 		hasSummary := sumIdx < len(s.data.summary) && s.data.summary[sumIdx]&sumBit != 0
-		require.Equal(t, word != 0, hasSummary,
-			"store %s: summary mismatch at word %d (word=%x)", s.name, w, word)
+
+		if (word != 0) != hasSummary {
+			return eris.Errorf("store %s: summary mismatch at word %d (word=%x)", s.name, w, word)
+		}
 	}
 
 	for g, sumWord := range s.data.summary {
@@ -559,20 +632,23 @@ func (s *Store[T]) checkInvariants(t *testing.T, expectedEntities map[uint32]str
 			bit := bits.TrailingZeros64(m)
 			m &= m - 1
 			w := g*slabSize + bit
-			require.Less(
-				t,
-				w,
-				len(s.data.bits),
-				"store %s: summary bit %d beyond bits len %d",
-				s.name,
-				w,
-				len(s.data.bits),
-			)
-			require.NotZero(t, s.data.bits[w], "store %s: summary bit set for zero word %d", s.name, w)
+
+			if w >= len(s.data.bits) {
+				return eris.Errorf("store %s: summary bit %d beyond bits len %d", s.name, w, len(s.data.bits))
+			}
+
+			if s.data.bits[w] == 0 {
+				return eris.Errorf("store %s: summary bit set for zero word %d", s.name, w)
+			}
 		}
 	}
 
-	// Sparse pages and presence bits must match expectedEntities and map to unique non-free slots.
+	return nil
+}
+
+func (s *Store[T]) checkSparseAndPresenceInvariants(
+	expectedEntities map[uint32]struct{}, freeSeen map[uint32]struct{},
+) error {
 	usedSlots := make(map[uint32]uint32, s.data.count)
 	bitCount := 0
 
@@ -583,25 +659,53 @@ func (s *Store[T]) checkInvariants(t *testing.T, expectedEntities map[uint32]str
 			idx := uint32(w*slabSize + bit) //nolint:gosec // bounded by maxEntityIndex
 			bitCount++
 
-			_, want := expectedEntities[idx]
-			require.True(t, want, "store %s: bit set for entity index %d not in entity mask", s.name, idx)
-
-			slot, ok := s.slotOf(idx)
-			require.True(t, ok, "store %s: bit set for entity index %d but missing sparse slot", s.name, idx)
-			require.Less(t, slot, s.data.nextSlot, "store %s: slot %d out of range", s.name, slot)
-
-			_, isFree := freeSeen[slot]
-			require.False(t, isFree, "store %s: entity index %d uses free slot %d", s.name, idx, slot)
-
-			prevIdx, dup := usedSlots[slot]
-			require.False(t, dup, "store %s: entity indices %d and %d share slot %d", s.name, prevIdx, idx, slot)
-			usedSlots[slot] = idx
+			if err := s.checkPresenceBit(idx, expectedEntities, freeSeen, usedSlots); err != nil {
+				return err
+			}
 		}
 	}
 
-	require.Equal(t, len(expectedEntities), bitCount,
-		"store %s: presence bitset count=%d != expected=%d", s.name, bitCount, len(expectedEntities))
+	if len(expectedEntities) != bitCount {
+		return eris.Errorf("store %s: presence bitset count=%d != expected=%d",
+			s.name, bitCount, len(expectedEntities))
+	}
 
+	return s.checkSparsePages()
+}
+
+func (s *Store[T]) checkPresenceBit(
+	idx uint32,
+	expectedEntities map[uint32]struct{},
+	freeSeen map[uint32]struct{},
+	usedSlots map[uint32]uint32,
+) error {
+	if _, want := expectedEntities[idx]; !want {
+		return eris.Errorf("store %s: bit set for entity index %d not in entity mask", s.name, idx)
+	}
+
+	slot, ok := s.slotOf(idx)
+	if !ok {
+		return eris.Errorf("store %s: bit set for entity index %d but missing sparse slot", s.name, idx)
+	}
+
+	if slot >= s.data.nextSlot {
+		return eris.Errorf("store %s: slot %d out of range", s.name, slot)
+	}
+
+	if _, isFree := freeSeen[slot]; isFree {
+		return eris.Errorf("store %s: entity index %d uses free slot %d", s.name, idx, slot)
+	}
+
+	if prevIdx, dup := usedSlots[slot]; dup {
+		return eris.Errorf("store %s: entity indices %d and %d share slot %d", s.name, prevIdx, idx, slot)
+	}
+
+	usedSlots[slot] = idx
+
+	return nil
+}
+
+func (s *Store[T]) checkSparsePages() error {
 	for pageIdx, page := range s.data.sparse {
 		if page == nil {
 			continue
@@ -613,7 +717,11 @@ func (s *Store[T]) checkInvariants(t *testing.T, expectedEntities map[uint32]str
 			}
 
 			idx := uint32(pageIdx*sparsePageSize + offset)
-			require.True(t, s.hasIndex(idx), "store %s: sparse entry for %d has no presence bit", s.name, idx)
+			if !s.hasIndex(idx) {
+				return eris.Errorf("store %s: sparse entry for %d has no presence bit", s.name, idx)
+			}
 		}
 	}
+
+	return nil
 }

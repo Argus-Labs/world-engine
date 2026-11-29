@@ -8,6 +8,7 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/rotisserie/eris"
@@ -87,12 +88,19 @@ func resolveTypeName[T any](allowEmptyNamed bool) (string, error) {
 		return "", eris.Errorf("anonymous type %v has no name; define a named type or implement Name() string", typ)
 	}
 
+	if strings.Contains(typ.Name(), "[") {
+		return "", eris.Errorf(
+			"generic type %v must implement Name() string so its wire/snapshot name does not depend on full package paths",
+			typ,
+		)
+	}
+
 	return typ.Name(), nil
 }
 
 // ValueName returns the wire name of a concrete value: its Name() if it implements Named, otherwise
-// its Go type name. Pointer values are dereferenced only to report an error; callers should pass
-// values.
+// its Go type name (requiring a named non-generic struct). Pointer values are rejected; callers
+// should pass values.
 func ValueName(v any) (string, error) {
 	if v == nil {
 		return "", eris.New("value is nil")
@@ -112,8 +120,19 @@ func ValueName(v any) (string, error) {
 		return name, nil
 	}
 
+	if typ.Kind() != reflect.Struct {
+		return "", eris.Errorf("value of type %v is not a struct; pass a named struct or implement Name() string", typ)
+	}
+
 	if typ.Name() == "" {
 		return "", eris.Errorf("anonymous value of type %v has no name; implement Name() string", typ)
+	}
+
+	if strings.Contains(typ.Name(), "[") {
+		return "", eris.Errorf(
+			"generic value %v must implement Name() string so its wire name does not depend on full package paths",
+			typ,
+		)
 	}
 
 	return typ.Name(), nil

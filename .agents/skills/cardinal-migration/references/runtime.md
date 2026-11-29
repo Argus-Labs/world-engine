@@ -7,7 +7,7 @@
   debug `StreamPerf` RPC. v1.0.0 and v1.0.1 are retracted; v1.0.1 is v0.17.1. From a
   v1.0.1 pin, `go get ...@v0.18.0` downgrades by semver and works; `@latest` resolves to
   v0.18.0.
-- Go `1.27.1`. The API uses generic methods (`w.Commands[T]()`). Set `go 1.27.1` in
+- Go `1.27.1`. The API uses generic methods (`w.RegisterComponent[T]()`, `w.Component[T]()`). Set `go 1.27.1` in
   go.mod; `go get` raises it for you. Builders pinned to an older Go image fail.
 - World CLI ships in the world-engine module. Install the global command with
   `go install github.com/argus-labs/world-engine/cli/cmd/world@latest`. After `go get`,
@@ -79,6 +79,23 @@ replace the `aud`, `CARDINAL_ORG` and `InterShardCommand` rows above.
 | World CLI MCP `send_command` drops its `region` argument                                                                           | Stop passing it                                                                                                                 |
 | `world.toml` keeps `organization`; only the local cluster uses it, Cardinal does not                                               | Keep it                                                                                                                         |
 
+## After v0.20.0 (unreleased): typed handles & paged pools
+
+Cardinal replaced archetype tables and `cardinal.Entity` handles with paged component pools and typed
+handles returned by `Register*`.
+
+| Change                                                                                              | Action                                                                                                                            |
+| --------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `w.RegisterComponent/Command/Event/SystemEvent[T]()` return typed handles; `w.Component/Command/Event/SystemEvent[T]()` look them up | Capture handles during setup and store them on systems or close over them in `w.AddSystem`                                        |
+| `cardinal.Entity`, `cardinal.Search`, `w.Contains[A]()`, `w.Exact[A]()`, `w.Entity(id)`, `w.Create[A]()` removed | Use `w.Create() EntityID`, `w.Destroy(id)`, `w.Alive(id)`, `Component[T]` handles, and `cardinal.Query` / `Query2`–`Query4`      |
+| `w.Commands[T]()`, `w.Broadcast`, `w.SendTo`, `w.EmitSystemEvent`, `w.SystemEvents[T]()` removed    | Use `Command[T].All()`, `Event[T].Broadcast`/`SendTo`, `SystemEvent[T].Emit`/`All()`                                              |
+| `cardinal.BaseCommand`, `cardinal.BaseEvent`, and required `Name()` removed                         | Plain Go structs work; implement `cardinal.Named` (`Name() string`) to pin wire/snapshot names (required for generic types)       |
+| `Component[T].Get` / `MustGet` / `Set` / `Query*` return direct `*T` pointers                       | Mutate fields in place (no `Set` needed); never retain `*T` past `Remove`/`Destroy`/restore (quarantined outside `-tags release`) |
+| Plain Go `[]T`, `map[K]V`, and non-cyclic `*T` allowed in components                                | Exclusive ownership required (alias detector runs in `TestWorld`/DST); sort keys when iterating plain maps; cyclic mutable types rejected |
+| `TestWorld.Command` renamed to `TestWorld.SendCommand`; `TestWorld.RunFunc` added                   | Rename `w.Command(...)` -> `w.SendCommand(...)` in tests                                                                          |
+| `cardinal.WithName(name)` added; `Event.SendTo("")` panics unconditionally                          | Use `WithName` to set custom trace span names; use `Broadcast` instead of empty recipient                                         |
+| `physics2d`: `Shapes`, `ChainPoints`, `ActiveContacts.Pairs` are plain Go slices                    | Replace `immutable.Slice` helpers with plain Go slices; do not share backing slices across entities                               |
+
 ## Generated wire code
 
 Every component, command, event and system event must implement `SizeWire() int` and
@@ -108,7 +125,7 @@ v0.16 fields (`WithCommand[T]`, `Ref[T]`, ...). So:
    reports a registered alias as `undeclared`.
 5. `world sdk generate --no-emit` prints discovery findings and exits non-zero if anything
    blocks.
-   - `undeclared`: a type reaches a cardinal generic (`w.Commands[T]()`, `e.Get[T]()`)
+   - `undeclared`: a type reaches a cardinal generic (`w.Component[T]()`, `w.Command[T]()`)
      without a Register* call. Add the registration.
    - `ORPHANS` (exit 0, but treat as a failure): a type has a `Name()` but no Register*
      call. A real generate skips it. A missing `RegisterEvent` shows up only here, not

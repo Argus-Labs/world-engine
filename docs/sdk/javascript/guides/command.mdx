@@ -156,7 +156,6 @@ Your TypeScript interfaces should match your Go command structs:
 
 ```go Cardinal Command Struct Example
 type PlayerSpawnCommand struct {
-    cardinal.BaseCommand
     ArgusAuthID   string `json:"argus_auth_id"`
     ArgusAuthName string `json:"argus_auth_name"`
     Position      struct {

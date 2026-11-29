@@ -143,7 +143,7 @@ func TestWorld_ReleasesRetiredComponents(t *testing.T) {
 
 			live := createWithNewPayload(t, w, payloads)
 			assert.Equal(t, 1, reachable([]weak.Pointer[byte]{live}), "a live component is lost")
-			w.CheckWorld(t)
+			require.NoError(t, w.CheckWorld())
 			runtime.KeepAlive(w)
 			runtime.KeepAlive(payloads)
 		})

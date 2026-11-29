@@ -8,15 +8,13 @@ To handle commands in your game, you must first define them and create systems t
 
 ## Defining Commands
 
-Commands are plain Go structs that embed `BaseCommand` and implement the `Command` interface. This interface requires a single `Name()` method that returns a **unique** string identifier.
+Commands are plain Go structs — no marker interface or embedding is required. Implement `cardinal.Named` (`Name() string`) to set the wire command name (recommended for client-facing commands so renaming the Go type doesn't change the wire protocol; required for instantiated generic types):
 
 ```go
-import "github.com/argus-labs/world-engine/pkg/cardinal"
-
 type AttackCommand struct {
-    cardinal.BaseCommand // Required
-    TargetID string `json:"target_id"`
-    Damage   int    `json:"damage"`
+    PlayerID cardinal.EntityID `json:"player_id"`
+    TargetID string            `json:"target_id"`
+    Damage   int               `json:"damage"`
 }
 
 func (AttackCommand) Name() string {
@@ -26,28 +24,30 @@ func (AttackCommand) Name() string {
 
 ## Handling Commands
 
-Just like with components, you must register a command type with the world before `StartGame`. The service only accepts commands that are registered:
+Just like with components, you must register a command type with the world before `StartGame`. The service only accepts commands that are registered, and `RegisterCommand` returns a typed `cardinal.Command[T]` handle:
 
 ```go
-w.RegisterCommand[AttackCommand]()
+attacks := w.RegisterCommand[AttackCommand]()
 ```
 
 <Note>
-  Different systems can handle the same command type. This is useful for when you want a single
-  command to trigger multiple game logic and/or side effects.
+  Different systems can handle the same command type by sharing the `Command[T]` handle (or calling
+  `w.Command[T]()`). This is useful when a single command triggers multiple game systems.
 </Note>
 
 ### Iterating Over Commands
 
-Use `w.Commands[T]()` to loop through all commands of type `T` received this tick. Each iteration yields a `CommandContext` whose fields hold the command data and metadata.
+Use `All()` on your `Command[T]` handle to loop through all commands of type `T` received this tick. Each iteration yields a `CommandContext[T]` whose fields hold the command data and metadata.
 
 To access the command's payload, read the `Payload` field:
 
 ```go
-type AttackSystem struct{}
+type AttackSystem struct {
+    Attacks cardinal.Command[AttackCommand]
+}
 
 func (s *AttackSystem) Run(w *cardinal.World) {
-    for cmd := range w.Commands[AttackCommand]() {
+    for cmd := range s.Attacks.All() {
         attack := cmd.Payload
         // Use attack.TargetID, attack.Damage, etc.
     }
@@ -63,9 +63,13 @@ Every command knows who sent it, which you can use for authorization checks like
 - `cmd.Sender()` returns either one, for code that doesn't care which, such as logs.
 
 ```go
+type AttackSystem struct {
+    Attacks cardinal.Command[AttackCommand]
+    Owners  cardinal.Component[Owner]
+}
+
 func (s *AttackSystem) Run(w *cardinal.World) {
-    players := w.Contains[struct{ Owner Owner }]()
-    for cmd := range w.Commands[AttackCommand]() {
+    for cmd := range s.Attacks.All() {
         attack := cmd.Payload
         sender, ok := cmd.Player()
         if !ok {
@@ -73,12 +77,9 @@ func (s *AttackSystem) Run(w *cardinal.World) {
         }
 
         // Get the player's entity and verify ownership.
-        player, err := players.GetByID(attack.PlayerID)
-        if err != nil {
-            continue
-        }
-        if player.Get[Owner]().PlayerID != sender {
-            continue // Skip unauthorized commands.
+        owner, ok := s.Owners.Get(attack.PlayerID)
+        if !ok || owner.PlayerID != sender {
+            continue // Missing entity or unauthorized command.
         }
 
         // Process the command...
@@ -131,7 +132,7 @@ Some command types are more synchronous in nature, like updating game config, wh
   </Tab>
 </Tabs>
 
-In the system that handles the command, send the reply with `w.SendTo(playerID, event)`, using the player ID from `cmd.Player()`. A targeted reply answers only that player's pending requests for that event name, while `w.Broadcast` answers every player's.
+In the system that handles the command, send the reply with `s.Replies.SendTo(playerID, event)` on the registered `Event[T]` handle, using the player ID from `cmd.Player()`. A targeted reply answers only that player's pending requests for that event name, while `Broadcast` answers every player's.
 
 ## Inter-Shard Commands
 
@@ -150,24 +151,28 @@ matchmakingShard := cardinal.OtherWorld{
     Project: "my-game",
     ShardID: "matchmaking",
 }
-w.RegisterSystem(&GameEndSystem{MatchmakingShard: matchmakingShard})
+w.RegisterSystem(&GameEndSystem{
+    EndGames:         endGames,
+    MatchmakingShard: matchmakingShard,
+})
 ```
 
 An `OtherWorld` represents a specific remote shard and is used to route commands to the correct destination.
 
 ### Sending Inter-Shard Commands
 
-Use the world's `SendToShard` to dispatch a command to another shard. Pass the destination `OtherWorld` and the command you want to send:
+Use the world's `SendToShard` to dispatch a command to another shard. Pass the destination `OtherWorld` and the command struct you want to send:
 
 ```go
 import matchcmd "my-game/shards/matchmaking/command"
 
 type GameEndSystem struct {
+    EndGames         cardinal.Command[EndGameCommand]
     MatchmakingShard cardinal.OtherWorld
 }
 
 func (s *GameEndSystem) Run(w *cardinal.World) {
-    for cmd := range w.Commands[EndGameCommand]() {
+    for cmd := range s.EndGames.All() {
         game := cmd.Payload
 
         // Queue the winner for another match on the matchmaking shard.
@@ -179,7 +184,7 @@ func (s *GameEndSystem) Run(w *cardinal.World) {
 }
 ```
 
-The receiving shard processes inter-shard commands like any other command: it registers the type with `RegisterCommand` and reads it with `w.Commands[T]()`.
+The receiving shard processes inter-shard commands like any other command: it registers the type with `w.RegisterCommand[T]()` and reads it from its `Command[T]` handle with `All()`.
 
 <Note>
   The target shard must register the command type you're sending. If the type is not registered

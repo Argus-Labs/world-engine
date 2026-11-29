@@ -17,7 +17,7 @@ type OnlineStatusUpdater struct {
 func (s *OnlineStatusUpdater) Run(w *cardinal.World) {
 	for entity, player := range s.Players.All() {
 		// If the player has not been active for 5 minutes, set them to offline
-		if player.A.Online && time.Since(player.A.LastActive) > 5*time.Minute {
+		if player.A.Online && w.Timestamp().Sub(player.A.LastActive) > 5*time.Minute {
 			player.A.Online = false
 
 			s.PlayerDeparture.Broadcast(event.PlayerDeparture{

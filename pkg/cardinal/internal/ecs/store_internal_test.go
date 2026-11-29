@@ -50,7 +50,7 @@ func TestStore_PointerStabilityAcrossMutations(t *testing.T) {
 	require.True(t, ok)
 	assert.Same(t, ptr, got)
 	assert.Equal(t, testutils.ComponentA{X: 42.5, Y: 2, Z: -9.25}, *got)
-	w.CheckWorld(t)
+	require.NoError(t, w.CheckWorld())
 }
 
 // TestStore_TwoLevelBitsetAcrossLargeWorld exercises summary bitset words (>4,096 entities) and
@@ -132,7 +132,7 @@ func TestStore_TwoLevelBitsetAcrossLargeWorld(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, ids[7500], singleID)
 
-	w.CheckWorld(t)
+	require.NoError(t, w.CheckWorld())
 }
 
 // TestWorld_MoreThan64Components exercises the extraMasks overflow path for component IDs >= 64
@@ -193,6 +193,6 @@ func TestWorld_MoreThan64Components(t *testing.T) {
 	require.NoError(t, stores2[67].Remove(e))
 	assert.False(t, stores2[67].Has(e))
 	require.True(t, w2.Destroy(e))
-	w.CheckWorld(t)
-	w2.CheckWorld(t)
+	require.NoError(t, w.CheckWorld())
+	require.NoError(t, w2.CheckWorld())
 }

@@ -218,7 +218,7 @@ func TestWorldState_ModelFuzz(t *testing.T) {
 		}
 	}
 
-	ts.w.CheckWorld(t)
+	require.NoError(t, ts.w.CheckWorld())
 
 	for eid, comps := range model {
 		assert.True(t, ts.w.Alive(eid))
@@ -265,7 +265,7 @@ func TestWorldState_StaleEntityIDAfterReuse(t *testing.T) {
 	got, ok := ts.a.Get(reused)
 	require.True(t, ok)
 	assert.Equal(t, testutils.ComponentA{X: 2}, *got)
-	ts.w.CheckWorld(t)
+	require.NoError(t, ts.w.CheckWorld())
 }
 
 func TestWorldState_EntityID_WrapsAtMaxGeneration(t *testing.T) {
@@ -378,7 +378,7 @@ func TestWorldState_SerializationSmoke(t *testing.T) {
 
 	ts2 := newTestStores(t)
 	require.NoError(t, ts2.w.FromProto(&pb))
-	ts2.w.CheckWorld(t)
+	require.NoError(t, ts2.w.CheckWorld())
 
 	assert.Equal(t, data, ts2.w.EncodeState(nil), "snapshot -> restore -> snapshot must be byte-stable")
 }
@@ -646,7 +646,7 @@ func TestSnapshotWireRejectsBadInputAtomically(t *testing.T) {
 			got, ok := pos.Get(e)
 			require.True(t, ok)
 			assert.Equal(t, wirePos{X: 12, Y: 34}, *got)
-			w.CheckWorld(t)
+			require.NoError(t, w.CheckWorld())
 		})
 	}
 }
@@ -677,5 +677,5 @@ func TestWorldState_ToProtoEncodeFailure(t *testing.T) {
 	pb, err := w.ToProto()
 	require.Error(t, err)
 	assert.Nil(t, pb)
-	w.CheckWorld(t)
+	require.NoError(t, w.CheckWorld())
 }

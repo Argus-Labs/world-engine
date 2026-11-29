@@ -28,8 +28,10 @@ type AnyComponent interface {
 //
 // Get, MustGet, Set, and All return *T directly into stable-address storage so callers mutate
 // fields in place without calling Set again. Pointers stay valid across entity creation, other
-// entities' destruction, and adding or removing other components; they become invalid only when
-// this entity's T is removed, this entity is destroyed, or the world resets/restores.
+// entities' destruction, and adding or removing other components; they become invalid when this
+// entity's T is removed, this entity is destroyed, or the world resets/restores (outside release
+// builds, freed slots are quarantined and checked at end of tick for stale-pointer writes).
+// EntityIDs are scoped to the world that created them; do not pass an EntityID from another world.
 type Component[T any] struct {
 	s *ecs.Store[T]
 }
@@ -88,6 +90,9 @@ func (c Component[T]) MustGet(eid EntityID) *T {
 
 // Set attaches val to eid if absent, or replaces eid's existing value in place without changing
 // its address, returning a mutable pointer to the stored value. It panics if eid is not alive.
+//
+// val is stored shallowly: do not attach the same slice backing array, map, or pointer to two
+// entities or component fields (clone first), otherwise live and snapshot-restored worlds diverge.
 func (c Component[T]) Set(eid EntityID, val T) *T {
 	if c.s == nil {
 		panicZeroHandle[T]("Component")
@@ -220,8 +225,11 @@ func (e Event[T]) Broadcast(evt T) {
 
 // SendTo enqueues a targeted event delivered only to the named recipient (a player ID), provided
 // they have an open event stream subscribed to it or a pending SendCommandWithReply waiting for it.
+// Panics if recipient is empty (use Broadcast for fan-out).
 func (e Event[T]) SendTo(recipient string, evt T) {
-	assert.That(recipient != "", "recipient must not be empty (use Broadcast for fan-out)")
+	if recipient == "" {
+		panic("cardinal: Event.SendTo recipient must not be empty (use Broadcast for fan-out)")
+	}
 
 	if e.world == nil {
 		panicZeroHandle[T]("Event")

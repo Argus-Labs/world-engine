@@ -8,54 +8,54 @@ Unlike [events](/cardinal/events), which are broadcast to game clients, system e
 
 ## Defining System Events
 
-System events are plain Go structs that implement the `SystemEvent` interface. This interface requires a single `Name()` method that returns a **unique** string identifier:
+System events are plain Go structs — no marker interface or `Name()` method is required (though you may implement `cardinal.Named` if you want a custom name):
 
 ```go
 type PlayerDeathSystemEvent struct {
     PlayerID string `json:"player_id"`
     Reason   string `json:"reason"`
 }
-
-func (PlayerDeathSystemEvent) Name() string {
-    return "player-death"
-}
 ```
 
 ## Using System Events
 
-Just like with components and commands, you must register a system event type with the world before `StartGame`:
+Just like with components and commands, you must register a system event type with the world before `StartGame`. `RegisterSystemEvent` returns a typed `cardinal.SystemEvent[T]` handle:
 
 ```go
-w.RegisterSystemEvent[PlayerDeathSystemEvent]()
+deaths := w.RegisterSystemEvent[PlayerDeathSystemEvent]()
 ```
 
 ### Emitting System Events
 
-Use `w.EmitSystemEvent` to send a system event:
+Use `Emit` on your `SystemEvent[T]` handle to send a system event:
 
 ```go
-type CombatSystem struct{}
+type CombatSystem struct {
+    Deaths cardinal.SystemEvent[PlayerDeathSystemEvent]
+}
 
 func (s *CombatSystem) Run(w *cardinal.World) {
     // Emit a player death event to be handled by other systems.
-    w.EmitSystemEvent(PlayerDeathSystemEvent{
+    s.Deaths.Emit(PlayerDeathSystemEvent{
         PlayerID: playerID,
         Reason:   "health_zero",
     })
 }
 ```
 
-<Note>Emitting or receiving a system event type that was not registered panics.</Note>
+<Note>Using a zero-value `SystemEvent[T]` handle, or looking up an unregistered type with `w.SystemEvent[T]()`, panics.</Note>
 
 ### Receiving System Events
 
-Use `w.SystemEvents[T]()` to loop through all system events of type `T` emitted so far this tick:
+Use `All()` on the `SystemEvent[T]` handle to loop through all system events of type `T` emitted so far this tick:
 
 ```go
-type GraveyardSystem struct{}
+type GraveyardSystem struct {
+    Deaths cardinal.SystemEvent[PlayerDeathSystemEvent]
+}
 
 func (s *GraveyardSystem) Run(w *cardinal.World) {
-    for death := range w.SystemEvents[PlayerDeathSystemEvent]() {
+    for death := range s.Deaths.All() {
         // Handle death.PlayerID, death.Reason, etc.
     }
 }
