@@ -5,21 +5,32 @@ import (
 	"os"
 	"strings"
 
-	"github.com/argus-labs/world-engine/pkg/telemetry/posthog"
-	"github.com/argus-labs/world-engine/pkg/telemetry/sentry"
 	"github.com/caarlos0/env/v11"
 	"github.com/rotisserie/eris"
 	"github.com/rs/zerolog"
 )
 
-type Config struct {
+// Options configures a [Telemetry] instance. Deployment settings (OTLP endpoints, Sentry DSN and
+// environment, PostHog API key, and defaults for logging and trace sampling) are loaded from
+// environment variables; non-zero fields here override those defaults where applicable.
+type Options struct {
+	ServiceName           string            // Name of the service for telemetry (required)
+	LogLevel              string            // Overrides LOG_LEVEL when non-empty
+	LogFormat             LogFormat         // Overrides LOG_FORMAT when non-zero
+	TraceSampleRate       *float64          // Overrides OTEL_TRACE_SAMPLE_RATE when non-nil
+	SentryTags            map[string]string // Default tags attached to Sentry events
+	PosthogDistinctID     string            // Distinct ID for PostHog events (required when POSTHOG_API_KEY is set)
+	PosthogBaseProperties map[string]any    // Base properties merged into every PostHog event
+}
+
+type envConfig struct {
 	// Endpoint is the OTLP gRPC collector endpoint, either a bare host:port or a URL with a scheme.
 	// The default targets the groundcover sensor inside a Kubernetes cluster. A bare host:port is
 	// sent in plaintext unless OTEL_EXPORTER_OTLP_INSECURE says otherwise; an https:// URL enables
 	// TLS with the host's root CAs, which is what groundcover's BYOC ingestion endpoint needs.
 	// Auth headers such as groundcover's ingestion key come from the standard
 	// OTEL_EXPORTER_OTLP_HEADERS variable (for example "apikey=<ingestion-key>"). Setting the
-	// variable to an empty string disables tracing; the default is applied in loadConfig because
+	// variable to an empty string disables tracing; the default is applied in loadEnvConfig because
 	// the env parser would otherwise substitute it for an explicitly empty value.
 	Endpoint string `env:"OTEL_EXPORTER_OTLP_ENDPOINT"`
 
@@ -45,16 +56,16 @@ type Config struct {
 	// TraceSampleRate is the sampling rate for traces (0.0 to 1.0).
 	TraceSampleRate float64 `env:"OTEL_TRACE_SAMPLE_RATE" envDefault:"1.0"`
 
-	// Log level configuration ("debug", "info", "warn", "error").
+	// LogLevel is the log level ("debug", "info", "warn", "error").
 	LogLevel string `env:"LOG_LEVEL" envDefault:"info"`
 
-	// Log format configuration ("json", "pretty").
+	// LogFormat is the log format ("json", "pretty").
 	LogFormat string `env:"LOG_FORMAT" envDefault:"json"`
 
 	// SentryDsn is the Sentry DSN.
 	SentryDsn string `env:"SENTRY_DSN"`
 
-	// SentryEnvironment is to determine if shard is running in development or production (DEV/PROD).
+	// SentryEnvironment indicates the deployment environment (e.g. DEV/PROD).
 	SentryEnvironment string `env:"SENTRY_ENVIRONMENT"`
 
 	// PosthogAPIKey is the PostHog API key.
@@ -63,55 +74,110 @@ type Config struct {
 
 const defaultEndpoint = "groundcover-sensor.groundcover.svc.cluster.local:4317"
 
-// LoadConfig loads the configuration from environment variables.
-func loadConfig() (Config, error) {
-	cfg := Config{}
-
+func loadEnvConfig() (envConfig, error) {
+	var cfg envConfig
 	if err := env.Parse(&cfg); err != nil {
-		return cfg, eris.Wrap(err, "failed to parse telemetry config")
+		return envConfig{}, eris.Wrap(err, "failed to parse telemetry config")
 	}
 
 	if _, set := os.LookupEnv("OTEL_EXPORTER_OTLP_ENDPOINT"); !set {
 		cfg.Endpoint = defaultEndpoint
 	}
 
-	if err := cfg.validate(); err != nil {
-		return cfg, eris.Wrap(err, "failed to validate telemetry config")
-	}
-
 	return cfg, nil
 }
 
-// validate performs validation on the loaded configuration.
-func (cfg *Config) validate() error {
-	// Validate log level.
-	_, err := zerolog.ParseLevel(strings.ToLower(cfg.LogLevel))
+// resolvedConfig is the single validated configuration derived from envConfig and caller Options.
+type resolvedConfig struct {
+	serviceName     string
+	traces          exporterTarget
+	metrics         exporterTarget
+	traceSampleRate float64
+	logLevel        zerolog.Level
+	logFormat       LogFormat
+	sentry          sentryOptions
+	posthog         posthogOptions
+}
+
+func resolveConfig(envCfg envConfig, opts Options) (resolvedConfig, error) {
+	if opts.ServiceName == "" {
+		return resolvedConfig{}, eris.New("service name cannot be empty")
+	}
+
+	logLevelStr := envCfg.LogLevel
+	if opts.LogLevel != "" {
+		logLevelStr = opts.LogLevel
+	}
+
+	logLevel, err := zerolog.ParseLevel(strings.ToLower(logLevelStr))
 	if err != nil {
-		return eris.Errorf("invalid log level: %s (must be 'debug', 'info', 'warn', or 'error')", cfg.LogLevel)
+		return resolvedConfig{}, eris.Errorf(
+			"invalid log level: %s (must be 'debug', 'info', 'warn', or 'error')",
+			logLevelStr,
+		)
 	}
 
-	// Validate log format.
-	if ParseLogFormat(cfg.LogFormat) == LogFormatUndefined {
-		return eris.Errorf("invalid log format: %s (must be 'json' or 'pretty')", cfg.LogFormat)
-	}
+	var logFormat LogFormat
 
-	// Validate OTLP configuration if endpoint is set
-	target := cfg.tracesExporterTarget()
-	if target.Endpoint != "" {
-		if cfg.TraceSampleRate < 0.0 || cfg.TraceSampleRate > 1.0 {
-			return eris.New("trace sample rate must be between 0.0 and 1.0")
+	if opts.LogFormat != LogFormatUndefined {
+		if opts.LogFormat != LogFormatJSON && opts.LogFormat != LogFormatPretty {
+			return resolvedConfig{}, eris.Errorf("invalid log format: %d (must be 'json' or 'pretty')", opts.LogFormat)
 		}
 
-		if err := target.validate(); err != nil {
-			return err
+		logFormat = opts.LogFormat
+	} else {
+		logFormat = ParseLogFormat(envCfg.LogFormat)
+		if logFormat == LogFormatUndefined {
+			return resolvedConfig{}, eris.Errorf(
+				"invalid log format: %s (must be 'json' or 'pretty')",
+				envCfg.LogFormat,
+			)
 		}
 	}
 
-	if err := cfg.metricsExporterTarget().validate(); err != nil {
-		return err
+	sampleRate := envCfg.TraceSampleRate
+	if opts.TraceSampleRate != nil {
+		sampleRate = *opts.TraceSampleRate
 	}
 
-	return nil
+	traces := envCfg.tracesExporterTarget()
+	if traces.Endpoint != "" {
+		if !(sampleRate >= 0.0 && sampleRate <= 1.0) {
+			return resolvedConfig{}, eris.New("trace sample rate must be between 0.0 and 1.0")
+		}
+
+		if err := traces.validate(); err != nil {
+			return resolvedConfig{}, err
+		}
+	}
+
+	metrics := envCfg.metricsExporterTarget()
+	if err := metrics.validate(); err != nil {
+		return resolvedConfig{}, err
+	}
+
+	if envCfg.PosthogAPIKey != "" && opts.PosthogDistinctID == "" {
+		return resolvedConfig{}, eris.New("posthog distinctID is required")
+	}
+
+	return resolvedConfig{
+		serviceName:     opts.ServiceName,
+		traces:          traces,
+		metrics:         metrics,
+		traceSampleRate: sampleRate,
+		logLevel:        logLevel,
+		logFormat:       logFormat,
+		sentry: sentryOptions{
+			dsn:         envCfg.SentryDsn,
+			environment: envCfg.SentryEnvironment,
+			tags:        opts.SentryTags,
+		},
+		posthog: posthogOptions{
+			apiKey:         envCfg.PosthogAPIKey,
+			distinctID:     opts.PosthogDistinctID,
+			baseProperties: opts.PosthogBaseProperties,
+		},
+	}, nil
 }
 
 // exporterTarget is the resolved destination of one OTLP exporter.
@@ -152,7 +218,7 @@ func (t exporterTarget) validate() error {
 //   - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT wins over OTEL_EXPORTER_OTLP_ENDPOINT.
 //   - A URL endpoint is secure iff its scheme is https; the insecure flags are ignored.
 //   - A bare host:port honors OTEL_EXPORTER_OTLP_TRACES_INSECURE, then OTEL_EXPORTER_OTLP_INSECURE.
-func (cfg *Config) tracesExporterTarget() exporterTarget {
+func (cfg *envConfig) tracesExporterTarget() exporterTarget {
 	endpoint := cfg.Endpoint
 	if cfg.TracesEndpoint != "" {
 		endpoint = cfg.TracesEndpoint
@@ -164,7 +230,7 @@ func (cfg *Config) tracesExporterTarget() exporterTarget {
 // metricsExporterTarget resolves the metric exporter's destination like tracesExporterTarget, except
 // that the endpoint is OTEL_EXPORTER_OTLP_METRICS_ENDPOINT alone (see MetricsEndpoint). An empty
 // endpoint disables metrics.
-func (cfg *Config) metricsExporterTarget() exporterTarget {
+func (cfg *envConfig) metricsExporterTarget() exporterTarget {
 	return resolveExporterTarget(cfg.MetricsEndpoint, cfg.Insecure, cfg.MetricsInsecure)
 }
 
@@ -186,105 +252,6 @@ func resolveExporterTarget(endpoint string, insecure, signalInsecure *bool) expo
 	}
 
 	return target
-}
-
-func (cfg *Config) applyToOptions(opt *Options) {
-	target := cfg.tracesExporterTarget()
-	opt.Endpoint = target.Endpoint
-	opt.Insecure = target.Insecure
-	metrics := cfg.metricsExporterTarget()
-	opt.MetricsEndpoint = metrics.Endpoint
-	opt.MetricsInsecure = metrics.Insecure
-	opt.LogLevel = cfg.LogLevel
-	opt.LogFormat = ParseLogFormat(cfg.LogFormat)
-	opt.TraceSampleRate = cfg.TraceSampleRate
-	opt.SentryOptions = sentry.Options{
-		Dsn:         cfg.SentryDsn,
-		Environment: cfg.SentryEnvironment,
-	}
-	opt.PosthogOptions = posthog.Options{
-		APIKey: cfg.PosthogAPIKey,
-	}
-}
-
-type Options struct {
-	ServiceName     string // Name of the service for telemetry
-	Endpoint        string // OTLP trace endpoint, a bare host:port or a URL with a scheme
-	Insecure        bool   // Plaintext gRPC for a bare host:port endpoint; ignored for URLs
-	MetricsEndpoint string // OTLP metric endpoint in the same forms; empty disables metrics
-	MetricsInsecure bool   // Insecure for MetricsEndpoint
-	LogLevel        string
-	LogFormat       LogFormat // Log output format
-	TraceSampleRate float64
-
-	SentryOptions  sentry.Options
-	PosthogOptions posthog.Options
-}
-
-func newDefaultOptions() Options {
-	// Set these to invalid values to force users to pass in the correct options.
-	return Options{
-		Endpoint:        "",
-		ServiceName:     "",
-		LogLevel:        "",
-		LogFormat:       LogFormatUndefined,
-		TraceSampleRate: -1.0,
-	}
-}
-
-// apply merges the given options into the current options, overriding non-zero values.
-func (opt *Options) apply(newOpt Options) {
-	if newOpt.ServiceName != "" {
-		opt.ServiceName = newOpt.ServiceName
-	}
-
-	if newOpt.LogLevel != "" {
-		opt.LogLevel = newOpt.LogLevel
-	}
-
-	if newOpt.LogFormat != LogFormatUndefined {
-		opt.LogFormat = newOpt.LogFormat
-	}
-
-	if newOpt.TraceSampleRate != 0.0 {
-		opt.TraceSampleRate = newOpt.TraceSampleRate
-	}
-
-	if newOpt.SentryOptions.Tags != nil {
-		opt.SentryOptions.Tags = newOpt.SentryOptions.Tags
-	}
-
-	if newOpt.PosthogOptions.DistinctID != "" {
-		opt.PosthogOptions.DistinctID = newOpt.PosthogOptions.DistinctID
-	}
-
-	if newOpt.PosthogOptions.BaseProperties != nil {
-		opt.PosthogOptions.BaseProperties = newOpt.PosthogOptions.BaseProperties
-	}
-}
-
-// validate checks that all required options are set and valid.
-func (opt *Options) validate() error {
-	if opt.ServiceName == "" {
-		return eris.New("service name cannot be empty")
-	}
-
-	_, err := zerolog.ParseLevel(strings.ToLower(opt.LogLevel))
-	if err != nil {
-		return eris.Errorf("invalid log level: %s (must be 'debug', 'info', 'warn', or 'error')", opt.LogLevel)
-	}
-
-	if opt.LogFormat == LogFormatUndefined {
-		return eris.New("log format must be specified")
-	}
-
-	if opt.Endpoint != "" {
-		if opt.TraceSampleRate < 0.0 || opt.TraceSampleRate > 1.0 {
-			return eris.New("trace sample rate must be between 0.0 and 1.0")
-		}
-	}
-
-	return nil
 }
 
 // LogFormat represents the log output format.

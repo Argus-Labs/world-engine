@@ -90,17 +90,11 @@ func (s *service) init(address string) error {
 
 	s.client = client
 
-	microService, err := micro.NewService(client, s.world.address, &s.world.tel)
-	if err != nil {
-		return eris.Wrap(err, "failed to create micro service")
-	}
-
-	s.microService = microService
+	s.microService = micro.NewService(client, s.world.address, &s.world.tel)
 	s.interShard = newInterShard(s.world.address, client, &s.world.commands, s.log)
 
-	// Keep these for now cuz ISC requires a bit more work than client connections. Will need another
-	// refactor after the current clients are migrated to connect directly to the shards.
-	if err = s.microService.AddEndpoint("ping", s.handlePing); err != nil {
+	// Keep ping for now so health probers and external services can still probe "<addr>.ping".
+	if err = s.microService.AddPing(); err != nil {
 		return eris.Wrap(err, "failed to register ping handler")
 	}
 
@@ -897,10 +891,6 @@ func (d *streamWriteDeadline) handlerDone() {
 // -------------------------------------------------------------------------------------------------
 // ISC
 // -------------------------------------------------------------------------------------------------
-
-func (s *service) handlePing(_ context.Context, req *micro.Request) *micro.Response {
-	return micro.NewSuccessResponse(req, nil)
-}
 
 // drainInterShardCommands is a no-op when the service never connected to NATS, as in the DST harness.
 func (s *service) drainInterShardCommands() {
