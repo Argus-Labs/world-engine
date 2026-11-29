@@ -153,8 +153,9 @@ type reloadRuntime interface {
 
 // reloadShards recreates containers on already-built images. Without purge that
 // is a plain redeploy onto existing state. With purge each targeted pool is
-// undeployed and wiped first; redeploy still runs after a purge error so the
-// world is never left missing shard containers, and the purge error is returned.
+// undeployed and wiped first; after a purge error, orphan pruning and redeploy
+// still run (stopping only if prune itself fails) so the world is not left
+// missing shard containers, and the purge error is returned.
 func reloadShards(
 	ctx context.Context,
 	rt reloadRuntime,
@@ -192,7 +193,7 @@ func reloadShards(
 	}
 
 	if purgeErr != nil {
-		return eris.Wrap(purgeErr, "purge shard state")
+		return eris.Wrap(purgeErr, "purge shard state (shards were redeployed on un-wiped state)")
 	}
 
 	// Hold until the fresh containers accept connections; callers act the moment this

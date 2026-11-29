@@ -51,6 +51,12 @@ func TestCancelSilencedByGate(t *testing.T) {
 				return err
 			},
 		},
+		{
+			"EnsureRunning",
+			func(ctx context.Context) error {
+				return rt.EnsureRunning(ctx)
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

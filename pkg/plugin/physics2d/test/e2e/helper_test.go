@@ -247,6 +247,7 @@ func (h *worldHelper) tick() {
 	tick := h.w.TickHeight()
 	h.w.Tick(time.Unix(h.ticked, 0))
 	h.ticked++
+	require.NotNil(h.t, h.p.Engine(), "physics world unexpectedly nil after tick %d", tick)
 	h.checkFinite(tick)
 }
 

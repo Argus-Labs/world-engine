@@ -991,6 +991,7 @@ func TestReloadShards_WaitScopeMatchesDeployScopeAndPurgeWipesAllReplicas(t *tes
 		err := reloadShards(context.Background(), fake, cfg, shardIDs, true)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, cause)
+		assert.Contains(t, err.Error(), "redeployed on un-wiped state")
 		assert.Equal(t, []string{
 			"purge:game:game,game-2",
 			"deploy:game",

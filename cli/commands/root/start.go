@@ -37,18 +37,19 @@ func (c *StartCmd) Run(ctx context.Context) error {
 		"debug": c.Debug,
 	})
 
-	err := withWorldRuntime(ctx, worldRuntimeOpts{
+	return withWorldRuntime(ctx, worldRuntimeOpts{
 		deps:  []dependency.Dependency{dependency.Git, dependency.Docker, dependency.DockerDaemon},
 		debug: c.Debug,
 	}, func(rt *local.Runtime, cfg *service.Config, dockerClient *docker.Client) error {
 		warnConfigDBOverrides(cfg.WorldToml)
-		return c.run(ctx, rt, cfg, dockerClient)
-	})
-	if err != nil && errorspkg.ShouldPrint(err) {
-		printer.Notificationln("(run `world purge` to clear local state)")
-	}
 
-	return err
+		err := c.run(ctx, rt, cfg, dockerClient)
+		if err != nil && errorspkg.ShouldPrint(err) {
+			printer.Notificationln("(run `world purge` to clear local state)")
+		}
+
+		return err
+	})
 }
 
 func (c *StartCmd) run(

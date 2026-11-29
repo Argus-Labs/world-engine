@@ -144,7 +144,7 @@ func (t *Telemetry) Shutdown(ctx context.Context) error {
 		}
 	}
 
-	shutdownSentry(ctx, sentryFlushTimeout)
+	shutdownSentry(ctx)
 
 	return outErr
 }
@@ -187,6 +187,8 @@ func (t *Telemetry) RecoverAndFlush(repanic bool) {
 	if sentryIsInitialized() {
 		sentrygo.CurrentHub().Recover(r)
 		sentrygo.Flush(sentryFlushTimeout)
+	} else if !repanic {
+		t.Logger.Error().Interface("panic", r).Msg("recovered panic")
 	}
 
 	if repanic {

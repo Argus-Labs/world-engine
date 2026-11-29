@@ -179,7 +179,7 @@ func (rt *Runtime) attachShape(
 	case component.ShapeTypeConvexPolygon:
 		src := sh.PolygonVertices()
 		if len(src) < 3 {
-			return errors.New("AddPolygonShape failed")
+			return errors.New("convex polygon requires at least 3 vertices")
 		}
 
 		verts := make([]box2d.Vec2, len(src))
@@ -190,7 +190,7 @@ func (rt *Runtime) attachShape(
 
 		hull := box2d.ComputeHull(verts)
 		if hull.Count == 0 {
-			return errors.New("AddPolygonShape failed")
+			return errors.New("degenerate convex polygon hull")
 		}
 
 		def := makeShapeDef(shapeIndex, sh)

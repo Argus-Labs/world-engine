@@ -372,6 +372,80 @@ func TestCheckRunning(t *testing.T) {
 	assert.ErrorIs(t, err, cause)
 }
 
+func TestPurgeShard(t *testing.T) {
+	t.Parallel()
+
+	t.Run("undeploys before wiping instances and reports steps", func(t *testing.T) {
+		t.Parallel()
+
+		var (
+			calls []string
+			steps []string
+		)
+
+		undeploy := func(_ context.Context, shardID string) error {
+			calls = append(calls, "undeploy:"+shardID)
+			return nil
+		}
+		wipe := func(_ context.Context, instanceID string) error {
+			calls = append(calls, "wipe:"+instanceID)
+			return nil
+		}
+
+		err := purgeShard(context.Background(), undeploy, wipe, "game", []string{"game", "game-2"}, func(step string) {
+			steps = append(steps, step)
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"undeploy:game", "wipe:game", "wipe:game-2"}, calls)
+		assert.Equal(t, []string{"undeploying", "wiping state for game", "wiping state for game-2"}, steps)
+	})
+
+	t.Run("undeploy failure short-circuits before wipe", func(t *testing.T) {
+		t.Parallel()
+
+		cause := eris.New("docker down")
+		wiped := false
+		undeploy := func(context.Context, string) error { return cause }
+		wipe := func(context.Context, string) error {
+			wiped = true
+			return nil
+		}
+
+		err := purgeShard(context.Background(), undeploy, wipe, "game", []string{"game"}, nil)
+		require.ErrorIs(t, err, cause)
+		assert.False(t, wiped, "wipe must not run when undeploy failed")
+	})
+
+	t.Run("real wipe failure is not masked by sibling context.Canceled", func(t *testing.T) {
+		t.Parallel()
+
+		realErr := eris.New("nats stream delete failed")
+		undeploy := func(context.Context, string) error { return nil }
+		wipe := func(_ context.Context, instanceID string) error {
+			if instanceID == "game" {
+				return realErr
+			}
+
+			return context.Canceled
+		}
+
+		err := purgeShard(context.Background(), undeploy, wipe, "game", []string{"game", "game-2"}, nil)
+		require.ErrorIs(t, err, realErr)
+		assert.NotErrorIs(t, err, context.Canceled,
+			"context.Canceled on a sibling instance must not poison a real wipe failure")
+	})
+
+	t.Run("cancel-only wipe returns context.Canceled", func(t *testing.T) {
+		t.Parallel()
+
+		undeploy := func(context.Context, string) error { return nil }
+		wipe := func(context.Context, string) error { return context.Canceled }
+
+		err := purgeShard(context.Background(), undeploy, wipe, "game", []string{"game", "game-2"}, nil)
+		require.ErrorIs(t, err, context.Canceled)
+	})
+}
+
 func TestShardInstancesFromContainers(t *testing.T) {
 	t.Parallel()
 

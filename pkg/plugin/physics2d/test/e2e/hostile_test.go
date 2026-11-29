@@ -65,7 +65,7 @@ func hostileCases() []hostileCase {
 					"ball must be in contact before destroy")
 				require.True(t, h.destroy(ball))
 
-				h.tickN(15)
+				h.tickN(5)
 				assert.GreaterOrEqual(t, h.countBetween(contactEnd, ball, floor), 1,
 					"destroying a contacting body still reports ContactEnd")
 			},

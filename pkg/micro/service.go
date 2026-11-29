@@ -13,9 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-var (
-	ErrEndpointAlreadyExists = eris.New("endpoint already exists")
-)
+var ErrEndpointAlreadyExists = eris.New("endpoint already exists")
 
 const pingEndpoint = "ping"
 
@@ -77,7 +75,11 @@ func (s *Service) AddPing() error {
 
 		if len(msg.Data) > 0 {
 			var req microv1.Request
-			if err := proto.Unmarshal(msg.Data, &req); err == nil && req.GetRequestId() != "" {
+			if err := proto.Unmarshal(msg.Data, &req); err != nil {
+				log.Error().Err(err).Msg("failed to unmarshal ping request")
+
+				resp.Status = status.New(codes.Internal, "failed to unmarshal request").Proto()
+			} else if req.GetRequestId() != "" {
 				reqID := req.GetRequestId()
 				resp.RequestId = &reqID
 			}

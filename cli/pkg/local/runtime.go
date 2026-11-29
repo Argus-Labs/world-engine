@@ -222,9 +222,22 @@ func (r *Runtime) PurgeShardState(ctx context.Context, instanceID string) error 
 
 // PurgeShard undeploys a shard's containers (so no replica can re-snapshot over
 // the wipe) and purges JetStream state for each named instance. onStep receives
-// progress labels and may be nil.
+// progress labels and may be nil. Real wipe failures take precedence over a
+// sibling [context.Canceled] so Ctrl+C on a later instance never masks an earlier
+// real failure in callers that treat cancellation as silent.
 func (r *Runtime) PurgeShard(
 	ctx context.Context,
+	shardID string,
+	instanceIDs []string,
+	onStep func(step string),
+) error {
+	return purgeShard(ctx, r.UndeployShard, r.PurgeShardState, shardID, instanceIDs, onStep)
+}
+
+func purgeShard(
+	ctx context.Context,
+	undeploy func(context.Context, string) error,
+	wipe func(context.Context, string) error,
 	shardID string,
 	instanceIDs []string,
 	onStep func(step string),
@@ -233,23 +246,37 @@ func (r *Runtime) PurgeShard(
 		onStep("undeploying")
 	}
 
-	if err := r.UndeployShard(ctx, shardID); err != nil {
+	if err := undeploy(ctx, shardID); err != nil {
 		return eris.Wrapf(err, "undeploy shard %s for purge", shardID)
 	}
 
-	var errs []error
+	var (
+		realErrs  []error
+		cancelErr error
+	)
 
 	for _, instanceID := range instanceIDs {
 		if onStep != nil {
 			onStep(fmt.Sprintf("wiping state for %s", instanceID))
 		}
 
-		if err := r.PurgeShardState(ctx, instanceID); err != nil {
-			errs = append(errs, eris.Wrapf(err, "wipe state for shard %s", instanceID))
+		if err := wipe(ctx, instanceID); err != nil {
+			wrapped := eris.Wrapf(err, "wipe state for shard %s", instanceID)
+			if errors.Is(err, context.Canceled) {
+				if cancelErr == nil {
+					cancelErr = wrapped
+				}
+			} else {
+				realErrs = append(realErrs, wrapped)
+			}
 		}
 	}
 
-	return errors.Join(errs...)
+	if len(realErrs) > 0 {
+		return errors.Join(realErrs...)
+	}
+
+	return cancelErr
 }
 
 // Stop stops every container of the project; volumes and containers stay for the next start.
@@ -375,9 +402,4 @@ func (r *Runtime) PlatformContainers() []string {
 	}
 
 	return out
-}
-
-// Containers lists every container of the project with its labels.
-func (r *Runtime) Containers(ctx context.Context) ([]docker.ContainerSummary, error) {
-	return r.docker.ListProjectContainers(ctx, r.project())
 }

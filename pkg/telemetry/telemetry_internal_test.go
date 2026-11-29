@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -542,6 +543,26 @@ func TestRecoverAndFlush(t *testing.T) {
 		events, flushes := transport.snapshot()
 		assert.Empty(t, events)
 		assert.Zero(t, flushes)
+	})
+	t.Run("uninitialized Sentry still logs swallowed panic and re-panics when requested", func(t *testing.T) {
+		sentrygo.CurrentHub().BindClient(nil)
+
+		var logBuf bytes.Buffer
+
+		loggedTel := Telemetry{Logger: zerolog.New(&logBuf)}
+
+		assert.NotPanics(t, func() {
+			defer loggedTel.RecoverAndFlush(false)
+
+			panic("logged without sentry")
+		})
+		assert.Contains(t, logBuf.String(), "logged without sentry")
+
+		assert.PanicsWithValue(t, "repanic without sentry", func() {
+			defer loggedTel.RecoverAndFlush(true)
+
+			panic("repanic without sentry")
+		})
 	})
 }
 

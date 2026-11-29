@@ -70,6 +70,27 @@ func TestService_AddPing(t *testing.T) {
 		assert.True(t, proto.Equal(svc.Address, resp.GetServiceAddress()))
 	})
 
+	t.Run("malformed payload ping returns Internal error status", func(t *testing.T) {
+		t.Parallel()
+		rng := testutils.NewRand(t)
+		svc, client := newTestService(t, rng)
+
+		require.NoError(t, svc.AddPing())
+		require.NoError(t, client.Flush())
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		msg, err := client.RequestWithContext(ctx, Endpoint(svc.Address, pingEndpoint), []byte{0xff, 0xff, 0xff})
+		require.NoError(t, err)
+
+		var resp microv1.Response
+		require.NoError(t, proto.Unmarshal(msg.Data, &resp))
+		assert.Equal(t, int32(codes.Internal), resp.GetStatus().GetCode())
+		assert.Nil(t, resp.RequestId)
+		assert.True(t, proto.Equal(svc.Address, resp.GetServiceAddress()))
+	})
+
 	t.Run("duplicate AddPing returns ErrEndpointAlreadyExists", func(t *testing.T) {
 		t.Parallel()
 		rng := testutils.NewRand(t)

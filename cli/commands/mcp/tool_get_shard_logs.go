@@ -128,15 +128,9 @@ func (s *mcpServer) getShardLogsHandler(
 	ctx, cancel := ensureDeadline(ctx, defaultCommandTimeout)
 	defer cancel()
 
-	rt, done, err := s.worlds.reader(args.Project)
+	instances, err := s.worlds.listShardInstances(ctx, args.Project)
 	if err != nil {
 		return GetShardLogsOutput{}, err
-	}
-	defer done()
-
-	instances, err := rt.ListShardInstances(ctx)
-	if err != nil {
-		return GetShardLogsOutput{}, eris.Wrap(err, "failed to list shard containers")
 	}
 
 	instanceName := strings.TrimSpace(args.InstanceName)
@@ -151,7 +145,7 @@ func (s *mcpServer) getShardLogsHandler(
 	}
 
 	logs, err := collectShardLogs(ctx, containers, func(name string) (string, error) {
-		return collectContainerLogsFrom(ctx, rt, name, tail)
+		return s.worlds.collectContainerLogs(ctx, args.Project, name, tail)
 	})
 	if err != nil {
 		return GetShardLogsOutput{}, err

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"reflect"
-	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -190,7 +189,6 @@ type captureRow struct {
 
 type worldCapture struct {
 	rows       map[string]captureRow
-	contacts   []physics.ContactPairEntry
 	singletons int
 }
 
@@ -217,15 +215,12 @@ func captureWorld(w *cardinal.World) worldCapture {
 		}
 	}
 
-	var pairs []physics.ContactPairEntry
-
 	singletons := 0
-	for row := range w.Contains[singletonRow]().Iter() {
+	for range w.Contains[singletonRow]().Iter() {
 		singletons++
-		pairs = slices.AppendSeq(pairs, row.Get[physics.ActiveContacts]().Pairs.Values())
 	}
 
-	return worldCapture{rows: rows, contacts: pairs, singletons: singletons}
+	return worldCapture{rows: rows, singletons: singletons}
 }
 
 func snapshotWorld(w *cardinal.World) (*cardinalv1.WorldState, error) {

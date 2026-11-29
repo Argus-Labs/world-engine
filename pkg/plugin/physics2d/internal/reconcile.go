@@ -168,15 +168,18 @@ func (rt *Runtime) reconcileExistingBody(
 
 	// Push velocity whenever Box2D's effective velocity changed — covering direct Velocity2D
 	// edits as well as transitions into/out of Static, Manual, or FixedRotation so incremental
-	// reconcile agrees with fullRebuildFromECS.
+	// reconcile agrees with fullRebuildFromECS. For BodyTypeManual, always push zero so a body
+	// that drifted in Box2D during a failed-reconcile window (leaving shadow at zero) cannot keep
+	// drifting once ECS takes over its pose.
 	prevLin, prevAng := effectiveBox2DVelocity(prev.physicsBody, prev.velocity)
 	lin, ang := effectiveBox2DVelocity(e.physicsBody, e.velocity)
+	forceManualZero := e.physicsBody.BodyType == component.BodyTypeManual
 
-	if lin != prevLin {
+	if forceManualZero || lin != prevLin {
 		rt.world.SetBodyLinearVelocity(bodyID, lin)
 	}
 
-	if ang != prevAng {
+	if forceManualZero || ang != prevAng {
 		rt.world.SetBodyAngularVelocity(bodyID, ang)
 	}
 

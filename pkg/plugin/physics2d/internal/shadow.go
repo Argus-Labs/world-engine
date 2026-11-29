@@ -59,27 +59,24 @@ const (
 )
 
 // classifyShapeDiff classifies changes between prev and live in a single pass.
+// EqualFunc short-circuits in O(1) when prev and live share immutable backing storage
+// (the steady state on every unchanged tick).
 func classifyShapeDiff(prev, live shapeSlice) shapeDiff {
 	if prev.Len() != live.Len() {
 		return shapesStructural
 	}
 
-	diff := shapesUnchanged
-
-	for i, liveShape := range live.All() {
-		prevShape := prev.At(i)
-		if colliderShapeDeepEqual(prevShape, liveShape) {
-			continue
-		}
-
-		if !colliderShapeStructuralEqual(prevShape, liveShape) {
-			return shapesStructural
-		}
-
-		diff = shapesMutableOnly
+	if prev.EqualFunc(live, colliderShapeDeepEqual) {
+		return shapesUnchanged
 	}
 
-	return diff
+	for i, liveShape := range live.All() {
+		if !colliderShapeStructuralEqual(prev.At(i), liveShape) {
+			return shapesStructural
+		}
+	}
+
+	return shapesMutableOnly
 }
 
 func colliderShapeDeepEqual(a, b component.ColliderShape) bool {

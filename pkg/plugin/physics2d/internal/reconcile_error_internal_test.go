@@ -6,8 +6,11 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/argus-labs/world-engine/pkg/box2d"
 	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -434,4 +437,155 @@ func TestReconcileFailedRetainedOnDuplicateIDReturn(t *testing.T) {
 
 	_, failedAfter := rt.reconcileFailed[cardinal.EntityID(1)]
 	require.True(t, failedAfter, "entity 1 should remain in reconcileFailed after the duplicate-ID return")
+}
+
+// TestManualTransitionAlwaysZeroesBox2DVelocity verifies that transitioning a body to
+// BodyTypeManual zeroes Box2D linear and angular velocity even when the shadow already reads
+// zero (e.g. after Box2D moved the body during a failed-reconcile window).
+func TestManualTransitionAlwaysZeroesBox2DVelocity(t *testing.T) {
+	t.Parallel()
+
+	rt := NewRuntime(component.Vec2{}, defaultFixedDT, defaultSubStepCount, 0)
+	id := cardinal.EntityID(1)
+
+	require.NoError(t, rt.fullRebuildFromECS([]physicsEntry{
+		{
+			entityID:    id,
+			transform:   component.Transform2D{Position: component.Vec2{X: 1, Y: 0}},
+			velocity:    component.Velocity2D{},
+			physicsBody: boxBody(),
+		},
+	}))
+
+	// Simulate Box2D acquiring velocity while shadow stays at zero (e.g. during a failed-reconcile window).
+	bodyID := rt.bodies[id].bodyID
+	rt.world.SetBodyLinearVelocity(bodyID, box2d.Vec2{X: 5, Y: 0})
+	rt.world.SetBodyAngularVelocity(bodyID, 2)
+
+	manualBody := component.NewPhysicsBody2D(component.BodyTypeManual, boxShape)
+	require.NoError(t, rt.reconcileFromECS([]physicsEntry{
+		{
+			entityID:    id,
+			transform:   component.Transform2D{Position: component.Vec2{X: 1, Y: 0}},
+			velocity:    component.Velocity2D{},
+			physicsBody: manualBody,
+		},
+	}))
+
+	assert.Equal(t, box2d.Vec2{}, rt.world.BodyLinearVelocity(bodyID),
+		"switching to Manual must zero Box2D linear velocity unconditionally")
+	assert.Zero(t, rt.world.BodyAngularVelocity(bodyID),
+		"switching to Manual must zero Box2D angular velocity unconditionally")
+
+	posBefore := rt.world.BodyPosition(bodyID)
+	for range 10 {
+		rt.stepWorld()
+	}
+
+	posAfter := rt.world.BodyPosition(bodyID)
+	requireXY(t, "manual body stays stationary after stepping", posAfter.X, posAfter.Y, posBefore.X, posBefore.Y)
+}
+
+func TestClassifyShapeDiff(t *testing.T) {
+	t.Parallel()
+
+	base := immutable.SliceOf(boxShape)
+
+	t.Run("shared storage fast path", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, shapesUnchanged, classifyShapeDiff(base, base))
+	})
+
+	t.Run("distinct equal copy", func(t *testing.T) {
+		t.Parallel()
+
+		other := immutable.SliceOf(boxShape)
+		assert.Equal(t, shapesUnchanged, classifyShapeDiff(base, other))
+	})
+
+	t.Run("mutable-only change", func(t *testing.T) {
+		t.Parallel()
+
+		mutated := boxShape
+		mutated.Friction = 0.9
+		mutated.Restitution = 0.5
+		mutated.CategoryBits = 4
+		other := immutable.SliceOf(mutated)
+		assert.Equal(t, shapesMutableOnly, classifyShapeDiff(base, other))
+	})
+
+	t.Run("structural geometry change", func(t *testing.T) {
+		t.Parallel()
+
+		resized := boxShape
+		resized.HalfExtents = component.Vec2{X: 1.5, Y: 0.5}
+		other := immutable.SliceOf(resized)
+		assert.Equal(t, shapesStructural, classifyShapeDiff(base, other))
+	})
+
+	t.Run("length change", func(t *testing.T) {
+		t.Parallel()
+
+		two := immutable.SliceOf(boxShape, boxShape)
+		assert.Equal(t, shapesStructural, classifyShapeDiff(base, two))
+	})
+}
+
+func TestEffectiveBox2DVelocity(t *testing.T) {
+	t.Parallel()
+
+	vel := component.Velocity2D{Linear: component.Vec2{X: 3, Y: -4}, Angular: 1.5}
+
+	tests := []struct {
+		name    string
+		body    component.PhysicsBody2D
+		wantLin box2d.Vec2
+		wantAng float64
+	}{
+		{
+			name:    "dynamic preserves linear and angular",
+			body:    component.NewPhysicsBody2D(component.BodyTypeDynamic, boxShape),
+			wantLin: box2d.Vec2{X: 3, Y: -4},
+			wantAng: 1.5,
+		},
+		{
+			name:    "kinematic preserves linear and angular",
+			body:    component.NewPhysicsBody2D(component.BodyTypeKinematic, boxShape),
+			wantLin: box2d.Vec2{X: 3, Y: -4},
+			wantAng: 1.5,
+		},
+		{
+			name: "fixed rotation zeroes angular only",
+			body: func() component.PhysicsBody2D {
+				pb := component.NewPhysicsBody2D(component.BodyTypeDynamic, boxShape)
+				pb.FixedRotation = true
+
+				return pb
+			}(),
+			wantLin: box2d.Vec2{X: 3, Y: -4},
+			wantAng: 0,
+		},
+		{
+			name:    "static zeroes both",
+			body:    component.NewPhysicsBody2D(component.BodyTypeStatic, boxShape),
+			wantLin: box2d.Vec2{},
+			wantAng: 0,
+		},
+		{
+			name:    "manual zeroes both",
+			body:    component.NewPhysicsBody2D(component.BodyTypeManual, boxShape),
+			wantLin: box2d.Vec2{},
+			wantAng: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			gotLin, gotAng := effectiveBox2DVelocity(tt.body, vel)
+			assert.Equal(t, tt.wantLin, gotLin)
+			assert.InDelta(t, tt.wantAng, gotAng, 1e-9)
+		})
+	}
 }
