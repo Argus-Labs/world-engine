@@ -65,7 +65,7 @@ type EntityState struct {
 
 // registerGetStateTool registers the get_state tool. It reads a shard's current
 // world snapshot from its DebugService, using the same addressing as introspect.
-func registerGetStateTool(srv *server.MCPServer) {
+func (s *mcpServer) registerGetStateTool(srv *server.MCPServer) {
 	getStateTool := mcp.NewTool(
 		"get_state",
 		mcp.WithDescription(
@@ -78,12 +78,12 @@ func registerGetStateTool(srv *server.MCPServer) {
 		mcp.WithInputSchema[GetStateInput](),
 		mcp.WithOutputSchema[GetStateOutput](),
 	)
-	srv.AddTool(getStateTool, strictToolHandler(getStateHandler))
+	srv.AddTool(getStateTool, strictToolHandler(s.getStateHandler))
 }
 
 // getStateHandler fetches a shard's world snapshot, filters it, and flattens the
 // survivors per entity.
-func getStateHandler(
+func (s *mcpServer) getStateHandler(
 	ctx context.Context,
 	_ mcp.CallToolRequest,
 	args GetStateInput,
@@ -96,7 +96,7 @@ func getStateHandler(
 	ctx, cancel := ensureDeadline(ctx, defaultCommandTimeout)
 	defer cancel()
 
-	client, target, err := dialShardDebugService(ctx, debugTargetArgs{
+	client, target, err := s.worlds.dialShardDebugService(ctx, debugTargetArgs{
 		shardID:      args.ShardID,
 		instanceName: args.InstanceName,
 		project:      args.Project,
@@ -107,7 +107,7 @@ func getStateHandler(
 	}
 
 	// Introspection identifies known components; unknown payloads remain raw.
-	descriptors, err := fetchComponentDescriptors(ctx, client)
+	known, err := fetchKnownComponents(ctx, client)
 	if err != nil {
 		return GetStateOutput{}, eris.Wrap(err, "failed to fetch component schemas")
 	}
@@ -124,7 +124,7 @@ func getStateHandler(
 
 	snapshot := res.Msg.GetSnapshot()
 
-	result, err := flattenWorldState(snapshot.GetWorldState(), limit, filter, descriptors)
+	result, err := flattenWorldState(snapshot.GetWorldState(), limit, filter, known)
 	if err != nil {
 		return GetStateOutput{}, eris.Wrap(err, "failed to flatten world state")
 	}
@@ -305,7 +305,7 @@ func flattenWorldState(
 	ws *cardinalv1.WorldState,
 	limit int,
 	filter stateFilter,
-	descriptors componentDescriptors,
+	known knownComponents,
 ) (flattenResult, error) {
 	result := flattenResult{entities: make([]EntityState, 0)}
 	table := ws.GetComponents()
@@ -333,7 +333,7 @@ func flattenWorldState(
 			continue
 		}
 
-		components := entityComponents(names, entity.GetPayloads(), descriptors)
+		components := entityComponents(names, entity.GetPayloads(), known)
 
 		id := strconv.FormatUint(entity.GetId(), 10)
 
@@ -375,7 +375,7 @@ func componentNames(table []string, indices []uint32) ([]string, error) {
 
 // entityComponents decodes known components from MessagePack. Unknown components
 // and malformed payloads pass through as raw bytes rather than failing the read.
-func entityComponents(names []string, payloads [][]byte, descriptors componentDescriptors) map[string]any {
+func entityComponents(names []string, payloads [][]byte, known knownComponents) map[string]any {
 	components := make(map[string]any, len(names))
 	for i, name := range names {
 		if i >= len(payloads) {
@@ -383,7 +383,7 @@ func entityComponents(names []string, payloads [][]byte, descriptors componentDe
 		}
 
 		var value any = payloads[i]
-		if _, ok := descriptors[name]; ok {
+		if _, ok := known[name]; ok {
 			if decoded, err := decodeMessage(payloads[i]); err == nil {
 				value = decoded
 			}

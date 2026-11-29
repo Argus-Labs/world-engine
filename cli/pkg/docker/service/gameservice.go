@@ -25,28 +25,6 @@ func GameServiceContainerName(project, id string) string {
 	return fmt.Sprintf("%s-%s-service", project, id)
 }
 
-// BuildGameServices returns one builder per [[services]] entry in declaration
-// order (which drives start order). When a service sets db = true and no config_db
-// service satisfies it, the auto-provisioned "{project}-db" Postgres is prepended
-// so it goes healthy first; it rides here (not just the start path) so stop/purge
-// tear it down with the project.
-func BuildGameServices(cfg *Config) []Builder {
-	services := make([]Builder, 0, len(cfg.WorldToml.Services)+1)
-	if NeedsAutoProjectDB(cfg.WorldToml) {
-		services = append(services, ProjectDBService)
-	}
-
-	for _, sc := range cfg.WorldToml.Services {
-		svcCfg := sc
-
-		services = append(services, func(c *Config) Service {
-			return GameServiceFromConfig(c, svcCfg)
-		})
-	}
-
-	return services
-}
-
 // PlatformServices lists the pulled-image containers StartPlatform runs: NATS, the
 // auto project DB unless a config_db service replaces it, and image-kind
 // [[services]]. Source-built services are built and deployed separately.
@@ -65,17 +43,18 @@ func PlatformServices(cfg *Config) []Service {
 	return svcs
 }
 
-// PlatformImageRefs is PlatformServices' images, for callers that pull by ref.
-// Docker does not pull on ContainerCreate, so these are pulled before StartPlatform.
-func PlatformImageRefs(cfg *Config) []string {
-	svcs := PlatformServices(cfg)
+// SourceGameServices lists the path-kind [[services]] built from project source,
+// in world.toml declaration order.
+func SourceGameServices(cfg *Config) []Service {
+	var svcs []Service
 
-	refs := make([]string, 0, len(svcs))
-	for _, s := range svcs {
-		refs = append(refs, s.Image)
+	for _, gs := range cfg.WorldToml.Services {
+		if gs.IsBuiltFromSource() {
+			svcs = append(svcs, GameServiceFromConfig(cfg, gs))
+		}
 	}
 
-	return refs
+	return svcs
 }
 
 // GameServiceFromConfig builds the docker service for one [[services]] entry.
@@ -152,11 +131,9 @@ func buildGameServiceEnv(cfg *Config, svc worldtoml.GameService) []string {
 	maps.Copy(merged, svc.Env)
 
 	if svc.DB {
-		if dsn := projectDBDSN(cfg.WorldToml); dsn != "" {
-			// A world.toml DB_DSN wins, so only fill it in when absent.
-			if _, ok := merged[DBDSNEnvVar]; !ok {
-				merged[DBDSNEnvVar] = dsn
-			}
+		// A world.toml DB_DSN wins, so only fill it in when absent.
+		if _, ok := merged[DBDSNEnvVar]; !ok {
+			merged[DBDSNEnvVar] = ShardDBDSN(cfg.WorldToml)
 		}
 	}
 

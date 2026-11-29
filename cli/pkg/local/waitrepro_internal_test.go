@@ -58,7 +58,7 @@ func startServingListener(t *testing.T) (*httptest.Server, int) {
 // probeHostPort seam, which the tests override to free ports so a running local
 // world cannot collide.
 func poolShardConfig() *service.Config {
-	return &service.Config{Project: "demo", WorldToml: worldtoml.Config{
+	return &service.Config{WorldToml: worldtoml.Config{
 		Project: "demo",
 		Shards: []worldtoml.Shard{
 			{ID: "game", InstanceID: "game"},

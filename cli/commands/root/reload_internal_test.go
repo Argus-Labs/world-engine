@@ -17,7 +17,7 @@ import (
 // threeInstanceConfig is the shared two-pool fixture: a 2-instance "game" pool
 // and a 1-instance "lobby" pool.
 func threeInstanceConfig() *service.Config {
-	return &service.Config{Project: "demo", WorldToml: worldtoml.Config{
+	return &service.Config{WorldToml: worldtoml.Config{
 		Project: "demo",
 		Shards: []worldtoml.Shard{
 			{ID: "game", InstanceID: "game"},
@@ -107,7 +107,7 @@ type fakeShardRoller struct {
 
 func (*fakeShardRoller) PruneOrphanedShards(context.Context) error { return nil }
 func (f *fakeShardRoller) Deploy(_ context.Context, opts local.DeployOpts) error {
-	f.gotDeploy = append(f.gotDeploy, opts.ShardIDs()...)
+	f.gotDeploy = append(f.gotDeploy, opts.ShardIDs...)
 	return nil
 }
 func (f *fakeShardRoller) WaitForShardsReady(_ context.Context, instanceIDs []string, _ func(int, int)) (int, int) {
@@ -157,7 +157,7 @@ func TestRollShards(t *testing.T) {
 
 			err = dash.Run("Shards",
 				func(ctx context.Context, sess phasebox.Session) error {
-					return rollShards(ctx, sess, fake, targets, []local.DeployShard{{ID: "game"}}, true)
+					return rollShards(ctx, sess, fake, targets, []string{"game"}, true)
 				},
 				func(time.Duration) string { return "reloaded" },
 			)

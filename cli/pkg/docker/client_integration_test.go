@@ -83,7 +83,6 @@ func TestBuildCardinalImagesWithKo_BareBoneTemplate(t *testing.T) {
 	cfg := &service.Config{
 		RootDir:   moduleRoot,
 		Debug:     true,
-		Project:   worldCfg.Project,
 		NATSURL:   service.NatsURL(worldCfg.Project),
 		WorldToml: worldCfg,
 	}
@@ -96,12 +95,7 @@ func TestBuildCardinalImagesWithKo_BareBoneTemplate(t *testing.T) {
 		_ = client.Close()
 	}()
 
-	// Build the Cardinal services from the adjusted world config.
-	builders := service.BuildCardinalShards(cfg)
-	cardinalServices := make([]service.Service, len(builders))
-	for i, b := range builders {
-		cardinalServices[i] = b(cfg)
-	}
+	cardinalServices := service.CardinalShards(cfg)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()

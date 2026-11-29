@@ -39,7 +39,7 @@ type DebugControlOutput struct {
 // registerDebugControlTool registers the debug_control tool. It drives a
 // Cardinal shard's debug lifecycle (pause/resume/step/reset) by dialing the
 // shard's DebugService directly through the local edge.
-func registerDebugControlTool(srv *server.MCPServer) {
+func (s *mcpServer) registerDebugControlTool(srv *server.MCPServer) {
 	debugControlTool := mcp.NewTool(
 		"debug_control",
 		mcp.WithDescription(
@@ -52,20 +52,15 @@ func registerDebugControlTool(srv *server.MCPServer) {
 		mcp.WithInputSchema[DebugControlInput](),
 		mcp.WithOutputSchema[DebugControlOutput](),
 	)
-	srv.AddTool(debugControlTool, strictToolHandler(debugControlHandler))
+	srv.AddTool(debugControlTool, strictToolHandler(s.debugControlHandler))
 }
 
 // debugControlHandler applies a debug operation to a shard's DebugService.
-func debugControlHandler(
+func (s *mcpServer) debugControlHandler(
 	ctx context.Context,
 	_ mcp.CallToolRequest,
 	args DebugControlInput,
 ) (DebugControlOutput, error) {
-	shardID, err := requireShardID(args.ShardID)
-	if err != nil {
-		return DebugControlOutput{}, err
-	}
-
 	op := strings.ToLower(strings.TrimSpace(args.Operation))
 	switch op {
 	case debugOpPause, debugOpResume, debugOpStep, debugOpReset:
@@ -77,14 +72,16 @@ func debugControlHandler(
 	ctx, cancel := ensureDeadline(ctx, defaultCommandTimeout)
 	defer cancel()
 
-	client, _, err := dialShardDebugService(ctx, debugTargetArgs{
-		shardID:      shardID,
+	client, _, err := s.worlds.dialShardDebugService(ctx, debugTargetArgs{
+		shardID:      args.ShardID,
 		instanceName: args.InstanceName,
 		project:      args.Project,
 	})
 	if err != nil {
 		return DebugControlOutput{}, err
 	}
+
+	shardID := strings.TrimSpace(args.ShardID)
 
 	var tickHeight uint64
 

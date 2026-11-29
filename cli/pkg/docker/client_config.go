@@ -26,14 +26,10 @@ func NewClientConfig(projectDir string, debug bool) (*service.Config, error) {
 		)
 	}
 
-	cfg := &service.Config{
+	return &service.Config{
 		RootDir:   projectDir,
+		NATSURL:   service.NatsURL(worldToml.Project),
 		Debug:     debug,
 		WorldToml: worldToml,
-	}
-
-	cfg.Project = worldToml.Project
-	cfg.NATSURL = service.NatsURL(worldToml.Project)
-
-	return cfg, nil
+	}, nil
 }

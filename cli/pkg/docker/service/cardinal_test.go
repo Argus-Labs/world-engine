@@ -80,7 +80,7 @@ func TestConfigDBDSN(t *testing.T) {
 	}
 }
 
-func TestProjectDBDSN(t *testing.T) {
+func TestShardDBDSN(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -89,15 +89,7 @@ func TestProjectDBDSN(t *testing.T) {
 		want string
 	}{
 		{
-			name: "no database",
-			cfg: worldtoml.Config{
-				Project:  "rampage",
-				Services: []worldtoml.GameService{{ID: "meta", Path: "services/meta/cmd"}},
-			},
-			want: "",
-		},
-		{
-			name: "auto-provisioned project db for db = true",
+			name: "auto-provisioned project db by default",
 			cfg: worldtoml.Config{
 				Project:  "rampage",
 				Services: []worldtoml.GameService{{ID: "meta", Path: "services/meta/cmd", DB: true}},
@@ -120,8 +112,8 @@ func TestProjectDBDSN(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := projectDBDSN(tt.cfg); got != tt.want {
-				t.Fatalf("projectDBDSN() = %q, want %q", got, tt.want)
+			if got := ShardDBDSN(tt.cfg); got != tt.want {
+				t.Fatalf("ShardDBDSN() = %q, want %q", got, tt.want)
 			}
 		})
 	}
@@ -190,7 +182,7 @@ func TestBuildCardinalEnvSharesProjectDB(t *testing.T) {
 func TestCardinalFromShardUsesLogicalIDForImageAndInstanceIDForContainer(t *testing.T) {
 	t.Parallel()
 
-	cfg := &Config{Project: "world", WorldToml: worldtoml.Config{Project: "world"}}
+	cfg := &Config{WorldToml: worldtoml.Config{Project: "world"}}
 	svc := CardinalFromShard(cfg, worldtoml.Shard{
 		ID:         "game",
 		InstanceID: "game-2",
@@ -252,7 +244,6 @@ func TestBuildCardinalEnvContract(t *testing.T) {
 	t.Parallel()
 
 	cfg := &Config{
-		Project: "rampage",
 		NATSURL: NatsURL("rampage"),
 		Debug:   true,
 		WorldToml: worldtoml.Config{
@@ -286,7 +277,7 @@ func TestBuildCardinalEnvContract(t *testing.T) {
 func TestBuildCardinalEnvOmitsOptionalKeys(t *testing.T) {
 	t.Parallel()
 
-	cfg := &Config{Project: "g", NATSURL: NatsURL("g"), WorldToml: worldtoml.Config{Organization: "o", Project: "g"}}
+	cfg := &Config{NATSURL: NatsURL("g"), WorldToml: worldtoml.Config{Organization: "o", Project: "g"}}
 
 	got := envMap(t, buildCardinalEnv(cfg, worldtoml.Shard{ID: "a", InstanceID: "a"}))
 	for _, k := range []string{"CARDINAL_TICK_RATE", "OTEL_TRACE_SAMPLE_RATE"} {
@@ -308,21 +299,21 @@ func TestBuildCardinalEnvOmitsOptionalKeys(t *testing.T) {
 	}
 }
 
-func TestBuildCardinalShardsBindLoopbackPorts(t *testing.T) {
+func TestCardinalShardsBindLoopbackPorts(t *testing.T) {
 	t.Parallel()
 
-	cfg := &Config{Project: "g", NATSURL: NatsURL("g"), WorldToml: worldtoml.Config{
+	cfg := &Config{NATSURL: NatsURL("g"), WorldToml: worldtoml.Config{
 		Organization: "o", Project: "g",
 		Shards: []worldtoml.Shard{{ID: "gameplay", InstanceID: "gameplay"}, {ID: "gameplay", InstanceID: "gameplay-2"}},
 	}}
 
-	builders := BuildCardinalShards(cfg)
-	if len(builders) != 2 {
-		t.Fatalf("builders = %d", len(builders))
+	svcs := CardinalShards(cfg)
+	if len(svcs) != 2 {
+		t.Fatalf("svcs = %d", len(svcs))
 	}
 
 	for i, want := range []string{"8081", "8082"} {
-		svc := builders[i](cfg)
+		svc := svcs[i]
 
 		b := svc.PortBindings[network.MustParsePort("8080/tcp")]
 		if len(b) != 1 || b[0].HostPort != want || b[0].HostIP.String() != "127.0.0.1" {
@@ -339,15 +330,42 @@ func TestBuildCardinalShardsBindLoopbackPorts(t *testing.T) {
 		}
 	}
 
-	if builders[1](cfg).Labels[InstanceLabel] != "gameplay-2" {
+	if svcs[1].Labels[InstanceLabel] != "gameplay-2" {
 		t.Fatal("instance label")
+	}
+}
+
+func TestShardBuildServicesDedupesAndFilters(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{WorldToml: worldtoml.Config{
+		Project: "g",
+		Shards: []worldtoml.Shard{
+			{ID: "game", InstanceID: "game", Path: "shards/game"},
+			{ID: "game", InstanceID: "game-2", Path: "shards/game"},
+			{ID: "lobby", InstanceID: "lobby", Path: "shards/lobby"},
+		},
+	}}
+
+	all := ShardBuildServices(cfg)
+	if len(all) != 2 || all[0].Image != "g-game-shard" || all[1].Image != "g-lobby-shard" {
+		t.Fatalf("ShardBuildServices(all) = %#v", all)
+	}
+
+	filtered := ShardBuildServices(cfg, "lobby")
+	if len(filtered) != 1 || filtered[0].Image != "g-lobby-shard" {
+		t.Fatalf("ShardBuildServices(lobby) = %#v", filtered)
+	}
+
+	if none := ShardBuildServices(cfg, "missing"); len(none) != 0 {
+		t.Fatalf("ShardBuildServices(missing) = %#v, want empty", none)
 	}
 }
 
 func TestNATSAndProjectDBArePerProject(t *testing.T) {
 	t.Parallel()
 
-	cfg := &Config{Project: "g", WorldToml: worldtoml.Config{Project: "g"}}
+	cfg := &Config{WorldToml: worldtoml.Config{Project: "g"}}
 
 	n := NATS(cfg)
 	if n.Name != "g-nats" || n.ReadyURL != "http://127.0.0.1:8222/healthz" || n.Healthcheck != nil ||
@@ -374,7 +392,7 @@ func TestNATSAndProjectDBArePerProject(t *testing.T) {
 func TestBuildCardinalEnvArgusAuth(t *testing.T) {
 	t.Parallel()
 
-	cfg := &Config{Project: "g", NATSURL: NatsURL("g"), WorldToml: worldtoml.Config{
+	cfg := &Config{NATSURL: NatsURL("g"), WorldToml: worldtoml.Config{
 		Organization: "o", Project: "g",
 		Auth: worldtoml.Auth{Mode: worldtoml.AuthModeArgus, URL: "https://api.argus.dev"},
 	}}
@@ -394,7 +412,7 @@ func TestBuildCardinalEnvArgusAuth(t *testing.T) {
 func TestBuildCardinalEnvDefaultsToDevAuth(t *testing.T) {
 	t.Parallel()
 
-	cfg := &Config{Project: "g", NATSURL: NatsURL("g"), WorldToml: worldtoml.Config{Organization: "o", Project: "g"}}
+	cfg := &Config{NATSURL: NatsURL("g"), WorldToml: worldtoml.Config{Organization: "o", Project: "g"}}
 
 	got := envMap(t, buildCardinalEnv(cfg, worldtoml.Shard{ID: "a", InstanceID: "a"}))
 	if got["CARDINAL_AUTH_MODE"] != "DEV" {

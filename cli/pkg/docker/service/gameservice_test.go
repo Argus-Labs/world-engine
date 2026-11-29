@@ -14,7 +14,6 @@ func TestGameServiceFromConfigImageKind(t *testing.T) {
 	t.Parallel()
 
 	cfg := &service.Config{
-		Project:   "rampage",
 		NATSURL:   "nats://world-engine-nats:4222",
 		WorldToml: worldtoml.Config{Project: "rampage"},
 	}
@@ -53,8 +52,8 @@ func TestGameServiceFromConfigImageKind(t *testing.T) {
 		t.Fatalf("expected project/service labels, got %#v", svc.Labels)
 	}
 
-	if svc.BuildTarget != "" || svc.Dockerfile != "" {
-		t.Fatalf("image-kind service must be pull-only, got target %q dockerfile %q", svc.BuildTarget, svc.Dockerfile)
+	if svc.BuildTarget != "" {
+		t.Fatalf("image-kind service must be pull-only, got target %q", svc.BuildTarget)
 	}
 
 	hc := svc.Healthcheck
@@ -71,7 +70,6 @@ func TestGameServiceFromConfigPathKind(t *testing.T) {
 	t.Parallel()
 
 	cfg := &service.Config{
-		Project:   "rampage",
 		NATSURL:   "nats://world-engine-nats:4222",
 		WorldToml: worldtoml.Config{Project: "rampage"},
 	}
@@ -127,7 +125,6 @@ func TestGameServiceFromConfigInjectsConfigDBCreds(t *testing.T) {
 	t.Parallel()
 
 	cfg := &service.Config{
-		Project:   "rampage",
 		NATSURL:   "nats://world-engine-nats:4222",
 		WorldToml: worldtoml.Config{Project: "rampage"},
 	}
@@ -155,7 +152,6 @@ func TestGameServiceFromConfigConfigDBCredsTakePrecedence(t *testing.T) {
 	t.Parallel()
 
 	cfg := &service.Config{
-		Project:   "rampage",
 		NATSURL:   "nats://world-engine-nats:4222",
 		WorldToml: worldtoml.Config{Project: "rampage"},
 	}
@@ -184,7 +180,6 @@ func TestGameServiceFromConfigInjectsDBDSN(t *testing.T) {
 	t.Parallel()
 
 	cfg := &service.Config{
-		Project: "rampage",
 		NATSURL: "nats://world-engine-nats:4222",
 		WorldToml: worldtoml.Config{
 			Project:  "rampage",
@@ -211,7 +206,6 @@ func TestGameServiceFromConfigDBDSNOverridable(t *testing.T) {
 		Env:  map[string]string{"DB_DSN": "postgres://custom@host:5432/db"},
 	}
 	cfg := &service.Config{
-		Project:   "rampage",
 		NATSURL:   "nats://world-engine-nats:4222",
 		WorldToml: worldtoml.Config{Project: "rampage", Services: []worldtoml.GameService{meta}},
 	}
@@ -273,31 +267,7 @@ func TestProjectDBService(t *testing.T) {
 	}
 }
 
-func TestBuildGameServicesPrependsAutoProjectDB(t *testing.T) {
-	t.Parallel()
-
-	cfg := &service.Config{
-		WorldToml: worldtoml.Config{
-			Project:  "rampage",
-			Services: []worldtoml.GameService{{ID: "meta", Path: "services/meta/cmd", DB: true}},
-		},
-	}
-
-	builders := service.BuildGameServices(cfg)
-	if len(builders) != 2 {
-		t.Fatalf("expected auto db + meta = 2 builders, got %d", len(builders))
-	}
-	// The shared project DB is first so it starts (and goes healthy) before meta.
-	if name := builders[0](cfg).Name; name != "rampage-db" {
-		t.Fatalf("expected first service %q (auto project db), got %q", "rampage-db", name)
-	}
-
-	if name := builders[1](cfg).Name; name != "rampage-meta-service" {
-		t.Fatalf("expected second service %q, got %q", "rampage-meta-service", name)
-	}
-}
-
-func TestBuildGameServicesPreservesDeclarationOrder(t *testing.T) {
+func TestSourceGameServices(t *testing.T) {
 	t.Parallel()
 
 	cfg := &service.Config{
@@ -306,21 +276,14 @@ func TestBuildGameServicesPreservesDeclarationOrder(t *testing.T) {
 			Services: []worldtoml.GameService{
 				{ID: "postgres", Image: "postgres:16"},
 				{ID: "meta", Path: "services/meta/cmd"},
+				{ID: "worker", Path: "services/worker/cmd"},
 			},
 		},
 	}
 
-	builders := service.BuildGameServices(cfg)[1:] // [0] is the auto project db
-	if len(builders) != 2 {
-		t.Fatalf("expected 2 builders, got %d", len(builders))
-	}
-
-	if name := builders[0](cfg).Name; name != "rampage-postgres-service" {
-		t.Fatalf("expected first service %q, got %q", "rampage-postgres-service", name)
-	}
-
-	if name := builders[1](cfg).Name; name != "rampage-meta-service" {
-		t.Fatalf("expected second service %q, got %q", "rampage-meta-service", name)
+	svcs := service.SourceGameServices(cfg)
+	if len(svcs) != 2 || svcs[0].Name != "rampage-meta-service" || svcs[1].Name != "rampage-worker-service" {
+		t.Fatalf("SourceGameServices = %#v", svcs)
 	}
 }
 
@@ -358,24 +321,17 @@ func TestPlatformServices(t *testing.T) {
 			t.Parallel()
 
 			cfg := &service.Config{
-				Project:   "rampage",
 				WorldToml: worldtoml.Config{Project: "rampage", Services: tc.services},
 			}
 			svcs := service.PlatformServices(cfg)
-			names := make([]string, 0, len(svcs))
 
-			images := make([]string, 0, len(svcs))
+			names := make([]string, 0, len(svcs))
 			for _, s := range svcs {
 				names = append(names, s.Name)
-				images = append(images, s.Image)
 			}
 
 			if !slices.Equal(names, tc.want) {
 				t.Fatalf("service.PlatformServices = %v, want %v", names, tc.want)
-			}
-
-			if got := service.PlatformImageRefs(cfg); !slices.Equal(got, images) {
-				t.Fatalf("service.PlatformImageRefs = %v, want the service images %v", got, images)
 			}
 		})
 	}

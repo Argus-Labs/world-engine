@@ -2,12 +2,10 @@ package docker
 
 import (
 	"context"
-	"encoding/base64"
 	"io"
 	"strings"
 
 	"github.com/goccy/go-json"
-	"github.com/moby/moby/api/types/registry"
 	"github.com/moby/moby/client"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/rotisserie/eris"
@@ -46,7 +44,7 @@ type pullProgress struct {
 //     return value is the authoritative error; Err is for per-item UI updates)
 func (c *Client) PullImages(ctx context.Context, services []service.Service, progress func(Progress)) error {
 	progress = synchronized(progress)
-	// Filter the images that need to be pulled
+
 	images := make(map[string]ocispec.Platform)
 	c.filterImages(ctx, images, services...)
 
@@ -79,51 +77,8 @@ func (c *Client) PullImages(ctx context.Context, services []service.Service, pro
 	return g.Wait()
 }
 
-// PullImageRefs pulls each of refs (bare image refs, e.g.
-// "docker.io/rancher/k3s:v1.31.5-k3s1") concurrently, deduping and
-// skipping cached images (same ":latest" policy as PullImages). The
-// plain-ref counterpart to PullImages for callers with an explicit image
-// list, like cluster.Client.RequiredBootstrapImages. Progress fields match
-// PullImages'.
-func (c *Client) PullImageRefs(ctx context.Context, refs []string, progress func(Progress)) error {
-	progress = synchronized(progress)
-
-	unique := make(map[string]struct{}, len(refs))
-	g, gctx := errgroup.WithContext(ctx)
-
-	for _, ref := range refs {
-		if _, seen := unique[ref]; seen {
-			continue
-		}
-
-		unique[ref] = struct{}{}
-
-		g.Go(func() error {
-			if !c.needsPull(gctx, ref) {
-				return nil
-			}
-
-			notify(progress, Progress{Name: ref, State: StatePulling, Current: 0, Total: 100})
-
-			err := c.pullSingleImage(gctx, ref, ocispec.Platform{}, func(percent int64) {
-				notify(progress, Progress{Name: ref, State: StatePulling, Current: percent, Total: 100})
-			})
-			if err = c.cachedOrErr(gctx, ref, err); err != nil {
-				notify(progress, Progress{Name: ref, State: StatePulling, Err: itemErr(gctx, err)})
-				return eris.Wrapf(err, "error pulling image %s", ref)
-			}
-
-			notify(progress, Progress{Name: ref, State: StatePulled, Current: 100, Total: 100})
-
-			return nil
-		})
-	}
-
-	return g.Wait()
-}
-
 // cachedOrErr downgrades a failed pull to a warning when ref is in the local store:
-// offline, or a local-only ":latest" that needsPull always re-checks.
+// offline, or a local-only ":latest" that filterImages always re-checks.
 func (c *Client) cachedOrErr(ctx context.Context, ref string, pullErr error) error {
 	if pullErr == nil {
 		return nil
@@ -136,41 +91,6 @@ func (c *Client) cachedOrErr(ctx context.Context, ref string, pullErr error) err
 	c.logger.WarnContext(ctx, "pull failed, using cached image", "image", ref, "err", pullErr)
 
 	return nil
-}
-
-// RefsToPull is PullImageRefs' dry run: returns the refs it would actually
-// pull (deduplicated), without pulling. Empty means callers can skip
-// opening progress UI.
-func (c *Client) RefsToPull(ctx context.Context, refs []string) []string {
-	seen := make(map[string]struct{}, len(refs))
-
-	var out []string
-
-	for _, ref := range refs {
-		if _, ok := seen[ref]; ok {
-			continue
-		}
-
-		seen[ref] = struct{}{}
-		if c.needsPull(ctx, ref) {
-			out = append(out, ref)
-		}
-	}
-
-	return out
-}
-
-// needsPull reports whether ref isn't already present locally, or is but is
-// ":latest"-tagged (always re-checked for a newer version, matching
-// filterImages' policy for services).
-func (c *Client) needsPull(ctx context.Context, ref string) bool {
-	if strings.HasSuffix(ref, ":latest") {
-		return true
-	}
-
-	_, err := c.client.ImageInspect(ctx, ref)
-
-	return err != nil
 }
 
 // ImagesToPull is PullImages' dry run: returns the image names it would
@@ -188,20 +108,17 @@ func (c *Client) ImagesToPull(ctx context.Context, services []service.Service) [
 	return names
 }
 
-// filterImages filters the images that need to be pulled.
-// Remove duplicates.
-// Remove images that are already pulled.
-// Remove images that need to be built.
+// filterImages collects the unique images that need to be pulled (skipping
+// images that already exist locally unless tagged :latest, and skipping images
+// built from project source while still traversing their dependencies).
 func (c *Client) filterImages(ctx context.Context, images map[string]ocispec.Platform, services ...service.Service) {
 	for _, svc := range services {
 		alwaysPull := strings.HasSuffix(svc.Image, ":latest")
 
-		// check if the image exists
 		_, err := c.client.ImageInspect(ctx, svc.Image)
 		if err == nil && !alwaysPull {
-			// Image already exists and no force policy, skip pulling
 			c.logger.DebugContext(ctx, "image already exists, skipping pull", "image", svc.Image)
-			// Recursively check dependencies even if image is present
+
 			if svc.Dependencies != nil {
 				c.logger.DebugContext(ctx, "checking dependencies", "service", svc.Name)
 				c.filterImages(ctx, images, svc.Dependencies...)
@@ -214,11 +131,7 @@ func (c *Client) filterImages(ctx context.Context, images map[string]ocispec.Pla
 			c.logger.DebugContext(ctx, "force pulling latest image", "image", svc.Image)
 		}
 
-		// check if the image needs to be built
-		// if the service has a Dockerfile or BuildTarget, it needs to be built
-		if svc.Dockerfile == "" && svc.BuildTarget == "" {
-			// Image does not exist and does not need to be built
-			// Add the image to the list of images to pull
+		if !IsCardinalService(svc) {
 			if hasPlatform(svc.Platform) {
 				images[svc.Image] = svc.Platform
 				c.logger.DebugContext(ctx, "added image to pull list", "image", svc.Image, "platform", svc.Platform)
@@ -230,7 +143,6 @@ func (c *Client) filterImages(ctx context.Context, images map[string]ocispec.Pla
 			c.logger.DebugContext(ctx, "image will be built, skipping pull", "image", svc.Image)
 		}
 
-		// Recursively check dependencies
 		if svc.Dependencies != nil {
 			c.logger.DebugContext(ctx, "checking dependencies", "service", svc.Name)
 			c.filterImages(ctx, images, svc.Dependencies...)
@@ -247,20 +159,12 @@ func (c *Client) pullSingleImage(
 ) error {
 	c.logger.InfoContext(ctx, "starting pull for image", "image", imageName)
 
-	// Prepare pull options
-	pullOptions, err := c.preparePullOptions(platform, nil)
-	if err != nil {
-		return err
-	}
-
-	// Start pulling the image
-	responseBody, err := c.client.ImagePull(ctx, imageName, pullOptions)
+	responseBody, err := c.client.ImagePull(ctx, imageName, pullOptions(platform))
 	if err != nil {
 		return eris.Wrapf(err, "error pulling image %s", imageName)
 	}
 	defer responseBody.Close()
 
-	// Process pull events and update progress
 	if err := c.processPullEvents(ctx, responseBody, imageName, onPercent); err != nil {
 		return err
 	}
@@ -270,29 +174,13 @@ func (c *Client) pullSingleImage(
 	return nil
 }
 
-// preparePullOptions creates pull options with authentication if needed.
-func (c *Client) preparePullOptions(
-	platform ocispec.Platform,
-	authConfig *registry.AuthConfig,
-) (client.ImagePullOptions, error) {
-	pullOptions := client.ImagePullOptions{}
-
+func pullOptions(platform ocispec.Platform) client.ImagePullOptions {
+	opts := client.ImagePullOptions{}
 	if hasPlatform(platform) {
-		pullOptions.Platforms = append(pullOptions.Platforms, platform)
+		opts.Platforms = append(opts.Platforms, platform)
 	}
 
-	if authConfig == nil {
-		return pullOptions, nil
-	}
-
-	authBytes, err := json.Marshal(*authConfig)
-	if err != nil {
-		return pullOptions, eris.Wrap(err, "failed to encode auth")
-	}
-
-	pullOptions.RegistryAuth = base64.URLEncoding.EncodeToString(authBytes)
-
-	return pullOptions, nil
+	return opts
 }
 
 func hasPlatform(platform ocispec.Platform) bool {

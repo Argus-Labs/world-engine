@@ -45,7 +45,8 @@ func TestBuildMCPServer_RegistersAllTools(t *testing.T) {
 func TestResolveInstanceName_EmptyDefaultsToShardID(t *testing.T) {
 	t.Parallel()
 
-	got, err := resolveInstanceName(context.Background(), "", "game", "")
+	w := newWorlds()
+	got, err := w.resolveInstanceName(context.Background(), "", "game", "")
 	require.NoError(t, err)
 	assert.Equal(t, "game", got)
 }
@@ -231,84 +232,69 @@ func TestToShardPools(t *testing.T) {
 func TestShardContainers(t *testing.T) {
 	t.Parallel()
 
-	status := []worldstatus.PoolStatus{
-		{ShardID: "gameplay", Instances: []worldstatus.InstanceStatus{
-			{Name: "gameplay", Runtime: "pod-a"},
-			{Name: "gameplay-2", Runtime: "pod-b"},
-		}},
-		{ShardID: "lobby", Instances: []worldstatus.InstanceStatus{
-			{Name: "lobby", Runtime: "pod-c"},
-		}},
+	instances := []local.ShardInstanceInfo{
+		{ShardID: "gameplay", InstanceName: "gameplay", Container: "pod-a"},
+		{ShardID: "gameplay", InstanceName: "gameplay-2", Container: "pod-b"},
+		{ShardID: "lobby", InstanceName: "lobby", Container: "pod-c"},
 	}
 
-	assert.ElementsMatch(t, []string{"pod-a", "pod-b"}, shardContainers(status, "gameplay", ""))
-	assert.Equal(t, []string{"pod-b"}, shardContainers(status, "gameplay", "gameplay-2"))
-	assert.Equal(t, []string{"pod-c"}, shardContainers(status, "lobby", ""))
-	assert.Empty(t, shardContainers(status, "nope", ""))
+	assert.ElementsMatch(t, []string{"pod-a", "pod-b"}, shardContainers(instances, "gameplay", ""))
+	assert.Equal(t, []string{"pod-b"}, shardContainers(instances, "gameplay", "gameplay-2"))
+	assert.Equal(t, []string{"pod-c"}, shardContainers(instances, "lobby", ""))
+	assert.Empty(t, shardContainers(instances, "nope", ""))
 }
 
 func TestShardContainers_InstanceVariants(t *testing.T) {
 	t.Parallel()
 
-	status := []worldstatus.PoolStatus{{
-		ShardID: "game",
-		Instances: []worldstatus.InstanceStatus{
-			{Name: "game", Runtime: "pod-1"},
-			{Name: "game-5", Runtime: "pod-5"},
-		},
-	}}
+	instances := []local.ShardInstanceInfo{
+		{ShardID: "game", InstanceName: "game", Container: "pod-1"},
+		{ShardID: "game", InstanceName: "game-5", Container: "pod-5"},
+	}
 
 	// All of these resolve to instance "game-5".
 	for _, in := range []string{"game-5", "game 5", "game5", "GAME-5", "5"} {
-		assert.Equal(t, []string{"pod-5"}, shardContainers(status, "game", in), "input %q", in)
+		assert.Equal(t, []string{"pod-5"}, shardContainers(instances, "game", in), "input %q", in)
 	}
 	// Index-1 references resolve to the bare first instance "game".
 	for _, in := range []string{"game", "game 1", "game1", "1"} {
-		assert.Equal(t, []string{"pod-1"}, shardContainers(status, "game", in), "input %q", in)
+		assert.Equal(t, []string{"pod-1"}, shardContainers(instances, "game", in), "input %q", in)
 	}
 	// No instance → every pod of the shard; unknown instance → none.
-	assert.ElementsMatch(t, []string{"pod-1", "pod-5"}, shardContainers(status, "game", ""))
-	assert.Empty(t, shardContainers(status, "game", "game-9"))
+	assert.ElementsMatch(t, []string{"pod-1", "pod-5"}, shardContainers(instances, "game", ""))
+	assert.Empty(t, shardContainers(instances, "game", "game-9"))
 }
 
 // TestShardContainers_ScopedToShardPool guards against an instance reference resolving
-// into a different shard's pool: matching must be scoped to pool.ShardId, so a
+// into a different shard's pool: matching must be scoped to ShardID, so a
 // reference naming (or index-colliding with) another shard's instance yields no
 // pod for the requested shard rather than silently routing to the wrong one.
 func TestShardContainers_ScopedToShardPool(t *testing.T) {
 	t.Parallel()
 
-	status := []worldstatus.PoolStatus{
-		{ShardID: "game", Instances: []worldstatus.InstanceStatus{
-			{Name: "game", Runtime: "pod-game"},
-		}},
-		{ShardID: "lobby", Instances: []worldstatus.InstanceStatus{
-			{Name: "lobby", Runtime: "pod-lobby"},
-		}},
-		{ShardID: "game2", Instances: []worldstatus.InstanceStatus{
-			{Name: "game2", Runtime: "pod-game2"},
-		}},
+	instances := []local.ShardInstanceInfo{
+		{ShardID: "game", InstanceName: "game", Container: "pod-game"},
+		{ShardID: "lobby", InstanceName: "lobby", Container: "pod-lobby"},
+		{ShardID: "game2", InstanceName: "game2", Container: "pod-game2"},
 	}
 
 	// A sibling shard's exact name must not match through the requested shard.
-	assert.Empty(t, shardContainers(status, "game", "lobby"))
+	assert.Empty(t, shardContainers(instances, "game", "lobby"))
 	// An index that collides with another shard's name ("2" ~ "game2") must not
 	// leak: shard "game" is pool size 1, so it has no instance "2".
-	assert.Empty(t, shardContainers(status, "game", "2"))
+	assert.Empty(t, shardContainers(instances, "game", "2"))
 	// The requested shard still resolves its own instances.
-	assert.Equal(t, []string{"pod-game"}, shardContainers(status, "game", "game"))
+	assert.Equal(t, []string{"pod-game"}, shardContainers(instances, "game", "game"))
 }
 
 // TestResolveInstanceName_UnknownReturnsError confirms a non-empty reference is
 // always resolved against the running containers, so an unknown one fails instead
-// of being passed through. (The empty-reference path, covered by
-// TestResolveInstanceName_EmptyDefaultsToShardID, never looks anything up.)
-// Docker is pointed at a dead socket so the lookup cannot accidentally succeed
-// against a world the developer happens to have running.
+// of being passed through.
 func TestResolveInstanceName_UnknownReturnsError(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(t.TempDir(), "nonexistent.sock"))
 
-	_, err := resolveInstanceName(context.Background(), "demo", "game", "lobby")
+	w := newWorlds()
+	_, err := w.resolveInstanceName(context.Background(), "demo", "game", "lobby")
 	assert.Error(t, err)
 }
 
@@ -326,23 +312,23 @@ func noFilter(t *testing.T) stateFilter {
 	return f
 }
 
-// stateDescriptors builds descriptors for the Health{HP} and Position{X} components the snapshot
-// fixtures use, standing in for what a shard advertises through introspect.
-func stateDescriptors(t *testing.T) componentDescriptors {
+// stateDescriptors builds the known-component set for Health{HP} and Position{X}.
+func stateDescriptors(t *testing.T) knownComponents {
 	t.Helper()
 
-	return componentDescriptors{
-		"Health":   testObjectSchema("HP", map[string]any{"type": "integer"}),
-		"Position": testObjectSchema("X", map[string]any{"type": "integer"}),
+	return knownComponents{
+		"Health":   {},
+		"Position": {},
 	}
 }
 
 // componentBlob encodes a component value as the MessagePack bytes a snapshot payload stores.
-func componentBlob(t *testing.T, descriptors componentDescriptors, name string, value int) []byte {
+func componentBlob(t *testing.T, _ knownComponents, name string, value int) []byte {
 	t.Helper()
 
 	field := map[string]string{"Health": "HP", "Position": "X"}[name]
-	blob, err := encodeCommandPayload(descriptors[name], fmt.Sprintf("{%q: %d}", field, value))
+	schema := testObjectSchema(field, map[string]any{"type": "integer"})
+	blob, err := encodeCommandPayload(schema, fmt.Sprintf("{%q: %d}", field, value))
 	require.NoError(t, err)
 
 	return blob
@@ -357,7 +343,7 @@ const (
 )
 
 // sampleWorld has Health+Position entities (7, 9) and a Health-only entity (11).
-func sampleWorld(t *testing.T, descriptors componentDescriptors) *cardinalv1.WorldState {
+func sampleWorld(t *testing.T, descriptors knownComponents) *cardinalv1.WorldState {
 	t.Helper()
 
 	blob := func(name string, value int) []byte { return componentBlob(t, descriptors, name, value) }
@@ -786,7 +772,7 @@ func TestFlattenWorldState_WhereEvaluatesUint64AboveMaxInt64Exactly(t *testing.T
 		})
 	}
 
-	descriptors := componentDescriptors{"Balance": testObjectSchema("Amount", map[string]any{"type": "integer"})}
+	descriptors := knownComponents{"Balance": {}}
 
 	tests := []struct {
 		where string
@@ -866,7 +852,8 @@ func TestFlattenWorldState_WhereEvaluatesUint64AboveMaxInt64Exactly(t *testing.T
 func TestDebugControlHandler_MissingShardID(t *testing.T) {
 	t.Parallel()
 
-	_, err := debugControlHandler(context.Background(), mcp.CallToolRequest{}, DebugControlInput{
+	s := newMCPServer()
+	_, err := s.debugControlHandler(context.Background(), mcp.CallToolRequest{}, DebugControlInput{
 		Operation: debugOpPause,
 	})
 	require.Error(t, err)
@@ -876,7 +863,8 @@ func TestDebugControlHandler_MissingShardID(t *testing.T) {
 func TestDebugControlHandler_InvalidOperation(t *testing.T) {
 	t.Parallel()
 
-	_, err := debugControlHandler(context.Background(), mcp.CallToolRequest{}, DebugControlInput{
+	s := newMCPServer()
+	_, err := s.debugControlHandler(context.Background(), mcp.CallToolRequest{}, DebugControlInput{
 		ShardID:   "game",
 		Operation: "halt",
 	})
@@ -889,7 +877,8 @@ func TestDebugControlHandler_InvalidOperation(t *testing.T) {
 func TestDebugControlHandler_EmptyOperation(t *testing.T) {
 	t.Parallel()
 
-	_, err := debugControlHandler(context.Background(), mcp.CallToolRequest{}, DebugControlInput{
+	s := newMCPServer()
+	_, err := s.debugControlHandler(context.Background(), mcp.CallToolRequest{}, DebugControlInput{
 		ShardID: "game",
 	})
 	require.Error(t, err)
@@ -913,96 +902,36 @@ func TestDebugStatusMessage(t *testing.T) {
 func TestReloadHandler_EmptyWorldPath(t *testing.T) {
 	t.Parallel()
 
-	_, err := reloadHandler(context.Background(), mcp.CallToolRequest{}, ReloadInput{})
+	s := newMCPServer()
+	_, err := s.reloadHandler(context.Background(), mcp.CallToolRequest{}, ReloadInput{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "world_path is required")
 }
 
-// requireRunning is the running-world guard the MCP reload handler shares with
-// `world reload`. It takes the (running, err) pair IsRunning returns so the
-// decision is testable without a Docker daemon, and produces the CLI's exact
-// refusal so an MCP agent gets the same actionable message.
-
-func TestRequireRunning_RunningWorldPasses(t *testing.T) {
-	t.Parallel()
-	assert.NoError(t, requireRunning(true, nil))
-}
-
-func TestRequireRunning_StoppedWorldRefused(t *testing.T) {
-	t.Parallel()
-
-	err := requireRunning(false, nil)
-	require.Error(t, err)
-	assert.Equal(t, "world is not running — start it with `world start`", err.Error())
-}
-
-func TestRequireRunning_DaemonErrorIsWrapped(t *testing.T) {
-	t.Parallel()
-
-	cause := eris.New("cannot connect to docker endpoint")
-	err := requireRunning(false, cause)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "check world state")
-	assert.ErrorIs(t, err, cause, "the underlying daemon error must be reachable via errors.Is/eris.Is")
-}
-
-// deployShardsFromConfig emits one Deploy entry per logical shard ID, deduping the
-// pool replicas that share an ID.
-func TestDeployShardsFromConfig_DedupesByID(t *testing.T) {
-	t.Parallel()
-
-	cfg := &service.Config{
-		Project: "acme-demo",
-		WorldToml: worldtoml.Config{
-			Shards: []worldtoml.Shard{{ID: "game"}, {ID: "game"}, {ID: "lobby"}},
-		},
-	}
-	shards := deployShardsFromConfig(cfg, "")
-	require.Len(t, shards, 2)
-	assert.Equal(t, "game", shards[0].ID)
-	assert.Equal(t, "lobby", shards[1].ID)
-}
-
-// A shard_id narrows the Deploy payload to that pool; an empty one includes all.
-func TestDeployShardsFromConfig_FiltersByShardID(t *testing.T) {
-	t.Parallel()
-
-	cfg := &service.Config{
-		Project: "acme-demo",
-		WorldToml: worldtoml.Config{
-			Shards: []worldtoml.Shard{{ID: "game"}, {ID: "game"}, {ID: "lobby"}},
-		},
-	}
-	shards := deployShardsFromConfig(cfg, "lobby")
-	require.Len(t, shards, 1)
-	assert.Equal(t, "lobby", shards[0].ID)
-
-	assert.Empty(t, deployShardsFromConfig(cfg, "nope"))
-}
-
 // fakeReloadRuntime is a reloadRuntime stand-in for unit-testing reloadShards
-// without a Docker daemon. It records the ordered sequence of calls (undeploy,
-// per-instance purge, deploy, readiness wait) so a test can assert both the
-// wait scope and that purge wipes both replicas before the redeploy.
+// without a Docker daemon. It records the ordered sequence of calls (purge,
+// deploy, readiness wait) so a test can assert both the wait scope and purge behavior.
 type fakeReloadRuntime struct {
 	events       []string
+	purgeErr     error
 	waitReady    int
 	waitExpected int
 }
 
 func (*fakeReloadRuntime) CheckLayout(context.Context) error { return nil }
-func (f *fakeReloadRuntime) UndeployShard(_ context.Context, shardID string) error {
-	f.events = append(f.events, "undeploy:"+shardID)
-	return nil
-}
-func (f *fakeReloadRuntime) PurgeShardState(_ context.Context, instanceID string) error {
-	f.events = append(f.events, "purge:"+instanceID)
-	return nil
+func (f *fakeReloadRuntime) PurgeShard(
+	_ context.Context,
+	shardID string,
+	instanceIDs []string,
+	_ func(step string),
+) error {
+	f.events = append(f.events, "purge:"+shardID+":"+strings.Join(instanceIDs, ","))
+	return f.purgeErr
 }
 func (*fakeReloadRuntime) PruneOrphanedShards(context.Context) error { return nil }
 func (f *fakeReloadRuntime) Deploy(_ context.Context, opts local.DeployOpts) error {
-	for _, s := range opts.Shards {
-		f.events = append(f.events, "deploy:"+s.ID)
+	for _, id := range opts.ShardIDs {
+		f.events = append(f.events, "deploy:"+id)
 	}
 
 	return nil
@@ -1027,23 +956,17 @@ func TestReloadShards_WaitScopeMatchesDeployScopeAndPurgeWipesAllReplicas(t *tes
 			{ID: "lobby", InstanceID: "lobby"},
 		},
 	}
-	deployOpts := local.DeployOpts{Shards: []local.DeployShard{{ID: "game"}}}
-	wantWait := cfg.PoolInstances(deployOpts.ShardIDs())
+	shardIDs := []string{"game"}
+	wantWait := cfg.PoolInstances(shardIDs)
 	require.Equal(t, []string{"game", "game-2"}, wantWait, "sanity: deployed pool expands to both replicas")
 
 	t.Run("Purge", func(t *testing.T) {
 		t.Parallel()
 
 		fake := &fakeReloadRuntime{waitReady: 2, waitExpected: 2}
-		require.NoError(t, reloadShards(context.Background(), fake, cfg, deployOpts, true))
-		// The full ordered event sequence: undeploy the live shard, wipe both
-		// replicas' state, deploy, then wait on both replicas. Asserting the whole
-		// sequence pins undeploy-before-wipe and excludes an unrelated pool
-		// (lobby) — an extra event or a reordered step fails the regression.
+		require.NoError(t, reloadShards(context.Background(), fake, cfg, shardIDs, true))
 		assert.Equal(t, []string{
-			"undeploy:game",
-			"purge:game",
-			"purge:game-2",
+			"purge:game:game,game-2",
 			"deploy:game",
 			"wait:" + strings.Join(wantWait, ","),
 		}, fake.events)
@@ -1053,20 +976,32 @@ func TestReloadShards_WaitScopeMatchesDeployScopeAndPurgeWipesAllReplicas(t *tes
 		t.Parallel()
 
 		fake := &fakeReloadRuntime{waitReady: 2, waitExpected: 2}
-		require.NoError(t, reloadShards(context.Background(), fake, cfg, deployOpts, false))
-		// Without purge, no undeploy or state wipe is recorded, and the wait
-		// still covers both replicas.
+		require.NoError(t, reloadShards(context.Background(), fake, cfg, shardIDs, false))
 		assert.Equal(t, []string{
 			"deploy:game",
 			"wait:" + strings.Join(wantWait, ","),
 		}, fake.events)
 	})
 
+	t.Run("PurgeErrorStillRedeploysAndSurfacesError", func(t *testing.T) {
+		t.Parallel()
+
+		cause := eris.New("nats unreachable")
+		fake := &fakeReloadRuntime{purgeErr: cause}
+		err := reloadShards(context.Background(), fake, cfg, shardIDs, true)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, cause)
+		assert.Equal(t, []string{
+			"purge:game:game,game-2",
+			"deploy:game",
+		}, fake.events, "redeploy must still run after a purge failure, and readiness wait is skipped")
+	})
+
 	t.Run("Shortfall", func(t *testing.T) {
 		t.Parallel()
 
 		fake := &fakeReloadRuntime{waitReady: 1, waitExpected: 2}
-		err := reloadShards(context.Background(), fake, cfg, deployOpts, false)
+		err := reloadShards(context.Background(), fake, cfg, shardIDs, false)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "only 1/2 shard instances came back up")
 	})
@@ -1079,7 +1014,8 @@ func TestReloadShards_WaitScopeMatchesDeployScopeAndPurgeWipesAllReplicas(t *tes
 func TestWorldLifecycleHandler_InvalidOperation(t *testing.T) {
 	t.Parallel()
 
-	_, err := worldLifecycleHandler(
+	s := newMCPServer()
+	_, err := s.worldLifecycleHandler(
 		context.Background(),
 		mcp.CallToolRequest{},
 		WorldLifecycleInput{Operation: "restart"},
@@ -1091,7 +1027,8 @@ func TestWorldLifecycleHandler_InvalidOperation(t *testing.T) {
 func TestWorldLifecycleHandler_EmptyOperation(t *testing.T) {
 	t.Parallel()
 
-	_, err := worldLifecycleHandler(context.Background(), mcp.CallToolRequest{}, WorldLifecycleInput{})
+	s := newMCPServer()
+	_, err := s.worldLifecycleHandler(context.Background(), mcp.CallToolRequest{}, WorldLifecycleInput{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "operation must be one of")
 }
@@ -1102,8 +1039,9 @@ func TestWorldLifecycleHandler_EmptyOperation(t *testing.T) {
 func TestWorldLifecycleHandler_PurgeOnlyValidWithStart(t *testing.T) {
 	t.Parallel()
 
+	s := newMCPServer()
 	for _, op := range []string{lifecycleOpStop, lifecycleOpPurge} {
-		_, err := worldLifecycleHandler(context.Background(), mcp.CallToolRequest{}, WorldLifecycleInput{
+		_, err := s.worldLifecycleHandler(context.Background(), mcp.CallToolRequest{}, WorldLifecycleInput{
 			Operation: op,
 			Purge:     true,
 		})
@@ -1117,7 +1055,8 @@ func TestWorldLifecycleHandler_PurgeOnlyValidWithStart(t *testing.T) {
 func TestWorldLifecycleHandler_StartRequiresWorldPath(t *testing.T) {
 	t.Parallel()
 
-	_, err := worldLifecycleHandler(context.Background(), mcp.CallToolRequest{}, WorldLifecycleInput{
+	s := newMCPServer()
+	_, err := s.worldLifecycleHandler(context.Background(), mcp.CallToolRequest{}, WorldLifecycleInput{
 		Operation: lifecycleOpStart,
 	})
 	require.Error(t, err)
@@ -1130,8 +1069,9 @@ func TestWorldLifecycleHandler_StartRequiresWorldPath(t *testing.T) {
 func TestDescribeWorld_PublishesProjectInItsInputSchema(t *testing.T) {
 	t.Parallel()
 
+	s := newMCPServer()
 	srv := server.NewMCPServer("test", "0")
-	registerDescribeWorldTool(srv)
+	s.registerDescribeWorldTool(srv)
 
 	tool := srv.GetTool("describe_world")
 	require.NotNil(t, tool)
@@ -1198,7 +1138,8 @@ func TestDevAuthInterceptor_NoTokenUsesDevHeader(t *testing.T) {
 func TestResolveShardTarget_PinnedURL(t *testing.T) {
 	t.Parallel()
 
-	target, err := resolveShardTarget(context.Background(), "game", "game-2", "http://custom:9999", "rampage")
+	w := newWorlds()
+	target, err := w.resolveShardTarget(context.Background(), "game", "game-2", "http://custom:9999", "rampage")
 	require.NoError(t, err)
 	assert.Equal(t, "http://custom:9999", target.shardURL)
 	assert.Equal(t, "rampage.game-2", micro.String(target.address))
@@ -1243,7 +1184,7 @@ func TestSendCommandInput_BindArguments_PreservesLargeInt64Payload(t *testing.T)
 // mcp-go runs tool calls in parallel; calls on one project must not overlap, or a reload
 // rewrites the runtime's config under a status read. Other projects are not held up.
 func TestWorldsLockSerializesPerProject(t *testing.T) {
-	w := &worlds{locks: map[string]*sync.Mutex{}}
+	w := newWorlds()
 
 	var (
 		inside, overlaps int32
@@ -1273,70 +1214,34 @@ func TestWorldsLockSerializesPerProject(t *testing.T) {
 	}
 }
 
-// stopEdge must release the cached runtime's recorded edge ownership, restoring
-// CheckLayout's reload guard. While the MCP process serves the edge, CheckLayout
-// short-circuits (this process owns the routes); after stopEdge it must resume
-// guarding — which, against a dead Docker socket, surfaces as an error rather than
-// the nil a stale servesEdge=true would keep returning. The cached runtime stays,
-// so a later MCP start re-binds the edge quickly.
-func TestStopEdge_ReleasesEdgeOwnershipOfCachedRuntime(t *testing.T) {
+// Verify StopEdge on a cached runtime releases edge ownership so CheckLayout resumes
+// guarding reloads while keeping the runtime cached in worlds.
+func TestCachedRuntimeStopEdge_ReleasesEdgeOwnership(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "unix:///nonexistent/docker.sock")
 
-	cfg := &service.Config{Project: "demo-edge", WorldToml: worldtoml.Config{Project: "demo-edge"}}
+	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo-edge"}}
 	dc, err := docker.NewClient(cfg, &docker.ClientOptions{Logger: slog.Default()})
 	require.NoError(t, err)
 
 	defer dc.Close()
 
 	rt := local.New(dc, cfg)
-
-	w := &worlds{
-		runtimes: map[string]*local.Runtime{"demo-edge": rt},
-		edges:    map[string]*edgeRun{},
-		locks:    map[string]*sync.Mutex{},
-	}
-
-	// Bind a free port instead of the real EdgeAddr: a developer's running world
-	// may already hold 8080, and skipping there would silently drop the only
-	// end-to-end coverage of stopEdge. SetEdgeAddr keeps the full serveEdge path.
 	rt.SetEdgeAddr("127.0.0.1:0")
 
-	if err := w.serveEdge(rt); err != nil {
-		t.Fatalf("serveEdge: %v", err)
-	}
+	w := newWorlds()
+	w.runtimes["demo-edge"] = rt
 
-	t.Cleanup(func() { w.stopEdge("demo-edge") })
+	_, err = rt.StartEdge(context.Background())
+	require.NoError(t, err)
+	t.Cleanup(rt.StopEdge)
 
-	// While this process owns the edge, CheckLayout is a no-op (it refreshes its own
-	// routes), even though the Docker socket is dead.
-	require.NoError(t, rt.CheckLayout(context.Background()),
-		"serving edge: CheckLayout must short-circuit")
-	assert.Contains(t, w.edges, "demo-edge", "edge registered while serving")
+	// While this process owns the edge, CheckLayout short-circuits despite the dead socket.
+	require.NoError(t, rt.CheckLayout(context.Background()))
 
-	// stopEdge tears the edge down and must release ownership on the cached runtime.
-	w.stopEdge("demo-edge")
+	rt.StopEdge()
 
-	assert.NotContains(t, w.edges, "demo-edge", "edge entry removed by stopEdge")
 	_, stillCached := w.runtimes["demo-edge"]
-	assert.True(t, stillCached, "cached runtime must survive stopEdge for a fast restart")
-
-	// The released runtime must now guard: CheckLayout lists containers, which fails
-	// against the dead socket — the regression. With the bug, servesEdge stays true
-	// and this returns nil, letting a later reload misroute silently.
+	assert.True(t, stillCached, "cached runtime must survive StopEdge for a fast restart")
 	assert.Error(t, rt.CheckLayout(context.Background()),
-		"after stopEdge: CheckLayout must resume guarding (no longer short-circuits)")
-}
-
-// A second stopEdge on a project whose edge was already torn down is a harmless
-// no-op: it neither panics nor re-arms the guard, so concurrent or repeated stops
-// (stop then purge, for example) are safe.
-func TestStopEdge_IdempotentWhenNoEdgeServed(t *testing.T) {
-	w := &worlds{
-		runtimes: map[string]*local.Runtime{},
-		edges:    map[string]*edgeRun{},
-		locks:    map[string]*sync.Mutex{},
-	}
-	w.stopEdge("never-started") // no edge entry → no-op
-	w.stopEdge("never-started") // still nothing → no-op
-	assert.NotContains(t, w.edges, "never-started")
+		"after StopEdge: CheckLayout must resume guarding")
 }

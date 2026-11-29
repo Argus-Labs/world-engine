@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,7 +15,6 @@ import (
 
 	"github.com/argus-labs/world-engine/cli/internal/dependency"
 	errorspkg "github.com/argus-labs/world-engine/cli/internal/errors"
-	"github.com/argus-labs/world-engine/cli/internal/logger"
 	"github.com/argus-labs/world-engine/cli/internal/printer"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 	"github.com/argus-labs/world-engine/cli/internal/tui/component/phasebox"
@@ -37,23 +37,13 @@ func (c *StartCmd) Run(ctx context.Context) error {
 		"debug": c.Debug,
 	})
 
-	if err := dependency.Check(dependency.Git, dependency.Docker, dependency.DockerDaemon); err != nil {
-		return err
-	}
-
-	cwd, err := os.Getwd()
-	if err != nil {
-		return eris.Wrap(err, "failed to get current directory")
-	}
-
-	worldCfg, err := tomlpkg.LoadDir(cwd)
-	if err != nil {
-		return eris.Wrap(err, "load world.toml")
-	}
-
-	warnConfigDBOverrides(worldCfg)
-
-	err = c.run(ctx, cwd)
+	err := withWorldRuntime(ctx, worldRuntimeOpts{
+		deps:  []dependency.Dependency{dependency.Git, dependency.Docker, dependency.DockerDaemon},
+		debug: c.Debug,
+	}, func(rt *local.Runtime, cfg *service.Config, dockerClient *docker.Client) error {
+		warnConfigDBOverrides(cfg.WorldToml)
+		return c.run(ctx, rt, cfg, dockerClient)
+	})
 	if err != nil && errorspkg.ShouldPrint(err) {
 		printer.Notificationln("(run `world purge` to clear local state)")
 	}
@@ -61,127 +51,136 @@ func (c *StartCmd) Run(ctx context.Context) error {
 	return err
 }
 
-func (c *StartCmd) run(ctx context.Context, cwd string) error {
-	return docker.WithClient(cwd, c.Debug, &docker.ClientOptions{Logger: logger.Slog()},
-		func(cfg *service.Config, dockerClient *docker.Client) error {
-			rt := local.New(dockerClient, cfg)
+func (c *StartCmd) run(
+	ctx context.Context,
+	rt *local.Runtime,
+	cfg *service.Config,
+	dockerClient *docker.Client,
+) error {
+	targets, err := resolveReloadTargets(cfg, nil)
+	if err != nil {
+		return err
+	}
 
-			targets, err := resolveReloadTargets(cfg, nil)
-			if err != nil {
-				return err
-			}
+	dockerServices := service.ShardBuildServices(cfg, targets.shardIDs...)
 
-			services := dockerClient.ResolveServices(service.GetServices(cfg, service.CardinalShardsFirst)...)
-			dockerServices := filterCardinalServicesByID(services, cfg, targets.shardIDs)
+	// One dashboard spans every box (Image Pull, Build, Platform, Shards,
+	// Services); Complete hands the terminal back before the log picker.
+	dash := phasebox.Start(ctx, progressForTerminal())
+	defer dash.Complete()
 
-			// One dashboard spans every box (Image Pull, Build, Platform, Shards,
-			// Services); Complete hands the terminal back before the log picker.
-			dash := phasebox.Start(ctx, progressForTerminal())
-			defer dash.Complete()
+	if err := buildAndStartPlatform(ctx, dash, rt, cfg, dockerClient, dockerServices); err != nil {
+		return err
+	}
+	// The platform is up. Until the run commits to the log picker, a failure stops it
+	// again, so a failed start does not leave NATS, Postgres and services holding ports.
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
 
-			if err := pullBuildDeps(
-				ctx, dash, dockerClient, dockerServices, service.PlatformImageRefs(cfg),
-			); err != nil {
-				return err
-			}
+		dash.Complete() // stopWorld draws its own box; two live dashboards would fight
 
-			// Build while NATS and Postgres come up; shards deploy only after a good build.
-			buildBox := dash.Open("Build")
+		stopCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
 
-			buildDone := make(chan error, 1)
-			go func() { buildDone <- buildShardImages(buildBox, dockerClient, dockerServices) }()
+		if stopErr := stopWorld(stopCtx, rt, cfg); stopErr != nil {
+			printer.Errorf("Stop failed: %v\n", stopErr)
+		}
+	}()
 
-			platformErr := startPlatform(dash, rt, cfg)
+	// Instances that never answered are not a reason to stop: the picker below is
+	// where their crash is read, and stopping would take `world logs` down with it.
+	var notReady *shardsNotReadyError
+	if err := deployShardImages(dash, rt, targets, false); err != nil && !errors.As(err, &notReady) {
+		return eris.Wrap(err, "initial shard deploy")
+	}
 
-			buildErr := <-buildDone
-			if buildErr != nil {
-				buildErr = eris.Wrap(buildErr, "initial shard build")
-			}
+	if err := deployServices(dash, rt, dockerClient, cfg); err != nil {
+		return eris.Wrap(err, "initial service deploy")
+	}
 
-			if platformErr != nil || buildErr != nil {
-				// They ran concurrently, so report both: the Build box only says "see error below".
-				return errorspkg.JoinFailures(platformErr, buildErr)
-			}
-			// The platform is up. Until the run commits to the log picker, a failure stops it
-			// again, so a failed start does not leave NATS, Postgres and services holding ports.
-			committed := false
-			defer func() {
-				if committed {
-					return
-				}
+	// The edge is the only entry point; it dies with this process. Binding first
+	// makes a taken port this call's error, not a goroutine's later.
+	edgeErr, err := rt.StartEdge(ctx)
+	if err != nil {
+		return eris.Wrap(err, "start edge")
+	}
+	defer rt.StopEdge()
 
-				dash.Complete() // stopWorld draws its own box; two live dashboards would fight
+	committed = true
 
-				stopCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-				defer cancel()
+	dash.Complete()
+	// Its own box: the dashboard's width is frozen by now. 0 width = not a terminal.
+	width, _, _ := term.GetSize(int(os.Stdout.Fd()))
+	printer.Infoln(endpointsBox(endpointList(cfg), width))
 
-				if stopErr := stopWorld(stopCtx, rt, cfg); stopErr != nil {
-					printer.Errorf("Stop failed: %v\n", stopErr)
-				}
-			}()
+	if notReady != nil {
+		printer.Errorf("%v\n", notReady)
+	}
 
-			// Instances that never answered are not a reason to stop: the picker below is
-			// where their crash is read, and stopping would take `world logs` down with it.
-			var notReady *shardsNotReadyError
-			if err := deployShardImages(dash, rt, targets, false); err != nil && !errors.As(err, &notReady) {
-				return eris.Wrap(err, "initial shard deploy")
-			}
+	err = runLogSelectionEntry(ctx, rt, cfg, dockerClient)
+	if ctx.Err() != nil {
+		err = errorspkg.NewSilent(ctx.Err()) // Ctrl+C is the normal way out
+	}
+	// The edge dying mid-session makes every client call fail with connection
+	// refused, which looks like a shard problem unless we say otherwise.
+	select {
+	case edgeFailure := <-edgeErr:
+		if edgeFailure != nil {
+			printer.Errorf("Edge proxy stopped: %v\n", edgeFailure)
+		}
+	default:
+	}
 
-			if err := deployServices(dash, rt, dockerClient, cfg); err != nil {
-				return eris.Wrap(err, "initial service deploy")
-			}
+	// Attached semantics: leaving world start stops the world, volumes stay.
+	stopCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
 
-			// The edge is the only entry point; it dies with this process. Binding first
-			// makes a taken port this call's error, not a goroutine's later.
-			edgeCtx, stopEdge := context.WithCancel(ctx)
-			defer stopEdge()
+	rt.StopEdge()
 
-			ln, err := rt.ListenEdge(edgeCtx)
-			if err != nil {
-				return eris.Wrap(err, "start edge")
-			}
+	if stopErr := stopWorld(stopCtx, rt, cfg); stopErr != nil {
+		printer.Errorf("Stop failed: %v\n", stopErr)
+	}
 
-			edgeErr := make(chan error, 1)
-			go func() { edgeErr <- rt.ServeEdgeOn(edgeCtx, ln) }()
+	return err
+}
 
-			committed = true
+// buildAndStartPlatform pulls required images, then builds shard images concurrently
+// with starting the platform containers (NATS, Postgres, image-kind services).
+func buildAndStartPlatform(
+	ctx context.Context,
+	dash *phasebox.Dashboard,
+	rt *local.Runtime,
+	cfg *service.Config,
+	dockerClient *docker.Client,
+	dockerServices []service.Service,
+) error {
+	pullServices := append(slices.Clone(dockerServices), service.PlatformServices(cfg)...)
+	if err := pullBuildDeps(ctx, dash, dockerClient, pullServices); err != nil {
+		return err
+	}
 
-			dash.Complete()
-			// Its own box: the dashboard's width is frozen by now. 0 width = not a terminal.
-			width, _, _ := term.GetSize(int(os.Stdout.Fd()))
-			printer.Infoln(endpointsBox(endpointList(cfg), width))
+	// Build while NATS and Postgres come up; shards deploy only after a good build.
+	buildBox := dash.Open("Build")
 
-			if notReady != nil {
-				printer.Errorf("%v\n", notReady)
-			}
+	buildDone := make(chan error, 1)
+	go func() { buildDone <- buildShardImages(buildBox, dockerClient, dockerServices) }()
 
-			err = runLogSelectionEntry(ctx, rt, cfg, dockerClient)
-			if ctx.Err() != nil {
-				err = errorspkg.NewSilent(ctx.Err()) // Ctrl+C is the normal way out
-			}
-			// The edge dying mid-session makes every client call fail with connection
-			// refused, which looks like a shard problem unless we say otherwise.
-			select {
-			case edgeFailure := <-edgeErr:
-				if edgeFailure != nil {
-					printer.Errorf("Edge proxy stopped: %v\n", edgeFailure)
-				}
-			default:
-			}
+	platformErr := startPlatform(dash, rt, cfg)
 
-			// Attached semantics: leaving world start stops the world, volumes stay.
-			stopCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			defer cancel()
+	buildErr := <-buildDone
+	if buildErr != nil {
+		buildErr = eris.Wrap(buildErr, "initial shard build")
+	}
 
-			stopEdge()
+	if platformErr != nil || buildErr != nil {
+		// They ran concurrently, so report both: the Build box only says "see error below".
+		return errorspkg.JoinFailures(platformErr, buildErr)
+	}
 
-			if stopErr := stopWorld(stopCtx, rt, cfg); stopErr != nil {
-				printer.Errorf("Stop failed: %v\n", stopErr)
-			}
-
-			return err
-		},
-	)
+	return nil
 }
 
 // startPlatform starts the network, NATS, Postgres and image-kind services in a "Platform" box.
@@ -215,14 +214,7 @@ func deployServices(
 	dockerClient *docker.Client,
 	cfg *service.Config,
 ) error {
-	var pathKind []service.Service
-
-	for _, svc := range cfg.WorldToml.Services {
-		if svc.IsBuiltFromSource() {
-			pathKind = append(pathKind, service.GameServiceFromConfig(cfg, svc))
-		}
-	}
-
+	pathKind := service.SourceGameServices(cfg)
 	if len(pathKind) == 0 {
 		return nil
 	}

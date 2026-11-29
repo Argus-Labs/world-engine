@@ -19,7 +19,7 @@ type GetWorldStartStatusOutput struct {
 
 // registerWorldStatusTool registers the get_world_start_status tool.
 // It lists the Cardinal shard pools deployed for the project.
-func registerWorldStatusTool(srv *server.MCPServer) {
+func (s *mcpServer) registerWorldStatusTool(srv *server.MCPServer) {
 	worldStatusTool := mcp.NewTool(
 		"get_world_start_status",
 		mcp.WithDescription(
@@ -30,11 +30,11 @@ func registerWorldStatusTool(srv *server.MCPServer) {
 		mcp.WithInputSchema[GetWorldStartStatusInput](),
 		mcp.WithOutputSchema[GetWorldStartStatusOutput](),
 	)
-	srv.AddTool(worldStatusTool, strictToolHandler(getWorldStartStatusHandler))
+	srv.AddTool(worldStatusTool, strictToolHandler(s.getWorldStartStatusHandler))
 }
 
 // getWorldStartStatusHandler returns the project's shard pools/instances.
-func getWorldStartStatusHandler(
+func (s *mcpServer) getWorldStartStatusHandler(
 	ctx context.Context,
 	_ mcp.CallToolRequest,
 	args GetWorldStartStatusInput,
@@ -42,7 +42,7 @@ func getWorldStartStatusHandler(
 	ctx, cancel := ensureDeadline(ctx, defaultCommandTimeout)
 	defer cancel()
 
-	status, err := worldStatus(ctx, args.Project)
+	status, err := s.worlds.worldStatus(ctx, args.Project)
 	if err != nil {
 		return GetWorldStartStatusOutput{}, err
 	}
