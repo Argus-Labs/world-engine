@@ -109,9 +109,40 @@ func (w *worlds) open(worldPath string) (*local.Runtime, func(), error) {
 	return rt, release, nil
 }
 
+// forPreflight returns a Runtime configured with cfg for pre-build validation,
+// with the project locked until release is called. Unlike open, it does not cache
+// a new Runtime or leave a cached Runtime mutated after release, so a failed
+// preflight cannot pollute w.runtimes.
+func (w *worlds) forPreflight(cfg *service.Config) (*local.Runtime, func(), error) {
+	project := cfg.WorldToml.Project
+	release := w.lock(project)
+	w.mu.Lock()
+	rt, ok := w.runtimes[project]
+	w.mu.Unlock()
+
+	if ok {
+		prevCfg := rt.Config()
+		rt.SetConfig(cfg)
+
+		return rt, func() {
+			rt.SetConfig(prevCfg)
+			release()
+		}, nil
+	}
+
+	dc, err := docker.NewClient(cfg, &docker.ClientOptions{Logger: slog.Default()})
+	if err != nil {
+		release()
+		return nil, nil, eris.Wrap(err, "docker client")
+	}
+
+	return local.New(dc, cfg), func() { _ = dc.Close(); release() }, nil
+}
+
 // reader returns a Runtime for reads on a project, with the project locked until done is
-// called: the cached one when this server started it, else one built from the project
-// label alone (no world.toml needed; status and logs come from the containers).
+// called: the cached one when this server started it (refreshed from world.toml if on disk),
+// else one built from the project label alone (no world.toml needed; status and logs come
+// from the containers).
 func (w *worlds) reader(project string) (*local.Runtime, func(), error) {
 	project, err := resolveProject(project)
 	if err != nil {
@@ -124,6 +155,7 @@ func (w *worlds) reader(project string) (*local.Runtime, func(), error) {
 	w.mu.Unlock()
 
 	if ok {
+		refreshCachedRuntimeConfig(rt)
 		return rt, release, nil
 	}
 
@@ -139,6 +171,30 @@ func (w *worlds) reader(project string) (*local.Runtime, func(), error) {
 	}
 
 	return local.New(dc, cfg), func() { _ = dc.Close(); release() }, nil
+}
+
+// refreshCachedRuntimeConfig reloads world.toml from disk for a cached Runtime so
+// read tools reflect edits made outside MCP (such as pool_size changes or removed
+// shards). When world.toml is gone or renamed to another project, it clears stale
+// shard declarations while keeping RootDir so a restored world.toml is picked up.
+func refreshCachedRuntimeConfig(rt *local.Runtime) {
+	cur := rt.Config()
+	if cur == nil || cur.RootDir == "" {
+		return
+	}
+
+	fresh, err := docker.NewClientConfig(cur.RootDir, false)
+	if err == nil && fresh.WorldToml.Project == cur.WorldToml.Project {
+		rt.SetConfig(fresh)
+		return
+	}
+
+	project := cur.WorldToml.Project
+	rt.SetConfig(&service.Config{
+		RootDir:   cur.RootDir,
+		NATSURL:   service.NatsURL(project),
+		WorldToml: worldtoml.Config{Project: project},
+	})
 }
 
 // worldStatus reads the project's full pool status (including inspects and HTTP readiness probes).

@@ -138,16 +138,23 @@ func (rt *Runtime) reconcileExistingBody(
 		rt.applyBodyParamsInPlace(bodyID, e.physicsBody, prev.physicsBody.Awake)
 	}
 
-	if transformDiff {
+	// For Static and Manual bodies, ECS owns the pose and writeback never copies Box2D back to
+	// ECS. Always push Transform2D so a body that drifted in Box2D during a failed-reconcile
+	// window (leaving shadow equal to ECS) snaps back once ECS takes over its pose.
+	forcePoseSync := e.physicsBody.BodyType == component.BodyTypeManual ||
+		e.physicsBody.BodyType == component.BodyTypeStatic
+	if forcePoseSync || transformDiff {
 		rt.world.SetBodyTransform(bodyID,
 			box2d.Vec2{X: e.transform.Position.X, Y: e.transform.Position.Y},
 			box2d.MakeRot(e.transform.Rotation))
 		// SetBodyTransform deliberately does not wake, so a teleport onto a sleeping island
 		// would raise no contact events. Wake the moved body unless this same tick explicitly
 		// wrote Awake=false, which is intent and wins.
-		explicitSleep := prev.physicsBody.Awake && !e.physicsBody.Awake
-		if !explicitSleep {
-			rt.world.SetBodyAwake(bodyID, true)
+		if transformDiff {
+			explicitSleep := prev.physicsBody.Awake && !e.physicsBody.Awake
+			if !explicitSleep {
+				rt.world.SetBodyAwake(bodyID, true)
+			}
 		}
 	}
 

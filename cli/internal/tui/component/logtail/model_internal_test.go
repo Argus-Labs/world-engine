@@ -3,6 +3,7 @@ package logtail
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
@@ -220,3 +221,32 @@ func TestTailModel_HelpLines(t *testing.T) {
 }
 
 func plain(s string) string { return ansi.Strip(s) }
+
+func TestRun_ReturnsPromptlyOnCancelAfterStreamEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ended := make(chan struct{})
+	done := make(chan error, 1)
+
+	go func() {
+		done <- Run(ctx, func(_ context.Context, out chan<- worldstatus.LogLine) error {
+			close(out)
+			close(ended)
+
+			return nil
+		}, nil, nil)
+	}()
+
+	<-ended
+	// Let Bubble Tea process streamEndedMsg before canceling so no further tea.Msg arrives.
+	time.Sleep(30 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("logtail.Run deadlocked after context cancel following stream end")
+	}
+}

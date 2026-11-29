@@ -486,6 +486,100 @@ func TestManualTransitionAlwaysZeroesBox2DVelocity(t *testing.T) {
 	requireXY(t, "manual body stays stationary after stepping", posAfter.X, posAfter.Y, posBefore.X, posBefore.Y)
 }
 
+// TestManualAndStaticTransitionRestoreDriftedPose verifies that transitioning a body to Manual or
+// Static after a failed-reconcile window snaps Box2D back to ECS Transform2D even though shadow
+// already matches ECS.
+func TestManualAndStaticTransitionRestoreDriftedPose(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name       string
+		targetType component.BodyType
+	}{
+		{name: "Manual", targetType: component.BodyTypeManual},
+		{name: "Static", targetType: component.BodyTypeStatic},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			rt := NewRuntime(component.Vec2{X: 0, Y: -10}, defaultFixedDT, defaultSubStepCount, 0)
+			id := cardinal.EntityID(1)
+			startTransform := component.Transform2D{
+				Position: component.Vec2{X: 0, Y: 10},
+				Rotation: 0.25,
+			}
+
+			require.NoError(t, rt.fullRebuildFromECS([]physicsEntry{
+				{
+					entityID:    id,
+					transform:   startTransform,
+					velocity:    component.Velocity2D{},
+					physicsBody: boxBody(),
+				},
+			}))
+
+			// Give the body angular velocity before the failed-reconcile window so both position
+			// and rotation drift in Box2D while ECS and shadow remain frozen at startTransform.
+			bodyID := rt.bodies[id].bodyID
+			rt.world.SetBodyAngularVelocity(bodyID, 3)
+
+			invalidBody := boxBody()
+			invalidBody.LinearDamping = -1
+
+			for range 10 {
+				require.Error(t, rt.reconcileFromECS([]physicsEntry{
+					{
+						entityID:    id,
+						transform:   startTransform,
+						velocity:    component.Velocity2D{},
+						physicsBody: invalidBody,
+					},
+				}))
+				rt.stepWorld()
+			}
+
+			drifted := rt.world.BodyPosition(bodyID)
+			require.Less(t, drifted.Y, 9.9, "expected Box2D body to drift under gravity during failed reconcile")
+			require.NotEqual(t, box2d.MakeRot(startTransform.Rotation), rt.world.BodyRotation(bodyID),
+				"expected Box2D rotation to drift during failed reconcile")
+
+			// Repair damping and switch to targetType while keeping startTransform.
+			repaired := component.NewPhysicsBody2D(tc.targetType, boxShape)
+			require.NoError(t, rt.reconcileFromECS([]physicsEntry{
+				{
+					entityID:    id,
+					transform:   startTransform,
+					velocity:    component.Velocity2D{},
+					physicsBody: repaired,
+				},
+			}))
+
+			pos := rt.world.BodyPosition(bodyID)
+			requireXY(
+				t,
+				"pose snapped back to ECS transform",
+				pos.X, pos.Y,
+				startTransform.Position.X, startTransform.Position.Y,
+			)
+			assert.Equal(t, box2d.MakeRot(startTransform.Rotation), rt.world.BodyRotation(bodyID))
+
+			for range 10 {
+				rt.stepWorld()
+			}
+
+			posAfter := rt.world.BodyPosition(bodyID)
+			requireXY(
+				t,
+				"pose stays pinned after stepping",
+				posAfter.X, posAfter.Y,
+				startTransform.Position.X, startTransform.Position.Y,
+			)
+		})
+	}
+}
+
 func TestClassifyShapeDiff(t *testing.T) {
 	t.Parallel()
 

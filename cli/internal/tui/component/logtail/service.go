@@ -6,6 +6,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/rotisserie/eris"
 
+	errorspkg "github.com/argus-labs/world-engine/cli/internal/errors"
 	"github.com/argus-labs/world-engine/cli/internal/printer"
 	"github.com/argus-labs/world-engine/cli/internal/tui/kit/program"
 	"github.com/argus-labs/world-engine/cli/pkg/worldstatus"
@@ -47,7 +48,7 @@ func Run(
 
 		m := newModel(ctx, onReload != nil, extras)
 
-		prog := program.NewTeaProgram(m)
+		prog := program.NewTeaProgram(m, tea.WithContext(ctx))
 		go pumpLogLines(prog, linesCh, streamErrCh)
 
 		final, runErr := prog.Run()
@@ -71,8 +72,15 @@ func Run(
 		case out.canceled:
 			return context.Canceled
 		case out.reload:
-			if rerr := onReload(ctx, out.purge); rerr != nil {
-				printer.Errorf("Reload failed: %v\n", rerr)
+			rerr := onReload(ctx, out.purge)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+
+			if rerr != nil {
+				if errorspkg.ShouldPrint(rerr) {
+					printer.Errorf("Reload failed: %v\n", rerr)
+				}
 			} else {
 				printer.Infoln("✓ Reload complete — resuming tail")
 			}

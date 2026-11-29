@@ -52,24 +52,16 @@ func captureSentryException(ctx context.Context, err error) {
 	})
 }
 
-// shutdownSentry flushes buffered events with sentryFlushTimeout or the context deadline.
+// shutdownSentry flushes buffered events within sentryFlushTimeout or ctx, whichever ends first.
 func shutdownSentry(ctx context.Context) {
-	if !sentryIsInitialized() {
+	if !sentryIsInitialized() || ctx.Err() != nil {
 		return
 	}
 
-	t := sentryFlushTimeout
-	if dl, ok := ctx.Deadline(); ok {
-		if until := time.Until(dl); until > 0 && until < t {
-			t = until
-		}
-	}
+	flushCtx, cancel := context.WithTimeout(ctx, sentryFlushTimeout)
+	defer cancel()
 
-	if t <= 0 {
-		t = 1 * time.Second
-	}
-
-	sentrygo.Flush(t)
+	sentrygo.FlushWithContext(flushCtx)
 }
 
 func sentryIsInitialized() bool {

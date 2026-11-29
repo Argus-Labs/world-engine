@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 	"testing"
@@ -673,5 +674,27 @@ func TestCheckLayout_LayoutComparison(t *testing.T) {
 				assert.Contains(t, err.Error(), tc.wantErr)
 			}
 		})
+	}
+}
+
+// StopEdge must wait until the TCP listener closes so an immediate StartEdge on
+// the same address never fails with "address already in use".
+func TestStartStopEdge_RebindsImmediately(t *testing.T) {
+	t.Parallel()
+
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	addr := probe.Addr().String()
+	require.NoError(t, probe.Close())
+
+	r := New(nil, &service.Config{WorldToml: worldtoml.Config{Project: "edge-rebind"}})
+	r.SetEdgeAddr(addr)
+	t.Cleanup(r.StopEdge)
+
+	for range 20 {
+		_, err := r.StartEdge(context.Background())
+		require.NoError(t, err)
+		r.StopEdge()
 	}
 }

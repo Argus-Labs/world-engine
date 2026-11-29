@@ -41,11 +41,7 @@ func RunWithHotkeys(
 
 	m, err := prog.Run()
 	if err != nil {
-		if errors.Is(err, tea.ErrInterrupted) || errors.Is(err, tea.ErrProgramKilled) {
-			return -1, "", context.Canceled // SIGINT or canceled ctx; same exit as ctrl+c in the picker
-		}
-
-		return -1, "", eris.Wrap(err, "failed to run paginated select UI")
+		return -1, "", classifyRunError(err)
 	}
 
 	out, ok := m.(*Model)
@@ -62,4 +58,14 @@ func RunWithHotkeys(
 	}
 
 	return out.Cursor, out.HotkeyAction, nil
+}
+
+// classifyRunError translates SIGINT or context cancellation into [context.Canceled]
+// without masking Bubble Tea panics or fatal errors that also wrap [tea.ErrProgramKilled].
+func classifyRunError(err error) error {
+	if errors.Is(err, tea.ErrInterrupted) || errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+
+	return eris.Wrap(err, "failed to run paginated select UI")
 }

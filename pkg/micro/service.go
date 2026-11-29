@@ -2,6 +2,7 @@ package micro
 
 import (
 	"errors"
+	"sync"
 
 	"github.com/argus-labs/world-engine/pkg/telemetry"
 	microv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/micro/v1"
@@ -21,6 +22,7 @@ const pingEndpoint = "ping"
 type Service struct {
 	tel       *telemetry.Telemetry
 	client    *Client
+	mu        sync.Mutex
 	endpoints map[string]*nats.Subscription
 
 	Address *ServiceAddress // This service's address
@@ -49,6 +51,9 @@ func (s *Service) Logger() *zerolog.Logger {
 // AddPing registers the "<address>.ping" health endpoint, responding with an OK microv1.Response
 // containing this service's address and echoing any non-empty request_id from the request.
 func (s *Service) AddPing() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if _, ok := s.endpoints[pingEndpoint]; ok {
 		return eris.Wrap(ErrEndpointAlreadyExists, pingEndpoint)
 	}
@@ -104,13 +109,23 @@ func (s *Service) AddPing() error {
 	return nil
 }
 
-// Close closes all the endpoints registered with the service.
+// Close closes all the endpoints registered with the service. Idempotent.
 func (s *Service) Close() error {
+	s.mu.Lock()
+
+	subs := make([]*nats.Subscription, 0, len(s.endpoints))
+	for _, sub := range s.endpoints {
+		subs = append(subs, sub)
+	}
+
+	clear(s.endpoints)
+	s.mu.Unlock()
+
 	var errs []error
 
-	for _, sub := range s.endpoints {
+	for _, sub := range subs {
 		if err := sub.Unsubscribe(); err != nil {
-			if !eris.Is(err, nats.ErrConnectionClosed) {
+			if !eris.Is(err, nats.ErrConnectionClosed) && !eris.Is(err, nats.ErrBadSubscription) {
 				s.Logger().Error().Err(err).Msg("failed to unsubscribe endpoint")
 				errs = append(errs, err)
 			}

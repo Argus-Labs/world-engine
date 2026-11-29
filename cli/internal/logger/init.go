@@ -98,16 +98,50 @@ func (h zerologHandler) Handle(_ context.Context, r slog.Record) error {
 
 	evt = evt.Timestamp()
 	for _, a := range h.attrs {
-		evt = evt.Interface(a.Key, a.Value.Any())
+		evt = appendSlogAttr(evt, a)
 	}
 
 	r.Attrs(func(a slog.Attr) bool {
-		evt = evt.Interface(a.Key, a.Value.Any())
+		evt = appendSlogAttr(evt, a)
 		return true
 	})
 	evt.Msg(r.Message)
 
 	return nil
+}
+
+// appendSlogAttr encodes an [slog.Attr] onto a zerolog event without letting
+// errors marshal as `{}` through encoding/json.
+func appendSlogAttr(evt *zerolog.Event, a slog.Attr) *zerolog.Event {
+	if a.Equal(slog.Attr{}) {
+		return evt
+	}
+
+	v := a.Value.Resolve()
+	if err, ok := v.Any().(error); ok {
+		return evt.AnErr(a.Key, err)
+	}
+
+	switch v.Kind() {
+	case slog.KindString:
+		return evt.Str(a.Key, v.String())
+	case slog.KindInt64:
+		return evt.Int64(a.Key, v.Int64())
+	case slog.KindUint64:
+		return evt.Uint64(a.Key, v.Uint64())
+	case slog.KindFloat64:
+		return evt.Float64(a.Key, v.Float64())
+	case slog.KindBool:
+		return evt.Bool(a.Key, v.Bool())
+	case slog.KindDuration:
+		return evt.Dur(a.Key, v.Duration())
+	case slog.KindTime:
+		return evt.Time(a.Key, v.Time())
+	case slog.KindAny, slog.KindGroup, slog.KindLogValuer:
+		return evt.Interface(a.Key, v.Any())
+	default:
+		return evt.Interface(a.Key, v.Any())
+	}
 }
 
 func (h zerologHandler) WithAttrs(attrs []slog.Attr) slog.Handler {

@@ -3,6 +3,8 @@ package micro
 import (
 	"context"
 	"math/rand/v2"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -158,6 +160,7 @@ func TestService_CloseUnsubscribesEndpoints(t *testing.T) {
 	require.NoError(t, client.Flush())
 
 	require.NoError(t, svc.Close())
+	require.NoError(t, svc.Close(), "Close must be idempotent")
 	require.NoError(t, client.Flush())
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -168,6 +171,28 @@ func TestService_CloseUnsubscribesEndpoints(t *testing.T) {
 
 	err = client.SendCommand(ctx, RandServiceAddress(t, rng), svc.Address, "move", nil)
 	require.ErrorIs(t, err, nats.ErrNoResponders)
+
+	// Re-registering after Close succeeds because Close cleared the endpoint table.
+	require.NoError(t, svc.AddPing())
+}
+
+func TestService_ConcurrentAddAndClose(t *testing.T) {
+	t.Parallel()
+
+	rng := testutils.NewRand(t)
+	svc, _ := newTestService(t, rng)
+	noop := func(context.Context, Command) error { return nil }
+
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			_ = svc.AddCommand("cmd-"+strconv.Itoa(i), noop)
+			assert.NoError(t, svc.Close())
+		})
+	}
+
+	wg.Wait()
+	require.NoError(t, svc.Close())
 }
 
 func newTestService(t *testing.T, prng *rand.Rand) (*Service, *Client) {

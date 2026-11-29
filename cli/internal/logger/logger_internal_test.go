@@ -2,12 +2,14 @@ package logger
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/rotisserie/eris"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -195,4 +197,34 @@ func TestSlog_Integration_SilentWhenNotVerbose(t *testing.T) {
 	l.InfoContext(context.Background(), "should-not-appear")
 
 	assert.Empty(t, logBuffer.String())
+}
+
+type sampleLogValuer string
+
+func (v sampleLogValuer) LogValue() slog.Value {
+	return slog.StringValue("resolved:" + string(v))
+}
+
+func TestZerologHandler_Handle_FormatsErrorsAndLogValuers(t *testing.T) {
+	prev := Verbose()
+	defer SetVerboseMode(prev)
+
+	SetVerboseMode(true)
+	logBuffer.Reset()
+
+	Slog().With("ctx_err", errors.New("attached cause")).
+		ErrorContext(
+			context.Background(),
+			"operation failed",
+			"error", eris.Wrap(errors.New("boom"), "outer"),
+			"val", sampleLogValuer("ok"),
+		)
+
+	out := logBuffer.String()
+	assert.Contains(t, out, "operation failed")
+	assert.Contains(t, out, "attached cause")
+	assert.Contains(t, out, "outer: boom")
+	assert.Contains(t, out, "resolved:ok")
+	assert.NotContains(t, out, "error={}")
+	assert.NotContains(t, out, "ctx_err={}")
 }

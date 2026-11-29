@@ -13,6 +13,7 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/rotisserie/eris"
 
+	"github.com/argus-labs/world-engine/cli/pkg/docker"
 	"github.com/argus-labs/world-engine/cli/pkg/local"
 	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
 )
@@ -123,15 +124,20 @@ func (s *mcpServer) reloadHandler(
 }
 
 func (s *mcpServer) preflightReload(ctx context.Context, worldPath, shardID string) error {
-	rt, release, err := s.worlds.open(worldPath)
+	cfg, err := docker.NewClientConfig(worldPath, false)
+	if err != nil {
+		return eris.Wrap(err, "open world")
+	}
+
+	if shardID != "" && !slices.Contains(cfg.WorldToml.ShardIDs(), shardID) {
+		return eris.Errorf("shard %q is not defined in world.toml", shardID)
+	}
+
+	rt, release, err := s.worlds.forPreflight(cfg)
 	if err != nil {
 		return eris.Wrap(err, "open world")
 	}
 	defer release()
-
-	if shardID != "" && !slices.Contains(rt.Config().WorldToml.ShardIDs(), shardID) {
-		return eris.Errorf("shard %q is not defined in world.toml", shardID)
-	}
 
 	if err := rt.EnsureRunning(ctx); err != nil {
 		return err

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -1245,4 +1246,102 @@ func TestCachedRuntimeStopEdge_ReleasesEdgeOwnership(t *testing.T) {
 	assert.True(t, stillCached, "cached runtime must survive StopEdge for a fast restart")
 	assert.Error(t, rt.CheckLayout(context.Background()),
 		"after StopEdge: CheckLayout must resume guarding")
+}
+
+func TestPreflightReload_DoesNotCacheOrMutateOnFailure(t *testing.T) {
+	t.Setenv("DOCKER_HOST", "unix:///nonexistent/docker.sock")
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "world.toml"), []byte(`
+organization = "acme"
+project = "preflight-demo"
+
+[[shards]]
+id = "game"
+`), 0o600))
+
+	srv := &mcpServer{worlds: newWorlds()}
+
+	// Unknown shard fails before touching worlds.runtimes.
+	err := srv.preflightReload(context.Background(), dir, "missing")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `shard "missing" is not defined`)
+	assert.NotContains(t, srv.worlds.runtimes, "preflight-demo")
+
+	// Valid shard with unreachable daemon fails EnsureRunning without caching a new Runtime.
+	err = srv.preflightReload(context.Background(), dir, "game")
+	require.Error(t, err)
+	assert.NotContains(t, srv.worlds.runtimes, "preflight-demo")
+
+	// If a Runtime is already cached, a failed preflight restores its previous config.
+	origCfg := &service.Config{
+		RootDir: "/original/path",
+		WorldToml: worldtoml.Config{
+			Organization: "acme",
+			Project:      "preflight-demo",
+			Shards:       []worldtoml.Shard{{ID: "orig", InstanceID: "orig"}},
+		},
+	}
+	dc, err := docker.NewClient(origCfg, &docker.ClientOptions{Logger: slog.Default()})
+	require.NoError(t, err)
+
+	defer dc.Close()
+
+	cached := local.New(dc, origCfg)
+	srv.worlds.runtimes["preflight-demo"] = cached
+
+	err = srv.preflightReload(context.Background(), dir, "game")
+	require.Error(t, err)
+	assert.Equal(t, []string{"orig"}, cached.Config().WorldToml.ShardIDs(),
+		"failed preflight must restore the cached runtime's previous config")
+	assert.Equal(t, "/original/path", cached.Config().RootDir)
+}
+
+func TestWorldsReader_RefreshesCachedWorldToml(t *testing.T) {
+	t.Setenv("DOCKER_HOST", "unix:///nonexistent/docker.sock")
+
+	dir := t.TempDir()
+	tomlPath := filepath.Join(dir, "world.toml")
+	require.NoError(t, os.WriteFile(tomlPath, []byte(`
+organization = "acme"
+project = "refresh-demo"
+
+[[shards]]
+id = "game"
+pool_size = 2
+
+[[shards]]
+id = "chat"
+`), 0o600))
+
+	w := newWorlds()
+
+	rt, release, err := w.open(dir)
+	require.NoError(t, err)
+	release()
+	assert.Len(t, rt.Config().WorldToml.Shards, 3)
+
+	// Shrink pool and drop chat on disk; reader must pick up the new world.toml.
+	require.NoError(t, os.WriteFile(tomlPath, []byte(`
+organization = "acme"
+project = "refresh-demo"
+
+[[shards]]
+id = "game"
+`), 0o600))
+
+	readRT, done, err := w.reader("refresh-demo")
+	require.NoError(t, err)
+	done()
+	assert.Equal(t, []string{"game"}, readRT.Config().WorldToml.ShardIDs())
+	assert.Len(t, readRT.Config().WorldToml.Shards, 1)
+
+	// Deleting world.toml clears stale shard declarations while keeping RootDir.
+	require.NoError(t, os.Remove(tomlPath))
+
+	readRT, done, err = w.reader("refresh-demo")
+	require.NoError(t, err)
+	done()
+	assert.Empty(t, readRT.Config().WorldToml.Shards)
+	assert.Equal(t, dir, readRT.Config().RootDir)
 }

@@ -23,45 +23,47 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 )
 
-// setupOpenTelemetry sets up OpenTelemetry for the service. It installs the global tracer
-// provider and propagator that trace.New relies on, and the global meter provider when a metrics
-// endpoint is set. It returns the logger, the resolved span link limit, and a shutdown function.
-// The globals are process-wide, so a process owns exactly one Telemetry: a second instance would
-// take over the first one's spans and metrics, and shutting either down stops both.
+type otelSetup struct {
+	logger    zerolog.Logger
+	linkLimit int
+	install   func()
+	shutdown  func(context.Context) error
+}
+
+// setupOpenTelemetry constructs OpenTelemetry providers for the service without installing them
+// globally until the caller invokes install(). Keeping global installation separate ensures a later
+// initialization failure (such as bad Sentry config) never leaves shut-down providers registered
+// process-wide. Once installed, the globals are process-wide, so a process owns one Telemetry.
 //
 // The resolved link limit mirrors what the tracer provider applies (OTEL_SPAN_LINK_COUNT_LIMIT,
 // default 128): it is threaded out so callers that pre-cap links (cardinal's tick span) can match
 // the provider's actual limit and never build links the SDK would drop. When tracing is disabled
 // (empty endpoint) no provider is constructed, but the limit is still resolved from the same env
 // source so a caller that later installs its own provider reading the same env stays in sync.
-func setupOpenTelemetry(
-	ctx context.Context,
-	cfg resolvedConfig,
-) (zerolog.Logger, int, func(context.Context) error, error) {
+func setupOpenTelemetry(ctx context.Context, cfg resolvedConfig) (otelSetup, error) {
 	var (
+		shutdownMu    sync.Mutex
 		shutdownFuncs []func(context.Context) error
-		err           error
 	)
 
 	// Providers shut down concurrently, so an exporter stalled on an unreachable collector cannot
 	// spend the deadline the others need for their final flush.
 	shutdown := func(ctx context.Context) error {
-		errs := make([]error, len(shutdownFuncs))
+		shutdownMu.Lock()
+		fns := shutdownFuncs
+		shutdownFuncs = nil
+		shutdownMu.Unlock()
+
+		errs := make([]error, len(fns))
 
 		var wg sync.WaitGroup
-		for i, fn := range shutdownFuncs {
+		for i, fn := range fns {
 			wg.Go(func() { errs[i] = fn(ctx) })
 		}
 
 		wg.Wait()
 
-		shutdownFuncs = nil
-
 		return errors.Join(errs...)
-	}
-
-	handleErr := func(inErr error) {
-		err = errors.Join(inErr, shutdown(ctx))
 	}
 
 	logger := newLogger(cfg)
@@ -73,45 +75,63 @@ func setupOpenTelemetry(
 
 	// An empty endpoint disables its signal: that global provider stays the SDK default no-op.
 	if cfg.traces.Endpoint == "" && cfg.metrics.Endpoint == "" {
-		return logger, linkLimit, shutdown, nil
+		return otelSetup{
+			logger:    logger,
+			linkLimit: linkLimit,
+			install:   func() {},
+			shutdown:  shutdown,
+		}, nil
 	}
 
 	res, err := newResource(cfg.serviceName)
 	if err != nil {
-		handleErr(err)
-		return logger, linkLimit, shutdown, err
+		return otelSetup{}, errors.Join(err, shutdown(ctx))
 	}
 
-	// Route exporter failures through the service logger instead of OTel's own stderr logger.
-	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
-		logger.Warn().Err(err).Msg("opentelemetry export failed")
-	}))
+	var tracerProvider *trace.TracerProvider
 
 	if cfg.traces.Endpoint != "" {
-		otel.SetTextMapPropagator(newPropagator())
-
-		tracerProvider, err := newTracerProvider(ctx, res, cfg, spanLimits)
+		tracerProvider, err = newTracerProvider(ctx, res, cfg, spanLimits)
 		if err != nil {
-			handleErr(err)
-			return logger, linkLimit, shutdown, err
+			return otelSetup{}, errors.Join(err, shutdown(ctx))
 		}
 
 		shutdownFuncs = append(shutdownFuncs, tracerProvider.Shutdown)
-		otel.SetTracerProvider(tracerProvider)
 	}
 
+	var meterProvider *metric.MeterProvider
+
 	if cfg.metrics.Endpoint != "" {
-		meterProvider, err := newMeterProvider(ctx, res, cfg.metrics)
+		meterProvider, err = newMeterProvider(ctx, res, cfg.metrics)
 		if err != nil {
-			handleErr(err)
-			return logger, linkLimit, shutdown, err
+			return otelSetup{}, errors.Join(err, shutdown(ctx))
 		}
 
 		shutdownFuncs = append(shutdownFuncs, meterProvider.Shutdown)
-		otel.SetMeterProvider(meterProvider)
 	}
 
-	return logger, linkLimit, shutdown, err
+	install := func() {
+		// Route exporter failures through the service logger instead of OTel's own stderr logger.
+		otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
+			logger.Warn().Err(err).Msg("opentelemetry export failed")
+		}))
+
+		if tracerProvider != nil {
+			otel.SetTextMapPropagator(newPropagator())
+			otel.SetTracerProvider(tracerProvider)
+		}
+
+		if meterProvider != nil {
+			otel.SetMeterProvider(meterProvider)
+		}
+	}
+
+	return otelSetup{
+		logger:    logger,
+		linkLimit: linkLimit,
+		install:   install,
+		shutdown:  shutdown,
+	}, nil
 }
 
 func newResource(serviceName string) (*resource.Resource, error) {

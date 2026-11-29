@@ -21,10 +21,12 @@ const (
 )
 
 // edgeRun identifies one StartEdge invocation so a goroutine that outlives its
-// stop cannot clear ownership held by a newer StartEdge call.
+// stop cannot clear ownership held by a newer StartEdge call, and StopEdge can
+// wait until the listener is closed before returning.
 type edgeRun struct {
 	cancel context.CancelFunc
 	errCh  chan error
+	done   chan struct{}
 }
 
 // ShardAPIURL is the edge URL of one shard instance, the same path the chart routes on a cluster.
@@ -113,10 +115,16 @@ func (r *Runtime) StartEdge(ctx context.Context) (<-chan error, error) {
 		return nil, err
 	}
 
-	run := &edgeRun{cancel: cancel, errCh: make(chan error, 1)}
+	run := &edgeRun{
+		cancel: cancel,
+		errCh:  make(chan error, 1),
+		done:   make(chan struct{}),
+	}
 	r.edgeRun = run
 
 	go func() {
+		defer close(run.done)
+
 		err := r.edge.ServeListener(edgeCtx, ln)
 
 		r.edgeMu.Lock()
@@ -131,8 +139,9 @@ func (r *Runtime) StartEdge(ctx context.Context) (<-chan error, error) {
 	return run.errCh, nil
 }
 
-// StopEdge stops this runtime's edge proxy (if running) and immediately releases
-// edge ownership so CheckLayout guards reloads again. Idempotent.
+// StopEdge stops this runtime's edge proxy (if running), waits for its listener
+// to close so an immediate StartEdge can re-bind EdgeAddr, and releases edge
+// ownership so CheckLayout guards reloads again. Idempotent.
 func (r *Runtime) StopEdge() {
 	r.edgeMu.Lock()
 	run := r.edgeRun
@@ -141,6 +150,7 @@ func (r *Runtime) StopEdge() {
 
 	if run != nil {
 		run.cancel()
+		<-run.done
 	}
 }
 

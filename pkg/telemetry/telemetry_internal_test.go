@@ -574,3 +574,106 @@ func TestZeroValueTelemetryDoesNotPanic(t *testing.T) {
 		require.NoError(t, tel.Shutdown(context.Background()))
 	})
 }
+
+type deadlineRecordingTransport struct {
+	fakeSentryTransport
+
+	lastCtxDeadline time.Time
+	hadDeadline     bool
+}
+
+func (d *deadlineRecordingTransport) FlushWithContext(ctx context.Context) bool {
+	d.mu.Lock()
+	d.lastCtxDeadline, d.hadDeadline = ctx.Deadline()
+	d.flushes++
+	d.mu.Unlock()
+
+	return true
+}
+
+func TestShutdownSentryRespectsContext(t *testing.T) {
+	transport := &deadlineRecordingTransport{}
+	prev := sentrygo.CurrentHub().Client()
+
+	require.NoError(t, sentrygo.Init(sentrygo.ClientOptions{
+		DisableTelemetryBuffer: true,
+		Transport:              transport,
+	}))
+	t.Cleanup(func() { sentrygo.CurrentHub().BindClient(prev) })
+
+	t.Run("expired deadline skips flush", func(t *testing.T) {
+		transport.reset()
+
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+
+		shutdownSentry(ctx)
+
+		_, flushes := transport.snapshot()
+		assert.Zero(t, flushes)
+	})
+
+	t.Run("canceled context skips flush", func(t *testing.T) {
+		transport.reset()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		shutdownSentry(ctx)
+
+		_, flushes := transport.snapshot()
+		assert.Zero(t, flushes)
+	})
+
+	t.Run("live context bounds flush deadline", func(t *testing.T) {
+		transport.reset()
+
+		wantDeadline := time.Now().Add(200 * time.Millisecond)
+
+		ctx, cancel := context.WithDeadline(context.Background(), wantDeadline)
+		defer cancel()
+
+		shutdownSentry(ctx)
+
+		_, flushes := transport.snapshot()
+		assert.Equal(t, 1, flushes)
+		assert.True(t, transport.hadDeadline)
+		assert.False(t, transport.lastCtxDeadline.After(wantDeadline))
+	})
+}
+
+func TestNewFailureDoesNotOverwriteGlobalOtelProviders(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "127.0.0.1:4317")
+	t.Setenv("OTEL_EXPORTER_OTLP_INSECURE", "true")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "127.0.0.1:4317")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_INSECURE", "true")
+	t.Setenv("SENTRY_DSN", "://bad-dsn")
+
+	prevTP := otel.GetTracerProvider()
+	prevMP := otel.GetMeterProvider()
+
+	_, err := New(Options{ServiceName: "fail-sentry"})
+	require.Error(t, err)
+
+	assert.Equal(t, prevTP, otel.GetTracerProvider(), "failed New must not install a shut-down global tracer provider")
+	assert.Equal(t, prevMP, otel.GetMeterProvider(), "failed New must not install a shut-down global meter provider")
+}
+
+func TestConcurrentShutdownIsRaceFree(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "")
+	t.Setenv("SENTRY_DSN", "")
+	t.Setenv("POSTHOG_API_KEY", "")
+
+	tel, err := New(Options{ServiceName: "concurrent-shutdown"})
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			assert.NoError(t, tel.Shutdown(context.Background()))
+		})
+	}
+
+	wg.Wait()
+}

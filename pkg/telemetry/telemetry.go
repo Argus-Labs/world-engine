@@ -38,15 +38,17 @@ func New(opts Options) (Telemetry, error) {
 
 	ctx := context.Background()
 
-	logger, maxCommandLinks, shutdown, err := setupOpenTelemetry(ctx, cfg)
+	setup, err := setupOpenTelemetry(ctx, cfg)
 	if err != nil {
 		return Telemetry{}, eris.Wrap(err, "failed to setup telemetry")
 	}
 
 	if err := initSentry(cfg.sentry); err != nil {
-		_ = shutdown(ctx)
+		_ = setup.shutdown(ctx)
 		return Telemetry{}, eris.Wrap(err, "failed to setup sentry")
 	}
+
+	setup.install()
 
 	var posthog *posthogClient
 	if cfg.posthog.apiKey != "" {
@@ -54,11 +56,11 @@ func New(opts Options) (Telemetry, error) {
 	}
 
 	return Telemetry{
-		Logger:          logger,
+		Logger:          setup.logger,
 		posthog:         posthog,
 		serviceName:     cfg.serviceName,
-		maxCommandLinks: maxCommandLinks,
-		shutdown:        shutdown,
+		maxCommandLinks: setup.linkLimit,
+		shutdown:        setup.shutdown,
 	}, nil
 }
 
