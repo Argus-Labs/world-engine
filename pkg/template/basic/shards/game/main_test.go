@@ -25,22 +25,10 @@ func TestGraveyardSystem(t *testing.T) {
 
 	// registerSystems also runs PlayerSpawnerSystem at init, so the world starts with 10 players.
 	w := cardinal.NewTestWorld(t, registerSystems)
-	playerDeaths := w.SystemEvent[systemevent.PlayerDeath]()
-	gravestones := w.Component[component.Gravestone]()
+	w.SendSystemEvent(systemevent.PlayerDeath{Nickname: "bob"})
+	w.RunSystem(&system.GraveyardSystem{})
 
-	playerDeaths.Emit(systemevent.PlayerDeath{Nickname: "bob"})
-
-	w.RunSystem(&system.GraveyardSystem{
-		Gravestones:  gravestones,
-		PlayerDeaths: playerDeaths,
-	})
-
-	var graves []component.Gravestone
-	for _, grave := range gravestones.All() {
-		graves = append(graves, *grave)
-	}
-
-	assert.Equal(t, []component.Gravestone{{Nickname: "bob"}}, graves)
+	assert.Equal(t, []component.Gravestone{{Nickname: "bob"}}, w.Component[component.Gravestone]().Values())
 }
 
 func TestE2E(t *testing.T) {
@@ -65,44 +53,24 @@ func TestE2E(t *testing.T) {
 }
 
 func registerSystems(w *cardinal.World) {
-	tags := w.RegisterComponent[component.PlayerTag]()
-	health := w.RegisterComponent[component.Health]()
-	gravestones := w.RegisterComponent[component.Gravestone]()
+	w.RegisterComponent[component.PlayerTag]()
+	w.RegisterComponent[component.Health]()
+	w.RegisterComponent[component.Gravestone]()
 
-	createPlayer := w.RegisterCommand[system.CreatePlayerCommand]()
-	attackPlayer := w.RegisterCommand[system.AttackPlayerCommand]()
-	callExternal := w.RegisterCommand[system.CallExternalCommand]()
+	w.RegisterCommand[system.CreatePlayerCommand]()
+	w.RegisterCommand[system.AttackPlayerCommand](cardinal.FromPlayers)
+	w.RegisterCommand[system.CallExternalCommand]()
+	w.RegisterRemoteCommand[system.CreatePlayerCommand](otherworld.Matchmaking())
 
-	newPlayerEvent := w.RegisterEvent[event.NewPlayer]()
-	playerDeathEvent := w.RegisterEvent[event.PlayerDeath]()
+	w.RegisterEvent[event.NewPlayer]()
+	w.RegisterEvent[event.PlayerDeath]()
 
-	playerDeathSysEvent := w.RegisterSystemEvent[systemevent.PlayerDeath]()
+	w.RegisterSystemEvent[systemevent.PlayerDeath]()
 
-	w.RegisterSystem(&system.PlayerSpawnerSystem{
-		Tags:   tags,
-		Health: health,
-	}, cardinal.WithPhase(cardinal.Init))
-	w.RegisterSystem(&system.CreatePlayerSystem{
-		Tags:      tags,
-		Health:    health,
-		Commands:  createPlayer,
-		NewPlayer: newPlayerEvent,
-	})
-	w.RegisterSystem(&system.RegenSystem{
-		Health: health,
-	})
-	w.RegisterSystem(&system.AttackPlayerSystem{
-		Players:          cardinal.Query2(tags, health),
-		Commands:         attackPlayer,
-		PlayerDeath:      playerDeathEvent,
-		PlayerDeathEvent: playerDeathSysEvent,
-	})
-	w.RegisterSystem(&system.GraveyardSystem{
-		Gravestones:  gravestones,
-		PlayerDeaths: playerDeathSysEvent,
-	})
-	w.RegisterSystem(&system.CallExternalSystem{
-		Commands:         callExternal,
-		MatchmakingWorld: otherworld.Matchmaking(),
-	})
+	w.RegisterSystem(&system.PlayerSpawnerSystem{}, cardinal.WithPhase(cardinal.Init))
+	w.RegisterSystem(&system.CreatePlayerSystem{})
+	w.RegisterSystem(&system.RegenSystem{})
+	w.RegisterSystem(&system.AttackPlayerSystem{})
+	w.RegisterSystem(&system.GraveyardSystem{})
+	w.RegisterSystem(&system.CallExternalSystem{})
 }

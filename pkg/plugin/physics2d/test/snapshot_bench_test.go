@@ -4,10 +4,8 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"reflect"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
@@ -119,39 +117,21 @@ func restingBodiesSystem(count int) *restingBodiesFixture {
 	}}
 }
 
-// worldStateProto reaches Cardinal's embedded *ecs.World and calls EncodeState, the same
-// reflection escape hatch initCardinalECS uses (physics2d_test cannot import cardinal/internal/ecs),
-// then decodes the bytes into the message the legacy benchmarks need.
+// worldStateProto captures the world's serialized WorldState proto via World.Snapshot.
 func worldStateProto(b *testing.B, w *cardinal.World) *cardinalv1.WorldState {
 	b.Helper()
 
-	v := reflect.ValueOf(w).Elem()
-
-	f := v.FieldByName("world")
-	if !f.IsValid() {
-		b.Fatal("cardinal.World: missing embedded ecs world field")
+	data, err := w.Snapshot()
+	if err != nil {
+		b.Fatalf("snapshot world: %v", err)
 	}
 
-	inner := reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem()
-
-	m := inner.MethodByName("EncodeState")
-	if !m.IsValid() {
-		b.Fatal("ecs.World: missing EncodeState method")
+	snap, err := snapshot.Decode(data)
+	if err != nil {
+		b.Fatalf("decode snapshot: %v", err)
 	}
 
-	out := m.Call([]reflect.Value{reflect.ValueOf([]byte(nil))})
-
-	data, ok := reflect.TypeAssert[[]byte](out[0])
-	if !ok {
-		b.Fatalf("EncodeState returned %T, want []byte", out[0].Interface())
-	}
-
-	ws := &cardinalv1.WorldState{}
-	if err := proto.Unmarshal(data, ws); err != nil {
-		b.Fatalf("decode world state: %v", err)
-	}
-
-	return ws
+	return snap.GetWorldState()
 }
 
 // snapshotBenchEnvelope returns the snapshot envelope Cardinal hands to Storage.Store. Only the

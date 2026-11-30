@@ -2,6 +2,7 @@ package main
 
 import (
 	otherworld "github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/other_world"
+	chatcommand "github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/command"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/game/command"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/game/component"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/game/event"
@@ -19,43 +20,23 @@ func main() {
 		panic(err.Error())
 	}
 
-	tags := w.RegisterComponent[component.PlayerTag]()
-	positions := w.RegisterComponent[component.Position]()
-	online := w.RegisterComponent[component.OnlineStatus]()
+	w.RegisterComponent[component.PlayerTag]()
+	w.RegisterComponent[component.Position]()
+	w.RegisterComponent[component.OnlineStatus]()
 
-	spawnCmd := w.RegisterCommand[command.PlayerSpawn]()
-	moveCmd := w.RegisterCommand[command.MovePlayer]()
-	leaveCmd := w.RegisterCommand[command.PlayerLeave]()
+	w.RegisterCommand[command.PlayerSpawn]()
+	w.RegisterCommand[command.MovePlayer]()
+	w.RegisterCommand[command.PlayerLeave]()
+	w.RegisterRemoteCommand[chatcommand.UserChat](otherworld.Chat())
 
-	spawnEvent := w.RegisterEvent[event.PlayerSpawn]()
-	moveEvent := w.RegisterEvent[event.PlayerMovement]()
-	departureEvent := w.RegisterEvent[event.PlayerDeparture]()
+	w.RegisterEvent[event.PlayerSpawn]()
+	w.RegisterEvent[event.PlayerMovement]()
+	w.RegisterEvent[event.PlayerDeparture]()
 
-	players := cardinal.Query3(tags, positions, online)
-
-	w.RegisterSystem(&system.PlayerSpawnSystem{
-		ChatWorld:   otherworld.Chat(),
-		Tags:        tags,
-		Positions:   positions,
-		Online:      online,
-		Commands:    spawnCmd,
-		PlayerSpawn: spawnEvent,
-	})
-	w.RegisterSystem(&system.MovePlayerSystem{
-		Players:        players,
-		Commands:       moveCmd,
-		PlayerSpawn:    spawnEvent,
-		PlayerMovement: moveEvent,
-	})
-	w.RegisterSystem(&system.PlayerLeaveSystem{
-		Players:         players,
-		Commands:        leaveCmd,
-		PlayerDeparture: departureEvent,
-	})
-	w.RegisterSystem(&system.OnlineStatusUpdater{
-		Players:         cardinal.Query2(online, tags),
-		PlayerDeparture: departureEvent,
-	})
+	w.RegisterSystem(&system.PlayerSpawnSystem{})
+	w.RegisterSystem(&system.MovePlayerSystem{})
+	w.RegisterSystem(&system.PlayerLeaveSystem{})
+	w.RegisterSystem(&system.OnlineStatusUpdater{})
 
 	w.StartGame()
 }

@@ -54,13 +54,20 @@ func (s *AttackSystem) Run(w *cardinal.World) {
 }
 ```
 
-### Senders
+### Senders and Sender Policies
 
 Every command knows who sent it, which you can use for authorization checks like verifying entity ownership. A sender is either a player or another shard:
 
+- Pass `cardinal.FromPlayers` or `cardinal.FromShards` to `RegisterCommand` to enforce who may send a command before systems run. When a player sends a `FromShards` command, Cardinal drops it and sends a `cardinal.CommandRejected` event to that player; when a shard sends a `FromPlayers` command, Cardinal logs and drops it. Omitting `senders` accepts both.
 - `cmd.Player()` returns the player ID and `true` when a client sent the command. Cardinal takes the ID from the client's auth token, so a client cannot claim to be another player. Player IDs are the same on every shard of a project.
-- `cmd.Shard()` returns the sending shard's address (`<project>.<shard_id>`, such as `my-game.matchmaking`) and `true` when another shard sent the command with `w.SendToShard`.
+- `cmd.PlayerID()` returns the player ID directly (panicking if the command came from a shard — ideal on commands registered with `cardinal.FromPlayers`).
+- `cmd.Shard()` returns the sending shard's address (`<project>.<shard_id>`, such as `my-game.matchmaking`) and `true` when another shard sent the command.
 - `cmd.Sender()` returns either one, for code that doesn't care which, such as logs.
+
+```go
+w.RegisterCommand[AttackCommand](cardinal.FromPlayers)
+w.RegisterSystem(&AttackSystem{})
+```
 
 ```go
 type AttackSystem struct {
@@ -71,10 +78,7 @@ type AttackSystem struct {
 func (s *AttackSystem) Run(w *cardinal.World) {
     for cmd := range s.Attacks.All() {
         attack := cmd.Payload
-        sender, ok := cmd.Player()
-        if !ok {
-            continue // Sent by another shard, not a player.
-        }
+        sender := cmd.PlayerID()
 
         // Get the player's entity and verify ownership.
         owner, ok := s.Owners.Get(attack.PlayerID)
@@ -138,37 +142,40 @@ In the system that handles the command, send the reply with `s.Replies.SendTo(pl
 
 In a multi-shard setup, you can send commands from within a system to another shard. This allows you to trigger systems in other shards or coordinate game state.
 
-### Defining Shard Targets
+### Defining Shard Targets and Typed Remote Commands
 
-To send an inter-shard command, construct an `OtherWorld` value for each destination and pass it into the system:
+Register outgoing inter-shard commands with `w.RegisterRemoteCommand[T](to)` to validate the
+payload type and resolve its wire name once at startup. When `T` targets one destination shard,
+`cardinal.RemoteCommand[T]` fields on systems are auto-wired automatically at `RegisterSystem`:
 
-<Note>The convention is to place this in `pkg/other_worlds/other_world.go`.</Note>
+<Note>The convention is to place `OtherWorld` addresses in `pkg/other_worlds/other_world.go`.</Note>
 
 ```go
-import "github.com/argus-labs/world-engine/pkg/cardinal"
+import (
+    matchcmd "my-game/shards/matchmaking/command"
+    "github.com/argus-labs/world-engine/pkg/cardinal"
+)
 
 matchmakingShard := cardinal.OtherWorld{
     Project: "my-game",
     ShardID: "matchmaking",
 }
-w.RegisterSystem(&GameEndSystem{
-    EndGames:         endGames,
-    MatchmakingShard: matchmakingShard,
-})
-```
 
-An `OtherWorld` represents a specific remote shard and is used to route commands to the correct destination.
+w.RegisterRemoteCommand[matchcmd.QueuePlayer](matchmakingShard)
+w.RegisterSystem(&GameEndSystem{})
+```
 
 ### Sending Inter-Shard Commands
 
-Use the world's `SendToShard` to dispatch a command to another shard. Pass the destination `OtherWorld` and the command struct you want to send:
+Call `Send` on the typed `RemoteCommand[T]` handle (or use `w.SendToShard(to, cmd)` when routing
+dynamically to arbitrary shards):
 
 ```go
 import matchcmd "my-game/shards/matchmaking/command"
 
 type GameEndSystem struct {
-    EndGames         cardinal.Command[EndGameCommand]
-    MatchmakingShard cardinal.OtherWorld
+    EndGames    cardinal.Command[EndGameCommand]
+    QueuePlayer cardinal.RemoteCommand[matchcmd.QueuePlayer]
 }
 
 func (s *GameEndSystem) Run(w *cardinal.World) {
@@ -176,7 +183,7 @@ func (s *GameEndSystem) Run(w *cardinal.World) {
         game := cmd.Payload
 
         // Queue the winner for another match on the matchmaking shard.
-        w.SendToShard(s.MatchmakingShard, matchcmd.QueuePlayer{
+        s.QueuePlayer.Send(matchcmd.QueuePlayer{
             PlayerID: game.WinnerID,
             Rating:   game.NewRating,
         })
@@ -184,7 +191,7 @@ func (s *GameEndSystem) Run(w *cardinal.World) {
 }
 ```
 
-The receiving shard processes inter-shard commands like any other command: it registers the type with `w.RegisterCommand[T]()` and reads it from its `Command[T]` handle with `All()`.
+The receiving shard processes inter-shard commands like any other command: it registers the type with `w.RegisterCommand[T](cardinal.FromShards)` (or without a policy to accept both) and reads it from its `Command[T]` handle with `All()`.
 
 <Note>
   The target shard must register the command type you're sending. If the type is not registered

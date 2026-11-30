@@ -11,10 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/event"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/introspect"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/schema"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/argus-labs/world-engine/pkg/testutils"
@@ -27,8 +23,8 @@ func (introspectionSample) Name() string { return "introspection-sample" }
 
 func newIntrospectionTestModule() *debugModule {
 	return &debugModule{
-		world:   &World{world: ecs.NewWorld()},
-		catalog: introspect.NewCatalog(),
+		world:   newBareWorld(),
+		catalog: newIntrospectCatalog(),
 	}
 }
 
@@ -36,7 +32,7 @@ func TestIntrospectAdvertisesReflectionMetadata(t *testing.T) {
 	t.Parallel()
 
 	d := newIntrospectionTestModule()
-	for _, kind := range []introspect.Kind{introspect.Command, introspect.Component, introspect.Event} {
+	for _, kind := range []introspectKind{introspectCommand, introspectComponent, introspectEvent} {
 		require.NoError(t, d.register(kind, introspectionSample{}.Name(), introspectionSample{}))
 	}
 
@@ -65,7 +61,7 @@ func TestDebugRegistrationIsNilSafe(t *testing.T) {
 	t.Parallel()
 
 	var d *debugModule
-	require.NoError(t, d.register(introspect.Command, introspectionSample{}.Name(), introspectionSample{}))
+	require.NoError(t, d.register(introspectCommand, introspectionSample{}.Name(), introspectionSample{}))
 }
 
 func seedSnapshotWorld(t *testing.T, w *World) {
@@ -193,7 +189,7 @@ func newDebugStateWorld(t *testing.T) *World {
 	w.RegisterComponent[Position3D]()
 	w.RegisterComponent[Health2]()
 	w.RegisterComponent[Inventory]()
-	w.world.Init()
+	w.initECS()
 
 	return w
 }
@@ -234,7 +230,7 @@ func TestResetClearsSystemEventsThroughShippedPath(t *testing.T) {
 		}
 	}, WithPhase(Update))
 
-	w.world.Init()          // first Init: emits one event
+	w.initECS()             // first Init: emits one event
 	w.reset()               // shipped reset: Reset()+Init() emits again
 	w.Tick(time.Unix(0, 0)) // first post-reset tick: receiver runs
 
@@ -287,10 +283,10 @@ func TestResetPreservesInitEmittedClientEvents(t *testing.T) {
 
 	var observed []testutils.SimpleEvent
 
-	w.events.RegisterHandler(event.KindDefault, func(_ context.Context, e event.Event) error {
-		if ep, ok := e.Payload.(event.EncodedPayload); ok && ep.Name == (testutils.SimpleEvent{}).Name() {
+	w.events.registerHandler(eventKindDefault, func(_ context.Context, e eventRecord) error {
+		if ep, ok := e.payload.(encodedEventPayload); ok && ep.name == (testutils.SimpleEvent{}).Name() {
 			var decoded testutils.SimpleEvent
-			require.NoError(t, schema.Deserialize(ep.Data, &decoded))
+			require.NoError(t, deserializeValue(ep.data, &decoded))
 
 			observed = append(observed, decoded)
 		}
@@ -299,7 +295,7 @@ func TestResetPreservesInitEmittedClientEvents(t *testing.T) {
 	})
 
 	// First Init emits one event into the event manager channel (the "stale" pre-reset event).
-	w.world.Init()
+	w.initECS()
 
 	// Shipped reset: Reset() -> Clear() -> init(). Init re-emits; the clears ran before init so
 	// the fresh event survives and the stale one does not.

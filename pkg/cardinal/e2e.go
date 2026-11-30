@@ -12,8 +12,6 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/event"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/schema"
 	"github.com/argus-labs/world-engine/pkg/micro"
 	"github.com/argus-labs/world-engine/pkg/testutils"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
@@ -21,8 +19,6 @@ import (
 	iscv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/isc/v1"
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats-server/v2/test"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 //nolint:gochecknoglobals // test flags registered via flag package
@@ -61,7 +57,7 @@ func RunE2E(t *testing.T, setup E2ESetupFunc) {
 	fix := newE2EFixture(t, setup)
 
 	// Build the weighted command ops for random selection.
-	cmdNames := fix.world.commands.Names()
+	cmdNames := fix.world.commands.names()
 	cfg.addCommandOps(prng, cmdNames)
 	cfg.log(t)
 
@@ -125,9 +121,9 @@ sendLoop:
 	}
 
 	// Final validation after the world has fully stopped.
-	require.NoError(t, fix.world.world.CheckWorld())
+	tbRequireNoError(t, fix.world.state.checkWorld())
 	// Ensure the final world state remains serializable (a marshal failure panics).
-	fix.world.world.EncodeState(nil)
+	fix.world.state.encodeState()
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -189,7 +185,7 @@ func newE2EFixture(t *testing.T, setup E2ESetupFunc) *e2eFixture {
 	t.Setenv("NATS_URL", natsURL)
 
 	w := setup()
-	require.NotNil(t, w, "e2e setup returned nil world")
+	tbRequireNotNil(t, w, "e2e setup returned nil world")
 
 	if w.options.NATSConfig == nil {
 		w.options.NATSConfig = &micro.NATSConfig{Name: "e2e-service", URL: natsURL}
@@ -199,28 +195,28 @@ func newE2EFixture(t *testing.T, setup E2ESetupFunc) *e2eFixture {
 
 	w.options.AuthMode = AuthModeDev
 	w.service = newService(w, w.options.AuthMode, w.options.ArgusAuthURL)
-	w.events.RegisterHandler(event.KindDefault, w.service.publishDefaultEvent)
+	w.events.registerHandler(eventKindDefault, w.service.publishDefaultEvent)
 
 	connectAddr := "127.0.0.1:5000"
-	require.NoError(t, w.service.init(connectAddr))
+	tbRequireNoError(t, w.service.init(connectAddr))
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 
-		require.NoError(t, w.service.shutdown(ctx))
+		tbRequireNoError(t, w.service.shutdown(ctx))
 	})
 
 	// Replace inter-shard event handler with local assertions.
 	// E2E runs a single world instance, so cross-shard requests would otherwise fail with
 	// "no responders" and drown useful signal in log noise.
-	w.events.RegisterHandler(event.KindInterShardCommand, func(_ context.Context, evt event.Event) error {
-		assert.Equal(t, event.KindInterShardCommand, evt.Kind, "nats: received wrong event kind")
-		isc, ok := evt.Payload.(event.EncodedPayload)
-		assert.True(t, ok, "nats: ISC payload is %T, want event.EncodedPayload", evt.Payload)
+	w.events.registerHandler(eventKindInterShardCommand, func(_ context.Context, evt eventRecord) error {
+		tbAssertEqual(t, eventKindInterShardCommand, evt.kind, "nats: received wrong event kind")
+		isc, ok := evt.payload.(encodedEventPayload)
+		tbAssertTruef(t, ok, "nats: ISC payload is %T, want encodedEventPayload", evt.payload)
 
 		if ok {
-			assert.NotEmpty(t, isc.Name, "nats: inter-shard command has empty name")
-			assert.NotNil(t, isc.Address, "nats: inter-shard command has nil address")
+			tbAssertNotEmpty(t, isc.name, "nats: inter-shard command has empty name")
+			tbAssertNotNil(t, isc.address, "nats: inter-shard command has nil address")
 		}
 
 		return nil
@@ -235,8 +231,8 @@ func newE2EFixture(t *testing.T, setup E2ESetupFunc) *e2eFixture {
 
 	// Cache concrete payload types for random command generation.
 	cmdTypes := make(map[string]reflect.Type)
-	for _, name := range w.commands.Names() {
-		cmdTypes[name] = reflect.TypeOf(w.commands.Zero(name))
+	for _, name := range w.commands.names() {
+		cmdTypes[name] = reflect.TypeOf(w.commands.zero(name))
 	}
 
 	return &e2eFixture{
@@ -250,10 +246,10 @@ func (f *e2eFixture) randCommand(t *testing.T, rng *rand.Rand, name string) *isc
 	t.Helper()
 
 	val := reflect.New(f.cmdTypes[name]).Elem()
-	fillRandom(rng, val, f.world.world.LiveEntityIDs())
+	fillRandom(rng, val, f.world.state.liveEntityIDs())
 
-	payload, err := schema.Serialize(val.Interface())
-	require.NoError(t, err)
+	payload, err := serializeValue(val.Interface())
+	tbRequireNoError(t, err)
 
 	return &iscv1.Command{
 		Name:    name,
@@ -272,7 +268,7 @@ func (f *e2eFixture) sendCommand(t *testing.T, player string, cmd *iscv1.Command
 	req := connect.NewRequest(&cardinalv1.SendCommandRequest{Command: cmd})
 	req.Header().Set(devPlayerIDHeader, player)
 	_, err := f.client.SendCommand(ctx, req)
-	require.NoError(t, err)
+	tbRequireNoError(t, err)
 }
 
 // -------------------------------------------------------------------------------------------------

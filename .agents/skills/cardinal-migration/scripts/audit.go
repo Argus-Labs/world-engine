@@ -88,6 +88,7 @@ const (
 
 var registerMethods = map[string]kind{
 	"RegisterComponent":   kindComponent,
+	"RegisterSingleton":   kindComponent,
 	"RegisterCommand":     kindCommand,
 	"RegisterEvent":       kindEvent,
 	"RegisterSystemEvent": kindSystemEvent,
@@ -575,7 +576,7 @@ func (a *audit) call(call *ast.CallExpr, fi *fileInfo, sc scope) {
 			return
 		}
 		switch name {
-		case "Component":
+		case "Component", "Singleton":
 			a.useType(kindComponent, idx.Index, fi, call)
 		case "Command":
 			a.useType(kindCommand, idx.Index, fi, call)
@@ -671,6 +672,16 @@ func (a *audit) call(call *ast.CallExpr, fi *fileInfo, sc scope) {
 		k = kindSystemEvent
 		if isCardinalRecv {
 			a.add(removedWorldMethods["EmitSystemEvent"], a.pos(call))
+		}
+	case "SendSystemEvent":
+		k = kindSystemEvent
+		if len(call.Args) == 1 {
+			arg = call.Args[0]
+		}
+	case "SendShardCommand":
+		k = kindCommand
+		if len(call.Args) == 2 {
+			arg = call.Args[1]
 		}
 	case "Emit":
 		k = kindSystemEvent

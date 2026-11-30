@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/argus-labs/world-engine/pkg/assert"
-	"github.com/stretchr/testify/require"
 )
 
 var Seed uint64 //nolint:gochecknoglobals // intentionally global for test reproducibility
@@ -41,8 +40,9 @@ func NewRand(t *testing.T) *rand.Rand {
 	// generate the same service address. Since each test expects to exclusively own its address, this
 	// collision can cause the tests to fail.
 	h := fnv.New64a()
-	_, err := h.Write([]byte(t.Name()))
-	require.NoError(t, err)
+	if _, err := h.Write([]byte(t.Name())); err != nil {
+		t.Fatal(err)
+	}
 
 	perTest := h.Sum64()
 

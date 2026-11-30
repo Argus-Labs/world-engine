@@ -3,20 +3,9 @@ package cardinal
 import (
 	"iter"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/command"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
 	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/rotisserie/eris"
 )
-
-// EntityID identifies an entity in this world. It pairs the entity's index with a generation that
-// advances when the entity is destroyed, so an ID kept past that point, in a component field, a map
-// key, a command or a client, stops resolving instead of referring to a later entity that reuses the
-// index: lookups report the entity as not found, exactly as for a destroyed one. The zero ID never
-// refers to an entity. Store the full 64-bit value; converting it to a narrower integer drops the
-// generation. A stored ID is not removed with its entity, so delete map keys and other references in
-// the system that destroys the entity.
-type EntityID = ecs.EntityID
 
 // System is a unit of game logic that runs once per tick phase. Run receives the world it was
 // registered with; component, command, event, and system-event handles live as fields on the
@@ -33,23 +22,12 @@ var ErrWorldStarted = eris.New(
 	"cannot register after the world has started; register before StartGame and outside systems")
 
 // -------------------------------------------------------------------------------------------------
-// Options
+// Phases & system metadata
 // -------------------------------------------------------------------------------------------------
-
-// systemConfig holds all configurable options for system registration.
-type systemConfig struct {
-	// The phase of the update cycle the system runs in.
-	phase ecs.Phase
-	// Optional explicit system name (useful for closures constructed by a factory).
-	name string
-}
-
-// SystemOption is a function that configures a systemConfig.
-type SystemOption func(*systemConfig)
 
 // Phase is the stage of the update cycle a system runs in. Systems in a phase run in the order
 // they were registered.
-type Phase = ecs.Phase
+type Phase uint8
 
 // SystemHook is the former name of Phase.
 //
@@ -58,14 +36,44 @@ type SystemHook = Phase
 
 const (
 	// PreUpdate runs before the main update.
-	PreUpdate = ecs.PreUpdate
+	PreUpdate Phase = 0
 	// Update runs during the main update phase.
-	Update = ecs.Update
+	Update Phase = 1
 	// PostUpdate runs after the main update.
-	PostUpdate = ecs.PostUpdate
+	PostUpdate Phase = 2
 	// Init runs once during world initialization.
-	Init = ecs.Init
+	Init Phase = 3
 )
+
+type systemMetadata struct {
+	name string
+	fn   func()
+}
+
+type systemInfo struct {
+	id   int
+	name string
+}
+
+type scheduleInfo struct {
+	phase   Phase
+	systems []systemInfo
+}
+
+// -------------------------------------------------------------------------------------------------
+// Options
+// -------------------------------------------------------------------------------------------------
+
+// systemConfig holds all configurable options for system registration.
+type systemConfig struct {
+	// The phase of the update cycle the system runs in.
+	phase Phase
+	// Optional explicit system name (useful for closures constructed by a factory).
+	name string
+}
+
+// SystemOption is a function that configures a systemConfig.
+type SystemOption func(*systemConfig)
 
 // WithPhase sets the phase a system runs in. Systems without it run in Update.
 func WithPhase(phase Phase) SystemOption {
@@ -84,31 +92,6 @@ func WithName(name string) SystemOption {
 func WithHook(phase Phase) SystemOption {
 	return WithPhase(phase)
 }
-
-// -------------------------------------------------------------------------------------------------
-// Commands
-// -------------------------------------------------------------------------------------------------
-
-// CommandContext is a command and its sender. The sender is a player, whose ID Cardinal takes from
-// the client's auth token, or another shard that called SendToShard. Ask which with Player or Shard:
-//
-//	if player, ok := cmd.Player(); ok {
-//		results.SendTo(player, Result{OK: true})
-//	}
-type CommandContext[T any] struct {
-	Payload T
-	sender  command.Sender
-}
-
-// Sender returns the player ID or the sending shard's address. Use it when any sender will do, such
-// as in logs.
-func (c CommandContext[T]) Sender() string { return c.sender.ID() }
-
-// Player returns the ID of the player who sent the command, or false if a shard sent it.
-func (c CommandContext[T]) Player() (string, bool) { return c.sender.Player() }
-
-// Shard returns the sending shard's address ("project.shard"), or false if a player sent it.
-func (c CommandContext[T]) Shard() (string, bool) { return c.sender.Shard() }
 
 // -------------------------------------------------------------------------------------------------
 // Inter-Shard Commands

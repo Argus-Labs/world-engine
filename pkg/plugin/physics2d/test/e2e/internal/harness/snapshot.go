@@ -3,15 +3,11 @@ package harness
 import (
 	"fmt"
 	"math"
-	"reflect"
 	"slices"
 	"sort"
-	"unsafe"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
 	physics "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
-	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -134,66 +130,14 @@ func RegisterPostCapture(w *cardinal.World, into *Capture) {
 // Snapshot plumbing
 // -----------------------------------------------------------------------------
 
-// innerWorld reaches cardinal.World's unexported ecs.World. Everything the
-// restore path needs — Init, ToProto, FromProto — is an exported method on an
-// unexported field of an internal type, reachable only this way from outside the
-// world-engine module. See InitECS for why this shim exists at all.
-func innerWorld(w *cardinal.World) reflect.Value {
-	v := reflect.ValueOf(w).Elem()
-
-	f := v.FieldByName("world")
-	if !f.IsValid() {
-		panic("cardinal.World: no 'world' field; the snapshot shim needs updating")
-	}
-
-	return reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem()
+// SnapshotWorld serializes a world using Cardinal's snapshot format.
+func SnapshotWorld(w *cardinal.World) ([]byte, error) {
+	return w.Snapshot()
 }
 
-// DecodeSnapshot unmarshals a world-state protobuf message from raw snapshot
-// bytes.
-func DecodeSnapshot(raw []byte) (any, error) {
-	var msg cardinalv1.WorldState
-	if err := proto.Unmarshal(raw, &msg); err != nil {
-		return nil, err
-	}
-
-	return &msg, nil
-}
-
-// SnapshotWorld serializes a world exactly the way Cardinal's snapshot writer
-// does, component bytes and all.
-func SnapshotWorld(w *cardinal.World) (any, error) {
-	m := innerWorld(w).MethodByName("EncodeState")
-	if !m.IsValid() {
-		panic("ecs.World: no EncodeState method; the snapshot shim needs updating")
-	}
-
-	out := m.Call([]reflect.Value{reflect.ValueOf([]byte(nil))})
-
-	data, ok := reflect.TypeAssert[[]byte](out[0])
-	if !ok {
-		return nil, fmt.Errorf("EncodeState returned %T, want []byte", out[0].Interface())
-	}
-	// The world encodes straight to wire bytes now, but RestoreWorld still feeds
-	// FromProto, so decode back into the message the rest of the shim passes around.
-	return DecodeSnapshot(data)
-}
-
-// RestoreWorld loads a serialized world state, the way World.restore does after
-// a crash. Note the ordering Cardinal uses: Init systems run first and only then
-// is their state thrown away by this call.
-func RestoreWorld(w *cardinal.World, state any) error {
-	m := innerWorld(w).MethodByName("FromProto")
-	if !m.IsValid() {
-		panic("ecs.World: no FromProto method; the snapshot shim needs updating")
-	}
-
-	out := m.Call([]reflect.Value{reflect.ValueOf(state)})
-	if err, _ := reflect.TypeAssert[error](out[0]); err != nil {
-		return err
-	}
-
-	return nil
+// RestoreWorld loads serialized snapshot bytes into w, the way World.restore does after a crash.
+func RestoreWorld(w *cardinal.World, data []byte) error {
+	return w.Restore(data)
 }
 
 // -----------------------------------------------------------------------------

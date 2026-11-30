@@ -4,11 +4,9 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math"
-	"reflect"
 	"sort"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/test/e2e/internal/probe"
 
@@ -478,27 +476,24 @@ type digestState struct {
 func (r *Runner) Digest(w *cardinal.World) (int, uint64) {
 	var rows []digestState
 
-	collect := func(w *cardinal.World) {
-		h := newProbeHandles(w)
-		for eid, q := range h.probes.All() {
-			rows = append(rows, digestState{
-				key: fmt.Sprintf("%s/%s/%d", q.A.Scenario, q.A.Label, eid),
-				px:  q.B.Position.X, py: q.B.Position.Y, rot: q.B.Rotation,
-				vx: q.C.Linear.X, vy: q.C.Linear.Y, av: q.C.Angular,
-			})
-		}
+	h := newProbeHandles(w)
+	for eid, q := range h.probes.All() {
+		rows = append(rows, digestState{
+			key: fmt.Sprintf("%s/%s/%d", q.A.Scenario, q.A.Label, eid),
+			px:  q.B.Position.X, py: q.B.Position.Y, rot: q.B.Rotation,
+			vx: q.C.Linear.X, vy: q.C.Linear.Y, av: q.C.Angular,
+		})
 	}
-	runOnce(w, collect)
 
 	sort.Slice(rows, func(i, j int) bool { return rows[i].key < rows[j].key })
 
-	h := fnv.New64a()
+	hasher := fnv.New64a()
 	for _, row := range rows {
-		fmt.Fprintf(h, "%s|%v|%v|%v|%v|%v|%v\n",
+		fmt.Fprintf(hasher, "%s|%v|%v|%v|%v|%v|%v\n",
 			row.key, row.px, row.py, row.rot, row.vx, row.vy, row.av)
 	}
 
-	return len(rows), h.Sum64()
+	return len(rows), hasher.Sum64()
 }
 
 func (r *Runner) printDigest(w *cardinal.World) {
@@ -508,49 +503,7 @@ func (r *Runner) printDigest(w *cardinal.World) {
 		"machine must produce the same digest)")
 }
 
-// digestCollectorState is a throwaway system state used only to walk every body
-// once at the end of the run.
-type digestCollectorState struct {
-	done    bool
-	collect func(w *cardinal.World)
-}
-
-// runOnce registers fn as a one-shot Update system and ticks the world once so
-// it can read component state on the world's system goroutine.
-func runOnce(w *cardinal.World, fn func(w *cardinal.World)) {
-	w.RegisterSystem(&digestCollectorState{collect: fn}, cardinal.WithPhase(cardinal.Update))
-	w.Tick(time.Unix(1<<20, 0))
-}
-
-// InitECS runs the world's Init-hook systems and marks the ECS world initialized.
-//
-// cardinal.World only does this inside StartGame, which also stands up NATS and
-// the ConnectRPC service. This test game drives World.Tick directly so it can run
-// with no infrastructure at all, so it reaches the unexported ecs.World through
-// reflection — the same approach the plugin's own integration tests use.
+// InitECS runs the world's Init-phase systems so headless Tick calls can run without StartGame.
 func InitECS(w *cardinal.World) {
-	v := reflect.ValueOf(w).Elem()
-
-	f := v.FieldByName("world")
-	if !f.IsValid() {
-		panic("cardinal.World: no 'world' field; the headless init shim needs updating")
-	}
-
-	inner := reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem()
-
-	m := inner.MethodByName("Init")
-	if !m.IsValid() {
-		panic("ecs.World: no Init method; the headless init shim needs updating")
-	}
-
-	m.Call(nil)
-}
-
-func (s *digestCollectorState) Run(w *cardinal.World) {
-	if s.done {
-		return
-	}
-
-	s.done = true
-	s.collect(w)
+	w.Init()
 }

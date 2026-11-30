@@ -11,18 +11,75 @@ import (
 	"testing"
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/command"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/event"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/schema"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/argus-labs/world-engine/pkg/testutils"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	iscv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/isc/v1"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 )
+
+func tbRequireNoError(t testing.TB, err error, msgAndArgs ...any) {
+	t.Helper()
+
+	if err != nil {
+		if len(msgAndArgs) > 0 {
+			if format, ok := msgAndArgs[0].(string); ok {
+				t.Fatalf(format+": %v", append(msgAndArgs[1:], err)...)
+			}
+		}
+
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func tbRequireTruef(t testing.TB, ok bool, format string, args ...any) {
+	t.Helper()
+
+	if !ok {
+		t.Fatalf(format, args...)
+	}
+}
+
+func tbRequireNotNil(t testing.TB, v any, msg string) {
+	t.Helper()
+
+	if v == nil || (reflect.ValueOf(v).Kind() == reflect.Pointer && reflect.ValueOf(v).IsNil()) {
+		t.Fatal(msg)
+	}
+}
+
+func tbAssertEqual[T comparable](t testing.TB, want, got T, msg string) {
+	t.Helper()
+
+	if want != got {
+		t.Errorf("%s: got %v, want %v", msg, got, want)
+	}
+}
+
+func tbAssertTruef(t testing.TB, ok bool, format string, args ...any) {
+	t.Helper()
+
+	if !ok {
+		t.Errorf(format, args...)
+	}
+}
+
+func tbAssertNotNil(t testing.TB, v any, msg string) {
+	t.Helper()
+
+	if v == nil || (reflect.ValueOf(v).Kind() == reflect.Pointer && reflect.ValueOf(v).IsNil()) {
+		t.Error(msg)
+	}
+}
+
+func tbAssertNotEmpty(t testing.TB, s string, msg string) {
+	t.Helper()
+
+	if s == "" {
+		t.Error(msg)
+	}
+}
 
 var numTicks = flag.Int("dst.ticks", 1000, "number of ticks to run in DST") //nolint:gochecknoglobals // test flag
 
@@ -60,11 +117,11 @@ func RunDST(t *testing.T, setup DSTSetupFunc, preTestCommands []any) {
 
 	fix := newDSTFixture(t, cfg, setup)
 	for _, cmd := range preTestCommands {
-		require.NoError(t, fix.enqueueCommand(cmd))
+		tbRequireNoError(t, fix.enqueueCommand(cmd))
 	}
 
 	// Add the world's commmands as operations in the dst config.
-	cmdNames := fix.world.commands.Names()
+	cmdNames := fix.world.commands.names()
 
 	cmdOps := make([]string, 0, len(cmdNames))
 	for _, name := range cmdNames {
@@ -86,38 +143,38 @@ func RunDST(t *testing.T, setup DSTSetupFunc, preTestCommands []any) {
 			fix.world.Tick(timestamp)
 
 			// Assert structural ECS invariants and no shared mutable references after every tick.
-			require.NoError(t, fix.world.world.CheckWorld())
-			require.NoError(t, fix.world.world.CheckNoAliases())
+			tbRequireNoError(t, fix.world.state.checkWorld())
+			tbRequireNoError(t, fix.world.state.checkNoAliases())
 
 			tick++
 
 		case strings.HasPrefix(op, opCommandPrefix):
 			cmdName := strings.TrimPrefix(op, opCommandPrefix)
 			cmd := fix.randCommand(t, prng, cmdName)
-			require.NoError(t, fix.world.commands.Enqueue(
-				context.Background(), cmd, command.PlayerSender(testutils.RandString(prng, 8))))
+			tbRequireNoError(t, fix.world.commands.enqueue(
+				context.Background(), cmd, playerSender(testutils.RandString(prng, 8))))
 
 		case op == opRestart:
 			fix.world.reset()
 
 		case op == opSnapshotRestore:
 			fix.world.reset()
-			require.NoError(t, fix.world.restore(context.Background()))
+			tbRequireNoError(t, fix.world.restore(context.Background()))
 
 			fix.verifySnapshotRoundtrip(t)
 		}
 	}
 
 	// Final validation after all randomized operations complete.
-	require.NoError(t, fix.world.world.CheckWorld())
-	require.NoError(t, fix.world.world.CheckNoAliases())
+	tbRequireNoError(t, fix.world.state.checkWorld())
+	tbRequireNoError(t, fix.world.state.checkNoAliases())
 
 	// Verify live vs. snapshot-restored worlds stay identical across subsequent ticks & commands
 	// (catches hidden aliasing or non-ECS state that round-trip encoding alone misses).
 	fix.verifyLiveVsRestored(t, prng, cfg, setup, cmdNames, tick)
 
 	// Ensure final world state remains serializable (a marshal failure panics).
-	fix.world.world.EncodeState(nil)
+	fix.world.state.encodeState()
 
 	// fix.logWorldState(t, "after")
 }
@@ -211,26 +268,26 @@ func newDSTFixture(t *testing.T, cfg dstConfig, setup DSTSetupFunc) *dstFixture 
 		SnapshotRate:        cfg.SnapshotRate,
 		Debug:               &debug,
 	})
-	require.NoError(t, err)
+	tbRequireNoError(t, err)
 
 	// Register the user's components, commands, events, and systems.
 	setup(w)
 
 	// Replace NATS event handlers with local handlers that assert structural invariants.
-	w.events.RegisterHandler(event.KindDefault, func(_ context.Context, evt event.Event) error {
-		assert.Equal(t, event.KindDefault, evt.Kind, "nats: received non-default event kind")
-		assert.NotNil(t, evt.Payload, "nats: received nil payload")
+	w.events.registerHandler(eventKindDefault, func(_ context.Context, evt eventRecord) error {
+		tbAssertEqual(t, eventKindDefault, evt.kind, "nats: received non-default event kind")
+		tbAssertNotNil(t, evt.payload, "nats: received nil payload")
 
 		return nil
 	})
-	w.events.RegisterHandler(event.KindInterShardCommand, func(_ context.Context, evt event.Event) error {
-		assert.Equal(t, event.KindInterShardCommand, evt.Kind, "nats: received wrong event kind")
-		isc, ok := evt.Payload.(event.EncodedPayload)
-		assert.True(t, ok, "nats: ISC payload is %T, want event.EncodedPayload", evt.Payload)
+	w.events.registerHandler(eventKindInterShardCommand, func(_ context.Context, evt eventRecord) error {
+		tbAssertEqual(t, eventKindInterShardCommand, evt.kind, "nats: received wrong event kind")
+		isc, ok := evt.payload.(encodedEventPayload)
+		tbAssertTruef(t, ok, "nats: ISC payload is %T, want encodedEventPayload", evt.payload)
 
 		if ok {
-			assert.NotEmpty(t, isc.Name, "nats: inter-shard command has empty name")
-			assert.NotNil(t, isc.Address, "nats: inter-shard command has nil address")
+			tbAssertNotEmpty(t, isc.name, "nats: inter-shard command has empty name")
+			tbAssertNotNil(t, isc.address, "nats: inter-shard command has nil address")
 		}
 
 		return nil
@@ -247,13 +304,13 @@ func newDSTFixture(t *testing.T, cfg dstConfig, setup DSTSetupFunc) *dstFixture 
 	w.snapshotWriter = snapshot.NewSyncWriter(storage, w.tel.GetLogger("snapshot"))
 
 	// Initialize ECS and run init systems under the init span, as run and reset do.
-	w.world.SetCheckAliases(true)
+	w.state.checkAliases = true
 	w.init()
 
 	// Cache concrete payload types for random command generation.
 	cmdTypes := make(map[string]reflect.Type)
-	for _, name := range w.commands.Names() {
-		cmdTypes[name] = reflect.TypeOf(w.commands.Zero(name))
+	for _, name := range w.commands.names() {
+		cmdTypes[name] = reflect.TypeOf(w.commands.zero(name))
 	}
 
 	return &dstFixture{
@@ -266,7 +323,7 @@ func newDSTFixture(t *testing.T, cfg dstConfig, setup DSTSetupFunc) *dstFixture 
 func (f *dstFixture) logWorldState(t *testing.T, label string) { //nolint: unused // Used
 	t.Helper()
 
-	data := f.world.world.EncodeState(nil)
+	data := f.world.state.encodeState()
 
 	var ws cardinalv1.WorldState
 	if err := proto.Unmarshal(data, &ws); err != nil {
@@ -284,10 +341,10 @@ func (f *dstFixture) randCommand(t *testing.T, rng *rand.Rand, name string) *isc
 	t.Helper()
 
 	val := reflect.New(f.cmdTypes[name]).Elem()
-	fillRandom(rng, val, f.world.world.LiveEntityIDs()) // Recursive so not inlined
+	fillRandom(rng, val, f.world.state.liveEntityIDs()) // Recursive so not inlined
 
-	payload, err := schema.Serialize(val.Interface())
-	require.NoError(t, err)
+	payload, err := serializeValue(val.Interface())
+	tbRequireNoError(t, err)
 
 	return &iscv1.Command{
 		Name:    name,
@@ -297,21 +354,21 @@ func (f *dstFixture) randCommand(t *testing.T, rng *rand.Rand, name string) *isc
 }
 
 func (f *dstFixture) enqueueCommand(cmd any) error {
-	name, err := schema.ValueName(cmd)
+	name, err := valueName(cmd)
 	if err != nil {
 		return err
 	}
 
-	payload, err := schema.Serialize(cmd)
+	payload, err := serializeValue(cmd)
 	if err != nil {
 		return err
 	}
 
-	return f.world.commands.Enqueue(context.Background(), &iscv1.Command{
+	return f.world.commands.enqueue(context.Background(), &iscv1.Command{
 		Name:    name,
 		Address: f.world.address,
 		Payload: payload,
-	}, command.PlayerSender("dst-pretest"))
+	}, playerSender("dst-pretest"))
 }
 
 // verifySnapshotRoundtrip checks that the world restore just loaded encodes back to exactly the world
@@ -325,10 +382,10 @@ func (f *dstFixture) verifySnapshotRoundtrip(t *testing.T) {
 	}
 
 	snap, err := snapshot.Decode(f.storage.data)
-	require.NoError(t, err)
-	restored, err := f.world.world.ToProto()
-	require.NoError(t, err)
-	require.True(t, proto.Equal(snap.GetWorldState(), restored),
+	tbRequireNoError(t, err)
+	restored, err := f.world.state.toProto()
+	tbRequireNoError(t, err)
+	tbRequireTruef(t, proto.Equal(snap.GetWorldState(), restored),
 		"snapshot round trip: the restored world encodes differently from the snapshot at tick %d",
 		snap.GetTickHeight())
 }
@@ -344,34 +401,34 @@ func (f *dstFixture) verifyLiveVsRestored(
 
 	const steps = 3
 
-	liveState, err := f.world.world.ToProto()
-	require.NoError(t, err)
+	liveState, err := f.world.state.toProto()
+	tbRequireNoError(t, err)
 
 	clone := newDSTFixture(t, cfg, setup)
-	require.NoError(t, clone.world.world.FromProto(proto.CloneOf(liveState)))
+	tbRequireNoError(t, clone.world.state.fromProto(proto.CloneOf(liveState)))
 	clone.world.currentTick = f.world.currentTick
 
 	for step := range steps {
 		if len(cmdNames) > 0 {
 			cmdName := cmdNames[prng.IntN(len(cmdNames))]
 			cmd := f.randCommand(t, prng, cmdName)
-			sender := command.PlayerSender(testutils.RandString(prng, 8))
+			sender := playerSender(testutils.RandString(prng, 8))
 
-			require.NoError(t, f.world.commands.Enqueue(context.Background(), proto.CloneOf(cmd), sender))
-			require.NoError(t, clone.world.commands.Enqueue(context.Background(), proto.CloneOf(cmd), sender))
+			tbRequireNoError(t, f.world.commands.enqueue(context.Background(), proto.CloneOf(cmd), sender))
+			tbRequireNoError(t, clone.world.commands.enqueue(context.Background(), proto.CloneOf(cmd), sender))
 		}
 
 		ts := time.Unix(int64(nextTick+step), 0)
 		f.world.Tick(ts)
 		clone.world.Tick(ts)
 
-		a, err := f.world.world.ToProto()
-		require.NoError(t, err)
+		a, err := f.world.state.toProto()
+		tbRequireNoError(t, err)
 
-		b, err := clone.world.world.ToProto()
-		require.NoError(t, err)
+		b, err := clone.world.state.toProto()
+		tbRequireNoError(t, err)
 
-		require.True(
+		tbRequireTruef(
 			t,
 			proto.Equal(a, b),
 			"live vs restored divergence after step %d (check for aliased slices/maps/pointers or non-deterministic logic)",
@@ -616,9 +673,9 @@ func (m *memSnapshotStorage) Store(_ context.Context, tick uint64, data []byte) 
 	// Invariant: the bytes must be a complete, decodable envelope carrying a world state — what a
 	// real backend would persist and a later boot would have to read.
 	snap, err := snapshot.Decode(data)
-	require.NoError(m.t, err, "snapshot: Store bytes are not a valid Snapshot envelope")
-	require.NotNil(m.t, snap.GetWorldState(), "snapshot: Store called without a world state")
-	assert.Equal(m.t, tick, snap.GetTickHeight(), "snapshot: envelope tick disagrees with Store's tick")
+	tbRequireNoError(m.t, err, "snapshot: Store bytes are not a valid Snapshot envelope")
+	tbRequireNotNil(m.t, snap.GetWorldState(), "snapshot: Store called without a world state")
+	tbAssertEqual(m.t, tick, snap.GetTickHeight(), "snapshot: envelope tick disagrees with Store's tick")
 
 	// Ownership of the bytes transferred at Write, so retaining them is allowed.
 	m.data = data

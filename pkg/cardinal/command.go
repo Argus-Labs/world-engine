@@ -1,0 +1,465 @@
+package cardinal
+
+import (
+	"context"
+	"iter"
+	"maps"
+	"math"
+	"reflect"
+	"slices"
+	"sync"
+
+	"github.com/argus-labs/world-engine/pkg/assert"
+	"github.com/argus-labs/world-engine/pkg/micro"
+	iscv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/isc/v1"
+	"github.com/rotisserie/eris"
+	oteltrace "go.opentelemetry.io/otel/trace"
+)
+
+// Command is a typed, world-bound handle to one registered command queue.
+// Obtain a handle from World.RegisterCommand or World.Command.
+type Command[T any] struct {
+	q *typedCommandQueue[T]
+}
+
+// Name returns the command's registered wire name.
+func (c Command[T]) Name() string {
+	if c.q == nil {
+		panicZeroHandle[T]("Command")
+	}
+
+	return c.q.name
+}
+
+// Len returns the number of commands of type T drained for the current tick.
+func (c Command[T]) Len() int {
+	if c.q == nil {
+		panicZeroHandle[T]("Command")
+	}
+
+	return len(c.q.drained)
+}
+
+// All yields every command of type T received for the current tick in arrival order.
+func (c Command[T]) All() iter.Seq[CommandContext[T]] {
+	return func(yield func(CommandContext[T]) bool) {
+		if c.q == nil {
+			panicZeroHandle[T]("Command")
+		}
+
+		for _, cmd := range c.q.drained {
+			if !yield(CommandContext[T]{Payload: cmd.payload, sender: cmd.sender}) {
+				return
+			}
+		}
+	}
+}
+
+func (c Command[T]) bindFromWorld(w *World, tag string) any {
+	if c.q != nil {
+		return nil
+	}
+
+	rejectHandleTag(tag)
+
+	return w.Command[T]()
+}
+
+// CommandContext holds a command's decoded payload along with who sent it.
+type CommandContext[T any] struct {
+	Payload T
+	sender  commandSender
+}
+
+// Sender returns the player ID or sending shard address ("project.shard").
+func (c CommandContext[T]) Sender() string { return c.sender.id }
+
+// Player returns the player ID and true when a client sent the command.
+func (c CommandContext[T]) Player() (string, bool) { return c.sender.player() }
+
+// PlayerID returns the sending player's ID. It panics if the command was sent by another shard
+// rather than a player; use on commands registered with FromPlayers or check Player first.
+func (c CommandContext[T]) PlayerID() string {
+	id, ok := c.sender.player()
+	if !ok {
+		panic(eris.Errorf("cardinal: command was sent by shard %q, not a player", c.sender.id))
+	}
+
+	return id
+}
+
+// Shard returns the sending shard's address and true when another shard sent the command.
+func (c CommandContext[T]) Shard() (string, bool) { return c.sender.shardAddr() }
+
+// -------------------------------------------------------------------------------------------------
+// Command sender policies
+// -------------------------------------------------------------------------------------------------
+
+// Senders declares who may send a command. Pass it to World.RegisterCommand. A command registered
+// without one accepts both players and shards.
+type Senders uint8
+
+const (
+	// FromPlayers restricts a command to authenticated player clients.
+	FromPlayers Senders = 1 << iota
+	// FromShards restricts a command to other shards via SendToShard or RemoteCommand.
+	FromShards
+)
+
+// Reason describes why Cardinal rejected a command before any system saw it.
+type Reason string
+
+const (
+	// PlayerOnly means a shard sent a command registered with FromPlayers.
+	PlayerOnly Reason = "player_only"
+	// ShardOnly means a player sent a command registered with FromShards.
+	ShardOnly Reason = "shard_only"
+)
+
+// CommandRejected is the event Cardinal sends to a player whose command it rejected due to a
+// sender policy. Game-rule rejections (such as cooldowns) remain game events.
+type CommandRejected struct {
+	Command   string
+	Reason    Reason
+	CommandID uint64
+}
+
+// Name returns the wire event name for CommandRejected.
+func (CommandRejected) Name() string { return "command_rejected" }
+
+// -------------------------------------------------------------------------------------------------
+// Internal command queue and manager
+// -------------------------------------------------------------------------------------------------
+
+type commandRecord struct {
+	name    string
+	address *micro.ServiceAddress
+	sender  commandSender
+	payload any
+	span    oteltrace.SpanContext
+}
+
+type commandSender struct {
+	id    string // Player ID, or the sending shard's address
+	shard bool   // Whether id is a shard's address
+}
+
+func playerSender(id string) commandSender {
+	assert.That(id != "", "player sender has empty ID")
+	return commandSender{id: id}
+}
+
+func shardSender(address *micro.ServiceAddress) commandSender {
+	assert.That(address != nil, "shard sender has nil address")
+	return commandSender{id: micro.String(address), shard: true}
+}
+
+func (s commandSender) player() (string, bool) {
+	if s.shard {
+		return "", false
+	}
+
+	return s.id, s.id != ""
+}
+
+func (s commandSender) shardAddr() (string, bool) {
+	if !s.shard {
+		return "", false
+	}
+
+	return s.id, true
+}
+
+type commandID = uint32
+
+const (
+	maxCommandID                 = math.MaxUint32 - 1
+	initialCommandBufferCapacity = 128
+	initialCommandQueueCapacity  = 1024
+)
+
+type commandQueue interface {
+	enqueue(context.Context, *iscv1.Command, commandSender) error
+	drain(target *[]commandRecord)
+	retain(keep func(commandSender) bool)
+	clearCurrent()
+	len() int
+	zero() any
+}
+
+type typedCommand[T any] struct {
+	payload T
+	sender  commandSender
+}
+
+type typedCommandQueue[T any] struct {
+	name    string
+	pending []commandRecord
+	typed   []typedCommand[T]
+	drained []typedCommand[T]
+	mu      sync.Mutex
+}
+
+func newTypedCommandQueue[T any](name string) *typedCommandQueue[T] {
+	registerCodec[T]()
+
+	return &typedCommandQueue[T]{
+		name:    name,
+		pending: make([]commandRecord, 0, initialCommandQueueCapacity),
+		typed:   make([]typedCommand[T], 0, initialCommandQueueCapacity),
+		drained: make([]typedCommand[T], 0, initialCommandBufferCapacity),
+	}
+}
+
+func newCommandQueue[T any]() commandQueue {
+	name, err := typeName[T]()
+	if err != nil {
+		panic(err)
+	}
+
+	return newTypedCommandQueue[T](name)
+}
+
+func (q *typedCommandQueue[T]) enqueue(ctx context.Context, cmd *iscv1.Command, sender commandSender) error {
+	if cmd.GetName() != q.name {
+		return eris.Errorf("mismatched command name, expected %s, actual %s", q.name, cmd.GetName())
+	}
+
+	var payload T
+	if err := deserializeValue(cmd.GetPayload(), &payload); err != nil {
+		return eris.Wrapf(err, "failed to decode command payload for %q", q.name)
+	}
+
+	q.mu.Lock()
+	q.pending = append(q.pending, commandRecord{
+		name:    cmd.GetName(),
+		address: cmd.GetAddress(),
+		sender:  sender,
+		payload: payload,
+		span:    oteltrace.SpanContextFromContext(ctx),
+	})
+	q.typed = append(q.typed, typedCommand[T]{
+		payload: payload,
+		sender:  sender,
+	})
+	q.mu.Unlock()
+
+	return nil
+}
+
+func (q *typedCommandQueue[T]) drain(target *[]commandRecord) {
+	clear(q.drained)
+	q.drained = q.drained[:0]
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	*target = append(*target, q.pending...)
+	q.drained = append(q.drained, q.typed...)
+
+	clear(q.pending)
+	q.pending = q.pending[:0]
+	clear(q.typed)
+	q.typed = q.typed[:0]
+}
+
+func (q *typedCommandQueue[T]) clearCurrent() {
+	clear(q.drained)
+	q.drained = q.drained[:0]
+}
+
+func (q *typedCommandQueue[T]) retain(keep func(commandSender) bool) {
+	kept := q.drained[:0]
+	for _, cmd := range q.drained {
+		if keep(cmd.sender) {
+			kept = append(kept, cmd)
+		}
+	}
+
+	clear(q.drained[len(kept):])
+	q.drained = kept
+}
+
+func (q *typedCommandQueue[T]) len() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	return len(q.pending)
+}
+
+func (q *typedCommandQueue[T]) zero() any {
+	var zero T
+	return zero
+}
+
+type commandManager struct {
+	nextID   commandID
+	catalog  map[string]commandID
+	types    []reflect.Type
+	queues   []commandQueue
+	commands [][]commandRecord
+}
+
+func newCommandManager() commandManager {
+	return commandManager{
+		catalog:  make(map[string]commandID),
+		types:    make([]reflect.Type, 0),
+		queues:   make([]commandQueue, 0),
+		commands: make([][]commandRecord, 0),
+	}
+}
+
+func (m *commandManager) register(name string, queue commandQueue) (commandID, error) {
+	if name == "" {
+		return 0, eris.New("command name cannot be empty")
+	}
+
+	typ := reflect.TypeOf(queue.zero())
+	if id, exists := m.catalog[name]; exists {
+		if m.types[id] != typ {
+			return 0, eris.Errorf(
+				"command %s already registered with a different type: %v, not %v", name, m.types[id], typ)
+		}
+
+		return id, nil
+	}
+
+	if m.nextID > maxCommandID {
+		return 0, eris.New("max number of commands exceeded")
+	}
+
+	id := m.nextID
+	m.catalog[name] = id
+	m.types = append(m.types, typ)
+	m.commands = append(m.commands, make([]commandRecord, 0, initialCommandBufferCapacity))
+	m.queues = append(m.queues, queue)
+	m.nextID++
+	assert.That(int(m.nextID) == len(m.commands), "command id doesn't match number of commands")
+
+	return id, nil
+}
+
+func (m *commandManager) enqueue(ctx context.Context, cmd *iscv1.Command, sender commandSender) error {
+	assert.That(cmd.GetName() != "", "command has empty name")
+	assert.That(cmd.GetAddress() != nil, "command has nil address")
+	assert.That(sender.id != "", "command has no sender")
+
+	name := cmd.GetName()
+
+	id, exists := m.catalog[name]
+	if !exists {
+		return eris.Errorf("unregistered command: %s", name)
+	}
+
+	return m.queues[id].enqueue(ctx, cmd, sender)
+}
+
+func (m *commandManager) registerTyped[T any](name string) (*typedCommandQueue[T], commandID, error) {
+	q := newTypedCommandQueue[T](name)
+
+	id, err := m.register(name, q)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	existing, ok := m.queues[id].(*typedCommandQueue[T])
+	assert.That(ok, "registered command queue type mismatch")
+
+	return existing, id, nil
+}
+
+func (m *commandManager) lookupTyped[T any](name string) (*typedCommandQueue[T], error) {
+	id, exists := m.catalog[name]
+	if !exists {
+		return nil, eris.Errorf("command %s is not registered; call RegisterCommand before StartGame", name)
+	}
+
+	q, ok := m.queues[id].(*typedCommandQueue[T])
+	if !ok {
+		return nil, eris.Errorf("command %s is registered as %v, not %T", name, m.types[id], *new(T))
+	}
+
+	return q, nil
+}
+
+func (m *commandManager) get(id commandID) ([]commandRecord, error) {
+	if id >= m.nextID {
+		return nil, eris.Errorf("unregistered command id: %d", id)
+	}
+
+	return m.commands[id], nil
+}
+
+func (m *commandManager) drain() []commandRecord {
+	for id := range m.commands {
+		clear(m.commands[id])
+		m.commands[id] = m.commands[id][:0]
+	}
+
+	all := make([]commandRecord, 0, len(m.commands)*initialCommandBufferCapacity)
+	for id, queue := range m.queues {
+		queue.drain(&m.commands[id])
+		all = append(all, m.commands[id]...)
+	}
+
+	return all
+}
+
+func (m *commandManager) retain(keep func(commandRecord) bool) {
+	for id, recs := range m.commands {
+		if len(recs) == 0 {
+			continue
+		}
+
+		kept := recs[:0]
+		keepFlags := make([]bool, len(recs))
+		allKept := true
+
+		for i, rec := range recs {
+			ok := keep(rec)
+			keepFlags[i] = ok
+
+			if ok {
+				kept = append(kept, rec)
+			} else {
+				allKept = false
+			}
+		}
+
+		if allKept {
+			continue
+		}
+
+		clear(recs[len(kept):])
+		m.commands[id] = kept
+
+		idx := 0
+
+		m.queues[id].retain(func(commandSender) bool {
+			ok := keepFlags[idx]
+			idx++
+
+			return ok
+		})
+	}
+}
+
+func (m *commandManager) clear() {
+	for id := range m.queues {
+		m.queues[id].drain(&m.commands[id])
+		m.queues[id].clearCurrent()
+		clear(m.commands[id])
+		m.commands[id] = m.commands[id][:0]
+	}
+}
+
+func (m *commandManager) names() []string {
+	return slices.Sorted(maps.Keys(m.catalog))
+}
+
+func (m *commandManager) zero(name string) any {
+	id, exists := m.catalog[name]
+	assert.That(exists, "command doesn't exist")
+
+	return m.queues[id].zero()
+}

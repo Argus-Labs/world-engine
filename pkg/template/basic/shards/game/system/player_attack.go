@@ -26,25 +26,22 @@ type AttackPlayerSystem struct {
 
 func (s *AttackPlayerSystem) Run(w *cardinal.World) {
 	for cmd := range s.Commands.All() {
-		attacker, ok := cmd.Player()
-		if !ok {
-			continue // Only players attack; another shard has no one to send PlayerDeath to.
-		}
-
+		attacker := cmd.PlayerID()
 		command := cmd.Payload
 
 		for entity, player := range s.Players.All() {
-			if command.Target != player.A.Nickname {
+			tag, hp := player.Unpack()
+			if command.Target != tag.Nickname {
 				continue
 			}
 
-			player.B.HP -= int(command.Damage)
-			if player.B.HP > 0 {
+			hp.HP -= int(command.Damage)
+			if hp.HP > 0 {
 				w.Logger().Info().
 					Uint64("entity", uint64(entity)).
 					Msgf("Player %s received %d damage", command.Target, command.Damage)
 			} else {
-				nickname := player.A.Nickname
+				nickname := tag.Nickname
 
 				w.Destroy(entity)
 

@@ -7,8 +7,6 @@ import (
 	"connectrpc.com/connect"
 	"github.com/rotisserie/eris"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/introspect"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
@@ -19,7 +17,7 @@ import (
 type debugModule struct {
 	world   *World
 	control *tickControl
-	catalog *introspect.Catalog
+	catalog *introspectCatalog
 	// snapshot is the newest encoded snapshot, stored as the bytes the tick already produced.
 	// Decoding happens in GetState, so an enabled debug service costs the tick nothing.
 	snapshot atomic.Pointer[[]byte]
@@ -32,7 +30,7 @@ func newDebugModule(world *World) *debugModule {
 	return &debugModule{
 		world:   world,
 		control: newTickControl(),
-		catalog: introspect.NewCatalog(),
+		catalog: newIntrospectCatalog(),
 	}
 }
 
@@ -52,12 +50,12 @@ func (d *debugModule) publishState(data []byte) {
 // -------------------------------------------------------------------------------------------------
 
 // register adds a world type to introspection. It is a no-op when debug is disabled.
-func (d *debugModule) register(kind introspect.Kind, name string, value any) error {
+func (d *debugModule) register(kind introspectKind, name string, value any) error {
 	if d == nil {
 		return nil
 	}
 
-	if err := d.catalog.Register(kind, name, value); err != nil {
+	if err := d.catalog.register(kind, name, value); err != nil {
 		return eris.Wrap(err, "failed to register introspection type")
 	}
 
@@ -70,7 +68,7 @@ func (d *debugModule) finalizeCatalog() error {
 		return nil
 	}
 
-	if err := d.catalog.Finalize(); err != nil {
+	if err := d.catalog.finalize(); err != nil {
 		return eris.Wrap(err, "failed to finalize introspection catalog")
 	}
 
@@ -83,9 +81,9 @@ func (d *debugModule) Introspect(
 	_ *connect.Request[cardinalv1.IntrospectRequest],
 ) (*connect.Response[cardinalv1.IntrospectResponse], error) {
 	return connect.NewResponse(&cardinalv1.IntrospectResponse{
-		Commands:   d.catalog.Commands(),
-		Components: d.catalog.Components(),
-		Events:     d.catalog.Events(),
+		Commands:   d.catalog.commands(),
+		Components: d.catalog.components(),
+		Events:     d.catalog.events(),
 		TickRateHz: d.world.options.TickRate,
 		Schedules:  d.buildSchedules(),
 	}), nil
@@ -93,24 +91,24 @@ func (d *debugModule) Introspect(
 
 // buildSchedules converts the ECS system lists to proto messages.
 func (d *debugModule) buildSchedules() []*cardinalv1.SystemSchedule {
-	ecsSchedules := d.world.world.Schedules()
+	ecsSchedules := d.world.schedules()
 
 	schedules := make([]*cardinalv1.SystemSchedule, 0, len(ecsSchedules))
 	for _, s := range ecsSchedules {
-		if len(s.Systems) == 0 {
+		if len(s.systems) == 0 {
 			continue
 		}
 
-		nodes := make([]*cardinalv1.SystemNode, len(s.Systems))
-		for i, sys := range s.Systems {
+		nodes := make([]*cardinalv1.SystemNode, len(s.systems))
+		for i, sys := range s.systems {
 			nodes[i] = &cardinalv1.SystemNode{
-				Id:   uint32(sys.ID), //nolint:gosec // bounded by system count
-				Name: sys.Name,
+				Id:   uint32(sys.id), //nolint:gosec // bounded by system count
+				Name: sys.name,
 			}
 		}
 
 		schedules = append(schedules, &cardinalv1.SystemSchedule{
-			Hook:    phaseToProto(s.Phase),
+			Hook:    phaseToProto(s.phase),
 			Systems: nodes,
 		})
 	}
@@ -119,7 +117,7 @@ func (d *debugModule) buildSchedules() []*cardinalv1.SystemSchedule {
 }
 
 // phaseToProto maps a phase to the debug protocol's SystemHook enum, which keeps its wire name.
-func phaseToProto(phase ecs.Phase) cardinalv1.SystemHook {
+func phaseToProto(phase Phase) cardinalv1.SystemHook {
 	mapping := [4]cardinalv1.SystemHook{
 		cardinalv1.SystemHook_SYSTEM_HOOK_PRE_UPDATE,
 		cardinalv1.SystemHook_SYSTEM_HOOK_UPDATE,

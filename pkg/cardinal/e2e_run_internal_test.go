@@ -261,7 +261,7 @@ func TestRunLoopRestartPreservesHeight(t *testing.T) {
 	})
 	require.NoError(t, err)
 	w2.useSyncSnapshotStorage(storage)
-	w2.world.Init()
+	w2.initECS()
 	require.NoError(t, w2.restore(context.Background()))
 	assert.Equal(t, uint64(5), w2.currentTick.height,
 		"after 5 ticks via the real run loop + one clean restart, height should be 5, got %d", w2.currentTick.height)
@@ -306,7 +306,7 @@ func TestRunLoopZeroTicksStaysAtZero(t *testing.T) {
 	})
 	require.NoError(t, err)
 	w2.useSyncSnapshotStorage(storage)
-	w2.world.Init()
+	w2.initECS()
 	require.NoError(t, w2.restore(context.Background()))
 	assert.Equal(t, uint64(0), w2.currentTick.height,
 		"after zero ticks via the real run loop + one restart, height should stay 0, got %d", w2.currentTick.height)

@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/command"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	"github.com/argus-labs/world-engine/pkg/testutils"
 	iscv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/isc/v1"
@@ -112,11 +111,11 @@ func TestTickRecordsMetrics(t *testing.T) {
 	w.init()
 
 	enqueueCommand := func() {
-		require.NoError(t, w.commands.Enqueue(context.Background(), &iscv1.Command{
+		require.NoError(t, w.commands.enqueue(context.Background(), &iscv1.Command{
 			Name:    testutils.SimpleCommand{}.Name(),
 			Address: w.address,
 			Payload: testutils.SimpleCommand{Value: 7}.MarshalWire(),
-		}, command.PlayerSender("player-1")))
+		}, playerSender("player-1")))
 	}
 	enqueueCommand()
 	w.Tick(time.Now())

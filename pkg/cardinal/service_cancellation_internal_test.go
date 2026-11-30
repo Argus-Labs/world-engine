@@ -69,8 +69,8 @@ func TestService_CanceledCommandsAreNotEnqueued(t *testing.T) {
 					require.Error(t, err)
 					assert.Equal(t, connect.CodeCanceled, connect.CodeOf(err))
 
-					fixture.world.commands.Drain()
-					commands, err := fixture.world.commands.Get(fixture.commandID)
+					fixture.world.commands.drain()
+					commands, err := fixture.world.commands.get(fixture.commandID)
 					require.NoError(t, err)
 					assert.Empty(t, commands, "a request canceled before handler entry must not reach game systems")
 				})
