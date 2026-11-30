@@ -97,9 +97,9 @@ func TestSafety_APIValidationAndGuardrails(t *testing.T) {
 
 		var names []string
 
-		for _, sched := range w.world.Schedules() {
-			for _, sys := range sched.Systems {
-				names = append(names, sys.Name)
+		for _, sched := range w.schedules() {
+			for _, sys := range sched.systems {
+				names = append(names, sys.name)
 			}
 		}
 

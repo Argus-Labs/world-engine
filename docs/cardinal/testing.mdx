@@ -13,20 +13,18 @@ func TestAttackKillsPlayer(t *testing.T) {
     w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
         w.RegisterComponent[component.PlayerTag]()
         w.RegisterComponent[component.Health]()
-        w.RegisterCommand[system.AttackPlayerCommand]()
+        w.RegisterCommand[system.AttackPlayerCommand](cardinal.FromPlayers)
         w.RegisterEvent[event.PlayerDeath]()
         w.RegisterSystemEvent[systemevent.PlayerDeath]()
     })
 
-    tags := w.Component[component.PlayerTag]()
-    healths := w.Component[component.Health]()
-
-    bob := w.Create()
-    tags.Set(bob, component.PlayerTag{Nickname: "bob"})
-    healths.Set(bob, component.Health{HP: 10})
+    bob := w.Spawn(
+        w.Component[component.PlayerTag]().With(component.PlayerTag{Nickname: "bob"}),
+        w.Component[component.Health]().With(component.Health{HP: 10}),
+    )
 
     w.SendCommand("alice", system.AttackPlayerCommand{Target: "bob", Damage: 10})
-    w.RunSystem(system.NewAttackPlayerSystem(w.World))
+    w.RunSystem(&system.AttackPlayerSystem{})
 
     assert.False(t, w.Alive(bob))
     assert.Equal(t, []cardinal.Sent[event.PlayerDeath]{
@@ -73,9 +71,11 @@ A test that needs another clock can call `w.World.Tick(timestamp)`. That tick is
 
 ## Inputs
 
-**Commands.** `w.SendCommand(player, cmd)` sends a command as a client would, with `player` as its sender. The command is encoded and decoded on the way in, and the registered `Command[T]` handle yields it during the next step only. Sending a command type that was not registered fails the test.
+**Commands.** `w.SendCommand(player, cmd)` sends a command as a client would, with `player` as its sender, and `w.SendShardCommand(from, cmd)` sends a command as another shard would. The command is encoded and decoded on the way in, and the registered `Command[T]` handle yields it during the next step only. Sending a command type that was not registered fails the test.
 
-**System events.** Call `w.SystemEvent[T]().Emit(evt)` before a step to hand a system event to that step's systems. System events are cleared when the step ends, as at the end of a tick.
+**System events.** Call `w.SendSystemEvent(evt)` (or `w.SystemEvent[T]().Emit(evt)`) before a step to hand a system event to that step's systems. System events are cleared when the step ends, as at the end of a tick.
+
+**Snapshots.** Call `snap, err := w.Snapshot()` and `w2.Restore(snap)` to test snapshot/restore round-trips directly in a unit test.
 
 ## Outputs
 

@@ -17,58 +17,33 @@ import (
 
 func TestDSTGame(t *testing.T) {
 	cardinal.RunDST(t, func(w *cardinal.World) {
-		tags := w.RegisterComponent[gamecomponent.PlayerTag]()
-		positions := w.RegisterComponent[gamecomponent.Position]()
-		online := w.RegisterComponent[gamecomponent.OnlineStatus]()
+		w.RegisterComponent[gamecomponent.PlayerTag]()
+		w.RegisterComponent[gamecomponent.Position]()
+		w.RegisterComponent[gamecomponent.OnlineStatus]()
 
-		spawnCmd := w.RegisterCommand[gamecommand.PlayerSpawn]()
-		moveCmd := w.RegisterCommand[gamecommand.MovePlayer]()
-		leaveCmd := w.RegisterCommand[gamecommand.PlayerLeave]()
+		w.RegisterCommand[gamecommand.PlayerSpawn]()
+		w.RegisterCommand[gamecommand.MovePlayer]()
+		w.RegisterCommand[gamecommand.PlayerLeave]()
+		w.RegisterRemoteCommand[chatcommand.UserChat](otherworld.Chat())
 
-		spawnEvent := w.RegisterEvent[gameevent.PlayerSpawn]()
-		moveEvent := w.RegisterEvent[gameevent.PlayerMovement]()
-		departureEvent := w.RegisterEvent[gameevent.PlayerDeparture]()
+		w.RegisterEvent[gameevent.PlayerSpawn]()
+		w.RegisterEvent[gameevent.PlayerMovement]()
+		w.RegisterEvent[gameevent.PlayerDeparture]()
 
-		players := cardinal.Query3(tags, positions, online)
-
-		w.RegisterSystem(&gamesystem.PlayerSpawnSystem{
-			ChatWorld:   otherworld.Chat(),
-			Tags:        tags,
-			Positions:   positions,
-			Online:      online,
-			Commands:    spawnCmd,
-			PlayerSpawn: spawnEvent,
-		})
-		w.RegisterSystem(&gamesystem.MovePlayerSystem{
-			Players:        players,
-			Commands:       moveCmd,
-			PlayerSpawn:    spawnEvent,
-			PlayerMovement: moveEvent,
-		})
-		w.RegisterSystem(&gamesystem.PlayerLeaveSystem{
-			Players:         players,
-			Commands:        leaveCmd,
-			PlayerDeparture: departureEvent,
-		})
-		w.RegisterSystem(&gamesystem.OnlineStatusUpdater{
-			Players:         cardinal.Query2(online, tags),
-			PlayerDeparture: departureEvent,
-		})
+		w.RegisterSystem(&gamesystem.PlayerSpawnSystem{})
+		w.RegisterSystem(&gamesystem.MovePlayerSystem{})
+		w.RegisterSystem(&gamesystem.PlayerLeaveSystem{})
+		w.RegisterSystem(&gamesystem.OnlineStatusUpdater{})
 	}, nil)
 }
 
 func TestDSTChat(t *testing.T) {
 	cardinal.RunDST(t, func(w *cardinal.World) {
-		userTags := w.RegisterComponent[chatcomponent.UserTag]()
-		chats := w.RegisterComponent[chatcomponent.Chat]()
-		userChatCmd := w.RegisterCommand[chatcommand.UserChat]()
-		userChatEvent := w.RegisterEvent[chatevent.UserChat]()
+		w.RegisterComponent[chatcomponent.UserTag]()
+		w.RegisterComponent[chatcomponent.Chat]()
+		w.RegisterCommand[chatcommand.UserChat]()
+		w.RegisterEvent[chatevent.UserChat]()
 
-		w.RegisterSystem(&chatsystem.UserChatSystem{
-			UserTags:  userTags,
-			Chats:     chats,
-			Commands:  userChatCmd,
-			UserChats: userChatEvent,
-		})
+		w.RegisterSystem(&chatsystem.UserChatSystem{})
 	}, nil)
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/gob"
 	"testing"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
 	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/argus-labs/world-engine/pkg/testutils"
 )
@@ -200,7 +199,7 @@ func BenchmarkCardinal_Iteration_Mutate(b *testing.B) {
 }
 
 func newBenchWorld() *World {
-	w := &World{world: ecs.NewWorld()}
+	w := newBareWorld()
 	w.RegisterComponent[Position3D]()
 	w.RegisterComponent[Velocity3D]()
 	w.RegisterComponent[Health2]()

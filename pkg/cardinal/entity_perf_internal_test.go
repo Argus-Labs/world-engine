@@ -2,8 +2,6 @@ package cardinal
 
 import (
 	"testing"
-
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
 )
 
 type perfHandles struct {
@@ -368,7 +366,7 @@ type plainMapComp struct {
 
 func BenchmarkPlainGoCollectionsInComponent(b *testing.B) {
 	b.Run("SliceSetOne_256", func(b *testing.B) {
-		w := &World{world: ecs.NewWorld()}
+		w := newBareWorld()
 		comp := w.RegisterComponent[plainSliceComp]()
 		eid := w.Create()
 		comp.Set(eid, plainSliceComp{Items: make([]int, 256)})
@@ -382,7 +380,7 @@ func BenchmarkPlainGoCollectionsInComponent(b *testing.B) {
 	})
 
 	b.Run("MapSetExistingOne_256", func(b *testing.B) {
-		w := &World{world: ecs.NewWorld()}
+		w := newBareWorld()
 		comp := w.RegisterComponent[plainMapComp]()
 		eid := w.Create()
 
@@ -402,7 +400,7 @@ func BenchmarkPlainGoCollectionsInComponent(b *testing.B) {
 	})
 
 	b.Run("MapGetAll_4096", func(b *testing.B) {
-		w := &World{world: ecs.NewWorld()}
+		w := newBareWorld()
 		comp := w.RegisterComponent[plainMapComp]()
 		eid := w.Create()
 

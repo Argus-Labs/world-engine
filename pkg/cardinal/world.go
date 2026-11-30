@@ -14,11 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/command"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/event"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/introspect"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/schema"
+	"github.com/argus-labs/world-engine/pkg/assert"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	"github.com/argus-labs/world-engine/pkg/micro"
 	"github.com/argus-labs/world-engine/pkg/telemetry"
@@ -45,9 +41,12 @@ type registeredEventMeta struct {
 
 // World contains the game state and is the main Cardinal API.
 type World struct {
-	world           *ecs.World            // ECS state and systems
-	commands        command.Manager       // Commands for systems
-	events          event.Manager         // Events and event handlers
+	state           *ecsState             // Entity table and component stores
+	initialized     bool                  // True once Init systems have run; reset to false by resetECS
+	systems         [4][]systemMetadata   // Systems for each phase (PreUpdate, Update, PostUpdate, Init)
+	systemEvents    systemEventManager    // Intra-tick system event queues
+	commands        commandManager        // Commands for systems
+	events          eventManager          // Events and event handlers
 	address         *micro.ServiceAddress // NATS address
 	service         *service              // ConnectRPC client service
 	snapshotStorage snapshot.Storage      // Snapshot reader
@@ -59,11 +58,23 @@ type World struct {
 	tel             telemetry.Telemetry   // Logs and traces
 	metrics         *worldMetrics         // Tick, command and event metrics; nil records nothing
 
-	eventTypes map[reflect.Type]registeredEventMeta // Registered events, with static names and metric attrs
-	eventNames map[string]reflect.Type              // Static event wire name -> Go type (collision guard)
-	started    bool                                 // Set by init; Register* / AddSystem panic afterwards
+	eventTypes     map[reflect.Type]registeredEventMeta // Registered events, with static names and metric attrs
+	eventNames     map[string]reflect.Type              // Static event wire name -> Go type (collision guard)
+	commandSenders map[string]Senders                   // Optional sender policy per command name
+	rejectEvent    Event[CommandRejected]               // Registered lazily when any command declares Senders
+	remoteCommands map[reflect.Type]remoteCommandMeta   // Outgoing inter-shard commands registered for auto-wiring
+	started        bool                                 // Set by init; Register* / AddSystem panic afterwards
 
 	systemEventTap func(name string, payload any) // Sees each emitted system event; set only by TestWorld
+}
+
+// newBareWorld returns a minimal World with only ECS state and system events initialized, for
+// package-internal ECS unit tests that don't need telemetry, services, or snapshots.
+func newBareWorld() *World {
+	return &World{
+		state:        newECSState(),
+		systemEvents: newSystemEventManager(),
+	}
 }
 
 // NewWorld creates a game world with the specified options.
@@ -101,28 +112,24 @@ func NewWorld(opts WorldOptions) (*World, error) {
 	}
 
 	world := &World{
-		world:       ecs.NewWorld(),
-		commands:    command.NewManager(),
-		events:      event.NewManager(1024),
-		address:     micro.GetAddress(options.Project, options.ShardID),
-		currentTick: Tick{height: 0},
-		traceCtx:    context.Background(),
-		options:     options,
-		tel:         tel,
-		metrics:     metrics,
+		state:        newECSState(),
+		systemEvents: newSystemEventManager(),
+		commands:     newCommandManager(),
+		events:       newEventManager(1024),
+		address:      micro.GetAddress(options.Project, options.ShardID),
+		currentTick:  Tick{height: 0},
+		traceCtx:     context.Background(),
+		options:      options,
+		tel:          tel,
+		metrics:      metrics,
 	}
-
-	// Register components for introspection.
-	world.world.OnComponentRegister(func(name string, zero any) error {
-		return world.debug.register(introspect.Component, name, zero)
-	})
 
 	// Create the ConnectRPC client service.
 	world.service = newService(world, options.AuthMode, options.ArgusAuthURL)
 
 	// Connect event handlers to service publishers.
-	world.events.RegisterHandler(event.KindDefault, world.service.publishDefaultEvent)
-	world.events.RegisterHandler(event.KindInterShardCommand, world.service.publishInterShardCommand)
+	world.events.registerHandler(eventKindDefault, world.service.publishDefaultEvent)
+	world.events.registerHandler(eventKindInterShardCommand, world.service.publishInterShardCommand)
 
 	// Initialize snapshot storage.
 	switch options.SnapshotStorageType {
@@ -164,6 +171,68 @@ func NewWorld(opts WorldOptions) (*World, error) {
 	}
 
 	return world, nil
+}
+
+func (w *World) initECS() {
+	assert.That(!w.initialized, "initECS called when world is already initialized")
+
+	w.state.beginTick()
+	defer w.state.endTick()
+
+	for _, system := range w.systems[Init] {
+		system.fn()
+	}
+
+	w.initialized = true
+}
+
+func (w *World) tickECS() {
+	assert.That(w.initialized, "tickECS called before initialization")
+
+	w.state.beginTick()
+	defer w.state.endTick()
+	defer w.systemEvents.clear()
+
+	for _, phase := range []Phase{PreUpdate, Update, PostUpdate} {
+		for _, system := range w.systems[phase] {
+			system.fn()
+		}
+	}
+}
+
+func (w *World) resetECS() {
+	w.state.reset()
+	w.systemEvents.clear()
+	w.initialized = false
+}
+
+func (w *World) registerSystemFn(name string, phase Phase, fn func()) error {
+	switch phase {
+	case Init, PreUpdate, Update, PostUpdate:
+		assert.That(int(phase) < len(w.systems), "invalid system phase index")
+		w.systems[phase] = append(w.systems[phase], systemMetadata{name: name, fn: fn})
+	default:
+		return eris.Errorf("invalid system phase %d", phase)
+	}
+
+	return nil
+}
+
+func (w *World) schedules() []scheduleInfo {
+	out := make([]scheduleInfo, 4)
+	for phase := range 4 {
+		systems := make([]systemInfo, len(w.systems[phase]))
+		for i, sys := range w.systems[phase] {
+			systems[i] = systemInfo{
+				id:   i,
+				name: sys.name,
+			}
+		}
+
+		out[phase] = scheduleInfo{phase: Phase(phase), systems: systems}
+	}
+
+	return out
 }
 
 // StartGame runs the game until the process receives a stop signal.
@@ -261,6 +330,12 @@ func (w *World) run(ctx context.Context) error {
 	}
 }
 
+// Init runs Init-phase systems once and closes registration, enabling headless Tick calls without
+// StartGame (no NATS connection or ConnectRPC server). Call at most once before Tick.
+func (w *World) Init() {
+	w.init()
+}
+
 // init runs the init systems under a root span so their child spans have a parent. traceCtx is
 // restored by defer, as in Tick, so a recovered init panic or a nested run does not leave it on an
 // ended span.
@@ -274,12 +349,51 @@ func (w *World) init() {
 	defer func() { w.traceCtx = prevCtx }()
 
 	w.started = true // Closes registration before the first system runs; never reopened by reset.
-	w.world.Init()
+	w.initECS()
+}
+
+// Snapshot encodes the world's current ECS state and tick metadata into the standard snapshot
+// envelope format used by snapshot storage. Pass the returned bytes to World.Restore to restore
+// into the same or another world with matching registered components.
+func (w *World) Snapshot() ([]byte, error) {
+	state, err := w.state.toProto()
+	if err != nil {
+		return nil, eris.Wrap(err, "failed to serialize world state")
+	}
+
+	label := labelBeforeTickZero
+	if w.currentTick.height > 0 {
+		label = w.currentTick.height - 1
+	}
+
+	data, err := snapshot.Encode(label, w.currentTick.timestamp, state)
+	if err != nil {
+		return nil, eris.Wrap(err, "failed to encode snapshot")
+	}
+
+	return data, nil
+}
+
+// Restore replaces the world's ECS state and tick height from snapshot bytes produced by Snapshot
+// or snapshot storage. All component types in the snapshot must already be registered on w.
+func (w *World) Restore(data []byte) error {
+	snap, err := snapshot.Decode(data)
+	if err != nil {
+		return eris.Wrap(err, "refusing to restore snapshot")
+	}
+
+	if err := w.state.fromProto(snap.GetWorldState()); err != nil {
+		return eris.Wrap(err, "failed to restore world from snapshot")
+	}
+
+	w.currentTick.height = snap.GetTickHeight() + 1
+
+	return nil
 }
 
 // Tick advances the world by one step, running every PreUpdate, Update and PostUpdate system.
 func (w *World) Tick(timestamp time.Time) {
-	w.step(timestamp, w.world.Tick)
+	w.step(timestamp, w.tickECS)
 }
 
 // step is the frame around one tick. It drains commands, opens the tick span, calls run to advance
@@ -292,7 +406,7 @@ func (w *World) step(timestamp time.Time, run func()) {
 	start := time.Now()
 
 	// Drain before starting the span: links must be passed at start for a sampler to see them.
-	commands := w.commands.Drain()
+	commands := w.commands.drain()
 
 	// Link each drained command whose enqueuing request was sampled, up to maxCommandLinks. The
 	// cap is the tracer provider's resolved span link limit (OTEL_SPAN_LINK_COUNT_LIMIT, default
@@ -306,7 +420,7 @@ func (w *World) step(timestamp time.Time, run func()) {
 	var links []oteltrace.Link
 
 	for _, cmd := range commands {
-		if !cmd.Span.IsSampled() {
+		if !cmd.span.IsSampled() {
 			continue
 		}
 
@@ -314,8 +428,8 @@ func (w *World) step(timestamp time.Time, run func()) {
 			break
 		}
 
-		links = append(links, oteltrace.Link{SpanContext: cmd.Span, Attributes: []attribute.KeyValue{
-			attrCommandName.String(cmd.Name), attrCommandSender.String(cmd.Sender.ID())}})
+		links = append(links, oteltrace.Link{SpanContext: cmd.span, Attributes: []attribute.KeyValue{
+			attrCommandName.String(cmd.name), attrCommandSender.String(cmd.sender.id)}})
 	}
 
 	ctx, span := trace.New(context.Background(), spanTick,
@@ -331,10 +445,13 @@ func (w *World) step(timestamp time.Time, run func()) {
 	defer func() { w.traceCtx = prevCtx }()
 
 	for _, cmd := range commands {
-		w.metrics.countCommand(ctx, cmd.Name)
+		w.metrics.countCommand(ctx, cmd.name)
 	}
 
 	w.currentTick.timestamp = timestamp
+
+	// Enforce command sender policies before any system sees drained commands.
+	w.admitCommands()
 
 	// Advance the ECS world.
 	run()
@@ -373,7 +490,7 @@ func (w *World) dispatchEvents(ctx context.Context) {
 	ctx, span := trace.New(ctx, spanEventDispatch)
 	defer span.End()
 
-	if err := w.events.Dispatch(ctx); err != nil {
+	if err := w.events.dispatch(ctx); err != nil {
 		span.SetError(err)
 		w.tel.Logger.Warn().Err(err).Msg("errors encountered dispatching events")
 	}
@@ -389,7 +506,7 @@ func (w *World) dispatchEvents(ctx context.Context) {
 // world state can be labeled with the pre-increment height (persistState, the final shutdown
 // snapshot) rather than always reading w.currentTick.height.
 func (w *World) encodeSnapshot(tick uint64, timestamp time.Time) []byte {
-	state, err := w.world.ToProto()
+	state, err := w.state.toProto()
 	if err != nil {
 		panic(err)
 	}
@@ -426,7 +543,7 @@ func (w *World) restore(ctx context.Context) (err error) {
 		return eris.Wrap(err, "refusing to restore snapshot")
 	}
 
-	if err := w.world.FromProto(snap.GetWorldState()); err != nil {
+	if err := w.state.fromProto(snap.GetWorldState()); err != nil {
 		return eris.Wrap(err, "failed to restore world from snapshot")
 	}
 
@@ -476,7 +593,7 @@ func (w *World) shutdown() {
 
 func (w *World) reset() {
 	// Reset the ECS world.
-	w.world.Reset()
+	w.resetECS()
 
 	// Reset the tick before init so Init systems see the same clock as on a cold start.
 	w.currentTick.height = 0
@@ -485,8 +602,8 @@ func (w *World) reset() {
 	// Clear pending commands and events from before the reset. Init systems may
 	// Broadcast/SendTo client-facing events that must survive reset and be delivered
 	// on the next tick, matching cold-start behavior, so the clears run before init.
-	w.commands.Clear()
-	w.events.Clear()
+	w.commands.clear()
+	w.events.clear()
 
 	// Run initialization systems again.
 	w.init()
@@ -532,7 +649,12 @@ func (w *World) RegisterPlugin(plugin Plugin) {
 // -------------------------------------------------------------------------------------------------
 
 // RegisterSystem registers a system for the phase in opts (Update by default). Register the
-// components, commands, events, and system events a system uses before StartGame.
+// components, commands, events, and system events a system uses before RegisterSystem.
+//
+// Any zero-valued exported handle or query field on *S (Component, Singleton, Command, Event,
+// SystemEvent, EntityQuery, PairQuery, TripleQuery, QuadQuery) is populated automatically from w at
+// registration time; already-populated fields are preserved untouched. Query fields accept the
+// struct tag `cardinal:"exact"` to apply Exact(), and any field accepts `cardinal:"-"` to opt out.
 func (w *World) RegisterSystem(s System, opts ...SystemOption) {
 	if w.started {
 		panic(ErrWorldStarted)
@@ -543,6 +665,8 @@ func (w *World) RegisterSystem(s System, opts ...SystemOption) {
 	if v := reflect.ValueOf(s); s == nil || (v.Kind() == reflect.Pointer && v.IsNil()) {
 		panic(eris.Errorf("system %T is nil; register a constructed instance", s))
 	}
+
+	bindSystem(w, s)
 
 	cfg := systemConfig{phase: Update}
 	for _, opt := range opts {
@@ -560,7 +684,7 @@ func (w *World) RegisterSystem(s System, opts ...SystemOption) {
 	attrs := oteltrace.WithAttributes(attrSystemName.String(name), attrSystemHook.String(phaseName))
 	fn := func() { w.runSystemFn(name, attrs, s.Run) }
 
-	if err := w.world.RegisterSystem(name, cfg.phase, fn); err != nil {
+	if err := w.registerSystemFn(name, cfg.phase, fn); err != nil {
 		panic(eris.Wrapf(err, "error registering system"))
 	}
 }
@@ -591,7 +715,7 @@ func (w *World) AddSystem(fn func(*World), opts ...SystemOption) {
 	attrs := oteltrace.WithAttributes(attrSystemName.String(name), attrSystemHook.String(phaseName))
 	wrapped := func() { w.runSystemFn(name, attrs, fn) }
 
-	if err := w.world.RegisterSystem(name, cfg.phase, wrapped); err != nil {
+	if err := w.registerSystemFn(name, cfg.phase, wrapped); err != nil {
 		panic(eris.Wrapf(err, "error registering system"))
 	}
 }
@@ -634,6 +758,17 @@ func (w *World) Timestamp() time.Time {
 	return w.currentTick.timestamp
 }
 
+// TickInterval returns the configured duration between ticks (1 / TickRate).
+func (w *World) TickInterval() time.Duration {
+	return w.options.tickInterval()
+}
+
+// DeltaTime returns the configured tick interval in seconds (1 / TickRate).
+// Use DeltaTime instead of wall-clock deltas so simulation physics and cooldowns stay deterministic.
+func (w *World) DeltaTime() float64 {
+	return w.options.tickInterval().Seconds()
+}
+
 // Context returns the trace context of the running system. Spans started from it nest under the
 // system's span in the tick's trace:
 //
@@ -660,31 +795,59 @@ func (w *World) Logger() *zerolog.Logger {
 
 // RegisterCommand registers a command type before world startup and returns its typed Command[T]
 // handle. Registering the same type again returns the same handle.
+//
+// Pass FromPlayers or FromShards in senders to restrict who may send the command; when omitted (or
+// combined as FromPlayers|FromShards), both players and shards are accepted. When a sender policy
+// rejects a player command, Cardinal sends a CommandRejected event to that player before systems
+// run; rejected shard commands are logged and dropped.
+//
 // Implementing Named is optional; when omitted, T's bare Go type name is used on the wire (so
 // renaming the Go type renames the wire command unless Named is implemented). Registration panics
 // if T contains unserializable fields (chan, func, [unsafe.Pointer], interfaces, invalid map keys,
 // recursive mutable cycles, or broken custom codecs).
-func (w *World) RegisterCommand[T any]() Command[T] {
+func (w *World) RegisterCommand[T any](senders ...Senders) Command[T] {
 	if w.started {
 		panic(ErrWorldStarted)
 	}
 
-	name, err := schema.TypeName[T]()
+	name, err := typeName[T]()
 	if err != nil {
 		panic(eris.Wrapf(err, "failed to register command %T", *new(T)))
 	}
 
-	if err := ecs.ValidateType(reflect.TypeFor[T]()); err != nil {
+	if err := validateType(reflect.TypeFor[T]()); err != nil {
 		panic(eris.Wrapf(err, "failed to register command %s", name))
 	}
 
-	q, _, err := w.commands.RegisterTyped[T](name)
+	var allowed Senders
+	for _, s := range senders {
+		allowed |= s
+	}
+
+	if allowed != 0 {
+		if w.commandSenders == nil {
+			w.commandSenders = make(map[string]Senders)
+		}
+
+		if prev, declared := w.commandSenders[name]; declared && prev != allowed {
+			panic(eris.Errorf(
+				"command %s already registered with a different Senders policy (%d, not %d)", name, prev, allowed,
+			))
+		}
+
+		w.commandSenders[name] = allowed
+		if w.rejectEvent.world == nil {
+			w.rejectEvent = w.RegisterEvent[CommandRejected]()
+		}
+	}
+
+	q, _, err := w.commands.registerTyped[T](name)
 	if err != nil {
 		panic(eris.Wrapf(err, "failed to register command %s", name))
 	}
 
 	var zero T
-	if err := w.debug.register(introspect.Command, name, zero); err != nil {
+	if err := w.debug.register(introspectCommand, name, zero); err != nil {
 		panic(eris.Wrapf(err, "failed to register command to debug module %s", name))
 	}
 
@@ -694,16 +857,145 @@ func (w *World) RegisterCommand[T any]() Command[T] {
 	return Command[T]{q: q}
 }
 
+func (w *World) admitCommands() {
+	if len(w.commandSenders) == 0 {
+		return
+	}
+
+	type rejection struct {
+		cmd    commandRecord
+		reason Reason
+	}
+
+	var rejected []rejection
+
+	w.commands.retain(func(cmd commandRecord) bool {
+		policy := w.commandSenders[cmd.name]
+		if policy == 0 || policy == (FromPlayers|FromShards) {
+			return true
+		}
+
+		_, isPlayer := cmd.sender.player()
+
+		switch policy {
+		case FromPlayers:
+			if !isPlayer {
+				rejected = append(rejected, rejection{cmd: cmd, reason: PlayerOnly})
+				return false
+			}
+		case FromShards:
+			if isPlayer {
+				rejected = append(rejected, rejection{cmd: cmd, reason: ShardOnly})
+				return false
+			}
+		}
+
+		return true
+	})
+
+	for _, r := range rejected {
+		if player, ok := r.cmd.sender.player(); ok {
+			w.rejectEvent.SendTo(player, CommandRejected{Command: r.cmd.name, Reason: r.reason})
+			continue
+		}
+
+		w.tel.Logger.Warn().Str("command", r.cmd.name).Str("sender", r.cmd.sender.id).
+			Str("reason", string(r.reason)).Msg("rejected a command from another shard")
+	}
+}
+
+// RegisterRemoteCommand registers an outgoing inter-shard command type T addressed to shard to and
+// returns its typed RemoteCommand[T] handle. Type validation and wire-name resolution happen once
+// here instead of on every Send call. When T is registered for a single destination shard,
+// RemoteCommand[T] fields on System structs are auto-wired at RegisterSystem.
+func (w *World) RegisterRemoteCommand[T any](to OtherWorld) RemoteCommand[T] {
+	if w.started {
+		panic(ErrWorldStarted)
+	}
+
+	if to.ShardID == "" {
+		panic(eris.Errorf("failed to register remote command %T: target ShardID cannot be empty", *new(T)))
+	}
+
+	name, err := typeName[T]()
+	if err != nil {
+		panic(eris.Wrapf(err, "failed to register remote command %T", *new(T)))
+	}
+
+	typ := reflect.TypeFor[T]()
+	if err := validateType(typ); err != nil {
+		panic(eris.Wrapf(err, "failed to register remote command %s", name))
+	}
+
+	registerCodec[T]()
+
+	address := micro.GetAddress(to.Project, to.ShardID)
+
+	if w.remoteCommands == nil {
+		w.remoteCommands = make(map[reflect.Type]remoteCommandMeta)
+	}
+
+	if existing, exists := w.remoteCommands[typ]; exists {
+		if existing.to != to {
+			existing.ambiguous = true
+			w.remoteCommands[typ] = existing
+		}
+	} else {
+		w.remoteCommands[typ] = remoteCommandMeta{
+			to:      to,
+			address: address,
+			name:    name,
+		}
+	}
+
+	return RemoteCommand[T]{
+		world:   w,
+		to:      to,
+		address: address,
+		name:    name,
+		typ:     typ,
+	}
+}
+
+// RemoteCommand returns the typed handle for an outgoing inter-shard command type T registered
+// with RegisterRemoteCommand. It panics if T was not registered or if T was registered for more
+// than one destination shard (in which case pass the explicit handle returned by
+// RegisterRemoteCommand).
+func (w *World) RemoteCommand[T any]() RemoteCommand[T] {
+	typ := reflect.TypeFor[T]()
+
+	meta, ok := w.remoteCommands[typ]
+	if !ok {
+		panic(eris.Errorf("remote command %T is not registered; call RegisterRemoteCommand before StartGame", *new(T)))
+	}
+
+	if meta.ambiguous {
+		panic(eris.Errorf(
+			"remote command %T is registered for multiple destination shards; "+
+				"pass the handle returned by RegisterRemoteCommand explicitly",
+			*new(T),
+		))
+	}
+
+	return RemoteCommand[T]{
+		world:   w,
+		to:      meta.to,
+		address: meta.address,
+		name:    meta.name,
+		typ:     typ,
+	}
+}
+
 // Command returns the typed handle for an already-registered command type T. It panics if T was
 // not registered with RegisterCommand. Prefer capturing the handle returned by RegisterCommand at
 // wiring time rather than calling Command on hot paths.
 func (w *World) Command[T any]() Command[T] {
-	name, err := schema.TypeName[T]()
+	name, err := typeName[T]()
 	if err != nil {
 		panic(err)
 	}
 
-	q, err := w.commands.LookupTyped[T](name)
+	q, err := w.commands.lookupTyped[T](name)
 	if err != nil {
 		panic(err)
 	}
@@ -715,7 +1007,7 @@ func (w *World) Command[T any]() Command[T] {
 // at this call site so subsequent mutations to slices or maps in cmd cannot affect the wire payload
 // and unencodable payloads fail immediately.
 func (w *World) SendToShard(to OtherWorld, cmd any) {
-	name, err := schema.ValueName(cmd)
+	name, err := valueName(cmd)
 	if err != nil {
 		panic(eris.Wrapf(err, "SendToShard: invalid command %T", cmd))
 	}
@@ -725,19 +1017,19 @@ func (w *World) SendToShard(to OtherWorld, cmd any) {
 		return
 	}
 
-	data, err := schema.Serialize(cmd)
+	data, err := serializeValue(cmd)
 	if err != nil {
 		panic(fmt.Sprintf("encode %s: %v", name, err))
 	}
 
 	serviceAddress := micro.GetAddress(to.Project, to.ShardID)
-	w.events.Enqueue(event.Event{
-		Kind: event.KindInterShardCommand,
-		Payload: event.EncodedPayload{
-			Name:    name,
-			Data:    data,
-			Type:    reflect.TypeOf(cmd),
-			Address: serviceAddress,
+	w.events.enqueue(eventRecord{
+		kind: eventKindInterShardCommand,
+		payload: encodedEventPayload{
+			name:    name,
+			data:    data,
+			typ:     reflect.TypeOf(cmd),
+			address: serviceAddress,
 		},
 	})
 }
@@ -756,13 +1048,13 @@ func (w *World) RegisterEvent[T any]() Event[T] {
 		panic(ErrWorldStarted)
 	}
 
-	name, err := schema.EventTypeName[T]()
+	name, err := eventTypeName[T]()
 	if err != nil {
 		panic(eris.Wrapf(err, "failed to register event %T", *new(T)))
 	}
 
 	typ := reflect.TypeFor[T]()
-	if err := ecs.ValidateType(typ); err != nil {
+	if err := validateType(typ); err != nil {
 		panic(eris.Wrapf(err, "failed to register event %T", *new(T)))
 	}
 
@@ -782,10 +1074,10 @@ func (w *World) RegisterEvent[T any]() Event[T] {
 		}
 	}
 
-	schema.Register[T]()
+	registerCodec[T]()
 
 	var zero T
-	if err := w.debug.register(introspect.Event, name, zero); err != nil {
+	if err := w.debug.register(introspectEvent, name, zero); err != nil {
 		panic(eris.Wrapf(err, "failed to register event to debug module %s", name))
 	}
 
@@ -797,7 +1089,7 @@ func (w *World) RegisterEvent[T any]() Event[T] {
 		w.eventNames = make(map[string]reflect.Type)
 	}
 
-	_, isNamed := any(zero).(schema.Named)
+	_, isNamed := any(zero).(Named)
 	meta := registeredEventMeta{
 		name:        name,
 		attrs:       addOptions(attrEventType.String(fmt.Sprintf("%T", zero))),
@@ -850,7 +1142,12 @@ func (w *World) RegisterSystemEvent[T any]() SystemEvent[T] {
 		panic(ErrWorldStarted)
 	}
 
-	q, err := w.world.RegisterSystemEvent[T]()
+	name, err := typeName[T]()
+	if err != nil {
+		panic(eris.Wrapf(err, "failed to register system event %T", *new(T)))
+	}
+
+	q, _, err := w.systemEvents.register[T](name)
 	if err != nil {
 		panic(eris.Wrapf(err, "failed to register system event %T", *new(T)))
 	}
@@ -861,7 +1158,13 @@ func (w *World) RegisterSystemEvent[T any]() SystemEvent[T] {
 // SystemEvent returns the typed handle for an already-registered system event type T. It panics if
 // T was not registered with RegisterSystemEvent.
 func (w *World) SystemEvent[T any]() SystemEvent[T] {
-	q, err := w.world.SystemEventQueue[T]()
+	name, err := typeName[T]()
+	if err != nil {
+		panic(eris.Wrapf(err, "system event %T is not registered; call RegisterSystemEvent before StartGame",
+			*new(T)))
+	}
+
+	q, err := w.systemEvents.lookup[T](name)
 	if err != nil {
 		panic(eris.Wrapf(err, "system event %T is not registered; call RegisterSystemEvent before StartGame",
 			*new(T)))
@@ -897,9 +1200,19 @@ func (w *World) RegisterComponent[T any]() Component[T] {
 		panic(ErrWorldStarted)
 	}
 
-	store, err := w.world.RegisterComponent[T]()
+	name, err := typeName[T]()
 	if err != nil {
 		panic(eris.Wrapf(err, "failed to register component %T", *new(T)))
+	}
+
+	store, err := registerComponentStore[T](w.state, name)
+	if err != nil {
+		panic(eris.Wrapf(err, "failed to register component %T", *new(T)))
+	}
+
+	var zero T
+	if err := w.debug.register(introspectComponent, name, zero); err != nil {
+		panic(eris.Wrapf(err, "failed to register component %T to debug module", *new(T)))
 	}
 
 	return Component[T]{s: store}
@@ -909,7 +1222,12 @@ func (w *World) RegisterComponent[T any]() Component[T] {
 // not registered with RegisterComponent. This performs a registry lookup (allocating once), so
 // capture handles during world setup or once per system rather than per entity.
 func (w *World) Component[T any]() Component[T] {
-	store, err := w.world.Store[T]()
+	name, err := typeName[T]()
+	if err != nil {
+		panic(err)
+	}
+
+	store, err := lookupComponentStore[T](w.state, name)
 	if err != nil {
 		panic(err)
 	}
@@ -924,27 +1242,27 @@ func (w *World) Component[T any]() Component[T] {
 // Create allocates a new live entity with no components and returns its generational EntityID.
 // Attach components with each Component[T].Set(eid, value) handle.
 func (w *World) Create() EntityID {
-	return w.world.Create()
+	return w.state.newEntity()
 }
 
 // Alive reports whether eid currently refers to a live entity in this world. An ID kept past its
 // entity's destruction stays absent even if a later entity reuses the same index.
 func (w *World) Alive(eid EntityID) bool {
-	return w.world.Alive(eid)
+	return w.state.alive(eid)
 }
 
 // Destroy removes eid and all of its components from the world. It returns false if eid is already
 // absent.
 func (w *World) Destroy(eid EntityID) bool {
-	return w.world.Destroy(eid)
+	return w.state.removeEntity(eid)
 }
 
 // Entities returns an EntityQuery matching every live entity in this world. Chain With, Without,
 // or Exact to narrow the match.
 func (w *World) Entities() EntityQuery {
 	return EntityQuery{
-		world: w.world,
-		spec:  mustQuerySpec(w.world, nil, nil, false),
+		ws:    w.state,
+		spec:  mustQuerySpec(w.state, nil, nil, false),
 		valid: true,
 	}
 }

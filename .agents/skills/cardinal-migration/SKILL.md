@@ -5,13 +5,14 @@ description: Migrate a Cardinal game to the current world-engine API (typed Comp
 
 # Cardinal migration
 
-Port a game to the current world-engine Cardinal API. Every component, command, event, and
-system event is registered on the world before `StartGame` and returns a typed handle
-(`cardinal.Component[T]`, `cardinal.Command[T]`, `cardinal.Event[T]`, `cardinal.SystemEvent[T]`).
-Systems receive `w *cardinal.World` (via `w.RegisterSystem(&S{})` or `w.AddSystem(func(w *cardinal.World))`),
-create and destroy entities by `cardinal.EntityID` (`w.Create()`, `w.Destroy(id)`, `w.Alive(id)`),
-mutate components directly through `*T` pointers, and join components with `cardinal.Query` /
-`Query2` / `Query3` / `Query4`.
+Port a game to the current world-engine Cardinal API. Every component, singleton, command, event,
+and system event is registered on the world before `StartGame` and returns a typed handle
+(`cardinal.Component[T]`, `cardinal.Singleton[T]`, `cardinal.Command[T]`, `cardinal.Event[T]`,
+`cardinal.SystemEvent[T]`, `cardinal.RemoteCommand[T]`). Systems receive `w *cardinal.World` (via
+`w.RegisterSystem(&S{})` — which auto-wires zero-valued exported handle and query fields — or
+`w.AddSystem(func(w *cardinal.World))`), create and destroy entities by `cardinal.EntityID`
+(`w.Spawn(...)` / `w.Create()`, `w.Destroy(id)`, `w.Alive(id)`), mutate components directly through
+`*T` pointers, and join components with `cardinal.Query` / `Query2` / `Query3` / `Query4`.
 
 v1.0.0 and v1.0.1 are retracted (v1.0.1 is v0.17.1 plus the retraction).
 

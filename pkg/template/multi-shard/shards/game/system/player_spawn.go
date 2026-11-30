@@ -13,7 +13,7 @@ import (
 )
 
 type PlayerSpawnSystem struct {
-	ChatWorld   cardinal.OtherWorld
+	Chat        cardinal.RemoteCommand[chatcommand.UserChat]
 	Tags        cardinal.Component[component.PlayerTag]
 	Positions   cardinal.Component[component.Position]
 	Online      cardinal.Component[component.OnlineStatus]
@@ -46,10 +46,11 @@ func (s *PlayerSpawnSystem) Run(w *cardinal.World) {
 			continue
 		}
 
-		id := w.Create()
-		s.Tags.Set(id, component.PlayerTag{ArgusAuthID: payload.ArgusAuthID, ArgusAuthName: payload.ArgusAuthName})
-		s.Positions.Set(id, component.Position{X: int(payload.X), Y: int(payload.Y)})
-		s.Online.Set(id, component.OnlineStatus{Online: true, LastActive: w.Timestamp()})
+		id := w.Spawn(
+			s.Tags.With(component.PlayerTag{ArgusAuthID: payload.ArgusAuthID, ArgusAuthName: payload.ArgusAuthName}),
+			s.Positions.With(component.Position{X: int(payload.X), Y: int(payload.Y)}),
+			s.Online.With(component.OnlineStatus{Online: true, LastActive: w.Timestamp()}),
+		)
 
 		existing[payload.ArgusAuthID] = true
 
@@ -58,7 +59,7 @@ func (s *PlayerSpawnSystem) Run(w *cardinal.World) {
 			Msgf("Created player %s (id: %s)", payload.ArgusAuthName, payload.ArgusAuthID)
 
 		// Inform chat shard about the spawn
-		w.SendToShard(s.ChatWorld, chatcommand.UserChat{
+		s.Chat.Send(chatcommand.UserChat{
 			ArgusAuthID:   payload.ArgusAuthID,
 			ArgusAuthName: payload.ArgusAuthName,
 			Message:       fmt.Sprintf("%s joined at (%s)", payload.ArgusAuthName, w.Timestamp().Format(time.RFC3339)),

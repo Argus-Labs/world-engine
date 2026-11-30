@@ -2,10 +2,11 @@ package cardinal
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 	"sync"
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/command"
 	"github.com/argus-labs/world-engine/pkg/micro"
 	"github.com/argus-labs/world-engine/pkg/telemetry/trace"
 	iscv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/isc/v1"
@@ -16,6 +17,77 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// RemoteCommand is a typed, world-bound handle for sending command type T to another shard.
+// Obtain one from World.RegisterRemoteCommand or World.RemoteCommand, or declare a
+// RemoteCommand[T] field on a System struct to have it auto-wired at RegisterSystem.
+//
+// Validation and wire-name resolution happen once at registration time instead of on every send.
+type RemoteCommand[T any] struct {
+	world   *World
+	to      OtherWorld
+	address *micro.ServiceAddress
+	name    string
+	typ     reflect.Type
+}
+
+type remoteCommandMeta struct {
+	to        OtherWorld
+	address   *micro.ServiceAddress
+	name      string
+	ambiguous bool
+}
+
+// Name returns the command's registered wire name.
+func (r RemoteCommand[T]) Name() string {
+	if r.world == nil {
+		panicZeroHandle[T]("RemoteCommand")
+	}
+
+	return r.name
+}
+
+// To returns the target shard address bound to this handle.
+func (r RemoteCommand[T]) To() OtherWorld {
+	if r.world == nil {
+		panicZeroHandle[T]("RemoteCommand")
+	}
+
+	return r.to
+}
+
+// Send encodes cmd with MessagePack and enqueues it for delivery to the target shard at end of
+// tick. Subsequent mutations to slices or maps in cmd cannot affect the wire payload.
+func (r RemoteCommand[T]) Send(cmd T) {
+	if r.world == nil {
+		panicZeroHandle[T]("RemoteCommand")
+	}
+
+	data, err := serializeValue(cmd)
+	if err != nil {
+		panic(fmt.Sprintf("encode %s: %v", r.name, err))
+	}
+
+	r.world.events.enqueue(eventRecord{
+		kind: eventKindInterShardCommand,
+		payload: encodedEventPayload{
+			name:    r.name,
+			data:    data,
+			typ:     r.typ,
+			address: r.address,
+		},
+	})
+}
+
+func (r RemoteCommand[T]) bindFromWorld(w *World, tag string) any {
+	if r.world != nil {
+		return nil
+	}
+
+	rejectHandleTag(tag)
+
+	return w.RemoteCommand[T]()
+}
 
 const interShardSendTimeout = 10 * time.Second
 
@@ -34,7 +106,7 @@ const interShardSendTimeout = 10 * time.Second
 type interShard struct {
 	address *micro.ServiceAddress
 	client  *micro.Client
-	inbox   *command.Manager // Shared with client commands
+	inbox   *commandManager // Shared with client commands
 	log     zerolog.Logger
 	queued  []queuedCommand
 
@@ -57,7 +129,7 @@ type queuedCommand struct {
 }
 
 func newInterShard(
-	address *micro.ServiceAddress, client *micro.Client, inbox *command.Manager, log zerolog.Logger,
+	address *micro.ServiceAddress, client *micro.Client, inbox *commandManager, log zerolog.Logger,
 ) *interShard {
 	return &interShard{
 		address: address,
@@ -88,7 +160,7 @@ func (s *interShard) handle(ctx context.Context, cmd micro.Command) error {
 	oteltrace.SpanFromContext(ctx).SetAttributes(attrCommandName.String(cmd.Name))
 
 	received := &iscv1.Command{Name: cmd.Name, Address: s.address, Payload: cmd.Payload}
-	if err := s.inbox.Enqueue(ctx, received, command.ShardSender(cmd.From)); err != nil {
+	if err := s.inbox.enqueue(ctx, received, shardSender(cmd.From)); err != nil {
 		return status.Error(codes.InvalidArgument, eris.Wrap(err, "failed to enqueue command").Error())
 	}
 

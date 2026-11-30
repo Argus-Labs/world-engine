@@ -14,9 +14,7 @@ type GraveyardSystem struct {
 
 func (s *GraveyardSystem) Run(w *cardinal.World) {
 	for event := range s.PlayerDeaths.All() {
-		entity := w.Create()
-		s.Gravestones.Set(entity, component.Gravestone{Nickname: event.Nickname})
-
+		w.Spawn(s.Gravestones.With(component.Gravestone{Nickname: event.Nickname}))
 		w.Logger().Info().Msgf("Created grave stone for player %s", event.Nickname)
 	}
 }

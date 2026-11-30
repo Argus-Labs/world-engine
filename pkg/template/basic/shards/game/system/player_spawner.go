@@ -25,10 +25,10 @@ type CreatePlayerSystem struct {
 func (s *CreatePlayerSystem) Run(w *cardinal.World) {
 	for cmd := range s.Commands.All() {
 		command := cmd.Payload
-
-		entity := w.Create()
-		s.Tags.Set(entity, component.PlayerTag{Nickname: command.Nickname})
-		s.Health.Set(entity, component.Health{HP: 100})
+		entity := w.Spawn(
+			s.Tags.With(component.PlayerTag{Nickname: command.Nickname}),
+			s.Health.With(component.Health{HP: 100}),
+		)
 
 		s.NewPlayer.Broadcast(event.NewPlayer{Nickname: command.Nickname})
 		w.Logger().Info().Uint64("entity", uint64(entity)).Str("sender", cmd.Sender()).

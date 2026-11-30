@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/command"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/event"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	"github.com/argus-labs/world-engine/pkg/micro"
 	"github.com/argus-labs/world-engine/pkg/testutils"
@@ -200,15 +198,15 @@ func TestTickLinksCommandsAndTracesEvents(t *testing.T) {
 
 	// Enqueue a command the way the ConnectRPC handler does: under the request's span.
 	requestCtx, requestSpan := otel.Tracer("test").Start(context.Background(), "request")
-	require.NoError(t, w.commands.Enqueue(requestCtx, &iscv1.Command{
+	require.NoError(t, w.commands.enqueue(requestCtx, &iscv1.Command{
 		Name:    testutils.SimpleCommand{}.Name(),
 		Address: w.address,
 		Payload: testutils.SimpleCommand{Value: 7}.MarshalWire(),
-	}, command.PlayerSender("player-1")))
+	}, playerSender("player-1")))
 	requestSpan.End()
 
-	w.events.Enqueue(
-		event.Event{Kind: event.KindDefault, Payload: testutils.SimpleEvent{Value: 1}, Recipient: "player-1"},
+	w.events.enqueue(
+		eventRecord{kind: eventKindDefault, payload: testutils.SimpleEvent{Value: 1}, recipient: "player-1"},
 	)
 	exporter.Reset()
 
@@ -258,11 +256,11 @@ func TestTickSkipsLinksToUnsampledRequests(t *testing.T) {
 	requestCtx, requestSpan := dropped.Tracer("test").Start(context.Background(), "request")
 	require.True(t, requestSpan.SpanContext().IsValid())
 	require.False(t, requestSpan.SpanContext().IsSampled())
-	require.NoError(t, w.commands.Enqueue(requestCtx, &iscv1.Command{
+	require.NoError(t, w.commands.enqueue(requestCtx, &iscv1.Command{
 		Name:    testutils.SimpleCommand{}.Name(),
 		Address: w.address,
 		Payload: testutils.SimpleCommand{Value: 7}.MarshalWire(),
-	}, command.PlayerSender("player-1")))
+	}, playerSender("player-1")))
 	requestSpan.End()
 	exporter.Reset()
 
@@ -288,12 +286,12 @@ func TestInterShardCommandPropagatesTrace(t *testing.T) {
 	exporter := newRecordingTracer(t)
 
 	payload := testutils.SimpleCommand{Value: prng.IntN(1_000_000)}
-	require.NoError(t, fixtureA.svc.publishInterShardCommand(context.Background(), event.Event{
-		Kind: event.KindInterShardCommand,
-		Payload: event.EncodedPayload{
-			Name:    payload.Name(),
-			Address: fixtureB.world.address,
-			Data:    payload.MarshalWire(),
+	require.NoError(t, fixtureA.svc.publishInterShardCommand(context.Background(), eventRecord{
+		kind: eventKindInterShardCommand,
+		payload: encodedEventPayload{
+			name:    payload.Name(),
+			address: fixtureB.world.address,
+			data:    payload.MarshalWire(),
 		},
 	}))
 	fixtureA.svc.drainInterShardCommands() // what the tick does after dispatch
@@ -311,8 +309,8 @@ func TestInterShardCommandPropagatesTrace(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond, "missing inter-shard send span")
 	require.Contains(t, send.Attributes, attrCommandTarget.String(micro.String(fixtureB.world.address)))
 
-	require.True(t, cmds[0].Span.IsValid(), "command lost its trace context crossing NATS")
-	require.Equal(t, send.SpanContext.TraceID(), cmds[0].Span.TraceID())
+	require.True(t, cmds[0].span.IsValid(), "command lost its trace context crossing NATS")
+	require.Equal(t, send.SpanContext.TraceID(), cmds[0].span.TraceID())
 }
 
 type unencodableEvent struct {
@@ -327,8 +325,8 @@ func TestEventPublishSpanRecordsError(t *testing.T) {
 	fixture := newServiceFixture(t, prng, false)
 	exporter := newRecordingTracer(t)
 
-	err := fixture.svc.publishDefaultEvent(context.Background(), event.Event{
-		Kind: event.KindDefault, Payload: unencodableEvent{}, Recipient: "player-1",
+	err := fixture.svc.publishDefaultEvent(context.Background(), eventRecord{
+		kind: eventKindDefault, payload: unencodableEvent{}, recipient: "player-1",
 	})
 	require.ErrorContains(t, err, "failed to encode event")
 
@@ -371,11 +369,11 @@ func TestTickCapsCommandLinks(t *testing.T) {
 
 	requestCtx, requestSpan := otel.Tracer("test").Start(context.Background(), "request")
 	for i := range total {
-		require.NoError(t, w.commands.Enqueue(requestCtx, &iscv1.Command{
+		require.NoError(t, w.commands.enqueue(requestCtx, &iscv1.Command{
 			Name:    testutils.SimpleCommand{}.Name(),
 			Address: w.address,
 			Payload: testutils.SimpleCommand{Value: i}.MarshalWire(),
-		}, command.PlayerSender("player-1")))
+		}, playerSender("player-1")))
 	}
 
 	requestSpan.End()
@@ -404,11 +402,11 @@ func enqueueDistinctSampledCommands(t *testing.T, w *World, n int) []oteltrace.S
 		ctx, span := tr.Start(context.Background(), "request")
 		scs[i] = span.SpanContext()
 		require.True(t, scs[i].IsSampled(), "request span must be sampled so it produces a link")
-		require.NoError(t, w.commands.Enqueue(ctx, &iscv1.Command{
+		require.NoError(t, w.commands.enqueue(ctx, &iscv1.Command{
 			Name:    testutils.SimpleCommand{}.Name(),
 			Address: w.address,
 			Payload: testutils.SimpleCommand{Value: i}.MarshalWire(),
-		}, command.PlayerSender("player-1")))
+		}, playerSender("player-1")))
 		span.End()
 	}
 

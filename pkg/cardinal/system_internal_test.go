@@ -4,10 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/command"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/event"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/schema"
 	"github.com/argus-labs/world-engine/pkg/testutils"
 	iscv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/isc/v1"
 	microv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/micro/v1"
@@ -22,15 +18,15 @@ import (
 func TestRegisterSystem_RunsCallerOwnedInstance(t *testing.T) {
 	t.Parallel()
 
-	w := &World{world: ecs.NewWorld()}
+	w := newBareWorld()
 	count := 7
 	system := &privateStateSystem{dependency: &count, scratch: []int{3}}
 	w.RegisterSystem(system)
 
-	w.world.Init()
+	w.initECS()
 	require.Equal(t, 7, count)
-	w.world.Tick()
-	w.world.Tick()
+	w.tickECS()
+	w.tickECS()
 
 	require.Equal(t, 9, count)
 	require.Equal(t, []int{3, 8, 9}, system.scratch)
@@ -58,13 +54,13 @@ func TestRegisterSystem_RunReceivesItsWorld(t *testing.T) {
 	aSecond.Set(second.Create(), testutils.ComponentA{X: 3})
 	enqueueCommand(t, first, testutils.SimpleCommand{Value: 11}, "first")
 	enqueueCommand(t, second, testutils.SimpleCommand{Value: 22}, "second")
-	first.commands.Drain()
-	second.commands.Drain()
+	first.commands.drain()
+	second.commands.drain()
 
-	first.world.Init()
-	second.world.Init()
-	first.world.Tick()
-	second.world.Tick()
+	first.initECS()
+	second.initECS()
+	first.tickECS()
+	second.tickECS()
 
 	require.Len(t, system.worlds, 2)
 	require.Same(t, first, system.worlds[0])
@@ -78,13 +74,13 @@ func TestRegisterSystem_RunReceivesItsWorld(t *testing.T) {
 func TestRegisterSystem_AllowsDistinctInstancesOfSameType(t *testing.T) {
 	t.Parallel()
 
-	w := &World{world: ecs.NewWorld()}
+	w := newBareWorld()
 	firstCount, secondCount := 10, 20
 	w.RegisterSystem(&privateStateSystem{dependency: &firstCount})
 	w.RegisterSystem(&privateStateSystem{dependency: &secondCount})
 
-	w.world.Init()
-	w.world.Tick()
+	w.initECS()
+	w.tickECS()
 	require.Equal(t, 11, firstCount)
 	require.Equal(t, 21, secondCount)
 }
@@ -95,7 +91,7 @@ func TestRegisterSystem_AllowsDistinctInstancesOfSameType(t *testing.T) {
 func TestRegisterSystem_RejectsNil(t *testing.T) {
 	t.Parallel()
 
-	w := &World{world: ecs.NewWorld()}
+	w := newBareWorld()
 
 	require.Panics(t, func() { w.RegisterSystem(nil) })
 	require.Panics(t, func() { w.AddSystem(nil) })
@@ -109,7 +105,7 @@ func TestRegisterSystem_RejectsNil(t *testing.T) {
 func TestRegisterSystem_InitHookAndAddSystem(t *testing.T) {
 	t.Parallel()
 
-	w := &World{world: ecs.NewWorld()}
+	w := newBareWorld()
 	count := 0
 	system := &privateStateSystem{dependency: &count}
 	w.RegisterSystem(system, WithPhase(Init))
@@ -118,9 +114,9 @@ func TestRegisterSystem_InitHookAndAddSystem(t *testing.T) {
 
 	w.AddSystem(func(*World) { ticks++ })
 
-	w.world.Init()
-	w.world.Tick()
-	w.world.Tick()
+	w.initECS()
+	w.tickECS()
+	w.tickECS()
 
 	require.Equal(t, 1, count)
 	require.Equal(t, []int{1}, system.scratch)
@@ -145,7 +141,7 @@ func TestRegister_RejectsAfterStart(t *testing.T) {
 		t.Run(kind+" after start", func(t *testing.T) {
 			t.Parallel()
 
-			w := &World{world: ecs.NewWorld()}
+			w := newBareWorld()
 			w.init()
 			require.PanicsWithError(t, ErrWorldStarted.Error(), func() { register(w) })
 		})
@@ -154,7 +150,7 @@ func TestRegister_RejectsAfterStart(t *testing.T) {
 	t.Run("inside an init system", func(t *testing.T) {
 		t.Parallel()
 
-		w := &World{world: ecs.NewWorld()}
+		w := newBareWorld()
 		w.RegisterSystem(registeringSystem{}, WithPhase(Init))
 		require.PanicsWithError(t, ErrWorldStarted.Error(), w.init)
 	})
@@ -162,10 +158,10 @@ func TestRegister_RejectsAfterStart(t *testing.T) {
 	t.Run("inside an update system", func(t *testing.T) {
 		t.Parallel()
 
-		w := &World{world: ecs.NewWorld()}
+		w := newBareWorld()
 		w.RegisterSystem(registeringSystem{})
 		w.init()
-		require.PanicsWithError(t, ErrWorldStarted.Error(), w.world.Tick)
+		require.PanicsWithError(t, ErrWorldStarted.Error(), w.tickECS)
 	})
 }
 
@@ -239,13 +235,13 @@ func TestCommands_Smoke(t *testing.T) {
 		count := prng.IntN(100)
 		model := make([]testutils.SimpleCommand, count)
 
-		senders := make([]command.Sender, count)
+		senders := make([]commandSender, count)
 		for i := range count {
 			model[i] = testutils.SimpleCommand{Value: prng.IntN(1_000_000)}
 
-			senders[i] = command.PlayerSender(testutils.RandString(prng, 8))
+			senders[i] = playerSender(testutils.RandString(prng, 8))
 			if testutils.RandBool(prng) {
-				senders[i] = command.ShardSender(RandServiceAddress(prng))
+				senders[i] = shardSender(RandServiceAddress(prng))
 			}
 		}
 
@@ -253,7 +249,7 @@ func TestCommands_Smoke(t *testing.T) {
 			enqueueCommandFrom(t, w, cmd, senders[i])
 		}
 
-		w.commands.Drain()
+		w.commands.drain()
 		assert.Equal(t, len(model), cmds.Len())
 
 		var results []CommandContext[testutils.SimpleCommand]
@@ -274,7 +270,7 @@ func TestCommands_Smoke(t *testing.T) {
 
 		w := newCommandWorld(t)
 		cmds := w.Command[testutils.SimpleCommand]()
-		w.commands.Drain()
+		w.commands.drain()
 
 		count := 0
 		for range cmds.All() {
@@ -294,7 +290,7 @@ func TestCommands_Smoke(t *testing.T) {
 			enqueueCommand(t, w, testutils.SimpleCommand{Value: i}, "player")
 		}
 
-		w.commands.Drain()
+		w.commands.drain()
 
 		count := 0
 		for range cmds.All() {
@@ -312,7 +308,7 @@ func TestCommands_Smoke(t *testing.T) {
 		cmds := w.RegisterCommand[testutils.SimpleCommand]()
 
 		enqueueCommand(t, w, testutils.SimpleCommand{Value: 1}, "player")
-		w.commands.Drain()
+		w.commands.drain()
 
 		count := 0
 		for range cmds.All() {
@@ -325,7 +321,7 @@ func TestCommands_Smoke(t *testing.T) {
 	t.Run("unregistered command lookup panics", func(t *testing.T) {
 		t.Parallel()
 
-		w := &World{world: ecs.NewWorld(), commands: command.NewManager()}
+		w := &World{state: newECSState(), systemEvents: newSystemEventManager(), commands: newCommandManager()}
 
 		require.Panics(t, func() { w.Command[testutils.SimpleCommand]() })
 	})
@@ -336,7 +332,7 @@ func TestCommands_Smoke(t *testing.T) {
 		w := newCommandWorld(t)
 		cmds := w.Command[testutils.SimpleCommand]()
 		enqueueCommand(t, w, testutils.SimpleCommand{Value: 42}, "player")
-		w.commands.Drain()
+		w.commands.drain()
 
 		require.Panics(t, func() { w.RegisterCommand[impostorCommand]() })
 		require.Panics(t, func() { w.Command[impostorCommand]() })
@@ -350,19 +346,15 @@ func TestCommands_Smoke(t *testing.T) {
 	})
 }
 
-// impostorCommand is a different payload type that shares SimpleCommand's name.
-type impostorCommand struct{ Value int }
-
-func (impostorCommand) Name() string { return testutils.SimpleCommand{}.Name() }
-
 // newCommandWorld returns a world with the command manager and service wired, and SimpleCommand
 // registered.
 func newCommandWorld(t *testing.T) *World {
 	t.Helper()
 
 	w := &World{
-		world:    ecs.NewWorld(),
-		commands: command.NewManager(),
+		state:        newECSState(),
+		systemEvents: newSystemEventManager(),
+		commands:     newCommandManager(),
 	}
 	w.service = newService(w, AuthModeDev, "")
 	w.RegisterCommand[testutils.SimpleCommand]()
@@ -372,16 +364,16 @@ func newCommandWorld(t *testing.T) *World {
 
 // enqueueCommand is a helper that marshals a command payload through its wire layer and enqueues it
 // from player.
-func enqueueCommand(t *testing.T, w *World, payload command.Payload, player string) {
+func enqueueCommand(t *testing.T, w *World, payload Named, player string) {
 	t.Helper()
-	enqueueCommandFrom(t, w, payload, command.PlayerSender(player))
+	enqueueCommandFrom(t, w, payload, playerSender(player))
 }
 
 // enqueueCommandFrom is enqueueCommand for any sender.
-func enqueueCommandFrom(t *testing.T, w *World, payload command.Payload, sender command.Sender) {
+func enqueueCommandFrom(t *testing.T, w *World, payload Named, sender commandSender) {
 	t.Helper()
 
-	bytes, err := schema.Serialize(payload)
+	bytes, err := serializeValue(payload)
 	require.NoError(t, err)
 	require.NotNil(t, bytes)
 
@@ -391,7 +383,7 @@ func enqueueCommandFrom(t *testing.T, w *World, payload command.Payload, sender 
 		Payload: bytes,
 	}
 
-	err = w.commands.Enqueue(context.Background(), cmdpb, sender)
+	err = w.commands.enqueue(context.Background(), cmdpb, sender)
 	require.NoError(t, err)
 }
 
@@ -422,13 +414,13 @@ func TestEvents_Smoke(t *testing.T) {
 		assert.Len(t, collected, len(model), "completeness: expected %d events, got %d", len(model), len(collected))
 
 		for i, evt := range collected {
-			ep, ok := evt.Payload.(event.EncodedPayload)
+			ep, ok := evt.payload.(encodedEventPayload)
 			require.True(t, ok, "event payload type mismatch at index %d", i)
 
 			var decoded testutils.SimpleEvent
-			require.NoError(t, schema.Deserialize(ep.Data, &decoded))
+			require.NoError(t, deserializeValue(ep.data, &decoded))
 			assert.Equal(t, model[i], decoded, "round-trip integrity: event mismatch at index %d", i)
-			assert.Empty(t, evt.Recipient, "broadcast events have no recipient")
+			assert.Empty(t, evt.recipient, "broadcast events have no recipient")
 		}
 	})
 
@@ -441,13 +433,13 @@ func TestEvents_Smoke(t *testing.T) {
 		collected := dispatchEvents(t, w)
 		require.Len(t, collected, 1)
 
-		ep, ok := collected[0].Payload.(event.EncodedPayload)
+		ep, ok := collected[0].payload.(encodedEventPayload)
 		require.True(t, ok)
 
 		var decoded testutils.SimpleEvent
-		require.NoError(t, schema.Deserialize(ep.Data, &decoded))
+		require.NoError(t, deserializeValue(ep.data, &decoded))
 		assert.Equal(t, testutils.SimpleEvent{Value: 7}, decoded)
-		assert.Equal(t, "player", collected[0].Recipient)
+		assert.Equal(t, "player", collected[0].recipient)
 	})
 
 	t.Run("emit empty", func(t *testing.T) {
@@ -469,7 +461,7 @@ func TestEvents_Smoke(t *testing.T) {
 	t.Run("unregistered event lookup panics", func(t *testing.T) {
 		t.Parallel()
 
-		w := &World{events: event.NewManager(1024)}
+		w := &World{events: newEventManager(1024)}
 
 		require.Panics(t, func() { w.Event[testutils.SimpleEvent]() })
 
@@ -484,23 +476,23 @@ func TestEvents_Smoke(t *testing.T) {
 func newEventWorld(t *testing.T) (*World, Event[testutils.SimpleEvent]) {
 	t.Helper()
 
-	w := &World{events: event.NewManager(1024)}
+	w := &World{events: newEventManager(1024)}
 	events := w.RegisterEvent[testutils.SimpleEvent]()
 
 	return w, events
 }
 
 // dispatchEvents runs the world's default event handlers and returns every event they received.
-func dispatchEvents(t *testing.T, w *World) []event.Event {
+func dispatchEvents(t *testing.T, w *World) []eventRecord {
 	t.Helper()
 
-	var collected []event.Event
+	var collected []eventRecord
 
-	w.events.RegisterHandler(event.KindDefault, func(_ context.Context, evt event.Event) error {
+	w.events.registerHandler(eventKindDefault, func(_ context.Context, evt eventRecord) error {
 		collected = append(collected, evt)
 		return nil
 	})
-	require.NoError(t, w.events.Dispatch(context.Background()))
+	require.NoError(t, w.events.dispatch(context.Background()))
 
 	return collected
 }
@@ -592,7 +584,7 @@ func TestSystemEvents_Smoke(t *testing.T) {
 	t.Run("unregistered system event lookup panics", func(t *testing.T) {
 		t.Parallel()
 
-		w := &World{world: ecs.NewWorld()}
+		w := newBareWorld()
 
 		require.Panics(t, func() { w.SystemEvent[testutils.SimpleSystemEvent]() })
 
@@ -610,7 +602,7 @@ func TestSystemEvents_Smoke(t *testing.T) {
 func newSystemEventWorld(t *testing.T) (*World, SystemEvent[testutils.SimpleSystemEvent]) {
 	t.Helper()
 
-	w := &World{world: ecs.NewWorld()}
+	w := newBareWorld()
 	se := w.RegisterSystemEvent[testutils.SimpleSystemEvent]()
 
 	return w, se
@@ -754,7 +746,7 @@ func (f *queryFixture) createSingle() EntityID {
 func newQueryFixture(t *testing.T) *queryFixture {
 	t.Helper()
 
-	w := &World{world: ecs.NewWorld()}
+	w := newBareWorld()
 	a := w.RegisterComponent[testutils.ComponentA]()
 	b := w.RegisterComponent[testutils.ComponentB]()
 

@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/command"
 	"github.com/argus-labs/world-engine/pkg/micro"
 	"github.com/argus-labs/world-engine/pkg/telemetry"
 	"github.com/argus-labs/world-engine/pkg/testutils"
@@ -40,13 +39,13 @@ func TestInterShard_StopSendsDrainedInOrder(t *testing.T) {
 	link.stop(context.Background())
 
 	// stop returned only after B accepted every send, so one drain sees them all.
-	fixtureB.world.commands.Drain()
-	cmds, err := fixtureB.world.commands.Get(fixtureB.commandID)
+	fixtureB.world.commands.drain()
+	cmds, err := fixtureB.world.commands.get(fixtureB.commandID)
 	require.NoError(t, err)
 	require.Len(t, cmds, ticks*perTick)
 
 	for i, cmd := range cmds {
-		assert.Equal(t, testutils.SimpleCommand{Value: i}, cmd.Payload)
+		assert.Equal(t, testutils.SimpleCommand{Value: i}, cmd.payload)
 	}
 }
 
@@ -103,11 +102,11 @@ func TestInterShard_HungTargetIsolated(t *testing.T) {
 		t.Fatal("hung target never received a command")
 	}
 
-	var got []command.Command
+	var got []commandRecord
 
 	require.Eventually(t, func() bool {
-		fixtureB.world.commands.Drain()
-		cmds, err := fixtureB.world.commands.Get(fixtureB.commandID)
+		fixtureB.world.commands.drain()
+		cmds, err := fixtureB.world.commands.get(fixtureB.commandID)
 		require.NoError(t, err)
 
 		got = append(got, cmds...)
@@ -116,7 +115,7 @@ func TestInterShard_HungTargetIsolated(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond)
 
 	for i, cmd := range got {
-		assert.Equal(t, testutils.SimpleCommand{Value: i}, cmd.Payload)
+		assert.Equal(t, testutils.SimpleCommand{Value: i}, cmd.payload)
 	}
 }
 
@@ -144,7 +143,7 @@ func TestInterShard_SenderExitsWhenIdle(t *testing.T) {
 		link.drain()
 
 		cmds := awaitCommands(t, fixtureB)
-		assert.Equal(t, testutils.SimpleCommand{Value: round}, cmds[0].Payload)
+		assert.Equal(t, testutils.SimpleCommand{Value: round}, cmds[0].payload)
 		require.Eventually(t, func() bool { return senders() == 0 }, 5*time.Second, 10*time.Millisecond)
 	}
 }

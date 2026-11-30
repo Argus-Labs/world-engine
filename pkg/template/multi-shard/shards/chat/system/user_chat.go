@@ -20,16 +20,16 @@ func (s *UserChatSystem) Run(w *cardinal.World) {
 		payload := cmd.Payload
 
 		timestamp := w.Timestamp()
-
-		id := w.Create()
-		s.UserTags.Set(id, component.UserTag{
-			ArgusAuthID:   payload.ArgusAuthID,
-			ArgusAuthName: payload.ArgusAuthName,
-		})
-		s.Chats.Set(id, component.Chat{
-			Message:   payload.Message,
-			Timestamp: timestamp,
-		})
+		id := w.Spawn(
+			s.UserTags.With(component.UserTag{
+				ArgusAuthID:   payload.ArgusAuthID,
+				ArgusAuthName: payload.ArgusAuthName,
+			}),
+			s.Chats.With(component.Chat{
+				Message:   payload.Message,
+				Timestamp: timestamp,
+			}),
+		)
 
 		w.Logger().Info().
 			Uint64("entity", uint64(id)).

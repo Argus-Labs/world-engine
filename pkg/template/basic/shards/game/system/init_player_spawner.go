@@ -16,10 +16,10 @@ type PlayerSpawnerSystem struct {
 func (s *PlayerSpawnerSystem) Run(w *cardinal.World) {
 	for i := range 10 {
 		name := fmt.Sprintf("default-%d", i)
-
-		entity := w.Create()
-		s.Tags.Set(entity, component.PlayerTag{Nickname: name})
-		s.Health.Set(entity, component.Health{HP: 100})
+		entity := w.Spawn(
+			s.Tags.With(component.PlayerTag{Nickname: name}),
+			s.Health.With(component.Health{HP: 100}),
+		)
 
 		w.Logger().Info().Uint64("entity", uint64(entity)).Msgf("Created player %s", name)
 	}

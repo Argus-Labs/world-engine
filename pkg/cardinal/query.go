@@ -4,15 +4,14 @@ import (
 	"iter"
 	"slices"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
 	"github.com/rotisserie/eris"
 )
 
 var (
 	// ErrSingleNoResult is returned by Single when no entity matches.
-	ErrSingleNoResult = ecs.ErrSingleNoResult
+	ErrSingleNoResult = eris.New("expected exactly 1 result, got 0")
 	// ErrSingleMultipleResult is returned by Single when more than one entity matches.
-	ErrSingleMultipleResult = ecs.ErrSingleMultipleResult
+	ErrSingleMultipleResult = eris.New("expected exactly 1 result, got more than 1")
 )
 
 // Pair holds mutable component pointers yielded by PairQuery.All.
@@ -21,12 +20,22 @@ type Pair[A, B any] struct {
 	B *B
 }
 
+// Unpack returns the pair's component pointers for ergonomic named destructuring inside loops:
+//
+//	for id, p := range players.All() {
+//	    tag, hp := p.Unpack()
+//	}
+func (p Pair[A, B]) Unpack() (*A, *B) { return p.A, p.B }
+
 // Triple holds mutable component pointers yielded by TripleQuery.All.
 type Triple[A, B, C any] struct {
 	A *A
 	B *B
 	C *C
 }
+
+// Unpack returns the triple's component pointers for ergonomic named destructuring inside loops.
+func (t Triple[A, B, C]) Unpack() (*A, *B, *C) { return t.A, t.B, t.C }
 
 // Quad holds mutable component pointers yielded by QuadQuery.All.
 type Quad[A, B, C, D any] struct {
@@ -36,13 +45,16 @@ type Quad[A, B, C, D any] struct {
 	D *D
 }
 
+// Unpack returns the quad's component pointers for ergonomic named destructuring inside loops.
+func (q Quad[A, B, C, D]) Unpack() (*A, *B, *C, *D) { return q.A, q.B, q.C, q.D }
+
 //go:noinline
 func panicZeroQuery(kind, constructor string) {
 	panic(eris.Errorf("cardinal: zero %s; construct with %s", kind, constructor))
 }
 
-func unwrapStores(components []AnyComponent) []ecs.AnyStore {
-	stores := make([]ecs.AnyStore, len(components))
+func unwrapStores(components []AnyComponent) []anyComponentStore {
+	stores := make([]anyComponentStore, len(components))
 	for i, c := range components {
 		if c != nil {
 			stores[i] = c.store()
@@ -52,8 +64,8 @@ func unwrapStores(components []AnyComponent) []ecs.AnyStore {
 	return stores
 }
 
-func mustQuerySpec(w *ecs.World, include, exclude []ecs.AnyStore, exact bool) ecs.QuerySpec {
-	spec, err := ecs.NewQuerySpec(w, include, exclude, exact)
+func mustQuerySpec(ws *ecsState, include, exclude []anyComponentStore, exact bool) querySpec {
+	spec, err := newQuerySpec(ws, include, exclude, exact)
 	if err != nil {
 		panic(err)
 	}
@@ -69,11 +81,11 @@ func mustQuerySpec(w *ecs.World, include, exclude []ecs.AnyStore, exact bool) ec
 // Construct one with Query(c1, c2, ...) or w.Entities(). Modifier methods (With, Without, Exact)
 // return a new EntityQuery without mutating the receiver.
 type EntityQuery struct {
-	world   *ecs.World
-	include []ecs.AnyStore
-	exclude []ecs.AnyStore
+	ws      *ecsState
+	include []anyComponentStore
+	exclude []anyComponentStore
 	exact   bool
-	spec    ecs.QuerySpec
+	spec    querySpec
 	valid   bool
 }
 
@@ -98,11 +110,11 @@ func (q EntityQuery) With(components ...AnyComponent) EntityQuery {
 	exc := slices.Clone(q.exclude)
 
 	return EntityQuery{
-		world:   q.world,
+		ws:      q.ws,
 		include: inc,
 		exclude: exc,
 		exact:   q.exact,
-		spec:    mustQuerySpec(q.world, inc, exc, q.exact),
+		spec:    mustQuerySpec(q.ws, inc, exc, q.exact),
 		valid:   true,
 	}
 }
@@ -115,11 +127,11 @@ func (q EntityQuery) Without(components ...AnyComponent) EntityQuery {
 	exc := append(slices.Clone(q.exclude), unwrapStores(components)...)
 
 	return EntityQuery{
-		world:   q.world,
+		ws:      q.ws,
 		include: inc,
 		exclude: exc,
 		exact:   q.exact,
-		spec:    mustQuerySpec(q.world, inc, exc, q.exact),
+		spec:    mustQuerySpec(q.ws, inc, exc, q.exact),
 		valid:   true,
 	}
 }
@@ -133,11 +145,11 @@ func (q EntityQuery) Exact() EntityQuery {
 	exc := slices.Clone(q.exclude)
 
 	return EntityQuery{
-		world:   q.world,
+		ws:      q.ws,
 		include: inc,
 		exclude: exc,
 		exact:   true,
-		spec:    mustQuerySpec(q.world, inc, exc, true),
+		spec:    mustQuerySpec(q.ws, inc, exc, true),
 		valid:   true,
 	}
 }
@@ -184,10 +196,67 @@ func (q EntityQuery) Count() int {
 	return q.spec.Count()
 }
 
+// First returns the first matching live EntityID in ascending index order, or (0, false) if none
+// match.
+func (q EntityQuery) First() (EntityID, bool) {
+	q.requireValid()
+
+	var (
+		foundEID EntityID
+		found    bool
+	)
+
+	q.spec.Iter(func(eid EntityID, _ uint32) bool {
+		foundEID = eid
+		found = true
+
+		return false
+	})
+
+	return foundEID, found
+}
+
+// Find returns the first matching live EntityID (in ascending index order) for which pred returns
+// true, or (0, false) if none match.
+func (q EntityQuery) Find(pred func(EntityID) bool) (EntityID, bool) {
+	q.requireValid()
+
+	var (
+		foundEID EntityID
+		found    bool
+	)
+
+	q.spec.Iter(func(eid EntityID, _ uint32) bool {
+		if pred(eid) {
+			foundEID = eid
+			found = true
+
+			return false
+		}
+
+		return true
+	})
+
+	return foundEID, found
+}
+
 func (q EntityQuery) requireValid() {
 	if !q.valid {
 		panicZeroQuery("EntityQuery", "Query(...) or World.Entities()")
 	}
+}
+
+func (q EntityQuery) bindFromWorld(w *World, tag string) any {
+	if q.valid {
+		return nil
+	}
+
+	bound := w.Entities()
+	if parseQueryTag(tag) {
+		bound = bound.Exact()
+	}
+
+	return bound
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -197,12 +266,12 @@ func (q EntityQuery) requireValid() {
 // PairQuery iterates live entities holding both A and B, yielding mutable pointers directly.
 // Construct with Query2(a, b). Unfiltered queries run on a zero-allocation fast path.
 type PairQuery[A, B any] struct {
-	a       *ecs.Store[A]
-	b       *ecs.Store[B]
-	include []ecs.AnyStore
-	exclude []ecs.AnyStore
+	a       *componentStore[A]
+	b       *componentStore[B]
+	include []anyComponentStore
+	exclude []anyComponentStore
 	exact   bool
-	spec    ecs.QuerySpec
+	spec    querySpec
 	hasSpec bool
 }
 
@@ -217,7 +286,7 @@ func Query2[A, B any](a Component[A], b Component[B]) PairQuery[A, B] {
 		panicZeroHandle[B]("Component")
 	}
 
-	if !ecs.SameWorld(a.s, b.s) {
+	if !sameWorldStores(a.s, b.s) {
 		panic(eris.New("cardinal: Query2 component handles belong to different worlds"))
 	}
 
@@ -292,7 +361,7 @@ func (q PairQuery[A, B]) iterAll(yield func(EntityID, Pair[A, B]) bool) {
 	}
 
 	if !q.hasSpec {
-		ecs.Iter2(q.a, q.b, func(eid EntityID, a *A, b *B) bool {
+		iter2(q.a, q.b, func(eid EntityID, a *A, b *B) bool {
 			return yield(eid, Pair[A, B]{A: a, B: b})
 		})
 
@@ -301,8 +370,8 @@ func (q PairQuery[A, B]) iterAll(yield func(EntityID, Pair[A, B]) bool) {
 
 	q.spec.Iter(func(eid EntityID, idx uint32) bool {
 		return yield(eid, Pair[A, B]{
-			A: q.a.SlotPtrUnchecked(idx),
-			B: q.b.SlotPtrUnchecked(idx),
+			A: q.a.slotPtrUnchecked(idx),
+			B: q.b.slotPtrUnchecked(idx),
 		})
 	})
 }
@@ -312,7 +381,7 @@ func (q PairQuery[A, B]) Each(fn func(EntityID, *A, *B)) {
 	q.requireValid()
 
 	if !q.hasSpec {
-		ecs.Iter2(q.a, q.b, func(eid EntityID, a *A, b *B) bool {
+		iter2(q.a, q.b, func(eid EntityID, a *A, b *B) bool {
 			fn(eid, a, b)
 			return true
 		})
@@ -321,7 +390,7 @@ func (q PairQuery[A, B]) Each(fn func(EntityID, *A, *B)) {
 	}
 
 	q.spec.Iter(func(eid EntityID, idx uint32) bool {
-		fn(eid, q.a.SlotPtrUnchecked(idx), q.b.SlotPtrUnchecked(idx))
+		fn(eid, q.a.slotPtrUnchecked(idx), q.b.slotPtrUnchecked(idx))
 		return true
 	})
 }
@@ -331,7 +400,7 @@ func (q PairQuery[A, B]) Get(eid EntityID) (*A, *B, bool) {
 	q.requireValid()
 
 	if !q.hasSpec {
-		return ecs.Get2(q.a, q.b, eid)
+		return get2(q.a, q.b, eid)
 	}
 
 	idx, ok := q.spec.MatchEntity(eid)
@@ -339,7 +408,7 @@ func (q PairQuery[A, B]) Get(eid EntityID) (*A, *B, bool) {
 		return nil, nil, false
 	}
 
-	return q.a.SlotPtrUnchecked(idx), q.b.SlotPtrUnchecked(idx), true
+	return q.a.slotPtrUnchecked(idx), q.b.slotPtrUnchecked(idx), true
 }
 
 // Single returns the sole matching entity and its A, B pointers, or ErrSingleNoResult /
@@ -348,7 +417,7 @@ func (q PairQuery[A, B]) Single() (EntityID, *A, *B, error) {
 	q.requireValid()
 
 	if !q.hasSpec {
-		return ecs.Single2(q.a, q.b)
+		return single2(q.a, q.b)
 	}
 
 	eid, idx, err := q.spec.Single()
@@ -356,7 +425,7 @@ func (q PairQuery[A, B]) Single() (EntityID, *A, *B, error) {
 		return 0, nil, nil, err
 	}
 
-	return eid, q.a.SlotPtrUnchecked(idx), q.b.SlotPtrUnchecked(idx), nil
+	return eid, q.a.slotPtrUnchecked(idx), q.b.slotPtrUnchecked(idx), nil
 }
 
 // Count returns the number of live entities currently matching q.
@@ -364,24 +433,89 @@ func (q PairQuery[A, B]) Count() int {
 	q.requireValid()
 
 	if !q.hasSpec {
-		return ecs.Count2(q.a, q.b)
+		return count2(q.a, q.b)
 	}
 
 	return q.spec.Count()
 }
 
-func (q PairQuery[A, B]) baseInclude() []ecs.AnyStore {
+// First returns the first matching entity and its mutable A, B pointers in ascending index order,
+// or (0, nil, nil, false) if none match.
+func (q PairQuery[A, B]) First() (EntityID, *A, *B, bool) {
+	q.requireValid()
+
+	var (
+		foundEID EntityID
+		foundA   *A
+		foundB   *B
+		found    bool
+	)
+
+	q.iterAll(func(eid EntityID, p Pair[A, B]) bool {
+		foundEID = eid
+		foundA = p.A
+		foundB = p.B
+		found = true
+
+		return false
+	})
+
+	return foundEID, foundA, foundB, found
+}
+
+// Find returns the first matching entity and its mutable A, B pointers (in ascending index order)
+// for which pred returns true, or (0, nil, nil, false) if none match.
+func (q PairQuery[A, B]) Find(pred func(EntityID, *A, *B) bool) (EntityID, *A, *B, bool) {
+	q.requireValid()
+
+	var (
+		foundEID EntityID
+		foundA   *A
+		foundB   *B
+		found    bool
+	)
+
+	q.iterAll(func(eid EntityID, p Pair[A, B]) bool {
+		if pred(eid, p.A, p.B) {
+			foundEID = eid
+			foundA = p.A
+			foundB = p.B
+			found = true
+
+			return false
+		}
+
+		return true
+	})
+
+	return foundEID, foundA, foundB, found
+}
+
+func (q PairQuery[A, B]) baseInclude() []anyComponentStore {
 	if q.hasSpec {
 		return slices.Clone(q.include)
 	}
 
-	return []ecs.AnyStore{q.a, q.b}
+	return []anyComponentStore{q.a, q.b}
 }
 
 func (q PairQuery[A, B]) requireValid() {
 	if q.a == nil || q.b == nil {
 		panicZeroQuery("PairQuery", "Query2")
 	}
+}
+
+func (q PairQuery[A, B]) bindFromWorld(w *World, tag string) any {
+	if q.a != nil && q.b != nil {
+		return nil
+	}
+
+	bound := Query2(w.Component[A](), w.Component[B]())
+	if parseQueryTag(tag) {
+		bound = bound.Exact()
+	}
+
+	return bound
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -391,13 +525,13 @@ func (q PairQuery[A, B]) requireValid() {
 // TripleQuery iterates live entities holding A, B, and C, yielding mutable pointers directly.
 // Construct with Query3(a, b, c). Unfiltered queries run on a zero-allocation fast path.
 type TripleQuery[A, B, C any] struct {
-	a       *ecs.Store[A]
-	b       *ecs.Store[B]
-	c       *ecs.Store[C]
-	include []ecs.AnyStore
-	exclude []ecs.AnyStore
+	a       *componentStore[A]
+	b       *componentStore[B]
+	c       *componentStore[C]
+	include []anyComponentStore
+	exclude []anyComponentStore
 	exact   bool
-	spec    ecs.QuerySpec
+	spec    querySpec
 	hasSpec bool
 }
 
@@ -416,7 +550,7 @@ func Query3[A, B, C any](a Component[A], b Component[B], c Component[C]) TripleQ
 		panicZeroHandle[C]("Component")
 	}
 
-	if !ecs.SameWorld(a.s, b.s) || !ecs.SameWorld(a.s, c.s) {
+	if !sameWorldStores(a.s, b.s) || !sameWorldStores(a.s, c.s) {
 		panic(eris.New("cardinal: Query3 component handles belong to different worlds"))
 	}
 
@@ -494,7 +628,7 @@ func (q TripleQuery[A, B, C]) iterAll(yield func(EntityID, Triple[A, B, C]) bool
 	}
 
 	if !q.hasSpec {
-		ecs.Iter3(q.a, q.b, q.c, func(eid EntityID, a *A, b *B, c *C) bool {
+		iter3(q.a, q.b, q.c, func(eid EntityID, a *A, b *B, c *C) bool {
 			return yield(eid, Triple[A, B, C]{A: a, B: b, C: c})
 		})
 
@@ -503,9 +637,9 @@ func (q TripleQuery[A, B, C]) iterAll(yield func(EntityID, Triple[A, B, C]) bool
 
 	q.spec.Iter(func(eid EntityID, idx uint32) bool {
 		return yield(eid, Triple[A, B, C]{
-			A: q.a.SlotPtrUnchecked(idx),
-			B: q.b.SlotPtrUnchecked(idx),
-			C: q.c.SlotPtrUnchecked(idx),
+			A: q.a.slotPtrUnchecked(idx),
+			B: q.b.slotPtrUnchecked(idx),
+			C: q.c.slotPtrUnchecked(idx),
 		})
 	})
 }
@@ -515,7 +649,7 @@ func (q TripleQuery[A, B, C]) Each(fn func(EntityID, *A, *B, *C)) {
 	q.requireValid()
 
 	if !q.hasSpec {
-		ecs.Iter3(q.a, q.b, q.c, func(eid EntityID, a *A, b *B, c *C) bool {
+		iter3(q.a, q.b, q.c, func(eid EntityID, a *A, b *B, c *C) bool {
 			fn(eid, a, b, c)
 			return true
 		})
@@ -524,7 +658,7 @@ func (q TripleQuery[A, B, C]) Each(fn func(EntityID, *A, *B, *C)) {
 	}
 
 	q.spec.Iter(func(eid EntityID, idx uint32) bool {
-		fn(eid, q.a.SlotPtrUnchecked(idx), q.b.SlotPtrUnchecked(idx), q.c.SlotPtrUnchecked(idx))
+		fn(eid, q.a.slotPtrUnchecked(idx), q.b.slotPtrUnchecked(idx), q.c.slotPtrUnchecked(idx))
 		return true
 	})
 }
@@ -534,7 +668,7 @@ func (q TripleQuery[A, B, C]) Get(eid EntityID) (*A, *B, *C, bool) {
 	q.requireValid()
 
 	if !q.hasSpec {
-		return ecs.Get3(q.a, q.b, q.c, eid)
+		return get3(q.a, q.b, q.c, eid)
 	}
 
 	idx, ok := q.spec.MatchEntity(eid)
@@ -542,7 +676,7 @@ func (q TripleQuery[A, B, C]) Get(eid EntityID) (*A, *B, *C, bool) {
 		return nil, nil, nil, false
 	}
 
-	return q.a.SlotPtrUnchecked(idx), q.b.SlotPtrUnchecked(idx), q.c.SlotPtrUnchecked(idx), true
+	return q.a.slotPtrUnchecked(idx), q.b.slotPtrUnchecked(idx), q.c.slotPtrUnchecked(idx), true
 }
 
 // Single returns the sole matching entity and its A, B, C pointers, or ErrSingleNoResult /
@@ -551,7 +685,7 @@ func (q TripleQuery[A, B, C]) Single() (EntityID, *A, *B, *C, error) {
 	q.requireValid()
 
 	if !q.hasSpec {
-		return ecs.Single3(q.a, q.b, q.c)
+		return single3(q.a, q.b, q.c)
 	}
 
 	eid, idx, err := q.spec.Single()
@@ -559,7 +693,7 @@ func (q TripleQuery[A, B, C]) Single() (EntityID, *A, *B, *C, error) {
 		return 0, nil, nil, nil, err
 	}
 
-	return eid, q.a.SlotPtrUnchecked(idx), q.b.SlotPtrUnchecked(idx), q.c.SlotPtrUnchecked(idx), nil
+	return eid, q.a.slotPtrUnchecked(idx), q.b.slotPtrUnchecked(idx), q.c.slotPtrUnchecked(idx), nil
 }
 
 // Count returns the number of live entities currently matching q.
@@ -567,24 +701,93 @@ func (q TripleQuery[A, B, C]) Count() int {
 	q.requireValid()
 
 	if !q.hasSpec {
-		return ecs.Count3(q.a, q.b, q.c)
+		return count3(q.a, q.b, q.c)
 	}
 
 	return q.spec.Count()
 }
 
-func (q TripleQuery[A, B, C]) baseInclude() []ecs.AnyStore {
+// First returns the first matching entity and its mutable A, B, C pointers in ascending index
+// order, or (0, nil, nil, nil, false) if none match.
+func (q TripleQuery[A, B, C]) First() (EntityID, *A, *B, *C, bool) {
+	q.requireValid()
+
+	var (
+		foundEID EntityID
+		foundA   *A
+		foundB   *B
+		foundC   *C
+		found    bool
+	)
+
+	q.iterAll(func(eid EntityID, t Triple[A, B, C]) bool {
+		foundEID = eid
+		foundA = t.A
+		foundB = t.B
+		foundC = t.C
+		found = true
+
+		return false
+	})
+
+	return foundEID, foundA, foundB, foundC, found
+}
+
+// Find returns the first matching entity and its mutable A, B, C pointers (in ascending index
+// order) for which pred returns true, or (0, nil, nil, nil, false) if none match.
+func (q TripleQuery[A, B, C]) Find(pred func(EntityID, *A, *B, *C) bool) (EntityID, *A, *B, *C, bool) {
+	q.requireValid()
+
+	var (
+		foundEID EntityID
+		foundA   *A
+		foundB   *B
+		foundC   *C
+		found    bool
+	)
+
+	q.iterAll(func(eid EntityID, t Triple[A, B, C]) bool {
+		if pred(eid, t.A, t.B, t.C) {
+			foundEID = eid
+			foundA = t.A
+			foundB = t.B
+			foundC = t.C
+			found = true
+
+			return false
+		}
+
+		return true
+	})
+
+	return foundEID, foundA, foundB, foundC, found
+}
+
+func (q TripleQuery[A, B, C]) baseInclude() []anyComponentStore {
 	if q.hasSpec {
 		return slices.Clone(q.include)
 	}
 
-	return []ecs.AnyStore{q.a, q.b, q.c}
+	return []anyComponentStore{q.a, q.b, q.c}
 }
 
 func (q TripleQuery[A, B, C]) requireValid() {
 	if q.a == nil || q.b == nil || q.c == nil {
 		panicZeroQuery("TripleQuery", "Query3")
 	}
+}
+
+func (q TripleQuery[A, B, C]) bindFromWorld(w *World, tag string) any {
+	if q.a != nil && q.b != nil && q.c != nil {
+		return nil
+	}
+
+	bound := Query3(w.Component[A](), w.Component[B](), w.Component[C]())
+	if parseQueryTag(tag) {
+		bound = bound.Exact()
+	}
+
+	return bound
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -594,14 +797,14 @@ func (q TripleQuery[A, B, C]) requireValid() {
 // QuadQuery iterates live entities holding A, B, C, and D, yielding mutable pointers directly.
 // Construct with Query4(a, b, c, d). Unfiltered queries run on a zero-allocation fast path.
 type QuadQuery[A, B, C, D any] struct {
-	a       *ecs.Store[A]
-	b       *ecs.Store[B]
-	c       *ecs.Store[C]
-	d       *ecs.Store[D]
-	include []ecs.AnyStore
-	exclude []ecs.AnyStore
+	a       *componentStore[A]
+	b       *componentStore[B]
+	c       *componentStore[C]
+	d       *componentStore[D]
+	include []anyComponentStore
+	exclude []anyComponentStore
 	exact   bool
-	spec    ecs.QuerySpec
+	spec    querySpec
 	hasSpec bool
 }
 
@@ -626,7 +829,7 @@ func Query4[A, B, C, D any](
 		panicZeroHandle[D]("Component")
 	}
 
-	if !ecs.SameWorld(a.s, b.s) || !ecs.SameWorld(a.s, c.s) || !ecs.SameWorld(a.s, d.s) {
+	if !sameWorldStores(a.s, b.s) || !sameWorldStores(a.s, c.s) || !sameWorldStores(a.s, d.s) {
 		panic(eris.New("cardinal: Query4 component handles belong to different worlds"))
 	}
 
@@ -707,7 +910,7 @@ func (q QuadQuery[A, B, C, D]) iterAll(yield func(EntityID, Quad[A, B, C, D]) bo
 	}
 
 	if !q.hasSpec {
-		ecs.Iter4(q.a, q.b, q.c, q.d, func(eid EntityID, a *A, b *B, c *C, d *D) bool {
+		iter4(q.a, q.b, q.c, q.d, func(eid EntityID, a *A, b *B, c *C, d *D) bool {
 			return yield(eid, Quad[A, B, C, D]{A: a, B: b, C: c, D: d})
 		})
 
@@ -716,10 +919,10 @@ func (q QuadQuery[A, B, C, D]) iterAll(yield func(EntityID, Quad[A, B, C, D]) bo
 
 	q.spec.Iter(func(eid EntityID, idx uint32) bool {
 		return yield(eid, Quad[A, B, C, D]{
-			A: q.a.SlotPtrUnchecked(idx),
-			B: q.b.SlotPtrUnchecked(idx),
-			C: q.c.SlotPtrUnchecked(idx),
-			D: q.d.SlotPtrUnchecked(idx),
+			A: q.a.slotPtrUnchecked(idx),
+			B: q.b.slotPtrUnchecked(idx),
+			C: q.c.slotPtrUnchecked(idx),
+			D: q.d.slotPtrUnchecked(idx),
 		})
 	})
 }
@@ -729,7 +932,7 @@ func (q QuadQuery[A, B, C, D]) Each(fn func(EntityID, *A, *B, *C, *D)) {
 	q.requireValid()
 
 	if !q.hasSpec {
-		ecs.Iter4(q.a, q.b, q.c, q.d, func(eid EntityID, a *A, b *B, c *C, d *D) bool {
+		iter4(q.a, q.b, q.c, q.d, func(eid EntityID, a *A, b *B, c *C, d *D) bool {
 			fn(eid, a, b, c, d)
 			return true
 		})
@@ -739,8 +942,8 @@ func (q QuadQuery[A, B, C, D]) Each(fn func(EntityID, *A, *B, *C, *D)) {
 
 	q.spec.Iter(func(eid EntityID, idx uint32) bool {
 		fn(eid,
-			q.a.SlotPtrUnchecked(idx), q.b.SlotPtrUnchecked(idx),
-			q.c.SlotPtrUnchecked(idx), q.d.SlotPtrUnchecked(idx))
+			q.a.slotPtrUnchecked(idx), q.b.slotPtrUnchecked(idx),
+			q.c.slotPtrUnchecked(idx), q.d.slotPtrUnchecked(idx))
 
 		return true
 	})
@@ -751,7 +954,7 @@ func (q QuadQuery[A, B, C, D]) Get(eid EntityID) (*A, *B, *C, *D, bool) {
 	q.requireValid()
 
 	if !q.hasSpec {
-		return ecs.Get4(q.a, q.b, q.c, q.d, eid)
+		return get4(q.a, q.b, q.c, q.d, eid)
 	}
 
 	idx, ok := q.spec.MatchEntity(eid)
@@ -759,8 +962,8 @@ func (q QuadQuery[A, B, C, D]) Get(eid EntityID) (*A, *B, *C, *D, bool) {
 		return nil, nil, nil, nil, false
 	}
 
-	return q.a.SlotPtrUnchecked(idx), q.b.SlotPtrUnchecked(idx),
-		q.c.SlotPtrUnchecked(idx), q.d.SlotPtrUnchecked(idx), true
+	return q.a.slotPtrUnchecked(idx), q.b.slotPtrUnchecked(idx),
+		q.c.slotPtrUnchecked(idx), q.d.slotPtrUnchecked(idx), true
 }
 
 // Single returns the sole matching entity and its A, B, C, D pointers, or ErrSingleNoResult /
@@ -769,7 +972,7 @@ func (q QuadQuery[A, B, C, D]) Single() (EntityID, *A, *B, *C, *D, error) {
 	q.requireValid()
 
 	if !q.hasSpec {
-		return ecs.Single4(q.a, q.b, q.c, q.d)
+		return single4(q.a, q.b, q.c, q.d)
 	}
 
 	eid, idx, err := q.spec.Single()
@@ -778,8 +981,8 @@ func (q QuadQuery[A, B, C, D]) Single() (EntityID, *A, *B, *C, *D, error) {
 	}
 
 	return eid,
-		q.a.SlotPtrUnchecked(idx), q.b.SlotPtrUnchecked(idx),
-		q.c.SlotPtrUnchecked(idx), q.d.SlotPtrUnchecked(idx), nil
+		q.a.slotPtrUnchecked(idx), q.b.slotPtrUnchecked(idx),
+		q.c.slotPtrUnchecked(idx), q.d.slotPtrUnchecked(idx), nil
 }
 
 // Count returns the number of live entities currently matching q.
@@ -787,22 +990,95 @@ func (q QuadQuery[A, B, C, D]) Count() int {
 	q.requireValid()
 
 	if !q.hasSpec {
-		return ecs.Count4(q.a, q.b, q.c, q.d)
+		return count4(q.a, q.b, q.c, q.d)
 	}
 
 	return q.spec.Count()
 }
 
-func (q QuadQuery[A, B, C, D]) baseInclude() []ecs.AnyStore {
+// First returns the first matching entity and its mutable A, B, C, D pointers in ascending index
+// order, or (0, nil, nil, nil, nil, false) if none match.
+func (q QuadQuery[A, B, C, D]) First() (EntityID, *A, *B, *C, *D, bool) {
+	q.requireValid()
+
+	var (
+		foundEID EntityID
+		foundA   *A
+		foundB   *B
+		foundC   *C
+		foundD   *D
+		found    bool
+	)
+
+	q.iterAll(func(eid EntityID, r Quad[A, B, C, D]) bool {
+		foundEID = eid
+		foundA = r.A
+		foundB = r.B
+		foundC = r.C
+		foundD = r.D
+		found = true
+
+		return false
+	})
+
+	return foundEID, foundA, foundB, foundC, foundD, found
+}
+
+// Find returns the first matching entity and its mutable A, B, C, D pointers (in ascending index
+// order) for which pred returns true, or (0, nil, nil, nil, nil, false) if none match.
+func (q QuadQuery[A, B, C, D]) Find(pred func(EntityID, *A, *B, *C, *D) bool) (EntityID, *A, *B, *C, *D, bool) {
+	q.requireValid()
+
+	var (
+		foundEID EntityID
+		foundA   *A
+		foundB   *B
+		foundC   *C
+		foundD   *D
+		found    bool
+	)
+
+	q.iterAll(func(eid EntityID, r Quad[A, B, C, D]) bool {
+		if pred(eid, r.A, r.B, r.C, r.D) {
+			foundEID = eid
+			foundA = r.A
+			foundB = r.B
+			foundC = r.C
+			foundD = r.D
+			found = true
+
+			return false
+		}
+
+		return true
+	})
+
+	return foundEID, foundA, foundB, foundC, foundD, found
+}
+
+func (q QuadQuery[A, B, C, D]) baseInclude() []anyComponentStore {
 	if q.hasSpec {
 		return slices.Clone(q.include)
 	}
 
-	return []ecs.AnyStore{q.a, q.b, q.c, q.d}
+	return []anyComponentStore{q.a, q.b, q.c, q.d}
 }
 
 func (q QuadQuery[A, B, C, D]) requireValid() {
 	if q.a == nil || q.b == nil || q.c == nil || q.d == nil {
 		panicZeroQuery("QuadQuery", "Query4")
 	}
+}
+
+func (q QuadQuery[A, B, C, D]) bindFromWorld(w *World, tag string) any {
+	if q.a != nil && q.b != nil && q.c != nil && q.d != nil {
+		return nil
+	}
+
+	bound := Query4(w.Component[A](), w.Component[B](), w.Component[C](), w.Component[D]())
+	if parseQueryTag(tag) {
+		bound = bound.Exact()
+	}
+
+	return bound
 }

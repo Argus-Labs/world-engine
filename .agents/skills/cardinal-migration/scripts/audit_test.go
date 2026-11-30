@@ -102,6 +102,9 @@ import "github.com/argus-labs/world-engine/pkg/cardinal"
 
 func register(w *cardinal.World) {
 	w.RegisterComponent[Health]()
+	w.RegisterSingleton[Config]()
+	_ = w.Singleton[Config]()
+	_ = w.Singleton[UnregisteredSingleton]()
 	_ = w.Component[Health]()
 	_ = w.Component[Position]()
 	_ = w.Command[Attack]()
@@ -114,10 +117,11 @@ func register(w *cardinal.World) {
 	out, code := runAudit(root)
 
 	assert.Equal(t, "- none", section(t, out, "Old API and hazards"))
-	assert.Equal(t, `- component example.com/game.Position (first use main.go:8)
-- command example.com/game.Attack (first use main.go:9)
-- event example.com/game.Died (first use main.go:10)
-- system event example.com/game.Killed (first use main.go:11)`, section(t, out, "Used but never registered"))
+	assert.Equal(t, `- component example.com/game.UnregisteredSingleton (first use main.go:9)
+- component example.com/game.Position (first use main.go:11)
+- command example.com/game.Attack (first use main.go:12)
+- event example.com/game.Died (first use main.go:13)
+- system event example.com/game.Killed (first use main.go:14)`, section(t, out, "Used but never registered"))
 	assert.Equal(t, 1, code)
 }
 

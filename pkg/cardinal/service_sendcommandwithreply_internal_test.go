@@ -14,10 +14,6 @@ import (
 	"buf.build/go/protovalidate"
 	"connectrpc.com/authn"
 	"connectrpc.com/connect"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/command"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/event"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/schema"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	"github.com/argus-labs/world-engine/pkg/telemetry"
 	"github.com/argus-labs/world-engine/pkg/testutils"
@@ -83,7 +79,7 @@ func (e replyEvent) Name() string {
 func (replyEvent) UnmarshalWire(b []byte) (any, error) {
 	var e replyEvent
 
-	err := schema.Deserialize(b, &e)
+	err := deserializeValue(b, &e)
 
 	return e, err
 }
@@ -108,13 +104,13 @@ func (s *replySystem) Run(_ *World) {
 // finds it and delivers the reply; otherwise (the bug) the reply is dropped and the client blocks
 // until its context times out.
 type tickingReplyQueue struct {
-	command.Queue
+	commandQueue
 
 	tick func()
 }
 
-func (q *tickingReplyQueue) Enqueue(ctx context.Context, cmd *iscv1.Command, sender command.Sender) error {
-	if err := q.Queue.Enqueue(ctx, cmd, sender); err != nil {
+func (q *tickingReplyQueue) enqueue(ctx context.Context, cmd *iscv1.Command, sender commandSender) error {
+	if err := q.commandQueue.enqueue(ctx, cmd, sender); err != nil {
 		return err
 	}
 
@@ -127,10 +123,10 @@ func (q *tickingReplyQueue) Enqueue(ctx context.Context, cmd *iscv1.Command, sen
 // waiter on the Enqueue error path (no leak, and no dropped reply since nothing is processed before
 // the failure).
 type failingQueue struct {
-	command.Queue
+	commandQueue
 }
 
-func (q *failingQueue) Enqueue(context.Context, *iscv1.Command, command.Sender) error {
+func (q *failingQueue) enqueue(context.Context, *iscv1.Command, commandSender) error {
 	return eris.New("simulated enqueue failure")
 }
 
@@ -147,15 +143,16 @@ func scwrAuthCtx(parent context.Context, playerID string) context.Context {
 func newSCWRFixture(
 	t *testing.T,
 	prng *rand.Rand,
-	queueFn func(*World) command.Queue,
+	queueFn func(*World) commandQueue,
 ) (*service, *World) {
 	t.Helper()
 
 	w := &World{
-		world:    ecs.NewWorld(),
-		commands: command.NewManager(),
-		events:   event.NewManager(1024),
-		address:  RandServiceAddress(prng),
+		state:        newECSState(),
+		systemEvents: newSystemEventManager(),
+		commands:     newCommandManager(),
+		events:       newEventManager(1024),
+		address:      RandServiceAddress(prng),
 		tel: telemetry.Telemetry{
 			Logger: zerolog.Nop(),
 		},
@@ -163,8 +160,8 @@ func newSCWRFixture(
 	svc := newService(w, AuthModeDev, "")
 	svc.registerCommandHandler(testutils.SimpleCommand{}.Name())
 	w.service = svc
-	w.events.RegisterHandler(event.KindDefault, svc.publishDefaultEvent)
-	_, err := w.commands.Register(testutils.SimpleCommand{}.Name(), queueFn(w))
+	w.events.registerHandler(eventKindDefault, svc.publishDefaultEvent)
+	_, err := w.commands.register(testutils.SimpleCommand{}.Name(), queueFn(w))
 	require.NoError(t, err)
 
 	return svc, w
@@ -180,18 +177,18 @@ func TestService_SendCommandWithReply_WaiterRegisteredBeforeEnqueue(t *testing.T
 
 		var dispatchErr error
 
-		svc, w := newSCWRFixture(t, prng, func(world *World) command.Queue {
+		svc, w := newSCWRFixture(t, prng, func(world *World) commandQueue {
 			return &tickingReplyQueue{
-				Queue: command.NewQueue[testutils.SimpleCommand](),
+				commandQueue: newCommandQueue[testutils.SimpleCommand](),
 				tick: func() {
 					// Emit the reply event named "simple_event" and dispatch it immediately. This
 					// models a tick that drains the command, runs a system that emits the reply,
 					// and flushes events — all before Enqueue returns to the caller.
-					world.events.Enqueue(event.Event{
-						Kind:    event.KindDefault,
-						Payload: testutils.SimpleEvent{Value: replyValue},
+					world.events.enqueue(eventRecord{
+						kind:    eventKindDefault,
+						payload: testutils.SimpleEvent{Value: replyValue},
 					})
-					dispatchErr = world.events.Dispatch(t.Context())
+					dispatchErr = world.events.dispatch(t.Context())
 				},
 			}
 		})
@@ -227,8 +224,8 @@ func TestService_SendCommandWithReply_WaiterRegisteredBeforeEnqueue(t *testing.T
 	t.Run("enqueue failure removes waiter without leak", func(t *testing.T) {
 		t.Parallel()
 		prng := testutils.NewRand(t)
-		svc, w := newSCWRFixture(t, prng, func(*World) command.Queue {
-			return &failingQueue{Queue: command.NewQueue[testutils.SimpleCommand]()}
+		svc, w := newSCWRFixture(t, prng, func(*World) commandQueue {
+			return &failingQueue{commandQueue: newCommandQueue[testutils.SimpleCommand]()}
 		})
 
 		eventName := testutils.SimpleEvent{}.Name()
@@ -309,7 +306,7 @@ func TestService_SendCommandWithReply_ReplyDeliveredUnderHotTickLoop(t *testing.
 				value := int64(replyID)
 				eventName := scwrEventNamePrefix + strconv.FormatUint(replyID, 10)
 
-				payload, err := schema.Serialize(replyCommand{ReplyID: replyID, Value: value})
+				payload, err := serializeValue(replyCommand{ReplyID: replyID, Value: value})
 				if err != nil {
 					t.Errorf("serialize command: %v", err)
 					return
@@ -367,9 +364,10 @@ func newSCWRWorld(t *testing.T, prng *rand.Rand) *World {
 
 	nopStorage := snapshot.NewNopStorage()
 	w := &World{
-		world:           ecs.NewWorld(),
-		commands:        command.NewManager(),
-		events:          event.NewManager(1024),
+		state:           newECSState(),
+		systemEvents:    newSystemEventManager(),
+		commands:        newCommandManager(),
+		events:          newEventManager(1024),
 		address:         RandServiceAddress(prng),
 		options:         WorldOptions{TickRate: scwrStressTickRate, SnapshotRate: scwrStressSnapshotRate},
 		snapshotStorage: nopStorage,
@@ -379,8 +377,8 @@ func newSCWRWorld(t *testing.T, prng *rand.Rand) *World {
 		},
 	}
 	w.service = newService(w, AuthModeDev, "")
-	w.events.RegisterHandler(event.KindDefault, w.service.publishDefaultEvent)
-	w.events.RegisterHandler(event.KindInterShardCommand, w.service.publishInterShardCommand)
+	w.events.registerHandler(eventKindDefault, w.service.publishDefaultEvent)
+	w.events.registerHandler(eventKindInterShardCommand, w.service.publishInterShardCommand)
 	cmds := w.RegisterCommand[replyCommand]()
 	events := w.RegisterEvent[replyEvent]()
 
@@ -409,10 +407,10 @@ func newSCWRRoutingFixture(t *testing.T) (*service, *World, Event[testutils.Simp
 	t.Helper()
 
 	waiting := make(chan struct{})
-	svc, w := newSCWRFixture(t, testutils.NewRand(t), func(*World) command.Queue {
+	svc, w := newSCWRFixture(t, testutils.NewRand(t), func(*World) commandQueue {
 		return &tickingReplyQueue{
-			Queue: command.NewQueue[testutils.SimpleCommand](),
-			tick:  func() { waiting <- struct{}{} },
+			commandQueue: newCommandQueue[testutils.SimpleCommand](),
+			tick:         func() { waiting <- struct{}{} },
 		}
 	})
 	events := w.RegisterEvent[testutils.SimpleEvent]()
@@ -472,7 +470,7 @@ func TestService_SendCommandWithReply_RoutesReplyByRecipient(t *testing.T) {
 		bob := scwrStartRequest(t, svc, w, waiting, "bob")
 
 		events.SendTo("bob", testutils.SimpleEvent{Value: 2})
-		require.NoError(t, w.events.Dispatch(t.Context()))
+		require.NoError(t, w.events.dispatch(t.Context()))
 
 		bobResult := <-bob
 		require.NoError(t, bobResult.err)
@@ -485,7 +483,7 @@ func TestService_SendCommandWithReply_RoutesReplyByRecipient(t *testing.T) {
 		}
 
 		events.SendTo("alice", testutils.SimpleEvent{Value: 1})
-		require.NoError(t, w.events.Dispatch(t.Context()))
+		require.NoError(t, w.events.dispatch(t.Context()))
 
 		aliceResult := <-alice
 		require.NoError(t, aliceResult.err)
@@ -505,7 +503,7 @@ func TestService_SendCommandWithReply_RoutesReplyByRecipient(t *testing.T) {
 		bob := scwrStartRequest(t, svc, w, waiting, "bob")
 
 		events.Broadcast(testutils.SimpleEvent{Value: 3})
-		require.NoError(t, w.events.Dispatch(t.Context()))
+		require.NoError(t, w.events.dispatch(t.Context()))
 
 		for _, results := range []<-chan scwrResult{alice, bob} {
 			res := <-results
@@ -565,16 +563,16 @@ func scwrSendThroughMux(
 
 	const player = "alice"
 
-	svc, w := newSCWRFixture(t, testutils.NewRand(t), func(world *World) command.Queue {
+	svc, w := newSCWRFixture(t, testutils.NewRand(t), func(world *World) commandQueue {
 		return &tickingReplyQueue{
-			Queue: command.NewQueue[testutils.SimpleCommand](),
+			commandQueue: newCommandQueue[testutils.SimpleCommand](),
 			tick: func() {
-				world.events.Enqueue(event.Event{
-					Kind:      event.KindDefault,
-					Payload:   namedEvent{EventName: eventName},
-					Recipient: player,
+				world.events.enqueue(eventRecord{
+					kind:      eventKindDefault,
+					payload:   namedEvent{EventName: eventName},
+					recipient: player,
 				})
-				assert.NoError(t, world.events.Dispatch(t.Context()))
+				assert.NoError(t, world.events.dispatch(t.Context()))
 			},
 		}
 	})

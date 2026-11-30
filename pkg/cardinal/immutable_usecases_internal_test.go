@@ -969,7 +969,7 @@ func TestImmutableUseCases_MatchModelAcrossRestores(t *testing.T) {
 			w.Tick()
 			require.Equal(t, model.players, ucReadPlayers(t, w.World), "world %d, step %d", i, step)
 			require.Equal(t, want, ucReadEvents(w), "events of world %d, step %d", i, step)
-			require.Equal(t, live.world.EncodeState(nil), w.world.EncodeState(nil), "world %d, step %d", i, step)
+			require.Equal(t, live.state.encodeState(), w.state.encodeState(), "world %d, step %d", i, step)
 		}
 	}
 

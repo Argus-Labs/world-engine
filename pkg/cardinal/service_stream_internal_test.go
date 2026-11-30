@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/event"
 	"github.com/argus-labs/world-engine/pkg/testutils"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
@@ -217,8 +216,8 @@ func TestEventStream_TickSendsWhileStreamsClose(t *testing.T) {
 			default:
 			}
 
-			_ = h.fixture.svc.publishDefaultEvent(context.Background(), event.Event{
-				Kind: event.KindDefault, Payload: testutils.SimpleEvent{Value: 1}, Recipient: "player-1",
+			_ = h.fixture.svc.publishDefaultEvent(context.Background(), eventRecord{
+				kind: eventKindDefault, payload: testutils.SimpleEvent{Value: 1}, recipient: "player-1",
 			})
 		}
 	}()
@@ -338,7 +337,7 @@ func TestEventStream_QueueOverflowEndsStoppedStreamAsLagged(t *testing.T) {
 // streamLagLimit, and the race detector makes each write 1-2 ms.
 func TestEventStream_LargeTickBurstReachesReadingClient(t *testing.T) {
 	h := newStreamHarness(t)
-	h.fixture.world.events.RegisterHandler(event.KindDefault, h.fixture.svc.publishDefaultEvent)
+	h.fixture.world.events.registerHandler(eventKindDefault, h.fixture.svc.publishDefaultEvent)
 
 	stream := h.open(t, "player-1", "*")
 	stream.read()
@@ -349,8 +348,8 @@ func TestEventStream_LargeTickBurstReachesReadingClient(t *testing.T) {
 
 	want := make([]string, burst)
 	for i := range burst {
-		h.fixture.world.events.Enqueue(event.Event{
-			Kind: event.KindDefault, Payload: testutils.SimpleEvent{Value: i}, Recipient: "player-1",
+		h.fixture.world.events.enqueue(eventRecord{
+			kind: eventKindDefault, payload: testutils.SimpleEvent{Value: i}, recipient: "player-1",
 		})
 		want[i] = "simple_event:" + strconv.Itoa(i)
 	}
@@ -632,10 +631,10 @@ func (h *streamHarness) tryOpen(player string, events ...string) (*clientStream,
 	}, nil
 }
 
-func (h *streamHarness) publish(t *testing.T, payload event.Payload, recipient string) {
+func (h *streamHarness) publish(t *testing.T, payload Named, recipient string) {
 	t.Helper()
-	require.NoError(t, h.fixture.svc.publishDefaultEvent(context.Background(), event.Event{
-		Kind: event.KindDefault, Payload: payload, Recipient: recipient,
+	require.NoError(t, h.fixture.svc.publishDefaultEvent(context.Background(), eventRecord{
+		kind: eventKindDefault, payload: payload, recipient: recipient,
 	}))
 }
 
@@ -827,9 +826,9 @@ type tickRecorder struct {
 	stopped chan struct{}
 }
 
-func startTicks(t *testing.T, h *streamHarness, payload event.Payload) *tickRecorder {
+func startTicks(t *testing.T, h *streamHarness, payload Named) *tickRecorder {
 	t.Helper()
-	h.fixture.world.events.RegisterHandler(event.KindDefault, h.fixture.svc.publishDefaultEvent)
+	h.fixture.world.events.registerHandler(eventKindDefault, h.fixture.svc.publishDefaultEvent)
 
 	r := &tickRecorder{quit: make(chan struct{}), stopped: make(chan struct{})}
 
@@ -856,7 +855,7 @@ func startTicks(t *testing.T, h *streamHarness, payload event.Payload) *tickReco
 			next = next.Add(testTickRate)
 			start := time.Now()
 
-			h.fixture.world.events.Enqueue(event.Event{Kind: event.KindDefault, Payload: payload})
+			h.fixture.world.events.enqueue(eventRecord{kind: eventKindDefault, payload: payload})
 			h.fixture.world.dispatchEvents(context.Background())
 			r.mu.Lock()
 			r.samples = append(r.samples, tickSample{start: start, took: time.Since(start)})

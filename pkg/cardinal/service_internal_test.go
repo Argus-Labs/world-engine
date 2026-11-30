@@ -10,10 +10,6 @@ import (
 
 	"connectrpc.com/authn"
 	"connectrpc.com/connect"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/command"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/event"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/introspect"
 	"github.com/argus-labs/world-engine/pkg/micro"
 	"github.com/argus-labs/world-engine/pkg/telemetry"
 	"github.com/argus-labs/world-engine/pkg/testutils"
@@ -55,12 +51,12 @@ func TestService_SendCommand(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		fixture.world.commands.Drain()
-		cmds, err := fixture.world.commands.Get(fixture.commandID)
+		fixture.world.commands.drain()
+		cmds, err := fixture.world.commands.get(fixture.commandID)
 		require.NoError(t, err)
 		require.Len(t, cmds, 1)
-		assert.Equal(t, payload, cmds[0].Payload)
-		assert.Equal(t, command.PlayerSender(userID), cmds[0].Sender)
+		assert.Equal(t, payload, cmds[0].payload)
+		assert.Equal(t, playerSender(userID), cmds[0].sender)
 	})
 
 	t.Run("wrong address rejected", func(t *testing.T) {
@@ -107,9 +103,9 @@ func TestService_PublishDefaultEvent(t *testing.T) {
 		waiter := fixture.svc.addReplyWaiter(playerID, payload.Name())
 		defer fixture.svc.removeReplyWaiter(playerID, payload.Name(), waiter)
 
-		err := fixture.svc.publishDefaultEvent(context.Background(), event.Event{
-			Kind:    event.KindDefault,
-			Payload: payload,
+		err := fixture.svc.publishDefaultEvent(context.Background(), eventRecord{
+			kind:    eventKindDefault,
+			payload: payload,
 		})
 		require.NoError(t, err)
 
@@ -134,9 +130,9 @@ func TestService_PublishInterShardCommand(t *testing.T) {
 	t.Run("invalid payload", func(t *testing.T) {
 		t.Parallel()
 		fixture := newServiceFixture(t, testutils.NewRand(t), true)
-		err := fixture.svc.publishInterShardCommand(context.Background(), event.Event{
-			Kind:    event.KindInterShardCommand,
-			Payload: unencodableEvent{},
+		err := fixture.svc.publishInterShardCommand(context.Background(), eventRecord{
+			kind:    eventKindInterShardCommand,
+			payload: unencodableEvent{},
 		})
 		require.ErrorContains(t, err, "invalid inter shard command")
 	})
@@ -151,12 +147,12 @@ func TestService_PublishInterShardCommand(t *testing.T) {
 
 		// Have service A send an inter-shard command targeting service B.
 		payload := testutils.SimpleCommand{Value: prng.IntN(1_000_000)}
-		err := fixtureA.svc.publishInterShardCommand(context.Background(), event.Event{
-			Kind: event.KindInterShardCommand,
-			Payload: event.EncodedPayload{
-				Name:    payload.Name(),
-				Address: fixtureB.world.address,
-				Data:    payload.MarshalWire(),
+		err := fixtureA.svc.publishInterShardCommand(context.Background(), eventRecord{
+			kind: eventKindInterShardCommand,
+			payload: encodedEventPayload{
+				name:    payload.Name(),
+				address: fixtureB.world.address,
+				data:    payload.MarshalWire(),
 			},
 		})
 		require.NoError(t, err)
@@ -164,8 +160,8 @@ func TestService_PublishInterShardCommand(t *testing.T) {
 
 		// Drain service B and verify the command arrived with correct payload/sender.
 		cmds := awaitCommands(t, fixtureB)
-		assert.Equal(t, payload, cmds[0].Payload)
-		assert.Equal(t, command.ShardSender(fixtureA.world.address), cmds[0].Sender)
+		assert.Equal(t, payload, cmds[0].payload)
+		assert.Equal(t, shardSender(fixtureA.world.address), cmds[0].sender)
 	})
 }
 
@@ -174,7 +170,7 @@ func TestService_MountDebugServiceFinalizesIntrospection(t *testing.T) {
 
 	fixture := newServiceFixture(t, testutils.NewRand(t), false)
 	debug := newIntrospectionTestModule()
-	require.NoError(t, debug.register(introspect.Command, introspectionSample{}.Name(), introspectionSample{}))
+	require.NoError(t, debug.register(introspectCommand, introspectionSample{}.Name(), introspectionSample{}))
 	fixture.world.debug = debug
 
 	mux := http.NewServeMux()
@@ -208,17 +204,17 @@ func TestService_ShutdownBeforeInitializationCompletes(t *testing.T) {
 // -------------------------------------------------------------------------------------------------
 
 // awaitCommands drains fixture's world until its SimpleCommand queue has one command, and returns it.
-func awaitCommands(t *testing.T, fixture *serviceFixture) []command.Command {
+func awaitCommands(t *testing.T, fixture *serviceFixture) []commandRecord {
 	t.Helper()
 
-	var cmds []command.Command
+	var cmds []commandRecord
 
 	require.Eventually(t, func() bool {
-		fixture.world.commands.Drain()
+		fixture.world.commands.drain()
 
 		var err error
 
-		cmds, err = fixture.world.commands.Get(fixture.commandID)
+		cmds, err = fixture.world.commands.get(fixture.commandID)
 		require.NoError(t, err)
 
 		return len(cmds) == 1
@@ -231,7 +227,7 @@ type serviceFixture struct {
 	client    *micro.Client
 	svc       *service
 	world     *World
-	commandID command.ID
+	commandID commandID
 }
 
 func newServiceFixture(t *testing.T, prng *rand.Rand, registerNATSEndpoints bool) *serviceFixture {
@@ -243,11 +239,12 @@ func newServiceFixture(t *testing.T, prng *rand.Rand, registerNATSEndpoints bool
 	}
 
 	w := &World{
-		world:    ecs.NewWorld(),
-		commands: command.NewManager(),
-		events:   event.NewManager(1024),
-		address:  address,
-		tel:      tel,
+		state:        newECSState(),
+		systemEvents: newSystemEventManager(),
+		commands:     newCommandManager(),
+		events:       newEventManager(1024),
+		address:      address,
+		tel:          tel,
 	}
 
 	svc := newService(w, AuthModeDev, "")
@@ -255,8 +252,8 @@ func newServiceFixture(t *testing.T, prng *rand.Rand, registerNATSEndpoints bool
 
 	// RegisterCommand is what makes the service accept SimpleCommand from clients.
 	w.RegisterCommand[testutils.SimpleCommand]()
-	cmdID, err := w.commands.Lookup[testutils.SimpleCommand]()
-	require.NoError(t, err)
+	cmdID, ok := w.commands.catalog[testutils.SimpleCommand{}.Name()]
+	require.True(t, ok)
 
 	fixture := &serviceFixture{
 		svc:       svc,

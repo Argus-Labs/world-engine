@@ -1,0 +1,224 @@
+package cardinal
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"reflect"
+	"sync"
+
+	"github.com/argus-labs/world-engine/pkg/assert"
+	"github.com/argus-labs/world-engine/pkg/micro"
+	"github.com/rotisserie/eris"
+	"go.opentelemetry.io/otel/metric"
+)
+
+// Event is a typed, world-bound handle to one registered client-facing event type.
+// Obtain a handle from World.RegisterEvent or World.Event.
+//
+// Broadcast and SendTo serialize evt eagerly when called so subsequent mutations to slices or maps
+// in evt cannot affect the wire payload, and unencodable payloads fail immediately at the call site.
+type Event[T any] struct {
+	world       *World
+	name        string
+	typ         reflect.Type
+	attrs       []metric.AddOption
+	dynamicName bool
+}
+
+// Name returns the event's registered wire name (empty for events whose Name() is computed per
+// instance).
+func (e Event[T]) Name() string {
+	if e.world == nil {
+		panicZeroHandle[T]("Event")
+	}
+
+	return e.name
+}
+
+// Broadcast enqueues evt for delivery to every open event stream subscribed to it at end of tick.
+func (e Event[T]) Broadcast(evt T) {
+	if e.world == nil {
+		panicZeroHandle[T]("Event")
+	}
+
+	e.world.events.enqueue(eventRecord{
+		kind:    eventKindDefault,
+		payload: e.encode(evt),
+	})
+	e.world.metrics.countEvent(e.world.traceCtx, e.attrs)
+}
+
+// SendTo enqueues a targeted event delivered only to the named recipient (a player ID), provided
+// they have an open event stream subscribed to it or a pending SendCommandWithReply waiting for it.
+// Panics if recipient is empty (use Broadcast for fan-out).
+func (e Event[T]) SendTo(recipient string, evt T) {
+	if recipient == "" {
+		panic("cardinal: Event.SendTo recipient must not be empty (use Broadcast for fan-out)")
+	}
+
+	if e.world == nil {
+		panicZeroHandle[T]("Event")
+	}
+
+	e.world.events.enqueue(eventRecord{
+		kind:      eventKindDefault,
+		payload:   e.encode(evt),
+		recipient: recipient,
+	})
+	e.world.metrics.countEvent(e.world.traceCtx, e.attrs)
+}
+
+func (e Event[T]) bindFromWorld(w *World, tag string) any {
+	if e.world != nil {
+		return nil
+	}
+
+	rejectHandleTag(tag)
+
+	return w.Event[T]()
+}
+
+func (e Event[T]) encode(evt T) encodedEventPayload {
+	name := e.name
+	if e.dynamicName {
+		named, ok := any(evt).(Named)
+		assert.That(ok, "dynamic event %T does not implement Named", evt)
+
+		name = named.Name()
+		if name == "" {
+			panic(fmt.Sprintf("cardinal: event %T returned empty Name()", evt))
+		}
+	}
+
+	data, err := serializeValue(evt)
+	if err != nil {
+		panic(fmt.Sprintf("encode %s: %v", name, err))
+	}
+
+	return encodedEventPayload{
+		name: name,
+		data: data,
+		typ:  e.typ,
+	}
+}
+
+// -------------------------------------------------------------------------------------------------
+// Internal event queue and dispatch manager
+// -------------------------------------------------------------------------------------------------
+
+// encodedEventPayload holds a MessagePack payload encoded at the moment Broadcast, SendTo, or
+// SendToShard was called. Freezing bytes eagerly prevents subsequent mutations to caller slices or
+// maps from reaching the wire or TestWorld assertions.
+type encodedEventPayload struct {
+	name    string
+	data    []byte
+	typ     reflect.Type
+	address *micro.ServiceAddress
+}
+
+// eventRecord represents an event emitted from a system.
+type eventRecord struct {
+	kind      eventKind
+	payload   any
+	recipient string // Empty means broadcast to all matching subscribers; non-empty targets one player
+}
+
+type eventKind uint8
+
+const (
+	eventKindDefault           eventKind = 0 // Default client-facing event
+	eventKindInterShardCommand eventKind = 1 // Outgoing inter-shard command
+)
+
+type eventHandler func(context.Context, eventRecord) error
+
+const initialEventBufferCapacity = 128
+
+// eventManager collects events emitted by systems and dispatches their handlers at end of tick.
+type eventManager struct {
+	handlers []eventHandler
+	channel  chan eventRecord
+	buffer   []eventRecord
+	mu       sync.Mutex
+}
+
+func newEventManager(channelCapacity int) eventManager {
+	assert.That(channelCapacity > 0, "channel capacity must be greater than 0")
+
+	return eventManager{
+		handlers: make([]eventHandler, math.MaxUint8+1),
+		channel:  make(chan eventRecord, channelCapacity),
+		buffer:   make([]eventRecord, 0, initialEventBufferCapacity),
+	}
+}
+
+func (m *eventManager) enqueue(evt eventRecord) {
+	for {
+		select {
+		case m.channel <- evt:
+			return
+		default:
+			m.flush()
+		}
+	}
+}
+
+func (m *eventManager) flush() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for {
+		select {
+		case evt := <-m.channel:
+			m.buffer = append(m.buffer, evt)
+		default:
+			return
+		}
+	}
+}
+
+func (m *eventManager) clear() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for {
+		select {
+		case <-m.channel:
+		default:
+			clear(m.buffer)
+			m.buffer = m.buffer[:0]
+
+			return
+		}
+	}
+}
+
+func (m *eventManager) dispatch(ctx context.Context) error {
+	m.flush()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var errs []error
+
+	for _, evt := range m.buffer {
+		handler := m.handlers[evt.kind]
+		if err := handler(ctx, evt); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	clear(m.buffer)
+	m.buffer = m.buffer[:0]
+
+	if len(errs) > 0 {
+		return eris.Errorf("event dispatch encountered %d error(s): %v", len(errs), errs)
+	}
+
+	return nil
+}
+
+func (m *eventManager) registerHandler(kind eventKind, fn eventHandler) {
+	m.handlers[kind] = fn
+}

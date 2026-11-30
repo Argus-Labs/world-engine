@@ -20,33 +20,34 @@ func (s *MovePlayerSystem) Run(w *cardinal.World) {
 		payload := cmd.Payload
 
 		for entity, player := range s.Players.All() {
-			if payload.ArgusAuthID != player.A.ArgusAuthID {
+			tag, pos, online := player.Unpack()
+			if payload.ArgusAuthID != tag.ArgusAuthID {
 				continue
 			}
 
-			if !player.C.Online {
+			if !online.Online {
 				s.PlayerSpawn.Broadcast(event.PlayerSpawn{
-					ArgusAuthID:   player.A.ArgusAuthID,
-					ArgusAuthName: player.A.ArgusAuthName,
+					ArgusAuthID:   tag.ArgusAuthID,
+					ArgusAuthName: tag.ArgusAuthName,
 					X:             payload.X,
 					Y:             payload.Y,
 				})
 			}
 
-			player.B.X = int(payload.X)
-			player.B.Y = int(payload.Y)
-			player.C.Online = true
-			player.C.LastActive = w.Timestamp()
+			pos.X = int(payload.X)
+			pos.Y = int(payload.Y)
+			online.Online = true
+			online.LastActive = w.Timestamp()
 
 			s.PlayerMovement.Broadcast(event.PlayerMovement{
-				ArgusAuthID: player.A.ArgusAuthID,
+				ArgusAuthID: tag.ArgusAuthID,
 				X:           payload.X,
 				Y:           payload.Y,
 			})
 
 			w.Logger().Info().
 				Uint64("entity", uint64(entity)).
-				Msgf("Player %s (id: %s) moved to %d, %d", player.A.ArgusAuthName, player.A.ArgusAuthID, payload.X, payload.Y)
+				Msgf("Player %s (id: %s) moved to %d, %d", tag.ArgusAuthName, tag.ArgusAuthID, payload.X, payload.Y)
 		}
 	}
 }

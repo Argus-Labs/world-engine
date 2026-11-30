@@ -33,23 +33,23 @@ func main() {
 		panic(err.Error())
 	}
 
-	// Register components and keep their typed handles.
+	// Register components (the returned typed handles can be captured by closures,
+	// or auto-wired automatically onto exported fields of struct systems).
 	positions := w.RegisterComponent[component.Position]()
 	velocities := w.RegisterComponent[component.Velocity]()
-	healths := w.RegisterComponent[component.Health]()
+	w.RegisterComponent[component.Health]()
 
-	// Register systems with the handles (or prebuilt queries) they need.
+	// Register a function system closing over handles.
 	w.AddSystem(func(_ *cardinal.World) {
 		for _, pair := range cardinal.Query2(positions, velocities).All() {
-			pair.A.X += pair.B.DX
-			pair.A.Y += pair.B.DY
+			pos, vel := pair.Unpack()
+			pos.X += vel.DX
+			pos.Y += vel.DY
 		}
 	}, cardinal.WithName("movement"))
 
-	w.RegisterSystem(&system.CombatSystem{
-		Positions: positions,
-		Healths:   healths,
-	})
+	// Struct system handle and query fields are auto-wired from registered types.
+	w.RegisterSystem(&system.CombatSystem{})
 
 	// Start the game loop.
 	w.StartGame()
@@ -287,7 +287,13 @@ w.AddSystem(func(w *cardinal.World) {
 }, cardinal.WithName("health-regen"))
 ```
 
-Or define a struct when a system has several handles, prebuilt queries, or external dependencies:
+Or define a struct when a system has several handles, prebuilt queries, or external dependencies.
+Zero-valued exported handle and query fields (`Component`, `Singleton`, `Command`, `Event`,
+`SystemEvent`, `RemoteCommand`, `EntityQuery`, `PairQuery`, `TripleQuery`, `QuadQuery`) are
+populated automatically from `w` when you call `w.RegisterSystem(&S{})` (or `w.RunSystem(&S{})` in
+tests). Any field you populate explicitly — such as a filtered query using `.Without(...)` — is
+preserved untouched. Add `` `cardinal:"exact"` `` on a query field to apply `.Exact()`, or
+`` `cardinal:"-"` `` to opt a field out of auto-wiring:
 
 ```go
 type RegenSystem struct {
@@ -302,10 +308,12 @@ func (s *RegenSystem) Run(w *cardinal.World) {
 	}
 }
 
-w.RegisterSystem(&RegenSystem{Healths: healths})
+w.RegisterSystem(&RegenSystem{})
 ```
 
-Registered systems run sequentially within each tick phase, in registration order.
+Registered systems run sequentially within each tick phase, in registration order. Inside any
+system, read `w.TickHeight()`, `w.Timestamp()`, `w.TickInterval()`, or `w.DeltaTime()` (seconds per
+tick, `1 / TickRate`) instead of wall-clock time so simulation stays deterministic.
 
 ### System Phases and Names
 
@@ -332,8 +340,19 @@ By default, systems run in the `Update` phase:
 
 ### Creating and Destroying Entities
 
-`w.Create()` allocates a new empty entity and returns its `cardinal.EntityID`. Attach components
-using their typed handles:
+Use `w.Spawn` with `Component[T].With(val)` bundles to create an entity and attach its initial
+components in one expression (if attaching any bundle panics, the partial entity is destroyed
+automatically). Combine reusable bundles with `cardinal.BundleOf`, or attach bundles to an existing
+entity with `w.Apply(id, ...)`:
+
+```go
+id := w.Spawn(
+	healths.With(Health{Value: 100}),
+	positions.With(Position{X: 0, Y: 0}),
+)
+```
+
+You can also call `w.Create()` and attach components step-by-step with `Set`:
 
 ```go
 id := w.Create()
@@ -349,6 +368,29 @@ w.Destroy(id)
 ```
 
 `w.Alive(id)` checks whether an entity ID currently refers to a live entity.
+
+### World-Scoped Singletons and Deterministic RNG
+
+For world-level state (match timers, round counters, game config), register a `cardinal.Singleton[T]`
+instead of manually tagging an entity:
+
+```go
+type MatchState struct {
+	Round int
+}
+
+w.RegisterSingleton[MatchState]()
+w.RegisterSingleton[cardinal.RNG]()
+```
+
+`Singleton[T]` is stored as a regular component on one dedicated entity, so it persists in snapshots
+and survives restores automatically. `Get()` lazily creates the entity on first access (or
+re-attaches after a snapshot restore) and caches its ID for zero-allocation steady-state reads.
+
+`cardinal.RNG` is a deterministic PCG-DXSM pseudo-random generator (two exported `uint64` fields,
+implementing `math/rand/v2.Source`) that snapshots bit-for-bit without custom codecs. Use
+`rng.IntN(n)`, `rng.Range(min, max)`, `rng.Float64()`, and `rng.Chance(p)` instead of `math/rand/v2`
+globals.
 
 ### Entity IDs
 
@@ -380,8 +422,13 @@ healths.Remove(id)                  // No-op if the entity is absent or lacks He
 - `Get(id) (*T, bool)` — returns a direct pointer to stored `T` and `true`, or `(nil, false)`.
 - `MustGet(id) *T` — returns `*T` or panics if `id` is dead or lacks `T`.
 - `Set(id, val) *T` — adds or replaces `T` on live entity `id` and returns `*T`; panics if `id` is dead.
-- `Remove(id)` — removes `T` from `id` (no-op if already absent or dead).
+- `Update(id, fn) bool` — calls `fn(*T)` if `id` is alive and carries `T`, returning `true`.
+- `GetOrSet(id, defaultVal) *T` — returns `*T` if present, otherwise attaches `defaultVal` and returns `*T`.
+- `With(val) Bundle` — builds a `Bundle` for `w.Spawn` or `w.Apply`.
+- `Remove(id)` — removes `T` from `id` (no-op if already absent on a live entity; panics if dead).
 - `All()` — iterates `(EntityID, *T)` for every entity carrying `T`.
+- `Values() []T` — returns copies of every stored `T` in ascending entity-index order.
+- `First()` / `Find(pred)` — returns the first matching `(EntityID, *T, bool)`.
 - `Single()` — returns `(EntityID, *T, error)` requiring exactly one entity carrying `T`.
 - `Len()` — returns the number of entities carrying `T` in O(1).
 
@@ -445,9 +492,10 @@ func (s *CombatSystem) Run(w *cardinal.World) {
 
 Every typed query provides:
 
-- `All()` — range-over-func iterator (`for id, q := range q.All()`)
+- `All()` — range-over-func iterator (`for id, q := range q.All()`); call `a, b := q.Unpack()` on `Pair`, `Triple`, or `Quad` for named local variables
 - `Each(func(EntityID, *A, *B))` — zero-overhead callback form
 - `Get(id)` — returns `(*A, *B, bool)` only if `id` matches the full query (including `With`/`Without`/`Exact`)
+- `First()` / `Find(pred)` — returns the first matching entity and pointers
 - `Single()` — returns `(EntityID, *A, *B, error)` requiring exactly one match
 - `Count()` — counts matching entities without unpacking component values
 

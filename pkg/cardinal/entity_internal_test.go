@@ -3,7 +3,6 @@ package cardinal
 import (
 	"testing"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
 	"github.com/argus-labs/world-engine/pkg/testutils"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	"github.com/stretchr/testify/assert"
@@ -20,7 +19,7 @@ type testHandles struct {
 func newEntityTestWorld(t *testing.T) testHandles {
 	t.Helper()
 
-	w := &World{world: ecs.NewWorld()}
+	w := newBareWorld()
 
 	return testHandles{
 		w: w,
@@ -94,8 +93,8 @@ func TestEntity_WorldIsolationAndSnapshotRestore(t *testing.T) {
 	restored := newEntityTestWorld(t)
 
 	var stateAProto cardinalv1.WorldState
-	require.NoError(t, proto.Unmarshal(worldA.w.world.EncodeState(nil), &stateAProto))
-	require.NoError(t, restored.w.world.FromProto(&stateAProto))
+	require.NoError(t, proto.Unmarshal(worldA.w.state.encodeState(), &stateAProto))
+	require.NoError(t, restored.w.state.fromProto(&stateAProto))
 	require.True(t, restored.w.Alive(a))
 	assert.Equal(t, testutils.ComponentA{X: 10}, *restored.a.MustGet(a))
 	restored.a.MustGet(a).X = 30
@@ -271,8 +270,8 @@ func TestEntity_StaleIDInComponentAfterReuse(t *testing.T) {
 	restoredLinks := restored.w.RegisterComponent[entityLink]()
 
 	var state cardinalv1.WorldState
-	require.NoError(t, proto.Unmarshal(h.w.world.EncodeState(nil), &state))
-	require.NoError(t, restored.w.world.FromProto(&state))
+	require.NoError(t, proto.Unmarshal(h.w.state.encodeState(), &state))
+	require.NoError(t, restored.w.state.fromProto(&state))
 
 	assertStale(t, restored.w, restored.a, restoredLinks)
 }
@@ -286,7 +285,7 @@ type plainCollectionsComp struct {
 func TestEntity_PlainGoCollectionsAndSnapshotRoundtrip(t *testing.T) {
 	t.Parallel()
 
-	w := &World{world: ecs.NewWorld()}
+	w := newBareWorld()
 	comp := w.RegisterComponent[plainCollectionsComp]()
 
 	note := "boss"
@@ -305,12 +304,12 @@ func TestEntity_PlainGoCollectionsAndSnapshotRoundtrip(t *testing.T) {
 	assert.Equal(t, map[string]int{"hp": 100, "mp": 50}, comp.MustGet(eid).Scores)
 
 	// Round-trip through snapshot.
-	w2 := &World{world: ecs.NewWorld()}
+	w2 := newBareWorld()
 	comp2 := w2.RegisterComponent[plainCollectionsComp]()
 
 	var state cardinalv1.WorldState
-	require.NoError(t, proto.Unmarshal(w.world.EncodeState(nil), &state))
-	require.NoError(t, w2.world.FromProto(&state))
+	require.NoError(t, proto.Unmarshal(w.state.encodeState(), &state))
+	require.NoError(t, w2.state.fromProto(&state))
 
 	got := comp2.MustGet(eid)
 	assert.Equal(t, []string{"fire", "ice"}, got.Tags)
@@ -322,7 +321,7 @@ func TestEntity_PlainGoCollectionsAndSnapshotRoundtrip(t *testing.T) {
 func TestEntity_RegisterComponentIdempotentAndCollision(t *testing.T) {
 	t.Parallel()
 
-	w := &World{world: ecs.NewWorld()}
+	w := newBareWorld()
 
 	require.Panics(t, func() { w.Component[testutils.ComponentA]() })
 

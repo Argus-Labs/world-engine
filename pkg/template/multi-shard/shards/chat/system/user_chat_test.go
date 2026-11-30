@@ -51,15 +51,9 @@ func TestUserChatDeterministic(t *testing.T) {
 }
 
 func registerChat(w *cardinal.World) {
-	userTags := w.RegisterComponent[component.UserTag]()
-	chats := w.RegisterComponent[component.Chat]()
-	userChatCmd := w.RegisterCommand[command.UserChat]()
-	userChatEvent := w.RegisterEvent[event.UserChat]()
-
-	w.RegisterSystem(&system.UserChatSystem{
-		UserTags:  userTags,
-		Chats:     chats,
-		Commands:  userChatCmd,
-		UserChats: userChatEvent,
-	})
+	w.RegisterComponent[component.UserTag]()
+	w.RegisterComponent[component.Chat]()
+	w.RegisterCommand[command.UserChat]()
+	w.RegisterEvent[event.UserChat]()
+	w.RegisterSystem(&system.UserChatSystem{})
 }

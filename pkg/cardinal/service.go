@@ -15,9 +15,6 @@ import (
 	"connectrpc.com/validate"
 	"github.com/MicahParks/keyfunc/v3"
 	"github.com/argus-labs/world-engine/pkg/assert"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/command"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/event"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/schema"
 	"github.com/argus-labs/world-engine/pkg/micro"
 	"github.com/argus-labs/world-engine/pkg/telemetry/trace"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
@@ -344,7 +341,7 @@ func (s *service) SendCommand(
 		return nil, connect.NewError(connect.CodeInvalidArgument, eris.New("address doesn't match shard address"))
 	}
 
-	if err := s.world.commands.Enqueue(ctx, cmd, command.PlayerSender(player.ID)); err != nil {
+	if err := s.world.commands.enqueue(ctx, cmd, playerSender(player.ID)); err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, eris.Wrap(err, "failed to enqueue command"))
 	}
 
@@ -381,7 +378,7 @@ func (s *service) SendCommandWithReply(
 	waiter := s.addReplyWaiter(player.ID, req.Msg.GetEventName())
 	defer s.removeReplyWaiter(player.ID, req.Msg.GetEventName(), waiter)
 
-	if err := s.world.commands.Enqueue(ctx, cmd, command.PlayerSender(player.ID)); err != nil {
+	if err := s.world.commands.enqueue(ctx, cmd, playerSender(player.ID)); err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, eris.Wrap(err, "failed to enqueue command"))
 	}
 
@@ -671,9 +668,9 @@ func countSubscriptions(subscriptions []*cardinalv1.EventSubscription) int {
 
 func extractEventPayload(payload any) (string, []byte, bool, error) {
 	switch p := payload.(type) {
-	case event.EncodedPayload:
-		return p.Name, p.Data, true, nil
-	case event.Payload:
+	case encodedEventPayload:
+		return p.name, p.data, true, nil
+	case Named:
 		return p.Name(), nil, false, nil
 	default:
 		return "", nil, false, eris.Errorf("invalid event payload type: %T", payload)
@@ -681,18 +678,18 @@ func extractEventPayload(payload any) (string, []byte, bool, error) {
 }
 
 //nolint:gocognit // Put everything here so you can understand the logic in one place.
-func (s *service) publishDefaultEvent(ctx context.Context, evt event.Event) error {
-	eventName, payloadPb, encoded, err := extractEventPayload(evt.Payload)
+func (s *service) publishDefaultEvent(ctx context.Context, evt eventRecord) error {
+	eventName, payloadPb, encoded, err := extractEventPayload(evt.payload)
 	if err != nil {
 		return err
 	}
 
 	_, span := trace.New(ctx, spanEventPublish, oteltrace.WithAttributes(
-		attrEventName.String(eventName), attrEventRecipient.String(evt.Recipient)))
+		attrEventName.String(eventName), attrEventRecipient.String(evt.recipient)))
 	defer span.End()
 
 	if !encoded {
-		payloadPb, err = schema.Serialize(evt.Payload)
+		payloadPb, err = serializeValue(evt.payload)
 		if err != nil {
 			err = eris.Wrapf(err, "failed to encode event %q", eventName)
 			span.SetError(err)
@@ -710,8 +707,8 @@ func (s *service) publishDefaultEvent(ctx context.Context, evt event.Event) erro
 
 	var subscribers []*streamSubscriber
 	//nolint:nestif // It's fine
-	if evt.Recipient != "" {
-		if subscriber, exists := s.subscribers[evt.Recipient]; exists {
+	if evt.recipient != "" {
+		if subscriber, exists := s.subscribers[evt.recipient]; exists {
 			for subscription := range subscriber.events {
 				if matchesEvent(subscription, eventPb.GetName()) {
 					subscribers = []*streamSubscriber{subscriber}
@@ -720,7 +717,7 @@ func (s *service) publishDefaultEvent(ctx context.Context, evt event.Event) erro
 			}
 		} else {
 			s.log.Debug().
-				Str("recipient", evt.Recipient).
+				Str("recipient", evt.recipient).
 				Str("event", eventPb.GetName()).
 				Msg("recipient has no open stream")
 		}
@@ -738,8 +735,8 @@ func (s *service) publishDefaultEvent(ctx context.Context, evt event.Event) erro
 	// A targeted reply resolves only its recipient's waiters. A broadcast is visible to every
 	// player, so it resolves every waiter for the event name.
 	var waiters []chan *iscv1.Event
-	if evt.Recipient != "" {
-		waiters = append(waiters, s.replyWaiters[eventPb.GetName()][evt.Recipient]...)
+	if evt.recipient != "" {
+		waiters = append(waiters, s.replyWaiters[eventPb.GetName()][evt.recipient]...)
 	} else {
 		for _, playerWaiters := range s.replyWaiters[eventPb.GetName()] {
 			waiters = append(waiters, playerWaiters...)
@@ -912,16 +909,16 @@ func (s *service) drainInterShardCommands() {
 	}
 }
 
-func (s *service) publishInterShardCommand(ctx context.Context, evt event.Event) error {
-	p, ok := evt.Payload.(event.EncodedPayload)
+func (s *service) publishInterShardCommand(ctx context.Context, evt eventRecord) error {
+	p, ok := evt.payload.(encodedEventPayload)
 	if !ok {
-		return eris.Errorf("invalid inter shard command %v", evt.Payload)
+		return eris.Errorf("invalid inter shard command %v", evt.payload)
 	}
 
-	assert.That(p.Address != nil, "inter shard command has nil address")
+	assert.That(p.address != nil, "inter shard command has nil address")
 	assert.That(s.interShard != nil, "inter shard command published before the service started")
 
-	s.interShard.enqueue(ctx, p.Address, p.Name, p.Data)
+	s.interShard.enqueue(ctx, p.address, p.name, p.data)
 
 	return nil
 }
