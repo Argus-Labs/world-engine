@@ -1,13 +1,15 @@
-package cardinal
+package cardinal_test
 
 import (
-	"context"
 	"fmt"
 	"maps"
 	"math/rand/v2"
 	"slices"
 	"strconv"
 	"testing"
+
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 
 	"github.com/stretchr/testify/require"
 
@@ -170,28 +172,28 @@ func (ucQuestFinished) Name() string { return "uc_quest_finished" }
 // -------------------------------------------------------------------------------------------------
 
 type ucHandles struct {
-	player    Component[ucPlayer]
-	inventory Component[ucInventory]
-	log       Component[ucLog]
-	cooldowns Component[ucCooldowns]
-	quests    Component[ucQuests]
-	skills    Component[ucSkills]
-	party     Component[ucParty]
+	player    cardinal.Component[ucPlayer]
+	inventory cardinal.Component[ucInventory]
+	log       cardinal.Component[ucLog]
+	cooldowns cardinal.Component[ucCooldowns]
+	quests    cardinal.Component[ucQuests]
+	skills    cardinal.Component[ucSkills]
+	party     cardinal.Component[ucParty]
 
-	pickup   Command[ucPickup]
-	cast     Command[ucCast]
-	progress Command[ucProgress]
-	learn    Command[ucLearn]
-	join     Command[ucJoin]
+	pickup   cardinal.Command[ucPickup]
+	cast     cardinal.Command[ucCast]
+	progress cardinal.Command[ucProgress]
+	learn    cardinal.Command[ucLearn]
+	join     cardinal.Command[ucJoin]
 
-	invChanged Event[ucInventoryChanged]
-	castResult Event[ucCastResult]
-	questDone  Event[ucQuestDone]
+	invChanged cardinal.Event[ucInventoryChanged]
+	castResult cardinal.Event[ucCastResult]
+	questDone  cardinal.Event[ucQuestDone]
 
-	questFinished SystemEvent[ucQuestFinished]
+	questFinished cardinal.SystemEvent[ucQuestFinished]
 }
 
-func ucRegister(w *World) {
+func ucRegister(w *cardinal.World) {
 	h := &ucHandles{
 		player:        w.RegisterComponent[ucPlayer](),
 		inventory:     w.RegisterComponent[ucInventory](),
@@ -211,8 +213,8 @@ func ucRegister(w *World) {
 		questFinished: w.RegisterSystemEvent[ucQuestFinished](),
 	}
 
-	w.RegisterSystem(&ucSpawn{h: h}, WithPhase(Init))
-	w.RegisterSystem(&ucPeekBefore{h: h}, WithPhase(PreUpdate))
+	w.RegisterSystem(&ucSpawn{h: h}, cardinal.WithPhase(cardinal.Init))
+	w.RegisterSystem(&ucPeekBefore{h: h}, cardinal.WithPhase(cardinal.PreUpdate))
 	w.RegisterSystem(&ucInventorySystem{h: h})
 	w.RegisterSystem(&ucAbilitySystem{h: h})
 	w.RegisterSystem(&ucQuestSystem{h: h})
@@ -221,10 +223,10 @@ func ucRegister(w *World) {
 	w.RegisterSystem(&ucSkillSystem{h: h})
 	w.RegisterSystem(&ucPartySystem{h: h})
 	w.RegisterSystem(&ucPickupLogSystem{h: h})
-	w.RegisterSystem(&ucPeekAfter{h: h}, WithPhase(PostUpdate))
+	w.RegisterSystem(&ucPeekAfter{h: h}, cardinal.WithPhase(cardinal.PostUpdate))
 }
 
-func (h *ucHandles) find(who uint8) EntityID {
+func (h *ucHandles) find(who uint8) cardinal.EntityID {
 	for eid, p := range h.player.All() {
 		if p.Who == who%ucPlayers {
 			return eid
@@ -257,7 +259,7 @@ func ucAddToStack(s ucStack, n int32, from string) ucStack {
 
 type ucSpawn struct{ h *ucHandles }
 
-func (s *ucSpawn) Run(w *World) {
+func (s *ucSpawn) Run(w *cardinal.World) {
 	for who := range uint8(ucPlayers) {
 		e := w.Create()
 		s.h.player.Set(e, ucPlayer{Who: who})
@@ -274,7 +276,7 @@ func (s *ucSpawn) Run(w *World) {
 // clients which inventories changed.
 type ucInventorySystem struct{ h *ucHandles }
 
-func (s *ucInventorySystem) Run(*World) {
+func (s *ucInventorySystem) Run(*cardinal.World) {
 	var changed [ucPlayers]bool
 
 	for cmd := range s.h.pickup.All() {
@@ -319,7 +321,7 @@ func (s *ucInventorySystem) Run(*World) {
 // ability when it is off cooldown and tells the caster every cooldown it now has.
 type ucAbilitySystem struct{ h *ucHandles }
 
-func (s *ucAbilitySystem) Run(w *World) {
+func (s *ucAbilitySystem) Run(w *cardinal.World) {
 	tick := w.TickHeight()
 
 	for _, cd := range s.h.cooldowns.All() {
@@ -354,7 +356,7 @@ func (s *ucAbilitySystem) Run(w *World) {
 // emits ucQuestFinished.
 type ucQuestSystem struct{ h *ucHandles }
 
-func (s *ucQuestSystem) Run(*World) {
+func (s *ucQuestSystem) Run(*cardinal.World) {
 	for cmd := range s.h.progress.All() {
 		p := cmd.Payload
 		e := s.h.find(p.Who)
@@ -381,7 +383,7 @@ func (s *ucQuestSystem) Run(*World) {
 // ucRewardSystem grants an item for each finished quest, then edits the system event it read.
 type ucRewardSystem struct{ h *ucHandles }
 
-func (s *ucRewardSystem) Run(w *World) {
+func (s *ucRewardSystem) Run(w *cardinal.World) {
 	tick := w.TickHeight()
 
 	for done := range s.h.questFinished.All() {
@@ -400,7 +402,7 @@ func (s *ucRewardSystem) Run(w *World) {
 // ucAuditSystem tells clients about every finished quest, with the steps that finished it.
 type ucAuditSystem struct{ h *ucHandles }
 
-func (s *ucAuditSystem) Run(*World) {
+func (s *ucAuditSystem) Run(*cardinal.World) {
 	for done := range s.h.questFinished.All() {
 		s.h.questDone.Broadcast(ucQuestDone(done))
 	}
@@ -409,7 +411,7 @@ func (s *ucAuditSystem) Run(*World) {
 // ucSkillSystem appends ranks to a skill in a two-level tree, keeping the last ucRankCap.
 type ucSkillSystem struct{ h *ucHandles }
 
-func (s *ucSkillSystem) Run(*World) {
+func (s *ucSkillSystem) Run(*cardinal.World) {
 	for cmd := range s.h.learn.All() {
 		p := cmd.Payload
 		e := s.h.find(p.Who)
@@ -434,7 +436,7 @@ func (s *ucSkillSystem) Run(*World) {
 // the roles each one takes.
 type ucPartySystem struct{ h *ucHandles }
 
-func (s *ucPartySystem) Run(w *World) {
+func (s *ucPartySystem) Run(w *cardinal.World) {
 	if w.TickHeight()%5 == 0 {
 		for _, p := range s.h.party.All() {
 			p.Members.Reset()
@@ -473,7 +475,7 @@ func (s *ucPartySystem) Run(w *World) {
 // each command's Items, which must not change what this one reads.
 type ucPickupLogSystem struct{ h *ucHandles }
 
-func (s *ucPickupLogSystem) Run(w *World) {
+func (s *ucPickupLogSystem) Run(w *cardinal.World) {
 	tick := w.TickHeight()
 
 	for cmd := range s.h.pickup.All() {
@@ -488,8 +490,8 @@ type (
 	ucPeekAfter  struct{ h *ucHandles }
 )
 
-func (s *ucPeekBefore) Run(*World) { ucPeek(s.h) }
-func (s *ucPeekAfter) Run(*World)  { ucPeek(s.h) }
+func (s *ucPeekBefore) Run(*cardinal.World) { ucPeek(s.h) }
+func (s *ucPeekAfter) Run(*cardinal.World)  { ucPeek(s.h) }
 
 // ucPeek edits value copies of every immutable collection it reads, at every level, verifying
 // structural copy-on-write isolation without mutating the stored components.
@@ -759,7 +761,7 @@ func ucGoMembers(members immutable.Slice[ucMember]) []ucModelMember {
 
 func ucSame[T any](v T) T { return v }
 
-func ucReadPlayers(t *testing.T, w *World) [ucPlayers]ucModelPlayer {
+func ucReadPlayers(t *testing.T, w *cardinal.World) [ucPlayers]ucModelPlayer {
 	t.Helper()
 
 	player := w.Component[ucPlayer]()
@@ -795,7 +797,7 @@ func ucReadPlayers(t *testing.T, w *World) [ucPlayers]ucModelPlayer {
 	return got
 }
 
-func ucReadEvents(w *TestWorld) ucModelEvents {
+func ucReadEvents(w *cardinaltest.TestWorld) ucModelEvents {
 	got := ucModelEvents{Inventories: map[uint8]map[ucItemID]ucModelStack{}}
 	for _, sent := range w.Events[ucInventoryChanged]() {
 		got.Inventories[sent.Payload.Who] = ucGoItems(sent.Payload.Items)
@@ -886,7 +888,7 @@ func ucRandomInputs(rng *rand.Rand) ucInputs {
 	return in
 }
 
-func (in ucInputs) send(w *TestWorld) {
+func (in ucInputs) send(w *cardinaltest.TestWorld) {
 	for _, c := range in.pickups {
 		w.SendCommand("client", c)
 	}
@@ -912,12 +914,19 @@ func (in ucInputs) send(w *TestWorld) {
 // Tests
 // -------------------------------------------------------------------------------------------------
 
-func ucNewWorld(t *testing.T) *TestWorld {
+// ucSnapshot returns w's encoded snapshot: world state plus tick height and timestamp.
+func ucSnapshot(t *testing.T, w *cardinaltest.TestWorld) []byte {
 	t.Helper()
-	w := NewTestWorld(t, ucRegister)
-	w.useSyncSnapshotStorage(&memSnapshotStorage{t: t})
 
-	return w
+	data, err := w.Snapshot()
+	require.NoError(t, err)
+
+	return data
+}
+
+func ucNewWorld(t *testing.T) *cardinaltest.TestWorld {
+	t.Helper()
+	return cardinaltest.NewTestWorld(t, ucRegister)
 }
 
 // TestImmutableUseCases_MatchModelAcrossRestores checks the world against the model after every tick.
@@ -932,16 +941,17 @@ func TestImmutableUseCases_MatchModelAcrossRestores(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
 	model := newUCModel()
 	live := ucNewWorld(t)
-	worlds := []*TestWorld{live}
+	worlds := []*cardinaltest.TestWorld{live}
 
 	var sawQuest, sawRemoval, sawBlocked bool
 
 	for step := range ticks {
 		if step > 0 && step%restoreEvery == 0 {
-			restored := NewTestWorld(t, ucRegister)
-			restored.useSyncSnapshotStorage(live.snapshotStorage)
-			require.NoError(t, restored.restore(context.Background()))
-			restored.useSyncSnapshotStorage(&memSnapshotStorage{t: t})
+			data, err := live.Snapshot()
+			require.NoError(t, err)
+
+			restored := cardinaltest.NewTestWorld(t, ucRegister)
+			require.NoError(t, restored.Restore(data))
 			require.Equal(t, live.TickHeight(), restored.TickHeight())
 			require.Equal(t, model.players, ucReadPlayers(t, restored.World), "restored at step %d", step)
 			worlds = append(worlds, restored)
@@ -969,7 +979,7 @@ func TestImmutableUseCases_MatchModelAcrossRestores(t *testing.T) {
 			w.Tick()
 			require.Equal(t, model.players, ucReadPlayers(t, w.World), "world %d, step %d", i, step)
 			require.Equal(t, want, ucReadEvents(w), "events of world %d, step %d", i, step)
-			require.Equal(t, live.state.encodeState(), w.state.encodeState(), "world %d, step %d", i, step)
+			require.Equal(t, ucSnapshot(t, live), ucSnapshot(t, w), "world %d, step %d", i, step)
 		}
 	}
 
@@ -983,7 +993,7 @@ func TestImmutableUseCases_MatchModelAcrossRestores(t *testing.T) {
 // whose order differs between the runs, and the state and events must still match after every step.
 func TestImmutableUseCases_Deterministic(t *testing.T) {
 	t.Parallel()
-	RequireDeterministic(t, ucRegister, func(w *TestWorld) {
+	cardinaltest.RequireDeterministic(t, ucRegister, func(w *cardinaltest.TestWorld) {
 		rng := rand.New(rand.NewPCG(3, 4))
 		for range 80 {
 			ucRandomInputs(rng).send(w)
@@ -995,5 +1005,5 @@ func TestImmutableUseCases_Deterministic(t *testing.T) {
 // TestImmutableUseCases_DST runs the game under DST, which fills every command's collections with
 // random values and snapshots, restores and restarts the world at random.
 func TestImmutableUseCases_DST(t *testing.T) { //nolint:paralleltest // RunDST sets environment variables.
-	RunDST(t, ucRegister, nil)
+	cardinaltest.RunDST(t, ucRegister, nil)
 }

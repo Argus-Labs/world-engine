@@ -1,9 +1,11 @@
-package cardinal
+package cardinal_test
 
 import (
 	"testing"
 
-	"github.com/stretchr/testify/assert"
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
+
 	"github.com/stretchr/testify/require"
 )
 
@@ -16,19 +18,19 @@ func TestSafety_APIValidationAndGuardrails(t *testing.T) {
 	t.Run("event name collision panics across distinct types", func(t *testing.T) {
 		t.Parallel()
 
-		regA := func(w *World) {
+		regA := func(w *cardinal.World) {
 			type Hit struct{ Damage int }
 
 			w.RegisterEvent[Hit]()
 		}
-		regB := func(w *World) {
+		regB := func(w *cardinal.World) {
 			type Hit struct{ Reason string }
 
 			w.RegisterEvent[Hit]()
 		}
 
 		require.Panics(t, func() {
-			NewTestWorld(t, func(w *World) {
+			cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 				regA(w)
 				regB(w)
 			})
@@ -39,13 +41,13 @@ func TestSafety_APIValidationAndGuardrails(t *testing.T) {
 		t.Parallel()
 
 		require.Panics(t, func() {
-			NewTestWorld(t, func(w *World) { w.RegisterComponent[safetyGeneric[safetyPos]]() })
+			cardinaltest.NewTestWorld(t, func(w *cardinal.World) { w.RegisterComponent[safetyGeneric[safetyPos]]() })
 		})
 		require.Panics(t, func() {
-			NewTestWorld(t, func(w *World) { w.RegisterCommand[safetyGeneric[safetyPos]]() })
+			cardinaltest.NewTestWorld(t, func(w *cardinal.World) { w.RegisterCommand[safetyGeneric[safetyPos]]() })
 		})
 		require.Panics(t, func() {
-			NewTestWorld(t, func(w *World) { w.RegisterEvent[safetyGeneric[safetyPos]]() })
+			cardinaltest.NewTestWorld(t, func(w *cardinal.World) { w.RegisterEvent[safetyGeneric[safetyPos]]() })
 		})
 	})
 
@@ -55,15 +57,15 @@ func TestSafety_APIValidationAndGuardrails(t *testing.T) {
 		type badCmd struct{ Fn func() }
 
 		require.Panics(t, func() {
-			NewTestWorld(t, func(w *World) { w.RegisterCommand[badCmd]() })
+			cardinaltest.NewTestWorld(t, func(w *cardinal.World) { w.RegisterCommand[badCmd]() })
 		})
 	})
 
 	t.Run("SendToShard rejects primitive non-struct payloads", func(t *testing.T) {
 		t.Parallel()
 
-		w := NewTestWorld(t, func(*World) {})
-		other := OtherWorld{Project: "p", ShardID: "s"}
+		w := cardinaltest.NewTestWorld(t, func(*cardinal.World) {})
+		other := cardinal.OtherWorld{Project: "p", ShardID: "s"}
 
 		require.Panics(t, func() { w.SendToShard(other, 42) })
 		require.Panics(t, func() { w.SendToShard(other, "hello") })
@@ -74,40 +76,11 @@ func TestSafety_APIValidationAndGuardrails(t *testing.T) {
 
 		type ping struct{ N int }
 
-		var ev Event[ping]
+		var ev cardinal.Event[ping]
 
-		NewTestWorld(t, func(w *World) { ev = w.RegisterEvent[ping]() })
+		cardinaltest.NewTestWorld(t, func(w *cardinal.World) { ev = w.RegisterEvent[ping]() })
 
 		require.Panics(t, func() { ev.SendTo("", ping{N: 1}) })
-	})
-
-	t.Run("WithName distinguishes closures from the same factory", func(t *testing.T) {
-		t.Parallel()
-
-		factory := func(counter *int) func(*World) {
-			return func(*World) { *counter++ }
-		}
-
-		var a, b int
-
-		w := NewTestWorld(t, func(w *World) {
-			w.AddSystem(factory(&a), WithName("counter-a"))
-			w.AddSystem(factory(&b), WithName("counter-b"))
-		})
-
-		var names []string
-
-		for _, sched := range w.schedules() {
-			for _, sys := range sched.systems {
-				names = append(names, sys.name)
-			}
-		}
-
-		assert.Equal(t, []string{"counter-a", "counter-b"}, names)
-
-		w.Tick()
-		assert.Equal(t, 1, a)
-		assert.Equal(t, 1, b)
 	})
 
 	t.Run("TestWorld detects shared slice aliasing automatically", func(t *testing.T) {
@@ -115,9 +88,9 @@ func TestSafety_APIValidationAndGuardrails(t *testing.T) {
 
 		type bag struct{ Items []int }
 
-		var bags Component[bag]
+		var bags cardinal.Component[bag]
 
-		w := NewTestWorld(t, func(w *World) { bags = w.RegisterComponent[bag]() })
+		w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) { bags = w.RegisterComponent[bag]() })
 
 		shared := []int{1, 2, 3}
 		e1, e2 := w.Create(), w.Create()

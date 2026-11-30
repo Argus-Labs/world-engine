@@ -1,6 +1,6 @@
 ---
 name: cardinal-migration
-description: Migrate a Cardinal game to the current world-engine API (typed Component/Command/Event/SystemEvent handles, Query/Query2-Query4, EntityID, AddSystem, NewTestWorld) from v0.16.x, v0.17.x, v0.18.x, or retracted v1.0.x. Use when upgrading world-engine in a game repo, or when a build fails with errors like `undefined: cardinal.BaseSystemState`, `undefined: cardinal.Ref`, `undefined: cardinal.Entity`, `undefined: cardinal.BaseCommand`, `w.Contains undefined`, `w.Broadcast undefined`, or `unknown field Pprof in struct literal of type cardinal.WorldOptions`.
+description: Migrate a Cardinal game to the current world-engine API (typed Component/Command/Event/SystemEvent handles, Query/Query2-Query4, EntityID, AddSystem, NewTestWorld) from v0.16.x, v0.17.x, v0.18.x, or retracted v1.0.x. Use when upgrading world-engine in a game repo, or when a build fails with errors like `undefined: cardinal.BaseSystemState`, `undefined: cardinal.Ref`, `undefined: cardinal.Entity`, `undefined: cardinal.BaseCommand`, `w.Contains undefined`, `w.Broadcast undefined`, `undefined: cardinal.NewTestWorld`, or `unknown field Pprof in struct literal of type cardinal.WorldOptions`.
 ---
 
 # Cardinal migration
@@ -46,19 +46,19 @@ migrating. Leave game logic as it is, even where the new API invites a cleanup.
 
 ## Workflow
 
-| Step | Do                                                                                                                     | Read                         |
-| ---- | ---------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| 1    | Starting from v0.16.x: check older-versions notes first                                                                | references/older-versions.md |
-| 2    | Update `world-engine` and World CLI in `go.mod`, run `go mod tidy`                                                     | references/runtime.md        |
-| 3    | Add one `register(w *cardinal.World)` per shard: every `Register*` call, then plugins and systems in recorded order    | references/bootstrap.md      |
-| 4    | Convert each system to use typed handles (`Component[T]`, `Command[T]`, `Event[T]`, `SystemEvent[T]`)                  | references/systems.md        |
+| Step | Do                                                                                                                    | Read                         |
+| ---- | --------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| 1    | Starting from v0.16.x: check older-versions notes first                                                               | references/older-versions.md |
+| 2    | Update `world-engine` and World CLI in `go.mod`, run `go mod tidy`                                                    | references/runtime.md        |
+| 3    | Add one `register(w *cardinal.World)` per shard: every `Register*` call, then plugins and systems in recorded order   | references/bootstrap.md      |
+| 4    | Convert each system to use typed handles (`Component[T]`, `Command[T]`, `Event[T]`, `SystemEvent[T]`)                 | references/systems.md        |
 | 5    | Convert entity, component, and query code (`w.Create()`, `EntityID`, `Query`/`Query2`–`Query4`, direct `*T` mutation) | references/entities.md       |
-| 6    | Rewire plugins (`physics2d`, `lobby`)                                                                                  | references/plugins.md        |
-| 7    | Delete stale `wire.gen.go` files if present and regenerate with `world sdk generate` if used                           | references/runtime.md        |
-| 8    | `go build ./... && go vet ./...` until clean, then `go vet -tags` per audit build constraint                           | each reference               |
-| 9    | Port system tests to `cardinal.NewTestWorld`                                                                           | references/bootstrap.md      |
-| 10   | Re-run `scripts/audit.go`, then check every item the compiler cannot catch                                             | references/hazards.md        |
-| 11   | Verify (Done when)                                                                                                     |                              |
+| 6    | Rewire plugins (`physics2d`, `lobby`)                                                                                 | references/plugins.md        |
+| 7    | Delete stale `wire.gen.go` files if present and regenerate with `world sdk generate` if used                          | references/runtime.md        |
+| 8    | `go build ./... && go vet ./...` until clean, then `go vet -tags` per audit build constraint                          | each reference               |
+| 9    | Port system tests to `cardinaltest.NewTestWorld`                                                                      | references/bootstrap.md      |
+| 10   | Re-run `scripts/audit.go`, then check every item the compiler cannot catch                                            | references/hazards.md        |
+| 11   | Verify (Done when)                                                                                                    |                              |
 
 Convert one package at a time. In large games, convert helpers that take a search
 alias, `*cardinal.BaseSystemState`, `cardinal.Entity`, or `cardinal.Ref[...]` before their callers.
@@ -86,8 +86,8 @@ alias, `*cardinal.BaseSystemState`, `cardinal.Entity`, or `cardinal.Ref[...]` be
   satisfy each build constraint the audit lists. `go build` skips test files.
 - `scripts/audit.go` exits 0: no old API, no hazards, no stale generated code, and no
   command, event, system event or component used without a `Register*` call.
-- Each shard passes `cardinal.RunDST(t, register, pre)` on several seeds.
+- Each shard passes `cardinaltest.RunDST(t, register, pre)` on several seeds.
 - Existing game tests pass, including build-tagged ones (`go test -tags <tags> ./...`).
-  System tests use `cardinal.NewTestWorld` (references/bootstrap.md).
+  System tests use `cardinaltest.NewTestWorld` (references/bootstrap.md).
 - Your summary to the user states whether snapshots must be wiped, any hazard from
   references/hazards.md that applied, and anything left unmigrated with the reason.

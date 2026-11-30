@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	otherworld "github.com/argus-labs/world-engine/pkg/template/basic/pkg/other_worlds"
 	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/component"
@@ -15,7 +16,7 @@ import (
 )
 
 func TestDST(t *testing.T) {
-	cardinal.RunDST(t, func(w *cardinal.World) {
+	cardinaltest.RunDST(t, func(w *cardinal.World) {
 		registerSystems(w)
 	}, nil)
 }
@@ -24,7 +25,7 @@ func TestGraveyardSystem(t *testing.T) {
 	t.Parallel()
 
 	// registerSystems also runs PlayerSpawnerSystem at init, so the world starts with 10 players.
-	w := cardinal.NewTestWorld(t, registerSystems)
+	w := cardinaltest.NewTestWorld(t, registerSystems)
 	w.SendSystemEvent(systemevent.PlayerDeath{Nickname: "bob"})
 	w.RunSystem(&system.GraveyardSystem{})
 
@@ -32,7 +33,7 @@ func TestGraveyardSystem(t *testing.T) {
 }
 
 func TestE2E(t *testing.T) {
-	cardinal.RunE2E(t, func() *cardinal.World {
+	cardinaltest.RunE2E(t, func() *cardinal.World {
 		debug := false
 
 		// Keep world setup aligned with shards/game/main.go.

@@ -2,7 +2,16 @@
 title: Testing Systems
 ---
 
-`cardinal.NewTestWorld` runs your systems inside an ordinary Go test. It needs no NATS server, environment variables or snapshot storage. You seed the world, send commands, run one system or a whole tick, then assert on the resulting state and outputs.
+`cardinaltest.NewTestWorld` runs your systems inside an ordinary Go test. It needs no NATS server, environment variables or snapshot storage. You seed the world, send commands, run one system or a whole tick, then assert on the resulting state and outputs.
+
+The harnesses live in their own package, so production shard binaries never link `testing` or the test NATS server. Import it next to `cardinal`:
+
+```go
+import (
+    "github.com/argus-labs/world-engine/pkg/cardinal"
+    "github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
+)
+```
 
 ## Your First Test
 
@@ -10,7 +19,7 @@ This test runs the attack system from the game template once and checks that the
 
 ```go
 func TestAttackKillsPlayer(t *testing.T) {
-    w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+    w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
         w.RegisterComponent[component.PlayerTag]()
         w.RegisterComponent[component.Health]()
         w.RegisterCommand[system.AttackPlayerCommand](cardinal.FromPlayers)
@@ -27,7 +36,7 @@ func TestAttackKillsPlayer(t *testing.T) {
     w.RunSystem(&system.AttackPlayerSystem{})
 
     assert.False(t, w.Alive(bob))
-    assert.Equal(t, []cardinal.Sent[event.PlayerDeath]{
+    assert.Equal(t, []cardinaltest.Sent[event.PlayerDeath]{
         {Recipient: "alice", Payload: event.PlayerDeath{Nickname: "bob"}},
     }, w.Events[event.PlayerDeath]())
     assert.Equal(t, []systemevent.PlayerDeath{{Nickname: "bob"}}, w.Emitted[systemevent.PlayerDeath]())
@@ -83,19 +92,19 @@ These methods return what the last step produced, in the order it was produced. 
 
 | Method                 | Returns                                                                                                |
 | ---------------------- | ------------------------------------------------------------------------------------------------------ |
-| `w.Events[T]()`        | `[]cardinal.Sent[T]` for each `Broadcast` and `SendTo`. `Recipient` is `""` for a broadcast.           |
+| `w.Events[T]()`        | `[]cardinaltest.Sent[T]` for each `Broadcast` and `SendTo`. `Recipient` is `""` for a broadcast.           |
 | `w.Emitted[T]()`       | `[]T` for each system event the systems emitted. System events you emitted as inputs are not included. |
-| `w.ShardCommands[T]()` | `[]cardinal.ShardCommand[T]` for each `SendToShard`, with the target in `To`.                          |
+| `w.ShardCommands[T]()` | `[]cardinaltest.ShardCommand[T]` for each `SendToShard`, with the target in `To`.                          |
 
 Each step replaces the previous step's outputs.
 
 ## Checking Determinism
 
-`cardinal.RequireDeterministic` runs a script on two fresh worlds. It fails the test at the first step after which the world state, events, shard commands or emitted system events differ between the two runs:
+`cardinaltest.RequireDeterministic` runs a script on two fresh worlds. It fails the test at the first step after which the world state, events, shard commands or emitted system events differ between the two runs:
 
 ```go
 func TestCombatIsDeterministic(t *testing.T) {
-    cardinal.RequireDeterministic(t, register, func(w *cardinal.TestWorld) {
+    cardinaltest.RequireDeterministic(t, register, func(w *cardinaltest.TestWorld) {
         w.SendCommand("alice", system.CreatePlayerCommand{Nickname: "bob"})
         w.Tick()
         w.SendCommand("alice", system.AttackPlayerCommand{Target: "bob", Damage: 30})

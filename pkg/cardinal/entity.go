@@ -614,20 +614,6 @@ var (
 	errSystemEventNotFound = eris.New("system event is not registered")
 )
 
-func (ws *ecsState) liveEntityIDs() []EntityID {
-	ids := make([]EntityID, 0)
-
-	for index, rec := range ws.entities {
-		if !rec.alive {
-			continue
-		}
-
-		ids = append(ids, newEntityID(uint32(index), rec.generation))
-	}
-
-	return ids
-}
-
 func (ws *ecsState) encodeState() []byte {
 	state, err := ws.toProto()
 	if err != nil {

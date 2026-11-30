@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/argus-labs/world-engine/pkg/cardinal/internal/testhook"
+
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	"github.com/argus-labs/world-engine/pkg/micro"
 	"github.com/argus-labs/world-engine/pkg/testutils"
@@ -159,13 +161,17 @@ func TestSystemContextNestsGameSpansAndLogs(t *testing.T) {
 	require.Equal(t, context.Background(), w.Context(), "no trace context leaks past the tick")
 }
 
-// TestRunSystemNestsGameSpansUnderSystemSpan checks that a system driven by TestWorld.RunSystem sees
+// TestRunSystemNestsGameSpansUnderSystemSpan checks that a system driven by cardinaltest's RunSystem sees
 // the same span layout as a registered one, so tests of a game's own spans observe production nesting.
 func TestRunSystemNestsGameSpansUnderSystemSpan(t *testing.T) {
-	tw := NewTestWorld(t, func(*World) {})
+	var rec testhook.Recorder
+
+	w, err := newHarnessTestWorld(zerolog.NewTestWriter(t), func(*World) {}, &rec)
+	require.NoError(t, err)
+
 	exporter := newRecordingTracer(t)
 
-	tw.RunSystem(&gameSpanSystem{})
+	harnessRunSystem(w, &rec, &gameSpanSystem{})
 
 	byName := spansByName(exporter)
 	system, game := byName["*cardinal.gameSpanSystem"], byName["game.pathfind"]

@@ -3,7 +3,7 @@
 ## Versions
 
 - world-engine `v0.18.0`. It has the same Cardinal API, snapshot format and generated
-  code as v0.17.x, adds `cardinal.NewTestWorld`, and removes the pprof server and the
+  code as v0.17.x, adds `cardinaltest.NewTestWorld`, and removes the pprof server and the
   debug `StreamPerf` RPC. v1.0.0 and v1.0.1 are retracted; v1.0.1 is v0.17.1. From a
   v1.0.1 pin, `go get ...@v0.18.0` downgrades by semver and works; `@latest` resolves to
   v0.18.0.
@@ -36,7 +36,7 @@
 | Debug `StreamPerf` and its messages removed from the Go, TS and C# protos        | Drop callers; a v0.18 shard answers `Unimplemented`. Use OTel spans        |
 | Operator `Profile` and `StreamShardPerf` RPCs removed                            | Drop callers of `cli/proto/.../operator/v1`                                |
 | `testutils.RandMapKey` needs `cmp.Ordered` keys                                  | Sort or convert other key types                                            |
-| `cardinal.NewTestWorld`, `cardinal.RequireDeterministic` added                   | Port system tests (bootstrap.md, Testing one system)                       |
+| `cardinaltest.NewTestWorld`, `cardinaltest.RequireDeterministic` added                   | Port system tests (bootstrap.md, Testing one system)                       |
 | DST: a logged `TEST_SEED` replays the run                                        | v0.17.x seeds do not; rerun DST on v0.18.0 for replayable seeds            |
 | `RunE2E` sends `X-Email`, so DEV auth accepts its commands                       | None. In v0.17.x it failed with `Unauthenticated` on the first command     |
 | `SendCommandWithReply` registers its waiter before enqueueing                    | None. Fewer spurious reply timeouts                                        |

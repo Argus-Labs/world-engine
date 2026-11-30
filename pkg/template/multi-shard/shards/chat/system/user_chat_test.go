@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/command"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/component"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/event"
@@ -16,7 +17,7 @@ import (
 func TestUserChatUsesTickTimestamp(t *testing.T) {
 	t.Parallel()
 
-	w := cardinal.NewTestWorld(t, registerChat)
+	w := cardinaltest.NewTestWorld(t, registerChat)
 	w.Tick() // Run the chat tick at a nonzero height.
 
 	// A time unrelated to both the tick height and the wall clock.
@@ -44,7 +45,7 @@ func TestUserChatUsesTickTimestamp(t *testing.T) {
 func TestUserChatDeterministic(t *testing.T) {
 	t.Parallel()
 
-	cardinal.RequireDeterministic(t, registerChat, func(w *cardinal.TestWorld) {
+	cardinaltest.RequireDeterministic(t, registerChat, func(w *cardinaltest.TestWorld) {
 		w.SendCommand("alice", command.UserChat{ArgusAuthID: "alice", ArgusAuthName: "Alice", Message: "hello"})
 		w.Tick()
 	})

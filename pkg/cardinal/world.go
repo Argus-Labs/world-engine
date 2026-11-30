@@ -1,7 +1,7 @@
 // Package cardinal runs a World Engine game shard. A World holds the game's ECS state and runs its
 // registered systems once per tick. It accepts commands from clients, delivers events to them,
-// exchanges commands with other shards, and snapshots its state. Tests drive it with TestWorld,
-// RunDST and RunE2E.
+// exchanges commands with other shards, and snapshots its state. Tests drive it with the TestWorld,
+// RunDST and RunE2E harnesses in package cardinaltest.
 package cardinal
 
 import (
@@ -1192,7 +1192,7 @@ func (w *World) SystemEvent[T any]() SystemEvent[T] {
 // in components alongside immutable.Slice and immutable.Map, with two rules:
 //   - Exclusive ownership: never share a mutable slice backing array, map, or pointer between two
 //     components or entities (clone before attaching). Shared references alias live but restore as
-//     independent copies; TestWorld and RunDST detect aliasing automatically.
+//     independent copies; cardinaltest.TestWorld and RunDST detect aliasing automatically.
 //   - Determinism: Go randomizes iteration order over plain maps. When iteration order affects
 //     entity creation, events, or state transitions, sort keys with [slices.Sorted](maps.Keys(m)) or
 //     use cardinal.Map (immutable.Map), which iterates in sorted key order.

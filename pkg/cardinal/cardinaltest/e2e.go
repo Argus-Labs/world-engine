@@ -1,4 +1,4 @@
-package cardinal
+package cardinaltest
 
 import (
 	"context"
@@ -12,7 +12,8 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"github.com/argus-labs/world-engine/pkg/micro"
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/internal/testhook"
 	"github.com/argus-labs/world-engine/pkg/testutils"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
@@ -29,7 +30,7 @@ var (
 
 // E2ESetupFunc builds and returns the world used by the E2E harness.
 // The harness injects a test NATS URL via environment variables before invoking setup.
-type E2ESetupFunc func() *World
+type E2ESetupFunc func() *cardinal.World
 
 const e2eCommandTimeout = 2 * time.Second
 
@@ -40,11 +41,11 @@ const e2eCommandTimeout = 2 * time.Second
 //
 // E2E tests are skipped by default. Use the -e2e.run flag to enable them:
 //
-//	go test ./pkg/cardinal/... -e2e.run
+//	go test ./... -e2e.run
 //
 // The run duration defaults to 30s and can be overridden with -e2e.duration:
 //
-//	go test ./pkg/cardinal/... -e2e.run -e2e.duration=2m
+//	go test ./... -e2e.run -e2e.duration=2m
 func RunE2E(t *testing.T, setup E2ESetupFunc) {
 	t.Helper()
 
@@ -57,8 +58,7 @@ func RunE2E(t *testing.T, setup E2ESetupFunc) {
 	fix := newE2EFixture(t, setup)
 
 	// Build the weighted command ops for random selection.
-	cmdNames := fix.world.commands.names()
-	cfg.addCommandOps(prng, cmdNames)
+	cfg.addCommandOps(prng, fix.cmdNames)
 	cfg.log(t)
 
 	// Start the world's run loop in a background goroutine.
@@ -66,7 +66,7 @@ func RunE2E(t *testing.T, setup E2ESetupFunc) {
 
 	runErr := make(chan error, 1)
 	go func() {
-		runErr <- fix.world.run(ctx)
+		runErr <- hooks.Run(ctx, fix.world)
 	}()
 
 	var (
@@ -121,9 +121,9 @@ sendLoop:
 	}
 
 	// Final validation after the world has fully stopped.
-	tbRequireNoError(t, fix.world.state.checkWorld())
+	tbRequireNoError(t, hooks.CheckStructure(fix.world))
 	// Ensure the final world state remains serializable (a marshal failure panics).
-	fix.world.state.encodeState()
+	hooks.StateBytes(fix.world)
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -164,8 +164,10 @@ func (c *e2eConfig) log(t *testing.T) {
 // -------------------------------------------------------------------------------------------------
 
 type e2eFixture struct {
-	world    *World
+	world    *cardinal.World
+	live     func() []uint64 // Live entity IDs published by the tick goroutine
 	client   cardinalv1connect.CardinalServiceClient
+	cmdNames []string
 	cmdTypes map[string]reflect.Type
 }
 
@@ -187,34 +189,20 @@ func newE2EFixture(t *testing.T, setup E2ESetupFunc) *e2eFixture {
 	w := setup()
 	tbRequireNotNil(t, w, "e2e setup returned nil world")
 
-	if w.options.NATSConfig == nil {
-		w.options.NATSConfig = &micro.NATSConfig{Name: "e2e-service", URL: natsURL}
-	} else {
-		w.options.NATSConfig.URL = natsURL
-	}
+	const connectAddr = "127.0.0.1:5000"
 
-	w.options.AuthMode = AuthModeDev
-	w.service = newService(w, w.options.AuthMode, w.options.ArgusAuthURL)
-	w.events.registerHandler(eventKindDefault, w.service.publishDefaultEvent)
-
-	connectAddr := "127.0.0.1:5000"
-	tbRequireNoError(t, w.service.init(connectAddr))
+	// Output checks run on the world's tick goroutine, so they may only report with t.Error.
+	started, err := hooks.StartE2E(w, testhook.E2EOptions{
+		NATSURL:     natsURL,
+		ConnectAddr: connectAddr,
+		OnBadOutput: func(msg string) { t.Error(msg) },
+	})
+	tbRequireNoError(t, err)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 
-		tbRequireNoError(t, w.service.shutdown(ctx))
-	})
-
-	// Replace inter-shard event handler with local assertions.
-	// E2E runs a single world instance, so cross-shard requests would otherwise fail with
-	// "no responders" and drown useful signal in log noise.
-	w.events.registerHandler(eventKindInterShardCommand, func(_ context.Context, evt eventRecord) error {
-		tbAssertEqual(t, eventKindInterShardCommand, evt.kind, "nats: received wrong event kind")
-		tbAssertNotEmpty(t, evt.payload.name, "nats: inter-shard command has empty name")
-		tbAssertNotNil(t, evt.payload.address, "nats: inter-shard command has nil address")
-
-		return nil
+		tbRequireNoError(t, started.Shutdown(ctx))
 	})
 
 	// Create a separate ConnectRPC client for sending commands (acts as an external caller).
@@ -224,32 +212,32 @@ func newE2EFixture(t *testing.T, setup E2ESetupFunc) *e2eFixture {
 		Transport: &http.Transport{Protocols: &protocols},
 	}, "http://"+connectAddr)
 
-	// Cache concrete payload types for random command generation.
-	cmdTypes := make(map[string]reflect.Type)
-	for _, name := range w.commands.names() {
-		cmdTypes[name] = reflect.TypeOf(w.commands.zero(name))
-	}
+	names, types := hooks.CommandTypes(w)
 
 	return &e2eFixture{
 		world:    w,
+		live:     started.LiveEntities,
 		client:   client,
-		cmdTypes: cmdTypes,
+		cmdNames: names,
+		cmdTypes: types,
 	}
 }
 
 func (f *e2eFixture) randCommand(t *testing.T, rng *rand.Rand, name string) *iscv1.Command {
 	t.Helper()
 
-	val := reflect.New(f.cmdTypes[name]).Elem()
-	fillRandom(rng, val, f.world.state.liveEntityIDs())
+	// The world ticks on another goroutine, so read the IDs it published instead of its entity table.
+	published := f.live()
+	live := make([]cardinal.EntityID, len(published))
 
-	payload, err := serializeValue(val.Interface())
-	tbRequireNoError(t, err)
+	for i, id := range published {
+		live[i] = cardinal.EntityID(id)
+	}
 
 	return &iscv1.Command{
 		Name:    name,
-		Address: f.world.address,
-		Payload: payload,
+		Address: hooks.Address(f.world),
+		Payload: encodeRandomCommand(t, rng, f.cmdTypes[name], live),
 	}
 }
 
@@ -261,7 +249,7 @@ func (f *e2eFixture) sendCommand(t *testing.T, player string, cmd *iscv1.Command
 	defer cancel()
 
 	req := connect.NewRequest(&cardinalv1.SendCommandRequest{Command: cmd})
-	req.Header().Set(devPlayerIDHeader, player)
+	req.Header().Set(hooks.DevPlayerHeader, player)
 	_, err := f.client.SendCommand(ctx, req)
 	tbRequireNoError(t, err)
 }

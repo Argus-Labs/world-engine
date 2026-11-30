@@ -1,4 +1,4 @@
-package cardinal
+package cardinaltest
 
 import (
 	"context"
@@ -11,11 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/argus-labs/world-engine/pkg/testutils"
-	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
-	iscv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/isc/v1"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -57,27 +56,11 @@ func tbAssertEqual[T comparable](t testing.TB, want, got T, msg string) {
 	}
 }
 
-func tbAssertNotNil(t testing.TB, v any, msg string) {
-	t.Helper()
-
-	if v == nil || (reflect.ValueOf(v).Kind() == reflect.Pointer && reflect.ValueOf(v).IsNil()) {
-		t.Error(msg)
-	}
-}
-
-func tbAssertNotEmpty(t testing.TB, s string, msg string) {
-	t.Helper()
-
-	if s == "" {
-		t.Error(msg)
-	}
-}
-
 var numTicks = flag.Int("dst.ticks", 1000, "number of ticks to run in DST") //nolint:gochecknoglobals // test flag
 
 // DSTSetupFunc registers systems, components, and commands on a World. It is called once during
 // fixture creation, before the first tick.
-type DSTSetupFunc func(w *World)
+type DSTSetupFunc func(w *cardinal.World)
 
 // RunDST executes a deterministic simulation test (DST): a game-logic-agnostic fuzzer and structural
 // state checker. The setup function registers game-specific systems; the harness handles everything
@@ -88,7 +71,7 @@ type DSTSetupFunc func(w *World)
 // Usage from a game shard's test directory:
 //
 //	func TestDST(t *testing.T) {
-//	    cardinal.RunDST(t, func(w *cardinal.World) {
+//	    cardinaltest.RunDST(t, func(w *cardinal.World) {
 //	        w.RegisterComponent[component.MyComponent]()
 //	        w.RegisterSystem(&system.MySystem{})
 //	        // ... register all components and systems
@@ -100,7 +83,7 @@ type DSTSetupFunc func(w *World)
 //
 // The number of ticks defaults to 1000 and can be overridden with -dst.ticks:
 //
-//	go test ./pkg/cardinal/... -dst.ticks=5000
+//	go test ./... -dst.ticks=5000
 func RunDST(t *testing.T, setup DSTSetupFunc, preTestCommands []any) {
 	t.Helper()
 
@@ -112,18 +95,14 @@ func RunDST(t *testing.T, setup DSTSetupFunc, preTestCommands []any) {
 		tbRequireNoError(t, fix.enqueueCommand(cmd))
 	}
 
-	// Add the world's commmands as operations in the dst config.
-	cmdNames := fix.world.commands.names()
-
-	cmdOps := make([]string, 0, len(cmdNames))
-	for _, name := range cmdNames {
+	// Add the world's commands as operations in the dst config.
+	cmdOps := make([]string, 0, len(fix.cmdNames))
+	for _, name := range fix.cmdNames {
 		cmdOps = append(cmdOps, opCommandPrefix+name)
 	}
 
 	cfg.addCommandOps(prng, cmdOps)
 	cfg.log(t)
-
-	// fix.logWorldState(t, "before")
 
 	tick := 0
 	for tick < cfg.Ticks {
@@ -131,44 +110,38 @@ func RunDST(t *testing.T, setup DSTSetupFunc, preTestCommands []any) {
 
 		switch {
 		case op == opTick:
-			timestamp := time.Unix(int64(tick), 0)
-			fix.world.Tick(timestamp)
+			hooks.TickAt(fix.world, time.Unix(int64(tick), 0))
 
 			// Assert structural ECS invariants and no shared mutable references after every tick.
-			tbRequireNoError(t, fix.world.state.checkWorld())
-			tbRequireNoError(t, fix.world.state.checkNoAliases())
+			tbRequireNoError(t, hooks.Check(fix.world))
 
 			tick++
 
 		case strings.HasPrefix(op, opCommandPrefix):
 			cmdName := strings.TrimPrefix(op, opCommandPrefix)
-			cmd := fix.randCommand(t, prng, cmdName)
-			tbRequireNoError(t, fix.world.commands.enqueue(
-				context.Background(), cmd, playerSender(testutils.RandString(prng, 8))))
+			payload := fix.randCommand(t, prng, cmdName)
+			tbRequireNoError(t, hooks.SendEncodedCommand(fix.world, cmdName, payload, testutils.RandString(prng, 8)))
 
 		case op == opRestart:
-			fix.world.reset()
+			hooks.Restart(fix.world)
 
 		case op == opSnapshotRestore:
-			fix.world.reset()
-			tbRequireNoError(t, fix.world.restore(context.Background()))
+			hooks.Restart(fix.world)
+			tbRequireNoError(t, hooks.RestoreLatest(fix.world))
 
 			fix.verifySnapshotRoundtrip(t)
 		}
 	}
 
 	// Final validation after all randomized operations complete.
-	tbRequireNoError(t, fix.world.state.checkWorld())
-	tbRequireNoError(t, fix.world.state.checkNoAliases())
+	tbRequireNoError(t, hooks.Check(fix.world))
 
 	// Verify live vs. snapshot-restored worlds stay identical across subsequent ticks & commands
 	// (catches hidden aliasing or non-ECS state that round-trip encoding alone misses).
-	fix.verifyLiveVsRestored(t, prng, cfg, setup, cmdNames, tick)
+	fix.verifyLiveVsRestored(t, prng, cfg, setup, tick)
 
 	// Ensure final world state remains serializable (a marshal failure panics).
-	fix.world.state.encodeState()
-
-	// fix.logWorldState(t, "after")
+	hooks.StateBytes(fix.world)
 }
 
 // Operations.
@@ -238,8 +211,9 @@ func (c *dstConfig) log(t *testing.T) {
 // -------------------------------------------------------------------------------------------------
 
 type dstFixture struct {
-	world    *World
+	world    *cardinal.World
 	storage  *memSnapshotStorage
+	cmdNames []string
 	cmdTypes map[string]reflect.Type // command name -> concrete payload type
 }
 
@@ -249,113 +223,56 @@ func newDSTFixture(t *testing.T, cfg dstConfig, setup DSTSetupFunc) *dstFixture 
 	// Suppress world logs during DST to reduce noise.
 	t.Setenv("LOG_LEVEL", "disabled")
 
-	const dstNamespace = "dst"
-
-	debug := false
-	w, err := NewWorld(WorldOptions{
-		Project:             dstNamespace,
-		ShardID:             "0",
-		TickRate:            1,
-		SnapshotStorageType: snapshot.StorageTypeNop,
-		SnapshotRate:        cfg.SnapshotRate,
-		Debug:               &debug,
-	})
-	tbRequireNoError(t, err)
-
-	// Register the user's components, commands, events, and systems.
-	setup(w)
-
-	// Replace NATS event handlers with local handlers that assert structural invariants.
-	w.events.registerHandler(eventKindDefault, func(_ context.Context, evt eventRecord) error {
-		tbAssertEqual(t, eventKindDefault, evt.kind, "nats: received non-default event kind")
-		tbAssertNotEmpty(t, evt.payload.name, "nats: received event with empty name")
-
-		return nil
-	})
-	w.events.registerHandler(eventKindInterShardCommand, func(_ context.Context, evt eventRecord) error {
-		tbAssertEqual(t, eventKindInterShardCommand, evt.kind, "nats: received wrong event kind")
-		tbAssertNotEmpty(t, evt.payload.name, "nats: inter-shard command has empty name")
-		tbAssertNotNil(t, evt.payload.address, "nats: inter-shard command has nil address")
-
-		return nil
-	})
-
-	// Replace snapshot storage with in-memory storage, written inline rather than through the
-	// background writer. DST trades tick latency for reproducibility: a seed must produce one run,
-	// and an upload goroutine decides which snapshots survive latest-wins by how it interleaves
-	// with the tick loop. memSnapshotStorage also asserts on t, which only this goroutine may do.
+	// Snapshots are written inline to memSnapshotStorage, which asserts on t, so only this
+	// goroutine may store them.
 	storage := &memSnapshotStorage{t: t}
 
-	w.snapshotWriter.Stop(context.Background())
-	w.snapshotStorage = storage
-	w.snapshotWriter = snapshot.NewSyncWriter(storage, w.tel.GetLogger("snapshot"))
+	w, err := hooks.NewDSTWorld(testhookDSTOptions(t, cfg.SnapshotRate, storage), setup)
+	tbRequireNoError(t, err)
 
-	// Initialize ECS and run init systems under the init span, as run and reset do.
-	w.state.checkAliases = true
-	w.init()
-
-	// Cache concrete payload types for random command generation.
-	cmdTypes := make(map[string]reflect.Type)
-	for _, name := range w.commands.names() {
-		cmdTypes[name] = reflect.TypeOf(w.commands.zero(name))
-	}
+	names, types := hooks.CommandTypes(w)
 
 	return &dstFixture{
 		world:    w,
 		storage:  storage,
-		cmdTypes: cmdTypes,
+		cmdNames: names,
+		cmdTypes: types,
 	}
 }
 
-func (f *dstFixture) logWorldState(t *testing.T, label string) { //nolint: unused // Used
+// randCommand returns a random encoded payload for the command registered as name.
+func (f *dstFixture) randCommand(t *testing.T, rng *rand.Rand, name string) []byte {
 	t.Helper()
 
-	data := f.world.state.encodeState()
-
-	var ws cardinalv1.WorldState
-	if err := proto.Unmarshal(data, &ws); err != nil {
-		t.Logf("world state (%s): failed to decode: %v", label, err)
-		return
-	}
-
-	t.Logf("world state (%s):", label)
-	t.Logf("  next_entity_id: %d", ws.GetNextId())
-	t.Logf("  components:     %v", ws.GetComponents())
-	t.Logf("  entities:       %d", len(ws.GetEntities()))
+	return randCommandPayload(t, rng, f.world, f.cmdTypes[name])
 }
 
-func (f *dstFixture) randCommand(t *testing.T, rng *rand.Rand, name string) *iscv1.Command {
+func randCommandPayload(t *testing.T, rng *rand.Rand, w *cardinal.World, typ reflect.Type) []byte {
 	t.Helper()
 
-	val := reflect.New(f.cmdTypes[name]).Elem()
-	fillRandom(rng, val, f.world.state.liveEntityIDs()) // Recursive so not inlined
+	return encodeRandomCommand(t, rng, typ, liveEntityIDs(w))
+}
 
-	payload, err := serializeValue(val.Interface())
+// encodeRandomCommand fills a fresh typ with random values, drawing entity IDs from live, and
+// encodes it.
+func encodeRandomCommand(t *testing.T, rng *rand.Rand, typ reflect.Type, live []cardinal.EntityID) []byte {
+	t.Helper()
+
+	val := reflect.New(typ).Elem()
+	fillRandom(rng, val, live) // Recursive so not inlined
+
+	payload, err := hooks.Encode(val.Interface())
 	tbRequireNoError(t, err)
 
-	return &iscv1.Command{
-		Name:    name,
-		Address: f.world.address,
-		Payload: payload,
-	}
+	return payload
+}
+
+func liveEntityIDs(w *cardinal.World) []cardinal.EntityID {
+	return slices.Collect(w.Entities().All())
 }
 
 func (f *dstFixture) enqueueCommand(cmd any) error {
-	name, err := valueName(cmd)
-	if err != nil {
-		return err
-	}
-
-	payload, err := serializeValue(cmd)
-	if err != nil {
-		return err
-	}
-
-	return f.world.commands.enqueue(context.Background(), &iscv1.Command{
-		Name:    name,
-		Address: f.world.address,
-		Payload: payload,
-	}, playerSender("dst-pretest"))
+	return hooks.SendCommand(f.world, sender{Player: "dst-pretest"}, cmd)
 }
 
 // verifySnapshotRoundtrip checks that the world restore just loaded encodes back to exactly the world
@@ -370,7 +287,7 @@ func (f *dstFixture) verifySnapshotRoundtrip(t *testing.T) {
 
 	snap, err := snapshot.Decode(f.storage.data)
 	tbRequireNoError(t, err)
-	restored, err := f.world.state.toProto()
+	restored, err := hooks.State(f.world)
 	tbRequireNoError(t, err)
 	tbRequireTruef(t, proto.Equal(snap.GetWorldState(), restored),
 		"snapshot round trip: the restored world encodes differently from the snapshot at tick %d",
@@ -382,37 +299,33 @@ func (f *dstFixture) verifySnapshotRoundtrip(t *testing.T) {
 // This catches shared-slice/map/pointer aliasing or unpersisted side state that diverges after a
 // crash restore even when a single round-trip encode matches.
 func (f *dstFixture) verifyLiveVsRestored(
-	t *testing.T, prng *rand.Rand, cfg dstConfig, setup DSTSetupFunc, cmdNames []string, nextTick int,
+	t *testing.T, prng *rand.Rand, cfg dstConfig, setup DSTSetupFunc, nextTick int,
 ) {
 	t.Helper()
 
 	const steps = 3
 
-	liveState, err := f.world.state.toProto()
-	tbRequireNoError(t, err)
-
 	clone := newDSTFixture(t, cfg, setup)
-	tbRequireNoError(t, clone.world.state.fromProto(proto.CloneOf(liveState)))
-	clone.world.currentTick = f.world.currentTick
+	tbRequireNoError(t, hooks.CopyState(clone.world, f.world))
 
 	for step := range steps {
-		if len(cmdNames) > 0 {
-			cmdName := cmdNames[prng.IntN(len(cmdNames))]
-			cmd := f.randCommand(t, prng, cmdName)
-			sender := playerSender(testutils.RandString(prng, 8))
+		if len(f.cmdNames) > 0 {
+			cmdName := f.cmdNames[prng.IntN(len(f.cmdNames))]
+			payload := f.randCommand(t, prng, cmdName)
+			player := testutils.RandString(prng, 8)
 
-			tbRequireNoError(t, f.world.commands.enqueue(context.Background(), proto.CloneOf(cmd), sender))
-			tbRequireNoError(t, clone.world.commands.enqueue(context.Background(), proto.CloneOf(cmd), sender))
+			tbRequireNoError(t, hooks.SendEncodedCommand(f.world, cmdName, slices.Clone(payload), player))
+			tbRequireNoError(t, hooks.SendEncodedCommand(clone.world, cmdName, slices.Clone(payload), player))
 		}
 
 		ts := time.Unix(int64(nextTick+step), 0)
-		f.world.Tick(ts)
-		clone.world.Tick(ts)
+		hooks.TickAt(f.world, ts)
+		hooks.TickAt(clone.world, ts)
 
-		a, err := f.world.state.toProto()
+		a, err := hooks.State(f.world)
 		tbRequireNoError(t, err)
 
-		b, err := clone.world.state.toProto()
+		b, err := hooks.State(clone.world)
 		tbRequireNoError(t, err)
 
 		tbRequireTruef(
@@ -434,7 +347,7 @@ const maxFillRepeats = 2
 const maxFillLen = 5
 
 // fillRandom recursively fills a [reflect.Value] with random data based on its type.
-func fillRandom(prng *rand.Rand, v reflect.Value, liveEntityIDs []EntityID) {
+func fillRandom(prng *rand.Rand, v reflect.Value, liveEntityIDs []cardinal.EntityID) {
 	(&filler{prng: prng, live: liveEntityIDs, onPath: map[reflect.Type]int{}}).fill(v)
 }
 
@@ -442,7 +355,7 @@ func fillRandom(prng *rand.Rand, v reflect.Value, liveEntityIDs []EntityID) {
 // path, which is how a recursive type is noticed.
 type filler struct {
 	prng   *rand.Rand
-	live   []EntityID
+	live   []cardinal.EntityID
 	onPath map[reflect.Type]int
 }
 
@@ -466,7 +379,7 @@ func (f *filler) fill(v reflect.Value) {
 
 	t := v.Type()
 	if len(liveEntityIDs) > 0 &&
-		(t == reflect.TypeFor[uint64]() || t == reflect.TypeFor[EntityID]()) &&
+		(t == reflect.TypeFor[uint64]() || t == reflect.TypeFor[cardinal.EntityID]()) &&
 		prng.IntN(10) < 9 {
 		eid := liveEntityIDs[prng.IntN(len(liveEntityIDs))]
 		v.SetUint(uint64(eid))
