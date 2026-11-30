@@ -127,6 +127,10 @@ Recursive trees through `immutable.Slice` or `immutable.Map` (such as
   directly is non-deterministic. Sort keys with `slices.Sorted(maps.Keys(m))` whenever iteration order
   can affect game state, events, or entity creation — or use `immutable.Map[K, V]`, which always
   iterates in sorted key order.
+
+  **Nil and empty are different values:** a nil slice or map encodes as MessagePack `nil` and an
+  empty one as an empty array or map, and each restores as itself. Check `len(x) == 0` rather than
+  `x == nil` so logic does not depend on which one a snapshot holds.
 </Note>
 
 For lists with a small known upper bound, a fixed array plus a count avoids heap allocations altogether:

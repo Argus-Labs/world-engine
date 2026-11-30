@@ -284,7 +284,7 @@ func TestResetPreservesInitEmittedClientEvents(t *testing.T) {
 	var observed []testutils.SimpleEvent
 
 	w.events.registerHandler(eventKindDefault, func(_ context.Context, e eventRecord) error {
-		if ep, ok := e.payload.(encodedEventPayload); ok && ep.name == (testutils.SimpleEvent{}).Name() {
+		if ep := e.payload; ep.name == (testutils.SimpleEvent{}).Name() {
 			var decoded testutils.SimpleEvent
 			require.NoError(t, deserializeValue(ep.data, &decoded))
 

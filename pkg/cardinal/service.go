@@ -666,37 +666,13 @@ func countSubscriptions(subscriptions []*cardinalv1.EventSubscription) int {
 
 // TODO: move away from this centralized approach to a actor model for easier(?) synchronization.
 
-func extractEventPayload(payload any) (string, []byte, bool, error) {
-	switch p := payload.(type) {
-	case encodedEventPayload:
-		return p.name, p.data, true, nil
-	case Named:
-		return p.Name(), nil, false, nil
-	default:
-		return "", nil, false, eris.Errorf("invalid event payload type: %T", payload)
-	}
-}
-
 //nolint:gocognit // Put everything here so you can understand the logic in one place.
 func (s *service) publishDefaultEvent(ctx context.Context, evt eventRecord) error {
-	eventName, payloadPb, encoded, err := extractEventPayload(evt.payload)
-	if err != nil {
-		return err
-	}
+	eventName, payloadPb := evt.payload.name, evt.payload.data
 
 	_, span := trace.New(ctx, spanEventPublish, oteltrace.WithAttributes(
 		attrEventName.String(eventName), attrEventRecipient.String(evt.recipient)))
 	defer span.End()
-
-	if !encoded {
-		payloadPb, err = serializeValue(evt.payload)
-		if err != nil {
-			err = eris.Wrapf(err, "failed to encode event %q", eventName)
-			span.SetError(err)
-
-			return err
-		}
-	}
 
 	eventPb := &iscv1.Event{
 		Name:    eventName,
@@ -910,10 +886,7 @@ func (s *service) drainInterShardCommands() {
 }
 
 func (s *service) publishInterShardCommand(ctx context.Context, evt eventRecord) error {
-	p, ok := evt.payload.(encodedEventPayload)
-	if !ok {
-		return eris.Errorf("invalid inter shard command %v", evt.payload)
-	}
+	p := evt.payload
 
 	assert.That(p.address != nil, "inter shard command has nil address")
 	assert.That(s.interShard != nil, "inter shard command published before the service started")

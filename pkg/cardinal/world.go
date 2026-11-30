@@ -332,6 +332,8 @@ func (w *World) run(ctx context.Context) error {
 
 // Init runs Init-phase systems once and closes registration, enabling headless Tick calls without
 // StartGame (no NATS connection or ConnectRPC server). Call at most once before Tick.
+// Like Tick, it must run on the goroutine that ticks the world (or while no tick is running):
+// world state is not safe for concurrent use.
 func (w *World) Init() {
 	w.init()
 }
@@ -355,6 +357,8 @@ func (w *World) init() {
 // Snapshot encodes the world's current ECS state and tick metadata into the standard snapshot
 // envelope format used by snapshot storage. Pass the returned bytes to World.Restore to restore
 // into the same or another world with matching registered components.
+// Like Tick, it must run on the goroutine that ticks the world (or while no tick is running):
+// world state is not safe for concurrent use.
 func (w *World) Snapshot() ([]byte, error) {
 	state, err := w.state.toProto()
 	if err != nil {
@@ -376,6 +380,8 @@ func (w *World) Snapshot() ([]byte, error) {
 
 // Restore replaces the world's ECS state and tick height from snapshot bytes produced by Snapshot
 // or snapshot storage. All component types in the snapshot must already be registered on w.
+// Like Tick, it must run on the goroutine that ticks the world (or while no tick is running):
+// world state is not safe for concurrent use.
 func (w *World) Restore(data []byte) error {
 	snap, err := snapshot.Decode(data)
 	if err != nil {
@@ -1190,6 +1196,10 @@ func (w *World) SystemEvent[T any]() SystemEvent[T] {
 //   - Determinism: Go randomizes iteration order over plain maps. When iteration order affects
 //     entity creation, events, or state transitions, sort keys with [slices.Sorted](maps.Keys(m)) or
 //     use cardinal.Map (immutable.Map), which iterates in sorted key order.
+//
+// Nil and empty slices or maps encode differently (MessagePack nil vs an empty array or map) and
+// each round-trips as itself, so compare them with len, not == nil, when state may come from a
+// snapshot written by older code that never produced nil.
 //
 // Registration panics if T or any stored field cannot be round-tripped in a snapshot (chan, func,
 // [unsafe.Pointer], interfaces, non-string/int map keys, uintptr, complex, non-empty structs with

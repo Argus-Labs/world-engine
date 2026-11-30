@@ -120,7 +120,7 @@ type encodedEventPayload struct {
 // eventRecord represents an event emitted from a system.
 type eventRecord struct {
 	kind      eventKind
-	payload   any
+	payload   encodedEventPayload
 	recipient string // Empty means broadcast to all matching subscribers; non-empty targets one player
 }
 

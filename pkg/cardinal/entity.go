@@ -49,7 +49,9 @@ type entityRecord struct {
 	alive      bool   // Whether this index currently holds a live entity
 }
 
-// ecsState owns the entity table, free-index min-heap, and component stores.
+// ecsState owns the entity table, free-index min-heap, and component stores. It is not safe for
+// concurrent use: only the tick goroutine touches it. Off-tick readers (debug GetState) use the
+// published snapshot bytes, and off-tick control (debug Reset) is handed to the tick loop.
 type ecsState struct {
 	components componentManager         // Component type registry
 	stores     []abstractStore          // One store per registered componentID
@@ -63,7 +65,6 @@ type ecsState struct {
 	inTick        bool      // True while a tick/system is executing; defers freed slot reuse until endTick
 	checkAliases  bool      // When true, toProto verifies no two components share slices/maps/pointers
 	wordPool      sync.Pool // Pooled bitWord slices for queries exceeding stackWordBufSize
-	mu            sync.Mutex
 }
 
 func newECSState() *ecsState {
@@ -96,9 +97,6 @@ func (ws *ecsState) putWordBuf(buf *wordSnapshotBuf) {
 // reset clears all entities and component data while preserving registered component stores so
 // existing caller Store handles stay valid across Reset.
 func (ws *ecsState) reset() {
-	ws.mu.Lock()
-	defer ws.mu.Unlock()
-
 	ws.resetEpoch++
 	ws.structVersion++
 	ws.epoch = 1
@@ -205,9 +203,6 @@ func (ws *ecsState) entityHasExactMask(idx uint32, wantMask uint64, wantExtra bi
 }
 
 func (ws *ecsState) newEntity() EntityID {
-	ws.mu.Lock()
-	defer ws.mu.Unlock()
-
 	ws.epoch++
 
 	var index uint32
@@ -240,9 +235,6 @@ func (ws *ecsState) newEntity() EntityID {
 }
 
 func (ws *ecsState) removeEntity(eid EntityID) bool {
-	ws.mu.Lock()
-	defer ws.mu.Unlock()
-
 	if !ws.alive(eid) {
 		return false
 	}
@@ -495,10 +487,7 @@ func (ws *ecsState) fromProto(pb *cardinalv1.WorldState) error {
 
 	next.free = freeIndices(next.entities, freeCount)
 
-	// Commit atomically: swap each store's data in place so caller handles keep pointing at live data.
-	ws.mu.Lock()
-	defer ws.mu.Unlock()
-
+	// Commit: swap each store's data in place so caller handles keep pointing at live data.
 	ws.resetEpoch++
 	ws.structVersion++
 	ws.epoch = 1
@@ -626,9 +615,6 @@ var (
 )
 
 func (ws *ecsState) liveEntityIDs() []EntityID {
-	ws.mu.Lock()
-	defer ws.mu.Unlock()
-
 	ids := make([]EntityID, 0)
 
 	for index, rec := range ws.entities {

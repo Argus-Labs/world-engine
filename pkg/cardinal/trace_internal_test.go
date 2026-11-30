@@ -206,7 +206,11 @@ func TestTickLinksCommandsAndTracesEvents(t *testing.T) {
 	requestSpan.End()
 
 	w.events.enqueue(
-		eventRecord{kind: eventKindDefault, payload: testutils.SimpleEvent{Value: 1}, recipient: "player-1"},
+		eventRecord{
+			kind:      eventKindDefault,
+			payload:   encodeTestEvent(t, testutils.SimpleEvent{Value: 1}),
+			recipient: "player-1",
+		},
 	)
 	exporter.Reset()
 
@@ -311,35 +315,6 @@ func TestInterShardCommandPropagatesTrace(t *testing.T) {
 
 	require.True(t, cmds[0].span.IsValid(), "command lost its trace context crossing NATS")
 	require.Equal(t, send.SpanContext.TraceID(), cmds[0].span.TraceID())
-}
-
-type unencodableEvent struct {
-	testutils.SimpleEvent
-
-	Callback func()
-}
-
-// TestEventPublishSpanRecordsError checks that an encoding failure is recorded on the publish span.
-func TestEventPublishSpanRecordsError(t *testing.T) {
-	prng := testutils.NewRand(t)
-	fixture := newServiceFixture(t, prng, false)
-	exporter := newRecordingTracer(t)
-
-	err := fixture.svc.publishDefaultEvent(context.Background(), eventRecord{
-		kind: eventKindDefault, payload: unencodableEvent{}, recipient: "player-1",
-	})
-	require.ErrorContains(t, err, "failed to encode event")
-
-	publish, ok := spansByName(exporter)[spanEventPublish]
-	require.True(t, ok, "publish span was not ended")
-	require.Contains(t, publish.Attributes, attrEventName.String(testutils.SimpleEvent{}.Name()))
-
-	eventNames := make([]string, 0, len(publish.Events))
-	for _, e := range publish.Events {
-		eventNames = append(eventNames, e.Name)
-	}
-
-	require.Contains(t, eventNames, "exception")
 }
 
 // TestTickCapsCommandLinks checks that a tick draining more traced commands than the link cap still

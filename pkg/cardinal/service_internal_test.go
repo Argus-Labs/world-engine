@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -105,7 +106,7 @@ func TestService_PublishDefaultEvent(t *testing.T) {
 
 		err := fixture.svc.publishDefaultEvent(context.Background(), eventRecord{
 			kind:    eventKindDefault,
-			payload: payload,
+			payload: encodeTestEvent(t, payload),
 		})
 		require.NoError(t, err)
 
@@ -126,16 +127,6 @@ func TestService_PublishDefaultEvent(t *testing.T) {
 
 func TestService_PublishInterShardCommand(t *testing.T) {
 	t.Parallel()
-
-	t.Run("invalid payload", func(t *testing.T) {
-		t.Parallel()
-		fixture := newServiceFixture(t, testutils.NewRand(t), true)
-		err := fixture.svc.publishInterShardCommand(context.Background(), eventRecord{
-			kind:    eventKindInterShardCommand,
-			payload: unencodableEvent{},
-		})
-		require.ErrorContains(t, err, "invalid inter shard command")
-	})
 
 	t.Run("happy path", func(t *testing.T) {
 		t.Parallel()
@@ -285,4 +276,17 @@ func newServiceFixture(t *testing.T, prng *rand.Rand, registerNATSEndpoints bool
 
 func serviceTestContext(userID string) context.Context {
 	return authn.SetInfo(context.Background(), &Player{ID: userID})
+}
+
+// encodeTestEvent encodes v the way Event[T].Send does so tests can enqueue or publish it directly.
+func encodeTestEvent(tb testing.TB, v any) encodedEventPayload {
+	tb.Helper()
+
+	name, err := valueName(v)
+	require.NoError(tb, err)
+
+	data, err := serializeValue(v)
+	require.NoError(tb, err)
+
+	return encodedEventPayload{name: name, data: data, typ: reflect.TypeOf(v)}
 }

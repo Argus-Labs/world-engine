@@ -57,14 +57,6 @@ func tbAssertEqual[T comparable](t testing.TB, want, got T, msg string) {
 	}
 }
 
-func tbAssertTruef(t testing.TB, ok bool, format string, args ...any) {
-	t.Helper()
-
-	if !ok {
-		t.Errorf(format, args...)
-	}
-}
-
 func tbAssertNotNil(t testing.TB, v any, msg string) {
 	t.Helper()
 
@@ -276,19 +268,14 @@ func newDSTFixture(t *testing.T, cfg dstConfig, setup DSTSetupFunc) *dstFixture 
 	// Replace NATS event handlers with local handlers that assert structural invariants.
 	w.events.registerHandler(eventKindDefault, func(_ context.Context, evt eventRecord) error {
 		tbAssertEqual(t, eventKindDefault, evt.kind, "nats: received non-default event kind")
-		tbAssertNotNil(t, evt.payload, "nats: received nil payload")
+		tbAssertNotEmpty(t, evt.payload.name, "nats: received event with empty name")
 
 		return nil
 	})
 	w.events.registerHandler(eventKindInterShardCommand, func(_ context.Context, evt eventRecord) error {
 		tbAssertEqual(t, eventKindInterShardCommand, evt.kind, "nats: received wrong event kind")
-		isc, ok := evt.payload.(encodedEventPayload)
-		tbAssertTruef(t, ok, "nats: ISC payload is %T, want encodedEventPayload", evt.payload)
-
-		if ok {
-			tbAssertNotEmpty(t, isc.name, "nats: inter-shard command has empty name")
-			tbAssertNotNil(t, isc.address, "nats: inter-shard command has nil address")
-		}
+		tbAssertNotEmpty(t, evt.payload.name, "nats: inter-shard command has empty name")
+		tbAssertNotNil(t, evt.payload.address, "nats: inter-shard command has nil address")
 
 		return nil
 	})

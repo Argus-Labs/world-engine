@@ -414,8 +414,7 @@ func TestEvents_Smoke(t *testing.T) {
 		assert.Len(t, collected, len(model), "completeness: expected %d events, got %d", len(model), len(collected))
 
 		for i, evt := range collected {
-			ep, ok := evt.payload.(encodedEventPayload)
-			require.True(t, ok, "event payload type mismatch at index %d", i)
+			ep := evt.payload
 
 			var decoded testutils.SimpleEvent
 			require.NoError(t, deserializeValue(ep.data, &decoded))
@@ -433,8 +432,7 @@ func TestEvents_Smoke(t *testing.T) {
 		collected := dispatchEvents(t, w)
 		require.Len(t, collected, 1)
 
-		ep, ok := collected[0].payload.(encodedEventPayload)
-		require.True(t, ok)
+		ep := collected[0].payload
 
 		var decoded testutils.SimpleEvent
 		require.NoError(t, deserializeValue(ep.data, &decoded))

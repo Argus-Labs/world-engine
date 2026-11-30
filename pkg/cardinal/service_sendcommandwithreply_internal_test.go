@@ -186,7 +186,7 @@ func TestService_SendCommandWithReply_WaiterRegisteredBeforeEnqueue(t *testing.T
 					// and flushes events — all before Enqueue returns to the caller.
 					world.events.enqueue(eventRecord{
 						kind:    eventKindDefault,
-						payload: testutils.SimpleEvent{Value: replyValue},
+						payload: encodeTestEvent(t, testutils.SimpleEvent{Value: replyValue}),
 					})
 					dispatchErr = world.events.dispatch(t.Context())
 				},
@@ -569,7 +569,7 @@ func scwrSendThroughMux(
 			tick: func() {
 				world.events.enqueue(eventRecord{
 					kind:      eventKindDefault,
-					payload:   namedEvent{EventName: eventName},
+					payload:   encodeTestEvent(t, namedEvent{EventName: eventName}),
 					recipient: player,
 				})
 				assert.NoError(t, world.events.dispatch(t.Context()))
