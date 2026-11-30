@@ -205,7 +205,9 @@ func TestEventStream_TickSendsWhileStreamsClose(t *testing.T) {
 
 	stop := make(chan struct{})
 
+	encoded := encodeTestEvent(t, testutils.SimpleEvent{Value: 1})
 	stopped := make(chan struct{})
+
 	go func() {
 		defer close(stopped)
 
@@ -217,7 +219,9 @@ func TestEventStream_TickSendsWhileStreamsClose(t *testing.T) {
 			}
 
 			_ = h.fixture.svc.publishDefaultEvent(context.Background(), eventRecord{
-				kind: eventKindDefault, payload: testutils.SimpleEvent{Value: 1}, recipient: "player-1",
+				kind:      eventKindDefault,
+				payload:   encoded,
+				recipient: "player-1",
 			})
 		}
 	}()
@@ -349,7 +353,7 @@ func TestEventStream_LargeTickBurstReachesReadingClient(t *testing.T) {
 	want := make([]string, burst)
 	for i := range burst {
 		h.fixture.world.events.enqueue(eventRecord{
-			kind: eventKindDefault, payload: testutils.SimpleEvent{Value: i}, recipient: "player-1",
+			kind: eventKindDefault, payload: encodeTestEvent(t, testutils.SimpleEvent{Value: i}), recipient: "player-1",
 		})
 		want[i] = "simple_event:" + strconv.Itoa(i)
 	}
@@ -634,7 +638,7 @@ func (h *streamHarness) tryOpen(player string, events ...string) (*clientStream,
 func (h *streamHarness) publish(t *testing.T, payload Named, recipient string) {
 	t.Helper()
 	require.NoError(t, h.fixture.svc.publishDefaultEvent(context.Background(), eventRecord{
-		kind: eventKindDefault, payload: payload, recipient: recipient,
+		kind: eventKindDefault, payload: encodeTestEvent(t, payload), recipient: recipient,
 	}))
 }
 
@@ -830,6 +834,7 @@ func startTicks(t *testing.T, h *streamHarness, payload Named) *tickRecorder {
 	t.Helper()
 	h.fixture.world.events.registerHandler(eventKindDefault, h.fixture.svc.publishDefaultEvent)
 
+	encoded := encodeTestEvent(t, payload)
 	r := &tickRecorder{quit: make(chan struct{}), stopped: make(chan struct{})}
 
 	t.Cleanup(func() {
@@ -855,7 +860,7 @@ func startTicks(t *testing.T, h *streamHarness, payload Named) *tickRecorder {
 			next = next.Add(testTickRate)
 			start := time.Now()
 
-			h.fixture.world.events.enqueue(eventRecord{kind: eventKindDefault, payload: payload})
+			h.fixture.world.events.enqueue(eventRecord{kind: eventKindDefault, payload: encoded})
 			h.fixture.world.dispatchEvents(context.Background())
 			r.mu.Lock()
 			r.samples = append(r.samples, tickSample{start: start, took: time.Since(start)})

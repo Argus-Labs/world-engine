@@ -3,6 +3,7 @@ package cardinal
 import (
 	"context"
 	"runtime"
+	"strconv"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -51,7 +52,7 @@ func TestEvent_ModelFuzz(t *testing.T) {
 		switch op {
 		case opEnqueue:
 			kind := eventKind(prng.IntN(numKinds))
-			e := eventRecord{kind: kind, payload: prng.Int()}
+			e := eventRecord{kind: kind, payload: encodedEventPayload{name: strconv.Itoa(prng.Int())}}
 
 			impl.enqueue(e)
 			model = append(model, e)
@@ -97,7 +98,7 @@ func TestEvent_EnqueueChannelFull(t *testing.T) {
 
 		go func() {
 			for i := range totalEvents {
-				impl.enqueue(eventRecord{kind: eventKindDefault, payload: i})
+				impl.enqueue(eventRecord{kind: eventKindDefault, payload: encodedEventPayload{name: strconv.Itoa(i)}})
 			}
 
 			done = true
@@ -115,7 +116,7 @@ func TestEvent_EnqueueChannelFull(t *testing.T) {
 
 		for i, evt := range dispatched {
 			assert.Equal(t, eventKindDefault, evt.kind, "event kind mismatch at index %d", i)
-			assert.Equal(t, i, evt.payload, "payload mismatch at index %d", i)
+			assert.Equal(t, strconv.Itoa(i), evt.payload.name, "payload mismatch at index %d", i)
 		}
 	})
 }
@@ -163,7 +164,7 @@ func retireRetentionEvents(
 	for range n {
 		payload := make([]byte, 4<<10)
 		refs = append(refs, weak.Make(&payload[0]))
-		m.enqueue(eventRecord{kind: eventKindDefault, payload: payload})
+		m.enqueue(eventRecord{kind: eventKindDefault, payload: encodedEventPayload{name: "retained", data: payload}})
 	}
 
 	retire(t, &m)

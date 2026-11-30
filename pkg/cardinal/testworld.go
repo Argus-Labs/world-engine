@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/assert"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	"github.com/argus-labs/world-engine/pkg/micro"
 	"github.com/argus-labs/world-engine/pkg/telemetry"
@@ -135,8 +134,7 @@ func NewTestWorld(t testing.TB, setup func(w *World)) *TestWorld {
 	// Both handlers decode the eagerly encoded MessagePack bytes into a fresh value so tests see
 	// exactly what a receiver would get.
 	w.events.registerHandler(eventKindDefault, func(_ context.Context, evt eventRecord) error {
-		ep, ok := evt.payload.(encodedEventPayload)
-		assert.That(ok, "event payload is %T, want encodedEventPayload", evt.payload)
+		ep := evt.payload
 		tw.events = append(tw.events, recordedEvent{
 			recipient: evt.recipient,
 			name:      ep.name,
@@ -147,8 +145,7 @@ func NewTestWorld(t testing.TB, setup func(w *World)) *TestWorld {
 		return nil
 	})
 	w.events.registerHandler(eventKindInterShardCommand, func(_ context.Context, evt eventRecord) error {
-		ep, ok := evt.payload.(encodedEventPayload)
-		assert.That(ok, "inter-shard command payload is %T, want encodedEventPayload", evt.payload)
+		ep := evt.payload
 
 		tw.shardCommands = append(tw.shardCommands, recordedShardCommand{
 			address: ep.address,
