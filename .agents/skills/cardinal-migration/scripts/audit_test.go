@@ -92,6 +92,34 @@ func (s *SpawnSystem) Run(w *cardinal.World) {
 	assert.Equal(t, 1, code)
 }
 
+func TestHarnessMovedToCardinaltestReported(t *testing.T) {
+	t.Parallel()
+	root := writeTree(t, map[string]string{
+		"go.mod": goMod,
+		"game/main_test.go": `package game
+
+import (
+	"testing"
+
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+)
+
+func TestGame(t *testing.T) {
+	w := cardinal.NewTestWorld(t, func(*cardinal.World) {})
+	w.Tick()
+	cardinal.RunDST(t, func(*cardinal.World) {}, nil)
+}
+`,
+	})
+
+	out, code := runAudit(root)
+
+	body := section(t, out, "Old API and hazards")
+	assert.Contains(t, body, "cardinal.NewTestWorld moved to cardinaltest.NewTestWorld")
+	assert.Contains(t, body, "cardinal.RunDST moved to cardinaltest.RunDST")
+	assert.Equal(t, 1, code)
+}
+
 func TestTypedHandleLookupsChecked(t *testing.T) {
 	t.Parallel()
 	root := writeTree(t, map[string]string{
@@ -330,10 +358,11 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 )
 
 func Enqueue(t *testing.T) {
-	tw := cardinal.NewTestWorld(t, func(*cardinal.World) {})
+	tw := cardinaltest.NewTestWorld(t, func(*cardinal.World) {})
 	_ = reflect.ValueOf(tw.World).Elem().FieldByName("commands")
 }
 `,
@@ -357,7 +386,7 @@ func inspect(w *cardinal.World) {
 
 	out, code := runAudit(root)
 
-	assert.Equal(t, "-    2  "+worldReflection+"\n        game/sys_test.go:12\n        internal/testutil/world.go:12",
+	assert.Equal(t, "-    2  "+worldReflection+"\n        game/sys_test.go:12\n        internal/testutil/world.go:13",
 		section(t, out, "Old API and hazards"))
 	assert.Equal(t, 1, code)
 }

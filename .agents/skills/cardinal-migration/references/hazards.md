@@ -11,7 +11,7 @@ why none apply. Items marked (audit) are also reported by `scripts/audit.go`.
    `w.Event[T]()` / `w.SystemEvent[T]()` during setup.
 2. (audit) Missing registration panics when `w.Component[T]()`, `w.Command[T]()`, `w.Event[T]()`,
    or `w.SystemEvent[T]()` is called, or when a client sends an unregistered command. Run the
-   audit per shard directory and backstop with `cardinal.RunDST`.
+   audit per shard directory and backstop with `cardinaltest.RunDST`.
 3. Two distinct Go types with the same component, event, or system-event wire name panic at
    registration. This includes game types that reuse a plugin's names, structs that embed a
    named component, or two structs with the same bare Go name in different packages that do not
@@ -67,7 +67,7 @@ why none apply. Items marked (audit) are also reported by `scripts/audit.go`.
 18. `CARDINAL_PPROF` is silently ignored and nothing listens on :6060. Delete it from deploy
     config along with any container port or scrape on 6060.
 19. (audit) A test that reflects into `cardinal.World`'s unexported `world` or `commands` field
-    still compiles until internal fields change. Port it to `cardinal.NewTestWorld`
+    still compiles until internal fields change. Port it to `cardinaltest.NewTestWorld`
     (references/bootstrap.md).
 20. (audit) `go build` skips test files, and CI often runs without the repo's build tags. For
     every build constraint the audit lists, run `go vet -tags <tags> ./...` and

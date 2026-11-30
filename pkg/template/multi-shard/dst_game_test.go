@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	otherworld "github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/other_world"
 	chatcommand "github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/command"
 	chatcomponent "github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/component"
@@ -16,7 +17,7 @@ import (
 )
 
 func TestDSTGame(t *testing.T) {
-	cardinal.RunDST(t, func(w *cardinal.World) {
+	cardinaltest.RunDST(t, func(w *cardinal.World) {
 		w.RegisterComponent[gamecomponent.PlayerTag]()
 		w.RegisterComponent[gamecomponent.Position]()
 		w.RegisterComponent[gamecomponent.OnlineStatus]()
@@ -38,7 +39,7 @@ func TestDSTGame(t *testing.T) {
 }
 
 func TestDSTChat(t *testing.T) {
-	cardinal.RunDST(t, func(w *cardinal.World) {
+	cardinaltest.RunDST(t, func(w *cardinal.World) {
 		w.RegisterComponent[chatcomponent.UserTag]()
 		w.RegisterComponent[chatcomponent.Chat]()
 		w.RegisterCommand[chatcommand.UserChat]()

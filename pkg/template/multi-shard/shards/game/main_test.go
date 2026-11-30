@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	otherworld "github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/other_world"
 	chatcommand "github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/command"
@@ -15,13 +16,13 @@ import (
 )
 
 func TestDST(t *testing.T) {
-	cardinal.RunDST(t, func(w *cardinal.World) {
+	cardinaltest.RunDST(t, func(w *cardinal.World) {
 		registerSystems(w)
 	}, nil)
 }
 
 func TestE2E(t *testing.T) {
-	cardinal.RunE2E(t, func() *cardinal.World {
+	cardinaltest.RunE2E(t, func() *cardinal.World {
 		debug := false
 
 		// Keep world setup aligned with shards/game/main.go.

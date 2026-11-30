@@ -1,10 +1,11 @@
-package cardinal
+package cardinaltest
 
 import (
 	"reflect"
 	"slices"
 	"testing"
 
+	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/argus-labs/world-engine/pkg/testutils"
 	"github.com/stretchr/testify/require"
@@ -17,7 +18,7 @@ type fillProbeRow struct {
 // fillProbe is the shape of a command payload that carries lists: ids, and rows that hold a Slice of
 // their own, next to a plain field that must keep being filled as before.
 type fillProbe struct {
-	Ids   immutable.Slice[EntityID]
+	Ids   immutable.Slice[cardinal.EntityID]
 	Rows  immutable.Slice[fillProbeRow]
 	Plain int32
 }
@@ -30,7 +31,7 @@ type fillProbe struct {
 func TestFillRandom_FillsImmutableSlices(t *testing.T) {
 	t.Parallel()
 	prng := testutils.NewRand(t)
-	live := []EntityID{7, 8, 9}
+	live := []cardinal.EntityID{7, 8, 9}
 
 	var sawIDs, sawNested, sawPlain bool
 
@@ -57,7 +58,7 @@ func TestFillRandom_FillsImmutableSlices(t *testing.T) {
 }
 
 type fillMapProbe struct {
-	Threat immutable.Map[EntityID, int32]
+	Threat immutable.Map[cardinal.EntityID, int32]
 	Nested immutable.Map[string, immutable.Map[uint8, fillProbeRow]]
 }
 
@@ -65,7 +66,7 @@ type fillMapProbe struct {
 func TestFillRandom_FillsImmutableMaps(t *testing.T) {
 	t.Parallel()
 	prng := testutils.NewRand(t)
-	live := []EntityID{7, 8, 9}
+	live := []cardinal.EntityID{7, 8, 9}
 
 	var sawLiveKey, sawNested bool
 

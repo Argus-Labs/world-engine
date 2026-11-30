@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 	"github.com/stretchr/testify/require"
 )
@@ -96,7 +97,7 @@ func TestReconcileErrorDoesNotSkipLaterEntities(t *testing.T) {
 
 	var h physicsTestHandles
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		h = registerPhysicsWorld(w)
 	})
 
@@ -241,7 +242,7 @@ func TestReconcileFailureFreezesECSWhileBodyFalls(t *testing.T) {
 
 	var h physicsTestHandles
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		h = registerPhysicsWorld(w)
 	})
 
@@ -296,7 +297,7 @@ func TestReconcileFailureRetainsInvalidMotion(t *testing.T) {
 
 	var h physicsTestHandles
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		h = registerPhysicsWorld(w)
 	})
 
@@ -344,7 +345,7 @@ func TestReconcileFailedClearedByRebuildAndReset(t *testing.T) {
 
 	var h physicsTestHandles
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		h = registerPhysicsWorld(w)
 	})
 

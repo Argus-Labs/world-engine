@@ -1,4 +1,4 @@
-package cardinal_test
+package cardinaltest_test
 
 import (
 	"encoding/binary"
@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/testutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -18,7 +19,7 @@ import (
 func TestTestWorld_RunSystemRunsOnlyThatSystem(t *testing.T) {
 	t.Parallel()
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		a := w.RegisterComponent[testutils.ComponentA]()
 		b := w.RegisterComponent[testutils.ComponentB]()
 		w.RegisterSystem(&markA{a: a, b: b})
@@ -41,7 +42,7 @@ func TestTestWorld_RunSystemRunsOnlyThatSystem(t *testing.T) {
 func TestTestWorld_CommandReachesOnlyTheNextStep(t *testing.T) {
 	t.Parallel()
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		w.RegisterCommand[testutils.SimpleCommand]()
 	})
 	reader := &readCommands{cmds: w.Command[testutils.SimpleCommand]()}
@@ -61,7 +62,7 @@ func TestTestWorld_CommandReachesOnlyTheNextStep(t *testing.T) {
 func TestTestWorld_EventsAreTheLastStepsOutput(t *testing.T) {
 	t.Parallel()
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		w.RegisterEvent[testutils.SimpleEvent]()
 		w.RegisterEvent[testutils.AnotherEvent]()
 	})
@@ -70,11 +71,11 @@ func TestTestWorld_EventsAreTheLastStepsOutput(t *testing.T) {
 		simple:  w.Event[testutils.SimpleEvent](),
 		another: w.Event[testutils.AnotherEvent](),
 	})
-	assert.Equal(t, []cardinal.Sent[testutils.SimpleEvent]{
+	assert.Equal(t, []cardinaltest.Sent[testutils.SimpleEvent]{
 		{Recipient: "", Payload: testutils.SimpleEvent{Value: 1}},
 		{Recipient: "alice", Payload: testutils.SimpleEvent{Value: 2}},
 	}, w.Events[testutils.SimpleEvent]())
-	assert.Equal(t, []cardinal.Sent[testutils.AnotherEvent]{
+	assert.Equal(t, []cardinaltest.Sent[testutils.AnotherEvent]{
 		{Recipient: "bob", Payload: testutils.AnotherEvent{Data: "hi"}},
 	}, w.Events[testutils.AnotherEvent]())
 
@@ -92,7 +93,7 @@ func TestTestWorld_EncodesOutputsAsPublishingDoes(t *testing.T) {
 		t.Parallel()
 
 		require.Panics(t, func() {
-			cardinal.NewTestWorld(t, func(w *cardinal.World) {
+			cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 				w.RegisterEvent[unencodable]()
 			})
 		})
@@ -114,7 +115,7 @@ func TestTestWorld_EncodesOutputsAsPublishingDoes(t *testing.T) {
 
 			var events cardinal.Event[failingCodecEvent]
 
-			w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+			w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 				events = w.RegisterEvent[failingCodecEvent]()
 			})
 
@@ -134,7 +135,7 @@ func TestTestWorld_OutputsAreWhatAReceiverGets(t *testing.T) {
 
 	var listEvents cardinal.Event[list]
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		listEvents = w.RegisterEvent[list]()
 	})
 
@@ -148,8 +149,8 @@ func TestTestWorld_OutputsAreWhatAReceiverGets(t *testing.T) {
 		values[0] = 2
 	})
 
-	assert.Equal(t, []cardinal.Sent[list]{{Payload: list{Values: []int{1}}}}, w.Events[list]())
-	assert.Equal(t, []cardinal.ShardCommand[list]{{To: lobby, Payload: list{Values: []int{1}}}},
+	assert.Equal(t, []cardinaltest.Sent[list]{{Payload: list{Values: []int{1}}}}, w.Events[list]())
+	assert.Equal(t, []cardinaltest.ShardCommand[list]{{To: lobby, Payload: list{Values: []int{1}}}},
 		w.ShardCommands[list]())
 }
 
@@ -171,7 +172,7 @@ func TestTestWorld_OptionalNameTypes(t *testing.T) {
 		sysEvt cardinal.SystemEvent[plainSysEvent]
 	)
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		comp = w.RegisterComponent[plainComp]()
 		cmd = w.RegisterCommand[plainCmd]()
 		evt = w.RegisterEvent[plainEvent]()
@@ -193,7 +194,7 @@ func TestTestWorld_OptionalNameTypes(t *testing.T) {
 	w.Tick()
 
 	assert.Equal(t, 15, comp.MustGet(eid).Score)
-	assert.Equal(t, []cardinal.Sent[plainEvent]{{Payload: plainEvent{Total: 15}}}, w.Events[plainEvent]())
+	assert.Equal(t, []cardinaltest.Sent[plainEvent]{{Payload: plainEvent{Total: 15}}}, w.Events[plainEvent]())
 	assert.Equal(t, []plainSysEvent{{Reason: "scored"}}, w.Emitted[plainSysEvent]())
 }
 
@@ -201,10 +202,10 @@ func TestTestWorld_ShardCommandsAreTheLastStepsOutput(t *testing.T) {
 	t.Parallel()
 
 	lobby := cardinal.OtherWorld{Project: "proj", ShardID: "lobby"}
-	w := cardinal.NewTestWorld(t, func(*cardinal.World) {})
+	w := cardinaltest.NewTestWorld(t, func(*cardinal.World) {})
 
 	w.RunSystem(&sendToShard{to: lobby})
-	assert.Equal(t, []cardinal.ShardCommand[testutils.SimpleCommand]{
+	assert.Equal(t, []cardinaltest.ShardCommand[testutils.SimpleCommand]{
 		{To: lobby, Payload: testutils.SimpleCommand{Value: 3}},
 	}, w.ShardCommands[testutils.SimpleCommand]())
 
@@ -215,7 +216,7 @@ func TestTestWorld_ShardCommandsAreTheLastStepsOutput(t *testing.T) {
 func TestTestWorld_SystemEvents(t *testing.T) {
 	t.Parallel()
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		w.RegisterSystemEvent[testutils.SimpleSystemEvent]()
 		w.RegisterSystemEvent[hit]()
 	})
@@ -240,7 +241,7 @@ func TestTestWorld_TickRunsHooksInOrderOnTheTestClock(t *testing.T) {
 
 	var log []observation
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		// Registered out of phase order: Tick orders by phase, not by registration.
 		w.RegisterSystem(&observe{hook: "post", log: &log}, cardinal.WithPhase(cardinal.PostUpdate))
 		w.RegisterSystem(&observe{hook: "update", log: &log})
@@ -271,7 +272,7 @@ func TestTestWorld_IgnoresEnvironment(t *testing.T) {
 	t.Setenv("CARDINAL_SNAPSHOT_STORAGE_TYPE", "JETSTREAM")
 	t.Setenv("NATS_URL", "nats://127.0.0.1:1")
 
-	w := cardinal.NewTestWorld(t, func(*cardinal.World) {})
+	w := cardinaltest.NewTestWorld(t, func(*cardinal.World) {})
 	w.Tick()
 
 	assert.Equal(t, uint64(1), w.TickHeight())
@@ -284,7 +285,7 @@ func TestTestWorld_Misuse(t *testing.T) {
 		t.Parallel()
 
 		tb := &fakeTB{}
-		w := cardinal.NewTestWorld(tb, func(*cardinal.World) {})
+		w := cardinaltest.NewTestWorld(tb, func(*cardinal.World) {})
 
 		failure := tb.run(func() { w.SendCommand("alice", testutils.SimpleCommand{Value: 1}) })
 
@@ -295,7 +296,7 @@ func TestTestWorld_Misuse(t *testing.T) {
 		t.Parallel()
 
 		tb := &fakeTB{}
-		w := cardinal.NewTestWorld(tb, func(*cardinal.World) {})
+		w := cardinaltest.NewTestWorld(tb, func(*cardinal.World) {})
 
 		failure := tb.run(w.StartGame)
 
@@ -308,7 +309,7 @@ func TestRequireDeterministic_PassesAScriptThatReplays(t *testing.T) {
 
 	lobby := cardinal.OtherWorld{Project: "proj", ShardID: "lobby"}
 
-	cardinal.RequireDeterministic(t, func(w *cardinal.World) {
+	cardinaltest.RequireDeterministic(t, func(w *cardinal.World) {
 		a := w.RegisterComponent[testutils.ComponentA]()
 		b := w.RegisterComponent[testutils.ComponentB]()
 		w.RegisterCommand[testutils.SimpleCommand]()
@@ -318,7 +319,7 @@ func TestRequireDeterministic_PassesAScriptThatReplays(t *testing.T) {
 		w.RegisterSystemEvent[hit]()
 		w.RegisterSystem(&markA{a: a, b: b})
 		w.RegisterSystem(&markB{a: a, b: b}, cardinal.WithPhase(cardinal.PostUpdate))
-	}, func(w *cardinal.TestWorld) {
+	}, func(w *cardinaltest.TestWorld) {
 		eid := w.Create()
 		w.Component[testutils.ComponentA]().Set(eid, testutils.ComponentA{})
 		w.Component[testutils.ComponentB]().Set(eid, testutils.ComponentB{})
@@ -383,7 +384,7 @@ func TestRequireDeterministic_NamesTheFirstStepThatDiffers(t *testing.T) {
 			tb := &fakeTB{}
 
 			failure := tb.run(func() {
-				cardinal.RequireDeterministic(tb, setup, func(w *cardinal.TestWorld) {
+				cardinaltest.RequireDeterministic(tb, setup, func(w *cardinaltest.TestWorld) {
 					eid := w.Create()
 					w.Component[testutils.ComponentA]().Set(eid, testutils.ComponentA{})
 					w.Component[testutils.ComponentB]().Set(eid, testutils.ComponentB{})
@@ -393,7 +394,7 @@ func TestRequireDeterministic_NamesTheFirstStepThatDiffers(t *testing.T) {
 				})
 			})
 
-			assert.Equal(t, "cardinal: RequireDeterministic: step 3 differs between runs in "+tt.differs, failure)
+			assert.Equal(t, "cardinaltest: RequireDeterministic: step 3 differs between runs in "+tt.differs, failure)
 		})
 	}
 }
@@ -405,14 +406,14 @@ func TestRequireDeterministic_FailsWhenTheRunsTakeDifferentSteps(t *testing.T) {
 	tb := &fakeTB{}
 
 	failure := tb.run(func() {
-		cardinal.RequireDeterministic(tb, func(*cardinal.World) { built++ }, func(w *cardinal.TestWorld) {
+		cardinaltest.RequireDeterministic(tb, func(*cardinal.World) { built++ }, func(w *cardinaltest.TestWorld) {
 			for range built {
 				w.RunSystem(&noop{})
 			}
 		})
 	})
 
-	assert.Equal(t, "cardinal: RequireDeterministic: the first run made 1 steps, the second 2", failure)
+	assert.Equal(t, "cardinaltest: RequireDeterministic: the first run made 1 steps, the second 2", failure)
 }
 
 // World.Tick ticks are not steps, so a difference they cause shows up only when the script returns.
@@ -434,7 +435,7 @@ func TestRequireDeterministic_ComparesTheWorldWhenTheScriptReturns(t *testing.T)
 	tb := &fakeTB{}
 
 	failure := tb.run(func() {
-		cardinal.RequireDeterministic(tb, setup, func(w *cardinal.TestWorld) {
+		cardinaltest.RequireDeterministic(tb, setup, func(w *cardinaltest.TestWorld) {
 			eid := w.Create()
 			w.Component[testutils.ComponentA]().Set(eid, testutils.ComponentA{})
 			w.Component[testutils.ComponentB]().Set(eid, testutils.ComponentB{})
@@ -442,7 +443,11 @@ func TestRequireDeterministic_ComparesTheWorldWhenTheScriptReturns(t *testing.T)
 		})
 	})
 
-	assert.Equal(t, "cardinal: RequireDeterministic: the runs differ in world state when the script returns", failure)
+	assert.Equal(
+		t,
+		"cardinaltest: RequireDeterministic: the runs differ in world state when the script returns",
+		failure,
+	)
 }
 
 // -------------------------------------------------------------------------------------------------

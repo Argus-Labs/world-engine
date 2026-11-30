@@ -30,10 +30,11 @@ import (
 )
 
 const (
-	cardinalPath  = "github.com/argus-labs/world-engine/pkg/cardinal"
-	pluginPrefix  = "github.com/argus-labs/world-engine/pkg/plugin/"
-	physics2dPath = pluginPrefix + "physics2d"
-	maxExamples   = 3
+	cardinalPath     = "github.com/argus-labs/world-engine/pkg/cardinal"
+	cardinaltestPath = "github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
+	pluginPrefix     = "github.com/argus-labs/world-engine/pkg/plugin/"
+	physics2dPath    = pluginPrefix + "physics2d"
+	maxExamples      = 3
 )
 
 // Old-API identifiers selected from the cardinal package (cardinal.X).
@@ -50,6 +51,15 @@ var oldCardinalSelectors = map[string]string{
 	"RegisterSystem":          "cardinal.RegisterSystem(world, fn)",
 	"RegisterSystemV2":        "cardinal.RegisterSystemV2(world, s)",
 	"RegisterPlugin":          "cardinal.RegisterPlugin(world, p)",
+	"NewTestWorld":            "cardinal.NewTestWorld moved to cardinaltest.NewTestWorld",
+	"TestWorld":               "cardinal.TestWorld moved to cardinaltest.TestWorld",
+	"RequireDeterministic":    "cardinal.RequireDeterministic moved to cardinaltest.RequireDeterministic",
+	"RunDST":                  "cardinal.RunDST moved to cardinaltest.RunDST",
+	"RunE2E":                  "cardinal.RunE2E moved to cardinaltest.RunE2E",
+	"DSTSetupFunc":            "cardinal.DSTSetupFunc moved to cardinaltest.DSTSetupFunc",
+	"E2ESetupFunc":            "cardinal.E2ESetupFunc moved to cardinaltest.E2ESetupFunc",
+	"Sent":                    "cardinal.Sent[T] moved to cardinaltest.Sent[T]",
+	"ShardCommand":            "cardinal.ShardCommand[T] moved to cardinaltest.ShardCommand[T]",
 	"Entity":                  "cardinal.Entity removed (use cardinal.EntityID + Component[T] handles)",
 	"Search":                  "cardinal.Search removed (use cardinal.Query / Query2 / Query3 / Query4)",
 	"BaseCommand":             "cardinal.BaseCommand removed (commands are plain structs)",
@@ -157,7 +167,7 @@ type scope struct {
 const (
 	unresolvedPlugin = "w.RegisterPlugin(x) with x not traced to a plugin constructor: confirm which plugin"
 	retractedPin     = "go.mod pins retracted world-engine v1.0.x: v1.0.1 is the v0.17.1 API, v1.0.0 is not World Engine"
-	worldReflection  = "reflects into cardinal.World internals (FieldByName): port tests to cardinal.NewTestWorld"
+	worldReflection  = "reflects into cardinal.World internals (FieldByName): port tests to cardinaltest.NewTestWorld"
 )
 
 func main() {
@@ -461,7 +471,7 @@ func (sc scope) bindPlugin(name string, expr ast.Expr, fi *fileInfo) {
 }
 
 // cardinalValue reports whether expr evaluates to a Cardinal World or Entity: cardinal.NewWorld,
-// cardinal.NewTestWorld, w.Create[A](), w.Entity(id) or ...Single().
+// cardinaltest.NewTestWorld, w.Create[A](), w.Entity(id) or ...Single().
 func (fi *fileInfo) cardinalValue(expr ast.Expr) bool {
 	call, ok := expr.(*ast.CallExpr)
 	if !ok || !fi.cardinal {
@@ -477,7 +487,8 @@ func (fi *fileInfo) cardinalValue(expr ast.Expr) bool {
 		return false
 	}
 	if fi.isImport(sel.X) {
-		return fi.isCardinal(sel.X) && (sel.Sel.Name == "NewWorld" || sel.Sel.Name == "NewTestWorld")
+		return (fi.isCardinal(sel.X) && (sel.Sel.Name == "NewWorld" || sel.Sel.Name == "NewTestWorld")) ||
+			(fi.isImportOf(sel.X, cardinaltestPath) && sel.Sel.Name == "NewTestWorld")
 	}
 	return sel.Sel.Name == "Entity" || sel.Sel.Name == "Single"
 }
@@ -485,6 +496,11 @@ func (fi *fileInfo) cardinalValue(expr ast.Expr) bool {
 func (fi *fileInfo) isImport(expr ast.Expr) bool {
 	x, ok := expr.(*ast.Ident)
 	return ok && fi.imports[x.Name] != ""
+}
+
+func (fi *fileInfo) isImportOf(expr ast.Expr, path string) bool {
+	x, ok := expr.(*ast.Ident)
+	return ok && fi.imports[x.Name] == path
 }
 
 func (fi *fileInfo) isCardinal(expr ast.Expr) bool {

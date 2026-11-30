@@ -6,17 +6,17 @@ Pass those handles into your systems (or capture them in `w.AddSystem` closures)
 
 ## Mapping
 
-| Older API                                       | Current API                               | Notes                                                        |
-| ----------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------ |
-| `cardinal.RegisterSystem(world, fn, opts...)`   | `w.AddSystem(fn, opts...)` or `w.RegisterSystem(&S{}, opts...)` | `fn` is `func(*cardinal.World)`; `S` implements `Run(*cardinal.World)`. |
-| `cardinal.RegisterSystemV2(world, &S{})`        | `w.RegisterSystem(&S{})`                  | V2 is gone.                                                  |
-| `cardinal.RegisterPlugin(world, p)`             | `w.RegisterPlugin(p)`                     | Plugins register their own types.                            |
-| implicit via `Ref[C]` / `WithComponent[C]`      | `h := w.RegisterComponent[C]()`           | Returns `cardinal.Component[C]`. Also look up with `w.Component[C]()`. |
-| implicit via `WithCommand[T]`                   | `h := w.RegisterCommand[T]()`             | Returns `cardinal.Command[T]`. Also look up with `w.Command[T]()`. |
-| implicit via `WithEvent[T]`                     | `h := w.RegisterEvent[T]()`               | Returns `cardinal.Event[T]`. Also look up with `w.Event[T]()`. |
-| implicit via `WithSystemEvent*[T]`              | `h := w.RegisterSystemEvent[T]()`         | Returns `cardinal.SystemEvent[T]`. Also look up with `w.SystemEvent[T]()`. |
-| `cardinal.WithHook(phase)`                      | `cardinal.WithPhase(phase)`               | `WithHook` is kept as a deprecated alias. `WithName(s)` names a system. |
-| `WorldOptions.Pprof`, `Region`, `Organization`  | removed                                   | Delete those fields from `WorldOptions` literals.            |
+| Older API                                      | Current API                                                     | Notes                                                                      |
+| ---------------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `cardinal.RegisterSystem(world, fn, opts...)`  | `w.AddSystem(fn, opts...)` or `w.RegisterSystem(&S{}, opts...)` | `fn` is `func(*cardinal.World)`; `S` implements `Run(*cardinal.World)`.    |
+| `cardinal.RegisterSystemV2(world, &S{})`       | `w.RegisterSystem(&S{})`                                        | V2 is gone.                                                                |
+| `cardinal.RegisterPlugin(world, p)`            | `w.RegisterPlugin(p)`                                           | Plugins register their own types.                                          |
+| implicit via `Ref[C]` / `WithComponent[C]`     | `h := w.RegisterComponent[C]()`                                 | Returns `cardinal.Component[C]`. Also look up with `w.Component[C]()`.     |
+| implicit via `WithCommand[T]`                  | `h := w.RegisterCommand[T]()`                                   | Returns `cardinal.Command[T]`. Also look up with `w.Command[T]()`.         |
+| implicit via `WithEvent[T]`                    | `h := w.RegisterEvent[T]()`                                     | Returns `cardinal.Event[T]`. Also look up with `w.Event[T]()`.             |
+| implicit via `WithSystemEvent*[T]`             | `h := w.RegisterSystemEvent[T]()`                               | Returns `cardinal.SystemEvent[T]`. Also look up with `w.SystemEvent[T]()`. |
+| `cardinal.WithHook(phase)`                     | `cardinal.WithPhase(phase)`                                     | `WithHook` is kept as a deprecated alias. `WithName(s)` names a system.    |
+| `WorldOptions.Pprof`, `Region`, `Organization` | removed                                                         | Delete those fields from `WorldOptions` literals.                          |
 
 ## Shape
 
@@ -62,12 +62,12 @@ package a `registerTestTypes(w)` helper that registers what its systems touch.
 
 ## Testing one system
 
-Use `cardinal.NewTestWorld` to run systems in ordinary Go unit tests without NATS or snapshot
-storage:
+Use `cardinaltest.NewTestWorld` (package `github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest`)
+to run systems in ordinary Go unit tests without NATS or snapshot storage:
 
 ```go
 func TestAttackKillsPlayer(t *testing.T) {
-	w := cardinal.NewTestWorld(t, registerTestTypes)
+	w := cardinaltest.NewTestWorld(t, registerTestTypes)
 
 	tags := w.Component[component.PlayerTag]()
 	healths := w.Component[component.Health]()
@@ -85,16 +85,17 @@ func TestAttackKillsPlayer(t *testing.T) {
 }
 ```
 
-| Old test harness / v0.18 `TestWorld`                            | Current `NewTestWorld`                                                                                           |
-| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `cardinal.NewWorld` with `StorageTypeNop` and `t.Setenv`        | `cardinal.NewTestWorld(t, setup)`. Reads no env and connects to nothing.                                         |
-| Reflection on unexported `world` / `commands` fields            | Delete it. `NewTestWorld` runs `Init` systems and provides `w.SendCommand`.                                      |
-| `w.Command(player, cmd)` (v0.18)                                | `w.SendCommand(player, cmd)`                                                                                     |
-| `w.EmitSystemEvent(ev)` (v0.18)                                 | `w.SystemEvent[SE]().Emit(ev)`                                                                                   |
-| `w.Create[A]()` / `e.Set(c)` (v0.18)                            | `id := w.Create()` + `w.Component[C]().Set(id, c)`                                                               |
-| `e.Get[C]()` / `e.Alive()` (v0.18)                              | `w.Component[C]().MustGet(id)` / `w.Alive(id)`                                                                   |
-| `w.RunSystem(&S{})` / inline system                             | `w.RunSystem(s)` or `w.RunFunc(func(w *cardinal.World) { ... })`                                                 |
-| Observer system collecting events / system events               | `w.Events[E]()`, `w.Emitted[SE]()`, `w.ShardCommands[C]()`                                                       |
+| Old test harness / v0.18 `TestWorld`                                                                     | Current `NewTestWorld`                                                        |
+| -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `cardinal.NewWorld` with `StorageTypeNop` and `t.Setenv`                                                 | `cardinaltest.NewTestWorld(t, setup)`. Reads no env and connects to nothing.  |
+| `cardinal.NewTestWorld`, `TestWorld`, `RequireDeterministic`, `RunDST`, `RunE2E`, `Sent`, `ShardCommand` | Same names in `github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest`. |
+| Reflection on unexported `world` / `commands` fields                                                     | Delete it. `NewTestWorld` runs `Init` systems and provides `w.SendCommand`.   |
+| `w.Command(player, cmd)` (v0.18)                                                                         | `w.SendCommand(player, cmd)`                                                  |
+| `w.EmitSystemEvent(ev)` (v0.18)                                                                          | `w.SystemEvent[SE]().Emit(ev)`                                                |
+| `w.Create[A]()` / `e.Set(c)` (v0.18)                                                                     | `id := w.Create()` + `w.Component[C]().Set(id, c)`                            |
+| `e.Get[C]()` / `e.Alive()` (v0.18)                                                                       | `w.Component[C]().MustGet(id)` / `w.Alive(id)`                                |
+| `w.RunSystem(&S{})` / inline system                                                                      | `w.RunSystem(s)` or `w.RunFunc(func(w *cardinal.World) { ... })`              |
+| Observer system collecting events / system events                                                        | `w.Events[E]()`, `w.Emitted[SE]()`, `w.ShardCommands[C]()`                    |
 
 Rules:
 
@@ -108,7 +109,7 @@ Rules:
   or pointers across components.
 - The clock is the tick height: a step runs at `time.Unix(height, 0)`, one second per step.
 - `w.StartGame()` fails the test.
-- Use `cardinal.RequireDeterministic(t, setup, script)` to verify determinism across two fresh
+- Use `cardinaltest.RequireDeterministic(t, setup, script)` to verify determinism across two fresh
   worlds.
 
 ## Rules
@@ -125,10 +126,10 @@ Rules:
 
 ## Errors
 
-| You see                                                                      | Fix                                                                 |
-| ---------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `undefined: cardinal.RegisterSystem` / `RegisterSystemV2` / `RegisterPlugin` | Method on `w` (`w.RegisterSystem`, `w.AddSystem`, `w.RegisterPlugin`) |
+| You see                                                                      | Fix                                                                            |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `undefined: cardinal.RegisterSystem` / `RegisterSystemV2` / `RegisterPlugin` | Method on `w` (`w.RegisterSystem`, `w.AddSystem`, `w.RegisterPlugin`)          |
 | `w.Command undefined` / wrong type on `TestWorld`                            | `w.SendCommand(player, cmd)` (for sending) vs `w.Command[T]()` (handle lookup) |
-| `system *X is nil; register a constructed instance`                          | Pass `&X{}`, not a nil pointer                                      |
-| `zero Component[T] handle` / `zero Command[T] handle`                        | Initialize handle from `w.Register*` or `w.Component[T]()` etc.     |
-| `event name "..." already registered for ...`                                | Give one of the colliding event types a unique `Name()`             |
+| `system *X is nil; register a constructed instance`                          | Pass `&X{}`, not a nil pointer                                                 |
+| `zero Component[T] handle` / `zero Command[T] handle`                        | Initialize handle from `w.Register*` or `w.Component[T]()` etc.                |
+| `event name "..." already registered for ...`                                | Give one of the colliding event types a unique `Name()`                        |

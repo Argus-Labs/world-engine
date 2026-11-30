@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -75,7 +76,7 @@ func TestAutoWiring_AllHandlesAndTags(t *testing.T) {
 
 	remoteTarget := cardinal.OtherWorld{Project: "demo", ShardID: "chat"}
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		pos := w.RegisterComponent[dxPos]()
 		vel := w.RegisterComponent[dxVel]()
 		hp := w.RegisterComponent[dxHP]()
@@ -109,8 +110,12 @@ func TestAutoWiring_AllHandlesAndTags(t *testing.T) {
 	assert.Equal(t, 1, sys.eventsSeen)
 	assert.Equal(t, 1, sys.cmdsHandled)
 	assert.InDelta(t, 5.0, w.Singleton[dxConfig]().Get().Gravity, 1e-9)
-	assert.Equal(t, []cardinal.Sent[dxEvent]{{Recipient: "alice", Payload: dxEvent{Msg: "ok"}}}, w.Events[dxEvent]())
-	assert.Equal(t, []cardinal.ShardCommand[dxRemoteCmd]{{
+	assert.Equal(
+		t,
+		[]cardinaltest.Sent[dxEvent]{{Recipient: "alice", Payload: dxEvent{Msg: "ok"}}},
+		w.Events[dxEvent](),
+	)
+	assert.Equal(t, []cardinaltest.ShardCommand[dxRemoteCmd]{{
 		To:      remoteTarget,
 		Payload: dxRemoteCmd{Msg: "fwd"},
 	}}, w.ShardCommands[dxRemoteCmd]())
@@ -130,7 +135,7 @@ func (s *dxOneOffSystem) Run(w *cardinal.World) {
 func TestAutoWiring_TestWorldRunSystem(t *testing.T) {
 	t.Parallel()
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		w.RegisterComponent[dxHP]()
 		w.RegisterSystemEvent[dxSysEvent]()
 	})
@@ -207,12 +212,12 @@ func TestAutoWiring_ErrorsFailFast(t *testing.T) {
 func TestSpawnApplyAndBundle(t *testing.T) {
 	t.Parallel()
 
-	w1 := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w1 := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		w.RegisterComponent[dxPos]()
 		w.RegisterComponent[dxVel]()
 		w.RegisterComponent[dxHP]()
 	})
-	w2 := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w2 := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		w.RegisterComponent[dxHP]()
 	})
 
@@ -248,7 +253,7 @@ func TestSpawnApplyAndBundle(t *testing.T) {
 func TestHandleAndQueryErgonomics(t *testing.T) {
 	t.Parallel()
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		w.RegisterComponent[dxPos]()
 		w.RegisterComponent[dxVel]()
 		w.RegisterComponent[dxHP]()
@@ -343,7 +348,7 @@ func TestHandleAndQueryErgonomics(t *testing.T) {
 }
 
 func TestSingleton_LifecycleSnapshotAndZeroAlloc(t *testing.T) {
-	w1 := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w1 := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		w.RegisterSingleton[dxConfig]()
 	})
 	cfg := w1.Singleton[dxConfig]()
@@ -366,7 +371,7 @@ func TestSingleton_LifecycleSnapshotAndZeroAlloc(t *testing.T) {
 	snap, err := w1.Snapshot()
 	require.NoError(t, err)
 
-	w2 := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w2 := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		w.RegisterSingleton[dxConfig]()
 	})
 	require.NoError(t, w2.Restore(snap))
@@ -380,7 +385,7 @@ func TestSingleton_LifecycleSnapshotAndZeroAlloc(t *testing.T) {
 	assert.InDelta(t, 1.62, cfg2.Get().Gravity, 1e-9)
 
 	// Multiple entities with same component cause Singleton.Get to panic.
-	w3 := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w3 := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		w.RegisterSingleton[dxConfig]()
 	})
 	c3 := w3.Component[dxConfig]()
@@ -441,20 +446,20 @@ func TestRNG_DeterminismSnapshotAndMethods(t *testing.T) {
 		})
 	}
 
-	cardinal.RequireDeterministic(t, setup, func(w *cardinal.TestWorld) {
+	cardinaltest.RequireDeterministic(t, setup, func(w *cardinaltest.TestWorld) {
 		for range 5 {
 			w.Tick()
 		}
 	})
 
-	live := cardinal.NewTestWorld(t, setup)
+	live := cardinaltest.NewTestWorld(t, setup)
 	live.Tick()
 	live.Tick()
 
 	snap, err := live.Snapshot()
 	require.NoError(t, err)
 
-	restored := cardinal.NewTestWorld(t, setup)
+	restored := cardinaltest.NewTestWorld(t, setup)
 	require.NoError(t, restored.Restore(snap))
 
 	for range 5 {
@@ -474,7 +479,7 @@ func TestCommandSenderPolicies(t *testing.T) {
 		bothHits   []string
 	)
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		pCmd := w.RegisterCommand[dxPlayerCmd](cardinal.FromPlayers)
 		sCmd := w.RegisterCommand[dxShardCmd](cardinal.FromShards)
 		bCmd := w.RegisterCommand[dxBothCmd](cardinal.FromPlayers | cardinal.FromShards)
@@ -511,7 +516,7 @@ func TestCommandSenderPolicies(t *testing.T) {
 	assert.Equal(t, []string{"alice"}, playerHits)
 	assert.Equal(t, []string{"demo.matchmaking"}, shardHits)
 	assert.Equal(t, []string{"carol", "demo.matchmaking"}, bothHits)
-	assert.Equal(t, []cardinal.Sent[cardinal.CommandRejected]{{
+	assert.Equal(t, []cardinaltest.Sent[cardinal.CommandRejected]{{
 		Recipient: "bob",
 		Payload:   cardinal.CommandRejected{Command: "dxShardCmd", Reason: cardinal.ShardOnly},
 	}}, w.Events[cardinal.CommandRejected]())
@@ -520,7 +525,7 @@ func TestCommandSenderPolicies(t *testing.T) {
 func TestCommandContextPlayerIDPanicsOnShard(t *testing.T) {
 	t.Parallel()
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		cmd := w.RegisterCommand[dxBothCmd]()
 		w.AddSystem(func(_ *cardinal.World) {
 			for c := range cmd.All() {
@@ -544,7 +549,7 @@ func TestRemoteCommand_MultipleDestinationsRequireExplicitHandle(t *testing.T) {
 	shardA := cardinal.OtherWorld{Project: "demo", ShardID: "shard-a"}
 	shardB := cardinal.OtherWorld{Project: "demo", ShardID: "shard-b"}
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		toA = w.RegisterRemoteCommand[dxRemoteCmd](shardA)
 		toB = w.RegisterRemoteCommand[dxRemoteCmd](shardB)
 
@@ -561,7 +566,7 @@ func TestRemoteCommand_MultipleDestinationsRequireExplicitHandle(t *testing.T) {
 	assert.Equal(t, "dxRemoteCmd", toA.Name())
 
 	w.Tick()
-	assert.Equal(t, []cardinal.ShardCommand[dxRemoteCmd]{
+	assert.Equal(t, []cardinaltest.ShardCommand[dxRemoteCmd]{
 		{To: shardA, Payload: dxRemoteCmd{Msg: "a"}},
 		{To: shardB, Payload: dxRemoteCmd{Msg: "b"}},
 	}, w.ShardCommands[dxRemoteCmd]())
@@ -570,7 +575,7 @@ func TestRemoteCommand_MultipleDestinationsRequireExplicitHandle(t *testing.T) {
 func TestWorldTimingAndHeadlessLifecycle(t *testing.T) {
 	t.Parallel()
 
-	tw := cardinal.NewTestWorld(t, func(*cardinal.World) {})
+	tw := cardinaltest.NewTestWorld(t, func(*cardinal.World) {})
 	assert.Equal(t, time.Second, tw.TickInterval())
 	assert.InDelta(t, 1.0, tw.DeltaTime(), 1e-9)
 

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/testutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -472,7 +473,7 @@ func TestTypedQueries_DifferentialModel(t *testing.T) {
 
 	var h qpHandles
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		h = qpHandles{
 			a: w.RegisterComponent[qpA](),
 			b: w.RegisterComponent[qpB](),
@@ -543,7 +544,7 @@ func TestTypedQueries_SingleOnOneMatch(t *testing.T) {
 
 	var h qpHandles
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		h = qpHandles{
 			a: w.RegisterComponent[qpA](),
 			b: w.RegisterComponent[qpB](),
