@@ -275,6 +275,9 @@ type anyComponentStore interface {
 	componentID() componentID
 	presenceBits() []uint64
 	presenceSummary() []uint64
+	// structVersion grows whenever an entity gains or loses this component, including on Destroy.
+	// Reset and Restore also bump it, alongside ecsState.resetEpoch. It never decreases.
+	structVersion() uint64
 	hasIndex(idx uint32) bool
 	Len() int
 	Name() string
@@ -366,6 +369,7 @@ func (s *componentStore[T]) ownerState() *ecsState     { return s.ws }
 func (s *componentStore[T]) componentID() componentID  { return s.cid }
 func (s *componentStore[T]) presenceBits() []uint64    { return s.data.bits }
 func (s *componentStore[T]) presenceSummary() []uint64 { return s.data.summary }
+func (s *componentStore[T]) structVersion() uint64     { return s.data.version }
 
 func (s *componentStore[T]) hasIndex(idx uint32) bool {
 	wordIdx := idx >> slabShift
