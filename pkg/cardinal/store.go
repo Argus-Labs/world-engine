@@ -334,6 +334,11 @@ type storeData[T any] struct {
 // calling Set again. Pointers stay valid across entity creation, other entities' destruction, and
 // adding/removing other components; they become invalid only when this entity's T is removed, this
 // entity is destroyed, or the world resets/restores.
+//
+// Storage follows the high-water mark: slabs, sparse pages, presence bits and the freelist never
+// shrink, because a slab cannot be freed while it holds any live value without moving it. Removed
+// slots are zeroed so their referents can be collected, and Reset or Restore rebuild the store
+// sized to the live entities.
 type componentStore[T any] struct {
 	ws             *ecsState
 	cid            componentID
