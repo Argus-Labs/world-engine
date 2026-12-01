@@ -403,12 +403,15 @@ func (r *fuzzModelWorld) mutate(
 		if eid, ok := pick(); ok {
 			r.remove(t, eid, rng.IntN(fkN))
 		}
-	case op < 96:
+	case op < 95:
 		if eid, ok := pick(); ok {
 			k := rng.IntN(fkN)
 			r.remove(t, eid, k)
 			r.set(t, eid, k)
 		}
+	case op < 96:
+		// Releases slabs empty since the previous sweep, so later creates reallocate them.
+		r.w.state.releaseIdleSlabs()
 	case op < 98:
 		if allowReset {
 			r.w.resetECS()
@@ -455,6 +458,27 @@ func TestJoinAndQuery_DifferentialMutationFuzz(t *testing.T) {
 			if eid, ok := r.randomLive(rng); ok && rng.IntN(2) == 0 {
 				r.destroy(t, eid)
 			}
+		}
+
+		// Destroy a contiguous run so whole slabs empty, then sweep twice to release them. Refilling
+		// part of the run drains the freelist and reallocates released slabs; creates during the
+		// query trials reallocate the rest.
+		destroyed := 0
+
+		if live := r.liveIDs(); len(live) > 0 {
+			start := rng.IntN(len(live))
+			for _, eid := range live[start:min(len(live), start+len(live)/2)] {
+				r.destroy(t, eid)
+
+				destroyed++
+			}
+		}
+
+		r.w.state.releaseIdleSlabs()
+		r.w.state.releaseIdleSlabs()
+
+		for range rng.IntN(destroyed + 1) {
+			r.create(t, rng, density)
 		}
 
 		for _, q := range queries {

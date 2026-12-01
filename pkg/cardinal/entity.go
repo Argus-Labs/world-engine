@@ -63,6 +63,8 @@ type ecsState struct {
 	structVersion uint64    // Incremented on Create, Destroy, Set(attach), Remove, Reset, Restore
 	resetEpoch    uint64    // Incremented on Reset and Restore to abort in-flight iterators
 	inTick        bool      // True while a tick/system is executing; defers freed slot reuse until endTick
+	sweepEvery    int       // Ticks between idle-slab sweeps; tests lower it
+	sinceSweep    int       // Ticks since the last idle-slab sweep
 	checkAliases  bool      // When true, toProto verifies no two components share slices/maps/pointers
 	wordPool      sync.Pool // Pooled bitWord slices for queries exceeding stackWordBufSize
 }
@@ -74,6 +76,7 @@ func newECSState() *ecsState {
 		entities:   make([]entityRecord, 0, initialEntityCap),
 		free:       make([]uint32, 0),
 		epoch:      1,
+		sweepEvery: slabSweepInterval,
 		wordPool:   newWordPool(),
 	}
 }
@@ -320,11 +323,30 @@ func (ws *ecsState) beginTick() {
 	ws.inTick = true
 }
 
+// slabSweepInterval is how many ticks pass between idle-slab sweeps. A sweep releases slabs whose
+// slots have all been free since the previous sweep, so a store that refills within one interval,
+// such as waves spawned and destroyed every tick, keeps its slabs and does not allocate. A slab is
+// released 1,024 to 2,048 ticks after it empties: 17 to 34 seconds at 60 ticks per second.
+const slabSweepInterval = 1024
+
 func (ws *ecsState) endTick() {
 	ws.inTick = false
 
 	for _, store := range ws.stores {
 		store.flushTickQuarantine()
+	}
+
+	ws.sinceSweep++
+	if ws.sinceSweep >= ws.sweepEvery {
+		ws.sinceSweep = 0
+		ws.releaseIdleSlabs()
+	}
+}
+
+// releaseIdleSlabs runs one idle-slab sweep over every store.
+func (ws *ecsState) releaseIdleSlabs() {
+	for _, store := range ws.stores {
+		store.releaseIdleSlabs()
 	}
 }
 
