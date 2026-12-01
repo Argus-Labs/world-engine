@@ -5,6 +5,7 @@ import (
 	"iter"
 	"math/bits"
 	"reflect"
+	"slices"
 
 	"github.com/argus-labs/world-engine/pkg/assert"
 	"github.com/rotisserie/eris"
@@ -294,6 +295,7 @@ type abstractStore interface {
 	swapData(other abstractStore)
 	newEmpty(ws *ecsState) abstractStore
 	flushTickQuarantine()
+	releaseIdleSlabs()
 	checkAliasesInto(tr *aliasTracker) error
 	checkInvariants(expectedEntities map[uint32]struct{}) error
 }
@@ -303,10 +305,16 @@ type storeFactory func(ws *ecsState, cid componentID, name string) abstractStore
 // storeData holds the resettable storage of componentStore[T] so fromProto can build a fresh store and
 // atomically swap it into the live *componentStore[T] without invalidating existing caller handles.
 type storeData[T any] struct {
-	// Stable-address slabs: each *[64]T is allocated once and never moved or reallocated.
-	// Pointers into a slab remain valid until that entity's component is removed/destroyed or
-	// the world is reset/restored.
-	slabs      []*[slabSize]T
+	// Stable-address slabs: a *[64]T never moves. Pointers into a slab remain valid until that
+	// entity's component is removed/destroyed or the world is reset/restored. releaseIdleSlabs sets
+	// a slab whose slots have all been free for a whole sweep interval to nil.
+	slabs []*[slabSize]T
+	// releasedSlabs lists the released (nil) slabs. Their slots are in neither freeSlots nor the
+	// quarantine; allocSlotSlow reallocates one before growing past nextSlot.
+	releasedSlabs []uint32
+	// freeLow is the lowest len(freeSlots) since the last sweep. freeSlots is a stack, so
+	// freeSlots[:freeLow] holds the slots that stayed free for the whole interval.
+	freeLow    int
 	nextSlot   uint32
 	freeSlots  []uint32
 	quarantine storeQuarantine
@@ -335,10 +343,11 @@ type storeData[T any] struct {
 // adding/removing other components; they become invalid only when this entity's T is removed, this
 // entity is destroyed, or the world resets/restores.
 //
-// Storage follows the high-water mark: slabs, sparse pages, presence bits and the freelist never
-// shrink, because a slab cannot be freed while it holds any live value without moving it. Removed
-// slots are zeroed so their referents can be collected, and Reset or Restore rebuild the store
-// sized to the live entities.
+// Removed slots are zeroed at once so their referents can be collected. A slab whose slots have all
+// been free for a whole sweep interval is released at the end of a tick, and its slots leave the
+// freelist (see ecsState.releaseIdleSlabs); a slab holding any live value stays, because values
+// never move. Sparse pages and presence bits follow the high-water mark. Reset and Restore rebuild
+// the store sized to the live entities.
 type componentStore[T any] struct {
 	ws             *ecsState
 	cid            componentID
@@ -470,7 +479,22 @@ func (s *componentStore[T]) setUnchecked(idx uint32, val T) *T {
 		return ptr
 	}
 
-	slot := s.allocSlot()
+	// Slot allocation is written out here rather than in a helper so the common paths stay inline.
+	var slot uint32
+
+	if n := len(s.data.freeSlots) - 1; n >= 0 {
+		slot = s.data.freeSlots[n]
+		s.data.freeSlots = s.data.freeSlots[:n]
+
+		if n < s.data.freeLow {
+			s.data.freeLow = n
+		}
+	} else if len(s.data.releasedSlabs) == 0 {
+		slot = s.growSlot()
+	} else {
+		slot = s.reuseReleasedSlab()
+	}
+
 	s.setSparse(idx, slot)
 
 	ptr := &s.data.slabs[slot>>slabShift][slot&slabMask]
@@ -485,14 +509,9 @@ func (s *componentStore[T]) setUnchecked(idx uint32, val T) *T {
 	return ptr
 }
 
-func (s *componentStore[T]) allocSlot() uint32 {
-	if n := len(s.data.freeSlots); n > 0 {
-		slot := s.data.freeSlots[n-1]
-		s.data.freeSlots = s.data.freeSlots[:n-1]
-
-		return slot
-	}
-
+// growSlot hands out the never-used slot at nextSlot, adding a slab when it starts a new one.
+// Callers must first reuse released slabs, so the slab at nextSlot is never a released one.
+func (s *componentStore[T]) growSlot() uint32 {
 	slot := s.data.nextSlot
 
 	slabIdx := int(slot >> slabShift)
@@ -503,6 +522,74 @@ func (s *componentStore[T]) allocSlot() uint32 {
 	s.data.nextSlot++
 
 	return slot
+}
+
+// reuseReleasedSlab reallocates the most recently released slab, frees its other slots, and hands
+// out its first slot. Callers use it only when the freelist is empty.
+func (s *componentStore[T]) reuseReleasedSlab() uint32 {
+	n := len(s.data.releasedSlabs) - 1
+	slabIdx := s.data.releasedSlabs[n]
+	s.data.releasedSlabs = s.data.releasedSlabs[:n]
+	s.data.slabs[slabIdx] = new([slabSize]T)
+
+	// Push in descending order so the slab's lowest slots are handed out first.
+	first := slabIdx << slabShift
+	for k := uint32(s.slabAllocated(int(slabIdx))) - 1; k > 0; k-- { //nolint:gosec // at most slabSize
+		s.data.freeSlots = append(s.data.freeSlots, first+k)
+	}
+
+	return first
+}
+
+// releaseIdleSlabs releases slabs whose allocated slots have all been free since the previous
+// sweep, moves their slots from freeSlots to releasedSlabs, then starts a new interval.
+func (s *componentStore[T]) releaseIdleSlabs() {
+	stable := s.data.freeSlots[:s.data.freeLow]
+	s.data.freeLow = len(s.data.freeSlots)
+
+	if len(stable) == 0 {
+		return
+	}
+
+	free := make([]uint8, len(s.data.slabs))
+	for _, slot := range stable {
+		free[slot>>slabShift]++
+	}
+
+	released := false
+
+	for i, n := range free {
+		if n != 0 && int(n) == s.slabAllocated(i) {
+			s.data.slabs[i] = nil
+			s.data.releasedSlabs = append(s.data.releasedSlabs, uint32(i))
+			released = true
+		}
+	}
+
+	if !released {
+		return
+	}
+
+	// A released slab's slots all sit in the stable prefix, so dropping them keeps the stack order
+	// and leaves no slot of a released slab in freeSlots.
+	kept := s.data.freeSlots[:0]
+	for _, slot := range s.data.freeSlots {
+		if s.data.slabs[slot>>slabShift] != nil {
+			kept = append(kept, slot)
+		}
+	}
+
+	if cap(kept) > 2*len(kept)+slabSize {
+		kept = slices.Clone(kept)
+	}
+
+	s.data.freeSlots = kept
+	s.data.freeLow = len(kept)
+}
+
+// slabAllocated returns how many of slab i's slots have been handed out at least once.
+func (s *componentStore[T]) slabAllocated(i int) int {
+	return min(slabSize, int(s.data.nextSlot)-i*slabSize)
 }
 
 func (s *componentStore[T]) setSparse(idx, slot uint32) {
@@ -863,9 +950,14 @@ func (s *componentStore[T]) checkInvariants(expectedEntities map[uint32]struct{}
 		return quarantineErr
 	}
 
-	if int(s.data.nextSlot) != s.data.count+len(s.data.freeSlots)+s.data.quarantine.len() {
-		return eris.Errorf("store %s: nextSlot=%d != count(%d) + free(%d) + quarantine(%d)",
-			s.name, s.data.nextSlot, s.data.count, len(s.data.freeSlots), s.data.quarantine.len())
+	released, err := s.checkSlabInvariants(freeSeen)
+	if err != nil {
+		return err
+	}
+
+	if int(s.data.nextSlot) != s.data.count+len(s.data.freeSlots)+s.data.quarantine.len()+released {
+		return eris.Errorf("store %s: nextSlot=%d != count(%d) + free(%d) + quarantine(%d) + released(%d)",
+			s.name, s.data.nextSlot, s.data.count, len(s.data.freeSlots), s.data.quarantine.len(), released)
 	}
 
 	if err := s.checkBitsetSummaryInvariants(); err != nil {
@@ -873,6 +965,51 @@ func (s *componentStore[T]) checkInvariants(expectedEntities map[uint32]struct{}
 	}
 
 	return s.checkSparseAndPresenceInvariants(expectedEntities, freeSeen)
+}
+
+// checkSlabInvariants checks that the slab count covers nextSlot, that releasedSlabs lists exactly
+// the nil slabs, that no free or quarantined slot is in one, and that freeLow is within freeSlots.
+// It returns how many slots the released slabs hold.
+func (s *componentStore[T]) checkSlabInvariants(freeSeen map[uint32]struct{}) (int, error) {
+	wantSlabs := int((s.data.nextSlot + slabMask) >> slabShift)
+	if len(s.data.slabs) != wantSlabs {
+		return 0, eris.Errorf("store %s: %d slabs for nextSlot %d, want %d",
+			s.name, len(s.data.slabs), s.data.nextSlot, wantSlabs)
+	}
+
+	if s.data.freeLow > len(s.data.freeSlots) {
+		return 0, eris.Errorf("store %s: freeLow %d > %d free slots", s.name, s.data.freeLow, len(s.data.freeSlots))
+	}
+
+	listed := make(map[uint32]struct{}, len(s.data.releasedSlabs))
+	released := 0
+
+	for _, i := range s.data.releasedSlabs {
+		if int(i) >= len(s.data.slabs) || s.data.slabs[i] != nil {
+			return 0, eris.Errorf("store %s: released slab %d is not a nil slab", s.name, i)
+		}
+
+		if _, dup := listed[i]; dup {
+			return 0, eris.Errorf("store %s: slab %d released twice", s.name, i)
+		}
+
+		listed[i] = struct{}{}
+		released += s.slabAllocated(int(i))
+	}
+
+	for i, slab := range s.data.slabs {
+		if _, ok := listed[uint32(i)]; slab == nil && !ok {
+			return 0, eris.Errorf("store %s: slab %d is nil but not released", s.name, i)
+		}
+	}
+
+	for slot := range freeSeen {
+		if s.data.slabs[slot>>slabShift] == nil {
+			return 0, eris.Errorf("store %s: free or quarantined slot %d is in released slab", s.name, slot)
+		}
+	}
+
+	return released, nil
 }
 
 func (s *componentStore[T]) checkBitsetSummaryInvariants() error {
@@ -953,6 +1090,10 @@ func (s *componentStore[T]) checkPresenceBit(
 
 	if _, isFree := freeSeen[slot]; isFree {
 		return eris.Errorf("store %s: entity index %d uses free slot %d", s.name, idx, slot)
+	}
+
+	if s.data.slabs[slot>>slabShift] == nil {
+		return eris.Errorf("store %s: entity index %d uses slot %d in a released slab", s.name, idx, slot)
 	}
 
 	if prevIdx, dup := usedSlots[slot]; dup {
