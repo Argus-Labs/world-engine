@@ -373,6 +373,17 @@ w.Destroy(id)
 
 `w.Alive(id)` checks whether an entity ID currently refers to a live entity.
 
+<Note>
+  **Memory follows the peak entity count:** destroying entities or removing components does not
+  shrink component storage or the entity table. Freed slots are zeroed at once, so the strings,
+  slices, and maps they held are garbage collected, and new entities reuse the slots before any new
+  storage is allocated. A world that briefly held 100,000 entities keeps storage for 100,000 until
+  the shard restarts: restoring a snapshot rebuilds component storage for the live entities only.
+  The entity table never shrinks, because it remembers every ID's generation so that stale IDs stay
+  rejected. A restore accepts at most 16.7 million free IDs, so a world that peaks above that many
+  entities writes snapshots it cannot restore.
+</Note>
+
 ### World-Scoped Singletons and Deterministic RNG
 
 For world-level state (match timers, round counters, game config), register a `cardinal.Singleton[T]`

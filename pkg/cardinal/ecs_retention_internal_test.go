@@ -149,3 +149,64 @@ func TestWorld_ReleasesRetiredComponents(t *testing.T) {
 		})
 	}
 }
+
+// TestWorld_StorageKeepsHighWaterMarkUntilRestore pins the documented memory behavior: component
+// slabs and the entity table stay at their peak size after entities are destroyed, freed slots are
+// reused before new slabs are allocated, and a restore rebuilds component storage for the live
+// entities only. The entity table keeps every index so stale EntityIDs stay rejected.
+func TestWorld_StorageKeepsHighWaterMarkUntilRestore(t *testing.T) {
+	t.Parallel()
+
+	const peak, kept = 10 * slabSize, 3
+
+	w := newBareWorld()
+	compA, err := w.tryRegisterComponent[testutils.ComponentA]()
+	require.NoError(t, err)
+
+	ids := make([]EntityID, peak)
+	for i := range ids {
+		ids[i] = w.Create()
+		_, err = compA.Set(ids[i], testutils.ComponentA{})
+		require.NoError(t, err)
+	}
+
+	for _, id := range ids[kept:] {
+		require.True(t, w.Destroy(id))
+	}
+
+	assert.Len(t, compA.data.slabs, peak/slabSize, "slabs shrank after destroy")
+	assert.Len(t, w.state.entities, peak, "entity table shrank after destroy")
+
+	// Refilling to the peak reuses freed slots rather than growing.
+	refill := make([]EntityID, 0, peak-kept)
+	for range peak - kept {
+		eid := w.Create()
+		_, err = compA.Set(eid, testutils.ComponentA{})
+		require.NoError(t, err)
+
+		refill = append(refill, eid)
+	}
+
+	// Outside -tags release the quarantine ring holds back up to half a slab of freed slots.
+	assert.LessOrEqual(t, len(compA.data.slabs), peak/slabSize+1, "refill allocated new slabs")
+	assert.Len(t, w.state.entities, peak, "refill grew the entity table")
+
+	for _, id := range refill {
+		require.True(t, w.Destroy(id))
+	}
+
+	state, err := w.state.toProto()
+	require.NoError(t, err)
+	require.NoError(t, w.state.fromProto(state))
+
+	assert.Len(t, compA.data.slabs, 1, "restore kept empty slabs")
+	assert.Len(t, w.state.entities, peak, "restore dropped entity generations")
+
+	for _, id := range ids[:kept] {
+		_, ok := compA.Get(id)
+		assert.True(t, ok, "restore lost a live component")
+	}
+
+	assert.False(t, w.Alive(refill[0]), "a stale EntityID resolved after restore")
+	require.NoError(t, w.state.checkWorld())
+}
