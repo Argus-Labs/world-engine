@@ -92,12 +92,28 @@ func (s ShadowState) PhysicsDiffers(
 		s.ShapesDiffer(p)
 }
 
-// shapesDeepEqual compares shape lists including shape order and chain geometry.
+// shapesDeepEqual compares shape lists including shape order and chain geometry. It runs for every
+// body every tick, so it compares shapes in place: [slices.EqualFunc] would copy each ColliderShape
+// (over 200 bytes) twice per call.
 func shapesDeepEqual(a, b ShapeSlice) bool {
-	return slices.EqualFunc(a, b, colliderShapeDeepEqual)
+	return shapesEqualBy(a, b, colliderShapeDeepEqual)
 }
 
-func colliderShapeDeepEqual(a, b component.ColliderShape) bool {
+func shapesEqualBy(a, b ShapeSlice, eq func(a, b *component.ColliderShape) bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+
+	for i := range a {
+		if !eq(&a[i], &b[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func colliderShapeDeepEqual(a, b *component.ColliderShape) bool {
 	if a.ShapeType != b.ShapeType ||
 		!vec2Equal(a.LocalOffset, b.LocalOffset) ||
 		a.LocalRotation != b.LocalRotation ||
@@ -125,7 +141,7 @@ func colliderShapeDeepEqual(a, b component.ColliderShape) bool {
 // carries whatever the fourth held — so comparing the whole array would report a fixture change
 // that Box2D would not see. The count is clamped because this runs before Validate on the
 // reconcile path, where an out-of-range count is still possible.
-func polygonVerticesEqual(a, b component.ColliderShape) bool {
+func polygonVerticesEqual(a, b *component.ColliderShape) bool {
 	if a.VertexCount != b.VertexCount {
 		return false
 	}
@@ -144,10 +160,10 @@ func polygonVerticesEqual(a, b component.ColliderShape) bool {
 // geometry. Differences confined to sensor flag, friction, restitution, density, or filter
 // (category, mask, group) are not structural and can be applied with fixture setters.
 func ShapesStructuralEqual(a, b ShapeSlice) bool {
-	return slices.EqualFunc(a, b, colliderShapeStructuralEqual)
+	return shapesEqualBy(a, b, colliderShapeStructuralEqual)
 }
 
-func colliderShapeStructuralEqual(a, b component.ColliderShape) bool {
+func colliderShapeStructuralEqual(a, b *component.ColliderShape) bool {
 	return a.ShapeType == b.ShapeType &&
 		a.IsSensor == b.IsSensor && // Box2D v3: isSensor is immutable after creation
 		vec2Equal(a.LocalOffset, b.LocalOffset) &&
