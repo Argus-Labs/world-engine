@@ -176,6 +176,11 @@ What to tell the user:
   nothing to wipe. The multi-shard template is one. Check before telling the user.
 - A snapshot that holds a component the build no longer registers also fails to restore:
   `snapshot entity N holds component "x", which this build does not register`.
+- **If the game compares snapshot or payload bytes or hashes across the upgrade** (golden
+  files, dedup, change detection): tell the user unchanged state can encode to different
+  bytes. Map entries sort by key value, sized integer map keys (`int8`, `uint32`, ...) use
+  their shortest encoding, and nil and empty slices or maps encode differently. Both builds
+  decode either form.
 
 Do not delete remote snapshots yourself.
 

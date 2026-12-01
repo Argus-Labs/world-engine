@@ -100,3 +100,9 @@ newer build, or one with no version, is refused at boot rather than misread — 
 start, and the stored snapshot is left untouched. The same applies when a restore fails for any
 other reason: the shard skips its final snapshot instead of overwriting a good snapshot with an
 empty world.
+
+Equal state does not always encode to equal bytes across builds that share a format version. For
+example, map entries are ordered by key value (strings lexically, integers numerically), integer map
+keys of a sized type such as `int8` or `uint32` use their shortest encoding, and a nil slice or map
+encodes differently from an empty one. Decoding accepts either form, so the restored state is the
+same. Only tools that compare snapshot or payload bytes or hashes across an upgrade see a difference.
