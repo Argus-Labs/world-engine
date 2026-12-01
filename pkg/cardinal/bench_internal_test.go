@@ -292,3 +292,43 @@ type NetworkSync struct {
 }
 
 func (NetworkSync) Name() string { return "NetworkSync" }
+
+// BenchmarkCardinal_Iteration_Filtered iterates a filtered query. "unrelated spawn" spawns an entity
+// the query cannot match on the first visit, as a system that fires a projectile would; the rest of
+// the iteration must stay on the fast path.
+func BenchmarkCardinal_Iteration_Filtered(b *testing.B) {
+	for _, spawn := range []bool{false, true} {
+		name := "no mutation"
+		if spawn {
+			name = "unrelated spawn"
+		}
+
+		b.Run(name, func(b *testing.B) {
+			h := newBenchHandles()
+			for j := range 1000 {
+				h.create5(j)
+			}
+
+			q := Query2(h.pos, h.vel).Without(h.ai)
+
+			b.ReportAllocs()
+
+			for b.Loop() {
+				spawned := EntityID(0)
+
+				for _, p := range q.All() {
+					p.B.X = p.A.X * 0.1
+
+					if spawn && spawned == 0 {
+						spawned = h.w.Create()
+						h.net.Set(spawned, NetworkSync{})
+					}
+				}
+
+				if spawn {
+					h.w.Destroy(spawned)
+				}
+			}
+		})
+	}
+}

@@ -282,11 +282,79 @@ func (q *querySpec) intersectSummary(g int) uint64 {
 	return sumWord
 }
 
+// matchVersion returns a counter that changes whenever an entity in an iteration snapshot could stop
+// matching q.
+//
+// With include stores and no exact rule, a snapshot entity stops matching only by losing an include
+// component or gaining an exclude component, and Destroy removes it from every include store first.
+// Each store's version only grows between resets, so their sum changes whenever any of them does.
+// Exact queries also depend on every other store, and queries without include stores on the entity
+// table itself, so both use the world-wide counter.
+func (q *querySpec) matchVersion() uint64 {
+	if len(q.include) == 0 || q.exact {
+		return q.ws.structVersion
+	}
+
+	var v uint64
+	for _, s := range q.include {
+		v += s.structVersion()
+	}
+
+	for _, s := range q.exclude {
+		v += s.structVersion()
+	}
+
+	return v
+}
+
+// iterGuard reports whether Iter may still take its fast path: no Reset or Restore, and no change
+// that could make a snapshot entity stop matching. Changes to stores q does not name keep the fast
+// path. The world-wide counter is checked first so an unmutated iteration pays one comparison.
+type iterGuard struct {
+	q          *querySpec
+	startReset uint64
+	startMatch uint64
+	seenStruct uint64
+	stale      bool
+}
+
+func newIterGuard(q *querySpec) iterGuard {
+	return iterGuard{
+		q:          q,
+		startReset: q.ws.resetEpoch,
+		startMatch: q.matchVersion(),
+		seenStruct: q.ws.structVersion,
+	}
+}
+
+func (g *iterGuard) fast() bool {
+	if g.stale {
+		return false
+	}
+
+	ws := g.q.ws
+	if ws.structVersion == g.seenStruct && ws.resetEpoch == g.startReset {
+		return true
+	}
+
+	return g.recheck()
+}
+
+// recheck runs when the world-wide counter or the reset epoch moved since the last check.
+func (g *iterGuard) recheck() bool {
+	ws := g.q.ws
+	g.seenStruct = ws.structVersion
+	// Store versions only grow between resets, so once they differ they never match again.
+	g.stale = ws.resetEpoch != g.startReset || g.q.matchVersion() != g.startMatch
+
+	return !g.stale
+}
+
 // Iter invokes yield(eid, idx) for each entity matching q in ascending EntityID index order.
 // Safe across structural mutations (Create, Destroy, Set, Remove, Reset, Restore) during iteration.
 func (q *querySpec) Iter(yield func(eid EntityID, idx uint32) bool) {
 	ws := q.ws
-	startVersion := ws.structVersion
+	guard := newIterGuard(q)
 	startReset := ws.resetEpoch
 	startEpoch := ws.epoch
 
@@ -308,10 +376,10 @@ func (q *querySpec) Iter(yield func(eid EntityID, idx uint32) bool) {
 		base := bw.wordIdx << slabShift
 		mask := bw.mask
 
-		if ws.structVersion == startVersion && ws.resetEpoch == startReset {
+		if guard.fast() {
 			var stopped bool
 
-			mask, stopped = q.iterFast(base, mask, startVersion, startReset, yield)
+			mask, stopped = q.iterFast(base, mask, &guard, yield)
 			if stopped {
 				return
 			}
@@ -328,8 +396,7 @@ func (q *querySpec) Iter(yield func(eid EntityID, idx uint32) bool) {
 }
 
 func (q *querySpec) iterFast(
-	base uint32, mask uint64, startVersion, startReset uint64,
-	yield func(eid EntityID, idx uint32) bool,
+	base uint32, mask uint64, guard *iterGuard, yield func(eid EntityID, idx uint32) bool,
 ) (uint64, bool) {
 	ws := q.ws
 
@@ -343,7 +410,8 @@ func (q *querySpec) iterFast(
 			return 0, true
 		}
 
-		if ws.structVersion != startVersion || ws.resetEpoch != startReset {
+		// Inline the cheap half of guard.fast: this runs once per yielded entity.
+		if (ws.structVersion != guard.seenStruct || ws.resetEpoch != guard.startReset) && !guard.recheck() {
 			break
 		}
 	}
