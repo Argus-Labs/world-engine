@@ -80,8 +80,24 @@ type shardBuild struct {
 	image       string
 	serviceName string // representative service, used for build labels
 	shardPath   string
+	ldflags     string
 	target      string
 	containers  []string // all container names that use this image
+}
+
+func (sb *shardBuild) buildArgs() map[string]*string {
+	shardPath := sb.shardPath
+	ldflags := sb.ldflags
+	// Forward GO_IMAGE from the GoBuilderImage constant so source builds use the
+	// Go version the dependency pre-pull fetched, not cardinal.Dockerfile's older
+	// ARG default — the constant is the single source of truth.
+	goImage := service.GoBuilderImage
+
+	return map[string]*string{
+		"SHARD_PATH":            &shardPath,
+		"GO_IMAGE":              &goImage,
+		service.LDFlagsBuildArg: &ldflags,
+	}
 }
 
 // BuildCardinalImages builds Docker images for all Cardinal shard services
@@ -127,6 +143,7 @@ func (c *Client) BuildCardinalImages(
 				image:       s.Image,
 				serviceName: s.Name,
 				shardPath:   strings.TrimPrefix(shardPath, "./"),
+				ldflags:     s.BuildArgs[service.LDFlagsBuildArg],
 				target:      s.BuildTarget,
 			}
 			builds[s.Image] = b
@@ -211,11 +228,6 @@ func (c *Client) buildSingleCardinalWithDocker(
 		target = "runtime"
 	}
 
-	shardPath := sb.shardPath
-	// Forward GO_IMAGE from the GoBuilderImage constant so source builds use the
-	// Go version the dependency pre-pull fetched, not cardinal.Dockerfile's older
-	// ARG default — the constant is the single source of truth.
-	goImage := service.GoBuilderImage
 	opts := client.ImageBuildOptions{
 		Tags:        []string{sb.image},
 		Dockerfile:  cardinalDockerfileName,
@@ -224,10 +236,7 @@ func (c *Client) buildSingleCardinalWithDocker(
 		Remove:      true,
 		ForceRemove: true,
 		Version:     build.BuilderBuildKit,
-		BuildArgs: map[string]*string{
-			"SHARD_PATH": &shardPath,
-			"GO_IMAGE":   &goImage,
-		},
+		BuildArgs:   sb.buildArgs(),
 		Labels: map[string]string{
 			service.CardinalImageLabel: service.CardinalImageValue,
 			// Scopes `purge --image` to this world; without it the prune filter matches

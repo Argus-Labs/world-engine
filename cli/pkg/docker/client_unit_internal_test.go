@@ -219,6 +219,38 @@ func TestBuildCardinalImages_MissingShardPath(t *testing.T) {
 	}
 }
 
+func TestShardBuildArgsForwardsLDFlags(t *testing.T) {
+	t.Parallel()
+
+	ldflags := "-X main.version=v1.2.3 -X main.commit=abc123"
+	args := (&shardBuild{shardPath: "shards/game", ldflags: ldflags}).buildArgs()
+
+	want := map[string]string{
+		"SHARD_PATH":            "shards/game",
+		"GO_IMAGE":              service.GoBuilderImage,
+		service.LDFlagsBuildArg: ldflags,
+	}
+	if len(args) != len(want) {
+		t.Fatalf("got %d build args, want %d: %v", len(args), len(want), args)
+	}
+
+	for k, v := range want {
+		if args[k] == nil || *args[k] != v {
+			t.Fatalf("build arg %s = %v, want %q", k, args[k], v)
+		}
+	}
+}
+
+func TestShardBuildArgsDefaultsLDFlagsToEmpty(t *testing.T) {
+	t.Parallel()
+
+	args := (&shardBuild{shardPath: "shards/game"}).buildArgs()
+
+	if got := args[service.LDFlagsBuildArg]; got == nil || *got != "" {
+		t.Fatalf("build arg %s = %v, want empty", service.LDFlagsBuildArg, got)
+	}
+}
+
 // A path-kind [[services]] entry builds from project source, so the build pipeline must
 // pick it up. Selecting by role instead silently skipped it and `world start` then tried
 // to pull an image that only ever exists locally.

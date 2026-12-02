@@ -10,6 +10,10 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
+// LDFlagsBuildArg is the BuildArgs key whose value a Cardinal shard image build passes to
+// go build -ldflags.
+const LDFlagsBuildArg = "GO_LDFLAGS"
+
 // Service represents a Docker service configuration.
 type Service struct {
 	container.Config

@@ -2,6 +2,7 @@ package root
 
 import (
 	"context"
+	"maps"
 	"slices"
 
 	"github.com/rotisserie/eris"
@@ -21,6 +22,7 @@ type BuildCmd struct {
 	Debug    bool              `default:"true" help:"Enable debug mode"                                                                          negatable:""`
 	Shard    string            `               help:"Build only the specified shard ID (defaults to all shards in world.toml)"`
 	Progress phasebox.Progress `default:"tty"  help:"How to show progress: tty (live box) or plain (one line per finished section, for CI logs)"              enum:"tty,plain"`
+	LDFlags  string            `               help:"Flags passed to go build -ldflags for every shard image (e.g. -X main.version=v1.2.3)"                                    name:"ldflags"`
 }
 
 func (c *BuildCmd) Run(ctx context.Context) error {
@@ -50,8 +52,33 @@ func (c *BuildCmd) Run(ctx context.Context) error {
 		dash := phasebox.Start(ctx, c.Progress)
 		defer dash.Complete()
 
-		return buildShards(ctx, dash, dockerClient, dockerServices)
+		return buildShards(ctx, dash, dockerClient, withLDFlags(dockerServices, c.LDFlags))
 	})
+}
+
+// withLDFlags returns services with ldflags set as every Cardinal service's linker flags build arg.
+// It copies each BuildArgs map so the caller's services are left unchanged.
+func withLDFlags(services []service.Service, ldflags string) []service.Service {
+	if ldflags == "" {
+		return services
+	}
+
+	out := slices.Clone(services)
+	for i := range out {
+		if !docker.IsCardinalService(out[i]) {
+			continue
+		}
+
+		args := maps.Clone(out[i].BuildArgs)
+		if args == nil {
+			args = make(map[string]string, 1)
+		}
+
+		args[service.LDFlagsBuildArg] = ldflags
+		out[i].BuildArgs = args
+	}
+
+	return out
 }
 
 // buildShards pulls build dependencies then builds every shard image. BuildKit
