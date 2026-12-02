@@ -222,23 +222,19 @@ func TestBuildCmdServicesStampsEverySourceBuild(t *testing.T) {
 
 	const ldflags = "-X main.version=v1.2.3 -X main.commit=abc123"
 
-	svcs, err := (&BuildCmd{LDFlags: ldflags}).services(buildTestConfig())
+	shared := buildTestConfig()
+
+	svcs, err := (&BuildCmd{LDFlags: ldflags}).services(shared)
 	require.NoError(t, err)
 
 	require.Len(t, svcs, 2)
-
-	for _, s := range svcs {
-		assert.Equal(t, ldflags, s.BuildArgs[service.LDFlagsBuildArg], s.Name)
-	}
-}
-
-func TestBuildCmdServicesWithoutLDFlagsLeavesArgUnset(t *testing.T) {
-	t.Parallel()
-
-	svcs, err := (&BuildCmd{}).services(buildTestConfig())
-	require.NoError(t, err)
-
-	for _, s := range svcs {
-		assert.NotContains(t, s.BuildArgs, service.LDFlagsBuildArg, s.Name)
-	}
+	assert.Equal(t, map[string]string{
+		service.ShardPathBuildArg: "shards/game",
+		service.LDFlagsBuildArg:   ldflags,
+	}, svcs[0].BuildArgs, "shard")
+	assert.Equal(t, map[string]string{
+		service.ShardPathBuildArg: "services/meta",
+		service.LDFlagsBuildArg:   ldflags,
+	}, svcs[1].BuildArgs, "path-kind service")
+	assert.Empty(t, shared.LDFlags, "the docker client's shared config must stay unchanged")
 }

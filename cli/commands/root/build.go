@@ -46,18 +46,20 @@ func (c *BuildCmd) Run(ctx context.Context) error {
 	})
 }
 
-// services applies the build flags to cfg and returns the services to build.
-func (c *BuildCmd) services(cfg *service.Config) ([]service.Service, error) {
+// services returns the services to build, with the build flags applied to a copy of
+// cfg so the docker client's and runtime's shared config stays unchanged.
+func (c *BuildCmd) services(shared *service.Config) ([]service.Service, error) {
+	cfg := *shared
 	cfg.LDFlags = c.LDFlags
 
 	var dockerServices []service.Service
 	if c.Shard != "" {
-		dockerServices = service.ShardBuildServices(cfg, c.Shard)
+		dockerServices = service.ShardBuildServices(&cfg, c.Shard)
 		if len(dockerServices) == 0 {
 			return nil, eris.Errorf("shard %q not found in world.toml", c.Shard)
 		}
 	} else {
-		dockerServices = append(service.ShardBuildServices(cfg), service.SourceGameServices(cfg)...)
+		dockerServices = append(service.ShardBuildServices(&cfg), service.SourceGameServices(&cfg)...)
 	}
 
 	if !slices.ContainsFunc(dockerServices, docker.IsCardinalService) {

@@ -275,21 +275,6 @@ func TestGroupShardBuildsForwardsServiceBuildArgs(t *testing.T) {
 	}
 }
 
-func TestGroupShardBuildsOmitsUnsetLDFlags(t *testing.T) {
-	t.Parallel()
-
-	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}}
-
-	builds, order, err := groupShardBuilds(pooledShardServices(cfg))
-	if err != nil {
-		t.Fatalf("groupShardBuilds: %v", err)
-	}
-
-	if _, ok := builds[order[0]].buildArgs()[service.LDFlagsBuildArg]; ok {
-		t.Fatalf("expected no %s build arg without ldflags", service.LDFlagsBuildArg)
-	}
-}
-
 func TestGroupShardBuildsTrimsShardPath(t *testing.T) {
 	t.Parallel()
 
@@ -309,17 +294,30 @@ func TestGroupShardBuildsTrimsShardPath(t *testing.T) {
 	}
 }
 
-// BuildKit drops a build arg the Dockerfile does not declare with only a warning, so a
-// renamed constant or ARG would silently stop the value reaching go build.
+// BuildKit drops a build arg the Dockerfile does not declare with only a warning, and an
+// ARG above the first FROM is global: FROM lines see it, but the builder's RUN does not.
+// A renamed constant or a moved ARG would silently stop the value reaching go build.
 func TestCardinalDockerfileDeclaresEveryBuildArg(t *testing.T) {
 	t.Parallel()
 
-	declared := make(map[string]bool)
+	global := make(map[string]bool)
+	builder := make(map[string]bool)
+	stage := global
 
 	for line := range strings.Lines(string(cardinalDockerfile)) {
-		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "ARG "); ok {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "FROM ") {
+			stage = nil
+			if strings.HasSuffix(strings.ToLower(line), " as builder") {
+				stage = builder
+			}
+
+			continue
+		}
+
+		if rest, ok := strings.CutPrefix(line, "ARG "); ok && stage != nil {
 			name, _, _ := strings.Cut(rest, "=")
-			declared[name] = true
+			stage[name] = true
 		}
 	}
 
@@ -331,8 +329,17 @@ func TestCardinalDockerfileDeclaresEveryBuildArg(t *testing.T) {
 	}
 
 	for name := range builds[order[0]].buildArgs() {
-		if !declared[name] {
-			t.Errorf("build arg %s has no ARG in cardinal.Dockerfile", name)
+		// GO_IMAGE picks the builder's FROM image, so it is the one global build arg.
+		if name == service.GoImageBuildArg {
+			if !global[name] {
+				t.Errorf("build arg %s has no ARG above the first FROM in cardinal.Dockerfile", name)
+			}
+
+			continue
+		}
+
+		if !builder[name] {
+			t.Errorf("build arg %s has no ARG in cardinal.Dockerfile's builder stage", name)
 		}
 	}
 

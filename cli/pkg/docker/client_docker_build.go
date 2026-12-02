@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -78,22 +79,19 @@ func CardinalBuildImageNames(services []service.Service) []string {
 // members share a shardBuild so the image is built once and reused.
 type shardBuild struct {
 	image       string
-	serviceName string // representative service, used for build labels
-	shardPath   string
-	args        map[string]string // the representative service's BuildArgs
+	serviceName string            // representative service, used for build labels
+	args        map[string]string // its BuildArgs, with SHARD_PATH normalized
 	target      string
 	containers  []string // all container names that use this image
 }
 
-// buildArgs is the service's BuildArgs with SHARD_PATH normalized and GO_IMAGE added.
+// buildArgs is the build's args with GO_IMAGE added.
 func (sb *shardBuild) buildArgs() map[string]*string {
-	out := make(map[string]*string, len(sb.args)+2)
+	out := make(map[string]*string, len(sb.args)+1)
 	for k, v := range sb.args {
 		out[k] = &v
 	}
 
-	shardPath := sb.shardPath
-	out[service.ShardPathBuildArg] = &shardPath
 	// Forward GO_IMAGE from the GoBuilderImage constant so source builds use the
 	// Go version the dependency pre-pull fetched, not cardinal.Dockerfile's older
 	// ARG default — the constant is the single source of truth.
@@ -117,16 +115,21 @@ func groupShardBuilds(services []service.Service) (map[string]*shardBuild, []str
 
 		shardPath, ok := s.BuildArgs[service.ShardPathBuildArg]
 		if !ok || strings.TrimSpace(shardPath) == "" {
-			return nil, nil, eris.Errorf("cardinal service %s is missing SHARD_PATH build arg", s.Name)
+			return nil, nil, eris.Errorf(
+				"cardinal service %s is missing %s build arg",
+				s.Name,
+				service.ShardPathBuildArg,
+			)
 		}
 
 		b, exists := builds[s.Image]
 		if !exists {
+			args := maps.Clone(s.BuildArgs)
+			args[service.ShardPathBuildArg] = strings.TrimPrefix(shardPath, "./")
 			b = &shardBuild{
 				image:       s.Image,
 				serviceName: s.Name,
-				shardPath:   strings.TrimPrefix(shardPath, "./"),
-				args:        s.BuildArgs,
+				args:        args,
 				target:      s.BuildTarget,
 			}
 			builds[s.Image] = b
@@ -234,7 +237,7 @@ func (c *Client) buildSingleCardinalWithDocker(
 	// would take the running world down when the build fails — which is exactly when
 	// `world reload` promises to leave it untouched.
 	c.logger.InfoContext(ctx, "building Cardinal shard with docker",
-		"image", sb.image, "containers", sb.containers, "import", sb.shardPath)
+		"image", sb.image, "containers", sb.containers, "import", sb.args[service.ShardPathBuildArg])
 
 	target := sb.target
 	if target == "" {
