@@ -22,7 +22,7 @@ type Service struct {
 	Dependencies []Service
 	// BuildTarget is the target build of the Dockerfile e.g. builder or runtime.
 	BuildTarget string
-	// BuildArgs are ARGs passed to the Docker build (e.g., SOURCE_PATH).
+	// BuildArgs are ARGs passed to the Docker build (e.g., SHARD_PATH).
 	BuildArgs map[string]string
 	// ReadyURL is polled for readiness when the image has no Docker healthcheck (NATS is
 	// scratch-based, so it cannot run one). It must be an HTTP endpoint: Docker's port

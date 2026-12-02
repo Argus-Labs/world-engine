@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -216,6 +218,143 @@ func TestBuildCardinalImages_MissingShardPath(t *testing.T) {
 
 	if err := c.BuildCardinalImages(context.Background(), []service.Service{cardinalSvc}, nil); err == nil {
 		t.Fatalf("expected error when Cardinal service is missing SHARD_PATH build arg")
+	}
+}
+
+// derefArgs flattens ImageBuildOptions-style build args for comparison.
+func derefArgs(t *testing.T, args map[string]*string) map[string]string {
+	t.Helper()
+
+	out := make(map[string]string, len(args))
+	for k, v := range args {
+		if v == nil {
+			t.Fatalf("build arg %s is nil", k)
+		}
+
+		out[k] = *v
+	}
+
+	return out
+}
+
+// pooledShardServices is one shard with two pool instances, plus NATS, the way world.toml
+// expands a pool_size of 2, with ldflags set on the shard instances as world build does.
+func pooledShardServices(ldflags string) []service.Service {
+	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}}
+	svcs := []service.Service{
+		service.CardinalFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game", Path: "shards/game"}, 8081),
+		service.CardinalFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game-2", Path: "shards/game"}, 8082),
+		service.NATS(cfg),
+	}
+
+	for i := range svcs[:2] {
+		svcs[i].BuildArgs[service.LDFlagsBuildArg] = ldflags
+	}
+
+	return svcs
+}
+
+func TestGroupShardBuildsForwardsServiceBuildArgs(t *testing.T) {
+	t.Parallel()
+
+	const ldflags = "-X main.version=v1.2.3 -X main.commit=abc123"
+
+	builds, order, err := groupShardBuilds(pooledShardServices(ldflags))
+	if err != nil {
+		t.Fatalf("groupShardBuilds: %v", err)
+	}
+
+	if len(order) != 1 || len(builds[order[0]].containers) != 2 {
+		t.Fatalf("expected one build shared by both pool instances, got order %v", order)
+	}
+
+	got := derefArgs(t, builds[order[0]].buildArgs())
+	want := map[string]string{
+		service.ShardPathBuildArg: "shards/game",
+		service.GoImageBuildArg:   service.GoBuilderImage,
+		service.LDFlagsBuildArg:   ldflags,
+	}
+
+	if !maps.Equal(got, want) {
+		t.Fatalf("build args = %v, want %v", got, want)
+	}
+}
+
+func TestGroupShardBuildsTrimsShardPath(t *testing.T) {
+	t.Parallel()
+
+	svc := service.Service{
+		Name:        "demo-game-shard",
+		BuildTarget: "runtime",
+		BuildArgs:   map[string]string{service.ShardPathBuildArg: "./shards/game"},
+	}
+
+	builds, order, err := groupShardBuilds([]service.Service{svc})
+	if err != nil {
+		t.Fatalf("groupShardBuilds: %v", err)
+	}
+
+	if got := *builds[order[0]].buildArgs()[service.ShardPathBuildArg]; got != "shards/game" {
+		t.Fatalf("SHARD_PATH = %q, want %q", got, "shards/game")
+	}
+
+	if got := svc.BuildArgs[service.ShardPathBuildArg]; got != "./shards/game" {
+		t.Fatalf("input service's SHARD_PATH = %q, want it left as %q", got, "./shards/game")
+	}
+}
+
+// BuildKit drops a build arg the Dockerfile does not declare with only a warning, and an
+// ARG above the first FROM is global: FROM lines see it, but the builder's RUN does not.
+// A renamed constant or a moved ARG would silently stop the value reaching go build.
+func TestCardinalDockerfileDeclaresEveryBuildArg(t *testing.T) {
+	t.Parallel()
+
+	global := make(map[string]bool)
+	builder := make(map[string]bool)
+	stage := global
+
+	// Instructions are case-insensitive; ARG names are not.
+	for line := range strings.Lines(string(cardinalDockerfile)) {
+		line = strings.TrimSpace(line)
+
+		lower := strings.ToLower(line)
+		if strings.HasPrefix(lower, "from ") {
+			stage = nil
+			if strings.HasSuffix(lower, " as builder") {
+				stage = builder
+			}
+
+			continue
+		}
+
+		if strings.HasPrefix(lower, "arg ") && stage != nil {
+			name, _, _ := strings.Cut(strings.TrimSpace(line[len("arg "):]), "=")
+			stage[name] = true
+		}
+	}
+
+	builds, order, err := groupShardBuilds(pooledShardServices("-s -w"))
+	if err != nil {
+		t.Fatalf("groupShardBuilds: %v", err)
+	}
+
+	for name := range builds[order[0]].buildArgs() {
+		// GO_IMAGE picks the builder's FROM image, so it is the one global build arg.
+		if name == service.GoImageBuildArg {
+			if !global[name] {
+				t.Errorf("build arg %s has no ARG above the first FROM in cardinal.Dockerfile", name)
+			}
+
+			continue
+		}
+
+		if !builder[name] {
+			t.Errorf("build arg %s has no ARG in cardinal.Dockerfile's builder stage", name)
+		}
+	}
+
+	if !strings.Contains(string(cardinalDockerfile), `-ldflags "${`+service.LDFlagsBuildArg+`}"`) {
+		t.Errorf("cardinal.Dockerfile does not pass %s to go build -ldflags", service.LDFlagsBuildArg)
 	}
 }
 

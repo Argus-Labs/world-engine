@@ -1,6 +1,7 @@
 package service_test
 
 import (
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -93,7 +94,7 @@ func TestGameServiceFromConfigPathKind(t *testing.T) {
 		t.Fatalf("expected build target runtime, got %q", svc.BuildTarget)
 	}
 
-	if svc.BuildArgs["SHARD_PATH"] != "services/meta/cmd" || svc.BuildArgs["SOURCE_PATH"] != "." {
+	if !maps.Equal(svc.BuildArgs, map[string]string{service.ShardPathBuildArg: "services/meta/cmd"}) {
 		t.Fatalf("unexpected build args: %#v", svc.BuildArgs)
 	}
 

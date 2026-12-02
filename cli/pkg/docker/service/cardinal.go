@@ -117,7 +117,7 @@ func CardinalFromShard(cfg *Config, shard worldtoml.Shard, hostPort int) Service
 
 func applySourceBuild(out *Service, shardPath string) {
 	out.BuildTarget = "runtime"
-	out.BuildArgs = map[string]string{"SOURCE_PATH": ".", "SHARD_PATH": shardPath}
+	out.BuildArgs = map[string]string{ShardPathBuildArg: shardPath}
 	out.Dependencies = []Service{
 		{Name: GoBuilderImage, Image: GoBuilderImage},
 		{Name: BaseImage, Image: BaseImage},

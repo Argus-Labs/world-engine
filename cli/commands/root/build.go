@@ -18,9 +18,10 @@ import (
 // Hidden from `world -h` because it exists for deployment CI, not interactive
 // use — `world start` is the supported user flow.
 type BuildCmd struct {
-	Debug    bool              `default:"true" help:"Enable debug mode"                                                                          negatable:""`
+	Debug    bool              `default:"true" help:"Enable debug mode"                                                                                        negatable:""`
 	Shard    string            `               help:"Build only the specified shard ID (defaults to all shards in world.toml)"`
-	Progress phasebox.Progress `default:"tty"  help:"How to show progress: tty (live box) or plain (one line per finished section, for CI logs)"              enum:"tty,plain"`
+	Progress phasebox.Progress `default:"tty"  help:"How to show progress: tty (live box) or plain (one line per finished section, for CI logs)"                            enum:"tty,plain"`
+	LDFlags  string            `               help:"Flags passed to go build -ldflags for every source-built image (e.g. --ldflags='-X main.version=v1.2.3')"                               name:"ldflags"`
 }
 
 func (c *BuildCmd) Run(ctx context.Context) error {
@@ -33,18 +34,9 @@ func (c *BuildCmd) Run(ctx context.Context) error {
 		deps:  []dependency.Dependency{dependency.Go, dependency.Git, dependency.Docker, dependency.DockerDaemon},
 		debug: c.Debug,
 	}, func(_ *local.Runtime, cfg *service.Config, dockerClient *docker.Client) error {
-		var dockerServices []service.Service
-		if c.Shard != "" {
-			dockerServices = service.ShardBuildServices(cfg, c.Shard)
-			if len(dockerServices) == 0 {
-				return eris.Errorf("shard %q not found in world.toml", c.Shard)
-			}
-		} else {
-			dockerServices = append(service.ShardBuildServices(cfg), service.SourceGameServices(cfg)...)
-		}
-
-		if !slices.ContainsFunc(dockerServices, docker.IsCardinalService) {
-			return eris.New("no Cardinal shards found in this project")
+		dockerServices, err := c.services(cfg)
+		if err != nil {
+			return err
 		}
 
 		dash := phasebox.Start(ctx, c.Progress)
@@ -52,6 +44,34 @@ func (c *BuildCmd) Run(ctx context.Context) error {
 
 		return buildShards(ctx, dash, dockerClient, dockerServices)
 	})
+}
+
+// services returns the services to build, with --ldflags set on every source-built one.
+// Each service gets its own BuildArgs map, so setting the key in place is safe.
+func (c *BuildCmd) services(cfg *service.Config) ([]service.Service, error) {
+	var dockerServices []service.Service
+	if c.Shard != "" {
+		dockerServices = service.ShardBuildServices(cfg, c.Shard)
+		if len(dockerServices) == 0 {
+			return nil, eris.Errorf("shard %q not found in world.toml", c.Shard)
+		}
+	} else {
+		dockerServices = append(service.ShardBuildServices(cfg), service.SourceGameServices(cfg)...)
+	}
+
+	if !slices.ContainsFunc(dockerServices, docker.IsCardinalService) {
+		return nil, eris.New("no Cardinal shards found in this project")
+	}
+
+	if c.LDFlags != "" {
+		for i := range dockerServices {
+			if docker.IsCardinalService(dockerServices[i]) {
+				dockerServices[i].BuildArgs[service.LDFlagsBuildArg] = c.LDFlags
+			}
+		}
+	}
+
+	return dockerServices, nil
 }
 
 // buildShards pulls build dependencies then builds every shard image. BuildKit

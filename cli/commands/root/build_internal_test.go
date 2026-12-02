@@ -207,3 +207,31 @@ func TestBuildShards_OnlyPullsCardinalServices(t *testing.T) {
 	require.Len(t, fake.pulledSvcs, 1)
 	assert.True(t, docker.IsCardinalService(fake.pulledSvcs[0]))
 }
+
+// buildTestConfig is a world with one shard and one path-kind service, both built from source.
+func buildTestConfig() *service.Config {
+	return &service.Config{WorldToml: worldtoml.Config{
+		Project:  "demo",
+		Shards:   []worldtoml.Shard{{ID: "game", InstanceID: "game", Path: "shards/game"}},
+		Services: []worldtoml.GameService{{ID: "meta", Path: "services/meta"}},
+	}}
+}
+
+func TestBuildCmdServicesStampsEverySourceBuild(t *testing.T) {
+	t.Parallel()
+
+	const ldflags = "-X main.version=v1.2.3 -X main.commit=abc123"
+
+	svcs, err := (&BuildCmd{LDFlags: ldflags}).services(buildTestConfig())
+	require.NoError(t, err)
+
+	require.Len(t, svcs, 2)
+	assert.Equal(t, map[string]string{
+		service.ShardPathBuildArg: "shards/game",
+		service.LDFlagsBuildArg:   ldflags,
+	}, svcs[0].BuildArgs, "shard")
+	assert.Equal(t, map[string]string{
+		service.ShardPathBuildArg: "services/meta",
+		service.LDFlagsBuildArg:   ldflags,
+	}, svcs[1].BuildArgs, "path-kind service")
+}
