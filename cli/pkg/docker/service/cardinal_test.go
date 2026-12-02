@@ -206,7 +206,7 @@ func TestCardinalFromShardUsesLogicalIDForImageAndInstanceIDForContainer(t *test
 		t.Fatalf("expected build target runtime, got %q", svc.BuildTarget)
 	}
 
-	if svc.BuildArgs["SOURCE_PATH"] != "." || svc.BuildArgs["SHARD_PATH"] != "shards/game/" {
+	if !maps.Equal(svc.BuildArgs, map[string]string{ShardPathBuildArg: "shards/game/"}) {
 		t.Fatalf("unexpected build args: %#v", svc.BuildArgs)
 	}
 

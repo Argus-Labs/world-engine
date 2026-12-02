@@ -110,14 +110,19 @@ func CardinalFromShard(cfg *Config, shard worldtoml.Shard, hostPort int) Service
 		PortBindings: network.PortMap{tcp: loopbackBinding(hostPort)},
 		NetworkMode:  container.NetworkMode(NetworkName(project)),
 	}
-	applySourceBuild(&svc, shard.Path)
+	applySourceBuild(&svc, cfg, shard.Path)
 
 	return svc
 }
 
-func applySourceBuild(out *Service, shardPath string) {
+func applySourceBuild(out *Service, cfg *Config, shardPath string) {
 	out.BuildTarget = "runtime"
-	out.BuildArgs = map[string]string{"SOURCE_PATH": ".", "SHARD_PATH": shardPath}
+
+	out.BuildArgs = map[string]string{ShardPathBuildArg: shardPath}
+	if cfg.LDFlags != "" {
+		out.BuildArgs[LDFlagsBuildArg] = cfg.LDFlags
+	}
+
 	out.Dependencies = []Service{
 		{Name: GoBuilderImage, Image: GoBuilderImage},
 		{Name: BaseImage, Image: BaseImage},

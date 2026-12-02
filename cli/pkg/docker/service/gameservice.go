@@ -64,7 +64,7 @@ func GameServiceFromConfig(cfg *Config, svc worldtoml.GameService) Service {
 	out := buildBaseGameService(cfg, svc)
 	if svc.IsBuiltFromSource() {
 		out.Image = out.Name
-		applySourceBuild(&out, svc.Path)
+		applySourceBuild(&out, cfg, svc.Path)
 	} else {
 		out.Image = svc.Image
 	}

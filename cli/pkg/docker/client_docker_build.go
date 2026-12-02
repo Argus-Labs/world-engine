@@ -80,24 +80,63 @@ type shardBuild struct {
 	image       string
 	serviceName string // representative service, used for build labels
 	shardPath   string
-	ldflags     string
+	args        map[string]string // the representative service's BuildArgs
 	target      string
 	containers  []string // all container names that use this image
 }
 
+// buildArgs is the service's BuildArgs with SHARD_PATH normalized and GO_IMAGE added.
 func (sb *shardBuild) buildArgs() map[string]*string {
+	out := make(map[string]*string, len(sb.args)+2)
+	for k, v := range sb.args {
+		out[k] = &v
+	}
+
 	shardPath := sb.shardPath
-	ldflags := sb.ldflags
+	out[service.ShardPathBuildArg] = &shardPath
 	// Forward GO_IMAGE from the GoBuilderImage constant so source builds use the
 	// Go version the dependency pre-pull fetched, not cardinal.Dockerfile's older
 	// ARG default — the constant is the single source of truth.
 	goImage := service.GoBuilderImage
+	out[service.GoImageBuildArg] = &goImage
 
-	return map[string]*string{
-		"SHARD_PATH":            &shardPath,
-		"GO_IMAGE":              &goImage,
-		service.LDFlagsBuildArg: &ldflags,
+	return out
+}
+
+// groupShardBuilds groups the Cardinal services by image tag so pooled replicas
+// ("game", "game-2", ...) build once, and returns the builds in first-seen order.
+func groupShardBuilds(services []service.Service) (map[string]*shardBuild, []string, error) {
+	builds := make(map[string]*shardBuild)
+
+	var order []string
+
+	for _, s := range services {
+		if !IsCardinalService(s) {
+			continue
+		}
+
+		shardPath, ok := s.BuildArgs[service.ShardPathBuildArg]
+		if !ok || strings.TrimSpace(shardPath) == "" {
+			return nil, nil, eris.Errorf("cardinal service %s is missing SHARD_PATH build arg", s.Name)
+		}
+
+		b, exists := builds[s.Image]
+		if !exists {
+			b = &shardBuild{
+				image:       s.Image,
+				serviceName: s.Name,
+				shardPath:   strings.TrimPrefix(shardPath, "./"),
+				args:        s.BuildArgs,
+				target:      s.BuildTarget,
+			}
+			builds[s.Image] = b
+			order = append(order, s.Image)
+		}
+
+		b.containers = append(b.containers, s.Name)
 	}
+
+	return builds, order, nil
 }
 
 // BuildCardinalImages builds Docker images for all Cardinal shard services
@@ -122,35 +161,9 @@ func (c *Client) BuildCardinalImages(
 		return eris.New("docker client missing config; cannot determine project root")
 	}
 
-	// Group by image tag so pooled replicas ("game", "game-2", ...) build once.
-	builds := make(map[string]*shardBuild)
-
-	var order []string
-
-	for _, s := range services {
-		if !IsCardinalService(s) {
-			continue
-		}
-
-		shardPath, ok := s.BuildArgs["SHARD_PATH"]
-		if !ok || strings.TrimSpace(shardPath) == "" {
-			return eris.Errorf("cardinal service %s is missing SHARD_PATH build arg", s.Name)
-		}
-
-		b, exists := builds[s.Image]
-		if !exists {
-			b = &shardBuild{
-				image:       s.Image,
-				serviceName: s.Name,
-				shardPath:   strings.TrimPrefix(shardPath, "./"),
-				ldflags:     s.BuildArgs[service.LDFlagsBuildArg],
-				target:      s.BuildTarget,
-			}
-			builds[s.Image] = b
-			order = append(order, s.Image)
-		}
-
-		b.containers = append(b.containers, s.Name)
+	builds, order, err := groupShardBuilds(services)
+	if err != nil {
+		return err
 	}
 
 	if len(builds) == 0 {

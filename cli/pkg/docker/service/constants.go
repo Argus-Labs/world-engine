@@ -36,6 +36,14 @@ const (
 	GoBuilderImage = "golang:1.27.4-bookworm"
 )
 
+// Build args of cardinal.Dockerfile. Each one needs a matching ARG there: BuildKit
+// drops an undeclared build arg with only a warning.
+const (
+	ShardPathBuildArg = "SHARD_PATH"
+	GoImageBuildArg   = "GO_IMAGE"
+	LDFlagsBuildArg   = "GO_LDFLAGS"
+)
+
 // NetworkName is the per-project Docker bridge network. The prefix matters: bare
 // "host", "bridge" and "none" are Docker's built-in network modes, and host mode
 // ignores PortBindings, so a project with one of those names would publish every

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -219,35 +221,123 @@ func TestBuildCardinalImages_MissingShardPath(t *testing.T) {
 	}
 }
 
-func TestShardBuildArgsForwardsLDFlags(t *testing.T) {
-	t.Parallel()
+// derefArgs flattens ImageBuildOptions-style build args for comparison.
+func derefArgs(t *testing.T, args map[string]*string) map[string]string {
+	t.Helper()
 
-	ldflags := "-X main.version=v1.2.3 -X main.commit=abc123"
-	args := (&shardBuild{shardPath: "shards/game", ldflags: ldflags}).buildArgs()
-
-	want := map[string]string{
-		"SHARD_PATH":            "shards/game",
-		"GO_IMAGE":              service.GoBuilderImage,
-		service.LDFlagsBuildArg: ldflags,
-	}
-	if len(args) != len(want) {
-		t.Fatalf("got %d build args, want %d: %v", len(args), len(want), args)
-	}
-
-	for k, v := range want {
-		if args[k] == nil || *args[k] != v {
-			t.Fatalf("build arg %s = %v, want %q", k, args[k], v)
+	out := make(map[string]string, len(args))
+	for k, v := range args {
+		if v == nil {
+			t.Fatalf("build arg %s is nil", k)
 		}
+
+		out[k] = *v
+	}
+
+	return out
+}
+
+// pooledShardServices is one shard with two pool instances, plus NATS, the way world.toml
+// expands a pool_size of 2.
+func pooledShardServices(cfg *service.Config) []service.Service {
+	return []service.Service{
+		service.CardinalFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game", Path: "shards/game"}, 8081),
+		service.CardinalFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game-2", Path: "shards/game"}, 8082),
+		service.NATS(cfg),
 	}
 }
 
-func TestShardBuildArgsDefaultsLDFlagsToEmpty(t *testing.T) {
+func TestGroupShardBuildsForwardsServiceBuildArgs(t *testing.T) {
 	t.Parallel()
 
-	args := (&shardBuild{shardPath: "shards/game"}).buildArgs()
+	const ldflags = "-X main.version=v1.2.3 -X main.commit=abc123"
 
-	if got := args[service.LDFlagsBuildArg]; got == nil || *got != "" {
-		t.Fatalf("build arg %s = %v, want empty", service.LDFlagsBuildArg, got)
+	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}, LDFlags: ldflags}
+
+	builds, order, err := groupShardBuilds(pooledShardServices(cfg))
+	if err != nil {
+		t.Fatalf("groupShardBuilds: %v", err)
+	}
+
+	if len(order) != 1 || len(builds[order[0]].containers) != 2 {
+		t.Fatalf("expected one build shared by both pool instances, got order %v", order)
+	}
+
+	got := derefArgs(t, builds[order[0]].buildArgs())
+	want := map[string]string{
+		service.ShardPathBuildArg: "shards/game",
+		service.GoImageBuildArg:   service.GoBuilderImage,
+		service.LDFlagsBuildArg:   ldflags,
+	}
+
+	if !maps.Equal(got, want) {
+		t.Fatalf("build args = %v, want %v", got, want)
+	}
+}
+
+func TestGroupShardBuildsOmitsUnsetLDFlags(t *testing.T) {
+	t.Parallel()
+
+	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}}
+
+	builds, order, err := groupShardBuilds(pooledShardServices(cfg))
+	if err != nil {
+		t.Fatalf("groupShardBuilds: %v", err)
+	}
+
+	if _, ok := builds[order[0]].buildArgs()[service.LDFlagsBuildArg]; ok {
+		t.Fatalf("expected no %s build arg without ldflags", service.LDFlagsBuildArg)
+	}
+}
+
+func TestGroupShardBuildsTrimsShardPath(t *testing.T) {
+	t.Parallel()
+
+	svc := service.Service{
+		Name:        "demo-game-shard",
+		BuildTarget: "runtime",
+		BuildArgs:   map[string]string{service.ShardPathBuildArg: "./shards/game"},
+	}
+
+	builds, order, err := groupShardBuilds([]service.Service{svc})
+	if err != nil {
+		t.Fatalf("groupShardBuilds: %v", err)
+	}
+
+	if got := *builds[order[0]].buildArgs()[service.ShardPathBuildArg]; got != "shards/game" {
+		t.Fatalf("SHARD_PATH = %q, want %q", got, "shards/game")
+	}
+}
+
+// BuildKit drops a build arg the Dockerfile does not declare with only a warning, so a
+// renamed constant or ARG would silently stop the value reaching go build.
+func TestCardinalDockerfileDeclaresEveryBuildArg(t *testing.T) {
+	t.Parallel()
+
+	declared := make(map[string]bool)
+
+	for line := range strings.Lines(string(cardinalDockerfile)) {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "ARG "); ok {
+			name, _, _ := strings.Cut(rest, "=")
+			declared[name] = true
+		}
+	}
+
+	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}, LDFlags: "-s -w"}
+
+	builds, order, err := groupShardBuilds(pooledShardServices(cfg))
+	if err != nil {
+		t.Fatalf("groupShardBuilds: %v", err)
+	}
+
+	for name := range builds[order[0]].buildArgs() {
+		if !declared[name] {
+			t.Errorf("build arg %s has no ARG in cardinal.Dockerfile", name)
+		}
+	}
+
+	if !strings.Contains(string(cardinalDockerfile), `-ldflags "${`+service.LDFlagsBuildArg+`}"`) {
+		t.Errorf("cardinal.Dockerfile does not pass %s to go build -ldflags", service.LDFlagsBuildArg)
 	}
 }
 

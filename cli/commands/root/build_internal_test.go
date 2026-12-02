@@ -208,29 +208,37 @@ func TestBuildShards_OnlyPullsCardinalServices(t *testing.T) {
 	assert.True(t, docker.IsCardinalService(fake.pulledSvcs[0]))
 }
 
-func TestWithLDFlagsSetsCardinalBuildArgOnly(t *testing.T) {
-	t.Parallel()
-
-	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}}
-	in := append(testShardServices(), service.NATS(cfg))
-
-	const ldflags = "-X main.version=v1.2.3"
-
-	out := withLDFlags(in, ldflags)
-
-	require.Len(t, out, 2)
-	assert.Equal(t, ldflags, out[0].BuildArgs[service.LDFlagsBuildArg])
-	assert.Equal(t, in[0].BuildArgs["SHARD_PATH"], out[0].BuildArgs["SHARD_PATH"])
-	assert.NotContains(t, out[1].BuildArgs, service.LDFlagsBuildArg)
-	assert.NotContains(t, in[0].BuildArgs, service.LDFlagsBuildArg, "input services must stay unchanged")
+// buildTestConfig is a world with one shard and one path-kind service, both built from source.
+func buildTestConfig() *service.Config {
+	return &service.Config{WorldToml: worldtoml.Config{
+		Project:  "demo",
+		Shards:   []worldtoml.Shard{{ID: "game", InstanceID: "game", Path: "shards/game"}},
+		Services: []worldtoml.GameService{{ID: "meta", Path: "services/meta"}},
+	}}
 }
 
-func TestWithLDFlagsEmptyLeavesServicesUnchanged(t *testing.T) {
+func TestBuildCmdServicesStampsEverySourceBuild(t *testing.T) {
 	t.Parallel()
 
-	in := testShardServices()
+	const ldflags = "-X main.version=v1.2.3 -X main.commit=abc123"
 
-	out := withLDFlags(in, "")
+	svcs, err := (&BuildCmd{LDFlags: ldflags}).services(buildTestConfig())
+	require.NoError(t, err)
 
-	assert.NotContains(t, out[0].BuildArgs, service.LDFlagsBuildArg)
+	require.Len(t, svcs, 2)
+
+	for _, s := range svcs {
+		assert.Equal(t, ldflags, s.BuildArgs[service.LDFlagsBuildArg], s.Name)
+	}
+}
+
+func TestBuildCmdServicesWithoutLDFlagsLeavesArgUnset(t *testing.T) {
+	t.Parallel()
+
+	svcs, err := (&BuildCmd{}).services(buildTestConfig())
+	require.NoError(t, err)
+
+	for _, s := range svcs {
+		assert.NotContains(t, s.BuildArgs, service.LDFlagsBuildArg, s.Name)
+	}
 }
