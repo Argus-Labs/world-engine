@@ -47,7 +47,7 @@ func (c *BuildCmd) Run(ctx context.Context) error {
 }
 
 // services returns the services to build, with the build flags applied to a copy of
-// cfg so the docker client's and runtime's shared config stays unchanged.
+// shared, so the docker client's and runtime's config stays unchanged.
 func (c *BuildCmd) services(shared *service.Config) ([]service.Service, error) {
 	cfg := *shared
 	cfg.LDFlags = c.LDFlags

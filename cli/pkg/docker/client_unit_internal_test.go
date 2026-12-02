@@ -292,6 +292,10 @@ func TestGroupShardBuildsTrimsShardPath(t *testing.T) {
 	if got := *builds[order[0]].buildArgs()[service.ShardPathBuildArg]; got != "shards/game" {
 		t.Fatalf("SHARD_PATH = %q, want %q", got, "shards/game")
 	}
+
+	if got := svc.BuildArgs[service.ShardPathBuildArg]; got != "./shards/game" {
+		t.Fatalf("input service's SHARD_PATH = %q, want it left as %q", got, "./shards/game")
+	}
 }
 
 // BuildKit drops a build arg the Dockerfile does not declare with only a warning, and an
@@ -304,19 +308,22 @@ func TestCardinalDockerfileDeclaresEveryBuildArg(t *testing.T) {
 	builder := make(map[string]bool)
 	stage := global
 
+	// Instructions are case-insensitive; ARG names are not.
 	for line := range strings.Lines(string(cardinalDockerfile)) {
 		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "FROM ") {
+
+		lower := strings.ToLower(line)
+		if strings.HasPrefix(lower, "from ") {
 			stage = nil
-			if strings.HasSuffix(strings.ToLower(line), " as builder") {
+			if strings.HasSuffix(lower, " as builder") {
 				stage = builder
 			}
 
 			continue
 		}
 
-		if rest, ok := strings.CutPrefix(line, "ARG "); ok && stage != nil {
-			name, _, _ := strings.Cut(rest, "=")
+		if strings.HasPrefix(lower, "arg ") && stage != nil {
+			name, _, _ := strings.Cut(strings.TrimSpace(line[len("arg "):]), "=")
 			stage[name] = true
 		}
 	}
