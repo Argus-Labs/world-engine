@@ -46,24 +46,29 @@ func (c *BuildCmd) Run(ctx context.Context) error {
 	})
 }
 
-// services returns the services to build, with the build flags applied to a copy of
-// shared, so the docker client's and runtime's config stays unchanged.
-func (c *BuildCmd) services(shared *service.Config) ([]service.Service, error) {
-	cfg := *shared
-	cfg.LDFlags = c.LDFlags
-
+// services returns the services to build, with --ldflags set on every source-built one.
+// Each service gets its own BuildArgs map, so setting the key in place is safe.
+func (c *BuildCmd) services(cfg *service.Config) ([]service.Service, error) {
 	var dockerServices []service.Service
 	if c.Shard != "" {
-		dockerServices = service.ShardBuildServices(&cfg, c.Shard)
+		dockerServices = service.ShardBuildServices(cfg, c.Shard)
 		if len(dockerServices) == 0 {
 			return nil, eris.Errorf("shard %q not found in world.toml", c.Shard)
 		}
 	} else {
-		dockerServices = append(service.ShardBuildServices(&cfg), service.SourceGameServices(&cfg)...)
+		dockerServices = append(service.ShardBuildServices(cfg), service.SourceGameServices(cfg)...)
 	}
 
 	if !slices.ContainsFunc(dockerServices, docker.IsCardinalService) {
 		return nil, eris.New("no Cardinal shards found in this project")
+	}
+
+	if c.LDFlags != "" {
+		for i := range dockerServices {
+			if docker.IsCardinalService(dockerServices[i]) {
+				dockerServices[i].BuildArgs[service.LDFlagsBuildArg] = c.LDFlags
+			}
+		}
 	}
 
 	return dockerServices, nil

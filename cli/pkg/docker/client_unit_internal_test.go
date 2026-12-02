@@ -238,13 +238,20 @@ func derefArgs(t *testing.T, args map[string]*string) map[string]string {
 }
 
 // pooledShardServices is one shard with two pool instances, plus NATS, the way world.toml
-// expands a pool_size of 2.
-func pooledShardServices(cfg *service.Config) []service.Service {
-	return []service.Service{
+// expands a pool_size of 2, with ldflags set on the shard instances as world build does.
+func pooledShardServices(ldflags string) []service.Service {
+	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}}
+	svcs := []service.Service{
 		service.CardinalFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game", Path: "shards/game"}, 8081),
 		service.CardinalFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game-2", Path: "shards/game"}, 8082),
 		service.NATS(cfg),
 	}
+
+	for i := range svcs[:2] {
+		svcs[i].BuildArgs[service.LDFlagsBuildArg] = ldflags
+	}
+
+	return svcs
 }
 
 func TestGroupShardBuildsForwardsServiceBuildArgs(t *testing.T) {
@@ -252,9 +259,7 @@ func TestGroupShardBuildsForwardsServiceBuildArgs(t *testing.T) {
 
 	const ldflags = "-X main.version=v1.2.3 -X main.commit=abc123"
 
-	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}, LDFlags: ldflags}
-
-	builds, order, err := groupShardBuilds(pooledShardServices(cfg))
+	builds, order, err := groupShardBuilds(pooledShardServices(ldflags))
 	if err != nil {
 		t.Fatalf("groupShardBuilds: %v", err)
 	}
@@ -328,9 +333,7 @@ func TestCardinalDockerfileDeclaresEveryBuildArg(t *testing.T) {
 		}
 	}
 
-	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}, LDFlags: "-s -w"}
-
-	builds, order, err := groupShardBuilds(pooledShardServices(cfg))
+	builds, order, err := groupShardBuilds(pooledShardServices("-s -w"))
 	if err != nil {
 		t.Fatalf("groupShardBuilds: %v", err)
 	}

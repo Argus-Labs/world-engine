@@ -9,6 +9,4 @@ type Config struct {
 	NATSURL   string
 	Debug     bool
 	WorldToml worldtoml.Config
-	// LDFlags is passed to go build -ldflags for every source-built image; empty leaves the build unchanged.
-	LDFlags string
 }

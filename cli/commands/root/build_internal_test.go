@@ -222,9 +222,7 @@ func TestBuildCmdServicesStampsEverySourceBuild(t *testing.T) {
 
 	const ldflags = "-X main.version=v1.2.3 -X main.commit=abc123"
 
-	shared := buildTestConfig()
-
-	svcs, err := (&BuildCmd{LDFlags: ldflags}).services(shared)
+	svcs, err := (&BuildCmd{LDFlags: ldflags}).services(buildTestConfig())
 	require.NoError(t, err)
 
 	require.Len(t, svcs, 2)
@@ -236,5 +234,4 @@ func TestBuildCmdServicesStampsEverySourceBuild(t *testing.T) {
 		service.ShardPathBuildArg: "services/meta",
 		service.LDFlagsBuildArg:   ldflags,
 	}, svcs[1].BuildArgs, "path-kind service")
-	assert.Empty(t, shared.LDFlags, "the docker client's shared config must stay unchanged")
 }
