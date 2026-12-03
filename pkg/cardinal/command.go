@@ -303,12 +303,16 @@ func (q *typedCommandQueue[T]) zero() any {
 	return zero
 }
 
+// errCommandsClosed reports a command sent after the shard stopped taking commands to shut down.
+var errCommandsClosed = eris.New("the shard is shutting down and takes no more commands")
+
 // commandManager holds every command queue. Registration happens before start; after that, enqueue
 // may run on any goroutine while drain and clear run on the tick goroutine.
 type commandManager struct {
 	// cut makes each drain one cut across all queues: enqueue holds it shared and drain exclusively,
 	// so a command enqueued after another returned is never drained in an earlier tick.
 	cut      sync.RWMutex
+	closed   bool // Guarded by cut. Set once the shard stops taking commands; enqueue then fails.
 	nextID   commandID
 	catalog  map[string]commandID
 	types    []reflect.Type
@@ -370,7 +374,30 @@ func (m *commandManager) enqueue(ctx context.Context, cmd *iscv1.Command, sender
 	m.cut.RLock()
 	defer m.cut.RUnlock()
 
+	if m.closed {
+		return errCommandsClosed
+	}
+
 	return m.queues[id].enqueue(ctx, cmd, sender)
+}
+
+// setClosed stops (true) or resumes (false) taking commands. Once it stops, every command an
+// enqueue accepted is already queued for the next drain.
+func (m *commandManager) setClosed(closed bool) {
+	m.cut.Lock()
+	defer m.cut.Unlock()
+
+	m.closed = closed
+}
+
+// pending returns how many commands are queued for the next drain.
+func (m *commandManager) pending() int {
+	n := 0
+	for _, q := range m.queues {
+		n += q.len()
+	}
+
+	return n
 }
 
 func (m *commandManager) registerTyped[T any](name string) (*typedCommandQueue[T], commandID, error) {

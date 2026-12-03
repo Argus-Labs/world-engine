@@ -228,6 +228,7 @@ func (w *World) StartGame() {
 func (w *World) run(ctx context.Context) error {
 	// Initialize the world and run initialization systems.
 	w.init()
+	w.commands.setClosed(false)
 
 	if err := w.restore(ctx); err != nil {
 		return eris.Wrap(err, "failed to restore state from snapshot")
@@ -282,16 +283,31 @@ func (w *World) run(ctx context.Context) error {
 
 			replyCh <- struct{}{}
 		case <-ctx.Done():
-			// Capture only on normal shutdown, between ticks. A defer would also capture
-			// partially mutated state while unwinding a panic and overwrite the good snapshot.
-			if w.currentTick.height > 0 {
-				// Label the last completed tick, matching regular snapshots and restore's +1.
-				label := w.currentTick.height - 1
-				w.snapshotWriter.Write(label, w.encodeSnapshot(label, time.Now()))
-			}
+			w.stop()
 
 			return ctx.Err()
 		}
+	}
+}
+
+// stop ends the run loop on shutdown: it stops taking commands, runs the ones already acknowledged,
+// and writes the final snapshot.
+func (w *World) stop() {
+	// Stop taking commands, then tick once more if any are queued, so every command the
+	// shard acknowledged runs and lands in the final snapshot. A paused world stays paused;
+	// its queued commands are dropped, as on a crash.
+	w.commands.setClosed(true)
+
+	if !w.debug.isPaused() && w.commands.pending() > 0 {
+		w.Tick(time.Now())
+	}
+
+	// Capture only on normal shutdown, between ticks. A defer would also capture
+	// partially mutated state while unwinding a panic and overwrite the good snapshot.
+	if w.currentTick.height > 0 {
+		// Label the last completed tick, matching regular snapshots and restore's +1.
+		label := w.currentTick.height - 1
+		w.snapshotWriter.Write(label, w.encodeSnapshot(label, time.Now()))
 	}
 }
 

@@ -7,7 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
+	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
+	iscv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/isc/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -543,4 +546,54 @@ func TestRestartDoesNotReplayInitOutputs(t *testing.T) {
 		assert.Equal(t, 1, restarted.handled, "the reset world never ticked, so Init's outputs go out once")
 		assert.Equal(t, 1, restarted.hellos)
 	})
+}
+
+type shutdownCmd struct{ N int }
+
+func (shutdownCmd) Name() string { return "shutdown_cmd" }
+
+// Shutdown stops taking commands, then processes every command it already acknowledged in one last
+// tick, so the final snapshot holds their effects. A command sent afterwards is refused, not
+// acknowledged.
+func TestRunShutdownProcessesAcknowledgedCommands(t *testing.T) {
+	w := newTestWorld(t) // Ticks once a second, so no regular tick runs before the cancel below
+	cmds := w.RegisterCommand[shutdownCmd]()
+	effects := w.RegisterComponent[initHP]()
+	w.AddSystem(func(w *World) {
+		for cmd := range cmds.All() {
+			effects.Set(w.Create(), initHP{HP: cmd.Payload.N})
+		}
+	})
+
+	send := func() error {
+		payload, err := serializeValue(shutdownCmd{N: 7})
+		require.NoError(t, err)
+
+		_, err = w.service.SendCommand(scwrAuthCtx(context.Background(), "alice"),
+			connect.NewRequest(&cardinalv1.SendCommandRequest{
+				Command: &iscv1.Command{Name: shutdownCmd{}.Name(), Address: w.address, Payload: payload},
+			}))
+
+		return err
+	}
+
+	require.NoError(t, send(), "acknowledged before shutdown")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // Shut down before the first regular tick
+
+	require.ErrorIs(t, w.run(ctx), context.Canceled)
+
+	assert.Equal(t, 1, effects.Len(), "the acknowledged command ran before the world stopped")
+
+	restored := newTestWorld(t)
+	restoredEffects := restored.RegisterComponent[initHP]()
+	restored.useSyncSnapshotStorage(w.snapshotStorage)
+	restored.init()
+	require.NoError(t, restored.restore(context.Background()))
+	assert.Equal(t, 1, restoredEffects.Len(), "the final snapshot holds its effect")
+
+	err := send()
+	assert.Equal(t, connect.CodeUnavailable, connect.CodeOf(err), "a command after shutdown is refused: %v", err)
+	assert.Zero(t, w.commands.queues[w.commands.catalog[shutdownCmd{}.Name()]].len())
 }

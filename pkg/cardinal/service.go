@@ -2,6 +2,7 @@ package cardinal
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"sync"
@@ -35,6 +36,7 @@ type service struct {
 	commands     map[string]struct{}
 	subscribers  map[PlayerID]*streamSubscriber
 	replyWaiters map[string]map[PlayerID][]*replyWaiter // Event name -> player -> armed waiters, oldest first
+	streamsEnded error                                  // Set by endStreams: the cause new streams end with
 	mu           sync.RWMutex
 }
 
@@ -221,9 +223,7 @@ func (s *service) mountDebugService(mux *http.ServeMux, interceptors ...connect.
 }
 
 func (s *service) shutdown(ctx context.Context) error {
-	// Before server.Shutdown: an open event stream holds it until ctx expires, and its error returns early.
-	// Defer argusAuth.Close so it runs on every return path, including when an active request
-	// stream exhausts the shutdown deadline and server.Shutdown returns early.
+	// Defer argusAuth.Close so it runs on every return path.
 	if s.argusAuth != nil {
 		defer s.argusAuth.Close()
 	}
@@ -232,15 +232,22 @@ func (s *service) shutdown(ctx context.Context) error {
 		s.interShard.stop(ctx)
 	}
 
+	var errs []error
+
 	if s.server != nil {
+		// End open event streams first: each would hold server.Shutdown until ctx expires.
+		s.endStreams(errServiceShutdown)
+
 		if err := s.server.Shutdown(ctx); err != nil {
-			return eris.Wrap(err, "failed to shutdown service server")
+			errs = append(errs, eris.Wrap(err, "failed to shutdown service server"))
 		}
 	}
 
+	// Release NATS even if the server did not stop in time, so no inbound command is acknowledged
+	// after shutdown.
 	if s.microService != nil {
 		if err := s.microService.Close(); err != nil {
-			return eris.Wrap(err, "failed to close micro service")
+			errs = append(errs, eris.Wrap(err, "failed to close micro service"))
 		}
 	}
 
@@ -248,7 +255,16 @@ func (s *service) shutdown(ctx context.Context) error {
 		s.client.Close()
 	}
 
-	return nil
+	return errors.Join(errs...)
+}
+
+// enqueueError is the status a client gets for a command its shard did not queue.
+func enqueueError(err error) error {
+	if eris.Is(err, errCommandsClosed) {
+		return connect.NewError(connect.CodeUnavailable, err)
+	}
+
+	return connect.NewError(connect.CodeInvalidArgument, eris.Wrap(err, "failed to enqueue command"))
 }
 
 func (s *service) registerCommandHandler(name string) {
@@ -283,7 +299,7 @@ func (s *service) SendCommand(
 	}
 
 	if err := s.world.commands.enqueue(ctx, cmd, playerSender(player.ID)); err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, eris.Wrap(err, "failed to enqueue command"))
+		return nil, enqueueError(err)
 	}
 
 	return connect.NewResponse(&cardinalv1.SendCommandResponse{}), nil
@@ -319,7 +335,7 @@ func (s *service) SendCommandWithReply(
 	defer s.removeReplyWaiter(waiter)
 
 	if err := s.world.commands.enqueue(withReplyWaiter(ctx, waiter), cmd, playerSender(player.ID)); err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, eris.Wrap(err, "failed to enqueue command"))
+		return nil, enqueueError(err)
 	}
 
 	span.AddEvent("command enqueued")

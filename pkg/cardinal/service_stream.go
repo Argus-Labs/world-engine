@@ -153,6 +153,10 @@ var errStreamSuperseded = eris.New("event stream superseded by a newer stream fo
 // CodeUnavailable and may reconnect.
 var errStreamLagged = eris.New("event stream lagged: the client is not reading events fast enough")
 
+// errServiceShutdown is the cancel cause of every event stream open when the service shuts down.
+// Clients see it as CodeUnavailable and may reconnect to the shard's next run.
+var errServiceShutdown = eris.New("event stream ended: the shard is shutting down")
+
 // streamTeardownGrace is how long a cancelled stream may stay blocked writing before its response
 // is forced closed. See withStreamWriteDeadline.
 const streamTeardownGrace = time.Second
@@ -257,7 +261,7 @@ func streamEndError(ctx context.Context) error {
 	switch cause := context.Cause(ctx); {
 	case eris.Is(cause, errStreamSuperseded):
 		return connect.NewError(connect.CodeAborted, cause)
-	case eris.Is(cause, errStreamLagged):
+	case eris.Is(cause, errStreamLagged), eris.Is(cause, errServiceShutdown):
 		return connect.NewError(connect.CodeUnavailable, cause)
 	case !eris.Is(ctx.Err(), context.Canceled):
 		return connect.NewError(connect.CodeCanceled, eris.Wrap(ctx.Err(), "stream cancelled"))
@@ -320,16 +324,33 @@ func (s *service) updateSubscriptions(
 	return nil
 }
 
-// addSubscriber registers subscriber as the player's stream and cancels the stream it replaces.
+// addSubscriber registers subscriber as the player's stream and cancels the stream it replaces. Once
+// the service has ended its streams for shutdown, it cancels subscriber instead.
 func (s *service) addSubscriber(playerID PlayerID, subscriber *streamSubscriber) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.streamsEnded != nil {
+		subscriber.cancel(s.streamsEnded)
+		return
+	}
 
 	if previous, ok := s.subscribers[playerID]; ok {
 		previous.cancel(errStreamSuperseded)
 	}
 
 	s.subscribers[playerID] = subscriber
+}
+
+// endStreams cancels every open event stream with cause, and every stream opened afterwards.
+func (s *service) endStreams(cause error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.streamsEnded = cause
+	for _, subscriber := range s.subscribers {
+		subscriber.cancel(cause)
+	}
 }
 
 // removeSubscriber unregisters subscriber unless a newer stream has already replaced it.

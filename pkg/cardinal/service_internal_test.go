@@ -3,6 +3,7 @@ package cardinal
 import (
 	"context"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -360,4 +361,61 @@ func TestService_CanceledCommandsAreNotEnqueued(t *testing.T) {
 			}
 		})
 	}
+}
+
+// serveFixture serves the fixture's client-facing mux on a loopback listener as svc.server, the
+// way init does, and returns its URL.
+func serveFixture(t *testing.T, fixture *serviceFixture) string {
+	t.Helper()
+
+	mux, err := fixture.svc.newMux(authenticatorDev{}.authenticate)
+	require.NoError(t, err)
+
+	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	fixture.svc.server = newHTTPServer(l.Addr().String(), mux)
+
+	go func() { _ = fixture.svc.server.Serve(l) }()
+
+	t.Cleanup(func() { _ = fixture.svc.server.Close() })
+
+	return "http://" + l.Addr().String()
+}
+
+// An open event stream does not hold up shutdown: shutdown ends it, closes the server, and releases
+// NATS, so no inbound inter-shard command is acknowledged afterwards.
+func TestService_ShutdownEndsOpenStreamsAndReleasesNATS(t *testing.T) {
+	t.Parallel()
+
+	fixture := newServiceFixture(t, testutils.NewRand(t), true)
+	url := serveFixture(t, fixture)
+
+	req := connect.NewRequest(&cardinalv1.StartEventStreamRequest{})
+	req.Header().Set(devPlayerIDHeader, "alice")
+
+	streamCtx, cancelStream := context.WithCancel(context.Background())
+	t.Cleanup(cancelStream)
+
+	stream, err := newH2CClient(t, url, nil).StartEventStream(streamCtx, req)
+	require.NoError(t, err)
+	require.True(t, stream.Receive(), "the stream is open")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	require.NoError(t, fixture.svc.shutdown(ctx))
+	assert.False(t, stream.Receive(), "shutdown ended the stream")
+	assert.Equal(t, connect.CodeUnavailable, connect.CodeOf(stream.Err()), "error: %v", stream.Err())
+	assert.False(t, fixture.client.IsConnected(), "shutdown closed the NATS client")
+
+	sender := NewTestClient(t)
+
+	sendCtx, sendCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer sendCancel()
+
+	err = sender.SendCommand(sendCtx, micro.GetAddress("other", "sender"), fixture.world.address,
+		testutils.SimpleCommand{}.Name(), testutils.SimpleCommand{Value: 1}.MarshalWire())
+	require.Error(t, err, "no inter-shard command is acknowledged after shutdown")
+	assert.Zero(t, fixture.world.commands.queues[fixture.commandID].len())
 }

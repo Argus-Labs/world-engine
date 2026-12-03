@@ -151,7 +151,8 @@ func (s *interShard) start(svc *micro.Service, commands map[string]struct{}) err
 }
 
 // handle receives one command from another shard. The ack it returns means the command was queued,
-// not that a tick has processed it.
+// not that a tick has processed it; a queued command runs before the shard stops, unless it
+// crashes. A shard that is shutting down acknowledges nothing.
 func (s *interShard) handle(ctx context.Context, cmd micro.Command) error {
 	if err := ctx.Err(); err != nil {
 		return status.Error(codes.Canceled, eris.Wrap(err, "context cancelled").Error())
@@ -161,6 +162,10 @@ func (s *interShard) handle(ctx context.Context, cmd micro.Command) error {
 
 	received := &iscv1.Command{Name: cmd.Name, Address: s.address, Payload: cmd.Payload}
 	if err := s.inbox.enqueue(ctx, received, shardSender(cmd.From)); err != nil {
+		if eris.Is(err, errCommandsClosed) {
+			return status.Error(codes.Unavailable, err.Error())
+		}
+
 		return status.Error(codes.InvalidArgument, eris.Wrap(err, "failed to enqueue command").Error())
 	}
 
