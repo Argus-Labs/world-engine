@@ -1,8 +1,6 @@
 package modfile
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -10,7 +8,11 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/goccy/go-json"
 )
+
+const goCommandTimeout = 30 * time.Second
 
 // Module is where the go command finds the module for a directory and the workspace it builds in.
 type Module struct {
@@ -18,6 +20,16 @@ type Module struct {
 	Root string
 	// WorkFile is the active go.work file, or "" when the go command is not in workspace mode.
 	WorkFile string
+}
+
+// Selected is the version of a module that the go command builds.
+type Selected struct {
+	// Version is the selected version. It is empty for a workspace module.
+	Version string
+	// Replaced reports whether a replace directive substitutes the selected version.
+	Replaced bool
+	// Main reports whether the module is a workspace module rather than a dependency.
+	Main bool
 }
 
 // FindModule resolves the Go module and active workspace for startDir using `go env GOMOD GOWORK`, so it
@@ -28,31 +40,14 @@ func FindModule(startDir string, env []string) (Module, bool) {
 		return Module{}, false
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, "go", "env", "GOMOD", "GOWORK")
-	cmd.Dir = startDir
-
-	if env != nil {
-		// os/exec sets PWD to Dir only for a nil Env. Without it the go command reports symlink-resolved
-		// paths, which no longer match paths built from startDir.
-		abs, err := filepath.Abs(startDir)
-		if err != nil {
-			return Module{}, false
-		}
-
-		cmd.Env = append(slices.Clip(env), "PWD="+abs)
-	}
-
-	out, err := cmd.Output()
+	out, err := goOutput(startDir, env, "env", "GOMOD", "GOWORK")
 	if err != nil {
 		return Module{}, false
 	}
 
-	lines := bufio.NewScanner(bytes.NewReader(out))
-	modPath := nextLine(lines)
-	workPath := nextLine(lines)
+	modPath, workPath, _ := strings.Cut(string(out), "\n")
+	modPath = strings.TrimSpace(modPath)
+	workPath = strings.TrimSpace(workPath)
 
 	if modPath == "" || modPath == "N/A" || modPath == "off" {
 		return Module{}, false
@@ -78,10 +73,46 @@ func FindModule(startDir string, env []string) (Module, bool) {
 	return mod, true
 }
 
-func nextLine(s *bufio.Scanner) string {
-	if !s.Scan() {
-		return ""
+// SelectModule reports the version of module path that the go command selects when building in dir, using
+// `go list -m`. It loads the module graph, so it costs more than FindModule and can download go.mod files
+// missing from the module cache. env is as for FindModule.
+func SelectModule(dir, path string, env []string) (Selected, bool) {
+	out, err := goOutput(dir, env, "list", "-m", "-json", path)
+	if err != nil {
+		return Selected{}, false
 	}
 
-	return strings.TrimSpace(s.Text())
+	var m struct {
+		Version string
+		Main    bool
+		Replace *struct{}
+	}
+	if err := json.Unmarshal(out, &m); err != nil {
+		return Selected{}, false
+	}
+
+	return Selected{Version: m.Version, Replaced: m.Replace != nil, Main: m.Main}, true
+}
+
+// goOutput runs the go command in dir with env (nil for this process's environment) and returns its
+// standard output.
+func goOutput(dir string, env []string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), goCommandTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "go", args...)
+	cmd.Dir = dir
+
+	if env != nil {
+		// os/exec sets PWD to Dir only for a nil Env. Without it the go command reports symlink-resolved
+		// paths, which no longer match paths built from dir.
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return nil, err
+		}
+
+		cmd.Env = append(slices.Clip(env), "PWD="+abs)
+	}
+
+	return cmd.Output()
 }

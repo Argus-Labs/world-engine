@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	gomod "golang.org/x/mod/modfile"
-	"golang.org/x/mod/semver"
 
 	"github.com/argus-labs/world-engine/cli/pkg/modfile"
 	"github.com/argus-labs/world-engine/cli/pkg/version"
@@ -59,7 +58,7 @@ func projectPinsOtherCLI(dir, running string, env []string) bool {
 	}
 
 	if mod.WorkFile != "" {
-		if other, ok := workspacePinsOther(mod, running); ok {
+		if other, ok := workspacePinsOther(mod, running, env); ok {
 			return other
 		}
 	}
@@ -68,12 +67,13 @@ func projectPinsOtherCLI(dir, running string, env []string) bool {
 }
 
 // workspacePinsOther reports whether the workspace in mod.WorkFile builds world-engine at a version other
-// than running. Its second result is false when the workspace cannot be read or does not include the
-// module, since the go command then does not build the module in that workspace.
+// than running. Its second result is false when the workspace cannot be read or resolved, or does not
+// include the module, since the go command then does not build the module in that workspace.
 //
-// It reads the files rather than asking `go list -m`, which would add a second go process to every
-// `world` run in a workspace and can download modules when the module graph is not cached.
-func workspacePinsOther(mod modfile.Module, running string) (bool, bool) {
+// A local world-engine (a workspace module, or a replace of every version) decides from the files alone.
+// Otherwise it asks `go list -m` for the selected version, which a dependency of any workspace module can
+// raise. Only `world` runs inside a workspace pay for that second go process.
+func workspacePinsOther(mod modfile.Module, running string, env []string) (bool, bool) {
 	data, err := os.ReadFile(mod.WorkFile)
 	if err != nil {
 		return false, false
@@ -84,9 +84,14 @@ func workspacePinsOther(mod modfile.Module, running string) (bool, bool) {
 		return false, false
 	}
 
+	project, err := os.Stat(mod.Root)
+	if err != nil {
+		return false, false
+	}
+
 	workDir := filepath.Dir(mod.WorkFile)
-	members := make([]*gomod.File, 0, len(work.Use))
 	inWorkspace := false
+	local := slices.ContainsFunc(work.Replace, replacesEngine(""))
 
 	for _, use := range work.Use {
 		root := use.Path
@@ -99,52 +104,51 @@ func workspacePinsOther(mod modfile.Module, running string) (bool, bool) {
 			continue
 		}
 
-		inWorkspace = inWorkspace || filepath.Clean(root) == filepath.Clean(mod.Root)
+		// #nosec G703 -- a workspace module directory the go command itself reads.
+		if info, err := os.Stat(root); err == nil && os.SameFile(info, project) {
+			inWorkspace = true
+		}
 
-		members = append(members, f)
+		local = local || f.Module != nil && f.Module.Mod.Path == worldEngineModule ||
+			slices.ContainsFunc(f.Replace, replacesEngine(""))
 	}
 
 	if !inWorkspace {
 		return false, false
 	}
 
-	if slices.ContainsFunc(work.Replace, func(r *gomod.Replace) bool { return r.Old.Path == worldEngineModule }) {
+	if local {
 		return true, true
 	}
 
-	// The workspace selects the highest world-engine its modules require, unless one of them is
-	// world-engine itself or replaces it.
-	selected := ""
-
-	for _, f := range members {
-		if f.Module != nil && f.Module.Mod.Path == worldEngineModule {
-			return true, true
-		}
-
-		if slices.ContainsFunc(f.Replace, func(r *gomod.Replace) bool { return r.Old.Path == worldEngineModule }) {
-			return true, true
-		}
-
-		for _, r := range f.Require {
-			if r.Mod.Path == worldEngineModule && semver.Compare(r.Mod.Version, selected) > 0 {
-				selected = r.Mod.Version
-			}
-		}
+	selected, ok := modfile.SelectModule(mod.Root, worldEngineModule, env)
+	if !ok {
+		return false, false
 	}
 
-	return selected != running, true
+	return selected.Main || selected.Replaced || selected.Version != running, true
 }
 
-// pinsOther reports whether go.mod f, outside a workspace, builds world-engine at a version other than
-// running.
+// pinsOther reports whether go.mod f builds world-engine at a version other than running when the go
+// command is not in workspace mode. Then the version f requires is the one the go command selects.
 func pinsOther(f *gomod.File, running string) bool {
-	if slices.ContainsFunc(f.Replace, func(r *gomod.Replace) bool { return r.Old.Path == worldEngineModule }) {
-		return true
+	required := ""
+
+	for _, r := range f.Require {
+		if r.Mod.Path == worldEngineModule {
+			required = r.Mod.Version
+		}
 	}
 
-	return !slices.ContainsFunc(f.Require, func(r *gomod.Require) bool {
-		return r.Mod.Path == worldEngineModule && r.Mod.Version == running
-	})
+	return slices.ContainsFunc(f.Replace, replacesEngine(required)) || required != running
+}
+
+// replacesEngine returns a predicate for a replace directive that applies to world-engine at version: one
+// for that version or for every version. An empty version matches only replaces of every version.
+func replacesEngine(version string) func(*gomod.Replace) bool {
+	return func(r *gomod.Replace) bool {
+		return r.Old.Path == worldEngineModule && (r.Old.Version == "" || r.Old.Version == version)
+	}
 }
 
 // parseGoMod parses the go.mod in the module root dir.
