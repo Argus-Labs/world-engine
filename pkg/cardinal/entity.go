@@ -34,6 +34,7 @@ func (e EntityID) String() string { return fmt.Sprintf("%dv%d", e.index(), e.gen
 const (
 	maxEntityIndex     = math.MaxUint32 - 1
 	firstGeneration    = 1
+	retiredGeneration  = math.MaxUint32 // A dead index at this generation is never reused
 	initialEntityCap   = 128
 	maxRestoreFreeIDs  = 1 << 24 // 16.7M IDs
 	invalidComponentID = componentID(maxComponentID + 1)
@@ -43,7 +44,7 @@ const (
 type entityRecord struct {
 	mask       uint64 // Bits 0..63: presence of registered component IDs 0..63
 	born       uint64 // Creation epoch, used to skip newly created/reused indices mid-iteration
-	generation uint32 // Generation of the current (or next) entity at this index; never 0
+	generation uint32 // Generation of the current (or next) entity at this index; never 0. See retiredGeneration
 	alive      bool   // Whether this index currently holds a live entity
 }
 
@@ -56,6 +57,7 @@ type ecsState struct {
 	entities   []entityRecord           // Entity table indexed by entity index
 	extraMasks map[uint32]bitmap.Bitmap // Lazily populated only for entities holding component IDs >= 64
 	free       []uint32                 // Min-heap of reusable entity indices (smallest first)
+	retired    int                      // Dead indices at retiredGeneration, kept off the free heap
 
 	epoch         uint64    // Monotonic creation sequence (starts at 1; restored entities have born=0)
 	structVersion uint64    // Incremented on Create, Destroy, Set(attach), Remove, Reset, Restore
@@ -110,6 +112,7 @@ func (ws *ecsState) reset() {
 	ws.entities = ws.entities[:0]
 	ws.extraMasks = nil
 	ws.free = ws.free[:0]
+	ws.retired = 0
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -262,13 +265,19 @@ func (ws *ecsState) removeEntity(eid EntityID) bool {
 	}
 
 	rec.alive = false
-	rec.generation++
 
-	if rec.generation == 0 {
-		rec.generation = firstGeneration
+	// Reissuing an index past its last generation would wrap the generation and revive stale IDs,
+	// so the index is retired instead. A live entity at retiredGeneration can come from an older
+	// snapshot.
+	if rec.generation < retiredGeneration-1 {
+		rec.generation++
+
+		ws.pushFree(idx)
+	} else {
+		rec.generation = retiredGeneration
+		ws.retired++
 	}
 
-	ws.pushFree(idx)
 	ws.structVersion++
 
 	return true

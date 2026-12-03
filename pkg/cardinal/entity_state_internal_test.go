@@ -267,29 +267,51 @@ func TestWorldState_StaleEntityIDAfterReuse(t *testing.T) {
 	require.NoError(t, ts.w.state.checkWorld())
 }
 
-func TestWorldState_EntityID_WrapsAtMaxGeneration(t *testing.T) {
+func TestWorldState_EntityID_RetiresIndexAtMaxGeneration(t *testing.T) {
 	t.Parallel()
 
 	ts := newTestStores(t)
-	e := ts.w.Create()
-	ts.w.state.entities[e.index()].generation = math.MaxUint32
-	e = newEntityID(e.index(), math.MaxUint32)
+	stale := ts.w.Create()
+	other := ts.w.Create()
+	require.True(t, ts.w.Destroy(stale))
 
-	require.True(t, ts.w.Destroy(e))
-	assert.Equal(t, uint32(firstGeneration), ts.w.state.entities[e.index()].generation)
-	assert.Equal(t, []uint32{e.index()}, ts.w.state.free)
+	// Fast-forward: as if the index had been created and destroyed about 2^32 times.
+	ts.w.state.entities[stale.index()].generation = math.MaxUint32 - 2
+
+	issued := []EntityID{stale}
+
+	for range 3 {
+		eid := ts.w.Create()
+		issued = append(issued, eid)
+		require.True(t, ts.w.Destroy(eid))
+	}
 
 	var pb cardinalv1.WorldState
 	require.NoError(t, proto.Unmarshal(ts.w.state.encodeState(), &pb))
-	assert.Equal(t, []uint32{firstGeneration}, pb.GetGenerations())
 
 	restored := newTestStores(t)
 	require.NoError(t, restored.w.state.fromProto(&pb))
 
-	next := ts.w.Create()
-	assert.Equal(t, newEntityID(e.index(), firstGeneration), next)
-	assert.Equal(t, next, restored.w.Create())
-	assert.False(t, ts.w.Alive(e))
+	for _, w := range []*World{ts.w, restored.w} {
+		require.NoError(t, w.state.checkWorld())
+		assert.Equal(t, 1, w.Entities().Count())
+	}
+
+	for range 3 {
+		next := ts.w.Create()
+		assert.NotEqual(t, stale.index(), next.index(), "an index at its last generation is never reissued")
+		assert.Equal(t, next, restored.w.Create(), "a restored world issues the same IDs")
+	}
+
+	for _, eid := range issued {
+		assert.False(t, ts.w.Alive(eid), "stale %v must not resolve", eid)
+		assert.False(t, restored.w.Alive(eid), "stale %v must not resolve after restore", eid)
+	}
+
+	assert.True(t, ts.w.Alive(other))
+	assert.True(t, restored.w.Alive(other))
+	require.NoError(t, ts.w.state.checkWorld())
+	require.NoError(t, restored.w.state.checkWorld())
 }
 
 func TestWorldState_EntityID_Deterministic(t *testing.T) {

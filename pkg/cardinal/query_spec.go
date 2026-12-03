@@ -171,7 +171,7 @@ func (q *querySpec) Count() int {
 
 func (q *querySpec) countNoInclude() int {
 	if len(q.exclude) == 0 && !q.exact {
-		return len(q.ws.entities) - len(q.ws.free)
+		return len(q.ws.entities) - len(q.ws.free) - q.ws.retired
 	}
 
 	count := 0

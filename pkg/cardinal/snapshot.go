@@ -301,7 +301,7 @@ func (ws *ecsState) fromProto(pb *cardinalv1.WorldState) error {
 		}
 	}
 
-	next.free = freeIndices(next.entities, freeCount)
+	next.free, next.retired = freeIndices(next.entities, freeCount)
 
 	// Commit: swap each store's data in place so caller handles keep pointing at live data.
 	ws.resetEpoch++
@@ -310,6 +310,7 @@ func (ws *ecsState) fromProto(pb *cardinalv1.WorldState) error {
 	ws.entities = next.entities
 	ws.extraMasks = next.extraMasks
 	ws.free = next.free
+	ws.retired = next.retired
 
 	for cid := range ws.stores {
 		ws.stores[cid].swapData(next.stores[cid])
@@ -363,16 +364,23 @@ func (ws *ecsState) newRestoreWorldState(generations []uint32) (*ecsState, error
 	return next, nil
 }
 
-func freeIndices(entities []entityRecord, capacity int64) []uint32 {
+// freeIndices returns the reusable dead indices in ascending order, which is a valid min-heap, and
+// the number of retired ones.
+func freeIndices(entities []entityRecord, capacity int64) ([]uint32, int) {
 	free := make([]uint32, 0, capacity)
+	retired := 0
 
 	for index, rec := range entities {
-		if !rec.alive {
+		switch {
+		case rec.alive:
+		case rec.generation == retiredGeneration:
+			retired++
+		default:
 			free = append(free, uint32(index))
 		}
 	}
 
-	return free
+	return free, retired
 }
 
 func (ws *ecsState) restoreEntity(

@@ -168,6 +168,10 @@ func (ws *ecsState) checkFreeHeapInvariants(liveCount int) error {
 			return eris.Errorf("index %d is both free and alive", index)
 		}
 
+		if ws.entities[index].generation == retiredGeneration {
+			return eris.Errorf("retired index %d is free", index)
+		}
+
 		if i > 0 {
 			parent := (i - 1) / 2
 			if ws.free[parent] > index {
@@ -176,9 +180,21 @@ func (ws *ecsState) checkFreeHeapInvariants(liveCount int) error {
 		}
 	}
 
-	if len(ws.entities) != liveCount+len(ws.free) {
-		return eris.Errorf("entity table has %d entries but live=%d + free=%d",
-			len(ws.entities), liveCount, len(ws.free))
+	retired := 0
+
+	for _, rec := range ws.entities {
+		if !rec.alive && rec.generation == retiredGeneration {
+			retired++
+		}
+	}
+
+	if retired != ws.retired {
+		return eris.Errorf("entity table has %d retired indices but the count is %d", retired, ws.retired)
+	}
+
+	if len(ws.entities) != liveCount+len(ws.free)+ws.retired {
+		return eris.Errorf("entity table has %d entries but live=%d + free=%d + retired=%d",
+			len(ws.entities), liveCount, len(ws.free), ws.retired)
 	}
 
 	return nil
