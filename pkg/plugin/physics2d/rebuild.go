@@ -1,4 +1,4 @@
-package internal
+package physics2d
 
 import (
 	"cmp"
@@ -41,7 +41,7 @@ func sortAndCheckDuplicateIDs(entries []physicsEntry, op string) error {
 //
 // Entries are sorted in place. On any creation error, bodies created in this pass are destroyed
 // and rt.bodies is left empty.
-func (rt *Runtime) fullRebuildFromECS(entries []physicsEntry) error {
+func (rt *runtime) fullRebuildFromECS(entries []physicsEntry) error {
 	if err := sortAndCheckDuplicateIDs(entries, "rebuild"); err != nil {
 		return err
 	}

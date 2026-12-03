@@ -1,4 +1,4 @@
-package internal
+package physics2d
 
 import (
 	"fmt"
@@ -90,7 +90,7 @@ func restoreAndFingerprint(t *testing.T, steps int) string {
 
 	g := component.Vec2{Y: restoreGravity}
 
-	rt := NewRuntime(g, 1.0/60.0, 4, 0)
+	rt := newRuntime(g, 1.0/60.0, 4, 0)
 	require.NoError(t, rt.fullRebuildFromECS(restoreSnapshotEntries()))
 
 	baseline := restoreBaseline()

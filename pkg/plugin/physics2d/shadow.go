@@ -1,4 +1,4 @@
-package internal
+package physics2d
 
 import (
 	"slices"

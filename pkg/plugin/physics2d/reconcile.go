@@ -1,4 +1,4 @@
-package internal
+package physics2d
 
 import (
 	"cmp"
@@ -28,7 +28,7 @@ import (
 // After world and duplicate-ID validation, every entry is attempted. Per-entity errors are
 // joined and returned for the pipeline to log, and failed entities are recorded in
 // reconcileFailed so writeback skips them and leaves their pending ECS edits intact.
-func (rt *Runtime) reconcileFromECS(entries []physicsEntry) error {
+func (rt *runtime) reconcileFromECS(entries []physicsEntry) error {
 	if rt.world == nil {
 		return errors.New("physics2d: reconcile requires a live world (run fullRebuildFromECS first)")
 	}
@@ -51,7 +51,7 @@ func (rt *Runtime) reconcileFromECS(entries []physicsEntry) error {
 
 	joined := errors.Join(errs...)
 	// Drop references to per-entity errors so the scratch backing array does not pin messages
-	// past this tick (see Runtime scratch RULE).
+	// past this tick (see runtime scratch RULE).
 	clear(errs)
 	rt.reconcileErrsScratch = clearScratchTail(errs)
 
@@ -59,7 +59,7 @@ func (rt *Runtime) reconcileFromECS(entries []physicsEntry) error {
 }
 
 // destroyOrphanBodies removes tracked entities not present in sorted (in EntityID order).
-func (rt *Runtime) destroyOrphanBodies(sorted []physicsEntry) {
+func (rt *runtime) destroyOrphanBodies(sorted []physicsEntry) {
 	var orphans []cardinal.EntityID
 
 	for id := range rt.bodies {
@@ -79,7 +79,7 @@ func (rt *Runtime) destroyOrphanBodies(sorted []physicsEntry) {
 
 // reconcileOneEntry creates a body if missing, no-ops if shadow matches live ECS, else validates
 // once and patches the existing body in place.
-func (rt *Runtime) reconcileOneEntry(e physicsEntry) error {
+func (rt *runtime) reconcileOneEntry(e physicsEntry) error {
 	tb, exists := rt.bodies[e.entityID]
 	if !exists {
 		if err := rt.createBodyWithCollider(e); err != nil {
@@ -126,7 +126,7 @@ func refreshShadowState(prev shadowState, e physicsEntry, sDiff shapeDiff) shado
 }
 
 // reconcileExistingBody applies validated component diffs to tb's live Box2D body.
-func (rt *Runtime) reconcileExistingBody(
+func (rt *runtime) reconcileExistingBody(
 	tb *trackedBody,
 	e physicsEntry,
 	paramsDiff, transformDiff bool,
@@ -196,7 +196,7 @@ func (rt *Runtime) reconcileExistingBody(
 
 // applyBodyParamsInPlace sets body type, damping, gravity scale, and body flags in place.
 // A param change that left Awake untouched counts as a disturbance and wakes the body.
-func (rt *Runtime) applyBodyParamsInPlace(bodyID box2d.BodyID, pb component.PhysicsBody2D, prevAwake bool) {
+func (rt *runtime) applyBodyParamsInPlace(bodyID box2d.BodyID, pb component.PhysicsBody2D, prevAwake bool) {
 	rt.world.SetBodyType(bodyID, mapBodyType(pb.BodyType))
 	rt.world.SetBodyLinearDamping(bodyID, pb.LinearDamping)
 	rt.world.SetBodyAngularDamping(bodyID, pb.AngularDamping)
@@ -215,7 +215,7 @@ func (rt *Runtime) applyBodyParamsInPlace(bodyID box2d.BodyID, pb component.Phys
 }
 
 // setBodyEnabled enables or disables the body only when the state actually changes.
-func (rt *Runtime) setBodyEnabled(bodyID box2d.BodyID, enabled bool) {
+func (rt *runtime) setBodyEnabled(bodyID box2d.BodyID, enabled bool) {
 	switch {
 	case enabled && !rt.world.IsBodyEnabled(bodyID):
 		rt.world.EnableBody(bodyID)
@@ -225,7 +225,7 @@ func (rt *Runtime) setBodyEnabled(bodyID box2d.BodyID, enabled bool) {
 }
 
 // setFixedRotation toggles the angular-Z motion lock, preserving the linear locks.
-func (rt *Runtime) setFixedRotation(bodyID box2d.BodyID, flag bool) {
+func (rt *runtime) setFixedRotation(bodyID box2d.BodyID, flag bool) {
 	locks := rt.world.BodyMotionLocks(bodyID)
 	locks.AngularZ = flag
 	rt.world.SetBodyMotionLocks(bodyID, locks)
@@ -233,7 +233,7 @@ func (rt *Runtime) setFixedRotation(bodyID box2d.BodyID, flag bool) {
 
 // applyMutableShapeFixtures updates friction, restitution, density, and filter per shape index in
 // place for pre-validated shapes whose structure matches prev.
-func (rt *Runtime) applyMutableShapeFixtures(tb *trackedBody, prev, live shapeSlice) {
+func (rt *runtime) applyMutableShapeFixtures(tb *trackedBody, prev, live shapeSlice) {
 	slots := tb.shapes
 
 	var densityTouched bool

@@ -1,4 +1,4 @@
-package internal
+package physics2d
 
 import (
 	"cmp"
@@ -29,10 +29,10 @@ func queryFilterBits(f *query.Filter) (uint64, uint64, bool) {
 // skipped by returning -1 when includeSensors is false, and every other hit records itself and
 // returns its fraction so Box2D clips the remaining traversal.
 //
-// One instance lives on Runtime (castScratch) rather than on the stack because Box2D takes the
+// One instance lives on runtime (castScratch) rather than on the stack because Box2D takes the
 // callback context as `any`. Callers save and restore it so nested queries remain safe.
 type castHit struct {
-	rt             *Runtime
+	rt             *runtime
 	includeSensors bool
 	result         query.RaycastResult
 }
@@ -62,14 +62,14 @@ func castCallback(shapeID box2d.ShapeID, point, normal box2d.Vec2, fraction floa
 }
 
 // overlapCollector gathers shapes reported by World.OverlapShape using a package-level callback
-// and Runtime-owned context to avoid per-call closure allocations.
+// and runtime-owned context to avoid per-call closure allocations.
 type overlapCollector struct {
-	rt             *Runtime
+	rt             *runtime
 	includeSensors bool
 	hits           []query.AABBOverlapHit
 }
 
-// overlapCallback implements box2d.OverlapResultFcn for Runtime.OverlapAABB.
+// overlapCallback implements box2d.OverlapResultFcn for runtime.overlapAABB.
 func overlapCallback(shapeID box2d.ShapeID, ctx any) bool {
 	c, ok := ctx.(*overlapCollector)
 	if !ok {
@@ -86,10 +86,10 @@ func overlapCallback(shapeID box2d.ShapeID, ctx any) bool {
 	return true
 }
 
-// Raycast returns the closest fixture hit along [req.Origin, req.End], or Hit=false.
-// A zero-length segment (Origin == End) or nil world always returns no hit.
-func (rt *Runtime) Raycast(req query.RaycastRequest) query.RaycastResult {
-	if rt.world == nil {
+// raycast returns the closest fixture hit along [req.Origin, req.End], or Hit=false.
+// A zero-length segment (Origin == End), nil runtime, or nil world always returns no hit.
+func (rt *runtime) raycast(req query.RaycastRequest) query.RaycastResult {
+	if rt == nil || rt.world == nil {
 		return query.RaycastResult{}
 	}
 
@@ -113,10 +113,11 @@ func (rt *Runtime) Raycast(req query.RaycastRequest) query.RaycastResult {
 	return result
 }
 
-// OverlapAABB returns distinct (Entity, ShapeIndex) pairs overlapping the query AABB,
-// sorted by (Entity, ShapeIndex). A zero-area AABB or nil world always returns no hits.
-func (rt *Runtime) OverlapAABB(req query.AABBOverlapRequest) query.AABBOverlapResult {
-	if rt.world == nil {
+// overlapAABB returns distinct (Entity, ShapeIndex) pairs overlapping the query AABB,
+// sorted by (Entity, ShapeIndex). A zero-area AABB, nil runtime, or nil world always returns no
+// hits.
+func (rt *runtime) overlapAABB(req query.AABBOverlapRequest) query.AABBOverlapResult {
+	if rt == nil || rt.world == nil {
 		return query.AABBOverlapResult{}
 	}
 
@@ -176,10 +177,10 @@ func (rt *Runtime) OverlapAABB(req query.AABBOverlapRequest) query.AABBOverlapRe
 	return query.AABBOverlapResult{Hits: hits}
 }
 
-// CircleSweep sweeps a circle along Start->End and returns the earliest TOI hit.
-// A zero-radius, zero-length sweep, or nil world always returns no hit.
-func (rt *Runtime) CircleSweep(req query.CircleSweepRequest) query.CircleSweepResult {
-	if rt.world == nil {
+// circleSweep sweeps a circle along Start->End and returns the earliest TOI hit.
+// A zero-radius, zero-length sweep, nil runtime, or nil world always returns no hit.
+func (rt *runtime) circleSweep(req query.CircleSweepRequest) query.CircleSweepResult {
+	if rt == nil || rt.world == nil {
 		return query.CircleSweepResult{}
 	}
 

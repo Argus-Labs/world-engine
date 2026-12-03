@@ -247,7 +247,7 @@ func ContainsPoint(physics *physics2d.Plugin, id cardinal.EntityID, p box2d.Vec2
 ### Userdata encoding
 
 The plugin stuffs identity into Box2D userdata (see
-[internal/create.go](internal/create.go)):
+[create.go](create.go)):
 
 - **Body userdata** = the full 64-bit entity ID: `cardinal.EntityID(w.BodyUserData(bodyID))`.
   Do not narrow it to `uint32`, which drops the generation.

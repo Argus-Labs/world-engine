@@ -1,4 +1,4 @@
-package internal
+package physics2d
 
 import (
 	"github.com/argus-labs/world-engine/pkg/box2d"
@@ -17,7 +17,7 @@ import (
 // Awake is mirrored back on change so the component tracks solver sleep state instead of freezing
 // at its creation value. Disabled bodies are skipped because IsBodyAwake reads false for them due
 // to disablement rather than sleep.
-func (rt *Runtime) writeback(bodies bodyQuery) {
+func (rt *runtime) writeback(bodies bodyQuery) {
 	if rt.world == nil {
 		return
 	}

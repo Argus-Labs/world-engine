@@ -1,4 +1,4 @@
-package internal
+package physics2d
 
 import (
 	"fmt"
@@ -95,7 +95,7 @@ func TestReconcileErrorDoesNotSkipLaterEntities(t *testing.T) {
 	t.Parallel()
 
 	gravity := component.Vec2{}
-	rt := NewRuntime(gravity, defaultFixedDT, defaultSubStepCount, 0)
+	rt := newRuntime(gravity, defaultFixedDT, defaultSubStepCount, 0)
 	pendingTransformA := component.Transform2D{Position: component.Vec2{X: 50, Y: 7}}
 	pendingVelocityA := component.Velocity2D{Linear: component.Vec2{X: 3, Y: 0}}
 
@@ -181,7 +181,7 @@ func TestReconcileContinuesPastMultipleErrors(t *testing.T) {
 	t.Parallel()
 
 	gravity := component.Vec2{}
-	rt := NewRuntime(gravity, defaultFixedDT, defaultSubStepCount, 0)
+	rt := newRuntime(gravity, defaultFixedDT, defaultSubStepCount, 0)
 
 	initial := []physicsEntry{
 		{entityID: 1, transform: component.Transform2D{Position: component.Vec2{X: 0, Y: 0}},
@@ -227,7 +227,7 @@ func TestReconcileCreatePathErrorIncludesEntityID(t *testing.T) {
 	t.Parallel()
 
 	gravity := component.Vec2{}
-	rt := NewRuntime(gravity, defaultFixedDT, defaultSubStepCount, 0)
+	rt := newRuntime(gravity, defaultFixedDT, defaultSubStepCount, 0)
 
 	require.NoError(t, rt.fullRebuildFromECS([]physicsEntry{
 		{entityID: 1, transform: component.Transform2D{Position: component.Vec2{X: 0, Y: 0}},
@@ -257,7 +257,7 @@ func TestReconcileFailureFreezesECSWhileBodyFalls(t *testing.T) {
 	t.Parallel()
 
 	gravity := component.Vec2{X: 0, Y: -10}
-	rt := NewRuntime(gravity, defaultFixedDT, defaultSubStepCount, 0)
+	rt := newRuntime(gravity, defaultFixedDT, defaultSubStepCount, 0)
 
 	var h physicsTestHandles
 
@@ -314,7 +314,7 @@ func TestReconcileFailureRetainsInvalidMotion(t *testing.T) {
 	t.Parallel()
 
 	gravity := component.Vec2{X: 0, Y: -10}
-	rt := NewRuntime(gravity, defaultFixedDT, defaultSubStepCount, 0)
+	rt := newRuntime(gravity, defaultFixedDT, defaultSubStepCount, 0)
 
 	var h physicsTestHandles
 
@@ -364,7 +364,7 @@ func TestReconcileFailedClearedByRebuildAndReset(t *testing.T) {
 	t.Parallel()
 
 	gravity := component.Vec2{X: 0, Y: -10}
-	rt := NewRuntime(gravity, defaultFixedDT, defaultSubStepCount, 0)
+	rt := newRuntime(gravity, defaultFixedDT, defaultSubStepCount, 0)
 
 	var h physicsTestHandles
 
@@ -397,7 +397,7 @@ func TestReconcileFailedClearedByRebuildAndReset(t *testing.T) {
 		require.Error(t, rt.reconcileFromECS(h.entries(idA)))
 		_, failed = rt.reconcileFailed[idA]
 		require.True(t, failed, "A should be in reconcileFailed again after the second failure")
-		rt.Reset()
+		rt.reset()
 		require.Empty(t, rt.reconcileFailed, "reconcileFailed should be cleared by Reset")
 
 		h.pb.Set(idA, boxBody())
@@ -416,7 +416,7 @@ func TestReconcileFailedRetainedOnDuplicateIDReturn(t *testing.T) {
 	t.Parallel()
 
 	gravity := component.Vec2{}
-	rt := NewRuntime(gravity, defaultFixedDT, defaultSubStepCount, 0)
+	rt := newRuntime(gravity, defaultFixedDT, defaultSubStepCount, 0)
 
 	require.NoError(t, rt.fullRebuildFromECS([]physicsEntry{
 		{entityID: 1, transform: component.Transform2D{Position: component.Vec2{X: 0, Y: 0}},
@@ -450,7 +450,7 @@ func TestReconcileFailedRetainedOnDuplicateIDReturn(t *testing.T) {
 func TestManualTransitionAlwaysZeroesBox2DVelocity(t *testing.T) {
 	t.Parallel()
 
-	rt := NewRuntime(component.Vec2{}, defaultFixedDT, defaultSubStepCount, 0)
+	rt := newRuntime(component.Vec2{}, defaultFixedDT, defaultSubStepCount, 0)
 	id := cardinal.EntityID(1)
 
 	require.NoError(t, rt.fullRebuildFromECS([]physicsEntry{
@@ -509,7 +509,7 @@ func TestManualAndStaticTransitionRestoreDriftedPose(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			rt := NewRuntime(component.Vec2{X: 0, Y: -10}, defaultFixedDT, defaultSubStepCount, 0)
+			rt := newRuntime(component.Vec2{X: 0, Y: -10}, defaultFixedDT, defaultSubStepCount, 0)
 			id := cardinal.EntityID(1)
 			startTransform := component.Transform2D{
 				Position: component.Vec2{X: 0, Y: 10},

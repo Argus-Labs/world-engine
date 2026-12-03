@@ -16,7 +16,7 @@ type FixtureFilterBits struct {
 
 // ContactEventPayload is shared data for all flushed contact/trigger events.
 // Entity/fixture ordering and how filter/manifold fields are filled can differ between a
-// normal step (live Box2D events) and recovery after a world rebuild; see internal/contacts.go.
+// normal step (live Box2D events) and recovery after a world rebuild; see the plugin's contacts.go.
 type ContactEventPayload struct {
 	FilterA     FixtureFilterBits `json:"filter_a"`
 	FilterB     FixtureFilterBits `json:"filter_b"`

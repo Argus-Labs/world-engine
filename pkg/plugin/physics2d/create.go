@@ -1,4 +1,4 @@
-package internal
+package physics2d
 
 import (
 	"errors"
@@ -48,7 +48,7 @@ func effectiveBox2DVelocity(pb component.PhysicsBody2D, vel component.Velocity2D
 // createBodyWithCollider validates e, creates its Box2D body, attaches all collider shapes, and
 // records the trackedBody entry. If shape attachment fails, the newly created body is destroyed
 // and rt.bodies is left unchanged.
-func (rt *Runtime) createBodyWithCollider(e physicsEntry) error {
+func (rt *runtime) createBodyWithCollider(e physicsEntry) error {
 	if rt.world == nil {
 		return errors.New("world does not exist")
 	}
@@ -97,7 +97,7 @@ func (rt *Runtime) createBodyWithCollider(e physicsEntry) error {
 }
 
 // attachColliderFixtures attaches all pre-validated shapes in shapes to tb's body.
-func (rt *Runtime) attachColliderFixtures(tb *trackedBody, shapes shapeSlice) error {
+func (rt *runtime) attachColliderFixtures(tb *trackedBody, shapes shapeSlice) error {
 	for i, sh := range shapes {
 		if err := rt.attachShape(tb, i, sh); err != nil {
 			return fmt.Errorf("shapes[%d]: %w", i, err)
@@ -153,7 +153,7 @@ func (tb *trackedBody) registerShape(shapeIndex int, sid box2d.ShapeID) {
 // attachShape dispatches to the Box2D shape constructor matching sh.ShapeType.
 //
 //nolint:funlen // Keep all shape types in one function.
-func (rt *Runtime) attachShape(
+func (rt *runtime) attachShape(
 	tb *trackedBody,
 	shapeIndex int,
 	sh component.ColliderShape,
@@ -260,7 +260,7 @@ func shapePointToBodySpace(p, offset component.Vec2, localRot float64) component
 
 // destroyAllShapes destroys every chain and non-chain shape on tb's body, then recomputes mass.
 // Chains are destroyed first so their segment shapes are freed before enumerating remaining shapes.
-func (rt *Runtime) destroyAllShapes(tb *trackedBody) {
+func (rt *runtime) destroyAllShapes(tb *trackedBody) {
 	for _, chainID := range tb.chains {
 		rt.world.DestroyChain(chainID)
 	}

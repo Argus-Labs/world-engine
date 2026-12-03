@@ -1,4 +1,4 @@
-package internal
+package physics2d
 
 import (
 	"cmp"
@@ -38,7 +38,7 @@ type contactEvent struct {
 // [sorted pendingEndEvents, contact begins, contact ends, sensor begins, sensor ends].
 // After flushing step events, sustained overlaps are refreshed from live contacts so filter bits
 // stay aligned if filters change while a pair remains touching.
-func (rt *Runtime) stepAndFlush(h *Handles, ac *component.ActiveContacts) {
+func (rt *runtime) stepAndFlush(h *pluginHandles, ac *component.ActiveContacts) {
 	if rt.world == nil {
 		return
 	}
@@ -72,7 +72,7 @@ func (rt *Runtime) stepAndFlush(h *Handles, ac *component.ActiveContacts) {
 // stepWorld advances Box2D by fixedDT with subStepCount sub-steps. On the first step after a
 // rebuild it wakes every body in activeContacts (in EntityID order), clears needsRebuildDiff,
 // and returns true.
-func (rt *Runtime) stepWorld() bool {
+func (rt *runtime) stepWorld() bool {
 	if rt.world == nil {
 		return false
 	}
@@ -95,7 +95,7 @@ func (rt *Runtime) stepWorld() bool {
 // Wake order is sorted by EntityID, never map order: waking appends each restored sleeper to the
 // awake set at the next free localIndex, which fixes move-array order, contact creation order,
 // and constraint colouring. Sorting guarantees bit-for-bit determinism across repeated restores.
-func (rt *Runtime) wakePersistedContactEntities() {
+func (rt *runtime) wakePersistedContactEntities() {
 	if len(rt.activeContacts) == 0 {
 		return
 	}
@@ -120,7 +120,7 @@ func (rt *Runtime) wakePersistedContactEntities() {
 // flushStepContacts emits synthesized reconcile ends followed directly by Box2D's contact and
 // sensor events in order [sorted pendingEndEvents, contact begins, contact ends, sensor begins,
 // sensor ends], updating rt.activeContacts as it goes. Reports whether activeContacts changed.
-func (rt *Runtime) flushStepContacts(h *Handles) bool {
+func (rt *runtime) flushStepContacts(h *pluginHandles) bool {
 	if rt.activeContacts == nil {
 		rt.activeContacts = make(map[contactPairKey]contactPairInfo)
 	}
@@ -194,7 +194,7 @@ func (rt *Runtime) flushStepContacts(h *Handles) bool {
 }
 
 // recordAndEmit updates activeContacts for ce and emits the corresponding Cardinal system event.
-func (rt *Runtime) recordAndEmit(h *Handles, ce contactEvent) {
+func (rt *runtime) recordAndEmit(h *pluginHandles, ce contactEvent) {
 	key := normalizeContactPairKey(ce.EntityA, ce.ShapeIndexA, ce.EntityB, ce.ShapeIndexB)
 	switch ce.kind {
 	case contactLifecycleBegin:
@@ -209,7 +209,7 @@ func (rt *Runtime) recordAndEmit(h *Handles, ce contactEvent) {
 // diffActiveContactsAfterRebuild walks the live contact list and diffs against the persisted
 // activeContacts map, emitting Begin for new overlaps and End for contacts that no longer exist.
 // Events are sorted for deterministic ordering. Reports whether activeContacts changed.
-func (rt *Runtime) diffActiveContactsAfterRebuild(h *Handles) bool {
+func (rt *runtime) diffActiveContactsAfterRebuild(h *pluginHandles) bool {
 	liveContacts := rt.liveContacts()
 	rt.gatherLiveContactsInto(liveContacts)
 
@@ -250,7 +250,7 @@ func (rt *Runtime) diffActiveContactsAfterRebuild(h *Handles) bool {
 // queues a synthesized End event for each. Box2D end-touch events for destroyed shapes cannot be
 // resolved once drained, so synthesizing Ends from the persisted metadata ensures consumers that
 // latch state on Begin still receive a matching End.
-func (rt *Runtime) pruneActiveContactsInvolvingEntity(entityID cardinal.EntityID) {
+func (rt *runtime) pruneActiveContactsInvolvingEntity(entityID cardinal.EntityID) {
 	if len(rt.activeContacts) == 0 {
 		return
 	}
@@ -265,7 +265,7 @@ func (rt *Runtime) pruneActiveContactsInvolvingEntity(entityID cardinal.EntityID
 
 // loadActiveContactsFromComponent populates the in-memory working map from the persisted ECS
 // component.
-func (rt *Runtime) loadActiveContactsFromComponent(ac *component.ActiveContacts) {
+func (rt *runtime) loadActiveContactsFromComponent(ac *component.ActiveContacts) {
 	rt.activeContacts = make(map[contactPairKey]contactPairInfo, len(ac.Pairs))
 	for i := range ac.Pairs {
 		p := &ac.Pairs[i]
@@ -293,7 +293,7 @@ func (rt *Runtime) loadActiveContactsFromComponent(ac *component.ActiveContacts)
 
 // activeContactsToComponent converts the working map to the ECS component format (sorted slice
 // for deterministic snapshots).
-func (rt *Runtime) activeContactsToComponent() component.ActiveContacts {
+func (rt *runtime) activeContactsToComponent() component.ActiveContacts {
 	if rt.activeContacts == nil {
 		return component.ActiveContacts{}
 	}
@@ -332,7 +332,7 @@ func (rt *Runtime) activeContactsToComponent() component.ActiveContacts {
 // Body iteration order is rt.bodies map order, which is deliberate: World.BodyContactData fills
 // ShapeIDA/ShapeIDB and the manifold from the contact record itself, so both endpoints produce a
 // byte-identical contactPairInfo, and every consumer is order-free (keyed lookup or total sort).
-func (rt *Runtime) gatherLiveContactsInto(dst map[contactPairKey]contactPairInfo) {
+func (rt *runtime) gatherLiveContactsInto(dst map[contactPairKey]contactPairInfo) {
 	clear(dst)
 
 	bw := rt.world
@@ -358,7 +358,7 @@ func (rt *Runtime) gatherLiveContactsInto(dst map[contactPairKey]contactPairInfo
 }
 
 // liveContacts returns the reusable live-contacts gather map.
-func (rt *Runtime) liveContacts() map[contactPairKey]contactPairInfo {
+func (rt *runtime) liveContacts() map[contactPairKey]contactPairInfo {
 	if rt.liveContactsScratch == nil {
 		rt.liveContactsScratch = make(map[contactPairKey]contactPairInfo)
 	}
@@ -367,7 +367,7 @@ func (rt *Runtime) liveContacts() map[contactPairKey]contactPairInfo {
 }
 
 // beginContactGather advances the epoch stamp used by markContactSeen.
-func (rt *Runtime) beginContactGather() {
+func (rt *runtime) beginContactGather() {
 	rt.gatherEpoch++
 	if rt.gatherEpoch == 0 {
 		clear(rt.seenContactsScratch)
@@ -377,7 +377,7 @@ func (rt *Runtime) beginContactGather() {
 
 // markContactSeen reports whether id was already folded into the current gather and stamps it if
 // not, discarding the second endpoint before it pays for two shapeIdentity resolutions.
-func (rt *Runtime) markContactSeen(id box2d.ContactID) bool {
+func (rt *runtime) markContactSeen(id box2d.ContactID) bool {
 	index := int(box2d.PackContactID(id)[0])
 	if index >= len(rt.seenContactsScratch) {
 		rt.seenContactsScratch = append(rt.seenContactsScratch,
@@ -394,7 +394,7 @@ func (rt *Runtime) markContactSeen(id box2d.ContactID) bool {
 }
 
 // collectBodyContacts normalizes and records one body's touching contact data into result.
-func (rt *Runtime) collectBodyContacts(contacts []box2d.ContactData, result map[contactPairKey]contactPairInfo) {
+func (rt *runtime) collectBodyContacts(contacts []box2d.ContactData, result map[contactPairKey]contactPairInfo) {
 	bw := rt.world
 
 	for j := range contacts {
@@ -444,7 +444,7 @@ func (rt *Runtime) collectBodyContacts(contacts []box2d.ContactData, result map[
 
 // refreshActiveContactsFromLive overwrites each activeContacts entry that still exists in live
 // contacts with the latest filter/sensor snapshot. Reports whether persisted fields changed.
-func (rt *Runtime) refreshActiveContactsFromLive() bool {
+func (rt *runtime) refreshActiveContactsFromLive() bool {
 	if rt.world == nil || len(rt.activeContacts) == 0 {
 		return false
 	}
@@ -470,7 +470,7 @@ func (rt *Runtime) refreshActiveContactsFromLive() bool {
 }
 
 // makeShapeContactEvent fills entity/shape identity, sensor flag, and filter bits for a shape pair.
-func (rt *Runtime) makeShapeContactEvent(
+func (rt *runtime) makeShapeContactEvent(
 	kind contactLifecycleKind,
 	sidA, sidB box2d.ShapeID,
 ) contactEvent {
@@ -505,7 +505,7 @@ func applyManifold(ev *contactEvent, m *box2d.Manifold) {
 
 // shapeIdentity resolves a Box2D shape ID to its (entity, collider shape index) pair via the
 // body/shape user data written at creation time.
-func (rt *Runtime) shapeIdentity(sid box2d.ShapeID) (cardinal.EntityID, int) {
+func (rt *runtime) shapeIdentity(sid box2d.ShapeID) (cardinal.EntityID, int) {
 	bw := rt.world
 	bodyID := bw.ShapeBody(sid)
 	entityID := cardinal.EntityID(bw.BodyUserData(bodyID))
@@ -607,7 +607,7 @@ func compareContactPairEndpoints(
 }
 
 // emitContact emits ev as the contact or trigger system event matching its kind and sensor flag.
-func (h *Handles) emitContact(ev contactEvent) {
+func (h *pluginHandles) emitContact(ev contactEvent) {
 	switch {
 	case ev.isSensor && ev.kind == contactLifecycleBegin:
 		h.TriggerBegin.Emit(event.TriggerBeginEvent{ContactEventPayload: ev.ContactEventPayload})

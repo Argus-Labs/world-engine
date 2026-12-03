@@ -1,4 +1,4 @@
-package internal
+package physics2d
 
 import (
 	"errors"
@@ -9,9 +9,9 @@ import (
 	"github.com/rotisserie/eris"
 )
 
-// Handles carries the registered Cardinal component and system-event handles the physics systems
-// use. Plugin.Register builds it once, so the systems never look a type up by name per tick.
-type Handles struct {
+// pluginHandles carries the registered Cardinal component and system-event handles the physics
+// systems use. Plugin.Register builds it once, so the systems never look a type up by name per tick.
+type pluginHandles struct {
 	Transform      cardinal.Component[component.Transform2D]
 	Velocity       cardinal.Component[component.Velocity2D]
 	Body           cardinal.Component[component.PhysicsBody2D]
@@ -30,14 +30,14 @@ type bodyQuery = cardinal.TripleQuery[component.Transform2D, component.Velocity2
 // singletonQuery matches the plugin singleton (ActiveContacts) exactly.
 type singletonQuery = cardinal.PairQuery[component.PhysicsSingletonTag, component.ActiveContacts]
 
-// systemQueries holds the queries both physics systems build once from Handles.
+// systemQueries holds the queries both physics systems build once from pluginHandles.
 type systemQueries struct {
-	handles   Handles
+	handles   pluginHandles
 	bodies    bodyQuery
 	singleton singletonQuery
 }
 
-func newSystemQueries(h Handles) systemQueries {
+func newSystemQueries(h pluginHandles) systemQueries {
 	return systemQueries{
 		handles:   h,
 		bodies:    cardinal.Query3(h.Transform, h.Velocity, h.Body),
@@ -45,20 +45,15 @@ func newSystemQueries(h Handles) systemQueries {
 	}
 }
 
-// InitSystem runs once at world init: ensures the plugin singleton exists and builds the Box2D
+// initSystem runs once at world init: ensures the plugin singleton exists and builds the Box2D
 // world from current ECS entities.
-type InitSystem struct {
-	rt *Runtime
+type initSystem struct {
+	rt *runtime
 	q  systemQueries
 }
 
-// NewInitSystem returns the Init-phase system bound to rt and h.
-func NewInitSystem(rt *Runtime, h Handles) *InitSystem {
-	return &InitSystem{rt: rt, q: newSystemQueries(h)}
-}
-
 // Run creates the singleton entity (if absent) and rebuilds the Box2D world from ECS.
-func (s *InitSystem) Run(w *cardinal.World) {
+func (s *initSystem) Run(w *cardinal.World) {
 	rt := s.rt
 
 	s.q.ensurePhysicsSingleton(w)
@@ -69,23 +64,18 @@ func (s *InitSystem) Run(w *cardinal.World) {
 	}
 }
 
-// PipelineSystem runs the full physics pipeline atomically on PreUpdate:
+// pipelineSystem runs the full physics pipeline atomically on PreUpdate:
 // reconcile -> step + flush contacts -> writeback.
 // Combining all three phases into one system guarantees the scheduler cannot interleave game
 // logic between them, while contact/trigger system events stay visible for the rest of the tick.
-type PipelineSystem struct {
-	rt *Runtime
+type pipelineSystem struct {
+	rt *runtime
 	q  systemQueries
-}
-
-// NewPipelineSystem returns the atomic PreUpdate physics pipeline bound to rt and h.
-func NewPipelineSystem(rt *Runtime, h Handles) *PipelineSystem {
-	return &PipelineSystem{rt: rt, q: newSystemQueries(h)}
 }
 
 // Run reconciles ECS into Box2D (or rebuilds after Reset), steps the simulation, flushes contact
 // and trigger system events, persists ActiveContacts if dirty, and writes poses/velocities back.
-func (s *PipelineSystem) Run(w *cardinal.World) {
+func (s *pipelineSystem) Run(w *cardinal.World) {
 	rt := s.rt
 
 	activeContacts := s.q.ensurePhysicsSingleton(w)
@@ -138,7 +128,7 @@ func (q systemQueries) ensurePhysicsSingleton(w *cardinal.World) *component.Acti
 // Each entry is a value copy of the components, but PhysicsBody2D.Shapes still shares its backing
 // array with ECS storage. Entries are read-only and live for this tick only; the shadow takes its
 // own deep copy (newShadowState).
-func (rt *Runtime) gatherEntries(bodies bodyQuery) []physicsEntry {
+func (rt *runtime) gatherEntries(bodies bodyQuery) []physicsEntry {
 	entries := rt.entriesScratch[:0]
 
 	for eid, row := range bodies.All() {

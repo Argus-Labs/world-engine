@@ -26,7 +26,6 @@ import (
 	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 	physicevent "github.com/argus-labs/world-engine/pkg/plugin/physics2d/event"
-	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/internal"
 	physicsquery "github.com/argus-labs/world-engine/pkg/plugin/physics2d/query"
 	"github.com/rotisserie/eris"
 )
@@ -134,7 +133,7 @@ type Config struct {
 // Multiple Plugin instances in one process simulate fully independently.
 type Plugin struct {
 	config Config
-	rt     *internal.Runtime
+	rt     *runtime
 }
 
 var _ cardinal.Plugin = (*Plugin)(nil)
@@ -158,11 +157,11 @@ func (p *Plugin) Register(w *cardinal.World) {
 	}
 
 	fixedDT := 1.0 / tickRate
-	rt := internal.NewRuntime(p.config.Gravity, fixedDT, p.config.SubStepCount, p.config.Workers)
+	rt := newRuntime(p.config.Gravity, fixedDT, p.config.SubStepCount, p.config.Workers)
 
 	// The pipeline emits the four contact/trigger events each tick; registering them here is what
 	// lets readers bind World.SystemEvent handles to them.
-	handles := internal.Handles{
+	handles := pluginHandles{
 		Transform:      w.RegisterComponent[component.Transform2D](),
 		Velocity:       w.RegisterComponent[component.Velocity2D](),
 		Body:           w.RegisterComponent[component.PhysicsBody2D](),
@@ -173,8 +172,8 @@ func (p *Plugin) Register(w *cardinal.World) {
 		TriggerBegin:   w.RegisterSystemEvent[physicevent.TriggerBeginEvent](),
 		TriggerEnd:     w.RegisterSystemEvent[physicevent.TriggerEndEvent](),
 	}
-	w.RegisterSystem(internal.NewInitSystem(rt, handles), cardinal.WithPhase(cardinal.Init))
-	w.RegisterSystem(internal.NewPipelineSystem(rt, handles), cardinal.WithPhase(cardinal.PreUpdate))
+	w.RegisterSystem(&initSystem{rt: rt, q: newSystemQueries(handles)}, cardinal.WithPhase(cardinal.Init))
+	w.RegisterSystem(&pipelineSystem{rt: rt, q: newSystemQueries(handles)}, cardinal.WithPhase(cardinal.PreUpdate))
 
 	// Assigned last: a registration that panics above (for example a component name clash) leaves
 	// the instance unregistered, so it can still be registered on another world.
@@ -217,7 +216,7 @@ func (p *Plugin) Engine() *box2d.World {
 		return nil
 	}
 
-	return p.rt.Engine()
+	return p.rt.world
 }
 
 // BodyID returns the Box2D body id backing entityID, and whether the entity currently has one.
@@ -228,11 +227,16 @@ func (p *Plugin) Engine() *box2d.World {
 // reconcile, which may destroy and recreate the body. Look it up again each tick instead of
 // caching it.
 func (p *Plugin) BodyID(entityID cardinal.EntityID) (box2d.BodyID, bool) {
-	if p.rt == nil {
+	if p.rt == nil || p.rt.world == nil {
 		return box2d.BodyID{}, false
 	}
 
-	return p.rt.BodyIDOf(entityID)
+	tb, ok := p.rt.bodies[entityID]
+	if !ok {
+		return box2d.BodyID{}, false
+	}
+
+	return tb.bodyID, true
 }
 
 // ShapeIDs returns a copy of the Box2D shape ids backing entityID, indexed by collider slot
@@ -243,11 +247,19 @@ func (p *Plugin) BodyID(entityID cardinal.EntityID) (box2d.BodyID, bool) {
 // It reports false under the same conditions as BodyID, and the ids carry the same lifetime:
 // valid only until the next tick's reconcile.
 func (p *Plugin) ShapeIDs(entityID cardinal.EntityID) ([]box2d.ShapeID, bool) {
-	if p.rt == nil {
+	if p.rt == nil || p.rt.world == nil {
 		return nil, false
 	}
 
-	return p.rt.ShapeIDsOf(entityID)
+	tb, ok := p.rt.bodies[entityID]
+	if !ok {
+		return nil, false
+	}
+
+	out := make([]box2d.ShapeID, len(tb.shapes))
+	copy(out, tb.shapes)
+
+	return out, true
 }
 
 // Reset drops all derived physics simulation state (no world, no bodies, empty maps).
@@ -255,11 +267,9 @@ func (p *Plugin) ShapeIDs(entityID cardinal.EntityID) ([]box2d.ShapeID, bool) {
 // entities without stepping the simulation.
 // It is a no-op on a plugin that has not been registered yet.
 func (p *Plugin) Reset() {
-	if p.rt == nil {
-		return
+	if p.rt != nil {
+		p.rt.reset()
 	}
-
-	p.rt.Reset()
 }
 
 // Raycast casts a ray along the segment from req.Origin to req.End and returns the closest hit.
@@ -267,27 +277,15 @@ func (p *Plugin) Reset() {
 // Hit=false. When Filter is nil, all category/mask pairs match and sensors are skipped (same as
 // Filter{CategoryBits: ^uint64(0), MaskBits: ^uint64(0), IncludeSensors: false}).
 func (p *Plugin) Raycast(req RaycastRequest) RaycastResult {
-	if p.rt == nil {
-		return RaycastResult{}
-	}
-
-	return p.rt.Raycast(req)
+	return p.rt.raycast(req)
 }
 
 // OverlapAABB returns distinct (entity, shape index) pairs whose shapes overlap the world-space AABB.
 func (p *Plugin) OverlapAABB(req AABBOverlapRequest) AABBOverlapResult {
-	if p.rt == nil {
-		return AABBOverlapResult{}
-	}
-
-	return p.rt.OverlapAABB(req)
+	return p.rt.overlapAABB(req)
 }
 
 // CircleSweep sweeps a circle from req.Start to req.End and returns the earliest TOI hit along that segment.
 func (p *Plugin) CircleSweep(req CircleSweepRequest) CircleSweepResult {
-	if p.rt == nil {
-		return CircleSweepResult{}
-	}
-
-	return p.rt.CircleSweep(req)
+	return p.rt.circleSweep(req)
 }

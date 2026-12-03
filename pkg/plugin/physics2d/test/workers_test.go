@@ -2,8 +2,8 @@ package physics2d_test
 
 // Config.Workers coverage for the physics2d wrapper. Before this file no test
 // set Config.Workers at all, so a wrapper regression that dropped or
-// mis-plumbed the value into box2d.WorldDef.WorkerCount (internal/runtime.go,
-// internal/rebuild.go) was invisible.
+// mis-plumbed the value into box2d.WorldDef.WorkerCount (runtime.go,
+// rebuild.go) was invisible.
 //
 //   - TestGoldenTraceWorkers replays every committed golden trace fixture
 //     with Workers=4 and requires the same results as the committed goldens

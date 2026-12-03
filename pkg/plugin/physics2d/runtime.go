@@ -1,4 +1,4 @@
-package internal
+package physics2d
 
 import (
 	"github.com/argus-labs/world-engine/pkg/box2d"
@@ -40,12 +40,12 @@ type contactPairInfo struct {
 	pointValid  bool
 }
 
-// Runtime owns derived physics state for one Cardinal world instance. ECS remains
+// runtime owns derived physics state for one Cardinal world instance. ECS remains
 // authoritative; this struct is disposable and rebuilt from components when needed.
 //
-// One Runtime belongs to exactly one physics2d.Plugin instance. The pure-Go Box2D backend is
+// One runtime belongs to exactly one physics2d.Plugin instance. The pure-Go Box2D backend is
 // per-instance state, so multiple live Runtimes in one process simulate independently.
-type Runtime struct {
+type runtime struct {
 	// world is the pure-Go Box2D world owned by this runtime. Nil until the first
 	// fullRebuildFromECS and after Reset.
 	world *box2d.World
@@ -133,9 +133,9 @@ const defaultFixedDT = 1.0 / 60.0
 // defaultSubStepCount is the solver sub-step count used when a non-positive subSteps is supplied.
 const defaultSubStepCount = 4
 
-// NewRuntime returns an empty runtime with the given simulation parameters. Non-positive fixedDT
+// newRuntime returns an empty runtime with the given simulation parameters. Non-positive fixedDT
 // or subSteps fall back to 60 Hz / 4 sub-steps. workers is clamped to [0, box2d.MaxWorkers].
-func NewRuntime(gravity component.Vec2, fixedDT float64, subSteps, workers int) *Runtime {
+func newRuntime(gravity component.Vec2, fixedDT float64, subSteps, workers int) *runtime {
 	if fixedDT <= 0 {
 		fixedDT = defaultFixedDT
 	}
@@ -154,7 +154,7 @@ func NewRuntime(gravity component.Vec2, fixedDT float64, subSteps, workers int) 
 		workers = box2d.MaxWorkers
 	}
 
-	return &Runtime{
+	return &runtime{
 		gravity:          gravity,
 		fixedDT:          fixedDT,
 		subStepCount:     subSteps,
@@ -165,10 +165,10 @@ func NewRuntime(gravity component.Vec2, fixedDT float64, subSteps, workers int) 
 	}
 }
 
-// Reset drops all derived physics state on this runtime, returning it to the state of a freshly
-// constructed Runtime. If a Box2D world exists, it is destroyed first. Simulation parameters
+// reset drops all derived physics state on this runtime, returning it to the state of a freshly
+// constructed runtime. If a Box2D world exists, it is destroyed first. Simulation parameters
 // (gravity, fixedDT, subStepCount, workers) are preserved.
-func (rt *Runtime) Reset() {
+func (rt *runtime) reset() {
 	if rt.world != nil {
 		rt.world.Destroy()
 		rt.world = nil
@@ -189,47 +189,10 @@ func (rt *Runtime) Reset() {
 	rt.gatherEpoch = 0
 }
 
-// Engine returns the underlying Box2D world, or nil when no world exists.
-func (rt *Runtime) Engine() *box2d.World {
-	return rt.world
-}
-
-// BodyIDOf returns the Box2D body ID tracked for entityID and whether one exists.
-func (rt *Runtime) BodyIDOf(entityID cardinal.EntityID) (box2d.BodyID, bool) {
-	if rt.world == nil {
-		return box2d.BodyID{}, false
-	}
-
-	tb, ok := rt.bodies[entityID]
-	if !ok {
-		return box2d.BodyID{}, false
-	}
-
-	return tb.bodyID, true
-}
-
-// ShapeIDsOf returns a copy of the per-collider-slot shape IDs tracked for entityID and whether
-// any exist. The copy keeps callers from mutating the runtime's own slice.
-func (rt *Runtime) ShapeIDsOf(entityID cardinal.EntityID) ([]box2d.ShapeID, bool) {
-	if rt.world == nil {
-		return nil, false
-	}
-
-	tb, ok := rt.bodies[entityID]
-	if !ok {
-		return nil, false
-	}
-
-	out := make([]box2d.ShapeID, len(tb.shapes))
-	copy(out, tb.shapes)
-
-	return out, true
-}
-
 // removeEntity destroys the Box2D body for entityID, removes its tracking entry, and prunes any
 // persisted active-contact pairs involving it (synthesizing pending End events when activeContacts
 // is populated). No-op if the entity is not tracked.
-func (rt *Runtime) removeEntity(entityID cardinal.EntityID) {
+func (rt *runtime) removeEntity(entityID cardinal.EntityID) {
 	tb, ok := rt.bodies[entityID]
 	if !ok {
 		return
