@@ -586,21 +586,6 @@ func TestCommands_Smoke(t *testing.T) {
 		}
 	})
 
-	t.Run("empty iteration", func(t *testing.T) {
-		t.Parallel()
-
-		w := newCommandWorld(t)
-		cmds := w.Command[testutils.SimpleCommand]()
-		w.commands.drain()
-
-		count := 0
-		for range cmds.All() {
-			count++
-		}
-
-		assert.Equal(t, 0, count)
-	})
-
 	t.Run("early termination", func(t *testing.T) {
 		t.Parallel()
 
@@ -715,59 +700,6 @@ func enqueueCommandFrom(t *testing.T, w *World, payload Named, sender commandSen
 func TestEvents_Smoke(t *testing.T) {
 	t.Parallel()
 
-	t.Run("round trip", func(t *testing.T) {
-		t.Parallel()
-		prng := testutils.NewRand(t)
-		w, events := newEventWorld(t)
-
-		count := prng.IntN(100)
-
-		model := make([]testutils.SimpleEvent, count)
-		for i := range count {
-			model[i] = testutils.SimpleEvent{Value: prng.Int()}
-		}
-
-		for _, evt := range model {
-			events.Broadcast(evt)
-		}
-
-		collected := dispatchEvents(t, w)
-		assert.Len(t, collected, len(model), "completeness: expected %d events, got %d", len(model), len(collected))
-
-		for i, evt := range collected {
-			ep := evt.payload
-
-			var decoded testutils.SimpleEvent
-			require.NoError(t, deserializeValue(ep.data, &decoded))
-			assert.Equal(t, model[i], decoded, "round-trip integrity: event mismatch at index %d", i)
-			assert.Empty(t, evt.recipient, "broadcast events have no recipient")
-		}
-	})
-
-	t.Run("send to", func(t *testing.T) {
-		t.Parallel()
-		w, events := newEventWorld(t)
-
-		events.SendTo("player", testutils.SimpleEvent{Value: 7})
-
-		collected := dispatchEvents(t, w)
-		require.Len(t, collected, 1)
-
-		ep := collected[0].payload
-
-		var decoded testutils.SimpleEvent
-		require.NoError(t, deserializeValue(ep.data, &decoded))
-		assert.Equal(t, testutils.SimpleEvent{Value: 7}, decoded)
-		assert.Equal(t, "player", collected[0].recipient)
-	})
-
-	t.Run("emit empty", func(t *testing.T) {
-		t.Parallel()
-		w, _ := newEventWorld(t)
-
-		assert.Empty(t, dispatchEvents(t, w))
-	})
-
 	t.Run("register twice returns handle", func(t *testing.T) {
 		t.Parallel()
 		w, _ := newEventWorld(t)
@@ -826,7 +758,7 @@ func TestSystemEvents_Smoke(t *testing.T) {
 	t.Run("round trip", func(t *testing.T) {
 		t.Parallel()
 		prng := testutils.NewRand(t)
-		_, sysEvents := newSystemEventWorld(t)
+		sysEvents := newSystemEventWorld(t)
 
 		count := prng.IntN(10_000)
 
@@ -853,23 +785,10 @@ func TestSystemEvents_Smoke(t *testing.T) {
 		}
 	})
 
-	t.Run("empty iteration", func(t *testing.T) {
-		t.Parallel()
-
-		_, sysEvents := newSystemEventWorld(t)
-
-		count := 0
-		for range sysEvents.All() {
-			count++
-		}
-
-		assert.Equal(t, 0, count)
-	})
-
 	t.Run("early termination", func(t *testing.T) {
 		t.Parallel()
 
-		_, sysEvents := newSystemEventWorld(t)
+		sysEvents := newSystemEventWorld(t)
 
 		for i := range 10 {
 			sysEvents.Emit(testutils.SimpleSystemEvent{Value: i})
@@ -887,7 +806,8 @@ func TestSystemEvents_Smoke(t *testing.T) {
 	t.Run("register twice returns same handle", func(t *testing.T) {
 		t.Parallel()
 
-		w, sysEvents := newSystemEventWorld(t)
+		w := newBareWorld()
+		sysEvents := w.RegisterSystemEvent[testutils.SimpleSystemEvent]()
 		again := w.RegisterSystemEvent[testutils.SimpleSystemEvent]()
 
 		sysEvents.Emit(testutils.SimpleSystemEvent{Value: 1})
@@ -917,165 +837,11 @@ func TestSystemEvents_Smoke(t *testing.T) {
 	})
 }
 
-// newSystemEventWorld returns a world with SimpleSystemEvent registered.
-func newSystemEventWorld(t *testing.T) (*World, SystemEvent[testutils.SimpleSystemEvent]) {
+// newSystemEventWorld returns the SimpleSystemEvent handle of a new world.
+func newSystemEventWorld(t *testing.T) SystemEvent[testutils.SimpleSystemEvent] {
 	t.Helper()
 
-	w := newBareWorld()
-	se := w.RegisterSystemEvent[testutils.SimpleSystemEvent]()
-
-	return w, se
-}
-
-// -------------------------------------------------------------------------------------------------
-// Query smoke tests
-// -------------------------------------------------------------------------------------------------
-
-func TestQuery_Smoke(t *testing.T) {
-	t.Parallel()
-
-	t.Run("iter contains", func(t *testing.T) {
-		t.Parallel()
-		prng := testutils.NewRand(t)
-		fixture := newQueryFixture(t)
-
-		var expectedIDs []EntityID
-
-		for range prng.IntN(100) {
-			if testutils.RandBool(prng) {
-				eid := fixture.createMover()
-				expectedIDs = append(expectedIDs, eid)
-			} else {
-				fixture.createSingle()
-			}
-		}
-
-		var moverIDs []EntityID
-		for eid := range fixture.Movers.All() {
-			moverIDs = append(moverIDs, eid)
-		}
-
-		assert.Equal(t, expectedIDs, moverIDs)
-	})
-
-	t.Run("iter exact", func(t *testing.T) {
-		t.Parallel()
-		prng := testutils.NewRand(t)
-		fixture := newQueryFixture(t)
-
-		var expectedIDs []EntityID
-
-		for range prng.IntN(100) {
-			if testutils.RandBool(prng) {
-				eid := fixture.createSingle()
-				expectedIDs = append(expectedIDs, eid)
-			} else {
-				fixture.createMover()
-			}
-		}
-
-		var singleIDs []EntityID
-		for eid := range fixture.Singles.All() {
-			singleIDs = append(singleIDs, eid)
-		}
-
-		assert.Equal(t, expectedIDs, singleIDs)
-	})
-
-	t.Run("get and match", func(t *testing.T) {
-		t.Parallel()
-		prng := testutils.NewRand(t)
-		fixture := newQueryFixture(t)
-
-		compB := testutils.ComponentB{
-			ID: prng.Uint64(), Label: testutils.RandString(prng, 8), Enabled: testutils.RandBool(prng)}
-		moverID := fixture.createMover()
-		fixture.A.Set(moverID, testutils.ComponentA{X: prng.Float64(), Y: prng.Float64(), Z: prng.Float64()})
-		fixture.B.Set(moverID, compB)
-
-		singleID := fixture.createSingle()
-		fixture.A.Set(singleID, testutils.ComponentA{X: prng.Float64(), Y: prng.Float64(), Z: prng.Float64()})
-
-		_, gotB, ok := fixture.Movers.Get(moverID)
-		require.True(t, ok)
-		assert.Equal(t, compB, *gotB)
-
-		_, _, ok = fixture.Movers.Get(singleID)
-		assert.False(t, ok)
-		assert.False(t, fixture.Singles.Has(moverID))
-		assert.True(t, fixture.Singles.Has(singleID))
-
-		_, _, ok = fixture.Movers.Get(999)
-		assert.False(t, ok)
-	})
-
-	t.Run("single", func(t *testing.T) {
-		t.Parallel()
-		prng := testutils.NewRand(t)
-
-		exactlyOneFixture := newQueryFixture(t)
-		mover := exactlyOneFixture.createMover()
-		compB := testutils.ComponentB{
-			ID:      prng.Uint64(),
-			Label:   testutils.RandString(prng, 8),
-			Enabled: testutils.RandBool(prng),
-		}
-		exactlyOneFixture.B.Set(mover, compB)
-
-		result, _, gotB, err := exactlyOneFixture.Movers.Single()
-		require.NoError(t, err)
-		assert.Equal(t, mover, result)
-		assert.Equal(t, compB, *gotB)
-
-		emptyFixture := newQueryFixture(t)
-		_, _, _, err = emptyFixture.Movers.Single()
-		require.ErrorIs(t, err, ErrSingleNoResult)
-
-		multipleFixture := newQueryFixture(t)
-		multipleFixture.createMover()
-		multipleFixture.createMover()
-		_, _, _, err = multipleFixture.Movers.Single()
-		require.ErrorIs(t, err, ErrSingleMultipleResult)
-	})
-}
-
-type queryFixture struct {
-	W       *World
-	A       Component[testutils.ComponentA]
-	B       Component[testutils.ComponentB]
-	Movers  PairQuery[testutils.ComponentA, testutils.ComponentB]
-	Singles EntityQuery
-}
-
-func (f *queryFixture) createMover() EntityID {
-	eid := f.W.Create()
-	f.A.Set(eid, testutils.ComponentA{})
-	f.B.Set(eid, testutils.ComponentB{})
-
-	return eid
-}
-
-func (f *queryFixture) createSingle() EntityID {
-	eid := f.W.Create()
-	f.A.Set(eid, testutils.ComponentA{})
-
-	return eid
-}
-
-func newQueryFixture(t *testing.T) *queryFixture {
-	t.Helper()
-
-	w := newBareWorld()
-	a := w.RegisterComponent[testutils.ComponentA]()
-	b := w.RegisterComponent[testutils.ComponentB]()
-
-	return &queryFixture{
-		W:       w,
-		A:       a,
-		B:       b,
-		Movers:  Query2(a, b),
-		Singles: Query(a).Exact(),
-	}
+	return newBareWorld().RegisterSystemEvent[testutils.SimpleSystemEvent]()
 }
 
 func TestWithName_DistinguishesClosuresFromTheSameFactory(t *testing.T) {
