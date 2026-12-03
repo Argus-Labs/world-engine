@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 
 	"github.com/argus-labs/world-engine/pkg/box2d"
 	"github.com/argus-labs/world-engine/pkg/cardinal"
@@ -62,7 +63,9 @@ func (rt *Runtime) destroyOrphanBodies(sorted []physicsEntry) {
 	var orphans []cardinal.EntityID
 
 	for id := range rt.bodies {
-		if !sortedEntriesContainID(sorted, id) {
+		// Index-based search touches only EntityID rather than copying whole physicsEntry values.
+		i := sort.Search(len(sorted), func(i int) bool { return sorted[i].entityID >= id })
+		if i == len(sorted) || sorted[i].entityID != id {
 			orphans = append(orphans, id)
 		}
 	}
@@ -72,22 +75,6 @@ func (rt *Runtime) destroyOrphanBodies(sorted []physicsEntry) {
 	for _, id := range orphans {
 		rt.removeEntity(id)
 	}
-}
-
-// sortedEntriesContainID reports whether an EntityID-sorted entries slice contains id.
-// Index-based binary search touches only EntityID rather than copying whole physicsEntry values.
-func sortedEntriesContainID(sorted []physicsEntry, id cardinal.EntityID) bool {
-	lo, hi := 0, len(sorted)
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		if sorted[mid].entityID < id {
-			lo = mid + 1
-		} else {
-			hi = mid
-		}
-	}
-
-	return lo < len(sorted) && sorted[lo].entityID == id
 }
 
 // reconcileOneEntry creates a body if missing, no-ops if shadow matches live ECS, else validates

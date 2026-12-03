@@ -51,11 +51,11 @@ func cloneShapes(shapes shapeSlice) shapeSlice {
 }
 
 func (s shadowState) transformDiffer(t component.Transform2D) bool {
-	return !vec2Equal(s.transform.Position, t.Position) || s.transform.Rotation != t.Rotation
+	return s.transform != t
 }
 
 func (s shadowState) velocityDiffer(v component.Velocity2D) bool {
-	return !vec2Equal(s.velocity.Linear, v.Linear) || s.velocity.Angular != v.Angular
+	return s.velocity != v
 }
 
 func (s shadowState) bodyParamsDiffer(p component.PhysicsBody2D) bool {
@@ -109,12 +109,12 @@ func classifyShapeDiff(prev, live shapeSlice) shapeDiff {
 func colliderShapeStructuralEqual(a, b *component.ColliderShape) bool {
 	return a.ShapeType == b.ShapeType &&
 		a.IsSensor == b.IsSensor &&
-		vec2Equal(a.LocalOffset, b.LocalOffset) &&
+		a.LocalOffset == b.LocalOffset &&
 		a.LocalRotation == b.LocalRotation &&
 		a.Radius == b.Radius &&
-		vec2Equal(a.HalfExtents, b.HalfExtents) &&
-		vec2Equal(a.CapsuleCenter1, b.CapsuleCenter1) &&
-		vec2Equal(a.CapsuleCenter2, b.CapsuleCenter2) &&
+		a.HalfExtents == b.HalfExtents &&
+		a.CapsuleCenter1 == b.CapsuleCenter1 &&
+		a.CapsuleCenter2 == b.CapsuleCenter2 &&
 		polygonVerticesEqual(a, b) &&
 		slices.Equal(a.ChainPoints, b.ChainPoints) &&
 		a.EdgeVertices == b.EdgeVertices
@@ -140,14 +140,10 @@ func polygonVerticesEqual(a, b *component.ColliderShape) bool {
 	}
 
 	for i := range min(a.VertexCount, component.MaxPolygonVertices) {
-		if !vec2Equal(a.Vertices[i], b.Vertices[i]) {
+		if a.Vertices[i] != b.Vertices[i] {
 			return false
 		}
 	}
 
 	return true
-}
-
-func vec2Equal(a, b component.Vec2) bool {
-	return a.X == b.X && a.Y == b.Y
 }

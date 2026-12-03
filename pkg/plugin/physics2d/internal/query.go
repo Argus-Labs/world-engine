@@ -5,7 +5,6 @@ import (
 	"slices"
 
 	"github.com/argus-labs/world-engine/pkg/box2d"
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/query"
 )
@@ -35,13 +34,7 @@ func queryFilterBits(f *query.Filter) (uint64, uint64, bool) {
 type castHit struct {
 	rt             *Runtime
 	includeSensors bool
-
-	hit        bool
-	entityID   cardinal.EntityID
-	shapeIndex int
-	point      component.Vec2
-	normal     component.Vec2
-	fraction   float64
+	result         query.RaycastResult
 }
 
 // castCallback implements box2d.CastResultFcn with closest-hit semantics.
@@ -56,12 +49,14 @@ func castCallback(shapeID box2d.ShapeID, point, normal box2d.Vec2, fraction floa
 	}
 
 	entityID, shapeIndex := c.rt.shapeIdentity(shapeID)
-	c.hit = true
-	c.entityID = entityID
-	c.shapeIndex = shapeIndex
-	c.point = component.Vec2{X: point.X, Y: point.Y}
-	c.normal = component.Vec2{X: normal.X, Y: normal.Y}
-	c.fraction = fraction
+	c.result = query.RaycastResult{
+		Hit:        true,
+		Entity:     entityID,
+		ShapeIndex: shapeIndex,
+		Point:      component.Vec2{X: point.X, Y: point.Y},
+		Normal:     component.Vec2{X: normal.X, Y: normal.Y},
+		Fraction:   fraction,
+	}
 
 	return fraction
 }
@@ -112,21 +107,10 @@ func (rt *Runtime) Raycast(req query.RaycastRequest) query.RaycastResult {
 	rt.world.CastRay(origin, translation, box2d.QueryFilter{CategoryBits: cat, MaskBits: mask},
 		castCallback, &rt.castScratch)
 
-	ctx := rt.castScratch
+	result := rt.castScratch.result
 	rt.castScratch = saved
 
-	if !ctx.hit {
-		return query.RaycastResult{}
-	}
-
-	return query.RaycastResult{
-		Hit:        true,
-		Entity:     ctx.entityID,
-		ShapeIndex: ctx.shapeIndex,
-		Point:      ctx.point,
-		Normal:     ctx.normal,
-		Fraction:   ctx.fraction,
-	}
+	return result
 }
 
 // OverlapAABB returns distinct (Entity, ShapeIndex) pairs overlapping the query AABB,
@@ -235,19 +219,8 @@ func (rt *Runtime) CircleSweep(req query.CircleSweepRequest) query.CircleSweepRe
 	rt.world.CastShape(&proxy, translation, box2d.QueryFilter{CategoryBits: cat, MaskBits: mask},
 		castCallback, &rt.castScratch)
 
-	ctx := rt.castScratch
+	result := rt.castScratch.result
 	rt.castScratch = saved
 
-	if !ctx.hit {
-		return query.CircleSweepResult{}
-	}
-
-	return query.CircleSweepResult{
-		Hit:        true,
-		Entity:     ctx.entityID,
-		ShapeIndex: ctx.shapeIndex,
-		Point:      ctx.point,
-		Normal:     ctx.normal,
-		Fraction:   ctx.fraction,
-	}
+	return query.CircleSweepResult(result)
 }

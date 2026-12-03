@@ -129,51 +129,14 @@ func NewPhysicsBody2D(bodyType BodyType, shapes ...ColliderShape) PhysicsBody2D 
 // (Active, Awake, SleepingAllowed default to true; GravityScale defaults to 1) while
 // preserving explicitly serialized values including false.
 func (p *PhysicsBody2D) UnmarshalJSON(data []byte) error {
-	type raw struct {
-		BodyType        BodyType        `json:"body_type"`
-		LinearDamping   float64         `json:"linear_damping"`
-		AngularDamping  float64         `json:"angular_damping"`
-		GravityScale    *float64        `json:"gravity_scale"`
-		Active          *bool           `json:"active"`
-		Awake           *bool           `json:"awake"`
-		SleepingAllowed *bool           `json:"sleeping_allowed"`
-		Bullet          bool            `json:"bullet"`
-		FixedRotation   bool            `json:"fixed_rotation"`
-		Shapes          []ColliderShape `json:"shapes"`
-	}
+	type plain PhysicsBody2D // drops this method so the decode below does not recurse
 
-	var aux raw
+	aux := plain{GravityScale: 1, Active: true, Awake: true, SleepingAllowed: true}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
 
-	*p = PhysicsBody2D{
-		BodyType:        aux.BodyType,
-		LinearDamping:   aux.LinearDamping,
-		AngularDamping:  aux.AngularDamping,
-		GravityScale:    1,
-		Active:          true,
-		Awake:           true,
-		SleepingAllowed: true,
-		Bullet:          aux.Bullet,
-		FixedRotation:   aux.FixedRotation,
-		Shapes:          aux.Shapes,
-	}
-	if aux.GravityScale != nil {
-		p.GravityScale = *aux.GravityScale
-	}
-
-	if aux.Active != nil {
-		p.Active = *aux.Active
-	}
-
-	if aux.Awake != nil {
-		p.Awake = *aux.Awake
-	}
-
-	if aux.SleepingAllowed != nil {
-		p.SleepingAllowed = *aux.SleepingAllowed
-	}
+	*p = PhysicsBody2D(aux)
 
 	return nil
 }
