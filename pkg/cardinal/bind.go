@@ -1,6 +1,7 @@
 package cardinal
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 
@@ -14,115 +15,262 @@ type autoBindable interface {
 	bindFromWorld(w *World, tag string) any
 }
 
-// bindSystem populates every zero-valued exported handle/query field on s from w.
-// Already-populated fields are left untouched. Registration remains explicit: if a handle's
-// component, command, event, or system event was not registered on w, binding panics immediately
-// with the system and field name.
+// Why a zero handle or query cannot be bound where it sits; see bindSystem.
+const (
+	notBoundUnexported = "unexported handle fields are not bound; export the field, populate it before " +
+		"RegisterSystem, or tag it `cardinal:\"-\"`"
+	notBoundContainer = "handles in slices, arrays, and maps are not bound; populate them before " +
+		"RegisterSystem or tag the field `cardinal:\"-\"`"
+	notBoundNilEmbedded = "embedded pointer is nil; set it before RegisterSystem, embed the struct by value, " +
+		"or tag the field `cardinal:\"-\"`"
+)
+
+// bindSystem populates every zero-valued handle and query field of s from w. It binds exported
+// fields of s and of the structs s holds by value, named or embedded, and follows non-nil embedded
+// pointers. It does not follow named pointer fields, and skips unexported fields of structs
+// declared outside the system's package. Already-populated fields are left untouched.
+//
+// Any other zero handle or query in s would panic on the first tick, so bindSystem panics instead,
+// naming the system and field: one in an unexported field, in a slice, array, or map, in a value
+// (non-pointer) system, or behind a nil embedded pointer. Fields tagged `cardinal:"-"` are skipped.
+// Registration remains explicit: if a handle's component, command, event, or system event was not
+// registered on w, binding panics immediately with the system and field name.
 func bindSystem(w *World, s System) {
 	v := reflect.ValueOf(s)
 	if !v.IsValid() {
 		return
 	}
 
+	declared := v.Type()
+	if declared.Kind() == reflect.Pointer {
+		declared = declared.Elem()
+	}
+
+	b := systemBinder{
+		w:       w,
+		sysType: v.Type(),
+		pkgPath: declared.PkgPath(),
+		holds:   make(map[reflect.Type]bool),
+		visited: make(map[visitKey]struct{}),
+	}
+
 	if v.Kind() == reflect.Pointer {
-		if v.IsNil() {
-			return
+		if !v.IsNil() {
+			b.walk(v.Elem(), "", "", "")
 		}
-
-		elem := v.Elem()
-		if elem.Kind() != reflect.Struct {
-			return
-		}
-
-		bindStructFields(w, elem, v.Type())
 
 		return
 	}
 
-	if v.Kind() == reflect.Struct {
-		checkUnaddressableStruct(v, v.Type())
+	b.walk(v, "", "", fmt.Sprintf(
+		"fields of a value system cannot be set; pass a pointer (&%s{}) to RegisterSystem so Cardinal "+
+			"can bind it, or populate the field", v.Type().Name()))
+}
+
+// systemBinder walks one system value for bindSystem.
+type systemBinder struct {
+	w       *World
+	sysType reflect.Type
+	pkgPath string                // Package declaring the system; see walkStruct
+	holds   map[reflect.Type]bool // Memoized holdsHandle results
+	visited map[visitKey]struct{} // Pointers, slices, and maps already walked, so cycles end
+}
+
+type visitKey struct {
+	typ reflect.Type
+	ptr uintptr
+	len int
+}
+
+// walk binds or checks every handle and query in v, found at path. tag is the `cardinal` struct
+// tag of the field holding v. notBound is empty where a zero handle may be bound, and otherwise
+// says why it cannot be.
+func (b *systemBinder) walk(v reflect.Value, path, tag, notBound string) {
+	t := v.Type()
+	if !b.holdsHandle(t) {
+		return
+	}
+
+	if isHandleType(t) {
+		b.handle(v, path, tag, notBound)
+
+		return
+	}
+
+	switch v.Kind() { //nolint:exhaustive // Only composite kinds can hold a handle without a pointer.
+	case reflect.Struct:
+		b.walkStruct(v, path, notBound)
+	case reflect.Array, reflect.Slice:
+		if v.Kind() == reflect.Slice && !b.visit(v) {
+			return
+		}
+
+		for i := range v.Len() {
+			b.walk(v.Index(i), fmt.Sprintf("%s[%d]", path, i), tag, notBoundContainer)
+		}
+	case reflect.Map:
+		if !b.visit(v) {
+			return
+		}
+
+		for iter := v.MapRange(); iter.Next(); {
+			elemPath := fmt.Sprintf("%s[%v]", path, iter.Key())
+			b.walk(iter.Key(), elemPath, tag, notBoundContainer)
+			b.walk(iter.Value(), elemPath, tag, notBoundContainer)
+		}
 	}
 }
 
-func bindStructFields(w *World, v reflect.Value, sysType reflect.Type) {
+func (b *systemBinder) walkStruct(v reflect.Value, path, notBound string) {
 	t := v.Type()
 	for i := range t.NumField() {
 		f := t.Field(i)
-		fv := v.Field(i)
 
 		tag := f.Tag.Get("cardinal")
 		if tag == "-" {
 			continue
 		}
 
-		if !f.IsExported() {
-			if f.Anonymous && fv.Kind() == reflect.Struct && fv.CanAddr() {
-				bindStructFields(w, fv, sysType)
-			}
+		fieldPath := f.Name
+		if path != "" {
+			fieldPath = path + "." + f.Name
+		}
+
+		// Unexported fields declared in another package, such as an embedded *World's own handles,
+		// belong to that package and are neither bound nor checked.
+		if !f.IsExported() && f.PkgPath != b.pkgPath {
+			continue
+		}
+
+		fieldNotBound := notBound
+		if fieldNotBound == "" && !f.IsExported() && !f.Anonymous {
+			fieldNotBound = notBoundUnexported
+		}
+
+		fv := v.Field(i)
+		if f.Anonymous && fv.Kind() == reflect.Pointer {
+			b.walkEmbeddedPointer(fv, fieldPath, fieldNotBound)
 
 			continue
 		}
 
-		if !fv.CanSet() {
-			continue
-		}
-
-		if bindable, ok := reflect.TypeAssert[autoBindable](fv); ok {
-			if bound := bindField(w, bindable, tag, sysType, f.Name); bound != nil {
-				fv.Set(reflect.ValueOf(bound))
-			}
-
-			continue
-		}
-
-		if f.Anonymous && fv.Kind() == reflect.Struct {
-			bindStructFields(w, fv, sysType)
-		}
+		b.walk(fv, fieldPath, tag, fieldNotBound)
 	}
 }
 
-func bindField(w *World, bindable autoBindable, tag string, sysType reflect.Type, fieldName string) any {
+// walkEmbeddedPointer walks the value behind an embedded pointer, whose fields are promoted into
+// the system and so are bound like fields embedded by value.
+func (b *systemBinder) walkEmbeddedPointer(v reflect.Value, path, notBound string) {
+	if !b.holdsHandle(v.Type().Elem()) {
+		return
+	}
+
+	if v.IsNil() {
+		b.fail(path, notBoundNilEmbedded)
+	}
+
+	if b.visit(v) {
+		b.walk(v.Elem(), path, "", notBound)
+	}
+}
+
+func (b *systemBinder) handle(v reflect.Value, path, tag, notBound string) {
+	if notBound == "" && !v.CanSet() {
+		notBound = notBoundUnexported
+	}
+
+	if notBound != "" {
+		if v.IsZero() {
+			b.fail(path, notBound)
+		}
+
+		return
+	}
+
+	bindable, _ := reflect.TypeAssert[autoBindable](v)
+	if bound := b.bindField(bindable, tag, path); bound != nil {
+		v.Set(reflect.ValueOf(bound))
+	}
+}
+
+func (b *systemBinder) bindField(bindable autoBindable, tag, path string) any {
 	defer func() {
 		if r := recover(); r != nil {
-			panic(eris.Errorf("cardinal: binding %v.%s: %v", sysType, fieldName, r))
+			b.fail(path, r)
 		}
 	}()
 
-	return bindable.bindFromWorld(w, tag)
+	return bindable.bindFromWorld(b.w, tag)
 }
 
-func checkUnaddressableStruct(v reflect.Value, sysType reflect.Type) {
-	autoBindableType := reflect.TypeFor[autoBindable]()
+func (b *systemBinder) fail(path string, reason any) {
+	panic(eris.Errorf("cardinal: binding %v.%s: %v", b.sysType, path, reason))
+}
 
-	t := v.Type()
-	for i := range t.NumField() {
-		f := t.Field(i)
-		fv := v.Field(i)
+// visit reports whether v, a pointer, slice, or map, has not been walked yet, and marks it walked.
+func (b *systemBinder) visit(v reflect.Value) bool {
+	key := visitKey{typ: v.Type(), ptr: v.Pointer()}
+	if v.Kind() == reflect.Slice {
+		key.len = v.Len()
+	}
 
-		if f.Tag.Get("cardinal") == "-" {
-			continue
-		}
+	if _, seen := b.visited[key]; seen {
+		return false
+	}
 
-		if !f.IsExported() {
-			if f.Anonymous && fv.Kind() == reflect.Struct {
-				checkUnaddressableStruct(fv, sysType)
+	b.visited[key] = struct{}{}
+
+	return true
+}
+
+// holdsHandle reports whether a value of type t can hold a handle or query that walk would reach.
+func (b *systemBinder) holdsHandle(t reflect.Type) bool {
+	held, ok := b.holds[t]
+	if !ok {
+		held = typeHoldsHandle(t, make(map[reflect.Type]bool))
+		b.holds[t] = held
+	}
+
+	return held
+}
+
+// typeHoldsHandle searches the types reachable from t without following a pointer, except an
+// embedded one. seen ends the search at recursive types such as `type T struct{ Kids []T }`.
+func typeHoldsHandle(t reflect.Type, seen map[reflect.Type]bool) bool {
+	if seen[t] {
+		return false
+	}
+
+	seen[t] = true
+
+	if isHandleType(t) {
+		return true
+	}
+
+	switch t.Kind() { //nolint:exhaustive // Only composite kinds can hold a handle without a pointer.
+	case reflect.Struct:
+		for f := range t.Fields() {
+			ft := f.Type
+			if f.Anonymous && ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
 			}
 
-			continue
+			if typeHoldsHandle(ft, seen) {
+				return true
+			}
 		}
-
-		if f.Type.Implements(autoBindableType) && fv.IsZero() {
-			panic(eris.Errorf(
-				"cardinal: system %v has unbound handle field %s; pass a pointer (&%s{}) to RegisterSystem "+
-					"so Cardinal can auto-wire it, or populate the field manually",
-				sysType, f.Name, sysType.Name(),
-			))
-		}
-
-		if f.Anonymous && fv.Kind() == reflect.Struct {
-			checkUnaddressableStruct(fv, sysType)
-		}
+	case reflect.Array, reflect.Slice:
+		return typeHoldsHandle(t.Elem(), seen)
+	case reflect.Map:
+		return typeHoldsHandle(t.Key(), seen) || typeHoldsHandle(t.Elem(), seen)
 	}
+
+	return false
+}
+
+// isHandleType reports whether t is a handle or query type that bindSystem binds.
+func isHandleType(t reflect.Type) bool {
+	return t.Implements(reflect.TypeFor[autoBindable]())
 }
 
 // parseQueryTag validates the `cardinal:"..."` struct tag on a query field and reports whether

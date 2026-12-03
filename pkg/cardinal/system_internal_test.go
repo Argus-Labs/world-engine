@@ -2,6 +2,7 @@ package cardinal
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/testhook"
@@ -219,6 +220,164 @@ func (s *privateStateSystem) Run(w *World) {
 	s.world = w
 	(*s.dependency)++
 	s.scratch = append(s.scratch, *s.dependency)
+}
+
+// -------------------------------------------------------------------------------------------------
+// System field binding tests
+// -------------------------------------------------------------------------------------------------
+
+// TestRegisterSystem_BindsNestedAndEmbeddedPointerFields: handle fields reached through an exported
+// nested struct or a non-nil embedded pointer are bound like top-level fields.
+func TestRegisterSystem_BindsNestedAndEmbeddedPointerFields(t *testing.T) {
+	t.Parallel()
+
+	w := newBareWorld()
+	compA := w.RegisterComponent[testutils.ComponentA]()
+	compB := w.RegisterComponent[testutils.ComponentB]()
+
+	sys := &nestedHandlesSystem{BindHandles: &BindHandles{}}
+	w.RegisterSystem(sys)
+
+	assert.Same(t, compA.s, sys.Inner.A.s)
+	assert.Same(t, compA.s, sys.A.s, "field promoted from the embedded pointer")
+	assert.Same(t, compA.s, sys.Inner.Pair.a)
+	assert.Same(t, compB.s, sys.Inner.Pair.b)
+	assert.True(t, sys.Inner.Pair.exact, "nested query honours its tag")
+}
+
+// TestRegisterSystem_RejectsHandlesItCannotBind: a zero handle or query that RegisterSystem cannot
+// set would panic on the first tick, so registration rejects it and names the field.
+func TestRegisterSystem_RejectsHandlesItCannotBind(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		sys   System
+		field string
+	}{
+		{"unexported field", &unexportedHandleSystem{}, "a"},
+		{"unexported nested struct", &unexportedNestedSystem{}, "inner.A"},
+		{"nil embedded pointer", &nestedHandlesSystem{}, "BindHandles"},
+		{"slice element", &sliceHandleSystem{Handles: make([]Component[testutils.ComponentA], 1)}, "Handles[0]"},
+		{"array element", &arrayHandleSystem{}, "Handles[0]"},
+		{"map value", &mapHandleSystem{Handles: map[string]Component[testutils.ComponentA]{"a": {}}}, "Handles[a]"},
+		{"value system nested field", valueNestedSystem{}, "Inner.A"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			w := newBareWorld()
+			w.RegisterComponent[testutils.ComponentA]()
+			w.RegisterComponent[testutils.ComponentB]()
+
+			msg := panicText(func() { w.RegisterSystem(c.sys) })
+			assert.Contains(t, msg, fmt.Sprintf("cardinal: binding %T.%s: ", c.sys, c.field))
+		})
+	}
+}
+
+// TestRegisterSystem_AcceptsFieldsItNeedNotBind: populated handles, handles opted out with
+// `cardinal:"-"`, empty containers, and handles behind named pointers are left alone.
+func TestRegisterSystem_AcceptsFieldsItNeedNotBind(t *testing.T) {
+	t.Parallel()
+
+	w := newBareWorld()
+	compA := w.RegisterComponent[testutils.ComponentA]()
+
+	sys := &populatedHandlesSystem{
+		a:       compA,
+		inner:   BindHandles{A: compA},
+		Handles: []Component[testutils.ComponentA]{compA},
+		Shared:  &BindHandles{},
+		world:   w,
+	}
+
+	require.NotPanics(t, func() { w.RegisterSystem(sys) })
+	assert.Nil(t, sys.Shared.A.s, "named pointers are not followed")
+}
+
+type BindHandles struct {
+	A Component[testutils.ComponentA]
+}
+
+type nestedHandlesSystem struct {
+	*BindHandles
+
+	Inner struct {
+		A    Component[testutils.ComponentA]
+		Pair PairQuery[testutils.ComponentA, testutils.ComponentB] `cardinal:"exact"`
+	}
+}
+
+func (*nestedHandlesSystem) Run(*World) {}
+
+type unexportedHandleSystem struct {
+	a Component[testutils.ComponentA]
+}
+
+func (s *unexportedHandleSystem) Run(*World) { _ = s.a }
+
+type unexportedNestedSystem struct {
+	inner BindHandles
+}
+
+func (s *unexportedNestedSystem) Run(*World) { _ = s.inner }
+
+type sliceHandleSystem struct {
+	Handles []Component[testutils.ComponentA]
+}
+
+func (*sliceHandleSystem) Run(*World) {}
+
+type arrayHandleSystem struct {
+	Handles [1]Component[testutils.ComponentA]
+}
+
+func (*arrayHandleSystem) Run(*World) {}
+
+type mapHandleSystem struct {
+	Handles map[string]Component[testutils.ComponentA]
+}
+
+func (*mapHandleSystem) Run(*World) {}
+
+type valueNestedSystem struct {
+	Inner BindHandles
+}
+
+func (valueNestedSystem) Run(*World) {}
+
+type populatedHandlesSystem struct {
+	a        Component[testutils.ComponentA]
+	inner    BindHandles
+	skipped  Component[testutils.ComponentA] `cardinal:"-"`
+	Handles  []Component[testutils.ComponentA]
+	Empty    []Component[testutils.ComponentA]
+	Shared   *BindHandles
+	world    *World
+	children []*World
+}
+
+func (s *populatedHandlesSystem) Run(*World) {
+	_, _, _, _, _ = s.a, s.inner, s.skipped, s.world, s.children
+}
+
+// panicText returns the message fn panics with, or "" if it returns normally.
+func panicText(fn func()) string {
+	var msg string
+
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				msg = fmt.Sprint(r)
+			}
+		}()
+
+		fn()
+	}()
+
+	return msg
 }
 
 // -------------------------------------------------------------------------------------------------

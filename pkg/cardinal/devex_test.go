@@ -175,6 +175,30 @@ func newTestProdWorld(t *testing.T, tickRate float64) *cardinal.World {
 	return w
 }
 
+// dxWorldEmbeddingSystem embeds *World, whose unexported fields include a handle that is zero
+// until a command declares Senders.
+type dxWorldEmbeddingSystem struct {
+	*cardinal.World
+
+	HP cardinal.Component[dxHP]
+}
+
+func (*dxWorldEmbeddingSystem) Run(*cardinal.World) {}
+
+// TestAutoWiring_SkipsOtherPackagesUnexportedFields: binding neither binds nor rejects unexported
+// fields declared in another package, here the World behind an embedded pointer.
+func TestAutoWiring_SkipsOtherPackagesUnexportedFields(t *testing.T) {
+	t.Parallel()
+
+	w := newTestProdWorld(t, 1)
+	hp := w.RegisterComponent[dxHP]()
+
+	sys := &dxWorldEmbeddingSystem{World: w}
+
+	require.NotPanics(t, func() { w.RegisterSystem(sys) })
+	assert.Equal(t, hp, sys.HP)
+}
+
 func TestAutoWiring_ErrorsFailFast(t *testing.T) {
 	t.Parallel()
 

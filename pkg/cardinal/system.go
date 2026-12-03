@@ -127,9 +127,15 @@ func (w *World) schedules() []scheduleInfo {
 // components, commands, events, and system events a system uses before RegisterSystem.
 //
 // Any zero-valued exported handle or query field on *S (Component, Singleton, Command, Event,
-// SystemEvent, EntityQuery, PairQuery, TripleQuery, QuadQuery) is populated automatically from w at
-// registration time; already-populated fields are preserved untouched. Query fields accept the
-// struct tag `cardinal:"exact"` to apply Exact(), and any field accepts `cardinal:"-"` to opt out.
+// SystemEvent, RemoteCommand, EntityQuery, PairQuery, TripleQuery, QuadQuery) is populated
+// automatically from w at registration time, including exported fields of structs that S holds by
+// value (embedded or named) or through a non-nil embedded pointer; already-populated fields are
+// preserved untouched. Named pointer fields are not followed. Query fields accept the struct tag
+// `cardinal:"exact"` to apply Exact(), and any field accepts `cardinal:"-"` to opt out.
+//
+// RegisterSystem panics, naming the field, on a zero handle or query it cannot populate: one in an
+// unexported field, in a slice, array, or map, behind a nil embedded pointer, or anywhere in a
+// system passed by value. Populate such fields before registering, or tag them `cardinal:"-"`.
 func (w *World) RegisterSystem(s System, opts ...SystemOption) {
 	if w.started {
 		panic(ErrWorldStarted)
