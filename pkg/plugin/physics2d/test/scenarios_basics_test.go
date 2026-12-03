@@ -12,8 +12,9 @@ import (
 	"github.com/vmihailenco/msgpack/v5"
 )
 
-// TestDefaults pins Box2D-compatible defaults across NewPhysicsBody2D, bare struct literals,
-// JSON unmarshaling, MessagePack round-tripping, Validate, and live simulation.
+// TestDefaults pins how NewPhysicsBody2D, bare struct literals, and JSON-defaulted bodies simulate,
+// and that a fully customised body survives a MessagePack round trip. The field-level defaults
+// and Validate rules are pinned in component_validation_test.go.
 func TestDefaults(t *testing.T) {
 	t.Parallel()
 
@@ -38,52 +39,6 @@ func TestDefaults(t *testing.T) {
 				`"mask_bits":18446744073709551615}]}`))
 	}))
 
-	// Constructor defaults.
-	pb := physics.NewPhysicsBody2D(physics.BodyTypeDynamic, circle(1))
-	assert.True(t, pb.Active)
-	assert.True(t, pb.Awake)
-	assert.True(t, pb.SleepingAllowed)
-	assert.InDelta(t, 1.0, pb.GravityScale, 0)
-	assert.False(t, pb.Bullet)
-	assert.False(t, pb.FixedRotation)
-	assert.Zero(t, pb.LinearDamping)
-	assert.Zero(t, pb.AngularDamping)
-	assert.Len(t, pb.Shapes, 1)
-
-	for _, kind := range []physics.BodyType{
-		physics.BodyTypeStatic, physics.BodyTypeDynamic,
-		physics.BodyTypeKinematic, physics.BodyTypeManual,
-	} {
-		assert.Equal(t, kind, physics.NewPhysicsBody2D(kind, circle(1)).BodyType)
-	}
-
-	// Zero-value trap.
-	var zero physics.PhysicsBody2D
-	assert.False(t, zero.Active)
-	assert.False(t, zero.Awake)
-	assert.False(t, zero.SleepingAllowed)
-	assert.Zero(t, zero.GravityScale)
-
-	// JSON defaults vs explicit falses.
-	bare := decodeBody(`{"body_type":2,"shapes":[{"shape_type":1,"radius":1}]}`)
-	assert.True(t, bare.Active)
-	assert.True(t, bare.Awake)
-	assert.True(t, bare.SleepingAllowed)
-	assert.InDelta(t, 1.0, bare.GravityScale, 0)
-	assert.False(t, bare.Bullet)
-	assert.False(t, bare.FixedRotation)
-
-	explicit := decodeBody(
-		`{"body_type":2,"active":false,"awake":false,"sleeping_allowed":false,` +
-			`"gravity_scale":0,"bullet":true,"fixed_rotation":true,` +
-			`"shapes":[{"shape_type":1,"radius":1}]}`)
-	assert.False(t, explicit.Active)
-	assert.False(t, explicit.Awake)
-	assert.False(t, explicit.SleepingAllowed)
-	assert.Zero(t, explicit.GravityScale)
-	assert.True(t, explicit.Bullet)
-	assert.True(t, explicit.FixedRotation)
-
 	// MessagePack wire round-trip.
 	original := physics.NewPhysicsBody2D(physics.BodyTypeKinematic,
 		withFilter(withRestitution(withFriction(circle(1.25), 0.7), 0.4), 0x0F, 0xF0, -3))
@@ -102,9 +57,6 @@ func TestDefaults(t *testing.T) {
 	require.NoError(t, msgpack.Unmarshal(raw, &decoded))
 	assert.Equal(t, original, decoded)
 
-	// Validation rules (including negative damping and mixed unused geometry).
-	checkDefaultsValidation(t)
-
 	// Runtime simulation: constructed & JSON-defaulted fall identically; bare literal stays put.
 	h.tickN(91)
 	assert.Less(t, h.pos(constructed).Y, 12.0)
@@ -112,53 +64,6 @@ func TestDefaults(t *testing.T) {
 	assert.InDelta(t, 0.0, h.vel(literal).Y, 1e-9)
 	assert.Less(t, h.pos(roundTrip).Y, 12.0)
 	assert.InDelta(t, h.pos(constructed).Y, h.pos(roundTrip).Y, 1e-6)
-}
-
-func checkDefaultsValidation(t *testing.T) {
-	t.Helper()
-
-	valid := physics.NewPhysicsBody2D(physics.BodyTypeDynamic, circle(1))
-	require.NoError(t, valid.Validate())
-	require.Error(t, physics.NewPhysicsBody2D(physics.BodyTypeDynamic).Validate())
-	require.Error(t, physics.NewPhysicsBody2D(physics.BodyType(0), circle(1)).Validate())
-	require.Error(t, physics.NewPhysicsBody2D(physics.BodyType(99), circle(1)).Validate())
-
-	nanG := valid
-	nanG.GravityScale = math.NaN()
-	require.Error(t, nanG.Validate())
-
-	infDamp := valid
-	infDamp.LinearDamping = math.Inf(1)
-	require.Error(t, infDamp.Validate())
-
-	negDamp := valid
-	negDamp.LinearDamping = -0.1
-	require.Error(t, negDamp.Validate())
-
-	negAng := valid
-	negAng.AngularDamping = -60.0
-	require.Error(t, negAng.Validate())
-
-	require.Error(t, physics.NewPhysicsBody2D(physics.BodyTypeDynamic, physics.ColliderShape{}).Validate())
-	require.Error(t, physics.NewPhysicsBody2D(physics.BodyTypeDynamic,
-		physics.ColliderShape{ShapeType: physics.ShapeType(99), Radius: 1}).Validate())
-	require.Error(t, physics.NewPhysicsBody2D(physics.BodyTypeDynamic, circle(math.NaN())).Validate())
-
-	nanOff := circle(1)
-	nanOff.LocalOffset = vec(math.NaN(), 0)
-	require.Error(t, physics.NewPhysicsBody2D(physics.BodyTypeDynamic, nanOff).Validate())
-
-	require.NoError(t, physics.Transform2D{Position: vec(1, 2), Rotation: 0.5}.Validate())
-	require.Error(t, physics.Transform2D{Position: vec(math.NaN(), 0)}.Validate())
-	require.Error(t, physics.Transform2D{Rotation: math.Inf(-1)}.Validate())
-
-	require.NoError(t, physics.Velocity2D{Linear: vec(1, 2), Angular: 3}.Validate())
-	require.Error(t, physics.Velocity2D{Linear: vec(0, math.NaN())}.Validate())
-	require.Error(t, physics.Velocity2D{Angular: math.NaN()}.Validate())
-
-	mixed := circle(1)
-	mixed.HalfExtents = vec(5, 5)
-	require.NoError(t, physics.NewPhysicsBody2D(physics.BodyTypeDynamic, mixed).Validate())
 }
 
 // TestShapes exercises all seven ColliderShape kinds end to end: each reaches Box2D (verified via

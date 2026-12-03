@@ -13,7 +13,7 @@ go test ./pkg/plugin/physics2d/test/ -run TestFlags  # one scenario
 
 | File | Tests | Pins |
 |---|---|---|
-| `scenarios_basics_test.go` | `TestDefaults`, `TestShapes`, `TestBodyTypes`, `TestFlags` | Constructor/JSON/MessagePack defaults & `Validate`; all 7 `ShapeType`s; static/dynamic/kinematic/manual writeback and collision rules; all body flags, CCD, damping, 400 m/s clamp, teleport + explicit sleep |
+| `scenarios_basics_test.go` | `TestDefaults`, `TestShapes`, `TestBodyTypes`, `TestFlags` | Constructor/literal/JSON defaults in simulation and MessagePack round-trip; all 7 `ShapeType`s; static/dynamic/kinematic/manual writeback and collision rules; all body flags, CCD, damping, 400 m/s clamp, teleport + explicit sleep |
 | `scenarios_interaction_test.go` | `TestMaterial`, `TestFiltering`, `TestSensors`, `TestContacts`, `TestCompound` | Friction `sqrt(a*b)`, restitution `max(a,b)`, density->mass; 64-bit category/mask/group filtering; trigger routing & mid-overlap destroy; world-space contact payloads & lifecycle; compound offsets, rotations, slots, COM, `[-π, π]` angle wrapping |
 | `scenarios_runtime_test.go` | `TestQueries`, `TestLifecycle`, `TestStability`, `TestReset` | `Raycast`, narrow-phase `OverlapAABB`, `CircleSweep`, `IncludeSensors`; mid-run create/destroy/resize/refilter/retype/retune; 10-box stack, deep overlap, scale extremes, 6 km from origin; `Plugin.Reset` rebuild semantics |
 | `exhaustive_matrix_test.go` | `TestExhaustiveBodyMatrix` | Every body type × every shape type × every combination of the 5 body flags (896 bodies): engine readback, lossless MessagePack round-trip, and `Plugin.Reset` parity (plus pinned `knownDivergence` for dynamic line shapes) |

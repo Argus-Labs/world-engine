@@ -115,6 +115,10 @@ func TestValidate_ColliderShape(t *testing.T) {
 			ShapeType: phycomp.ShapeTypeEdge, EdgeVertices: [2]phycomp.Vec2{{X: 0, Y: 0}, {X: 3, Y: 0}},
 			CategoryBits: 0xFFFF, MaskBits: 0xFFFF,
 		}, ""},
+		{"unused_geometry_ignored", phycomp.ColliderShape{
+			ShapeType: phycomp.ShapeTypeCircle, Radius: 1, HalfExtents: phycomp.Vec2{X: 5, Y: 5},
+		}, ""},
+		{"zero_shape_type", phycomp.ColliderShape{}, "shape_type"},
 		{"invalid_shape_type", phycomp.ColliderShape{ShapeType: 99}, "shape_type"},
 		{"nan_radius", phycomp.ColliderShape{ShapeType: phycomp.ShapeTypeCircle, Radius: math.NaN()}, "radius"},
 		{"nan_friction", phycomp.ColliderShape{ShapeType: phycomp.ShapeTypeCircle, Friction: math.NaN()}, "friction"},
@@ -219,6 +223,7 @@ func TestValidate_PhysicsBody2D(t *testing.T) {
 		{"valid_dynamic", validBody(nil), nil},
 		{"zero_damping", validBody(func(p *phycomp.PhysicsBody2D) { p.LinearDamping = 0; p.AngularDamping = 0 }), nil},
 		{"no_shapes", phycomp.PhysicsBody2D{BodyType: phycomp.BodyTypeDynamic}, []string{"shapes"}},
+		{"zero_body_type", phycomp.PhysicsBody2D{Shapes: circleColliderShapes()}, []string{"body_type"}},
 		{"invalid_body_type", phycomp.PhysicsBody2D{
 			BodyType: 99, Shapes: circleColliderShapes(),
 		}, []string{"body_type"}},
@@ -231,6 +236,8 @@ func TestValidate_PhysicsBody2D(t *testing.T) {
 		{"neg_angular_damping", validBody(func(p *phycomp.PhysicsBody2D) { p.AngularDamping = -1e-9 }),
 			[]string{"angular_damping", "non-negative"}},
 		{"inf_gravity_scale", validBody(func(p *phycomp.PhysicsBody2D) { p.GravityScale = math.Inf(-1) }),
+			[]string{"gravity_scale"}},
+		{"nan_gravity_scale", validBody(func(p *phycomp.PhysicsBody2D) { p.GravityScale = math.NaN() }),
 			[]string{"gravity_scale"}},
 		{"invalid_shape", physics.NewPhysicsBody2D(phycomp.BodyTypeDynamic, phycomp.ColliderShape{ShapeType: 99}),
 			[]string{"shapes[0]"}},
@@ -279,6 +286,12 @@ func TestNewPhysicsBody2D_Defaults(t *testing.T) {
 
 	multi := physics.NewPhysicsBody2D(physics.BodyTypeStatic, circleColliderShapes()[0], boxColliderShapes(1, 1)[0])
 	require.Len(t, multi.Shapes, 2)
+
+	for _, kind := range []physics.BodyType{
+		physics.BodyTypeStatic, physics.BodyTypeDynamic, physics.BodyTypeKinematic, physics.BodyTypeManual,
+	} {
+		require.Equal(t, kind, physics.NewPhysicsBody2D(kind, circleColliderShapes()...).BodyType)
+	}
 }
 
 func TestUnmarshalPhysicsBody2D_MissingFieldsGetDefaults(t *testing.T) {

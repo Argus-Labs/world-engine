@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"sort"
-	"strings"
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
@@ -236,200 +235,25 @@ func checkAwakeIsNotStale(t *testing.T, at worldCapture) {
 	assert.Empty(t, stale, "moving bodies must not carry stale Awake=false")
 }
 
-type fieldDiff struct {
-	label, field, got, want string
-}
-
-func (d fieldDiff) String() string {
-	return fmt.Sprintf("%s.%s: got %s, want %s", d.label, d.field, d.got, d.want)
-}
-
+// checkDeserialized requires the restored ECS to equal the snapshotted ECS exactly.
 func checkDeserialized(t *testing.T, want, got worldCapture) {
 	t.Helper()
-	require.Len(t, got.rows, len(want.rows), "restored body count")
 	assert.Equal(t, 1, got.singletons, "physics singleton survives snapshot")
-
-	diffs := compareCaptures(want, got, restoreExactTol)
-	assert.Empty(t, diffs, "snapshot round-trip changed fields:\n%s", formatDiffs(diffs))
+	assert.Equal(t, want.rows, got.rows, "snapshot round-trip changed fields")
 }
 
+// checkDrift requires every body to keep its PhysicsBody2D flags and stay within restoreDriftTol
+// of the original world's position.
 func checkDrift(t *testing.T, want, got worldCapture) {
 	t.Helper()
 	require.Len(t, got.rows, len(want.rows), "post-drift body count")
 
-	allDiffs := compareCaptures(want, got, restoreDriftTol)
-
-	var posDiffs, flagDiffs []fieldDiff
-
-	for _, d := range allDiffs {
-		switch {
-		case strings.HasPrefix(d.field, "Transform.Position"):
-			posDiffs = append(posDiffs, d)
-		case strings.HasPrefix(d.field, "Body.") && !strings.HasPrefix(d.field, "Body.Shapes"):
-			flagDiffs = append(flagDiffs, d)
-		}
-	}
-
-	assert.Empty(t, flagDiffs, "body flags diverged:\n%s", formatDiffs(flagDiffs))
-	assert.Empty(t, posDiffs, "positions diverged past %.2f m:\n%s", restoreDriftTol, formatDiffs(posDiffs))
-}
-
-func compareCaptures(want, got worldCapture, tol float64) []fieldDiff {
-	var diffs []fieldDiff
-
 	for _, label := range want.labels() {
-		w := want.rows[label]
+		w, g := want.rows[label], got.rows[label]
+		assert.InDelta(t, w.transform.Position.X, g.transform.Position.X, restoreDriftTol, "%s position x", label)
+		assert.InDelta(t, w.transform.Position.Y, g.transform.Position.Y, restoreDriftTol, "%s position y", label)
 
-		g, ok := got.rows[label]
-		if !ok {
-			diffs = append(diffs, fieldDiff{label, "<body>", "missing", "present"})
-			continue
-		}
-
-		diffs = append(diffs, compareCaptureRow(label, w, g, tol)...)
+		w.body.Shapes, g.body.Shapes = nil, nil
+		assert.Equal(t, w.body, g.body, "%s body flags diverged", label)
 	}
-
-	for _, label := range got.labels() {
-		if _, ok := want.rows[label]; !ok {
-			diffs = append(diffs, fieldDiff{label, "<body>", "present", "missing"})
-		}
-	}
-
-	return diffs
-}
-
-func compareCaptureRow(label string, w, g captureRow, tol float64) []fieldDiff {
-	var diffs []fieldDiff
-
-	add := func(field string, got, want any) {
-		diffs = append(diffs, fieldDiff{label, field, fmt.Sprint(got), fmt.Sprint(want)})
-	}
-	num := func(field string, got, want float64) {
-		if math.Abs(got-want) > tol || math.IsNaN(got) != math.IsNaN(want) {
-			add(field, got, want)
-		}
-	}
-	boolean := func(field string, got, want bool) {
-		if got != want {
-			add(field, got, want)
-		}
-	}
-
-	num("Transform.Position.X", g.transform.Position.X, w.transform.Position.X)
-	num("Transform.Position.Y", g.transform.Position.Y, w.transform.Position.Y)
-	num("Transform.Rotation", g.transform.Rotation, w.transform.Rotation)
-	num("Velocity.Linear.X", g.velocity.Linear.X, w.velocity.Linear.X)
-	num("Velocity.Linear.Y", g.velocity.Linear.Y, w.velocity.Linear.Y)
-	num("Velocity.Angular", g.velocity.Angular, w.velocity.Angular)
-
-	if g.body.BodyType != w.body.BodyType {
-		add("Body.BodyType", g.body.BodyType, w.body.BodyType)
-	}
-
-	num("Body.LinearDamping", g.body.LinearDamping, w.body.LinearDamping)
-	num("Body.AngularDamping", g.body.AngularDamping, w.body.AngularDamping)
-	num("Body.GravityScale", g.body.GravityScale, w.body.GravityScale)
-	boolean("Body.Active", g.body.Active, w.body.Active)
-	boolean("Body.Awake", g.body.Awake, w.body.Awake)
-	boolean("Body.SleepingAllowed", g.body.SleepingAllowed, w.body.SleepingAllowed)
-	boolean("Body.Bullet", g.body.Bullet, w.body.Bullet)
-	boolean("Body.FixedRotation", g.body.FixedRotation, w.body.FixedRotation)
-
-	if len(g.body.Shapes) != len(w.body.Shapes) {
-		add("Body.Shapes<len>", len(g.body.Shapes), len(w.body.Shapes))
-		return diffs
-	}
-
-	for i, wantShape := range w.body.Shapes {
-		diffs = append(diffs, compareCaptureShape(label, i, wantShape, g.body.Shapes[i], tol)...)
-	}
-
-	return diffs
-}
-
-func compareCaptureShape(label string, i int, w, g physics.ColliderShape, tol float64) []fieldDiff {
-	var diffs []fieldDiff
-
-	field := func(name string) string { return fmt.Sprintf("Body.Shapes[%d].%s", i, name) }
-	add := func(name string, got, want any) {
-		diffs = append(diffs, fieldDiff{label, field(name), fmt.Sprint(got), fmt.Sprint(want)})
-	}
-	num := func(name string, got, want float64) {
-		if math.Abs(got-want) > tol {
-			add(name, got, want)
-		}
-	}
-	pt := func(name string, got, want physics.Vec2) {
-		if math.Abs(got.X-want.X) > tol || math.Abs(got.Y-want.Y) > tol {
-			add(name, got, want)
-		}
-	}
-
-	if g.ShapeType != w.ShapeType {
-		add("ShapeType", g.ShapeType, w.ShapeType)
-	}
-
-	if g.IsSensor != w.IsSensor {
-		add("IsSensor", g.IsSensor, w.IsSensor)
-	}
-
-	pt("LocalOffset", g.LocalOffset, w.LocalOffset)
-	num("LocalRotation", g.LocalRotation, w.LocalRotation)
-	num("Radius", g.Radius, w.Radius)
-	pt("HalfExtents", g.HalfExtents, w.HalfExtents)
-	pt("CapsuleCenter1", g.CapsuleCenter1, w.CapsuleCenter1)
-	pt("CapsuleCenter2", g.CapsuleCenter2, w.CapsuleCenter2)
-	num("Friction", g.Friction, w.Friction)
-	num("Restitution", g.Restitution, w.Restitution)
-	num("Density", g.Density, w.Density)
-
-	if g.CategoryBits != w.CategoryBits {
-		add("CategoryBits", fmt.Sprintf("%#x", g.CategoryBits), fmt.Sprintf("%#x", w.CategoryBits))
-	}
-
-	if g.MaskBits != w.MaskBits {
-		add("MaskBits", fmt.Sprintf("%#x", g.MaskBits), fmt.Sprintf("%#x", w.MaskBits))
-	}
-
-	if g.GroupIndex != w.GroupIndex {
-		add("GroupIndex", g.GroupIndex, w.GroupIndex)
-	}
-
-	if g.VertexCount != w.VertexCount {
-		add("VertexCount", g.VertexCount, w.VertexCount)
-	}
-
-	for k := range w.Vertices {
-		pt(fmt.Sprintf("Vertices[%d]", k), g.Vertices[k], w.Vertices[k])
-	}
-
-	if len(g.ChainPoints) != len(w.ChainPoints) {
-		add("ChainPoints<len>", len(g.ChainPoints), len(w.ChainPoints))
-	} else {
-		for k, wantPt := range w.ChainPoints {
-			pt(fmt.Sprintf("ChainPoints[%d]", k), g.ChainPoints[k], wantPt)
-		}
-	}
-
-	for k := range w.EdgeVertices {
-		pt(fmt.Sprintf("EdgeVertices[%d]", k), g.EdgeVertices[k], w.EdgeVertices[k])
-	}
-
-	return diffs
-}
-
-func formatDiffs(diffs []fieldDiff) string {
-	const maxShown = 25
-
-	lines := make([]string, 0, min(len(diffs), maxShown)+1)
-	for i, d := range diffs {
-		if i == maxShown {
-			lines = append(lines, fmt.Sprintf("... and %d more", len(diffs)-maxShown))
-			break
-		}
-
-		lines = append(lines, d.String())
-	}
-
-	return strings.Join(lines, "\n")
 }
