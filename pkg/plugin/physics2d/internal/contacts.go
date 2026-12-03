@@ -19,23 +19,15 @@ const (
 )
 
 // contactEvent is an internal contact record used when emitting step events, sorting synthesized
-// reconcile ends, and sorting post-rebuild diff events.
+// reconcile ends, and sorting post-rebuild diff events. isSensor routes it to a trigger event.
 type contactEvent struct {
-	kind        contactLifecycleKind
-	filterA     event.FixtureFilterBits
-	filterB     event.FixtureFilterBits
-	entityA     cardinal.EntityID
-	entityB     cardinal.EntityID
-	shapeIndexA int
-	shapeIndexB int
-	isSensor    bool
-	normal      component.Vec2
-	normalValid bool
-	point       component.Vec2
-	pointValid  bool
+	event.ContactEventPayload
+
+	kind     contactLifecycleKind
+	isSensor bool
 }
 
-// stepAndFlush advances Box2D by one tick, emits contact/trigger system events through em, and
+// stepAndFlush advances Box2D by one tick, emits contact/trigger system events through h, and
 // writes ActiveContacts back to the singleton's component (ac) when modified.
 //
 // On the first step after a rebuild (needsRebuildDiff is true), activeContacts is loaded from the
@@ -46,7 +38,7 @@ type contactEvent struct {
 // [sorted pendingEndEvents, contact begins, contact ends, sensor begins, sensor ends].
 // After flushing step events, sustained overlaps are refreshed from live contacts so filter bits
 // stay aligned if filters change while a pair remains touching.
-func (rt *Runtime) stepAndFlush(em *contactEmitter, ac *component.ActiveContacts) {
+func (rt *Runtime) stepAndFlush(h *Handles, ac *component.ActiveContacts) {
 	if rt.world == nil {
 		return
 	}
@@ -60,14 +52,14 @@ func (rt *Runtime) stepAndFlush(em *contactEmitter, ac *component.ActiveContacts
 
 	rebuildDiff := rt.stepWorld()
 	if rebuildDiff {
-		if rt.diffActiveContactsAfterRebuild(em) {
+		if rt.diffActiveContactsAfterRebuild(h) {
 			*ac = rt.activeContactsToComponent()
 		}
 
 		return
 	}
 
-	dirty := rt.flushStepContacts(em)
+	dirty := rt.flushStepContacts(h)
 	if rt.refreshActiveContactsFromLive() {
 		dirty = true
 	}
@@ -128,7 +120,7 @@ func (rt *Runtime) wakePersistedContactEntities() {
 // flushStepContacts emits synthesized reconcile ends followed directly by Box2D's contact and
 // sensor events in order [sorted pendingEndEvents, contact begins, contact ends, sensor begins,
 // sensor ends], updating rt.activeContacts as it goes. Reports whether activeContacts changed.
-func (rt *Runtime) flushStepContacts(em *contactEmitter) bool {
+func (rt *Runtime) flushStepContacts(h *Handles) bool {
 	if rt.activeContacts == nil {
 		rt.activeContacts = make(map[contactPairKey]contactPairInfo)
 	}
@@ -143,7 +135,7 @@ func (rt *Runtime) flushStepContacts(em *contactEmitter) bool {
 		slices.SortFunc(rt.pendingEndEvents, compareContactEvent)
 
 		for _, ev := range rt.pendingEndEvents {
-			em.emit(ev)
+			h.emitContact(ev)
 		}
 
 		rt.pendingEndEvents = rt.pendingEndEvents[:0]
@@ -162,7 +154,7 @@ func (rt *Runtime) flushStepContacts(em *contactEmitter) bool {
 			applyManifold(&ce, &cd.Manifold)
 		}
 
-		rt.recordAndEmit(em, ce)
+		rt.recordAndEmit(h, ce)
 
 		dirty = true
 	}
@@ -175,14 +167,14 @@ func (rt *Runtime) flushStepContacts(em *contactEmitter) bool {
 			continue
 		}
 
-		rt.recordAndEmit(em, rt.makeShapeContactEvent(contactLifecycleEnd, ev.ShapeIDA, ev.ShapeIDB))
+		rt.recordAndEmit(h, rt.makeShapeContactEvent(contactLifecycleEnd, ev.ShapeIDA, ev.ShapeIDB))
 
 		dirty = true
 	}
 
 	for i := range sensors.BeginEvents {
 		ev := &sensors.BeginEvents[i]
-		rt.recordAndEmit(em, rt.makeShapeContactEvent(contactLifecycleBegin, ev.SensorShapeID, ev.VisitorShapeID))
+		rt.recordAndEmit(h, rt.makeShapeContactEvent(contactLifecycleBegin, ev.SensorShapeID, ev.VisitorShapeID))
 
 		dirty = true
 	}
@@ -193,7 +185,7 @@ func (rt *Runtime) flushStepContacts(em *contactEmitter) bool {
 			continue
 		}
 
-		rt.recordAndEmit(em, rt.makeShapeContactEvent(contactLifecycleEnd, ev.SensorShapeID, ev.VisitorShapeID))
+		rt.recordAndEmit(h, rt.makeShapeContactEvent(contactLifecycleEnd, ev.SensorShapeID, ev.VisitorShapeID))
 
 		dirty = true
 	}
@@ -202,8 +194,8 @@ func (rt *Runtime) flushStepContacts(em *contactEmitter) bool {
 }
 
 // recordAndEmit updates activeContacts for ce and emits the corresponding Cardinal system event.
-func (rt *Runtime) recordAndEmit(em *contactEmitter, ce contactEvent) {
-	key := normalizeContactPairKey(ce.entityA, ce.shapeIndexA, ce.entityB, ce.shapeIndexB)
+func (rt *Runtime) recordAndEmit(h *Handles, ce contactEvent) {
+	key := normalizeContactPairKey(ce.EntityA, ce.ShapeIndexA, ce.EntityB, ce.ShapeIndexB)
 	switch ce.kind {
 	case contactLifecycleBegin:
 		rt.activeContacts[key] = contactInfoFromEvent(ce, key)
@@ -211,13 +203,13 @@ func (rt *Runtime) recordAndEmit(em *contactEmitter, ce contactEvent) {
 		delete(rt.activeContacts, key)
 	}
 
-	em.emit(ce)
+	h.emitContact(ce)
 }
 
 // diffActiveContactsAfterRebuild walks the live contact list and diffs against the persisted
 // activeContacts map, emitting Begin for new overlaps and End for contacts that no longer exist.
 // Events are sorted for deterministic ordering. Reports whether activeContacts changed.
-func (rt *Runtime) diffActiveContactsAfterRebuild(em *contactEmitter) bool {
+func (rt *Runtime) diffActiveContactsAfterRebuild(h *Handles) bool {
 	liveContacts := rt.liveContacts()
 	rt.gatherLiveContactsInto(liveContacts)
 
@@ -248,7 +240,7 @@ func (rt *Runtime) diffActiveContactsAfterRebuild(em *contactEmitter) bool {
 	slices.SortFunc(events, compareContactEvent)
 
 	for _, ev := range events {
-		em.emit(ev)
+		h.emitContact(ev)
 	}
 
 	return dirty
@@ -488,13 +480,13 @@ func (rt *Runtime) makeShapeContactEvent(
 
 	return contactEvent{
 		kind:        kind,
-		filterA:     toFixtureFilterBits(bw.ShapeFilter(sidA)),
-		filterB:     toFixtureFilterBits(bw.ShapeFilter(sidB)),
-		entityA:     entityA,
-		entityB:     entityB,
-		shapeIndexA: shapeIndexA,
-		shapeIndexB: shapeIndexB,
 		isSensor:    bw.IsShapeSensor(sidA) || bw.IsShapeSensor(sidB),
+		FilterA:     toFixtureFilterBits(bw.ShapeFilter(sidA)),
+		FilterB:     toFixtureFilterBits(bw.ShapeFilter(sidB)),
+		EntityA:     entityA,
+		EntityB:     entityB,
+		ShapeIndexA: shapeIndexA,
+		ShapeIndexB: shapeIndexB,
 	}
 }
 
@@ -505,10 +497,10 @@ func applyManifold(ev *contactEvent, m *box2d.Manifold) {
 		return
 	}
 
-	ev.normal = component.Vec2{X: m.Normal.X, Y: m.Normal.Y}
-	ev.normalValid = true
-	ev.point = component.Vec2{X: m.Points[0].ClipPoint.X, Y: m.Points[0].ClipPoint.Y}
-	ev.pointValid = true
+	ev.Normal = component.Vec2{X: m.Normal.X, Y: m.Normal.Y}
+	ev.NormalValid = true
+	ev.Point = component.Vec2{X: m.Points[0].ClipPoint.X, Y: m.Points[0].ClipPoint.Y}
+	ev.PointValid = true
 }
 
 // shapeIdentity resolves a Box2D shape ID to its (entity, collider shape index) pair via the
@@ -548,17 +540,17 @@ func normalizeContactPairKey(
 func contactInfoFromEvent(ev contactEvent, key contactPairKey) contactPairInfo {
 	info := contactPairInfo{
 		isSensor:    ev.isSensor,
-		normal:      ev.normal,
-		normalValid: ev.normalValid,
-		point:       ev.point,
-		pointValid:  ev.pointValid,
+		normal:      ev.Normal,
+		normalValid: ev.NormalValid,
+		point:       ev.Point,
+		pointValid:  ev.PointValid,
 	}
-	if ev.entityA == key.entityA && ev.shapeIndexA == key.shapeIndexA {
-		info.filterA = ev.filterA
-		info.filterB = ev.filterB
+	if ev.EntityA == key.entityA && ev.ShapeIndexA == key.shapeIndexA {
+		info.filterA = ev.FilterA
+		info.filterB = ev.FilterB
 	} else {
-		info.filterA = ev.filterB
-		info.filterB = ev.filterA
+		info.filterA = ev.FilterB
+		info.filterB = ev.FilterA
 	}
 
 	return info
@@ -568,17 +560,17 @@ func contactInfoFromEvent(ev contactEvent, key contactPairKey) contactPairInfo {
 func makeContactEvent(kind contactLifecycleKind, key contactPairKey, info contactPairInfo) contactEvent {
 	return contactEvent{
 		kind:        kind,
-		filterA:     info.filterA,
-		filterB:     info.filterB,
-		entityA:     key.entityA,
-		entityB:     key.entityB,
-		shapeIndexA: key.shapeIndexA,
-		shapeIndexB: key.shapeIndexB,
 		isSensor:    info.isSensor,
-		normal:      info.normal,
-		normalValid: info.normalValid,
-		point:       info.point,
-		pointValid:  info.pointValid,
+		FilterA:     info.filterA,
+		FilterB:     info.filterB,
+		EntityA:     key.entityA,
+		EntityB:     key.entityB,
+		ShapeIndexA: key.shapeIndexA,
+		ShapeIndexB: key.shapeIndexB,
+		Normal:      info.normal,
+		NormalValid: info.normalValid,
+		Point:       info.point,
+		PointValid:  info.pointValid,
 	}
 }
 
@@ -590,8 +582,8 @@ func compareContactEvent(a, b contactEvent) int {
 	}
 
 	return compareContactPairEndpoints(
-		a.entityA, a.shapeIndexA, a.entityB, a.shapeIndexB,
-		b.entityA, b.shapeIndexA, b.entityB, b.shapeIndexB,
+		a.EntityA, a.ShapeIndexA, a.EntityB, a.ShapeIndexB,
+		b.EntityA, b.ShapeIndexA, b.EntityB, b.ShapeIndexB,
 	)
 }
 
@@ -614,43 +606,16 @@ func compareContactPairEndpoints(
 	return cmp.Compare(aSB, bSB)
 }
 
-// contactEmitter emits contact and trigger events through the plugin's typed system-event handles.
-type contactEmitter struct {
-	contactBegin cardinal.SystemEvent[event.ContactBeginEvent]
-	contactEnd   cardinal.SystemEvent[event.ContactEndEvent]
-	triggerBegin cardinal.SystemEvent[event.TriggerBeginEvent]
-	triggerEnd   cardinal.SystemEvent[event.TriggerEndEvent]
-}
-
-// emit emits one contact or trigger system event.
-func (em *contactEmitter) emit(ev contactEvent) {
-	payload := event.ContactEventPayload{
-		FilterA:     ev.filterA,
-		FilterB:     ev.filterB,
-		EntityA:     ev.entityA,
-		EntityB:     ev.entityB,
-		ShapeIndexA: ev.shapeIndexA,
-		ShapeIndexB: ev.shapeIndexB,
-		Normal:      ev.normal,
-		NormalValid: ev.normalValid,
-		Point:       ev.point,
-		PointValid:  ev.pointValid,
-	}
-	if ev.isSensor {
-		switch ev.kind {
-		case contactLifecycleBegin:
-			em.triggerBegin.Emit(event.TriggerBeginEvent{ContactEventPayload: payload})
-		case contactLifecycleEnd:
-			em.triggerEnd.Emit(event.TriggerEndEvent{ContactEventPayload: payload})
-		}
-
-		return
-	}
-
-	switch ev.kind {
-	case contactLifecycleBegin:
-		em.contactBegin.Emit(event.ContactBeginEvent{ContactEventPayload: payload})
-	case contactLifecycleEnd:
-		em.contactEnd.Emit(event.ContactEndEvent{ContactEventPayload: payload})
+// emitContact emits ev as the contact or trigger system event matching its kind and sensor flag.
+func (h *Handles) emitContact(ev contactEvent) {
+	switch {
+	case ev.isSensor && ev.kind == contactLifecycleBegin:
+		h.TriggerBegin.Emit(event.TriggerBeginEvent{ContactEventPayload: ev.ContactEventPayload})
+	case ev.isSensor && ev.kind == contactLifecycleEnd:
+		h.TriggerEnd.Emit(event.TriggerEndEvent{ContactEventPayload: ev.ContactEventPayload})
+	case ev.kind == contactLifecycleBegin:
+		h.ContactBegin.Emit(event.ContactBeginEvent{ContactEventPayload: ev.ContactEventPayload})
+	case ev.kind == contactLifecycleEnd:
+		h.ContactEnd.Emit(event.ContactEndEvent{ContactEventPayload: ev.ContactEventPayload})
 	}
 }

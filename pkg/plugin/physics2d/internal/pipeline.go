@@ -74,23 +74,13 @@ func (s *InitSystem) Run(w *cardinal.World) {
 // Combining all three phases into one system guarantees the scheduler cannot interleave game
 // logic between them, while contact/trigger system events stay visible for the rest of the tick.
 type PipelineSystem struct {
-	rt      *Runtime
-	q       systemQueries
-	emitter contactEmitter
+	rt *Runtime
+	q  systemQueries
 }
 
 // NewPipelineSystem returns the atomic PreUpdate physics pipeline bound to rt and h.
 func NewPipelineSystem(rt *Runtime, h Handles) *PipelineSystem {
-	return &PipelineSystem{
-		rt: rt,
-		q:  newSystemQueries(h),
-		emitter: contactEmitter{
-			contactBegin: h.ContactBegin,
-			contactEnd:   h.ContactEnd,
-			triggerBegin: h.TriggerBegin,
-			triggerEnd:   h.TriggerEnd,
-		},
-	}
+	return &PipelineSystem{rt: rt, q: newSystemQueries(h)}
 }
 
 // Run reconciles ECS into Box2D (or rebuilds after Reset), steps the simulation, flushes contact
@@ -113,7 +103,7 @@ func (s *PipelineSystem) Run(w *cardinal.World) {
 		w.Logger().Error().Err(err).Msg("physics2d: reconcileFromECS failed")
 	}
 
-	rt.stepAndFlush(&s.emitter, activeContacts)
+	rt.stepAndFlush(&s.q.handles, activeContacts)
 	rt.writeback(s.q.bodies)
 }
 
