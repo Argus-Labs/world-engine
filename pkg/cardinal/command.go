@@ -480,8 +480,8 @@ func (m *commandManager) zero(name string) any {
 // Pass FromPlayers or FromShards in senders to restrict who may send the command; when omitted (or
 // combined as FromPlayers|FromShards), both players and shards are accepted. When a sender policy
 // rejects a player command, Cardinal sends a CommandRejected event to that player before systems
-// run; rejected shard commands are logged and dropped. Embed Idempotent in T to make a player's
-// retries of the same command safe.
+// run; rejected shard commands are logged and dropped. Embed Idempotent by value in T to make a
+// player's retries of the same command safe.
 //
 // Implementing Named is optional; when omitted, T's bare Go type name is used on the wire (so
 // renaming the Go type renames the wire command unless Named is implemented). Registration panics
@@ -524,6 +524,10 @@ func (w *World) RegisterCommand[T any](senders ...Senders) Command[T] {
 	}
 
 	if _, ok := any(*new(T)).(idempotentCommand); ok {
+		if err := checkIdempotentByValue(reflect.TypeFor[T]()); err != nil {
+			panic(eris.Wrapf(err, "failed to register command %s", name))
+		}
+
 		if w.idempotentCommands == nil {
 			w.idempotentCommands = make(map[string]struct{})
 		}

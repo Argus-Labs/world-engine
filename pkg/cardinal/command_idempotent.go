@@ -1,12 +1,15 @@
 package cardinal
 
 import (
+	"reflect"
 	"slices"
 	"time"
+
+	"github.com/rotisserie/eris"
 )
 
-// Idempotent makes a command retry-safe. Embed it in a command struct and have the client set a
-// nonzero CommandID. Cardinal judges each nonzero CommandID a player sends once and remembers the
+// Idempotent makes a command retry-safe. Embed it by value in a command struct (RegisterCommand
+// panics on a pointer) and have the client set a nonzero CommandID. Cardinal judges each nonzero CommandID a player sends once and remembers the
 // verdict for 30 s of the tick's server time, at most 256 IDs per player, oldest dropped first. A
 // repeat never reaches a handler: a repeat of an admitted command is dropped, and a repeat of a
 // rejected one is rejected again, so a client may send the same payload again until it hears back.
@@ -23,6 +26,31 @@ func (i Idempotent) idempotentID() uint64 { return i.CommandID }
 // idempotentCommand is implemented by every command type that embeds Idempotent.
 type idempotentCommand interface {
 	idempotentID() uint64
+}
+
+// checkIdempotentByValue reports an error unless t embeds Idempotent by value at every level. A
+// pointer on the way would decode as nil from a payload with no CommandID, and reading the ID through
+// it would crash the tick.
+func checkIdempotentByValue(t reflect.Type) error {
+	if t.Kind() != reflect.Struct {
+		return eris.Errorf("%v is not a struct; embed Idempotent by value in a struct command", t)
+	}
+
+	field, ok := t.FieldByName("Idempotent")
+	if !ok {
+		return eris.Errorf("%v does not embed Idempotent; embed Idempotent by value", t)
+	}
+
+	for i := range field.Index {
+		f := t.FieldByIndex(field.Index[:i+1])
+		if f.Type.Kind() == reflect.Pointer {
+			return eris.Errorf(
+				"%v reaches Idempotent through the pointer field %s; embed Idempotent by value so a payload "+
+					"without CommandID decodes as ID 0", t, f.Name)
+		}
+	}
+
+	return nil
 }
 
 // How long, in the tick's server time, and how many per player, judged command IDs are

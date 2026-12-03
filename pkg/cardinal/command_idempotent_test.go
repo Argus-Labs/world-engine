@@ -1,6 +1,7 @@
 package cardinal_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
@@ -191,4 +192,50 @@ func TestIdempotent_ShardCommandsAreNotDeduplicated(t *testing.T) {
 	w.SendShardCommand(other, shardOnlyID(3))
 	w.Tick()
 	assert.Len(t, *runs, 2)
+}
+
+// idemPtrCast embeds Idempotent through a pointer, which a payload without CommandID decodes as nil.
+type idemPtrCast struct {
+	*cardinal.Idempotent
+
+	Ability string
+}
+
+func (idemPtrCast) Name() string { return "idem_ptr_cast" }
+
+// IdemPtrInner is embedded by value in idemPtrOuter, which itself embeds it through a pointer.
+type IdemPtrInner struct {
+	cardinal.Idempotent
+}
+
+type idemPtrOuter struct {
+	*IdemPtrInner
+}
+
+func (idemPtrOuter) Name() string { return "idem_ptr_outer" }
+
+// Registration refuses Idempotent embedded through a pointer at any depth: a client payload with no
+// CommandID would decode the pointer as nil and crash the tick when Cardinal reads the ID.
+func TestIdempotent_PointerEmbeddingIsRejectedAtRegistration(t *testing.T) {
+	t.Parallel()
+
+	for name, register := range map[string]func(w *cardinal.World){
+		"direct": func(w *cardinal.World) { w.RegisterCommand[idemPtrCast]() },
+		"nested": func(w *cardinal.World) { w.RegisterCommand[idemPtrOuter]() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var recovered any
+
+			func() {
+				defer func() { recovered = recover() }()
+
+				cardinaltest.NewTestWorld(t, register)
+			}()
+
+			require.NotNil(t, recovered, "registration must refuse a pointer-embedded Idempotent")
+			assert.Contains(t, fmt.Sprint(recovered), "embed Idempotent by value")
+		})
+	}
 }
