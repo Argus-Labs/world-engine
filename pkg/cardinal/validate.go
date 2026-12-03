@@ -2,42 +2,15 @@ package cardinal
 
 import (
 	"errors"
-	"math"
 	"net/netip"
 	"reflect"
 	"regexp"
 	"strings"
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/assert"
 	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/rotisserie/eris"
 )
-
-// componentID is a unique identifier for a registered component type.
-type componentID = uint32
-
-// maxComponentID is the maximum number of component types that can be registered.
-const maxComponentID = math.MaxUint32 - 1
-
-// componentManager manages component type registration and lookup.
-type componentManager struct {
-	nextID    componentID            // The next available component ID
-	catalog   map[string]componentID // Component name -> component ID
-	factories []storeFactory         // Component ID -> store factory
-	names     []string               // Component ID -> name
-	types     []reflect.Type         // Component ID -> registered Go type
-}
-
-func newComponentManager() componentManager {
-	return componentManager{
-		nextID:    0,
-		catalog:   make(map[string]componentID),
-		factories: make([]storeFactory, 0),
-		names:     make([]string, 0),
-		types:     make([]reflect.Type, 0),
-	}
-}
 
 var componentNamePattern = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
@@ -325,95 +298,4 @@ func storedFields(t reflect.Type) []reflect.StructField {
 	}
 
 	return fields
-}
-
-// register registers component type T under name and returns its ID and whether it was newly added.
-// Registering the same type again is a no-op. Reusing a name for another type returns an error.
-func (cm *componentManager) register[T any](name string) (componentID, bool, error) {
-	if err := validateComponentName(name); err != nil {
-		return 0, false, err
-	}
-
-	typ := reflect.TypeFor[T]()
-	if err := validateComponentType(typ); err != nil {
-		return 0, false, eris.Wrapf(err, "component %s", name)
-	}
-
-	if cid, exists := cm.catalog[name]; exists {
-		if cm.types[cid] != typ {
-			return 0, false, eris.Errorf("component %s already registered with a different type", name)
-		}
-
-		return cid, false, nil
-	}
-
-	if cm.nextID > maxComponentID {
-		return 0, false, eris.New("max number of components exceeded")
-	}
-
-	registerCodec[T]()
-
-	cid := cm.nextID
-	cm.catalog[name] = cid
-	cm.factories = append(cm.factories, newStoreFactory[T]())
-	cm.names = append(cm.names, name)
-	cm.types = append(cm.types, typ)
-	cm.nextID++
-	assert.That(int(cm.nextID) == len(cm.factories), "component id doesn't match number of components")
-
-	return cid, true, nil
-}
-
-func (cm *componentManager) getID(name string) (componentID, error) {
-	id, exists := cm.catalog[name]
-	if !exists {
-		return 0, eris.Wrapf(errComponentNotFound, "component %s", name)
-	}
-
-	return id, nil
-}
-
-func (cm *componentManager) lookup(name string, typ reflect.Type) (componentID, error) {
-	cid, err := cm.getID(name)
-	if err != nil {
-		return 0, err
-	}
-
-	if cm.types[cid] != typ {
-		return 0, eris.Wrapf(errComponentNotFound, "component %s is registered with a different type", name)
-	}
-
-	return cid, nil
-}
-
-func registerComponentStore[T any](ws *ecsState, name string) (*componentStore[T], error) {
-	cid, created, err := ws.components.register[T](name)
-	if err != nil {
-		return nil, err
-	}
-
-	if created {
-		store := newComponentStore[T](ws, cid, name)
-		ws.stores = append(ws.stores, store)
-		assert.That(len(ws.stores) == int(ws.components.nextID), "stores length mismatch")
-
-		return store, nil
-	}
-
-	existing, ok := ws.stores[cid].(*componentStore[T])
-	assert.That(ok, "registered store type mismatch")
-
-	return existing, nil
-}
-
-func lookupComponentStore[T any](ws *ecsState, name string) (*componentStore[T], error) {
-	cid, err := ws.components.lookup(name, reflect.TypeFor[T]())
-	if err != nil {
-		return nil, err
-	}
-
-	store, ok := ws.stores[cid].(*componentStore[T])
-	assert.That(ok, "registered store type mismatch")
-
-	return store, nil
 }
