@@ -129,7 +129,11 @@ namespace WorldEngine.Proto.Cardinal.V1 {
       }
 
       /// <summary>
-      /// SendCommandWithReply sends a command and waits for an event response from the shard.
+      /// SendCommandWithReply sends a command and waits for an event response from the shard: the first
+      /// event named event_name that the shard sends to the caller, or broadcasts, after the tick that
+      /// admits the command. Concurrent requests awaiting the same name get one reply each, in the order
+      /// their commands were admitted. A command Cardinal refuses fails at once: PERMISSION_DENIED when
+      /// its sender policy rejects it, ALREADY_EXISTS when it repeats an admitted Idempotent CommandID.
       /// </summary>
       /// <param name="request">The request received from the client.</param>
       /// <param name="context">The context of the server-side call handler being invoked.</param>
@@ -256,7 +260,11 @@ namespace WorldEngine.Proto.Cardinal.V1 {
         return CallInvoker.AsyncUnaryCall(__Method_SendCommand, null, options, request);
       }
       /// <summary>
-      /// SendCommandWithReply sends a command and waits for an event response from the shard.
+      /// SendCommandWithReply sends a command and waits for an event response from the shard: the first
+      /// event named event_name that the shard sends to the caller, or broadcasts, after the tick that
+      /// admits the command. Concurrent requests awaiting the same name get one reply each, in the order
+      /// their commands were admitted. A command Cardinal refuses fails at once: PERMISSION_DENIED when
+      /// its sender policy rejects it, ALREADY_EXISTS when it repeats an admitted Idempotent CommandID.
       /// </summary>
       /// <param name="request">The request to send to the server.</param>
       /// <param name="headers">The initial metadata to send with the call. This parameter is optional.</param>
@@ -269,7 +277,11 @@ namespace WorldEngine.Proto.Cardinal.V1 {
         return SendCommandWithReply(request, new grpc::CallOptions(headers, deadline, cancellationToken));
       }
       /// <summary>
-      /// SendCommandWithReply sends a command and waits for an event response from the shard.
+      /// SendCommandWithReply sends a command and waits for an event response from the shard: the first
+      /// event named event_name that the shard sends to the caller, or broadcasts, after the tick that
+      /// admits the command. Concurrent requests awaiting the same name get one reply each, in the order
+      /// their commands were admitted. A command Cardinal refuses fails at once: PERMISSION_DENIED when
+      /// its sender policy rejects it, ALREADY_EXISTS when it repeats an admitted Idempotent CommandID.
       /// </summary>
       /// <param name="request">The request to send to the server.</param>
       /// <param name="options">The options for the call.</param>
@@ -280,7 +292,11 @@ namespace WorldEngine.Proto.Cardinal.V1 {
         return CallInvoker.BlockingUnaryCall(__Method_SendCommandWithReply, null, options, request);
       }
       /// <summary>
-      /// SendCommandWithReply sends a command and waits for an event response from the shard.
+      /// SendCommandWithReply sends a command and waits for an event response from the shard: the first
+      /// event named event_name that the shard sends to the caller, or broadcasts, after the tick that
+      /// admits the command. Concurrent requests awaiting the same name get one reply each, in the order
+      /// their commands were admitted. A command Cardinal refuses fails at once: PERMISSION_DENIED when
+      /// its sender policy rejects it, ALREADY_EXISTS when it repeats an admitted Idempotent CommandID.
       /// </summary>
       /// <param name="request">The request to send to the server.</param>
       /// <param name="headers">The initial metadata to send with the call. This parameter is optional.</param>
@@ -293,7 +309,11 @@ namespace WorldEngine.Proto.Cardinal.V1 {
         return SendCommandWithReplyAsync(request, new grpc::CallOptions(headers, deadline, cancellationToken));
       }
       /// <summary>
-      /// SendCommandWithReply sends a command and waits for an event response from the shard.
+      /// SendCommandWithReply sends a command and waits for an event response from the shard: the first
+      /// event named event_name that the shard sends to the caller, or broadcasts, after the tick that
+      /// admits the command. Concurrent requests awaiting the same name get one reply each, in the order
+      /// their commands were admitted. A command Cardinal refuses fails at once: PERMISSION_DENIED when
+      /// its sender policy rejects it, ALREADY_EXISTS when it repeats an admitted Idempotent CommandID.
       /// </summary>
       /// <param name="request">The request to send to the server.</param>
       /// <param name="options">The options for the call.</param>

@@ -263,7 +263,11 @@ export const CardinalService: GenService<{
     output: typeof SendCommandResponseSchema;
   },
   /**
-   * SendCommandWithReply sends a command and waits for an event response from the shard.
+   * SendCommandWithReply sends a command and waits for an event response from the shard: the first
+   * event named event_name that the shard sends to the caller, or broadcasts, after the tick that
+   * admits the command. Concurrent requests awaiting the same name get one reply each, in the order
+   * their commands were admitted. A command Cardinal refuses fails at once: PERMISSION_DENIED when
+   * its sender policy rejects it, ALREADY_EXISTS when it repeats an admitted Idempotent CommandID.
    *
    * @generated from rpc worldengine.cardinal.v1.CardinalService.SendCommandWithReply
    */

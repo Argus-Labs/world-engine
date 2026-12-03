@@ -130,6 +130,13 @@ func (q *failingQueue) enqueue(context.Context, *iscv1.Command, commandSender) e
 	return eris.New("simulated enqueue failure")
 }
 
+// admitQueued is the start of a tick: drain the queued commands and admit them, which arms their
+// reply waiters.
+func admitQueued(w *World) {
+	w.commands.drain()
+	w.admitCommands()
+}
+
 // scwrAuthCtx returns parent bound to the given player, the way authn.SetInfo does for a real
 // authenticated request. SendCommandWithReply reads the player via PlayerFromContext and uses the
 // context's Done channel as its reply-deadline, so the parent must carry the timeout.
@@ -177,18 +184,25 @@ func TestService_SendCommandWithReply_WaiterRegisteredBeforeEnqueue(t *testing.T
 
 		var dispatchErr error
 
+		ticked := make(chan struct{})
+
 		svc, w := newSCWRFixture(t, prng, func(world *World) commandQueue {
 			return &tickingReplyQueue{
 				commandQueue: newCommandQueue[testutils.SimpleCommand](),
 				tick: func() {
-					// Emit the reply event named "simple_event" and dispatch it immediately. This
-					// models a tick that drains the command, runs a system that emits the reply,
-					// and flushes events — all before Enqueue returns to the caller.
-					world.events.enqueue(eventRecord{
-						kind:    eventKindDefault,
-						payload: encodeTestEvent(t, testutils.SimpleEvent{Value: replyValue}),
-					})
-					dispatchErr = world.events.dispatch(t.Context())
+					// Start a tick the moment the command is queued: it drains and admits the
+					// command, runs a system that emits the reply, and flushes events. It runs on
+					// its own goroutine, as the tick loop does, and may finish before
+					// SendCommandWithReply starts waiting.
+					reply := encodeTestEvent(t, testutils.SimpleEvent{Value: replyValue})
+
+					go func() {
+						defer close(ticked)
+
+						admitQueued(world)
+						world.events.enqueue(eventRecord{kind: eventKindDefault, payload: reply})
+						dispatchErr = world.events.dispatch(t.Context())
+					}()
 				},
 			}
 		})
@@ -211,8 +225,9 @@ func TestService_SendCommandWithReply_WaiterRegisteredBeforeEnqueue(t *testing.T
 			}),
 		)
 		require.NoError(t, err, "reply should be delivered before the context deadline; a "+
-			"timeout indicates the TOCTOU regression (waiter registered after enqueue, reply dropped)")
-		require.NoError(t, dispatchErr, "inline tick dispatch should succeed")
+			"timeout indicates the TOCTOU regression (waiter armed after its reply, reply dropped)")
+		<-ticked
+		require.NoError(t, dispatchErr, "tick dispatch should succeed")
 		require.NotNil(t, resp)
 		gotEvent := resp.Msg.GetEvent()
 		require.Equal(t, testutils.SimpleEvent{}.Name(), gotEvent.GetName())
@@ -390,9 +405,10 @@ func newSCWRWorld(t *testing.T, prng *rand.Rand) *World {
 // -------------------------------------------------------------------------------------------------
 // SendCommandWithReply reply routing tests
 // -------------------------------------------------------------------------------------------------
-// Reply waiters are keyed by player and event name. A targeted reply (w.SendTo) must resolve only
-// the recipient's pending request, so one player never receives another player's private reply. A
-// broadcast is visible to every player, so it resolves every pending request for the event name.
+// Reply waiters are keyed by player and event name, and armed when their command is admitted. A
+// targeted reply (w.SendTo) must resolve only the recipient's oldest armed request, so one player
+// never receives another player's private reply. A broadcast is visible to every player, so it
+// resolves each player's oldest armed request for the event name.
 // -------------------------------------------------------------------------------------------------
 
 type scwrResult struct {
@@ -468,6 +484,7 @@ func TestService_SendCommandWithReply_RoutesReplyByRecipient(t *testing.T) {
 		svc, w, events, waiting := newSCWRRoutingFixture(t)
 		alice := scwrStartRequest(t, svc, w, waiting, "alice")
 		bob := scwrStartRequest(t, svc, w, waiting, "bob")
+		admitQueued(w)
 
 		events.SendTo("bob", testutils.SimpleEvent{Value: 2})
 		require.NoError(t, w.events.dispatch(t.Context()))
@@ -496,11 +513,12 @@ func TestService_SendCommandWithReply_RoutesReplyByRecipient(t *testing.T) {
 		assert.Empty(t, svc.replyWaiters)
 	})
 
-	t.Run("broadcast resolves every pending request", func(t *testing.T) {
+	t.Run("broadcast resolves each player's admitted request", func(t *testing.T) {
 		t.Parallel()
 		svc, w, events, waiting := newSCWRRoutingFixture(t)
 		alice := scwrStartRequest(t, svc, w, waiting, "alice")
 		bob := scwrStartRequest(t, svc, w, waiting, "bob")
+		admitQueued(w)
 
 		events.Broadcast(testutils.SimpleEvent{Value: 3})
 		require.NoError(t, w.events.dispatch(t.Context()))
@@ -555,7 +573,8 @@ func TestService_SendCommandWithReply_GroupedEventName(t *testing.T) {
 }
 
 // scwrSendThroughMux sends a SimpleCommand with reply through the client-facing mux, as a real client
-// does. Enqueueing the command replies to the sender with an event named eventName.
+// does. Enqueueing the command starts a tick that admits it and replies to the sender with an event
+// named eventName.
 func scwrSendThroughMux(
 	t *testing.T, eventName string,
 ) (*connect.Response[cardinalv1.SendCommandWithReplyResponse], error) {
@@ -567,12 +586,13 @@ func scwrSendThroughMux(
 		return &tickingReplyQueue{
 			commandQueue: newCommandQueue[testutils.SimpleCommand](),
 			tick: func() {
-				world.events.enqueue(eventRecord{
-					kind:      eventKindDefault,
-					payload:   encodeTestEvent(t, namedEvent{EventName: eventName}),
-					recipient: player,
-				})
-				assert.NoError(t, world.events.dispatch(t.Context()))
+				reply := encodeTestEvent(t, namedEvent{EventName: eventName})
+
+				go func() {
+					admitQueued(world)
+					world.events.enqueue(eventRecord{kind: eventKindDefault, payload: reply, recipient: player})
+					assert.NoError(t, world.events.dispatch(t.Context()))
+				}()
 			},
 		}
 	})
@@ -597,4 +617,225 @@ func scwrSendThroughMux(
 	req.Header().Set(devPlayerIDHeader, player)
 
 	return client.SendCommandWithReply(ctx, req)
+}
+
+// -------------------------------------------------------------------------------------------------
+// SendCommandWithReply reply correlation tests
+// -------------------------------------------------------------------------------------------------
+// A waiter is armed when the tick admits its command, and each reply resolves one armed waiter,
+// oldest first. A refused command fails its request at once instead of leaving it to its deadline.
+// -------------------------------------------------------------------------------------------------
+
+// Two concurrent requests from one player awaiting the same event name each get one reply, in the
+// order their commands were admitted.
+func TestService_SendCommandWithReply_ConcurrentRequestsGetTheirOwnReplies(t *testing.T) {
+	t.Parallel()
+
+	svc, w, events, waiting := newSCWRRoutingFixture(t)
+	first := scwrStartRequest(t, svc, w, waiting, "alice")
+	second := scwrStartRequest(t, svc, w, waiting, "alice")
+	admitQueued(w)
+
+	events.SendTo("alice", testutils.SimpleEvent{Value: 1}) // The system answers the first command
+	require.NoError(t, w.events.dispatch(t.Context()))
+	events.SendTo("alice", testutils.SimpleEvent{Value: 2}) // then the second
+	require.NoError(t, w.events.dispatch(t.Context()))
+
+	r1, r2 := <-first, <-second
+	require.NoError(t, r1.err)
+	require.NoError(t, r2.err)
+	assert.Equal(t, testutils.SimpleEvent{Value: 1}, r1.reply)
+	assert.Equal(t, testutils.SimpleEvent{Value: 2}, r2.reply, "the second request gets the second reply")
+}
+
+// An event sent before the request's command was admitted, such as an unrelated broadcast, does not
+// resolve the request.
+func TestService_SendCommandWithReply_IgnoresEventsBeforeItsCommandIsAdmitted(t *testing.T) {
+	t.Parallel()
+
+	svc, w, events, waiting := newSCWRRoutingFixture(t)
+	pending := scwrStartRequest(t, svc, w, waiting, "alice")
+
+	events.Broadcast(testutils.SimpleEvent{Value: 99})
+	require.NoError(t, w.events.dispatch(t.Context()))
+	require.Never(t, func() bool { return len(pending) != 0 }, 50*time.Millisecond, time.Millisecond,
+		"a broadcast before the command was admitted resolved the request")
+
+	admitQueued(w)
+	events.Broadcast(testutils.SimpleEvent{Value: 100})
+	require.NoError(t, w.events.dispatch(t.Context()))
+
+	res := <-pending
+	require.NoError(t, res.err)
+	assert.Equal(t, testutils.SimpleEvent{Value: 100}, res.reply)
+}
+
+type refusedReplyCmd struct {
+	Idempotent
+
+	Value int
+}
+
+func (refusedReplyCmd) Name() string { return "refused_reply_cmd" }
+
+type refusedShardOnlyCmd struct{ Value int }
+
+func (refusedShardOnlyCmd) Name() string { return "refused_shard_only_cmd" }
+
+type refusedReplyResult struct{ Value int }
+
+func (refusedReplyResult) Name() string { return "refused_reply_result" }
+
+// refusedReplySystem answers every command it sees with a result sent to the command's player.
+type refusedReplySystem struct {
+	cmds      Command[refusedReplyCmd]
+	shardCmds Command[refusedShardOnlyCmd]
+	results   Event[refusedReplyResult]
+}
+
+func (s *refusedReplySystem) Run(_ *World) {
+	for ctx := range s.cmds.All() {
+		s.results.SendTo(ctx.PlayerID(), refusedReplyResult{Value: ctx.Payload.Value})
+	}
+
+	for ctx := range s.shardCmds.All() {
+		if p, ok := ctx.Player(); ok {
+			s.results.SendTo(p, refusedReplyResult{Value: ctx.Payload.Value})
+		}
+	}
+}
+
+// newRefusedReplyWorld builds a bare World like newSCWRWorld with an idempotent command and a
+// command only shards may send.
+func newRefusedReplyWorld(t *testing.T) *World {
+	t.Helper()
+
+	nopStorage := snapshot.NewNopStorage()
+	w := &World{
+		state:           newECSState(),
+		systemEvents:    newSystemEventManager(),
+		commands:        newCommandManager(),
+		events:          newEventManager(1024),
+		address:         RandServiceAddress(testutils.NewRand(t)),
+		options:         WorldOptions{TickRate: 1, SnapshotRate: 1},
+		snapshotStorage: nopStorage,
+		snapshotWriter:  snapshot.NewSyncWriter(nopStorage, zerolog.Nop()),
+		traceCtx:        context.Background(),
+		tel:             telemetry.Telemetry{Logger: zerolog.Nop()},
+	}
+	w.service = newService(w, AuthModeDev, "")
+	w.events.registerHandler(eventKindDefault, w.service.publishDefaultEvent)
+	w.RegisterSystem(&refusedReplySystem{
+		cmds:      w.RegisterCommand[refusedReplyCmd](),
+		shardCmds: w.RegisterCommand[refusedShardOnlyCmd](FromShards),
+		results:   w.RegisterEvent[refusedReplyResult](),
+	})
+	w.Init()
+
+	return w
+}
+
+// refusedReplyRequest sends payload with reply as player, ticks the world once the command is
+// queued, and returns the call's error and how long it took.
+func refusedReplyRequest(t *testing.T, w *World, player PlayerID, payload Named) (time.Duration, error) {
+	t.Helper()
+
+	data, err := serializeValue(payload)
+	require.NoError(t, err)
+
+	done := make(chan error, 1)
+	start := time.Now()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), scwrReplyTimeout)
+		defer cancel()
+
+		_, err := w.service.SendCommandWithReply(scwrAuthCtx(ctx, player),
+			connect.NewRequest(&cardinalv1.SendCommandWithReplyRequest{
+				Command:   &iscv1.Command{Name: payload.Name(), Address: w.address, Payload: data},
+				EventName: refusedReplyResult{}.Name(),
+			}))
+		done <- err
+	}()
+
+	require.Eventually(t, func() bool {
+		return w.commands.queues[w.commands.catalog[payload.Name()]].len() > 0
+	}, time.Second, time.Millisecond)
+	w.Tick(time.Unix(int64(w.currentTick.height)+1, 0))
+
+	err = <-done
+
+	return time.Since(start), err
+}
+
+// A request whose command is refused fails at once with the reason, rather than waiting out its
+// deadline for a reply no system will send.
+func TestService_SendCommandWithReply_RefusedCommandFailsAtOnce(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rejected by its sender policy", func(t *testing.T) {
+		t.Parallel()
+		w := newRefusedReplyWorld(t)
+
+		took, err := refusedReplyRequest(t, w, "bob", refusedShardOnlyCmd{Value: 1})
+		assert.Equal(t, connect.CodePermissionDenied, connect.CodeOf(err), "error: %v", err)
+		assert.Contains(t, err.Error(), string(ShardOnly))
+		assert.Less(t, took, scwrReplyTimeout/2)
+	})
+
+	t.Run("repeat of an admitted command ID", func(t *testing.T) {
+		t.Parallel()
+		w := newRefusedReplyWorld(t)
+		cmd := refusedReplyCmd{CommandID: 7, Value: 42}
+
+		_, err := refusedReplyRequest(t, w, "alice", cmd)
+		require.NoError(t, err, "the first request is answered")
+
+		took, err := refusedReplyRequest(t, w, "alice", cmd)
+		assert.Equal(t, connect.CodeAlreadyExists, connect.CodeOf(err), "error: %v", err)
+		assert.Less(t, took, scwrReplyTimeout/2)
+	})
+}
+
+// A request that returned before its command was admitted leaves nothing behind: the tick that
+// admits the command does not arm the abandoned waiter, so it cannot take a later request's reply.
+func TestService_SendCommandWithReply_AbandonedRequestIsNotArmed(t *testing.T) {
+	t.Parallel()
+
+	svc, w, events, waiting := newSCWRRoutingFixture(t)
+
+	abandonedCtx, abandon := context.WithCancel(context.Background())
+	abandoned := make(chan error, 1)
+
+	go func() {
+		_, err := svc.SendCommandWithReply(scwrAuthCtx(abandonedCtx, "alice"),
+			connect.NewRequest(&cardinalv1.SendCommandWithReplyRequest{
+				Command: &iscv1.Command{
+					Name:    testutils.SimpleCommand{}.Name(),
+					Address: w.address,
+					Payload: testutils.SimpleCommand{}.MarshalWire(),
+				},
+				EventName: testutils.SimpleEvent{}.Name(),
+			}))
+		abandoned <- err
+	}()
+
+	<-waiting
+	abandon()
+	require.Equal(t, connect.CodeCanceled, connect.CodeOf(<-abandoned))
+
+	live := scwrStartRequest(t, svc, w, waiting, "alice")
+	admitQueued(w) // Admits both commands, the abandoned one first
+
+	events.SendTo("alice", testutils.SimpleEvent{Value: 1})
+	require.NoError(t, w.events.dispatch(t.Context()))
+
+	res := <-live
+	require.NoError(t, res.err)
+	assert.Equal(t, testutils.SimpleEvent{Value: 1}, res.reply, "the live request gets the reply")
+
+	svc.mu.RLock()
+	defer svc.mu.RUnlock()
+
+	assert.Empty(t, svc.replyWaiters, "no waiter is left armed")
 }

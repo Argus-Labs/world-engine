@@ -417,26 +417,23 @@ func (s *service) publishDefaultEvent(ctx context.Context, evt eventRecord) erro
 			}
 		}
 	}
-	// A targeted reply resolves only its recipient's waiters. A broadcast is visible to every
-	// player, so it resolves every waiter for the event name.
-	var waiters []chan *iscv1.Event
-	if evt.recipient != "" {
-		waiters = append(waiters, s.replyWaiters[eventPb.GetName()][evt.recipient]...)
-	} else {
-		for _, playerWaiters := range s.replyWaiters[eventPb.GetName()] {
-			waiters = append(waiters, playerWaiters...)
-		}
-	}
+
+	// Only the tick goroutine arms waiters, and this runs on it, so none can appear before the take.
+	hasWaiters := len(s.replyWaiters[eventPb.GetName()]) != 0
 
 	s.mu.RUnlock()
+
+	// A targeted reply resolves its recipient's oldest armed waiter. A broadcast is visible to every
+	// player, so it resolves each player's oldest armed waiter for the event name.
+	var waiters []*replyWaiter
+	if hasWaiters {
+		waiters = s.takeReplyWaiters(eventPb.GetName(), evt.recipient)
+	}
+
 	span.SetAttributes(attrEventSubscribers.Int(len(subscribers)), attrEventWaiters.Int(len(waiters)))
 
-	// Send events for SendCommandWithReply channels.
 	for _, waiter := range waiters {
-		select {
-		case waiter <- eventPb:
-		default:
-		}
+		waiter.resolve(replyOutcome{event: eventPb})
 	}
 
 	// Queue events for stream subscribers. Queuing never blocks: a stream too far behind ends as

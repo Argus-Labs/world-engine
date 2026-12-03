@@ -14,7 +14,11 @@ service CardinalService {
   // SendCommand sends a command to a specific shard (fire-and-forget).
   rpc SendCommand(SendCommandRequest) returns (SendCommandResponse) {}
 
-  // SendCommandWithReply sends a command and waits for an event response from the shard.
+  // SendCommandWithReply sends a command and waits for an event response from the shard: the first
+  // event named event_name that the shard sends to the caller, or broadcasts, after the tick that
+  // admits the command. Concurrent requests awaiting the same name get one reply each, in the order
+  // their commands were admitted. A command Cardinal refuses fails at once: PERMISSION_DENIED when
+  // its sender policy rejects it, ALREADY_EXISTS when it repeats an admitted Idempotent CommandID.
   rpc SendCommandWithReply(SendCommandWithReplyRequest) returns (SendCommandWithReplyResponse) {}
 
   // StartEventStream establishes a stream of events from specified shards. Clients can subscribe to

@@ -101,8 +101,10 @@ func TestService_PublishDefaultEvent(t *testing.T) {
 		payload := testutils.SimpleEvent{Value: prng.Int()}
 		playerID := testutils.RandString(prng, 8)
 
-		waiter := fixture.svc.addReplyWaiter(playerID, payload.Name())
-		defer fixture.svc.removeReplyWaiter(playerID, payload.Name(), waiter)
+		waiter := newReplyWaiter(playerID, payload.Name())
+		fixture.svc.armReplyWaiters([]*replyWaiter{waiter}) // As the tick admitting its command does
+
+		defer fixture.svc.removeReplyWaiter(waiter)
 
 		err := fixture.svc.publishDefaultEvent(context.Background(), eventRecord{
 			kind:    eventKindDefault,
@@ -110,7 +112,10 @@ func TestService_PublishDefaultEvent(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		eventPb := <-waiter
+		out := <-waiter.done
+		require.NoError(t, out.err)
+
+		eventPb := out.event
 		assert.Equal(t, payload.Name(), eventPb.GetName())
 		decoded, err := testutils.SimpleEvent{}.UnmarshalWire(eventPb.GetPayload())
 		require.NoError(t, err)

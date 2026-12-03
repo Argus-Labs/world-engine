@@ -15,7 +15,6 @@ import (
 	"github.com/argus-labs/world-engine/pkg/micro"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
-	iscv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/isc/v1"
 	"github.com/rotisserie/eris"
 	"github.com/rs/zerolog"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
@@ -35,7 +34,7 @@ type service struct {
 	interShard   *interShard
 	commands     map[string]struct{}
 	subscribers  map[PlayerID]*streamSubscriber
-	replyWaiters map[string]map[PlayerID][]chan *iscv1.Event // Event name -> player -> waiters
+	replyWaiters map[string]map[PlayerID][]*replyWaiter // Event name -> player -> armed waiters, oldest first
 	mu           sync.RWMutex
 }
 
@@ -50,7 +49,7 @@ func newService(world *World, authMode AuthMode, argusAuthURL string) *service {
 		argusAuthURL: argusAuthURL,
 		commands:     make(map[string]struct{}),
 		subscribers:  make(map[PlayerID]*streamSubscriber),
-		replyWaiters: make(map[string]map[PlayerID][]chan *iscv1.Event),
+		replyWaiters: make(map[string]map[PlayerID][]*replyWaiter),
 	}
 }
 
@@ -314,13 +313,12 @@ func (s *service) SendCommandWithReply(
 		return nil, connect.NewError(connect.CodeInvalidArgument, eris.New("address doesn't match shard address"))
 	}
 
-	// Register the reply waiter before enqueuing the command. Enqueueing first opens a window
-	// where a tick can drain the command, emit the reply, and find no waiter — dropping the
-	// reply and deadlocking the client until its context times out.
-	waiter := s.addReplyWaiter(player.ID, req.Msg.GetEventName())
-	defer s.removeReplyWaiter(player.ID, req.Msg.GetEventName(), waiter)
+	// The waiter travels with the command. Only the tick that admits the command arms it, so only an
+	// event sent after the command was admitted can resolve it; a refused command fails it at once.
+	waiter := newReplyWaiter(player.ID, req.Msg.GetEventName())
+	defer s.removeReplyWaiter(waiter)
 
-	if err := s.world.commands.enqueue(ctx, cmd, playerSender(player.ID)); err != nil {
+	if err := s.world.commands.enqueue(withReplyWaiter(ctx, waiter), cmd, playerSender(player.ID)); err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, eris.Wrap(err, "failed to enqueue command"))
 	}
 
@@ -329,49 +327,14 @@ func (s *service) SendCommandWithReply(
 	select {
 	case <-ctx.Done():
 		return nil, connect.NewError(connect.CodeCanceled, eris.Wrap(ctx.Err(), "waiting for reply event"))
-	case event := <-waiter:
-		span.AddEvent("reply received")
-		return connect.NewResponse(&cardinalv1.SendCommandWithReplyResponse{Event: event}), nil
-	}
-}
-
-func (s *service) addReplyWaiter(playerID PlayerID, eventName string) chan *iscv1.Event {
-	waiter := make(chan *iscv1.Event, 1)
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	byPlayer := s.replyWaiters[eventName]
-	if byPlayer == nil {
-		byPlayer = make(map[PlayerID][]chan *iscv1.Event)
-		s.replyWaiters[eventName] = byPlayer
-	}
-
-	byPlayer[playerID] = append(byPlayer[playerID], waiter)
-
-	return waiter
-}
-
-func (s *service) removeReplyWaiter(playerID PlayerID, eventName string, waiter chan *iscv1.Event) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	byPlayer := s.replyWaiters[eventName]
-
-	waiters := byPlayer[playerID]
-	for i, current := range waiters {
-		if current == waiter {
-			byPlayer[playerID] = append(waiters[:i], waiters[i+1:]...)
-			break
+	case out := <-waiter.done:
+		if out.err != nil {
+			return nil, out.err
 		}
-	}
 
-	if len(byPlayer[playerID]) == 0 {
-		delete(byPlayer, playerID)
-	}
+		span.AddEvent("reply received")
 
-	if len(byPlayer) == 0 {
-		delete(s.replyWaiters, eventName)
+		return connect.NewResponse(&cardinalv1.SendCommandWithReplyResponse{Event: out.event}), nil
 	}
 }
 

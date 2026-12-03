@@ -142,6 +142,7 @@ type commandRecord struct {
 	sender  commandSender
 	payload any
 	span    oteltrace.SpanContext
+	reply   *replyWaiter // The SendCommandWithReply request awaiting this command's reply, if any
 }
 
 type commandSender struct {
@@ -246,6 +247,7 @@ func (q *typedCommandQueue[T]) enqueue(ctx context.Context, cmd *iscv1.Command, 
 		sender:  sender,
 		payload: payload,
 		span:    oteltrace.SpanContextFromContext(ctx),
+		reply:   replyWaiterFrom(ctx),
 	})
 	q.typed = append(q.typed, typedCommand[T]{
 		payload: payload,
@@ -571,14 +573,32 @@ func (w *World) RegisterCommand[T any](senders ...Senders) Command[T] {
 }
 
 // admitCommands enforces command sender policies and command IDs before any system reads the
-// tick's commands. It removes every command that is not admitted and tells each rejected player why.
+// tick's commands. It removes every command that is not admitted, tells each rejected player why,
+// fails the reply waiter of each removed command, and arms the reply waiter of each admitted one.
 func (w *World) admitCommands() {
 	w.judged.forget(w.Timestamp())
 
-	if len(w.commandSenders) == 0 && len(w.idempotentCommands) == 0 {
-		return
+	if len(w.commandSenders) != 0 || len(w.idempotentCommands) != 0 {
+		w.judgeCommands()
 	}
 
+	var armed []*replyWaiter
+
+	for _, recs := range w.commands.commands {
+		for _, rec := range recs {
+			if rec.reply != nil {
+				armed = append(armed, rec.reply)
+			}
+		}
+	}
+
+	if len(armed) != 0 {
+		w.service.armReplyWaiters(armed)
+	}
+}
+
+// judgeCommands removes every drained command that its sender policy or command ID does not admit.
+func (w *World) judgeCommands() {
 	type rejection struct {
 		cmd    commandRecord
 		reason Reason
@@ -605,8 +625,14 @@ func (w *World) admitCommands() {
 			keep = false
 		}
 
-		if !keep && reason != "" {
-			rejected = append(rejected, rejection{cmd: cmd, reason: reason, id: id})
+		if !keep {
+			if cmd.reply != nil {
+				cmd.reply.refuse(cmd.name, id, reason)
+			}
+
+			if reason != "" {
+				rejected = append(rejected, rejection{cmd: cmd, reason: reason, id: id})
+			}
 		}
 
 		return keep
