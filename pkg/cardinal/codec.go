@@ -366,33 +366,26 @@ func decodeTime(d *msgpack.Decoder, v reflect.Value) error {
 		return eris.Errorf("got extension type %d for a time, want %d", extID, msgpackTimeExtID)
 	}
 
+	if extLen != 4 && extLen != 8 && extLen != 12 {
+		return eris.Errorf("invalid timestamp length %d", extLen)
+	}
+
 	var b [12]byte
+	if err := d.ReadFull(b[:extLen]); err != nil {
+		return err
+	}
 
 	var tm time.Time
 
 	switch extLen {
 	case 4: // timestamp 32: seconds
-		if err := d.ReadFull(b[:4]); err != nil {
-			return err
-		}
-
 		tm = time.Unix(int64(binary.BigEndian.Uint32(b[:4])), 0)
 	case 8: // timestamp 64: 30-bit nanoseconds, then 34-bit seconds
-		if err := d.ReadFull(b[:8]); err != nil {
-			return err
-		}
-
 		n := binary.BigEndian.Uint64(b[:8])
 		tm = time.Unix(int64(n&(1<<34-1)), int64(n>>34))
-	case 12: // timestamp 96: 32-bit nanoseconds, then 64-bit seconds
-		if err := d.ReadFull(b[:]); err != nil {
-			return err
-		}
-
+	default: // timestamp 96: 32-bit nanoseconds, then 64-bit seconds
 		sec := int64(binary.BigEndian.Uint64(b[4:])) //nolint:gosec // the format stores seconds as int64
 		tm = time.Unix(sec, int64(binary.BigEndian.Uint32(b[:4])))
-	default:
-		return eris.Errorf("invalid timestamp length %d", extLen)
 	}
 
 	v.Set(reflect.ValueOf(tm.UTC()))
@@ -452,84 +445,36 @@ func encodeSortedMap(e *msgpack.Encoder, v reflect.Value) error {
 	if !encodesItself(keyType) && !encodesItself(reflect.PointerTo(keyType)) {
 		switch keyType.Kind() { //nolint:exhaustive // Other key kinds use encoded-byte fallback.
 		case reflect.String:
-			return encodeSortedStringMap(e, v, n)
+			return encodeSortedKeys(e, v, n, reflect.Value.String, e.EncodeString)
 		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-			return encodeSortedIntMap(e, v, n)
+			return encodeSortedKeys(e, v, n, reflect.Value.Int, e.EncodeInt)
 		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-			return encodeSortedUintMap(e, v, n)
+			return encodeSortedKeys(e, v, n, reflect.Value.Uint, e.EncodeUint)
 		}
 	}
 
 	return encodeSortedGenericMap(e, v, n)
 }
 
-func encodeSortedStringMap(e *msgpack.Encoder, v reflect.Value, n int) error {
+// encodeSortedKeys encodes the n entries of map v ordered by their keys as read by key, writing
+// each key with encodeKey.
+func encodeSortedKeys[K cmp.Ordered](
+	e *msgpack.Encoder, v reflect.Value, n int, key func(reflect.Value) K, encodeKey func(K) error,
+) error {
 	type entry struct {
-		key   string
+		key   K
 		value reflect.Value
 	}
 
 	entries := make([]entry, 0, n)
 	for iter := v.MapRange(); iter.Next(); {
-		entries = append(entries, entry{key: iter.Key().String(), value: iter.Value()})
+		entries = append(entries, entry{key: key(iter.Key()), value: iter.Value()})
 	}
 
 	slices.SortFunc(entries, func(a, b entry) int { return cmp.Compare(a.key, b.key) })
 
 	for _, en := range entries {
-		if err := e.EncodeString(en.key); err != nil {
-			return err
-		}
-
-		if err := e.EncodeValue(en.value); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-func encodeSortedIntMap(e *msgpack.Encoder, v reflect.Value, n int) error {
-	type entry struct {
-		key   int64
-		value reflect.Value
-	}
-
-	entries := make([]entry, 0, n)
-	for iter := v.MapRange(); iter.Next(); {
-		entries = append(entries, entry{key: iter.Key().Int(), value: iter.Value()})
-	}
-
-	slices.SortFunc(entries, func(a, b entry) int { return cmp.Compare(a.key, b.key) })
-
-	for _, en := range entries {
-		if err := e.EncodeInt(en.key); err != nil {
-			return err
-		}
-
-		if err := e.EncodeValue(en.value); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-func encodeSortedUintMap(e *msgpack.Encoder, v reflect.Value, n int) error {
-	type entry struct {
-		key   uint64
-		value reflect.Value
-	}
-
-	entries := make([]entry, 0, n)
-	for iter := v.MapRange(); iter.Next(); {
-		entries = append(entries, entry{key: iter.Key().Uint(), value: iter.Value()})
-	}
-
-	slices.SortFunc(entries, func(a, b entry) int { return cmp.Compare(a.key, b.key) })
-
-	for _, en := range entries {
-		if err := e.EncodeUint(en.key); err != nil {
+		if err := encodeKey(en.key); err != nil {
 			return err
 		}
 
