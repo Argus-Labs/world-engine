@@ -572,7 +572,6 @@ func (w *World) Destroy(eid EntityID) bool {
 // or Exact to narrow the match.
 func (w *World) Entities() EntityQuery {
 	return EntityQuery{
-		ws:    w.state,
 		spec:  mustQuerySpec(w.state, nil, nil, false),
 		valid: true,
 	}

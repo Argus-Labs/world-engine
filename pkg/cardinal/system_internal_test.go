@@ -243,7 +243,7 @@ func TestRegisterSystem_BindsNestedAndEmbeddedPointerFields(t *testing.T) {
 	assert.Same(t, compA.s, sys.A.s, "field promoted from the embedded pointer")
 	assert.Same(t, compA.s, sys.Inner.Pair.a)
 	assert.Same(t, compB.s, sys.Inner.Pair.b)
-	assert.True(t, sys.Inner.Pair.exact, "nested query honours its tag")
+	assert.True(t, sys.Inner.Pair.spec.exact, "nested query honours its tag")
 }
 
 // TestRegisterSystem_RejectsHandlesItCannotBind: a zero handle or query that RegisterSystem cannot

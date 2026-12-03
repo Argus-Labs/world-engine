@@ -9,7 +9,7 @@ import (
 )
 
 // stackWordBufSize fits 16 bitset words = 1,024 entities on the stack with zero heap allocations
-// and zero [sync.Pool] overhead for typical queries. Larger queries borrow from ws.wordPool.
+// and zero [sync.Pool] overhead for typical queries. Larger queries borrow from wordPool.
 const stackWordBufSize = 16
 
 type bitWord struct {
@@ -21,15 +21,18 @@ type wordSnapshotBuf struct {
 	words []bitWord
 }
 
-// querySpec describes a bitset query over component stores belonging to one world.
+// querySpec describes a bitset query over component stores belonging to one world. The query runs
+// on includeBits and excludeBits; include and exclude keep the stores so the query can be refined.
 type querySpec struct {
-	ws         *ecsState
-	include    []anyComponentStore
-	exclude    []anyComponentStore
-	exact      bool
-	exactMask  uint64
-	exactExtra bitmap.Bitmap
-	hasExtra   bool
+	ws          *ecsState
+	include     []anyComponentStore
+	exclude     []anyComponentStore
+	includeBits []*storeBitset
+	excludeBits []*storeBitset
+	exact       bool
+	exactMask   uint64
+	exactExtra  bitmap.Bitmap
+	hasExtra    bool
 }
 
 // newQuerySpec validates that all stores are non-nil and belong to the same world, then constructs
@@ -81,14 +84,25 @@ func newQuerySpec(ws *ecsState, include, exclude []anyComponentStore, exact bool
 	}
 
 	return querySpec{
-		ws:         ws,
-		include:    include,
-		exclude:    exclude,
-		exact:      exact,
-		exactMask:  exactMask,
-		exactExtra: exactExtra,
-		hasExtra:   hasExtra,
+		ws:          ws,
+		include:     include,
+		exclude:     exclude,
+		includeBits: presences(include),
+		excludeBits: presences(exclude),
+		exact:       exact,
+		exactMask:   exactMask,
+		exactExtra:  exactExtra,
+		hasExtra:    hasExtra,
 	}, nil
+}
+
+func presences(stores []anyComponentStore) []*storeBitset {
+	bits := make([]*storeBitset, len(stores))
+	for i, s := range stores {
+		bits[i] = s.presence()
+	}
+
+	return bits
 }
 
 // matchesIndex reports whether live entity index idx satisfies q's include, exclude, and exact rules.
@@ -97,14 +111,14 @@ func (q *querySpec) matchesIndex(idx uint32) bool {
 		return false
 	}
 
-	for _, s := range q.include {
-		if !s.hasIndex(idx) {
+	for _, b := range q.includeBits {
+		if !b.has(idx) {
 			return false
 		}
 	}
 
-	for _, s := range q.exclude {
-		if s.hasIndex(idx) {
+	for _, b := range q.excludeBits {
+		if b.has(idx) {
 			return false
 		}
 	}
@@ -132,37 +146,19 @@ func (q *querySpec) MatchEntity(eid EntityID) (uint32, bool) {
 
 // Count returns the number of live entities currently matching q without touching component slabs.
 func (q *querySpec) Count() int {
-	if len(q.include) == 0 {
+	if len(q.includeBits) == 0 {
 		return q.countNoInclude()
 	}
 
-	minSum := len(q.include[0].presenceSummary())
-	for _, s := range q.include[1:] {
-		if l := len(s.presenceSummary()); l < minSum {
-			minSum = l
-		}
-	}
-
-	if minSum == 0 {
-		return 0
-	}
-
+	minSum := q.minSummaryLen()
 	total := 0
 
 	for g := range minSum {
-		sumWord := q.include[0].presenceSummary()[g]
-		for _, s := range q.include[1:] {
-			sumWord &= s.presenceSummary()[g]
-		}
-
+		sumWord := q.intersectSummary(g)
 		for sumWord != 0 {
 			wBit := bits.TrailingZeros64(sumWord)
 			sumWord &= sumWord - 1
-			wordIdx := g*slabSize + wBit
-
-			if mask := q.wordMask(wordIdx); mask != 0 {
-				total += bits.OnesCount64(mask)
-			}
+			total += bits.OnesCount64(q.wordMask(g*slabSize + wBit))
 		}
 	}
 
@@ -170,7 +166,7 @@ func (q *querySpec) Count() int {
 }
 
 func (q *querySpec) countNoInclude() int {
-	if len(q.exclude) == 0 && !q.exact {
+	if len(q.excludeBits) == 0 && !q.exact {
 		return len(q.ws.entities) - len(q.ws.free) - q.ws.retired
 	}
 
@@ -188,7 +184,7 @@ func (q *querySpec) countNoInclude() int {
 // Single returns the sole matching entity and its index, or ErrSingleNoResult /
 // ErrSingleMultipleResult.
 func (q *querySpec) Single() (EntityID, uint32, error) {
-	if len(q.include) == 0 {
+	if len(q.includeBits) == 0 {
 		return q.singleAllEntities()
 	}
 
@@ -198,7 +194,7 @@ func (q *querySpec) Single() (EntityID, uint32, error) {
 		foundIdx uint32
 	)
 
-	minSum := minSummaryLen(q.include)
+	minSum := q.minSummaryLen()
 
 	for g := range minSum {
 		sumWord := q.intersectSummary(g)
@@ -260,23 +256,21 @@ func (q *querySpec) singleAllEntities() (EntityID, uint32, error) {
 	return foundEID, foundIdx, nil
 }
 
-func minSummaryLen(stores []anyComponentStore) int {
-	minLen := len(stores[0].presenceSummary())
+func (q *querySpec) minSummaryLen() int {
+	minLen := len(q.includeBits[0].summary)
 
-	for _, s := range stores[1:] {
-		if l := len(s.presenceSummary()); l < minLen {
-			minLen = l
-		}
+	for _, b := range q.includeBits[1:] {
+		minLen = min(minLen, len(b.summary))
 	}
 
 	return minLen
 }
 
 func (q *querySpec) intersectSummary(g int) uint64 {
-	sumWord := q.include[0].presenceSummary()[g]
+	sumWord := q.includeBits[0].summary[g]
 
-	for _, s := range q.include[1:] {
-		sumWord &= s.presenceSummary()[g]
+	for _, b := range q.includeBits[1:] {
+		sumWord &= b.summary[g]
 	}
 
 	return sumWord
@@ -291,25 +285,25 @@ func (q *querySpec) intersectSummary(g int) uint64 {
 // Exact queries also depend on every other store, and queries without include stores on the entity
 // table itself, so both use the world-wide counter.
 func (q *querySpec) matchVersion() uint64 {
-	if len(q.include) == 0 || q.exact {
+	if len(q.includeBits) == 0 || q.exact {
 		return q.ws.structVersion
 	}
 
 	var v uint64
-	for _, s := range q.include {
-		v += s.structVersion()
+	for _, b := range q.includeBits {
+		v += b.version
 	}
 
-	for _, s := range q.exclude {
-		v += s.structVersion()
+	for _, b := range q.excludeBits {
+		v += b.version
 	}
 
 	return v
 }
 
-// iterGuard reports whether Iter may still take its fast path: no Reset or Restore, and no change
-// that could make a snapshot entity stop matching. Changes to stores q does not name keep the fast
-// path. The world-wide counter is checked first so an unmutated iteration pays one comparison.
+// iterGuard tracks whether iteration may still take its fast path: no Reset or Restore, and no
+// change that could make a snapshot entity stop matching. Changes to stores q does not name keep
+// the fast path.
 type iterGuard struct {
 	q          *querySpec
 	startReset uint64
@@ -325,19 +319,6 @@ func newIterGuard(q *querySpec) iterGuard {
 		startMatch: q.matchVersion(),
 		seenStruct: q.ws.structVersion,
 	}
-}
-
-func (g *iterGuard) fast() bool {
-	if g.stale {
-		return false
-	}
-
-	ws := g.q.ws
-	if ws.structVersion == g.seenStruct && ws.resetEpoch == g.startReset {
-		return true
-	}
-
-	return g.recheck()
 }
 
 // recheck runs when the world-wide counter or the reset epoch moved since the last check.
@@ -365,7 +346,7 @@ func (q *querySpec) Iter(yield func(eid EntityID, idx uint32) bool) {
 	var words []bitWord
 
 	if pooled != nil {
-		defer ws.putWordBuf(pooled)
+		defer putWordBuf(pooled)
 
 		words = pooled.words
 	} else {
@@ -376,7 +357,9 @@ func (q *querySpec) Iter(yield func(eid EntityID, idx uint32) bool) {
 		base := bw.wordIdx << slabShift
 		mask := bw.mask
 
-		if guard.fast() {
+		// The world-wide counter is checked first so an unmutated iteration pays one comparison.
+		if !guard.stale &&
+			(ws.structVersion == guard.seenStruct && ws.resetEpoch == guard.startReset || guard.recheck()) {
 			var stopped bool
 
 			mask, stopped = q.iterFast(base, mask, &guard, yield)
@@ -451,76 +434,77 @@ func (q *querySpec) iterSlow(
 	return true
 }
 
+// wordMask returns the entities in presence word wordIdx that match q. wordIdx must be set in the
+// include stores' summary intersection, so every include store has that word.
 func (q *querySpec) wordMask(wordIdx int) uint64 {
-	firstBits := q.include[0].presenceBits()
-	if wordIdx >= len(firstBits) {
-		return 0
+	mask := ^uint64(0)
+	for _, b := range q.includeBits {
+		mask &= b.bits[wordIdx]
 	}
 
-	mask := firstBits[wordIdx]
-
-	for _, s := range q.include[1:] {
-		b := s.presenceBits()
-		if wordIdx >= len(b) {
-			return 0
-		}
-
-		mask &= b[wordIdx]
-		if mask == 0 {
-			return 0
-		}
+	if len(q.excludeBits) == 0 && !q.exact {
+		return mask
 	}
 
-	for _, s := range q.exclude {
-		b := s.presenceBits()
-		if wordIdx < len(b) {
-			mask &^= b[wordIdx]
-			if mask == 0 {
-				return 0
-			}
+	return q.filterMask(wordIdx, mask)
+}
+
+// filterMask removes the entities in word wordIdx of mask that q's exclude or exact rules reject.
+func (q *querySpec) filterMask(wordIdx int, mask uint64) uint64 {
+	for _, b := range q.excludeBits {
+		if wordIdx < len(b.bits) {
+			mask &^= b.bits[wordIdx]
 		}
 	}
 
-	if q.exact && mask != 0 {
-		base := uint32(wordIdx) << slabShift //nolint:gosec // bounded by maxEntityIndex
-		filtered := uint64(0)
-
-		for m := mask; m != 0; {
-			bit := uint32(bits.TrailingZeros64(m)) //nolint:gosec // 0..63
-			m &= m - 1
-
-			if q.ws.entityHasExactMask(base+bit, q.exactMask, q.exactExtra, q.hasExtra) {
-				filtered |= uint64(1) << bit
-			}
-		}
-
-		return filtered
+	if !q.exact {
+		return mask
 	}
 
-	return mask
+	base := uint32(wordIdx) << slabShift //nolint:gosec // bounded by maxEntityIndex
+	filtered := uint64(0)
+
+	for m := mask; m != 0; {
+		bit := uint32(bits.TrailingZeros64(m)) //nolint:gosec // 0..63
+		m &= m - 1
+
+		if q.ws.entityHasExactMask(base+bit, q.exactMask, q.exactExtra, q.hasExtra) {
+			filtered |= uint64(1) << bit
+		}
+	}
+
+	return filtered
 }
 
 func (q *querySpec) snapshotWords(stack *[stackWordBufSize]bitWord) (int, *wordSnapshotBuf) {
-	if len(q.include) == 0 {
+	if len(q.includeBits) == 0 {
 		return q.snapshotAllEntities(stack)
 	}
 
-	ws := q.ws
 	n := 0
+	first, rest := q.includeBits[0].bits, q.includeBits[1:]
+	filter := len(q.excludeBits) != 0 || q.exact
 
 	var pooled *wordSnapshotBuf
 
-	minSum := minSummaryLen(q.include)
-
-	for g := range minSum {
+	for g := range q.minSummaryLen() {
 		sumWord := q.intersectSummary(g)
 		for sumWord != 0 {
 			wBit := bits.TrailingZeros64(sumWord)
 			sumWord &= sumWord - 1
 			wordIdx := g*slabSize + wBit
 
-			if mask := q.wordMask(wordIdx); mask != 0 {
-				n, pooled = pushBitWord(ws, stack, n, pooled, bitWord{
+			mask := first[wordIdx]
+			for _, b := range rest {
+				mask &= b.bits[wordIdx]
+			}
+
+			if filter {
+				mask = q.filterMask(wordIdx, mask)
+			}
+
+			if mask != 0 {
+				n, pooled = pushBitWord(stack, n, pooled, bitWord{
 					wordIdx: uint32(wordIdx), //nolint:gosec // bounded by maxEntityIndex
 					mask:    mask,
 				})
@@ -551,7 +535,7 @@ func (q *querySpec) snapshotAllEntities(stack *[stackWordBufSize]bitWord) (int, 
 		}
 
 		if mask != 0 {
-			n, pooled = pushBitWord(ws, stack, n, pooled, bitWord{
+			n, pooled = pushBitWord(stack, n, pooled, bitWord{
 				wordIdx: uint32(w),
 				mask:    mask,
 			})
@@ -561,37 +545,46 @@ func (q *querySpec) snapshotAllEntities(stack *[stackWordBufSize]bitWord) (int, 
 	return n, pooled
 }
 
-func snapshotSingleStoreWords[T any](s *componentStore[T], stack *[stackWordBufSize]bitWord) (int, *wordSnapshotBuf) {
-	ws := s.ws
-	n := 0
-
-	var pooled *wordSnapshotBuf
-
-	for g, sumWord := range s.data.summary {
-		for sumWord != 0 {
-			wBit := bits.TrailingZeros64(sumWord)
-			sumWord &= sumWord - 1
-			wordIdx := g*slabSize + wBit
-			mask := s.data.bits[wordIdx]
-
-			if mask == 0 {
-				continue
-			}
-
-			n, pooled = pushBitWord(ws, stack, n, pooled, bitWord{
-				wordIdx: uint32(wordIdx), //nolint:gosec // bounded by maxEntityIndex
-				mask:    mask,
-			})
+// pushBitWord stores bw into stack while it fits, spilling into a pooled slice only beyond
+// stackWordBufSize words. Keeping stack as a separate pointer that is only copied by value prevents
+// Go's escape analysis from tainting stack when pooled.words escapes to [sync.Pool].
+func pushBitWord(
+	stack *[stackWordBufSize]bitWord, n int, pooled *wordSnapshotBuf, bw bitWord,
+) (int, *wordSnapshotBuf) {
+	if pooled == nil {
+		if n < stackWordBufSize {
+			stack[n] = bw
+			return n + 1, nil
 		}
+
+		pooled = getWordBuf()
+		pooled.words = append(pooled.words[:0], stack[:]...)
 	}
 
-	return n, pooled
+	pooled.words = append(pooled.words, bw)
+
+	return len(pooled.words), pooled
 }
 
-func newWordPool() sync.Pool {
-	return sync.Pool{
-		New: func() any {
-			return &wordSnapshotBuf{words: make([]bitWord, 0, 64)}
-		},
-	}
+// wordPool holds bitWord slices for queries exceeding stackWordBufSize. It is shared by all worlds
+// so that a query's world pointer never escapes through it, which lets callers build query specs
+// on the stack.
+//
+//nolint:gochecknoglobals // A process-wide cache; sharing it across worlds changes no behaviour.
+var wordPool = sync.Pool{
+	New: func() any {
+		return &wordSnapshotBuf{words: make([]bitWord, 0, 64)}
+	},
+}
+
+func getWordBuf() *wordSnapshotBuf {
+	buf, _ := wordPool.Get().(*wordSnapshotBuf)
+	buf.words = buf.words[:0]
+
+	return buf
+}
+
+func putWordBuf(buf *wordSnapshotBuf) {
+	buf.words = buf.words[:0]
+	wordPool.Put(buf)
 }

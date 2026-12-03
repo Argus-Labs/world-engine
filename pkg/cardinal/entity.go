@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
-	"sync"
 
 	"github.com/argus-labs/world-engine/pkg/assert"
 	"github.com/kelindar/bitmap"
@@ -58,14 +57,13 @@ type ecsState struct {
 	free       []uint32                 // Min-heap of reusable entity indices (smallest first)
 	retired    int                      // Dead indices at retiredGeneration, kept off the free heap
 
-	epoch         uint64    // Monotonic creation sequence (starts at 1; restored entities have born=0)
-	structVersion uint64    // Incremented on Create, Destroy, Set(attach), Remove, Reset, Restore
-	resetEpoch    uint64    // Incremented on Reset and Restore to abort in-flight iterators
-	inTick        bool      // True while a tick/system is executing; defers freed slot reuse until endTick
-	sweepEvery    int       // Ticks between idle-slab sweeps; tests lower it
-	sinceSweep    int       // Ticks since the last idle-slab sweep
-	checkAliases  bool      // When true, toProto verifies no two components share slices/maps/pointers
-	wordPool      sync.Pool // Pooled bitWord slices for queries exceeding stackWordBufSize
+	epoch         uint64 // Monotonic creation sequence (starts at 1; restored entities have born=0)
+	structVersion uint64 // Incremented on Create, Destroy, Set(attach), Remove, Reset, Restore
+	resetEpoch    uint64 // Incremented on Reset and Restore to abort in-flight iterators
+	inTick        bool   // True while a tick/system is executing; defers freed slot reuse until endTick
+	sweepEvery    int    // Ticks between idle-slab sweeps; tests lower it
+	sinceSweep    int    // Ticks since the last idle-slab sweep
+	checkAliases  bool   // When true, toProto verifies no two components share slices/maps/pointers
 }
 
 func newECSState() *ecsState {
@@ -76,24 +74,7 @@ func newECSState() *ecsState {
 		free:       make([]uint32, 0),
 		epoch:      1,
 		sweepEvery: slabSweepInterval,
-		wordPool:   newWordPool(),
 	}
-}
-
-func (ws *ecsState) getWordBuf() *wordSnapshotBuf {
-	buf, ok := ws.wordPool.Get().(*wordSnapshotBuf)
-	if !ok {
-		return &wordSnapshotBuf{words: make([]bitWord, 0, 64)}
-	}
-
-	buf.words = buf.words[:0]
-
-	return buf
-}
-
-func (ws *ecsState) putWordBuf(buf *wordSnapshotBuf) {
-	buf.words = buf.words[:0]
-	ws.wordPool.Put(buf)
 }
 
 // reset clears all entities and component data while preserving registered component stores so

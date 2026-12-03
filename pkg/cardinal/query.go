@@ -53,6 +53,11 @@ func panicZeroQuery(kind, constructor string) {
 	panic(eris.Errorf("cardinal: zero %s; construct with %s", kind, constructor))
 }
 
+// sameWorldStores reports whether two stores are non-nil and belong to the same world.
+func sameWorldStores(a, b anyComponentStore) bool {
+	return a != nil && b != nil && a.ownerState() == b.ownerState()
+}
+
 func unwrapStores(components []AnyComponent) []anyComponentStore {
 	stores := make([]anyComponentStore, len(components))
 	for i, c := range components {
@@ -73,6 +78,52 @@ func mustQuerySpec(ws *ecsState, include, exclude []anyComponentStore, exact boo
 	return spec
 }
 
+// refineSpec returns a spec that requires base and with, excludes spec's exclusions and without,
+// and is exact if spec or exact is.
+func refineSpec(spec querySpec, base []anyComponentStore, with, without []AnyComponent, exact bool) querySpec {
+	include := append(slices.Clone(base), unwrapStores(with)...)
+	exclude := append(slices.Clone(spec.exclude), unwrapStores(without)...)
+
+	return mustQuerySpec(spec.ws, include, exclude, spec.exact || exact)
+}
+
+// queryFilter holds the With, Without, and Exact refinements of a typed query. Until one is
+// applied, hasSpec is false and the query runs a plain join of its own stores.
+type queryFilter struct {
+	spec    querySpec
+	hasSpec bool
+}
+
+// refine returns f narrowed by with, without, and exact. stores are the query's own stores.
+func (f *queryFilter) refine(stores []anyComponentStore, with, without []AnyComponent, exact bool) queryFilter {
+	if f.hasSpec {
+		stores = f.spec.include
+	}
+
+	return queryFilter{spec: refineSpec(f.spec, stores, with, without, exact), hasSpec: true}
+}
+
+// matches reports whether live entity eid passes f's refinements.
+func (f *queryFilter) matches(eid EntityID) bool {
+	if !f.hasSpec {
+		return true
+	}
+
+	_, ok := f.spec.MatchEntity(eid)
+
+	return ok
+}
+
+// join returns the spec the query runs: its refined spec, or the plain join of the stores whose
+// presence bitsets are bits.
+func (f *queryFilter) join(ws *ecsState, bits ...*storeBitset) querySpec {
+	if f.hasSpec {
+		return f.spec
+	}
+
+	return querySpec{ws: ws, includeBits: bits}
+}
+
 // -------------------------------------------------------------------------------------------------
 // EntityQuery
 // -------------------------------------------------------------------------------------------------
@@ -81,12 +132,8 @@ func mustQuerySpec(ws *ecsState, include, exclude []anyComponentStore, exact boo
 // Construct one with Query(c1, c2, ...) or w.Entities(). Modifier methods (With, Without, Exact)
 // return a new EntityQuery without mutating the receiver.
 type EntityQuery struct {
-	ws      *ecsState
-	include []anyComponentStore
-	exclude []anyComponentStore
-	exact   bool
-	spec    querySpec
-	valid   bool
+	spec  querySpec
+	valid bool
 }
 
 // Query constructs an EntityQuery matching every live entity that holds all given components.
@@ -99,41 +146,21 @@ func Query(components ...AnyComponent) EntityQuery {
 	inc := unwrapStores(components)
 	spec := mustQuerySpec(nil, inc, nil, false)
 
-	return EntityQuery{include: inc, spec: spec, valid: true}
+	return EntityQuery{spec: spec, valid: true}
 }
 
 // With returns a copy of q that additionally requires entities to hold all given components.
 func (q EntityQuery) With(components ...AnyComponent) EntityQuery {
 	q.requireValid()
 
-	inc := append(slices.Clone(q.include), unwrapStores(components)...)
-	exc := slices.Clone(q.exclude)
-
-	return EntityQuery{
-		ws:      q.ws,
-		include: inc,
-		exclude: exc,
-		exact:   q.exact,
-		spec:    mustQuerySpec(q.ws, inc, exc, q.exact),
-		valid:   true,
-	}
+	return EntityQuery{spec: refineSpec(q.spec, q.spec.include, components, nil, false), valid: true}
 }
 
 // Without returns a copy of q that excludes entities holding any of the given components.
 func (q EntityQuery) Without(components ...AnyComponent) EntityQuery {
 	q.requireValid()
 
-	inc := slices.Clone(q.include)
-	exc := append(slices.Clone(q.exclude), unwrapStores(components)...)
-
-	return EntityQuery{
-		ws:      q.ws,
-		include: inc,
-		exclude: exc,
-		exact:   q.exact,
-		spec:    mustQuerySpec(q.ws, inc, exc, q.exact),
-		valid:   true,
-	}
+	return EntityQuery{spec: refineSpec(q.spec, q.spec.include, nil, components, false), valid: true}
 }
 
 // Exact returns a copy of q matching only entities whose component set equals q's required
@@ -141,17 +168,7 @@ func (q EntityQuery) Without(components ...AnyComponent) EntityQuery {
 func (q EntityQuery) Exact() EntityQuery {
 	q.requireValid()
 
-	inc := slices.Clone(q.include)
-	exc := slices.Clone(q.exclude)
-
-	return EntityQuery{
-		ws:      q.ws,
-		include: inc,
-		exclude: exc,
-		exact:   true,
-		spec:    mustQuerySpec(q.ws, inc, exc, true),
-		valid:   true,
-	}
+	return EntityQuery{spec: refineSpec(q.spec, q.spec.include, nil, nil, true), valid: true}
 }
 
 // All yields every matching live EntityID in ascending index order.
@@ -162,9 +179,7 @@ func (q EntityQuery) All() iter.Seq[EntityID] {
 }
 
 func (q EntityQuery) iterAll(yield func(EntityID) bool) {
-	if !q.valid {
-		panicZeroQuery("EntityQuery", "Query(...) or World.Entities()")
-	}
+	q.requireValid()
 
 	q.spec.Iter(func(eid EntityID, _ uint32) bool {
 		return yield(eid)
@@ -249,7 +264,7 @@ func (q EntityQuery) requireValid() {
 func (q EntityQuery) bindFromWorld(w *World, tag string) any {
 	exact := parseQueryTag(tag)
 	if q.valid {
-		requirePopulatedQuery(w, q.spec.ws, exact, q.exact)
+		requirePopulatedQuery(w, q.spec.ws, exact, q.spec.exact)
 
 		return nil
 	}
@@ -269,13 +284,10 @@ func (q EntityQuery) bindFromWorld(w *World, tag string) any {
 // PairQuery iterates live entities holding both A and B, yielding mutable pointers directly.
 // Construct with Query2(a, b). Unfiltered queries run on a zero-allocation fast path.
 type PairQuery[A, B any] struct {
-	a       *componentStore[A]
-	b       *componentStore[B]
-	include []anyComponentStore
-	exclude []anyComponentStore
-	exact   bool
-	spec    querySpec
-	hasSpec bool
+	queryFilter
+
+	a *componentStore[A]
+	b *componentStore[B]
 }
 
 // Query2 constructs a typed query over entities holding both a and b.
@@ -299,56 +311,25 @@ func Query2[A, B any](a Component[A], b Component[B]) PairQuery[A, B] {
 // With returns a copy of q that additionally requires entities to hold all given components.
 func (q PairQuery[A, B]) With(components ...AnyComponent) PairQuery[A, B] {
 	q.requireValid()
+	q.queryFilter = q.refine(q.stores(), components, nil, false)
 
-	inc := q.baseInclude()
-	inc = append(inc, unwrapStores(components)...)
-	exc := slices.Clone(q.exclude)
-
-	return PairQuery[A, B]{
-		a:       q.a,
-		b:       q.b,
-		include: inc,
-		exclude: exc,
-		exact:   q.exact,
-		spec:    mustQuerySpec(nil, inc, exc, q.exact),
-		hasSpec: true,
-	}
+	return q
 }
 
 // Without returns a copy of q that excludes entities holding any of the given components.
 func (q PairQuery[A, B]) Without(components ...AnyComponent) PairQuery[A, B] {
 	q.requireValid()
+	q.queryFilter = q.refine(q.stores(), nil, components, false)
 
-	inc := q.baseInclude()
-	exc := append(slices.Clone(q.exclude), unwrapStores(components)...)
-
-	return PairQuery[A, B]{
-		a:       q.a,
-		b:       q.b,
-		include: inc,
-		exclude: exc,
-		exact:   q.exact,
-		spec:    mustQuerySpec(nil, inc, exc, q.exact),
-		hasSpec: true,
-	}
+	return q
 }
 
 // Exact returns a copy of q matching only entities with exactly q's required components.
 func (q PairQuery[A, B]) Exact() PairQuery[A, B] {
 	q.requireValid()
+	q.queryFilter = q.refine(q.stores(), nil, nil, true)
 
-	inc := q.baseInclude()
-	exc := slices.Clone(q.exclude)
-
-	return PairQuery[A, B]{
-		a:       q.a,
-		b:       q.b,
-		include: inc,
-		exclude: exc,
-		exact:   true,
-		spec:    mustQuerySpec(nil, inc, exc, true),
-		hasSpec: true,
-	}
+	return q
 }
 
 // All yields every matching entity with mutable pointers to A and B in ascending index order.
@@ -359,23 +340,11 @@ func (q PairQuery[A, B]) All() iter.Seq2[EntityID, Pair[A, B]] {
 }
 
 func (q PairQuery[A, B]) iterAll(yield func(EntityID, Pair[A, B]) bool) {
-	if q.a == nil || q.b == nil {
-		panicZeroQuery("PairQuery", "Query2")
-	}
+	q.requireValid()
 
-	if !q.hasSpec {
-		iter2(q.a, q.b, func(eid EntityID, a *A, b *B) bool {
-			return yield(eid, Pair[A, B]{A: a, B: b})
-		})
-
-		return
-	}
-
-	q.spec.Iter(func(eid EntityID, idx uint32) bool {
-		return yield(eid, Pair[A, B]{
-			A: q.a.slotPtrUnchecked(idx),
-			B: q.b.slotPtrUnchecked(idx),
-		})
+	spec := q.active()
+	spec.Iter(func(eid EntityID, idx uint32) bool {
+		return yield(eid, Pair[A, B]{A: q.a.slotPtrUnchecked(idx), B: q.b.slotPtrUnchecked(idx)})
 	})
 }
 
@@ -383,17 +352,10 @@ func (q PairQuery[A, B]) iterAll(yield func(EntityID, Pair[A, B]) bool) {
 func (q PairQuery[A, B]) Each(fn func(EntityID, *A, *B)) {
 	q.requireValid()
 
-	if !q.hasSpec {
-		iter2(q.a, q.b, func(eid EntityID, a *A, b *B) bool {
-			fn(eid, a, b)
-			return true
-		})
-
-		return
-	}
-
-	q.spec.Iter(func(eid EntityID, idx uint32) bool {
+	spec := q.active()
+	spec.Iter(func(eid EntityID, idx uint32) bool {
 		fn(eid, q.a.slotPtrUnchecked(idx), q.b.slotPtrUnchecked(idx))
+
 		return true
 	})
 }
@@ -402,16 +364,19 @@ func (q PairQuery[A, B]) Each(fn func(EntityID, *A, *B)) {
 func (q PairQuery[A, B]) Get(eid EntityID) (*A, *B, bool) {
 	q.requireValid()
 
-	if !q.hasSpec {
-		return get2(q.a, q.b, eid)
-	}
-
-	idx, ok := q.spec.MatchEntity(eid)
-	if !ok {
+	if !q.a.ws.alive(eid) || !q.matches(eid) {
 		return nil, nil, false
 	}
 
-	return q.a.slotPtrUnchecked(idx), q.b.slotPtrUnchecked(idx), true
+	idx := eid.index()
+	slotA, okA := q.a.slotOf(idx)
+	slotB, okB := q.b.slotOf(idx)
+
+	if !okA || !okB {
+		return nil, nil, false
+	}
+
+	return q.a.valueAt(slotA), q.b.valueAt(slotB), true
 }
 
 // Single returns the sole matching entity and its A, B pointers, or ErrSingleNoResult /
@@ -419,11 +384,9 @@ func (q PairQuery[A, B]) Get(eid EntityID) (*A, *B, bool) {
 func (q PairQuery[A, B]) Single() (EntityID, *A, *B, error) {
 	q.requireValid()
 
-	if !q.hasSpec {
-		return single2(q.a, q.b)
-	}
+	spec := q.active()
 
-	eid, idx, err := q.spec.Single()
+	eid, idx, err := spec.Single()
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -435,11 +398,9 @@ func (q PairQuery[A, B]) Single() (EntityID, *A, *B, error) {
 func (q PairQuery[A, B]) Count() int {
 	q.requireValid()
 
-	if !q.hasSpec {
-		return count2(q.a, q.b)
-	}
+	spec := q.active()
 
-	return q.spec.Count()
+	return spec.Count()
 }
 
 // First returns the first matching entity and its mutable A, B pointers in ascending index order,
@@ -494,12 +455,13 @@ func (q PairQuery[A, B]) Find(pred func(EntityID, *A, *B) bool) (EntityID, *A, *
 	return foundEID, foundA, foundB, found
 }
 
-func (q PairQuery[A, B]) baseInclude() []anyComponentStore {
-	if q.hasSpec {
-		return slices.Clone(q.include)
-	}
-
+func (q PairQuery[A, B]) stores() []anyComponentStore {
 	return []anyComponentStore{q.a, q.b}
+}
+
+// active returns the spec q runs.
+func (q PairQuery[A, B]) active() querySpec {
+	return q.join(q.a.ws, q.a.presence(), q.b.presence())
 }
 
 func (q PairQuery[A, B]) requireValid() {
@@ -511,7 +473,7 @@ func (q PairQuery[A, B]) requireValid() {
 func (q PairQuery[A, B]) bindFromWorld(w *World, tag string) any {
 	exact := parseQueryTag(tag)
 	if q.a != nil && q.b != nil {
-		requirePopulatedQuery(w, q.a.ownerState(), exact, q.exact)
+		requirePopulatedQuery(w, q.a.ownerState(), exact, q.spec.exact)
 
 		return nil
 	}
@@ -531,14 +493,11 @@ func (q PairQuery[A, B]) bindFromWorld(w *World, tag string) any {
 // TripleQuery iterates live entities holding A, B, and C, yielding mutable pointers directly.
 // Construct with Query3(a, b, c). Unfiltered queries run on a zero-allocation fast path.
 type TripleQuery[A, B, C any] struct {
-	a       *componentStore[A]
-	b       *componentStore[B]
-	c       *componentStore[C]
-	include []anyComponentStore
-	exclude []anyComponentStore
-	exact   bool
-	spec    querySpec
-	hasSpec bool
+	queryFilter
+
+	a *componentStore[A]
+	b *componentStore[B]
+	c *componentStore[C]
 }
 
 // Query3 constructs a typed query over entities holding a, b, and c.
@@ -566,59 +525,25 @@ func Query3[A, B, C any](a Component[A], b Component[B], c Component[C]) TripleQ
 // With returns a copy of q that additionally requires entities to hold all given components.
 func (q TripleQuery[A, B, C]) With(components ...AnyComponent) TripleQuery[A, B, C] {
 	q.requireValid()
+	q.queryFilter = q.refine(q.stores(), components, nil, false)
 
-	inc := q.baseInclude()
-	inc = append(inc, unwrapStores(components)...)
-	exc := slices.Clone(q.exclude)
-
-	return TripleQuery[A, B, C]{
-		a:       q.a,
-		b:       q.b,
-		c:       q.c,
-		include: inc,
-		exclude: exc,
-		exact:   q.exact,
-		spec:    mustQuerySpec(nil, inc, exc, q.exact),
-		hasSpec: true,
-	}
+	return q
 }
 
 // Without returns a copy of q that excludes entities holding any of the given components.
 func (q TripleQuery[A, B, C]) Without(components ...AnyComponent) TripleQuery[A, B, C] {
 	q.requireValid()
+	q.queryFilter = q.refine(q.stores(), nil, components, false)
 
-	inc := q.baseInclude()
-	exc := append(slices.Clone(q.exclude), unwrapStores(components)...)
-
-	return TripleQuery[A, B, C]{
-		a:       q.a,
-		b:       q.b,
-		c:       q.c,
-		include: inc,
-		exclude: exc,
-		exact:   q.exact,
-		spec:    mustQuerySpec(nil, inc, exc, q.exact),
-		hasSpec: true,
-	}
+	return q
 }
 
 // Exact returns a copy of q matching only entities with exactly q's required components.
 func (q TripleQuery[A, B, C]) Exact() TripleQuery[A, B, C] {
 	q.requireValid()
+	q.queryFilter = q.refine(q.stores(), nil, nil, true)
 
-	inc := q.baseInclude()
-	exc := slices.Clone(q.exclude)
-
-	return TripleQuery[A, B, C]{
-		a:       q.a,
-		b:       q.b,
-		c:       q.c,
-		include: inc,
-		exclude: exc,
-		exact:   true,
-		spec:    mustQuerySpec(nil, inc, exc, true),
-		hasSpec: true,
-	}
+	return q
 }
 
 // All yields every matching entity with mutable pointers to A, B, and C in ascending index order.
@@ -629,19 +554,10 @@ func (q TripleQuery[A, B, C]) All() iter.Seq2[EntityID, Triple[A, B, C]] {
 }
 
 func (q TripleQuery[A, B, C]) iterAll(yield func(EntityID, Triple[A, B, C]) bool) {
-	if q.a == nil || q.b == nil || q.c == nil {
-		panicZeroQuery("TripleQuery", "Query3")
-	}
+	q.requireValid()
 
-	if !q.hasSpec {
-		iter3(q.a, q.b, q.c, func(eid EntityID, a *A, b *B, c *C) bool {
-			return yield(eid, Triple[A, B, C]{A: a, B: b, C: c})
-		})
-
-		return
-	}
-
-	q.spec.Iter(func(eid EntityID, idx uint32) bool {
+	spec := q.active()
+	spec.Iter(func(eid EntityID, idx uint32) bool {
 		return yield(eid, Triple[A, B, C]{
 			A: q.a.slotPtrUnchecked(idx),
 			B: q.b.slotPtrUnchecked(idx),
@@ -654,17 +570,10 @@ func (q TripleQuery[A, B, C]) iterAll(yield func(EntityID, Triple[A, B, C]) bool
 func (q TripleQuery[A, B, C]) Each(fn func(EntityID, *A, *B, *C)) {
 	q.requireValid()
 
-	if !q.hasSpec {
-		iter3(q.a, q.b, q.c, func(eid EntityID, a *A, b *B, c *C) bool {
-			fn(eid, a, b, c)
-			return true
-		})
-
-		return
-	}
-
-	q.spec.Iter(func(eid EntityID, idx uint32) bool {
+	spec := q.active()
+	spec.Iter(func(eid EntityID, idx uint32) bool {
 		fn(eid, q.a.slotPtrUnchecked(idx), q.b.slotPtrUnchecked(idx), q.c.slotPtrUnchecked(idx))
+
 		return true
 	})
 }
@@ -673,16 +582,20 @@ func (q TripleQuery[A, B, C]) Each(fn func(EntityID, *A, *B, *C)) {
 func (q TripleQuery[A, B, C]) Get(eid EntityID) (*A, *B, *C, bool) {
 	q.requireValid()
 
-	if !q.hasSpec {
-		return get3(q.a, q.b, q.c, eid)
-	}
-
-	idx, ok := q.spec.MatchEntity(eid)
-	if !ok {
+	if !q.a.ws.alive(eid) || !q.matches(eid) {
 		return nil, nil, nil, false
 	}
 
-	return q.a.slotPtrUnchecked(idx), q.b.slotPtrUnchecked(idx), q.c.slotPtrUnchecked(idx), true
+	idx := eid.index()
+	slotA, okA := q.a.slotOf(idx)
+	slotB, okB := q.b.slotOf(idx)
+	slotC, okC := q.c.slotOf(idx)
+
+	if !okA || !okB || !okC {
+		return nil, nil, nil, false
+	}
+
+	return q.a.valueAt(slotA), q.b.valueAt(slotB), q.c.valueAt(slotC), true
 }
 
 // Single returns the sole matching entity and its A, B, C pointers, or ErrSingleNoResult /
@@ -690,11 +603,9 @@ func (q TripleQuery[A, B, C]) Get(eid EntityID) (*A, *B, *C, bool) {
 func (q TripleQuery[A, B, C]) Single() (EntityID, *A, *B, *C, error) {
 	q.requireValid()
 
-	if !q.hasSpec {
-		return single3(q.a, q.b, q.c)
-	}
+	spec := q.active()
 
-	eid, idx, err := q.spec.Single()
+	eid, idx, err := spec.Single()
 	if err != nil {
 		return 0, nil, nil, nil, err
 	}
@@ -706,11 +617,9 @@ func (q TripleQuery[A, B, C]) Single() (EntityID, *A, *B, *C, error) {
 func (q TripleQuery[A, B, C]) Count() int {
 	q.requireValid()
 
-	if !q.hasSpec {
-		return count3(q.a, q.b, q.c)
-	}
+	spec := q.active()
 
-	return q.spec.Count()
+	return spec.Count()
 }
 
 // First returns the first matching entity and its mutable A, B, C pointers in ascending index
@@ -769,12 +678,13 @@ func (q TripleQuery[A, B, C]) Find(pred func(EntityID, *A, *B, *C) bool) (Entity
 	return foundEID, foundA, foundB, foundC, found
 }
 
-func (q TripleQuery[A, B, C]) baseInclude() []anyComponentStore {
-	if q.hasSpec {
-		return slices.Clone(q.include)
-	}
-
+func (q TripleQuery[A, B, C]) stores() []anyComponentStore {
 	return []anyComponentStore{q.a, q.b, q.c}
+}
+
+// active returns the spec q runs.
+func (q TripleQuery[A, B, C]) active() querySpec {
+	return q.join(q.a.ws, q.a.presence(), q.b.presence(), q.c.presence())
 }
 
 func (q TripleQuery[A, B, C]) requireValid() {
@@ -786,7 +696,7 @@ func (q TripleQuery[A, B, C]) requireValid() {
 func (q TripleQuery[A, B, C]) bindFromWorld(w *World, tag string) any {
 	exact := parseQueryTag(tag)
 	if q.a != nil && q.b != nil && q.c != nil {
-		requirePopulatedQuery(w, q.a.ownerState(), exact, q.exact)
+		requirePopulatedQuery(w, q.a.ownerState(), exact, q.spec.exact)
 
 		return nil
 	}
@@ -806,15 +716,12 @@ func (q TripleQuery[A, B, C]) bindFromWorld(w *World, tag string) any {
 // QuadQuery iterates live entities holding A, B, C, and D, yielding mutable pointers directly.
 // Construct with Query4(a, b, c, d). Unfiltered queries run on a zero-allocation fast path.
 type QuadQuery[A, B, C, D any] struct {
-	a       *componentStore[A]
-	b       *componentStore[B]
-	c       *componentStore[C]
-	d       *componentStore[D]
-	include []anyComponentStore
-	exclude []anyComponentStore
-	exact   bool
-	spec    querySpec
-	hasSpec bool
+	queryFilter
+
+	a *componentStore[A]
+	b *componentStore[B]
+	c *componentStore[C]
+	d *componentStore[D]
 }
 
 // Query4 constructs a typed query over entities holding a, b, c, and d.
@@ -848,62 +755,25 @@ func Query4[A, B, C, D any](
 // With returns a copy of q that additionally requires entities to hold all given components.
 func (q QuadQuery[A, B, C, D]) With(components ...AnyComponent) QuadQuery[A, B, C, D] {
 	q.requireValid()
+	q.queryFilter = q.refine(q.stores(), components, nil, false)
 
-	inc := q.baseInclude()
-	inc = append(inc, unwrapStores(components)...)
-	exc := slices.Clone(q.exclude)
-
-	return QuadQuery[A, B, C, D]{
-		a:       q.a,
-		b:       q.b,
-		c:       q.c,
-		d:       q.d,
-		include: inc,
-		exclude: exc,
-		exact:   q.exact,
-		spec:    mustQuerySpec(nil, inc, exc, q.exact),
-		hasSpec: true,
-	}
+	return q
 }
 
 // Without returns a copy of q that excludes entities holding any of the given components.
 func (q QuadQuery[A, B, C, D]) Without(components ...AnyComponent) QuadQuery[A, B, C, D] {
 	q.requireValid()
+	q.queryFilter = q.refine(q.stores(), nil, components, false)
 
-	inc := q.baseInclude()
-	exc := append(slices.Clone(q.exclude), unwrapStores(components)...)
-
-	return QuadQuery[A, B, C, D]{
-		a:       q.a,
-		b:       q.b,
-		c:       q.c,
-		d:       q.d,
-		include: inc,
-		exclude: exc,
-		exact:   q.exact,
-		spec:    mustQuerySpec(nil, inc, exc, q.exact),
-		hasSpec: true,
-	}
+	return q
 }
 
 // Exact returns a copy of q matching only entities with exactly q's required components.
 func (q QuadQuery[A, B, C, D]) Exact() QuadQuery[A, B, C, D] {
 	q.requireValid()
+	q.queryFilter = q.refine(q.stores(), nil, nil, true)
 
-	inc := q.baseInclude()
-	exc := slices.Clone(q.exclude)
-
-	return QuadQuery[A, B, C, D]{
-		a:       q.a,
-		b:       q.b,
-		c:       q.c,
-		d:       q.d,
-		include: inc,
-		exclude: exc,
-		exact:   true,
-		spec:    mustQuerySpec(nil, inc, exc, true),
-		hasSpec: true,
-	}
+	return q
 }
 
 // All yields every matching entity with mutable pointers to A, B, C, and D in ascending index order.
@@ -914,19 +784,10 @@ func (q QuadQuery[A, B, C, D]) All() iter.Seq2[EntityID, Quad[A, B, C, D]] {
 }
 
 func (q QuadQuery[A, B, C, D]) iterAll(yield func(EntityID, Quad[A, B, C, D]) bool) {
-	if q.a == nil || q.b == nil || q.c == nil || q.d == nil {
-		panicZeroQuery("QuadQuery", "Query4")
-	}
+	q.requireValid()
 
-	if !q.hasSpec {
-		iter4(q.a, q.b, q.c, q.d, func(eid EntityID, a *A, b *B, c *C, d *D) bool {
-			return yield(eid, Quad[A, B, C, D]{A: a, B: b, C: c, D: d})
-		})
-
-		return
-	}
-
-	q.spec.Iter(func(eid EntityID, idx uint32) bool {
+	spec := q.active()
+	spec.Iter(func(eid EntityID, idx uint32) bool {
 		return yield(eid, Quad[A, B, C, D]{
 			A: q.a.slotPtrUnchecked(idx),
 			B: q.b.slotPtrUnchecked(idx),
@@ -940,16 +801,8 @@ func (q QuadQuery[A, B, C, D]) iterAll(yield func(EntityID, Quad[A, B, C, D]) bo
 func (q QuadQuery[A, B, C, D]) Each(fn func(EntityID, *A, *B, *C, *D)) {
 	q.requireValid()
 
-	if !q.hasSpec {
-		iter4(q.a, q.b, q.c, q.d, func(eid EntityID, a *A, b *B, c *C, d *D) bool {
-			fn(eid, a, b, c, d)
-			return true
-		})
-
-		return
-	}
-
-	q.spec.Iter(func(eid EntityID, idx uint32) bool {
+	spec := q.active()
+	spec.Iter(func(eid EntityID, idx uint32) bool {
 		fn(eid,
 			q.a.slotPtrUnchecked(idx), q.b.slotPtrUnchecked(idx),
 			q.c.slotPtrUnchecked(idx), q.d.slotPtrUnchecked(idx))
@@ -962,17 +815,21 @@ func (q QuadQuery[A, B, C, D]) Each(fn func(EntityID, *A, *B, *C, *D)) {
 func (q QuadQuery[A, B, C, D]) Get(eid EntityID) (*A, *B, *C, *D, bool) {
 	q.requireValid()
 
-	if !q.hasSpec {
-		return get4(q.a, q.b, q.c, q.d, eid)
-	}
-
-	idx, ok := q.spec.MatchEntity(eid)
-	if !ok {
+	if !q.a.ws.alive(eid) || !q.matches(eid) {
 		return nil, nil, nil, nil, false
 	}
 
-	return q.a.slotPtrUnchecked(idx), q.b.slotPtrUnchecked(idx),
-		q.c.slotPtrUnchecked(idx), q.d.slotPtrUnchecked(idx), true
+	idx := eid.index()
+	slotA, okA := q.a.slotOf(idx)
+	slotB, okB := q.b.slotOf(idx)
+	slotC, okC := q.c.slotOf(idx)
+	slotD, okD := q.d.slotOf(idx)
+
+	if !okA || !okB || !okC || !okD {
+		return nil, nil, nil, nil, false
+	}
+
+	return q.a.valueAt(slotA), q.b.valueAt(slotB), q.c.valueAt(slotC), q.d.valueAt(slotD), true
 }
 
 // Single returns the sole matching entity and its A, B, C, D pointers, or ErrSingleNoResult /
@@ -980,11 +837,9 @@ func (q QuadQuery[A, B, C, D]) Get(eid EntityID) (*A, *B, *C, *D, bool) {
 func (q QuadQuery[A, B, C, D]) Single() (EntityID, *A, *B, *C, *D, error) {
 	q.requireValid()
 
-	if !q.hasSpec {
-		return single4(q.a, q.b, q.c, q.d)
-	}
+	spec := q.active()
 
-	eid, idx, err := q.spec.Single()
+	eid, idx, err := spec.Single()
 	if err != nil {
 		return 0, nil, nil, nil, nil, err
 	}
@@ -998,11 +853,9 @@ func (q QuadQuery[A, B, C, D]) Single() (EntityID, *A, *B, *C, *D, error) {
 func (q QuadQuery[A, B, C, D]) Count() int {
 	q.requireValid()
 
-	if !q.hasSpec {
-		return count4(q.a, q.b, q.c, q.d)
-	}
+	spec := q.active()
 
-	return q.spec.Count()
+	return spec.Count()
 }
 
 // First returns the first matching entity and its mutable A, B, C, D pointers in ascending index
@@ -1065,12 +918,13 @@ func (q QuadQuery[A, B, C, D]) Find(pred func(EntityID, *A, *B, *C, *D) bool) (E
 	return foundEID, foundA, foundB, foundC, foundD, found
 }
 
-func (q QuadQuery[A, B, C, D]) baseInclude() []anyComponentStore {
-	if q.hasSpec {
-		return slices.Clone(q.include)
-	}
-
+func (q QuadQuery[A, B, C, D]) stores() []anyComponentStore {
 	return []anyComponentStore{q.a, q.b, q.c, q.d}
+}
+
+// active returns the spec q runs.
+func (q QuadQuery[A, B, C, D]) active() querySpec {
+	return q.join(q.a.ws, q.a.presence(), q.b.presence(), q.c.presence(), q.d.presence())
 }
 
 func (q QuadQuery[A, B, C, D]) requireValid() {
@@ -1082,7 +936,7 @@ func (q QuadQuery[A, B, C, D]) requireValid() {
 func (q QuadQuery[A, B, C, D]) bindFromWorld(w *World, tag string) any {
 	exact := parseQueryTag(tag)
 	if q.a != nil && q.b != nil && q.c != nil && q.d != nil {
-		requirePopulatedQuery(w, q.a.ownerState(), exact, q.exact)
+		requirePopulatedQuery(w, q.a.ownerState(), exact, q.spec.exact)
 
 		return nil
 	}

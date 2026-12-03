@@ -78,6 +78,18 @@ func newFuzzModelWorld(t *testing.T) *fuzzModelWorld {
 	return r
 }
 
+func (r *fuzzModelWorld) query2() PairQuery[fuzzA, fuzzB] {
+	return Query2(Component[fuzzA]{r.a}, Component[fuzzB]{r.b})
+}
+
+func (r *fuzzModelWorld) query3() TripleQuery[fuzzA, fuzzB, fuzzC] {
+	return Query3(Component[fuzzA]{r.a}, Component[fuzzB]{r.b}, Component[fuzzC]{r.c})
+}
+
+func (r *fuzzModelWorld) query4() QuadQuery[fuzzA, fuzzB, fuzzC, fuzzD] {
+	return Query4(Component[fuzzA]{r.a}, Component[fuzzB]{r.b}, Component[fuzzC]{r.c}, Component[fuzzD]{r.d})
+}
+
 func (r *fuzzModelWorld) set(t *testing.T, eid EntityID, k int) {
 	t.Helper()
 
@@ -276,48 +288,54 @@ func allFuzzQueries() []fuzzQuery {
 			},
 		},
 		{
-			name:    "iter2",
+			name:    "Query2",
 			include: [fkN]bool{fkA: true, fkB: true},
 			run: func(t *testing.T, r *fuzzModelWorld, yield func(EntityID) bool) {
-				iter2(r.a, r.b, func(eid EntityID, pa *fuzzA, pb *fuzzB) bool {
-					ga, gb, ok := get2(r.a, r.b, eid)
+				for eid, p := range r.query2().All() {
+					ga, gb, ok := r.query2().Get(eid)
 					require.True(t, ok)
-					require.Same(t, ga, pa)
-					require.Same(t, gb, pb)
+					require.Same(t, ga, p.A)
+					require.Same(t, gb, p.B)
 
-					return yield(eid)
-				})
+					if !yield(eid) {
+						return
+					}
+				}
 			},
 		},
 		{
-			name:    "iter3",
+			name:    "Query3",
 			include: [fkN]bool{fkA: true, fkB: true, fkC: true},
 			run: func(t *testing.T, r *fuzzModelWorld, yield func(EntityID) bool) {
-				iter3(r.a, r.b, r.c, func(eid EntityID, pa *fuzzA, pb *fuzzB, pc *fuzzC) bool {
-					ga, gb, gc, ok := get3(r.a, r.b, r.c, eid)
+				for eid, p := range r.query3().All() {
+					ga, gb, gc, ok := r.query3().Get(eid)
 					require.True(t, ok)
-					require.Same(t, ga, pa)
-					require.Same(t, gb, pb)
-					require.Same(t, gc, pc)
+					require.Same(t, ga, p.A)
+					require.Same(t, gb, p.B)
+					require.Same(t, gc, p.C)
 
-					return yield(eid)
-				})
+					if !yield(eid) {
+						return
+					}
+				}
 			},
 		},
 		{
-			name:    "iter4",
+			name:    "Query4",
 			include: [fkN]bool{fkA: true, fkB: true, fkC: true, fkD: true},
 			run: func(t *testing.T, r *fuzzModelWorld, yield func(EntityID) bool) {
-				iter4(r.a, r.b, r.c, r.d, func(eid EntityID, pa *fuzzA, pb *fuzzB, pc *fuzzC, pd *fuzzD) bool {
-					ga, gb, gc, gd, ok := get4(r.a, r.b, r.c, r.d, eid)
+				for eid, p := range r.query4().All() {
+					ga, gb, gc, gd, ok := r.query4().Get(eid)
 					require.True(t, ok)
-					require.Same(t, ga, pa)
-					require.Same(t, gb, pb)
-					require.Same(t, gc, pc)
-					require.Same(t, gd, pd)
+					require.Same(t, ga, p.A)
+					require.Same(t, gb, p.B)
+					require.Same(t, gc, p.C)
+					require.Same(t, gd, p.D)
 
-					return yield(eid)
-				})
+					if !yield(eid) {
+						return
+					}
+				}
 			},
 		},
 		fuzzSpecQuery("spec[A]", []int{fkA}, nil, false),
@@ -597,20 +615,20 @@ func checkFuzzCountsAndSingles(t *testing.T, r *fuzzModelWorld, trial int) {
 
 	e1, e2, e3, e4 := want(fkA), want(fkA, fkB), want(fkA, fkB, fkC), want(fkA, fkB, fkC, fkD)
 	require.Equal(t, len(e1), r.a.Len())
-	require.Equal(t, len(e2), count2(r.a, r.b))
-	require.Equal(t, len(e3), count3(r.a, r.b, r.c))
-	require.Equal(t, len(e4), count4(r.a, r.b, r.c, r.d))
+	require.Equal(t, len(e2), r.query2().Count())
+	require.Equal(t, len(e3), r.query3().Count())
+	require.Equal(t, len(e4), r.query4().Count())
 
 	eid, _, err := r.a.Single()
 	assertSingle("Store.Single", e1, eid, err)
 
-	eid, _, _, err = single2(r.a, r.b)
+	eid, _, _, err = r.query2().Single()
 	assertSingle("Single2", e2, eid, err)
 
-	eid, _, _, _, err = single3(r.a, r.b, r.c)
+	eid, _, _, _, err = r.query3().Single()
 	assertSingle("Single3", e3, eid, err)
 
-	eid, _, _, _, _, err = single4(r.a, r.b, r.c, r.d)
+	eid, _, _, _, _, err = r.query4().Single()
 	assertSingle("Single4", e4, eid, err)
 
 	allSpec, err := newQuerySpec(r.w.state, nil, nil, false)

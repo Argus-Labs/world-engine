@@ -26,11 +26,7 @@ const (
 type anyComponentStore interface {
 	ownerState() *ecsState
 	componentID() componentID
-	presenceBits() []uint64
-	presenceSummary() []uint64
-	// structVersion grows whenever an entity gains or loses this component, including on Destroy.
-	// Reset and Restore also bump it, alongside ecsState.resetEpoch. It never decreases.
-	structVersion() uint64
+	presence() *storeBitset
 	hasIndex(idx uint32) bool
 	Len() int
 	Name() string
@@ -52,9 +48,36 @@ type abstractStore interface {
 	checkInvariants(expectedEntities map[uint32]struct{}) error
 }
 
+// storeBitset is the part of a component store that queries read: which entities hold the
+// component, how many, and a version. It does not depend on the component type, so one query engine
+// serves every store.
+type storeBitset struct {
+	// 2-level presence bitset indexed by entity index:
+	//   bits[w] bit b is 1 iff entity index (w*64 + b) holds this component.
+	//   summary[g] bit w is 1 iff bits[g*64 + w] != 0 (each summary word spans 4,096 entities).
+	bits    []uint64
+	summary []uint64
+	count   int
+
+	// version grows whenever an entity gains or loses this component, including on Destroy.
+	// Reset and Restore also bump it, alongside ecsState.resetEpoch. It never decreases.
+	version uint64
+}
+
+func (b *storeBitset) has(idx uint32) bool {
+	wordIdx := idx >> slabShift
+	if int(wordIdx) >= len(b.bits) {
+		return false
+	}
+
+	return b.bits[wordIdx]&(uint64(1)<<(idx&slabMask)) != 0
+}
+
 // storeData holds the resettable storage of componentStore[T] so fromProto can build a fresh store and
 // atomically swap it into the live *componentStore[T] without invalidating existing caller handles.
 type storeData[T any] struct {
+	storeBitset
+
 	// Stable-address slabs: a *[64]T never moves. Pointers into a slab remain valid until that
 	// entity's component is removed/destroyed or the world is reset/restored. releaseIdleSlabs sets
 	// a slab whose slots have all been free for a whole sweep interval to nil.
@@ -68,21 +91,12 @@ type storeData[T any] struct {
 	nextSlot   uint32
 	freeSlots  []uint32
 	quarantine storeQuarantine
-	count      int
 
 	// Entity index -> data slot index, paged so sparse components allocate only for populated ranges.
 	sparse []*[sparsePageSize]uint32
 
-	// 2-level presence bitset indexed by entity index:
-	//   bits[w] bit b is 1 iff entity index (w*64 + b) holds this component.
-	//   summary[g] bit w is 1 iff bits[g*64 + w] != 0 (each summary word spans 4,096 entities).
-	bits    []uint64
-	summary []uint64
-
 	// Cached backing entity for Singleton[T]; cleared automatically on resetData and swapData.
 	singletonEID EntityID
-
-	version uint64
 }
 
 // Store holds all instances of component type T in one world.
@@ -123,20 +137,10 @@ func (s *componentStore[T]) Name() string { return s.name }
 // Len returns the number of live entities currently holding this component.
 func (s *componentStore[T]) Len() int { return s.data.count }
 
-func (s *componentStore[T]) ownerState() *ecsState     { return s.ws }
-func (s *componentStore[T]) componentID() componentID  { return s.cid }
-func (s *componentStore[T]) presenceBits() []uint64    { return s.data.bits }
-func (s *componentStore[T]) presenceSummary() []uint64 { return s.data.summary }
-func (s *componentStore[T]) structVersion() uint64     { return s.data.version }
-
-func (s *componentStore[T]) hasIndex(idx uint32) bool {
-	wordIdx := idx >> slabShift
-	if int(wordIdx) >= len(s.data.bits) {
-		return false
-	}
-
-	return s.data.bits[wordIdx]&(uint64(1)<<(idx&slabMask)) != 0
-}
+func (s *componentStore[T]) ownerState() *ecsState    { return s.ws }
+func (s *componentStore[T]) componentID() componentID { return s.cid }
+func (s *componentStore[T]) presence() *storeBitset   { return &s.data.storeBitset }
+func (s *componentStore[T]) hasIndex(idx uint32) bool { return s.data.has(idx) }
 
 func (s *componentStore[T]) slotOf(idx uint32) (uint32, bool) {
 	pageIdx := idx >> sparsePageShift
@@ -163,6 +167,11 @@ func (s *componentStore[T]) slotPtrUnchecked(idx uint32) *T {
 	slot := s.data.sparse[idx>>sparsePageShift][idx&sparsePageMask]
 	assert.That(slot != noSlot, "missing slot for present component")
 
+	return &s.data.slabs[slot>>slabShift][slot&slabMask]
+}
+
+// valueAt returns a pointer to the component value in slot, as returned by slotOf.
+func (s *componentStore[T]) valueAt(slot uint32) *T {
 	return &s.data.slabs[slot>>slabShift][slot&slabMask]
 }
 
@@ -437,7 +446,8 @@ func (s *componentStore[T]) All() iter.Seq2[EntityID, *T] {
 
 // Iter invokes yield for every live entity holding this component in deterministic ascending
 // EntityID index order. Separated from All so callers ranging over All inline the wrapper closure
-// with zero heap allocations.
+// with zero heap allocations. It mirrors querySpec.Iter for one store, but yields values directly
+// and skips building a spec, which measurably slows this hottest loop.
 func (s *componentStore[T]) Iter(yield func(EntityID, *T) bool) {
 	if s.data.count == 0 {
 		return
@@ -450,12 +460,12 @@ func (s *componentStore[T]) Iter(yield func(EntityID, *T) bool) {
 
 	var stack [stackWordBufSize]bitWord
 
-	n, pooled := snapshotSingleStoreWords(s, &stack)
+	n, pooled := s.snapshotWords(&stack)
 
 	var words []bitWord
 
 	if pooled != nil {
-		defer ws.putWordBuf(pooled)
+		defer putWordBuf(pooled)
 
 		words = pooled.words
 	} else {
@@ -483,6 +493,27 @@ func (s *componentStore[T]) Iter(yield func(EntityID, *T) bool) {
 			return
 		}
 	}
+}
+
+// snapshotWords is querySpec.snapshotWords for this store alone.
+func (s *componentStore[T]) snapshotWords(stack *[stackWordBufSize]bitWord) (int, *wordSnapshotBuf) {
+	n := 0
+
+	var pooled *wordSnapshotBuf
+
+	for g, sumWord := range s.data.summary {
+		for sumWord != 0 {
+			wBit := bits.TrailingZeros64(sumWord)
+			sumWord &= sumWord - 1
+			wordIdx := g*slabSize + wBit
+			n, pooled = pushBitWord(stack, n, pooled, bitWord{
+				wordIdx: uint32(wordIdx), //nolint:gosec // bounded by maxEntityIndex
+				mask:    s.data.bits[wordIdx],
+			})
+		}
+	}
+
+	return n, pooled
 }
 
 func (s *componentStore[T]) iterFast(
