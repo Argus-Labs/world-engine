@@ -135,6 +135,13 @@ func valueName(v any) (string, error) {
 	return typ.Name(), nil
 }
 
+// structCacheTag gives cardinal's encoders and decoders their own msgpack struct field cache. msgpack
+// caches each struct's field codecs on first use, keyed by struct type and custom struct tag, and
+// later registrations do not replace them. A direct msgpack call by game code fills the cache for
+// the default tag, so cardinal uses a tag no field carries: field names and options still come from
+// the msgpack tag, but the cache is filled only by cardinal, after prepare registers its codecs.
+const structCacheTag = "_cardinal"
+
 // Serialize encodes a payload as MessagePack. Equal payloads encode to equal bytes, maps included.
 func serializeValue(v any) ([]byte, error) {
 	if v == nil {
@@ -143,12 +150,19 @@ func serializeValue(v any) ([]byte, error) {
 
 	prepare(reflect.TypeOf(v))
 
-	data, err := msgpack.Marshal(v)
+	var buf bytes.Buffer
+
+	enc := msgpack.GetEncoder()
+	enc.Reset(&buf)
+	enc.SetCustomStructTag(structCacheTag)
+	err := enc.Encode(v)
+	msgpack.PutEncoder(enc)
+
 	if err != nil {
 		return nil, eris.Wrap(err, "failed to serialize")
 	}
 
-	return data, nil
+	return buf.Bytes(), nil
 }
 
 // Deserialize replaces the target with a freshly decoded value. The target must be a non-nil
@@ -173,7 +187,14 @@ func deserializeValue(data []byte, v any) (err error) {
 	prepare(target.Elem().Type())
 
 	fresh := reflect.New(target.Elem().Type())
-	if err := msgpack.Unmarshal(data, fresh.Interface()); err != nil {
+
+	dec := msgpack.GetDecoder()
+	dec.Reset(bytes.NewReader(data))
+	dec.SetCustomStructTag(structCacheTag)
+	err = dec.Decode(fresh.Interface())
+	msgpack.PutDecoder(dec)
+
+	if err != nil {
 		return eris.Wrap(err, "failed to deserialize")
 	}
 
@@ -234,8 +255,9 @@ func checkNesting(data []byte) error {
 }
 
 // Register prepares T's codecs ahead of its first Serialize or Deserialize, which would otherwise
-// prepare it then. Call it before encoding or decoding T with msgpack directly: msgpack caches a
-// struct's field codecs on first use, and later registrations do not replace them.
+// prepare it then. Its result does not depend on whether game code encoded or decoded T with
+// msgpack directly before: cardinal keeps its own struct field cache (see structCacheTag) and
+// replaces the pointer codecs msgpack caches.
 func registerCodec[T any]() {
 	prepare(reflect.TypeFor[T]())
 }
@@ -268,6 +290,10 @@ func prepare(t reflect.Type) {
 // its own registration. It walks unexported fields too, to reach the element types of an
 // immutable.Slice or immutable.Map. A type with its own codec keeps it, since a registered one would
 // take precedence over it.
+//
+// Every pointer type gets encodePointer and decodePointer. msgpack's own pointer codecs capture
+// their element's codec when first built, so one built by a direct msgpack call before this
+// registration would keep the element's old codec.
 func registerTypes(t reflect.Type, seen map[reflect.Type]bool) {
 	if t == nil || seen[t] {
 		return
@@ -284,7 +310,10 @@ func registerTypes(t reflect.Type, seen map[reflect.Type]bool) {
 		if !decodesItself(t) {
 			msgpack.Register(reflect.Zero(t).Interface(), nil, decodeInteger)
 		}
-	case reflect.Pointer, reflect.Slice, reflect.Array:
+	case reflect.Pointer:
+		msgpack.Register(reflect.Zero(t).Interface(), encodePointer, decodePointer)
+		registerTypes(t.Elem(), seen)
+	case reflect.Slice, reflect.Array:
 		registerTypes(t.Elem(), seen)
 	case reflect.Map:
 		// A map type with its own encoder keeps it, even one with a pointer receiver.
@@ -299,6 +328,37 @@ func registerTypes(t reflect.Type, seen map[reflect.Type]bool) {
 			registerTypes(f.Type, seen)
 		}
 	}
+}
+
+// encodePointer encodes what a pointer points to, or nil. It looks up the element's codec on each
+// call rather than capturing it.
+func encodePointer(e *msgpack.Encoder, v reflect.Value) error {
+	if v.IsNil() {
+		return e.EncodeNil()
+	}
+
+	return e.EncodeValue(v.Elem())
+}
+
+// decodePointer decodes nil as a nil pointer, and anything else into the element it points to,
+// allocating one first if needed. It looks up the element's codec on each call rather than
+// capturing it.
+func decodePointer(d *msgpack.Decoder, v reflect.Value) error {
+	c, err := d.PeekCode()
+	if err != nil {
+		return err
+	}
+
+	if c == msgpcode.Nil {
+		v.Set(reflect.Zero(v.Type()))
+		return d.DecodeNil()
+	}
+
+	if v.IsNil() {
+		v.Set(reflect.New(v.Type().Elem()))
+	}
+
+	return d.DecodeValue(v.Elem())
 }
 
 // encodeSortedMap encodes a map with its entries ordered deterministically by key, so equal maps
@@ -422,6 +482,8 @@ func encodeSortedGenericMap(e *msgpack.Encoder, v reflect.Value, n int) error {
 	var buf bytes.Buffer
 
 	keys := msgpack.NewEncoder(&buf)
+	keys.SetCustomStructTag(structCacheTag)
+
 	for iter := v.MapRange(); iter.Next(); {
 		buf.Reset()
 

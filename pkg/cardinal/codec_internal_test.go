@@ -154,6 +154,82 @@ func TestSerializeAfterDeserializeEncodesMapsInStableOrder(t *testing.T) {
 	}
 }
 
+// The early* types belong to the tests that encode or decode them with msgpack directly before
+// cardinal prepares them, so no other test can prepare them first. msgpack caches the codecs of a
+// struct's fields, and of a pointer's element, on first use.
+type (
+	earlyScores    map[string]int
+	earlyPtrScores map[string]int
+	earlyHolder    struct{ M earlyScores }
+	earlyPtrHolder struct{ P *earlyPtrScores }
+	earlyMapRoot   struct {
+		H earlyHolder
+		P earlyPtrHolder
+	}
+)
+
+func (earlyMapRoot) Name() string { return "early_map_root" }
+
+func TestSerializeEncodesMapsInStableOrderAfterDirectMsgpackUse(t *testing.T) {
+	t.Parallel()
+
+	scores, ptrScores := earlyScores{}, earlyPtrScores{}
+	for i := range 64 {
+		scores[strconv.Itoa(i)] = i
+		ptrScores[strconv.Itoa(i)] = -i
+	}
+
+	// Game code encodes the nested types with msgpack before cardinal prepares them.
+	_, err := msgpack.Marshal(earlyHolder{M: scores})
+	require.NoError(t, err)
+	_, err = msgpack.Marshal(earlyPtrHolder{P: &ptrScores})
+	require.NoError(t, err)
+
+	value := earlyMapRoot{H: earlyHolder{M: scores}, P: earlyPtrHolder{P: &ptrScores}}
+	first, err := serializeValue(value)
+	require.NoError(t, err)
+
+	for range 20 {
+		again, err := serializeValue(value)
+		require.NoError(t, err)
+		require.Equal(t, first, again, "equal maps must encode to equal bytes")
+	}
+}
+
+type (
+	earlyLevel     uint8
+	earlyPtrLevel  uint8
+	earlyLevels    struct{ L earlyLevel }
+	earlyPtrLevels struct{ P *earlyPtrLevel }
+	earlyIntRoot   struct {
+		H earlyLevels
+		P earlyPtrLevels
+	}
+)
+
+func (earlyIntRoot) Name() string { return "early_int_root" }
+
+func TestDeserializeRejectsOutOfRangeIntegersAfterDirectMsgpackUse(t *testing.T) {
+	t.Parallel()
+
+	// Game code decodes the nested types with msgpack before cardinal prepares them.
+	small, err := msgpack.Marshal(map[string]any{"L": 1, "P": 1})
+	require.NoError(t, err)
+	require.NoError(t, msgpack.Unmarshal(small, &earlyLevels{}))
+	require.NoError(t, msgpack.Unmarshal(small, &earlyPtrLevels{}))
+
+	for _, wire := range []map[string]any{
+		{"H": map[string]any{"L": 300}},
+		{"P": map[string]any{"P": 300}},
+	} {
+		data, err := msgpack.Marshal(wire)
+		require.NoError(t, err)
+
+		var got earlyIntRoot
+		assert.ErrorContains(t, deserializeValue(data, &got), "300 is out of range", "%v", wire)
+	}
+}
+
 // inventory has only a helper method, so it still gets the sorted map encoder.
 type inventory map[string]int
 
