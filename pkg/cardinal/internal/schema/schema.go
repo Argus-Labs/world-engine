@@ -38,8 +38,9 @@ type Serializable interface {
 // Serialize encodes a payload as MessagePack. Equal payloads encode to equal bytes, maps included,
 // even maps held in interface fields.
 func Serialize(s Serializable) ([]byte, error) {
-	if prepare(reflect.TypeOf(s)) {
-		new(dynamicWalk).value(reflect.ValueOf(s))
+	if plan := prepare(reflect.TypeOf(s)); plan != nil {
+		var w dynamicWalk
+		w.value(reflect.ValueOf(s), plan)
 	}
 
 	data, err := msgpack.Marshal(s)
@@ -142,130 +143,34 @@ func Register[T any]() {
 //nolint:gochecknoglobals // msgpack's codec registry is global too, so what is registered must be.
 var (
 	preparedMu sync.Mutex
-	// prepared maps a [reflect.Type], once its codecs are registered, to whether its values can hold an
-	// interface, and with it a type only known at run time.
+	// prepared maps a [reflect.Type], once its codecs are registered, to the *walkPlan for its values,
+	// nil when they cannot hold an interface.
 	prepared sync.Map
 )
 
-// prepare registers t's codecs once, and reports whether a t value can hold an interface. A type
-// counts as prepared only after registration finishes, so a concurrent first Serialize cannot encode
-// t, and cache its field encoders, before then.
-func prepare(t reflect.Type) bool {
-	if dynamic, ok := prepared.Load(t); ok {
-		return dynamic.(bool) //nolint:errcheck // prepared stores only bools.
+// prepare registers t's codecs once, and returns how to walk a t value to the interfaces it holds,
+// or nil when it holds none. A type counts as prepared only after registration finishes, so a
+// concurrent first Serialize cannot encode t, and cache its field encoders, before then.
+func prepare(t reflect.Type) *walkPlan {
+	if stored, ok := prepared.Load(t); ok {
+		plan, _ := stored.(*walkPlan)
+		return plan
 	}
 
 	preparedMu.Lock()
 	defer preparedMu.Unlock()
 
-	if dynamic, ok := prepared.Load(t); ok {
-		return dynamic.(bool) //nolint:errcheck // prepared stores only bools.
+	if stored, ok := prepared.Load(t); ok {
+		plan, _ := stored.(*walkPlan)
+		return plan
 	}
 
-	seen := make(map[reflect.Type]bool)
-	registerTypes(t, seen)
+	registerTypes(t, make(map[reflect.Type]bool))
 
-	dynamic := false
-	for reached := range seen {
-		dynamic = dynamic || reached.Kind() == reflect.Interface
-	}
+	plan := planWalk(t)
+	prepared.Store(t, plan)
 
-	prepared.Store(t, dynamic)
-
-	return dynamic
-}
-
-// dynamicWalk prepares the type of every value a payload holds behind an interface, before msgpack
-// encodes the payload. msgpack picks a codec by a value's concrete type, and registerTypes reaches
-// only the types a payload declares, so without this a map in an `any` field would encode in Go's
-// random map order. msgpack.Register cannot target an interface type itself: it takes the type of a
-// value, and no value has an interface as its type.
-//
-// It reads unexported fields as registerTypes does, to reach the items of an immutable.Slice or
-// immutable.Map, and it walks only values whose type can hold an interface.
-type dynamicWalk struct {
-	// visited holds each pointer, map and slice already walked, so a cycle a custom encoder never
-	// follows cannot loop forever. It is allocated on first use.
-	visited map[visit]bool
-}
-
-// visit identifies a pointer, map or slice by its type, address and, for a slice, its length.
-type visit struct {
-	t reflect.Type
-	p uintptr
-	n int
-}
-
-// value walks v, whose type must be prepared and able to hold an interface.
-func (w *dynamicWalk) value(v reflect.Value) {
-	switch v.Kind() { //nolint:exhaustive // Other kinds hold no interface.
-	case reflect.Interface:
-		if !v.IsNil() && prepare(v.Elem().Type()) {
-			w.value(v.Elem())
-		}
-	case reflect.Pointer:
-		if w.first(v, 0) {
-			w.value(v.Elem())
-		}
-	case reflect.Slice:
-		if prepare(v.Type().Elem()) && w.first(v, v.Len()) {
-			w.elems(v)
-		}
-	case reflect.Array:
-		if prepare(v.Type().Elem()) {
-			w.elems(v)
-		}
-	case reflect.Map:
-		if w.first(v, 0) {
-			w.entries(v)
-		}
-	case reflect.Struct:
-		for i := range v.NumField() {
-			if prepare(v.Type().Field(i).Type) {
-				w.value(v.Field(i))
-			}
-		}
-	}
-}
-
-func (w *dynamicWalk) elems(v reflect.Value) {
-	for i := range v.Len() {
-		w.value(v.Index(i))
-	}
-}
-
-func (w *dynamicWalk) entries(v reflect.Value) {
-	keys, values := prepare(v.Type().Key()), prepare(v.Type().Elem())
-	for iter := v.MapRange(); iter.Next(); {
-		if keys {
-			w.value(iter.Key())
-		}
-
-		if values {
-			w.value(iter.Value())
-		}
-	}
-}
-
-// first reports whether the pointer, map or slice v is non-nil and not yet walked, and marks it as
-// walked.
-func (w *dynamicWalk) first(v reflect.Value, n int) bool {
-	if v.IsNil() {
-		return false
-	}
-
-	at := visit{t: v.Type(), p: v.Pointer(), n: n}
-	if w.visited[at] {
-		return false
-	}
-
-	if w.visited == nil {
-		w.visited = make(map[visit]bool)
-	}
-
-	w.visited[at] = true
-
-	return true
+	return plan
 }
 
 // registerTypes gives every float type in t, including named ones such as `type Meters float32`,

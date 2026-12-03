@@ -480,13 +480,27 @@ type (
 	tableOfAny    map[string]any
 	pointedScores map[int64]string
 	frozenScores  map[string]int8
-	typedScores   map[string]int64
+	arrayScores   map[string]uint8
+	keyScores     map[string]float64
+	headScores    map[int8]string
+	tailScores    map[int16]string
+	inlineScores  map[uint8]string
+	anyTwin       map[string]int64 // held behind an interface
+	typedTwin     map[string]int64 // declared in typedPayload, so registered statically
 	parallelScore map[string]int
 )
 
 type heldByPointer struct{ Value any }
 
-type typedPayload struct{ Data typedScores }
+type heldByKey struct{ Value any }
+
+// embeds holds a map through an unexported embedded struct, whose exported fields msgpack encodes
+// inline.
+type embeds struct{ inner }
+
+type inner struct{ Value any }
+
+type typedPayload struct{ Data typedTwin }
 
 func (typedPayload) Name() string { return "typed_payload" }
 
@@ -509,8 +523,38 @@ func TestSerializeEncodesMapsBehindInterfacesInStableOrder(t *testing.T) {
 		{"map in any", func() any {
 			return fill(heldScores{}, func(i int) (string, int) { return strconv.Itoa(i), i })
 		}},
-		{"plain map[string]int in any", func() any {
-			return fill(map[string]int{}, func(i int) (string, int) { return strconv.Itoa(i), i })
+		{"unnamed map in any", func() any {
+			// No test declares map[uint16]string, so nothing else registers it.
+			return fill(map[uint16]string{}, func(i int) (uint16, string) { return uint16(i), strconv.Itoa(i) })
+		}},
+		{"array of maps in any", func() any {
+			return [2]any{
+				fill(arrayScores{}, func(i int) (string, uint8) { return strconv.Itoa(i), uint8(i) }),
+				fill(arrayScores{}, func(i int) (string, uint8) { return "x" + strconv.Itoa(i), uint8(i) }),
+			}
+		}},
+		{"map with a pointer key holding a map", func() any {
+			scores := fill(keyScores{}, func(i int) (string, float64) { return strconv.Itoa(i), float64(i) })
+			return map[*heldByKey]int{{Value: scores}: 1}
+		}},
+		{"two slices of one array, the longer second, deeply nested", func() any {
+			// Both slices share an address, so the walk must tell them apart by length to reach tail.
+			// Nesting them 64 slices deep puts them where the walk records what it has visited.
+			list := []any{
+				fill(headScores{}, func(i int) (int8, string) { return int8(i), strconv.Itoa(i) }),
+				fill(tailScores{}, func(i int) (int16, string) { return int16(i), strconv.Itoa(i) }),
+			}
+
+			var nested any = []any{list[:1], list}
+			for range 64 {
+				nested = []any{nested}
+			}
+
+			return nested
+		}},
+		{"embedded struct holding a map in any", func() any {
+			scores := fill(inlineScores{}, func(i int) (uint8, string) { return uint8(i), strconv.Itoa(i) })
+			return embeds{inner{Value: scores}}
 		}},
 		{"slice of maps in any", func() any {
 			list := make([]any, 3)
@@ -561,13 +605,14 @@ func TestSerializeEncodesMapsBehindInterfacesInStableOrder(t *testing.T) {
 func TestSerializeEncodesMapsBehindInterfacesLikeTypedMaps(t *testing.T) {
 	t.Parallel()
 
-	scores := fill(typedScores{}, func(i int) (string, int64) { return strconv.Itoa(i), int64(i) })
+	scores := fill(anyTwin{}, func(i int) (string, int64) { return strconv.Itoa(i), int64(i) })
 
-	// Encode the dynamic payload first, so the typed one cannot have registered the map type.
+	// The typed payload declares typedTwin, not anyTwin, so it cannot register the type held behind
+	// the interface.
 	dynamic, err := schema.Serialize(dynamicPayload{Data: scores})
 	require.NoError(t, err)
 
-	typed, err := schema.Serialize(typedPayload{Data: scores})
+	typed, err := schema.Serialize(typedPayload{Data: typedTwin(scores)})
 	require.NoError(t, err)
 
 	assert.Equal(t, typed, dynamic)
@@ -634,4 +679,119 @@ func TestSerializeEncodesNilPayload(t *testing.T) {
 	data, err := schema.Serialize(nil)
 	require.NoError(t, err)
 	assert.Equal(t, []byte{0xc0}, data) // MessagePack nil
+}
+
+// hidesCycles encodes itself without its fields, so msgpack encodes it, but a walk of Items or Table
+// would loop forever without its cycle guard.
+type hidesCycles struct {
+	Items []any
+	Table map[string]any
+}
+
+func (*hidesCycles) EncodeMsgpack(e *msgpack.Encoder) error { return e.EncodeString("hides cycles") }
+
+func TestSerializeStopsAtSelfContainingSlicesAndMaps(t *testing.T) {
+	t.Parallel()
+
+	h := &hidesCycles{Items: make([]any, 1), Table: map[string]any{}}
+	h.Items[0] = h.Items
+	h.Table["self"] = h.Table
+
+	data, err := schema.Serialize(dynamicPayload{Data: h})
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "hides cycles")
+}
+
+// guardedCache keeps state msgpack never encodes, guarded by its own lock.
+type guardedCache struct {
+	mu      sync.Mutex
+	items   map[string]any
+	Skipped map[string]any `msgpack:"-"`
+	Label   string
+}
+
+func (c *guardedCache) set(i int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.items[strconv.Itoa(i%64)] = i
+	c.Skipped[strconv.Itoa(i%64)] = i
+}
+
+// Serialize must read only what msgpack encodes. Iterating items or Skipped while set writes them
+// is a fatal concurrent map access that recover cannot catch.
+func TestSerializeSkipsFieldsMsgpackDoesNotEncode(t *testing.T) {
+	t.Parallel()
+
+	c := &guardedCache{items: map[string]any{}, Skipped: map[string]any{}, Label: "cache"}
+	for i := range 64 {
+		c.set(i)
+	}
+
+	stop := make(chan struct{})
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+				c.set(i)
+			}
+		}
+	})
+
+	for range 20000 {
+		if _, err := schema.Serialize(dynamicPayload{Data: c}); err != nil {
+			close(stop)
+			wg.Wait()
+			require.NoError(t, err)
+		}
+	}
+
+	close(stop)
+	wg.Wait()
+}
+
+type benchElem struct {
+	A, B, C, D int
+	V          any
+}
+
+type benchElems struct{ Items []benchElem }
+
+func (benchElems) Name() string { return "bench_elems" }
+
+func BenchmarkSerialize(b *testing.B) {
+	elems := benchElems{Items: make([]benchElem, 100)}
+	for i := range elems.Items {
+		elems.Items[i] = benchElem{A: i, B: i, C: i, D: i, V: i}
+	}
+
+	ints := make([]any, 100)
+	for i := range ints {
+		ints[i] = i
+	}
+
+	benches := []struct {
+		name    string
+		payload schema.Serializable
+	}{
+		{"no interface", payload{ID: 1, Ints: []int{1, 2, 3}, Metadata: map[string]int{"a": 1, "b": 2}}},
+		{"100 structs with an any", elems},
+		{"any holding 100 ints", dynamicPayload{Data: ints}},
+		{"any holding a map", dynamicPayload{Data: map[string]int{"a": 1, "b": 2, "c": 3}}},
+	}
+	for _, bb := range benches {
+		b.Run(bb.name, func(b *testing.B) {
+			b.ReportAllocs()
+
+			for b.Loop() {
+				if _, err := schema.Serialize(bb.payload); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }
