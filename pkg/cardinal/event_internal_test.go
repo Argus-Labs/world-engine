@@ -4,9 +4,7 @@ import (
 	"context"
 	"runtime"
 	"strconv"
-	"sync"
 	"testing"
-	"testing/synctest"
 	"weak"
 
 	"github.com/argus-labs/world-engine/pkg/testutils"
@@ -24,22 +22,14 @@ func TestEvent_ModelFuzz(t *testing.T) {
 		opDispatch = "dispatch"
 	)
 
-	impl := newEventManager(1024)
+	impl := newEventManager(16) // Small, so the fuzz also grows the buffer.
 	model := make([]eventRecord, 0)
+	dispatched := make([]eventRecord, 0)
 
-	var (
-		dispatched []eventRecord
-		mu         sync.Mutex
-	)
-
-	numKinds := prng.IntN(256) + 1
-	for i := range numKinds {
-		impl.registerHandler(eventKind(i), func(_ context.Context, e eventRecord) error {
-			mu.Lock()
-
+	kinds := []eventKind{eventKindDefault, eventKindInterShardCommand}
+	for _, kind := range kinds {
+		impl.registerHandler(kind, func(_ context.Context, e eventRecord) error {
 			dispatched = append(dispatched, e)
-			mu.Unlock()
-
 			return nil
 		})
 	}
@@ -51,7 +41,7 @@ func TestEvent_ModelFuzz(t *testing.T) {
 		op := testutils.RandWeightedOp(prng, weights)
 		switch op {
 		case opEnqueue:
-			kind := eventKind(prng.IntN(numKinds))
+			kind := kinds[prng.IntN(len(kinds))]
 			e := eventRecord{kind: kind, payload: encodedEventPayload{name: strconv.Itoa(prng.Int())}}
 
 			impl.enqueue(e)
@@ -61,7 +51,7 @@ func TestEvent_ModelFuzz(t *testing.T) {
 			err := impl.dispatch(context.Background())
 			require.NoError(t, err)
 
-			assert.ElementsMatch(t, model, dispatched, "dispatched events mismatch")
+			assert.Equal(t, model, dispatched, "events must dispatch in emission order")
 
 			model = model[:0]
 			dispatched = dispatched[:0]
@@ -73,52 +63,7 @@ func TestEvent_ModelFuzz(t *testing.T) {
 
 	err := impl.dispatch(context.Background())
 	require.NoError(t, err)
-	assert.ElementsMatch(t, model, dispatched, "final dispatched events mismatch")
-}
-
-func TestEvent_EnqueueChannelFull(t *testing.T) {
-	t.Parallel()
-
-	synctest.Test(t, func(t *testing.T) {
-		const (
-			channelCapacity = 16
-			totalEvents     = channelCapacity * 3
-		)
-
-		impl := newEventManager(channelCapacity)
-
-		var dispatched []eventRecord
-
-		impl.registerHandler(eventKindDefault, func(_ context.Context, e eventRecord) error {
-			dispatched = append(dispatched, e)
-			return nil
-		})
-
-		done := false
-
-		go func() {
-			for i := range totalEvents {
-				impl.enqueue(eventRecord{kind: eventKindDefault, payload: encodedEventPayload{name: strconv.Itoa(i)}})
-			}
-
-			done = true
-		}()
-
-		synctest.Wait()
-
-		if !done {
-			t.Fatal("enqueue blocked: channel overflow not handled")
-		}
-
-		err := impl.dispatch(context.Background())
-		require.NoError(t, err)
-		assert.Len(t, dispatched, totalEvents, "expected all %d events to be captured", totalEvents)
-
-		for i, evt := range dispatched {
-			assert.Equal(t, eventKindDefault, evt.kind, "event kind mismatch at index %d", i)
-			assert.Equal(t, strconv.Itoa(i), evt.payload.name, "payload mismatch at index %d", i)
-		}
-	})
+	assert.Equal(t, model, dispatched, "final dispatched events mismatch")
 }
 
 func TestEvent_RetiredPayloadsAreCollectable(t *testing.T) {
@@ -153,11 +98,11 @@ func retireRetentionEvents(
 	t.Helper()
 
 	const (
-		channelCapacity = 4
-		n               = channelCapacity * 4
+		capacity = 4
+		n        = capacity * 4
 	)
 
-	m := newEventManager(channelCapacity)
+	m := newEventManager(capacity)
 	m.registerHandler(eventKindDefault, func(context.Context, eventRecord) error { return nil })
 
 	refs := make([]weak.Pointer[byte], 0, n)

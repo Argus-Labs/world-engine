@@ -3,9 +3,7 @@ package cardinal
 import (
 	"context"
 	"fmt"
-	"math"
 	"reflect"
-	"sync"
 
 	"github.com/argus-labs/world-engine/pkg/assert"
 	"github.com/argus-labs/world-engine/pkg/micro"
@@ -137,82 +135,36 @@ type eventHandler func(context.Context, eventRecord) error
 
 const initialEventBufferCapacity = 128
 
-// eventManager collects events emitted by systems and dispatches their handlers at end of tick.
+// eventManager collects the events systems emit during a tick and dispatches them, in emission
+// order, to their kind's handler at the end of the tick. Only the tick goroutine uses it.
 type eventManager struct {
-	handlers []eventHandler
-	channel  chan eventRecord
+	handlers [eventKindInterShardCommand + 1]eventHandler
 	buffer   []eventRecord
-	mu       sync.Mutex
 }
 
-func newEventManager(channelCapacity int) eventManager {
-	assert.That(channelCapacity > 0, "channel capacity must be greater than 0")
-
-	return eventManager{
-		handlers: make([]eventHandler, math.MaxUint8+1),
-		channel:  make(chan eventRecord, channelCapacity),
-		buffer:   make([]eventRecord, 0, initialEventBufferCapacity),
-	}
+func newEventManager(capacity int) eventManager {
+	return eventManager{buffer: make([]eventRecord, 0, capacity)}
 }
 
 func (m *eventManager) enqueue(evt eventRecord) {
-	for {
-		select {
-		case m.channel <- evt:
-			return
-		default:
-			m.flush()
-		}
-	}
-}
-
-func (m *eventManager) flush() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	for {
-		select {
-		case evt := <-m.channel:
-			m.buffer = append(m.buffer, evt)
-		default:
-			return
-		}
-	}
+	m.buffer = append(m.buffer, evt)
 }
 
 func (m *eventManager) clear() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	for {
-		select {
-		case <-m.channel:
-		default:
-			clear(m.buffer)
-			m.buffer = m.buffer[:0]
-
-			return
-		}
-	}
+	clear(m.buffer) // Don't let the reused backing array keep dispatched payloads reachable.
+	m.buffer = m.buffer[:0]
 }
 
 func (m *eventManager) dispatch(ctx context.Context) error {
-	m.flush()
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	var errs []error
 
 	for _, evt := range m.buffer {
-		handler := m.handlers[evt.kind]
-		if err := handler(ctx, evt); err != nil {
+		if err := m.handlers[evt.kind](ctx, evt); err != nil {
 			errs = append(errs, err)
 		}
 	}
 
-	clear(m.buffer)
-	m.buffer = m.buffer[:0]
+	m.clear()
 
 	if len(errs) > 0 {
 		return eris.Errorf("event dispatch encountered %d error(s): %v", len(errs), errs)
