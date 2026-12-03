@@ -2,6 +2,7 @@ package cardinal
 
 import (
 	"context"
+	"fmt"
 	"math/rand/v2"
 	"runtime"
 	"sync"
@@ -593,4 +594,89 @@ func TestSender(t *testing.T) {
 
 	_, ok = commandSender{}.player()
 	assert.False(t, ok, "a zero sender is not a player")
+}
+
+// A drain takes one cut across every queue: a command enqueued after another command returned from
+// enqueue is never drained in an earlier tick, even when it is of a different type.
+func TestCommand_DrainIsOneCutAcrossQueues(t *testing.T) {
+	t.Parallel()
+
+	const (
+		fillers = 256 // Queues drained between A's and B's, to widen the window a split cut needs
+		sends   = 20000
+	)
+
+	m := newCommandManager()
+
+	_, err := m.register(testutils.CommandA{}.Name(), newCommandQueue[testutils.CommandA]())
+	require.NoError(t, err)
+
+	for i := range fillers {
+		name := fmt.Sprintf("filler_%d", i)
+		_, err = m.register(name, newTypedCommandQueue[testutils.CommandA](name))
+		require.NoError(t, err)
+	}
+
+	_, err = m.register(testutils.CommandB{}.Name(), newCommandQueue[testutils.CommandB]())
+	require.NoError(t, err)
+
+	enqueue := func(payload Named) {
+		data, err := serializeValue(payload)
+		if err != nil {
+			t.Errorf("serialize: %v", err)
+			return
+		}
+
+		cmd := &iscv1.Command{Name: payload.Name(), Address: &microv1.ServiceAddress{}, Payload: data}
+		if err := m.enqueue(context.Background(), cmd, playerSender("p")); err != nil {
+			t.Errorf("enqueue: %v", err)
+		}
+	}
+
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		for i := range sends {
+			enqueue(testutils.CommandA{X: float64(i)})
+			enqueue(testutils.CommandB{ID: uint64(i)})
+		}
+	}()
+
+	tickOfA := make(map[int]int, sends)
+	tickOfB := make(map[int]int, sends)
+
+	for tick := 0; ; tick++ {
+		finished := false
+
+		select {
+		case <-done:
+			finished = true
+		default:
+		}
+
+		for _, rec := range m.drain() {
+			switch p := rec.payload.(type) {
+			case testutils.CommandA:
+				tickOfA[int(p.X)] = tick
+			case testutils.CommandB:
+				tickOfB[int(p.ID)] = tick
+			}
+		}
+
+		if finished {
+			break
+		}
+	}
+
+	require.Len(t, tickOfA, sends)
+	require.Len(t, tickOfB, sends)
+
+	for i := range sends {
+		if tickOfB[i] < tickOfA[i] {
+			t.Fatalf("B#%d (sent after A#%d returned) drained in tick %d, before A#%d in tick %d",
+				i, i, tickOfB[i], i, tickOfA[i])
+		}
+	}
 }

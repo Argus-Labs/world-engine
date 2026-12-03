@@ -41,7 +41,10 @@ func (c Command[T]) Len() int {
 	return len(c.q.drained)
 }
 
-// All yields every command of type T received for the current tick in arrival order.
+// All yields every command of type T received for the current tick in arrival order. Order holds
+// within one type only: systems see each type's commands together, not interleaved with other
+// types by arrival. A command sent after another command's send returned is never seen in an
+// earlier tick than it.
 func (c Command[T]) All() iter.Seq[CommandContext[T]] {
 	return func(yield func(CommandContext[T]) bool) {
 		if c.q == nil {
@@ -298,7 +301,12 @@ func (q *typedCommandQueue[T]) zero() any {
 	return zero
 }
 
+// commandManager holds every command queue. Registration happens before start; after that, enqueue
+// may run on any goroutine while drain and clear run on the tick goroutine.
 type commandManager struct {
+	// cut makes each drain one cut across all queues: enqueue holds it shared and drain exclusively,
+	// so a command enqueued after another returned is never drained in an earlier tick.
+	cut      sync.RWMutex
 	nextID   commandID
 	catalog  map[string]commandID
 	types    []reflect.Type
@@ -357,6 +365,9 @@ func (m *commandManager) enqueue(ctx context.Context, cmd *iscv1.Command, sender
 		return eris.Errorf("unregistered command: %s", name)
 	}
 
+	m.cut.RLock()
+	defer m.cut.RUnlock()
+
 	return m.queues[id].enqueue(ctx, cmd, sender)
 }
 
@@ -402,9 +413,14 @@ func (m *commandManager) drain() []commandRecord {
 		m.commands[id] = m.commands[id][:0]
 	}
 
-	all := make([]commandRecord, 0, len(m.commands)*initialCommandBufferCapacity)
+	m.cut.Lock()
 	for id, queue := range m.queues {
 		queue.drain(&m.commands[id])
+	}
+	m.cut.Unlock()
+
+	all := make([]commandRecord, 0, len(m.commands)*initialCommandBufferCapacity)
+	for id := range m.queues {
 		all = append(all, m.commands[id]...)
 	}
 
@@ -451,6 +467,9 @@ func (m *commandManager) retain(keep func(commandRecord) bool) {
 }
 
 func (m *commandManager) clear() {
+	m.cut.Lock()
+	defer m.cut.Unlock()
+
 	for id := range m.queues {
 		m.queues[id].drain(&m.commands[id])
 		m.queues[id].clearCurrent()
