@@ -14,7 +14,6 @@ import (
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
 	iscv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/isc/v1"
-	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/rotisserie/eris"
 	otelcodes "go.opentelemetry.io/otel/codes"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
@@ -497,30 +496,36 @@ func matchesEvent(subscription string, eventName string) bool {
 		(strings.HasSuffix(subscription, ".>") && strings.HasPrefix(eventName, strings.TrimSuffix(subscription, ">"))) ||
 		// A token-scoped '*' matches exactly one token, as in NATS: "chat.*" matches "chat.message"
 		// but not "chat.thread.reply". A bare '*' above still matches every event.
-		(strings.Contains(subscription, "*") && isTokenFilter(subscription) &&
-			natsserver.SubjectMatchesFilter(eventName, subscription))
+		(strings.Contains(subscription, "*") && matchesTokenFilter(subscription, eventName))
 }
 
-// isTokenFilter reports whether subscription is a well-formed NATS filter: no empty tokens, '*' only
-// as a whole token, and '>' only as the whole final token. The NATS matcher reads just the first
-// byte of a wildcard token, so a malformed filter such as "chat.*suffix" would match "chat.message".
-func isTokenFilter(subscription string) bool {
-	tokens := strings.Split(subscription, ".")
-	for i, token := range tokens {
+// matchesTokenFilter reports whether eventName matches filter as a NATS subject filter: '*' matches
+// one token that is neither empty nor '>', and a final '>' matches one or more tokens. A malformed
+// filter matches nothing: one with an empty token, '*' or '>' inside a token, or '>' before the last
+// token. (The NATS matcher reads just the first byte of a wildcard token, so it would match
+// "chat.*suffix" against "chat.message".)
+func matchesTokenFilter(filter, eventName string) bool {
+	for {
+		token, filterRest, filterMore := strings.Cut(filter, ".")
+		part, nameRest, nameMore := strings.Cut(eventName, ".")
+
 		switch {
-		case token == "":
-			return false
-		case token == "*":
 		case token == ">":
-			if i != len(tokens)-1 {
+			return !filterMore
+		case token == "*":
+			if part == "" || part == ">" {
 				return false
 			}
-		case strings.ContainsAny(token, "*>"):
+		case token == "" || strings.ContainsAny(token, "*>") || token != part:
 			return false
 		}
-	}
 
-	return true
+		if !filterMore || !nameMore {
+			return !filterMore && !nameMore
+		}
+
+		filter, eventName = filterRest, nameRest
+	}
 }
 
 // -------------------------------------------------------------------------------------------------
