@@ -58,10 +58,25 @@ func (w *World) Restore(data []byte) error {
 	}
 
 	w.judged = commandMemoryFromProto(snap.GetCommandMemory())
+	w.dropInitOutputs(snap.GetTickHeight())
 
 	w.currentTick.height = snap.GetTickHeight() + 1
 
 	return nil
+}
+
+// dropInitOutputs drops the events and system events Init queued, when restoring a snapshot labeled
+// label replaces the state Init built before any tick ran. Those outputs went out in the world's
+// first life, which the snapshot continues; sending them again would replay Init mid-game. A
+// snapshot from before tick 0, as a debug reset leaves, continues a world that never sent them, so
+// they stay.
+func (w *World) dropInitOutputs(label uint64) {
+	if w.currentTick.height != 0 || label == labelBeforeTickZero {
+		return
+	}
+
+	w.events.clear()
+	w.systemEvents.clear()
 }
 
 // encodeSnapshot encodes component payloads, then marshals the complete protobuf container once.
@@ -114,6 +129,7 @@ func (w *World) restore(ctx context.Context) (err error) {
 	}
 
 	w.judged = commandMemoryFromProto(snap.GetCommandMemory())
+	w.dropInitOutputs(snap.GetTickHeight())
 
 	// Update the tick only after a successful restore. labelBeforeTickZero wraps to height 0.
 	w.currentTick.height = snap.GetTickHeight() + 1

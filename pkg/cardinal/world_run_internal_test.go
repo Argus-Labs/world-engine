@@ -458,3 +458,89 @@ func (m *memSnapshotStorage) Load(_ context.Context) ([]byte, error) {
 
 	return slices.Clone(m.data), nil
 }
+
+type initHP struct{ HP int }
+
+func (initHP) Name() string { return "init_hp" }
+
+type initSpawned struct{ E EntityID }
+
+type initHello struct{ From string }
+
+func (initHello) Name() string { return "init_hello" }
+
+// initOutputsWorld is a world whose Init system creates an entity, emits a system event naming it,
+// and broadcasts a client event. It counts the system events its systems handle and the client
+// events it dispatches.
+type initOutputsWorld struct {
+	*World
+
+	handled int
+	hellos  int
+}
+
+func newInitOutputsWorld(t *testing.T) *initOutputsWorld {
+	t.Helper()
+
+	w := &initOutputsWorld{World: newTestWorld(t)}
+	hp := w.RegisterComponent[initHP]()
+	spawned := w.RegisterSystemEvent[initSpawned]()
+	hello := w.RegisterEvent[initHello]()
+
+	w.AddSystem(func(*World) {
+		e := w.Create()
+		hp.Set(e, initHP{HP: 100})
+		spawned.Emit(initSpawned{E: e})
+		hello.Broadcast(initHello{From: "init"})
+	}, WithPhase(Init))
+	w.AddSystem(func(*World) {
+		for range spawned.All() {
+			w.handled++
+		}
+	}, WithPhase(PreUpdate))
+	w.events.registerHandler(eventKindDefault, func(_ context.Context, evt eventRecord) error {
+		if evt.payload.name == (initHello{}).Name() {
+			w.hellos++
+		}
+
+		return nil
+	})
+	w.init()
+
+	return w
+}
+
+// A restarted world continues from its snapshot: the events and system events Init queued on the
+// empty world went out in the world's first life, so restore drops them instead of sending them
+// again mid-game. A world restored to before tick 0, as a debug reset leaves it, never sent them,
+// so it keeps them.
+func TestRestartDoesNotReplayInitOutputs(t *testing.T) {
+	t.Run("restored mid-game", func(t *testing.T) {
+		first := newInitOutputsWorld(t)
+		first.Tick(time.Unix(1, 0))
+		first.Tick(time.Unix(2, 0))
+		require.Equal(t, 1, first.handled)
+		require.Equal(t, 1, first.hellos)
+
+		restarted := newInitOutputsWorld(t)
+		restarted.useSyncSnapshotStorage(first.snapshotStorage)
+		require.NoError(t, restarted.restore(context.Background()))
+		restarted.Tick(time.Unix(3, 0))
+		assert.Zero(t, restarted.handled, "Init's system event is not handled again")
+		assert.Zero(t, restarted.hellos, "Init's client event is not sent again")
+	})
+
+	t.Run("restored to before tick 0", func(t *testing.T) {
+		first := newInitOutputsWorld(t)
+		first.Tick(time.Unix(1, 0))
+		first.reset()
+		first.snapshotWriter.Write(labelBeforeTickZero, first.encodeSnapshot(labelBeforeTickZero, time.Time{}))
+
+		restarted := newInitOutputsWorld(t)
+		restarted.useSyncSnapshotStorage(first.snapshotStorage)
+		require.NoError(t, restarted.restore(context.Background()))
+		restarted.Tick(time.Unix(2, 0))
+		assert.Equal(t, 1, restarted.handled, "the reset world never ticked, so Init's outputs go out once")
+		assert.Equal(t, 1, restarted.hellos)
+	})
+}
