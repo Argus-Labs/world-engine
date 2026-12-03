@@ -180,8 +180,9 @@ type worldOptionsEnv struct {
 	// Snapshot storage type ("NOP", "JETSTREAM", or "S3").
 	SnapshotStorageTypeStr string `env:"CARDINAL_SNAPSHOT_STORAGE_TYPE" envDefault:"NOP"`
 
-	// Number of ticks between snapshots. See docs/cardinal/snapshots.mdx for the durability trade
-	// and what happens when storage is slower than the snapshot rate.
+	// Number of ticks between snapshots, which bounds how much play a crash can undo. Writes are
+	// asynchronous and latest-wins: when storage is slower than this rate, the snapshots in between
+	// are dropped rather than queued.
 	SnapshotRate uint32 `env:"CARDINAL_SNAPSHOT_RATE"`
 
 	// Enables the debug server.

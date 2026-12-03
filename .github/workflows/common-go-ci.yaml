@@ -13,7 +13,6 @@ on:
       - '.ko.yaml'
       - '.github/workflows/common-go-ci.yaml'
       - '!**.md'
-      - '!docs/**'
 
 # A newer push to the same branch supersedes the running checks. Each main run
 # gets its own group, because GitHub drops a queued run when another joins its
