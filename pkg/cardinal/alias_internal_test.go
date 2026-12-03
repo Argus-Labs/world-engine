@@ -1,7 +1,6 @@
 package cardinal
 
 import (
-	"reflect"
 	"testing"
 	"time"
 
@@ -123,37 +122,4 @@ func TestSafety_AliasDetectorCatchesSharedMutableRefs(t *testing.T) {
 		_, err = w.state.toProto()
 		require.NoError(t, err)
 	})
-}
-
-type cyclicPtrNode struct {
-	V    int
-	Next *cyclicPtrNode
-}
-
-type cyclicMutualA struct{ B *cyclicMutualB }
-type cyclicMutualB struct{ A *cyclicMutualA }
-
-type cyclicPlainMap struct {
-	Kids map[string]cyclicPlainMap
-}
-
-type cyclicPlainSlice struct {
-	Children []cyclicPlainSlice
-}
-
-type nonCyclicDAG struct {
-	Left  *aliasPtrVal
-	Right *aliasPtrVal
-}
-
-func TestSafety_ValidateTypeRejectsMutableCyclesAllowsDAGAndImmutableTrees(t *testing.T) {
-	t.Parallel()
-
-	require.ErrorContains(t, validateType(reflect.TypeFor[cyclicPtrNode]()), "recursive type cycle")
-	require.ErrorContains(t, validateType(reflect.TypeFor[cyclicMutualA]()), "recursive type cycle")
-	require.ErrorContains(t, validateType(reflect.TypeFor[cyclicPlainMap]()), "recursive type cycle")
-	require.ErrorContains(t, validateType(reflect.TypeFor[cyclicPlainSlice]()), "recursive type cycle")
-	require.NoError(t, validateType(reflect.TypeFor[nonCyclicDAG]()))
-	require.NoError(t, validateType(reflect.TypeFor[selfViaImmutable]()))
-	require.NoError(t, validateType(reflect.TypeFor[selfViaMap]()))
 }

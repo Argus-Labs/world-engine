@@ -709,3 +709,37 @@ func TestWorldState_OwnCodecOverEmbeddedCodecRoundTripsThroughSnapshot(t *testin
 	require.True(t, ok)
 	assert.Equal(t, value, *got)
 }
+
+type cyclicPtrNode struct {
+	V    int
+	Next *cyclicPtrNode
+}
+
+type cyclicMutualA struct{ B *cyclicMutualB }
+
+type cyclicMutualB struct{ A *cyclicMutualA }
+
+type cyclicPlainMap struct {
+	Kids map[string]cyclicPlainMap
+}
+
+type cyclicPlainSlice struct {
+	Children []cyclicPlainSlice
+}
+
+type nonCyclicDAG struct {
+	Left  *aliasPtrVal
+	Right *aliasPtrVal
+}
+
+func TestSafety_ValidateTypeRejectsMutableCyclesAllowsDAGAndImmutableTrees(t *testing.T) {
+	t.Parallel()
+
+	require.ErrorContains(t, validateType(reflect.TypeFor[cyclicPtrNode]()), "recursive type cycle")
+	require.ErrorContains(t, validateType(reflect.TypeFor[cyclicMutualA]()), "recursive type cycle")
+	require.ErrorContains(t, validateType(reflect.TypeFor[cyclicPlainMap]()), "recursive type cycle")
+	require.ErrorContains(t, validateType(reflect.TypeFor[cyclicPlainSlice]()), "recursive type cycle")
+	require.NoError(t, validateType(reflect.TypeFor[nonCyclicDAG]()))
+	require.NoError(t, validateType(reflect.TypeFor[selfViaImmutable]()))
+	require.NoError(t, validateType(reflect.TypeFor[selfViaMap]()))
+}
