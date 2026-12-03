@@ -1,7 +1,6 @@
 package cardinaltest_test
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"runtime"
@@ -522,23 +521,12 @@ func (s *armor) Run(*cardinal.World) {
 	}
 }
 
-// hit is a system event with a hand-written varint codec, like testutils.SimpleEvent.
+// hit is a system event.
 type hit struct {
 	Damage int
 }
 
-func (hit) Name() string                 { return "hit" }
-func (h hit) SizeWire() int              { return len(h.MarshalWire()) }
-func (h hit) AppendWire(b []byte) []byte { return append(b, h.MarshalWire()...) }
-func (h hit) MarshalWire() []byte        { return binary.AppendVarint(nil, int64(h.Damage)) }
-func (hit) UnmarshalWire(b []byte) (any, error) {
-	v, n := binary.Varint(b)
-	if n <= 0 {
-		return hit{}, errors.New("hit: malformed wire bytes")
-	}
-
-	return hit{Damage: int(v)}, nil
-}
+func (hit) Name() string { return "hit" }
 
 // unencodable has a field MessagePack cannot encode, even when nil.
 type unencodable struct{ Callback func() }
@@ -552,39 +540,12 @@ func (failingCodecEvent) Name() string                    { return "failing_code
 func (failingCodecEvent) MarshalBinary() ([]byte, error)  { return nil, errors.New("boom") }
 func (*failingCodecEvent) UnmarshalBinary(_ []byte) error { return nil }
 
-// list is an event and command with a slice field and a hand-written varint codec.
+// list is an event and command with a slice field.
 type list struct {
 	Values []int
 }
 
-func (list) Name() string                 { return "list" }
-func (l list) SizeWire() int              { return len(l.MarshalWire()) }
-func (l list) AppendWire(b []byte) []byte { return append(b, l.MarshalWire()...) }
-
-func (l list) MarshalWire() []byte {
-	var b []byte
-	for _, v := range l.Values {
-		b = binary.AppendVarint(b, int64(v))
-	}
-
-	return b
-}
-
-func (list) UnmarshalWire(b []byte) (any, error) {
-	var l list
-
-	for len(b) > 0 {
-		v, n := binary.Varint(b)
-		if n <= 0 {
-			return list{}, errors.New("list: malformed wire bytes")
-		}
-
-		l.Values = append(l.Values, int(v))
-		b = b[n:]
-	}
-
-	return l, nil
-}
+func (list) Name() string { return "list" }
 
 type observation struct {
 	Hook   string

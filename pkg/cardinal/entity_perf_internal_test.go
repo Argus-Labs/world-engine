@@ -273,55 +273,6 @@ func newPerfLiveEntities(h perfHandles) []EntityID {
 }
 
 func BenchmarkEntityIteration(b *testing.B) {
-	b.Run("1Component", func(b *testing.B) {
-		w := newBenchWorld()
-		pos := w.Component[Position3D]()
-
-		for i := range 100 {
-			eid := w.Create()
-			pos.Set(eid, Position3D{X: float64(i)})
-		}
-
-		b.ReportAllocs()
-
-		for b.Loop() {
-			count := 0
-
-			for _, p := range pos.All() {
-				p.X += 1
-				count++
-			}
-
-			if count != 100 {
-				b.Fatal("iteration missed an entity")
-			}
-		}
-	})
-
-	b.Run("Query2_100", func(b *testing.B) {
-		h := newPerfEntityState(b)
-		for i := range 100 {
-			eid := h.w.Create()
-			h.pos.Set(eid, Position3D{X: float64(i)})
-			h.vel.Set(eid, Velocity3D{X: 1})
-		}
-
-		b.ReportAllocs()
-
-		for b.Loop() {
-			count := 0
-
-			for _, p := range Query2(h.pos, h.vel).All() {
-				p.A.X += p.B.X
-				count++
-			}
-
-			if count != 100 {
-				b.Fatal("iteration missed an entity")
-			}
-		}
-	})
-
 	b.Run("Query2_Each_100", func(b *testing.B) {
 		h := newPerfEntityState(b)
 		for i := range 100 {
@@ -393,78 +344,6 @@ func BenchmarkEntityIteration(b *testing.B) {
 
 			if count != 100 {
 				b.Fatal("iteration missed an entity")
-			}
-		}
-	})
-}
-
-type plainSliceComp struct {
-	Items []int
-}
-
-type plainMapComp struct {
-	Values map[int]int
-}
-
-func BenchmarkPlainGoCollectionsInComponent(b *testing.B) {
-	b.Run("SliceSetOne_256", func(b *testing.B) {
-		w := newBareWorld()
-		comp := w.RegisterComponent[plainSliceComp]()
-		eid := w.Create()
-		comp.Set(eid, plainSliceComp{Items: make([]int, 256)})
-
-		b.ReportAllocs()
-
-		for i := 0; b.Loop(); i++ {
-			c := comp.MustGet(eid)
-			c.Items[128] = i
-		}
-	})
-
-	b.Run("MapSetExistingOne_256", func(b *testing.B) {
-		w := newBareWorld()
-		comp := w.RegisterComponent[plainMapComp]()
-		eid := w.Create()
-
-		m := make(map[int]int, 256)
-		for i := range 256 {
-			m[i] = i
-		}
-
-		comp.Set(eid, plainMapComp{Values: m})
-
-		b.ReportAllocs()
-
-		for i := 0; b.Loop(); i++ {
-			c := comp.MustGet(eid)
-			c.Values[128] = i
-		}
-	})
-
-	b.Run("MapGetAll_4096", func(b *testing.B) {
-		w := newBareWorld()
-		comp := w.RegisterComponent[plainMapComp]()
-		eid := w.Create()
-
-		m := make(map[int]int, 4096)
-		for i := range 4096 {
-			m[i] = i
-		}
-
-		comp.Set(eid, plainMapComp{Values: m})
-
-		b.ReportAllocs()
-
-		for b.Loop() {
-			c := comp.MustGet(eid)
-
-			sum := 0
-			for k := range 4096 {
-				sum += c.Values[k]
-			}
-
-			if sum == 0 {
-				b.Fatal("unexpected sum")
 			}
 		}
 	})
