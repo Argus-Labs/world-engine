@@ -47,16 +47,6 @@ type systemMetadata struct {
 	fn   func()
 }
 
-type systemInfo struct {
-	id   int
-	name string
-}
-
-type scheduleInfo struct {
-	phase   Phase
-	systems []systemInfo
-}
-
 // -------------------------------------------------------------------------------------------------
 // Options
 // -------------------------------------------------------------------------------------------------
@@ -106,23 +96,6 @@ func (w *World) registerSystemFn(name string, phase Phase, fn func()) error {
 	return nil
 }
 
-func (w *World) schedules() []scheduleInfo {
-	out := make([]scheduleInfo, 4)
-	for phase := range 4 {
-		systems := make([]systemInfo, len(w.systems[phase]))
-		for i, sys := range w.systems[phase] {
-			systems[i] = systemInfo{
-				id:   i,
-				name: sys.name,
-			}
-		}
-
-		out[phase] = scheduleInfo{phase: Phase(phase), systems: systems}
-	}
-
-	return out
-}
-
 // RegisterSystem registers a system for the phase in opts (Update by default). Register the
 // components, commands, events, and system events a system uses before RegisterSystem.
 //
@@ -152,26 +125,7 @@ func (w *World) RegisterSystem(s System, opts ...SystemOption) {
 	}
 
 	bindSystem(w, s)
-
-	cfg := systemConfig{phase: Update}
-	for _, opt := range opts {
-		opt(&cfg)
-	}
-
-	name := cfg.name
-	if name == "" {
-		name = fmt.Sprintf("%T", s)
-	}
-
-	phaseName := phaseToProto(cfg.phase).String()
-
-	// The attributes are fixed per system, so they are built once here.
-	attrs := oteltrace.WithAttributes(attrSystemName.String(name), attrSystemHook.String(phaseName))
-	fn := func() { w.runSystemFn(name, attrs, s.Run) }
-
-	if err := w.registerSystemFn(name, cfg.phase, fn); err != nil {
-		panic(eris.Wrapf(err, "error registering system"))
-	}
+	w.addSystem(fmt.Sprintf("%T", s), s.Run, opts)
 }
 
 // AddSystem registers a system function for the phase in opts (Update by default). Use closures to
@@ -186,6 +140,11 @@ func (w *World) AddSystem(fn func(*World), opts ...SystemOption) {
 		panic(eris.New("system function is nil"))
 	}
 
+	w.addSystem(funcName(fn), fn, opts)
+}
+
+// addSystem schedules run under the name and phase in opts, defaulting to defaultName and Update.
+func (w *World) addSystem(defaultName string, run func(*World), opts []SystemOption) {
 	cfg := systemConfig{phase: Update}
 	for _, opt := range opts {
 		opt(&cfg)
@@ -193,14 +152,15 @@ func (w *World) AddSystem(fn func(*World), opts ...SystemOption) {
 
 	name := cfg.name
 	if name == "" {
-		name = funcName(fn)
+		name = defaultName
 	}
 
+	// The attributes are fixed per system, so they are built once here.
 	phaseName := phaseToProto(cfg.phase).String()
 	attrs := oteltrace.WithAttributes(attrSystemName.String(name), attrSystemHook.String(phaseName))
-	wrapped := func() { w.runSystemFn(name, attrs, fn) }
+	fn := func() { w.runSystemFn(name, attrs, run) }
 
-	if err := w.registerSystemFn(name, cfg.phase, wrapped); err != nil {
+	if err := w.registerSystemFn(name, cfg.phase, fn); err != nil {
 		panic(eris.Wrapf(err, "error registering system"))
 	}
 }

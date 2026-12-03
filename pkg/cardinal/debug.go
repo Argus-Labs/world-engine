@@ -91,24 +91,22 @@ func (d *debugModule) Introspect(
 
 // buildSchedules converts the ECS system lists to proto messages.
 func (d *debugModule) buildSchedules() []*cardinalv1.SystemSchedule {
-	ecsSchedules := d.world.schedules()
-
-	schedules := make([]*cardinalv1.SystemSchedule, 0, len(ecsSchedules))
-	for _, s := range ecsSchedules {
-		if len(s.systems) == 0 {
+	schedules := make([]*cardinalv1.SystemSchedule, 0, len(d.world.systems))
+	for phase, systems := range d.world.systems {
+		if len(systems) == 0 {
 			continue
 		}
 
-		nodes := make([]*cardinalv1.SystemNode, len(s.systems))
-		for i, sys := range s.systems {
+		nodes := make([]*cardinalv1.SystemNode, len(systems))
+		for i, sys := range systems {
 			nodes[i] = &cardinalv1.SystemNode{
-				Id:   uint32(sys.id), //nolint:gosec // bounded by system count
+				Id:   uint32(i),
 				Name: sys.name,
 			}
 		}
 
 		schedules = append(schedules, &cardinalv1.SystemSchedule{
-			Hook:    phaseToProto(s.phase),
+			Hook:    phaseToProto(Phase(phase)),
 			Systems: nodes,
 		})
 	}
@@ -163,21 +161,12 @@ func (d *debugModule) Pause(
 		return nil, connect.NewError(connect.CodeFailedPrecondition, eris.New("world is already paused"))
 	}
 
-	replyCh := make(chan uint64, 1)
-	select {
-	case d.control.pauseCh <- replyCh:
-	case <-ctx.Done():
-		return nil, connect.NewError(connect.CodeCanceled, ctx.Err())
+	tickHeight, err := requestTickLoop(ctx, d.control.pauseCh)
+	if err != nil {
+		return nil, err
 	}
 
-	select {
-	case tickHeight := <-replyCh:
-		return connect.NewResponse(&cardinalv1.PauseResponse{
-			TickHeight: tickHeight,
-		}), nil
-	case <-ctx.Done():
-		return nil, connect.NewError(connect.CodeCanceled, ctx.Err())
-	}
+	return connect.NewResponse(&cardinalv1.PauseResponse{TickHeight: tickHeight}), nil
 }
 
 // Resume continues tick execution after a pause.
@@ -207,26 +196,12 @@ func (d *debugModule) Step(
 		return nil, connect.NewError(connect.CodeFailedPrecondition, eris.New("world must be paused to step"))
 	}
 
-	replyCh := make(chan uint64, 1)
-	select {
-	case d.control.stepCh <- replyCh:
-	case <-ctx.Done():
-		return nil, connect.NewError(connect.CodeCanceled, ctx.Err())
+	tickHeight, err := requestTickLoop(ctx, d.control.stepCh)
+	if err != nil {
+		return nil, err
 	}
 
-	select {
-	case tickHeight, ok := <-replyCh:
-		if !ok {
-			return nil, connect.NewError(connect.CodeFailedPrecondition,
-				eris.New("world is no longer paused"))
-		}
-
-		return connect.NewResponse(&cardinalv1.StepResponse{
-			TickHeight: tickHeight,
-		}), nil
-	case <-ctx.Done():
-		return nil, connect.NewError(connect.CodeCanceled, ctx.Err())
-	}
+	return connect.NewResponse(&cardinalv1.StepResponse{TickHeight: tickHeight}), nil
 }
 
 // Reset restores the world to its initial state (before tick 0).
@@ -238,23 +213,34 @@ func (d *debugModule) Reset(
 		return nil, connect.NewError(connect.CodeFailedPrecondition, eris.New("world must be paused to reset"))
 	}
 
-	replyCh := make(chan struct{}, 1)
+	if _, err := requestTickLoop(ctx, d.control.resetCh); err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&cardinalv1.ResetResponse{}), nil
+}
+
+// requestTickLoop hands the tick loop a reply channel on requests and waits for its reply. The loop
+// closes the reply channel instead of replying when the world was resumed before it got the request.
+func requestTickLoop[R any](ctx context.Context, requests chan<- chan R) (R, error) {
+	var zero R
+
+	reply := make(chan R, 1)
 	select {
-	case d.control.resetCh <- replyCh:
+	case requests <- reply:
 	case <-ctx.Done():
-		return nil, connect.NewError(connect.CodeCanceled, ctx.Err())
+		return zero, connect.NewError(connect.CodeCanceled, ctx.Err())
 	}
 
 	select {
-	case _, ok := <-replyCh:
+	case r, ok := <-reply:
 		if !ok {
-			return nil, connect.NewError(connect.CodeFailedPrecondition,
-				eris.New("world is no longer paused"))
+			return zero, connect.NewError(connect.CodeFailedPrecondition, eris.New("world is no longer paused"))
 		}
 
-		return connect.NewResponse(&cardinalv1.ResetResponse{}), nil
+		return r, nil
 	case <-ctx.Done():
-		return nil, connect.NewError(connect.CodeCanceled, ctx.Err())
+		return zero, connect.NewError(connect.CodeCanceled, ctx.Err())
 	}
 }
 

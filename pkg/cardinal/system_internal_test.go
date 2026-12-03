@@ -864,8 +864,8 @@ func TestWithName_DistinguishesClosuresFromTheSameFactory(t *testing.T) {
 
 	var names []string
 
-	for _, sched := range w.schedules() {
-		for _, sys := range sched.systems {
+	for _, systems := range w.systems {
+		for _, sys := range systems {
 			names = append(names, sys.name)
 		}
 	}
