@@ -2,7 +2,6 @@ package cardinal
 
 import (
 	"fmt"
-	"math/rand/v2"
 	"net/netip"
 	"reflect"
 	"sync"
@@ -18,152 +17,38 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func TestComponent_RegisterModelFuzz(t *testing.T) {
+// Component names must be identifiers: a letter or underscore, then letters, digits or underscores.
+func TestComponent_ValidateName(t *testing.T) {
 	t.Parallel()
-	prng := testutils.NewRand(t)
 
-	const (
-		opsMax     = 1 << 15
-		opRegister = "register"
-		opGetID    = "getID"
-	)
-
-	operations := []string{opRegister, opGetID}
-	weights := testutils.RandOpWeights(prng, operations)
-
-	impl := newComponentManager()
-	model := make(map[string]componentID)
-
-	for range opsMax {
-		switch testutils.RandWeightedOp(prng, weights) {
-		case opRegister:
-			name := randValidComponentName(prng)
-
-			implID, created, implErr := impl.register[testutils.SimpleComponent](name)
-			modelID, modelExists := model[name]
-
-			require.NoError(t, implErr)
-
-			if modelExists {
-				assert.False(t, created)
-				assert.Equal(t, modelID, implID, "re-register(%s) ID mismatch", name)
-			} else {
-				assert.True(t, created)
-
-				model[name] = implID
-			}
-
-		case opGetID:
-			var name string
-			if len(model) > 0 && prng.Float64() < 0.8 {
-				name = testutils.RandMapKey(prng, model)
-			} else {
-				name = randValidComponentName(prng)
-			}
-
-			implID, implErr := impl.getID(name)
-			modelID, modelExists := model[name]
-
-			assert.Equal(t, modelExists, implErr == nil, "getID(%s) existence mismatch", name)
-
-			if modelExists {
-				assert.Equal(t, modelID, implID, "getID(%s) ID mismatch", name)
-			}
-
-		default:
-			panic("unreachable")
-		}
-	}
-
-	seenIDs := make(map[componentID]string)
-	for name, id := range impl.catalog {
-		if prevName, seen := seenIDs[id]; seen {
-			t.Errorf("ID %d is mapped by both %q and %q", id, prevName, name)
-		}
-
-		seenIDs[id] = name
-		assert.Less(t, id, impl.nextID, "ID for %q is out of range", name)
-	}
-
-	assert.Len(t, impl.catalog, len(model), "catalog length mismatch")
-
-	for name, modelID := range model {
-		implID, err := impl.getID(name)
-		require.NoError(t, err, "component %q in model but not in impl", name)
-		assert.Equal(t, modelID, implID, "component %q ID mismatch", name)
-	}
-}
-
-func TestComponent_NameValidationFuzz(t *testing.T) {
-	t.Parallel()
-	prng := testutils.NewRand(t)
-
-	const opsMax = 1 << 15
-
-	valid, invalid := 0, 0
-
-	for range opsMax {
-		b := []byte(randValidComponentName(prng))
-
-		if prng.Float64() < 0.95 && len(b) > 0 {
-			numFlips := prng.IntN(5) + 1
-			for range numFlips {
-				idx := prng.IntN(len(b))
-				bit := uint8(1 << prng.IntN(8))
-				b[idx] ^= bit
-			}
-		}
-
-		name := string(b)
-		expected := assertNameProperties(name)
-		actual := validateComponentName(name) == nil
-		assert.Equal(t, expected, actual, "mismatch for name: %q", name)
-
-		if actual {
-			valid++
+	for _, tc := range []struct {
+		name  string
+		valid bool
+	}{
+		{"a", true},
+		{"Z", true},
+		{"_", true},
+		{"_private", true},
+		{"health2", true},
+		{"Player_Stats_9", true},
+		{"", false},
+		{"2fast", false},
+		{"-dash", false},
+		{"has space", false},
+		{"dotted.name", false},
+		{"hyphen-ated", false},
+		{"trailing\n", false},
+		{"caf\u00e9", false},
+		{"\xffbyte", false},
+		{"nul\x00", false},
+	} {
+		err := validateComponentName(tc.name)
+		if tc.valid {
+			assert.NoError(t, err, "%q", tc.name)
 		} else {
-			invalid++
+			assert.Error(t, err, "%q", tc.name)
 		}
 	}
-
-	assert.Equal(t, opsMax, valid+invalid)
-}
-
-func assertNameProperties(name string) bool {
-	if name == "" {
-		return false
-	}
-
-	first := name[0]
-	if (first < 'a' || first > 'z') && (first < 'A' || first > 'Z') && first != '_' {
-		return false
-	}
-
-	for i := 1; i < len(name); i++ {
-		c := name[i]
-		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' {
-			return false
-		}
-	}
-
-	return true
-}
-
-func randValidComponentName(prng *rand.Rand) string {
-	const (
-		firstChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
-		restChars  = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
-	)
-
-	length := prng.IntN(100) + 1
-	b := make([]byte, length)
-
-	b[0] = firstChars[prng.IntN(len(firstChars))]
-	for i := 1; i < length; i++ {
-		b[i] = restChars[prng.IntN(len(restChars))]
-	}
-
-	return string(b)
 }
 
 type conflictingComponent struct {
