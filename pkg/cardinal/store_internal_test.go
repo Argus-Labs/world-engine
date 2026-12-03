@@ -53,6 +53,59 @@ func TestStore_PointerStabilityAcrossMutations(t *testing.T) {
 	require.NoError(t, w.state.checkWorld())
 }
 
+// TestStore_StalePointerWithinTickMissesOtherEntities checks that a slot freed during a tick is not
+// reused before endTick in any build, so a write through a stale *T later in the same tick cannot
+// land in another entity's component.
+func TestStore_StalePointerWithinTickMissesOtherEntities(t *testing.T) {
+	t.Parallel()
+
+	free := map[string]func(w *World, c *componentStore[testutils.ComponentA], eid EntityID){
+		"remove": func(_ *World, c *componentStore[testutils.ComponentA], eid EntityID) {
+			require.NoError(t, c.Remove(eid))
+		},
+		"destroy": func(w *World, _ *componentStore[testutils.ComponentA], eid EntityID) {
+			require.True(t, w.Destroy(eid))
+		},
+	}
+
+	for name, freeSlot := range free {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			w := newBareWorld()
+			c, err := w.tryRegisterComponent[testutils.ComponentA]()
+			require.NoError(t, err)
+
+			x, y := w.Create(), w.Create()
+			_, err = c.Set(x, testutils.ComponentA{X: 1})
+			require.NoError(t, err)
+
+			w.state.beginTick()
+
+			for eid, stale := range c.All() {
+				require.Equal(t, x, eid)
+				freeSlot(w, c, x)
+
+				fresh, err := c.Set(y, testutils.ComponentA{X: 2})
+				require.NoError(t, err)
+				assert.NotSame(t, stale, fresh, "a slot freed this tick must not be reused before endTick")
+
+				stale.X = 99
+
+				got, ok := c.Get(y)
+				require.True(t, ok)
+				assert.InDelta(t, 2, got.X, 0, "a stale write must not reach another entity")
+				require.NoError(t, w.state.checkWorld())
+
+				*stale = testutils.ComponentA{} // undo, so the dev stale-write check passes at endTick
+			}
+
+			w.state.endTick()
+			require.NoError(t, w.state.checkWorld())
+		})
+	}
+}
+
 // TestStore_TwoLevelBitsetAcrossLargeWorld exercises summary bitset words (>4,096 entities) and
 // verifies sparse queries, Count, Single, Without, and Exact.
 func TestStore_TwoLevelBitsetAcrossLargeWorld(t *testing.T) {

@@ -167,6 +167,48 @@ func BenchmarkEntityOperations(b *testing.B) {
 	b.Run("CreateGrowing", benchmarkCreateGrowing)
 	b.Run("DestroyCreate1024", benchmarkDestroyCreate1024)
 	b.Run("Alive1024", benchmarkAlive1024)
+	b.Run("CreateDestroyTick64", benchmarkCreateDestroyTick64)
+	b.Run("AddRemoveTick64", benchmarkAddRemoveTick64)
+}
+
+// benchmarkCreateDestroyTick64 runs ticks that each create and destroy 64 entities, so the slots
+// freed during a tick wait for endTick before reuse.
+func benchmarkCreateDestroyTick64(b *testing.B) {
+	h := newPerfEntityState(b)
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		h.w.state.beginTick()
+
+		for range 64 {
+			if !h.w.Destroy(h.createPair()) {
+				b.Fatal("entity was not destroyed")
+			}
+		}
+
+		h.w.state.endTick()
+	}
+}
+
+// benchmarkAddRemoveTick64 runs ticks that each remove and re-add a component 64 times on one of
+// 64 live entities.
+func benchmarkAddRemoveTick64(b *testing.B) {
+	h := newPerfEntityState(b)
+	live := newPerfLiveEntities(h)[:64]
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		h.w.state.beginTick()
+
+		for _, eid := range live {
+			h.vel.Remove(eid)
+			h.vel.Set(eid, Velocity3D{X: 1})
+		}
+
+		h.w.state.endTick()
+	}
 }
 
 // benchmarkCreateGrowing creates entities into a world whose entity table keeps growing.
@@ -505,6 +547,14 @@ func TestEntity_SteadyStateAllocations(t *testing.T) {
 		}},
 		{"CreateDestroy", func() bool {
 			created := h.createPair()
+			return h.w.Alive(created) && h.w.Destroy(created)
+		}},
+		{"CreateDestroyInTick", func() bool {
+			h.w.state.beginTick()
+			defer h.w.state.endTick()
+
+			created := h.createPair()
+
 			return h.w.Alive(created) && h.w.Destroy(created)
 		}},
 	}
