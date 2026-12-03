@@ -9,11 +9,17 @@ import (
 )
 
 // Idempotent makes a command retry-safe. Embed it by value in a command struct (RegisterCommand
-// panics on a pointer) and have the client set a nonzero CommandID. Cardinal judges each nonzero CommandID a player sends once and remembers the
-// verdict for 30 s of the tick's server time, at most 256 IDs per player, oldest dropped first. A
-// repeat never reaches a handler: a repeat of an admitted command is dropped, and a repeat of a
-// rejected one is rejected again, so a client may send the same payload again until it hears back.
-// 0 means no ID: every copy is judged. Commands from other shards are not deduplicated.
+// panics on a pointer) and have the client set a nonzero CommandID. Cardinal judges each nonzero
+// CommandID once per player and command type, and remembers the verdict for 30 s of the tick's
+// server time, at most 256 IDs per player, oldest dropped first. A repeat never reaches a handler:
+// a repeat of an admitted command is dropped, and a repeat of a rejected one is rejected again, so a
+// client may send the same payload again until it hears back. 0 means no ID: every copy is judged.
+// Commands from other shards are not deduplicated.
+//
+// A client must not reuse an ID for a different command of the same type within those 30 s: the
+// second command would be dropped as a repeat. Every device and session of one player shares the
+// player's IDs, so derive IDs from something no other device or reconnect repeats, such as a random
+// 64-bit value, rather than a counter that restarts from 1.
 //
 // The memory is not saved in snapshots, so a retry that arrives after a shard restart is judged
 // afresh and may run a second time.
@@ -60,8 +66,9 @@ const (
 	commandMemoryPerPlayer = 256
 )
 
-// judgedCommand is the verdict on one command ID, "" if it was admitted.
+// judgedCommand is the verdict on one command ID of one command type, "" if it was admitted.
 type judgedCommand struct {
+	command string // The command's wire name
 	id      uint64
 	at      time.Time // The timestamp of the tick that judged it
 	verdict Reason
@@ -71,14 +78,15 @@ type judgedCommand struct {
 // is not persisted. A player with nothing remembered has no entry.
 type commandMemory map[PlayerID][]judgedCommand
 
-// recall returns the verdict a player's command ID got, if it is remembered. ID 0 never is.
-func (m commandMemory) recall(player PlayerID, id uint64) (Reason, bool) {
+// recall returns the verdict a player's command ID of the named command got, if it is remembered.
+// ID 0 never is.
+func (m commandMemory) recall(player PlayerID, command string, id uint64) (Reason, bool) {
 	if id == 0 {
 		return "", false
 	}
 
 	for _, c := range m[player] {
-		if c.id == id {
+		if c.id == id && c.command == command {
 			return c.verdict, true
 		}
 	}

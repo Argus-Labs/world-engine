@@ -604,11 +604,11 @@ func (w *World) admitCommands() {
 	}
 }
 
-// admitRemembered judges a player's command that carries a nonzero ID. A remembered ID gets its
+// admitRemembered judges a player's command that carries a nonzero ID. A remembered (command, ID) gets its
 // first verdict again without being judged: a repeat of an admitted command is dropped with no
 // reason. A new ID is judged and its verdict remembered.
 func (w *World) admitRemembered(name string, player PlayerID, id uint64) (bool, Reason) {
-	if reason, remembered := w.judged.recall(player, id); remembered {
+	if reason, remembered := w.judged.recall(player, name, id); remembered {
 		return false, reason
 	}
 
@@ -617,7 +617,7 @@ func (w *World) admitRemembered(name string, player PlayerID, id uint64) (bool, 
 		w.judged = commandMemory{}
 	}
 
-	w.judged.remember(player, judgedCommand{id: id, at: w.Timestamp(), verdict: reason})
+	w.judged.remember(player, judgedCommand{command: name, id: id, at: w.Timestamp(), verdict: reason})
 
 	return reason == "", reason
 }

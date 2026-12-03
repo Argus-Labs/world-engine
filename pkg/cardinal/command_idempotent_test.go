@@ -123,6 +123,30 @@ func TestIdempotent_IDsArePerPlayer(t *testing.T) {
 	assert.Equal(t, []idemRun{{"alice", 5}, {"bob", 5}}, *runs, "bob's 5 is not alice's repeat")
 }
 
+// IDs are remembered per command type: a client that numbers each command type from 1 has every
+// command judged, and a rejection is replayed only for the command type it was given to.
+func TestIdempotent_IDsArePerCommandType(t *testing.T) {
+	t.Parallel()
+	w, runs := newIdemWorld(t)
+
+	w.SendCommand("alice", shardOnlyID(1))
+	w.Tick()
+	require.Equal(t, []cardinaltest.Sent[cardinal.CommandRejected]{rejectedFor("alice", 1)},
+		w.Events[cardinal.CommandRejected]())
+
+	w.SendCommand("alice", castID(1))
+	w.Tick()
+	assert.Equal(t, []idemRun{{"alice", 1}}, *runs, "cast 1 is not a repeat of the rejected shard-only 1")
+	assert.Empty(t, w.Events[cardinal.CommandRejected](), "no rejection is replayed under cast's name")
+
+	w.SendCommand("alice", shardOnlyID(2))
+	w.SendCommand("alice", castID(2)) // Registered first, so judged first within the tick.
+	w.Tick()
+	assert.Equal(t, []idemRun{{"alice", 1}, {"alice", 2}}, *runs)
+	assert.Equal(t, []cardinaltest.Sent[cardinal.CommandRejected]{rejectedFor("alice", 2)},
+		w.Events[cardinal.CommandRejected](), "shard-only 2 is judged, not dropped as cast 2's repeat")
+}
+
 // An ID is remembered for 30 s of the tick's server time, then judged afresh. The test world's
 // step at height h runs at Unix(h).
 func TestIdempotent_IDsAreForgottenAfter30Seconds(t *testing.T) {
