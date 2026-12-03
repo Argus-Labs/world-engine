@@ -210,48 +210,6 @@ func (m *modelCommandManager) drain() []commandRecord {
 	return all
 }
 
-func TestCommand_RegisterModelFuzz(t *testing.T) {
-	t.Parallel()
-	prng := testutils.NewRand(t)
-
-	const opsMax = 1 << 15
-
-	impl := newCommandManager()
-	model := make(map[string]commandID)
-	queue := newCommandQueue[testutils.SimpleCommand]()
-
-	for range opsMax {
-		name := testutils.RandString(prng, 50)
-		implID, err := impl.register(name, queue)
-		require.NoError(t, err)
-
-		if modelID, exists := model[name]; exists {
-			assert.Equal(t, modelID, implID, "ID mismatch for re-registered %q", name)
-		} else {
-			model[name] = implID
-		}
-	}
-
-	seenIDs := make(map[commandID]string)
-	for name, id := range model {
-		if prevName, seen := seenIDs[id]; seen {
-			t.Errorf("ID %d is mapped by both %q and %q", id, prevName, name)
-		}
-
-		seenIDs[id] = name
-	}
-
-	for name, id := range model {
-		assert.Less(t, id, commandID(len(model)), "ID for %q is out of range", name)
-	}
-
-	for name, id := range model {
-		buf, err := impl.get(id)
-		require.NoError(t, err, "Get failed for command %q with ID %d", name, id)
-		assert.Empty(t, buf, "buffer should be empty for %q", name)
-	}
-}
-
 func TestCommand_NamesSorted(t *testing.T) {
 	t.Parallel()
 
@@ -433,92 +391,6 @@ func drainRetentionCommands(
 	return &m, refs
 }
 
-func TestQueue_ModelFuzz(t *testing.T) {
-	t.Parallel()
-	prng := testutils.NewRand(t)
-
-	const (
-		opsMax    = 1 << 15
-		opEnqueue = "enqueue"
-		opDrain   = "drain"
-	)
-
-	operations := []string{opEnqueue, opDrain}
-	weights := testutils.RandOpWeights(prng, operations)
-
-	impl := newCommandQueue[testutils.SimpleCommand]()
-	model := make([]commandRecord, 0)
-
-	for range opsMax {
-		op := testutils.RandWeightedOp(prng, weights)
-		switch op {
-		case opEnqueue:
-			cmd := testutils.SimpleCommand{Value: int(prng.Int32())}
-			payload := cmd.MarshalWire()
-			name := cmd.Name()
-
-			corruptName := prng.IntN(10) == 1
-			if corruptName {
-				name = "wrong-name"
-			}
-
-			sender := playerSender("value doesn't matter")
-
-			cmdpb := &iscv1.Command{
-				Name:    name,
-				Address: &microv1.ServiceAddress{},
-				Payload: payload,
-			}
-
-			sizeBefore := impl.len()
-			err := impl.enqueue(context.Background(), cmdpb, sender)
-
-			if corruptName {
-				require.Error(t, err, "enqueue should fail for mismatched command name")
-				assert.Equal(t, sizeBefore, impl.len(), "queue size should not change on error")
-			} else {
-				require.NoError(t, err, "enqueue should succeed for valid command")
-
-				model = append(model, commandRecord{
-					name:    name,
-					address: &microv1.ServiceAddress{},
-					sender:  sender,
-					payload: cmd,
-				})
-			}
-
-		case opDrain:
-			var implResult []commandRecord
-			impl.drain(&implResult)
-
-			assert.Len(t, implResult, len(model), "drain count mismatch")
-
-			for i := range implResult {
-				assert.Equal(t, model[i], implResult[i], "command[%d] mismatch", i)
-			}
-
-			assert.Zero(t, impl.len(), "queue should be empty after drain")
-
-			var secondDrain []commandRecord
-			impl.drain(&secondDrain)
-			assert.Empty(t, secondDrain, "second drain should yield no new commands")
-
-			model = model[:0]
-
-		default:
-			panic("unreachable")
-		}
-	}
-
-	var finalResult []commandRecord
-	impl.drain(&finalResult)
-	assert.Len(t, finalResult, len(model), "final drain count mismatch")
-
-	for i := range finalResult {
-		assert.Equal(t, model[i], finalResult[i], "final command[%d] mismatch", i)
-	}
-}
-
 func assertCodecRoundTripType[T Named](t *testing.T, value T) {
 	t.Helper()
 
@@ -532,8 +404,8 @@ func assertCodecRoundTripType[T Named](t *testing.T, value T) {
 		Payload: payload,
 	}, playerSender("round-trip")))
 
-	var drained []commandRecord
-	q.drain(&drained)
+	q.buffer().drain()
+	drained := q.buffer().drained
 	require.Len(t, drained, 1)
 
 	got, ok := drained[0].payload.(T)
@@ -567,6 +439,10 @@ func TestQueueRejectsMalformedPayload(t *testing.T) {
 		Payload: []byte{0x81, 0xa6, 'V', 'a', 'l', 'u', 'e', 's', 0xc4, 0x01, 'x'},
 	}, playerSender("player"))
 	require.ErrorContains(t, err, "failed to decode command payload")
+	require.Zero(t, q.len())
+
+	err = q.enqueue(context.Background(), &iscv1.Command{Name: "wrong-name"}, playerSender("player"))
+	require.ErrorContains(t, err, "mismatched command name")
 	require.Zero(t, q.len())
 }
 

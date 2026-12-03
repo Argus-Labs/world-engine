@@ -51,8 +51,11 @@ func (c Command[T]) All() iter.Seq[CommandContext[T]] {
 			panicZeroHandle[T]("Command")
 		}
 
-		for _, cmd := range c.q.drained {
-			if !yield(CommandContext[T]{Payload: cmd.payload, sender: cmd.sender}) {
+		for i := range c.q.drained {
+			cmd := &c.q.drained[i]
+
+			payload := cmd.payload.(T) //nolint:errcheck // This queue decoded every payload as T.
+			if !yield(CommandContext[T]{Payload: payload, sender: cmd.sender}) {
 				return
 			}
 		}
@@ -193,26 +196,57 @@ const (
 	initialCommandQueueCapacity  = 1024
 )
 
+// commandQueue decodes and queues one command type. The tick goroutine drains it once per tick
+// into the records systems read.
 type commandQueue interface {
 	enqueue(context.Context, *iscv1.Command, commandSender) error
-	drain(target *[]commandRecord)
-	retain(keep func(commandSender) bool)
-	clearCurrent()
+	buffer() *commandBuffer
 	len() int
 	zero() any
 }
 
-type typedCommand[T any] struct {
-	payload T
-	sender  commandSender
+// commandBuffer holds one command type's queued records and the records drained for the current
+// tick. enqueue may run on any goroutine; drained is read and written only on the tick goroutine.
+type commandBuffer struct {
+	mu      sync.Mutex
+	pending []commandRecord // Guarded by mu
+	drained []commandRecord
+}
+
+func (b *commandBuffer) buffer() *commandBuffer { return b }
+
+func (b *commandBuffer) len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return len(b.pending)
+}
+
+// drain makes the queued records the current tick's, retiring the previous tick's. The retired
+// buffer is cleared before it is reused for queueing, so it keeps no payload reachable.
+func (b *commandBuffer) drain() {
+	clear(b.drained)
+
+	b.mu.Lock()
+	b.pending, b.drained = b.drained[:0], b.pending
+	b.mu.Unlock()
+}
+
+// reset drops both the queued and the current tick's records.
+func (b *commandBuffer) reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	clear(b.pending)
+	b.pending = b.pending[:0]
+	clear(b.drained)
+	b.drained = b.drained[:0]
 }
 
 type typedCommandQueue[T any] struct {
-	name    string
-	pending []commandRecord
-	typed   []typedCommand[T]
-	drained []typedCommand[T]
-	mu      sync.Mutex
+	commandBuffer
+
+	name string
 }
 
 func newTypedCommandQueue[T any](name string) *typedCommandQueue[T] {
@@ -221,8 +255,7 @@ func newTypedCommandQueue[T any](name string) *typedCommandQueue[T] {
 	return &typedCommandQueue[T]{
 		name:    name,
 		pending: make([]commandRecord, 0, initialCommandQueueCapacity),
-		typed:   make([]typedCommand[T], 0, initialCommandQueueCapacity),
-		drained: make([]typedCommand[T], 0, initialCommandBufferCapacity),
+		drained: make([]commandRecord, 0, initialCommandBufferCapacity),
 	}
 }
 
@@ -254,53 +287,9 @@ func (q *typedCommandQueue[T]) enqueue(ctx context.Context, cmd *iscv1.Command, 
 		span:    oteltrace.SpanContextFromContext(ctx),
 		reply:   replyWaiterFrom(ctx),
 	})
-	q.typed = append(q.typed, typedCommand[T]{
-		payload: payload,
-		sender:  sender,
-	})
 	q.mu.Unlock()
 
 	return nil
-}
-
-func (q *typedCommandQueue[T]) drain(target *[]commandRecord) {
-	clear(q.drained)
-	q.drained = q.drained[:0]
-
-	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	*target = append(*target, q.pending...)
-	q.drained = append(q.drained, q.typed...)
-
-	clear(q.pending)
-	q.pending = q.pending[:0]
-	clear(q.typed)
-	q.typed = q.typed[:0]
-}
-
-func (q *typedCommandQueue[T]) clearCurrent() {
-	clear(q.drained)
-	q.drained = q.drained[:0]
-}
-
-func (q *typedCommandQueue[T]) retain(keep func(commandSender) bool) {
-	kept := q.drained[:0]
-	for _, cmd := range q.drained {
-		if keep(cmd.sender) {
-			kept = append(kept, cmd)
-		}
-	}
-
-	clear(q.drained[len(kept):])
-	q.drained = kept
-}
-
-func (q *typedCommandQueue[T]) len() int {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	return len(q.pending)
 }
 
 func (q *typedCommandQueue[T]) zero() any {
@@ -316,21 +305,19 @@ var errCommandsClosed = eris.New("the shard is shutting down and takes no more c
 type commandManager struct {
 	// cut makes each drain one cut across all queues: enqueue holds it shared and drain exclusively,
 	// so a command enqueued after another returned is never drained in an earlier tick.
-	cut      sync.RWMutex
-	closed   bool // Guarded by cut. Set once the shard stops taking commands; enqueue then fails.
-	nextID   commandID
-	catalog  map[string]commandID
-	types    []reflect.Type
-	queues   []commandQueue
-	commands [][]commandRecord
+	cut     sync.RWMutex
+	closed  bool // Guarded by cut. Set once the shard stops taking commands; enqueue then fails.
+	nextID  commandID
+	catalog map[string]commandID
+	types   []reflect.Type
+	queues  []commandQueue
 }
 
 func newCommandManager() commandManager {
 	return commandManager{
-		catalog:  make(map[string]commandID),
-		types:    make([]reflect.Type, 0),
-		queues:   make([]commandQueue, 0),
-		commands: make([][]commandRecord, 0),
+		catalog: make(map[string]commandID),
+		types:   make([]reflect.Type, 0),
+		queues:  make([]commandQueue, 0),
 	}
 }
 
@@ -356,10 +343,9 @@ func (m *commandManager) register(name string, queue commandQueue) (commandID, e
 	id := m.nextID
 	m.catalog[name] = id
 	m.types = append(m.types, typ)
-	m.commands = append(m.commands, make([]commandRecord, 0, initialCommandBufferCapacity))
 	m.queues = append(m.queues, queue)
 	m.nextID++
-	assert.That(int(m.nextID) == len(m.commands), "command id doesn't match number of commands")
+	assert.That(int(m.nextID) == len(m.queues), "command id doesn't match number of commands")
 
 	return id, nil
 }
@@ -438,65 +424,34 @@ func (m *commandManager) get(id commandID) ([]commandRecord, error) {
 		return nil, eris.Errorf("unregistered command id: %d", id)
 	}
 
-	return m.commands[id], nil
+	return m.queues[id].buffer().drained, nil
 }
 
+// drain makes every queued command the current tick's and returns them all, grouped by type.
 func (m *commandManager) drain() []commandRecord {
-	for id := range m.commands {
-		clear(m.commands[id])
-		m.commands[id] = m.commands[id][:0]
-	}
+	n := 0
 
 	m.cut.Lock()
-	for id, queue := range m.queues {
-		queue.drain(&m.commands[id])
+	for _, q := range m.queues {
+		q.buffer().drain()
+		n += len(q.buffer().drained)
 	}
 	m.cut.Unlock()
 
-	all := make([]commandRecord, 0, len(m.commands)*initialCommandBufferCapacity)
-	for id := range m.queues {
-		all = append(all, m.commands[id]...)
+	all := make([]commandRecord, 0, n)
+	for _, q := range m.queues {
+		all = append(all, q.buffer().drained...)
 	}
 
 	return all
 }
 
+// retain removes the current tick's commands that keep rejects. It calls keep once per command, in
+// drain order.
 func (m *commandManager) retain(keep func(commandRecord) bool) {
-	for id, recs := range m.commands {
-		if len(recs) == 0 {
-			continue
-		}
-
-		kept := recs[:0]
-		keepFlags := make([]bool, len(recs))
-		allKept := true
-
-		for i, rec := range recs {
-			ok := keep(rec)
-			keepFlags[i] = ok
-
-			if ok {
-				kept = append(kept, rec)
-			} else {
-				allKept = false
-			}
-		}
-
-		if allKept {
-			continue
-		}
-
-		clear(recs[len(kept):])
-		m.commands[id] = kept
-
-		idx := 0
-
-		m.queues[id].retain(func(commandSender) bool {
-			ok := keepFlags[idx]
-			idx++
-
-			return ok
-		})
+	for _, q := range m.queues {
+		b := q.buffer()
+		b.drained = slices.DeleteFunc(b.drained, func(rec commandRecord) bool { return !keep(rec) })
 	}
 }
 
@@ -504,11 +459,8 @@ func (m *commandManager) clear() {
 	m.cut.Lock()
 	defer m.cut.Unlock()
 
-	for id := range m.queues {
-		m.queues[id].drain(&m.commands[id])
-		m.queues[id].clearCurrent()
-		clear(m.commands[id])
-		m.commands[id] = m.commands[id][:0]
+	for _, q := range m.queues {
+		q.buffer().reset()
 	}
 }
 
@@ -616,8 +568,8 @@ func (w *World) admitCommands() {
 
 	var armed []*replyWaiter
 
-	for _, recs := range w.commands.commands {
-		for _, rec := range recs {
+	for _, q := range w.commands.queues {
+		for _, rec := range q.buffer().drained {
 			if rec.reply != nil {
 				armed = append(armed, rec.reply)
 			}
