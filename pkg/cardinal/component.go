@@ -267,20 +267,18 @@ const maxComponentID = math.MaxUint32 - 1
 
 // componentManager manages component type registration and lookup.
 type componentManager struct {
-	nextID    componentID            // The next available component ID
-	catalog   map[string]componentID // Component name -> component ID
-	factories []storeFactory         // Component ID -> store factory
-	names     []string               // Component ID -> name
-	types     []reflect.Type         // Component ID -> registered Go type
+	nextID  componentID            // The next available component ID
+	catalog map[string]componentID // Component name -> component ID
+	names   []string               // Component ID -> name
+	types   []reflect.Type         // Component ID -> registered Go type
 }
 
 func newComponentManager() componentManager {
 	return componentManager{
-		nextID:    0,
-		catalog:   make(map[string]componentID),
-		factories: make([]storeFactory, 0),
-		names:     make([]string, 0),
-		types:     make([]reflect.Type, 0),
+		nextID:  0,
+		catalog: make(map[string]componentID),
+		names:   make([]string, 0),
+		types:   make([]reflect.Type, 0),
 	}
 }
 
@@ -312,11 +310,10 @@ func (cm *componentManager) register[T any](name string) (componentID, bool, err
 
 	cid := cm.nextID
 	cm.catalog[name] = cid
-	cm.factories = append(cm.factories, newStoreFactory[T]())
 	cm.names = append(cm.names, name)
 	cm.types = append(cm.types, typ)
 	cm.nextID++
-	assert.That(int(cm.nextID) == len(cm.factories), "component id doesn't match number of components")
+	assert.That(int(cm.nextID) == len(cm.names), "component id doesn't match number of components")
 
 	return cid, true, nil
 }

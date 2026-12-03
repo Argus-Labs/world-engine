@@ -52,8 +52,6 @@ type abstractStore interface {
 	checkInvariants(expectedEntities map[uint32]struct{}) error
 }
 
-type storeFactory func(ws *ecsState, cid componentID, name string) abstractStore
-
 // storeData holds the resettable storage of componentStore[T] so fromProto can build a fresh store and
 // atomically swap it into the live *componentStore[T] without invalidating existing caller handles.
 type storeData[T any] struct {
@@ -116,12 +114,6 @@ func newComponentStore[T any](ws *ecsState, cid componentID, name string) *compo
 		cid:            cid,
 		name:           name,
 		hasMutableRefs: typeHasMutableRefs(reflect.TypeFor[T]()),
-	}
-}
-
-func newStoreFactory[T any]() storeFactory {
-	return func(ws *ecsState, cid componentID, name string) abstractStore {
-		return newComponentStore[T](ws, cid, name)
 	}
 }
 
