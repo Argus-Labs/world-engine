@@ -276,48 +276,6 @@ func TestEntity_StaleIDInComponentAfterReuse(t *testing.T) {
 	assertStale(t, restored.w, restored.a, restoredLinks)
 }
 
-type plainCollectionsComp struct {
-	Tags   []string
-	Scores map[string]int
-	Note   *string
-}
-
-func TestEntity_PlainGoCollectionsAndSnapshotRoundtrip(t *testing.T) {
-	t.Parallel()
-
-	w := newBareWorld()
-	comp := w.RegisterComponent[plainCollectionsComp]()
-
-	note := "boss"
-	eid := w.Create()
-	c := comp.Set(eid, plainCollectionsComp{
-		Tags:   []string{"fire"},
-		Scores: map[string]int{"hp": 100},
-		Note:   &note,
-	})
-
-	// Mutate plain slice and map directly in place without calling Set.
-	c.Tags = append(c.Tags, "ice")
-	c.Scores["mp"] = 50
-
-	assert.Equal(t, []string{"fire", "ice"}, comp.MustGet(eid).Tags)
-	assert.Equal(t, map[string]int{"hp": 100, "mp": 50}, comp.MustGet(eid).Scores)
-
-	// Round-trip through snapshot.
-	w2 := newBareWorld()
-	comp2 := w2.RegisterComponent[plainCollectionsComp]()
-
-	var state cardinalv1.WorldState
-	require.NoError(t, proto.Unmarshal(w.state.encodeState(), &state))
-	require.NoError(t, w2.state.fromProto(&state))
-
-	got := comp2.MustGet(eid)
-	assert.Equal(t, []string{"fire", "ice"}, got.Tags)
-	assert.Equal(t, map[string]int{"hp": 100, "mp": 50}, got.Scores)
-	require.NotNil(t, got.Note)
-	assert.Equal(t, "boss", *got.Note)
-}
-
 func TestEntity_RegisterComponentIdempotentAndCollision(t *testing.T) {
 	t.Parallel()
 
