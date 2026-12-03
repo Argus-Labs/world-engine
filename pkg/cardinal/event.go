@@ -49,10 +49,10 @@ func (e Event[T]) Broadcast(evt T) {
 	e.world.metrics.countEvent(e.world.traceCtx, e.attrs)
 }
 
-// SendTo enqueues a targeted event delivered only to the named recipient (a player ID), provided
+// SendTo enqueues a targeted event delivered only to the recipient player, provided
 // they have an open event stream subscribed to it or a pending SendCommandWithReply waiting for it.
 // Panics if recipient is empty (use Broadcast for fan-out).
-func (e Event[T]) SendTo(recipient string, evt T) {
+func (e Event[T]) SendTo(recipient PlayerID, evt T) {
 	if recipient == "" {
 		panic("cardinal: Event.SendTo recipient must not be empty (use Broadcast for fan-out)")
 	}
@@ -121,7 +121,7 @@ type encodedEventPayload struct {
 type eventRecord struct {
 	kind      eventKind
 	payload   encodedEventPayload
-	recipient string // Empty means broadcast to all matching subscribers; non-empty targets one player
+	recipient PlayerID // Empty means broadcast to all matching subscribers; non-empty targets one player
 }
 
 type eventKind uint8

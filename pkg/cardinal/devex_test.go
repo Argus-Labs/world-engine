@@ -474,8 +474,8 @@ func TestCommandSenderPolicies(t *testing.T) {
 	t.Parallel()
 
 	var (
-		playerHits []string
-		shardHits  []string
+		playerHits []cardinal.PlayerID
+		shardHits  []cardinal.OtherWorld
 		bothHits   []string
 	)
 
@@ -513,8 +513,8 @@ func TestCommandSenderPolicies(t *testing.T) {
 	w.SendShardCommand(other, dxBothCmd{Note: "s"})
 	w.Tick()
 
-	assert.Equal(t, []string{"alice"}, playerHits)
-	assert.Equal(t, []string{"demo.matchmaking"}, shardHits)
+	assert.Equal(t, []cardinal.PlayerID{"alice"}, playerHits)
+	assert.Equal(t, []cardinal.OtherWorld{other}, shardHits)
 	assert.Equal(t, []string{"carol", "demo.matchmaking"}, bothHits)
 	assert.Equal(t, []cardinaltest.Sent[cardinal.CommandRejected]{{
 		Recipient: "bob",

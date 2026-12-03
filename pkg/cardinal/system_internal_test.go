@@ -366,7 +366,7 @@ func newCommandWorld(t *testing.T) *World {
 
 // enqueueCommand is a helper that marshals a command payload through its wire layer and enqueues it
 // from player.
-func enqueueCommand(t *testing.T, w *World, payload Named, player string) {
+func enqueueCommand(t *testing.T, w *World, payload Named, player PlayerID) {
 	t.Helper()
 	enqueueCommandFrom(t, w, payload, playerSender(player))
 }

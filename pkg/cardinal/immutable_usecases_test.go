@@ -236,7 +236,9 @@ func (h *ucHandles) find(who uint8) cardinal.EntityID {
 	panic(fmt.Sprintf("player %d was not spawned", who%ucPlayers))
 }
 
-func ucRecipient(who uint8) string { return "p" + strconv.Itoa(int(who%ucPlayers)) }
+func ucRecipient(who uint8) cardinal.PlayerID {
+	return "p" + strconv.Itoa(int(who%ucPlayers))
+}
 
 func ucAppendLog(l *ucLog, tick uint64, what string) {
 	l.Entries.Append(ucAction{Tick: tick, What: what})
@@ -598,7 +600,7 @@ func newUCModelPlayer() ucModelPlayer {
 }
 
 type ucModelCast struct {
-	Recipient string
+	Recipient cardinal.PlayerID
 	Ability   string
 	ReadyAt   map[string]uint64
 }

@@ -384,7 +384,7 @@ func TestEventStream_OrderPreservedUnderLoad(t *testing.T) {
 		for i := range perBurst {
 			value := b*perBurst + i
 
-			recipient := "" // Even values are broadcast, odd values go to player-1 only.
+			var recipient PlayerID // Even values are broadcast, odd values go to player-1 only.
 			if value%2 == 1 {
 				recipient = "player-1"
 			}
@@ -697,7 +697,7 @@ func (h *streamHarness) tryOpenOn(
 	}, nil
 }
 
-func (h *streamHarness) publish(t *testing.T, payload Named, recipient string) {
+func (h *streamHarness) publish(t *testing.T, payload Named, recipient PlayerID) {
 	t.Helper()
 	require.NoError(t, h.fixture.svc.publishDefaultEvent(context.Background(), eventRecord{
 		kind: eventKindDefault, payload: encodeTestEvent(t, payload), recipient: recipient,
@@ -896,7 +896,7 @@ func queuedBytes(subscriber *streamSubscriber) int {
 }
 
 // subscriber returns player's registered stream.
-func (h *streamHarness) subscriber(t *testing.T, player string) *streamSubscriber {
+func (h *streamHarness) subscriber(t *testing.T, player PlayerID) *streamSubscriber {
 	t.Helper()
 
 	h.fixture.svc.mu.RLock()

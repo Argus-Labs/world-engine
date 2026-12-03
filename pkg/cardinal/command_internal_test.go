@@ -576,7 +576,7 @@ func TestSender(t *testing.T) {
 	id, ok := player.player()
 	assert.Equal(t, "alice", id)
 	assert.True(t, ok)
-	_, ok = player.shardAddr()
+	_, ok = player.otherWorld()
 	assert.False(t, ok)
 	assert.Equal(t, "alice", player.id)
 
@@ -584,8 +584,8 @@ func TestSender(t *testing.T) {
 		Project:   "proj",
 		ServiceId: "lobby",
 	})
-	address, ok := shard.shardAddr()
-	assert.Equal(t, "proj.lobby", address)
+	from, ok := shard.otherWorld()
+	assert.Equal(t, OtherWorld{Project: "proj", ShardID: "lobby"}, from)
 	assert.True(t, ok)
 	_, ok = shard.player()
 	assert.False(t, ok)

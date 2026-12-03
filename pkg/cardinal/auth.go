@@ -18,9 +18,13 @@ import (
 // Authentication
 // -------------------------------------------------------------------------------------------------
 
+// PlayerID identifies an authenticated player: the subject of an Argus Auth token, or the
+// X-Player-Id header in DEV auth mode. It is an alias of string, so it needs no conversion.
+type PlayerID = string
+
 // Player is the authenticated gameplay identity supplied to Cardinal handlers.
 type Player struct {
-	ID string
+	ID PlayerID
 }
 
 // AuthMode selects the authentication mode for the client-facing ConnectRPC service.

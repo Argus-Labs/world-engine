@@ -274,7 +274,7 @@ func newServiceFixture(t *testing.T, prng *rand.Rand, registerNATSEndpoints bool
 	return fixture
 }
 
-func serviceTestContext(userID string) context.Context {
+func serviceTestContext(userID PlayerID) context.Context {
 	return authn.SetInfo(context.Background(), &Player{ID: userID})
 }
 

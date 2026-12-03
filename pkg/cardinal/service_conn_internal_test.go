@@ -135,7 +135,7 @@ func TestEventStream_CancelledStreamDropsQueue(t *testing.T) {
 
 // cutLagged fills subscriber's queue until its stream ends as lagged. Its connection must be
 // stalled, so nothing is written meanwhile.
-func cutLagged(t *testing.T, h *streamHarness, player string, subscriber *streamSubscriber) {
+func cutLagged(t *testing.T, h *streamHarness, player PlayerID, subscriber *streamSubscriber) {
 	t.Helper()
 
 	payload := testutils.AnotherEvent{Data: incompressible(64 << 10)}

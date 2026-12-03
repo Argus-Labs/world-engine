@@ -34,8 +34,8 @@ type service struct {
 	microService *micro.Service
 	interShard   *interShard
 	commands     map[string]struct{}
-	subscribers  map[string]*streamSubscriber
-	replyWaiters map[string]map[string][]chan *iscv1.Event // event name -> player ID -> waiters
+	subscribers  map[PlayerID]*streamSubscriber
+	replyWaiters map[string]map[PlayerID][]chan *iscv1.Event // Event name -> player -> waiters
 	mu           sync.RWMutex
 }
 
@@ -49,8 +49,8 @@ func newService(world *World, authMode AuthMode, argusAuthURL string) *service {
 		authMode:     authMode,
 		argusAuthURL: argusAuthURL,
 		commands:     make(map[string]struct{}),
-		subscribers:  make(map[string]*streamSubscriber),
-		replyWaiters: make(map[string]map[string][]chan *iscv1.Event),
+		subscribers:  make(map[PlayerID]*streamSubscriber),
+		replyWaiters: make(map[string]map[PlayerID][]chan *iscv1.Event),
 	}
 }
 
@@ -276,7 +276,8 @@ func (s *service) SendCommand(
 	cmd := req.Msg.GetCommand()
 	assert.That(cmd != nil, "command should have been validated")
 
-	oteltrace.SpanFromContext(ctx).SetAttributes(semconv.EnduserID(player.ID), attrCommandName.String(cmd.GetName()))
+	oteltrace.SpanFromContext(ctx).SetAttributes(
+		semconv.EnduserID(player.ID), attrCommandName.String(cmd.GetName()))
 
 	if micro.String(s.world.address) != micro.String(cmd.GetAddress()) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, eris.New("address doesn't match shard address"))
@@ -334,7 +335,7 @@ func (s *service) SendCommandWithReply(
 	}
 }
 
-func (s *service) addReplyWaiter(playerID, eventName string) chan *iscv1.Event {
+func (s *service) addReplyWaiter(playerID PlayerID, eventName string) chan *iscv1.Event {
 	waiter := make(chan *iscv1.Event, 1)
 
 	s.mu.Lock()
@@ -342,7 +343,7 @@ func (s *service) addReplyWaiter(playerID, eventName string) chan *iscv1.Event {
 
 	byPlayer := s.replyWaiters[eventName]
 	if byPlayer == nil {
-		byPlayer = make(map[string][]chan *iscv1.Event)
+		byPlayer = make(map[PlayerID][]chan *iscv1.Event)
 		s.replyWaiters[eventName] = byPlayer
 	}
 
@@ -351,7 +352,7 @@ func (s *service) addReplyWaiter(playerID, eventName string) chan *iscv1.Event {
 	return waiter
 }
 
-func (s *service) removeReplyWaiter(playerID, eventName string, waiter chan *iscv1.Event) {
+func (s *service) removeReplyWaiter(playerID PlayerID, eventName string, waiter chan *iscv1.Event) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

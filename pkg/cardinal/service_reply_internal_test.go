@@ -133,7 +133,7 @@ func (q *failingQueue) enqueue(context.Context, *iscv1.Command, commandSender) e
 // scwrAuthCtx returns parent bound to the given player, the way authn.SetInfo does for a real
 // authenticated request. SendCommandWithReply reads the player via PlayerFromContext and uses the
 // context's Done channel as its reply-deadline, so the parent must carry the timeout.
-func scwrAuthCtx(parent context.Context, playerID string) context.Context {
+func scwrAuthCtx(parent context.Context, playerID PlayerID) context.Context {
 	return authn.SetInfo(parent, &Player{ID: playerID})
 }
 
@@ -421,7 +421,7 @@ func newSCWRRoutingFixture(t *testing.T) (*service, *World, Event[testutils.Simp
 // scwrStartRequest sends a SimpleCommand with reply as playerID in the background and returns once
 // the request is waiting for its reply. The channel yields the decoded reply or the call's error.
 func scwrStartRequest(
-	t *testing.T, svc *service, w *World, waiting <-chan struct{}, playerID string,
+	t *testing.T, svc *service, w *World, waiting <-chan struct{}, playerID PlayerID,
 ) <-chan scwrResult {
 	t.Helper()
 

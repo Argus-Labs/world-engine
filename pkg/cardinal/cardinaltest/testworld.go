@@ -55,7 +55,7 @@ type TestWorld struct {
 
 // Sent is an event that a step delivered with Broadcast or SendTo.
 type Sent[T any] struct {
-	Recipient string // "" for Broadcast
+	Recipient cardinal.PlayerID // "" for Broadcast
 	Payload   T
 }
 
@@ -89,7 +89,7 @@ func NewTestWorld(t testing.TB, setup func(w *cardinal.World)) *TestWorld {
 // SendCommand sends cmd from player the way a client does. The command is encoded, decoded by its
 // queue and read by its Command[T] handle during the next step only. It fails the test if the
 // command type was not registered in setup.
-func (w *TestWorld) SendCommand(player string, cmd any) {
+func (w *TestWorld) SendCommand(player cardinal.PlayerID, cmd any) {
 	w.tb.Helper()
 
 	if err := hooks.SendCommand(w.World, sender{Player: player}, cmd); err != nil {

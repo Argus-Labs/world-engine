@@ -62,7 +62,7 @@ func shardOnlyID(id uint64) idemShardOnly {
 	return idemShardOnly{CommandID: id}
 }
 
-func rejectedFor(player string, id uint64) cardinaltest.Sent[cardinal.CommandRejected] {
+func rejectedFor(player cardinal.PlayerID, id uint64) cardinaltest.Sent[cardinal.CommandRejected] {
 	return cardinaltest.Sent[cardinal.CommandRejected]{
 		Recipient: player,
 		Payload: cardinal.CommandRejected{

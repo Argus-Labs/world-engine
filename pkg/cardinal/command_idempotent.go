@@ -41,10 +41,10 @@ type judgedCommand struct {
 
 // commandMemory holds, per player, the judged command IDs oldest first. It lives on the World and
 // is not persisted. A player with nothing remembered has no entry.
-type commandMemory map[string][]judgedCommand
+type commandMemory map[PlayerID][]judgedCommand
 
 // recall returns the verdict a player's command ID got, if it is remembered. ID 0 never is.
-func (m commandMemory) recall(player string, id uint64) (Reason, bool) {
+func (m commandMemory) recall(player PlayerID, id uint64) (Reason, bool) {
 	if id == 0 {
 		return "", false
 	}
@@ -59,7 +59,7 @@ func (m commandMemory) recall(player string, id uint64) (Reason, bool) {
 }
 
 // remember records a verdict, dropping the player's oldest past commandMemoryPerPlayer.
-func (m commandMemory) remember(player string, c judgedCommand) {
+func (m commandMemory) remember(player PlayerID, c judgedCommand) {
 	if c.id == 0 {
 		return
 	}

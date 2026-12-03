@@ -321,7 +321,7 @@ func (s *service) updateSubscriptions(
 }
 
 // addSubscriber registers subscriber as the player's stream and cancels the stream it replaces.
-func (s *service) addSubscriber(playerID string, subscriber *streamSubscriber) {
+func (s *service) addSubscriber(playerID PlayerID, subscriber *streamSubscriber) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -333,7 +333,7 @@ func (s *service) addSubscriber(playerID string, subscriber *streamSubscriber) {
 }
 
 // removeSubscriber unregisters subscriber unless a newer stream has already replaced it.
-func (s *service) removeSubscriber(playerID string, subscriber *streamSubscriber) {
+func (s *service) removeSubscriber(playerID PlayerID, subscriber *streamSubscriber) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

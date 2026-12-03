@@ -7,6 +7,7 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/argus-labs/world-engine/pkg/assert"
@@ -71,15 +72,16 @@ type CommandContext[T any] struct {
 	sender  commandSender
 }
 
-// Sender returns the player ID or sending shard address ("project.shard").
+// Sender returns who sent the command for display: the player ID, or the sending shard's address
+// as "project.shard". Use Player or Shard to act on the sender.
 func (c CommandContext[T]) Sender() string { return c.sender.id }
 
 // Player returns the player ID and true when a client sent the command.
-func (c CommandContext[T]) Player() (string, bool) { return c.sender.player() }
+func (c CommandContext[T]) Player() (PlayerID, bool) { return c.sender.player() }
 
 // PlayerID returns the sending player's ID. It panics if the command was sent by another shard
 // rather than a player; use on commands registered with FromPlayers or check Player first.
-func (c CommandContext[T]) PlayerID() string {
+func (c CommandContext[T]) PlayerID() PlayerID {
 	id, ok := c.sender.player()
 	if !ok {
 		panic(eris.Errorf("cardinal: command was sent by shard %q, not a player", c.sender.id))
@@ -88,8 +90,8 @@ func (c CommandContext[T]) PlayerID() string {
 	return id
 }
 
-// Shard returns the sending shard's address and true when another shard sent the command.
-func (c CommandContext[T]) Shard() (string, bool) { return c.sender.shardAddr() }
+// Shard returns the sending shard and true when another shard sent the command.
+func (c CommandContext[T]) Shard() (OtherWorld, bool) { return c.sender.otherWorld() }
 
 // -------------------------------------------------------------------------------------------------
 // Command sender policies
@@ -140,11 +142,11 @@ type commandRecord struct {
 }
 
 type commandSender struct {
-	id    string // Player ID, or the sending shard's address
+	id    string // Player ID, or the sending shard's address as "project.shard"
 	shard bool   // Whether id is a shard's address
 }
 
-func playerSender(id string) commandSender {
+func playerSender(id PlayerID) commandSender {
 	assert.That(id != "", "player sender has empty ID")
 	return commandSender{id: id}
 }
@@ -154,7 +156,7 @@ func shardSender(address *micro.ServiceAddress) commandSender {
 	return commandSender{id: micro.String(address), shard: true}
 }
 
-func (s commandSender) player() (string, bool) {
+func (s commandSender) player() (PlayerID, bool) {
 	if s.shard {
 		return "", false
 	}
@@ -162,12 +164,16 @@ func (s commandSender) player() (string, bool) {
 	return s.id, s.id != ""
 }
 
-func (s commandSender) shardAddr() (string, bool) {
+// otherWorld splits a shard sender's address at its one dot: neither part may contain one, which
+// micro validates on every inbound inter-shard command.
+func (s commandSender) otherWorld() (OtherWorld, bool) {
 	if !s.shard {
-		return "", false
+		return OtherWorld{}, false
 	}
 
-	return s.id, true
+	project, shardID, _ := strings.Cut(s.id, ".")
+
+	return OtherWorld{Project: project, ShardID: shardID}, true
 }
 
 type commandID = uint32
@@ -597,7 +603,7 @@ func (w *World) admitCommands() {
 // admitRemembered judges a player's command that carries a nonzero ID. A remembered ID gets its
 // first verdict again without being judged: a repeat of an admitted command is dropped with no
 // reason. A new ID is judged and its verdict remembered.
-func (w *World) admitRemembered(name, player string, id uint64) (bool, Reason) {
+func (w *World) admitRemembered(name string, player PlayerID, id uint64) (bool, Reason) {
 	if reason, remembered := w.judged.recall(player, id); remembered {
 		return false, reason
 	}
