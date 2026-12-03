@@ -203,9 +203,6 @@ func TestWorldMethods_SystemEvents_ResetClearsInitBuffer(t *testing.T) {
 	require.Empty(t, evQueue.Events(), "Reset must clear buffered system events")
 }
 
-// TestWorldMethods_IterWhileMutating pins component store iteration under each kind of mutation a
-// system can make mid-iteration. TestJoinAndQuery_DifferentialMutationFuzz covers querySpec
-// iteration under the same mutations, but reaches these store paths only for some seeds.
 func TestWorldMethods_IterWhileMutating(t *testing.T) {
 	t.Parallel()
 
@@ -233,14 +230,25 @@ func TestWorldMethods_IterWhileMutating(t *testing.T) {
 		}
 	}
 
+	type queryKind string
+
+	const (
+		qStore    queryKind = "store"
+		qContains queryKind = "contains"
+		qExact    queryKind = "exact"
+		qAll      queryKind = "all"
+	)
+
 	cases := []struct {
 		name   string
+		kinds  []queryKind
 		setup  func(t *testing.T, f fixture)
 		mutate func(t *testing.T, f fixture, eid EntityID, first bool)
 		want   []EntityID
 	}{
 		{
-			name: "add another component during iteration",
+			name:  "add another component during iteration",
+			kinds: []queryKind{qStore, qContains, qAll},
 			setup: func(t *testing.T, f fixture) {
 				createWith(t, f, true, false, 4)
 				createWith(t, f, true, true, 1)
@@ -252,7 +260,8 @@ func TestWorldMethods_IterWhileMutating(t *testing.T) {
 			want: firstIDs(0, 1, 2, 3, 4),
 		},
 		{
-			name: "remove another component during iteration",
+			name:  "remove another component during iteration",
+			kinds: []queryKind{qStore, qContains, qAll},
 			setup: func(t *testing.T, f fixture) {
 				createWith(t, f, true, true, 4)
 				createWith(t, f, true, false, 1)
@@ -266,6 +275,7 @@ func TestWorldMethods_IterWhileMutating(t *testing.T) {
 		},
 		{
 			name:  "destroy and respawn same index skips no live entity and does not yield respawn",
+			kinds: []queryKind{qStore, qContains, qExact, qAll},
 			setup: func(t *testing.T, f fixture) { createWith(t, f, true, false, 4) },
 			mutate: func(t *testing.T, f fixture, eid EntityID, first bool) {
 				if first {
@@ -281,6 +291,7 @@ func TestWorldMethods_IterWhileMutating(t *testing.T) {
 		},
 		{
 			name:  "destroy future entity and respawn same index is not yielded",
+			kinds: []queryKind{qStore, qContains, qExact, qAll},
 			setup: func(t *testing.T, f fixture) { createWith(t, f, true, false, 4) },
 			mutate: func(t *testing.T, f fixture, _ EntityID, first bool) {
 				if first {
@@ -295,7 +306,8 @@ func TestWorldMethods_IterWhileMutating(t *testing.T) {
 			want: firstIDs(0, 1, 3),
 		},
 		{
-			name: "entity that starts matching is not yielded",
+			name:  "entity that starts matching is not yielded",
+			kinds: []queryKind{qStore, qContains},
 			setup: func(t *testing.T, f fixture) {
 				createWith(t, f, true, false, 2)
 				createWith(t, f, true, true, 1)
@@ -311,6 +323,7 @@ func TestWorldMethods_IterWhileMutating(t *testing.T) {
 		},
 		{
 			name:  "destroyed entities are not yielded",
+			kinds: []queryKind{qStore, qContains, qExact, qAll},
 			setup: func(t *testing.T, f fixture) { createWith(t, f, true, false, 4) },
 			mutate: func(t *testing.T, f fixture, eid EntityID, first bool) {
 				if !first {
@@ -327,6 +340,7 @@ func TestWorldMethods_IterWhileMutating(t *testing.T) {
 		},
 		{
 			name:  "reset mid-search yields no entity from before it",
+			kinds: []queryKind{qStore, qContains, qExact, qAll},
 			setup: func(t *testing.T, f fixture) { createWith(t, f, true, false, 4) },
 			mutate: func(_ *testing.T, f fixture, _ EntityID, first bool) {
 				if first {
@@ -337,6 +351,7 @@ func TestWorldMethods_IterWhileMutating(t *testing.T) {
 		},
 		{
 			name:  "restore mid-search yields no entity from before it",
+			kinds: []queryKind{qStore, qContains, qExact, qAll},
 			setup: func(t *testing.T, f fixture) { createWith(t, f, true, false, 4) },
 			mutate: func(t *testing.T, f fixture, _ EntityID, first bool) {
 				if first {
@@ -348,29 +363,68 @@ func TestWorldMethods_IterWhileMutating(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+		for _, kind := range tc.kinds {
+			t.Run(fmt.Sprintf("%s/%s", tc.name, kind), func(t *testing.T) {
+				t.Parallel()
 
-			w := newBareWorld()
-			a, err := w.tryRegisterComponent[testutils.ComponentA]()
-			require.NoError(t, err)
-			b, err := w.tryRegisterComponent[testutils.ComponentB]()
-			require.NoError(t, err)
+				w := newBareWorld()
+				a, err := w.tryRegisterComponent[testutils.ComponentA]()
+				require.NoError(t, err)
+				b, err := w.tryRegisterComponent[testutils.ComponentB]()
+				require.NoError(t, err)
 
-			f := fixture{World: w, a: a, b: b}
-			tc.setup(t, f)
+				f := fixture{World: w, a: a, b: b}
+				tc.setup(t, f)
 
-			var visited []EntityID
+				var visited []EntityID
 
-			for eid := range a.All() {
-				require.True(t, a.Has(eid))
-				visited = append(visited, eid)
-				tc.mutate(t, f, eid, len(visited) == 1)
-			}
+				switch kind {
+				case qStore:
+					for eid := range a.All() {
+						require.True(t, a.Has(eid))
+						visited = append(visited, eid)
+						tc.mutate(t, f, eid, len(visited) == 1)
+					}
+				case qContains:
+					spec, err := newQuerySpec(w.state, []anyComponentStore{a}, nil, false)
+					require.NoError(t, err)
+					spec.Iter(func(eid EntityID, _ uint32) bool {
+						_, ok := spec.MatchEntity(eid)
+						require.True(t, ok)
 
-			assert.Equal(t, tc.want, visited, "matching entities must be visited in ascending order")
-			require.NoError(t, w.state.checkWorld())
-		})
+						visited = append(visited, eid)
+						tc.mutate(t, f, eid, len(visited) == 1)
+
+						return true
+					})
+				case qExact:
+					spec, err := newQuerySpec(w.state, []anyComponentStore{a}, nil, true)
+					require.NoError(t, err)
+					spec.Iter(func(eid EntityID, _ uint32) bool {
+						_, ok := spec.MatchEntity(eid)
+						require.True(t, ok)
+
+						visited = append(visited, eid)
+						tc.mutate(t, f, eid, len(visited) == 1)
+
+						return true
+					})
+				case qAll:
+					spec, err := newQuerySpec(w.state, nil, nil, false)
+					require.NoError(t, err)
+					spec.Iter(func(eid EntityID, _ uint32) bool {
+						require.True(t, w.Alive(eid))
+						visited = append(visited, eid)
+						tc.mutate(t, f, eid, len(visited) == 1)
+
+						return true
+					})
+				}
+
+				assert.Equal(t, tc.want, visited, "matching entities must be visited in ascending order")
+				require.NoError(t, w.state.checkWorld())
+			})
+		}
 	}
 }
 
