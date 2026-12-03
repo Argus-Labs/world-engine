@@ -14,6 +14,8 @@ type aliasPtrVal struct{ V int }
 type aliasPtrComp struct{ Target *aliasPtrVal }
 type aliasNestedSlice struct{ Inner []int }
 type aliasNestedComp struct{ Buckets []aliasNestedSlice }
+type aliasEmbeddedInner struct{ Items []int }
+type aliasEmbeddedComp struct{ aliasEmbeddedInner }
 type aliasImmutableComp struct {
 	Items immutable.Slice[int]
 	Bag   immutable.Map[string, int]
@@ -60,6 +62,78 @@ func TestSafety_AliasDetectorCatchesSharedMutableRefs(t *testing.T) {
 		require.NoError(t, err)
 
 		require.ErrorContains(t, w.state.checkNoAliases(), "shared slice")
+	})
+
+	t.Run("shared slice through an unexported embedded struct", func(t *testing.T) {
+		t.Parallel()
+
+		w := newBareWorld()
+		st, err := registerComponentStore[aliasEmbeddedComp](w.state, "embedded_comp")
+		require.NoError(t, err)
+
+		shared := []int{1, 2, 3}
+		e1, e2 := w.Create(), w.Create()
+		_, err = st.Set(e1, aliasEmbeddedComp{aliasEmbeddedInner{Items: shared}})
+		require.NoError(t, err)
+		_, err = st.Set(e2, aliasEmbeddedComp{aliasEmbeddedInner{Items: shared}})
+		require.NoError(t, err)
+
+		require.ErrorContains(t, w.state.checkNoAliases(), "shared slice")
+	})
+
+	t.Run("overlapping subslices", func(t *testing.T) {
+		t.Parallel()
+
+		w := newBareWorld()
+		st, err := registerComponentStore[aliasSliceComp](w.state, "slice_comp")
+		require.NoError(t, err)
+
+		base := []int{1, 2, 3, 4}
+		e1, e2 := w.Create(), w.Create()
+		_, err = st.Set(e1, aliasSliceComp{Items: base[0:3]})
+		require.NoError(t, err)
+		_, err = st.Set(e2, aliasSliceComp{Items: base[1:4]})
+		require.NoError(t, err)
+
+		err = w.state.checkNoAliases()
+		require.ErrorContains(t, err, "shared slice")
+		require.ErrorContains(t, err, e1.String())
+		require.ErrorContains(t, err, e2.String())
+	})
+
+	t.Run("subslice within another's spare capacity", func(t *testing.T) {
+		t.Parallel()
+
+		w := newBareWorld()
+		st, err := registerComponentStore[aliasSliceComp](w.state, "slice_comp")
+		require.NoError(t, err)
+
+		// Appending to e1's slice writes into e2's elements, so they alias even without overlapping.
+		base := []int{1, 2, 3, 4}
+		e1, e2 := w.Create(), w.Create()
+		_, err = st.Set(e1, aliasSliceComp{Items: base[:2]})
+		require.NoError(t, err)
+		_, err = st.Set(e2, aliasSliceComp{Items: base[2:]})
+		require.NoError(t, err)
+
+		require.ErrorContains(t, w.state.checkNoAliases(), "shared slice")
+	})
+
+	t.Run("disjoint subslices with capped capacity do not false-positive", func(t *testing.T) {
+		t.Parallel()
+
+		w := newBareWorld()
+		st, err := registerComponentStore[aliasSliceComp](w.state, "slice_comp")
+		require.NoError(t, err)
+
+		base := []int{1, 2, 3, 4}
+		e1, e2 := w.Create(), w.Create()
+		_, err = st.Set(e1, aliasSliceComp{Items: base[0:2:2]})
+		require.NoError(t, err)
+		_, err = st.Set(e2, aliasSliceComp{Items: base[2:4]})
+		require.NoError(t, err)
+
+		require.NoError(t, w.state.checkNoAliases())
 	})
 
 	t.Run("shared map", func(t *testing.T) {

@@ -396,7 +396,8 @@ func lookupComponentStore[T any](ws *ecsState, name string) (*componentStore[T],
 // Registration panics if T or any stored field cannot be round-tripped in a snapshot (chan, func,
 // [unsafe.Pointer], interfaces, non-string/int map keys, uintptr, complex, non-empty structs with
 // no exported fields, recursive mutable pointer/slice/map cycles, broken custom codecs, or
-// unexported embedded non-structs).
+// unexported embedded non-structs). It also panics on an unexported field anywhere in T that a
+// snapshot would drop; export it, or tag it `msgpack:"-"` to accept that a restore resets it.
 func (w *World) RegisterComponent[T any]() Component[T] {
 	if w.started {
 		panic(ErrWorldStarted)

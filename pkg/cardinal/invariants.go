@@ -18,7 +18,7 @@ func (ws *ecsState) checkNoAliases() error {
 		}
 	}
 
-	return nil
+	return tr.checkSlices()
 }
 
 // checkWorld checks structural ECS invariants that must always hold regardless of game logic.

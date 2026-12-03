@@ -1,8 +1,10 @@
 package cardinal
 
 import (
+	"cmp"
 	"fmt"
 	"reflect"
+	"slices"
 
 	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/rotisserie/eris"
@@ -62,17 +64,47 @@ func (a aliasOwner) String() string {
 }
 
 type aliasTracker struct {
-	slices map[uintptr]aliasOwner
+	slices []sliceSpan
 	maps   map[uintptr]aliasOwner
 	ptrs   map[uintptr]aliasOwner
 }
 
+// sliceSpan is the memory a slice can reach: its backing array from its first element through its
+// capacity, since an append within capacity writes there too.
+type sliceSpan struct {
+	start, end uintptr
+	owner      aliasOwner
+}
+
 func newAliasTracker() *aliasTracker {
 	return &aliasTracker{
-		slices: make(map[uintptr]aliasOwner),
-		maps:   make(map[uintptr]aliasOwner),
-		ptrs:   make(map[uintptr]aliasOwner),
+		maps: make(map[uintptr]aliasOwner),
+		ptrs: make(map[uintptr]aliasOwner),
 	}
+}
+
+// checkSlices reports two scanned slices whose spans overlap, such as s[0:3] and s[1:4], or s[:2]
+// and s[2:] while the first can still append into the second. Call it after scanning every value.
+func (tr *aliasTracker) checkSlices() error {
+	slices.SortFunc(tr.slices, func(a, b sliceSpan) int { return cmp.Compare(a.start, b.start) })
+
+	for i := 1; i < len(tr.slices); i++ {
+		prev, cur := tr.slices[i-1], tr.slices[i]
+		if cur.start < prev.end {
+			return eris.Errorf(
+				"cardinal: shared slice backing array between %s and %s; "+
+					"clone slices before attaching to another entity so snapshot restore cannot diverge",
+				prev.owner, cur.owner,
+			)
+		}
+
+		if prev.end > cur.end {
+			tr.slices[i].end = prev.end // keep the widest span so far for the next comparison
+			tr.slices[i].owner = prev.owner
+		}
+	}
+
+	return nil
 }
 
 func (tr *aliasTracker) scanValue(v reflect.Value, eid EntityID, comp, path string) error {
@@ -120,20 +152,13 @@ func (tr *aliasTracker) scanArray(v reflect.Value, eid EntityID, comp, path stri
 }
 
 func (tr *aliasTracker) scanStruct(v reflect.Value, eid EntityID, comp, path string) error {
-	t := v.Type()
-
-	for i := range t.NumField() {
-		f := t.Field(i)
-		if !f.IsExported() {
-			continue
-		}
-
+	for _, f := range storedFields(v.Type()) {
 		childPath := f.Name
 		if path != "" {
 			childPath = path + "." + f.Name
 		}
 
-		if err := tr.scanValue(v.Field(i), eid, comp, childPath); err != nil {
+		if err := tr.scanValue(v.FieldByIndex(f.Index), eid, comp, childPath); err != nil {
 			return err
 		}
 	}
@@ -148,18 +173,12 @@ func (tr *aliasTracker) scanSlice(v reflect.Value, eid EntityID, comp, path stri
 
 	elemSize := v.Type().Elem().Size()
 	if v.Cap() > 0 && elemSize > 0 {
-		ptr := v.Pointer()
-		cur := aliasOwner{eid: eid, comp: comp, path: path}
-
-		if prev, exists := tr.slices[ptr]; exists {
-			return eris.Errorf(
-				"cardinal: shared slice backing array between %s and %s; "+
-					"clone slices before attaching to another entity so snapshot restore cannot diverge",
-				prev, cur,
-			)
-		}
-
-		tr.slices[ptr] = cur
+		start := v.Pointer()
+		tr.slices = append(tr.slices, sliceSpan{
+			start: start,
+			end:   start + uintptr(v.Cap())*elemSize,
+			owner: aliasOwner{eid: eid, comp: comp, path: path},
+		})
 	}
 
 	if !typeHasMutableRefs(v.Type().Elem()) {
@@ -199,7 +218,7 @@ func (tr *aliasTracker) scanMap(v reflect.Value, eid EntityID, comp, path string
 
 	iter := v.MapRange()
 	for iter.Next() {
-		childPath := fmt.Sprintf("%s[%v]", path, iter.Key().Interface())
+		childPath := fmt.Sprintf("%s[%v]", path, iter.Key())
 		if err := tr.scanValue(iter.Value(), eid, comp, childPath); err != nil {
 			return err
 		}

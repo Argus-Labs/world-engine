@@ -244,6 +244,16 @@ type hiddenBesideExported struct {
 	items []int //nolint:unused // Only its type is inspected.
 }
 
+type hiddenBesideSkipped struct {
+	X     int
+	cache []int `msgpack:"-"` //nolint:unused // Only its type is inspected.
+}
+
+type cooldownComponent struct {
+	X        int
+	cooldown int //nolint:unused // Only its type is inspected.
+}
+
 type chanHolder struct{ C chan int }
 
 type selfViaImmutable struct {
@@ -437,7 +447,11 @@ func TestComponent_ValidateTypeAllowsStorableShapes(t *testing.T) {
 		{"type reaching itself through immutable.Slice", reflect.TypeFor[selfViaImmutable]()},
 		{"type reaching itself through immutable.Map", reflect.TypeFor[selfViaMap]()},
 		{"immutable.Map shapes", reflect.TypeFor[mapsComponent]()},
-		{"unexported field beside exported ones", reflect.TypeFor[hiddenBesideExported]()},
+		{"unexported field skipped by its tag", reflect.TypeFor[hiddenBesideSkipped]()},
+		{"blank padding field", reflect.TypeFor[struct {
+			X int
+			_ [4]byte
+		}]()},
 		{"empty struct", reflect.TypeFor[struct{ E struct{} }]()},
 		{"type with its own codec", reflect.TypeFor[struct{ F fixedPoint }]()},
 		{"netip types", reflect.TypeFor[struct {
@@ -482,6 +496,7 @@ func TestComponent_ValidateTypeRefusesUnstorableFields(t *testing.T) {
 		oneSided    = "encodes or decodes itself but not both"
 		embedded    = "is embedded, so its own codec stores the whole struct"
 		unexported  = "is embedded with an unexported type"
+		hidden      = "is unexported, so a snapshot drops it"
 	)
 
 	cases := []struct {
@@ -526,6 +541,20 @@ func TestComponent_ValidateTypeRefusesUnstorableFields(t *testing.T) {
 			[]string{"buffByPointer.Time (time.Time) " + embedded}},
 		{"embedded codec type with the same method", reflect.TypeFor[sliceWithOwnCodec](),
 			[]string{"sliceWithOwnCodec.Slice (immutable.Slice[int]) " + embedded}},
+		{"unexported field beside exported ones", reflect.TypeFor[hiddenBesideExported](),
+			[]string{"hiddenBesideExported.items ([]int) " + hidden}},
+		{"unexported field in a nested struct", reflect.TypeFor[struct{ In hiddenBesideExported }](),
+			[]string{".In.items ([]int) " + hidden}},
+		{"unexported field in an embedded struct", reflect.TypeFor[struct {
+			hiddenBesideExported
+
+			Z int
+		}](), []string{".hiddenBesideExported.items ([]int) " + hidden}},
+		{"unexported field behind a slice, map and pointer", reflect.TypeFor[struct {
+			L []hiddenBesideExported
+			M map[string]hiddenBesideExported
+			P *hiddenBesideExported
+		}](), []string{".L[].items ([]int) " + hidden, ".M{value}.items ([]int) " + hidden, ".P.items ([]int) " + hidden}},
 		{"embedded unexported number", reflect.TypeFor[struct {
 			counter
 
@@ -577,6 +606,15 @@ func TestWorld_RegisterComponentRejectsUnstorableFields(t *testing.T) {
 	store, err := w.tryRegisterComponent[testutils.SimpleComponent]()
 	require.NoError(t, err)
 	assert.Equal(t, componentID(0), store.componentID())
+}
+
+func TestWorld_RegisterComponentRejectsUnexportedFields(t *testing.T) {
+	t.Parallel()
+
+	w := newBareWorld()
+
+	_, err := w.tryRegisterComponent[cooldownComponent]()
+	require.ErrorContains(t, err, "cooldownComponent.cooldown (int) is unexported, so a snapshot drops it")
 }
 
 func TestWorldState_PlainGoCollectionsRoundTripThroughSnapshot(t *testing.T) {

@@ -39,19 +39,25 @@ func validateComponentName(name string) error {
 // structs, recursive pointer/slice/map cycles, and broken custom codecs) are rejected at
 // registration.
 func validateType(t reflect.Type) error {
-	var problems []fieldProblem
-	checkComponentField(t, t.Name(), 0, map[reflect.Type]int{}, &problems)
+	return checkType(t, false)
+}
 
-	errs := make([]error, len(problems))
-	for i, p := range problems {
+// validateComponentType is validateType plus a check for unexported fields. A snapshot stores only
+// exported fields, so an unexported one would silently reset to zero on every restore.
+func validateComponentType(t reflect.Type) error {
+	return checkType(t, true)
+}
+
+func checkType(t reflect.Type, rejectUnexported bool) error {
+	c := typeCheck{visiting: map[reflect.Type]int{}, rejectUnexported: rejectUnexported}
+	c.field(t, t.Name(), 0)
+
+	errs := make([]error, len(c.problems))
+	for i, p := range c.problems {
 		errs[i] = eris.Errorf("%s (%s) %s; %s", p.path, p.typ, p.reason, p.fix)
 	}
 
 	return errors.Join(errs...)
-}
-
-func validateComponentType(t reflect.Type) error {
-	return validateType(t)
 }
 
 type fieldProblem struct {
@@ -60,59 +66,55 @@ type fieldProblem struct {
 	reason, fix string
 }
 
-func checkComponentField(
-	t reflect.Type, path string, mutDepth int, visiting map[reflect.Type]int, problems *[]fieldProblem,
-) {
+// typeCheck walks a type the way a snapshot encodes it, collecting every field it cannot store.
+type typeCheck struct {
+	visiting map[reflect.Type]int // types on the current path, with the mutable depth at entry
+	problems []fieldProblem
+
+	// rejectUnexported reports unexported fields that are neither embedded nor tagged `msgpack:"-"`.
+	rejectUnexported bool
+}
+
+func (c *typeCheck) report(path string, t reflect.Type, reason, fix string) {
+	c.problems = append(c.problems, fieldProblem{path: path, typ: t, reason: reason, fix: fix})
+}
+
+func (c *typeCheck) field(t reflect.Type, path string, mutDepth int) {
 	if knownValueType(t) {
 		return
 	}
 
-	if enterDepth, inStack := visiting[t]; inStack {
+	if enterDepth, inStack := c.visiting[t]; inStack {
 		// Cycles passing only through persistent immutable.Slice / immutable.Map are strictly
 		// finite trees; cycles crossing any mutable Go pointer, slice, or map can form runtime
 		// reference cycles that stack-overflow snapshot encoding.
 		if mutDepth > enterDepth {
-			*problems = append(*problems, fieldProblem{
-				path:   path,
-				typ:    t,
-				reason: reasonRecursiveType,
-				fix:    fixRecursiveType,
-			})
+			c.report(path, t, reasonRecursiveType, fixRecursiveType)
 		}
 
 		return
 	}
 
-	visiting[t] = mutDepth
-	defer delete(visiting, t)
-
-	report := func(reason, fix string) {
-		*problems = append(*problems, fieldProblem{path: path, typ: t, reason: reason, fix: fix})
-	}
+	c.visiting[t] = mutDepth
+	defer delete(c.visiting, t)
 
 	if elem, ok := immutable.SliceElem(t); ok {
-		checkComponentField(elem, path+"[]", mutDepth, visiting, problems)
+		c.field(elem, path+"[]", mutDepth)
 		return
 	}
 
 	if key, value, ok := immutable.MapTypes(t); ok {
-		checkComponentField(key, path+"{key}", mutDepth, visiting, problems)
-		checkComponentField(value, path+"{value}", mutDepth, visiting, problems)
+		c.field(key, path+"{key}", mutDepth)
+		c.field(value, path+"{value}", mutDepth)
 
 		return
 	}
 
 	if hasCodec(t) {
 		if f, ok := embeddedCodec(t); ok {
-			embedded := fieldProblem{
-				path:   path + "." + f.Name,
-				typ:    f.Type,
-				reason: reasonEmbeddedCodec,
-				fix:    fixEmbeddedCodec,
-			}
-			*problems = append(*problems, embedded)
+			c.report(path+"."+f.Name, f.Type, reasonEmbeddedCodec, fixEmbeddedCodec)
 		} else if reason, fix := codecProblem(t); reason != "" {
-			report(reason, fix)
+			c.report(path, t, reason, fix)
 		}
 
 		return
@@ -120,37 +122,37 @@ func checkComponentField(
 
 	switch t.Kind() { //nolint:exhaustive // Scalars and strings are stored as they are.
 	case reflect.Array:
-		checkComponentField(t.Elem(), path+"[]", mutDepth, visiting, problems)
+		c.field(t.Elem(), path+"[]", mutDepth)
 	case reflect.Slice:
-		checkComponentField(t.Elem(), path+"[]", mutDepth+1, visiting, problems)
+		c.field(t.Elem(), path+"[]", mutDepth+1)
 	case reflect.Pointer:
-		checkComponentField(t.Elem(), path, mutDepth+1, visiting, problems)
+		c.field(t.Elem(), path, mutDepth+1)
 	case reflect.Map:
 		if !validMapKey(t.Key()) {
-			report(reasonMapKey, fixMapKey)
+			c.report(path, t, reasonMapKey, fixMapKey)
 		} else {
-			checkComponentField(t.Key(), path+"{key}", mutDepth+1, visiting, problems)
+			c.field(t.Key(), path+"{key}", mutDepth+1)
 		}
 
-		checkComponentField(t.Elem(), path+"{value}", mutDepth+1, visiting, problems)
+		c.field(t.Elem(), path+"{value}", mutDepth+1)
 	case reflect.Struct:
 		if hidesState(t) {
-			report(reasonNotData, fixNotData)
+			c.report(path, t, reasonNotData, fixNotData)
 			return
 		}
 
-		checkStoredFields(t, path, mutDepth, visiting, problems)
+		c.structFields(t, path, mutDepth)
 	case reflect.Interface:
 		if t.NumMethod() > 0 {
-			report(reasonNotData, fixNotData)
+			c.report(path, t, reasonNotData, fixNotData)
 			return
 		}
 
-		report(reasonInterface, fixInterface)
+		c.report(path, t, reasonInterface, fixInterface)
 	case reflect.Chan, reflect.Func, reflect.UnsafePointer:
-		report(reasonNotData, fixNotData)
+		c.report(path, t, reasonNotData, fixNotData)
 	case reflect.Uintptr, reflect.Complex64, reflect.Complex128:
-		report(reasonUnsupported, fixUnsupported)
+		c.report(path, t, reasonUnsupported, fixUnsupported)
 	}
 }
 
@@ -165,23 +167,26 @@ func validMapKey(t reflect.Type) bool {
 	return false
 }
 
-// checkStoredFields checks each field of struct t that a snapshot stores.
-func checkStoredFields(
-	t reflect.Type, path string, mutDepth int, visiting map[reflect.Type]int, problems *[]fieldProblem,
-) {
-	for _, f := range storedFields(t) {
-		before := len(*problems)
-		checkComponentField(f.Type, path+"."+f.Name, mutDepth, visiting, problems)
+// structFields checks each field of struct t that a snapshot stores and, for components, reports
+// each unexported field it would drop.
+func (c *typeCheck) structFields(t reflect.Type, path string, mutDepth int) {
+	for f := range t.Fields() {
+		fieldPath := path + "." + f.Name
+
+		if !isStored(f) {
+			if c.rejectUnexported && hidesField(f) {
+				c.report(fieldPath, f.Type, reasonUnexported, fixUnexported)
+			}
+
+			continue
+		}
+
+		before := len(c.problems)
+		c.field(f.Type, fieldPath, mutDepth)
 		// MessagePack stores an unexported embedded non-struct under its type name, but a restore
 		// cannot write to it. An embedded struct is fine: its exported fields are written directly.
-		if len(*problems) == before && f.Anonymous && !f.IsExported() && f.Type.Kind() != reflect.Struct {
-			unexported := fieldProblem{
-				path:   path + "." + f.Name,
-				typ:    f.Type,
-				reason: reasonUnexportedEmbedded,
-				fix:    fixUnexportedEmbedded,
-			}
-			*problems = append(*problems, unexported)
+		if len(c.problems) == before && f.Anonymous && !f.IsExported() && f.Type.Kind() != reflect.Struct {
+			c.report(fieldPath, f.Type, reasonUnexportedEmbedded, fixUnexportedEmbedded)
 		}
 	}
 }
@@ -260,6 +265,7 @@ const (
 	reasonUnexportedEmbedded = "is embedded with an unexported type, so a snapshot stores it but a restore " +
 		"cannot write it back"
 	reasonRecursiveType = "forms a recursive type cycle that can overflow snapshot encoding"
+	reasonUnexported    = "is unexported, so a snapshot drops it and a restore resets it to zero"
 
 	fixInterface   = "use the concrete type it holds; if it varies, add a tag field and one field per variant"
 	fixMapKey      = "use a string or integer key type"
@@ -271,15 +277,18 @@ const (
 	fixEmbeddedCodec      = "give it a field name"
 	fixUnexportedEmbedded = "give it an exported field name, or export its type"
 	fixRecursiveType      = "store flat entity IDs or indices instead of self-referential pointers, slices, or maps"
+	fixUnexported         = "export it, or tag it `msgpack:\"-\"` if a restore may reset it"
 )
 
+// hidesState reports whether struct t keeps state only in fields a snapshot drops, such as
+// [sync.Mutex], so it is behavior rather than data.
 func hidesState(t reflect.Type) bool {
 	if len(storedFields(t)) > 0 {
 		return false
 	}
 
 	for f := range t.Fields() {
-		if !f.IsExported() && !f.Anonymous {
+		if hidesField(f) {
 			return true
 		}
 	}
@@ -287,15 +296,31 @@ func hidesState(t reflect.Type) bool {
 	return false
 }
 
+// hidesField reports whether f holds state that a snapshot drops without being told to: an
+// unexported, non-embedded field not tagged `msgpack:"-"`. The blank field and msgpack's _msgpack
+// options field hold no state.
+func hidesField(f reflect.StructField) bool {
+	return !f.IsExported() && !f.Anonymous && !skippedByTag(f) && f.Name != "_" && f.Name != "_msgpack"
+}
+
+// storedFields returns the fields of struct t that a snapshot stores.
 func storedFields(t reflect.Type) []reflect.StructField {
 	var fields []reflect.StructField
 
 	for f := range t.Fields() {
-		skipped := strings.Split(f.Tag.Get("msgpack"), ",")[0] == "-"
-		if (f.IsExported() || f.Anonymous) && !skipped {
+		if isStored(f) {
 			fields = append(fields, f)
 		}
 	}
 
 	return fields
+}
+
+// isStored reports whether MessagePack encodes f: exported or embedded, and not tagged `msgpack:"-"`.
+func isStored(f reflect.StructField) bool {
+	return (f.IsExported() || f.Anonymous) && !skippedByTag(f)
+}
+
+func skippedByTag(f reflect.StructField) bool {
+	return strings.Split(f.Tag.Get("msgpack"), ",")[0] == "-"
 }
