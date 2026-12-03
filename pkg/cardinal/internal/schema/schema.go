@@ -35,9 +35,13 @@ type Serializable interface {
 	Name() string
 }
 
-// Serialize encodes a payload as MessagePack. Equal payloads encode to equal bytes, maps included.
+// Serialize encodes a payload as MessagePack. Equal payloads encode to equal bytes, maps included,
+// even maps held in interface fields.
 func Serialize(s Serializable) ([]byte, error) {
-	prepare(reflect.TypeOf(s))
+	if plan := prepare(reflect.TypeOf(s)); plan != nil {
+		var w dynamicWalk
+		w.value(reflect.ValueOf(s), plan)
+	}
 
 	data, err := msgpack.Marshal(s)
 	if err != nil {
@@ -139,23 +143,34 @@ func Register[T any]() {
 //nolint:gochecknoglobals // msgpack's codec registry is global too, so what is registered must be.
 var (
 	preparedMu sync.Mutex
-	prepared   sync.Map // reflect.Type to struct{}, stored once its codecs are registered
+	// prepared maps a [reflect.Type], once its codecs are registered, to the *walkPlan for its values,
+	// nil when they cannot hold an interface.
+	prepared sync.Map
 )
 
-// prepare registers t's codecs once. A type counts as prepared only after registration finishes, so
-// a concurrent first Serialize cannot encode t, and cache its field encoders, before then.
-func prepare(t reflect.Type) {
-	if _, ok := prepared.Load(t); ok {
-		return
+// prepare registers t's codecs once, and returns how to walk a t value to the interfaces it holds,
+// or nil when it holds none. A type counts as prepared only after registration finishes, so a
+// concurrent first Serialize cannot encode t, and cache its field encoders, before then.
+func prepare(t reflect.Type) *walkPlan {
+	if stored, ok := prepared.Load(t); ok {
+		plan, _ := stored.(*walkPlan)
+		return plan
 	}
 
 	preparedMu.Lock()
 	defer preparedMu.Unlock()
 
-	if _, ok := prepared.Load(t); !ok {
-		registerTypes(t, make(map[reflect.Type]bool))
-		prepared.Store(t, struct{}{})
+	if stored, ok := prepared.Load(t); ok {
+		plan, _ := stored.(*walkPlan)
+		return plan
 	}
+
+	registerTypes(t, make(map[reflect.Type]bool))
+
+	plan := planWalk(t)
+	prepared.Store(t, plan)
+
+	return plan
 }
 
 // registerTypes gives every float type in t, including named ones such as `type Meters float32`,
