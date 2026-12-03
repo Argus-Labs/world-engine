@@ -537,20 +537,13 @@ func TestSerializeEncodesMapsBehindInterfacesInStableOrder(t *testing.T) {
 			scores := fill(keyScores{}, func(i int) (string, float64) { return strconv.Itoa(i), float64(i) })
 			return map[*heldByKey]int{{Value: scores}: 1}
 		}},
-		{"two slices of one array, the longer second, deeply nested", func() any {
-			// Both slices share an address, so the walk must tell them apart by length to reach tail.
-			// Nesting them 64 slices deep puts them where the walk records what it has visited.
+		{"two slices of one array, the longer second", func() any {
 			list := []any{
 				fill(headScores{}, func(i int) (int8, string) { return int8(i), strconv.Itoa(i) }),
 				fill(tailScores{}, func(i int) (int16, string) { return int16(i), strconv.Itoa(i) }),
 			}
 
-			var nested any = []any{list[:1], list}
-			for range 64 {
-				nested = []any{nested}
-			}
-
-			return nested
+			return []any{list[:1], list}
 		}},
 		{"embedded struct holding a map in any", func() any {
 			scores := fill(inlineScores{}, func(i int) (uint8, string) { return uint8(i), strconv.Itoa(i) })
@@ -653,26 +646,6 @@ func TestSerializeRegistersMapsBehindInterfacesConcurrently(t *testing.T) {
 	}
 }
 
-// cyclic encodes itself without following Self, so msgpack encodes it, but a walk of its fields
-// would loop forever.
-type cyclic struct {
-	Self  *cyclic
-	Value any
-}
-
-func (*cyclic) EncodeMsgpack(e *msgpack.Encoder) error { return e.EncodeString("cyclic") }
-
-func TestSerializeStopsAtCyclesBehindInterfaces(t *testing.T) {
-	t.Parallel()
-
-	c := &cyclic{Value: map[string]int{"a": 1}}
-	c.Self = c
-
-	data, err := schema.Serialize(dynamicPayload{Data: c})
-	require.NoError(t, err)
-	assert.Contains(t, string(data), "cyclic")
-}
-
 func TestSerializeEncodesNilPayload(t *testing.T) {
 	t.Parallel()
 
@@ -681,25 +654,138 @@ func TestSerializeEncodesNilPayload(t *testing.T) {
 	assert.Equal(t, []byte{0xc0}, data) // MessagePack nil
 }
 
-// hidesCycles encodes itself without its fields, so msgpack encodes it, but a walk of Items or Table
-// would loop forever without its cycle guard.
-type hidesCycles struct {
-	Items []any
-	Table map[string]any
-}
+// The types below encode themselves, so msgpack calls their method and never reads their fields.
+// The walk must not read them either: each holds a cycle a walk of its fields would follow forever.
+type (
+	selfLoop struct {
+		Self  *selfLoop
+		Value any
+	}
 
+	hidesCycles struct {
+		Items []any
+		Table map[string]any
+	}
+
+	graph     struct{ Root *graphNode }
+	graphNode struct {
+		A, B *graphNode
+		Data any
+	}
+)
+
+func (*selfLoop) EncodeMsgpack(e *msgpack.Encoder) error    { return e.EncodeString("self loop") }
 func (*hidesCycles) EncodeMsgpack(e *msgpack.Encoder) error { return e.EncodeString("hides cycles") }
+func (graph) EncodeMsgpack(e *msgpack.Encoder) error        { return e.EncodeString("graph") }
 
-func TestSerializeStopsAtSelfContainingSlicesAndMaps(t *testing.T) {
+func TestSerializeSkipsTypesThatEncodeThemselves(t *testing.T) {
 	t.Parallel()
 
-	h := &hidesCycles{Items: make([]any, 1), Table: map[string]any{}}
-	h.Items[0] = h.Items
-	h.Table["self"] = h.Table
+	tests := []struct {
+		name string
+		data func() any
+		want string
+	}{
+		{"pointer to itself", func() any {
+			l := &selfLoop{Value: map[string]int{"a": 1}}
+			l.Self = l
 
-	data, err := schema.Serialize(dynamicPayload{Data: h})
+			return l
+		}, "self loop"},
+		{"slice and map containing themselves", func() any {
+			h := &hidesCycles{Items: make([]any, 1), Table: map[string]any{}}
+			h.Items[0] = h.Items
+			h.Table["self"] = h.Table
+
+			return h
+		}, "hides cycles"},
+		{"graph node pointing to itself twice", func() any {
+			n := &graphNode{Data: 1}
+			n.A, n.B = n, n
+
+			return graph{Root: n}
+		}, "graph"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			data, err := schema.Serialize(dynamicPayload{Data: tt.data()})
+			require.NoError(t, err)
+			assert.Contains(t, string(data), tt.want)
+		})
+	}
+}
+
+// lockedRegistry encodes itself under its own lock and never encodes Items.
+type lockedRegistry struct {
+	mu    sync.Mutex
+	Items map[string]any
+}
+
+func (r *lockedRegistry) EncodeMsgpack(e *msgpack.Encoder) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return e.EncodeInt(int64(len(r.Items)))
+}
+
+func (r *lockedRegistry) set(i int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.Items[strconv.Itoa(i%64)] = i
+}
+
+// Serialize must not read Items, even though it is exported: msgpack only calls EncodeMsgpack.
+// Iterating Items while set writes it is a fatal concurrent map access.
+func TestSerializeSkipsFieldsOfTypesThatEncodeThemselves(t *testing.T) {
+	t.Parallel()
+
+	r := &lockedRegistry{Items: map[string]any{}}
+	serializeWhileWriting(t, dynamicPayload{Data: r}, r.set)
+}
+
+// serializeWhileWriting serializes p repeatedly while another goroutine calls write.
+func serializeWhileWriting(t *testing.T, p schema.Serializable, write func(i int)) {
+	t.Helper()
+
+	for i := range 64 {
+		write(i)
+	}
+
+	stop := make(chan struct{})
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+				write(i)
+			}
+		}
+	})
+
+	defer wg.Wait()
+	defer close(stop)
+
+	for range 20000 {
+		_, err := schema.Serialize(p)
+		require.NoError(t, err)
+	}
+}
+
+func TestSerializeEncodesNilInterfaceField(t *testing.T) {
+	t.Parallel()
+
+	data, err := schema.Serialize(dynamicPayload{})
 	require.NoError(t, err)
-	assert.Contains(t, string(data), "hides cycles")
+
+	var got dynamicPayload
+	require.NoError(t, schema.Deserialize(data, &got))
+	assert.Nil(t, got.Data)
 }
 
 // guardedCache keeps state msgpack never encodes, guarded by its own lock.
@@ -724,34 +810,7 @@ func TestSerializeSkipsFieldsMsgpackDoesNotEncode(t *testing.T) {
 	t.Parallel()
 
 	c := &guardedCache{items: map[string]any{}, Skipped: map[string]any{}, Label: "cache"}
-	for i := range 64 {
-		c.set(i)
-	}
-
-	stop := make(chan struct{})
-
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		for i := 0; ; i++ {
-			select {
-			case <-stop:
-				return
-			default:
-				c.set(i)
-			}
-		}
-	})
-
-	for range 20000 {
-		if _, err := schema.Serialize(dynamicPayload{Data: c}); err != nil {
-			close(stop)
-			wg.Wait()
-			require.NoError(t, err)
-		}
-	}
-
-	close(stop)
-	wg.Wait()
+	serializeWhileWriting(t, dynamicPayload{Data: c}, c.set)
 }
 
 type benchElem struct {

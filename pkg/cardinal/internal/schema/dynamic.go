@@ -14,29 +14,14 @@ import (
 // random map order. msgpack.Register cannot target an interface type itself: it takes the type of a
 // value, and no value has an interface as its type.
 //
-// It follows a walkPlan, so it reads only what msgpack encodes and only where an interface can be.
+// It follows a walkPlan, so it reads only values msgpack itself encodes field by field, and only
+// where an interface can be. It needs no cycle guard for that reason: a payload whose walk would not
+// end, or would revisit shared values exponentially often, makes msgpack's own encoding do the same.
 type dynamicWalk struct {
-	// depth counts the pointers, maps and slices the walk is inside. Past untrackedDepth, visited
-	// records each one walked, so a cycle a custom encoder never follows cannot loop forever: a cycle
-	// reaches that depth, and its next lap finds itself recorded. Shallow payloads, nearly all of
-	// them, never allocate the map.
-	depth   int
-	visited map[visit]bool
-
 	// last and lastPlan cache the most recent type found behind an interface, which saves a
 	// prepare lookup per element in a run of values of one type, such as a []any of ints.
 	last     reflect.Type
 	lastPlan *walkPlan
-}
-
-// untrackedDepth is how deep the walk goes before it records what it visits.
-const untrackedDepth = 32
-
-// visit identifies a pointer, map or slice by its type, address and, for a slice, its length.
-type visit struct {
-	t reflect.Type
-	p uintptr
-	n int
 }
 
 // value walks v, a value of the type p was planned for.
@@ -47,22 +32,15 @@ func (w *dynamicWalk) value(v reflect.Value, p *walkPlan) {
 			w.dynamic(v.Elem())
 		}
 	case reflect.Pointer:
-		if w.enter(v, 0) {
+		if !v.IsNil() {
 			w.value(v.Elem(), p.elem)
-			w.depth--
 		}
-	case reflect.Slice:
-		if w.enter(v, v.Len()) {
-			w.elems(v, p.elem)
-			w.depth--
+	case reflect.Slice, reflect.Array: // a nil slice has no elements
+		for i := range v.Len() {
+			w.value(v.Index(i), p.elem)
 		}
-	case reflect.Array:
-		w.elems(v, p.elem)
-	case reflect.Map:
-		if w.enter(v, 0) {
-			w.entries(v, p)
-			w.depth--
-		}
+	case reflect.Map: // a nil map has no entries
+		w.entries(v, p)
 	case reflect.Struct:
 		for _, f := range p.fields {
 			w.value(v.Field(f.index), f.plan)
@@ -82,12 +60,6 @@ func (w *dynamicWalk) dynamic(v reflect.Value) {
 	}
 }
 
-func (w *dynamicWalk) elems(v reflect.Value, elem *walkPlan) {
-	for i := range v.Len() {
-		w.value(v.Index(i), elem)
-	}
-}
-
 func (w *dynamicWalk) entries(v reflect.Value, p *walkPlan) {
 	for iter := v.MapRange(); iter.Next(); {
 		if p.key != nil {
@@ -98,31 +70,6 @@ func (w *dynamicWalk) entries(v reflect.Value, p *walkPlan) {
 			w.value(iter.Value(), p.elem)
 		}
 	}
-}
-
-// enter reports whether to walk into the pointer, map or slice v: it must be non-nil and, past
-// untrackedDepth, not yet walked. On true it counts one level deeper, which the caller undoes.
-func (w *dynamicWalk) enter(v reflect.Value, n int) bool {
-	if v.IsNil() {
-		return false
-	}
-
-	if w.depth >= untrackedDepth {
-		at := visit{t: v.Type(), p: v.Pointer(), n: n}
-		if w.visited[at] {
-			return false
-		}
-
-		if w.visited == nil {
-			w.visited = make(map[visit]bool)
-		}
-
-		w.visited[at] = true
-	}
-
-	w.depth++
-
-	return true
 }
 
 // walkPlan says where a value of one type can hold an interface. A nil *walkPlan means nowhere, and
@@ -166,7 +113,7 @@ func (pl *planner) reach(t reflect.Type) {
 		return
 	}
 
-	pl.holds[t] = t.Kind() == reflect.Interface
+	pl.holds[t] = t.Kind() == reflect.Interface && !opaque(t)
 	pl.reached = append(pl.reached, t)
 
 	for _, next := range walkedTypes(t) {
@@ -218,8 +165,15 @@ func (pl *planner) plan(t reflect.Type) *walkPlan {
 	return p
 }
 
-// walkedTypes returns the types the walk reads inside a t value.
+// walkedTypes returns the types the walk reads inside a t value. It reads nothing inside a type that
+// encodes itself, since msgpack calls that type's method instead of reading its contents. A map
+// such a method forwards from behind an interface therefore still encodes in random order, as it
+// did before the walk existed.
 func walkedTypes(t reflect.Type) []reflect.Type {
+	if opaque(t) {
+		return nil
+	}
+
 	switch t.Kind() { //nolint:exhaustive // Other kinds hold no other values.
 	case reflect.Pointer, reflect.Slice, reflect.Array:
 		return []reflect.Type{t.Elem()}
@@ -237,12 +191,22 @@ func walkedTypes(t reflect.Type) []reflect.Type {
 	return nil
 }
 
+// opaque reports whether msgpack encodes t through a method of t or *t, other than the containers
+// in package immutable, whose storage the walk reads (see walkedFields).
+func opaque(t reflect.Type) bool {
+	return !inImmutable(t) && (EncodesItself(t) || EncodesItself(reflect.PointerTo(t)))
+}
+
+func inImmutable(t reflect.Type) bool {
+	return t.PkgPath() == reflect.TypeFor[immutable.Slice[int]]().PkgPath()
+}
+
 // walkedFields returns the indices of the struct t's fields that the walk reads: those msgpack
 // encodes, exported or embedded and not tagged "-". Other fields may be guarded by a lock the walk
 // does not hold, so reading them could race. The containers in package immutable are the exception:
 // they encode items they keep in unexported fields, and their storage is never written once shared.
 func walkedFields(t reflect.Type) []int {
-	all := t.PkgPath() == reflect.TypeFor[immutable.Slice[int]]().PkgPath()
+	all := inImmutable(t)
 
 	var fields []int
 
