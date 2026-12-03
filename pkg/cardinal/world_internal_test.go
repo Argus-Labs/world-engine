@@ -113,7 +113,7 @@ func (w *World) tryRegisterSystemEvent[T any]() (*systemEventQueue[T], error) {
 		return nil, err
 	}
 
-	q, _, err := w.systemEvents.register[T](name)
+	q, err := w.systemEvents.register[T](name)
 
 	return q, err
 }

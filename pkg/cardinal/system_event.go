@@ -2,7 +2,6 @@ package cardinal
 
 import (
 	"iter"
-	"math"
 
 	"github.com/argus-labs/world-engine/pkg/assert"
 	"github.com/rotisserie/eris"
@@ -77,60 +76,42 @@ func (s SystemEvent[T]) bindFromWorld(w *World, tag string) any {
 // Internal system event registry and queues
 // -------------------------------------------------------------------------------------------------
 
-// systemEventID is a unique identifier for a registered system event type.
-type systemEventID = uint32
-
-const maxSystemEventID = math.MaxUint32 - 1
-
+// systemEventManager holds every registered system event queue by name.
 type systemEventManager struct {
-	nextID  systemEventID
-	catalog map[string]systemEventID
-	events  []abstractSystemEventQueue
+	queues map[string]abstractSystemEventQueue
 }
 
 func newSystemEventManager() systemEventManager {
-	return systemEventManager{
-		nextID:  0,
-		catalog: make(map[string]systemEventID),
-		events:  make([]abstractSystemEventQueue, 0),
-	}
+	return systemEventManager{queues: make(map[string]abstractSystemEventQueue)}
 }
 
-func (s *systemEventManager) register[T any](name string) (*systemEventQueue[T], systemEventID, error) {
+func (s *systemEventManager) register[T any](name string) (*systemEventQueue[T], error) {
 	if name == "" {
-		return nil, 0, eris.New("system event name cannot be empty")
+		return nil, eris.New("system event name cannot be empty")
 	}
 
-	if seid, exists := s.catalog[name]; exists {
-		existing, ok := s.events[seid].(*systemEventQueue[T])
+	if existing, exists := s.queues[name]; exists {
+		queue, ok := existing.(*systemEventQueue[T])
 		if !ok {
-			return nil, 0, eris.Errorf("system event %s already registered with a different type", name)
+			return nil, eris.Errorf("system event %s already registered with a different type", name)
 		}
 
-		return existing, seid, nil
+		return queue, nil
 	}
 
-	if s.nextID > maxSystemEventID {
-		return nil, 0, eris.New("max number of system events exceeded")
-	}
-
-	seid := s.nextID
-	s.catalog[name] = seid
 	queue := newSystemEventQueue[T](name)
-	s.events = append(s.events, queue)
-	s.nextID++
-	assert.That(int(s.nextID) == len(s.events), "system event id doesn't match number of system events")
+	s.queues[name] = queue
 
-	return queue, seid, nil
+	return queue, nil
 }
 
 func (s *systemEventManager) lookup[T any](name string) (*systemEventQueue[T], error) {
-	seid, exists := s.catalog[name]
+	existing, exists := s.queues[name]
 	if !exists {
 		return nil, eris.Wrapf(errSystemEventNotFound, "system event %s", name)
 	}
 
-	queue, ok := s.events[seid].(*systemEventQueue[T])
+	queue, ok := existing.(*systemEventQueue[T])
 	if !ok {
 		return nil, eris.Wrapf(errSystemEventNotFound, "system event %s is registered with a different type", name)
 	}
@@ -139,19 +120,19 @@ func (s *systemEventManager) lookup[T any](name string) (*systemEventQueue[T], e
 }
 
 func (s *systemEventManager) clear() {
-	for id := range s.events {
-		s.events[id].clear()
-		assert.That(s.events[id].Len() == 0, "system events not cleared properly")
+	for _, queue := range s.queues {
+		queue.clear()
+		assert.That(queue.Len() == 0, "system events not cleared properly")
 	}
 }
 
 func (s *systemEventManager) emitAny(name string, evt any) error {
-	seid, exists := s.catalog[name]
+	queue, exists := s.queues[name]
 	if !exists {
 		return eris.Wrapf(errSystemEventNotFound, "system event %s", name)
 	}
 
-	return s.events[seid].emitAny(evt)
+	return queue.emitAny(evt)
 }
 
 type abstractSystemEventQueue interface {
@@ -228,7 +209,7 @@ func (w *World) RegisterSystemEvent[T any]() SystemEvent[T] {
 		panic(eris.Wrapf(err, "failed to register system event %T", *new(T)))
 	}
 
-	q, _, err := w.systemEvents.register[T](name)
+	q, err := w.systemEvents.register[T](name)
 	if err != nil {
 		panic(eris.Wrapf(err, "failed to register system event %T", *new(T)))
 	}
