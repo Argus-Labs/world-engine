@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/schema"
@@ -463,4 +464,174 @@ func TestSerializeReportsUnsupportedType(t *testing.T) {
 
 	_, err := schema.Serialize(unsupportedPayload{Channel: make(chan int)})
 	require.ErrorContains(t, err, "failed to serialize")
+}
+
+type dynamicPayload struct{ Data any }
+
+func (dynamicPayload) Name() string { return "dynamic_payload" }
+
+// The map types below are each used by one test case alone. msgpack's codec registry is global, so a
+// map type another test declares statically would already have the sorted encoder, and the case
+// could pass without the fix.
+type (
+	heldScores    map[string]int
+	listedScores  map[string]int16
+	tableScores   map[string]uint32
+	tableOfAny    map[string]any
+	pointedScores map[int64]string
+	frozenScores  map[string]int8
+	typedScores   map[string]int64
+	parallelScore map[string]int
+)
+
+type heldByPointer struct{ Value any }
+
+type typedPayload struct{ Data typedScores }
+
+func (typedPayload) Name() string { return "typed_payload" }
+
+func fill[M ~map[K]V, K comparable, V any](m M, entry func(i int) (K, V)) M {
+	for i := range 32 {
+		k, v := entry(i)
+		m[k] = v
+	}
+
+	return m
+}
+
+func TestSerializeEncodesMapsBehindInterfacesInStableOrder(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		data func() any
+	}{
+		{"map in any", func() any {
+			return fill(heldScores{}, func(i int) (string, int) { return strconv.Itoa(i), i })
+		}},
+		{"plain map[string]int in any", func() any {
+			return fill(map[string]int{}, func(i int) (string, int) { return strconv.Itoa(i), i })
+		}},
+		{"slice of maps in any", func() any {
+			list := make([]any, 3)
+			for n := range list {
+				list[n] = fill(listedScores{}, func(i int) (string, int16) { return strconv.Itoa(i), int16(n * i) })
+			}
+
+			return list
+		}},
+		{"map of any holding maps", func() any {
+			return fill(tableOfAny{}, func(i int) (string, any) {
+				return strconv.Itoa(i), fill(tableScores{}, func(j int) (string, uint32) {
+					return strconv.Itoa(j), uint32(i * j)
+				})
+			})
+		}},
+		{"pointer to a struct holding a map in any", func() any {
+			return &heldByPointer{Value: fill(pointedScores{}, func(i int) (int64, string) {
+				return int64(i - 16), strconv.Itoa(i)
+			})}
+		}},
+		{"immutable slice of any holding maps", func() any {
+			return immutable.SliceOf[any](
+				fill(frozenScores{}, func(i int) (string, int8) { return strconv.Itoa(i), int8(i) }),
+				fill(frozenScores{}, func(i int) (string, int8) { return "x" + strconv.Itoa(i), int8(-i) }),
+			)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := dynamicPayload{Data: tt.data()}
+
+			first, err := schema.Serialize(p)
+			require.NoError(t, err)
+
+			for range 50 {
+				again, err := schema.Serialize(p)
+				require.NoError(t, err)
+				require.Equal(t, first, again, "equal maps behind an interface must encode to equal bytes")
+			}
+		})
+	}
+}
+
+// A map behind an interface must encode to the same bytes as the same map in a typed field.
+func TestSerializeEncodesMapsBehindInterfacesLikeTypedMaps(t *testing.T) {
+	t.Parallel()
+
+	scores := fill(typedScores{}, func(i int) (string, int64) { return strconv.Itoa(i), int64(i) })
+
+	// Encode the dynamic payload first, so the typed one cannot have registered the map type.
+	dynamic, err := schema.Serialize(dynamicPayload{Data: scores})
+	require.NoError(t, err)
+
+	typed, err := schema.Serialize(typedPayload{Data: scores})
+	require.NoError(t, err)
+
+	assert.Equal(t, typed, dynamic)
+}
+
+func TestSerializeRegistersMapsBehindInterfacesConcurrently(t *testing.T) {
+	t.Parallel()
+
+	p := dynamicPayload{Data: fill(parallelScore{}, func(i int) (string, int) { return strconv.Itoa(i), i })}
+
+	const workers = 16
+
+	results := make([][][]byte, workers)
+	errs := make([]error, workers)
+
+	var wg sync.WaitGroup
+	for n := range workers {
+		wg.Go(func() {
+			for range 20 {
+				data, err := schema.Serialize(p)
+				if err != nil {
+					errs[n] = err
+					return
+				}
+
+				results[n] = append(results[n], data)
+			}
+		})
+	}
+
+	wg.Wait()
+	require.NoError(t, errors.Join(errs...))
+
+	for _, worker := range results {
+		for _, data := range worker {
+			require.Equal(t, results[0][0], data, "concurrent first encodes must agree")
+		}
+	}
+}
+
+// cyclic encodes itself without following Self, so msgpack encodes it, but a walk of its fields
+// would loop forever.
+type cyclic struct {
+	Self  *cyclic
+	Value any
+}
+
+func (*cyclic) EncodeMsgpack(e *msgpack.Encoder) error { return e.EncodeString("cyclic") }
+
+func TestSerializeStopsAtCyclesBehindInterfaces(t *testing.T) {
+	t.Parallel()
+
+	c := &cyclic{Value: map[string]int{"a": 1}}
+	c.Self = c
+
+	data, err := schema.Serialize(dynamicPayload{Data: c})
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "cyclic")
+}
+
+func TestSerializeEncodesNilPayload(t *testing.T) {
+	t.Parallel()
+
+	data, err := schema.Serialize(nil)
+	require.NoError(t, err)
+	assert.Equal(t, []byte{0xc0}, data) // MessagePack nil
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -297,6 +298,61 @@ func TestRequireDeterministic_NamesTheFirstStepThatDiffers(t *testing.T) {
 			})
 
 			assert.Equal(t, "cardinal: RequireDeterministic: step 3 differs between runs in "+tt.differs, failure)
+		})
+	}
+}
+
+// broadcastScores is used by TestRequireDeterministic_PassesMapsBehindInterfaces alone. msgpack's
+// codec registry is global, so a map type another test declares statically would already encode in
+// sorted order, and the test could pass without the fix.
+type broadcastScores map[string]int
+
+type dynamicScores struct{ Data any }
+
+func (dynamicScores) Name() string { return "dynamic_scores" }
+
+type typedScores struct{ Data map[string]int }
+
+func (typedScores) Name() string { return "typed_scores" }
+
+func scoreMap[M ~map[string]int]() M {
+	m := M{}
+	for i := range 16 {
+		m[strconv.Itoa(i)] = i
+	}
+
+	return m
+}
+
+// An event whose interface field holds a map must replay to the same bytes, as one with a typed map
+// field does.
+func TestRequireDeterministic_PassesMapsBehindInterfaces(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		broadcast func(w *cardinal.TestWorld)
+	}{
+		{"map in an any field", func(w *cardinal.TestWorld) {
+			w.Broadcast(dynamicScores{Data: scoreMap[broadcastScores]()})
+		}},
+		{"typed map field", func(w *cardinal.TestWorld) {
+			w.Broadcast(typedScores{Data: scoreMap[map[string]int]()})
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cardinal.RequireDeterministic(t, func(w *cardinal.World) {
+				w.RegisterEvent[dynamicScores]()
+				w.RegisterEvent[typedScores]()
+			}, func(w *cardinal.TestWorld) {
+				for range 20 {
+					tt.broadcast(w)
+					w.Tick()
+				}
+			})
 		})
 	}
 }
