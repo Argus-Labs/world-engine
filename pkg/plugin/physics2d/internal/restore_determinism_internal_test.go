@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 	"github.com/stretchr/testify/require"
 )
@@ -35,11 +34,11 @@ const (
 // as a snapshot would hold them (Awake=false, mirrored from the solver).
 func restoreSnapshotEntries() []physicsEntry {
 	box := func(hw, hh float64) shapeSlice {
-		return immutable.SliceOf(component.ColliderShape{
+		return shapeSlice{{
 			ShapeType: component.ShapeTypeBox, Density: 1, Friction: 0.6,
 			HalfExtents:  component.Vec2{X: hw, Y: hh},
 			CategoryBits: 1, MaskBits: ^uint64(0),
-		})
+		}}
 	}
 
 	out := []physicsEntry{{
@@ -79,7 +78,7 @@ func restoreBaseline() component.ActiveContacts {
 		})
 	}
 
-	return component.ActiveContacts{Pairs: immutable.SliceOf(pairs...)}
+	return component.ActiveContacts{Pairs: pairs}
 }
 
 // restoreAndFingerprint runs the real restore path — fullRebuildFromECS,
@@ -94,7 +93,8 @@ func restoreAndFingerprint(t *testing.T, steps int) string {
 	rt := NewRuntime(g, 1.0/60.0, 4, 0)
 	require.NoError(t, rt.fullRebuildFromECS(restoreSnapshotEntries()))
 
-	rt.loadActiveContactsFromComponent(restoreBaseline())
+	baseline := restoreBaseline()
+	rt.loadActiveContactsFromComponent(&baseline)
 	require.True(t, rt.needsRebuildDiff, "rebuild should arm needsRebuildDiff for the first step")
 
 	for i := range steps {

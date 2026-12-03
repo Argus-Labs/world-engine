@@ -251,7 +251,10 @@ func TestLifecycle(t *testing.T) {
 	h.editShape0(sensorWall, func(sh *physics.ColliderShape) { sh.IsSensor = true })
 	h.editBody(freezer, func(pb *physics.PhysicsBody2D) { pb.BodyType = physics.BodyTypeStatic })
 	h.editBody(thawed, func(pb *physics.PhysicsBody2D) { pb.BodyType = physics.BodyTypeDynamic })
-	h.editBody(multiShape, func(pb *physics.PhysicsBody2D) { pb.Shapes.Append(atOffset(box(0.5, 0.5), 3, 0)) })
+	h.editBody(
+		multiShape,
+		func(pb *physics.PhysicsBody2D) { pb.Shapes = append(pb.Shapes, atOffset(box(0.5, 0.5), 3, 0)) },
+	)
 	h.editShape0(gripLater, func(sh *physics.ColliderShape) { sh.Friction = 0.9 })
 
 	// Tick 45: verify geometry & body mutations took effect.
@@ -277,7 +280,7 @@ func TestLifecycle(t *testing.T) {
 	// Tick 90: remove appended shape and give mover velocity.
 	h.tickN(45)
 	freezerY = h.pos(freezer).Y
-	h.editBody(multiShape, func(pb *physics.PhysicsBody2D) { pb.Shapes.Delete(1, pb.Shapes.Len()) })
+	h.editBody(multiShape, func(pb *physics.PhysicsBody2D) { pb.Shapes = pb.Shapes[:1] })
 	h.setVel(mover, crossSpeed, 0)
 
 	// Tick 260: verify all long-running consequences.

@@ -3,17 +3,14 @@ package e2e_test
 import (
 	"fmt"
 	"math"
-	"reflect"
 	"sort"
 	"strings"
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
 	physics "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
-	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -24,7 +21,7 @@ const (
 )
 
 // TestRestore snapshots a rich settled world, round-trips every component through MessagePack via
-// EncodeState/FromProto into a fresh world (in Cardinal's real Init-then-FromProto order),
+// World.Snapshot/World.Restore into a fresh world (in Cardinal's real Init-then-restore order),
 // simulates both worlds forward, and compares — once with Plugin.Reset and once without.
 func TestRestore(t *testing.T) {
 	t.Parallel()
@@ -43,16 +40,16 @@ func TestRestore(t *testing.T) {
 			orig := newWorld(t, withInit(buildRestoreScene))
 			orig.tickN(restoreSettleTicks)
 
-			snap, err := snapshotWorld(orig.w)
+			snap, err := orig.w.Snapshot()
 			require.NoError(t, err, "snapshot world")
 
 			atSnapshot := captureWorld(orig.w)
 			orig.tickN(restoreDriftTicks)
 			atEnd := captureWorld(orig.w)
 
-			// Replacement world: Init first (via newWorld), then FromProto — Cardinal's real order.
+			// Replacement world: Init first (via newWorld), then Restore — Cardinal's real order.
 			repl := newWorld(t, withInit(buildRestoreScene))
-			require.NoError(t, restoreWorld(repl.w, snap), "restore snapshot into fresh world")
+			require.NoError(t, repl.w.Restore(snap), "restore snapshot into fresh world")
 
 			// Capture deserialized ECS untouched before any physics tick runs.
 			restoredAtStart := captureWorld(repl.w)
@@ -206,56 +203,15 @@ func (c worldCapture) labels() []string {
 func captureWorld(w *cardinal.World) worldCapture {
 	rows := make(map[string]captureRow)
 
-	for row := range w.Contains[probeRow]().Iter() {
-		p := row.Get[probe]()
-		rows[p.Label] = captureRow{
-			transform: row.Get[physics.Transform2D](),
-			velocity:  row.Get[physics.Velocity2D](),
-			body:      row.Get[physics.PhysicsBody2D](),
+	for _, row := range probeBodies(w).All() {
+		rows[row.A.Label] = captureRow{
+			transform: *row.B,
+			velocity:  *row.C,
+			body:      cloneBody(*row.D),
 		}
 	}
 
-	singletons := 0
-	for range w.Contains[singletonRow]().Iter() {
-		singletons++
-	}
-
-	return worldCapture{rows: rows, singletons: singletons}
-}
-
-func snapshotWorld(w *cardinal.World) (*cardinalv1.WorldState, error) {
-	m := innerWorld(w).MethodByName("EncodeState")
-	if !m.IsValid() {
-		panic("ecs.World: no EncodeState method")
-	}
-
-	out := m.Call([]reflect.Value{reflect.ValueOf([]byte(nil))})
-
-	data, ok := reflect.TypeAssert[[]byte](out[0])
-	if !ok {
-		return nil, fmt.Errorf("EncodeState returned %T, want []byte", out[0].Interface())
-	}
-
-	var msg cardinalv1.WorldState
-	if err := proto.Unmarshal(data, &msg); err != nil {
-		return nil, err
-	}
-
-	return &msg, nil
-}
-
-func restoreWorld(w *cardinal.World, state *cardinalv1.WorldState) error {
-	m := innerWorld(w).MethodByName("FromProto")
-	if !m.IsValid() {
-		panic("ecs.World: no FromProto method")
-	}
-
-	out := m.Call([]reflect.Value{reflect.ValueOf(state)})
-	if err, _ := reflect.TypeAssert[error](out[0]); err != nil {
-		return err
-	}
-
-	return nil
+	return worldCapture{rows: rows, singletons: physicsSingletons(w).Count()}
 }
 
 // checkAwakeIsNotStale verifies that writeback mirrors Box2D's awake state back into
@@ -379,13 +335,13 @@ func compareCaptureRow(label string, w, g captureRow, tol float64) []fieldDiff {
 	boolean("Body.Bullet", g.body.Bullet, w.body.Bullet)
 	boolean("Body.FixedRotation", g.body.FixedRotation, w.body.FixedRotation)
 
-	if g.body.Shapes.Len() != w.body.Shapes.Len() {
-		add("Body.Shapes<len>", g.body.Shapes.Len(), w.body.Shapes.Len())
+	if len(g.body.Shapes) != len(w.body.Shapes) {
+		add("Body.Shapes<len>", len(g.body.Shapes), len(w.body.Shapes))
 		return diffs
 	}
 
-	for i, wantShape := range w.body.Shapes.All() {
-		diffs = append(diffs, compareCaptureShape(label, i, wantShape, g.body.Shapes.At(i), tol)...)
+	for i, wantShape := range w.body.Shapes {
+		diffs = append(diffs, compareCaptureShape(label, i, wantShape, g.body.Shapes[i], tol)...)
 	}
 
 	return diffs
@@ -447,11 +403,11 @@ func compareCaptureShape(label string, i int, w, g physics.ColliderShape, tol fl
 		pt(fmt.Sprintf("Vertices[%d]", k), g.Vertices[k], w.Vertices[k])
 	}
 
-	if g.ChainPoints.Len() != w.ChainPoints.Len() {
-		add("ChainPoints<len>", g.ChainPoints.Len(), w.ChainPoints.Len())
+	if len(g.ChainPoints) != len(w.ChainPoints) {
+		add("ChainPoints<len>", len(g.ChainPoints), len(w.ChainPoints))
 	} else {
-		for k, wantPt := range w.ChainPoints.All() {
-			pt(fmt.Sprintf("ChainPoints[%d]", k), g.ChainPoints.At(k), wantPt)
+		for k, wantPt := range w.ChainPoints {
+			pt(fmt.Sprintf("ChainPoints[%d]", k), g.ChainPoints[k], wantPt)
 		}
 	}
 

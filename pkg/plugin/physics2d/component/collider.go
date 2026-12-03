@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/argus-labs/world-engine/pkg/box2d"
-	"github.com/argus-labs/world-engine/pkg/immutable"
 )
 
 // MaxPolygonVertices is the most vertices a ShapeTypeConvexPolygon collider can carry. It is
@@ -59,9 +58,8 @@ const (
 //
 // A polygon has a bound Box2D fixes at MaxPolygonVertices, so Vertices is a fixed array stored
 // inline and VertexCount says how many of its slots are live — the same shape box2d.Polygon uses.
-// A chain has no such bound, so ChainPoints is an immutable.Slice: it encodes as an array, as a
-// []Vec2 would, and its backing array cannot be indexed or resliced. Edit it in place (Set,
-// Append, ...) and Set the component to store it.
+// A chain has no such bound, so ChainPoints is a plain []Vec2 (never share the same backing slice
+// across entities; NewPhysicsBody2D clones each shape's ChainPoints).
 //
 // ChainPoints encodes as a plain JSON array ("chain_points": [{"x":0,"y":0}, ...]), so a
 // hand-written payload can carry one; snapshot component payloads use MessagePack.
@@ -75,7 +73,7 @@ type ColliderShape struct {
 	Radius         float64                  `json:"radius,omitempty"`
 	HalfExtents    Vec2                     `json:"half_extents"`
 	Vertices       [MaxPolygonVertices]Vec2 `json:"vertices,omitempty"`
-	ChainPoints    immutable.Slice[Vec2]    `json:"chain_points"`
+	ChainPoints    []Vec2                   `json:"chain_points"`
 	EdgeVertices   [2]Vec2                  `json:"edge_vertices,omitempty"`
 	CapsuleCenter1 Vec2                     `json:"capsule_center1"`
 	CapsuleCenter2 Vec2                     `json:"capsule_center2"`
@@ -191,7 +189,7 @@ func (s ColliderShape) validateGeometry() error {
 		}
 	}
 
-	for i, v := range s.ChainPoints.All() {
+	for i, v := range s.ChainPoints {
 		if err := validateVec2(fmt.Sprintf("chain_points[%d]", i), v); err != nil {
 			return err
 		}

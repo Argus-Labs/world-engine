@@ -36,12 +36,8 @@ func TestCompoundPerShapeSensorFilterInOverlapAABB(t *testing.T) {
 				MaskBits:     ^uint64(0),
 			}
 
-			e := w.Create[spawnArchetype]()
-			e.Set(harnessTag{Role: "compound"})
-			e.Set(physics.Transform2D{})
-			e.Set(physics.Velocity2D{})
-			e.Set(newRigidNoGravity(physics.BodyTypeStatic, solid, sensor))
-			compoundID = e.ID()
+			compoundID = spawnBody(w, "compound", physics.Transform2D{}, physics.Velocity2D{},
+				newRigidNoGravity(physics.BodyTypeStatic, solid, sensor))
 		}), cardinal.WithPhase(cardinal.Init))
 	})
 
@@ -79,22 +75,24 @@ func TestStaticBodyTransformEditReflectedByRaycast(t *testing.T) {
 	t.Parallel()
 
 	var (
-		wall  cardinal.Entity
+		wall  cardinal.EntityID
 		moved bool
 	)
 
 	w, p := makeWorld(t, physics.Vec2{}, func(w *cardinal.World, _ *physics.Plugin) {
 		w.RegisterSystem(funcSystem(func(w *cardinal.World) {
-			wall = w.Create[spawnArchetype]()
-			wall.Set(harnessTag{Role: "wall"})
-			wall.Set(physics.Transform2D{Position: physics.Vec2{X: 5, Y: 0}})
-			wall.Set(physics.Velocity2D{})
-			wall.Set(newRigid(physics.BodyTypeStatic, boxColliderShapes(0.5, 2)...))
+			wall = spawnBody(
+				w,
+				"wall",
+				physics.Transform2D{Position: physics.Vec2{X: 5, Y: 0}},
+				physics.Velocity2D{},
+				newRigid(physics.BodyTypeStatic, boxColliderShapes(0.5, 2)...),
+			)
 		}), cardinal.WithPhase(cardinal.Init))
 
-		w.RegisterSystem(funcSystem(func(*cardinal.World) {
+		w.RegisterSystem(funcSystem(func(w *cardinal.World) {
 			if moved {
-				wall.Set(physics.Transform2D{Position: physics.Vec2{X: 5, Y: 10}})
+				w.Component[physics.Transform2D]().Set(wall, physics.Transform2D{Position: physics.Vec2{X: 5, Y: 10}})
 			}
 		}), cardinal.WithPhase(cardinal.Update))
 	})
@@ -106,7 +104,7 @@ func TestStaticBodyTransformEditReflectedByRaycast(t *testing.T) {
 		End:    physics.Vec2{X: 10, Y: 0},
 	})
 	require.True(t, hitAtOld.Hit)
-	assert.Equal(t, wall.ID(), hitAtOld.Entity)
+	assert.Equal(t, wall, hitAtOld.Entity)
 
 	moved = true
 
@@ -124,7 +122,7 @@ func TestStaticBodyTransformEditReflectedByRaycast(t *testing.T) {
 		End:    physics.Vec2{X: 10, Y: 10},
 	})
 	require.True(t, hitAtNew.Hit, "raycast at new position must hit moved static body")
-	assert.Equal(t, wall.ID(), hitAtNew.Entity)
+	assert.Equal(t, wall, hitAtNew.Entity)
 }
 
 // TestMutateComponentsAndResetInsideSystem verifies that an Update system can both mutate physics
@@ -133,25 +131,27 @@ func TestMutateComponentsAndResetInsideSystem(t *testing.T) {
 	t.Parallel()
 
 	var (
-		ball        cardinal.Entity
+		ball        cardinal.EntityID
 		triggerEdit bool
 	)
 
 	w, p := makeWorld(t, physics.Vec2{X: 0, Y: -9.8}, func(w *cardinal.World, p *physics.Plugin) {
 		w.RegisterSystem(funcSystem(func(w *cardinal.World) {
-			ball = w.Create[spawnArchetype]()
-			ball.Set(harnessTag{Role: "ball"})
-			ball.Set(physics.Transform2D{Position: physics.Vec2{X: 0, Y: 10}})
-			ball.Set(physics.Velocity2D{})
-			ball.Set(newRigid(physics.BodyTypeDynamic, circleColliderShapes()...))
+			ball = spawnBody(
+				w,
+				"ball",
+				physics.Transform2D{Position: physics.Vec2{X: 0, Y: 10}},
+				physics.Velocity2D{},
+				newRigid(physics.BodyTypeDynamic, circleColliderShapes()...),
+			)
 		}), cardinal.WithPhase(cardinal.Init))
 
-		w.RegisterSystem(funcSystem(func(*cardinal.World) {
+		w.RegisterSystem(funcSystem(func(w *cardinal.World) {
 			if triggerEdit {
 				triggerEdit = false
 
-				ball.Set(physics.Transform2D{Position: physics.Vec2{X: 3, Y: 20}})
-				ball.Set(physics.Velocity2D{})
+				w.Component[physics.Transform2D]().Set(ball, physics.Transform2D{Position: physics.Vec2{X: 3, Y: 20}})
+				w.Component[physics.Velocity2D]().Set(ball, physics.Velocity2D{})
 				p.Reset()
 			}
 		}), cardinal.WithPhase(cardinal.Update))
@@ -167,7 +167,7 @@ func TestMutateComponentsAndResetInsideSystem(t *testing.T) {
 	w.Tick() // Next PreUpdate rebuilds from ECS without stepping.
 	require.NotNil(t, p.Engine(), "PreUpdate must rebuild Box2D world after Reset")
 
-	bodyID, ok := p.BodyID(ball.ID())
+	bodyID, ok := p.BodyID(ball)
 	require.True(t, ok)
 
 	pos := p.Engine().BodyPosition(bodyID)

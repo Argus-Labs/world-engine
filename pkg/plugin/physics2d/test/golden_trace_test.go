@@ -46,7 +46,6 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/immutable"
 	physics "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
 	"github.com/stretchr/testify/require"
 )
@@ -191,38 +190,42 @@ func runGoldenScenarioWorkers(t *testing.T, sc goldenScenario, workers int) gold
 
 		// Single PostUpdate recorder: it runs after the physics pipeline (PreUpdate) so it observes
 		// the post-step ECS writeback and this tick's flushed contact events.
+		contactBegin := w.SystemEvent[physics.ContactBeginEvent]()
+		contactEnd := w.SystemEvent[physics.ContactEndEvent]()
+		triggerBegin := w.SystemEvent[physics.TriggerBeginEvent]()
+		triggerEnd := w.SystemEvent[physics.TriggerEndEvent]()
+		bodies := spawnedBodies(w)
+
 		w.RegisterSystem(funcSystem(func(w *cardinal.World) {
 			tick := int(w.TickHeight())
 
 			// Events: every tick. Kind order is fixed by this harness; order within a kind is the
 			// backend's emission order.
-			for e := range w.SystemEvents[physics.ContactBeginEvent]() {
+			for e := range contactBegin.All() {
 				trace.Events = append(trace.Events, goldenEventOf(tick, "contact_begin", false, e.ContactEventPayload))
 			}
 
-			for e := range w.SystemEvents[physics.ContactEndEvent]() {
+			for e := range contactEnd.All() {
 				trace.Events = append(trace.Events, goldenEventOf(tick, "contact_end", false, e.ContactEventPayload))
 			}
 
-			for e := range w.SystemEvents[physics.TriggerBeginEvent]() {
+			for e := range triggerBegin.All() {
 				trace.Events = append(trace.Events, goldenEventOf(tick, "trigger_begin", true, e.ContactEventPayload))
 			}
 
-			for e := range w.SystemEvents[physics.TriggerEndEvent]() {
+			for e := range triggerEnd.All() {
 				trace.Events = append(trace.Events, goldenEventOf(tick, "trigger_end", true, e.ContactEventPayload))
 			}
 
 			// Body state: reduced cadence plus the final tick.
 			if tick%goldenSampleEvery == 0 || tick == lastTick {
-				bodies := []goldenBody{}
+				frame := []goldenBody{}
 
-				for row := range w.Exact[spawnArchetype]().Iter() {
-					eid := row.ID()
-					tr := row.Get[physics.Transform2D]()
-					vel := row.Get[physics.Velocity2D]()
-					bodies = append(bodies, goldenBody{
+				for eid, row := range bodies.All() {
+					tr, vel := row.B, row.C
+					frame = append(frame, goldenBody{
 						Entity:   uint32(eid),
-						Role:     row.Get[harnessTag]().Role,
+						Role:     row.A.Role,
 						PosX:     goldenFloat(tr.Position.X),
 						PosY:     goldenFloat(tr.Position.Y),
 						Rotation: goldenFloat(tr.Rotation),
@@ -232,8 +235,8 @@ func runGoldenScenarioWorkers(t *testing.T, sc goldenScenario, workers int) gold
 					})
 				}
 
-				slices.SortFunc(bodies, func(a, b goldenBody) int { return cmp.Compare(a.Entity, b.Entity) })
-				trace.Frames = append(trace.Frames, goldenFrame{Tick: tick, Bodies: bodies})
+				slices.SortFunc(frame, func(a, b goldenBody) int { return cmp.Compare(a.Entity, b.Entity) })
+				trace.Frames = append(trace.Frames, goldenFrame{Tick: tick, Bodies: frame})
 			}
 
 			// Queries: scenario-controlled cadence.
@@ -349,11 +352,7 @@ func goldenSpawn(w *cardinal.World, entities func() []goldenEntity) {
 		}
 
 		for _, e := range entities() {
-			row := w.Create[spawnArchetype]()
-			row.Set(harnessTag{Role: e.role})
-			row.Set(physics.Transform2D{Position: e.pos, Rotation: e.rotation})
-			row.Set(e.vel)
-			row.Set(e.body)
+			spawnBody(w, e.role, physics.Transform2D{Position: e.pos, Rotation: e.rotation}, e.vel, e.body)
 		}
 	}), cardinal.WithPhase(cardinal.Init))
 }
@@ -476,10 +475,10 @@ func goldenCapsuleChainGround() goldenScenario {
 						ShapeType: physics.ShapeTypeStaticChain,
 						// Box2D v3 chains are one-sided: right-to-left (decreasing X) winding
 						// gives upward-facing normals so bodies land on top.
-						ChainPoints: immutable.SliceOf(
-							physics.Vec2{X: 14, Y: 1}, physics.Vec2{X: 7, Y: -1}, physics.Vec2{X: 0, Y: -2},
-							physics.Vec2{X: -7, Y: -1}, physics.Vec2{X: -14, Y: 1},
-						),
+						ChainPoints: []physics.Vec2{
+							{X: 14, Y: 1}, {X: 7, Y: -1}, {X: 0, Y: -2},
+							{X: -7, Y: -1}, {X: -14, Y: 1},
+						},
 						Friction:     0.5,
 						CategoryBits: 0xFFFF,
 						MaskBits:     0xFFFF,

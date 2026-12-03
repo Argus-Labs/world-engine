@@ -16,7 +16,7 @@
 // Keep the *Plugin value: queries (Raycast, OverlapAABB, CircleSweep) and Reset are methods on it.
 //
 // Standard startup and snapshot recovery reconcile physics automatically. If a custom harness
-// replaces ECS state in an already-running world with FromProto, call Plugin.Reset to discard
+// replaces ECS state in an already-running world with World.Restore, call Plugin.Reset to discard
 // derived solver and contact state. The next PreUpdate pipeline tick rebuilds from ECS without
 // stepping the simulation.
 package physics2d
@@ -73,13 +73,14 @@ const (
 )
 
 // NewPhysicsBody2D returns a PhysicsBody2D with Box2D-compatible defaults
-// (Active=true, Awake=true, SleepingAllowed=true, GravityScale=1) and the provided shapes.
+// (Active=true, Awake=true, SleepingAllowed=true, GravityScale=1) and a deep copy of the provided
+// shapes.
 func NewPhysicsBody2D(bodyType BodyType, shapes ...ColliderShape) PhysicsBody2D {
 	return component.NewPhysicsBody2D(bodyType, shapes...)
 }
 
 // Contact / trigger system events. Plugin.Register registers them; read them in a system that
-// runs after the pipeline with World.SystemEvents.
+// runs after the pipeline through a cardinal.SystemEvent handle (World.SystemEvent).
 type (
 	FixtureFilterBits   = physicevent.FixtureFilterBits
 	ContactEventPayload = physicevent.ContactEventPayload
@@ -159,15 +160,21 @@ func (p *Plugin) Register(w *cardinal.World) {
 	fixedDT := 1.0 / tickRate
 	rt := internal.NewRuntime(p.config.Gravity, fixedDT, p.config.SubStepCount, p.config.Workers)
 
-	RegisterComponents(w)
-	// The pipeline emits these each tick; registering them here is what makes
-	// World.EmitSystemEvent (and readers' World.SystemEvents) legal for them.
-	w.RegisterSystemEvent[physicevent.ContactBeginEvent]()
-	w.RegisterSystemEvent[physicevent.ContactEndEvent]()
-	w.RegisterSystemEvent[physicevent.TriggerBeginEvent]()
-	w.RegisterSystemEvent[physicevent.TriggerEndEvent]()
-	w.RegisterSystem(internal.NewInitSystem(rt), cardinal.WithPhase(cardinal.Init))
-	w.RegisterSystem(internal.NewPipelineSystem(rt), cardinal.WithPhase(cardinal.PreUpdate))
+	// The pipeline emits the four contact/trigger events each tick; registering them here is what
+	// lets readers bind World.SystemEvent handles to them.
+	handles := internal.Handles{
+		Transform:      w.RegisterComponent[component.Transform2D](),
+		Velocity:       w.RegisterComponent[component.Velocity2D](),
+		Body:           w.RegisterComponent[component.PhysicsBody2D](),
+		SingletonTag:   w.RegisterComponent[component.PhysicsSingletonTag](),
+		ActiveContacts: w.RegisterComponent[component.ActiveContacts](),
+		ContactBegin:   w.RegisterSystemEvent[physicevent.ContactBeginEvent](),
+		ContactEnd:     w.RegisterSystemEvent[physicevent.ContactEndEvent](),
+		TriggerBegin:   w.RegisterSystemEvent[physicevent.TriggerBeginEvent](),
+		TriggerEnd:     w.RegisterSystemEvent[physicevent.TriggerEndEvent](),
+	}
+	w.RegisterSystem(internal.NewInitSystem(rt, handles), cardinal.WithPhase(cardinal.Init))
+	w.RegisterSystem(internal.NewPipelineSystem(rt, handles), cardinal.WithPhase(cardinal.PreUpdate))
 
 	// Assigned last: a registration that panics above (for example a component name clash) leaves
 	// the instance unregistered, so it can still be registered on another world.
@@ -175,8 +182,9 @@ func (p *Plugin) Register(w *cardinal.World) {
 }
 
 // RegisterComponents registers physics component types without scheduling systems.
-// Plugin.Register also calls it; harnesses that spawn physics entities before
-// registering the plugin can call it first. Registering twice is a no-op.
+// Plugin.Register registers them too; call it first when a system registered before the plugin
+// (for example an Init spawner) needs their handles. Registering twice is a no-op, and
+// World.Component returns the same handles afterwards.
 func RegisterComponents(w *cardinal.World) {
 	w.RegisterComponent[component.Transform2D]()
 	w.RegisterComponent[component.Velocity2D]()

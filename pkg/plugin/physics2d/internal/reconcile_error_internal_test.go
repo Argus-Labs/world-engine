@@ -3,12 +3,11 @@ package internal
 import (
 	"fmt"
 	"math"
-	"slices"
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/box2d"
 	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/immutable"
+	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,29 +28,24 @@ func boxBody() component.PhysicsBody2D {
 	return component.NewPhysicsBody2D(component.BodyTypeDynamic, boxShape)
 }
 
-// physicsArchetype is the component set for a physics entity: Transform2D, Velocity2D, PhysicsBody2D.
-type physicsArchetype struct {
-	Transform   component.Transform2D
-	Velocity    component.Velocity2D
-	PhysicsBody component.PhysicsBody2D
+// physicsTestHandles are the component handles and body query a test world registers for the
+// runtime under test.
+type physicsTestHandles struct {
+	t      cardinal.Component[component.Transform2D]
+	v      cardinal.Component[component.Velocity2D]
+	pb     cardinal.Component[component.PhysicsBody2D]
+	bodies bodyQuery
 }
 
-// runOnceSystem runs a single closure as a Cardinal system on the world's system goroutine.
-type runOnceSystem struct {
-	run func(*cardinal.World)
-}
-
-func (s *runOnceSystem) Run(w *cardinal.World) { s.run(w) }
-
-// entriesFromECS reads the authoritative physics components off each entity in handle order.
-func entriesFromECS(entities ...cardinal.Entity) []physicsEntry {
-	out := make([]physicsEntry, 0, len(entities))
-	for _, e := range entities {
+// entries reads the authoritative physics components off each entity in the given order.
+func (h physicsTestHandles) entries(ids ...cardinal.EntityID) []physicsEntry {
+	out := make([]physicsEntry, 0, len(ids))
+	for _, id := range ids {
 		out = append(out, physicsEntry{
-			entityID:    e.ID(),
-			transform:   e.Get[component.Transform2D](),
-			velocity:    e.Get[component.Velocity2D](),
-			physicsBody: e.Get[component.PhysicsBody2D](),
+			entityID:    id,
+			transform:   *h.t.MustGet(id),
+			velocity:    *h.v.MustGet(id),
+			physicsBody: *h.pb.MustGet(id),
 		})
 	}
 
@@ -66,26 +60,32 @@ func requireXY(t *testing.T, phase string, x, y, wantX, wantY float64) {
 	require.InDelta(t, wantY, y, 1e-6, "%s: Y = %.6f, want %.6f", phase, y, wantY)
 }
 
-// registerPhysicsWorld registers the three physics components on a test world.
-func registerPhysicsWorld(w *cardinal.World) {
-	w.RegisterComponent[component.Transform2D]()
-	w.RegisterComponent[component.Velocity2D]()
-	w.RegisterComponent[component.PhysicsBody2D]()
+// registerPhysicsWorld registers the three physics components on a test world and returns their
+// handles.
+func registerPhysicsWorld(w *cardinal.World) physicsTestHandles {
+	h := physicsTestHandles{
+		t:  w.RegisterComponent[component.Transform2D](),
+		v:  w.RegisterComponent[component.Velocity2D](),
+		pb: w.RegisterComponent[component.PhysicsBody2D](),
+	}
+	h.bodies = cardinal.Query3(h.t, h.v, h.pb)
+
+	return h
 }
 
-// spawnBoxAt creates a dynamic box entity at pos and returns it.
-func spawnBoxAt(w *cardinal.World, pos component.Vec2) cardinal.Entity {
-	e := w.Create[physicsArchetype]()
-	e.Set(component.Transform2D{Position: pos})
-	e.Set(component.Velocity2D{})
-	e.Set(boxBody())
+// spawnBoxAt creates a dynamic box entity at pos and returns its ID.
+func (h physicsTestHandles) spawnBoxAt(w *cardinal.World, pos component.Vec2) cardinal.EntityID {
+	id := w.Create()
+	h.t.Set(id, component.Transform2D{Position: pos})
+	h.v.Set(id, component.Velocity2D{})
+	h.pb.Set(id, boxBody())
 
-	return e
+	return id
 }
 
-// seedSingleBox spawns one dynamic box entity at the origin and returns it.
-func seedSingleBox(w *cardinal.World) cardinal.Entity {
-	return spawnBoxAt(w, component.Vec2{})
+// seedSingleBox spawns one dynamic box entity at the origin and returns its ID.
+func (h physicsTestHandles) seedSingleBox(w *cardinal.World) cardinal.EntityID {
+	return h.spawnBoxAt(w, component.Vec2{})
 }
 
 // TestReconcileErrorDoesNotSkipLaterEntities exercises reconcile -> step -> writeback with real
@@ -99,31 +99,32 @@ func TestReconcileErrorDoesNotSkipLaterEntities(t *testing.T) {
 	pendingTransformA := component.Transform2D{Position: component.Vec2{X: 50, Y: 7}}
 	pendingVelocityA := component.Velocity2D{Linear: component.Vec2{X: 3, Y: 0}}
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
-		registerPhysicsWorld(w)
+	var h physicsTestHandles
+
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
+		h = registerPhysicsWorld(w)
 	})
 
-	var entA, entB cardinal.Entity
+	var idA, idB cardinal.EntityID
 
-	w.RunSystem(&runOnceSystem{func(w *cardinal.World) {
-		entA = spawnBoxAt(w, component.Vec2{X: 50, Y: 0})
-		entB = spawnBoxAt(w, component.Vec2{X: 50, Y: 0})
-	}})
+	w.RunFunc(func(w *cardinal.World) {
+		idA = h.spawnBoxAt(w, component.Vec2{X: 50, Y: 0})
+		idB = h.spawnBoxAt(w, component.Vec2{X: 50, Y: 0})
+	})
 
-	idA, idB := entA.ID(), entB.ID()
 	require.Less(t, idA, idB, "entity A must sort before entity B so A is reconciled first")
 
-	w.RunSystem(&runOnceSystem{func(*cardinal.World) {
-		require.NoError(t, rt.fullRebuildFromECS(entriesFromECS(entA, entB)))
+	w.RunFunc(func(*cardinal.World) {
+		require.NoError(t, rt.fullRebuildFromECS(h.entries(idA, idB)))
 
 		// A: invalid collider (no shapes) plus a pending transform/velocity edit.
-		entA.Set(pendingTransformA)
-		entA.Set(pendingVelocityA)
-		entA.Set(component.NewPhysicsBody2D(component.BodyTypeDynamic))
+		h.t.Set(idA, pendingTransformA)
+		h.v.Set(idA, pendingVelocityA)
+		h.pb.Set(idA, component.NewPhysicsBody2D(component.BodyTypeDynamic))
 		// B: teleport.
-		entB.Set(component.Transform2D{Position: component.Vec2{X: 100, Y: 100}})
+		h.t.Set(idB, component.Transform2D{Position: component.Vec2{X: 100, Y: 100}})
 
-		require.Error(t, rt.reconcileFromECS(entriesFromECS(entA, entB)),
+		require.Error(t, rt.reconcileFromECS(h.entries(idA, idB)),
 			"reconcile should fail for A's empty shapes")
 
 		// Reconcile continued past A's error: B's Box2D body was teleported.
@@ -131,12 +132,12 @@ func TestReconcileErrorDoesNotSkipLaterEntities(t *testing.T) {
 		requireXY(t, "B body after reconcile", posB.X, posB.Y, 100, 100)
 
 		rt.stepWorld()
-		rt.writeback(slices.Values([]cardinal.Entity{entA, entB}))
+		rt.writeback(h.bodies)
 
 		// A's pending edit must survive: writeback skipped it.
-		require.Equal(t, pendingTransformA, entA.Get[component.Transform2D](),
+		require.Equal(t, pendingTransformA, *h.t.MustGet(idA),
 			"A's pending transform must survive (writeback skipped A)")
-		require.Equal(t, pendingVelocityA, entA.Get[component.Velocity2D](),
+		require.Equal(t, pendingVelocityA, *h.v.MustGet(idA),
 			"A's pending velocity must survive (writeback skipped A)")
 
 		// A's shadow must remain at the old state.
@@ -148,30 +149,30 @@ func TestReconcileErrorDoesNotSkipLaterEntities(t *testing.T) {
 		require.Equal(t, wantShadowA, rt.bodies[idA].shadow, "A's shadow must stay at the old state")
 
 		// B's teleport must stick through writeback.
-		transformB := entB.Get[component.Transform2D]()
+		transformB := *h.t.MustGet(idB)
 		requireXY(t, "B transform after writeback", transformB.Position.X, transformB.Position.Y, 100, 100)
 
 		shadowB := rt.bodies[idB].shadow
 		requireXY(t, "B shadow after writeback", shadowB.transform.Position.X, shadowB.transform.Position.Y, 100, 100)
 
 		// Repair A: valid collider again, keep the pending edit.
-		entA.Set(boxBody())
-		require.NoError(t, rt.reconcileFromECS(entriesFromECS(entA, entB)),
+		h.pb.Set(idA, boxBody())
+		require.NoError(t, rt.reconcileFromECS(h.entries(idA, idB)),
 			"follow-up reconcile with A repaired should succeed")
 		rt.stepWorld()
-		rt.writeback(slices.Values([]cardinal.Entity{entA, entB}))
+		rt.writeback(h.bodies)
 
 		// A's edit was applied and writeback resumed: A moved by velocity * dt.
-		transformA := entA.Get[component.Transform2D]()
+		transformA := *h.t.MustGet(idA)
 		requireXY(t, "A transform after repair",
 			transformA.Position.X, transformA.Position.Y,
 			50+pendingVelocityA.Linear.X*defaultFixedDT, 7)
-		require.Equal(t, pendingVelocityA, entA.Get[component.Velocity2D](),
+		require.Equal(t, pendingVelocityA, *h.v.MustGet(idA),
 			"A's velocity after writeback resumed")
-		transformB = entB.Get[component.Transform2D]()
+		transformB = *h.t.MustGet(idB)
 		requireXY(t, "B transform after repair", transformB.Position.X, transformB.Position.Y, 100, 100)
 		require.Empty(t, rt.reconcileFailed, "reconcileFailed should be empty after successful reconcile")
-	}})
+	})
 }
 
 // TestReconcileContinuesPastMultipleErrors verifies that reconcileFromECS processes every entry
@@ -258,33 +259,33 @@ func TestReconcileFailureFreezesECSWhileBodyFalls(t *testing.T) {
 	gravity := component.Vec2{X: 0, Y: -10}
 	rt := NewRuntime(gravity, defaultFixedDT, defaultSubStepCount, 0)
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
-		registerPhysicsWorld(w)
+	var h physicsTestHandles
+
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
+		h = registerPhysicsWorld(w)
 	})
 
-	var entA cardinal.Entity
+	var idA cardinal.EntityID
 
-	w.RunSystem(&runOnceSystem{func(w *cardinal.World) {
-		entA = seedSingleBox(w)
-	}})
+	w.RunFunc(func(w *cardinal.World) {
+		idA = h.seedSingleBox(w)
+	})
 
-	idA := entA.ID()
-
-	w.RunSystem(&runOnceSystem{func(*cardinal.World) {
-		require.NoError(t, rt.fullRebuildFromECS(entriesFromECS(entA)))
+	w.RunFunc(func(*cardinal.World) {
+		require.NoError(t, rt.fullRebuildFromECS(h.entries(idA)))
 
 		invalidDamping := boxBody()
 		invalidDamping.LinearDamping = math.NaN()
-		entA.Set(invalidDamping)
+		h.pb.Set(idA, invalidDamping)
 
 		for range 3 {
-			require.Error(t, rt.reconcileFromECS(entriesFromECS(entA)),
+			require.Error(t, rt.reconcileFromECS(h.entries(idA)),
 				"reconcile should fail each tick while damping is NaN")
 			rt.stepWorld()
-			rt.writeback(slices.Values([]cardinal.Entity{entA}))
-			require.InDelta(t, 0, entA.Get[component.Transform2D]().Position.Y, 1e-9,
+			rt.writeback(h.bodies)
+			require.InDelta(t, 0, h.t.MustGet(idA).Position.Y, 1e-9,
 				"A's ECS transform must stay frozen while reconcile fails")
-			require.Equal(t, component.Velocity2D{}, entA.Get[component.Velocity2D](),
+			require.Equal(t, component.Velocity2D{}, *h.v.MustGet(idA),
 				"A's ECS velocity must stay frozen while reconcile fails")
 		}
 
@@ -294,17 +295,17 @@ func TestReconcileFailureFreezesECSWhileBodyFalls(t *testing.T) {
 		_, failed := rt.reconcileFailed[idA]
 		require.True(t, failed, "A should still be in reconcileFailed while damping is invalid")
 
-		entA.Set(boxBody())
-		require.NoError(t, rt.reconcileFromECS(entriesFromECS(entA)),
+		h.pb.Set(idA, boxBody())
+		require.NoError(t, rt.reconcileFromECS(h.entries(idA)),
 			"reconcile should succeed once damping is repaired")
 		rt.stepWorld()
-		rt.writeback(slices.Values([]cardinal.Entity{entA}))
+		rt.writeback(h.bodies)
 
-		ecsY := entA.Get[component.Transform2D]().Position.Y
+		ecsY := h.t.MustGet(idA).Position.Y
 		require.InDelta(t, bodyY, ecsY, 0.5,
 			"A's ECS transform should jump to the fallen Box2D position after repair")
 		require.Empty(t, rt.reconcileFailed, "reconcileFailed should be empty after a successful reconcile")
-	}})
+	})
 }
 
 // TestReconcileFailureRetainsInvalidMotion covers an invalid pending motion edit: a NaN Transform
@@ -315,44 +316,46 @@ func TestReconcileFailureRetainsInvalidMotion(t *testing.T) {
 	gravity := component.Vec2{X: 0, Y: -10}
 	rt := NewRuntime(gravity, defaultFixedDT, defaultSubStepCount, 0)
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
-		registerPhysicsWorld(w)
+	var h physicsTestHandles
+
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
+		h = registerPhysicsWorld(w)
 	})
 
-	var entA cardinal.Entity
+	var idA cardinal.EntityID
 
-	w.RunSystem(&runOnceSystem{func(w *cardinal.World) {
-		entA = seedSingleBox(w)
-	}})
+	w.RunFunc(func(w *cardinal.World) {
+		idA = h.seedSingleBox(w)
+	})
 
-	w.RunSystem(&runOnceSystem{func(*cardinal.World) {
-		require.NoError(t, rt.fullRebuildFromECS(entriesFromECS(entA)))
+	w.RunFunc(func(*cardinal.World) {
+		require.NoError(t, rt.fullRebuildFromECS(h.entries(idA)))
 
-		entA.Set(component.Transform2D{Position: component.Vec2{X: math.NaN(), Y: 0}})
+		h.t.Set(idA, component.Transform2D{Position: component.Vec2{X: math.NaN(), Y: 0}})
 
-		require.Error(t, rt.reconcileFromECS(entriesFromECS(entA)),
+		require.Error(t, rt.reconcileFromECS(h.entries(idA)),
 			"reconcile should fail while transform is NaN")
 		rt.stepWorld()
-		rt.writeback(slices.Values([]cardinal.Entity{entA}))
+		rt.writeback(h.bodies)
 
-		require.True(t, math.IsNaN(entA.Get[component.Transform2D]().Position.X),
+		require.True(t, math.IsNaN(h.t.MustGet(idA).Position.X),
 			"A's NaN transform must stay in ECS while reconcile fails")
-		_, failed := rt.reconcileFailed[entA.ID()]
+		_, failed := rt.reconcileFailed[idA]
 		require.True(t, failed, "A should be in reconcileFailed while transform is invalid")
 
-		require.Less(t, rt.world.BodyPosition(rt.bodies[entA.ID()].bodyID).Y, 0.0,
+		require.Less(t, rt.world.BodyPosition(rt.bodies[idA].bodyID).Y, 0.0,
 			"A's Box2D body should keep falling under gravity")
 
-		entA.Set(component.Transform2D{Position: component.Vec2{}})
-		require.NoError(t, rt.reconcileFromECS(entriesFromECS(entA)),
+		h.t.Set(idA, component.Transform2D{Position: component.Vec2{}})
+		require.NoError(t, rt.reconcileFromECS(h.entries(idA)),
 			"reconcile should succeed once transform is repaired")
 		rt.stepWorld()
-		rt.writeback(slices.Values([]cardinal.Entity{entA}))
+		rt.writeback(h.bodies)
 
-		require.False(t, math.IsNaN(entA.Get[component.Transform2D]().Position.X),
+		require.False(t, math.IsNaN(h.t.MustGet(idA).Position.X),
 			"A's ECS transform should be finite after repair")
 		require.Empty(t, rt.reconcileFailed, "reconcileFailed should be empty after a successful reconcile")
-	}})
+	})
 }
 
 // TestReconcileFailedClearedByRebuildAndReset covers the failure-set lifecycle contracts: both
@@ -363,46 +366,48 @@ func TestReconcileFailedClearedByRebuildAndReset(t *testing.T) {
 	gravity := component.Vec2{X: 0, Y: -10}
 	rt := NewRuntime(gravity, defaultFixedDT, defaultSubStepCount, 0)
 
-	w := cardinal.NewTestWorld(t, func(w *cardinal.World) {
-		registerPhysicsWorld(w)
+	var h physicsTestHandles
+
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
+		h = registerPhysicsWorld(w)
 	})
 
-	var entA cardinal.Entity
+	var idA cardinal.EntityID
 
-	w.RunSystem(&runOnceSystem{func(w *cardinal.World) {
-		entA = seedSingleBox(w)
-	}})
+	w.RunFunc(func(w *cardinal.World) {
+		idA = h.seedSingleBox(w)
+	})
 
-	w.RunSystem(&runOnceSystem{func(*cardinal.World) {
-		require.NoError(t, rt.fullRebuildFromECS(entriesFromECS(entA)))
-		entA.Set(component.NewPhysicsBody2D(component.BodyTypeDynamic))
-		require.Error(t, rt.reconcileFromECS(entriesFromECS(entA)))
-		_, failed := rt.reconcileFailed[entA.ID()]
+	w.RunFunc(func(*cardinal.World) {
+		require.NoError(t, rt.fullRebuildFromECS(h.entries(idA)))
+		h.pb.Set(idA, component.NewPhysicsBody2D(component.BodyTypeDynamic))
+		require.Error(t, rt.reconcileFromECS(h.entries(idA)))
+		_, failed := rt.reconcileFailed[idA]
 		require.True(t, failed, "A should be in reconcileFailed after the failed reconcile")
 
-		entA.Set(boxBody())
-		require.NoError(t, rt.fullRebuildFromECS(entriesFromECS(entA)))
+		h.pb.Set(idA, boxBody())
+		require.NoError(t, rt.fullRebuildFromECS(h.entries(idA)))
 		require.Empty(t, rt.reconcileFailed, "reconcileFailed should be cleared by fullRebuildFromECS")
 		rt.stepWorld()
-		rt.writeback(slices.Values([]cardinal.Entity{entA}))
-		require.Less(t, entA.Get[component.Transform2D]().Position.Y, 0.0,
+		rt.writeback(h.bodies)
+		require.Less(t, h.t.MustGet(idA).Position.Y, 0.0,
 			"writeback should resume after rebuild (A falls under gravity)")
 
-		entA.Set(component.NewPhysicsBody2D(component.BodyTypeDynamic))
-		require.Error(t, rt.reconcileFromECS(entriesFromECS(entA)))
-		_, failed = rt.reconcileFailed[entA.ID()]
+		h.pb.Set(idA, component.NewPhysicsBody2D(component.BodyTypeDynamic))
+		require.Error(t, rt.reconcileFromECS(h.entries(idA)))
+		_, failed = rt.reconcileFailed[idA]
 		require.True(t, failed, "A should be in reconcileFailed again after the second failure")
 		rt.Reset()
 		require.Empty(t, rt.reconcileFailed, "reconcileFailed should be cleared by Reset")
 
-		entA.Set(boxBody())
-		require.NoError(t, rt.fullRebuildFromECS(entriesFromECS(entA)))
+		h.pb.Set(idA, boxBody())
+		require.NoError(t, rt.fullRebuildFromECS(h.entries(idA)))
 		require.Empty(t, rt.reconcileFailed, "reconcileFailed should stay empty after the fresh rebuild")
 		rt.stepWorld()
-		rt.writeback(slices.Values([]cardinal.Entity{entA}))
-		require.Less(t, entA.Get[component.Transform2D]().Position.Y, 0.0,
+		rt.writeback(h.bodies)
+		require.Less(t, h.t.MustGet(idA).Position.Y, 0.0,
 			"writeback should resume after Reset + rebuild (A falls under gravity)")
-	}})
+	})
 }
 
 // TestReconcileFailedRetainedOnDuplicateIDReturn verifies that a duplicate-ID early return does
@@ -583,9 +588,9 @@ func TestManualAndStaticTransitionRestoreDriftedPose(t *testing.T) {
 func TestClassifyShapeDiff(t *testing.T) {
 	t.Parallel()
 
-	base := immutable.SliceOf(boxShape)
+	base := shapeSlice{boxShape}
 
-	t.Run("shared storage fast path", func(t *testing.T) {
+	t.Run("same slice", func(t *testing.T) {
 		t.Parallel()
 		assert.Equal(t, shapesUnchanged, classifyShapeDiff(base, base))
 	})
@@ -593,7 +598,7 @@ func TestClassifyShapeDiff(t *testing.T) {
 	t.Run("distinct equal copy", func(t *testing.T) {
 		t.Parallel()
 
-		other := immutable.SliceOf(boxShape)
+		other := shapeSlice{boxShape}
 		assert.Equal(t, shapesUnchanged, classifyShapeDiff(base, other))
 	})
 
@@ -604,7 +609,7 @@ func TestClassifyShapeDiff(t *testing.T) {
 		mutated.Friction = 0.9
 		mutated.Restitution = 0.5
 		mutated.CategoryBits = 4
-		other := immutable.SliceOf(mutated)
+		other := shapeSlice{mutated}
 		assert.Equal(t, shapesMutableOnly, classifyShapeDiff(base, other))
 	})
 
@@ -613,15 +618,45 @@ func TestClassifyShapeDiff(t *testing.T) {
 
 		resized := boxShape
 		resized.HalfExtents = component.Vec2{X: 1.5, Y: 0.5}
-		other := immutable.SliceOf(resized)
+		other := shapeSlice{resized}
 		assert.Equal(t, shapesStructural, classifyShapeDiff(base, other))
+	})
+
+	t.Run("structural change after mutable change", func(t *testing.T) {
+		t.Parallel()
+
+		mutated := boxShape
+		mutated.Friction = 0.9
+		resized := boxShape
+		resized.HalfExtents = component.Vec2{X: 1.5, Y: 0.5}
+		assert.Equal(t, shapesStructural,
+			classifyShapeDiff(shapeSlice{boxShape, boxShape}, shapeSlice{mutated, resized}))
 	})
 
 	t.Run("length change", func(t *testing.T) {
 		t.Parallel()
 
-		two := immutable.SliceOf(boxShape, boxShape)
+		two := shapeSlice{boxShape, boxShape}
 		assert.Equal(t, shapesStructural, classifyShapeDiff(base, two))
+	})
+
+	t.Run("shadow detects in-place edits to live shapes", func(t *testing.T) {
+		t.Parallel()
+
+		chain := component.ColliderShape{
+			ShapeType:   component.ShapeTypeStaticChain,
+			ChainPoints: []component.Vec2{{X: 0, Y: 0}, {X: 1, Y: 0}, {X: 2, Y: 1}},
+		}
+		live := component.NewPhysicsBody2D(component.BodyTypeStatic, boxShape, chain)
+		shadow := newShadowState(component.Transform2D{}, component.Velocity2D{}, live)
+
+		live.Shapes[0].Friction = 0.9
+		assert.Equal(t, shapesMutableOnly, classifyShapeDiff(shadow.physicsBody.Shapes, live.Shapes),
+			"an in-place friction edit must not reach the shadow")
+
+		live.Shapes[1].ChainPoints[2] = component.Vec2{X: 2, Y: 2}
+		assert.Equal(t, shapesStructural, classifyShapeDiff(shadow.physicsBody.Shapes, live.Shapes),
+			"an in-place chain point edit must not reach the shadow")
 	})
 }
 

@@ -119,9 +119,23 @@ func (rt *Runtime) reconcileOneEntry(e physicsEntry) error {
 		return fmt.Errorf("physics2d: entity %v: %w", e.entityID, err)
 	}
 
-	tb.shadow = newShadowState(e.transform, e.velocity, e.physicsBody)
+	tb.shadow = refreshShadowState(tb.shadow, e, sDiff)
 
 	return nil
+}
+
+// refreshShadowState records e as the state now applied to Box2D. When the shapes did not change,
+// the shadow keeps its existing deep copy of them instead of cloning the live slice again: a body
+// moved by gameplay every tick (BodyTypeManual) would otherwise re-clone its shapes every tick.
+func refreshShadowState(prev shadowState, e physicsEntry, sDiff shapeDiff) shadowState {
+	if sDiff != shapesUnchanged {
+		return newShadowState(e.transform, e.velocity, e.physicsBody)
+	}
+
+	pb := e.physicsBody
+	pb.Shapes = prev.physicsBody.Shapes
+
+	return shadowState{transform: e.transform, velocity: e.velocity, physicsBody: pb}
 }
 
 // reconcileExistingBody applies validated component diffs to tb's live Box2D body.
@@ -237,8 +251,10 @@ func (rt *Runtime) applyMutableShapeFixtures(tb *trackedBody, prev, live shapeSl
 
 	var densityTouched bool
 
-	for i, sh := range live.All() {
-		prevShape := prev.At(i)
+	for i := range live {
+		sh := &live[i]
+		prevShape := &prev[i]
+
 		if colliderShapeMutableFieldsEqual(prevShape, sh) {
 			continue
 		}

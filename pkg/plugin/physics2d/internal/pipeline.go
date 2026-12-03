@@ -5,40 +5,65 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
+	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/event"
 	"github.com/rotisserie/eris"
 )
 
-// physicsBodyRow matches entities that participate in 2D physics (ECS authoritative).
-type physicsBodyRow struct {
-	Transform   component.Transform2D
-	Velocity    component.Velocity2D
-	PhysicsBody component.PhysicsBody2D
+// Handles carries the registered Cardinal component and system-event handles the physics systems
+// use. Plugin.Register builds it once, so the systems never look a type up by name per tick.
+type Handles struct {
+	Transform      cardinal.Component[component.Transform2D]
+	Velocity       cardinal.Component[component.Velocity2D]
+	Body           cardinal.Component[component.PhysicsBody2D]
+	SingletonTag   cardinal.Component[component.PhysicsSingletonTag]
+	ActiveContacts cardinal.Component[component.ActiveContacts]
+
+	ContactBegin cardinal.SystemEvent[event.ContactBeginEvent]
+	ContactEnd   cardinal.SystemEvent[event.ContactEndEvent]
+	TriggerBegin cardinal.SystemEvent[event.TriggerBeginEvent]
+	TriggerEnd   cardinal.SystemEvent[event.TriggerEndEvent]
 }
 
-// physicsSingletonRow is the exact archetype of the plugin singleton (ActiveContacts).
-type physicsSingletonRow struct {
-	Tag            component.PhysicsSingletonTag
-	ActiveContacts component.ActiveContacts
+// bodyQuery matches entities that participate in 2D physics (ECS authoritative).
+type bodyQuery = cardinal.TripleQuery[component.Transform2D, component.Velocity2D, component.PhysicsBody2D]
+
+// singletonQuery matches the plugin singleton (ActiveContacts) exactly.
+type singletonQuery = cardinal.PairQuery[component.PhysicsSingletonTag, component.ActiveContacts]
+
+// systemQueries holds the queries both physics systems build once from Handles.
+type systemQueries struct {
+	handles   Handles
+	bodies    bodyQuery
+	singleton singletonQuery
+}
+
+func newSystemQueries(h Handles) systemQueries {
+	return systemQueries{
+		handles:   h,
+		bodies:    cardinal.Query3(h.Transform, h.Velocity, h.Body),
+		singleton: cardinal.Query2(h.SingletonTag, h.ActiveContacts).Exact(),
+	}
 }
 
 // InitSystem runs once at world init: ensures the plugin singleton exists and builds the Box2D
 // world from current ECS entities.
 type InitSystem struct {
 	rt *Runtime
+	q  systemQueries
 }
 
-// NewInitSystem returns the Init-phase system bound to rt.
-func NewInitSystem(rt *Runtime) *InitSystem {
-	return &InitSystem{rt: rt}
+// NewInitSystem returns the Init-phase system bound to rt and h.
+func NewInitSystem(rt *Runtime, h Handles) *InitSystem {
+	return &InitSystem{rt: rt, q: newSystemQueries(h)}
 }
 
 // Run creates the singleton entity (if absent) and rebuilds the Box2D world from ECS.
 func (s *InitSystem) Run(w *cardinal.World) {
 	rt := s.rt
 
-	ensurePhysicsSingleton(w.Exact[physicsSingletonRow]())
+	s.q.ensurePhysicsSingleton(w)
 
-	entries := rt.gatherEntries(w.Contains[physicsBodyRow]())
+	entries := rt.gatherEntries(s.q.bodies)
 	if err := rt.fullRebuildFromECS(entries); err != nil {
 		panic(eris.Wrap(err, "physics2d: fullRebuildFromECS failed"))
 	}
@@ -49,12 +74,23 @@ func (s *InitSystem) Run(w *cardinal.World) {
 // Combining all three phases into one system guarantees the scheduler cannot interleave game
 // logic between them, while contact/trigger system events stay visible for the rest of the tick.
 type PipelineSystem struct {
-	rt *Runtime
+	rt      *Runtime
+	q       systemQueries
+	emitter contactEmitter
 }
 
-// NewPipelineSystem returns the atomic PreUpdate physics pipeline bound to rt.
-func NewPipelineSystem(rt *Runtime) *PipelineSystem {
-	return &PipelineSystem{rt: rt}
+// NewPipelineSystem returns the atomic PreUpdate physics pipeline bound to rt and h.
+func NewPipelineSystem(rt *Runtime, h Handles) *PipelineSystem {
+	return &PipelineSystem{
+		rt: rt,
+		q:  newSystemQueries(h),
+		emitter: contactEmitter{
+			contactBegin: h.ContactBegin,
+			contactEnd:   h.ContactEnd,
+			triggerBegin: h.TriggerBegin,
+			triggerEnd:   h.TriggerEnd,
+		},
+	}
 }
 
 // Run reconciles ECS into Box2D (or rebuilds after Reset), steps the simulation, flushes contact
@@ -62,9 +98,8 @@ func NewPipelineSystem(rt *Runtime) *PipelineSystem {
 func (s *PipelineSystem) Run(w *cardinal.World) {
 	rt := s.rt
 
-	singleton := ensurePhysicsSingleton(w.Exact[physicsSingletonRow]())
-	bodies := w.Contains[physicsBodyRow]()
-	entries := rt.gatherEntries(bodies)
+	activeContacts := s.q.ensurePhysicsSingleton(w)
+	entries := rt.gatherEntries(s.q.bodies)
 
 	if rt.world == nil {
 		if err := rt.fullRebuildFromECS(entries); err != nil {
@@ -78,17 +113,18 @@ func (s *PipelineSystem) Run(w *cardinal.World) {
 		w.Logger().Error().Err(err).Msg("physics2d: reconcileFromECS failed")
 	}
 
-	rt.stepAndFlush(w, singleton)
-	rt.writeback(bodies.Iter())
+	rt.stepAndFlush(&s.emitter, activeContacts)
+	rt.writeback(s.q.bodies)
 }
 
-// ensurePhysicsSingleton returns the plugin singleton entity, creating it if absent. Called from
-// both Init and PreUpdate so snapshot restore (which may overwrite ECS after Init) still has
-// persisted ActiveContacts storage before the first physics step.
-func ensurePhysicsSingleton(singleton cardinal.Search) cardinal.Entity {
-	ent, err := singleton.Iter().Single()
+// ensurePhysicsSingleton returns the plugin singleton's ActiveContacts, creating the entity if
+// absent. Called from both Init and PreUpdate so snapshot restore (which may overwrite ECS after
+// Init) still has persisted ActiveContacts storage before the first physics step. The pointer is
+// valid only until the next structural ECS change, so callers fetch it fresh each Run.
+func (q systemQueries) ensurePhysicsSingleton(w *cardinal.World) *component.ActiveContacts {
+	_, _, ac, err := q.singleton.Single()
 	if err == nil {
-		return ent
+		return ac
 	}
 
 	if errors.Is(err, cardinal.ErrSingleMultipleResult) {
@@ -96,24 +132,31 @@ func ensurePhysicsSingleton(singleton cardinal.Search) cardinal.Entity {
 	}
 
 	if !errors.Is(err, cardinal.ErrSingleNoResult) {
-		panic(eris.Wrap(err, "physics2d: singleton.Iter().Single()"))
+		panic(eris.Wrap(err, "physics2d: singleton.Single()"))
 	}
 
-	return singleton.Create()
+	eid := w.Create()
+	q.handles.SingletonTag.Set(eid, component.PhysicsSingletonTag{})
+
+	return q.handles.ActiveContacts.Set(eid, component.ActiveContacts{})
 }
 
-// gatherEntries collects physics archetype rows into rt.entriesScratch so rebuild and reconcile
-// reuse one buffer without reallocating each tick, clearing the unused tail so destroyed entities'
-// component memory is not pinned past this tick.
-func (rt *Runtime) gatherEntries(bodies cardinal.Search) []physicsEntry {
+// gatherEntries collects physics entities into rt.entriesScratch so rebuild and reconcile reuse one
+// buffer without reallocating each tick, clearing the unused tail so destroyed entities' component
+// memory is not pinned past this tick.
+//
+// Each entry is a value copy of the components, but PhysicsBody2D.Shapes still shares its backing
+// array with ECS storage. Entries are read-only and live for this tick only; the shadow takes its
+// own deep copy (newShadowState).
+func (rt *Runtime) gatherEntries(bodies bodyQuery) []physicsEntry {
 	entries := rt.entriesScratch[:0]
 
-	for row := range bodies.Iter() {
+	for eid, row := range bodies.All() {
 		entries = append(entries, physicsEntry{
-			entityID:    row.ID(),
-			transform:   row.Get[component.Transform2D](),
-			velocity:    row.Get[component.Velocity2D](),
-			physicsBody: row.Get[component.PhysicsBody2D](),
+			entityID:    eid,
+			transform:   *row.A,
+			velocity:    *row.B,
+			physicsBody: *row.C,
 		})
 	}
 

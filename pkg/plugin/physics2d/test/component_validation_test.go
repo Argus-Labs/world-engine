@@ -5,7 +5,6 @@ import (
 	"math"
 	"testing"
 
-	"github.com/argus-labs/world-engine/pkg/immutable"
 	physics "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
 	phycomp "github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 	"github.com/stretchr/testify/require"
@@ -101,15 +100,15 @@ func TestValidate_ColliderShape(t *testing.T) {
 		), ""},
 		{"valid_chain", phycomp.ColliderShape{
 			ShapeType:    phycomp.ShapeTypeStaticChain,
-			ChainPoints:  immutable.SliceOf(phycomp.Vec2{X: 0, Y: 0}, phycomp.Vec2{X: 5, Y: 1}),
+			ChainPoints:  []phycomp.Vec2{{X: 0, Y: 0}, {X: 5, Y: 1}},
 			CategoryBits: 0xFFFF, MaskBits: 0xFFFF,
 		}, ""},
 		{"valid_chain_loop", phycomp.ColliderShape{
 			ShapeType: phycomp.ShapeTypeStaticChainLoop,
-			ChainPoints: immutable.SliceOf(
-				phycomp.Vec2{X: 0, Y: 0}, phycomp.Vec2{X: 5, Y: 0},
-				phycomp.Vec2{X: 5, Y: 5}, phycomp.Vec2{X: 0, Y: 5},
-			),
+			ChainPoints: []phycomp.Vec2{
+				{X: 0, Y: 0}, {X: 5, Y: 0},
+				{X: 5, Y: 5}, {X: 0, Y: 5},
+			},
 			CategoryBits: 0xFFFF, MaskBits: 0xFFFF,
 		}, ""},
 		{"valid_edge", phycomp.ColliderShape{
@@ -138,7 +137,7 @@ func TestValidate_ColliderShape(t *testing.T) {
 		), "vertices[1]"},
 		{"inf_chain_point", phycomp.ColliderShape{
 			ShapeType:   phycomp.ShapeTypeStaticChain,
-			ChainPoints: immutable.SliceOf(phycomp.Vec2{X: 0, Y: 0}, phycomp.Vec2{X: 0, Y: math.Inf(1)}),
+			ChainPoints: []phycomp.Vec2{{X: 0, Y: 0}, {X: 0, Y: math.Inf(1)}},
 		}, "chain_points[1]"},
 		{"nan_edge_vertex", phycomp.ColliderShape{
 			ShapeType:    phycomp.ShapeTypeEdge,
@@ -221,7 +220,7 @@ func TestValidate_PhysicsBody2D(t *testing.T) {
 		{"zero_damping", validBody(func(p *phycomp.PhysicsBody2D) { p.LinearDamping = 0; p.AngularDamping = 0 }), nil},
 		{"no_shapes", phycomp.PhysicsBody2D{BodyType: phycomp.BodyTypeDynamic}, []string{"shapes"}},
 		{"invalid_body_type", phycomp.PhysicsBody2D{
-			BodyType: 99, Shapes: immutable.SliceOf(circleColliderShapes()...),
+			BodyType: 99, Shapes: circleColliderShapes(),
 		}, []string{"body_type"}},
 		{"nan_linear_damping", validBody(func(p *phycomp.PhysicsBody2D) { p.LinearDamping = math.NaN() }),
 			[]string{"linear_damping"}},
@@ -276,10 +275,10 @@ func TestNewPhysicsBody2D_Defaults(t *testing.T) {
 	require.False(t, pb.FixedRotation)
 	require.InDelta(t, 0.0, pb.LinearDamping, 1e-12)
 	require.InDelta(t, 0.0, pb.AngularDamping, 1e-12)
-	require.Equal(t, 1, pb.Shapes.Len())
+	require.Len(t, pb.Shapes, 1)
 
 	multi := physics.NewPhysicsBody2D(physics.BodyTypeStatic, circleColliderShapes()[0], boxColliderShapes(1, 1)[0])
-	require.Equal(t, 2, multi.Shapes.Len())
+	require.Len(t, multi.Shapes, 2)
 }
 
 func TestUnmarshalPhysicsBody2D_MissingFieldsGetDefaults(t *testing.T) {
@@ -350,8 +349,8 @@ func TestUnmarshalPhysicsBody2D_FullPayload(t *testing.T) {
 	require.False(t, pb.SleepingAllowed)
 	require.True(t, pb.Bullet)
 	require.True(t, pb.FixedRotation)
-	require.Equal(t, 1, pb.Shapes.Len())
-	require.InDelta(t, 2.0, pb.Shapes.At(0).Density, 1e-12)
+	require.Len(t, pb.Shapes, 1)
+	require.InDelta(t, 2.0, pb.Shapes[0].Density, 1e-12)
 }
 
 func TestPhysicsBody2D_ChainPointsJSONRoundTrips(t *testing.T) {
@@ -364,15 +363,15 @@ func TestPhysicsBody2D_ChainPointsJSONRoundTrips(t *testing.T) {
 
 	var pb phycomp.PhysicsBody2D
 	require.NoError(t, json.Unmarshal([]byte(data), &pb))
-	require.Equal(t, 1, pb.Shapes.Len())
+	require.Len(t, pb.Shapes, 1)
 
-	shape := pb.Shapes.At(0)
+	shape := pb.Shapes[0]
 	require.Equal(t, phycomp.ShapeTypeStaticChain, shape.ShapeType)
-	require.Equal(t, immutable.SliceOf(
-		phycomp.Vec2{X: 0, Y: 0},
-		phycomp.Vec2{X: 1, Y: 0},
-		phycomp.Vec2{X: 2, Y: 1},
-	), shape.ChainPoints)
+	require.Equal(t, []phycomp.Vec2{
+		{X: 0, Y: 0},
+		{X: 1, Y: 0},
+		{X: 2, Y: 1},
+	}, shape.ChainPoints)
 
 	out, err := json.Marshal(pb)
 	require.NoError(t, err)

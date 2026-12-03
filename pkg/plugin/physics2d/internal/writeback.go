@@ -2,13 +2,12 @@ package internal
 
 import (
 	"github.com/argus-labs/world-engine/pkg/box2d"
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 )
 
 // writeback reads post-step positions, rotations, velocities, and awake state from Box2D and
-// writes them into ECS Transform2D, Velocity2D, and PhysicsBody2D, updating each tracked body's
-// shadow so the next reconcile sees no diff.
+// writes them in place into ECS Transform2D, Velocity2D, and PhysicsBody2D, updating each tracked
+// body's shadow so the next reconcile sees no diff.
 //
 // Iteration is driven by entities (ECS iteration order), never by Go maps, so write order is
 // deterministic. Writeback applies to dynamic and kinematic bodies only: static bodies never move
@@ -18,14 +17,12 @@ import (
 // Awake is mirrored back on change so the component tracks solver sleep state instead of freezing
 // at its creation value. Disabled bodies are skipped because IsBodyAwake reads false for them due
 // to disablement rather than sleep.
-func (rt *Runtime) writeback(entities func(yield func(cardinal.Entity) bool)) {
+func (rt *Runtime) writeback(bodies bodyQuery) {
 	if rt.world == nil {
 		return
 	}
 
-	for entity := range entities {
-		id := entity.ID()
-
+	for id, row := range bodies.All() {
 		tb, ok := rt.bodies[id]
 		if !ok {
 			continue
@@ -35,7 +32,7 @@ func (rt *Runtime) writeback(entities func(yield func(cardinal.Entity) bool)) {
 			continue
 		}
 
-		pb := entity.Get[component.PhysicsBody2D]()
+		pb := row.C
 		if pb.BodyType == component.BodyTypeStatic || pb.BodyType == component.BodyTypeManual {
 			continue
 		}
@@ -56,12 +53,11 @@ func (rt *Runtime) writeback(entities func(yield func(cardinal.Entity) bool)) {
 			Angular: av,
 		}
 
-		entity.Set(t)
-		entity.Set(v)
+		*row.A = t
+		*row.B = v
 
 		if pb.Active && pb.Awake != awake {
 			pb.Awake = awake
-			entity.Set(pb)
 		}
 
 		tb.shadow.transform = t

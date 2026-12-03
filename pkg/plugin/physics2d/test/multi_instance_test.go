@@ -13,19 +13,11 @@ import (
 
 func spawnBallAndFloor(w *cardinal.World, x float64, ballID *cardinal.EntityID) {
 	w.RegisterSystem(funcSystem(func(w *cardinal.World) {
-		floor := w.Create[spawnArchetype]()
-		floor.Set(harnessTag{Role: "floor"})
-		floor.Set(physics.Transform2D{Position: physics.Vec2{X: x, Y: 0}})
-		floor.Set(physics.Velocity2D{})
-		floor.Set(newRigid(physics.BodyTypeStatic, boxColliderShapes(10, 0.5)...))
+		spawnBody(w, "floor", physics.Transform2D{Position: physics.Vec2{X: x, Y: 0}}, physics.Velocity2D{},
+			newRigid(physics.BodyTypeStatic, boxColliderShapes(10, 0.5)...))
 
-		ball := w.Create[spawnArchetype]()
-		ball.Set(harnessTag{Role: "ball"})
-		ball.Set(physics.Transform2D{Position: physics.Vec2{X: x, Y: 5}})
-		ball.Set(physics.Velocity2D{})
-		ball.Set(newRigid(physics.BodyTypeDynamic, circleColliderShapes()...))
-
-		*ballID = ball.ID()
+		*ballID = spawnBody(w, "ball", physics.Transform2D{Position: physics.Vec2{X: x, Y: 5}}, physics.Velocity2D{},
+			newRigid(physics.BodyTypeDynamic, circleColliderShapes()...))
 	}), cardinal.WithPhase(cardinal.Init))
 }
 
@@ -54,8 +46,8 @@ func TestMultiInstance_IndependentWorlds(t *testing.T) {
 	require.NotNil(t, pB.Engine(), "world B engine must exist")
 	require.NotSame(t, pA.Engine(), pB.Engine(), "each plugin must own a distinct Box2D world")
 
-	yA := wA.Entity(ballA).Get[physics.Transform2D]().Position.Y
-	yB := wB.Entity(ballB).Get[physics.Transform2D]().Position.Y
+	yA := wA.Component[physics.Transform2D]().MustGet(ballA).Position.Y
+	yB := wB.Component[physics.Transform2D]().MustGet(ballB).Position.Y
 
 	require.Less(t, yA, 4.0, "world A ball must fall under gravity")
 	require.InDelta(t, 5.0, yB, 1e-9, "world B ball must not move in zero gravity")
@@ -78,7 +70,7 @@ func TestMultiInstance_IndependentWorlds(t *testing.T) {
 	require.NotNil(t, pB.Engine(), "world B engine unaffected by world A Reset")
 
 	tickN(t, wB, 30)
-	require.InDelta(t, 5.0, wB.Entity(ballB).Get[physics.Transform2D]().Position.Y, 1e-9,
+	require.InDelta(t, 5.0, wB.Component[physics.Transform2D]().MustGet(ballB).Position.Y, 1e-9,
 		"world B still simulates cleanly after world A Reset")
 
 	// World A rebuilds from ECS on its next tick.

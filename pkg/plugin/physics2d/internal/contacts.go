@@ -6,7 +6,6 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/box2d"
 	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/event"
 )
@@ -36,8 +35,8 @@ type contactEvent struct {
 	pointValid  bool
 }
 
-// stepAndFlush advances Box2D by one tick, emits contact/trigger system events directly onto w,
-// and writes ActiveContacts back to singleton when modified.
+// stepAndFlush advances Box2D by one tick, emits contact/trigger system events through em, and
+// writes ActiveContacts back to the singleton's component (ac) when modified.
 //
 // On the first step after a rebuild (needsRebuildDiff is true), activeContacts is loaded from the
 // persisted ECS singleton, bodies in that baseline are woken in sorted EntityID order, and the
@@ -47,13 +46,13 @@ type contactEvent struct {
 // [sorted pendingEndEvents, contact begins, contact ends, sensor begins, sensor ends].
 // After flushing step events, sustained overlaps are refreshed from live contacts so filter bits
 // stay aligned if filters change while a pair remains touching.
-func (rt *Runtime) stepAndFlush(w *cardinal.World, singleton cardinal.Entity) {
+func (rt *Runtime) stepAndFlush(em *contactEmitter, ac *component.ActiveContacts) {
 	if rt.world == nil {
 		return
 	}
 
 	if rt.needsRebuildDiff {
-		rt.loadActiveContactsFromComponent(singleton.Get[component.ActiveContacts]())
+		rt.loadActiveContactsFromComponent(ac)
 		// The post-rebuild diff re-derives every ended pair from the persisted baseline, so drop
 		// any ends synthesized during reconcile before this first step.
 		rt.pendingEndEvents = rt.pendingEndEvents[:0]
@@ -61,20 +60,20 @@ func (rt *Runtime) stepAndFlush(w *cardinal.World, singleton cardinal.Entity) {
 
 	rebuildDiff := rt.stepWorld()
 	if rebuildDiff {
-		if rt.diffActiveContactsAfterRebuild(w) {
-			singleton.Set(rt.activeContactsToComponent())
+		if rt.diffActiveContactsAfterRebuild(em) {
+			*ac = rt.activeContactsToComponent()
 		}
 
 		return
 	}
 
-	dirty := rt.flushStepContacts(w)
+	dirty := rt.flushStepContacts(em)
 	if rt.refreshActiveContactsFromLive() {
 		dirty = true
 	}
 
 	if dirty {
-		singleton.Set(rt.activeContactsToComponent())
+		*ac = rt.activeContactsToComponent()
 	}
 }
 
@@ -129,7 +128,7 @@ func (rt *Runtime) wakePersistedContactEntities() {
 // flushStepContacts emits synthesized reconcile ends followed directly by Box2D's contact and
 // sensor events in order [sorted pendingEndEvents, contact begins, contact ends, sensor begins,
 // sensor ends], updating rt.activeContacts as it goes. Reports whether activeContacts changed.
-func (rt *Runtime) flushStepContacts(w *cardinal.World) bool {
+func (rt *Runtime) flushStepContacts(em *contactEmitter) bool {
 	if rt.activeContacts == nil {
 		rt.activeContacts = make(map[contactPairKey]contactPairInfo)
 	}
@@ -144,7 +143,7 @@ func (rt *Runtime) flushStepContacts(w *cardinal.World) bool {
 		slices.SortFunc(rt.pendingEndEvents, compareContactEvent)
 
 		for _, ev := range rt.pendingEndEvents {
-			emitContactEvent(w, ev)
+			em.emit(ev)
 		}
 
 		rt.pendingEndEvents = rt.pendingEndEvents[:0]
@@ -163,7 +162,7 @@ func (rt *Runtime) flushStepContacts(w *cardinal.World) bool {
 			applyManifold(&ce, &cd.Manifold)
 		}
 
-		rt.recordAndEmit(w, ce)
+		rt.recordAndEmit(em, ce)
 
 		dirty = true
 	}
@@ -176,14 +175,14 @@ func (rt *Runtime) flushStepContacts(w *cardinal.World) bool {
 			continue
 		}
 
-		rt.recordAndEmit(w, rt.makeShapeContactEvent(contactLifecycleEnd, ev.ShapeIDA, ev.ShapeIDB))
+		rt.recordAndEmit(em, rt.makeShapeContactEvent(contactLifecycleEnd, ev.ShapeIDA, ev.ShapeIDB))
 
 		dirty = true
 	}
 
 	for i := range sensors.BeginEvents {
 		ev := &sensors.BeginEvents[i]
-		rt.recordAndEmit(w, rt.makeShapeContactEvent(contactLifecycleBegin, ev.SensorShapeID, ev.VisitorShapeID))
+		rt.recordAndEmit(em, rt.makeShapeContactEvent(contactLifecycleBegin, ev.SensorShapeID, ev.VisitorShapeID))
 
 		dirty = true
 	}
@@ -194,7 +193,7 @@ func (rt *Runtime) flushStepContacts(w *cardinal.World) bool {
 			continue
 		}
 
-		rt.recordAndEmit(w, rt.makeShapeContactEvent(contactLifecycleEnd, ev.SensorShapeID, ev.VisitorShapeID))
+		rt.recordAndEmit(em, rt.makeShapeContactEvent(contactLifecycleEnd, ev.SensorShapeID, ev.VisitorShapeID))
 
 		dirty = true
 	}
@@ -203,7 +202,7 @@ func (rt *Runtime) flushStepContacts(w *cardinal.World) bool {
 }
 
 // recordAndEmit updates activeContacts for ce and emits the corresponding Cardinal system event.
-func (rt *Runtime) recordAndEmit(w *cardinal.World, ce contactEvent) {
+func (rt *Runtime) recordAndEmit(em *contactEmitter, ce contactEvent) {
 	key := normalizeContactPairKey(ce.entityA, ce.shapeIndexA, ce.entityB, ce.shapeIndexB)
 	switch ce.kind {
 	case contactLifecycleBegin:
@@ -212,13 +211,13 @@ func (rt *Runtime) recordAndEmit(w *cardinal.World, ce contactEvent) {
 		delete(rt.activeContacts, key)
 	}
 
-	emitContactEvent(w, ce)
+	em.emit(ce)
 }
 
 // diffActiveContactsAfterRebuild walks the live contact list and diffs against the persisted
 // activeContacts map, emitting Begin for new overlaps and End for contacts that no longer exist.
 // Events are sorted for deterministic ordering. Reports whether activeContacts changed.
-func (rt *Runtime) diffActiveContactsAfterRebuild(w *cardinal.World) bool {
+func (rt *Runtime) diffActiveContactsAfterRebuild(em *contactEmitter) bool {
 	liveContacts := rt.liveContacts()
 	rt.gatherLiveContactsInto(liveContacts)
 
@@ -249,7 +248,7 @@ func (rt *Runtime) diffActiveContactsAfterRebuild(w *cardinal.World) bool {
 	slices.SortFunc(events, compareContactEvent)
 
 	for _, ev := range events {
-		emitContactEvent(w, ev)
+		em.emit(ev)
 	}
 
 	return dirty
@@ -274,9 +273,10 @@ func (rt *Runtime) pruneActiveContactsInvolvingEntity(entityID cardinal.EntityID
 
 // loadActiveContactsFromComponent populates the in-memory working map from the persisted ECS
 // component.
-func (rt *Runtime) loadActiveContactsFromComponent(ac component.ActiveContacts) {
-	rt.activeContacts = make(map[contactPairKey]contactPairInfo, ac.Pairs.Len())
-	for p := range ac.Pairs.Values() {
+func (rt *Runtime) loadActiveContactsFromComponent(ac *component.ActiveContacts) {
+	rt.activeContacts = make(map[contactPairKey]contactPairInfo, len(ac.Pairs))
+	for i := range ac.Pairs {
+		p := &ac.Pairs[i]
 		key := contactPairKey{
 			entityA:     p.EntityA,
 			shapeIndexA: p.ShapeIndexA,
@@ -330,7 +330,7 @@ func (rt *Runtime) activeContactsToComponent() component.ActiveContacts {
 		)
 	})
 
-	return component.ActiveContacts{Pairs: immutable.SliceOf(pairs...)}
+	return component.ActiveContacts{Pairs: pairs}
 }
 
 // gatherLiveContactsInto fills dst (cleared first) with the currently touching contact pairs by
@@ -614,8 +614,16 @@ func compareContactPairEndpoints(
 	return cmp.Compare(aSB, bSB)
 }
 
-// emitContactEvent emits one contact or trigger system event directly on w.
-func emitContactEvent(w *cardinal.World, ev contactEvent) {
+// contactEmitter emits contact and trigger events through the plugin's typed system-event handles.
+type contactEmitter struct {
+	contactBegin cardinal.SystemEvent[event.ContactBeginEvent]
+	contactEnd   cardinal.SystemEvent[event.ContactEndEvent]
+	triggerBegin cardinal.SystemEvent[event.TriggerBeginEvent]
+	triggerEnd   cardinal.SystemEvent[event.TriggerEndEvent]
+}
+
+// emit emits one contact or trigger system event.
+func (em *contactEmitter) emit(ev contactEvent) {
 	payload := event.ContactEventPayload{
 		FilterA:     ev.filterA,
 		FilterB:     ev.filterB,
@@ -631,9 +639,9 @@ func emitContactEvent(w *cardinal.World, ev contactEvent) {
 	if ev.isSensor {
 		switch ev.kind {
 		case contactLifecycleBegin:
-			w.EmitSystemEvent(event.TriggerBeginEvent{ContactEventPayload: payload})
+			em.triggerBegin.Emit(event.TriggerBeginEvent{ContactEventPayload: payload})
 		case contactLifecycleEnd:
-			w.EmitSystemEvent(event.TriggerEndEvent{ContactEventPayload: payload})
+			em.triggerEnd.Emit(event.TriggerEndEvent{ContactEventPayload: payload})
 		}
 
 		return
@@ -641,8 +649,8 @@ func emitContactEvent(w *cardinal.World, ev contactEvent) {
 
 	switch ev.kind {
 	case contactLifecycleBegin:
-		w.EmitSystemEvent(event.ContactBeginEvent{ContactEventPayload: payload})
+		em.contactBegin.Emit(event.ContactBeginEvent{ContactEventPayload: payload})
 	case contactLifecycleEnd:
-		w.EmitSystemEvent(event.ContactEndEvent{ContactEventPayload: payload})
+		em.contactEnd.Emit(event.ContactEndEvent{ContactEventPayload: payload})
 	}
 }

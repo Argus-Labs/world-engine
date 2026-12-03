@@ -98,7 +98,7 @@ func (rt *Runtime) createBodyWithCollider(e physicsEntry) error {
 
 // attachColliderFixtures attaches all pre-validated shapes in shapes to tb's body.
 func (rt *Runtime) attachColliderFixtures(tb *trackedBody, shapes shapeSlice) error {
-	for i, sh := range shapes.All() {
+	for i, sh := range shapes {
 		if err := rt.attachShape(tb, i, sh); err != nil {
 			return fmt.Errorf("shapes[%d]: %w", i, err)
 		}
@@ -198,8 +198,8 @@ func (rt *Runtime) attachShape(
 		tb.registerShape(shapeIndex, rt.world.CreatePolygonShape(bodyID, &def, &polygon))
 
 	case component.ShapeTypeStaticChain, component.ShapeTypeStaticChainLoop:
-		pts := make([]box2d.Vec2, 0, sh.ChainPoints.Len())
-		for p := range sh.ChainPoints.Values() {
+		pts := make([]box2d.Vec2, 0, len(sh.ChainPoints))
+		for _, p := range sh.ChainPoints {
 			v := shapePointToBodySpace(p, sh.LocalOffset, sh.LocalRotation)
 			pts = append(pts, box2d.Vec2{X: v.X, Y: v.Y})
 		}

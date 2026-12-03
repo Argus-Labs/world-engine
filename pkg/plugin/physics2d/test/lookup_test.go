@@ -15,29 +15,29 @@ func spawnTwoShapeBody(w *cardinal.World) *cardinal.EntityID {
 	entityID := new(cardinal.EntityID)
 
 	w.RegisterSystem(funcSystem(func(w *cardinal.World) {
-		row := w.Create[spawnArchetype]()
-		row.Set(harnessTag{Role: "lookup"})
-		row.Set(physics.Transform2D{Position: physics.Vec2{X: 1, Y: 2}})
-		row.Set(physics.Velocity2D{})
-		row.Set(newRigid(physics.BodyTypeStatic,
-			physics.ColliderShape{
-				ShapeType:    physics.ShapeTypeBox,
-				HalfExtents:  physics.Vec2{X: 0.5, Y: 0.5},
-				Density:      1,
-				CategoryBits: 0xFFFF,
-				MaskBits:     0xFFFF,
-			},
-			physics.ColliderShape{
-				ShapeType:    physics.ShapeTypeCircle,
-				Radius:       0.25,
-				Density:      1,
-				LocalOffset:  physics.Vec2{X: 1, Y: 0},
-				CategoryBits: 0xFFFF,
-				MaskBits:     0xFFFF,
-			},
-		))
-
-		*entityID = row.ID()
+		*entityID = spawnBody(
+			w,
+			"lookup",
+			physics.Transform2D{Position: physics.Vec2{X: 1, Y: 2}},
+			physics.Velocity2D{},
+			newRigid(physics.BodyTypeStatic,
+				physics.ColliderShape{
+					ShapeType:    physics.ShapeTypeBox,
+					HalfExtents:  physics.Vec2{X: 0.5, Y: 0.5},
+					Density:      1,
+					CategoryBits: 0xFFFF,
+					MaskBits:     0xFFFF,
+				},
+				physics.ColliderShape{
+					ShapeType:    physics.ShapeTypeCircle,
+					Radius:       0.25,
+					Density:      1,
+					LocalOffset:  physics.Vec2{X: 1, Y: 0},
+					CategoryBits: 0xFFFF,
+					MaskBits:     0xFFFF,
+				},
+			),
+		)
 	}), cardinal.WithPhase(cardinal.Init))
 
 	return entityID
@@ -94,7 +94,7 @@ func TestLookup_UnknownAndDestroyedEntity(t *testing.T) {
 	require.False(t, ok, "unknown entity has no shapes")
 	require.Nil(t, shapeIDs)
 
-	require.True(t, w.Entity(*entityID).Destroy(), "Destroy(lookup entity)")
+	require.True(t, w.Destroy(*entityID), "Destroy(lookup entity)")
 	tickN(t, w, 2)
 
 	_, ok = p.BodyID(*entityID)

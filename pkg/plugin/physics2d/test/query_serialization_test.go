@@ -16,16 +16,18 @@ func TestQuery_EmptyOverlapMarshalsAsEmptyArray(t *testing.T) {
 
 	w, p := makeWorld(t, physics.Vec2{}, func(w *cardinal.World, _ *physics.Plugin) {
 		w.RegisterSystem(funcSystem(func(w *cardinal.World) {
-			row := w.Create[spawnArchetype]()
-			row.Set(harnessTag{Role: "far"})
-			row.Set(physics.Transform2D{Position: physics.Vec2{X: 500, Y: 500}})
-			row.Set(physics.Velocity2D{})
-			row.Set(newRigid(physics.BodyTypeStatic, physics.ColliderShape{
-				ShapeType:    physics.ShapeTypeBox,
-				HalfExtents:  physics.Vec2{X: 1, Y: 1},
-				CategoryBits: 0xFFFF,
-				MaskBits:     0xFFFF,
-			}))
+			spawnBody(
+				w,
+				"far",
+				physics.Transform2D{Position: physics.Vec2{X: 500, Y: 500}},
+				physics.Velocity2D{},
+				newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+					ShapeType:    physics.ShapeTypeBox,
+					HalfExtents:  physics.Vec2{X: 1, Y: 1},
+					CategoryBits: 0xFFFF,
+					MaskBits:     0xFFFF,
+				}),
+			)
 		}), cardinal.WithPhase(cardinal.Init))
 	})
 	tickN(t, w, 2)

@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/immutable"
 	physics "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
 	"github.com/goccy/go-json"
 	"github.com/stretchr/testify/assert"
@@ -31,7 +30,7 @@ func TestDefaults(t *testing.T) {
 		constructed = h.spawn("constructed", -6, 20, body(physics.BodyTypeDynamic, circle(0.5)))
 		literal = h.spawn("struct-literal", 0, 20, physics.PhysicsBody2D{
 			BodyType: physics.BodyTypeDynamic,
-			Shapes:   immutable.SliceOf(circle(0.5)),
+			Shapes:   []physics.ColliderShape{circle(0.5)},
 		})
 		roundTrip = h.spawn("json-defaulted", 6, 20, decodeBody(
 			`{"body_type":2,"shapes":[{"shape_type":1,"radius":0.5,"density":1,`+
@@ -49,7 +48,7 @@ func TestDefaults(t *testing.T) {
 	assert.False(t, pb.FixedRotation)
 	assert.Zero(t, pb.LinearDamping)
 	assert.Zero(t, pb.AngularDamping)
-	assert.Equal(t, 1, pb.Shapes.Len())
+	assert.Len(t, pb.Shapes, 1)
 
 	for _, kind := range []physics.BodyType{
 		physics.BodyTypeStatic, physics.BodyTypeDynamic,

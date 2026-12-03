@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	physics "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
 	"github.com/stretchr/testify/require"
 )
@@ -25,17 +26,17 @@ func TestRegister_RejectedRegistrationLeavesInstanceUnregistered(t *testing.T) {
 	p := physics.NewPlugin(physics.Config{})
 
 	err := recoverPanic(func() {
-		cardinal.NewTestWorld(t, func(w *cardinal.World) {
+		cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 			w.RegisterComponent[clashingTransform]()
 			w.RegisterPlugin(p)
 		})
 	})
 	require.ErrorContains(t, err, "component transform_2d already registered with a different type")
 
-	var fresh *cardinal.TestWorld
+	var fresh *cardinaltest.TestWorld
 
 	require.NoError(t, recoverPanic(func() {
-		fresh = cardinal.NewTestWorld(t, func(w *cardinal.World) {
+		fresh = cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 			w.RegisterPlugin(p)
 		})
 	}))

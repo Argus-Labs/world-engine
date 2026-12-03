@@ -9,15 +9,12 @@ import (
 	"hash/fnv"
 	"math"
 	"os"
-	"reflect"
 	"slices"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
-	"github.com/argus-labs/world-engine/pkg/immutable"
 	physics "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
 	"github.com/stretchr/testify/require"
 )
@@ -42,10 +39,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-type funcSystem func(w *cardinal.World)
-
-func (f funcSystem) Run(w *cardinal.World) { f(w) }
-
 // probe tags every entity spawned by e2e tests so failure diagnostics and snapshots can name
 // bodies by human-readable label rather than bare entity ID.
 type probe struct {
@@ -54,16 +47,36 @@ type probe struct {
 
 func (probe) Name() string { return "probe" }
 
-type probeRow struct {
-	Probe     probe
-	Transform physics.Transform2D
-	Velocity  physics.Velocity2D
-	Body      physics.PhysicsBody2D
+// probeQuery matches every probed physics body.
+type probeQuery = cardinal.QuadQuery[probe, physics.Transform2D, physics.Velocity2D, physics.PhysicsBody2D]
+
+// probeBodies returns the query over every probed physics body in w.
+func probeBodies(w *cardinal.World) probeQuery {
+	return cardinal.Query4(
+		w.Component[probe](),
+		w.Component[physics.Transform2D](),
+		w.Component[physics.Velocity2D](),
+		w.Component[physics.PhysicsBody2D](),
+	)
 }
 
-type singletonRow struct {
-	Tag            physics.PhysicsSingletonTag
-	ActiveContacts physics.ActiveContacts
+// physicsSingletons returns the query over the plugin's singleton entity (exactly one when healthy).
+func physicsSingletons(w *cardinal.World) cardinal.PairQuery[physics.PhysicsSingletonTag, physics.ActiveContacts] {
+	return cardinal.Query2(
+		w.Component[physics.PhysicsSingletonTag](),
+		w.Component[physics.ActiveContacts](),
+	).Exact()
+}
+
+// cloneBody deep-copies pb, including every shape's ChainPoints, so the copy shares no backing
+// array with ECS storage and later in-place edits to the live component cannot reach it.
+func cloneBody(pb physics.PhysicsBody2D) physics.PhysicsBody2D {
+	pb.Shapes = slices.Clone(pb.Shapes)
+	for i := range pb.Shapes {
+		pb.Shapes[i].ChainPoints = slices.Clone(pb.Shapes[i].ChainPoints)
+	}
+
+	return pb
 }
 
 type eventKind uint8
@@ -135,12 +148,17 @@ func withInit(fn func(*worldHelper)) worldOption {
 
 // worldHelper wraps a headless cardinal.World and its physics2d.Plugin, providing terse entity
 // builders, queries, accumulated contact/trigger event logs, per-tick NaN checks, and state
-// digests. It uses SnapshotRate: [math.MaxUint32] (unlike NewTestWorld's SnapshotRate: 1) so
-// multi-hundred-tick physics scenes stay fast under -race.
+// digests. It uses SnapshotRate: [math.MaxUint32] (unlike cardinaltest.NewTestWorld, which encodes
+// a snapshot every step) so multi-hundred-tick physics scenes stay fast under -race.
 type worldHelper struct {
 	t           testing.TB
 	w           *cardinal.World
 	p           *physics.Plugin
+	probes      cardinal.Component[probe]
+	transforms  cardinal.Component[physics.Transform2D]
+	velocities  cardinal.Component[physics.Velocity2D]
+	bodies      cardinal.Component[physics.PhysicsBody2D]
+	probed      probeQuery
 	events      []loggedEvent
 	labels      map[cardinal.EntityID]string
 	nanReported map[cardinal.EntityID]bool
@@ -178,12 +196,16 @@ func newWorld(t testing.TB, opts ...worldOption) *worldHelper {
 	}
 
 	physics.RegisterComponents(w)
-	w.RegisterComponent[probe]()
+	h.probes = w.RegisterComponent[probe]()
+	h.transforms = w.Component[physics.Transform2D]()
+	h.velocities = w.Component[physics.Velocity2D]()
+	h.bodies = w.Component[physics.PhysicsBody2D]()
+	h.probed = probeBodies(w)
 
 	if cfg.initFn != nil {
-		w.RegisterSystem(funcSystem(func(*cardinal.World) {
+		w.AddSystem(func(*cardinal.World) {
 			cfg.initFn(h)
-		}), cardinal.WithPhase(cardinal.Init))
+		}, cardinal.WithPhase(cardinal.Init))
 	}
 
 	h.p = physics.NewPlugin(physics.Config{
@@ -194,51 +216,43 @@ func newWorld(t testing.TB, opts ...worldOption) *worldHelper {
 	})
 	w.RegisterPlugin(h.p)
 
-	w.RegisterSystem(funcSystem(func(w *cardinal.World) {
-		tick := w.TickHeight()
+	w.RegisterSystem(&eventLogSystem{h: h}, cardinal.WithPhase(cardinal.PostUpdate))
 
-		for e := range w.SystemEvents[physics.ContactBeginEvent]() {
-			h.events = append(h.events, loggedEvent{kind: contactBegin, tick: tick, payload: e.ContactEventPayload})
-		}
-
-		for e := range w.SystemEvents[physics.ContactEndEvent]() {
-			h.events = append(h.events, loggedEvent{kind: contactEnd, tick: tick, payload: e.ContactEventPayload})
-		}
-
-		for e := range w.SystemEvents[physics.TriggerBeginEvent]() {
-			h.events = append(h.events, loggedEvent{kind: triggerBegin, tick: tick, payload: e.ContactEventPayload})
-		}
-
-		for e := range w.SystemEvents[physics.TriggerEndEvent]() {
-			h.events = append(h.events, loggedEvent{kind: triggerEnd, tick: tick, payload: e.ContactEventPayload})
-		}
-	}), cardinal.WithPhase(cardinal.PostUpdate))
-
-	initECS(w)
+	// Headless: run Init systems and close registration without StartGame (which requires NATS).
+	w.Init()
 
 	return h
 }
 
-// innerWorld reaches cardinal.World's unexported *ecs.World for headless Init and snapshot tests
-// (StartGame requires NATS).
-func innerWorld(w *cardinal.World) reflect.Value {
-	v := reflect.ValueOf(w).Elem()
+// eventLogSystem appends every contact and trigger event of the tick to its helper's log. Its
+// exported handle fields are bound by RegisterSystem.
+type eventLogSystem struct {
+	h *worldHelper
 
-	f := v.FieldByName("world")
-	if !f.IsValid() {
-		panic("cardinal.World: no 'world' field; headless shim needs updating")
-	}
-
-	return reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem()
+	ContactBegin cardinal.SystemEvent[physics.ContactBeginEvent]
+	ContactEnd   cardinal.SystemEvent[physics.ContactEndEvent]
+	TriggerBegin cardinal.SystemEvent[physics.TriggerBeginEvent]
+	TriggerEnd   cardinal.SystemEvent[physics.TriggerEndEvent]
 }
 
-func initECS(w *cardinal.World) {
-	m := innerWorld(w).MethodByName("Init")
-	if !m.IsValid() {
-		panic("ecs.World: no Init method")
+func (s *eventLogSystem) Run(w *cardinal.World) {
+	h, tick := s.h, w.TickHeight()
+
+	for e := range s.ContactBegin.All() {
+		h.events = append(h.events, loggedEvent{kind: contactBegin, tick: tick, payload: e.ContactEventPayload})
 	}
 
-	m.Call(nil)
+	for e := range s.ContactEnd.All() {
+		h.events = append(h.events, loggedEvent{kind: contactEnd, tick: tick, payload: e.ContactEventPayload})
+	}
+
+	for e := range s.TriggerBegin.All() {
+		h.events = append(h.events, loggedEvent{kind: triggerBegin, tick: tick, payload: e.ContactEventPayload})
+	}
+
+	for e := range s.TriggerEnd.All() {
+		h.events = append(h.events, loggedEvent{kind: triggerEnd, tick: tick, payload: e.ContactEventPayload})
+	}
 }
 
 func (h *worldHelper) tick() {
@@ -262,14 +276,12 @@ func (h *worldHelper) tickN(n int) {
 func (h *worldHelper) checkFinite(tick uint64) {
 	h.t.Helper()
 
-	for row := range h.w.Contains[probeRow]().Iter() {
-		eid := row.ID()
+	for eid, row := range h.probed.All() {
 		if h.nanReported[eid] {
 			continue
 		}
 
-		tr := row.Get[physics.Transform2D]()
-		vel := row.Get[physics.Velocity2D]()
+		tr, vel := row.B, row.C
 		bad := ""
 
 		switch {
@@ -288,8 +300,7 @@ func (h *worldHelper) checkFinite(tick uint64) {
 		}
 
 		h.nanReported[eid] = true
-		p := row.Get[probe]()
-		h.t.Errorf("t=%d body %q (entity %v) went non-finite: %s", tick, p.Label, eid, bad)
+		h.t.Errorf("t=%d body %q (entity %v) went non-finite: %s", tick, row.A.Label, eid, bad)
 	}
 }
 
@@ -299,12 +310,13 @@ func (h *worldHelper) spawnFull(
 	v physics.Velocity2D,
 	pb physics.PhysicsBody2D,
 ) cardinal.EntityID {
-	row := h.w.Create[probeRow]()
-	id := row.ID()
-	row.Set(probe{Label: label})
-	row.Set(t)
-	row.Set(v)
-	row.Set(pb)
+	id := h.w.Create()
+	h.probes.Set(id, probe{Label: label})
+	h.transforms.Set(id, t)
+	h.velocities.Set(id, v)
+	// Store a deep copy: scenes may spawn several entities from one body value, and a shared Shapes
+	// backing array would let an in-place edit to one entity reach the others.
+	h.bodies.Set(id, cloneBody(pb))
 
 	h.labels[id] = label
 
@@ -334,23 +346,23 @@ func (h *worldHelper) label(id cardinal.EntityID) string {
 }
 
 func (h *worldHelper) alive(id cardinal.EntityID) bool {
-	return h.w.Entity(id).Alive()
+	return h.w.Alive(id)
 }
 
 func (h *worldHelper) pos(id cardinal.EntityID) physics.Vec2 {
-	return h.w.Entity(id).Get[physics.Transform2D]().Position
+	return h.transforms.MustGet(id).Position
 }
 
 func (h *worldHelper) rot(id cardinal.EntityID) float64 {
-	return h.w.Entity(id).Get[physics.Transform2D]().Rotation
+	return h.transforms.MustGet(id).Rotation
 }
 
 func (h *worldHelper) vel(id cardinal.EntityID) physics.Vec2 {
-	return h.w.Entity(id).Get[physics.Velocity2D]().Linear
+	return h.velocities.MustGet(id).Linear
 }
 
 func (h *worldHelper) angVel(id cardinal.EntityID) float64 {
-	return h.w.Entity(id).Get[physics.Velocity2D]().Angular
+	return h.velocities.MustGet(id).Angular
 }
 
 func (h *worldHelper) speed(id cardinal.EntityID) float64 {
@@ -358,41 +370,33 @@ func (h *worldHelper) speed(id cardinal.EntityID) float64 {
 	return math.Hypot(v.X, v.Y)
 }
 
+// body returns a deep copy of id's PhysicsBody2D, so a caller holding it across ticks keeps that
+// tick's value even as the live component is edited in place.
 func (h *worldHelper) body(id cardinal.EntityID) physics.PhysicsBody2D {
-	return h.w.Entity(id).Get[physics.PhysicsBody2D]()
+	return cloneBody(*h.bodies.MustGet(id))
 }
 
 func (h *worldHelper) setPos(id cardinal.EntityID, x, y float64) {
-	e := h.w.Entity(id)
-	tr := e.Get[physics.Transform2D]()
-	tr.Position = vec(x, y)
-	e.Set(tr)
+	h.transforms.MustGet(id).Position = vec(x, y)
 }
 
 func (h *worldHelper) setVel(id cardinal.EntityID, vx, vy float64) {
-	e := h.w.Entity(id)
-	v := e.Get[physics.Velocity2D]()
-	v.Linear = vec(vx, vy)
-	e.Set(v)
+	h.velocities.MustGet(id).Linear = vec(vx, vy)
 }
 
+// editBody edits id's PhysicsBody2D in place; the next reconcile picks the change up.
 func (h *worldHelper) editBody(id cardinal.EntityID, edit func(pb *physics.PhysicsBody2D)) {
-	e := h.w.Entity(id)
-	pb := e.Get[physics.PhysicsBody2D]()
-	edit(&pb)
-	e.Set(pb)
+	edit(h.bodies.MustGet(id))
 }
 
 func (h *worldHelper) editShape0(id cardinal.EntityID, edit func(sh *physics.ColliderShape)) {
 	h.editBody(id, func(pb *physics.PhysicsBody2D) {
-		sh := pb.Shapes.At(0)
-		edit(&sh)
-		pb.Shapes.Set(0, sh)
+		edit(&pb.Shapes[0])
 	})
 }
 
 func (h *worldHelper) destroy(id cardinal.EntityID) bool {
-	return h.w.Entity(id).Destroy()
+	return h.w.Destroy(id)
 }
 
 func (h *worldHelper) raycast(fromX, fromY, toX, toY float64, filter *physics.Filter) physics.RaycastResult {
@@ -474,13 +478,10 @@ func (h *worldHelper) digest() (int, uint64) {
 
 	var rows []row
 
-	for ent := range h.w.Contains[probeRow]().Iter() {
-		eid := ent.ID()
-		p := ent.Get[probe]()
-		tr := ent.Get[physics.Transform2D]()
-		vel := ent.Get[physics.Velocity2D]()
+	for eid, ent := range h.probed.All() {
+		tr, vel := ent.B, ent.C
 		rows = append(rows, row{
-			key: fmt.Sprintf("%s/%v", p.Label, eid),
+			key: fmt.Sprintf("%s/%v", ent.A.Label, eid),
 			px:  tr.Position.X, py: tr.Position.Y, rot: tr.Rotation,
 			vx: vel.Linear.X, vy: vel.Linear.Y, av: vel.Angular,
 		})
@@ -545,14 +546,14 @@ func capsule(c1, c2 physics.Vec2, radius float64) physics.ColliderShape {
 
 func chain(points ...physics.Vec2) physics.ColliderShape {
 	s := baseShape(physics.ShapeTypeStaticChain)
-	s.ChainPoints = immutable.SliceOf(points...)
+	s.ChainPoints = slices.Clone(points)
 
 	return s
 }
 
 func chainLoop(points ...physics.Vec2) physics.ColliderShape {
 	s := baseShape(physics.ShapeTypeStaticChainLoop)
-	s.ChainPoints = immutable.SliceOf(points...)
+	s.ChainPoints = slices.Clone(points)
 
 	return s
 }
