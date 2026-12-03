@@ -164,156 +164,90 @@ func runSnapshotTicks(t *testing.T, w *World, ticks int) {
 	require.ErrorIs(t, <-runErr, context.Canceled)
 }
 
-// TestRestoreDriftsTickHeightPerRestart verifies that a clean shutdown/restart cycle with no ticks
-// leaves the running tick height at 0. Before the fix, the deferred final snapshot used the
-// post-increment label and restore's unconditional +1 inflated the height by exactly 1 per restart.
-func TestRestoreDriftsTickHeightPerRestart(t *testing.T) {
-	w := newTestWorld(t)
-	storage := w.snapshotStorage
-
-	const zeroTickRestarts = 4
-	for range zeroTickRestarts {
-		w = newTestWorld(t)
-		w.useSyncSnapshotStorage(storage)
-		runSnapshotTicks(t, w, 0)
-		require.NoError(t, w.restore(context.Background()))
-	}
-
-	assert.Equal(t, uint64(0), w.currentTick.height,
-		"4 zero-tick restarts should leave height at 0, but it drifted to %d", w.currentTick.height)
-}
-
-// TestRestorePreservesTickHeightAfterTicks verifies that N real ticks followed by one clean restart
-// keep the running tick height at N. Before the fix, the shifted to N+1 after a single restart.
-func TestRestorePreservesTickHeightAfterTicks(t *testing.T) {
-	w := newTestWorld(t)
-	runSnapshotTicks(t, w, 5)
-	require.NoError(t, w.restore(context.Background()))
-	assert.Equal(t, uint64(5), w.currentTick.height,
-		"after 5 ticks + one restart, height should still be 5, but it shifted to %d", w.currentTick.height)
-}
-
-// TestWriteFinalSnapshotSkipsWhenUnstarted verifies the final snapshot writes nothing for a
-// world that never ticked, so restore loads no snapshot and leaves the height at 0.
-func TestWriteFinalSnapshotSkipsWhenUnstarted(t *testing.T) {
-	w := newTestWorld(t)
-	runSnapshotTicks(t, w, 0)
-	_, err := w.snapshotStorage.Load(context.Background())
-	assert.ErrorIs(t, err, snapshot.ErrSnapshotNotFound,
-		"a world that never ticked must not write a final snapshot")
-}
-
-// TestWriteFinalSnapshotLabelsPreIncrement verifies the final snapshot is labeled with the
-// pre-increment height (height-1), matching persistState's convention so restore's +1 is correct.
-func TestWriteFinalSnapshotLabelsPreIncrement(t *testing.T) {
-	w := newTestWorld(t)
-	runSnapshotTicks(t, w, 5)
-
-	data, err := w.snapshotStorage.Load(context.Background())
-	require.NoError(t, err)
-	snap, err := snapshot.Decode(data)
-	require.NoError(t, err)
-	assert.Equal(t, uint64(4), snap.GetTickHeight(),
-		"final snapshot after 5 ticks must use the pre-increment label (4), not the post-increment label (5)")
-}
-
-// TestRunLoopRestartPreservesHeight drives the real run loop (its final snapshot is the
-// production shutdown path), shuts it down cleanly via context cancellation, then restores into a
-// FRESH World sharing the same storage, asserting the running height is preserved across the
-// restart boundary. (Procedure F in the test plan.)
-func TestRunLoopRestartPreservesHeight(t *testing.T) {
-	t.Setenv("LOG_LEVEL", "disabled")
-	storage := &memSnapshotStorage{t: t}
-
-	debugOn := true
-	w1, err := NewWorld(WorldOptions{
-		Project: "e2e-restart", ShardID: "0",
-		TickRate: 1000, SnapshotStorageType: snapshot.StorageTypeNop, SnapshotRate: 1, Debug: &debugOn,
-	})
-	require.NoError(t, err)
-	w1.useSyncSnapshotStorage(storage)
+// stepRunLoop drives w's real run loop: it pauses the loop, steps it n times, checking each reported
+// height, then shuts it down cleanly so the loop writes its final snapshot. It returns the height
+// the pause reported, which is the height run restored.
+func stepRunLoop(t *testing.T, w *World, n int) uint64 {
+	t.Helper()
 
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	runErr := make(chan error, 1)
-	go func() { runErr <- w1.run(ctx) }()
+	go func() { runErr <- w.run(ctx) }()
 
-	// Pause deterministically (loop is selecting on pauseCh while not paused).
 	pauseReply := make(chan uint64, 1)
-	w1.debug.control.pauseCh <- pauseReply
-
-	require.Equal(t, uint64(0), <-pauseReply, "pause should report the pre-tick height 0")
-
-	// Step exactly 5 times.
-	for i := range 5 {
-		stepReply := make(chan uint64, 1)
-		w1.debug.control.stepCh <- stepReply
-
-		h := <-stepReply
-		require.Equal(t, uint64(i+1), h, "step %d should report height %d", i+1, i+1)
+	select {
+	case w.debug.control.pauseCh <- pauseReply:
+	case err := <-runErr:
+		t.Fatalf("run stopped before pausing: %v", err)
 	}
 
-	// Clean shutdown while paused: cancel so run writes its final snapshot and returns.
+	paused := <-pauseReply
+
+	for i := range n {
+		stepReply := make(chan uint64, 1)
+		w.debug.control.stepCh <- stepReply
+
+		require.Equal(t, paused+uint64(i+1), <-stepReply, "step %d", i+1)
+	}
+
 	cancel()
 	require.ErrorIs(t, <-runErr, context.Canceled, "run should return context.Canceled on shutdown")
 
-	// Boot a fresh World sharing the same storage and restore (simulates a real restart).
-	debugOff := false
-	w2, err := NewWorld(WorldOptions{
-		Project: "e2e-restart", ShardID: "0",
-		TickRate: 1000, SnapshotStorageType: snapshot.StorageTypeNop, SnapshotRate: 1, Debug: &debugOff,
-	})
-	require.NoError(t, err)
-	w2.useSyncSnapshotStorage(storage)
-	w2.initECS()
-	require.NoError(t, w2.restore(context.Background()))
-	assert.Equal(t, uint64(5), w2.currentTick.height,
-		"after 5 ticks via the real run loop + one clean restart, height should be 5, got %d", w2.currentTick.height)
+	return paused
 }
 
-// TestRunLoopZeroTicksStaysAtZero drives the real run loop, shuts down with ZERO ticks run, then
-// restores into a fresh World, asserting the height stays 0 (does not drift to 1).
-func TestRunLoopZeroTicksStaysAtZero(t *testing.T) {
-	t.Setenv("LOG_LEVEL", "disabled")
-	storage := &memSnapshotStorage{t: t}
+// TestRestartPreservesTickHeight runs N ticks through the real run loop and a clean shutdown, then
+// restarts the world on the same storage several times without ticking. The final snapshot must
+// carry the pre-increment label N-1, matching persistState so restore's +1 is right, and a world
+// that never ticked must write none. Every restart, and a fresh World with debug off, must resume at
+// N. Before the fix the final snapshot used the post-increment label, so the height crept up by one
+// per restart.
+func TestRestartPreservesTickHeight(t *testing.T) {
+	for _, ticks := range []int{0, 3, 5} {
+		t.Run(fmt.Sprintf("%d ticks", ticks), func(t *testing.T) {
+			want := uint64(ticks)
 
-	debugOn := true
-	w1, err := NewWorld(WorldOptions{
-		Project: "e2e-zero", ShardID: "0",
-		TickRate: 1000, SnapshotStorageType: snapshot.StorageTypeNop, SnapshotRate: 1, Debug: &debugOn,
-	})
-	require.NoError(t, err)
-	w1.useSyncSnapshotStorage(storage)
+			w := newTestWorld(t)
+			storage := w.snapshotStorage
+			require.Zero(t, stepRunLoop(t, w, ticks), "pause should report the pre-tick height 0")
 
-	ctx, cancel := context.WithCancel(context.Background())
+			data, err := storage.Load(context.Background())
+			if ticks == 0 {
+				require.ErrorIs(
+					t,
+					err,
+					snapshot.ErrSnapshotNotFound,
+					"a world that never ticked must not write a final snapshot",
+				)
+			} else {
+				require.NoError(t, err)
+				snap, err := snapshot.Decode(data)
+				require.NoError(t, err)
+				assert.Equal(t, want-1, snap.GetTickHeight(), "the final snapshot must use the pre-increment label")
+			}
 
-	runErr := make(chan error, 1)
-	go func() { runErr <- w1.run(ctx) }()
+			for restart := range 4 {
+				w = newTestWorld(t)
+				w.useSyncSnapshotStorage(storage)
+				require.Equal(t, want, stepRunLoop(t, w, 0), "run restored the wrong height on restart %d", restart+1)
+				require.NoError(t, w.restore(context.Background()))
+				require.Equal(t, want, w.currentTick.height, "height drifted on restart %d", restart+1)
+			}
 
-	pauseReply := make(chan uint64, 1)
-	w1.debug.control.pauseCh <- pauseReply
-
-	require.Equal(t, uint64(0), <-pauseReply)
-
-	// Shut down immediately (zero steps).
-	cancel()
-	require.ErrorIs(t, <-runErr, context.Canceled)
-
-	// No snapshot should have been written at height 0.
-	_, loadErr := storage.Load(context.Background())
-	require.ErrorIs(t, loadErr, snapshot.ErrSnapshotNotFound, "zero-tick run must not write a snapshot")
-
-	debugOff := false
-	w2, err := NewWorld(WorldOptions{
-		Project: "e2e-zero", ShardID: "0",
-		TickRate: 1000, SnapshotStorageType: snapshot.StorageTypeNop, SnapshotRate: 1, Debug: &debugOff,
-	})
-	require.NoError(t, err)
-	w2.useSyncSnapshotStorage(storage)
-	w2.initECS()
-	require.NoError(t, w2.restore(context.Background()))
-	assert.Equal(t, uint64(0), w2.currentTick.height,
-		"after zero ticks via the real run loop + one restart, height should stay 0, got %d", w2.currentTick.height)
+			debugOff := false
+			fresh, err := NewWorld(WorldOptions{
+				Project: "bug-repro", ShardID: "0",
+				TickRate: 1, SnapshotStorageType: snapshot.StorageTypeNop, SnapshotRate: 1, Debug: &debugOff,
+			})
+			require.NoError(t, err)
+			fresh.useSyncSnapshotStorage(storage)
+			fresh.initECS()
+			require.NoError(t, fresh.restore(context.Background()))
+			assert.Equal(t, want, fresh.currentTick.height, "a fresh World restored the wrong height")
+		})
+	}
 }
 
 // TestCrashMidTickRestoresCorrectly simulates a crash after persistState ran (pre-increment label)
@@ -337,26 +271,6 @@ func TestCrashMidTickRestoresCorrectly(t *testing.T) {
 		"a persistState (pre-increment=2) snapshot from tick 3 should restore to height 3, got %d",
 		w.currentTick.height,
 	)
-}
-
-// TestRepeatRestartHeightStable ticks the world three times, then repeats the clean restart cycle
-// (run shutdown + restore, no new ticks) 4 times, asserting the height does not creep +1
-// per restart when no further work is done — it must stay pinned at the last completed height.
-func TestRepeatRestartHeightStable(t *testing.T) {
-	w := newTestWorld(t)
-	runSnapshotTicks(t, w, 3)
-	storage := w.snapshotStorage
-
-	const want uint64 = 3
-
-	for r := range 4 {
-		w = newTestWorld(t)
-		w.useSyncSnapshotStorage(storage)
-		runSnapshotTicks(t, w, 0)
-		require.NoError(t, w.restore(context.Background()))
-		assert.Equal(t, want, w.currentTick.height,
-			"after restart %d (no new ticks), height should stay %d, got %d", r+1, want, w.currentTick.height)
-	}
 }
 
 // TestRunLoopDebugResetSurvivesCleanRestart verifies that a debug Reset is durable without a later

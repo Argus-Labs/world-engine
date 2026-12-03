@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strconv"
 	"sync"
@@ -480,60 +479,6 @@ func TestEventStream_OverflowEndsReadingStreamAsLagged(t *testing.T) {
 	err := stream.stream.Err()
 	assert.Equal(t, connect.CodeUnavailable, connect.CodeOf(err))
 	assert.ErrorContains(t, err, "lagged")
-}
-
-// -------------------------------------------------------------------------------------------------
-// Stopped-reader measurement
-// -------------------------------------------------------------------------------------------------
-// Records how one stopped reader affects the world tick and another player's event cadence, and
-// how long its stream lives. Run with CARDINAL_STREAM_STALL_MEASURE=1 go test -run
-// StoppedReaderStallMeasurement -v.
-// -------------------------------------------------------------------------------------------------
-
-func TestEventStream_StoppedReaderStallMeasurement(t *testing.T) {
-	if os.Getenv("CARDINAL_STREAM_STALL_MEASURE") == "" {
-		t.Skip("set CARDINAL_STREAM_STALL_MEASURE=1 to measure stopped-reader tick stalls")
-	}
-
-	h := newStreamHarness(t)
-
-	const (
-		payloadBytes = 16 << 10        // Per broadcast event.
-		readingFor   = 2 * time.Second // Both clients read.
-		afterFor     = 2 * time.Second // After replacement.
-	)
-
-	healthy := recordArrivals(h.open(t, "healthy", "*"))
-	stopper := h.open(t, "stopper", "*")
-	stopperReader := recordArrivals(stopper)
-	ticks := startTicks(t, h, testutils.AnotherEvent{Data: incompressible(payloadBytes)})
-
-	time.Sleep(readingFor)
-	stopperReader.stop()
-
-	stoppedAt := time.Now()
-
-	exitedAt := h.awaitHandlerExit(t, stopper.id, time.Minute)
-	replacement := recordArrivals(h.open(t, "stopper", "*"))
-	replacedAt := time.Now()
-
-	time.Sleep(afterFor)
-
-	samples := ticks.stop()
-	arrivals := healthy.times()
-
-	before := tookBetween(samples, time.Time{}, stoppedAt)
-	stopped := tookBetween(samples, stoppedAt, replacedAt)
-	after := tookBetween(samples, replacedAt, time.Now())
-
-	t.Logf("tick rate %v, %d KiB broadcast per tick, 2 subscribers", testTickRate, payloadBytes>>10)
-	t.Logf("both reading: dispatch p50 %v, max %v; healthy max inter-arrival %v",
-		percentile(before, 50), percentile(before, 100), maxGap(arrivals, time.Time{}, stoppedAt))
-	t.Logf("stopper stopped reading: its stream ended %v later; dispatch p50 %v, max %v over %d ticks",
-		exitedAt.Sub(stoppedAt), percentile(stopped, 50), percentile(stopped, 100), len(stopped))
-	t.Logf("healthy subscriber max inter-arrival while stopped: %v", maxGap(arrivals, stoppedAt, replacedAt))
-	t.Logf("after replacement: dispatch p50 %v, max %v over %d ticks; replacement received %d events",
-		percentile(after, 50), percentile(after, 100), len(after), len(replacement.times()))
 }
 
 // -------------------------------------------------------------------------------------------------
