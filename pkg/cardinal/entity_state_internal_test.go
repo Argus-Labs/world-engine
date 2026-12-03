@@ -535,6 +535,40 @@ func TestSnapshotWireFreeListSurvives(t *testing.T) {
 	}
 }
 
+func TestSnapshotWireRestoresMostlyFreeTable(t *testing.T) {
+	t.Parallel()
+
+	w, pos, _ := newWireWorld(t)
+	keep := w.Create()
+	_, err := pos.Set(keep, wirePos{X: 1, Y: 2})
+	require.NoError(t, err)
+
+	ids := make([]EntityID, 64)
+	for i := range ids {
+		ids[i] = w.Create()
+	}
+
+	for _, eid := range ids {
+		require.True(t, w.Destroy(eid))
+	}
+
+	data, err := w.Snapshot()
+	require.NoError(t, err)
+
+	restored, restoredPos, _ := newWireWorld(t)
+	require.NoError(t, restored.Restore(data), "every snapshot the world writes must restore")
+
+	got, ok := restoredPos.Get(keep)
+	require.True(t, ok)
+	assert.Equal(t, wirePos{X: 1, Y: 2}, *got)
+
+	for range 3 {
+		assert.Equal(t, w.Create(), restored.Create())
+	}
+
+	require.NoError(t, restored.state.checkWorld())
+}
+
 func TestSnapshotWireDroppedComponent(t *testing.T) {
 	t.Parallel()
 
@@ -614,7 +648,7 @@ func TestSnapshotWireRejectsBadInputAtomically(t *testing.T) {
 			NextId:      1,
 			Generations: []uint32{0},
 		},
-		"next_id implies an unbounded free list": {
+		"huge next_id without generations": {
 			NextId: math.MaxUint32,
 		},
 		"more entities than next_id allows": {

@@ -36,7 +36,6 @@ const (
 	firstGeneration    = 1
 	retiredGeneration  = math.MaxUint32 // A dead index at this generation is never reused
 	initialEntityCap   = 128
-	maxRestoreFreeIDs  = 1 << 24 // 16.7M IDs
 	invalidComponentID = componentID(maxComponentID + 1)
 )
 

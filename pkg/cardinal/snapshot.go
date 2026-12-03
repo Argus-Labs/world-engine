@@ -265,11 +265,9 @@ func (ws *ecsState) fromProto(pb *cardinalv1.WorldState) error {
 		return eris.Errorf("snapshot has %d entities but next_id is only %d", len(pb.GetEntities()), nextIndex)
 	}
 
-	if freeCount > maxRestoreFreeIDs {
-		return eris.Errorf("snapshot implies %d free entity ids, above the %d restore limit",
-			freeCount, maxRestoreFreeIDs)
-	}
-
+	// One generation per index bounds every allocation below by the decoded snapshot's size, so a
+	// small snapshot with a huge next_id cannot allocate billions of free indices. No separate
+	// free-ID limit applies: the live world reaches any free count by mass destroys.
 	generations := pb.GetGenerations()
 	if int64(len(generations)) != int64(nextIndex) {
 		return eris.Errorf("snapshot has %d generations but next_id is %d", len(generations), nextIndex)
