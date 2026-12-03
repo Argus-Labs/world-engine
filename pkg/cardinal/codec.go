@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"cmp"
 	"encoding"
+	"encoding/binary"
 	"fmt"
 	"math"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/rotisserie/eris"
 	// vmihailenco/msgpack rather than shamaton/msgpack or ugorji/go/codec:
@@ -284,12 +286,12 @@ func prepare(t reflect.Type) {
 	}
 }
 
-// registerTypes gives every float type in t, including named ones such as `type Meters float32`,
-// the decoder decodeFloat, every integer type the decoder decodeInteger, and every map type the
-// encoder encodeSortedMap. msgpack matches registered codecs by exact type, so each named type needs
-// its own registration. It walks unexported fields too, to reach the element types of an
-// immutable.Slice or immutable.Map. A type with its own codec keeps it, since a registered one would
-// take precedence over it.
+// registerTypes gives [time.Time] the decoder decodeTime, every float type in t, including named
+// ones such as `type Meters float32`, the decoder decodeFloat, every integer type the decoder
+// decodeInteger, and every map type the encoder encodeSortedMap. msgpack matches registered codecs
+// by exact type, so each named type needs its own registration. It walks unexported fields too, to
+// reach the element types of an immutable.Slice or immutable.Map. A type with its own codec keeps
+// it, since a registered one would take precedence over it.
 //
 // Every pointer type gets encodePointer and decodePointer. msgpack's own pointer codecs capture
 // their element's codec when first built, so one built by a direct msgpack call before this
@@ -300,6 +302,12 @@ func registerTypes(t reflect.Type, seen map[reflect.Type]bool) {
 	}
 
 	seen[t] = true
+
+	if t == reflect.TypeFor[time.Time]() {
+		msgpack.Register(time.Time{}, nil, decodeTime)
+		return
+	}
+
 	switch t.Kind() { //nolint:exhaustive // Other kinds hold no number or map.
 	case reflect.Float32, reflect.Float64:
 		if !decodesItself(t) {
@@ -328,6 +336,68 @@ func registerTypes(t reflect.Type, seen map[reflect.Type]bool) {
 			registerTypes(f.Type, seen)
 		}
 	}
+}
+
+// msgpackTimeExtID is the MessagePack timestamp extension type, which msgpack encodes a
+// [time.Time] as.
+const msgpackTimeExtID = -1
+
+// decodeTime decodes a MessagePack timestamp, or nil as the zero time, as a [time.Time] in UTC.
+// msgpack on its own decodes into [time.Local], so a restored time would depend on the host's time
+// zone: Hour() would change, and == would no longer match the time that was stored. Like any
+// decoded time, it has no monotonic clock reading.
+func decodeTime(d *msgpack.Decoder, v reflect.Value) error {
+	c, err := d.PeekCode()
+	if err != nil {
+		return err
+	}
+
+	if c == msgpcode.Nil {
+		v.Set(reflect.ValueOf(time.Time{}))
+		return d.DecodeNil()
+	}
+
+	extID, extLen, err := d.DecodeExtHeader()
+	if err != nil {
+		return err
+	}
+
+	if extID != msgpackTimeExtID {
+		return eris.Errorf("got extension type %d for a time, want %d", extID, msgpackTimeExtID)
+	}
+
+	var b [12]byte
+
+	var tm time.Time
+
+	switch extLen {
+	case 4: // timestamp 32: seconds
+		if err := d.ReadFull(b[:4]); err != nil {
+			return err
+		}
+
+		tm = time.Unix(int64(binary.BigEndian.Uint32(b[:4])), 0)
+	case 8: // timestamp 64: 30-bit nanoseconds, then 34-bit seconds
+		if err := d.ReadFull(b[:8]); err != nil {
+			return err
+		}
+
+		n := binary.BigEndian.Uint64(b[:8])
+		tm = time.Unix(int64(n&(1<<34-1)), int64(n>>34))
+	case 12: // timestamp 96: 32-bit nanoseconds, then 64-bit seconds
+		if err := d.ReadFull(b[:]); err != nil {
+			return err
+		}
+
+		sec := int64(binary.BigEndian.Uint64(b[4:])) //nolint:gosec // the format stores seconds as int64
+		tm = time.Unix(sec, int64(binary.BigEndian.Uint32(b[:4])))
+	default:
+		return eris.Errorf("invalid timestamp length %d", extLen)
+	}
+
+	v.Set(reflect.ValueOf(tm.UTC()))
+
+	return nil
 }
 
 // encodePointer encodes what a pointer points to, or nil. It looks up the element's codec on each

@@ -7,6 +7,7 @@ import (
 	"math"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/stretchr/testify/assert"
@@ -228,6 +229,65 @@ func TestDeserializeRejectsOutOfRangeIntegersAfterDirectMsgpackUse(t *testing.T)
 		var got earlyIntRoot
 		assert.ErrorContains(t, deserializeValue(data, &got), "300 is out of range", "%v", wire)
 	}
+}
+
+type timesPayload struct {
+	At     time.Time
+	List   []time.Time
+	ByKey  map[string]time.Time
+	Ptr    *time.Time
+	NilPtr *time.Time
+	Frozen immutable.Slice[time.Time]
+	Table  immutable.Map[string, time.Time]
+}
+
+func (timesPayload) Name() string { return "times_payload" }
+
+// Not parallel: it sets [time.Local], as on a host in another time zone. Setting TZ would not
+// work, since the time package reads it only once.
+func TestDeserializeDecodesTimesInUTC(t *testing.T) {
+	prevLocal := time.Local
+	time.Local = time.FixedZone("UTC+9", 9*60*60) //nolint:reassign // The test simulates the host's zone.
+
+	t.Cleanup(func() { time.Local = prevLocal }) //nolint:reassign // Restores the host's zone.
+
+	noon := time.Date(2026, time.January, 1, 12, 0, 0, 5, time.UTC) // 64-bit timestamp
+	second := time.Unix(1_700_000_000, 0).UTC()                     // 32-bit timestamp
+	early := time.Date(1960, time.March, 4, 5, 6, 7, 8, time.UTC)   // 96-bit timestamp
+	now := time.Now()                                               // local, with a monotonic clock reading
+	nowUTC := now.Round(0).UTC()
+
+	data, err := serializeValue(timesPayload{
+		At:     noon,
+		List:   []time.Time{noon, second, early, now},
+		ByKey:  map[string]time.Time{"now": now},
+		Ptr:    &now,
+		Frozen: immutable.SliceOf(now),
+		Table:  immutable.MapFrom(maps.All(map[string]time.Time{"noon": noon})),
+	})
+	require.NoError(t, err)
+
+	var got timesPayload
+	require.NoError(t, deserializeValue(data, &got))
+
+	assert.Equal(t, timesPayload{
+		At:     noon,
+		List:   []time.Time{noon, second, early, nowUTC},
+		ByKey:  map[string]time.Time{"now": nowUTC},
+		Ptr:    &nowUTC,
+		Frozen: immutable.SliceOf(nowUTC),
+		Table:  immutable.MapFrom(maps.All(map[string]time.Time{"noon": noon})),
+	}, got)
+	//nolint:staticcheck,testifylint // == is the point: it compares location and monotonic reading too.
+	assert.True(t, got.At == noon, "a UTC time decodes identical, location included")
+	assert.Equal(t, 12, got.At.Hour())
+
+	data, err = msgpack.Marshal(map[string]any{"At": nil})
+	require.NoError(t, err)
+
+	got = timesPayload{At: noon}
+	require.NoError(t, deserializeValue(data, &got))
+	assert.True(t, got.At.IsZero())
 }
 
 // inventory has only a helper method, so it still gets the sorted map encoder.

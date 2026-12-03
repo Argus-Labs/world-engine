@@ -393,6 +393,10 @@ func lookupComponentStore[T any](ws *ecsState, name string) (*componentStore[T],
 // each round-trips as itself, so compare them with len, not == nil, when state may come from a
 // snapshot written by older code that never produced nil.
 //
+// A [time.Time] restores as the same instant in UTC, with no monotonic clock reading, whatever the
+// host's time zone. Compare times with Equal, or store them in UTC (time.Now().UTC().Round(0)) so
+// == and Hour() match before and after a restore.
+//
 // Registration panics if T or any stored field cannot be round-tripped in a snapshot (chan, func,
 // [unsafe.Pointer], interfaces, non-string/int map keys, uintptr, complex, non-empty structs with
 // no exported fields, recursive mutable pointer/slice/map cycles, broken custom codecs, or
