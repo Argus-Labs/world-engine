@@ -240,11 +240,13 @@ func (c Component[T]) store() anyComponentStore {
 }
 
 func (c Component[T]) bindFromWorld(w *World, tag string) any {
+	rejectHandleTag(tag)
+
 	if c.s != nil {
+		requireSameWorld(c.s.ownerState() == w.state)
+
 		return nil
 	}
-
-	rejectHandleTag(tag)
 
 	return w.Component[T]()
 }

@@ -70,11 +70,13 @@ func (e Event[T]) SendTo(recipient PlayerID, evt T) {
 }
 
 func (e Event[T]) bindFromWorld(w *World, tag string) any {
+	rejectHandleTag(tag)
+
 	if e.world != nil {
+		requireSameWorld(e.world == w)
+
 		return nil
 	}
-
-	rejectHandleTag(tag)
 
 	return w.Event[T]()
 }

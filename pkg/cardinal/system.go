@@ -129,9 +129,13 @@ func (w *World) schedules() []scheduleInfo {
 // Any zero-valued exported handle or query field on *S (Component, Singleton, Command, Event,
 // SystemEvent, RemoteCommand, EntityQuery, PairQuery, TripleQuery, QuadQuery) is populated
 // automatically from w at registration time, including exported fields of structs that S holds by
-// value (embedded or named) or through a non-nil embedded pointer; already-populated fields are
-// preserved untouched. Named pointer fields are not followed. Query fields accept the struct tag
-// `cardinal:"exact"` to apply Exact(), and any field accepts `cardinal:"-"` to opt out.
+// value (embedded or named) or through a non-nil embedded pointer. Named pointer fields are not
+// followed. Query fields accept the struct tag `cardinal:"exact"` to apply Exact(), and any field
+// accepts `cardinal:"-"` to opt out.
+//
+// Already-populated fields are preserved untouched, but RegisterSystem panics if one holds a handle
+// or query from another world, if its struct tag is invalid, or if it is a query tagged
+// `cardinal:"exact"` that is not Exact.
 //
 // RegisterSystem panics, naming the field, on a zero handle or query it cannot populate: one in an
 // unexported field, in a slice, array, or map, behind a nil embedded pointer, or anywhere in a

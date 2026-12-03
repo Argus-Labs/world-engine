@@ -62,11 +62,13 @@ func (s SystemEvent[T]) All() iter.Seq[T] {
 }
 
 func (s SystemEvent[T]) bindFromWorld(w *World, tag string) any {
+	rejectHandleTag(tag)
+
 	if s.q != nil {
+		requireSameWorld(s.world == w)
+
 		return nil
 	}
-
-	rejectHandleTag(tag)
 
 	return w.SystemEvent[T]()
 }

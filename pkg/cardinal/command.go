@@ -60,11 +60,16 @@ func (c Command[T]) All() iter.Seq[CommandContext[T]] {
 }
 
 func (c Command[T]) bindFromWorld(w *World, tag string) any {
+	rejectHandleTag(tag)
+
 	if c.q != nil {
+		// The queue does not record its world, so compare it with w's queue for T.
+		name, err := typeName[T]()
+		q, lookupErr := w.commands.lookupTyped[T](name)
+		requireSameWorld(err == nil && lookupErr == nil && q == c.q)
+
 		return nil
 	}
-
-	rejectHandleTag(tag)
 
 	return w.Command[T]()
 }

@@ -247,12 +247,15 @@ func (q EntityQuery) requireValid() {
 }
 
 func (q EntityQuery) bindFromWorld(w *World, tag string) any {
+	exact := parseQueryTag(tag)
 	if q.valid {
+		requirePopulatedQuery(w, q.spec.ws, exact, q.exact)
+
 		return nil
 	}
 
 	bound := w.Entities()
-	if parseQueryTag(tag) {
+	if exact {
 		bound = bound.Exact()
 	}
 
@@ -506,12 +509,15 @@ func (q PairQuery[A, B]) requireValid() {
 }
 
 func (q PairQuery[A, B]) bindFromWorld(w *World, tag string) any {
+	exact := parseQueryTag(tag)
 	if q.a != nil && q.b != nil {
+		requirePopulatedQuery(w, q.a.ownerState(), exact, q.exact)
+
 		return nil
 	}
 
 	bound := Query2(w.Component[A](), w.Component[B]())
-	if parseQueryTag(tag) {
+	if exact {
 		bound = bound.Exact()
 	}
 
@@ -778,12 +784,15 @@ func (q TripleQuery[A, B, C]) requireValid() {
 }
 
 func (q TripleQuery[A, B, C]) bindFromWorld(w *World, tag string) any {
+	exact := parseQueryTag(tag)
 	if q.a != nil && q.b != nil && q.c != nil {
+		requirePopulatedQuery(w, q.a.ownerState(), exact, q.exact)
+
 		return nil
 	}
 
 	bound := Query3(w.Component[A](), w.Component[B](), w.Component[C]())
-	if parseQueryTag(tag) {
+	if exact {
 		bound = bound.Exact()
 	}
 
@@ -1071,12 +1080,15 @@ func (q QuadQuery[A, B, C, D]) requireValid() {
 }
 
 func (q QuadQuery[A, B, C, D]) bindFromWorld(w *World, tag string) any {
+	exact := parseQueryTag(tag)
 	if q.a != nil && q.b != nil && q.c != nil && q.d != nil {
+		requirePopulatedQuery(w, q.a.ownerState(), exact, q.exact)
+
 		return nil
 	}
 
 	bound := Query4(w.Component[A](), w.Component[B](), w.Component[C](), w.Component[D]())
-	if parseQueryTag(tag) {
+	if exact {
 		bound = bound.Exact()
 	}
 

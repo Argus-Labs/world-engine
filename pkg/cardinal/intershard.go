@@ -80,11 +80,13 @@ func (r RemoteCommand[T]) Send(cmd T) {
 }
 
 func (r RemoteCommand[T]) bindFromWorld(w *World, tag string) any {
+	rejectHandleTag(tag)
+
 	if r.world != nil {
+		requireSameWorld(r.world == w)
+
 		return nil
 	}
-
-	rejectHandleTag(tag)
 
 	return w.RemoteCommand[T]()
 }

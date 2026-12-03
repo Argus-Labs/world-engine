@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal/internal/testhook"
+	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	"github.com/argus-labs/world-engine/pkg/testutils"
 	iscv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/isc/v1"
 	microv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/micro/v1"
@@ -296,6 +297,165 @@ func TestRegisterSystem_AcceptsFieldsItNeedNotBind(t *testing.T) {
 	require.NotPanics(t, func() { w.RegisterSystem(sys) })
 	assert.Nil(t, sys.Shared.A.s, "named pointers are not followed")
 }
+
+// TestRegisterSystem_RejectsPopulatedHandleFromAnotherWorld: a handle populated before
+// RegisterSystem is kept as is, so one taken from another world would make the system read and
+// write that world. Registration rejects it wherever the field sits.
+func TestRegisterSystem_RejectsPopulatedHandleFromAnotherWorld(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		sys   func(other *World) System
+		field string
+	}{
+		{"component", func(o *World) System { return &fieldSystem[Component[bindA]]{H: o.Component[bindA]()} }, "H"},
+		{"singleton", func(o *World) System {
+			return &fieldSystem[Singleton[bindConfig]]{H: o.Singleton[bindConfig]()}
+		}, "H"},
+		{"command", func(o *World) System { return &fieldSystem[Command[bindCmd]]{H: o.Command[bindCmd]()} }, "H"},
+		{"event", func(o *World) System { return &fieldSystem[Event[bindEvent]]{H: o.Event[bindEvent]()} }, "H"},
+		{"system event", func(o *World) System {
+			return &fieldSystem[SystemEvent[bindSysEvent]]{H: o.SystemEvent[bindSysEvent]()}
+		}, "H"},
+		{"remote command", func(o *World) System {
+			return &fieldSystem[RemoteCommand[bindRemoteCmd]]{H: o.RemoteCommand[bindRemoteCmd]()}
+		}, "H"},
+		{"entity query", func(o *World) System { return &fieldSystem[EntityQuery]{H: o.Entities()} }, "H"},
+		{"pair query", func(o *World) System {
+			return &fieldSystem[PairQuery[bindA, bindB]]{H: Query2(o.Component[bindA](), o.Component[bindB]())}
+		}, "H"},
+		{"triple query", func(o *World) System {
+			q := Query3(o.Component[bindA](), o.Component[bindB](), o.Component[bindC]())
+			return &fieldSystem[TripleQuery[bindA, bindB, bindC]]{H: q}
+		}, "H"},
+		{"quad query", func(o *World) System {
+			q := Query4(o.Component[bindA](), o.Component[bindB](), o.Component[bindC](), o.Component[bindD]())
+			return &fieldSystem[QuadQuery[bindA, bindB, bindC, bindD]]{H: q}
+		}, "H"},
+		{"unexported field", func(o *World) System { return &unexportedFieldSystem{h: o.Component[bindA]()} }, "h"},
+		{"slice element", func(o *World) System {
+			return &fieldSystem[[]Component[bindA]]{H: []Component[bindA]{o.Component[bindA]()}}
+		}, "H[0]"},
+		{"value system", func(o *World) System { return valueFieldSystem{H: o.Component[bindA]()} }, "H"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			sys := c.sys(newBindWorld(t))
+			w := newBindWorld(t)
+
+			msg := panicText(func() { w.RegisterSystem(sys) })
+			assert.Contains(t, msg, fmt.Sprintf("cardinal: binding %T.%s: ", sys, c.field))
+			assert.Contains(t, msg, "different world")
+		})
+	}
+
+	t.Run("same world", func(t *testing.T) {
+		t.Parallel()
+
+		w := newBindWorld(t)
+		sys := &unexportedFieldSystem{h: w.Component[testutils.ComponentA]()}
+		w.RegisterSystem(sys)
+		w.RegisterSystem(sys)
+	})
+}
+
+// TestRegisterSystem_ChecksTagOnPopulatedQuery: a populated field's struct tag must parse, and a
+// query tagged `cardinal:"exact"` must already be Exact, as it is kept rather than rebuilt.
+func TestRegisterSystem_ChecksTagOnPopulatedQuery(t *testing.T) {
+	t.Parallel()
+
+	w := newBindWorld(t)
+	pair := Query2(w.Component[testutils.ComponentA](), w.Component[testutils.ComponentB]())
+
+	type pairQuery = PairQuery[testutils.ComponentA, testutils.ComponentB]
+
+	assert.Contains(t, panicText(func() { w.RegisterSystem(&exactFieldSystem[pairQuery]{H: pair}) }),
+		"is not Exact")
+	assert.Contains(t, panicText(func() { w.RegisterSystem(&typoFieldSystem[pairQuery]{H: pair}) }),
+		`unknown cardinal struct tag option "exakt"`)
+	assert.Contains(t,
+		panicText(func() {
+			w.RegisterSystem(&exactFieldSystem[Component[testutils.ComponentA]]{H: w.Component[testutils.ComponentA]()})
+		}),
+		`unsupported cardinal struct tag "exact"`)
+
+	require.NotPanics(t, func() { w.RegisterSystem(&exactFieldSystem[pairQuery]{H: pair.Exact()}) })
+	require.NotPanics(t, func() { w.RegisterSystem(&fieldSystem[pairQuery]{H: pair.Exact()}) })
+}
+
+type (
+	bindA        = testutils.ComponentA
+	bindB        = testutils.ComponentB
+	bindC        = testutils.ComponentC
+	bindD        = testutils.SimpleComponent
+	bindCmd      = testutils.SimpleCommand
+	bindEvent    = testutils.SimpleEvent
+	bindSysEvent = testutils.SimpleSystemEvent
+)
+
+type bindConfig struct{ N int }
+
+type bindRemoteCmd struct{ Msg string }
+
+func newBindWorld(t *testing.T) *World {
+	t.Helper()
+
+	debug := false
+	w, err := NewWorld(WorldOptions{
+		Project:             "bind",
+		ShardID:             "0",
+		TickRate:            1,
+		SnapshotStorageType: snapshot.StorageTypeNop,
+		SnapshotRate:        10,
+		Debug:               &debug,
+	})
+	require.NoError(t, err)
+
+	w.RegisterComponent[testutils.ComponentA]()
+	w.RegisterComponent[testutils.ComponentB]()
+	w.RegisterComponent[testutils.ComponentC]()
+	w.RegisterComponent[testutils.SimpleComponent]()
+	w.RegisterSingleton[bindConfig]()
+	w.RegisterCommand[testutils.SimpleCommand]()
+	w.RegisterEvent[testutils.SimpleEvent]()
+	w.RegisterSystemEvent[testutils.SimpleSystemEvent]()
+	w.RegisterRemoteCommand[bindRemoteCmd](OtherWorld{Project: "bind", ShardID: "1"})
+
+	return w
+}
+
+type fieldSystem[H any] struct {
+	H H
+}
+
+func (*fieldSystem[H]) Run(*World) {}
+
+type exactFieldSystem[H any] struct {
+	H H `cardinal:"exact"`
+}
+
+func (*exactFieldSystem[H]) Run(*World) {}
+
+type typoFieldSystem[H any] struct {
+	H H `cardinal:"exakt"`
+}
+
+func (*typoFieldSystem[H]) Run(*World) {}
+
+type unexportedFieldSystem struct {
+	h Component[testutils.ComponentA]
+}
+
+func (s *unexportedFieldSystem) Run(*World) { _ = s.h }
+
+type valueFieldSystem struct {
+	H Component[testutils.ComponentA]
+}
+
+func (valueFieldSystem) Run(*World) {}
 
 type BindHandles struct {
 	A Component[testutils.ComponentA]

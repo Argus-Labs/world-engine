@@ -108,11 +108,13 @@ func (s Singleton[T]) resolveOrCreate() *T {
 }
 
 func (s Singleton[T]) bindFromWorld(w *World, tag string) any {
+	rejectHandleTag(tag)
+
 	if s.s != nil {
+		requireSameWorld(s.s.ownerState() == w.state)
+
 		return nil
 	}
-
-	rejectHandleTag(tag)
 
 	return w.Singleton[T]()
 }

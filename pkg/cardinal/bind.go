@@ -10,7 +10,9 @@ import (
 
 // autoBindable is implemented by value receivers of handle and query types so World.RegisterSystem
 // and TestWorld.RunSystem can populate zero-valued exported fields automatically from the world's
-// already-registered types without mixing pointer and value receivers.
+// already-registered types without mixing pointer and value receivers. bindFromWorld returns the
+// handle bound from w for a zero receiver. For a populated receiver it returns nil, after checking
+// that the receiver belongs to w and matches tag.
 type autoBindable interface {
 	bindFromWorld(w *World, tag string) any
 }
@@ -28,7 +30,8 @@ const (
 // bindSystem populates every zero-valued handle and query field of s from w. It binds exported
 // fields of s and of the structs s holds by value, named or embedded, and follows non-nil embedded
 // pointers. It does not follow named pointer fields, and skips unexported fields of structs
-// declared outside the system's package. Already-populated fields are left untouched.
+// declared outside the system's package. Already-populated fields are left untouched,
+// but each must belong to w and match its field's struct tag, or bindSystem panics.
 //
 // Any other zero handle or query in s would panic on the first tick, so bindSystem panics instead,
 // naming the system and field: one in an unexported field, in a slice, array, or map, in a value
@@ -62,7 +65,10 @@ func bindSystem(w *World, s System) {
 		return
 	}
 
-	b.walk(v, "", "", fmt.Sprintf(
+	// Walk an addressable copy so handle can check populated unexported fields.
+	addressable := reflect.New(v.Type()).Elem()
+	addressable.Set(v)
+	b.walk(addressable, "", "", fmt.Sprintf(
 		"fields of a value system cannot be set; pass a pointer (&%s{}) to RegisterSystem so Cardinal "+
 			"can bind it, or populate the field", v.Type().Name()))
 }
@@ -174,17 +180,25 @@ func (b *systemBinder) walkEmbeddedPointer(v reflect.Value, path, notBound strin
 	}
 }
 
+// handle binds the zero handle or query v, or checks that a populated one belongs to b.w and
+// matches its tag.
 func (b *systemBinder) handle(v reflect.Value, path, tag, notBound string) {
 	if notBound == "" && !v.CanSet() {
 		notBound = notBoundUnexported
 	}
 
-	if notBound != "" {
-		if v.IsZero() {
-			b.fail(path, notBound)
-		}
+	if notBound != "" && v.IsZero() {
+		b.fail(path, notBound)
+	}
 
-		return
+	// reflect will not call methods on a value read from an unexported field, so read a populated
+	// one, which bindFromWorld only checks, through its address.
+	if v.CanAddr() {
+		v = reflect.NewAt(v.Type(), v.Addr().UnsafePointer()).Elem()
+	}
+
+	if !v.CanInterface() {
+		return // An entry of a map in an unexported field has no address; it is left unchecked.
 	}
 
 	bindable, _ := reflect.TypeAssert[autoBindable](v)
@@ -294,6 +308,31 @@ func parseQueryTag(tag string) bool {
 	}
 
 	return exact
+}
+
+// errForeignHandle reports a field populated with a handle or query of another world, which the
+// system would read and write instead of its own.
+var errForeignHandle = eris.New("field holds a handle or query from a different world; leave it zero so " +
+	"RegisterSystem binds it from this world")
+
+// requireSameWorld panics with errForeignHandle unless a populated handle belongs to the world
+// binding it.
+func requireSameWorld(same bool) {
+	if !same {
+		panic(errForeignHandle)
+	}
+}
+
+// requirePopulatedQuery panics unless a populated query belongs to w, whose state is ws, and is
+// Exact when its field is tagged `cardinal:"exact"`. The query is kept as is, so the tag cannot be
+// applied to it.
+func requirePopulatedQuery(w *World, ws *ecsState, tagExact, exact bool) {
+	requireSameWorld(ws == w.state)
+
+	if tagExact && !exact {
+		panic(eris.New("populated query is not Exact but its field is tagged `cardinal:\"exact\"`; " +
+			"call Exact() on it or remove the tag"))
+	}
 }
 
 func rejectHandleTag(tag string) {
