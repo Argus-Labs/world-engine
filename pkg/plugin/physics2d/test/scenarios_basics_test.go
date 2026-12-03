@@ -12,8 +12,9 @@ import (
 	"github.com/vmihailenco/msgpack/v5"
 )
 
-// TestDefaults pins how NewPhysicsBody2D, bare struct literals, and JSON-defaulted bodies simulate,
-// and that a fully customised body survives a MessagePack round trip. The field-level defaults
+// TestDefaults pins the zero-value trap, how NewPhysicsBody2D, bare struct literals, and
+// JSON-defaulted bodies simulate, and that a fully customised body survives a MessagePack round
+// trip. The field-level defaults
 // and Validate rules are pinned in component_validation_test.go.
 func TestDefaults(t *testing.T) {
 	t.Parallel()
@@ -38,6 +39,13 @@ func TestDefaults(t *testing.T) {
 				`"friction":0.3,"category_bits":18446744073709551615,`+
 				`"mask_bits":18446744073709551615}]}`))
 	}))
+
+	// Zero-value trap.
+	var zero physics.PhysicsBody2D
+	assert.False(t, zero.Active)
+	assert.False(t, zero.Awake)
+	assert.False(t, zero.SleepingAllowed)
+	assert.Zero(t, zero.GravityScale)
 
 	// MessagePack wire round-trip.
 	original := physics.NewPhysicsBody2D(physics.BodyTypeKinematic,
