@@ -352,5 +352,4 @@ var (
 	errEntityNotFound      = eris.New("entity does not exist")
 	errComponentNotFound   = eris.New("component is not registered")
 	errComponentNotPresent = eris.New("entity does not have component")
-	errSystemEventNotFound = eris.New("system event is not registered")
 )

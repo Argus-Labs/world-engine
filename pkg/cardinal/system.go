@@ -1,10 +1,14 @@
 package cardinal
 
 import (
-	"iter"
+	"fmt"
+	"reflect"
+	"runtime"
 
-	"github.com/argus-labs/world-engine/pkg/immutable"
+	"github.com/argus-labs/world-engine/pkg/assert"
+	"github.com/argus-labs/world-engine/pkg/telemetry/trace"
 	"github.com/rotisserie/eris"
+	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
 // System is a unit of game logic that runs once per tick phase. Run receives the world it was
@@ -13,13 +17,6 @@ import (
 type System interface {
 	Run(w *World)
 }
-
-// ErrWorldStarted is the panic value of every Register* / AddSystem method once init has run the
-// first system. Registration mutates tables that systems read (component stores, command queues,
-// event and system event registries), so it must finish before StartGame and cannot happen inside
-// a system. This is a plain panic, not assert.That, so it also fires in release builds.
-var ErrWorldStarted = eris.New(
-	"cannot register after the world has started; register before StartGame and outside systems")
 
 // -------------------------------------------------------------------------------------------------
 // Phases & system metadata
@@ -94,32 +91,130 @@ func WithHook(phase Phase) SystemOption {
 }
 
 // -------------------------------------------------------------------------------------------------
-// Inter-Shard Commands
+// Registration
 // -------------------------------------------------------------------------------------------------
 
-// OtherWorld is a type that represents the address of an external service.
-type OtherWorld struct {
-	Project string
-	ShardID string
+func (w *World) registerSystemFn(name string, phase Phase, fn func()) error {
+	switch phase {
+	case Init, PreUpdate, Update, PostUpdate:
+		assert.That(int(phase) < len(w.systems), "invalid system phase index")
+		w.systems[phase] = append(w.systems[phase], systemMetadata{name: name, fn: fn})
+	default:
+		return eris.Errorf("invalid system phase %d", phase)
+	}
+
+	return nil
 }
 
-// -------------------------------------------------------------------------------------------------
-// Re-exported optional immutable types
-// -------------------------------------------------------------------------------------------------
+func (w *World) schedules() []scheduleInfo {
+	out := make([]scheduleInfo, 4)
+	for phase := range 4 {
+		systems := make([]systemInfo, len(w.systems[phase]))
+		for i, sys := range w.systems[phase] {
+			systems[i] = systemInfo{
+				id:   i,
+				name: sys.name,
+			}
+		}
 
-// Slice is world-engine's persistent sequence with copy-on-write semantics, re-exported for games
-// that want structural sharing or snapshot-cheap clones. Plain Go slices ([]T) are also supported
-// directly in components.
-type Slice[T any] = immutable.Slice[T]
+		out[phase] = scheduleInfo{phase: Phase(phase), systems: systems}
+	}
 
-// SliceOf returns a Slice holding a copy of items. See immutable.SliceOf.
-func SliceOf[T any](items ...T) Slice[T] { return immutable.SliceOf(items...) }
+	return out
+}
 
-// Map is world-engine's persistent sorted map, re-exported for games that want deterministic
-// ordered iteration or cheap structural copies. Plain Go maps (map[K]V with string or integer keys)
-// are also supported directly in components.
-type Map[K immutable.Key, V any] = immutable.Map[K, V]
+// RegisterSystem registers a system for the phase in opts (Update by default). Register the
+// components, commands, events, and system events a system uses before RegisterSystem.
+//
+// Any zero-valued exported handle or query field on *S (Component, Singleton, Command, Event,
+// SystemEvent, EntityQuery, PairQuery, TripleQuery, QuadQuery) is populated automatically from w at
+// registration time; already-populated fields are preserved untouched. Query fields accept the
+// struct tag `cardinal:"exact"` to apply Exact(), and any field accepts `cardinal:"-"` to opt out.
+func (w *World) RegisterSystem(s System, opts ...SystemOption) {
+	if w.started {
+		panic(ErrWorldStarted)
+	}
+	// Reject a nil interface or typed nil pointer. Both would register under a valid name and then
+	// dereference nil inside Run on the first tick, so registration rejects them while the caller
+	// can still see which system it was.
+	if v := reflect.ValueOf(s); s == nil || (v.Kind() == reflect.Pointer && v.IsNil()) {
+		panic(eris.Errorf("system %T is nil; register a constructed instance", s))
+	}
 
-// MapFrom returns a Map holding every pair in seq, the last value winning for a repeated key. See
-// immutable.MapFrom.
-func MapFrom[K immutable.Key, V any](seq iter.Seq2[K, V]) Map[K, V] { return immutable.MapFrom(seq) }
+	bindSystem(w, s)
+
+	cfg := systemConfig{phase: Update}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+
+	name := cfg.name
+	if name == "" {
+		name = fmt.Sprintf("%T", s)
+	}
+
+	phaseName := phaseToProto(cfg.phase).String()
+
+	// The attributes are fixed per system, so they are built once here.
+	attrs := oteltrace.WithAttributes(attrSystemName.String(name), attrSystemHook.String(phaseName))
+	fn := func() { w.runSystemFn(name, attrs, s.Run) }
+
+	if err := w.registerSystemFn(name, cfg.phase, fn); err != nil {
+		panic(eris.Wrapf(err, "error registering system"))
+	}
+}
+
+// AddSystem registers a system function for the phase in opts (Update by default). Use closures to
+// capture typed component, command, event, and system-event handles directly. Pass WithName when
+// registering multiple closures from the same factory function so each gets a distinct name.
+func (w *World) AddSystem(fn func(*World), opts ...SystemOption) {
+	if w.started {
+		panic(ErrWorldStarted)
+	}
+
+	if fn == nil {
+		panic(eris.New("system function is nil"))
+	}
+
+	cfg := systemConfig{phase: Update}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+
+	name := cfg.name
+	if name == "" {
+		name = funcName(fn)
+	}
+
+	phaseName := phaseToProto(cfg.phase).String()
+	attrs := oteltrace.WithAttributes(attrSystemName.String(name), attrSystemHook.String(phaseName))
+	wrapped := func() { w.runSystemFn(name, attrs, fn) }
+
+	if err := w.registerSystemFn(name, cfg.phase, wrapped); err != nil {
+		panic(eris.Wrapf(err, "error registering system"))
+	}
+}
+
+func funcName(fn func(*World)) string {
+	if f := runtime.FuncForPC(reflect.ValueOf(fn).Pointer()); f != nil && f.Name() != "" {
+		return f.Name()
+	}
+
+	return "func(*cardinal.World)"
+}
+
+// runSystemFn runs run as a child span of the current tick (or init) span, named after the system
+// so trace views and per-span latency tell systems apart, and which run sees through Context while
+// it runs. When the tick span is not recording (tracing disabled or the tick sampled out) the child
+// would be discarded anyway, so it is skipped to keep the per-system cost minimal.
+func (w *World) runSystemFn(name string, attrs oteltrace.SpanStartEventOption, run func(*World)) {
+	if tickCtx := w.traceCtx; oteltrace.SpanFromContext(tickCtx).IsRecording() {
+		ctx, span := trace.New(tickCtx, name, attrs)
+
+		w.traceCtx = ctx
+		defer func() { w.traceCtx = tickCtx }()
+		defer span.End()
+	}
+
+	run(w)
+}

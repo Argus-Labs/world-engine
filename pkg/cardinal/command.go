@@ -463,3 +463,135 @@ func (m *commandManager) zero(name string) any {
 
 	return m.queues[id].zero()
 }
+
+// -------------------------------------------------------------------------------------------------
+// Registration
+// -------------------------------------------------------------------------------------------------
+
+// RegisterCommand registers a command type before world startup and returns its typed Command[T]
+// handle. Registering the same type again returns the same handle.
+//
+// Pass FromPlayers or FromShards in senders to restrict who may send the command; when omitted (or
+// combined as FromPlayers|FromShards), both players and shards are accepted. When a sender policy
+// rejects a player command, Cardinal sends a CommandRejected event to that player before systems
+// run; rejected shard commands are logged and dropped.
+//
+// Implementing Named is optional; when omitted, T's bare Go type name is used on the wire (so
+// renaming the Go type renames the wire command unless Named is implemented). Registration panics
+// if T contains unserializable fields (chan, func, [unsafe.Pointer], interfaces, invalid map keys,
+// recursive mutable cycles, or broken custom codecs).
+func (w *World) RegisterCommand[T any](senders ...Senders) Command[T] {
+	if w.started {
+		panic(ErrWorldStarted)
+	}
+
+	name, err := typeName[T]()
+	if err != nil {
+		panic(eris.Wrapf(err, "failed to register command %T", *new(T)))
+	}
+
+	if err := validateType(reflect.TypeFor[T]()); err != nil {
+		panic(eris.Wrapf(err, "failed to register command %s", name))
+	}
+
+	var allowed Senders
+	for _, s := range senders {
+		allowed |= s
+	}
+
+	if allowed != 0 {
+		if w.commandSenders == nil {
+			w.commandSenders = make(map[string]Senders)
+		}
+
+		if prev, declared := w.commandSenders[name]; declared && prev != allowed {
+			panic(eris.Errorf(
+				"command %s already registered with a different Senders policy (%d, not %d)", name, prev, allowed,
+			))
+		}
+
+		w.commandSenders[name] = allowed
+		if w.rejectEvent.world == nil {
+			w.rejectEvent = w.RegisterEvent[CommandRejected]()
+		}
+	}
+
+	q, _, err := w.commands.registerTyped[T](name)
+	if err != nil {
+		panic(eris.Wrapf(err, "failed to register command %s", name))
+	}
+
+	var zero T
+	if err := w.debug.register(introspectCommand, name, zero); err != nil {
+		panic(eris.Wrapf(err, "failed to register command to debug module %s", name))
+	}
+
+	w.service.registerCommandHandler(name)
+	w.metrics.registerCommand(name)
+
+	return Command[T]{q: q}
+}
+
+func (w *World) admitCommands() {
+	if len(w.commandSenders) == 0 {
+		return
+	}
+
+	type rejection struct {
+		cmd    commandRecord
+		reason Reason
+	}
+
+	var rejected []rejection
+
+	w.commands.retain(func(cmd commandRecord) bool {
+		policy := w.commandSenders[cmd.name]
+		if policy == 0 || policy == (FromPlayers|FromShards) {
+			return true
+		}
+
+		_, isPlayer := cmd.sender.player()
+
+		switch policy {
+		case FromPlayers:
+			if !isPlayer {
+				rejected = append(rejected, rejection{cmd: cmd, reason: PlayerOnly})
+				return false
+			}
+		case FromShards:
+			if isPlayer {
+				rejected = append(rejected, rejection{cmd: cmd, reason: ShardOnly})
+				return false
+			}
+		}
+
+		return true
+	})
+
+	for _, r := range rejected {
+		if player, ok := r.cmd.sender.player(); ok {
+			w.rejectEvent.SendTo(player, CommandRejected{Command: r.cmd.name, Reason: r.reason})
+			continue
+		}
+
+		w.tel.Logger.Warn().Str("command", r.cmd.name).Str("sender", r.cmd.sender.id).
+			Str("reason", string(r.reason)).Msg("rejected a command from another shard")
+	}
+}
+
+// Command returns the typed handle for an already-registered command type T. It panics if T was
+// not registered with RegisterCommand. Prefer capturing the handle returned by RegisterCommand at
+// wiring time rather than calling Command on hot paths.
+func (w *World) Command[T any]() Command[T] {
+	name, err := typeName[T]()
+	if err != nil {
+		panic(err)
+	}
+
+	q, err := w.commands.lookupTyped[T](name)
+	if err != nil {
+		panic(err)
+	}
+
+	return Command[T]{q: q}
+}

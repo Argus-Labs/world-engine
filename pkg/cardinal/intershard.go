@@ -268,3 +268,126 @@ func (s *interShard) stop(ctx context.Context) {
 		s.log.Error().Msg("inter-shard commands not sent before the shutdown deadline")
 	}
 }
+
+// OtherWorld is a type that represents the address of an external service.
+type OtherWorld struct {
+	Project string
+	ShardID string
+}
+
+// -------------------------------------------------------------------------------------------------
+// Registration
+// -------------------------------------------------------------------------------------------------
+
+// RegisterRemoteCommand registers an outgoing inter-shard command type T addressed to shard to and
+// returns its typed RemoteCommand[T] handle. Type validation and wire-name resolution happen once
+// here instead of on every Send call. When T is registered for a single destination shard,
+// RemoteCommand[T] fields on System structs are auto-wired at RegisterSystem.
+func (w *World) RegisterRemoteCommand[T any](to OtherWorld) RemoteCommand[T] {
+	if w.started {
+		panic(ErrWorldStarted)
+	}
+
+	if to.ShardID == "" {
+		panic(eris.Errorf("failed to register remote command %T: target ShardID cannot be empty", *new(T)))
+	}
+
+	name, err := typeName[T]()
+	if err != nil {
+		panic(eris.Wrapf(err, "failed to register remote command %T", *new(T)))
+	}
+
+	typ := reflect.TypeFor[T]()
+	if err := validateType(typ); err != nil {
+		panic(eris.Wrapf(err, "failed to register remote command %s", name))
+	}
+
+	registerCodec[T]()
+
+	address := micro.GetAddress(to.Project, to.ShardID)
+
+	if w.remoteCommands == nil {
+		w.remoteCommands = make(map[reflect.Type]remoteCommandMeta)
+	}
+
+	if existing, exists := w.remoteCommands[typ]; exists {
+		if existing.to != to {
+			existing.ambiguous = true
+			w.remoteCommands[typ] = existing
+		}
+	} else {
+		w.remoteCommands[typ] = remoteCommandMeta{
+			to:      to,
+			address: address,
+			name:    name,
+		}
+	}
+
+	return RemoteCommand[T]{
+		world:   w,
+		to:      to,
+		address: address,
+		name:    name,
+		typ:     typ,
+	}
+}
+
+// RemoteCommand returns the typed handle for an outgoing inter-shard command type T registered
+// with RegisterRemoteCommand. It panics if T was not registered or if T was registered for more
+// than one destination shard (in which case pass the explicit handle returned by
+// RegisterRemoteCommand).
+func (w *World) RemoteCommand[T any]() RemoteCommand[T] {
+	typ := reflect.TypeFor[T]()
+
+	meta, ok := w.remoteCommands[typ]
+	if !ok {
+		panic(eris.Errorf("remote command %T is not registered; call RegisterRemoteCommand before StartGame", *new(T)))
+	}
+
+	if meta.ambiguous {
+		panic(eris.Errorf(
+			"remote command %T is registered for multiple destination shards; "+
+				"pass the handle returned by RegisterRemoteCommand explicitly",
+			*new(T),
+		))
+	}
+
+	return RemoteCommand[T]{
+		world:   w,
+		to:      meta.to,
+		address: meta.address,
+		name:    meta.name,
+		typ:     typ,
+	}
+}
+
+// SendToShard sends cmd to another shard, addressed by to. cmd is eagerly encoded with MessagePack
+// at this call site so subsequent mutations to slices or maps in cmd cannot affect the wire payload
+// and unencodable payloads fail immediately.
+func (w *World) SendToShard(to OtherWorld, cmd any) {
+	name, err := valueName(cmd)
+	if err != nil {
+		panic(eris.Wrapf(err, "SendToShard: invalid command %T", cmd))
+	}
+
+	if to.ShardID == "" {
+		w.Logger().Error().Str("command", name).Msg("SendToShard: empty target shard address, dropping command")
+		return
+	}
+
+	data, err := serializeValue(cmd)
+	if err != nil {
+		panic(fmt.Sprintf("encode %s: %v", name, err))
+	}
+
+	serviceAddress := micro.GetAddress(to.Project, to.ShardID)
+	w.events.enqueue(eventRecord{
+		kind: eventKindInterShardCommand,
+		payload: encodedEventPayload{
+			name:    name,
+			data:    data,
+			typ:     reflect.TypeOf(cmd),
+			address: serviceAddress,
+		},
+	})
+}

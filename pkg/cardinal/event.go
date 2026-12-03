@@ -222,3 +222,105 @@ func (m *eventManager) dispatch(ctx context.Context) error {
 func (m *eventManager) registerHandler(kind eventKind, fn eventHandler) {
 	m.handlers[kind] = fn
 }
+
+// -------------------------------------------------------------------------------------------------
+// Registration
+// -------------------------------------------------------------------------------------------------
+
+type registeredEventMeta struct {
+	name        string
+	attrs       []metric.AddOption
+	dynamicName bool
+}
+
+// RegisterEvent registers a client-facing event type before world startup and returns its typed
+// Event[T] handle. Registering the same type again returns the same handle.
+// Implementing Named is optional; when omitted, T's bare Go type name is used on the wire (so
+// renaming the Go type renames the wire event unless Named is implemented). Registration panics on
+// wire-name collisions with a different type or if T contains unserializable fields.
+func (w *World) RegisterEvent[T any]() Event[T] {
+	if w.started {
+		panic(ErrWorldStarted)
+	}
+
+	name, err := eventTypeName[T]()
+	if err != nil {
+		panic(eris.Wrapf(err, "failed to register event %T", *new(T)))
+	}
+
+	typ := reflect.TypeFor[T]()
+	if err := validateType(typ); err != nil {
+		panic(eris.Wrapf(err, "failed to register event %T", *new(T)))
+	}
+
+	if meta, exists := w.eventTypes[typ]; exists {
+		return Event[T]{
+			world:       w,
+			name:        meta.name,
+			typ:         typ,
+			attrs:       meta.attrs,
+			dynamicName: meta.dynamicName,
+		}
+	}
+
+	if name != "" {
+		if prev, exists := w.eventNames[name]; exists && prev != typ {
+			panic(eris.Errorf("event %s already registered with a different type: %v, not %v", name, prev, typ))
+		}
+	}
+
+	registerCodec[T]()
+
+	var zero T
+	if err := w.debug.register(introspectEvent, name, zero); err != nil {
+		panic(eris.Wrapf(err, "failed to register event to debug module %s", name))
+	}
+
+	if w.eventTypes == nil {
+		w.eventTypes = make(map[reflect.Type]registeredEventMeta)
+	}
+
+	if w.eventNames == nil {
+		w.eventNames = make(map[string]reflect.Type)
+	}
+
+	_, isNamed := any(zero).(Named)
+	meta := registeredEventMeta{
+		name:        name,
+		attrs:       addOptions(attrEventType.String(fmt.Sprintf("%T", zero))),
+		dynamicName: isNamed,
+	}
+	w.eventTypes[typ] = meta
+
+	if name != "" {
+		w.eventNames[name] = typ
+	}
+
+	return Event[T]{
+		world:       w,
+		name:        meta.name,
+		typ:         typ,
+		attrs:       meta.attrs,
+		dynamicName: meta.dynamicName,
+	}
+}
+
+// Event returns the typed handle for an already-registered event type T. It panics if T was not
+// registered with RegisterEvent. Prefer capturing the handle returned by RegisterEvent at wiring
+// time rather than calling Event on hot paths.
+func (w *World) Event[T any]() Event[T] {
+	typ := reflect.TypeFor[T]()
+
+	meta, ok := w.eventTypes[typ]
+	if !ok {
+		panic(eris.Errorf("event %T is not registered; call RegisterEvent before StartGame", *new(T)))
+	}
+
+	return Event[T]{
+		world:       w,
+		name:        meta.name,
+		typ:         typ,
+		attrs:       meta.attrs,
+		dynamicName: meta.dynamicName,
+	}
+}

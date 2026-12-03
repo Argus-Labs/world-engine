@@ -208,3 +208,48 @@ func (s *systemEventQueue[T]) emitAny(evt any) error {
 
 	return nil
 }
+
+// -------------------------------------------------------------------------------------------------
+// Registration
+// -------------------------------------------------------------------------------------------------
+
+// RegisterSystemEvent registers an intra-tick system event type before world startup and returns
+// its typed SystemEvent[T] handle. Registering the same type again returns the same handle.
+// Implementing Named is optional; when omitted, T's Go type name is used.
+func (w *World) RegisterSystemEvent[T any]() SystemEvent[T] {
+	if w.started {
+		panic(ErrWorldStarted)
+	}
+
+	name, err := typeName[T]()
+	if err != nil {
+		panic(eris.Wrapf(err, "failed to register system event %T", *new(T)))
+	}
+
+	q, _, err := w.systemEvents.register[T](name)
+	if err != nil {
+		panic(eris.Wrapf(err, "failed to register system event %T", *new(T)))
+	}
+
+	return SystemEvent[T]{world: w, q: q}
+}
+
+// SystemEvent returns the typed handle for an already-registered system event type T. It panics if
+// T was not registered with RegisterSystemEvent.
+func (w *World) SystemEvent[T any]() SystemEvent[T] {
+	name, err := typeName[T]()
+	if err != nil {
+		panic(eris.Wrapf(err, "system event %T is not registered; call RegisterSystemEvent before StartGame",
+			*new(T)))
+	}
+
+	q, err := w.systemEvents.lookup[T](name)
+	if err != nil {
+		panic(eris.Wrapf(err, "system event %T is not registered; call RegisterSystemEvent before StartGame",
+			*new(T)))
+	}
+
+	return SystemEvent[T]{world: w, q: q}
+}
+
+var errSystemEventNotFound = eris.New("system event is not registered")
