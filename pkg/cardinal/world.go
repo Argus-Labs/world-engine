@@ -50,12 +50,14 @@ type World struct {
 	tel             telemetry.Telemetry   // Logs and traces
 	metrics         *worldMetrics         // Tick, command and event metrics; nil records nothing
 
-	eventTypes     map[reflect.Type]registeredEventMeta // Registered events, with static names and metric attrs
-	eventNames     map[string]reflect.Type              // Static event wire name -> Go type (collision guard)
-	commandSenders map[string]Senders                   // Optional sender policy per command name
-	rejectEvent    Event[CommandRejected]               // Registered lazily when any command declares Senders
-	remoteCommands map[reflect.Type]remoteCommandMeta   // Outgoing inter-shard commands registered for auto-wiring
-	started        bool                                 // Set by init; Register* / AddSystem panic afterwards
+	eventTypes         map[reflect.Type]registeredEventMeta // Registered events, with static names and metric attrs
+	eventNames         map[string]reflect.Type              // Static event wire name -> Go type (collision guard)
+	commandSenders     map[string]Senders                   // Optional sender policy per command name
+	rejectEvent        Event[CommandRejected]               // Registered lazily when any command declares Senders
+	idempotentCommands map[string]struct{}                  // Names of command types that embed Idempotent
+	judged             commandMemory                        // Judged command IDs per player; not persisted
+	remoteCommands     map[reflect.Type]remoteCommandMeta   // Outgoing inter-shard commands registered for auto-wiring
+	started            bool                                 // Set by init; Register* / AddSystem panic afterwards
 
 	systemEventTap func(name string, payload any) // Sees each emitted system event; set only by TestWorld
 }

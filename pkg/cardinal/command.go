@@ -121,7 +121,7 @@ const (
 type CommandRejected struct {
 	Command   string
 	Reason    Reason
-	CommandID uint64
+	CommandID uint64 // The rejected command's Idempotent.CommandID; 0 if it had none
 }
 
 // Name returns the wire event name for CommandRejected.
@@ -474,7 +474,8 @@ func (m *commandManager) zero(name string) any {
 // Pass FromPlayers or FromShards in senders to restrict who may send the command; when omitted (or
 // combined as FromPlayers|FromShards), both players and shards are accepted. When a sender policy
 // rejects a player command, Cardinal sends a CommandRejected event to that player before systems
-// run; rejected shard commands are logged and dropped.
+// run; rejected shard commands are logged and dropped. Embed Idempotent in T to make a player's
+// retries of the same command safe.
 //
 // Implementing Named is optional; when omitted, T's bare Go type name is used on the wire (so
 // renaming the Go type renames the wire command unless Named is implemented). Registration panics
@@ -516,6 +517,14 @@ func (w *World) RegisterCommand[T any](senders ...Senders) Command[T] {
 		}
 	}
 
+	if _, ok := any(*new(T)).(idempotentCommand); ok {
+		if w.idempotentCommands == nil {
+			w.idempotentCommands = make(map[string]struct{})
+		}
+
+		w.idempotentCommands[name] = struct{}{}
+	}
+
 	q, _, err := w.commands.registerTyped[T](name)
 	if err != nil {
 		panic(eris.Wrapf(err, "failed to register command %s", name))
@@ -532,51 +541,98 @@ func (w *World) RegisterCommand[T any](senders ...Senders) Command[T] {
 	return Command[T]{q: q}
 }
 
+// admitCommands enforces command sender policies and command IDs before any system reads the
+// tick's commands. It removes every command that is not admitted and tells each rejected player why.
 func (w *World) admitCommands() {
-	if len(w.commandSenders) == 0 {
+	w.judged.forget(w.Timestamp())
+
+	if len(w.commandSenders) == 0 && len(w.idempotentCommands) == 0 {
 		return
 	}
 
 	type rejection struct {
 		cmd    commandRecord
 		reason Reason
+		id     uint64
 	}
 
 	var rejected []rejection
 
 	w.commands.retain(func(cmd commandRecord) bool {
-		policy := w.commandSenders[cmd.name]
-		if policy == 0 || policy == (FromPlayers|FromShards) {
-			return true
-		}
+		var id uint64
 
-		_, isPlayer := cmd.sender.player()
-
-		switch policy {
-		case FromPlayers:
-			if !isPlayer {
-				rejected = append(rejected, rejection{cmd: cmd, reason: PlayerOnly})
-				return false
-			}
-		case FromShards:
-			if isPlayer {
-				rejected = append(rejected, rejection{cmd: cmd, reason: ShardOnly})
-				return false
+		if len(w.idempotentCommands) != 0 {
+			if c, ok := cmd.payload.(idempotentCommand); ok {
+				id = c.idempotentID()
 			}
 		}
 
-		return true
+		var reason Reason
+
+		keep := true
+		if player, isPlayer := cmd.sender.player(); isPlayer && id != 0 {
+			keep, reason = w.admitRemembered(cmd.name, player, id)
+		} else if reason = w.judgeSender(cmd.name, cmd.sender); reason != "" {
+			keep = false
+		}
+
+		if !keep && reason != "" {
+			rejected = append(rejected, rejection{cmd: cmd, reason: reason, id: id})
+		}
+
+		return keep
 	})
 
 	for _, r := range rejected {
 		if player, ok := r.cmd.sender.player(); ok {
-			w.rejectEvent.SendTo(player, CommandRejected{Command: r.cmd.name, Reason: r.reason})
+			w.rejectEvent.SendTo(player, CommandRejected{Command: r.cmd.name, Reason: r.reason, CommandID: r.id})
 			continue
 		}
 
 		w.tel.Logger.Warn().Str("command", r.cmd.name).Str("sender", r.cmd.sender.id).
 			Str("reason", string(r.reason)).Msg("rejected a command from another shard")
 	}
+}
+
+// admitRemembered judges a player's command that carries a nonzero ID. A remembered ID gets its
+// first verdict again without being judged: a repeat of an admitted command is dropped with no
+// reason. A new ID is judged and its verdict remembered.
+func (w *World) admitRemembered(name, player string, id uint64) (bool, Reason) {
+	if reason, remembered := w.judged.recall(player, id); remembered {
+		return false, reason
+	}
+
+	reason := w.judgeSender(name, playerSender(player))
+	if w.judged == nil {
+		w.judged = commandMemory{}
+	}
+
+	w.judged.remember(player, judgedCommand{id: id, at: w.Timestamp(), verdict: reason})
+
+	return reason == "", reason
+}
+
+// judgeSender returns why the command's sender policy rejects sender, or "" if it admits it.
+func (w *World) judgeSender(name string, sender commandSender) Reason {
+	policy := w.commandSenders[name]
+	if policy == 0 || policy == (FromPlayers|FromShards) {
+		return ""
+	}
+
+	_, isPlayer := sender.player()
+
+	switch policy {
+	case FromPlayers:
+		if !isPlayer {
+			return PlayerOnly
+		}
+	case FromShards:
+		if isPlayer {
+			return ShardOnly
+		}
+	}
+
+	return ""
 }
 
 // Command returns the typed handle for an already-registered command type T. It panics if T was
