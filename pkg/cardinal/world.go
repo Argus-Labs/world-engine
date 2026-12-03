@@ -55,7 +55,7 @@ type World struct {
 	commandSenders     map[string]Senders                   // Optional sender policy per command name
 	rejectEvent        Event[CommandRejected]               // Registered lazily when any command declares Senders
 	idempotentCommands map[string]struct{}                  // Names of command types that embed Idempotent
-	judged             commandMemory                        // Judged command IDs per player; not persisted
+	judged             commandMemory                        // Judged command IDs per player; saved in snapshots
 	remoteCommands     map[reflect.Type]remoteCommandMeta   // Outgoing inter-shard commands registered for auto-wiring
 	started            bool                                 // Set by init; Register* / AddSystem panic afterwards
 
@@ -457,8 +457,9 @@ func (w *World) shutdown() {
 }
 
 func (w *World) reset() {
-	// Reset the ECS world.
+	// Reset the ECS world, and the command-ID memory judged against it.
 	w.resetECS()
+	w.judged = nil
 
 	// Reset the tick before init so Init systems see the same clock as on a cold start.
 	w.currentTick.height = 0

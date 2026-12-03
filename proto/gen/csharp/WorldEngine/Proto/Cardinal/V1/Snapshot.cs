@@ -26,25 +26,32 @@ namespace WorldEngine.Proto.Cardinal.V1 {
           string.Concat(
             "CiZ3b3JsZGVuZ2luZS9jYXJkaW5hbC92MS9zbmFwc2hvdC5wcm90bxIXd29y",
             "bGRlbmdpbmUuY2FyZGluYWwudjEaG2J1Zi92YWxpZGF0ZS92YWxpZGF0ZS5w",
-            "cm90bxofZ29vZ2xlL3Byb3RvYnVmL3RpbWVzdGFtcC5wcm90byLNAQoIU25h",
+            "cm90bxofZ29vZ2xlL3Byb3RvYnVmL3RpbWVzdGFtcC5wcm90byKdAgoIU25h",
             "cHNob3QSHwoLdGlja19oZWlnaHQYASABKARSCnRpY2tIZWlnaHQSOAoJdGlt",
             "ZXN0YW1wGAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcFIJdGlt",
             "ZXN0YW1wEkwKC3dvcmxkX3N0YXRlGAMgASgLMiMud29ybGRlbmdpbmUuY2Fy",
             "ZGluYWwudjEuV29ybGRTdGF0ZUIGukgDyAEBUgp3b3JsZFN0YXRlEhgKB3Zl",
-            "cnNpb24YBCABKA1SB3ZlcnNpb24iuAEKCldvcmxkU3RhdGUSFwoHbmV4dF9p",
-            "ZBgBIAEoDVIGbmV4dElkEiwKCmNvbXBvbmVudHMYAiADKAlCDLpICZIBBiIE",
-            "cgIQAVIKY29tcG9uZW50cxI7CghlbnRpdGllcxgDIAMoCzIfLndvcmxkZW5n",
-            "aW5lLmNhcmRpbmFsLnYxLkVudGl0eVIIZW50aXRpZXMSIAoLZ2VuZXJhdGlv",
-            "bnMYBSADKA1SC2dlbmVyYXRpb25zSgQIBBAFIlQKBkVudGl0eRIOCgJpZBgB",
-            "IAEoBFICaWQSHgoKY29tcG9uZW50cxgCIAMoDVIKY29tcG9uZW50cxIaCghw",
-            "YXlsb2FkcxgDIAMoDFIIcGF5bG9hZHNCdFpSZ2l0aHViLmNvbS9hcmd1cy1s",
-            "YWJzL3dvcmxkLWVuZ2luZS9wcm90by9nZW4vZ28vd29ybGRlbmdpbmUvY2Fy",
-            "ZGluYWwvdjE7Y2FyZGluYWx2MaoCHVdvcmxkRW5naW5lLlByb3RvLkNhcmRp",
-            "bmFsLlYxYgZwcm90bzM="));
+            "cnNpb24YBCABKA1SB3ZlcnNpb24STgoOY29tbWFuZF9tZW1vcnkYBSADKAsy",
+            "Jy53b3JsZGVuZ2luZS5jYXJkaW5hbC52MS5Db21tYW5kVmVyZGljdFINY29t",
+            "bWFuZE1lbW9yeSLaAQoOQ29tbWFuZFZlcmRpY3QSJAoJcGxheWVyX2lkGAEg",
+            "ASgJQge6SARyAhABUghwbGF5ZXJJZBIhCgdjb21tYW5kGAIgASgJQge6SARy",
+            "AhABUgdjb21tYW5kEiYKCmNvbW1hbmRfaWQYAyABKARCB7pIBDICIABSCWNv",
+            "bW1hbmRJZBI/CglqdWRnZWRfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYu",
+            "VGltZXN0YW1wQga6SAPIAQFSCGp1ZGdlZEF0EhYKBnJlYXNvbhgFIAEoCVIG",
+            "cmVhc29uIrgBCgpXb3JsZFN0YXRlEhcKB25leHRfaWQYASABKA1SBm5leHRJ",
+            "ZBIsCgpjb21wb25lbnRzGAIgAygJQgy6SAmSAQYiBHICEAFSCmNvbXBvbmVu",
+            "dHMSOwoIZW50aXRpZXMYAyADKAsyHy53b3JsZGVuZ2luZS5jYXJkaW5hbC52",
+            "MS5FbnRpdHlSCGVudGl0aWVzEiAKC2dlbmVyYXRpb25zGAUgAygNUgtnZW5l",
+            "cmF0aW9uc0oECAQQBSJUCgZFbnRpdHkSDgoCaWQYASABKARSAmlkEh4KCmNv",
+            "bXBvbmVudHMYAiADKA1SCmNvbXBvbmVudHMSGgoIcGF5bG9hZHMYAyADKAxS",
+            "CHBheWxvYWRzQnRaUmdpdGh1Yi5jb20vYXJndXMtbGFicy93b3JsZC1lbmdp",
+            "bmUvcHJvdG8vZ2VuL2dvL3dvcmxkZW5naW5lL2NhcmRpbmFsL3YxO2NhcmRp",
+            "bmFsdjGqAh1Xb3JsZEVuZ2luZS5Qcm90by5DYXJkaW5hbC5WMWIGcHJvdG8z"));
       descriptor = pbr::FileDescriptor.FromGeneratedCode(descriptorData,
           new pbr::FileDescriptor[] { global::Buf.Validate.ValidateReflection.Descriptor, global::Google.Protobuf.WellKnownTypes.TimestampReflection.Descriptor, },
           new pbr::GeneratedClrTypeInfo(null, null, new pbr::GeneratedClrTypeInfo[] {
-            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V1.Snapshot), global::WorldEngine.Proto.Cardinal.V1.Snapshot.Parser, new[]{ "TickHeight", "Timestamp", "WorldState", "Version" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V1.Snapshot), global::WorldEngine.Proto.Cardinal.V1.Snapshot.Parser, new[]{ "TickHeight", "Timestamp", "WorldState", "Version", "CommandMemory" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V1.CommandVerdict), global::WorldEngine.Proto.Cardinal.V1.CommandVerdict.Parser, new[]{ "PlayerId", "Command", "CommandId", "JudgedAt", "Reason" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V1.WorldState), global::WorldEngine.Proto.Cardinal.V1.WorldState.Parser, new[]{ "NextId", "Components", "Entities", "Generations" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V1.Entity), global::WorldEngine.Proto.Cardinal.V1.Entity.Parser, new[]{ "Id", "Components", "Payloads" }, null, null, null, null)
           }));
@@ -95,6 +102,7 @@ namespace WorldEngine.Proto.Cardinal.V1 {
       timestamp_ = other.timestamp_ != null ? other.timestamp_.Clone() : null;
       worldState_ = other.worldState_ != null ? other.worldState_.Clone() : null;
       version_ = other.version_;
+      commandMemory_ = other.commandMemory_.Clone();
       _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
     }
 
@@ -152,6 +160,22 @@ namespace WorldEngine.Proto.Cardinal.V1 {
       }
     }
 
+    /// <summary>Field number for the "command_memory" field.</summary>
+    public const int CommandMemoryFieldNumber = 5;
+    private static readonly pb::FieldCodec<global::WorldEngine.Proto.Cardinal.V1.CommandVerdict> _repeated_commandMemory_codec
+        = pb::FieldCodec.ForMessage(42, global::WorldEngine.Proto.Cardinal.V1.CommandVerdict.Parser);
+    private readonly pbc::RepeatedField<global::WorldEngine.Proto.Cardinal.V1.CommandVerdict> commandMemory_ = new pbc::RepeatedField<global::WorldEngine.Proto.Cardinal.V1.CommandVerdict>();
+    /// <summary>
+    /// Cardinal's remembered verdicts on players' Idempotent command IDs, judged against this state,
+    /// so a retry after a restore is judged as it would have been before. Players ascend by ID; each
+    /// player's verdicts are oldest first.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public pbc::RepeatedField<global::WorldEngine.Proto.Cardinal.V1.CommandVerdict> CommandMemory {
+      get { return commandMemory_; }
+    }
+
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public override bool Equals(object other) {
@@ -171,6 +195,7 @@ namespace WorldEngine.Proto.Cardinal.V1 {
       if (!object.Equals(Timestamp, other.Timestamp)) return false;
       if (!object.Equals(WorldState, other.WorldState)) return false;
       if (Version != other.Version) return false;
+      if(!commandMemory_.Equals(other.commandMemory_)) return false;
       return Equals(_unknownFields, other._unknownFields);
     }
 
@@ -182,6 +207,7 @@ namespace WorldEngine.Proto.Cardinal.V1 {
       if (timestamp_ != null) hash ^= Timestamp.GetHashCode();
       if (worldState_ != null) hash ^= WorldState.GetHashCode();
       if (Version != 0) hash ^= Version.GetHashCode();
+      hash ^= commandMemory_.GetHashCode();
       if (_unknownFields != null) {
         hash ^= _unknownFields.GetHashCode();
       }
@@ -216,6 +242,7 @@ namespace WorldEngine.Proto.Cardinal.V1 {
         output.WriteRawTag(32);
         output.WriteUInt32(Version);
       }
+      commandMemory_.WriteTo(output, _repeated_commandMemory_codec);
       if (_unknownFields != null) {
         _unknownFields.WriteTo(output);
       }
@@ -242,6 +269,7 @@ namespace WorldEngine.Proto.Cardinal.V1 {
         output.WriteRawTag(32);
         output.WriteUInt32(Version);
       }
+      commandMemory_.WriteTo(ref output, _repeated_commandMemory_codec);
       if (_unknownFields != null) {
         _unknownFields.WriteTo(ref output);
       }
@@ -264,6 +292,7 @@ namespace WorldEngine.Proto.Cardinal.V1 {
       if (Version != 0) {
         size += 1 + pb::CodedOutputStream.ComputeUInt32Size(Version);
       }
+      size += commandMemory_.CalculateSize(_repeated_commandMemory_codec);
       if (_unknownFields != null) {
         size += _unknownFields.CalculateSize();
       }
@@ -294,6 +323,7 @@ namespace WorldEngine.Proto.Cardinal.V1 {
       if (other.Version != 0) {
         Version = other.Version;
       }
+      commandMemory_.Add(other.commandMemory_);
       _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
     }
 
@@ -333,6 +363,10 @@ namespace WorldEngine.Proto.Cardinal.V1 {
           }
           case 32: {
             Version = input.ReadUInt32();
+            break;
+          }
+          case 42: {
+            commandMemory_.AddEntriesFrom(input, _repeated_commandMemory_codec);
             break;
           }
         }
@@ -376,6 +410,377 @@ namespace WorldEngine.Proto.Cardinal.V1 {
             Version = input.ReadUInt32();
             break;
           }
+          case 42: {
+            commandMemory_.AddEntriesFrom(ref input, _repeated_commandMemory_codec);
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  /// <summary>
+  /// CommandVerdict is the verdict Cardinal gave one player's Idempotent command ID.
+  /// </summary>
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  public sealed partial class CommandVerdict : pb::IMessage<CommandVerdict>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<CommandVerdict> _parser = new pb::MessageParser<CommandVerdict>(() => new CommandVerdict());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<CommandVerdict> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::WorldEngine.Proto.Cardinal.V1.SnapshotReflection.Descriptor.MessageTypes[1]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public CommandVerdict() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public CommandVerdict(CommandVerdict other) : this() {
+      playerId_ = other.playerId_;
+      command_ = other.command_;
+      commandId_ = other.commandId_;
+      judgedAt_ = other.judgedAt_ != null ? other.judgedAt_.Clone() : null;
+      reason_ = other.reason_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public CommandVerdict Clone() {
+      return new CommandVerdict(this);
+    }
+
+    /// <summary>Field number for the "player_id" field.</summary>
+    public const int PlayerIdFieldNumber = 1;
+    private string playerId_ = "";
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string PlayerId {
+      get { return playerId_; }
+      set {
+        playerId_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    /// <summary>Field number for the "command" field.</summary>
+    public const int CommandFieldNumber = 2;
+    private string command_ = "";
+    /// <summary>
+    /// The command's wire name.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string Command {
+      get { return command_; }
+      set {
+        command_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    /// <summary>Field number for the "command_id" field.</summary>
+    public const int CommandIdFieldNumber = 3;
+    private ulong commandId_;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ulong CommandId {
+      get { return commandId_; }
+      set {
+        commandId_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "judged_at" field.</summary>
+    public const int JudgedAtFieldNumber = 4;
+    private global::Google.Protobuf.WellKnownTypes.Timestamp judgedAt_;
+    /// <summary>
+    /// The timestamp of the tick that judged the command.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::Google.Protobuf.WellKnownTypes.Timestamp JudgedAt {
+      get { return judgedAt_; }
+      set {
+        judgedAt_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "reason" field.</summary>
+    public const int ReasonFieldNumber = 5;
+    private string reason_ = "";
+    /// <summary>
+    /// Why the command was rejected; empty when it was admitted.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string Reason {
+      get { return reason_; }
+      set {
+        reason_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as CommandVerdict);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(CommandVerdict other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (PlayerId != other.PlayerId) return false;
+      if (Command != other.Command) return false;
+      if (CommandId != other.CommandId) return false;
+      if (!object.Equals(JudgedAt, other.JudgedAt)) return false;
+      if (Reason != other.Reason) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (PlayerId.Length != 0) hash ^= PlayerId.GetHashCode();
+      if (Command.Length != 0) hash ^= Command.GetHashCode();
+      if (CommandId != 0UL) hash ^= CommandId.GetHashCode();
+      if (judgedAt_ != null) hash ^= JudgedAt.GetHashCode();
+      if (Reason.Length != 0) hash ^= Reason.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (PlayerId.Length != 0) {
+        output.WriteRawTag(10);
+        output.WriteString(PlayerId);
+      }
+      if (Command.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteString(Command);
+      }
+      if (CommandId != 0UL) {
+        output.WriteRawTag(24);
+        output.WriteUInt64(CommandId);
+      }
+      if (judgedAt_ != null) {
+        output.WriteRawTag(34);
+        output.WriteMessage(JudgedAt);
+      }
+      if (Reason.Length != 0) {
+        output.WriteRawTag(42);
+        output.WriteString(Reason);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (PlayerId.Length != 0) {
+        output.WriteRawTag(10);
+        output.WriteString(PlayerId);
+      }
+      if (Command.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteString(Command);
+      }
+      if (CommandId != 0UL) {
+        output.WriteRawTag(24);
+        output.WriteUInt64(CommandId);
+      }
+      if (judgedAt_ != null) {
+        output.WriteRawTag(34);
+        output.WriteMessage(JudgedAt);
+      }
+      if (Reason.Length != 0) {
+        output.WriteRawTag(42);
+        output.WriteString(Reason);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (PlayerId.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(PlayerId);
+      }
+      if (Command.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(Command);
+      }
+      if (CommandId != 0UL) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt64Size(CommandId);
+      }
+      if (judgedAt_ != null) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(JudgedAt);
+      }
+      if (Reason.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(Reason);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(CommandVerdict other) {
+      if (other == null) {
+        return;
+      }
+      if (other.PlayerId.Length != 0) {
+        PlayerId = other.PlayerId;
+      }
+      if (other.Command.Length != 0) {
+        Command = other.Command;
+      }
+      if (other.CommandId != 0UL) {
+        CommandId = other.CommandId;
+      }
+      if (other.judgedAt_ != null) {
+        if (judgedAt_ == null) {
+          JudgedAt = new global::Google.Protobuf.WellKnownTypes.Timestamp();
+        }
+        JudgedAt.MergeFrom(other.JudgedAt);
+      }
+      if (other.Reason.Length != 0) {
+        Reason = other.Reason;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 10: {
+            PlayerId = input.ReadString();
+            break;
+          }
+          case 18: {
+            Command = input.ReadString();
+            break;
+          }
+          case 24: {
+            CommandId = input.ReadUInt64();
+            break;
+          }
+          case 34: {
+            if (judgedAt_ == null) {
+              JudgedAt = new global::Google.Protobuf.WellKnownTypes.Timestamp();
+            }
+            input.ReadMessage(JudgedAt);
+            break;
+          }
+          case 42: {
+            Reason = input.ReadString();
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 10: {
+            PlayerId = input.ReadString();
+            break;
+          }
+          case 18: {
+            Command = input.ReadString();
+            break;
+          }
+          case 24: {
+            CommandId = input.ReadUInt64();
+            break;
+          }
+          case 34: {
+            if (judgedAt_ == null) {
+              JudgedAt = new global::Google.Protobuf.WellKnownTypes.Timestamp();
+            }
+            input.ReadMessage(JudgedAt);
+            break;
+          }
+          case 42: {
+            Reason = input.ReadString();
+            break;
+          }
         }
       }
     }
@@ -407,7 +812,7 @@ namespace WorldEngine.Proto.Cardinal.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::WorldEngine.Proto.Cardinal.V1.SnapshotReflection.Descriptor.MessageTypes[1]; }
+      get { return global::WorldEngine.Proto.Cardinal.V1.SnapshotReflection.Descriptor.MessageTypes[2]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -706,7 +1111,7 @@ namespace WorldEngine.Proto.Cardinal.V1 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::WorldEngine.Proto.Cardinal.V1.SnapshotReflection.Descriptor.MessageTypes[2]; }
+      get { return global::WorldEngine.Proto.Cardinal.V1.SnapshotReflection.Descriptor.MessageTypes[3]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]

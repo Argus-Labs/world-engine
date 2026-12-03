@@ -17,6 +17,22 @@ message Snapshot {
   WorldState world_state = 3 [(buf.validate.field).required = true];
 
   uint32 version = 4;
+  // Cardinal's remembered verdicts on players' Idempotent command IDs, judged against this state,
+  // so a retry after a restore is judged as it would have been before. Players ascend by ID; each
+  // player's verdicts are oldest first.
+  repeated CommandVerdict command_memory = 5;
+}
+
+// CommandVerdict is the verdict Cardinal gave one player's Idempotent command ID.
+message CommandVerdict {
+  string player_id = 1 [(buf.validate.field).string.min_len = 1];
+  // The command's wire name.
+  string command = 2 [(buf.validate.field).string.min_len = 1];
+  uint64 command_id = 3 [(buf.validate.field).uint64.gt = 0];
+  // The timestamp of the tick that judged the command.
+  google.protobuf.Timestamp judged_at = 4 [(buf.validate.field).required = true];
+  // Why the command was rejected; empty when it was admitted.
+  string reason = 5;
 }
 
 // WorldState describes the world's contents: which entities exist and which components each one

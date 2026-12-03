@@ -13,7 +13,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file worldengine/cardinal/v1/snapshot.proto.
  */
 export const file_worldengine_cardinal_v1_snapshot: GenFile = /*@__PURE__*/
-  fileDesc("CiZ3b3JsZGVuZ2luZS9jYXJkaW5hbC92MS9zbmFwc2hvdC5wcm90bxIXd29ybGRlbmdpbmUuY2FyZGluYWwudjEioQEKCFNuYXBzaG90EhMKC3RpY2tfaGVpZ2h0GAEgASgEEi0KCXRpbWVzdGFtcBgCIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASQAoLd29ybGRfc3RhdGUYAyABKAsyIy53b3JsZGVuZ2luZS5jYXJkaW5hbC52MS5Xb3JsZFN0YXRlQga6SAPIAQESDwoHdmVyc2lvbhgEIAEoDSKNAQoKV29ybGRTdGF0ZRIPCgduZXh0X2lkGAEgASgNEiAKCmNvbXBvbmVudHMYAiADKAlCDLpICZIBBiIEcgIQARIxCghlbnRpdGllcxgDIAMoCzIfLndvcmxkZW5naW5lLmNhcmRpbmFsLnYxLkVudGl0eRITCgtnZW5lcmF0aW9ucxgFIAMoDUoECAQQBSI6CgZFbnRpdHkSCgoCaWQYASABKAQSEgoKY29tcG9uZW50cxgCIAMoDRIQCghwYXlsb2FkcxgDIAMoDEJ0WlJnaXRodWIuY29tL2FyZ3VzLWxhYnMvd29ybGQtZW5naW5lL3Byb3RvL2dlbi9nby93b3JsZGVuZ2luZS9jYXJkaW5hbC92MTtjYXJkaW5hbHYxqgIdV29ybGRFbmdpbmUuUHJvdG8uQ2FyZGluYWwuVjFiBnByb3RvMw", [file_buf_validate_validate, file_google_protobuf_timestamp]);
+  fileDesc("CiZ3b3JsZGVuZ2luZS9jYXJkaW5hbC92MS9zbmFwc2hvdC5wcm90bxIXd29ybGRlbmdpbmUuY2FyZGluYWwudjEi4gEKCFNuYXBzaG90EhMKC3RpY2tfaGVpZ2h0GAEgASgEEi0KCXRpbWVzdGFtcBgCIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASQAoLd29ybGRfc3RhdGUYAyABKAsyIy53b3JsZGVuZ2luZS5jYXJkaW5hbC52MS5Xb3JsZFN0YXRlQga6SAPIAQESDwoHdmVyc2lvbhgEIAEoDRI/Cg5jb21tYW5kX21lbW9yeRgFIAMoCzInLndvcmxkZW5naW5lLmNhcmRpbmFsLnYxLkNvbW1hbmRWZXJkaWN0IqoBCg5Db21tYW5kVmVyZGljdBIaCglwbGF5ZXJfaWQYASABKAlCB7pIBHICEAESGAoHY29tbWFuZBgCIAEoCUIHukgEcgIQARIbCgpjb21tYW5kX2lkGAMgASgEQge6SAQyAiAAEjUKCWp1ZGdlZF9hdBgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXBCBrpIA8gBARIOCgZyZWFzb24YBSABKAkijQEKCldvcmxkU3RhdGUSDwoHbmV4dF9pZBgBIAEoDRIgCgpjb21wb25lbnRzGAIgAygJQgy6SAmSAQYiBHICEAESMQoIZW50aXRpZXMYAyADKAsyHy53b3JsZGVuZ2luZS5jYXJkaW5hbC52MS5FbnRpdHkSEwoLZ2VuZXJhdGlvbnMYBSADKA1KBAgEEAUiOgoGRW50aXR5EgoKAmlkGAEgASgEEhIKCmNvbXBvbmVudHMYAiADKA0SEAoIcGF5bG9hZHMYAyADKAxCdFpSZ2l0aHViLmNvbS9hcmd1cy1sYWJzL3dvcmxkLWVuZ2luZS9wcm90by9nZW4vZ28vd29ybGRlbmdpbmUvY2FyZGluYWwvdjE7Y2FyZGluYWx2MaoCHVdvcmxkRW5naW5lLlByb3RvLkNhcmRpbmFsLlYxYgZwcm90bzM", [file_buf_validate_validate, file_google_protobuf_timestamp]);
 
 /**
  * Snapshot represents a point-in-time capture of shard state.
@@ -40,6 +40,15 @@ export type Snapshot = Message<"worldengine.cardinal.v1.Snapshot"> & {
    * @generated from field: uint32 version = 4;
    */
   version: number;
+
+  /**
+   * Cardinal's remembered verdicts on players' Idempotent command IDs, judged against this state,
+   * so a retry after a restore is judged as it would have been before. Players ascend by ID; each
+   * player's verdicts are oldest first.
+   *
+   * @generated from field: repeated worldengine.cardinal.v1.CommandVerdict command_memory = 5;
+   */
+  commandMemory: CommandVerdict[];
 };
 
 /**
@@ -48,6 +57,51 @@ export type Snapshot = Message<"worldengine.cardinal.v1.Snapshot"> & {
  */
 export const SnapshotSchema: GenMessage<Snapshot> = /*@__PURE__*/
   messageDesc(file_worldengine_cardinal_v1_snapshot, 0);
+
+/**
+ * CommandVerdict is the verdict Cardinal gave one player's Idempotent command ID.
+ *
+ * @generated from message worldengine.cardinal.v1.CommandVerdict
+ */
+export type CommandVerdict = Message<"worldengine.cardinal.v1.CommandVerdict"> & {
+  /**
+   * @generated from field: string player_id = 1;
+   */
+  playerId: string;
+
+  /**
+   * The command's wire name.
+   *
+   * @generated from field: string command = 2;
+   */
+  command: string;
+
+  /**
+   * @generated from field: uint64 command_id = 3;
+   */
+  commandId: bigint;
+
+  /**
+   * The timestamp of the tick that judged the command.
+   *
+   * @generated from field: google.protobuf.Timestamp judged_at = 4;
+   */
+  judgedAt?: Timestamp;
+
+  /**
+   * Why the command was rejected; empty when it was admitted.
+   *
+   * @generated from field: string reason = 5;
+   */
+  reason: string;
+};
+
+/**
+ * Describes the message worldengine.cardinal.v1.CommandVerdict.
+ * Use `create(CommandVerdictSchema)` to create a new message.
+ */
+export const CommandVerdictSchema: GenMessage<CommandVerdict> = /*@__PURE__*/
+  messageDesc(file_worldengine_cardinal_v1_snapshot, 1);
 
 /**
  * WorldState describes the world's contents: which entities exist and which components each one
@@ -101,7 +155,7 @@ export type WorldState = Message<"worldengine.cardinal.v1.WorldState"> & {
  * Use `create(WorldStateSchema)` to create a new message.
  */
 export const WorldStateSchema: GenMessage<WorldState> = /*@__PURE__*/
-  messageDesc(file_worldengine_cardinal_v1_snapshot, 1);
+  messageDesc(file_worldengine_cardinal_v1_snapshot, 2);
 
 /**
  * Entity is one live entity: its id and its component values.
@@ -136,5 +190,5 @@ export type Entity = Message<"worldengine.cardinal.v1.Entity"> & {
  * Use `create(EntitySchema)` to create a new message.
  */
 export const EntitySchema: GenMessage<Entity> = /*@__PURE__*/
-  messageDesc(file_worldengine_cardinal_v1_snapshot, 2);
+  messageDesc(file_worldengine_cardinal_v1_snapshot, 3);
 

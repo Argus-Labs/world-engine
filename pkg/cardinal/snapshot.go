@@ -19,7 +19,7 @@ import (
 // as a uint64) restores to height 0.
 const labelBeforeTickZero uint64 = math.MaxUint64
 
-// Snapshot encodes the world's current ECS state and tick metadata into the standard snapshot
+// Snapshot encodes the world's current ECS state, tick metadata and command-ID memory into the standard snapshot
 // envelope format used by snapshot storage. Pass the returned bytes to World.Restore to restore
 // into the same or another world with matching registered components.
 // Like Tick, it must run on the goroutine that ticks the world (or while no tick is running):
@@ -35,7 +35,7 @@ func (w *World) Snapshot() ([]byte, error) {
 		label = w.currentTick.height - 1
 	}
 
-	data, err := snapshot.Encode(label, w.currentTick.timestamp, state)
+	data, err := snapshot.Encode(label, w.currentTick.timestamp, state, w.judged.toProto())
 	if err != nil {
 		return nil, eris.Wrap(err, "failed to encode snapshot")
 	}
@@ -43,7 +43,7 @@ func (w *World) Snapshot() ([]byte, error) {
 	return data, nil
 }
 
-// Restore replaces the world's ECS state and tick height from snapshot bytes produced by Snapshot
+// Restore replaces the world's ECS state, tick height and command-ID memory from snapshot bytes produced by Snapshot
 // or snapshot storage. All component types in the snapshot must already be registered on w.
 // Like Tick, it must run on the goroutine that ticks the world (or while no tick is running):
 // world state is not safe for concurrent use.
@@ -56,6 +56,8 @@ func (w *World) Restore(data []byte) error {
 	if err := w.state.fromProto(snap.GetWorldState()); err != nil {
 		return eris.Wrap(err, "failed to restore world from snapshot")
 	}
+
+	w.judged = commandMemoryFromProto(snap.GetCommandMemory())
 
 	w.currentTick.height = snap.GetTickHeight() + 1
 
@@ -75,7 +77,7 @@ func (w *World) encodeSnapshot(tick uint64, timestamp time.Time) []byte {
 		panic(err)
 	}
 
-	data, err := snapshot.Encode(tick, timestamp, state)
+	data, err := snapshot.Encode(tick, timestamp, state, w.judged.toProto())
 	if err != nil {
 		panic(err)
 	}
@@ -110,6 +112,8 @@ func (w *World) restore(ctx context.Context) (err error) {
 	if err := w.state.fromProto(snap.GetWorldState()); err != nil {
 		return eris.Wrap(err, "failed to restore world from snapshot")
 	}
+
+	w.judged = commandMemoryFromProto(snap.GetCommandMemory())
 
 	// Update the tick only after a successful restore. labelBeforeTickZero wraps to height 0.
 	w.currentTick.height = snap.GetTickHeight() + 1

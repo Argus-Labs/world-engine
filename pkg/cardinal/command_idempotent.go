@@ -1,11 +1,14 @@
 package cardinal
 
 import (
+	"maps"
 	"reflect"
 	"slices"
 	"time"
 
+	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	"github.com/rotisserie/eris"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // Idempotent makes a command retry-safe. Embed it by value in a command struct (RegisterCommand
@@ -21,8 +24,10 @@ import (
 // player's IDs, so derive IDs from something no other device or reconnect repeats, such as a random
 // 64-bit value, rather than a counter that restarts from 1.
 //
-// The memory is not saved in snapshots, so a retry that arrives after a shard restart is judged
-// afresh and may run a second time.
+// The memory is saved in snapshots with the world state it was judged against, so after a restore,
+// restart or reset a retry within those 30 s is judged as that state calls for: it runs if the
+// rewind rolled its command back, and is dropped if the state still holds its effect. The 30 s
+// run on the tick's clock, so a restart that takes longer forgets the ID like any late retry.
 type Idempotent struct {
 	CommandID uint64
 }
@@ -74,8 +79,8 @@ type judgedCommand struct {
 	verdict Reason
 }
 
-// commandMemory holds, per player, the judged command IDs oldest first. It lives on the World and
-// is not persisted. A player with nothing remembered has no entry.
+// commandMemory holds, per player, the judged command IDs oldest first. It lives on the World and is
+// saved in snapshots. A player with nothing remembered has no entry.
 type commandMemory map[PlayerID][]judgedCommand
 
 // recall returns the verdict a player's command ID of the named command got, if it is remembered.
@@ -118,4 +123,49 @@ func (m commandMemory) forget(now time.Time) {
 			m[player] = slices.Delete(judged, 0, young)
 		}
 	}
+}
+
+// toProto returns the memory in snapshot order: players ascending, each player's verdicts oldest
+// first. An empty memory is nil, so it adds nothing to a snapshot.
+func (m commandMemory) toProto() []*cardinalv1.CommandVerdict {
+	if len(m) == 0 {
+		return nil
+	}
+
+	n := 0
+	for _, judged := range m {
+		n += len(judged)
+	}
+
+	verdicts := make([]*cardinalv1.CommandVerdict, 0, n)
+
+	for _, player := range slices.Sorted(maps.Keys(m)) {
+		for _, c := range m[player] {
+			verdicts = append(verdicts, &cardinalv1.CommandVerdict{
+				PlayerId:  player,
+				Command:   c.command,
+				CommandId: c.id,
+				JudgedAt:  timestamppb.New(c.at),
+				Reason:    string(c.verdict),
+			})
+		}
+	}
+
+	return verdicts
+}
+
+// commandMemoryFromProto rebuilds the memory a snapshot saved, keeping each player's newest
+// commandMemoryPerPlayer verdicts.
+func commandMemoryFromProto(verdicts []*cardinalv1.CommandVerdict) commandMemory {
+	m := commandMemory{}
+	for _, v := range verdicts {
+		m.remember(v.GetPlayerId(), judgedCommand{
+			command: v.GetCommand(),
+			id:      v.GetCommandId(),
+			at:      v.GetJudgedAt().AsTime(),
+			verdict: Reason(v.GetReason()),
+		})
+	}
+
+	return m
 }

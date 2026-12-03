@@ -306,6 +306,7 @@ func harnessCopyState(dst, src *World) error {
 	}
 
 	dst.currentTick = src.currentTick
+	dst.judged = commandMemoryFromProto(src.judged.toProto())
 
 	return nil
 }
