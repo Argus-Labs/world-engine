@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"math"
+	"reflect"
 	"strconv"
 	"sync"
 	"testing"
@@ -485,6 +486,9 @@ type (
 	headScores    map[int8]string
 	tailScores    map[int16]string
 	inlineScores  map[uint8]string
+	pointedFrozen map[string]uint16
+	pointedTable  map[uint32]string
+	secondScores  map[uint64]string
 	anyTwin       map[string]int64 // held behind an interface
 	typedTwin     map[string]int64 // declared in typedPayload, so registered statically
 	parallelScore map[string]int
@@ -493,6 +497,14 @@ type (
 type heldByPointer struct{ Value any }
 
 type heldByKey struct{ Value any }
+
+type immutablePointer struct{ Table *immutable.Map[string, any] }
+
+// sharesAddress starts with First, so a pointer to it and a pointer to First share an address.
+type sharesAddress struct {
+	First  heldByPointer
+	Second any
+}
 
 // embeds holds a map through an unexported embedded struct, whose exported fields msgpack encodes
 // inline.
@@ -544,6 +556,27 @@ func TestSerializeEncodesMapsBehindInterfacesInStableOrder(t *testing.T) {
 			}
 
 			return []any{list[:1], list}
+		}},
+		{"pointer to an immutable slice of any holding maps", func() any {
+			s := immutable.SliceOf[any](
+				fill(pointedFrozen{}, func(i int) (string, uint16) { return strconv.Itoa(i), uint16(i) }),
+			)
+
+			return &s
+		}},
+		{"struct with a pointer to an immutable map of any holding maps", func() any {
+			var m immutable.Map[string, any]
+			m.Set("k", fill(pointedTable{}, func(i int) (uint32, string) { return uint32(i), strconv.Itoa(i) }))
+
+			return immutablePointer{Table: &m}
+		}},
+		{"pointers to a struct and to its first field", func() any {
+			// The walk must tell the two apart by type to reach Second.
+			o := &sharesAddress{
+				Second: fill(secondScores{}, func(i int) (uint64, string) { return uint64(i), strconv.Itoa(i) }),
+			}
+
+			return []any{&o.First, o}
 		}},
 		{"embedded struct holding a map in any", func() any {
 			scores := fill(inlineScores{}, func(i int) (uint8, string) { return uint8(i), strconv.Itoa(i) })
@@ -851,6 +884,95 @@ func BenchmarkSerialize(b *testing.B) {
 					b.Fatal(err)
 				}
 			}
+		})
+	}
+}
+
+// Each node below points to itself next to an interface, in a place msgpack never reads: the walk
+// must end there instead of following the cycle.
+type (
+	registeredNode struct {
+		Next *registeredNode
+		Data any
+	}
+
+	zeroNode struct {
+		Next *zeroNode
+		Data any
+	}
+
+	omitsZeroNode struct {
+		Node *zeroNode `msgpack:",omitempty"`
+	}
+
+	shadowedNode struct {
+		Next *shadowedNode
+		Data any
+	}
+
+	// shadowsLoop lists Loop first: msgpack keeps the first field of a name it meets, so the inline
+	// hasLoop.Loop is the one it drops.
+	shadowsLoop struct {
+		Loop    int
+		hasLoop `msgpack:",inline"` //nolint:embeddedstructfieldcheck // Must follow Loop, see above.
+	}
+
+	hasLoop struct{ Loop *shadowedNode }
+)
+
+func (*zeroNode) IsZero() bool { return true }
+
+func (omitsZeroNode) Name() string { return "omits_zero_node" }
+
+func (shadowsLoop) Name() string { return "shadows_loop" }
+
+func TestSerializeEndsWalkOfCyclesMsgpackSkips(t *testing.T) {
+	t.Parallel()
+
+	msgpack.Register(registeredNode{}, func(e *msgpack.Encoder, _ reflect.Value) error {
+		return e.EncodeString("registered")
+	}, nil)
+
+	registered := &registeredNode{Data: 1}
+	registered.Next = registered
+
+	// A chain of 16 nodes whose last points to itself: the cycle begins after the walk has recorded
+	// more visits than it keeps without a map.
+	chain := make([]*registeredNode, 16)
+	for i := range chain {
+		chain[i] = &registeredNode{Data: i}
+		if i > 0 {
+			chain[i-1].Next = chain[i]
+		}
+	}
+
+	chain[len(chain)-1].Next = chain[len(chain)-1]
+
+	zero := &zeroNode{Data: 1}
+	zero.Next = zero
+
+	shadowed := &shadowedNode{Data: 1}
+	shadowed.Next = shadowed
+
+	tests := []struct {
+		name    string
+		payload schema.Serializable
+	}{
+		{"type with a registered encoder", dynamicPayload{Data: registered}},
+		{"long chain ending in a cycle", dynamicPayload{Data: chain[0]}},
+		{"omitempty field whose IsZero is true", omitsZeroNode{Node: zero}},
+		{"field shadowed by an inline embed", shadowsLoop{Loop: 3, hasLoop: hasLoop{Loop: shadowed}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			want, err := msgpack.Marshal(tt.payload)
+			require.NoError(t, err)
+
+			got, err := schema.Serialize(tt.payload)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
 		})
 	}
 }
