@@ -7,7 +7,6 @@ package cardinal
 import (
 	"context"
 	"fmt"
-	"math"
 	"os/signal"
 	"reflect"
 	"runtime"
@@ -27,11 +26,6 @@ import (
 )
 
 const addressService = ":8080"
-
-// labelBeforeTickZero labels a snapshot of state from before tick 0 completes, such as the state a
-// debug Reset leaves. A label names the last completed tick and restore adds 1, so this label (0-1
-// as a uint64) restores to height 0.
-const labelBeforeTickZero uint64 = math.MaxUint64
 
 type registeredEventMeta struct {
 	name        string
@@ -354,49 +348,6 @@ func (w *World) init() {
 	w.initECS()
 }
 
-// Snapshot encodes the world's current ECS state and tick metadata into the standard snapshot
-// envelope format used by snapshot storage. Pass the returned bytes to World.Restore to restore
-// into the same or another world with matching registered components.
-// Like Tick, it must run on the goroutine that ticks the world (or while no tick is running):
-// world state is not safe for concurrent use.
-func (w *World) Snapshot() ([]byte, error) {
-	state, err := w.state.toProto()
-	if err != nil {
-		return nil, eris.Wrap(err, "failed to serialize world state")
-	}
-
-	label := labelBeforeTickZero
-	if w.currentTick.height > 0 {
-		label = w.currentTick.height - 1
-	}
-
-	data, err := snapshot.Encode(label, w.currentTick.timestamp, state)
-	if err != nil {
-		return nil, eris.Wrap(err, "failed to encode snapshot")
-	}
-
-	return data, nil
-}
-
-// Restore replaces the world's ECS state and tick height from snapshot bytes produced by Snapshot
-// or snapshot storage. All component types in the snapshot must already be registered on w.
-// Like Tick, it must run on the goroutine that ticks the world (or while no tick is running):
-// world state is not safe for concurrent use.
-func (w *World) Restore(data []byte) error {
-	snap, err := snapshot.Decode(data)
-	if err != nil {
-		return eris.Wrap(err, "refusing to restore snapshot")
-	}
-
-	if err := w.state.fromProto(snap.GetWorldState()); err != nil {
-		return eris.Wrap(err, "failed to restore world from snapshot")
-	}
-
-	w.currentTick.height = snap.GetTickHeight() + 1
-
-	return nil
-}
-
 // Tick advances the world by one step, running every PreUpdate, Update and PostUpdate system.
 func (w *World) Tick(timestamp time.Time) {
 	w.step(timestamp, w.tickECS)
@@ -504,69 +455,6 @@ func (w *World) dispatchEvents(ctx context.Context) {
 	w.service.drainInterShardCommands()
 }
 
-// encodeSnapshot encodes component payloads, then marshals the complete protobuf container once.
-// Encoding completes on the tick before owned bytes are handed to the writer. Unencodable state
-// fails fast, before any partial snapshot can be published or stored.
-//
-// tick is the label stamped into the envelope's tick_height, supplied by the caller so the same
-// world state can be labeled with the pre-increment height (persistState, the final shutdown
-// snapshot) rather than always reading w.currentTick.height.
-func (w *World) encodeSnapshot(tick uint64, timestamp time.Time) []byte {
-	state, err := w.state.toProto()
-	if err != nil {
-		panic(err)
-	}
-
-	data, err := snapshot.Encode(tick, timestamp, state)
-	if err != nil {
-		panic(err)
-	}
-
-	return data
-}
-
-func (w *World) restore(ctx context.Context) (err error) {
-	ctx, span := trace.New(ctx, spanRestore)
-	defer func() { span.EndWithErr(err) }()
-
-	logger := w.tel.GetLogger("snapshot")
-
-	logger.Debug().Msg("restoring from snapshot")
-
-	data, err := w.snapshotStorage.Load(ctx)
-	if err != nil {
-		if eris.Is(err, snapshot.ErrSnapshotNotFound) {
-			logger.Debug().Msg("no snapshot found")
-			return nil
-		}
-
-		return eris.Wrap(err, "failed to load snapshot")
-	}
-
-	// Decode validates the bytes and refuses versions this build cannot read.
-	snap, err := snapshot.Decode(data)
-	if err != nil {
-		return eris.Wrap(err, "refusing to restore snapshot")
-	}
-
-	if err := w.state.fromProto(snap.GetWorldState()); err != nil {
-		return eris.Wrap(err, "failed to restore world from snapshot")
-	}
-
-	// Update the tick only after a successful restore. labelBeforeTickZero wraps to height 0.
-	w.currentTick.height = snap.GetTickHeight() + 1
-
-	// Publish the restored state for GetState; a no-op when the debug service is disabled. Reset
-	// state is published under label 0, as reset does.
-	if w.debug != nil && snap.GetTickHeight() == labelBeforeTickZero {
-		data = w.encodeSnapshot(0, w.currentTick.timestamp)
-	}
-
-	w.debug.publishState(data)
-
-	return nil
-}
-
 // shutdown writes the final state and stops world services.
 func (w *World) shutdown() {
 	// Give all shutdown steps one shared timeout.
@@ -618,17 +506,6 @@ func (w *World) reset() {
 	if w.debug != nil {
 		w.debug.publishState(w.encodeSnapshot(0, w.currentTick.timestamp))
 	}
-}
-
-// useSyncSnapshotStorage swaps the world's snapshot storage and installs a synchronous writer backed
-// by it, so a test observes every Write immediately. It stops any writer the world already holds.
-func (w *World) useSyncSnapshotStorage(store snapshot.Storage) {
-	if w.snapshotWriter != nil {
-		w.snapshotWriter.Stop(context.Background())
-	}
-
-	w.snapshotStorage = store
-	w.snapshotWriter = snapshot.NewSyncWriter(store, w.tel.GetLogger("snapshot"))
 }
 
 type Tick struct {
