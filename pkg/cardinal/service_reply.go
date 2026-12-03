@@ -9,15 +9,18 @@ import (
 )
 
 // replyWaiter is one SendCommandWithReply request waiting for its reply event. It rides on its
-// command's record, so the tick that admits the command arms it: the service tracks only armed
-// waiters, and only an event sent after the command was admitted can resolve one. A refused
-// command fails its waiter at once. A waiter gets exactly one outcome.
+// command's record. The command's Reply answers it directly. A waiter with an event name can also
+// be answered by name: the tick that admits the command arms it, the service tracks only armed
+// waiters, and only an event sent after the command was admitted can resolve one. A waiter without
+// one is never armed, and fails when the admitting tick ends without a Reply. A refused command
+// fails its waiter at once. A waiter gets at most one outcome.
 type replyWaiter struct {
 	player PlayerID
-	event  string            // The awaited event name
+	event  string            // The awaited event name; empty to await only the command's Reply
 	done   chan replyOutcome // Buffered for the one outcome
 
 	returned bool // Guarded by service.mu. The request returned, so arming skips the waiter.
+	replied  bool // Tick goroutine only. A Reply to the command answers this waiter.
 }
 
 // replyOutcome is the awaited event, or the error the request returns.
@@ -30,12 +33,19 @@ func newReplyWaiter(player PlayerID, event string) *replyWaiter {
 	return &replyWaiter{player: player, event: event, done: make(chan replyOutcome, 1)}
 }
 
-// resolve hands the waiter its outcome. Callers hand each waiter at most one.
+// resolve hands the waiter its outcome. The first outcome wins; a later one is dropped.
 func (r *replyWaiter) resolve(out replyOutcome) {
 	select {
 	case r.done <- out:
 	default:
 	}
+}
+
+// failUnreplied fails a waiter that awaits only its command's Reply, when the tick that admitted
+// the command ended without one.
+func (r *replyWaiter) failUnreplied(command string) {
+	r.resolve(replyOutcome{err: connect.NewError(connect.CodeFailedPrecondition,
+		eris.Errorf("command %s was processed without a reply", command))})
 }
 
 // refuse fails the waiter of a command that was not admitted. A remembered admitted command ID
@@ -71,8 +81,8 @@ func (s *service) armReplyWaiters(waiters []*replyWaiter) {
 	defer s.mu.Unlock()
 
 	for _, w := range waiters {
-		if w.returned {
-			continue // Arming it would let it take a later request's reply.
+		if w.returned || w.event == "" {
+			continue // A returned waiter would take a later request's reply; an unnamed one awaits Reply.
 		}
 
 		byPlayer := s.replyWaiters[w.event]
@@ -132,7 +142,19 @@ func (s *service) removeReplyWaiter(w *replyWaiter) {
 	defer s.mu.Unlock()
 
 	w.returned = true
+	s.unarmLocked(w)
+}
 
+// unarmReplyWaiter stops event-name matching from taking a waiter that its command's Reply will
+// answer. It is a no-op for a waiter that is not armed.
+func (s *service) unarmReplyWaiter(w *replyWaiter) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.unarmLocked(w)
+}
+
+func (s *service) unarmLocked(w *replyWaiter) {
 	byPlayer := s.replyWaiters[w.event]
 
 	waiters := byPlayer[w.player]

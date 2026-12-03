@@ -440,14 +440,19 @@ func (s *service) publishDefaultEvent(ctx context.Context, evt eventRecord) erro
 	}
 
 	// Only the tick goroutine arms waiters, and this runs on it, so none can appear before the take.
-	hasWaiters := len(s.replyWaiters[eventPb.GetName()]) != 0
+	hasWaiters := !evt.reply && len(s.replyWaiters[eventPb.GetName()]) != 0
 
 	s.mu.RUnlock()
 
-	// A targeted reply resolves its recipient's oldest armed waiter. A broadcast is visible to every
-	// player, so it resolves each player's oldest armed waiter for the event name.
+	// A command's reply answers only that command's request. Any other targeted event resolves its
+	// recipient's oldest armed waiter for the event name. A broadcast is visible to every player, so
+	// it resolves each player's oldest armed waiter for the name.
 	var waiters []*replyWaiter
-	if hasWaiters {
+
+	switch {
+	case evt.answers != nil:
+		waiters = []*replyWaiter{evt.answers}
+	case hasWaiters:
 		waiters = s.takeReplyWaiters(eventPb.GetName(), evt.recipient)
 	}
 

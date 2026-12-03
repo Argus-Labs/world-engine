@@ -401,6 +401,7 @@ func (w *World) step(timestamp time.Time, run func()) {
 	run()
 
 	w.dispatchEvents(ctx)
+	w.failUnrepliedCommands()
 
 	// Serialize the world for snapshots and the debug service. Encoding cannot fail (a value that
 	// cannot be encoded panics inside the ECS), so there is no retry path.

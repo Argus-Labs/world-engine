@@ -52,7 +52,7 @@ func (c Command[T]) All() iter.Seq[CommandContext[T]] {
 		}
 
 		for _, cmd := range c.q.drained {
-			if !yield(CommandContext[T]{Payload: cmd.payload, sender: cmd.sender}) {
+			if !yield(CommandContext[T]{Payload: cmd.payload, sender: cmd.sender, waiter: cmd.reply}) {
 				return
 			}
 		}
@@ -78,6 +78,28 @@ func (c Command[T]) bindFromWorld(w *World, tag string) any {
 type CommandContext[T any] struct {
 	Payload T
 	sender  commandSender
+	waiter  *replyWaiter // The SendCommandWithReply request that sent the command, if any
+}
+
+// Reply sends v through evt to the player who sent the command, as the answer to this command.
+// When the player sent it with SendCommandWithReply, v answers that request, and no event sent for
+// another command can. The first Reply answers the request; a later one reaches only the player's
+// event stream.
+//
+// A request that names no event waits for Reply alone and fails if the tick that admits its
+// command ends without one, so reply in the system that reads the command. A command another shard
+// sent has no player to answer, and Reply sends nothing.
+func (c CommandContext[T]) Reply[E any](evt Event[E], v E) {
+	player, ok := c.sender.player()
+	if !ok {
+		if c.sender.shard {
+			return
+		}
+
+		panic("cardinal: CommandContext.Reply on a zero CommandContext; reply to a command from Command.All")
+	}
+
+	evt.reply(player, c.waiter, v)
 }
 
 // Sender returns who sent the command for display: the player ID, or the sending shard's address
@@ -205,6 +227,7 @@ type commandQueue interface {
 type typedCommand[T any] struct {
 	payload T
 	sender  commandSender
+	reply   *replyWaiter
 }
 
 type typedCommandQueue[T any] struct {
@@ -245,6 +268,8 @@ func (q *typedCommandQueue[T]) enqueue(ctx context.Context, cmd *iscv1.Command, 
 		return eris.Wrapf(err, "failed to decode command payload for %q", q.name)
 	}
 
+	waiter := replyWaiterFrom(ctx)
+
 	q.mu.Lock()
 	q.pending = append(q.pending, commandRecord{
 		name:    cmd.GetName(),
@@ -252,11 +277,12 @@ func (q *typedCommandQueue[T]) enqueue(ctx context.Context, cmd *iscv1.Command, 
 		sender:  sender,
 		payload: payload,
 		span:    oteltrace.SpanContextFromContext(ctx),
-		reply:   replyWaiterFrom(ctx),
+		reply:   waiter,
 	})
 	q.typed = append(q.typed, typedCommand[T]{
 		payload: payload,
 		sender:  sender,
+		reply:   waiter,
 	})
 	q.mu.Unlock()
 
@@ -626,6 +652,18 @@ func (w *World) admitCommands() {
 
 	if len(armed) != 0 {
 		w.service.armReplyWaiters(armed)
+	}
+}
+
+// failUnrepliedCommands ends the tick for requests that await only their command's Reply: each
+// one whose admitted command got no Reply during the tick fails now, rather than at its deadline.
+func (w *World) failUnrepliedCommands() {
+	for _, recs := range w.commands.commands {
+		for _, rec := range recs {
+			if r := rec.reply; r != nil && r.event == "" && !r.replied {
+				r.failUnreplied(rec.name)
+			}
+		}
 	}
 }
 

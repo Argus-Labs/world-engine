@@ -96,6 +96,7 @@ handles returned by `Register*`.
 | `cardinal.WithName(name)` added; `Event.SendTo("")` panics unconditionally                          | Use `WithName` to set custom trace span names; use `Broadcast` instead of empty recipient                                         |
 | Player IDs are `cardinal.PlayerID`: `Player.ID`, `cmd.Player()`, `cmd.PlayerID()`, `Event.SendTo`, `TestWorld.SendCommand`, `Sent.Recipient` | `cardinal.PlayerID` is an alias of `string`: no conversions; use the name to document which strings are player IDs. Wire, snapshots and schemas are unchanged |
 | `cmd.Shard()` returns `cardinal.OtherWorld`, replacing the `<project>.<shard_id>` string             | Compare against an `OtherWorld`. `cmd.Sender()` still returns the string for logs                                                 |
+| `cmd.Reply(evt, v)` added; `SendCommandWithReply.event_name` optional                            | Replace `evt.SendTo(cmd.PlayerID(), v)` with `cmd.Reply(evt, v)` in systems before clients drop `event_name`: an unnamed request fails with `FAILED_PRECONDITION` when its tick sends no `Reply` |
 | `physics2d`: `Shapes`, `ChainPoints`, `ActiveContacts.Pairs` are plain Go slices                    | Replace `immutable.Slice` helpers with plain Go slices; do not share backing slices across entities                               |
 
 ## Generated wire code

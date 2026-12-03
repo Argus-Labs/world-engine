@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -710,6 +711,20 @@ func (s *refusedReplySystem) Run(_ *World) {
 func newRefusedReplyWorld(t *testing.T) *World {
 	t.Helper()
 
+	return newReplyTestWorld(t, func(w *World) {
+		w.RegisterSystem(&refusedReplySystem{
+			cmds:      w.RegisterCommand[refusedReplyCmd](),
+			shardCmds: w.RegisterCommand[refusedShardOnlyCmd](FromShards),
+			results:   w.RegisterEvent[refusedReplyResult](),
+		})
+	})
+}
+
+// newReplyTestWorld builds a bare World like newSCWRWorld, lets register add its commands, events
+// and systems, and starts it.
+func newReplyTestWorld(t *testing.T, register func(*World)) *World {
+	t.Helper()
+
 	nopStorage := snapshot.NewNopStorage()
 	w := &World{
 		state:           newECSState(),
@@ -725,11 +740,7 @@ func newRefusedReplyWorld(t *testing.T) *World {
 	}
 	w.service = newService(w, AuthModeDev, "")
 	w.events.registerHandler(eventKindDefault, w.service.publishDefaultEvent)
-	w.RegisterSystem(&refusedReplySystem{
-		cmds:      w.RegisterCommand[refusedReplyCmd](),
-		shardCmds: w.RegisterCommand[refusedShardOnlyCmd](FromShards),
-		results:   w.RegisterEvent[refusedReplyResult](),
-	})
+	register(w)
 	w.Init()
 
 	return w
@@ -838,4 +849,297 @@ func TestService_SendCommandWithReply_AbandonedRequestIsNotArmed(t *testing.T) {
 	defer svc.mu.RUnlock()
 
 	assert.Empty(t, svc.replyWaiters, "no waiter is left armed")
+}
+
+// -------------------------------------------------------------------------------------------------
+// Command-scoped reply tests
+// -------------------------------------------------------------------------------------------------
+// CommandContext.Reply answers the request that sent that command and no other. A request that
+// omits event_name waits only for its command's Reply, and fails when the tick that admits its
+// command ends without one.
+// -------------------------------------------------------------------------------------------------
+
+type directReplyCmd struct {
+	Value          int
+	Skip           bool // The system sends no reply
+	BroadcastFirst bool // The system broadcasts a same-name event before replying
+	UseSendTo      bool // The system replies with SendTo instead of Reply
+	Twice          bool // The system replies a second time
+}
+
+func (directReplyCmd) Name() string { return "direct_reply_cmd" }
+
+type directReplyResult struct{ Value int }
+
+func (directReplyResult) Name() string { return "direct_reply_result" }
+
+type directReplySystem struct {
+	cmds    Command[directReplyCmd]
+	results Event[directReplyResult]
+}
+
+func (s *directReplySystem) Run(_ *World) {
+	for cmd := range s.cmds.All() {
+		p := cmd.Payload
+
+		switch {
+		case p.Skip:
+			continue
+		case p.UseSendTo:
+			s.results.SendTo(cmd.PlayerID(), directReplyResult{Value: p.Value})
+			continue
+		case p.BroadcastFirst:
+			s.results.Broadcast(directReplyResult{Value: -p.Value})
+		}
+
+		cmd.Reply(s.results, directReplyResult{Value: p.Value})
+
+		if p.Twice {
+			cmd.Reply(s.results, directReplyResult{Value: p.Value + 1000})
+		}
+	}
+}
+
+// directReplyFixture is a started World behind a real Connect server, so requests pass the same
+// validation a client's do. published records every default event the tick dispatches.
+type directReplyFixture struct {
+	w         *World
+	client    cardinalv1connect.CardinalServiceClient
+	mu        sync.Mutex
+	published []eventRecord
+}
+
+func newDirectReplyFixture(t *testing.T) *directReplyFixture {
+	t.Helper()
+
+	f := &directReplyFixture{w: newReplyTestWorld(t, func(w *World) {
+		w.RegisterSystem(&directReplySystem{
+			cmds:    w.RegisterCommand[directReplyCmd](),
+			results: w.RegisterEvent[directReplyResult](),
+		})
+	})}
+
+	publish := f.w.service.publishDefaultEvent
+	f.w.events.registerHandler(eventKindDefault, func(ctx context.Context, evt eventRecord) error {
+		f.mu.Lock()
+		f.published = append(f.published, evt)
+		f.mu.Unlock()
+
+		return publish(ctx, evt)
+	})
+
+	mux, err := f.w.service.newMux(authenticatorDev{}.authenticate)
+	require.NoError(t, err)
+
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	f.client = cardinalv1connect.NewCardinalServiceClient(server.Client(), server.URL)
+
+	return f
+}
+
+type directReplyOutcome struct {
+	value int
+	code  connect.Code
+	err   error
+}
+
+// send starts a request as alice in the background and returns once its command is queued, or
+// once the request failed before queueing.
+func (f *directReplyFixture) send(t *testing.T, cmd directReplyCmd, eventName string) <-chan directReplyOutcome {
+	t.Helper()
+
+	data, err := serializeValue(cmd)
+	require.NoError(t, err)
+
+	queue := f.w.commands.queues[f.w.commands.catalog[cmd.Name()]]
+	queued := queue.len()
+	out := make(chan directReplyOutcome, 1)
+
+	go func() {
+		ctx, cancel := context.WithTimeout(t.Context(), scwrReplyTimeout)
+		defer cancel()
+
+		req := connect.NewRequest(&cardinalv1.SendCommandWithReplyRequest{
+			Command:   &iscv1.Command{Name: cmd.Name(), Address: f.w.address, Payload: data},
+			EventName: eventName,
+		})
+		req.Header().Set(devPlayerIDHeader, "alice")
+
+		resp, err := f.client.SendCommandWithReply(ctx, req)
+		if err != nil {
+			out <- directReplyOutcome{code: connect.CodeOf(err), err: err}
+			return
+		}
+
+		var result directReplyResult
+
+		err = deserializeValue(resp.Msg.GetEvent().GetPayload(), &result)
+		out <- directReplyOutcome{value: result.Value, err: err}
+	}()
+
+	require.Eventually(t, func() bool { return queue.len() > queued || len(out) != 0 },
+		time.Second, time.Millisecond, "the request neither queued its command nor failed")
+
+	return out
+}
+
+func (f *directReplyFixture) tick() {
+	f.w.Tick(time.Unix(int64(f.w.currentTick.height)+1, 0))
+}
+
+func (f *directReplyFixture) events() []eventRecord {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.published)
+}
+
+// receive returns the request's outcome, failing the test if it does not arrive in time.
+func receive(t *testing.T, out <-chan directReplyOutcome) directReplyOutcome {
+	t.Helper()
+
+	select {
+	case res := <-out:
+		return res
+	case <-time.After(scwrReplyTimeout):
+		require.FailNow(t, "the request got no outcome")
+		return directReplyOutcome{}
+	}
+}
+
+// A request that omits event_name gets the reply to its own command. When the system skips its
+// command, the request fails at the end of the tick instead of taking the reply to the player's
+// next command or waiting out its deadline.
+func TestService_SendCommandWithReply_ReplyAnswersItsOwnCommand(t *testing.T) {
+	t.Parallel()
+
+	f := newDirectReplyFixture(t)
+	skipped := f.send(t, directReplyCmd{Value: 1, Skip: true}, "")
+	answered := f.send(t, directReplyCmd{Value: 2}, "")
+	f.tick()
+
+	start := time.Now()
+	res := receive(t, skipped)
+	assert.Equal(t, connect.CodeFailedPrecondition, res.code, "error: %v", res.err)
+	assert.Less(t, time.Since(start), scwrReplyTimeout/2, "the skipped request fails at the end of its tick")
+
+	res = receive(t, answered)
+	require.NoError(t, res.err)
+	assert.Equal(t, 2, res.value, "the answered request gets its own reply")
+}
+
+// Two requests from one player both name the event, and the system replies only to the second
+// command. The reply answers the second request; the first, older request does not take it.
+func TestService_SendCommandWithReply_NamedReplyAnswersItsOwnCommand(t *testing.T) {
+	t.Parallel()
+
+	f := newDirectReplyFixture(t)
+	name := directReplyResult{}.Name()
+	skipped := f.send(t, directReplyCmd{Value: 1, Skip: true}, name)
+	answered := f.send(t, directReplyCmd{Value: 2}, name)
+	f.tick()
+
+	res := receive(t, answered)
+	require.NoError(t, res.err)
+	assert.Equal(t, 2, res.value, "the second request gets its own reply")
+	assert.Never(t, func() bool { return len(skipped) != 0 }, 50*time.Millisecond, time.Millisecond,
+		"the skipped request took another command's reply")
+}
+
+// A same-name broadcast sent in the same tick before the Reply does not take the waiter of a
+// request that named the event: the command's Reply answers it.
+func TestService_SendCommandWithReply_ReplyIsNotTakenByBroadcast(t *testing.T) {
+	t.Parallel()
+
+	f := newDirectReplyFixture(t)
+	out := f.send(t, directReplyCmd{Value: 5, BroadcastFirst: true}, directReplyResult{}.Name())
+	f.tick()
+
+	res := receive(t, out)
+	require.NoError(t, res.err)
+	assert.Equal(t, 5, res.value, "the reply, not the earlier broadcast, answers the request")
+}
+
+// Each combination of client (names event_name or omits it) and system (replies with SendTo or
+// Reply) has one defined outcome.
+func TestService_SendCommandWithReply_EventNameAndReplyMatrix(t *testing.T) {
+	t.Parallel()
+
+	name := directReplyResult{}.Name()
+	cases := []struct {
+		desc      string
+		eventName string
+		useSendTo bool
+		wantCode  connect.Code // 0 means the request gets the reply
+	}{
+		{desc: "named, system uses SendTo", eventName: name, useSendTo: true},
+		{desc: "named, system uses Reply", eventName: name},
+		{desc: "unnamed, system uses Reply"},
+		{desc: "unnamed, system uses SendTo", useSendTo: true, wantCode: connect.CodeFailedPrecondition},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+
+			f := newDirectReplyFixture(t)
+			out := f.send(t, directReplyCmd{Value: 3, UseSendTo: tc.useSendTo}, tc.eventName)
+			f.tick()
+
+			res := receive(t, out)
+			if tc.wantCode != 0 {
+				assert.Equal(t, tc.wantCode, res.code, "error: %v", res.err)
+				return
+			}
+
+			require.NoError(t, res.err)
+			assert.Equal(t, 3, res.value)
+		})
+	}
+}
+
+// The first Reply answers the request. A second Reply still reaches the player's event stream but
+// cannot answer the request again.
+func TestService_SendCommandWithReply_FirstReplyAnswers(t *testing.T) {
+	t.Parallel()
+
+	f := newDirectReplyFixture(t)
+	out := f.send(t, directReplyCmd{Value: 4, Twice: true}, "")
+	f.tick()
+
+	res := receive(t, out)
+	require.NoError(t, res.err)
+	assert.Equal(t, 4, res.value)
+
+	var values []int
+
+	for _, evt := range f.events() {
+		if evt.payload.name == (directReplyResult{}).Name() {
+			assert.Equal(t, PlayerID("alice"), evt.recipient, "a reply goes only to the sender")
+
+			var r directReplyResult
+			require.NoError(t, deserializeValue(evt.payload.data, &r))
+			values = append(values, r.Value)
+		}
+	}
+
+	assert.Equal(t, []int{4, 1004}, values, "both replies reach the player's stream")
+}
+
+// A command another shard sent has no player to answer: Reply sends nothing, and in particular
+// does not broadcast the reply to every player.
+func TestCommandContext_ReplyToShardCommandSendsNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newDirectReplyFixture(t)
+	data, err := serializeValue(directReplyCmd{Value: 6})
+	require.NoError(t, err)
+
+	from := RandServiceAddress(testutils.NewRand(t))
+	require.NoError(t, f.w.commands.enqueue(t.Context(),
+		&iscv1.Command{Name: directReplyCmd{}.Name(), Address: f.w.address, Payload: data}, shardSender(from)))
+
+	require.NotPanics(t, f.tick)
+	assert.Empty(t, f.events(), "a reply to a shard's command reaches no player")
 }

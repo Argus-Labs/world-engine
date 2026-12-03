@@ -84,6 +84,31 @@ func TestTestWorld_EventsAreTheLastStepsOutput(t *testing.T) {
 	assert.Empty(t, w.Events[testutils.AnotherEvent]())
 }
 
+// A Reply in a test world reaches the command's player as a targeted event, and a reply to a
+// shard's command reaches nobody.
+func TestTestWorld_RecordsReplyToTheSender(t *testing.T) {
+	t.Parallel()
+
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
+		w.RegisterCommand[testutils.SimpleCommand]()
+		w.RegisterEvent[testutils.SimpleEvent]()
+	})
+	cmds := w.Command[testutils.SimpleCommand]()
+	results := w.Event[testutils.SimpleEvent]()
+
+	w.SendCommand("alice", testutils.SimpleCommand{Value: 3})
+	w.SendShardCommand(cardinal.OtherWorld{Project: "proj", ShardID: "lobby"}, testutils.SimpleCommand{Value: 4})
+	w.RunFunc(func(*cardinal.World) {
+		for cmd := range cmds.All() {
+			cmd.Reply(results, testutils.SimpleEvent{Value: cmd.Payload.Value})
+		}
+	})
+
+	assert.Equal(t, []cardinaltest.Sent[testutils.SimpleEvent]{
+		{Recipient: "alice", Payload: testutils.SimpleEvent{Value: 3}},
+	}, w.Events[testutils.SimpleEvent]())
+}
+
 func TestTestWorld_EncodesOutputsAsPublishingDoes(t *testing.T) {
 	t.Parallel()
 

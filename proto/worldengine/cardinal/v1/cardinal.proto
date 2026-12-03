@@ -14,11 +14,17 @@ service CardinalService {
   // SendCommand sends a command to a specific shard (fire-and-forget).
   rpc SendCommand(SendCommandRequest) returns (SendCommandResponse) {}
 
-  // SendCommandWithReply sends a command and waits for an event response from the shard: the first
-  // event named event_name that the shard sends to the caller, or broadcasts, after the tick that
-  // admits the command. Concurrent requests awaiting the same name get one reply each, in the order
-  // their commands were admitted. A command Cardinal refuses fails at once: PERMISSION_DENIED when
-  // its sender policy rejects it, ALREADY_EXISTS when it repeats an admitted Idempotent CommandID.
+  // SendCommandWithReply sends a command and waits for an event response from the shard. The reply
+  // a system sends to this command with CommandContext.Reply answers it, and no other event can.
+  //
+  // Leave event_name empty to wait for that reply alone: the request fails with FAILED_PRECONDITION
+  // when the tick that admits the command ends without one. Set event_name to also accept, until the
+  // deadline, the first event of that name the shard sends to the caller, or broadcasts, after the
+  // tick that admits the command. Concurrent requests awaiting the same name get one such event
+  // each, in the order their commands were admitted.
+  //
+  // A command Cardinal refuses fails at once: PERMISSION_DENIED when its sender policy rejects it,
+  // ALREADY_EXISTS when it repeats an admitted Idempotent CommandID.
   rpc SendCommandWithReply(SendCommandWithReplyRequest) returns (SendCommandWithReplyResponse) {}
 
   // StartEventStream establishes a stream of events from specified shards. Clients can subscribe to
@@ -46,12 +52,12 @@ message SendCommandWithReplyRequest {
   // The command to execute on the shard.
   isc.v1.Command command = 1 [(buf.validate.field).required = true];
 
-  // The name of the event to wait for after the command is executed. If the event belongs to a
-  // group, use the `<group>.<event>` format. Wildcards are not supported.
+  // Optional. Leave empty to wait only for the reply the command's system sends with
+  // CommandContext.Reply. Otherwise, the name of an event that also answers the request; if the
+  // event belongs to a group, use the `<group>.<event>` format. Wildcards are not supported.
   string event_name = 2 [
-    (buf.validate.field).required = true,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE,
     (buf.validate.field).string = {
-      min_len: 1
       max_len: 128
       pattern: "^[a-zA-Z0-9_-]+([.][a-zA-Z0-9_-]+)*$"
     }

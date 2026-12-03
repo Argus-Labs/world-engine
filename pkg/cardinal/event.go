@@ -50,7 +50,8 @@ func (e Event[T]) Broadcast(evt T) {
 }
 
 // SendTo enqueues a targeted event delivered only to the recipient player, provided
-// they have an open event stream subscribed to it or a pending SendCommandWithReply waiting for it.
+// they have an open event stream subscribed to it or a pending SendCommandWithReply waiting for its
+// name. To answer one command's request, use CommandContext.Reply instead.
 // Panics if recipient is empty (use Broadcast for fan-out).
 func (e Event[T]) SendTo(recipient PlayerID, evt T) {
 	if recipient == "" {
@@ -65,6 +66,34 @@ func (e Event[T]) SendTo(recipient PlayerID, evt T) {
 		kind:      eventKindDefault,
 		payload:   e.encode(evt),
 		recipient: recipient,
+	})
+	e.world.metrics.countEvent(e.world.traceCtx, e.attrs)
+}
+
+// reply enqueues evt for recipient as the reply to one command. waiter is the command's
+// SendCommandWithReply request, or nil. The first reply takes the waiter off the event-name
+// matching at once, so no event dispatched before it in this tick can take it, and answers it at
+// dispatch; a later reply to the same command reaches only the player's stream.
+func (e Event[T]) reply(recipient PlayerID, waiter *replyWaiter, evt T) {
+	if e.world == nil {
+		panicZeroHandle[T]("Event")
+	}
+
+	if waiter != nil {
+		if waiter.replied {
+			waiter = nil
+		} else {
+			waiter.replied = true
+			e.world.service.unarmReplyWaiter(waiter)
+		}
+	}
+
+	e.world.events.enqueue(eventRecord{
+		kind:      eventKindDefault,
+		payload:   e.encode(evt),
+		recipient: recipient,
+		reply:     true,
+		answers:   waiter,
 	})
 	e.world.metrics.countEvent(e.world.traceCtx, e.attrs)
 }
@@ -124,6 +153,11 @@ type eventRecord struct {
 	kind      eventKind
 	payload   encodedEventPayload
 	recipient PlayerID // Empty means broadcast to all matching subscribers; non-empty targets one player
+
+	// A reply, sent with CommandContext.Reply, resolves only answers (its command's request, if
+	// any); it never resolves a waiter by event name.
+	reply   bool
+	answers *replyWaiter
 }
 
 type eventKind uint8
