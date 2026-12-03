@@ -274,6 +274,66 @@ func TestSpawnApplyAndBundle(t *testing.T) {
 	assert.Panics(t, func() { w1.Apply(eid, hp.With(dxHP{V: 1})) })
 }
 
+type dxLoadoutTags struct{ Tags []string }
+
+type dxLoadout struct {
+	dxLoadoutTags
+
+	Stats map[string]int
+	Items []int
+	Best  *dxPos
+	Empty []int
+	Unset map[string]int
+}
+
+func TestSpawnFromReusedBundleGivesEachEntityItsOwnReferences(t *testing.T) {
+	t.Parallel()
+
+	w := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
+		w.RegisterComponent[dxLoadout]()
+	})
+	loadout := w.Component[dxLoadout]()
+
+	newLoadout := func() dxLoadout {
+		return dxLoadout{
+			Tags:  []string{"starter"},
+			Stats: map[string]int{"hp": 5},
+			Items: []int{1, 2},
+			Best:  &dxPos{X: 1},
+			Empty: []int{},
+		}
+	}
+	prefab := cardinal.BundleOf(loadout.With(newLoadout()))
+
+	var e1, e2, e3 cardinal.EntityID
+
+	// The step ends with TestWorld's alias check, which panics if two entities share a reference.
+	w.RunFunc(func(w *cardinal.World) {
+		e1 = w.Spawn(prefab)
+		e2 = w.Spawn(prefab)
+		e3 = w.Create()
+		w.Apply(e3, prefab)
+	})
+
+	first := loadout.MustGet(e1)
+	first.Stats["hp"] = 7
+	first.Items[0] = 9
+	first.Best.X = 9
+	first.Tags[0] = "changed"
+
+	for _, eid := range []cardinal.EntityID{e2, e3} {
+		assert.Equal(t, newLoadout(), *loadout.MustGet(eid), "entity %v", eid)
+	}
+
+	second := loadout.MustGet(e2)
+	assert.NotNil(t, second.Empty, "an empty slice stays empty, not nil")
+	assert.Nil(t, second.Unset, "a nil map stays nil")
+
+	// The prefab itself is not changed by writes through an entity.
+	w.RunFunc(func(w *cardinal.World) { e1 = w.Spawn(prefab) })
+	assert.Equal(t, newLoadout(), *loadout.MustGet(e1))
+}
+
 func TestHandleAndQueryErgonomics(t *testing.T) {
 	t.Parallel()
 

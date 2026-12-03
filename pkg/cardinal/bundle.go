@@ -1,6 +1,7 @@
 package cardinal
 
 import (
+	"reflect"
 	"slices"
 
 	"github.com/rotisserie/eris"
@@ -26,11 +27,26 @@ func (b componentBundle[T]) apply(w *World, eid EntityID) {
 		panic(eris.Errorf("cardinal: Bundle component %s belongs to a different world", b.c.s.name))
 	}
 
-	b.c.Set(eid, b.val)
+	val := b.val
+	if b.c.s.hasMutableRefs {
+		val = cloneValue(val)
+	}
+
+	b.c.Set(eid, val)
+}
+
+// cloneValue returns val with its own copy of every plain slice, map, and pointer it holds. It is
+// a separate function so that val escapes to the heap only for types that need the copy.
+func cloneValue[T any](val T) T {
+	cloneRefs(reflect.ValueOf(&val).Elem())
+	return val
 }
 
 // With returns a Bundle that attaches val to an entity in World.Spawn or World.Apply.
 // Panics if c is a zero Component handle.
+//
+// Each Spawn or Apply attaches its own copy of val, including copies of its plain slices, maps,
+// and pointers, so the Bundle can be reused as a prefab without entities sharing them.
 func (c Component[T]) With(val T) Bundle {
 	if c.s == nil {
 		panicZeroHandle[T]("Component")
@@ -52,7 +68,8 @@ func (bl bundleList) apply(w *World, eid EntityID) {
 }
 
 // BundleOf combines multiple Bundles into a single reusable Bundle (for example, an entity prefab).
-// Nil entries are ignored so callers can include optional components cleanly.
+// Nil entries are ignored so callers can include optional components cleanly. Each entity spawned
+// from it gets its own copy of every component value; see Component.With.
 func BundleOf(bundles ...Bundle) Bundle {
 	return bundleList(slices.Clone(bundles))
 }

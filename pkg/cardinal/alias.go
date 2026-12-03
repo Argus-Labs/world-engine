@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"sync"
 
 	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/rotisserie/eris"
@@ -249,4 +250,148 @@ func (tr *aliasTracker) scanPointer(v reflect.Value, eid EntityID, comp, path st
 	}
 
 	return tr.scanValue(elem, eid, comp, path)
+}
+
+// cloneFunc replaces, in an addressable value, every mutable reference the alias check scans with a
+// copy: plain slice backing arrays, maps, and pointers, at any depth.
+type cloneFunc func(v reflect.Value)
+
+//nolint:gochecknoglobals // A type's cloner depends only on the type, so it is built once per process.
+var cloners sync.Map // reflect.Type to cloneFunc
+
+// cloneRefs gives the addressable value v its own copy of every mutable reference the alias check
+// scans, so it shares none with the value it was copied from. It copies the same stored fields a
+// snapshot does; a type with its own codec, an immutable.Slice or immutable.Map, and a field tagged
+// `msgpack:"-"` are left as they are.
+func cloneRefs(v reflect.Value) {
+	f, ok := cloners.Load(v.Type())
+	if !ok {
+		f, _ = cloners.LoadOrStore(v.Type(), buildCloner(v.Type(), map[reflect.Type]*cloneFunc{}))
+	}
+
+	if clone, _ := f.(cloneFunc); clone != nil {
+		clone(v)
+	}
+}
+
+// buildCloner returns the cloneFunc for t, or nil if t holds no mutable reference. building holds
+// the types whose cloner is being built, so a recursive type refers back to its own.
+func buildCloner(t reflect.Type, building map[reflect.Type]*cloneFunc) cloneFunc {
+	if !typeHasMutableRefs(t) {
+		return nil
+	}
+
+	if slot, ok := building[t]; ok {
+		return func(v reflect.Value) { (*slot)(v) }
+	}
+
+	slot := new(cloneFunc)
+	building[t] = slot
+
+	switch t.Kind() { //nolint:exhaustive // typeHasMutableRefs is true only for these kinds.
+	case reflect.Slice:
+		*slot = sliceCloner(t, buildCloner(t.Elem(), building))
+	case reflect.Map:
+		*slot = mapCloner(t, buildCloner(t.Elem(), building))
+	case reflect.Pointer:
+		*slot = pointerCloner(t, buildCloner(t.Elem(), building))
+	case reflect.Array:
+		elem := buildCloner(t.Elem(), building)
+		*slot = func(v reflect.Value) {
+			for i := range v.Len() {
+				elem(v.Index(i))
+			}
+		}
+	case reflect.Struct:
+		*slot = structCloner(t, building)
+	}
+
+	return *slot
+}
+
+// sliceCloner copies a non-nil slice to a new backing array of its length, then clones each element.
+func sliceCloner(t reflect.Type, elem cloneFunc) cloneFunc {
+	return func(v reflect.Value) {
+		if v.IsNil() {
+			return
+		}
+
+		c := reflect.MakeSlice(t, v.Len(), v.Len())
+		reflect.Copy(c, v)
+
+		if elem != nil {
+			for i := range c.Len() {
+				elem(c.Index(i))
+			}
+		}
+
+		v.Set(c)
+	}
+}
+
+// mapCloner copies a non-nil map entry by entry, cloning each value.
+func mapCloner(t reflect.Type, elem cloneFunc) cloneFunc {
+	return func(v reflect.Value) {
+		if v.IsNil() {
+			return
+		}
+
+		c := reflect.MakeMapWithSize(t, v.Len())
+		key, val := reflect.New(t.Key()).Elem(), reflect.New(t.Elem()).Elem()
+
+		var iter reflect.MapIter
+
+		for iter.Reset(v); iter.Next(); {
+			key.SetIterKey(&iter)
+			val.SetIterValue(&iter)
+
+			if elem != nil {
+				elem(val)
+			}
+
+			c.SetMapIndex(key, val)
+		}
+
+		v.Set(c)
+	}
+}
+
+// pointerCloner points a non-nil pointer at a new copy of its element, then clones that copy.
+func pointerCloner(t reflect.Type, elem cloneFunc) cloneFunc {
+	return func(v reflect.Value) {
+		if v.IsNil() {
+			return
+		}
+
+		p := reflect.New(t.Elem())
+		p.Elem().Set(v.Elem())
+
+		if elem != nil {
+			elem(p.Elem())
+		}
+
+		v.Set(p)
+	}
+}
+
+// structCloner clones each stored field of struct t that holds a mutable reference.
+func structCloner(t reflect.Type, building map[reflect.Type]*cloneFunc) cloneFunc {
+	type fieldCloner struct {
+		index int
+		clone cloneFunc
+	}
+
+	var fields []fieldCloner
+
+	for _, f := range storedFields(t) {
+		if clone := buildCloner(f.Type, building); clone != nil {
+			fields = append(fields, fieldCloner{index: f.Index[0], clone: clone})
+		}
+	}
+
+	return func(v reflect.Value) {
+		for _, f := range fields {
+			f.clone(v.Field(f.index))
+		}
+	}
 }

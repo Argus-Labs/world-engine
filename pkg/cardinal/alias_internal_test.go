@@ -1,10 +1,12 @@
 package cardinal
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/argus-labs/world-engine/pkg/immutable"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -196,4 +198,44 @@ func TestSafety_AliasDetectorCatchesSharedMutableRefs(t *testing.T) {
 		_, err = w.state.toProto()
 		require.NoError(t, err)
 	})
+}
+
+type cloneNested struct {
+	aliasEmbeddedInner
+
+	ByName  map[string][]int
+	Ptrs    []*aliasPtrVal
+	Arr     [2]map[int]int
+	Deep    *aliasNestedComp
+	Frozen  immutable.Slice[int]
+	NilMap  map[string]int
+	Skipped []int `msgpack:"-"`
+}
+
+func TestCloneRefsLeavesNoSharedMutableReference(t *testing.T) {
+	t.Parallel()
+
+	orig := cloneNested{
+		Items:   []int{1},
+		ByName:  map[string][]int{"a": {1, 2}},
+		Ptrs:    []*aliasPtrVal{{V: 1}, nil},
+		Arr:     [2]map[int]int{{1: 1}, nil},
+		Deep:    &aliasNestedComp{Buckets: []aliasNestedSlice{{Inner: []int{3}}}},
+		Frozen:  immutable.SliceOf(1, 2),
+		Skipped: []int{4},
+	}
+
+	clone := orig
+	cloneRefs(reflect.ValueOf(&clone).Elem())
+
+	assert.Equal(t, orig, clone)
+	assert.Nil(t, clone.NilMap)
+
+	tr := newAliasTracker()
+	require.NoError(t, tr.scanValue(reflect.ValueOf(orig), newEntityID(0, 1), "orig", ""))
+	require.NoError(t, tr.scanValue(reflect.ValueOf(clone), newEntityID(1, 1), "clone", ""))
+	require.NoError(t, tr.checkSlices())
+
+	// A field the snapshot skips is not state, so it is left shared.
+	assert.Equal(t, &orig.Skipped[0], &clone.Skipped[0])
 }
