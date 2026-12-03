@@ -118,25 +118,14 @@ func (w *World) restore(ctx context.Context) (err error) {
 		return eris.Wrap(err, "failed to load snapshot")
 	}
 
-	// Decode validates the bytes and refuses versions this build cannot read.
-	snap, err := snapshot.Decode(data)
-	if err != nil {
-		return eris.Wrap(err, "refusing to restore snapshot")
+	if err := w.Restore(data); err != nil {
+		return err
 	}
-
-	if err := w.state.fromProto(snap.GetWorldState()); err != nil {
-		return eris.Wrap(err, "failed to restore world from snapshot")
-	}
-
-	w.judged = commandMemoryFromProto(snap.GetCommandMemory())
-	w.dropInitOutputs(snap.GetTickHeight())
-
-	// Update the tick only after a successful restore. labelBeforeTickZero wraps to height 0.
-	w.currentTick.height = snap.GetTickHeight() + 1
 
 	// Publish the restored state for GetState; a no-op when the debug service is disabled. Reset
-	// state is published under label 0, as reset does.
-	if w.debug != nil && snap.GetTickHeight() == labelBeforeTickZero {
+	// state, labeled labelBeforeTickZero and so restored at height 0, is published under label 0,
+	// as reset does.
+	if w.debug != nil && w.currentTick.height == 0 {
 		data = w.encodeSnapshot(0, w.currentTick.timestamp)
 	}
 

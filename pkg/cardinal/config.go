@@ -4,7 +4,6 @@ import (
 	"time"
 
 	"buf.build/go/protovalidate"
-	"github.com/argus-labs/world-engine/pkg/assert"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	"github.com/argus-labs/world-engine/pkg/micro"
 	"github.com/caarlos0/env/v11"
@@ -197,6 +196,9 @@ type worldOptionsEnv struct {
 	// Argus Auth game ID that player tokens are issued for (their aud claim, e.g. "argus/rampage").
 	// This value is required when AuthMode is ARGUS.
 	ArgusAuthGameID string `env:"CARDINAL_ARGUS_AUTH_GAME_ID"`
+
+	snapshotStorageType snapshot.StorageType // Parsed from SnapshotStorageTypeStr
+	authMode            AuthMode             // Parsed from AuthModeStr
 }
 
 // loadWorldOptionsEnv reads and validates world options from environment variables.
@@ -207,42 +209,29 @@ func loadWorldOptionsEnv() (worldOptionsEnv, error) {
 		return cfg, eris.Wrap(err, "failed to parse world config")
 	}
 
-	if err := cfg.validate(); err != nil {
+	var err error
+	if cfg.snapshotStorageType, err = snapshot.ParseStorageType(cfg.SnapshotStorageTypeStr); err != nil {
 		return cfg, eris.Wrap(err, "failed to validate config")
+	}
+
+	// ARGUS's URL and game ID may come from WorldOptions instead, so WorldOptions.validate checks
+	// them after the merge.
+	if cfg.authMode, err = ParseAuthMode(cfg.AuthModeStr); err != nil {
+		return cfg, eris.Wrap(eris.Wrap(err, "failed to parse auth mode"), "failed to validate config")
 	}
 
 	return cfg, nil
 }
 
-// validate checks the environment configuration.
-func (cfg *worldOptionsEnv) validate() error {
-	if _, err := snapshot.ParseStorageType(cfg.SnapshotStorageTypeStr); err != nil {
-		return err
-	}
-	// ARGUS's URL and game ID may come from WorldOptions instead, so WorldOptions.validate checks
-	// them after the merge.
-	if _, err := ParseAuthMode(cfg.AuthModeStr); err != nil {
-		return eris.Wrap(err, "failed to parse auth mode")
-	}
-
-	return nil
-}
-
-// toOptions converts the environment configuration to WorldOptions.
+// toOptions converts the environment configuration loaded by loadWorldOptionsEnv to WorldOptions.
 func (cfg *worldOptionsEnv) toOptions() WorldOptions {
-	snapshotStorageType, err := snapshot.ParseStorageType(cfg.SnapshotStorageTypeStr)
-	assert.That(err == nil, "config not validated")
-
-	authMode, err := ParseAuthMode(cfg.AuthModeStr)
-	assert.That(err == nil, "config not validated")
-
 	return WorldOptions{
 		Project:             cfg.Project,
 		ShardID:             cfg.ShardID,
-		SnapshotStorageType: snapshotStorageType,
+		SnapshotStorageType: cfg.snapshotStorageType,
 		SnapshotRate:        cfg.SnapshotRate,
 		Debug:               &cfg.Debug,
-		AuthMode:            authMode,
+		AuthMode:            cfg.authMode,
 		ArgusAuthURL:        cfg.ArgusAuthURL,
 		ArgusAuthGameID:     cfg.ArgusAuthGameID,
 	}
