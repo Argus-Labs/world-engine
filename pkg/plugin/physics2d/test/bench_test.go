@@ -96,7 +96,7 @@ func stepBenchScene(b *testing.B, n, workers int) {
 			"floor",
 			physics.Transform2D{Position: physics.Vec2{X: 0, Y: -5}},
 			physics.Velocity2D{},
-			newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+			body(physics.BodyTypeStatic, physics.ColliderShape{
 				ShapeType:    physics.ShapeTypeBox,
 				HalfExtents:  physics.Vec2{X: 200, Y: 1},
 				Friction:     0.5,
@@ -118,7 +118,7 @@ func stepBenchScene(b *testing.B, n, workers int) {
 				"ball",
 				physics.Transform2D{Position: physics.Vec2{X: x, Y: y}},
 				physics.Velocity2D{},
-				newRigid(physics.BodyTypeDynamic, physics.ColliderShape{
+				body(physics.BodyTypeDynamic, physics.ColliderShape{
 					ShapeType:    physics.ShapeTypeCircle,
 					Radius:       0.5,
 					Density:      1,
@@ -260,7 +260,7 @@ func gridSpawnSystem(count int) funcSystem {
 				"grid",
 				physics.Transform2D{Position: physics.Vec2{X: x, Y: y}},
 				physics.Velocity2D{},
-				newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+				body(physics.BodyTypeStatic, physics.ColliderShape{
 					ShapeType:    physics.ShapeTypeCircle,
 					Radius:       1.0,
 					Friction:     0.3,

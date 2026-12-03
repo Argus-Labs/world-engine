@@ -89,12 +89,7 @@ func makeWorldWorkers(
 	return tw, p
 }
 
-// newRigid returns a PhysicsBody2D with Active/Awake/SleepingAllowed true and GravityScale 1.
-func newRigid(bodyType physics.BodyType, shapes ...physics.ColliderShape) physics.PhysicsBody2D {
-	return physics.NewPhysicsBody2D(bodyType, shapes...)
-}
-
-// newRigidNoGravity is like newRigid with GravityScale 0.
+// newRigidNoGravity is like body with GravityScale 0.
 func newRigidNoGravity(bodyType physics.BodyType, shapes ...physics.ColliderShape) physics.PhysicsBody2D {
 	r := physics.NewPhysicsBody2D(bodyType, shapes...)
 	r.GravityScale = 0

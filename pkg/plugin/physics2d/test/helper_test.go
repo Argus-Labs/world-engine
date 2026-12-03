@@ -1,7 +1,7 @@
-// Package e2e_test holds headless Cardinal end-to-end tests exercising pkg/plugin/physics2d
-// against Box2D's documented behavior. Every test owns an isolated cardinal.World and runs in
-// parallel with no external services (no NATS, Redis, or Docker).
-package e2e_test
+// Package physics2d_test holds headless Cardinal tests exercising pkg/plugin/physics2d against
+// Box2D's documented behavior. Every test owns an isolated cardinal.World and runs in parallel
+// with no external services (no NATS, Redis, or Docker).
+package physics2d_test
 
 import (
 	"cmp"

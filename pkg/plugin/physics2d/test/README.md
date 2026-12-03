@@ -1,12 +1,12 @@
-# physics2d end-to-end suite
+# physics2d test suite
 
 Headless Cardinal tests that exercise `pkg/plugin/physics2d` against Box2D's
 documented behavior. No NATS, no Redis, no Docker; `moon run world-engine:test`
 runs it alongside the rest of `./pkg/...`.
 
 ```sh
-go test ./pkg/plugin/physics2d/test/e2e/                 # everything
-go test ./pkg/plugin/physics2d/test/e2e/ -run TestFlags  # one scenario
+go test ./pkg/plugin/physics2d/test/                 # everything
+go test ./pkg/plugin/physics2d/test/ -run TestFlags  # one scenario
 ```
 
 ## What runs
@@ -23,6 +23,10 @@ go test ./pkg/plugin/physics2d/test/e2e/ -run TestFlags  # one scenario
 | `repro_test.go` | `TestReproUntrackedVelocityRelease` | Parity between `ReconcileFromECS` and `FullRebuildFromECS` when releasing `Manual` or `Static` bodies to `Dynamic` or `Kinematic` without rewriting `Velocity2D` |
 | `hostile_test.go` | `TestHostile` | Each crash-prone shape and destroy-during-contact case isolated in its own child process (`TestHostileChild`, `PHYSICS2D_E2E_HOSTILE_CASE`), keeping `knownFailures["zero-extent-box"]` pinned |
 
-Every test runs in its own isolated headless `cardinal.World` in parallel, checks
+Every test above runs in its own isolated headless `cardinal.World` in parallel, checks
 every body for NaN/Inf on every tick, and uses standard `testing.T` + `testify`
 assertions with no custom harness or linter exemptions required.
+
+The same package also holds the golden-trace fixtures (`golden_trace_test.go`,
+`testdata/`) and the plugin API tests, which run through `cardinaltest.NewTestWorld`
+(see `utils_test.go`).

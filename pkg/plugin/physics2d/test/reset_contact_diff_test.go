@@ -36,7 +36,7 @@ func newResetDiffScene(t *testing.T, withNewBox bool) *resetDiffScene {
 			}
 
 			sc.floor = spawn("floor", physics.Vec2{X: 0, Y: -0.25},
-				newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+				body(physics.BodyTypeStatic, physics.ColliderShape{
 					ShapeType:    physics.ShapeTypeBox,
 					HalfExtents:  physics.Vec2{X: 20, Y: 0.25},
 					Friction:     0.6,
@@ -44,7 +44,7 @@ func newResetDiffScene(t *testing.T, withNewBox bool) *resetDiffScene {
 					MaskBits:     0xFFFF,
 				}))
 			sc.ball = spawn("ball", physics.Vec2{X: 0, Y: 5.2},
-				newRigid(physics.BodyTypeDynamic, physics.ColliderShape{
+				body(physics.BodyTypeDynamic, physics.ColliderShape{
 					ShapeType:    physics.ShapeTypeCircle,
 					Radius:       0.4,
 					Friction:     0.3,
@@ -54,7 +54,7 @@ func newResetDiffScene(t *testing.T, withNewBox bool) *resetDiffScene {
 					MaskBits:     0xFFFF,
 				}))
 			sc.sensor = spawn("sensor", physics.Vec2{X: 0, Y: 2},
-				newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+				body(physics.BodyTypeStatic, physics.ColliderShape{
 					ShapeType:    physics.ShapeTypeCircle,
 					Radius:       2.5,
 					IsSensor:     true,
@@ -64,7 +64,7 @@ func newResetDiffScene(t *testing.T, withNewBox bool) *resetDiffScene {
 
 			if withNewBox {
 				sc.newBox = spawn("new_box", physics.Vec2{X: 5, Y: 1},
-					newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+					body(physics.BodyTypeStatic, physics.ColliderShape{
 						ShapeType:    physics.ShapeTypeBox,
 						HalfExtents:  physics.Vec2{X: 0.5, Y: 0.5},
 						Friction:     0.5,

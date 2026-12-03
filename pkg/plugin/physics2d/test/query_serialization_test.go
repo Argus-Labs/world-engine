@@ -21,7 +21,7 @@ func TestQuery_EmptyOverlapMarshalsAsEmptyArray(t *testing.T) {
 				"far",
 				physics.Transform2D{Position: physics.Vec2{X: 500, Y: 500}},
 				physics.Velocity2D{},
-				newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+				body(physics.BodyTypeStatic, physics.ColliderShape{
 					ShapeType:    physics.ShapeTypeBox,
 					HalfExtents:  physics.Vec2{X: 1, Y: 1},
 					CategoryBits: 0xFFFF,

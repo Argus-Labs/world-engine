@@ -29,7 +29,7 @@ func TestReconcileErrorDoesNotSkipLaterEntities_Pipeline(t *testing.T) {
 		w.RegisterSystem(funcSystem(func(w *cardinal.World) {
 			spawn := func(x float64) cardinal.EntityID {
 				return spawnBody(w, "box", physics.Transform2D{Position: physics.Vec2{X: x, Y: 50}},
-					physics.Velocity2D{}, newRigid(physics.BodyTypeDynamic, boxShape))
+					physics.Velocity2D{}, body(physics.BodyTypeDynamic, boxShape))
 			}
 			idA = spawn(0)
 			idB = spawn(100)
@@ -46,7 +46,7 @@ func TestReconcileErrorDoesNotSkipLaterEntities_Pipeline(t *testing.T) {
 	bodies := w.Component[physics.PhysicsBody2D]()
 
 	transforms.Set(idA, physics.Transform2D{Position: physics.Vec2{X: 50, Y: 7}})
-	bodies.Set(idA, newRigid(physics.BodyTypeDynamic))
+	bodies.Set(idA, body(physics.BodyTypeDynamic))
 	transforms.Set(idB, physics.Transform2D{Position: physics.Vec2{X: 200, Y: 200}})
 
 	w.Tick()
@@ -60,7 +60,7 @@ func TestReconcileErrorDoesNotSkipLaterEntities_Pipeline(t *testing.T) {
 	require.Less(t, trB.Position.Y, 200.0, "B ECS Y fell from teleport (writeback ran for B): %v", trB)
 
 	// Repair A: valid collider again, keep the pending teleport.
-	bodies.Set(idA, newRigid(physics.BodyTypeDynamic, boxShape))
+	bodies.Set(idA, body(physics.BodyTypeDynamic, boxShape))
 
 	w.Tick()
 

@@ -20,7 +20,7 @@ func spawnTwoShapeBody(w *cardinal.World) *cardinal.EntityID {
 			"lookup",
 			physics.Transform2D{Position: physics.Vec2{X: 1, Y: 2}},
 			physics.Velocity2D{},
-			newRigid(physics.BodyTypeStatic,
+			body(physics.BodyTypeStatic,
 				physics.ColliderShape{
 					ShapeType:    physics.ShapeTypeBox,
 					HalfExtents:  physics.Vec2{X: 0.5, Y: 0.5},

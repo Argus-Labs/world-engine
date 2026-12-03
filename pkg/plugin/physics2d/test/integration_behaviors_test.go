@@ -86,7 +86,7 @@ func TestStaticBodyTransformEditReflectedByRaycast(t *testing.T) {
 				"wall",
 				physics.Transform2D{Position: physics.Vec2{X: 5, Y: 0}},
 				physics.Velocity2D{},
-				newRigid(physics.BodyTypeStatic, boxColliderShapes(0.5, 2)...),
+				body(physics.BodyTypeStatic, boxColliderShapes(0.5, 2)...),
 			)
 		}), cardinal.WithPhase(cardinal.Init))
 
@@ -142,7 +142,7 @@ func TestMutateComponentsAndResetInsideSystem(t *testing.T) {
 				"ball",
 				physics.Transform2D{Position: physics.Vec2{X: 0, Y: 10}},
 				physics.Velocity2D{},
-				newRigid(physics.BodyTypeDynamic, circleColliderShapes()...),
+				body(physics.BodyTypeDynamic, circleColliderShapes()...),
 			)
 		}), cardinal.WithPhase(cardinal.Init))
 

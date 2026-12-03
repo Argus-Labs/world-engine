@@ -1,4 +1,4 @@
-package e2e_test
+package physics2d_test
 
 import (
 	"math"

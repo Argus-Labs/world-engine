@@ -14,10 +14,10 @@ import (
 func spawnBallAndFloor(w *cardinal.World, x float64, ballID *cardinal.EntityID) {
 	w.RegisterSystem(funcSystem(func(w *cardinal.World) {
 		spawnBody(w, "floor", physics.Transform2D{Position: physics.Vec2{X: x, Y: 0}}, physics.Velocity2D{},
-			newRigid(physics.BodyTypeStatic, boxColliderShapes(10, 0.5)...))
+			body(physics.BodyTypeStatic, boxColliderShapes(10, 0.5)...))
 
 		*ballID = spawnBody(w, "ball", physics.Transform2D{Position: physics.Vec2{X: x, Y: 5}}, physics.Velocity2D{},
-			newRigid(physics.BodyTypeDynamic, circleColliderShapes()...))
+			body(physics.BodyTypeDynamic, circleColliderShapes()...))
 	}), cardinal.WithPhase(cardinal.Init))
 }
 

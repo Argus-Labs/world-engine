@@ -73,7 +73,7 @@ func restingBodiesSystem(count int) funcSystem {
 			"floor",
 			physics.Transform2D{Position: physics.Vec2{X: 0, Y: -5}},
 			physics.Velocity2D{},
-			newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+			body(physics.BodyTypeStatic, physics.ColliderShape{
 				ShapeType:    physics.ShapeTypeBox,
 				HalfExtents:  physics.Vec2{X: 200, Y: 1},
 				Friction:     0.5,
