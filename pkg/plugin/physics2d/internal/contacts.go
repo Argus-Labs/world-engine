@@ -218,16 +218,28 @@ func (rt *Runtime) recordAndEmit(w *cardinal.World, ce contactEvent) {
 // diffActiveContactsAfterRebuild walks the live contact list and diffs against the persisted
 // activeContacts map, emitting Begin for new overlaps and End for contacts that no longer exist.
 // Events are sorted for deterministic ordering. Reports whether activeContacts changed.
+//
+// Sensor (trigger) pairs are checked against the re-derived live sensor overlap set, not just
+// the solid contact list (see gatherLiveSensorOverlapsInto). A persisted pair is treated as gone
+// only when it is in neither live set, so a sustained sensor overlap is not mistaken for an ended
+// one (Box2D sensors never create contacts, so sensor pairs are structurally absent from the
+// solid contact list). New sensor overlaps that began during the suppressed step are intentionally
+// not emitted as Begins, matching the build-time suppression of co-located overlaps.
 func (rt *Runtime) diffActiveContactsAfterRebuild(w *cardinal.World) bool {
 	liveContacts := rt.liveContacts()
 	rt.gatherLiveContactsInto(liveContacts)
+
+	// Sensor pairs never appear in liveContacts (see gatherLiveSensorOverlapsInto), so the End
+	// loop checks persisted pairs against this re-derived set as well.
+	liveSensorOverlaps := make(map[contactPairKey]struct{})
+	rt.gatherLiveSensorOverlapsInto(liveSensorOverlaps)
 
 	var (
 		events []contactEvent
 		dirty  bool
 	)
 
-	// New overlaps: in live but not in persisted map -> Begin.
+	// New overlaps: in live (solid) but not in persisted map -> Begin.
 	for key, info := range liveContacts {
 		if _, exists := rt.activeContacts[key]; !exists {
 			events = append(events, makeContactEvent(contactLifecycleBegin, key, info))
@@ -236,14 +248,22 @@ func (rt *Runtime) diffActiveContactsAfterRebuild(w *cardinal.World) bool {
 		}
 	}
 
-	// Gone overlaps: in persisted map but not in live -> End.
+	// Gone overlaps: in persisted map but in neither live set -> End. A pair persisted as sensor
+	// but rebuilt solid re-enters liveContacts, so it is retained here and the next refresh flips
+	// its isSensor flag; only a pair absent from both sets is genuinely gone.
 	for key, info := range rt.activeContacts {
-		if _, exists := liveContacts[key]; !exists {
-			events = append(events, makeContactEvent(contactLifecycleEnd, key, info))
-			delete(rt.activeContacts, key)
-
-			dirty = true
+		if _, inSolid := liveContacts[key]; inSolid {
+			continue
 		}
+
+		if _, inSensor := liveSensorOverlaps[key]; inSensor {
+			continue
+		}
+
+		events = append(events, makeContactEvent(contactLifecycleEnd, key, info))
+		delete(rt.activeContacts, key)
+
+		dirty = true
 	}
 
 	slices.SortFunc(events, compareContactEvent)
@@ -372,6 +392,81 @@ func (rt *Runtime) liveContacts() map[contactPairKey]contactPairInfo {
 	}
 
 	return rt.liveContactsScratch
+}
+
+// gatherLiveSensorOverlapsInto fills dst (cleared first) with the currently overlapping sensor
+// pairs by walking every tracked sensor shape's live overlap list (World.ShapeSensorData).
+//
+// Box2D sensors never create contacts (the broad-phase short-circuits sensor pairs and
+// createContact asserts neither shape is a sensor), so sensor pairs are structurally absent from
+// the solid contact list that gatherLiveContactsInto fills. diffActiveContactsAfterRebuild
+// gathers them separately and treats a persisted pair as gone only when it is in neither live
+// set, so a sustained overlap is not mistaken for an ended one.
+//
+// Only the pair key is recorded: the End loop checks existence and the emitted event reuses the
+// persisted contactPairInfo. Solid and sensor pairs occupy disjoint keys (a pair is either solid
+// or sensor, never both), and pairs gathered from both sensors (both shapes are sensors) collapse
+// to a single entry via the normalized map key, mirroring the dedup-by-key path in
+// collectBodyContacts.
+func (rt *Runtime) gatherLiveSensorOverlapsInto(dst map[contactPairKey]struct{}) {
+	clear(dst)
+
+	var visitorBuf []box2d.ShapeID
+
+	for _, tb := range rt.bodies {
+		for _, sensorID := range tb.shapes {
+			// Chain slots hold a null ShapeID; ShapeSensorData would index a freed slot.
+			if sensorID.IsNull() {
+				continue
+			}
+
+			visitorBuf = rt.collectSensorVisitors(sensorID, dst, visitorBuf)
+		}
+	}
+}
+
+// collectSensorVisitors records one sensor shape's current overlap list into dst. Skips destroyed
+// visitor shapes so the pair is treated as gone (and a TriggerEnd is synthesized) rather than
+// resolved to a freed shape slot. Pairs already recorded (e.g. when both shapes are sensors)
+// collapse to a single entry via the normalized map key. visitorBuf is reused across sensors.
+func (rt *Runtime) collectSensorVisitors(
+	sensorID box2d.ShapeID,
+	dst map[contactPairKey]struct{},
+	visitorBuf []box2d.ShapeID,
+) []box2d.ShapeID {
+	bw := rt.world
+
+	capacity := bw.ShapeSensorCapacity(sensorID)
+	if capacity == 0 {
+		return visitorBuf
+	}
+
+	if cap(visitorBuf) < capacity {
+		visitorBuf = make([]box2d.ShapeID, capacity)
+	}
+
+	n := bw.ShapeSensorData(sensorID, visitorBuf[:capacity])
+
+	sensorEntity, sensorShapeIndex := rt.shapeIdentity(sensorID)
+
+	for i := range n {
+		visitorID := visitorBuf[i]
+		// overlaps2 may carry a destroyed visitor shape (see World.ShapeSensorData).
+		if !bw.IsShapeValid(visitorID) {
+			continue
+		}
+
+		visitorEntity, visitorShapeIndex := rt.shapeIdentity(visitorID)
+
+		key := normalizeContactPairKey(sensorEntity, sensorShapeIndex, visitorEntity, visitorShapeIndex)
+		if _, seen := dst[key]; seen {
+			continue
+		}
+
+		dst[key] = struct{}{}
+	}
+
+	return visitorBuf
 }
 
 // beginContactGather advances the epoch stamp used by markContactSeen.
