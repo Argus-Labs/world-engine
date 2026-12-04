@@ -54,7 +54,11 @@ const (
 type CardinalServiceClient interface {
 	// SendCommand sends a command to a specific shard (fire-and-forget).
 	SendCommand(context.Context, *connect.Request[v1.SendCommandRequest]) (*connect.Response[v1.SendCommandResponse], error)
-	// SendCommandWithReply sends a command and waits for an event response from the shard.
+	// SendCommandWithReply sends a command and waits for an event response from the shard: the first
+	// event named event_name that the shard sends to the caller, or broadcasts, after the tick that
+	// admits the command. Concurrent requests awaiting the same name get one reply each, in the order
+	// their commands were admitted. A command Cardinal refuses fails at once: PERMISSION_DENIED when
+	// its sender policy rejects it, ALREADY_EXISTS when it repeats an admitted Idempotent CommandID.
 	SendCommandWithReply(context.Context, *connect.Request[v1.SendCommandWithReplyRequest]) (*connect.Response[v1.SendCommandWithReplyResponse], error)
 	// StartEventStream establishes a stream of events from specified shards. Clients can subscribe to
 	// specific event types and receive real-time updates.
@@ -148,7 +152,11 @@ func (c *cardinalServiceClient) UnsubscribeEvents(ctx context.Context, req *conn
 type CardinalServiceHandler interface {
 	// SendCommand sends a command to a specific shard (fire-and-forget).
 	SendCommand(context.Context, *connect.Request[v1.SendCommandRequest]) (*connect.Response[v1.SendCommandResponse], error)
-	// SendCommandWithReply sends a command and waits for an event response from the shard.
+	// SendCommandWithReply sends a command and waits for an event response from the shard: the first
+	// event named event_name that the shard sends to the caller, or broadcasts, after the tick that
+	// admits the command. Concurrent requests awaiting the same name get one reply each, in the order
+	// their commands were admitted. A command Cardinal refuses fails at once: PERMISSION_DENIED when
+	// its sender policy rejects it, ALREADY_EXISTS when it repeats an admitted Idempotent CommandID.
 	SendCommandWithReply(context.Context, *connect.Request[v1.SendCommandWithReplyRequest]) (*connect.Response[v1.SendCommandWithReplyResponse], error)
 	// StartEventStream establishes a stream of events from specified shards. Clients can subscribe to
 	// specific event types and receive real-time updates.

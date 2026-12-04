@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/command"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/event"
+	"github.com/argus-labs/world-engine/pkg/cardinal/internal/testhook"
+
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	"github.com/argus-labs/world-engine/pkg/micro"
 	"github.com/argus-labs/world-engine/pkg/testutils"
@@ -161,13 +161,17 @@ func TestSystemContextNestsGameSpansAndLogs(t *testing.T) {
 	require.Equal(t, context.Background(), w.Context(), "no trace context leaks past the tick")
 }
 
-// TestRunSystemNestsGameSpansUnderSystemSpan checks that a system driven by TestWorld.RunSystem sees
+// TestRunSystemNestsGameSpansUnderSystemSpan checks that a system driven by cardinaltest's RunSystem sees
 // the same span layout as a registered one, so tests of a game's own spans observe production nesting.
 func TestRunSystemNestsGameSpansUnderSystemSpan(t *testing.T) {
-	tw := NewTestWorld(t, func(*World) {})
+	var rec testhook.Recorder
+
+	w, err := newHarnessTestWorld(zerolog.NewTestWriter(t), func(*World) {}, &rec)
+	require.NoError(t, err)
+
 	exporter := newRecordingTracer(t)
 
-	tw.RunSystem(&gameSpanSystem{})
+	harnessRunSystem(w, &rec, &gameSpanSystem{})
 
 	byName := spansByName(exporter)
 	system, game := byName["*cardinal.gameSpanSystem"], byName["game.pathfind"]
@@ -200,15 +204,19 @@ func TestTickLinksCommandsAndTracesEvents(t *testing.T) {
 
 	// Enqueue a command the way the ConnectRPC handler does: under the request's span.
 	requestCtx, requestSpan := otel.Tracer("test").Start(context.Background(), "request")
-	require.NoError(t, w.commands.Enqueue(requestCtx, &iscv1.Command{
+	require.NoError(t, w.commands.enqueue(requestCtx, &iscv1.Command{
 		Name:    testutils.SimpleCommand{}.Name(),
 		Address: w.address,
 		Payload: testutils.SimpleCommand{Value: 7}.MarshalWire(),
-	}, command.PlayerSender("player-1")))
+	}, playerSender("player-1")))
 	requestSpan.End()
 
-	w.events.Enqueue(
-		event.Event{Kind: event.KindDefault, Payload: testutils.SimpleEvent{Value: 1}, Recipient: "player-1"},
+	w.events.enqueue(
+		eventRecord{
+			kind:      eventKindDefault,
+			payload:   encodeTestEvent(t, testutils.SimpleEvent{Value: 1}),
+			recipient: "player-1",
+		},
 	)
 	exporter.Reset()
 
@@ -258,11 +266,11 @@ func TestTickSkipsLinksToUnsampledRequests(t *testing.T) {
 	requestCtx, requestSpan := dropped.Tracer("test").Start(context.Background(), "request")
 	require.True(t, requestSpan.SpanContext().IsValid())
 	require.False(t, requestSpan.SpanContext().IsSampled())
-	require.NoError(t, w.commands.Enqueue(requestCtx, &iscv1.Command{
+	require.NoError(t, w.commands.enqueue(requestCtx, &iscv1.Command{
 		Name:    testutils.SimpleCommand{}.Name(),
 		Address: w.address,
 		Payload: testutils.SimpleCommand{Value: 7}.MarshalWire(),
-	}, command.PlayerSender("player-1")))
+	}, playerSender("player-1")))
 	requestSpan.End()
 	exporter.Reset()
 
@@ -288,12 +296,12 @@ func TestInterShardCommandPropagatesTrace(t *testing.T) {
 	exporter := newRecordingTracer(t)
 
 	payload := testutils.SimpleCommand{Value: prng.IntN(1_000_000)}
-	require.NoError(t, fixtureA.svc.publishInterShardCommand(context.Background(), event.Event{
-		Kind: event.KindInterShardCommand,
-		Payload: command.Command{
-			Name:    payload.Name(),
-			Address: fixtureB.world.address,
-			Payload: payload,
+	require.NoError(t, fixtureA.svc.publishInterShardCommand(context.Background(), eventRecord{
+		kind: eventKindInterShardCommand,
+		payload: encodedEventPayload{
+			name:    payload.Name(),
+			address: fixtureB.world.address,
+			data:    payload.MarshalWire(),
 		},
 	}))
 	fixtureA.svc.drainInterShardCommands() // what the tick does after dispatch
@@ -311,82 +319,69 @@ func TestInterShardCommandPropagatesTrace(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond, "missing inter-shard send span")
 	require.Contains(t, send.Attributes, attrCommandTarget.String(micro.String(fixtureB.world.address)))
 
-	require.True(t, cmds[0].Span.IsValid(), "command lost its trace context crossing NATS")
-	require.Equal(t, send.SpanContext.TraceID(), cmds[0].Span.TraceID())
+	require.True(t, cmds[0].span.IsValid(), "command lost its trace context crossing NATS")
+	require.Equal(t, send.SpanContext.TraceID(), cmds[0].span.TraceID())
 }
 
-type unencodableEvent struct {
-	testutils.SimpleEvent
-
-	Callback func()
-}
-
-// TestEventPublishSpanRecordsError checks that an encoding failure is recorded on the publish span.
-func TestEventPublishSpanRecordsError(t *testing.T) {
-	prng := testutils.NewRand(t)
-	fixture := newServiceFixture(t, prng, false)
-	exporter := newRecordingTracer(t)
-
-	err := fixture.svc.publishDefaultEvent(context.Background(), event.Event{
-		Kind: event.KindDefault, Payload: unencodableEvent{}, Recipient: "player-1",
-	})
-	require.ErrorContains(t, err, "failed to encode event")
-
-	publish, ok := spansByName(exporter)[spanEventPublish]
-	require.True(t, ok, "publish span was not ended")
-	require.Contains(t, publish.Attributes, attrEventName.String(testutils.SimpleEvent{}.Name()))
-
-	eventNames := make([]string, 0, len(publish.Events))
-	for _, e := range publish.Events {
-		eventNames = append(eventNames, e.Name)
-	}
-
-	require.Contains(t, eventNames, "exception")
-}
-
-// TestTickCapsCommandLinks checks that a tick draining more traced commands than the link cap still
-// reports every command in its attributes while keeping the link count at the cap. With the
-// default config the cap equals the SDK's default link limit (128), so nothing is dropped.
+// TestTickCapsCommandLinks checks that the tick span links the first sampled commands up to the
+// tracer provider's link limit and reports every drained command in its attributes. The cap tracks
+// OTEL_SPAN_LINK_COUNT_LIMIT below and above the SDK default (128), so cardinal never builds a link
+// only for the SDK to drop it: before the fix the cap was a hardcoded 128.
 func TestTickCapsCommandLinks(t *testing.T) {
-	t.Setenv("LOG_LEVEL", "disabled")
-	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	for _, tc := range []struct {
+		name        string
+		envLimit    string // OTEL_SPAN_LINK_COUNT_LIMIT; empty leaves it unset.
+		wantCap     int
+		numCommands int
+	}{
+		{name: "default limit", wantCap: 128, numCommands: 128 + 5},
+		{name: "env limit below default", envLimit: "64", wantCap: 64, numCommands: 200},
+		{name: "env limit above default", envLimit: "256", wantCap: 256, numCommands: 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.envLimit != "" {
+				t.Setenv("OTEL_SPAN_LINK_COUNT_LIMIT", tc.envLimit)
+			}
 
-	off := false
-	w, err := NewWorld(WorldOptions{
-		Project:             "trace",
-		ShardID:             "2",
-		TickRate:            60,
-		SnapshotStorageType: snapshot.StorageTypeNop,
-		SnapshotRate:        1000,
-		Debug:               &off,
-	})
-	require.NoError(t, err)
-	require.Equal(t, 128, w.tel.MaxCommandLinks(), "default cap is the SDK default link limit")
-	exporter := newRecordingTracer(t)
+			t.Setenv("LOG_LEVEL", "disabled")
+			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
 
-	w.RegisterCommand[testutils.SimpleCommand]()
-	w.init()
+			off := false
+			w, err := NewWorld(WorldOptions{
+				Project:             "trace",
+				ShardID:             "link-cap",
+				TickRate:            60,
+				SnapshotStorageType: snapshot.StorageTypeNop,
+				SnapshotRate:        1000,
+				Debug:               &off,
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.wantCap, w.tel.MaxCommandLinks(), "cap must track the provider's link limit")
 
-	total := 128 + 5
+			exporter := newRecordingTracer(t)
 
-	requestCtx, requestSpan := otel.Tracer("test").Start(context.Background(), "request")
-	for i := range total {
-		require.NoError(t, w.commands.Enqueue(requestCtx, &iscv1.Command{
-			Name:    testutils.SimpleCommand{}.Name(),
-			Address: w.address,
-			Payload: testutils.SimpleCommand{Value: i}.MarshalWire(),
-		}, command.PlayerSender("player-1")))
+			w.RegisterCommand[testutils.SimpleCommand]()
+			w.init()
+			scs := enqueueDistinctSampledCommands(t, w, tc.numCommands)
+
+			exporter.Reset()
+
+			w.Tick(time.Now())
+
+			tick := spansByName(exporter)[spanTick]
+			wantLinks := min(tc.wantCap, tc.numCommands)
+			require.Contains(t, tick.Attributes, attrTickCommands.Int(tc.numCommands))
+			require.Len(t, tick.Links, wantLinks)
+			require.Zero(t, tick.DroppedLinks, "links past the cap must not be built and then dropped by the SDK")
+
+			// The cap keeps the prefix: commands within it are linked, commands past it are not.
+			kept := keptLinkSpanIDs(t, tick)
+			for i, sc := range scs {
+				_, ok := kept[sc.SpanID()]
+				require.Equal(t, i < wantLinks, ok, "command #%d linked", i)
+			}
+		})
 	}
-
-	requestSpan.End()
-	exporter.Reset()
-
-	w.Tick(time.Now())
-
-	tick := spansByName(exporter)[spanTick]
-	require.Contains(t, tick.Attributes, attrTickCommands.Int(total))
-	require.Len(t, tick.Links, 128)
-	require.Zero(t, tick.DroppedLinks, "links past the cap must not be built and then dropped by the SDK")
 }
 
 // enqueueDistinctSampledCommands enqueues n commands under n distinct, sampled request spans,
@@ -404,11 +399,11 @@ func enqueueDistinctSampledCommands(t *testing.T, w *World, n int) []oteltrace.S
 		ctx, span := tr.Start(context.Background(), "request")
 		scs[i] = span.SpanContext()
 		require.True(t, scs[i].IsSampled(), "request span must be sampled so it produces a link")
-		require.NoError(t, w.commands.Enqueue(ctx, &iscv1.Command{
+		require.NoError(t, w.commands.enqueue(ctx, &iscv1.Command{
 			Name:    testutils.SimpleCommand{}.Name(),
 			Address: w.address,
 			Payload: testutils.SimpleCommand{Value: i}.MarshalWire(),
-		}, command.PlayerSender("player-1")))
+		}, playerSender("player-1")))
 		span.End()
 	}
 
@@ -425,115 +420,4 @@ func keptLinkSpanIDs(t *testing.T, span tracetest.SpanStub) map[oteltrace.SpanID
 	}
 
 	return ids
-}
-
-// TestTickCapMatchesEnvLinkLimitBelowDefault is the regression test for the link-cap bug. With
-// OTEL_SPAN_LINK_COUNT_LIMIT set below the former hardcoded cap (128), the cap must track the env
-// var so the cap and the provider share one limit. Before the fix, cardinal built 128 links and
-// the SDK dropped (128 - limit) of them; after the fix, cardinal builds exactly `limit` links and
-// the SDK keeps all of them — nothing is built only to be dropped.
-//
-// This is the combined regime from the bug report: linkLimit < 128 AND numCommands > 128, the only
-// regime where the old hardcoded cap changed the kept set versus a no-cap baseline.
-func TestTickCapMatchesEnvLinkLimitBelowDefault(t *testing.T) {
-	const linkLimit = 64 // OTEL_SPAN_LINK_COUNT_LIMIT, below the former hardcoded cap of 128.
-
-	const numCommands = 200 // > 128, so the former hardcoded cap would have fired.
-
-	t.Setenv("OTEL_SPAN_LINK_COUNT_LIMIT", "64")
-	t.Setenv("LOG_LEVEL", "disabled")
-	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
-
-	off := false
-	w, err := NewWorld(WorldOptions{
-		Project:             "trace",
-		ShardID:             "cap-below-default",
-		TickRate:            60,
-		SnapshotStorageType: snapshot.StorageTypeNop,
-		SnapshotRate:        1000,
-		Debug:               &off,
-	})
-	require.NoError(t, err)
-	require.Equal(t, linkLimit, w.tel.MaxCommandLinks(),
-		"cap must track OTEL_SPAN_LINK_COUNT_LIMIT, not the hardcoded 128")
-
-	exporter := newRecordingTracer(t)
-
-	w.RegisterCommand[testutils.SimpleCommand]()
-	w.init()
-	scs := enqueueDistinctSampledCommands(t, w, numCommands)
-
-	exporter.Reset()
-
-	w.Tick(time.Now())
-
-	tick := spansByName(exporter)[spanTick]
-	require.Contains(t, tick.Attributes, attrTickCommands.Int(numCommands))
-	require.Len(t, tick.Links, linkLimit)
-
-	// Decisive: with the cap matching the provider limit, the cap builds exactly linkLimit links
-	// and the SDK keeps all of them. Before the fix this was 64 (maxCommandLinks - linkLimit) because
-	// the cap built 128 links and the SDK dropped 64 of them; it must now be zero.
-	require.Zero(t, tick.DroppedLinks,
-		"cap matches provider limit; no link is built only to be dropped by the SDK")
-
-	// The cap keeps the first linkLimit sampled commands (prefix). Commands past the cap must not
-	// appear as links: this guards against the cap silently regressing to a larger prefix.
-	kept := keptLinkSpanIDs(t, tick)
-	for i := range linkLimit {
-		_, ok := kept[scs[i].SpanID()]
-		require.True(t, ok, "command #%d (within cap) should be linked", i)
-	}
-
-	for i := linkLimit; i < numCommands; i++ {
-		_, ok := kept[scs[i].SpanID()]
-		require.False(t, ok, "command #%d (past cap) should not be linked", i)
-	}
-}
-
-// TestTickCapMatchesEnvLinkLimitAboveDefault checks the cap also tracks an env limit above the
-// default. Before the fix, the hardcoded cap of 128 would have kept only 128 of these 200 links;
-// after the fix the cap is 256, all 200 sampled commands are linked and none are dropped.
-func TestTickCapMatchesEnvLinkLimitAboveDefault(t *testing.T) {
-	const linkLimit = 256 // OTEL_SPAN_LINK_COUNT_LIMIT, above the default 128.
-
-	const numCommands = 200 // < linkLimit, so the cap does not fire.
-
-	t.Setenv("OTEL_SPAN_LINK_COUNT_LIMIT", "256")
-	t.Setenv("LOG_LEVEL", "disabled")
-	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
-
-	off := false
-	w, err := NewWorld(WorldOptions{
-		Project:             "trace",
-		ShardID:             "cap-above-default",
-		TickRate:            60,
-		SnapshotStorageType: snapshot.StorageTypeNop,
-		SnapshotRate:        1000,
-		Debug:               &off,
-	})
-	require.NoError(t, err)
-	require.Equal(t, linkLimit, w.tel.MaxCommandLinks(),
-		"cap must track OTEL_SPAN_LINK_COUNT_LIMIT above the default")
-
-	exporter := newRecordingTracer(t)
-
-	w.RegisterCommand[testutils.SimpleCommand]()
-	w.init()
-	scs := enqueueDistinctSampledCommands(t, w, numCommands)
-
-	exporter.Reset()
-
-	w.Tick(time.Now())
-
-	tick := spansByName(exporter)[spanTick]
-	require.Contains(t, tick.Attributes, attrTickCommands.Int(numCommands))
-	require.Len(t, tick.Links, numCommands, "all sampled commands link when below the cap")
-	require.Zero(t, tick.DroppedLinks)
-
-	kept := keptLinkSpanIDs(t, tick)
-	for i := range numCommands {
-		_, ok := kept[scs[i].SpanID()]
-		require.True(t, ok, "command #%d should be linked (below cap)", i)
-	}
 }

@@ -3,11 +3,11 @@
 ## Versions
 
 - world-engine `v0.18.0`. It has the same Cardinal API, snapshot format and generated
-  code as v0.17.x, adds `cardinal.NewTestWorld`, and removes the pprof server and the
+  code as v0.17.x, adds `cardinaltest.NewTestWorld`, and removes the pprof server and the
   debug `StreamPerf` RPC. v1.0.0 and v1.0.1 are retracted; v1.0.1 is v0.17.1. From a
   v1.0.1 pin, `go get ...@v0.18.0` downgrades by semver and works; `@latest` resolves to
   v0.18.0.
-- Go `1.27.1`. The API uses generic methods (`w.Commands[T]()`). Set `go 1.27.1` in
+- Go `1.27.1`. The API uses generic methods (`w.RegisterComponent[T]()`, `w.Component[T]()`). Set `go 1.27.1` in
   go.mod; `go get` raises it for you. Builders pinned to an older Go image fail.
 - World CLI ships in the world-engine module. Install the global command with
   `go install github.com/argus-labs/world-engine/cli/cmd/world@latest`. After `go get`,
@@ -36,7 +36,7 @@
 | Debug `StreamPerf` and its messages removed from the Go, TS and C# protos        | Drop callers; a v0.18 shard answers `Unimplemented`. Use OTel spans        |
 | Operator `Profile` and `StreamShardPerf` RPCs removed                            | Drop callers of `cli/proto/.../operator/v1`                                |
 | `testutils.RandMapKey` needs `cmp.Ordered` keys                                  | Sort or convert other key types                                            |
-| `cardinal.NewTestWorld`, `cardinal.RequireDeterministic` added                   | Port system tests (bootstrap.md, Testing one system)                       |
+| `cardinaltest.NewTestWorld`, `cardinaltest.RequireDeterministic` added                   | Port system tests (bootstrap.md, Testing one system)                       |
 | DST: a logged `TEST_SEED` replays the run                                        | v0.17.x seeds do not; rerun DST on v0.18.0 for replayable seeds            |
 | `RunE2E` sends `X-Email`, so DEV auth accepts its commands                       | None. In v0.17.x it failed with `Unauthenticated` on the first command     |
 | `SendCommandWithReply` registers its waiter before enqueueing                    | None. Fewer spurious reply timeouts                                        |
@@ -73,11 +73,30 @@ replace the `aud`, `CARDINAL_ORG` and `InterShardCommand` rows above.
 | Shard IDs must be unique within a project, across regions                                                                          | Put the region in the shard ID (`gameplay-usw1-3`) when a game runs in several regions                                          |
 | Project and shard ID are validated at startup; the project allows only `[a-z0-9-]` | Rename a project that has `_` or uppercase letters: `invalid project or shard ID` |
 | ISC sends the raw command protobuf on `<to>.isc.<name>.<from>`, such as `rampage.gameplay-usw1-3.isc.plat_result.rampage.platform` | Upgrade every shard and service of a game together. NATS publish permission template: `*.*.isc.*.{{name()}}`                    |
-| `cmd.Shard()` returns `<project>.<shard_id>`                                                                                       | Update `AssignmentAuthority` and any stored sender address                                                                      |
+| `cmd.Shard()` returns `<project>.<shard_id>`                                                                                       | Superseded: `cmd.Shard()` now returns `cardinal.OtherWorld` (see typed handles below) |
 | ARGUS requires `CARDINAL_ARGUS_AUTH_GAME_ID` (`ArgusAuthGameID`); token `aud` must equal it                                        | Set it to the Argus Auth game ID, such as `argus/rampage`. Startup fails if it is empty or not `<owner>/<name>`                 |
 | Snapshot names: JetStream bucket `<project>_<shardID>_snapshot`, S3 key `<project>/<shardID>/snapshot` | A shard finds no snapshot at the new name and starts an empty world without an error. Copy each snapshot first if its state must survive. The lobby plugin component is now `lobby_v2`, so a copied lobby snapshot fails to restore |
 | World CLI MCP `send_command` drops its `region` argument                                                                           | Stop passing it                                                                                                                 |
 | `world.toml` keeps `organization`; only the local cluster uses it, Cardinal does not                                               | Keep it                                                                                                                         |
+
+## After v0.20.0 (unreleased): typed handles & paged pools
+
+Cardinal replaced archetype tables and `cardinal.Entity` handles with paged component pools and typed
+handles returned by `Register*`.
+
+| Change                                                                                              | Action                                                                                                                            |
+| --------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `w.RegisterComponent/Command/Event/SystemEvent[T]()` return typed handles; `w.Component/Command/Event/SystemEvent[T]()` look them up | Capture handles during setup and store them on systems or close over them in `w.AddSystem`                                        |
+| `cardinal.Entity`, `cardinal.Search`, `w.Contains[A]()`, `w.Exact[A]()`, `w.Entity(id)`, `w.Create[A]()` removed | Use `w.Create() EntityID`, `w.Destroy(id)`, `w.Alive(id)`, `Component[T]` handles, and `cardinal.Query` / `Query2`–`Query4`      |
+| `w.Commands[T]()`, `w.Broadcast`, `w.SendTo`, `w.EmitSystemEvent`, `w.SystemEvents[T]()` removed    | Use `Command[T].All()`, `Event[T].Broadcast`/`SendTo`, `SystemEvent[T].Emit`/`All()`                                              |
+| `cardinal.BaseCommand`, `cardinal.BaseEvent`, and required `Name()` removed                         | Plain Go structs work; implement `cardinal.Named` (`Name() string`) to pin wire/snapshot names (required for generic types)       |
+| `Component[T].Get` / `MustGet` / `Set` / `Query*` return direct `*T` pointers                       | Mutate fields in place (no `Set` needed); never retain `*T` past `Remove`/`Destroy`/restore (quarantined outside `-tags release`) |
+| Plain Go `[]T`, `map[K]V`, and non-cyclic `*T` allowed in components                                | Exclusive ownership required (alias detector runs in `TestWorld`/DST); sort keys when iterating plain maps; cyclic mutable types rejected |
+| `TestWorld.Command` renamed to `TestWorld.SendCommand`; `TestWorld.RunFunc` added                   | Rename `w.Command(...)` -> `w.SendCommand(...)` in tests                                                                          |
+| `cardinal.WithName(name)` added; `Event.SendTo("")` panics unconditionally                          | Use `WithName` to set custom trace span names; use `Broadcast` instead of empty recipient                                         |
+| Player IDs are `cardinal.PlayerID`: `Player.ID`, `cmd.Player()`, `cmd.PlayerID()`, `Event.SendTo`, `TestWorld.SendCommand`, `Sent.Recipient` | `cardinal.PlayerID` is an alias of `string`: no conversions; use the name to document which strings are player IDs. Wire, snapshots and schemas are unchanged |
+| `cmd.Shard()` returns `cardinal.OtherWorld`, replacing the `<project>.<shard_id>` string             | Compare against an `OtherWorld`. `cmd.Sender()` still returns the string for logs                                                 |
+| `physics2d`: `Shapes`, `ChainPoints`, `ActiveContacts.Pairs` are plain Go slices                    | Replace `immutable.Slice` helpers with plain Go slices; do not share backing slices across entities                               |
 
 ## Generated wire code
 
@@ -108,7 +127,7 @@ v0.16 fields (`WithCommand[T]`, `Ref[T]`, ...). So:
    reports a registered alias as `undeclared`.
 5. `world sdk generate --no-emit` prints discovery findings and exits non-zero if anything
    blocks.
-   - `undeclared`: a type reaches a cardinal generic (`w.Commands[T]()`, `e.Get[T]()`)
+   - `undeclared`: a type reaches a cardinal generic (`w.Component[T]()`, `w.Command[T]()`)
      without a Register* call. Add the registration.
    - `ORPHANS` (exit 0, but treat as a failure): a type has a `Name()` but no Register*
      call. A real generate skips it. A missing `RegisterEvent` shows up only here, not
@@ -159,6 +178,11 @@ What to tell the user:
   nothing to wipe. The multi-shard template is one. Check before telling the user.
 - A snapshot that holds a component the build no longer registers also fails to restore:
   `snapshot entity N holds component "x", which this build does not register`.
+- **If the game compares snapshot or payload bytes or hashes across the upgrade** (golden
+  files, dedup, change detection): tell the user unchanged state can encode to different
+  bytes. Map entries sort by key value, sized integer map keys (`int8`, `uint32`, ...) use
+  their shortest encoding, and nil and empty slices or maps encode differently. Both builds
+  decode either form.
 
 Do not delete remote snapshots yourself.
 

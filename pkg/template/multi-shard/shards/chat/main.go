@@ -22,7 +22,6 @@ func main() {
 	w.RegisterComponent[component.Chat]()
 
 	w.RegisterCommand[command.UserChat]()
-
 	w.RegisterEvent[event.UserChat]()
 
 	w.RegisterSystem(&system.UserChatSystem{})

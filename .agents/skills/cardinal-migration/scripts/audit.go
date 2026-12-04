@@ -30,10 +30,11 @@ import (
 )
 
 const (
-	cardinalPath  = "github.com/argus-labs/world-engine/pkg/cardinal"
-	pluginPrefix  = "github.com/argus-labs/world-engine/pkg/plugin/"
-	physics2dPath = pluginPrefix + "physics2d"
-	maxExamples   = 3
+	cardinalPath     = "github.com/argus-labs/world-engine/pkg/cardinal"
+	cardinaltestPath = "github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
+	pluginPrefix     = "github.com/argus-labs/world-engine/pkg/plugin/"
+	physics2dPath    = pluginPrefix + "physics2d"
+	maxExamples      = 3
 )
 
 // Old-API identifiers selected from the cardinal package (cardinal.X).
@@ -50,12 +51,34 @@ var oldCardinalSelectors = map[string]string{
 	"RegisterSystem":          "cardinal.RegisterSystem(world, fn)",
 	"RegisterSystemV2":        "cardinal.RegisterSystemV2(world, s)",
 	"RegisterPlugin":          "cardinal.RegisterPlugin(world, p)",
+	"NewTestWorld":            "cardinal.NewTestWorld moved to cardinaltest.NewTestWorld",
+	"TestWorld":               "cardinal.TestWorld moved to cardinaltest.TestWorld",
+	"RequireDeterministic":    "cardinal.RequireDeterministic moved to cardinaltest.RequireDeterministic",
+	"RunDST":                  "cardinal.RunDST moved to cardinaltest.RunDST",
+	"RunE2E":                  "cardinal.RunE2E moved to cardinaltest.RunE2E",
+	"DSTSetupFunc":            "cardinal.DSTSetupFunc moved to cardinaltest.DSTSetupFunc",
+	"E2ESetupFunc":            "cardinal.E2ESetupFunc moved to cardinaltest.E2ESetupFunc",
+	"Sent":                    "cardinal.Sent[T] moved to cardinaltest.Sent[T]",
+	"ShardCommand":            "cardinal.ShardCommand[T] moved to cardinaltest.ShardCommand[T]",
+	"Entity":                  "cardinal.Entity removed (use cardinal.EntityID + Component[T] handles)",
+	"Search":                  "cardinal.Search removed (use cardinal.Query / Query2 / Query3 / Query4)",
+	"BaseCommand":             "cardinal.BaseCommand removed (commands are plain structs)",
+	"BaseEvent":               "cardinal.BaseEvent removed (events are plain structs)",
 }
 
-// Methods that only existed in the v0.16.8/v0.16.9 interim API.
+// Methods that only existed in the v0.16.8/v0.16.9 interim API or v0.17–v0.20 archetype API.
 var interimMethods = map[string]string{
 	"RegisterSystemV2":  "w.RegisterSystemV2(s) (v0.16.8/9)",
 	"RegisterArchetype": "w.RegisterArchetype[A]() (v0.16.9)",
+}
+
+var removedWorldMethods = map[string]string{
+	"Contains":        "w.Contains[A]() removed (use cardinal.Query / Query2 / Query3 / Query4)",
+	"Exact":           "w.Exact[A]() removed (use cardinal.Query*(...).Exact())",
+	"Commands":        "w.Commands[T]() removed (use Command[T].All())",
+	"SystemEvents":    "w.SystemEvents[T]() removed (use SystemEvent[T].All())",
+	"Entity":          "w.Entity(id) removed (use EntityID + Component[T] handles)",
+	"EmitSystemEvent": "w.EmitSystemEvent(e) removed (use SystemEvent[T].Emit(e))",
 }
 
 // physics2d package functions removed in v0.16.5 in favor of *Plugin methods.
@@ -75,6 +98,7 @@ const (
 
 var registerMethods = map[string]kind{
 	"RegisterComponent":   kindComponent,
+	"RegisterSingleton":   kindComponent,
 	"RegisterCommand":     kindCommand,
 	"RegisterEvent":       kindEvent,
 	"RegisterSystemEvent": kindSystemEvent,
@@ -143,7 +167,7 @@ type scope struct {
 const (
 	unresolvedPlugin = "w.RegisterPlugin(x) with x not traced to a plugin constructor: confirm which plugin"
 	retractedPin     = "go.mod pins retracted world-engine v1.0.x: v1.0.1 is the v0.17.1 API, v1.0.0 is not World Engine"
-	worldReflection  = "reflects into cardinal.World internals (FieldByName): port tests to cardinal.NewTestWorld"
+	worldReflection  = "reflects into cardinal.World internals (FieldByName): port tests to cardinaltest.NewTestWorld"
 )
 
 func main() {
@@ -447,7 +471,7 @@ func (sc scope) bindPlugin(name string, expr ast.Expr, fi *fileInfo) {
 }
 
 // cardinalValue reports whether expr evaluates to a Cardinal World or Entity: cardinal.NewWorld,
-// cardinal.NewTestWorld, w.Create[A](), w.Entity(id) or ...Single().
+// cardinaltest.NewTestWorld, w.Create[A](), w.Entity(id) or ...Single().
 func (fi *fileInfo) cardinalValue(expr ast.Expr) bool {
 	call, ok := expr.(*ast.CallExpr)
 	if !ok || !fi.cardinal {
@@ -463,7 +487,8 @@ func (fi *fileInfo) cardinalValue(expr ast.Expr) bool {
 		return false
 	}
 	if fi.isImport(sel.X) {
-		return fi.isCardinal(sel.X) && (sel.Sel.Name == "NewWorld" || sel.Sel.Name == "NewTestWorld")
+		return (fi.isCardinal(sel.X) && (sel.Sel.Name == "NewWorld" || sel.Sel.Name == "NewTestWorld")) ||
+			(fi.isImportOf(sel.X, cardinaltestPath) && sel.Sel.Name == "NewTestWorld")
 	}
 	return sel.Sel.Name == "Entity" || sel.Sel.Name == "Single"
 }
@@ -471,6 +496,11 @@ func (fi *fileInfo) cardinalValue(expr ast.Expr) bool {
 func (fi *fileInfo) isImport(expr ast.Expr) bool {
 	x, ok := expr.(*ast.Ident)
 	return ok && fi.imports[x.Name] != ""
+}
+
+func (fi *fileInfo) isImportOf(expr ast.Expr, path string) bool {
+	x, ok := expr.(*ast.Ident)
+	return ok && fi.imports[x.Name] == path
 }
 
 func (fi *fileInfo) isCardinal(expr ast.Expr) bool {
@@ -544,7 +574,7 @@ func (a *audit) selector(sel *ast.SelectorExpr, fi *fileInfo, cardinalName strin
 
 // call records registrations and uses of the new API.
 func (a *audit) call(call *ast.CallExpr, fi *fileInfo, sc scope) {
-	// Generic method calls: w.RegisterComponent[T](), w.Commands[T](), e.Get[T](), w.Create[A]().
+	// Generic method calls: w.RegisterComponent[T](), w.Component[T](), w.Command[T](), etc.
 	if idx, ok := call.Fun.(*ast.IndexExpr); ok {
 		sel, ok := idx.X.(*ast.SelectorExpr)
 		if !ok {
@@ -562,14 +592,37 @@ func (a *audit) call(call *ast.CallExpr, fi *fileInfo, sc scope) {
 			return
 		}
 		switch name {
+		case "Component", "Singleton":
+			a.useType(kindComponent, idx.Index, fi, call)
+		case "Command":
+			a.useType(kindCommand, idx.Index, fi, call)
+		case "Event", "Events":
+			a.useType(kindEvent, idx.Index, fi, call)
+		case "SystemEvent", "Emitted":
+			a.useType(kindSystemEvent, idx.Index, fi, call)
 		case "Commands":
+			if fi.cardinal {
+				a.add(removedWorldMethods[name], a.pos(call))
+			}
 			a.useType(kindCommand, idx.Index, fi, call)
 		case "SystemEvents":
+			if fi.cardinal {
+				a.add(removedWorldMethods[name], a.pos(call))
+			}
 			a.useType(kindSystemEvent, idx.Index, fi, call)
 		case "Get", "Has", "Remove":
-			a.useType(kindComponent, idx.Index, fi, call)
-		case "Contains", "Exact", "Create":
 			if fi.cardinal {
+				a.add(fmt.Sprintf("generic e.%s[T]() removed (use Component[T].%s(id))", name, name), a.pos(call))
+			}
+			a.useType(kindComponent, idx.Index, fi, call)
+		case "Contains", "Exact":
+			if fi.cardinal {
+				a.add(removedWorldMethods[name], a.pos(call))
+				a.archetypes = append(a.archetypes, archetypeUse{idx.Index, fi, a.pos(call)})
+			}
+		case "Create":
+			if fi.cardinal {
+				a.add("w.Create[A]() removed (use w.Create() + Component[T].Set)", a.pos(call))
 				a.archetypes = append(a.archetypes, archetypeUse{idx.Index, fi, a.pos(call)})
 			}
 		}
@@ -581,8 +634,13 @@ func (a *audit) call(call *ast.CallExpr, fi *fileInfo, sc scope) {
 		return
 	}
 	if x, ok := sel.X.(*ast.Ident); ok && fi.imports[x.Name] != "" {
-		return // package function, not a World or Entity method
+		return // package function, not a World or handle method
 	}
+	isCardinalRecv := false
+	if recv, ok := sel.X.(*ast.Ident); (ok && sc.cardinal[recv.Name]) || fi.cardinalValue(sel.X) {
+		isCardinalRecv = true
+	}
+
 	var arg ast.Expr
 	var k kind
 	switch sel.Sel.Name {
@@ -591,7 +649,7 @@ func (a *audit) call(call *ast.CallExpr, fi *fileInfo, sc scope) {
 			return
 		}
 		if _, ok := call.Args[0].(*ast.FuncLit); ok {
-			a.add("w.RegisterSystem(fn) with a function (v0.16.8/9)", a.pos(call))
+			a.add("w.RegisterSystem(fn) with a function (use w.AddSystem(fn))", a.pos(call))
 		} else if ref, ok := fi.resolve(call.Args[0]); ok {
 			a.systemArgs = append(a.systemArgs, use{ref, a.pos(call)})
 		}
@@ -601,14 +659,53 @@ func (a *audit) call(call *ast.CallExpr, fi *fileInfo, sc scope) {
 			a.registerPlugin(call.Args[0], fi, sc, call)
 		}
 		return
+	case "Entity":
+		if isCardinalRecv {
+			a.add(removedWorldMethods["Entity"], a.pos(call))
+		}
+		return
+	case "Command":
+		if isCardinalRecv && len(call.Args) == 2 {
+			a.add("w.Command(player, cmd) renamed to w.SendCommand(player, cmd)", a.pos(call))
+		}
+		return
 	case "Set":
 		k = kindComponent
+		switch len(call.Args) {
+		case 1:
+			arg = call.Args[0]
+		case 2:
+			arg = call.Args[1]
+		default:
+			return
+		}
 	case "Broadcast":
 		k = kindEvent
+		if isCardinalRecv {
+			a.add("w.Broadcast(e) removed (use Event[T].Broadcast(e))", a.pos(call))
+		}
 	case "EmitSystemEvent":
+		k = kindSystemEvent
+		if isCardinalRecv {
+			a.add(removedWorldMethods["EmitSystemEvent"], a.pos(call))
+		}
+	case "SendSystemEvent":
+		k = kindSystemEvent
+		if len(call.Args) == 1 {
+			arg = call.Args[0]
+		}
+	case "SendShardCommand":
+		k = kindCommand
+		if len(call.Args) == 2 {
+			arg = call.Args[1]
+		}
+	case "Emit":
 		k = kindSystemEvent
 	case "SendTo":
 		k = kindEvent
+		if isCardinalRecv {
+			a.add("w.SendTo(p, e) removed (use Event[T].SendTo(p, e))", a.pos(call))
+		}
 		if len(call.Args) != 2 {
 			return
 		}
@@ -624,12 +721,12 @@ func (a *audit) call(call *ast.CallExpr, fi *fileInfo, sc scope) {
 	}
 	if u, ok := arg.(*ast.UnaryExpr); ok && u.Op == token.AND {
 		// Only where the receiver is known to be a World or Entity: big.Int.Set(&x) is valid.
-		if recv, ok := sel.X.(*ast.Ident); (ok && sc.cardinal[recv.Name]) || fi.cardinalValue(sel.X) {
+		if isCardinalRecv {
 			a.add(fmt.Sprintf("pointer passed to %s (pass the value)", sel.Sel.Name), a.pos(call))
 		}
 		return
 	}
-	// Only composite literals name their type. A variable (w.SendTo(p, ev)) is not a recorded use.
+	// Only composite literals name their type. A variable (evts.SendTo(p, ev)) is not a recorded use.
 	if lit, ok := arg.(*ast.CompositeLit); ok && lit.Type != nil {
 		a.useType(k, lit.Type, fi, call)
 	}

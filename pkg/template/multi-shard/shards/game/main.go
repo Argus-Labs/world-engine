@@ -2,6 +2,7 @@ package main
 
 import (
 	otherworld "github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/other_world"
+	chatcommand "github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/command"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/game/command"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/game/component"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/game/event"
@@ -26,12 +27,13 @@ func main() {
 	w.RegisterCommand[command.PlayerSpawn]()
 	w.RegisterCommand[command.MovePlayer]()
 	w.RegisterCommand[command.PlayerLeave]()
+	w.RegisterRemoteCommand[chatcommand.UserChat](otherworld.Chat())
 
 	w.RegisterEvent[event.PlayerSpawn]()
 	w.RegisterEvent[event.PlayerMovement]()
 	w.RegisterEvent[event.PlayerDeparture]()
 
-	w.RegisterSystem(&system.PlayerSpawnSystem{ChatWorld: otherworld.Chat()})
+	w.RegisterSystem(&system.PlayerSpawnSystem{})
 	w.RegisterSystem(&system.MovePlayerSystem{})
 	w.RegisterSystem(&system.PlayerLeaveSystem{})
 	w.RegisterSystem(&system.OnlineStatusUpdater{})

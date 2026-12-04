@@ -1,0 +1,621 @@
+package physics2d
+
+import (
+	"cmp"
+	"slices"
+
+	"github.com/argus-labs/world-engine/pkg/box2d"
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
+	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/event"
+)
+
+// contactLifecycleKind distinguishes BeginContact vs EndContact.
+type contactLifecycleKind uint8
+
+const (
+	contactLifecycleBegin contactLifecycleKind = iota
+	contactLifecycleEnd
+)
+
+// contactEvent is an internal contact record used when emitting step events, sorting synthesized
+// reconcile ends, and sorting post-rebuild diff events. isSensor routes it to a trigger event.
+type contactEvent struct {
+	event.ContactEventPayload
+
+	kind     contactLifecycleKind
+	isSensor bool
+}
+
+// stepAndFlush advances Box2D by one tick, emits contact/trigger system events through h, and
+// writes ActiveContacts back to the singleton's component (ac) when modified.
+//
+// On the first step after a rebuild (needsRebuildDiff is true), activeContacts is loaded from the
+// persisted ECS singleton, bodies in that baseline are woken in sorted EntityID order, and the
+// step diffs live contacts against the persisted baseline instead of draining Box2D's raw events.
+//
+// On normal ticks, events emit directly in deterministic order:
+// [sorted pendingEndEvents, contact begins, contact ends, sensor begins, sensor ends].
+// After flushing step events, sustained overlaps are refreshed from live contacts so filter bits
+// stay aligned if filters change while a pair remains touching.
+func (rt *runtime) stepAndFlush(h *pluginHandles, ac *component.ActiveContacts) {
+	if rt.world == nil {
+		return
+	}
+
+	if rt.needsRebuildDiff {
+		rt.loadActiveContactsFromComponent(ac)
+		// The post-rebuild diff re-derives every ended pair from the persisted baseline, so drop
+		// any ends synthesized during reconcile before this first step.
+		rt.pendingEndEvents = rt.pendingEndEvents[:0]
+	}
+
+	rebuildDiff := rt.stepWorld()
+	if rebuildDiff {
+		if rt.diffActiveContactsAfterRebuild(h) {
+			*ac = rt.activeContactsToComponent()
+		}
+
+		return
+	}
+
+	dirty := rt.flushStepContacts(h)
+	if rt.refreshActiveContactsFromLive() {
+		dirty = true
+	}
+
+	if dirty {
+		*ac = rt.activeContactsToComponent()
+	}
+}
+
+// stepWorld advances Box2D by fixedDT with subStepCount sub-steps. On the first step after a
+// rebuild it wakes every body in activeContacts (in EntityID order), clears needsRebuildDiff,
+// and returns true.
+func (rt *runtime) stepWorld() bool {
+	if rt.world == nil {
+		return false
+	}
+
+	rebuildDiff := rt.needsRebuildDiff
+	if rebuildDiff {
+		rt.wakePersistedContactEntities()
+		rt.needsRebuildDiff = false
+	}
+
+	rt.world.Step(rt.fixedDT, rt.subStepCount)
+
+	return rebuildDiff
+}
+
+// wakePersistedContactEntities wakes, on the first step after a rebuild, every body listed as
+// touching in the persisted ActiveContacts baseline. Box2D never narrow-phases sleeping bodies,
+// so restored sleepers would otherwise look gone to the post-step diff and emit spurious Ends.
+//
+// Wake order is sorted by EntityID, never map order: waking appends each restored sleeper to the
+// awake set at the next free localIndex, which fixes move-array order, contact creation order,
+// and constraint colouring. Sorting guarantees bit-for-bit determinism across repeated restores.
+func (rt *runtime) wakePersistedContactEntities() {
+	if len(rt.activeContacts) == 0 {
+		return
+	}
+
+	ids := rt.wakeOrderScratch[:0]
+	for key := range rt.activeContacts {
+		ids = append(ids, key.entityA, key.entityB)
+	}
+
+	slices.SortFunc(ids, cmp.Compare)
+
+	ids = slices.Compact(ids)
+	for _, id := range ids {
+		if tb, ok := rt.bodies[id]; ok {
+			rt.world.SetBodyAwake(tb.bodyID, true)
+		}
+	}
+
+	rt.wakeOrderScratch = ids
+}
+
+// flushStepContacts emits synthesized reconcile ends followed directly by Box2D's contact and
+// sensor events in order [sorted pendingEndEvents, contact begins, contact ends, sensor begins,
+// sensor ends], updating rt.activeContacts as it goes. Reports whether activeContacts changed.
+func (rt *runtime) flushStepContacts(h *pluginHandles) bool {
+	if rt.activeContacts == nil {
+		rt.activeContacts = make(map[contactPairKey]contactPairInfo)
+	}
+
+	dirty := false
+
+	// Ends synthesized while reconciling (bodies or fixtures destroyed while touching) happened
+	// before this step, so they lead. Sort so map iteration order never leaks into event order.
+	if len(rt.pendingEndEvents) > 0 {
+		dirty = true
+
+		slices.SortFunc(rt.pendingEndEvents, compareContactEvent)
+
+		for _, ev := range rt.pendingEndEvents {
+			h.emitContact(ev)
+		}
+
+		rt.pendingEndEvents = rt.pendingEndEvents[:0]
+	}
+
+	bw := rt.world
+	contacts := bw.ContactEvents()
+	sensors := bw.SensorEvents()
+
+	for i := range contacts.BeginEvents {
+		ev := &contacts.BeginEvents[i]
+
+		ce := rt.makeShapeContactEvent(contactLifecycleBegin, ev.ShapeIDA, ev.ShapeIDB)
+		if bw.IsContactValid(ev.ContactID) {
+			cd := bw.ContactData(ev.ContactID)
+			applyManifold(&ce, &cd.Manifold)
+		}
+
+		rt.recordAndEmit(h, ce)
+
+		dirty = true
+	}
+
+	// End events may reference shapes already destroyed during reconcile; skip unresolvable pairs
+	// (their synthetic End was already queued by pruneActiveContactsInvolvingEntity).
+	for i := range contacts.EndEvents {
+		ev := &contacts.EndEvents[i]
+		if !bw.IsShapeValid(ev.ShapeIDA) || !bw.IsShapeValid(ev.ShapeIDB) {
+			continue
+		}
+
+		rt.recordAndEmit(h, rt.makeShapeContactEvent(contactLifecycleEnd, ev.ShapeIDA, ev.ShapeIDB))
+
+		dirty = true
+	}
+
+	for i := range sensors.BeginEvents {
+		ev := &sensors.BeginEvents[i]
+		rt.recordAndEmit(h, rt.makeShapeContactEvent(contactLifecycleBegin, ev.SensorShapeID, ev.VisitorShapeID))
+
+		dirty = true
+	}
+
+	for i := range sensors.EndEvents {
+		ev := &sensors.EndEvents[i]
+		if !bw.IsShapeValid(ev.SensorShapeID) || !bw.IsShapeValid(ev.VisitorShapeID) {
+			continue
+		}
+
+		rt.recordAndEmit(h, rt.makeShapeContactEvent(contactLifecycleEnd, ev.SensorShapeID, ev.VisitorShapeID))
+
+		dirty = true
+	}
+
+	return dirty
+}
+
+// recordAndEmit updates activeContacts for ce and emits the corresponding Cardinal system event.
+func (rt *runtime) recordAndEmit(h *pluginHandles, ce contactEvent) {
+	key := normalizeContactPairKey(ce.EntityA, ce.ShapeIndexA, ce.EntityB, ce.ShapeIndexB)
+	switch ce.kind {
+	case contactLifecycleBegin:
+		rt.activeContacts[key] = contactInfoFromEvent(ce, key)
+	case contactLifecycleEnd:
+		delete(rt.activeContacts, key)
+	}
+
+	h.emitContact(ce)
+}
+
+// diffActiveContactsAfterRebuild walks the live contact list and diffs against the persisted
+// activeContacts map, emitting Begin for new overlaps and End for contacts that no longer exist.
+// Events are sorted for deterministic ordering. Reports whether activeContacts changed.
+func (rt *runtime) diffActiveContactsAfterRebuild(h *pluginHandles) bool {
+	liveContacts := rt.liveContacts()
+	rt.gatherLiveContactsInto(liveContacts)
+
+	var (
+		events []contactEvent
+		dirty  bool
+	)
+
+	// New overlaps: in live but not in persisted map -> Begin.
+	for key, info := range liveContacts {
+		if _, exists := rt.activeContacts[key]; !exists {
+			events = append(events, makeContactEvent(contactLifecycleBegin, key, info))
+			rt.activeContacts[key] = info
+			dirty = true
+		}
+	}
+
+	// Gone overlaps: in persisted map but not in live -> End.
+	for key, info := range rt.activeContacts {
+		if _, exists := liveContacts[key]; !exists {
+			events = append(events, makeContactEvent(contactLifecycleEnd, key, info))
+			delete(rt.activeContacts, key)
+
+			dirty = true
+		}
+	}
+
+	slices.SortFunc(events, compareContactEvent)
+
+	for _, ev := range events {
+		h.emitContact(ev)
+	}
+
+	return dirty
+}
+
+// pruneActiveContactsInvolvingEntity removes every active-contact key referencing entityID and
+// queues a synthesized End event for each. Box2D end-touch events for destroyed shapes cannot be
+// resolved once drained, so synthesizing Ends from the persisted metadata ensures consumers that
+// latch state on Begin still receive a matching End.
+func (rt *runtime) pruneActiveContactsInvolvingEntity(entityID cardinal.EntityID) {
+	if len(rt.activeContacts) == 0 {
+		return
+	}
+
+	for k, info := range rt.activeContacts {
+		if k.entityA == entityID || k.entityB == entityID {
+			rt.pendingEndEvents = append(rt.pendingEndEvents, makeContactEvent(contactLifecycleEnd, k, info))
+			delete(rt.activeContacts, k)
+		}
+	}
+}
+
+// loadActiveContactsFromComponent populates the in-memory working map from the persisted ECS
+// component.
+func (rt *runtime) loadActiveContactsFromComponent(ac *component.ActiveContacts) {
+	rt.activeContacts = make(map[contactPairKey]contactPairInfo, len(ac.Pairs))
+	for i := range ac.Pairs {
+		p := &ac.Pairs[i]
+		key := contactPairKey{
+			entityA:     p.EntityA,
+			shapeIndexA: p.ShapeIndexA,
+			entityB:     p.EntityB,
+			shapeIndexB: p.ShapeIndexB,
+		}
+		rt.activeContacts[key] = contactPairInfo{
+			isSensor: p.IsSensor,
+			filterA: event.FixtureFilterBits{
+				CategoryBits: p.FilterACategoryBits,
+				MaskBits:     p.FilterAMaskBits,
+				GroupIndex:   p.FilterAGroupIndex,
+			},
+			filterB: event.FixtureFilterBits{
+				CategoryBits: p.FilterBCategoryBits,
+				MaskBits:     p.FilterBMaskBits,
+				GroupIndex:   p.FilterBGroupIndex,
+			},
+		}
+	}
+}
+
+// activeContactsToComponent converts the working map to the ECS component format (sorted slice
+// for deterministic snapshots).
+func (rt *runtime) activeContactsToComponent() component.ActiveContacts {
+	if rt.activeContacts == nil {
+		return component.ActiveContacts{}
+	}
+
+	pairs := make([]component.ContactPairEntry, 0, len(rt.activeContacts))
+	for key, info := range rt.activeContacts {
+		pairs = append(pairs, component.ContactPairEntry{
+			EntityA:             key.entityA,
+			ShapeIndexA:         key.shapeIndexA,
+			EntityB:             key.entityB,
+			ShapeIndexB:         key.shapeIndexB,
+			IsSensor:            info.isSensor,
+			FilterACategoryBits: info.filterA.CategoryBits,
+			FilterAMaskBits:     info.filterA.MaskBits,
+			FilterAGroupIndex:   info.filterA.GroupIndex,
+			FilterBCategoryBits: info.filterB.CategoryBits,
+			FilterBMaskBits:     info.filterB.MaskBits,
+			FilterBGroupIndex:   info.filterB.GroupIndex,
+		})
+	}
+
+	slices.SortFunc(pairs, func(a, b component.ContactPairEntry) int {
+		return compareContactPairEndpoints(
+			a.EntityA, a.ShapeIndexA, a.EntityB, a.ShapeIndexB,
+			b.EntityA, b.ShapeIndexA, b.EntityB, b.ShapeIndexB,
+		)
+	})
+
+	return component.ActiveContacts{Pairs: pairs}
+}
+
+// gatherLiveContactsInto fills dst (cleared first) with the currently touching contact pairs by
+// walking every tracked body and reading its touching contact data from the world. Pairs are
+// normalized and deduplicated because Box2D reports each contact from both endpoints.
+//
+// Body iteration order is rt.bodies map order, which is deliberate: World.BodyContactData fills
+// ShapeIDA/ShapeIDB and the manifold from the contact record itself, so both endpoints produce a
+// byte-identical contactPairInfo, and every consumer is order-free (keyed lookup or total sort).
+func (rt *runtime) gatherLiveContactsInto(dst map[contactPairKey]contactPairInfo) {
+	clear(dst)
+
+	bw := rt.world
+
+	rt.beginContactGather()
+
+	buf := rt.contactDataScratch
+	for _, tb := range rt.bodies {
+		capacity := bw.BodyContactCapacity(tb.bodyID)
+		if capacity == 0 {
+			continue
+		}
+
+		if cap(buf) < capacity {
+			buf = make([]box2d.ContactData, capacity)
+		}
+
+		n := bw.BodyContactData(tb.bodyID, buf[:capacity])
+		rt.collectBodyContacts(buf[:n], dst)
+	}
+
+	rt.contactDataScratch = buf
+}
+
+// liveContacts returns the reusable live-contacts gather map.
+func (rt *runtime) liveContacts() map[contactPairKey]contactPairInfo {
+	if rt.liveContactsScratch == nil {
+		rt.liveContactsScratch = make(map[contactPairKey]contactPairInfo)
+	}
+
+	return rt.liveContactsScratch
+}
+
+// beginContactGather advances the epoch stamp used by markContactSeen.
+func (rt *runtime) beginContactGather() {
+	rt.gatherEpoch++
+	if rt.gatherEpoch == 0 {
+		clear(rt.seenContactsScratch)
+		rt.gatherEpoch = 1
+	}
+}
+
+// markContactSeen reports whether id was already folded into the current gather and stamps it if
+// not, discarding the second endpoint before it pays for two shapeIdentity resolutions.
+func (rt *runtime) markContactSeen(id box2d.ContactID) bool {
+	index := int(box2d.PackContactID(id)[0])
+	if index >= len(rt.seenContactsScratch) {
+		rt.seenContactsScratch = append(rt.seenContactsScratch,
+			make([]uint32, index+1-len(rt.seenContactsScratch))...)
+	}
+
+	if rt.seenContactsScratch[index] == rt.gatherEpoch {
+		return true
+	}
+
+	rt.seenContactsScratch[index] = rt.gatherEpoch
+
+	return false
+}
+
+// collectBodyContacts normalizes and records one body's touching contact data into result.
+func (rt *runtime) collectBodyContacts(contacts []box2d.ContactData, result map[contactPairKey]contactPairInfo) {
+	bw := rt.world
+
+	for j := range contacts {
+		cd := &contacts[j]
+		if rt.markContactSeen(cd.ContactID) {
+			continue
+		}
+
+		entityA, shapeIndexA := rt.shapeIdentity(cd.ShapeIDA)
+		entityB, shapeIndexB := rt.shapeIdentity(cd.ShapeIDB)
+
+		key := normalizeContactPairKey(entityA, shapeIndexA, entityB, shapeIndexB)
+		// Guard against false negatives in the dense-index stamp; ContactID slot 0 being the
+		// 1-based dense contact index is pinned by TestOracleContactID_CReference in pkg/box2d.
+		if _, seen := result[key]; seen {
+			continue
+		}
+
+		info := contactPairInfo{
+			isSensor: bw.IsShapeSensor(cd.ShapeIDA) || bw.IsShapeSensor(cd.ShapeIDB),
+		}
+
+		fda := toFixtureFilterBits(bw.ShapeFilter(cd.ShapeIDA))
+		fdb := toFixtureFilterBits(bw.ShapeFilter(cd.ShapeIDB))
+
+		if entityA == key.entityA && shapeIndexA == key.shapeIndexA {
+			info.filterA = fda
+			info.filterB = fdb
+		} else {
+			info.filterA = fdb
+			info.filterB = fda
+		}
+
+		if cd.Manifold.PointCount > 0 {
+			info.normal = component.Vec2{X: cd.Manifold.Normal.X, Y: cd.Manifold.Normal.Y}
+			info.normalValid = true
+			info.point = component.Vec2{
+				X: cd.Manifold.Points[0].ClipPoint.X,
+				Y: cd.Manifold.Points[0].ClipPoint.Y,
+			}
+			info.pointValid = true
+		}
+
+		result[key] = info
+	}
+}
+
+// refreshActiveContactsFromLive overwrites each activeContacts entry that still exists in live
+// contacts with the latest filter/sensor snapshot. Reports whether persisted fields changed.
+func (rt *runtime) refreshActiveContactsFromLive() bool {
+	if rt.world == nil || len(rt.activeContacts) == 0 {
+		return false
+	}
+
+	live := rt.liveContacts()
+	rt.gatherLiveContactsInto(live)
+
+	dirty := false
+
+	for k, prev := range rt.activeContacts {
+		li, ok := live[k]
+		if !ok {
+			continue
+		}
+
+		rt.activeContacts[k] = li
+		if prev.isSensor != li.isSensor || prev.filterA != li.filterA || prev.filterB != li.filterB {
+			dirty = true
+		}
+	}
+
+	return dirty
+}
+
+// makeShapeContactEvent fills entity/shape identity, sensor flag, and filter bits for a shape pair.
+func (rt *runtime) makeShapeContactEvent(
+	kind contactLifecycleKind,
+	sidA, sidB box2d.ShapeID,
+) contactEvent {
+	bw := rt.world
+	entityA, shapeIndexA := rt.shapeIdentity(sidA)
+	entityB, shapeIndexB := rt.shapeIdentity(sidB)
+
+	return contactEvent{
+		kind:        kind,
+		isSensor:    bw.IsShapeSensor(sidA) || bw.IsShapeSensor(sidB),
+		FilterA:     toFixtureFilterBits(bw.ShapeFilter(sidA)),
+		FilterB:     toFixtureFilterBits(bw.ShapeFilter(sidB)),
+		EntityA:     entityA,
+		EntityB:     entityB,
+		ShapeIndexA: shapeIndexA,
+		ShapeIndexB: shapeIndexB,
+	}
+}
+
+// applyManifold copies contact-begin manifold data into ev. ClipPoint is the manifold's
+// world-space contact point; AnchorA/AnchorB are body-origin-relative.
+func applyManifold(ev *contactEvent, m *box2d.Manifold) {
+	if m.PointCount == 0 {
+		return
+	}
+
+	ev.Normal = component.Vec2{X: m.Normal.X, Y: m.Normal.Y}
+	ev.NormalValid = true
+	ev.Point = component.Vec2{X: m.Points[0].ClipPoint.X, Y: m.Points[0].ClipPoint.Y}
+	ev.PointValid = true
+}
+
+// shapeIdentity resolves a Box2D shape ID to its (entity, collider shape index) pair via the
+// body/shape user data written at creation time.
+func (rt *runtime) shapeIdentity(sid box2d.ShapeID) (cardinal.EntityID, int) {
+	bw := rt.world
+	bodyID := bw.ShapeBody(sid)
+	entityID := cardinal.EntityID(bw.BodyUserData(bodyID))
+	shapeIndex := int(uint32(bw.ShapeUserData(sid))) //nolint:gosec // packed from small shape index
+
+	return entityID, shapeIndex
+}
+
+// toFixtureFilterBits converts a Box2D shape filter to the event filter bits type.
+func toFixtureFilterBits(f box2d.Filter) event.FixtureFilterBits {
+	return event.FixtureFilterBits{
+		CategoryBits: f.CategoryBits,
+		MaskBits:     f.MaskBits,
+		GroupIndex:   int32(f.GroupIndex), //nolint:gosec // group indexes are small
+	}
+}
+
+// normalizeContactPairKey returns a stable map key where the lexicographically smaller
+// (entity, shapeIndex) pair is A.
+func normalizeContactPairKey(
+	entityA cardinal.EntityID, shapeIndexA int, entityB cardinal.EntityID, shapeIndexB int,
+) contactPairKey {
+	if entityA < entityB || (entityA == entityB && shapeIndexA <= shapeIndexB) {
+		return contactPairKey{entityA: entityA, shapeIndexA: shapeIndexA, entityB: entityB, shapeIndexB: shapeIndexB}
+	}
+
+	return contactPairKey{entityA: entityB, shapeIndexA: shapeIndexB, entityB: entityA, shapeIndexB: shapeIndexA}
+}
+
+// contactInfoFromEvent maps event order into normalized contactPairKey order (filterA matches
+// key.entityA's shape).
+func contactInfoFromEvent(ev contactEvent, key contactPairKey) contactPairInfo {
+	info := contactPairInfo{
+		isSensor:    ev.isSensor,
+		normal:      ev.Normal,
+		normalValid: ev.NormalValid,
+		point:       ev.Point,
+		pointValid:  ev.PointValid,
+	}
+	if ev.EntityA == key.entityA && ev.ShapeIndexA == key.shapeIndexA {
+		info.filterA = ev.FilterA
+		info.filterB = ev.FilterB
+	} else {
+		info.filterA = ev.FilterB
+		info.filterB = ev.FilterA
+	}
+
+	return info
+}
+
+// makeContactEvent builds a contactEvent from a normalized key and contactPairInfo.
+func makeContactEvent(kind contactLifecycleKind, key contactPairKey, info contactPairInfo) contactEvent {
+	return contactEvent{
+		kind:        kind,
+		isSensor:    info.isSensor,
+		FilterA:     info.filterA,
+		FilterB:     info.filterB,
+		EntityA:     key.entityA,
+		EntityB:     key.entityB,
+		ShapeIndexA: key.shapeIndexA,
+		ShapeIndexB: key.shapeIndexB,
+		Normal:      info.normal,
+		NormalValid: info.normalValid,
+		Point:       info.point,
+		PointValid:  info.pointValid,
+	}
+}
+
+// compareContactEvent orders events deterministically: Begin before End, then lexicographically
+// by normalized pair endpoints.
+func compareContactEvent(a, b contactEvent) int {
+	if c := cmp.Compare(a.kind, b.kind); c != 0 {
+		return c
+	}
+
+	return compareContactPairEndpoints(
+		a.EntityA, a.ShapeIndexA, a.EntityB, a.ShapeIndexB,
+		b.EntityA, b.ShapeIndexA, b.EntityB, b.ShapeIndexB,
+	)
+}
+
+func compareContactPairEndpoints(
+	aEA cardinal.EntityID, aSA int, aEB cardinal.EntityID, aSB int,
+	bEA cardinal.EntityID, bSA int, bEB cardinal.EntityID, bSB int,
+) int {
+	if c := cmp.Compare(aEA, bEA); c != 0 {
+		return c
+	}
+
+	if c := cmp.Compare(aSA, bSA); c != 0 {
+		return c
+	}
+
+	if c := cmp.Compare(aEB, bEB); c != 0 {
+		return c
+	}
+
+	return cmp.Compare(aSB, bSB)
+}
+
+// emitContact emits ev as the contact or trigger system event matching its kind and sensor flag.
+func (h *pluginHandles) emitContact(ev contactEvent) {
+	switch {
+	case ev.isSensor && ev.kind == contactLifecycleBegin:
+		h.TriggerBegin.Emit(event.TriggerBeginEvent{ContactEventPayload: ev.ContactEventPayload})
+	case ev.isSensor && ev.kind == contactLifecycleEnd:
+		h.TriggerEnd.Emit(event.TriggerEndEvent{ContactEventPayload: ev.ContactEventPayload})
+	case ev.kind == contactLifecycleBegin:
+		h.ContactBegin.Emit(event.ContactBeginEvent{ContactEventPayload: ev.ContactEventPayload})
+	case ev.kind == contactLifecycleEnd:
+		h.ContactEnd.Emit(event.ContactEndEvent{ContactEventPayload: ev.ContactEventPayload})
+	}
+}

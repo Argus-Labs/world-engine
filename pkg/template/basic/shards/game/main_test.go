@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	otherworld "github.com/argus-labs/world-engine/pkg/template/basic/pkg/other_worlds"
 	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/component"
@@ -15,7 +16,7 @@ import (
 )
 
 func TestDST(t *testing.T) {
-	cardinal.RunDST(t, func(w *cardinal.World) {
+	cardinaltest.RunDST(t, func(w *cardinal.World) {
 		registerSystems(w)
 	}, nil)
 }
@@ -24,21 +25,15 @@ func TestGraveyardSystem(t *testing.T) {
 	t.Parallel()
 
 	// registerSystems also runs PlayerSpawnerSystem at init, so the world starts with 10 players.
-	w := cardinal.NewTestWorld(t, registerSystems)
-	w.EmitSystemEvent(systemevent.PlayerDeath{Nickname: "bob"})
-
+	w := cardinaltest.NewTestWorld(t, registerSystems)
+	w.SendSystemEvent(systemevent.PlayerDeath{Nickname: "bob"})
 	w.RunSystem(&system.GraveyardSystem{})
 
-	var graves []component.Gravestone
-	for grave := range w.Exact[system.Grave]().Iter() {
-		graves = append(graves, grave.Get[component.Gravestone]())
-	}
-
-	assert.Equal(t, []component.Gravestone{{Nickname: "bob"}}, graves)
+	assert.Equal(t, []component.Gravestone{{Nickname: "bob"}}, w.Component[component.Gravestone]().Values())
 }
 
 func TestE2E(t *testing.T) {
-	cardinal.RunE2E(t, func() *cardinal.World {
+	cardinaltest.RunE2E(t, func() *cardinal.World {
 		debug := false
 
 		// Keep world setup aligned with shards/game/main.go.
@@ -64,8 +59,9 @@ func registerSystems(w *cardinal.World) {
 	w.RegisterComponent[component.Gravestone]()
 
 	w.RegisterCommand[system.CreatePlayerCommand]()
-	w.RegisterCommand[system.AttackPlayerCommand]()
+	w.RegisterCommand[system.AttackPlayerCommand](cardinal.FromPlayers)
 	w.RegisterCommand[system.CallExternalCommand]()
+	w.RegisterRemoteCommand[system.CreatePlayerCommand](otherworld.Matchmaking())
 
 	w.RegisterEvent[event.NewPlayer]()
 	w.RegisterEvent[event.PlayerDeath]()
@@ -77,5 +73,5 @@ func registerSystems(w *cardinal.World) {
 	w.RegisterSystem(&system.RegenSystem{})
 	w.RegisterSystem(&system.AttackPlayerSystem{})
 	w.RegisterSystem(&system.GraveyardSystem{})
-	w.RegisterSystem(&system.CallExternalSystem{MatchmakingWorld: otherworld.Matchmaking()})
+	w.RegisterSystem(&system.CallExternalSystem{})
 }

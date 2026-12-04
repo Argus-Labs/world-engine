@@ -16,7 +16,7 @@
 // Keep the *Plugin value: queries (Raycast, OverlapAABB, CircleSweep) and Reset are methods on it.
 //
 // Standard startup and snapshot recovery reconcile physics automatically. If a custom harness
-// replaces ECS state in an already-running world with FromProto, call Plugin.Reset to discard
+// replaces ECS state in an already-running world with World.Restore, call Plugin.Reset to discard
 // derived solver and contact state. The next PreUpdate pipeline tick rebuilds from ECS without
 // stepping the simulation.
 package physics2d
@@ -26,7 +26,6 @@ import (
 	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 	physicevent "github.com/argus-labs/world-engine/pkg/plugin/physics2d/event"
-	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/internal"
 	physicsquery "github.com/argus-labs/world-engine/pkg/plugin/physics2d/query"
 	"github.com/rotisserie/eris"
 )
@@ -73,13 +72,14 @@ const (
 )
 
 // NewPhysicsBody2D returns a PhysicsBody2D with Box2D-compatible defaults
-// (Active=true, Awake=true, SleepingAllowed=true, GravityScale=1) and the provided shapes.
+// (Active=true, Awake=true, SleepingAllowed=true, GravityScale=1) and a deep copy of the provided
+// shapes.
 func NewPhysicsBody2D(bodyType BodyType, shapes ...ColliderShape) PhysicsBody2D {
 	return component.NewPhysicsBody2D(bodyType, shapes...)
 }
 
 // Contact / trigger system events. Plugin.Register registers them; read them in a system that
-// runs after the pipeline with World.SystemEvents.
+// runs after the pipeline through a cardinal.SystemEvent handle (World.SystemEvent).
 type (
 	FixtureFilterBits   = physicevent.FixtureFilterBits
 	ContactEventPayload = physicevent.ContactEventPayload
@@ -133,7 +133,7 @@ type Config struct {
 // Multiple Plugin instances in one process simulate fully independently.
 type Plugin struct {
 	config Config
-	rt     *internal.Runtime
+	rt     *runtime
 }
 
 var _ cardinal.Plugin = (*Plugin)(nil)
@@ -157,17 +157,23 @@ func (p *Plugin) Register(w *cardinal.World) {
 	}
 
 	fixedDT := 1.0 / tickRate
-	rt := internal.NewRuntime(p.config.Gravity, fixedDT, p.config.SubStepCount, p.config.Workers)
+	rt := newRuntime(p.config.Gravity, fixedDT, p.config.SubStepCount, p.config.Workers)
 
-	RegisterComponents(w)
-	// The pipeline emits these each tick; registering them here is what makes
-	// World.EmitSystemEvent (and readers' World.SystemEvents) legal for them.
-	w.RegisterSystemEvent[physicevent.ContactBeginEvent]()
-	w.RegisterSystemEvent[physicevent.ContactEndEvent]()
-	w.RegisterSystemEvent[physicevent.TriggerBeginEvent]()
-	w.RegisterSystemEvent[physicevent.TriggerEndEvent]()
-	w.RegisterSystem(internal.NewInitSystem(rt), cardinal.WithPhase(cardinal.Init))
-	w.RegisterSystem(internal.NewPipelineSystem(rt), cardinal.WithPhase(cardinal.PreUpdate))
+	// The pipeline emits the four contact/trigger events each tick; registering them here is what
+	// lets readers bind World.SystemEvent handles to them.
+	handles := pluginHandles{
+		Transform:      w.RegisterComponent[component.Transform2D](),
+		Velocity:       w.RegisterComponent[component.Velocity2D](),
+		Body:           w.RegisterComponent[component.PhysicsBody2D](),
+		SingletonTag:   w.RegisterComponent[component.PhysicsSingletonTag](),
+		ActiveContacts: w.RegisterComponent[component.ActiveContacts](),
+		ContactBegin:   w.RegisterSystemEvent[physicevent.ContactBeginEvent](),
+		ContactEnd:     w.RegisterSystemEvent[physicevent.ContactEndEvent](),
+		TriggerBegin:   w.RegisterSystemEvent[physicevent.TriggerBeginEvent](),
+		TriggerEnd:     w.RegisterSystemEvent[physicevent.TriggerEndEvent](),
+	}
+	w.RegisterSystem(&initSystem{rt: rt, q: newSystemQueries(handles)}, cardinal.WithPhase(cardinal.Init))
+	w.RegisterSystem(&pipelineSystem{rt: rt, q: newSystemQueries(handles)}, cardinal.WithPhase(cardinal.PreUpdate))
 
 	// Assigned last: a registration that panics above (for example a component name clash) leaves
 	// the instance unregistered, so it can still be registered on another world.
@@ -175,8 +181,9 @@ func (p *Plugin) Register(w *cardinal.World) {
 }
 
 // RegisterComponents registers physics component types without scheduling systems.
-// Plugin.Register also calls it; harnesses that spawn physics entities before
-// registering the plugin can call it first. Registering twice is a no-op.
+// Plugin.Register registers them too; call it first when a system registered before the plugin
+// (for example an Init spawner) needs their handles. Registering twice is a no-op, and
+// World.Component returns the same handles afterwards.
 func RegisterComponents(w *cardinal.World) {
 	w.RegisterComponent[component.Transform2D]()
 	w.RegisterComponent[component.Velocity2D]()
@@ -209,7 +216,7 @@ func (p *Plugin) Engine() *box2d.World {
 		return nil
 	}
 
-	return p.rt.Engine()
+	return p.rt.world
 }
 
 // BodyID returns the Box2D body id backing entityID, and whether the entity currently has one.
@@ -220,11 +227,16 @@ func (p *Plugin) Engine() *box2d.World {
 // reconcile, which may destroy and recreate the body. Look it up again each tick instead of
 // caching it.
 func (p *Plugin) BodyID(entityID cardinal.EntityID) (box2d.BodyID, bool) {
-	if p.rt == nil {
+	if p.rt == nil || p.rt.world == nil {
 		return box2d.BodyID{}, false
 	}
 
-	return p.rt.BodyIDOf(entityID)
+	tb, ok := p.rt.bodies[entityID]
+	if !ok {
+		return box2d.BodyID{}, false
+	}
+
+	return tb.bodyID, true
 }
 
 // ShapeIDs returns a copy of the Box2D shape ids backing entityID, indexed by collider slot
@@ -235,11 +247,19 @@ func (p *Plugin) BodyID(entityID cardinal.EntityID) (box2d.BodyID, bool) {
 // It reports false under the same conditions as BodyID, and the ids carry the same lifetime:
 // valid only until the next tick's reconcile.
 func (p *Plugin) ShapeIDs(entityID cardinal.EntityID) ([]box2d.ShapeID, bool) {
-	if p.rt == nil {
+	if p.rt == nil || p.rt.world == nil {
 		return nil, false
 	}
 
-	return p.rt.ShapeIDsOf(entityID)
+	tb, ok := p.rt.bodies[entityID]
+	if !ok {
+		return nil, false
+	}
+
+	out := make([]box2d.ShapeID, len(tb.shapes))
+	copy(out, tb.shapes)
+
+	return out, true
 }
 
 // Reset drops all derived physics simulation state (no world, no bodies, empty maps).
@@ -247,11 +267,9 @@ func (p *Plugin) ShapeIDs(entityID cardinal.EntityID) ([]box2d.ShapeID, bool) {
 // entities without stepping the simulation.
 // It is a no-op on a plugin that has not been registered yet.
 func (p *Plugin) Reset() {
-	if p.rt == nil {
-		return
+	if p.rt != nil {
+		p.rt.reset()
 	}
-
-	p.rt.Reset()
 }
 
 // Raycast casts a ray along the segment from req.Origin to req.End and returns the closest hit.
@@ -259,27 +277,15 @@ func (p *Plugin) Reset() {
 // Hit=false. When Filter is nil, all category/mask pairs match and sensors are skipped (same as
 // Filter{CategoryBits: ^uint64(0), MaskBits: ^uint64(0), IncludeSensors: false}).
 func (p *Plugin) Raycast(req RaycastRequest) RaycastResult {
-	if p.rt == nil {
-		return RaycastResult{}
-	}
-
-	return p.rt.Raycast(req)
+	return p.rt.raycast(req)
 }
 
 // OverlapAABB returns distinct (entity, shape index) pairs whose shapes overlap the world-space AABB.
 func (p *Plugin) OverlapAABB(req AABBOverlapRequest) AABBOverlapResult {
-	if p.rt == nil {
-		return AABBOverlapResult{}
-	}
-
-	return p.rt.OverlapAABB(req)
+	return p.rt.overlapAABB(req)
 }
 
 // CircleSweep sweeps a circle from req.Start to req.End and returns the earliest TOI hit along that segment.
 func (p *Plugin) CircleSweep(req CircleSweepRequest) CircleSweepResult {
-	if p.rt == nil {
-		return CircleSweepResult{}
-	}
-
-	return p.rt.CircleSweep(req)
+	return p.rt.circleSweep(req)
 }

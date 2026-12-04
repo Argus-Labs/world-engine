@@ -3,8 +3,8 @@ package component
 import (
 	"errors"
 	"fmt"
+	"slices"
 
-	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/goccy/go-json"
 )
 
@@ -80,8 +80,8 @@ const (
 // When deserializing from JSON, missing fields are defaulted to their Box2D values automatically
 // via a custom UnmarshalJSON. Explicitly serialized false values are preserved exactly. Snapshots
 // encode component payloads as MessagePack rather than JSON: JSON is for hand-written
-// payloads and for logging, not for round-tripping a body the world is holding. (A Slice field such
-// as Shapes or ColliderShape.ChainPoints encodes as a plain JSON array — see immutable.Slice.)
+// payloads and for logging, not for round-tripping a body the world is holding. Shapes and
+// ColliderShape.ChainPoints are plain Go slices and encode as plain JSON arrays.
 //
 // Bullet and FixedRotation default to false (off), matching Box2D defaults.
 //
@@ -100,19 +100,27 @@ type PhysicsBody2D struct {
 	Bullet          bool     `json:"bullet"`
 	FixedRotation   bool     `json:"fixed_rotation"`
 
-	Shapes immutable.Slice[ColliderShape] `json:"shapes"`
+	Shapes []ColliderShape `json:"shapes"`
 }
 
 // NewPhysicsBody2D returns a PhysicsBody2D with the given body type, Box2D-compatible defaults
-// (Active=true, Awake=true, SleepingAllowed=true, GravityScale=1), and the provided shapes.
+// (Active=true, Awake=true, SleepingAllowed=true, GravityScale=1), and a deep copy of the provided
+// shapes (including each shape's ChainPoints) so bodies never alias backing slices.
 func NewPhysicsBody2D(bodyType BodyType, shapes ...ColliderShape) PhysicsBody2D {
+	cloned := slices.Clone(shapes)
+	for i := range cloned {
+		if len(cloned[i].ChainPoints) > 0 {
+			cloned[i].ChainPoints = slices.Clone(cloned[i].ChainPoints)
+		}
+	}
+
 	return PhysicsBody2D{
 		BodyType:        bodyType,
 		GravityScale:    1,
 		Active:          true,
 		Awake:           true,
 		SleepingAllowed: true,
-		Shapes:          immutable.SliceOf(shapes...),
+		Shapes:          cloned,
 	}
 }
 
@@ -121,51 +129,14 @@ func NewPhysicsBody2D(bodyType BodyType, shapes ...ColliderShape) PhysicsBody2D 
 // (Active, Awake, SleepingAllowed default to true; GravityScale defaults to 1) while
 // preserving explicitly serialized values including false.
 func (p *PhysicsBody2D) UnmarshalJSON(data []byte) error {
-	type raw struct {
-		BodyType        BodyType        `json:"body_type"`
-		LinearDamping   float64         `json:"linear_damping"`
-		AngularDamping  float64         `json:"angular_damping"`
-		GravityScale    *float64        `json:"gravity_scale"`
-		Active          *bool           `json:"active"`
-		Awake           *bool           `json:"awake"`
-		SleepingAllowed *bool           `json:"sleeping_allowed"`
-		Bullet          bool            `json:"bullet"`
-		FixedRotation   bool            `json:"fixed_rotation"`
-		Shapes          []ColliderShape `json:"shapes"`
-	}
+	type plain PhysicsBody2D // drops this method so the decode below does not recurse
 
-	var aux raw
+	aux := plain{GravityScale: 1, Active: true, Awake: true, SleepingAllowed: true}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
 
-	*p = PhysicsBody2D{
-		BodyType:        aux.BodyType,
-		LinearDamping:   aux.LinearDamping,
-		AngularDamping:  aux.AngularDamping,
-		GravityScale:    1,
-		Active:          true,
-		Awake:           true,
-		SleepingAllowed: true,
-		Bullet:          aux.Bullet,
-		FixedRotation:   aux.FixedRotation,
-		Shapes:          immutable.SliceOf(aux.Shapes...),
-	}
-	if aux.GravityScale != nil {
-		p.GravityScale = *aux.GravityScale
-	}
-
-	if aux.Active != nil {
-		p.Active = *aux.Active
-	}
-
-	if aux.Awake != nil {
-		p.Awake = *aux.Awake
-	}
-
-	if aux.SleepingAllowed != nil {
-		p.SleepingAllowed = *aux.SleepingAllowed
-	}
+	*p = PhysicsBody2D(aux)
 
 	return nil
 }
@@ -193,11 +164,11 @@ func (p PhysicsBody2D) Validate() error {
 		return fmt.Errorf("physics_body_2d.gravity_scale: must be finite, got %v", p.GravityScale)
 	}
 
-	if p.Shapes.Len() == 0 {
+	if len(p.Shapes) == 0 {
 		return errors.New("physics_body_2d.shapes: at least one ColliderShape is required")
 	}
 
-	for i, shape := range p.Shapes.All() {
+	for i, shape := range p.Shapes {
 		if err := shape.Validate(); err != nil {
 			return fmt.Errorf("physics_body_2d.shapes[%d]: %w", i, err)
 		}

@@ -4,9 +4,9 @@ import (
 	"context"
 	cryptorand "crypto/rand"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strconv"
 	"sync"
@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/event"
 	"github.com/argus-labs/world-engine/pkg/testutils"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
@@ -206,7 +205,9 @@ func TestEventStream_TickSendsWhileStreamsClose(t *testing.T) {
 
 	stop := make(chan struct{})
 
+	encoded := encodeTestEvent(t, testutils.SimpleEvent{Value: 1})
 	stopped := make(chan struct{})
+
 	go func() {
 		defer close(stopped)
 
@@ -217,8 +218,10 @@ func TestEventStream_TickSendsWhileStreamsClose(t *testing.T) {
 			default:
 			}
 
-			_ = h.fixture.svc.publishDefaultEvent(context.Background(), event.Event{
-				Kind: event.KindDefault, Payload: testutils.SimpleEvent{Value: 1}, Recipient: "player-1",
+			_ = h.fixture.svc.publishDefaultEvent(context.Background(), eventRecord{
+				kind:      eventKindDefault,
+				payload:   encoded,
+				recipient: "player-1",
 			})
 		}
 	}()
@@ -338,7 +341,7 @@ func TestEventStream_QueueOverflowEndsStoppedStreamAsLagged(t *testing.T) {
 // streamLagLimit, and the race detector makes each write 1-2 ms.
 func TestEventStream_LargeTickBurstReachesReadingClient(t *testing.T) {
 	h := newStreamHarness(t)
-	h.fixture.world.events.RegisterHandler(event.KindDefault, h.fixture.svc.publishDefaultEvent)
+	h.fixture.world.events.registerHandler(eventKindDefault, h.fixture.svc.publishDefaultEvent)
 
 	stream := h.open(t, "player-1", "*")
 	stream.read()
@@ -349,8 +352,8 @@ func TestEventStream_LargeTickBurstReachesReadingClient(t *testing.T) {
 
 	want := make([]string, burst)
 	for i := range burst {
-		h.fixture.world.events.Enqueue(event.Event{
-			Kind: event.KindDefault, Payload: testutils.SimpleEvent{Value: i}, Recipient: "player-1",
+		h.fixture.world.events.enqueue(eventRecord{
+			kind: eventKindDefault, payload: encodeTestEvent(t, testutils.SimpleEvent{Value: i}), recipient: "player-1",
 		})
 		want[i] = "simple_event:" + strconv.Itoa(i)
 	}
@@ -380,7 +383,7 @@ func TestEventStream_OrderPreservedUnderLoad(t *testing.T) {
 		for i := range perBurst {
 			value := b*perBurst + i
 
-			recipient := "" // Even values are broadcast, odd values go to player-1 only.
+			var recipient PlayerID // Even values are broadcast, odd values go to player-1 only.
 			if value%2 == 1 {
 				recipient = "player-1"
 			}
@@ -479,82 +482,40 @@ func TestEventStream_OverflowEndsReadingStreamAsLagged(t *testing.T) {
 }
 
 // -------------------------------------------------------------------------------------------------
-// Stopped-reader measurement
-// -------------------------------------------------------------------------------------------------
-// Records how one stopped reader affects the world tick and another player's event cadence, and
-// how long its stream lives. Run with CARDINAL_STREAM_STALL_MEASURE=1 go test -run
-// StoppedReaderStallMeasurement -v.
-// -------------------------------------------------------------------------------------------------
-
-func TestEventStream_StoppedReaderStallMeasurement(t *testing.T) {
-	if os.Getenv("CARDINAL_STREAM_STALL_MEASURE") == "" {
-		t.Skip("set CARDINAL_STREAM_STALL_MEASURE=1 to measure stopped-reader tick stalls")
-	}
-
-	h := newStreamHarness(t)
-
-	const (
-		payloadBytes = 16 << 10        // Per broadcast event.
-		readingFor   = 2 * time.Second // Both clients read.
-		afterFor     = 2 * time.Second // After replacement.
-	)
-
-	healthy := recordArrivals(h.open(t, "healthy", "*"))
-	stopper := h.open(t, "stopper", "*")
-	stopperReader := recordArrivals(stopper)
-	ticks := startTicks(t, h, testutils.AnotherEvent{Data: incompressible(payloadBytes)})
-
-	time.Sleep(readingFor)
-	stopperReader.stop()
-
-	stoppedAt := time.Now()
-
-	exitedAt := h.awaitHandlerExit(t, stopper.id, time.Minute)
-	replacement := recordArrivals(h.open(t, "stopper", "*"))
-	replacedAt := time.Now()
-
-	time.Sleep(afterFor)
-
-	samples := ticks.stop()
-	arrivals := healthy.times()
-
-	before := tookBetween(samples, time.Time{}, stoppedAt)
-	stopped := tookBetween(samples, stoppedAt, replacedAt)
-	after := tookBetween(samples, replacedAt, time.Now())
-
-	t.Logf("tick rate %v, %d KiB broadcast per tick, 2 subscribers", testTickRate, payloadBytes>>10)
-	t.Logf("both reading: dispatch p50 %v, max %v; healthy max inter-arrival %v",
-		percentile(before, 50), percentile(before, 100), maxGap(arrivals, time.Time{}, stoppedAt))
-	t.Logf("stopper stopped reading: its stream ended %v later; dispatch p50 %v, max %v over %d ticks",
-		exitedAt.Sub(stoppedAt), percentile(stopped, 50), percentile(stopped, 100), len(stopped))
-	t.Logf("healthy subscriber max inter-arrival while stopped: %v", maxGap(arrivals, stoppedAt, replacedAt))
-	t.Logf("after replacement: dispatch p50 %v, max %v over %d ticks; replacement received %d events",
-		percentile(after, 50), percentile(after, 100), len(after), len(replacement.times()))
-}
-
-// -------------------------------------------------------------------------------------------------
 // Harness
 // -------------------------------------------------------------------------------------------------
 
 type streamHarness struct {
-	fixture *serviceFixture
-	client  cardinalv1connect.CardinalServiceClient
-	ctx     context.Context
-	cancel  context.CancelFunc
-	nextID  atomic.Int64
+	fixture  *serviceFixture
+	client   cardinalv1connect.CardinalServiceClient
+	url      string
+	listener *pathListener
+	ctx      context.Context
+	cancel   context.CancelFunc
+	nextID   atomic.Int64
 
 	exitsMu sync.Mutex
 	exits   map[string]time.Time // Test stream ID -> when its ServeHTTP returned.
 }
 
-func newStreamHarness(t *testing.T) *streamHarness {
+// newStreamHarness serves a fresh service. Each adjust changes the server before it starts.
+func newStreamHarness(t *testing.T, adjust ...func(*http.Server)) *streamHarness {
 	t.Helper()
-	fixture := newServiceFixture(t, testutils.NewRand(t), false)
+	return startStreamHarness(t, newServiceFixture(t, testutils.NewRand(t), false), adjust...)
+}
+
+// startStreamHarness serves fixture's service with the production server configuration, on a
+// listener whose connections a test can break. Each adjust changes the server before it starts.
+func startStreamHarness(t *testing.T, fixture *serviceFixture, adjust ...func(*http.Server)) *streamHarness {
+	t.Helper()
+
 	mux, err := fixture.svc.newMux(authenticatorDev{}.authenticate)
 	require.NoError(t, err)
 
 	h := &streamHarness{fixture: fixture, exits: make(map[string]time.Time)}
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewUnstartedServer(nil)
+
+	server.Config = newHTTPServer("", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mux.ServeHTTP(w, r)
 
 		if id := r.Header.Get(testStreamIDHeader); id != "" {
@@ -563,24 +524,49 @@ func newStreamHarness(t *testing.T) *streamHarness {
 			h.exitsMu.Unlock()
 		}
 	}))
-	server.Config.Protocols = h2cProtocols()
+	for _, f := range adjust {
+		f(server.Config)
+	}
+
+	h.listener = &pathListener{Listener: server.Listener, conns: make(map[string]*pathConn)}
+	server.Listener = h.listener
 	server.Start()
 	t.Cleanup(func() {
 		server.CloseClientConnections()
 		server.Close()
 	})
 
-	protocols := new(http.Protocols)
-	protocols.SetUnencryptedHTTP2(true)
-	transport := &http.Transport{Protocols: protocols}
-	t.Cleanup(transport.CloseIdleConnections)
-	h.client = cardinalv1connect.NewCardinalServiceClient(
-		&http.Client{Transport: transport}, server.URL, connect.WithGRPC())
-
+	h.url = server.URL
+	h.client = newH2CClient(t, server.URL, nil)
 	h.ctx, h.cancel = context.WithCancel(context.Background())
 	t.Cleanup(h.cancel) // Runs first: ends every client stream before the server closes.
 
 	return h
+}
+
+// newH2CClient returns a client with its own transport. dialed, if not nil, sees each connection
+// the transport opens.
+func newH2CClient(t *testing.T, url string, dialed func(net.Conn)) cardinalv1connect.CardinalServiceClient {
+	t.Helper()
+
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+
+	transport := &http.Transport{Protocols: protocols}
+	if dialed != nil {
+		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err == nil {
+				dialed(conn)
+			}
+
+			return conn, err
+		}
+	}
+
+	t.Cleanup(transport.CloseIdleConnections)
+
+	return cardinalv1connect.NewCardinalServiceClient(&http.Client{Transport: transport}, url, connect.WithGRPC())
 }
 
 func (h *streamHarness) subscriptions(events ...string) []*cardinalv1.EventSubscription {
@@ -599,14 +585,38 @@ func (h *streamHarness) open(t *testing.T, player string, events ...string) *cli
 }
 
 func (h *streamHarness) tryOpen(player string, events ...string) (*clientStream, error) {
+	return h.tryOpenOn(h.client, player, events...)
+}
+
+// openOnOwnConn opens player's stream on a connection of its own and returns the server's side of
+// that connection.
+func (h *streamHarness) openOnOwnConn(t *testing.T, player string, events ...string) (*clientStream, *pathConn) {
+	t.Helper()
+
+	local := make(chan string, 1)
+	client := newH2CClient(t, h.url, func(conn net.Conn) { local <- conn.LocalAddr().String() })
+	stream, err := h.tryOpenOn(client, player, events...)
+	require.NoError(t, err)
+	// The server accepted the connection before it answered on it.
+	return stream, h.listener.conn(t, <-local)
+}
+
+func (h *streamHarness) tryOpenOn(
+	client cardinalv1connect.CardinalServiceClient, player string, events ...string,
+) (*clientStream, error) {
 	ctx, cancel := context.WithCancel(h.ctx)
-	req := connect.NewRequest(&cardinalv1.StartEventStreamRequest{Subscriptions: h.subscriptions(events...)})
+
+	req := connect.NewRequest(&cardinalv1.StartEventStreamRequest{})
+	if len(events) > 0 {
+		req.Msg.Subscriptions = h.subscriptions(events...)
+	}
+
 	req.Header().Set(devPlayerIDHeader, player)
 
 	id := strconv.FormatInt(h.nextID.Add(1), 10)
 	req.Header().Set(testStreamIDHeader, id)
 
-	stream, err := h.client.StartEventStream(ctx, req)
+	stream, err := client.StartEventStream(ctx, req)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -632,10 +642,10 @@ func (h *streamHarness) tryOpen(player string, events ...string) (*clientStream,
 	}, nil
 }
 
-func (h *streamHarness) publish(t *testing.T, payload event.Payload, recipient string) {
+func (h *streamHarness) publish(t *testing.T, payload Named, recipient PlayerID) {
 	t.Helper()
-	require.NoError(t, h.fixture.svc.publishDefaultEvent(context.Background(), event.Event{
-		Kind: event.KindDefault, Payload: payload, Recipient: recipient,
+	require.NoError(t, h.fixture.svc.publishDefaultEvent(context.Background(), eventRecord{
+		kind: eventKindDefault, payload: encodeTestEvent(t, payload), recipient: recipient,
 	}))
 }
 
@@ -658,6 +668,38 @@ func (h *streamHarness) tryUnsubscribe(player string, events ...string) error {
 func (h *streamHarness) subscribe(t *testing.T, player string, events ...string) {
 	t.Helper()
 	require.NoError(t, h.trySubscribe(player, events...))
+}
+
+// shortenConnTimeouts sets the server's HTTP/2 connection timeouts to ones a test can wait for. It
+// changes only timeouts the server sets, and a zero keeps the server's.
+func shortenConnTimeouts(write, pingAfter, ping time.Duration) func(*http.Server) {
+	return func(server *http.Server) {
+		h2 := server.HTTP2
+		if h2 == nil {
+			return
+		}
+
+		for _, timeout := range []struct {
+			field *time.Duration
+			to    time.Duration
+		}{
+			{&h2.WriteByteTimeout, write}, {&h2.SendPingTimeout, pingAfter}, {&h2.PingTimeout, ping},
+		} {
+			if *timeout.field > 0 && timeout.to > 0 {
+				*timeout.field = timeout.to
+			}
+		}
+	}
+}
+
+// handlerRunning reports whether the server's handler for stream id has not returned yet.
+func (h *streamHarness) handlerRunning(id string) bool {
+	h.exitsMu.Lock()
+	defer h.exitsMu.Unlock()
+
+	_, exited := h.exits[id]
+
+	return !exited
 }
 
 // awaitHandlerExit returns when the server's handler for stream id returned.
@@ -799,7 +841,7 @@ func queuedBytes(subscriber *streamSubscriber) int {
 }
 
 // subscriber returns player's registered stream.
-func (h *streamHarness) subscriber(t *testing.T, player string) *streamSubscriber {
+func (h *streamHarness) subscriber(t *testing.T, player PlayerID) *streamSubscriber {
 	t.Helper()
 
 	h.fixture.svc.mu.RLock()
@@ -827,10 +869,11 @@ type tickRecorder struct {
 	stopped chan struct{}
 }
 
-func startTicks(t *testing.T, h *streamHarness, payload event.Payload) *tickRecorder {
+func startTicks(t *testing.T, h *streamHarness, payload Named) *tickRecorder {
 	t.Helper()
-	h.fixture.world.events.RegisterHandler(event.KindDefault, h.fixture.svc.publishDefaultEvent)
+	h.fixture.world.events.registerHandler(eventKindDefault, h.fixture.svc.publishDefaultEvent)
 
+	encoded := encodeTestEvent(t, payload)
 	r := &tickRecorder{quit: make(chan struct{}), stopped: make(chan struct{})}
 
 	t.Cleanup(func() {
@@ -856,7 +899,7 @@ func startTicks(t *testing.T, h *streamHarness, payload event.Payload) *tickReco
 			next = next.Add(testTickRate)
 			start := time.Now()
 
-			h.fixture.world.events.Enqueue(event.Event{Kind: event.KindDefault, Payload: payload})
+			h.fixture.world.events.enqueue(eventRecord{kind: eventKindDefault, payload: encoded})
 			h.fixture.world.dispatchEvents(context.Background())
 			r.mu.Lock()
 			r.samples = append(r.samples, tickSample{start: start, took: time.Since(start)})

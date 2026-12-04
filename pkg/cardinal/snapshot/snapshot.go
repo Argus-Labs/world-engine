@@ -60,12 +60,15 @@ type Storage interface {
 
 // Encode marshals the snapshot container once, after all component payloads have been encoded.
 // The returned bytes are owned by the caller and can be handed to storage without copying.
-func Encode(tick uint64, timestamp time.Time, state *cardinalv1.WorldState) ([]byte, error) {
+func Encode(
+	tick uint64, timestamp time.Time, state *cardinalv1.WorldState, memory []*cardinalv1.CommandVerdict,
+) ([]byte, error) {
 	data, err := proto.Marshal(&cardinalv1.Snapshot{
-		TickHeight: tick,
-		Timestamp:  timestamppb.New(timestamp),
-		WorldState: state,
-		Version:    CurrentVersion,
+		TickHeight:    tick,
+		Timestamp:     timestamppb.New(timestamp),
+		WorldState:    state,
+		Version:       CurrentVersion,
+		CommandMemory: memory,
 	})
 	if err != nil {
 		return nil, eris.Wrap(err, "failed to encode snapshot")

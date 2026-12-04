@@ -25,11 +25,15 @@ const (
 
 // Snapshot represents a point-in-time capture of shard state.
 type Snapshot struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	TickHeight    uint64                 `protobuf:"varint,1,opt,name=tick_height,json=tickHeight,proto3" json:"tick_height,omitempty"`
-	Timestamp     *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	WorldState    *WorldState            `protobuf:"bytes,3,opt,name=world_state,json=worldState,proto3" json:"world_state,omitempty"`
-	Version       uint32                 `protobuf:"varint,4,opt,name=version,proto3" json:"version,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	TickHeight uint64                 `protobuf:"varint,1,opt,name=tick_height,json=tickHeight,proto3" json:"tick_height,omitempty"`
+	Timestamp  *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	WorldState *WorldState            `protobuf:"bytes,3,opt,name=world_state,json=worldState,proto3" json:"world_state,omitempty"`
+	Version    uint32                 `protobuf:"varint,4,opt,name=version,proto3" json:"version,omitempty"`
+	// Cardinal's remembered verdicts on players' Idempotent command IDs, judged against this state,
+	// so a retry after a restore is judged as it would have been before. Players ascend by ID; each
+	// player's verdicts are oldest first.
+	CommandMemory []*CommandVerdict `protobuf:"bytes,5,rep,name=command_memory,json=commandMemory,proto3" json:"command_memory,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -92,6 +96,93 @@ func (x *Snapshot) GetVersion() uint32 {
 	return 0
 }
 
+func (x *Snapshot) GetCommandMemory() []*CommandVerdict {
+	if x != nil {
+		return x.CommandMemory
+	}
+	return nil
+}
+
+// CommandVerdict is the verdict Cardinal gave one player's Idempotent command ID.
+type CommandVerdict struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	PlayerId string                 `protobuf:"bytes,1,opt,name=player_id,json=playerId,proto3" json:"player_id,omitempty"`
+	// The command's wire name.
+	Command   string `protobuf:"bytes,2,opt,name=command,proto3" json:"command,omitempty"`
+	CommandId uint64 `protobuf:"varint,3,opt,name=command_id,json=commandId,proto3" json:"command_id,omitempty"`
+	// The timestamp of the tick that judged the command.
+	JudgedAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=judged_at,json=judgedAt,proto3" json:"judged_at,omitempty"`
+	// Why the command was rejected; empty when it was admitted.
+	Reason        string `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CommandVerdict) Reset() {
+	*x = CommandVerdict{}
+	mi := &file_worldengine_cardinal_v1_snapshot_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CommandVerdict) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CommandVerdict) ProtoMessage() {}
+
+func (x *CommandVerdict) ProtoReflect() protoreflect.Message {
+	mi := &file_worldengine_cardinal_v1_snapshot_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CommandVerdict.ProtoReflect.Descriptor instead.
+func (*CommandVerdict) Descriptor() ([]byte, []int) {
+	return file_worldengine_cardinal_v1_snapshot_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *CommandVerdict) GetPlayerId() string {
+	if x != nil {
+		return x.PlayerId
+	}
+	return ""
+}
+
+func (x *CommandVerdict) GetCommand() string {
+	if x != nil {
+		return x.Command
+	}
+	return ""
+}
+
+func (x *CommandVerdict) GetCommandId() uint64 {
+	if x != nil {
+		return x.CommandId
+	}
+	return 0
+}
+
+func (x *CommandVerdict) GetJudgedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.JudgedAt
+	}
+	return nil
+}
+
+func (x *CommandVerdict) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
 // WorldState describes the world's contents: which entities exist and which components each one
 // has, addressed by component name through the name table. It carries none of the runtime's storage
 // layout (archetypes, index tables, numeric component IDs), so nothing in the file depends on
@@ -121,7 +212,7 @@ type WorldState struct {
 
 func (x *WorldState) Reset() {
 	*x = WorldState{}
-	mi := &file_worldengine_cardinal_v1_snapshot_proto_msgTypes[1]
+	mi := &file_worldengine_cardinal_v1_snapshot_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -133,7 +224,7 @@ func (x *WorldState) String() string {
 func (*WorldState) ProtoMessage() {}
 
 func (x *WorldState) ProtoReflect() protoreflect.Message {
-	mi := &file_worldengine_cardinal_v1_snapshot_proto_msgTypes[1]
+	mi := &file_worldengine_cardinal_v1_snapshot_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -146,7 +237,7 @@ func (x *WorldState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorldState.ProtoReflect.Descriptor instead.
 func (*WorldState) Descriptor() ([]byte, []int) {
-	return file_worldengine_cardinal_v1_snapshot_proto_rawDescGZIP(), []int{1}
+	return file_worldengine_cardinal_v1_snapshot_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *WorldState) GetNextId() uint32 {
@@ -192,7 +283,7 @@ type Entity struct {
 
 func (x *Entity) Reset() {
 	*x = Entity{}
-	mi := &file_worldengine_cardinal_v1_snapshot_proto_msgTypes[2]
+	mi := &file_worldengine_cardinal_v1_snapshot_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -204,7 +295,7 @@ func (x *Entity) String() string {
 func (*Entity) ProtoMessage() {}
 
 func (x *Entity) ProtoReflect() protoreflect.Message {
-	mi := &file_worldengine_cardinal_v1_snapshot_proto_msgTypes[2]
+	mi := &file_worldengine_cardinal_v1_snapshot_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -217,7 +308,7 @@ func (x *Entity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Entity.ProtoReflect.Descriptor instead.
 func (*Entity) Descriptor() ([]byte, []int) {
-	return file_worldengine_cardinal_v1_snapshot_proto_rawDescGZIP(), []int{2}
+	return file_worldengine_cardinal_v1_snapshot_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *Entity) GetId() uint64 {
@@ -245,14 +336,22 @@ var File_worldengine_cardinal_v1_snapshot_proto protoreflect.FileDescriptor
 
 const file_worldengine_cardinal_v1_snapshot_proto_rawDesc = "" +
 	"\n" +
-	"&worldengine/cardinal/v1/snapshot.proto\x12\x17worldengine.cardinal.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xcd\x01\n" +
+	"&worldengine/cardinal/v1/snapshot.proto\x12\x17worldengine.cardinal.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x9d\x02\n" +
 	"\bSnapshot\x12\x1f\n" +
 	"\vtick_height\x18\x01 \x01(\x04R\n" +
 	"tickHeight\x128\n" +
 	"\ttimestamp\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\x12L\n" +
 	"\vworld_state\x18\x03 \x01(\v2#.worldengine.cardinal.v1.WorldStateB\x06\xbaH\x03\xc8\x01\x01R\n" +
 	"worldState\x12\x18\n" +
-	"\aversion\x18\x04 \x01(\rR\aversion\"\xb8\x01\n" +
+	"\aversion\x18\x04 \x01(\rR\aversion\x12N\n" +
+	"\x0ecommand_memory\x18\x05 \x03(\v2'.worldengine.cardinal.v1.CommandVerdictR\rcommandMemory\"\xda\x01\n" +
+	"\x0eCommandVerdict\x12$\n" +
+	"\tplayer_id\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\bplayerId\x12!\n" +
+	"\acommand\x18\x02 \x01(\tB\a\xbaH\x04r\x02\x10\x01R\acommand\x12&\n" +
+	"\n" +
+	"command_id\x18\x03 \x01(\x04B\a\xbaH\x042\x02 \x00R\tcommandId\x12?\n" +
+	"\tjudged_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\bjudgedAt\x12\x16\n" +
+	"\x06reason\x18\x05 \x01(\tR\x06reason\"\xb8\x01\n" +
 	"\n" +
 	"WorldState\x12\x17\n" +
 	"\anext_id\x18\x01 \x01(\rR\x06nextId\x12,\n" +
@@ -280,22 +379,25 @@ func file_worldengine_cardinal_v1_snapshot_proto_rawDescGZIP() []byte {
 	return file_worldengine_cardinal_v1_snapshot_proto_rawDescData
 }
 
-var file_worldengine_cardinal_v1_snapshot_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_worldengine_cardinal_v1_snapshot_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_worldengine_cardinal_v1_snapshot_proto_goTypes = []any{
 	(*Snapshot)(nil),              // 0: worldengine.cardinal.v1.Snapshot
-	(*WorldState)(nil),            // 1: worldengine.cardinal.v1.WorldState
-	(*Entity)(nil),                // 2: worldengine.cardinal.v1.Entity
-	(*timestamppb.Timestamp)(nil), // 3: google.protobuf.Timestamp
+	(*CommandVerdict)(nil),        // 1: worldengine.cardinal.v1.CommandVerdict
+	(*WorldState)(nil),            // 2: worldengine.cardinal.v1.WorldState
+	(*Entity)(nil),                // 3: worldengine.cardinal.v1.Entity
+	(*timestamppb.Timestamp)(nil), // 4: google.protobuf.Timestamp
 }
 var file_worldengine_cardinal_v1_snapshot_proto_depIdxs = []int32{
-	3, // 0: worldengine.cardinal.v1.Snapshot.timestamp:type_name -> google.protobuf.Timestamp
-	1, // 1: worldengine.cardinal.v1.Snapshot.world_state:type_name -> worldengine.cardinal.v1.WorldState
-	2, // 2: worldengine.cardinal.v1.WorldState.entities:type_name -> worldengine.cardinal.v1.Entity
-	3, // [3:3] is the sub-list for method output_type
-	3, // [3:3] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	4, // 0: worldengine.cardinal.v1.Snapshot.timestamp:type_name -> google.protobuf.Timestamp
+	2, // 1: worldengine.cardinal.v1.Snapshot.world_state:type_name -> worldengine.cardinal.v1.WorldState
+	1, // 2: worldengine.cardinal.v1.Snapshot.command_memory:type_name -> worldengine.cardinal.v1.CommandVerdict
+	4, // 3: worldengine.cardinal.v1.CommandVerdict.judged_at:type_name -> google.protobuf.Timestamp
+	3, // 4: worldengine.cardinal.v1.WorldState.entities:type_name -> worldengine.cardinal.v1.Entity
+	5, // [5:5] is the sub-list for method output_type
+	5, // [5:5] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_worldengine_cardinal_v1_snapshot_proto_init() }
@@ -309,7 +411,7 @@ func file_worldengine_cardinal_v1_snapshot_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_worldengine_cardinal_v1_snapshot_proto_rawDesc), len(file_worldengine_cardinal_v1_snapshot_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   3,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/command"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	"github.com/argus-labs/world-engine/pkg/testutils"
 	iscv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/isc/v1"
@@ -75,17 +74,18 @@ func attrs(kvs ...attribute.KeyValue) attribute.Distinct {
 
 // slowFirstTickSystem broadcasts one event per tick and holds its first tick past the tick interval.
 type slowFirstTickSystem struct {
-	delay time.Duration
-	runs  int
+	events Event[testutils.SimpleEvent]
+	delay  time.Duration
+	runs   int
 }
 
-func (s *slowFirstTickSystem) Run(w *World) {
+func (s *slowFirstTickSystem) Run(_ *World) {
 	if s.runs == 0 {
 		time.Sleep(s.delay)
 	}
 
 	s.runs++
-	w.Broadcast(testutils.SimpleEvent{Value: s.runs})
+	s.events.Broadcast(testutils.SimpleEvent{Value: s.runs})
 }
 
 // TestTickRecordsMetrics runs two ticks at 10 Hz, the first held past its 100ms budget, with one
@@ -106,16 +106,16 @@ func TestTickRecordsMetrics(t *testing.T) {
 	})
 	require.NoError(t, err)
 	w.RegisterCommand[testutils.SimpleCommand]()
-	w.RegisterEvent[testutils.SimpleEvent]()
-	w.RegisterSystem(&slowFirstTickSystem{delay: 150 * time.Millisecond})
+	events := w.RegisterEvent[testutils.SimpleEvent]()
+	w.RegisterSystem(&slowFirstTickSystem{events: events, delay: 150 * time.Millisecond})
 	w.init()
 
 	enqueueCommand := func() {
-		require.NoError(t, w.commands.Enqueue(context.Background(), &iscv1.Command{
+		require.NoError(t, w.commands.enqueue(context.Background(), &iscv1.Command{
 			Name:    testutils.SimpleCommand{}.Name(),
 			Address: w.address,
 			Payload: testutils.SimpleCommand{Value: 7}.MarshalWire(),
-		}, command.PlayerSender("player-1")))
+		}, playerSender("player-1")))
 	}
 	enqueueCommand()
 	w.Tick(time.Now())

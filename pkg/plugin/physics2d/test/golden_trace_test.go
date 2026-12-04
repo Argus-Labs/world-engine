@@ -39,6 +39,7 @@ package physics2d_test
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,7 +47,6 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/immutable"
 	physics "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
 	"github.com/stretchr/testify/require"
 )
@@ -165,16 +165,9 @@ type goldenScenario struct {
 	queries func(p *physics.Plugin, tick int) []goldenQuery
 }
 
-// runGoldenScenario builds the world, registers the recorder, runs tickCount ticks and returns
-// the recorded trace. Workers stays at the serial default.
-func runGoldenScenario(t *testing.T, sc goldenScenario) goldenTrace {
-	t.Helper()
-	return runGoldenScenarioWorkers(t, sc, 0)
-}
-
-// runGoldenScenarioWorkers is runGoldenScenario with an explicit
-// physics.Config.Workers value (see TestGoldenTraceWorkers, workers_test.go).
-func runGoldenScenarioWorkers(t *testing.T, sc goldenScenario, workers int) goldenTrace {
+// runGoldenScenario builds the world with the given physics.Config.Workers, registers the
+// recorder, runs tickCount ticks and returns the recorded trace.
+func runGoldenScenario(t *testing.T, sc goldenScenario, workers int) goldenTrace {
 	t.Helper()
 
 	trace := goldenTrace{
@@ -191,38 +184,42 @@ func runGoldenScenarioWorkers(t *testing.T, sc goldenScenario, workers int) gold
 
 		// Single PostUpdate recorder: it runs after the physics pipeline (PreUpdate) so it observes
 		// the post-step ECS writeback and this tick's flushed contact events.
+		contactBegin := w.SystemEvent[physics.ContactBeginEvent]()
+		contactEnd := w.SystemEvent[physics.ContactEndEvent]()
+		triggerBegin := w.SystemEvent[physics.TriggerBeginEvent]()
+		triggerEnd := w.SystemEvent[physics.TriggerEndEvent]()
+		bodies := spawnedBodies(w)
+
 		w.RegisterSystem(funcSystem(func(w *cardinal.World) {
 			tick := int(w.TickHeight())
 
 			// Events: every tick. Kind order is fixed by this harness; order within a kind is the
 			// backend's emission order.
-			for e := range w.SystemEvents[physics.ContactBeginEvent]() {
+			for e := range contactBegin.All() {
 				trace.Events = append(trace.Events, goldenEventOf(tick, "contact_begin", false, e.ContactEventPayload))
 			}
 
-			for e := range w.SystemEvents[physics.ContactEndEvent]() {
+			for e := range contactEnd.All() {
 				trace.Events = append(trace.Events, goldenEventOf(tick, "contact_end", false, e.ContactEventPayload))
 			}
 
-			for e := range w.SystemEvents[physics.TriggerBeginEvent]() {
+			for e := range triggerBegin.All() {
 				trace.Events = append(trace.Events, goldenEventOf(tick, "trigger_begin", true, e.ContactEventPayload))
 			}
 
-			for e := range w.SystemEvents[physics.TriggerEndEvent]() {
+			for e := range triggerEnd.All() {
 				trace.Events = append(trace.Events, goldenEventOf(tick, "trigger_end", true, e.ContactEventPayload))
 			}
 
 			// Body state: reduced cadence plus the final tick.
 			if tick%goldenSampleEvery == 0 || tick == lastTick {
-				bodies := []goldenBody{}
+				frame := []goldenBody{}
 
-				for row := range w.Exact[spawnArchetype]().Iter() {
-					eid := row.ID()
-					tr := row.Get[physics.Transform2D]()
-					vel := row.Get[physics.Velocity2D]()
-					bodies = append(bodies, goldenBody{
+				for eid, row := range bodies.All() {
+					tr, vel := row.B, row.C
+					frame = append(frame, goldenBody{
 						Entity:   uint32(eid),
-						Role:     row.Get[harnessTag]().Role,
+						Role:     row.A.Role,
 						PosX:     goldenFloat(tr.Position.X),
 						PosY:     goldenFloat(tr.Position.Y),
 						Rotation: goldenFloat(tr.Rotation),
@@ -232,8 +229,8 @@ func runGoldenScenarioWorkers(t *testing.T, sc goldenScenario, workers int) gold
 					})
 				}
 
-				slices.SortFunc(bodies, func(a, b goldenBody) int { return cmp.Compare(a.Entity, b.Entity) })
-				trace.Frames = append(trace.Frames, goldenFrame{Tick: tick, Bodies: bodies})
+				slices.SortFunc(frame, func(a, b goldenBody) int { return cmp.Compare(a.Entity, b.Entity) })
+				trace.Frames = append(trace.Frames, goldenFrame{Tick: tick, Bodies: frame})
 			}
 
 			// Queries: scenario-controlled cadence.
@@ -349,11 +346,7 @@ func goldenSpawn(w *cardinal.World, entities func() []goldenEntity) {
 		}
 
 		for _, e := range entities() {
-			row := w.Create[spawnArchetype]()
-			row.Set(harnessTag{Role: e.role})
-			row.Set(physics.Transform2D{Position: e.pos, Rotation: e.rotation})
-			row.Set(e.vel)
-			row.Set(e.body)
+			spawnBody(w, e.role, physics.Transform2D{Position: e.pos, Rotation: e.rotation}, e.vel, e.body)
 		}
 	}), cardinal.WithPhase(cardinal.Init))
 }
@@ -384,7 +377,7 @@ func goldenFallingCirclesFloor() goldenScenario {
 				out := []goldenEntity{{
 					role: "floor",
 					pos:  physics.Vec2{X: 0, Y: 0},
-					body: newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+					body: body(physics.BodyTypeStatic, physics.ColliderShape{
 						ShapeType:    physics.ShapeTypeBox,
 						HalfExtents:  physics.Vec2{X: 20, Y: 0.5},
 						Friction:     0.4,
@@ -398,7 +391,7 @@ func goldenFallingCirclesFloor() goldenScenario {
 					out = append(out, goldenEntity{
 						role: "circle_" + strconv.Itoa(i),
 						pos:  physics.Vec2{X: -7 + 2*f, Y: 5 + 0.5*f},
-						body: newRigid(physics.BodyTypeDynamic, physics.ColliderShape{
+						body: body(physics.BodyTypeDynamic, physics.ColliderShape{
 							ShapeType:    physics.ShapeTypeCircle,
 							Radius:       0.2 + 0.05*f,
 							Density:      1,
@@ -427,7 +420,7 @@ func goldenBoxStack() goldenScenario {
 				out := []goldenEntity{{
 					role: "floor",
 					pos:  physics.Vec2{X: 0, Y: 0},
-					body: newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+					body: body(physics.BodyTypeStatic, physics.ColliderShape{
 						ShapeType:    physics.ShapeTypeBox,
 						HalfExtents:  physics.Vec2{X: 10, Y: 0.5},
 						Friction:     0.6,
@@ -443,7 +436,7 @@ func goldenBoxStack() goldenScenario {
 						// Small alternating X offset so the stack has to settle rather than
 						// starting in a perfectly symmetric (and less interesting) pose.
 						pos: physics.Vec2{X: 0.03 * f * float64(1-2*(i%2)), Y: 1.05 + 1.05*f},
-						body: newRigid(physics.BodyTypeDynamic, physics.ColliderShape{
+						body: body(physics.BodyTypeDynamic, physics.ColliderShape{
 							ShapeType:    physics.ShapeTypeBox,
 							HalfExtents:  physics.Vec2{X: 0.5, Y: 0.5},
 							Density:      1,
@@ -472,14 +465,14 @@ func goldenCapsuleChainGround() goldenScenario {
 				out := []goldenEntity{{
 					role: "terrain",
 					pos:  physics.Vec2{X: 0, Y: 0},
-					body: newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+					body: body(physics.BodyTypeStatic, physics.ColliderShape{
 						ShapeType: physics.ShapeTypeStaticChain,
 						// Box2D v3 chains are one-sided: right-to-left (decreasing X) winding
 						// gives upward-facing normals so bodies land on top.
-						ChainPoints: immutable.SliceOf(
-							physics.Vec2{X: 14, Y: 1}, physics.Vec2{X: 7, Y: -1}, physics.Vec2{X: 0, Y: -2},
-							physics.Vec2{X: -7, Y: -1}, physics.Vec2{X: -14, Y: 1},
-						),
+						ChainPoints: []physics.Vec2{
+							{X: 14, Y: 1}, {X: 7, Y: -1}, {X: 0, Y: -2},
+							{X: -7, Y: -1}, {X: -14, Y: 1},
+						},
 						Friction:     0.5,
 						CategoryBits: 0xFFFF,
 						MaskBits:     0xFFFF,
@@ -491,7 +484,7 @@ func goldenCapsuleChainGround() goldenScenario {
 					out = append(out, goldenEntity{
 						role: "capsule_" + strconv.Itoa(i),
 						pos:  physics.Vec2{X: -6 + 4*f, Y: 6 + 0.7*f},
-						body: newRigid(physics.BodyTypeDynamic, physics.ColliderShape{
+						body: body(physics.BodyTypeDynamic, physics.ColliderShape{
 							ShapeType:      physics.ShapeTypeCapsule,
 							CapsuleCenter1: physics.Vec2{X: 0, Y: -0.4},
 							CapsuleCenter2: physics.Vec2{X: 0, Y: 0.4},
@@ -511,7 +504,7 @@ func goldenCapsuleChainGround() goldenScenario {
 						role:     "poly_" + strconv.Itoa(i),
 						pos:      physics.Vec2{X: -4 + 8*f, Y: 10 + f},
 						rotation: 0.2 + 0.3*f,
-						body: newRigid(physics.BodyTypeDynamic, physics.ColliderShape{
+						body: body(physics.BodyTypeDynamic, physics.ColliderShape{
 							ShapeType:    physics.ShapeTypeConvexPolygon,
 							Density:      1,
 							Friction:     0.4,
@@ -543,7 +536,7 @@ func goldenSensorTrigger() goldenScenario {
 					{
 						role: "floor",
 						pos:  physics.Vec2{X: 0, Y: 0},
-						body: newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+						body: body(physics.BodyTypeStatic, physics.ColliderShape{
 							ShapeType:    physics.ShapeTypeBox,
 							HalfExtents:  physics.Vec2{X: 8, Y: 0.5},
 							Friction:     0.3,
@@ -554,7 +547,7 @@ func goldenSensorTrigger() goldenScenario {
 					{
 						role: "sensor_gate",
 						pos:  physics.Vec2{X: 0, Y: 5},
-						body: newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+						body: body(physics.BodyTypeStatic, physics.ColliderShape{
 							ShapeType:    physics.ShapeTypeBox,
 							HalfExtents:  physics.Vec2{X: 2, Y: 0.5},
 							IsSensor:     true,
@@ -565,7 +558,7 @@ func goldenSensorTrigger() goldenScenario {
 					{
 						role: "faller",
 						pos:  physics.Vec2{X: 0, Y: 10},
-						body: newRigid(physics.BodyTypeDynamic, physics.ColliderShape{
+						body: body(physics.BodyTypeDynamic, physics.ColliderShape{
 							ShapeType:    physics.ShapeTypeCircle,
 							Radius:       0.3,
 							Density:      1,
@@ -598,7 +591,7 @@ func goldenFilterMatrix() goldenScenario {
 		return goldenEntity{
 			role: role,
 			pos:  physics.Vec2{X: x, Y: 0},
-			body: newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+			body: body(physics.BodyTypeStatic, physics.ColliderShape{
 				ShapeType:    physics.ShapeTypeBox,
 				HalfExtents:  physics.Vec2{X: 3, Y: 0.5},
 				Friction:     0.3,
@@ -612,7 +605,7 @@ func goldenFilterMatrix() goldenScenario {
 		return goldenEntity{
 			role: role,
 			pos:  physics.Vec2{X: x, Y: 5},
-			body: newRigid(physics.BodyTypeDynamic, physics.ColliderShape{
+			body: body(physics.BodyTypeDynamic, physics.ColliderShape{
 				ShapeType:    physics.ShapeTypeCircle,
 				Radius:       0.4,
 				Density:      1,
@@ -657,7 +650,7 @@ func goldenQueriesOverTime() goldenScenario {
 					{
 						role: "wall",
 						pos:  physics.Vec2{X: 5, Y: 0},
-						body: newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+						body: body(physics.BodyTypeStatic, physics.ColliderShape{
 							ShapeType:    physics.ShapeTypeBox,
 							HalfExtents:  physics.Vec2{X: 0.5, Y: 2},
 							CategoryBits: 0xFFFF,
@@ -667,7 +660,7 @@ func goldenQueriesOverTime() goldenScenario {
 					{
 						role: "pillar",
 						pos:  physics.Vec2{X: -6, Y: 0},
-						body: newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+						body: body(physics.BodyTypeStatic, physics.ColliderShape{
 							ShapeType:    physics.ShapeTypeCircle,
 							Radius:       0.75,
 							CategoryBits: 0xFFFF,
@@ -739,6 +732,10 @@ func goldenQueriesOverTime() goldenScenario {
 // committed fixtures were captured from the now-removed CGO Box2D backend; see the file header
 // before using generator mode. Verify mode runs in parallel — the pure-Go backend is
 // per-plugin-instance state. Generator mode stays serial while rewriting fixtures.
+//
+// Verify mode replays every fixture at Workers 0 and 4: results must be byte-identical for every
+// worker count, so a wrapper that dropped or mis-plumbed Config.Workers into
+// box2d.WorldDef.WorkerCount (runtime.go, rebuild.go) would show up here.
 func TestGoldenTrace(t *testing.T) {
 	update := os.Getenv(goldenUpdateEnv) == "1"
 	if !update {
@@ -751,7 +748,7 @@ func TestGoldenTrace(t *testing.T) {
 				t.Parallel()
 			}
 
-			got := runGoldenScenario(t, sc)
+			got := runGoldenScenario(t, sc, 0)
 			path := filepath.Join("testdata", "golden_"+sc.name+".json")
 
 			if update {
@@ -774,6 +771,26 @@ func TestGoldenTrace(t *testing.T) {
 			var want goldenTrace
 			require.NoError(t, json.Unmarshal(raw, &want))
 			compareGoldenTrace(t, want, got)
+			compareGoldenTrace(t, want, runGoldenScenario(t, sc, 4))
+		})
+	}
+}
+
+// TestWorkersClampTicksWithoutPanic exercises the newRuntime clamp for out-of-range Workers
+// values: negative and absurdly large configs must register and tick, never panic
+// (box2d.NewWorld itself rejects values outside [0, MaxWorkers], so the clamp is load-bearing).
+func TestWorkersClampTicksWithoutPanic(t *testing.T) {
+	t.Parallel()
+
+	for _, workers := range []int{-1, 1000} {
+		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
+			t.Parallel()
+
+			sc := goldenFallingCirclesFloor()
+			w, _ := makeWorldWorkers(t, sc.gravity, workers, func(w *cardinal.World, _ *physics.Plugin) {
+				sc.setup(w)
+			})
+			tickN(t, w, 30)
 		})
 	}
 }

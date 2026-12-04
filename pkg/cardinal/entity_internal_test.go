@@ -3,7 +3,6 @@ package cardinal
 import (
 	"testing"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
 	"github.com/argus-labs/world-engine/pkg/testutils"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	"github.com/stretchr/testify/assert"
@@ -11,272 +10,291 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-type entityTestArchetype struct {
-	A testutils.ComponentA
+type testHandles struct {
+	w *World
+	a Component[testutils.ComponentA]
+	b Component[testutils.ComponentB]
 }
 
-func newEntityTestWorld(t *testing.T) *World {
+func newEntityTestWorld(t *testing.T) testHandles {
 	t.Helper()
 
-	w := &World{world: ecs.NewWorld()}
-	w.RegisterComponent[testutils.ComponentA]()
-	w.RegisterComponent[testutils.ComponentB]()
+	w := newBareWorld()
 
-	return w
+	return testHandles{
+		w: w,
+		a: w.RegisterComponent[testutils.ComponentA](),
+		b: w.RegisterComponent[testutils.ComponentB](),
+	}
 }
 
 func TestEntity_ComponentLifecycle(t *testing.T) {
 	t.Parallel()
-	w := newEntityTestWorld(t)
-	entity := w.Create[entityTestArchetype]()
-	require.True(t, entity.Alive())
-	assert.Equal(t, testutils.ComponentA{}, entity.Get[testutils.ComponentA]())
-	assert.False(t, entity.Has[testutils.ComponentB]())
 
-	entity.Set(testutils.ComponentA{X: 12, Y: 34})
-	copyOfA := entity.Get[testutils.ComponentA]()
-	copyOfA.X = 99
-	assert.Equal(t, testutils.ComponentA{X: 12, Y: 34}, entity.Get[testutils.ComponentA]())
-	entity.Set(copyOfA)
-	assert.Equal(t, testutils.ComponentA{X: 99, Y: 34}, w.Entity(entity.ID()).Get[testutils.ComponentA]())
+	h := newEntityTestWorld(t)
+	eid := h.w.Create()
+	h.a.Set(eid, testutils.ComponentA{})
+	require.True(t, h.w.Alive(eid))
+	assert.Equal(t, testutils.ComponentA{}, *h.a.MustGet(eid))
+	assert.False(t, h.b.Has(eid))
 
-	// Optional components are registered explicitly without requiring them in the query.
-	entity.Set(testutils.ComponentB{ID: 7, Label: "added", Enabled: true})
-	require.True(t, entity.Has[testutils.ComponentB]())
-	assert.Equal(t, testutils.ComponentB{ID: 7, Label: "added", Enabled: true}, entity.Get[testutils.ComponentB]())
-	entity.Remove[testutils.ComponentB]()
-	assert.False(t, entity.Has[testutils.ComponentB]())
-	require.Panics(t, func() { entity.Get[testutils.ComponentB]() })
-	entity.Remove[testutils.ComponentB]()
-	assert.False(t, entity.Has[testutils.ComponentB]())
-	assert.False(t, entity.Has[testutils.ComponentC](), "unregistered components are absent")
-	require.Panics(t, func() { entity.Set(testutils.ComponentC{}) })
+	// Direct in-place mutation via *T requires no Set call.
+	ptr := h.a.Set(eid, testutils.ComponentA{X: 12, Y: 34})
+	ptr.X = 99
+	assert.Equal(t, testutils.ComponentA{X: 99, Y: 34}, *h.a.MustGet(eid))
 
-	require.True(t, entity.Destroy())
-	assert.False(t, entity.Alive())
-	assert.False(t, entity.Has[testutils.ComponentA]())
-	assert.False(t, entity.Destroy())
-	require.Panics(t, func() { entity.Get[testutils.ComponentA]() })
-	require.Panics(t, func() { entity.Set(testutils.ComponentA{}) })
-	require.Panics(t, func() { entity.Remove[testutils.ComponentA]() })
+	// Attaching and removing another component preserves pointer stability of A.
+	h.b.Set(eid, testutils.ComponentB{ID: 7, Label: "added", Enabled: true})
+	require.True(t, h.b.Has(eid))
+	assert.Equal(t, testutils.ComponentB{ID: 7, Label: "added", Enabled: true}, *h.b.MustGet(eid))
+
+	ptr.Y = 55
+	assert.Equal(t, testutils.ComponentA{X: 99, Y: 55}, *h.a.MustGet(eid))
+
+	h.b.Remove(eid)
+	assert.False(t, h.b.Has(eid))
+
+	_, ok := h.b.Get(eid)
+	assert.False(t, ok)
+	require.Panics(t, func() { h.b.MustGet(eid) })
+
+	// Removing an already absent component on a live entity is a no-op.
+	h.b.Remove(eid)
+	assert.False(t, h.b.Has(eid))
+
+	// Unregistered component lookup panics.
+	require.Panics(t, func() { h.w.Component[testutils.ComponentC]() })
+
+	require.True(t, h.w.Destroy(eid))
+	assert.False(t, h.w.Alive(eid))
+	assert.False(t, h.a.Has(eid))
+	assert.False(t, h.w.Destroy(eid))
+
+	_, ok = h.a.Get(eid)
+	assert.False(t, ok)
+	require.Panics(t, func() { h.a.MustGet(eid) })
+	require.Panics(t, func() { h.a.Set(eid, testutils.ComponentA{}) })
+	require.Panics(t, func() { h.a.Remove(eid) })
 }
 
 func TestEntity_WorldIsolationAndSnapshotRestore(t *testing.T) {
 	t.Parallel()
+
 	worldA, worldB := newEntityTestWorld(t), newEntityTestWorld(t)
-	a := worldA.Create[entityTestArchetype]()
-	b := worldB.Create[entityTestArchetype]()
-	require.Equal(t, a.ID(), b.ID(), "numeric IDs are local to a world")
-	a.Set(testutils.ComponentA{X: 10})
-	b.Set(testutils.ComponentA{X: 20})
-	assert.Equal(t, testutils.ComponentA{X: 10}, a.Get[testutils.ComponentA]())
-	assert.Equal(t, testutils.ComponentA{X: 20}, b.Get[testutils.ComponentA]())
+	a := worldA.w.Create()
+	b := worldB.w.Create()
+	require.Equal(t, a, b, "numeric IDs are local to a world")
+	worldA.a.Set(a, testutils.ComponentA{X: 10})
+	worldB.a.Set(b, testutils.ComponentA{X: 20})
+	assert.Equal(t, testutils.ComponentA{X: 10}, *worldA.a.MustGet(a))
+	assert.Equal(t, testutils.ComponentA{X: 20}, *worldB.a.MustGet(b))
 
-	// Restore into a newly registered world, then rebind the stored numeric ID.
+	// Restore into a newly registered world; existing handle sees the restored state.
 	restored := newEntityTestWorld(t)
-	// Encode is now bytes-first (EncodeState); restore still goes through FromProto.
+
 	var stateAProto cardinalv1.WorldState
-	require.NoError(t, proto.Unmarshal(worldA.world.EncodeState(nil), &stateAProto))
-	require.NoError(t, restored.world.FromProto(&stateAProto))
-	rebound := restored.Entity(a.ID())
-	require.True(t, rebound.Alive())
-	assert.Equal(t, testutils.ComponentA{X: 10}, rebound.Get[testutils.ComponentA]())
-	rebound.Set(testutils.ComponentA{X: 30})
-	assert.Equal(t, testutils.ComponentA{X: 10}, a.Get[testutils.ComponentA]())
-	require.True(t, a.Destroy())
-	assert.True(t, rebound.Alive())
-	assert.True(t, b.Alive())
+	require.NoError(t, proto.Unmarshal(worldA.w.state.encodeState(), &stateAProto))
+	require.NoError(t, restored.w.state.fromProto(&stateAProto))
+	require.True(t, restored.w.Alive(a))
+	assert.Equal(t, testutils.ComponentA{X: 10}, *restored.a.MustGet(a))
+	restored.a.MustGet(a).X = 30
+	assert.Equal(t, testutils.ComponentA{X: 10}, *worldA.a.MustGet(a))
+	require.True(t, worldA.w.Destroy(a))
+	assert.True(t, restored.w.Alive(a))
+	assert.True(t, worldB.w.Alive(b))
 }
 
-func TestEntity_QueryHandlesRemainBound(t *testing.T) {
-	t.Parallel()
-	w := newEntityTestWorld(t)
-	entities := w.Contains[entityTestArchetype]()
-	first := entities.Create()
-	second := entities.Create()
-	secondID := second.ID()
-
-	first.Set(testutils.ComponentA{X: 1})
-	second.Set(testutils.ComponentA{X: 2})
-
-	var handles []Entity
-
-	for entity := range entities.Iter() {
-		// Nested lookups must not change the outer entity's binding.
-		other, err := entities.GetByID(secondID)
-		require.NoError(t, err)
-		assert.Equal(t, testutils.ComponentA{X: 2}, other.Get[testutils.ComponentA]())
-
-		handles = append(handles, entity)
-	}
-
-	require.Len(t, handles, 2)
-	assert.Equal(t, first, handles[0])
-	assert.Equal(t, second, handles[1])
-	assert.Equal(t, testutils.ComponentA{X: 1}, handles[0].Get[testutils.ComponentA]())
-	assert.Equal(t, testutils.ComponentA{X: 2}, handles[1].Get[testutils.ComponentA]())
-	// A copied query has no pointers into another query's result storage.
-	queryCopy := entities
-	third := queryCopy.Create()
-	third.Set(testutils.ComponentA{X: 3})
-	assert.Equal(t, testutils.ComponentA{X: 1}, first.Get[testutils.ComponentA]())
-	assert.Equal(t, testutils.ComponentA{X: 3}, third.Get[testutils.ComponentA]())
-}
-
-func TestEntity_ZeroAndMissingHandles(t *testing.T) {
+func TestEntity_QueriesAndModifiers(t *testing.T) {
 	t.Parallel()
 
-	w := newEntityTestWorld(t)
-	for _, entity := range []Entity{{}, w.Entity(0), w.Entity(999)} {
-		assert.False(t, entity.Alive())
-		assert.False(t, entity.Has[testutils.ComponentA]())
-		assert.False(t, entity.Destroy())
-		require.Panics(t, func() { entity.Get[testutils.ComponentA]() })
-		require.Panics(t, func() { entity.Set(testutils.ComponentA{}) })
-		require.Panics(t, func() { entity.Remove[testutils.ComponentA]() })
+	h := newEntityTestWorld(t)
+	c := h.w.RegisterComponent[testutils.ComponentC]()
+
+	e1 := h.w.Create()
+	h.a.Set(e1, testutils.ComponentA{X: 1})
+	h.b.Set(e1, testutils.ComponentB{ID: 10})
+
+	e2 := h.w.Create()
+	h.a.Set(e2, testutils.ComponentA{X: 2})
+	h.b.Set(e2, testutils.ComponentB{ID: 20})
+	c.Set(e2, testutils.ComponentC{Counter: 77})
+
+	e3 := h.w.Create()
+	h.a.Set(e3, testutils.ComponentA{X: 3})
+
+	// PairQuery matches e1 and e2, allows in-place mutation.
+	ab := Query2(h.a, h.b)
+	assert.Equal(t, 2, ab.Count())
+
+	var visited []EntityID
+
+	for eid, pair := range ab.All() {
+		pair.A.X += 100
+		pair.B.ID += 1
+
+		visited = append(visited, eid)
+	}
+
+	assert.Equal(t, []EntityID{e1, e2}, visited)
+	assert.InDelta(t, 101.0, h.a.MustGet(e1).X, 0)
+	assert.Equal(t, uint64(11), h.b.MustGet(e1).ID)
+	assert.InDelta(t, 102.0, h.a.MustGet(e2).X, 0)
+	assert.Equal(t, uint64(21), h.b.MustGet(e2).ID)
+
+	// Without / Exact modifiers return copies without mutating ab.
+	abWithoutC := ab.Without(c)
+	assert.Equal(t, 2, ab.Count())
+	assert.Equal(t, 1, abWithoutC.Count())
+
+	singleID, pa, pb, err := abWithoutC.Single()
+	require.NoError(t, err)
+	assert.Equal(t, e1, singleID)
+	assert.InDelta(t, 101.0, pa.X, 0)
+	assert.Equal(t, uint64(11), pb.ID)
+
+	exactID, _, _, err := ab.Exact().Single()
+	require.NoError(t, err)
+	assert.Equal(t, e1, exactID)
+
+	withCID, _, _, err := ab.With(c).Single()
+	require.NoError(t, err)
+	assert.Equal(t, e2, withCID)
+
+	// Query3 / QuadQuery / EntityQuery.
+	abc := Query3(h.a, h.b, c)
+	assert.Equal(t, 1, abc.Count())
+
+	gA, gB, gC, ok := abc.Get(e2)
+	require.True(t, ok)
+	assert.InDelta(t, 102.0, gA.X, 0)
+	assert.Equal(t, uint64(21), gB.ID)
+	assert.Equal(t, uint16(77), gC.Counter)
+
+	_, _, _, ok = abc.Get(e1)
+	assert.False(t, ok)
+
+	// World.Entities() matches all live entities.
+	assert.Equal(t, 3, h.w.Entities().Count())
+	assert.Equal(t, 1, h.w.Entities().Without(h.b).Count())
+
+	// Query(a) exact matches only e3.
+	onlyA, err := Query(h.a).Exact().Single()
+	require.NoError(t, err)
+	assert.Equal(t, e3, onlyA)
+}
+
+func TestEntity_ZeroAndCrossWorldHandlesPanic(t *testing.T) {
+	t.Parallel()
+
+	var zeroComp Component[testutils.ComponentA]
+
+	require.Panics(t, func() { zeroComp.Has(1) })
+	require.Panics(t, func() { zeroComp.Get(1) })
+	require.Panics(t, func() { zeroComp.MustGet(1) })
+	require.Panics(t, func() { zeroComp.Set(1, testutils.ComponentA{}) })
+	require.Panics(t, func() { zeroComp.Remove(1) })
+	require.Panics(t, func() {
+		for range zeroComp.All() {
+		}
+	})
+	require.Panics(t, func() { Query(zeroComp) })
+
+	h1, h2 := newEntityTestWorld(t), newEntityTestWorld(t)
+	require.Panics(t, func() { Query(h1.a, h2.b) })
+	require.Panics(t, func() { Query2(h1.a, h2.b) })
+	require.Panics(t, func() { Query2(h1.a, h1.b).With(h2.a) })
+	require.Panics(t, func() { Query2(h1.a, h1.b).Without(h2.a) })
+	require.Panics(t, func() { Query() })
+
+	var zeroQuery EntityQuery
+
+	require.Panics(t, func() { zeroQuery.Count() })
+
+	var zeroPair PairQuery[testutils.ComponentA, testutils.ComponentB]
+
+	require.Panics(t, func() { zeroPair.Count() })
+
+	for _, id := range []EntityID{0, 999} {
+		assert.False(t, h1.w.Alive(id))
+		assert.False(t, h1.a.Has(id))
+		assert.False(t, h1.w.Destroy(id))
+		require.Panics(t, func() { h1.a.MustGet(id) })
+		require.Panics(t, func() { h1.a.Set(id, testutils.ComponentA{}) })
+		require.Panics(t, func() { h1.a.Remove(id) })
 	}
 }
 
-// entityLink is a component that refers to another entity by ID.
+// entityLink is a component without Name() (optional Name defaults to Go type name).
 type entityLink struct {
 	Target EntityID
 }
-
-func (entityLink) Name() string { return "entity_link" }
 
 // An ID stored in a component outlives its entity. Once a new entity reuses the index, the stored ID
 // must resolve to "not found" rather than to the new entity, before and after a snapshot restore.
 func TestEntity_StaleIDInComponentAfterReuse(t *testing.T) {
 	t.Parallel()
 
-	w := newEntityTestWorld(t)
-	w.RegisterComponent[entityLink]()
+	h := newEntityTestWorld(t)
+	links := h.w.RegisterComponent[entityLink]()
+	assert.Equal(t, "entityLink", links.Name())
 
-	target := w.Create[entityTestArchetype]()
-	target.Set(testutils.ComponentA{X: 1})
+	target := h.w.Create()
+	h.a.Set(target, testutils.ComponentA{X: 1})
 
-	holder := w.Create[struct{ Link entityLink }]()
-	holder.Set(entityLink{Target: target.ID()})
+	holder := h.w.Create()
+	links.Set(holder, entityLink{Target: target})
 
-	require.True(t, target.Destroy())
+	require.True(t, h.w.Destroy(target))
 
-	replacement := w.Create[entityTestArchetype]()
-	replacement.Set(testutils.ComponentA{X: 2})
+	replacement := h.w.Create()
+	h.a.Set(replacement, testutils.ComponentA{X: 2})
 
-	assertStale := func(t *testing.T, w *World) {
+	assertStale := func(t *testing.T, w *World, compA Component[testutils.ComponentA], linkComp Component[entityLink]) {
 		t.Helper()
 
-		stale := w.Entity(holder.Get[entityLink]().Target)
-		assert.False(t, stale.Alive())
-		assert.False(t, stale.Has[testutils.ComponentA]())
-		require.Panics(t, func() { stale.Get[testutils.ComponentA]() })
-		require.Panics(t, func() { stale.Set(testutils.ComponentA{X: 3}) })
-		assert.False(t, stale.Destroy(), "a stale ID must not destroy the replacement")
+		stale := linkComp.MustGet(holder).Target
+		assert.False(t, w.Alive(stale))
+		assert.False(t, compA.Has(stale))
+		require.Panics(t, func() { compA.MustGet(stale) })
+		require.Panics(t, func() { compA.Set(stale, testutils.ComponentA{X: 3}) })
+		assert.False(t, w.Destroy(stale), "a stale ID must not destroy the replacement")
+		assert.False(t, Query(compA).Has(stale))
 
-		_, err := w.Contains[entityTestArchetype]().GetByID(stale.ID())
-		require.ErrorIs(t, err, ecs.ErrEntityNotFound)
-
-		live := w.Entity(replacement.ID())
-		require.True(t, live.Alive())
-		assert.Equal(t, testutils.ComponentA{X: 2}, live.Get[testutils.ComponentA]())
+		require.True(t, w.Alive(replacement))
+		assert.Equal(t, testutils.ComponentA{X: 2}, *compA.MustGet(replacement))
 	}
 
-	assertStale(t, w)
+	assertStale(t, h.w, h.a, links)
 
 	restored := newEntityTestWorld(t)
-	restored.RegisterComponent[entityLink]()
+	restoredLinks := restored.w.RegisterComponent[entityLink]()
 
 	var state cardinalv1.WorldState
-	require.NoError(t, proto.Unmarshal(w.world.EncodeState(nil), &state))
-	require.NoError(t, restored.world.FromProto(&state))
+	require.NoError(t, proto.Unmarshal(h.w.state.encodeState(), &state))
+	require.NoError(t, restored.w.state.fromProto(&state))
 
-	holder = restored.Entity(holder.ID())
-	assertStale(t, restored)
+	assertStale(t, restored.w, restored.a, restoredLinks)
 }
 
-func TestEntity_RegisterComponent(t *testing.T) {
+func TestEntity_RegisterComponentIdempotentAndCollision(t *testing.T) {
 	t.Parallel()
 
-	w := &World{world: ecs.NewWorld()}
+	w := newBareWorld()
 
-	require.Panics(t, func() { w.Create[entityTestArchetype]() })
-	w.RegisterComponent[testutils.ComponentA]()
-	w.RegisterComponent[testutils.ComponentA]()
-	entity := w.Create[entityTestArchetype]()
-	entity.Set(testutils.ComponentA{X: 42})
-	assert.Equal(t, testutils.ComponentA{X: 42}, entity.Get[testutils.ComponentA]())
-	require.Panics(t, func() { w.Create[int]() })
-	require.Panics(t, func() { w.Create[struct{ A int }]() })
-	require.Panics(t, func() { w.Create[struct{ A *testutils.ComponentA }]() })
-	require.Panics(t, func() { w.Create[struct{ A testutils.ComponentB }]() })
+	require.Panics(t, func() { w.Component[testutils.ComponentA]() })
 
-	empty := w.Create[struct{}]()
-	assert.True(t, empty.Alive())
-	assert.False(t, empty.Has[testutils.ComponentA]())
-}
+	a1 := w.RegisterComponent[testutils.ComponentA]()
+	a2 := w.RegisterComponent[testutils.ComponentA]()
+	a3 := w.Component[testutils.ComponentA]()
 
-// Contains and Exact resolve explicitly registered components on first use.
-func TestSearch_RequiresExplicitRegistration(t *testing.T) {
-	t.Parallel()
+	eid := w.Create()
+	a1.Set(eid, testutils.ComponentA{X: 42})
+	assert.InDelta(t, 42.0, a2.MustGet(eid).X, 0)
+	assert.InDelta(t, 42.0, a3.MustGet(eid).X, 0)
 
-	w := &World{world: ecs.NewWorld()}
-
-	require.Panics(t, func() { w.Contains[entityTestArchetype]() })
-	require.Panics(t, func() { w.Exact[entityTestArchetype]() })
-	w.RegisterComponent[testutils.ComponentA]()
-
-	w.Contains[entityTestArchetype]().Create().Set(testutils.ComponentA{X: 42})
-	entity, err := w.Contains[entityTestArchetype]().Iter().Single()
-	require.NoError(t, err)
-	require.Equal(t, testutils.ComponentA{X: 42}, entity.Get[testutils.ComponentA]())
-
-	// A later search for the same archetype sees the same stored values and IDs.
-	found, err := w.Exact[entityTestArchetype]().GetByID(entity.ID())
-	require.NoError(t, err)
-	require.Equal(t, testutils.ComponentA{X: 42}, found.Get[testutils.ComponentA]())
-}
-
-func TestSearch_RejectsNonArchetypes(t *testing.T) {
-	t.Parallel()
-
-	w := &World{world: ecs.NewWorld()}
-	w.RegisterComponent[testutils.ComponentA]()
-	require.Panics(t, func() { w.Contains[int]() })
-	require.Panics(t, func() { w.Contains[struct{ A int }]() })
-	require.Panics(t, func() { w.Contains[struct{ A *testutils.ComponentA }]() })
-
-	entity := w.Contains[struct{ testutils.ComponentA }]().Create()
-	entity.Set(testutils.ComponentA{X: 17})
-	require.Equal(t, testutils.ComponentA{X: 17}, entity.Get[testutils.ComponentA]())
+	// Pointer types and name collisions are rejected.
+	require.Panics(t, func() { w.RegisterComponent[*testutils.ComponentA]() })
+	require.Panics(t, func() { w.RegisterComponent[collidingComponent]() })
 }
 
 type collidingComponent struct{ testutils.ComponentA }
-
-func TestSearch_RejectsComponentNameCollision(t *testing.T) {
-	t.Parallel()
-
-	w := &World{world: ecs.NewWorld()}
-	w.RegisterComponent[testutils.ComponentA]()
-	w.Contains[struct{ testutils.ComponentA }]()
-	require.Panics(t, func() { w.Contains[struct{ collidingComponent }]() })
-
-	_, err := w.archetype[struct{ A collidingComponent }]()
-	require.ErrorIs(t, err, ecs.ErrComponentNotFound)
-	require.ErrorContains(t, err, "cannot resolve component field A")
-	require.ErrorContains(t, err, "is registered with a different type")
-}
-
-func TestSearch_LimitZeroDoesNotVisitEntities(t *testing.T) {
-	t.Parallel()
-	w := newEntityTestWorld(t)
-	w.Create[entityTestArchetype]()
-
-	visits := 0
-	results := w.Contains[entityTestArchetype]().Iter().Filter(func(_ Entity) bool {
-		visits++
-		return true
-	}).Limit(0)
-	_, err := results.Single()
-	require.ErrorIs(t, err, ErrSingleNoResult)
-	assert.Zero(t, visits)
-}

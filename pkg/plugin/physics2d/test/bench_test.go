@@ -3,11 +3,9 @@ package physics2d_test
 import (
 	"fmt"
 	"math"
-	"reflect"
 	"runtime"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
@@ -57,27 +55,6 @@ func benchTickN(w *cardinal.World, n int) {
 	}
 }
 
-// initCardinalECS runs the same step as the shard loop before the first Tick: build ECS schedules
-// and run Init-phase systems. Benchmarks use cardinal.NewWorld directly (not NewTestWorld, which
-// encodes a snapshot on every tick), so they reach Cardinal's embedded *ecs.World here.
-func initCardinalECS(w *cardinal.World) {
-	v := reflect.ValueOf(w).Elem()
-
-	f := v.FieldByName("world")
-	if !f.IsValid() {
-		panic("cardinal.World: missing embedded ecs world field")
-	}
-
-	inner := reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem()
-
-	m := inner.MethodByName("Init")
-	if !m.IsValid() {
-		panic("ecs.World: missing Init method")
-	}
-
-	m.Call(nil)
-}
-
 // ---------------------------------------------------------------------------
 // BenchmarkStep — N dynamic circles falling onto a static floor.
 // Measures broadphase + narrowphase + solver throughput per tick.
@@ -114,17 +91,19 @@ func stepBenchScene(b *testing.B, n, workers int) {
 			return
 		}
 		// Static floor.
-		row := w.Create[spawnArchetype]()
-		row.Set(harnessTag{Role: "floor"})
-		row.Set(physics.Transform2D{Position: physics.Vec2{X: 0, Y: -5}})
-		row.Set(physics.Velocity2D{})
-		row.Set(newRigid(physics.BodyTypeStatic, physics.ColliderShape{
-			ShapeType:    physics.ShapeTypeBox,
-			HalfExtents:  physics.Vec2{X: 200, Y: 1},
-			Friction:     0.5,
-			CategoryBits: 0xFFFF,
-			MaskBits:     0xFFFF,
-		}))
+		spawnBody(
+			w,
+			"floor",
+			physics.Transform2D{Position: physics.Vec2{X: 0, Y: -5}},
+			physics.Velocity2D{},
+			body(physics.BodyTypeStatic, physics.ColliderShape{
+				ShapeType:    physics.ShapeTypeBox,
+				HalfExtents:  physics.Vec2{X: 200, Y: 1},
+				Friction:     0.5,
+				CategoryBits: 0xFFFF,
+				MaskBits:     0xFFFF,
+			}),
+		)
 
 		// Spawn N dynamic circles in a grid above the floor.
 		cols := int(math.Ceil(math.Sqrt(float64(bodyCount))))
@@ -134,23 +113,25 @@ func stepBenchScene(b *testing.B, n, workers int) {
 			x := float64(col)*2.0 - float64(cols)
 			y := float64(rowIdx)*2.0 + 5.0
 
-			r := w.Create[spawnArchetype]()
-			r.Set(harnessTag{Role: "ball"})
-			r.Set(physics.Transform2D{Position: physics.Vec2{X: x, Y: y}})
-			r.Set(physics.Velocity2D{})
-			r.Set(newRigid(physics.BodyTypeDynamic, physics.ColliderShape{
-				ShapeType:    physics.ShapeTypeCircle,
-				Radius:       0.5,
-				Density:      1,
-				Friction:     0.3,
-				Restitution:  0.2,
-				CategoryBits: 0xFFFF,
-				MaskBits:     0xFFFF,
-			}))
+			spawnBody(
+				w,
+				"ball",
+				physics.Transform2D{Position: physics.Vec2{X: x, Y: y}},
+				physics.Velocity2D{},
+				body(physics.BodyTypeDynamic, physics.ColliderShape{
+					ShapeType:    physics.ShapeTypeCircle,
+					Radius:       0.5,
+					Density:      1,
+					Friction:     0.3,
+					Restitution:  0.2,
+					CategoryBits: 0xFFFF,
+					MaskBits:     0xFFFF,
+				}),
+			)
 		}
 	}), cardinal.WithPhase(cardinal.Init))
 
-	initCardinalECS(w)
+	w.Init()
 	// Warm up: let bodies settle a bit.
 	benchTickN(w, 10)
 
@@ -173,7 +154,7 @@ func BenchmarkRaycast(b *testing.B) {
 
 			w.RegisterSystem(gridSpawnSystem(bodyCount), cardinal.WithPhase(cardinal.Init))
 
-			initCardinalECS(w)
+			w.Init()
 			benchTickN(w, 2) // rebuild + settle
 
 			b.ResetTimer()
@@ -205,7 +186,7 @@ func BenchmarkOverlapAABB(b *testing.B) {
 
 			w.RegisterSystem(gridSpawnSystem(bodyCount), cardinal.WithPhase(cardinal.Init))
 
-			initCardinalECS(w)
+			w.Init()
 			benchTickN(w, 2)
 
 			b.ResetTimer()
@@ -237,7 +218,7 @@ func BenchmarkCircleSweep(b *testing.B) {
 
 			w.RegisterSystem(gridSpawnSystem(bodyCount), cardinal.WithPhase(cardinal.Init))
 
-			initCardinalECS(w)
+			w.Init()
 			benchTickN(w, 2)
 
 			b.ResetTimer()
@@ -274,17 +255,19 @@ func gridSpawnSystem(count int) funcSystem {
 			x := float64(col)*spacing - float64(cols)*spacing/2
 			y := float64(rowIdx)*spacing - float64(cols)*spacing/2
 
-			r := w.Create[spawnArchetype]()
-			r.Set(harnessTag{Role: "grid"})
-			r.Set(physics.Transform2D{Position: physics.Vec2{X: x, Y: y}})
-			r.Set(physics.Velocity2D{})
-			r.Set(newRigid(physics.BodyTypeStatic, physics.ColliderShape{
-				ShapeType:    physics.ShapeTypeCircle,
-				Radius:       1.0,
-				Friction:     0.3,
-				CategoryBits: 0xFFFF,
-				MaskBits:     0xFFFF,
-			}))
+			spawnBody(
+				w,
+				"grid",
+				physics.Transform2D{Position: physics.Vec2{X: x, Y: y}},
+				physics.Velocity2D{},
+				body(physics.BodyTypeStatic, physics.ColliderShape{
+					ShapeType:    physics.ShapeTypeCircle,
+					Radius:       1.0,
+					Friction:     0.3,
+					CategoryBits: 0xFFFF,
+					MaskBits:     0xFFFF,
+				}),
+			)
 		}
 	}
 }

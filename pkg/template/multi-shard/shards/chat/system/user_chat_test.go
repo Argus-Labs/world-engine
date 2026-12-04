@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/command"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/component"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/event"
@@ -16,19 +17,19 @@ import (
 func TestUserChatUsesTickTimestamp(t *testing.T) {
 	t.Parallel()
 
-	w := cardinal.NewTestWorld(t, registerChat)
+	w := cardinaltest.NewTestWorld(t, registerChat)
 	w.Tick() // Run the chat tick at a nonzero height.
 
 	// A time unrelated to both the tick height and the wall clock.
 	timestamp := time.Date(2001, time.February, 3, 4, 5, 6, 0, time.UTC)
 
-	w.Command("alice", command.UserChat{ArgusAuthID: "alice", ArgusAuthName: "Alice", Message: "hello"})
+	w.SendCommand("alice", command.UserChat{ArgusAuthID: "alice", ArgusAuthName: "Alice", Message: "hello"})
 	w.World.Tick(timestamp)
 
-	chat, err := w.Contains[system.ChatRow]().Iter().Single()
+	_, _, chat, err := cardinal.Query2(w.Component[component.UserTag](), w.Component[component.Chat]()).Single()
 	require.NoError(t, err)
 
-	stored := chat.Get[component.Chat]()
+	stored := *chat
 	stored.Timestamp = stored.Timestamp.UTC()
 	assert.Equal(t, component.Chat{Message: "hello", Timestamp: timestamp}, stored)
 
@@ -44,8 +45,8 @@ func TestUserChatUsesTickTimestamp(t *testing.T) {
 func TestUserChatDeterministic(t *testing.T) {
 	t.Parallel()
 
-	cardinal.RequireDeterministic(t, registerChat, func(w *cardinal.TestWorld) {
-		w.Command("alice", command.UserChat{ArgusAuthID: "alice", ArgusAuthName: "Alice", Message: "hello"})
+	cardinaltest.RequireDeterministic(t, registerChat, func(w *cardinaltest.TestWorld) {
+		w.SendCommand("alice", command.UserChat{ArgusAuthID: "alice", ArgusAuthName: "Alice", Message: "hello"})
 		w.Tick()
 	})
 }

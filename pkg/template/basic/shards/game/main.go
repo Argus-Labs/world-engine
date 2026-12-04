@@ -26,8 +26,9 @@ func main() {
 	w.RegisterComponent[component.Gravestone]()
 
 	w.RegisterCommand[system.CreatePlayerCommand]()
-	w.RegisterCommand[system.AttackPlayerCommand]()
+	w.RegisterCommand[system.AttackPlayerCommand](cardinal.FromPlayers)
 	w.RegisterCommand[system.CallExternalCommand]()
+	w.RegisterRemoteCommand[system.CreatePlayerCommand](otherworld.Matchmaking())
 
 	w.RegisterEvent[event.NewPlayer]()
 	w.RegisterEvent[event.PlayerDeath]()
@@ -35,12 +36,11 @@ func main() {
 	w.RegisterSystemEvent[systemevent.PlayerDeath]()
 
 	w.RegisterSystem(&system.PlayerSpawnerSystem{}, cardinal.WithPhase(cardinal.Init))
-
 	w.RegisterSystem(&system.CreatePlayerSystem{})
 	w.RegisterSystem(&system.RegenSystem{})
 	w.RegisterSystem(&system.AttackPlayerSystem{})
 	w.RegisterSystem(&system.GraveyardSystem{})
-	w.RegisterSystem(&system.CallExternalSystem{MatchmakingWorld: otherworld.Matchmaking()})
+	w.RegisterSystem(&system.CallExternalSystem{})
 
 	w.StartGame()
 }

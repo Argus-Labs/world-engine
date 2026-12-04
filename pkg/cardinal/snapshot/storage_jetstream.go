@@ -3,7 +3,6 @@ package snapshot
 import (
 	"context"
 	"fmt"
-	"io"
 	"math"
 
 	"github.com/argus-labs/world-engine/pkg/micro"
@@ -92,21 +91,13 @@ func (j *JetStreamStorage) Store(ctx context.Context, _ uint64, data []byte) err
 
 // Load reads the stored snapshot bytes.
 func (j *JetStreamStorage) Load(ctx context.Context) ([]byte, error) {
-	object, err := j.os.Get(ctx, defaultObjectName)
+	data, err := j.os.GetBytes(ctx, defaultObjectName)
 	if err != nil {
 		if eris.Is(err, jetstream.ErrObjectNotFound) {
 			return nil, eris.Wrap(ErrSnapshotNotFound, "no snapshot exists")
 		}
 
 		return nil, eris.Wrap(err, "failed to get snapshot from ObjectStore")
-	}
-	defer func() {
-		_ = object.Close()
-	}()
-
-	data, err := io.ReadAll(object)
-	if err != nil {
-		return nil, eris.Wrap(err, "failed to read from object")
 	}
 
 	return data, nil

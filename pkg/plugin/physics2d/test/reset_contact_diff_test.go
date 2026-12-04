@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	physics "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
 	"github.com/stretchr/testify/require"
 )
@@ -11,7 +12,7 @@ import (
 // resetDiffScene holds the floor, sensor, falling ball, and optional second target box used to
 // exercise the post-Reset synthetic contact/trigger diff.
 type resetDiffScene struct {
-	w      *cardinal.TestWorld
+	w      *cardinaltest.TestWorld
 	p      *physics.Plugin
 	floor  cardinal.EntityID
 	sensor cardinal.EntityID
@@ -24,24 +25,18 @@ func newResetDiffScene(t *testing.T, withNewBox bool) *resetDiffScene {
 
 	sc := &resetDiffScene{}
 
-	sc.w = cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	sc.w = cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		physics.RegisterComponents(w)
 		w.RegisterComponent[harnessTag]()
 
 		// Register scene spawner before the plugin so Init's FullRebuildFromECS sees all bodies.
 		w.RegisterSystem(funcSystem(func(w *cardinal.World) {
 			spawn := func(role string, pos physics.Vec2, pb physics.PhysicsBody2D) cardinal.EntityID {
-				row := w.Create[spawnArchetype]()
-				row.Set(harnessTag{Role: role})
-				row.Set(physics.Transform2D{Position: pos})
-				row.Set(physics.Velocity2D{})
-				row.Set(pb)
-
-				return row.ID()
+				return spawnBody(w, role, physics.Transform2D{Position: pos}, physics.Velocity2D{}, pb)
 			}
 
 			sc.floor = spawn("floor", physics.Vec2{X: 0, Y: -0.25},
-				newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+				body(physics.BodyTypeStatic, physics.ColliderShape{
 					ShapeType:    physics.ShapeTypeBox,
 					HalfExtents:  physics.Vec2{X: 20, Y: 0.25},
 					Friction:     0.6,
@@ -49,7 +44,7 @@ func newResetDiffScene(t *testing.T, withNewBox bool) *resetDiffScene {
 					MaskBits:     0xFFFF,
 				}))
 			sc.ball = spawn("ball", physics.Vec2{X: 0, Y: 5.2},
-				newRigid(physics.BodyTypeDynamic, physics.ColliderShape{
+				body(physics.BodyTypeDynamic, physics.ColliderShape{
 					ShapeType:    physics.ShapeTypeCircle,
 					Radius:       0.4,
 					Friction:     0.3,
@@ -59,7 +54,7 @@ func newResetDiffScene(t *testing.T, withNewBox bool) *resetDiffScene {
 					MaskBits:     0xFFFF,
 				}))
 			sc.sensor = spawn("sensor", physics.Vec2{X: 0, Y: 2},
-				newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+				body(physics.BodyTypeStatic, physics.ColliderShape{
 					ShapeType:    physics.ShapeTypeCircle,
 					Radius:       2.5,
 					IsSensor:     true,
@@ -69,7 +64,7 @@ func newResetDiffScene(t *testing.T, withNewBox bool) *resetDiffScene {
 
 			if withNewBox {
 				sc.newBox = spawn("new_box", physics.Vec2{X: 5, Y: 1},
-					newRigid(physics.BodyTypeStatic, physics.ColliderShape{
+					body(physics.BodyTypeStatic, physics.ColliderShape{
 						ShapeType:    physics.ShapeTypeBox,
 						HalfExtents:  physics.Vec2{X: 0.5, Y: 0.5},
 						Friction:     0.5,
@@ -148,11 +143,11 @@ func TestResetContactDiff_StalePairsEmitSyntheticEnds(t *testing.T) {
 	pre := sc.stepAndCount(140)
 	require.Positive(t, pre.triggerBeginBallSensor, "ball should enter sensor before reset")
 	require.Positive(t, pre.contactBeginBallFloor, "ball should hit floor before reset")
-	require.Less(t, sc.w.Entity(sc.ball).Get[physics.Transform2D]().Position.Y, 2.0,
+	require.Less(t, sc.w.Component[physics.Transform2D]().MustGet(sc.ball).Position.Y, 2.0,
 		"ball should rest near floor before reset")
 
 	// Crash 1: teleport ball back to spawn height and discard Box2D state.
-	sc.w.Entity(sc.ball).Set(physics.Transform2D{Position: physics.Vec2{X: 0, Y: 5.2}})
+	sc.w.Component[physics.Transform2D]().Set(sc.ball, physics.Transform2D{Position: physics.Vec2{X: 0, Y: 5.2}})
 	sc.p.Reset()
 	require.Nil(t, sc.p.Engine(), "Engine() must be nil right after Reset")
 
@@ -166,7 +161,7 @@ func TestResetContactDiff_StalePairsEmitSyntheticEnds(t *testing.T) {
 	post := sc.stepAndCount(140)
 	require.Positive(t, post.triggerBeginBallSensor, "ball should emit TriggerBegin again after reset")
 	require.Positive(t, post.contactBeginBallFloor, "ball should emit ContactBegin again after reset")
-	require.Less(t, sc.w.Entity(sc.ball).Get[physics.Transform2D]().Position.Y, 2.0,
+	require.Less(t, sc.w.Component[physics.Transform2D]().MustGet(sc.ball).Position.Y, 2.0,
 		"ball ECS Y should reflect second landing via writeback")
 }
 
@@ -185,7 +180,7 @@ func TestResetContactDiff_StaleAndNewOverlapEmitEndsAndBegin(t *testing.T) {
 	require.Positive(t, pre.contactBeginBallFloor, "ball should hit floor before reset")
 
 	// Crash 2: move ball onto newBox (away from floor and sensor) and reset Box2D.
-	sc.w.Entity(sc.ball).Set(physics.Transform2D{Position: physics.Vec2{X: 5, Y: 1.3}})
+	sc.w.Component[physics.Transform2D]().Set(sc.ball, physics.Transform2D{Position: physics.Vec2{X: 5, Y: 1.3}})
 	sc.p.Reset()
 
 	// Rebuild tick + diff tick emit both stale Ends and the new ContactBegin.

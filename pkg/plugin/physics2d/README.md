@@ -21,21 +21,22 @@ w.RegisterPlugin(physics)
 w.StartGame()
 ```
 
-`RegisterPlugin` registers the physics components and the plugin's `Init` and `PreUpdate`
-systems. Systems in one phase run in registration order, so a game system that must run
-**before** the plugin's (for example an `Init` spawner whose bodies the first rebuild should
-see) is registered before `RegisterPlugin`. That order needs no extra step for components: a
-system resolves its archetypes on its first `Contains`, `Exact`, or `Create` call inside `Run`,
-not when it is registered, and every `Register*` call panics once the world has started.
+`RegisterPlugin` registers the physics components, the four contact/trigger system events,
+and the plugin's `Init` and `PreUpdate` systems. Systems in one phase run in registration
+order, so a game system that must run **before** the plugin's (for example an `Init` spawner
+whose bodies the first rebuild should see) is registered before `RegisterPlugin`.
+`RegisterSystem` binds a system's component handles when it is registered, so call
+`physics2d.RegisterComponents(w)` first; `RegisterPlugin` registering them again is a no-op,
+and every `Register*` call panics once the world has started.
 
 ```go
+physics2d.RegisterComponents(w)
 w.RegisterSystem(&spawnBodiesSystem{}, cardinal.WithPhase(cardinal.Init))
 w.RegisterPlugin(physics)
 ```
 
-Only code that creates physics entities before `RegisterPlugin` runs (a test harness seeding
-a scene) needs the components earlier. Call `physics2d.RegisterComponents(w)` first;
-`RegisterPlugin` registering them again is a no-op.
+A system registered after `RegisterPlugin` (an `Update` system reading positions or contact
+events) needs no extra step.
 
 Keep the `*physics2d.Plugin` value: queries, `Engine`, and `Reset` are
 methods on it. All simulation state belongs to that instance — the package
@@ -66,22 +67,21 @@ import (
     "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
 )
 
-type ballRow struct {
-    Transform physics2d.Transform2D
-    Velocity  physics2d.Velocity2D
-    Body      physics2d.PhysicsBody2D
+// RegisterSystem binds the exported handle fields.
+type spawnBallSystem struct {
+    Transforms cardinal.Component[physics2d.Transform2D]
+    Velocities cardinal.Component[physics2d.Velocity2D]
+    Bodies     cardinal.Component[physics2d.PhysicsBody2D]
 }
 
-type spawnBallSystem struct{}
-
-func (*spawnBallSystem) Run(w *cardinal.World) {
-    ball := w.Create[ballRow]()
-    ball.Set(physics2d.Transform2D{
+func (s *spawnBallSystem) Run(w *cardinal.World) {
+    ball := w.Create()
+    s.Transforms.Set(ball, physics2d.Transform2D{
         Position: physics2d.Vec2{X: 0, Y: 10},
         Rotation: 0,
     })
-    ball.Set(physics2d.Velocity2D{})
-    ball.Set(physics2d.NewPhysicsBody2D(
+    s.Velocities.Set(ball, physics2d.Velocity2D{})
+    s.Bodies.Set(ball, physics2d.NewPhysicsBody2D(
         physics2d.BodyTypeDynamic,
         physics2d.ColliderShape{
             ShapeType:    physics2d.ShapeTypeCircle,
@@ -98,11 +98,13 @@ func (*spawnBallSystem) Run(w *cardinal.World) {
 
 ### Example: a static box (world geometry)
 
+Inside the same kind of system:
+
 ```go
-floor := w.Create[ballRow]()
-floor.Set(physics2d.Transform2D{Position: physics2d.Vec2{X: 0, Y: 0}})
-floor.Set(physics2d.Velocity2D{})
-floor.Set(physics2d.NewPhysicsBody2D(
+floor := w.Create()
+s.Transforms.Set(floor, physics2d.Transform2D{Position: physics2d.Vec2{X: 0, Y: 0}})
+s.Velocities.Set(floor, physics2d.Velocity2D{})
+s.Bodies.Set(floor, physics2d.NewPhysicsBody2D(
     physics2d.BodyTypeStatic,
     physics2d.ColliderShape{
         ShapeType:    physics2d.ShapeTypeBox,
@@ -123,23 +125,20 @@ floor.Set(physics2d.NewPhysicsBody2D(
 
 ### Compound colliders
 
-`PhysicsBody2D.Shapes` is an `immutable.Slice` — each entry is a child fixture
-with its own `LocalOffset`, `LocalRotation`, material, and filter. Shape
-identity is by index (slot `i` in `Shapes` ↔ fixture slot `i`), so don't
-reorder shapes after creation if you care about per-shape references in
-contact events.
+`PhysicsBody2D.Shapes` is a plain Go slice (`[]ColliderShape`) — each entry is a
+child fixture with its own `LocalOffset`, `LocalRotation`, material, and filter.
+Shape identity is by index (slot `i` in `Shapes` ↔ fixture slot `i`), so don't
+reorder shapes after creation if you care about per-shape references in contact
+events.
 
-Read it with `Len`, `At`, and `All`; edit it in place with `Set`, `Append`,
-`Delete` and friends, then `Set` the component. An edit changes only your copy,
-so the component is untouched until that `Set` — see
-[`immutable.Slice`](../../immutable/slice.go).
+Edit `Shapes` in place through the `*PhysicsBody2D` the component handle returns;
+no `Set` call is needed, and the next `PreUpdate` reconcile applies the change.
+Never share one backing slice (`Shapes` or a shape's `ChainPoints`) between two
+entities; `NewPhysicsBody2D` deep-copies the shapes it is given.
 
 ```go
-pb := entity.Get[physics2d.PhysicsBody2D]()
-sh := pb.Shapes.At(0)
-sh.Friction = 0.9
-pb.Shapes.Set(0, sh)
-entity.Set(pb)
+pb := bodies.MustGet(eid)
+pb.Shapes[0].Friction = 0.9
 ```
 
 ### Polygon vertices
@@ -167,9 +166,7 @@ Past `MaxPolygonVertices`, `WithVertices` returns a shape that fails `Validate`
 (`vertex_count: must be between 0 and 8`) rather than truncating or panicking —
 an over-long polygon is a bad asset, and the reconciler refuses the fixture the
 same way it refuses any other bad geometry. `PolygonVertices()` reads back the
-live prefix. A chain has no such bound, so
-`ChainPoints` is an `immutable.Slice[Vec2]`; build one with
-`immutable.SliceOf(pts...)`.
+live prefix. A chain has no such bound, so `ChainPoints` is a plain `[]Vec2`.
 
 ## Built-in queries
 
@@ -250,7 +247,7 @@ func ContainsPoint(physics *physics2d.Plugin, id cardinal.EntityID, p box2d.Vec2
 ### Userdata encoding
 
 The plugin stuffs identity into Box2D userdata (see
-[internal/create.go](internal/create.go)):
+[create.go](create.go)):
 
 - **Body userdata** = the full 64-bit entity ID: `cardinal.EntityID(w.BodyUserData(bodyID))`.
   Do not narrow it to `uint32`, which drops the generation.
@@ -313,7 +310,20 @@ func OverlapAll(physics *physics2d.Plugin, minX, minY, maxX, maxY float64) []car
 
 Contacts and triggers flow through Cardinal's system-event bus. Each tick, the
 plugin's pipeline system emits `ContactBeginEvent`, `ContactEndEvent`,
-`TriggerBeginEvent`, and `TriggerEndEvent` directly via `World.EmitSystemEvent`
-(read them in `Update` or `PostUpdate` systems with `World.SystemEvents`). The
-events carry both entity IDs and both shape indices, so you can look up the
-exact `ColliderShape` that produced the contact.
+`TriggerBeginEvent`, and `TriggerEndEvent`. Read them in an `Update` or
+`PostUpdate` system through a `cardinal.SystemEvent[T]` handle (an exported
+field `RegisterSystem` binds, or `World.SystemEvent[T]()`). The events carry both
+entity IDs and both shape indices, so you can look up the exact `ColliderShape`
+that produced the contact.
+
+```go
+type scoreSystem struct {
+    ContactBegin cardinal.SystemEvent[physics2d.ContactBeginEvent]
+}
+
+func (s *scoreSystem) Run(w *cardinal.World) {
+    for e := range s.ContactBegin.All() {
+        _ = e.EntityA // ...
+    }
+}
+```

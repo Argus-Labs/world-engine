@@ -50,7 +50,7 @@ func TestEncodeMetadata(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := Encode(tc.tick, tc.ts, testWorldState())
+			got, err := Encode(tc.tick, tc.ts, testWorldState(), nil)
 			require.NoError(t, err)
 			snap, err := Decode(got)
 			require.NoError(t, err)
@@ -69,7 +69,7 @@ func TestEncodeDecodeRoundTrip(t *testing.T) {
 
 	ts := time.Unix(1_700_000_000, 42).UTC()
 
-	data, err := Encode(11, ts, testWorldState())
+	data, err := Encode(11, ts, testWorldState(), nil)
 	require.NoError(t, err)
 
 	snap, err := Decode(data)

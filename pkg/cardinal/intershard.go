@@ -2,10 +2,11 @@ package cardinal
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 	"sync"
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/command"
 	"github.com/argus-labs/world-engine/pkg/micro"
 	"github.com/argus-labs/world-engine/pkg/telemetry/trace"
 	iscv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/isc/v1"
@@ -16,6 +17,79 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// RemoteCommand is a typed, world-bound handle for sending command type T to another shard.
+// Obtain one from World.RegisterRemoteCommand or World.RemoteCommand, or declare a
+// RemoteCommand[T] field on a System struct to have it auto-wired at RegisterSystem.
+//
+// Validation and wire-name resolution happen once at registration time instead of on every send.
+type RemoteCommand[T any] struct {
+	world   *World
+	to      OtherWorld
+	address *micro.ServiceAddress
+	name    string
+	typ     reflect.Type
+}
+
+type remoteCommandMeta struct {
+	to        OtherWorld
+	address   *micro.ServiceAddress
+	name      string
+	ambiguous bool
+}
+
+// Name returns the command's registered wire name.
+func (r RemoteCommand[T]) Name() string {
+	if r.world == nil {
+		panicZeroHandle[T]("RemoteCommand")
+	}
+
+	return r.name
+}
+
+// To returns the target shard address bound to this handle.
+func (r RemoteCommand[T]) To() OtherWorld {
+	if r.world == nil {
+		panicZeroHandle[T]("RemoteCommand")
+	}
+
+	return r.to
+}
+
+// Send encodes cmd with MessagePack and enqueues it for delivery to the target shard at end of
+// tick. Subsequent mutations to slices or maps in cmd cannot affect the wire payload.
+func (r RemoteCommand[T]) Send(cmd T) {
+	if r.world == nil {
+		panicZeroHandle[T]("RemoteCommand")
+	}
+
+	data, err := serializeValue(cmd)
+	if err != nil {
+		panic(fmt.Sprintf("encode %s: %v", r.name, err))
+	}
+
+	r.world.events.enqueue(eventRecord{
+		kind: eventKindInterShardCommand,
+		payload: encodedEventPayload{
+			name:    r.name,
+			data:    data,
+			typ:     r.typ,
+			address: r.address,
+		},
+	})
+}
+
+func (r RemoteCommand[T]) bindFromWorld(w *World, tag string) any {
+	rejectHandleTag(tag)
+
+	if r.world != nil {
+		requireSameWorld(r.world == w)
+
+		return nil
+	}
+
+	return w.RemoteCommand[T]()
+}
 
 const interShardSendTimeout = 10 * time.Second
 
@@ -34,7 +108,7 @@ const interShardSendTimeout = 10 * time.Second
 type interShard struct {
 	address *micro.ServiceAddress
 	client  *micro.Client
-	inbox   *command.Manager // Shared with client commands
+	inbox   *commandManager // Shared with client commands
 	log     zerolog.Logger
 	queued  []queuedCommand
 
@@ -57,7 +131,7 @@ type queuedCommand struct {
 }
 
 func newInterShard(
-	address *micro.ServiceAddress, client *micro.Client, inbox *command.Manager, log zerolog.Logger,
+	address *micro.ServiceAddress, client *micro.Client, inbox *commandManager, log zerolog.Logger,
 ) *interShard {
 	return &interShard{
 		address: address,
@@ -79,7 +153,8 @@ func (s *interShard) start(svc *micro.Service, commands map[string]struct{}) err
 }
 
 // handle receives one command from another shard. The ack it returns means the command was queued,
-// not that a tick has processed it.
+// not that a tick has processed it; a queued command runs before the shard stops, unless it
+// crashes. A shard that is shutting down acknowledges nothing.
 func (s *interShard) handle(ctx context.Context, cmd micro.Command) error {
 	if err := ctx.Err(); err != nil {
 		return status.Error(codes.Canceled, eris.Wrap(err, "context cancelled").Error())
@@ -88,7 +163,11 @@ func (s *interShard) handle(ctx context.Context, cmd micro.Command) error {
 	oteltrace.SpanFromContext(ctx).SetAttributes(attrCommandName.String(cmd.Name))
 
 	received := &iscv1.Command{Name: cmd.Name, Address: s.address, Payload: cmd.Payload}
-	if err := s.inbox.Enqueue(ctx, received, command.ShardSender(cmd.From)); err != nil {
+	if err := s.inbox.enqueue(ctx, received, shardSender(cmd.From)); err != nil {
+		if eris.Is(err, errCommandsClosed) {
+			return status.Error(codes.Unavailable, err.Error())
+		}
+
 		return status.Error(codes.InvalidArgument, eris.Wrap(err, "failed to enqueue command").Error())
 	}
 
@@ -195,4 +274,127 @@ func (s *interShard) stop(ctx context.Context) {
 	case <-ctx.Done():
 		s.log.Error().Msg("inter-shard commands not sent before the shutdown deadline")
 	}
+}
+
+// OtherWorld is a type that represents the address of an external service.
+type OtherWorld struct {
+	Project string
+	ShardID string
+}
+
+// -------------------------------------------------------------------------------------------------
+// Registration
+// -------------------------------------------------------------------------------------------------
+
+// RegisterRemoteCommand registers an outgoing inter-shard command type T addressed to shard to and
+// returns its typed RemoteCommand[T] handle. Type validation and wire-name resolution happen once
+// here instead of on every Send call. When T is registered for a single destination shard,
+// RemoteCommand[T] fields on System structs are auto-wired at RegisterSystem.
+func (w *World) RegisterRemoteCommand[T any](to OtherWorld) RemoteCommand[T] {
+	if w.started {
+		panic(ErrWorldStarted)
+	}
+
+	if to.ShardID == "" {
+		panic(eris.Errorf("failed to register remote command %T: target ShardID cannot be empty", *new(T)))
+	}
+
+	name, err := typeName[T]()
+	if err != nil {
+		panic(eris.Wrapf(err, "failed to register remote command %T", *new(T)))
+	}
+
+	typ := reflect.TypeFor[T]()
+	if err := validateType(typ); err != nil {
+		panic(eris.Wrapf(err, "failed to register remote command %s", name))
+	}
+
+	registerCodec[T]()
+
+	address := micro.GetAddress(to.Project, to.ShardID)
+
+	if w.remoteCommands == nil {
+		w.remoteCommands = make(map[reflect.Type]remoteCommandMeta)
+	}
+
+	if existing, exists := w.remoteCommands[typ]; exists {
+		if existing.to != to {
+			existing.ambiguous = true
+			w.remoteCommands[typ] = existing
+		}
+	} else {
+		w.remoteCommands[typ] = remoteCommandMeta{
+			to:      to,
+			address: address,
+			name:    name,
+		}
+	}
+
+	return RemoteCommand[T]{
+		world:   w,
+		to:      to,
+		address: address,
+		name:    name,
+		typ:     typ,
+	}
+}
+
+// RemoteCommand returns the typed handle for an outgoing inter-shard command type T registered
+// with RegisterRemoteCommand. It panics if T was not registered or if T was registered for more
+// than one destination shard (in which case pass the explicit handle returned by
+// RegisterRemoteCommand).
+func (w *World) RemoteCommand[T any]() RemoteCommand[T] {
+	typ := reflect.TypeFor[T]()
+
+	meta, ok := w.remoteCommands[typ]
+	if !ok {
+		panic(eris.Errorf("remote command %T is not registered; call RegisterRemoteCommand before StartGame", *new(T)))
+	}
+
+	if meta.ambiguous {
+		panic(eris.Errorf(
+			"remote command %T is registered for multiple destination shards; "+
+				"pass the handle returned by RegisterRemoteCommand explicitly",
+			*new(T),
+		))
+	}
+
+	return RemoteCommand[T]{
+		world:   w,
+		to:      meta.to,
+		address: meta.address,
+		name:    meta.name,
+		typ:     typ,
+	}
+}
+
+// SendToShard sends cmd to another shard, addressed by to. cmd is eagerly encoded with MessagePack
+// at this call site so subsequent mutations to slices or maps in cmd cannot affect the wire payload
+// and unencodable payloads fail immediately.
+func (w *World) SendToShard(to OtherWorld, cmd any) {
+	name, err := valueName(cmd)
+	if err != nil {
+		panic(eris.Wrapf(err, "SendToShard: invalid command %T", cmd))
+	}
+
+	if to.ShardID == "" {
+		w.Logger().Error().Str("command", name).Msg("SendToShard: empty target shard address, dropping command")
+		return
+	}
+
+	data, err := serializeValue(cmd)
+	if err != nil {
+		panic(fmt.Sprintf("encode %s: %v", name, err))
+	}
+
+	serviceAddress := micro.GetAddress(to.Project, to.ShardID)
+	w.events.enqueue(eventRecord{
+		kind: eventKindInterShardCommand,
+		payload: encodedEventPayload{
+			name:    name,
+			data:    data,
+			typ:     reflect.TypeOf(cmd),
+			address: serviceAddress,
+		},
+	})
 }

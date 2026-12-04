@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	physics "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
 )
 
@@ -18,11 +19,34 @@ type harnessTag struct {
 
 func (harnessTag) Name() string { return "physics2d_e2e_harness_tag" }
 
-type spawnArchetype struct {
-	Tag harnessTag
-	T   physics.Transform2D
-	V   physics.Velocity2D
-	PB  physics.PhysicsBody2D
+// spawnBody creates one physics entity tagged with role and returns its ID. It looks the handles up
+// on w, so it works from any system or from the test after the plugin is registered.
+func spawnBody(
+	w *cardinal.World,
+	role string,
+	t physics.Transform2D,
+	v physics.Velocity2D,
+	pb physics.PhysicsBody2D,
+) cardinal.EntityID {
+	id := w.Create()
+	w.Component[harnessTag]().Set(id, harnessTag{Role: role})
+	w.Component[physics.Transform2D]().Set(id, t)
+	w.Component[physics.Velocity2D]().Set(id, v)
+	w.Component[physics.PhysicsBody2D]().Set(id, pb)
+
+	return id
+}
+
+// spawnedBodies matches exactly the entities spawnBody creates.
+func spawnedBodies(
+	w *cardinal.World,
+) cardinal.QuadQuery[harnessTag, physics.Transform2D, physics.Velocity2D, physics.PhysicsBody2D] {
+	return cardinal.Query4(
+		w.Component[harnessTag](),
+		w.Component[physics.Transform2D](),
+		w.Component[physics.Velocity2D](),
+		w.Component[physics.PhysicsBody2D](),
+	).Exact()
 }
 
 // makeWorld creates a Cardinal TestWorld at 60 Hz with the physics plugin registered (serial
@@ -31,7 +55,7 @@ func makeWorld(
 	t *testing.T,
 	gravity physics.Vec2,
 	setup func(w *cardinal.World, p *physics.Plugin),
-) (*cardinal.TestWorld, *physics.Plugin) {
+) (*cardinaltest.TestWorld, *physics.Plugin) {
 	t.Helper()
 	return makeWorldWorkers(t, gravity, 0, setup)
 }
@@ -42,12 +66,12 @@ func makeWorldWorkers(
 	gravity physics.Vec2,
 	workers int,
 	setup func(w *cardinal.World, p *physics.Plugin),
-) (*cardinal.TestWorld, *physics.Plugin) {
+) (*cardinaltest.TestWorld, *physics.Plugin) {
 	t.Helper()
 
 	var p *physics.Plugin
 
-	tw := cardinal.NewTestWorld(t, func(w *cardinal.World) {
+	tw := cardinaltest.NewTestWorld(t, func(w *cardinal.World) {
 		w.RegisterComponent[harnessTag]()
 
 		p = physics.NewPlugin(physics.Config{
@@ -65,12 +89,7 @@ func makeWorldWorkers(
 	return tw, p
 }
 
-// newRigid returns a PhysicsBody2D with Active/Awake/SleepingAllowed true and GravityScale 1.
-func newRigid(bodyType physics.BodyType, shapes ...physics.ColliderShape) physics.PhysicsBody2D {
-	return physics.NewPhysicsBody2D(bodyType, shapes...)
-}
-
-// newRigidNoGravity is like newRigid with GravityScale 0.
+// newRigidNoGravity is like body with GravityScale 0.
 func newRigidNoGravity(bodyType physics.BodyType, shapes ...physics.ColliderShape) physics.PhysicsBody2D {
 	r := physics.NewPhysicsBody2D(bodyType, shapes...)
 	r.GravityScale = 0
@@ -78,7 +97,7 @@ func newRigidNoGravity(bodyType physics.BodyType, shapes ...physics.ColliderShap
 	return r
 }
 
-func tickN(t *testing.T, w *cardinal.TestWorld, n int) {
+func tickN(t *testing.T, w *cardinaltest.TestWorld, n int) {
 	t.Helper()
 
 	for i := range n {

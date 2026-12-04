@@ -7,9 +7,6 @@ import (
 	"connectrpc.com/connect"
 	"github.com/rotisserie/eris"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/ecs"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/introspect"
-	"github.com/argus-labs/world-engine/pkg/cardinal/internal/schema"
 	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
@@ -20,7 +17,7 @@ import (
 type debugModule struct {
 	world   *World
 	control *tickControl
-	catalog *introspect.Catalog
+	catalog *introspectCatalog
 	// snapshot is the newest encoded snapshot, stored as the bytes the tick already produced.
 	// Decoding happens in GetState, so an enabled debug service costs the tick nothing.
 	snapshot atomic.Pointer[[]byte]
@@ -33,7 +30,7 @@ func newDebugModule(world *World) *debugModule {
 	return &debugModule{
 		world:   world,
 		control: newTickControl(),
-		catalog: introspect.NewCatalog(),
+		catalog: newIntrospectCatalog(),
 	}
 }
 
@@ -53,12 +50,12 @@ func (d *debugModule) publishState(data []byte) {
 // -------------------------------------------------------------------------------------------------
 
 // register adds a world type to introspection. It is a no-op when debug is disabled.
-func (d *debugModule) register(kind introspect.Kind, value schema.Serializable) error {
+func (d *debugModule) register(kind introspectKind, name string, value any) error {
 	if d == nil {
 		return nil
 	}
 
-	if err := d.catalog.Register(kind, value); err != nil {
+	if err := d.catalog.register(kind, name, value); err != nil {
 		return eris.Wrap(err, "failed to register introspection type")
 	}
 
@@ -71,7 +68,7 @@ func (d *debugModule) finalizeCatalog() error {
 		return nil
 	}
 
-	if err := d.catalog.Finalize(); err != nil {
+	if err := d.catalog.finalize(); err != nil {
 		return eris.Wrap(err, "failed to finalize introspection catalog")
 	}
 
@@ -84,9 +81,9 @@ func (d *debugModule) Introspect(
 	_ *connect.Request[cardinalv1.IntrospectRequest],
 ) (*connect.Response[cardinalv1.IntrospectResponse], error) {
 	return connect.NewResponse(&cardinalv1.IntrospectResponse{
-		Commands:   d.catalog.Commands(),
-		Components: d.catalog.Components(),
-		Events:     d.catalog.Events(),
+		Commands:   d.catalog.commands(),
+		Components: d.catalog.components(),
+		Events:     d.catalog.events(),
 		TickRateHz: d.world.options.TickRate,
 		Schedules:  d.buildSchedules(),
 	}), nil
@@ -94,24 +91,22 @@ func (d *debugModule) Introspect(
 
 // buildSchedules converts the ECS system lists to proto messages.
 func (d *debugModule) buildSchedules() []*cardinalv1.SystemSchedule {
-	ecsSchedules := d.world.world.Schedules()
-
-	schedules := make([]*cardinalv1.SystemSchedule, 0, len(ecsSchedules))
-	for _, s := range ecsSchedules {
-		if len(s.Systems) == 0 {
+	schedules := make([]*cardinalv1.SystemSchedule, 0, len(d.world.systems))
+	for phase, systems := range d.world.systems {
+		if len(systems) == 0 {
 			continue
 		}
 
-		nodes := make([]*cardinalv1.SystemNode, len(s.Systems))
-		for i, sys := range s.Systems {
+		nodes := make([]*cardinalv1.SystemNode, len(systems))
+		for i, sys := range systems {
 			nodes[i] = &cardinalv1.SystemNode{
-				Id:   uint32(sys.ID), //nolint:gosec // bounded by system count
-				Name: sys.Name,
+				Id:   uint32(i),
+				Name: sys.name,
 			}
 		}
 
 		schedules = append(schedules, &cardinalv1.SystemSchedule{
-			Hook:    phaseToProto(s.Phase),
+			Hook:    phaseToProto(Phase(phase)),
 			Systems: nodes,
 		})
 	}
@@ -120,7 +115,7 @@ func (d *debugModule) buildSchedules() []*cardinalv1.SystemSchedule {
 }
 
 // phaseToProto maps a phase to the debug protocol's SystemHook enum, which keeps its wire name.
-func phaseToProto(phase ecs.Phase) cardinalv1.SystemHook {
+func phaseToProto(phase Phase) cardinalv1.SystemHook {
 	mapping := [4]cardinalv1.SystemHook{
 		cardinalv1.SystemHook_SYSTEM_HOOK_PRE_UPDATE,
 		cardinalv1.SystemHook_SYSTEM_HOOK_UPDATE,
@@ -166,21 +161,12 @@ func (d *debugModule) Pause(
 		return nil, connect.NewError(connect.CodeFailedPrecondition, eris.New("world is already paused"))
 	}
 
-	replyCh := make(chan uint64, 1)
-	select {
-	case d.control.pauseCh <- replyCh:
-	case <-ctx.Done():
-		return nil, connect.NewError(connect.CodeCanceled, ctx.Err())
+	tickHeight, err := requestTickLoop(ctx, d.control.pauseCh)
+	if err != nil {
+		return nil, err
 	}
 
-	select {
-	case tickHeight := <-replyCh:
-		return connect.NewResponse(&cardinalv1.PauseResponse{
-			TickHeight: tickHeight,
-		}), nil
-	case <-ctx.Done():
-		return nil, connect.NewError(connect.CodeCanceled, ctx.Err())
-	}
+	return connect.NewResponse(&cardinalv1.PauseResponse{TickHeight: tickHeight}), nil
 }
 
 // Resume continues tick execution after a pause.
@@ -210,26 +196,12 @@ func (d *debugModule) Step(
 		return nil, connect.NewError(connect.CodeFailedPrecondition, eris.New("world must be paused to step"))
 	}
 
-	replyCh := make(chan uint64, 1)
-	select {
-	case d.control.stepCh <- replyCh:
-	case <-ctx.Done():
-		return nil, connect.NewError(connect.CodeCanceled, ctx.Err())
+	tickHeight, err := requestTickLoop(ctx, d.control.stepCh)
+	if err != nil {
+		return nil, err
 	}
 
-	select {
-	case tickHeight, ok := <-replyCh:
-		if !ok {
-			return nil, connect.NewError(connect.CodeFailedPrecondition,
-				eris.New("world is no longer paused"))
-		}
-
-		return connect.NewResponse(&cardinalv1.StepResponse{
-			TickHeight: tickHeight,
-		}), nil
-	case <-ctx.Done():
-		return nil, connect.NewError(connect.CodeCanceled, ctx.Err())
-	}
+	return connect.NewResponse(&cardinalv1.StepResponse{TickHeight: tickHeight}), nil
 }
 
 // Reset restores the world to its initial state (before tick 0).
@@ -241,23 +213,34 @@ func (d *debugModule) Reset(
 		return nil, connect.NewError(connect.CodeFailedPrecondition, eris.New("world must be paused to reset"))
 	}
 
-	replyCh := make(chan struct{}, 1)
+	if _, err := requestTickLoop(ctx, d.control.resetCh); err != nil {
+		return nil, err
+	}
+
+	return connect.NewResponse(&cardinalv1.ResetResponse{}), nil
+}
+
+// requestTickLoop hands the tick loop a reply channel on requests and waits for its reply. The loop
+// closes the reply channel instead of replying when the world was resumed before it got the request.
+func requestTickLoop[R any](ctx context.Context, requests chan<- chan R) (R, error) {
+	var zero R
+
+	reply := make(chan R, 1)
 	select {
-	case d.control.resetCh <- replyCh:
+	case requests <- reply:
 	case <-ctx.Done():
-		return nil, connect.NewError(connect.CodeCanceled, ctx.Err())
+		return zero, connect.NewError(connect.CodeCanceled, ctx.Err())
 	}
 
 	select {
-	case _, ok := <-replyCh:
+	case r, ok := <-reply:
 		if !ok {
-			return nil, connect.NewError(connect.CodeFailedPrecondition,
-				eris.New("world is no longer paused"))
+			return zero, connect.NewError(connect.CodeFailedPrecondition, eris.New("world is no longer paused"))
 		}
 
-		return connect.NewResponse(&cardinalv1.ResetResponse{}), nil
+		return r, nil
 	case <-ctx.Done():
-		return nil, connect.NewError(connect.CodeCanceled, ctx.Err())
+		return zero, connect.NewError(connect.CodeCanceled, ctx.Err())
 	}
 }
 
