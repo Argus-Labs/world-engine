@@ -18,6 +18,12 @@ import (
 // Awake is mirrored back on change so the component tracks solver sleep state instead of freezing
 // at its creation value. Disabled bodies are skipped because IsBodyAwake reads false for them due
 // to disablement rather than sleep.
+//
+// Velocity is mirrored back only for active bodies. A disabled body has no solver state, so
+// BodyLinearVelocity/BodyAngularVelocity read zero there — that zero is an artifact of
+// disablement, not rest, and is not written back. Velocity2D therefore survives a temporary
+// disable in ECS and the shadow; the reconciler pushes it into Box2D on re-enable (see
+// reconcileExistingBody's enabledThisTick force-push).
 func (rt *Runtime) writeback(entities func(yield func(cardinal.Entity) bool)) {
 	if rt.world == nil {
 		return
@@ -57,7 +63,10 @@ func (rt *Runtime) writeback(entities func(yield func(cardinal.Entity) bool)) {
 		}
 
 		entity.Set(t)
-		entity.Set(v)
+
+		if pb.Active {
+			entity.Set(v)
+		}
 
 		if pb.Active && pb.Awake != awake {
 			pb.Awake = awake
@@ -65,9 +74,9 @@ func (rt *Runtime) writeback(entities func(yield func(cardinal.Entity) bool)) {
 		}
 
 		tb.shadow.transform = t
-		tb.shadow.velocity = v
 
 		if pb.Active {
+			tb.shadow.velocity = v
 			tb.shadow.physicsBody.Awake = awake
 		}
 	}
