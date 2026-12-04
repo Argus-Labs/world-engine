@@ -60,6 +60,7 @@ func (w *World) Tick() {
 
 // ClearSystemEvents drops every pending system event, as Tick does when it returns.
 func (w *World) ClearSystemEvents() {
+	w.state.guardWrite("ClearSystemEvents")
 	w.systemEvents.clear()
 }
 
