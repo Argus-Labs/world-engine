@@ -213,11 +213,19 @@ func TestSendSignalAndSignals(t *testing.T) {
 	assert.Equal(t, []htNote{{Total: 20}}, cardinaltest.Signals[htNote](w))
 	assert.Equal(t, int32(20), cardinaltest.GetSingleton[htTally](w).Total)
 
-	// Only an External signal can be injected.
+	// A whole tick takes only an External signal: the sender of any other runs in it.
 	msg := fatalMessage(t, func(tb testing.TB) {
-		cardinaltest.SendSignal(cardinaltest.New(tb, htModule()), htNote{})
+		whole := cardinaltest.New(tb, htModule())
+		cardinaltest.SendSignal(whole, htNote{})
+		whole.Tick()
 	})
-	assert.Contains(t, msg, "not a signal declared External")
+	assert.Contains(t, msg, "cardinaltest.SendSignal(cardinaltest_test.htNote)")
+
+	// What is not a signal at all cannot be queued as one.
+	msg = fatalMessage(t, func(tb testing.TB) {
+		cardinaltest.SendSignal(cardinaltest.New(tb, htModule()), htScore{})
+	})
+	assert.Contains(t, msg, "not a declared signal")
 
 	msg = fatalMessage(t, func(tb testing.TB) {
 		cardinaltest.New(tb, htModule()).Send("p:a", htNote{})
@@ -327,6 +335,16 @@ func TestRunSystem(t *testing.T) {
 	cardinaltest.RunSystem[htTallySystem](w)
 	require.ErrorIs(t, unhandled.Err(), cardinal.ErrUnhandled)
 	assert.Equal(t, 1, cardinaltest.GetSingleton[htTally](w).Ticks)
+
+	// A system that receives a signal which is not External can be fed one, in place of the
+	// system that would have sent it.
+	cardinaltest.SendSignal(w, htNote{Total: 5})
+	cardinaltest.SendSignal(w, htNote{Total: 2})
+	cardinaltest.RunSystem[htTallySystem](w)
+
+	tally := cardinaltest.GetSingleton[htTally](w)
+	assert.Equal(t, int32(7), tally.Total)
+	assert.Equal(t, 2, tally.Ticks)
 
 	msg := fatalMessage(t, func(tb testing.TB) {
 		cardinaltest.RunSystem[htLeakySystem](cardinaltest.New(tb, htModule()))
