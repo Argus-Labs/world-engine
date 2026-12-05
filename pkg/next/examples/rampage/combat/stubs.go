@@ -1,4 +1,4 @@
-// Package combat ports Rampage's core combat subsystem onto the spike Cardinal runtime.
+// Package combat ports Rampage's core combat subsystem onto the Cardinal runtime in pkg/next.
 //
 // Dependencies outside combat (physics queries, movement state, game phase, debug flags,
 // pet shields, wildcards, and authored ability data) are represented by the minimal stubs
@@ -6,8 +6,6 @@
 package combat
 
 import (
-	"slices"
-
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
 )
 
@@ -93,12 +91,7 @@ type ContactPair struct {
 
 // ActiveContacts stubs physics2d's per-tick narrow-phase contact list singleton.
 type ActiveContacts struct {
-	Pairs []ContactPair
-}
-
-// Clone implements cardinal's fast-path cloner for rollback safety.
-func (a ActiveContacts) Clone() ActiveContacts {
-	return ActiveContacts{Pairs: slices.Clone(a.Pairs)}
+	Pairs cardinal.List[ContactPair]
 }
 
 // PhysicsQuery stubs the two physics2d queries melee contact uses: AABB overlap and LOS wall raycast.
@@ -245,15 +238,26 @@ type MobAbilityState struct {
 // AoEZone stubs active AoE zones checked by RemoveStatusEffectHookSystem's overlapping-zone guard.
 type AoEZone struct {
 	AbilityID string
-	Members   []cardinal.Entity
+	Members   cardinal.List[cardinal.Entity]
 }
 
-// Clone implements cardinal's fast-path cloner.
-func (z AoEZone) Clone() AoEZone {
-	return AoEZone{AbilityID: z.AbilityID, Members: slices.Clone(z.Members)}
+// ProjectileStub stands in for the projectile module, which is not part of this example. Combat
+// tells it how much of a projectile's damage budget each hit used, with
+// ProjectileDamageResolvedSignal. A signal nothing receives is a startup error, so a shard that
+// runs combat without the real projectile module lists this one after it.
+func ProjectileStub() cardinal.ModuleDef {
+	return cardinal.Module("projectile_stub", cardinal.System[ProjectileResolvedSink]())
 }
+
+// ProjectileResolvedSink receives ProjectileDamageResolvedSignal and does nothing with it.
+type ProjectileResolvedSink struct {
+	Resolved cardinal.Recv[ProjectileDamageResolvedSignal]
+}
+
+// Run implements the system.
+func (ProjectileResolvedSink) Run(cardinal.Tick) {}
 
 // Contains reports whether target is currently inside this zone.
 func (z AoEZone) Contains(target cardinal.Entity) bool {
-	return slices.Contains(z.Members, target)
+	return z.Members.ContainsFunc(func(e cardinal.Entity) bool { return e == target })
 }

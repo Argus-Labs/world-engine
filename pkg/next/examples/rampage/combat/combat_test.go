@@ -1,6 +1,8 @@
 package combat_test
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -27,7 +29,7 @@ func (p *stubPhysics) WallBlocksLOS(_, _, _, _ float64) bool {
 func newCombatWorld(t *testing.T, cfg combat.Config) *cardinaltest.World {
 	t.Helper()
 
-	return cardinaltest.New(t, combat.Module(cfg))
+	return cardinaltest.New(t, combat.Module(cfg), combat.ProjectileStub())
 }
 
 func spawnPlayer(w *cardinaltest.World, owner cardinal.Identity, nick string, hp int) cardinal.Entity {
@@ -58,14 +60,14 @@ func TestRendOutboundMarkAndReturnDetonationEcho(t *testing.T) {
 
 	kit := combat.AbilityKit{
 		AbilityID: "windbiter",
-		OnProjectileHit: []combat.HookSpec{
-			{Kind: combat.HookRend, DurationSec: 2.0, ReturnMarkAmplifier: 2.0},
-			{Kind: combat.HookApplyDamage, Damage: 25, Tag: "windbiter"},
-		},
+		OnProjectileHit: cardinal.ListOf(
+			combat.HookSpec{Kind: combat.HookRend, DurationSec: 2.0, ReturnMarkAmplifier: 2.0},
+			combat.HookSpec{Kind: combat.HookApplyDamage, Damage: 25, Tag: "windbiter"},
+		),
 	}
 
 	// Tick 1: outbound hit marks the mob and deals 25 damage.
-	for _, spec := range kit.OnProjectileHit {
+	for spec := range kit.OnProjectileHit.Values() {
 		cardinaltest.SendSignal(w, combat.ExecuteHookSignal{
 			Context: combat.HookContext{
 				Caster: player, Target: mob, AbilityID: kit.AbilityID,
@@ -95,7 +97,7 @@ func TestRendOutboundMarkAndReturnDetonationEcho(t *testing.T) {
 	assert.Equal(t, cardinal.TickNum(46), markAfterPause.UntilTick)
 
 	// Return pass: hits for 25 immediately and queues a 1x echo (amplifier 2.0 - 1) onto DelayedQueue.
-	for _, spec := range kit.OnProjectileHit {
+	for spec := range kit.OnProjectileHit.Values() {
 		cardinaltest.SendSignal(w, combat.ExecuteHookSignal{
 			Context: combat.HookContext{
 				Caster: player, Target: mob, AbilityID: kit.AbilityID,
@@ -228,14 +230,16 @@ func TestPlayerDamageGatesShieldHealAndDownedFlow(t *testing.T) {
 	hpUpdates := cardinaltest.Events[combat.HealthUpdate](w)
 	require.Len(t, hpUpdates, 1)
 	assert.Equal(t, "downed", hpUpdates[0].Reason)
+	// The first health update of tick 5.
+	assert.Equal(t, fmt.Sprintf("hp_%d_%d_%d", 5, 1, uint64(player)), hpUpdates[0].EventID)
 }
 
 func TestExplodingMobLethalFuseDeferralAndDetonation(t *testing.T) {
 	blastKit := combat.AbilityKit{
 		AbilityID: "exploding_mob_blast",
-		OnCast: []combat.HookSpec{
-			{Kind: combat.HookApplyDamage, Damage: 40, Tag: "blast"},
-		},
+		OnCast: cardinal.ListOf(
+			combat.HookSpec{Kind: combat.HookApplyDamage, Damage: 40, Tag: "blast"},
+		),
 	}
 	w := newCombatWorld(t, combat.Config{
 		BlastMobTypes:  map[string]string{"exploding_mob": "exploding_mob_blast"},
@@ -338,9 +342,9 @@ func TestStacksThresholdConsumeSlowAndExpiry(t *testing.T) {
 
 	kit := combat.AbilityKit{
 		AbilityID: "conductive",
-		OnStackThreshold: []combat.HookSpec{
-			{Kind: combat.HookApplyDamage, StackKey: "conductive", Damage: 60, Tag: "shock"},
-		},
+		OnStackThreshold: cardinal.ListOf(
+			combat.HookSpec{Kind: combat.HookApplyDamage, StackKey: "conductive", Damage: 60, Tag: "shock"},
+		),
 	}
 
 	stackSpec := combat.HookSpec{
@@ -489,8 +493,8 @@ func TestStunAndRemoveStatusEffectWithOverlappingZoneGuard(t *testing.T) {
 	mob := spawnEnemy(w, "orc", 200, combat.Position{X: 0, Y: 0})
 
 	// Apply 2s stun and overlapping slow from two frost zones.
-	zone1 := w.Spawn("world", combat.AoEZone{AbilityID: "frost", Members: []cardinal.Entity{mob}})
-	_ = w.Spawn("world", combat.AoEZone{AbilityID: "frost", Members: []cardinal.Entity{mob}})
+	zone1 := w.Spawn("world", combat.AoEZone{AbilityID: "frost", Members: cardinal.ListOf(mob)})
+	_ = w.Spawn("world", combat.AoEZone{AbilityID: "frost", Members: cardinal.ListOf(mob)})
 
 	cardinaltest.SendSignal(w, combat.ExecuteHookSignal{
 		Context: combat.HookContext{
@@ -608,7 +612,7 @@ func TestContactDamageCooldownCapAndMeleeContactDedup(t *testing.T) {
 		}
 	}
 
-	cardinaltest.SetSingleton(w, combat.ActiveContacts{Pairs: pairs})
+	cardinaltest.SetSingleton(w, combat.ActiveContacts{Pairs: cardinal.ListOf(pairs...)})
 	w.Tick() // tick 1: 10 closest hit for 10 each = 100 dmg -> 400 HP
 
 	hp, _ := cardinaltest.Get[combat.Health](w, player)
@@ -620,7 +624,7 @@ func TestContactDamageCooldownCapAndMeleeContactDedup(t *testing.T) {
 	assert.Equal(t, 400, hp2.HP)
 
 	// Only enemies 10 & 11 remain in contact -> they deal 20 damage (400 -> 380 HP).
-	cardinaltest.SetSingleton(w, combat.ActiveContacts{Pairs: pairs[10:]})
+	cardinaltest.SetSingleton(w, combat.ActiveContacts{Pairs: cardinal.ListOf(pairs[10:]...)})
 	w.Tick()
 	hp3, _ := cardinaltest.Get[combat.Health](w, player)
 	assert.Equal(t, 380, hp3.HP)
@@ -629,7 +633,7 @@ func TestContactDamageCooldownCapAndMeleeContactDedup(t *testing.T) {
 	phys.hits = []cardinal.Entity{enemies[0], enemies[1]}
 	meleeKit := combat.AbilityKit{
 		AbilityID:  "sword_slash",
-		OnMeleeHit: []combat.HookSpec{{Kind: combat.HookApplyDamage, Damage: 30}},
+		OnMeleeHit: cardinal.ListOf(combat.HookSpec{Kind: combat.HookApplyDamage, Damage: 30}),
 	}
 
 	cardinaltest.SendSignal(w, combat.MeleeContactSignal{
@@ -642,6 +646,56 @@ func TestContactDamageCooldownCapAndMeleeContactDedup(t *testing.T) {
 
 	e0HP, _ := cardinaltest.Get[combat.Health](w, enemies[0])
 	assert.Equal(t, 70, e0HP.HP, "duplicate swing contact must not hit the same enemy twice")
+}
+
+// TestContactDamageGroupsContactsByPlayer feeds contacts for two players in mixed order, with
+// either side of a pair being the player, and expects each player to take only its own hits.
+func TestContactDamageGroupsContactsByPlayer(t *testing.T) {
+	w := newCombatWorld(t, combat.Config{Physics: &stubPhysics{}})
+	alice := spawnPlayer(w, w.Player("alice"), "Alice", 500)
+	bob := spawnPlayer(w, w.Player("bob"), "Bob", 500)
+
+	enemies := make([]cardinal.Entity, 6)
+	for i := range enemies {
+		enemies[i] = spawnEnemy(w, "slime", 100, combat.Position{X: float64(i + 1), Y: 0})
+	}
+
+	const (
+		player = combat.CollisionCategoryPlayer
+		enemy  = combat.CollisionCategoryEnemy
+	)
+
+	cardinaltest.SetSingleton(w, combat.ActiveContacts{Pairs: cardinal.ListOf(
+		combat.ContactPair{EntityA: bob, EntityB: enemies[3], CategoryA: player, CategoryB: enemy},
+		combat.ContactPair{EntityA: alice, EntityB: enemies[2], CategoryA: player, CategoryB: enemy},
+		// The enemy is on the A side.
+		combat.ContactPair{EntityA: enemies[0], EntityB: alice, CategoryA: enemy, CategoryB: player},
+		combat.ContactPair{EntityA: enemies[4], EntityB: bob, CategoryA: enemy, CategoryB: player},
+		combat.ContactPair{EntityA: alice, EntityB: enemies[1], CategoryA: player, CategoryB: enemy},
+		// Two enemies touching each other deal no contact damage.
+		combat.ContactPair{EntityA: enemies[0], EntityB: enemies[1], CategoryA: enemy, CategoryB: enemy},
+		// A pair that calls an enemy a player is ignored: enemies[5] is not in the player table.
+		combat.ContactPair{EntityA: enemies[5], EntityB: enemies[3], CategoryA: player, CategoryB: enemy},
+	)})
+	w.Tick()
+
+	aliceHP, _ := cardinaltest.Get[combat.Health](w, alice)
+	bobHP, _ := cardinaltest.Get[combat.Health](w, bob)
+	skippedHP, _ := cardinaltest.Get[combat.Health](w, enemies[5])
+
+	assert.Equal(t, 470, aliceHP.HP, "three enemies touch Alice")
+	assert.Equal(t, 480, bobHP.HP, "two enemies touch Bob")
+	assert.Equal(t, 100, skippedHP.HP)
+
+	// Players are handled in ascending entity order, each one's enemies closest first.
+	want := []combat.ContactHit{
+		{Player: alice, Enemy: enemies[0], Tick: 1},
+		{Player: alice, Enemy: enemies[1], Tick: 1},
+		{Player: alice, Enemy: enemies[2], Tick: 1},
+		{Player: bob, Enemy: enemies[3], Tick: 1},
+		{Player: bob, Enemy: enemies[4], Tick: 1},
+	}
+	assert.Equal(t, want, slices.Collect(cardinaltest.GetSingleton[combat.ContactCooldowns](w).Hits.Values()))
 }
 
 func TestAbilityCooldownBuffScalingAndEnemyCleanupCascades(t *testing.T) {
@@ -703,93 +757,107 @@ func TestAbilityCooldownBuffScalingAndEnemyCleanupCascades(t *testing.T) {
 	assert.Len(t, cardinaltest.Events[combat.StatusEffectRemoved](w), 3) // stun + burn DoT + chill buff
 }
 
-func TestRampageCombatParallelMatchesSequential(t *testing.T) {
-	runSim := func(parallel bool) (
-		[]int, []int, []combat.DamageApplied, []combat.StatusEffectRemoved, [][]string,
-	) {
-		phys := &stubPhysics{}
-		mod := combat.Module(combat.Config{Physics: phys})
-		w := cardinaltest.NewWithOptions(t, cardinal.ShardOptions{Parallel: parallel}, mod)
-		cardinaltest.SetSingleton(w, combat.DebugFlags{EnableDebugCommands: true})
+// combatSim is what one run of the scripted combat scenario produced.
+type combatSim struct {
+	playerHPs []int
+	mobHPs    []int
+	damage    []combat.DamageApplied
+	removed   []combat.StatusEffectRemoved
+	digests   []uint64
+	schedule  []cardinal.ScheduledSystem
+}
 
-		players := make([]cardinal.Entity, 4)
-		for i := range players {
-			id := w.Player("p" + string(rune('1'+i)))
-			players[i] = spawnPlayer(w, id, string(id), 200)
-		}
+func runCombatSim(t *testing.T) combatSim {
+	t.Helper()
 
-		mobs := make([]cardinal.Entity, 40)
-		for i := range mobs {
-			mobs[i] = spawnEnemy(w, "slime", 100+i*5, combat.Position{X: float64(i % 10), Y: float64(i / 10)})
-			if i%4 == 0 {
-				cardinaltest.Set(w, mobs[i], combat.Stunned{UntilTick: 3, EffectID: "s"})
-			}
+	phys := &stubPhysics{}
+	w := newCombatWorld(t, combat.Config{Physics: phys})
+	cardinaltest.SetSingleton(w, combat.DebugFlags{EnableDebugCommands: true})
 
-			if i%5 == 0 {
-				cardinaltest.Set(w, mobs[i], combat.RendMark{UntilTick: 4})
-			}
-
-			if i%3 == 0 {
-				var st combat.StackState
-				st.Apply(combat.StackApplication{Key: "chill", Count: 2, DurationTicks: 3}, 0)
-				cardinaltest.Set(w, mobs[i], st)
-			}
-		}
-
-		phys.hits = mobs[:5]
-
-		var (
-			allDmg []combat.DamageApplied
-			allRem []combat.StatusEffectRemoved
-		)
-
-		for tick := range 6 {
-			w.Send(w.Player("p1"), combat.AttackPlayerCommand{TargetNickname: "p1", Damage: 5})
-			cardinaltest.SendSignal(w, combat.ApplyDamageSignal{
-				Target: mobs[tick%len(mobs)], Caster: players[tick%4], Damage: 35,
-				SourceKind: combat.SourceKindProjectile,
-				Crit:       combat.CritConfig{Chance: 0.5, Multiplier: 1.5},
-			})
-			w.Tick()
-
-			allDmg = append(allDmg, cardinaltest.Events[combat.DamageApplied](w)...)
-			allRem = append(allRem, cardinaltest.Events[combat.StatusEffectRemoved](w)...)
-		}
-
-		playerHPs := make([]int, len(players))
-		for i, p := range players {
-			hp, _ := cardinaltest.Get[combat.Health](w, p)
-			playerHPs[i] = hp.HP
-		}
-
-		mobHPs := make([]int, len(mobs))
-		for i, m := range mobs {
-			if hp, ok := cardinaltest.Get[combat.Health](w, m); ok {
-				mobHPs[i] = hp.HP
-			}
-		}
-
-		return playerHPs, mobHPs, allDmg, allRem, w.Shard().Schedule()
+	players := make([]cardinal.Entity, 4)
+	for i := range players {
+		name := "p" + string(rune('1'+i))
+		players[i] = spawnPlayer(w, w.Player(name), name, 200)
 	}
 
-	seqP, seqM, seqDmg, seqRem, _ := runSim(false)
-	parP, parM, parDmg, parRem, waves := runSim(true)
+	mobs := make([]cardinal.Entity, 40)
+	for i := range mobs {
+		mobs[i] = spawnEnemy(w, "slime", 100+i*5, combat.Position{X: float64(i % 10), Y: float64(i / 10)})
+		if i%4 == 0 {
+			cardinaltest.Set(w, mobs[i], combat.Stunned{UntilTick: 3, EffectID: "s"})
+		}
 
-	assert.Equal(t, seqP, parP)
-	assert.Equal(t, seqM, parM)
-	assert.Equal(t, seqDmg, parDmg)
-	assert.Equal(t, seqRem, parRem)
+		if i%5 == 0 {
+			cardinaltest.Set(w, mobs[i], combat.RendMark{UntilTick: 4})
+		}
 
-	// Confirm the scheduler actually found multi-system parallel waves in real Rampage combat!
-	hasParallelWave := false
-
-	for _, wave := range waves {
-		if len(wave) > 1 {
-			hasParallelWave = true
-			break
+		if i%3 == 0 {
+			var st combat.StackState
+			st.Apply(combat.StackApplication{Key: "chill", Count: 2, DurationTicks: 3}, 0)
+			cardinaltest.Set(w, mobs[i], st)
 		}
 	}
 
-	t.Logf("derived waves (%d total from 28 systems): %v", len(waves), waves)
-	assert.True(t, hasParallelWave, "expected at least one parallel wave in Rampage combat schedule: %v", waves)
+	phys.hits = mobs[:5]
+
+	var sim combatSim
+
+	for tick := range 6 {
+		attack := w.Send(w.Player("p1"), combat.AttackPlayerCommand{TargetNickname: "p1", Damage: 5})
+		cardinaltest.SendSignal(w, combat.ApplyDamageSignal{
+			Target: mobs[tick%len(mobs)], Caster: players[tick%4], Damage: 35,
+			SourceKind: combat.SourceKindProjectile,
+			Crit:       combat.CritConfig{Chance: 0.5, Multiplier: 1.5},
+		})
+		w.Tick()
+		require.NoError(t, attack.Err())
+
+		sim.damage = append(sim.damage, cardinaltest.Events[combat.DamageApplied](w)...)
+		sim.removed = append(sim.removed, cardinaltest.Events[combat.StatusEffectRemoved](w)...)
+		sim.digests = append(sim.digests, w.Digest())
+	}
+
+	for _, p := range players {
+		hp, _ := cardinaltest.Get[combat.Health](w, p)
+		sim.playerHPs = append(sim.playerHPs, hp.HP)
+	}
+
+	for _, m := range mobs {
+		hp, _ := cardinaltest.Get[combat.Health](w, m)
+		sim.mobHPs = append(sim.mobHPs, hp.HP)
+	}
+
+	sim.schedule = w.Shard().Schedule()
+
+	return sim
+}
+
+// TestRampageCombatIsDeterministic runs the same scripted scenario twice and requires the same
+// outcome tick for tick. Each run is itself checked against a second shard by the test world.
+func TestRampageCombatIsDeterministic(t *testing.T) {
+	first, second := runCombatSim(t), runCombatSim(t)
+
+	assert.Equal(t, first.playerHPs, second.playerHPs)
+	assert.Equal(t, first.mobHPs, second.mobHPs)
+	assert.Equal(t, first.damage, second.damage)
+	assert.Equal(t, first.removed, second.removed)
+	assert.Equal(t, first.digests, second.digests)
+	assert.NotEmpty(t, first.damage, "the scenario must deal damage")
+	assert.Less(t, first.playerHPs[0], 200, "the attack commands must land")
+
+	// The schedule is the manifest order, and its access sets still show which neighbouring
+	// systems touch disjoint state.
+	require.Len(t, first.schedule, 29)
+	assert.Equal(t, "combat.MeleeContactSystem", first.schedule[0].Name)
+	assert.Equal(t, "projectile_stub.ProjectileResolvedSink", first.schedule[28].Name)
+
+	sharedWave := false
+
+	for i := 1; i < len(first.schedule); i++ {
+		if first.schedule[i].Wave == first.schedule[i-1].Wave {
+			sharedWave = true
+		}
+	}
+
+	assert.True(t, sharedWave, "expected at least two neighbouring systems with disjoint access")
 }

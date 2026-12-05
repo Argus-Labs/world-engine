@@ -3,115 +3,98 @@ package cardinal
 import (
 	"fmt"
 	"reflect"
+	"unsafe"
 )
 
-type anyEventStream interface {
-	name() string
-	elemType() reflect.Type
-	beginTick()
-	commitTick() (EventBatch, bool)
-	rollbackTick()
+// EventBatch holds the events of one type emitted by a committed tick, in emission order.
+type EventBatch struct {
+	Name  string
+	Entry *SchemaEntry
+	// Count is the number of events in the batch.
+	Count int
+
+	base unsafe.Pointer
+	size uintptr
 }
 
-type anyEmitOut interface {
-	savepointMark() int
-	rollbackTo(mark int)
-	flushToStream()
-	discard()
-}
-
-type eventStream[T any] struct {
-	wireName  string
-	goType    reflect.Type
-	about     func(T) Entity
-	staged    []T
-	committed []T
-}
-
-func newEventStream[T any](wireName string, about func(T) Entity) *eventStream[T] {
-	return &eventStream[T]{
-		wireName:  wireName,
-		goType:    reflect.TypeFor[T](),
-		about:     about,
-		staged:    make([]T, 0, 16),
-		committed: make([]T, 0, 16),
+// At returns a pointer to event i, whose type is Entry.Type. It is for reading only, and is valid
+// until the next tick.
+func (b EventBatch) At(i int) unsafe.Pointer {
+	if i < 0 || i >= b.Count {
+		panic("cardinal: EventBatch.At: index out of range")
 	}
+
+	return unsafe.Add(b.base, uintptr(i)*b.size)
 }
 
-func (e *eventStream[T]) name() string           { return e.wireName }
-func (e *eventStream[T]) elemType() reflect.Type { return e.goType }
+// Values boxes the events as a []any. It allocates; encoders should use At.
+func (b EventBatch) Values() []any {
+	out := make([]any, b.Count)
+	for i := range out {
+		out[i] = reflect.NewAt(b.Entry.Type, b.At(i)).Elem().Interface()
+	}
 
-func (e *eventStream[T]) beginTick() {
-	e.staged = e.staged[:0]
+	return out
 }
 
-func (e *eventStream[T]) commitTick() (EventBatch, bool) {
-	e.committed = append(e.committed[:0], e.staged...)
-	e.staged = e.staged[:0]
+// EventsOf returns the events of type T in a ChangeSet, or nil when it holds none. The slice
+// aliases the ChangeSet: copy it to keep it past the next tick.
+func EventsOf[T any](changes ChangeSet) []T {
+	goType := reflect.TypeFor[T]()
 
-	if len(e.committed) == 0 {
+	for _, batch := range changes.Events {
+		if batch.Entry.Type == goType {
+			return unsafe.Slice((*T)(batch.base), batch.Count)
+		}
+	}
+
+	return nil
+}
+
+// anyEventStream is an event stream whose type the caller does not know.
+type anyEventStream interface {
+	outBuffer
+	schema() *SchemaEntry
+	batch() (EventBatch, bool)
+}
+
+// eventStream collects one event type for the running tick. Systems run one after another, so
+// appending as they emit gives schedule order and then emission order.
+type eventStream[T any] struct {
+	entry *SchemaEntry
+	items []T
+}
+
+func (e *eventStream[T]) schema() *SchemaEntry { return e.entry }
+func (e *eventStream[T]) mark() int            { return len(e.items) }
+
+func (e *eventStream[T]) truncate(n int) {
+	clear(e.items[n:])
+	e.items = e.items[:n]
+}
+
+func (e *eventStream[T]) batch() (EventBatch, bool) {
+	if len(e.items) == 0 {
 		return EventBatch{}, false
 	}
 
 	return EventBatch{
-		Name:  e.wireName,
-		Count: len(e.committed),
-		boxFn: e.boxCommitted,
+		Name:  e.entry.Name,
+		Entry: e.entry,
+		Count: len(e.items),
+		base:  unsafe.Pointer(unsafe.SliceData(e.items)),
+		size:  unsafe.Sizeof(e.items[0]),
 	}, true
 }
 
-func (e *eventStream[T]) boxCommitted() []any {
-	boxed := make([]any, len(e.committed))
-	for i, ev := range e.committed {
-		boxed[i] = ev
-	}
-
-	return boxed
-}
-
-func (e *eventStream[T]) rollbackTick() {
-	e.staged = e.staged[:0]
-}
-
-// emitOut is a per-system event buffer merged in manifest order when the wave finishes.
-type emitOut[T any] struct {
-	stream *eventStream[T]
-	buf    []T
-}
-
-func (o *emitOut[T]) send(v T) {
-	o.buf = append(o.buf, v)
-}
-
-func (o *emitOut[T]) savepointMark() int {
-	return len(o.buf)
-}
-
-func (o *emitOut[T]) rollbackTo(mark int) {
-	o.buf = o.buf[:mark]
-}
-
-func (o *emitOut[T]) flushToStream() {
-	if len(o.buf) == 0 {
-		return
-	}
-
-	o.stream.staged = append(o.stream.staged, o.buf...)
-	o.buf = o.buf[:0]
-}
-
-func (o *emitOut[T]) discard() {
-	o.buf = o.buf[:0]
-}
-
-// Emit publishes outbound events of type T. Events leave the shard only when the tick commits.
+// Emit publishes outbound events. They leave the shard only if the tick commits.
 type Emit[T any] struct {
-	out *emitOut[T]
+	stream *eventStream[T]
 }
 
-// Send stages v to be emitted when the current tick commits.
+// Send stages v to be emitted when the tick commits.
 func (e Emit[T]) Send(v T) {
-	e.out.send(v)
+	e.stream.items = append(e.stream.items, v)
 }
 
 func (Emit[T]) bindField(b *systemBinder, field reflect.Value) error {
@@ -127,9 +110,9 @@ func (Emit[T]) bindField(b *systemBinder, field reflect.Value) error {
 		return fmt.Errorf("%w: event %s type mismatch", ErrInvalidType, goType.String())
 	}
 
-	out := &emitOut[T]{stream: stream, buf: make([]T, 0, 16)}
-	b.emitOuts = append(b.emitOuts, out)
-	field.Set(reflect.ValueOf(Emit[T]{out: out}))
+	b.access.addEmit(stream.entry)
+	b.addOut(stream)
+	field.Set(reflect.ValueOf(Emit[T]{stream: stream}))
 
 	return nil
 }

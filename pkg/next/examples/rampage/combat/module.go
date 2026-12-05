@@ -74,16 +74,20 @@ func stateParts() []cardinal.Part {
 func messageParts() []cardinal.Part {
 	return []cardinal.Part{
 		// Intra-tick signals (ephemeral, auto-cleared every tick).
-		cardinal.Signal[ExecuteHookSignal](),
+		//
+		// The three External ones are also fed from outside combat: projectiles and abilities
+		// raise hooks, hazards and other modules deal damage, and melee input reports contacts.
+		// External lets the host, or a test, stand in for those senders.
+		cardinal.Signal[ExecuteHookSignal](cardinal.External),
 		cardinal.Signal[DispatchedHookSignal](),
-		cardinal.Signal[ApplyDamageSignal](),
+		cardinal.Signal[ApplyDamageSignal](cardinal.External),
 		cardinal.Signal[RemoveDoTSignal](),
 		cardinal.Signal[EnemyDeathSignal](),
 		cardinal.Signal[BossDeathSignal](),
 		cardinal.Signal[DamageAppliedSignal](),
 		cardinal.Signal[ProjectileDamageResolvedSignal](),
 		cardinal.Signal[HealthUpdateRequestSignal](),
-		cardinal.Signal[MeleeContactSignal](),
+		cardinal.Signal[MeleeContactSignal](cardinal.External),
 
 		// Inbound client commands.
 		cardinal.Command[AttackPlayerCommand](),

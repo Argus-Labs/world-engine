@@ -1,78 +1,38 @@
 package cardinal
 
 import (
+	"cmp"
 	"fmt"
 	"reflect"
-	"sync"
+	"slices"
 	"time"
 )
 
-// ShardOptions configures a Shard created by NewShard.
+// ShardOptions configures a Shard.
 type ShardOptions struct {
-	// TickRate is fixed ticks per second. Zero defaults to DefaultTickRate (20 Hz).
+	// TickRate is fixed ticks per second. Zero means DefaultTickRate.
 	TickRate int
-	// Parallel enables concurrent execution of non-conflicting adjacent systems within a wave.
-	Parallel bool
+	// Stages lists the shard's stages in run order. Leave it empty for a shard whose systems use
+	// no Stage: they then run in plain manifest order.
+	Stages []StageName
+	// Genesis is the simulated time of tick 0, for Tick.Time. Zero means the Unix epoch.
+	Genesis time.Time
 }
 
-// TableChanges records every row upserted or deleted in one component table during a committed tick.
-type TableChanges struct {
-	Name       string
-	Visibility Visibility
-	Upserted   []Entity
-	Deleted    []Entity
-}
-
-// EventBatch holds committed outbound events of one type emitted during a tick.
-// Call Values() to materialize the events as []any (lazy so hot ticks incur zero boxing).
-type EventBatch struct {
-	Name  string
-	Count int
-	boxFn func() []any
-}
-
-// Values returns the committed events in deterministic emission order.
-func (b EventBatch) Values() []any {
-	if b.boxFn == nil {
-		return nil
-	}
-
-	return b.boxFn()
-}
-
-// ChangeSet is the per-tick commit delta exposed for persistence and client diffing.
-// Backing slices are reused on subsequent ticks; copy if retaining beyond the current tick.
-type ChangeSet struct {
-	Tick       TickNum
-	Tables     []TableChanges
-	Singletons []string
-	Events     []EventBatch
-}
-
-// TickResult summarizes one executed tick.
-type TickResult struct {
-	Tick    TickNum
-	Changes ChangeSet
-}
-
-// SchemaEntry describes one registered type in a shard.
-type SchemaEntry struct {
-	Name       string
-	Kind       string
-	Visibility Visibility
-}
-
-// Shard is a deterministic in-memory game shard runtime.
+// Shard is a deterministic in-memory game shard. It is not safe for concurrent use: one goroutine
+// drives it, one call at a time.
 type Shard struct {
-	tickRate  time.Duration
-	parallel  bool
-	tickNum   TickNum
-	tickEpoch uint64
+	dt      time.Duration
+	genesis int64
+	tickNum TickNum
+	digest  uint64
 
-	entities *entityStore
+	tx   *txState
+	ents *entityStore
 
-	claimedTypes map[reflect.Type]string
-	claimedNames map[string]reflect.Type
+	schema []*SchemaEntry
+	byType map[reflect.Type]*SchemaEntry
+	byName map[string]*SchemaEntry
 
 	tables           []anyTable
 	tablesByType     map[reflect.Type]anyTable
@@ -84,70 +44,83 @@ type Shard struct {
 	cmdsByType       map[reflect.Type]anyCmdQueue
 	events           []anyEventStream
 	eventsByType     map[reflect.Type]anyEventStream
+	// inputs maps the type of an Input.Body to where it is delivered.
+	inputs map[reflect.Type]inputTarget
 
 	systems []*registeredSystem
-	waves   []wave
+	inits   []*registeredSystem
 
-	commitTables     []TableChanges
-	commitSingletons []string
-	commitEvents     []EventBatch
-	lastChanges      ChangeSet
+	replies []Reply
+	changes ChangeSet
+	busy    bool
+	// rejection is where replyError looks for a RejectionError in an error chain.
+	rejection *RejectionError
 }
 
-// NewShard validates all module manifests, reflects over systems once, derives access sets and
-// parallel waves, and returns a ready-to-tick Shard.
+// NewShard builds a shard from module manifests. It validates every type, binds every system,
+// fixes the schedule, checks that no signal can be lost, and runs the Init systems to produce the
+// genesis state.
 func NewShard(opts ShardOptions, mods ...ModuleDef) (*Shard, error) {
 	rate := opts.TickRate
 	if rate <= 0 {
 		rate = DefaultTickRate
 	}
 
+	tx := &txState{}
 	s := &Shard{
-		tickRate:         time.Second / time.Duration(rate),
-		parallel:         opts.Parallel,
-		entities:         newEntityStore(),
-		claimedTypes:     make(map[reflect.Type]string),
-		claimedNames:     make(map[string]reflect.Type),
+		dt:               time.Second / time.Duration(rate),
+		tx:               tx,
+		ents:             newEntityStore(tx),
+		byType:           make(map[reflect.Type]*SchemaEntry),
+		byName:           make(map[string]*SchemaEntry),
 		tablesByType:     make(map[reflect.Type]anyTable),
 		singletonsByType: make(map[reflect.Type]anySingleton),
 		signalsByType:    make(map[reflect.Type]anySignal),
 		cmdsByType:       make(map[reflect.Type]anyCmdQueue),
 		eventsByType:     make(map[reflect.Type]anyEventStream),
+		inputs:           make(map[reflect.Type]inputTarget),
 	}
 
-	if err := s.registerModuleTypes(mods); err != nil {
+	if !opts.Genesis.IsZero() {
+		s.genesis = opts.Genesis.UnixNano()
+	}
+
+	if err := immutableLayoutChecked(); err != nil {
 		return nil, err
 	}
 
-	if err := s.registerModuleSystems(mods); err != nil {
+	b := &shardBuilder{shard: s, plans: newPlanBuilder()}
+	if err := b.installModules(mods); err != nil {
 		return nil, err
 	}
 
-	s.waves = buildWaves(s.systems)
+	if err := b.bindSystems(opts.Stages); err != nil {
+		return nil, err
+	}
+
+	if err := s.runInit(); err != nil {
+		return nil, err
+	}
 
 	return s, nil
 }
 
-func (s *Shard) registerModuleTypes(mods []ModuleDef) error {
-	seenModules := make(map[string]struct{}, len(mods))
+func (b *shardBuilder) installModules(mods []ModuleDef) error {
+	seen := make(map[string]struct{}, len(mods))
 
-	for _, mod := range mods {
+	for i, mod := range mods {
 		if mod.Name == "" {
 			return ErrEmptyModuleName
 		}
 
-		if _, dup := seenModules[mod.Name]; dup {
+		if _, dup := seen[mod.Name]; dup {
 			return fmt.Errorf("%w: %s", ErrDuplicateModule, mod.Name)
 		}
 
-		seenModules[mod.Name] = struct{}{}
+		seen[mod.Name] = struct{}{}
 
 		for _, part := range mod.parts {
-			if part.isSystem() {
-				continue
-			}
-
-			if err := part.register(s, mod.Name); err != nil {
+			if err := part.install(b, moduleRef{name: mod.Name, index: i}, nil); err != nil {
 				return err
 			}
 		}
@@ -156,438 +129,345 @@ func (s *Shard) registerModuleTypes(mods []ModuleDef) error {
 	return nil
 }
 
-func (s *Shard) registerModuleSystems(mods []ModuleDef) error {
-	for _, mod := range mods {
-		for _, part := range mod.parts {
-			if !part.isSystem() {
-				continue
-			}
+// bindSystems binds the pending systems now that every type is known, orders them by stage, then
+// module, then manifest position, and runs the startup checks.
+func (b *shardBuilder) bindSystems(stages []StageName) error {
+	s := b.shard
 
-			if err := part.register(s, mod.Name); err != nil {
-				return err
+	for _, p := range b.pending {
+		sys, err := p.bind(s, p.module.name)
+		if err != nil {
+			return err
+		}
+
+		sys.stage = p.stage
+		sys.moduleIdx, sys.manifestIdx = p.module.index, p.manifest
+
+		switch {
+		case p.staged:
+			sys.stageIdx = slices.Index(stages, p.stage)
+			if sys.stageIdx < 0 {
+				return fmt.Errorf(
+					"%w: %q, used by %s, is not in ShardOptions.Stages",
+					ErrUnknownStage,
+					p.stage,
+					sys.name,
+				)
 			}
+		case len(stages) > 0:
+			return fmt.Errorf("%w: %s", ErrUnstagedSystem, sys.name)
+		}
+
+		if p.init {
+			s.inits = append(s.inits, sys)
+		} else {
+			s.systems = append(s.systems, sys)
 		}
 	}
 
+	for _, q := range s.cmds {
+		if !q.hasHandler() {
+			return fmt.Errorf("%w: %s", ErrCommandWithoutHandler, q.schema().Name)
+		}
+	}
+
+	slices.SortStableFunc(s.systems, compareSystems)
+	slices.SortStableFunc(s.inits, compareSystems)
+
+	return checkSignals(s.systems)
+}
+
+func compareSystems(a, b *registeredSystem) int {
+	return cmp.Or(
+		cmp.Compare(a.stageIdx, b.stageIdx),
+		cmp.Compare(a.moduleIdx, b.moduleIdx),
+		cmp.Compare(a.manifestIdx, b.manifestIdx),
+	)
+}
+
+// runInit runs the Init systems as the genesis transaction. Their writes are the state at tick 0
+// and are not reported in any ChangeSet.
+func (s *Shard) runInit() error {
+	tick := s.tickAt(0)
+
+	for _, sys := range s.inits {
+		if err := s.runSystem(sys, tick); err != nil {
+			s.abort()
+			return fmt.Errorf("%w: %w", ErrInitFailed, err)
+		}
+	}
+
+	s.commitSetup()
+
 	return nil
 }
 
-// Run starts a shard with default options. It panics if module registration fails.
-// In this spike (networking out of scope), Run validates and constructs the shard and returns.
-func Run(mods ...ModuleDef) {
-	if _, err := NewShard(ShardOptions{}, mods...); err != nil {
-		panic(err)
-	}
+func (s *Shard) tickAt(n TickNum) Tick {
+	return Tick{Number: n, dt: s.dt, genesis: s.genesis}
 }
 
-func (s *Shard) claimType(goType reflect.Type, wireName string) error {
-	if existing, dup := s.claimedTypes[goType]; dup {
-		return fmt.Errorf("%w: %s already registered as %s", ErrDuplicateType, goType.String(), existing)
-	}
-
-	if existingType, dup := s.claimedNames[wireName]; dup {
-		return fmt.Errorf("%w: wire name %s already claimed by %s", ErrDuplicateType, wireName, existingType.String())
-	}
-
-	s.claimedTypes[goType] = wireName
-	s.claimedNames[wireName] = goType
-
-	return nil
-}
-
-// TickNum returns the number of the most recently committed tick.
+// TickNum returns the number of the most recently committed tick. A new shard is at tick 0.
 func (s *Shard) TickNum() TickNum {
 	return s.tickNum
 }
 
-// LastChanges returns the ChangeSet produced by the most recently committed tick.
-func (s *Shard) LastChanges() ChangeSet {
-	return s.lastChanges
+// Digest returns the digest of the shard's current state: the tick number, the entity store with
+// its generations, owners and free-list order, every table's rows in dense order, and every
+// singleton. It is a function of the state alone, however the shard got there, and is the same
+// in every process on the 64-bit little-endian platforms the engine runs on (amd64, arm64). It is
+// kept up to date as ticks commit, at a cost proportional to what changed.
+func (s *Shard) Digest() uint64 {
+	return s.digest
 }
 
-// Schedule returns the parallel execution waves as slices of system wire names.
-func (s *Shard) Schedule() [][]string {
-	out := make([][]string, len(s.waves))
-	for i, w := range s.waves {
-		names := make([]string, len(w.systems))
-		for j, sys := range w.systems {
-			names[j] = sys.name
-		}
-
-		out[i] = names
-	}
-
-	return out
+// Schedule returns the systems in the order Tick runs them, with their stages and access sets.
+func (s *Shard) Schedule() []ScheduledSystem {
+	return describeSystems(s.systems)
 }
 
-// Schema returns every registered table, singleton, signal, command, and event.
+// InitSchedule returns the Init systems in the order NewShard ran them.
+func (s *Shard) InitSchedule() []ScheduledSystem {
+	return describeSystems(s.inits)
+}
+
+// Schema returns every registered type, in manifest order, with the options it was declared with.
 func (s *Shard) Schema() []SchemaEntry {
-	entries := make([]SchemaEntry, 0,
-		len(s.tables)+len(s.singletons)+len(s.signals)+len(s.cmds)+len(s.events))
-
-	for _, tbl := range s.tables {
-		entries = append(entries, SchemaEntry{Name: tbl.name(), Kind: "component", Visibility: tbl.visibility()})
+	out := make([]SchemaEntry, len(s.schema))
+	for i, entry := range s.schema {
+		out[i] = *entry
 	}
-
-	for _, cell := range s.singletons {
-		entries = append(entries, SchemaEntry{Name: cell.name(), Kind: "singleton", Visibility: cell.visibility()})
-	}
-
-	for _, sig := range s.signals {
-		entries = append(entries, SchemaEntry{Name: sig.name(), Kind: "signal"})
-	}
-
-	for _, cmd := range s.cmds {
-		entries = append(entries, SchemaEntry{Name: cmd.name(), Kind: "command"})
-	}
-
-	for _, ev := range s.events {
-		entries = append(entries, SchemaEntry{Name: ev.name(), Kind: "event"})
-	}
-
-	return entries
-}
-
-// Spawn creates an entity outside a tick (for bootstrap and test harnesses) and attaches
-// the provided component values.
-func (s *Shard) Spawn(owner Identity, components ...any) (Entity, error) {
-	// Validate every component type before spawning so a bad type leaves no orphan entity.
-	tables := make([]anyTable, len(components))
-
-	for i, comp := range components {
-		if comp == nil {
-			return 0, fmt.Errorf("%w: nil component at index %d", ErrInvalidType, i)
-		}
-
-		goType := reflect.TypeOf(comp)
-		tbl, ok := s.tablesByType[goType]
-
-		if !ok {
-			return 0, fmt.Errorf("%w: %s", ErrUnregisteredComponent, goType.String())
-		}
-
-		tables[i] = tbl
-	}
-
-	e := s.entities.spawn(owner)
-	for i, comp := range components {
-		if err := tables[i].setRaw(e, comp); err != nil {
-			s.entities.destroyImmediate(e, s.tables)
-			return 0, err
-		}
-	}
-
-	return e, nil
-}
-
-// Destroy removes e and all its component rows immediately (outside a tick).
-func (s *Shard) Destroy(e Entity) {
-	s.entities.destroyImmediate(e, s.tables)
-}
-
-// Alive reports whether e is currently live in the shard.
-func (s *Shard) Alive(e Entity) bool {
-	return s.entities.isLive(e)
-}
-
-// Owner returns e's owning Identity, or "" if e is not live.
-func (s *Shard) Owner(e Entity) Identity {
-	return s.entities.owner(e)
-}
-
-// Enqueue queues cmd from sender for execution on the next Tick.
-func (s *Shard) Enqueue(sender Identity, cmd any) (*CommandResult, error) {
-	if cmd == nil {
-		return nil, fmt.Errorf("%w: nil command", ErrUnregisteredCommand)
-	}
-
-	goType := reflect.TypeOf(cmd)
-
-	q, ok := s.cmdsByType[goType]
-	if !ok {
-		return nil, fmt.Errorf("%w: %s", ErrUnregisteredCommand, goType.String())
-	}
-
-	return q.enqueueRaw(sender, cmd)
-}
-
-// EnqueueTyped queues a strongly-typed command T from sender without boxing into any.
-func EnqueueTyped[T any](s *Shard, sender Identity, cmd T) (*CommandResult, error) {
-	goType := reflect.TypeFor[T]()
-
-	raw, ok := s.cmdsByType[goType]
-	if !ok {
-		return nil, fmt.Errorf("%w: %s", ErrUnregisteredCommand, goType.String())
-	}
-
-	q, ok := raw.(*cmdQueue[T])
-	if !ok {
-		return nil, fmt.Errorf("%w: %s", ErrInvalidType, goType.String())
-	}
-
-	return q.enqueue(sender, cmd), nil
-}
-
-// Tick executes one complete fixed tick in manifest order (running non-conflicting adjacent
-// systems in parallel when ShardOptions.Parallel is true). If any system panics, the entire
-// tick is rolled back and ErrTickPanicked is returned.
-func (s *Shard) Tick() (TickResult, error) {
-	nextTick := s.tickNum + 1
-	s.tickEpoch++
-	tick := Tick{Number: nextTick, dt: s.tickRate}
-
-	s.beginTick(s.tickEpoch)
-
-	for i := range s.waves {
-		w := &s.waves[i]
-		if panicErr := s.runWave(w, tick); panicErr != nil {
-			s.rollbackTick(panicErr)
-			return TickResult{}, panicErr
-		}
-	}
-
-	changes := s.commitTick(nextTick)
-	s.tickNum = nextTick
-	s.lastChanges = changes
-
-	return TickResult{
-		Tick:    nextTick,
-		Changes: changes,
-	}, nil
-}
-
-func (s *Shard) beginTick(epoch uint64) {
-	s.entities.recording = true
-	s.entities.undo = s.entities.undo[:0]
-	s.entities.tombstoned = s.entities.tombstoned[:0]
-
-	for _, tbl := range s.tables {
-		tbl.beginTick(epoch)
-	}
-
-	for _, cell := range s.singletons {
-		cell.beginTick()
-	}
-
-	for _, sig := range s.signals {
-		sig.beginTick()
-	}
-
-	for _, q := range s.cmds {
-		q.swapForTick()
-	}
-
-	for _, ev := range s.events {
-		ev.beginTick()
-	}
-}
-
-func (s *Shard) runWave(w *wave, tick Tick) error {
-	if !s.parallel || len(w.systems) == 1 {
-		for _, sys := range w.systems {
-			if err := runSystemSafe(sys, tick); err != nil {
-				return err
-			}
-
-			sys.ctx.flush(s.tables)
-		}
-
-		return nil
-	}
-
-	errs := make([]error, len(w.systems))
-
-	var wg sync.WaitGroup
-	wg.Add(len(w.systems))
-
-	for i, sys := range w.systems {
-		go func(idx int, target *registeredSystem) {
-			defer wg.Done()
-
-			errs[idx] = runSystemSafe(target, tick)
-		}(i, sys)
-	}
-
-	wg.Wait()
-
-	for _, err := range errs {
-		if err != nil {
-			return err
-		}
-	}
-
-	// Flush every system in deterministic manifest order.
-	for _, sys := range w.systems {
-		sys.ctx.flush(s.tables)
-	}
-
-	return nil
-}
-
-func runSystemSafe(sys *registeredSystem, tick Tick) error {
-	var panicErr error
-
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				panicErr = fmt.Errorf("%w in %s: %v", ErrTickPanicked, sys.name, r)
-			}
-		}()
-
-		sys.run(tick)
-	}()
-
-	return panicErr
-}
-
-func (s *Shard) commitTick(tick TickNum) ChangeSet {
-	s.entities.commitTick()
-
-	s.commitTables = s.commitTables[:0]
-	s.commitSingletons = s.commitSingletons[:0]
-	s.commitEvents = s.commitEvents[:0]
-
-	for _, tbl := range s.tables {
-		if tc, ok := tbl.commitTick(); ok {
-			s.commitTables = append(s.commitTables, tc)
-		}
-	}
-
-	for _, cell := range s.singletons {
-		if name, ok := cell.commitTick(); ok {
-			s.commitSingletons = append(s.commitSingletons, name)
-		}
-	}
-
-	for _, sig := range s.signals {
-		sig.clearTick()
-	}
-
-	for _, q := range s.cmds {
-		q.commitTick()
-	}
-
-	for _, ev := range s.events {
-		if batch, ok := ev.commitTick(); ok {
-			s.commitEvents = append(s.commitEvents, batch)
-		}
-	}
-
-	return ChangeSet{
-		Tick:       tick,
-		Tables:     s.commitTables,
-		Singletons: s.commitSingletons,
-		Events:     s.commitEvents,
-	}
-}
-
-func (s *Shard) rollbackTick(err error) {
-	for _, sys := range s.systems {
-		sys.ctx.discardOutputs()
-	}
-
-	for _, tbl := range s.tables {
-		tbl.rollbackTick()
-	}
-
-	for _, cell := range s.singletons {
-		cell.rollbackTick()
-	}
-
-	s.entities.rollbackTick()
-
-	for _, sig := range s.signals {
-		sig.clearTick()
-	}
-
-	for _, q := range s.cmds {
-		q.rollbackTick(err)
-	}
-
-	for _, ev := range s.events {
-		ev.rollbackTick()
-	}
-}
-
-// Get reads component T for e from s.
-func Get[T any](s *Shard, e Entity) (T, bool) {
-	tbl, err := lookupTable[T](s)
-	if err != nil {
-		var zero T
-		return zero, false
-	}
-
-	return tbl.get(e)
-}
-
-// Set inserts or replaces component T for e outside a tick (for bootstrap and tests).
-func Set[T any](s *Shard, e Entity, v T) error {
-	if !s.entities.isLive(e) {
-		return ErrInvalidEntity
-	}
-
-	tbl, err := lookupTable[T](s)
-	if err != nil {
-		return err
-	}
-
-	tbl.set(e, v)
-
-	return nil
-}
-
-// GetSingleton reads singleton T from s.
-func GetSingleton[T any](s *Shard) (T, bool) {
-	cell, err := lookupSingleton[T](s)
-	if err != nil {
-		var zero T
-		return zero, false
-	}
-
-	return cell.get(), true
-}
-
-// SetSingleton replaces singleton T outside a tick (for bootstrap and tests).
-func SetSingleton[T any](s *Shard, v T) error {
-	cell, err := lookupSingleton[T](s)
-	if err != nil {
-		return err
-	}
-
-	cell.set(v)
-
-	return nil
-}
-
-// SendSignal stages an intra-tick signal T for the next Tick (for isolated module tests and
-// external host adapters).
-func SendSignal[T any](s *Shard, v T) error {
-	sig, err := lookupSignal[T](s)
-	if err != nil {
-		return err
-	}
-
-	sig.pending = append(sig.pending, v)
-
-	return nil
-}
-
-// Events returns a copy of all events of type T emitted in the last committed tick.
-func Events[T any](s *Shard) []T {
-	goType := reflect.TypeFor[T]()
-
-	raw, ok := s.eventsByType[goType]
-	if !ok {
-		return nil
-	}
-
-	stream, ok := raw.(*eventStream[T])
-	if !ok || len(stream.committed) == 0 {
-		return nil
-	}
-
-	out := make([]T, len(stream.committed))
-	copy(out, stream.committed)
 
 	return out
+}
+
+// Tick runs one tick: it delivers the inputs, runs every system in schedule order, and commits.
+//
+// If a system panics, Tick returns an *AbortError, which unwraps to ErrTickAborted, and the shard
+// is exactly as it was before the call: same state, same tick number, same digest. Calling Tick
+// again is safe.
+func (s *Shard) Tick(in TickInput) (TickResult, error) {
+	return s.tick(in, s.systems)
+}
+
+// TickSystem runs one tick in which only the named system runs. It is for tests that exercise a
+// system against prepared state; a command for any other system is replied to with ErrUnhandled.
+func (s *Shard) TickSystem(name string, in TickInput) (TickResult, error) {
+	i := slices.IndexFunc(s.systems, func(sys *registeredSystem) bool { return sys.name == name })
+	if i < 0 {
+		return TickResult{}, fmt.Errorf("%w: %s", ErrUnknownSystem, name)
+	}
+
+	return s.tick(in, s.systems[i:i+1])
+}
+
+func (s *Shard) tick(in TickInput, systems []*registeredSystem) (TickResult, error) {
+	s.enter()
+	defer s.leave()
+
+	s.admit(in.Inputs)
+
+	tick := s.tickAt(s.tickNum + 1)
+
+	for _, sys := range systems {
+		if err := s.runSystem(sys, tick); err != nil {
+			s.abort()
+			return TickResult{}, err
+		}
+	}
+
+	s.tickNum = tick.Number
+	s.commit()
+
+	return TickResult{Tick: s.tickNum, Changes: s.changes, Replies: s.replies, Digest: s.digest}, nil
+}
+
+// enter refuses a call made from inside a system, where it would corrupt the running tick.
+func (s *Shard) enter() {
+	if s.busy {
+		panic("cardinal: the shard was called from inside a system")
+	}
+
+	s.busy = true
+}
+
+func (s *Shard) leave() {
+	s.busy = false
+}
+
+// admit clears what the last tick left in the buffers and delivers this tick's inputs.
+func (s *Shard) admit(inputs []Input) {
+	for _, sig := range s.signals {
+		sig.reset()
+	}
+
+	for _, ev := range s.events {
+		ev.truncate(0)
+	}
+
+	s.replies = slices.Grow(s.replies[:0], len(inputs))[:len(inputs)]
+
+	for i := range inputs {
+		in := &inputs[i]
+		reply := &s.replies[i]
+		*reply = Reply{Seq: in.Seq, Sender: in.Sender, Code: CodeOK}
+
+		target, ok := s.inputs[reflect.TypeOf(in.Body)]
+
+		switch {
+		case !ok:
+			refuse(reply, CodeUnknown, "unknown input type", ErrUnknownInput)
+		case target.senders()&in.Sender.kind() == 0:
+			refuse(reply, CodeForbidden, "sender is not allowed", ErrSenderNotAllowed)
+		default:
+			target.admit(in.Sender, in.Body, i)
+		}
+	}
+}
+
+// commit ends a tick: it settles what changed, removes deleted rows, frees destroyed entities,
+// and builds the ChangeSet and the digest.
+func (s *Shard) commit() {
+	cs := &s.changes
+	cs.Tick = s.tickNum
+	cs.Tables = cs.Tables[:0]
+	cs.Singletons = cs.Singletons[:0]
+	cs.Events = cs.Events[:0]
+
+	s.ents.commit(true)
+	cs.Spawned = s.ents.spawnedOut
+	cs.Destroyed = s.ents.destroyedOut
+
+	for _, tbl := range s.tables {
+		tbl.commit(true)
+
+		if change, ok := tbl.base().change(); ok {
+			cs.Tables = append(cs.Tables, change)
+		}
+	}
+
+	for _, cell := range s.singletons {
+		if cell.commit() {
+			base := cell.base()
+			cs.Singletons = append(
+				cs.Singletons,
+				SingletonChange{Name: base.entry.Name, Entry: base.entry, Ptr: base.ptr},
+			)
+		}
+	}
+
+	for _, q := range s.cmds {
+		q.finish(s.replies)
+	}
+
+	for _, ev := range s.events {
+		if batch, ok := ev.batch(); ok {
+			cs.Events = append(cs.Events, batch)
+		}
+	}
+
+	s.digest = s.computeDigest()
+}
+
+// commitSetup commits writes made outside a tick. It reports nothing, and leaves alone the lists
+// the last TickResult still points at.
+func (s *Shard) commitSetup() {
+	s.ents.commit(false)
+
+	for _, tbl := range s.tables {
+		tbl.commit(false)
+	}
+
+	for _, cell := range s.singletons {
+		cell.commit()
+	}
+
+	s.digest = s.computeDigest()
+}
+
+// abort undoes the running tick: every written row goes back to its tick-start shadow, rows and
+// entity slots added since are dropped, deletes and destroys are unmarked, and the signal, event
+// and command buffers are emptied. The digest is untouched, because only a commit changes it.
+func (s *Shard) abort() {
+	for _, tbl := range s.tables {
+		tbl.abort()
+	}
+
+	for _, cell := range s.singletons {
+		cell.abort()
+	}
+
+	s.ents.abort()
+
+	for _, sig := range s.signals {
+		sig.reset()
+	}
+
+	for _, ev := range s.events {
+		ev.truncate(0)
+	}
+
+	for _, q := range s.cmds {
+		q.reset()
+	}
+
+	tx := s.tx
+	tx.inSavepoint, tx.inEach, tx.track = false, false, false
+	tx.log = tx.log[:0]
+	tx.sysMut = tx.sysMut[:0]
+	tx.imaged = tx.imaged[:0]
+}
+
+// computeDigest combines the parts of the digest. Each part is kept up to date by its owner, so
+// this costs one step per table and singleton, not per row. The parts are summed, each already
+// keyed by its wire name, so the result does not depend on the order types were registered in.
+func (s *Shard) computeDigest() uint64 {
+	sum := s.ents.digest()
+
+	for _, tbl := range s.tables {
+		sum += tbl.base().digest()
+	}
+
+	for _, cell := range s.singletons {
+		sum += cell.base().digest()
+	}
+
+	return finishDigest(s.tickNum, sum)
+}
+
+func finishDigest(tick TickNum, sum uint64) uint64 {
+	return fold(sum^fold(uint64(tick)^hashK0, hashK1), hashK3)
+}
+
+// RecomputeDigest computes the digest from scratch, reading every row. It always equals Digest;
+// tests and fuzzers call it to check that the incremental digest has not drifted.
+func (s *Shard) RecomputeDigest() uint64 {
+	es := s.ents
+	saved := es.acc
+	es.acc = es.scratchAcc()
+	sum := es.digest()
+	es.acc = saved
+
+	for _, tbl := range s.tables {
+		base := tbl.base()
+		kept := base.acc
+		base.acc = base.scratchAcc()
+		sum += base.digest()
+		base.acc = kept
+	}
+
+	for _, cell := range s.singletons {
+		base := cell.base()
+		kept := base.hash
+		base.hash = base.scratchHash()
+		sum += base.digest()
+		base.hash = kept
+	}
+
+	return finishDigest(s.tickNum, sum)
+}
+
+// DroppedWrites returns how many Set calls were ignored because their entity was not alive. It is
+// a diagnostic counter, not state.
+func (s *Shard) DroppedWrites() uint64 {
+	return s.tx.deadWrites
 }

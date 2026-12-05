@@ -1,281 +1,302 @@
 package cardinal
 
-import "reflect"
-
-type entitySlot struct {
-	gen        uint32
-	alive      bool
-	tombstoned bool
-	owner      Identity
-}
-
-type entityUndoKind uint8
-
-const (
-	entityUndoSpawnNew entityUndoKind = iota
-	entityUndoSpawnReuse
-	entityUndoDestroy
-	entityUndoFlushDestroy
+import (
+	"math"
+	"reflect"
 )
 
-type entityUndo struct {
-	kind  entityUndoKind
-	index uint32
-	slot  entitySlot
+type slotState uint8
+
+const (
+	slotFree    slotState = iota // on the free list, or popped from it by an aborted spawn
+	slotAlive                    // holds a live entity
+	slotDying                    // destroyed this tick: not alive, freed at commit
+	slotRetired                  // its generation would wrap: never used again
+)
+
+// entitySlot is one entry of the entity store. gen is the generation of the entity that holds the
+// slot, or of the next one to take it when the slot is free.
+type entitySlot struct {
+	gen   uint32
+	state slotState
+	// fresh is set for a slot spawned into during the current tick.
+	fresh bool
+	owner Identity
 }
 
+// entityStore allocates entity IDs. Its slots, their generations and owners, and the order of the
+// free list are all state: the next spawn's ID depends on them, so they are part of the digest,
+// of View and of Load.
+//
+// During a tick nothing is freed: a destroyed entity is only marked, and a spawn takes a slot
+// freed in an earlier tick or a new one. So an ID is never reused inside a tick, and undoing a
+// tick is a matter of unmarking.
 type entityStore struct {
-	slots       []entitySlot
-	free        []uint32
-	pendingFree []uint32
-	tombstoned  []uint32
-	undo        []entityUndo
-	recording   bool
+	slots []entitySlot
+	// free is a stack. During a tick spawns move freeTop down instead of popping, so the popped
+	// entries stay in place above it and an abort only has to move freeTop back.
+	free    []uint32
+	freeTop int
+	slots0  int // len(slots) when the tick started
+
+	spawned   []uint32 // slots spawned into this tick, in order
+	destroyed []uint32 // slots marked dying this tick, in order
+
+	acc    uint64 // digest accumulator over slots and the free list
+	tx     *txState
+	tables []anyTable
+
+	spawnedOut   []Entity
+	destroyedOut []Entity
 }
 
-func newEntityStore() *entityStore {
-	return &entityStore{
-		slots:       make([]entitySlot, 0, 256),
-		free:        make([]uint32, 0, 64),
-		pendingFree: make([]uint32, 0, 64),
-		tombstoned:  make([]uint32, 0, 32),
-		undo:        make([]entityUndo, 0, 64),
-	}
+func newEntityStore(tx *txState) *entityStore {
+	return &entityStore{tx: tx}
 }
 
-func (es *entityStore) spawn(owner Identity) Entity {
-	if n := len(es.free); n > 0 {
-		idx := es.free[n-1]
-		es.free = es.free[:n-1]
-		prev := es.slots[idx]
-
-		if es.recording {
-			es.undo = append(es.undo, entityUndo{
-				kind:  entityUndoSpawnReuse,
-				index: idx,
-				slot:  prev,
-			})
-		}
-
-		es.slots[idx] = entitySlot{
-			gen:   prev.gen,
-			alive: true,
-			owner: owner,
-		}
-
-		return makeEntity(idx, prev.gen)
-	}
-
-	//nolint:gosec // G115: shard entity slot count fits in uint32.
-	idx := uint32(len(es.slots))
-	if es.recording {
-		es.undo = append(es.undo, entityUndo{
-			kind:  entityUndoSpawnNew,
-			index: idx,
-		})
-	}
-
-	es.slots = append(es.slots, entitySlot{
-		gen:   1,
-		alive: true,
-		owner: owner,
-	})
-
-	return makeEntity(idx, 1)
-}
-
-func (es *entityStore) destroy(e Entity) {
-	if e == 0 {
-		return
-	}
-
-	idx := entityIndex(e)
-	if int(idx) >= len(es.slots) {
-		return
-	}
-
-	slot := &es.slots[idx]
-	if !slot.alive || slot.tombstoned || slot.gen != entityGen(e) {
-		return
-	}
-
-	if es.recording {
-		es.undo = append(es.undo, entityUndo{
-			kind:  entityUndoDestroy,
-			index: idx,
-			slot:  *slot,
-		})
-	}
-
-	slot.tombstoned = true
-	es.tombstoned = append(es.tombstoned, idx)
-}
-
-// destroyImmediate removes an entity outside a tick (host/test setup).
-func (es *entityStore) destroyImmediate(e Entity, tables []anyTable) {
-	if !es.isLive(e) {
-		return
-	}
-
-	idx := entityIndex(e)
-	for _, tbl := range tables {
-		tbl.cascadeDelete(e, false)
-	}
-
-	slot := &es.slots[idx]
-	slot.alive = false
-	slot.tombstoned = false
-	slot.owner = ""
-	slot.gen = nextGen(slot.gen)
-
-	es.free = append(es.free, idx)
-}
-
-// isLive reports whether e currently refers to a live, non-tombstoned entity.
-// It performs only memory reads and is safe to call concurrently from parallel Read systems.
-func (es *entityStore) isLive(e Entity) bool {
-	if e == 0 {
-		return false
-	}
-
-	idx := entityIndex(e)
+// alive reports whether e names a live entity.
+func (es *entityStore) alive(e Entity) bool {
+	idx := e.Index()
 	if int(idx) >= len(es.slots) {
 		return false
 	}
 
-	slot := es.slots[idx]
+	slot := &es.slots[idx]
 
-	return slot.alive && !slot.tombstoned && slot.gen == entityGen(e)
+	return slot.state == slotAlive && slot.gen == e.Generation()
 }
 
 func (es *entityStore) owner(e Entity) Identity {
-	if !es.isLive(e) {
+	if !es.alive(e) {
 		return ""
 	}
 
-	return es.slots[entityIndex(e)].owner
+	return es.slots[e.Index()].owner
 }
 
-type entityMark struct {
-	undoLen      int
-	tombstoneLen int
-}
+// spawn takes the slot on top of the free list, or a new one when the list is empty.
+func (es *entityStore) spawn(owner Identity) Entity {
+	var idx uint32
 
-func (es *entityStore) mark() entityMark {
-	return entityMark{
-		undoLen:      len(es.undo),
-		tombstoneLen: len(es.tombstoned),
-	}
-}
-
-func (es *entityStore) rollbackTo(m entityMark) {
-	for i := len(es.undo) - 1; i >= m.undoLen; i-- {
-		u := es.undo[i]
-		switch u.kind {
-		case entityUndoSpawnNew:
-			es.slots = es.slots[:u.index]
-		case entityUndoSpawnReuse:
-			es.slots[u.index] = u.slot
-			es.free = append(es.free, u.index)
-		case entityUndoDestroy:
-			es.slots[u.index] = u.slot
-		case entityUndoFlushDestroy:
-			es.slots[u.index] = u.slot
+	if es.freeTop > 0 {
+		es.freeTop--
+		idx = es.free[es.freeTop]
+	} else {
+		if len(es.slots) >= math.MaxUint32 {
+			panic("cardinal: entity slots exhausted")
 		}
+
+		idx = uint32(len(es.slots)) //nolint:gosec // G115: checked against MaxUint32 above.
+		es.slots = append(es.slots, entitySlot{gen: 1})
 	}
 
-	es.undo = es.undo[:m.undoLen]
-	if len(es.tombstoned) > m.tombstoneLen {
-		es.tombstoned = es.tombstoned[:m.tombstoneLen]
+	slot := &es.slots[idx]
+	slot.state = slotAlive
+	slot.fresh = true
+	slot.owner = owner
+
+	es.spawned = append(es.spawned, idx)
+
+	if es.tx.inSavepoint {
+		es.tx.logUndo(undoSpawn, 0, idx)
 	}
+
+	return makeEntity(idx, slot.gen)
 }
 
-// flushSystem applies tombstoned entity destroys after a system returns, cascading
-// removal across every component table while preserving tick-level rollback info.
-func (es *entityStore) flushSystem(tables []anyTable) {
-	if len(es.tombstoned) == 0 {
+// undoSpawn reverses the most recent spawn, which took slot idx.
+func (es *entityStore) undoSpawn(idx uint32) {
+	es.spawned = es.spawned[:len(es.spawned)-1]
+
+	if int(idx) >= es.slots0 {
+		// A new slot is appended only when the free list is empty, so it is the last one.
+		es.slots = es.slots[:idx]
 		return
 	}
 
-	for _, idx := range es.tombstoned {
-		slot := &es.slots[idx]
-		if !slot.alive || !slot.tombstoned {
-			continue
-		}
-
-		e := makeEntity(idx, slot.gen)
-		for _, tbl := range tables {
-			tbl.cascadeDelete(e, es.recording)
-		}
-
-		if es.recording {
-			es.undo = append(es.undo, entityUndo{
-				kind:  entityUndoFlushDestroy,
-				index: idx,
-				slot:  *slot,
-			})
-		}
-
-		slot.alive = false
-		slot.tombstoned = false
-		slot.owner = ""
-
-		es.pendingFree = append(es.pendingFree, idx)
-	}
-
-	es.tombstoned = es.tombstoned[:0]
+	es.slots[idx] = entitySlot{gen: es.slots[idx].gen}
+	es.freeTop++
 }
 
-// commitTick finalizes destroyed slots onto the freelist with bumped generations.
-func (es *entityStore) commitTick() {
-	for _, idx := range es.pendingFree {
-		es.slots[idx].gen = nextGen(es.slots[idx].gen)
+// destroy marks e dying and hides its rows in every table at once.
+func (es *entityStore) destroy(e Entity) {
+	if !es.alive(e) {
+		return
+	}
+
+	idx := e.Index()
+	es.slots[idx].state = slotDying
+	es.destroyed = append(es.destroyed, idx)
+
+	if es.tx.inSavepoint {
+		es.tx.logUndo(undoDestroy, 0, idx)
+	}
+
+	for _, tbl := range es.tables {
+		tbl.base().cascade(e)
+	}
+}
+
+// undoDestroy reverses the most recent destroy. The rows it hid were logged after it, so they are
+// already back.
+func (es *entityStore) undoDestroy(idx uint32) {
+	es.destroyed = es.destroyed[:len(es.destroyed)-1]
+	es.slots[idx].state = slotAlive
+}
+
+// commit frees the slots destroyed this tick, bumping their generations, and folds every slot and
+// free-list change into the digest. With report set it also lists the entities that were spawned
+// or destroyed, net of the tick: one that was spawned and destroyed in the same tick is in
+// neither list.
+func (es *entityStore) commit(report bool) {
+	if report {
+		es.spawnedOut = es.spawnedOut[:0]
+		es.destroyedOut = es.destroyedOut[:0]
+	}
+
+	if len(es.spawned) == 0 && len(es.destroyed) == 0 {
+		return
+	}
+
+	for _, idx := range es.spawned {
+		slot := &es.slots[idx]
+		if int(idx) < es.slots0 {
+			es.acc -= slotTerm(idx, slot.gen, slotFree, "")
+		}
+
+		if slot.state == slotAlive {
+			es.acc += slotTerm(idx, slot.gen, slotAlive, slot.owner)
+
+			if report {
+				es.spawnedOut = append(es.spawnedOut, makeEntity(idx, slot.gen))
+			}
+		}
+	}
+
+	// The free-list entries the spawns took.
+	for pos := es.freeTop; pos < len(es.free); pos++ {
+		es.acc -= freeTerm(pos, es.free[pos])
+	}
+
+	es.free = es.free[:es.freeTop]
+
+	for _, idx := range es.destroyed {
+		es.release(idx, report)
+	}
+
+	for _, idx := range es.spawned {
+		es.slots[idx].fresh = false
+	}
+
+	es.endTick()
+}
+
+// release frees a dying slot.
+func (es *entityStore) release(idx uint32, report bool) {
+	slot := &es.slots[idx]
+
+	if !slot.fresh {
+		es.acc -= slotTerm(idx, slot.gen, slotAlive, slot.owner)
+
+		if report {
+			es.destroyedOut = append(es.destroyedOut, makeEntity(idx, slot.gen))
+		}
+	}
+
+	slot.owner = ""
+
+	if slot.gen == math.MaxUint32 {
+		// The next generation would wrap to a value an old Entity could still hold.
+		slot.state = slotRetired
+	} else {
+		slot.gen++
+		slot.state = slotFree
+		es.acc += freeTerm(len(es.free), idx)
 		es.free = append(es.free, idx)
 	}
 
-	es.pendingFree = es.pendingFree[:0]
-	es.tombstoned = es.tombstoned[:0]
-	es.undo = es.undo[:0]
-	es.recording = false
+	es.acc += slotTerm(idx, slot.gen, slot.state, "")
 }
 
-// rollbackTick restores the entity store to the exact state before the tick began.
-func (es *entityStore) rollbackTick() {
-	es.rollbackTo(entityMark{undoLen: 0, tombstoneLen: 0})
-	es.pendingFree = es.pendingFree[:0]
-	es.tombstoned = es.tombstoned[:0]
-	es.recording = false
-}
-
-func nextGen(g uint32) uint32 {
-	g++
-	if g == 0 {
-		return 1
+// abort puts the store back as it was when the tick started.
+func (es *entityStore) abort() {
+	for _, idx := range es.destroyed {
+		if int(idx) < es.slots0 {
+			es.slots[idx].state = slotAlive
+		}
 	}
 
-	return g
+	for _, idx := range es.spawned {
+		if int(idx) < es.slots0 {
+			es.slots[idx] = entitySlot{gen: es.slots[idx].gen}
+		}
+	}
+
+	clear(es.slots[es.slots0:])
+	es.slots = es.slots[:es.slots0]
+	es.endTick()
 }
 
-// Entities spawns and destroys entities. Destroy cascades to every component table
-// when the system returns, and tombstones the entity immediately within the system.
+func (es *entityStore) endTick() {
+	es.spawned = es.spawned[:0]
+	es.destroyed = es.destroyed[:0]
+	es.freeTop = len(es.free)
+	es.slots0 = len(es.slots)
+}
+
+// digest returns the entity store's part of the shard digest.
+func (es *entityStore) digest() uint64 {
+	return fold(es.acc^fold(uint64(len(es.slots))^hashK0, hashK1), fold(uint64(len(es.free))^hashK2, hashK3))
+}
+
+// scratchAcc recomputes acc from the slots and the free list.
+func (es *entityStore) scratchAcc() uint64 {
+	var acc uint64
+
+	for i := range es.slots {
+		slot := &es.slots[i]
+		acc += slotTerm(uint32(i), slot.gen, slot.state, slot.owner)
+	}
+
+	for pos, idx := range es.free {
+		acc += freeTerm(pos, idx)
+	}
+
+	return acc
+}
+
+// slotTerm is one slot's contribution to the entity digest.
+func slotTerm(idx, gen uint32, state slotState, owner Identity) uint64 {
+	h := mix(hashK2^uint64(idx), uint64(gen)<<8|uint64(state))
+	return fold(hashString(h, string(owner)), hashK3)
+}
+
+// freeTerm is one free-list entry's contribution to the entity digest, tagged with its position.
+func freeTerm(pos int, idx uint32) uint64 {
+	//nolint:gosec // G115: pos is a non-negative index.
+	return fold(fold(uint64(pos)^hashK3, hashK0)^uint64(idx), hashK1)
+}
+
+// Entities spawns and destroys entities.
 type Entities struct {
 	store *entityStore
 }
 
-// Spawn creates a new entity owned by owner and returns its 64-bit generational ID.
+// Spawn creates an entity owned by owner. Its ID is not reused until a later tick.
 func (en Entities) Spawn(owner Identity) Entity {
 	return en.store.spawn(owner)
 }
 
-// Destroy marks e for destruction. Within the current system e immediately appears absent
-// from every table; physical removal cascades across all tables when the system returns.
+// Destroy makes e not alive at once: every row it holds is absent to every later read. Its rows
+// are removed and its slot freed when the tick commits. Destroying an entity that is not alive
+// does nothing.
 func (en Entities) Destroy(e Entity) {
 	en.store.destroy(e)
 }
 
 // Alive reports whether e currently refers to a live entity.
 func (en Entities) Alive(e Entity) bool {
-	return en.store.isLive(e)
+	return en.store.alive(e)
 }
 
 // Owner returns the owning Identity of e, or "" if e is not alive.
@@ -283,11 +304,10 @@ func (en Entities) Owner(e Entity) Identity {
 	return en.store.owner(e)
 }
 
-//nolint:unparam // Implements fieldBinder interface.
+//nolint:unparam // Implements fieldBinder.
 func (Entities) bindField(b *systemBinder, field reflect.Value) error {
-	b.access.exclusive = true
-	b.hasEntities = true
-	field.Set(reflect.ValueOf(Entities{store: b.shard.entities}))
+	b.access.entities = true
+	field.Set(reflect.ValueOf(Entities{store: b.shard.ents}))
 
 	return nil
 }

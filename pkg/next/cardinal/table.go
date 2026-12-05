@@ -4,384 +4,661 @@ import (
 	"fmt"
 	"iter"
 	"reflect"
+	"unsafe"
 )
 
 const (
 	pageShift = 6
-	pageSize  = 1 << pageShift // 64 rows per page: stable pointers without per-row heap allocs.
+	pageSize  = 1 << pageShift // rows per page: pointers stay valid while the table grows
 	pageMask  = pageSize - 1
 )
 
-type dirtyState uint8
-
+// Per-row flags. All of them are zero between ticks.
 const (
-	dirtyNone dirtyState = iota
-	dirtyUpsert
-	dirtyDelete
-	dirtyInserted
+	rowTomb    uint8 = 1 << iota // deleted this tick: absent to reads, removed at commit
+	rowTouched                   // written this tick: has a tick-start shadow, or is new
+	rowSysMut                    // taken through Mut by the running command system
+	rowUrgent                    // marked urgent this tick
+	rowCounted                   // already listed as deleted by this commit
 )
 
-type dirtySlot struct {
-	epoch  uint64
-	entity Entity
-	state  dirtyState
+// Row is one row of a table: its entity and a pointer to its value, whose type is the table's
+// SchemaEntry.Type. The pointer is for reading only.
+type Row struct {
+	Entity Entity
+	Ptr    unsafe.Pointer
 }
 
-type tableUndoKind uint8
-
-const (
-	tableUndoUpdate tableUndoKind = iota
-	tableUndoInsert
-	tableUndoTombstone
-	tableUndoUntombstone
-	tableUndoFlushRemove
-)
-
-type tableUndo[T any] struct {
-	kind                 tableUndoKind
-	entity               Entity
-	denseIdx             int32
-	oldVal               T
-	prevDirty            dirtySlot
-	removedWasTombstoned bool
-	swappedEntity        Entity
-	swappedFromIdx       int32
-}
-
-type tableMark struct {
-	undoLen      int
-	tombstoneLen int
-	dirtyLen     int
-}
-
-type anyTable interface {
-	name() string
-	visibility() Visibility
-	elemType() reflect.Type
-	beginTick(epoch uint64)
-	cascadeDelete(e Entity, recordUndo bool)
-	flushSystem()
-	commitTick() (TableChanges, bool)
-	rollbackTick()
-	savepointMark() tableMark
-	rollbackTo(m tableMark)
-	setRaw(e Entity, v any) error
-}
-
-// table stores one component type T in a paged sparse set.
+// tableBase is the part of a table that does not depend on the row type.
 //
-// Iteration order: dense insertion order with deterministic swap-remove when deletes are
-// flushed at the end of a system. Order is not sorted by Entity ID, but is 100% deterministic
-// across runs and replays for identical inputs.
-//
-// Pointer stability: values live in fixed-size heap pages (*[64]T) that never move or
-// reallocate, and deletes are tombstoned until the system returns. Therefore a *T returned
-// by Write[T].Mut remains valid for the entire duration of the system even if new rows are
-// inserted into the same table.
-type table[T any] struct {
-	wireName       string
-	vis            Visibility
-	goType         reflect.Type
-	hasRefs        bool
-	entities       *entityStore
-	denseEntities  []Entity
-	pages          []*[pageSize]T
-	slotToDense    []int32
-	tombstoned     []bool
-	tombstoneList  []Entity
-	dirty          []dirtySlot
-	dirtySlots     []uint32
-	commitUpserted []Entity
-	commitDeleted  []Entity
-	tickEpoch      uint64
-	undo           []tableUndo[T]
-	recording      bool
+// Rows live in a dense array in insertion order. A row's dense index does not change during a
+// tick: Delete only flags the row, and rows are compacted by swap-remove when the tick commits.
+// The dense order is state, because it is the order All visits rows in.
+type tableBase struct {
+	entry *SchemaEntry
+	index uint16
+	plan  *typePlan
+	tx    *txState
+	ents  *entityStore
+	seed  uint64
+
+	dense       []Entity
+	flags       []uint8
+	rowHash     []uint64 // each row's value hash as of the last commit
+	slotToDense []int32  // by entity index; -1 when the entity has no row
+	pagePtrs    []unsafe.Pointer
+
+	tombs  []Entity // rows deleted this tick, in order
+	urgent []int32  // rows marked urgent this tick
+	len0   int      // len(dense) when the tick started
+	live   int      // rows that are not deleted
+	live0  int
+	acc    uint64 // digest accumulator: the sum of every row's term
+	dirty  bool   // something was written this tick
+
+	inserted  []Row
+	updated   []Row
+	deleted   []Entity
+	urgentOut []Entity
 }
 
-func newTable[T any](wireName string, vis Visibility, es *entityStore) *table[T] {
-	goType := reflect.TypeFor[T]()
+// find returns the dense index of e's row, or -1 when e has no row a read may see.
+func (t *tableBase) find(e Entity) int32 {
+	idx := e.Index()
+	if int(idx) >= len(t.slotToDense) {
+		return -1
+	}
 
-	return &table[T]{
-		wireName:      wireName,
-		vis:           vis,
-		goType:        goType,
-		hasRefs:       typeHasRefs(goType),
-		entities:      es,
-		denseEntities: make([]Entity, 0, 64),
-		pages:         make([]*[pageSize]T, 0, 4),
-		slotToDense:   make([]int32, 0, 256),
-		tombstoned:    make([]bool, 0, 64),
-		tombstoneList: make([]Entity, 0, 16),
-		dirty:         make([]dirtySlot, 0, 256),
-		dirtySlots:    make([]uint32, 0, 64),
-		undo:          make([]tableUndo[T], 0, 64),
+	d := t.slotToDense[idx]
+	if d < 0 || t.dense[d] != e || t.flags[d]&rowTomb != 0 {
+		return -1
+	}
+
+	return d
+}
+
+// rowPtr returns a pointer to the row at dense index d.
+func (t *tableBase) rowPtr(d int) unsafe.Pointer {
+	return unsafe.Add(t.pagePtrs[d>>pageShift], uintptr(d&pageMask)*t.plan.size)
+}
+
+func (t *tableBase) growSlots(idx uint32) {
+	need := int(idx) + 1
+	if need <= len(t.slotToDense) {
+		return
+	}
+
+	grown := make([]int32, max(need, len(t.slotToDense)*2, pageSize))
+	n := copy(grown, t.slotToDense)
+
+	for i := n; i < len(grown); i++ {
+		grown[i] = -1
+	}
+
+	t.slotToDense = grown
+}
+
+// tombstone hides the row at d.
+func (t *tableBase) tombstone(d int32, e Entity) {
+	t.flags[d] |= rowTomb
+	t.tombs = append(t.tombs, e)
+	t.live--
+	t.dirty = true
+
+	if t.tx.inSavepoint {
+		t.tx.logUndo(undoTombstone, t.index, uint32(d)) //nolint:gosec // G115: d is a dense index.
 	}
 }
 
-func (t *table[T]) name() string           { return t.wireName }
-func (t *table[T]) visibility() Visibility { return t.vis }
-func (t *table[T]) elemType() reflect.Type { return t.goType }
-
-func (t *table[T]) beginTick(epoch uint64) {
-	t.tickEpoch = epoch
-	t.recording = true
-	t.undo = t.undo[:0]
-	t.dirtySlots = t.dirtySlots[:0]
+// cascade hides e's row, if it has one, because e was destroyed.
+func (t *tableBase) cascade(e Entity) {
+	if d := t.find(e); d >= 0 {
+		t.tombstone(d, e)
+	}
 }
 
-func (t *table[T]) ensureSlot(idx uint32) {
-	need := int(idx) + 1
-	if need > len(t.slotToDense) {
-		oldLen := len(t.slotToDense)
-		grown := make([]int32, max(need, oldLen*2, 64))
-		copy(grown, t.slotToDense)
+// markUrgent records that e's row must not wait for the table's SyncEvery interval.
+func (t *tableBase) markUrgent(e Entity) {
+	d := t.find(e)
+	if d < 0 || t.flags[d]&rowUrgent != 0 {
+		return
+	}
 
-		for i := oldLen; i < len(grown); i++ {
-			grown[i] = -1
+	t.flags[d] |= rowUrgent
+	t.urgent = append(t.urgent, d)
+	t.dirty = true
+
+	if t.tx.inSavepoint {
+		t.tx.logUndo(undoUrgent, t.index, uint32(d))
+	}
+}
+
+func (t *tableBase) clearSysMut(d int32) {
+	if int(d) < len(t.flags) {
+		t.flags[d] &^= rowSysMut
+	}
+}
+
+// scratchRow returns a pointer to a zero row that belongs to no table.
+func (t *tableBase) scratchRow() unsafe.Pointer {
+	return reflect.New(t.entry.Type).UnsafePointer()
+}
+
+// digest returns the table's part of the shard digest.
+func (t *tableBase) digest() uint64 {
+	return fold(t.acc^fold(uint64(len(t.dense))^t.seed, hashK0), hashK3)
+}
+
+// scratchAcc recomputes the digest accumulator from the rows.
+func (t *tableBase) scratchAcc() uint64 {
+	var acc uint64
+
+	for d, e := range t.dense {
+		acc += rowTerm(rowKey(t.seed, d, e), t.plan.hash(hashK0, t.rowPtr(d)))
+	}
+
+	return acc
+}
+
+// rehash recomputes every row hash and the accumulator, after a Load.
+func (t *tableBase) rehash() {
+	t.acc = 0
+
+	for d, e := range t.dense {
+		h := t.plan.hash(hashK0, t.rowPtr(d))
+		t.rowHash[d] = h
+		t.acc += rowTerm(rowKey(t.seed, d, e), h)
+	}
+}
+
+// reportDeleted lists the rows that existed when the tick started and are deleted now. A row
+// deleted, set again and deleted again is in tombs twice, so each is counted once.
+func (t *tableBase) reportDeleted() {
+	for _, e := range t.tombs {
+		d := t.slotToDense[e.Index()]
+		if d < 0 || t.dense[d] != e || t.flags[d]&(rowTomb|rowCounted) != rowTomb {
+			continue
 		}
 
-		t.slotToDense = grown
-	}
+		t.flags[d] |= rowCounted
 
-	if need > len(t.dirty) {
-		grown := make([]dirtySlot, max(need, len(t.dirty)*2, 64))
-		copy(grown, t.dirty)
-		t.dirty = grown
+		if int(d) < t.len0 {
+			t.deleted = append(t.deleted, e)
+		}
 	}
 }
 
-func (t *table[T]) ensurePage(denseIdx int32) {
-	pageIdx := int(denseIdx) >> pageShift
-	for len(t.pages) <= pageIdx {
-		t.pages = append(t.pages, new([pageSize]T))
+// resolvePtrs fills in row pointers once compaction has settled where rows live.
+func (t *tableBase) resolvePtrs(rows []Row) {
+	for i := range rows {
+		rows[i].Ptr = t.rowPtr(int(t.slotToDense[rows[i].Entity.Index()]))
 	}
 }
 
-func (t *table[T]) valPtr(denseIdx int32) *T {
-	return &t.pages[denseIdx>>pageShift][denseIdx&pageMask]
+// change returns the table's entry in the ChangeSet, and whether it has anything to report.
+func (t *tableBase) change() (TableChange, bool) {
+	if len(t.inserted) == 0 && len(t.updated) == 0 && len(t.deleted) == 0 && len(t.urgentOut) == 0 {
+		return TableChange{}, false
+	}
+
+	return TableChange{
+		Name:       t.entry.Name,
+		Visibility: t.entry.Visibility,
+		Entry:      t.entry,
+		Inserted:   t.inserted,
+		Updated:    t.updated,
+		Deleted:    t.deleted,
+		Urgent:     t.urgentOut,
+	}, true
 }
 
-// lookup returns the dense index of e if e is alive and holds a non-tombstoned row in t.
-// Pure read: safe for concurrent Read[T] systems.
-func (t *table[T]) lookup(e Entity) (int32, bool) {
-	if !t.entities.isLive(e) {
-		return -1, false
-	}
+// anyTable is a table whose row type the caller does not know.
+type anyTable interface {
+	base() *tableBase
+	// captureImage saves the row at d for the savepoint that is opening.
+	captureImage(d int32)
+	undo(kind undoKind, d int32)
+	dropImages()
+	commit(report bool)
+	abort()
+	setAny(e Entity, v any) error
+	checkpoint() tableCheckpoint
+	clearRows()
+	// appendRow appends a zero row for e and returns a pointer to it.
+	appendRow(e Entity) unsafe.Pointer
+	// appendCopy appends a row for e copied from src, which must point at a value of the row type.
+	appendCopy(e Entity, src unsafe.Pointer)
+}
 
-	idx := entityIndex(e)
-	if int(idx) >= len(t.slotToDense) {
-		return -1, false
-	}
+// shadowRec is a row's value when the tick started.
+type shadowRec[T any] struct {
+	val   T
+	dense int32
+}
 
-	denseIdx := t.slotToDense[idx]
-	if denseIdx < 0 || t.denseEntities[denseIdx] != e || t.tombstoned[denseIdx] {
-		return -1, false
-	}
+// table stores one component type.
+type table[T any] struct {
+	tableBase
 
-	return denseIdx, true
+	pages []*[pageSize]T
+	// shadow holds the tick-start value of every row written this tick, in first-write order.
+	shadow []shadowRec[T]
+	// images holds row values saved for the open savepoint, newest last.
+	images []T
+	// userEqual is T's own Equal method, when it has one.
+	userEqual func(a, b *T) bool
+}
+
+func newTable[T any](entry *SchemaEntry, index int, plan *typePlan, tx *txState, ents *entityStore) *table[T] {
+	return &table[T]{
+		entry:     entry,
+		index:     uint16(index), //nolint:gosec // G115: registration caps the table count.
+		plan:      plan,
+		tx:        tx,
+		ents:      ents,
+		seed:      nameSeed(entry.Name),
+		userEqual: userEqualOf[T](),
+	}
+}
+
+func (t *table[T]) base() *tableBase { return &t.tableBase }
+
+func (t *table[T]) ptr(d int32) *T {
+	return &t.pages[d>>pageShift][d&pageMask]
 }
 
 func (t *table[T]) get(e Entity) (T, bool) {
-	denseIdx, ok := t.lookup(e)
-	if !ok {
+	d := t.find(e)
+	if d < 0 {
 		var zero T
 		return zero, false
 	}
 
-	return *t.valPtr(denseIdx), true
-}
-
-func (t *table[T]) has(e Entity) bool {
-	_, ok := t.lookup(e)
-	return ok
-}
-
-func (t *table[T]) count() int {
-	n := 0
-
-	for i, e := range t.denseEntities {
-		if !t.tombstoned[i] && t.entities.isLive(e) {
-			n++
-		}
-	}
-
-	return n
+	return *t.ptr(d), true
 }
 
 func (t *table[T]) all() iter.Seq2[Entity, T] {
 	return func(yield func(Entity, T) bool) {
-		n := len(t.denseEntities)
-		for i := range n {
-			if t.tombstoned[i] {
+		// Rows appended while the loop runs are not visited.
+		n := len(t.dense)
+		for d := 0; d < n && d < len(t.dense); d++ {
+			if t.flags[d]&rowTomb != 0 {
 				continue
 			}
 
-			e := t.denseEntities[i]
-			if !t.entities.isLive(e) {
-				continue
-			}
-
-			if !yield(e, *t.valPtr(int32(i))) {
+			if !yield(t.dense[d], *t.ptr(int32(d))) {
 				return
 			}
 		}
 	}
 }
 
-func (t *table[T]) markDirty(e Entity, next dirtyState) dirtySlot {
-	if !t.recording {
-		return dirtySlot{}
-	}
-
-	idx := entityIndex(e)
-	t.ensureSlot(idx)
-	prev := t.dirty[idx]
-
-	cur := prev
-	if cur.epoch != t.tickEpoch {
-		cur = dirtySlot{epoch: t.tickEpoch, entity: e, state: dirtyNone}
-		t.dirtySlots = append(t.dirtySlots, idx)
-	}
-
-	cur.entity = e
-
-	switch next {
-	case dirtyInserted:
-		if cur.state == dirtyDelete {
-			cur.state = dirtyUpsert
-		} else {
-			cur.state = dirtyInserted
-		}
-	case dirtyUpsert:
-		if cur.state != dirtyInserted {
-			cur.state = dirtyUpsert
-		}
-	case dirtyDelete:
-		if cur.state == dirtyInserted {
-			cur.state = dirtyNone
-		} else {
-			cur.state = dirtyDelete
-		}
-	case dirtyNone:
-		cur.state = dirtyNone
-	}
-
-	t.dirty[idx] = cur
-
-	return prev
-}
-
+// mut returns a pointer to e's row for writing, or nil when e has no row.
 func (t *table[T]) mut(e Entity) *T {
-	denseIdx, ok := t.lookup(e)
-	if !ok {
+	d := t.find(e)
+	if d < 0 {
 		return nil
 	}
 
-	ptr := t.valPtr(denseIdx)
-	prevDirty := t.markDirty(e, dirtyUpsert)
-
-	if t.recording {
-		t.undo = append(t.undo, tableUndo[T]{
-			kind:      tableUndoUpdate,
-			entity:    e,
-			denseIdx:  denseIdx,
-			oldVal:    cloneValue(*ptr, t.hasRefs),
-			prevDirty: prevDirty,
-		})
+	p := t.ptr(d)
+	if f := t.flags[d]; f&rowTouched == 0 || (f&rowSysMut == 0 && t.tx.track) {
+		t.noteWrite(d, p, true)
 	}
 
-	return ptr
+	return p
 }
 
-func (t *table[T]) set(e Entity, v T) {
-	if !t.entities.isLive(e) {
+// noteWrite is called before the row at d is written. The first write of a tick copies the row
+// into the shadow log. Inside a command the row's current value is saved for rollback, unless the
+// savepoint already holds it. handOut says the caller is about to give out a pointer, which a
+// command system may keep and write through in a later command.
+func (t *table[T]) noteWrite(d int32, p *T, handOut bool) {
+	f := t.flags[d]
+	if f&rowTouched == 0 {
+		t.shadow = append(t.shadow, shadowRec[T]{val: *p, dense: d})
+		f |= rowTouched
+		t.flags[d] = f
+		t.dirty = true
+	}
+
+	tx := t.tx
+
+	if f&rowSysMut != 0 {
 		return
 	}
 
-	idx := entityIndex(e)
-	t.ensureSlot(idx)
-	denseIdx := t.slotToDense[idx]
+	if tx.inSavepoint {
+		t.pushImage(d, p)
+	}
 
-	if denseIdx >= 0 && t.denseEntities[denseIdx] == e {
-		ptr := t.valPtr(denseIdx)
-		if t.tombstoned[denseIdx] {
-			prevDirty := t.markDirty(e, dirtyUpsert)
-			if t.recording {
-				t.undo = append(t.undo, tableUndo[T]{
-					kind:      tableUndoUntombstone,
-					entity:    e,
-					denseIdx:  denseIdx,
-					oldVal:    cloneValue(*ptr, t.hasRefs),
-					prevDirty: prevDirty,
-				})
-			}
+	if handOut && tx.track {
+		t.flags[d] = f | rowSysMut
+		tx.sysMut = append(tx.sysMut, rowRef{table: t.index, dense: d})
+	}
+}
 
-			t.tombstoned[denseIdx] = false
-			*ptr = v
+func (t *table[T]) pushImage(d int32, p *T) {
+	if len(t.images) == 0 {
+		t.tx.imaged = append(t.tx.imaged, t.index)
+	}
 
+	t.images = append(t.images, *p)
+	t.tx.logUndo(undoImage, t.index, uint32(d)) //nolint:gosec // G115: d is a dense index.
+}
+
+func (t *table[T]) captureImage(d int32) {
+	// A row inserted by a command that was rolled back is gone, but stays in the system's list.
+	if int(d) < len(t.dense) {
+		t.pushImage(d, t.ptr(d))
+	}
+}
+
+func (t *table[T]) dropImages() {
+	if t.plan.pointers {
+		clear(t.images)
+	}
+
+	t.images = t.images[:0]
+}
+
+// set inserts or replaces e's row.
+func (t *table[T]) set(e Entity, v T) {
+	idx := e.Index()
+	if int(idx) < len(t.slotToDense) {
+		if d := t.slotToDense[idx]; d >= 0 && t.dense[d] == e {
+			t.overwrite(d, e, v)
+			return
+		}
+	}
+
+	t.insert(e, v)
+}
+
+// overwrite replaces the row at d, which is e's and may be deleted.
+func (t *table[T]) overwrite(d int32, e Entity, v T) {
+	f := t.flags[d]
+	if f&rowTomb != 0 {
+		if !t.ents.alive(e) {
+			t.tx.deadWrites++
 			return
 		}
 
-		prevDirty := t.markDirty(e, dirtyUpsert)
-		if t.recording {
-			t.undo = append(t.undo, tableUndo[T]{
-				kind:      tableUndoUpdate,
-				entity:    e,
-				denseIdx:  denseIdx,
-				oldVal:    cloneValue(*ptr, t.hasRefs),
-				prevDirty: prevDirty,
-			})
+		f &^= rowTomb
+		t.flags[d] = f
+		t.live++
+		t.dirty = true
+
+		if t.tx.inSavepoint {
+			t.tx.logUndo(undoUntombstone, t.index, uint32(d)) //nolint:gosec // G115: d is a dense index.
 		}
+	}
 
-		*ptr = v
+	p := t.ptr(d)
+	if f&rowTouched == 0 || (f&rowSysMut == 0 && t.tx.inSavepoint) {
+		t.noteWrite(d, p, false)
+	}
 
+	*p = v
+}
+
+// insert appends a row for e, which has none.
+func (t *table[T]) insert(e Entity, v T) {
+	if !t.ents.alive(e) {
+		t.tx.deadWrites++
 		return
 	}
 
-	// Insert a new row at the tail of the dense arrays.
-	//nolint:gosec // G115: dense table row count fits in int32.
-	newIdx := int32(len(t.denseEntities))
-	t.ensurePage(newIdx)
-	t.denseEntities = append(t.denseEntities, e)
-	t.tombstoned = append(t.tombstoned, false)
-	t.slotToDense[idx] = newIdx
-	*t.valPtr(newIdx) = v
+	d := t.appendSlot(e)
+	t.flags[d] = rowTouched
+	*t.ptr(d) = v
+	t.dirty = true
 
-	prevDirty := t.markDirty(e, dirtyInserted)
-	if t.recording {
-		t.undo = append(t.undo, tableUndo[T]{
-			kind:      tableUndoInsert,
-			entity:    e,
-			denseIdx:  newIdx,
-			prevDirty: prevDirty,
-		})
+	if t.tx.inSavepoint {
+		t.tx.logUndo(undoInsert, t.index, uint32(d)) //nolint:gosec // G115: d is a dense index.
 	}
+}
+
+// appendSlot appends a zero row for e to the dense arrays and returns its index.
+func (t *table[T]) appendSlot(e Entity) int32 {
+	d := len(t.dense)
+	if d>>pageShift == len(t.pages) {
+		page := new([pageSize]T)
+		t.pages = append(t.pages, page)
+		t.pagePtrs = append(t.pagePtrs, unsafe.Pointer(page))
+	}
+
+	t.growSlots(e.Index())
+	t.dense = append(t.dense, e)
+	t.flags = append(t.flags, 0)
+	t.rowHash = append(t.rowHash, 0)
+	t.slotToDense[e.Index()] = int32(d) //nolint:gosec // G115: a table holds fewer than 2^31 rows.
+	t.live++
+
+	return int32(d) //nolint:gosec // G115: a table holds fewer than 2^31 rows.
 }
 
 func (t *table[T]) del(e Entity) {
-	denseIdx, ok := t.lookup(e)
-	if !ok {
+	if d := t.find(e); d >= 0 {
+		t.tombstone(d, e)
+	}
+}
+
+// undo reverses one logged write to this table.
+func (t *table[T]) undo(kind undoKind, d int32) {
+	switch kind {
+	case undoImage:
+		last := len(t.images) - 1
+		*t.ptr(d) = t.images[last]
+		t.images = t.images[:last]
+
+		if t.plan.pointers {
+			clear(t.images[last : last+1])
+		}
+	case undoInsert:
+		t.truncate(int(d))
+	case undoTombstone:
+		t.flags[d] &^= rowTomb
+		t.tombs = t.tombs[:len(t.tombs)-1]
+		t.live++
+	case undoUntombstone:
+		t.flags[d] |= rowTomb
+		t.live--
+	case undoUrgent:
+		t.flags[d] &^= rowUrgent
+		t.urgent = t.urgent[:len(t.urgent)-1]
+	case undoSpawn, undoDestroy:
+	}
+}
+
+// truncate drops every row from dense index n on. They must all be rows nothing has hashed yet.
+func (t *table[T]) truncate(n int) {
+	var zero T
+
+	for d := n; d < len(t.dense); d++ {
+		*t.ptr(int32(d)) = zero //nolint:gosec // G115: d is a dense index.
+		t.slotToDense[t.dense[d].Index()] = -1
+
+		if t.flags[d]&rowTomb == 0 {
+			t.live--
+		}
+	}
+
+	t.dense = t.dense[:n]
+	t.flags = t.flags[:n]
+	t.rowHash = t.rowHash[:n]
+}
+
+// commit ends the tick for this table: it settles which rows changed, folds the changes into the
+// digest, and removes the deleted rows. With report set it fills the lists change returns.
+func (t *table[T]) commit(report bool) {
+	if report {
+		t.inserted = t.inserted[:0]
+		t.updated = t.updated[:0]
+		t.deleted = t.deleted[:0]
+		t.urgentOut = t.urgentOut[:0]
+	}
+
+	if !t.dirty {
 		return
 	}
 
-	prevDirty := t.markDirty(e, dirtyDelete)
-	if t.recording {
-		t.undo = append(t.undo, tableUndo[T]{
-			kind:      tableUndoTombstone,
-			entity:    e,
-			denseIdx:  denseIdx,
-			prevDirty: prevDirty,
-		})
+	t.commitNew(report)
+	t.commitShadowed(report)
+
+	for _, d := range t.urgent {
+		f := t.flags[d]
+		t.flags[d] = f &^ rowUrgent
+
+		if report && f&rowTomb == 0 {
+			t.urgentOut = append(t.urgentOut, t.dense[d])
+		}
 	}
 
-	t.tombstoned[denseIdx] = true
-	t.tombstoneList = append(t.tombstoneList, e)
+	if report {
+		t.reportDeleted()
+	}
+
+	t.compact()
+
+	if report {
+		t.resolvePtrs(t.inserted)
+		t.resolvePtrs(t.updated)
+	}
+
+	t.endTick()
 }
 
-func (t *table[T]) setRaw(e Entity, v any) error {
+// commitNew hashes the rows inserted this tick and adds them to the digest.
+func (t *table[T]) commitNew(report bool) {
+	for d := t.len0; d < len(t.dense); d++ {
+		e := t.dense[d]
+		h := t.plan.hash(hashK0, unsafe.Pointer(t.ptr(int32(d)))) //nolint:gosec // G115: d is a dense index.
+		t.rowHash[d] = h
+		t.acc += rowTerm(rowKey(t.seed, d, e), h)
+		t.flags[d] &= rowTomb
+
+		if report && t.flags[d] == 0 {
+			t.inserted = append(t.inserted, Row{Entity: e})
+		}
+	}
+}
+
+// commitShadowed compares every row written this tick with its tick-start value. A row whose
+// value is the same, bit for bit, did not change: it is not reported and its hash stands.
+func (t *table[T]) commitShadowed(report bool) {
+	for i := range t.shadow {
+		rec := &t.shadow[i]
+		d := rec.dense
+		f := t.flags[d]
+		t.flags[d] = f & rowTomb
+
+		if f&rowTomb != 0 {
+			continue
+		}
+
+		cur := t.ptr(d)
+		if t.plan.equal(unsafe.Pointer(&rec.val), unsafe.Pointer(cur)) {
+			continue
+		}
+
+		e := t.dense[d]
+		key := rowKey(t.seed, int(d), e)
+		h := t.plan.hash(hashK0, unsafe.Pointer(cur))
+		t.acc += rowTerm(key, h) - rowTerm(key, t.rowHash[d])
+		t.rowHash[d] = h
+
+		if report && (t.userEqual == nil || !t.userEqual(&rec.val, cur)) {
+			t.updated = append(t.updated, Row{Entity: e})
+		}
+	}
+
+	if t.plan.pointers {
+		clear(t.shadow)
+	}
+
+	t.shadow = t.shadow[:0]
+}
+
+// compact removes the deleted rows by swap-remove, in the order they were deleted.
+func (t *table[T]) compact() {
+	var zero T
+
+	for _, e := range t.tombs {
+		d := t.slotToDense[e.Index()]
+		if d < 0 || t.dense[d] != e || t.flags[d]&rowTomb == 0 {
+			continue // set again after the delete, or already removed
+		}
+
+		last := len(t.dense) - 1
+		t.acc -= rowTerm(rowKey(t.seed, int(d), e), t.rowHash[d])
+
+		if int(d) != last {
+			moved := t.dense[last]
+			h := t.rowHash[last]
+			t.acc += rowTerm(rowKey(t.seed, int(d), moved), h) - rowTerm(rowKey(t.seed, last, moved), h)
+			*t.ptr(d) = *t.ptr(int32(last)) //nolint:gosec // G115: last is a dense index.
+			t.dense[d] = moved
+			t.flags[d] = t.flags[last]
+			t.rowHash[d] = h
+			t.slotToDense[moved.Index()] = d
+		}
+
+		*t.ptr(int32(last)) = zero //nolint:gosec // G115: last is a dense index.
+		t.slotToDense[e.Index()] = -1
+		t.dense = t.dense[:last]
+		t.flags = t.flags[:last]
+		t.rowHash = t.rowHash[:last]
+	}
+}
+
+// abort puts the table back as it was when the tick started.
+func (t *table[T]) abort() {
+	if !t.dirty {
+		return
+	}
+
+	for i := range t.shadow {
+		rec := &t.shadow[i]
+		*t.ptr(rec.dense) = rec.val
+		t.flags[rec.dense] = 0
+	}
+
+	if t.plan.pointers {
+		clear(t.shadow)
+	}
+
+	t.shadow = t.shadow[:0]
+	t.truncate(t.len0)
+
+	for _, e := range t.tombs {
+		if d := t.slotToDense[e.Index()]; d >= 0 && t.dense[d] == e {
+			t.flags[d] = 0
+		}
+	}
+
+	for _, d := range t.urgent {
+		if int(d) < len(t.flags) {
+			t.flags[d] = 0
+		}
+	}
+
+	t.dropImages()
+	t.live = t.live0
+	t.endTick()
+}
+
+func (t *table[T]) endTick() {
+	t.tombs = t.tombs[:0]
+	t.urgent = t.urgent[:0]
+	t.len0 = len(t.dense)
+	t.live0 = t.live
+	t.dirty = false
+}
+
+func (t *table[T]) setAny(e Entity, v any) error {
 	typed, ok := v.(T)
 	if !ok {
-		return fmt.Errorf("%w: expected %s, got %T", ErrInvalidType, t.wireName, v)
+		return fmt.Errorf("%w: expected %s, got %T", ErrInvalidType, t.entry.Name, v)
 	}
 
 	t.set(e, typed)
@@ -389,203 +666,39 @@ func (t *table[T]) setRaw(e Entity, v any) error {
 	return nil
 }
 
-// swapRemove physically removes denseIdx by moving the last dense entry into its slot.
-func (t *table[T]) swapRemove(denseIdx int32, recordUndo bool, prevDirty dirtySlot) {
-	//nolint:gosec // G115: dense index fits in int32.
-	lastIdx := int32(len(t.denseEntities) - 1)
-	removedEntity := t.denseEntities[denseIdx]
-	removedVal := *t.valPtr(denseIdx)
-	removedTomb := t.tombstoned[denseIdx]
-
-	var swappedEntity Entity
-	if denseIdx != lastIdx {
-		swappedEntity = t.denseEntities[lastIdx]
-		t.denseEntities[denseIdx] = swappedEntity
-		*t.valPtr(denseIdx) = *t.valPtr(lastIdx)
-		t.tombstoned[denseIdx] = t.tombstoned[lastIdx]
-		t.slotToDense[entityIndex(swappedEntity)] = denseIdx
-	}
-
-	var zero T
-
-	*t.valPtr(lastIdx) = zero
-	t.denseEntities = t.denseEntities[:lastIdx]
-	t.tombstoned = t.tombstoned[:lastIdx]
-	t.slotToDense[entityIndex(removedEntity)] = -1
-
-	if recordUndo {
-		t.undo = append(t.undo, tableUndo[T]{
-			kind:                 tableUndoFlushRemove,
-			entity:               removedEntity,
-			denseIdx:             denseIdx,
-			oldVal:               removedVal,
-			prevDirty:            prevDirty,
-			removedWasTombstoned: removedTomb,
-			swappedEntity:        swappedEntity,
-			swappedFromIdx:       lastIdx,
-		})
-	}
+func (t *table[T]) clearRows() {
+	t.truncate(0)
+	t.live = 0
+	t.acc = 0
+	t.endTick()
 }
 
-func (t *table[T]) cascadeDelete(e Entity, recordUndo bool) {
-	idx := entityIndex(e)
-	if int(idx) >= len(t.slotToDense) {
-		return
-	}
-
-	denseIdx := t.slotToDense[idx]
-	if denseIdx < 0 || t.denseEntities[denseIdx] != e {
-		return
-	}
-
-	var prevDirty dirtySlot
-	if !t.tombstoned[denseIdx] {
-		prevDirty = t.markDirty(e, dirtyDelete)
-	} else {
-		prevDirty = t.dirty[idx]
-	}
-
-	t.swapRemove(denseIdx, recordUndo, prevDirty)
+func (t *table[T]) appendRow(e Entity) unsafe.Pointer {
+	return unsafe.Pointer(t.ptr(t.appendSlot(e)))
 }
 
-func (t *table[T]) flushSystem() {
-	if len(t.tombstoneList) == 0 {
-		return
-	}
-
-	for _, e := range t.tombstoneList {
-		idx := entityIndex(e)
-		if int(idx) >= len(t.slotToDense) {
-			continue
-		}
-
-		denseIdx := t.slotToDense[idx]
-		if denseIdx < 0 || t.denseEntities[denseIdx] != e || !t.tombstoned[denseIdx] {
-			continue
-		}
-
-		t.swapRemove(denseIdx, t.recording, t.dirty[idx])
-	}
-
-	t.tombstoneList = t.tombstoneList[:0]
+func (t *table[T]) appendCopy(e Entity, src unsafe.Pointer) {
+	*t.ptr(t.appendSlot(e)) = *(*T)(src)
 }
 
-func (t *table[T]) savepointMark() tableMark {
-	return tableMark{
-		undoLen:      len(t.undo),
-		tombstoneLen: len(t.tombstoneList),
-		dirtyLen:     len(t.dirtySlots),
-	}
-}
+// userEqualOf returns T's Equal(T) bool method as a function of two pointers, or nil when T has
+// none. It goes through reflection once so that calling it later boxes nothing.
+func userEqualOf[T any]() func(a, b *T) bool {
+	t := reflect.TypeFor[T]()
 
-func (t *table[T]) rollbackTo(m tableMark) {
-	for i := len(t.undo) - 1; i >= m.undoLen; i-- {
-		u := t.undo[i]
-		t.applyUndo(u)
-	}
-
-	t.undo = t.undo[:m.undoLen]
-	if len(t.tombstoneList) > m.tombstoneLen {
-		t.tombstoneList = t.tombstoneList[:m.tombstoneLen]
-	}
-
-	if len(t.dirtySlots) > m.dirtyLen {
-		t.dirtySlots = t.dirtySlots[:m.dirtyLen]
-	}
-}
-
-func (t *table[T]) applyUndo(u tableUndo[T]) {
-	switch u.kind {
-	case tableUndoUpdate:
-		*t.valPtr(u.denseIdx) = u.oldVal
-		t.dirty[entityIndex(u.entity)] = u.prevDirty
-	case tableUndoInsert:
-		var zero T
-
-		*t.valPtr(u.denseIdx) = zero
-		t.denseEntities = t.denseEntities[:u.denseIdx]
-		t.tombstoned = t.tombstoned[:u.denseIdx]
-		t.slotToDense[entityIndex(u.entity)] = -1
-		t.dirty[entityIndex(u.entity)] = u.prevDirty
-	case tableUndoTombstone:
-		t.tombstoned[u.denseIdx] = false
-		t.dirty[entityIndex(u.entity)] = u.prevDirty
-	case tableUndoUntombstone:
-		*t.valPtr(u.denseIdx) = u.oldVal
-		t.tombstoned[u.denseIdx] = true
-		t.dirty[entityIndex(u.entity)] = u.prevDirty
-	case tableUndoFlushRemove:
-		t.ensurePage(u.swappedFromIdx)
-		t.denseEntities = append(t.denseEntities, 0)
-		t.tombstoned = append(t.tombstoned, false)
-
-		if u.denseIdx != u.swappedFromIdx {
-			t.denseEntities[u.swappedFromIdx] = u.swappedEntity
-			*t.valPtr(u.swappedFromIdx) = *t.valPtr(u.denseIdx)
-			t.tombstoned[u.swappedFromIdx] = t.tombstoned[u.denseIdx]
-			t.slotToDense[entityIndex(u.swappedEntity)] = u.swappedFromIdx
-		}
-
-		t.denseEntities[u.denseIdx] = u.entity
-		*t.valPtr(u.denseIdx) = u.oldVal
-		t.tombstoned[u.denseIdx] = u.removedWasTombstoned
-		t.slotToDense[entityIndex(u.entity)] = u.denseIdx
-		t.dirty[entityIndex(u.entity)] = u.prevDirty
-	}
-}
-
-func (t *table[T]) commitTick() (TableChanges, bool) {
-	t.recording = false
-	t.undo = t.undo[:0]
-	t.tombstoneList = t.tombstoneList[:0]
-
-	if len(t.dirtySlots) == 0 {
-		return TableChanges{}, false
-	}
-
-	t.commitUpserted = t.commitUpserted[:0]
-	t.commitDeleted = t.commitDeleted[:0]
-
-	for _, idx := range t.dirtySlots {
-		ds := t.dirty[idx]
-		if ds.epoch != t.tickEpoch {
-			continue
-		}
-
-		switch ds.state {
-		case dirtyUpsert, dirtyInserted:
-			t.commitUpserted = append(t.commitUpserted, ds.entity)
-		case dirtyDelete:
-			t.commitDeleted = append(t.commitDeleted, ds.entity)
-		case dirtyNone:
+	if m, ok := t.MethodByName("Equal"); ok {
+		if eq, isEq := reflect.TypeAssert[func(T, T) bool](m.Func); isEq {
+			return func(a, b *T) bool { return eq(*a, *b) }
 		}
 	}
 
-	t.dirtySlots = t.dirtySlots[:0]
-
-	if len(t.commitUpserted) == 0 && len(t.commitDeleted) == 0 {
-		return TableChanges{}, false
+	if m, ok := reflect.PointerTo(t).MethodByName("Equal"); ok {
+		if eq, isEq := reflect.TypeAssert[func(*T, T) bool](m.Func); isEq {
+			return func(a, b *T) bool { return eq(a, *b) }
+		}
 	}
 
-	return TableChanges{
-		Name:       t.wireName,
-		Visibility: t.vis,
-		Upserted:   t.commitUpserted,
-		Deleted:    t.commitDeleted,
-	}, true
-}
-
-func (t *table[T]) rollbackTick() {
-	dirtyCopy := t.dirtySlots
-	t.rollbackTo(tableMark{undoLen: 0, tombstoneLen: 0, dirtyLen: 0})
-
-	for _, idx := range dirtyCopy {
-		t.dirty[idx] = dirtySlot{}
-	}
-
-	t.dirtySlots = t.dirtySlots[:0]
-	t.tombstoneList = t.tombstoneList[:0]
-	t.recording = false
+	return nil
 }
 
 // Read is read-only access to a component table.
@@ -593,24 +706,26 @@ type Read[T any] struct {
 	tbl *table[T]
 }
 
-// Get returns e's row in the table, or (zero, false) if e has no live row.
+// Get returns e's row, or (zero, false) if e has none.
 func (r Read[T]) Get(e Entity) (T, bool) {
 	return r.tbl.get(e)
 }
 
-// Has reports whether e currently has a live row in the table.
+// Has reports whether e has a row in the table.
 func (r Read[T]) Has(e Entity) bool {
-	return r.tbl.has(e)
+	return r.tbl.find(e) >= 0
 }
 
-// All iterates every live, non-tombstoned row in deterministic order.
+// All iterates every row in dense order: insertion order, except that when a tick commits each
+// deleted row's place is taken by the table's last row. The order is the same in every run. Rows
+// deleted during the loop are skipped; rows inserted during it are not visited.
 func (r Read[T]) All() iter.Seq2[Entity, T] {
 	return r.tbl.all()
 }
 
-// Len returns the number of live, non-tombstoned rows in the table.
+// Len returns the number of rows in the table. It is O(1).
 func (r Read[T]) Len() int {
-	return r.tbl.count()
+	return r.tbl.live
 }
 
 func (Read[T]) bindField(b *systemBinder, field reflect.Value) error {
@@ -619,7 +734,7 @@ func (Read[T]) bindField(b *systemBinder, field reflect.Value) error {
 		return err
 	}
 
-	b.access.addRead(resourceKey{kind: resComponent, typ: tbl.goType})
+	b.access.addRead(tbl.entry)
 	field.Set(reflect.ValueOf(Read[T]{tbl: tbl}))
 
 	return nil
@@ -630,22 +745,28 @@ type Write[T any] struct {
 	Read[T]
 }
 
-// Mut returns a pointer to e's row valid until the system returns and marks the row dirty.
-// Returns nil if e has no live row in the table.
+// Mut returns a pointer to e's row, valid until the system returns, or nil if e has no row.
+// Calling Mut does not by itself mark the row changed: a row is reported in the tick's ChangeSet
+// only if its value at commit differs from its value when the tick started.
 func (w Write[T]) Mut(e Entity) *T {
 	return w.tbl.mut(e)
 }
 
-// Set inserts or replaces e's row in the table and marks it dirty.
-// If e is not alive, Set is a no-op.
+// Set inserts or replaces e's row. If e is not alive, Set does nothing.
 func (w Write[T]) Set(e Entity, v T) {
 	w.tbl.set(e, v)
 }
 
-// Delete tombstones e's row in the table. Subsequent reads in the same system see the row
-// as absent; physical removal runs when the system returns, so deleting during All() is safe.
+// Delete makes e's row absent to every later read, in this system and the ones after it. The row
+// is physically removed when the tick commits, so deleting during All is safe.
 func (w Write[T]) Delete(e Entity) {
 	w.tbl.del(e)
+}
+
+// Urgent records that e's row must reach clients this tick even if the table is declared with
+// SyncEvery. The mark lasts for the tick.
+func (w Write[T]) Urgent(e Entity) {
+	w.tbl.markUrgent(e)
 }
 
 func (Write[T]) bindField(b *systemBinder, field reflect.Value) error {
@@ -654,8 +775,7 @@ func (Write[T]) bindField(b *systemBinder, field reflect.Value) error {
 		return err
 	}
 
-	b.access.addWrite(resourceKey{kind: resComponent, typ: tbl.goType})
-	b.addWriteTable(tbl)
+	b.access.addWrite(tbl.entry)
 	field.Set(reflect.ValueOf(Write[T]{Read[T]{tbl: tbl}}))
 
 	return nil

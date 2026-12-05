@@ -16,7 +16,7 @@ type posComp struct{ X, Y int32 }
 type velComp struct{ DX, DY int32 }
 type hpComp struct{ Current, Max int32 }
 type tagComp struct{ Label string }
-type sliceComp struct{ Items []int }
+type listComp struct{ Items cardinal.List[int] }
 type counterSingleton struct{ Value int }
 
 type damageReq struct {
@@ -185,7 +185,7 @@ func (s panicSystem) Run(cardinal.Tick) {
 
 type sliceMutSystem struct {
 	Cmds   cardinal.Cmds[sliceMutCmd]
-	Slices cardinal.Write[sliceComp]
+	Slices cardinal.Write[listComp]
 }
 
 func (s sliceMutSystem) Run(cardinal.Tick) {
@@ -195,8 +195,8 @@ func (s sliceMutSystem) Run(cardinal.Tick) {
 			return cardinal.Reject("missing")
 		}
 
-		sc.Items[0] = 999
-		sc.Items = append(sc.Items, 888)
+		sc.Items.Set(0, 999)
+		sc.Items.Append(888)
 
 		if c.Body.Fail {
 			return cardinal.Reject("undo slice mutation")
@@ -263,7 +263,7 @@ func TestMutPointerStableAcrossTableGrowth(t *testing.T) {
 	w := cardinaltest.New(t, mod)
 	e := w.Spawn("p1", hpComp{Current: 10, Max: 100})
 
-	res := w.Send("p1", mutGrowCmd{Existing: e, Count: 300})
+	res := w.Send(w.Player("p1"), mutGrowCmd{Existing: e, Count: 300})
 	w.Tick()
 
 	require.NoError(t, res.Err())
@@ -283,7 +283,7 @@ func TestDeleteThenSetInSameSystem(t *testing.T) {
 	w := cardinaltest.New(t, mod)
 	e := w.Spawn("p1", hpComp{Current: 10, Max: 10})
 
-	res := w.Send("p1", deleteAndResetCmd{Target: e, NewHP: 99})
+	res := w.Send(w.Player("p1"), deleteAndResetCmd{Target: e, NewHP: 99})
 	w.Tick()
 
 	require.NoError(t, res.Err())
@@ -309,7 +309,7 @@ func TestCommandSavepointRollsBackEverything(t *testing.T) {
 	victim := w.Spawn("bob", hpComp{Current: 100, Max: 100})
 
 	// Failing command spawns, writes, mutates singleton, emits signal & event, destroys victim.
-	resFail := w.Send("alice", spawnAndFailCmd{FailAfter: true, Victim: victim})
+	resFail := w.Send(w.Player("alice"), spawnAndFailCmd{FailAfter: true, Victim: victim})
 	w.Tick()
 
 	require.Error(t, resFail.Err())
@@ -329,7 +329,7 @@ func TestCommandSavepointRollsBackEverything(t *testing.T) {
 	assert.Empty(t, w.Changes().Events)
 
 	// Now send a succeeding command in the next tick to prove state remained completely consistent.
-	resOK := w.Send("alice", spawnAndFailCmd{FailAfter: false, Victim: victim})
+	resOK := w.Send(w.Player("alice"), spawnAndFailCmd{FailAfter: false, Victim: victim})
 	w.Tick()
 
 	require.NoError(t, resOK.Err())
@@ -340,22 +340,22 @@ func TestCommandSavepointRollsBackEverything(t *testing.T) {
 
 func TestCommandSavepointRollsBackSliceFields(t *testing.T) {
 	mod := cardinal.Module("slices",
-		cardinal.Component[sliceComp](cardinal.Private),
+		cardinal.Component[listComp](cardinal.Private),
 		cardinal.Command[sliceMutCmd](),
 		cardinal.System[sliceMutSystem](),
 	)
 
 	w := cardinaltest.New(t, mod)
-	e := w.Spawn("p1", sliceComp{Items: []int{1, 2, 3}})
+	e := w.Spawn("p1", listComp{Items: cardinal.ListOf(1, 2, 3)})
 
-	res := w.Send("p1", sliceMutCmd{Target: e, Fail: true})
+	res := w.Send(w.Player("p1"), sliceMutCmd{Target: e, Fail: true})
 	w.Tick()
 
 	require.Error(t, res.Err())
 
-	got, ok := cardinaltest.Get[sliceComp](w, e)
+	got, ok := cardinaltest.Get[listComp](w, e)
 	require.True(t, ok)
-	assert.Equal(t, []int{1, 2, 3}, got.Items)
+	assert.Equal(t, []int{1, 2, 3}, slices.Collect(got.Items.Values()))
 }
 
 func TestPanicRollsBackWholeTickAcrossSystems(t *testing.T) {
@@ -377,13 +377,13 @@ func TestPanicRollsBackWholeTickAcrossSystems(t *testing.T) {
 
 	// System 1 succeeds (spawns an entity, destroys victim, flushes cascade!), System 2 runs,
 	// and System 3 panics: the ENTIRE tick must roll back.
-	r1 := w.Send("alice", spawnAndFailCmd{FailAfter: false, Victim: victim})
-	r2 := w.Send("alice", panicCmd{ShouldPanic: true})
+	r1 := w.Send(w.Player("alice"), spawnAndFailCmd{FailAfter: false, Victim: victim})
+	r2 := w.Send(w.Player("alice"), panicCmd{ShouldPanic: true})
 	_, err := w.TickErr()
 
-	require.ErrorIs(t, err, cardinal.ErrTickPanicked)
-	require.ErrorIs(t, r1.Err(), cardinal.ErrTickPanicked)
-	require.ErrorIs(t, r2.Err(), cardinal.ErrTickPanicked)
+	require.ErrorIs(t, err, cardinal.ErrTickAborted)
+	require.ErrorIs(t, r1.Err(), cardinal.ErrTickAborted)
+	require.ErrorIs(t, r2.Err(), cardinal.ErrTickAborted)
 	assert.Equal(t, cardinal.TickNum(0), w.TickNum())
 
 	// Victim and BOTH its components are fully restored after the flushed cascade was rolled back.
@@ -473,10 +473,14 @@ type secondPanicSystem struct {
 
 func (secondPanicSystem) Run(cardinal.Tick) {}
 
-func TestParallelMatchesSequentialExactly(t *testing.T) {
+// TestWaveAnalysisAndRepeatability replaces the spike's TestParallelMatchesSequentialExactly. The
+// goroutine wave runner is gone, so there is no parallel mode to compare with; what remains is
+// the wave analysis in Schedule, and the property the old test stood for: two shards given the
+// same manifest and inputs agree on every tick's events, changes and state.
+func TestWaveAnalysisAndRepeatability(t *testing.T) {
 	// moveSystem writes posComp, reads velComp.
 	// regenSystem writes hpComp, reads tagComp, emits didDamage.
-	// Disjoint access sets -> scheduled into ONE parallel wave!
+	// Disjoint access sets -> the analysis puts both in one wave.
 	mod := cardinal.Module("sim",
 		cardinal.Component[posComp](cardinal.Public),
 		cardinal.Component[velComp](cardinal.Private),
@@ -487,55 +491,75 @@ func TestParallelMatchesSequentialExactly(t *testing.T) {
 		cardinal.System[regenSystem](),
 	)
 
-	seq := cardinaltest.NewWithOptions(t, cardinal.ShardOptions{Parallel: false}, mod)
-	par := cardinaltest.NewWithOptions(t, cardinal.ShardOptions{Parallel: true}, mod)
+	first := cardinaltest.New(t, mod)
+	second := cardinaltest.New(t, mod)
 
-	// Confirm the wave scheduler actually grouped both systems into one parallel wave.
-	waves := par.Shard().Schedule()
-	require.Len(t, waves, 1)
-	assert.Equal(t, []string{"sim.moveSystem", "sim.regenSystem"}, waves[0])
+	schedule := first.Shard().Schedule()
+	require.Len(t, schedule, 2)
+	assert.Equal(t, "sim.moveSystem", schedule[0].Name)
+	assert.Equal(t, "sim.regenSystem", schedule[1].Name)
+	assert.Equal(t, schedule[0].Wave, schedule[1].Wave)
+	assert.Equal(t, []string{"sim.posComp"}, schedule[0].Writes)
+	assert.Equal(t, []string{"sim.velComp"}, schedule[0].Reads)
+	assert.Equal(t, []string{"sim.didDamage"}, schedule[1].Emits)
 
 	const n = 200
 
-	seqEntities := make([]cardinal.Entity, n)
-	parEntities := make([]cardinal.Entity, n)
+	firstEntities := make([]cardinal.Entity, n)
+	secondEntities := make([]cardinal.Entity, n)
 
 	for i := range n {
 		p := posComp{X: int32(i), Y: int32(-i)}
 		v := velComp{DX: int32(i%5 + 1), DY: int32(i%3 - 1)}
 		h := hpComp{Current: int32(i % 50), Max: 100}
 		tg := tagComp{Label: "unit"}
-		seqEntities[i] = seq.Spawn("world", p, v, h, tg)
-		parEntities[i] = par.Spawn("world", p, v, h, tg)
+		firstEntities[i] = first.Spawn("world", p, v, h, tg)
+		secondEntities[i] = second.Spawn("world", p, v, h, tg)
 	}
 
 	for range 25 {
-		seq.Tick()
-		par.Tick()
+		first.Tick()
+		second.Tick()
 
-		assert.Equal(t, cardinaltest.Events[didDamage](seq), cardinaltest.Events[didDamage](par))
+		assert.Equal(t, cardinaltest.Events[didDamage](first), cardinaltest.Events[didDamage](second))
+		assert.Equal(t, first.Digest(), second.Digest())
 
-		sc, pc := seq.Changes(), par.Changes()
-		assert.Equal(t, sc.Tick, pc.Tick)
-		assert.Equal(t, sc.Tables, pc.Tables)
-		assert.Equal(t, sc.Singletons, pc.Singletons)
-		require.Len(t, pc.Events, len(sc.Events))
+		fc, sc := first.Changes(), second.Changes()
+		assert.Equal(t, fc.Tick, sc.Tick)
+		require.Len(t, sc.Tables, len(fc.Tables))
 
-		for i := range sc.Events {
-			assert.Equal(t, sc.Events[i].Name, pc.Events[i].Name)
-			assert.Equal(t, sc.Events[i].Values(), pc.Events[i].Values())
+		for i := range fc.Tables {
+			assert.Equal(t, fc.Tables[i].Name, sc.Tables[i].Name)
+			assert.Equal(t, rowEntities(fc.Tables[i].Updated), rowEntities(sc.Tables[i].Updated))
+			assert.Equal(t, fc.Tables[i].Deleted, sc.Tables[i].Deleted)
+		}
+
+		require.Len(t, sc.Events, len(fc.Events))
+
+		for i := range fc.Events {
+			assert.Equal(t, fc.Events[i].Name, sc.Events[i].Name)
+			assert.Equal(t, fc.Events[i].Values(), sc.Events[i].Values())
 		}
 	}
 
 	for i := range n {
-		sp, _ := cardinaltest.Get[posComp](seq, seqEntities[i])
-		pp, _ := cardinaltest.Get[posComp](par, parEntities[i])
-		assert.Equal(t, sp, pp)
+		fp, _ := cardinaltest.Get[posComp](first, firstEntities[i])
+		sp, _ := cardinaltest.Get[posComp](second, secondEntities[i])
+		assert.Equal(t, fp, sp)
 
-		sh, _ := cardinaltest.Get[hpComp](seq, seqEntities[i])
-		ph, _ := cardinaltest.Get[hpComp](par, parEntities[i])
-		assert.Equal(t, sh, ph)
+		fh, _ := cardinaltest.Get[hpComp](first, firstEntities[i])
+		sh, _ := cardinaltest.Get[hpComp](second, secondEntities[i])
+		assert.Equal(t, fh, sh)
 	}
+}
+
+func rowEntities(rows []cardinal.Row) []cardinal.Entity {
+	out := make([]cardinal.Entity, len(rows))
+	for i, row := range rows {
+		out[i] = row.Entity
+	}
+
+	return out
 }
 
 func TestDirtyChangeSetAndWireIdentity(t *testing.T) {
@@ -570,7 +594,9 @@ func TestDirtyChangeSetAndWireIdentity(t *testing.T) {
 	assert.Equal(t, "arena.hpComp", changes.Tables[0].Name)
 	assert.Equal(t, cardinal.Public, changes.Tables[0].Visibility)
 	assert.NotEqual(t, e1, e2)
-	assert.Equal(t, []cardinal.Entity{e1}, changes.Tables[0].Upserted)
+	assert.Empty(t, changes.Tables[0].Inserted)
+	assert.Equal(t, []cardinal.Entity{e1}, rowEntities(changes.Tables[0].Updated))
+	assert.Equal(t, hpComp{Current: 11, Max: 20}, *(*hpComp)(changes.Tables[0].Updated[0].Ptr))
 	assert.Empty(t, changes.Tables[0].Deleted)
 
 	require.Len(t, changes.Events, 1)

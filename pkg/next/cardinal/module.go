@@ -2,14 +2,15 @@ package cardinal
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 )
 
 // Part is one entry in a module manifest.
 type Part interface {
 	part()
-	register(s *Shard, modName string) error
-	isSystem() bool
+	// install adds the part to the shard being built. stage is the enclosing Stage, if any.
+	install(b *shardBuilder, module moduleRef, stage *StageName) error
 }
 
 // ModuleDef is a named bundle of state, messages, and systems.
@@ -18,7 +19,7 @@ type ModuleDef struct {
 	parts []Part
 }
 
-// Module declares a module. Its name namespaces every table, singleton, command, and event.
+// Module declares a module. Its name prefixes the wire name of every type and system it declares.
 func Module(name string, parts ...Part) ModuleDef {
 	return ModuleDef{
 		Name:  name,
@@ -26,218 +27,273 @@ func Module(name string, parts ...Part) ModuleDef {
 	}
 }
 
-func validateValueType(t reflect.Type, kind string) error {
-	if t == nil {
-		return fmt.Errorf("%w: %s type is nil", ErrInvalidType, kind)
-	}
-
-	if t.Kind() == reflect.Pointer {
-		return fmt.Errorf("%w: %s %s must be a value type, not a pointer", ErrInvalidType, kind, t.String())
-	}
-
-	if t.Name() == "" {
-		return fmt.Errorf("%w: %s %s must be a named type", ErrInvalidType, kind, t.String())
-	}
-
-	return nil
+// moduleRef is a module's name and its position among the shard's modules.
+type moduleRef struct {
+	name  string
+	index int
 }
 
-func extractVisibility(opts []Option) Visibility {
-	vis := Private
-
-	for _, opt := range opts {
-		if v, ok := opt.(Visibility); ok {
-			vis = v
-		}
-	}
-
-	return vis
+// pendingSystem is a system waiting for every type to be registered before it is bound.
+type pendingSystem struct {
+	module   moduleRef
+	manifest int
+	stage    StageName
+	staged   bool
+	init     bool
+	bind     func(s *Shard, module string) (*registeredSystem, error)
 }
 
-// componentPart registers a Component[T] table.
-type componentPart[T any] struct {
-	vis Visibility
+// shardBuilder collects a shard's manifests.
+type shardBuilder struct {
+	shard   *Shard
+	plans   *planBuilder
+	pending []pendingSystem
 }
 
-func (componentPart[T]) part()          {}
-func (componentPart[T]) isSystem() bool { return false }
-
-func (p componentPart[T]) register(s *Shard, modName string) error {
+// declare validates a state or message type and gives it a wire name.
+func declare[T any](b *shardBuilder, module moduleRef, kind Kind, opts []Option) (*SchemaEntry, *typePlan, error) {
 	goType := reflect.TypeFor[T]()
-	if err := validateValueType(goType, "component"); err != nil {
+	if err := validateRegistered(goType, kind); err != nil {
+		return nil, nil, err
+	}
+
+	entry := &SchemaEntry{Name: module.name + "." + goType.Name(), Module: module.name, Kind: kind, Type: goType}
+	if err := applyOptions[T](entry, opts); err != nil {
+		return nil, nil, err
+	}
+
+	defaultSenders(entry)
+
+	plan, err := b.plans.plan(goType)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	s := b.shard
+	if existing, dup := s.byType[goType]; dup {
+		return nil, nil, fmt.Errorf("%w: %s already registered as %s", ErrDuplicateType, goType.String(), existing.Name)
+	}
+
+	if existing, dup := s.byName[entry.Name]; dup {
+		return nil, nil, fmt.Errorf("%w: wire name %s already claimed by %s",
+			ErrDuplicateType, entry.Name, existing.Type.String())
+	}
+
+	s.byType[goType] = entry
+	s.byName[entry.Name] = entry
+	s.schema = append(s.schema, entry)
+
+	return entry, plan, nil
+}
+
+type componentPart[T any] struct {
+	opts []Option
+}
+
+func (componentPart[T]) part() {}
+
+func (p componentPart[T]) install(b *shardBuilder, module moduleRef, _ *StageName) error {
+	entry, plan, err := declare[T](b, module, KindComponent, p.opts)
+	if err != nil {
 		return err
 	}
 
-	wireName := modName + "." + goType.Name()
-	if err := s.claimType(goType, wireName); err != nil {
-		return err
+	s := b.shard
+	if len(s.tables) >= math.MaxUint16 {
+		return fmt.Errorf("%w: too many component tables", ErrInvalidType)
 	}
 
-	tbl := newTable[T](wireName, p.vis, s.entities)
+	tbl := newTable[T](entry, len(s.tables), plan, s.tx, s.ents)
 	s.tables = append(s.tables, tbl)
-	s.tablesByType[goType] = tbl
+	s.tablesByType[entry.Type] = tbl
+	s.ents.tables = s.tables
 
 	return nil
 }
 
 // Component declares a table keyed by Entity. Rows die with their entity.
+// It takes a Visibility and SyncEvery.
 func Component[T any](opts ...Option) Part {
-	return componentPart[T]{vis: extractVisibility(opts)}
+	return componentPart[T]{opts: opts}
 }
 
-// singletonPart registers a Singleton[T] single-row table.
 type singletonPart[T any] struct {
-	vis Visibility
+	opts []Option
 }
 
-func (singletonPart[T]) part()          {}
-func (singletonPart[T]) isSystem() bool { return false }
+func (singletonPart[T]) part() {}
 
-func (p singletonPart[T]) register(s *Shard, modName string) error {
-	goType := reflect.TypeFor[T]()
-	if err := validateValueType(goType, "singleton"); err != nil {
+func (p singletonPart[T]) install(b *shardBuilder, module moduleRef, _ *StageName) error {
+	entry, plan, err := declare[T](b, module, KindSingleton, p.opts)
+	if err != nil {
 		return err
 	}
 
-	wireName := modName + "." + goType.Name()
-	if err := s.claimType(goType, wireName); err != nil {
-		return err
-	}
-
-	cell := newSingleton[T](wireName, p.vis)
-	s.singletons = append(s.singletons, cell)
-	s.singletonsByType[goType] = cell
+	cell := newSingleton[T](entry, plan)
+	b.shard.singletons = append(b.shard.singletons, cell)
+	b.shard.singletonsByType[entry.Type] = cell
 
 	return nil
 }
 
-// Singleton declares a single-row table owned by a module (initialized to the zero value of T).
+// Singleton declares a single value, zero when the shard starts. It takes a Visibility and
+// PerShard.
 func Singleton[T any](opts ...Option) Part {
-	return singletonPart[T]{vis: extractVisibility(opts)}
+	return singletonPart[T]{opts: opts}
 }
 
-// signalPart registers an intra-tick Signal[T] stream.
-type signalPart[T any] struct{}
+type signalPart[T any] struct {
+	opts []Option
+}
 
-func (signalPart[T]) part()          {}
-func (signalPart[T]) isSystem() bool { return false }
+func (signalPart[T]) part() {}
 
-func (signalPart[T]) register(s *Shard, modName string) error {
-	goType := reflect.TypeFor[T]()
-	if err := validateValueType(goType, "signal"); err != nil {
+func (p signalPart[T]) install(b *shardBuilder, module moduleRef, _ *StageName) error {
+	entry, _, err := declare[T](b, module, KindSignal, p.opts)
+	if err != nil {
 		return err
 	}
 
-	wireName := modName + "." + goType.Name()
-	if err := s.claimType(goType, wireName); err != nil {
-		return err
-	}
+	sig := &signal[T]{entry: entry}
+	b.shard.signals = append(b.shard.signals, sig)
+	b.shard.signalsByType[entry.Type] = sig
 
-	sig := newSignal[T](wireName)
-	s.signals = append(s.signals, sig)
-	s.signalsByType[goType] = sig
+	if entry.External {
+		b.shard.inputs[entry.Type] = sig
+	}
 
 	return nil
 }
 
-// Signal declares an intra-tick typed stream for system-to-system communication.
-// Signals are ephemeral and cleared automatically at the end of every tick.
-func Signal[T any]() Part {
-	return signalPart[T]{}
+// Signal declares an intra-tick stream from systems to the systems scheduled after them. Signals
+// are never persisted and do not cross ticks. It takes External and, with it, From.
+func Signal[T any](opts ...Option) Part {
+	return signalPart[T]{opts: opts}
 }
 
-// commandPart registers an inbound Command[T].
-type commandPart[T any] struct{}
+type commandPart[T any] struct {
+	opts []Option
+}
 
-func (commandPart[T]) part()          {}
-func (commandPart[T]) isSystem() bool { return false }
+func (commandPart[T]) part() {}
 
-func (commandPart[T]) register(s *Shard, modName string) error {
-	goType := reflect.TypeFor[T]()
-	if err := validateValueType(goType, "command"); err != nil {
+func (p commandPart[T]) install(b *shardBuilder, module moduleRef, _ *StageName) error {
+	entry, _, err := declare[T](b, module, KindCommand, p.opts)
+	if err != nil {
 		return err
 	}
 
-	wireName := modName + "." + goType.Name()
-	if err := s.claimType(goType, wireName); err != nil {
-		return err
-	}
-
-	q := newCmdQueue[T](wireName)
-	s.cmds = append(s.cmds, q)
-	s.cmdsByType[goType] = q
+	q := &cmdQueue[T]{entry: entry}
+	b.shard.cmds = append(b.shard.cmds, q)
+	b.shard.cmdsByType[entry.Type] = q
+	b.shard.inputs[entry.Type] = q
 
 	return nil
 }
 
-// Command declares an inbound message from clients.
-func Command[T any](_ ...Option) Part {
-	return commandPart[T]{}
+// Command declares an inbound message. Exactly one system must hold Cmds[T] for it. It takes
+// From; the default is Players.
+func Command[T any](opts ...Option) Part {
+	return commandPart[T]{opts: opts}
 }
 
-// eventPart registers an outbound Event[T].
 type eventPart[T any] struct {
-	about func(T) Entity
+	opts []Option
 }
 
-func (eventPart[T]) part()          {}
-func (eventPart[T]) isSystem() bool { return false }
+func (eventPart[T]) part() {}
 
-func (p eventPart[T]) register(s *Shard, modName string) error {
-	goType := reflect.TypeFor[T]()
-	if err := validateValueType(goType, "event"); err != nil {
+func (p eventPart[T]) install(b *shardBuilder, module moduleRef, _ *StageName) error {
+	entry, _, err := declare[T](b, module, KindEvent, p.opts)
+	if err != nil {
 		return err
 	}
 
-	wireName := modName + "." + goType.Name()
-	if err := s.claimType(goType, wireName); err != nil {
-		return err
-	}
-
-	stream := newEventStream[T](wireName, p.about)
-	s.events = append(s.events, stream)
-	s.eventsByType[goType] = stream
+	stream := &eventStream[T]{entry: entry}
+	b.shard.events = append(b.shard.events, stream)
+	b.shard.eventsByType[entry.Type] = stream
 
 	return nil
 }
 
-// Event declares an outbound message to clients.
+// Event declares an outbound message, sent only if the tick commits. It takes About and To.
 func Event[T any](opts ...Option) Part {
-	var about func(T) Entity
+	return eventPart[T]{opts: opts}
+}
 
-	for _, opt := range opts {
-		if a, ok := opt.(aboutOption[T]); ok {
-			about = a.fn
+type systemPart[S interface{ Run(Tick) }] struct {
+	templates []S
+	init      bool
+}
+
+func (systemPart[S]) part() {}
+
+func (p systemPart[S]) install(b *shardBuilder, module moduleRef, stage *StageName) error {
+	if len(p.templates) > 1 {
+		return fmt.Errorf("%w: a system takes at most one template value, got %d", ErrInvalidSystem, len(p.templates))
+	}
+
+	var template S
+	if len(p.templates) == 1 {
+		template = p.templates[0]
+	}
+
+	pending := pendingSystem{
+		module:   module,
+		manifest: len(b.pending),
+		init:     p.init,
+		bind: func(s *Shard, name string) (*registeredSystem, error) {
+			return bindSystem(s, name, template, p.init)
+		},
+	}
+
+	if stage != nil {
+		pending.stage, pending.staged = *stage, true
+	}
+
+	b.pending = append(b.pending, pending)
+
+	return nil
+}
+
+// System registers a system. Its handle fields are its dependencies and its access set; any other
+// field is configuration, taken from the optional init value and never changed afterwards.
+// Systems run by stage, then module, then manifest order.
+func System[S interface{ Run(Tick) }](init ...S) Part {
+	return systemPart[S]{templates: init}
+}
+
+// Init registers a system that runs once, inside NewShard, to build the genesis state. It may
+// hold table, singleton and Entities handles only. Init systems run in the same order as systems
+// do, and see Tick number 0.
+func Init[S interface{ Run(Tick) }](init ...S) Part {
+	return systemPart[S]{templates: init, init: true}
+}
+
+type stagePart struct {
+	name  StageName
+	parts []Part
+}
+
+func (stagePart) part() {}
+
+func (p stagePart) install(b *shardBuilder, module moduleRef, stage *StageName) error {
+	if stage != nil {
+		return fmt.Errorf("%w: stage %q is nested inside stage %q", ErrInvalidSystem, p.name, *stage)
+	}
+
+	for _, part := range p.parts {
+		if err := part.install(b, module, &p.name); err != nil {
+			return err
 		}
 	}
 
-	return eventPart[T]{about: about}
+	return nil
 }
 
-// systemPart registers a struct system S.
-type systemPart[S interface{ Run(Tick) }] struct {
-	templates []S
-}
-
-func (systemPart[S]) part()          {}
-func (systemPart[S]) isSystem() bool { return true }
-
-func (p systemPart[S]) register(s *Shard, modName string) error {
-	if len(p.templates) > 1 {
-		return fmt.Errorf("%w: System accepts at most one template value, got %d", ErrInvalidSystem, len(p.templates))
-	}
-
-	var instance S
-	if len(p.templates) == 1 {
-		instance = p.templates[0]
-	}
-
-	return registerSystemValue(s, modName, instance)
-}
-
-// System registers a system whose struct fields declare its dependencies and access set.
-// Optional single init value preserves non-framework read-only configuration fields (e.g. catalogs).
-// Systems run in manifest order; non-conflicting adjacent systems may run in parallel.
-func System[S interface{ Run(Tick) }](init ...S) Part {
-	return systemPart[S]{templates: init}
+// Stage assigns the systems among parts to a named stage. A shard that uses stages lists them, in
+// run order, in ShardOptions.Stages; every system then runs by stage, then module, then manifest
+// order. Parts that are not systems are declared as if Stage were not there.
+func Stage(name StageName, parts ...Part) Part {
+	return stagePart{name: name, parts: parts}
 }

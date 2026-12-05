@@ -3,7 +3,6 @@ package combat
 import (
 	"iter"
 	"math"
-	"slices"
 
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
 )
@@ -169,14 +168,9 @@ type StackApplyResult struct {
 
 // StackState holds active stacks on a target. Stored sparsely: deleted when Entries becomes empty.
 //
-//nolint:recvcheck // Clone/Live/SlowMultiplier take value receivers; mutators take pointers.
+//nolint:recvcheck // Live/SlowMultiplier take value receivers; mutators take pointers.
 type StackState struct {
-	Entries []StackEntry
-}
-
-// Clone implements cardinal's fast-path cloner so savepoint rollbacks never alias slice backing arrays.
-func (s StackState) Clone() StackState {
-	return StackState{Entries: slices.Clone(s.Entries)}
+	Entries cardinal.List[StackEntry]
 }
 
 const (
@@ -186,15 +180,15 @@ const (
 
 // Apply adds stacks from app and reports how many thresholds were crossed.
 func (s *StackState) Apply(app StackApplication, tick cardinal.TickNum) StackApplyResult {
-	i := slices.IndexFunc(s.Entries, func(e StackEntry) bool {
+	i := s.Entries.IndexFunc(func(e StackEntry) bool {
 		return e.Key == app.Key && e.Owner == app.Owner
 	})
-	if i < 0 {
-		s.Entries = append(s.Entries, StackEntry{Key: app.Key, Owner: app.Owner})
-		i = len(s.Entries) - 1
+
+	entry := StackEntry{Key: app.Key, Owner: app.Owner}
+	if i >= 0 {
+		entry = s.Entries.At(i)
 	}
 
-	entry := s.Entries[i]
 	if entry.UntilTick <= tick {
 		entry.Count = 0
 	}
@@ -221,21 +215,29 @@ func (s *StackState) Apply(app StackApplication, tick cardinal.TickNum) StackApp
 	}
 
 	if result.ThresholdsReached > 0 && app.ConsumeOnThreshold {
-		s.Entries = slices.Delete(s.Entries, i, i+1)
+		if i >= 0 {
+			s.Entries.Delete(i, i+1)
+		}
+
 		return result
 	}
 
 	result.Count = entry.Count
-	s.Entries[i] = entry
+
+	if i >= 0 {
+		s.Entries.Set(i, entry)
+	} else {
+		s.Entries.Append(entry)
+	}
 
 	return result
 }
 
 // Consume removes a live stack for (key, owner) if its count meets minimum and returns its count.
 func (s *StackState) Consume(key string, owner cardinal.Entity, minimum int, tick cardinal.TickNum) int {
-	for i, e := range s.Entries {
+	for i, e := range s.Entries.All() {
 		if e.Key == key && e.Owner == owner && e.UntilTick > tick && e.Count >= max(minimum, 1) {
-			s.Entries = slices.Delete(s.Entries, i, i+1)
+			s.Entries.Delete(i, i+1)
 			return e.Count
 		}
 	}
@@ -247,31 +249,30 @@ func (s *StackState) Consume(key string, owner cardinal.Entity, minimum int, tic
 func (s *StackState) TakeExpired(tick cardinal.TickNum) []StackEntry {
 	var expired []StackEntry
 
-	kept := s.Entries[:0]
-	for _, e := range s.Entries {
+	for e := range s.Entries.Values() {
 		if e.UntilTick <= tick {
 			expired = append(expired, e)
-			continue
 		}
-
-		kept = append(kept, e)
 	}
 
-	s.Entries = kept
+	if len(expired) > 0 {
+		s.Entries.DeleteFunc(func(e StackEntry) bool { return e.UntilTick <= tick })
+	}
 
 	return expired
 }
 
 // Delay shifts every stack's expiration deadline forward by ticks during gameplay pause.
 func (s *StackState) Delay(ticks cardinal.TickNum) {
-	for i := range s.Entries {
-		s.Entries[i].UntilTick += ticks
-	}
+	s.Entries.UpdateFunc(func(_ int, e StackEntry) StackEntry {
+		e.UntilTick += ticks
+		return e
+	})
 }
 
 // Live returns the live count of (key, owner), or 0 if absent or expired.
 func (s StackState) Live(key string, owner cardinal.Entity, tick cardinal.TickNum) int {
-	for _, e := range s.Entries {
+	for e := range s.Entries.Values() {
 		if e.Key == key && e.Owner == owner && e.UntilTick > tick {
 			return e.Count
 		}
@@ -284,7 +285,7 @@ func (s StackState) Live(key string, owner cardinal.Entity, tick cardinal.TickNu
 func (s StackState) SlowMultiplier(tick cardinal.TickNum) float64 {
 	multiplier := 1.0
 
-	for _, e := range s.Entries {
+	for e := range s.Entries.Values() {
 		if e.UntilTick <= tick || e.SlowPerStep <= 0 || e.SlowStepSize <= 0 {
 			continue
 		}
@@ -366,26 +367,12 @@ type HookSpec struct {
 type AbilityKit struct {
 	AbilityID        string
 	Crit             CritConfig
-	OnProjectileHit  []HookSpec
-	OnMeleeHit       []HookSpec
-	OnKill           []HookSpec
-	OnCrit           []HookSpec
-	OnStackThreshold []HookSpec
-	OnCast           []HookSpec
-}
-
-// Clone implements cardinal's fast-path cloner.
-func (k AbilityKit) Clone() AbilityKit {
-	return AbilityKit{
-		AbilityID:        k.AbilityID,
-		Crit:             k.Crit,
-		OnProjectileHit:  slices.Clone(k.OnProjectileHit),
-		OnMeleeHit:       slices.Clone(k.OnMeleeHit),
-		OnKill:           slices.Clone(k.OnKill),
-		OnCrit:           slices.Clone(k.OnCrit),
-		OnStackThreshold: slices.Clone(k.OnStackThreshold),
-		OnCast:           slices.Clone(k.OnCast),
-	}
+	OnProjectileHit  cardinal.List[HookSpec]
+	OnMeleeHit       cardinal.List[HookSpec]
+	OnKill           cardinal.List[HookSpec]
+	OnCrit           cardinal.List[HookSpec]
+	OnStackThreshold cardinal.List[HookSpec]
+	OnCast           cardinal.List[HookSpec]
 }
 
 // AbilityInstance is an entity component representing one owned ability on a player or mob.
@@ -393,15 +380,6 @@ type AbilityInstance struct {
 	Owner         cardinal.Entity
 	Kit           AbilityKit
 	NumberOfCasts int
-}
-
-// Clone implements cardinal's fast-path cloner.
-func (a AbilityInstance) Clone() AbilityInstance {
-	return AbilityInstance{
-		Owner:         a.Owner,
-		Kit:           a.Kit.Clone(),
-		NumberOfCasts: a.NumberOfCasts,
-	}
 }
 
 // AbilityRuntime tracks cooldown countdown and phase state for one AbilityInstance entity.
@@ -435,12 +413,6 @@ type DoT struct {
 	StackBehavior       string
 	StatusKind          string
 	Crit                CritConfig
-}
-
-// Clone implements cardinal's fast-path cloner.
-func (d DoT) Clone() DoT {
-	d.Kit = d.Kit.Clone()
-	return d
 }
 
 // Buff is an active stat modifier entity pointing at Target.
@@ -545,16 +517,7 @@ func clampFloat64(v, lo, hi float64) float64 {
 type MeleeHistory struct {
 	Sequence uint32
 	Index    uint32
-	Targets  []cardinal.Entity
-}
-
-// Clone implements cardinal's fast-path cloner.
-func (m MeleeHistory) Clone() MeleeHistory {
-	return MeleeHistory{
-		Sequence: m.Sequence,
-		Index:    m.Index,
-		Targets:  slices.Clone(m.Targets),
-	}
+	Targets  cardinal.List[cardinal.Entity]
 }
 
 // --- Singletons (persistent state surviving ticks and pauses) ---
@@ -607,16 +570,8 @@ type DelayedDeath struct {
 // DelayedQueue is the persistent singleton for delayed hooks and delayed enemy death broadcasts.
 // Replaces Rampage's DelayedEvents singleton + DelayedEventQueueInitSystem + StaleRefs systems.
 type DelayedQueue struct {
-	Hooks  []DelayedHook
-	Deaths []DelayedDeath
-}
-
-// Clone implements cardinal's fast-path cloner.
-func (q DelayedQueue) Clone() DelayedQueue {
-	return DelayedQueue{
-		Hooks:  slices.Clone(q.Hooks),
-		Deaths: slices.Clone(q.Deaths),
-	}
+	Hooks  cardinal.List[DelayedHook]
+	Deaths cardinal.List[DelayedDeath]
 }
 
 // HealthIntent asks PlayerHealthSystem to apply DeltaHP to Player.
@@ -628,12 +583,7 @@ type HealthIntent struct {
 
 // HealthIntents is the persistent singleton queue consumed by PlayerHealthSystem.
 type HealthIntents struct {
-	Items []HealthIntent
-}
-
-// Clone implements cardinal's fast-path cloner.
-func (h HealthIntents) Clone() HealthIntents {
-	return HealthIntents{Items: slices.Clone(h.Items)}
+	Items cardinal.List[HealthIntent]
 }
 
 // ContactHit records when Enemy last dealt contact damage to Player.
@@ -645,12 +595,7 @@ type ContactHit struct {
 
 // ContactCooldowns is the persistent singleton tracking per-(player, enemy) contact cooldowns.
 type ContactCooldowns struct {
-	Hits []ContactHit
-}
-
-// Clone implements cardinal's fast-path cloner.
-func (c ContactCooldowns) Clone() ContactCooldowns {
-	return ContactCooldowns{Hits: slices.Clone(c.Hits)}
+	Hits cardinal.List[ContactHit]
 }
 
 // --- Intra-tick Signals (ephemeral, auto-cleared every tick) ---

@@ -3,122 +3,154 @@ package cardinal
 import (
 	"fmt"
 	"reflect"
+	"unsafe"
 )
 
-type singletonUndo[T any] struct {
-	oldVal    T
-	prevDirty bool
+// SingletonChange is one singleton whose value changed during a tick.
+type SingletonChange struct {
+	Name  string
+	Entry *SchemaEntry
+	// Ptr points at the singleton's value, of type Entry.Type. It is for reading only.
+	Ptr unsafe.Pointer
 }
 
+// singletonBase is the part of a singleton that does not depend on its type.
+type singletonBase struct {
+	entry *SchemaEntry
+	plan  *typePlan
+	seed  uint64
+	hash  uint64 // the value's hash as of the last commit
+	ptr   unsafe.Pointer
+	// touched is set once the value has a tick-start shadow.
+	touched bool
+}
+
+// digest returns the singleton's part of the shard digest.
+func (s *singletonBase) digest() uint64 {
+	return fold(s.hash^s.seed, hashK2)
+}
+
+func (s *singletonBase) scratchHash() uint64 {
+	return s.plan.hash(hashK0, s.ptr)
+}
+
+// anySingleton is a singleton whose type the caller does not know.
 type anySingleton interface {
-	name() string
-	visibility() Visibility
-	elemType() reflect.Type
-	beginTick()
-	commitTick() (string, bool)
-	rollbackTick()
-	savepointMark() int
-	rollbackTo(mark int)
+	base() *singletonBase
+	captureImage()
+	restoreImage()
+	dropImage()
+	// commit settles whether the value changed this tick.
+	commit() bool
+	abort()
+	checkpoint() singletonCheckpoint
+	zero()
+	copyFrom(src unsafe.Pointer)
 }
 
+// singleton stores one value of type T. It follows the same rules as a table row: the first
+// write of a tick takes a shadow, and it counts as changed only if its value at commit differs.
 type singleton[T any] struct {
-	wireName  string
-	vis       Visibility
-	goType    reflect.Type
-	hasRefs   bool
-	val       T
-	dirty     bool
-	recording bool
-	undo      []singletonUndo[T]
+	singletonBase
+
+	val    T
+	shadow T
+	// image is the value when the open savepoint started.
+	image     T
+	userEqual func(a, b *T) bool
 }
 
-func newSingleton[T any](wireName string, vis Visibility) *singleton[T] {
-	goType := reflect.TypeFor[T]()
-
-	return &singleton[T]{
-		wireName: wireName,
-		vis:      vis,
-		goType:   goType,
-		hasRefs:  typeHasRefs(goType),
-		undo:     make([]singletonUndo[T], 0, 8),
+func newSingleton[T any](entry *SchemaEntry, plan *typePlan) *singleton[T] {
+	s := &singleton[T]{
+		entry: entry, plan: plan, seed: nameSeed(entry.Name),
+		userEqual: userEqualOf[T](),
 	}
+	s.ptr = unsafe.Pointer(&s.val)
+	s.hash = s.scratchHash()
+
+	return s
 }
 
-func (s *singleton[T]) name() string           { return s.wireName }
-func (s *singleton[T]) visibility() Visibility { return s.vis }
-func (s *singleton[T]) elemType() reflect.Type { return s.goType }
-
-func (s *singleton[T]) beginTick() {
-	s.recording = true
-	s.dirty = false
-	s.undo = s.undo[:0]
-}
-
-func (s *singleton[T]) get() T {
-	return s.val
-}
+func (s *singleton[T]) base() *singletonBase { return &s.singletonBase }
 
 func (s *singleton[T]) mut() *T {
-	if s.recording {
-		s.undo = append(s.undo, singletonUndo[T]{
-			oldVal:    cloneValue(s.val, s.hasRefs),
-			prevDirty: s.dirty,
-		})
+	if !s.touched {
+		s.shadow = s.val
+		s.touched = true
 	}
-
-	s.dirty = true
 
 	return &s.val
 }
 
-func (s *singleton[T]) set(v T) {
-	if s.recording {
-		s.undo = append(s.undo, singletonUndo[T]{
-			oldVal:    cloneValue(s.val, s.hasRefs),
-			prevDirty: s.dirty,
-		})
+func (s *singleton[T]) captureImage() { s.image = s.val }
+
+func (s *singleton[T]) restoreImage() { s.val = s.image }
+
+func (s *singleton[T]) dropImage() {
+	if s.plan.pointers {
+		var zero T
+
+		s.image = zero
+	}
+}
+
+func (s *singleton[T]) commit() bool {
+	if !s.touched {
+		return false
 	}
 
-	s.dirty = true
-	s.val = v
-}
+	s.touched = false
+	changed := false
 
-func (s *singleton[T]) savepointMark() int {
-	return len(s.undo)
-}
-
-func (s *singleton[T]) rollbackTo(mark int) {
-	for i := len(s.undo) - 1; i >= mark; i-- {
-		s.val = s.undo[i].oldVal
-		s.dirty = s.undo[i].prevDirty
+	if !s.plan.equal(unsafe.Pointer(&s.shadow), s.ptr) {
+		s.hash = s.scratchHash()
+		changed = s.userEqual == nil || !s.userEqual(&s.shadow, &s.val)
 	}
 
-	s.undo = s.undo[:mark]
+	s.dropShadow()
+
+	return changed
 }
 
-func (s *singleton[T]) commitTick() (string, bool) {
-	wasDirty := s.dirty
-	s.dirty = false
-	s.recording = false
-	s.undo = s.undo[:0]
+func (s *singleton[T]) abort() {
+	if s.touched {
+		s.val = s.shadow
+		s.touched = false
+	}
 
-	return s.wireName, wasDirty
+	s.dropShadow()
+	s.dropImage()
 }
 
-func (s *singleton[T]) rollbackTick() {
-	s.rollbackTo(0)
-	s.dirty = false
-	s.recording = false
+func (s *singleton[T]) dropShadow() {
+	if s.plan.pointers {
+		var zero T
+
+		s.shadow = zero
+	}
 }
 
-// ReadSingleton is read-only access to a module singleton.
+func (s *singleton[T]) zero() {
+	var zero T
+
+	s.val = zero
+	s.touched = false
+	s.hash = s.scratchHash()
+}
+
+func (s *singleton[T]) copyFrom(src unsafe.Pointer) {
+	s.val = *(*T)(src)
+	s.hash = s.scratchHash()
+}
+
+// ReadSingleton is read-only access to a singleton.
 type ReadSingleton[T any] struct {
 	cell *singleton[T]
 }
 
 // Get returns a copy of the singleton's current value.
 func (r ReadSingleton[T]) Get() T {
-	return r.cell.get()
+	return r.cell.val
 }
 
 func (ReadSingleton[T]) bindField(b *systemBinder, field reflect.Value) error {
@@ -127,25 +159,27 @@ func (ReadSingleton[T]) bindField(b *systemBinder, field reflect.Value) error {
 		return err
 	}
 
-	b.access.addRead(resourceKey{kind: resSingleton, typ: cell.goType})
+	b.access.addRead(cell.entry)
 	field.Set(reflect.ValueOf(ReadSingleton[T]{cell: cell}))
 
 	return nil
 }
 
-// WriteSingleton is read-write access to a module singleton.
+// WriteSingleton is read-write access to a singleton.
 type WriteSingleton[T any] struct {
 	ReadSingleton[T]
 }
 
-// Mut returns a pointer to the singleton value, valid until the system returns, and marks it dirty.
+// Mut returns a pointer to the singleton's value, valid until the system returns. As with a table
+// row, the singleton is reported changed only if its value at commit differs from its value when
+// the tick started.
 func (w WriteSingleton[T]) Mut() *T {
 	return w.cell.mut()
 }
 
-// Set replaces the singleton value and marks it dirty.
+// Set replaces the singleton's value.
 func (w WriteSingleton[T]) Set(v T) {
-	w.cell.set(v)
+	*w.cell.mut() = v
 }
 
 func (WriteSingleton[T]) bindField(b *systemBinder, field reflect.Value) error {
@@ -154,7 +188,7 @@ func (WriteSingleton[T]) bindField(b *systemBinder, field reflect.Value) error {
 		return err
 	}
 
-	b.access.addWrite(resourceKey{kind: resSingleton, typ: cell.goType})
+	b.access.addWrite(cell.entry)
 	b.addWriteSingleton(cell)
 	field.Set(reflect.ValueOf(WriteSingleton[T]{ReadSingleton[T]{cell: cell}}))
 

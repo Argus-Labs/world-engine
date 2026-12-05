@@ -1,7 +1,7 @@
 package cardinal_test
 
 import (
-	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
@@ -132,7 +132,7 @@ func BenchmarkTableGet(b *testing.B) {
 		b.ResetTimer()
 
 		for range b.N {
-			if _, err := shard.Tick(); err != nil {
+			if _, err := shard.Tick(cardinal.TickInput{}); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -145,7 +145,7 @@ func BenchmarkTableGet(b *testing.B) {
 		targets := make([]cardinal.Entity, rampageMobScale)
 
 		for i := range rampageMobScale {
-			e := cardinal.Entity(uint64(1)<<32 | uint64(i))
+			e := cardinal.Entity(uint64(i)<<32 | 1)
 			targets[i] = e
 			m[e] = benchHealth{HP: 100, MaxHP: 100}
 		}
@@ -211,7 +211,7 @@ func BenchmarkTableMut(b *testing.B) {
 		b.ResetTimer()
 
 		for range b.N {
-			if _, err := shard.Tick(); err != nil {
+			if _, err := shard.Tick(cardinal.TickInput{}); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -222,7 +222,7 @@ func BenchmarkTableMut(b *testing.B) {
 		targets := make([]cardinal.Entity, rampageMobScale)
 
 		for i := range rampageMobScale {
-			e := cardinal.Entity(uint64(1)<<32 | uint64(i))
+			e := cardinal.Entity(uint64(i)<<32 | 1)
 			targets[i] = e
 			m[e] = &benchHealth{HP: 100, MaxHP: 100}
 		}
@@ -269,7 +269,7 @@ func BenchmarkTableSet(b *testing.B) {
 		b.ResetTimer()
 
 		for range b.N {
-			if _, err := shard.Tick(); err != nil {
+			if _, err := shard.Tick(cardinal.TickInput{}); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -280,7 +280,7 @@ func BenchmarkTableSet(b *testing.B) {
 		targets := make([]cardinal.Entity, rampageMobScale)
 
 		for i := range rampageMobScale {
-			e := cardinal.Entity(uint64(1)<<32 | uint64(i))
+			e := cardinal.Entity(uint64(i)<<32 | 1)
 			targets[i] = e
 			m[e] = benchHealth{HP: 100, MaxHP: 100}
 		}
@@ -331,7 +331,7 @@ func BenchmarkTableAll(b *testing.B) {
 		b.ResetTimer()
 
 		for range b.N {
-			if _, err := shard.Tick(); err != nil {
+			if _, err := shard.Tick(cardinal.TickInput{}); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -342,7 +342,7 @@ func BenchmarkTableAll(b *testing.B) {
 	b.Run("PlainGoMapRange_200", func(b *testing.B) {
 		m := make(map[cardinal.Entity]benchHealth, rampageMobScale)
 		for i := range rampageMobScale {
-			m[cardinal.Entity(uint64(1)<<32|uint64(i))] = benchHealth{HP: 100, MaxHP: 100}
+			m[cardinal.Entity(uint64(i)<<32|1)] = benchHealth{HP: 100, MaxHP: 100}
 		}
 
 		var sink int32
@@ -673,87 +673,81 @@ func BenchmarkSavepointMechanism(b *testing.B) {
 	})
 }
 
+// cmdBenchShard builds a shard for the command benchmarks, with one target entity per input.
+func cmdBenchShard(b *testing.B, mod cardinal.ModuleDef, targets []cardinal.Entity) *cardinal.Shard {
+	b.Helper()
+
+	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, mod)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	for i := range targets {
+		targets[i], err = shard.Spawn("world", benchHealth{HP: 100000, MaxHP: 100000})
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	return shard
+}
+
+// runCmdBench ticks the shard b.N times with the same batch of inputs. The inputs are built
+// once: boxing a command into Input.Body is the host's cost, not the tick's.
+func runCmdBench(b *testing.B, shard *cardinal.Shard, inputs []cardinal.Input, wantOK bool) {
+	b.Helper()
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	in := cardinal.TickInput{Inputs: inputs}
+
+	for range b.N {
+		res, err := shard.Tick(in)
+		if err != nil {
+			b.Fatal(err)
+		}
+
+		if res.Replies[0].OK() != wantOK {
+			b.Fatalf("unexpected reply %+v", res.Replies[0])
+		}
+	}
+
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*len(inputs)), "ns/cmd")
+}
+
 // BenchmarkCommandSavepointEndToEnd measures real Cmds[T].Each savepoint cost inside a Shard tick.
 func BenchmarkCommandSavepointEndToEnd(b *testing.B) {
 	const batchSize = 10
 
-	b.Run("1Write_Commit_PerCmd", func(b *testing.B) {
+	oneWrite := func(fail bool) (*cardinal.Shard, []cardinal.Input) {
 		mod := cardinal.Module("cmdbench",
 			cardinal.Component[benchHealth](cardinal.Public),
 			cardinal.Command[benchCmd](),
 			cardinal.System[benchCmdSys](),
 		)
 
-		shard, err := cardinal.NewShard(cardinal.ShardOptions{}, mod)
-		if err != nil {
-			b.Fatal(err)
-		}
-
 		targets := make([]cardinal.Entity, batchSize)
-		for i := range targets {
-			targets[i], err = shard.Spawn("world", benchHealth{HP: 100000, MaxHP: 100000})
-			if err != nil {
-				b.Fatal(err)
+		shard := cmdBenchShard(b, mod, targets)
+		inputs := make([]cardinal.Input, batchSize)
+
+		for i := range inputs {
+			inputs[i] = cardinal.Input{
+				Sender: cardinal.PlayerIdentity("alice"),
+				Body:   benchCmd{Target: targets[i], Delta: 1, Fail: fail},
 			}
 		}
 
-		b.ReportAllocs()
-		b.ResetTimer()
+		return shard, inputs
+	}
 
-		for range b.N {
-			for i := range batchSize {
-				if _, err := cardinal.EnqueueTyped(shard, "alice", benchCmd{Target: targets[i], Delta: 1}); err != nil {
-					b.Fatal(err)
-				}
-			}
-
-			if _, err := shard.Tick(); err != nil {
-				b.Fatal(err)
-			}
-		}
-
-		b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*batchSize), "ns/cmd")
+	b.Run("1Write_Commit_PerCmd", func(b *testing.B) {
+		shard, inputs := oneWrite(false)
+		runCmdBench(b, shard, inputs, true)
 	})
 
 	b.Run("1Write_Rollback_PerCmd", func(b *testing.B) {
-		mod := cardinal.Module("cmdbench",
-			cardinal.Component[benchHealth](cardinal.Public),
-			cardinal.Command[benchCmd](),
-			cardinal.System[benchCmdSys](),
-		)
-
-		shard, err := cardinal.NewShard(cardinal.ShardOptions{}, mod)
-		if err != nil {
-			b.Fatal(err)
-		}
-
-		targets := make([]cardinal.Entity, batchSize)
-		for i := range targets {
-			targets[i], err = shard.Spawn("world", benchHealth{HP: 100000, MaxHP: 100000})
-			if err != nil {
-				b.Fatal(err)
-			}
-		}
-
-		b.ReportAllocs()
-		b.ResetTimer()
-
-		for range b.N {
-			for i := range batchSize {
-				res, enqErr := cardinal.EnqueueTyped(shard, "alice", benchCmd{Target: targets[i], Delta: 1, Fail: true})
-				if enqErr != nil {
-					b.Fatal(enqErr)
-				}
-
-				_ = res
-			}
-
-			if _, err := shard.Tick(); err != nil {
-				b.Fatal(err)
-			}
-		}
-
-		b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*batchSize), "ns/cmd")
+		shard, inputs := oneWrite(true)
+		runCmdBench(b, shard, inputs, false)
 	})
 
 	b.Run("5Writes_Rollback_PerCmd", func(b *testing.B) {
@@ -763,39 +757,54 @@ func BenchmarkCommandSavepointEndToEnd(b *testing.B) {
 			cardinal.System[benchFiveWriteSys](),
 		)
 
-		shard, err := cardinal.NewShard(cardinal.ShardOptions{}, mod)
-		if err != nil {
-			b.Fatal(err)
-		}
-
 		var targets [5]cardinal.Entity
-		for i := range targets {
-			targets[i], err = shard.Spawn("world", benchHealth{HP: 100000, MaxHP: 100000})
-			if err != nil {
-				b.Fatal(err)
+
+		shard := cmdBenchShard(b, mod, targets[:])
+		inputs := make([]cardinal.Input, batchSize)
+
+		for i := range inputs {
+			inputs[i] = cardinal.Input{
+				Sender: cardinal.PlayerIdentity("alice"),
+				Body:   benchFiveWriteCmd{Targets: targets, Fail: true},
 			}
 		}
 
-		b.ReportAllocs()
-		b.ResetTimer()
-
-		for range b.N {
-			for range batchSize {
-				res, enqErr := cardinal.EnqueueTyped(shard, "alice", benchFiveWriteCmd{Targets: targets, Fail: true})
-				if enqErr != nil {
-					b.Fatal(enqErr)
-				}
-
-				if errors.Is(res.Err(), cardinal.ErrTickPanicked) {
-					b.Fatal("unexpected")
-				}
-			}
-
-			if _, err := shard.Tick(); err != nil {
-				b.Fatal(err)
-			}
-		}
-
-		b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*batchSize), "ns/cmd")
+		runCmdBench(b, shard, inputs, false)
 	})
+}
+
+// BenchmarkCommandSavepointScaling shows how the cost of one command grows with the number of
+// commands in the tick. Opening a savepoint captures every row the system holds a Mut pointer
+// to, because the system may write through any of them during the command. When every command
+// takes a pointer to a row no earlier command touched, command k captures k-1 rows and the batch
+// costs O(n^2) row copies; when the commands share rows the cost stays flat.
+func BenchmarkCommandSavepointScaling(b *testing.B) {
+	for _, batch := range []int{10, 100, 1000} {
+		for _, distinct := range []int{1, 16, batch} {
+			if distinct > batch {
+				continue
+			}
+
+			b.Run(fmt.Sprintf("%dCmds_%dRows", batch, distinct), func(b *testing.B) {
+				mod := cardinal.Module("cmdscale",
+					cardinal.Component[benchHealth](cardinal.Public),
+					cardinal.Command[benchCmd](),
+					cardinal.System[benchCmdSys](),
+				)
+
+				targets := make([]cardinal.Entity, distinct)
+				shard := cmdBenchShard(b, mod, targets)
+				inputs := make([]cardinal.Input, batch)
+
+				for i := range inputs {
+					inputs[i] = cardinal.Input{
+						Sender: cardinal.PlayerIdentity("alice"),
+						Body:   benchCmd{Target: targets[i%distinct], Delta: 1},
+					}
+				}
+
+				runCmdBench(b, shard, inputs, true)
+			})
+		}
+	}
 }

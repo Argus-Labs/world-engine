@@ -1,7 +1,7 @@
 package combat
 
 import (
-	"fmt"
+	"strconv"
 
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
 )
@@ -242,7 +242,7 @@ func (s DamageProcessingSystem) applyToEnemy(t cardinal.Tick, evt ApplyDamageSig
 	if hp.HP <= 0 {
 		s.scheduleOnKillHooks(t.Number, evt, pos, EntityTypeEnemy, effective)
 		q := s.Delayed.Mut()
-		q.Deaths = append(q.Deaths, DelayedDeath{
+		q.Deaths.Append(DelayedDeath{
 			ExecuteAt: t.Number + enemyDeathEventDelayTicks,
 			CreatedAt: t.Number,
 			Event:     EnemyDeath{Enemy: evt.Target, Pos: pos},
@@ -335,7 +335,7 @@ func (s DamageProcessingSystem) applyToPlayer(t cardinal.Tick, evt ApplyDamageSi
 	s.noteDownCause(evt)
 
 	intents := s.HealthIntents.Mut()
-	intents.Items = append(intents.Items, HealthIntent{Player: evt.Target, DeltaHP: -effective})
+	intents.Items.Append(HealthIntent{Player: evt.Target, DeltaHP: -effective})
 
 	s.emitDamageApplied(t.Number, evt, effective, EntityTypePlayer, hpBefore)
 	s.emitProjResolved(evt, EntityTypePlayer, hpBefore, 0, false, DefaultPierceValue)
@@ -348,7 +348,7 @@ func (s DamageProcessingSystem) applyHealToPlayer(tick cardinal.TickNum, evt App
 	}
 
 	intents := s.HealthIntents.Mut()
-	intents.Items = append(intents.Items, HealthIntent{Player: evt.Target, DeltaHP: -heal})
+	intents.Items.Append(HealthIntent{Player: evt.Target, DeltaHP: -heal})
 	s.emitDamageApplied(tick, evt, heal, EntityTypePlayer, 0)
 }
 
@@ -577,19 +577,19 @@ func (s DamageProcessingSystem) scheduleOnKillHooks(
 	targetType string,
 	actual int,
 ) {
-	if actual <= 0 || !evt.HasKit || len(evt.Kit.OnKill) == 0 {
+	if actual <= 0 || !evt.HasKit || evt.Kit.OnKill.Len() == 0 {
 		return
 	}
 
 	casterPos, _ := s.Positions.Get(evt.Caster)
 	q := s.Delayed.Mut()
 
-	for _, hook := range evt.Kit.OnKill {
+	for hook := range evt.Kit.OnKill.Values() {
 		if !damageKindAllows(hook.OnlyDamageKind, evt) {
 			continue
 		}
 
-		q.Hooks = append(q.Hooks, DelayedHook{
+		q.Hooks.Append(DelayedHook{
 			ExecuteAt: tick,
 			CreatedAt: tick,
 			SkipDelay: true,
@@ -618,7 +618,7 @@ func (s DamageProcessingSystem) scheduleOnCritHooks(
 	targetType string,
 	actual int,
 ) {
-	if !evt.HasKit || len(evt.Kit.OnCrit) == 0 {
+	if !evt.HasKit || evt.Kit.OnCrit.Len() == 0 {
 		return
 	}
 
@@ -628,17 +628,19 @@ func (s DamageProcessingSystem) scheduleOnCritHooks(
 	}
 
 	casterPos, _ := s.Positions.Get(evt.Caster)
-	// Strip OnCrit from descendant kit to prevent recursive OnCrit loops.
-	descendantKit := evt.Kit.Clone()
-	descendantKit.OnCrit = nil
+	// Strip OnCrit from descendant kit to prevent recursive OnCrit loops. Assigning a kit copies
+	// it: its Lists are values.
+	descendantKit := evt.Kit
+	descendantKit.OnCrit.Reset()
+
 	q := s.Delayed.Mut()
 
-	for _, hook := range evt.Kit.OnCrit {
+	for hook := range evt.Kit.OnCrit.Values() {
 		if !damageKindAllows(hook.OnlyDamageKind, evt) {
 			continue
 		}
 
-		q.Hooks = append(q.Hooks, DelayedHook{
+		q.Hooks.Append(DelayedHook{
 			ExecuteAt: tick,
 			CreatedAt: tick,
 			SkipDelay: true,
@@ -770,7 +772,7 @@ func (s PlayerHealthSystem) Run(t cardinal.Tick) {
 	}
 
 	cur := s.Intents.Get()
-	if len(cur.Items) == 0 {
+	if cur.Items.Len() == 0 {
 		return
 	}
 
@@ -778,7 +780,7 @@ func (s PlayerHealthSystem) Run(t cardinal.Tick) {
 
 	s.Intents.Set(HealthIntents{})
 
-	for _, intent := range intents {
+	for intent := range intents.Values() {
 		s.applyIntent(t.Number, intent)
 	}
 }
@@ -911,9 +913,25 @@ func (s HealthUpdateEmitterSystem) Run(t cardinal.Tick) {
 			Change:        req.Change,
 			DisplayChange: req.DisplayChange,
 			Reason:        req.Reason,
-			EventID:       fmt.Sprintf("hp_%d_%d_%d", uint64(t.Number), seq, uint64(req.Entity)),
+			EventID:       healthEventID(t.Number, seq, req.Entity),
 		})
 	}
+}
+
+// healthEventID returns "hp_<tick>_<seq>_<entity>", unique within a shard's history.
+func healthEventID(tick cardinal.TickNum, seq uint64, e cardinal.Entity) string {
+	// The longest ID is 65 bytes: "hp_", three 20-digit numbers and two separators. It fits the
+	// buffer, so the string is the only allocation.
+	var scratch [72]byte
+
+	id := append(scratch[:0], "hp_"...)
+	id = strconv.AppendUint(id, uint64(tick), 10)
+	id = append(id, '_')
+	id = strconv.AppendUint(id, seq, 10)
+	id = append(id, '_')
+	id = strconv.AppendUint(id, uint64(e), 10)
+
+	return string(id)
 }
 
 // MetricTrackingSystem records per-player damage dealt, received, ally healing, and kills.

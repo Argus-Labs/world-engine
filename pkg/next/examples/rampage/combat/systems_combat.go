@@ -1,6 +1,7 @@
 package combat
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -389,35 +390,36 @@ type DelayedEventQueueSystem struct {
 // Run defers pending entries when paused, or executes due entries and drops stale ones.
 func (s DelayedEventQueueSystem) Run(t cardinal.Tick) {
 	cur := s.Queue.Get()
-	if len(cur.Hooks) == 0 && len(cur.Deaths) == 0 {
+	if cur.Hooks.Len() == 0 && cur.Deaths.Len() == 0 {
 		return
 	}
 
 	if s.Phase.Get().Paused {
 		q := s.Queue.Mut()
-		for i := range q.Hooks {
-			q.Hooks[i].ExecuteAt++
-			q.Hooks[i].CreatedAt++
-		}
+		q.Hooks.UpdateFunc(func(_ int, h DelayedHook) DelayedHook {
+			h.ExecuteAt++
+			h.CreatedAt++
 
-		for i := range q.Deaths {
-			q.Deaths[i].ExecuteAt++
-			q.Deaths[i].CreatedAt++
-		}
+			return h
+		})
+		q.Deaths.UpdateFunc(func(_ int, d DelayedDeath) DelayedDeath {
+			d.ExecuteAt++
+			d.CreatedAt++
+
+			return d
+		})
 
 		return
 	}
 
+	// An entry leaves the queue when it is stale or due; only a due one that is not stale runs.
+	stale := func(createdAt cardinal.TickNum) bool { return t.Number-createdAt > maxDelayedEventTTLTicks }
+	due := func(executeAt cardinal.TickNum) bool { return t.Number >= executeAt }
+
 	q := s.Queue.Mut()
-	keptHooks := q.Hooks[:0]
 
-	for _, h := range q.Hooks {
-		if t.Number-h.CreatedAt > maxDelayedEventTTLTicks {
-			continue
-		}
-
-		if t.Number < h.ExecuteAt {
-			keptHooks = append(keptHooks, h)
+	for h := range q.Hooks.Values() {
+		if stale(h.CreatedAt) || !due(h.ExecuteAt) {
 			continue
 		}
 
@@ -429,23 +431,15 @@ func (s DelayedEventQueueSystem) Run(t cardinal.Tick) {
 		s.ExecuteOut.Send(ExecuteHookSignal{SkipDelay: h.SkipDelay, Context: h.Context})
 	}
 
-	q.Hooks = keptHooks
+	q.Hooks.DeleteFunc(func(h DelayedHook) bool { return stale(h.CreatedAt) || due(h.ExecuteAt) })
 
-	keptDeaths := q.Deaths[:0]
-	for _, d := range q.Deaths {
-		if t.Number-d.CreatedAt > maxDelayedEventTTLTicks {
-			continue
+	for d := range q.Deaths.Values() {
+		if !stale(d.CreatedAt) && due(d.ExecuteAt) {
+			s.EnemyDeaths.Send(d.Event)
 		}
-
-		if t.Number < d.ExecuteAt {
-			keptDeaths = append(keptDeaths, d)
-			continue
-		}
-
-		s.EnemyDeaths.Send(d.Event)
 	}
 
-	q.Deaths = keptDeaths
+	q.Deaths.DeleteFunc(func(d DelayedDeath) bool { return stale(d.CreatedAt) || due(d.ExecuteAt) })
 }
 
 // HookExecutorSystem evaluates hook gates (entity type, AoE zone/tag, activation hit counts,
@@ -466,8 +460,7 @@ func (s HookExecutorSystem) Run(t cardinal.Tick) {
 		}
 
 		if !evt.SkipDelay && ctx.Spec.PreExecuteDelaySec > 0 {
-			q := s.Delayed.Mut()
-			q.Hooks = append(q.Hooks, DelayedHook{
+			s.Delayed.Mut().Hooks.Append(DelayedHook{
 				ExecuteAt: t.Number + cardinal.TickNum(SecondsToTicks(ctx.Spec.PreExecuteDelaySec)),
 				CreatedAt: t.Number,
 				SkipDelay: true,
@@ -540,6 +533,12 @@ type contactCandidate struct {
 	damage     float32
 }
 
+// playerContact is one enemy touching one player.
+type playerContact struct {
+	player cardinal.Entity
+	enemy  cardinal.Entity
+}
+
 // Run prunes expired contact cooldowns and emits contact damage signals for overlapping mobs.
 func (s EnemyCollisionSystem) Run(t cardinal.Tick) {
 	if s.Phase.Get().Paused || s.Debug.Get().ImmortalPlayers {
@@ -548,70 +547,81 @@ func (s EnemyCollisionSystem) Run(t cardinal.Tick) {
 
 	curCD := s.Cooldowns.Get()
 
-	kept := make([]ContactHit, 0, len(curCD.Hits))
-	for _, h := range curCD.Hits {
+	kept := make([]ContactHit, 0, curCD.Hits.Len())
+	for h := range curCD.Hits.Values() {
 		if t.Number-h.Tick < contactDamageIntervalTicks {
 			kept = append(kept, h)
 		}
 	}
 
-	changed := len(kept) != len(curCD.Hits)
+	changed := len(kept) != curCD.Hits.Len()
 
-	contacts := s.Contacts.Get().Pairs
-	if len(contacts) > 0 {
-		byPlayer := collectContactsByPlayer(contacts)
+	if contacts := contactsByPlayer(s.Contacts.Get().Pairs); len(contacts) > 0 {
+		// One buffer serves every player: applyForPlayer is done with it before the next call.
+		candidates := make([]contactCandidate, 0, len(contacts))
 
-		players := make([]cardinal.Entity, 0, s.Players.Len())
-		for e := range s.Players.All() {
-			players = append(players, e)
-		}
+		// Each run of equal players is one player's contacts, players in ascending order.
+		for len(contacts) > 0 {
+			player := contacts[0].player
 
-		slices.Sort(players)
-
-		for _, player := range players {
-			enemies := byPlayer[player]
-			if len(enemies) == 0 {
-				continue
+			count := 1
+			for count < len(contacts) && contacts[count].player == player {
+				count++
 			}
 
-			if s.applyForPlayer(t.Number, player, enemies, &kept) {
+			group := contacts[:count]
+			contacts = contacts[count:]
+
+			if s.Players.Has(player) && s.applyForPlayer(t.Number, group, candidates, &kept) {
 				changed = true
 			}
 		}
 	}
 
 	if changed {
-		s.Cooldowns.Set(ContactCooldowns{Hits: kept})
+		s.Cooldowns.Set(ContactCooldowns{Hits: cardinal.ListOf(kept...)})
 	}
 }
 
-func collectContactsByPlayer(pairs []ContactPair) map[cardinal.Entity][]cardinal.Entity {
-	out := make(map[cardinal.Entity][]cardinal.Entity)
+// contactsByPlayer returns the player-enemy contacts among pairs, grouped by player in ascending
+// order. Within one player they keep the order of pairs.
+func contactsByPlayer(pairs cardinal.List[ContactPair]) []playerContact {
+	if pairs.Len() == 0 {
+		return nil
+	}
 
-	for _, pair := range pairs {
+	out := make([]playerContact, 0, pairs.Len())
+
+	for pair := range pairs.Values() {
 		switch {
 		case pair.CategoryA == CollisionCategoryPlayer && pair.CategoryB == CollisionCategoryEnemy:
-			out[pair.EntityA] = append(out[pair.EntityA], pair.EntityB)
+			out = append(out, playerContact{player: pair.EntityA, enemy: pair.EntityB})
 		case pair.CategoryB == CollisionCategoryPlayer && pair.CategoryA == CollisionCategoryEnemy:
-			out[pair.EntityB] = append(out[pair.EntityB], pair.EntityA)
+			out = append(out, playerContact{player: pair.EntityB, enemy: pair.EntityA})
 		}
 	}
+
+	slices.SortStableFunc(out, func(a, b playerContact) int { return cmp.Compare(a.player, b.player) })
 
 	return out
 }
 
+// applyForPlayer deals contact damage to the player that contacts belong to. It builds its
+// candidate list in buf, which must be empty.
 func (s EnemyCollisionSystem) applyForPlayer(
 	tick cardinal.TickNum,
-	player cardinal.Entity,
-	enemies []cardinal.Entity,
+	contacts []playerContact,
+	buf []contactCandidate,
 	hits *[]ContactHit,
 ) bool {
+	player := contacts[0].player
+
 	pPos, ok := s.eligiblePlayerPos(player)
 	if !ok {
 		return false
 	}
 
-	candidates := s.buildCandidates(enemies, pPos)
+	candidates := s.buildCandidates(contacts, pPos, buf)
 	if len(candidates) == 0 {
 		return false
 	}
@@ -662,10 +672,13 @@ func (s EnemyCollisionSystem) eligiblePlayerPos(player cardinal.Entity) (Positio
 	return s.Positions.Get(player)
 }
 
-func (s EnemyCollisionSystem) buildCandidates(enemies []cardinal.Entity, pPos Position) []contactCandidate {
-	candidates := make([]contactCandidate, 0, len(enemies))
-
-	for _, enemy := range enemies {
+func (s EnemyCollisionSystem) buildCandidates(
+	contacts []playerContact,
+	pPos Position,
+	candidates []contactCandidate,
+) []contactCandidate {
+	for _, contact := range contacts {
+		enemy := contact.enemy
 		if !s.Enemies.Has(enemy) {
 			continue
 		}
@@ -764,7 +777,7 @@ func (s MeleeContactSystem) resolveSwing(c MeleeContactSignal) {
 			continue
 		}
 
-		hist.Targets = append(hist.Targets, enemy)
+		hist.Targets.Append(enemy)
 		s.emitMeleeHits(c, enemy, pos)
 	}
 
@@ -776,7 +789,8 @@ func (s MeleeContactSystem) eligibleTargetPos(
 	hist MeleeHistory,
 	enemy cardinal.Entity,
 ) (Position, bool) {
-	if !s.Enemies.Has(enemy) || slices.Contains(hist.Targets, enemy) {
+	alreadyHit := hist.Targets.ContainsFunc(func(e cardinal.Entity) bool { return e == enemy })
+	if !s.Enemies.Has(enemy) || alreadyHit {
 		return Position{}, false
 	}
 
@@ -803,7 +817,7 @@ func (s MeleeContactSystem) eligibleTargetPos(
 }
 
 func (s MeleeContactSystem) emitMeleeHits(c MeleeContactSignal, enemy cardinal.Entity, pos Position) {
-	for _, hook := range c.Kit.OnMeleeHit {
+	for hook := range c.Kit.OnMeleeHit.Values() {
 		s.HooksOut.Send(ExecuteHookSignal{
 			Context: HookContext{
 				Caster:     c.Owner,
@@ -865,7 +879,7 @@ func (s MobFuseDetonationSystem) Run(t cardinal.Tick) {
 		pos, _ := s.Positions.Get(e)
 
 		q := s.Delayed.Mut()
-		q.Deaths = append(q.Deaths, DelayedDeath{
+		q.Deaths.Append(DelayedDeath{
 			ExecuteAt: t.Number + enemyDeathEventDelayTicks,
 			CreatedAt: t.Number,
 			Event:     EnemyDeath{Enemy: e, Pos: pos},
@@ -904,8 +918,8 @@ func (s MobDeathExplosionSystem) Run(t cardinal.Tick) {
 		}
 
 		q := s.Delayed.Mut()
-		for _, hook := range kit.OnCast {
-			q.Hooks = append(q.Hooks, DelayedHook{
+		for hook := range kit.OnCast.Values() {
+			q.Hooks.Append(DelayedHook{
 				ExecuteAt: t.Number,
 				CreatedAt: t.Number,
 				SkipDelay: true,

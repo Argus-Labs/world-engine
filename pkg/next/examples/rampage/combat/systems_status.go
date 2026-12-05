@@ -142,7 +142,7 @@ type StackExpirySystem struct {
 func (s StackExpirySystem) Run(t cardinal.Tick) {
 	if s.Phase.Get().Paused {
 		for e, cur := range s.Stacks.All() {
-			if len(cur.Entries) == 0 {
+			if cur.Entries.Len() == 0 {
 				continue
 			}
 
@@ -153,7 +153,7 @@ func (s StackExpirySystem) Run(t cardinal.Tick) {
 	}
 
 	for e, cur := range s.Stacks.All() {
-		if len(cur.Entries) == 0 {
+		if cur.Entries.Len() == 0 {
 			s.Stacks.Delete(e)
 			continue
 		}
@@ -165,7 +165,7 @@ func (s StackExpirySystem) Run(t cardinal.Tick) {
 		st := s.Stacks.Mut(e)
 		expired := st.TakeExpired(t.Number)
 
-		if len(st.Entries) == 0 {
+		if st.Entries.Len() == 0 {
 			s.Stacks.Delete(e)
 		}
 
@@ -180,14 +180,8 @@ func (s StackExpirySystem) Run(t cardinal.Tick) {
 	}
 }
 
-func hasExpiredStack(entries []StackEntry, tick cardinal.TickNum) bool {
-	for _, e := range entries {
-		if e.UntilTick <= tick {
-			return true
-		}
-	}
-
-	return false
+func hasExpiredStack(entries cardinal.List[StackEntry], tick cardinal.TickNum) bool {
+	return entries.ContainsFunc(func(e StackEntry) bool { return e.UntilTick <= tick })
 }
 
 // StackHookSystem handles apply_stacks and consume_stacks hooks and schedules threshold payoffs.
@@ -263,7 +257,7 @@ func (s StackHookSystem) apply(tick cardinal.TickNum, ctx HookContext) {
 	}
 
 	res := st.Apply(app, tick)
-	if len(st.Entries) == 0 {
+	if st.Entries.Len() == 0 {
 		s.Stacks.Delete(ctx.Target)
 	}
 
@@ -314,7 +308,7 @@ func (s StackHookSystem) consume(tick cardinal.TickNum, ctx HookContext) {
 		return
 	}
 
-	if len(st.Entries) == 0 {
+	if st.Entries.Len() == 0 {
 		s.Stacks.Delete(ctx.Target)
 	}
 
@@ -336,7 +330,7 @@ func (s StackHookSystem) schedulePayoff(tick cardinal.TickNum, ctx HookContext, 
 		hc.StackCount = count
 		hc.UseProjBudget = false
 		hc.ProjBudget = 0
-		q.Hooks = append(q.Hooks, DelayedHook{
+		q.Hooks.Append(DelayedHook{
 			ExecuteAt: tick,
 			CreatedAt: tick,
 			SkipDelay: false, // preserve hook's own PreExecuteDelaySec
@@ -345,10 +339,10 @@ func (s StackHookSystem) schedulePayoff(tick cardinal.TickNum, ctx HookContext, 
 	}
 }
 
-func stackPayoffHooks(hooks []HookSpec, key string) []HookSpec {
+func stackPayoffHooks(hooks cardinal.List[HookSpec], key string) []HookSpec {
 	var out []HookSpec
 
-	for _, h := range hooks {
+	for h := range hooks.Values() {
 		if h.StackKey == key {
 			out = append(out, h)
 		}
@@ -428,7 +422,7 @@ func (s RendHookSystem) detonate(tick cardinal.TickNum, ctx HookContext) {
 
 	q := s.Delayed.Mut()
 
-	for _, hook := range ctx.Kit.OnProjectileHit {
+	for hook := range ctx.Kit.OnProjectileHit.Values() {
 		if hook.Kind == HookRend {
 			continue
 		}
@@ -438,7 +432,7 @@ func (s RendHookSystem) detonate(tick cardinal.TickNum, ctx HookContext) {
 		hc.OnHitEffectMult = echo
 		hc.UseProjBudget = false
 		hc.ProjBudget = 0
-		q.Hooks = append(q.Hooks, DelayedHook{
+		q.Hooks.Append(DelayedHook{
 			ExecuteAt: tick,
 			CreatedAt: tick,
 			SkipDelay: true,
