@@ -1,0 +1,7 @@
+# Build output. The repository root ignores bin/ already; obj/ and test results are ours to name.
+bin/
+obj/
+artifacts/
+TestResults/
+*.user
+.vs/

@@ -1,0 +1,55 @@
+$schema: 'https://moonrepo.dev/schemas/project.json'
+
+language: 'csharp'
+toolchains:
+  default: 'system'
+
+# The dotnet tasks need the .NET 10 SDK, which no workflow installs yet, so they stay out of CI
+# until one runs actions/setup-dotnet. The Go tasks need nothing CI does not already have.
+# MSBuild restore, build and test share the obj and bin directories.
+taskOptions:
+  mutex: 'client-csharp'
+  runInCI: false
+
+tasks:
+  restore:
+    description: 'Restore the NuGet packages of the C# client'
+    command: 'dotnet restore WorldEngine.Cardinal.slnx'
+  build:
+    description: 'Build the C# client runtime, the generated sample shards and the tests, warnings as errors'
+    command: 'dotnet build WorldEngine.Cardinal.slnx --configuration Release --no-restore'
+    deps: ['restore']
+  test:
+    description: 'Run the headless C# client tests: the golden corpus, the session rules and the allocation measurement'
+    script: 'dotnet test WorldEngine.Cardinal.slnx --configuration Release --no-build --logger "console;verbosity=normal"'
+    deps: ['build']
+  golden:
+    description: 'Check that the golden corpus and the generated code of the sample shards are what the Go side writes'
+    command: 'go test -count 1 ./clients/...'
+    options:
+      runFromWorkspaceRoot: true
+      runInCI: true
+  golden-lint:
+    description: 'Lint the Go code under clients/, which world-engine:lint (./pkg/...) does not reach'
+    command: 'golangci-lint run --timeout 10m ./clients/...'
+    options:
+      runFromWorkspaceRoot: true
+      runInCI: true
+  gen:
+    description: 'Regenerate the sample shards with world gen: cardinal.lock, the .proto file, the Go codecs and the C# client code'
+    script: |
+      go run ./cli/cmd/world gen ./clients/golden/shatter/combat --csharp clients/csharp/samples/WorldEngine.Cardinal.Samples/ShatterMark &&
+      go run ./cli/cmd/world gen ./clients/golden/shapes ./clients/golden/shapes/depot --csharp clients/csharp/samples/WorldEngine.Cardinal.Samples/Shapes &&
+      go run ./cli/cmd/world gen ./pkg/next/examples/rampage/combat --csharp clients/csharp/samples/WorldEngine.Cardinal.Samples/Rampage --csharp-namespace Rampage.Combat
+    options:
+      runFromWorkspaceRoot: true
+  golden-update:
+    description: 'Regenerate the sample shards, then rewrite the golden corpus from them'
+    command: 'go test -count 1 ./clients/golden -run TestCorpus -update'
+    deps: ['gen']
+    options:
+      runFromWorkspaceRoot: true
+  clean:
+    description: 'Remove build output'
+    script: |
+      rm -rf src/*/bin src/*/obj samples/*/bin samples/*/obj tests/*/bin tests/*/obj
