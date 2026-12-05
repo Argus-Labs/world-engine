@@ -129,8 +129,15 @@ func TestFileStorageDirectory(t *testing.T) {
 
 	segment := filepath.Join(dir, "00000000000000000001.seg")
 	snapshot := filepath.Join(dir, "00000000000000000600.snap")
+	// The lock file is the third thing in the directory. It is empty, and stays when the storage
+	// is closed: the lock is on it, not in it.
+	lock := filepath.Join(dir, "LOCK")
 
-	for path, want := range map[string]string{segment: "log", snapshot: "state"} {
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 3)
+
+	for path, want := range map[string]string{segment: "log", snapshot: "state", lock: ""} {
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
 		require.Equal(t, want, string(data))
@@ -185,9 +192,13 @@ func TestFileBackendStopAndStart(t *testing.T) {
 
 	var ran history
 
+	var storages []*journal.FileStorage
+
 	open := func() (*lab, *journal.Journal, *journal.Driver, journal.Recovery) {
 		storage, err := journal.NewFileStorage(dir)
 		require.NoError(t, err)
+
+		storages = append(storages, storage)
 
 		l := newLab(t)
 		j, driver, recovery := l.start(t, storage, l.options())
@@ -214,7 +225,13 @@ func TestFileBackendStopAndStart(t *testing.T) {
 	drive(t, second, driver, r, labMix{poison: 80, whistle: 30}, labEvery+3, &ran)
 	require.NoError(t, j2.Sync(testContext(t)))
 
-	// Without a stop, the next start replays the log since the last snapshot.
+	// Without a stop, the next start replays the log since the last snapshot. The directory is
+	// the second run's until that run is gone. A process that dies leaves its files as they are
+	// and its lock to the kernel; closing the storage under the journal leaves them the same way.
+	_, err := journal.NewFileStorage(dir)
+	require.ErrorIs(t, err, journal.ErrLocked)
+	require.NoError(t, storages[1].Close())
+
 	third, j3, _, recovery := open()
 
 	assert.Equal(t, cardinal.TickNum(4*labEvery), recovery.Snapshot)
@@ -226,11 +243,12 @@ func TestFileBackendStopAndStart(t *testing.T) {
 	replica := newLab(t)
 	hash := hasher{catalog: replica.catalog}
 
-	err := j3.Replay(replica.shard, 1, ran.last(), func(res cardinal.TickResult) {
+	err = j3.Replay(replica.shard, 1, ran.last(), func(res cardinal.TickResult) {
 		require.Equal(t, ran.outcomes[res.Tick], hash.outcomeOf(t, res), "tick %d", res.Tick)
 	})
 	require.NoError(t, err)
 	require.NoError(t, j3.Close(testContext(t)))
+	// The second run's journal had nothing left to write, and stops without touching the files.
 	require.NoError(t, j2.Close(testContext(t)))
 }
 

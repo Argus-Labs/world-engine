@@ -19,6 +19,10 @@
 // may change its state between ticks: the log holds inputs, and a change that did not come from
 // one is not in it.
 //
+// [Journal.Replay] reproduces a stretch of the log on another shard, built from the same modules,
+// and [Journal.Range] returns the stretch the storage holds: the ticks from the one after its
+// oldest snapshot to the last one logged.
+//
 // # What is logged
 //
 // A [TickRecord] is appended before its tick runs: the tick's number, its inputs, and the shard's
@@ -26,6 +30,18 @@
 // left: the tick's outcome. A replay checks every tick against its commit record, and against the
 // digest the next record was written at. The log's last tick has no next record, and is checked
 // all the same; and a recovery that finds a tick's commit record knows that the tick finished.
+//
+// An input is logged with its sender, its sequence number and its body, and a replay hands the
+// shard the same three. A body is a command or an External signal, encoded by the wire codec of
+// its type and named by its type ID; or a [cardinal.OutboxAck], the host's word that a message
+// the shard posted has been delivered, which has no type ID and is logged under a mark of its
+// own; or something the shard refuses, a value of a type it has not registered or a pointer to
+// nothing, which is logged as that, so that the replay is refused the same way. A string in a
+// body comes back byte for byte, valid UTF-8 or not.
+//
+// The messages a shard has posted and the host has not acknowledged are state: a snapshot holds
+// them, and a recovered shard has them. The acknowledgements are inputs, so a replay removes each
+// message at the tick the live run removed it.
 //
 // Markers follow a record when something other than the inputs shaped what came next:
 //
@@ -51,13 +67,18 @@
 // # Aborts
 //
 // When a tick panics the core rolls it back. The driver logs the abort and runs the tick again
-// without its commands, answering each with [cardinal.CodeInternal] in input order; signals marked
-// External stay in, because the host cannot send them again. If the second attempt panics too, the
-// shard is halted: the record, with the inputs that could not be run, both abort markers and a
-// snapshot of the last committed state are made durable, and the driver returns a [HaltError],
-// which matches [cardinal.ErrShardHalted]. Every start after that recovers to the tick before and
-// reports the halt, with the inputs, in [Recovery.Halt], until a tick has committed in the place
-// of the one that halted the shard.
+// without its commands, answering each with [cardinal.CodeInternal] in input order. Signals
+// marked External stay in, and so do acknowledgements of outbox messages: they are the host's, and
+// the host cannot send them again, or does not know that it has to. An acknowledgement in the
+// attempt that panicked removed nothing; the one in the attempt that commits does.
+//
+// If the second attempt panics too, the shard is halted: the record, with the inputs that could
+// not be run, both abort markers and a snapshot of the last committed state are made durable, and
+// the driver returns a [HaltError], which matches [cardinal.ErrShardHalted]. Every start after
+// that recovers to the tick before and reports the halt, with the inputs, in [Recovery.Halt],
+// until a tick has committed in the place of the one that halted the shard. The tick did not
+// happen, so its acknowledgements did not either: the messages they named are still in the
+// outboxes, and the acknowledgements are among the inputs the host gets back.
 //
 // # The log on storage
 //
@@ -157,17 +178,24 @@
 // # Storage
 //
 // [MemStorage] is for tests, and models what a crash keeps. [FileStorage] keeps segments and
-// snapshots as files in one directory. There is no object-store or message-stream backend: a test
+// snapshots as files in one directory, and holds an exclusive lock on the directory from
+// [NewFileStorage] until it is closed, which closing the journal does: a second storage on the
+// same directory, in this process or another, is refused with [ErrLocked], and a process that
+// dies gives the lock up. There is no object-store or message-stream backend: a test
 // of one needs a service running beside it, and this package's tests need none. An object store
 // has no append either, so a log on one is a design of its own and not a third implementation of
 // [Storage].
 //
 // # Limits
 //
-// The writer decodes every record before it writes it and stops the journal at one that does not
-// decode ([ErrMalformedInput]), because the only decoder the wire package exports refuses a string
-// that is not valid UTF-8, which the shard itself will run. The check goes when the wire package
-// exports a decoder for bytes its own encoder wrote.
+// One body the shard runs cannot be read back: a value nested deeper than [wire.MaxDepth], which
+// the encoder writes and no decoder follows. Only a type that holds itself, through a List or a
+// Map, has such values, and which types those are is read once from the lock's schema: the ones
+// from which a type that holds itself can be reached. The writer decodes a record that carries a
+// body of one of them before it writes it, and stops the journal at one that does not decode
+// ([ErrMalformedInput]), so the record is never durable and a recovery comes back to the tick
+// before. Every other record goes to storage as the tick loop wrote it. [Stats.Checked] counts
+// the records that were decoded.
 //
 // The host supplies the tick rate, the genesis time and its modules' configuration again in
 // [Options], since the shard does not expose them: a host that passes other values than it built

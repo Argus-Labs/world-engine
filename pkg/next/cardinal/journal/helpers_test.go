@@ -25,11 +25,14 @@ type outcome struct {
 	Singletons uint64
 	Queues     uint64
 	Events     uint64
-	Entities   uint64
-	Replies    uint64
+	// Outbox is the messages the tick posted and the ones its acknowledgements removed.
+	Outbox   uint64
+	Entities uint64
+	Replies  uint64
 }
 
-// hasher hashes the parts of a TickResult. Rows and events are hashed by their wire encoding.
+// hasher hashes the parts of a TickResult. Rows, events and messages are hashed by their wire
+// encoding.
 type hasher struct {
 	catalog *wire.Catalog
 	buf     []byte
@@ -73,6 +76,41 @@ func (h *hasher) value(tb testing.TB, entry *cardinal.SchemaEntry, encode func(c
 	at := len(h.buf)
 	h.buf = encode(bound.Codec, h.buf)
 	h.num(uint64(len(h.buf) - at))
+}
+
+// message adds one outbox message: its ID, where it goes and what it says.
+func (h *hasher) message(tb testing.TB, msg cardinal.OutboxMessage) {
+	tb.Helper()
+
+	h.num(uint64(msg.ID.Tick))
+	h.num(uint64(msg.ID.Seq))
+	h.str(string(msg.To))
+	h.str(msg.Entry.Name)
+	h.value(tb, msg.Entry, func(codec *wire.RowCodec, b []byte) []byte { return codec.Append(b, msg.Body) })
+}
+
+// outboxOf reduces what a shard's outboxes hold, and returns how many messages that is.
+func (h *hasher) outboxOf(tb testing.TB, shard *cardinal.Shard) (uint64, int) {
+	tb.Helper()
+
+	view := shard.View()
+	held := 0
+
+	h.reset()
+
+	for i := range view.Outboxes() {
+		box := view.Outbox(i)
+		h.str(box.Entry().Name)
+		h.num(uint64(box.Len()))
+
+		for at := range box.Len() {
+			h.message(tb, box.Message(at))
+		}
+
+		held += box.Len()
+	}
+
+	return h.sum(), held
 }
 
 // outcomeOf reduces a tick's result.
@@ -139,6 +177,21 @@ func (h *hasher) outcomeOf(tb testing.TB, res cardinal.TickResult) outcome {
 	}
 
 	out.Events = h.sum()
+
+	h.num(uint64(len(changes.Outbox)))
+
+	for _, msg := range changes.Outbox {
+		h.message(tb, msg)
+	}
+
+	h.num(uint64(len(changes.OutboxAcked)))
+
+	for _, id := range changes.OutboxAcked {
+		h.num(uint64(id.Tick))
+		h.num(uint64(id.Seq))
+	}
+
+	out.Outbox = h.sum()
 
 	h.entities(changes.Spawned)
 	h.entities(changes.Destroyed)
