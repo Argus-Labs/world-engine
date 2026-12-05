@@ -29,7 +29,7 @@ const corePackage = ".."
 // with float code here when it lands (physics2d is next), or next to corePackage if it needs the
 // same allowance.
 func strictPackages() []string {
-	return []string{"../fixed", "../detmath"}
+	return []string{"../fixed", "../detmath", "../physics2d"}
 }
 
 // frameworkPackages lists every gated package.
