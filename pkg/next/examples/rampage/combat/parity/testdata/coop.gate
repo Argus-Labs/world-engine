@@ -1,0 +1,32 @@
+# Known divergences of the combat port from Rampage in the run "coop".
+#
+# TestParity reads this file. The two lines below say how the replays went. Every line after them is
+# one field and the ticks at which the port, resynced to Rampage after every tick, differed from
+# Rampage on it. A divergence not listed here fails the test; so does a listed one that is gone.
+# DIVERGENCES.md explains each field. To rewrite the file after a change to the port:
+#
+#   PARITY_GATE=write go test ./pkg/next/examples/rampage/combat/parity/ -run TestParity
+
+left to itself: 1199 ticks, 81 match exactly, first divergence at tick 62
+resynced: 1199 ticks, 1176 match exactly, first divergence at tick 62, 3 ticks unjudged
+
+state DoT.DamagePerTick: 62 961
+signal DispatchedHookSignal.Context.Spec.Damage: 62 961
+state Metric.DamageDealt: 86 494 496-497 500 503 533 536 625 797 1075 1078 1087 1091 1148 1152 1155
+signal ApplyDamageSignal.Damage: 86 494 496-497 500 503 533 536 625 797 1075 1078 1087 1091 1148 1152 1155
+signal DamageAppliedSignal.Amount: 86 494 496-497 500 503 533 536 625 797 1075 1078 1087 1091 1148 1152 1155
+signal DamageAppliedSignal.OverkillAmount: 86 625 797 1075 1078 1087 1091 1148 1152 1155
+event DamageApplied.Damage: 86 494 496-497 500 503 533 536 625 797 1075 1078 1087 1091 1148 1152 1155
+event EnemyHealthUpdate.Damage: 86 625 797 1075 1078 1087 1091 1148 1152 1155
+state Metric.BossDamageDealt: 494 496-497 500 503 533 536
+state Health.HP: 494 496-497 500 503 533 536
+signal DamageAppliedSignal.EffectiveAmount: 494 496-497 500 503 533 536 1078 1087 1148 1152
+event BossHealthUpdate.CurrentHP: 494 496-497 500 503 533 536
+event BossHealthUpdate.Change: 494 496-497 500 503 533 536
+forced: critical strike roll: 530 799 1080
+entity AbilityInstance (only in Rampage): 600
+entity EnemyTag (only in Rampage): 1078 1087 1148 1152
+state Metric.MobsDefeated: 1078 1087 1148 1152
+state DelayedQueue.Deaths (count): 1078 1087 1148 1152
+signal EnemyDeathSignal (count): 1078 1087 1148 1152
+event EnemyHealthUpdate.HP: 1078 1087 1148 1152
