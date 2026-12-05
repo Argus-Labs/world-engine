@@ -5,8 +5,10 @@ import (
 	"math"
 	"math/rand/v2"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -40,6 +42,32 @@ type vcInMap struct{ Items cardinal.Map[string, vcMap] }
 type vcInArray struct{ Arr [2]vcIface }
 
 type vcTime struct{ When time.Time }
+
+type vcHidden struct {
+	Shown  int
+	secret int //nolint:unused // Never read: it is there for registration to refuse.
+}
+
+type vcHiddenDeep struct{ Inner vcHidden }
+
+type vcHiddenInList struct{ Items cardinal.List[vcHidden] }
+
+type vcHiddenInMap struct {
+	Items cardinal.Map[string, vcHidden]
+}
+
+type vcHiddenInArray struct{ Arr [2]vcHidden }
+
+type vcEmbedded struct{ Shown int }
+
+// vcHiddenEmbedded embeds a struct of unexported type: the embedded field is itself unexported.
+type vcHiddenEmbedded struct{ vcEmbedded }
+
+type vcBlank struct {
+	A int8
+	_ [7]byte
+	B int64
+}
 
 type vcNamedInt int32
 
@@ -96,7 +124,7 @@ func TestValueClosedState(t *testing.T) {
 		{cardinal.Component[vcInList](), "cardinal_test.vcInList.Items[].P", "a pointer"},
 		{cardinal.Component[vcInMap](), "cardinal_test.vcInMap.Items[].M", "use cardinal.Map"},
 		{cardinal.Component[vcInArray](), "cardinal_test.vcInArray.Arr[].V", "an interface"},
-		{cardinal.Component[vcTime](), "cardinal_test.vcTime.When.loc", "a pointer"},
+		{cardinal.Queue[vcPtr](), "cardinal_test.vcPtr.P", "a pointer"},
 	} {
 		_, err := cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("vc", tc.part))
 		require.ErrorIs(t, err, cardinal.ErrNotValueClosed, tc.path)
@@ -105,8 +133,33 @@ func TestValueClosedState(t *testing.T) {
 		require.ErrorContains(t, err, tc.why)
 	}
 
+	// A field no codec can read is refused too, with its path, wherever it sits. time.Time used to
+	// be refused for the pointer it holds; its first field is unexported, which is found first.
+	for _, tc := range []struct {
+		part cardinal.Part
+		path string
+	}{
+		{cardinal.Component[vcHidden](), "cardinal_test.vcHidden.secret"},
+		{cardinal.Singleton[vcHiddenDeep](), "cardinal_test.vcHiddenDeep.Inner.secret"},
+		{cardinal.Signal[vcHiddenInList](), "cardinal_test.vcHiddenInList.Items[].secret"},
+		{cardinal.Command[vcHiddenInMap](), "cardinal_test.vcHiddenInMap.Items[].secret"},
+		{cardinal.Event[vcHiddenInArray](), "cardinal_test.vcHiddenInArray.Arr[].secret"},
+		{cardinal.Queue[vcHiddenEmbedded](), "cardinal_test.vcHiddenEmbedded.vcEmbedded"},
+		{cardinal.Component[vcTime](), "cardinal_test.vcTime.When.wall"},
+	} {
+		_, err := cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("vc", tc.part))
+		require.ErrorIs(t, err, cardinal.ErrUnexportedStateField, tc.path)
+		require.ErrorIs(t, err, cardinal.ErrInvalidType, tc.path)
+		require.NotErrorIs(t, err, cardinal.ErrNotValueClosed, tc.path)
+		require.ErrorContains(t, err, tc.path+" (")
+	}
+
+	// A blank field is padding, not state.
+	_, err := cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("vc", cardinal.Component[vcBlank]()))
+	require.NoError(t, err)
+
 	// Every allowed kind, in every role.
-	_, err := cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("vc",
+	_, err = cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("vc",
 		cardinal.Component[vcGood](),
 		cardinal.Singleton[vcTree](),
 		cardinal.Signal[vcNamedHolder](cardinal.External),
@@ -214,16 +267,30 @@ type goldWorld struct {
 	History cardinal.List[int64]
 }
 
+// goldJob is a queued item, and goldIdler the system a queue must have to drain it. It never does.
+type goldJob struct {
+	Name string
+	At   cardinal.TickNum
+}
+
+type goldIdler struct {
+	Jobs cardinal.Drain[goldJob]
+}
+
+func (goldIdler) Run(cardinal.Tick) {}
+
 func goldModule(reversed bool) cardinal.ModuleDef {
 	parts := []cardinal.Part{
 		cardinal.Component[goldRow](),
 		cardinal.Component[hpComp](),
 		cardinal.Singleton[goldWorld](),
 		cardinal.Singleton[counterSingleton](),
+		cardinal.Queue[goldJob](),
+		cardinal.System[goldIdler](),
 	}
 
 	if reversed {
-		parts[0], parts[1], parts[2], parts[3] = parts[3], parts[2], parts[1], parts[0]
+		slices.Reverse(parts)
 	}
 
 	return cardinal.Module("gold", parts...)
@@ -251,8 +318,10 @@ func goldRowFor(i int) goldRow {
 	return row
 }
 
-// goldShard builds a fixed state: five entities, two of them destroyed and one slot reused, large
-// collections, and three ticks.
+// goldShard builds a fixed state: five entities, two of them destroyed and one slot reused, a
+// child with a child of its own, large collections, a row that holds a NaN and a negative zero, a
+// queue that holds three items, and three ticks. With reversed set the types are registered in
+// the opposite order and the NaN has other bits; the state is the same.
 func goldShard(t *testing.T, reversed bool) *cardinal.Shard {
 	t.Helper()
 
@@ -273,8 +342,24 @@ func goldShard(t *testing.T, reversed bool) *cardinal.Shard {
 	shard.Destroy(entities[1])
 	shard.Destroy(entities[3])
 
-	_, err = shard.Spawn(cardinal.HostIdentity, hpComp{Current: 50, Max: 50})
+	nan := math.Float32frombits(0x7fc00000)
+	if reversed {
+		nan = math.Float32frombits(0xffa00001)
+	}
+
+	_, err = shard.Spawn(cardinal.HostIdentity, hpComp{Current: 50, Max: 50},
+		goldRow{Name: "odd floats", Pos: [2]float32{nan, float32(math.Copysign(0, -1))}})
 	require.NoError(t, err)
+
+	child, err := shard.SpawnChild(entities[4], hpComp{Current: 7, Max: 7})
+	require.NoError(t, err)
+
+	_, err = shard.SpawnChild(child, goldRowFor(1))
+	require.NoError(t, err)
+
+	for i := range 3 {
+		require.NoError(t, cardinal.PushQueue(shard, goldJob{Name: fmt.Sprintf("job-%d", i), At: cardinal.TickNum(i)}))
+	}
 
 	world := goldWorld{Seed: cardinal.NewRNG(1, 2)}
 	for range 1100 {
@@ -301,10 +386,11 @@ func TestDigestGolden(t *testing.T) {
 
 	shard := goldShard(t, false)
 
-	assert.Equal(t, uint64(0x4eaea666913d2da4), shard.Digest(), "got %#x", shard.Digest())
+	assert.Equal(t, uint64(0x3cf7226630d7dfe0), shard.Digest(), "got %#x", shard.Digest())
 	assert.Equal(t, shard.Digest(), shard.RecomputeDigest())
 
-	// The digest does not depend on the order the types were registered in.
+	// The digest does not depend on the order the types were registered in, or on which NaN a
+	// float holds.
 	assert.Equal(t, shard.Digest(), goldShard(t, true).Digest())
 }
 
@@ -388,10 +474,13 @@ func TestDigestCoversState(t *testing.T) {
 // fakeSource is a hand-built state, as a snapshot decoder would produce.
 type fakeSource struct {
 	tick    cardinal.TickNum
+	pending bool
+	seq     uint64
 	slots   []cardinal.EntitySlot
 	free    []uint32
 	rows    map[string][]fakeRow
 	singles map[string]any
+	queued  map[string][]any
 	fail    error
 }
 
@@ -401,6 +490,8 @@ type fakeRow struct {
 }
 
 func (f *fakeSource) Tick() cardinal.TickNum               { return f.tick }
+func (f *fakeSource) InitPending() bool                    { return f.pending }
+func (f *fakeSource) SpawnSeq() uint64                     { return f.seq }
 func (f *fakeSource) EntitySlots() int                     { return len(f.slots) }
 func (f *fakeSource) EntitySlot(i int) cardinal.EntitySlot { return f.slots[i] }
 func (f *fakeSource) FreeList() []uint32                   { return f.free }
@@ -425,27 +516,54 @@ func (f *fakeSource) LoadSingleton(entry *cardinal.SchemaEntry, into *cardinal.S
 	return nil
 }
 
+func (f *fakeSource) LoadQueue(entry *cardinal.SchemaEntry, into *cardinal.QueueLoader) error {
+	for _, v := range f.queued[entry.Name] {
+		reflect.NewAt(into.Entry().Type, into.Append()).Elem().Set(reflect.ValueOf(v))
+	}
+
+	return nil
+}
+
 func ent(index, gen uint32) cardinal.Entity {
 	return cardinal.Entity(uint64(index)<<32 | uint64(gen))
 }
 
+// validSource has two roots and two children of the first root. The children were spawned in the
+// opposite order to their slots, so their slot order is not their spawn order.
 func validSource() *fakeSource {
 	return &fakeSource{
 		tick: 41,
+		seq:  12,
 		slots: []cardinal.EntitySlot{
-			{Generation: 3, Alive: true, Owner: "p:a"},
+			{Generation: 3, Alive: true, Owner: "p:a", Seq: 4},
 			{Generation: 2},
-			{Generation: 1, Alive: true, Owner: "p:b"},
+			{Generation: 1, Alive: true, Owner: "p:b", Seq: 9},
 			{Generation: 5},
+			{Generation: 1, Alive: true, Owner: "p:a", Parent: ent(0, 3), Seq: 11},
+			{Generation: 2, Alive: true, Owner: "p:a", Parent: ent(0, 3), Seq: 10},
 		},
 		free: []uint32{3, 1},
 		rows: map[string][]fakeRow{
 			"ld.hpComp":  {{ent(2, 1), hpComp{Current: 2, Max: 20}}, {ent(0, 3), hpComp{Current: 1, Max: 10}}},
-			"ld.tagComp": {{ent(0, 3), tagComp{Label: "zero"}}},
+			"ld.tagComp": {{ent(0, 3), tagComp{Label: "zero"}}, {ent(4, 1), tagComp{Label: "later"}}},
 		},
 		singles: map[string]any{"ld.counterSingleton": counterSingleton{Value: 12}},
+		queued:  map[string][]any{"ld.loadJob": {loadJob{N: 7}, loadJob{N: 8}}},
 	}
 }
+
+type loadJob struct{ N int }
+
+type otherJob struct{ N int }
+
+// loadIdler holds the Drain handles a queue must have and never drains, so a tick leaves the
+// queues as they are.
+type loadIdler struct {
+	Jobs   cardinal.Drain[loadJob]
+	Others cardinal.Drain[otherJob]
+}
+
+func (loadIdler) Run(cardinal.Tick) {}
 
 func loadModule() cardinal.ModuleDef {
 	return cardinal.Module("ld",
@@ -454,6 +572,9 @@ func loadModule() cardinal.ModuleDef {
 		cardinal.Component[listComp](), // the source has no rows for this one
 		cardinal.Singleton[counterSingleton](),
 		cardinal.Singleton[runLog](), // nor a value for this one
+		cardinal.Queue[loadJob](),
+		cardinal.Queue[otherJob](), // nor items for this one
+		cardinal.System[loadIdler](),
 	)
 }
 
@@ -469,6 +590,7 @@ func TestLoad(t *testing.T) {
 	_, err = shard.Spawn("old", hpComp{Current: 99}, listComp{Items: cardinal.ListOf(1)})
 	require.NoError(t, err)
 	require.NoError(t, cardinal.SetSingleton(shard, runLog{Lines: cardinal.ListOf("old")}))
+	require.NoError(t, cardinal.PushQueue(shard, otherJob{N: 1}))
 
 	require.NoError(t, shard.Load(validSource()))
 
@@ -479,8 +601,32 @@ func TestLoad(t *testing.T) {
 	assert.Equal(t, cardinal.TickNum(41), view.Tick())
 	assert.Equal(t, 3, view.Tables())
 	assert.Equal(t, 2, view.Singletons())
+	assert.Equal(t, 2, view.Queues())
 	assert.Equal(t, []uint32{3, 1}, view.FreeList())
-	assert.Equal(t, cardinal.EntitySlot{Generation: 3, Alive: true, Owner: "p:a"}, view.EntitySlot(0))
+	assert.Equal(t, uint64(12), view.SpawnSeq())
+	assert.False(t, view.InitPending())
+	assert.Equal(t, cardinal.EntitySlot{Generation: 3, Alive: true, Owner: "p:a", Seq: 4}, view.EntitySlot(0))
+	assert.Equal(t, cardinal.EntitySlot{Generation: 2}, view.EntitySlot(1))
+	assert.Equal(t,
+		cardinal.EntitySlot{Generation: 1, Alive: true, Owner: "p:a", Parent: ent(0, 3), Seq: 11}, view.EntitySlot(4))
+
+	// The parent links are back, in spawn order, which is not slot order here.
+	assert.Equal(t, []cardinal.Entity{ent(5, 2), ent(4, 1)}, slices.Collect(shard.Children(ent(0, 3))))
+	assert.Equal(t, ent(0, 3), shard.Parent(ent(4, 1)))
+	assert.Zero(t, shard.Parent(ent(2, 1)))
+	assert.Equal(t, []cardinal.Entity{ent(0, 3), ent(5, 2), ent(4, 1)}, slices.Collect(shard.OwnedBy("p:a")))
+	assert.Equal(t, []cardinal.Entity{ent(2, 1)}, slices.Collect(shard.OwnedBy("p:b")))
+	assert.Empty(t, slices.Collect(shard.OwnedBy("old")), "what the shard held before is gone")
+
+	// The queues are back, front first; a queue the source has no items for is empty.
+	assert.Equal(t, []loadJob{{N: 7}, {N: 8}}, cardinal.QueueItems[loadJob](shard))
+	assert.Empty(t, cardinal.QueueItems[otherJob](shard))
+
+	jobs, ok := view.QueueByName("ld.loadJob")
+	require.True(t, ok)
+	require.Equal(t, 2, jobs.Len())
+	assert.Equal(t, loadJob{N: 8}, *(*loadJob)(jobs.Item(1)))
+	assert.Equal(t, "ld.loadJob", view.Queue(0).Entry().Name)
 
 	hp, ok := view.TableByName("ld.hpComp")
 	require.True(t, ok)
@@ -504,10 +650,13 @@ func TestLoad(t *testing.T) {
 	log, _ := cardinal.GetSingleton[runLog](shard)
 	assert.Zero(t, log.Lines.Len(), "a singleton the source has no value for is zero")
 
-	// The next spawn takes the slot on top of the loaded free list, at its stored generation.
-	next, err := shard.Spawn("new")
+	// The next spawn takes the slot on top of the loaded free list, at its stored generation, and
+	// the next spawn number.
+	next, err := shard.SpawnChild(ent(0, 3))
 	require.NoError(t, err)
 	assert.Equal(t, ent(1, 2), next)
+	assert.Equal(t, uint64(13), shard.View().EntitySlot(1).Seq)
+	assert.Equal(t, []cardinal.Entity{ent(5, 2), ent(4, 1), ent(1, 2)}, slices.Collect(shard.Children(ent(0, 3))))
 
 	// A second shard loaded from the first one's view is the same shard, and stays the same.
 	twin, err := cardinal.NewShard(cardinal.ShardOptions{}, loadModule())
@@ -522,10 +671,26 @@ func TestLoad(t *testing.T) {
 
 		_, tickErr := s.Tick(cardinal.TickInput{})
 		require.NoError(t, tickErr)
+
+		// The loaded links work as built ones do: destroying the parent takes its three children.
+		s.Destroy(ent(0, 3))
+		assert.False(t, s.Alive(ent(4, 1)))
+		assert.False(t, s.Alive(ent(5, 2)))
+		assert.False(t, s.Alive(ent(1, 2)))
+		assert.Empty(t, slices.Collect(s.OwnedBy("p:a")))
 	}
 
 	assert.Equal(t, shard.Digest(), twin.Digest())
+	assert.Equal(t, shard.Digest(), shard.RecomputeDigest())
 	assert.Equal(t, cardinal.TickNum(42), twin.TickNum())
+
+	// A state left by a reset tick says so, and the loaded shard runs its Init systems next.
+	pending := validSource()
+	pending.pending = true
+
+	require.NoError(t, twin.Load(pending))
+	assert.True(t, twin.View().InitPending())
+	assert.NotEqual(t, shard.Digest(), twin.Digest())
 }
 
 // TestLoadRejectsInvalidState: a state that could not have come from a shard is refused, and the
@@ -554,6 +719,22 @@ func TestLoadRejectsInvalidState(t *testing.T) {
 		"alive and retired":                      func(src *fakeSource) { src.slots[0].Retired = true },
 		"a retired slot on the free list":        func(src *fakeSource) { src.slots[1].Retired = true },
 		"the source's own error":                 func(src *fakeSource) { src.fail = cardinal.ErrInvalidState },
+
+		"a free slot with an owner":            func(src *fakeSource) { src.slots[1].Owner = "p:a" },
+		"a free slot with a parent":            func(src *fakeSource) { src.slots[1].Parent = ent(0, 3) },
+		"a free slot with a spawn number":      func(src *fakeSource) { src.slots[1].Seq = 2 },
+		"a live slot with no spawn number":     func(src *fakeSource) { src.slots[2].Seq = 0 },
+		"two live slots with one spawn number": func(src *fakeSource) { src.slots[2].Seq = 4 },
+		"a spawn number not yet issued":        func(src *fakeSource) { src.seq = 10 },
+		"a parent that is not alive":           func(src *fakeSource) { src.slots[4].Parent = ent(1, 2) },
+		"a parent of an older generation":      func(src *fakeSource) { src.slots[4].Parent = ent(0, 2) },
+		"a parent whose slot does not exist":   func(src *fakeSource) { src.slots[4].Parent = ent(9, 1) },
+		"a parent spawned after its child":     func(src *fakeSource) { src.slots[0].Seq, src.seq = 13, 13 },
+		"an entity that is its own parent":     func(src *fakeSource) { src.slots[2].Parent = ent(2, 1) },
+		"a child with another owner":           func(src *fakeSource) { src.slots[4].Owner = "p:b" },
+		"two entities that are each other's parent": func(src *fakeSource) {
+			src.slots[0].Parent, src.slots[4].Parent, src.slots[5].Parent = ent(4, 1), ent(0, 3), 0
+		},
 	}
 
 	for name, corrupt := range cases {
@@ -566,6 +747,17 @@ func TestLoadRejectsInvalidState(t *testing.T) {
 			kept, err := shard.Spawn("keep", hpComp{Current: 7}, listComp{Items: cardinal.ListOf(1, 2)})
 			require.NoError(t, err)
 			require.NoError(t, cardinal.SetSingleton(shard, counterSingleton{Value: 5}))
+
+			// Children, a second owner and queued items: none of it is in a row, and all of it has
+			// to come back when the load is refused.
+			first, err := shard.SpawnChild(kept, tagComp{Label: "first"})
+			require.NoError(t, err)
+			second, err := shard.SpawnChild(kept)
+			require.NoError(t, err)
+			other, err := shard.Spawn("other")
+			require.NoError(t, err)
+			require.NoError(t, cardinal.PushQueue(shard, loadJob{N: 1}))
+			require.NoError(t, cardinal.PushQueue(shard, otherJob{N: 2}))
 
 			_, err = shard.Tick(cardinal.TickInput{})
 			require.NoError(t, err)
@@ -580,6 +772,14 @@ func TestLoadRejectsInvalidState(t *testing.T) {
 			assert.Equal(t, digest, shard.RecomputeDigest())
 			assert.Equal(t, cardinal.TickNum(1), shard.TickNum())
 			assert.True(t, shard.Alive(kept))
+			assert.Equal(t, []cardinal.Entity{first, second}, slices.Collect(shard.Children(kept)))
+			assert.Equal(t, kept, shard.Parent(second))
+			assert.Equal(t, []cardinal.Entity{kept, first, second}, slices.Collect(shard.OwnedBy("keep")))
+			assert.Equal(t, []cardinal.Entity{other}, slices.Collect(shard.OwnedBy("other")))
+			assert.Empty(t, slices.Collect(shard.OwnedBy("p:a")), "nothing of the refused state is left")
+			assert.Equal(t, []loadJob{{N: 1}}, cardinal.QueueItems[loadJob](shard))
+			assert.Equal(t, []otherJob{{N: 2}}, cardinal.QueueItems[otherJob](shard))
+			assert.Equal(t, uint64(4), shard.View().SpawnSeq())
 
 			hp, _ := cardinal.Get[hpComp](shard, kept)
 			assert.Equal(t, hpComp{Current: 7}, hp)
@@ -587,9 +787,15 @@ func TestLoadRejectsInvalidState(t *testing.T) {
 			counter, _ := cardinal.GetSingleton[counterSingleton](shard)
 			assert.Equal(t, 5, counter.Value)
 
-			// And it still works.
+			// And it still works: the links are whole, so a destroy still takes the subtree.
 			_, err = shard.Tick(cardinal.TickInput{})
 			require.NoError(t, err)
+
+			shard.Destroy(kept)
+			assert.False(t, shard.Alive(first))
+			assert.False(t, shard.Alive(second))
+			assert.Empty(t, slices.Collect(shard.OwnedBy("keep")))
+			assert.Equal(t, shard.Digest(), shard.RecomputeDigest())
 		})
 	}
 }
@@ -621,7 +827,7 @@ func TestGenerationRetire(t *testing.T) {
 	assert.Equal(t, shard.Digest(), shard.RecomputeDigest())
 
 	// The free slots are used, then new ones: slot 2 is skipped for good.
-	for _, want := range []cardinal.Entity{ent(1, 2), ent(3, 5), ent(4, 1)} {
+	for _, want := range []cardinal.Entity{ent(1, 2), ent(3, 5), ent(6, 1)} {
 		got, spawnErr := shard.Spawn("next")
 		require.NoError(t, spawnErr)
 		assert.Equal(t, want, got)
@@ -840,4 +1046,61 @@ func TestWritesToDeadEntitiesAreDropped(t *testing.T) {
 
 	_, ok := cardinal.GetSingleton[counterSingleton](shard)
 	assert.False(t, ok)
+}
+
+// TestSchemaEntrySame: Same compares two values of a registered type by the rule the shard goes
+// by, without the caller knowing the type.
+func TestSchemaEntrySame(t *testing.T) {
+	t.Parallel()
+
+	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, goldModule(false))
+	require.NoError(t, err)
+
+	var entry cardinal.SchemaEntry
+
+	for _, e := range shard.Schema() {
+		if e.Name == "gold.goldRow" {
+			entry = e
+		}
+	}
+
+	require.Equal(t, reflect.TypeFor[goldRow](), entry.Type)
+
+	same := func(a, b goldRow) bool {
+		return entry.Same(unsafe.Pointer(&a), unsafe.Pointer(&b))
+	}
+
+	// Built twice: the same contents in storage the two do not share.
+	a, b := goldRowFor(2), goldRowFor(2)
+	assert.True(t, same(a, b))
+	assert.True(t, same(a, a))
+
+	// Every NaN is one value; the two zeros are two.
+	a.Pos[0], b.Pos[0] = math.Float32frombits(0x7fc00000), math.Float32frombits(0xffa00001)
+	assert.True(t, same(a, b))
+
+	b.Pos[0] = float32(math.Inf(1))
+	assert.False(t, same(a, b))
+
+	b.Pos[0] = a.Pos[0]
+	a.Pos[1], b.Pos[1] = 0, float32(math.Copysign(0, -1))
+	assert.False(t, same(a, b))
+
+	b.Pos[1] = 0
+	assert.True(t, same(a, b))
+
+	// A List and a Map by what they hold.
+	b.Tags.Append("one more")
+	assert.False(t, same(a, b))
+
+	b.Tags.Delete(b.Tags.Len()-1, b.Tags.Len())
+	assert.True(t, same(a, b))
+
+	b.Stats.Set("k0007", -1)
+	assert.False(t, same(a, b))
+
+	// An entry no shard registered has nothing to compare with.
+	assert.Panics(t, func() {
+		(&cardinal.SchemaEntry{Type: reflect.TypeFor[goldRow]()}).Same(unsafe.Pointer(&a), unsafe.Pointer(&b))
+	})
 }

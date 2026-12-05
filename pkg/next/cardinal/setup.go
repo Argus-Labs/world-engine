@@ -2,7 +2,9 @@ package cardinal
 
 import (
 	"fmt"
+	"iter"
 	"reflect"
+	"slices"
 )
 
 // The functions in this file read and edit a shard from outside a tick. They are for tests,
@@ -14,8 +16,22 @@ import (
 
 // Spawn creates an entity owned by owner and gives it the listed component values.
 func (s *Shard) Spawn(owner Identity, components ...any) (Entity, error) {
+	return s.spawnWith(owner, 0, false, components)
+}
+
+// SpawnChild creates a child of parent, with parent's owner, and gives it the listed component
+// values. It fails with ErrInvalidEntity when parent is not alive.
+func (s *Shard) SpawnChild(parent Entity, components ...any) (Entity, error) {
+	return s.spawnWith("", parent, true, components)
+}
+
+func (s *Shard) spawnWith(owner Identity, parent Entity, child bool, components []any) (Entity, error) {
 	s.enter()
 	defer s.leave()
+
+	if child && !s.ents.alive(parent) {
+		return 0, fmt.Errorf("%w: parent %s", ErrInvalidEntity, parent)
+	}
 
 	// Resolve every table first, so a bad component leaves no entity behind.
 	tables := make([]anyTable, len(components))
@@ -29,7 +45,13 @@ func (s *Shard) Spawn(owner Identity, components ...any) (Entity, error) {
 		tables[i] = tbl
 	}
 
-	e := s.ents.spawn(owner)
+	var e Entity
+	if child {
+		e = s.ents.spawnChild(parent)
+	} else {
+		e = s.ents.spawn(owner)
+	}
+
 	for i, comp := range components {
 		if err := tables[i].setAny(e, comp); err != nil {
 			s.abort()
@@ -42,7 +64,7 @@ func (s *Shard) Spawn(owner Identity, components ...any) (Entity, error) {
 	return e, nil
 }
 
-// Destroy removes e and every row it holds, and frees its slot.
+// Destroy removes e and every descendant of e with every row they hold, and frees their slots.
 func (s *Shard) Destroy(e Entity) {
 	s.enter()
 	defer s.leave()
@@ -59,6 +81,21 @@ func (s *Shard) Alive(e Entity) bool {
 // Owner returns e's owner, or "" if e is not alive.
 func (s *Shard) Owner(e Entity) Identity {
 	return s.ents.owner(e)
+}
+
+// Parent returns the entity e was spawned as a child of, or zero if e is a root or is not alive.
+func (s *Shard) Parent(e Entity) Entity {
+	return s.ents.parent(e)
+}
+
+// Children yields e's live children in spawn order.
+func (s *Shard) Children(e Entity) iter.Seq[Entity] {
+	return s.ents.children(e)
+}
+
+// OwnedBy yields the live entities id owns, children included, in spawn order.
+func (s *Shard) OwnedBy(id Identity) iter.Seq[Entity] {
+	return s.ents.ownedBy(id)
 }
 
 // Get reads e's row of component T.
@@ -140,4 +177,32 @@ func SetSingleton[T any](s *Shard, v T) error {
 	s.commitSetup()
 
 	return nil
+}
+
+// PushQueue appends v at the back of queue T.
+func PushQueue[T any](s *Shard, v T) error {
+	q, err := lookupQueue[T](s)
+	if err != nil {
+		return fmt.Errorf("%w: %s", ErrUnregisteredQueue, reflect.TypeFor[T]().String())
+	}
+
+	s.enter()
+	defer s.leave()
+
+	q.items = append(q.items, v)
+
+	s.commitSetup()
+
+	return nil
+}
+
+// QueueItems returns a copy of what queue T holds, front first, or nil when T is not a registered
+// queue.
+func QueueItems[T any](s *Shard) []T {
+	q, err := lookupQueue[T](s)
+	if err != nil {
+		return nil
+	}
+
+	return slices.Clone(q.items[q.head:])
 }

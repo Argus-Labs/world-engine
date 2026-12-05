@@ -19,7 +19,7 @@ const (
 	rowTouched                   // written this tick: has a tick-start shadow, or is new
 	rowSysMut                    // taken through Mut by the running command system
 	rowUrgent                    // marked urgent this tick
-	rowCounted                   // already listed as deleted by this commit
+	rowListed                    // deleted at some point this tick: has its entry in tombs
 )
 
 // Row is one row of a table: its entity and a pointer to its value, whose type is the table's
@@ -48,7 +48,7 @@ type tableBase struct {
 	slotToDense []int32  // by entity index; -1 when the entity has no row
 	pagePtrs    []unsafe.Pointer
 
-	tombs  []Entity // rows deleted this tick, in order
+	tombs  []Entity // rows deleted this tick, each once, in the order they were first deleted
 	urgent []int32  // rows marked urgent this tick
 	len0   int      // len(dense) when the tick started
 	live   int      // rows that are not deleted
@@ -98,15 +98,23 @@ func (t *tableBase) growSlots(idx uint32) {
 	t.slotToDense = grown
 }
 
-// tombstone hides the row at d.
+// tombstone hides the row at d. A row deleted, set again and deleted again keeps the place in
+// tombs its first delete gave it, so tombs lists each deleted row once.
 func (t *tableBase) tombstone(d int32, e Entity) {
-	t.flags[d] |= rowTomb
-	t.tombs = append(t.tombs, e)
+	f := t.flags[d]
+	kind := undoRetomb
+
+	if f&rowListed == 0 {
+		t.tombs = append(t.tombs, e)
+		kind = undoTombstone
+	}
+
+	t.flags[d] = f | rowTomb | rowListed
 	t.live--
 	t.dirty = true
 
 	if t.tx.inSavepoint {
-		t.tx.logUndo(undoTombstone, t.index, uint32(d)) //nolint:gosec // G115: d is a dense index.
+		t.tx.logUndo(kind, t.index, uint32(d)) //nolint:gosec // G115: d is a dense index.
 	}
 }
 
@@ -171,18 +179,11 @@ func (t *tableBase) rehash() {
 	}
 }
 
-// reportDeleted lists the rows that existed when the tick started and are deleted now. A row
-// deleted, set again and deleted again is in tombs twice, so each is counted once.
+// reportDeleted lists the rows that existed when the tick started and are deleted now.
 func (t *tableBase) reportDeleted() {
 	for _, e := range t.tombs {
 		d := t.slotToDense[e.Index()]
-		if d < 0 || t.dense[d] != e || t.flags[d]&(rowTomb|rowCounted) != rowTomb {
-			continue
-		}
-
-		t.flags[d] |= rowCounted
-
-		if int(d) < t.len0 {
+		if d >= 0 && int(d) < t.len0 && t.dense[d] == e && t.flags[d]&rowTomb != 0 {
 			t.deleted = append(t.deleted, e)
 		}
 	}
@@ -220,6 +221,8 @@ type anyTable interface {
 	undo(kind undoKind, d int32)
 	dropImages()
 	commit(report bool)
+	// commitReset ends a tick that resets the run: the table is left empty.
+	commitReset(report bool)
 	abort()
 	setAny(e Entity, v any) error
 	checkpoint() tableCheckpoint
@@ -245,19 +248,16 @@ type table[T any] struct {
 	shadow []shadowRec[T]
 	// images holds row values saved for the open savepoint, newest last.
 	images []T
-	// userEqual is T's own Equal method, when it has one.
-	userEqual func(a, b *T) bool
 }
 
 func newTable[T any](entry *SchemaEntry, index int, plan *typePlan, tx *txState, ents *entityStore) *table[T] {
 	return &table[T]{
-		entry:     entry,
-		index:     uint16(index), //nolint:gosec // G115: registration caps the table count.
-		plan:      plan,
-		tx:        tx,
-		ents:      ents,
-		seed:      nameSeed(entry.Name),
-		userEqual: userEqualOf[T](),
+		entry: entry,
+		index: uint16(index), //nolint:gosec // G115: registration caps the table count.
+		plan:  plan,
+		tx:    tx,
+		ents:  ents,
+		seed:  nameSeed(entry.Name),
 	}
 }
 
@@ -287,6 +287,57 @@ func (t *table[T]) all() iter.Seq2[Entity, T] {
 			}
 
 			if !yield(t.dense[d], *t.ptr(int32(d))) {
+				return
+			}
+		}
+	}
+}
+
+// of yields the rows held by parent's live children, in the order the children were spawned. It
+// follows parent's list of children, so it costs time in their number and none in the table's
+// size.
+func (t *table[T]) of(parent Entity) iter.Seq2[Entity, T] {
+	return func(yield func(Entity, T) bool) {
+		es := t.ents
+		if !es.alive(parent) {
+			return
+		}
+
+		slot := &es.slots[parent.Index()]
+
+		// As in entityStore.walk: the list is not unlinked during a tick, so stop stays on it.
+		for link, stop := slot.firstChild, slot.lastChild; link != 0 && int(link) <= len(es.slots); {
+			if child := &es.slots[link-1]; child.state == slotAlive {
+				e := makeEntity(link-1, child.gen)
+				if d := t.find(e); d >= 0 && !yield(e, *t.ptr(d)) {
+					return
+				}
+			}
+
+			if link == stop || int(link) > len(es.slots) {
+				return
+			}
+
+			link = es.slots[link-1].nextSibling
+		}
+	}
+}
+
+// removed yields the rows deleted so far this tick and still deleted, in the order they were
+// first deleted, each with the value it held when it was last deleted.
+func (t *table[T]) removed() iter.Seq2[Entity, T] {
+	return func(yield func(Entity, T) bool) {
+		// Rows deleted while the loop runs are not visited.
+		n := len(t.tombs)
+		for i := 0; i < n && i < len(t.tombs); i++ {
+			e := t.tombs[i]
+
+			d := t.slotToDense[e.Index()]
+			if d < 0 || t.dense[d] != e || t.flags[d]&rowTomb == 0 {
+				continue // set again since
+			}
+
+			if !yield(e, *t.ptr(d)) {
 				return
 			}
 		}
@@ -457,8 +508,11 @@ func (t *table[T]) undo(kind undoKind, d int32) {
 	case undoInsert:
 		t.truncate(int(d))
 	case undoTombstone:
-		t.flags[d] &^= rowTomb
+		t.flags[d] &^= rowTomb | rowListed
 		t.tombs = t.tombs[:len(t.tombs)-1]
+		t.live++
+	case undoRetomb:
+		t.flags[d] &^= rowTomb
 		t.live++
 	case undoUntombstone:
 		t.flags[d] |= rowTomb
@@ -528,6 +582,25 @@ func (t *table[T]) commit(report bool) {
 	t.endTick()
 }
 
+// commitReset ends a tick that reset the run: every row goes. With report set, the rows that
+// existed when the tick started are listed as deleted, whatever the tick did to them first, and
+// nothing is listed as inserted or updated.
+func (t *table[T]) commitReset(report bool) {
+	if report {
+		t.inserted = t.inserted[:0]
+		t.updated = t.updated[:0]
+		t.urgentOut = t.urgentOut[:0]
+		t.deleted = append(t.deleted[:0], t.dense[:t.len0]...)
+	}
+
+	if t.plan.pointers {
+		clear(t.shadow)
+	}
+
+	t.shadow = t.shadow[:0]
+	t.clearRows()
+}
+
 // commitNew hashes the rows inserted this tick and adds them to the digest.
 func (t *table[T]) commitNew(report bool) {
 	for d := t.len0; d < len(t.dense); d++ {
@@ -567,7 +640,7 @@ func (t *table[T]) commitShadowed(report bool) {
 		t.acc += rowTerm(key, h) - rowTerm(key, t.rowHash[d])
 		t.rowHash[d] = h
 
-		if report && (t.userEqual == nil || !t.userEqual(&rec.val, cur)) {
+		if report {
 			t.updated = append(t.updated, Row{Entity: e})
 		}
 	}
@@ -579,14 +652,14 @@ func (t *table[T]) commitShadowed(report bool) {
 	t.shadow = t.shadow[:0]
 }
 
-// compact removes the deleted rows by swap-remove, in the order they were deleted.
+// compact removes the deleted rows by swap-remove, in the order they were first deleted.
 func (t *table[T]) compact() {
 	var zero T
 
 	for _, e := range t.tombs {
 		d := t.slotToDense[e.Index()]
 		if d < 0 || t.dense[d] != e || t.flags[d]&rowTomb == 0 {
-			continue // set again after the delete, or already removed
+			continue // set again after the delete
 		}
 
 		last := len(t.dense) - 1
@@ -681,26 +754,6 @@ func (t *table[T]) appendCopy(e Entity, src unsafe.Pointer) {
 	*t.ptr(t.appendSlot(e)) = *(*T)(src)
 }
 
-// userEqualOf returns T's Equal(T) bool method as a function of two pointers, or nil when T has
-// none. It goes through reflection once so that calling it later boxes nothing.
-func userEqualOf[T any]() func(a, b *T) bool {
-	t := reflect.TypeFor[T]()
-
-	if m, ok := t.MethodByName("Equal"); ok {
-		if eq, isEq := reflect.TypeAssert[func(T, T) bool](m.Func); isEq {
-			return func(a, b *T) bool { return eq(*a, *b) }
-		}
-	}
-
-	if m, ok := reflect.PointerTo(t).MethodByName("Equal"); ok {
-		if eq, isEq := reflect.TypeAssert[func(*T, T) bool](m.Func); isEq {
-			return func(a, b *T) bool { return eq(a, *b) }
-		}
-	}
-
-	return nil
-}
-
 // Read is read-only access to a component table.
 type Read[T any] struct {
 	tbl *table[T]
@@ -726,6 +779,14 @@ func (r Read[T]) All() iter.Seq2[Entity, T] {
 // Len returns the number of rows in the table. It is O(1).
 func (r Read[T]) Len() int {
 	return r.tbl.live
+}
+
+// Of yields the rows held by the live children of parent, in the order the children were spawned:
+// the DoTs on a monster, the items in a bag. It costs time in the number of children parent has,
+// whatever the size of the table. Destroying a child or deleting its row during the loop is safe;
+// children spawned during it are not visited.
+func (r Read[T]) Of(parent Entity) iter.Seq2[Entity, T] {
+	return r.tbl.of(parent)
 }
 
 func (Read[T]) bindField(b *systemBinder, field reflect.Value) error {
@@ -777,6 +838,33 @@ func (Write[T]) bindField(b *systemBinder, field reflect.Value) error {
 
 	b.access.addWrite(tbl.entry)
 	field.Set(reflect.ValueOf(Write[T]{Read[T]{tbl: tbl}}))
+
+	return nil
+}
+
+// Removed reads the rows of a component table that were deleted earlier in the current tick, by
+// Delete or because their entity was destroyed, by this system or one that ran before it. It is
+// how a system reacts to a removal without the remover having to announce it: release what the
+// row referred to, tell a client what ended.
+type Removed[T any] struct {
+	tbl *table[T]
+}
+
+// All yields each row deleted so far this tick with the value it last held, in the order the rows
+// were first deleted. A row that was set again after its delete is not yielded. Rows deleted
+// while the loop runs are not visited.
+func (r Removed[T]) All() iter.Seq2[Entity, T] {
+	return r.tbl.removed()
+}
+
+func (Removed[T]) bindField(b *systemBinder, field reflect.Value) error {
+	tbl, err := lookupTable[T](b.shard)
+	if err != nil {
+		return err
+	}
+
+	b.access.addRead(tbl.entry)
+	field.Set(reflect.ValueOf(Removed[T]{tbl: tbl}))
 
 	return nil
 }
