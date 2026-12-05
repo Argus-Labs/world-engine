@@ -558,3 +558,16 @@ None of these shows in the four runs, and each belongs to a file of Rampage the 
   contact's `LegacyHits`, and a history kept on the actor entity is moved to its own
   (`system.go:96` and `:113`). The port's signal has no `LegacyHits`.
 - **`melee_contact_resolved`**, as said above.
+
+One more does not show because the oracle has no field to compare, not because the runs miss it:
+
+- **The direction of a hit.** Rampage's hook context carries an impact direction
+  (`ImpactDirectionX` and `ImpactDirectionZ`, `internal/abilities/events/hook_types.go:140`). A
+  melee hit sets it to the swing's direction (`manual_melee.go:98`), a projectile's, an orb's and an
+  AoE's hit to their own, and the knockback handler, which is outside combat, pushes along it
+  unless the hook asks for a sideways push, and falls back to another direction only when there is
+  none (`apply_knockback_hook_system.go:271`). The port's `HookContext` has no such
+  field, so every hook leaves the port's executor without one: in `dungeon` the 22 knockback hooks
+  of the sword's hits, which carry the direction in Rampage and which the port's melee system now
+  raises itself. The bridge drops the field on both sides (BOUNDARY.md, Hooks), so no gate can list
+  it. The context needs the two float32, and the melee system has the direction on its signal.
