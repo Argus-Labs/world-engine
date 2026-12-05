@@ -61,7 +61,7 @@ type (
 	Score struct{ N int64 }
 	// Season is a Public singleton that survives a reset.
 	Season struct{ N int64 }
-	// Purse is an Owner singleton: it has no owner, so nobody receives it.
+	// Purse is a Private singleton: nobody receives it.
 	Purse struct {
 		Mark string
 		N    int64
@@ -280,7 +280,7 @@ func testModule() cardinal.ModuleDef {
 		cardinal.Component[Secret](cardinal.Private),
 		cardinal.Singleton[Score](cardinal.Public),
 		cardinal.Singleton[Season](cardinal.Public, cardinal.PerShard),
-		cardinal.Singleton[Purse](cardinal.Owner),
+		cardinal.Singleton[Purse](cardinal.Private),
 		cardinal.Singleton[Vault](cardinal.Private),
 		cardinal.Event[Shout](),
 		cardinal.Event[Seen](cardinal.About(func(e Seen) cardinal.Entity { return e.Entity })),
