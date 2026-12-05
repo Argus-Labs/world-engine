@@ -6,7 +6,7 @@
 # an ID chained over the revision before, the protocol epoch and the schema hash. Never merge two
 # locks: on a conflict here, take the lock of the branch you merge into and run `world gen` again.
 version 1
-epoch 1
+epoch 2
 
 event combat.AbilityCooldownReduced = 1 {
   Owner entity = 1
@@ -32,11 +32,11 @@ struct combat.AbilityKit {
   Scaling list<combat.ScalingRule> = 9
 }
 
-owner component combat.AbilityRuntime = 3 {
+component combat.AbilityRuntime = 3 {
   OwnerEntity entity = 1
   IsAutoCast bool = 2
   Suspended bool = 3
-  Phase uint8 = 4
+  Phase uint32 = 4
   CooldownRemaining float = 5
   CooldownStarted bool = 6
   CooldownReducedUnsent bool = 7
@@ -66,7 +66,7 @@ signal combat.ApplyDamageSignal = 7 {
   Tag string = 5
   EntityType string = 6
   SourceAbilityID string = 7
-  SourceKind uint8 = 8
+  SourceKind uint32 = 8
   SourceBossID string = 9
   SourceDmgMult float = 10
   Kit combat.AbilityKit = 11
@@ -80,7 +80,7 @@ signal combat.ApplyDamageSignal = 7 {
   Projectile entity = 19
   UseProjBudget bool = 20
   OverkillEnabled bool = 21
-  ManualAttack bool = 22
+  reserved 22 ManualAttack
 }
 
 command combat.AttackPlayerCommand = 8 {
@@ -101,7 +101,7 @@ event combat.BossHealthUpdate = 10 {
   Reason string = 6
 }
 
-public component combat.BossMetadata = 11 {
+component combat.BossMetadata = 11 {
   BossID string = 1
   DefenseMultiplier float = 2
   Featured bool = 3
@@ -118,7 +118,7 @@ component combat.Buff = 12 {
   Target entity = 8
 }
 
-public component combat.BuffList = 13 {
+component combat.BuffList = 13 {
   MovementSpeedModifierSum float = 1
   DamageModifierSum float = 2
   CooldownModifierSum float = 3
@@ -132,7 +132,7 @@ event combat.ConstructHealthUpdate = 14 {
   Change sint64 = 4
 }
 
-public component combat.ConstructTag = 15 {
+component combat.ConstructTag = 15 {
   IsAlive bool = 1
 }
 
@@ -169,7 +169,7 @@ event combat.DamageApplied = 17 {
   IsStatusEffectTick bool = 6
 }
 
-public component combat.DashState = 18 {
+component combat.DashState = 18 {
   IsDashing bool = 1
   DamageTakenMultiplier float = 2
 }
@@ -216,7 +216,7 @@ component combat.DoT = 21 {
   Crit combat.CritConfig = 14
 }
 
-public component combat.DownedState = 22 {
+component combat.DownedState = 22 {
   IsDowned bool = 1
   DownedAtTick uint64 = 2
   ConsecutiveDownedCount sint64 = 3
@@ -241,7 +241,7 @@ component combat.EnemyStats = 25 {
   BodyRadius double = 3
 }
 
-public component combat.EnemyTag = 26 {
+component combat.EnemyTag = 26 {
   Type string = 1
   IsElite bool = 2
   IsBoss bool = 3
@@ -252,12 +252,13 @@ signal combat.ExecuteHookSignal = 27 {
   Context combat.HookContext = 2
 }
 
-public singleton combat.GamePhase = 28 {
+singleton combat.GamePhase = 28 {
   Paused bool = 1
   TowerMode bool = 2
+  ManualCombat bool = 3
 }
 
-public component combat.Health = 29 {
+component combat.Health = 29 {
   HP sint64 = 1
   MaxHP sint64 = 2
   BaseMaxHP sint64 = 3
@@ -283,7 +284,7 @@ struct combat.HookContext {
   Caster entity = 1
   Target entity = 2
   CasterPos combat.Position = 3
-  TargetPos combat.Position = 4
+  reserved 4 TargetPos
   AbilityID string = 5
   Kit combat.AbilityKit = 6
   HasKit bool = 7
@@ -291,7 +292,7 @@ struct combat.HookContext {
   ContextDamage double = 9
   Trigger string = 10
   EntityType string = 11
-  SourceKind uint8 = 12
+  SourceKind uint32 = 12
   IsReturning bool = 13
   AuraEntity entity = 14
   AoETag string = 15
@@ -306,6 +307,7 @@ struct combat.HookContext {
   HitsOnTarget sint64 = 24
   UniqueTargets sint64 = 25
   StackCount sint64 = 26
+  TargetPos combat.TargetPoint = 27
 }
 
 struct combat.HookSpec {
@@ -347,6 +349,8 @@ struct combat.HookSpec {
   SlowStepSize sint64 = 36
   BlastDamageOnDetonate float = 37
   Tags list<string> = 38
+  LaunchVFXID string = 39
+  SourceAbilityID string = 40
 }
 
 command combat.InflictStatusEffectCommand = 32 {
@@ -360,7 +364,7 @@ command combat.InflictStatusEffectCommand = 32 {
   StackBehavior string = 8
 }
 
-public component combat.Invulnerable = 33 {
+component combat.Invulnerable = 33 {
   Source string = 1
   ExpiresAtTick uint64 = 2
 }
@@ -372,7 +376,7 @@ component combat.LastHit = 34 {
   Tag string = 4
 }
 
-owner component combat.LevelUpMode = 35 {
+component combat.LevelUpMode = 35 {
   Protected bool = 1
 }
 
@@ -383,15 +387,24 @@ signal combat.MeleeContactSignal = 36 {
   Origin combat.Position = 4
   Reach double = 5
   Kit combat.AbilityKit = 6
+  Direction combat.Vec2 = 7
+  Pattern string = 8
+  ArcDegrees double = 9
+  Radius double = 10
+  From double = 11
+  To double = 12
+  SourceKind uint32 = 13
 }
 
 component combat.MeleeHistory = 37 {
   Sequence uint32 = 1
   Index uint32 = 2
   Targets list<entity> = 3
+  HasTip bool = 4
+  Tip combat.Vec2 = 5
 }
 
-public component combat.Metric = 38 {
+component combat.Metric = 38 {
   DamageDealt sint64 = 1
   BossDamageDealt sint64 = 2
   DamageReceived sint64 = 3
@@ -406,7 +419,7 @@ component combat.MobAbilityState = 39 {
   CastLockDurationTicks uint64 = 2
 }
 
-public component combat.PetShield = 40 {
+component combat.PetShield = 40 {
   Active bool = 1
   VisualPetID string = 2
   RemainingAbsorb sint64 = 3
@@ -420,18 +433,18 @@ event combat.PlayerDowned = 41 {
   BleedoutDuration double = 4
 }
 
-public component combat.PlayerTag = 42 {
+component combat.PlayerTag = 42 {
   Owner string = 1
   Nickname string = 2
   IsBot bool = 3
   Level sint64 = 4
 }
 
-owner component combat.PlayerWildcards = 43 {
+component combat.PlayerWildcards = 43 {
   DamageMultiplier float = 1
   DoTDamageMultiplier float = 2
   ProjectileDamageMultiplier float = 3
-  MeleeDamageMultiplier float = 4
+  ArcDamageMultiplier float = 4
   AoEDamageMultiplier float = 5
   NonCritDamageMultiplier float = 6
   CritDamageBonus float = 7
@@ -441,13 +454,13 @@ owner component combat.PlayerWildcards = 43 {
   FocusMultiplier float = 11
 }
 
-public component combat.Position = 44 {
+component combat.Position = 44 {
   X double = 1
   Y double = 2
   Altitude double = 3
 }
 
-public component combat.RendMark = 45 {
+component combat.RendMark = 45 {
   UntilTick uint64 = 1
 }
 
@@ -495,7 +508,7 @@ struct combat.StackEntry {
   SlowStepSize sint64 = 6
 }
 
-public component combat.StackState = 49 {
+component combat.StackState = 49 {
   Entries list<combat.StackEntry> = 1
 }
 
@@ -529,9 +542,15 @@ event combat.StatusEffectRemoved = 53 {
   StatusKind string = 3
 }
 
-public component combat.Stunned = 54 {
+component combat.Stunned = 54 {
   UntilTick uint64 = 1
   EffectID string = 2
+}
+
+struct combat.TargetPoint {
+  X float = 1
+  Y float = 2
+  Altitude float = 3
 }
 
 event combat.VFXSpawned = 55 {
@@ -542,7 +561,12 @@ event combat.VFXSpawned = 55 {
   Tag string = 5
 }
 
-public component combat.Velocity = 56 {
+struct combat.Vec2 {
+  X double = 1
+  Y double = 2
+}
+
+component combat.Velocity = 56 {
   X double = 1
   Y double = 2
 }

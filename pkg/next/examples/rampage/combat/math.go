@@ -340,10 +340,13 @@ func DeriveStatusKindFromBuffType(buffType string, modifierAmount float32) strin
 	return buffType
 }
 
-// DoTEffectID builds the deterministic client EffectID for a DoT status effect.
+// DoTEffectID builds the client EffectID of a DoT's status effect, the same for the applied and the
+// removed event. A DoT with a tag is named by the tag alone, so two DoTs under one tag share an ID;
+// a DoT without one is named by its status kind and its entity (Rampage's
+// system/dot_status_effect.go:19).
 func DoTEffectID(tag, statusKind string, dotEntity cardinal.Entity) string {
 	if tag != "" {
-		return fmt.Sprintf("%s_%d", tag, uint64(dotEntity))
+		return tag
 	}
 
 	return fmt.Sprintf("%s_%d", statusKind, uint64(dotEntity))

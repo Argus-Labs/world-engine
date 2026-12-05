@@ -25,8 +25,11 @@ the numbers above are the ones before the fixes. [Kept on purpose](#kept-on-purp
 numbers after them and what the gate files of the two runs still list.
 
 Two more runs were then recorded, `dungeon` and `arsenal`, to make melee and the systems that had
-done nothing in the first two act. [The second pass](#the-second-pass-melee-and-the-idle-systems),
-at the end, has what the oracle found in them: divergences 8 to 16, against the port at `21075b2b`.
+done nothing in the first two act. [The second pass](#the-second-pass-melee-and-the-idle-systems)
+has what the oracle found in them: divergences 8 to 16, against the port at `21075b2b`.
+
+Those were fixed in the port in turn, all but 13. [Still open](#still-open), at the end, has the
+fixes, the numbers after them and what the four gate files still list.
 
 ## 1. Power and potency baselines are 100, Rampage's are 500
 
@@ -483,3 +486,75 @@ output, as `player_downed_system` is.
 | 15 | `arsenal` | `state DelayedQueue.Hooks.Context.Trigger` |
 | 16 | `arsenal` | `state AbilityRuntime.Phase` |
 | 7 | `arsenal` | `forced: critical strike roll`, 14 ticks |
+
+## Still open
+
+Divergences 8 to 12 and 14 to 16 were then fixed in the port, to match Rampage, and one more that
+fix 11 brought out (17, below). The text of the second pass above is the port before the fixes. The
+port's registered types changed, so the schema hash is now `a49077c8fac6`, and because a field was
+removed and one retyped the lock's protocol epoch is 2.
+
+| Divergence | What the port does now | Where |
+|---|---|---|
+| 8 | `GamePhase.ManualCombat` says the match is a Combat Dungeon. There the damage system doubles what a player deals to an enemy, a boss or a construct, before wildcards and the critical strike. `ApplyDamageSignal.ManualAttack` and the factor of 1.25 are gone. | `stubs.go`, `systems_damage.go` (`dealtByManualPlayer`) |
+| 9 | `SourceKind` has Rampage's six kinds and no melee kind. A melee hit carries its move's kind, which `MeleeContactSignal.SourceKind` brings. The wildcard bucket that was `MeleeDamageMultiplier` is `ArcDamageMultiplier`, picked by an arc. | `types.go`, `stubs.go`, `systems_melee.go` |
+| 10 | `HookContext.TargetPos` is a `TargetPoint` of three float32. A melee hit narrows the enemy's place on the ground and sets no altitude; a kill, a critical strike and a death blast narrow all three coordinates. | `types.go`, `systems_melee.go`, `systems_damage.go`, `systems_combat.go` |
+| 11 | `MeleeContactSignal` carries the direction, the pattern, the arc, the radius and the two ends of the interval, and `MeleeHistory` the thrust's tip. The melee system asks physics for Rampage's box and tests Rampage's shape, a sector or the path of a tip, then asks for a wall. It runs in a Combat Dungeon only, and resolves nothing for a swing bound to no ability. | `systems_melee.go` |
+| 12 | `HookSpec.LaunchVFXID`. The executor does not delay a spawn-AoE hook that has one. | `types.go`, `systems_combat.go` (`delayedByExecutor`) |
+| 14 | A tagged DoT's effect ID is the tag alone. | `math.go` (`DoTEffectID`) |
+| 15 | The death blast's hooks carry no trigger. | `systems_combat.go` (`MobDeathExplosionSystem`) |
+| 16 | A killing blow that lights a fuse starts the mob's fuse ability, then stamps the lock. The lock is the tick plus the mob's fuse length, with no fallback of one second for a length of zero, which Rampage does not have either (`enemy_death_fuse.go:71`). | `systems_damage.go` (`tryLightFuse`, `startMobAbility`) |
+
+The sine, cosine and hypotenuse of the arc test are `detmath`'s, which on plain amd64, where the
+traces were recorded, return the bits of `math.Sincos` and `math.Hypot` and return the same bits on
+the other targets. Every product is rounded before it meets a sum, as Rampage's are on that target.
+
+### 17. An apply-damage hook names the ability its damage counts for
+
+- **First tick:** 155 in `dungeon`, once fix 11 let the spear's thrust land.
+- **Decoded:** `ApplyDamageSignal[0].SourceAbilityID: Rampage "manual_spear", port
+  "manual_spear_jab"`.
+- **Rampage:** `internal/abilities/systems/apply_damage_hook_system.go:90`. The damage's source
+  ability is the hook's `sourceAbilityId` parameter, and the hook's own ability without one. Each
+  move of a manual weapon is an ability of its own and names the weapon.
+- **Port:** took the hook's own ability always; `HookSpec` had no field for the parameter.
+- **Fixed with the rest:** `HookSpec.SourceAbilityID`, read by `damageSourceAbility` in
+  `systems_damage.go`. The sword's one move is the weapon's own ability, which is why the first pass
+  over `dungeon` did not show it.
+
+### The numbers after the fixes
+
+| Run | Ticks | Port left to itself | Port resynced after every tick |
+|---|---|---|---|
+| `coop` | 1199 | 549 match exactly, first divergence at tick 530 | 1195 match exactly (as before), 1 diverges, 3 judged in part |
+| `combat-commands` | 699 | 696 match exactly, first divergence at tick 150 | 696 match exactly (as before), 3 diverge |
+| `dungeon` | 319 | 319 match exactly, no divergence (was 107) | 319 match exactly, no divergence (was 252) |
+| `arsenal` | 479 | 158 match exactly, first divergence at tick 139 (was 151, at 39) | 452 match exactly (was 431), 13 diverge, 14 judged in part, 1 of which diverges in what was judged (451, for 13; 350 no longer does) |
+
+### What the gate files still list
+
+| Gate line | Run and ticks | Divergence | Why it is still there |
+|---|---|---|---|
+| `signal ApplyDamageSignal.Damage` | `arsenal` 199, 244 to 247, 270, 401, 404, 405, 451 | 13 | Open, and outside this port: the parameter is authored as an expression over the hook's context (`"$ctx.SourceDamage * 2.5"`), which Rampage evaluates in `hook_context_resolver.go`, a file the port does not have. The spec would need the expression and the context the source damage, which the emitters outside combat set. |
+| `state DoT.DamagePerTick` | `arsenal` 242 to 245, 402, 403 | 13 | The same, for the burn authored `"$ctx.SourceDamage * 0.3"`. |
+| `signal DamageAppliedSignal.Amount`, `.EffectiveAmount`, `.TargetHPBefore`; `event DamageApplied.Damage`; `event EnemyHealthUpdate.HP`, `.Damage`; `state Health.HP`; `state Metric.DamageDealt` | `arsenal` 199, 244 to 247, 401, 404, 405 | 13 | What follows from a damage of another size in the same tick. |
+| `forced: critical strike roll` | `arsenal`, 14 ticks; `coop` 530, 799, 1080 | 7 | Kept on purpose, as above: the roll is seeded with entity IDs. |
+| `entity AbilityInstance (only in Rampage)` | `coop` 600 | 6 | Kept on purpose, as above. |
+| `event StatusEffectApplied (count)` | `combat-commands` 150, 170, 260 | 5 | Kept on purpose, as above. |
+
+`dungeon` lists nothing.
+
+### What of Rampage's melee the port still leaves out
+
+None of these shows in the four runs, and each belongs to a file of Rampage the port does not have.
+
+- **The swing's cast hooks.** When a swing is first bound to its ability Rampage runs the ability's
+  pre-cast and cast hooks once (`BindManualStrike`, `internal/abilities/systems/manual_melee.go:24`).
+  The port's signal carries the bound ability's kit and the melee system raises its `OnMeleeHit`
+  hooks only. The sword's and the spear's moves in `dungeon` have no cast hook.
+- **Combat mana.** `gainCombatMana_hook` (`manual_melee.go:68`) is one of the three hooks Rampage's
+  executor handles itself; the port drops it.
+- **Hits carried over from an older save.** A contact with sequence 0 starts its history from the
+  contact's `LegacyHits`, and a history kept on the actor entity is moved to its own
+  (`system.go:96` and `:113`). The port's signal has no `LegacyHits`.
+- **`melee_contact_resolved`**, as said above.

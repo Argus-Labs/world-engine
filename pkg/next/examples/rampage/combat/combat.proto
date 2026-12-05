@@ -7,14 +7,18 @@ syntax = "proto3";
 
 package combat;
 
-// Private components and singletons, and the structs only they hold, are left out: no client
-// receives them.
-
 // The event combat.AbilityCooldownReduced, type ID 1.
 message AbilityCooldownReduced {
   fixed64 Owner = 1;
   string AbilityID = 2;
   float CooldownRemaining = 3;
+}
+
+// The component combat.AbilityInstance, type ID 2.
+message AbilityInstance {
+  fixed64 Owner = 1;
+  AbilityKit Kit = 2;
+  sint64 NumberOfCasts = 3;
 }
 
 // The struct combat.AbilityKit.
@@ -49,8 +53,21 @@ message ActiveAbilityCooldownFinished {
   string AbilityID = 2;
 }
 
+// The singleton combat.ActiveContacts, type ID 5.
+message ActiveContacts {
+  repeated ContactPair Pairs = 1;
+}
+
+// The component combat.AoEZone, type ID 6.
+message AoEZone {
+  string AbilityID = 1;
+  repeated fixed64 Members = 2;
+}
+
 // The signal combat.ApplyDamageSignal, type ID 7.
 message ApplyDamageSignal {
+  reserved 22;
+
   fixed64 Target = 1;
   fixed64 Caster = 2;
   float Damage = 3;
@@ -72,7 +89,6 @@ message ApplyDamageSignal {
   fixed64 Projectile = 19;
   bool UseProjBudget = 20;
   bool OverkillEnabled = 21;
-  bool ManualAttack = 22;
 }
 
 // The command combat.AttackPlayerCommand, type ID 8.
@@ -103,6 +119,18 @@ message BossMetadata {
   bool Featured = 3;
 }
 
+// The component combat.Buff, type ID 12.
+message Buff {
+  string BuffType = 1;
+  float ModifierAmount = 2;
+  uint64 ExpiresAtTick = 3;
+  float DurationSec = 4;
+  bool Infinite = 5;
+  string Tag = 6;
+  fixed64 Source = 7;
+  fixed64 Target = 8;
+}
+
 // The component combat.BuffList, type ID 13.
 message BuffList {
   float MovementSpeedModifierSum = 1;
@@ -122,6 +150,26 @@ message ConstructHealthUpdate {
 // The component combat.ConstructTag, type ID 15.
 message ConstructTag {
   bool IsAlive = 1;
+}
+
+// The singleton combat.ContactCooldowns, type ID 16.
+message ContactCooldowns {
+  repeated ContactHit Hits = 1;
+}
+
+// The struct combat.ContactHit.
+message ContactHit {
+  fixed64 Player = 1;
+  fixed64 Enemy = 2;
+  uint64 Tick = 3;
+}
+
+// The struct combat.ContactPair.
+message ContactPair {
+  fixed64 EntityA = 1;
+  fixed64 EntityB = 2;
+  uint32 CategoryA = 3;
+  uint32 CategoryB = 4;
 }
 
 // The struct combat.CritConfig.
@@ -148,6 +196,53 @@ message DashState {
   float DamageTakenMultiplier = 2;
 }
 
+// The singleton combat.DebugFlags, type ID 19.
+message DebugFlags {
+  bool EnableDebugCommands = 1;
+  bool InvulnerabilityEnabled = 2;
+  bool ImmortalPlayers = 3;
+  float PlayerDamageMultiplier = 4;
+}
+
+// The struct combat.DelayedDeath.
+message DelayedDeath {
+  uint64 ExecuteAt = 1;
+  uint64 CreatedAt = 2;
+  EnemyDeath Event = 3;
+}
+
+// The struct combat.DelayedHook.
+message DelayedHook {
+  uint64 ExecuteAt = 1;
+  uint64 CreatedAt = 2;
+  bool SkipDelay = 3;
+  HookContext Context = 4;
+}
+
+// The singleton combat.DelayedQueue, type ID 20.
+message DelayedQueue {
+  repeated DelayedHook Hooks = 1;
+  repeated DelayedDeath Deaths = 2;
+}
+
+// The component combat.DoT, type ID 21.
+message DoT {
+  sint64 DamagePerTick = 1;
+  float DurationSec = 2;
+  uint32 DurationTicks = 3;
+  uint32 TickInterval = 4;
+  uint32 ElapsedTickInterval = 5;
+  bool IsInfinite = 6;
+  fixed64 Source = 7;
+  fixed64 Target = 8;
+  string SourceAbilityID = 9;
+  AbilityKit Kit = 10;
+  string Tag = 11;
+  string StackBehavior = 12;
+  string StatusKind = 13;
+  CritConfig Crit = 14;
+}
+
 // The component combat.DownedState, type ID 22.
 message DownedState {
   bool IsDowned = 1;
@@ -170,6 +265,13 @@ message EnemyHealthUpdate {
   sint64 Damage = 4;
 }
 
+// The component combat.EnemyStats, type ID 25.
+message EnemyStats {
+  float ContactDamage = 1;
+  sint64 PierceValue = 2;
+  double BodyRadius = 3;
+}
+
 // The component combat.EnemyTag, type ID 26.
 message EnemyTag {
   string Type = 1;
@@ -187,6 +289,7 @@ message ExecuteHookSignal {
 message GamePhase {
   bool Paused = 1;
   bool TowerMode = 2;
+  bool ManualCombat = 3;
 }
 
 // The component combat.Health, type ID 29.
@@ -216,10 +319,11 @@ message HealthUpdate {
 
 // The struct combat.HookContext.
 message HookContext {
+  reserved 4;
+
   fixed64 Caster = 1;
   fixed64 Target = 2;
   Position CasterPos = 3;
-  Position TargetPos = 4;
   string AbilityID = 5;
   AbilityKit Kit = 6;
   bool HasKit = 7;
@@ -242,6 +346,7 @@ message HookContext {
   sint64 HitsOnTarget = 24;
   sint64 UniqueTargets = 25;
   sint64 StackCount = 26;
+  TargetPoint TargetPos = 27;
 }
 
 // The struct combat.HookSpec.
@@ -284,6 +389,8 @@ message HookSpec {
   sint64 SlowStepSize = 36;
   float BlastDamageOnDetonate = 37;
   repeated string Tags = 38;
+  string LaunchVFXID = 39;
+  string SourceAbilityID = 40;
 }
 
 // The command combat.InflictStatusEffectCommand, type ID 32.
@@ -304,6 +411,14 @@ message Invulnerable {
   uint64 ExpiresAtTick = 2;
 }
 
+// The component combat.LastHit, type ID 34.
+message LastHit {
+  string Type = 1;
+  string EnemyType = 2;
+  string AbilityID = 3;
+  string Tag = 4;
+}
+
 // The component combat.LevelUpMode, type ID 35.
 message LevelUpMode {
   bool Protected = 1;
@@ -317,6 +432,22 @@ message MeleeContactSignal {
   Position Origin = 4;
   double Reach = 5;
   AbilityKit Kit = 6;
+  Vec2 Direction = 7;
+  string Pattern = 8;
+  double ArcDegrees = 9;
+  double Radius = 10;
+  double From = 11;
+  double To = 12;
+  uint32 SourceKind = 13;
+}
+
+// The component combat.MeleeHistory, type ID 37.
+message MeleeHistory {
+  uint32 Sequence = 1;
+  uint32 Index = 2;
+  repeated fixed64 Targets = 3;
+  bool HasTip = 4;
+  Vec2 Tip = 5;
 }
 
 // The component combat.Metric, type ID 38.
@@ -328,6 +459,12 @@ message Metric {
   sint64 MobsDefeated = 5;
   sint64 EliteKills = 6;
   sint64 Deaths = 7;
+}
+
+// The component combat.MobAbilityState, type ID 39.
+message MobAbilityState {
+  uint64 CastLockUntilTick = 1;
+  uint64 CastLockDurationTicks = 2;
 }
 
 // The component combat.PetShield, type ID 40.
@@ -359,7 +496,7 @@ message PlayerWildcards {
   float DamageMultiplier = 1;
   float DoTDamageMultiplier = 2;
   float ProjectileDamageMultiplier = 3;
-  float MeleeDamageMultiplier = 4;
+  float ArcDamageMultiplier = 4;
   float AoEDamageMultiplier = 5;
   float NonCritDamageMultiplier = 6;
   float CritDamageBonus = 7;
@@ -379,6 +516,12 @@ message Position {
 // The component combat.RendMark, type ID 45.
 message RendMark {
   uint64 UntilTick = 1;
+}
+
+// The component combat.RoomBound, type ID 46.
+message RoomBound {
+  sint64 RoomID = 1;
+  bool Active = 2;
 }
 
 // The struct combat.ScalingRule.
@@ -439,6 +582,15 @@ message StacksChanged {
   sint64 Threshold = 6;
 }
 
+// The component combat.Stats, type ID 51.
+message Stats {
+  float Power = 1;
+  float Focus = 2;
+  float OffensivePotency = 3;
+  float SupportivePotency = 4;
+  float DamageDealtMultiplier = 5;
+}
+
 // The event combat.StatusEffectApplied, type ID 52.
 message StatusEffectApplied {
   string EffectID = 1;
@@ -460,6 +612,13 @@ message Stunned {
   string EffectID = 2;
 }
 
+// The struct combat.TargetPoint.
+message TargetPoint {
+  float X = 1;
+  float Y = 2;
+  float Altitude = 3;
+}
+
 // The event combat.VFXSpawned, type ID 55.
 message VFXSpawned {
   string VFXID = 1;
@@ -467,6 +626,12 @@ message VFXSpawned {
   fixed64 Target = 3;
   Position Pos = 4;
   string Tag = 5;
+}
+
+// The struct combat.Vec2.
+message Vec2 {
+  double X = 1;
+  double Y = 2;
 }
 
 // The component combat.Velocity, type ID 56.

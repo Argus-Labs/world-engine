@@ -39,10 +39,10 @@ const (
 // DefaultPierceValue is the fallback pierce cost for non-enemy targets.
 const DefaultPierceValue = 1
 
-// Vec2 is a minimal 2D position/velocity stub replacing physics2dcomp.Vec2.
+// Vec2 is a point or a direction on the ground plane, replacing physics2dcomp.Vec2.
 type Vec2 struct {
 	X float64
-	Y float64
+	Y float64 // ground-plane Z in Rampage's 3D world
 }
 
 // Position stubs Transform2D + Altitude from physics2d and shared components.
@@ -62,6 +62,11 @@ type Velocity struct {
 type GamePhase struct {
 	Paused    bool
 	TowerMode bool
+	// ManualCombat says the match is a Combat Dungeon, the one mode in which players attack by
+	// hand: melee contacts are resolved, and what a player deals to an enemy, a boss or a
+	// construct is doubled (Rampage's combatmovequery.Enabled, internal/combatmove/query/query.go:17:
+	// GameMode is GameModeCombatDungeon).
+	ManualCombat bool
 }
 
 // DebugFlags stubs Rampage's DebugFlags singleton and debug env toggles.
@@ -130,11 +135,14 @@ type PetShield struct {
 }
 
 // PlayerWildcards stubs Rampage's folded wildcard combat multipliers on a player.
+//
+// Three of the damage multipliers are scoped to a delivery, and the damage's SourceKind picks one:
+// projectile, AoE and arc. An orb, a laser and a direct hit have no bucket, by design.
 type PlayerWildcards struct {
 	DamageMultiplier           float32
 	DoTDamageMultiplier        float32
 	ProjectileDamageMultiplier float32
-	MeleeDamageMultiplier      float32
+	ArcDamageMultiplier        float32
 	AoEDamageMultiplier        float32
 	NonCritDamageMultiplier    float32
 	CritDamageBonus            float32
@@ -153,7 +161,9 @@ func WildcardStat(v float32) float32 {
 	return v
 }
 
-// DamageMultiplierFor computes the combined wildcard damage multiplier for one hit.
+// DamageMultiplierFor computes the combined wildcard damage multiplier for one hit. The delivery
+// multiplier is neutral for a kind with no bucket: an orb, a laser, a direct hit, or a hit whose
+// emitter set no kind (Rampage's deliveryMultiplier, internal/player/components/wildcards.go:156).
 func (w PlayerWildcards) DamageMultiplierFor(isDoT bool, sourceKind SourceKind) float32 {
 	mult := WildcardStat(w.DamageMultiplier)
 	if isDoT {
@@ -163,11 +173,11 @@ func (w PlayerWildcards) DamageMultiplierFor(isDoT bool, sourceKind SourceKind) 
 	switch sourceKind {
 	case SourceKindProjectile:
 		return mult * WildcardStat(w.ProjectileDamageMultiplier)
-	case SourceKindMelee:
-		return mult * WildcardStat(w.MeleeDamageMultiplier)
 	case SourceKindAoE:
 		return mult * WildcardStat(w.AoEDamageMultiplier)
-	case SourceKindUnknown:
+	case SourceKindArc:
+		return mult * WildcardStat(w.ArcDamageMultiplier)
+	case SourceKindUnknown, SourceKindDirect, SourceKindOrb, SourceKindLaser:
 		return mult
 	}
 

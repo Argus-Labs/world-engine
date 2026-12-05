@@ -672,22 +672,27 @@ func TestContactDamageCooldownCapAndMeleeContactDedup(t *testing.T) {
 	assert.Equal(t, 380, hp3.HP)
 
 	// Melee sweep hitting enemies[0] and enemies[1] twice in the same swing deduplicates via MeleeHistory.
+	// Melee is resolved in a Combat Dungeon only, where a player's damage is doubled: the sword's
+	// 30 lands as 60, once.
+	cardinaltest.SetSingleton(w, combat.GamePhase{ManualCombat: true})
+
 	phys.hits = []cardinal.Entity{enemies[0], enemies[1]}
 	meleeKit := combat.AbilityKit{
 		AbilityID:  "sword_slash",
 		OnMeleeHit: cardinal.ListOf(combat.HookSpec{Kind: combat.HookApplyDamage, Damage: 30}),
 	}
+	swing := combat.MeleeContactSignal{
+		Owner: player, Sequence: 1, Index: 0, Origin: combat.Position{}, Kit: meleeKit,
+		Direction: combat.Vec2{X: 1}, Pattern: combat.MeleePatternArc, Reach: 5, ArcDegrees: 90,
+		SourceKind: combat.SourceKindArc,
+	}
 
-	cardinaltest.SendSignal(w, combat.MeleeContactSignal{
-		Owner: player, Sequence: 1, Index: 0, Origin: combat.Position{}, Reach: 5, Kit: meleeKit,
-	})
-	cardinaltest.SendSignal(w, combat.MeleeContactSignal{
-		Owner: player, Sequence: 1, Index: 0, Origin: combat.Position{}, Reach: 5, Kit: meleeKit,
-	})
+	cardinaltest.SendSignal(w, swing)
+	cardinaltest.SendSignal(w, swing)
 	w.Tick()
 
 	e0HP, _ := cardinaltest.Get[combat.Health](w, enemies[0])
-	assert.Equal(t, 70, e0HP.HP, "duplicate swing contact must not hit the same enemy twice")
+	assert.Equal(t, 40, e0HP.HP, "duplicate swing contact must not hit the same enemy twice")
 }
 
 // TestContactDamageGroupsContactsByPlayer feeds contacts for two players in mixed order, with
