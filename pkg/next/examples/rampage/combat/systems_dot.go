@@ -333,8 +333,10 @@ func (s RemoveDotHookSystem) Run(cardinal.Tick) {
 			continue
 		}
 
+		// A remove_dot hook acts on the context's target and nothing else: it is the one handler
+		// that does not resolve a target of its own, so it never falls back to the caster.
 		ctx := evt.Context
-		target := resolveHookTarget(ctx)
+		target := ctx.Target
 
 		// A target with Health is alive, and the DoTs on a live target are its children. For any
 		// other target the table is searched as before: see ApplyDotHookSystem.
