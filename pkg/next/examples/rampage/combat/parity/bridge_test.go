@@ -159,17 +159,61 @@ func hookSpec(kind combat.HookKind, raw rv) combat.HookSpec {
 	return spec
 }
 
+// tagList is a hook's tags, which Rampage keeps beside the hook's parameters and the port on the
+// HookSpec itself.
+func tagList(l rv) cardinal.List[string] {
+	if l.isNil() {
+		return cardinal.List[string]{}
+	}
+
+	var tags []string
+	for _, tag := range l.list() {
+		tags = append(tags, tag.str())
+	}
+
+	return cardinal.ListOf(tags...)
+}
+
 func hookList(l rv) cardinal.List[combat.HookSpec] {
 	if l.isNil() {
 		return cardinal.List[combat.HookSpec]{}
 	}
 
 	var specs []combat.HookSpec
+
 	for _, h := range l.list() {
-		specs = append(specs, hookSpec(hookKindOfType(h.get("HookType").str()), h.get("Parameters")))
+		spec := hookSpec(hookKindOfType(h.get("HookType").str()), h.get("Parameters"))
+		spec.Tags = tagList(h.opt("Tags"))
+		specs = append(specs, spec)
 	}
 
 	return cardinal.ListOf(specs...)
+}
+
+// scalingRules are an ability's stat-scaling rules, field for field.
+func scalingRules(l rv) cardinal.List[combat.ScalingRule] {
+	if l.isNil() {
+		return cardinal.List[combat.ScalingRule]{}
+	}
+
+	var rules []combat.ScalingRule
+	for _, r := range l.list() {
+		rules = append(rules, combat.ScalingRule{
+			Tag:       r.get("Tag").str(),
+			Stat:      r.get("Stat").str(),
+			Target:    r.get("Target").str(),
+			Operation: r.get("Operation").str(),
+			Baseline:  r.get("Baseline").f32(),
+			PerPoint:  r.get("PerPoint").f32(),
+			RoundUp:   r.get("RoundUp").boolean(),
+			Min:       r.get("Min").f32(),
+			Max:       r.get("Max").f32(),
+			HasMin:    r.get("HasMin").boolean(),
+			HasMax:    r.get("HasMax").boolean(),
+		})
+	}
+
+	return cardinal.ListOf(rules...)
 }
 
 // kitOf is the port's AbilityKit for one of Rampage's two forms of an ability's hooks: the ability
@@ -188,6 +232,7 @@ func kitOf(inst rv) combat.AbilityKit {
 		OnCrit:           hookList(inst.opt("OnCrit")),
 		OnStackThreshold: hookList(inst.opt("OnStackThreshold")),
 		OnCast:           hookList(inst.opt("OnCast")),
+		Scaling:          scalingRules(inst.opt("Scaling")),
 	}
 
 	if inst.has("CriticalChance") {
@@ -285,6 +330,8 @@ func (o *oracle) hookContext(kind combat.HookKind, c rv) combat.HookContext {
 		UniqueTargets:   x.get("UniqueTargets").integer(),
 		StackCount:      int(x.get("StackCount").f32()),
 	}
+
+	ctx.Spec.Tags = tagList(c.opt("HookTags"))
 
 	if ctx.HasKit {
 		ctx.Kit = kitOf(c.get("AbilityInstance"))
@@ -419,11 +466,18 @@ func rowPlayerTag(_ *oracle, m *modelEnt) (combat.PlayerTag, bool) {
 
 	_, bot := m.comps["bot_tag"]
 
-	return combat.PlayerTag{
+	row := combat.PlayerTag{
 		Owner:    cardinal.PlayerIdentity(c.get("PlayerID").str()),
 		Nickname: c.get("Nickname").str(),
 		IsBot:    bot,
-	}, true
+	}
+
+	// Rampage keeps a player's level in a component of its own.
+	if level, has := m.comps["level"]; has {
+		row.Level = level.get("Level").integer()
+	}
+
+	return row, true
 }
 
 func rowDashState(_ *oracle, m *modelEnt) (combat.DashState, bool) {
@@ -481,6 +535,7 @@ func rowPlayerWildcards(_ *oracle, m *modelEnt) (combat.PlayerWildcards, bool) {
 		DoTTickRate:                c.get("DoTTickRate").f32(),
 		DoTDuration:                c.get("DoTDuration").f32(),
 		SlowMultiplier:             c.get("SlowMultiplier").f32(),
+		FocusMultiplier:            c.get("FocusMultiplier").f32(),
 	}, true
 }
 

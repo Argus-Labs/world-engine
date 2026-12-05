@@ -20,6 +20,10 @@ tick is judged from Rampage's state, and the list below is what remains.
 There are five real divergences, one difference of entity lifetime that follows from how the oracle
 builds entities, and one forced difference. The port is not changed here.
 
+The port has been changed since: divergences 1 to 4 and the delayed hook's due tick are fixed, and
+the numbers above are the ones before the fixes. [Kept on purpose](#kept-on-purpose), at the end,
+has the numbers after them and what the gate files still list.
+
 ## 1. Power and potency baselines are 100, Rampage's are 500
 
 - **First tick:** 86 in both runs. 17 ticks in `coop`, 7 in `combat-commands`.
@@ -180,3 +184,28 @@ tick exercises the difference.
 | 5 | `event StatusEffectApplied (count)` |
 | 6 | `entity AbilityInstance (only in Rampage)` |
 | 7 | `forced: critical strike roll` |
+
+## Kept on purpose
+
+Divergences 1 to 4 were then fixed in the port, to match Rampage: the two baselines are 500
+(`math.go`), the hook executor rescales tagged parameters from the owner's stats before it
+dispatches (`scaling.go`, `HookExecutorSystem.scaleForCurrentOwner`), a stun's length is truncated
+(`systems_status.go`), and a status effect ID is `se_<tick>_<target>_<site>_<kind>_<n>`
+(`nextStatusEffectID` in `math.go`). The delayed hook's due tick, read in the source above, is fixed
+too (`delayTicks` in `math.go`). The bridge now feeds hook tags, scaling rules, the focus wildcard
+and the player's level from the trace. One part of the scaling step is not in the port: Rampage
+scales a combat pet's hooks from the stats of the pet's owner (`stat_scaling.go:118`), and the port
+has no pet component to find the owner by. No recorded run has a pet.
+
+| Run | Ticks | Port left to itself | Port resynced after every tick |
+|---|---|---|---|
+| `coop` | 1199 | 549 match exactly (was 81), first divergence at tick 530 | 1195 match exactly (was 1176), 1 diverges, 3 unjudged (critical strike roll) |
+| `combat-commands` | 699 | 696 match exactly (was 81), first divergence at tick 150 | 696 match exactly (was 681), 3 diverge, 0 unjudged |
+
+The gate files list three fields. Each stays, and the port is not to be changed for it:
+
+| Gate line | Run and ticks | Divergence | Why it stays |
+|---|---|---|---|
+| `event StatusEffectApplied (count)` | `combat-commands` 150, 170, 260 | 5 | Rampage's burning command sends a second `StatusEffectApplied` under an effect ID that nothing ever removes, which reads as a leak on Rampage's side. The port sends the DoT's event only, the one a `StatusEffectRemoved` later answers. |
+| `entity AbilityInstance (only in Rampage)` | `coop` 600 | 6 | Forced by the plan's destroy cascade: an ability instance is a child of its owner and is destroyed with it, one tick before Rampage's cooldown system finds it ownerless. |
+| `forced: critical strike roll` | `coop` 530, 799, 1080 | 7 | Forced: the roll is seeded with entity IDs, which differ between Rampage and the port. `TestCriticalStrikeRoll` checks the roll itself with Rampage's IDs. |

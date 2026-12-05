@@ -439,7 +439,7 @@ func TestBuffsFoldStackingDamageMergeNoopAndExpiry(t *testing.T) {
 	p2 := spawnPlayer(w, w.Player("b"), "B", 100)
 	mob := spawnEnemy(w, "knight", 200, combat.Position{X: 1, Y: 0})
 
-	// Apply two slows (-0.30 for 0.25s = 5 ticks, and -0.50 for 0.1s = 2 ticks) -> strongest negative wins (-0.50).
+	// Apply two slows (-0.30 for 0.25s = 5 ticks, and -0.50 for 0.1s = 3 ticks) -> strongest negative wins (-0.50).
 	cardinaltest.SendSignal(w, combat.ExecuteHookSignal{
 		Context: combat.HookContext{
 			Caster: p1,
@@ -514,7 +514,15 @@ func TestBuffsFoldStackingDamageMergeNoopAndExpiry(t *testing.T) {
 	w.Tick() // tick 2
 	assert.Empty(t, cardinaltest.Events[combat.StatusEffectApplied](w))
 
-	// Tick 3: the 2-tick -0.50 slow expires, leaving the -0.30 slow active!
+	// Tick 3: the -0.50 slow is still on. Rampage ends a buff on the first tick where the seconds
+	// since it began reach its duration, and the float32 0.10 is a hair over the 0.1 s that two
+	// 50 ms ticks make.
+	w.Tick()
+	blHeld, ok := cardinaltest.Get[combat.BuffList](w, mob)
+	require.True(t, ok)
+	assert.InDelta(t, -0.50, blHeld.MovementSpeedModifierSum, 1e-5)
+
+	// Tick 4: the -0.50 slow expires, leaving the -0.30 slow active!
 	w.Tick()
 	blAfter, ok := cardinaltest.Get[combat.BuffList](w, mob)
 	require.True(t, ok)

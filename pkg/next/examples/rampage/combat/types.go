@@ -50,6 +50,46 @@ const (
 	HookUnknownForTesting HookKind = "unknown"
 )
 
+// Hook kinds whose handler systems are outside combat. HookExecutorSystem gates, delays and scales
+// such a hook like any other and sends it on DispatchedHookSignal for the system that owns it.
+// They keep the names Rampage dispatches them under (the HookStr...Snake constants).
+const (
+	HookDash                   HookKind = "dash_hook"
+	HookSpawnProjectile        HookKind = "spawn_projectile_hook"
+	HookSpawnAoE               HookKind = "spawnAoE_hook"
+	HookSpawnOrb               HookKind = "spawnOrb_hook"
+	HookSpawnVFX               HookKind = "spawn_vfx_hook"
+	HookPlaySound              HookKind = "playSound_hook"
+	HookCameraShake            HookKind = "camera_shake_hook"
+	HookSpawnLaser             HookKind = "spawnLaser_hook"
+	HookKnockback              HookKind = "knockback_hook"
+	HookOverrideMove           HookKind = "overrideMovementPattern_hook"
+	HookSpawnConstruct         HookKind = "spawnConstruct_hook"
+	HookSpawnWallSegment       HookKind = "spawnWallSegment_hook"
+	HookModifyProjectileParams HookKind = "modifyProjectileParams_hook"
+	HookArc                    HookKind = "arc_hook"
+)
+
+// dispatched reports whether HookExecutorSystem sends a hook of kind k on. It is Rampage's dispatch
+// table (hookKinds in hook_executor_system.go) without the three names its executor handles itself
+// and sends nothing for: gaining mana, reducing a cooldown and ricochet. Any other value is a hook
+// nothing handles, which the executor drops.
+func (k HookKind) dispatched() bool {
+	switch k {
+	case HookApplyDamage, HookRend, HookApplyStacks, HookConsumeStacks, HookApplyStun, HookApplyDot,
+		HookRemoveDot, HookApplyBuff, HookRemoveStatus, HookSpawnDetonation:
+		return true
+	case HookDash, HookSpawnProjectile, HookSpawnAoE, HookSpawnOrb, HookSpawnVFX, HookPlaySound,
+		HookCameraShake, HookSpawnLaser, HookKnockback, HookOverrideMove, HookSpawnConstruct,
+		HookSpawnWallSegment, HookModifyProjectileParams, HookArc:
+		return true
+	case HookUnknownForTesting:
+		return false
+	}
+
+	return false
+}
+
 // Status effect kind constants shared across apply, expiry, and cleanup systems.
 const (
 	StatusKindStunned      = "stunned"
@@ -322,6 +362,11 @@ type CritConfig struct {
 type HookSpec struct {
 	Kind HookKind
 
+	// Tags are the hook's own tags. A scaling rule of the hook's ability applies to it when the
+	// hook carries the rule's tag. A hook travels with its tags: binding a hook to a context is
+	// one assignment of Spec, as Rampage's SetHook binds parameters and tags together.
+	Tags cardinal.List[string]
+
 	// Optional gates enforced by HookExecutorSystem.
 	OnlyEntityType     string
 	OnlyTriggerType    TriggerType
@@ -373,6 +418,10 @@ type AbilityKit struct {
 	OnCrit           cardinal.List[HookSpec]
 	OnStackThreshold cardinal.List[HookSpec]
 	OnCast           cardinal.List[HookSpec]
+
+	// Scaling are the ability's stat-scaling rules: HookExecutorSystem rescales the tagged
+	// parameters of each of its hooks from the owner's current stats before it dispatches the hook.
+	Scaling cardinal.List[ScalingRule]
 }
 
 // AbilityInstance is an entity component representing one owned ability on a player or mob. The
