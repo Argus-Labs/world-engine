@@ -1,16 +1,16 @@
 // Package cardinaltest is an in-process test harness for cardinal shards.
 //
 // A World wraps a shard with a manual clock. Tests seed state with Spawn, SpawnChild, Set and
-// Push, queue commands with Send, step with Tick, and read back with Get, Children, Queued, Events
-// and Changes.
+// Push, queue commands with Send and acknowledgements with Ack, step with Tick, and read back with
+// Get, Children, Queued, Events, Posted, Outbox and Changes.
 //
 // Every World also runs a second shard built from the same modules and fed the same edits and
 // inputs. After every tick the two must agree on everything a tick produces: the digest, every
-// reply, every event, and what the ChangeSet lists as changed. Each shard's incremental digest must
-// also equal one computed from scratch. Otherwise the test fails. Go randomises map iteration, so
-// most ordering bugs in a system show up on the first run, whether the order reaches a table or
-// only an event or a reply. A system that touches anything outside the shard runs twice per tick
-// under this check: call DisableShadow for such tests.
+// reply, every event, every posted message, and what the ChangeSet lists as changed. Each shard's
+// incremental digest must also equal one computed from scratch. Otherwise the test fails. Go
+// randomises map iteration, so most ordering bugs in a system show up on the first run, whether
+// the order reaches a table or only an event or a reply. A system that touches anything outside
+// the shard runs twice per tick under this check: call DisableShadow for such tests.
 package cardinaltest
 
 import (
@@ -377,6 +377,28 @@ func diffChanges(x, y cardinal.ChangeSet) string {
 		}
 	}
 
+	return diffOutbox(x, y)
+}
+
+// diffOutbox compares what two ChangeSets list as posted to other shards and as acknowledged. A
+// posted message leaves the shard, so it is compared in full: ID, destination, type and body.
+func diffOutbox(x, y cardinal.ChangeSet) string {
+	if len(x.Outbox) != len(y.Outbox) {
+		return "the two shards posted a different number of messages"
+	}
+
+	for i, msg := range x.Outbox {
+		other := y.Outbox[i]
+		if msg.ID != other.ID || msg.To != other.To || msg.Entry.Type != other.Entry.Type ||
+			!msg.Entry.Same(msg.Body, other.Body) {
+			return fmt.Sprintf("posted message %s differs between the two shards", msg.ID)
+		}
+	}
+
+	if !slices.Equal(x.OutboxAcked, y.OutboxAcked) {
+		return "the two shards acknowledged different messages"
+	}
+
 	return ""
 }
 
@@ -566,6 +588,23 @@ func Events[T any](w *World) []T {
 	}
 
 	return append([]T(nil), events...)
+}
+
+// Ack queues, for the next tick, the host's acknowledgement of the posted message with this ID,
+// as a host sends it once the message has been published.
+func (w *World) Ack(id cardinal.OutboxID) {
+	w.queue(cardinal.HostIdentity, cardinal.OutboxAck{ID: id}, true)
+}
+
+// Posted returns the messages of type T the last tick posted to other shards, in posting order,
+// or none if that tick aborted.
+func Posted[T any](w *World) []cardinal.Posted[T] {
+	return cardinal.PostedOf[T](w.last.Changes)
+}
+
+// Outbox returns what outbox T holds: the messages posted and not yet acknowledged, oldest first.
+func Outbox[T any](w *World) []cardinal.Posted[T] {
+	return cardinal.OutboxOf[T](w.shard)
 }
 
 // RunSystem runs one tick in which only system S runs, against the state the test prepared.

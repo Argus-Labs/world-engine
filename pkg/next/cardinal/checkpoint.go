@@ -22,6 +22,7 @@ type Checkpoint struct {
 	tables     []tableCheckpoint
 	singletons []singletonCheckpoint
 	queues     []queueCheckpoint
+	outboxes   []outboxCheckpoint
 }
 
 // Tick returns the tick the checkpoint was taken at.
@@ -44,7 +45,7 @@ func (s *Shard) Checkpoint() *Checkpoint {
 
 // Restore replaces the shard's state with a checkpoint taken from this same shard. Afterwards the
 // shard is exactly as it was when the checkpoint was taken: same rows in the same order, same
-// entity store, same queues, same tick number and digest. Derived resources are not in a
+// entity store, same queues and outboxes, same tick number and digest. Derived resources are not in a
 // checkpoint: every one is invalidated. To move state between shards, use View and Load.
 func (s *Shard) Restore(c *Checkpoint) error {
 	if c == nil || c.shard != s {
@@ -73,6 +74,7 @@ func (s *Shard) checkpoint() *Checkpoint {
 		tables:      make([]tableCheckpoint, len(s.tables)),
 		singletons:  make([]singletonCheckpoint, len(s.singletons)),
 		queues:      make([]queueCheckpoint, len(s.queues)),
+		outboxes:    make([]outboxCheckpoint, len(s.outboxes)),
 	}
 
 	for i, tbl := range s.tables {
@@ -85,6 +87,10 @@ func (s *Shard) checkpoint() *Checkpoint {
 
 	for i, q := range s.queues {
 		c.queues[i] = q.checkpoint()
+	}
+
+	for i, box := range s.outboxes {
+		c.outboxes[i] = box.checkpoint()
 	}
 
 	return c
@@ -110,6 +116,10 @@ func (s *Shard) restore(c *Checkpoint) {
 
 	for i, q := range s.queues {
 		c.queues[i].restore(q)
+	}
+
+	for i, box := range s.outboxes {
+		c.outboxes[i].restore(box)
 	}
 
 	s.tickNum = c.tick

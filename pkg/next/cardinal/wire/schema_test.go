@@ -88,6 +88,7 @@ func TestReflectMapsGoTypes(t *testing.T) {
 		"kitchen.Scalars": wire.KindComponent, "kitchen.Round": wire.KindSingleton, "kitchen.Order": wire.KindCommand,
 		"kitchen.Served": wire.KindEvent, "kitchen.Bell": wire.KindSignal, "kitchen.Vec": wire.KindStruct,
 		"pantry.Shelf": wire.KindStruct, "pantry.Jar": wire.KindComponent,
+		"kitchen.Ticket": wire.KindQueue, "kitchen.Parcel": wire.KindOutbox,
 	}
 	for name, kind := range kinds {
 		typ, ok := schema.Type(name)

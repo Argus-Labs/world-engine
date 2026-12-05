@@ -149,6 +149,50 @@ func (v StateView) QueueByName(name string) (QueueView, bool) {
 	return QueueView{}, false
 }
 
+// Outboxes returns the number of outboxes.
+func (v StateView) Outboxes() int {
+	return len(v.s.outboxes)
+}
+
+// Outbox returns outbox i, in schema order.
+func (v StateView) Outbox(i int) OutboxView {
+	return OutboxView{box: v.s.outboxes[i]}
+}
+
+// OutboxByName returns the outbox with the given wire name.
+func (v StateView) OutboxByName(name string) (OutboxView, bool) {
+	for _, box := range v.s.outboxes {
+		if box.base().entry.Name == name {
+			return OutboxView{box: box}, true
+		}
+	}
+
+	return OutboxView{}, false
+}
+
+// LoadOutbox implements OutboxSource: it copies the messages of the view's outbox of the same
+// name, or nothing when the view has no such outbox.
+func (v StateView) LoadOutbox(entry *SchemaEntry, into *OutboxLoader) error {
+	v.source()
+
+	src, ok := v.OutboxByName(entry.Name)
+	if !ok {
+		return nil
+	}
+
+	if src.Entry().Type != entry.Type {
+		return fmt.Errorf("%w: outbox %s holds %s in the source",
+			ErrInvalidState, entry.Name, src.Entry().Type.String())
+	}
+
+	for i := range src.Len() {
+		msg := src.Message(i)
+		into.AppendCopy(msg.ID, msg.To, msg.Body)
+	}
+
+	return nil
+}
+
 // LoadTable implements StateSource: it copies the rows of the view's table of the same name, or
 // nothing when the view has no such table.
 func (v StateView) LoadTable(entry *SchemaEntry, into *TableLoader) error {
@@ -277,7 +321,7 @@ func (q QueueView) Item(i int) unsafe.Pointer {
 
 // StateSource is a whole shard state that Load can read: a decoded snapshot, or another shard's
 // View. Load asks it for the entity store first, then for each registered table, singleton and
-// queue.
+// queue, and then, if the shard has outboxes, for each of those through [OutboxSource].
 type StateSource interface {
 	Tick() TickNum
 	// InitPending reports whether the state is the one a reset tick left: the next tick runs the
@@ -389,12 +433,13 @@ func (l *QueueLoader) AppendCopy(src unsafe.Pointer) {
 }
 
 // Load replaces the shard's whole state with src: tick number, entity store with its parent
-// links, every table in the source's dense order, every singleton and every queue. Afterwards the
-// shard behaves exactly as the shard the state came from, and every derived resource has been
-// invalidated. If src is not a valid state, Load returns an error wrapping ErrInvalidState and the
-// shard is unchanged. That holds for a nil source, for a source that panics part way, and for a
-// view of this same shard, bare or wrapped in another source, which cannot be read while the shard
-// is being replaced.
+// links, every table in the source's dense order, every singleton, every queue and every outbox.
+// Afterwards the shard behaves exactly as the shard the state came from, and every derived
+// resource has been invalidated. If src is not a valid state, Load returns an error wrapping
+// ErrInvalidState and the shard is unchanged. That holds for a nil source, for a source that
+// panics part way, for a view of this same shard, bare or wrapped in another source, which cannot
+// be read while the shard is being replaced, and for a source that is not an [OutboxSource] when
+// the shard has outboxes.
 func (s *Shard) Load(src StateSource) (err error) {
 	s.enter()
 	defer s.leave()
@@ -470,6 +515,10 @@ func (s *Shard) load(src StateSource) error {
 		}
 
 		q.settle()
+	}
+
+	if err := s.loadOutboxes(src); err != nil {
+		return err
 	}
 
 	s.tickNum = src.Tick()

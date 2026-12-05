@@ -80,6 +80,16 @@ message Order {
   fixed64 For = 4;
 }
 
+// The outbox kitchen.Parcel, type ID 15.
+message Parcel {
+  string Dish = 1;
+  uint32 Count = 2;
+  Vec At = 3;
+  sfixed64 Weight = 4;
+  fixed64 For = 5;
+  repeated string Notes = 6;
+}
+
 // The singleton kitchen.Round, type ID 7.
 message Round {
   uint32 Number = 1;

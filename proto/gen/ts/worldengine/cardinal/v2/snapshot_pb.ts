@@ -8,7 +8,8 @@
 //
 // A snapshot holds everything the shard's digest covers, because iteration order is state: tables
 // in dense row order, every entity slot with its generation whether or not it is alive, each live
-// entity's parent and spawn number, the free list in order, and every queue's items front first.
+// entity's parent and spawn number, the free list in order, every queue's items front first, and
+// every outbox's unacknowledged messages oldest first, each with its ID and its destination.
 // It holds no inputs: a snapshot is taken between ticks.
 //
 // Compatibility: this file is append-only, like frame.proto.
@@ -21,7 +22,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file worldengine/cardinal/v2/snapshot.proto.
  */
 export const file_worldengine_cardinal_v2_snapshot: GenFile = /*@__PURE__*/
-  fileDesc("CiZ3b3JsZGVuZ2luZS9jYXJkaW5hbC92Mi9zbmFwc2hvdC5wcm90bxIXd29ybGRlbmdpbmUuY2FyZGluYWwudjIiuAIKCFNuYXBzaG90EjcKBmhlYWRlchgBIAEoCzInLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlNuYXBzaG90SGVhZGVyEjYKCGVudGl0aWVzGAIgASgLMiQud29ybGRlbmdpbmUuY2FyZGluYWwudjIuRW50aXR5U3RvcmUSMwoGdGFibGVzGAMgAygLMiMud29ybGRlbmdpbmUuY2FyZGluYWwudjIuVGFibGVTdGF0ZRI7CgpzaW5nbGV0b25zGAQgAygLMicud29ybGRlbmdpbmUuY2FyZGluYWwudjIuU2luZ2xldG9uU3RhdGUSMwoGcXVldWVzGAUgAygLMiMud29ybGRlbmdpbmUuY2FyZGluYWwudjIuUXVldWVTdGF0ZRIUCgxpbml0X3BlbmRpbmcYBiABKAgiWwoOU25hcHNob3RIZWFkZXISDgoGZm9ybWF0GAEgASgNEhYKDnByb3RvY29sX2Vwb2NoGAIgASgNEhMKC3NjaGVtYV9oYXNoGAMgASgMEgwKBHRpY2sYBCABKAQi4wEKC0VudGl0eVN0b3JlEhMKC2dlbmVyYXRpb25zGAEgAygNEjIKBnN0YXRlcxgCIAMoDjIiLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlNsb3RTdGF0ZRIOCgZvd25lcnMYAyADKAkSEgoKb3duZXJfcmVmcxgEIAMoDRIMCgRmcmVlGAUgAygNEhYKDnBhcmVudF9pbmRleGVzGAYgAygNEhoKEnBhcmVudF9nZW5lcmF0aW9ucxgHIAMoDRISCgpzcGF3bl9zZXFzGAggAygEEhEKCXNwYXduX3NlcRgJIAEoBCJRCgpUYWJsZVN0YXRlEg8KB3R5cGVfaWQYASABKA0SDwoHaW5kZXhlcxgCIAMoDRITCgtnZW5lcmF0aW9ucxgDIAMoDRIMCgRyb3dzGAQgAygMIiwKClF1ZXVlU3RhdGUSDwoHdHlwZV9pZBgBIAEoDRINCgVpdGVtcxgCIAMoDCIwCg5TaW5nbGV0b25TdGF0ZRIPCgd0eXBlX2lkGAEgASgNEg0KBXZhbHVlGAIgASgMKmoKCVNsb3RTdGF0ZRIaChZTTE9UX1NUQVRFX1VOU1BFQ0lGSUVEEAASEwoPU0xPVF9TVEFURV9GUkVFEAESFAoQU0xPVF9TVEFURV9BTElWRRACEhYKElNMT1RfU1RBVEVfUkVUSVJFRBADQnRaUmdpdGh1Yi5jb20vYXJndXMtbGFicy93b3JsZC1lbmdpbmUvcHJvdG8vZ2VuL2dvL3dvcmxkZW5naW5lL2NhcmRpbmFsL3YyO2NhcmRpbmFsdjKqAh1Xb3JsZEVuZ2luZS5Qcm90by5DYXJkaW5hbC5WMmIGcHJvdG8z");
+  fileDesc("CiZ3b3JsZGVuZ2luZS9jYXJkaW5hbC92Mi9zbmFwc2hvdC5wcm90bxIXd29ybGRlbmdpbmUuY2FyZGluYWwudjIiuAIKCFNuYXBzaG90EjcKBmhlYWRlchgBIAEoCzInLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlNuYXBzaG90SGVhZGVyEjYKCGVudGl0aWVzGAIgASgLMiQud29ybGRlbmdpbmUuY2FyZGluYWwudjIuRW50aXR5U3RvcmUSMwoGdGFibGVzGAMgAygLMiMud29ybGRlbmdpbmUuY2FyZGluYWwudjIuVGFibGVTdGF0ZRI7CgpzaW5nbGV0b25zGAQgAygLMicud29ybGRlbmdpbmUuY2FyZGluYWwudjIuU2luZ2xldG9uU3RhdGUSMwoGcXVldWVzGAUgAygLMiMud29ybGRlbmdpbmUuY2FyZGluYWwudjIuUXVldWVTdGF0ZRIUCgxpbml0X3BlbmRpbmcYBiABKAgiWwoOU25hcHNob3RIZWFkZXISDgoGZm9ybWF0GAEgASgNEhYKDnByb3RvY29sX2Vwb2NoGAIgASgNEhMKC3NjaGVtYV9oYXNoGAMgASgMEgwKBHRpY2sYBCABKAQi4wEKC0VudGl0eVN0b3JlEhMKC2dlbmVyYXRpb25zGAEgAygNEjIKBnN0YXRlcxgCIAMoDjIiLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlNsb3RTdGF0ZRIOCgZvd25lcnMYAyADKAkSEgoKb3duZXJfcmVmcxgEIAMoDRIMCgRmcmVlGAUgAygNEhYKDnBhcmVudF9pbmRleGVzGAYgAygNEhoKEnBhcmVudF9nZW5lcmF0aW9ucxgHIAMoDRISCgpzcGF3bl9zZXFzGAggAygEEhEKCXNwYXduX3NlcRgJIAEoBCJRCgpUYWJsZVN0YXRlEg8KB3R5cGVfaWQYASABKA0SDwoHaW5kZXhlcxgCIAMoDRITCgtnZW5lcmF0aW9ucxgDIAMoDRIMCgRyb3dzGAQgAygMImYKClF1ZXVlU3RhdGUSDwoHdHlwZV9pZBgBIAEoDRINCgVpdGVtcxgCIAMoDBISCgpwb3N0X3RpY2tzGAMgAygEEhEKCXBvc3Rfc2VxcxgEIAMoDRIRCglhZGRyZXNzZXMYBSADKAkiMAoOU2luZ2xldG9uU3RhdGUSDwoHdHlwZV9pZBgBIAEoDRINCgV2YWx1ZRgCIAEoDCpqCglTbG90U3RhdGUSGgoWU0xPVF9TVEFURV9VTlNQRUNJRklFRBAAEhMKD1NMT1RfU1RBVEVfRlJFRRABEhQKEFNMT1RfU1RBVEVfQUxJVkUQAhIWChJTTE9UX1NUQVRFX1JFVElSRUQQA0J0WlJnaXRodWIuY29tL2FyZ3VzLWxhYnMvd29ybGQtZW5naW5lL3Byb3RvL2dlbi9nby93b3JsZGVuZ2luZS9jYXJkaW5hbC92MjtjYXJkaW5hbHYyqgIdV29ybGRFbmdpbmUuUHJvdG8uQ2FyZGluYWwuVjJiBnByb3RvMw");
 
 /**
  * Snapshot is one shard's whole state.
@@ -54,7 +55,8 @@ export type Snapshot = Message<"worldengine.cardinal.v2.Snapshot"> & {
   singletons: SingletonState[];
 
   /**
-   * One entry per queue that holds items, in ascending type-ID order.
+   * One entry per queue that holds items and per outbox that holds messages, in ascending type-ID
+   * order.
    *
    * @generated from field: repeated worldengine.cardinal.v2.QueueState queues = 5;
    */
@@ -238,24 +240,51 @@ export const TableStateSchema: GenMessage<TableState> = /*@__PURE__*/
   messageDesc(file_worldengine_cardinal_v2_snapshot, 3);
 
 /**
- * QueueState holds the items of one queue, front first.
+ * QueueState holds the items of one queue, front first, or the messages of one outbox that are
+ * posted and not yet acknowledged, oldest first. cardinal.lock says which: it has type_id as a
+ * queue or as an outbox.
+ *
+ * An outbox has post_ticks, post_seqs and addresses, each with one entry per item: item i is the
+ * body of the message with ID (post_ticks[i], post_seqs[i]), for the shard addresses[i]. The
+ * messages are in ascending ID order. A queue has none of the three.
  *
  * @generated from message worldengine.cardinal.v2.QueueState
  */
 export type QueueState = Message<"worldengine.cardinal.v2.QueueState"> & {
   /**
-   * The type ID of the queue's item type, from cardinal.lock.
+   * The type ID of the queue's item type or of the outbox's message type, from cardinal.lock.
    *
    * @generated from field: uint32 type_id = 1;
    */
   typeId: number;
 
   /**
-   * Item values in the game's generated encoding.
+   * Item values, or message bodies, in the game's generated encoding.
    *
    * @generated from field: repeated bytes items = 2;
    */
   items: Uint8Array[];
+
+  /**
+   * The tick each message was posted in.
+   *
+   * @generated from field: repeated uint64 post_ticks = 3;
+   */
+  postTicks: bigint[];
+
+  /**
+   * Each message's number among the messages its tick posted, from 0.
+   *
+   * @generated from field: repeated uint32 post_seqs = 4;
+   */
+  postSeqs: number[];
+
+  /**
+   * The shard each message is for, as "<project>.<shard>".
+   *
+   * @generated from field: repeated string addresses = 5;
+   */
+  addresses: string[];
 };
 
 /**

@@ -11,6 +11,8 @@
 package kitchen
 
 import (
+	"strconv"
+
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/fixed"
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire/internal/kitchen/pantry"
@@ -150,6 +152,16 @@ type Ticket struct {
 	Extras cardinal.List[string]
 }
 
+// Parcel is a message to another shard: the message type of an outbox.
+type Parcel struct {
+	Dish   Label
+	Count  uint16
+	At     Vec
+	Weight fixed.Fixed
+	For    cardinal.Entity
+	Notes  cardinal.List[string]
+}
+
 // Round is a singleton.
 type Round struct {
 	Number uint32
@@ -200,6 +212,7 @@ func parts() []cardinal.Part {
 		cardinal.Singleton[Round](),
 		cardinal.Singleton[Heat](),
 		cardinal.Queue[Ticket](),
+		cardinal.Outbox[Parcel](),
 		cardinal.Command[Order](),
 		cardinal.Event[Served](),
 		cardinal.Signal[Bell](cardinal.External),
@@ -216,10 +229,38 @@ type Cook struct {
 	Whispers cardinal.Send[Whisper]
 	Served   cardinal.Emit[Served]
 	Tickets  cardinal.Push[Ticket]
+	Parcels  cardinal.Post[Parcel]
 }
 
-// Run implements the system.
-func (Cook) Run(cardinal.Tick) {}
+// Run posts the parcel of every bell the host rings. Nothing but a system can post, so this is
+// how a test puts messages in the outbox; the cook computes nothing else.
+func (c Cook) Run(cardinal.Tick) {
+	for bell := range c.Bells.All() {
+		c.Parcels.To(ParcelOf(bell))
+	}
+}
+
+// ParcelOf returns the parcel the cook posts when the host rings bell, and the shard it posts it
+// to. A bell with no rings is an empty parcel for the empty address.
+func ParcelOf(bell Bell) (cardinal.Address, Parcel) {
+	if bell.Rings == 0 {
+		return "", Parcel{}
+	}
+
+	parcel := Parcel{
+		Dish:   "soup",
+		Count:  uint16(bell.Rings),
+		At:     bell.At,
+		Weight: fixed.FromRatio(int64(bell.Rings), 2),
+		For:    cardinal.Entity(uint64(bell.Rings)<<32 | 1),
+	}
+
+	if bell.Rings%2 == 1 {
+		parcel.Notes = cardinal.ListOf("fragile", "")
+	}
+
+	return cardinal.ShardAddress("kitchen", "table-"+strconv.Itoa(int(bell.Rings%3))), parcel
+}
 
 // Waiter hears what the cook whispers, and holds the tickets without taking any: what a test
 // queues stays queued.

@@ -31,6 +31,7 @@ const (
 	fnComponent = "Component"
 	fnSingleton = "Singleton"
 	fnQueue     = "Queue"
+	fnOutbox    = "Outbox"
 	fnSignal    = "Signal"
 	fnCommand   = "Command"
 	fnEvent     = "Event"
@@ -49,9 +50,9 @@ const (
 // generated code exists or while that code is out of date, it never executes game code, and it
 // sees what only source shows: which receiver a type's methods use, and whether a type already
 // has an Equal method. The price is that a manifest must be written so that it can be read:
-// cardinal.Module called with a constant name, and every cardinal.Component, Singleton, Command,
-// Event and Signal call either inside that Module call or in a function reached from the function
-// that makes it.
+// cardinal.Module called with a constant name, and every cardinal.Component, Singleton, Queue,
+// Outbox, Command, Event and Signal call either inside that Module call or in a function reached
+// from the function that makes it.
 type Source struct {
 	// Decls are the registered types, sorted by wire name.
 	Decls []wire.Decl
@@ -342,7 +343,7 @@ func (w *declWalk) visit(n ast.Node) bool {
 	switch name {
 	case fnModule:
 		w.err = w.enterModule(call)
-	case fnComponent, fnSingleton, fnQueue, fnSignal, fnCommand, fnEvent:
+	case fnComponent, fnSingleton, fnQueue, fnOutbox, fnSignal, fnCommand, fnEvent:
 		w.err = w.register(name, ident, call)
 	}
 
@@ -417,6 +418,8 @@ func (s *scanner) registration(name string, ident *ast.Ident, call *ast.CallExpr
 		reg.kind = wire.KindSingleton
 	case fnQueue:
 		reg.kind = wire.KindQueue
+	case fnOutbox:
+		reg.kind = wire.KindOutbox
 	case fnCommand:
 		reg.kind = wire.KindCommand
 	case fnEvent:

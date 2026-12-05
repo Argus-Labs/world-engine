@@ -57,6 +57,35 @@ type fzEv struct {
 	E cardinal.Entity
 }
 
+// fzMail and fzParcel are the messages of the two outboxes. A parcel holds a string and a List, so
+// an outbox entry is not always plain bytes.
+type fzMail struct{ V int64 }
+
+type fzParcel struct {
+	V     int64
+	Label string
+	Items cardinal.List[int32]
+}
+
+// parcelValue derives a parcel from one number.
+func parcelValue(v int64) fzParcel {
+	p := fzParcel{V: v, Label: "p" + strconv.FormatInt(v%3, 10)}
+
+	for i := range v & 3 {
+		p.Items.Append(int32(v - i))
+	}
+
+	return p
+}
+
+// sameParcel reports whether p is the parcel parcelValue derives from v.
+func sameParcel(p fzParcel, v int64) bool {
+	want := parcelValue(v)
+
+	return p.V == want.V && p.Label == want.Label &&
+		slices.Equal(slices.Collect(p.Items.Values()), slices.Collect(want.Items.Values()))
+}
+
 // Operation kinds. The expect kinds read state inside the tick and panic on a mismatch, so they
 // check what a system sees mid-tick, not only what is left afterwards.
 const (
@@ -82,6 +111,7 @@ const (
 	opReset
 	opKeepSet
 	opFloatB
+	opPost
 	// The Update kinds come last, so the kinds above keep their values and the fuzz corpus, which
 	// fzKinds decodes, means what it meant before they existed.
 	opUpdateA      // Update fzA: set V
@@ -149,6 +179,7 @@ const (
 	fzOwner    = cardinal.Identity("fuzz")
 	fzOwner2   = cardinal.Identity("p:fuzz2")
 	fzQueues   = 2 // queue 0 belongs to the run, queue 1 to the shard
+	fzOutboxes = 2 // outbox 0 carries fzMail, outbox 1 fzParcel
 
 	// What the Init system builds: see fzModel.init.
 	fzInitA     = 1000
@@ -159,6 +190,15 @@ const (
 
 // fzOwners are the identities a spawn picks its owner from, by fzOp.P.
 var fzOwners = [...]cardinal.Identity{fzOwner, fzOwner2, ""}
+
+// fzAddrs are the addresses a post picks its destination from. The core does not look inside an
+// address, so one of them is empty.
+var fzAddrs = [...]cardinal.Address{"fz.one", "fz.two", ""}
+
+// fzPostTarget packs an outbox number and an address number into fzOp.P.
+func fzPostTarget(box, addr uint8) uint8 {
+	return box%fzOutboxes + fzOutboxes*(addr%uint8(len(fzAddrs)))
+}
 
 // fzCmd is handled by the first fuzz system, fzCmd2 by the second.
 type fzCmd struct {
@@ -437,6 +477,13 @@ type mPtr struct {
 	ok  bool
 }
 
+// mPost is one message an outbox holds. Its body is the one derived from v.
+type mPost struct {
+	id cardinal.OutboxID
+	to cardinal.Address
+	v  int64
+}
+
 // fzModel is the reference state.
 type fzModel struct {
 	slots   []mSlot
@@ -464,6 +511,15 @@ type fzModel struct {
 	// reset is set once the running tick has asked for a reset; initPending once one committed.
 	reset       bool
 	initPending bool
+
+	// tick is the number of the last tick that committed.
+	tick cardinal.TickNum
+	// outbox holds each outbox's messages in the order they were posted, the running tick's last.
+	// posted is how many messages the running tick has posted so far, in both outboxes together,
+	// and acks the IDs its acknowledgements name.
+	outbox [fzOutboxes][]mPost
+	posted uint32
+	acks   []cardinal.OutboxID
 
 	sigs []int64
 	evs  []fzEv
@@ -498,6 +554,12 @@ func (m *fzModel) clone() *fzModel {
 	for i := range c.queues {
 		c.queues[i] = slices.Clone(m.queues[i])
 	}
+
+	for i := range c.outbox {
+		c.outbox[i] = slices.Clone(m.outbox[i])
+	}
+
+	c.acks = slices.Clone(m.acks)
 
 	return &c
 }
@@ -683,6 +745,32 @@ func (m *fzModel) drain(i, count int) []int64 {
 	return out
 }
 
+// post adds a message to an outbox under the next ID of the running tick.
+func (m *fzModel) post(box int, to cardinal.Address, v int64) {
+	id := cardinal.OutboxID{Tick: m.tick + 1, Seq: m.posted}
+	m.posted++
+	m.outbox[box] = append(m.outbox[box], mPost{id: id, to: to, v: v})
+}
+
+// settleOutbox ends a tick for the outboxes. An acknowledgement removes the message it names,
+// unless the tick that carries it is the tick that posted the message. What the tick posted stays.
+// A reset changes none of this.
+func (m *fzModel) settleOutbox() {
+	now := m.tick + 1
+
+	for _, id := range m.acks {
+		if id.Tick == now {
+			continue
+		}
+
+		for i := range m.outbox {
+			m.outbox[i] = slices.DeleteFunc(m.outbox[i], func(p mPost) bool { return p.id == id })
+		}
+	}
+
+	m.acks, m.posted = nil, 0
+}
+
 // init is what the Init system does: a root with a fzA row, a child of it with a fzB row, the
 // run's singleton, one queued job, and a count of its runs in the shard's own singleton.
 func (m *fzModel) init() {
@@ -696,9 +784,13 @@ func (m *fzModel) init() {
 }
 
 // commit ends a tick: deleted rows are removed, slots destroyed during the tick are freed in
-// destroy order with the next generation, drained items leave their queue, and the tick's buffers
-// are consumed. A tick that asked for a reset ends with the run's state wiped instead.
+// destroy order with the next generation, drained items leave their queue, acknowledged messages
+// leave their outbox, and the tick's buffers are consumed. A tick that asked for a reset ends with
+// the run's state wiped instead.
 func (m *fzModel) commit() {
+	m.settleOutbox()
+	m.tick++
+
 	for i := range m.queues {
 		m.queues[i] = m.queues[i][m.taken[i]:]
 		m.taken[i], m.limit[i] = 0, 0
@@ -741,11 +833,12 @@ func (m *fzModel) wipe() {
 	clear(m.urgent)
 }
 
-// commitSetup ends an out-of-tick edit, which runs no system and so consumes no signals.
+// commitSetup ends an out-of-tick edit, which runs no system and so consumes no signals, and is
+// not a tick.
 func (m *fzModel) commitSetup() {
-	sigLog := m.sigLog
+	sigLog, tick := m.sigLog, m.tick
 	m.commit()
-	m.sigLog = sigLog
+	m.sigLog, m.tick = sigLog, tick
 }
 
 // tableDiff is what a ChangeSet should say about one table.
@@ -841,4 +934,38 @@ func diffQueue(before, after []int64, taken int, wiped bool) queueDiff {
 	}
 
 	return queueDiff{popped: popped, pushed: after[len(before)-popped:]}
+}
+
+// postedBy returns the messages the model holds that the given tick posted, in posting order.
+func postedBy(m *fzModel, tick cardinal.TickNum) []mPost {
+	var out []mPost
+
+	for i := range m.outbox {
+		for _, p := range m.outbox[i] {
+			if p.id.Tick == tick {
+				out = append(out, p)
+			}
+		}
+	}
+
+	slices.SortFunc(out, func(x, y mPost) int { return x.id.Compare(y.id) })
+
+	return out
+}
+
+// ackedBetween returns the IDs of the messages before holds and after does not, in ID order.
+func ackedBetween(before, after *fzModel) []cardinal.OutboxID {
+	var out []cardinal.OutboxID
+
+	for i := range before.outbox {
+		for _, p := range before.outbox[i] {
+			if !slices.ContainsFunc(after.outbox[i], func(q mPost) bool { return q.id == p.id }) {
+				out = append(out, p.id)
+			}
+		}
+	}
+
+	slices.SortFunc(out, cardinal.OutboxID.Compare)
+
+	return out
 }
