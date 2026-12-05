@@ -78,7 +78,7 @@ func recoverFromEveryPrefixOfARecovery(t *testing.T, stop int, tail tailKind, ma
 	// The inputs of every tick are the same for every process that runs it.
 	inputs := make([][]cardinal.Input, stop+more+1)
 	for tick := 1; tick < len(inputs); tick++ {
-		inputs[tick] = labInputs(r, labMix{poison: 100, whistle: 30})
+		inputs[tick] = labInputs(r, labMix{poison: 100, whistle: 30}, cardinal.TickNum(tick))
 	}
 
 	if tail == tailAborted {

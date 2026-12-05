@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"context"
 	"fmt"
 	"slices"
 )
@@ -8,6 +9,8 @@ import (
 // logView reads the segments a storage holds. It keeps one segment's bytes at a time.
 type logView struct {
 	j *Journal
+	// ctx is what the view reads the storage under, each read with the journal's timeout.
+	ctx context.Context
 	// ids lists every segment in storage, ascending, readable or not.
 	ids []uint64
 	// torn counts the bytes that followed the last whole frame of the segments read so far.
@@ -24,7 +27,12 @@ type segment struct {
 }
 
 func (j *Journal) view() (*logView, error) {
-	ctx, cancel := j.ioContext()
+	return j.viewIn(context.Background())
+}
+
+// viewIn is view for a caller with a context of its own: the view's reads end when it does.
+func (j *Journal) viewIn(parent context.Context) (*logView, error) {
+	ctx, cancel := j.ioContextIn(parent)
 	defer cancel()
 
 	ids, err := j.storage.Segments(ctx)
@@ -32,14 +40,14 @@ func (j *Journal) view() (*logView, error) {
 		return nil, fmt.Errorf("journal: list segments: %w", err)
 	}
 
-	return &logView{j: j, ids: ids}, nil
+	return &logView{j: j, ctx: parent, ids: ids}, nil
 }
 
 // load reads segment i. It reports false for a segment that does not start with a whole header:
 // a crash cut its creation short, and nothing in it can be read. Only the segment's id and size
 // are set then.
 func (v *logView) load(i int) (*segment, bool, error) {
-	ctx, cancel := v.j.ioContext()
+	ctx, cancel := v.j.ioContextIn(v.ctx)
 	defer cancel()
 
 	data, err := v.j.storage.ReadSegment(ctx, v.ids[i])
@@ -112,6 +120,37 @@ func (v *logView) start(tick uint64) (int, error) {
 	}
 
 	return 0, nil
+}
+
+// end returns the last group of the log: its last record, with the markers that follow it. It
+// returns nil for a log that holds no record. It reads the segments from the last one back until
+// one holds a record. That is the last one, unless starts that appended nothing came after it:
+// each of those left a segment with a header and no record.
+func (v *logView) end() (*group, error) {
+	for i := range slices.Backward(v.ids) {
+		groups := v.groups(i)
+
+		var last *group
+
+		for {
+			g, err := groups.read()
+			if err != nil {
+				return nil, err
+			}
+
+			if g == nil {
+				break
+			}
+
+			last = g
+		}
+
+		if last != nil {
+			return last, nil
+		}
+	}
+
+	return nil, nil //nolint:nilnil // a log with no record is not an error
 }
 
 // group is everything the log holds about one record: the record, the markers that follow it,

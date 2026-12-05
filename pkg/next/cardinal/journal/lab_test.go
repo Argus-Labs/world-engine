@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/journal"
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
@@ -18,7 +19,8 @@ import (
 // The lab is a small shard that has one of everything a journal has to carry: commands that are
 // accepted, rejected and that panic, host signals, a reset with an Init system, entities with
 // children whose slots are reused, a queue that holds items across ticks, state that outlives a
-// reset, and a derived resource whose history shows in state.
+// reset, a derived resource whose history shows in state, and two outboxes whose messages stay
+// until the host's acknowledgements, which are inputs too, remove them.
 
 // Tally is what the lab counts.
 type Tally struct {
@@ -54,6 +56,24 @@ type Bump struct {
 	Note string
 }
 
+// Tree adds the numbers along its first branch to the tally. It is a type that holds itself, so
+// a value of it is as deep as whoever built it made it.
+type Tree struct {
+	V    uint64
+	Kids immutable.Slice[Tree]
+}
+
+// treeOf returns a tree with one branch of the given depth.
+func treeOf(depth int) Tree {
+	tree := Tree{V: 1}
+
+	for level := 1; level < depth; level++ {
+		tree = Tree{V: uint64(level) + 1, Kids: immutable.SliceOf(tree)}
+	}
+
+	return tree
+}
+
 // Poison makes the system that handles it panic.
 type Poison struct{}
 
@@ -83,6 +103,26 @@ type Whistle struct{}
 type Bumped struct {
 	Sum uint64
 }
+
+// Parcel is a message to another shard, posted for every bump of labParcelFrom or more.
+type Parcel struct {
+	Sum  uint64
+	Note string
+}
+
+// Receipt is a message to another shard, posted whenever the clerk has taken jobs.
+type Receipt struct {
+	Jobs uint64
+}
+
+// labParcelFrom is the smallest bump that posts a parcel.
+const labParcelFrom = 5
+
+// The shards the lab posts to.
+var (
+	labDepot  = cardinal.ShardAddress("lab", "depot")
+	labLedger = cardinal.ShardAddress("lab", "ledger")
+)
 
 // probeCache is the lab's derived resource.
 type probeCache struct {
@@ -134,11 +174,13 @@ func (s Probe) Run(cardinal.Tick) {
 // Counting handles the tally's inputs.
 type Counting struct {
 	Bumps   cardinal.Cmds[Bump]
+	Trees   cardinal.Cmds[Tree]
 	Poisons cardinal.Cmds[Poison]
 	Nudges  cardinal.Recv[Nudge]
 	Melts   cardinal.Recv[Meltdown]
 	Tally   cardinal.WriteSingleton[Tally]
 	Bumped  cardinal.Emit[Bumped]
+	Parcels cardinal.Post[Parcel]
 	Log     cardinal.Log
 
 	// PerturbAt is a tick on which the system computes something else. Zero means never.
@@ -173,6 +215,22 @@ func (s Counting) Run(tick cardinal.Tick) {
 
 		tally.Sum += cmd.Body.By + uint64(len(cmd.Body.Note))
 		s.Bumped.Send(Bumped{Sum: tally.Sum})
+
+		if cmd.Body.By >= labParcelFrom {
+			s.Parcels.To(labDepot, Parcel{Sum: tally.Sum, Note: cmd.Body.Note})
+		}
+
+		return nil
+	})
+
+	s.Trees.Each(func(cmd cardinal.Cmd[Tree]) error {
+		tree := cmd.Body
+		tally.Sum += tree.V
+
+		for tree.Kids.Len() > 0 {
+			tree = tree.Kids.At(0)
+			tally.Sum += tree.V
+		}
 
 		return nil
 	})
@@ -226,10 +284,12 @@ func (s Cells) Run(tick cardinal.Tick) {
 	})
 }
 
-// Clerk takes the queued jobs every third tick, so that between most ticks the queue holds some.
+// Clerk takes the queued jobs every third tick, so that between most ticks the queue holds some,
+// and posts a receipt for what it took.
 type Clerk struct {
-	Jobs  cardinal.Drain[Job]
-	Tally cardinal.WriteSingleton[Tally]
+	Jobs     cardinal.Drain[Job]
+	Tally    cardinal.WriteSingleton[Tally]
+	Receipts cardinal.Post[Receipt]
 }
 
 // Run implements the system.
@@ -238,8 +298,15 @@ func (s Clerk) Run(tick cardinal.Tick) {
 		return
 	}
 
+	taken := uint64(0)
+
 	for range s.Jobs.All() {
 		s.Tally.Mut().Jobs++
+		taken++
+	}
+
+	if taken > 0 {
+		s.Receipts.To(labLedger, Receipt{Jobs: taken})
 	}
 }
 
@@ -282,6 +349,7 @@ func labModule(cfg labConfig) cardinal.ModuleDef {
 		cardinal.Component[Cell](),
 		cardinal.Queue[Job](),
 		cardinal.Command[Bump](),
+		cardinal.Command[Tree](),
 		cardinal.Command[Poison](),
 		cardinal.Command[Spawn](),
 		cardinal.Command[Reap](),
@@ -289,6 +357,8 @@ func labModule(cfg labConfig) cardinal.ModuleDef {
 		cardinal.Signal[Meltdown](cardinal.External),
 		cardinal.Signal[Whistle](cardinal.External),
 		cardinal.Event[Bumped](),
+		cardinal.Outbox[Parcel](),
+		cardinal.Outbox[Receipt](),
 		cardinal.Resource(func() *probeCache { return &probeCache{} }),
 		cardinal.Init[Opening](),
 		cardinal.System[Probe](),
@@ -387,8 +457,69 @@ type labMix struct {
 	meltdown int
 }
 
-// labInputs returns one tick's inputs.
-func labInputs(r *rand.Rand, mix labMix) []cardinal.Input {
+// labAckLag is how many ticks after a tick the lab's host acknowledges what the tick posted, so
+// that between any two ticks the outboxes hold the messages of the last ticks, unacknowledged.
+const labAckLag = 2
+
+// labForgotten reports whether the host never acknowledges what a tick posted. One tick in
+// thirty-two is forgotten, so that the outboxes also hold messages far older than the lag.
+func labForgotten(tick cardinal.TickNum) bool {
+	return tick%32 == 5
+}
+
+// labAcks returns the acknowledgements among a tick's inputs.
+//
+// The IDs are worked out from the tick number, and not from what was posted: an acknowledgement
+// that names nothing does nothing, so the host may name every message a tick could have posted.
+// That keeps a tick's inputs a function of the tick, which the crash test needs, and it sends the
+// shard plenty of IDs that are not in its outboxes.
+func labAcks(r *rand.Rand, tick cardinal.TickNum) []cardinal.Input {
+	var inputs []cardinal.Input
+
+	// The value and a pointer to it are both bodies the shard takes.
+	ack := func(sender cardinal.Identity, id cardinal.OutboxID) {
+		in := cardinal.Input{Sender: sender, Body: cardinal.OutboxAck{ID: id}}
+		if r.IntN(2) == 0 {
+			in.Body = &cardinal.OutboxAck{ID: id}
+		}
+
+		inputs = append(inputs, in)
+	}
+
+	if posted := tick - labAckLag; tick > labAckLag && !labForgotten(posted) {
+		// A tick posts at most three parcels and a receipt.
+		for seq := range uint32(4) {
+			ack(cardinal.HostIdentity, cardinal.OutboxID{Tick: posted, Seq: seq})
+		}
+	}
+
+	// What the shard accepts and does nothing with: a repeat in the same tick, a message this
+	// very tick posts, one that will be posted later, and one acknowledged long ago.
+	switch r.IntN(12) {
+	case 0:
+		ack(cardinal.HostIdentity, cardinal.OutboxID{Tick: tick - min(tick, labAckLag), Seq: 0})
+	case 1:
+		ack(cardinal.HostIdentity, cardinal.OutboxID{Tick: tick, Seq: 0})
+	case 2:
+		ack(cardinal.HostIdentity, cardinal.OutboxID{Tick: tick + 3, Seq: 1})
+	case 3:
+		ack(cardinal.HostIdentity, cardinal.OutboxID{Tick: tick / 2, Seq: 0})
+	}
+
+	// What the shard refuses: a pointer to nothing, and an acknowledgement that is not the host's.
+	if r.IntN(12) == 0 {
+		inputs = append(inputs, cardinal.Input{Sender: cardinal.HostIdentity, Body: (*cardinal.OutboxAck)(nil)})
+	}
+
+	if r.IntN(12) == 0 {
+		ack(cardinal.PlayerIdentity("p0"), cardinal.OutboxID{Tick: tick - min(tick, 1), Seq: 0})
+	}
+
+	return inputs
+}
+
+// labInputs returns the inputs of a tick.
+func labInputs(r *rand.Rand, mix labMix, tick cardinal.TickNum) []cardinal.Input {
 	var inputs []cardinal.Input
 
 	player := func() cardinal.Identity {
@@ -396,9 +527,22 @@ func labInputs(r *rand.Rand, mix labMix) []cardinal.Input {
 	}
 
 	for range r.IntN(4) {
+		// A note is now and then cut in the middle of a character. Nothing in the shard minds a
+		// string that is not valid UTF-8, so the log must not either.
+		note := "note"[:r.IntN(5)]
+		if r.IntN(8) == 0 {
+			note = "café"[:4]
+		}
+
 		inputs = append(inputs, cardinal.Input{
-			Sender: player(), Seq: r.Uint64N(1 << 20),
-			Body: Bump{By: r.Uint64N(10), Note: "note"[:r.IntN(5)]},
+			Sender: player(), Seq: r.Uint64N(1 << 20), Body: Bump{By: r.Uint64N(10), Note: note},
+		})
+	}
+
+	// A tree, a few levels deep: a body of a type that holds itself.
+	if r.IntN(10) == 0 {
+		inputs = append(inputs, cardinal.Input{
+			Sender: player(), Seq: r.Uint64N(1 << 20), Body: treeOf(1 + r.IntN(4)),
 		})
 	}
 
@@ -444,5 +588,5 @@ func labInputs(r *rand.Rand, mix labMix) []cardinal.Input {
 		inputs = append(inputs, cardinal.Input{Sender: player(), Seq: 9, Body: (*Bump)(nil)})
 	}
 
-	return inputs
+	return append(inputs, labAcks(r, tick)...)
 }

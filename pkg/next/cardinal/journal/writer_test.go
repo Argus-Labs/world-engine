@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/journal"
+	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
 )
 
 // The operations of a storage that a gate can hold up or break.
@@ -208,7 +210,9 @@ func TestTicksWaitWhenTheWriterIsFarBehind(t *testing.T) {
 		r := rand.New(rand.NewPCG(2, 2))
 
 		for range ticks {
-			if _, err := driver.Tick(cardinal.TickInput{Inputs: labInputs(r, labMix{})}); err != nil {
+			inputs := labInputs(r, labMix{}, l.shard.TickNum()+1)
+
+			if _, err := driver.Tick(cardinal.TickInput{Inputs: inputs}); err != nil {
 				finished <- err
 
 				return
@@ -285,7 +289,9 @@ func TestStorageFailureStopsTheJournal(t *testing.T) {
 			var err error
 
 			for range 10_000 {
-				if _, err = driver.Tick(cardinal.TickInput{Inputs: labInputs(r, labMix{})}); err != nil {
+				inputs := labInputs(r, labMix{}, l.shard.TickNum()+1)
+
+				if _, err = driver.Tick(cardinal.TickInput{Inputs: inputs}); err != nil {
 					break
 				}
 
@@ -542,22 +548,16 @@ func TestJournalLifecycle(t *testing.T) {
 	require.ErrorIs(t, j.Close(ctx), journal.ErrClosed)
 }
 
-// TestAppendAllocatesNothing: handing a tick's record to the writer allocates nothing on the tick
-// loop once the journal's buffers have grown to the size of the traffic. The writer is held in the
-// storage meanwhile, so that only the tick loop's allocations are counted.
-func TestAppendAllocatesNothing(t *testing.T) {
+// appendAllocs returns how many allocations one Append of a record makes on the tick loop, once
+// the journal's buffers have grown to the size of the traffic. The writer is held in the storage
+// meanwhile, so that only the tick loop's allocations are counted.
+func appendAllocs(t *testing.T, inputs []cardinal.Input) float64 {
+	t.Helper()
+
 	storage := newGate()
 	l := newLab(t)
 	j, _, _ := l.start(t, storage, l.options())
-
-	bump, spawn := Bump{By: 3, Note: "note"}, &Spawn{N: 2}
-	rec := journal.TickRecord{Inputs: []cardinal.Input{
-		{Sender: player("a"), Seq: 1, Body: bump},
-		{Sender: player("b"), Seq: 2, Body: spawn},
-		{Sender: cardinal.HostIdentity, Body: Nudge{By: 1}},
-		{Sender: player("c"), Seq: 3, Body: (*Bump)(nil)},
-		{Sender: player("c"), Seq: 4, Body: struct{ X int }{X: 1}},
-	}}
+	rec := journal.TickRecord{Inputs: inputs}
 
 	const runs = 200
 
@@ -590,5 +590,49 @@ func TestAppendAllocatesNothing(t *testing.T) {
 
 	storage.release(gateAppend)
 	require.NoError(t, j.Close(testContext(t)))
-	require.Zero(t, allocs)
+
+	return allocs
+}
+
+// TestAppendAllocatesNothing: handing a tick's record to the writer allocates nothing on the tick
+// loop. The record has every kind of input in it, acknowledgements of outbox messages included.
+//
+// A record with a body the writer will have to check costs the tick loop a note of where the
+// record is, and that allocates nothing either: with two trees in it, Append allocates what the
+// trees' codec allocates to encode them, which here is the reflection codec walking a List, and
+// nothing more.
+func TestAppendAllocatesNothing(t *testing.T) {
+	bump, spawn := Bump{By: 3, Note: "note"}, &Spawn{N: 2}
+	ack := cardinal.OutboxAck{ID: cardinal.OutboxID{Tick: 7, Seq: 1}}
+	inputs := []cardinal.Input{
+		{Sender: player("a"), Seq: 1, Body: bump},
+		{Sender: player("b"), Seq: 2, Body: spawn},
+		{Sender: cardinal.HostIdentity, Body: Nudge{By: 1}},
+		{Sender: player("c"), Seq: 3, Body: (*Bump)(nil)},
+		{Sender: player("c"), Seq: 4, Body: struct{ X int }{X: 1}},
+		{Sender: cardinal.HostIdentity, Body: ack},
+		{Sender: cardinal.HostIdentity, Body: &ack},
+		{Sender: cardinal.HostIdentity, Body: (*cardinal.OutboxAck)(nil)},
+	}
+
+	require.Zero(t, appendAllocs(t, inputs))
+
+	tree := treeOf(3)
+
+	codec, err := wire.CodecFor[Tree](newLab(t).catalog)
+	require.NoError(t, err)
+
+	var buf []byte
+
+	encoding := testing.AllocsPerRun(200, func() {
+		buf = codec.Append(buf[:0], &tree)
+		buf = codec.Append(buf[:0], &tree)
+	})
+
+	withTrees := append(slices.Clone(inputs),
+		cardinal.Input{Sender: player("d"), Seq: 5, Body: tree},
+		cardinal.Input{Sender: player("d"), Seq: 6, Body: &tree},
+	)
+
+	require.InDelta(t, encoding, appendAllocs(t, withTrees), 0)
 }
