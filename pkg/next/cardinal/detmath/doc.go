@@ -11,8 +11,8 @@
 //
 // Three rules, enforced by the tests of package vet and by the golden tables under testdata:
 //
-//   - Only exact IEEE 754 operations are used: + - * /, [math.Sqrt], [math.Remainder] and bit
-//     manipulation. Each is correctly rounded, so each has one possible result.
+//   - Only exact IEEE 754 operations are used: + - * /, [math.Sqrt], integer arithmetic and
+//     bit manipulation. Each is correctly rounded, so each has one possible result.
 //   - No product reaches an add or a subtract unrounded. The compiler may fuse x*y + z into a
 //     single instruction with one rounding instead of two, and only an explicit float64(x*y)
 //     forbids that. Functions also round the operands they receive and the products they return,
@@ -23,25 +23,45 @@
 //
 // # Accuracy
 //
-// Each function's comment states how far it may be from the standard library, and the tests
-// check it, on all three targets, against package math and against exact references:
+// Every function is the standard library's own algorithm with the fusion taken out, so it is as
+// accurate as package math. Each function's comment states its bounds, and the tests check them
+// on all three targets against exact references computed with math/big:
 //
-//	Hypot    2 ulp from math.Hypot (equal on amd64); 2 ulp from the correctly rounded value
-//	Exp      2 ulp from math.Exp; 1 ulp from the correctly rounded value
-//	Log      1 ulp from math.Log (equal on amd64); 1 ulp from the correctly rounded value
-//	PowInt   equal to math.Pow(x, float64(n))
-//	Sin Cos  0.0017 absolute from math.Sin and math.Cos, for |x| up to 1e8
-//	Atan2    0.00004 radians from math.Atan2
+//	Sin Cos   1 ulp for |x| below 2^29, except next to a zero, where the argument reduction
+//	          adds up to |x| × 5e-31; 3e-16 absolute from 2^29 on
+//	Tan       2 ulp for |x| below 2^29, except next to a zero or a pole; from 2^29 on, the
+//	          tangent of an angle that is off by up to 3e-16
+//	Atan      1 ulp
+//	Atan2     1 ulp
+//	Hypot     2 ulp
+//	Exp       1 ulp
+//	Log       1 ulp
+//	PowInt    |n| ulp for |n| up to 70
 //
-// Exp, Log, Hypot and PowInt are the standard library's own algorithms with the fusion taken
-// out, so they are as accurate as package math. They are also right at two edges where math is
-// not on amd64: [math.Exp] overflows for x above 709.44 instead of 709.78, and [math.Log] is wrong
-// for subnormal arguments.
+// # Replacing package math
 //
-// Sin, Cos and Atan2 are the approximations of Box2D v3, the same ones the physics engine uses,
-// so an angle turned into a direction here matches the rotation physics computes for it. They are
-// fast and coarse, about three significant digits: good for directions and steering, wrong for
-// anything that needs the last digits of a sine.
+// Sin, Cos, Sincos, Tan, Atan, Atan2 and PowInt are ports of functions that package math
+// implements in Go on amd64 and on arm64. On amd64 built without GOAMD64=v3 the compiler has no
+// fused instruction to emit, so there math runs the same operations these functions run, and
+// they return the bits math returns: replacing [math.Sin] with [Sin] changes no result on that
+// target. The tests require it over more than 260,000 arguments of each trigonometric function
+// and 60,000 of PowInt. The one exception is a NaN result, which here is always [NaN].
+//
+// On amd64 at GOAMD64=v3 and on arm64 the compiler fuses multiply-adds in the standard library's
+// own code, so there math returns other bits than it does on plain amd64. With Go 1.27 the
+// tests measure a difference in up to 2.4% of the results of a function: 1 or 2 ulp, and on
+// arm64, for Sin, Cos and Tan next to a zero, hundreds of ulp, because the fused argument
+// reduction rounds differently. The functions here return the plain amd64 bits everywhere.
+//
+// Hypot, Exp and Log replace functions that package math implements in assembly on amd64 or on
+// arm64, so they are close to it, not equal:
+//
+//	Hypot    equal to math.Hypot on amd64; within 2 ulp of it on arm64
+//	Log      equal to math.Log on amd64 for normal arguments; within 1 ulp of it on arm64
+//	Exp      within 2 ulp of math.Exp
+//
+// They are also right at two edges where math is not on amd64: [math.Exp] overflows for x above
+// 709.44 instead of 709.78, and [math.Log] is wrong for subnormal arguments.
 //
 // # Conversions
 //

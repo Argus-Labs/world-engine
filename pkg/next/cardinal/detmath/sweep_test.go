@@ -78,25 +78,46 @@ func edgeInputs() []float64 {
 	return edges
 }
 
-// angleInputs is the sweep for Sincos: a grid over [-4pi, 4pi] that lands near every multiple of
-// pi/2, moderate angles at random, and arguments so large that only an exact reduction gets them
-// right.
+// withNeighbours returns x and the float64 on either side of it.
+func withNeighbours(x float64) []float64 {
+	return []float64{x, math.Nextafter(x, math.Inf(1)), math.Nextafter(x, math.Inf(-1))}
+}
+
+// angleInputs is the sweep for Sin, Cos, Sincos and Tan: a grid over [-4pi, 4pi], the multiples
+// of pi/4 with their float64 neighbours (where the octant changes, and where a function crosses
+// zero or has a pole), the same for multiples large enough to strain the argument reduction, both
+// sides of the switch between the two reductions, and random arguments of every size.
 func angleInputs(random int) []float64 {
 	inputs := edgeInputs()
 
 	const (
 		gridSteps = 384
 		gridStep  = math.Pi / 96
+		// reduceThreshold in detmath: from here on the reduction is Payne-Hanek.
+		threshold = 1 << 29
 	)
 
 	for k := -gridSteps; k <= gridSteps; k++ {
 		inputs = append(inputs, float64(k)*gridStep)
 	}
 
-	// Multiples of pi/2 and their float64 neighbours, where the sine and cosine cross zero.
-	for k := -8; k <= 8; k++ {
-		at := float64(k) * (math.Pi / 2)
-		inputs = append(inputs, at, math.Nextafter(at, math.Inf(1)), math.Nextafter(at, math.Inf(-1)))
+	for k := -16; k <= 16; k++ {
+		inputs = append(inputs, withNeighbours(float64(k)*(math.Pi/4))...)
+	}
+
+	// 2^e - 1, 2^e and 2^e + 1 quarter turns, on both sides of zero. Past 2^52 the three are one
+	// float64, which is fine: the point is an argument of that size next to a zero.
+	for e := 4; e <= 60; e += 4 {
+		for _, k := range []int64{1<<e - 1, 1 << e, 1<<e + 1} {
+			at := float64(k) * (math.Pi / 2)
+			inputs = append(inputs, withNeighbours(at)...)
+			inputs = append(inputs, -at)
+		}
+	}
+
+	for _, at := range []float64{threshold, threshold - 0.5, threshold + 1, 2 * threshold} {
+		inputs = append(inputs, withNeighbours(at)...)
+		inputs = append(inputs, -at)
 	}
 
 	rng := &splitMix{state: 0xA9612E}
@@ -107,8 +128,48 @@ func angleInputs(random int) []float64 {
 			inputs = append(inputs, rng.float(-1022, 1023)) // the whole normal range
 		case 1:
 			inputs = append(inputs, rng.anyBits())
+		case 2:
+			inputs = append(inputs, rng.float(18, 40)) // large angles, on both sides of the switch
 		default:
 			inputs = append(inputs, rng.float(-12, 8)) // ordinary angles
+		}
+	}
+
+	return inputs
+}
+
+// atanInputs is the sweep for Atan: a grid over [-8, 8], the two arguments where the range
+// reduction changes with their float64 neighbours, and random arguments of every size.
+func atanInputs(random int) []float64 {
+	inputs := edgeInputs()
+
+	const (
+		gridSteps = 512
+		gridStep  = 1.0 / 64
+		direct    = 0.66                   // up to here the series is used as it is
+		tan3Pi8   = 2.41421356237309504880 // past here the argument is inverted
+	)
+
+	for k := -gridSteps; k <= gridSteps; k++ {
+		inputs = append(inputs, float64(k)*gridStep)
+	}
+
+	for _, at := range []float64{direct, tan3Pi8} {
+		for _, v := range withNeighbours(at) {
+			inputs = append(inputs, v, -v)
+		}
+	}
+
+	rng := &splitMix{state: 0xA7A9}
+
+	for i := range random {
+		switch i % 4 {
+		case 0:
+			inputs = append(inputs, rng.float(-1022, 1023)) // the whole normal range
+		case 1:
+			inputs = append(inputs, rng.anyBits())
+		default:
+			inputs = append(inputs, rng.float(-10, 6)) // ordinary slopes
 		}
 	}
 

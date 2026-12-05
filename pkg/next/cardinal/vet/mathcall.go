@@ -32,20 +32,14 @@ func exactCmplx() []string {
 // detmathFor names the detmath replacement of a math function, where one exists.
 func detmathFor(name string) string {
 	switch name {
-	case "Hypot", "Exp", "Log":
+	case "Hypot", "Exp", "Log", "Sin", "Cos", "Sincos", "Tan", "Atan", "Atan2":
 		return "use detmath." + name
-	case "Sin", "Cos", "Sincos":
-		return "use detmath." + name + " (an approximation, within 0.0017)"
-	case "Atan2":
-		return "use detmath.Atan2 (an approximation, within 0.00004 radians)"
 	case "Pow":
 		return "use detmath.PowInt when the exponent is a whole number; a fractional power has no deterministic " +
 			"replacement yet"
 	case "FMA":
 		return "write float64(x*y) + z: the assembly scan cannot tell a deliberate fused multiply-add from an " +
 			"accidental one"
-	case "Atan":
-		return "use detmath.Atan2(x, 1) (an approximation, within 0.00004 radians)"
 	default:
 		return ""
 	}
