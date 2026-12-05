@@ -1,16 +1,40 @@
 # The recorder
 
 The traces in the directory above were recorded from Rampage (`rampage-backend` at `5a9f8988`) by
-two test files that live here as `.go.txt`, so that this repository does not try to build them:
+three test files that live here as `.go.txt`, so that this repository does not try to build them:
 
-- `combattrace_test.go.txt` is the recorder, `TestCombatTrace`.
+- `combattrace_test.go.txt` is the recorder, `TestCombatTrace`, with the run `combat-commands`.
+- `combattrace_runs_test.go.txt` holds the scripts of the runs `dungeon` and `arsenal`.
 - `combattrace_discover_test.go.txt` is a survey tool, `TestCombatDiscover`. It was used to find
   which systems write which components, and is not needed to record.
 
-Both go into `shards/gameplay/` of a Rampage checkout, without the `.txt`. They are test files of
-package `main` and change no file of Rampage. The recorder wraps every system of the world it is
+All three go into `shards/gameplay/` of a Rampage checkout, without the `.txt`. They are test files
+of package `main` and change no file of Rampage. The recorder wraps every system of the world it is
 given, so it can say which system changed what; `BOUNDARY.md` two directories up says what a trace
 holds.
+
+## The physics plugin that reports its queries
+
+A trace also holds what physics answered to combat. The physics plugin is a type of the
+`world-engine` module Rampage depends on (v0.22.3), with no place to listen in, so the recorder is
+built against a copy of that module with one file changed: `physics2d_observer.patch`, here, makes
+`Raycast`, `OverlapAABB` and `CircleSweep` of `pkg/plugin/physics2d/plugin.go` report each request
+and result to a variable the recorder sets. Go will not lay a file over the module cache with
+`-overlay`, so the copy is given through a second `go.mod`; Rampage's own `go.mod` and `go.sum`
+stay as they are.
+
+From the root of the Rampage checkout, with `$OBS` an empty directory outside it:
+
+```sh
+src=$(go list -m -f '{{.Dir}}' github.com/argus-labs/world-engine)
+cp -a "$src" "$OBS/world-engine" && chmod -R u+w "$OBS/world-engine"
+patch -d "$OBS/world-engine" -p1 < <here>/physics2d_observer.patch
+cp go.mod go.sum "$OBS/"
+printf '\nreplace github.com/argus-labs/world-engine => %s\n' "$OBS/world-engine" >> "$OBS/go.mod"
+```
+
+Built without it, the recorder does not compile. Built with it, a run in which physics reports no
+query at all fails the recorder, so a trace cannot say by accident that combat asked nothing.
 
 ## Recording
 
@@ -18,22 +42,22 @@ From the root of the Rampage checkout:
 
 ```sh
 cp <here>/combattrace_test.go.txt          shards/gameplay/combattrace_test.go
+cp <here>/combattrace_runs_test.go.txt     shards/gameplay/combattrace_runs_test.go
 cp <here>/combattrace_discover_test.go.txt shards/gameplay/combattrace_discover_test.go
 
-RAMPAGE_COMBATTRACE_OUT=$PWD/coop.jsonl.gz RAMPAGE_COMBATTRACE_RUN=coop \
-  go test -timeout 10m -run 'TestCombatTrace$' -count=1 ./shards/gameplay/
-
-RAMPAGE_COMBATTRACE_OUT=$PWD/combat-commands.jsonl.gz RAMPAGE_COMBATTRACE_RUN=combat-commands \
-  go test -timeout 10m -run 'TestCombatTrace$' -count=1 ./shards/gameplay/
+for run in coop combat-commands dungeon arsenal; do
+  RAMPAGE_COMBATTRACE_OUT=$PWD/$run.jsonl.gz RAMPAGE_COMBATTRACE_RUN=$run \
+    go test -timeout 10m -modfile "$OBS/go.mod" -run 'TestCombatTrace$' -count=1 ./shards/gameplay/
+done
 ```
 
-`coop` takes about 80 seconds and `combat-commands` about 40. No database, no Docker, no network.
+`coop` took 72 seconds and the others 33 to 41. No database, no Docker, no network.
 
 | Variable | |
 |---|---|
 | `RAMPAGE_COMBATTRACE_OUT` | the file to write. Without it the test is skipped |
-| `RAMPAGE_COMBATTRACE_RUN` | `coop` by default; any run of Rampage's `TestDifferentialTrace`, or `combat-commands` |
-| `RAMPAGE_COMBATTRACE_TICKS` | the run's own length by default: 1200 for `coop`, 700 for `combat-commands` |
+| `RAMPAGE_COMBATTRACE_RUN` | `coop` by default; any run of Rampage's `TestDifferentialTrace`, or `combat-commands`, `dungeon`, `arsenal` |
+| `RAMPAGE_COMBATTRACE_TICKS` | the run's own length by default: 1200 for `coop`, 700 for `combat-commands`, 320 for `dungeon`, 480 for `arsenal` |
 | `RAMPAGE_COMBATTRACE_CLOCK` | `prod` by default: the clock moves 50 ms a tick, as in production. `stock` leaves the test world's one second a tick |
 | `RAMPAGE_COMBATTRACE_DIGESTS` | a directory to also write the differential trace's own per-tick digests to |
 
@@ -41,59 +65,120 @@ RAMPAGE_COMBATTRACE_OUT=$PWD/combat-commands.jsonl.gz RAMPAGE_COMBATTRACE_RUN=co
 
 `coop` is the scripted co-op match Rampage's differential trace plays, at its default length.
 
-`combat-commands` is defined in the recorder (`playCombatCommands`). It plays the same match and
-sends the two debug commands combat takes, which no run of the differential trace sends:
-`inflict_status_effect` in each kind, on mobs and on players, and `attack_player` until a player
-goes down. What Rampage's combat systems did in each run, counted as state changes, system events
-and client events (`coop`, then `combat-commands`):
+`combat-commands` (`playCombatCommands`) plays the same match and sends the two debug commands
+combat takes, which no run of the differential trace sends: `inflict_status_effect` in each kind, on
+mobs and on players, and `attack_player` until a player goes down.
 
-| Combat system | `coop` | `combat-commands` |
+`dungeon` (`playDungeon`) is a Combat Dungeon match, the one mode in which players attack by hand
+and the only one in which the melee system has anything to do. Two players with sturdy accounts
+walk at the nearest mob and press their attack when it is within reach: alice with the sword, an
+arc, and bob with the sword and, from tick 150, the spear, a thrust.
+
+`arsenal` (`playArsenal`) is a co-op match with debug commands on, scripted by tick:
+
+| Tick | The script | For |
 |---|---|---|
-| `AttackPlayerSystem` | 0 | 3 |
-| `InflictStatusEffectCommandSystem` | 0 | 32 |
-| `ApplyStunHookSystem` | 0 | 24 |
-| `StunExpirySystem` | 0 | 24 |
-| `ApplyStatBoostHookSystem` | 0 | 38 |
-| `BuffManagerSystem` (beyond its clock) | 0 | 35 |
-| `ApplyDotHookSystem` | 12 | 30 |
-| `DoTTickSystem` | 252 | 356 |
-| `DamageProcessingSystem` | 187 | 122 |
-| `PlayerHealthSystem` | 1066 | 683 |
+| 30 on | each player acquires weapons and upgrades, one command a tick: Flame Spitter with a critical chance of 1, Flashpoint and Pyre; Overload and an on-kill upgrade on the rifle; Windbiter with rend; Lotus of Steel with Sliced; Seeker Missile; Lightning Arc with Stormbringer. alice has the pet `shield_bot` from the start | stacks, rend, on-kill and on-crit hooks, a delayed hook, a pet shield |
+| 50, 55, 240 | two `slime_balance_dummy` (400000 HP, they stand still) and two waves of three `exploding_mob` | a target that survives; fuses and blasts |
+| every 60 | each player is slowed two ticks before its heal aura lands | the aura takes a status effect off |
+| 150 | a hostile construct is raised between alice and a dummy. No mob or boss of the shipped data spawns one, so the recorder sends `ConstructSpawnedSystemEvent` itself, as the hook system does | a construct takes damage and dies |
+| 200, 205 | `attack_player` on alice | the shield absorbs |
+| 250 to 330 | the players walk away from the dummies | stacks run out; mobs catch up |
+| 340 | `set_debug_player_damage_multiplier` 1000 and `spawn_boss tmp_MiniBoss_Swarm`; the players then walk to the boss, and once it is down to the exploding mobs | a boss dies to damage; a killing blow lights a fuse |
+| 420, 460 | bob leaves, then alice | a player's queued hooks lose their caster |
 
-Only `combat-commands` has the hooks `applyStun_hook` and `applyBuff_hook`, the client events
-`status_effect_applied`, `status_effect_removed`, `speed_boost_applied`, `vfx_spawned` and
-`player_downed`, and a player downed by damage. Only `coop` has a boss taking damage.
+What Rampage's combat systems did in each run: the number of ticks in which the system changed
+state, sent something or asked physics a query, in Rampage's order. A write that only moves a
+queue's drained tick or the buff clock is not counted.
+
+| Combat system | `coop` | `combat-commands` | `dungeon` | `arsenal` |
+|---|---|---|---|---|
+| melee `ContactSystem` | 0 | 0 | 79 | 0 |
+| `DelayedEventQueuePreSpawnStaleRefsSystem` | 0 | 0 | 1 | 1 |
+| `EnemyCollisionSystem` | 24 | 8 | 25 | 19 |
+| `AttackPlayerSystem` | 0 | 3 | 0 | 2 |
+| `StunExpirySystem` | 0 | 3 | 0 | 0 |
+| `StackExpirySystem` | 0 | 0 | 0 | 1 |
+| `BuffManagerSystem` | 0 | 4 | 0 | 0 |
+| `InvulnerabilityExpirySystem` | 1 | 1 | 0 | 1 |
+| `DoTTickSystem` | 120 | 160 | 0 | 260 |
+| `AbilityCooldownSystem` | 1014 | 654 | 274 | 433 |
+| `InflictStatusEffectCommandSystem` | 0 | 10 | 0 | 7 |
+| `DelayedEventQueueSystem` | 15 | 5 | 4 | 34 |
+| `HookExecutorSystem` | 184 | 80 | 24 | 174 |
+| `RendHookSystem` | 0 | 0 | 0 | 4 |
+| `StackHookSystem` | 0 | 0 | 0 | 32 |
+| `ApplyDamageHookSystem` | 23 | 7 | 21 | 85 |
+| `ApplyStunHookSystem` | 0 | 3 | 0 | 0 |
+| `RemoveStatusEffectHookSystem` | 0 | 0 | 0 | 1 |
+| `ApplyStatBoostHookSystem` | 0 | 4 | 0 | 7 |
+| `ApplyDotHookSystem` | 2 | 4 | 0 | 8 |
+| `DotAddSystem` | 2 | 4 | 0 | 8 |
+| `RemoveDotHookSystem` | 2 | 1 | 0 | 1 |
+| `MobFuseDetonationSystem` | 0 | 0 | 0 | 2 |
+| `DamageProcessingSystem` | 42 | 22 | 34 | 112 |
+| `MobDeathExplosionSystem` | 0 | 0 | 0 | 2 |
+| `CombatMetricTrackingSystem` | 36 | 16 | 34 | 100 |
+| `PlayerHealthSystem` | 23 | 12 | 18 | 15 |
+| `HealthUpdateEmitterSystem` | 24 | 13 | 19 | 16 |
+| `DotRemovalSystem` | 2 | 3 | 0 | 6 |
+| `EnemyCleanupSystem` | 7 | 4 | 3 | 10 |
+| `DelayedEventQueueStaleRefsSystem` | 0 | 0 | 0 | 4 |
+
+No row is 0 in all four. DIVERGENCES.md two directories up has the first tick of each system the
+first two runs left idle, and what the port does there.
 
 ## Checks made when the traces were recorded
 
 - **The same bytes twice.** Each run was recorded twice and the files compared with `cmp`:
-  `coop.jsonl.gz` is 765892 bytes, sha256 `35f8937dfee5a8fb...`; `combat-commands.jsonl.gz` is
-  408247 bytes, sha256 `117951ee014c5a24...`.
-- **Recording does not change the run.** With `RAMPAGE_COMBATTRACE_CLOCK=stock` and
-  `RAMPAGE_COMBATTRACE_DIGESTS`, the recorder's digests of the whole world after each of the first
-  400 ticks of `coop` are byte for byte those of Rampage's own `TestDifferentialTrace`
-  (`RAMPAGE_DIFFTRACE_RUN=coop RAMPAGE_DIFFTRACE_TICKS=400 RAMPAGE_DIFFTRACE_OUT=<dir>`). The
-  checked-in traces use the production clock, which is a different run from the stock one by
-  design: see BOUNDARY.md, forced difference 4.
+
+  | Run | Bytes | sha256 |
+  |---|---|---|
+  | `coop.jsonl.gz` | 766896 | `b9135743a894490d...` |
+  | `combat-commands.jsonl.gz` | 408784 | `a1c44eb6c13f6022...` |
+  | `dungeon.jsonl.gz` | 114114 | `86d312776f2be3dc...` |
+  | `arsenal.jsonl.gz` | 513527 | `0fe7c5de03063905...` |
+
+- **Recording does not change the run, and neither does the patched plugin.** With
+  `RAMPAGE_COMBATTRACE_CLOCK=stock` and `RAMPAGE_COMBATTRACE_DIGESTS`, the recorder's digests of the
+  whole world after each of the first 400 ticks of `coop`, built against the patched plugin, are
+  byte for byte those of Rampage's own `TestDifferentialTrace` built as Rampage builds it
+  (`RAMPAGE_DIFFTRACE_RUN=coop RAMPAGE_DIFFTRACE_TICKS=400 RAMPAGE_DIFFTRACE_OUT=<dir>`, with the
+  recorder's files out of the package for that build): 401 lines, sha256 `6b4cebbe7f5f14c9...`. The
+  checked-in traces use the production clock, which is a different run from the stock one by design:
+  see BOUNDARY.md, forced difference 4.
 - **A trace rebuilds the state it was taken from.** The recorder checks this on every tick, and
   fails if a combat system emits a system event the trace format does not list.
 
 ## Showing that the oracle can fail
 
 `go test -overlay` lays a changed copy of one file of the port over the real one, so nothing in the
-port is edited. With `systems_combat.go` copied to `/path/mutated.go` and one constant changed:
+port is edited. With `systems_combat.go` copied to `/path/mutated.go` and one line changed:
 
 ```sh
 echo '{"Replace":{"'$PWD'/pkg/next/examples/rampage/combat/systems_combat.go":"/path/mutated.go"}}' > overlay.json
 go test -overlay overlay.json ./pkg/next/examples/rampage/combat/parity/ -run TestParity
 ```
 
-Run against the port at `278c1ab6`, each change failed `TestParity`:
+Run against the port at `21075b2b` with the checked-in gates, each change failed `TestParity`. The
+count is of divergences the gate does not list; a run that is not named passed.
 
-| Changed | Result (`coop`, then `combat-commands`) |
+| Changed | Result |
 |---|---|
-| `mult := float32(1.0)` to `1.5` in the cooldown step (`systems_combat.go:335`) | 1257 and 758 unlisted divergences, the first `AbilityRuntime#42.CooldownRemaining: Rampage 2.7, port 2.675` at tick 27 |
-| `contactDamageIntervalTicks` 10 to 11 (`systems_combat.go:13`) | 28 and 19 unlisted divergences, the first `ContactCooldowns.Hits: Rampage 0 [], port 1 [{Player:#45 Enemy:#53 Tick:169}]` at tick 179 |
-| `enemyDeathEventDelayTicks` 1 to 2 (`systems_damage.go:11`) | 6 and 4 unlisted divergences, the first `DelayedQueue.Deaths[0].ExecuteAt: Rampage 87, port 88` at tick 86 |
-| the critical strike roll made to succeed always (`math.go:191`, `< fraction` to `< fraction+1`) | the ticks left unjudged for a roll go from 3 and 0 to 17 and 7, which are the rolls Rampage did not win: the port's damage system rolls on every hit Rampage's does |
-| `PowerForBaseDamage` 100 to 500 (`math.go:14`), which is Rampage's value | no unlisted divergence, and 28 lines of `the gate lists ... where the port no longer diverges`: a divergence that is gone fails the test too |
+| **Melee:** a swing may hit a mob it has already hit (`systems_combat.go:922`, `\|\| alreadyHit` made never true) | `dungeon`: 180, the first `physics WallBlocksLOS (asked only by the port)` at tick 109 |
+| **Melee:** reach less the body's radius, not plus (`systems_combat.go:939`) | `dungeon`: 36, the first `RoomBound.Active` at tick 108, a mob the swing no longer wakes |
+| **Melee:** the history records the swinger, not the mob (`systems_combat.go:909`) | `dungeon`: 14, the first `MeleeHistory.Targets` at tick 108 |
+| Stacks expire a tick late (`systems_status.go:153`) | `arsenal`: 2, the first `StackState (row only in the port)` at tick 262 |
+| A rend mark lasts a tick longer (`systems_status.go:408`) | `arsenal`: 2, the first `RendMark.UntilTick` at tick 118 |
+| A rend's echo is `amplifier - 0.5` (`systems_status.go:427`) | `arsenal`: 2, the first `DelayedQueue.Hooks.Context.OnHitEffectMult` at tick 139, a tick judged in part for a roll on the same mob |
+| A shield's last absorb is one short (`systems_damage.go:407`, `min(dmg, RemainingAbsorb-1)`) | `arsenal`: 15, the first `PetShield.Active` at tick 392, the hit that empties the shield |
+| A fuse runs a tick longer (`systems_combat.go:989`, `<` to `<=`) | `arsenal`: 17, the first `entity EnemyTag (only in the port)` at tick 390 |
+| A killing blow stamps the fuse a tick later (`systems_damage.go:304`) | `arsenal`: 1, `MobAbilityState.CastLockUntilTick` at tick 418 |
+| `PowerForBaseDamage` 500 back to 100 (`math.go:15`), the value lane T fixed | `coop` 153, `combat-commands` 66, `dungeon` 58, `arsenal` 473; 6 of `coop`'s on its three roll ticks |
+| The critical strike roll made to succeed always (`math.go:298`, `< fraction` to `< fraction+1`) | `coop` 17, `combat-commands` 7, `arsenal` 50, the first `forced: critical strike roll` at tick 86, 86 and 40: the rolls Rampage did not win. `dungeon` rolls nothing and passes |
+| `mult := float32(1.0)` to `1.5` in the cooldown step (`systems_combat.go:372`) | `coop` 1260, `combat-commands` 758, `dungeon` 153, `arsenal` 179, the first `AbilityRuntime.CooldownRemaining` at tick 27; 3 of `coop`'s on its three roll ticks, which the first version of the oracle did not judge |
+| `contactDamageIntervalTicks` 10 to 11 (`systems_combat.go:12`) | `coop` 28, `combat-commands` 19, `dungeon` 68, `arsenal` 73 |
+| `enemyDeathEventDelaySeconds` 0.05 to 0.1 (`systems_damage.go:12`) | `coop` 6, `combat-commands` 4, `dungeon` 2, `arsenal` 8, the first `DelayedQueue.Deaths.ExecuteAt` |
+
+A divergence that is gone fails the test as well: six of these also report gate lines `where the
+port no longer diverges` (17 such lines for the first melee change, 11 for the roll in `arsenal`).

@@ -19,6 +19,8 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/plugin/physics2d"
 	physics2dcomp "github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	"github.com/vmihailenco/msgpack/v5"
@@ -28,10 +30,13 @@ import (
 	gametypes "github.com/argus-labs/rampage/pkg/datadef/types"
 	"github.com/argus-labs/rampage/pkg/iscqueue"
 	abilitysystem "github.com/argus-labs/rampage/shards/gameplay/internal/abilities/systems"
+	combatmovequery "github.com/argus-labs/rampage/shards/gameplay/internal/combatmove/query"
+	bosscomp "github.com/argus-labs/rampage/shards/gameplay/internal/boss/components"
 	enemysystem "github.com/argus-labs/rampage/shards/gameplay/internal/enemies/systems"
 	"github.com/argus-labs/rampage/shards/gameplay/internal/gamedata"
 	"github.com/argus-labs/rampage/shards/gameplay/internal/gameplaytest"
 	playersystem "github.com/argus-labs/rampage/shards/gameplay/internal/player/systems"
+	swarmsystem "github.com/argus-labs/rampage/shards/gameplay/internal/swarm/systems"
 	gamesystem "github.com/argus-labs/rampage/shards/gameplay/system"
 )
 
@@ -111,7 +116,7 @@ func TestCombatTrace(t *testing.T) {
 }
 
 // combatTraceFormat names the trace's format; the oracle refuses any other.
-const combatTraceFormat = "rampage-combat-trace/2"
+const combatTraceFormat = "rampage-combat-trace/3"
 
 // combatSystems are the systems the combat port covers, by the name Cardinal registers them under
 // ("%T"), in tick order. The recorder fails if one is missing or they run in another order.
@@ -157,13 +162,13 @@ var (
 		"playertag", "enemytag", "boss_metadata", "construct", "health",
 		"dot", "buff", "ability_instance", "ability_runtime", "aoe",
 		"game_phase_state", "debug_flags", "active_contacts", "DelayedEvents", "ContactDamageCooldowns",
-		"queue_health_intent", "queue_melee_contact_interval", "buff_clock",
+		"queue_health_intent", "queue_melee_contact_interval", "buff_clock", "melee_strike_history",
 	}
 	combatCarried = []string{
 		"transform_2d", "velocity_2d", "altitude", "spawn_serial",
 		"combat_stats", "stunned", "rend_mark", "invulnerable", "stack_state", "dot_entity_list", "buff_list",
 		"last_hit", "combat_metric", "downed_state", "dash_state", "level_up_mode", "player_wildcards", "level",
-		"enemy_stats", "enemy_room_bound", "mob_ability_state", "melee_strike_history", "visual_pet_state",
+		"enemy_stats", "enemy_room_bound", "mob_ability_state", "visual_pet_state",
 		"activation_hits", "pet_tag", "bot_tag", "manual_melee_strike",
 	}
 )
@@ -176,7 +181,7 @@ var combatSystemEvents = []string{
 	"remove_dot_system_event", "add_dot_system_event", "enemy_death_system", "boss_death_system",
 	"damage_applied_system_event", "projectile_damage_resolved_system_event",
 	"health_update_request_system_event", "player_downed_system",
-	"apply_status_effect_request_system_event",
+	"apply_status_effect_request_system_event", "melee_contact_resolved",
 }
 
 // combatRuns are the runs the recorder can play: every run of the differential trace, and one of its
@@ -184,6 +189,8 @@ var combatSystemEvents = []string{
 func combatRuns() map[string]traceRun {
 	runs := traceRuns()
 	runs["combat-commands"] = traceRun{ticks: combatCommandsTicks, play: playCombatCommands}
+	runs["dungeon"] = traceRun{ticks: dungeonTicks, play: playDungeon}
+	runs["arsenal"] = traceRun{ticks: arsenalTicks, play: playArsenal}
 
 	return runs
 }
@@ -273,11 +280,35 @@ type combatDerived struct {
 	TowerMode       bool // gamesystem.IsTowerMode
 	DebugCommands   bool // gamesystem.EnableDebugCommands
 	ImmortalPlayers bool // gamesystem.ImmortalPlayers
+	ManualCombat    bool // combatmovequery.Enabled: the Combat Dungeon, where players attack by hand
 }
 
 const (
 	derivedComponent        = "~derived"
 	derivedEntity    uint32 = math.MaxUint32
+)
+
+// bossDerived is what Rampage's own predicate says of a boss when the boundary state is read: whether
+// its death now would be the round's featured encounter (swarmsystem.IsFeaturedBossDeath), which
+// CombatMetricTrackingSystem asks when a boss dies. It is recorded as the component
+// bossDerivedComponent of the boss.
+type bossDerived struct {
+	Featured bool
+}
+
+const bossDerivedComponent = "~boss"
+
+// bodyDerived is the one fact combat reads from an enemy's physics body: the radius of its first
+// shape, which the melee system adds to a swing's reach (gamesystem.EnemyBodyRadius). 0 is a body
+// with no such shape, for which Rampage takes its default radius. It is recorded as the component
+// bodyDerivedComponent of the enemy.
+type bodyDerived struct {
+	Radius float64
+}
+
+const (
+	bodyDerivedComponent = "~body"
+	bodyComponent        = "physics_body_2d"
 )
 
 // entityState is one recorded entity: the incarnation that holds its ID, and its boundary components
@@ -319,6 +350,12 @@ type combatRecorder struct {
 	sent     int             // events dispatched so far this tick, of every kind
 	cmds     string
 
+	// The physics queries the system being run has made so far, when it is a combat system.
+	querying bool
+	queries  []string
+
+	bodies map[string]string // a physics body's bytes -> its derived component
+
 	stats map[string]int
 }
 
@@ -351,7 +388,7 @@ func newCombatRecorder(t *testing.T, gw *gameWorld, out, run string, ticks uint6
 		t: t, gw: gw, file: f, zip: zip, prodClock: clock == "prod",
 		combat: map[string]int{}, boundary: map[string]bool{}, anchor: map[string]bool{}, wanted: map[string]bool{},
 		live: map[uint32]uint64{}, prev: map[uint32]entityState{}, model: map[uint32]entityState{},
-		stats: map[string]int{},
+		stats: map[string]int{}, bodies: map[string]string{},
 	}
 
 	for i, name := range combatSystems {
@@ -378,6 +415,10 @@ func newCombatRecorder(t *testing.T, gw *gameWorld, out, run string, ticks uint6
 		jsonOf(combatSystems), jsonOf(combatAnchors), jsonOf(combatCarried), jsonOf(combatSystemEvents), r.static())
 	r.writeLine(header)
 	r.install()
+
+	physics2d.QueryObserver = r.onQuery
+
+	t.Cleanup(func() { physics2d.QueryObserver = nil })
 
 	return r
 }
@@ -449,6 +490,74 @@ func (r *combatRecorder) close() {
 	for _, k := range keys {
 		r.t.Logf("combat trace: %s = %d", k, r.stats[k])
 	}
+
+	// Every run moves players and enemies through physics. No query at all means the test was built
+	// against the stock physics plugin, which reports none, and the trace would say combat asked
+	// physics nothing.
+	if r.stats[allQueries] == 0 {
+		r.t.Fatalf("combat trace: physics reported no query: build with -modfile against the patched " +
+			"plugin (see the README)")
+	}
+}
+
+const allQueries = "physics queries of all systems"
+
+// onQuery receives every physics query and its result from the overlaid physics2d plugin. The ones a
+// combat system makes are recorded in its segment, in the order it made them: the port is given the
+// same answers to the same questions.
+func (r *combatRecorder) onQuery(kind string, req, res any) {
+	r.stats[allQueries]++
+
+	if !r.querying {
+		return
+	}
+
+	num := func(f float64) string {
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			r.t.Fatalf("combat trace: a physics query holds %v", f)
+		}
+
+		return strconv.FormatFloat(f, 'g', -1, 64)
+	}
+	vec := func(v physics2dcomp.Vec2) string { return "[" + num(v.X) + "," + num(v.Y) + "]" }
+	filter := func(f *physics2d.Filter) string {
+		if f == nil {
+			return "null"
+		}
+
+		return fmt.Sprintf(`{"category":%d,"mask":%d,"sensors":%t}`, f.CategoryBits, f.MaskBits, f.IncludeSensors)
+	}
+
+	var q string
+
+	switch req := req.(type) {
+	case physics2d.AABBOverlapRequest:
+		out, _ := res.(physics2d.AABBOverlapResult)
+		hits := make([]string, 0, len(out.Hits))
+
+		for _, hit := range out.Hits {
+			hits = append(hits, fmt.Sprintf("[%d,%d]", hit.Entity, hit.ShapeIndex))
+		}
+
+		q = fmt.Sprintf(`{"min":%s,"max":%s,"filter":%s},{"hits":[%s]}`,
+			vec(req.Min), vec(req.Max), filter(req.Filter), strings.Join(hits, ","))
+	case physics2d.CircleSweepRequest:
+		out, _ := res.(physics2d.CircleSweepResult)
+		q = fmt.Sprintf(`{"start":%s,"end":%s,"radius":%s,"max_fraction":%s,"filter":%s},`+
+			`{"hit":%t,"entity":%d,"shape":%d,"point":%s,"normal":%s,"fraction":%s}`,
+			vec(req.Start), vec(req.End), num(req.Radius), num(req.MaxFraction), filter(req.Filter),
+			out.Hit, out.Entity, out.ShapeIndex, vec(out.Point), vec(out.Normal), num(out.Fraction))
+	case physics2d.RaycastRequest:
+		out, _ := res.(physics2d.RaycastResult)
+		q = fmt.Sprintf(`{"origin":%s,"end":%s,"filter":%s},`+
+			`{"hit":%t,"entity":%d,"shape":%d,"point":%s,"normal":%s,"fraction":%s}`,
+			vec(req.Origin), vec(req.End), filter(req.Filter),
+			out.Hit, out.Entity, out.ShapeIndex, vec(out.Point), vec(out.Normal), num(out.Fraction))
+	default:
+		r.t.Fatalf("combat trace: physics reported a query of type %T", req)
+	}
+
+	r.queries = append(r.queries, fmt.Sprintf(`[%q,%s]`, kind, q))
 }
 
 // unexported returns a settable view of struct v's unexported field name.
@@ -573,11 +682,24 @@ func (r *combatRecorder) snapshot() map[uint32]entityState {
 		}
 
 		comps := make(map[string]string, len(e.GetComponents()))
+		body := ""
 
 		for i, c := range e.GetComponents() {
 			if r.boundary[names[c]] {
 				comps[names[c]] = string(e.GetPayloads()[i])
 			}
+
+			if names[c] == bodyComponent {
+				body = string(e.GetPayloads()[i])
+			}
+		}
+
+		if _, enemy := comps["enemytag"]; enemy && body != "" {
+			comps[bodyDerivedComponent] = r.bodyDerived(e.GetId(), body)
+		}
+
+		if meta, ok := comps["boss_metadata"]; ok {
+			comps[bossDerivedComponent] = r.bossDerived(e.GetId(), meta)
 		}
 
 		gen, ok := r.live[e.GetId()]
@@ -595,6 +717,7 @@ func (r *combatRecorder) snapshot() map[uint32]entityState {
 			TowerMode:       gamesystem.IsTowerMode(phase),
 			DebugCommands:   gamesystem.EnableDebugCommands,
 			ImmortalPlayers: gamesystem.ImmortalPlayers,
+			ManualCombat:    combatmovequery.Enabled(r.gw.World),
 		})
 		if err != nil {
 			r.t.Fatalf("combat trace: encode the derived facts: %v", err)
@@ -604,6 +727,49 @@ func (r *combatRecorder) snapshot() map[uint32]entityState {
 	}
 
 	return out
+}
+
+// bodyDerived is the derived component for a physics body. Bodies of one mob type are the same
+// bytes, so the answers are kept.
+func (r *combatRecorder) bodyDerived(id uint32, payload string) string {
+	if derived, ok := r.bodies[payload]; ok {
+		return derived
+	}
+
+	var body physics2dcomp.PhysicsBody2D
+	if err := msgpack.Unmarshal([]byte(payload), &body); err != nil {
+		r.t.Fatalf("combat trace: decode the physics body of enemy %d: %v", id, err)
+	}
+
+	var out bodyDerived
+	if body.Shapes.Len() > 0 {
+		out.Radius = body.Shapes.At(0).Radius
+	}
+
+	derived, err := msgpack.Marshal(out)
+	if err != nil {
+		r.t.Fatalf("combat trace: encode the derived facts of enemy %d: %v", id, err)
+	}
+
+	r.bodies[payload] = string(derived)
+
+	return string(derived)
+}
+
+func (r *combatRecorder) bossDerived(id uint32, payload string) string {
+	var meta bosscomp.BossMetadata
+	if err := msgpack.Unmarshal([]byte(payload), &meta); err != nil {
+		r.t.Fatalf("combat trace: decode the metadata of boss %d: %v", id, err)
+	}
+
+	derived, err := msgpack.Marshal(bossDerived{
+		Featured: swarmsystem.IsFeaturedBossDeath(r.gw.World, meta.BossID, cardinal.EntityID(id)),
+	})
+	if err != nil {
+		r.t.Fatalf("combat trace: encode the derived facts of boss %d: %v", id, err)
+	}
+
+	return string(derived)
 }
 
 // diff writes the ops that turn from into to, entities by ID and components by name, and applies
@@ -728,7 +894,11 @@ func (r *combatRecorder) around(name string, slot int, orig func()) {
 	before := r.snapshot()
 	r.closeGap(slot, before)
 
+	r.querying, r.queries = true, nil
+
 	orig()
+
+	r.querying = false
 	r.trackLife()
 
 	after := r.snapshot()
@@ -752,11 +922,15 @@ func (r *combatRecorder) around(name string, slot int, orig func()) {
 	}
 
 	sendsAfter := r.pendingSends()
-	if state == "" && len(evs) == 0 && sendsAfter == sendsBefore {
+	if state == "" && len(evs) == 0 && sendsAfter == sendsBefore && len(r.queries) == 0 {
 		return
 	}
 
 	seg := fmt.Sprintf(`{"p":%d`, slot)
+	if len(r.queries) > 0 {
+		seg += `,"q":[` + strings.Join(r.queries, ",") + `]`
+		r.stats["physics queries of combat systems"] += len(r.queries)
+	}
 	if state != "" {
 		seg += `,"st":[` + state + `]`
 	}

@@ -11,7 +11,7 @@ import (
 )
 
 // traceFormat is the only trace format this oracle reads. The recorder writes it in its header.
-const traceFormat = "rampage-combat-trace/2"
+const traceFormat = "rampage-combat-trace/3"
 
 // traceHeader is the first line of a trace.
 type traceHeader struct {
@@ -38,9 +38,11 @@ type traceTick struct {
 
 // traceSeg is what one combat system did (P is its index in the header's Systems), or what the
 // systems outside combat did between two combat systems (G is the index of the one that runs next).
+// Q are the physics queries a combat system made, in order, each with the answer it got.
 type traceSeg struct {
 	P   *int     `json:"p"`
 	G   *int     `json:"g"`
+	Q   [][]any  `json:"q"`
 	St  [][]any  `json:"st"`
 	Se  [][]any  `json:"se"`
 	Ev  [][]any  `json:"ev"`
