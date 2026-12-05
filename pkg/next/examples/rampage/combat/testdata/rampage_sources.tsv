@@ -1,6 +1,6 @@
 # Non-test source files of Rampage's shards/gameplay/internal/abilities/systems at Rampage SHA
-# 5a9f898809d6f17e810495dc699f6ea6438fa2e6, and whether this example ports each one: the 21 files
-# the combat port covers are "ported", the other 47 are "M12b". Columns: file, status.
+# 5a9f898809d6f17e810495dc699f6ea6438fa2e6, and whether this example ports each one: the 22 files
+# the combat port covers are "ported", the other 46 are "M12b". Columns: file, status.
 ability_acquisition.go	M12b
 ability_cast.go	M12b
 ability_cooldown_system.go	ported
@@ -63,7 +63,7 @@ spawn_vfx_hook_system.go	M12b
 spawn_wall_segment_hook_system.go	M12b
 stack_expiry_system.go	ported
 stack_hook_system.go	ported
-stat_scaling.go	M12b
+stat_scaling.go	ported
 status_effects.go	M12b
 stun_expiry_system.go	ported
 tower_attachment_stacking.go	M12b

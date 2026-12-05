@@ -22,7 +22,7 @@ const (
 	rampageTestFiles   = 100
 	rampageTestFuncs   = 385
 	rampageSourceFiles = 68
-	portedSourceFiles  = 21
+	portedSourceFiles  = 22
 )
 
 // Statuses of a manifest row.

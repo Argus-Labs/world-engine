@@ -10,7 +10,9 @@ import (
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/detmath"
 )
 
-// Stat-scaling baselines mirrored from Rampage's stat_scaling.go.
+// The stat baselines of Rampage's hook_utils.go: the Power, and the offensive or supportive potency,
+// at which a hook deals exactly what it authors. An owner above the baseline adds the hook's stat
+// term in proportion; one at or below it adds nothing.
 const (
 	PowerForBaseDamage   float32 = 500
 	PotencyForBaseEffect float32 = 500
