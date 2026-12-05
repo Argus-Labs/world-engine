@@ -1,0 +1,304 @@
+# isc: why a message is applied exactly once
+
+This file is the argument the package is built on. It was written before the code, and the
+tests in this directory are named after its sections. If you change the link, change the
+argument first.
+
+## 1. The claim
+
+A message a system posts with `Post[T].To(addr, v)` in a tick that becomes durable is applied by
+the shard at `addr` **exactly once, and in the order its sender posted it to that shard**,
+whatever crashes on either side and however often the broker restarts. "Applied" means one of:
+
+- the receiver's system ran the command, in one committed tick, and that tick is in the
+  receiver's surviving history; or
+- the message could not be given to a system (unknown type, undecodable body, sender not
+  allowed, a tick that panicked) and was dead-lettered; it is then never offered to a system
+  again.
+
+The claim holds under five assumptions. Each is checked against the code or the broker in
+section 7, and each names what breaks without it.
+
+| | Assumption |
+|---|---|
+| A1 | The journal runs under `SyncBatch`, and a recovery runs the build that wrote the log. |
+| A2 | One process at a time runs a given shard address. |
+| A3 | The broker keeps what it acknowledged: a PubAck'ed message stays in its stream until the stream's consumer acknowledges it. |
+| A4 | `history` is the same for every recovery of one journal, different for a journal started from nothing, and never zero. |
+| A5 | Both shards declare the message type under the same wire name, with field numbers that agree. |
+
+## 2. The pieces
+
+**Identity.** A message is `(sender address, history, tick, seq)`: the shard that posted it, the
+life of that shard's journal, and the core's `OutboxID`. Its broker ID, sent as `Nats-Msg-Id`,
+is `<address>/<history>/<tick>/<seq>`.
+
+**Stream.** Every shard has one JetStream stream, its inbox: `ISC_<project>_<shard>`, subjects
+`<to>.inbox.>`, file storage, **work-queue retention**, discard-new, no age limit. A sender
+publishes to `<to>.inbox.<from>`, so the sender is in the subject, where a NATS permission can
+pin it (`*.*.inbox.<own address>`), exactly as `pkg/micro` does for today's commands. Work-queue
+retention means the stream holds precisely the messages its one consumer has not acknowledged.
+
+**Sender.** The link keeps, per destination, a queue of the outbox's messages in ID order and
+one publisher that sends the head, waits for the PubAck, and only then takes the next. It never
+skips. When the PubAck arrives the link admits an `OutboxAck`.
+
+**Receiver.** The link reads the stream through a *session*: it deletes the consumer named
+`inbox`, creates it again and pulls. A work-queue consumer always starts at the oldest message
+left, so a session starts at the oldest unacknowledged message and reads forward in stream order.
+The link checks every delivery (`NumDelivered == 1`, consumer sequence one above the last); a
+delivery that fails the check, a pull error or a reconnect ends the session and starts another.
+Messages go to the tick loop through one FIFO queue, tagged with their session; the tick loop
+drops a message whose session is over unless it already admitted it.
+
+**Applied record.** `isc.Module()` adds to the game: the singleton `Inbox` (per shard, so a reset
+of the run keeps it), which maps `<sender address>/<history>` to the ID of the last message
+taken from that sender; the External signal `Arrived{Sender, History, ID}`; and one system that
+raises the mark to the signal's ID. The link admits `Arrived` in the same tick as the command.
+The link keeps a copy of the marks in memory, read from state in `Recovered` and raised in
+`Committed`, and decides with it: a message whose ID is not above its sender's mark is a
+duplicate and is not admitted.
+
+**Broker acknowledgement.** The link acknowledges a delivery to the broker only after
+`Durable(through)` has covered the tick that settled it.
+
+## 3. What the journal gives (read from its source, not only its docs)
+
+- **J1.** `Driver.Durable() == N` only when every log entry about ticks up to N that existed at
+  the call is synced: `advanceDurable` moves the mark to a tick when the entries appended before
+  the *next* record are synced, and to the last committed tick only when everything appended is.
+  A tick that aborted once has its abort marker appended before it commits, so the marker is
+  covered. A recovery therefore reaches every tick up to N with the outcome the live run had: it
+  replays a logged abort without running the attempt, and reruns the last record with the same
+  inputs.
+- **J2.** A tick is all or nothing in a recovered state: its inputs are one record. A command,
+  the `Arrived` signal beside it and an `OutboxAck` in the same `Admit` are in the same record.
+- **J3.** A tick whose first attempt panics is run again without its commands; External signals
+  and `OutboxAck`s stay (`engine.strip` removes only registered commands). A tick whose second
+  attempt panics commits nothing, so it posts nothing and takes no ID.
+- **J4.** A recovered state is the live state at some tick T, with T at least the last value
+  `Durable` returned. Ticks above T are gone whole.
+
+## 4. Invariants
+
+**S1. Nothing is published before its tick is durable.** A message enters a publisher's queue
+only in `Durable(through)` with `through >= its tick`, or in `Recovered` when its tick is at most
+`durable`.
+
+**S2. A broker ID names one content, for ever.** By S1 only messages of durable ticks get a
+broker ID outside the process. By J1 a durable tick is never run again with another outcome, and
+by A4 the history number is not reused. A tick that was lost was never published.
+
+**S3. In a destination's stream, a sender's messages first appear in ID order, with no gap.**
+Let `m1 < m2 < ...` be the messages one sender life posted to one destination. Claim: when the
+broker first accepts `mk`, it has already accepted every `mj` with `j < k`.
+*Proof.* A publisher sends `mk` only when it is the head of the destination's queue. The queue
+is built in `Recovered` from every message in the outboxes, in ID order, and grows only at its
+tail with later IDs (`ChangeSet.Outbox` is in ID order, and `Durable` releases in ID order). So
+each `mj` below `mk` either was ahead of `mk` in this queue, and left it only on its PubAck; or
+was not in the outboxes when this process started, which means an `OutboxAck` for it had
+committed, and the link admits an `OutboxAck` only after the PubAck (in this process or an
+earlier one, by induction). ∎
+A repeat of a message (a republish after a crash, once the broker's duplicate window has passed)
+can sit anywhere after its first appearance.
+
+**R1. The tick loop is offered the stream's messages in stream order, and none is passed over
+while it is still in the stream.** Within a session this is the check on every delivery. A new
+session starts again at the oldest message left in the stream; everything an older session
+queued and the tick loop had not admitted is dropped, and comes again. The queue to the tick
+loop is FIFO, and `Admit` leaves what it does not take in place.
+
+**R2. A message and its mark commit together.** Command and `Arrived` are inputs of one tick
+(J2), and the mark is state: it is in the digest, in snapshots and in a replay. A retried tick
+keeps the signal and loses the command (J3): the mark moves and the message is not applied.
+
+**R3. The broker is told only about durable ticks.** A delivery is acknowledged after
+`Durable(through)` covers the tick whose `Committed` settled it: the tick that took the message,
+or, for a duplicate, a tick no earlier than the one that set the mark it was compared with.
+
+### Exactly once, from the invariants
+
+*At most once.* A message is taken only when its ID is above its sender's mark, and taking it
+raises the mark to its ID in the same tick (R2). The system only ever raises a mark. So within
+one history of the receiver's state a message is taken at most once. A crash can only cut
+ticks off the end of that history (J4), and a tick that is cut off takes its mark with it.
+
+*In order, and nothing skipped.* Suppose the link is offered `mk` from a sender, above the mark.
+By S3 the first appearance of every `mj < mk` is before this one in the stream. Each of those
+either has left the stream, which by R3 happens only after a tick that settled it became
+durable, or is still in it, and then by R1 was offered before `mk` in this same session. Offered
+means: found a duplicate, or admitted with its signal in a tick no later than `mk`'s. Either way
+the mark is at least `mj` when `mk` is admitted. So the mark is exactly `m(k-1)` when `mk` is
+taken: marks advance one message at a time, in posting order.
+
+*At least once.* A message of a durable tick stays in the sender's outbox until an `OutboxAck`
+commits, the publisher retries until the broker accepts it, the stream keeps it until the
+receiver acknowledges it (A3), and the receiver acknowledges it only after a durable tick
+settled it (R3). If the tick that took it is lost, the mark is lost with it (R2) and the message
+is still in the stream.
+
+The dedupe **does** assume in-order delivery per sender: a mark is a high-water mark, and a
+message arriving after a later one from the same sender would be dropped. Three things enforce
+the order, and each is needed: the one-at-a-time publisher (S3), the broker's sequence (stream
+order is acceptance order), and the checked session (R1). A durable consumer used the ordinary
+way is **not** enough: it redelivers an unacknowledged message after `AckWait`, behind newer
+ones, and a receiver that had restarted in between would take the newer one first and then drop
+the older as a duplicate.
+
+## 5. The crash windows
+
+**W1. Sender crashes before the publish.**
+The tick that posted `m` either survives the crash or does not (J4). If it does not, `m` never
+existed in the surviving history and, by S1, never left the process. If it does, `m` is in the
+recovered outboxes: a message leaves an outbox only through an `OutboxAck`, and the link had
+admitted none because it had no PubAck. `Recovered` queues it, the publisher sends it, and
+section 4 applies. *Tests: `TestSenderCrashBeforePublish`, both crash kinds.*
+
+**W2. Sender crashes after the publish, before the tick with the `OutboxAck` is durable.**
+The broker has `m`. In the recovered state `m` is still in the outbox (the acknowledging tick was
+lost, or was never admitted), so the new process publishes it again under the same broker ID
+with the same bytes (S2). Inside the broker's duplicate window the broker answers
+`duplicate` and stores nothing. Outside it the stream holds a repeat; the receiver has taken the
+first, its mark is at or above `m`, and the repeat is dropped at `Admit` and acknowledged once
+that is durable. If instead the acknowledging tick survived the crash, `m` is gone from the
+outbox and nothing is sent again, which is right because the PubAck had arrived.
+*Tests: `TestSenderCrashAfterPublish`, `TestRepublishOutsideTheDuplicateWindow`.*
+
+**W3. Receiver crashes before the applying tick is durable.**
+Tick N took `m`. The link has not acknowledged the delivery (R3). If N is lost, the recovered
+state has neither `m`'s effects nor its mark (R2), the message is still in the stream, the next
+session delivers it, and it is taken once in the history that survives. If N survived (the
+process died, the operating system kept the log), effects and mark are both there and the
+redelivery is a duplicate. *Tests: `TestReceiverCrashBeforeDurable`, both crash kinds.*
+
+**W4. Receiver crashes after the tick is durable, before the broker acknowledgement.**
+Effects and mark are durable, the message is still in the stream. It is redelivered and found
+below the mark. This does not depend on the broker's duplicate window, which is about
+publishes, nor on where recovery starts: the mark is in every snapshot taken after tick N, and
+a replay from an earlier snapshot rebuilds it from the logged signal.
+*Tests: `TestReceiverCrashAfterDurableBeforeAck`, with recovery from a later snapshot and with
+the duplicate window expired.*
+
+**W5. The broker restarts.**
+*Stopped cleanly or killed.* The stream, the PubAck'ed messages in it, the consumer and the
+duplicate window survive (measured on nats-server 2.15: 2,000 of 2,000 PubAck'ed messages
+present after SIGKILL). What was in flight is lost and each loss is one of the cases above:
+a lost PubAck makes the publisher send the same message again (W2 without the crash); a lost
+delivery ends the session, and the next starts at the oldest unacknowledged message (R1); a lost
+acknowledgement leaves the message in the stream, to be redelivered and found a duplicate.
+*The broker loses acknowledged data* (machine crash under the default two-minute fsync interval
+on one node; a wiped store). This breaks A3 and the claim: a PubAck'ed message that is gone is
+lost, because its sender has already forgotten it. It is never duplicated and never reordered:
+marks stay valid and later messages flow. Deployments that need the claim across a broker
+machine crash run JetStream with `sync_interval: always` or three replicas.
+*Test: `TestBrokerRestart`.*
+
+**W6. A tick that takes inbound messages panics.**
+The journal runs it again without its commands (J3). Every `Arrived` signal stays, so every
+mark moves; every inbound command of that tick is answered `internal` with `ErrTickAborted`.
+The link dead-letters each of them with reason `tick aborted`: the one that caused the panic and
+the innocent ones beside it, because the journal cannot tell them apart and neither can the
+link. None is redelivered, ever. If the retry panics as well the shard halts, nothing commits,
+and the messages stay in the stream for the next start. The acknowledgements admitted with that
+tick removed nothing either: their messages are still in the outbox, and the next start
+publishes them again (W2). *Test: `TestPoisonMessage`.*
+
+**W7. The link itself loses its place** (reconnect, pull error, a redelivery after `AckWait`).
+It starts a new session. Deliveries of the old one that were not admitted are dropped and come
+again from the stream; acknowledgements addressed to the old consumer go nowhere, which is safe,
+and the messages they were for come again and are found duplicates.
+*Tests: `TestReaderStartsOverWhenItsConsumerIsDeleted`, `TestRedeliveryMakesTheReaderStartOver`,
+`TestStaleDeliveriesAreDropped`.*
+
+**W8. A run is reset.** The outboxes and `Inbox` are per shard: a reset touches neither.
+*Test: `TestResetKeepsTheMarks`.*
+
+**W9. A journal is started from nothing.**
+*The sender's.* It has a new history number (A4), so its IDs, which start again at tick 1, are
+under marks of their own.
+*The receiver's.* Its marks are empty. It takes what is still in its stream, in order. A
+message its former life took but had not acknowledged is taken again; the state that first took
+it no longer exists.
+*Tests: `TestNewJournalOfTheSender`, which also shows what a reused history number costs, and
+`TestNewJournalOfTheReceiver`.*
+
+**All of them at once.** `TestRandomCrashes` drives two shards that both post through a seeded
+schedule of ticks, withheld syncs, pauses, crashes of either kind on either side and broker
+restarts, and checks the claim at the end; `TestRandomReceiverCrashes` does the same with only
+the receiver crashing. `ISC_SEEDS` sets how many seeds they run.
+
+## 6. What happens to a message that cannot be applied
+
+| Case | Found | Mark moves | Dead letter published |
+|---|---|---|---|
+| Envelope does not decode; subject's sender is not the envelope's; not addressed to this shard | reader | no (no trustworthy sender or ID) | before the acknowledgement |
+| Receiver has no such type; type is not a command; command does not accept `Shards`; body does not decode | reader | yes, signal alone | **before** the signal is admitted |
+| Tick aborted (W6); core answered `unhandled`, `forbidden` or `unknown` | `Committed` | yes, it already has | after the tick; broker ack waits for it |
+| A posted message's address is not `<project>.<shard>` | sender | n/a | to the sender's own dead-letter stream, then `OutboxAck` |
+
+Dead letters go to `ISC_DEAD_<project>_<shard>` on `<to>.dead.<from>`, with the original bytes
+and headers naming the reason. The order "publish the dead letter, then move the mark" in the
+second row is what makes that row lossless: once the mark has moved, a redelivery is a
+duplicate and is dropped without a second look. The third row cannot have that order, since
+the mark moves inside the tick that reveals the problem: a crash between that tick becoming
+durable and the dead letter's PubAck loses the dead letter (the journal's record of the tick
+still holds the inputs). The duplicate check runs before validation, so a redelivered dead
+letter is not published twice.
+*Tests: `TestDeadLetters`, `TestPoisonMessage`, `TestPoisonMessageIsNotRedeliveredForEver`,
+`TestInboundRepliesThatAreNotOK`, `TestUnroutableAddress`.*
+
+A reply to an inbound command goes nowhere in v1. A reply that is not `ok` is logged and counted.
+
+## 7. The assumptions, checked, and the holes found
+
+**A1, the ID-stability argument in the brief.** It holds under `SyncBatch` for one build (J1,
+J3, and the fact that a halted tick takes no ID). Holes:
+
+1. *`SyncNone`.* The watermark is then "written", not "synced". A machine crash can lose a tick
+   below it after the link published its messages (the same ID can then name other content) or
+   after the link acknowledged a delivery (the message is lost). `SyncNone` gives exactly-once
+   across process crashes only.
+2. *Another build.* The journal replays records written under another schema or config hash
+   without checking digests (`Recovery.Unverified`). A durable, published tick can then be run
+   again by code that posts something else under the same ID. `Options.Strict` on the journal
+   closes it.
+3. *A panic that does not repeat.* The watermark can cover a tick that committed at its first
+   attempt and whose outcome is in no record yet; recovery reruns it. If that rerun panics where
+   the live run did not, the tick is retried without commands and may post differently. The
+   journal assumes determinism here and so does the link.
+
+**A2.** Two processes on one address would both publish from the same outbox (harmless: same
+IDs, same order) and both read the inbox, each deleting the other's consumer. Nothing in the
+link prevents it. The journal's file storage does, for two processes on one directory: it takes
+an exclusive lock (`journal.ErrLocked`). Two processes with one address and two directories are
+two journals, and A4 makes them two senders; they would still fight over one inbox.
+
+**A3.** See W5. Also: the inbox stream must never drop a message for a limit, so it has no age
+limit and discards *new* messages when a size limit is set; the publisher then retries, and the
+message waits in the outbox, which is where back-pressure belongs.
+
+**A4.** `history` is a random non-zero number the host draws when it starts a journal from
+nothing, keeps beside the journal and passes unchanged on every later start; the host refuses to
+start an existing journal whose history is missing. It is not derived from the genesis time:
+`ShardOptions.Genesis` defaults to the Unix epoch, the journal then records genesis 0, and every
+journal would share history 0, so that after a wipe the new life's IDs would fall under the old
+marks and receivers would drop them silently. `Recovered` refuses `history == 0` (`ErrHistory`)
+for that reason. What the link cannot check is that the number is new for a new journal: two
+lives of one address that are given the same number are one sender to every receiver.
+
+**A5.** The envelope names the type by wire name, `<module>.<TypeName>`, so both shards must
+declare the type in a module of the same name: `Outbox[T]` on one, `Command[T](From(Shards))` on
+the other. One shard cannot declare one Go type as both, so a two-way exchange uses one type per
+direction. Field numbers come from each shard's own lock; the body is decoded by protobuf rules
+(unknown fields skipped, missing fields zero), so adding fields is compatible and a field
+numbered differently on the two sides is not detected. The envelope carries the sender's epoch
+and schema hash; they are logged with every dead letter.
+
+## 8. Limits
+
+- One message in flight per destination: throughput to one shard is one PubAck round trip per
+  message, about twenty thousand messages a second through a broker in the same process
+  (`BenchmarkThroughput`). A destination that cannot be reached holds up only its own queue.
+- `Inbox` keeps one mark per sender and history, for ever.
+- A poison tick dead-letters every inbound message admitted in it (W6).
+- The outbox is unbounded; the link reports its depth and the age of its oldest message.
