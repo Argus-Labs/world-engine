@@ -1,6 +1,9 @@
 package cardinal_test
 
 import (
+	"log/slog"
+	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -250,4 +253,239 @@ func BenchmarkSteadyStateTick(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+// allocBag is a row that holds a List and a Map, each long enough to be a tree.
+type allocBag struct {
+	Round uint64
+	Items cardinal.List[allocHit]
+	Named cardinal.Map[string, cardinal.List[int32]]
+}
+
+// allocSwap gives every bag one of two prebuilt values each tick. The two hold the same contents in
+// storage built apart, so the commit has to walk both to compare them and walk one to hash it.
+type allocSwap struct {
+	Variants [2]allocBag
+
+	Bags cardinal.Write[allocBag]
+}
+
+func (s allocSwap) Run(tick cardinal.Tick) {
+	next := s.Variants[tick.Number%2]
+	for e := range s.Bags.All() {
+		row := s.Bags.Mut(e)
+		row.Items, row.Named = next.Items, next.Named
+		row.Round = uint64(tick.Number) / 4
+	}
+}
+
+func allocVariant() allocBag {
+	var bag allocBag
+
+	for i := range 1100 {
+		bag.Items.Append(allocHit{Target: cardinal.Entity(i), Amount: int32(i)})
+	}
+
+	for i := range 300 {
+		bag.Named.Set(string(rune('a'+i%26))+string(rune('a'+i/26)), cardinal.ListOf(int32(i), int32(-i)))
+	}
+
+	return bag
+}
+
+// TestCollectionRowsDoNotAllocate: comparing and hashing rows that hold Lists and Maps allocates
+// nothing, whether or not the two values share storage.
+func TestCollectionRowsDoNotAllocate(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector changes what escapes to the heap")
+	}
+
+	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("bags",
+		cardinal.Component[allocBag](),
+		cardinal.System(allocSwap{Variants: [2]allocBag{allocVariant(), allocVariant()}}),
+	))
+	require.NoError(t, err)
+
+	for range 16 {
+		_, err = shard.Spawn("", allocVariant())
+		require.NoError(t, err)
+	}
+
+	changed := 0
+	tick := func() {
+		res, tickErr := shard.Tick(cardinal.TickInput{})
+		if tickErr != nil {
+			t.Fatal(tickErr)
+		}
+
+		for _, change := range res.Changes.Tables {
+			changed += len(change.Updated)
+		}
+	}
+
+	for range 8 {
+		tick()
+	}
+
+	changed = 0
+
+	require.Zero(t, testing.AllocsPerRun(200, tick))
+	// AllocsPerRun calls tick 201 times. Round moves every fourth tick, so a quarter of the ticks
+	// report every bag; in the rest the Lists and Maps only changed storage, which is no change.
+	require.Equal(t, 16*50, changed)
+	require.Equal(t, shard.Digest(), shard.RecomputeDigest())
+}
+
+// allocNest marks the entities that keep a brood of children.
+type allocNest struct{ Laid uint64 }
+
+// allocEgg is the row a nest's child holds, and its own child too.
+type allocEgg struct{ Laid uint64 }
+
+type allocJob struct {
+	Nest cardinal.Entity
+	Eggs uint32
+}
+
+type allocTally struct {
+	Removed, Jobs, Eggs uint64
+}
+
+const (
+	allocNests   = 50
+	allocVisitor = cardinal.Identity("p:visitor")
+)
+
+// allocBrood works every relation handle: for each nest it walks the children through Of and
+// through Children, destroys the eggs laid two ticks ago with the chick under each, lays two more
+// with a chick each, and queues a job. It also keeps one owner whose only entity comes and goes
+// every tick, so that owner's list is created and dropped each time.
+type allocBrood struct {
+	Nests cardinal.Write[allocNest]
+	Eggs  cardinal.Write[allocEgg]
+	Jobs  cardinal.Push[allocJob]
+	World cardinal.Entities
+	Log   cardinal.Log
+}
+
+func (s allocBrood) Run(tick cardinal.Tick) {
+	now := uint64(tick.Number)
+
+	for nest := range s.Nests.All() {
+		eggs := uint32(0)
+
+		for egg, row := range s.Eggs.Of(nest) {
+			if row.Laid+2 <= now {
+				s.World.Destroy(egg)
+			}
+		}
+
+		for egg := range s.World.Children(nest) {
+			if s.World.Parent(egg) == nest {
+				eggs++
+			}
+		}
+
+		for range 2 {
+			egg := s.World.SpawnChild(nest)
+			s.Eggs.Set(egg, allocEgg{Laid: now})
+			s.Eggs.Set(s.World.SpawnChild(egg), allocEgg{Laid: now})
+		}
+
+		s.Nests.Mut(nest).Laid = now
+		s.Jobs.Push(allocJob{Nest: nest, Eggs: eggs})
+		s.Log.Info("brooded", slog.Uint64("eggs", uint64(eggs)))
+	}
+
+	for visitor := range s.World.OwnedBy(allocVisitor) {
+		s.World.Destroy(visitor)
+	}
+
+	s.World.Spawn(allocVisitor)
+}
+
+// allocReaper reads what the brood system removed and drains what it queued.
+type allocReaper struct {
+	Gone  cardinal.Removed[allocEgg]
+	Jobs  cardinal.Drain[allocJob]
+	Tally cardinal.WriteSingleton[allocTally]
+}
+
+func (s allocReaper) Run(cardinal.Tick) {
+	tally := s.Tally.Mut()
+
+	for range s.Gone.All() {
+		tally.Removed++
+	}
+
+	for job := range s.Jobs.All() {
+		tally.Jobs++
+		tally.Eggs += uint64(job.Eggs)
+	}
+}
+
+// TestRelationsAndQueuesDoNotAllocate: once its buffers have grown to size, a tick that spawns
+// children, destroys subtrees, walks Children, Of, OwnedBy and Removed, pushes to a queue and
+// drains it, and logs to a shard with no handler, allocates nothing.
+func TestRelationsAndQueuesDoNotAllocate(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector changes what escapes to the heap")
+	}
+
+	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("alloc",
+		cardinal.Component[allocNest](),
+		cardinal.Component[allocEgg](cardinal.Public),
+		cardinal.Singleton[allocTally](),
+		cardinal.Queue[allocJob](),
+		cardinal.System[allocBrood](),
+		cardinal.System[allocReaper](),
+	))
+	require.NoError(t, err)
+
+	nests := make([]cardinal.Entity, allocNests)
+	for i := range nests {
+		nests[i], err = shard.Spawn("world", allocNest{})
+		require.NoError(t, err)
+	}
+
+	tick := func() {
+		if _, tickErr := shard.Tick(cardinal.TickInput{}); tickErr != nil {
+			t.Fatal(tickErr)
+		}
+	}
+
+	for range 12 {
+		tick()
+	}
+
+	require.Zero(t, testing.AllocsPerRun(200, tick))
+
+	// The queue is drained as fast as it is filled, so it keeps one buffer: what it allocates does
+	// not grow with the number of ticks. A buffer that only ever grew would take megabytes here.
+	var before, after runtime.MemStats
+
+	runtime.ReadMemStats(&before)
+
+	for range 4000 {
+		tick()
+	}
+
+	runtime.ReadMemStats(&after)
+	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(64<<10))
+
+	// The tick did what it claims to: each nest has the eggs of the last two ticks, each egg has a
+	// chick, and every tick removed the rows of two eggs and two chicks per nest.
+	res, err := shard.Tick(cardinal.TickInput{})
+	require.NoError(t, err)
+	require.Len(t, res.Changes.Spawned, allocNests*4+1)
+	require.Len(t, res.Changes.Destroyed, allocNests*4+1)
+	require.Len(t, slices.Collect(shard.Children(nests[7])), 4)
+	require.Len(t, slices.Collect(shard.OwnedBy(allocVisitor)), 1)
+	require.Empty(t, cardinal.QueueItems[allocJob](shard))
+
+	tally, _ := cardinal.GetSingleton[allocTally](shard)
+	ticks := uint64(shard.TickNum())
+	require.Equal(t, ticks*allocNests, tally.Jobs)
+	require.Equal(t, (ticks-2)*allocNests*4, tally.Removed)
+	require.Equal(t, shard.Digest(), shard.RecomputeDigest())
 }

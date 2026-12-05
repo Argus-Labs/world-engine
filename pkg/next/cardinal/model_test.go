@@ -1,6 +1,7 @@
 package cardinal_test
 
 import (
+	"cmp"
 	"iter"
 	"maps"
 	"math"
@@ -13,7 +14,8 @@ import (
 // This file holds the reference model the fuzzer checks the shard against. The model is the
 // simplest thing that could be right: plain Go maps from entity to row, deep-copied when a tick
 // starts and when a command's savepoint opens, and put back whole on a rejection or an abort.
-// It knows nothing of pages, flags, shadows, undo logs or hashes.
+// It knows nothing of pages, flags, shadows, undo logs, linked lists or hashes. An entity's
+// children are found by looking at every entity and sorting the ones that name it as their parent.
 
 // fzA is a plain-data component.
 type fzA struct{ V int64 }
@@ -25,7 +27,7 @@ type fzB struct {
 	F     float64
 }
 
-// fzState is a singleton the fuzz systems write.
+// fzState is a singleton the fuzz systems write. It belongs to the run: a reset zeroes it.
 type fzState struct {
 	N   int64
 	Log cardinal.List[int64]
@@ -35,6 +37,18 @@ type fzState struct {
 type fzSigLog struct {
 	Seen cardinal.List[int64]
 }
+
+// fzKeep is a PerShard singleton: a reset leaves it alone. Inits counts the runs of the Init
+// system, the one at genesis included.
+type fzKeep struct {
+	N     int64
+	Inits int64
+}
+
+// fzJob is the item of the run's queue, fzShardJob of the PerShard one.
+type fzJob struct{ V int64 }
+
+type fzShardJob struct{ V int64 }
 
 type fzSig struct{ V int64 }
 
@@ -62,6 +76,12 @@ const (
 	opStateWrite
 	opUrgentA
 	opPanic
+	opSpawnChild
+	opPush
+	opDrain
+	opReset
+	opKeepSet
+	opFloatB
 	// The Update kinds come last, so the kinds above keep their values and the fuzz corpus, which
 	// fzKinds decodes, means what it meant before they existed.
 	opUpdateA      // Update fzA: set V
@@ -75,13 +95,17 @@ const (
 	opExpectAlive
 	opExpectLen
 	opExpectOrder
+	opExpectFamily
+	opExpectOf
+	opExpectRemoved
+	opExpectOwned
 )
 
 // fzOp is one operation, with every argument already concrete: the model predicts entity IDs, so
 // an op can name an entity spawned earlier in the same tick.
 type fzOp struct {
 	Kind uint8
-	P    uint8 // pointer slot, or 1 for "present" in an expectation
+	P    uint8 // pointer slot, queue number, owner number, or 1 for "present" in an expectation
 	E    cardinal.Entity
 	V    int64
 	W    int64
@@ -92,13 +116,49 @@ const (
 	outcomeReject
 	outcomeError
 	outcomePanic
-	outcomes
+	// outcomeSwallow: the command's function panics, and its system recovers the panic and carries
+	// on. The command did not return, so the tick must abort all the same.
+	outcomeSwallow
+)
+
+// outcomeFor picks a command's outcome from a fuzz byte. One command in four aborts its tick.
+func outcomeFor(b byte) uint8 {
+	switch b % 8 {
+	case 0, 1, 2:
+		return outcomeOK
+	case 3, 4:
+		return outcomeReject
+	case 5:
+		return outcomeError
+	case 6:
+		return outcomePanic
+	default:
+		return outcomeSwallow
+	}
+}
+
+// What a tick's AbortError carries for each way a fuzz system makes a tick abort.
+const (
+	fzOpPanic        = "fuzz: op panic"
+	fzCommandPanic   = "fuzz: command panic"
+	fzRecoveredPanic = "cardinal: a panic inside Cmds.Each was recovered by the system"
 )
 
 const (
 	fzPtrSlots = 4
 	fzOwner    = cardinal.Identity("fuzz")
+	fzOwner2   = cardinal.Identity("p:fuzz2")
+	fzQueues   = 2 // queue 0 belongs to the run, queue 1 to the shard
+
+	// What the Init system builds: see fzModel.init.
+	fzInitA     = 1000
+	fzInitB     = 3
+	fzInitState = 77
+	fzInitJob   = 500
 )
+
+// fzOwners are the identities a spawn picks its owner from, by fzOp.P.
+var fzOwners = [...]cardinal.Identity{fzOwner, fzOwner2, ""}
 
 // fzCmd is handled by the first fuzz system, fzCmd2 by the second.
 type fzCmd struct {
@@ -120,19 +180,62 @@ type fzPost struct {
 	Ops cardinal.List[fzOp]
 }
 
+// fzPre2 is the second system's script before its Each.
+type fzPre2 struct {
+	Ops cardinal.List[fzOp]
+}
+
 // fzUnknown is registered nowhere.
 type fzUnknown struct{}
 
-// bValue derives a fzB from one number, covering the cases a bitwise comparison must get right:
-// negative zero, NaN, an empty list.
-func bValue(v int64) fzB {
+// fzNaNs are NaNs with different bits: the one Go's [math.NaN] returns, the one amd64 computes, the
+// one arm64 computes, a signalling one, and one with a payload and its sign set. To a shard they
+// are all the same value.
+var fzNaNs = [...]uint64{
+	0x7ff8000000000001, 0xfff8000000000000, 0x7ff8000000000000, 0x7ff4000000000000, 0xfff800000000beef,
+}
+
+// fzNaN returns a NaN whose bits depend on v and on flavour. Two flavours never give the same bits
+// for the same v. The two shards of the harness run with different flavours, so every NaN one of
+// them holds has other bits in the other, while the model says their states are the same.
+func fzNaN(v int64, flavour int) float64 {
+	n := uint64(len(fzNaNs))
+
+	return math.Float64frombits(fzNaNs[(uint64(v)%n+uint64(flavour))%n])
+}
+
+// fzFloat derives a float from one number: both zeros, both infinities, plain numbers, and a NaN
+// three times in eight.
+func fzFloat(v int64, flavour int) float64 {
+	switch uint64(v) % 8 {
+	case 0:
+		return 0
+	case 1:
+		return math.Copysign(0, -1)
+	case 2:
+		return math.Inf(1)
+	case 3:
+		return math.Inf(-1)
+	case 4:
+		return float64(v) / 8
+	default:
+		return fzNaN(v/8, flavour)
+	}
+}
+
+// bValue is the fzB the model and the first shard derive from a number.
+func bValue(v int64) fzB { return bValueFor(v, 0) }
+
+// bValueFor derives a fzB from one number, covering the cases the comparison of two rows must get
+// right: negative zero, NaN, an empty list. flavour picks the bits of a NaN: see fzNaN.
+func bValueFor(v int64, flavour int) fzB {
 	b := fzB{Name: "n" + strconv.FormatInt(v%4, 10), F: float64(v % 3)}
 
 	switch {
 	case v%7 == 0:
 		b.F = math.Copysign(0, -1)
 	case v%11 == 0:
-		b.F = math.NaN()
+		b.F = fzNaN(v, flavour)
 	}
 
 	for i := range v % 5 {
@@ -153,8 +256,12 @@ func modelB(b fzB) mB {
 	return mB{name: b.Name, items: slices.Collect(b.Items.Values()), f: b.F}
 }
 
+// equal compares two rows as a shard must: a float by its bits, so that the two zeros differ,
+// except that a NaN is the same value whatever its bits.
 func (b mB) equal(o mB) bool {
-	return b.name == o.name && slices.Equal(b.items, o.items) && math.Float64bits(b.f) == math.Float64bits(o.f)
+	sameFloat := math.Float64bits(b.f) == math.Float64bits(o.f) || (math.IsNaN(b.f) && math.IsNaN(o.f))
+
+	return b.name == o.name && slices.Equal(b.items, o.items) && sameFloat
 }
 
 func cloneB(b mB) mB {
@@ -183,17 +290,20 @@ type mTable[V any] struct {
 	// order is the order All visits rows in. A row deleted this tick keeps its place until the
 	// tick ends, so setting it again puts it back where it was.
 	order []cardinal.Entity
-	// tombs lists this tick's deletes, in order.
+	// tombs lists this tick's deletes, in order. A row deleted twice is in it twice.
 	tombs []cardinal.Entity
+	// gone holds the value each row deleted this tick last held.
+	gone map[cardinal.Entity]V
 }
 
 func newMTable[V any](copyRow func(V) V) mTable[V] {
-	return mTable[V]{rows: map[cardinal.Entity]V{}, copyRow: copyRow}
+	return mTable[V]{rows: map[cardinal.Entity]V{}, gone: map[cardinal.Entity]V{}, copyRow: copyRow}
 }
 
 func (t *mTable[V]) clone() mTable[V] {
 	c := mTable[V]{
 		rows:    make(map[cardinal.Entity]V, len(t.rows)),
+		gone:    make(map[cardinal.Entity]V, len(t.gone)),
 		copyRow: t.copyRow,
 		order:   slices.Clone(t.order),
 		tombs:   slices.Clone(t.tombs),
@@ -201,6 +311,10 @@ func (t *mTable[V]) clone() mTable[V] {
 
 	for e, row := range t.rows {
 		c.rows[e] = t.copyRow(row)
+	}
+
+	for e, row := range t.gone {
+		c.gone[e] = t.copyRow(row)
 	}
 
 	return c
@@ -215,8 +329,10 @@ func (t *mTable[V]) set(e cardinal.Entity, v V) {
 }
 
 func (t *mTable[V]) del(e cardinal.Entity) {
-	if _, ok := t.rows[e]; ok {
+	if row, ok := t.rows[e]; ok {
 		delete(t.rows, e)
+
+		t.gone[e] = row
 		t.tombs = append(t.tombs, e)
 	}
 }
@@ -240,6 +356,7 @@ func (t *mTable[V]) commit() {
 	}
 
 	t.tombs = nil
+	clear(t.gone)
 }
 
 // visible returns the entities All visits, in order.
@@ -247,6 +364,26 @@ func (t *mTable[V]) visible() iter.Seq[cardinal.Entity] {
 	return func(yield func(cardinal.Entity) bool) {
 		for _, e := range t.order {
 			if _, ok := t.rows[e]; ok && !yield(e) {
+				return
+			}
+		}
+	}
+}
+
+// removed returns the rows deleted this tick that are still deleted, each once, in the order they
+// were first deleted, with the value each last held.
+func (t *mTable[V]) removed() iter.Seq2[cardinal.Entity, V] {
+	return func(yield func(cardinal.Entity, V) bool) {
+		seen := map[cardinal.Entity]bool{}
+
+		for _, e := range t.tombs {
+			if _, back := t.rows[e]; back || seen[e] {
+				continue
+			}
+
+			seen[e] = true
+
+			if !yield(e, t.gone[e]) {
 				return
 			}
 		}
@@ -263,11 +400,35 @@ func orderHash(entities iter.Seq[cardinal.Entity]) int64 {
 	return int64(h)
 }
 
+// valuesHash folds a list of numbers into one number that depends on their order and count.
+func valuesHash(values []int64) int64 {
+	h := uint64(14695981039346656037) ^ uint64(len(values))
+	for _, v := range values {
+		h = (h ^ uint64(v)) * 1099511628211
+	}
+
+	return int64(h)
+}
+
+// pairHash folds a sequence of entities, each with a number, into one number.
+func pairHash[V any](rows iter.Seq2[cardinal.Entity, V], number func(V) int64) int64 {
+	h := uint64(14695981039346656037)
+	for e, v := range rows {
+		h = (h ^ uint64(e)) * 1099511628211
+		h = (h ^ uint64(number(v))) * 1099511628211
+	}
+
+	return int64(h)
+}
+
 type mSlot struct {
 	gen   uint32
 	alive bool
 	dying bool
 	owner cardinal.Identity
+	// parent is the entity this one was spawned under, and seq its number in spawn order.
+	parent cardinal.Entity
+	seq    uint64
 }
 
 type mPtr struct {
@@ -282,6 +443,7 @@ type fzModel struct {
 	free    []uint32
 	freeTop int
 	dying   []uint32
+	seq     uint64
 
 	a      mTable[mRow]
 	b      mTable[mB]
@@ -290,6 +452,18 @@ type fzModel struct {
 	stateN   int64
 	stateLog []int64
 	sigLog   []int64
+	keepN    int64
+	inits    int64
+
+	// queues holds each queue front first. limit is how much of it the draining system may take
+	// this tick, and taken how much it has.
+	queues [fzQueues][]int64
+	limit  [fzQueues]int
+	taken  [fzQueues]int
+
+	// reset is set once the running tick has asked for a reset; initPending once one committed.
+	reset       bool
+	initPending bool
 
 	sigs []int64
 	evs  []fzEv
@@ -321,6 +495,10 @@ func (m *fzModel) clone() *fzModel {
 	c.sigs = slices.Clone(m.sigs)
 	c.evs = slices.Clone(m.evs)
 
+	for i := range c.queues {
+		c.queues[i] = slices.Clone(m.queues[i])
+	}
+
 	return &c
 }
 
@@ -329,9 +507,27 @@ func (m *fzModel) alive(e cardinal.Entity) bool {
 	return idx < len(m.slots) && m.slots[idx].gen == e.Generation() && m.slots[idx].alive && !m.slots[idx].dying
 }
 
-// spawn takes the most recently freed slot, or a new one. Slots freed this tick are not on the
-// free list yet, so an ID is never reused inside a tick.
+func (m *fzModel) entity(idx int) cardinal.Entity {
+	return cardinal.Entity(uint64(idx)<<32 | uint64(m.slots[idx].gen))
+}
+
+// spawn creates a root entity owned by fzOwner.
 func (m *fzModel) spawn() cardinal.Entity {
+	return m.spawnAs(fzOwner, 0)
+}
+
+// spawnChild creates a child of parent with parent's owner, or nothing when parent is not alive.
+func (m *fzModel) spawnChild(parent cardinal.Entity) cardinal.Entity {
+	if !m.alive(parent) {
+		return 0
+	}
+
+	return m.spawnAs(m.slots[parent.Index()].owner, parent)
+}
+
+// spawnAs takes the most recently freed slot, or a new one. Slots freed this tick are not on the
+// free list yet, so an ID is never reused inside a tick.
+func (m *fzModel) spawnAs(owner cardinal.Identity, parent cardinal.Entity) cardinal.Entity {
 	var idx uint32
 
 	if m.freeTop > 0 {
@@ -342,21 +538,106 @@ func (m *fzModel) spawn() cardinal.Entity {
 		m.slots = append(m.slots, mSlot{gen: 1})
 	}
 
-	m.slots[idx].alive = true
-	m.slots[idx].owner = fzOwner
+	m.seq++
 
-	return cardinal.Entity(uint64(idx)<<32 | uint64(m.slots[idx].gen))
+	slot := &m.slots[idx]
+	slot.alive, slot.owner, slot.parent, slot.seq = true, owner, parent, m.seq
+
+	return m.entity(int(idx))
 }
 
+// matching returns the live entities keep accepts, in spawn order.
+func (m *fzModel) matching(keep func(slot *mSlot) bool) []cardinal.Entity {
+	var found []int
+
+	for i := range m.slots {
+		if slot := &m.slots[i]; slot.alive && !slot.dying && keep(slot) {
+			found = append(found, i)
+		}
+	}
+
+	slices.SortFunc(found, func(x, y int) int { return cmp.Compare(m.slots[x].seq, m.slots[y].seq) })
+
+	out := make([]cardinal.Entity, len(found))
+	for i, idx := range found {
+		out[i] = m.entity(idx)
+	}
+
+	return out
+}
+
+// children returns e's live children in spawn order.
+func (m *fzModel) children(e cardinal.Entity) []cardinal.Entity {
+	if !m.alive(e) {
+		return nil
+	}
+
+	return m.matching(func(slot *mSlot) bool { return slot.parent == e })
+}
+
+// ownedBy returns the live entities id owns in spawn order. The empty identity owns nothing.
+func (m *fzModel) ownedBy(id cardinal.Identity) []cardinal.Entity {
+	if id == "" {
+		return nil
+	}
+
+	return m.matching(func(slot *mSlot) bool { return slot.owner == id })
+}
+
+func (m *fzModel) parent(e cardinal.Entity) cardinal.Entity {
+	if !m.alive(e) {
+		return 0
+	}
+
+	return m.slots[e.Index()].parent
+}
+
+// lastParent returns the parent of e, which may have been destroyed earlier in the tick.
+func (m *fzModel) lastParent(e cardinal.Entity) cardinal.Entity {
+	idx := int(e.Index())
+	if idx >= len(m.slots) || m.slots[idx].gen != e.Generation() || !m.slots[idx].alive {
+		return 0
+	}
+
+	return m.slots[idx].parent
+}
+
+// ownerNumber returns which of fzOwners owns e. An entity that is not alive has no owner.
+func (m *fzModel) ownerNumber(e cardinal.Entity) uint8 {
+	if !m.alive(e) {
+		return uint8(slices.Index(fzOwners[:], ""))
+	}
+
+	return uint8(slices.Index(fzOwners[:], m.slots[e.Index()].owner))
+}
+
+// rowsOf returns the rows of t held by parent's live children, in spawn order.
+func rowsOf[V any](m *fzModel, t *mTable[V], parent cardinal.Entity) iter.Seq2[cardinal.Entity, V] {
+	return func(yield func(cardinal.Entity, V) bool) {
+		for _, child := range m.children(parent) {
+			if row, ok := t.rows[child]; ok && !yield(child, row) {
+				return
+			}
+		}
+	}
+}
+
+// destroy takes e and then each of its children in spawn order, each with its own subtree.
 func (m *fzModel) destroy(e cardinal.Entity) {
 	if !m.alive(e) {
 		return
 	}
 
+	children := m.children(e)
+
 	m.slots[e.Index()].dying = true
 	m.dying = append(m.dying, e.Index())
 	m.a.del(e)
 	m.b.del(e)
+
+	for _, child := range children {
+		m.destroy(child)
+	}
 }
 
 func (m *fzModel) setA(e cardinal.Entity, v int64) {
@@ -389,19 +670,55 @@ func (m *fzModel) setB(e cardinal.Entity, v mB) {
 	}
 }
 
+// drain takes up to count items the draining system may still take from queue i.
+func (m *fzModel) drain(i, count int) []int64 {
+	n := min(count, m.limit[i]-m.taken[i])
+	if n <= 0 {
+		return nil
+	}
+
+	out := m.queues[i][m.taken[i] : m.taken[i]+n]
+	m.taken[i] += n
+
+	return out
+}
+
+// init is what the Init system does: a root with a fzA row, a child of it with a fzB row, the
+// run's singleton, one queued job, and a count of its runs in the shard's own singleton.
+func (m *fzModel) init() {
+	root := m.spawn()
+	m.setA(root, fzInitA)
+	m.setB(m.spawnChild(root), modelB(bValue(fzInitB)))
+
+	m.stateN = fzInitState
+	m.queues[0] = append(m.queues[0], fzInitJob)
+	m.inits++
+}
+
 // commit ends a tick: deleted rows are removed, slots destroyed during the tick are freed in
-// destroy order with the next generation, and the tick's buffers are consumed.
+// destroy order with the next generation, drained items leave their queue, and the tick's buffers
+// are consumed. A tick that asked for a reset ends with the run's state wiped instead.
 func (m *fzModel) commit() {
+	for i := range m.queues {
+		m.queues[i] = m.queues[i][m.taken[i]:]
+		m.taken[i], m.limit[i] = 0, 0
+	}
+
+	if m.reset {
+		m.wipe()
+		m.initPending = true
+
+		return
+	}
+
 	m.a.commit()
 	m.b.commit()
 
 	m.free = m.free[:m.freeTop]
 
 	for _, idx := range m.dying {
-		slot := &m.slots[idx]
-		slot.alive, slot.dying, slot.owner = false, false, ""
-		slot.gen++
-
+		gen := m.slots[idx].gen
+		m.slots[idx] = mSlot{gen: gen + 1}
 		m.free = append(m.free, idx)
 	}
 
@@ -409,6 +726,18 @@ func (m *fzModel) commit() {
 	m.freeTop = len(m.free)
 	m.sigLog = m.sigs
 	m.sigs, m.evs = nil, nil
+	clear(m.urgent)
+}
+
+// wipe leaves what a new shard has before its Init system runs, and what belongs to the shard.
+func (m *fzModel) wipe() {
+	m.slots, m.free, m.dying = nil, nil, nil
+	m.freeTop, m.seq = 0, 0
+	m.a, m.b = newMTable(cloneRow), newMTable(cloneB)
+	m.stateN, m.stateLog, m.sigLog = 0, nil, nil
+	m.queues[0] = nil
+	m.sigs, m.evs = nil, nil
+	m.reset = false
 	clear(m.urgent)
 }
 
@@ -472,22 +801,44 @@ func diffA(before, after *fzModel, urgent map[cardinal.Entity]bool) tableDiff {
 	return d
 }
 
-// diffAlive lists the entities that became alive and that stopped being alive across a tick.
-func diffAlive(before, after *fzModel) ([]cardinal.Entity, []cardinal.Entity) {
+// diffAlive lists the entities that became alive and that stopped being alive across a tick. A
+// reset leaves fewer slots than there were, and IDs that are alive again under the same number
+// only by coincidence: across a reset every entity that was alive is destroyed and none is
+// spawned.
+func diffAlive(before, after *fzModel, reset bool) ([]cardinal.Entity, []cardinal.Entity) {
 	var spawned, destroyed []cardinal.Entity
 
-	for i, slot := range after.slots {
+	for i := range max(len(before.slots), len(after.slots)) {
 		was := i < len(before.slots) && before.slots[i].alive
-		same := was && before.slots[i].gen == slot.gen
+		is := !reset && i < len(after.slots) && after.slots[i].alive
+		same := was && is && before.slots[i].gen == after.slots[i].gen
 
-		if slot.alive && !same {
-			spawned = append(spawned, cardinal.Entity(uint64(i)<<32|uint64(slot.gen)))
+		if is && !same {
+			spawned = append(spawned, after.entity(i))
 		}
 
-		if was && (!slot.alive || !same) {
-			destroyed = append(destroyed, cardinal.Entity(uint64(i)<<32|uint64(before.slots[i].gen)))
+		if was && !same {
+			destroyed = append(destroyed, before.entity(i))
 		}
 	}
 
 	return spawned, destroyed
+}
+
+// queueDiff is what a ChangeSet should say about one queue: how many of the items it held when
+// the tick started are gone from the front, and which items it gained at the back.
+type queueDiff struct {
+	popped int
+	pushed []int64
+}
+
+// diffQueue compares a queue before and after a tick in which taken items were drained and which
+// did or did not wipe it.
+func diffQueue(before, after []int64, taken int, wiped bool) queueDiff {
+	popped := min(taken, len(before))
+	if wiped {
+		popped = len(before)
+	}
+
+	return queueDiff{popped: popped, pushed: after[len(before)-popped:]}
 }

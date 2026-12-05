@@ -484,7 +484,11 @@ func (s InvulnerabilityExpirySystem) Run(t cardinal.Tick) {
 }
 
 // BuffManagerSystem expires buff entities (using tick-based deadlines instead of BuffClock),
-// cleans up orphaned buffs whose target died, recomputes BuffList folds, and broadcasts expiry.
+// cleans up buffs whose target lost its Health, recomputes BuffList folds, and broadcasts expiry.
+//
+// Its one pass over the Buff table is the expiry check every buff needs every tick. What it no
+// longer does is scan the table again for each target that lost a buff: recomputeBuffList reads
+// the target's children.
 type BuffManagerSystem struct {
 	Phase        cardinal.ReadSingleton[GamePhase]
 	Health       cardinal.Read[Health]
@@ -595,17 +599,16 @@ func findOrAppendAffected(affected *[]expiredBuffTarget, target cardinal.Entity)
 	return &(*affected)[len(*affected)-1]
 }
 
+// recomputeBuffList folds target's buffs into its BuffList. A buff is a child entity of its
+// target, so the fold reads the target's children, oldest first, and costs nothing in the size of
+// the Buff table.
 func recomputeBuffList(
 	buffs cardinal.Read[Buff],
 	buffLists cardinal.Write[BuffList],
 	target cardinal.Entity,
 ) BuffList {
 	bl := SumBuffs(func(yield func(Buff) bool) {
-		for _, b := range buffs.All() {
-			if b.Target != target {
-				continue
-			}
-
+		for _, b := range buffs.Of(target) {
 			if !yield(b) {
 				return
 			}
@@ -743,9 +746,11 @@ func buildIncomingBuff(
 	}
 }
 
+// mergeBuff refreshes the buff on the target that incoming duplicates, or creates incoming as a
+// new child entity of the target. The target is alive: applyOne checked that it has Health.
 func (s ApplyStatBoostHookSystem) mergeBuff(tick cardinal.TickNum, incoming Buff) (bool, string) {
-	for e, existing := range s.Buffs.All() {
-		if existing.Target != incoming.Target || existing.BuffType != incoming.BuffType {
+	for e, existing := range s.Buffs.Of(incoming.Target) {
+		if existing.BuffType != incoming.BuffType {
 			continue
 		}
 
@@ -779,8 +784,7 @@ func (s ApplyStatBoostHookSystem) mergeBuff(tick cardinal.TickNum, incoming Buff
 		return true, incoming.Tag
 	}
 
-	e := s.World.Spawn("")
-	s.Buffs.Set(e, incoming)
+	s.Buffs.Set(s.World.SpawnChild(incoming.Target), incoming)
 
 	return true, incoming.Tag
 }
@@ -900,8 +904,13 @@ func (s DoTTickSystem) emitDoTTick(e cardinal.Entity, dot DoT) {
 }
 
 // ApplyDotHookSystem creates or refreshes DoT entities with potency, falloff, and wildcard shaping.
-// Unlike old Cardinal, newly spawned DoTs are immediately visible in s.Dots.All() during the same
-// system, so overlapping same-tick refresh hooks need no manual `created` side-map or DotAddSystem!
+// Unlike old Cardinal, a newly spawned DoT is visible to reads at once, in the same system, so
+// overlapping same-tick refresh hooks need no manual `created` side-map or DotAddSystem.
+//
+// A DoT is a child entity of its target: it is found through the target and destroyed with it. A
+// hook may be aimed at an entity that is no longer alive, a delayed hook whose target died while
+// it waited. Rampage creates that DoT anyway and DoTTickSystem removes it on its next pass. Such a
+// DoT has no parent to be a child of, so it is a root, and it is looked for the slow way.
 type ApplyDotHookSystem struct {
 	Hooks     cardinal.Recv[DispatchedHookSignal]
 	Stats     cardinal.Read[Stats]
@@ -920,6 +929,16 @@ func (s ApplyDotHookSystem) Run(cardinal.Tick) {
 
 		s.applyOne(evt.Context)
 	}
+}
+
+// spawnDoT spawns the entity of a DoT on target: a child of the target, or a root when the target
+// is no longer alive.
+func (s ApplyDotHookSystem) spawnDoT(target cardinal.Entity) cardinal.Entity {
+	if s.World.Alive(target) {
+		return s.World.SpawnChild(target)
+	}
+
+	return s.World.Spawn("")
 }
 
 func (s ApplyDotHookSystem) applyOne(ctx HookContext) {
@@ -980,7 +999,8 @@ func (s ApplyDotHookSystem) applyOne(ctx HookContext) {
 		return
 	}
 
-	dotEntity := s.World.Spawn("")
+	dotEntity := s.spawnDoT(target)
+
 	s.Dots.Set(dotEntity, DoT{
 		DamagePerTick:       finalDPT,
 		DurationSec:         duration,
@@ -1008,7 +1028,14 @@ func (s ApplyDotHookSystem) tryRefresh(
 	tickInterval, durTicks uint32,
 	duration float32,
 ) (cardinal.Entity, bool) {
-	for e, existing := range s.Dots.All() {
+	// The DoTs on a live target are its children. Only one aimed at an entity that was already
+	// gone is anywhere else, and only a hook aimed at that same entity can match it.
+	dots := s.Dots.Of(target)
+	if !s.World.Alive(target) {
+		dots = s.Dots.All()
+	}
+
+	for e, existing := range dots {
 		if existing.Target != target || existing.Tag != ctx.Spec.Tag || existing.Source != ctx.Caster {
 			continue
 		}
@@ -1077,6 +1104,7 @@ func (s ApplyDotHookSystem) emitBurnApplied(
 // RemoveDotHookSystem handles remove_dot hooks (all DoTs or one matching tag+caster).
 type RemoveDotHookSystem struct {
 	Hooks     cardinal.Recv[DispatchedHookSignal]
+	Health    cardinal.Read[Health]
 	Dots      cardinal.Read[DoT]
 	RemoveOut cardinal.Send[RemoveDoTSignal]
 }
@@ -1091,18 +1119,24 @@ func (s RemoveDotHookSystem) Run(cardinal.Tick) {
 		ctx := evt.Context
 		target := resolveHookTarget(ctx)
 
-		if ctx.Spec.RemoveAllDots {
-			for e, dot := range s.Dots.All() {
-				if dot.Target == target {
-					s.RemoveOut.Send(RemoveDoTSignal{DoT: e, Target: target})
-				}
-			}
-
-			continue
+		// A target with Health is alive, and the DoTs on a live target are its children. For any
+		// other target the table is searched as before: see ApplyDotHookSystem.
+		dots := s.Dots.Of(target)
+		if !s.Health.Has(target) {
+			dots = s.Dots.All()
 		}
 
-		for e, dot := range s.Dots.All() {
-			if dot.Target == target && dot.Tag == ctx.Spec.Tag && dot.Source == ctx.Caster {
+		for e, dot := range dots {
+			if dot.Target != target {
+				continue
+			}
+
+			if ctx.Spec.RemoveAllDots {
+				s.RemoveOut.Send(RemoveDoTSignal{DoT: e, Target: target})
+				continue
+			}
+
+			if dot.Tag == ctx.Spec.Tag && dot.Source == ctx.Caster {
 				s.RemoveOut.Send(RemoveDoTSignal{DoT: e, Target: target})
 				break
 			}
@@ -1241,11 +1275,8 @@ func (s RemoveStatusEffectHookSystem) removeStatusBuffs(
 ) []StatusEffectRemoved {
 	var removed []StatusEffectRemoved
 
-	for e, b := range s.Buffs.All() {
-		if b.Target != target {
-			continue
-		}
-
+	// target has Health, so it is alive and its buffs are its children.
+	for e, b := range s.Buffs.Of(target) {
 		bKind := DeriveStatusKindFromBuffType(b.BuffType, b.ModifierAmount)
 		if bKind != StatusKindSlowed && bKind != StatusKindAttackDebuff {
 			continue
@@ -1284,8 +1315,8 @@ func matchesBuffEffectID(tag, effectID, kind string) bool {
 }
 
 func (s RemoveStatusEffectHookSystem) queueBurningDoTRemovals(target cardinal.Entity, effectID string) {
-	for e, dot := range s.Dots.All() {
-		if dot.Target != target || dot.StatusKind != StatusKindBurning {
+	for e, dot := range s.Dots.Of(target) {
+		if dot.StatusKind != StatusKindBurning {
 			continue
 		}
 

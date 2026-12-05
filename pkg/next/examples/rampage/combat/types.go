@@ -375,7 +375,8 @@ type AbilityKit struct {
 	OnCast           cardinal.List[HookSpec]
 }
 
-// AbilityInstance is an entity component representing one owned ability on a player or mob.
+// AbilityInstance is an entity component representing one owned ability on a player or mob. The
+// entity is spawned as a child of Owner, so it is destroyed with its owner.
 type AbilityInstance struct {
 	Owner         cardinal.Entity
 	Kit           AbilityKit
@@ -398,6 +399,10 @@ type AbilityRuntime struct {
 // DoT is a damage-over-time (or heal-over-time when DamagePerTick < 0) entity pointing at Target.
 // Unlike Rampage on old Cardinal, no SourceSerial/TargetSerial fields are needed because 64-bit
 // generational Entity IDs never alias a destroyed entity.
+//
+// The entity is spawned as a child of Target: the DoTs on an entity are read with Dots.Of(target)
+// and are destroyed with it. The one exception is a DoT created for a target that was not alive,
+// which is a root and lives until DoTTickSystem's next pass (see ApplyDotHookSystem).
 type DoT struct {
 	DamagePerTick       int
 	DurationSec         float32
@@ -417,6 +422,9 @@ type DoT struct {
 
 // Buff is an active stat modifier entity pointing at Target.
 // Uses ExpiresAtTick (or Infinite) instead of wall-clock UnixMillis + BuffClock singleton.
+//
+// The entity is spawned as a child of Target: the buffs on an entity are read with Buffs.Of(target)
+// and are destroyed with it.
 type Buff struct {
 	BuffType       string
 	ModifierAmount float32
@@ -574,16 +582,12 @@ type DelayedQueue struct {
 	Deaths cardinal.List[DelayedDeath]
 }
 
-// HealthIntent asks PlayerHealthSystem to apply DeltaHP to Player.
-// Persists across pauses (replacing Rampage's pkg/queue[HealthIntent]).
+// HealthIntent asks PlayerHealthSystem to apply DeltaHP to Player. Intents wait in a
+// cardinal.Queue, which is state: they persist across ticks and pauses until PlayerHealthSystem
+// drains them (replacing Rampage's pkg/queue[HealthIntent]).
 type HealthIntent struct {
 	Player  cardinal.Entity
 	DeltaHP int
-}
-
-// HealthIntents is the persistent singleton queue consumed by PlayerHealthSystem.
-type HealthIntents struct {
-	Items cardinal.List[HealthIntent]
 }
 
 // ContactHit records when Enemy last dealt contact damage to Player.

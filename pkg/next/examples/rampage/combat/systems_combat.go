@@ -937,16 +937,16 @@ func (s MobDeathExplosionSystem) Run(t cardinal.Tick) {
 	}
 }
 
-// EnemyCleanupSystem destroys dead enemies and bosses, tearing down their child DoTs, Buffs, and
-// AbilityInstances, and broadcasting status removal VFX events. Every component row directly keyed
-// by the dead entity (Health, EnemyTag, Stunned, RendMark, StackState, BuffList, Position, etc.)
-// cascades automatically on World.Destroy!
+// EnemyCleanupSystem destroys dead enemies and bosses and broadcasts the removal of the statuses
+// they carried. One Destroy takes everything: every row keyed by the dead entity (Health, EnemyTag,
+// Stunned, RendMark, StackState, BuffList, Position, ...) and every entity spawned as its child,
+// which is what its DoTs, Buffs and AbilityInstances are. The system reads the DoTs and Buffs only
+// to say which statuses ended, and it reads them through the victim, not by scanning the tables.
 type EnemyCleanupSystem struct {
 	EnemyDeaths cardinal.Recv[EnemyDeathSignal]
 	BossDeaths  cardinal.Recv[BossDeathSignal]
 	Dots        cardinal.Read[DoT]
 	Buffs       cardinal.Read[Buff]
-	Abilities   cardinal.Read[AbilityInstance]
 	Stunned     cardinal.Read[Stunned]
 	World       cardinal.Entities
 	Removed     cardinal.Emit[StatusEffectRemoved]
@@ -976,11 +976,7 @@ func (s EnemyCleanupSystem) cleanupVictim(victim cardinal.Entity) {
 		})
 	}
 
-	for dotEnt, dot := range s.Dots.All() {
-		if dot.Target != victim {
-			continue
-		}
-
+	for dotEnt, dot := range s.Dots.Of(victim) {
 		if dot.StatusKind != "" {
 			s.Removed.Send(StatusEffectRemoved{
 				EffectID:   DoTEffectID(dot.Tag, dot.StatusKind, dotEnt),
@@ -988,15 +984,9 @@ func (s EnemyCleanupSystem) cleanupVictim(victim cardinal.Entity) {
 				StatusKind: dot.StatusKind,
 			})
 		}
-
-		s.World.Destroy(dotEnt)
 	}
 
-	for buffEnt, b := range s.Buffs.All() {
-		if b.Target != victim {
-			continue
-		}
-
+	for _, b := range s.Buffs.Of(victim) {
 		if b.Tag != "" {
 			s.Removed.Send(StatusEffectRemoved{
 				EffectID:   b.Tag,
@@ -1004,17 +994,8 @@ func (s EnemyCleanupSystem) cleanupVictim(victim cardinal.Entity) {
 				StatusKind: DeriveStatusKindFromBuffType(b.BuffType, b.ModifierAmount),
 			})
 		}
-
-		s.World.Destroy(buffEnt)
 	}
 
-	for abEnt, ab := range s.Abilities.All() {
-		if ab.Owner == victim {
-			s.World.Destroy(abEnt)
-		}
-	}
-
-	// Cascades Health, EnemyTag, EnemyStats, BossMetadata, RoomBound, Stunned, RendMark,
-	// StackState, BuffList, MobAbilityState, Position, CombatStats automatically.
+	// Takes the victim's rows and its children: its DoTs, Buffs and AbilityInstances.
 	s.World.Destroy(victim)
 }

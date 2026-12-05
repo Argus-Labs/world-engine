@@ -15,8 +15,9 @@ type Cmd[T any] struct {
 // inputTarget is where Tick delivers an input: a command queue or an external signal.
 type inputTarget interface {
 	senders() Senders
-	// admit queues body, which is of the target's type and arrived as input number reply.
-	admit(sender Identity, body any, reply int)
+	// admit queues body, which is a value of the target's type or a pointer to one and arrived as
+	// input number reply. It copies what a pointer points at, and reports false for a nil pointer.
+	admit(sender Identity, body any, reply int) bool
 }
 
 // anyCmdQueue is a command queue whose type the caller does not know.
@@ -46,10 +47,30 @@ func (q *cmdQueue[T]) schema() *SchemaEntry { return q.entry }
 func (q *cmdQueue[T]) senders() Senders     { return q.entry.From }
 func (q *cmdQueue[T]) hasHandler() bool     { return q.handled }
 
-func (q *cmdQueue[T]) admit(sender Identity, body any, reply int) {
-	// The shard found this queue by the body's type, so the assertion holds.
-	v, _ := body.(T)
-	q.items = append(q.items, queuedCmd[T]{cmd: Cmd[T]{Sender: sender, Body: v}, reply: reply})
+func (q *cmdQueue[T]) admit(sender Identity, body any, reply int) bool {
+	v, ok := inputBody[T](body)
+	if ok {
+		q.items = append(q.items, queuedCmd[T]{cmd: Cmd[T]{Sender: sender, Body: v}, reply: reply})
+	}
+
+	return ok
+}
+
+// inputBody copies an input body out of the interface it arrived in. The shard found the target
+// by the body's type, so body is a T or a *T; it reports false for a nil *T.
+func inputBody[T any](body any) (T, bool) {
+	switch b := body.(type) {
+	case *T:
+		if b != nil {
+			return *b, true
+		}
+	case T:
+		return b, true
+	}
+
+	var zero T
+
+	return zero, false
 }
 
 func (q *cmdQueue[T]) finish(replies []Reply) {
@@ -204,7 +225,8 @@ func refuse(r *Reply, code ReplyCode, message string, err error) {
 // shown to the client, anything else is reported as an internal error with its text kept back.
 func (s *Shard) replyError(r *Reply, err error) {
 	// The target lives in the shard so that errors.As does not allocate one per rejection.
-	if errors.As(err, &s.rejection) {
+	// A nil *RejectionError returned as an error is not a rejection: there is no message to show.
+	if errors.As(err, &s.rejection) && s.rejection != nil {
 		refuse(r, CodeRejected, s.rejection.Message, err)
 		s.rejection = nil
 

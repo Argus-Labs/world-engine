@@ -2,7 +2,6 @@ package cardinal
 
 import (
 	"fmt"
-	"slices"
 	"unsafe"
 )
 
@@ -16,6 +15,12 @@ type EntitySlot struct {
 	Retired bool
 	// Owner is the live entity's owner.
 	Owner Identity
+	// Parent is the entity the live entity was spawned as a child of, or zero for a root. A parent
+	// is alive, was spawned before its child and has the same owner.
+	Parent Entity
+	// Seq is the live entity's number in spawn order: the shard numbers its spawns from 1, and no
+	// two live entities share a number. Children and OwnedBy visit entities in ascending Seq.
+	Seq uint64
 }
 
 // StateView is read-only, type-erased access to a shard's whole state, for encoders: snapshots,
@@ -32,32 +37,63 @@ func (s *Shard) View() StateView {
 	return StateView{s: s}
 }
 
+// source returns the shard for one of the calls Load makes on a StateSource. It panics while the
+// shard itself is being loaded: a source that is a view of the shard it is loaded into, or passes
+// Load's calls on to one, would read state that is being replaced. Load turns the panic into its
+// error.
+func (v StateView) source() *Shard {
+	if v.s.loading {
+		panic("cardinal: a view of the shard was read while the shard was being loaded")
+	}
+
+	return v.s
+}
+
 // Tick returns the number of the last committed tick.
 func (v StateView) Tick() TickNum {
-	return v.s.tickNum
+	return v.source().tickNum
+}
+
+// InitPending reports whether the last committed tick reset the run, so that the next tick starts
+// by running the Init systems.
+func (v StateView) InitPending() bool {
+	return v.source().initPending
+}
+
+// SpawnSeq returns how many spawn numbers the shard has issued. The next entity spawned gets
+// SpawnSeq()+1 as its EntitySlot.Seq.
+func (v StateView) SpawnSeq() uint64 {
+	return v.source().ents.seq
 }
 
 // EntitySlots returns the number of entity slots.
 func (v StateView) EntitySlots() int {
-	return len(v.s.ents.slots)
+	return len(v.source().ents.slots)
 }
 
 // EntitySlot returns slot i. The entity in a live slot is index i, generation Generation.
 func (v StateView) EntitySlot(i int) EntitySlot {
-	slot := &v.s.ents.slots[i]
-
-	return EntitySlot{
+	es := v.source().ents
+	slot := &es.slots[i]
+	out := EntitySlot{
 		Generation: slot.gen,
 		Alive:      slot.state == slotAlive,
 		Retired:    slot.state == slotRetired,
 		Owner:      slot.owner,
+		Seq:        slot.seq,
 	}
+
+	if slot.parent != 0 {
+		out.Parent = makeEntity(slot.parent-1, es.slots[slot.parent-1].gen)
+	}
+
+	return out
 }
 
 // FreeList returns the free slot indexes, in order. The last one is the next to be reused. The
 // order is state. The slice aliases the shard's: do not write to it.
 func (v StateView) FreeList() []uint32 {
-	return v.s.ents.free
+	return v.source().ents.free
 }
 
 // Tables returns the number of component tables.
@@ -92,9 +128,32 @@ func (v StateView) Singleton(i int) (*SchemaEntry, unsafe.Pointer) {
 	return base.entry, base.ptr
 }
 
+// Queues returns the number of queues.
+func (v StateView) Queues() int {
+	return len(v.s.queues)
+}
+
+// Queue returns queue i, in schema order.
+func (v StateView) Queue(i int) QueueView {
+	return QueueView{q: v.s.queues[i]}
+}
+
+// QueueByName returns the queue with the given wire name.
+func (v StateView) QueueByName(name string) (QueueView, bool) {
+	for _, q := range v.s.queues {
+		if q.base().entry.Name == name {
+			return QueueView{q: q}, true
+		}
+	}
+
+	return QueueView{}, false
+}
+
 // LoadTable implements StateSource: it copies the rows of the view's table of the same name, or
 // nothing when the view has no such table.
 func (v StateView) LoadTable(entry *SchemaEntry, into *TableLoader) error {
+	v.source()
+
 	src, ok := v.TableByName(entry.Name)
 	if !ok {
 		return nil
@@ -114,6 +173,8 @@ func (v StateView) LoadTable(entry *SchemaEntry, into *TableLoader) error {
 // LoadSingleton implements StateSource: it copies the view's singleton of the same name, or
 // leaves the zero value when the view has none.
 func (v StateView) LoadSingleton(entry *SchemaEntry, into *SingletonLoader) error {
+	v.source()
+
 	for i := range v.Singletons() {
 		srcEntry, ptr := v.Singleton(i)
 		if srcEntry.Name != entry.Name {
@@ -126,6 +187,27 @@ func (v StateView) LoadSingleton(entry *SchemaEntry, into *SingletonLoader) erro
 		}
 
 		into.Copy(ptr)
+	}
+
+	return nil
+}
+
+// LoadQueue implements StateSource: it copies the items of the view's queue of the same name, or
+// nothing when the view has no such queue.
+func (v StateView) LoadQueue(entry *SchemaEntry, into *QueueLoader) error {
+	v.source()
+
+	src, ok := v.QueueByName(entry.Name)
+	if !ok {
+		return nil
+	}
+
+	if src.Entry().Type != entry.Type {
+		return fmt.Errorf("%w: queue %s holds %s in the source", ErrInvalidState, entry.Name, src.Entry().Type.String())
+	}
+
+	for i := range src.Len() {
+		into.AppendCopy(src.Item(i))
 	}
 
 	return nil
@@ -167,10 +249,43 @@ func (t TableView) Lookup(e Entity) (unsafe.Pointer, bool) {
 	return t.t.rowPtr(int(d)), true
 }
 
+// QueueView is read-only access to one queue.
+type QueueView struct {
+	q anyQueue
+}
+
+// Entry returns the queue's schema entry. Entry().Type is the item type.
+func (q QueueView) Entry() *SchemaEntry {
+	return q.q.base().entry
+}
+
+// Len returns the number of queued items.
+func (q QueueView) Len() int {
+	_, n := q.q.window()
+	return n
+}
+
+// Item returns a pointer to item i, counted from the front: item 0 is the next to be drained.
+func (q QueueView) Item(i int) unsafe.Pointer {
+	first, n := q.q.window()
+	if i < 0 || i >= n {
+		panic("cardinal: QueueView.Item: index out of range")
+	}
+
+	return unsafe.Add(first, uintptr(i)*q.q.base().plan.size)
+}
+
 // StateSource is a whole shard state that Load can read: a decoded snapshot, or another shard's
-// View. Load asks it for the entity store first, then for each registered table and singleton.
+// View. Load asks it for the entity store first, then for each registered table, singleton and
+// queue.
 type StateSource interface {
 	Tick() TickNum
+	// InitPending reports whether the state is the one a reset tick left: the next tick runs the
+	// Init systems before anything else.
+	InitPending() bool
+	// SpawnSeq returns how many spawn numbers have been issued. It is at least every live
+	// EntitySlot's Seq.
+	SpawnSeq() uint64
 	EntitySlots() int
 	EntitySlot(i int) EntitySlot
 	// FreeList returns the free slot indexes in order, the next to be reused last.
@@ -181,6 +296,9 @@ type StateSource interface {
 	// LoadSingleton fills in the singleton's value. A source with no value for it does nothing,
 	// which leaves the zero value.
 	LoadSingleton(entry *SchemaEntry, into *SingletonLoader) error
+	// LoadQueue appends the queue's items to into, front first. A source with no items for the
+	// queue appends nothing.
+	LoadQueue(entry *SchemaEntry, into *QueueLoader) error
 }
 
 // TableLoader receives one table's rows during Load.
@@ -248,20 +366,66 @@ func (l *SingletonLoader) Copy(src unsafe.Pointer) {
 	l.cell.copyFrom(src)
 }
 
-// Load replaces the shard's whole state with src: tick number, entity store, every table in the
-// source's dense order, and every singleton. Afterwards the shard behaves exactly as the shard
-// the state came from. If src is not a valid state, Load returns an error wrapping
-// ErrInvalidState and the shard is unchanged.
-func (s *Shard) Load(src StateSource) error {
+// QueueLoader receives one queue's items during Load, front first.
+type QueueLoader struct {
+	q anyQueue
+}
+
+// Entry returns the schema entry of the queue being loaded.
+func (l *QueueLoader) Entry() *SchemaEntry {
+	return l.q.base().entry
+}
+
+// Append adds an item at the back and returns a pointer to its zero value, of type Entry().Type,
+// for the caller to fill in. The pointer is valid until the next call on the loader.
+func (l *QueueLoader) Append() unsafe.Pointer {
+	return l.q.appendItem()
+}
+
+// AppendCopy adds an item at the back copied from src, which must point at a value of type
+// Entry().Type.
+func (l *QueueLoader) AppendCopy(src unsafe.Pointer) {
+	l.q.appendCopy(src)
+}
+
+// Load replaces the shard's whole state with src: tick number, entity store with its parent
+// links, every table in the source's dense order, every singleton and every queue. Afterwards the
+// shard behaves exactly as the shard the state came from, and every derived resource has been
+// invalidated. If src is not a valid state, Load returns an error wrapping ErrInvalidState and the
+// shard is unchanged. That holds for a nil source, for a source that panics part way, and for a
+// view of this same shard, bare or wrapped in another source, which cannot be read while the shard
+// is being replaced.
+func (s *Shard) Load(src StateSource) (err error) {
 	s.enter()
 	defer s.leave()
 
-	undo := s.checkpoint()
+	if src == nil {
+		return fmt.Errorf("%w: nil source", ErrInvalidState)
+	}
 
-	if err := s.load(src); err != nil {
+	if own, ok := src.(StateView); ok && own.s == s {
+		return fmt.Errorf("%w: the source is a view of this shard", ErrInvalidState)
+	}
+
+	undo := s.checkpoint()
+	s.loading = true
+
+	defer func() {
+		s.loading = false
+
+		if r := recover(); r != nil {
+			s.restore(undo)
+
+			err = fmt.Errorf("%w: the source panicked: %v", ErrInvalidState, r)
+		}
+	}()
+
+	if err = s.load(src); err != nil {
 		s.restore(undo)
 		return err
 	}
+
+	s.invalidateResources()
 
 	return nil
 }
@@ -298,57 +462,19 @@ func (s *Shard) load(src StateSource) error {
 		cell.base().hash = cell.base().scratchHash()
 	}
 
+	for _, q := range s.queues {
+		q.clearItems()
+
+		if err := src.LoadQueue(q.base().entry, &QueueLoader{q: q}); err != nil {
+			return err
+		}
+
+		q.settle()
+	}
+
 	s.tickNum = src.Tick()
+	s.initPending = src.InitPending()
 	s.digest = s.computeDigest()
-
-	return nil
-}
-
-// load replaces the entity store with the source's, checking that the slots and the free list
-// agree: the free list holds exactly the slots that are neither alive nor retired, each once.
-func (es *entityStore) load(src StateSource) error {
-	n := src.EntitySlots()
-	es.slots = slices.Grow(es.slots[:0], n)[:n]
-	freeSlots := 0
-
-	for i := range n {
-		in := src.EntitySlot(i)
-		slot := entitySlot{gen: in.Generation}
-
-		switch {
-		case in.Generation == 0 || (in.Alive && in.Retired):
-			return fmt.Errorf("%w: entity slot %d is malformed", ErrInvalidState, i)
-		case in.Alive:
-			slot.state, slot.owner = slotAlive, in.Owner
-		case in.Retired:
-			slot.state = slotRetired
-		default:
-			freeSlots++
-		}
-
-		es.slots[i] = slot
-	}
-
-	es.free = append(es.free[:0], src.FreeList()...)
-	if len(es.free) != freeSlots {
-		return fmt.Errorf("%w: free list has %d entries for %d free slots", ErrInvalidState, len(es.free), freeSlots)
-	}
-
-	// With the counts equal, every entry naming a distinct free slot means every free slot is named.
-	for _, idx := range es.free {
-		if int(idx) >= n || es.slots[idx].state != slotFree || es.slots[idx].fresh {
-			return fmt.Errorf("%w: free list entry %d is not a free slot, or is repeated", ErrInvalidState, idx)
-		}
-
-		es.slots[idx].fresh = true
-	}
-
-	for _, idx := range es.free {
-		es.slots[idx].fresh = false
-	}
-
-	es.acc = es.scratchAcc()
-	es.endTick()
 
 	return nil
 }

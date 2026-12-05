@@ -326,12 +326,46 @@ func TestDoTStackVsRefreshPauseFreezeAndOrphanCleanup(t *testing.T) {
 	hpPaused, _ := cardinaltest.Get[combat.Health](w, mob)
 	assert.Equal(t, 180, hpPaused.HP)
 
-	// Destroy mob directly -> next tick DoTTickSystem detects !Health.Has(target) via generational ID
-	// and DotRemovalSystem cleans up both orphaned DoTs without spawnserial!
+	// Both DoTs are child entities of the mob, in the order they were applied.
+	dots := w.Children(mob)
+	require.Len(t, dots, 2)
+
+	first, _ := cardinaltest.Get[combat.DoT](w, dots[0])
+	second, _ := cardinaltest.Get[combat.DoT](w, dots[1])
+
+	assert.Equal(t, p1, first.Source)
+	assert.Equal(t, p2, second.Source)
+
+	// Destroying the mob takes its DoTs with it at once: there is no orphan left for a later tick
+	// to find, and so no status removal is broadcast for an entity that no longer exists.
 	w.Destroy(mob)
+	assert.False(t, w.Alive(dots[0]))
+	assert.False(t, w.Alive(dots[1]))
+
 	w.Tick()
+	assert.Empty(t, cardinaltest.Events[combat.StatusEffectRemoved](w))
+
+	// A hook that arrives for the dead mob still creates its DoT, as Rampage does: a root entity,
+	// since there is no parent to hang it on. Two same-tick refreshes from p1 are still one DoT.
+	for range 2 {
+		cardinaltest.SendSignal(w, combat.ExecuteHookSignal{
+			Context: combat.HookContext{Caster: p1, Target: mob, AbilityID: "fire", Spec: burnSpec},
+		})
+	}
+
+	w.Tick()
+
+	applied := cardinaltest.Events[combat.StatusEffectApplied](w)
+	require.Len(t, applied, 2)
+	assert.Equal(t, applied[0].EffectID, applied[1].EffectID, "the second hook refreshed the first one's DoT")
+
+	// The next tick DoTTickSystem sees the target has no Health, and DotRemovalSystem removes it.
+	w.Tick()
+
 	removed := cardinaltest.Events[combat.StatusEffectRemoved](w)
-	assert.Len(t, removed, 2)
+	require.Len(t, removed, 1)
+	assert.Equal(t, applied[0].EffectID, removed[0].EffectID)
+	assert.Equal(t, uint64(0), w.Shard().DroppedWrites(), "nothing was spawned under the dead mob")
 }
 
 func TestStacksThresholdConsumeSlowAndExpiry(t *testing.T) {
@@ -707,7 +741,7 @@ func TestAbilityCooldownBuffScalingAndEnemyCleanupCascades(t *testing.T) {
 	// Give player a +100% cooldown haste buff (2x tick rate).
 	cardinaltest.Set(w, player, combat.BuffList{CooldownModifierSum: 1.0})
 
-	abilityEnt := w.Spawn(alice,
+	abilityEnt := w.SpawnChild(player,
 		combat.AbilityInstance{Owner: player, Kit: combat.AbilityKit{AbilityID: "dash_strike"}, NumberOfCasts: 1},
 		combat.AbilityRuntime{
 			OwnerEntity: player, IsAutoCast: false, Phase: combat.AbilityPhaseIdle,
@@ -715,13 +749,14 @@ func TestAbilityCooldownBuffScalingAndEnemyCleanupCascades(t *testing.T) {
 		},
 	)
 
-	// Also give mob a stun, a DoT, a buff, and a mob ability so EnemyCleanupSystem tears them all down!
-	mobAbility := w.Spawn("world",
+	// Also give mob a stun, a DoT, a buff, and a mob ability, each a child entity of the mob, so
+	// that destroying the mob takes them all down.
+	mobAbility := w.SpawnChild(mob,
 		combat.AbilityInstance{Owner: mob, Kit: combat.AbilityKit{AbilityID: "mob_bite"}},
 		combat.AbilityRuntime{OwnerEntity: mob},
 	)
 	cardinaltest.Set(w, mob, combat.Stunned{UntilTick: 100, EffectID: "stun_mob"})
-	dotEnt := w.Spawn("world", combat.DoT{
+	dotEnt := w.SpawnChild(mob, combat.DoT{
 		Target:        mob,
 		Source:        player,
 		DamagePerTick: 1,
@@ -729,7 +764,7 @@ func TestAbilityCooldownBuffScalingAndEnemyCleanupCascades(t *testing.T) {
 		TickInterval:  20,
 		StatusKind:    combat.StatusKindBurning,
 	})
-	buffEnt := w.Spawn("world", combat.Buff{
+	buffEnt := w.SpawnChild(mob, combat.Buff{
 		Target:         mob,
 		Source:         player,
 		BuffType:       combat.BuffTypeMovementSpeed,
