@@ -178,15 +178,25 @@ func (rt *Runtime) reconcileExistingBody(
 	// reconcile agrees with fullRebuildFromECS. For BodyTypeManual, always push zero so a body
 	// that drifted in Box2D during a failed-reconcile window (leaving shadow at zero) cannot keep
 	// drifting once ECS takes over its pose.
+	//
+	// A body re-enabled this tick restarts at zero velocity in Box2D: EnableBody transfers it
+	// into the awake set with identityBodyState, discarding any velocity it held before disable.
+	// Writeback skips velocity for inactive bodies (see writeback), so the gameplay Velocity2D
+	// survives the disabled period in the shadow; on this tick effectiveBox2DVelocity reports
+	// "no change" and the push would be skipped, leaving Box2D at zero. Force the push so the
+	// authored velocity takes effect when the body resumes — the same reasoning as the
+	// untracked-type transition, for a body whose velocity Box2D stopped tracking because it
+	// was disabled rather than because its type was untracked.
 	prevLin, prevAng := effectiveBox2DVelocity(prev.physicsBody, prev.velocity)
 	lin, ang := effectiveBox2DVelocity(e.physicsBody, e.velocity)
 	forceManualZero := e.physicsBody.BodyType == component.BodyTypeManual
+	enabledThisTick := !prev.physicsBody.Active && e.physicsBody.Active
 
-	if forceManualZero || lin != prevLin {
+	if forceManualZero || lin != prevLin || enabledThisTick {
 		rt.world.SetBodyLinearVelocity(bodyID, lin)
 	}
 
-	if forceManualZero || ang != prevAng {
+	if forceManualZero || ang != prevAng || enabledThisTick {
 		rt.world.SetBodyAngularVelocity(bodyID, ang)
 	}
 
