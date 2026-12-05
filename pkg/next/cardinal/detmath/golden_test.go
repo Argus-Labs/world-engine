@@ -53,6 +53,9 @@ type goldenTable struct {
 	dense func(rng *splitMix) []uint64
 	// eval returns the output words for one row of inputs.
 	eval func(in []uint64) []uint64
+	// std returns what package math returns for the same row, for the functions that are ports
+	// of pure-Go standard library code. It is nil for the others.
+	std func(in []uint64) []uint64
 }
 
 func bitsOf(x float64) uint64   { return math.Float64bits(x) }
@@ -90,15 +93,37 @@ func denseFloat(rng *splitMix, loExp, hiExp int) float64 {
 func goldenTables() []goldenTable {
 	return []goldenTable{
 		{
+			// The dense sweep puts a quarter of its arguments past 2^29, where the reduction changes.
 			name:    "sincos",
 			columns: "x, Sin(x), Cos(x)",
 			inputs:  func() [][]uint64 { return unaryRows(angleInputs(tableRandom)) },
-			dense:   func(rng *splitMix) []uint64 { return []uint64{bitsOf(denseFloat(rng, -12, 12))} },
+			dense:   func(rng *splitMix) []uint64 { return []uint64{bitsOf(denseFloat(rng, -30, 40))} },
 			eval: func(in []uint64) []uint64 {
-				sin, cos := detmath.Sincos(floatOf(in[0]))
+				x := floatOf(in[0])
 
-				return []uint64{bitsOf(sin), bitsOf(cos)}
+				return []uint64{bitsOf(detmath.Sin(x)), bitsOf(detmath.Cos(x))}
 			},
+			std: func(in []uint64) []uint64 {
+				x := floatOf(in[0])
+
+				return []uint64{bitsOf(math.Sin(x)), bitsOf(math.Cos(x))}
+			},
+		},
+		{
+			name:    "tan",
+			columns: "x, Tan(x)",
+			inputs:  func() [][]uint64 { return unaryRows(angleInputs(tableRandom)) },
+			dense:   func(rng *splitMix) []uint64 { return []uint64{bitsOf(denseFloat(rng, -30, 40))} },
+			eval:    func(in []uint64) []uint64 { return []uint64{bitsOf(detmath.Tan(floatOf(in[0])))} },
+			std:     func(in []uint64) []uint64 { return []uint64{bitsOf(math.Tan(floatOf(in[0])))} },
+		},
+		{
+			name:    "atan",
+			columns: "x, Atan(x)",
+			inputs:  func() [][]uint64 { return unaryRows(atanInputs(tableRandom)) },
+			dense:   func(rng *splitMix) []uint64 { return []uint64{bitsOf(denseFloat(rng, -40, 40))} },
+			eval:    func(in []uint64) []uint64 { return []uint64{bitsOf(detmath.Atan(floatOf(in[0])))} },
+			std:     func(in []uint64) []uint64 { return []uint64{bitsOf(math.Atan(floatOf(in[0])))} },
 		},
 		{
 			name:    "atan2",
@@ -109,6 +134,9 @@ func goldenTables() []goldenTable {
 			},
 			eval: func(in []uint64) []uint64 {
 				return []uint64{bitsOf(detmath.Atan2(floatOf(in[0]), floatOf(in[1])))}
+			},
+			std: func(in []uint64) []uint64 {
+				return []uint64{bitsOf(math.Atan2(floatOf(in[0]), floatOf(in[1])))}
 			},
 		},
 		{
@@ -301,19 +329,27 @@ func TestGoldenTables(t *testing.T) {
 	}
 }
 
+// eachDense calls visit with every row of input words of the table's large sweep.
+func (g goldenTable) eachDense(visit func(in []uint64)) {
+	rng := &splitMix{state: 0xDE45E ^ uint64(len(g.name))<<32 ^ uint64(g.name[0])}
+
+	for range denseCount {
+		visit(g.dense(rng))
+	}
+}
+
 // denseDigest hashes the outputs of the table's large sweep.
 func (g goldenTable) denseDigest() string {
-	rng := &splitMix{state: 0xDE45E ^ uint64(len(g.name))<<32 ^ uint64(g.name[0])}
 	hash := sha256.New()
 
 	var word [8]byte
 
-	for range denseCount {
-		for _, out := range g.eval(g.dense(rng)) {
+	g.eachDense(func(in []uint64) {
+		for _, out := range g.eval(in) {
 			binary.LittleEndian.PutUint64(word[:], out)
 			hash.Write(word[:])
 		}
-	}
+	})
 
 	return hex.EncodeToString(hash.Sum(nil))
 }
