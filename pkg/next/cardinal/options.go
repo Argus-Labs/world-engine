@@ -79,7 +79,8 @@ func (flagOption) option() {}
 
 const (
 	// PerShard marks a singleton or a queue as surviving a reset of the run: it belongs to the
-	// shard, not to the run the shard is currently hosting. The default scope is the run.
+	// shard, not to the run the shard is currently hosting. The default scope is the run. An
+	// outbox always belongs to the shard, with or without the option.
 	PerShard flagOption = iota + 1
 	// External marks a signal the host may inject as an input, so a Recv with no earlier Send is legal.
 	External
@@ -118,6 +119,7 @@ const (
 	KindQueue     Kind = "queue"
 	KindCommand   Kind = "command"
 	KindEvent     Kind = "event"
+	KindOutbox    Kind = "outbox"
 )
 
 // SchemaEntry describes one registered type and the options it was declared with. Entries are
@@ -133,7 +135,8 @@ type SchemaEntry struct {
 	Visibility Visibility
 	// SyncEvery is the replication interval in ticks for a component table; 0 or 1 means every tick.
 	SyncEvery int
-	// PerShard is set for a singleton or a queue that survives a reset of the run.
+	// PerShard is set for a singleton or a queue that survives a reset of the run, and for every
+	// outbox.
 	PerShard bool
 	// External is set for a signal the host may inject.
 	External bool
@@ -204,7 +207,7 @@ func applyFlag(entry *SchemaEntry, flag flagOption) bool {
 	switch flag {
 	case PerShard:
 		entry.PerShard = true
-		return entry.Kind == KindSingleton || entry.Kind == KindQueue
+		return entry.Kind == KindSingleton || entry.Kind == KindQueue || entry.Kind == KindOutbox
 	case External:
 		entry.External = true
 		return entry.Kind == KindSignal

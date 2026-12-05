@@ -207,3 +207,85 @@ func cloneResult(r cardinal.TickResult) cardinal.TickResult {
 
 	return r
 }
+
+type diffMail struct{ V float64 }
+
+// diffPoster posts two messages every tick.
+type diffPoster struct {
+	Mail cardinal.Post[diffMail]
+}
+
+func (s diffPoster) Run(tick cardinal.Tick) {
+	s.Mail.To("diff.far", diffMail{V: float64(tick.Number)})
+	s.Mail.To("diff.near", diffMail{V: math.NaN()})
+}
+
+// diffPostResult runs two ticks of a shard that posts, the second of which acknowledges what the
+// first posted, and returns the second one's result.
+func diffPostResult(t *testing.T) cardinal.TickResult {
+	t.Helper()
+
+	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("diff",
+		cardinal.Outbox[diffMail](),
+		cardinal.System[diffPoster](),
+	))
+	require.NoError(t, err)
+
+	_, err = shard.Tick(cardinal.TickInput{})
+	require.NoError(t, err)
+
+	res, err := shard.Tick(cardinal.TickInput{Inputs: []cardinal.Input{
+		{Sender: cardinal.HostIdentity, Body: cardinal.OutboxAck{ID: cardinal.OutboxID{Tick: 1, Seq: 0}}},
+		{Sender: cardinal.HostIdentity, Body: cardinal.OutboxAck{ID: cardinal.OutboxID{Tick: 1, Seq: 1}}},
+	}})
+	require.NoError(t, err)
+	require.Len(t, res.Changes.Outbox, 2)
+	require.Len(t, res.Changes.OutboxAcked, 2)
+
+	return res
+}
+
+// TestDiffOutputsSeesTheOutbox: the twin check notices a difference in what two shards posted to
+// other shards, one field at a time, and in what they acknowledged, and says nothing when the two
+// agree.
+func TestDiffOutputsSeesTheOutbox(t *testing.T) {
+	t.Parallel()
+
+	first, second := diffPostResult(t), diffPostResult(t)
+	require.Empty(t, diffOutputs(first, second), "two shards that did the same thing")
+	require.Empty(t, diffOutputs(second, first))
+
+	other := diffResult(t).Changes.Events[0].Entry
+
+	for name, edit := range map[string]func(r *cardinal.TickResult){
+		"a message missing":          func(r *cardinal.TickResult) { r.Changes.Outbox = r.Changes.Outbox[:1] },
+		"a message's ID":             func(r *cardinal.TickResult) { r.Changes.Outbox[1].ID.Seq = 7 },
+		"a message's destination":    func(r *cardinal.TickResult) { r.Changes.Outbox[0].To = "diff.elsewhere" },
+		"a message's type":           func(r *cardinal.TickResult) { r.Changes.Outbox[0].Entry = other },
+		"an acknowledgement":         func(r *cardinal.TickResult) { r.Changes.OutboxAcked[1].Seq = 9 },
+		"an acknowledgement missing": func(r *cardinal.TickResult) { r.Changes.OutboxAcked = nil },
+	} {
+		edited := second
+		edited.Changes.Outbox = slices.Clone(second.Changes.Outbox)
+		edited.Changes.OutboxAcked = slices.Clone(second.Changes.OutboxAcked)
+		edit(&edited)
+
+		require.NotEmpty(t, diffOutputs(first, edited), name)
+		require.NotEmpty(t, diffOutputs(edited, first), name)
+	}
+
+	// A message's body. The ChangeSet points into the shard, so the edit is made there and undone.
+	mail := (*diffMail)(second.Changes.Outbox[0].Body)
+	mail.V = 99
+
+	require.Contains(t, diffOutputs(first, second), "posted message 2/0 differs")
+
+	mail.V = 2
+
+	require.Empty(t, diffOutputs(first, second))
+
+	// The second message holds a NaN on both sides, with other bits on one of them: no difference.
+	(*diffMail)(second.Changes.Outbox[1].Body).V = math.Float64frombits(0xfff8000000000001)
+
+	require.Empty(t, diffOutputs(first, second))
+}

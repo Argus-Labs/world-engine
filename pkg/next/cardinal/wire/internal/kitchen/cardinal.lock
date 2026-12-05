@@ -51,6 +51,15 @@ command kitchen.Order = 6 {
   For entity = 4
 }
 
+outbox kitchen.Parcel = 15 {
+  Dish string = 1
+  Count uint32 = 2
+  At kitchen.Vec = 3
+  Weight fixed = 4
+  For entity = 5
+  Notes list<string> = 6
+}
+
 singleton kitchen.Round = 7 {
   Number uint32 = 1
   Best kitchen.Vec = 2

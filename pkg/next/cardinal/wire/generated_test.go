@@ -241,7 +241,7 @@ func TestGeneratedEqualsReflectionKitchen(t *testing.T) {
 	t.Parallel()
 
 	fx := kitchenFixture(t)
-	require.Len(t, fx.generated.Entries(), 14)
+	require.Len(t, fx.generated.Entries(), 15)
 
 	checkGeneratedAgainstReflection(t, fx, 150)
 }

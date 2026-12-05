@@ -20,6 +20,9 @@ type ShardOptions struct {
 	Genesis time.Time
 	// Log receives what systems write through their Log handles. Nil discards it, at no cost.
 	Log slog.Handler
+	// Observer is told when each tick, each system and each commit begins and ends, so that the
+	// host can time them. Nil means no one is told, at no cost.
+	Observer Observer
 }
 
 // Shard is a deterministic in-memory game shard. It is not safe for concurrent use: one goroutine
@@ -52,8 +55,12 @@ type Shard struct {
 	eventsByType     map[reflect.Type]anyEventStream
 	queues           []anyQueue
 	queuesByType     map[reflect.Type]anyQueue
-	resources        []*resource
-	resourcesByType  map[reflect.Type]*resource
+	outboxes         []anyOutbox
+	outboxesByType   map[reflect.Type]anyOutbox
+	// acks are the IDs this tick's OutboxAck inputs named. The commit removes those entries.
+	acks            []OutboxID
+	resources       []*resource
+	resourcesByType map[reflect.Type]*resource
 	// inputs maps the type of an Input.Body, a registered type or a pointer to one, to where it is
 	// delivered.
 	inputs map[reflect.Type]inputTarget
@@ -69,6 +76,11 @@ type Shard struct {
 	loading bool
 	// rejection is where replyError looks for a RejectionError in an error chain.
 	rejection *RejectionError
+
+	observer Observer
+	// observerPanics counts the panics recovered from the observer; observerPanic is the last one.
+	observerPanics uint64
+	observerPanic  any
 }
 
 // NewShard builds a shard from module manifests. It validates every type, binds every system,
@@ -93,14 +105,20 @@ func NewShard(opts ShardOptions, mods ...ModuleDef) (*Shard, error) {
 		cmdsByType:       make(map[reflect.Type]anyCmdQueue),
 		eventsByType:     make(map[reflect.Type]anyEventStream),
 		queuesByType:     make(map[reflect.Type]anyQueue),
+		outboxesByType:   make(map[reflect.Type]anyOutbox),
 		resourcesByType:  make(map[reflect.Type]*resource),
 		inputs:           make(map[reflect.Type]inputTarget),
 		log:              &logSink{handler: opts.Log},
+		observer:         opts.Observer,
 	}
 
 	if !opts.Genesis.IsZero() {
 		s.genesis = opts.Genesis.UnixNano()
 	}
+
+	// Every shard takes acknowledgements, with or without an outbox: see OutboxAck.
+	s.inputs[reflect.TypeFor[OutboxAck]()] = ackTarget{shard: s}
+	s.inputs[reflect.TypeFor[*OutboxAck]()] = ackTarget{shard: s}
 
 	b := &shardBuilder{shard: s, plans: newPlanBuilder()}
 	if err := b.installModules(mods); err != nil {
@@ -233,10 +251,11 @@ func (s *Shard) TickNum() TickNum {
 
 // Digest returns the digest of the shard's current state: the tick number, the entity store with
 // its generations, owners, parents, spawn order and free-list order, every table's rows in dense
-// order, every singleton, and every queue's items in order. Derived resources are not state and
-// are not in it. It is a function of the state alone, however the shard got there, and is the same
-// in every process on the 64-bit little-endian platforms the engine runs on (amd64, arm64). It is
-// kept up to date as ticks commit, at a cost proportional to what changed.
+// order, every singleton, every queue's items in order, and every outbox's messages with their IDs
+// and destinations. Derived resources are not state and are not in it. It is a function of the
+// state alone, however the shard got there, and is the same in every process on the 64-bit
+// little-endian platforms the engine runs on (amd64, arm64). It is kept up to date as ticks
+// commit, at a cost proportional to what changed.
 func (s *Shard) Digest() uint64 {
 	return s.digest
 }
@@ -271,7 +290,7 @@ func (s *Shard) Schema() []SchemaEntry {
 // the buffers behind the last result's Replies and events: finish with the result of tick N before
 // calling Tick for N+1, on the retry path too.
 func (s *Shard) Tick(in TickInput) (TickResult, error) {
-	return s.tick(in, s.systems)
+	return s.tick(in, s.systems, 0)
 }
 
 // TickSystem runs one tick in which only the named system runs. It is for tests that exercise a
@@ -282,29 +301,59 @@ func (s *Shard) TickSystem(name string, in TickInput) (TickResult, error) {
 		return TickResult{}, fmt.Errorf("%w: %s", ErrUnknownSystem, name)
 	}
 
-	return s.tick(in, s.systems[i:i+1])
+	return s.tick(in, s.systems[i:i+1], i)
 }
 
-func (s *Shard) tick(in TickInput, systems []*registeredSystem) (TickResult, error) {
+// tick runs one tick over systems, which start at index first of the schedule.
+func (s *Shard) tick(in TickInput, systems []*registeredSystem, first int) (TickResult, error) {
 	s.enter()
 	defer s.leave()
 
+	tick := s.tickAt(s.tickNum + 1)
+	observed := s.observer != nil
+
+	if observed {
+		s.observeTickBegin(tick.Number)
+	}
+
 	s.admit(in.Inputs)
 
-	tick := s.tickAt(s.tickNum + 1)
 	s.log.tick = tick.Number
+	s.tx.tick = tick.Number
 	s.tx.dead0 = s.tx.deadWrites
 
 	// The tick after a reset starts by building the run's starting state again.
+	inits := 0
 	if s.initPending {
+		inits = len(s.inits)
 		systems = slices.Concat(s.inits, systems)
 	}
 
-	for _, sys := range systems {
-		if err := s.runSystem(sys, tick); err != nil {
+	for i, sys := range systems {
+		// An Init system is reported by its index among the Init systems.
+		index, init := i, i < inits
+		if !init {
+			index = first + i - inits
+		}
+
+		if observed {
+			s.observeSystemBegin(index, init)
+		}
+
+		err := s.runSystem(sys, tick)
+
+		if observed {
+			s.observeSystemEnd(index, init)
+		}
+
+		if err != nil {
 			s.abort()
 			// What a derived resource saw of the tick is gone from the tables.
 			s.invalidateResources()
+
+			if observed {
+				s.observeTickEnd(tick.Number, TickAborted)
+			}
 
 			return TickResult{}, err
 		}
@@ -314,7 +363,17 @@ func (s *Shard) tick(in TickInput, systems []*registeredSystem) (TickResult, err
 	// The Init systems have run if they were pending. An edit made between the reset and this tick
 	// commits without a tick, and so leaves them pending.
 	s.initPending = false
+
+	if observed {
+		s.observeCommitBegin()
+	}
+
 	s.commit()
+
+	if observed {
+		s.observeCommitEnd()
+		s.observeTickEnd(tick.Number, TickCommitted)
+	}
 
 	return TickResult{Tick: s.tickNum, Changes: s.changes, Replies: s.replies, Digest: s.digest}, nil
 }
@@ -342,6 +401,7 @@ func (s *Shard) admit(inputs []Input) {
 		ev.truncate(0)
 	}
 
+	s.acks = s.acks[:0]
 	s.replies = slices.Grow(s.replies[:0], len(inputs))[:len(inputs)]
 
 	for i := range inputs {
@@ -363,8 +423,9 @@ func (s *Shard) admit(inputs []Input) {
 }
 
 // commit ends a tick: it settles what changed, removes deleted rows, frees destroyed entities,
-// drops drained queue items, and builds the ChangeSet and the digest. If a system requested a
-// reset it then wipes the run instead: see commitState.
+// drops drained queue items, removes acknowledged outbox entries and keeps posted ones, and builds
+// the ChangeSet and the digest. If a system requested a reset it then wipes the run instead: see
+// commitState.
 func (s *Shard) commit() {
 	cs := &s.changes
 	cs.Tick = s.tickNum
@@ -373,6 +434,8 @@ func (s *Shard) commit() {
 	cs.Singletons = cs.Singletons[:0]
 	cs.Queues = cs.Queues[:0]
 	cs.Events = cs.Events[:0]
+	cs.Outbox = cs.Outbox[:0]
+	cs.OutboxAcked = cs.OutboxAcked[:0]
 
 	s.commitState(cs)
 	cs.Spawned = s.ents.spawnedOut
@@ -391,13 +454,14 @@ func (s *Shard) commit() {
 	s.digest = s.computeDigest()
 }
 
-// commitState commits the entity store, the tables, the singletons and the queues, and lists what
-// changed in cs when it is not nil.
+// commitState commits the entity store, the tables, the singletons, the queues and the outboxes,
+// and lists what changed in cs when it is not nil.
 //
 // A tick that requested a reset commits to the state a new shard has before its Init systems run:
 // no entities and no entity slots, empty tables, and every singleton and queue that is not
-// PerShard zero. The ones that are PerShard commit as in any tick. Derived resources are
-// invalidated, and the next tick runs the Init systems first.
+// PerShard zero. The ones that are PerShard commit as in any tick, and so does every outbox: a
+// reset never drops a message. Derived resources are invalidated, and the next tick runs the Init
+// systems first.
 func (s *Shard) commitState(cs *ChangeSet) {
 	report := cs != nil
 	reset := s.tx.reset
@@ -421,6 +485,8 @@ func (s *Shard) commitState(cs *ChangeSet) {
 	}
 
 	s.commitCells(cs, reset)
+	// A reset keeps every outbox: see Outbox. This is the one place that decides it.
+	s.commitOutboxes(cs)
 
 	if reset {
 		s.invalidateResources()
@@ -477,9 +543,10 @@ func (s *Shard) commitSetup() {
 
 // abort undoes the running tick: every written row goes back to its tick-start shadow, rows and
 // entity slots added since are dropped, deletes and destroys are unmarked, queues get back what
-// was drained and lose what was pushed, and the signal, event and command buffers are emptied. A
-// requested reset is forgotten; a pending run of the Init systems stays pending. The digest is
-// untouched, because only a commit changes it.
+// was drained and lose what was pushed, outboxes lose what was posted and keep what was to be
+// acknowledged, and the signal, event and command buffers are emptied. A requested reset is
+// forgotten; a pending run of the Init systems stays pending. The digest is untouched, because
+// only a commit changes it.
 func (s *Shard) abort() {
 	for _, tbl := range s.tables {
 		tbl.abort()
@@ -507,6 +574,8 @@ func (s *Shard) abort() {
 		q.abort()
 	}
 
+	s.abortOutboxes()
+
 	tx := s.tx
 	tx.inSavepoint, tx.inEach, tx.track, tx.reset = false, false, false, false
 	tx.deadWrites = tx.dead0
@@ -531,6 +600,10 @@ func (s *Shard) computeDigest() uint64 {
 
 	for _, q := range s.queues {
 		sum += q.base().digest()
+	}
+
+	for _, box := range s.outboxes {
+		sum += box.base().digest()
 	}
 
 	return finishDigest(s.tickNum, s.initPending, sum)
@@ -576,6 +649,14 @@ func (s *Shard) RecomputeDigest() uint64 {
 		base.hash, base.pow = q.scratch()
 		sum += base.digest()
 		base.hash, base.pow = keptHash, keptPow
+	}
+
+	for _, box := range s.outboxes {
+		base := box.base()
+		kept := base.acc
+		base.acc = box.scratchAcc()
+		sum += base.digest()
+		base.acc = kept
 	}
 
 	return finishDigest(s.tickNum, s.initPending, sum)

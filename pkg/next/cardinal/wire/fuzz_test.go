@@ -71,12 +71,34 @@ type fuzzJob struct {
 	Note string
 }
 
-// fuzzWorker holds the queue, which a shard needs to start, and takes nothing from it.
-type fuzzWorker struct {
-	Jobs cardinal.Drain[fuzzJob]
+type fuzzMail struct {
+	Note string
+	Rate float64
 }
 
-func (fuzzWorker) Run(cardinal.Tick) {}
+// fuzzRing has the worker post a message.
+type fuzzRing struct {
+	To   cardinal.Address
+	Note string
+}
+
+// fuzzWorker holds the queue, which a shard needs to start, and takes nothing from it. It posts a
+// message for every ring: nothing but a system can fill an outbox.
+type fuzzWorker struct {
+	Jobs  cardinal.Drain[fuzzJob]
+	Rings cardinal.Recv[fuzzRing]
+	Mail  cardinal.Post[fuzzMail]
+}
+
+func (w fuzzWorker) Run(tick cardinal.Tick) {
+	for ring := range w.Rings.All() {
+		w.Mail.To(ring.To, fuzzMail{Note: ring.Note, Rate: float64(tick.Number) / 8})
+	}
+}
+
+func fuzzHost(body any) cardinal.Input {
+	return cardinal.Input{Sender: cardinal.HostIdentity, Body: body}
+}
 
 func newFuzzShard(t testing.TB) *cardinal.Shard {
 	t.Helper()
@@ -87,6 +109,8 @@ func newFuzzShard(t testing.TB) *cardinal.Shard {
 		cardinal.Singleton[fuzzClock](),
 		cardinal.Singleton[Everything](),
 		cardinal.Queue[fuzzJob](),
+		cardinal.Outbox[fuzzMail](),
+		cardinal.Signal[fuzzRing](cardinal.External),
 		cardinal.System[fuzzWorker](),
 	))
 	require.NoError(t, err)
@@ -98,7 +122,8 @@ func newFuzzShard(t testing.TB) *cardinal.Shard {
 // step must give a result or an error and never panic, not even inside Load, which would turn a
 // panic of the snapshot into an error that does not say what was wrong. A failed Load must leave
 // the shard untouched, and a state that loads must snapshot and load again to the same digest.
-// The seeds hold what a snapshot can: dead and reused slots, owners, children, queued items.
+// The seeds hold what a snapshot can: dead and reused slots, owners, children, queued items, and
+// posted messages with gaps where some were acknowledged.
 func FuzzDecodeState(f *testing.F) {
 	source := newFuzzShard(f)
 	_, catalog := bindShard(f, source)
@@ -133,6 +158,21 @@ func FuzzDecodeState(f *testing.F) {
 
 		if step%7 == 0 {
 			require.NoError(f, cardinal.PushQueue(source, fuzzJob{ID: uint32(step), Note: owned.Name}))
+		}
+
+		if step%6 == 3 {
+			in := cardinal.TickInput{Inputs: []cardinal.Input{
+				fuzzHost(fuzzRing{To: cardinal.ShardAddress("fuzz", owned.Name), Note: owned.Name}),
+				fuzzHost(fuzzRing{Note: "to no one"}),
+			}}
+
+			// Every other time the host acknowledges the oldest message but one.
+			if held := cardinal.OutboxOf[fuzzMail](source); step%12 == 9 && len(held) > 1 {
+				in.Inputs = append(in.Inputs, fuzzHost(cardinal.OutboxAck{ID: held[1].ID}))
+			}
+
+			_, err := source.Tick(in)
+			require.NoError(f, err)
 		}
 
 		if step%10 == 0 {
@@ -180,8 +220,18 @@ func FuzzDecodeState(f *testing.F) {
 		// Decoding leaves only canonical NaNs in the state, so its digest survives a snapshot.
 		require.Equal(t, shard.Digest(), again.Digest())
 
-		_, err = shard.Tick(cardinal.TickInput{})
+		// It posts, and gives up the oldest message it was loaded with when that is acknowledged.
+		held := cardinal.OutboxOf[fuzzMail](shard)
+		in := cardinal.TickInput{Inputs: []cardinal.Input{fuzzHost(fuzzRing{To: "fuzz.next", Note: "after"})}}
+
+		if len(held) > 0 {
+			in.Inputs = append(in.Inputs, fuzzHost(cardinal.OutboxAck{ID: held[0].ID}))
+		}
+
+		_, err = shard.Tick(in)
 		require.NoError(t, err)
+		require.Len(t, cardinal.OutboxOf[fuzzMail](shard), max(len(held), 1))
+		require.Equal(t, shard.Digest(), shard.RecomputeDigest())
 	})
 }
 

@@ -67,6 +67,14 @@ func (s panickySource) LoadQueue(entry *cardinal.SchemaEntry, into *cardinal.Que
 	return err
 }
 
+func (s panickySource) LoadOutbox(entry *cardinal.SchemaEntry, into *cardinal.OutboxLoader) error {
+	err := s.StateView.LoadOutbox(entry, into)
+
+	s.trip("outbox " + entry.Name)
+
+	return err
+}
+
 // TestLoadLeavesTheShardUnchangedWhenItFails: a Load that does not succeed returns an error and
 // changes nothing, whatever the source did: it was nil, it panicked at any point, or it was a view
 // of the shard itself, bare or wrapped. The shard goes on working afterwards.
@@ -77,8 +85,13 @@ func TestLoadLeavesTheShardUnchangedWhenItFails(t *testing.T) {
 	h.prefill(t, 5)
 	tree := h.tree(t)
 
-	_, err := h.run(t, h.d.build(fzSpec{pre: []fzOp{fzPush(0, 3), fzPush(1, 4), fzStateSet(8)}}), false)
+	// The shard holds a message in each outbox, which a failed load must leave there.
+	_, err := h.run(t, h.d.build(fzSpec{
+		pre: []fzOp{fzPush(0, 3), fzPush(1, 4), fzStateSet(8), fzMailTo(0, 3), fzParcelTo(1, 4)},
+	}), false)
 	require.NoError(t, err)
+	require.Len(t, cardinal.OutboxOf[fzMail](h.first), 1)
+	require.Len(t, cardinal.OutboxOf[fzParcel](h.first), 1)
 
 	// The state the failing loads would have brought in: other entities, rows and queue items.
 	other, err := cardinal.NewShard(cardinal.ShardOptions{}, fuzzModule())
@@ -127,11 +140,13 @@ func TestLoadLeavesTheShardUnchangedWhenItFails(t *testing.T) {
 			points = append(points, "singleton "+entry.Name)
 		case cardinal.KindQueue:
 			points = append(points, "queue "+entry.Name)
+		case cardinal.KindOutbox:
+			points = append(points, "outbox "+entry.Name)
 		case cardinal.KindCommand, cardinal.KindEvent, cardinal.KindSignal:
 		}
 	}
 
-	require.Len(t, points, 3+2+3+2, "every table, singleton and queue of the module has a point")
+	require.Len(t, points, 3+2+3+2+2, "every table, singleton, queue and outbox of the module has a point")
 
 	for _, at := range points {
 		loadErr := h.first.Load(panickySource{StateView: other.View(), at: at})

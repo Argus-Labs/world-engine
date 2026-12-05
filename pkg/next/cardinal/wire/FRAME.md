@@ -131,3 +131,9 @@ older client skips. A frame built from a `ChangeSet` sets it from `ChangeSet.Res
 the core gained at the same time, are state for snapshots only: nothing about them is in a frame,
 and a queue's item type gets a type ID in `cardinal.lock` and a message in the `.proto` file like
 any other registered type.
+
+The same holds for outboxes, which the core gained later: the messages a shard has posted to other
+shards and that are not yet acknowledged are state for snapshots only, and nothing about them is
+in a frame. An outbox's message type is in `cardinal.lock` with the kind `outbox` and has a message
+in the `.proto` file. A host encodes a posted message for the shard it is addressed to with that
+type's codec, by the rules above.

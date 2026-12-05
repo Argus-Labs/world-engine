@@ -254,6 +254,23 @@ func goldenTickets() []kitchen.Ticket {
 	}
 }
 
+// goldenParcels are message bodies of the outbox, as values. The outbox of the golden state holds
+// the parcels the cook posts: see goldenShard.
+func goldenParcels() []kitchen.Parcel {
+	return []kitchen.Parcel{
+		{
+			Dish:   "stew",
+			Count:  2,
+			At:     kitchen.Vec{X: hardwareNaN(), Y: negativeZero()},
+			Weight: fixedDown,
+			For:    entity(4, 2),
+			Notes:  cardinal.ListOf("fragile", ""),
+		},
+		{},
+		{Dish: "soup", Weight: fixedUp},
+	}
+}
+
 // goldenValues returns every golden value, by name, as a pointer to it.
 func goldenValues() map[string]any {
 	values := map[string]any{}
@@ -301,12 +318,27 @@ func goldenValues() map[string]any {
 		values[fmt.Sprintf("ticket/%d", i)] = &ticket
 	}
 
+	for i, parcel := range goldenParcels() {
+		values[fmt.Sprintf("parcel/%d", i)] = &parcel
+	}
+
 	return values
 }
 
-// goldenShard builds a small kitchen state by hand, with no system that computes anything: rows
-// of every table, a destroyed entity whose slot was taken again, a free slot, owners, children
-// and a grandchild, singletons, a queue with items, and a few ticks on the clock.
+// goldenOutbox is what the outbox of the golden state holds: the ID and destination of each
+// message, oldest first.
+func goldenOutbox() []cardinal.Posted[kitchen.Parcel] {
+	return []cardinal.Posted[kitchen.Parcel]{
+		{ID: cardinal.OutboxID{Tick: 2, Seq: 1}, To: ""},
+		{ID: cardinal.OutboxID{Tick: 3, Seq: 0}, To: "kitchen.table-1"},
+		{ID: cardinal.OutboxID{Tick: 5, Seq: 0}, To: "kitchen.table-2"},
+	}
+}
+
+// goldenShard builds a small kitchen state by hand: rows of every table, a destroyed entity whose
+// slot was taken again, a free slot, owners, children and a grandchild, singletons, a queue with
+// items, an outbox with messages, and a few ticks on the clock. The one thing a system computes is
+// what the outbox holds, since only a system can post: the cook posts a parcel for every bell.
 func goldenShard(t *testing.T) *cardinal.Shard {
 	t.Helper()
 
@@ -357,12 +389,54 @@ func goldenShard(t *testing.T) *cardinal.Shard {
 	require.NoError(t, cardinal.SetSingleton(shard, kitchen.Heat(hardwareNaN())))
 	require.NoError(t, cardinal.SetSingleton(shard, pantry.Stock(12)))
 
-	for range 5 {
-		_, err := shard.Tick(cardinal.TickInput{})
+	// Five ticks. The host rings two bells in the second, one in the third and one in the fifth,
+	// and in the fourth acknowledges the first parcel of the second. The outbox is left holding
+	// messages 2/1, 3/0 and 5/0: an empty parcel for the empty address, one whose floats are the
+	// ones that are easy to get wrong, and a plain one.
+	host := func(bodies ...any) cardinal.TickInput {
+		var in cardinal.TickInput
+		for _, body := range bodies {
+			in.Inputs = append(in.Inputs, cardinal.Input{Sender: cardinal.HostIdentity, Body: body})
+		}
+
+		return in
+	}
+
+	for _, in := range []cardinal.TickInput{
+		{},
+		host(kitchen.Bell{Rings: 3}, kitchen.Bell{}),
+		host(kitchen.Bell{Rings: 4, At: kitchen.Vec{X: hardwareNaN(), Y: negativeZero()}}),
+		host(cardinal.OutboxAck{ID: cardinal.OutboxID{Tick: 2, Seq: 0}}),
+		host(kitchen.Bell{Rings: 5, At: kitchen.Vec{X: 0.5}}),
+	} {
+		res, err := shard.Tick(in)
 		require.NoError(t, err)
+
+		for _, reply := range res.Replies {
+			require.True(t, reply.OK())
+		}
 	}
 
 	return shard
+}
+
+// requireGoldenOutbox checks that a shard holds the messages of the golden state.
+func requireGoldenOutbox(t *testing.T, shard *cardinal.Shard) {
+	t.Helper()
+
+	held := cardinal.OutboxOf[kitchen.Parcel](shard)
+	require.Len(t, held, len(goldenOutbox()))
+
+	for i, want := range goldenOutbox() {
+		require.Equal(t, want.ID, held[i].ID)
+		require.Equal(t, want.To, held[i].To)
+	}
+
+	require.Equal(t, kitchen.Parcel{}, held[0].Body)
+	require.Equal(t, uint16(4), held[1].Body.Count)
+	require.True(t, math.IsNaN(held[1].Body.At.X))
+	require.True(t, math.Signbit(held[1].Body.At.Y))
+	require.Equal(t, uint16(5), held[2].Body.Count)
 }
 
 // readGolden returns the checked-in bytes by name.
@@ -452,6 +526,7 @@ func TestGoldenBytes(t *testing.T) {
 	t.Logf("0/0 on %s has the bits %#x", runtime.GOARCH, math.Float64bits(hardwareNaN()))
 
 	shard := goldenShard(t)
+	requireGoldenOutbox(t, shard)
 
 	snapshot, err := wire.EncodeState(fx.generated, shard.View())
 	require.NoError(t, err)
@@ -497,6 +572,14 @@ func TestGoldenBytes(t *testing.T) {
 		"2205"+hex.EncodeToString([]byte("bread"))+"2200", hex.EncodeToString(golden["ticket/0"]))
 	assert.Empty(t, golden["ticket/1"])
 	assert.Empty(t, golden["measures/zero"])
+	assert.Empty(t, golden["parcel/1"])
+
+	// The outbox is the last thing in the snapshot. After the three message bodies come its
+	// columns: the ticks 2, 3 and 5 and the sequence numbers 1, 0 and 0 as packed varints, and one
+	// address per message, the first of them empty.
+	assert.True(t, strings.HasSuffix(hex.EncodeToString(golden["snapshot"]), "1a03020305"+"2203010000"+"2a00"+
+		"2a0f"+hex.EncodeToString([]byte("kitchen.table-1"))+"2a0f"+hex.EncodeToString([]byte("kitchen.table-2"))),
+		"the snapshot does not end with the outbox's message IDs and destinations")
 
 	// The checked-in snapshot restores, and the restored state writes the same snapshot.
 	restored, err := cardinal.NewShard(cardinal.ShardOptions{}, kitchen.Module(), pantry.Module())
@@ -506,6 +589,8 @@ func TestGoldenBytes(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, restored.Load(source))
 	assert.Equal(t, shard.TickNum(), restored.TickNum())
+	assert.Equal(t, shard.Digest(), restored.Digest())
+	requireGoldenOutbox(t, restored)
 
 	again, err := wire.EncodeState(fx.generated, restored.View())
 	require.NoError(t, err)

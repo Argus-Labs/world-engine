@@ -147,6 +147,13 @@ const (
 func allocShard(tb testing.TB) (*cardinal.Shard, cardinal.TickInput) {
 	tb.Helper()
 
+	return allocShardWith(tb, cardinal.ShardOptions{})
+}
+
+// allocShardWith is allocShard for a shard built with opts.
+func allocShardWith(tb testing.TB, opts cardinal.ShardOptions) (*cardinal.Shard, cardinal.TickInput) {
+	tb.Helper()
+
 	mod := cardinal.Module("alloc",
 		cardinal.Component[allocPos](cardinal.Public),
 		cardinal.Component[allocVel](),
@@ -162,7 +169,7 @@ func allocShard(tb testing.TB) (*cardinal.Shard, cardinal.TickInput) {
 		cardinal.System[allocChurn](),
 	)
 
-	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, mod)
+	shard, err := cardinal.NewShard(opts, mod)
 	require.NoError(tb, err)
 
 	player := cardinal.PlayerIdentity("p")

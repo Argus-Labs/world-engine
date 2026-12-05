@@ -10,7 +10,8 @@
 //
 // A snapshot holds everything the shard's digest covers, because iteration order is state: tables
 // in dense row order, every entity slot with its generation whether or not it is alive, each live
-// entity's parent and spawn number, the free list in order, and every queue's items front first.
+// entity's parent and spawn number, the free list in order, every queue's items front first, and
+// every outbox's unacknowledged messages oldest first, each with its ID and its destination.
 // It holds no inputs: a snapshot is taken between ticks.
 //
 // Compatibility: this file is append-only, like frame.proto.
@@ -97,7 +98,8 @@ type Snapshot struct {
 	Tables []*TableState `protobuf:"bytes,3,rep,name=tables,proto3" json:"tables,omitempty"`
 	// One entry per singleton, in ascending type-ID order.
 	Singletons []*SingletonState `protobuf:"bytes,4,rep,name=singletons,proto3" json:"singletons,omitempty"`
-	// One entry per queue that holds items, in ascending type-ID order.
+	// One entry per queue that holds items and per outbox that holds messages, in ascending type-ID
+	// order.
 	Queues []*QueueState `protobuf:"bytes,5,rep,name=queues,proto3" json:"queues,omitempty"`
 	// Set when the state is the one a reset of the run left: the next tick runs the Init systems
 	// before anything else.
@@ -446,13 +448,25 @@ func (x *TableState) GetRows() [][]byte {
 	return nil
 }
 
-// QueueState holds the items of one queue, front first.
+// QueueState holds the items of one queue, front first, or the messages of one outbox that are
+// posted and not yet acknowledged, oldest first. cardinal.lock says which: it has type_id as a
+// queue or as an outbox.
+//
+// An outbox has post_ticks, post_seqs and addresses, each with one entry per item: item i is the
+// body of the message with ID (post_ticks[i], post_seqs[i]), for the shard addresses[i]. The
+// messages are in ascending ID order. A queue has none of the three.
 type QueueState struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The type ID of the queue's item type, from cardinal.lock.
+	// The type ID of the queue's item type or of the outbox's message type, from cardinal.lock.
 	TypeId uint32 `protobuf:"varint,1,opt,name=type_id,json=typeId,proto3" json:"type_id,omitempty"`
-	// Item values in the game's generated encoding.
-	Items         [][]byte `protobuf:"bytes,2,rep,name=items,proto3" json:"items,omitempty"`
+	// Item values, or message bodies, in the game's generated encoding.
+	Items [][]byte `protobuf:"bytes,2,rep,name=items,proto3" json:"items,omitempty"`
+	// The tick each message was posted in.
+	PostTicks []uint64 `protobuf:"varint,3,rep,packed,name=post_ticks,json=postTicks,proto3" json:"post_ticks,omitempty"`
+	// Each message's number among the messages its tick posted, from 0.
+	PostSeqs []uint32 `protobuf:"varint,4,rep,packed,name=post_seqs,json=postSeqs,proto3" json:"post_seqs,omitempty"`
+	// The shard each message is for, as "<project>.<shard>".
+	Addresses     []string `protobuf:"bytes,5,rep,name=addresses,proto3" json:"addresses,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -497,6 +511,27 @@ func (x *QueueState) GetTypeId() uint32 {
 func (x *QueueState) GetItems() [][]byte {
 	if x != nil {
 		return x.Items
+	}
+	return nil
+}
+
+func (x *QueueState) GetPostTicks() []uint64 {
+	if x != nil {
+		return x.PostTicks
+	}
+	return nil
+}
+
+func (x *QueueState) GetPostSeqs() []uint32 {
+	if x != nil {
+		return x.PostSeqs
+	}
+	return nil
+}
+
+func (x *QueueState) GetAddresses() []string {
+	if x != nil {
+		return x.Addresses
 	}
 	return nil
 }
@@ -593,11 +628,15 @@ const file_worldengine_cardinal_v2_snapshot_proto_rawDesc = "" +
 	"\atype_id\x18\x01 \x01(\rR\x06typeId\x12\x18\n" +
 	"\aindexes\x18\x02 \x03(\rR\aindexes\x12 \n" +
 	"\vgenerations\x18\x03 \x03(\rR\vgenerations\x12\x12\n" +
-	"\x04rows\x18\x04 \x03(\fR\x04rows\";\n" +
+	"\x04rows\x18\x04 \x03(\fR\x04rows\"\x95\x01\n" +
 	"\n" +
 	"QueueState\x12\x17\n" +
 	"\atype_id\x18\x01 \x01(\rR\x06typeId\x12\x14\n" +
-	"\x05items\x18\x02 \x03(\fR\x05items\"?\n" +
+	"\x05items\x18\x02 \x03(\fR\x05items\x12\x1d\n" +
+	"\n" +
+	"post_ticks\x18\x03 \x03(\x04R\tpostTicks\x12\x1b\n" +
+	"\tpost_seqs\x18\x04 \x03(\rR\bpostSeqs\x12\x1c\n" +
+	"\taddresses\x18\x05 \x03(\tR\taddresses\"?\n" +
 	"\x0eSingletonState\x12\x17\n" +
 	"\atype_id\x18\x01 \x01(\rR\x06typeId\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\fR\x05value*j\n" +

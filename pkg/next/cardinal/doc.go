@@ -1,6 +1,6 @@
 // Package cardinal is the deterministic core of a game shard: typed tables keyed by entity,
-// singletons, queues, intra-tick signals, commands, events, and the systems that run over them
-// once per fixed tick.
+// singletons, queues, intra-tick signals, commands, events, messages to other shards, and the
+// systems that run over them once per fixed tick.
 //
 // A game is a set of modules. A module's manifest names its state and message types and lists its
 // systems. A system is a struct whose handle fields ([Read], [Write], [Cmds], [Emit], and so on)
@@ -9,7 +9,8 @@
 // The core does no I/O and starts no goroutines. A host drives it: every tick it hands
 // [Shard.Tick] the admitted inputs and gets back the tick's [ChangeSet], the command replies and a
 // state digest. The next state is a function of the previous state, the inputs and the manifest,
-// so a host can log inputs, replay them, and compare digests.
+// so a host can log inputs, replay them, and compare digests. The core reads no clock either: a
+// host that wants to time a tick's systems gives the shard an [Observer].
 //
 // # State rules
 //
@@ -40,6 +41,19 @@
 // A derived resource ([Resource], [Res]) is a cache built from state. It is not state. The shard
 // tells it to forget what it holds on a Load, a Restore, an aborted tick and a reset, and whenever
 // the host asks ([Shard.InvalidateResources]); [Derived] says what that asks of an implementation.
+//
+// # Other shards
+//
+// A message from another shard is a command like any other, declared with From(Shards): its
+// sender is the shard's identity, "s:<project>.<shard>", and its reply goes back to the host with
+// that sender on it.
+//
+// A message to another shard is posted through an outbox ([Outbox], [Post]). It is state until
+// the host acknowledges it: the host publishes what a tick posted only once the tick is durable,
+// and then feeds an [OutboxAck] back in as an input, which removes the message when its tick
+// commits. Every message has an [OutboxID], the tick that posted it and its number among that
+// tick's posts, which replaying the same inputs reproduces. A command that is rejected and a tick
+// that aborts post nothing and use up no ID. A reset of the run leaves the outboxes alone.
 //
 // # Tick semantics
 //

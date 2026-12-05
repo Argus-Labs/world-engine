@@ -522,3 +522,73 @@ func TestChildrenAndQueues(t *testing.T) {
 	assert.False(t, w.Alive(children[2]))
 	assert.Empty(t, w.OwnedBy(alice))
 }
+
+type htLetter struct{ Text string }
+
+type htWrite struct{ Text string }
+
+// htScribe posts a letter for every htWrite command, to the shard the command came from.
+type htScribe struct {
+	Writes  cardinal.Cmds[htWrite]
+	Letters cardinal.Post[htLetter]
+}
+
+func (s htScribe) Run(cardinal.Tick) {
+	s.Writes.Each(func(c cardinal.Cmd[htWrite]) error {
+		from, ok := c.Sender.Address()
+		if !ok || c.Body.Text == "" {
+			return cardinal.Reject("nothing to write, or no one to write to")
+		}
+
+		s.Letters.To(from, htLetter{Text: c.Body.Text})
+
+		return nil
+	})
+}
+
+// TestPostedOutboxAndAck: a test sends a command as another shard, reads what the tick posted
+// with Posted and what is still owed with Outbox, and acknowledges a message with Ack. The second
+// shard checks every posted message on the way.
+func TestPostedOutboxAndAck(t *testing.T) {
+	t.Parallel()
+
+	w := cardinaltest.New(t, cardinal.Module("ht",
+		cardinal.Outbox[htLetter](),
+		cardinal.Command[htWrite](cardinal.From(cardinal.Shards)),
+		cardinal.System[htScribe](),
+	))
+
+	lobby := cardinal.ShardAddress("game", "lobby")
+
+	first := w.Send(lobby.Identity(), htWrite{Text: "one"})
+	empty := w.Send(lobby.Identity(), htWrite{})
+	second := w.Send(lobby.Identity(), htWrite{Text: "two"})
+	w.Tick()
+
+	require.NoError(t, first.Err())
+	require.True(t, cardinal.IsRejection(empty.Err()))
+	require.NoError(t, second.Err())
+
+	one := cardinal.Posted[htLetter]{ID: cardinal.OutboxID{Tick: 1, Seq: 0}, To: lobby, Body: htLetter{Text: "one"}}
+	two := cardinal.Posted[htLetter]{ID: cardinal.OutboxID{Tick: 1, Seq: 1}, To: lobby, Body: htLetter{Text: "two"}}
+
+	assert.Equal(t, []cardinal.Posted[htLetter]{one, two}, cardinaltest.Posted[htLetter](w))
+	assert.Equal(t, []cardinal.Posted[htLetter]{one, two}, cardinaltest.Outbox[htLetter](w))
+
+	w.Ack(one.ID)
+	w.Tick()
+
+	assert.Empty(t, cardinaltest.Posted[htLetter](w), "the tick posted nothing")
+	assert.Equal(t, []cardinal.Posted[htLetter]{two}, cardinaltest.Outbox[htLetter](w))
+	assert.Equal(t, []cardinal.OutboxID{one.ID}, w.Changes().OutboxAcked)
+
+	// A snapshot holds the outbox too.
+	snap := w.Snapshot()
+
+	w.Ack(two.ID)
+	w.Tick()
+	assert.Empty(t, cardinaltest.Outbox[htLetter](w))
+
+	w.Restore(snap)
+	assert.Equal(t, []cardinal.Posted[htLetter]{two}, cardinaltest.Outbox[htLetter](w))
+}

@@ -57,6 +57,13 @@ type txState struct {
 	// value when the open savepoint started.
 	reset, resetMark bool
 
+	// tick is the number of the running tick, which every message it posts carries in its ID.
+	// posted is how many messages the tick has posted so far, across every outbox: the sequence
+	// number of the next one. postMark is its value when the open savepoint started, so that a
+	// rejected command gives back the numbers it took.
+	tick             TickNum
+	posted, postMark uint32
+
 	// deadWrites counts Set and SpawnChild calls dropped because the entity was not alive. It is a
 	// diagnostic, not state, but it follows state back: deadMark is its value when the open
 	// savepoint started and dead0 its value when the tick started, so a rejected command and an
@@ -93,6 +100,7 @@ func (s *Shard) openSavepoint(ctx *systemCtx) {
 
 	tx.resetMark = tx.reset
 	tx.deadMark = tx.deadWrites
+	tx.postMark = tx.posted
 }
 
 // rollbackSavepoint undoes everything since openSavepoint, newest first.
@@ -125,6 +133,7 @@ func (s *Shard) rollbackSavepoint(ctx *systemCtx) {
 
 	tx.reset = tx.resetMark
 	tx.deadWrites = tx.deadMark
+	tx.posted = tx.postMark
 
 	s.closeSavepoint(ctx)
 }
