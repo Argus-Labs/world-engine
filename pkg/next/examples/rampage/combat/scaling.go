@@ -88,11 +88,13 @@ func applyScalingRule(value float32, rule ScalingRule, sc scalingContext) (float
 	delta := stat - rule.Baseline
 	result := value
 
+	// Each product is rounded to float32 before it meets the add, so that no architecture fuses the
+	// two into one instruction and rounds once where the others round twice.
 	switch normalizeScalingName(rule.Operation) {
 	case ScalingOperationAdd:
-		result += delta * rule.PerPoint
+		result += float32(delta * rule.PerPoint)
 	case ScalingOperationMultiply:
-		result *= 1 + delta*rule.PerPoint
+		result *= 1 + float32(delta*rule.PerPoint)
 	default:
 		return value, false
 	}

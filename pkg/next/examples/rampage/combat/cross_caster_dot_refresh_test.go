@@ -2,16 +2,17 @@ package combat_test
 
 // Ported from Rampage's shards/gameplay/internal/abilities/systems/cross_caster_dot_refresh_test.go.
 //
-// Rampage hands the applyDoT hook straight to ApplyDotHookSystem; here it goes in at the hook
-// executor and reaches the handler in the same tick. The DoTs on a target are its child entities
-// (dotsOn) instead of its DoTEntityList, and there is no DotAddSystem. Rampage names its casters by
-// IDs that belong to no entity; here they are spawned, as entities that are no player and have no
-// stats.
+// The DoTs on a target are its child entities (dotsOn) instead of its DoTEntityList, and there is
+// no DotAddSystem. Rampage names its casters by IDs that belong to no entity; here they are
+// spawned, as entities that are no player and have no stats.
 //
-// Rampage's first two tests register only the apply path. The port always runs DoTTickSystem, so
-// their world is paused, which is how DoTTickSystem stands still. Rampage's tick chain tests
-// register ApplyDotHookSystem ahead of DoTTickSystem, so a DoT ticks in the tick it is applied in;
-// in the production order the port runs, DoTTickSystem comes first and a DoT first ticks the tick
+// Rampage's first two tests register only the apply path and hand the applyDoT hook straight to
+// ApplyDotHookSystem. So do they here: the hook is sent as the DispatchedHookSignal the executor
+// would have sent, and ApplyDotHookSystem runs alone (applyDoTAlone).
+//
+// Rampage's tick chain tests register ApplyDotHookSystem ahead of DoTTickSystem, so a DoT ticks in
+// the tick it is applied in. They run whole ticks here, with the hook going in at the hook
+// executor: in the production order DoTTickSystem comes first and a DoT first ticks the tick
 // after. Every tick of those tests is therefore one later here, and the expiry test counts its
 // ticks from the tick the first DoT was applied in.
 
@@ -43,16 +44,12 @@ type crossCasterDotSpec struct {
 }
 
 // newCrossCasterDoTWorld stands up the combat world for the apply path alone. Rampage's world for
-// these tests registers ApplyDotHookSystem and DotAddSystem and nothing else. The port runs every
-// system, so the game is paused: DoTTickSystem (unlike ApplyDotHookSystem) gates on pause, and a
-// DoT keeps the duration it was applied with.
+// these tests registers ApplyDotHookSystem and DotAddSystem and nothing else; here the tests run
+// ApplyDotHookSystem alone, so no other system touches the DoTs.
 func newCrossCasterDoTWorld(t *testing.T) *cardinaltest.World {
 	t.Helper()
 
-	w := newCombatWorld(t, combat.Config{})
-	cardinaltest.SetSingleton(w, combat.GamePhase{Paused: true})
-
-	return w
+	return newCombatWorld(t, combat.Config{})
 }
 
 // seedDoTTarget spawns the entity the DoTs land on: an ability owner that is no enemy and no
@@ -78,7 +75,20 @@ func spawnCaster(w *cardinaltest.World) cardinal.Entity {
 // next tick runs the refresh-or-apply exactly as in the game. The tag is the shared crossCasterTag
 // the co-op scenario collides on.
 func emitApplyDoT(w *cardinaltest.World, target, caster cardinal.Entity, s crossCasterDotSpec) {
-	sendHook(w, combat.HookContext{
+	sendHook(w, applyDoTContext(target, caster, s))
+}
+
+// applyDoTAlone hands the same hook straight to ApplyDotHookSystem and runs that system alone: the
+// tick of a Rampage world that registers only the apply path.
+func applyDoTAlone(w *cardinaltest.World, target, caster cardinal.Entity, s crossCasterDotSpec) {
+	cardinaltest.SendSignal(w, combat.DispatchedHookSignal{
+		Kind: combat.HookApplyDot, Context: applyDoTContext(target, caster, s),
+	})
+	cardinaltest.RunSystem[combat.ApplyDotHookSystem](w)
+}
+
+func applyDoTContext(target, caster cardinal.Entity, s crossCasterDotSpec) combat.HookContext {
+	return combat.HookContext{
 		Caster:    caster,
 		Target:    target,
 		AbilityID: s.abilityID,
@@ -93,7 +103,7 @@ func emitApplyDoT(w *cardinaltest.World, target, caster cardinal.Entity, s cross
 			StackBehavior:   combat.StackBehaviorRefresh,
 			StatusKind:      combat.StatusKindBurning,
 		},
-	})
+	}
 }
 
 func loadDoT(t *testing.T, w *cardinaltest.World, dot cardinal.Entity) combat.DoT {
@@ -168,7 +178,7 @@ func crossCasterSpecB() crossCasterDotSpec {
 	}
 }
 
-// ---- end-to-end tests through the hook executor and ApplyDotHookSystem ----
+// ---- end-to-end tests through ApplyDotHookSystem ----
 
 // TestApplyDoTHookSystem_CrossCasterDoesNotHijack is the end-to-end regression: caster A applies a
 // refresh-tagged DoT, then caster B applies the same shared tag to the same target. After the fix
@@ -182,8 +192,7 @@ func TestApplyDoTHookSystem_CrossCasterDoesNotHijack(t *testing.T) {
 	specB := crossCasterSpecB()
 
 	// Caster A applies the DoT.
-	emitApplyDoT(w, target, casterA, specA)
-	w.Tick()
+	applyDoTAlone(w, target, casterA, specA)
 
 	aDots := targetDoTIDs(t, w, target)
 	require.Len(t, aDots, 1, "first caster must create exactly one DoT")
@@ -191,8 +200,7 @@ func TestApplyDoTHookSystem_CrossCasterDoesNotHijack(t *testing.T) {
 	requireDoTOwnership(t, loadDoT(t, w, aDotID), casterA, specA)
 
 	// Caster B applies the same shared-tag DoT to the same target.
-	emitApplyDoT(w, target, casterB, specB)
-	w.Tick()
+	applyDoTAlone(w, target, casterB, specB)
 
 	allDots := targetDoTIDs(t, w, target)
 	require.Len(t, allDots, 2,
@@ -225,8 +233,7 @@ func TestApplyDoTHookSystem_SameCasterRefreshesInPlace(t *testing.T) {
 	target := seedDoTTarget(w)
 	casterA := spawnCaster(w)
 
-	emitApplyDoT(w, target, casterA, crossCasterSpecA())
-	w.Tick()
+	applyDoTAlone(w, target, casterA, crossCasterSpecA())
 
 	before := targetDoTIDs(t, w, target)
 	require.Len(t, before, 1)
@@ -238,8 +245,7 @@ func TestApplyDoTHookSystem_SameCasterRefreshesInPlace(t *testing.T) {
 	refreshed.duration = 9
 	refreshed.abilityID = "lightning_arc_evo"
 	refreshed.crit = combat.CritConfig{Chance: 0.4, Multiplier: 2.0, DotsCanCrit: true, HealingCanCrit: true}
-	emitApplyDoT(w, target, casterA, refreshed)
-	w.Tick()
+	applyDoTAlone(w, target, casterA, refreshed)
 
 	after := targetDoTIDs(t, w, target)
 	require.Len(t, after, 1, "same-caster refresh must not create a second DoT")
