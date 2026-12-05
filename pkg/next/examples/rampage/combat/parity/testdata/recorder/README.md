@@ -72,7 +72,9 @@ mobs and on players, and `attack_player` until a player goes down.
 `dungeon` (`playDungeon`) is a Combat Dungeon match, the one mode in which players attack by hand
 and the only one in which the melee system has anything to do. Two players with sturdy accounts
 walk at the nearest mob and press their attack when it is within reach: alice with the sword, an
-arc, and bob with the sword and, from tick 150, the spear, a thrust.
+arc, and bob with the sword and, from tick 150, the spear, a thrust. The melee system takes 96
+contact intervals from its queue: 37 of the sword's two moves, `advance` and `return`, and 59 of the
+spear's `jab` and `lunge`.
 
 `arsenal` (`playArsenal`) is a co-op match with debug commands on, scripted by tick:
 
@@ -126,7 +128,8 @@ queue's drained tick or the buff clock is not counted.
 | `DelayedEventQueueStaleRefsSystem` | 0 | 0 | 0 | 4 |
 
 No row is 0 in all four. DIVERGENCES.md two directories up has the first tick of each system the
-first two runs left idle, and what the port does there.
+first two runs left idle and what the port did there when the runs were recorded, and under Still
+open what it does now.
 
 ## Checks made when the traces were recorded
 
@@ -160,25 +163,54 @@ echo '{"Replace":{"'$PWD'/pkg/next/examples/rampage/combat/systems_combat.go":"/
 go test -overlay overlay.json ./pkg/next/examples/rampage/combat/parity/ -run TestParity
 ```
 
-Run against the port at `21075b2b` with the checked-in gates, each change failed `TestParity`. The
-count is of divergences the gate does not list; a run that is not named passed.
+Run against the port at `3fa7d550` with the checked-in gates, each of these fourteen changes failed
+`TestParity`. The count is of divergences the gate does not list; a run that is not named passed.
 
 | Changed | Result |
 |---|---|
-| **Melee:** a swing may hit a mob it has already hit (`systems_combat.go:922`, `\|\| alreadyHit` made never true) | `dungeon`: 180, the first `physics WallBlocksLOS (asked only by the port)` at tick 109 |
-| **Melee:** reach less the body's radius, not plus (`systems_combat.go:939`) | `dungeon`: 36, the first `RoomBound.Active` at tick 108, a mob the swing no longer wakes |
-| **Melee:** the history records the swinger, not the mob (`systems_combat.go:909`) | `dungeon`: 14, the first `MeleeHistory.Targets` at tick 108 |
+| **Melee:** a swing may hit a mob it has already hit (`systems_melee.go:120`, the test of the history made never true) | `dungeon`: 369, the first `physics WallBlocksLOS (asked only by the port)` at tick 109 |
+| **Melee:** an arc's reach less the body's radius, not plus (`systems_melee.go:213`) | `dungeon`: 64, the first `Metric.DamageDealt` at tick 108, where the swing lands one of its two hits (`MeleeHistory.Targets: Rampage 2, port 1`) |
+| **Melee:** the history records the swinger, not the mob (`systems_melee.go:71`) | `dungeon`: 20, the first `MeleeHistory.Targets` at tick 108 |
 | Stacks expire a tick late (`systems_status.go:153`) | `arsenal`: 2, the first `StackState (row only in the port)` at tick 262 |
 | A rend mark lasts a tick longer (`systems_status.go:408`) | `arsenal`: 2, the first `RendMark.UntilTick` at tick 118 |
 | A rend's echo is `amplifier - 0.5` (`systems_status.go:427`) | `arsenal`: 2, the first `DelayedQueue.Hooks.Context.OnHitEffectMult` at tick 139, a tick judged in part for a roll on the same mob |
-| A shield's last absorb is one short (`systems_damage.go:407`, `min(dmg, RemainingAbsorb-1)`) | `arsenal`: 15, the first `PetShield.Active` at tick 392, the hit that empties the shield |
-| A fuse runs a tick longer (`systems_combat.go:989`, `<` to `<=`) | `arsenal`: 17, the first `entity EnemyTag (only in the port)` at tick 390 |
-| A killing blow stamps the fuse a tick later (`systems_damage.go:304`) | `arsenal`: 1, `MobAbilityState.CastLockUntilTick` at tick 418 |
-| `PowerForBaseDamage` 500 back to 100 (`math.go:15`), the value lane T fixed | `coop` 153, `combat-commands` 66, `dungeon` 58, `arsenal` 473; 6 of `coop`'s on its three roll ticks |
-| The critical strike roll made to succeed always (`math.go:298`, `< fraction` to `< fraction+1`) | `coop` 17, `combat-commands` 7, `arsenal` 50, the first `forced: critical strike roll` at tick 86, 86 and 40: the rolls Rampage did not win. `dungeon` rolls nothing and passes |
+| A shield's last absorb is one short (`systems_damage.go:481`, `min(dmg, RemainingAbsorb-1)`) | `arsenal`: 15, the first `PetShield.Active` at tick 392, the hit that empties the shield |
+| A fuse runs a tick longer (`systems_combat.go:893`, `<` to `<=`) | `arsenal`: 17, the first `entity EnemyTag (only in the port)` at tick 390 |
+| A killing blow stamps the fuse a tick later (`systems_damage.go:342`) | `arsenal`: 1, `MobAbilityState.CastLockUntilTick` at tick 418 |
+| `PowerForBaseDamage` 500 back to 100 (`math.go:17`), the value lane T fixed | `coop` 153, `combat-commands` 66, `dungeon` 260, `arsenal` 473; 6 of `coop`'s on its three roll ticks |
+| The critical strike roll made to succeed always (`math.go:300`, `< fraction` to `< fraction+1`) | `coop` 17, `combat-commands` 7, `arsenal` 50, the first `forced: critical strike roll` at tick 86, 86 and 40: the rolls Rampage did not win. `dungeon` rolls nothing and passes |
 | `mult := float32(1.0)` to `1.5` in the cooldown step (`systems_combat.go:372`) | `coop` 1260, `combat-commands` 758, `dungeon` 153, `arsenal` 179, the first `AbilityRuntime.CooldownRemaining` at tick 27; 3 of `coop`'s on its three roll ticks, which the first version of the oracle did not judge |
-| `contactDamageIntervalTicks` 10 to 11 (`systems_combat.go:12`) | `coop` 28, `combat-commands` 19, `dungeon` 68, `arsenal` 73 |
-| `enemyDeathEventDelaySeconds` 0.05 to 0.1 (`systems_damage.go:12`) | `coop` 6, `combat-commands` 4, `dungeon` 2, `arsenal` 8, the first `DelayedQueue.Deaths.ExecuteAt` |
+| `contactDamageIntervalTicks` 10 to 11 (`systems_combat.go:12`) | `coop` 28, `combat-commands` 19, `dungeon` 69, `arsenal` 73 |
+| `enemyDeathEventDelaySeconds` 0.05 to 0.1 (`systems_damage.go:12`) | `coop` 6, `combat-commands` 4, `dungeon` 3, `arsenal` 8, the first `DelayedQueue.Deaths.ExecuteAt` |
 
-A divergence that is gone fails the test as well: six of these also report gate lines `where the
-port no longer diverges` (17 such lines for the first melee change, 11 for the roll in `arsenal`).
+A divergence that is gone fails the test as well: the roll and the contact interval also report gate
+lines `where the port no longer diverges` (9 and 4 such lines in `arsenal`).
+
+The same fourteen changes, to the lines that then did the same, all failed against the port at
+`21075b2b` too. `dungeon` then diverged on every melee hit, and the three melee changes counted 180,
+36 and 14; it now matches from end to end and they count 369, 64 and 20.
+
+Four more changes were made to the melee and Combat Dungeon code of `3fa7d550`, to find what the
+runs reach. Two fail and two pass, and the two that pass are in BOUNDARY.md under Not covered:
+
+| Changed | Result |
+|---|---|
+| An arc never reaches a target that only the sector's edge touches (`systems_melee.go:227`) | `dungeon` fails: 43, the first `Metric.DamageDealt` at tick 164 |
+| A thrust never sweeps on from the tip its last contact left (`systems_melee.go:193`) | `dungeon` fails: 62, the first `physics OverlapAABB (asked only by the port)` at tick 156 |
+| A wall never hides a target: the answer of `WallBlocksLOS` is ignored (`systems_melee.go:135`) | passes: no recorded sweep meets a wall |
+| A Combat Dungeon doubles a player's damage to an ordinary enemy only, not to a boss or a construct (`systems_damage.go:316`) | passes: `dungeon` has no boss and no construct |
+
+Seven of the fixes of `3fa7d550` were then undone, one overlaid line each, to see that the oracle
+still reports what each fix removed. Every one fails, on the field and at the tick DIVERGENCES.md
+gives for the divergence. Fix 10, the float width of a hook's target, is a change of type that one
+line cannot undo; fix 11, the melee shape, is what the melee changes above alter.
+
+| Fix undone | Result |
+|---|---|
+| 8: the Combat Dungeon factor back to 1.25 (`systems_damage.go:19`) | `dungeon`: 149, the first `Metric.DamageDealt` at tick 108 |
+| 9: a melee hit carries no delivery kind (`systems_melee.go:160`) | `dungeon`: 60, the first `ExecuteHookSignal.Context.SourceKind` at tick 108 |
+| 12: the executor delays a spawn-AoE hook with a launch effect (`systems_combat.go:569`) | `arsenal`: 26, the first `DelayedQueue.Hooks (count)` at tick 39 |
+| 14: a tagged DoT's effect ID is the tag and the entity (`math.go:349`) | `arsenal`: 10, the first `StatusEffectApplied.EffectID` at tick 242 |
+| 15: the death blast's hooks are queued as `on_hit` (`systems_combat.go:955`) | `arsenal`: 2, `DelayedQueue.Hooks.Context.Trigger` at ticks 390 and 458 |
+| 16: a killing blow does not start the fuse ability (`systems_damage.go:341`) | `arsenal`: 2, `AbilityRuntime.Phase` at ticks 350 and 418 |
+| 17: an apply-damage hook's `sourceAbilityId` is ignored (`systems_damage.go:82`) | `dungeon`: 17, the first `ApplyDamageSignal.SourceAbilityID` at tick 155 |
