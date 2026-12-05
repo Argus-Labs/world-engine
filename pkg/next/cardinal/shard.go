@@ -290,22 +290,27 @@ func (s *Shard) Schema() []SchemaEntry {
 // the buffers behind the last result's Replies and events: finish with the result of tick N before
 // calling Tick for N+1, on the retry path too.
 func (s *Shard) Tick(in TickInput) (TickResult, error) {
-	return s.tick(in, s.systems, 0)
+	return s.tick(in, s.systems, 0, false)
 }
 
 // TickSystem runs one tick in which only the named system runs. It is for tests that exercise a
 // system against prepared state; a command for any other system is replied to with ErrUnhandled.
+//
+// Because the systems that would send it do not run, the input of a TickSystem tick may also hold,
+// from HostIdentity, a value of any declared signal, External or not: the named system receives it
+// as if an earlier system had sent it. Tick refuses such an input.
 func (s *Shard) TickSystem(name string, in TickInput) (TickResult, error) {
 	i := slices.IndexFunc(s.systems, func(sys *registeredSystem) bool { return sys.name == name })
 	if i < 0 {
 		return TickResult{}, fmt.Errorf("%w: %s", ErrUnknownSystem, name)
 	}
 
-	return s.tick(in, s.systems[i:i+1], i)
+	return s.tick(in, s.systems[i:i+1], i, true)
 }
 
-// tick runs one tick over systems, which start at index first of the schedule.
-func (s *Shard) tick(in TickInput, systems []*registeredSystem, first int) (TickResult, error) {
+// tick runs one tick over systems, which start at index first of the schedule. With lone set the
+// tick is a TickSystem tick, whose inputs may hold signals that are not External.
+func (s *Shard) tick(in TickInput, systems []*registeredSystem, first int, lone bool) (TickResult, error) {
 	s.enter()
 	defer s.leave()
 
@@ -316,7 +321,7 @@ func (s *Shard) tick(in TickInput, systems []*registeredSystem, first int) (Tick
 		s.observeTickBegin(tick.Number)
 	}
 
-	s.admit(in.Inputs)
+	s.admit(in.Inputs, lone)
 
 	s.log.tick = tick.Number
 	s.tx.tick = tick.Number
@@ -392,7 +397,7 @@ func (s *Shard) leave() {
 }
 
 // admit clears what the last tick left in the buffers and delivers this tick's inputs.
-func (s *Shard) admit(inputs []Input) {
+func (s *Shard) admit(inputs []Input, lone bool) {
 	for _, sig := range s.signals {
 		sig.reset()
 	}
@@ -410,6 +415,9 @@ func (s *Shard) admit(inputs []Input) {
 		*reply = Reply{Seq: in.Seq, Sender: in.Sender, Code: CodeOK}
 
 		target, ok := s.inputs[reflect.TypeOf(in.Body)]
+		if !ok && lone {
+			target, ok = s.loneSignal(in)
+		}
 
 		switch {
 		case !ok:
@@ -421,6 +429,32 @@ func (s *Shard) admit(inputs []Input) {
 		}
 	}
 }
+
+// loneSignal finds the stream of a signal that is not External for an input of a TickSystem tick.
+// Only the host may stand in for the system that would have sent it.
+func (s *Shard) loneSignal(in *Input) (inputTarget, bool) {
+	if in.Sender != HostIdentity || in.Body == nil {
+		return nil, false
+	}
+
+	typ := reflect.TypeOf(in.Body)
+	if typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+
+	sig, ok := s.signalsByType[typ]
+	if !ok {
+		return nil, false
+	}
+
+	return hostOnly{sig}, true
+}
+
+// hostOnly is a signal stream as an input target that takes values from the host alone, whatever
+// the signal's From says: a signal that is not External has none.
+type hostOnly struct{ anySignal }
+
+func (hostOnly) senders() Senders { return Host }
 
 // commit ends a tick: it settles what changed, removes deleted rows, frees destroyed entities,
 // drops drained queue items, removes acknowledged outbox entries and keeps posted ones, and builds
