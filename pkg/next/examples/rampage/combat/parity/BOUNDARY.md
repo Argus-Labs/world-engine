@@ -3,7 +3,8 @@
 The parity oracle compares the combat port (`pkg/next/examples/rampage/combat`) with Rampage's own
 combat, tick by tick. This file says what "combat" is on each side, what crosses its edge, and how a
 value Rampage recorded becomes a value of the port's type. Rampage paths are relative to
-`shards/gameplay` at commit `5a9f8988`. Port paths are relative to `pkg/next/examples/rampage/combat`.
+`shards/gameplay` at commit `5a9f8988`. Port paths are relative to `pkg/next/examples/rampage/combat`,
+and the port is the one of `3fa7d550`, after the fixes DIVERGENCES.md lists under Still open.
 
 ## What is inside
 
@@ -113,7 +114,7 @@ alone. Whether the port writes a table is read off its systems' handles.
 | `DashState` | `dash_state` | in/out | `IsDashing`, `DamageTakenMultiplier` |
 | `LevelUpMode` | `level_up_mode` | in | `Protected` is `IsActive && !Unprotected`, as `level_up_mode.go:42` |
 | `PetShield` | `visual_pet_state` | in/out | the four fields of `Shield` |
-| `PlayerWildcards` | `player_wildcards` | in | by name, `FocusMultiplier` among them; `DoTMultiplier`, `ProjectileMultiplier`, `AoEMultiplier` to the port's `...DamageMultiplier`. No recorded player holds a wildcard: every multiplier is 0 in all four runs |
+| `PlayerWildcards` | `player_wildcards` | in | by name, `FocusMultiplier` among them; `DoTMultiplier`, `ProjectileMultiplier`, `ArcMultiplier`, `AoEMultiplier` to the port's `...DamageMultiplier`. No recorded player holds a wildcard: every multiplier is 0 in all four runs |
 | `DownedState` | `downed_state` | in/out | by name; `BleedoutDuration` see below |
 | `LastHit` | `last_hit` | in/out | by name; empty is no row |
 | `Metric` | `combat_metric` | in/out | the seven fields the port has |
@@ -135,11 +136,11 @@ alone. Whether the port writes a table is read off its systems' handles.
 | `BuffList` | `buff_list` | in/out | the four sums; all zero is no row |
 | `AbilityInstance` | `ability_instance` | in | `Owner`, `NumberOfCasts`, `Kit` (see Hooks) |
 | `AbilityRuntime` | `ability_runtime` | in/out | the nine fields the port has; `Phase` see below |
-| `MeleeHistory` | `melee_strike_history` | in/out | `Sequence`, `Index`, `Targets`. Rampage keeps a swing's history on an entity of its own that names the player as `Owner`; the port's row is on the player. `TargetSerials` and the tip's last place have no counterpart |
+| `MeleeHistory` | `melee_strike_history` | in/out | `Sequence`, `Index`, `Targets`, `HasTip`, and `Tip` from `TipX` and `TipZ`: where a thrust's tip stood when the swing's last contact ended. Rampage keeps a swing's history on an entity of its own that names the player as `Owner`; the port's row is on the player. `TargetSerials`, `OwnerSerial` and `Floor` have no counterpart: the serials tell an entity from a later holder of its ID, which a port entity never is, and the port has no floor (see Not covered) |
 
 | Port singleton | Rampage | | Bridge |
 |---|---|---|---|
-| `GamePhase` | `IsGameplayPaused`, `IsTowerMode` on `game_phase_state` | in | recorded as the result of Rampage's own two predicates |
+| `GamePhase` | `IsGameplayPaused`, `IsTowerMode` and `combatmovequery.Enabled` on `game_phase_state` | in | `Paused`, `TowerMode`, `ManualCombat`: recorded as the result of Rampage's own three predicates |
 | `DebugFlags` | `debug_flags`, and the process flags `EnableDebugCommands`, `ImmortalPlayers` | in | by name |
 | `ActiveContacts` | `active_contacts` | in | each pair's entities and category bits, see below |
 | `DelayedQueue` | `DelayedEvents` | in/out | `Hooks` and `Deaths`; times see below |
@@ -154,15 +155,17 @@ component whose name starts with `~`, which no component of Rampage's does:
 
 - `~derived`, on an entity no world has, after every system: whether the game is paused or in tower
   mode, which are functions of the phase; two debug switches that are process variables; and
-  `ManualCombat`, whether the match is a Combat Dungeon (`combatmovequery.Enabled`), where players
-  attack by hand. `ManualCombat` has no place in a port singleton: it becomes
-  `ApplyDamageSignal.ManualAttack`, see Messages.
+  `ManualCombat`, whether the match is a Combat Dungeon (`combatmovequery.Enabled`,
+  `internal/combatmove/query/query.go:17`), where players attack by hand. It is
+  `GamePhase.ManualCombat`, which the port's melee system reads to resolve contacts at all and its
+  damage system to double what a player deals (`systems_melee.go:39`, `systems_damage.go:161`).
 - `~boss`, on every boss: `Featured`, the answer of the swarm director to `IsFeaturedBossDeath`,
   which Rampage asks when the boss dies (`internal/player/systems/combat_metric_tracking.go:126`).
   It is false for the one boss of the four runs.
 - `~body`, on every enemy with a physics body: `Radius`, the radius of the body's first shape, or 0
-  for a body without one. It is what Rampage's melee system adds to a swing's reach
-  (`EnemyBodyRadius`, `system/collision_radius.go:40`); `enemy_stats.CollisionRadius` is another
+  for a body without one. It is the size of the target in the melee system's test of whether a
+  move's shape touches it (`EnemyBodyRadius`, `system/collision_radius.go:40`;
+  `internal/melee/internal/systems/system.go:140`); `enemy_stats.CollisionRadius` is another
   number, 0 for most mobs. Both sides take 0.5 for a body with no radius.
 
 ## Messages
@@ -180,21 +183,41 @@ component whose name starts with `~`, which no component of Rampage's does:
 | `HealthUpdateRequestSignal` | `health_update_request_system_event` | combat, and outside (player creation) |
 | `MeleeContactSignal` | none: the items of the queue `melee_contact_interval` | outside (the combat-move systems); an input only |
 
-Rampage hands its melee system a swing through a queue, one item for each interval of the swing,
-and the melee system empties it. Before the port's melee system runs, the oracle sends one
-`MeleeContactSignal` for each item: `Owner`, `Sequence` and `Index` by name, `Origin` from `X` and
-`Z`, `Reach` from the move's shape, and `Kit` from the player's ability instance of the move's
-`AbilityID`. The rest of the item has no field in the signal: the direction, the move's pattern,
-arc and radius, the two ends of the interval, and the move's delivery kind (DIVERGENCES.md, 9 and
-11). A `Sequence` or `Index` that does not fit the signal's uint32 stops the replay.
+Rampage hands its melee system a swing through a queue, one item for each interval of the swing
+(`Contact`, `internal/combatmove/events/intent.go:22`), and the melee system empties it. Before the
+port's melee system runs, the oracle sends one `MeleeContactSignal` for each item
+(`sigMeleeContact`, `melee_test.go`):
 
-`ApplyDamageSignal.ManualAttack` has no field in Rampage's event. Rampage asks, when it resolves a
-damage, whether the caster is a player of a Combat Dungeon (`damage_processing.go:50`); the oracle
-sets the flag to that answer, from `~derived.ManualCombat` and the caster's `playertag`, on every
-damage it feeds and every one it expects. `BossDeathSignal.Featured`, which the port copies from
-`BossMetadata.Featured`, is expected to be false: Rampage's event does not carry it, and no recorded
-boss is featured. A run with a featured boss would need the oracle to keep the answer past the
-boss's death, which it does not do.
+- `Owner`, `Sequence`, `Index`, `From` and `To` by name; `Origin` from `X` and `Z`; `Direction` from
+  `DirectionX` and `DirectionZ`;
+- `Pattern`, `Reach`, `ArcDegrees` and `Radius` from the move's `Shape`, and `SourceKind` from the
+  move's delivery kind, as a hook context's is read (see Hooks);
+- `Kit` from the player's ability instance of the move's `AbilityID`, and an empty kit when the
+  player has none, for which neither side resolves a contact.
+
+That is everything Rampage's melee system reads of an item to find a swing's hits. What the signal
+does not carry:
+
+- `Floor` and `OwnerSerial`, which guard a reference the port holds as an entity;
+- `Actor`, the combat-move entity: a mana credit is paid to it, and a history an older save kept on
+  it is moved to an entity of its own (`internal/melee/internal/systems/system.go:96`);
+- `LegacyHits`, the hits a swing of sequence 0 starts from (`system.go:113` there). None of the 96
+  recorded items has any, or a sequence of 0;
+- the rest of the move, its ID, timings, markers, motion and rules, which the melee system does not
+  read.
+
+A `Sequence` or `Index` that does not fit the signal's uint32 stops the replay, and so does a
+delivery kind Rampage does not have.
+
+No signal says that a damage is dealt by hand. Rampage asks, for every damage it resolves, whether
+the caster is a player of a Combat Dungeon, and doubles what such a player deals to an enemy, a
+boss or a construct (`damage_processing.go:50`); the port asks the same of `GamePhase.ManualCombat`
+and the caster's `PlayerTag` (`dealtByManualPlayer`, `systems_damage.go:311`). The doubled amount is
+compared where both sides report it, on `DamageAppliedSignal` and the events after it.
+
+`BossDeathSignal.Featured`, which the port copies from `BossMetadata.Featured`, is expected to be
+false: Rampage's event does not carry it, and no recorded boss is featured. A run with a featured
+boss would need the oracle to keep the answer past the boss's death, which it does not do.
 
 Four system events of Rampage's combat have no signal in the port. The oracle skips them as
 outputs, and stops the replay if a system outside combat ever sends one, since that would be an
@@ -245,10 +268,17 @@ recorder writes the parameters as the object ability JSON holds, each under its 
   (`applyDamage_hook` to `apply_damage`, and so on: `hookKinds` in `bridge_test.go`). Any other hook
   keeps Rampage's dispatch name as its kind. The port's executor gates, delays and scales such a
   hook like its own and sends it on for the fourteen kinds whose handlers are outside combat
-  (`dispatched`, `types.go:77`); any other name it drops, as Rampage's executor drops a name its
+  (`dispatched`, `types.go:84`); any other name it drops, as Rampage's executor drops a name its
   table does not have. What it sends on is compared with Rampage's dispatch, hook for hook. A hook
   in an ability's list is named by type; the type becomes the dispatch name as in
   `MapHookTypeToHookName` (`ability_cast.go:926`).
+- **Hooks Rampage's executor answers itself.** Three names in its table are sent to no system
+  (`hook_executor_system.go:235`): for a ricochet nothing runs, a reduce-cooldown hook is applied
+  in the executor, and for `gainCombatMana_hook` the executor queues a mana credit for the
+  combat-move systems. The port sends none of the three on, which matches Rampage's dispatch, and
+  does nothing more. `dungeon` raises 22 mana hooks, on the sword's hits; the credit has no
+  counterpart in the port and its queue is not in the trace, so it is not compared (see Not
+  covered). No recorded run raises either of the other two.
 - **Consume-stacks.** Rampage's executor dispatches a consume-stacks hook under the apply-stacks
   kind (`hook_executor_system.go:201`) and marks it with a stack behaviour of `consume`
   (`stack_hook_system.go:76`). The port dispatches it under a kind of its own, `consume_stacks`. A
@@ -259,20 +289,34 @@ recorder writes the parameters as the object ability JSON holds, each under its 
   caster and false when it is empty or names the target, as `ResolveTargetEntityID` resolves it
   (`hook_context_resolver.go:328`); a numeric `targetId` must be the context's own target or caster.
   `Tags` are the hook's tags, which Rampage keeps beside the parameters: `Tags` in an ability's
-  list, `HookTags` on a context.
+  list, `HookTags` on a context. `LaunchVFXID` is `launchVfxId`, which keeps a spawn-AoE hook off
+  the delayed queue on both sides (`hook_executor_system.go:145`; `delayedByExecutor`,
+  `systems_combat.go:568`). `SourceAbilityID` is `sourceAbilityId`, the ability an apply-damage
+  hook's damage counts for when that is not the hook's own (`apply_damage_hook_system.go:90`;
+  `damageSourceAbility`, `systems_damage.go:81`).
 - **Expressions.** Rampage lets a number be written as an expression over the hook's context,
   `"$ctx.SourceDamage * 2.5"`, and evaluates it when the handler reads the parameter
   (`hook_utils.go:264`). A `HookSpec` field is a float32, so such a parameter is given as 0, the
   value of a parameter left out. In `arsenal` the parameters are `damage` and `damagePerTick`, over
   `$ctx.SourceDamage` (DIVERGENCES.md, 13).
-- **Parameters with no field in `HookSpec`:** `basePowerOnly`, `sourceAbilityId`, `damageType`,
-  `launchVfxId` and the other launch parameters of a spawn-AoE hook (DIVERGENCES.md, 12), and every
-  parameter of a hook the port does not handle. `BlastDamageOnDetonate` has no parameter.
-- **Context.** `HookContext` is Rampage's field by field. `SourceKind` is a string in Rampage and
-  one of four values in the port: `projectile` and `aoe` map; `arc`, `orb`, `laser` and `direct` all
-  read as unknown, and Rampage has no `melee` (DIVERGENCES.md, 9). `TargetPos` is Rampage's three
-  float32 coordinates widened. `ImpactDirection`, and the fields of `ExtraData` the port has no
-  field for, `SourceDamage` among them, are dropped.
+- **Parameters with no field in `HookSpec`:** `basePowerOnly`, `damageType`, the launch parameters
+  of a spawn-AoE hook other than `launchVfxId` (its scale, arc height, distance and timings, which
+  the AoE system outside combat reads), and every other parameter of a hook the port does not
+  handle. `BlastDamageOnDetonate` has no parameter.
+- **Context.** `HookContext` is Rampage's field by field. `SourceKind` is a string in Rampage and a
+  number in the port, with a value for each of Rampage's six kinds, `direct`, `projectile`, `aoe`,
+  `arc`, `orb` and `laser` (`internal/abilities/events/hook_types.go:28`; `types.go:18`), and for
+  the empty kind of an emitter that set none. Any other string stops the replay. `TargetPos` is
+  Rampage's three float32 coordinates, `TargetX`, `TargetZ` and `TargetY`, as they are: the port
+  holds the same three float32 (`TargetPoint`, `types.go:607`) and the bits are compared.
+  `ImpactDirection`, and the fields of `ExtraData` the port has no field for, `SourceDamage` and
+  `MeleeActor` among them, are dropped, and what is dropped is not compared. One of them is read
+  outside combat by a hook the port sends on. A melee hit sets the impact direction to the swing's
+  direction (`manual_melee.go:98`), a projectile's or an AoE's hit to its own, and Rampage's
+  knockback handler pushes along it unless the hook asks for a sideways push
+  (`apply_knockback_hook_system.go:271`). The 22 knockback hooks of `dungeon` leave the port's
+  combat without one, and the oracle has no field to say so with (DIVERGENCES.md, What of
+  Rampage's melee the port still leaves out).
 - **Kit.** `AbilityKit` is made from an ability instance: `AbilityID`, the critical strike settings,
   the stat-scaling rules (`Scaling`, field for field) and the six hook lists the port has
   (`OnProjectileHit`, `OnMeleeHit`, `OnKill`, `OnCrit`, `OnStackThreshold`, `OnCast`), each from
@@ -287,19 +331,21 @@ Everything `stubs.go` declares, and where the oracle gets it:
 |---|---|
 | `ServerTickRateHz`, `DefaultPierceValue`, the `EntityType*` and `Cause*` strings | constants, the same as Rampage's; strings cross as they are |
 | `CollisionCategoryPlayer`, `CollisionCategoryEnemy` | input: Rampage's bits `1<<3` and `1<<4` (`system/collision_categories.go:7`) map to the port's `1<<0` and `1<<1`; any other category is shifted clear of both |
-| `Vec2` | not used by any table or message |
+| `Vec2` | input and in/out: a swing's direction on `MeleeContactSignal`, and a thrust's tip on `MeleeHistory`, see State and Messages |
 | `Position`, `Velocity`, `PlayerTag`, `DashState`, `LevelUpMode`, `PetShield`, `PlayerWildcards`, `DownedState`, `LastHit`, `Metric`, `EnemyTag`, `EnemyStats`, `BossMetadata`, `ConstructTag`, `RoomBound`, `MobAbilityState`, `AoEZone` | input rows, see State |
 | `GamePhase`, `DebugFlags`, `ActiveContacts` (`ContactPair`) | input singletons, see State |
 | `PhysicsQuery` | input: the oracle answers both queries from what Rampage's physics answered, see Physics |
 | `ProjectileStub`, `ProjectileResolvedSink` | the port's stand-in receiver for `ProjectileDamageResolvedSignal`. The oracle's sink receives every signal instead, and the signal is compared as an output |
 | `WildcardStat`, `DamageMultiplierFor`, `EffectivePlayerDamageMultiplier`, `Contains` | logic on stubs, exercised through the systems that call it |
 
-Two fields of the port's signals have no field in Rampage's event: `ApplyDamageSignal.ManualAttack`
-and `BossDeathSignal.Featured`. Messages says what the oracle expects in each.
+One field of the port's signals has no field in Rampage's event: `BossDeathSignal.Featured`.
+Messages says what the oracle expects in it.
 
-One field of a stub is an input Rampage has nothing for, so the port is always given its zero:
-`PlayerWildcards.MeleeDamageMultiplier`. Rampage has no such wildcard; its fourth delivery bucket is
-`ArcMultiplier` (`wildcards.go:163`), which the port has no field for.
+Every field of a stub has a source in Rampage. The three delivery buckets of `PlayerWildcards` are
+Rampage's, projectile, AoE and arc (`deliveryMultiplier`,
+`internal/player/components/wildcards.go:156`; `DamageMultiplierFor`, `stubs.go:167`): a damage's
+`SourceKind` picks one, and an orb, a laser, a direct hit and a hit with no kind have none on
+either side.
 
 ## Physics
 
@@ -333,8 +379,18 @@ The oracle answers the port from them (`melee_test.go`):
 - A query of Rampage's with another filter or radius than the two above would be one the port's
   interface cannot ask. No recorded run has one, and it would be reported as asked only by Rampage.
 
-In `dungeon` Rampage's melee system makes 96 overlap queries and 31 sweeps. No sweep meets a wall,
-so a swing a wall blocks is not exercised: see Not covered.
+Both sides ask in the same order (Rampage's melee `system.go:132` and `:192`; `systems_melee.go:65`
+and `:88`): for each contact one overlap, of the square of the reach about the player or, for a
+thrust, of the box round the tip's path; then one sweep for each enemy in the box that is alive,
+not yet hit by the swing and touched by the move's shape, the enemies sorted by entity number. Each
+side sorts by its own numbers, which need not rank two enemies alike (forced difference 1). Where
+they ranked two enemies of one box otherwise, the oracle would report `physics queries (order)` and
+the swing's hooks in another order, and that would be the numbering's doing, not the port's. No
+recorded tick has it.
+
+In `dungeon` Rampage's melee system makes 96 overlap queries and 31 sweeps, and the port makes the
+same 127, in the same order, in every tick: the gate lists no `physics` line. No sweep meets a
+wall, so a swing a wall blocks is not exercised: see Not covered.
 
 ## Differences that are forced
 
@@ -357,7 +413,7 @@ about it.
    port entity the oracle knows is read as that entity's Rampage ID (`readEntities`). Numbers below
    2^32 are never read so: they are ticks and counts.
 3. **The critical strike roll.** Both seed it with the tick and the entity IDs of caster, target
-   and source DoT (`internal/abilities/systems/critical_strike.go:40`; `critTiers`, `math.go:180`). With other entity numbers
+   and source DoT (`internal/abilities/systems/critical_strike.go:40`; `critTiers`, `math.go:289`). With other entity numbers
    the port rolls other seeds. When a hit whose chance has a fraction comes out as a critical strike
    on one side only, the oracle lists the tick under `forced: critical strike roll` and judges it
    in part (`roll_test.go`). Nothing that ran before the damage system can depend on the roll, so
@@ -365,7 +421,12 @@ about it.
    and its source's counters, and this is left out, no more:
    - the target's rows in the tables the port's systems write from the damage system on, which are
      read off those systems' handles: `Health`, `LastHit`, `PetShield`, `MobAbilityState`,
-     `RoomBound`, `ConstructTag`, `Metric`, `DashState`, `DownedState`, `Velocity`;
+     `RoomBound`, `ConstructTag`, `Metric`, `DashState`, `DownedState`, `Velocity`, and
+     `AbilityRuntime` since the damage system starts an exploding mob's fuse ability. A target has
+     no `AbilityRuntime` row: the row is the ability's, a child of the mob, and is judged while the
+     mob lives. So a roll that decided whether a blow lit a fuse would be reported on the fuse
+     ability's phase; no recorded roll does (in `arsenal` at tick 350 the blow lights it either
+     way);
    - the source's `Metric` row;
    - when the target is dead after the tick on either side, whether the target and what belongs to
      it (its DoTs, buffs and abilities) are alive, and so their rows;
@@ -395,7 +456,7 @@ about it.
    `buff_list` and `last_hit` on an entity for its whole life and empties them; the port deletes the
    row. An empty component and no row are the same state.
 7. **Children.** In the port an ability instance is a child of its owner, and a DoT and a buff of
-   their target: the port finds them through the parent and destroys them with it (`combat_test.go:744`
+   their target: the port finds them through the parent and destroys them with it (`combat_test.go:757`
    builds them so). Rampage links them by an ID in a field. The oracle spawns an entity from
    outside combat as a child when its component names a live owner or target.
 8. **The kill trigger.** A damage event and a DoT carry Rampage's `KillTriggerSnapshot`: the
@@ -423,17 +484,29 @@ What acts now). What the runs still do not reach:
 
 - **A wall between a swing and its target.** None of the 31 sweeps of `dungeon` meets a wall, so the
   answer Rampage recorded is each time the one an empty world gives. That the port asks about a
-  wall where Rampage does is checked; what it does when the answer is yes is not.
-- **Melee moves other than the three recorded.** `dungeon` has the sword's arc and the spear's jab
-  and lunge, both thrusts. No charged, aerial or spinning move, and no move whose hit hooks do more
-  than damage and knock back.
-- **A swing the port resolves as Rampage does from end to end.** The port diverges on every tick
-  with a melee hit (DIVERGENCES.md, 8 to 11), so what follows a hit in the same tick is compared
-  only as far as those allow. The sword's contact ticks with no hit, and the history between them,
-  match; a thrust diverges on the query itself at every tick of its contact.
+  wall where Rampage does is checked; what it does when the answer is yes is not: a port that
+  ignored the answer passes all four gates.
+- **Melee moves other than the four recorded.** `dungeon` has the sword's two moves, `advance` and
+  `return`, both arcs of the one ability `manual_sword`, and the spear's `jab` and `lunge`, both
+  thrusts and each an ability of its own: 96 contacts, which the port resolves as Rampage does from
+  the query to the hooks, in every tick. Within them an arc reaches a target that only the sector's
+  edge touches, and a thrust sweeps on from the tip its last contact left; a port without either
+  fails the gate. No charged, aerial or spinning move, no pattern other than the two, and no
+  move whose hit hooks do more than damage, knock back and credit mana.
+- **What a Combat Dungeon doubles, beyond a melee hit on a mob.** Every damage a player deals in
+  `dungeon` is a melee hit on an ordinary enemy. The doubling of a player's DoT or of a hook that
+  follows a kill, and of a hit on a boss or a construct, is read in the source only: a port that
+  doubled for enemies alone passes all four gates.
+- **What Rampage's melee does besides finding hits.** When a swing is first bound to its ability
+  Rampage runs the ability's pre-cast and cast hooks once (`BindManualStrike`,
+  `internal/abilities/systems/manual_melee.go:24`); the recorded moves have none, and the port's
+  melee system raises `OnMeleeHit` hooks only. The mana a hit credits is not compared (see Hooks).
+  A swing of sequence 0 that starts from `LegacyHits`, a history moved off the actor entity, and a
+  history dropped because the floor changed under it (`system.go:75`) do not occur: the two
+  histories of `dungeon` end when their players leave.
 - **A wildcard.** No recorded player holds one: every multiplier of `PlayerWildcards` is 0 in all
-  four runs, the focus wildcard lane T added among them, so the arc and melee multipliers are read
-  in the source only.
+  four runs, the focus wildcard lane T added among them, so the three delivery buckets, the arc's
+  among them, are read in the source only.
 - **A featured boss.** `BossMetadata.Featured` is recorded and false for the one boss.
 - **A pet that casts a hook.** The one pet, in `arsenal`, is a shield. Rampage scales a combat pet's
   hooks from its owner's stats, and the port has no pet to find the owner by.
