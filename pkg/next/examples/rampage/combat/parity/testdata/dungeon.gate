@@ -1,0 +1,46 @@
+# Known divergences of the combat port from Rampage in the run "dungeon".
+#
+# TestParity reads this file. The two lines below say how the replays went. Every line after them is
+# one field and the ticks at which the port, resynced to Rampage after every tick, differed from
+# Rampage on it. A divergence not listed here fails the test; so does a listed one that is gone.
+# The ticks judged in part are those of the line "forced: critical strike roll": the roll is seeded
+# with entity IDs, so its outcome and what the outcome reaches are not compared there, and the rest
+# of the tick is. DIVERGENCES.md explains each field. To rewrite the file after a change to the port:
+#
+#   PARITY_GATE=write go test ./pkg/next/examples/rampage/combat/parity/ -run TestParity
+
+left to itself: 319 ticks, 107 match exactly, first divergence at tick 108
+resynced: 319 ticks, 252 match exactly, first divergence at tick 108, 0 ticks judged in part
+
+state Metric.DamageDealt: 108 123-124 155-156 164 179 188 196 211 213 220 234 236 244 257 260 268 284 292
+state Health.HP: 108 123 155-156 164 179 188 196 211-212 220 234 236 244 257 260 268 284 292
+signal ExecuteHookSignal.Context.TargetPos.X: 108 123-124 156 196 236 260 268 284 292
+signal ExecuteHookSignal.Context.TargetPos.Y: 108 123-124 156 196 236 260 268 284 292
+signal ExecuteHookSignal.Context.SourceKind: 108 123-124 156 196 236 260 268 284 292
+signal DispatchedHookSignal.Context.TargetPos.X: 108 123-124 156 196 236 260 268 284 292
+signal DispatchedHookSignal.Context.TargetPos.Y: 108 123-124 156 196 236 260 268 284 292
+signal DispatchedHookSignal.Context.SourceKind: 108 123-124 156 196 236 260 268 284 292
+signal ApplyDamageSignal.SourceKind: 108 123-124 156 196 236 260 268 284 292
+signal ApplyDamageSignal.ManualAttack: 108 123-124 156 196 236 260 268 284 292
+signal DamageAppliedSignal.Amount: 108 123-124 156 164 196 236 260 268 284 292
+signal DamageAppliedSignal.EffectiveAmount: 108 123-124 156 164 196 236 260 268 284 292
+event DamageApplied.Damage: 108 123-124 156 164 196 236 260 268 284 292
+event EnemyHealthUpdate.HP: 108 123-124 156 164 196 236 260 268 284 292
+event EnemyHealthUpdate.Damage: 108 123-124 156 164 196 236 260 268 284 292
+entity EnemyTag (only in the port): 124
+state Metric.MobsDefeated: 124 212-213
+state DelayedQueue.Deaths (count): 124 212-213
+signal EnemyDeathSignal (count): 124 212-213
+signal DamageAppliedSignal.OverkillAmount: 124 164
+physics OverlapAABB (asked only by the port): 153-158 163-170 177-182 187-194 209-214 219-226 233-238 243-250 257-259
+physics OverlapAABB (asked only by Rampage): 153-158 163-170 177-182 187-194 209-214 219-226 233-238 243-250 257-259
+state MeleeHistory.Targets (count): 155 164 179 188 211-213 220 234 244 257
+signal ExecuteHookSignal (count): 155 164 179 188 211-213 220 234 244 257
+signal DispatchedHookSignal (count): 155 164 179 188 211-213 220 234 244 257
+signal ApplyDamageSignal (count): 155 164 179 188 211-213 220 234 244 257
+signal DamageAppliedSignal (count): 155 179 188 211-213 220 234 244 257
+event DamageApplied (count): 155 179 188 211-213 220 234 244 257
+event EnemyHealthUpdate (count): 155 179 188 211-213 220 234 244 257
+physics CircleSweep (asked only by Rampage): 155 164 179 188 211 220 234 244 257
+physics WallBlocksLOS (asked only by the port): 212-213
+entity EnemyTag (only in Rampage): 212-213

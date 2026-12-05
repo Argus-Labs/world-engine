@@ -59,7 +59,7 @@ type projected struct {
 // last value recorded for each, whichever entity holds it.
 var singleComponents = map[string]bool{
 	derivedComponent: true, "debug_flags": true, "active_contacts": true, "DelayedEvents": true,
-	"ContactDamageCooldowns": true, queueComponent: true,
+	"ContactDamageCooldowns": true, queueComponent: true, contactQueue: true,
 }
 
 const queueComponent = "queue_health_intent"
@@ -126,6 +126,9 @@ type oracle struct {
 	back  map[cardinal.Entity]uint32
 	gone  map[uint32]cardinal.Entity
 	stand map[uint32]cardinal.Entity
+	// forgotten is the port entity that stands for the ID Rampage puts in place of a reference to
+	// an entity that died: an entity of the port that is dead too.
+	forgotten cardinal.Entity
 
 	// The tick being replayed.
 	tick    uint64
@@ -134,7 +137,12 @@ type oracle struct {
 	created []*modelEnt
 	signals map[string][]awaited
 	events  map[string][]awaited
-	rolled  bool
+	// roll is the hits of the tick whose critical strike rolled differently (roll_test.go).
+	roll rolls
+	// queries are the physics queries Rampage's combat systems made in the tick, in order, and
+	// portQueries counts the ones the port has made so far.
+	queries     []*recordedQuery
+	portQueries int
 
 	found []finding
 	dirty map[uint64]bool
@@ -170,10 +178,10 @@ func newOracle(t testing.TB, tr *trace) *oracle {
 }
 
 // configOf is the port's configuration for a trace: the authored data the recorder put in its
-// header, and no physics.
-func configOf(tr *trace) combat.Config {
+// header, and a physics that answers from the trace.
+func configOf(tr *trace, o *oracle) combat.Config {
 	cfg := combat.Config{
-		Physics:           nullPhysics{},
+		Physics:           recordedPhysics{o: o},
 		BlastMobTypes:     map[string]string{},
 		BlastAbilities:    map[string]combat.AbilityKit{},
 		BleedoutDurations: tr.header.Static.Bleedout,
@@ -202,7 +210,7 @@ func slotFor(k int) int {
 
 // replay runs the whole trace and returns what it found.
 func (o *oracle) replay() {
-	o.w = cardinaltest.New(o.t, oracleModule(configOf(o.tr), o))
+	o.w = cardinaltest.New(o.t, oracleModule(configOf(o.tr, o), o))
 	// The second shard would run every feeder twice, and a feeder spawns entities and keeps the map.
 	o.w.DisableShadow()
 
@@ -239,7 +247,8 @@ func (o *oracle) begin(tick *traceTick, setup []traceSeg) {
 	o.created = nil
 	o.signals = map[string][]awaited{}
 	o.events = map[string][]awaited{}
-	o.rolled = false
+	o.roll = rolls{}
+	o.queries, o.portQueries = nil, 0
 
 	for _, seg := range tick.Seg {
 		slot := 0
@@ -249,6 +258,10 @@ func (o *oracle) begin(tick *traceTick, setup []traceSeg) {
 			slot = slotFor(*seg.G)
 		case seg.P != nil:
 			slot = slotFor(*seg.P + 1)
+
+			for _, q := range seg.Q {
+				o.queries = append(o.queries, parseQuery(*seg.P, q))
+			}
 		default:
 			o.t.Fatalf("tick %d has a segment that is neither a gap nor a combat system", tick.T)
 		}
@@ -306,6 +319,11 @@ func (o *oracle) feed(slot int, h *handles, s *sends, _ cardinal.Tick) {
 		} else {
 			o.ported(seg)
 		}
+	}
+
+	// The port's melee system runs next: it is sent the swings Rampage's is about to take.
+	if slot == rampageSystems[meleeSystem].port {
+		o.feedContacts(s)
 	}
 }
 
@@ -433,6 +451,10 @@ func (o *oracle) apply(ops [][]any, feed bool) {
 
 	if was.queued {
 		o.feedQueue(was.queue)
+	}
+
+	if touchesHistory(ops) {
+		o.feedHistories()
 	}
 }
 
@@ -656,6 +678,16 @@ func (o *oracle) ref(id uint32) cardinal.Entity {
 		return 0
 	}
 
+	if id == forgottenID {
+		if o.forgotten.IsZero() {
+			o.forgotten = o.spawn("")
+			o.destroy(o.forgotten)
+			o.back[o.forgotten] = forgottenID
+		}
+
+		return o.forgotten
+	}
+
 	if m := o.live[id]; m != nil {
 		if e, ok := o.ents[m.id]; ok {
 			return e
@@ -781,22 +813,17 @@ func (o *oracle) settle() {
 	start := len(o.found)
 
 	o.bind()
+	// A tick in which a critical strike rolled differently is judged but for what the roll
+	// reaches: see roll_test.go.
+	o.findRolls()
 
 	fresh := o.settleEntities()
 	o.settleRows(fresh)
 	o.settleSingles()
 	o.settleQueue()
 	o.settleStreams()
-
-	// A tick in which a critical strike rolled differently is not judged: see BOUNDARY.md.
-	if o.rolled {
-		o.found = append(o.found[:start], finding{
-			tick: o.tick, key: "forced: critical strike roll",
-			text: "the roll is seeded with entity IDs, which differ between Rampage and the port",
-			more: len(o.found) - start,
-		})
-		o.rolls = append(o.rolls, o.tick)
-	}
+	o.settlePhysics()
+	o.noteRolls(start)
 }
 
 // bind finds the port's own entity for each entity Rampage's combat systems created this tick: a
@@ -891,8 +918,10 @@ func (o *oracle) settleEntities() map[cardinal.Entity]bool {
 			continue
 		}
 
-		o.findf("entity "+kindOf(func(t string) bool { return rows[t] })+" (only in Rampage)",
-			"entity #%d is alive in Rampage and not in the port", m.id.raw)
+		if !o.sparesLife(m) {
+			o.findf("entity "+kindOf(func(t string) bool { return rows[t] })+" (only in Rampage)",
+				"entity #%d is alive in Rampage and not in the port", m.id.raw)
+		}
 
 		if o.adopt {
 			e = o.place(m)
@@ -918,8 +947,10 @@ func (o *oracle) settleEntities() map[cardinal.Entity]bool {
 	}
 
 	for _, e := range slices.Sorted(maps.Keys(extra)) {
-		o.findf("entity "+kindOf(func(t string) bool { return extra[e][t] })+" (only in the port)",
-			"entity %s (%s) is alive in the port and not in Rampage", e, o.rawOf(e))
+		if !o.sparesOwnLife(e) {
+			o.findf("entity "+kindOf(func(t string) bool { return extra[e][t] })+" (only in the port)",
+				"entity %s (%s) is alive in the port and not in Rampage", e, o.rawOf(e))
+		}
 
 		if o.adopt {
 			o.w.Destroy(e)
@@ -952,7 +983,13 @@ func (o *oracle) settleRows(fresh map[cardinal.Entity]bool) {
 				continue
 			}
 
-			if o.judgeRow(tb.name, m.id.raw, projected{v: want, ok: has}, projected{v: got, ok: is}, "") || !o.adopt {
+			// What a differing roll reaches is adopted without being judged.
+			spared := o.sparesRow(tb.name, e)
+			if !spared && o.judgeRow(tb.name, m.id.raw, projected{v: want, ok: has}, projected{v: got, ok: is}, "") {
+				continue
+			}
+
+			if !o.adopt {
 				continue
 			}
 
@@ -961,7 +998,7 @@ func (o *oracle) settleRows(fresh map[cardinal.Entity]bool) {
 				tb.set(o.w, e, keepMasked(tb.name, want, got))
 			case has:
 				tb.set(o.w, e, want)
-			default:
+			case is:
 				tb.del(o.w, e)
 			}
 		}
@@ -975,12 +1012,12 @@ func (o *oracle) settleSingles() {
 			continue
 		}
 
-		lines := o.differ(s.name, s.name, want, s.get(o.w))
+		lines := o.differ(s.name, s.name, o.unreachedSingle(want), o.unreachedSingle(s.get(o.w)))
 		for _, line := range lines {
 			o.findf("state "+line.key, "%s: Rampage %s, port %s", line.path, line.want, line.got)
 		}
 
-		if len(lines) > 0 && o.adopt {
+		if (len(lines) > 0 || o.roll.any()) && o.adopt {
 			s.set(o.w, want)
 		}
 	}
@@ -999,7 +1036,7 @@ func (o *oracle) settleQueue() {
 		got = append(got, item)
 	}
 
-	o.judgeList("queue ", "HealthIntent", want, got)
+	o.judgeList("queue ", "HealthIntent", o.unreached(want), o.unreached(got))
 }
 
 func (o *oracle) settleStreams() {
@@ -1021,11 +1058,11 @@ func (o *oracle) settleStreams() {
 		}
 
 		got := sig.sent(o.w)
-		o.judgeList("signal ", sig.name, want, got)
-
-		if sig.from == "damage_applied_system_event" {
-			o.judgeRolls(o.signals[sig.from], want, got)
+		if rollStreams[sig.name] {
+			want, got = o.unreached(want), o.unreached(got)
 		}
+
+		o.judgeList("signal ", sig.name, want, got)
 	}
 
 	for i := range portEvents {
@@ -1039,7 +1076,12 @@ func (o *oracle) settleStreams() {
 			}
 		}
 
-		o.judgeList("event ", ev.name, want, ev.emitted(o.w))
+		got := ev.emitted(o.w)
+		if rollStreams[ev.name] {
+			want, got = o.unreached(want), o.unreached(got)
+		}
+
+		o.judgeList("event ", ev.name, want, got)
 	}
 }
 
@@ -1066,30 +1108,4 @@ func (o *oracle) showAll(items []any) string {
 	}
 
 	return "[" + strings.Join(parts, " ") + "]"
-}
-
-// judgeRolls marks the tick when the port rolled a critical strike another way than Rampage on a
-// hit whose chance has a fraction, which is the only kind of hit that rolls.
-func (o *oracle) judgeRolls(recorded []awaited, want, got []any) {
-	if len(want) != len(got) {
-		return
-	}
-
-	for i := range want {
-		a, _ := want[i].(combat.DamageAppliedSignal)
-		b, _ := got[i].(combat.DamageAppliedSignal)
-
-		if a.IsCrit == b.IsCrit && a.CritTiers == b.CritTiers {
-			continue
-		}
-
-		if recorded[i].payload.isNil() {
-			continue
-		}
-
-		chance := recorded[i].payload.get("CriticalStrikeChance").f32()
-		if chance != float32(int(chance)) && recorded[i].payload.get("CritEligible").boolean() {
-			o.rolled = true
-		}
-	}
 }

@@ -284,8 +284,9 @@ func oracleMessageParts() []cardinal.Part {
 	}
 }
 
-// nullPhysics answers the two physics queries melee contact makes with nothing. No recorded run
-// swings a melee weapon; BOUNDARY.md says what bridging one would take.
+// nullPhysics answers the two physics queries melee contact makes with nothing. The two tests below
+// build shards to read their schedule and schema and never run a tick; a replay answers from the
+// trace (recordedPhysics).
 type nullPhysics struct{}
 
 func (nullPhysics) OverlapAABB(_, _, _, _ float64) []cardinal.Entity { return nil }

@@ -1,0 +1,62 @@
+--- a/pkg/plugin/physics2d/plugin.go
++++ b/pkg/plugin/physics2d/plugin.go
+@@ -252,7 +252,7 @@
+ // Requires an initialized physics runtime with a live world (e.g. after FullRebuildFromECS).
+ // A zero-length segment returns Hit=false. When Filter is nil, all category/mask pairs match and
+ // sensors are skipped (same as Filter{CategoryBits: ^uint64(0), MaskBits: ^uint64(0), IncludeSensors: false}).
+-func (p *Plugin) Raycast(req RaycastRequest) RaycastResult {
++func (p *Plugin) raycast(req RaycastRequest) RaycastResult {
+ 	if p.rt == nil || !p.rt.WorldExists() {
+ 		return RaycastResult{}
+ 	}
+@@ -260,7 +260,7 @@
+ }
+ 
+ // OverlapAABB returns distinct (entity, shape index) pairs whose shapes overlap the world-space AABB.
+-func (p *Plugin) OverlapAABB(req AABBOverlapRequest) AABBOverlapResult {
++func (p *Plugin) overlapAABB(req AABBOverlapRequest) AABBOverlapResult {
+ 	if p.rt == nil || !p.rt.WorldExists() {
+ 		return AABBOverlapResult{}
+ 	}
+@@ -268,9 +268,40 @@
+ }
+ 
+ // CircleSweep sweeps a circle from req.Start to req.End and returns the earliest TOI hit along that segment.
+-func (p *Plugin) CircleSweep(req CircleSweepRequest) CircleSweepResult {
++func (p *Plugin) circleSweep(req CircleSweepRequest) CircleSweepResult {
+ 	if p.rt == nil || !p.rt.WorldExists() {
+ 		return CircleSweepResult{}
+ 	}
+ 	return p.rt.CircleSweep(req)
+ }
++
++// QueryObserver, when set, is called with every query the plugin answers and the result it gave.
++// The combat trace recorder (shards/gameplay/combattrace_test.go) sets it; nothing else does.
++var QueryObserver func(kind string, req, res any)
++
++// Raycast is raycast, reported to QueryObserver.
++func (p *Plugin) Raycast(req RaycastRequest) RaycastResult {
++	res := p.raycast(req)
++	if QueryObserver != nil {
++		QueryObserver("Raycast", req, res)
++	}
++	return res
++}
++
++// OverlapAABB is overlapAABB, reported to QueryObserver.
++func (p *Plugin) OverlapAABB(req AABBOverlapRequest) AABBOverlapResult {
++	res := p.overlapAABB(req)
++	if QueryObserver != nil {
++		QueryObserver("OverlapAABB", req, res)
++	}
++	return res
++}
++
++// CircleSweep is circleSweep, reported to QueryObserver.
++func (p *Plugin) CircleSweep(req CircleSweepRequest) CircleSweepResult {
++	res := p.circleSweep(req)
++	if QueryObserver != nil {
++		QueryObserver("CircleSweep", req, res)
++	}
++	return res
++}

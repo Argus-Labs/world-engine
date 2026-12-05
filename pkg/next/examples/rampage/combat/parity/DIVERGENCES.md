@@ -21,8 +21,12 @@ There are five real divergences, one difference of entity lifetime that follows 
 builds entities, and one forced difference. The port is not changed here.
 
 The port has been changed since: divergences 1 to 4 and the delayed hook's due tick are fixed, and
-the numbers above are the ones before the fixes. [Kept on purpose](#kept-on-purpose), at the end,
-has the numbers after them and what the gate files still list.
+the numbers above are the ones before the fixes. [Kept on purpose](#kept-on-purpose) has the
+numbers after them and what the gate files of the two runs still list.
+
+Two more runs were then recorded, `dungeon` and `arsenal`, to make melee and the systems that had
+done nothing in the first two act. [The second pass](#the-second-pass-melee-and-the-idle-systems),
+at the end, has what the oracle found in them: divergences 8 to 16, against the port at `21075b2b`.
 
 ## 1. Power and potency baselines are 100, Rampage's are 500
 
@@ -146,6 +150,12 @@ has the numbers after them and what the gate files still list.
   Rampage marked eligible among the 81 in the two traces, 27 of which roll, and gets Rampage's
   outcome every time, the three critical strikes included. If the port must reproduce a recorded match roll for roll, it needs entity numbers that
   match Rampage's, which is a question for the engine and not for combat.
+- **Since the second pass** such a tick is judged in part, not left out: what the roll's outcome
+  reaches is excluded and the rest of the tick is compared (`roll_test.go` says exactly what; so
+  does BOUNDARY.md, forced difference 3). The same three ticks of `coop` are listed, and nothing
+  else differs in them. Over the four runs `TestCriticalStrikeRoll` now checks 272 resolved damages,
+  99 of which roll, 24 of them critical strikes. The figures above for a roll made to succeed
+  always are unchanged: 17 and 7 ticks more are listed under the roll.
 
 ## What Rampage's combat sends that the port has no place for
 
@@ -171,7 +181,9 @@ tick exercises the difference.
   is a whole number of ticks.
 - **Arc damage.** Rampage's wildcards scale arc damage by `ArcMultiplier`
   (`internal/player/components/wildcards.go:163`). The port has `SourceKindMelee` and
-  `MeleeDamageMultiplier` and no arc (`stubs.go`, `DamageMultiplierFor`).
+  `MeleeDamageMultiplier` and no arc (`stubs.go`, `DamageMultiplierFor`). The `dungeon` run now
+  reaches the kind itself, which is divergence 9; no recorded player holds an arc wildcard, so the
+  multiplier is still read in the source only.
 
 ## Gate fields by divergence
 
@@ -195,7 +207,8 @@ dispatches (`scaling.go`, `HookExecutorSystem.scaleForCurrentOwner`), a stun's l
 too (`delayTicks` in `math.go`). The bridge now feeds hook tags, scaling rules, the focus wildcard
 and the player's level from the trace. One part of the scaling step is not in the port: Rampage
 scales a combat pet's hooks from the stats of the pet's owner (`stat_scaling.go:118`), and the port
-has no pet component to find the owner by. No recorded run has a pet.
+has no pet component to find the owner by. No recorded run has a pet that casts a hook: the one pet,
+in `arsenal`, is a shield.
 
 | Run | Ticks | Port left to itself | Port resynced after every tick |
 |---|---|---|---|
@@ -209,3 +222,264 @@ The gate files list three fields. Each stays, and the port is not to be changed 
 | `event StatusEffectApplied (count)` | `combat-commands` 150, 170, 260 | 5 | Rampage's burning command sends a second `StatusEffectApplied` under an effect ID that nothing ever removes, which reads as a leak on Rampage's side. The port sends the DoT's event only, the one a `StatusEffectRemoved` later answers. |
 | `entity AbilityInstance (only in Rampage)` | `coop` 600 | 6 | Forced by the plan's destroy cascade: an ability instance is a child of its owner and is destroyed with it, one tick before Rampage's cooldown system finds it ownerless. |
 | `forced: critical strike roll` | `coop` 530, 799, 1080 | 7 | Forced: the roll is seeded with entity IDs, which differ between Rampage and the port. `TestCriticalStrikeRoll` checks the roll itself with Rampage's IDs. |
+
+## The second pass: melee and the idle systems
+
+The first two runs never swung a melee weapon, and nine of Rampage's combat systems did nothing in
+them. Two more runs were scripted in the recorder to make them act, and all four traces now record
+what physics answered to combat (BOUNDARY.md, Physics). The port is at `21075b2b`, Rampage still at
+`5a9f8988`. Nothing in the port is changed here.
+
+- `dungeon` is a Combat Dungeon match, the one mode in which players attack by hand: alice swings
+  a sword (an arc), bob a sword and then a spear (a thrust).
+- `arsenal` is a co-op match with debug commands: weapons and upgrades that stack, rend, burn and
+  hook a kill and a critical strike; a pet with a shield; exploding mobs; a hostile construct; a boss
+  killed by damage; and a player who leaves while his hooks wait in the queue.
+
+| Run | Ticks | Port left to itself | Port resynced after every tick |
+|---|---|---|---|
+| `coop` | 1199 | 549 match exactly, first divergence at tick 530 | 1195 match exactly, 1 diverges, 3 judged in part (critical strike roll) |
+| `combat-commands` | 699 | 696 match exactly, first divergence at tick 150 | 696 match exactly, 3 diverge, 0 judged in part |
+| `dungeon` | 319 | 107 match exactly, first divergence at tick 108 | 252 match exactly, 67 diverge, 0 judged in part |
+| `arsenal` | 479 | 151 match exactly, first divergence at tick 39 | 431 match exactly, 34 diverge, 14 judged in part, 2 of which diverge in what was judged |
+
+The gates of `coop` and `combat-commands` are the files lane T wrote, byte for byte. Their traces
+were recorded again, because the trace format changed, and they still pass.
+
+### What acts now
+
+Each of the nine systems the first report listed as idle, with the first tick at which Rampage's
+does something and what the port does there:
+
+| Rampage system | Run, first tick | Rampage's act | Port |
+|---|---|---|---|
+| `melee.ContactSystem` | `dungeon` 108 | resolves a sword's contact: 96 overlap and 31 sweep queries in the run, 75 hooks | diverges: 8 to 11 |
+| `DelayedEventQueuePreSpawnStaleRefsSystem` | `arsenal` 420, `dungeon` 300 | forgets a player who left in the hooks he had queued | has no such system and matches: its queue holds the dead entity, which the oracle reads as Rampage's forgotten reference |
+| `StackExpirySystem` | `arsenal` 262 | expires Overload stacks eight seconds after the last hit | matches |
+| `RendHookSystem` | `arsenal` 118, 139 | marks a mob on Windbiter's way out, and on its way back detonates the mark | matches, the detonation on a tick judged in part |
+| `StackHookSystem` | `arsenal` 40 | applies stacks; from 182 a threshold spends them and queues the payoff | matches; the payoff's damage, a tick later, is 13 |
+| `RemoveStatusEffectHookSystem` | `arsenal` 62 | the heal aura takes a slow off each player | matches |
+| `MobFuseDetonationSystem` | `arsenal` 390, 458 | a lit fuse runs out and the mob dies | matches |
+| `MobDeathExplosionSystem` | `arsenal` 390, 458 | queues the blast | diverges: 10, 15 |
+| `DelayedEventQueueStaleRefsSystem` | `arsenal` 90 | forgets a dead mob in a queued on-kill hook | has no such system and matches, as above |
+
+And what the lead's list named beside them, all in `arsenal`:
+
+| Behaviour | First tick | Port |
+|---|---|---|
+| An on-kill hook is raised | 90, dispatched 91 | matches but for 10 |
+| An on-crit hook is raised (a chance of 1, so nothing rolls) | 242, dispatched 243 | matches but for 10 and 13 |
+| A construct takes damage, and dies of it | 152 to 244 | matches |
+| A pet's shield absorbs a hit | 200 | matches |
+| A boss dies to damage | 341 | matches but for 10 |
+| A killing blow lights an exploding mob's fuse | 350, 418 | diverges: 16 |
+
+### 8. Combat Dungeon damage: the port never doubles it
+
+- **First tick:** 108 in `dungeon`, and every tick of the run in which a player's hit lands.
+- **Decoded:** `ApplyDamageSignal[0].ManualAttack: Rampage true, port false`, then
+  `DamageAppliedSignal[0].Amount: Rampage 24, port 12`.
+- **Rampage:** `internal/abilities/systems/damage_processing.go:50`. A damage whose caster is a
+  player of a Combat Dungeon (`IsManualPlayer`, `internal/combatmove/query/query.go:25`) and whose
+  target is an enemy, a boss or a construct is multiplied by `DamageMultiplier`, which is 2.0
+  (`internal/combatmove/components/state.go:23`).
+- **Port:** `systems_damage.go:148` multiplies by `manualAttackDamageMult`, which is 1.25
+  (`systems_damage.go:13`), when `ApplyDamageSignal.ManualAttack` is set (`types.go:691`).
+- **Reading:** two things are wrong, and the run shows the first. No system of the port sets the
+  flag, so the port deals the damage once where Rampage deals it twice. And were it set, 1.25 is not
+  2.0. Rampage decides by caster and mode, not by hit, so the fact is an input of the damage
+  system, not of each emitter: the oracle gives it as the flag on every damage it feeds or expects
+  (BOUNDARY.md, Messages), and the port would be better served by reading the mode where it reads
+  `GamePhase`.
+- **Downstream in the same tick:** the amounts on `DamageAppliedSignal`, `DamageApplied` and
+  `EnemyHealthUpdate`, `Health.HP`, `Metric.DamageDealt`; and at tick 124 a mob Rampage killed and
+  the port did not (`entity EnemyTag (only in the port)`, `Metric.MobsDefeated`, the queued death,
+  `EnemyDeathSignal (count)`, `DamageAppliedSignal.OverkillAmount`).
+
+### 9. A melee hit carries the move's delivery kind; the port calls every one melee
+
+- **First tick:** 108 in `dungeon`.
+- **Decoded:** `ExecuteHookSignal[0].Context.SourceKind: Rampage 0, port 2`: unknown against
+  `SourceKindMelee`. Rampage's value is `arc` for the sword and `direct` for the spear's jab, kinds
+  the port has no value for, which is why they read as unknown.
+- **Rampage:** `internal/abilities/systems/manual_melee.go:101`, `SourceKind: c.Move.SourceKind`.
+  Its kinds are `direct`, `projectile`, `aoe`, `arc`, `orb` and `laser`
+  (`internal/abilities/events/hook_types.go:28`); there is no melee kind.
+- **Port:** `systems_combat.go:962`, `SourceKind: SourceKindMelee`.
+- **Reading:** the kind picks the wildcard that scales the damage: `ArcMultiplier` in Rampage
+  (`internal/player/components/wildcards.go:163`), `MeleeDamageMultiplier` in the port
+  (`stubs.go:167`). No player of the run holds a wildcard, so no damage differs for it here. The
+  port needs the move's kind on `MeleeContactSignal` and the kinds Rampage has.
+- **Gate fields:** `SourceKind` on `ExecuteHookSignal.Context`, `DispatchedHookSignal.Context` and
+  `ApplyDamageSignal`.
+
+### 10. A hook the port raises holds its target's place in float64; Rampage's holds float32
+
+- **First tick:** 108 in `dungeon` (a melee hit), 90 in `arsenal` (an on-kill hook).
+- **Decoded:** `ExecuteHookSignal[0].Context.TargetPos.X: Rampage -8.483366012573242, port
+  -8.483365544673019`; in `arsenal`, `DelayedQueue.Hooks[0].Context.TargetPos.X: Rampage
+  -1.714769721031189, port -1.7147697333069432`.
+- **Rampage:** `HookContext.TargetX`, `TargetY` and `TargetZ` are float32
+  (`internal/abilities/events/hook_types.go:137`). The melee hit narrows the enemy's position
+  (`manual_melee.go:97`), the on-kill and on-crit hooks take float32 coordinates
+  (`damage_processing.go:602`, `:763`), the death explosion narrows the death's
+  (`internal/enemies/systems/enemy_explosion.go:189`).
+- **Port:** `HookContext.TargetPos` is a `Position` of float64 (`types.go:587`), filled with the
+  entity's position as it is: `systems_combat.go:955` (melee), `systems_damage.go:623` (on-kill),
+  `:669` (on-crit), `systems_combat.go:1048` (death explosion).
+- **Reading:** the port is the more exact, and is not what Rampage does. The place goes out of
+  combat with the hook, to whatever spawns the blast or the projectile there, so the last bits reach
+  systems the port does not own. Whether that matters is the lead's call: BOUNDARY.md treats the
+  float32 a client event carries as a forced difference (11) and compares after narrowing, and the
+  same could be done here; it is listed as a divergence because a hook is not presentation.
+- **Gate fields:** `TargetPos.X` and `.Y` on `ExecuteHookSignal.Context`,
+  `DispatchedHookSignal.Context` and `DelayedQueue.Hooks.Context`.
+
+### 11. The melee system sweeps a circle for every move; Rampage sweeps the move's shape
+
+- **First tick:** 153 in `dungeon` for a thrust, 212 for an arc.
+- **Decoded, thrust** (numbers shortened here): `the port's melee system asked OverlapAABB(-14.70,
+  18.79, -10.70, 22.79), which Rampage's did not ask in this tick; Rampage asked OverlapAABB(-12.85,
+  20.64, -12.55, 20.94)`.
+  The port gets no answer to a question Rampage did not ask (BOUNDARY.md, Physics), finds no
+  candidate, and at tick 155 misses the hit Rampage lands: `MeleeHistory#157.Targets: Rampage 1
+  [#213], port 0 []`.
+- **Decoded, arc:** `the port's melee system asked WallBlocksLOS(-13.99, 17.12, -11.53, 15.17), which
+  Rampage's did not ask in this tick`, and the port hits and kills a mob Rampage left alone
+  (`entity EnemyTag (only in Rampage)` at 212 and 213). The mob is 3.13 from the player, inside the
+  sword's reach of 4, and 69 degrees off the swing's direction, outside its sector of 110 degrees.
+- **Rampage:** `internal/melee/internal/systems/system.go:194` asks for the box round the tip's
+  path for a thrust and the box of the reach for an arc; `system.go:141` then keeps a candidate only
+  if the move's shape touches it (`pattern.go:37`): inside the sector for an arc, within the
+  spear's radius of the tip's path for a thrust.
+- **Port:** `systems_combat.go:896` asks for the box of the reach whatever the move, and
+  `systems_combat.go:939` keeps a candidate within reach plus its radius. `MeleeContactSignal`
+  (`types.go:761`) has an origin and a reach and nothing else of the shape: no direction, no
+  pattern, no arc, no tip.
+- **Reading:** Rampage is right, and the port cannot follow as its signal stands. A sword in the
+  port hits all round the player; a spear, with its reach of 2, hits in a circle where Rampage's
+  hits along a line. The signal needs the move's pattern, direction, arc, radius and the two ends of
+  the tip's path, and the history the tip's last place.
+- **Gate fields:** the four `physics` lines; `MeleeHistory.Targets (count)`; the counts of
+  `ExecuteHookSignal`, `DispatchedHookSignal`, `ApplyDamageSignal`, `DamageAppliedSignal`,
+  `DamageApplied` and `EnemyHealthUpdate`; at 212 and 213 `entity EnemyTag (only in Rampage)`,
+  `Metric.MobsDefeated`, the queued death and `EnemyDeathSignal (count)`.
+
+### 12. The executor delays an AoE that has a launch effect; Rampage's does not
+
+- **First tick:** 39 in `arsenal`; 13 ticks in all.
+- **Decoded:** `Rampage sent 2 [{Kind:"spawnAoE_hook" ... Tag:"seeker_missile_cluster"} {Kind:"arc_hook"
+  ...}], port 1 [{Kind:"arc_hook" ...}]`, and `DelayedQueue.Hooks: Rampage 1 [camera_shake_hook],
+  port 2 [spawnAoE_hook, camera_shake_hook]`. The hook has `preExecuteDelay 1.125` and
+  `launchVfxId seeker_missile`.
+- **Rampage:** `internal/abilities/systems/hook_executor_system.go:145`. `scheduleIfDelayed` does not
+  queue a spawn-AoE hook that has a launch effect: it dispatches it now, and the AoE system plays
+  the launch and lands the blast after the delay itself.
+- **Port:** `systems_combat.go:542` queues every hook with a delay. `HookSpec` has no field for the
+  launch effect.
+- **Reading:** Rampage is right. In the port the missile's launch would show 1.125 seconds late, at
+  the moment the blast should land, and the blast later still. The spec needs to say the hook has a
+  launch effect, a flag is enough, and the executor needs the exception.
+- **Gate fields:** `DelayedQueue.Hooks (count)`, `DispatchedHookSignal (count)`.
+
+### 13. A parameter written as an expression is not evaluated
+
+- **First tick:** 199 in `arsenal` for a damage, 242 for a DoT.
+- **Decoded:** `ApplyDamageSignal[0].Damage: Rampage 43.125, port 10`, the Overload payoff, authored
+  `"$ctx.SourceDamage * 2.5"` with a source damage of 17.25. `DoT#94.DamagePerTick: Rampage 3, port
+  1`, the Flame Spitter's burn, authored `"$ctx.SourceDamage * 0.3"`. At 270 the port's default
+  happens to be the larger: `Rampage 9.375, port 10`.
+- **Rampage:** `internal/abilities/systems/hook_utils.go:264` resolves a parameter that is a string
+  over the hook's context when the handler reads it (`resolveContextFloatExpr`,
+  `hook_context_resolver.go:207`); `$ctx.SourceDamage` is `ExtraData.SourceDamage`
+  (`hook_context_resolver.go:163`).
+- **Port:** `HookSpec.Damage` is a float32 (`types.go:383`) and `HookContext` (`types.go:583`) has
+  no source damage. The bridge can only give 0 for an expression, and the handlers then take their
+  defaults: 10 for a damage (`math.go:414`), 1 a tick for a DoT (`systems_dot.go:142`).
+- **Reading:** known to the port's own tests (`shipped_milestones_test.go:310`,
+  `kill_crit_instance_test.go:67`), and now measured. Most hooks that author their damage this way
+  ride a projectile's damage budget and never read the parameter, which is why only 10 ticks differ
+  in a damage and 6 in a DoT; the stack payoffs and the burn do read it. The spec needs the factor and the
+  context the source damage.
+- **Gate fields:** `ApplyDamageSignal.Damage` and what follows a damage (as in 8, and
+  `DamageAppliedSignal.TargetHPBefore`); `DoT.DamagePerTick`.
+
+### 14. A DoT with a tag is named by the tag alone in Rampage, by tag and entity in the port
+
+- **First tick:** 242 in `arsenal` when the burn is applied, 322 when it is removed.
+- **Decoded:** `StatusEffectApplied[0].EffectID: Rampage "flame_spitter_dot_tag", port
+  "flame_spitter_dot_tag_94"` (the port's entity number read as Rampage's).
+- **Rampage:** `system/dot_status_effect.go:19`: `DoTEffectID` returns the tag when there is one.
+- **Port:** `math.go:344`: the tag, an underscore and the DoT's entity.
+- **Reading:** the port's is the better ID, since two DoTs under one tag on two mobs share
+  Rampage's, and it is not Rampage's. A client pairs applied with removed by it and the port's two
+  events agree with each other, so nothing breaks unless a client reads the ID.
+- **Gate fields:** `StatusEffectApplied.EffectID`, `StatusEffectRemoved.EffectID`.
+
+### 15. The blast of an exploding mob is queued as an on-hit hook; Rampage's has no trigger
+
+- **First tick:** 390 in `arsenal`, again at 458.
+- **Decoded:** `DelayedQueue.Hooks[0].Context.Trigger: Rampage "", port "on_hit"`, for each of the
+  blast ability's two cast hooks.
+- **Rampage:** `internal/enemies/systems/enemy_explosion.go:181`: `buildDetonationHookContext` sets
+  the place and the ability and no trigger type.
+- **Port:** `systems_combat.go:1053`, `Trigger: TriggerOnHit`.
+- **Reading:** the port is wrong for parity, and it can change what fires: the executor's
+  `onlyTriggerType` gate compares the trigger, so a blast hook gated to `on_hit` passes in the port
+  and is dropped in Rampage. Neither of the shipped blast's hooks has the gate.
+- **Gate fields:** `DelayedQueue.Hooks.Context.Trigger`.
+
+### 16. A killing blow lights the fuse but does not start the fuse ability
+
+- **First tick:** 350 in `arsenal`, again at 418.
+- **Decoded:** `AbilityRuntime#72.Phase: Rampage 1, port 2`: targeting in Rampage, awaiting a
+  command in the port. The row is the mob's `exploding_mob_fuse` ability.
+- **Rampage:** `internal/enemies/systems/enemy_death_fuse.go:64`. The damage system's hook for a
+  lethal hit (`main.go:611`) starts the mob's fuse ability, as the mob's own trigger would
+  (`triggerMobAbilityByOwner`, `mob_ability.go:428`), then stamps the cast lock.
+- **Port:** `systems_damage.go:285`, `tryLightFuse`, stamps the lock (`:304`) and nothing else. The
+  damage system has no handle on `AbilityRuntime`.
+- **Reading:** Rampage is right: its comment says the cast is what gives the client the countdown
+  and the telegraph. The port's mob holds still and goes off unannounced, though at the same tick:
+  the lock, the detonation at 390 and 458 and the mob's death all match. Tick 350 is also a tick
+  with a critical strike that rolled differently on this very mob, and the divergence is not the
+  roll's: both hits are lethal, a mob's abilities are judged while it lives, and tick 418 shows the
+  same with no roll.
+- **Gate fields:** `AbilityRuntime.Phase`.
+
+### Choices the bridge makes that are yours to overrule
+
+Each of these decides what the gate lists, and none is the only reading.
+
+- **An expression is given to the port as 0** (13). The port's own shipped-data tests leave such a
+  parameter out, which is the same thing.
+- **`ApplyDamageSignal.ManualAttack` is given as Rampage's answer to `IsManualPlayer(caster)`** (8),
+  on the damages the oracle feeds and on the ones it expects. Read as "always false in Rampage", the
+  flag would not be listed, and the doubled damage would be the only sign.
+- **A consume-stacks hook is one kind in the port and a marked apply-stacks hook in Rampage**, and
+  the bridge maps one to the other (BOUNDARY.md, Hooks). It is not listed as a divergence.
+- **A hook's float64 place is a divergence** (10), **a client event's is a forced difference.**
+- **A reference to a dead entity** is the entity's own value in the port and `MaxUint32` in Rampage
+  once a stale-reference system has run. The oracle reads them as equal (BOUNDARY.md, forced
+  difference 1), so the port matches without the two systems.
+
+### What Rampage's melee sends that the port has no place for
+
+`melee_contact_resolved`, a system event from the melee system to the systems that move the player
+and spend the swing, once for each contact. The port has no signal for it. It is skipped as an
+output, as `player_downed_system` is.
+
+### Gate fields of the second pass
+
+| Divergence | Run | Fields in the gate files |
+|---|---|---|
+| 8 | `dungeon` | `signal ApplyDamageSignal.ManualAttack`; `signal DamageAppliedSignal.Amount`, `.EffectiveAmount`, `.OverkillAmount`; `event DamageApplied.Damage`; `event EnemyHealthUpdate.HP`, `.Damage`; `state Health.HP`; `state Metric.DamageDealt`, `.MobsDefeated`; `state DelayedQueue.Deaths (count)`; `signal EnemyDeathSignal (count)`; `entity EnemyTag (only in the port)` |
+| 9 | `dungeon` | `signal ExecuteHookSignal.Context.SourceKind`, `signal DispatchedHookSignal.Context.SourceKind`, `signal ApplyDamageSignal.SourceKind` |
+| 10 | both | `...Context.TargetPos.X`, `.Y` on `signal ExecuteHookSignal`, `signal DispatchedHookSignal` and `state DelayedQueue.Hooks` |
+| 11 | `dungeon` | `physics OverlapAABB (asked only by the port)`, `(asked only by Rampage)`; `physics CircleSweep (asked only by Rampage)`; `physics WallBlocksLOS (asked only by the port)`; `state MeleeHistory.Targets (count)`; the `(count)` lines of the six streams; `entity EnemyTag (only in Rampage)` |
+| 12 | `arsenal` | `state DelayedQueue.Hooks (count)`, `signal DispatchedHookSignal (count)` |
+| 13 | `arsenal` | `signal ApplyDamageSignal.Damage`; `state DoT.DamagePerTick`; and the damage fields of 8, with `signal DamageAppliedSignal.TargetHPBefore` |
+| 14 | `arsenal` | `event StatusEffectApplied.EffectID`, `event StatusEffectRemoved.EffectID` |
+| 15 | `arsenal` | `state DelayedQueue.Hooks.Context.Trigger` |
+| 16 | `arsenal` | `state AbilityRuntime.Phase` |
+| 7 | `arsenal` | `forced: critical strike roll`, 14 ticks |

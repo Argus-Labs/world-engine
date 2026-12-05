@@ -1,0 +1,369 @@
+package main
+
+import (
+	"encoding/json"
+	"math"
+
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	physics2dcomp "github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
+
+	"github.com/argus-labs/rampage/platform/iscapi"
+	rampageiscapi "github.com/argus-labs/rampage/platform/x/iscapi"
+	abilitysystem "github.com/argus-labs/rampage/shards/gameplay/internal/abilities/systems"
+	bosssystem "github.com/argus-labs/rampage/shards/gameplay/internal/boss/systems"
+	combatmoveevent "github.com/argus-labs/rampage/shards/gameplay/internal/combatmove/events"
+	constructevent "github.com/argus-labs/rampage/shards/gameplay/internal/construct/events"
+	enemycommand "github.com/argus-labs/rampage/shards/gameplay/internal/enemies/command"
+	enemycomp "github.com/argus-labs/rampage/shards/gameplay/internal/enemies/components"
+	"github.com/argus-labs/rampage/shards/gameplay/internal/platformlink"
+	playersystem "github.com/argus-labs/rampage/shards/gameplay/internal/player/systems"
+	gamesystem "github.com/argus-labs/rampage/shards/gameplay/system"
+)
+
+// The two runs the combat recorder adds for the systems no scripted match reaches.
+//
+// "dungeon" is a Combat Dungeon session, the one mode in which players attack by hand and the melee
+// contact system runs: one player swings the sword, whose strikes are arcs, the other the spear,
+// whose strikes are thrusts.
+//
+// "arsenal" is a co-op match in which debug commands hand the players the weapons and upgrades that
+// carry the hooks a fresh character has none of (stacks, rend, on-kill, on-crit), and bring in what
+// a short match does not: targets that survive, mobs that explode, a construct, a boss that dies to
+// damage, a pet's shield.
+
+const (
+	dungeonTicks = 320
+	arsenalTicks = 480
+)
+
+// dungeonAssign is the platform's assign of a Combat Dungeon session for humans: the co-op assign
+// with the dungeon's mode and its fixed map and difficulty.
+func dungeonAssign(gw *gameWorld, humans []string) iscapi.SessionAssign {
+	a := gw.coopAssign(testSession, humans)
+	a.ModeID, a.MapID, a.DifficultyID = platformlink.ModeCombatDungeon, platformlink.CombatDungeonMapID,
+		platformlink.TowerDifficultyID
+
+	return a
+}
+
+// sturdySpawnData is the platform's answer to a join for an account that survives a crowd and hits
+// like a fresh one, so that a mob takes more than one blow.
+func sturdySpawnData(join iscapi.PlayerJoin) rampageiscapi.SpawnData {
+	data := spawnData(join)
+	data.Stats.Health = towerHealth
+
+	return data
+}
+
+// dungeonGuide walks each player toward the enemy nearest to it and has it strike once it is close.
+type dungeonGuide struct {
+	gw     *gameWorld
+	fields map[string]*distanceField
+	seq    map[string]uint64
+}
+
+const (
+	dungeonStrikeReach = 2.2 // a player stops and strikes within this distance of an enemy's centre
+	dungeonStrikeEvery = 8   // ticks between a player's presses of its attack
+	dungeonSpearTick   = 150 // bob puts the sword away for the spear at this tick
+)
+
+func nearestEnemyAt(gw *gameWorld, pos physics2dcomp.Vec2, keep func(enemycomp.EnemyTag) bool) (
+	physics2dcomp.Vec2, float64, bool,
+) {
+	best, bestDist, ok := physics2dcomp.Vec2{}, math.Inf(1), false
+
+	for e := range gamesystem.EnemySearch(gw.World).Iter() {
+		if keep != nil && !keep(e.Get[enemycomp.EnemyTag]()) {
+			continue
+		}
+
+		at := e.Get[physics2dcomp.Transform2D]().Position
+		if d := math.Hypot(at.X-pos.X, at.Y-pos.Y); d < bestDist {
+			best, bestDist, ok = at, d, true
+		}
+	}
+
+	return best, bestDist, ok
+}
+
+func (g *dungeonGuide) steer(p scriptedPlayer) (physics2dcomp.Vec2, physics2dcomp.Vec2) {
+	e, _ := g.gw.player(p.id)
+	pos := e.Get[physics2dcomp.Transform2D]().Position
+
+	at, dist, ok := nearestEnemyAt(g.gw, pos, nil)
+	if !ok {
+		return physics2dcomp.Vec2{}, physics2dcomp.Vec2{X: 0, Y: 1}
+	}
+
+	aim := unit(physics2dcomp.Vec2{X: at.X - pos.X, Y: at.Y - pos.Y})
+	if dist < dungeonStrikeReach {
+		return physics2dcomp.Vec2{}, aim
+	}
+
+	if g.fields[p.id] == nil {
+		g.fields[p.id] = &distanceField{}
+	}
+
+	next := g.fields[p.id].step(gamesystem.GlobalNavGrid, pos, at)
+
+	return unit(physics2dcomp.Vec2{X: next.X - pos.X, Y: next.Y - pos.Y}), aim
+}
+
+// act sends a player's manual combat action. A client numbers its actions, and the shard takes each
+// number once.
+func (g *dungeonGuide) act(playerID, action string, aim physics2dcomp.Vec2) {
+	g.seq[playerID]++
+	g.gw.Command(playerID, combatmoveevent.Command{
+		Action: action, Sequence: g.seq[playerID], Floor: gamesystem.CurrentGameplayMap.MapID,
+		DirectionX: aim.X, DirectionZ: aim.Y,
+	})
+}
+
+// strike presses each player's attack toward the enemy nearest to it, when one is in reach.
+func (g *dungeonGuide) strike(run *scriptedRun, h uint64) {
+	if h%dungeonStrikeEvery != 0 {
+		return
+	}
+
+	for _, p := range run.active {
+		e, ok := g.gw.player(p.id)
+		if !ok {
+			continue
+		}
+
+		pos := e.Get[physics2dcomp.Transform2D]().Position
+
+		at, dist, found := nearestEnemyAt(g.gw, pos, nil)
+		if !found || dist > dungeonStrikeReach {
+			continue
+		}
+
+		g.act(p.id, "primary", unit(physics2dcomp.Vec2{X: at.X - pos.X, Y: at.Y - pos.Y}))
+	}
+}
+
+// playDungeon plays a Combat Dungeon session for two humans. Both walk at the nearest enemy and
+// strike it; alice keeps the sword and bob changes to the spear.
+func playDungeon(gw *gameWorld, ticks uint64) {
+	players := tracePlayers()
+	run := startScriptedRun(gw, players, dungeonAssign(gw, humanIDs(players)), sturdySpawnData)
+	withDebugCommands(gw.t)
+
+	guide := &dungeonGuide{gw: gw, fields: map[string]*distanceField{}, seq: map[string]uint64{}}
+
+	for gw.TickHeight() < ticks {
+		h := gw.TickHeight()
+		run.inputs(h, guide.steer)
+
+		if h == dungeonSpearTick {
+			guide.act("bob", "equip_spear", physics2dcomp.Vec2{X: 0, Y: 1})
+		} else {
+			guide.strike(run, h)
+		}
+
+		run.leaveNearEnd(h, ticks)
+		gw.tick()
+		run.answer(h)
+	}
+}
+
+// The arsenal run's script, by tick. The weapons and upgrades come first, one command a tick for
+// each player, as a client's requests would arrive.
+const (
+	arsenalDummy       = "slime_balance_dummy" // stationary, 400000 HP: a target that survives
+	arsenalExploder    = "exploding_mob"       // a killing blow lights its fuse; it blows up 2 s later
+	arsenalHold        = 5.0                   // a player stands this far from the dummy it fights
+	arsenalRetreatFrom = 250                   // the players walk away from the dummies between these
+	arsenalRetreatTo   = 330                   // ticks, so that what they left on them runs out
+	arsenalSlowBefore  = 2                     // a player is slowed this many ticks before its heal cast
+	arsenalConstructAt = 150
+	arsenalAttackAt    = 200
+	arsenalSecondWave  = 240 // more exploding mobs, to catch the players as they walk away
+	arsenalBossAt      = 340
+)
+
+// arsenalLoadout is what each player asks for, in order from tick arsenalLoadoutFrom: an ability to
+// acquire (upgrade empty) or an upgrade for one it has.
+var arsenalLoadout = map[string][]struct{ ability, upgrade string }{
+	"alice": {
+		{"flame_spitter", ""},
+		{"auto_rifle", "upgrade_auto_rifle_ms_overload"}, // stacks on a hit; three trigger a blow and are spent
+		{"auto_rifle", "upgrade_damage_amp_on_kill"},     // an on-kill hook
+		{"flame_spitter", "upgrade_crit_chance_epic"},    // three of these make its critical chance 1
+		{"flame_spitter", "upgrade_crit_chance_epic"},
+		{"flame_spitter", "upgrade_crit_chance_epic"},
+		{"flame_spitter", "upgrade_flame_spitter_ms_flashpoint"}, // an on-crit hook
+		{"flame_spitter", "upgrade_flame_spitter_ms_pyre"},       // an on-kill hook for a kill by its fire
+	},
+	"bob": {
+		{"windbiter", ""},
+		{"lotus_of_steel", ""},
+		{"seeker_missile", ""}, // its blast is delayed: a hook waits in the queue
+		{"lightning_arc", ""},
+		{"windbiter", "upgrade_windbiter_evo_rend"},             // rend
+		{"lotus_of_steel", "upgrade_lotus_ms_sliced"},           // stacks that last three seconds
+		{"lightning_arc", "upgrade_lightning_evo_stormbringer"}, // stacks applied, then consumed
+	},
+}
+
+const arsenalLoadoutFrom = 30
+
+// arsenalSpawnData gives alice the pet whose power is a shield.
+func arsenalSpawnData(join iscapi.PlayerJoin) rampageiscapi.SpawnData {
+	data := sturdySpawnData(join)
+	if join.PlayerID == "alice" {
+		data.VisualPetID = "shield_bot"
+	}
+
+	return data
+}
+
+type arsenalGuide struct {
+	gw *gameWorld
+	h  uint64
+}
+
+func isDummy(tag enemycomp.EnemyTag) bool { return tag.Type == arsenalDummy }
+
+func isBoss(tag enemycomp.EnemyTag) bool { return tag.IsBoss }
+
+func isExploder(tag enemycomp.EnemyTag) bool { return tag.Type == arsenalExploder }
+
+// steer walks a player to the dummy nearest to it and holds it there, aiming at whatever enemy is
+// nearest; between the retreat ticks it walks the player straight away from the dummy instead. Once
+// there is a boss, the boss takes the dummy's place, and after the boss the exploding mobs do: by
+// then every hit kills, and a killing blow lights such a mob's fuse.
+func (g *arsenalGuide) steer(p scriptedPlayer) (physics2dcomp.Vec2, physics2dcomp.Vec2) {
+	e, _ := g.gw.player(p.id)
+	pos := e.Get[physics2dcomp.Transform2D]().Position
+
+	aim := physics2dcomp.Vec2{X: 0, Y: 1}
+	if at, _, ok := nearestEnemyAt(g.gw, pos, nil); ok {
+		aim = unit(physics2dcomp.Vec2{X: at.X - pos.X, Y: at.Y - pos.Y})
+	}
+
+	at, dist, ok := nearestEnemyAt(g.gw, pos, isBoss)
+	if !ok && g.h > arsenalBossAt {
+		at, dist, ok = nearestEnemyAt(g.gw, pos, isExploder)
+	}
+
+	if !ok {
+		at, dist, ok = nearestEnemyAt(g.gw, pos, isDummy)
+	}
+
+	if !ok {
+		return physics2dcomp.Vec2{}, aim
+	}
+
+	toward := unit(physics2dcomp.Vec2{X: at.X - pos.X, Y: at.Y - pos.Y})
+
+	switch {
+	case g.h >= arsenalRetreatFrom && g.h < arsenalRetreatTo:
+		return physics2dcomp.Vec2{X: -toward.X, Y: -toward.Y}, aim
+	case dist > arsenalHold:
+		return toward, aim
+	}
+
+	return physics2dcomp.Vec2{}, aim
+}
+
+// playArsenal plays a co-op match for two humans with the script above.
+func playArsenal(gw *gameWorld, ticks uint64) {
+	players := tracePlayers()
+	run := startScriptedRun(gw, players, gw.coopAssign(testSession, humanIDs(players)), arsenalSpawnData)
+	withDebugCommands(gw.t)
+
+	guide := &arsenalGuide{gw: gw}
+
+	for gw.TickHeight() < ticks {
+		h := gw.TickHeight()
+		guide.h = h
+		run.inputs(h, guide.steer)
+		arsenalScript(gw, run, h)
+		run.leaveNearEnd(h, ticks)
+		gw.tick()
+		run.answer(h)
+	}
+}
+
+func arsenalScript(gw *gameWorld, run *scriptedRun, h uint64) {
+	for _, p := range run.active {
+		if _, ok := gw.player(p.id); !ok {
+			continue
+		}
+
+		if i := int(h) - arsenalLoadoutFrom; i >= 0 && i < len(arsenalLoadout[p.id]) {
+			step := arsenalLoadout[p.id][i]
+			owner := json.Number(run.entityIDs[p.id])
+
+			if step.upgrade == "" {
+				gw.Command(p.id, abilitysystem.AcquireAbilityCommand{OwnerEntity: owner, AbilityID: step.ability})
+			} else {
+				gw.Command(p.id, abilitysystem.ApplyAbilityUpgradeCommand{
+					PlayerEntityID: owner, UpgradeID: step.upgrade, TargetAbilityID: step.ability,
+				})
+			}
+		}
+
+		// A slow on the player just before its heal lands, for the heal to take off.
+		if (h+arsenalSlowBefore)%healEvery == 0 {
+			gw.Command(p.id, abilitysystem.InflictStatusEffectCommand{
+				TargetSelector: "all_players", StatusKind: "slowed", DurationSeconds: 5, MovementSpeedFactor: 0.5,
+			})
+		}
+	}
+
+	switch h {
+	case 50:
+		gw.Command("alice", enemycommand.TrySpawnEnemyCommand{EnemyID: arsenalDummy, Count: 2})
+	case 55, arsenalSecondWave:
+		gw.Command("alice", enemycommand.TrySpawnEnemyCommand{EnemyID: arsenalExploder, Count: 3})
+	case arsenalConstructAt:
+		spawnHostileConstruct(gw)
+	case arsenalAttackAt, arsenalAttackAt + 5:
+		gw.Command("alice", playersystem.AttackPlayerCommand{Target: "nick-alice", Damage: 60})
+	case arsenalBossAt:
+		alice, _ := gw.player("alice")
+		pos := alice.Get[physics2dcomp.Transform2D]().Position
+		gw.Command("alice", gamesystem.SetDebugPlayerDamageMultiplierCommand{Multiplier: 1000})
+		gw.Command("alice", bosssystem.SpawnBossCommand{BossID: "tmp_MiniBoss_Swarm", X: pos.X + 3, Z: pos.Y})
+	}
+}
+
+// spawnHostileConstruct raises a construct on the dummy nearest to alice, as a mob's ability would:
+// no mob or boss of the shipped data spawns one, so the spawn event is sent as the hook system
+// sends it. A construct whose source is not a player is hostile, and a player's shots hit it.
+func spawnHostileConstruct(gw *gameWorld) {
+	alice, _ := gw.player("alice")
+	pos := alice.Get[physics2dcomp.Transform2D]().Position
+
+	var (
+		source   uint32
+		at       physics2dcomp.Vec2
+		bestDist = math.Inf(1)
+	)
+
+	for e := range gamesystem.EnemySearch(gw.World).Iter() {
+		if !isDummy(e.Get[enemycomp.EnemyTag]()) {
+			continue
+		}
+
+		p := e.Get[physics2dcomp.Transform2D]().Position
+		if d := math.Hypot(p.X-pos.X, p.Y-pos.Y); d < bestDist {
+			source, at, bestDist = uint32(e.ID()), p, d
+		}
+	}
+
+	if source == 0 {
+		gw.t.Fatalf("no dummy to raise a construct on at tick %d", gw.TickHeight())
+	}
+
+	// Between alice and the dummy, clear of the dummy's own body.
+	toward := unit(physics2dcomp.Vec2{X: pos.X - at.X, Y: pos.Y - at.Y})
+	gw.EmitSystemEvent(constructevent.ConstructSpawnedSystemEvent{
+		ConstructID: "arsenal_construct", Health: 200,
+		SourceEntity: cardinal.EntityID(source), TargetEntity: cardinal.EntityID(source),
+		PositionX: float32(at.X + 3*toward.X), PositionZ: float32(at.Y + 3*toward.Y),
+	})
+}
