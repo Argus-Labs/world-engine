@@ -12,7 +12,8 @@ type Option interface {
 	option()
 }
 
-// Visibility says which clients receive a component table's or singleton's state.
+// Visibility says which clients receive a component table's or singleton's state. A singleton is
+// Private or Public: it has no owner, and NewShard rejects Owner on one.
 type Visibility uint8
 
 func (Visibility) option() {}
@@ -171,7 +172,8 @@ func applyOptions[T any](entry *SchemaEntry, opts []Option) error {
 
 		switch o := opt.(type) {
 		case Visibility:
-			ok = entry.Kind == KindComponent || entry.Kind == KindSingleton
+			// A singleton has no owner, so Owner on one could only ever mean "nobody".
+			ok = entry.Kind == KindComponent || (entry.Kind == KindSingleton && o != Owner)
 			entry.Visibility = o
 		case fromOption:
 			ok = entry.Kind == KindCommand || entry.Kind == KindSignal
