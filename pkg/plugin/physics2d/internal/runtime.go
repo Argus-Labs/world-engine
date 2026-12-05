@@ -28,8 +28,9 @@ type contactPairKey struct {
 }
 
 // contactPairInfo stores metadata for an active contact pair. filterA/filterB correspond to
-// (entityA, shapeIndexA) and (entityB, shapeIndexB) after normalization. Manifold fields are
-// best-effort from the last live sample (not serialized to snapshots).
+// (entityA, shapeIndexA) and (entityB, shapeIndexB) after normalization, and normal points from
+// the entityA shape to the entityB shape. Manifold fields are best-effort from the last live
+// sample (not serialized to snapshots).
 type contactPairInfo struct {
 	isSensor    bool
 	filterA     event.FixtureFilterBits
