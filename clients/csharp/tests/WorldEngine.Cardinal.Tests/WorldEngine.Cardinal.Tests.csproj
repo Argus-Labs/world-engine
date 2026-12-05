@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <RootNamespace>WorldEngine.Cardinal.Tests</RootNamespace>
+    <!-- One collector for the whole run keeps the allocation test's numbers free of GC noise. -->
+    <ServerGarbageCollector>false</ServerGarbageCollector>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>false</TieredPGO>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.0.1" />
+    <PackageReference Include="NUnit" Version="3.14.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
+    <!-- For the allocation comparison only: the runtime library and the generated code do not use it. -->
+    <PackageReference Include="Google.Protobuf" Version="3.31.1" />
+  </ItemGroup>
+
+  <!-- The frame classes stock protoc generates, which the allocation comparison decodes with. -->
+  <ItemGroup>
+    <Compile Include="../../../../proto/gen/csharp/WorldEngine/Proto/Cardinal/V2/Frame.cs" Link="Protoc/Frame.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/WorldEngine.Cardinal/WorldEngine.Cardinal.csproj" />
+    <ProjectReference Include="../../samples/WorldEngine.Cardinal.Samples/WorldEngine.Cardinal.Samples.csproj" />
+  </ItemGroup>
+
+  <!-- The tests read the golden corpus Go writes from clients/golden/corpus itself: see Corpus.cs. -->
+
+</Project>
