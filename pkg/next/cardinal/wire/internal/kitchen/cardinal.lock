@@ -1,0 +1,165 @@
+# cardinal.lock pins this shard's wire schema: the type ID of every registered type and the
+# number of every field. Neither is ever reused. `world gen` writes this file: commit it and
+# review its diffs, but do not edit it by hand.
+version 1
+epoch 1
+
+signal kitchen.Bell = 1 {
+  Rings uint32 = 1
+  At kitchen.Vec = 2
+}
+
+struct kitchen.Cell {
+  Col sint32 = 1
+  Row sint32 = 2
+  On bool = 3
+}
+
+component kitchen.Empty = 2 {
+}
+
+component kitchen.Grid = 3 {
+  Value array<4,sint32> = 1
+}
+
+singleton kitchen.Heat = 4 {
+  Value double = 1
+}
+
+component kitchen.Leaf = 5 {
+  Name string = 1
+  Heat double = 2
+  Kids list<kitchen.Leaf> = 3
+  Mem map<string,kitchen.Leaf> = 4
+  Rows list<list<kitchen.Leaf>> = 5
+}
+
+component kitchen.Measures = 13 {
+  Weight fixed = 1
+  Row array<3,fixed> = 2
+  Weights list<fixed> = 3
+  ByName map<string,fixed> = 4
+  ByWeight map<fixed,string> = 5
+  Tiers list<list<fixed>> = 6
+  Steps list<array<2,fixed>> = 7
+}
+
+command kitchen.Order = 6 {
+  Dish string = 1
+  Count uint32 = 2
+  Notes list<string> = 3
+  For entity = 4
+}
+
+singleton kitchen.Round = 7 {
+  Number uint32 = 1
+  Best kitchen.Vec = 2
+  Board map<string,sint64> = 3
+}
+
+component kitchen.Scalars = 8 {
+  B bool = 1
+  I sint64 = 2
+  I8 sint32 = 3
+  I16 sint32 = 4
+  I32 sint32 = 5
+  I64 sint64 = 6
+  U uint64 = 7
+  U8 uint32 = 8
+  U16 uint32 = 9
+  U32 uint32 = 10
+  U64 uint64 = 11
+  F32 float = 12
+  F64 double = 13
+  S string = 14
+  E entity = 15
+  Flag bool = 16
+  Score sint64 = 17
+  Ratio float = 18
+  Heat double = 19
+  Label string = 20
+  Level uint32 = 21
+  Tick uint64 = 22
+}
+
+event kitchen.Served = 9 {
+  Dish string = 1
+  To entity = 2
+  Heat double = 3
+  Jar pantry.Jar = 4
+}
+
+component kitchen.Shapes = 10 {
+  Vec kitchen.Vec = 1
+  Cell kitchen.Cell = 2
+  Leaf kitchen.Leaf = 3
+  Jar pantry.Jar = 4
+  Shelf pantry.Shelf = 5
+  Stock uint32 = 6
+  Hash bytes<8> = 7
+  Raw bytes<5> = 8
+  Blob bytes = 9
+  Grid array<4,sint32> = 10
+  Vecs array<2,kitchen.Vec> = 11
+  Cells array<3,kitchen.Cell> = 12
+  Names array<3,string> = 13
+  Heats array<3,double> = 14
+  Flags array<3,bool> = 15
+  Levels array<3,uint32> = 16
+  Ents array<2,entity> = 17
+  Ints list<sint32> = 18
+  Wide list<uint64> = 19
+  Bools list<bool> = 20
+  Ratios list<float> = 21
+  Doubles list<double> = 22
+  Strs list<string> = 23
+  VecList list<kitchen.Vec> = 24
+  Cells2 list<kitchen.Cell> = 25
+  Leaves list<kitchen.Leaf> = 26
+  Jars list<pantry.Jar> = 27
+  Targets list<entity> = 28
+  Hashes list<bytes<8>> = 29
+  Blobs list<bytes> = 30
+  Pairs list<array<2,float>> = 31
+  Nested list<list<sint32>> = 32
+  Deep list<list<list<string>>> = 33
+  Maps list<map<string,sint64>> = 34
+  Lists array<2,list<string>> = 35
+  Grids array<2,array<3,sint32>> = 36
+  ByName map<string,float> = 37
+  ByID map<sint32,kitchen.Leaf> = 38
+  ByKey map<uint64,list<sint64>> = 39
+  ByLabel map<string,array<2,kitchen.Vec>> = 40
+  ByEnt map<entity,bool> = 41
+  ByLevel map<uint32,kitchen.Cell> = 42
+  OfMaps map<string,map<sint32,bool>> = 43
+  OfBlobs map<string,bytes> = 44
+  OfHash map<sint32,bytes<8>> = 45
+}
+
+queue kitchen.Ticket = 14 {
+  Dish string = 1
+  Due uint64 = 2
+  Weight fixed = 3
+  Extras list<string> = 4
+}
+
+struct kitchen.Vec {
+  X double = 1
+  Y double = 2
+}
+
+component pantry.Jar = 11 {
+  Label string = 1
+  Grams double = 2
+  Tags list<string> = 3
+}
+
+struct pantry.Shelf {
+  Jars array<2,pantry.Jar> = 1
+  Level sint32 = 2
+}
+
+singleton pantry.Stock = 12 {
+  Value uint32 = 1
+}
