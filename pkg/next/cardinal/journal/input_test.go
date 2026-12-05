@@ -10,11 +10,14 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/journal"
+	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
 )
 
 // TestInputsRoundTrip: every shape of input the shard can be handed comes back from the log as
 // the shard was handed it: a value, a pointer, a nil pointer to a registered type, a type the
-// shard has never heard of, text outside ASCII, an empty sender, the largest sequence number.
+// shard has never heard of, text outside ASCII and text that is not text, an empty sender, the
+// largest sequence number, a value of a type that holds itself, and the acknowledgement of an
+// outbox message as a value, as a pointer, as a nil pointer and from a sender that may not send it.
 func TestInputsRoundTrip(t *testing.T) {
 	t.Parallel()
 
@@ -33,11 +36,26 @@ func TestInputsRoundTrip(t *testing.T) {
 		{Sender: cardinal.HostIdentity, Body: &Nudge{By: 2}},
 		{Sender: player("f"), Seq: 7, Body: Bump{}},
 		{Sender: player("g"), Seq: 8, Body: &Spawn{N: 3}},
+		{Sender: player("h"), Seq: 9, Body: Bump{By: 1, Note: "caf\xc3"}},
+		{Sender: player("i"), Seq: 10, Body: treeOf(3)},
+		{Sender: cardinal.HostIdentity, Body: cardinal.OutboxAck{ID: cardinal.OutboxID{Tick: 9, Seq: 2}}},
+		{Sender: cardinal.HostIdentity, Body: &cardinal.OutboxAck{}},
+		{Sender: cardinal.HostIdentity, Body: (*cardinal.OutboxAck)(nil)},
+		{Sender: player("j"), Seq: 11, Body: cardinal.OutboxAck{}},
 	}
+
+	// What the shard made of each, which a replay has to make of it too.
+	const (
+		nilAck     = 13
+		playersAck = 14
+	)
 
 	res, err := driver.Tick(cardinal.TickInput{Inputs: inputs})
 	require.NoError(t, err)
 	require.Len(t, res.Replies, len(inputs))
+	require.True(t, res.Replies[nilAck-2].OK() && res.Replies[nilAck-1].OK(), "the host's acknowledgements")
+	require.False(t, res.Replies[nilAck].OK(), "a pointer to no acknowledgement")
+	require.False(t, res.Replies[playersAck].OK(), "an acknowledgement that is not the host's")
 
 	want := hash.outcomeOf(t, res)
 	codes := make([]cardinal.ReplyCode, len(res.Replies))
@@ -47,6 +65,16 @@ func TestInputsRoundTrip(t *testing.T) {
 	}
 
 	require.NoError(t, j.Sync(testContext(t)))
+
+	// The log tells the acknowledgements from the bodies of types the shard does not know.
+	entries, err := journal.ReadLog(testContext(t), storage)
+	require.NoError(t, err)
+
+	record := entries[len(entries)-1]
+
+	require.Equal(t, journal.LogEntry{
+		Segment: record.Segment, Kind: "record", Tick: 1, Inputs: len(inputs), Acks: 4, Unknown: 2,
+	}, record)
 
 	replica := newLab(t)
 	replicaHash := hasher{catalog: replica.catalog}
@@ -67,15 +95,94 @@ func TestInputsRoundTrip(t *testing.T) {
 	require.NoError(t, j.Close(testContext(t)))
 }
 
-// TestInputThatWillNotDecodeIsNeverMadeDurable: the shard runs whatever body it is handed, a
-// string that is not valid UTF-8 included, and the wire package's decoder, which a replay has to
-// use, refuses to give such a string back. So the journal's writer decodes every record before it
-// writes it, and stops the journal at one that will not decode: the record is not written, the
-// watermark never covers its tick, and a recovery comes back to the tick before it.
-//
-// This is a stopgap. With a decoder in the wire package that accepts whatever its encoder wrote,
-// the record would be written and replayed like any other.
-func TestInputThatWillNotDecodeIsNeverMadeDurable(t *testing.T) {
+// TestInvalidUTF8IsLoggedAndReplayed: the shard runs whatever body it is handed, a string that is
+// not valid UTF-8 included, and the log gives the string back as it was. The tick is logged, made
+// durable, recovered and replayed like any other, and so is the message the tick posted, which
+// carries the string into the outbox and from there into a snapshot.
+func TestInvalidUTF8IsLoggedAndReplayed(t *testing.T) {
+	t.Parallel()
+
+	const bad = "\xff\xfe caf\xc3"
+
+	ctx := testContext(t)
+	storage := journal.NewMemStorage()
+	live := newLab(t)
+	j, driver, _ := live.start(t, storage, live.options())
+	hash := hasher{catalog: live.catalog}
+
+	var ran history
+
+	drive(t, live, driver, rand.New(rand.NewPCG(51, 15)), labMix{}, 5, &ran)
+
+	inputs := []cardinal.Input{
+		{Sender: player("a"), Seq: 1, Body: Bump{By: labParcelFrom, Note: bad}},
+		{Sender: player("b"), Seq: 2, Body: &Bump{By: 1, Note: bad[:1]}},
+	}
+
+	res, err := driver.Tick(cardinal.TickInput{Inputs: inputs})
+	require.NoError(t, err)
+	require.Equal(t, cardinal.CodeOK, res.Replies[0].Code)
+	require.Equal(t, cardinal.CodeOK, res.Replies[1].Code)
+
+	// The first bump posted a parcel with its note in it; the second added two to the tally.
+	parcel := Parcel{Sum: tally(t, live.shard).Sum - 2, Note: bad}
+
+	require.NotEmpty(t, res.Changes.Outbox)
+	require.Equal(t, parcel, res.Changes.Outbox[0].Value())
+
+	want := hash.outcomeOf(t, res)
+
+	require.NoError(t, j.Sync(ctx))
+	require.NoError(t, j.Err())
+	require.Equal(t, cardinal.TickNum(6), driver.Durable())
+	require.Zero(t, j.Stats().Checked, "no record here has a body that needs checking")
+
+	// A replay hands the shard the same strings, and it does the same with them.
+	replica := newLab(t)
+	replicaHash := hasher{catalog: replica.catalog}
+
+	var got outcome
+
+	require.NoError(t, j.Replay(replica.shard, 1, 6, func(res cardinal.TickResult) {
+		got = replicaHash.outcomeOf(t, res)
+	}))
+	require.Equal(t, want, got)
+	require.Equal(t, live.shard.Digest(), replica.shard.Digest())
+
+	// So does a recovery from the log, after a kill.
+	second := newLab(t)
+	j2, _, recovery := second.start(t, storage.Clone(), second.options())
+
+	assert.Equal(t, cardinal.TickNum(6), recovery.Tick)
+	assert.Equal(t, 6, recovery.Replayed)
+	assert.Equal(t, live.shard.Digest(), second.shard.Digest())
+	require.NoError(t, j2.Close(ctx))
+
+	// And a recovery from a snapshot alone, which holds the message with the string in it.
+	require.NoError(t, driver.Close(ctx))
+
+	third := newLab(t)
+	j3, _, recovery := third.start(t, storage, third.options())
+
+	assert.Equal(t, cardinal.TickNum(6), recovery.Snapshot)
+	assert.Zero(t, recovery.Replayed)
+	assert.Equal(t, live.shard.Digest(), third.shard.Digest())
+
+	parcels, ok := third.shard.View().OutboxByName("lab.Parcel")
+	require.True(t, ok)
+
+	last := parcels.Message(parcels.Len() - 1)
+	assert.Equal(t, cardinal.OutboxID{Tick: 6, Seq: 0}, last.ID)
+	assert.Equal(t, parcel, last.Value())
+	require.NoError(t, j3.Close(ctx))
+}
+
+// TestBodyNestedTooDeepIsNeverMadeDurable: the one body the shard runs and the log cannot give
+// back is a value nested deeper than the wire decoder follows, which takes a type that holds
+// itself. The journal's writer decodes the records that carry a body of such a type, and no
+// others, before it writes them, and stops the journal at one that will not decode: the record is
+// not written, the watermark never covers its tick, and a recovery comes back to the tick before.
+func TestBodyNestedTooDeepIsNeverMadeDurable(t *testing.T) {
 	t.Parallel()
 
 	var reported errorLog
@@ -87,24 +194,61 @@ func TestInputThatWillNotDecodeIsNeverMadeDurable(t *testing.T) {
 	opts.OnError = reported.add
 
 	j, driver, _ := live.start(t, storage, opts)
-	r := rand.New(rand.NewPCG(51, 15))
+	hash := hasher{catalog: live.catalog}
 
-	var ran history
+	require.Equal(t, []string{"lab.Tree"}, j.UnboundedTypes())
 
-	drive(t, live, driver, r, labMix{}, 5, &ran)
+	// A tree well inside what the decoder follows is a body like any other, by value and by
+	// pointer, and so is a tree nobody built.
+	deep := treeOf(wire.MaxDepth / 4)
+	shallow := []cardinal.Input{
+		{Sender: player("a"), Seq: 1, Body: deep},
+		{Sender: player("b"), Seq: 2, Body: &deep},
+		{Sender: player("c"), Seq: 3, Body: (*Tree)(nil)},
+		{Sender: player("d"), Seq: 4, Body: Bump{By: 2}},
+	}
+
+	var wants []outcome
+
+	for range 4 {
+		res, err := driver.Tick(cardinal.TickInput{Inputs: shallow})
+		require.NoError(t, err)
+		require.Equal(t, cardinal.CodeOK, res.Replies[0].Code)
+
+		wants = append(wants, hash.outcomeOf(t, res))
+	}
+
+	// A record with no tree in it is not one the writer decodes.
+	res, err := driver.Tick(cardinal.TickInput{Inputs: shallow[3:]})
+	require.NoError(t, err)
+
+	wants = append(wants, hash.outcomeOf(t, res))
+
 	require.NoError(t, j.Sync(testContext(t)))
+	require.Equal(t, cardinal.TickNum(5), driver.Durable())
+	require.Equal(t, uint64(4), j.Stats().Checked)
 
-	// The shard takes the command: nothing in the core minds the string.
-	res, err := driver.Tick(cardinal.TickInput{Inputs: []cardinal.Input{
-		{Sender: player("a"), Seq: 1, Body: Bump{By: 1, Note: "\xff\xfe"}},
+	replica := newLab(t)
+	replicaHash := hasher{catalog: replica.catalog}
+
+	require.NoError(t, j.Replay(replica.shard, 1, 5, func(res cardinal.TickResult) {
+		require.Equal(t, wants[res.Tick-1], replicaHash.outcomeOf(t, res), "tick %d", res.Tick)
+	}))
+
+	digest := live.shard.Digest()
+
+	// The shard takes a tree far deeper than that too: nothing in the core minds the depth.
+	res, err = driver.Tick(cardinal.TickInput{Inputs: []cardinal.Input{
+		{Sender: player("d"), Seq: 5, Body: Bump{By: 2}},
+		{Sender: player("a"), Seq: 6, Body: treeOf(wire.MaxDepth + wire.MaxDepth/2)},
 	}})
 	require.NoError(t, err)
-	require.Equal(t, cardinal.CodeOK, res.Replies[0].Code)
+	require.Equal(t, cardinal.CodeOK, res.Replies[1].Code)
 
 	require.Eventually(t, func() bool { return j.Err() != nil }, time.Minute, time.Millisecond)
 	require.ErrorIs(t, j.Err(), journal.ErrFailed)
 	require.ErrorIs(t, j.Err(), journal.ErrMalformedInput)
-	require.ErrorContains(t, j.Err(), "tick 6 input 0")
+	require.ErrorContains(t, j.Err(), "tick 6 input 1 (lab.Tree)")
 	require.Equal(t, cardinal.TickNum(5), driver.Durable())
 
 	_, err = driver.Tick(cardinal.TickInput{})
@@ -124,6 +268,6 @@ func TestInputThatWillNotDecodeIsNeverMadeDurable(t *testing.T) {
 	j2, _, recovery := second.start(t, storage.Clone(), second.options())
 
 	assert.Equal(t, cardinal.TickNum(5), recovery.Tick)
-	assert.Equal(t, ran.digests[5], second.shard.Digest())
+	assert.Equal(t, digest, second.shard.Digest())
 	require.NoError(t, j2.Close(testContext(t)))
 }

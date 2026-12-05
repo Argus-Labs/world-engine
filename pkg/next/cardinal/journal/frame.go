@@ -162,14 +162,27 @@ func decodeSegmentHeader(payload []byte) (segmentHeader, error) {
 	return h, nil
 }
 
+// An input's type is written as one number. A wire type ID, which is 32 bits wide, names a
+// registered type. Zero, which is no type's ID, stands for a body of a type the shard has not
+// registered. And ackMark, the first number above every type ID, stands for the one input a shard
+// takes that has no type ID: an acknowledgement of an outbox message, a cardinal.OutboxAck.
+const (
+	unknownType uint64 = 0
+	ackMark     uint64 = 1 << 32
+)
+
 // rawInput is one input of a record as the log holds it.
 type rawInput struct {
 	sender []byte
 	seq    uint64
-	// typeID is the wire type ID of the body, or zero for a body of a type the shard has not
-	// registered.
+	// typeID is the wire type ID of the body. It is zero for a body of a type the shard has not
+	// registered, and for an acknowledgement.
 	typeID uint32
-	// isNil is set for a body that was a nil pointer to a registered type.
+	// ack is set for an acknowledgement of an outbox message. Its body is the encoding
+	// wire.AppendOutboxAck writes.
+	ack bool
+	// isNil is set for a body that was a nil pointer, to a registered type or to an
+	// acknowledgement.
 	isNil bool
 	// body is the wire encoding of the body. It aliases the segment's bytes.
 	body []byte
@@ -198,12 +211,12 @@ func beginRecord(b []byte, tick, prevDigest uint64, inputs int) ([]byte, int) {
 }
 
 // beginInput writes what comes before an input's body and returns where the body's length goes.
-// A typeID of zero stands for a body of an unregistered type.
-func beginInput(b []byte, sender string, seq uint64, typeID uint32) ([]byte, int) {
+// typ is a wire type ID, unknownType or ackMark.
+func beginInput(b []byte, sender string, seq, typ uint64) ([]byte, int) {
 	b = binary.AppendUvarint(b, uint64(len(sender)))
 	b = append(b, sender...)
 	b = binary.AppendUvarint(b, seq)
-	b = binary.AppendUvarint(b, uint64(typeID))
+	b = binary.AppendUvarint(b, typ)
 	b = append(b, 0, 0, 0, 0)
 
 	return b, len(b) - 4
@@ -366,12 +379,14 @@ func (d *decoder) inputs() []rawInput {
 		in.sender = d.bytes(d.length())
 		in.seq = d.uvarint()
 
-		typeID := d.uvarint()
-		if typeID > uint64(^uint32(0)) {
+		switch typ := d.uvarint(); {
+		case typ == ackMark:
+			in.ack = true
+		case typ > ackMark:
 			d.fail()
+		default:
+			in.typeID = uint32(typ) //nolint:gosec // below ackMark, which is the first number 32 bits cannot hold
 		}
-
-		in.typeID = uint32(typeID) //nolint:gosec // checked above
 
 		n := d.u32()
 		if n == 0 {

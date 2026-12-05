@@ -105,18 +105,19 @@ type Options struct {
 	OnError func(err error)
 }
 
-func (o *Options) normalize() error {
+// normalize checks the options, fills in the defaults and returns the parsed lock.
+func (o *Options) normalize() (*wire.Lock, error) {
 	if o.Catalog == nil {
-		return fmt.Errorf("%w: no catalog", ErrOptions)
+		return nil, fmt.Errorf("%w: no catalog", ErrOptions)
 	}
 
 	lock, err := wire.ParseLock(o.Lock)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrOptions, err)
+		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 	}
 
 	if lock.Hash() != o.Catalog.SchemaHash() {
-		return fmt.Errorf("%w: Lock is not the lock the catalog was bound to", ErrOptions)
+		return nil, fmt.Errorf("%w: Lock is not the lock the catalog was bound to", ErrOptions)
 	}
 
 	if o.Shard.TickRate <= 0 {
@@ -143,7 +144,7 @@ func (o *Options) normalize() error {
 		o.IOTimeout = DefaultIOTimeout
 	}
 
-	return nil
+	return lock, nil
 }
 
 // ConfigHash returns the config hash the journal writes in its headers for a shard: the SHA-256
@@ -200,6 +201,9 @@ type Stats struct {
 	// Records and Bytes count what was appended to the log.
 	Records uint64
 	Bytes   uint64
+	// Checked counts the records the writer decodes before it writes them, which are the ones
+	// with an input of a type that can nest without limit: see ErrMalformedInput.
+	Checked uint64
 	// PendingBytes is how much of the log waits for the writer.
 	PendingBytes int
 	// Blocked counts the appends that had to wait for the writer.
@@ -226,7 +230,9 @@ type Journal struct {
 	storage Storage
 	opts    Options
 	catalog *wire.Catalog
-	hooks   hooks
+	// unbounded names the types whose values can nest deeper than the wire decoder follows.
+	unbounded map[string]bool
+	hooks     hooks
 
 	// The fields below are set by Recover and constant afterwards.
 	shard   *cardinal.Shard
@@ -266,6 +272,9 @@ type Journal struct {
 	pending    []byte
 	pendingSeq uint64
 	cuts       []cut
+	// checks lists where in pending the records start that the writer has to decode before it
+	// writes them: the ones with a body of a type that can nest without limit.
+	checks []int
 	// snap is the snapshot waiting for the writer. A newer one replaces it.
 	snap     snapshotJob
 	snapReq  uint64
@@ -308,11 +317,15 @@ func Open(storage Storage, opts Options) (*Journal, error) {
 		return nil, fmt.Errorf("%w: no storage", ErrOptions)
 	}
 
-	if err := opts.normalize(); err != nil {
+	lock, err := opts.normalize()
+	if err != nil {
 		return nil, err
 	}
 
-	j := &Journal{storage: storage, opts: opts, catalog: opts.Catalog, done: make(chan struct{})}
+	j := &Journal{
+		storage: storage, opts: opts, catalog: opts.Catalog, unbounded: unboundedTypes(lock.Types),
+		done: make(chan struct{}),
+	}
 	j.work = sync.NewCond(&j.mu)
 	j.change = sync.NewCond(&j.mu)
 
@@ -358,8 +371,18 @@ func (j *Journal) Append(rec TickRecord) error {
 	j.lastRecord = uint64(rec.Tick)
 
 	b, start := beginRecord(j.pending, uint64(rec.Tick), rec.PrevDigest, len(rec.Inputs))
+	check := false
+
 	for i := range rec.Inputs {
-		b = j.types.appendInput(b, &rec.Inputs[i])
+		var unbounded bool
+
+		b, unbounded = j.types.appendInput(b, &rec.Inputs[i])
+		check = check || unbounded
+	}
+
+	if check {
+		j.checks = append(j.checks, before)
+		j.stats.Checked++
 	}
 
 	endFrame(b, start)
@@ -670,5 +693,10 @@ func (j *Journal) report(err error) {
 }
 
 func (j *Journal) ioContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), j.opts.IOTimeout)
+	return j.ioContextIn(context.Background())
+}
+
+// ioContextIn is ioContext for a call made on behalf of a caller that brought a context.
+func (j *Journal) ioContextIn(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, j.opts.IOTimeout)
 }

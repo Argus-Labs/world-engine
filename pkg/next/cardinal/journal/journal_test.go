@@ -39,7 +39,7 @@ func drive(tb testing.TB, l *lab, driver *journal.Driver, r *rand.Rand, mix labM
 	}
 
 	for range ticks {
-		inputs := labInputs(r, mix)
+		inputs := labInputs(r, mix, l.shard.TickNum()+1)
 
 		res, err := driver.Tick(cardinal.TickInput{Inputs: inputs})
 		require.NoError(tb, err)
@@ -285,7 +285,7 @@ func labSessions(t *testing.T, tp *tape, seed uint64, ticks int, mix labMix, seg
 	halts := 0
 
 	for len(digests) <= ticks {
-		res, err := driver.Tick(cardinal.TickInput{Inputs: labInputs(r, mix)})
+		res, err := driver.Tick(cardinal.TickInput{Inputs: labInputs(r, mix, cardinal.TickNum(len(digests)))})
 
 		if errors.Is(err, cardinal.ErrShardHalted) {
 			var halt *journal.HaltError

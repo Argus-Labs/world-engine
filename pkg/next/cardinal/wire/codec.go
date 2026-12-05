@@ -46,9 +46,14 @@ func (c *RowCodec) Decode(b []byte, p unsafe.Pointer) error {
 	return c.decodeFrom(&r, p)
 }
 
-// decodeStored is Decode for bytes this package's encoder wrote, as in a snapshot: it does not
-// require strings to be valid UTF-8, so that any state can be restored.
-func (c *RowCodec) decodeStored(b []byte, p unsafe.Pointer) error {
+// DecodeStored is Decode for bytes this package's encoder wrote and something kept: a snapshot's
+// rows, the input bodies in a journal. It does not require strings to be valid UTF-8, so that a
+// value comes back as it was, whatever it held: the encoder writes any string, and a shard runs
+// one that a system cut in the middle of a character. Everything else is checked as Decode
+// checks it, and a value nested deeper than [MaxDepth] is still an error.
+//
+// It is not for bytes from outside the process: what a client sends goes through Decode.
+func (c *RowCodec) DecodeStored(b []byte, p unsafe.Pointer) error {
 	r := newLaxReader(b)
 
 	return c.decodeFrom(&r, p)
