@@ -2,7 +2,6 @@ package combat
 
 import (
 	"cmp"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -124,15 +123,15 @@ type InflictStatusEffectCommandSystem struct {
 // Run validates status infliction commands and dispatches them into the status hook pipeline.
 func (s InflictStatusEffectCommandSystem) Run(t cardinal.Tick) {
 	debug := s.Debug.Get()
-	seq := 0
+	seq := 0 // numbers this tick's effect IDs
 
 	s.Cmds.Each(func(c cardinal.Cmd[InflictStatusEffectCommand]) error {
 		if !debug.EnableDebugCommands {
 			return cardinal.Reject("debug commands disabled")
 		}
 
-		kind := canonicalStatusKind(c.Body.StatusKind)
-		if !isSupportedInflictStatus(kind) {
+		// The kind as sent: Rampage's command takes only the four canonical names.
+		if !isSupportedInflictStatus(c.Body.StatusKind) {
 			return cardinal.Rejectf("unsupported status kind: %s", c.Body.StatusKind)
 		}
 
@@ -142,9 +141,7 @@ func (s InflictStatusEffectCommandSystem) Run(t cardinal.Tick) {
 		}
 
 		for _, target := range targets {
-			seq++
-			effectID := fmt.Sprintf("inflict_%s_%d_%d_%d", kind, uint64(target), uint64(t.Number), seq)
-			s.dispatchInflict(target, kind, effectID, c.Body)
+			s.dispatchInflict(t.Number, target, c.Body, &seq)
 		}
 
 		return nil
@@ -181,12 +178,13 @@ func (s InflictStatusEffectCommandSystem) resolveTargets(
 		}
 	}
 
+	// A player may be targeted only by the sender whose avatar it is; anything else is fair game.
+	senderEntity := s.avatarOf(sender)
+
 	out := make([]cardinal.Entity, 0, len(raw))
 	for _, target := range raw {
-		if tag, isPlayer := s.Players.Get(target); isPlayer {
-			if sender == "" || tag.Owner != sender {
-				continue
-			}
+		if !inflictTargetAllowed(s.Players.Has(target), target, senderEntity) {
+			continue
 		}
 
 		out = append(out, target)
@@ -195,12 +193,47 @@ func (s InflictStatusEffectCommandSystem) resolveTargets(
 	return out
 }
 
+// avatarOf returns the player entity sender owns, or 0 when it owns none. The empty identity owns
+// nothing, so no sender can claim a bot.
+func (s InflictStatusEffectCommandSystem) avatarOf(sender cardinal.Identity) cardinal.Entity {
+	if sender == "" {
+		return 0
+	}
+
+	for e, tag := range s.Players.All() {
+		if tag.Owner == sender {
+			return e
+		}
+	}
+
+	return 0
+}
+
+// inflictTargetAllowed reports whether a sender whose avatar is senderEntity may inflict a status
+// on targetEntity: always when it is not a player, and only on its own avatar when it is.
+func inflictTargetAllowed(isPlayer bool, targetEntity, senderEntity cardinal.Entity) bool {
+	if !isPlayer {
+		return true
+	}
+
+	return targetEntity != 0 && targetEntity == senderEntity
+}
+
 func (s InflictStatusEffectCommandSystem) dispatchInflict(
+	tick cardinal.TickNum,
 	target cardinal.Entity,
-	kind, effectID string,
 	cmd InflictStatusEffectCommand,
+	seq *int,
 ) {
+	kind := cmd.StatusKind
 	ctx := HookContext{Target: target, AbilityID: "command"}
+
+	// A stun shorter than a tick is dropped before it is named, so it takes no ordinal.
+	if kind == StatusKindStunned && (cmd.DurationSeconds < 0 || wholeTicks(cmd.DurationSeconds) == 0) {
+		return
+	}
+
+	effectID := nextStatusEffectID(tick, "inflict", kind, target, seq)
 
 	switch kind {
 	case StatusKindStunned:
@@ -225,6 +258,10 @@ func (s InflictStatusEffectCommandSystem) dispatchInflict(
 			StackBehavior:   behavior,
 			StatusKind:      StatusKindBurning,
 		}
+		// Rampage's command also announces the burn itself, under effectID
+		// (inflict_status_effect_command_system.go:245), and nothing ever removes that effect: the
+		// DoT announces and removes itself under its own ID. The port sends only the DoT's event.
+		// This is divergence 5 of parity/DIVERGENCES.md, kept on purpose.
 		s.Dispatched.Send(DispatchedHookSignal{Kind: HookApplyDot, Context: ctx})
 	case StatusKindSlowed:
 		factor := cmd.MovementSpeedFactor
@@ -344,15 +381,8 @@ func (s AbilityCooldownSystem) stepCooldown(e cardinal.Entity, cur AbilityRuntim
 
 	inst, _ := s.Instances.Get(e)
 
-	if rt.CooldownReducedUnsent {
-		rt.CooldownReducedUnsent = false
-		if rt.CooldownRemaining > 0 {
-			s.RedEvents.Send(AbilityCooldownReduced{
-				Owner:             rt.OwnerEntity,
-				AbilityID:         inst.Kit.AbilityID,
-				CooldownRemaining: rt.CooldownRemaining,
-			})
-		}
+	if evt, ok := sendCooldownReduced(rt, inst.Kit.AbilityID); ok {
+		s.RedEvents.Send(evt)
 	}
 
 	if rt.CooldownRemaining <= 0 && (rt.Phase == AbilityPhaseIdle || !rt.IsAutoCast) {
@@ -374,6 +404,27 @@ func (s AbilityCooldownSystem) stepCooldown(e cardinal.Entity, cur AbilityRuntim
 			})
 		}
 	}
+}
+
+// sendCooldownReduced is the step that tells the client the cooldown it is counting down was cut,
+// once for all the cuts since the last tick. It clears the runtime's pending mark and returns the
+// event to send, if any: a cooldown that has just run out needs none, since finishing it tells the
+// client.
+func sendCooldownReduced(rt *AbilityRuntime, abilityID string) (AbilityCooldownReduced, bool) {
+	if !rt.CooldownReducedUnsent {
+		return AbilityCooldownReduced{}, false
+	}
+
+	rt.CooldownReducedUnsent = false
+	if rt.CooldownRemaining <= 0 {
+		return AbilityCooldownReduced{}, false
+	}
+
+	return AbilityCooldownReduced{
+		Owner:             rt.OwnerEntity,
+		AbilityID:         abilityID,
+		CooldownRemaining: rt.CooldownRemaining,
+	}, true
 }
 
 // DelayedEventQueueSystem drains due hooks and delayed enemy deaths from DelayedQueue, shifting
@@ -442,11 +493,40 @@ func (s DelayedEventQueueSystem) Run(t cardinal.Tick) {
 	q.Deaths.DeleteFunc(func(d DelayedDeath) bool { return stale(d.CreatedAt) || due(d.ExecuteAt) })
 }
 
+// delayStamps returns the ExecuteAt and CreatedAt of an event that tick delays by delay seconds.
+// The event is due on the first tick at or past its ExecuteAt, and stale once its CreatedAt is more
+// than maxDelayedEventTTLTicks old.
+func delayStamps(tick cardinal.TickNum, delay float32) (cardinal.TickNum, cardinal.TickNum) {
+	return tick + delayTicks(delay), tick
+}
+
+// scheduleHook queues the hook of ctx to run delay seconds after tick. The executor then skips the
+// hook's own pre-execute delay.
+func scheduleHook(q *DelayedQueue, tick cardinal.TickNum, delay float32, ctx HookContext) {
+	executeAt, createdAt := delayStamps(tick, delay)
+	q.Hooks.Append(DelayedHook{ExecuteAt: executeAt, CreatedAt: createdAt, SkipDelay: true, Context: ctx})
+}
+
+// enqueuePostDamageHook queues a hook raised once damage is resolved, an on-kill or on-crit hook,
+// with no delay. The hook systems have run by then, so it runs at the top of the next tick.
+func enqueuePostDamageHook(q *DelayedQueue, tick cardinal.TickNum, ctx HookContext) {
+	scheduleHook(q, tick, 0, ctx)
+}
+
+// scheduleEnemyDeath queues the public death of an enemy to be sent delay seconds after tick.
+func scheduleEnemyDeath(q *DelayedQueue, tick cardinal.TickNum, delay float32, death EnemyDeath) {
+	executeAt, createdAt := delayStamps(tick, delay)
+	q.Deaths.Append(DelayedDeath{ExecuteAt: executeAt, CreatedAt: createdAt, Event: death})
+}
+
 // HookExecutorSystem evaluates hook gates (entity type, AoE zone/tag, activation hit counts,
 // mob type exclusions), schedules pre-execute delays, and dispatches passing hooks by HookKind.
 type HookExecutorSystem struct {
 	Incoming   cardinal.Recv[ExecuteHookSignal]
 	Enemies    cardinal.Read[EnemyTag]
+	Players    cardinal.Read[PlayerTag]
+	Stats      cardinal.Read[Stats]
+	Wildcards  cardinal.Read[PlayerWildcards]
 	Delayed    cardinal.WriteSingleton[DelayedQueue]
 	Dispatched cardinal.Send[DispatchedHookSignal]
 }
@@ -461,7 +541,7 @@ func (s HookExecutorSystem) Run(t cardinal.Tick) {
 
 		if !evt.SkipDelay && ctx.Spec.PreExecuteDelaySec > 0 {
 			s.Delayed.Mut().Hooks.Append(DelayedHook{
-				ExecuteAt: t.Number + cardinal.TickNum(SecondsToTicks(ctx.Spec.PreExecuteDelaySec)),
+				ExecuteAt: t.Number + delayTicks(ctx.Spec.PreExecuteDelaySec),
 				CreatedAt: t.Number,
 				SkipDelay: true,
 				Context:   ctx,
@@ -470,8 +550,57 @@ func (s HookExecutorSystem) Run(t cardinal.Tick) {
 			continue
 		}
 
+		// A hook of a kind nothing handles, in combat or outside it, is dropped here, as Rampage's
+		// dispatcher drops a hook name it does not know.
+		if !ctx.Spec.Kind.dispatched() {
+			continue
+		}
+
+		s.scaleForCurrentOwner(&ctx)
 		s.Dispatched.Send(DispatchedHookSignal{Kind: ctx.Spec.Kind, Context: ctx})
 	}
+}
+
+// scaleForCurrentOwner rescales the tagged parameters of ctx's hook from its owner's stats as they
+// are now, by the scaling rules of the hook's ability. A hook that waited on the delayed queue is
+// scaled when it runs, not when it was raised. ctx is the executor's own copy of the context.
+func (s HookExecutorSystem) scaleForCurrentOwner(ctx *HookContext) {
+	if !ctx.HasKit || ctx.Spec.Tags.Len() == 0 || ctx.Kit.Scaling.Len() == 0 {
+		return
+	}
+
+	if !hasApplicableScalingRule(ctx) {
+		return
+	}
+
+	if sc, ok := s.scalingContext(ctx.Caster); ok {
+		scaleHookParameters(ctx, sc)
+	}
+}
+
+// scalingContext reads the stats a scaling rule may use, which are a player's. Any other caster's
+// hooks do not scale.
+//
+// Rampage also scales the hooks of a player's combat pet, from the stats of the pet's owner
+// (ResolveScalingContext in stat_scaling.go). The port has no pet component to find the owner by,
+// so a pet's hooks are not scaled here.
+func (s HookExecutorSystem) scalingContext(caster cardinal.Entity) (scalingContext, bool) {
+	player, isPlayer := s.Players.Get(caster)
+	if !isPlayer {
+		return scalingContext{}, false
+	}
+
+	stats, _ := s.Stats.Get(caster)
+	held, _ := s.Wildcards.Get(caster)
+
+	// Focus takes its wildcard here. Power does not: a Power wildcard is already in Stats.Power.
+	return scalingContext{
+		power:             stats.Power,
+		offensivePotency:  stats.OffensivePotency,
+		supportivePotency: stats.SupportivePotency,
+		focus:             stats.Focus * WildcardStat(held.FocusMultiplier),
+		playerLevel:       max(player.Level, 1),
+	}, true
 }
 
 func (s HookExecutorSystem) passesGates(ctx HookContext) bool {
@@ -878,12 +1007,7 @@ func (s MobFuseDetonationSystem) Run(t cardinal.Tick) {
 		s.Health.Mut(e).HP = 0
 		pos, _ := s.Positions.Get(e)
 
-		q := s.Delayed.Mut()
-		q.Deaths.Append(DelayedDeath{
-			ExecuteAt: t.Number + enemyDeathEventDelayTicks,
-			CreatedAt: t.Number,
-			Event:     EnemyDeath{Enemy: e, Pos: pos},
-		})
+		scheduleEnemyDeath(s.Delayed.Mut(), t.Number, enemyDeathEventDelaySeconds, EnemyDeath{Enemy: e, Pos: pos})
 
 		s.EnemyDeaths.Send(EnemyDeathSignal{
 			Enemy:           e,
@@ -919,19 +1043,14 @@ func (s MobDeathExplosionSystem) Run(t cardinal.Tick) {
 
 		q := s.Delayed.Mut()
 		for hook := range kit.OnCast.Values() {
-			q.Hooks.Append(DelayedHook{
-				ExecuteAt: t.Number,
-				CreatedAt: t.Number,
-				SkipDelay: true,
-				Context: HookContext{
-					CasterPos: evt.Pos,
-					TargetPos: evt.Pos,
-					AbilityID: abilityID,
-					Kit:       kit,
-					HasKit:    true,
-					Spec:      hook,
-					Trigger:   TriggerOnHit,
-				},
+			enqueuePostDamageHook(q, t.Number, HookContext{
+				CasterPos: evt.Pos,
+				TargetPos: evt.Pos,
+				AbilityID: abilityID,
+				Kit:       kit,
+				HasKit:    true,
+				Spec:      hook,
+				Trigger:   TriggerOnHit,
 			})
 		}
 	}

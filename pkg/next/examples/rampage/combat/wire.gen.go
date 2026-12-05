@@ -23,12 +23,12 @@ func WireLock() string {
 func WireCodecs() []wire.Generated {
 	return []wire.Generated{
 		wire.GeneratedCodec(0x9274e85205ebdae1, wireAppendAbilityCooldownReduced, wireDecodeAbilityCooldownReduced, wireEqualAbilityCooldownReduced),                      // combat.AbilityCooldownReduced
-		wire.GeneratedCodec(0x717b6f5e2b0361de, wireAppendAbilityInstance, wireDecodeAbilityInstance, wireEqualAbilityInstance),                                           // combat.AbilityInstance
+		wire.GeneratedCodec(0x86de6538161079eb, wireAppendAbilityInstance, wireDecodeAbilityInstance, wireEqualAbilityInstance),                                           // combat.AbilityInstance
 		wire.GeneratedCodec(0xaf1f3129b87b8a90, wireAppendAbilityRuntime, wireDecodeAbilityRuntime, wireEqualAbilityRuntime),                                              // combat.AbilityRuntime
 		wire.GeneratedCodec(0x097ad95f9d1de20c, wireAppendActiveAbilityCooldownFinished, wireDecodeActiveAbilityCooldownFinished, wireEqualActiveAbilityCooldownFinished), // combat.ActiveAbilityCooldownFinished
 		wire.GeneratedCodec(0xe0afd38873154f73, wireAppendActiveContacts, wireDecodeActiveContacts, wireEqualActiveContacts),                                              // combat.ActiveContacts
 		wire.GeneratedCodec(0x1ae4b0bc65475a58, wireAppendAoEZone, wireDecodeAoEZone, wireEqualAoEZone),                                                                   // combat.AoEZone
-		wire.GeneratedCodec(0x19b9b18b43b9d50e, wireAppendApplyDamageSignal, wireDecodeApplyDamageSignal, wireEqualApplyDamageSignal),                                     // combat.ApplyDamageSignal
+		wire.GeneratedCodec(0xad6376664a70371c, wireAppendApplyDamageSignal, wireDecodeApplyDamageSignal, wireEqualApplyDamageSignal),                                     // combat.ApplyDamageSignal
 		wire.GeneratedCodec(0xbb5d7245100a7692, wireAppendAttackPlayerCommand, wireDecodeAttackPlayerCommand, wireEqualAttackPlayerCommand),                               // combat.AttackPlayerCommand
 		wire.GeneratedCodec(0x3928b6023d2f4954, wireAppendBossDeath, wireDecodeBossDeath, wireEqualBossDeath),                                                             // combat.BossDeath
 		wire.GeneratedCodec(0x27330fcecda38d01, wireAppendBossHealthUpdate, wireDecodeBossHealthUpdate, wireEqualBossHealthUpdate),                                        // combat.BossHealthUpdate
@@ -41,14 +41,14 @@ func WireCodecs() []wire.Generated {
 		wire.GeneratedCodec(0x05df419ac1d19e78, wireAppendDamageApplied, wireDecodeDamageApplied, wireEqualDamageApplied),                                                 // combat.DamageApplied
 		wire.GeneratedCodec(0xa96c114cbe377b8e, wireAppendDashState, wireDecodeDashState, wireEqualDashState),                                                             // combat.DashState
 		wire.GeneratedCodec(0xbd6c7280a01c5d59, wireAppendDebugFlags, wireDecodeDebugFlags, wireEqualDebugFlags),                                                          // combat.DebugFlags
-		wire.GeneratedCodec(0xafb24e4c99d7cb65, wireAppendDelayedQueue, wireDecodeDelayedQueue, wireEqualDelayedQueue),                                                    // combat.DelayedQueue
-		wire.GeneratedCodec(0x82397389f24948aa, wireAppendDoT, wireDecodeDoT, wireEqualDoT),                                                                               // combat.DoT
+		wire.GeneratedCodec(0xf0c6eef747b08083, wireAppendDelayedQueue, wireDecodeDelayedQueue, wireEqualDelayedQueue),                                                    // combat.DelayedQueue
+		wire.GeneratedCodec(0xc96352d1f82190ad, wireAppendDoT, wireDecodeDoT, wireEqualDoT),                                                                               // combat.DoT
 		wire.GeneratedCodec(0x459fdc7b9a5ad3c8, wireAppendDownedState, wireDecodeDownedState, wireEqualDownedState),                                                       // combat.DownedState
 		wire.GeneratedCodec(0x4674b250bc7db2fc, wireAppendEnemyDeath, wireDecodeEnemyDeath, wireEqualEnemyDeath),                                                          // combat.EnemyDeath
 		wire.GeneratedCodec(0x1c3d84d2826e2fe8, wireAppendEnemyHealthUpdate, wireDecodeEnemyHealthUpdate, wireEqualEnemyHealthUpdate),                                     // combat.EnemyHealthUpdate
 		wire.GeneratedCodec(0xc26acd3d46ff5426, wireAppendEnemyStats, wireDecodeEnemyStats, wireEqualEnemyStats),                                                          // combat.EnemyStats
 		wire.GeneratedCodec(0x1b0879a8de963e8e, wireAppendEnemyTag, wireDecodeEnemyTag, wireEqualEnemyTag),                                                                // combat.EnemyTag
-		wire.GeneratedCodec(0xa1f727d56dd007e7, wireAppendExecuteHookSignal, wireDecodeExecuteHookSignal, wireEqualExecuteHookSignal),                                     // combat.ExecuteHookSignal
+		wire.GeneratedCodec(0xad11face22612ee6, wireAppendExecuteHookSignal, wireDecodeExecuteHookSignal, wireEqualExecuteHookSignal),                                     // combat.ExecuteHookSignal
 		wire.GeneratedCodec(0xff8354d7344f72b4, wireAppendGamePhase, wireDecodeGamePhase, wireEqualGamePhase),                                                             // combat.GamePhase
 		wire.GeneratedCodec(0x2b653ead57b3f73a, wireAppendHealth, wireDecodeHealth, wireEqualHealth),                                                                      // combat.Health
 		wire.GeneratedCodec(0x978e6e876f9810e4, wireAppendHealthIntent, wireDecodeHealthIntent, wireEqualHealthIntent),                                                    // combat.HealthIntent
@@ -57,14 +57,14 @@ func WireCodecs() []wire.Generated {
 		wire.GeneratedCodec(0x0f8c91fc4a4b19cb, wireAppendInvulnerable, wireDecodeInvulnerable, wireEqualInvulnerable),                                                    // combat.Invulnerable
 		wire.GeneratedCodec(0x0591b219c20dffb4, wireAppendLastHit, wireDecodeLastHit, wireEqualLastHit),                                                                   // combat.LastHit
 		wire.GeneratedCodec(0xe5fd473cbba1a63e, wireAppendLevelUpMode, wireDecodeLevelUpMode, wireEqualLevelUpMode),                                                       // combat.LevelUpMode
-		wire.GeneratedCodec(0xf0256c395818553a, wireAppendMeleeContactSignal, wireDecodeMeleeContactSignal, wireEqualMeleeContactSignal),                                  // combat.MeleeContactSignal
+		wire.GeneratedCodec(0xcd2be0182c660e27, wireAppendMeleeContactSignal, wireDecodeMeleeContactSignal, wireEqualMeleeContactSignal),                                  // combat.MeleeContactSignal
 		wire.GeneratedCodec(0x3b5aed6e3434f213, wireAppendMeleeHistory, wireDecodeMeleeHistory, wireEqualMeleeHistory),                                                    // combat.MeleeHistory
 		wire.GeneratedCodec(0xf90d1e4a7744c8dd, wireAppendMetric, wireDecodeMetric, wireEqualMetric),                                                                      // combat.Metric
 		wire.GeneratedCodec(0x8fd1339a6d8075ec, wireAppendMobAbilityState, wireDecodeMobAbilityState, wireEqualMobAbilityState),                                           // combat.MobAbilityState
 		wire.GeneratedCodec(0xe9e9a76d9d2d4556, wireAppendPetShield, wireDecodePetShield, wireEqualPetShield),                                                             // combat.PetShield
 		wire.GeneratedCodec(0x764074bd92d83a87, wireAppendPlayerDowned, wireDecodePlayerDowned, wireEqualPlayerDowned),                                                    // combat.PlayerDowned
-		wire.GeneratedCodec(0xa51e32a8234da912, wireAppendPlayerTag, wireDecodePlayerTag, wireEqualPlayerTag),                                                             // combat.PlayerTag
-		wire.GeneratedCodec(0x559cb6492e8c9fac, wireAppendPlayerWildcards, wireDecodePlayerWildcards, wireEqualPlayerWildcards),                                           // combat.PlayerWildcards
+		wire.GeneratedCodec(0x07c06339e3b42e09, wireAppendPlayerTag, wireDecodePlayerTag, wireEqualPlayerTag),                                                             // combat.PlayerTag
+		wire.GeneratedCodec(0xe5f1a9a5a23b133c, wireAppendPlayerWildcards, wireDecodePlayerWildcards, wireEqualPlayerWildcards),                                           // combat.PlayerWildcards
 		wire.GeneratedCodec(0x14d4e2d97477100b, wireAppendPosition, wireDecodePosition, wireEqualPosition),                                                                // combat.Position
 		wire.GeneratedCodec(0xd905a02119611b8a, wireAppendRendMark, wireDecodeRendMark, wireEqualRendMark),                                                                // combat.RendMark
 		wire.GeneratedCodec(0x1fe84624067d5714, wireAppendRoomBound, wireDecodeRoomBound, wireEqualRoomBound),                                                             // combat.RoomBound
@@ -114,6 +114,7 @@ func wireAppendAbilityKit(b []byte, v *AbilityKit) []byte {
 	b = wireFieldListOfHookSpec(b, 6, &v.OnCrit)
 	b = wireFieldListOfHookSpec(b, 7, &v.OnStackThreshold)
 	b = wireFieldListOfHookSpec(b, 8, &v.OnCast)
+	b = wireFieldListOfScalingRule(b, 9, &v.Scaling)
 
 	return b
 }
@@ -540,6 +541,7 @@ func wireAppendHookSpec(b []byte, v *HookSpec) []byte {
 	b = wire.AppendFloat32(b, 35, v.SlowPerStep)
 	b = wire.AppendSint(b, 36, v.SlowStepSize)
 	b = wire.AppendFloat32(b, 37, v.BlastDamageOnDetonate)
+	b = wireFieldListOfString(b, 38, &v.Tags)
 
 	return b
 }
@@ -649,6 +651,7 @@ func wireAppendPlayerTag(b []byte, v *PlayerTag) []byte {
 	b = wire.AppendString(b, 1, v.Owner)
 	b = wire.AppendString(b, 2, v.Nickname)
 	b = wire.AppendBool(b, 3, v.IsBot)
+	b = wire.AppendSint(b, 4, v.Level)
 
 	return b
 }
@@ -664,6 +667,7 @@ func wireAppendPlayerWildcards(b []byte, v *PlayerWildcards) []byte {
 	b = wire.AppendFloat32(b, 8, v.DoTTickRate)
 	b = wire.AppendFloat32(b, 9, v.DoTDuration)
 	b = wire.AppendFloat32(b, 10, v.SlowMultiplier)
+	b = wire.AppendFloat32(b, 11, v.FocusMultiplier)
 
 	return b
 }
@@ -685,6 +689,22 @@ func wireAppendRendMark(b []byte, v *RendMark) []byte {
 func wireAppendRoomBound(b []byte, v *RoomBound) []byte {
 	b = wire.AppendSint(b, 1, v.RoomID)
 	b = wire.AppendBool(b, 2, v.Active)
+
+	return b
+}
+
+func wireAppendScalingRule(b []byte, v *ScalingRule) []byte {
+	b = wire.AppendString(b, 1, v.Tag)
+	b = wire.AppendString(b, 2, v.Stat)
+	b = wire.AppendString(b, 3, v.Target)
+	b = wire.AppendString(b, 4, v.Operation)
+	b = wire.AppendFloat32(b, 5, v.Baseline)
+	b = wire.AppendFloat32(b, 6, v.PerPoint)
+	b = wire.AppendBool(b, 7, v.RoundUp)
+	b = wire.AppendFloat32(b, 8, v.Min)
+	b = wire.AppendFloat32(b, 9, v.Max)
+	b = wire.AppendBool(b, 10, v.HasMin)
+	b = wire.AppendBool(b, 11, v.HasMax)
 
 	return b
 }
@@ -832,6 +852,7 @@ func wireDecodeAbilityKit(r *wire.Reader, v *AbilityKit) {
 		items6 []HookSpec
 		items7 []HookSpec
 		items8 []HookSpec
+		items9 []ScalingRule
 	)
 
 	for r.Next() {
@@ -854,6 +875,8 @@ func wireDecodeAbilityKit(r *wire.Reader, v *AbilityKit) {
 			items7 = wireReadListOfHookSpec(r, items7)
 		case 8:
 			items8 = wireReadListOfHookSpec(r, items8)
+		case 9:
+			items9 = wireReadListOfScalingRule(r, items9)
 		default:
 			r.Skip()
 		}
@@ -881,6 +904,10 @@ func wireDecodeAbilityKit(r *wire.Reader, v *AbilityKit) {
 
 	if len(items8) > 0 && r.Err() == nil {
 		v.OnCast.Append(items8...)
+	}
+
+	if len(items9) > 0 && r.Err() == nil {
+		v.Scaling.Append(items9...)
 	}
 }
 
@@ -1597,6 +1624,8 @@ func wireDecodeHookContext(r *wire.Reader, v *HookContext) {
 }
 
 func wireDecodeHookSpec(r *wire.Reader, v *HookSpec) {
+	var items38 []string
+
 	for r.Next() {
 		switch r.Num() {
 		case 1:
@@ -1673,9 +1702,15 @@ func wireDecodeHookSpec(r *wire.Reader, v *HookSpec) {
 			v.SlowStepSize = wire.ReadSint[int](r)
 		case 37:
 			v.BlastDamageOnDetonate = wire.ReadFloat32[float32](r)
+		case 38:
+			items38 = wireReadListOfString(r, items38)
 		default:
 			r.Skip()
 		}
+	}
+
+	if len(items38) > 0 && r.Err() == nil {
+		v.Tags.Append(items38...)
 	}
 }
 
@@ -1872,6 +1907,8 @@ func wireDecodePlayerTag(r *wire.Reader, v *PlayerTag) {
 			v.Nickname = wire.ReadString[string](r)
 		case 3:
 			v.IsBot = wire.ReadBool[bool](r)
+		case 4:
+			v.Level = wire.ReadSint[int](r)
 		default:
 			r.Skip()
 		}
@@ -1901,6 +1938,8 @@ func wireDecodePlayerWildcards(r *wire.Reader, v *PlayerWildcards) {
 			v.DoTDuration = wire.ReadFloat32[float32](r)
 		case 10:
 			v.SlowMultiplier = wire.ReadFloat32[float32](r)
+		case 11:
+			v.FocusMultiplier = wire.ReadFloat32[float32](r)
 		default:
 			r.Skip()
 		}
@@ -1940,6 +1979,37 @@ func wireDecodeRoomBound(r *wire.Reader, v *RoomBound) {
 			v.RoomID = wire.ReadSint[int](r)
 		case 2:
 			v.Active = wire.ReadBool[bool](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
+func wireDecodeScalingRule(r *wire.Reader, v *ScalingRule) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.Tag = wire.ReadString[string](r)
+		case 2:
+			v.Stat = wire.ReadString[string](r)
+		case 3:
+			v.Target = wire.ReadString[string](r)
+		case 4:
+			v.Operation = wire.ReadString[string](r)
+		case 5:
+			v.Baseline = wire.ReadFloat32[float32](r)
+		case 6:
+			v.PerPoint = wire.ReadFloat32[float32](r)
+		case 7:
+			v.RoundUp = wire.ReadBool[bool](r)
+		case 8:
+			v.Min = wire.ReadFloat32[float32](r)
+		case 9:
+			v.Max = wire.ReadFloat32[float32](r)
+		case 10:
+			v.HasMin = wire.ReadBool[bool](r)
+		case 11:
+			v.HasMax = wire.ReadBool[bool](r)
 		default:
 			r.Skip()
 		}
@@ -2161,7 +2231,8 @@ func wireEqualAbilityKit(a, b *AbilityKit) bool {
 		a.OnKill.EqualFunc(b.OnKill, wireSameHookSpec) &&
 		a.OnCrit.EqualFunc(b.OnCrit, wireSameHookSpec) &&
 		a.OnStackThreshold.EqualFunc(b.OnStackThreshold, wireSameHookSpec) &&
-		a.OnCast.EqualFunc(b.OnCast, wireSameHookSpec)
+		a.OnCast.EqualFunc(b.OnCast, wireSameHookSpec) &&
+		a.Scaling.EqualFunc(b.Scaling, wireSameScalingRule)
 }
 
 func wireEqualAbilityRuntime(a, b *AbilityRuntime) bool {
@@ -2433,7 +2504,8 @@ func wireEqualHookSpec(a, b *HookSpec) bool {
 		a.PrivateStack == b.PrivateStack &&
 		wire.EqualFloat32(a.SlowPerStep, b.SlowPerStep) &&
 		a.SlowStepSize == b.SlowStepSize &&
-		wire.EqualFloat32(a.BlastDamageOnDetonate, b.BlastDamageOnDetonate)
+		wire.EqualFloat32(a.BlastDamageOnDetonate, b.BlastDamageOnDetonate) &&
+		a.Tags.EqualFunc(b.Tags, wireSameString)
 }
 
 func wireEqualInflictStatusEffectCommand(a, b *InflictStatusEffectCommand) bool {
@@ -2507,7 +2579,8 @@ func wireEqualPlayerWildcards(a, b *PlayerWildcards) bool {
 		wire.EqualFloat32(a.CritDamageBonus, b.CritDamageBonus) &&
 		wire.EqualFloat32(a.DoTTickRate, b.DoTTickRate) &&
 		wire.EqualFloat32(a.DoTDuration, b.DoTDuration) &&
-		wire.EqualFloat32(a.SlowMultiplier, b.SlowMultiplier)
+		wire.EqualFloat32(a.SlowMultiplier, b.SlowMultiplier) &&
+		wire.EqualFloat32(a.FocusMultiplier, b.FocusMultiplier)
 }
 
 func wireEqualPosition(a, b *Position) bool {
@@ -2522,6 +2595,20 @@ func wireEqualRendMark(a, b *RendMark) bool {
 
 func wireEqualRoomBound(a, b *RoomBound) bool {
 	return *a == *b
+}
+
+func wireEqualScalingRule(a, b *ScalingRule) bool {
+	return a.Tag == b.Tag &&
+		a.Stat == b.Stat &&
+		a.Target == b.Target &&
+		a.Operation == b.Operation &&
+		wire.EqualFloat32(a.Baseline, b.Baseline) &&
+		wire.EqualFloat32(a.PerPoint, b.PerPoint) &&
+		a.RoundUp == b.RoundUp &&
+		wire.EqualFloat32(a.Min, b.Min) &&
+		wire.EqualFloat32(a.Max, b.Max) &&
+		a.HasMin == b.HasMin &&
+		a.HasMax == b.HasMax
 }
 
 func wireEqualShieldStateChanged(a, b *ShieldStateChanged) bool {
@@ -2669,6 +2756,18 @@ func wireFieldListOfHookSpec(b []byte, num uint32, v *cardinal.List[HookSpec]) [
 	return b
 }
 
+func wireFieldListOfScalingRule(b []byte, num uint32, v *cardinal.List[ScalingRule]) []byte {
+	var s0 int
+
+	for e := range v.Values() {
+		b, s0 = wire.BeginMessage(b, num)
+		b = wireAppendScalingRule(b, &e)
+		b = wire.EndMessage(b, s0)
+	}
+
+	return b
+}
+
 func wireFieldListOfStackEntry(b []byte, num uint32, v *cardinal.List[StackEntry]) []byte {
 	var s0 int
 
@@ -2676,6 +2775,14 @@ func wireFieldListOfStackEntry(b []byte, num uint32, v *cardinal.List[StackEntry
 		b, s0 = wire.BeginMessage(b, num)
 		b = wireAppendStackEntry(b, &e)
 		b = wire.EndMessage(b, s0)
+	}
+
+	return b
+}
+
+func wireFieldListOfString(b []byte, num uint32, v *cardinal.List[string]) []byte {
+	for e := range v.Values() {
+		b = wire.PutString(b, num, e)
 	}
 
 	return b
@@ -2731,6 +2838,16 @@ func wireReadListOfHookSpec(r *wire.Reader, items []HookSpec) []HookSpec {
 	return append(items, e)
 }
 
+func wireReadListOfScalingRule(r *wire.Reader, items []ScalingRule) []ScalingRule {
+	var e ScalingRule
+
+	sub := r.Message()
+	wireDecodeScalingRule(&sub, &e)
+	r.Fail(sub.Err())
+
+	return append(items, e)
+}
+
 func wireReadListOfStackEntry(r *wire.Reader, items []StackEntry) []StackEntry {
 	var e StackEntry
 
@@ -2739,6 +2856,10 @@ func wireReadListOfStackEntry(r *wire.Reader, items []StackEntry) []StackEntry {
 	r.Fail(sub.Err())
 
 	return append(items, e)
+}
+
+func wireReadListOfString(r *wire.Reader, items []string) []string {
+	return append(items, wire.ReadString[string](r))
 }
 
 func wireSameContactHit(x, y ContactHit) bool {
@@ -2765,6 +2886,14 @@ func wireSameHookSpec(x, y HookSpec) bool {
 	return wireEqualHookSpec(&x, &y)
 }
 
+func wireSameScalingRule(x, y ScalingRule) bool {
+	return wireEqualScalingRule(&x, &y)
+}
+
 func wireSameStackEntry(x, y StackEntry) bool {
 	return wireEqualStackEntry(&x, &y)
+}
+
+func wireSameString(x, y string) bool {
+	return x == y
 }

@@ -102,7 +102,7 @@ var portTables = []portTable{
 	tableOf(func(h *handles) cardinal.Write[combat.Velocity] { return h.Velocity },
 		rowVelocity, nil, "velocity_2d"),
 	tableOf(func(h *handles) cardinal.Write[combat.PlayerTag] { return h.PlayerTag },
-		rowPlayerTag, nil, "playertag", "bot_tag"),
+		rowPlayerTag, nil, "playertag", "bot_tag", "level"),
 	tableOf(func(h *handles) cardinal.Write[combat.DashState] { return h.DashState },
 		rowDashState, nil, "dash_state"),
 	tableOf(func(h *handles) cardinal.Write[combat.LevelUpMode] { return h.LevelUpMode },

@@ -1,0 +1,861 @@
+{
+ "abilities.json:aura_heal/OnAoEEnter/0": {
+  "Tags": [
+   "active_healing"
+  ],
+  "hookType": "applyDoT",
+  "parameters": {
+   "damagePerTick": -80,
+   "duration": 3,
+   "preExecuteDelay": 0,
+   "stackBehavior": "stack",
+   "tag": "aura_heal_effect",
+   "targetId": "$ctx.TargetEntity",
+   "tickInterval": 1
+  }
+ },
+ "abilities.json:aura_heal/OnAoEEnter/1": {
+  "hookType": "removeStatusEffect",
+  "parameters": {
+   "statusKind": "slowed",
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "abilities.json:aura_heal/OnAoEExit/0": {
+  "hookType": "removeDoT",
+  "parameters": {
+   "dotTagToRemove": "aura_heal_effect"
+  }
+ },
+ "abilities.json:ice_blast/OnAoEEnter/0": {
+  "Tags": [
+   "Damage"
+  ],
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 15,
+   "damageType": "ice",
+   "powerModifier": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "abilities.json:ice_blast/OnAoEEnter/1": {
+  "Tags": [
+   "Slow"
+  ],
+  "hookType": "applyBuff",
+  "parameters": {
+   "buffTarget": "$ctx.TargetEntity",
+   "buffType": "movement_speed",
+   "duration": 1.5,
+   "modifierAmount": -0.3,
+   "preExecuteDelay": 0,
+   "tag": "ice_blast_slow_tag"
+  }
+ },
+ "abilities.json:ice_blast/OnCast/0": {
+  "Tags": [
+   "AoE",
+   "MultiCast",
+   "Cone"
+  ],
+  "hookType": "spawnAoE",
+  "parameters": {
+   "angle": 60,
+   "angleOffset": 0,
+   "aoeId": "ice_blast",
+   "duration": 0,
+   "followOwner": true,
+   "preExecuteDelay": 0,
+   "range": 5,
+   "shape": "cone",
+   "spawnOnOwner": true,
+   "tag": "ice_blast_spawn_aoe_tag",
+   "zOffset": 0
+  }
+ },
+ "abilities.json:snowball/OnCast/0": {
+  "Tags": [
+   "Projectile",
+   "Scalable"
+  ],
+  "hookType": "spawnProjectile",
+  "parameters": {
+   "angle": 60,
+   "bounce": 0,
+   "canPassThroughObstacles": false,
+   "canPierce": true,
+   "delayBetweenBursts": 0,
+   "delayPerProjInVolley": 0,
+   "distance": 25,
+   "maxScale": 1.5,
+   "numberInBurst": 1,
+   "numberPerVolley": 1,
+   "pierceScore": 6,
+   "preExecuteDelay": 0,
+   "projectileId": "snowball",
+   "projectileType": "basic",
+   "rotationalSpeed": 0,
+   "scale": 0.2,
+   "scaleOverDistanceModifier": 1,
+   "scaleOverTimeModifier": 0,
+   "speed": 100
+  }
+ },
+ "abilities.json:snowball/OnProjectileHit/0": {
+  "Tags": [
+   "Damage"
+  ],
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 30,
+   "damageType": "ice",
+   "powerModifier": 15,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "abilities.json:snowball/OnProjectileHit/1": {
+  "Tags": [
+   "Slow"
+  ],
+  "hookType": "applyBuff",
+  "parameters": {
+   "buffTarget": "$ctx.TargetEntity",
+   "buffType": "movement_speed",
+   "duration": 1.5,
+   "modifierAmount": -0.35,
+   "preExecuteDelay": 0,
+   "tag": "snowball_slow_tag"
+  }
+ },
+ "abilities.json:troll_warden_freeze_ray/OnAoEExit/0": {
+  "hookType": "removeStatusEffect",
+  "parameters": {
+   "effectId": "troll_warden_freeze_ray_slow_tag",
+   "statusKind": "slow",
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "abilities.json:troll_warden_freeze_ray/OnAoETick/0": {
+  "hookType": "applyBuff",
+  "parameters": {
+   "buffTarget": "$ctx.TargetEntity",
+   "buffType": "movement_speed",
+   "duration": 0.3,
+   "modifierAmount": -0.5,
+   "tag": "troll_warden_freeze_ray_slow_tag"
+  }
+ },
+ "abilities.json:wyvern_slow_zones/OnAoEEnter/0": {
+  "hookType": "applyBuff",
+  "parameters": {
+   "buffTarget": "$ctx.TargetEntity",
+   "buffType": "movement_speed",
+   "duration": -1,
+   "modifierAmount": -0.25,
+   "preExecuteDelay": 0,
+   "tag": "wyvern_slow_zones_movement_speed_boost_tag"
+  }
+ },
+ "abilities.json:wyvern_slow_zones/OnAoEExit/0": {
+  "hookType": "removeStatusEffect",
+  "parameters": {
+   "effectId": "wyvern_slow_zones_movement_speed_boost_tag",
+   "statusKind": "slow",
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:c_auto_rifle_delayed_detonation/OnAoEEnter/0": {
+  "Tags": [
+   "Damage",
+   "AoE",
+   "Detonation"
+  ],
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": "$ctx.SourceDamage * 1.5",
+   "damageType": "physical",
+   "powerModifier": 15,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:c_auto_rifle_delayed_detonation/OnProjectileHit/0": {
+  "Tags": [
+   "Damage"
+  ],
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 15,
+   "damageType": "physical",
+   "powerModifier": 7.5,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:c_auto_rifle_delayed_detonation/OnProjectileHit/1": {
+  "Tags": [
+   "Stacks",
+   "Detonation"
+  ],
+  "hookType": "applyStacks",
+  "parameters": {
+   "consumeOnThreshold": true,
+   "duration": 8,
+   "stackKey": "auto_rifle_detonation",
+   "stacks": 1,
+   "threshold": 3
+  }
+ },
+ "instance:c_auto_rifle_delayed_detonation/OnStackThreshold/0": {
+  "Tags": [
+   "AoE",
+   "Circle",
+   "Detonation"
+  ],
+  "hookType": "spawnAoE",
+  "parameters": {
+   "aoeId": "Shockwave",
+   "damageFalloff": 0.5,
+   "duration": 0,
+   "followOwner": false,
+   "innerRadius": 1,
+   "preExecuteDelay": 0.5,
+   "radius": 2,
+   "shape": "circle",
+   "spawnOnOwner": false,
+   "stackKey": "auto_rifle_detonation",
+   "tag": "auto_rifle_detonation"
+  }
+ },
+ "instance:c_auto_rifle_overload/OnProjectileHit/0": {
+  "Tags": [
+   "Damage"
+  ],
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 15,
+   "damageType": "physical",
+   "powerModifier": 7.5,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:c_auto_rifle_overload/OnProjectileHit/1": {
+  "Tags": [
+   "Stacks",
+   "Overload"
+  ],
+  "hookType": "applyStacks",
+  "parameters": {
+   "consumeOnThreshold": true,
+   "duration": 8,
+   "stackKey": "auto_rifle_overload",
+   "stacks": 1,
+   "threshold": 3
+  }
+ },
+ "instance:c_auto_rifle_overload/OnStackThreshold/0": {
+  "Tags": [
+   "Damage",
+   "Overload"
+  ],
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": "$ctx.SourceDamage * 2.5",
+   "damageType": "physical",
+   "powerModifier": 18.75,
+   "stackKey": "auto_rifle_overload",
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:c_lightning_arc_stormbringer/OnAoEEnter/0": {
+  "Tags": [
+   "Damage",
+   "AoE"
+  ],
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": "$ctx.SourceDamage * 0.5",
+   "powerModifier": 17.5,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:c_lightning_arc_stormbringer/OnArcHit/0": {
+  "Tags": null,
+  "hookType": "playVFX",
+  "parameters": {
+   "isFollowingOwner": false,
+   "onlyOnBossBody": true,
+   "preExecuteDelay": 0,
+   "scale": 0.45,
+   "spawnOnOwner": false,
+   "tag": "lightning_arc_hit_vfx",
+   "vfxId": "BombExplosion"
+  }
+ },
+ "instance:c_lightning_arc_stormbringer/OnArcHit/1": {
+  "Tags": [
+   "Damage"
+  ],
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 18.75,
+   "damageType": "electric",
+   "powerModifier": 9.375,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:c_lightning_arc_stormbringer/OnArcHit/2": {
+  "Tags": [
+   "Evolved"
+  ],
+  "hookType": "applyStacks",
+  "parameters": {
+   "consumeOnThreshold": false,
+   "duration": 15,
+   "stackKey": "conductive",
+   "stacks": 1,
+   "threshold": 0
+  }
+ },
+ "instance:c_lightning_arc_stormbringer/OnArcHit/3": {
+  "Tags": [
+   "Evolved"
+  ],
+  "hookType": "consumeStacks",
+  "parameters": {
+   "stackKey": "conductive",
+   "threshold": 3
+  }
+ },
+ "instance:c_lightning_arc_stormbringer/OnStackThreshold/0": {
+  "Tags": [
+   "Evolved",
+   "AoE",
+   "Circle",
+   "Stormbringer"
+  ],
+  "hookType": "spawnAoE",
+  "parameters": {
+   "angleOffset": 0,
+   "aoeId": "lightning_storm",
+   "duration": 0,
+   "followOwner": false,
+   "preExecuteDelay": 0.75,
+   "radius": 2,
+   "shape": "circle",
+   "spawnOnOwner": false,
+   "stackKey": "conductive",
+   "tag": "lightning_evo_chain",
+   "zOffset": 0
+  }
+ },
+ "instance:c_lightning_arc_stormbringer/OnStackThreshold/1": {
+  "Tags": [
+   "Evolved"
+  ],
+  "hookType": "playVFX",
+  "parameters": {
+   "isFollowingOwner": false,
+   "preExecuteDelay": 0,
+   "scale": 2,
+   "spawnOnOwner": false,
+   "stackKey": "conductive",
+   "tag": "stormbringer_vfx",
+   "vfxId": "StormBringer"
+  }
+ },
+ "instance:c_lotus_sliced/OnProjectileHit/0": {
+  "Tags": null,
+  "hookType": "playVFX",
+  "parameters": {
+   "isFollowingOwner": false,
+   "onlyOnBossBody": true,
+   "preExecuteDelay": 0,
+   "scale": 1,
+   "spawnOnOwner": false,
+   "tag": "lotus_of_steel_hit_vfx",
+   "vfxId": "BlackSphereHit"
+  }
+ },
+ "instance:c_lotus_sliced/OnProjectileHit/1": {
+  "Tags": [
+   "Damage"
+  ],
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 18,
+   "damageType": "physical",
+   "powerModifier": 9,
+   "preExecuteDelay": 0,
+   "tag": "lotus_of_steel_hit_tag",
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:c_lotus_sliced/OnProjectileHit/2": {
+  "Tags": [
+   "Stacks",
+   "Sliced"
+  ],
+  "hookType": "applyStacks",
+  "parameters": {
+   "duration": 3,
+   "stackKey": "lotus_sliced",
+   "stacks": 1,
+   "threshold": 3
+  }
+ },
+ "instance:c_lotus_sliced/OnStackThreshold/0": {
+  "Tags": [
+   "DoT",
+   "Bleed"
+  ],
+  "hookType": "applyDoT",
+  "parameters": {
+   "damagePerTick": 15,
+   "duration": 4,
+   "potency": 6,
+   "preExecuteDelay": 0,
+   "stackBehavior": "stack",
+   "stackKey": "lotus_sliced",
+   "tag": "lotus_heavy_bleed",
+   "targetId": "$ctx.TargetEntity",
+   "tickInterval": 1
+  }
+ },
+ "instance:c_lotus_sliced_hamstring/OnProjectileHit/0": {
+  "Tags": null,
+  "hookType": "playVFX",
+  "parameters": {
+   "isFollowingOwner": false,
+   "onlyOnBossBody": true,
+   "preExecuteDelay": 0,
+   "scale": 1,
+   "spawnOnOwner": false,
+   "tag": "lotus_of_steel_hit_vfx",
+   "vfxId": "BlackSphereHit"
+  }
+ },
+ "instance:c_lotus_sliced_hamstring/OnProjectileHit/1": {
+  "Tags": [
+   "Damage"
+  ],
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 18,
+   "damageType": "physical",
+   "powerModifier": 9,
+   "preExecuteDelay": 0,
+   "tag": "lotus_of_steel_hit_tag",
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:c_lotus_sliced_hamstring/OnProjectileHit/2": {
+  "Tags": [
+   "Stacks",
+   "Sliced"
+  ],
+  "hookType": "applyStacks",
+  "parameters": {
+   "duration": 3,
+   "slowPerStep": 0.2,
+   "slowStepSize": 3,
+   "stackKey": "lotus_sliced",
+   "stacks": 1,
+   "threshold": 3
+  }
+ },
+ "instance:c_lotus_sliced_hamstring/OnStackThreshold/0": {
+  "Tags": [
+   "DoT",
+   "Bleed"
+  ],
+  "hookType": "applyDoT",
+  "parameters": {
+   "damagePerTick": 15,
+   "duration": 4,
+   "potency": 6,
+   "preExecuteDelay": 0,
+   "stackBehavior": "stack",
+   "stackKey": "lotus_sliced",
+   "tag": "lotus_heavy_bleed",
+   "targetId": "$ctx.TargetEntity",
+   "tickInterval": 1
+  }
+ },
+ "instance:c_upgrade_lotus_ms_hamstring/Description/0": {
+  "description": "Lotus of Steel milestone: every 3 stacks of Sliced also slows the enemy by 20%, up to 60%."
+ },
+ "instance:c_windbiter_gale_rend/OnProjectileHit/0": {
+  "Tags": null,
+  "hookType": "playVFX",
+  "parameters": {
+   "isFollowingOwner": false,
+   "onlyOnBossBody": true,
+   "preExecuteDelay": 0,
+   "scale": 1,
+   "spawnOnOwner": false,
+   "tag": "windbiter_hit_vfx",
+   "vfxId": "BlackSphereHit"
+  }
+ },
+ "instance:c_windbiter_gale_rend/OnProjectileHit/1": {
+  "Tags": [
+   "Damage"
+  ],
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 5,
+   "damageType": "physical",
+   "powerModifier": 2.5,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:c_windbiter_gale_rend/OnProjectileHit/2": {
+  "Tags": [
+   "Evolved"
+  ],
+  "hookType": "rend",
+  "parameters": {
+   "duration": 5,
+   "returnMarkAmplifier": 2
+  }
+ },
+ "instance:caustic_cloud_upgrade/OnAoEEnter/0": {
+  "hookType": "applyDoT",
+  "parameters": {
+   "damagePerTick": "$ctx.SourceDamage * 0.6",
+   "duration": 2,
+   "onlyAoETag": "CausticCloud",
+   "potency": 0.4,
+   "preExecuteDelay": 0,
+   "stackBehavior": "refresh",
+   "statusKind": "burning",
+   "tag": "caustic_cloud_burn",
+   "targetId": "$ctx.TargetEntity",
+   "tickInterval": 0.5
+  }
+ },
+ "instance:d_arc_rising_voltage_chain/OnArcHit/0": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damagePerBounce": 0.05,
+   "damagePerBounceCap": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:d_arc_rising_voltage_chain/OnArcHit/1": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damageMultiplier": 1.05,
+   "damagePerBounce": 0.05,
+   "damagePerBounceCap": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:d_arc_rising_voltage_chain/OnArcHit/2": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damageMultiplier": 1.1,
+   "damagePerBounce": 0.05,
+   "damagePerBounceCap": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:d_arc_rising_voltage_chain/OnArcHit/3": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damageMultiplier": 1.15,
+   "damagePerBounce": 0.05,
+   "damagePerBounceCap": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:d_arc_rising_voltage_chain/OnArcHit/4": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damageMultiplier": 1.2,
+   "damagePerBounce": 0.05,
+   "damagePerBounceCap": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:d_arc_rising_voltage_terminal_discharge/OnArcHit/0": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damageMultiplier": 1.84,
+   "damagePerBounce": 0.05,
+   "damagePerBounceCap": 0.3,
+   "damagePerUnusedBounce": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:d_arc_terminal_discharge_chain_of_1/OnArcHit/0": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damageMultiplier": 1.9000001,
+   "damagePerUnusedBounce": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:d_arc_terminal_discharge_chain_of_2/OnArcHit/0": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damagePerUnusedBounce": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:d_arc_terminal_discharge_chain_of_2/OnArcHit/1": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damageMultiplier": 1.6,
+   "damagePerUnusedBounce": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:d_arc_terminal_discharge_chain_of_3/OnArcHit/0": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damagePerUnusedBounce": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:d_arc_terminal_discharge_chain_of_3/OnArcHit/1": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damagePerUnusedBounce": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:d_arc_terminal_discharge_chain_of_3/OnArcHit/2": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damageMultiplier": 1.3,
+   "damagePerUnusedBounce": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:d_arc_terminal_discharge_chain_of_4/OnArcHit/0": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damagePerUnusedBounce": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:d_arc_terminal_discharge_chain_of_4/OnArcHit/1": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damagePerUnusedBounce": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:d_arc_terminal_discharge_chain_of_4/OnArcHit/2": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damagePerUnusedBounce": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:d_arc_terminal_discharge_chain_of_4/OnArcHit/3": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damagePerUnusedBounce": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:d_arc_terminal_discharge_unused_0/OnArcHit/0": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damageMultiplier": 1.2,
+   "damagePerUnusedBounce": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:d_arc_terminal_discharge_unused_1/OnArcHit/0": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damageMultiplier": 1.5600001,
+   "damagePerUnusedBounce": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:d_arc_terminal_discharge_unused_2/OnArcHit/0": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damageMultiplier": 1.9200001,
+   "damagePerUnusedBounce": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:d_arc_terminal_discharge_unused_3/OnArcHit/0": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damageMultiplier": 2.2800002,
+   "damagePerUnusedBounce": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:d_arc_terminal_discharge_unused_50/OnArcHit/0": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 20,
+   "damageMultiplier": 19.2,
+   "damagePerUnusedBounce": 0.3,
+   "damageType": "electric",
+   "modifierAmount": 0,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:flame_spitter_flashpoint/OnCrit/0": {
+  "hookType": "spawnAoE",
+  "parameters": {
+   "angleOffset": 0,
+   "aoeId": "FlameSpitterFlashpoint",
+   "duration": 0,
+   "followOwner": false,
+   "onlyDamageKind": "projectile",
+   "preExecuteDelay": 0,
+   "radius": 1.25,
+   "shape": "circle",
+   "spawnOnOwner": false,
+   "tag": "flame_spitter_flashpoint",
+   "zOffset": 0
+  }
+ },
+ "instance:flame_spitter_flashpoint/OnProjectileHit/0": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 7,
+   "damageType": "physical",
+   "powerModifier": 3.5,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:flame_spitter_flashpoint/OnProjectileHit/1": {
+  "hookType": "applyDoT",
+  "parameters": {
+   "damagePerTick": "$ctx.SourceDamage * 0.3",
+   "duration": 4,
+   "potency": 0.3,
+   "preExecuteDelay": 0,
+   "stackBehavior": "stack",
+   "statusKind": "burning",
+   "tag": "flame_spitter_dot_tag",
+   "targetId": "$ctx.TargetEntity",
+   "tickInterval": 1
+  }
+ },
+ "instance:flame_spitter_pyre_flashpoint/OnCrit/0": {
+  "hookType": "spawnAoE",
+  "parameters": {
+   "angleOffset": 0,
+   "aoeId": "FlameSpitterFlashpoint",
+   "duration": 0,
+   "followOwner": false,
+   "onlyDamageKind": "projectile",
+   "preExecuteDelay": 0,
+   "radius": 1.25,
+   "shape": "circle",
+   "spawnOnOwner": false,
+   "tag": "flame_spitter_flashpoint",
+   "zOffset": 0
+  }
+ },
+ "instance:flame_spitter_pyre_flashpoint/OnKill/0": {
+  "hookType": "spawnAoE",
+  "parameters": {
+   "angleOffset": 0,
+   "aoeId": "FlameSpitterPyre",
+   "duration": 0,
+   "followOwner": false,
+   "onlyDamageKind": "dot",
+   "preExecuteDelay": 0,
+   "radius": 2,
+   "shape": "circle",
+   "spawnOnOwner": false,
+   "tag": "flame_spitter_pyre",
+   "zOffset": 0
+  }
+ },
+ "instance:flame_spitter_pyre_flashpoint/OnProjectileHit/0": {
+  "hookType": "applyDamage",
+  "parameters": {
+   "damage": 7,
+   "damageType": "physical",
+   "powerModifier": 3.5,
+   "targetId": "$ctx.TargetEntity"
+  }
+ },
+ "instance:flame_spitter_pyre_flashpoint/OnProjectileHit/1": {
+  "hookType": "applyDoT",
+  "parameters": {
+   "damagePerTick": "$ctx.SourceDamage * 0.3",
+   "duration": 4,
+   "potency": 0.3,
+   "preExecuteDelay": 0,
+   "stackBehavior": "stack",
+   "statusKind": "burning",
+   "tag": "flame_spitter_dot_tag",
+   "targetId": "$ctx.TargetEntity",
+   "tickInterval": 1
+  }
+ }
+}
