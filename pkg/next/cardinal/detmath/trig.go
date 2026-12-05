@@ -1,178 +1,333 @@
-// The approximations in this file are ported from Box2D v3.2.0 (https://github.com/erincatto/box2d),
-// file src/math_functions.c, by way of this repository's Go port in pkg/box2d/math_trig.go.
-// Copyright (c) 2019 Erin Catto, MIT License; see LICENSE in this directory.
+// The algorithms and constants in this file are from the Go standard library (math/sin.go,
+// math/sincos.go, math/tan.go), Copyright 2009-2011 The Go Authors, BSD-style license; see LICENSE
+// in this directory. The Go code is in turn a simplified version of sin.c, cos.c and tan.c of the
+// Cephes Math Library, which came with this notice:
 //
-// Changes from that port: NaN and infinite arguments are handled before any arithmetic, and
-// results are rounded before they are returned. On finite arguments the results are bit-identical
-// to pkg/box2d.
+//	Cephes Math Library Release 2.8:  June, 2000
+//	Copyright 1984, 1987, 1989, 1992, 2000 by Stephen L. Moshier
+//
+//	The readme file at http://netlib.sandia.gov/cephes/ says:
+//	   Some software in this archive may be from the book _Methods and
+//	Programs for Mathematical Functions_ (Prentice-Hall or Simon & Schuster
+//	International, 1989) or from the Cephes Mathematical Library, a
+//	commercial product. In either event, it is copyrighted by the author.
+//	What you see here may be used freely but it comes with no support or
+//	guarantee.
+//
+//	  The two known misprints in the book are repaired here in the
+//	source listings for the gamma function and the incomplete beta
+//	integral.
+//
+//	  Stephen L. Moshier
+//	  moshier@na-net.ornl.gov
+//
+// Changes from the standard library: every product that feeds an add or a subtract is explicitly
+// rounded so the compiler cannot fuse it, arguments are rounded on entry, NaN results are the
+// canonical NaN, and the float-to-integer conversion goes through ToUint64.
 
 package detmath
 
 import "math"
 
-// boxPi is Box2D's B2_PI decimal literal, not [math.Pi]. The approximations were tuned around it,
-// and using it keeps results equal to the physics engine's.
-const boxPi = 3.14159265359
+const (
+	// pi4A + pi4B + pi4C is pi/4 split into three parts. The first two end in 30 and 32 zero
+	// bits, so their products with an integer below 2^30 are exact.
+	pi4A = 7.85398125648498535156e-1  // 0x3fe921fb40000000
+	pi4B = 3.77489470793079817668e-8  // 0x3e64442d00000000
+	pi4C = 2.69515142907905952645e-15 // 0x3ce8469898cc5170
 
-// mulAdd returns a*b + c with the product and the addend rounded, so nothing can be fused.
-func mulAdd(a, b, c float64) float64 { return float64(a*b) + float64(c) }
+	fourOverPi = 4 / math.Pi
 
-// dot2 returns a*b + c*d with both products rounded.
-func dot2(a, b, c, d float64) float64 { return float64(a*b) + float64(c*d) }
+	// reduceThreshold is where the three-part reduction stops being exact: from here on the
+	// octant number has 30 significant bits or more, and the Payne-Hanek reduction takes over.
+	reduceThreshold = 1 << 29
+)
 
-// absFloat is Box2D's b2AbsFloat. Unlike [math.Abs] it leaves a negative zero as it is, which
-// the port keeps so that results match the physics engine's on every input.
-func absFloat(a float64) float64 {
-	if a < 0 {
-		return -a
-	}
-
-	return a
-}
-
-// Sin returns an approximate sine of x radians.
+// Sin returns the sine of x radians.
 //
-// It is within 0.0017 of [math.Sin] for |x| up to 1e8, which is an angle error of at most 0.0017
-// radians (0.097 degrees). The error is absolute, not relative: Sin(0.001) is 0.0010185, 1.9%
-// high, and a negative x closer to zero than about 2e-16 gives -0. Sin(x)² + Cos(x)² is 1 to
-// within rounding for every x.
+// It returns what the pure-Go sine of the standard library returns when nothing is fused. On
+// amd64 built without GOAMD64=v3 that is bit for bit what [math.Sin] returns, so replacing one
+// with the other changes no result there.
 //
-// The angle is first reduced by an exact remainder, but modulo Box2D's pi, which is 2.07e-13
-// larger than pi. Past 1e8 that adds a drift of 6.6e-14 radians per unit of x to the error, and
-// by 1e13 the result has nothing to do with the true sine. It is still deterministic.
+// Against the correctly rounded value, as the tests measure it:
 //
-// Sin of NaN or of an infinity is [NaN].
+//   - For |x| below 2^29 it is within 1 ulp, except next to a multiple of pi, where the sine is
+//     smaller than |x| × 1e-14. There the argument reduction adds an error of up to |x| × 5e-31,
+//     which is many ulp of so small a number. Sin(math.Pi) is 1.2246467991473515e-16, and the
+//     true value ends in 532.
+//   - From 2^29 on the reduction keeps 53 bits of the angle within its octant, so the result is
+//     within 3e-16 of the true sine: 2 ulp for a result above 0.5, and no closer for a result
+//     near zero. Sin(1e22) is 1 ulp off; Sin(math.MaxFloat64) is 0.004961954789184084, 2.2e-17
+//     above the true value.
+//
+// Special cases: Sin(±0) is ±0, and Sin of NaN or of an infinity is [NaN].
 func Sin(x float64) float64 {
-	sine, _ := Sincos(x)
-
-	return sine
-}
-
-// Cos returns an approximate cosine of x radians, within 0.0017 of [math.Cos] for |x| up to 1e8.
-// See [Sin] for the shape of the error.
-//
-// Cos of NaN or of an infinity is [NaN].
-func Cos(x float64) float64 {
-	_, cosine := Sincos(x)
-
-	return cosine
-}
-
-// Sincos returns Sin(x) and Cos(x). It costs the same as either alone: the approximation computes
-// both and scales them onto the unit circle.
-//
-// It is Bhāskara I's rational approximation, as Box2D uses it.
-// https://en.wikipedia.org/wiki/Bh%C4%81skara_I%27s_sine_approximation_formula
-func Sincos(x float64) (float64, float64) {
-	// Remainder of an infinity is a NaN the hardware would generate, so stop before it.
-	if math.IsNaN(x) || math.IsInf(x, 0) {
-		return NaN(), NaN()
-	}
-
-	// The IEEE remainder is exact, so reducing the angle to [-pi, pi] costs no accuracy and has
-	// one possible result, however large x is.
-	x = math.Remainder(x, 2.0*boxPi)
-	pi2 := boxPi * boxPi
-
-	// The cosine formula needs an angle in [-pi/2, pi/2].
-	var c float64
+	x = float64(x)
 
 	switch {
-	case x < -0.5*boxPi:
-		y := x + boxPi
-		y2 := float64(y * y)
-		c = -(pi2 - float64(4.0*y2)) / (pi2 + y2)
-	case x > 0.5*boxPi:
-		y := x - boxPi
-		y2 := float64(y * y)
-		c = -(pi2 - float64(4.0*y2)) / (pi2 + y2)
-	default:
-		y2 := float64(x * x)
-		c = (pi2 - float64(4.0*y2)) / (pi2 + y2)
+	case math.IsNaN(x) || math.IsInf(x, 0):
+		return NaN()
+	case x == 0:
+		return x
 	}
 
-	// The sine formula needs an angle in [0, pi].
-	var s float64
+	// Make the argument positive, but save the sign.
+	negative := x < 0
+	if negative {
+		x = -x
+	}
 
-	if x < 0.0 {
-		y := x + boxPi
-		s = -float64(16.0*y) * (boxPi - y) / (float64(5.0*pi2) - float64(float64(4.0*y)*(boxPi-y)))
+	j, z := reduce(x)
+
+	// Reflect in the x axis.
+	if j > 3 {
+		negative = !negative
+		j -= 4
+	}
+
+	zz := float64(z * z)
+
+	var y float64
+	if j == 1 || j == 2 {
+		y = cosPoly(zz)
 	} else {
-		s = float64(16.0*x) * (boxPi - x) / (float64(5.0*pi2) - float64(float64(4.0*x)*(boxPi-x)))
+		y = sinPoly(z, zz)
 	}
 
-	mag := math.Sqrt(dot2(s, s, c, c))
-
-	invMag := 0.0
-	if mag > 0.0 {
-		invMag = 1.0 / mag
+	if negative {
+		y = -y
 	}
 
-	return float64(s * invMag), float64(c * invMag)
+	return y
 }
 
-// Atan2 returns an approximate angle of the point (x, y) in radians, in [-pi, pi].
+// Cos returns the cosine of x radians.
 //
-// It is within 0.00004 radians (0.0023 degrees) of [math.Atan2], measured around the circle. It
-// differs from [math.Atan2] at the edges:
+// It returns what the pure-Go cosine of the standard library returns when nothing is fused. On
+// amd64 built without GOAMD64=v3 that is bit for bit what [math.Cos] returns.
 //
-//   - Atan2(±0, ±0) is 0 for all four sign combinations.
-//   - The sign of a zero y is ignored on the negative x axis: Atan2(-0, x) is +pi there, where
-//     [math.Atan2] returns -pi. The two are the same angle.
-//   - The values returned for the axes are the approximation's own, so Atan2(1, 0) is
-//     1.57079637 and Atan2(0, -1) is 3.14159274, not the float64 nearest to pi/2 and pi.
+// It is as accurate as [Sin], with the same two regimes: within 1 ulp of the correctly rounded
+// value for |x| below 2^29, except next to an odd multiple of pi/2, where the reduction adds an
+// error of up to |x| × 5e-31; and within 3e-16 of the true cosine from 2^29 on.
 //
-// An infinite argument is treated as the limit: the angle of the axis it points along, or of the
-// diagonal when both are infinite. Atan2 with a NaN argument is [NaN].
-//
-// It is a minimax polynomial for atan on [0, 1], as Box2D uses it. The constants, pi and pi/2
-// included, are float32 roundings and are kept as upstream wrote them.
-// https://stackoverflow.com/questions/46210708
-func Atan2(y, x float64) float64 {
-	y, x = float64(y), float64(x)
+// Special cases: Cos of NaN or of an infinity is [NaN].
+func Cos(x float64) float64 {
+	x = float64(x)
 
-	if math.IsNaN(y) || math.IsNaN(x) {
+	if math.IsNaN(x) || math.IsInf(x, 0) {
 		return NaN()
 	}
 
-	if x == 0.0 && y == 0.0 {
-		return 0.0
+	j, z := reduce(math.Abs(x))
+
+	negative := false
+
+	if j > 3 {
+		j -= 4
+		negative = !negative
 	}
 
-	ax, ay := absFloat(x), absFloat(y)
-
-	mx, mn := ay, ax
-	if ax > ay {
-		mx, mn = ax, ay
+	if j > 1 {
+		negative = !negative
 	}
 
-	// Two infinities would divide to a NaN. Their ratio in the limit is 1: the diagonal.
-	a := 1.0
-	if !math.IsInf(mn, 0) {
-		a = mn / mx
+	zz := float64(z * z)
+
+	var y float64
+	if j == 1 || j == 2 {
+		y = sinPoly(z, zz)
+	} else {
+		y = cosPoly(zz)
 	}
 
-	// Minimax polynomial approximation to atan(a) on [0, 1].
-	s := a * a
-	c := s * a
-	q := s * s
-	r := mulAdd(0.024840285, q, 0.18681418)
-	t := -float64(0.094097948*q) - 0.33213072
-	r = mulAdd(r, s, t)
-	r = mulAdd(r, c, a)
-
-	// Map to the full circle.
-	if ay > ax {
-		r = 1.57079637 - r
+	if negative {
+		y = -y
 	}
+
+	return y
+}
+
+// Sincos returns Sin(x) and Cos(x), the same bits the two functions return, for the price of one
+// argument reduction.
+//
+// Special cases: Sincos(±0) is ±0 and 1, and Sincos of NaN or of an infinity is [NaN] twice.
+func Sincos(x float64) (float64, float64) {
+	x = float64(x)
+
+	switch {
+	case math.IsNaN(x) || math.IsInf(x, 0):
+		return NaN(), NaN()
+	case x == 0:
+		return x, 1
+	}
+
+	sinNegative, cosNegative := false, false
 
 	if x < 0 {
-		r = 3.14159274 - r
+		x = -x
+		sinNegative = true
 	}
 
-	if y < 0 {
-		r = -r
+	j, z := reduce(x)
+
+	// Reflect in the x axis.
+	if j > 3 {
+		j -= 4
+		sinNegative, cosNegative = !sinNegative, !cosNegative
 	}
 
-	return r
+	if j > 1 {
+		cosNegative = !cosNegative
+	}
+
+	zz := float64(z * z)
+	sin, cos := sinPoly(z, zz), cosPoly(zz)
+
+	if j == 1 || j == 2 {
+		sin, cos = cos, sin
+	}
+
+	if sinNegative {
+		sin = -sin
+	}
+
+	if cosNegative {
+		cos = -cos
+	}
+
+	return sin, cos
+}
+
+// Tan returns the tangent of x radians.
+//
+// It returns what the pure-Go tangent of the standard library returns when nothing is fused. On
+// amd64 built without GOAMD64=v3 that is bit for bit what [math.Tan] returns.
+//
+// Against the correctly rounded value, as the tests measure it:
+//
+//   - For |x| below 2^29 it is within 2 ulp, except next to a multiple of pi/2, where the
+//     tangent crosses zero or has a pole. There the argument reduction adds to that: the reduced
+//     angle is off by up to |x| × 5e-31, which the tangent magnifies by 1 + tan². Tan(math.Pi/2)
+//     is 1.6331239353195392e+16, 11 ulp from the true value.
+//   - From 2^29 on the reduced angle is off by up to 3e-16, magnified the same way.
+//
+// Special cases: Tan(±0) is ±0, and Tan of NaN or of an infinity is [NaN].
+func Tan(x float64) float64 {
+	const (
+		p0 = -1.30936939181383777646e4 // 0xc0c992d8d24f3f38
+		p1 = 1.15351664838587416140e6  // 0x413199eca5fc9ddd
+		p2 = -1.79565251976484877988e7 // 0xc1711fead3299176
+		q1 = 1.36812963470692954678e4  // 0x40cab8a5eeb36572
+		q2 = -1.32089234440210967447e6 // 0xc13427bc582abc96
+		q3 = 2.50083801823357915839e7  // 0x4177d98fc2ead8ef
+		q4 = -5.38695755929454629881e7 // 0xc189afe03cbe5a31
+
+		// Below this square the tangent is its argument to the last bit.
+		tiny = 1e-14
+	)
+
+	x = float64(x)
+
+	switch {
+	case math.IsNaN(x) || math.IsInf(x, 0):
+		return NaN()
+	case x == 0:
+		return x
+	}
+
+	// Make the argument positive, but save the sign.
+	negative := x < 0
+	if negative {
+		x = -x
+	}
+
+	j, z := reduce(x)
+	zz := float64(z * z)
+	y := z
+
+	if zz > tiny {
+		p := float64(float64(float64(p0*zz)+p1)*zz) + p2
+		q := float64((zz+q1)*zz) + q2
+		q = float64(q*zz) + q3
+		q = float64(q*zz) + q4
+		y = z + float64(z*(float64(zz*p)/q))
+	}
+
+	// In the second and fourth octant pairs the tangent is minus the cotangent of z.
+	if j&2 == 2 {
+		y = -1 / y
+	}
+
+	if negative {
+		y = -y
+	}
+
+	return y
+}
+
+// reduce splits a positive, finite x into a whole number of octants and a remainder: it returns
+// the octant number j modulo 8, rounded up to an even number so that the remainder z, in
+// radians, lies in [-pi/4, pi/4]. With x = j*(pi/4) + z, the sine and cosine of x are plus or
+// minus the sine or cosine of z.
+func reduce(x float64) (uint64, float64) {
+	if x >= reduceThreshold {
+		return reduceHuge(x)
+	}
+
+	// The integer part of x/(pi/4), as an integer for the tests on the phase angle and as a
+	// float for the arithmetic. It is below 2^30, so both conversions are exact.
+	j := ToUint64(float64(x * fourOverPi))
+	y := float64(j)
+
+	// Map zeros to the origin.
+	if j&1 == 1 {
+		j++
+		y++
+	}
+
+	// Extended precision modular arithmetic: pi4A and pi4B end in enough zero bits for the first
+	// two products to be exact.
+	z := ((x - float64(y*pi4A)) - float64(y*pi4B)) - float64(y*pi4C)
+
+	return j & 7, z
+}
+
+// sinPoly returns the sine of z for |z| <= pi/4, as z + z³ P(z²). zz is z².
+func sinPoly(z, zz float64) float64 {
+	const (
+		s0 = 1.58962301576546568060e-10 // 0x3de5d8fd1fd19ccd
+		s1 = -2.50507477628578072866e-8 // 0xbe5ae5e5a9291f5d
+		s2 = 2.75573136213857245213e-6  // 0x3ec71de3567d48a1
+		s3 = -1.98412698295895385996e-4 // 0xbf2a01a019bfdf03
+		s4 = 8.33333333332211858878e-3  // 0x3f8111111110f7d0
+		s5 = -1.66666666666666307295e-1 // 0xbfc5555555555548
+	)
+
+	p := float64(s0*zz) + s1
+	p = float64(p*zz) + s2
+	p = float64(p*zz) + s3
+	p = float64(p*zz) + s4
+	p = float64(p*zz) + s5
+
+	return z + float64(z*zz*p)
+}
+
+// cosPoly returns the cosine of z for |z| <= pi/4, as 1 - z²/2 + z⁴ Q(z²). zz is z².
+func cosPoly(zz float64) float64 {
+	const (
+		c0 = -1.13585365213876817300e-11 // 0xbda8fa49a0861a9b
+		c1 = 2.08757008419747316778e-9   // 0x3e21ee9d7b4e3f05
+		c2 = -2.75573141792967388112e-7  // 0xbe927e4f7eac4bc6
+		c3 = 2.48015872888517045348e-5   // 0x3efa01a019c844f5
+		c4 = -1.38888888888730564116e-3  // 0xbf56c16c16c14f91
+		c5 = 4.16666666666665929218e-2   // 0x3fa555555555554b
+	)
+
+	q := float64(c0*zz) + c1
+	q = float64(q*zz) + c2
+	q = float64(q*zz) + c3
+	q = float64(q*zz) + c4
+	q = float64(q*zz) + c5
+
+	return 1.0 - float64(0.5*zz) + float64(zz*zz*q)
 }

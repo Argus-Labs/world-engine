@@ -17,7 +17,7 @@ import (
 
 // Results keeps every value alive so nothing is optimised away.
 type Results struct {
-	Sums  [24]float64
+	Sums  [30]float64
 	Ints  [4]int64
 	Fixed [2]fixed.Fixed
 }
@@ -49,6 +49,10 @@ func Run(a, b, c, d float64, n int, f fixed.Fixed) Results {
 	sin, cos := detmath.Sincos(a)
 	r.Sums[16] = c + sin
 	r.Sums[17] = c - cos
+	r.Sums[24] = c + detmath.Tan(a)
+	r.Sums[25] = c - detmath.Tan(a)
+	r.Sums[26] = c + detmath.Atan(a)
+	r.Sums[27] = c - detmath.Atan(a)
 
 	// Unrounded products as arguments, with the results into an add again.
 	r.Sums[18] = d + detmath.Hypot(a*b, c*d)
@@ -57,6 +61,10 @@ func Run(a, b, c, d float64, n int, f fixed.Fixed) Results {
 	r.Sums[21] = d + detmath.PowInt(a*b, n) - detmath.Exp(c*d)
 	r.Sums[22] = d - detmath.Log(a*b)
 	r.Sums[23] = d + detmath.Canonical(a*b)
+	r.Sums[28] = d + detmath.Tan(a*b) - detmath.Atan(c*d)
+
+	sin, cos = detmath.Sincos(a * b)
+	r.Sums[29] = d + sin - cos
 
 	r.Ints[0] = detmath.ToInt64(a * b)
 	r.Ints[1] = int64(detmath.ToInt32(a * b))
