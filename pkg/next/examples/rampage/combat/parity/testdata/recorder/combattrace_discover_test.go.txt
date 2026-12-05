@@ -1,0 +1,260 @@
+package main
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+	"unsafe"
+
+	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
+
+	"github.com/argus-labs/rampage/pkg/iscqueue"
+)
+
+// TestCombatDiscover plays one scripted run with every system wrapped and writes, per system, what it
+// emitted and wrote, summed over the run. It is the survey the combat boundary was drawn from.
+//
+//	RAMPAGE_COMBATDISCOVER_OUT=<file> [RAMPAGE_COMBATTRACE_RUN=coop] [RAMPAGE_COMBATTRACE_TICKS=n]
+//	[RAMPAGE_COMBATTRACE_CLOCK=prod|stock]
+func TestCombatDiscover(t *testing.T) {
+	out := os.Getenv("RAMPAGE_COMBATDISCOVER_OUT")
+	if out == "" {
+		t.Skip("set RAMPAGE_COMBATDISCOVER_OUT to write the survey")
+	}
+
+	name := cmp.Or(os.Getenv("RAMPAGE_COMBATTRACE_RUN"), "coop")
+
+	run, ok := traceRuns()[name]
+	if !ok {
+		t.Fatalf("unknown run %q", name)
+	}
+
+	ticks := run.ticks
+	if s := os.Getenv("RAMPAGE_COMBATTRACE_TICKS"); s != "" {
+		n, err := strconv.ParseUint(s, 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ticks = n
+	}
+
+	gw := newGameWorld(t, "gameplay-1")
+	gw.link.BootID = traceBootID
+	gw.link.Build = "difftrace"
+
+	d := &discover{t: t, gw: gw, prodClock: os.Getenv("RAMPAGE_COMBATTRACE_CLOCK") != "stock", stats: map[string]*sysStats{}}
+	d.install()
+	start := time.Now()
+	run.play(gw, ticks)
+	d.write(out, name, ticks, time.Since(start))
+}
+
+type sysStats struct {
+	order      int
+	runs       int
+	sysEvents  map[string]int
+	events     map[string]int
+	compSet    map[string]int
+	compDel    map[string]int
+	created    map[string]int
+	destroyed  map[string]int
+	snapshotNs int64
+}
+
+type discover struct {
+	t         *testing.T
+	gw        *gameWorld
+	prodClock bool
+	stats     map[string]*sysStats
+	order     []string
+	prev      map[uint32]map[string]string
+	lastTick  uint64
+	started   bool
+	evKinds   []uint8
+	names     []string
+}
+
+func rfield(v reflect.Value, name string) reflect.Value {
+	f := v.FieldByName(name)
+	if !f.IsValid() {
+		panic(fmt.Sprintf("%s has no field %q", v.Type(), name))
+	}
+
+	return reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem()
+}
+
+func (d *discover) world() reflect.Value { return reflect.ValueOf(d.gw.World).Elem() }
+
+func (d *discover) ecs() reflect.Value { return rfield(d.world(), "world") }
+
+func (d *discover) install() {
+	systems := rfield(d.ecs().Elem(), "systems")
+	for hook := range 3 {
+		list := systems.Index(hook)
+		for i := range list.Len() {
+			meta := list.Index(i)
+			name := fmt.Sprintf("%d:%s", hook, rfield(meta, "name").String())
+			// Two systems may share a %T name (closures); keep them apart by position.
+			if _, dup := d.stats[name]; dup {
+				name = fmt.Sprintf("%s#%d", name, i)
+			}
+
+			d.stats[name] = &sysStats{
+				order: len(d.order), sysEvents: map[string]int{}, events: map[string]int{},
+				compSet: map[string]int{}, compDel: map[string]int{}, created: map[string]int{}, destroyed: map[string]int{},
+			}
+			d.order = append(d.order, name)
+
+			fnField := rfield(meta, "fn")
+			orig, _ := fnField.Interface().(func())
+			fnField.Set(reflect.ValueOf(func() { d.around(name, orig) }))
+		}
+	}
+}
+
+func (d *discover) snapshot() map[uint32]map[string]string {
+	res := d.ecs().MethodByName("ToProto").Call(nil)
+	ws, _ := res[0].Interface().(*cardinalv1.WorldState)
+
+	if d.names == nil {
+		d.names = ws.GetComponents()
+	}
+
+	out := make(map[uint32]map[string]string, len(ws.GetEntities()))
+	for _, e := range ws.GetEntities() {
+		m := make(map[string]string, len(e.GetComponents()))
+		for i, c := range e.GetComponents() {
+			m[ws.GetComponents()[c]] = string(e.GetPayloads()[i])
+		}
+
+		out[e.GetId()] = m
+	}
+
+	return out
+}
+
+func (d *discover) pendingEvents() int {
+	mgr := rfield(d.world(), "events")
+	return rfield(mgr, "channel").Len() + rfield(mgr, "buffer").Len()
+}
+
+func (d *discover) around(name string, orig func()) {
+	h := d.gw.TickHeight()
+	if !d.started || h != d.lastTick {
+		d.started, d.lastTick = true, h
+		if d.prodClock {
+			ts := rfield(rfield(d.world(), "currentTick"), "timestamp")
+			ts.Set(reflect.ValueOf(time.Unix(0, int64(h)*int64(50*time.Millisecond))))
+		}
+
+		d.prev = d.snapshot()
+	}
+
+	st := d.stats[name]
+	st.runs++
+	tw := reflect.ValueOf(d.gw.TestWorld).Elem()
+	emittedBefore := rfield(tw, "emitted").Len()
+	eventsBefore := d.pendingEvents()
+
+	orig()
+
+	emitted := rfield(tw, "emitted")
+	for i := emittedBefore; i < emitted.Len(); i++ {
+		if m, ok := emitted.Index(i).Interface().(iscqueue.Message); ok {
+			st.sysEvents[m.Name()]++
+		}
+	}
+
+	if n := d.pendingEvents() - eventsBefore; n > 0 {
+		st.events["(count)"] += n
+	}
+
+	t0 := time.Now()
+	next := d.snapshot()
+	st.snapshotNs += time.Since(t0).Nanoseconds()
+
+	for id, comps := range next {
+		old, existed := d.prev[id]
+		if !existed {
+			st.created[sig(comps)]++
+			continue
+		}
+
+		for c, v := range comps {
+			if ov, had := old[c]; !had || ov != v {
+				st.compSet[c]++
+			}
+		}
+
+		for c := range old {
+			if _, has := comps[c]; !has {
+				st.compDel[c]++
+			}
+		}
+	}
+
+	for id, old := range d.prev {
+		if _, ok := next[id]; !ok {
+			st.destroyed[sig(old)]++
+		}
+	}
+
+	d.prev = next
+}
+
+func sig(comps map[string]string) string {
+	return strings.Join(slices.Sorted(maps.Keys(comps)), ",")
+}
+
+func (d *discover) write(path, run string, ticks uint64, elapsed time.Duration) {
+	var b strings.Builder
+	fmt.Fprintf(&b, "run %s ticks %d prodClock %v elapsed %s\n", run, ticks, d.prodClock, elapsed.Round(time.Millisecond))
+	fmt.Fprintf(&b, "components: %s\n\n", strings.Join(d.names, " "))
+
+	var snapNs int64
+
+	for _, name := range d.order {
+		st := d.stats[name]
+		snapNs += st.snapshotNs
+		fmt.Fprintf(&b, "%03d %s runs=%d\n", st.order, name, st.runs)
+		writeCounts(&b, "  sysev  ", st.sysEvents)
+		writeCounts(&b, "  events ", st.events)
+		writeCounts(&b, "  set    ", st.compSet)
+		writeCounts(&b, "  del    ", st.compDel)
+		writeCounts(&b, "  create ", st.created)
+		writeCounts(&b, "  destroy", st.destroyed)
+	}
+
+	fmt.Fprintf(&b, "\nsnapshot time total %s\n", time.Duration(snapNs).Round(time.Millisecond))
+
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		d.t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+func writeCounts(b *strings.Builder, label string, m map[string]int) {
+	if len(m) == 0 {
+		return
+	}
+
+	keys := slices.Collect(maps.Keys(m))
+	sort.Strings(keys)
+
+	for _, k := range keys {
+		fmt.Fprintf(b, "%s %s=%d\n", label, k, m[k])
+	}
+}
