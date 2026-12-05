@@ -31,6 +31,12 @@ func fzStateTake() fzOp                              { return fzOp{Kind: opState
 func fzStateWrite(v int64) fzOp                      { return fzOp{Kind: opStateWrite, V: v} }
 func fzUrgentA(e cardinal.Entity) fzOp               { return fzOp{Kind: opUrgentA, E: e} }
 func fzPanic() fzOp                                  { return fzOp{Kind: opPanic} }
+func fzSpawnChild(parent cardinal.Entity) fzOp       { return fzOp{Kind: opSpawnChild, E: parent} }
+func fzPush(queue uint8, v int64) fzOp               { return fzOp{Kind: opPush, P: queue, V: v} }
+func fzDrain(queue uint8, count int64) fzOp          { return fzOp{Kind: opDrain, P: queue, V: count} }
+func fzKeepSet(v int64) fzOp                         { return fzOp{Kind: opKeepSet, V: v} }
+func fzFloatB(e cardinal.Entity, v int64) fzOp       { return fzOp{Kind: opFloatB, E: e, V: v} }
+func fzResetRun() fzOp                               { return fzOp{Kind: opReset} }
 func fzAccept(ops ...fzOp) fzCmdSpec                 { return fzCmdSpec{outcome: outcomeOK, ops: ops} }
 func fzReject(ops ...fzOp) fzCmdSpec                 { return fzCmdSpec{outcome: outcomeReject, ops: ops} }
 func fzOutcome(outcome uint8, ops ...fzOp) fzCmdSpec { return fzCmdSpec{outcome: outcome, ops: ops} }
@@ -50,21 +56,33 @@ func (h *fzHarness) nextSpawns(n int) []cardinal.Entity {
 // fzSnapshot is the whole state of a shard built from the fuzz module, read through its View
 // without the digest: two shards hold the same state exactly when their snapshots are equal.
 type fzSnapshot struct {
-	Tick     cardinal.TickNum
-	Slots    []cardinal.EntitySlot
-	Free     []uint32
-	A        []string
-	B        []string
-	StateN   int64
-	StateLog []int64
-	SigLog   []int64
+	Tick        cardinal.TickNum
+	InitPending bool
+	SpawnSeq    uint64
+	Slots       []cardinal.EntitySlot
+	Free        []uint32
+	A           []string
+	B           []string
+	StateN      int64
+	StateLog    []int64
+	SigLog      []int64
+	Keep        fzKeep
+	Jobs        []fzJob
+	ShardJobs   []fzShardJob
 }
 
 func snapshotOf(t *testing.T, s *cardinal.Shard) fzSnapshot {
 	t.Helper()
 
 	view := s.View()
-	snap := fzSnapshot{Tick: view.Tick(), Free: slices.Clone(view.FreeList())}
+	snap := fzSnapshot{
+		Tick:        view.Tick(),
+		InitPending: view.InitPending(),
+		SpawnSeq:    view.SpawnSeq(),
+		Free:        append([]uint32(nil), view.FreeList()...), // nil when empty, however it got empty
+		Jobs:        cardinal.QueueItems[fzJob](s),
+		ShardJobs:   cardinal.QueueItems[fzShardJob](s),
+	}
 
 	for i := range view.EntitySlots() {
 		snap.Slots = append(snap.Slots, view.EntitySlot(i))
@@ -91,12 +109,20 @@ func snapshotOf(t *testing.T, s *cardinal.Shard) fzSnapshot {
 
 	sigLog, _ := cardinal.GetSingleton[fzSigLog](s)
 	snap.SigLog = slices.Collect(sigLog.Seen.Values())
+	snap.Keep, _ = cardinal.GetSingleton[fzKeep](s)
 
 	return snap
 }
 
+// dumpB writes a row out as the state it is: a float by its bits, a NaN as "NaN" whatever bits
+// it has.
 func dumpB(b *fzB) string {
-	return fmt.Sprintf("%q %v %016x", b.Name, slices.Collect(b.Items.Values()), math.Float64bits(b.F))
+	float := fmt.Sprintf("%016x", math.Float64bits(b.F))
+	if math.IsNaN(b.F) {
+		float = "NaN"
+	}
+
+	return fmt.Sprintf("%q %v %s", b.Name, slices.Collect(b.Items.Values()), float)
 }
 
 // dumpResult writes out everything a tick reported: replies, the ChangeSet with the values its
@@ -104,7 +130,7 @@ func dumpB(b *fzB) string {
 func dumpResult(res cardinal.TickResult) string {
 	var b strings.Builder
 
-	fmt.Fprintf(&b, "tick %d digest %016x\n", res.Tick, res.Digest)
+	fmt.Fprintf(&b, "tick %d digest %016x reset %t\n", res.Tick, res.Digest, res.Changes.Reset)
 
 	for _, reply := range res.Replies {
 		fmt.Fprintf(&b, "reply %d %s %s %q\n", reply.Seq, reply.Sender, reply.Code, reply.Message)
@@ -135,6 +161,10 @@ func dumpResult(res cardinal.TickResult) string {
 
 	for _, change := range cs.Singletons {
 		fmt.Fprintf(&b, "singleton %s\n", change.Name)
+	}
+
+	for _, change := range cs.Queues {
+		fmt.Fprintf(&b, "queue %s -%d +%d\n", change.Name, change.Popped, change.Pushed)
 	}
 
 	fmt.Fprintf(&b, "events %v\nspawned %v\ndestroyed %v\n", cardinal.EventsOf[fzEv](cs), cs.Spawned, cs.Destroyed)
@@ -212,6 +242,36 @@ func TestAbortEqualsNeverRan(t *testing.T) {
 			name: "panic after Each", system: "fz.fzSystem", panic: "fuzz: op panic",
 			poison: func(spec *fzSpec, e []cardinal.Entity) {
 				spec.post = []fzOp{fzWriteA(0, 555), fzDeleteA(e[19]), fzSpawn(), fzPanic()}
+			},
+		},
+		{
+			// The system recovers the panic and runs on: its script after Each writes, spawns and
+			// destroys with the command's savepoint still open. None of it may be left.
+			name: "a system recovers a command's panic and carries on", system: "fz.fzSystem", panic: fzRecoveredPanic,
+			poison: func(spec *fzSpec, e []cardinal.Entity) {
+				spec.cmds = append(spec.cmds,
+					fzOutcome(outcomeSwallow, fzWriteA(1, 3), fzDestroy(e[19]), fzSetB(e[18], 22), fzPush(0, 9)),
+					// Never reached: Each ended with the panic.
+					fzAccept(fzSetA(e[17], 1)),
+				)
+				spec.post = []fzOp{fzSetA(e[16], 5), fzSpawn(), fzDeleteA(e[15]), fzFloatB(e[14], 5), fzResetRun()}
+			},
+		},
+		{
+			name: "a system recovers a command's panic, then panics", system: "fz.fzSystem", panic: fzOpPanic,
+			poison: func(spec *fzSpec, e []cardinal.Entity) {
+				spec.cmds = append(spec.cmds, fzOutcome(outcomeSwallow, fzSetA(e[19], 2)))
+				spec.post = []fzOp{fzSetA(e[16], 5), fzPanic()}
+			},
+		},
+		{
+			name: "the last system recovers a command's panic", system: "fz.fzSecond", panic: fzRecoveredPanic,
+			poison: func(spec *fzSpec, e []cardinal.Entity) {
+				spec.cmds2 = []fzCmdSpec{
+					fzAccept(fzTakeA(0, e[1]), fzWriteA(0, 7)),
+					fzOutcome(outcomeSwallow, fzWriteA(0, 8), fzDestroy(e[20]), fzDrain(0, 1)),
+					fzAccept(fzSetA(e[2], 9)),
+				}
 			},
 		},
 		{
@@ -303,4 +363,104 @@ func TestAbortEqualsNeverRan(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDroppedWritesCountOnlyWhatHappened: a rejected command and an aborted tick take back the
+// dropped writes they counted, so the counter of a shard that aborted a tick is the counter of a
+// shard that never ran it.
+func TestDroppedWritesCountOnlyWhatHappened(t *testing.T) {
+	t.Parallel()
+
+	h := newFzHarness(t, nil)
+	e := h.prefill(t, 6)
+
+	_, err := h.run(t, h.d.build(fzSpec{pre: []fzOp{fzDestroy(e[0])}}), false)
+	require.NoError(t, err)
+	require.Zero(t, h.first.DroppedWrites())
+
+	// A write to an entity that is gone counts where it happened: before Each, in the accepted
+	// command, after Each. The ones in the rejected and the failed command were undone with them.
+	_, err = h.run(t, h.d.build(fzSpec{
+		pre: []fzOp{fzSetA(e[0], 1)},
+		cmds: []fzCmdSpec{
+			fzReject(fzSetA(e[0], 2), fzSpawnChild(e[0])),
+			fzAccept(fzSetA(e[0], 3)),
+			fzOutcome(outcomeError, fzSetB(e[0], 4), fzSetA(e[0], 4)),
+		},
+		post: []fzOp{fzSpawnChild(e[0])},
+	}), false)
+	require.NoError(t, err)
+
+	for _, s := range []*cardinal.Shard{h.first, h.second} {
+		assert.Equal(t, uint64(3), s.DroppedWrites())
+	}
+
+	// A tick that aborts counted nothing, whether it panicked or its system swallowed a panic.
+	for _, outcome := range []uint8{outcomePanic, outcomeSwallow} {
+		step := h.d.build(fzSpec{
+			pre:  []fzOp{fzSetA(e[0], 5)},
+			cmds: []fzCmdSpec{fzAccept(fzSetA(e[0], 6)), fzOutcome(outcome, fzSpawnChild(e[0]))},
+			post: []fzOp{fzSetA(e[0], 7)},
+		})
+
+		_, err = h.run(t, step, false)
+		require.ErrorIs(t, err, cardinal.ErrTickAborted)
+
+		for _, s := range []*cardinal.Shard{h.first, h.second} {
+			assert.Equal(t, uint64(3), s.DroppedWrites())
+		}
+	}
+}
+
+// TestTwinShardsHoldDifferentNaNBits: the harness's claim that its two shards hold every NaN with
+// different bits is true of the NaNs their systems write, in both fuzz systems and through Set and
+// through Mut, and of the ones written from outside a tick. The digests agree all the same.
+func TestTwinShardsHoldDifferentNaNBits(t *testing.T) {
+	t.Parallel()
+
+	h := newFzHarness(t, nil)
+	e := h.prefill(t, 12)
+
+	bitsOf := func(s *cardinal.Shard, entity cardinal.Entity) uint64 {
+		row, ok := cardinal.Get[fzB](s, entity)
+		require.True(t, ok, "fzB[%s]", entity)
+		require.True(t, math.IsNaN(row.F), "fzB[%s] holds %v", entity, row.F)
+
+		return math.Float64bits(row.F)
+	}
+
+	differ := func(entity cardinal.Entity, how string) {
+		t.Helper()
+		require.NotEqual(t, bitsOf(h.first, entity), bitsOf(h.second, entity), how)
+	}
+
+	// Prefill wrote bValue(11) to e[11] from outside a tick.
+	differ(e[11], "a row set outside a tick")
+
+	_, err := h.run(t, h.d.build(fzSpec{
+		pre:   []fzOp{fzFloatB(e[1], 5)},
+		cmds:  []fzCmdSpec{fzAccept(fzSetB(e[2], 22))},
+		post:  []fzOp{fzFloatB(e[3], 14)},
+		pre2:  []fzOp{fzSetB(e[5], 33)},
+		cmds2: []fzCmdSpec{fzAccept(fzFloatB(e[6], 23))},
+	}), true)
+	require.NoError(t, err)
+
+	differ(e[1], "Mut in the first system, before Each")
+	differ(e[2], "Set in a command of the first system")
+	differ(e[3], "Mut in the first system, after Each")
+	differ(e[5], "Set in the second system, before Each")
+	differ(e[6], "Mut in a command of the second system")
+
+	// The same field again, with NaNs of other bits on each shard: nothing changed.
+	before := [2]uint64{bitsOf(h.first, e[1]), bitsOf(h.second, e[1])}
+
+	res, err := h.run(t, h.d.build(fzSpec{pre: []fzOp{fzFloatB(e[1], 13), fzFloatB(e[6], 31)}}), false)
+	require.NoError(t, err)
+	require.Empty(t, res.Changes.Tables, "a NaN written over a NaN is no change")
+
+	assert.NotEqual(t, before[0], bitsOf(h.first, e[1]), "the bits in the row did change")
+	assert.NotEqual(t, before[1], bitsOf(h.second, e[1]))
+
+	h.finish(t)
 }

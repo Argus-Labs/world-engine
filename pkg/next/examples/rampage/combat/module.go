@@ -66,8 +66,10 @@ func stateParts() []cardinal.Part {
 		cardinal.Singleton[DebugFlags](cardinal.Private),
 		cardinal.Singleton[ActiveContacts](cardinal.Private),
 		cardinal.Singleton[DelayedQueue](cardinal.Private),
-		cardinal.Singleton[HealthIntents](cardinal.Private),
 		cardinal.Singleton[ContactCooldowns](cardinal.Private),
+
+		// Queues (persistent until drained).
+		cardinal.Queue[HealthIntent](),
 	}
 }
 

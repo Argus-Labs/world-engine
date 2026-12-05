@@ -78,7 +78,8 @@ type flagOption uint8
 func (flagOption) option() {}
 
 const (
-	// PerShard marks a singleton as surviving a reset of the run. The default scope is the run.
+	// PerShard marks a singleton or a queue as surviving a reset of the run: it belongs to the
+	// shard, not to the run the shard is currently hosting. The default scope is the run.
 	PerShard flagOption = iota + 1
 	// External marks a signal the host may inject as an input, so a Recv with no earlier Send is legal.
 	External
@@ -114,6 +115,7 @@ const (
 	KindComponent Kind = "component"
 	KindSingleton Kind = "singleton"
 	KindSignal    Kind = "signal"
+	KindQueue     Kind = "queue"
 	KindCommand   Kind = "command"
 	KindEvent     Kind = "event"
 )
@@ -131,7 +133,7 @@ type SchemaEntry struct {
 	Visibility Visibility
 	// SyncEvery is the replication interval in ticks for a component table; 0 or 1 means every tick.
 	SyncEvery int
-	// PerShard is set for a singleton that survives a reset of the run.
+	// PerShard is set for a singleton or a queue that survives a reset of the run.
 	PerShard bool
 	// External is set for a signal the host may inject.
 	External bool
@@ -141,6 +143,22 @@ type SchemaEntry struct {
 	About func(ptr unsafe.Pointer) Entity
 	// To, when set, returns the identity an event at ptr is addressed to.
 	To func(ptr unsafe.Pointer) Identity
+
+	// plan compares and hashes values of Type.
+	plan *typePlan
+}
+
+// Same reports whether the values at a and b, both of type e.Type, are the same value. It goes by
+// the rule the shard uses to decide whether a row changed and what the digest covers: field by
+// field and bit for bit, except that every NaN is one value, and a List or a Map by what it holds
+// and not by how it is stored. It lets an encoder or a test compare two values of a registered
+// type without knowing the type. It allocates nothing.
+func (e *SchemaEntry) Same(a, b unsafe.Pointer) bool {
+	if e.plan == nil {
+		panic("cardinal: SchemaEntry.Same on an entry no shard registered")
+	}
+
+	return e.plan.equal(a, b)
 }
 
 // applyOptions folds opts into entry, rejecting any option that does not apply to entry.Kind.
@@ -186,7 +204,7 @@ func applyFlag(entry *SchemaEntry, flag flagOption) bool {
 	switch flag {
 	case PerShard:
 		entry.PerShard = true
-		return entry.Kind == KindSingleton
+		return entry.Kind == KindSingleton || entry.Kind == KindQueue
 	case External:
 		entry.External = true
 		return entry.Kind == KindSignal

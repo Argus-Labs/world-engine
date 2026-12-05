@@ -15,7 +15,8 @@ type undoKind uint8
 const (
 	undoImage       undoKind = iota // a row was about to be written: restore its image
 	undoInsert                      // a row was appended
-	undoTombstone                   // a row was deleted
+	undoTombstone                   // a row was deleted for the first time this tick
+	undoRetomb                      // a row deleted and set again earlier this tick was deleted again
 	undoUntombstone                 // a deleted row was set again
 	undoUrgent                      // a row was marked urgent
 	undoSpawn                       // an entity was spawned
@@ -52,8 +53,15 @@ type txState struct {
 	// imaged lists the tables whose image stack is not empty.
 	imaged []uint16
 
-	// deadWrites counts Set calls dropped because the entity was not alive.
-	deadWrites uint64
+	// reset is set once a system has requested a reset of the run this tick; resetMark is its
+	// value when the open savepoint started.
+	reset, resetMark bool
+
+	// deadWrites counts Set and SpawnChild calls dropped because the entity was not alive. It is a
+	// diagnostic, not state, but it follows state back: deadMark is its value when the open
+	// savepoint started and dead0 its value when the tick started, so a rejected command and an
+	// aborted tick leave no count behind either.
+	deadWrites, deadMark, dead0 uint64
 }
 
 func (tx *txState) logUndo(kind undoKind, owner uint16, at uint32) {
@@ -78,6 +86,13 @@ func (s *Shard) openSavepoint(ctx *systemCtx) {
 	for i, out := range ctx.outs {
 		ctx.marks[i] = out.mark()
 	}
+
+	for i, q := range ctx.drains {
+		ctx.drainMarks[i] = q.cursor()
+	}
+
+	tx.resetMark = tx.reset
+	tx.deadMark = tx.deadWrites
 }
 
 // rollbackSavepoint undoes everything since openSavepoint, newest first.
@@ -86,7 +101,7 @@ func (s *Shard) rollbackSavepoint(ctx *systemCtx) {
 
 	for _, entry := range slices.Backward(tx.log) {
 		switch entry.kind {
-		case undoImage, undoInsert, undoTombstone, undoUntombstone, undoUrgent:
+		case undoImage, undoInsert, undoTombstone, undoRetomb, undoUntombstone, undoUrgent:
 			s.tables[entry.owner].undo(entry.kind, int32(entry.at)) //nolint:gosec // G115: a dense index.
 		case undoSpawn:
 			s.ents.undoSpawn(entry.at)
@@ -103,6 +118,13 @@ func (s *Shard) rollbackSavepoint(ctx *systemCtx) {
 	for i, out := range ctx.outs {
 		out.truncate(ctx.marks[i])
 	}
+
+	for i, q := range ctx.drains {
+		q.setCursor(ctx.drainMarks[i])
+	}
+
+	tx.reset = tx.resetMark
+	tx.deadWrites = tx.deadMark
 
 	s.closeSavepoint(ctx)
 }

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
 )
 
@@ -254,6 +256,57 @@ func BenchmarkTableMut(b *testing.B) {
 			}
 		}
 	})
+}
+
+// benchPos is a component of floats. Every NaN is one value, so its rows are compared and hashed
+// float by float and not as a run of bytes: the cost BenchmarkTableMut's integer component does
+// not show.
+type benchPos struct{ X, Y float32 }
+
+type benchMoveSys struct {
+	Targets []cardinal.Entity
+	Pos     cardinal.Write[benchPos]
+}
+
+func (s benchMoveSys) Run(tick cardinal.Tick) {
+	x := float32(tick.Number % 1024)
+
+	for _, e := range s.Targets {
+		if p := s.Pos.Mut(e); p != nil {
+			p.Y = p.X
+			p.X = x
+		}
+	}
+}
+
+// BenchmarkTableMutFloats is BenchmarkTableMut's Cardinal case on a component that holds floats:
+// 200 rows changed through Mut every tick, with the commit that compares and hashes them.
+func BenchmarkTableMutFloats(b *testing.B) {
+	entities := make([]cardinal.Entity, rampageMobScale)
+
+	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("bench",
+		cardinal.Component[benchPos](cardinal.Public),
+		cardinal.System(benchMoveSys{Targets: entities}),
+	))
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	for i := range entities {
+		entities[i], err = shard.Spawn("world", benchPos{X: float32(i)})
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for range b.N {
+		if _, tickErr := shard.Tick(cardinal.TickInput{}); tickErr != nil {
+			b.Fatal(tickErr)
+		}
+	}
 }
 
 // BenchmarkTableSet compares Write[T].Set (in-place update) across 200 entities against plain Go map and slice.
@@ -804,6 +857,230 @@ func BenchmarkCommandSavepointScaling(b *testing.B) {
 				}
 
 				runCmdBench(b, shard, inputs, true)
+			})
+		}
+	}
+}
+
+// benchEffect is a row on an entity that belongs to another: a DoT on a monster.
+type benchEffect struct {
+	Target cardinal.Entity
+	Power  int64
+}
+
+// benchVictim marks the one entity each tick tears down.
+type benchVictim struct{ Round uint64 }
+
+type benchTally struct{ Power int64 }
+
+// benchCleanup tears down last tick's victim with the effects on it, then sets up the next one
+// with Children effects. With Scan set it finds the effects the way a system without relations
+// has to: by reading the whole table. Otherwise it reads the victim's children and lets the
+// destroy cascade.
+type benchCleanup struct {
+	Children int
+	Scan     bool
+
+	Victims cardinal.Write[benchVictim]
+	Effects cardinal.Write[benchEffect]
+	Tally   cardinal.WriteSingleton[benchTally]
+	World   cardinal.Entities
+}
+
+func (s benchCleanup) Run(tick cardinal.Tick) {
+	tally := s.Tally.Mut()
+
+	for victim := range s.Victims.All() {
+		if s.Scan {
+			for e, effect := range s.Effects.All() {
+				if effect.Target == victim {
+					tally.Power += effect.Power
+
+					s.World.Destroy(e)
+				}
+			}
+		} else {
+			for _, effect := range s.Effects.Of(victim) {
+				tally.Power += effect.Power
+			}
+		}
+
+		s.World.Destroy(victim)
+	}
+
+	victim := s.World.Spawn("world")
+	s.Victims.Set(victim, benchVictim{Round: uint64(tick.Number)})
+
+	for range s.Children {
+		if s.Scan {
+			s.Effects.Set(s.World.Spawn("world"), benchEffect{Target: victim, Power: 1})
+		} else {
+			s.Effects.Set(s.World.SpawnChild(victim), benchEffect{Target: victim, Power: 1})
+		}
+	}
+}
+
+// BenchmarkSubtreeCleanup times one tick that tears down an entity with its child effects and
+// builds the next one, in a shard whose effect table also holds the effects of bystanders: 1e3 or
+// 1e5 of them. With relations the cost follows the number of children and does not move with the
+// size of the table. The scan variant is the same work done by filtering the table, which is what
+// Rampage's EnemyCleanupSystem did before the port.
+//
+// The op includes spawning the next victim and its children, and the commit that removes the rows
+// and frees the slots, so it is an upper bound on the cleanup itself.
+func BenchmarkSubtreeCleanup(b *testing.B) {
+	run := func(b *testing.B, bystanders, children int, scan bool) {
+		b.Helper()
+
+		shard, err := cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("bench",
+			cardinal.Component[benchVictim](),
+			cardinal.Component[benchEffect](),
+			cardinal.Singleton[benchTally](),
+			cardinal.System(benchCleanup{Children: children, Scan: scan}),
+		))
+		require.NoError(b, err)
+
+		for i := range bystanders / 2 {
+			owner, spawnErr := shard.Spawn("world")
+			require.NoError(b, spawnErr)
+
+			for range 2 {
+				_, spawnErr = shard.SpawnChild(owner, benchEffect{Target: owner, Power: int64(i)})
+				require.NoError(b, spawnErr)
+			}
+		}
+
+		// Let the buffers and the free list reach their steady size.
+		for range 4 {
+			_, err = shard.Tick(cardinal.TickInput{})
+			require.NoError(b, err)
+		}
+
+		b.ReportAllocs()
+
+		for b.Loop() {
+			if _, tickErr := shard.Tick(cardinal.TickInput{}); tickErr != nil {
+				b.Fatal(tickErr)
+			}
+		}
+
+		b.StopTimer()
+
+		tally, _ := cardinal.GetSingleton[benchTally](shard)
+		require.Equal(b, int64(children)*int64(shard.TickNum()-1), tally.Power, "every effect of every victim was read")
+	}
+
+	for _, bystanders := range []int{1_000, 100_000} {
+		for _, children := range []int{0, 10, 100, 1_000} {
+			b.Run(fmt.Sprintf("relations/table=%d/children=%d", bystanders, children), func(b *testing.B) {
+				run(b, bystanders, children, false)
+			})
+		}
+
+		b.Run(fmt.Sprintf("scan/table=%d/children=10", bystanders), func(b *testing.B) {
+			run(b, bystanders, 10, true)
+		})
+	}
+}
+
+// benchOfSys reads the effects on Parents through Of, or by scanning the table.
+type benchOfSys struct {
+	Parents []cardinal.Entity
+	Scan    bool
+
+	Effects cardinal.Read[benchEffect]
+	Tally   cardinal.WriteSingleton[benchTally]
+}
+
+func (s benchOfSys) Run(cardinal.Tick) {
+	sum := int64(0)
+
+	for _, parent := range s.Parents {
+		if s.Scan {
+			for _, effect := range s.Effects.All() {
+				if effect.Target == parent {
+					sum += effect.Power
+				}
+			}
+
+			continue
+		}
+
+		for _, effect := range s.Effects.Of(parent) {
+			sum += effect.Power
+		}
+	}
+
+	s.Tally.Mut().Power = sum
+}
+
+// BenchmarkReadOf times reading the rows on one parent's children, through Of and by scanning,
+// in tables of two sizes. The parent has eight children with a row each. ns/op is per parent.
+func BenchmarkReadOf(b *testing.B) {
+	const parentsPerTick = 64
+
+	for _, rows := range []int{1_000, 100_000} {
+		for _, scan := range []bool{false, true} {
+			name := "of"
+			if scan {
+				name = "scan"
+			}
+
+			b.Run(fmt.Sprintf("%s/table=%d", name, rows), func(b *testing.B) {
+				// The system is bound when the shard is built, so the parents it reads are spawned
+				// first, in a shard of the same shape: entity IDs are the same in both.
+				var parents []cardinal.Entity
+
+				build := func() *cardinal.Shard {
+					shard, err := cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("bench",
+						cardinal.Component[benchEffect](),
+						cardinal.Singleton[benchTally](),
+						cardinal.System(benchOfSys{Parents: parents, Scan: scan}),
+					))
+					require.NoError(b, err)
+
+					var all []cardinal.Entity
+
+					for i := range rows / 8 {
+						parent, spawnErr := shard.Spawn("world")
+						require.NoError(b, spawnErr)
+
+						all = append(all, parent)
+
+						for range 8 {
+							_, spawnErr = shard.SpawnChild(parent, benchEffect{Target: parent, Power: int64(i)})
+							require.NoError(b, spawnErr)
+						}
+					}
+
+					// Parents spread over the whole table.
+					picked := make([]cardinal.Entity, parentsPerTick)
+					for i := range picked {
+						picked[i] = all[(i*7919)%len(all)]
+					}
+
+					parents = picked
+
+					return shard
+				}
+
+				build()
+
+				shard := build()
+
+				b.ReportAllocs()
+
+				ticks := 0
+
+				for b.Loop() {
+					if _, err := shard.Tick(cardinal.TickInput{}); err != nil {
+						b.Fatal(err)
+					}
+
+					ticks++
+				}
+
+				b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(ticks*parentsPerTick), "ns/parent")
 			})
 		}
 	}

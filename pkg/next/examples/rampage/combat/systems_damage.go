@@ -90,7 +90,7 @@ type DamageProcessingSystem struct {
 	LastHits      cardinal.Write[LastHit]
 	MobAbilities  cardinal.Write[MobAbilityState]
 	Delayed       cardinal.WriteSingleton[DelayedQueue]
-	HealthIntents cardinal.WriteSingleton[HealthIntents]
+	HealthIntents cardinal.Push[HealthIntent]
 
 	Positions    cardinal.Read[Position]
 	Enemies      cardinal.Read[EnemyTag]
@@ -334,8 +334,7 @@ func (s DamageProcessingSystem) applyToPlayer(t cardinal.Tick, evt ApplyDamageSi
 
 	s.noteDownCause(evt)
 
-	intents := s.HealthIntents.Mut()
-	intents.Items.Append(HealthIntent{Player: evt.Target, DeltaHP: -effective})
+	s.HealthIntents.Push(HealthIntent{Player: evt.Target, DeltaHP: -effective})
 
 	s.emitDamageApplied(t.Number, evt, effective, EntityTypePlayer, hpBefore)
 	s.emitProjResolved(evt, EntityTypePlayer, hpBefore, 0, false, DefaultPierceValue)
@@ -347,8 +346,7 @@ func (s DamageProcessingSystem) applyHealToPlayer(tick cardinal.TickNum, evt App
 		return
 	}
 
-	intents := s.HealthIntents.Mut()
-	intents.Items.Append(HealthIntent{Player: evt.Target, DeltaHP: -heal})
+	s.HealthIntents.Push(HealthIntent{Player: evt.Target, DeltaHP: -heal})
 	s.emitDamageApplied(tick, evt, heal, EntityTypePlayer, 0)
 }
 
@@ -745,13 +743,14 @@ func clampHP(hp, maxHP int) int {
 	return hp
 }
 
-// PlayerHealthSystem drains queued HealthIntents (pausing while GamePhase.Paused is true),
-// updates player HP, and transitions players to DownedState at 0 HP instead of destroying them.
+// PlayerHealthSystem drains the queue of HealthIntents, updates player HP, and transitions players
+// to DownedState at 0 HP instead of destroying them. While GamePhase.Paused is true it takes
+// nothing, and the intents wait in the queue, in order.
 type PlayerHealthSystem struct {
 	BleedoutDurations []float64 // indexed by ConsecutiveDownedCount-1
 
 	Phase      cardinal.ReadSingleton[GamePhase]
-	Intents    cardinal.WriteSingleton[HealthIntents]
+	Intents    cardinal.Drain[HealthIntent]
 	Health     cardinal.Write[Health]
 	Downed     cardinal.Write[DownedState]
 	Metrics    cardinal.Write[Metric]
@@ -771,16 +770,7 @@ func (s PlayerHealthSystem) Run(t cardinal.Tick) {
 		return
 	}
 
-	cur := s.Intents.Get()
-	if cur.Items.Len() == 0 {
-		return
-	}
-
-	intents := cur.Items
-
-	s.Intents.Set(HealthIntents{})
-
-	for intent := range intents.Values() {
+	for intent := range s.Intents.All() {
 		s.applyIntent(t.Number, intent)
 	}
 }
