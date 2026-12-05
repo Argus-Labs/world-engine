@@ -66,6 +66,8 @@ message AoEZone {
 
 // The signal combat.ApplyDamageSignal, type ID 7.
 message ApplyDamageSignal {
+  reserved 22;
+
   fixed64 Target = 1;
   fixed64 Caster = 2;
   float Damage = 3;
@@ -87,7 +89,6 @@ message ApplyDamageSignal {
   fixed64 Projectile = 19;
   bool UseProjBudget = 20;
   bool OverkillEnabled = 21;
-  bool ManualAttack = 22;
 }
 
 // The command combat.AttackPlayerCommand, type ID 8.
@@ -288,6 +289,7 @@ message ExecuteHookSignal {
 message GamePhase {
   bool Paused = 1;
   bool TowerMode = 2;
+  bool ManualCombat = 3;
 }
 
 // The component combat.Health, type ID 29.
@@ -317,10 +319,11 @@ message HealthUpdate {
 
 // The struct combat.HookContext.
 message HookContext {
+  reserved 4;
+
   fixed64 Caster = 1;
   fixed64 Target = 2;
   Position CasterPos = 3;
-  Position TargetPos = 4;
   string AbilityID = 5;
   AbilityKit Kit = 6;
   bool HasKit = 7;
@@ -343,6 +346,7 @@ message HookContext {
   sint64 HitsOnTarget = 24;
   sint64 UniqueTargets = 25;
   sint64 StackCount = 26;
+  TargetPoint TargetPos = 27;
 }
 
 // The struct combat.HookSpec.
@@ -385,6 +389,8 @@ message HookSpec {
   sint64 SlowStepSize = 36;
   float BlastDamageOnDetonate = 37;
   repeated string Tags = 38;
+  string LaunchVFXID = 39;
+  string SourceAbilityID = 40;
 }
 
 // The command combat.InflictStatusEffectCommand, type ID 32.
@@ -426,6 +432,13 @@ message MeleeContactSignal {
   Position Origin = 4;
   double Reach = 5;
   AbilityKit Kit = 6;
+  Vec2 Direction = 7;
+  string Pattern = 8;
+  double ArcDegrees = 9;
+  double Radius = 10;
+  double From = 11;
+  double To = 12;
+  uint32 SourceKind = 13;
 }
 
 // The component combat.MeleeHistory, type ID 37.
@@ -433,6 +446,8 @@ message MeleeHistory {
   uint32 Sequence = 1;
   uint32 Index = 2;
   repeated fixed64 Targets = 3;
+  bool HasTip = 4;
+  Vec2 Tip = 5;
 }
 
 // The component combat.Metric, type ID 38.
@@ -481,7 +496,7 @@ message PlayerWildcards {
   float DamageMultiplier = 1;
   float DoTDamageMultiplier = 2;
   float ProjectileDamageMultiplier = 3;
-  float MeleeDamageMultiplier = 4;
+  float ArcDamageMultiplier = 4;
   float AoEDamageMultiplier = 5;
   float NonCritDamageMultiplier = 6;
   float CritDamageBonus = 7;
@@ -597,6 +612,13 @@ message Stunned {
   string EffectID = 2;
 }
 
+// The struct combat.TargetPoint.
+message TargetPoint {
+  float X = 1;
+  float Y = 2;
+  float Altitude = 3;
+}
+
 // The event combat.VFXSpawned, type ID 55.
 message VFXSpawned {
   string VFXID = 1;
@@ -604,6 +626,12 @@ message VFXSpawned {
   fixed64 Target = 3;
   Position Pos = 4;
   string Tag = 5;
+}
+
+// The struct combat.Vec2.
+message Vec2 {
+  double X = 1;
+  double Y = 2;
 }
 
 // The component combat.Velocity, type ID 56.

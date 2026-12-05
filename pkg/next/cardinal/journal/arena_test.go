@@ -36,6 +36,9 @@ type SpawnMob struct {
 	Y     float64
 }
 
+// arenaSwingReach is the reach of a melee swing: wider than the arena.
+const arenaSwingReach = 1e6
+
 // Overlap is what the physics query of this tick's melee swing answers.
 type Overlap struct {
 	Hits cardinal.List[cardinal.Entity]
@@ -88,6 +91,7 @@ func (p *arenaPhysics) WallBlocksLOS(_, _, _, _ float64) bool            { retur
 type Kickoff struct {
 	Entities  cardinal.Entities
 	Flags     cardinal.WriteSingleton[combat.DebugFlags]
+	Phase     cardinal.WriteSingleton[combat.GamePhase]
 	Tags      cardinal.Write[combat.PlayerTag]
 	Health    cardinal.Write[combat.Health]
 	Positions cardinal.Write[combat.Position]
@@ -105,6 +109,8 @@ type Kickoff struct {
 // Run implements the Init system.
 func (s Kickoff) Run(cardinal.Tick) {
 	s.Flags.Set(combat.DebugFlags{EnableDebugCommands: true})
+	// Melee swings resolve only in a Combat Dungeon.
+	s.Phase.Set(combat.GamePhase{ManualCombat: true})
 
 	kit := arenaKit()
 
@@ -478,8 +484,11 @@ func (s *arenaScript) inputs(tb testing.TB, a *arena) []cardinal.Input {
 
 	if s.r.IntN(3) == 0 {
 		host(Overlap{Hits: cardinal.ListOf(pick(s.r, mobs), pick(s.r, mobs))})
+		// A full circle wide enough to hold the arena: whatever the overlap answers is in reach.
 		host(combat.MeleeContactSignal{
-			Owner: pick(s.r, players), Sequence: s.r.Uint32N(1000), Reach: 5, Kit: s.kit,
+			Owner: pick(s.r, players), Sequence: s.r.Uint32N(1000), Reach: arenaSwingReach, Kit: s.kit,
+			Direction: combat.Vec2{X: 1}, Pattern: combat.MeleePatternArc, ArcDegrees: 360,
+			SourceKind: combat.SourceKindArc,
 		})
 	}
 

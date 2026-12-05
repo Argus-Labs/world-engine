@@ -7,15 +7,22 @@ import (
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
 )
 
-// SourceKind classifies how a damage event was delivered for wildcard matching.
+// SourceKind labels how a hit was delivered, for the wildcard multipliers scoped to a delivery and
+// for a hook's onlyDamageKind gate. A DoT tick carries none: damage over time is its own axis.
 type SourceKind uint8
 
-// Delivery source kinds matching Rampage's abilityevent.SourceKind.
+// Delivery kinds of Rampage's abilityevent.SourceKind (internal/abilities/events/hook_types.go:28).
+// A melee swing has no kind of its own: its hits carry the kind of the move, an arc for a sword and
+// a direct hit for a spear's jab. A kind keeps its number, which goes on the wire: 2 was a melee
+// kind, which Rampage does not have, and is not used again.
 const (
-	SourceKindUnknown SourceKind = iota
-	SourceKindProjectile
-	SourceKindMelee
-	SourceKindAoE
+	SourceKindUnknown    SourceKind = 0
+	SourceKindProjectile SourceKind = 1
+	SourceKindAoE        SourceKind = 3
+	SourceKindArc        SourceKind = 4
+	SourceKindDirect     SourceKind = 5 // dealt straight from a cast, with no delivery entity
+	SourceKindOrb        SourceKind = 6
+	SourceKindLaser      SourceKind = 7
 )
 
 // TriggerType classifies what event initiated a hook.
@@ -372,11 +379,21 @@ type HookSpec struct {
 	OnlyTriggerType    TriggerType
 	OnlyAoETag         string
 	AoEZone            string // "core", "rim", or ""
-	OnlyDamageKind     string // "dot", "projectile", "melee", "aoe", or ""
+	OnlyDamageKind     string // "dot", or a delivery kind ("projectile", "aoe", "arc", ...), or ""
 	HitsOnTarget       int
 	MinUniqueTargets   int
 	ExcludeMobPrefix   string
 	PreExecuteDelaySec float32
+
+	// LaunchVFXID names the effect a spawn-AoE hook plays when it is launched (Rampage's
+	// launchVfxId). The executor does not delay such a hook: the AoE system plays the launch at
+	// once and lands the blast after the delay itself.
+	LaunchVFXID string
+
+	// SourceAbilityID names the ability an apply-damage hook's damage is attributed to when that is
+	// not the hook's own: the moves of a manual weapon name the weapon (Rampage's sourceAbilityId).
+	// Empty means the hook's own ability.
+	SourceAbilityID string
 
 	// Damage / DoT / Buff / Stun / Stack / Rend parameters.
 	TargetSelf            bool // true = self-targeted; false = ctx.Target (fallback ctx.Caster)
@@ -570,21 +587,41 @@ func clampFloat64(v, lo, hi float64) float64 {
 	return v
 }
 
-// MeleeHistory tracks which targets a player's current melee swing already hit (deduplication).
+// MeleeHistory is what a player's current melee swing has done so far: the targets it has hit, each
+// of which it hits once, and where a thrust's tip stood at the end of the swing's last contact, so
+// that the next contact sweeps on from there.
 type MeleeHistory struct {
 	Sequence uint32
 	Index    uint32
 	Targets  cardinal.List[cardinal.Entity]
+	HasTip   bool
+	Tip      Vec2
 }
 
 // --- Singletons (persistent state surviving ticks and pauses) ---
+
+// TargetPoint is the place a hook is aimed at. Rampage's hook context holds it as three float32
+// coordinates, narrowed from the float64 position of the entity or of the death (TargetX, TargetY
+// and TargetZ, internal/abilities/events/hook_types.go:137), and the port holds the same bits: the
+// place leaves combat with the hook, to whatever spawns a blast or a projectile there.
+type TargetPoint struct {
+	X        float32
+	Y        float32 // ground-plane Z in Rampage's 3D world
+	Altitude float32
+}
+
+// TargetPointOf narrows a position to the place a hook context holds: each coordinate rounded to
+// float32, as Rampage's emitters convert an entity's position.
+func TargetPointOf(pos Position) TargetPoint {
+	return TargetPoint{X: float32(pos.X), Y: float32(pos.Y), Altitude: float32(pos.Altitude)}
+}
 
 // HookContext carries runtime context through the hook execution pipeline.
 type HookContext struct {
 	Caster          cardinal.Entity
 	Target          cardinal.Entity
 	CasterPos       Position
-	TargetPos       Position
+	TargetPos       TargetPoint
 	AbilityID       string
 	Kit             AbilityKit
 	HasKit          bool
@@ -688,7 +725,6 @@ type ApplyDamageSignal struct {
 	Projectile      cardinal.Entity
 	UseProjBudget   bool
 	OverkillEnabled bool
-	ManualAttack    bool
 }
 
 // RemoveDoTSignal asks DotRemovalSystem to tear down a DoT entity.
@@ -757,14 +793,40 @@ type HealthUpdateRequestSignal struct {
 	Reason        string
 }
 
-// MeleeContactSignal triggers MeleeContactSystem for a player's melee strike sweep.
+// Melee move patterns: the shape a move's contact sweeps (Rampage's combatmove Shape.Pattern).
+const (
+	// MeleePatternArc is a sector of ArcDegrees about the swing's direction, out to Reach.
+	MeleePatternArc = "arc"
+	// MeleePatternThrust is the path of a tip of Radius along the swing's direction.
+	MeleePatternThrust = "thrust"
+)
+
+// MeleeContactSignal is one contact interval of a player's melee swing: where the player stands,
+// where the swing points, the move's shape and the part of the move the interval covers.
+// MeleeContactSystem resolves it into hits (Rampage's combatmove Contact,
+// internal/combatmove/events/intent.go:22).
 type MeleeContactSignal struct {
 	Owner    cardinal.Entity
 	Sequence uint32
 	Index    uint32
 	Origin   Position
 	Reach    float64
-	Kit      AbilityKit
+	// Kit is the ability the swing is bound to. A contact with no ability resolves nothing.
+	Kit AbilityKit
+
+	// Direction is the unit vector the swing points along, on the ground plane.
+	Direction Vec2
+	// Pattern, with Reach, ArcDegrees and Radius, is the move's shape. A pattern that is neither an
+	// arc nor a thrust touches nothing.
+	Pattern    string
+	ArcDegrees float64
+	Radius     float64
+	// From and To are the two ends of the interval as fractions of Reach along Direction: a
+	// thrust's tip travels from one to the other. An arc does not read them.
+	From float64
+	To   float64
+	// SourceKind is the move's delivery kind, which the swing's hits carry.
+	SourceKind SourceKind
 }
 
 // --- Commands (Client -> Shard) ---

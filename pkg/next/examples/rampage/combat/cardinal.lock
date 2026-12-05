@@ -2,7 +2,7 @@
 # number of every field. Neither is ever reused. `world gen` writes this file: commit it and
 # review its diffs, but do not edit it by hand.
 version 1
-epoch 1
+epoch 2
 
 event combat.AbilityCooldownReduced = 1 {
   Owner entity = 1
@@ -76,7 +76,7 @@ signal combat.ApplyDamageSignal = 7 {
   Projectile entity = 19
   UseProjBudget bool = 20
   OverkillEnabled bool = 21
-  ManualAttack bool = 22
+  reserved 22 ManualAttack
 }
 
 command combat.AttackPlayerCommand = 8 {
@@ -251,6 +251,7 @@ signal combat.ExecuteHookSignal = 27 {
 singleton combat.GamePhase = 28 {
   Paused bool = 1
   TowerMode bool = 2
+  ManualCombat bool = 3
 }
 
 component combat.Health = 29 {
@@ -279,7 +280,7 @@ struct combat.HookContext {
   Caster entity = 1
   Target entity = 2
   CasterPos combat.Position = 3
-  TargetPos combat.Position = 4
+  reserved 4 TargetPos
   AbilityID string = 5
   Kit combat.AbilityKit = 6
   HasKit bool = 7
@@ -302,6 +303,7 @@ struct combat.HookContext {
   HitsOnTarget sint64 = 24
   UniqueTargets sint64 = 25
   StackCount sint64 = 26
+  TargetPos combat.TargetPoint = 27
 }
 
 struct combat.HookSpec {
@@ -343,6 +345,8 @@ struct combat.HookSpec {
   SlowStepSize sint64 = 36
   BlastDamageOnDetonate float = 37
   Tags list<string> = 38
+  LaunchVFXID string = 39
+  SourceAbilityID string = 40
 }
 
 command combat.InflictStatusEffectCommand = 32 {
@@ -379,12 +383,21 @@ signal combat.MeleeContactSignal = 36 {
   Origin combat.Position = 4
   Reach double = 5
   Kit combat.AbilityKit = 6
+  Direction combat.Vec2 = 7
+  Pattern string = 8
+  ArcDegrees double = 9
+  Radius double = 10
+  From double = 11
+  To double = 12
+  SourceKind uint32 = 13
 }
 
 component combat.MeleeHistory = 37 {
   Sequence uint32 = 1
   Index uint32 = 2
   Targets list<entity> = 3
+  HasTip bool = 4
+  Tip combat.Vec2 = 5
 }
 
 component combat.Metric = 38 {
@@ -427,7 +440,7 @@ component combat.PlayerWildcards = 43 {
   DamageMultiplier float = 1
   DoTDamageMultiplier float = 2
   ProjectileDamageMultiplier float = 3
-  MeleeDamageMultiplier float = 4
+  ArcDamageMultiplier float = 4
   AoEDamageMultiplier float = 5
   NonCritDamageMultiplier float = 6
   CritDamageBonus float = 7
@@ -530,12 +543,23 @@ component combat.Stunned = 54 {
   EffectID string = 2
 }
 
+struct combat.TargetPoint {
+  X float = 1
+  Y float = 2
+  Altitude float = 3
+}
+
 event combat.VFXSpawned = 55 {
   VFXID string = 1
   Source entity = 2
   Target entity = 3
   Pos combat.Position = 4
   Tag string = 5
+}
+
+struct combat.Vec2 {
+  X double = 1
+  Y double = 2
 }
 
 component combat.Velocity = 56 {

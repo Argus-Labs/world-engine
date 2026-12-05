@@ -214,20 +214,29 @@ func (o *oracle) feedContacts(s *sends) {
 	}
 }
 
-// sigMeleeContact is the port's signal for one swing interval. Rampage's interval names the
-// ability by ID and its melee system finds the owner's instance of it; the port's signal carries
-// the kit. An interval whose owner holds no such instance carries an empty kit, as Rampage's
-// system resolves no contact for it.
+// sigMeleeContact is the port's signal for one swing interval: the interval's place, direction and
+// two ends, and the shape and delivery kind of its move, field for field. Rampage's interval names
+// the ability by ID and its melee system finds the owner's instance of it; the port's signal
+// carries the kit. An interval whose owner holds no such instance carries an empty kit, as
+// Rampage's system resolves no contact for it.
 func (o *oracle) sigMeleeContact(c rv) combat.MeleeContactSignal {
 	move := c.get("Move")
+	shape := move.get("Shape")
 	owner := c.get("Owner").u32()
 
 	sig := combat.MeleeContactSignal{
-		Owner:    o.ref(owner),
-		Sequence: c.get("Sequence").u32(),
-		Index:    c.get("Index").u32(),
-		Origin:   combat.Position{X: c.get("X").f64(), Y: c.get("Z").f64()},
-		Reach:    move.get("Shape").get("Reach").f64(),
+		Owner:      o.ref(owner),
+		Sequence:   c.get("Sequence").u32(),
+		Index:      c.get("Index").u32(),
+		Origin:     combat.Position{X: c.get("X").f64(), Y: c.get("Z").f64()},
+		Direction:  combat.Vec2{X: c.get("DirectionX").f64(), Y: c.get("DirectionZ").f64()},
+		Pattern:    shape.get("Pattern").str(),
+		Reach:      shape.get("Reach").f64(),
+		ArcDegrees: shape.get("ArcDegrees").f64(),
+		Radius:     shape.get("Radius").f64(),
+		From:       c.get("From").f64(),
+		To:         c.get("To").f64(),
+		SourceKind: sourceKind(move.get("SourceKind")),
 	}
 
 	for _, m := range o.sortedLive() {
@@ -254,7 +263,7 @@ func (o *oracle) historyOf(owner uint32) (rv, bool) {
 }
 
 // rowMeleeHistory: Rampage keeps a swing's history on an entity of its own that names the player;
-// the port keeps it as a row of the player.
+// the port keeps it as a row of the player. The tip is where a thrust's last contact ended.
 func rowMeleeHistory(o *oracle, m *modelEnt) (combat.MeleeHistory, bool) {
 	if _, player := m.comps["playertag"]; !player {
 		return combat.MeleeHistory{}, false
@@ -274,6 +283,8 @@ func rowMeleeHistory(o *oracle, m *modelEnt) (combat.MeleeHistory, bool) {
 		Sequence: h.get("Sequence").u32(),
 		Index:    h.get("Index").u32(),
 		Targets:  cardinal.ListOf(targets...),
+		HasTip:   h.get("HasTip").boolean(),
+		Tip:      combat.Vec2{X: h.get("TipX").f64(), Y: h.get("TipZ").f64()},
 	}, true
 }
 
