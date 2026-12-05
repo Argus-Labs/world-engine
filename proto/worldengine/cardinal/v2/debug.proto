@@ -1,0 +1,306 @@
+syntax = "proto3";
+
+// The Cardinal v2 debug service: stop a shard's tick loop at a tick boundary, step it, and read
+// its whole state. It is for development tools (the world CLI's debugger, MCP tools) and is
+// mounted only when the shard runs with CARDINAL_DEBUG=true. It is not authenticated.
+//
+// It keeps the shape of worldengine.cardinal.v1.DebugService: the same RPC names, tick_height in
+// the same places, and the same error codes ("failed precondition" from Pause on a paused shard,
+// and from Resume, Step and Reset on a running one).
+//
+// Compatibility: this file is append-only.
+package worldengine.cardinal.v2;
+
+option csharp_namespace = "WorldEngine.Proto.Cardinal.V2";
+option go_package = "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2;cardinalv2";
+
+// DebugService controls and inspects a running shard.
+service DebugService {
+  // Introspect describes the shard: its wire schema, its registered types and its schedule.
+  rpc Introspect(IntrospectRequest) returns (IntrospectResponse);
+
+  // Pause stops the tick loop at the next tick boundary. Sessions stay open and new ones are
+  // still accepted; they receive no frames until the shard steps or resumes.
+  rpc Pause(PauseRequest) returns (PauseResponse);
+
+  // Resume starts the tick loop again.
+  rpc Resume(ResumeRequest) returns (ResumeResponse);
+
+  // Step runs ticks on a paused shard and leaves it paused.
+  rpc Step(StepRequest) returns (StepResponse);
+
+  // Reset ends the run the shard is hosting, as a system calling Reset.Request would: the next
+  // tick wipes the run's state and the one after it runs the Init systems. It needs a paused
+  // shard, and a shard whose manifest includes the host's debug module; otherwise it fails with
+  // "unimplemented".
+  rpc Reset(ResetRequest) returns (ResetResponse);
+
+  // GetState returns the shard's state at a tick boundary.
+  rpc GetState(GetStateRequest) returns (GetStateResponse);
+}
+
+// IntrospectRequest is the request of Introspect.
+message IntrospectRequest {}
+
+// IntrospectResponse describes a shard.
+message IntrospectResponse {
+  // The shard's fixed tick rate, in ticks per second.
+  uint32 tick_rate = 1;
+
+  // The protocol epoch and schema hash of the shard's cardinal.lock.
+  uint32 protocol_epoch = 2;
+  bytes schema_hash = 3;
+
+  // The text of the shard's cardinal.lock: every registered type with its type ID and every
+  // field with its number and type. A tool derives the wire schema from it, and with that can
+  // decode any payload this service returns and encode a command from JSON.
+  string lock = 4;
+
+  // The registered types, in ascending type-ID order.
+  repeated DebugType types = 5;
+
+  // The stages the shard declares, in run order. Empty for a shard without stages.
+  repeated string stages = 6;
+
+  // The Init systems, in run order.
+  repeated DebugSystem init_systems = 7;
+
+  // The systems, in run order.
+  repeated DebugSystem systems = 8;
+
+  // The stream epoch the shard's sessions are told.
+  uint64 stream_epoch = 9;
+}
+
+// DebugType is one registered type.
+message DebugType {
+  // The type ID, from cardinal.lock.
+  uint32 type_id = 1;
+
+  // The wire name, "<module>.<TypeName>".
+  string name = 2;
+
+  // The kind: "component", "singleton", "signal", "queue", "command", "event" or "outbox".
+  string kind = 3;
+
+  // For a component or singleton: "private", "public" or "owner". Empty otherwise.
+  string visibility = 4;
+
+  // For a component: the replication interval in ticks, when it is above 1.
+  uint32 sync_every = 5;
+
+  // For a command or an external signal: the sender kinds accepted, any of "players", "shards"
+  // and "host".
+  repeated string senders = 6;
+
+  // Set for a signal the host may inject.
+  bool external = 7;
+
+  // Set for a singleton, queue or outbox that survives a reset of the run.
+  bool per_shard = 8;
+}
+
+// DebugSystem is one system of the schedule, with everything it reads and writes as wire names.
+message DebugSystem {
+  // The system's name, "<module>.<TypeName>".
+  string name = 1;
+  string module = 2;
+
+  // The stage the system runs in. Empty for a shard without stages.
+  string stage = 3;
+
+  // The component tables and singletons the system reads and writes.
+  repeated string reads = 4;
+  repeated string writes = 5;
+
+  // The signals it sends and receives.
+  repeated string sends = 6;
+  repeated string receives = 7;
+
+  // The commands it handles and the events it emits.
+  repeated string commands = 8;
+  repeated string emits = 9;
+
+  // The queues it pushes to and drains.
+  repeated string pushes = 10;
+  repeated string drains = 11;
+
+  // The outboxes it posts to.
+  repeated string posts = 12;
+
+  // The derived resources it holds.
+  repeated string resources = 13;
+
+  // Set when the system can spawn and destroy entities.
+  bool entities = 14;
+
+  // Set when the system can request a reset of the run.
+  bool reset = 15;
+}
+
+// PauseRequest is the request of Pause.
+message PauseRequest {}
+
+// PauseResponse reports where the shard stopped.
+message PauseResponse {
+  // The last tick the shard committed.
+  uint64 tick_height = 1;
+}
+
+// ResumeRequest is the request of Resume.
+message ResumeRequest {}
+
+// ResumeResponse is empty.
+message ResumeResponse {}
+
+// StepRequest asks a paused shard to run ticks.
+message StepRequest {
+  // How many ticks to run. Zero means one.
+  uint32 ticks = 1;
+}
+
+// StepResponse reports where the shard is after the step.
+message StepResponse {
+  // The last tick the shard committed.
+  uint64 tick_height = 1;
+}
+
+// ResetRequest is the request of Reset.
+message ResetRequest {}
+
+// ResetResponse is empty.
+message ResetResponse {}
+
+// GetStateRequest selects what GetState returns.
+message GetStateRequest {
+  // The wire names of the tables, singletons, queues and outboxes to return. Empty means all of
+  // them.
+  repeated string types = 1;
+
+  // Leave the JSON rendering out and return payloads only.
+  bool omit_json = 2;
+
+  // Leave the entity list out.
+  bool omit_entities = 3;
+}
+
+// GetStateResponse is a shard's state at a tick boundary.
+//
+// Every value is given twice. `payload` is the value in the game's wire encoding, exactly as a
+// frame or a snapshot carries it: a tool that has the game's generated code, or the lock from
+// Introspect, decodes it without loss. `json` is the same value rendered for display: an object
+// keyed by the Go field names, which are also the field names of the game's .proto file, with
+// 64-bit integers and entity IDs as decimal strings, bytes as base64, a List as an array, a Map
+// as an array of {"key", "value"} objects in key order, and a non-finite float as the string
+// "NaN", "Infinity" or "-Infinity". Zero-valued fields are written out.
+message GetStateResponse {
+  // Whether the tick loop is paused.
+  bool is_paused = 1;
+
+  // The last tick the shard committed: the state is the state after it.
+  uint64 tick_height = 2;
+
+  // The shard's state digest at that tick.
+  fixed64 digest = 3;
+
+  // Every live entity, in ascending index order.
+  repeated DebugEntity entities = 4;
+
+  // The component tables, in schema order.
+  repeated DebugTable tables = 5;
+
+  // The singletons, in schema order.
+  repeated DebugSingleton singletons = 6;
+
+  // The queues, in schema order, each with its items front first.
+  repeated DebugQueue queues = 7;
+
+  // The outboxes, in schema order, each with its unacknowledged messages oldest first.
+  repeated DebugOutbox outboxes = 8;
+}
+
+// DebugEntity is one live entity.
+message DebugEntity {
+  // The entity ID: index << 32 | generation.
+  fixed64 id = 1;
+
+  // The owning identity, "p:<sub>", "s:<project>.<shard>", "host" or empty.
+  string owner = 2;
+
+  // The entity this one was spawned as a child of, or zero for a root.
+  fixed64 parent = 3;
+}
+
+// DebugTable is one component table.
+message DebugTable {
+  uint32 type_id = 1;
+
+  // The wire name of the row type.
+  string name = 2;
+
+  // "private", "public" or "owner".
+  string visibility = 3;
+
+  // The rows, in the table's dense order, which is the order systems iterate in.
+  repeated DebugRow rows = 4;
+}
+
+// DebugRow is one row of a table.
+message DebugRow {
+  fixed64 entity = 1;
+  bytes payload = 2;
+  string json = 3;
+}
+
+// DebugSingleton is one value of a registered type: a singleton.
+message DebugSingleton {
+  uint32 type_id = 1;
+
+  // The wire name of the type.
+  string name = 2;
+  bytes payload = 3;
+  string json = 4;
+
+  // For a singleton: "private" or "public".
+  string visibility = 5;
+}
+
+// DebugQueue is one queue.
+message DebugQueue {
+  uint32 type_id = 1;
+
+  // The wire name of the item type.
+  string name = 2;
+
+  // The queued items, the next to be drained first.
+  repeated DebugItem items = 3;
+}
+
+// DebugItem is one queued item.
+message DebugItem {
+  bytes payload = 1;
+  string json = 2;
+}
+
+// DebugOutbox is one outbox.
+message DebugOutbox {
+  uint32 type_id = 1;
+
+  // The wire name of the message type.
+  string name = 2;
+
+  // The messages posted and not yet acknowledged, oldest first.
+  repeated DebugOutboxMessage messages = 3;
+}
+
+// DebugOutboxMessage is one posted message.
+message DebugOutboxMessage {
+  // The tick that posted the message and its number among that tick's posts.
+  uint64 tick = 1;
+  uint32 seq = 2;
+
+  // The address the message was posted to, "<project>.<shard>".
+  string to = 3;
+  bytes payload = 4;
+  string json = 5;
+}
