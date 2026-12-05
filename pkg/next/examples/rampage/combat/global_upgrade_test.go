@@ -7,24 +7,15 @@ package combat_test
 // systems in player/components/wildcards.go. The other 40 fold upgrades and held wildcards into
 // stats, which the port does not do.
 //
-// Rampage names how a hit was delivered with a string and the port with the SourceKind enum, and
-// the stat block's fields have other names: Rampage's DoTMultiplier, ProjectileMultiplier and
-// AoEMultiplier are DoTDamageMultiplier, ProjectileDamageMultiplier and AoEDamageMultiplier here.
-// The port has no arc kind. What it has in the place of Rampage's arc kind and ArcMultiplier is its
-// melee kind and MeleeDamageMultiplier, so the arc case runs as melee. It has no orb, laser or
-// direct kind either; the tests stand two values outside the enum in for the kinds without a card.
+// Rampage names how a hit was delivered with a string and the port with the SourceKind enum, which
+// has a value for each of Rampage's kinds. The stat block's fields have other names: Rampage's
+// DoTMultiplier, ProjectileMultiplier, AoEMultiplier and ArcMultiplier are DoTDamageMultiplier,
+// ProjectileDamageMultiplier, AoEDamageMultiplier and ArcDamageMultiplier here.
 
 import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/next/examples/rampage/combat"
-)
-
-// Rampage's delivery kinds that the port's SourceKind has no constant for. Nothing in the port
-// sends them; like any kind without a card, they take no delivery bucket.
-const (
-	wildcardKindOrb    combat.SourceKind = 0xF0
-	wildcardKindDirect combat.SourceKind = 0xF1
 )
 
 // wildcardSourceKind returns the port's SourceKind for a delivery kind as Rampage names it.
@@ -39,11 +30,13 @@ func wildcardSourceKind(t *testing.T, rampageKind string) combat.SourceKind {
 	case "aoe":
 		return combat.SourceKindAoE
 	case "arc":
-		return combat.SourceKindMelee
+		return combat.SourceKindArc
 	case "orb":
-		return wildcardKindOrb
+		return combat.SourceKindOrb
+	case "laser":
+		return combat.SourceKindLaser
 	case "direct":
-		return wildcardKindDirect
+		return combat.SourceKindDirect
 	}
 
 	t.Fatalf("no SourceKind stands for Rampage's delivery kind %q", rampageKind)
@@ -107,14 +100,17 @@ func TestWildcardDeliveryMultiplierSelectsByKind(t *testing.T) {
 		DamageMultiplier:           1.25,
 		ProjectileDamageMultiplier: 1.30,
 		AoEDamageMultiplier:        1.35,
-		MeleeDamageMultiplier:      1.20, // Rampage's ArcMultiplier
+		ArcDamageMultiplier:        1.20,
 	}
 
+	// Rampage's test has no laser case. The port adds it: a laser is the third kind without a card
+	// (internal/player/components/wildcards.go:39).
 	cases := map[string]float32{
 		"projectile": 1.25 * 1.30,
 		"aoe":        1.25 * 1.35,
 		"arc":        1.25 * 1.20,
 		"orb":        1.25, // tagged, but no card for it
+		"laser":      1.25,
 		"direct":     1.25,
 		"":           1.25, // untagged emitter
 	}

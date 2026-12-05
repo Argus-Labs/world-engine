@@ -23,7 +23,7 @@ import (
 const (
 	arcE2EFalloff float32 = 0.25 // non-core AoE rim hit: a value < 1 surfaces the double-apply.
 	arcE2EEnemyAX float64 = 2    // original AoE impact target.
-	arcE2EEnemyBX float64 = 4    // first arc-chain hop target.
+	arcE2EEnemyBX         = 4    // first arc-chain hop target.
 )
 
 // TestArcFollowupE2E_FalloffAppliedOnceThroughSpatialPipeline is the end-to-end regression. A
@@ -51,7 +51,7 @@ func TestArcFollowupE2E_FalloffAppliedOnceThroughSpatialPipeline(t *testing.T) {
 	// The replay on the chained target, enemy B.
 	replayCtx := replay(seedBudget)
 	replayCtx.Caster, replayCtx.Target, replayCtx.AbilityID = caster, enemyB, "test_arc_e2e"
-	replayCtx.TargetPos = combat.Position{X: arcE2EEnemyBX}
+	replayCtx.TargetPos = combat.TargetPoint{X: arcE2EEnemyBX}
 	replayCtx.SourceKind = combat.SourceKindAoE
 
 	sendHook(w, replayCtx)

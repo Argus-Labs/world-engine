@@ -10,9 +10,13 @@ import (
 // Constants mirrored from Rampage's damage_processing.go and player_health.go.
 const (
 	enemyDeathEventDelaySeconds float32 = 0.05 // one tick at 20 Hz
-	manualAttackDamageMult      float32 = 1.25
 	defaultBleedoutSec          float64 = 30.0
 	damageKindDoT                       = "dot"
+
+	// manualCombatDamageMult is what a Combat Dungeon multiplies a player's damage by, once, before
+	// wildcards and critical strikes (Rampage's combatmovecomp.DamageMultiplier,
+	// internal/combatmove/components/state.go:23).
+	manualCombatDamageMult float32 = 2.0
 )
 
 // ApplyDamageHookSystem consumes dispatched apply_damage hooks, scales raw damage by power,
@@ -56,7 +60,7 @@ func (s ApplyDamageHookSystem) Run(cardinal.Tick) {
 			Damage:          damage,
 			Tag:             tag,
 			EntityType:      ctx.EntityType,
-			SourceAbilityID: ctx.AbilityID,
+			SourceAbilityID: damageSourceAbility(ctx),
 			SourceKind:      ctx.SourceKind,
 			Kit:             carriedKit(ctx.Kit),
 			HasKit:          ctx.HasKit,
@@ -68,6 +72,18 @@ func (s ApplyDamageHookSystem) Run(cardinal.Tick) {
 			OverkillEnabled: ctx.OverkillEnabled,
 		})
 	}
+}
+
+// damageSourceAbility is the ability an apply-damage hook's damage is attributed to: the one the
+// hook names, or else the hook's own (Rampage's apply_damage_hook_system.go:90). Each move of a
+// manual weapon is an ability of its own and names the weapon, so a spear's jab and its lunge both
+// count as the spear's damage.
+func damageSourceAbility(ctx HookContext) string {
+	if ctx.Spec.SourceAbilityID != "" {
+		return ctx.Spec.SourceAbilityID
+	}
+
+	return ctx.AbilityID
 }
 
 // owner reads what a damage hook needs of its caster.
@@ -109,10 +125,12 @@ type DamageProcessingSystem struct {
 	PetShields    cardinal.Write[PetShield]
 	LastHits      cardinal.Write[LastHit]
 	MobAbilities  cardinal.Write[MobAbilityState]
+	Runtimes      cardinal.Write[AbilityRuntime]
 	Delayed       cardinal.WriteSingleton[DelayedQueue]
 	HealthIntents cardinal.Push[HealthIntent]
 
 	Positions    cardinal.Read[Position]
+	Instances    cardinal.Read[AbilityInstance]
 	Enemies      cardinal.Read[EnemyTag]
 	EnemyStats   cardinal.Read[EnemyStats]
 	Bosses       cardinal.Read[BossMetadata]
@@ -124,6 +142,7 @@ type DamageProcessingSystem struct {
 	Wildcards    cardinal.Read[PlayerWildcards]
 	Stats        cardinal.Read[Stats]
 	Debug        cardinal.ReadSingleton[DebugFlags]
+	Phase        cardinal.ReadSingleton[GamePhase]
 
 	EnemyDeaths   cardinal.Send[EnemyDeathSignal]
 	BossDeaths    cardinal.Send[BossDeathSignal]
@@ -139,14 +158,16 @@ type DamageProcessingSystem struct {
 
 // Run resolves every ApplyDamageSignal emitted earlier this tick.
 func (s DamageProcessingSystem) Run(t cardinal.Tick) {
+	manualCombat := s.Phase.Get().ManualCombat
+
 	for evt := range s.Incoming.All() {
 		entityType := s.resolveEntityType(evt.Target, evt.EntityType)
 		if entityType == "" {
 			continue
 		}
 
-		if evt.Damage > 0 && evt.ManualAttack && entityType != EntityTypePlayer {
-			evt.Damage *= manualAttackDamageMult
+		if manualCombat && s.dealtByManualPlayer(evt, entityType) {
+			evt.Damage *= manualCombatDamageMult
 		}
 
 		held, holdsWildcards := s.applyWildcards(&evt)
@@ -282,6 +303,27 @@ func (s DamageProcessingSystem) applyToEnemy(t cardinal.Tick, evt ApplyDamageSig
 	s.emitProjResolved(evt, EntityTypeEnemy, hpBefore, 0, false, stats.PierceValue)
 }
 
+// dealtByManualPlayer reports whether a damage of a Combat Dungeon is one the mode doubles: dealt
+// by a player, who in that mode attacks by hand, to an enemy, a boss or a construct. Whatever the
+// player's damage comes from counts, a swing, a DoT's tick or a hook that follows a kill: the rule
+// reads the caster and the target, not the hit (Rampage's damage_processing.go:50 and
+// combatmovequery.IsManualPlayer, internal/combatmove/query/query.go:25).
+func (s DamageProcessingSystem) dealtByManualPlayer(evt ApplyDamageSignal, targetType string) bool {
+	if evt.Damage <= 0 || !s.Players.Has(evt.Caster) {
+		return false
+	}
+
+	return targetType == EntityTypeEnemy || targetType == EntityTypeBoss || targetType == EntityTypeConstruct
+}
+
+// tryLightFuse is an exploding mob's death sequence: a killing blow does not kill it, it lights its
+// fuse, and only the fuse running out removes it (MobFuseDetonationSystem). It reports whether the
+// mob survives the blow. A blow that lands while the fuse burns is absorbed and changes nothing.
+//
+// The fuse is lit the way the mob's own trigger lights it: the mob's fuse ability is started, which
+// is what gives a client the countdown and the telegraph, and the cast lock is stamped. The lock is
+// stamped whether or not the ability could be started, so the mob always goes off after the fuse
+// (Rampage's LightFuseOnLethalDamage, internal/enemies/systems/enemy_death_fuse.go:48).
 func (s DamageProcessingSystem) tryLightFuse(tick cardinal.TickNum, target cardinal.Entity, mobType string) bool {
 	if _, fuses := s.BlastMobTypes[mobType]; !fuses {
 		return false
@@ -296,14 +338,46 @@ func (s DamageProcessingSystem) tryLightFuse(tick cardinal.TickNum, target cardi
 		return true // fuse already burning
 	}
 
-	dur := mobState.CastLockDurationTicks
-	if dur == 0 {
-		dur = ServerTickRateHz // 1s fallback fuse
-	}
-
-	s.MobAbilities.Mut(target).CastLockUntilTick = tick + dur
+	s.startMobAbility(target, explodingMobFuseAbilityID)
+	s.MobAbilities.Mut(target).CastLockUntilTick = tick + mobState.CastLockDurationTicks
 
 	return true
+}
+
+// startMobAbility starts mob's ability abilityID as the mob's own trigger would, and reports whether
+// it did. An ability that is idle or awaits a command, and is not cooling down, starts targeting.
+// One that is already under way or cooling down is left alone (Rampage's triggerMobAbilityByOwner,
+// internal/enemies/systems/mob_ability.go:428).
+func (s DamageProcessingSystem) startMobAbility(mob cardinal.Entity, abilityID string) bool {
+	for e, inst := range s.Instances.Of(mob) {
+		if inst.Kit.AbilityID != abilityID {
+			continue
+		}
+
+		rt, ok := s.Runtimes.Get(e)
+		if !ok {
+			return false
+		}
+
+		switch rt.Phase {
+		case AbilityPhaseIdle, AbilityPhaseAwaitingCommand:
+			if rt.CooldownStarted && rt.CooldownRemaining > 0 {
+				return false
+			}
+
+			started := s.Runtimes.Mut(e)
+			started.Phase = AbilityPhaseTargeting
+			started.HasTarget = false
+
+			return true
+		case AbilityPhaseTargeting, AbilityPhaseCasting:
+			return false
+		}
+
+		return false
+	}
+
+	return false
 }
 
 func (s DamageProcessingSystem) applyToPlayer(t cardinal.Tick, evt ApplyDamageSignal) {
@@ -620,7 +694,7 @@ func (s DamageProcessingSystem) scheduleOnKillHooks(
 			Caster:        evt.Caster,
 			Target:        evt.Target,
 			CasterPos:     casterPos,
-			TargetPos:     pos,
+			TargetPos:     TargetPointOf(pos),
 			AbilityID:     evt.Kit.AbilityID,
 			Kit:           followUpKit,
 			HasKit:        true,
@@ -666,7 +740,7 @@ func (s DamageProcessingSystem) scheduleOnCritHooks(
 			Caster:        evt.Caster,
 			Target:        evt.Target,
 			CasterPos:     casterPos,
-			TargetPos:     targetPos,
+			TargetPos:     TargetPointOf(targetPos),
 			AbilityID:     evt.Kit.AbilityID,
 			Kit:           descendantKit,
 			HasKit:        true,
@@ -727,14 +801,22 @@ func damageKindAllows(onlyKind string, evt ApplyDamageSignal) bool {
 	}
 }
 
+// sourceKindString is Rampage's name for a delivery kind, which is what a hook's onlyDamageKind
+// names (internal/abilities/events/hook_types.go:28).
 func sourceKindString(k SourceKind) string {
 	switch k {
 	case SourceKindProjectile:
 		return "projectile"
-	case SourceKindMelee:
-		return "melee"
 	case SourceKindAoE:
 		return "aoe"
+	case SourceKindArc:
+		return "arc"
+	case SourceKindDirect:
+		return "direct"
+	case SourceKindOrb:
+		return "orb"
+	case SourceKindLaser:
+		return "laser"
 	case SourceKindUnknown:
 		return ""
 	}

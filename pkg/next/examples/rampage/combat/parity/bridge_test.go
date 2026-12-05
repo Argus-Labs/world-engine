@@ -132,6 +132,8 @@ func hookSpec(kind combat.HookKind, raw rv) combat.HookSpec {
 		MinUniqueTargets:    p.count("minUniqueTargets"),
 		ExcludeMobPrefix:    p.text("excludeMobTypePrefix"),
 		PreExecuteDelaySec:  p.num("preExecuteDelay"),
+		LaunchVFXID:         p.text("launchVfxId"),
+		SourceAbilityID:     p.text("sourceAbilityId"),
 		TargetSelf:          targetsSelf(p.text("targetId")),
 		Damage:              p.num("damage"),
 		ModifierAmount:      p.num("powerModifier"),
@@ -259,19 +261,27 @@ func kitOf(inst rv) combat.AbilityKit {
 	return kit
 }
 
-// sourceKind is the port's SourceKind for Rampage's delivery kind. The port has no kind for an arc,
-// an orb, a laser or a direct hit: they read as unknown, as an untagged emitter does.
-func sourceKind(kind string) combat.SourceKind {
-	switch kind {
-	case "projectile":
-		return combat.SourceKindProjectile
-	case "melee":
-		return combat.SourceKindMelee
-	case "aoe":
-		return combat.SourceKindAoE
+// sourceKinds are the port's SourceKind for each of Rampage's delivery kinds
+// (internal/abilities/events/hook_types.go:28). The empty kind is an emitter that set none.
+var sourceKinds = map[string]combat.SourceKind{
+	"":           combat.SourceKindUnknown,
+	"direct":     combat.SourceKindDirect,
+	"projectile": combat.SourceKindProjectile,
+	"aoe":        combat.SourceKindAoE,
+	"arc":        combat.SourceKindArc,
+	"orb":        combat.SourceKindOrb,
+	"laser":      combat.SourceKindLaser,
+}
+
+// sourceKind is the port's SourceKind for Rampage's delivery kind. A kind Rampage does not have
+// stops the replay.
+func sourceKind(r rv) combat.SourceKind {
+	kind, known := sourceKinds[r.str()]
+	if !known {
+		r.fail("one of Rampage's delivery kinds")
 	}
 
-	return combat.SourceKindUnknown
+	return kind
 }
 
 // whole returns a float32 Rampage sends where the port sends an int. A value with a fraction has no
@@ -317,8 +327,8 @@ func (o *oracle) hookContext(kind combat.HookKind, c rv) combat.HookContext {
 			Y:        c.get("CasterPosition").get("Y").f64(),
 			Altitude: c.get("CasterAltY").f64(),
 		},
-		TargetPos: combat.Position{
-			X: c.get("TargetX").widen(), Y: c.get("TargetZ").widen(), Altitude: c.get("TargetY").widen(),
+		TargetPos: combat.TargetPoint{
+			X: c.get("TargetX").f32(), Y: c.get("TargetZ").f32(), Altitude: c.get("TargetY").f32(),
 		},
 		AbilityID:       c.get("AbilityID").str(),
 		HasKit:          c.get("HasAbilityInstance").boolean(),
@@ -326,7 +336,7 @@ func (o *oracle) hookContext(kind combat.HookKind, c rv) combat.HookContext {
 		ContextDamage:   c.get("ContextDamage").f64(),
 		Trigger:         combat.TriggerType(x.get("TriggerType").str()),
 		EntityType:      x.get("EntityType").str(),
-		SourceKind:      sourceKind(x.get("SourceKind").str()),
+		SourceKind:      sourceKind(x.get("SourceKind")),
 		IsReturning:     x.get("IsReturning").boolean(),
 		AuraEntity:      o.ent(x.get("AuraEntity")),
 		AoETag:          x.get("AoETag").str(),
@@ -365,26 +375,6 @@ func (o *oracle) hookContext(kind combat.HookKind, c rv) combat.HookContext {
 	return ctx
 }
 
-// manualPlayer reports whether Rampage counts an entity as a player who attacks by hand, which is
-// any player of a Combat Dungeon (combatmovequery.IsManualPlayer). Rampage asks when it resolves a
-// damage (damage_processing.go:50); the port expects the answer on the damage itself, as
-// ApplyDamageSignal.ManualAttack.
-func (o *oracle) manualPlayer(r rv) bool {
-	c, ok := o.single[derivedComponent]
-	if !ok || !c.get("ManualCombat").boolean() {
-		return false
-	}
-
-	m, alive := o.live[r.u32()]
-	if !alive {
-		return false
-	}
-
-	_, player := m.comps["playertag"]
-
-	return player
-}
-
 func (o *oracle) applyDamage(p rv) combat.ApplyDamageSignal {
 	kit := kitOf(p.get("KillTrigger"))
 
@@ -396,12 +386,11 @@ func (o *oracle) applyDamage(p rv) combat.ApplyDamageSignal {
 		Tag:             p.get("Tag").str(),
 		EntityType:      p.get("EntityType").str(),
 		SourceAbilityID: p.get("SourceAbilityID").str(),
-		SourceKind:      sourceKind(p.get("SourceKind").str()),
+		SourceKind:      sourceKind(p.get("SourceKind")),
 		SourceBossID:    p.get("SourceBossID").str(),
 		SourceDmgMult:   p.get("SourceDamageMultiplier").f32(),
 		Kit:             kit,
 		HasKit:          kit.AbilityID != "",
-		ManualAttack:    o.manualPlayer(p.get("CasterEntity")),
 		Crit: combat.CritConfig{
 			Chance:         p.get("CriticalStrikeChance").f32(),
 			Multiplier:     p.get("CriticalStrikeDamageMultiplier").f32(),
@@ -562,6 +551,7 @@ func rowPlayerWildcards(_ *oracle, m *modelEnt) (combat.PlayerWildcards, bool) {
 		DamageMultiplier:           c.get("DamageMultiplier").f32(),
 		DoTDamageMultiplier:        c.get("DoTMultiplier").f32(),
 		ProjectileDamageMultiplier: c.get("ProjectileMultiplier").f32(),
+		ArcDamageMultiplier:        c.get("ArcMultiplier").f32(),
 		AoEDamageMultiplier:        c.get("AoEMultiplier").f32(),
 		NonCritDamageMultiplier:    c.get("NonCritDamageMultiplier").f32(),
 		CritDamageBonus:            c.get("CritDamageBonus").f32(),
@@ -933,7 +923,14 @@ func (o *oracle) oneGamePhase() (combat.GamePhase, bool) {
 		return combat.GamePhase{}, false
 	}
 
-	return combat.GamePhase{Paused: c.get("Paused").boolean(), TowerMode: c.get("TowerMode").boolean()}, true
+	// ManualCombat is Rampage's combatmovequery.Enabled: the match is a Combat Dungeon. The port's
+	// damage system reads it to double what a player deals (damage_processing.go:50), and its melee
+	// system to resolve contacts at all (internal/melee/internal/systems/system.go:27).
+	return combat.GamePhase{
+		Paused:       c.get("Paused").boolean(),
+		TowerMode:    c.get("TowerMode").boolean(),
+		ManualCombat: c.get("ManualCombat").boolean(),
+	}, true
 }
 
 func (o *oracle) oneDebugFlags() (combat.DebugFlags, bool) {

@@ -75,7 +75,7 @@ func TestCriticalForkCreatesOneDeferredStrikeFromTheHitEnemy(t *testing.T) {
 	}
 
 	// The strike is drawn leaving the hit enemy: the context places the target where it stands.
-	if want := (combat.Position{X: 3, Y: 4, Altitude: 1}); ctx.TargetPos != want {
+	if want := (combat.TargetPoint{X: 3, Y: 4, Altitude: 1}); ctx.TargetPos != want {
 		t.Fatalf("critical strike visual starts at %+v, want %+v", ctx.TargetPos, want)
 	}
 }

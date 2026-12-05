@@ -131,7 +131,7 @@ func (s *slowZoneDriver) fire(
 
 	sendHook(s.w, combat.HookContext{
 		Target:     s.player,
-		TargetPos:  where,
+		TargetPos:  combat.TargetPointOf(where),
 		AbilityID:  zone.AbilityID,
 		Kit:        combat.AbilityKit{AbilityID: zone.AbilityID},
 		HasKit:     true,

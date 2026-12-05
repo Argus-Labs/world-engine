@@ -539,7 +539,7 @@ func (s HookExecutorSystem) Run(t cardinal.Tick) {
 			continue
 		}
 
-		if !evt.SkipDelay && ctx.Spec.PreExecuteDelaySec > 0 {
+		if !evt.SkipDelay && delayedByExecutor(ctx.Spec) {
 			s.Delayed.Mut().Hooks.Append(DelayedHook{
 				ExecuteAt: t.Number + delayTicks(ctx.Spec.PreExecuteDelaySec),
 				CreatedAt: t.Number,
@@ -559,6 +559,18 @@ func (s HookExecutorSystem) Run(t cardinal.Tick) {
 		s.scaleForCurrentOwner(&ctx)
 		s.Dispatched.Send(DispatchedHookSignal{Kind: ctx.Spec.Kind, Context: ctx})
 	}
+}
+
+// delayedByExecutor reports whether the executor puts a hook on the delayed queue instead of
+// dispatching it now: the hook has a pre-execute delay, and is not a spawn-AoE hook with a launch
+// effect. That one is dispatched at once, since the AoE system plays the launch and holds the blast
+// back for the delay itself (Rampage's scheduleIfDelayed, hook_executor_system.go:145).
+func delayedByExecutor(spec HookSpec) bool {
+	if spec.Kind == HookSpawnAoE && spec.LaunchVFXID != "" {
+		return false
+	}
+
+	return spec.PreExecuteDelaySec > 0
 }
 
 // scaleForCurrentOwner rescales the tagged parameters of ctx's hook from its owner's stats as they
@@ -857,114 +869,6 @@ func sortContactCandidates(candidates []contactCandidate) {
 	})
 }
 
-// MeleeContactSystem resolves manual melee swing contacts via the injected PhysicsQuery stub,
-// deduplicating hits per swing via MeleeHistory without spawnserial.
-type MeleeContactSystem struct {
-	Physics PhysicsQuery
-
-	Contacts   cardinal.Recv[MeleeContactSignal]
-	Players    cardinal.Read[PlayerTag]
-	Enemies    cardinal.Read[EnemyTag]
-	Health     cardinal.Read[Health]
-	Positions  cardinal.Read[Position]
-	EnemyStats cardinal.Read[EnemyStats]
-	Histories  cardinal.Write[MeleeHistory]
-	HooksOut   cardinal.Send[ExecuteHookSignal]
-}
-
-// Run sweeps each incoming melee contact and emits OnMeleeHit hooks for newly struck enemies.
-func (s MeleeContactSystem) Run(cardinal.Tick) {
-	if s.Physics == nil {
-		return
-	}
-
-	for c := range s.Contacts.All() {
-		s.resolveSwing(c)
-	}
-}
-
-func (s MeleeContactSystem) resolveSwing(c MeleeContactSignal) {
-	if !s.Players.Has(c.Owner) {
-		return
-	}
-
-	hist, _ := s.Histories.Get(c.Owner)
-	if hist.Sequence != c.Sequence || hist.Index != c.Index {
-		hist = MeleeHistory{Sequence: c.Sequence, Index: c.Index}
-	}
-
-	candidates := s.Physics.OverlapAABB(
-		c.Origin.X-c.Reach, c.Origin.Y-c.Reach,
-		c.Origin.X+c.Reach, c.Origin.Y+c.Reach,
-	)
-	slices.Sort(candidates)
-	candidates = slices.Compact(candidates)
-
-	for _, enemy := range candidates {
-		pos, ok := s.eligibleTargetPos(c, hist, enemy)
-		if !ok {
-			continue
-		}
-
-		hist.Targets.Append(enemy)
-		s.emitMeleeHits(c, enemy, pos)
-	}
-
-	s.Histories.Set(c.Owner, hist)
-}
-
-func (s MeleeContactSystem) eligibleTargetPos(
-	c MeleeContactSignal,
-	hist MeleeHistory,
-	enemy cardinal.Entity,
-) (Position, bool) {
-	alreadyHit := hist.Targets.ContainsFunc(func(e cardinal.Entity) bool { return e == enemy })
-	if !s.Enemies.Has(enemy) || alreadyHit {
-		return Position{}, false
-	}
-
-	hp, ok := s.Health.Get(enemy)
-	if !ok || hp.HP <= 0 {
-		return Position{}, false
-	}
-
-	pos, _ := s.Positions.Get(enemy)
-	radius := 0.5
-
-	if st, hasStats := s.EnemyStats.Get(enemy); hasStats && st.BodyRadius > 0 {
-		radius = st.BodyRadius
-	}
-
-	dx, dy := pos.X-c.Origin.X, pos.Y-c.Origin.Y
-	maxDist := c.Reach + radius
-
-	if dx*dx+dy*dy > maxDist*maxDist || s.Physics.WallBlocksLOS(c.Origin.X, c.Origin.Y, pos.X, pos.Y) {
-		return Position{}, false
-	}
-
-	return pos, true
-}
-
-func (s MeleeContactSystem) emitMeleeHits(c MeleeContactSignal, enemy cardinal.Entity, pos Position) {
-	for hook := range c.Kit.OnMeleeHit.Values() {
-		s.HooksOut.Send(ExecuteHookSignal{
-			Context: HookContext{
-				Caster:     c.Owner,
-				Target:     enemy,
-				CasterPos:  c.Origin,
-				TargetPos:  pos,
-				AbilityID:  c.Kit.AbilityID,
-				Kit:        c.Kit,
-				HasKit:     true,
-				Spec:       hook,
-				Trigger:    TriggerOnMeleeHit,
-				EntityType: EntityTypeEnemy,
-				SourceKind: SourceKindMelee,
-			},
-		})
-	}
-}
-
 // MobFuseDetonationSystem detonates exploding mobs whose lit fuse has run out, zeroing HP and
 // raising EnemyDeathSignal with no damage event (no misleading damage number).
 type MobFuseDetonationSystem struct {
@@ -1029,6 +933,9 @@ type MobDeathExplosionSystem struct {
 }
 
 // Run queues blast OnCast hooks with Caster=0 (orphan blast hostile to all) for dead exploding mobs.
+// The hooks carry the place of the death and the blast ability and nothing else: no caster, no
+// target and no trigger, so a blast hook gated to a trigger type does not pass the executor's gate
+// (Rampage's buildDetonationHookContext, internal/enemies/systems/enemy_explosion.go:181).
 func (s MobDeathExplosionSystem) Run(t cardinal.Tick) {
 	for evt := range s.EnemyDeaths.All() {
 		abilityID, explodes := s.BlastMobTypes[evt.EnemyType]
@@ -1045,12 +952,11 @@ func (s MobDeathExplosionSystem) Run(t cardinal.Tick) {
 		for hook := range kit.OnCast.Values() {
 			enqueuePostDamageHook(q, t.Number, HookContext{
 				CasterPos: evt.Pos,
-				TargetPos: evt.Pos,
+				TargetPos: TargetPointOf(evt.Pos),
 				AbilityID: abilityID,
 				Kit:       kit,
 				HasKit:    true,
 				Spec:      hook,
-				Trigger:   TriggerOnHit,
 			})
 		}
 	}
