@@ -21,6 +21,10 @@ import (
 // entities, for every damage Rampage resolved in the recorded runs, and has to return what Rampage
 // recorded: whether it was a critical strike, and of how many tiers.
 func TestCriticalStrikeRoll(t *testing.T) {
+	// The dungeon run rolls nothing: no hit in it has a chance with a fraction. Every other run must
+	// roll, or the test checks nothing for it.
+	rollsNothing := map[string]bool{"dungeon": true}
+
 	for _, run := range runs {
 		t.Run(run, func(t *testing.T) {
 			tr, err := loadTrace(filepath.Join("testdata", run+".jsonl.gz"))
@@ -74,7 +78,12 @@ func TestCriticalStrikeRoll(t *testing.T) {
 
 			t.Logf("%s: %d damages resolved, %d of them rolled (a chance with a fraction), %d critical strikes",
 				run, resolved, rolled, crits)
-			assert.Positive(t, rolled, "the run rolls no critical strike: the test checks nothing")
+
+			if rollsNothing[run] {
+				assert.Zero(t, rolled, "the run rolls a critical strike now: take it off the list")
+			} else {
+				assert.Positive(t, rolled, "the run rolls no critical strike: the test checks nothing")
+			}
 		})
 	}
 }

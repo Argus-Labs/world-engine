@@ -141,6 +141,17 @@ func (o *oracle) rawOf(e cardinal.Entity) string {
 	return "?" + e.String()
 }
 
+// forgottenID is the ID Rampage writes over a queued hook's reference to an entity that has died
+// (spawnserial.Gone), so that the reference cannot land on whatever entity is given the ID next.
+const forgottenID = math.MaxUint32
+
+// forgot reports whether theirs is Rampage's forgotten reference and ours a dead entity of the
+// port. The port's entity values are never handed to another entity, so the port keeps a reference
+// to a dead entity as it is; a lookup through either finds nothing.
+func (o *oracle) forgot(theirs, ours cardinal.Entity) bool {
+	return !theirs.IsZero() && theirs == o.forgotten && !ours.IsZero() && !o.alive(ours)
+}
+
 func sameFloat(a, b float64) bool {
 	if math.IsNaN(a) && math.IsNaN(b) {
 		return true
@@ -169,8 +180,10 @@ func (o *oracle) diff(key, path string, want, got reflect.Value, out *[]diffLine
 
 	switch {
 	case t == entityType:
-		a, b := o.rawOf(cardinal.Entity(want.Uint())), o.rawOf(cardinal.Entity(got.Uint()))
-		if a != b {
+		theirs, ours := cardinal.Entity(want.Uint()), cardinal.Entity(got.Uint())
+
+		a, b := o.rawOf(theirs), o.rawOf(ours)
+		if a != b && !o.forgot(theirs, ours) {
 			*out = append(*out, diffLine{key: key, path: path, want: a, got: b})
 		}
 	case isList(t):
