@@ -429,22 +429,23 @@ func (rt *Runtime) collectBodyContacts(contacts []box2d.ContactData, result map[
 		fdb := toFixtureFilterBits(bw.ShapeFilter(cd.ShapeIDB))
 
 		swapped := entityA != key.entityA || shapeIndexA != key.shapeIndexA
-		if swapped {
-			info.filterA = fdb
-			info.filterB = fda
-		} else {
+		if entityA == key.entityA && shapeIndexA == key.shapeIndexA {
 			info.filterA = fda
 			info.filterB = fdb
+		} else {
+			info.filterA = fdb
+			info.filterB = fda
 		}
 
 		if cd.Manifold.PointCount > 0 {
 			// The manifold normal points from Box2D shape A to shape B; flip it when normalization
 			// swapped the endpoints. ClipPoint is in world space and needs no adjustment.
-			info.normal = component.Vec2{X: cd.Manifold.Normal.X, Y: cd.Manifold.Normal.Y}
+			normal := cd.Manifold.Normal
 			if swapped {
-				info.normal = component.Vec2{X: -info.normal.X, Y: -info.normal.Y}
+				normal = box2d.Neg(normal)
 			}
 
+			info.normal = component.Vec2{X: normal.X, Y: normal.Y}
 			info.normalValid = true
 			info.point = component.Vec2{
 				X: cd.Manifold.Points[0].ClipPoint.X,
@@ -566,7 +567,11 @@ func contactInfoFromEvent(ev contactEvent, key contactPairKey) contactPairInfo {
 	} else {
 		info.filterA = ev.filterB
 		info.filterB = ev.filterA
-		info.normal = component.Vec2{X: -ev.normal.X, Y: -ev.normal.Y}
+		// Leave an invalid (zero) normal alone: negating it would cache -0 and make serialized
+		// events differ from a restored world, which reloads +0.
+		if ev.normalValid {
+			info.normal = component.Vec2{X: -ev.normal.X, Y: -ev.normal.Y}
+		}
 	}
 
 	return info

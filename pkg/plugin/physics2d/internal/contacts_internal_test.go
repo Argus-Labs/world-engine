@@ -1,6 +1,7 @@
 package internal
 
 import (
+	"math"
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
@@ -9,8 +10,11 @@ import (
 )
 
 // TestContactInfoFromEventOrientsToKey checks that a raw-order contact event stored under its
-// normalized key keeps every A/B field aligned with the key: filters swap and the A-to-B normal
-// flips when the endpoints swap, while the world-space point stays put.
+// normalized key keeps every A/B field aligned with the key: filters swap and a valid A-to-B normal
+// flips when the endpoints swap, while the world-space point stays put. An invalid normal stays +0.
+//
+// This is the only test that pins the flip in contactInfoFromEvent: in a running world,
+// refreshActiveContactsFromLive overwrites the Begin-cached info in the same tick.
 func TestContactInfoFromEventOrientsToKey(t *testing.T) {
 	t.Parallel()
 
@@ -24,6 +28,7 @@ func TestContactInfoFromEventOrientsToKey(t *testing.T) {
 		wantFilterA event.FixtureFilterBits
 		wantFilterB event.FixtureFilterBits
 		wantNormal  component.Vec2
+		wantValid   bool
 	}{
 		{
 			name: "raw order matches key",
@@ -36,6 +41,7 @@ func TestContactInfoFromEventOrientsToKey(t *testing.T) {
 			wantFilterA: filterLow,
 			wantFilterB: filterHigh,
 			wantNormal:  component.Vec2{X: 0.6, Y: 0.8},
+			wantValid:   true,
 		},
 		{
 			name: "raw order swapped by entity",
@@ -48,6 +54,7 @@ func TestContactInfoFromEventOrientsToKey(t *testing.T) {
 			wantFilterA: filterLow,
 			wantFilterB: filterHigh,
 			wantNormal:  component.Vec2{X: 0.6, Y: 0.8},
+			wantValid:   true,
 		},
 		{
 			name: "raw order swapped by shape index",
@@ -60,6 +67,18 @@ func TestContactInfoFromEventOrientsToKey(t *testing.T) {
 			wantFilterA: filterLow,
 			wantFilterB: filterHigh,
 			wantNormal:  component.Vec2{X: 1, Y: 0},
+			wantValid:   true,
+		},
+		{
+			name: "raw order swapped with invalid normal",
+			ev: contactEvent{
+				entityA: 2, entityB: 1,
+				filterA: filterHigh, filterB: filterLow,
+				isSensor: true,
+				point:    point, pointValid: true,
+			},
+			wantFilterA: filterLow,
+			wantFilterB: filterHigh,
 		},
 	}
 
@@ -73,7 +92,15 @@ func TestContactInfoFromEventOrientsToKey(t *testing.T) {
 			assert.Equal(t, tt.wantFilterA, info.filterA, "filterA")
 			assert.Equal(t, tt.wantFilterB, info.filterB, "filterB")
 			assert.Equal(t, tt.wantNormal, info.normal, "normal")
-			assert.True(t, info.normalValid, "normalValid")
+			assert.Equal(t, tt.wantValid, info.normalValid, "normalValid")
+
+			if !tt.wantValid {
+				// -0 == +0, so check the sign bits: a cached -0 serializes differently from the +0 a
+				// restored world reloads.
+				assert.False(t, math.Signbit(info.normal.X), "invalid normal.X must stay +0")
+				assert.False(t, math.Signbit(info.normal.Y), "invalid normal.Y must stay +0")
+			}
+
 			assert.Equal(t, point, info.point, "point")
 			assert.True(t, info.pointValid, "pointValid")
 		})
