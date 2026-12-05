@@ -20,6 +20,7 @@ type accessSet struct {
 	emits  []*SchemaEntry
 	pushes []*SchemaEntry
 	drains []*SchemaEntry
+	posts  []*SchemaEntry
 	// resources are the names of the derived resources it holds.
 	resources []string
 	entities  bool
@@ -42,6 +43,7 @@ func (a *accessSet) addCmd(e *SchemaEntry)   { a.cmds = addEntry(a.cmds, e) }
 func (a *accessSet) addEmit(e *SchemaEntry)  { a.emits = addEntry(a.emits, e) }
 func (a *accessSet) addPush(e *SchemaEntry)  { a.pushes = addEntry(a.pushes, e) }
 func (a *accessSet) addDrain(e *SchemaEntry) { a.drains = addEntry(a.drains, e) }
+func (a *accessSet) addPost(e *SchemaEntry)  { a.posts = addEntry(a.posts, e) }
 
 func addName(list []string, name string) []string {
 	if slices.Contains(list, name) {
@@ -63,10 +65,10 @@ func overlaps(a, b []*SchemaEntry) bool {
 
 // conflicts reports whether two systems could not run at the same time: one writes what the other
 // reads or writes, one receives a signal the other sends, both send one signal or emit one event
-// (a stream's order is schedule order), both touch one queue or one derived resource, or either
-// spawns and destroys.
+// (a stream's order is schedule order), both touch one queue or one derived resource, both post
+// messages (a tick numbers its posts across every outbox), or either spawns and destroys.
 func (a *accessSet) conflicts(b *accessSet) bool {
-	return a.entities || b.entities ||
+	return a.entities || b.entities || (len(a.posts) > 0 && len(b.posts) > 0) ||
 		overlaps(a.writes, b.writes) || overlaps(a.writes, b.reads) || overlaps(b.writes, a.reads) ||
 		overlaps(a.sends, b.recvs) || overlaps(b.sends, a.recvs) ||
 		overlaps(a.sends, b.sends) || overlaps(a.emits, b.emits) ||
@@ -88,8 +90,8 @@ type systemCtx struct {
 	writeSingletons []anySingleton
 	// signalOuts are the streams the system sends on, published when it returns.
 	signalOuts []anySignal
-	// outs are the streams a savepoint must be able to cut back: signals sent, events emitted and
-	// queue items pushed.
+	// outs are the streams a savepoint must be able to cut back: signals sent, events emitted,
+	// queue items pushed and messages posted.
 	outs  []outBuffer
 	marks []int
 	// drains are the queues the system drains. A savepoint puts back what a command took.
@@ -155,6 +157,8 @@ type ScheduledSystem struct {
 	// Pushes and Drains are the queues the system pushes to and drains.
 	Pushes []string
 	Drains []string
+	// Posts are the outboxes the system posts to.
+	Posts []string
 	// Resources are the derived resources the system holds.
 	Resources []string
 	// Entities is set when the system can spawn and destroy.
@@ -203,6 +207,7 @@ func describeSystems(systems []*registeredSystem) []ScheduledSystem {
 			Emits:    names(sys.access.emits),
 			Pushes:   names(sys.access.pushes),
 			Drains:   names(sys.access.drains),
+			Posts:    names(sys.access.posts),
 			// A copy, like the lists above: the caller may keep and change what it is given.
 			Resources: slices.Clone(sys.access.resources),
 			Entities:  sys.access.entities,

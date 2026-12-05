@@ -31,6 +31,7 @@ func WireCodecs() []wire.Generated {
 		wire.GeneratedCodec(0x59f5d9a803acffef, wireAppendLeaf, wireDecodeLeaf, wireEqualLeaf),             // kitchen.Leaf
 		wire.GeneratedCodec(0x411ff0f3e1908437, wireAppendMeasures, wireDecodeMeasures, wireEqualMeasures), // kitchen.Measures
 		wire.GeneratedCodec(0xe9a3aba635a5c681, wireAppendOrder, wireDecodeOrder, wireEqualOrder),          // kitchen.Order
+		wire.GeneratedCodec(0xa4faceead29a34c7, wireAppendParcel, wireDecodeParcel, wireEqualParcel),       // kitchen.Parcel
 		wire.GeneratedCodec(0x190dba5705d13c1a, wireAppendRound, wireDecodeRound, wireEqualRound),          // kitchen.Round
 		wire.GeneratedCodec(0x33e49c14405c8045, wireAppendScalars, wireDecodeScalars, wireEqualScalars),    // kitchen.Scalars
 		wire.GeneratedCodec(0x3aac01848f4bac96, wireAppendServed, wireDecodeServed, wireEqualServed),       // kitchen.Served
@@ -116,6 +117,21 @@ func wireAppendPantryJar(b []byte, v *pantry.Jar) []byte {
 func wireAppendPantryShelf(b []byte, v *pantry.Shelf) []byte {
 	b = wireFieldArray2OfPantryJar(b, 1, &v.Jars)
 	b = wire.AppendSint(b, 2, v.Level)
+
+	return b
+}
+
+func wireAppendParcel(b []byte, v *Parcel) []byte {
+	var s0 int
+
+	b = wire.AppendString(b, 1, v.Dish)
+	b = wire.AppendUint(b, 2, v.Count)
+	b, s0 = wire.BeginMessage(b, 3)
+	b = wireAppendVec(b, &v.At)
+	b = wire.EndField(b, 3, s0)
+	b = wire.AppendSfixed64(b, 4, v.Weight)
+	b = wire.AppendFixed64(b, 5, v.For)
+	b = wireFieldListOfString(b, 6, &v.Notes)
 
 	return b
 }
@@ -451,6 +467,35 @@ func wireDecodePantryShelf(r *wire.Reader, v *pantry.Shelf) {
 	}
 
 	r.ArrayDone(n1, len(v.Jars))
+}
+
+func wireDecodeParcel(r *wire.Reader, v *Parcel) {
+	var items6 []string
+
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.Dish = wire.ReadString[Label](r)
+		case 2:
+			v.Count = wire.ReadUint[uint16](r)
+		case 3:
+			sub := r.Message()
+			wireDecodeVec(&sub, &v.At)
+			r.Fail(sub.Err())
+		case 4:
+			v.Weight = wire.ReadSfixed64[fixed.Fixed](r)
+		case 5:
+			v.For = wire.ReadFixed64[cardinal.Entity](r)
+		case 6:
+			items6 = wireReadListOfString(r, items6)
+		default:
+			r.Skip()
+		}
+	}
+
+	if len(items6) > 0 && r.Err() == nil {
+		v.Notes.Append(items6...)
+	}
 }
 
 func wireDecodeRound(r *wire.Reader, v *Round) {
@@ -897,6 +942,15 @@ func wireEqualPantryJar(a, b *pantry.Jar) bool {
 func wireEqualPantryShelf(a, b *pantry.Shelf) bool {
 	return wireEqualArray2OfPantryJar(&a.Jars, &b.Jars) &&
 		a.Level == b.Level
+}
+
+func wireEqualParcel(a, b *Parcel) bool {
+	return a.Dish == b.Dish &&
+		a.Count == b.Count &&
+		wireEqualVec(&a.At, &b.At) &&
+		a.Weight == b.Weight &&
+		a.For == b.For &&
+		a.Notes.EqualFunc(b.Notes, wireSameString)
 }
 
 func wireEqualRound(a, b *Round) bool {

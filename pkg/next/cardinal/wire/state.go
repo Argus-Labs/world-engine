@@ -52,8 +52,11 @@ const (
 	singletonTypeField  = 1
 	singletonValueField = 2
 
-	queueTypeField  = 1
-	queueItemsField = 2
+	queueTypeField      = 1
+	queueItemsField     = 2
+	queuePostTicksField = 3
+	queuePostSeqsField  = 4
+	queueAddressesField = 5
 
 	slotFree    = 1
 	slotAlive   = 2
@@ -83,9 +86,10 @@ func EncodeState(c *Catalog, view cardinal.StateView) ([]byte, error) {
 //
 // It writes the tick number, every entity slot with its generation, liveness, owner, parent and
 // spawn number (dead slots too), the free list in order, the spawn counter, every table's rows in
-// dense order, every singleton, every queue's items front first, and whether the Init systems are
-// due, under a header naming the lock's epoch and schema hash. Call it between ticks. It fails
-// only when the catalog was not bound to the view's shard.
+// dense order, every singleton, every queue's items front first, every outbox's unacknowledged
+// messages oldest first with their IDs and destinations, and whether the Init systems are due,
+// under a header naming the lock's epoch and schema hash. Call it between ticks. It fails only
+// when the catalog was not bound to the view's shard.
 func AppendState(dst []byte, c *Catalog, view cardinal.StateView) ([]byte, error) {
 	b, start := BeginMessage(dst, snapshotHeaderField)
 	b = putVarint(b, headerFormatField, snapshotFormat)
@@ -233,12 +237,13 @@ func appendOwners(b []byte, view cardinal.StateView, n int) []byte {
 	return EndMessage(b, col)
 }
 
-// stateItem is one table, singleton or queue to write, with its place in the catalog.
+// stateItem is one table, singleton, queue or outbox to write, with its place in the catalog.
 type stateItem struct {
-	entry *Entry
-	table cardinal.TableView
-	queue cardinal.QueueView
-	ptr   unsafe.Pointer
+	entry  *Entry
+	table  cardinal.TableView
+	queue  cardinal.QueueView
+	outbox cardinal.OutboxView
+	ptr    unsafe.Pointer
 }
 
 func appendTables(b []byte, c *Catalog, view cardinal.StateView) ([]byte, error) {
@@ -330,8 +335,11 @@ func appendSingletons(b []byte, c *Catalog, view cardinal.StateView) ([]byte, er
 	return b, nil
 }
 
+// appendQueues writes the queues and the outboxes, which share a section of the snapshot: an
+// outbox is written as a queue of its messages plus a column each for what a queue's item does
+// not have, the tick and sequence number of the message's ID and its destination.
 func appendQueues(b []byte, c *Catalog, view cardinal.StateView) ([]byte, error) {
-	items := make([]stateItem, 0, view.Queues())
+	items := make([]stateItem, 0, view.Queues()+view.Outboxes())
 
 	for i := range view.Queues() {
 		queue := view.Queue(i)
@@ -346,6 +354,19 @@ func appendQueues(b []byte, c *Catalog, view cardinal.StateView) ([]byte, error)
 		}
 	}
 
+	for i := range view.Outboxes() {
+		outbox := view.Outbox(i)
+
+		entry, ok := c.ByType(outbox.Entry().Type)
+		if !ok || entry.Kind != KindOutbox {
+			return nil, fmt.Errorf("%w: outbox %s", ErrNotBound, outbox.Entry().Name)
+		}
+
+		if outbox.Len() > 0 {
+			items = append(items, stateItem{entry: entry, outbox: outbox})
+		}
+	}
+
 	slices.SortFunc(items, func(x, y stateItem) int { return cmp.Compare(x.entry.ID, y.entry.ID) })
 
 	for _, item := range items {
@@ -354,12 +375,16 @@ func appendQueues(b []byte, c *Catalog, view cardinal.StateView) ([]byte, error)
 		b, start = BeginMessage(b, snapshotQueuesField)
 		b = putVarint(b, queueTypeField, uint64(item.entry.ID))
 
-		for i := range item.queue.Len() {
-			var value int
+		if item.entry.Kind == KindOutbox {
+			b = appendOutbox(b, item.entry, item.outbox)
+		} else {
+			for i := range item.queue.Len() {
+				var value int
 
-			b, value = BeginMessage(b, queueItemsField)
-			b = item.entry.Codec.Append(b, item.queue.Item(i))
-			b = EndMessage(b, value)
+				b, value = BeginMessage(b, queueItemsField)
+				b = item.entry.Codec.Append(b, item.queue.Item(i))
+				b = EndMessage(b, value)
+			}
 		}
 
 		b = EndMessage(b, start)
@@ -368,12 +393,47 @@ func appendQueues(b []byte, c *Catalog, view cardinal.StateView) ([]byte, error)
 	return b, nil
 }
 
-// Snapshot is a decoded snapshot. It implements [cardinal.StateSource]: pass it to
-// [cardinal.Shard.Load]. Rows, singleton values and queue items are decoded as Load asks for
-// them, so an error in their bytes surfaces from Load, which then leaves the shard as it was.
-// Such an error wraps [ErrSnapshot] and names the table, row and entity, the singleton, or the
-// queue and item. What Load itself finds wrong with a state the bytes do describe (a row for an
-// entity that is not alive, a parent spawned after its child) it reports under
+// appendOutbox writes the messages of an outbox that holds at least one: the bodies as a queue's
+// items, then the three columns, each with one entry per message.
+func appendOutbox(b []byte, entry *Entry, outbox cardinal.OutboxView) []byte {
+	n := outbox.Len()
+
+	for i := range n {
+		var value int
+
+		b, value = BeginMessage(b, queueItemsField)
+		b = entry.Codec.Append(b, outbox.Message(i).Body)
+		b = EndMessage(b, value)
+	}
+
+	b, col := BeginMessage(b, queuePostTicksField)
+	for i := range n {
+		b = protowire.AppendVarint(b, uint64(outbox.Message(i).ID.Tick))
+	}
+
+	b = EndMessage(b, col)
+
+	b, col = BeginMessage(b, queuePostSeqsField)
+	for i := range n {
+		b = protowire.AppendVarint(b, uint64(outbox.Message(i).ID.Seq))
+	}
+
+	b = EndMessage(b, col)
+
+	for i := range n {
+		b = PutString(b, queueAddressesField, outbox.Message(i).To)
+	}
+
+	return b
+}
+
+// Snapshot is a decoded snapshot. It implements [cardinal.StateSource] and
+// [cardinal.OutboxSource]: pass it to [cardinal.Shard.Load]. Rows, singleton values, queue items
+// and outbox messages are decoded as Load asks for them, so an error in their bytes surfaces from
+// Load, which then leaves the shard as it was. Such an error wraps [ErrSnapshot] and names the
+// table, row and entity, the singleton, the queue and item, or the outbox and message. What Load
+// itself finds wrong with a state the bytes do describe (a row for an entity that is not alive, a
+// parent spawned after its child, an outbox whose message IDs are out of order) it reports under
 // [cardinal.ErrInvalidState].
 //
 // A Snapshot keeps the bytes it was decoded from: do not change them while it is in use.
@@ -390,15 +450,28 @@ type Snapshot struct {
 
 	tables     map[uint32]*tableState
 	singletons map[uint32][]byte
-	queues     map[uint32][][]byte
+	// The queues and the outboxes, by type ID: the two share a section of the snapshot.
+	queues map[uint32]*queueState
 }
 
-var _ cardinal.StateSource = (*Snapshot)(nil)
+var (
+	_ cardinal.StateSource  = (*Snapshot)(nil)
+	_ cardinal.OutboxSource = (*Snapshot)(nil)
+)
 
 type tableState struct {
 	indexes     []uint32
 	generations []uint32
 	rows        [][]byte
+}
+
+// queueState is one queue or one outbox as a snapshot holds it. Only an outbox has the three
+// columns, with one entry per item: the item is that message's body.
+type queueState struct {
+	items     [][]byte
+	ticks     []cardinal.TickNum
+	seqs      []uint32
+	addresses []cardinal.Address
 }
 
 // DecodeState reads a snapshot written by EncodeState under the lock the catalog is bound to. It
@@ -428,9 +501,12 @@ func DecodeState(c *Catalog, data []byte) (*Snapshot, error) {
 	return s, nil
 }
 
-// knownTo checks that every table, singleton and queue of the snapshot has the type ID of a type
-// of that kind in the lock the snapshot was written under. Anything else is damage: left alone,
-// the state it holds would be dropped without a word.
+// knownTo checks that every table, singleton, queue and outbox of the snapshot has the type ID of
+// a type of that kind in the lock the snapshot was written under. Anything else is damage: left
+// alone, the state it holds would be dropped without a word.
+//
+// Queues and outboxes share a section, and the lock says which of the two an entry is. An outbox
+// must then have an ID and a destination for every message, and a queue must have none.
 func (s *Snapshot) knownTo(written *Lock) error {
 	kinds := make(map[uint32]Kind, len(written.Types))
 
@@ -466,8 +542,22 @@ func (s *Snapshot) knownTo(written *Lock) error {
 	}
 
 	for _, id := range slices.Sorted(maps.Keys(s.queues)) {
-		if err := check(id, KindQueue); err != nil {
+		want := KindQueue
+		if kinds[id] == KindOutbox {
+			want = KindOutbox
+		}
+
+		if err := check(id, want); err != nil {
 			return err
+		}
+
+		switch queue := s.queues[id]; {
+		case want == KindQueue && len(queue.ticks) != 0:
+			return fmt.Errorf("%w: the queue with type ID %d holds message IDs, which only an outbox has",
+				ErrSnapshot, id)
+		case want == KindOutbox && len(queue.ticks) != len(queue.items):
+			return fmt.Errorf("%w: the outbox with type ID %d holds %d messages and the IDs of %d",
+				ErrSnapshot, id, len(queue.items), len(queue.ticks))
 		}
 	}
 
@@ -524,7 +614,7 @@ func decodeSnapshot(c *Catalog, data []byte) (*Snapshot, error) {
 		catalog:    c,
 		tables:     make(map[uint32]*tableState),
 		singletons: make(map[uint32][]byte),
-		queues:     make(map[uint32][][]byte),
+		queues:     make(map[uint32]*queueState),
 	}
 	r := newLaxReader(data)
 
@@ -772,12 +862,14 @@ func (s *Snapshot) readSingleton(parent *Reader) {
 	parent.Fail(r.Err())
 }
 
+// readQueue reads one queue or one outbox. Whether the columns only an outbox has are there when
+// they should be is for knownTo, which has the lock; here they must only agree with each other.
 func (s *Snapshot) readQueue(parent *Reader) {
 	r := parent.Message()
 
 	var (
 		id    uint32
-		items [][]byte
+		queue queueState
 	)
 
 	for r.Next() {
@@ -785,16 +877,37 @@ func (s *Snapshot) readQueue(parent *Reader) {
 		case queueTypeField:
 			id = ReadUint[uint32](&r)
 		case queueItemsField:
-			items = append(items, r.Bytes())
+			queue.items = append(queue.items, r.Bytes())
+		case queuePostTicksField:
+			queue.ticks = ReadUints(&r, queue.ticks)
+		case queuePostSeqsField:
+			queue.seqs = ReadUints(&r, queue.seqs)
+		case queueAddressesField:
+			queue.addresses = append(queue.addresses, ReadString[cardinal.Address](&r))
 		default:
 			r.Skip()
 		}
 	}
 
-	// A queue may be written in several pieces: they are one queue, in order.
-	s.queues[id] = append(s.queues[id], items...)
+	if n := len(queue.ticks); r.Err() == nil &&
+		(len(queue.seqs) != n || len(queue.addresses) != n || (n != 0 && n != len(queue.items))) {
+		r.fail(fmt.Sprintf("outbox %d has %d messages for %d ticks, %d sequence numbers and %d addresses",
+			id, len(queue.items), n, len(queue.seqs), len(queue.addresses)))
+	}
 
 	parent.Fail(r.Err())
+
+	// A queue may be written in several pieces: they are one queue, in order.
+	if prev, ok := s.queues[id]; ok {
+		prev.items = append(prev.items, queue.items...)
+		prev.ticks = append(prev.ticks, queue.ticks...)
+		prev.seqs = append(prev.seqs, queue.seqs...)
+		prev.addresses = append(prev.addresses, queue.addresses...)
+
+		return
+	}
+
+	s.queues[id] = &queue
 }
 
 // entityOf returns the entity with the given slot index and generation.
@@ -899,9 +1012,38 @@ func (s *Snapshot) LoadQueue(entry *cardinal.SchemaEntry, into *cardinal.QueueLo
 		return fmt.Errorf("%w: queue %s", ErrNotBound, entry.Name)
 	}
 
-	for i, item := range s.queues[bound.ID] {
+	queue, ok := s.queues[bound.ID]
+	if !ok {
+		return nil
+	}
+
+	for i, item := range queue.items {
 		if err := bound.Codec.decodeStored(item, into.Append()); err != nil {
 			return fmt.Errorf("%w: queue %s, item %d: %w", ErrSnapshot, entry.Name, i, err)
+		}
+	}
+
+	return nil
+}
+
+// LoadOutbox implements [cardinal.OutboxSource]: it decodes the outbox's messages into the loader,
+// oldest first, each under the ID and with the destination the snapshot holds for it.
+func (s *Snapshot) LoadOutbox(entry *cardinal.SchemaEntry, into *cardinal.OutboxLoader) error {
+	bound, ok := s.catalog.ByType(entry.Type)
+	if !ok || bound.Kind != KindOutbox {
+		return fmt.Errorf("%w: outbox %s", ErrNotBound, entry.Name)
+	}
+
+	queue, ok := s.queues[bound.ID]
+	if !ok {
+		return nil
+	}
+
+	for i, item := range queue.items {
+		id := cardinal.OutboxID{Tick: queue.ticks[i], Seq: queue.seqs[i]}
+
+		if err := bound.Codec.decodeStored(item, into.Append(id, queue.addresses[i])); err != nil {
+			return fmt.Errorf("%w: outbox %s, message %d (%s): %w", ErrSnapshot, entry.Name, i, id, err)
 		}
 	}
 

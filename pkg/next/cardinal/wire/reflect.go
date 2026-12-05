@@ -77,6 +77,8 @@ func entryKind(entry *cardinal.SchemaEntry) (Kind, bool) {
 		return KindSingleton, true
 	case cardinal.KindQueue:
 		return KindQueue, true
+	case cardinal.KindOutbox:
+		return KindOutbox, true
 	case cardinal.KindCommand:
 		return KindCommand, true
 	case cardinal.KindEvent:

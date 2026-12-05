@@ -34,10 +34,20 @@
 //
 // [EncodeState] writes a shard's whole state and [DecodeState] returns a source that
 // [cardinal.Shard.Load] reads. The state is everything the shard's digest covers: the entity store
-// with each entity's owner, parent and spawn number, every table, singleton and queue, and whether
-// the Init systems are due. A snapshot names the schema hash of the lock it was written under,
+// with each entity's owner, parent and spawn number, every table, singleton and queue, every
+// outbox's unacknowledged messages with their IDs and destinations, and whether the Init systems
+// are due. A snapshot names the schema hash of the lock it was written under,
 // and DecodeState refuses one whose hash is not the shard's. Tables are keyed by type ID and rows
 // by field number, so [DecodeStateFrom], given the lock an earlier version of the shard wrote a
 // snapshot under, still loads it: a new field is zero, a renamed one keeps its number, and a
 // removed one is dropped.
+//
+// # Messages to other shards
+//
+// The message type of a [cardinal.Outbox] is a registered type of kind [KindOutbox]: it has a type
+// ID in the lock, a message in the game's .proto file and a codec in the [Catalog]. A host that
+// publishes what a tick posted finds the codec with [Catalog.ByType], from the schema entry of
+// each [cardinal.OutboxMessage] in the ChangeSet, and encodes the body the message points at.
+// The acknowledgement the host later feeds back is not a registered type; [AppendOutboxAck] and
+// [DecodeOutboxAck] give it an encoding for whatever records the shard's inputs.
 package wire

@@ -18,7 +18,11 @@ const (
 	KindComponent Kind = "component"
 	KindSingleton Kind = "singleton"
 	// KindQueue is a queue: its items are state, held in snapshots and never sent to clients.
-	KindQueue   Kind = "queue"
+	KindQueue Kind = "queue"
+	// KindOutbox is the message type of an outbox. Messages posted and not yet acknowledged are
+	// state, held in snapshots; a host encodes a posted message with the type's codec to publish
+	// it to another shard. Clients never see one.
+	KindOutbox  Kind = "outbox"
 	KindCommand Kind = "command"
 	KindEvent   Kind = "event"
 	// KindSignal is an External signal: an input the host injects. Other signals never leave a
@@ -32,7 +36,7 @@ const (
 // type ID.
 func (k Kind) Registered() bool {
 	switch k {
-	case KindComponent, KindSingleton, KindQueue, KindCommand, KindEvent, KindSignal:
+	case KindComponent, KindSingleton, KindQueue, KindOutbox, KindCommand, KindEvent, KindSignal:
 		return true
 	case KindStruct:
 		return false
@@ -43,7 +47,7 @@ func (k Kind) Registered() bool {
 
 func parseKind(s string) (Kind, bool) {
 	switch k := Kind(s); k {
-	case KindComponent, KindSingleton, KindQueue, KindCommand, KindEvent, KindSignal, KindStruct:
+	case KindComponent, KindSingleton, KindQueue, KindOutbox, KindCommand, KindEvent, KindSignal, KindStruct:
 		return k, true
 	}
 

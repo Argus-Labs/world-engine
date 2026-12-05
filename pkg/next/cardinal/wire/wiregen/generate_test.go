@@ -47,6 +47,11 @@ func TestStaticSchemaEqualsReflectedSchemaKitchen(t *testing.T) {
 	// The signal that never leaves a tick is not in the schema.
 	_, ok = fromSource.Type("kitchen.Whisper")
 	assert.False(t, ok)
+
+	// The message type of the outbox is, as an outbox.
+	parcel, ok := fromSource.Type("kitchen.Parcel")
+	require.True(t, ok)
+	assert.Equal(t, wire.KindOutbox, parcel.Kind)
 }
 
 // TestCheckedInOutputsAreCurrent runs the generator over the packages whose generated files are

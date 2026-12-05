@@ -30,6 +30,8 @@ type fzHandles struct {
 	Ev        cardinal.Emit[fzEv]
 	Jobs      cardinal.Push[fzJob]
 	ShardJobs cardinal.Push[fzShardJob]
+	Mail      cardinal.Post[fzMail]
+	Parcels   cardinal.Post[fzParcel]
 	Reset     cardinal.Reset
 	World     cardinal.Entities
 
@@ -248,9 +250,16 @@ func (h *fzHandles) apply(op fzOp, locals *fzLocals) {
 	}
 }
 
-// applyStream handles the operations on signals, events, singletons, queues and the run.
+// applyStream handles the operations on signals, events, singletons, queues, outboxes and the run.
 func (h *fzHandles) applyStream(op fzOp, locals *fzLocals) {
 	switch op.Kind {
+	case opPost:
+		to := fzAddrs[op.P/fzOutboxes]
+		if op.P%fzOutboxes == 0 {
+			h.Mail.To(to, fzMail{V: op.V})
+		} else {
+			h.Parcels.To(to, parcelValue(op.V))
+		}
 	case opSignal:
 		h.Sig.Send(fzSig{V: op.V})
 	case opEmit:
@@ -377,6 +386,9 @@ func (s fzSink) Run(cardinal.Tick) {
 // fzQueueNames are the wire names of the two queues, by queue number.
 var fzQueueNames = [fzQueues]string{"fz.fzJob", "fz.fzShardJob"}
 
+// fzOutboxNames are the wire names of the two outboxes, by outbox number.
+var fzOutboxNames = [fzOutboxes]string{"fz.fzMail", "fz.fzParcel"}
+
 func fuzzModule() cardinal.ModuleDef { return fuzzModuleFor(0) }
 
 // fuzzModuleFor is the fuzz module with systems that write their NaNs in the given flavour.
@@ -389,6 +401,8 @@ func fuzzModuleFor(nans int) cardinal.ModuleDef {
 		cardinal.Singleton[fzKeep](cardinal.PerShard),
 		cardinal.Queue[fzJob](),
 		cardinal.Queue[fzShardJob](cardinal.PerShard),
+		cardinal.Outbox[fzMail](),
+		cardinal.Outbox[fzParcel](cardinal.PerShard),
 		cardinal.Signal[fzPre](cardinal.External),
 		cardinal.Signal[fzPost](cardinal.External),
 		cardinal.Signal[fzPre2](cardinal.External),
@@ -444,7 +458,17 @@ type fzDriver struct {
 	// swallowed is set while the system being built runs on after recovering a command's panic:
 	// the rest of its commands never run, and what it does next happens in a tick that will abort.
 	swallowed bool
+	// outbox makes tick decode posts and acknowledgements too. It is off for an input recorded
+	// before outboxes existed, which then decodes to the ticks it always did: see outboxMode.
+	outbox bool
+	// lastAck is the ID the last acknowledgement named, for an acknowledgement that repeats it.
+	lastAck cardinal.OutboxID
 }
+
+// outboxMode reports whether a fuzz input, by its first byte, uses the outbox operations. No
+// input in testdata/fuzz that predates the outbox has both of these bits clear, so every one of
+// them still means what it meant when it was recorded.
+func outboxMode(first byte) bool { return first&0x30 == 0 }
 
 // doom records that the tick being built will abort with this panic. The first panic of a tick is
 // the one it reports, with one exception: a system that swallowed a panic runs on, and if it then
@@ -497,11 +521,21 @@ var fzKinds = [...]uint8{
 	opFloatB, opFloatB, opFloatB,
 }
 
+// fzOutboxKinds is fzKinds with posts added, for an input in outbox mode.
+var fzOutboxKinds = append(fzKinds[:len(fzKinds):len(fzKinds)], opPost, opPost, opPost, opPost, opPost, opPost)
+
 // decode reads one operation and its arguments from the fuzz bytes.
 func (d *fzDriver) decode() fzOp {
-	op := fzOp{Kind: fzKinds[int(d.r.byte())%len(fzKinds)]}
+	kinds := fzKinds[:]
+	if d.outbox {
+		kinds = fzOutboxKinds
+	}
+
+	op := fzOp{Kind: kinds[int(d.r.byte())%len(kinds)]}
 
 	switch op.Kind {
+	case opPost:
+		op.P, op.V = fzPostTarget(d.r.byte(), d.r.byte()>>4), d.value()
 	case opPanic, opStateTake:
 	case opSpawn:
 		op.P = d.r.byte() % uint8(len(fzOwners))
@@ -709,11 +743,13 @@ func (d *fzDriver) writeThrough(op *fzOp) bool {
 	return true
 }
 
-// applyStream handles signals, events, singletons, queues and the reset.
+// applyStream handles signals, events, singletons, queues, outboxes and the reset.
 func (d *fzDriver) applyStream(op *fzOp) bool {
 	m := d.m
 
 	switch op.Kind {
+	case opPost:
+		m.post(int(op.P%fzOutboxes), fzAddrs[op.P/fzOutboxes], op.V)
 	case opSignal:
 		m.sigs = append(m.sigs, op.V)
 	case opEmit:
@@ -893,6 +929,12 @@ func (d *fzDriver) tick() fzTick {
 		out.addRefused(second >> 5)
 	}
 
+	if d.outbox {
+		for range int(second>>3) & 3 {
+			d.ack(&out, d.r.byte(), d.r.byte())
+		}
+	}
+
 	d.beginSecond()
 
 	if second&4 != 0 {
@@ -907,6 +949,43 @@ func (d *fzDriver) tick() fzTick {
 	out.abort, out.why = d.abort, d.why
 
 	return out
+}
+
+// ack adds one acknowledgement to the tick. It mostly names a message an outbox holds, which may
+// be one the first system has posted in this very tick. Otherwise it repeats the last ID
+// acknowledged, names an ID this tick may yet post, or names one drawn from the bytes, which was
+// most likely never posted or acknowledged long ago. One in sixteen comes from a player, and is
+// refused.
+func (d *fzDriver) ack(out *fzTick, kind, pick byte) {
+	held := slices.Concat(d.m.outbox[0], d.m.outbox[1])
+
+	var id cardinal.OutboxID
+
+	switch k := kind % 8; {
+	case k < 4 && len(held) > 0:
+		id = held[int(pick)%len(held)].id
+	case k == 4:
+		id = d.lastAck
+	case k == 5:
+		id = cardinal.OutboxID{Tick: d.m.tick + 1, Seq: uint32(pick % 4)}
+	default:
+		id = cardinal.OutboxID{Tick: cardinal.TickNum(pick % 16), Seq: uint32(pick>>4) % 4}
+	}
+
+	if kind>>4 == 15 {
+		addInput(out, fzPlayer, cardinal.OutboxAck{ID: id}, cardinal.CodeForbidden)
+		return
+	}
+
+	d.acknowledge(out, id)
+}
+
+// acknowledge adds an acknowledgement of id from the host.
+func (d *fzDriver) acknowledge(out *fzTick, id cardinal.OutboxID) {
+	d.lastAck = id
+	d.m.acks = append(d.m.acks, id)
+
+	addInput(out, cardinal.HostIdentity, cardinal.OutboxAck{ID: id}, cardinal.CodeOK)
 }
 
 // addRefused adds an input the shard must refuse without showing it to a system: a body no module
@@ -935,8 +1014,8 @@ func (t *fzTick) addRefused(kind uint8) {
 }
 
 // fzSpec describes a tick by hand: the first system's script before Each, its commands, its
-// script after Each, then the second system's script before Each and its commands. ptrs is
-// fzTick.ptrs.
+// script after Each, then the second system's script before Each and its commands. acks are the
+// IDs the tick's acknowledgements name. ptrs is fzTick.ptrs.
 type fzSpec struct {
 	pre      []fzOp
 	skipEach bool
@@ -944,6 +1023,7 @@ type fzSpec struct {
 	post     []fzOp
 	pre2     []fzOp
 	cmds2    []fzCmdSpec
+	acks     []cardinal.OutboxID
 	ptrs     uint8
 }
 
@@ -972,6 +1052,10 @@ func (d *fzDriver) build(spec fzSpec) fzTick {
 
 	if spec.post != nil {
 		addInput(&out, cardinal.HostIdentity, fzPost{Ops: d.scripted(spec.post...)}, cardinal.CodeOK)
+	}
+
+	for _, id := range spec.acks {
+		d.acknowledge(&out, id)
 	}
 
 	d.beginSecond()
@@ -1004,7 +1088,15 @@ type fzHarness struct {
 func newFzHarness(t *testing.T, data []byte) *fzHarness {
 	t.Helper()
 
-	first, err := cardinal.NewShard(cardinal.ShardOptions{}, fuzzModule())
+	return newFzHarnessWith(t, data, cardinal.ShardOptions{})
+}
+
+// newFzHarnessWith builds the harness with the first shard under opts. The second shard always has
+// the default options, so whatever opts adds must change nothing a tick computes.
+func newFzHarnessWith(t *testing.T, data []byte, opts cardinal.ShardOptions) *fzHarness {
+	t.Helper()
+
+	first, err := cardinal.NewShard(opts, fuzzModule())
 	require.NoError(t, err)
 
 	second, err := cardinal.NewShard(cardinal.ShardOptions{}, fuzzModuleFor(1))
@@ -1297,9 +1389,20 @@ func (h *fzHarness) finish(t *testing.T) {
 func runShardVsModel(t *testing.T, data []byte) {
 	t.Helper()
 
-	h := newFzHarness(t, data)
+	runShardVsModelWith(t, data, cardinal.ShardOptions{})
+}
+
+// runShardVsModelWith is runShardVsModel with the first shard built under opts, and returns that
+// shard.
+func runShardVsModelWith(t *testing.T, data []byte, opts cardinal.ShardOptions) *cardinal.Shard {
+	t.Helper()
+
+	h := newFzHarnessWith(t, data, opts)
 	h.families = true
-	h.prefill(t, [...]int{0, 5, 24, 70}[h.d.r.byte()&3])
+
+	first := h.d.r.byte()
+	h.d.outbox = outboxMode(first)
+	h.prefill(t, [...]int{0, 5, 24, 70}[first&3])
 
 	for range 24 {
 		if !h.d.r.more() {
@@ -1313,6 +1416,8 @@ func runShardVsModel(t *testing.T, data []byte) {
 	}
 
 	h.finish(t)
+
+	return h.first
 }
 
 func checkReplies(t *testing.T, res cardinal.TickResult, step fzTick) {
@@ -1349,8 +1454,9 @@ func checkReplies(t *testing.T, res cardinal.TickResult, step fzTick) {
 
 // checkState compares everything a shard's View exposes with the model: every entity slot with its
 // parent and spawn number, the free list in order, every row of both tables in dense order, the
-// singletons, and both queues in order. It also checks the lists the shard derives from the slots,
-// children and owned entities, against the model's reading of the same slots.
+// singletons, both queues in order, and both outboxes with every message's ID and destination. It
+// also checks the lists the shard derives from the slots, children and owned entities, against the
+// model's reading of the same slots.
 func checkState(t *testing.T, s *cardinal.Shard, m *fzModel) {
 	t.Helper()
 
@@ -1410,6 +1516,49 @@ func checkState(t *testing.T, s *cardinal.Shard, m *fzModel) {
 
 	checkSingletons(t, s, m)
 	checkQueues(t, s, m)
+	checkOutboxes(t, s, m)
+}
+
+// checkOutboxes reads both outboxes through the view, and through OutboxOf, against the model.
+func checkOutboxes(t *testing.T, s *cardinal.Shard, m *fzModel) {
+	t.Helper()
+
+	view := s.View()
+	require.Equal(t, uint64(m.tick), uint64(view.Tick()), "tick number")
+	require.Equal(t, fzOutboxes, view.Outboxes())
+
+	for i, name := range fzOutboxNames {
+		box, ok := view.OutboxByName(name)
+		require.True(t, ok)
+		require.Equal(t, name, view.Outbox(i).Entry().Name)
+		require.Equal(t, len(m.outbox[i]), box.Len(), "outbox %s: want %v", name, m.outbox[i])
+
+		for j, want := range m.outbox[i] {
+			got := box.Message(j)
+			require.Equal(t, want.id, got.ID, "outbox %s message %d", name, j)
+			require.Equal(t, want.to, got.To, "outbox %s message %s", name, want.id)
+			requireBody(t, got, want)
+		}
+	}
+
+	mail := cardinal.OutboxOf[fzMail](s)
+	require.Len(t, mail, len(m.outbox[0]))
+
+	for j, want := range m.outbox[0] {
+		require.Equal(t, cardinal.Posted[fzMail]{ID: want.id, To: want.to, Body: fzMail{V: want.v}}, mail[j])
+	}
+}
+
+// requireBody checks that a message holds the body the model derives for it.
+func requireBody(t *testing.T, got cardinal.OutboxMessage, want mPost) {
+	t.Helper()
+
+	if got.Entry.Name == fzOutboxNames[0] {
+		require.Equal(t, want.v, (*fzMail)(got.Body).V, "message %s", want.id)
+		return
+	}
+
+	require.True(t, sameParcel(*(*fzParcel)(got.Body), want.v), "message %s", want.id)
 }
 
 func checkSingletons(t *testing.T, s *cardinal.Shard, m *fzModel) {
@@ -1502,6 +1651,7 @@ func checkChanges(t *testing.T, res cardinal.TickResult, before, after *fzModel,
 	require.Equal(t, wantSingletons, gotSingletons, "changed singletons")
 
 	checkQueueChanges(t, cs, before, after, commit)
+	checkOutboxChanges(t, cs, before, after)
 
 	require.True(t, slices.Equal(commit.evs, cardinal.EventsOf[fzEv](cs)),
 		"events: want %v, got %v", commit.evs, cardinal.EventsOf[fzEv](cs))
@@ -1563,6 +1713,30 @@ func checkTableChanges(
 	require.Zero(t, seen, "a changed table is missing from the ChangeSet")
 }
 
+// checkOutboxChanges compares what a ChangeSet says was posted and acknowledged with the model:
+// the tick's posts in posting order, numbered from 0 with no gap, each with its destination, type
+// and body, and the IDs of the messages that left the outboxes.
+func checkOutboxChanges(t *testing.T, cs cardinal.ChangeSet, before, after *fzModel) {
+	t.Helper()
+
+	posted := postedBy(after, cs.Tick)
+	require.Len(t, cs.Outbox, len(posted), "posted: the model has %v", posted)
+
+	for i, want := range posted {
+		got := cs.Outbox[i]
+		require.Equal(t, cardinal.OutboxID{Tick: cs.Tick, Seq: uint32(i)}, got.ID, "posted message %d", i)
+		require.Equal(t, want.id, got.ID)
+		require.Equal(t, want.to, got.To, "posted message %s", want.id)
+		require.Equal(t, cardinal.KindOutbox, got.Entry.Kind)
+		require.True(t, slices.ContainsFunc(after.outbox[slices.Index(fzOutboxNames[:], got.Entry.Name)],
+			func(p mPost) bool { return p.id == got.ID }), "posted message %s is of the wrong type", want.id)
+		requireBody(t, got, want)
+	}
+
+	acked := ackedBetween(before, after)
+	require.True(t, slices.Equal(acked, cs.OutboxAcked), "acknowledged: want %v, got %v", acked, cs.OutboxAcked)
+}
+
 func checkQueueChanges(t *testing.T, cs cardinal.ChangeSet, before, after *fzModel, commit fzCommit) {
 	t.Helper()
 
@@ -1604,22 +1778,31 @@ func checkQueueChanges(t *testing.T, cs cardinal.ChangeSet, before, after *fzMod
 // under one of three owners, spawn as a child, destroy with the whole subtree, set, write through
 // a Mut pointer (taken before Each, inside a command, or in an earlier command), delete, signal,
 // emit, singleton writes, urgent marks, queue pushes, queue drains that take none, some or all of
-// what is queued, and a reset of the run. They run before Each, inside commands that are accepted,
-// rejected, fail internally or are never reached, after Each, and in a second command system. Any
-// of them may panic. Inputs go in by value and as pointers. Between ticks the state is edited from
-// outside.
+// what is queued, posts to two outboxes, and a reset of the run. They run before Each, inside
+// commands that are accepted, rejected, fail internally or are never reached, after Each, and in a
+// second command system. Any of them may panic. A tick may also carry acknowledgements: of a
+// message an outbox holds, of one already acknowledged, of one the same tick posts, of one that
+// never existed, and from a sender that is not the host. Inputs go in by value and as pointers.
+// Between ticks the state is edited from outside.
+//
+// An input whose first byte has bits 4 and 5 clear uses the outbox operations; any other decodes
+// exactly as it did before they existed, so the inputs recorded in testdata keep their meaning.
 //
 // After every tick it requires that:
 //   - the state equals the model: entity slots with parents and spawn numbers, free-list order,
-//     rows in dense order, singletons, queues, and the children and owner lists;
-//   - the ChangeSet equals the model's diff across the tick, a reset tick's included;
+//     rows in dense order, singletons, queues, outboxes with every message's ID and destination,
+//     and the children and owner lists;
+//   - the ChangeSet equals the model's diff across the tick, a reset tick's included: what it
+//     lists as posted is the tick's posts numbered from 0 with no gap, and what it lists as
+//     acknowledged is what left the outboxes;
 //   - a second shard fed the same inputs has the same digest;
 //   - the incremental digest equals one computed from scratch;
 //   - every reply is the one the model expects;
 //   - a rejected or unreached command leaves no trace, and an aborted tick leaves the state, the
-//     tick number and the digest as they were;
-//   - a reset leaves what a new shard holds plus the PerShard state, and the next tick starts with
-//     the Init system.
+//     tick number and the digest as they were: neither posts a message, uses up an ID or
+//     acknowledges anything;
+//   - a reset leaves what a new shard holds plus the PerShard state and the outboxes, and the next
+//     tick starts with the Init system.
 //
 // Inside the tick, after every operation, the system checks what it reads against the model: the
 // row, the tables' lengths and iteration order, the entity's parent, children and owner, the rows
@@ -1627,6 +1810,10 @@ func checkQueueChanges(t *testing.T, cs cardinal.ChangeSet, before, after *fzMod
 // Removed yields with the values they last held.
 func FuzzShardVsModel(f *testing.F) {
 	for _, seed := range fuzzSeeds() {
+		f.Add(seed)
+	}
+
+	for _, seed := range fuzzOutboxSeeds() {
 		f.Add(seed)
 	}
 
@@ -1672,5 +1859,46 @@ func TestShardVsModelRandom(t *testing.T) {
 		}
 
 		runShardVsModel(t, data)
+	}
+}
+
+// fuzzOutboxSeeds returns pseudo-random inputs that all use the outbox operations: see outboxMode.
+func fuzzOutboxSeeds() [][]byte {
+	rng := rand.New(rand.NewPCG(3, 5))
+	seeds := make([][]byte, 32)
+
+	for i := range seeds {
+		seeds[i] = outboxInput(rng, 64+rng.IntN(448))
+	}
+
+	return seeds
+}
+
+// outboxInput returns n pseudo-random bytes whose first puts the input in outbox mode.
+func outboxInput(rng *rand.Rand, n int) []byte {
+	data := make([]byte, n)
+	for j := range data {
+		data[j] = byte(rng.Uint32())
+	}
+
+	data[0] &^= 0x30
+
+	return data
+}
+
+// TestShardVsModelOutbox runs the fuzz harness over pseudo-random inputs that all post and
+// acknowledge. One input in four of TestShardVsModelRandom does; here every one does.
+func TestShardVsModelOutbox(t *testing.T) {
+	t.Parallel()
+
+	rng := rand.New(rand.NewPCG(13, 17))
+	rounds := 400
+
+	if testing.Short() {
+		rounds = 40
+	}
+
+	for range rounds {
+		runShardVsModel(t, outboxInput(rng, 32+rng.IntN(480)))
 	}
 }

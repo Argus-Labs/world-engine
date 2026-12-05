@@ -6,7 +6,8 @@ syntax = "proto3";
 //
 // A snapshot holds everything the shard's digest covers, because iteration order is state: tables
 // in dense row order, every entity slot with its generation whether or not it is alive, each live
-// entity's parent and spawn number, the free list in order, and every queue's items front first.
+// entity's parent and spawn number, the free list in order, every queue's items front first, and
+// every outbox's unacknowledged messages oldest first, each with its ID and its destination.
 // It holds no inputs: a snapshot is taken between ticks.
 //
 // Compatibility: this file is append-only, like frame.proto.
@@ -27,7 +28,8 @@ message Snapshot {
   // One entry per singleton, in ascending type-ID order.
   repeated SingletonState singletons = 4;
 
-  // One entry per queue that holds items, in ascending type-ID order.
+  // One entry per queue that holds items and per outbox that holds messages, in ascending type-ID
+  // order.
   repeated QueueState queues = 5;
 
   // Set when the state is the one a reset of the run left: the next tick runs the Init systems
@@ -113,13 +115,28 @@ message TableState {
   repeated bytes rows = 4;
 }
 
-// QueueState holds the items of one queue, front first.
+// QueueState holds the items of one queue, front first, or the messages of one outbox that are
+// posted and not yet acknowledged, oldest first. cardinal.lock says which: it has type_id as a
+// queue or as an outbox.
+//
+// An outbox has post_ticks, post_seqs and addresses, each with one entry per item: item i is the
+// body of the message with ID (post_ticks[i], post_seqs[i]), for the shard addresses[i]. The
+// messages are in ascending ID order. A queue has none of the three.
 message QueueState {
-  // The type ID of the queue's item type, from cardinal.lock.
+  // The type ID of the queue's item type or of the outbox's message type, from cardinal.lock.
   uint32 type_id = 1;
 
-  // Item values in the game's generated encoding.
+  // Item values, or message bodies, in the game's generated encoding.
   repeated bytes items = 2;
+
+  // The tick each message was posted in.
+  repeated uint64 post_ticks = 3;
+
+  // Each message's number among the messages its tick posted, from 0.
+  repeated uint32 post_seqs = 4;
+
+  // The shard each message is for, as "<project>.<shard>".
+  repeated string addresses = 5;
 }
 
 // SingletonState holds the value of one singleton.

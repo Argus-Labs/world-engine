@@ -37,6 +37,8 @@ func fzDrain(queue uint8, count int64) fzOp          { return fzOp{Kind: opDrain
 func fzKeepSet(v int64) fzOp                         { return fzOp{Kind: opKeepSet, V: v} }
 func fzFloatB(e cardinal.Entity, v int64) fzOp       { return fzOp{Kind: opFloatB, E: e, V: v} }
 func fzResetRun() fzOp                               { return fzOp{Kind: opReset} }
+func fzMailTo(addr uint8, v int64) fzOp              { return fzOp{Kind: opPost, P: fzPostTarget(0, addr), V: v} }
+func fzParcelTo(addr uint8, v int64) fzOp            { return fzOp{Kind: opPost, P: fzPostTarget(1, addr), V: v} }
 func fzAccept(ops ...fzOp) fzCmdSpec                 { return fzCmdSpec{outcome: outcomeOK, ops: ops} }
 func fzReject(ops ...fzOp) fzCmdSpec                 { return fzCmdSpec{outcome: outcomeReject, ops: ops} }
 func fzOutcome(outcome uint8, ops ...fzOp) fzCmdSpec { return fzCmdSpec{outcome: outcome, ops: ops} }
@@ -69,6 +71,8 @@ type fzSnapshot struct {
 	Keep        fzKeep
 	Jobs        []fzJob
 	ShardJobs   []fzShardJob
+	Mail        []cardinal.Posted[fzMail]
+	Parcels     []string
 }
 
 func snapshotOf(t *testing.T, s *cardinal.Shard) fzSnapshot {
@@ -82,6 +86,11 @@ func snapshotOf(t *testing.T, s *cardinal.Shard) fzSnapshot {
 		Free:        append([]uint32(nil), view.FreeList()...), // nil when empty, however it got empty
 		Jobs:        cardinal.QueueItems[fzJob](s),
 		ShardJobs:   cardinal.QueueItems[fzShardJob](s),
+		Mail:        cardinal.OutboxOf[fzMail](s),
+	}
+
+	for _, parcel := range cardinal.OutboxOf[fzParcel](s) {
+		snap.Parcels = append(snap.Parcels, fmt.Sprintf("%s to %q: %s", parcel.ID, parcel.To, dumpParcel(parcel.Body)))
 	}
 
 	for i := range view.EntitySlots() {
@@ -125,8 +134,13 @@ func dumpB(b *fzB) string {
 	return fmt.Sprintf("%q %v %s", b.Name, slices.Collect(b.Items.Values()), float)
 }
 
+// dumpParcel writes a parcel out as the state it is.
+func dumpParcel(p fzParcel) string {
+	return fmt.Sprintf("%d %q %v", p.V, p.Label, slices.Collect(p.Items.Values()))
+}
+
 // dumpResult writes out everything a tick reported: replies, the ChangeSet with the values its
-// row pointers lead to, and the digest.
+// row and message pointers lead to, and the digest.
 func dumpResult(res cardinal.TickResult) string {
 	var b strings.Builder
 
@@ -167,6 +181,16 @@ func dumpResult(res cardinal.TickResult) string {
 		fmt.Fprintf(&b, "queue %s -%d +%d\n", change.Name, change.Popped, change.Pushed)
 	}
 
+	for _, msg := range cs.Outbox {
+		body := fmt.Sprint(msg.Value())
+		if parcel, ok := msg.Value().(fzParcel); ok {
+			body = dumpParcel(parcel)
+		}
+
+		fmt.Fprintf(&b, "posted %s %s to %q: %s\n", msg.Entry.Name, msg.ID, msg.To, body)
+	}
+
+	fmt.Fprintf(&b, "acked %v\n", cs.OutboxAcked)
 	fmt.Fprintf(&b, "events %v\nspawned %v\ndestroyed %v\n", cardinal.EventsOf[fzEv](cs), cs.Spawned, cs.Destroyed)
 
 	return b.String()

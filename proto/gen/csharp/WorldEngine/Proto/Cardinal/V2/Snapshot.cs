@@ -46,15 +46,17 @@ namespace WorldEngine.Proto.Cardinal.V2 {
             "c2VxcxgIIAMoBFIJc3Bhd25TZXFzEhsKCXNwYXduX3NlcRgJIAEoBFIIc3Bh",
             "d25TZXEidQoKVGFibGVTdGF0ZRIXCgd0eXBlX2lkGAEgASgNUgZ0eXBlSWQS",
             "GAoHaW5kZXhlcxgCIAMoDVIHaW5kZXhlcxIgCgtnZW5lcmF0aW9ucxgDIAMo",
-            "DVILZ2VuZXJhdGlvbnMSEgoEcm93cxgEIAMoDFIEcm93cyI7CgpRdWV1ZVN0",
-            "YXRlEhcKB3R5cGVfaWQYASABKA1SBnR5cGVJZBIUCgVpdGVtcxgCIAMoDFIF",
-            "aXRlbXMiPwoOU2luZ2xldG9uU3RhdGUSFwoHdHlwZV9pZBgBIAEoDVIGdHlw",
-            "ZUlkEhQKBXZhbHVlGAIgASgMUgV2YWx1ZSpqCglTbG90U3RhdGUSGgoWU0xP",
-            "VF9TVEFURV9VTlNQRUNJRklFRBAAEhMKD1NMT1RfU1RBVEVfRlJFRRABEhQK",
-            "EFNMT1RfU1RBVEVfQUxJVkUQAhIWChJTTE9UX1NUQVRFX1JFVElSRUQQA0J0",
-            "WlJnaXRodWIuY29tL2FyZ3VzLWxhYnMvd29ybGQtZW5naW5lL3Byb3RvL2dl",
-            "bi9nby93b3JsZGVuZ2luZS9jYXJkaW5hbC92MjtjYXJkaW5hbHYyqgIdV29y",
-            "bGRFbmdpbmUuUHJvdG8uQ2FyZGluYWwuVjJiBnByb3RvMw=="));
+            "DVILZ2VuZXJhdGlvbnMSEgoEcm93cxgEIAMoDFIEcm93cyKVAQoKUXVldWVT",
+            "dGF0ZRIXCgd0eXBlX2lkGAEgASgNUgZ0eXBlSWQSFAoFaXRlbXMYAiADKAxS",
+            "BWl0ZW1zEh0KCnBvc3RfdGlja3MYAyADKARSCXBvc3RUaWNrcxIbCglwb3N0",
+            "X3NlcXMYBCADKA1SCHBvc3RTZXFzEhwKCWFkZHJlc3NlcxgFIAMoCVIJYWRk",
+            "cmVzc2VzIj8KDlNpbmdsZXRvblN0YXRlEhcKB3R5cGVfaWQYASABKA1SBnR5",
+            "cGVJZBIUCgV2YWx1ZRgCIAEoDFIFdmFsdWUqagoJU2xvdFN0YXRlEhoKFlNM",
+            "T1RfU1RBVEVfVU5TUEVDSUZJRUQQABITCg9TTE9UX1NUQVRFX0ZSRUUQARIU",
+            "ChBTTE9UX1NUQVRFX0FMSVZFEAISFgoSU0xPVF9TVEFURV9SRVRJUkVEEANC",
+            "dFpSZ2l0aHViLmNvbS9hcmd1cy1sYWJzL3dvcmxkLWVuZ2luZS9wcm90by9n",
+            "ZW4vZ28vd29ybGRlbmdpbmUvY2FyZGluYWwvdjI7Y2FyZGluYWx2MqoCHVdv",
+            "cmxkRW5naW5lLlByb3RvLkNhcmRpbmFsLlYyYgZwcm90bzM="));
       descriptor = pbr::FileDescriptor.FromGeneratedCode(descriptorData,
           new pbr::FileDescriptor[] { },
           new pbr::GeneratedClrTypeInfo(new[] {typeof(global::WorldEngine.Proto.Cardinal.V2.SlotState), }, null, new pbr::GeneratedClrTypeInfo[] {
@@ -62,7 +64,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.SnapshotHeader), global::WorldEngine.Proto.Cardinal.V2.SnapshotHeader.Parser, new[]{ "Format", "ProtocolEpoch", "SchemaHash", "Tick" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.EntityStore), global::WorldEngine.Proto.Cardinal.V2.EntityStore.Parser, new[]{ "Generations", "States", "Owners", "OwnerRefs", "Free", "ParentIndexes", "ParentGenerations", "SpawnSeqs", "SpawnSeq" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.TableState), global::WorldEngine.Proto.Cardinal.V2.TableState.Parser, new[]{ "TypeId", "Indexes", "Generations", "Rows" }, null, null, null, null),
-            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.QueueState), global::WorldEngine.Proto.Cardinal.V2.QueueState.Parser, new[]{ "TypeId", "Items" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.QueueState), global::WorldEngine.Proto.Cardinal.V2.QueueState.Parser, new[]{ "TypeId", "Items", "PostTicks", "PostSeqs", "Addresses" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.SingletonState), global::WorldEngine.Proto.Cardinal.V2.SingletonState.Parser, new[]{ "TypeId", "Value" }, null, null, null, null)
           }));
     }
@@ -203,7 +205,8 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         = pb::FieldCodec.ForMessage(42, global::WorldEngine.Proto.Cardinal.V2.QueueState.Parser);
     private readonly pbc::RepeatedField<global::WorldEngine.Proto.Cardinal.V2.QueueState> queues_ = new pbc::RepeatedField<global::WorldEngine.Proto.Cardinal.V2.QueueState>();
     /// <summary>
-    /// One entry per queue that holds items, in ascending type-ID order.
+    /// One entry per queue that holds items and per outbox that holds messages, in ascending type-ID
+    /// order.
     /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
@@ -1542,7 +1545,13 @@ namespace WorldEngine.Proto.Cardinal.V2 {
   }
 
   /// <summary>
-  /// QueueState holds the items of one queue, front first.
+  /// QueueState holds the items of one queue, front first, or the messages of one outbox that are
+  /// posted and not yet acknowledged, oldest first. cardinal.lock says which: it has type_id as a
+  /// queue or as an outbox.
+  ///
+  /// An outbox has post_ticks, post_seqs and addresses, each with one entry per item: item i is the
+  /// body of the message with ID (post_ticks[i], post_seqs[i]), for the shard addresses[i]. The
+  /// messages are in ascending ID order. A queue has none of the three.
   /// </summary>
   [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
   public sealed partial class QueueState : pb::IMessage<QueueState>
@@ -1581,6 +1590,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     public QueueState(QueueState other) : this() {
       typeId_ = other.typeId_;
       items_ = other.items_.Clone();
+      postTicks_ = other.postTicks_.Clone();
+      postSeqs_ = other.postSeqs_.Clone();
+      addresses_ = other.addresses_.Clone();
       _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
     }
 
@@ -1594,7 +1606,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     public const int TypeIdFieldNumber = 1;
     private uint typeId_;
     /// <summary>
-    /// The type ID of the queue's item type, from cardinal.lock.
+    /// The type ID of the queue's item type or of the outbox's message type, from cardinal.lock.
     /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
@@ -1611,12 +1623,54 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         = pb::FieldCodec.ForBytes(18);
     private readonly pbc::RepeatedField<pb::ByteString> items_ = new pbc::RepeatedField<pb::ByteString>();
     /// <summary>
-    /// Item values in the game's generated encoding.
+    /// Item values, or message bodies, in the game's generated encoding.
     /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pbc::RepeatedField<pb::ByteString> Items {
       get { return items_; }
+    }
+
+    /// <summary>Field number for the "post_ticks" field.</summary>
+    public const int PostTicksFieldNumber = 3;
+    private static readonly pb::FieldCodec<ulong> _repeated_postTicks_codec
+        = pb::FieldCodec.ForUInt64(26);
+    private readonly pbc::RepeatedField<ulong> postTicks_ = new pbc::RepeatedField<ulong>();
+    /// <summary>
+    /// The tick each message was posted in.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public pbc::RepeatedField<ulong> PostTicks {
+      get { return postTicks_; }
+    }
+
+    /// <summary>Field number for the "post_seqs" field.</summary>
+    public const int PostSeqsFieldNumber = 4;
+    private static readonly pb::FieldCodec<uint> _repeated_postSeqs_codec
+        = pb::FieldCodec.ForUInt32(34);
+    private readonly pbc::RepeatedField<uint> postSeqs_ = new pbc::RepeatedField<uint>();
+    /// <summary>
+    /// Each message's number among the messages its tick posted, from 0.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public pbc::RepeatedField<uint> PostSeqs {
+      get { return postSeqs_; }
+    }
+
+    /// <summary>Field number for the "addresses" field.</summary>
+    public const int AddressesFieldNumber = 5;
+    private static readonly pb::FieldCodec<string> _repeated_addresses_codec
+        = pb::FieldCodec.ForString(42);
+    private readonly pbc::RepeatedField<string> addresses_ = new pbc::RepeatedField<string>();
+    /// <summary>
+    /// The shard each message is for, as "&lt;project>.&lt;shard>".
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public pbc::RepeatedField<string> Addresses {
+      get { return addresses_; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -1636,6 +1690,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       }
       if (TypeId != other.TypeId) return false;
       if(!items_.Equals(other.items_)) return false;
+      if(!postTicks_.Equals(other.postTicks_)) return false;
+      if(!postSeqs_.Equals(other.postSeqs_)) return false;
+      if(!addresses_.Equals(other.addresses_)) return false;
       return Equals(_unknownFields, other._unknownFields);
     }
 
@@ -1645,6 +1702,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       int hash = 1;
       if (TypeId != 0) hash ^= TypeId.GetHashCode();
       hash ^= items_.GetHashCode();
+      hash ^= postTicks_.GetHashCode();
+      hash ^= postSeqs_.GetHashCode();
+      hash ^= addresses_.GetHashCode();
       if (_unknownFields != null) {
         hash ^= _unknownFields.GetHashCode();
       }
@@ -1668,6 +1728,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         output.WriteUInt32(TypeId);
       }
       items_.WriteTo(output, _repeated_items_codec);
+      postTicks_.WriteTo(output, _repeated_postTicks_codec);
+      postSeqs_.WriteTo(output, _repeated_postSeqs_codec);
+      addresses_.WriteTo(output, _repeated_addresses_codec);
       if (_unknownFields != null) {
         _unknownFields.WriteTo(output);
       }
@@ -1683,6 +1746,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         output.WriteUInt32(TypeId);
       }
       items_.WriteTo(ref output, _repeated_items_codec);
+      postTicks_.WriteTo(ref output, _repeated_postTicks_codec);
+      postSeqs_.WriteTo(ref output, _repeated_postSeqs_codec);
+      addresses_.WriteTo(ref output, _repeated_addresses_codec);
       if (_unknownFields != null) {
         _unknownFields.WriteTo(ref output);
       }
@@ -1697,6 +1763,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         size += 1 + pb::CodedOutputStream.ComputeUInt32Size(TypeId);
       }
       size += items_.CalculateSize(_repeated_items_codec);
+      size += postTicks_.CalculateSize(_repeated_postTicks_codec);
+      size += postSeqs_.CalculateSize(_repeated_postSeqs_codec);
+      size += addresses_.CalculateSize(_repeated_addresses_codec);
       if (_unknownFields != null) {
         size += _unknownFields.CalculateSize();
       }
@@ -1713,6 +1782,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         TypeId = other.TypeId;
       }
       items_.Add(other.items_);
+      postTicks_.Add(other.postTicks_);
+      postSeqs_.Add(other.postSeqs_);
+      addresses_.Add(other.addresses_);
       _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
     }
 
@@ -1740,6 +1812,20 @@ namespace WorldEngine.Proto.Cardinal.V2 {
             items_.AddEntriesFrom(input, _repeated_items_codec);
             break;
           }
+          case 26:
+          case 24: {
+            postTicks_.AddEntriesFrom(input, _repeated_postTicks_codec);
+            break;
+          }
+          case 34:
+          case 32: {
+            postSeqs_.AddEntriesFrom(input, _repeated_postSeqs_codec);
+            break;
+          }
+          case 42: {
+            addresses_.AddEntriesFrom(input, _repeated_addresses_codec);
+            break;
+          }
         }
       }
     #endif
@@ -1765,6 +1851,20 @@ namespace WorldEngine.Proto.Cardinal.V2 {
           }
           case 18: {
             items_.AddEntriesFrom(ref input, _repeated_items_codec);
+            break;
+          }
+          case 26:
+          case 24: {
+            postTicks_.AddEntriesFrom(ref input, _repeated_postTicks_codec);
+            break;
+          }
+          case 34:
+          case 32: {
+            postSeqs_.AddEntriesFrom(ref input, _repeated_postSeqs_codec);
+            break;
+          }
+          case 42: {
+            addresses_.AddEntriesFrom(ref input, _repeated_addresses_codec);
             break;
           }
         }
