@@ -83,6 +83,11 @@ jobs:
         if: matrix.arch == 'amd64'
         run: moon run world-engine:next-determinism-golden-v3
 
+      # The whole suite runs in common-go-ci.yaml with coverage, which changes what escapes to
+      # the heap, so the tests that count allocations skip there. This is where they run.
+      - name: Assert the hot paths allocate nothing
+        run: moon run world-engine:next-allocs
+
   fuzz:
     name: Fuzz shard against model
     runs-on: nscloud-ubuntu-24.04-amd64-4x8

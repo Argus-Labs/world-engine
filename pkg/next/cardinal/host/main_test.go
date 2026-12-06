@@ -315,6 +315,16 @@ func TestMainReplay(t *testing.T) {
 	assert.Equal(t, host.ExitUsage, mismatch.code)
 	assert.Empty(t, mismatch.stdout)
 
+	// Under another module configuration the journal's records are another build's: they cannot
+	// be checked against their digests, and are refused, not counted as reproduced.
+	changed := opts
+	changed.ModuleConfig = []byte("another configuration")
+
+	unchecked := runMain(changed, mods, "replay", "--journal", dir)
+	assert.NotEqual(t, host.ExitOK, unchecked.code)
+	assert.NotContains(t, unchecked.stdout, "replay ok")
+	assert.Contains(t, unchecked.stderr, "another build")
+
 	// A journal a host is serving is refused, and left alone.
 	live, err := host.New(opts, mods...)
 	require.NoError(t, err)
