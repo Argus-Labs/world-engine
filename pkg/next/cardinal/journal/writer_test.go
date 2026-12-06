@@ -550,7 +550,9 @@ func TestJournalLifecycle(t *testing.T) {
 
 // appendAllocs returns how many allocations one Append of a record makes on the tick loop, once
 // the journal's buffers have grown to the size of the traffic. The writer is held in the storage
-// meanwhile, so that only the tick loop's allocations are counted.
+// meanwhile, so that only the tick loop's allocations are counted: the count is of the whole
+// process, and what the writer does with a batch before it reaches the storage (it decodes the
+// bodies it has to check) would be counted too, more of it the later a busy machine wakes it.
 func appendAllocs(t *testing.T, inputs []cardinal.Input) float64 {
 	t.Helper()
 
@@ -579,6 +581,16 @@ func appendAllocs(t *testing.T, inputs []cardinal.Input) float64 {
 	}
 
 	storage.hold(gateAppend)
+
+	// One record for the writer to take and get stuck on, before anything is counted.
+	for len(storage.entered) > 0 {
+		<-storage.entered
+	}
+
+	rec.Tick++
+
+	require.NoError(t, j.Append(rec))
+	require.Equal(t, gateAppend, <-storage.entered)
 
 	allocs := testing.AllocsPerRun(runs, func() {
 		rec.Tick++
