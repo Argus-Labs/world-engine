@@ -138,8 +138,8 @@ func parseReplay(tb testing.TB, stdout string) replayOutput {
 // requires what it prints to be the replay of this process: the whole journal, from its first
 // tick, with the same digest after every tick.
 //
-// The digests are compared, and not only the exit status: the binary's replay runs a record that
-// was written under another configuration without checking it, and would exit with success.
+// The digests are compared, and not only the exit status: the exit status says the binary's
+// replay agrees with the journal, and the comparison says it agrees with this process's too.
 func requireSameReplay(t *testing.T, b build, s setup, dir string, want *replayed) string {
 	t.Helper()
 

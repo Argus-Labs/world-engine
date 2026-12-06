@@ -93,6 +93,11 @@ tasks:
     script: |
       go test -count 1 -run Golden ./pkg/next/cardinal/ ./pkg/next/cardinal/wire/
       go test -count 1 ./pkg/next/cardinal/fixed/... ./pkg/next/cardinal/detmath/... ./pkg/next/cardinal/physics2d/...
+  next-allocs:
+    options:
+      runInCI: true
+    description: 'Assert the pkg/next hot paths allocate nothing, in a plain build: race and coverage builds skip some of these tests'
+    command: "go test -count 1 -run Allocat ./pkg/next/..."
   next-fuzz:
     options:
       runInCI: true
