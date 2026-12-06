@@ -172,7 +172,9 @@ there.
 A stream ends when the network fails, when the shard stops or finds the client too far behind,
 or when the client closes it. The client keeps its state and the commands that wait for a reply,
 and opens a new stream whose `ClientHello` carries the `stream_epoch` and the `reconnect_token`
-of the last accepted `ServerHello`. The new `ServerHello` decides what the client holds on to:
+of the last accepted `ServerHello`. (A stream the shard refused, or ended for what the client
+did, is not followed by a new one just like that: see [How a stream ends](#how-a-stream-ends).)
+The new `ServerHello` decides what the client holds on to:
 
 | `stream_epoch` | `reconnect_token` | State | Commands that wait | Next `seq` |
 |---|---|---|---|---|
@@ -218,7 +220,8 @@ of the last accepted `ServerHello`. The new `ServerHello` decides what the clien
   same identity ends the older stream with the RPC status "aborted". A client whose stream ends
   that way fails its waiting commands and **must not open a new stream by itself**: two instances
   that both reconnected would replace each other for ever. It may connect again when its user
-  asks. Every other end may be followed by a new stream at once.
+  asks. What a client may do after any other end is in the table under
+  [How a stream ends](#how-a-stream-ends).
 - **A client from before the token** does not send field 4 at all, which is not the same as
   sending it empty: the shard serves it in the sequence space its identity already has, as it
   always did, unless that space is one a client that sends the field was told: then it is another
@@ -232,6 +235,36 @@ of the last accepted `ServerHello`. The new `ServerHello` decides what the clien
   `Subscribe`, and finds the session by the caller's identity. Its request names the
   `reconnect_token` of the session the commands are numbered for, and the shard refuses the
   request ("failed precondition") when the identity's session counts in another space.
+
+## How a stream ends
+
+A stream ends with the status of the RPC that carried it, and the status says what the client
+may do next. A client that opens a new stream after an end that will only repeat itself keeps a
+player waiting for a session that never comes, and keeps the shard refusing it.
+
+| The stream ends with | Because | A new stream |
+|---|---|---|
+| a `ServerHello` whose `status` is not `OK` | The shard refused the handshake. `UPDATE_REQUIRED`: the client is of another protocol epoch. | Not until the client has changed: it is refused again as it is. Its waiting commands fail. |
+| "unauthenticated" | The shard cannot name the caller: it sent no credentials, or ones the shard does not take. | Not with the same credentials. The client keeps its state and its waiting commands for the stream it opens with new ones. |
+| "invalid argument" | The stream did not begin with a `ClientHello`, or the request is not a valid one. | No: the same request is refused again. |
+| "resource exhausted" | More of the client's commands waited for a tick than the shard holds for one session. | Not by itself: the client would do it again. |
+| "permission denied", "failed precondition", "not found", "unimplemented" | What answers at the address will not serve this caller a session: another service, a shard that does not speak this protocol, an authenticator that knows the caller and does not let it in. | No. |
+| "aborted" | A newer session of the same identity replaced this one. | Not by itself, only when the user asks (see [Reconnecting](#reconnecting)). Its waiting commands fail. |
+| "unavailable" | The client fell too far behind, the shard's journal did, or the shard is stopping. | At once. |
+| any other status, or none | The network failed, a deadline passed, or the client closed the stream. | Yes. |
+
+- **A refusal is final for the call, not for the player.** A game shows it, or acts on it: it
+  asks for a new token after "unauthenticated", and for an update after `UPDATE_REQUIRED`.
+- **The shard refuses a caller at the start of its stream** in the first three ways, and gives
+  it no session. It writes the refusal when the client's request has arrived:
+  the whole request of an RPC that takes one message, and the `ClientHello` of a stream that the
+  client goes on sending on. A client therefore sends nothing but its hello before the
+  `ServerHello` (the stream's table above), and what it gets back is the refusal, not the end of
+  a stream that the shard closed under it.
+- **`SessionService.Send` ends with the same statuses**, and they mean the same, with one
+  exception: "failed precondition" from `Send` says that the caller has no session open, or one
+  that counts in another sequence space. The session's stream is then ending or has ended, and
+  its own status says what the client may do.
 
 ## Payload encoding
 
@@ -340,6 +373,16 @@ Additions for commands across a restart of the shard:
   apart.
 - A `reconnect_token` is 12 bytes where it was 8. It was and is opaque: a client compares it and
   sends it back, and reads nothing in it.
+
+Ratified for callers the shard refuses, with no message changed:
+
+- The table under [How a stream ends](#how-a-stream-ends). This page used to say that every end
+  of a stream but "aborted" may be followed by a new stream at once, which is not so for a caller
+  the shard refuses: it is refused again, for as long as it comes back.
+- A shard writes the refusal of a caller it cannot name when the caller's request has arrived,
+  not when its headers have. Before, the refusal could reach a client as a reset of its stream
+  (over HTTP/2, the client's hello met a stream the shard had already ended), which a client
+  took for a broken connection and tried again.
 
 One addition, made when the core gained a reset of the run: `TickFrame.reset` (field 7), which an
 older client skips. A frame built from a `ChangeSet` sets it from `ChangeSet.Reset`. Queues, which

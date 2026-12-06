@@ -40,10 +40,15 @@ namespace WorldEngine.Cardinal.Tests.Live
         public static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
 
         private readonly Carrier _carrier;
-        private readonly string _identity;
+        private readonly string? _identity;
         private readonly List<GrpcChannel> _channels = new List<GrpcChannel>();
 
-        public LiveClient(Carrier carrier, string identity)
+        /// <summary>
+        /// Makes a client that calls as the identity: the player a shard in DEV auth mode reads from
+        /// the <c>x-player-id</c> header. An empty identity sends the header with nothing in it, and
+        /// null sends no header at all: the shard can name neither caller.
+        /// </summary>
+        public LiveClient(Carrier carrier, string? identity)
         {
             _carrier = carrier;
             _identity = identity;
@@ -67,8 +72,37 @@ namespace WorldEngine.Cardinal.Tests.Live
             Session.Connect(Transport);
         }
 
+        /// <summary>
+        /// Opens a stream on a channel somebody else owns, and hands it to the session: on HTTP/2
+        /// the stream then shares a connection with the channel's other calls.
+        /// </summary>
+        public void Connect(GrpcChannel channel)
+        {
+            Transport = Open(channel);
+            Session.Connect(Transport);
+        }
+
         /// <summary>Opens a stream without handing it to the session.</summary>
         public GrpcTransport Open(string address)
+        {
+            GrpcChannel channel = Channel(_carrier, address);
+            _channels.Add(channel);
+            return Open(channel);
+        }
+
+        /// <summary>Opens a stream on the channel without handing it to the session.</summary>
+        public GrpcTransport Open(GrpcChannel channel)
+        {
+            GrpcSessionMode mode = _carrier == Carrier.Http2Open ? GrpcSessionMode.Bidirectional : GrpcSessionMode.ServerStreamAndUnary;
+            return new GrpcTransport(channel, mode, Credentials(_identity));
+        }
+
+        /// <summary>The headers a caller of the identity sends with every call.</summary>
+        public static Metadata Credentials(string? identity) =>
+            identity == null ? new Metadata() : new Metadata { { "x-player-id", identity } };
+
+        /// <summary>A channel to the shard at the address, as the carrier has it.</summary>
+        public static GrpcChannel Channel(Carrier carrier, string address)
         {
             HttpMessageHandler handler = new SocketsHttpHandler
             {
@@ -78,7 +112,7 @@ namespace WorldEngine.Cardinal.Tests.Live
             };
 
             var options = new GrpcChannelOptions { MaxReceiveMessageSize = null };
-            if (_carrier == Carrier.GrpcWebSubscribeAndSend)
+            if (carrier == Carrier.GrpcWebSubscribeAndSend)
             {
                 handler = new GrpcWebHandler(GrpcWebMode.GrpcWeb, handler);
                 options.HttpVersion = HttpVersion.Version11;
@@ -87,17 +121,20 @@ namespace WorldEngine.Cardinal.Tests.Live
 
             options.HttpHandler = handler;
 
-            GrpcChannel channel = GrpcChannel.ForAddress(address, options);
-            _channels.Add(channel);
-
-            GrpcSessionMode mode = _carrier == Carrier.Http2Open ? GrpcSessionMode.Bidirectional : GrpcSessionMode.ServerStreamAndUnary;
-            return new GrpcTransport(channel, mode, new Metadata { { "x-player-id", _identity } });
+            return GrpcChannel.ForAddress(address, options);
         }
 
         /// <summary>Connects and polls until the baseline is complete.</summary>
         public void GoLive(string address)
         {
             Connect(address);
+            PollUntil(() => Session.Status == SessionStatus.Live, "the session is live");
+        }
+
+        /// <summary>Connects on a channel somebody else owns and polls until the baseline is complete.</summary>
+        public void GoLive(GrpcChannel channel)
+        {
+            Connect(channel);
             PollUntil(() => Session.Status == SessionStatus.Live, "the session is live");
         }
 

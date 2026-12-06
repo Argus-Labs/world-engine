@@ -135,9 +135,11 @@ func (s *ClientSession) send(msg *cardinalv2.ClientMessage) error {
 }
 
 // Receive returns the next ServerMessage, encoded. The bytes are the caller's. It returns the
-// error the stream ended with: [io.EOF] after a refusal, and otherwise a Connect error whose code
-// says why (connect.CodeOf): "aborted" for a session a newer one replaced, "unavailable" for one
-// that lagged or whose shard is stopping.
+// error the stream ended with: [io.EOF] after a hello that refused the session, and otherwise a
+// Connect error whose code says why (connect.CodeOf): "aborted" for a session a newer one
+// replaced, "unavailable" for one that lagged or whose shard is stopping, "unauthenticated" for a
+// caller the shard cannot name. [EndOf] says what the error means for a client that wants its
+// session back.
 func (s *ClientSession) Receive() ([]byte, error) {
 	msg, err := s.stream.Receive()
 	if err != nil {

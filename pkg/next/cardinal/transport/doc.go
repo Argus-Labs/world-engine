@@ -180,8 +180,9 @@
 //     deadline forced once the write has not moved for [Options.TeardownGrace], which frees the
 //     handler; so has a handler that has not finished that long after it returned or refused its
 //     client, since the stream's end is a write too. It is set on both Open and Subscribe now.
-//     A request refused before its handler runs (no identity, a malformed request) is not under
-//     it, and neither is a unary response. The first Cardinal forced the deadline on every
+//     A request Connect refuses before its handler runs (a malformed request) is not under it,
+//     and neither is a unary response; a caller the shard cannot name is refused under deadlines
+//     of its own, see "Who is calling". The first Cardinal forced the deadline on every
 //     session that had not ended within the grace of its cancellation, stuck or not: on a busy
 //     machine that reset sessions that were only slow to end, and a reset stream does not tell
 //     its client why it ended.
@@ -192,15 +193,48 @@
 //
 // # Who is calling
 //
-// An [Authenticator] names the sender of every request before any handler runs.
+// An [Authenticator] names the sender of every request, from the request's headers, before any
+// handler runs: a session's stream and a Send alike pass the one place that asks it.
 // [ArgusAuthenticator] verifies an Argus ID player token against the provider's key set;
 // [DevAuthenticator] trusts the X-Player-Id header and is for development only. Both return
 // [cardinal.PlayerIdentity] of the player.
 //
-// A refused request ends with CodeUnauthenticated, and its client should not come back with the
-// same credentials. A token signed by a key the shard does not hold sets off a fetch of Argus
-// Auth's key set, at most one every two seconds; when the key set cannot be fetched now, the
-// request ends with CodeUnavailable instead, and its client may come back.
+// A caller the authenticator does not name is refused with the status "unauthenticated", and
+// that is all it gets: no session, no sequence space, nothing in the tick loop's inbox, and no
+// handler, interceptor or decoder ever sees its request. What it can make the shard do is this:
+//
+//   - check its credentials: for a token, one signature, and a fetch of the provider's key set
+//     when the token names a key the shard has not seen, which [ArgusAuthenticator] does at most
+//     once every two seconds, for all callers together, and gives up on after a few seconds;
+//   - after that, hold one stream and one goroutine, for at most [Options.RefusalWait] and
+//     [Options.TeardownGrace] together;
+//   - have up to one mebibyte of its request read and dropped.
+//
+// A token whose key cannot be fetched now, because another fetch has the turn or the provider
+// does not answer, is not refused: its request ends with "unavailable", and its client may come
+// back.
+//
+// Each such request is bounded. How many of them wait at one time is not the shard's to bound:
+// that is the HTTP server's limit on the streams of a connection, and whatever stands in front of
+// the shard and limits connections. [Stats.Unnamed] counts them.
+//
+// The shard holds the stream that long because it does not write the refusal before the request
+// has arrived: all of a request that is one message, and the hello of an Open. A refusal written
+// earlier ends an HTTP/2 stream that its client is still sending on, the rest of the request then
+// meets a closed stream and is answered with a reset, and a client that comes to the reset before
+// it has read the refusal sees a broken stream, which it tries again, for ever. Written when the
+// request is in, the refusal is the last thing on the stream. A caller that takes longer than
+// RefusalWait to send its request, or sends more than the mebibyte, is refused all the same and
+// may see the broken stream: no client that means well does either.
+//
+// # How a stream ends
+//
+// The status a stream ends with says what its client may do next, and so does the status of a
+// refused Send. FRAME.md has the table ("How a stream ends"), and [EndOf] applies it to the error a
+// Go client was given. In short: after "unavailable", and after an end that names no reason, a
+// client opens a new stream; after "aborted" only when its user asks; and after any status that
+// says the call itself was refused ("unauthenticated", "invalid argument", "resource exhausted"
+// and the like, or a hello whose status is not OK) not until something about the call has changed.
 //
 // # Telling the game
 //

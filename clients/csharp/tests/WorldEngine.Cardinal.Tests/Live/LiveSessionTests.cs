@@ -525,42 +525,51 @@ namespace WorldEngine.Cardinal.Tests.Live
         public void ACallerTheShardCannotNameIsTurnedAway()
         {
             // DEV authentication takes the player from a header, and this caller sends none.
-            const int attempts = 5;
-            for (int attempt = 1; ; attempt++)
-            {
-                LiveClient nobody = Client("");
-                nobody.Connect(_host.Address);
-                nobody.PollUntil(() => nobody.Session.Status != SessionStatus.Connecting, "the shard's answer");
+            LiveClient nobody = Client("");
+            nobody.Connect(_host.Address);
+            nobody.PollUntil(() => nobody.Session.Status != SessionStatus.Connecting, "the shard's answer");
 
-                Assert.That(nobody.Session.Status, Is.EqualTo(SessionStatus.Disconnected));
-                Assert.That(nobody.Shard.State.Ready, Is.False);
+            // The shard's answer is a refusal, the first time and every time: it does not refuse a
+            // caller before the caller's request has arrived, so nothing of the request is left to
+            // meet a closed stream, and no reset of the stream can get ahead of the answer.
+            // RefusedCallerTests makes the same call thousands of times.
+            Assert.That(nobody.Session.Status, Is.EqualTo(SessionStatus.Disconnected));
+            Assert.That(nobody.Shard.State.Ready, Is.False);
+            Assert.That(nobody.Session.LastStreamEnd, Is.EqualTo(StreamEnd.Failed), nobody.Transport.EndStatus.ToString());
+            Assert.That(nobody.Session.MayReconnect, Is.False, "the same call would be turned away again");
 
-                // On HTTP/2 the client sometimes reports a reset of the stream ("Internal", HTTP/2
-                // error STREAM_CLOSED) and not the shard's refusal: in 14 of 120 calls when this
-                // test ran alone sixty times, and never in the 60 gRPC-Web calls beside them. What
-                // is known is that the shard authenticates a call before any handler reads from
-                // it. The likely rest: the caller's hello arrives on a stream the shard has
-                // already answered and closed, the shard resets it, and the client's HTTP stack
-                // lets the reset overtake the answer. The caller then knows only that its stream
-                // broke, and does what it may: it tries again.
-                bool overtaken = _carrier != Carrier.GrpcWebSubscribeAndSend
-                    && nobody.Transport.EndStatus.StatusCode == global::Grpc.Core.StatusCode.Internal
-                    && nobody.Session.LastStreamEnd == StreamEnd.Closed;
-                if (overtaken && attempt < attempts)
-                {
-                    Assert.That(nobody.Session.MayReconnect, Is.True);
-                    TestContext.Progress.WriteLine(
-                        "live (" + _carrier + "): the refusal was overtaken by the stream's reset, attempt " + attempt + ": " + nobody.Transport.EndStatus);
-                    continue;
-                }
-
-                Assert.That(nobody.Session.LastStreamEnd, Is.EqualTo(StreamEnd.Failed), nobody.Transport.EndStatus.ToString());
-                Assert.That(nobody.Transport.EndStatus.StatusCode, Is.EqualTo(global::Grpc.Core.StatusCode.Unauthenticated));
-                Assert.That(nobody.Session.MayReconnect, Is.False, "the same call would be turned away again");
-                break;
-            }
+            // The transport has the shard's reason, for the game to act on: with this status, to
+            // come back with other credentials.
+            global::Grpc.Core.Status status = nobody.Transport.EndStatus;
+            Assert.That(status.StatusCode, Is.EqualTo(global::Grpc.Core.StatusCode.Unauthenticated));
+            Assert.That(status.Detail, Does.Contain("X-Player-Id header is required"));
 
             Assert.That(_host.Stats()["opened"], Is.EqualTo(0ul), "a caller with no name gets no session");
+        }
+
+        [Test]
+        public void AStreamThatDoesNotBeginWithAHelloIsTurnedAway()
+        {
+            // A client that is not one: its stream's first message is a command.
+            // ClientMessage{command: Command{seq: 1, type_id: 1}}
+            byte[] command = { 0x12, 0x04, 0x08, 0x01, 0x10, 0x01 };
+
+            LiveClient alice = Client("alice");
+            Grpc.GrpcTransport transport = alice.Open(_host.Address);
+            transport.Send(command);
+
+            var clock = Stopwatch.StartNew();
+            while (!transport.IsClosed && clock.Elapsed < LiveClient.Patience)
+            {
+                Thread.Sleep(1);
+            }
+
+            // A request the shard cannot read as a session's is refused for good: the same bytes
+            // would be refused again.
+            Assert.That(transport.End, Is.EqualTo(StreamEnd.Failed), transport.EndStatus.ToString());
+            Assert.That(transport.EndStatus.StatusCode, Is.EqualTo(global::Grpc.Core.StatusCode.InvalidArgument));
+            Assert.That(transport.EndStatus.Detail, Is.Not.Empty);
+            Assert.That(_host.Stats()["opened"], Is.EqualTo(0ul));
         }
 
         [Test]
