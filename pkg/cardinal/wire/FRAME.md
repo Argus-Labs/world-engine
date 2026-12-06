@@ -1,0 +1,379 @@
+# Cardinal v2 frame format
+
+Status: **frozen**. Changes are append-only (new fields, new enum values, new messages).
+
+Definitions: [`proto/worldengine/cardinal/v2/frame.proto`](../../../proto/worldengine/cardinal/v2/frame.proto).
+Generated bindings: `proto/gen/go/worldengine/cardinal/v2`, `proto/gen/ts/worldengine/cardinal/v2`,
+`proto/gen/csharp/WorldEngine/Proto/Cardinal/V2`. This page says what the proto file cannot: what a
+client does with each message, and how the opaque payloads are encoded.
+
+## Stream
+
+A session is one bidirectional stream of `ClientMessage` and `ServerMessage`. The RPC that carries
+it belongs to the transport and is not defined here.
+
+| Step | Direction | Message | Rule |
+|---|---|---|---|
+| 1 | client | `ClientHello` | First and only hello. Carries the client's `protocol_epoch` and `schema_hash` (both constants the generator emits), the last `stream_epoch` it saw, or 0, and the `reconnect_token` it got with it, or the field with no bytes in it (see [Reconnecting](#reconnecting)). |
+| 2 | server | `ServerHello` | `status` other than `OK`, known or not, is a refusal and the stream ends. `UPDATE_REQUIRED` is the refusal of a client the shard cannot serve: its `protocol_epoch` is older or newer than the shard's, its hello has no `schema_hash`, or the hash is neither that of the shard's lock nor that of an ancestor at the shard's epoch (the epoch rule below); `message` says which. An accepted hello names the `stream_epoch` and the `reconnect_token` of the session. |
+| 3 | server | `Baseline` (1 or more) | Full visible state at one tick, as this stream would hold it had it been connected all along (see the note on rate-limited tables below). |
+| 4 | server | `TickFrame` (many) | Deltas, increasing `tick`. |
+| any time after 2 | client | `Command` | `seq` starts at 1 and counts up by 1. See [Commands](#commands). |
+
+- **Epoch rule.** A shard serves a client only when `protocol_epoch` is equal. `schema_hash` is
+  opaque bytes, compared for equality only. Inside one epoch a lock only adds to what its
+  ancestors pinned, so a client generated from the shard's lock or from an ancestor of it reads
+  and writes the shard's types, whatever its hash. That holds along one line of descent only: two
+  locks generated separately from one ancestor (siblings) can give one type ID to two different
+  types at the same epoch, and only their hashes differ. Each `cardinal.lock` records the schema
+  hashes of its ancestors in its history. `world gen --check --released <git revision>` refuses a
+  lock that does not descend from the released one, so a sibling does not ship, and a shard tells
+  the hash of an ancestor's client from a sibling's by that history (`Catalog.AcceptsClient` in
+  the Go wire package). A shard serves a client only when its `schema_hash` is that of the
+  shard's lock or of an ancestor at the shard's epoch. It refuses the client of a sibling and the
+  client of a newer revision of its lock, which it cannot tell apart, with `UPDATE_REQUIRED`.
+  A `ServerHello` with status `OK` and a `protocol_epoch` that is not the client's breaks the
+  protocol.
+- **Stream epoch.** Ticks and entity IDs are meaningful inside one `stream_epoch`. If
+  `ServerHello.stream_epoch` differs from the value the client held, the client drops its state.
+  What becomes of its `seq` values and of the commands still waiting for a reply is decided by
+  the `reconnect_token`: see [Reconnecting](#reconnecting).
+- **Unknown things are skipped, never fatal:** a member of `ServerMessage` the client does not
+  know (a message with no member at all included), a `type_id` the client has no type for, a
+  field number it does not know, an enum value it does not know (an unknown `ReplyCode` is a
+  failure, an unknown `HelloStatus` is a refusal). A skipped table entry must still have lists of
+  equal lengths.
+- **A `type_id` of another kind than its section** (a component's ID in `events`, say) cannot
+  come from a correct shard, because IDs are never reused. A client skips it like an ID it does
+  not know. `replica.Mirror`, the Go test oracle that holds its shard's whole catalog, refuses it
+  as malformed instead, so that a shard that writes one is caught in the shard's own tests.
+- **Protocol errors close the stream.** A message that is not valid protobuf, a payload of a
+  known type that does not decode, and a message that breaks a rule on this page (each such rule
+  says "malformed" or "breaks the protocol") leave the client's state undefined: it closes the
+  stream and fails its waiting commands. It may open a new stream, whose baseline replaces what
+  it holds. The order of messages is part of the protocol: a second `ServerHello` on one stream, a
+  `Baseline` or `TickFrame` before the `ServerHello`, and a `TickFrame` before a complete
+  baseline each break it.
+
+## Entity IDs
+
+`entity = uint64(index) << 32 | generation`. Both words always travel. Generations start at 1, so
+entity 0 is never valid. In a frame an entity key is one entry in each of two packed `uint32`
+columns, `indexes` and `generations`. Inside a payload an entity-typed field is `fixed64`.
+Never narrow an entity to 32 bits.
+
+A row whose key has generation 0 names no entity: an upsert of one, in a table the client knows,
+is malformed. A delete of one names no row a client can hold, and is ignored like any delete of a
+row it does not hold.
+
+## Applying a `Baseline`
+
+1. If the previous server message was not a `Baseline` with `more = true`, clear every table and
+   set every singleton to its zero value.
+2. Apply `tables`, then `singletons`, exactly as a tick frame's upserts.
+3. If `more` is false, the state is now complete as of `tick`. Until then it must not be shown.
+
+- **The parts of one baseline are of one tick.** A part whose `tick` differs from the part
+  before it is malformed. A shard splits a baseline that is too large for one message; how many
+  parts there are and what each holds is the shard's choice.
+- **A baseline may come at any time after the hello**, not only first: a shard that can no
+  longer bring a session up to date with deltas sends a new one in the middle of the stream. Rule
+  1 makes it replace everything the client holds, and tick frames follow it as they follow the
+  first. Its `tick` may be any value, lower than the client's included. Commands that wait for a
+  reply go on waiting.
+- A `TickFrame` between the parts of a baseline breaks the protocol.
+
+A table replicated at less than tick rate sends a row's latest value only on its flush ticks. A
+baseline carries, for such a table, the value last sent to the stream's peers, not the value the
+shard holds at `tick`: the next flush then brings a late joiner to the same state as everyone
+else. A client needs no special handling.
+
+## Applying a `TickFrame`
+
+Sections are applied in field-number order, whatever order they arrive in on the wire. Entries
+inside a section are applied in the order they appear.
+
+| Order | Field | Action |
+|---|---|---|
+| 1 | `upserts` | For each `TableUpserts`, for each `i`: decode `rows[i]` and store it as the row of entity `(indexes[i], generations[i])` in table `type_id`, replacing any row there. |
+| 2 | `singletons` | Decode `value` and replace singleton `type_id`. |
+| 3 | `events` | Decode and deliver each payload, batch by batch. Order across batches is not meaningful. |
+| 4 | `deletes` | Remove the row of each listed entity from table `type_id`. A missing row is not an error. |
+| 5 | `replies` | Complete the pending command with that `seq`. A reply whose `seq` no command is waiting under is ignored. |
+| 6 | `reset` | If set, the run was reset this tick. The `deletes` above already removed every row the session held. Forget anything else kept per entity: entity IDs start again from the first, so an ID in a later frame names a new entity even when an entity before the reset had it. |
+
+- `indexes`, `generations` and `rows` (for deletes: `indexes` and `generations`) must have equal
+  lengths. If they do not, the frame is malformed: close the stream.
+- Events precede deletes so that an event about an entity destroyed this tick is handled while its
+  rows are still there. Replies come last so a command's effects are visible when it completes.
+- Ticks increase from frame to frame, and the first is after the baseline's. A frame whose
+  `tick` is not greater than the tick the client's state is as of breaks the protocol. Do not
+  assume ticks are consecutive: a gap is not an error, and a client need not know why there is
+  one. (A session of `pkg/cardinal/transport` gets a frame for every tick; the format does
+  not promise it.)
+- A row is deleted both when it is gone and when this session may no longer see it. An upsert for
+  a row the client already holds may carry an unchanged value.
+
+## Commands
+
+A command is identified by its sender and its `seq`. The shard answers it with one `Reply`, in
+the frame of the tick that ran it, or of the tick at which it was refused.
+
+| `ReplyCode` | Number | Meaning |
+|---|---|---|
+| `OK` | 1 | Accepted. Its effects are in this frame. |
+| `REJECTED` | 2 | The game rejected it. `message` is the game's text for the player. |
+| `INTERNAL` | 3 | It failed inside the shard. `message` says nothing about why. |
+| `UNHANDLED` | 4 | No system handled it this tick. |
+| `FORBIDDEN` | 5 | This sender may not send it. |
+| `UNKNOWN` | 6 | The shard has no command with this type ID. It did not run. |
+| `MALFORMED` | 7 | The payload is not a valid encoding of the command, or `seq` is 0 or above 4294967295. It did not run. |
+| `THROTTLED` | 8 | The sender is over its rate limit. It did not run, and its number is spent: send the command again later, under a new number. |
+| `EXPIRED` | 9 | `seq` is older than the shard remembers of this sender. It did not run now, and whether it ran before is forgotten. |
+
+A code the client does not know is a failure. The shard remembers the last 128 numbers of each
+sender with their replies, or more: never fewer, which is what makes the window rule below
+enough. A number it has seen never runs a second time: when a client repeats
+one, the shard sends the reply again if the session it was repeated on cannot have received it.
+
+A shard that keeps a journal remembers the numbers of the commands it ran for as long as it
+remembers the ticks that ran them, so a restart does not make it forget them (see
+[Reconnecting](#reconnecting)). Such a shard sends a frame, with its state, its events and its replies, only once the frame's tick is in the
+journal as safely as the journal is set up to keep
+it. A restart therefore takes back nothing a client was sent: the shard comes back at a tick no
+lower than the last frame of any client, and a reply a client holds is of a tick that is still
+there.
+
+**Rules for a client.**
+
+1. **Number in order.** `seq` starts at 1 and counts up by 1. A number is never used for another
+   command, until the shard says the numbers start over (see [Reconnecting](#reconnecting)).
+   The last number is 4294967295. A client that gets there starts over by its own choice: it
+   waits for its replies, then opens a new stream with the token field empty.
+2. **Stay inside the window.** Never send a `seq` that is 128 or more above the `seq` of the
+   oldest command that still has no reply. Counting the unanswered commands is not enough: it is
+   the distance in numbers that matters, because that is what the shard remembers. A client at
+   the limit holds the new command back, or refuses it to its application, until the oldest is
+   answered. A client that keeps this rule never gets `EXPIRED`.
+3. **Tell replies apart by `seq`.** Replies come in the shard's order, not the client's. A
+   command that was sent on two streams can be answered on both: the first reply completes it and
+   the second, which nobody waits for, is ignored.
+4. **One outcome per command.** Every command a client has sent ends in exactly one outcome: a
+   `Reply`, or the client's own verdict that none will come (a new stream epoch, a new sequence
+   space, a refused or broken stream, a session replaced by a newer one, or the application
+   giving up). The client reports each of its own verdicts apart from a reply code: they never
+   travel.
+
+## Reconnecting
+
+A stream ends when the network fails, when the shard stops or finds the client too far behind,
+or when the client closes it. The client keeps its state and the commands that wait for a reply,
+and opens a new stream whose `ClientHello` carries the `stream_epoch` and the `reconnect_token`
+of the last accepted `ServerHello`. (A stream the shard refused, or ended for what the client
+did, is not followed by a new one just like that: see [How a stream ends](#how-a-stream-ends).)
+The new `ServerHello` decides what the client holds on to:
+
+| `stream_epoch` | `reconnect_token` | State | Commands that wait | Next `seq` |
+|---|---|---|---|---|
+| equal | equal | kept until the baseline replaces it | sent again, oldest first, each under the `seq` it had | goes on |
+| equal | different | kept until the baseline replaces it | failed: their outcome cannot be learnt | 1 |
+| different | equal and not empty | dropped | sent again, oldest first, each under the `seq` it had | goes on |
+| different | anything else | dropped | failed | 1 |
+
+- **The token names a sequence space**: the numbering the shard counts one client instance's
+  commands in. It is opaque bytes, compared for equality only, and belongs with the stream epoch
+  it came with. An identity has one sequence space at a time.
+- **A client that has just started** holds no token and sends the field with no bytes in it. A
+  hello without the field is taken the same way. The shard then starts a new sequence space for
+  the identity, so the client's `seq` can begin at 1 whatever an earlier instance sent. The space
+  before is gone: its unanswered commands do not run, and a client still holding its token is
+  told a different one when it comes back.
+- **A token the shard no longer holds**, because it forgot an identity that had no session for a
+  long time, or because another instance took the identity over, gets a new sequence space too.
+- **A shard that started again.** A new stream epoch is another process of the shard: it stopped
+  or was killed, and started from its journal. The client's state is dropped whatever the token,
+  and the baseline that follows is the state the journal kept. The client holds on to its count
+  and to its waiting commands across such a restart, and the shard goes on in the sequence space
+  the token names, if its journal has that space: the hello tells the client the same token under
+  the new epoch, and the third row applies. A sequence space is in the journal for certain once
+  one of its commands ran in a tick the journal kept. Before that the space may be lost with the
+  process: the client that comes back with its token is then told another, the fourth row
+  applies, and none of the commands it fails has run in a tick that is still there. Either way
+  the hello says which it is. A client whose token is empty is never told it under another
+  epoch: a field with no bytes in it names no space.
+- **Sending again.** When the token is the one the client held, in one of the two rows that say
+  so, the shard still remembers the client's numbers. The client sends every waiting command
+  again before any new one. The shard runs those it never ran and answers the others from memory,
+  so each still runs at most once. The window rule above is what makes this safe.
+- **What a repeat is answered with.** The reply the command was first given: its code and its
+  message, in a frame of a later tick, whether the shard has started again since or not. A
+  command of a tick that failed was answered `INTERNAL`, and is answered `INTERNAL` again: it is
+  not run a second time. The codes the shard gives without running a command (`UNKNOWN`,
+  `MALFORMED`, `THROTTLED`) are in no journal. After a restart the shard has forgotten that it
+  gave one, and a repeat of such a command is judged as if it were new: it may run, for the first
+  time.
+- **A session replaced by a newer one.** An identity has one session. A newer session of the
+  same identity ends the older stream with the RPC status "aborted". A client whose stream ends
+  that way fails its waiting commands and **must not open a new stream by itself**: two instances
+  that both reconnected would replace each other for ever. It may connect again when its user
+  asks. What a client may do after any other end is in the table under
+  [How a stream ends](#how-a-stream-ends).
+- **A shard from before the token** sends none; no token on two streams running is the same
+  sequence space.
+- **The unary fallback.** `SessionService.Send` carries commands for a session opened with
+  `Subscribe`, and finds the session by the caller's identity. Its request names the
+  `reconnect_token` of the session the commands are numbered for, and the shard refuses the
+  request ("failed precondition") when the identity's session counts in another space.
+
+## How a stream ends
+
+A stream ends with the status of the RPC that carried it, and the status says what the client
+may do next. A client that opens a new stream after an end that will only repeat itself keeps a
+player waiting for a session that never comes, and keeps the shard refusing it.
+
+| The stream ends with | Because | A new stream |
+|---|---|---|
+| a `ServerHello` whose `status` is not `OK` | The shard refused the handshake. `UPDATE_REQUIRED`: the client cannot be served, being of another protocol epoch, without a `schema_hash`, or of a lock that is neither the shard's nor an ancestor of it (step 2 above). | Not until the client has changed: it is refused again as it is. Its waiting commands fail. |
+| "unauthenticated" | The shard cannot name the caller: it sent no credentials, or ones the shard does not take. | Not with the same credentials. The client keeps its state and its waiting commands for the stream it opens with new ones. |
+| "invalid argument" | The stream did not begin with a `ClientHello`, or the request is not a valid one. | No: the same request is refused again. |
+| "resource exhausted" | More of the client's commands waited for a tick than the shard holds for one session. | Not by itself: the client would do it again. |
+| "permission denied", "failed precondition", "not found", "unimplemented" | What answers at the address will not serve this caller a session: another service, a shard that does not speak this protocol, an authenticator that knows the caller and does not let it in. | No. |
+| "aborted" | A newer session of the same identity replaced this one. | Not by itself, only when the user asks (see [Reconnecting](#reconnecting)). Its waiting commands fail. |
+| "unavailable" | The client fell too far behind, the shard's journal did, or the shard is stopping. | At once. |
+| any other status, or none | The network failed, a deadline passed, or the client closed the stream. | Yes. |
+
+- **A refusal is final for the call, not for the player.** A game shows it, or acts on it: it
+  asks for a new token after "unauthenticated", and for an update after `UPDATE_REQUIRED`.
+- **The shard refuses a caller at the start of its stream** in the first three ways, and gives
+  it no session. It writes the refusal when the client's request has arrived:
+  the whole request of an RPC that takes one message, and the `ClientHello` of a stream that the
+  client goes on sending on. A client therefore sends nothing but its hello before the
+  `ServerHello` (the stream's table above), and what it gets back is the refusal, not the end of
+  a stream that the shard closed under it.
+- **`SessionService.Send` ends with the same statuses**, and they mean the same, with one
+  exception: "failed precondition" from `Send` says that the caller has no session open, or one
+  that counts in another sequence space. The session's stream is then ending or has ended, and
+  its own status says what the client may do.
+
+## Payload encoding
+
+`rows`, `value`, `payloads` and `Command.payload` each hold one protobuf message (proto3, no
+length prefix: the enclosing `bytes` field gives the length). `world gen` emits a `.proto` file
+for the game's types; code generated from it by stock `protoc` decodes and encodes these
+payloads. Type IDs and field numbers are pinned in the game's `cardinal.lock` and never reused.
+
+| Go type | Protobuf type | Notes |
+|---|---|---|
+| `bool` | `bool` | |
+| `int8`, `int16`, `int32` | `sint32` | zigzag |
+| `int`, `int64` | `sint64` | zigzag; plain `int` is 64-bit on the wire |
+| `uint8`, `uint16`, `uint32` | `uint32` | |
+| `uint`, `uint64` | `uint64` | |
+| `float32` / `float64` | `float` / `double` | exact bits; every NaN is written as `0x7fc00000` / `0x7ff8000000000000` |
+| `string` | `string` | |
+| `cardinal.Entity` | `fixed64` | |
+| `fixed.Fixed` | `sfixed64` | Q32.32 |
+| a named type of one of the above | same as its underlying type | Go "enums" travel as plain numbers or strings |
+| struct | message | one message per Go struct type |
+| `cardinal.List[T]` | `repeated T` | packed for numeric and bool elements |
+| `[N]T` | `repeated T` | absent when every element is zero, otherwise exactly N elements |
+| `cardinal.List[byte]`, `[N]byte` | `bytes` | only for the unnamed `uint8` element type; a `[N]byte` holds no bytes (all zero) or exactly N |
+| `cardinal.Map[K, V]` | `map<K, V>` | the shard writes entries in ascending key order |
+| a registered type that is not a struct (`type Score int64`, `type Grid [4]int32`) | message with one field, `Value = 1` | as a field of another type it is just its value |
+
+- **Zero values are not written** (proto3 implicit presence): a zero number (all bits zero, so
+  `-0.0` is written), `false`, an empty string, an empty list or map, and a nested message all of
+  whose fields are zero. A reader fills in zero for an absent field.
+- **Elements keep their place.** A zero element of a `repeated` message or string field is
+  written as an empty element.
+- **Nested collections.** Protobuf has no list of lists. A collection directly inside another
+  (`List[List[T]]`, `List[[N]T]`, `Map[K, List[T]]`, `[N]List[T]`, and so on) is wrapped in a
+  message with a single field, number 1, holding the inner collection. The emitted `.proto` names
+  these wrapper messages.
+- **The shard reads liberally.** For `Command.payload` it accepts any valid protobuf encoding of
+  the message: fields in any order, packed or unpacked, map entries in any order, explicit zeros.
+  It rejects (`REPLY_CODE_MALFORMED`) a payload that is not valid protobuf, has the wrong wire
+  type for a known field, has an integer that does not fit the Go field, has an array with a
+  number of elements other than 0 or N, has a string that is not valid UTF-8, or nests messages
+  more than 1000 deep.
+- **The `.proto` file.** `world gen` writes one file per `cardinal.lock`, named after its protobuf
+  package. Fields keep their Go names. A type whose wire name starts with the package
+  (`combat.Health` in package `combat`) is message `Health`; any other (`pantry.Jar`) is the wire
+  name with its dots turned into underscores (`pantry_Jar`). The wrapper of a collection nested in
+  field `F` is the nested message `FItem`, with the single field `Items = 1`. Numbers the lock has
+  retired appear as `reserved`.
+
+## Held for later
+
+`ServerHello` field 7 is reserved for per-table replication settings (sync rate). A reconnecting
+client gets a new baseline today, whatever token it holds: the token carries commands across
+streams, not state.
+
+## Changes since the freeze
+
+Clarifications that changed no meaning: the `[N]byte` length rule, the row for a registered type
+that is not a struct, the UTF-8 and nesting-depth rejections, and the paragraph on the emitted
+`.proto` file.
+
+A correction to the epoch rule: it said that schemas inside an epoch differ by additions only,
+which holds along one line of descent but not between sibling locks. Nothing on the wire changed;
+the lock gained its history, and the rule now says what tells a sibling's client apart.
+
+Ratified from what the golden corpus (`clients/golden`) pinned when the first client was written,
+none of which this page said before: an unknown member of `ServerMessage` and a `type_id` of
+another kind than its section are skipped; a skipped table entry must still be well formed; ticks
+need not be consecutive, and a frame must be after the state it applies to; the parts of a
+baseline are of one tick, and a baseline may come in the middle of a stream; a row key with
+generation 0 is malformed; the order of messages on a stream; and what a client does on a
+protocol error.
+
+Additions for commands across streams, each of which an older peer skips or never sees:
+
+- `REPLY_CODE_THROTTLED` (8), for a command from a sender over its rate limit, which used to be
+  answered `REJECTED` as if the game had refused it.
+- `REPLY_CODE_EXPIRED` (9), for a command whose `seq` is older than the shard remembers, which
+  used to get no reply at all.
+- `ClientHello.reconnect_token` (field 4, with presence) and `ServerHello.reconnect_token`
+  (field 8), and `SendRequest.reconnect_token` (field 2) in `session.proto`. Before them a client
+  that started again with `seq` 1 under an identity the shard remembered was answered with the
+  replies of its predecessor's commands, or not at all.
+- The rules for a client under [Commands](#commands) and [Reconnecting](#reconnecting): the
+  window of 128, replies told apart by `seq`, commands sent again after a reconnect, and no
+  reconnect by itself after "aborted".
+
+Additions for commands across a restart of the shard:
+
+- The third row of the table under [Reconnecting](#reconnecting), which used to be one row with
+  the fourth: a new stream epoch failed every waiting command, although the shard's journal may
+  have kept the ticks that ran them.
+- A shard that keeps a journal remembers its senders' numbers and replies across a restart, and
+  sends a frame only once its tick is in the journal. Before, a client could hold a reply, or
+  state, of a tick that a restart then took back, and a command sent again after a restart ran
+  again.
+- `seq` above 4294967295 is answered `MALFORMED`, where any number but 0 used to be taken. The
+  field is the `uint64` it was; the shard keeps the sequence space in the half of its own record
+  of a command's number that this frees.
+- A `reconnect_token` is 12 bytes where it was 8. It was and is opaque: a client compares it and
+  sends it back, and reads nothing in it.
+
+Ratified for callers the shard refuses, with no message changed:
+
+- The table under [How a stream ends](#how-a-stream-ends). This page used to say that every end
+  of a stream but "aborted" may be followed by a new stream at once, which is not so for a caller
+  the shard refuses: it is refused again, for as long as it comes back.
+- A shard writes the refusal of a caller it cannot name when the caller's request has arrived,
+  not when its headers have. Before, the refusal could reach a client as a reset of its stream
+  (over HTTP/2, the client's hello met a stream the shard had already ended), which a client
+  took for a broken connection and tried again.
+
+One addition, made when the core gained a reset of the run: `TickFrame.reset` (field 7), which an
+older client skips. A frame built from a `ChangeSet` sets it from `ChangeSet.Reset`. Queues, which
+the core gained at the same time, are state for snapshots only: nothing about them is in a frame,
+and a queue's item type gets a type ID in `cardinal.lock` and a message in the `.proto` file like
+any other registered type.
+
+The same holds for outboxes, which the core gained later: the messages a shard has posted to other
+shards and that are not yet acknowledged are state for snapshots only, and nothing about them is
+in a frame. An outbox's message type is in `cardinal.lock` with the kind `outbox` and has a message
+in the `.proto` file. A host encodes a posted message for the shard it is addressed to with that
+type's codec, by the rules above.

@@ -8,8 +8,8 @@ import (
 	"log/slog"
 	"maps"
 
+	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/immutable"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal"
 )
 
 type Threat struct {

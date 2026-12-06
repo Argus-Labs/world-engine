@@ -6,7 +6,7 @@
 package main
 
 import (
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/host"
+	"github.com/argus-labs/world-engine/pkg/cardinal/host"
 	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
 )
 

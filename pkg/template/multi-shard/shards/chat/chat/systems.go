@@ -3,7 +3,7 @@ package chat
 import (
 	"fmt"
 
-	"github.com/argus-labs/world-engine/pkg/next/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/bridge"
 )
 

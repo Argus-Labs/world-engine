@@ -7,7 +7,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/next/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal"
 )
 
 // Body is a component.

@@ -1,6 +1,6 @@
 package chat
 
-import "github.com/argus-labs/world-engine/pkg/next/cardinal"
+import "github.com/argus-labs/world-engine/pkg/cardinal"
 
 // -------------------------------------------------------------------------------------------------
 // State

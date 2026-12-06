@@ -6,10 +6,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/next/cardinal"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/cardinaltest"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/transport"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
+	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
+	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
 )
 

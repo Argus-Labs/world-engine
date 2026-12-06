@@ -3,7 +3,7 @@
 // its types has the name of a type of package shapes.
 package depot
 
-import "github.com/argus-labs/world-engine/pkg/next/cardinal"
+import "github.com/argus-labs/world-engine/pkg/cardinal"
 
 // Jar is a component, and a struct that types of package shapes hold.
 type Jar struct {

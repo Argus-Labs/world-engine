@@ -39,11 +39,11 @@ import (
 
 	"github.com/argus-labs/world-engine/clients/golden"
 	"github.com/argus-labs/world-engine/clients/golden/shatter/combat"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/host"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/replica"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/transport"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/host"
+	"github.com/argus-labs/world-engine/pkg/cardinal/replica"
+	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
+	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 )
 
 // callTimeout bounds one session the program opens for itself.

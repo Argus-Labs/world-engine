@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/argus-labs/world-engine/pkg/next/cardinal"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/replica"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/replica"
+	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 )
 
 // MirrorState returns what a [replica.Mirror] holds as canonical JSON, in the form of the

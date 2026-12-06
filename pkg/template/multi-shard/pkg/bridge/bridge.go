@@ -12,7 +12,7 @@
 package bridge
 
 import (
-	"github.com/argus-labs/world-engine/pkg/next/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal"
 )
 
 // ModuleName is the name of the module each shard declares the messages in. It prefixes their

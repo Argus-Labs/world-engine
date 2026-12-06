@@ -8,8 +8,8 @@ import (
 	"cmp"
 	"log/slog"
 
+	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/immutable"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal"
 )
 
 type Item struct {
