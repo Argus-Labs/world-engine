@@ -303,9 +303,7 @@ func allocVariant() allocBag {
 // TestCollectionRowsDoNotAllocate: comparing and hashing rows that hold Lists and Maps allocates
 // nothing, whether or not the two values share storage.
 func TestCollectionRowsDoNotAllocate(t *testing.T) {
-	if raceEnabled {
-		t.Skip("the race detector changes what escapes to the heap")
-	}
+	skipWhenInstrumented(t)
 
 	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("bags",
 		cardinal.Component[allocBag](),
@@ -435,9 +433,7 @@ func (s allocReaper) Run(cardinal.Tick) {
 // children, destroys subtrees, walks Children, Of, OwnedBy and Removed, pushes to a queue and
 // drains it, and logs to a shard with no handler, allocates nothing.
 func TestRelationsAndQueuesDoNotAllocate(t *testing.T) {
-	if raceEnabled {
-		t.Skip("the race detector changes what escapes to the heap")
-	}
+	skipWhenInstrumented(t)
 
 	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("alloc",
 		cardinal.Component[allocNest](),
