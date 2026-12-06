@@ -193,9 +193,7 @@ func allocShard(tb testing.TB) (*cardinal.Shard, cardinal.TickInput) {
 // handles accepted and rejected commands with their savepoints, sends signals, emits events,
 // writes a singleton, and destroys and spawns forty entities.
 func TestSteadyStateTickDoesNotAllocate(t *testing.T) {
-	if raceEnabled {
-		t.Skip("the race detector changes what escapes to the heap")
-	}
+	skipWhenInstrumented(t)
 
 	shard, in := allocShard(t)
 
