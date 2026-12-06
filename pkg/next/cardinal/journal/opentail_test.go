@@ -168,6 +168,19 @@ func TestReplayOfEveryPrefix(t *testing.T) {
 
 		replayOf(rebuild(t, events, n, 0), where+", process killed")
 		replayOf(rebuild(t, events, n, 0).Crash(), where+", machine crashed")
+
+		if n == len(events) || events[n].kind != tapeAppend {
+			continue
+		}
+
+		// The process died inside a log write, between two of its frames. How the writer groups
+		// frames into writes depends on how busy the machine is: a tick's record and its abort
+		// marker may share one write, and then only a cut between the two leaves the tail open.
+		for _, end := range journal.FrameEnds(events[n].data) {
+			if end < len(events[n].data) {
+				replayOf(rebuild(t, events, n, end), where+", killed "+strconv.Itoa(end)+" bytes into the next write")
+			}
+		}
 	}
 
 	t.Logf("%d replays: %d to the log's last tick, %d stopped at an open tail", replays, whole, open)
