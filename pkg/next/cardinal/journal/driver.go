@@ -88,6 +88,10 @@ type known struct {
 	// writes nothing. It is false for a live tick, and for the last tick of a log being recovered,
 	// whose outcome the crash may have cut off.
 	closed bool
+	// open is set, with closed, for the last record of a log a Replay reads when nothing after
+	// the record says how its tick ended: the process was running the tick, or died in it. The
+	// log is silent about such a tick, so an abort of it, or a reset, contradicts nothing.
+	open bool
 	// every is the snapshot interval the tick ran under.
 	every uint64
 }
@@ -182,6 +186,10 @@ func (e *engine) aborted(tick cardinal.TickNum, err error, k known) error {
 		return err
 	}
 
+	if k.open {
+		return fmt.Errorf("%w: tick %d: %w", ErrOpenTail, tick, err)
+	}
+
 	if k.closed {
 		return &DivergenceError{Tick: tick, Reason: "the tick aborted, and the log says it committed", Abort: err}
 	}
@@ -237,6 +245,8 @@ func (e *engine) commit(res cardinal.TickResult, k known) (cardinal.TickResult, 
 	}
 
 	switch {
+	case k.open && res.Changes.Reset && !k.reset:
+		// The marker of the reset is what the process did not get to write.
 	case k.closed && res.Changes.Reset != k.reset:
 		reason := "the tick reset the run, and the log says it did not"
 		if k.reset {
