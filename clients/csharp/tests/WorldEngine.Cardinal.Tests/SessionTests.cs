@@ -376,7 +376,8 @@ namespace WorldEngine.Cardinal.Tests
             Assert.That(seen, Is.EqualTo(new[] { 100, 80 }));
             Assert.That(epochs, Is.EqualTo(0));
 
-            // Another stream epoch: the shard lost ticks. State, watches and waiting commands go.
+            // Another stream epoch: the shard started again. It names no token, so it did not keep
+            // the session's sequence space. State, watches and waiting commands go.
             shard.Connect();
             Assert.That(waiting.IsCompleted || second.IsCompleted, Is.False, "the hello decides");
             shard.Hello(streamEpoch: 2);

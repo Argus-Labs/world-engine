@@ -59,8 +59,12 @@ go test ./pkg/next/examples/rampage/fullstack/ -run TestFullStack -v
   `TestFullStack`: 16 clients (`transport.Client` and `replica.Mirror`) for 2,000 ticks with
   reconnects and supersedes; the journal is then replayed in the test process, and every mirror
   must have held what its identity may see at every sampled tick and at the end, every command
-  exactly one reply. `TestKillAndRestart`: two `SIGKILL`s in the middle of that
-  (`TestAnAbortTheKillCutOff` makes, in process, the rare state one of them can leave: a last
+  exactly one reply. `TestKillAndRestart`: the process is killed with `SIGKILL` ten times in the
+  middle of such a run (`FULLSTACK_KILLS` for more), each kill aimed at one point of its work
+  (records written and not synced, synced and nobody told, a snapshot half written, a tick that
+  aborted), and started again on the same journal; no command may run twice, and no client may
+  hold a reply or state of a tick the journal lost
+  (`TestAnAbortTheKillCutOff` makes, in process, the rare state a kill can leave: a last
   tick that aborted with no marker in the log to say so). `TestReplayMatrix`: one journal replayed by the binary that wrote it, a `GOAMD64=v3` build and
   an arm64 build under qemu. `TestRecordedSession`: the corpus file of one real session, which
   the C# client's `FullStackCorpusTests` decodes with the generated Rampage code (`-update`

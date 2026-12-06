@@ -54,6 +54,12 @@ func NewH2CClient() (*http.Client, func()) {
 // that of a client from before the token: the shard serves it in the space its identity already
 // has, so the caller must go on counting where that identity's last session stopped.
 //
+// A caller that holds on to its count and to its unanswered commands when the shard starts again
+// says so in the hello ([replica.Mirror.KeepSequenceSpace] makes the mirror's hellos say it), and
+// then learns from the mirror whether the shard went on in its space
+// ([replica.Mirror.SequenceSpaceKept]): if it did, the caller sends its unanswered commands again
+// under their numbers, and if not it gives them up and counts from 1.
+//
 // A session that ends with the Connect code "aborted" was replaced by a newer session of the same
 // identity. The caller must not open another by itself for that reason: two programs that both
 // did would replace each other for ever.
@@ -104,8 +110,9 @@ func (s *ClientSession) end() {
 
 // Send sends one command. Its reply arrives in the frame of the tick that ran it. The numbering
 // is the caller's to keep by the rules of FRAME.md: seq counts up from 1 inside one sequence
-// space, is never 128 or more above the caller's oldest command without a reply, and a command
-// that is sent again after a reconnect into the same space goes under the number it had.
+// space and ends at [MaxSeq] when the hello sent the token field, is never 128 or more above the
+// caller's oldest command without a reply, and a command that is sent again after a reconnect
+// into the same space goes under the number it had.
 func (s *ClientSession) Send(seq uint64, typeID uint32, payload []byte) error {
 	return s.send(&cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Command{
 		Command: &cardinalv2.Command{Seq: seq, TypeId: typeID, Payload: payload},

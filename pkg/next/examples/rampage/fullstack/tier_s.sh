@@ -14,6 +14,12 @@
 #           that walk, four heroes that fight them). Its numbers are medians, with the mean and
 #           the 99th percentile of the whole boundary.
 #
+# The boundary (host-ns, boundary-*) is the tick loop's work on a tick, from taking what the
+# sessions received to its frames being held. Two things are beside it: release-*, the loop's work
+# when the journal has made ticks durable, and held-*, how long a tick's frames waited for the
+# journal, which is up to about a tick interval and a sync: a tick's commit record goes to storage
+# with the next tick's record. A revision from before the frames were held has neither.
+#
 # Every line has the load average of the moment before it beside it: a number taken under load is
 # not a number.
 #
@@ -83,9 +89,11 @@ run() {
 	printf '\n'
 }
 
-gate=(host-ns/op tick-ns/op admit-ns/op journal-ns/op build-ns/op write-ns/op cpu-ns/op allocs/op)
+gate=(host-ns/op tick-ns/op admit-ns/op journal-ns/op build-ns/op write-ns/op release-ns/op held-ns/op
+	cpu-ns/op allocs/op)
 arena=(boundary-p50-ns boundary-ns/op boundary-p99-ns tick-p50-ns admit-p50-ns journal-p50-ns
-	build-p50-ns write-p50-ns cpu-ns/op allocs/op frame-B/op cmds/op mobs)
+	build-p50-ns write-p50-ns release-ns/op release-p50-ns held-p50-ns held-p99-ns held-max-ns
+	cpu-ns/op allocs/op frame-B/op cmds/op mobs)
 
 for round in $(seq 1 "$rounds"); do
 	echo "# round $round"

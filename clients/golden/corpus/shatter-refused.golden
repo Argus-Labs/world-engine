@@ -3,7 +3,7 @@
 schema shatter
 
 # The shard is at another protocol epoch, says so, and ends the stream.
-connect 0a2608011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f22200
+connect 0a2808011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa22002801
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
 recv 0a560802121a7468652068617368206f6620616e6f7468657220736368656d6120022a34746869732073686172642069732061742070726f746f636f6c2065706f636820323a207570646174652074686520636c69656e74
 want {"status":"refused","streamEpoch":"0","tickRate":0,"helloStatus":2,"pending":[],"trace":["status refused"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
@@ -16,15 +16,15 @@ want {"status":"refused","streamEpoch":"0","tickRate":0,"helloStatus":2,"pending
 # all the same.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-connect 0a2608011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f22200
+connect 0a2808011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa22002801
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-recv 0a2a08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920093014
+recv 0a2a08011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182920093014
 want {"status":"refused","streamEpoch":"0","tickRate":0,"helloStatus":9,"pending":[],"trace":["status refused"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
 
 # A hello with no status at all is one too.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-connect 0a2608011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f22200
+connect 0a2808011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa22002801
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-recv 0a2608011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829
+recv 0a2608011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa1829
 want {"status":"refused","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status refused"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}

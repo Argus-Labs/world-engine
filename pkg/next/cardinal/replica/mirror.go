@@ -1,6 +1,7 @@
 package replica
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"iter"
@@ -128,6 +129,10 @@ type Mirror struct {
 	hasEpoch bool
 	tickRate uint32
 	token    []byte
+	// keeps is set for a client that keeps its sequence space across a stream epoch, and kept
+	// says whether the last hello applied left the client in the space it was in.
+	keeps bool
+	kept  bool
 
 	events  []Event
 	replies []Reply
@@ -237,11 +242,35 @@ func (m *Mirror) ReconnectToken() []byte {
 	return m.token
 }
 
+// KeepSequenceSpace makes the hellos Hello returns say that the client keeps its unanswered
+// commands and its count across a stream epoch (ClientHello.keeps_sequence_space): a shard that
+// was restarted then goes on in the sequence space the client names, when its journal brought
+// back what it remembered of it. The client that holds the mirror must do what the hello says,
+// which is to follow SequenceSpaceKept after every hello.
+func (m *Mirror) KeepSequenceSpace() {
+	m.keeps = true
+}
+
+// SequenceSpaceKept reports whether the last ServerHello applied left the client in the sequence
+// space it was in. When it did, the client sends its unanswered commands again, oldest first and
+// each under the number it had, and goes on counting. When it did not, their outcome cannot be
+// learnt: the client fails them and counts from 1 again. It is false after the first hello a
+// mirror applies, which has no space before it.
+//
+// The space is kept when the hello names the token the mirror held, under the stream epoch the
+// mirror held, or under another one if the mirror's client keeps its space across stream epochs
+// and the token has bytes in it: a shard from before the token sends none, and remembers nothing
+// across a restart.
+func (m *Mirror) SequenceSpaceKept() bool {
+	return m.kept
+}
+
 // Hello returns the ClientHello a client that holds this mirror opens its next session with: the
 // catalog's protocol epoch and schema hash, and the stream epoch and reconnect token of the last
 // ServerHello applied. A mirror that has applied none says so with a zero epoch and a token with
 // no bytes in it, which is how a client that has just started asks for a sequence space of its
-// own.
+// own. After KeepSequenceSpace the hello also says that the client keeps its space across a
+// stream epoch.
 func (m *Mirror) Hello() *cardinalv2.ClientHello {
 	hash := m.catalog.SchemaHash()
 
@@ -255,6 +284,8 @@ func (m *Mirror) Hello() *cardinalv2.ClientHello {
 		SchemaHash:     hash[:],
 		StreamEpoch:    m.epoch,
 		ReconnectToken: token,
+
+		KeepsSequenceSpace: m.keeps,
 	}
 }
 
@@ -293,11 +324,15 @@ func (m *Mirror) applyHello(hello *cardinalv2.ServerHello) error {
 		return fmt.Errorf("%w: %s: %s", ErrRefused, status, hello.GetMessage())
 	}
 
-	if m.hasEpoch && m.epoch != hello.GetStreamEpoch() {
+	sameEpoch := m.hasEpoch && m.epoch == hello.GetStreamEpoch()
+	sameToken := m.hasEpoch && bytes.Equal(m.token, hello.GetReconnectToken())
+
+	if m.hasEpoch && !sameEpoch {
 		m.clear()
 		m.tick, m.ready, m.partial = 0, false, false
 	}
 
+	m.kept = sameToken && (sameEpoch || (m.keeps && len(m.token) != 0))
 	m.epoch, m.hasEpoch, m.tickRate = hello.GetStreamEpoch(), true, hello.GetTickRate()
 	m.token = append(m.token[:0], hello.GetReconnectToken()...)
 

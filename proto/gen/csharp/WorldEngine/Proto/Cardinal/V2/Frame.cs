@@ -33,59 +33,60 @@ namespace WorldEngine.Proto.Cardinal.V2 {
             "Mi5TZXJ2ZXJIZWxsb0gAUgVoZWxsbxI/CghiYXNlbGluZRgCIAEoCzIhLndv",
             "cmxkZW5naW5lLmNhcmRpbmFsLnYyLkJhc2VsaW5lSABSCGJhc2VsaW5lEjgK",
             "BHRpY2sYAyABKAsyIi53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5UaWNrRnJh",
-            "bWVIAFIEdGlja0IGCgRraW5kIroBCgtDbGllbnRIZWxsbxIlCg5wcm90b2Nv",
+            "bWVIAFIEdGlja0IGCgRraW5kIuwBCgtDbGllbnRIZWxsbxIlCg5wcm90b2Nv",
             "bF9lcG9jaBgBIAEoDVINcHJvdG9jb2xFcG9jaBIfCgtzY2hlbWFfaGFzaBgC",
             "IAEoDFIKc2NoZW1hSGFzaBIhCgxzdHJlYW1fZXBvY2gYAyABKARSC3N0cmVh",
             "bUVwb2NoEiwKD3JlY29ubmVjdF90b2tlbhgEIAEoDEgAUg5yZWNvbm5lY3RU",
-            "b2tlbogBAUISChBfcmVjb25uZWN0X3Rva2VuIpwCCgtTZXJ2ZXJIZWxsbxIl",
-            "Cg5wcm90b2NvbF9lcG9jaBgBIAEoDVINcHJvdG9jb2xFcG9jaBIfCgtzY2hl",
-            "bWFfaGFzaBgCIAEoDFIKc2NoZW1hSGFzaBIhCgxzdHJlYW1fZXBvY2gYAyAB",
-            "KARSC3N0cmVhbUVwb2NoEjwKBnN0YXR1cxgEIAEoDjIkLndvcmxkZW5naW5l",
-            "LmNhcmRpbmFsLnYyLkhlbGxvU3RhdHVzUgZzdGF0dXMSGAoHbWVzc2FnZRgF",
-            "IAEoCVIHbWVzc2FnZRIbCgl0aWNrX3JhdGUYBiABKA1SCHRpY2tSYXRlEicK",
-            "D3JlY29ubmVjdF90b2tlbhgIIAEoDFIOcmVjb25uZWN0VG9rZW5KBAgHEAgi",
-            "TgoHQ29tbWFuZBIQCgNzZXEYASABKARSA3NlcRIXCgd0eXBlX2lkGAIgASgN",
-            "UgZ0eXBlSWQSGAoHcGF5bG9hZBgDIAEoDFIHcGF5bG9hZCK7AQoIQmFzZWxp",
-            "bmUSEgoEdGljaxgBIAEoBFIEdGljaxI9CgZ0YWJsZXMYAiADKAsyJS53b3Js",
-            "ZGVuZ2luZS5jYXJkaW5hbC52Mi5UYWJsZVVwc2VydHNSBnRhYmxlcxJICgpz",
-            "aW5nbGV0b25zGAMgAygLMigud29ybGRlbmdpbmUuY2FyZGluYWwudjIuU2lu",
-            "Z2xldG9uVXBzZXJ0UgpzaW5nbGV0b25zEhIKBG1vcmUYBCABKAhSBG1vcmUi",
-            "+AIKCVRpY2tGcmFtZRISCgR0aWNrGAEgASgEUgR0aWNrEj8KB3Vwc2VydHMY",
-            "AiADKAsyJS53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5UYWJsZVVwc2VydHNS",
-            "B3Vwc2VydHMSSAoKc2luZ2xldG9ucxgDIAMoCzIoLndvcmxkZW5naW5lLmNh",
-            "cmRpbmFsLnYyLlNpbmdsZXRvblVwc2VydFIKc2luZ2xldG9ucxI7CgZldmVu",
-            "dHMYBCADKAsyIy53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5FdmVudEJhdGNo",
-            "UgZldmVudHMSPwoHZGVsZXRlcxgFIAMoCzIlLndvcmxkZW5naW5lLmNhcmRp",
-            "bmFsLnYyLlRhYmxlRGVsZXRlc1IHZGVsZXRlcxI4CgdyZXBsaWVzGAYgAygL",
-            "Mh4ud29ybGRlbmdpbmUuY2FyZGluYWwudjIuUmVwbHlSB3JlcGxpZXMSFAoF",
-            "cmVzZXQYByABKAhSBXJlc2V0IncKDFRhYmxlVXBzZXJ0cxIXCgd0eXBlX2lk",
-            "GAEgASgNUgZ0eXBlSWQSGAoHaW5kZXhlcxgCIAMoDVIHaW5kZXhlcxIgCgtn",
-            "ZW5lcmF0aW9ucxgDIAMoDVILZ2VuZXJhdGlvbnMSEgoEcm93cxgEIAMoDFIE",
-            "cm93cyJACg9TaW5nbGV0b25VcHNlcnQSFwoHdHlwZV9pZBgBIAEoDVIGdHlw",
-            "ZUlkEhQKBXZhbHVlGAIgASgMUgV2YWx1ZSJBCgpFdmVudEJhdGNoEhcKB3R5",
-            "cGVfaWQYASABKA1SBnR5cGVJZBIaCghwYXlsb2FkcxgCIAMoDFIIcGF5bG9h",
-            "ZHMiYwoMVGFibGVEZWxldGVzEhcKB3R5cGVfaWQYASABKA1SBnR5cGVJZBIY",
-            "CgdpbmRleGVzGAIgAygNUgdpbmRleGVzEiAKC2dlbmVyYXRpb25zGAMgAygN",
-            "UgtnZW5lcmF0aW9ucyJrCgVSZXBseRIQCgNzZXEYASABKARSA3NlcRI2CgRj",
-            "b2RlGAIgASgOMiIud29ybGRlbmdpbmUuY2FyZGluYWwudjIuUmVwbHlDb2Rl",
-            "UgRjb2RlEhgKB21lc3NhZ2UYAyABKAlSB21lc3NhZ2UqYgoLSGVsbG9TdGF0",
-            "dXMSHAoYSEVMTE9fU1RBVFVTX1VOU1BFQ0lGSUVEEAASEwoPSEVMTE9fU1RB",
-            "VFVTX09LEAESIAocSEVMTE9fU1RBVFVTX1VQREFURV9SRVFVSVJFRBACKoQC",
-            "CglSZXBseUNvZGUSGgoWUkVQTFlfQ09ERV9VTlNQRUNJRklFRBAAEhEKDVJF",
-            "UExZX0NPREVfT0sQARIXChNSRVBMWV9DT0RFX1JFSkVDVEVEEAISFwoTUkVQ",
-            "TFlfQ09ERV9JTlRFUk5BTBADEhgKFFJFUExZX0NPREVfVU5IQU5ETEVEEAQS",
-            "GAoUUkVQTFlfQ09ERV9GT1JCSURERU4QBRIWChJSRVBMWV9DT0RFX1VOS05P",
-            "V04QBhIYChRSRVBMWV9DT0RFX01BTEZPUk1FRBAHEhgKFFJFUExZX0NPREVf",
-            "VEhST1RUTEVEEAgSFgoSUkVQTFlfQ09ERV9FWFBJUkVEEAlCdFpSZ2l0aHVi",
-            "LmNvbS9hcmd1cy1sYWJzL3dvcmxkLWVuZ2luZS9wcm90by9nZW4vZ28vd29y",
-            "bGRlbmdpbmUvY2FyZGluYWwvdjI7Y2FyZGluYWx2MqoCHVdvcmxkRW5naW5l",
-            "LlByb3RvLkNhcmRpbmFsLlYyYgZwcm90bzM="));
+            "b2tlbogBARIwChRrZWVwc19zZXF1ZW5jZV9zcGFjZRgFIAEoCFISa2VlcHNT",
+            "ZXF1ZW5jZVNwYWNlQhIKEF9yZWNvbm5lY3RfdG9rZW4inAIKC1NlcnZlckhl",
+            "bGxvEiUKDnByb3RvY29sX2Vwb2NoGAEgASgNUg1wcm90b2NvbEVwb2NoEh8K",
+            "C3NjaGVtYV9oYXNoGAIgASgMUgpzY2hlbWFIYXNoEiEKDHN0cmVhbV9lcG9j",
+            "aBgDIAEoBFILc3RyZWFtRXBvY2gSPAoGc3RhdHVzGAQgASgOMiQud29ybGRl",
+            "bmdpbmUuY2FyZGluYWwudjIuSGVsbG9TdGF0dXNSBnN0YXR1cxIYCgdtZXNz",
+            "YWdlGAUgASgJUgdtZXNzYWdlEhsKCXRpY2tfcmF0ZRgGIAEoDVIIdGlja1Jh",
+            "dGUSJwoPcmVjb25uZWN0X3Rva2VuGAggASgMUg5yZWNvbm5lY3RUb2tlbkoE",
+            "CAcQCCJOCgdDb21tYW5kEhAKA3NlcRgBIAEoBFIDc2VxEhcKB3R5cGVfaWQY",
+            "AiABKA1SBnR5cGVJZBIYCgdwYXlsb2FkGAMgASgMUgdwYXlsb2FkIrsBCghC",
+            "YXNlbGluZRISCgR0aWNrGAEgASgEUgR0aWNrEj0KBnRhYmxlcxgCIAMoCzIl",
+            "LndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlRhYmxlVXBzZXJ0c1IGdGFibGVz",
+            "EkgKCnNpbmdsZXRvbnMYAyADKAsyKC53b3JsZGVuZ2luZS5jYXJkaW5hbC52",
+            "Mi5TaW5nbGV0b25VcHNlcnRSCnNpbmdsZXRvbnMSEgoEbW9yZRgEIAEoCFIE",
+            "bW9yZSL4AgoJVGlja0ZyYW1lEhIKBHRpY2sYASABKARSBHRpY2sSPwoHdXBz",
+            "ZXJ0cxgCIAMoCzIlLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlRhYmxlVXBz",
+            "ZXJ0c1IHdXBzZXJ0cxJICgpzaW5nbGV0b25zGAMgAygLMigud29ybGRlbmdp",
+            "bmUuY2FyZGluYWwudjIuU2luZ2xldG9uVXBzZXJ0UgpzaW5nbGV0b25zEjsK",
+            "BmV2ZW50cxgEIAMoCzIjLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLkV2ZW50",
+            "QmF0Y2hSBmV2ZW50cxI/CgdkZWxldGVzGAUgAygLMiUud29ybGRlbmdpbmUu",
+            "Y2FyZGluYWwudjIuVGFibGVEZWxldGVzUgdkZWxldGVzEjgKB3JlcGxpZXMY",
+            "BiADKAsyHi53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5SZXBseVIHcmVwbGll",
+            "cxIUCgVyZXNldBgHIAEoCFIFcmVzZXQidwoMVGFibGVVcHNlcnRzEhcKB3R5",
+            "cGVfaWQYASABKA1SBnR5cGVJZBIYCgdpbmRleGVzGAIgAygNUgdpbmRleGVz",
+            "EiAKC2dlbmVyYXRpb25zGAMgAygNUgtnZW5lcmF0aW9ucxISCgRyb3dzGAQg",
+            "AygMUgRyb3dzIkAKD1NpbmdsZXRvblVwc2VydBIXCgd0eXBlX2lkGAEgASgN",
+            "UgZ0eXBlSWQSFAoFdmFsdWUYAiABKAxSBXZhbHVlIkEKCkV2ZW50QmF0Y2gS",
+            "FwoHdHlwZV9pZBgBIAEoDVIGdHlwZUlkEhoKCHBheWxvYWRzGAIgAygMUghw",
+            "YXlsb2FkcyJjCgxUYWJsZURlbGV0ZXMSFwoHdHlwZV9pZBgBIAEoDVIGdHlw",
+            "ZUlkEhgKB2luZGV4ZXMYAiADKA1SB2luZGV4ZXMSIAoLZ2VuZXJhdGlvbnMY",
+            "AyADKA1SC2dlbmVyYXRpb25zImsKBVJlcGx5EhAKA3NlcRgBIAEoBFIDc2Vx",
+            "EjYKBGNvZGUYAiABKA4yIi53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5SZXBs",
+            "eUNvZGVSBGNvZGUSGAoHbWVzc2FnZRgDIAEoCVIHbWVzc2FnZSpiCgtIZWxs",
+            "b1N0YXR1cxIcChhIRUxMT19TVEFUVVNfVU5TUEVDSUZJRUQQABITCg9IRUxM",
+            "T19TVEFUVVNfT0sQARIgChxIRUxMT19TVEFUVVNfVVBEQVRFX1JFUVVJUkVE",
+            "EAIqhAIKCVJlcGx5Q29kZRIaChZSRVBMWV9DT0RFX1VOU1BFQ0lGSUVEEAAS",
+            "EQoNUkVQTFlfQ09ERV9PSxABEhcKE1JFUExZX0NPREVfUkVKRUNURUQQAhIX",
+            "ChNSRVBMWV9DT0RFX0lOVEVSTkFMEAMSGAoUUkVQTFlfQ09ERV9VTkhBTkRM",
+            "RUQQBBIYChRSRVBMWV9DT0RFX0ZPUkJJRERFThAFEhYKElJFUExZX0NPREVf",
+            "VU5LTk9XThAGEhgKFFJFUExZX0NPREVfTUFMRk9STUVEEAcSGAoUUkVQTFlf",
+            "Q09ERV9USFJPVFRMRUQQCBIWChJSRVBMWV9DT0RFX0VYUElSRUQQCUJ0WlJn",
+            "aXRodWIuY29tL2FyZ3VzLWxhYnMvd29ybGQtZW5naW5lL3Byb3RvL2dlbi9n",
+            "by93b3JsZGVuZ2luZS9jYXJkaW5hbC92MjtjYXJkaW5hbHYyqgIdV29ybGRF",
+            "bmdpbmUuUHJvdG8uQ2FyZGluYWwuVjJiBnByb3RvMw=="));
       descriptor = pbr::FileDescriptor.FromGeneratedCode(descriptorData,
           new pbr::FileDescriptor[] { },
           new pbr::GeneratedClrTypeInfo(new[] {typeof(global::WorldEngine.Proto.Cardinal.V2.HelloStatus), typeof(global::WorldEngine.Proto.Cardinal.V2.ReplyCode), }, null, new pbr::GeneratedClrTypeInfo[] {
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.ClientMessage), global::WorldEngine.Proto.Cardinal.V2.ClientMessage.Parser, new[]{ "Hello", "Command" }, new[]{ "Kind" }, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.ServerMessage), global::WorldEngine.Proto.Cardinal.V2.ServerMessage.Parser, new[]{ "Hello", "Baseline", "Tick" }, new[]{ "Kind" }, null, null, null),
-            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.ClientHello), global::WorldEngine.Proto.Cardinal.V2.ClientHello.Parser, new[]{ "ProtocolEpoch", "SchemaHash", "StreamEpoch", "ReconnectToken" }, new[]{ "ReconnectToken" }, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.ClientHello), global::WorldEngine.Proto.Cardinal.V2.ClientHello.Parser, new[]{ "ProtocolEpoch", "SchemaHash", "StreamEpoch", "ReconnectToken", "KeepsSequenceSpace" }, new[]{ "ReconnectToken" }, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.ServerHello), global::WorldEngine.Proto.Cardinal.V2.ServerHello.Parser, new[]{ "ProtocolEpoch", "SchemaHash", "StreamEpoch", "Status", "Message", "TickRate", "ReconnectToken" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.Command), global::WorldEngine.Proto.Cardinal.V2.Command.Parser, new[]{ "Seq", "TypeId", "Payload" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.Baseline), global::WorldEngine.Proto.Cardinal.V2.Baseline.Parser, new[]{ "Tick", "Tables", "Singletons", "More" }, null, null, null, null),
@@ -876,6 +877,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       schemaHash_ = other.schemaHash_;
       streamEpoch_ = other.streamEpoch_;
       reconnectToken_ = other.reconnectToken_;
+      keepsSequenceSpace_ = other.keepsSequenceSpace_;
       _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
     }
 
@@ -973,6 +975,26 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       reconnectToken_ = null;
     }
 
+    /// <summary>Field number for the "keeps_sequence_space" field.</summary>
+    public const int KeepsSequenceSpaceFieldNumber = 5;
+    private bool keepsSequenceSpace_;
+    /// <summary>
+    /// Set by a client that keeps its unanswered commands and goes on counting when the ServerHello
+    /// names another stream epoch than the one the client held and the reconnect token the client
+    /// sent: the shard was restarted and has recovered what it remembered of the client's sequence
+    /// space. A shard goes on in a sequence space across a restart only for a client that sets
+    /// this. A client that leaves it unset is told another token after every restart, as it always
+    /// was: it fails its unanswered commands and counts from 1 again.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool KeepsSequenceSpace {
+      get { return keepsSequenceSpace_; }
+      set {
+        keepsSequenceSpace_ = value;
+      }
+    }
+
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public override bool Equals(object other) {
@@ -992,6 +1014,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       if (SchemaHash != other.SchemaHash) return false;
       if (StreamEpoch != other.StreamEpoch) return false;
       if (ReconnectToken != other.ReconnectToken) return false;
+      if (KeepsSequenceSpace != other.KeepsSequenceSpace) return false;
       return Equals(_unknownFields, other._unknownFields);
     }
 
@@ -1003,6 +1026,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       if (SchemaHash.Length != 0) hash ^= SchemaHash.GetHashCode();
       if (StreamEpoch != 0UL) hash ^= StreamEpoch.GetHashCode();
       if (HasReconnectToken) hash ^= ReconnectToken.GetHashCode();
+      if (KeepsSequenceSpace != false) hash ^= KeepsSequenceSpace.GetHashCode();
       if (_unknownFields != null) {
         hash ^= _unknownFields.GetHashCode();
       }
@@ -1037,6 +1061,10 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         output.WriteRawTag(34);
         output.WriteBytes(ReconnectToken);
       }
+      if (KeepsSequenceSpace != false) {
+        output.WriteRawTag(40);
+        output.WriteBool(KeepsSequenceSpace);
+      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(output);
       }
@@ -1063,6 +1091,10 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         output.WriteRawTag(34);
         output.WriteBytes(ReconnectToken);
       }
+      if (KeepsSequenceSpace != false) {
+        output.WriteRawTag(40);
+        output.WriteBool(KeepsSequenceSpace);
+      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(ref output);
       }
@@ -1084,6 +1116,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       }
       if (HasReconnectToken) {
         size += 1 + pb::CodedOutputStream.ComputeBytesSize(ReconnectToken);
+      }
+      if (KeepsSequenceSpace != false) {
+        size += 1 + 1;
       }
       if (_unknownFields != null) {
         size += _unknownFields.CalculateSize();
@@ -1108,6 +1143,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       }
       if (other.HasReconnectToken) {
         ReconnectToken = other.ReconnectToken;
+      }
+      if (other.KeepsSequenceSpace != false) {
+        KeepsSequenceSpace = other.KeepsSequenceSpace;
       }
       _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
     }
@@ -1144,6 +1182,10 @@ namespace WorldEngine.Proto.Cardinal.V2 {
             ReconnectToken = input.ReadBytes();
             break;
           }
+          case 40: {
+            KeepsSequenceSpace = input.ReadBool();
+            break;
+          }
         }
       }
     #endif
@@ -1177,6 +1219,10 @@ namespace WorldEngine.Proto.Cardinal.V2 {
           }
           case 34: {
             ReconnectToken = input.ReadBytes();
+            break;
+          }
+          case 40: {
+            KeepsSequenceSpace = input.ReadBool();
             break;
           }
         }
@@ -1276,10 +1322,11 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     public const int StreamEpochFieldNumber = 3;
     private ulong streamEpoch_;
     /// <summary>
-    /// Identifies one unbroken history of the shard. Tick numbers, entity IDs and command sequence
-    /// numbers mean something only inside one stream epoch. When a shard loses committed ticks (a
-    /// crash before they were durable) it comes back with a new stream epoch: a client that sees a
-    /// value different from the one it held must drop its state and fail its unanswered commands.
+    /// Identifies one process of the shard. Tick numbers and entity IDs mean something only inside
+    /// one stream epoch. A shard that stops or is killed and starts again from its journal comes
+    /// back with a new stream epoch: a client that sees a value different from the one it held must
+    /// drop its state. Whether its command sequence numbers go on, and its unanswered commands
+    /// with them, is said by reconnect_token below.
     /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]

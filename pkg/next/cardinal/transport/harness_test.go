@@ -192,6 +192,16 @@ type harness struct {
 	putID   uint32
 	blobID  uint32
 
+	// behind, while set, keeps tick from telling the server that the tick it ran is durable: the
+	// test plays a journal that is behind, and says what is durable itself.
+	behind atomic.Bool
+	// logging makes tick keep what a journal would have of each tick, in logged: its number and
+	// its replies as the shard gave them, before the server put the clients' numbers in them.
+	logging bool
+	logged  []cardinal.TickResult
+	// taken is the journal's record of the sequence space numbers its hosts have reserved, for a
+	// harness that plays a shard with a journal.
+	taken *numbers
 	// mu serializes the ticks of tests that tick from more than one goroutine.
 	mu     sync.Mutex
 	blasts []cardinal.Input
@@ -328,13 +338,34 @@ func (h *harness) tick() cardinal.TickNum {
 	res, err := h.shard.Tick(cardinal.TickInput{Inputs: h.inputs})
 	require.NoError(h.t, err)
 
+	if h.logging {
+		h.logged = append(h.logged, cardinal.TickResult{Tick: res.Tick, Replies: slices.Clone(res.Replies)})
+	}
+
+	// The replies first: Committed puts the clients' own numbers in them, and the frames carry them.
+	h.srv.Committed(res.Tick, res.Replies[:fromSessions])
+
 	frames, err := h.builder.Build(res)
 	require.NoError(h.t, err)
 
-	h.srv.Publish(frames)
-	h.srv.Committed(res.Tick, res.Replies[:fromSessions])
+	h.srv.Publish(res.Tick, frames)
+
+	// A harness has no journal: a tick is as durable as it gets when it has run, unless the test
+	// plays a journal that is behind.
+	if !h.behind.Load() {
+		h.srv.Release(res.Tick)
+	}
 
 	return res.Tick
+}
+
+// durable tells the server that the journal is durable through a tick, as a journal that was
+// behind does when it has caught up.
+func (h *harness) durable(through cardinal.TickNum) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.srv.Release(through)
 }
 
 // poll lets the server see what arrived without running a tick, as a paused host does.
@@ -433,6 +464,16 @@ type clientOptions struct {
 // space of its own.
 func (h *harness) fresh() clientOptions {
 	return clientOptions{hello: replica.NewMirror(h.catalog).Hello()}
+}
+
+// keeper is the options of a client instance that has just started and that keeps its sequence
+// space across a restart of the shard: its hello says so, and so do the hellos of the sessions it
+// opens after this one (see again).
+func (h *harness) keeper() clientOptions {
+	mirror := replica.NewMirror(h.catalog)
+	mirror.KeepSequenceSpace()
+
+	return clientOptions{hello: mirror.Hello()}
 }
 
 // again is the options of the same client instance opening another session: its hello carries the
@@ -540,6 +581,11 @@ func (h *harness) tryOpen(player string, opts clientOptions) (*client, error) {
 	c := &client{
 		t: h.t, h: h, id: id, sess: sess, mirror: replica.NewMirror(h.catalog), cancel: cancel,
 		replies: make(map[uint64][]replica.Reply), done: make(chan struct{}),
+	}
+
+	// What the instance said of itself in this hello, it says in the next.
+	if hello.GetKeepsSequenceSpace() {
+		c.mirror.KeepSequenceSpace()
 	}
 
 	go c.read()

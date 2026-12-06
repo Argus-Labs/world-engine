@@ -386,8 +386,15 @@ type ClientHello struct {
 	// A client from before the token does not send the field at all. The shard serves it as it
 	// always did: its numbers go on in the sequence space its identity has.
 	ReconnectToken []byte `protobuf:"bytes,4,opt,name=reconnect_token,json=reconnectToken,proto3,oneof" json:"reconnect_token,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Set by a client that keeps its unanswered commands and goes on counting when the ServerHello
+	// names another stream epoch than the one the client held and the reconnect token the client
+	// sent: the shard was restarted and has recovered what it remembered of the client's sequence
+	// space. A shard goes on in a sequence space across a restart only for a client that sets
+	// this. A client that leaves it unset is told another token after every restart, as it always
+	// was: it fails its unanswered commands and counts from 1 again.
+	KeepsSequenceSpace bool `protobuf:"varint,5,opt,name=keeps_sequence_space,json=keepsSequenceSpace,proto3" json:"keeps_sequence_space,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ClientHello) Reset() {
@@ -448,6 +455,13 @@ func (x *ClientHello) GetReconnectToken() []byte {
 	return nil
 }
 
+func (x *ClientHello) GetKeepsSequenceSpace() bool {
+	if x != nil {
+		return x.KeepsSequenceSpace
+	}
+	return false
+}
+
 // ServerHello answers ClientHello. A client treats any status other than OK, including one it
 // does not know, as a refusal.
 type ServerHello struct {
@@ -457,10 +471,11 @@ type ServerHello struct {
 	// The schema hash of the shard's cardinal.lock. A client the shard served has this hash or that
 	// of an ancestor of the shard's lock.
 	SchemaHash []byte `protobuf:"bytes,2,opt,name=schema_hash,json=schemaHash,proto3" json:"schema_hash,omitempty"`
-	// Identifies one unbroken history of the shard. Tick numbers, entity IDs and command sequence
-	// numbers mean something only inside one stream epoch. When a shard loses committed ticks (a
-	// crash before they were durable) it comes back with a new stream epoch: a client that sees a
-	// value different from the one it held must drop its state and fail its unanswered commands.
+	// Identifies one process of the shard. Tick numbers and entity IDs mean something only inside
+	// one stream epoch. A shard that stops or is killed and starts again from its journal comes
+	// back with a new stream epoch: a client that sees a value different from the one it held must
+	// drop its state. Whether its command sequence numbers go on, and its unanswered commands
+	// with them, is said by reconnect_token below.
 	StreamEpoch uint64      `protobuf:"varint,3,opt,name=stream_epoch,json=streamEpoch,proto3" json:"stream_epoch,omitempty"`
 	Status      HelloStatus `protobuf:"varint,4,opt,name=status,proto3,enum=worldengine.cardinal.v2.HelloStatus" json:"status,omitempty"`
 	// Human-readable detail when status is not OK. Not for parsing.
@@ -1143,13 +1158,14 @@ const file_worldengine_cardinal_v2_frame_proto_rawDesc = "" +
 	"\x05hello\x18\x01 \x01(\v2$.worldengine.cardinal.v2.ServerHelloH\x00R\x05hello\x12?\n" +
 	"\bbaseline\x18\x02 \x01(\v2!.worldengine.cardinal.v2.BaselineH\x00R\bbaseline\x128\n" +
 	"\x04tick\x18\x03 \x01(\v2\".worldengine.cardinal.v2.TickFrameH\x00R\x04tickB\x06\n" +
-	"\x04kind\"\xba\x01\n" +
+	"\x04kind\"\xec\x01\n" +
 	"\vClientHello\x12%\n" +
 	"\x0eprotocol_epoch\x18\x01 \x01(\rR\rprotocolEpoch\x12\x1f\n" +
 	"\vschema_hash\x18\x02 \x01(\fR\n" +
 	"schemaHash\x12!\n" +
 	"\fstream_epoch\x18\x03 \x01(\x04R\vstreamEpoch\x12,\n" +
-	"\x0freconnect_token\x18\x04 \x01(\fH\x00R\x0ereconnectToken\x88\x01\x01B\x12\n" +
+	"\x0freconnect_token\x18\x04 \x01(\fH\x00R\x0ereconnectToken\x88\x01\x01\x120\n" +
+	"\x14keeps_sequence_space\x18\x05 \x01(\bR\x12keepsSequenceSpaceB\x12\n" +
 	"\x10_reconnect_token\"\x9c\x02\n" +
 	"\vServerHello\x12%\n" +
 	"\x0eprotocol_epoch\x18\x01 \x01(\rR\rprotocolEpoch\x12\x1f\n" +

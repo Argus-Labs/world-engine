@@ -235,6 +235,11 @@ type player struct {
 	hero int
 	// eachMessage, when set, is called by a session's reader after every message it has applied.
 	eachMessage func(*stream)
+	// keeps makes the player a client that holds on to its sequence space: its hellos carry the
+	// reconnect token its mirror was told, and say that it keeps its count across a stream epoch.
+	// Without it the player is a client from before the token, which counts in whatever space its
+	// identity has.
+	keeps bool
 
 	attackID uint32
 	attack   wire.Codec[combat.AttackPlayerCommand]
@@ -335,6 +340,12 @@ func (p *player) open(mirror *replica.Mirror) (*stream, error) {
 
 	if epoch, ok := mirror.StreamEpoch(); ok {
 		hello.StreamEpoch = epoch
+	}
+
+	if p.keeps {
+		mirror.KeepSequenceSpace()
+
+		hello = mirror.Hello()
 	}
 
 	header := http.Header{}

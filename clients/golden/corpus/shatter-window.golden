@@ -1,9 +1,9 @@
 # Cardinal golden frame corpus. Do not edit: clients/golden/doc.go describes the format,
 # and `go test ./clients/golden -run TestCorpus -update` writes the files.
 schema shatter
-connect 0a2608011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f22200
+connect 0a2808011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa22002801
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d41
+recv 0a3308011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182920013014420773706163652d41
 want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
 recv 12140805121008041201011a0101220608c80110c801
 want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["add combat.Health 4294967297","status live","baseline"],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100}}},"singletons":{}}}
@@ -291,9 +291,9 @@ want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending"
 # again, and still may not send number 130.
 close
 want {"status":"disconnected","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["2"],"trace":["status disconnected"],"state":{"ready":true,"tick":"7","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100}}},"singletons":{}}}
-connect 0a2f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d41
+connect 0a3108011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa1829220773706163652d412801
 want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["2"],"trace":["status connecting"],"state":{"ready":true,"tick":"7","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100}}},"singletons":{}}}
-recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d41
+recv 0a3308011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182920013014420773706163652d41
 send 1211080210011a0b0901000000010000001002
 want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["2"],"trace":["resend 2","status syncing"],"state":{"ready":true,"tick":"7","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100}}},"singletons":{}}}
 recv 12020808

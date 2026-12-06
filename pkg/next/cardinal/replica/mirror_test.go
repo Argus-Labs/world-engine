@@ -490,3 +490,98 @@ func TestMirrorHelloBeginsASession(t *testing.T) {
 	assert.NotNil(t, m.Hello().GetReconnectToken())
 	assert.Empty(t, m.Hello().GetReconnectToken())
 }
+
+// TestMirrorSequenceSpaceKept: a hello tells the client whether its commands are still counted in
+// the sequence space it was in, which is what decides between sending its waiting commands again
+// and giving them up. The four rows of FRAME.md's table: the same token under the same stream
+// epoch keeps the space; under another stream epoch it keeps it only for a client that said it
+// holds on to its count, and never when the token has no bytes; another token never does.
+func TestMirrorSequenceSpaceKept(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+
+	hello := func(epoch uint64, token string) []byte {
+		h := &cardinalv2.ServerHello{Status: cardinalv2.HelloStatus_HELLO_STATUS_OK, StreamEpoch: epoch}
+		if token != "" {
+			h.ReconnectToken = []byte(token)
+		}
+
+		return marshal(t, &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Hello{Hello: h}})
+	}
+
+	type step struct {
+		epoch uint64
+		token string
+		kept  bool
+	}
+
+	cases := []struct {
+		name  string
+		keeps bool
+		steps []step
+	}{
+		{name: "a client that keeps its space", keeps: true, steps: []step{
+			// The first hello of a client's life begins a space.
+			{epoch: 7, token: "one", kept: false},
+			{epoch: 7, token: "one", kept: true},
+			// The shard started again, and still has the space.
+			{epoch: 8, token: "one", kept: true},
+			{epoch: 8, token: "one", kept: true},
+			// It started again, and has not.
+			{epoch: 9, token: "two", kept: false},
+			// Another instance took the identity over.
+			{epoch: 9, token: "three", kept: false},
+			{epoch: 9, token: "three", kept: true},
+		}},
+		{name: "a client that does not say so", steps: []step{
+			{epoch: 7, token: "one", kept: false},
+			{epoch: 7, token: "one", kept: true},
+			// It gives its waiting commands up at a new stream epoch whatever the token says.
+			{epoch: 8, token: "one", kept: false},
+			{epoch: 8, token: "one", kept: true},
+			{epoch: 8, token: "two", kept: false},
+		}},
+		{name: "a shard from before the token", keeps: true, steps: []step{
+			{epoch: 7, token: "", kept: false},
+			// No token on two streams running is the same space, in one stream epoch.
+			{epoch: 7, token: "", kept: true},
+			// Under another, a shard that sends no token remembers nothing.
+			{epoch: 8, token: "", kept: false},
+			{epoch: 8, token: "", kept: true},
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			m := replica.NewMirror(w.catalog)
+			if tc.keeps {
+				m.KeepSequenceSpace()
+			}
+
+			assert.False(t, m.SequenceSpaceKept(), "before any hello")
+
+			for i, s := range tc.steps {
+				sent := m.Hello()
+				assert.Equal(t, tc.keeps, sent.GetKeepsSequenceSpace(), "hello %d", i)
+
+				require.NoError(t, m.Apply(hello(s.epoch, s.token)))
+				assert.Equal(t, s.kept, m.SequenceSpaceKept(), "hello %d: epoch %d, token %q", i, s.epoch, s.token)
+
+				epoch, ok := m.StreamEpoch()
+				require.True(t, ok)
+				assert.Equal(t, s.epoch, epoch)
+			}
+
+			// A refusal says nothing of the space, and changes nothing.
+			before := m.SequenceSpaceKept()
+
+			require.ErrorIs(t, m.Apply(marshal(t, &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Hello{
+				Hello: &cardinalv2.ServerHello{StreamEpoch: 99, ReconnectToken: []byte("other")},
+			}})), replica.ErrRefused)
+			assert.Equal(t, before, m.SequenceSpaceKept())
+		})
+	}
+}

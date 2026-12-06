@@ -28,7 +28,7 @@ func (s *Server) Remembered() (int, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return len(s.tick.seen), len(s.spaces)
+	return len(s.tick.mem.senders), len(s.spaces)
 }
 
 // ReaderOf returns what the reader of the identity's session does with a command once it has asked

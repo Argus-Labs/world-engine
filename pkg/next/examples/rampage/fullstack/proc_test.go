@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,6 +44,9 @@ type build struct {
 	// runner, when set, is the program that runs the binary: an emulator, for a binary of another
 	// architecture.
 	runner string
+	// self is set for this test binary, which serves the shard when shardEnv says so: see
+	// shardMain. It is not built.
+	self bool
 }
 
 // native is the build the tests serve: for this machine, and with the race detector when the
@@ -62,6 +66,11 @@ func TestMain(m *testing.M) {
 	// A process of clients, which the benchmark starts, is this binary too.
 	if url := os.Getenv(clientsURLEnv); url != "" {
 		clientsMain(url)
+	}
+
+	// And so is the shard that TestKillAndRestart kills.
+	if os.Getenv(shardEnv) != "" {
+		shardMain()
 	}
 
 	dir, err := os.MkdirTemp("", "rampage-fullstack-bin-")
@@ -85,6 +94,13 @@ func binary(tb testing.TB, b build) string {
 
 	binaries.mu.Lock()
 	defer binaries.mu.Unlock()
+
+	if b.self {
+		path, err := os.Executable()
+		require.NoError(tb, err)
+
+		return path
+	}
 
 	if path, ok := binaries.paths[b.name]; ok {
 		return path
@@ -257,6 +273,10 @@ func command(ctx context.Context, b build, path string, env []string, args ...st
 	if b.runner != "" {
 		args = append([]string{path}, args...)
 		path = b.runner
+	}
+
+	if b.self {
+		env = append(slices.Clip(env), shardEnv+"=1")
 	}
 
 	cmd := exec.CommandContext(ctx, path, args...)
@@ -449,15 +469,24 @@ func (l *serverLog) aborted() int {
 func serve(tb testing.TB, s setup, dir string) (*server, started) {
 	tb.Helper()
 
+	b := native()
+	path := binary(tb, b)
+
+	return serveCommand(tb, func(ctx context.Context) *exec.Cmd { return command(ctx, b, path, s.env(dir)) })
+}
+
+// serveCommand starts a process that serves a shard, with the command start returns, and waits
+// until it serves.
+func serveCommand(tb testing.TB, start func(context.Context) *exec.Cmd) (*server, started) {
+	tb.Helper()
+
 	ctx, cancel := deadline(tb)
 
 	srv := &server{
 		t: tb, out: &serverLog{serving: make(chan started, 1)}, cancel: cancel, exited: make(chan struct{}),
 	}
 
-	b := native()
-
-	srv.cmd = command(ctx, b, binary(tb, b), s.env(dir))
+	srv.cmd = start(ctx)
 	srv.cmd.Stdout, srv.cmd.Stderr = srv.out, srv.out
 
 	exited, err := spawn(srv.cmd)
@@ -516,6 +545,13 @@ func (s *server) kill() {
 	s.t.Helper()
 
 	require.NoError(s.t, s.cmd.Process.Kill())
+
+	s.requireKilled()
+}
+
+// requireKilled waits for the process and checks that a signal ended it.
+func (s *server) requireKilled() {
+	s.t.Helper()
 
 	var exit *exec.ExitError
 

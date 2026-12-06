@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"fmt"
 	"reflect"
 	"sync/atomic"
 	"time"
@@ -16,7 +17,8 @@ import (
 const (
 	messageRateLimited = "transport: rate limit exceeded"
 	messageExpired     = "transport: the sequence number is older than the shard remembers"
-	messageNoSeq       = "transport: a command needs a sequence number above zero"
+	messageNoSeq       = "transport: a command needs a sequence number from 1 to 4294967295"
+	messageNoPlainSeq  = "transport: a command needs a sequence number from 1 to 9223372036854775807"
 	messageUnknown     = "transport: the shard has no command with this type ID"
 	messageMalformed   = "transport: the payload does not decode"
 )
@@ -73,6 +75,9 @@ type Stats struct {
 	// sessions afterwards, and the ones of an identity the shard had forgotten since they were sent.
 	Restarted uint64
 	Orphaned  uint64
+	// Stalled counts the sessions ended because the journal was too far behind: their frames were
+	// held for ticks that were not durable until Options.HeldBytes of them waited.
+	Stalled uint64
 	// Notices counts the session signals handed to a tick.
 	Notices uint64
 	// FrameBytes counts the bytes of the frames and baselines queued for sessions.
@@ -88,7 +93,7 @@ type counters struct {
 	opened, closed, superseded, lagged, flooded, refused atomic.Uint64
 	admitted, duplicate, replayed, stale                 atomic.Uint64
 	rateLimited, unknown, malformed, notices, frameBytes atomic.Uint64
-	restarted, orphaned                                  atomic.Uint64
+	restarted, orphaned, stalled                         atomic.Uint64
 }
 
 // Stats returns the server's counters. It may be called from any goroutine.
@@ -101,7 +106,7 @@ func (s *Server) Stats() Stats {
 		Admitted: c.admitted.Load(), Duplicate: c.duplicate.Load(), Replayed: c.replayed.Load(),
 		Stale: c.stale.Load(), RateLimited: c.rateLimited.Load(), Unknown: c.unknown.Load(),
 		Malformed: c.malformed.Load(), Notices: c.notices.Load(), FrameBytes: c.frameBytes.Load(),
-		Restarted: c.restarted.Load(), Orphaned: c.orphaned.Load(),
+		Restarted: c.restarted.Load(), Orphaned: c.orphaned.Load(), Stalled: c.stalled.Load(),
 	}
 }
 
@@ -117,8 +122,8 @@ type tickSide struct {
 	live map[cardinal.Identity]*session
 	// byReplica finds a frame's session.
 	byReplica map[replica.SessionID]*session
-	// seen is what admission remembers of each identity.
-	seen map[cardinal.Identity]*sender
+	// mem is what admission remembers of each identity.
+	mem *Memory
 	// staged are the inputs waiting for a tick, in arrival order, and inflight the ones the tick
 	// that is running took.
 	staged   []stagedInput
@@ -129,6 +134,28 @@ type tickSide struct {
 	polls  uint64
 	// refill is how many commands an identity's budget regains per poll, or zero for no limit.
 	refill float64
+
+	// held are the messages that wait for their tick to be durable, oldest first from heldHead
+	// on, and heldBytes what they are charged. Their ticks never decrease.
+	held      []held
+	heldHead  int
+	heldBytes int
+	// released is the tick through which the journal is durable, as far as the server was told.
+	released cardinal.TickNum
+	// settled is the tick whose replies Committed took last, once it has taken any.
+	settled    cardinal.TickNum
+	hasSettled bool
+}
+
+// held is one message of a session that waits for a tick to be durable: a frame waits for its own
+// tick, and a baseline for the tick it was taken at.
+type held struct {
+	tick cardinal.TickNum
+	sess *session
+	msg  Message
+	mode queueMode
+	// charge is what the message counts against Options.HeldBytes.
+	charge int
 }
 
 // span identifies a piece of the builder's buffers: where it starts and how long it is.
@@ -147,7 +174,7 @@ type stagedInput struct {
 	// from is the command's sender, or nil for a session signal, and space the sequence space its
 	// number was counted in.
 	from  *sender
-	space uint64
+	space uint32
 	sess  *session
 	body  pooledBody
 	typ   *commandType
@@ -184,8 +211,12 @@ func (t *commandType) take() pooledBody {
 type sender struct {
 	identity cardinal.Identity
 	// space is the sequence space the numbers below are counted in: the one of the last session
-	// of the identity the tick loop has seen open. Zero until it has seen one.
-	space uint64
+	// of the identity the tick loop has seen open, or, in a memory that a recovery has rebuilt,
+	// the one of the last command of the identity that ran. Zero until there is one.
+	space uint32
+	// plain is set while the space is one of a client from before the reconnect token: its
+	// numbers are handed to the shard as the client sent them, and nothing of it is stored.
+	plain bool
 	// ring holds the most recent sequence numbers, each at index seq modulo its length.
 	ring []answer
 	// high is the highest sequence number taken.
@@ -195,6 +226,16 @@ type sender struct {
 	refilled uint64
 	// idle is the poll at which the identity's last session ended, or zero while it has one.
 	idle uint64
+}
+
+// number returns the number a command of the sender is handed to the shard under: the client's
+// own with its sequence space above it, or the client's own alone in a space that is plain.
+func (st *sender) number(seq uint64) uint64 {
+	if st.plain {
+		return seq
+	}
+
+	return seal(st.space, seq)
 }
 
 // spend takes one command out of the sender's budget, which regains refill per poll up to burst.
@@ -241,7 +282,7 @@ func (t *tickSide) init(srv *Server) {
 	t.srv = srv
 	t.live = make(map[cardinal.Identity]*session)
 	t.byReplica = make(map[replica.SessionID]*session)
-	t.seen = make(map[cardinal.Identity]*sender)
+	t.mem = srv.opts.Memory
 	t.types = make(map[uint32]*commandType)
 	t.shared = make(map[span][]byte)
 
@@ -254,6 +295,12 @@ func (t *tickSide) init(srv *Server) {
 
 	if srv.opts.CommandRate > 0 {
 		t.refill = srv.opts.CommandRate / float64(srv.opts.TickRate)
+	}
+
+	// What a recovery brought back is of identities that have no session yet: each has its whole
+	// budget, and is forgotten like any other if it stays away.
+	for _, st := range t.mem.senders {
+		st.tokens, st.refilled, st.idle = float64(srv.opts.CommandBurst), 0, 1
 	}
 
 	if srv.opts.Notices {
@@ -288,7 +335,7 @@ func (s *Server) Poll() {
 
 		switch a.kind {
 		case arrivalOpen:
-			t.attach(a.sess, now)
+			t.attach(a.sess)
 		case arrivalClose:
 			t.detach(a.sess)
 		case arrivalCommand:
@@ -302,20 +349,23 @@ func (s *Server) Poll() {
 	s.spare = batch[:0]
 	s.mu.Unlock()
 
+	// A baseline of a tick that is durable already goes out now.
+	t.flush(now)
+
 	if t.polls%sweepEvery == 0 {
 		t.sweep()
 	}
 }
 
 // attach connects a session that opened to the builder and queues its baseline.
-func (t *tickSide) attach(sess *session, now time.Time) {
+func (t *tickSide) attach(sess *session) {
 	// The session's sequence space becomes its identity's, whether or not the session is still
 	// there: the handler that opened it has told its client so, and has told every client since
 	// that the space before it is gone. The tick loop sees sessions open in the order the handlers
 	// registered them, so what it remembers is always of the space the handlers last named.
 	st := t.sender(sess.identity)
 	if st.space != sess.space {
-		t.restart(st, sess.space)
+		t.restart(st, sess.space, sess.plain)
 	}
 
 	// A session that ended before the tick loop saw it never existed, as far as the shard goes.
@@ -364,9 +414,16 @@ func (t *tickSide) attach(sess *session, now time.Time) {
 		t.notice(&Connected{Identity: sess.identity})
 	}
 
+	// The baseline is the state after a tick, and waits like that tick's frames until the tick
+	// is durable: a client must hold nothing a crash can take back.
+	t.room()
+
 	for _, part := range parts {
 		t.srv.stats.frameBytes.Add(uint64(len(part)))
-		sess.enqueue(Message{Data: part}, now, queueOpening)
+		t.hold(held{
+			tick: sess.baselineTick, sess: sess, msg: Message{Data: part}, mode: queueOpening,
+			charge: len(part) + outboundOverhead,
+		})
 	}
 }
 
@@ -391,7 +448,7 @@ func (t *tickSide) detach(sess *session) {
 
 	delete(t.live, sess.identity)
 
-	if st := t.seen[sess.identity]; st != nil {
+	if st := t.mem.senders[sess.identity]; st != nil {
 		st.idle = t.polls
 	}
 
@@ -408,15 +465,10 @@ func (t *tickSide) notice(body any) {
 }
 
 func (t *tickSide) sender(id cardinal.Identity) *sender {
-	st := t.seen[id]
+	st := t.mem.senders[id]
 	if st == nil {
-		st = &sender{
-			identity: id,
-			ring:     make([]answer, t.srv.opts.DedupeWindow),
-			tokens:   float64(t.srv.opts.CommandBurst),
-			refilled: t.polls,
-		}
-		t.seen[id] = st
+		st = t.mem.sender(id)
+		st.tokens, st.refilled = float64(t.srv.opts.CommandBurst), t.polls
 	}
 
 	return st
@@ -428,10 +480,10 @@ func (t *tickSide) sender(id cardinal.Identity) *sender {
 // one's sessions: its numbers are forgotten, and its commands that still wait for a tick are
 // dropped, since their replies would come out under numbers the new instance uses for its own.
 // The instance that sent them learns from its next ServerHello that their outcome is lost.
-func (t *tickSide) restart(st *sender, space uint64) {
+func (t *tickSide) restart(st *sender, space uint32, plain bool) {
 	if st.space == 0 {
 		// The first space the tick loop sees for this identity: there is nothing to forget.
-		st.space = space
+		st.space, st.plain = space, plain
 
 		return
 	}
@@ -439,7 +491,7 @@ func (t *tickSide) restart(st *sender, space uint64) {
 	t.srv.stats.restarted.Add(1)
 
 	clear(st.ring)
-	st.high, st.space = 0, space
+	st.high, st.space, st.plain = 0, space, plain
 
 	kept := t.staged[:0]
 
@@ -469,7 +521,7 @@ func (t *tickSide) admit(a *arrival) {
 	// command with no sender is of an identity the sweep has forgotten since, and one whose sender
 	// counts in another space is of a space that was replaced after its session opened. Either
 	// way its number means nothing now, and it must not make a sender: only an opening does.
-	st := t.seen[a.sess.identity]
+	st := t.mem.senders[a.sess.identity]
 	if st == nil || a.sess.space != st.space {
 		a.sess.pending.Add(-1)
 		stats.orphaned.Add(1)
@@ -477,10 +529,22 @@ func (t *tickSide) admit(a *arrival) {
 		return
 	}
 
-	if a.seq == 0 {
+	// A number that cannot be counted: zero is no number, and one above MaxSeq does not fit beside
+	// its sequence space in the number the shard, and with it the journal, is handed. A client
+	// from before the token is handed on as it counts, and only a number that would read as a
+	// sealed one is none. Nothing is remembered of any of them.
+	limit, message := uint64(MaxSeq), messageNoSeq
+	if st.plain {
+		limit, message = sealedBit-1, messageNoPlainSeq
+	}
+
+	if a.seq == 0 || a.seq > limit {
 		a.sess.pending.Add(-1)
 		stats.malformed.Add(1)
-		t.reply(st, 0, cardinalv2.ReplyCode_REPLY_CODE_MALFORMED, messageNoSeq)
+
+		if live := t.live[st.identity]; live != nil {
+			t.send(live, a.seq, cardinalv2.ReplyCode_REPLY_CODE_MALFORMED, message)
+		}
 
 		return
 	}
@@ -546,7 +610,7 @@ func (t *tickSide) stage(a *arrival, st *sender) (cardinalv2.ReplyCode, string) 
 	}
 
 	t.staged = append(t.staged, stagedInput{
-		input: cardinal.Input{Sender: st.identity, Seq: a.seq, Body: body.boxed},
+		input: cardinal.Input{Sender: st.identity, Seq: st.number(a.seq), Body: body.boxed},
 		from:  st, space: st.space, sess: a.sess, body: body, typ: typ,
 	})
 
@@ -645,7 +709,7 @@ func (t *tickSide) sweep() {
 
 	var opening map[cardinal.Identity]struct{}
 
-	for id, st := range t.seen {
+	for id, st := range t.mem.senders {
 		if st.idle == 0 || t.polls-st.idle <= keep {
 			continue
 		}
@@ -668,7 +732,7 @@ func (t *tickSide) sweep() {
 			continue
 		}
 
-		delete(t.seen, id)
+		delete(t.mem.senders, id)
 		delete(t.srv.spaces, id)
 	}
 }
@@ -676,6 +740,11 @@ func (t *tickSide) sweep() {
 // Inputs appends the inputs staged for the next tick to dst, in arrival order, and returns it:
 // the admitted commands and, for a shard that takes them, the session signals. The tick loop
 // calls it once for every tick it runs, and Committed after the tick.
+//
+// A command's Seq is not its client's number alone: above it is the sequence space the number is
+// counted in, which is how a journal that logs the input keeps the space with it. See Memory.
+// Committed puts the client's number back in the reply. The commands of a client from before the
+// token are handed on under the client's number as it stands.
 func (s *Server) Inputs(dst []cardinal.Input) []cardinal.Input {
 	t := &s.tick
 
@@ -699,6 +768,11 @@ func (s *Server) Inputs(dst []cardinal.Input) []cardinal.Input {
 // holds one reply per input Inputs returned, in the same order. The shard's reply to each command
 // is remembered, so that a client that repeats the command after a reconnect is answered without
 // the command running twice.
+//
+// It also rewrites each command's reply to carry the number its client counts in, in place of the
+// one Inputs handed the shard. The tick loop therefore calls it before it builds the tick's
+// frames, which carry the replies to the clients: Publish refuses the frames of a tick that
+// Committed has not seen.
 func (s *Server) Committed(tick cardinal.TickNum, replies []cardinal.Reply) {
 	t := &s.tick
 
@@ -708,13 +782,18 @@ func (s *Server) Committed(tick cardinal.TickNum, replies []cardinal.Reply) {
 			continue
 		}
 
-		// An answer is remembered in the sequence space its command was counted in, and nowhere else.
-		if i < len(replies) && in.space == in.from.space {
-			slot := &in.from.ring[in.input.Seq%uint64(len(in.from.ring))]
-			if slot.seq == in.input.Seq {
-				*slot = answer{
-					seq: slot.seq, state: answerShard, tick: tick,
-					code: replyCode(replies[i].Code), message: replies[i].Message,
+		if i < len(replies) {
+			_, seq := unseal(in.input.Seq)
+			replies[i].Seq = seq
+
+			// An answer is remembered in the sequence space its command was counted in, and nowhere else.
+			if in.space == in.from.space {
+				slot := &in.from.ring[seq%uint64(len(in.from.ring))]
+				if slot.seq == seq {
+					*slot = answer{
+						seq: seq, state: answerShard, tick: tick,
+						code: replyCode(replies[i].Code), message: replies[i].Message,
+					}
 				}
 			}
 		}
@@ -724,6 +803,7 @@ func (s *Server) Committed(tick cardinal.TickNum, replies []cardinal.Reply) {
 
 	clear(t.inflight)
 	t.inflight = t.inflight[:0]
+	t.settled, t.hasSettled = tick, true
 }
 
 // replyCode maps a core reply code to the wire's.
@@ -746,22 +826,33 @@ func replyCode(code cardinal.ReplyCode) cardinalv2.ReplyCode {
 	}
 }
 
-// Publish queues a tick's frames for their sessions. It never blocks: a session that cannot take
-// its frame ends as lagged, and the others are not held up.
+// Publish takes the frames of a tick for their sessions. It never blocks, and it does not hand
+// the frames to the sessions yet: they wait until Release says that the tick is durable, so that
+// no client holds anything of a tick a crash can take back.
 //
 // The frames alias the builder's buffers, which its next Build overwrites, so they are copied
 // here: once for everything the sessions share, and once more for what is a session's own.
-func (s *Server) Publish(frames []replica.Frame) {
+//
+// The frames must have been built after Committed took the tick's replies, which is what puts the
+// clients' own numbers in them. Publish panics when that did not happen: a tick loop that calls
+// the two in the other order would send every reply under a number no client waits for.
+func (s *Server) Publish(tick cardinal.TickNum, frames []replica.Frame) {
 	t := &s.tick
+
+	if !t.hasSettled || t.settled != tick {
+		panic(fmt.Sprintf("transport: Publish of tick %d before Committed took its replies", tick))
+	}
 
 	if len(frames) == 0 {
 		return
 	}
 
+	t.room()
+
 	// One allocation holds every frame of the tick. The sessions' writers hold slices of it, and
 	// it is freed when the last of them has written.
-	arena := make([]byte, 0, t.distinctBytes(frames))
-	now := time.Now()
+	size := t.distinctBytes(frames)
+	arena := make([]byte, 0, size)
 
 	for i := range frames {
 		sess := t.byReplica[frames[i].Session]
@@ -792,10 +883,94 @@ func (s *Server) Publish(frames []replica.Frame) {
 		msg := Message{Data: pieces[0], rest: [3][]byte{pieces[1], pieces[2], pieces[3]}}
 		s.stats.frameBytes.Add(uint64(msg.size())) //nolint:gosec // a size
 
-		sess.enqueue(msg, now, queueFrame)
+		// The tick's one allocation is charged to the first of its messages.
+		t.hold(held{tick: tick, sess: sess, msg: msg, mode: queueFrame, charge: size + outboundOverhead})
+		size = 0
 	}
 
 	clear(t.shared)
+}
+
+// Release tells the server that the journal is durable through a tick: every held frame of a tick
+// up to it, and every held baseline taken at one, is queued for its session, in the order it was
+// held. The tick loop calls it whenever the journal's watermark has moved, and once before its
+// first tick with the tick the shard was recovered to. A shard with no journal calls it after
+// every Publish, with the tick it published.
+//
+// A frame's age, which Options.LagLimit bounds, counts from here: a client is behind when it does
+// not read what it could have had, not when the disk was slow.
+func (s *Server) Release(through cardinal.TickNum) {
+	t := &s.tick
+
+	t.released = max(t.released, through)
+	t.flush(time.Now())
+}
+
+// Held returns how many messages wait for their tick to be durable, and the bytes they are
+// charged. It belongs to the tick loop's goroutine.
+func (s *Server) Held() (int, int) {
+	return len(s.tick.held) - s.tick.heldHead, s.tick.heldBytes
+}
+
+func (t *tickSide) hold(h held) {
+	t.held = append(t.held, h)
+	t.heldBytes += h.charge
+}
+
+// flush queues the held messages of the ticks that are durable.
+func (t *tickSide) flush(now time.Time) {
+	n := t.heldHead
+
+	for n < len(t.held) && t.held[n].tick <= t.released {
+		h := &t.held[n]
+
+		if h.sess.ctx.Err() == nil {
+			h.sess.enqueue(h.msg, now, h.mode)
+		}
+
+		t.heldBytes -= h.charge
+		*h = held{}
+		n++
+	}
+
+	t.heldHead = n
+
+	switch {
+	case n == len(t.held):
+		t.held, t.heldHead = t.held[:0], 0
+	case n >= compactHeld && n >= len(t.held)/2:
+		// The journal is behind, and the released messages are most of the slice: move the rest
+		// down, so that the slice does not grow by what has already gone.
+		kept := copy(t.held, t.held[n:])
+		clear(t.held[kept:])
+		t.held, t.heldHead = t.held[:kept], 0
+	}
+}
+
+// compactHeld is how many released messages the held slice may keep in front of the rest.
+const compactHeld = 1024
+
+// room makes sure the held messages are within Options.HeldBytes before more are held. The bound
+// is checked against what is already waiting, so one tick's frames, or one baseline, larger than
+// the whole bound are still held by a shard whose journal keeps up.
+//
+// When they are not within it, the journal has made nothing durable for as long as it took to
+// fill the bound, and the tick loop must neither wait for it nor keep what it produces without
+// limit. Every session with a held message is ended, as stalled, and what was held is dropped. A
+// session cannot be left with a frame missing, so dropping only some would end those sessions
+// just the same. Their clients are told that the shard is unavailable, open new sessions, and are
+// answered from memory for the commands whose replies went with the dropped frames.
+func (t *tickSide) room() {
+	if t.heldBytes < t.srv.opts.HeldBytes {
+		return
+	}
+
+	for i := t.heldHead; i < len(t.held); i++ {
+		t.held[i].sess.end(errStalled)
+	}
+
+	clear(t.held)
+	t.held, t.heldHead, t.heldBytes = t.held[:0], 0, 0
 }
 
 // distinctBytes returns the size of a tick's frames with each piece they share counted once. It

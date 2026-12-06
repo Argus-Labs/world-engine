@@ -60,6 +60,10 @@ const (
 	codeExpired  = cardinalv2.ReplyCode_REPLY_CODE_EXPIRED
 )
 
+// tokenLen is the length of the reconnect tokens the server makes: eight bytes that name the
+// history of its journal and four that number the sequence space. A client must not rely on it.
+const tokenLen = 12
+
 // TestCommandOlderThanTheWindowIsAnsweredExpired: a command whose number the shard no longer
 // remembers does not run and is not dropped in silence: it is answered REPLY_CODE_EXPIRED, on the
 // session it came in on, every time it is asked.
@@ -137,8 +141,8 @@ func TestClientThatStartsOverIsServed(t *testing.T) {
 
 	second := h.open("alice", h.fresh()).join()
 
-	require.Len(t, first.token(), 8)
-	require.Len(t, second.token(), 8)
+	require.Len(t, first.token(), tokenLen)
+	require.Len(t, second.token(), tokenLen)
 	assert.NotEqual(t, first.token(), second.token(), "a new instance is told a new token")
 
 	second.put(1, 30)
@@ -464,7 +468,7 @@ func TestSendNamesItsSequenceSpace(t *testing.T) {
 	}()
 
 	mine := nextMessage(t, messages).GetHello().GetReconnectToken()
-	require.Len(t, mine, 8)
+	require.Len(t, mine, tokenLen)
 
 	send := func(token []byte, seq uint64, value int64) error {
 		req := connect.NewRequest(&cardinalv2.SendRequest{
