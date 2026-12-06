@@ -3,7 +3,7 @@
 schema rampage
 
 # One real session of the Rampage example shard, recorded by
-# pkg/next/examples/rampage/fullstack (TestRecordedSession -update): every server message a
+# pkg/examples/rampage/fullstack (TestRecordedSession -update): every server message a
 # client received from the shard binary over the real transport while four other clients
 # fought in a small arena, on one stream and then, after a reconnect, on a second. The run
 # of the arena ends once on the way. The frames carry the arena's types as well as

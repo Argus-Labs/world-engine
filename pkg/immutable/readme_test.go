@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/immutable"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/cardinaltest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

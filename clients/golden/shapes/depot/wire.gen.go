@@ -3,8 +3,8 @@
 package depot
 
 import (
-	"github.com/argus-labs/world-engine/pkg/next/cardinal"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 )
 
 // WireCodecs returns the generated codec of every type this package's modules register. A host

@@ -7,9 +7,9 @@ import (
 
 	"github.com/argus-labs/world-engine/clients/golden/shapes"
 	"github.com/argus-labs/world-engine/clients/golden/shapes/depot"
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/fixed"
 	"github.com/argus-labs/world-engine/pkg/immutable"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/fixed"
 )
 
 // The values the shapes scenarios carry: for every field the values at the edges of its type,

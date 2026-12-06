@@ -76,7 +76,7 @@ tasks:
     script: |
       go run ./cli/cmd/world gen ./clients/golden/shatter/combat --csharp clients/csharp/samples/WorldEngine.Cardinal.Samples/ShatterMark &&
       go run ./cli/cmd/world gen ./clients/golden/shapes ./clients/golden/shapes/depot --csharp clients/csharp/samples/WorldEngine.Cardinal.Samples/Shapes &&
-      go run ./cli/cmd/world gen ./pkg/next/examples/rampage/combat --csharp clients/csharp/samples/WorldEngine.Cardinal.Samples/Rampage --csharp-namespace Rampage.Combat
+      go run ./cli/cmd/world gen ./pkg/examples/rampage/combat --csharp clients/csharp/samples/WorldEngine.Cardinal.Samples/Rampage --csharp-namespace Rampage.Combat
     options:
       runFromWorkspaceRoot: true
   golden-update:

@@ -1,5 +1,5 @@
 // Package vet implements `world vet`: it checks a game's simulation packages against the
-// determinism rules, with the analyzers and the assembly scan of pkg/next/cardinal/vet.
+// determinism rules, with the analyzers and the assembly scan of pkg/cardinal/vet.
 package vet
 
 import (
@@ -14,7 +14,7 @@ import (
 
 	"github.com/rotisserie/eris"
 
-	cardinalvet "github.com/argus-labs/world-engine/pkg/next/cardinal/vet"
+	cardinalvet "github.com/argus-labs/world-engine/pkg/cardinal/vet"
 
 	pkgerrors "github.com/argus-labs/world-engine/cli/internal/errors"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"

@@ -1,0 +1,384 @@
+package isc_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/require"
+
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/isc"
+	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+)
+
+// The tests in this file are exit criterion 7 and section 6 of DESIGN.md: what happens to a
+// message that cannot be applied.
+
+// ghost is a sender that exists only as bytes the test publishes: it lets a test say exactly
+// what an envelope holds, including what no link would send.
+type ghost struct {
+	t       *testing.T
+	js      jetstream.JetStream
+	to      *node
+	addr    cardinal.Address
+	history uint64
+}
+
+func newGhost(t *testing.T, js jetstream.JetStream, to *node) *ghost {
+	t.Helper()
+
+	return &ghost{t: t, js: js, to: to, addr: "world.ghost", history: 77}
+}
+
+// envelope returns the bytes of an envelope, written field by field.
+func (g *ghost) envelope(from, to cardinal.Address, tick uint64, typ string, body []byte) []byte {
+	var b []byte
+
+	b = wire.AppendString(b, isc.EnvFrom, from)
+	b = wire.AppendString(b, isc.EnvTo, to)
+	b = wire.AppendFixed64(b, isc.EnvHistory, g.history)
+	b = wire.AppendUint(b, isc.EnvTick, tick)
+	b = wire.AppendString(b, isc.EnvType, typ)
+
+	b, start := wire.BeginMessage(b, isc.EnvBody)
+	b = append(b, body...)
+
+	return wire.EndField(b, isc.EnvBody, start)
+}
+
+// east returns the encoding of an East message, as the receiver's own codec writes it.
+func (g *ghost) east(n uint64) []byte {
+	g.t.Helper()
+
+	codec, err := wire.CodecFor[East](g.to.catalog)
+	require.NoError(g.t, err)
+
+	return codec.Append(nil, &East{N: n, Nonce: 1000 + n})
+}
+
+// publish stores bytes in the receiver's inbox stream on the ghost's subject.
+func (g *ghost) publish(data []byte) {
+	g.t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
+	defer cancel()
+
+	_, err := g.js.Publish(ctx, inboxSubject(g.to.addr, g.addr), data)
+	require.NoError(g.t, err)
+}
+
+// send publishes a well-addressed envelope from the ghost with the given tick as its ID.
+func (g *ghost) send(tick uint64, typ string, body []byte) {
+	g.t.Helper()
+	g.publish(g.envelope(g.addr, g.to.addr, tick, typ, body))
+}
+
+// deadLetters returns the reasons of the dead letters in a node's dead-letter stream, in order.
+func deadLetters(t *testing.T, js jetstream.JetStream, n *node) []isc.DeadReason {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
+	defer cancel()
+
+	stream, err := js.Stream(ctx, deadStream(n.addr))
+	require.NoError(t, err)
+
+	info, err := stream.Info(ctx)
+	require.NoError(t, err)
+
+	var reasons []isc.DeadReason
+
+	for seq := info.State.FirstSeq; seq <= info.State.LastSeq && info.State.Msgs > 0; seq++ {
+		raw, err := stream.GetMsg(ctx, seq)
+		require.NoError(t, err)
+		require.NotEmpty(t, raw.Header.Get(isc.HeaderDeadSubject)+raw.Header.Get(isc.HeaderDeadDetail))
+
+		reasons = append(reasons, isc.DeadReason(raw.Header.Get(isc.HeaderDeadReason)))
+	}
+
+	return reasons
+}
+
+// marks returns the marks in a node's Inbox, by key.
+func marks(t *testing.T, n *node) map[string]cardinal.OutboxID {
+	t.Helper()
+
+	inbox, ok := cardinal.GetSingleton[isc.Inbox](n.shard)
+	require.True(t, ok)
+
+	out := make(map[string]cardinal.OutboxID)
+	for key, mark := range inbox.Marks.All() {
+		out[key] = mark.ID()
+	}
+
+	return out
+}
+
+// drained ticks a node until its inbox stream holds nothing.
+func drained(t *testing.T, js jetstream.JetStream, n *node) {
+	t.Helper()
+
+	pump(t, func() bool {
+		state, ok := streamState(t, js, inboxStream(n.addr))
+
+		return ok && state.Msgs == 0
+	}, "the inbox stream to drain", n)
+}
+
+// TestDeadLetters sends a receiver everything it cannot apply, and then something it can.
+func TestDeadLetters(t *testing.T) {
+	t.Parallel()
+
+	b := startBroker(t)
+	js := b.admin(t)
+
+	// The receiver takes East. It also declares an event, which a message may name by mistake.
+	west := newNode(t, b, "world.west", mail{west: true, extra: []cardinal.Part{cardinal.Event[Receipt]()}}).start()
+	await(t, func() bool { return west.link.Stats().Sessions > 0 }, "west's first session")
+	west.step()
+
+	g := newGhost(t, js, west)
+	key := markKey(g.addr, g.history)
+
+	// Four that name the ghost and an ID, and cannot be applied: the mark passes each.
+	g.send(1, "mail.Nothing", nil)
+	g.send(2, "mail.Receipt", nil)
+	g.send(3, "mail.Send", nil)
+	g.send(4, "mail.East", []byte{0x08, 0xff})
+
+	// Three that name no sender and ID that can be trusted: no mark moves.
+	g.publish([]byte{0xff, 0xff, 0xff})
+	g.publish(g.envelope("world.other", west.addr, 90, "mail.East", g.east(1)))
+	g.publish(g.envelope(g.addr, "world.elsewhere", 91, "mail.East", g.east(1)))
+
+	// One that is fine, and one that is fine but at an ID the mark has passed.
+	g.send(5, "mail.East", g.east(1))
+	g.send(3, "mail.East", g.east(2))
+
+	drained(t, js, west)
+
+	require.Equal(t, []isc.DeadReason{
+		isc.DeadUnknownType, isc.DeadNotCommand, isc.DeadForbidden, isc.DeadUndecodable,
+		isc.DeadMalformed, isc.DeadSender, isc.DeadMisrouted,
+	}, deadLetters(t, js, west))
+
+	stats := west.link.Stats()
+	require.Equal(t, uint64(9), stats.Received)
+	require.Equal(t, uint64(7), stats.DeadLetters)
+	require.Equal(t, uint64(5), stats.Admitted, "four marks alone and one message")
+	require.Equal(t, uint64(1), stats.Applied)
+	require.Equal(t, uint64(1), stats.Duplicates)
+	require.Zero(t, stats.RepliesNotOK, "nothing that cannot be applied reached the shard as a command")
+
+	// Only the one good message reached a system.
+	got, _ := west.ledger().Got.Get(string(g.addr))
+	require.Equal(t, uint64(1), got.Count)
+	require.Equal(t, uint64(1), got.Last)
+
+	// The ghost's mark is at the last ID taken. The sender another envelope claimed to be from
+	// has no mark at all: a forged envelope cannot suppress someone else's messages.
+	require.Equal(t, map[string]cardinal.OutboxID{key: {Tick: 5}}, marks(t, west))
+
+	// Two more, and a crash after the tick that passed them was durable and before either was
+	// acknowledged: both are delivered again.
+	g.send(6, "mail.Nothing", nil)
+	g.publish([]byte{0xff})
+	await(t, func() bool { return west.link.Stats().Queued == 2 }, "the two to be queued")
+
+	west.tick()
+	west.sync()
+	west.crash(machineCrash)
+	west.start()
+
+	drained(t, js, west)
+
+	// The one the mark had passed is a repeat: nobody looks at it again, and it is not
+	// dead-lettered twice. The one with no ID cannot be recognised and is.
+	stats = west.link.Stats()
+	require.Equal(t, uint64(2), stats.Received)
+	require.Equal(t, uint64(1), stats.Duplicates)
+	require.Equal(t, uint64(1), stats.DeadLetters)
+	require.Equal(t, map[string]cardinal.OutboxID{key: {Tick: 6}}, marks(t, west))
+
+	reasons := deadLetters(t, js, west)
+	require.Len(t, reasons, 10)
+	require.Equal(t, []isc.DeadReason{isc.DeadUnknownType, isc.DeadMalformed, isc.DeadMalformed}, reasons[7:])
+}
+
+// Receipt is an event of the receiver, for the test of a message that names a type which is
+// not a command.
+type Receipt struct {
+	N uint64
+}
+
+// TestPoisonMessage is window W6: a message that makes its tick panic is never applied and never
+// delivered again, and neither are the messages that shared its tick.
+func TestPoisonMessage(t *testing.T) {
+	t.Parallel()
+
+	const poison = 501
+
+	p := newPair(t, func(_, west *node) { west.mail.poison = poison })
+
+	// Three messages in one tick of west: nonces 500, 501 and 502. The middle one is the poison.
+	p.arrive(t, 3, poison-1)
+
+	aborts := 0
+
+	res := p.west.step()
+	p.west.sync()
+	p.west.durable()
+
+	for _, reply := range res.Replies {
+		if reply.Code == cardinal.CodeInternal {
+			aborts++
+		}
+	}
+
+	require.Equal(t, 3, aborts, "the journal ran the tick again without its three commands")
+	require.Zero(t, p.west.gotFrom(p.east).Count, "a command of the aborted tick was applied")
+
+	key := markKey(p.east.addr, p.east.history)
+	require.Contains(t, marks(t, p.west), key, "the marks did not move with the retried tick")
+
+	drained(t, p.js, p.west)
+
+	require.Equal(t, []isc.DeadReason{isc.DeadAborted, isc.DeadAborted, isc.DeadAborted}, deadLetters(t, p.js, p.west))
+
+	stats := p.west.link.Stats()
+	require.Equal(t, uint64(3), stats.DeadLetters)
+	require.Equal(t, uint64(3), stats.RepliesNotOK)
+	require.Equal(t, uint64(3), stats.Admitted)
+	require.Zero(t, stats.Applied)
+
+	// The sender's next message is applied: the poison did not block the queue behind it.
+	p.post(t, 1, 900)
+	pump(t, func() bool { return p.west.gotFrom(p.east).Count == 1 }, "the message after the poison", p.east, p.west)
+
+	got := p.west.gotFrom(p.east)
+	require.Equal(t, uint64(4), got.Last, "west applied the fourth message, and only it")
+
+	drained(t, p.js, p.west)
+
+	// Nothing comes back after a restart, from the stream or from the log.
+	p.west.sync()
+	p.west.crash(machineCrash)
+	p.west.start()
+
+	for range 20 {
+		p.west.step()
+	}
+
+	await(t, func() bool { return p.west.link.Stats().Sessions > 0 }, "west's session")
+
+	require.Zero(t, p.west.link.Stats().Received, "a poison message was delivered again")
+	require.Equal(t, uint64(1), p.west.gotFrom(p.east).Count)
+	require.Len(t, deadLetters(t, p.js, p.west), 3)
+}
+
+// TestPoisonMessageIsNotRedeliveredForEver crashes the receiver between the poison tick becoming
+// durable and anything being told to the broker. The messages come again, are found below the
+// mark and are dropped: the mark, which is state, is what stops the loop.
+func TestPoisonMessageIsNotRedeliveredForEver(t *testing.T) {
+	t.Parallel()
+
+	const poison = 501
+
+	p := newPair(t, func(_, west *node) { west.mail.poison = poison })
+
+	p.arrive(t, 3, poison-1)
+	p.west.tick()
+	p.west.sync()
+
+	require.Zero(t, p.west.link.Stats().BrokerAcks)
+	require.Equal(t, uint64(3), p.inbox(t).Msgs)
+
+	p.west.crash(machineCrash)
+	p.west.start()
+
+	drained(t, p.js, p.west)
+
+	stats := p.west.link.Stats()
+	require.Equal(t, uint64(3), stats.Duplicates)
+	require.Zero(t, stats.Admitted, "a message of the poison tick was offered to the shard again")
+	require.Zero(t, p.west.gotFrom(p.east).Count)
+
+	// The dead letters of that tick were owed when the process died, and the next life cannot
+	// know: DESIGN.md, section 6, third row. The inputs are in the journal's record of the tick.
+	require.Empty(t, deadLetters(t, p.js, p.west))
+}
+
+// TestInboundRepliesThatAreNotOK covers the replies a system or the shard gives an inbound
+// command: none goes back to the sender.
+func TestInboundRepliesThatAreNotOK(t *testing.T) {
+	t.Parallel()
+
+	t.Run("unhandled", func(t *testing.T) {
+		t.Parallel()
+
+		p := newPair(t, func(_, west *node) { west.mail.deaf = true })
+
+		p.post(t, 2, 100)
+		drainedPair(t, p)
+
+		require.Equal(t, []isc.DeadReason{isc.DeadUnhandled, isc.DeadUnhandled}, deadLetters(t, p.js, p.west))
+
+		stats := p.west.link.Stats()
+		require.Equal(t, uint64(2), stats.RepliesNotOK)
+		require.Equal(t, uint64(2), stats.DeadLetters)
+		require.Zero(t, stats.Applied)
+		require.Zero(t, p.east.outbox(), "the sender is done with a message the broker accepted")
+	})
+
+	t.Run("rejected", func(t *testing.T) {
+		t.Parallel()
+
+		p := newPair(t, func(_, west *node) { west.mail.refuse = 101 })
+
+		p.post(t, 3, 100)
+		drainedPair(t, p)
+
+		// A rejection is the system's answer, not a failure to deliver: no dead letter.
+		require.Empty(t, deadLetters(t, p.js, p.west))
+
+		stats := p.west.link.Stats()
+		require.Equal(t, uint64(1), stats.RepliesNotOK)
+		require.Equal(t, uint64(2), stats.Applied)
+		require.Equal(t, uint64(3), stats.Admitted)
+		require.Equal(t, uint64(2), p.west.gotFrom(p.east).Count)
+	})
+}
+
+// drainedPair ticks both shards until east's outbox and west's stream are empty.
+func drainedPair(t *testing.T, p *pair) {
+	t.Helper()
+
+	pump(t, func() bool {
+		return p.east.outbox() == 0 && p.east.sentTo(p.west).Count > 0 && p.inbox(t).Msgs == 0 &&
+			p.west.link.Stats().BrokerAcks == p.east.sentTo(p.west).Count
+	}, "the messages to be dealt with", p.east, p.west)
+}
+
+// TestUnroutableAddress posts to something that is not a shard address.
+func TestUnroutableAddress(t *testing.T) {
+	t.Parallel()
+
+	b := startBroker(t)
+	js := b.admin(t)
+
+	east := newNode(t, b, "world.east", mail{}).start()
+	nowhere := &node{addr: "No Such Place"}
+
+	east.step(east.send(nowhere, 2, 100))
+
+	pump(t, func() bool { return east.outbox() == 0 }, "the outbox to drain", east)
+
+	// It is in east's own dead letters, and out of the outbox like any message.
+	require.Equal(t, []isc.DeadReason{isc.DeadUnroutable, isc.DeadUnroutable}, deadLetters(t, js, east))
+
+	stats := east.link.Stats()
+	require.Equal(t, uint64(2), stats.Unroutable)
+	require.Equal(t, uint64(2), stats.AcksCommitted)
+	require.Zero(t, stats.OutboxDepth)
+}

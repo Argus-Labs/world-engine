@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	cardinalvet "github.com/argus-labs/world-engine/pkg/next/cardinal/vet"
+	cardinalvet "github.com/argus-labs/world-engine/pkg/cardinal/vet"
 
 	pkgerrors "github.com/argus-labs/world-engine/cli/internal/errors"
 )

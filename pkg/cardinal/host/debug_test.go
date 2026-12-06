@@ -1,0 +1,386 @@
+package host_test
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"github.com/goccy/go-json"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/host"
+	"github.com/argus-labs/world-engine/pkg/cardinal/replica/replicatest"
+	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
+	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+)
+
+// debugClient returns a client of a host's debug service, and the function that closes its
+// connections.
+func debugClient(r *running) (cardinalv2connect.DebugServiceClient, func()) {
+	httpClient, closeIdle := transport.NewH2CClient()
+
+	return cardinalv2connect.NewDebugServiceClient(httpClient, r.url), closeIdle
+}
+
+func request[T any](msg *T) *connect.Request[T] { return connect.NewRequest(msg) }
+
+// state asks the debug service for the shard's state.
+func state(
+	t *testing.T, debug cardinalv2connect.DebugServiceClient, req *cardinalv2.GetStateRequest,
+) *cardinalv2.GetStateResponse {
+	t.Helper()
+
+	resp, err := debug.GetState(t.Context(), request(req))
+	require.NoError(t, err)
+
+	return resp.Msg
+}
+
+// heroHealth reads a hero's health from a state response.
+func heroHealth(t *testing.T, catalog *wire.Catalog, got *cardinalv2.GetStateResponse, entity uint64) combat.Health {
+	t.Helper()
+
+	codec, err := wire.CodecFor[combat.Health](catalog)
+	require.NoError(t, err)
+
+	for _, table := range got.GetTables() {
+		if table.GetName() != "combat.Health" {
+			continue
+		}
+
+		for _, row := range table.GetRows() {
+			if row.GetEntity() == entity {
+				var health combat.Health
+				require.NoError(t, codec.Decode(row.GetPayload(), &health))
+
+				return health
+			}
+		}
+	}
+
+	require.FailNow(t, "the state has no health for the entity")
+
+	return combat.Health{}
+}
+
+// TestDebugService drives a shard through the debug service: pause it, step it, read its state,
+// resume it. A session stays open through all of it.
+func TestDebugService(t *testing.T) {
+	t.Parallel()
+
+	const players = 2
+
+	mods := game(players, transport.Module(), host.DebugModule())
+	ticker := &recordingLink{}
+
+	opts := options(t, t.TempDir(), mods)
+	opts.Debug = true
+	opts.Links = []host.Link{ticker}
+
+	r := serve(t, opts, mods)
+	catalog := r.host.Catalog()
+
+	debug, closeDebug := debugClient(r)
+	defer closeDebug()
+
+	ctx := t.Context()
+
+	p := newPlayer(t, 0, r.url, catalog)
+	l, err := p.open(nil)
+	require.NoError(t, err)
+
+	t.Cleanup(p.closeIdle)
+
+	require.Eventually(t, func() bool { return l.tick() >= 10 }, 30*time.Second, time.Millisecond)
+
+	// Introspect: what the shard is.
+	info, err := debug.Introspect(ctx, request(&cardinalv2.IntrospectRequest{}))
+	require.NoError(t, err)
+
+	hash := catalog.SchemaHash()
+
+	assert.Equal(t, uint32(testTickRate), info.Msg.GetTickRate())
+	assert.Equal(t, catalog.Epoch(), info.Msg.GetProtocolEpoch())
+	assert.Equal(t, hash[:], info.Msg.GetSchemaHash())
+	assert.Equal(t, opts.Lock, info.Msg.GetLock())
+	assert.Equal(t, r.host.StreamEpoch(), info.Msg.GetStreamEpoch())
+
+	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, mods...)
+	require.NoError(t, err)
+
+	schedule := shard.Schedule()
+	require.Len(t, info.Msg.GetSystems(), len(schedule))
+
+	for i, sys := range schedule {
+		got := info.Msg.GetSystems()[i]
+		assert.Equal(t, sys.Name, got.GetName())
+		assert.Equal(t, string(sys.Stage), got.GetStage(), sys.Name)
+		assert.True(t, slices.Equal(sys.Reads, got.GetReads()), "%s reads %v", sys.Name, got.GetReads())
+		assert.True(t, slices.Equal(sys.Writes, got.GetWrites()), "%s writes %v", sys.Name, got.GetWrites())
+		assert.True(t, slices.Equal(sys.Commands, got.GetCommands()), "%s commands %v", sys.Name, got.GetCommands())
+	}
+
+	require.Len(t, info.Msg.GetInitSystems(), 1)
+	assert.Equal(t, "seed.SeedPlayers", info.Msg.GetInitSystems()[0].GetName())
+
+	// Every type of the schema is listed. The ones on the wire carry their ID; an internal
+	// signal, which never leaves the shard, has none.
+	require.Len(t, info.Msg.GetTypes(), len(shard.Schema()))
+
+	onWire := 0
+
+	for _, typ := range info.Msg.GetTypes() {
+		entry, ok := catalog.ByName(typ.GetName())
+		if !ok {
+			assert.Zero(t, typ.GetTypeId(), typ.GetName())
+			assert.Equal(t, "signal", typ.GetKind(), typ.GetName())
+			assert.False(t, typ.GetExternal(), typ.GetName())
+
+			continue
+		}
+
+		onWire++
+
+		assert.Equal(t, entry.ID, typ.GetTypeId(), typ.GetName())
+
+		if typ.GetName() == "combat.Health" {
+			assert.Equal(t, "component", typ.GetKind())
+			assert.Equal(t, "public", typ.GetVisibility())
+		}
+
+		if typ.GetName() == "debug.ResetRequested" {
+			assert.True(t, typ.GetExternal())
+			assert.Equal(t, []string{"host"}, typ.GetSenders())
+		}
+	}
+
+	assert.Equal(t, len(catalog.Entries()), onWire)
+
+	// A step is for a paused shard.
+	_, err = debug.Step(ctx, request(&cardinalv2.StepRequest{Ticks: 1}))
+	requireCode(t, connect.CodeFailedPrecondition, err)
+
+	// Pause: the shard stops at a boundary, and stays there. The session stays open.
+	paused, err := debug.Pause(ctx, request(&cardinalv2.PauseRequest{}))
+	require.NoError(t, err)
+
+	at := cardinal.TickNum(paused.Msg.GetTickHeight())
+	require.GreaterOrEqual(t, at, cardinal.TickNum(10))
+	require.Eventually(t, func() bool { return l.tick() == at }, 30*time.Second, time.Millisecond)
+
+	// Many tick intervals pass, and no tick runs.
+	time.Sleep(50 * time.Millisecond) // 20 tick intervals: an absence cannot be waited for any other way.
+
+	got := state(t, debug, &cardinalv2.GetStateRequest{})
+	assert.True(t, got.GetIsPaused())
+	assert.Equal(t, uint64(at), got.GetTickHeight())
+	assert.Equal(t, at, ticker.committed())
+	assert.Equal(t, at, l.tick())
+	assert.True(t, l.open())
+
+	// A session that opens while the shard is paused is given its baseline all the same.
+	late := newPlayer(t, 1, r.url, catalog)
+	lateStream, err := late.open(nil)
+	require.NoError(t, err)
+
+	t.Cleanup(late.closeIdle)
+
+	require.Eventually(t, func() bool { return lateStream.tick() == at }, 30*time.Second, time.Millisecond)
+
+	// Read the state: every entity, every table, each value in its wire bytes and as JSON.
+	require.Len(t, got.GetEntities(), players)
+	assert.NotZero(t, got.GetDigest())
+
+	hero := got.GetEntities()[0]
+	assert.Equal(t, string(playerIdentity(0)), hero.GetOwner())
+	assert.Zero(t, hero.GetParent())
+
+	before := heroHealth(t, catalog, got, hero.GetId())
+	assert.Equal(t, heroHP, before.HP)
+
+	var rendered struct {
+		HP    string
+		MaxHP string
+	}
+
+	for _, table := range got.GetTables() {
+		if table.GetName() == "combat.Health" {
+			require.Len(t, table.GetRows(), players)
+			require.NoError(t, json.Unmarshal([]byte(table.GetRows()[0].GetJson()), &rendered))
+		}
+	}
+
+	assert.Equal(t, strconv.Itoa(heroHP), rendered.HP, "a 64-bit integer is a decimal string in the JSON")
+
+	// What the state says of the public tables is what the session's mirror holds: the debugger
+	// and a client see one shard.
+	assert.Positive(t, requireMirrorHolds(t, got, l.held()))
+
+	// A selection, without the JSON and the entities.
+	some := state(t, debug, &cardinalv2.GetStateRequest{
+		Types: []string{"combat.Health", "combat.DebugFlags"}, OmitJson: true, OmitEntities: true,
+	})
+	require.Len(t, some.GetTables(), 1)
+	require.Len(t, some.GetSingletons(), 1)
+	assert.Empty(t, some.GetEntities())
+	assert.Empty(t, some.GetQueues())
+	assert.Empty(t, some.GetTables()[0].GetRows()[0].GetJson())
+	assert.NotEmpty(t, some.GetTables()[0].GetRows()[0].GetPayload())
+	assert.Equal(t, "combat.DebugFlags", some.GetSingletons()[0].GetName())
+
+	// Step: a command sent to a paused shard waits, and runs in the first tick that is stepped.
+	// A paused shard still takes what arrives, and the step is asked for once it has the command.
+	p.hit(l)
+	require.Eventually(t, func() bool { return r.host.SessionStats().Admitted == 1 }, 30*time.Second, time.Millisecond)
+
+	stepped, err := debug.Step(ctx, request(&cardinalv2.StepRequest{Ticks: 1}))
+	require.NoError(t, err)
+	require.Equal(t, uint64(at+1), stepped.Msg.GetTickHeight())
+	require.Eventually(t, func() bool { return p.answers(1) == 1 }, 30*time.Second, time.Millisecond)
+
+	after := heroHealth(t, catalog, state(t, debug, &cardinalv2.GetStateRequest{}), hero.GetId())
+	assert.Equal(t, before.HP-1, after.HP, "the hit landed in the stepped tick")
+
+	// Step N: exactly N ticks, and the shard is paused again.
+	stepped, err = debug.Step(ctx, request(&cardinalv2.StepRequest{Ticks: 7}))
+	require.NoError(t, err)
+	require.Equal(t, uint64(at+8), stepped.Msg.GetTickHeight())
+	require.Eventually(t, func() bool { return l.tick() == at+8 && lateStream.tick() == at+8 },
+		30*time.Second, time.Millisecond)
+
+	time.Sleep(50 * time.Millisecond) // As above: nothing runs after the step.
+
+	got = state(t, debug, &cardinalv2.GetStateRequest{OmitJson: true})
+	assert.True(t, got.GetIsPaused())
+	assert.Equal(t, uint64(at+8), got.GetTickHeight())
+	assert.Equal(t, at+8, ticker.committed())
+
+	// A step has a bound.
+	_, err = debug.Step(ctx, request(&cardinalv2.StepRequest{Ticks: 1_000_000}))
+	requireCode(t, connect.CodeInvalidArgument, err)
+
+	// Resume: the loop runs again, on the same sessions, which missed nothing.
+	_, err = debug.Resume(ctx, request(&cardinalv2.ResumeRequest{}))
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return l.tick() >= at+40 }, 30*time.Second, time.Millisecond)
+
+	got = state(t, debug, &cardinalv2.GetStateRequest{OmitJson: true, OmitEntities: true})
+	assert.False(t, got.GetIsPaused())
+	assert.True(t, l.open())
+	assert.True(t, lateStream.open())
+
+	l.mu.Lock()
+	assert.Zero(t, l.mirror.Gaps(), "the session got a frame for every tick, paused or not")
+	l.mu.Unlock()
+
+	// Reset: the run ends, and the next tick starts it over. The hero has its hit point back.
+	_, err = debug.Reset(ctx, request(&cardinalv2.ResetRequest{}))
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		now := state(t, debug, &cardinalv2.GetStateRequest{Types: []string{"combat.Health"}})
+		if len(now.GetEntities()) != players {
+			return false
+		}
+
+		return heroHealth(t, catalog, now, now.GetEntities()[0].GetId()).HP == heroHP
+	}, 30*time.Second, 5*time.Millisecond)
+
+	// The session followed the reset: paused again, its mirror holds what the shard holds now.
+	paused, err = debug.Pause(ctx, request(&cardinalv2.PauseRequest{}))
+	require.NoError(t, err)
+
+	at = cardinal.TickNum(paused.Msg.GetTickHeight())
+
+	require.Eventually(t, func() bool { return l.tick() == at }, 30*time.Second, time.Millisecond)
+	assert.Positive(t, requireMirrorHolds(t, state(t, debug, &cardinalv2.GetStateRequest{}), l.held()))
+
+	require.NoError(t, r.stop())
+}
+
+// requireMirrorHolds checks that every public row of a state response is in what a mirror holds,
+// byte for byte, and returns how many rows that was.
+func requireMirrorHolds(t *testing.T, got *cardinalv2.GetStateResponse, held replicatest.State) int {
+	t.Helper()
+
+	public := 0
+
+	for _, table := range got.GetTables() {
+		if table.GetVisibility() != "public" {
+			continue
+		}
+
+		for _, row := range table.GetRows() {
+			key := replicatest.Key{Type: table.GetTypeId(), Entity: cardinal.Entity(row.GetEntity())}
+			require.Equal(t, held.Rows[key], row.GetPayload(), "%s of entity %d", table.GetName(), row.GetEntity())
+
+			public++
+		}
+	}
+
+	return public
+}
+
+// TestDebugServiceIsOptIn: a host without Options.Debug does not serve the debug service, and one
+// whose game leaves the debug module out has no Reset.
+func TestDebugServiceIsOptIn(t *testing.T) {
+	t.Parallel()
+
+	mods := game(1)
+
+	closed := serve(t, options(t, t.TempDir(), mods), mods)
+	debug, closeDebug := debugClient(closed)
+
+	defer closeDebug()
+
+	_, err := debug.Pause(t.Context(), request(&cardinalv2.PauseRequest{}))
+	requireCode(t, connect.CodeUnimplemented, err)
+
+	opts := options(t, t.TempDir(), mods)
+	opts.Debug = true
+
+	open := serve(t, opts, mods)
+	debug, closeOpen := debugClient(open)
+
+	defer closeOpen()
+
+	_, err = debug.Reset(t.Context(), request(&cardinalv2.ResetRequest{}))
+	requireCode(t, connect.CodeUnimplemented, err)
+	require.ErrorContains(t, err, "DebugModule")
+
+	_, err = debug.Pause(t.Context(), request(&cardinalv2.PauseRequest{}))
+	require.NoError(t, err)
+}
+
+// TestDebugServiceRefusesOversizedRequests: the debug service has no authentication, so its
+// requests are bounded as the session service's are. A request larger than
+// transport.DefaultMaxMessageBytes is refused with CodeResourceExhausted before it is decoded.
+func TestDebugServiceRefusesOversizedRequests(t *testing.T) {
+	t.Parallel()
+
+	mods := game(1)
+	opts := options(t, t.TempDir(), mods)
+	opts.Debug = true
+
+	r := serve(t, opts, mods)
+	debug, closeDebug := debugClient(r)
+
+	defer closeDebug()
+
+	_, err := debug.GetState(t.Context(), request(&cardinalv2.GetStateRequest{
+		Types: []string{strings.Repeat("x", transport.DefaultMaxMessageBytes)},
+	}))
+	requireCode(t, connect.CodeResourceExhausted, err)
+
+	// A request within the limit is served.
+	_, err = debug.GetState(t.Context(), request(&cardinalv2.GetStateRequest{OmitJson: true}))
+	require.NoError(t, err)
+}

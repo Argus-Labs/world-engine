@@ -10,8 +10,8 @@ import (
 
 	"github.com/rotisserie/eris"
 
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire/wiregen"
+	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/cardinal/wire/wiregen"
 
 	"github.com/argus-labs/world-engine/cli/internal/printer"
 )

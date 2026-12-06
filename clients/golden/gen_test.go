@@ -29,7 +29,7 @@ func samples() []sample {
 		{name: "shapes", packages: []string{"./shapes", "./shapes/depot"}, file: samplesDir + "/Shapes/Shapes.g.cs"},
 		{
 			name:      "rampage",
-			packages:  []string{"../../pkg/next/examples/rampage/combat"},
+			packages:  []string{"../../pkg/examples/rampage/combat"},
 			namespace: "Rampage.Combat",
 			file:      samplesDir + "/Rampage/Combat.g.cs",
 		},

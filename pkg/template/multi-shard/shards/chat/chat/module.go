@@ -7,9 +7,9 @@
 package chat
 
 import (
-	"github.com/argus-labs/world-engine/pkg/next/cardinal"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/isc"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/transport"
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/isc"
+	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/bridge"
 )
 

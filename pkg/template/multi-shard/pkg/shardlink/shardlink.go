@@ -43,10 +43,10 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog"
 
-	"github.com/argus-labs/world-engine/pkg/next/cardinal"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/host"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/isc"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/host"
+	"github.com/argus-labs/world-engine/pkg/cardinal/isc"
+	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 )
 
 // DefaultProject is the project of a shard that is run with no CARDINAL_PROJECT, by hand.
