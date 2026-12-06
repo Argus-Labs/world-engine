@@ -169,8 +169,14 @@ func TestDurableMeansSynced(t *testing.T) {
 		return west.status().Ledger.got(east.game.address(), east.game.life).Count == held.Link.Released
 	}
 
-	w.await("west to apply what east's durable ticks posted", func() bool {
-		return arrived() && east.status().Tick >= held.Tick+window
+	// East must also have applied enough of west's messages meanwhile for the check on the broker
+	// below to mean something. How fast they come depends on the machine: one message is in
+	// flight per destination, and a busy broker is slow. So the wait is for the count and not
+	// only for the ticks.
+	w.await("west to apply what east's durable ticks posted, and east enough of west's", func() bool {
+		now := east.status()
+
+		return arrived() && now.Tick >= held.Tick+window && now.Link.Admitted > held.Link.Admitted+window/2
 	})
 
 	// West has posted all the while, and east has applied it in ticks that are not durable: the
