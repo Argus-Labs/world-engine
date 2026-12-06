@@ -53,6 +53,11 @@
 // where ticks counts the ticks that reproduced, digest is the last one's, and the second form is
 // a journal with nothing to replay. It exits with ExitFailed on a divergence.
 //
+// Every tick is checked against the digest the journal records. A record written by a build with
+// another wire lock or module configuration cannot be checked, and the mode refuses it with an
+// error instead of counting it as reproduced: replay such a journal with the build that wrote it,
+// or from the first tick this build wrote.
+//
 // A shard that was stopped while it ran a tick leaves that tick's record as the last of its log,
 // with nothing that says how the tick ended. When such a tick aborts in the replay, that is not a
 // divergence: the summary is "replay ok" for the ticks before it, and the line before the summary

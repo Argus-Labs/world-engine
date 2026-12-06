@@ -199,6 +199,9 @@ func replayMode(args []string, stdout, stderr io.Writer, opts Options, mods []ca
 		Lock:         opts.Lock,
 		Shard:        opts.shardOptions(genesis),
 		ModuleConfig: opts.ModuleConfig,
+		// "replay ok" means every tick was checked against the log. A record another build wrote
+		// cannot be, so it is refused here, where a recovery would run it unchecked.
+		Strict: true,
 	})
 	if err != nil {
 		return errors.Join(fmt.Errorf("replay: open the journal: %w", err), storage.Close())

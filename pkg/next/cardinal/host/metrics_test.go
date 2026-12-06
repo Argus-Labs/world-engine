@@ -360,7 +360,7 @@ func TestMetrics(t *testing.T) {
 
 	rejected := got.counts(t, host.MetricInputsRejected, "cardinal.input.reason")
 	assert.Equal(t, map[string]int64{
-		"duplicate": 1, "unknown": 1, "malformed": 1, "stale": 0, "rate_limited": 0,
+		"duplicate": 1, "unknown": 1, "malformed": 1, "stale": 0, "rate_limited": 0, "orphaned": 0,
 	}, rejected)
 
 	// The journal: what a crash now would lose is counted in ticks, and a few snapshots were

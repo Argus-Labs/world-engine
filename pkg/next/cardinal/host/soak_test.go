@@ -336,7 +336,8 @@ func (s *soak) lag(p *player) error {
 	l.hold.Lock()
 	// The count may be another session's: a shard under load may find any client lagging. Either
 	// way the visit is over. So it is if the shard ends the session for sending too much: this
-	// client sends faster than its rate limit allows, and is told so in every frame.
+	// client sends faster than its rate limit allows, and is answered THROTTLED for every command
+	// over it.
 	await(func() bool {
 		for range 8 {
 			p.hit(l)
