@@ -38,7 +38,8 @@
 //
 // A command is identified by its sender and its sequence number, which starts at 1 and grows. The
 // server remembers the last [Options.DedupeWindow] numbers of each identity with their replies,
-// for as long as the identity has a session and [Options.Retention] after. A number it has seen
+// for as long as the identity has a session and [Options.Retention] after, in the sequence space
+// described below. A number it has seen
 // never runs again. A client that repeats a command on a new session, because it could not know
 // whether the first one arrived, is sent the reply it missed, once, on the session it repeated the
 // command on. A session is sent each reply once, and a repeat is answered only where it was
@@ -49,26 +50,43 @@
 // their numbers start over.
 //
 // The window is of numbers, not of commands: a command whose number is [Options.DedupeWindow] or
-// more below the highest the shard has seen from its identity is dropped without a reply, since
-// whether it ran is forgotten. So a client must not let its numbers run that far ahead of its
-// oldest unanswered command. Counting the unanswered commands is not enough: one command that
-// stays unanswered, across a few sessions of a client that is behind, falls out of the window
-// while every later one is answered.
+// more below the highest the shard has seen from its identity does not run, since whether it ran
+// is forgotten, and is answered REPLY_CODE_EXPIRED on the session it came in on, every time it is
+// asked. So a client must not let its numbers run that far ahead of its oldest unanswered
+// command. Counting the unanswered commands is not enough: one command that stays unanswered,
+// across a few sessions of a client that is behind, falls out of the window while every later one
+// is answered. FRAME.md promises clients a window of 128, the default: a shard configured with
+// less breaks that promise.
 //
-// The numbers are the identity's, not a connection's or a device's, and nothing in the handshake
-// says that a client has started over. A client that loses its count while the shard still
-// remembers its identity, an application that was restarted within the retention say, and begins
-// again at 1 is sending numbers the shard has seen: it is sent the old replies, and once its
-// numbers are older than the window its commands are dropped without a reply. Until the wire has
-// the reconnect token its hello messages reserve a field for, a client must keep its count for as
-// long as it keeps its identity, or start well above any number it can have used.
+// # Sequence spaces
+//
+// The numbers are counted in a sequence space, which the reconnect token of the hello messages
+// names. An identity has one at a time. A client that opens a session says which token it holds:
+//
+//   - the one its identity's space has, with the stream epoch it was told it in: the session goes
+//     on in that space, and the client sends its unanswered commands again under their numbers;
+//   - none, the hello of a client instance that has just started, or one the shard does not hold
+//     any more, because it has forgotten the identity or another instance took it over: the
+//     session gets a new space and a new token. The client's numbers start at 1, and a client that
+//     held another token knows from the new one that the outcome of its unanswered commands is
+//     lost. What the shard remembered of the space before is dropped, and so are that space's
+//     commands that still waited for a tick and the ones that arrive from its sessions later:
+//     each would be answered under a number the new instance uses for a command of its own.
+//
+// A client from before the token does not send the field. Its session goes on in the space its
+// identity has, as it always did, so such a client must still keep its count for as long as it
+// keeps its identity. The handlers decide the space when a session registers, and tell the client
+// at once; the tick loop, which holds the memory, follows them in the order the sessions
+// registered. The unary Send finds its session by the caller's identity alone, so its request
+// carries the token too, and commands counted in another space than the session's are refused
+// with CodeFailedPrecondition.
 //
 // A command that names no command type, does not decode, or has no sequence number is answered
 // here and never reaches the shard, and so is a command from an identity over its rate limit
-// ([Options.CommandRate], [Options.CommandBurst]). The wire has no reply code for the last case
-// yet: it is REPLY_CODE_REJECTED with the message "transport: rate limit exceeded". A session
-// with more than [Options.MaxPending] commands waiting for a tick is ended with
-// CodeResourceExhausted, which bounds what a client can make a paused shard hold.
+// ([Options.CommandRate], [Options.CommandBurst]), which is answered REPLY_CODE_THROTTLED: it did
+// not run, and its number is spent like any other. A session with more than [Options.MaxPending]
+// commands waiting for a tick is ended with CodeResourceExhausted, which bounds what a client can
+// make a paused shard hold.
 //
 // A message larger than [Options.MaxMessageBytes], as it arrives or once inflated, is refused
 // before it is decoded: Send and Subscribe fail with CodeResourceExhausted, and an Open stream

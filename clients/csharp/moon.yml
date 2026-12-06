@@ -20,8 +20,37 @@ tasks:
     command: 'dotnet build WorldEngine.Cardinal.slnx --configuration Release --no-restore'
     deps: ['restore']
   test:
-    description: 'Run the headless C# client tests: the golden corpus, the session rules and the allocation measurement'
+    description: 'Run the headless C# client tests: the golden corpus, the session rules, the allocation measurement, and the live tests against a real Go host. The Unity player tests are ignored unless CARDINAL_UNITY_PLAYER names a built player'
     script: 'dotnet test WorldEngine.Cardinal.slnx --configuration Release --no-build --logger "console;verbosity=normal"'
+    deps: ['build']
+  # The live tests build clients/golden/cmd/livehost with the Go toolchain and run it on 127.0.0.1
+  # at a port the system picks. They need nothing else.
+  test-live:
+    description: 'Run only the live tests: the C# client over gRPC against a real shard host'
+    script: 'dotnet test WorldEngine.Cardinal.slnx --configuration Release --no-build --filter TestCategory=Live --logger "console;verbosity=normal"'
+    deps: ['build']
+  test-offline:
+    description: 'Run the C# client tests that start no process: everything but the live tests'
+    script: 'dotnet test WorldEngine.Cardinal.slnx --configuration Release --no-build --filter "TestCategory!=Live" --logger "console;verbosity=normal"'
+    deps: ['build']
+  # The Unity sample (unity/, editor 6000.6.7f1) holds no copy of the client: unity-sync copies the
+  # sources and the NuGet libraries in, where git ignores them. unity-build needs a licensed editor
+  # with Linux IL2CPP support, which UNITY_EDITOR names, and opens no window. The editor fetches
+  # the packages of unity/Packages/manifest.json itself: Unity's Linux toolchain from its registry
+  # and YetAnotherHttpHandler from GitHub, at a pinned commit. The task writes the player
+  # to CARDINAL_UNITY_PLAYER (unity/Build/cardinal-sample when unset); CARDINAL_UNITY_DEVELOPMENT=true
+  # makes it a development build, the one whose profiler counters give exact allocation counts, and
+  # CARDINAL_UNITY_CODE_GENERATION=size asks IL2CPP for its smaller, shared generic code.
+  unity-sync:
+    description: 'Copy the runtime, the gRPC transport, two generated sample shards and the NuGet libraries they need into the Unity sample'
+    command: 'dotnet build unity/Sync --nologo'
+  unity-build:
+    description: 'Build the Unity sample as a Linux standalone IL2CPP player, in batch mode with no window'
+    script: '"${UNITY_EDITOR:?name the Unity 6000.6.7f1 editor binary}" -batchmode -nographics -quit -projectPath "$(pwd)/unity" -buildTarget StandaloneLinux64 -executeMethod WorldEngine.Cardinal.UnitySample.Editor.PlayerBuild.Build -playerOutput "${CARDINAL_UNITY_PLAYER:-$(pwd)/unity/Build/cardinal-sample}" -playerDevelopment "${CARDINAL_UNITY_DEVELOPMENT:-false}" -playerCodeGeneration "${CARDINAL_UNITY_CODE_GENERATION:-speed}" -logFile -'
+    deps: ['unity-sync']
+  test-unity:
+    description: 'Run the built player of the Unity sample, which CARDINAL_UNITY_PLAYER names, with no window: against a real shard host, and on the recorded frames of the corpus for what they allocate under IL2CPP'
+    script: 'dotnet test WorldEngine.Cardinal.slnx --configuration Release --no-build --filter TestCategory=Unity --logger "console;verbosity=normal"'
     deps: ['build']
   golden:
     description: 'Check that the golden corpus and the generated code of the sample shards are what the Go side writes'
@@ -50,6 +79,8 @@ tasks:
     options:
       runFromWorkspaceRoot: true
   clean:
-    description: 'Remove build output'
+    description: 'Remove build output, and from the Unity sample its caches, its player and what unity-sync copied in'
     script: |
-      rm -rf src/*/bin src/*/obj samples/*/bin samples/*/obj tests/*/bin tests/*/obj
+      rm -rf src/*/bin src/*/obj samples/*/bin samples/*/obj tests/*/bin tests/*/obj unity/Sync/bin unity/Sync/obj &&
+      rm -rf unity/Library unity/Temp unity/Logs unity/Build unity/UserSettings unity/Assets/Generated unity/Assets/Cardinal/Plugins &&
+      rm -f unity/Assets/Cardinal/Runtime/*.cs unity/Assets/Cardinal/Grpc/*.cs unity/Assets/Cardinal/Shards/*/*.cs

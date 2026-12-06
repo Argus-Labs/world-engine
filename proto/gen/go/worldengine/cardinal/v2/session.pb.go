@@ -11,9 +11,12 @@
 // A session belongs to one authenticated identity. A shard keeps one session per identity: opening
 // a session while the identity has one ends the older one with the Connect code "aborted".
 // A session whose client does not read fast enough ends with "unavailable"; the client opens a new
-// one and gets a new baseline. A message larger than the shard takes (1 MiB unless the shard is
-// configured otherwise, measured encoded and again once inflated) is refused with "resource
-// exhausted"; on an Open stream that also ends the session.
+// one and gets a new baseline. A client whose session ended with "aborted" was replaced, by a
+// newer session of its own or by another instance of its identity. It must not open a new session
+// by itself for that reason alone: two instances that both did would replace each other for ever.
+// A message larger than the shard takes (1 MiB unless the shard is configured otherwise, measured
+// encoded and again once inflated) is refused with "resource exhausted"; on an Open stream that
+// also ends the session.
 //
 // Compatibility: this file is append-only, like frame.proto.
 
@@ -85,9 +88,16 @@ func (x *SubscribeRequest) GetHello() *ClientHello {
 type SendRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The commands, which the shard takes in this order.
-	Commands      []*Command `protobuf:"bytes,1,rep,name=commands,proto3" json:"commands,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Commands []*Command `protobuf:"bytes,1,rep,name=commands,proto3" json:"commands,omitempty"`
+	// The reconnect token of the ServerHello of the session the commands are for. The caller's
+	// open session is found by its identity alone, so a client that was replaced by another
+	// instance of its identity would otherwise put its commands, with its numbers, in that
+	// instance's session. With the token the shard refuses them instead, with "failed
+	// precondition", when the caller's open session counts in another sequence space. A client
+	// from before the token leaves it empty and is served as before.
+	ReconnectToken []byte `protobuf:"bytes,2,opt,name=reconnect_token,json=reconnectToken,proto3" json:"reconnect_token,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *SendRequest) Reset() {
@@ -123,6 +133,13 @@ func (*SendRequest) Descriptor() ([]byte, []int) {
 func (x *SendRequest) GetCommands() []*Command {
 	if x != nil {
 		return x.Commands
+	}
+	return nil
+}
+
+func (x *SendRequest) GetReconnectToken() []byte {
+	if x != nil {
+		return x.ReconnectToken
 	}
 	return nil
 }
@@ -170,9 +187,10 @@ const file_worldengine_cardinal_v2_session_proto_rawDesc = "" +
 	"\n" +
 	"%worldengine/cardinal/v2/session.proto\x12\x17worldengine.cardinal.v2\x1a\x1bbuf/validate/validate.proto\x1a#worldengine/cardinal/v2/frame.proto\"V\n" +
 	"\x10SubscribeRequest\x12B\n" +
-	"\x05hello\x18\x01 \x01(\v2$.worldengine.cardinal.v2.ClientHelloB\x06\xbaH\x03\xc8\x01\x01R\x05hello\"X\n" +
+	"\x05hello\x18\x01 \x01(\v2$.worldengine.cardinal.v2.ClientHelloB\x06\xbaH\x03\xc8\x01\x01R\x05hello\"\x81\x01\n" +
 	"\vSendRequest\x12I\n" +
-	"\bcommands\x18\x01 \x03(\v2 .worldengine.cardinal.v2.CommandB\v\xbaH\b\x92\x01\x05\b\x01\x10\x80\x02R\bcommands\"\x0e\n" +
+	"\bcommands\x18\x01 \x03(\v2 .worldengine.cardinal.v2.CommandB\v\xbaH\b\x92\x01\x05\b\x01\x10\x80\x02R\bcommands\x12'\n" +
+	"\x0freconnect_token\x18\x02 \x01(\fR\x0ereconnectToken\"\x0e\n" +
 	"\fSendResponse2\xa3\x02\n" +
 	"\x0eSessionService\x12Z\n" +
 	"\x04Open\x12&.worldengine.cardinal.v2.ClientMessage\x1a&.worldengine.cardinal.v2.ServerMessage(\x010\x01\x12`\n" +

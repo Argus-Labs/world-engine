@@ -389,11 +389,28 @@ func TestCommandRateLimit(t *testing.T) {
 
 	for seq := uint64(4); seq <= 5; seq++ {
 		reply := alice.repliesTo(seq)[0]
-		assert.Equal(t, cardinalv2.ReplyCode_REPLY_CODE_REJECTED, reply.Code, "seq %d", seq)
+		assert.Equal(t, cardinalv2.ReplyCode_REPLY_CODE_THROTTLED, reply.Code, "seq %d", seq)
 		assert.Contains(t, reply.Message, "rate limit")
 	}
 
 	assert.Equal(t, cardinalv2.ReplyCode_REPLY_CODE_OK, bob.repliesTo(1)[0].Code)
+
+	// A throttled command did not run, and its number is spent: the same number again is a repeat,
+	// which this session has had its answer to, and the command goes again under a new number once
+	// the budget allows.
+	alice.put(4, 4)
+	awaitStats(t, h, func(s transport.Stats) bool { return s.Duplicate == 1 })
+	alice.awaitTick(h.tick())
+	require.Len(t, alice.repliesTo(4), 1)
+
+	h.mu.Lock()
+	applied, _ := cardinal.GetSingleton[Applied](h.shard)
+	h.mu.Unlock()
+
+	for value := int64(1); value <= 5; value++ {
+		runs, _ := applied.Runs.Get(value)
+		assert.Equal(t, value <= 3, runs == 1, "command with value %d ran %d times", value, runs)
+	}
 }
 
 // TestSessionFloodEndsTheSession: a session with more commands waiting than a tick takes is

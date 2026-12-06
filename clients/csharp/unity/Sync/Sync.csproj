@@ -1,0 +1,64 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Not a library. Building this project copies into the Unity sample what Unity has to find
+    under Assets: the sources of the runtime, of the gRPC transport and of two generated sample
+    shards, which Unity compiles itself, and the NuGet libraries the transport needs, which it
+    takes as built assemblies. Unity reads nothing outside its project, and a second checked-in
+    copy would go stale, so the copies are made here and ignored by git.
+
+        dotnet build clients/csharp/unity/Sync        (moon run client-csharp:unity-sync)
+
+    The package versions are those of src/WorldEngine.Cardinal.Grpc and of the tests.
+  -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>WorldEngine.Cardinal.UnitySync</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <!-- CS2008: there are no sources to compile, on purpose. -->
+    <NoWarn>$(NoWarn);CS2008</NoWarn>
+    <UnityAssets>$(MSBuildThisFileDirectory)../Assets/Cardinal/</UnityAssets>
+    <ClientRoot>$(MSBuildThisFileDirectory)../../</ClientRoot>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Grpc.Net.Client" Version="2.71.0" />
+    <PackageReference Include="Grpc.Net.Client.Web" Version="2.71.0" />
+    <!-- For YetAnotherHttpHandler, the HTTP/2 handler Packages/manifest.json names: Unity compiles it and it needs this. -->
+    <PackageReference Include="System.IO.Pipelines" Version="8.0.0" />
+  </ItemGroup>
+
+  <Target Name="SyncUnitySample" AfterTargets="Build">
+    <ItemGroup>
+      <RuntimeSource Include="$(ClientRoot)src/WorldEngine.Cardinal/*.cs" />
+      <GrpcSource Include="$(ClientRoot)src/WorldEngine.Cardinal.Grpc/*.cs" />
+      <ShatterMarkSource Include="$(ClientRoot)samples/WorldEngine.Cardinal.Samples/ShatterMark/*.cs" />
+      <RampageSource Include="$(ClientRoot)samples/WorldEngine.Cardinal.Samples/Rampage/*.cs" />
+
+      <!--
+        The libraries of the packages and of what they depend on, but for the System.* ones that
+        the Unity 6 editor has itself (System.Memory, System.Buffers and System.Numerics.Vectors
+        in its .NET Standard 2.1 profile, System.Diagnostics.DiagnosticSource and
+        System.Runtime.CompilerServices.Unsafe as extensions of it): the sample builds and runs
+        with Unity's. System.IO.Pipelines is not among what scripts may reference there.
+      -->
+      <Library Include="@(ReferenceCopyLocalPaths)"
+               Condition="'%(Extension)' == '.dll' and (!$([System.String]::Copy('%(Filename)').StartsWith('System.')) or '%(Filename)' == 'System.IO.Pipelines')" />
+
+      <!-- A source file that is gone from the tree must go from the copy as well. -->
+      <Stale Include="$(UnityAssets)Runtime/*.cs;$(UnityAssets)Grpc/*.cs;$(UnityAssets)Shards/*/*.cs;$(UnityAssets)Plugins/*.dll" />
+    </ItemGroup>
+
+    <Delete Files="@(Stale)" />
+    <Copy SourceFiles="@(RuntimeSource)" DestinationFolder="$(UnityAssets)Runtime" />
+    <Copy SourceFiles="@(GrpcSource)" DestinationFolder="$(UnityAssets)Grpc" />
+    <Copy SourceFiles="@(ShatterMarkSource)" DestinationFolder="$(UnityAssets)Shards/ShatterMark" />
+    <Copy SourceFiles="@(RampageSource)" DestinationFolder="$(UnityAssets)Shards/Rampage" />
+    <Copy SourceFiles="@(Library)" DestinationFolder="$(UnityAssets)Plugins" />
+
+    <Message Importance="high"
+             Text="unity sync: @(RuntimeSource->Count()) runtime, @(GrpcSource->Count()) transport and @(ShatterMarkSource->Count()) + @(RampageSource->Count()) generated sources, libraries: @(Library->'%(Filename)%(Extension)', ', ')" />
+  </Target>
+
+</Project>

@@ -1,0 +1,8 @@
+{
+  "name": "WorldEngine.Cardinal.Samples",
+  "references": [
+    "WorldEngine.Cardinal"
+  ],
+  "noEngineReferences": true,
+  "autoReferenced": false
+}

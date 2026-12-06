@@ -33,57 +33,60 @@ namespace WorldEngine.Proto.Cardinal.V2 {
             "Mi5TZXJ2ZXJIZWxsb0gAUgVoZWxsbxI/CghiYXNlbGluZRgCIAEoCzIhLndv",
             "cmxkZW5naW5lLmNhcmRpbmFsLnYyLkJhc2VsaW5lSABSCGJhc2VsaW5lEjgK",
             "BHRpY2sYAyABKAsyIi53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5UaWNrRnJh",
-            "bWVIAFIEdGlja0IGCgRraW5kIn4KC0NsaWVudEhlbGxvEiUKDnByb3RvY29s",
-            "X2Vwb2NoGAEgASgNUg1wcm90b2NvbEVwb2NoEh8KC3NjaGVtYV9oYXNoGAIg",
-            "ASgMUgpzY2hlbWFIYXNoEiEKDHN0cmVhbV9lcG9jaBgDIAEoBFILc3RyZWFt",
-            "RXBvY2hKBAgEEAUi+QEKC1NlcnZlckhlbGxvEiUKDnByb3RvY29sX2Vwb2No",
-            "GAEgASgNUg1wcm90b2NvbEVwb2NoEh8KC3NjaGVtYV9oYXNoGAIgASgMUgpz",
-            "Y2hlbWFIYXNoEiEKDHN0cmVhbV9lcG9jaBgDIAEoBFILc3RyZWFtRXBvY2gS",
-            "PAoGc3RhdHVzGAQgASgOMiQud29ybGRlbmdpbmUuY2FyZGluYWwudjIuSGVs",
-            "bG9TdGF0dXNSBnN0YXR1cxIYCgdtZXNzYWdlGAUgASgJUgdtZXNzYWdlEhsK",
-            "CXRpY2tfcmF0ZRgGIAEoDVIIdGlja1JhdGVKBAgHEAhKBAgIEAkiTgoHQ29t",
-            "bWFuZBIQCgNzZXEYASABKARSA3NlcRIXCgd0eXBlX2lkGAIgASgNUgZ0eXBl",
-            "SWQSGAoHcGF5bG9hZBgDIAEoDFIHcGF5bG9hZCK7AQoIQmFzZWxpbmUSEgoE",
-            "dGljaxgBIAEoBFIEdGljaxI9CgZ0YWJsZXMYAiADKAsyJS53b3JsZGVuZ2lu",
-            "ZS5jYXJkaW5hbC52Mi5UYWJsZVVwc2VydHNSBnRhYmxlcxJICgpzaW5nbGV0",
-            "b25zGAMgAygLMigud29ybGRlbmdpbmUuY2FyZGluYWwudjIuU2luZ2xldG9u",
-            "VXBzZXJ0UgpzaW5nbGV0b25zEhIKBG1vcmUYBCABKAhSBG1vcmUi+AIKCVRp",
-            "Y2tGcmFtZRISCgR0aWNrGAEgASgEUgR0aWNrEj8KB3Vwc2VydHMYAiADKAsy",
-            "JS53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5UYWJsZVVwc2VydHNSB3Vwc2Vy",
-            "dHMSSAoKc2luZ2xldG9ucxgDIAMoCzIoLndvcmxkZW5naW5lLmNhcmRpbmFs",
-            "LnYyLlNpbmdsZXRvblVwc2VydFIKc2luZ2xldG9ucxI7CgZldmVudHMYBCAD",
-            "KAsyIy53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5FdmVudEJhdGNoUgZldmVu",
-            "dHMSPwoHZGVsZXRlcxgFIAMoCzIlLndvcmxkZW5naW5lLmNhcmRpbmFsLnYy",
-            "LlRhYmxlRGVsZXRlc1IHZGVsZXRlcxI4CgdyZXBsaWVzGAYgAygLMh4ud29y",
-            "bGRlbmdpbmUuY2FyZGluYWwudjIuUmVwbHlSB3JlcGxpZXMSFAoFcmVzZXQY",
-            "ByABKAhSBXJlc2V0IncKDFRhYmxlVXBzZXJ0cxIXCgd0eXBlX2lkGAEgASgN",
-            "UgZ0eXBlSWQSGAoHaW5kZXhlcxgCIAMoDVIHaW5kZXhlcxIgCgtnZW5lcmF0",
-            "aW9ucxgDIAMoDVILZ2VuZXJhdGlvbnMSEgoEcm93cxgEIAMoDFIEcm93cyJA",
-            "Cg9TaW5nbGV0b25VcHNlcnQSFwoHdHlwZV9pZBgBIAEoDVIGdHlwZUlkEhQK",
-            "BXZhbHVlGAIgASgMUgV2YWx1ZSJBCgpFdmVudEJhdGNoEhcKB3R5cGVfaWQY",
-            "ASABKA1SBnR5cGVJZBIaCghwYXlsb2FkcxgCIAMoDFIIcGF5bG9hZHMiYwoM",
-            "VGFibGVEZWxldGVzEhcKB3R5cGVfaWQYASABKA1SBnR5cGVJZBIYCgdpbmRl",
-            "eGVzGAIgAygNUgdpbmRleGVzEiAKC2dlbmVyYXRpb25zGAMgAygNUgtnZW5l",
-            "cmF0aW9ucyJrCgVSZXBseRIQCgNzZXEYASABKARSA3NlcRI2CgRjb2RlGAIg",
-            "ASgOMiIud29ybGRlbmdpbmUuY2FyZGluYWwudjIuUmVwbHlDb2RlUgRjb2Rl",
-            "EhgKB21lc3NhZ2UYAyABKAlSB21lc3NhZ2UqYgoLSGVsbG9TdGF0dXMSHAoY",
-            "SEVMTE9fU1RBVFVTX1VOU1BFQ0lGSUVEEAASEwoPSEVMTE9fU1RBVFVTX09L",
-            "EAESIAocSEVMTE9fU1RBVFVTX1VQREFURV9SRVFVSVJFRBACKtIBCglSZXBs",
-            "eUNvZGUSGgoWUkVQTFlfQ09ERV9VTlNQRUNJRklFRBAAEhEKDVJFUExZX0NP",
-            "REVfT0sQARIXChNSRVBMWV9DT0RFX1JFSkVDVEVEEAISFwoTUkVQTFlfQ09E",
-            "RV9JTlRFUk5BTBADEhgKFFJFUExZX0NPREVfVU5IQU5ETEVEEAQSGAoUUkVQ",
-            "TFlfQ09ERV9GT1JCSURERU4QBRIWChJSRVBMWV9DT0RFX1VOS05PV04QBhIY",
-            "ChRSRVBMWV9DT0RFX01BTEZPUk1FRBAHQnRaUmdpdGh1Yi5jb20vYXJndXMt",
-            "bGFicy93b3JsZC1lbmdpbmUvcHJvdG8vZ2VuL2dvL3dvcmxkZW5naW5lL2Nh",
-            "cmRpbmFsL3YyO2NhcmRpbmFsdjKqAh1Xb3JsZEVuZ2luZS5Qcm90by5DYXJk",
-            "aW5hbC5WMmIGcHJvdG8z"));
+            "bWVIAFIEdGlja0IGCgRraW5kIroBCgtDbGllbnRIZWxsbxIlCg5wcm90b2Nv",
+            "bF9lcG9jaBgBIAEoDVINcHJvdG9jb2xFcG9jaBIfCgtzY2hlbWFfaGFzaBgC",
+            "IAEoDFIKc2NoZW1hSGFzaBIhCgxzdHJlYW1fZXBvY2gYAyABKARSC3N0cmVh",
+            "bUVwb2NoEiwKD3JlY29ubmVjdF90b2tlbhgEIAEoDEgAUg5yZWNvbm5lY3RU",
+            "b2tlbogBAUISChBfcmVjb25uZWN0X3Rva2VuIpwCCgtTZXJ2ZXJIZWxsbxIl",
+            "Cg5wcm90b2NvbF9lcG9jaBgBIAEoDVINcHJvdG9jb2xFcG9jaBIfCgtzY2hl",
+            "bWFfaGFzaBgCIAEoDFIKc2NoZW1hSGFzaBIhCgxzdHJlYW1fZXBvY2gYAyAB",
+            "KARSC3N0cmVhbUVwb2NoEjwKBnN0YXR1cxgEIAEoDjIkLndvcmxkZW5naW5l",
+            "LmNhcmRpbmFsLnYyLkhlbGxvU3RhdHVzUgZzdGF0dXMSGAoHbWVzc2FnZRgF",
+            "IAEoCVIHbWVzc2FnZRIbCgl0aWNrX3JhdGUYBiABKA1SCHRpY2tSYXRlEicK",
+            "D3JlY29ubmVjdF90b2tlbhgIIAEoDFIOcmVjb25uZWN0VG9rZW5KBAgHEAgi",
+            "TgoHQ29tbWFuZBIQCgNzZXEYASABKARSA3NlcRIXCgd0eXBlX2lkGAIgASgN",
+            "UgZ0eXBlSWQSGAoHcGF5bG9hZBgDIAEoDFIHcGF5bG9hZCK7AQoIQmFzZWxp",
+            "bmUSEgoEdGljaxgBIAEoBFIEdGljaxI9CgZ0YWJsZXMYAiADKAsyJS53b3Js",
+            "ZGVuZ2luZS5jYXJkaW5hbC52Mi5UYWJsZVVwc2VydHNSBnRhYmxlcxJICgpz",
+            "aW5nbGV0b25zGAMgAygLMigud29ybGRlbmdpbmUuY2FyZGluYWwudjIuU2lu",
+            "Z2xldG9uVXBzZXJ0UgpzaW5nbGV0b25zEhIKBG1vcmUYBCABKAhSBG1vcmUi",
+            "+AIKCVRpY2tGcmFtZRISCgR0aWNrGAEgASgEUgR0aWNrEj8KB3Vwc2VydHMY",
+            "AiADKAsyJS53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5UYWJsZVVwc2VydHNS",
+            "B3Vwc2VydHMSSAoKc2luZ2xldG9ucxgDIAMoCzIoLndvcmxkZW5naW5lLmNh",
+            "cmRpbmFsLnYyLlNpbmdsZXRvblVwc2VydFIKc2luZ2xldG9ucxI7CgZldmVu",
+            "dHMYBCADKAsyIy53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5FdmVudEJhdGNo",
+            "UgZldmVudHMSPwoHZGVsZXRlcxgFIAMoCzIlLndvcmxkZW5naW5lLmNhcmRp",
+            "bmFsLnYyLlRhYmxlRGVsZXRlc1IHZGVsZXRlcxI4CgdyZXBsaWVzGAYgAygL",
+            "Mh4ud29ybGRlbmdpbmUuY2FyZGluYWwudjIuUmVwbHlSB3JlcGxpZXMSFAoF",
+            "cmVzZXQYByABKAhSBXJlc2V0IncKDFRhYmxlVXBzZXJ0cxIXCgd0eXBlX2lk",
+            "GAEgASgNUgZ0eXBlSWQSGAoHaW5kZXhlcxgCIAMoDVIHaW5kZXhlcxIgCgtn",
+            "ZW5lcmF0aW9ucxgDIAMoDVILZ2VuZXJhdGlvbnMSEgoEcm93cxgEIAMoDFIE",
+            "cm93cyJACg9TaW5nbGV0b25VcHNlcnQSFwoHdHlwZV9pZBgBIAEoDVIGdHlw",
+            "ZUlkEhQKBXZhbHVlGAIgASgMUgV2YWx1ZSJBCgpFdmVudEJhdGNoEhcKB3R5",
+            "cGVfaWQYASABKA1SBnR5cGVJZBIaCghwYXlsb2FkcxgCIAMoDFIIcGF5bG9h",
+            "ZHMiYwoMVGFibGVEZWxldGVzEhcKB3R5cGVfaWQYASABKA1SBnR5cGVJZBIY",
+            "CgdpbmRleGVzGAIgAygNUgdpbmRleGVzEiAKC2dlbmVyYXRpb25zGAMgAygN",
+            "UgtnZW5lcmF0aW9ucyJrCgVSZXBseRIQCgNzZXEYASABKARSA3NlcRI2CgRj",
+            "b2RlGAIgASgOMiIud29ybGRlbmdpbmUuY2FyZGluYWwudjIuUmVwbHlDb2Rl",
+            "UgRjb2RlEhgKB21lc3NhZ2UYAyABKAlSB21lc3NhZ2UqYgoLSGVsbG9TdGF0",
+            "dXMSHAoYSEVMTE9fU1RBVFVTX1VOU1BFQ0lGSUVEEAASEwoPSEVMTE9fU1RB",
+            "VFVTX09LEAESIAocSEVMTE9fU1RBVFVTX1VQREFURV9SRVFVSVJFRBACKoQC",
+            "CglSZXBseUNvZGUSGgoWUkVQTFlfQ09ERV9VTlNQRUNJRklFRBAAEhEKDVJF",
+            "UExZX0NPREVfT0sQARIXChNSRVBMWV9DT0RFX1JFSkVDVEVEEAISFwoTUkVQ",
+            "TFlfQ09ERV9JTlRFUk5BTBADEhgKFFJFUExZX0NPREVfVU5IQU5ETEVEEAQS",
+            "GAoUUkVQTFlfQ09ERV9GT1JCSURERU4QBRIWChJSRVBMWV9DT0RFX1VOS05P",
+            "V04QBhIYChRSRVBMWV9DT0RFX01BTEZPUk1FRBAHEhgKFFJFUExZX0NPREVf",
+            "VEhST1RUTEVEEAgSFgoSUkVQTFlfQ09ERV9FWFBJUkVEEAlCdFpSZ2l0aHVi",
+            "LmNvbS9hcmd1cy1sYWJzL3dvcmxkLWVuZ2luZS9wcm90by9nZW4vZ28vd29y",
+            "bGRlbmdpbmUvY2FyZGluYWwvdjI7Y2FyZGluYWx2MqoCHVdvcmxkRW5naW5l",
+            "LlByb3RvLkNhcmRpbmFsLlYyYgZwcm90bzM="));
       descriptor = pbr::FileDescriptor.FromGeneratedCode(descriptorData,
           new pbr::FileDescriptor[] { },
           new pbr::GeneratedClrTypeInfo(new[] {typeof(global::WorldEngine.Proto.Cardinal.V2.HelloStatus), typeof(global::WorldEngine.Proto.Cardinal.V2.ReplyCode), }, null, new pbr::GeneratedClrTypeInfo[] {
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.ClientMessage), global::WorldEngine.Proto.Cardinal.V2.ClientMessage.Parser, new[]{ "Hello", "Command" }, new[]{ "Kind" }, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.ServerMessage), global::WorldEngine.Proto.Cardinal.V2.ServerMessage.Parser, new[]{ "Hello", "Baseline", "Tick" }, new[]{ "Kind" }, null, null, null),
-            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.ClientHello), global::WorldEngine.Proto.Cardinal.V2.ClientHello.Parser, new[]{ "ProtocolEpoch", "SchemaHash", "StreamEpoch" }, null, null, null, null),
-            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.ServerHello), global::WorldEngine.Proto.Cardinal.V2.ServerHello.Parser, new[]{ "ProtocolEpoch", "SchemaHash", "StreamEpoch", "Status", "Message", "TickRate" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.ClientHello), global::WorldEngine.Proto.Cardinal.V2.ClientHello.Parser, new[]{ "ProtocolEpoch", "SchemaHash", "StreamEpoch", "ReconnectToken" }, new[]{ "ReconnectToken" }, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.ServerHello), global::WorldEngine.Proto.Cardinal.V2.ServerHello.Parser, new[]{ "ProtocolEpoch", "SchemaHash", "StreamEpoch", "Status", "Message", "TickRate", "ReconnectToken" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.Command), global::WorldEngine.Proto.Cardinal.V2.Command.Parser, new[]{ "Seq", "TypeId", "Payload" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.Baseline), global::WorldEngine.Proto.Cardinal.V2.Baseline.Parser, new[]{ "Tick", "Tables", "Singletons", "More" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.TickFrame), global::WorldEngine.Proto.Cardinal.V2.TickFrame.Parser, new[]{ "Tick", "Upserts", "Singletons", "Events", "Deletes", "Replies", "Reset" }, null, null, null, null),
@@ -148,6 +151,17 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     /// The payload is not a valid encoding of the command.
     /// </summary>
     [pbr::OriginalName("REPLY_CODE_MALFORMED")] Malformed = 7,
+    /// <summary>
+    /// The shard did not take the command: its sender is over the rate limit. The command did not
+    /// run and its number is spent: send it again later, under a new number.
+    /// </summary>
+    [pbr::OriginalName("REPLY_CODE_THROTTLED")] Throttled = 8,
+    /// <summary>
+    /// The command's number is older than the numbers the shard remembers of its sender. The shard
+    /// did not run it now and cannot say whether it ran before. A client that keeps its numbers
+    /// within 128 of its oldest unanswered command never gets this.
+    /// </summary>
+    [pbr::OriginalName("REPLY_CODE_EXPIRED")] Expired = 9,
   }
 
   #endregion
@@ -859,6 +873,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       protocolEpoch_ = other.protocolEpoch_;
       schemaHash_ = other.schemaHash_;
       streamEpoch_ = other.streamEpoch_;
+      reconnectToken_ = other.reconnectToken_;
       _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
     }
 
@@ -917,6 +932,41 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       }
     }
 
+    /// <summary>Field number for the "reconnect_token" field.</summary>
+    public const int ReconnectTokenFieldNumber = 4;
+    private readonly static pb::ByteString ReconnectTokenDefaultValue = pb::ByteString.Empty;
+
+    private pb::ByteString reconnectToken_;
+    /// <summary>
+    /// The reconnect token from that ServerHello: it names the sequence space the client's command
+    /// numbers are counted in. A client that holds none, because it has just started, sends the
+    /// field with no bytes in it: the shard then starts a sequence space for it, so its numbers can
+    /// begin at 1 whatever an earlier instance of the same identity sent.
+    ///
+    /// A client from before the token does not send the field at all. The shard serves it as it
+    /// always did: its numbers go on in the sequence space its identity has.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public pb::ByteString ReconnectToken {
+      get { return reconnectToken_ ?? ReconnectTokenDefaultValue; }
+      set {
+        reconnectToken_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+    /// <summary>Gets whether the "reconnect_token" field is set</summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool HasReconnectToken {
+      get { return reconnectToken_ != null; }
+    }
+    /// <summary>Clears the value of the "reconnect_token" field</summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void ClearReconnectToken() {
+      reconnectToken_ = null;
+    }
+
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public override bool Equals(object other) {
@@ -935,6 +985,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       if (ProtocolEpoch != other.ProtocolEpoch) return false;
       if (SchemaHash != other.SchemaHash) return false;
       if (StreamEpoch != other.StreamEpoch) return false;
+      if (ReconnectToken != other.ReconnectToken) return false;
       return Equals(_unknownFields, other._unknownFields);
     }
 
@@ -945,6 +996,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       if (ProtocolEpoch != 0) hash ^= ProtocolEpoch.GetHashCode();
       if (SchemaHash.Length != 0) hash ^= SchemaHash.GetHashCode();
       if (StreamEpoch != 0UL) hash ^= StreamEpoch.GetHashCode();
+      if (HasReconnectToken) hash ^= ReconnectToken.GetHashCode();
       if (_unknownFields != null) {
         hash ^= _unknownFields.GetHashCode();
       }
@@ -975,6 +1027,10 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         output.WriteRawTag(24);
         output.WriteUInt64(StreamEpoch);
       }
+      if (HasReconnectToken) {
+        output.WriteRawTag(34);
+        output.WriteBytes(ReconnectToken);
+      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(output);
       }
@@ -997,6 +1053,10 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         output.WriteRawTag(24);
         output.WriteUInt64(StreamEpoch);
       }
+      if (HasReconnectToken) {
+        output.WriteRawTag(34);
+        output.WriteBytes(ReconnectToken);
+      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(ref output);
       }
@@ -1015,6 +1075,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       }
       if (StreamEpoch != 0UL) {
         size += 1 + pb::CodedOutputStream.ComputeUInt64Size(StreamEpoch);
+      }
+      if (HasReconnectToken) {
+        size += 1 + pb::CodedOutputStream.ComputeBytesSize(ReconnectToken);
       }
       if (_unknownFields != null) {
         size += _unknownFields.CalculateSize();
@@ -1036,6 +1099,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       }
       if (other.StreamEpoch != 0UL) {
         StreamEpoch = other.StreamEpoch;
+      }
+      if (other.HasReconnectToken) {
+        ReconnectToken = other.ReconnectToken;
       }
       _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
     }
@@ -1068,6 +1134,10 @@ namespace WorldEngine.Proto.Cardinal.V2 {
             StreamEpoch = input.ReadUInt64();
             break;
           }
+          case 34: {
+            ReconnectToken = input.ReadBytes();
+            break;
+          }
         }
       }
     #endif
@@ -1097,6 +1167,10 @@ namespace WorldEngine.Proto.Cardinal.V2 {
           }
           case 24: {
             StreamEpoch = input.ReadUInt64();
+            break;
+          }
+          case 34: {
+            ReconnectToken = input.ReadBytes();
             break;
           }
         }
@@ -1151,6 +1225,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       status_ = other.status_;
       message_ = other.message_;
       tickRate_ = other.tickRate_;
+      reconnectToken_ = other.reconnectToken_;
       _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
     }
 
@@ -1250,6 +1325,26 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       }
     }
 
+    /// <summary>Field number for the "reconnect_token" field.</summary>
+    public const int ReconnectTokenFieldNumber = 8;
+    private pb::ByteString reconnectToken_ = pb::ByteString.Empty;
+    /// <summary>
+    /// Names the sequence space the shard counts this session's command numbers in. Opaque: a
+    /// client keeps it with the stream epoch, sends both in its next ClientHello, and compares what
+    /// comes back for equality. Equal means the shard still remembers the client's recent numbers:
+    /// the client sends its unanswered commands again, with their numbers, and goes on counting.
+    /// Different, inside one stream epoch, means the shard has started a new sequence space: the
+    /// client fails its unanswered commands, whose outcome it cannot learn, and counts from 1 again.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public pb::ByteString ReconnectToken {
+      get { return reconnectToken_; }
+      set {
+        reconnectToken_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public override bool Equals(object other) {
@@ -1271,6 +1366,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       if (Status != other.Status) return false;
       if (Message != other.Message) return false;
       if (TickRate != other.TickRate) return false;
+      if (ReconnectToken != other.ReconnectToken) return false;
       return Equals(_unknownFields, other._unknownFields);
     }
 
@@ -1284,6 +1380,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       if (Status != global::WorldEngine.Proto.Cardinal.V2.HelloStatus.Unspecified) hash ^= Status.GetHashCode();
       if (Message.Length != 0) hash ^= Message.GetHashCode();
       if (TickRate != 0) hash ^= TickRate.GetHashCode();
+      if (ReconnectToken.Length != 0) hash ^= ReconnectToken.GetHashCode();
       if (_unknownFields != null) {
         hash ^= _unknownFields.GetHashCode();
       }
@@ -1326,6 +1423,10 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         output.WriteRawTag(48);
         output.WriteUInt32(TickRate);
       }
+      if (ReconnectToken.Length != 0) {
+        output.WriteRawTag(66);
+        output.WriteBytes(ReconnectToken);
+      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(output);
       }
@@ -1360,6 +1461,10 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         output.WriteRawTag(48);
         output.WriteUInt32(TickRate);
       }
+      if (ReconnectToken.Length != 0) {
+        output.WriteRawTag(66);
+        output.WriteBytes(ReconnectToken);
+      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(ref output);
       }
@@ -1387,6 +1492,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       }
       if (TickRate != 0) {
         size += 1 + pb::CodedOutputStream.ComputeUInt32Size(TickRate);
+      }
+      if (ReconnectToken.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeBytesSize(ReconnectToken);
       }
       if (_unknownFields != null) {
         size += _unknownFields.CalculateSize();
@@ -1417,6 +1525,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       }
       if (other.TickRate != 0) {
         TickRate = other.TickRate;
+      }
+      if (other.ReconnectToken.Length != 0) {
+        ReconnectToken = other.ReconnectToken;
       }
       _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
     }
@@ -1461,6 +1572,10 @@ namespace WorldEngine.Proto.Cardinal.V2 {
             TickRate = input.ReadUInt32();
             break;
           }
+          case 66: {
+            ReconnectToken = input.ReadBytes();
+            break;
+          }
         }
       }
     #endif
@@ -1502,6 +1617,10 @@ namespace WorldEngine.Proto.Cardinal.V2 {
           }
           case 48: {
             TickRate = input.ReadUInt32();
+            break;
+          }
+          case 66: {
+            ReconnectToken = input.ReadBytes();
             break;
           }
         }
@@ -1566,8 +1685,11 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     private ulong seq_;
     /// <summary>
     /// The client's sequence number for this command, echoed in its Reply. A client starts at 1,
-    /// counts up by 1, and never reuses a number for a different command under the same identity
-    /// inside one stream epoch.
+    /// counts up by 1, and never reuses a number for a different command inside one sequence space
+    /// (see ServerHello.reconnect_token). After a reconnect into the same sequence space it sends
+    /// a command that has no reply yet again, under the number it had. It never sends a number 128
+    /// or more above that of its oldest command without a reply: the shard remembers that many
+    /// numbers back, and no further.
     /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]

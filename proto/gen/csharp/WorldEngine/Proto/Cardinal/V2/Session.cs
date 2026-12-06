@@ -28,24 +28,25 @@ namespace WorldEngine.Proto.Cardinal.V2 {
             "ZGVuZ2luZS5jYXJkaW5hbC52MhobYnVmL3ZhbGlkYXRlL3ZhbGlkYXRlLnBy",
             "b3RvGiN3b3JsZGVuZ2luZS9jYXJkaW5hbC92Mi9mcmFtZS5wcm90byJWChBT",
             "dWJzY3JpYmVSZXF1ZXN0EkIKBWhlbGxvGAEgASgLMiQud29ybGRlbmdpbmUu",
-            "Y2FyZGluYWwudjIuQ2xpZW50SGVsbG9CBrpIA8gBAVIFaGVsbG8iWAoLU2Vu",
-            "ZFJlcXVlc3QSSQoIY29tbWFuZHMYASADKAsyIC53b3JsZGVuZ2luZS5jYXJk",
-            "aW5hbC52Mi5Db21tYW5kQgu6SAiSAQUIARCAAlIIY29tbWFuZHMiDgoMU2Vu",
-            "ZFJlc3BvbnNlMqMCCg5TZXNzaW9uU2VydmljZRJaCgRPcGVuEiYud29ybGRl",
-            "bmdpbmUuY2FyZGluYWwudjIuQ2xpZW50TWVzc2FnZRomLndvcmxkZW5naW5l",
-            "LmNhcmRpbmFsLnYyLlNlcnZlck1lc3NhZ2UoATABEmAKCVN1YnNjcmliZRIp",
-            "LndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlN1YnNjcmliZVJlcXVlc3QaJi53",
-            "b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5TZXJ2ZXJNZXNzYWdlMAESUwoEU2Vu",
-            "ZBIkLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlNlbmRSZXF1ZXN0GiUud29y",
-            "bGRlbmdpbmUuY2FyZGluYWwudjIuU2VuZFJlc3BvbnNlQnRaUmdpdGh1Yi5j",
-            "b20vYXJndXMtbGFicy93b3JsZC1lbmdpbmUvcHJvdG8vZ2VuL2dvL3dvcmxk",
-            "ZW5naW5lL2NhcmRpbmFsL3YyO2NhcmRpbmFsdjKqAh1Xb3JsZEVuZ2luZS5Q",
-            "cm90by5DYXJkaW5hbC5WMmIGcHJvdG8z"));
+            "Y2FyZGluYWwudjIuQ2xpZW50SGVsbG9CBrpIA8gBAVIFaGVsbG8igQEKC1Nl",
+            "bmRSZXF1ZXN0EkkKCGNvbW1hbmRzGAEgAygLMiAud29ybGRlbmdpbmUuY2Fy",
+            "ZGluYWwudjIuQ29tbWFuZEILukgIkgEFCAEQgAJSCGNvbW1hbmRzEicKD3Jl",
+            "Y29ubmVjdF90b2tlbhgCIAEoDFIOcmVjb25uZWN0VG9rZW4iDgoMU2VuZFJl",
+            "c3BvbnNlMqMCCg5TZXNzaW9uU2VydmljZRJaCgRPcGVuEiYud29ybGRlbmdp",
+            "bmUuY2FyZGluYWwudjIuQ2xpZW50TWVzc2FnZRomLndvcmxkZW5naW5lLmNh",
+            "cmRpbmFsLnYyLlNlcnZlck1lc3NhZ2UoATABEmAKCVN1YnNjcmliZRIpLndv",
+            "cmxkZW5naW5lLmNhcmRpbmFsLnYyLlN1YnNjcmliZVJlcXVlc3QaJi53b3Js",
+            "ZGVuZ2luZS5jYXJkaW5hbC52Mi5TZXJ2ZXJNZXNzYWdlMAESUwoEU2VuZBIk",
+            "LndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlNlbmRSZXF1ZXN0GiUud29ybGRl",
+            "bmdpbmUuY2FyZGluYWwudjIuU2VuZFJlc3BvbnNlQnRaUmdpdGh1Yi5jb20v",
+            "YXJndXMtbGFicy93b3JsZC1lbmdpbmUvcHJvdG8vZ2VuL2dvL3dvcmxkZW5n",
+            "aW5lL2NhcmRpbmFsL3YyO2NhcmRpbmFsdjKqAh1Xb3JsZEVuZ2luZS5Qcm90",
+            "by5DYXJkaW5hbC5WMmIGcHJvdG8z"));
       descriptor = pbr::FileDescriptor.FromGeneratedCode(descriptorData,
           new pbr::FileDescriptor[] { global::Buf.Validate.ValidateReflection.Descriptor, global::WorldEngine.Proto.Cardinal.V2.FrameReflection.Descriptor, },
           new pbr::GeneratedClrTypeInfo(null, null, new pbr::GeneratedClrTypeInfo[] {
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.SubscribeRequest), global::WorldEngine.Proto.Cardinal.V2.SubscribeRequest.Parser, new[]{ "Hello" }, null, null, null, null),
-            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.SendRequest), global::WorldEngine.Proto.Cardinal.V2.SendRequest.Parser, new[]{ "Commands" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.SendRequest), global::WorldEngine.Proto.Cardinal.V2.SendRequest.Parser, new[]{ "Commands", "ReconnectToken" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.SendResponse), global::WorldEngine.Proto.Cardinal.V2.SendResponse.Parser, null, null, null, null, null)
           }));
     }
@@ -305,6 +306,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public SendRequest(SendRequest other) : this() {
       commands_ = other.commands_.Clone();
+      reconnectToken_ = other.reconnectToken_;
       _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
     }
 
@@ -328,6 +330,26 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       get { return commands_; }
     }
 
+    /// <summary>Field number for the "reconnect_token" field.</summary>
+    public const int ReconnectTokenFieldNumber = 2;
+    private pb::ByteString reconnectToken_ = pb::ByteString.Empty;
+    /// <summary>
+    /// The reconnect token of the ServerHello of the session the commands are for. The caller's
+    /// open session is found by its identity alone, so a client that was replaced by another
+    /// instance of its identity would otherwise put its commands, with its numbers, in that
+    /// instance's session. With the token the shard refuses them instead, with "failed
+    /// precondition", when the caller's open session counts in another sequence space. A client
+    /// from before the token leaves it empty and is served as before.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public pb::ByteString ReconnectToken {
+      get { return reconnectToken_; }
+      set {
+        reconnectToken_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public override bool Equals(object other) {
@@ -344,6 +366,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         return true;
       }
       if(!commands_.Equals(other.commands_)) return false;
+      if (ReconnectToken != other.ReconnectToken) return false;
       return Equals(_unknownFields, other._unknownFields);
     }
 
@@ -352,6 +375,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     public override int GetHashCode() {
       int hash = 1;
       hash ^= commands_.GetHashCode();
+      if (ReconnectToken.Length != 0) hash ^= ReconnectToken.GetHashCode();
       if (_unknownFields != null) {
         hash ^= _unknownFields.GetHashCode();
       }
@@ -371,6 +395,10 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       output.WriteRawMessage(this);
     #else
       commands_.WriteTo(output, _repeated_commands_codec);
+      if (ReconnectToken.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteBytes(ReconnectToken);
+      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(output);
       }
@@ -382,6 +410,10 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
       commands_.WriteTo(ref output, _repeated_commands_codec);
+      if (ReconnectToken.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteBytes(ReconnectToken);
+      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(ref output);
       }
@@ -393,6 +425,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     public int CalculateSize() {
       int size = 0;
       size += commands_.CalculateSize(_repeated_commands_codec);
+      if (ReconnectToken.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeBytesSize(ReconnectToken);
+      }
       if (_unknownFields != null) {
         size += _unknownFields.CalculateSize();
       }
@@ -406,6 +441,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         return;
       }
       commands_.Add(other.commands_);
+      if (other.ReconnectToken.Length != 0) {
+        ReconnectToken = other.ReconnectToken;
+      }
       _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
     }
 
@@ -429,6 +467,10 @@ namespace WorldEngine.Proto.Cardinal.V2 {
             commands_.AddEntriesFrom(input, _repeated_commands_codec);
             break;
           }
+          case 18: {
+            ReconnectToken = input.ReadBytes();
+            break;
+          }
         }
       }
     #endif
@@ -450,6 +492,10 @@ namespace WorldEngine.Proto.Cardinal.V2 {
             break;
           case 10: {
             commands_.AddEntriesFrom(ref input, _repeated_commands_codec);
+            break;
+          }
+          case 18: {
+            ReconnectToken = input.ReadBytes();
             break;
           }
         }

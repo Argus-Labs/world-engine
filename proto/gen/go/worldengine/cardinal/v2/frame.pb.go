@@ -105,6 +105,13 @@ const (
 	ReplyCode_REPLY_CODE_UNKNOWN ReplyCode = 6
 	// The payload is not a valid encoding of the command.
 	ReplyCode_REPLY_CODE_MALFORMED ReplyCode = 7
+	// The shard did not take the command: its sender is over the rate limit. The command did not
+	// run and its number is spent: send it again later, under a new number.
+	ReplyCode_REPLY_CODE_THROTTLED ReplyCode = 8
+	// The command's number is older than the numbers the shard remembers of its sender. The shard
+	// did not run it now and cannot say whether it ran before. A client that keeps its numbers
+	// within 128 of its oldest unanswered command never gets this.
+	ReplyCode_REPLY_CODE_EXPIRED ReplyCode = 9
 )
 
 // Enum value maps for ReplyCode.
@@ -118,6 +125,8 @@ var (
 		5: "REPLY_CODE_FORBIDDEN",
 		6: "REPLY_CODE_UNKNOWN",
 		7: "REPLY_CODE_MALFORMED",
+		8: "REPLY_CODE_THROTTLED",
+		9: "REPLY_CODE_EXPIRED",
 	}
 	ReplyCode_value = map[string]int32{
 		"REPLY_CODE_UNSPECIFIED": 0,
@@ -128,6 +137,8 @@ var (
 		"REPLY_CODE_FORBIDDEN":   5,
 		"REPLY_CODE_UNKNOWN":     6,
 		"REPLY_CODE_MALFORMED":   7,
+		"REPLY_CODE_THROTTLED":   8,
+		"REPLY_CODE_EXPIRED":     9,
 	}
 )
 
@@ -360,9 +371,17 @@ type ClientHello struct {
 	SchemaHash []byte `protobuf:"bytes,2,opt,name=schema_hash,json=schemaHash,proto3" json:"schema_hash,omitempty"`
 	// The stream epoch from the last ServerHello this client received from this shard, or 0 when
 	// it has none.
-	StreamEpoch   uint64 `protobuf:"varint,3,opt,name=stream_epoch,json=streamEpoch,proto3" json:"stream_epoch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	StreamEpoch uint64 `protobuf:"varint,3,opt,name=stream_epoch,json=streamEpoch,proto3" json:"stream_epoch,omitempty"`
+	// The reconnect token from that ServerHello: it names the sequence space the client's command
+	// numbers are counted in. A client that holds none, because it has just started, sends the
+	// field with no bytes in it: the shard then starts a sequence space for it, so its numbers can
+	// begin at 1 whatever an earlier instance of the same identity sent.
+	//
+	// A client from before the token does not send the field at all. The shard serves it as it
+	// always did: its numbers go on in the sequence space its identity has.
+	ReconnectToken []byte `protobuf:"bytes,4,opt,name=reconnect_token,json=reconnectToken,proto3,oneof" json:"reconnect_token,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *ClientHello) Reset() {
@@ -416,6 +435,13 @@ func (x *ClientHello) GetStreamEpoch() uint64 {
 	return 0
 }
 
+func (x *ClientHello) GetReconnectToken() []byte {
+	if x != nil {
+		return x.ReconnectToken
+	}
+	return nil
+}
+
 // ServerHello answers ClientHello. A client treats any status other than OK, including one it
 // does not know, as a refusal.
 type ServerHello struct {
@@ -433,9 +459,16 @@ type ServerHello struct {
 	// Human-readable detail when status is not OK. Not for parsing.
 	Message string `protobuf:"bytes,5,opt,name=message,proto3" json:"message,omitempty"`
 	// The shard's fixed tick rate, in ticks per second. Tick numbers convert to time with it.
-	TickRate      uint32 `protobuf:"varint,6,opt,name=tick_rate,json=tickRate,proto3" json:"tick_rate,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	TickRate uint32 `protobuf:"varint,6,opt,name=tick_rate,json=tickRate,proto3" json:"tick_rate,omitempty"`
+	// Names the sequence space the shard counts this session's command numbers in. Opaque: a
+	// client keeps it with the stream epoch, sends both in its next ClientHello, and compares what
+	// comes back for equality. Equal means the shard still remembers the client's recent numbers:
+	// the client sends its unanswered commands again, with their numbers, and goes on counting.
+	// Different, inside one stream epoch, means the shard has started a new sequence space: the
+	// client fails its unanswered commands, whose outcome it cannot learn, and counts from 1 again.
+	ReconnectToken []byte `protobuf:"bytes,8,opt,name=reconnect_token,json=reconnectToken,proto3" json:"reconnect_token,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *ServerHello) Reset() {
@@ -510,12 +543,22 @@ func (x *ServerHello) GetTickRate() uint32 {
 	return 0
 }
 
+func (x *ServerHello) GetReconnectToken() []byte {
+	if x != nil {
+		return x.ReconnectToken
+	}
+	return nil
+}
+
 // Command is one input from a client.
 type Command struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The client's sequence number for this command, echoed in its Reply. A client starts at 1,
-	// counts up by 1, and never reuses a number for a different command under the same identity
-	// inside one stream epoch.
+	// counts up by 1, and never reuses a number for a different command inside one sequence space
+	// (see ServerHello.reconnect_token). After a reconnect into the same sequence space it sends
+	// a command that has no reply yet again, under the number it had. It never sends a number 128
+	// or more above that of its oldest command without a reply: the shard remembers that many
+	// numbers back, and no further.
 	Seq uint64 `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`
 	// The type ID of the command, from cardinal.lock.
 	TypeId uint32 `protobuf:"varint,2,opt,name=type_id,json=typeId,proto3" json:"type_id,omitempty"`
@@ -1093,12 +1136,14 @@ const file_worldengine_cardinal_v2_frame_proto_rawDesc = "" +
 	"\x05hello\x18\x01 \x01(\v2$.worldengine.cardinal.v2.ServerHelloH\x00R\x05hello\x12?\n" +
 	"\bbaseline\x18\x02 \x01(\v2!.worldengine.cardinal.v2.BaselineH\x00R\bbaseline\x128\n" +
 	"\x04tick\x18\x03 \x01(\v2\".worldengine.cardinal.v2.TickFrameH\x00R\x04tickB\x06\n" +
-	"\x04kind\"~\n" +
+	"\x04kind\"\xba\x01\n" +
 	"\vClientHello\x12%\n" +
 	"\x0eprotocol_epoch\x18\x01 \x01(\rR\rprotocolEpoch\x12\x1f\n" +
 	"\vschema_hash\x18\x02 \x01(\fR\n" +
 	"schemaHash\x12!\n" +
-	"\fstream_epoch\x18\x03 \x01(\x04R\vstreamEpochJ\x04\b\x04\x10\x05\"\xf9\x01\n" +
+	"\fstream_epoch\x18\x03 \x01(\x04R\vstreamEpoch\x12,\n" +
+	"\x0freconnect_token\x18\x04 \x01(\fH\x00R\x0ereconnectToken\x88\x01\x01B\x12\n" +
+	"\x10_reconnect_token\"\x9c\x02\n" +
 	"\vServerHello\x12%\n" +
 	"\x0eprotocol_epoch\x18\x01 \x01(\rR\rprotocolEpoch\x12\x1f\n" +
 	"\vschema_hash\x18\x02 \x01(\fR\n" +
@@ -1106,7 +1151,8 @@ const file_worldengine_cardinal_v2_frame_proto_rawDesc = "" +
 	"\fstream_epoch\x18\x03 \x01(\x04R\vstreamEpoch\x12<\n" +
 	"\x06status\x18\x04 \x01(\x0e2$.worldengine.cardinal.v2.HelloStatusR\x06status\x12\x18\n" +
 	"\amessage\x18\x05 \x01(\tR\amessage\x12\x1b\n" +
-	"\ttick_rate\x18\x06 \x01(\rR\btickRateJ\x04\b\a\x10\bJ\x04\b\b\x10\t\"N\n" +
+	"\ttick_rate\x18\x06 \x01(\rR\btickRate\x12'\n" +
+	"\x0freconnect_token\x18\b \x01(\fR\x0ereconnectTokenJ\x04\b\a\x10\b\"N\n" +
 	"\aCommand\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12\x17\n" +
 	"\atype_id\x18\x02 \x01(\rR\x06typeId\x12\x18\n" +
@@ -1151,7 +1197,7 @@ const file_worldengine_cardinal_v2_frame_proto_rawDesc = "" +
 	"\vHelloStatus\x12\x1c\n" +
 	"\x18HELLO_STATUS_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fHELLO_STATUS_OK\x10\x01\x12 \n" +
-	"\x1cHELLO_STATUS_UPDATE_REQUIRED\x10\x02*\xd2\x01\n" +
+	"\x1cHELLO_STATUS_UPDATE_REQUIRED\x10\x02*\x84\x02\n" +
 	"\tReplyCode\x12\x1a\n" +
 	"\x16REPLY_CODE_UNSPECIFIED\x10\x00\x12\x11\n" +
 	"\rREPLY_CODE_OK\x10\x01\x12\x17\n" +
@@ -1160,7 +1206,9 @@ const file_worldengine_cardinal_v2_frame_proto_rawDesc = "" +
 	"\x14REPLY_CODE_UNHANDLED\x10\x04\x12\x18\n" +
 	"\x14REPLY_CODE_FORBIDDEN\x10\x05\x12\x16\n" +
 	"\x12REPLY_CODE_UNKNOWN\x10\x06\x12\x18\n" +
-	"\x14REPLY_CODE_MALFORMED\x10\aBtZRgithub.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2;cardinalv2\xaa\x02\x1dWorldEngine.Proto.Cardinal.V2b\x06proto3"
+	"\x14REPLY_CODE_MALFORMED\x10\a\x12\x18\n" +
+	"\x14REPLY_CODE_THROTTLED\x10\b\x12\x16\n" +
+	"\x12REPLY_CODE_EXPIRED\x10\tBtZRgithub.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2;cardinalv2\xaa\x02\x1dWorldEngine.Proto.Cardinal.V2b\x06proto3"
 
 var (
 	file_worldengine_cardinal_v2_frame_proto_rawDescOnce sync.Once
@@ -1228,6 +1276,7 @@ func file_worldengine_cardinal_v2_frame_proto_init() {
 		(*ServerMessage_Baseline)(nil),
 		(*ServerMessage_Tick)(nil),
 	}
+	file_worldengine_cardinal_v2_frame_proto_msgTypes[2].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

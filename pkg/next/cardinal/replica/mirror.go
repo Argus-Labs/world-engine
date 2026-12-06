@@ -127,6 +127,7 @@ type Mirror struct {
 	epoch    uint64
 	hasEpoch bool
 	tickRate uint32
+	token    []byte
 
 	events  []Event
 	replies []Reply
@@ -199,12 +200,14 @@ func (m *Mirror) Gaps() uint64 {
 }
 
 // Events returns the events of the last frame applied, in the frame's order. The slice is
-// replaced by the next Apply.
+// replaced by the next Apply, and is empty after a hello or a baseline: a mirror that is kept
+// across sessions, and read after every Apply, sees each event once.
 func (m *Mirror) Events() []Event {
 	return m.events
 }
 
-// Replies returns the command replies of the last frame applied.
+// Replies returns the command replies of the last frame applied. Like Events, it is empty after
+// a hello or a baseline.
 func (m *Mirror) Replies() []Reply {
 	return m.replies
 }
@@ -225,12 +228,47 @@ func (m *Mirror) TickRate() uint32 {
 	return m.tickRate
 }
 
+// ReconnectToken returns the reconnect token of the last ServerHello applied, which names the
+// sequence space the shard counts the client's command numbers in, or nil when there was none.
+// A client that compares the token of each hello with the one before it learns whether the
+// commands it has no reply to can be sent again under their numbers (equal), or are lost and its
+// numbers start again from 1 (different). The slice is the mirror's: do not change it.
+func (m *Mirror) ReconnectToken() []byte {
+	return m.token
+}
+
+// Hello returns the ClientHello a client that holds this mirror opens its next session with: the
+// catalog's protocol epoch and schema hash, and the stream epoch and reconnect token of the last
+// ServerHello applied. A mirror that has applied none says so with a zero epoch and a token with
+// no bytes in it, which is how a client that has just started asks for a sequence space of its
+// own.
+func (m *Mirror) Hello() *cardinalv2.ClientHello {
+	hash := m.catalog.SchemaHash()
+
+	token := []byte{}
+	if m.hasEpoch {
+		token = append(token, m.token...)
+	}
+
+	return &cardinalv2.ClientHello{
+		ProtocolEpoch:  m.catalog.Epoch(),
+		SchemaHash:     hash[:],
+		StreamEpoch:    m.epoch,
+		ReconnectToken: token,
+	}
+}
+
 // Apply applies one ServerMessage. On an error the mirror is as it was before the call.
 //
 // A hello with a status other than OK is ErrRefused. A hello whose stream epoch differs from the
 // one the mirror held drops the mirror's state. A baseline replaces the state; a tick frame
 // changes it, and must be newer than it. A type ID the catalog does not have, and a message kind
 // this build does not know, are skipped.
+//
+// A mirror holds the shard's whole catalog, which a generated client does not, and uses it as a
+// check on the shard: a type ID the catalog has as another kind than its section holds (an event's
+// among the upserts, a table's among the events) is ErrMalformed here, where FRAME.md has a client
+// skip it as a type it has no table, singleton or event for.
 func (m *Mirror) Apply(msg []byte) error {
 	m.msg.Reset()
 
@@ -261,6 +299,11 @@ func (m *Mirror) applyHello(hello *cardinalv2.ServerHello) error {
 	}
 
 	m.epoch, m.hasEpoch, m.tickRate = hello.GetStreamEpoch(), true, hello.GetTickRate()
+	m.token = append(m.token[:0], hello.GetReconnectToken()...)
+
+	// A hello begins a session. The events and replies of the last frame of the session before it
+	// are not of this one: a caller that reads them after every Apply would count them twice.
+	m.events, m.replies, m.reset, m.skipped = nil, nil, false, 0
 
 	return nil
 }

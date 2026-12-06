@@ -45,9 +45,6 @@ message ServerMessage {
 
 // ClientHello opens a session and says which schema the client was generated from.
 message ClientHello {
-  // 4 is held for a reconnect token.
-  reserved 4;
-
   // The protocol epoch of the cardinal.lock the client's code was generated from. The shard
   // refuses a client whose epoch differs from its own.
   uint32 protocol_epoch = 1;
@@ -60,6 +57,15 @@ message ClientHello {
   // The stream epoch from the last ServerHello this client received from this shard, or 0 when
   // it has none.
   uint64 stream_epoch = 3;
+
+  // The reconnect token from that ServerHello: it names the sequence space the client's command
+  // numbers are counted in. A client that holds none, because it has just started, sends the
+  // field with no bytes in it: the shard then starts a sequence space for it, so its numbers can
+  // begin at 1 whatever an earlier instance of the same identity sent.
+  //
+  // A client from before the token does not send the field at all. The shard serves it as it
+  // always did: its numbers go on in the sequence space its identity has.
+  optional bytes reconnect_token = 4;
 }
 
 // HelloStatus is the outcome of the handshake.
@@ -77,8 +83,8 @@ enum HelloStatus {
 // ServerHello answers ClientHello. A client treats any status other than OK, including one it
 // does not know, as a refusal.
 message ServerHello {
-  // 7 is held for per-table replication settings (sync rate). 8 is held for a reconnect token.
-  reserved 7, 8;
+  // 7 is held for per-table replication settings (sync rate).
+  reserved 7;
 
   // The protocol epoch of the shard's cardinal.lock.
   uint32 protocol_epoch = 1;
@@ -99,13 +105,24 @@ message ServerHello {
 
   // The shard's fixed tick rate, in ticks per second. Tick numbers convert to time with it.
   uint32 tick_rate = 6;
+
+  // Names the sequence space the shard counts this session's command numbers in. Opaque: a
+  // client keeps it with the stream epoch, sends both in its next ClientHello, and compares what
+  // comes back for equality. Equal means the shard still remembers the client's recent numbers:
+  // the client sends its unanswered commands again, with their numbers, and goes on counting.
+  // Different, inside one stream epoch, means the shard has started a new sequence space: the
+  // client fails its unanswered commands, whose outcome it cannot learn, and counts from 1 again.
+  bytes reconnect_token = 8;
 }
 
 // Command is one input from a client.
 message Command {
   // The client's sequence number for this command, echoed in its Reply. A client starts at 1,
-  // counts up by 1, and never reuses a number for a different command under the same identity
-  // inside one stream epoch.
+  // counts up by 1, and never reuses a number for a different command inside one sequence space
+  // (see ServerHello.reconnect_token). After a reconnect into the same sequence space it sends
+  // a command that has no reply yet again, under the number it had. It never sends a number 128
+  // or more above that of its oldest command without a reply: the shard remembers that many
+  // numbers back, and no further.
   uint64 seq = 1;
 
   // The type ID of the command, from cardinal.lock.
@@ -245,6 +262,15 @@ enum ReplyCode {
 
   // The payload is not a valid encoding of the command.
   REPLY_CODE_MALFORMED = 7;
+
+  // The shard did not take the command: its sender is over the rate limit. The command did not
+  // run and its number is spent: send it again later, under a new number.
+  REPLY_CODE_THROTTLED = 8;
+
+  // The command's number is older than the numbers the shard remembers of its sender. The shard
+  // did not run it now and cannot say whether it ran before. A client that keeps its numbers
+  // within 128 of its oldest unanswered command never gets this.
+  REPLY_CODE_EXPIRED = 9;
 }
 
 // Reply is the outcome of one Command.

@@ -38,7 +38,12 @@ namespace WorldEngine.Cardinal.Tests
             Session.Poll();
         }
 
-        public void Hello(ulong streamEpoch = 1, Frame.HelloStatus status = Frame.HelloStatus.Ok, string message = "")
+        /// <summary>
+        /// Sends the shard's hello. The token names the sequence space the session's commands are
+        /// counted in; a shard from before the token sends none.
+        /// </summary>
+        public void Hello(
+            ulong streamEpoch = 1, Frame.HelloStatus status = Frame.HelloStatus.Ok, string message = "", string token = "")
         {
             Send(new Frame.ServerMessage
             {
@@ -50,8 +55,19 @@ namespace WorldEngine.Cardinal.Tests
                     Status = status,
                     Message = message,
                     TickRate = 20,
+                    ReconnectToken = ByteString.CopyFromUtf8(token),
                 },
             });
+        }
+
+        /// <summary>The hello the session sent on this stream.</summary>
+        public Frame.ClientHello ClientHello() => Frame.ClientMessage.Parser.ParseFrom(Transport.Sent[0]).Hello;
+
+        /// <summary>The stream ends, for the given reason, and the session notices.</summary>
+        public void End(StreamEnd reason = StreamEnd.Closed)
+        {
+            Transport.Close(reason);
+            Session.Poll();
         }
 
         public void Baseline(ulong tick, bool more, params Frame.TableUpserts[] tables)

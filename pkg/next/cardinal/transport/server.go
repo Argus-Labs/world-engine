@@ -2,6 +2,8 @@ package transport
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -165,17 +167,19 @@ func orDefault[T int | time.Duration](v, def T) T {
 // The HTTP handlers run on their own goroutines. Poll, Inputs, Committed and Publish belong to
 // the goroutine that ticks the shard, and are the only code that touches the builder.
 type Server struct {
-	opts  Options
-	hello []byte
+	opts Options
 
 	// mu guards the registry of live sessions and the inbox, together: a session's place in the
 	// registry and the position of its notices in the inbox are decided in one step, so the tick
 	// loop sees sessions open and close in the order the registry did.
 	mu       sync.Mutex
 	sessions map[cardinal.Identity]*session // Guarded by mu.
-	inbox    []arrival                      // Guarded by mu.
-	spare    []arrival                      // Guarded by mu.
-	closing  bool                           // Guarded by mu.
+	// spaces names each remembered identity's sequence space: the reconnect token its sessions
+	// are told. The tick loop holds the memory the token stands for, and forgets both together.
+	spaces  map[cardinal.Identity]uint64 // Guarded by mu.
+	inbox   []arrival                    // Guarded by mu.
+	spare   []arrival                    // Guarded by mu.
+	closing bool                         // Guarded by mu.
 
 	serial   atomic.Uint64
 	handlers sync.WaitGroup
@@ -191,25 +195,62 @@ func New(opts Options) (*Server, error) {
 		return nil, err
 	}
 
-	hash := opts.Catalog.SchemaHash()
+	s := &Server{
+		opts:     opts,
+		sessions: make(map[cardinal.Identity]*session),
+		spaces:   make(map[cardinal.Identity]uint64),
+	}
 
-	hello, err := proto.Marshal(&cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Hello{
+	// A hello that cannot be encoded is found here, not by the first client.
+	if _, err := s.hello(1); err != nil {
+		return nil, err
+	}
+
+	s.tick.init(s)
+
+	return s, nil
+}
+
+// hello returns the encoded ServerHello of a session that counts its commands in the sequence
+// space the token names.
+func (s *Server) hello(token uint64) ([]byte, error) {
+	hash := s.opts.Catalog.SchemaHash()
+
+	data, err := proto.Marshal(&cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Hello{
 		Hello: &cardinalv2.ServerHello{
-			ProtocolEpoch: opts.Catalog.Epoch(),
-			SchemaHash:    hash[:],
-			StreamEpoch:   opts.StreamEpoch,
-			Status:        cardinalv2.HelloStatus_HELLO_STATUS_OK,
-			TickRate:      uint32(opts.TickRate), //nolint:gosec // a tick rate is small and positive
+			ProtocolEpoch:  s.opts.Catalog.Epoch(),
+			SchemaHash:     hash[:],
+			StreamEpoch:    s.opts.StreamEpoch,
+			Status:         cardinalv2.HelloStatus_HELLO_STATUS_OK,
+			TickRate:       uint32(s.opts.TickRate), //nolint:gosec // a tick rate is small and positive
+			ReconnectToken: binary.BigEndian.AppendUint64(nil, token),
 		},
 	}})
 	if err != nil {
 		return nil, fmt.Errorf("transport: encode the hello: %w", err)
 	}
 
-	s := &Server{opts: opts, hello: hello, sessions: make(map[cardinal.Identity]*session)}
-	s.tick.init(s)
+	return data, nil
+}
 
-	return s, nil
+// newToken returns a reconnect token no session of this process has been told: 64 random bits, and
+// never zero, which the tick loop reads as "no sequence space yet".
+func newToken() uint64 {
+	var raw [8]byte
+
+	for {
+		// crypto/rand.Read does not fail.
+		_, _ = rand.Read(raw[:])
+
+		if token := binary.BigEndian.Uint64(raw[:]); token != 0 {
+			return token
+		}
+	}
+}
+
+// tokenIs reports whether a client's reconnect token names the sequence space.
+func tokenIs(token []byte, space uint64) bool {
+	return len(token) == 8 && binary.BigEndian.Uint64(token) == space
 }
 
 // NewHTTPServer returns an HTTP server for handler that speaks HTTP/1.1 and unencrypted HTTP/2,
@@ -381,6 +422,13 @@ func (s *Server) send(
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("the caller has no open session"))
 	}
 
+	// The session was found by identity alone. A caller that names its sequence space is refused
+	// when the identity's session counts in another: it was replaced by another instance of its
+	// identity, and its numbers are not that instance's.
+	if token := req.Msg.GetReconnectToken(); len(token) != 0 && !tokenIs(token, sess.space) {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errOtherSpace)
+	}
+
 	for _, cmd := range req.Msg.GetCommands() {
 		if !s.arrive(sess, cmd) {
 			return nil, endError(sess.ctx)
@@ -427,9 +475,7 @@ func (s *Server) serve(
 	// The hello goes out at once, so a client knows it was accepted without waiting for a tick
 	// boundary, and a client library that waits for response headers is not held up. The
 	// baseline follows from the tick loop.
-	sess.enqueue(Message{Data: s.hello}, time.Now(), queueOpening)
-
-	if err := s.register(sess); err != nil {
+	if err := s.register(sess, hello); err != nil {
 		return err
 	}
 
@@ -470,14 +516,25 @@ func (s *Server) refuse(send func(*Message) error, hello *cardinalv2.ClientHello
 }
 
 // register makes sess its identity's session, cancels the session it replaces, and tells the tick
-// loop.
-func (s *Server) register(sess *session) error {
+// loop. It decides which sequence space the session's commands are counted in and queues the
+// ServerHello that says so, as the session's first message: the tick loop learns of the session,
+// and can queue its baseline, only from the inbox entry made here.
+func (s *Server) register(sess *session, hello *cardinalv2.ClientHello) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.closing {
 		return connect.NewError(connect.CodeUnavailable, errClosing)
 	}
+
+	sess.space = s.spaceFor(sess.identity, hello)
+
+	data, err := s.hello(sess.space)
+	if err != nil {
+		return connect.NewError(connect.CodeInternal, err)
+	}
+
+	sess.enqueue(Message{Data: data}, time.Now(), queueOpening)
 
 	if previous, ok := s.sessions[sess.identity]; ok {
 		previous.end(errSuperseded)
@@ -489,6 +546,34 @@ func (s *Server) register(sess *session) error {
 	s.stats.opened.Add(1)
 
 	return nil
+}
+
+// spaceFor returns the sequence space a session of id that opened with hello counts its commands
+// in. The caller holds s.mu.
+//
+//   - A client that names the space its identity has, with the stream epoch it was told it in,
+//     goes on in it: the shard still remembers its recent numbers.
+//   - Any other client that sends the token field gets a new space. It has just started and holds
+//     no token, or holds one of a space the shard has forgotten or given up to another instance.
+//     What the identity's space before it remembered is dropped when the tick loop sees the
+//     session.
+//   - A client from before the token, which does not send the field, goes on in the space its
+//     identity has, as it always did.
+func (s *Server) spaceFor(id cardinal.Identity, hello *cardinalv2.ClientHello) uint64 {
+	current, remembered := s.spaces[id]
+	token := hello.GetReconnectToken() // nil when the client did not send the field.
+
+	switch {
+	case remembered && token == nil:
+		return current
+	case remembered && hello.GetStreamEpoch() == s.opts.StreamEpoch && tokenIs(token, current):
+		return current
+	}
+
+	current = newToken()
+	s.spaces[id] = current
+
+	return current
 }
 
 // unregister removes sess unless a newer session has already replaced it, and tells the tick

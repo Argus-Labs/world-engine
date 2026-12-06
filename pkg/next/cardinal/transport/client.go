@@ -45,6 +45,18 @@ func NewH2CClient() (*http.Client, func()) {
 // Open opens a session and sends hello. header carries the caller's credentials: the
 // X-Player-Id header for a shard in DEV auth mode, or an Authorization bearer token. The session
 // ends when ctx does.
+//
+// The hello says which sequence space the caller's command numbers are counted in, and the
+// caller is the one who knows. [replica.Mirror.Hello] writes the hello of a client that follows
+// FRAME.md: the stream epoch and the reconnect token of the last hello the mirror applied, or the
+// token field with no bytes in it for a mirror that has seen none, which makes the shard start a
+// sequence space for it. A hello built by hand without the token field (a nil ReconnectToken) is
+// that of a client from before the token: the shard serves it in the space its identity already
+// has, so the caller must go on counting where that identity's last session stopped.
+//
+// A session that ends with the Connect code "aborted" was replaced by a newer session of the same
+// identity. The caller must not open another by itself for that reason: two programs that both
+// did would replace each other for ever.
 func (c *Client) Open(ctx context.Context, hello *cardinalv2.ClientHello, header http.Header) (*ClientSession, error) {
 	stream := c.open.CallBidiStream(ctx)
 
@@ -90,7 +102,10 @@ func (s *ClientSession) end() {
 	_ = s.stream.CloseResponse()
 }
 
-// Send sends one command. Its reply arrives in the frame of the tick that ran it.
+// Send sends one command. Its reply arrives in the frame of the tick that ran it. The numbering
+// is the caller's to keep by the rules of FRAME.md: seq counts up from 1 inside one sequence
+// space, is never 128 or more above the caller's oldest command without a reply, and a command
+// that is sent again after a reconnect into the same space goes under the number it had.
 func (s *ClientSession) Send(seq uint64, typeID uint32, payload []byte) error {
 	return s.send(&cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Command{
 		Command: &cardinalv2.Command{Seq: seq, TypeId: typeID, Payload: payload},
