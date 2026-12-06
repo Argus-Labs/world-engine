@@ -61,7 +61,7 @@ func (s *FileStorage) SetHook(f func(point string)) {
 func (d *Driver) TakeSnapshot() error {
 	d.j.hasSnap = false
 
-	return d.eng.snapshot()
+	return d.eng.snapshot(nil)
 }
 
 // SegmentHeaderLen returns the length the journal takes a segment header's frame to have, and the

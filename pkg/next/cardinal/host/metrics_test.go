@@ -301,7 +301,7 @@ func TestMetrics(t *testing.T) {
 	}
 
 	phases := got.histogram(t, host.MetricTickPhase, "cardinal.tick.phase")
-	require.Len(t, phases, 5)
+	require.Len(t, phases, 6)
 
 	inPhases := 0.0
 
@@ -315,6 +315,24 @@ func TestMetrics(t *testing.T) {
 	// The phases are the tick: they add up to its duration.
 	whole := got.histogram(t, host.MetricTickDuration, "")[""].sum
 	assert.InEpsilon(t, whole, inPhases, 0.05, "the phases of a tick add up to the tick")
+
+	// The sixth is no part of a tick: handing the frames of ticks the journal has made durable to
+	// the sessions, which happens whenever it has. One sync can cover several ticks, so there are
+	// at most as many as ticks, and each tick's frames were held once, for less than a second.
+	release := phases["release"]
+	assert.Positive(t, release.count)
+	assert.LessOrEqual(t, float64(release.count), float64(ticks)+within)
+	assert.Positive(t, release.sum)
+
+	// A tick's frames are counted when they are let go, so the ticks the journal is behind by are
+	// not in the count yet: it is every tick but those.
+	behindBy := got.counts(t, host.MetricJournalLagTicks, "")[""]
+
+	held := got.histogram(t, host.MetricFramesHeld, "")[""]
+	assert.LessOrEqual(t, float64(held.count), float64(ticks)+within, host.MetricFramesHeld)
+	assert.GreaterOrEqual(t, float64(held.count), float64(ticks)-float64(behindBy)-within, host.MetricFramesHeld)
+	assert.Positive(t, held.sum)
+	assert.Less(t, held.sum/float64(held.count), 1.0, "%s: the mean", host.MetricFramesHeld)
 
 	// One series per system of the schedule, one value per tick. The tick that aborted ran its
 	// systems up to the one that panicked, and then all of them again.
@@ -347,7 +365,7 @@ func TestMetrics(t *testing.T) {
 	assert.Equal(t, map[string]int64{"": players}, got.counts(t, host.MetricSessions, ""))
 
 	dropped := got.counts(t, host.MetricSessionsDropped, "cardinal.session.reason")
-	assert.Equal(t, map[string]int64{"superseded": 1, "lagged": 0, "flooded": 0}, dropped)
+	assert.Equal(t, map[string]int64{"superseded": 1, "lagged": 0, "flooded": 0, "stalled": 0}, dropped)
 
 	// Inputs: what ran, by where it came from, and what did not, by why.
 	assert.Equal(t, map[string]int64{"": players*hits + 1}, got.counts(t, host.MetricTickCommands, ""))
@@ -398,7 +416,7 @@ func TestMetrics(t *testing.T) {
 		host.MetricCommitDuration, host.MetricSessionFrameSize, host.MetricTickFrameSize, host.MetricSessions,
 		host.MetricSessionsDropped, host.MetricInputsAdmitted, host.MetricInputsRejected,
 		host.MetricJournalLagTicks, host.MetricJournalLagBytes, host.MetricSnapshotDuration,
-		host.MetricSnapshotSize, host.MetricShardHalts,
+		host.MetricSnapshotSize, host.MetricShardHalts, host.MetricFramesHeld,
 	}
 
 	for _, name := range named {

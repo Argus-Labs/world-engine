@@ -37,7 +37,19 @@ type meta struct {
 	History uint64 `json:"history,string"`
 	// StreamEpoch is the stream epoch of the newest start. Each start takes a higher one.
 	StreamEpoch uint64 `json:"stream_epoch,string"`
+	// NextSpace is the lowest sequence space number the host has not reserved for its session
+	// service: every number below it may have been told to a client, and is never handed out
+	// again. Like the stream epoch it only grows, across wipes of the journal too. A file from
+	// before the field holds none, which reads as zero: no number was handed out that a client
+	// could come back with.
+	NextSpace uint64 `json:"next_space,string,omitempty"`
 }
+
+// spaceBlock is how many sequence space numbers the host reserves at a time. A number is used
+// up by every client instance that starts, and a reservation is one write of host.json, so the
+// block is large enough for the write to be rare and small enough that a shard that is started
+// again and again does not run out: the numbers end at 1<<31, which is half a million blocks.
+const spaceBlock = 4096
 
 // readMeta reads dir's host.json. It reports false when there is none.
 func readMeta(dir string) (meta, bool, error) {

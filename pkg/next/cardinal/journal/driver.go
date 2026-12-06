@@ -265,7 +265,9 @@ func (e *engine) commit(res cardinal.TickResult, k known) (cardinal.TickResult, 
 	// resources.
 	if k.every != 0 && uint64(res.Tick)%k.every == 0 {
 		if !k.closed {
-			if err := e.snapshot(); err != nil {
+			// The caller of the driver has not seen this tick's result yet, and the host's section
+			// of the snapshot has to be as of after it.
+			if err := e.snapshot(&res); err != nil {
 				return res, true, err
 			}
 		}
@@ -281,8 +283,9 @@ func (e *engine) commit(res cardinal.TickResult, k known) (cardinal.TickResult, 
 }
 
 // snapshot encodes the shard's state as it is now and hands it to the writer, unless a snapshot of
-// this tick already went.
-func (e *engine) snapshot() error {
+// this tick already went. res is the result of the tick the snapshot is taken in, or nil between
+// ticks: see Options.SnapshotExtra.
+func (e *engine) snapshot(res *cardinal.TickResult) error {
 	j := e.j
 
 	tick := e.shard.TickNum()
@@ -295,7 +298,7 @@ func (e *engine) snapshot() error {
 		return fmt.Errorf("journal: snapshot at tick %d: %w", tick, err)
 	}
 
-	return j.submitSnapshot(tick, buf)
+	return j.submitSnapshot(tick, buf, res)
 }
 
 // halt stops a shard whose tick aborted twice. The poison inputs are in the tick's record; the
@@ -312,7 +315,7 @@ func (e *engine) halt(tick cardinal.TickNum, cause error) error {
 		return halt
 	}
 
-	if err := e.snapshot(); err != nil {
+	if err := e.snapshot(nil); err != nil {
 		halt.Durable = err
 
 		return halt
@@ -402,7 +405,7 @@ func (d *Driver) Snapshot() error {
 		return err
 	}
 
-	if err := d.eng.snapshot(); err != nil {
+	if err := d.eng.snapshot(nil); err != nil {
 		return err
 	}
 

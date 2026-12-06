@@ -250,7 +250,7 @@ namespace WorldEngine.Cardinal.Tests.Live
 
         /// <summary>
         /// Stops the shard cleanly and boots it again on the same journal, as a shard that restarted:
-        /// a new stream epoch, a new port, the state the journal holds.
+        /// a new stream epoch, a new port, and the state and the sequence spaces the journal holds.
         /// </summary>
         public void Restart() => ReadReady(Ask("restart", "ready"));
 

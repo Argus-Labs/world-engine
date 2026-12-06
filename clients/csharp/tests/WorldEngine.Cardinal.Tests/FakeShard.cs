@@ -25,11 +25,40 @@ namespace WorldEngine.Cardinal.Tests
 
         public InMemoryTransport Transport { get; private set; } = new InMemoryTransport();
 
+        /// <summary>The stream epoch of the shard's last hello: the process the shard is in.</summary>
+        public ulong StreamEpoch { get; private set; }
+
+        /// <summary>The reconnect token of the shard's last hello.</summary>
+        public string Token { get; private set; } = "";
+
         /// <summary>Opens a new stream, as a client does at start and after it lost the last one.</summary>
         public void Connect()
         {
             Transport = new InMemoryTransport();
             Session.Connect(Transport);
+        }
+
+        /// <summary>
+        /// The shard starts again, as a session sees it: the stream ends, the session opens a new
+        /// one, and the shard's hello has the next stream epoch. See <see cref="HelloAfterRestart"/>.
+        /// </summary>
+        public void Restart(bool remembers)
+        {
+            End(StreamEnd.Unavailable);
+            Connect();
+            HelloAfterRestart(remembers);
+        }
+
+        /// <summary>
+        /// Sends the hello of a shard that started again: the next stream epoch. A shard whose
+        /// journal kept the session's sequence space remembers the session's numbers and names the
+        /// token it named before; one that does not remember them names another. A shard from
+        /// before the token names none either way.
+        /// </summary>
+        public void HelloAfterRestart(bool remembers)
+        {
+            bool same = remembers || Token.Length == 0;
+            Hello(streamEpoch: StreamEpoch + 1, token: same ? Token : Token + ", started again");
         }
 
         public void Send(Frame.ServerMessage message)
@@ -45,6 +74,8 @@ namespace WorldEngine.Cardinal.Tests
         public void Hello(
             ulong streamEpoch = 1, Frame.HelloStatus status = Frame.HelloStatus.Ok, string message = "", string token = "")
         {
+            StreamEpoch = streamEpoch;
+            Token = token;
             Send(new Frame.ServerMessage
             {
                 Hello = new Frame.ServerHello

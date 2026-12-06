@@ -49,7 +49,8 @@ const (
 const (
 	// The stream was closed for a fault, or the application gave the command up.
 	codeDisconnected = -2
-	// The shard came back with another stream epoch.
+	// The shard started again, under another stream epoch, and did not go on in the client's
+	// sequence space: it no longer remembers the command's number.
 	codeStreamEpochChanged = -3
 	// The shard refused the handshake.
 	codeRefused = -4
@@ -82,7 +83,7 @@ const (
 //	unsent <code>                the client did not send a command it was asked for
 //	resend <seq>                 the client sent a command again, on a new stream
 //	reset                        a tick frame carried a reset of the run
-//	epoch                        the shard came back with a new stream epoch
+//	epoch                        the shard came back with a new stream epoch: the state is dropped
 //	space                        the shard started another sequence space for the client
 //	baseline                     a baseline is complete
 //	frame <tick> skipped <n>     a tick frame is applied; n ticks passed without one
@@ -92,13 +93,22 @@ const (
 //
 // # Commands across streams
 //
-// A command waits for its reply across the end of its stream. When the next stream's hello shows
-// the stream epoch and the reconnect token the client held, the shard still remembers the
-// client's numbers: the client sends every waiting command again, oldest first, under the number
-// it had, and the shard runs the ones it never took and answers the others from memory. Another
-// token fails the waiting commands (code -6) and starts the numbers at 1 again; another stream
-// epoch does the same with code -3, and drops the state too. A refusal, a fault, and the
-// application giving up fail them as well.
+// A command waits for its reply across the end of its stream. The next stream's hello decides
+// what becomes of it, by the four rows of the table under "Reconnecting" in FRAME.md:
+//
+//   - The stream epoch and the reconnect token the client held: the shard still remembers the
+//     client's numbers. The client sends every waiting command again, oldest first, under the
+//     number it had, and the shard runs the ones it never took and answers the others from memory.
+//   - The same stream epoch and another token: the waiting commands fail (code -6) and the numbers
+//     start at 1 again. The state is kept.
+//   - Another stream epoch and the token the client held, which has bytes in it: the shard started
+//     again and its journal kept the client's sequence space. The state is dropped, and the
+//     waiting commands go again as in the first row. The client asks for this in its hello
+//     (ClientHello.keeps_sequence_space), which a client from before that field does not.
+//   - Another stream epoch and anything else: the state is dropped, the waiting commands fail
+//     (code -3) and the numbers start at 1 again.
+//
+// A refusal, a fault, and the application giving up fail the waiting commands as well.
 //
 // One end of a stream is not like the others: the shard ends a session that a newer session of
 // the same identity replaced, and says so. The client then fails its waiting commands (code -8),
@@ -120,6 +130,10 @@ type Client struct {
 	helloStatus  int32
 	// token is the reconnect token of the last accepted hello.
 	token []byte
+	// keeps says that the client's hello sets keeps_sequence_space: the client holds on to its
+	// count and to its waiting commands across a restart of the shard. NewClient sets it. A client
+	// from before the field is one that has it unset.
+	keeps bool
 
 	ready      bool
 	tick       uint64
@@ -149,6 +163,7 @@ func NewClient(cat *wire.Catalog, lock *wire.Lock) *Client {
 		lock:       lock,
 		sees:       sees,
 		status:     statusIdle,
+		keeps:      true,
 		tables:     make(map[uint32]map[cardinal.Entity]string),
 		singletons: make(map[uint32]string),
 		nextSeq:    1,
@@ -228,12 +243,18 @@ func (c *Client) open() bool {
 // Connect opens a stream and returns the ClientMessage the client sends first: its hello, with
 // the stream epoch and the reconnect token it last saw. A client that has seen none sends the
 // token field with no bytes in it, which asks the shard for a sequence space of its own. The
+// hello also says that the client keeps its sequence space across a restart of the shard. The
 // commands that wait for a reply go on waiting.
 func (c *Client) Connect() []byte {
 	c.helloSeen, c.baselineOpen = false, false
 
 	hash := c.cat.SchemaHash()
-	hello := &cardinalv2.ClientHello{ProtocolEpoch: c.cat.Epoch(), SchemaHash: hash[:], ReconnectToken: []byte{}}
+	hello := &cardinalv2.ClientHello{
+		ProtocolEpoch:      c.cat.Epoch(),
+		SchemaHash:         hash[:],
+		ReconnectToken:     []byte{},
+		KeepsSequenceSpace: c.keeps,
+	}
 
 	if c.haveEpoch {
 		hello.StreamEpoch = c.streamEpoch
@@ -395,23 +416,37 @@ func (c *Client) hello(hello *cardinalv2.ServerHello) bool {
 		return false
 	}
 
+	// The rows of the table under "Reconnecting" in FRAME.md. A client that held nothing is in
+	// none of them: it has no state to drop and no command that waits.
 	held := c.haveEpoch
-	changed := held && hello.GetStreamEpoch() != c.streamEpoch
-	moved := held && !changed && !bytes.Equal(hello.GetReconnectToken(), c.token)
+	sameEpoch := held && hello.GetStreamEpoch() == c.streamEpoch
+	sameToken := held && bytes.Equal(hello.GetReconnectToken(), c.token)
+	// The shard goes on in the sequence space the client was in: under the stream epoch the client
+	// held, or under another one when the client's hello said that it keeps its space and the
+	// token has bytes in it. A token with no bytes names no space that outlives a process.
+	kept := sameToken && (sameEpoch || (c.keeps && len(c.token) != 0))
 
 	c.streamEpoch, c.haveEpoch, c.tickRate = hello.GetStreamEpoch(), true, hello.GetTickRate()
 	c.token = bytes.Clone(hello.GetReconnectToken())
 
 	switch {
-	case changed:
-		// Another history of the shard: nothing the client holds belongs to it.
+	case held && !sameEpoch:
+		// Another process of the shard: it stopped or was killed, and started from its journal.
+		// The state goes whatever the token, and the baseline that follows is what the journal kept.
 		c.clear()
-		c.ready, c.tick, c.nextSeq = false, 0, 1
-		c.failPending(codeStreamEpochChanged)
+		c.ready, c.tick = false, 0
+
+		if !kept {
+			// The shard does not remember this client's numbers: its journal does not hold the
+			// client's sequence space, or the client did not ask to stay in it.
+			c.nextSeq = 1
+			c.failPending(codeStreamEpochChanged)
+		}
+
 		c.notef("epoch")
-	case moved:
+	case held && !kept:
 		// Another sequence space: the shard does not remember this client's numbers. The state is
-		// still of this history, and the baseline that follows replaces it as ever.
+		// still of this stream epoch, and the baseline that follows replaces it as ever.
 		c.nextSeq = 1
 		c.failPending(codeSequenceLost)
 		c.notef("space")

@@ -66,6 +66,14 @@ message ClientHello {
   // A client from before the token does not send the field at all. The shard serves it as it
   // always did: its numbers go on in the sequence space its identity has.
   optional bytes reconnect_token = 4;
+
+  // Set by a client that keeps its unanswered commands and goes on counting when the ServerHello
+  // names another stream epoch than the one the client held and the reconnect token the client
+  // sent: the shard was restarted and has recovered what it remembered of the client's sequence
+  // space. A shard goes on in a sequence space across a restart only for a client that sets
+  // this. A client that leaves it unset is told another token after every restart, as it always
+  // was: it fails its unanswered commands and counts from 1 again.
+  bool keeps_sequence_space = 5;
 }
 
 // HelloStatus is the outcome of the handshake.
@@ -92,10 +100,11 @@ message ServerHello {
   // The schema hash of the shard's cardinal.lock.
   bytes schema_hash = 2;
 
-  // Identifies one unbroken history of the shard. Tick numbers, entity IDs and command sequence
-  // numbers mean something only inside one stream epoch. When a shard loses committed ticks (a
-  // crash before they were durable) it comes back with a new stream epoch: a client that sees a
-  // value different from the one it held must drop its state and fail its unanswered commands.
+  // Identifies one process of the shard. Tick numbers and entity IDs mean something only inside
+  // one stream epoch. A shard that stops or is killed and starts again from its journal comes
+  // back with a new stream epoch: a client that sees a value different from the one it held must
+  // drop its state. Whether its command sequence numbers go on, and its unanswered commands
+  // with them, is said by reconnect_token below.
   uint64 stream_epoch = 3;
 
   HelloStatus status = 4;

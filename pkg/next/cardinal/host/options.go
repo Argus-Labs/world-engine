@@ -144,6 +144,7 @@ type envOptions struct {
 	// How long a frame may wait for a client, and how many bytes of frames may.
 	LagLimit   time.Duration `env:"CARDINAL_LAG_LIMIT"`
 	QueueBytes int           `env:"CARDINAL_QUEUE_BYTES"`
+	HeldBytes  int           `env:"CARDINAL_HELD_BYTES"`
 
 	ShutdownTimeout time.Duration `env:"CARDINAL_SHUTDOWN_TIMEOUT"`
 }
@@ -183,6 +184,7 @@ func fromEnv() (Options, error) {
 			CommandBurst: cfg.CommandBurst,
 			LagLimit:     cfg.LagLimit,
 			QueueBytes:   cfg.QueueBytes,
+			HeldBytes:    cfg.HeldBytes,
 		},
 	}
 

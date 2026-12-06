@@ -64,6 +64,9 @@ const (
 	// numbers), and a Send of 256 commands, as many as one may hold, of the largest command of
 	// the Rampage port is 20 KiB, or 35 KiB in the JSON form, where a payload is base64.
 	DefaultMaxMessageBytes = 1 << 20
+	// DefaultHeldBytes bounds the frames and baselines that wait for their tick to be durable, in
+	// encoded bytes plus a fixed charge each, over all sessions together.
+	DefaultHeldBytes = 64 << 20
 	// compressMinBytes is the size below which a message is sent uncompressed even to a client
 	// that accepts compression: most tick frames are small, and compressing each one costs more
 	// than it saves.
@@ -89,6 +92,26 @@ type Options struct {
 	Authenticator Authenticator
 	// StreamEpoch is the stream epoch sessions are told in the ServerHello.
 	StreamEpoch uint64
+	// History names the journal the shard's sequence spaces are numbered in: the number a host
+	// draws when it starts a journal from nothing. It is part of every reconnect token, so that
+	// the token of a journal that was wiped and started again names no space of the new one.
+	// Zero is for a shard with no journal: the server then draws a number of its own, so that no
+	// token of one process means anything to the next, which remembers nothing.
+	History uint64
+	// Memory is what the server remembers of its clients' commands. A host whose journal has
+	// recovered the shard passes the memory it rebuilt meanwhile, and the server takes it over.
+	// Nil means an empty one.
+	Memory *Memory
+	// ReserveSpaces returns a block of sequence space numbers, first to first+count-1, that no
+	// earlier call has returned, in this process or in any before it on the same journal: a host
+	// records the end of the block durably before it returns. The block starts at from or above
+	// it: from is one more than the highest number Memory held when the server was made, which a
+	// host whose record of the numbers is older than its journal would otherwise hand out again.
+	// The server calls ReserveSpaces when it starts and whenever a block is used up, from the
+	// handler of the session that needs a number, never from the tick loop. Nil means the numbers
+	// are counted in memory, from above the highest Memory holds, which is right for a shard
+	// whose memory does not outlive the process.
+	ReserveSpaces func(from uint32) (first, count uint32, err error)
 	// TickRate is the shard's tick rate, which sessions are told and the rate limit is counted in.
 	TickRate int
 	// Notices makes the server feed the shard the session signals of [Module]. Set it when the
@@ -117,6 +140,10 @@ type Options struct {
 	// MaxMessageBytes is the largest message a client may send, encoded and once inflated: see
 	// DefaultMaxMessageBytes. A game whose commands are larger raises it. Zero means the default.
 	MaxMessageBytes int
+	// HeldBytes bounds what waits for the journal: the frames of ticks that are not durable yet,
+	// for all sessions together. When that much waits and more comes, the sessions that wait are
+	// ended as stalled. Zero means the default.
+	HeldBytes int
 
 	// Interceptors are added to the session handlers before the validating interceptor.
 	Interceptors []connect.Interceptor
@@ -144,6 +171,33 @@ func (o *Options) normalize() error {
 	o.DedupeWindow = orDefault(o.DedupeWindow, DefaultDedupeWindow)
 	o.Retention = orDefault(o.Retention, DefaultRetention)
 	o.MaxMessageBytes = orDefault(o.MaxMessageBytes, DefaultMaxMessageBytes)
+	o.HeldBytes = orDefault(o.HeldBytes, DefaultHeldBytes)
+
+	if o.Memory == nil {
+		o.Memory = NewMemory(o.DedupeWindow)
+	}
+
+	// A server that was given no history has no journal behind it, and what it remembers ends
+	// with the process. Its tokens must end with it too: a number that started at 1 again in the
+	// next process would name a space there to a client that kept it from this one.
+	journaled := o.History != 0
+
+	if !journaled {
+		o.History = processHistory()
+	}
+
+	if o.Memory.window != o.DedupeWindow {
+		return fmt.Errorf("transport: the memory keeps %d numbers of an identity, and the server is configured for %d",
+			o.Memory.window, o.DedupeWindow)
+	}
+
+	// A history is a journal, and a journal's sequence spaces outlive the process: a number that
+	// was counted again from the memory's highest could be one a client of the process before
+	// still holds the token of, for a space no command of which got into the journal.
+	if journaled && o.ReserveSpaces == nil {
+		return errors.New("transport: Options.History names a journal, whose sequence space numbers " +
+			"Options.ReserveSpaces must reserve")
+	}
 
 	if o.CommandRate == 0 {
 		o.CommandRate = DefaultCommandRate
@@ -176,16 +230,39 @@ type Server struct {
 	sessions map[cardinal.Identity]*session // Guarded by mu.
 	// spaces names each remembered identity's sequence space: the reconnect token its sessions
 	// are told. The tick loop holds the memory the token stands for, and forgets both together.
-	spaces  map[cardinal.Identity]uint64 // Guarded by mu.
-	inbox   []arrival                    // Guarded by mu.
-	spare   []arrival                    // Guarded by mu.
-	closing bool                         // Guarded by mu.
+	spaces map[cardinal.Identity]space // Guarded by mu.
+	// lowestSpace is one more than the highest sequence space the memory held when the server was
+	// made: no number below it is ever handed out. The memory itself is the tick loop's from then
+	// on, and no handler reads it.
+	lowestSpace uint64
+	// nextSpace is the next sequence space number to hand out and endSpace the one after the last
+	// of the block it is in.
+	nextSpace uint64    // Guarded by mu.
+	endSpace  uint64    // Guarded by mu.
+	inbox     []arrival // Guarded by mu.
+	spare     []arrival // Guarded by mu.
+	closing   bool      // Guarded by mu.
+	// reserving serializes the calls of Options.ReserveSpaces.
+	reserving sync.Mutex
 
 	serial   atomic.Uint64
 	handlers sync.WaitGroup
 	stats    counters
 
 	tick tickSide
+}
+
+// space is an identity's sequence space, as the handlers know it.
+type space struct {
+	number uint32
+	// carried is set for a space that was started under an earlier stream epoch and that the
+	// shard's journal has brought back. Only a client that says it keeps its count across a stream
+	// epoch goes on in one.
+	carried bool
+	// plain is set for a space that was started for a client from before the reconnect token.
+	// Its numbers are the client's as they come, of any size, and it is in no journal: it ends
+	// with the process, as every space did before the journal kept them.
+	plain bool
 }
 
 // New returns a server. Mount its Handler on an HTTP server that speaks HTTP/2, such as the one
@@ -198,11 +275,31 @@ func New(opts Options) (*Server, error) {
 	s := &Server{
 		opts:     opts,
 		sessions: make(map[cardinal.Identity]*session),
-		spaces:   make(map[cardinal.Identity]uint64),
+		spaces:   make(map[cardinal.Identity]space),
 	}
 
 	// A hello that cannot be encoded is found here, not by the first client.
 	if _, err := s.hello(1); err != nil {
+		return nil, err
+	}
+
+	// What the memory brought back from before this start is known to the handlers too: a client
+	// that names one of these spaces can be told that it is still there.
+	for id, st := range opts.Memory.senders {
+		if st.space != 0 {
+			s.spaces[id] = space{number: st.space, carried: true}
+		}
+	}
+
+	s.lowestSpace = uint64(opts.Memory.top()) + 1
+
+	// The recovery is over: whatever it could not read, the memory records this server's ticks.
+	opts.Memory.unread = false
+
+	if opts.ReserveSpaces == nil {
+		s.nextSpace, s.endSpace = s.lowestSpace, MaxSpace+1
+	} else if err := s.reserve(); err != nil {
+		// A host that cannot number its sequence spaces is found here, not by the first client.
 		return nil, err
 	}
 
@@ -211,9 +308,49 @@ func New(opts Options) (*Server, error) {
 	return s, nil
 }
 
-// hello returns the encoded ServerHello of a session that counts its commands in the sequence
-// space the token names.
-func (s *Server) hello(token uint64) ([]byte, error) {
+// reserve takes a new block of sequence space numbers from the host, unless another handler has
+// done so since the caller found the last one used up. It may write to disk, so it runs with the
+// registry unlocked.
+func (s *Server) reserve() error {
+	s.reserving.Lock()
+	defer s.reserving.Unlock()
+
+	s.mu.Lock()
+	left := s.nextSpace < s.endSpace
+	s.mu.Unlock()
+
+	if left {
+		return nil
+	}
+
+	if s.lowestSpace > MaxSpace {
+		return errors.New("transport: reserve sequence spaces: the journal holds the last number there is")
+	}
+
+	first, count, err := s.opts.ReserveSpaces(uint32(s.lowestSpace))
+	if err != nil {
+		return fmt.Errorf("transport: reserve sequence spaces: %w", err)
+	}
+
+	// Never a number the memory already holds, whatever the host says: two client instances that
+	// counted in one space would be answered with each other's replies.
+	from, end := uint64(first), uint64(first)+uint64(count)
+	from = max(from, s.lowestSpace)
+	end = min(end, MaxSpace+1)
+
+	if from >= end {
+		return errors.New("transport: reserve sequence spaces: the host returned no number that is free")
+	}
+
+	s.mu.Lock()
+	s.nextSpace, s.endSpace = from, end
+	s.mu.Unlock()
+
+	return nil
+}
+
+// hello returns the encoded ServerHello of a session that counts its commands in a sequence space.
+func (s *Server) hello(space uint32) ([]byte, error) {
 	hash := s.opts.Catalog.SchemaHash()
 
 	data, err := proto.Marshal(&cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Hello{
@@ -223,7 +360,7 @@ func (s *Server) hello(token uint64) ([]byte, error) {
 			StreamEpoch:    s.opts.StreamEpoch,
 			Status:         cardinalv2.HelloStatus_HELLO_STATUS_OK,
 			TickRate:       uint32(s.opts.TickRate), //nolint:gosec // a tick rate is small and positive
-			ReconnectToken: binary.BigEndian.AppendUint64(nil, token),
+			ReconnectToken: s.token(space),
 		},
 	}})
 	if err != nil {
@@ -233,24 +370,38 @@ func (s *Server) hello(token uint64) ([]byte, error) {
 	return data, nil
 }
 
-// newToken returns a reconnect token no session of this process has been told: 64 random bits, and
-// never zero, which the tick loop reads as "no sequence space yet".
-func newToken() uint64 {
+// processHistory draws the history of a server with no journal: 64 random bits, and never zero.
+func processHistory() uint64 {
 	var raw [8]byte
 
 	for {
 		// crypto/rand.Read does not fail.
 		_, _ = rand.Read(raw[:])
 
-		if token := binary.BigEndian.Uint64(raw[:]); token != 0 {
-			return token
+		if history := binary.BigEndian.Uint64(raw[:]); history != 0 {
+			return history
 		}
 	}
 }
 
+// tokenLen is the length of a reconnect token: the journal's history and the number of the
+// sequence space.
+const tokenLen = 8 + 4
+
+// token returns the reconnect token that names a sequence space. A space's number is never handed
+// out twice in one history of a journal, and the history is in the token, so a token names one
+// space for ever: after a restart too, which is what lets a client that kept it go on.
+func (s *Server) token(space uint32) []byte {
+	token := make([]byte, 0, tokenLen)
+	token = binary.BigEndian.AppendUint64(token, s.opts.History)
+
+	return binary.BigEndian.AppendUint32(token, space)
+}
+
 // tokenIs reports whether a client's reconnect token names the sequence space.
-func tokenIs(token []byte, space uint64) bool {
-	return len(token) == 8 && binary.BigEndian.Uint64(token) == space
+func (s *Server) tokenIs(token []byte, space uint32) bool {
+	return len(token) == tokenLen &&
+		binary.BigEndian.Uint64(token) == s.opts.History && binary.BigEndian.Uint32(token[8:]) == space
 }
 
 // NewHTTPServer returns an HTTP server for handler that speaks HTTP/1.1 and unencrypted HTTP/2,
@@ -425,7 +576,7 @@ func (s *Server) send(
 	// The session was found by identity alone. A caller that names its sequence space is refused
 	// when the identity's session counts in another: it was replaced by another instance of its
 	// identity, and its numbers are not that instance's.
-	if token := req.Msg.GetReconnectToken(); len(token) != 0 && !tokenIs(token, sess.space) {
+	if token := req.Msg.GetReconnectToken(); len(token) != 0 && !s.tokenIs(token, sess.space) {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errOtherSpace)
 	}
 
@@ -521,13 +672,32 @@ func (s *Server) refuse(send func(*Message) error, hello *cardinalv2.ClientHello
 // and can queue its baseline, only from the inbox entry made here.
 func (s *Server) register(sess *session, hello *cardinalv2.ClientHello) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
-	if s.closing {
-		return connect.NewError(connect.CodeUnavailable, errClosing)
+	for {
+		if s.closing {
+			s.mu.Unlock()
+
+			return connect.NewError(connect.CodeUnavailable, errClosing)
+		}
+
+		if in, ok := s.spaceFor(sess.identity, hello); ok {
+			sess.space, sess.plain = in.number, in.plain
+
+			break
+		}
+
+		// The session needs a new space and the block of numbers is used up. The host records
+		// the next block on disk, which is not done under the lock the tick loop takes too.
+		s.mu.Unlock()
+
+		if err := s.reserve(); err != nil {
+			return connect.NewError(connect.CodeUnavailable, err)
+		}
+
+		s.mu.Lock()
 	}
 
-	sess.space = s.spaceFor(sess.identity, hello)
+	defer s.mu.Unlock()
 
 	data, err := s.hello(sess.space)
 	if err != nil {
@@ -549,31 +719,62 @@ func (s *Server) register(sess *session, hello *cardinalv2.ClientHello) error {
 }
 
 // spaceFor returns the sequence space a session of id that opened with hello counts its commands
-// in. The caller holds s.mu.
+// in. It reports false when the session needs a new space and there is no number left to give it:
+// the caller reserves more and asks again. The caller holds s.mu.
 //
 //   - A client that names the space its identity has, with the stream epoch it was told it in,
 //     goes on in it: the shard still remembers its recent numbers.
+//   - A client that names the space its identity has with another stream epoch, the one of a
+//     process before this one, goes on in it when it says it keeps its count across stream epochs
+//     (ClientHello.keeps_sequence_space): the journal brought the memory of the space back. A
+//     client that does not say so was built to count from 1 after every restart, and must never
+//     find itself in a space that already holds its numbers.
 //   - Any other client that sends the token field gets a new space. It has just started and holds
-//     no token, or holds one of a space the shard has forgotten or given up to another instance.
-//     What the identity's space before it remembered is dropped when the tick loop sees the
-//     session.
+//     no token, or holds one of a space the shard has forgotten, has given up to another
+//     instance, or never made durable before it was restarted. What the identity's space before
+//     it remembered is dropped when the tick loop sees the session.
 //   - A client from before the token, which does not send the field, goes on in the space its
-//     identity has, as it always did.
-func (s *Server) spaceFor(id cardinal.Identity, hello *cardinalv2.ClientHello) uint64 {
-	current, remembered := s.spaces[id]
+//     identity has, as it always did, when that space was started for such a client. A space that
+//     is started for one is plain: the client counts in it with numbers of any size, as it could
+//     before there were spaces, and no journal keeps it, so it is never one of an earlier stream
+//     epoch: such a client counts on after a restart, and what it counted before is forgotten,
+//     as it always was. When the identity's space is one a client was told, the client from
+//     before the token is another instance, whose numbers do not fit there: it gets a plain
+//     space of its own.
+//
+// No two client instances of an identity that were told their space ever count in one. A number
+// is handed out once, under this lock here and by ReserveSpaces across restarts, and it is told
+// to the session it was handed out for and from then on only to a client that names it: the
+// instance that was told it.
+func (s *Server) spaceFor(id cardinal.Identity, hello *cardinalv2.ClientHello) (space, bool) {
+	current, known := s.spaces[id]
 	token := hello.GetReconnectToken() // nil when the client did not send the field.
 
 	switch {
-	case remembered && token == nil:
-		return current
-	case remembered && hello.GetStreamEpoch() == s.opts.StreamEpoch && tokenIs(token, current):
-		return current
+	case !known:
+	case token == nil:
+		if current.plain {
+			return current, true
+		}
+	case s.tokenIs(token, current.number):
+		if hello.GetStreamEpoch() == s.opts.StreamEpoch || hello.GetKeepsSequenceSpace() {
+			return current, true
+		}
 	}
 
-	current = newToken()
-	s.spaces[id] = current
+	if s.nextSpace >= s.endSpace {
+		return space{}, false
+	}
 
-	return current
+	made := space{
+		number: uint32(s.nextSpace), //nolint:gosec // below endSpace, which is at most MaxSpace+1
+		plain:  token == nil,
+	}
+
+	s.nextSpace++
+	s.spaces[id] = made
+
+	return made, true
 }
 
 // unregister removes sess unless a newer session has already replaced it, and tells the tick

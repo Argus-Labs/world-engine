@@ -88,8 +88,20 @@ func (w *writer) loop() {
 		w.spare, w.spareCuts, w.spareChecks = b.log[:0], b.cuts[:0], b.checks[:0]
 
 		var snapErr error
-		if err == nil && b.snap.has {
-			snapErr = w.writeSnapshot(b.snap)
+
+		if err == nil {
+			// The log is as durable as it gets, so the watermark moves now and not after the
+			// snapshot that came with the batch is stored: whoever waits for a tick to be durable
+			// does not wait for a snapshot's write as well.
+			j.synced.Store(b.seq)
+
+			if j.opts.OnDurable != nil {
+				j.opts.OnDurable()
+			}
+
+			if b.snap.has {
+				snapErr = w.writeSnapshot(b.snap)
+			}
 		}
 
 		j.mu.Lock()
@@ -97,7 +109,6 @@ func (w *writer) loop() {
 		if err != nil {
 			j.fail(err)
 		} else {
-			j.synced.Store(b.seq)
 			j.syncDone = max(j.syncDone, b.syncReq)
 			j.stats.Batches++
 		}

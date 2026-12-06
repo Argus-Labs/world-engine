@@ -13,6 +13,8 @@
 // with HELLO_STATUS_UPDATE_REQUIRED and the stream ends: it cannot decode the rest. The baseline
 // is taken at the next tick boundary, and from then on the session gets the frame of every tick,
 // in order, with no gap and no repeat. A command's reply is in the frame of the tick that ran it.
+// The baseline and the frames are sent once the journal has their tick, and not before: see
+// "Frames wait for the journal".
 //
 // An identity has one live session. Opening another replaces the first, whose stream ends with
 // CodeAborted ("superseded"), so a client that reconnects does not have to wait for the server to
@@ -21,18 +23,51 @@
 // # The tick loop's side
 //
 // The handlers never touch the shard or the [replica.Builder]. They put what arrives in an inbox,
-// and the goroutine that ticks the shard drives the rest, through four methods, in this order
+// and the goroutine that ticks the shard drives the rest, through five methods, in this order
 // around each tick:
 //
 //	server.Poll()                         // at every boundary, tick or no tick
 //	inputs = server.Inputs(inputs[:0])    // what the next tick runs
 //	result, err := driver.Tick(inputs)
-//	frames, err := builder.Build(result)
-//	server.Publish(frames)                // copies, queues, never blocks
 //	server.Committed(result.Tick, result.Replies[:n])
+//	frames, err := builder.Build(result)
+//	server.Publish(result.Tick, frames)   // copies, holds, never blocks
+//	server.Release(journal.Durable())     // whenever the watermark has moved
+//
+// Committed comes before Build. A command is handed to the shard under a number that carries its
+// sequence space above the client's own number (see [Memory]), and the shard's replies come back
+// under it: Committed remembers them and puts the client's number back, and only then do the
+// frames carry the reply a client waits for. Publish panics for a tick whose replies Committed
+// has not taken.
 //
 // Publish copies a tick's frames out of the builder's buffers once, however many sessions share a
-// piece, and hands each session's writer slices of that copy. It does not wait for a client.
+// piece, and keeps for each session slices of that copy. It does not wait for a client, and it
+// does not wait for the journal.
+//
+// # Frames wait for the journal
+//
+// A client is sent nothing of a tick that a crash of the process could still take back: not its
+// state, not its events, not a reply to a command that ran in it, and not a baseline taken at it.
+// Publish holds what it is given, and [Server.Release] queues, for their sessions and in the order
+// they were held, the frames of every tick up to the one the journal says is durable. A host
+// calls Release whenever its journal's watermark has moved, which the journal's writer tells it
+// (journal.Options.OnDurable), so a tick's frames wait for one write and one sync and not for the
+// next tick. With a journal that only writes (journal.SyncNone) "durable" is "written", which a
+// kill of the process cannot take back and a loss of power can. A server with no journal calls
+// Release after every Publish.
+//
+// The tick loop never waits for the disk, so a journal that falls behind makes the held frames
+// grow. They are bounded by [Options.HeldBytes]. When what is held has reached the bound and more
+// is to be held, every session with a held message is ended with CodeUnavailable ("stalled") and
+// what was held is dropped: a session cannot be left with a frame missing, and the shard cannot
+// keep what it produces for as long as a disk may hang. [Stats.Stalled] counts them. Their
+// clients come back like any client whose stream ended, are given a baseline, and are answered
+// from memory for the commands whose replies went with the dropped frames. The default is
+// [DefaultHeldBytes], sixty-four mebibytes: minutes of frames for a small shard, seconds for a
+// large one, and in either case far longer than a disk that works is ever behind.
+//
+// A frame's age, which [Options.LagLimit] bounds, is counted from its release: a client is behind
+// when it does not read what it could have had.
 //
 // # Admission
 //
@@ -45,9 +80,14 @@
 // command on. A session is sent each reply once, and a repeat is answered only where it was
 // asked: a client that waits for its old stream to end before it repeats what is unanswered gets
 // each reply once. One that repeats while the old stream is still open can get a reply on both,
-// and tells them apart by the sequence number. The memory is the process's: a restarted shard
-// announces a new stream epoch, which tells clients that their unanswered commands are lost and
-// their numbers start over.
+// and tells them apart by the sequence number.
+//
+// The memory outlives the process when the shard has a journal: see [Memory]. It is stored with
+// every snapshot and brought forward by the ticks a recovery runs again, so a shard that was
+// killed and started again still knows which numbers ran and what it answered, for every command
+// that ran in a tick the journal kept. A server with no journal remembers nothing across a
+// restart: its new stream epoch and its new tokens tell every client that its unanswered commands
+// are lost and its numbers start over.
 //
 // The window is of numbers, not of commands: a command whose number is [Options.DedupeWindow] or
 // more below the highest the shard has seen from its identity does not run, since whether it ran
@@ -65,8 +105,15 @@
 //
 //   - the one its identity's space has, with the stream epoch it was told it in: the session goes
 //     on in that space, and the client sends its unanswered commands again under their numbers;
+//   - the one its identity's space has, with the stream epoch of a process before this one, in a
+//     hello that says the client keeps its count across stream epochs
+//     (ClientHello.keeps_sequence_space): the journal brought the space back, and the session goes
+//     on in it as in the case above. A client that does not say so is given a new space, like any
+//     client before the field was: it fails its waiting commands and counts from 1 at a new
+//     stream epoch, and must not find its old numbers there;
 //   - none, the hello of a client instance that has just started, or one the shard does not hold
-//     any more, because it has forgotten the identity or another instance took it over: the
+//     any more, because it has forgotten the identity, because another instance took it over, or
+//     because no command of the space was in the journal when the shard started again: the
 //     session gets a new space and a new token. The client's numbers start at 1, and a client that
 //     held another token knows from the new one that the outcome of its unanswered commands is
 //     lost. What the shard remembered of the space before is dropped, and so are that space's
@@ -75,13 +122,31 @@
 //
 // A client from before the token does not send the field. Its session goes on in the space its
 // identity has, as it always did, so such a client must still keep its count for as long as it
-// keeps its identity. The handlers decide the space when a session registers, and tell the client
-// at once; the tick loop, which holds the memory, follows them in the order the sessions
-// registered. The unary Send finds its session by the caller's identity alone, so its request
-// carries the token too, and commands counted in another space than the session's are refused
-// with CodeFailedPrecondition.
+// keeps its identity. (When that space is one a client that sends the field was told, the two are
+// different instances, and the one from before the token gets a space of its own, as an instance
+// that takes an identity over does.) It counts with numbers of any size, as it could before there
+// were spaces: the CLI's client numbers its commands by its clock. A space that is started for
+// such a client is therefore plain: its commands are handed to the shard under the client's own
+// numbers, with no space above them, and the journal keeps nothing of it. That loses nothing,
+// because a client that was never told its space cannot ask for it back: it counts on after a
+// restart, in a space that is new, as it always did.
 //
-// A command that names no command type, does not decode, or has no sequence number is answered
+// The handlers decide the space when a session registers, and tell the client at once; the tick
+// loop, which holds the memory, follows them in the order the sessions registered. The unary Send
+// finds its session by the caller's identity alone, so its request carries the token too, and
+// commands counted in another space than the session's are refused with CodeFailedPrecondition.
+//
+// A token is the journal's history and the number of the space. The numbers never repeat within
+// a history: a host reserves them in blocks, on disk, before the server hands one out
+// ([Options.ReserveSpaces]), so the token of a space that was lost with its process, of which the
+// journal holds no trace, never comes to name a space that was started later. Two instances of a
+// client therefore never count in one space: an instance is given a space when it starts, or
+// when the space it names is not its identity's, and each time the number is one no instance was
+// given before; and it goes on in a space only by naming the token of it, which it was told and
+// no other instance was.
+//
+// A command that names no command type, does not decode, or has no sequence number from 1 to
+// [MaxSeq] (in a plain space: from 1 to the highest number with the top bit clear) is answered
 // here and never reaches the shard, and so is a command from an identity over its rate limit
 // ([Options.CommandRate], [Options.CommandBurst]), which is answered REPLY_CODE_THROTTLED: it did
 // not run, and its number is spent like any other. A session with more than [Options.MaxPending]

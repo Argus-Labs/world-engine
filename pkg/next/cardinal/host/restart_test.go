@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/goccy/go-json"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -24,6 +25,8 @@ import (
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/replica/replicatest"
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/transport"
 	"github.com/argus-labs/world-engine/pkg/next/examples/rampage/combat"
+	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
 )
 
 // -------------------------------------------------------------------------------------------------
@@ -234,6 +237,8 @@ func startChild(t *testing.T, dir, stallFile string) (*child, started) {
 		"CARDINAL_JOURNAL_DIR=" + dir,
 		"CARDINAL_SNAPSHOT_RATE=100",
 		"CARDINAL_AUTH_MODE=DEV",
+		// The test asks the first process how far it has ticked while its disk hangs.
+		"CARDINAL_DEBUG=true",
 		"OTEL_EXPORTER_OTLP_ENDPOINT=",
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=",
 		"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=",
@@ -334,9 +339,14 @@ func playUntil(t *testing.T, crowd []*player, streams []*stream, until cardinal.
 }
 
 // TestKillAndRestart kills a serving shard's process while its journal is behind, starts another
-// on the same journal directory, and checks what the brief asks of a restart: the clients
-// reconnect, they are told a new stream epoch, since ticks they had seen are gone, and what their
-// mirrors hold converges on what the shard holds.
+// on the same journal directory, and checks what a restart promises its clients.
+//
+// While the journal's disk hangs the shard goes on ticking, and no session is sent anything of the
+// ticks the journal does not have: their frames are held. So when the process is killed, nothing a
+// client holds is lost: the shard comes back at a tick no lower than any session had seen, under a
+// new stream epoch, with the clients' sequence spaces as they were. The clients send the commands
+// they have no reply to again, under the numbers they had, and every command they ever sent is
+// applied exactly once: each hit took one point off its hero, whichever process ran it.
 //
 // It is not parallel: it shares its processors with a second process.
 func TestKillAndRestart(t *testing.T) {
@@ -368,6 +378,7 @@ func TestKillAndRestart(t *testing.T) {
 
 	for i := range crowd {
 		crowd[i] = newPlayer(t, i, one.url, catalog)
+		crowd[i].keeps = true
 		t.Cleanup(crowd[i].closeIdle)
 
 		l, err := crowd[i].open(nil)
@@ -386,25 +397,49 @@ func TestKillAndRestart(t *testing.T) {
 		return err == nil
 	}, time.Minute, time.Millisecond, "the child's storage did not hang")
 
-	// Every command of this volley was sent after the log's last write, so the ticks that ran them
-	// are ticks the journal does not have. The players have seen those ticks: each has the reply.
-	volley(t, crowd, streams, 1)
+	httpClient, closeIdle := transport.NewH2CClient()
+	defer closeIdle()
 
-	hung := streams[0].tick()
+	debug := cardinalv2connect.NewDebugServiceClient(httpClient, one.url)
+	height := func() cardinal.TickNum {
+		resp, err := debug.GetState(t.Context(), connect.NewRequest(&cardinalv2.GetStateRequest{}))
+		require.NoError(t, err)
 
-	// And it goes on for a while, serving ticks it will not remember.
-	playUntil(t, crowd, streams, hung+lost)
-
-	seen := make([]cardinal.TickNum, childPlayers)
-	for i, l := range streams {
-		seen[i] = l.tick()
+		return cardinal.TickNum(resp.Msg.GetTickHeight())
 	}
 
-	// A few more, which the kill may or may not leave without a reply.
-	for i, p := range crowd {
-		for range 5 {
+	// The journal's writer hung in a write no later than this tick.
+	hung := height()
+
+	// Commands that are sent now run in ticks the journal does not have.
+	const unlogged = 3
+
+	for range unlogged {
+		for i, p := range crowd {
 			p.hit(streams[i])
 		}
+	}
+
+	// The tick loop does not wait for the disk: the shard runs on.
+	var ran cardinal.TickNum
+
+	require.Eventually(t, func() bool {
+		ran = height()
+
+		return ran >= hung+lost
+	}, time.Minute, 5*time.Millisecond, "the shard stopped ticking when its disk hung")
+
+	// And no session has anything of those ticks: neither a frame, nor a reply to a command that
+	// ran in one.
+	seen := make([]cardinal.TickNum, childPlayers)
+
+	for i, l := range streams {
+		seen[i] = l.tick()
+
+		require.LessOrEqual(t, seen[i], hung, "player %d was sent a tick the journal does not have", i)
+		require.Equal(t, unlogged, crowd[i].unanswered(),
+			"player %d was answered from a tick the journal does not have", i)
+		require.True(t, l.open(), "player %d lost its session", i)
 	}
 
 	// The process is killed. It gets to write nothing and to say nothing.
@@ -428,19 +463,21 @@ func TestKillAndRestart(t *testing.T) {
 
 	second, two := startChild(t, dir, stallFile)
 
-	// It is the same history, at an earlier tick than the players saw, under a new stream epoch.
+	// It is the same history under a new stream epoch. The ticks the first process ran after its
+	// journal hung are gone, and no session had seen one of them.
 	assert.False(t, two.fresh)
 	assert.Equal(t, one.history, two.history, "a restart is the same history")
 	assert.Greater(t, two.streamEpoch, one.streamEpoch, "a restart is a new stream epoch")
 
-	require.Less(t, two.tick, hung, "the shard came back with a tick it ran after its journal hung")
+	require.LessOrEqual(t, two.tick+lost, ran, "the shard came back with ticks it ran after its journal hung")
 
 	for i := range crowd {
-		require.LessOrEqual(t, two.tick+lost, seen[i],
+		require.GreaterOrEqual(t, two.tick, seen[i],
 			"player %d saw tick %d, and the shard came back at %d", i, seen[i], two.tick)
 	}
 
-	// The players come back, each with the mirror it had and the stream epoch it was last told.
+	// The players come back, each with the mirror it had: the stream epoch and the reconnect token
+	// it was last told.
 	for i, p := range crowd {
 		p.url = two.url
 
@@ -457,23 +494,32 @@ func TestKillAndRestart(t *testing.T) {
 
 		require.Eventually(t, l.live, time.Minute, time.Millisecond, "player %d has no frames from the restart", i)
 
-		// The hello told them the stream is another one, and the mirror started over from the
-		// baseline: it holds no tick of the stream that was lost.
+		// The hello told them that the stream is another one, and the mirror started over from the
+		// baseline. It also told them that their sequence space is the one they were in: the shard
+		// remembers their numbers.
 		p.mu.Lock()
 		epochs := append([]uint64(nil), p.epochs...)
 		p.mu.Unlock()
 
 		require.Equal(t, []uint64{one.streamEpoch, two.streamEpoch}, epochs, "player %d", i)
 
-		// What had no reply when the process died goes out again.
+		l.mu.Lock()
+		kept := l.mirror.SequenceSpaceKept()
+		l.mu.Unlock()
+
+		require.True(t, kept, "player %d was not told the reconnect token it held", i)
+
+		// What had no reply when the process died goes out again, under the numbers it had.
 		resent += p.unanswered()
 
 		p.resend(l)
 	}
 
+	require.Equal(t, unlogged*childPlayers, resent)
+
 	playUntil(t, crowd, streams, two.tick+stretch)
 
-	// Every command was answered exactly once, by one process or the other.
+	// Every command was answered exactly once, by one process or the other, and every one landed.
 	commands := 0
 
 	for i, p := range crowd {
@@ -482,6 +528,9 @@ func TestKillAndRestart(t *testing.T) {
 		for seq := uint64(1); seq <= p.seq; seq++ {
 			require.Equal(t, 1, p.replies[seq], "player %d: command %d", i, seq)
 		}
+
+		require.Len(t, p.codes, 1, "player %d was answered %v", i, p.codes)
+		require.Equal(t, int(p.seq), p.codes[cardinalv2.ReplyCode_REPLY_CODE_OK], "player %d", i)
 
 		commands += int(p.seq)
 		p.mu.Unlock()
@@ -499,7 +548,7 @@ func TestKillAndRestart(t *testing.T) {
 
 	for i, l := range streams {
 		require.Equal(t, last, l.tick(), "player %d did not get the last tick", i)
-		require.Greater(t, last, seen[i], "the restarted shard ran past what was lost")
+		require.Greater(t, last, seen[i], "the restarted shard ran past what the sessions had seen")
 
 		l.mu.Lock()
 		require.Zero(t, l.mirror.Gaps(), "player %d missed a frame after the restart", i)
@@ -513,8 +562,21 @@ func TestKillAndRestart(t *testing.T) {
 
 	opts := options(t, dir, mods)
 	opts.Links = []host.Link{ref}
+	opts.Debug = true
 
 	third := serve(t, opts, mods)
+
+	// Each command was applied once: a hit takes one point off the hero of the player that sent
+	// it, and every command of the run was a hit that landed. A command that ran in both
+	// processes would have taken two.
+	for i, p := range crowd {
+		p.mu.Lock()
+		sent := int64(p.seq)
+		p.mu.Unlock()
+
+		require.Equal(t, int64(heroHP)-sent, health(t, third, i), "player %d sent %d hits", i, sent)
+	}
+
 	require.NoError(t, third.stop())
 
 	require.Equal(t, last, ref.recoveredAt, "the journal ends at the tick the sessions ended at")
@@ -529,9 +591,9 @@ func TestKillAndRestart(t *testing.T) {
 	replayed := runMain(options(t, dir, mods), mods, "replay", "--journal", dir)
 	require.Equal(t, host.ExitOK, replayed.code, "%s%s", replayed.stdout, replayed.stderr)
 
-	t.Logf("journal hung before tick %d; killed with the players at ticks %v; recovered at tick %d (%d ticks lost); "+
-		"stream epoch %d, then %d; %d commands, each answered once, %d of them sent again after the restart; "+
-		"stopped at tick %d; %s",
-		hung, seen, two.tick, seen[0]-two.tick, one.streamEpoch, two.streamEpoch, commands, resent, last,
+	t.Logf("journal hung by tick %d; the shard ran on to tick %d; killed with the players at ticks %v; recovered at "+
+		"tick %d (%d ticks lost, none of them seen by a session); stream epoch %d, then %d; %d commands, each "+
+		"applied once, %d of them sent again after the restart; stopped at tick %d; %s",
+		hung, ran, seen, two.tick, ran-two.tick, one.streamEpoch, two.streamEpoch, commands, resent, last,
 		strings.TrimSpace(replayed.stdout))
 }

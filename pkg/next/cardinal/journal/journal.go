@@ -97,6 +97,30 @@ type Options struct {
 	// host that derives something from results, such as an outbox, rebuilds it from these. A
 	// result is valid until the call returns.
 	OnRecoveredTick func(res cardinal.TickResult)
+	// SnapshotExtra, when set, gives every snapshot a section of the host's: bytes the journal
+	// stores with the state and does not read. It is called on the goroutine that drives the
+	// shard each time a snapshot is encoded, appends the section to dst and returns it. A host
+	// keeps there what it derives from the results of ticks and must have back with the state,
+	// such as what its session service remembers of its clients' commands.
+	//
+	// res says which results the section has to cover. A snapshot at a snapshot tick is encoded
+	// inside that tick's Driver.Tick, or inside the Recover that runs the log's last record
+	// again, before the caller has seen the tick's result: res is then that result, and the
+	// section must be as of after it. For a snapshot taken between ticks, on demand, at a clean
+	// stop, at a halt or at the first start of a storage, res is nil: the caller has seen every
+	// result there is.
+	SnapshotExtra func(dst []byte, res *cardinal.TickResult) []byte
+	// OnRecoveredSnapshot, when set, is called by Recover once, with the tick and the host's
+	// section of the snapshot the shard was loaded from, before any call of OnRecoveredTick. The
+	// section is nil for a snapshot that has none: one written by a host without SnapshotExtra.
+	// It is valid until the call returns. It is not called for a storage that held nothing.
+	OnRecoveredSnapshot func(tick cardinal.TickNum, extra []byte)
+	// OnDurable, when set, is called from the writer's goroutine each time the durable watermark
+	// may have moved: after a batch of the log was written and, under SyncBatch, synced. It must
+	// not block and must not call the journal. Durable belongs to the goroutine that drives the
+	// shard, so a host wakes that goroutine from here and reads the watermark there, instead of
+	// finding out at its next tick.
+	OnDurable func()
 	// OnAbort, when set, is called by the driver on its own goroutine with every abort of a live
 	// tick: the *cardinal.AbortError, with the system's name and the stack.
 	OnAbort func(tick cardinal.TickNum, err error)
@@ -474,7 +498,7 @@ func (j *Journal) Snapshot(tick cardinal.TickNum, state []byte) error {
 	buf := j.beginSnapshot(tick)
 	buf = append(buf, state...)
 
-	if err := j.submitSnapshot(tick, buf); err != nil {
+	if err := j.submitSnapshot(tick, buf, nil); err != nil {
 		return err
 	}
 
@@ -499,12 +523,26 @@ func (j *Journal) beginSnapshot(tick cardinal.TickNum) []byte {
 		tick: uint64(tick), digest: j.shard.Digest(),
 		genesis: j.header.genesis, tickRate: j.header.tickRate, epoch: j.header.epoch,
 		schema: j.header.schema, config: j.header.config, lock: j.opts.Lock,
+		hasExtra: j.opts.SnapshotExtra != nil,
 	})
 }
 
-func (j *Journal) submitSnapshot(tick cardinal.TickNum, buf []byte) error {
+// submitSnapshot ends the envelope in buf, which holds everything up to the end of the state, and
+// hands it to the writer. res is the result of the tick the snapshot is taken in, for the host's
+// section, or nil for a snapshot taken between ticks: see Options.SnapshotExtra.
+func (j *Journal) submitSnapshot(tick cardinal.TickNum, buf []byte, res *cardinal.TickResult) error {
 	if err := endEnvelope(buf, len(j.opts.Lock)); err != nil {
 		return err
+	}
+
+	if j.opts.SnapshotExtra != nil {
+		var err error
+
+		from := len(buf)
+
+		if buf, err = endExtra(j.opts.SnapshotExtra(buf, res), from); err != nil {
+			return err
+		}
 	}
 
 	j.mu.Lock()

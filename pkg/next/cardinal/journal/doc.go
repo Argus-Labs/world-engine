@@ -111,6 +111,18 @@
 // When no stored snapshot can be used, Recover refuses with [ErrNoSnapshot] and writes nothing:
 // a storage that held a snapshot held a history, and starting afresh would drop it.
 //
+// A host can keep state of its own with the shard's: what it must have back, as of the same tick,
+// when a recovery starts from the snapshot, and that is not the shard's to hold. It sets
+// [Options.SnapshotExtra], which the journal calls for every snapshot, on the goroutine that
+// drives the shard, to append the host's section to the envelope. A snapshot at a snapshot tick is
+// taken inside the driver's Tick, before the host has seen the tick's result, so the hook is
+// given that result: a section that depends on the tick's replies takes them from there. A
+// recovery hands the section of the snapshot it started from to [Options.OnRecoveredSnapshot],
+// before the first [Options.OnRecoveredTick]. The journal does not read the section. A journal
+// with no such hook writes the envelope it always wrote, and either kind of journal reads the
+// other's snapshots; a build from before the section does not, and takes a snapshot with one for
+// damaged.
+//
 // # Durability
 //
 // Appending does not wait for storage. One goroutine writes: it takes everything appended since
@@ -120,6 +132,12 @@
 // an outbox entry, waits for it. A recovery after any crash, of the process or of the machine,
 // reaches at least that tick. Under [SyncNone] the watermark is the tick through which everything
 // is written, which a crash of the process keeps and a crash of the machine may not.
+//
+// Durable is the tick loop's to call, and the tick loop does not know when to: the writer does.
+// [Options.OnDurable] is called by the writer, on its goroutine, each time a batch is written and
+// synced and the watermark may therefore have moved, before it writes a snapshot the batch came
+// with. A host uses it to wake its tick loop, which then reads the watermark and lets go of what
+// waited for it.
 //
 // The log is synced through a snapshot's tick before the snapshot is written, under every policy.
 // A recovery syncs the last segment it read before it writes anything that continues from it.

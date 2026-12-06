@@ -10,8 +10,14 @@
 //     supersedes. The journal is then replayed in this process, and every client's mirror must
 //     have held, at every sampled tick and at the end, what its identity may see of the replayed
 //     state. Every command has exactly one reply.
-//   - TestKillAndRestart: the shard is killed twice in the middle of that, and started again on
-//     the same directory.
+//   - TestKillAndRestart: the shard is killed again and again in the middle of that, each time at
+//     a chosen point of its work, and started again on the same directory. The clients keep
+//     their sequence spaces and send every unanswered command again after every restart: no
+//     command may run twice, and none may have been answered from a tick the kill took back.
+//     Its shard is the test binary itself, which is how a kill can be aimed. FULLSTACK_KILLS
+//     makes it a soak: two hundred kills take five minutes.
+//   - TestCommandLatency: a measurement, run on request, of how long a command waits for its
+//     reply.
 //   - TestAnAbortTheKillCutOff: the one state such a kill can leave that a replay does not take,
 //     made on purpose and in this process: a last tick that aborted, with no marker to say so.
 //   - TestReplayMatrix: one journal replayed by the binary that wrote it, by a build for another
