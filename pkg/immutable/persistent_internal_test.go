@@ -118,7 +118,9 @@ func testSliceLayout[T comparable](t *testing.T, wrap func(int) T, unwrap func(T
 			}
 
 			slices.Reverse(back)
-			require.Equal(t, model, back, "step %d: Backward", step)
+			// Copies, so that an empty model is equal to no items: Delete leaves the model empty
+			// and not nil, and a walk over nothing leaves back nil.
+			require.Equal(t, append([]T{}, model...), append([]T{}, back...), "step %d: Backward", step)
 		}
 
 		if r.IntN(20) == 0 {
