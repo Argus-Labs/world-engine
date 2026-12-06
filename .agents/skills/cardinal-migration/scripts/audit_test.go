@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,7 +17,7 @@ const goMod = "module example.com/game\n\ngo 1.24\n"
 
 const oldSystem = `package game
 
-import "github.com/argus-labs/world-engine/pkg/cardinal"
+import "$cardinal"
 
 type SysState struct{ cardinal.BaseSystemState }
 
@@ -63,7 +64,7 @@ func TestPointerArgumentsReported(t *testing.T) {
 import (
 	"math/big"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"$cardinal"
 )
 
 type SpawnSystem struct{}
@@ -103,16 +104,16 @@ func TestPluginVariablesResolvedToConstructor(t *testing.T) {
 		"go.mod": goMod,
 		"plugins.go": `package main
 
-import "github.com/argus-labs/world-engine/pkg/plugin/physics2d"
+import "$plugin/physics2d"
 
 var phys = physics2d.NewPlugin()
 `,
 		"main.go": `package main
 
 import (
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/plugin/lobby"
-	"github.com/argus-labs/world-engine/pkg/plugin/physics2d"
+	"$cardinal"
+	"$plugin/lobby"
+	"$plugin/physics2d"
 )
 
 func register(w *cardinal.World) {
@@ -148,9 +149,9 @@ func TestPluginVariableCreditsOnlyItsPackage(t *testing.T) {
 		"main.go": `package main
 
 import (
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/plugin/lobby"
-	"github.com/argus-labs/world-engine/pkg/plugin/physics2d"
+	"$cardinal"
+	"$plugin/lobby"
+	"$plugin/physics2d"
 )
 
 func register(w *cardinal.World) {
@@ -180,7 +181,7 @@ func TestUnresolvedPluginVariableReported(t *testing.T) {
 		"go.mod": goMod,
 		"main.go": `package main
 
-import "github.com/argus-labs/world-engine/pkg/cardinal"
+import "$cardinal"
 
 func register(w *cardinal.World, plugin cardinal.Plugin) {
 	w.RegisterComponent[Health]()
@@ -215,7 +216,7 @@ type Player struct{ Health component.Health }
 		"shards/arena/main.go": `package main
 
 import (
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"$cardinal"
 
 	"example.com/game/component"
 	"example.com/game/shared"
@@ -280,7 +281,7 @@ import (
 	"reflect"
 	"unsafe"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"$cardinal"
 )
 
 func initWorld(w *cardinal.World) {
@@ -295,7 +296,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"$cardinal"
 )
 
 func Enqueue(t *testing.T) {
@@ -309,7 +310,7 @@ import (
 	"reflect"
 	"unsafe"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"$cardinal"
 )
 
 type holder struct{ world int }
@@ -349,13 +350,17 @@ func TestBuildConstraintsListed(t *testing.T) {
 	assert.Equal(t, 0, code)
 }
 
+// writeTree writes the files of a game repository. A fixture imports world-engine's packages
+// under two shorthands, "$cardinal" and "$plugin/<name>", which are expanded here to the import
+// paths of the releases the audit is for (see cardinalPath).
 func writeTree(t *testing.T, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
+	imports := strings.NewReplacer(`"$cardinal"`, strconv.Quote(cardinalPath), `"$plugin/`, `"`+pluginPrefix)
 	for name, src := range files {
 		path := filepath.Join(root, filepath.FromSlash(name))
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
-		require.NoError(t, os.WriteFile(path, []byte(src), 0o600))
+		require.NoError(t, os.WriteFile(path, []byte(imports.Replace(src)), 0o600))
 	}
 	return root
 }

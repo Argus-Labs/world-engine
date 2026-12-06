@@ -366,7 +366,7 @@ func TestReplayJSON(t *testing.T) {
 	assert.NotContains(t, document, "digest")
 }
 
-// TestReplayOfTheTemplatesJournal runs the real thing: a shard of the next-basic template writes
+// TestReplayOfTheTemplatesJournal runs the real thing: a shard of the basic template writes
 // a journal, and `world replay` reproduces it on the template's own binary, built and run by the
 // go command. Not parallel: it sets the tick rate the binary reads from the environment.
 func TestReplayOfTheTemplatesJournal(t *testing.T) {

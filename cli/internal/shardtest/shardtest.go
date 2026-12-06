@@ -20,7 +20,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/host"
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/transport"
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
-	"github.com/argus-labs/world-engine/pkg/template/next-basic/shards/game/game"
+	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
 	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
 )
@@ -35,12 +35,12 @@ const Timeout = 2 * time.Minute
 // pollEvery is how often a wait looks at the shard again.
 const pollEvery = 5 * time.Millisecond
 
-// Options says which shard to run. The zero value runs the next-basic template's game.
+// Options says which shard to run. The zero value runs the basic template's game.
 type Options struct {
 	// JournalDir is the shard's journal directory. Empty means a temporary one.
 	JournalDir string
 	// Modules, Lock and Codecs are the game: its manifest, the text of its cardinal.lock and its
-	// generated codecs. With no modules they are the next-basic template's.
+	// generated codecs. With no modules they are the basic template's.
 	Modules []cardinal.ModuleDef
 	Lock    string
 	Codecs  []wire.Generated
@@ -238,10 +238,10 @@ func RepoRoot(tb testing.TB) string {
 	return filepath.Join(filepath.Dir(file), "..", "..", "..")
 }
 
-// TemplateDir returns the directory of the next-basic template in the repository: a project
+// TemplateDir returns the directory of the basic template in the repository: a project
 // directory, with a world.toml and the shard under shards/game.
 func TemplateDir(tb testing.TB) string {
 	tb.Helper()
 
-	return filepath.Join(RepoRoot(tb), "pkg", "template", "next-basic")
+	return filepath.Join(RepoRoot(tb), "pkg", "template", "basic")
 }

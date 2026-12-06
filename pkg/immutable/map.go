@@ -28,13 +28,14 @@ type Key interface {
 
 // Map is a sorted map with private storage, for component fields that look values up by key.
 //
-// Edit it in place, the way you would a Go map, and store it with Set:
+// Edit it in place, the way you would a Go map, and store the component that holds it with Set.
+// Here memories is a Cardinal system's Write[NPCMemory] handle and npc an entity:
 //
-//	c := npc.Get[NPCMemory]()
+//	c, _ := memories.Get(npc)
 //	mem, _ := c.Players.Get(pid)
 //	mem.Affinity += 5 // values come out by value
 //	c.Players.Set(pid, mem)
-//	npc.Set(c)
+//	memories.Set(npc, c)
 //
 // As with Slice, the storage underneath never changes once a Map holds it: an edit copies only the
 // chunk of entries it touches. So copying a Map is free and always safe. d := c.Players and then
@@ -57,12 +58,13 @@ type Key interface {
 // The zero value is an empty Map, and every empty Map is the zero value.
 //
 // Don't key a Map by an entity ID unless the system that destroys those entities also removes their
-// keys. Entity IDs are reused as soon as an entity is destroyed, so a stale key silently refers to
-// whichever entity takes the slot next. Key long-lived data by an ID the game owns: a player ID, a
-// database ID, or a counter the game mints that never repeats.
+// keys. A Cardinal entity ID carries a generation, so a stale key never refers to another entity,
+// but the Map keeps it until something deletes it; and after a reset of the run entity IDs start
+// again. Key long-lived data by an ID the game owns: a player ID, a database ID, or a counter the
+// game mints that never repeats.
 //
 // The value type must be value-safe, the same rule Slice elements follow. Map does not check this;
-// registering a component that holds such a Map fails.
+// Cardinal refuses to build a shard with a type that holds such a Map.
 type Map[K Key, V any] struct {
 	// Entries sorted by key, never written once held. A Map of one chunk keeps it in one, so an edit
 	// copies just that chunk; a Map of more indexes them under root, and one is nil.

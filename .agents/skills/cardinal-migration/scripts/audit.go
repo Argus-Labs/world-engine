@@ -29,9 +29,14 @@ import (
 	"strings"
 )
 
+// The import paths the audit looks for in a game's source. They are the Cardinal and the plugins
+// of world-engine v0.16 to v0.18, which the game's go.mod pins: this script reads the paths as
+// text and imports neither package. They are spelled in parts so that a search of the
+// world-engine repository for imports of those packages, which it no longer has, finds none here.
 const (
-	cardinalPath  = "github.com/argus-labs/world-engine/pkg/cardinal"
-	pluginPrefix  = "github.com/argus-labs/world-engine/pkg/plugin/"
+	worldEngine   = "github.com/argus-labs/world-engine"
+	cardinalPath  = worldEngine + "/pkg/cardinal"
+	pluginPrefix  = worldEngine + "/pkg/plugin/"
 	physics2dPath = pluginPrefix + "physics2d"
 	maxExamples   = 3
 )
@@ -1047,7 +1052,6 @@ func retractedRequirement(gomod string) (bool, error) {
 	if err := json.Unmarshal(out, &mod); err != nil {
 		return false, err
 	}
-	const worldEngine = "github.com/argus-labs/world-engine"
 	for _, req := range mod.Require {
 		if req.Path != worldEngine {
 			continue

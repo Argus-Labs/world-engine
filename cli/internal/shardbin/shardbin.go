@@ -21,8 +21,13 @@ import (
 	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
 )
 
-// tickRateEnv is the variable the host reads its tick rate from.
-const tickRateEnv = "CARDINAL_TICK_RATE"
+// The variables the host reads what `world start` gives a shard from world.toml: the project,
+// the shard's instance ID and its tick rate.
+const (
+	projectEnv  = "CARDINAL_PROJECT"
+	shardIDEnv  = "CARDINAL_SHARD_ID"
+	tickRateEnv = "CARDINAL_TICK_RATE"
+)
 
 // waitDelay is how long a cancelled run is waited for after the go command was killed.
 const waitDelay = 5 * time.Second
@@ -44,13 +49,17 @@ type Target struct {
 
 // Resolve finds the shard binary to run in the project at dir (empty is the current directory).
 //
-// shard names it: the ID of a shard in the project's world.toml, or a Go package as the go
-// command takes it ("./shards/game"). Empty means the project's only shard, and is an error in a
-// project with several.
+// shard names it: the ID of a shard in the project's world.toml (or of one instance of a pool,
+// "game-2"), or a Go package as the go command takes it ("./shards/game"). Empty means the
+// project's only shard, and is an error in a project with several.
 //
-// A shard that world.toml gives a tick_rate runs with it under `world start`, so the target
-// carries it in its environment, unless the process's environment sets a rate already: a mode
-// that builds the shard, replay above all, must build it the way it was served.
+// `world start` serves a shard of world.toml under the project's name, the shard's instance ID
+// and the tick_rate world.toml gives it, and a game may build its modules from them (the address
+// of another shard of the project, say). The target carries the three in its environment, each
+// unless the process's environment sets it already: a mode that builds the shard, replay above
+// all, must build it the way it was served. A pool named by its shard ID is its first instance.
+// A shard named as a Go package gets none of the three: it is built the way `go run` builds it
+// by hand, which is how to replay a journal that a shard run by hand wrote.
 func Resolve(dir, shard string) (Target, error) {
 	if dir == "" {
 		wd, err := os.Getwd()
@@ -84,6 +93,10 @@ func Resolve(dir, shard string) (Target, error) {
 
 	index := slices.IndexFunc(cfg.Shards, func(s worldtoml.Shard) bool { return s.ID == shard })
 	if index < 0 {
+		index = slices.IndexFunc(cfg.Shards, func(s worldtoml.Shard) bool { return s.InstanceID == shard })
+	}
+
+	if index < 0 {
 		if isPackage(shard) {
 			return Target{Dir: dir, Package: shard}, nil
 		}
@@ -95,11 +108,24 @@ func Resolve(dir, shard string) (Target, error) {
 	declared := cfg.Shards[index]
 
 	target := Target{Dir: dir, Package: packageOf(declared)}
-	if declared.TickRate > 0 && os.Getenv(tickRateEnv) == "" {
-		target.Env = append(target.Env, tickRateEnv+"="+strconv.Itoa(int(declared.TickRate)))
+	target.Env = appendUnlessSet(target.Env, projectEnv, cfg.Project)
+	target.Env = appendUnlessSet(target.Env, shardIDEnv, declared.InstanceID)
+
+	if declared.TickRate > 0 {
+		target.Env = appendUnlessSet(target.Env, tickRateEnv, strconv.Itoa(int(declared.TickRate)))
 	}
 
 	return target, nil
+}
+
+// appendUnlessSet adds "key=value" to env unless the process's environment sets the variable, or
+// there is no value to give it.
+func appendUnlessSet(env []string, key, value string) []string {
+	if value == "" || os.Getenv(key) != "" {
+		return env
+	}
+
+	return append(env, key+"="+value)
 }
 
 // isPackage reports whether a shard argument reads as a Go package and not as a shard ID.

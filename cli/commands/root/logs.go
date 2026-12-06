@@ -214,13 +214,19 @@ func debugActions(cfg *service.Config, sel *logTarget) []logtail.ExtraAction {
 		return nil
 	}
 
-	url := local.ShardAPIURL(cfg.WorldToml.Project, sel.Instance)
-	client := debug.NewClient(url)
+	return debugActionsAt(local.ShardAPIURL(cfg.WorldToml.Project, sel.Instance), sel.Instance)
+}
+
+// debugActionsAt returns the tail view's debug hotkeys for the shard instance at url. The shard
+// is asked once, on the first key, which debug service it speaks: the hotkeys drive a shard on
+// the Cardinal host and one of the first Cardinal alike, as `world debug` does.
+func debugActionsAt(url, instance string) []logtail.ExtraAction {
+	client := debug.Dial(url, debug.ProtocolAuto)
 	bind := func(digit, label string, action debug.Action) logtail.ExtraAction {
 		return logtail.ExtraAction{
 			Binding: key.NewBinding(key.WithKeys(digit), key.WithHelp(digit, label)),
 			Run: func(ctx context.Context) (string, error) {
-				return action(ctx, client, sel.Instance)
+				return action(ctx, client, instance)
 			},
 		}
 	}
@@ -246,7 +252,7 @@ func reloadExtraKeys() []tablepageselect.ExtraKey {
 }
 
 // Picker hotkey action tokens returned by RunWithHotkeys. 'r' rolls the
-// shard keeping its state; ctrl+r wipes its JetStream state first — same
+// shard keeping its state; ctrl+r wipes its state first — same
 // split as the tail view's bindings.
 const (
 	hotkeyReload      = "reload"

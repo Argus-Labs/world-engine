@@ -200,6 +200,14 @@ func TestCardinalFromShardUsesLogicalIDForImageAndInstanceIDForContainer(t *test
 	if !slices.Contains(svc.Env, "CARDINAL_SHARD_ID=game-2") {
 		t.Fatalf("expected CARDINAL_SHARD_ID to use instance ID, got %#v", svc.Env)
 	}
+	// Every instance of a pool keeps a journal of its own, where the env says it is.
+	if !slices.Equal(svc.Binds, []string{"world-game-2-shard-journal:/journal"}) {
+		t.Fatalf("expected the instance's journal volume at /journal, got %#v", svc.Binds)
+	}
+
+	if !slices.Contains(svc.Env, "CARDINAL_JOURNAL_DIR=/journal") {
+		t.Fatalf("expected CARDINAL_JOURNAL_DIR to be the volume's mount point, got %#v", svc.Env)
+	}
 	// Cardinal shards build from source through the shared applySourceBuild;
 	// lock the build fields so the byte-identity refactor stays honest.
 	if svc.BuildTarget != "runtime" {
@@ -259,6 +267,8 @@ func TestBuildCardinalEnvContract(t *testing.T) {
 		"CARDINAL_PROJECT":               "rampage",
 		"LOG_LEVEL":                      "info",
 		"CARDINAL_SNAPSHOT_STORAGE_TYPE": "JETSTREAM",
+		"CARDINAL_LISTEN":                ":8080",
+		"CARDINAL_JOURNAL_DIR":           "/journal",
 		"CARDINAL_AUTH_MODE":             "DEV",
 		"NATS_URL":                       "nats://rampage-nats:4222",
 		"DB_DSN":                         "postgres://postgres:postgres@rampage-db:5432/rampage?sslmode=disable",

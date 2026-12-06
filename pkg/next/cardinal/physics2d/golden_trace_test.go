@@ -33,8 +33,10 @@ package physics2d_test
 // The scenes are the ones the old plugin's golden test ran, field for field. Its fixtures were
 // JSON of sampled positions recorded from the C build of Box2D in float32; the module computes in
 // float64 and converts angles exactly, so none of their bits can be expected here. What is kept
-// of them is where every body ended up: goldenScene.oldFinal, compared to goldenOldDelta. One
-// scene has none, for the reason given there.
+// of them here is where every body ended up: goldenScene.oldFinal, compared to goldenOldDelta.
+// One scene has none, for the reason given there. The fixtures themselves are in testdata/cbox2d,
+// and golden_cbox2d_test.go compares the scenes with all of them, tick by tick, to the plugin's
+// tolerance: every sampled pose and velocity, every contact event and every query.
 
 import (
 	"os"

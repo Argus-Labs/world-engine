@@ -10,7 +10,7 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
-	"github.com/argus-labs/world-engine/pkg/template/next-basic/shards/game/game"
+	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
 
 	"github.com/argus-labs/world-engine/cli/internal/shardv2"
 )

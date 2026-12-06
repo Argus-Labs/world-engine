@@ -34,13 +34,13 @@ const progressEvery = 1000
 // replay could not be run (the shard does not build, the journal cannot be opened, it is in use
 // by a serving shard).
 type Cmd struct {
-	Shard   string `arg:"" optional:"" help:"The shard to replay: its ID in world.toml, or the Go package of its main (./shards/game). Default: the project's only shard."`
-	Journal string `                   help:"The journal directory to replay. It must not be in use by a serving shard."                                                   required:"" type:"path" placeholder:"DIR"`
-	From    uint64 `                   help:"The first tick to replay (default: the oldest the journal can replay)"                                                                                placeholder:"TICK"`
-	To      uint64 `                   help:"The last tick to replay (default: the journal's last)"                                                                                                placeholder:"TICK"`
+	Shard   string `arg:"" optional:"" help:"The shard to replay: its ID in world.toml, which builds it under the project, shard ID and tick rate 'world start' serves it with, or the Go package of its main (./shards/game), which builds it as 'go run' does. Default: the project's only shard."`
+	Journal string `                   help:"The journal directory to replay. It must not be in use by a serving shard."                                                                                                                                                                             required:"" type:"path" placeholder:"DIR"`
+	From    uint64 `                   help:"The first tick to replay (default: the oldest the journal can replay)"                                                                                                                                                                                                          placeholder:"TICK"`
+	To      uint64 `                   help:"The last tick to replay (default: the journal's last)"                                                                                                                                                                                                                          placeholder:"TICK"`
 	Digests bool   `                   help:"Print the state digest after every tick"`
-	JSON    bool   `                   help:"Print the result as JSON instead of the progress and the report"                                                                                                         name:"json"`
-	Dir     string `                   help:"The project directory (default: the current one)"                                                                                         type:"path" placeholder:"DIR"              short:"C"`
+	JSON    bool   `                   help:"Print the result as JSON instead of the progress and the report"                                                                                                                                                                                                                                   name:"json"`
+	Dir     string `                   help:"The project directory (default: the current one)"                                                                                                                                                                                                                   type:"path" placeholder:"DIR"              short:"C"`
 
 	// run runs one mode of the shard binary. Tests replace it.
 	run shardbin.Runner

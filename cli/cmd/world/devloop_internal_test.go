@@ -62,20 +62,20 @@ const (
 	attacked, corrupted = "default-3", "default-4"
 )
 
-// TestDevLoopOnAScaffoldedNextBasicProject walks the developer's loop on a project scaffolded
-// from the next-basic template: scaffold, `world gen --check`, `world vet`, `world schedule`,
+// TestDevLoopOnAScaffoldedBasicProject walks the developer's loop on a project scaffolded
+// from the basic template: scaffold, `world gen --check`, `world vet`, `world schedule`,
 // run the shard with a file journal, drive it with `world debug` and a command, stop it,
 // `world replay` its journal, and then again after one logged input was changed.
 //
 // It needs no network and no service: the project's go.mod replaces World Engine with this
 // repository, the Go modules come from the module cache that built this test, and the shard
 // listens on 127.0.0.1:0.
-func TestDevLoopOnAScaffoldedNextBasicProject(t *testing.T) {
+func TestDevLoopOnAScaffoldedBasicProject(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the test stops the shard with SIGTERM")
 	}
 
-	p := scaffoldNextBasic(t)
+	p := scaffoldBasic(t)
 
 	// --- world gen --check: the scaffolded lock and codecs are current, and a changed type is drift.
 	out, status := p.world(t, "gen", "--check", "./shards/game/...")
@@ -163,6 +163,92 @@ func TestDevLoopOnAScaffoldedNextBasicProject(t *testing.T) {
 		broken.Divergence.Tick, broken.Ticks, broken.Divergence.Want, broken.Divergence.Got)
 }
 
+// TestDevLoopOnAScaffoldedMultiShardProject scaffolds the multi-shard template and checks what
+// a project with two shards adds to the loop: the generated files of both shards are current
+// under the project's module name, `world vet` is clean, a shard must be named and each has its
+// schedule, the project's own tests pass, and a journal replays under the names `world start`
+// serves a shard with.
+//
+// The project is called "arena". The name sorts before the engine's import path, and a generated
+// file imports both and is compared byte for byte by `world gen --check`. It is also the name of
+// a package of Go's standard library, which a package at the root of the project would clash
+// with.
+func TestDevLoopOnAScaffoldedMultiShardProject(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the test stops the shard with SIGTERM")
+	}
+
+	p := scaffold(t, "demo", "arena")
+
+	assert.Contains(t, readFile(t, filepath.Join(p.dir, "shards", "game", "game", "wire.gen.go")), `"arena/pkg/bridge"`)
+
+	// --- world gen --check: each shard's lock and codecs are current.
+	for _, shard := range []string{"game", "chat"} {
+		out, status := p.world(t, "gen", "--check", "./shards/"+shard+"/...")
+		require.Equal(t, 0, status, "world gen --check on the %s shard of the fresh project:\n%s", shard, out)
+		assert.Contains(t, out, "3 generated files are up to date")
+	}
+
+	// --- world vet: both shards, and the packages they share.
+	var vetted vet.Report
+
+	out, status := p.world(t, "vet", "--enforce", "--json")
+	require.Equal(t, 0, status, "world vet --enforce:\n%s", out)
+	decodeOnly(t, out, &vetted)
+	assert.Contains(t, vetted.Packages, "arena/shards/game/game")
+	assert.Contains(t, vetted.Packages, "arena/shards/chat/chat")
+	assert.Zero(t, vetted.Total, "findings: %v", vetted.Findings)
+
+	// --- world schedule: with two shards one must be named, and each shard takes the other's
+	// messages in a system of its own.
+	out, status = p.world(t, "schedule", "--json")
+	require.Equal(t, 2, status, "world schedule with no shard named:\n%s", out)
+
+	for shard, system := range map[string]string{"game": "game.HearChatSystem", "chat": "chat.HearGameSystem"} {
+		var sched schedule.Schedule
+
+		out, status = p.world(t, "schedule", shard, "--json")
+		require.Equal(t, 0, status, "world schedule %s --json:\n%s", shard, out)
+		decodeOnly(t, out, &sched)
+		assert.Contains(t, systemNames(sched.Systems), system)
+	}
+
+	// --- The project's own tests, which run both shards as hosts with a NATS server in the
+	// test's process.
+	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)
+	defer cancel()
+
+	tests := exec.CommandContext(ctx, "go", "test", "-count", "1", "./...") // #nosec G204 -- fixed arguments
+	tests.Dir, tests.Env = p.dir, p.env
+
+	tested, err := tests.CombinedOutput()
+	require.NoError(t, err, "go test ./... in the project:\n%s", tested)
+
+	// --- The game shard runs under the names `world start` gives it, with no broker to reach.
+	journal := filepath.Join(t.TempDir(), "journal")
+
+	shard := p.startShard(ctx, t, "./shards/game",
+		"CARDINAL_PROJECT=arena", "CARDINAL_SHARD_ID=game", "NATS_URL=nats://127.0.0.1:1",
+		"CARDINAL_JOURNAL_DIR="+journal, "CARDINAL_DEBUG=true")
+	last := waitForTick(ctx, t, shardv2.New(shard.url), 100)
+	shard.stop(ctx, t)
+
+	// --- world replay: by the shard's ID the binary is built under world.toml's project, as it
+	// was served, and the journal reproduces.
+	var clean replay.Result
+
+	out, status = p.world(t, "replay", "game", "--journal", journal, "--json")
+	require.Equal(t, 0, status, "world replay game:\n%s", out)
+	decodeOnly(t, out, &clean)
+	require.False(t, clean.Diverged, "the replay diverged: %+v", clean.Divergence)
+	assert.GreaterOrEqual(t, clean.To, last)
+
+	// By its package the binary is built as `go run` builds it by hand, under another project:
+	// another configuration than the journal's, which is not replayed.
+	out, status = p.world(t, "replay", "./shards/game", "--journal", journal, "--json")
+	require.Equal(t, 2, status, "world replay ./shards/game of a journal world.toml's project wrote:\n%s", out)
+}
+
 // -------------------------------------------------------------------------------------------------
 // The project
 // -------------------------------------------------------------------------------------------------
@@ -176,17 +262,31 @@ type devProject struct {
 	env []string
 }
 
-// scaffoldNextBasic scaffolds the next-basic template the way `world create` does: it clones
-// the template out of a repository at a release tag and instantiates it. The repository is a
-// local one that holds this checkout's copy of the template where World Engine's holds it, so
-// nothing is fetched. The project's go.mod then replaces World Engine with this checkout.
-func scaffoldNextBasic(t *testing.T) *devProject {
+// scaffoldBasic scaffolds the basic template into a project called "mygame".
+func scaffoldBasic(t *testing.T) *devProject {
+	t.Helper()
+
+	p := scaffold(t, "basic", "mygame")
+
+	for _, generated := range []string{"cardinal.lock", "wire.gen.go", "game.proto"} {
+		assert.FileExists(t, filepath.Join(p.dir, "shards", "game", "game", generated))
+	}
+
+	return p
+}
+
+// scaffold scaffolds a template, named as `world setup --template` names it, into a project
+// directory of the given name, the way `world create` does: it clones the template out of a
+// repository at a release tag and instantiates it. The repository is a local one that holds
+// this checkout's copy of the template where World Engine's holds it, so nothing is fetched.
+// The project's go.mod then replaces World Engine with this checkout.
+func scaffold(t *testing.T, template, project string) *devProject {
 	t.Helper()
 
 	engine, err := filepath.Abs(shardtest.RepoRoot(t))
 	require.NoError(t, err)
 
-	tmpl, err := worldscaffold.GetTemplateByName("next-basic")
+	tmpl, err := worldscaffold.GetTemplateByName(template)
 	require.NoError(t, err)
 
 	subdir := filepath.FromSlash(tmpl.Subdir)
@@ -210,23 +310,19 @@ func scaffoldNextBasic(t *testing.T) *devProject {
 	_, err = repo.CreateTag(devLoopRelease, head, nil)
 	require.NoError(t, err)
 
-	dir := filepath.Join(t.TempDir(), "mygame")
+	dir := filepath.Join(t.TempDir(), project)
 	require.NoError(t, worldscaffold.InstantiateTemplate(t.Context(), source, devLoopRelease, dir, tmpl.Subdir))
 
 	// What instantiation promises: a module named after the directory that requires World Engine
 	// at the release and pins its CLI, the template's imports rewritten to it, and the project's
 	// name in world.toml.
 	goMod := readFile(t, filepath.Join(dir, "go.mod"))
-	assert.Contains(t, goMod, "module mygame\n")
+	assert.Contains(t, goMod, "module "+project+"\n")
 	assert.Contains(t, goMod, "require github.com/argus-labs/world-engine "+devLoopRelease+"\n")
 	assert.Contains(t, goMod, "tool github.com/argus-labs/world-engine/cli/cmd/world\n")
-	assert.Contains(t, readFile(t, filepath.Join(dir, "shards", "game", "main.go")), `"mygame/shards/game/game"`)
-	assert.Contains(t, readFile(t, filepath.Join(dir, "world.toml")), `project = "mygame"`)
+	assert.Contains(t, readFile(t, filepath.Join(dir, "shards", "game", "main.go")), `"`+project+`/shards/game/game"`)
+	assert.Contains(t, readFile(t, filepath.Join(dir, "world.toml")), `project = "`+project+`"`)
 	assert.Empty(t, filesMentioning(t, dir, "pkg/template/"), "imports of the template were left behind")
-
-	for _, generated := range []string{"cardinal.lock", "wire.gen.go", "game.proto"} {
-		assert.FileExists(t, filepath.Join(dir, "shards", "game", "game", generated))
-	}
 
 	// World Engine is this checkout, and its go.sum already holds the checksum of every module
 	// the project can need. The project's go.mod gets World Engine's requirements, which is what
@@ -350,49 +446,8 @@ func (p *devProject) runShard(t *testing.T, dir string) (uint64, uint64) {
 	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)
 	defer cancel()
 
-	shardBin := filepath.Join(t.TempDir(), "game-shard")
-
-	build := exec.CommandContext(ctx, "go", "build", "-o", shardBin, "./shards/game") // #nosec G204 -- fixed arguments
-	build.Dir, build.Env = p.dir, p.env
-
-	built, err := build.CombinedOutput()
-	require.NoError(t, err, "go build ./shards/game in the project:\n%s", built)
-
-	output := &shardOutput{serving: make(chan string, 1)}
-
-	shard := exec.Command(shardBin) // #nosec G204 -- the binary built above
-	shard.Dir = p.dir
-	shard.Env = p.envWith("CARDINAL_LISTEN=127.0.0.1:0", "CARDINAL_JOURNAL_DIR="+dir, "CARDINAL_DEBUG=true")
-	shard.Stdout, shard.Stderr = output, output
-
-	require.NoError(t, shard.Start())
-
-	exited := make(chan error, 1)
-
-	go func() { exited <- shard.Wait() }()
-
-	stopped := false
-
-	t.Cleanup(func() {
-		if !stopped {
-			_ = shard.Process.Kill()
-
-			<-exited
-		}
-	})
-
-	var url string
-
-	select {
-	case address := <-output.serving:
-		url = "http://" + address
-	case err := <-exited:
-		stopped = true
-
-		require.FailNowf(t, "the shard exited before it served", "%v\n%s", err, output.String())
-	case <-ctx.Done():
-		require.FailNowf(t, "the shard did not say that it serves", "%s", output.String())
-	}
+	shard := p.startShard(ctx, t, "./shards/game", "CARDINAL_JOURNAL_DIR="+dir, "CARDINAL_DEBUG=true")
+	url := shard.url
 
 	client := shardv2.New(url)
 
@@ -432,21 +487,89 @@ func (p *devProject) runShard(t *testing.T, dir string) (uint64, uint64) {
 
 	last := waitForTick(ctx, t, client, reply.Tick+200)
 
-	// A clean stop: the shard syncs its journal, takes a last snapshot and frees the directory.
-	require.NoError(t, shard.Process.Signal(syscall.SIGTERM))
-
-	select {
-	case err := <-exited:
-		stopped = true
-
-		require.NoError(t, err, "the shard did not stop cleanly:\n%s", output.String())
-	case <-ctx.Done():
-		require.FailNowf(t, "the shard did not stop", "%s", output.String())
-	}
-
-	assert.Contains(t, output.String(), "the shard stopped cleanly")
+	shard.stop(ctx, t)
 
 	return reply.Tick, last
+}
+
+// shardProcess is a shard binary of the project, serving.
+type shardProcess struct {
+	// url is the base URL of the shard's services.
+	url string
+
+	cmd     *exec.Cmd
+	output  *shardOutput
+	exited  chan error
+	stopped bool
+}
+
+// startShard builds a shard of the project, runs the binary on 127.0.0.1:0 with more variables
+// in its environment, and returns when the shard says that it serves. The test's end kills a
+// shard that was not stopped.
+func (p *devProject) startShard(ctx context.Context, t *testing.T, pkg string, env ...string) *shardProcess {
+	t.Helper()
+
+	shardBin := filepath.Join(t.TempDir(), "shard")
+
+	build := exec.CommandContext(ctx, "go", "build", "-o", shardBin, pkg) // #nosec G204 -- a package of the project
+	build.Dir, build.Env = p.dir, p.env
+
+	built, err := build.CombinedOutput()
+	require.NoError(t, err, "go build %s in the project:\n%s", pkg, built)
+
+	s := &shardProcess{
+		cmd:    exec.Command(shardBin), // #nosec G204 -- the binary built above
+		output: &shardOutput{serving: make(chan string, 1)},
+		exited: make(chan error, 1),
+	}
+
+	s.cmd.Dir = p.dir
+	s.cmd.Env = p.envWith(append([]string{"CARDINAL_LISTEN=127.0.0.1:0"}, env...)...)
+	s.cmd.Stdout, s.cmd.Stderr = s.output, s.output
+
+	require.NoError(t, s.cmd.Start())
+
+	go func() { s.exited <- s.cmd.Wait() }()
+
+	t.Cleanup(func() {
+		if !s.stopped {
+			_ = s.cmd.Process.Kill()
+
+			<-s.exited
+		}
+	})
+
+	select {
+	case address := <-s.output.serving:
+		s.url = "http://" + address
+	case err := <-s.exited:
+		s.stopped = true
+
+		require.FailNowf(t, "the shard exited before it served", "%v\n%s", err, s.output.String())
+	case <-ctx.Done():
+		require.FailNowf(t, "the shard did not say that it serves", "%s", s.output.String())
+	}
+
+	return s
+}
+
+// stop stops the shard cleanly: it syncs its journal, takes a last snapshot and frees the
+// journal directory.
+func (s *shardProcess) stop(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	require.NoError(t, s.cmd.Process.Signal(syscall.SIGTERM))
+
+	select {
+	case err := <-s.exited:
+		s.stopped = true
+
+		require.NoError(t, err, "the shard did not stop cleanly:\n%s", s.output.String())
+	case <-ctx.Done():
+		require.FailNowf(t, "the shard did not stop", "%s", s.output.String())
+	}
+
+	assert.Contains(t, s.output.String(), "the shard stopped cleanly")
 }
 
 // waitForTick waits until the shard has committed the tick, and returns the tick it is at.

@@ -24,8 +24,8 @@ const (
 	seededFile = "testdata/seeded/seeded.go"
 	// brokenPkg does not type-check.
 	brokenPkg = "./testdata/broken"
-	// templatePkgs is the game the `next-basic` template ships.
-	templatePkgs = "../../../pkg/template/next-basic/..."
+	// templatePkgs is the game the `basic` template ships.
+	templatePkgs = "../../../pkg/template/basic/..."
 )
 
 // seededRules are the rules the fixture breaks once each, with the comment that marks the line
@@ -201,7 +201,7 @@ func TestVetExitCodes(t *testing.T) {
 	})
 }
 
-// TestVetIsCleanOnTheTemplate: the game `world create` scaffolds from the next-basic template
+// TestVetIsCleanOnTheTemplate: the game `world create` scaffolds from the basic template
 // passes every rule, the assembly scan included, in the mode that fails on a finding. Not
 // parallel: the assembly scan compiles the packages for two targets.
 func TestVetIsCleanOnTheTemplate(t *testing.T) {
@@ -218,7 +218,7 @@ func TestVetIsCleanOnTheTemplate(t *testing.T) {
 func TestVetDefaultsToEveryPackageOfTheDirectory(t *testing.T) {
 	t.Parallel()
 
-	out, err := vet(t, Cmd{Dir: filepath.FromSlash("../../../pkg/template/next-basic"), NoScan: true, JSON: true})
+	out, err := vet(t, Cmd{Dir: filepath.FromSlash("../../../pkg/template/basic"), NoScan: true, JSON: true})
 	require.NoError(t, err)
 
 	var report Report
