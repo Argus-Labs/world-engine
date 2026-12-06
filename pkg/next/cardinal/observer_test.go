@@ -410,9 +410,7 @@ func (c *obsCounter) TickEnd(cardinal.TickNum, cardinal.TickOutcome) {}
 // tick still allocates nothing with one attached. TestSteadyStateTickDoesNotAllocate is the same
 // tick with no observer.
 func TestObservedTickDoesNotAllocate(t *testing.T) {
-	if raceEnabled {
-		t.Skip("the race detector changes what escapes to the heap")
-	}
+	skipWhenInstrumented(t)
 
 	counter := &obsCounter{}
 	shard, in := allocShardWith(t, cardinal.ShardOptions{Observer: counter})
