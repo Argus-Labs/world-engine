@@ -8,6 +8,7 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
 	physics "github.com/argus-labs/world-engine/pkg/next/cardinal/physics2d"
+	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
 )
 
 // Benchmarks of what a snapshot costs a shard that runs physics.
@@ -18,8 +19,9 @@ import (
 // world on the ticks a recovery would start from. So a snapshot costs physics two things the
 // plugin's did not: the copy is taken outside the tick, and the tick after it rebuilds the world.
 //
-// There is no snapshot encoder at this commit. Checkpoint, the shard's in-memory copy of its
-// whole state, stands in for one: it reads every row once and copies it.
+// In BenchmarkSnapshotTick, Checkpoint, the shard's in-memory copy of its whole state, stands in
+// for the encoder: it reads every row once and copies it. BenchmarkSnapshotEncode times the
+// encoder a host uses, wire.AppendState, on its own.
 
 // snapshotBenchWarmupTicks is how far the scene is driven before anything is measured. The
 // bodies are at rest from the start and asleep half a second in.
@@ -99,6 +101,33 @@ func BenchmarkCheckpoint(b *testing.B) {
 
 		s.report(false)
 		b.ReportMetric(float64(size), "state-bytes")
+	})
+}
+
+// BenchmarkSnapshotEncode is the encoding of a snapshot alone, on the scenes of the matrix: one
+// operation is one wire.AppendState of the shard's state into a buffer that is reused, which is
+// how a host that keeps a journal writes a snapshot. The plugin's BenchmarkSnapshotTick timed
+// its encoder inside the tick; here the host encodes between two ticks, so the cost of a tick that
+// is snapshotted is a tick of BenchmarkSnapshotTick with this in place of the Checkpoint.
+// "snapshot-bytes" is the size of the encoding, to set against "state-bytes" of
+// BenchmarkCheckpoint.
+func BenchmarkSnapshotEncode(b *testing.B) {
+	benchMatrix(b, func(b *testing.B, s *benchShard) {
+		catalog := stateCatalog(b, s.shard)
+
+		var buf []byte
+
+		for b.Loop() {
+			var err error
+
+			buf, err = wire.AppendState(buf[:0], catalog, s.shard.View())
+			if err != nil {
+				b.Fatal(err)
+			}
+		}
+
+		s.report(false)
+		b.ReportMetric(float64(len(buf)), "snapshot-bytes")
 	})
 }
 

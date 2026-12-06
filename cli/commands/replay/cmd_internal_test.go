@@ -572,7 +572,7 @@ func TestReplayJSON(t *testing.T) {
 }
 
 // TestReplayOfAJournalAnotherBuildWrote runs the real thing on what the review's cli-replay.log
-// shows: a journal that another build of the shard wrote. A shard of the next-basic template runs
+// shows: a journal that another build of the shard wrote. A shard of the basic template runs
 // in this test's process and writes a journal, and `world replay` replays it on the template's
 // own binary, built and run by the go command. Every tick reproduces and none is verified: this
 // process is another build, whose outcomes that binary does not check. The replay says so, not

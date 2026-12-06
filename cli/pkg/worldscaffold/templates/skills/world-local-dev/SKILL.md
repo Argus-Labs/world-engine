@@ -1,27 +1,50 @@
 ---
 name: world-local-dev
-description: Run, reload, inspect and reset this World Engine game on the developer's Docker with the `world` CLI. Use for "start the game", "my shard won't come up", "show me the logs", "reset the world state", "stop everything".
+description: Run, check and debug this World Engine game with the `world` CLI. Use for "start the game", "regenerate cardinal.lock", "world gen says out of date", "my shard won't come up", "show me the logs", "replay the journal", "reset the world state", "stop everything".
 ---
 
 # World Engine local development
 
-`world` runs the game as Docker containers: one network per project, one NATS and one
-Postgres per project, and one container per shard instance. A reverse proxy inside the
-`world start` process serves every shard on `localhost:8080`. Nothing runs outside Docker
-and that process.
+- Prefer the project's pinned CLI: run `go tool world …` in the project directory. It falls back
+  to `world` if the project does not declare the tool.
+- A shard is a Go program under `shards/<shard>/`: `main.go` hands the game's modules to
+  `host.Main`. The game itself (components, commands, events, systems) is the **game package**
+  below it, the directory that holds `cardinal.lock`: `shards/game/game` for the shard `game`.
+- `world start` runs the game as Docker containers: one network, one NATS and one Postgres per
+  project, and one container per shard instance. A reverse proxy inside the `world start`
+  process serves every shard on `localhost:8080`.
 
-Prefer the project's pinned CLI: run `go tool world …` in the project directory (falls back to
-`world` if the project does not declare the tool).
+## After changing game code
 
-## Commands
+Run these in the project directory. None of them needs Docker.
+
+| After | Run | Done when |
+|---|---|---|
+| Adding or changing a component, command, event, or any other type a module registers | `world gen <game package>`, e.g. `world gen ./shards/game/game` | It rewrites `cardinal.lock`, `wire.gen.go` and `<package>.proto` in the game package. `world gen --check <game package>` then exits 0 |
+| Any change to simulation code | `world vet --enforce` | Exit 0 with no findings. A finding names a determinism rule the code breaks |
+| Any change | `go test ./...` | All tests pass |
+| Adding, removing or reordering systems | `world schedule [shard]` | The stages list the systems in the order you intend |
+
+- **Generated files:** never edit `cardinal.lock`, `wire.gen.go` or the `.proto` file by hand.
+  Commit all three with the change that caused them.
+- **A breaking change:** `world gen` refuses a change that breaks the wire protocol (a removed or
+  retyped field, a removed type). For a rename, pass `--rename FROM=TO`. Otherwise ask the user
+  before passing `--allow-breaking`: it raises the protocol epoch, and clients generated before
+  it are refused.
+- **Several shards:** name the shard in `world schedule` and `world replay`. A type that two
+  shards exchange is in both locks: run `world gen` for each shard.
+
+## Run it
 
 | Goal | Command | Notes |
 |---|---|---|
 | Check prerequisites | `world doctor` | Git, Go, Docker daemon |
 | Build and run everything | `world start` | Starts NATS + Postgres, builds `<project>-<shard>-shard` images, one container per `[[shards]]` instance, then opens the log picker. **Stays attached: Ctrl+C stops every container (data kept)** |
-| Rebuild and roll shards | `world reload [instance…]` | Rebuilds the image and recreates the containers; state kept. Instances are `gameplay`, `gameplay-2`, …. Fails if a shard does not come back up, so a non-zero exit means check its logs |
-| Rebuild from a clean world | `world reload --purge [instance…]` | Removes the pool's containers, wipes the named instances' JetStream state, recreates on the new image |
+| Rebuild and roll shards | `world reload [instance…]` | Rebuilds the image and recreates the containers; state kept. Instances are `game`, `game-2`, …. Fails if a shard does not come back up, so a non-zero exit means check its logs |
+| Rebuild from a clean world | `world reload --purge [instance…]` | Removes the pool's containers, wipes the named instances' journals, recreates on the new image. The shards start again from tick 0 |
 | Logs | `world logs` | Picker over shards, NATS, project DB, `[[services]]` |
+| Pause, step, resume | `world debug pause`, `world debug step --ticks N`, `world debug resume` | Every shard of `world.toml`, or `--shards game,game-2`. For a shard outside `world start`, pass `--url` |
+| Reset a shard to tick 0 | `world debug reset` | Works only when the game's modules include `host.DebugModule()` (add it in `Modules()`, then `world gen`). Otherwise use `world reload --purge` |
 | Stop, keep data | `world stop` | Stops all containers; volumes stay |
 | Delete the world | `world purge` | Removes containers, volumes and the network. `--image` also prunes the built images |
 
@@ -30,22 +53,59 @@ Everything is also visible with plain Docker: `docker ps -a --filter label=world
 `docker network inspect world-<project>` (the network is prefixed; a bare `host`/`bridge`/`none`
 project name would otherwise be a Docker built-in).
 
+### One shard without Docker
+
+```sh
+CARDINAL_LISTEN=127.0.0.1:5000 CARDINAL_JOURNAL_DIR="$(mktemp -d)" CARDINAL_DEBUG=true go run ./shards/<shard>
+```
+
+- The shard logs `the shard is serving` with its address. Ctrl+C stops it cleanly.
+- Without `CARDINAL_JOURNAL_DIR` the journal goes to `./journal`: keep it out of version control.
+- Drive it with `world debug pause --url http://127.0.0.1:5000` and the other debug commands.
+- A game with several shards needs the project's NATS to deliver messages between them. Without
+  it each shard still serves its players and keeps what it posts until NATS is there.
+
 ## Where things are
 
-- Shard API: `http://localhost:8080/<project>/<instance>` (the edge proxy in
-  `world start`). Instances are `<shard>`, `<shard>-2`, … for `pool_size > 1`. The same path
-  works against a hosted environment.
+- Shard API: `http://localhost:8080/<project>/<instance>` (the edge proxy in `world start`).
+  Instances are `<shard>`, `<shard>-2`, … for `pool_size > 1`. The same path works against a
+  hosted environment.
 - Each shard is also on `127.0.0.1:8081`, `8082`, … in `world.toml` order (direct, no proxy).
+- Shard state: each instance keeps a journal (a log of every tick's inputs, and snapshots) in the
+  Docker volume `<project>-<instance>-shard-journal`, mounted at `/journal`. A shard that
+  restarts continues from it.
 - NATS: `nats://127.0.0.1:4222`. Project DB: `localhost:5432`, user/password `postgres`,
   database `<project>`. Created for every project unless a `[[services]]` entry sets
   `config_db = true` and brings its own.
 - The DebugService (pause, step, reset, state) is on the shard URL; `world debug` and the MCP
-  tools use it.
+  tools use it. `world start` enables it; `world start --no-debug` leaves it off.
+
+## Replay a journal
+
+`world replay <shard> --journal DIR` runs every logged tick again on the shard's own code and
+compares each tick's state digest with the logged one.
+
+- **Exit status:** 0 every tick reproduced; 1 a tick diverged (the report names the first); 2 the
+  replay could not run.
+- **A divergence** means the code no longer does what it did when the journal was written, or a
+  system is not deterministic. Run `world vet --enforce` first.
+- **The journal must not be in use.** Stop the shard before replaying.
+- **A journal from `world start`** is in the instance's volume. Stop the world, copy it out, and
+  replay by the shard's ID, which builds the shard under the names `world start` gave it:
+
+  ```sh
+  world stop
+  docker cp <project>-<instance>-shard:/journal ./journal-copy
+  world replay <shard> --journal ./journal-copy
+  ```
+
+- **A journal from `go run`** replays by the shard's package: `world replay ./shards/<shard> --journal DIR`.
+  Pass the same `CARDINAL_*` variables the run had.
 
 ## Signing in
 
 Shards authenticate players the way `world.toml` says. Without an `[auth]` section
-they run dev auth: the dev identity header names the player, so no auth service is
+they run dev auth: the `X-Player-Id` header names the player, so no auth service is
 involved and each identity is its own player.
 
 ```toml
@@ -67,19 +127,23 @@ makes the MCP tools send it, and only ever to a shard on this machine. `world de
   its own terminal while testing; use `world logs` and `world reload` from another one.
 - Do not `docker run` or `docker rm` shard containers by hand next to a running `world start`;
   change `world.toml` and run `world reload`.
-- `world purge` deletes player and world state for this project. Ask before running it unless
-  the user said "reset" or "start over".
+- `world purge` and `world reload --purge` delete player and world state. Ask before running
+  either unless the user said "reset" or "start over".
 - Ports 8080, 4222 and 5432 are per machine, so one project runs at a time.
 
 ## When something fails
 
 | Message | Cause | Do |
 |---|---|---|
+| `the shard's types do not match cardinal.lock` at startup, or `out of date` from `world gen --check` | A registered type changed and the generated files did not | `world gen <game package>`, commit the result, `world reload` |
+| `world gen` stops on a breaking change | A field or type was removed or retyped | See "A breaking change" above |
+| `a reset needs host.DebugModule()` from `world debug reset` | The game's modules do not include the debug module | Add `host.DebugModule()` to the modules and run `world gen`, or use `world reload --purge` |
+| `journal: written by another build` from `world replay` | The shard was built under another configuration than the journal's | Replay a `world start` journal by shard ID and a `go run` journal by package, with the variables the run had |
 | `edge cannot listen on 127.0.0.1:8080` | Another process owns the port (an old `world start`, another proxy, or the k3d cluster an older CLI left behind) | `lsof -i :8080`; stop the other listener. For k3d: `k3d cluster delete world-engine` |
 | `port is already allocated` on 4222 / 5432 | A local NATS or Postgres, another project's containers, or an old k3d cluster | `lsof -i :<the port in the message>`; stop it, `world stop` the other project, or `k3d cluster delete world-engine` |
 | `the shard list in world.toml changed since world start` from `world reload` | An instance was added or moved; the proxy in `world start` routes from the list it started with | Stop and start the world again (Ctrl+C in the `world start` terminal, then `world start`) |
 | `timeout waiting for <project>-nats` / `-db to become ready` | Container started but never healthy | `docker logs` the container the message names, not the other one; if its volume is corrupt, `world purge` — ask first, it wipes all state |
-| Shard container `exited` right after start | Game code panics, or DB unreachable | `world logs` → the shard; `DB_DSN` host is `<project>-db`, or the `config_db` service's container if `world.toml` declares one |
+| Shard container `exited` right after start | Game code panics, the lock is stale, or the journal cannot be read | `world logs` → the shard, and act on the message. A journal the new code cannot continue from needs `world reload --purge <instance>` — ask first, it wipes that instance's state |
 | An auth-header error from a client | The world runs dev auth and the client sent an Argus token | Send the dev header, or set `[auth] mode = "argus"` in `world.toml` |
 | `failed to fetch JWKS` on startup | `[auth].url` is wrong or unreachable from the container | `curl <url>/auth/jwks`; it must answer 200 |
 | `build constraints exclude all Go files … cgo` | The shard needs cgo; `world start` builds with `CGO_ENABLED=0` | Not supported by `world start` yet |

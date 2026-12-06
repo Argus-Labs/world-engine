@@ -36,7 +36,14 @@ const (
 	defaultMode = "LEADER"
 	// snapshotStorageType is JETSTREAM so state survives a container restart and reload --purge has
 	// a bucket to wipe; the chart defaults to NOP and hosted values choose per environment.
+	// Only a shard of the first Cardinal (world-engine up to v0.18) reads it.
 	snapshotStorageType = "JETSTREAM"
+
+	// shardJournalDir is where a shard on the Cardinal host keeps its journal inside the
+	// container. It is a named volume per instance (ShardJournalVolumeName), so the state
+	// survives the container being recreated and reload --purge has a volume to wipe.
+	// A shard of the first Cardinal leaves it empty.
+	shardJournalDir = "/journal"
 )
 
 // CardinalShards returns one Service per pool-expanded instance, host port ShardHostPortBase+i.
@@ -94,6 +101,12 @@ func CardinalShardImageName(project, shardID string) string {
 	return fmt.Sprintf("%s-%s-shard", project, shardID)
 }
 
+// ShardJournalVolumeName is "<project>-<instance>-shard-journal", the named volume that holds
+// one instance's journal; reload --purge and purge remove it.
+func ShardJournalVolumeName(project, instanceID string) string {
+	return CardinalShardContainerName(project, instanceID) + "-journal"
+}
+
 // CardinalFromShard builds the container for one shard instance. RestartPolicy is
 // "no" so a crash stays visible in docker ps and world logs.
 func CardinalFromShard(cfg *Config, shard worldtoml.Shard, hostPort int) Service {
@@ -109,6 +122,7 @@ func CardinalFromShard(cfg *Config, shard worldtoml.Shard, hostPort int) Service
 		Labels:       labels,
 		PortBindings: network.PortMap{tcp: loopbackBinding(hostPort)},
 		NetworkMode:  container.NetworkMode(NetworkName(project)),
+		Binds:        []string{ShardJournalVolumeName(project, shard.InstanceID) + ":" + shardJournalDir},
 	}
 	applySourceBuild(&svc, shard.Path)
 
@@ -127,6 +141,12 @@ func applySourceBuild(out *Service, shardPath string) {
 // buildCardinalEnv is the local side of the chart contract: the same keys and values
 // the cardinal-shard chart renders for a local world, plus localLogFormat.
 // The chart lives in monorepo (infra/k8s/apps/cardinal-shard); keep the two in step.
+//
+// One environment serves both runtimes, and each ignores the other's keys. A shard on the
+// Cardinal host (host.Main) serves on CARDINAL_LISTEN, ":5000" unless told, and keeps its state
+// in CARDINAL_JOURNAL_DIR; it reads no CARDINAL_MODE and no CARDINAL_SNAPSHOT_STORAGE_TYPE. A
+// shard of the first Cardinal (world-engine up to v0.18) always serves on CardinalPort and
+// snapshots to JetStream. The chart does not render the host's two keys yet.
 func buildCardinalEnv(cfg *Config, shard worldtoml.Shard) []string {
 	logLevel := shard.LogLevel
 	if logLevel == "" {
@@ -138,6 +158,8 @@ func buildCardinalEnv(cfg *Config, shard worldtoml.Shard) []string {
 		"CARDINAL_PROJECT=" + cfg.WorldToml.Project,
 		"LOG_LEVEL=" + logLevel,
 		"CARDINAL_SNAPSHOT_STORAGE_TYPE=" + snapshotStorageType,
+		"CARDINAL_LISTEN=:" + strconv.Itoa(CardinalPort),
+		"CARDINAL_JOURNAL_DIR=" + shardJournalDir,
 		"CARDINAL_AUTH_MODE=" + shardAuthModeEnv(cfg.WorldToml),
 		"NATS_URL=" + cfg.NATSURL,
 		DBDSNEnvVar + "=" + ShardDBDSN(cfg.WorldToml),

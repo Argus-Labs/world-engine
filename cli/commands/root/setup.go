@@ -8,7 +8,7 @@ import (
 
 type SetupCmd struct {
 	Directory string `arg:"" optional:"" type:"path" help:"The directory to create the project in (name must be lowercase letters, numbers, and hyphens)"`
-	Template  string `                               help:"Template to use (skips interactive selection). Options: basic, demo, bare, next-basic"         short:"t"`
+	Template  string `                               help:"Template to use (skips interactive selection). Options: basic, demo, bare"                     short:"t"`
 }
 
 func (c *SetupCmd) Run() error {

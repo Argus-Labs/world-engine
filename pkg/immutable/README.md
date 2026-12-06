@@ -9,42 +9,50 @@ Written for AI agents and people writing game code. The source of truth is the G
 
 ### When to use it
 
-A component may not hold a plain `[]T` (`RegisterComponent` panics). Use:
+A component may not hold a plain `[]T`, and neither may any other state or message type a module
+registers, such as a singleton, a command or an event: `cardinal.NewShard` fails with
+`cardinal.ErrNotValueClosed` and the path to the field. Use:
 
 - `[N]T` plus a count field, when the list has a small, known upper bound.
-- `immutable.Slice[T]`, when it has no bound you can defend. `cardinal.Slice[T]` is the same type.
+- `immutable.Slice[T]`, when it has no bound you can defend. `cardinal.List[T]` is the same type.
 
 ```go
 type Inventory struct {
-	Items immutable.Slice[Item] `json:"items"`
+	Items immutable.Slice[Item]
 }
 ```
 
-Elements must be values: numbers, strings, bools, structs of those, fixed arrays, `time.Time`,
-another `immutable.Slice`, or an `immutable.Map`. No pointers, interfaces, Go slices or Go maps.
+Elements must be values: integers, floats, strings, bools, fixed arrays, another `immutable.Slice`,
+an `immutable.Map`, or structs of those with every field exported. No pointers, interfaces, Go
+slices or Go maps, and no `time.Time`, which holds a pointer: store the tick, a `cardinal.TickNum`.
 
 ### The one rule: edit, then `Set`
 
-Edit a Slice the way you would a Go slice, then store the component with `Set`.
+Edit a Slice the way you would a Go slice, then store the component with `Set`. Here
+`s.Inventories` is the `cardinal.Write[Inventory]` handle of a system and `e` an entity.
 
 ```go
-inv := entity.Get[Inventory]()
+inv, _ := s.Inventories.Get(e)
 inv.Items.Append(item)
 inv.Items.Set(0, other)
-entity.Set(inv)
+s.Inventories.Set(e, inv)
 ```
 
 Why this is safe: a Slice never writes to storage once it holds it. An edit copies the small piece
 it changes and points at the copy, so every other holder of the old storage still sees the old
 contents. So:
 
-- An edit without `Set` never reaches the world, a snapshot or another system.
+- An edit without `Set` never reaches the table, a snapshot or another system.
 - An edit after `Set` never reaches what was stored.
 - `Get`, `Set` and plain assignment copy nothing.
 
-Events and commands are safe the same way: editing a payload after `SendTo`, `Broadcast`,
-`SendToShard` or `EmitSystemEvent` does not change what is sent, and no `SystemEvents` or `Commands`
-reader can change what another reader sees.
+`Mut` is the one way around `Set`: it returns a pointer to the row itself, or nil when the entity
+has none, so an edit through it, such as `s.Inventories.Mut(e).Items.Append(item)`, is stored as
+soon as it is made.
+
+What a system sends is safe the same way: editing a value after `Emit.Send`, `Send.Send`,
+`Push.Push` or `Post.To` does not change what was sent, and no `Recv` reader can change what
+another reader sees.
 
 ### API
 
@@ -78,8 +86,8 @@ use `slices.Collect(s.Values())`; `SliceOf(xs...)` copies its input, so later ch
 reach the Slice.
 
 Edits have pointer receivers, so they only work on something addressable: a variable or a struct
-field reached through a variable. `entity.Get[Inventory]().Items.Append(x)` does not compile; assign
-the component to a variable first.
+field reached through a variable. `s.Loot.Get().Items.Append(x)`, on a singleton handle, does not
+compile; assign the value to a variable first.
 
 ### Things to know
 
@@ -142,23 +150,25 @@ looping, use `DeleteFunc`; a hand-written loop doing this must run from the last
 | Wrong                                          | Right                                   |
 | ---------------------------------------------- | --------------------------------------- |
 | `c.Items = c.Items.Append(x)` (does not compile) | `c.Items.Append(x)`                   |
-| editing `c.Items` and never calling `Set`      | `entity.Set(c)` after editing           |
+| editing `c.Items` in a copy from `Get` and never calling `Set` | `Set(e, c)` after editing |
 | `c.Items.At(i).Qty++` (does not compile)       | read, change, `c.Items.Set(i, it)`      |
 | `Items []Item` in a component                  | `Items immutable.Slice[Item]`           |
 | `immutable.Slice[*Item]`                       | `immutable.Slice[Item]`                 |
-| `entity.Get[C]()` inside an inner loop         | `Get` once, edit, `Set` once            |
+| `Get(e)` inside an inner loop                  | `Get` once, edit, `Set` once            |
 | a queue of thousands: `Append`, then `Delete(0, 1)` | a head index; see [Costs](#costs)  |
 
 ### Full example
 
-One system that uses every Slice function. A comment marks each one.
+One system that uses most of Slice's functions (all but `UpdateFunc` and `Range`). A comment marks
+each one.
 
 ```go
 import (
 	"cmp"
+	"log/slog"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/immutable"
+	"github.com/argus-labs/world-engine/pkg/next/cardinal"
 )
 
 type Item struct {
@@ -167,41 +177,52 @@ type Item struct {
 }
 
 type Inventory struct {
-	Items  immutable.Slice[Item]   `json:"items"`
-	Recent immutable.Slice[string] `json:"recent"` // IDs picked up, newest last
+	Items  immutable.Slice[Item]
+	Recent immutable.Slice[string] // IDs picked up, newest last
 }
-
-func (Inventory) Name() string { return "inventory" }
 
 type Pickup struct{ Item Item }
 
-func (Pickup) Name() string { return "pickup" }
-
 type InventoryChanged struct {
-	IDs    immutable.Slice[string] `json:"ids"`    // biggest stack first
-	Sorted immutable.Slice[string] `json:"sorted"` // A to Z
-	Newest immutable.Slice[string] `json:"newest"` // newest pickup first
-	Total  int                     `json:"total"`
+	IDs    immutable.Slice[string] // biggest stack first
+	Sorted immutable.Slice[string] // A to Z
+	Newest immutable.Slice[string] // newest pickup first
+	Total  int
 }
-
-func (InventoryChanged) Name() string { return "inventory-changed" }
 
 // NewInventory starts every player with a map.
 func NewInventory() Inventory {
 	return Inventory{Items: immutable.SliceOf(Item{ID: "map", Qty: 1})} // SliceOf
 }
 
-type InventorySystem struct{}
+// InventoryModule registers the types and the system. Each is named after the module and itself:
+// "inventory.Pickup".
+func InventoryModule() cardinal.ModuleDef {
+	return cardinal.Module("inventory",
+		cardinal.Component[Inventory](),
+		cardinal.Command[Pickup](),
+		cardinal.Event[InventoryChanged](),
+		cardinal.System[InventorySystem](),
+	)
+}
 
-func (s *InventorySystem) Run(w *cardinal.World) {
+type InventorySystem struct {
+	Pickups     cardinal.Cmds[Pickup]
+	Inventories cardinal.Write[Inventory]
+	Changed     cardinal.Emit[InventoryChanged]
+	Log         cardinal.Log
+}
+
+func (s InventorySystem) Run(cardinal.Tick) {
 	var pickups []Item
-	for cmd := range w.Commands[Pickup]() {
-		pickups = append(pickups, cmd.Payload.Item)
-	}
 
-	for e := range w.Contains[struct{ Inv Inventory }]().Iter() {
-		inv := e.Get[Inventory]() // nothing below reaches the world until Set
+	s.Pickups.Each(func(cmd cardinal.Cmd[Pickup]) error {
+		pickups = append(pickups, cmd.Body.Item)
 
+		return nil
+	})
+
+	for e, inv := range s.Inventories.All() { // inv is a copy: nothing below reaches the table until Set
 		// Plain assignment: free copies that the edits below never touch.
 		oldItems, oldRecent := inv.Items, inv.Recent
 
@@ -214,6 +235,7 @@ func (s *InventorySystem) Run(w *cardinal.World) {
 			} else {
 				inv.Items.Append(p) // Append
 			}
+
 			inv.Recent.Append(p.ID)
 		}
 
@@ -235,15 +257,18 @@ func (s *InventorySystem) Run(w *cardinal.World) {
 
 		sameItems := inv.Items.EqualFunc(oldItems, func(a, b Item) bool { return a == b }) // EqualFunc
 		sameRecent := immutable.Equal(inv.Recent, oldRecent)                               // Equal
+
 		if sameItems && sameRecent {
 			continue // nothing changed: no Set, no event
 		}
-		e.Set(inv) // editing inv after this changes nothing stored
+
+		s.Inventories.Set(e, inv) // editing inv after this changes nothing stored
 
 		total := 0
 		for it := range inv.Items.Values() { // Values
 			total += it.Qty
 		}
+
 		ids := immutable.Collect(func(yield func(string) bool) { // Collect: from any iterator
 			for _, it := range inv.Items.All() { // All: index and element
 				if !yield(it.ID) {
@@ -251,20 +276,23 @@ func (s *InventorySystem) Run(w *cardinal.World) {
 				}
 			}
 		})
-		sorted := ids // a free copy: sorting it leaves ids as it is
+		sorted := ids           // a free copy: sorting it leaves ids as it is
 		immutable.Sort(&sorted) // Sort
+
 		newest := inv.Recent
 		newest.Reverse() // Reverse
 
 		if immutable.Contains(inv.Recent, "golden-key") { // Contains
 			slot := immutable.Index(ids, "golden-key") // Index
-			w.Logger().Info().Int("slot", slot).Msg("golden key picked up")
-		}
-		for i, id := range inv.Recent.Backward() { // Backward: newest to oldest
-			w.Logger().Debug().Int("index", i).Str("id", id).Msg("recent pickup")
+			s.Log.Info("golden key picked up", slog.Int("slot", slot))
 		}
 
-		w.Broadcast(InventoryChanged{IDs: ids, Sorted: sorted, Newest: newest, Total: total}) // later edits never change what was sent
+		for i, id := range inv.Recent.Backward() { // Backward: newest to oldest
+			s.Log.Debug("recent pickup", slog.Int("index", i), slog.String("id", id))
+		}
+
+		// Later edits never change what was sent.
+		s.Changed.Send(InventoryChanged{IDs: ids, Sorted: sorted, Newest: newest, Total: total})
 	}
 }
 ```
@@ -296,14 +324,16 @@ instantiation" error rather than "undefined".
 
 ### When to use it
 
-A component may not hold a plain `map[K]V` (`RegisterComponent` panics). Use:
+A component may not hold a plain `map[K]V`, and neither may any other state or message type a
+module registers: `cardinal.NewShard` fails with `cardinal.ErrNotValueClosed` and the path to the
+field. Use:
 
 - a struct with one field per key, when the set of keys is fixed.
 - `immutable.Map[K, V]`, when it is not. `cardinal.Map[K, V]` is the same type.
 
 ```go
 type Threat struct {
-	Table immutable.Map[string, int64] `json:"table"` // damage per player ID
+	Table immutable.Map[string, int64] // damage per player ID
 }
 ```
 
@@ -313,10 +343,10 @@ compile. Values follow the same rule as Slice elements.
 ### The rule is the same: edit, then `Set`
 
 ```go
-th := boss.Get[Threat]()
+th, _ := s.Threats.Get(boss)
 v, _ := th.Table.Get(player)
 th.Table.Set(player, v+damage)
-boss.Set(th)
+s.Threats.Set(boss, th)
 ```
 
 As with Slice, nothing is written once a Map holds it, so `Get`, `Set`, assignment, events and
@@ -346,7 +376,8 @@ The smallest key is the first one `Keys` yields. `MaxKey` and `Range` exist beca
 end or to `lo` would cost O(n), where they go straight there in O(log n).
 
 To build from a Go map, use `immutable.MapFrom(maps.All(goMap))`. The result is the same whatever
-order the Go map yields.
+order the Go map yields. `world vet` reports every `maps.All` call all the same, so in simulation
+code put `//cardinal:allow maprange` and the reason on the line above, as the full example does.
 
 ### Things to know
 
@@ -374,67 +405,82 @@ its own edits.
 **Delete entity-ID keys when the entity is destroyed.** A stale key never refers to a different
 entity, because entity IDs carry a generation, but the Map keeps it until something deletes it. Have
 the system that destroys those entities delete their keys, or key long-lived data by an ID the game
-owns, such as a player ID.
+owns, such as a player ID. The one exception is a reset of the run, after which entity IDs start
+again: do not key state declared `cardinal.PerShard`, which outlives the reset, by entity.
 
 ### Common mistakes
 
 | Wrong                                          | Right                                   |
 | ---------------------------------------------- | --------------------------------------- |
-| editing `c.Table` and never calling `Set`      | `entity.Set(c)` after editing           |
+| editing `c.Table` in a copy from `Get` and never calling `Set` | `Set(e, c)` after editing |
 | relying on the order keys were added           | store the order in the value            |
 | `Set` in a loop to build thousands of keys     | `immutable.MapFrom(seq)`                |
-| keeping `EntityID` keys after destroying the entity | delete them in the destroying system |
+| keeping `cardinal.Entity` keys after destroying the entity | delete them in the destroying system |
 
 ### Full example
 
-One system that uses every Map function. A comment marks each one.
+One system that uses most of Map's functions (all but `UpdateFunc`, `MaxKey` and `Range`). A comment
+marks each one.
 
 ```go
 import (
+	"log/slog"
 	"maps"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/immutable"
+	"github.com/argus-labs/world-engine/pkg/next/cardinal"
 )
 
 type Threat struct {
-	Table immutable.Map[string, int64]  `json:"table"` // damage per player ID
-	Bans  immutable.Map[string, uint64] `json:"bans"`  // player ID to the tick the ban ends
+	Table immutable.Map[string, int64]  // damage per player ID
+	Bans  immutable.Map[string, uint64] // player ID to the tick the ban ends
 }
-
-func (Threat) Name() string { return "threat" }
 
 type Hit struct {
 	Attacker string
 	Damage   int64
 }
 
-func (Hit) Name() string { return "hit" }
-
 type TopThreat struct {
-	Player string                       `json:"player"`
-	Table  immutable.Map[string, int64] `json:"table"`
+	Player string
+	Table  immutable.Map[string, int64]
 }
-
-func (TopThreat) Name() string { return "top-threat" }
 
 // NewThreat starts every boss ignoring the test accounts for the first 1000 ticks.
 func NewThreat() Threat {
+	//cardinal:allow maprange MapFrom sorts by key, so the order the Go map yields changes nothing
 	return Threat{Bans: immutable.MapFrom(maps.All(map[string]uint64{"tester-1": 1000, "tester-2": 1000}))} // MapFrom
 }
 
-type ThreatSystem struct{}
+// ThreatModule registers the types and the system.
+func ThreatModule() cardinal.ModuleDef {
+	return cardinal.Module("threat",
+		cardinal.Component[Threat](),
+		cardinal.Command[Hit](),
+		cardinal.Event[TopThreat](),
+		cardinal.System[ThreatSystem](),
+	)
+}
 
-func (s *ThreatSystem) Run(w *cardinal.World) {
-	now := w.TickHeight()
+type ThreatSystem struct {
+	Hits    cardinal.Cmds[Hit]
+	Threats cardinal.Write[Threat]
+	Top     cardinal.Emit[TopThreat]
+	Log     cardinal.Log
+}
+
+func (s ThreatSystem) Run(tick cardinal.Tick) {
+	now := uint64(tick.Number)
+
 	var hits []Hit
-	for cmd := range w.Commands[Hit]() {
-		hits = append(hits, cmd.Payload)
-	}
 
-	for e := range w.Contains[struct{ Threat Threat }]().Iter() {
-		th := e.Get[Threat]() // nothing below reaches the world until Set
+	s.Hits.Each(func(cmd cardinal.Cmd[Hit]) error {
+		hits = append(hits, cmd.Body)
 
+		return nil
+	})
+
+	for e, th := range s.Threats.All() { // th is a copy: nothing below reaches the table until Set
 		// Plain assignment: free copies that the edits below never touch.
 		oldTable, oldBans := th.Table, th.Bans
 
@@ -442,9 +488,11 @@ func (s *ThreatSystem) Run(w *cardinal.World) {
 			if end, banned := th.Bans.Get(h.Attacker); banned && end > now { // Get
 				continue
 			}
+
 			if !th.Table.Has(h.Attacker) { // Has
-				w.Logger().Info().Str("player", h.Attacker).Msg("new attacker")
+				s.Log.Info("new attacker", slog.String("player", h.Attacker))
 			}
+
 			v, _ := th.Table.Get(h.Attacker)     // Get: the zero value when absent
 			th.Table.Set(h.Attacker, v+h.Damage) // Set
 		}
@@ -452,16 +500,19 @@ func (s *ThreatSystem) Run(w *cardinal.World) {
 		th.Table.Delete("")                                                 // Delete: does nothing if absent
 		th.Table.DeleteFunc(func(_ string, v int64) bool { return v <= 0 }) // DeleteFunc: healing cancelled it out
 		th.Bans.DeleteFunc(func(_ string, end uint64) bool { return end <= now })
+
 		if th.Table.Len() > 100 { // Len
 			th.Table.Clear() // Clear: reset a boss the whole server has hit
 		}
 
 		sameTable := immutable.MapEqual(th.Table, oldTable)                              // MapEqual
 		sameBans := th.Bans.EqualFunc(oldBans, func(a, b uint64) bool { return a == b }) // EqualFunc
+
 		if sameTable && sameBans {
 			continue // nothing changed: no Set, no event
 		}
-		e.Set(th) // editing th after this changes nothing stored
+
+		s.Threats.Set(e, th) // editing th after this changes nothing stored
 
 		// All runs in key order, so on a tie the smallest player ID wins, on every server.
 		top, best := "", int64(0)
@@ -470,16 +521,19 @@ func (s *ThreatSystem) Run(w *cardinal.World) {
 				top, best = player, v
 			}
 		}
+
 		var total int64
 		for v := range th.Table.Values() { // Values
 			total += v
 		}
-		for player := range th.Table.Keys() { // Keys
-			w.Logger().Debug().Str("player", player).Msg("on threat table")
-		}
-		w.Logger().Info().Str("top", top).Int64("total", total).Msg("threat")
 
-		w.Broadcast(TopThreat{Player: top, Table: th.Table}) // later edits never change what was sent
+		for player := range th.Table.Keys() { // Keys
+			s.Log.Debug("on threat table", slog.String("player", player))
+		}
+
+		s.Log.Info("threat", slog.String("top", top), slog.Int64("total", total))
+
+		s.Top.Send(TopThreat{Player: top, Table: th.Table}) // later edits never change what was sent
 	}
 }
 ```

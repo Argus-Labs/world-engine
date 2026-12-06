@@ -48,7 +48,7 @@ The World CLI is organized around several core systems:
   - `globalconfig/` - Global configuration persistence
   - `logger/` - Logging utilities
   - `teacmd/` - Terminal UI command utilities
-- `pkg/local/` - runs a world on Docker (containers, edge proxy, JetStream purge)
+- `pkg/local/` - runs a world on Docker (containers, edge proxy, state purge)
 - `tea/` - Terminal UI components using Bubble Tea framework
   - `component/` - Reusable UI components
   - `style/` - Terminal styling utilities

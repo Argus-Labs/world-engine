@@ -43,8 +43,8 @@ pool_size = 2
 `
 )
 
-// The tests that resolve are not parallel: Resolve reads the process's environment, which one of
-// them sets.
+// The tests that resolve are not parallel: Resolve reads the process's environment, which some of
+// them set.
 
 func TestResolve(t *testing.T) {
 	tests := []struct {
@@ -54,21 +54,39 @@ func TestResolve(t *testing.T) {
 		want      shardbin.Target
 	}{
 		{
-			name:      "the only shard, by default",
+			name:      "the only shard, by default, under the names world start serves it with",
 			worldTOML: oneShard,
-			want:      shardbin.Target{Package: "./shards/game"},
+			want: shardbin.Target{
+				Package: "./shards/game",
+				Env:     []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=game"},
+			},
 		},
 		{
 			name:      "a shard by its ID, with the tick rate world.toml gives it",
 			worldTOML: twoShards,
 			shard:     "game",
-			want:      shardbin.Target{Package: "./shards/game", Env: []string{"CARDINAL_TICK_RATE=30"}},
+			want: shardbin.Target{
+				Package: "./shards/game",
+				Env:     []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=game", "CARDINAL_TICK_RATE=30"},
+			},
 		},
 		{
-			name:      "a shard with a path of its own, and a pool",
+			name:      "a shard with a path of its own, and a pool: its first instance",
 			worldTOML: twoShards,
 			shard:     "lobby",
-			want:      shardbin.Target{Package: "./services/lobby"},
+			want: shardbin.Target{
+				Package: "./services/lobby",
+				Env:     []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=lobby"},
+			},
+		},
+		{
+			name:      "another instance of a pool, by its instance ID",
+			worldTOML: twoShards,
+			shard:     "lobby-2",
+			want: shardbin.Target{
+				Package: "./services/lobby",
+				Env:     []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=lobby-2"},
+			},
 		},
 		{
 			name:      "a Go package, which need not be a shard of world.toml",
@@ -106,7 +124,21 @@ func TestResolveLeavesATickRateOfTheEnvironmentAlone(t *testing.T) {
 
 	got, err := shardbin.Resolve(dir, "game")
 	require.NoError(t, err)
-	assert.Equal(t, shardbin.Target{Dir: dir, Package: "./shards/game"}, got)
+	assert.Equal(t, shardbin.Target{
+		Dir: dir, Package: "./shards/game",
+		Env: []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=game"},
+	}, got)
+}
+
+func TestResolveLeavesTheNamesOfTheEnvironmentAlone(t *testing.T) {
+	t.Setenv("CARDINAL_PROJECT", "elsewhere")
+	t.Setenv("CARDINAL_SHARD_ID", "game-9")
+
+	dir := project(t, twoShards)
+
+	got, err := shardbin.Resolve(dir, "game")
+	require.NoError(t, err)
+	assert.Equal(t, shardbin.Target{Dir: dir, Package: "./shards/game", Env: []string{"CARDINAL_TICK_RATE=30"}}, got)
 }
 
 func TestResolveDefaultsToTheCurrentDirectory(t *testing.T) {
@@ -119,7 +151,10 @@ func TestResolveDefaultsToTheCurrentDirectory(t *testing.T) {
 	// The working directory is the temporary one by whatever name the system knows it.
 	want, err := os.Getwd()
 	require.NoError(t, err)
-	assert.Equal(t, shardbin.Target{Dir: want, Package: "./shards/game"}, got)
+	assert.Equal(t, shardbin.Target{
+		Dir: want, Package: "./shards/game",
+		Env: []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=game"},
+	}, got)
 }
 
 func TestResolveErrors(t *testing.T) {

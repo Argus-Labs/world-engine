@@ -58,7 +58,7 @@ tasks:
       go run ./cli/cmd/world gen --check --released origin/main ./pkg/next/cardinal/replica/internal/rampagesim
       go run ./cli/cmd/world gen --check --released origin/main ./clients/golden/shapes ./clients/golden/shapes/depot
       go run ./cli/cmd/world gen --check --released origin/main ./clients/golden/shatter/combat
-      go run ./cli/cmd/world gen --check --released origin/main ./pkg/template/next-basic/shards/game/game
+      go run ./cli/cmd/world gen --check --released origin/main ./pkg/template/basic/shards/game/game
       go run ./cli/cmd/world gen --check --released origin/main ./pkg/next/examples/rampage/arena
     options:
       cache: false

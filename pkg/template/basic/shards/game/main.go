@@ -1,46 +1,16 @@
+// The game shard: the modules of package game, served by the Cardinal host.
+//
+// With no arguments the binary serves the shard, configured by the CARDINAL_* environment
+// variables. `replay`, `schedule` and `version` are the host's other modes, which `world replay`
+// and `world schedule` run.
 package main
 
 import (
-	"github.com/argus-labs/world-engine/pkg/cardinal/snapshot"
-	otherworld "github.com/argus-labs/world-engine/pkg/template/basic/pkg/other_worlds"
-	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/component"
-	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/event"
-	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/system"
-	systemevent "github.com/argus-labs/world-engine/pkg/template/basic/shards/game/system_event"
-
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/next/cardinal/host"
+	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
 )
 
 func main() {
-	w, err := cardinal.NewWorld(cardinal.WorldOptions{
-		TickRate:            1,
-		SnapshotRate:        50,
-		SnapshotStorageType: snapshot.StorageTypeJetStream,
-	})
-	if err != nil {
-		panic(err.Error())
-	}
-
-	w.RegisterComponent[component.PlayerTag]()
-	w.RegisterComponent[component.Health]()
-	w.RegisterComponent[component.Gravestone]()
-
-	w.RegisterCommand[system.CreatePlayerCommand]()
-	w.RegisterCommand[system.AttackPlayerCommand]()
-	w.RegisterCommand[system.CallExternalCommand]()
-
-	w.RegisterEvent[event.NewPlayer]()
-	w.RegisterEvent[event.PlayerDeath]()
-
-	w.RegisterSystemEvent[systemevent.PlayerDeath]()
-
-	w.RegisterSystem(&system.PlayerSpawnerSystem{}, cardinal.WithPhase(cardinal.Init))
-
-	w.RegisterSystem(&system.CreatePlayerSystem{})
-	w.RegisterSystem(&system.RegenSystem{})
-	w.RegisterSystem(&system.AttackPlayerSystem{})
-	w.RegisterSystem(&system.GraveyardSystem{})
-	w.RegisterSystem(&system.CallExternalSystem{MatchmakingWorld: otherworld.Matchmaking()})
-
-	w.StartGame()
+	host.Wire(game.WireLock(), game.WireCodecs()...)
+	host.Main(game.Modules()...)
 }
