@@ -2,6 +2,7 @@ package host_test
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -431,6 +432,35 @@ func TestMetrics(t *testing.T) {
 		<-links[i].done
 		p.closeIdle()
 	}
+
+	// The shard has stopped, so the counts are exact now. The host records what it measured of a
+	// tick's systems, commit and frames when the tick is over: nothing of a tick is lost, and
+	// nothing is left over for a tick that does not come. Every tick committed once. The tick
+	// that aborted ran its systems up to the one that panicked, and then all of them again.
+	final := collect(t, reader)
+	ran := final.histogram(t, host.MetricTickDuration, "")[""].count
+
+	assert.Equal(t, uint64(link.committed()), ran)
+	assert.Equal(t, ran, final.histogram(t, host.MetricCommitDuration, "")[""].count)
+
+	perTick = final.histogram(t, host.MetricTickFrameSize, "")[""]
+	perSession = final.histogram(t, host.MetricSessionFrameSize, "")[""]
+
+	assert.Equal(t, ran, perTick.count)
+	assert.InDelta(t, perTick.sum, perSession.sum, 0, "the frames of a tick add up to the tick's total")
+
+	systems = final.histogram(t, host.MetricSystemDuration, "cardinal.system.name")
+	reran, found := uint64(1), false
+
+	for _, sys := range want {
+		assert.Equal(t, ran+reran, systems[sys.Name].count, sys.Name)
+
+		if strings.HasSuffix(sys.Name, "TroubleSystem") {
+			reran, found = 0, true
+		}
+	}
+
+	assert.True(t, found, "the schedule has the system that panicked: %v", want)
 }
 
 // TestTickSpans: each tick is a span with a child for every system, one for the commit and one
