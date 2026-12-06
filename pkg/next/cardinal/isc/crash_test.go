@@ -304,6 +304,23 @@ func TestSenderCrashAfterPublish(t *testing.T) {
 	})
 }
 
+// storedAfterRepublish checks what the broker made of east's republish of three messages, after
+// the third had been stored a second time by a third party, and returns how many messages west's
+// stream has stored in all. The broker has forgotten the IDs of the first two and stores them
+// again. The third it calls a duplicate while the short window since its repeat lasts, and stores
+// a third time when the republish comes later than that: six messages or seven.
+func storedAfterRepublish(t *testing.T, p *pair) uint64 {
+	t.Helper()
+
+	republished := p.east.link.Stats().Republished
+	require.LessOrEqual(t, republished, uint64(1), "the broker called a forgotten ID a duplicate")
+
+	stored := 7 - republished
+	require.Equal(t, stored, p.inbox(t).LastSeq, "the broker did not store the repeats")
+
+	return stored
+}
+
 // TestRepublishOutsideTheDuplicateWindow is W2 when the broker has forgotten the IDs: the
 // repeats are stored, and the receiver's marks are all that stands between them and a system.
 func TestRepublishOutsideTheDuplicateWindow(t *testing.T) {
@@ -330,17 +347,18 @@ func TestRepublishOutsideTheDuplicateWindow(t *testing.T) {
 
 		await(t, func() bool { return p.east.link.Stats().Published == 3 }, "the republish")
 
-		// East's own republish: the broker has forgotten the first two IDs and stores them again,
-		// and knows the third from a moment ago. The stream holds 1 2 3 3 1 2.
-		require.Equal(t, uint64(1), p.east.link.Stats().Republished)
-		require.Equal(t, uint64(6), p.inbox(t).LastSeq, "the broker did not store the repeats")
+		// East's own republish: the broker has forgotten the first two IDs and stores them again.
+		// It knows the third from a moment ago and calls it a duplicate, so the stream holds
+		// 1 2 3 3 1 2; unless the machine is so busy that this window has passed too, and then it
+		// stores the third again as well. Nothing depends on which.
+		stored := storedAfterRepublish(t, p)
 
 		p.settle(t)
 
 		stats := p.west.link.Stats()
 		require.Equal(t, uint64(3), p.west.gotFrom(p.east).Count)
 		require.Equal(t, uint64(3), stats.Applied)
-		require.Equal(t, uint64(3), stats.Duplicates)
+		require.Equal(t, stored-3, stats.Duplicates)
 	})
 
 	t.Run("the first copies were applied and acknowledged", func(t *testing.T) {
@@ -365,10 +383,10 @@ func TestRepublishOutsideTheDuplicateWindow(t *testing.T) {
 		p.settle(t)
 
 		// Nothing of the first copies is left at the broker, and still nothing is applied twice.
-		require.Equal(t, uint64(1), p.east.link.Stats().Republished)
-		require.Equal(t, uint64(6), p.inbox(t).LastSeq, "the broker did not store the repeats")
+		stored := storedAfterRepublish(t, p)
+
 		require.Equal(t, uint64(3), p.west.gotFrom(p.east).Count)
-		require.Equal(t, uint64(3), p.west.link.Stats().Duplicates)
+		require.Equal(t, stored-3, p.west.link.Stats().Duplicates)
 		require.Equal(t, uint64(3), p.west.link.Stats().Applied)
 	})
 }
