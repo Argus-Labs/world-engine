@@ -15,6 +15,7 @@ import (
 // The messages of the replies the transport makes itself. A client may show them.
 const (
 	messageRateLimited = "transport: rate limit exceeded"
+	messageExpired     = "transport: the sequence number is older than the shard remembers"
 	messageNoSeq       = "transport: a command needs a sequence number above zero"
 	messageUnknown     = "transport: the shard has no command with this type ID"
 	messageMalformed   = "transport: the payload does not decode"
@@ -57,13 +58,21 @@ type Stats struct {
 	// Replayed the ones among them that were answered again from memory.
 	Duplicate uint64
 	Replayed  uint64
-	// Stale counts the commands dropped because their sequence number was older than the window.
+	// Stale counts the commands not run because their sequence number was older than the window.
+	// One that came in on its identity's session was answered REPLY_CODE_EXPIRED.
 	Stale uint64
 	// RateLimited, Unknown and Malformed count the commands answered by the transport and never
 	// handed to a tick.
 	RateLimited uint64
 	Unknown     uint64
 	Malformed   uint64
+	// Restarted counts the sequence spaces started in place of one the shard still remembered: a
+	// client instance that took its identity over from another, or came back with a token the
+	// shard no longer holds. Orphaned counts the commands dropped because their sequence space was
+	// gone: the ones a replaced instance had waiting for a tick, the ones that arrived from its
+	// sessions afterwards, and the ones of an identity the shard had forgotten since they were sent.
+	Restarted uint64
+	Orphaned  uint64
 	// Notices counts the session signals handed to a tick.
 	Notices uint64
 	// FrameBytes counts the bytes of the frames and baselines queued for sessions.
@@ -72,13 +81,14 @@ type Stats struct {
 
 // Rejected returns how many commands the transport answered itself or dropped.
 func (s Stats) Rejected() uint64 {
-	return s.Duplicate + s.Stale + s.RateLimited + s.Unknown + s.Malformed
+	return s.Duplicate + s.Stale + s.RateLimited + s.Unknown + s.Malformed + s.Orphaned
 }
 
 type counters struct {
 	opened, closed, superseded, lagged, flooded, refused atomic.Uint64
 	admitted, duplicate, replayed, stale                 atomic.Uint64
 	rateLimited, unknown, malformed, notices, frameBytes atomic.Uint64
+	restarted, orphaned                                  atomic.Uint64
 }
 
 // Stats returns the server's counters. It may be called from any goroutine.
@@ -91,6 +101,7 @@ func (s *Server) Stats() Stats {
 		Admitted: c.admitted.Load(), Duplicate: c.duplicate.Load(), Replayed: c.replayed.Load(),
 		Stale: c.stale.Load(), RateLimited: c.rateLimited.Load(), Unknown: c.unknown.Load(),
 		Malformed: c.malformed.Load(), Notices: c.notices.Load(), FrameBytes: c.frameBytes.Load(),
+		Restarted: c.restarted.Load(), Orphaned: c.orphaned.Load(),
 	}
 }
 
@@ -133,11 +144,13 @@ func spanOf(b []byte) span {
 // stagedInput is one input waiting for a tick, with what its reply is recorded under.
 type stagedInput struct {
 	input cardinal.Input
-	// from is the command's sender, or nil for a session signal.
-	from *sender
-	sess *session
-	body pooledBody
-	typ  *commandType
+	// from is the command's sender, or nil for a session signal, and space the sequence space its
+	// number was counted in.
+	from  *sender
+	space uint64
+	sess  *session
+	body  pooledBody
+	typ   *commandType
 }
 
 // commandType is one command type of the catalog, with the values its bodies are decoded into.
@@ -170,6 +183,9 @@ func (t *commandType) take() pooledBody {
 // sequence numbers the shard has taken, the reply to each, and its rate-limit budget.
 type sender struct {
 	identity cardinal.Identity
+	// space is the sequence space the numbers below are counted in: the one of the last session
+	// of the identity the tick loop has seen open. Zero until it has seen one.
+	space uint64
 	// ring holds the most recent sequence numbers, each at index seq modulo its length.
 	ring []answer
 	// high is the highest sequence number taken.
@@ -293,8 +309,21 @@ func (s *Server) Poll() {
 
 // attach connects a session that opened to the builder and queues its baseline.
 func (t *tickSide) attach(sess *session, now time.Time) {
+	// The session's sequence space becomes its identity's, whether or not the session is still
+	// there: the handler that opened it has told its client so, and has told every client since
+	// that the space before it is gone. The tick loop sees sessions open in the order the handlers
+	// registered them, so what it remembers is always of the space the handlers last named.
+	st := t.sender(sess.identity)
+	if st.space != sess.space {
+		t.restart(st, sess.space)
+	}
+
 	// A session that ended before the tick loop saw it never existed, as far as the shard goes.
 	if sess.ctx.Err() != nil {
+		if st.idle == 0 && t.live[sess.identity] == nil {
+			st.idle = t.polls
+		}
+
 		return
 	}
 
@@ -329,7 +358,6 @@ func (t *tickSide) attach(sess *session, now time.Time) {
 	previous := t.live[sess.identity]
 	t.live[sess.identity] = sess
 
-	st := t.sender(sess.identity)
 	st.idle = 0
 
 	if previous == nil {
@@ -394,10 +422,60 @@ func (t *tickSide) sender(id cardinal.Identity) *sender {
 	return st
 }
 
+// restart starts a sender's sequence memory over in another sequence space: a client instance
+// that counts its commands from 1 has taken the identity over, or the client came back with a
+// token of a space the shard no longer holds. Nothing of the space before it may reach the new
+// one's sessions: its numbers are forgotten, and its commands that still wait for a tick are
+// dropped, since their replies would come out under numbers the new instance uses for its own.
+// The instance that sent them learns from its next ServerHello that their outcome is lost.
+func (t *tickSide) restart(st *sender, space uint64) {
+	if st.space == 0 {
+		// The first space the tick loop sees for this identity: there is nothing to forget.
+		st.space = space
+
+		return
+	}
+
+	t.srv.stats.restarted.Add(1)
+
+	clear(st.ring)
+	st.high, st.space = 0, space
+
+	kept := t.staged[:0]
+
+	for i := range t.staged {
+		in := &t.staged[i]
+		if in.from != st {
+			kept = append(kept, *in)
+
+			continue
+		}
+
+		in.sess.pending.Add(-1)
+		in.typ.free = append(in.typ.free, in.body)
+
+		t.srv.stats.orphaned.Add(1)
+	}
+
+	clear(t.staged[len(kept):])
+	t.staged = kept
+}
+
 // admit decides what happens to one command.
 func (t *tickSide) admit(a *arrival) {
 	stats := &t.srv.stats
-	st := t.sender(a.sess.identity)
+
+	// A session's commands follow its opening in the inbox, and the opening made the sender. So a
+	// command with no sender is of an identity the sweep has forgotten since, and one whose sender
+	// counts in another space is of a space that was replaced after its session opened. Either
+	// way its number means nothing now, and it must not make a sender: only an opening does.
+	st := t.seen[a.sess.identity]
+	if st == nil || a.sess.space != st.space {
+		a.sess.pending.Add(-1)
+		stats.orphaned.Add(1)
+
+		return
+	}
 
 	if a.seq == 0 {
 		a.sess.pending.Add(-1)
@@ -417,10 +495,11 @@ func (t *tickSide) admit(a *arrival) {
 
 		return
 	case a.seq+uint64(len(st.ring)) <= st.high:
-		// Too old to say whether it ran. A client that keeps fewer unanswered commands than the
-		// window never sends one.
+		// Too old to say whether it ran, so it does not run now. A client that keeps its numbers
+		// within the window of its oldest unanswered command never sends one.
 		a.sess.pending.Add(-1)
 		stats.stale.Add(1)
+		t.expire(st, a)
 
 		return
 	}
@@ -447,7 +526,7 @@ func (t *tickSide) stage(a *arrival, st *sender) (cardinalv2.ReplyCode, string) 
 	if t.refill > 0 && !st.spend(t.polls, t.refill, float64(t.srv.opts.CommandBurst)) {
 		stats.rateLimited.Add(1)
 
-		return cardinalv2.ReplyCode_REPLY_CODE_REJECTED, messageRateLimited
+		return cardinalv2.ReplyCode_REPLY_CODE_THROTTLED, messageRateLimited
 	}
 
 	typ, ok := t.types[a.typeID]
@@ -468,7 +547,7 @@ func (t *tickSide) stage(a *arrival, st *sender) (cardinalv2.ReplyCode, string) 
 
 	t.staged = append(t.staged, stagedInput{
 		input: cardinal.Input{Sender: st.identity, Seq: a.seq, Body: body.boxed},
-		from:  st, sess: a.sess, body: body, typ: typ,
+		from:  st, space: st.space, sess: a.sess, body: body, typ: typ,
 	})
 
 	return cardinalv2.ReplyCode_REPLY_CODE_UNSPECIFIED, ""
@@ -487,6 +566,16 @@ func (t *tickSide) reply(st *sender, seq uint64, code cardinalv2.ReplyCode, mess
 
 	if seq != 0 {
 		st.ring[seq%uint64(len(st.ring))] = answer{seq: seq, state: answerLocal, to: to, code: code, message: message}
+	}
+}
+
+// expire answers a command whose number is older than the sender's window: REPLY_CODE_EXPIRED, to
+// the session it came in on when that is the identity's session, as a repeat is answered only
+// where it was asked. Nothing is remembered of the answer, because the number's place in the
+// window belongs to a newer one: a client that sends the command again is told the same again.
+func (t *tickSide) expire(st *sender, a *arrival) {
+	if live := t.live[st.identity]; live != nil && live == a.sess {
+		t.send(live, a.seq, cardinalv2.ReplyCode_REPLY_CODE_EXPIRED, messageExpired)
 	}
 }
 
@@ -533,14 +622,54 @@ func (t *tickSide) repeat(st *sender, slot *answer, from *session) {
 	t.send(live, slot.seq, slot.code, slot.message)
 }
 
-// sweep forgets the identities that have had no session for Options.Retention.
+// sweep forgets the identities that have had no session for Options.Retention: their sequence
+// memory, and the token that names it to the handlers, together and under the registry's lock.
+//
+// No client may be told that its sequence space is still there once the memory of it has gone:
+// its commands would run again. A handler tells a client so when it finds the identity's token,
+// under the same lock, and from then on the session it registered is in one of three places, each
+// of which keeps the identity:
+//
+//   - in the registry, which the sweep looks at;
+//   - in the inbox, as an opening the tick loop has yet to take, even when the session has ended
+//     and left the registry since: the sweep looks there too;
+//   - taken by the tick loop, in this poll or an earlier one. Its commands that the same poll took
+//     were checked against the memory the sweep is about to drop. Any that arrive later find a
+//     sender that counts in no space, or in the space of a later session, and are dropped: only an
+//     opening gives a sender its space, and this session's opening has been taken.
 func (t *tickSide) sweep() {
 	keep := uint64(t.srv.opts.Retention.Seconds() * float64(t.srv.opts.TickRate))
 
+	t.srv.mu.Lock()
+	defer t.srv.mu.Unlock()
+
+	var opening map[cardinal.Identity]struct{}
+
 	for id, st := range t.seen {
-		if st.idle != 0 && t.polls-st.idle > keep {
-			delete(t.seen, id)
+		if st.idle == 0 || t.polls-st.idle <= keep {
+			continue
 		}
+
+		if _, registered := t.srv.sessions[id]; registered {
+			continue
+		}
+
+		if opening == nil {
+			opening = make(map[cardinal.Identity]struct{})
+
+			for i := range t.srv.inbox {
+				if a := &t.srv.inbox[i]; a.kind == arrivalOpen {
+					opening[a.sess.identity] = struct{}{}
+				}
+			}
+		}
+
+		if _, waiting := opening[id]; waiting {
+			continue
+		}
+
+		delete(t.seen, id)
+		delete(t.srv.spaces, id)
 	}
 }
 
@@ -579,7 +708,8 @@ func (s *Server) Committed(tick cardinal.TickNum, replies []cardinal.Reply) {
 			continue
 		}
 
-		if i < len(replies) {
+		// An answer is remembered in the sequence space its command was counted in, and nowhere else.
+		if i < len(replies) && in.space == in.from.space {
 			slot := &in.from.ring[in.input.Seq%uint64(len(in.from.ring))]
 			if slot.seq == in.input.Seq {
 				*slot = answer{

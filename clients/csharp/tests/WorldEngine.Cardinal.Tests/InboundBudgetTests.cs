@@ -146,17 +146,18 @@ namespace WorldEngine.Cardinal.Tests
 
             Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Disconnected));
             Assert.That(shard.Session.FellBehind && toldWhy, Is.True);
+            Assert.That(shard.Session.LastStreamEnd, Is.EqualTo(StreamEnd.Unavailable));
+            Assert.That(shard.Session.MayReconnect, Is.True);
             Assert.That(shard.Transport.IsClosed, Is.True);
             Assert.That(shard.Session.InboundMessages, Is.EqualTo(0));
             Assert.That(frames, Is.EqualTo(0), "nothing of what waited was applied");
             Assert.That(shard.Client.State.Tick, Is.EqualTo(10ul), "the state is as of the last frame applied");
             Assert.That(shard.Client.State.TryGet(Ann, out Health before) && before.Current == 100, Is.True);
 
-            // The rule for a stream that ended: the commands that wait fail, the reply that was
-            // dropped with the rest included.
-            Assert.That(first.IsCompleted && second.IsCompleted, Is.True);
-            Assert.That(first.Result.Code, Is.EqualTo(ResultCode.Disconnected));
-            Assert.That(second.Result.Code, Is.EqualTo(ResultCode.Disconnected));
+            // The rule for a stream that ended: the commands that wait go on waiting for the next
+            // stream, the one whose reply was dropped with the rest included.
+            Assert.That(first.IsCompleted || second.IsCompleted, Is.False);
+            Assert.That(shard.Session.PendingCommands, Is.EqualTo(2));
             Assert.That(shard.Session.Poll(), Is.EqualTo(0));
 
             // A new stream: its baseline replaces the state.
@@ -169,7 +170,19 @@ namespace WorldEngine.Cardinal.Tests
             Assert.That(shard.Client.State.Tick, Is.EqualTo(40ul));
             Assert.That(shard.Client.State.TryGet(Ann, out Health after) && after.Current == 70, Is.True);
             shard.Client.Combat.Attack(Ann, 1);
-            Assert.That(shard.CommandSeqs(), Is.EqualTo(new ulong[] { 3 }), "the same stream epoch: sequence numbers go on");
+            Assert.That(
+                shard.CommandSeqs(),
+                Is.EqualTo(new ulong[] { 1, 2, 3 }),
+                "the same stream epoch and token: the commands that waited go again, and sequence numbers go on");
+
+            // The shard answers the first from memory and runs the second.
+            var replies = new Frame.TickFrame { Tick = 41 };
+            replies.Replies.Add(FakeShard.Reply(1));
+            replies.Replies.Add(FakeShard.Reply(2));
+            shard.Tick(replies);
+            Assert.That(first.IsCompleted && second.IsCompleted, Is.True);
+            Assert.That(first.Result.Code, Is.EqualTo(ResultCode.Ok));
+            Assert.That(second.Result.Code, Is.EqualTo(ResultCode.Ok));
         }
 
         // A reader learns that the session fell behind the moment it adds the next message, so it
@@ -435,6 +448,8 @@ namespace WorldEngine.Cardinal.Tests
             public InboundQueue Inbound { get; } = new InboundQueue();
 
             public bool IsClosed => _ended && Inbound.IsEmpty;
+
+            public StreamEnd End => IsClosed ? StreamEnd.Closed : StreamEnd.None;
 
             /// <summary>How many times the reader found the queue full and waited.</summary>
             public int Waits => Volatile.Read(ref _waits);

@@ -15,11 +15,14 @@ namespace WorldEngine.Cardinal.Tests
     {
         public string Verb = "";
         public byte[] Message = Array.Empty<byte>();
+
+        /// <summary>The ClientMessages the client must send by itself because of the step, in order.</summary>
+        public List<byte[]> Sends = new List<byte[]>();
         public string? Want;
         public string? WantSha256;
         public int Line;
 
-        /// <summary>Takes apart the ClientMessage of a "command" step.</summary>
+        /// <summary>Takes apart the ClientMessage of a "command" or an "ask" step.</summary>
         public void ReadCommand(out ulong seq, out uint typeId, out byte[] payload)
         {
             seq = 0;
@@ -87,13 +90,23 @@ namespace WorldEngine.Cardinal.Tests
                     _session.Poll();
                     break;
                 case "command":
+                case "ask":
                     step.ReadCommand(out _, out uint typeId, out byte[] payload);
                     _session.Resend(typeId, payload);
                     break;
-                default:
+                case "close":
                     _transport.Close();
                     _session.Poll();
                     break;
+                case "superseded":
+                    _transport.Close(StreamEnd.Superseded);
+                    _session.Poll();
+                    break;
+                case "abandon":
+                    _session.AbandonPending();
+                    break;
+                default:
+                    throw new FormatException("unknown step " + step.Verb);
             }
         }
 
@@ -181,8 +194,14 @@ namespace WorldEngine.Cardinal.Tests
                     case "connect":
                     case "recv":
                     case "command":
+                    case "ask":
                     case "close":
+                    case "superseded":
+                    case "abandon":
                         file.Steps.Add(new CorpusStep { Verb = verb, Message = Convert.FromHexString(rest), Line = i + 1 });
+                        break;
+                    case "send":
+                        file.Steps[file.Steps.Count - 1].Sends.Add(Convert.FromHexString(rest));
                         break;
                     case "want":
                         file.Steps[file.Steps.Count - 1].Want = rest;
@@ -238,6 +257,8 @@ namespace WorldEngine.Cardinal.Tests
             _session.BaselineApplied += () => _trace.Add("baseline");
             _session.RunReset += () => _trace.Add("reset");
             _session.StreamEpochChanged += () => _trace.Add("epoch");
+            _session.SequenceSpaceChanged += () => _trace.Add("space");
+            _session.CommandResent += seq => _trace.Add("resend " + Number(seq));
             _session.FrameApplied += frame => _trace.Add(
                 "frame " + Number(frame.Tick) + " skipped " + Number(frame.TicksSkipped));
             _session.EventReceived += (type, payload) =>
@@ -277,13 +298,21 @@ namespace WorldEngine.Cardinal.Tests
         /// <summary>Plays one step and returns what the session then holds.</summary>
         public string Play(CorpusStep step)
         {
+            // How many messages the step itself makes the session send. Whatever it sends beyond
+            // them it sends by itself, and the corpus says exactly which messages those are.
+            int own = 0;
+            int before = _transport.Sent.Count;
+
             switch (step.Verb)
             {
                 case "session":
                     Start();
+                    before = 0;
                     break;
                 case "connect":
                     _transport = new InMemoryTransport();
+                    before = 0;
+                    own = 1;
                     _session.Connect(_transport);
                     CheckSent(step, 1);
                     break;
@@ -292,17 +321,70 @@ namespace WorldEngine.Cardinal.Tests
                     _session.Poll();
                     break;
                 case "command":
+                    own = 1;
                     Command(step);
+                    break;
+                case "ask":
+                    Ask(step);
                     break;
                 case "close":
                     _transport.Close();
                     _session.Poll();
                     break;
+                case "superseded":
+                    _transport.Close(StreamEnd.Superseded);
+                    _session.Poll();
+                    break;
+                case "abandon":
+                    _session.AbandonPending();
+                    break;
                 default:
                     throw new FormatException("unknown step " + step.Verb);
             }
 
+            CheckSelfSent(step, before + own);
+
             return Holds();
+        }
+
+        /// <summary>
+        /// Asks for the command the step holds and requires the session to hold it back: nothing
+        /// sent, no sequence number spent, and the result that says so, at once.
+        /// </summary>
+        private void Ask(CorpusStep step)
+        {
+            step.ReadCommand(out _, out uint typeId, out byte[] payload);
+
+            int sent = _transport.Sent.Count;
+            int waiting = _session.PendingCommands;
+            Task<Result> task = _session.Resend(typeId, payload);
+
+            Assert.That(task.IsCompleted, Is.True, "line " + step.Line + ": the session did not answer at once");
+            Assert.That(task.Result.Code, Is.EqualTo(ResultCode.Backlog), "line " + step.Line);
+            Assert.That(_transport.Sent, Has.Count.EqualTo(sent), "line " + step.Line + ": the session sent the command");
+            Assert.That(_session.PendingCommands, Is.EqualTo(waiting), "line " + step.Line + ": commands waiting");
+            Checks += 4;
+
+            _trace.Add("unsent " + ((int)task.Result.Code).ToString(CultureInfo.InvariantCulture));
+        }
+
+        /// <summary>
+        /// Requires the messages the session sent by itself in the step, which are those after the
+        /// first <paramref name="from"/> of its transport, to be the step's "send" lines exactly.
+        /// </summary>
+        private void CheckSelfSent(CorpusStep step, int from)
+        {
+            var sent = new List<string>();
+            for (int i = from; i < _transport.Sent.Count; i++)
+            {
+                sent.Add(Convert.ToHexStringLower(_transport.Sent[i]));
+            }
+
+            Assert.That(
+                sent,
+                Is.EqualTo(step.Sends.Select(message => Convert.ToHexStringLower(message)).ToList()),
+                "line " + step.Line + ": the messages the session sent by itself after \"" + step.Verb + "\"");
+            Checks++;
         }
 
         /// <summary>
