@@ -53,6 +53,15 @@
 // where ticks counts the ticks that reproduced, digest is the last one's, and the second form is
 // a journal with nothing to replay. It exits with ExitFailed on a divergence.
 //
+// A shard that was stopped while it ran a tick leaves that tick's record as the last of its log,
+// with nothing that says how the tick ended. When such a tick aborts in the replay, that is not a
+// divergence: the summary is "replay ok" for the ticks before it, and the line before the summary
+// names the tick:
+//
+//	open tail tick=<number> reason="<text>"
+//
+// The shard's next start runs that tick again and logs how it ends.
+//
 // schedule [--json] prints the order the shard runs its systems in. Without --json it prints one
 // line per system, the Init systems first:
 //

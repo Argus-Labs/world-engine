@@ -27,6 +27,14 @@ var (
 	ErrPruned = errors.New("journal: the ticks asked for are no longer in storage")
 	// ErrPastEnd reports a Replay asked to go beyond the last tick the log holds.
 	ErrPastEnd = errors.New("journal: the log ends before the tick asked for")
+	// ErrOpenTail reports a Replay that reached the log's last record, found nothing after it
+	// that says how its tick ended, and saw the tick abort. A record is logged before its tick
+	// runs and the marker of an abort after, so this is what a process leaves that stopped in
+	// between, and the log of a shard that is running such a tick. It is not a divergence: the log
+	// says nothing the replay contradicts. Every tick before that one was reproduced, and a
+	// recovery of the storage runs the tick again and logs how it ends. The error wraps the
+	// abort.
+	ErrOpenTail = errors.New("journal: the log's last tick aborts, and the log ends before saying how the tick ended")
 )
 
 // Recovery is what Recover found and did.
@@ -276,6 +284,9 @@ func (p *replayer) step(g *group) (cardinal.TickResult, bool, error) {
 
 	res, committed, err := p.eng.run(inputs, known{
 		aborts: g.aborts, reset: g.reset, marks: g.marks, closed: true, every: g.header.every,
+		// Nothing follows the record, and nothing that does would be the digest of the state after
+		// it or the marker of a halt: the log does not say how the tick ended.
+		open: g.last() && !g.hasPost && !g.halt,
 	})
 	if err != nil || !committed {
 		return res, committed, err
@@ -650,6 +661,10 @@ func (j *Journal) rerun(p *replayer, g *group, rec *Recovery) error {
 // [FileStorage] that is closed reads nothing. It returns ErrPruned when the storage no longer
 // holds what the range needs, and ErrPastEnd when the log ends before to. [Journal.Range] returns
 // the lowest from and the highest to for which it returns neither.
+//
+// The log's last record can be of a tick whose outcome was never logged: the process stopped in
+// it, or is running it. Replay runs that tick like any other, and when the tick aborts it returns
+// ErrOpenTail and not a divergence. onTick has then been called for every tick before it.
 func (j *Journal) Replay(
 	shard *cardinal.Shard, from, to cardinal.TickNum, onTick func(cardinal.TickResult),
 ) error {

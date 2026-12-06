@@ -256,6 +256,24 @@ func replay(
 		return err //nolint:wrapcheck // the caller reads the divergence off it
 	}
 
+	// The log's last record is of a tick the process stopped in, and the tick aborts: the log says
+	// nothing about how it ended, so there is nothing to diverge from. Every tick before it was
+	// reproduced, and that is the answer.
+	if errors.Is(err, journal.ErrOpenTail) {
+		// The shard stands at the last tick that committed.
+		reproduced := shard.TickNum()
+
+		fmt.Fprintf(stdout, "open tail tick=%d reason=%q\n", reproduced+1, err.Error())
+
+		if ticks == 0 {
+			fmt.Fprintf(stdout, "replay ok journal=%s ticks=0\n", dir)
+
+			return nil
+		}
+
+		to, err = reproduced, nil
+	}
+
 	if err != nil {
 		return fmt.Errorf("replay: ticks %d to %d (the journal holds %d to %d): %w", from, to, first, last, err)
 	}
