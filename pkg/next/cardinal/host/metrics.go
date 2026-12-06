@@ -250,6 +250,7 @@ func (m *metrics) observe(
 		duplicate, stale, limited = with(attrRejectReason, "duplicate"), with(attrRejectReason, "stale"),
 			with(attrRejectReason, "rate_limited")
 		unknown, malformed = with(attrRejectReason, "unknown"), with(attrRejectReason, "malformed")
+		orphaned           = with(attrRejectReason, "orphaned")
 		superseded, lagged = with(attrDropReason, "superseded"), with(attrDropReason, "lagged")
 		flooded            = with(attrDropReason, "flooded")
 	)
@@ -270,6 +271,7 @@ func (m *metrics) observe(
 		o.ObserveInt64(rejected, count(stats.RateLimited), limited)
 		o.ObserveInt64(rejected, count(stats.Unknown), unknown)
 		o.ObserveInt64(rejected, count(stats.Malformed), malformed)
+		o.ObserveInt64(rejected, count(stats.Orphaned), orphaned)
 		o.ObserveInt64(dropped, count(stats.Superseded), superseded)
 		o.ObserveInt64(dropped, count(stats.Lagged), lagged)
 		o.ObserveInt64(dropped, count(stats.Flooded), flooded)
