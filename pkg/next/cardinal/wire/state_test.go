@@ -232,8 +232,10 @@ func snapshotRestoreDigest(t *testing.T, catalog *wire.Catalog) {
 func TestSnapshotIsTheSnapshotMessage(t *testing.T) {
 	t.Parallel()
 
+	// Eighty steps, and more for the seeds whose first eighty destroy nothing: the free list is
+	// one of the columns compared below.
 	sim := newCombatSim(t, testutils.NewRand(t))
-	for range 80 {
+	for steps := 0; steps < 80 || len(sim.shard.View().FreeList()) == 0; steps++ {
 		sim.step(t)
 	}
 
@@ -411,9 +413,19 @@ func TestSnapshotRejectsMalformed(t *testing.T) {
 		return out
 	}
 
+	// Cut inside a field. Half the bytes can end exactly between two fields, and that is a shorter
+	// snapshot, not a broken one: nothing in the message says how long it should be. The journal's
+	// checksum over a stored snapshot is what catches a cut like that.
+	cut := len(encoded) / 2
+	for cut > 0 && proto.Unmarshal(encoded[:cut], &cardinalv2.Snapshot{}) == nil {
+		cut--
+	}
+
+	require.Positive(t, cut)
+
 	decodeErrors := map[string][]byte{
 		"empty":          nil,
-		"truncated":      encoded[:len(encoded)/2],
+		"truncated":      encoded[:cut],
 		"no header":      mutate(func(m *cardinalv2.Snapshot) { m.Header = nil }),
 		"unknown format": mutate(func(m *cardinalv2.Snapshot) { m.Header.Format = 2 }),
 		"another epoch":  mutate(func(m *cardinalv2.Snapshot) { m.Header.ProtocolEpoch = 9 }),
