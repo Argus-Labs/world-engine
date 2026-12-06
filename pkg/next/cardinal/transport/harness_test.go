@@ -433,6 +433,12 @@ type clientOptions struct {
 	// hello, when set, is the hello the client sends: the one a mirror gives, which carries the
 	// reconnect token. Without it the client is one from before the token and sends none.
 	hello *cardinalv2.ClientHello
+	// via, when set, is the HTTP client the session is opened with: sessions opened with one
+	// client share its HTTP/2 connection. Without it the session gets a connection of its own.
+	via *http.Client
+	// protocol, when set, is the RPC protocol the session speaks instead of Connect's own:
+	// connect.WithGRPC or connect.WithGRPCWeb.
+	protocol connect.ClientOption
 }
 
 // fresh is the options of a client instance that has just started: its hello asks for a sequence
@@ -510,13 +516,22 @@ func (h *harness) closeClients() {
 }
 
 func (h *harness) tryOpen(player string, opts clientOptions) (*client, error) {
-	tr := h2cTransport(h.t, opts.window)
+	httpClient := opts.via
 
-	h.exitsMu.Lock()
-	h.transports = append(h.transports, tr)
-	h.exitsMu.Unlock()
+	if httpClient == nil {
+		tr := h2cTransport(h.t, opts.window)
 
-	httpClient := &http.Client{Transport: tr}
+		h.exitsMu.Lock()
+		h.transports = append(h.transports, tr)
+		h.exitsMu.Unlock()
+
+		httpClient = &http.Client{Transport: tr}
+	}
+
+	var protocol []connect.ClientOption
+	if opts.protocol != nil {
+		protocol = append(protocol, opts.protocol)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	h.t.Cleanup(cancel)
@@ -542,7 +557,7 @@ func (h *harness) tryOpen(player string, opts clientOptions) (*client, error) {
 		header.Set(transport.DevPlayerIDHeader, player)
 	}
 
-	sess, err := transport.NewClient(httpClient, h.http.URL).Open(ctx, hello, header)
+	sess, err := transport.NewClient(httpClient, h.http.URL, protocol...).Open(ctx, hello, header)
 	if err != nil {
 		cancel()
 

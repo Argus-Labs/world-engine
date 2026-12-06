@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"connectrpc.com/authn"
 	"connectrpc.com/connect"
 	"connectrpc.com/validate"
 	"github.com/rs/zerolog"
@@ -125,6 +124,12 @@ type Options struct {
 	QueueBytes    int
 	LagLimit      time.Duration
 	TeardownGrace time.Duration
+	// RefusalWait is how long a request whose caller the authenticator did not name may take to
+	// arrive before it is refused all the same: a refusal is written once the client has sent
+	// what it sends unasked, so that it reaches the client as a refusal and not as a broken
+	// stream. A caller the shard cannot name holds a stream for at most this long and
+	// TeardownGrace together. Zero means the default.
+	RefusalWait time.Duration
 	// CommandRate is how many commands per second an identity may send, sustained, and
 	// CommandBurst how many it may send at once. Zero means the default; a negative rate turns
 	// the limit off.
@@ -166,6 +171,7 @@ func (o *Options) normalize() error {
 	o.QueueBytes = orDefault(o.QueueBytes, DefaultQueueBytes)
 	o.LagLimit = orDefault(o.LagLimit, DefaultLagLimit)
 	o.TeardownGrace = orDefault(o.TeardownGrace, DefaultTeardownGrace)
+	o.RefusalWait = orDefault(o.RefusalWait, DefaultRefusalWait)
 	o.CommandBurst = orDefault(o.CommandBurst, DefaultCommandBurst)
 	o.MaxPending = orDefault(o.MaxPending, DefaultMaxPending)
 	o.DedupeWindow = orDefault(o.DedupeWindow, DefaultDedupeWindow)
@@ -424,7 +430,7 @@ func NewHTTPServer(handler http.Handler) *http.Server {
 }
 
 // Handler returns the path the session service is served under and its handler, with
-// authentication in front of it. A Connect handler also serves gRPC and gRPC-Web.
+// authentication in front of it: see identified. A Connect handler also serves gRPC and gRPC-Web.
 func (s *Server) Handler() (string, http.Handler) {
 	interceptors := append(append([]connect.Interceptor{}, s.opts.Interceptors...), validate.NewInterceptor())
 	opts := []connect.HandlerOption{
@@ -445,17 +451,7 @@ func (s *Server) Handler() (string, http.Handler) {
 		cardinalv2connect.SessionServiceSendProcedure, s.send, opts...,
 	))
 
-	authenticate := func(ctx context.Context, req *http.Request) (any, error) {
-		id, err := s.opts.Authenticator.Authenticate(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-
-		return id, nil
-	}
-
-	return "/" + cardinalv2connect.SessionServiceName + "/",
-		withStreamWriteDeadline(authn.NewMiddleware(authenticate).Wrap(mux))
+	return "/" + cardinalv2connect.SessionServiceName + "/", s.identified(withStreamWriteDeadline(mux))
 }
 
 // -------------------------------------------------------------------------------------------------

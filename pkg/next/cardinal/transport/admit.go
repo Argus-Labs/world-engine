@@ -54,6 +54,9 @@ type Stats struct {
 	Lagged     uint64
 	Flooded    uint64
 	Refused    uint64
+	// Unnamed counts the requests whose caller the authenticator did not name, for a session or
+	// for a Send: each was refused before any handler ran.
+	Unnamed uint64
 	// Admitted counts the commands handed to a tick.
 	Admitted uint64
 	// Duplicate counts the commands dropped because their sequence number had been seen, and
@@ -93,7 +96,7 @@ type counters struct {
 	opened, closed, superseded, lagged, flooded, refused atomic.Uint64
 	admitted, duplicate, replayed, stale                 atomic.Uint64
 	rateLimited, unknown, malformed, notices, frameBytes atomic.Uint64
-	restarted, orphaned, stalled                         atomic.Uint64
+	restarted, orphaned, stalled, unnamed                atomic.Uint64
 }
 
 // Stats returns the server's counters. It may be called from any goroutine.
@@ -107,6 +110,7 @@ func (s *Server) Stats() Stats {
 		Stale: c.stale.Load(), RateLimited: c.rateLimited.Load(), Unknown: c.unknown.Load(),
 		Malformed: c.malformed.Load(), Notices: c.notices.Load(), FrameBytes: c.frameBytes.Load(),
 		Restarted: c.restarted.Load(), Orphaned: c.orphaned.Load(), Stalled: c.stalled.Load(),
+		Unnamed: c.unnamed.Load(),
 	}
 }
 

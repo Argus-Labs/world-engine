@@ -133,8 +133,12 @@ namespace WorldEngine.Cardinal.Grpc
         }
 
         /// <summary>
-        /// The gRPC status the stream ended with, for logs: <see cref="End"/> is what a client acts
-        /// on. It is the default status until the stream has ended.
+        /// The gRPC status the stream ended with. <see cref="End"/> is what a client acts on; this
+        /// is what it shows or logs. After a stream the shard refused
+        /// (<see cref="StreamEnd.Failed"/>) the status code says which refusal it was, for a game
+        /// that asks for a new token after <see cref="StatusCode.Unauthenticated"/>, and
+        /// <see cref="Status.Detail"/> is the reason the shard gave. It is the default status until
+        /// the stream has ended.
         /// </summary>
         public Status EndStatus
         {

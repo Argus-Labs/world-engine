@@ -28,11 +28,15 @@ import (
 // response whose handler has not finished a grace period after that is forced closed too. The
 // refusal of a client of another protocol epoch is written with no session, and counts as leaving.
 //
+// A request whose caller the authenticator does not name never reaches a handler, and has no
+// session whose writes could be watched: it is refused under two plain deadlines of its own, one
+// for what is read of it and one for the write of the refusal (see turnAway).
+//
 // Two things are not covered. A client whose whole TCP connection is stalled: the reset frame
-// itself cannot be written, so only the connection's own failure releases the writes. And what is
-// written for a request that never reaches its handler, by the authentication in front of it or
-// by Connect: a caller who is refused there and does not read holds a goroutine of the server
-// until its connection closes, as one who does not read a unary response does.
+// itself cannot be written, so only the connection's own failure releases the writes. And what
+// Connect writes for a request it refuses before the handler runs, such as one in an encoding the
+// service does not speak: a caller who is refused there and does not read holds a goroutine of
+// the server until its connection closes, as one who does not read a unary response does.
 
 type streamWriteDeadlineKey struct{}
 
