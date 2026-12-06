@@ -236,7 +236,7 @@ func TestWriteReport(t *testing.T) {
 		"  mathcall      1\n",
 		"  sysstate      0\n",
 		"  total         7\n",
-		"report mode: findings do not fail the run; pass -enforce to gate on them\n",
+		"report mode: findings do not fail the run; pass --enforce to gate on them\n",
 	} {
 		assert.Contains(t, report, want)
 	}

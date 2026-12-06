@@ -211,7 +211,10 @@ func buildArgs(verb []string, pgo string) []string {
 	// -S makes the compiler print the assembly of the packages named on the command line. The go
 	// command caches that output and replays it on a warm build, so no -a is needed; scanBuild
 	// checks that functions were printed instead of trusting an empty listing.
-	return append(args, "-gcflags=-S")
+	//
+	// -buildvcs=false keeps the scan working in a directory whose version control state the go
+	// command cannot read (a fresh scaffold, a copy with no .git); the stamp is not in the listing.
+	return append(args, "-buildvcs=false", "-gcflags=-S")
 }
 
 // scanBuild runs one go command and adds what its listing contains to res.

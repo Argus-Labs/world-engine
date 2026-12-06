@@ -1,0 +1,285 @@
+package debug_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+
+	"connectrpc.com/connect"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/argus-labs/world-engine/pkg/template/next-basic/shards/game/game"
+	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
+	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+
+	"github.com/argus-labs/world-engine/cli/internal/debug"
+	"github.com/argus-labs/world-engine/cli/internal/shardtest"
+	"github.com/argus-labs/world-engine/cli/internal/shardv2"
+)
+
+func TestParseProtocol(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		input string
+		want  debug.Protocol
+	}{
+		{"", debug.ProtocolAuto},
+		{"auto", debug.ProtocolAuto},
+		{" V2 ", debug.ProtocolV2},
+		{"v1", debug.ProtocolV1},
+	} {
+		got, err := debug.ParseProtocol(tt.input)
+		require.NoError(t, err, tt.input)
+		assert.Equal(t, tt.want, got, tt.input)
+	}
+
+	_, err := debug.ParseProtocol("v3")
+	require.ErrorContains(t, err, `protocol must be one of auto, v1, v2; got "v3"`)
+}
+
+// nicknames returns the nicknames of the players a v2 shard holds, in table order.
+func nicknames(t *testing.T, url string) []string {
+	t.Helper()
+
+	res, err := shardv2.New(url).Debug.GetState(t.Context(), connect.NewRequest(&cardinalv2.GetStateRequest{
+		Types: []string{"game.PlayerTag"}, OmitEntities: true,
+	}))
+	require.NoError(t, err)
+	require.Len(t, res.Msg.GetTables(), 1)
+
+	var names []string
+
+	for _, row := range res.Msg.GetTables()[0].GetRows() {
+		var tag struct {
+			Nickname string `json:"Nickname"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(row.GetJson()), &tag))
+
+		names = append(names, tag.Nickname)
+	}
+
+	return names
+}
+
+// TestActionsOnAV2Shard: the debugger's actions, written against the first Cardinal's debug
+// service, drive a shard on the new runtime that the client found by asking it: pause, step by
+// one tick and by many, resume, and the pause a step of a running shard makes first.
+func TestActionsOnAV2Shard(t *testing.T) {
+	t.Parallel()
+
+	shard := shardtest.Start(t, shardtest.Options{})
+	ctx := t.Context()
+
+	for _, protocol := range []debug.Protocol{debug.ProtocolAuto, debug.ProtocolV2} {
+		client := debug.Dial(shard.URL, protocol)
+
+		msg, err := debug.Pause(ctx, client, "game")
+		require.NoError(t, err)
+
+		at, paused := shard.Tick()
+		require.True(t, paused)
+		assert.Equal(t, fmt.Sprintf(`Paused instance "game" at tick %d`, at), msg)
+
+		// A paused shard stays where it is.
+		still, _ := shard.Tick()
+		assert.Equal(t, at, still)
+
+		msg, err = debug.StepTicks(25)(ctx, client, "game")
+		require.NoError(t, err)
+		assert.Equal(t, fmt.Sprintf(`Stepped instance "game" 25 ticks to tick %d`, at+25), msg)
+
+		msg, err = debug.Step(ctx, client, "game")
+		require.NoError(t, err)
+		assert.Equal(t, fmt.Sprintf(`Stepped instance "game" to tick %d`, at+26), msg)
+
+		stepped, paused := shard.Tick()
+		assert.Equal(t, at+26, stepped)
+		assert.True(t, paused, "a step leaves the shard paused")
+
+		msg, err = debug.Resume(ctx, client, "game")
+		require.NoError(t, err)
+		assert.Equal(t, `Resumed instance "game"`, msg)
+
+		_, paused = shard.Tick()
+		assert.False(t, paused)
+		shard.WaitForTick(at + 30)
+
+		// A step of a running shard pauses it first, as on the first Cardinal.
+		msg, err = debug.Step(ctx, client, "game")
+		require.NoError(t, err)
+		assert.Contains(t, msg, `Paused and stepped instance "game" to tick `)
+
+		_, err = debug.Resume(ctx, client, "game")
+		require.NoError(t, err)
+
+		msg, err = debug.StepTicks(3)(ctx, client, "game")
+		require.NoError(t, err)
+		assert.Contains(t, msg, `Paused and stepped instance "game" 3 ticks to tick `)
+
+		_, paused = shard.Tick()
+		assert.True(t, paused)
+
+		_, err = debug.Resume(ctx, client, "game")
+		require.NoError(t, err)
+	}
+}
+
+// TestResetOnAV2Shard: a reset leaves the shard paused on the state its Init systems build, as
+// it does on the first Cardinal: what a command had added is gone.
+func TestResetOnAV2Shard(t *testing.T) {
+	t.Parallel()
+
+	shard := shardtest.Start(t, shardtest.Options{Resettable: true})
+	client := debug.Dial(shard.URL, debug.ProtocolAuto)
+
+	v2 := shardv2.New(shard.URL)
+
+	desc, err := v2.Describe(t.Context())
+	require.NoError(t, err)
+
+	_, reply, err := v2.SendCommand(t.Context(), desc, "CreatePlayer", []byte(`{"Nickname": "ada"}`),
+		shardv2.AsPlayer("tester"))
+	require.NoError(t, err)
+	require.True(t, reply.OK(), "%+v", reply)
+	require.Contains(t, nicknames(t, shard.URL), "ada")
+
+	msg, err := debug.Reset(t.Context(), client, "game")
+	require.NoError(t, err)
+	assert.Equal(t, `Paused and reset instance "game"`, msg)
+
+	_, paused := shard.Tick()
+	assert.True(t, paused)
+
+	want := make([]string, game.DefaultPlayers)
+	for i := range want {
+		want[i] = game.DefaultPlayerName(i)
+	}
+
+	assert.Equal(t, want, nicknames(t, shard.URL))
+
+	// Paused already: reset again, with no pause to make first.
+	msg, err = debug.Reset(t.Context(), client, "game")
+	require.NoError(t, err)
+	assert.Equal(t, `Reset instance "game"`, msg)
+	assert.Equal(t, want, nicknames(t, shard.URL))
+}
+
+// TestResetNeedsTheDebugModule: a game without the host's debug module cannot be reset, and the
+// error says what is missing.
+func TestResetNeedsTheDebugModule(t *testing.T) {
+	t.Parallel()
+
+	shard := shardtest.Start(t, shardtest.Options{})
+
+	_, err := debug.Reset(t.Context(), debug.Dial(shard.URL, debug.ProtocolAuto), "game")
+	require.ErrorContains(t, err, "host.DebugModule()")
+	assert.Equal(t, connect.CodeUnimplemented, connect.CodeOf(err))
+}
+
+// firstCardinal is a debug service of the first Cardinal.
+type firstCardinal struct {
+	cardinalv1connect.UnimplementedDebugServiceHandler
+
+	pauses, steps atomic.Int32
+}
+
+func (f *firstCardinal) Pause(
+	context.Context, *connect.Request[cardinalv1.PauseRequest],
+) (*connect.Response[cardinalv1.PauseResponse], error) {
+	f.pauses.Add(1)
+
+	return connect.NewResponse(&cardinalv1.PauseResponse{TickHeight: 7}), nil
+}
+
+func (f *firstCardinal) Step(
+	context.Context, *connect.Request[cardinalv1.StepRequest],
+) (*connect.Response[cardinalv1.StepResponse], error) {
+	return connect.NewResponse(
+		&cardinalv1.StepResponse{TickHeight: 7 + uint64(f.steps.Add(1))},
+	), nil
+}
+
+// TestDialFallsBackToTheFirstCardinal: a shard that does not describe itself as a v2 shard is
+// spoken to as before, after one question and not one per request.
+func TestDialFallsBackToTheFirstCardinal(t *testing.T) {
+	t.Parallel()
+
+	service := &firstCardinal{}
+
+	var asked atomic.Int32
+
+	mux := http.NewServeMux()
+	mux.Handle(cardinalv1connect.NewDebugServiceHandler(service))
+	mux.HandleFunc("/worldengine.cardinal.v2.DebugService/", func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		http.NotFound(w, r)
+	})
+
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	client := debug.Dial(server.URL, debug.ProtocolAuto)
+
+	assert.Zero(t, asked.Load(), "nothing is sent before the client is used")
+
+	msg, err := debug.Pause(t.Context(), client, "game")
+	require.NoError(t, err)
+	assert.Equal(t, `Paused instance "game" at tick 7`, msg)
+
+	// Many ticks on a service that steps one at a time.
+	msg, err = debug.StepTicks(3)(t.Context(), client, "game")
+	require.NoError(t, err)
+	assert.Equal(t, `Stepped instance "game" 3 ticks to tick 10`, msg)
+
+	assert.Equal(t, int32(1), service.pauses.Load())
+	assert.Equal(t, int32(3), service.steps.Load())
+	assert.Equal(t, int32(1), asked.Load(), "the shard is asked once")
+
+	// Forced either way, nothing is asked.
+	_, err = debug.Pause(t.Context(), debug.Dial(server.URL, debug.ProtocolV1), "game")
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), asked.Load())
+
+	_, err = debug.Pause(t.Context(), debug.Dial(server.URL, debug.ProtocolV2), "game")
+	require.Error(t, err)
+	assert.True(t, shardv2.NotServed(err), "%v", err)
+}
+
+// TestForcedV1OnAV2Shard: the flag decides, even wrongly.
+func TestForcedV1OnAV2Shard(t *testing.T) {
+	t.Parallel()
+
+	shard := shardtest.Start(t, shardtest.Options{})
+
+	_, err := debug.Pause(t.Context(), debug.Dial(shard.URL, debug.ProtocolV1), "game")
+	require.Error(t, err)
+
+	_, paused := shard.Tick()
+	assert.False(t, paused)
+}
+
+// TestDialOfWhatServesNeitherService: the error says what the likeliest cause is.
+func TestDialOfWhatServesNeitherService(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(server.Close)
+
+	_, err := debug.Pause(t.Context(), debug.Dial(server.URL, debug.ProtocolAuto), "game")
+	require.ErrorContains(t, err, "serves no debug service")
+	require.ErrorContains(t, err, "CARDINAL_DEBUG=true")
+
+	// An address that does not answer is reported as the first Cardinal's client reports it.
+	server.Close()
+
+	_, err = debug.Pause(t.Context(), debug.Dial(server.URL, debug.ProtocolAuto), "game")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "serves no debug service")
+}
