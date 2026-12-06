@@ -4,9 +4,10 @@ language: 'csharp'
 toolchains:
   default: 'system'
 
-# The dotnet tasks need the .NET 10 SDK, which no workflow installs yet, so they stay out of CI
-# until one runs actions/setup-dotnet. The Go tasks need nothing CI does not already have.
-# MSBuild restore, build and test share the obj and bin directories.
+# A task runs in CI only when it says so: under CI moon skips the others even when they are named.
+# restore, build and test need the .NET 10 SDK, which .github/workflows/clients-ci.yaml installs;
+# the Go tasks need nothing CI does not already have; the Unity tasks need a licensed editor and
+# stay out. MSBuild restore, build and test share the obj and bin directories.
 taskOptions:
   mutex: 'client-csharp'
   runInCI: false
@@ -15,14 +16,20 @@ tasks:
   restore:
     description: 'Restore the NuGet packages of the C# client'
     command: 'dotnet restore WorldEngine.Cardinal.slnx'
+    options:
+      runInCI: true
   build:
     description: 'Build the C# client runtime, the generated sample shards and the tests, warnings as errors'
     command: 'dotnet build WorldEngine.Cardinal.slnx --configuration Release --no-restore'
     deps: ['restore']
+    options:
+      runInCI: true
   test:
     description: 'Run the headless C# client tests: the golden corpus, the session rules, the allocation measurement, and the live tests against a real Go host. The Unity player tests are ignored unless CARDINAL_UNITY_PLAYER names a built player'
     script: 'dotnet test WorldEngine.Cardinal.slnx --configuration Release --no-build --logger "console;verbosity=normal"'
     deps: ['build']
+    options:
+      runInCI: true
   # The live tests build clients/golden/cmd/livehost with the Go toolchain and run it on 127.0.0.1
   # at a port the system picks. They need nothing else.
   test-live:
