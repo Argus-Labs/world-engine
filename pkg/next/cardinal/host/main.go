@@ -327,6 +327,15 @@ func replay(
 		result.OpenTail = &openTailJSON{Tick: uint64(audit.OpenTail), Reason: openTailReason}
 	}
 
+	// The log's last tick aborts in the replay, and the log does not say how it ended: there is
+	// nothing to diverge from, and nothing to check the tick against. The range ends at the tick
+	// before it, the last that reproduced, and the replay is unverified.
+	if errors.Is(err, journal.ErrOpenTail) {
+		result.To = uint64(shard.TickNum())
+		result.OpenTail = &openTailJSON{Tick: uint64(audit.OpenTail), Reason: err.Error()}
+		err = nil
+	}
+
 	diverged, ok := errors.AsType[*journal.DivergenceError](err)
 	if ok && diverged.Tick == lastTick {
 		digest = before
@@ -351,7 +360,7 @@ func replay(
 	}
 
 	result.Result = "ok"
-	if audit.Reconstructed > 0 || audit.Unverified > 0 {
+	if audit.Reconstructed > 0 || audit.Unverified > 0 || result.OpenTail != nil {
 		result.Result = "unverified"
 	}
 
@@ -393,8 +402,8 @@ func (out replayOutput) summary(r *replayJSON) error {
 		fmt.Fprintf(out.stdout, "divergence tick=%d want=%s got=%s reason=%q\n", d.Tick, d.Want, d.Got, d.Reason)
 		fmt.Fprintf(out.stdout, "replay diverged journal=%s from=%d to=%d %s first_divergence=%d\n",
 			r.Journal, r.From, r.To, counts, d.Tick)
-	case r.To == 0:
-		fmt.Fprintf(out.stdout, "replay ok journal=%s ticks=0\n", r.Journal)
+	case r.Ticks == 0:
+		fmt.Fprintf(out.stdout, "replay %s journal=%s ticks=0\n", r.Result, r.Journal)
 	default:
 		fmt.Fprintf(out.stdout, "replay %s journal=%s from=%d to=%d %s digest=%s\n",
 			r.Result, r.Journal, r.From, r.To, counts, r.Digest)
