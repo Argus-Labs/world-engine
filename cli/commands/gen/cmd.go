@@ -30,6 +30,7 @@ type Cmd struct {
 	AllowBreaking bool     `                   help:"Accept a change that breaks the wire protocol, and raise the protocol epoch"`
 	CSharp        string   `                   help:"Also write the C# client code: to this file if it ends in .cs, otherwise into this directory as <ProtoPackage>.g.cs. --check then covers it too" type:"path" placeholder:"PATH"      name:"csharp"`
 	CSharpNS      string   `                   help:"C# namespace of the client code (default: Shard.<ProtoPackage>)"                                                                                             placeholder:"NAMESPACE" name:"csharp-namespace"`
+	Dir           string   `                   help:"The directory the packages are resolved from (default: the current one)"                                                                         type:"path" placeholder:"DIR"                               short:"C"`
 }
 
 // Run generates the files, or with --check reports whether they are current.
@@ -40,6 +41,7 @@ func (c *Cmd) Run() error {
 	}
 
 	result, err := wiregen.Generate(wiregen.Options{
+		Dir:           c.Dir,
 		Patterns:      c.Packages,
 		LockPath:      c.Lock,
 		ProtoPackage:  c.ProtoPackage,

@@ -1,0 +1,201 @@
+package shardbin_test
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/argus-labs/world-engine/cli/internal/shardbin"
+)
+
+// project writes a project directory with the given world.toml and returns it.
+func project(t *testing.T, worldTOML string) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "world.toml"), []byte(worldTOML), 0o600))
+
+	return dir
+}
+
+const (
+	oneShard = `organization = "org"
+project = "proj"
+
+[[shards]]
+id = "game"
+`
+	twoShards = `organization = "org"
+project = "proj"
+
+[[shards]]
+id = "game"
+tick_rate = 30
+
+[[shards]]
+id = "lobby"
+path = "./services/lobby/"
+pool_size = 2
+`
+)
+
+// The tests that resolve are not parallel: Resolve reads the process's environment, which one of
+// them sets.
+
+func TestResolve(t *testing.T) {
+	tests := []struct {
+		name      string
+		worldTOML string
+		shard     string
+		want      shardbin.Target
+	}{
+		{
+			name:      "the only shard, by default",
+			worldTOML: oneShard,
+			want:      shardbin.Target{Package: "./shards/game"},
+		},
+		{
+			name:      "a shard by its ID, with the tick rate world.toml gives it",
+			worldTOML: twoShards,
+			shard:     "game",
+			want:      shardbin.Target{Package: "./shards/game", Env: []string{"CARDINAL_TICK_RATE=30"}},
+		},
+		{
+			name:      "a shard with a path of its own, and a pool",
+			worldTOML: twoShards,
+			shard:     "lobby",
+			want:      shardbin.Target{Package: "./services/lobby"},
+		},
+		{
+			name:      "a Go package, which need not be a shard of world.toml",
+			worldTOML: twoShards,
+			shard:     "./cmd/tool",
+			want:      shardbin.Target{Package: "./cmd/tool"},
+		},
+		{
+			name:  "a Go package in a directory with no world.toml",
+			shard: "example.com/game/shards/game",
+			want:  shardbin.Target{Package: "example.com/game/shards/game"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tt.worldTOML != "" {
+				dir = project(t, tt.worldTOML)
+			}
+
+			got, err := shardbin.Resolve(dir, tt.shard)
+			require.NoError(t, err)
+
+			tt.want.Dir = dir
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestResolveLeavesATickRateOfTheEnvironmentAlone(t *testing.T) {
+	t.Setenv("CARDINAL_TICK_RATE", "60")
+
+	dir := project(t, twoShards)
+
+	got, err := shardbin.Resolve(dir, "game")
+	require.NoError(t, err)
+	assert.Equal(t, shardbin.Target{Dir: dir, Package: "./shards/game"}, got)
+}
+
+func TestResolveDefaultsToTheCurrentDirectory(t *testing.T) {
+	dir := project(t, oneShard)
+	t.Chdir(dir)
+
+	got, err := shardbin.Resolve("", "")
+	require.NoError(t, err)
+
+	// The working directory is the temporary one by whatever name the system knows it.
+	want, err := os.Getwd()
+	require.NoError(t, err)
+	assert.Equal(t, shardbin.Target{Dir: want, Package: "./shards/game"}, got)
+}
+
+func TestResolveErrors(t *testing.T) {
+	tests := []struct {
+		name      string
+		worldTOML string
+		shard     string
+		want      string
+	}{
+		{
+			name:      "several shards and none named",
+			worldTOML: twoShards,
+			want:      "world.toml declares 2 shards (game, lobby): name the one to run",
+		},
+		{
+			name:      "a name that is neither a shard nor a package",
+			worldTOML: twoShards,
+			shard:     "arena",
+			want:      `"arena" is not a shard of world.toml (game, lobby)`,
+		},
+		{
+			name:  "a shard ID with no world.toml to look it up in",
+			shard: "game",
+			want:  "name the shard's Go package to do without it",
+		},
+		{
+			name: "no shard named and no world.toml",
+			want: "failed to load world.toml",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tt.worldTOML != "" {
+				dir = project(t, tt.worldTOML)
+			}
+
+			_, err := shardbin.Resolve(dir, tt.shard)
+			require.ErrorContains(t, err, tt.want)
+		})
+	}
+}
+
+// TestRun runs a mode of a real main package through the go command: what the mode prints
+// arrives as printed, the target's environment reaches it, and a mode that fails is an error
+// whose noise Diagnostics takes out.
+func TestRun(t *testing.T) {
+	t.Parallel()
+
+	target := shardbin.Target{Dir: "testdata", Package: "./echo", Env: []string{"SHARDBIN_TEST=from the target"}}
+
+	var stdout, stderr bytes.Buffer
+	require.NoError(t, shardbin.Run(t.Context(), target, &stdout, &stderr, "print", "one", "two"))
+	assert.Equal(t, "mode=print args=[one two] env=from the target\n", stdout.String())
+	assert.Empty(t, stderr.String())
+
+	stdout.Reset()
+
+	err := shardbin.Run(t.Context(), target, &stdout, &stderr, "fail")
+	require.ErrorContains(t, err, "go run ./echo fail")
+	assert.Equal(t, "said before failing\n", stdout.String())
+	assert.Contains(t, stderr.String(), "exit status 3", "the go command's own line")
+	assert.Equal(t, "the mode failed", shardbin.Diagnostics(stderr.Bytes()))
+
+	stderr.Reset()
+
+	missing := shardbin.Target{Dir: "testdata", Package: "./nope"}
+	require.Error(t, shardbin.Run(t.Context(), missing, &stdout, &stderr, "print"))
+	assert.NotEmpty(t, shardbin.Diagnostics(stderr.Bytes()), "the go command says what it could not build")
+}
+
+func TestDiagnostics(t *testing.T) {
+	t.Parallel()
+
+	assert.Empty(t, shardbin.Diagnostics(nil))
+	assert.Empty(t, shardbin.Diagnostics([]byte("exit status 1\n")))
+	assert.Equal(t, "first\nsecond", shardbin.Diagnostics([]byte("\nfirst\nsecond\nexit status 2\n\n")))
+}

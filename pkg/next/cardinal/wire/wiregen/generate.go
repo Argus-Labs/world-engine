@@ -7,9 +7,12 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/tools/go/packages"
 
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
 )
@@ -59,6 +62,11 @@ type Result struct {
 	Findings []wire.Finding
 	// Files are the lock, the .proto file, and one Go file per package that registers a type.
 	Files []File
+	// Foreign are the packages outside the named ones whose modules the shard includes, each
+	// with the types those modules register: see Source.Foreign. The lock pins those types, and
+	// no file is generated for them: a host codes them with the codec wire.Bind builds from
+	// reflection.
+	Foreign []*SourcePackage
 }
 
 // Generate reads the packages and the lock on disk and returns what the generated files should
@@ -99,6 +107,8 @@ func Generate(opts Options) (*Result, error) {
 	if result.Files, err = generateFiles(opts, source, result.Lock); err != nil {
 		return nil, err
 	}
+
+	result.Foreign = source.Foreign
 
 	for i := range result.Files {
 		f := &result.Files[i]
@@ -173,13 +183,12 @@ func generateFiles(opts Options, source *Source, lock *wire.Lock) ([]File, error
 		files = append(files, File{Path: path, Content: code})
 
 		// The copy that is compiled as a check carries no embed directive: the lock it names may
-		// not be on disk yet.
-		if plain[path], err = source.goFile(pkg, lock, false); err != nil {
-			return nil, err
-		}
+		// not be on disk yet. It still declares WireLock, which the shard's main calls and which
+		// may be one of the packages checked.
+		plain[path] = bytes.Replace(code, []byte("//go:embed "+wire.LockFileName+"\n"), nil, 1)
 	}
 
-	if err := compiles(opts.Dir, opts.Patterns, plain); err != nil {
+	if err := compiles(opts.Dir, opts.Patterns, source.listed, plain); err != nil {
 		return nil, err
 	}
 
@@ -227,11 +236,22 @@ func readLock(path string) (*wire.Lock, error) {
 	return lock, nil
 }
 
-// compiles type-checks the packages with the generated files in place.
-func compiles(dir string, patterns []string, generated map[string][]byte) error {
-	pkgs, err := loadPackages(dir, patterns, generated)
+// compiles checks that the named packages compile with the generated files in place. A named
+// package that gets no generated file is compiled with an empty one, as the generator read it.
+//
+// The go command does the compiling, with the files as an overlay: it compiles the packages the
+// overlay touches and takes the rest from its build cache, and nothing is type-checked here.
+func compiles(dir string, patterns []string, listed *listing, generated map[string][]byte) error {
+	overlay := listed.blank()
+	maps.Copy(overlay, generated)
+
+	pkgs, err := packages.Load(&packages.Config{
+		Dir:     dir,
+		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedExportFile,
+		Overlay: overlay,
+	}, patterns...)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrSource, err)
 	}
 
 	for _, pkg := range pkgs {
@@ -283,6 +303,16 @@ func (r *Result) Summary() string {
 
 	for _, f := range r.Findings {
 		b.WriteString(f.String() + "\n")
+	}
+
+	for _, pkg := range r.Foreign {
+		names := make([]string, len(pkg.Decls))
+		for i, decl := range pkg.Decls {
+			names[i] = decl.Name
+		}
+
+		fmt.Fprintf(&b, "included from %s: %s (in the lock; coded by reflection, no file generated)\n",
+			pkg.Path, strings.Join(names, ", "))
 	}
 
 	registered := 0
