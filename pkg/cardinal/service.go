@@ -106,7 +106,10 @@ func (s *service) init(address string) error {
 
 	switch s.authMode {
 	case AuthModeArgus:
-		authenticator, err := NewArgusAuthenticator(s.argusAuthURL, s.world.options.ArgusAuthGameID)
+		authenticator, err := newArgusAuthenticator(
+			s.argusAuthURL, s.world.options.ArgusAuthGameID,
+			refreshOptions{log: s.log, onLoadFailure: s.crashOnKeyLoadFailure},
+		)
 		if err != nil {
 			return eris.Wrap(err, "failed to create argus authenticator")
 		}
@@ -145,6 +148,14 @@ func (s *service) init(address string) error {
 	}()
 
 	return nil
+}
+
+// crashOnKeyLoadFailure panics with err. The key load runs in its own goroutine, outside the
+// recover in StartGame, so the panic is reported to Sentry and flushed here.
+func (s *service) crashOnKeyLoadFailure(err error) {
+	defer s.world.tel.RecoverAndFlush(true)
+
+	panic(err)
 }
 
 // newMux returns the client-facing handler: the Cardinal service behind authenticate, plus the
@@ -988,25 +999,35 @@ func PlayerFromContext(ctx context.Context) *Player {
 // Argus Auth
 // -------------------------------------------------------------------------------------------------
 
-// ArgusAuthenticator authenticates game tokens issued by Argus Auth for one game. It re-fetches
-// Argus Auth's JWKS in the background so keys added or rotated after startup are trusted, and
-// keys retired from the JWKS stop being trusted. Close stops the background refresh goroutine.
+const (
+	argusKeysRetryEvery  = time.Second     // Wait between first JWKS fetch attempts.
+	argusKeysLoadTimeout = time.Minute     // Panic when the first JWKS fetch fails this long.
+	argusKeysWaitMax     = 3 * time.Second // Longest a request waits for the first JWKS fetch.
+)
+
+// ArgusAuthenticator authenticates game tokens issued by Argus Auth for one game. It fetches
+// Argus Auth's JWKS in the background, so a slow Argus Auth does not delay the shard start, and
+// re-fetches it so keys added or rotated after startup are trusted, and keys retired from the
+// JWKS stop being trusted. Close stops the background fetches.
 type ArgusAuthenticator struct {
 	audience string
-	keyfunc  keyfunc.Keyfunc
+	keyfunc  keyfunc.Keyfunc // Set once, before loaded is closed.
+	loaded   chan struct{}
 	cancel   context.CancelFunc
 }
 
-// NewArgusAuthenticator fetches Argus Auth's signing keys and returns an authenticator that
-// accepts only EdDSA game tokens with aud equal to gameID, an unexpired exp, and a non-empty sub.
-// The JWKS is re-fetched in the background so key rotations by Argus Auth take effect without
-// restarting the shard. Pass Authenticate to authn.NewMiddleware; call Close on shutdown.
+// NewArgusAuthenticator returns an authenticator that accepts only EdDSA game tokens with aud
+// equal to gameID, an unexpired exp, and a non-empty sub. It returns without waiting for Argus
+// Auth's signing keys: the first fetch is retried every second, and the process panics if no
+// keys load within a minute. The JWKS is re-fetched in the background so key rotations by Argus
+// Auth take effect without restarting the shard. Pass Authenticate to authn.NewMiddleware; call
+// Close on shutdown.
 func NewArgusAuthenticator(argusAuthURL, gameID string) (*ArgusAuthenticator, error) {
 	return newArgusAuthenticator(argusAuthURL, gameID, refreshOptions{})
 }
 
-// Close stops the background JWKS refresh goroutine. It is safe to call multiple times and must
-// be called when the authenticator is no longer in use, such as during shard shutdown.
+// Close stops the background JWKS fetches. It is safe to call multiple times and must be called
+// when the authenticator is no longer in use, such as during shard shutdown.
 func (a *ArgusAuthenticator) Close() {
 	if a.cancel != nil {
 		a.cancel()
@@ -1014,11 +1035,16 @@ func (a *ArgusAuthenticator) Close() {
 }
 
 // Authenticate returns the *Player named by the request's bearer token. It satisfies
-// authn.AuthFunc; every rejection is a connect.CodeUnauthenticated error.
+// authn.AuthFunc. Every rejection is a connect.CodeUnauthenticated error, except
+// connect.CodeUnavailable while the first JWKS fetch has not finished.
 func (a *ArgusAuthenticator) Authenticate(ctx context.Context, req *http.Request) (any, error) {
 	jwtString, ok := authn.BearerToken(req)
 	if !ok {
 		return nil, authn.Errorf("Authorization header must be in format: 'Bearer <JWT>'")
+	}
+
+	if err := a.waitForKeys(ctx); err != nil {
+		return nil, err
 	}
 
 	claims := &jwt.RegisteredClaims{}
@@ -1049,6 +1075,73 @@ func (a *ArgusAuthenticator) Authenticate(ctx context.Context, req *http.Request
 	return &Player{ID: claims.Subject}, nil
 }
 
+// waitForKeys waits up to argusKeysWaitMax for the first JWKS fetch. Until then requests get
+// CodeUnavailable, which clients retry, instead of CodeUnauthenticated.
+func (a *ArgusAuthenticator) waitForKeys(ctx context.Context) error {
+	select {
+	case <-a.loaded:
+		return nil
+	default:
+	}
+
+	timer := time.NewTimer(argusKeysWaitMax)
+	defer timer.Stop()
+
+	select {
+	case <-a.loaded:
+		return nil
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+
+	return connect.NewError(connect.CodeUnavailable, eris.New("argus auth keys are not loaded yet"))
+}
+
+// load builds the keyfunc, retrying every opts.retryEvery, and calls opts.onLoadFailure when no
+// attempt succeeds within opts.loadTimeout. Each attempt has its own context because keyfunc
+// starts its refresh goroutine before the first fetch, and only that context stops it.
+func (a *ArgusAuthenticator) load(
+	ctx context.Context, jwksURL string, override keyfunc.Override, opts refreshOptions,
+) {
+	start := time.Now()
+	deadline := start.Add(opts.loadTimeout)
+
+	for {
+		attemptCtx, cancelAttempt := context.WithCancel(ctx)
+
+		keyfn, err := keyfunc.NewDefaultOverrideCtx(attemptCtx, []string{jwksURL}, override)
+		if err == nil {
+			opts.log.Info().Str("url", jwksURL).Dur("after", time.Since(start)).Msg("argus auth keys loaded")
+
+			a.keyfunc = keyfn
+			close(a.loaded)
+			<-ctx.Done() // The refresh goroutine runs on attemptCtx until Close.
+			cancelAttempt()
+
+			return
+		}
+
+		cancelAttempt()
+
+		if ctx.Err() != nil {
+			return
+		}
+
+		if time.Now().After(deadline) {
+			opts.onLoadFailure(eris.Wrapf(err, "no argus auth keys from %s after %s", jwksURL, opts.loadTimeout))
+			return
+		}
+
+		opts.log.Warn().Err(err).Str("url", jwksURL).Msg("argus auth keys not loaded, retrying")
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(opts.retryEvery):
+		}
+	}
+}
+
 // refreshOptions tunes the JWKS refresh behavior of an ArgusAuthenticator. The zero value uses the
 // keyfunc library defaults: an hourly background refresh and a rate-limited on-demand re-fetch when
 // a token with an unknown key ID arrives. Tests pass short durations to exercise refresh promptly.
@@ -1060,13 +1153,19 @@ type refreshOptions struct {
 	// token whose key ID is not in the local key set. Zero means the library default of five
 	// minutes.
 	refreshUnknownKIDEvery time.Duration
+	// retryEvery is the wait between first-fetch attempts. Zero means argusKeysRetryEvery.
+	retryEvery time.Duration
+	// loadTimeout is how long the first fetch may keep failing. Zero means argusKeysLoadTimeout.
+	loadTimeout time.Duration
+	// onLoadFailure runs when loadTimeout passes without keys. Nil means panic.
+	onLoadFailure func(error)
+	// log gets the first-fetch retries and the load result. The zero value logs nothing.
+	log zerolog.Logger
 }
 
 // newArgusAuthenticator is the constructor behind NewArgusAuthenticator (called with the default
-// options) and is also used by tests with short refresh intervals. It preserves fail-fast startup:
-// if the first JWKS fetch fails, it returns an error instead of starting with an empty key set.
-// NewDefaultOverrideCtx launches the refresh goroutine before the first fetch, so the context is
-// cancelled on error to avoid leaking that goroutine.
+// options) and is also used by tests with short intervals. It checks its arguments and starts
+// load, which fetches the first key set in the background.
 func newArgusAuthenticator(argusAuthURL, gameID string, opts refreshOptions) (*ArgusAuthenticator, error) {
 	if argusAuthURL == "" {
 		return nil, eris.New("argus auth URL cannot be empty")
@@ -1079,9 +1178,8 @@ func newArgusAuthenticator(argusAuthURL, gameID string, opts refreshOptions) (*A
 	}
 
 	jwksURL := argusAuthURL + "/auth/jwks"
-	// NoErrorReturnFirstHTTPReq=false keeps fail-fast startup: the JWKS must be reachable to build
-	// the initial key set. NewDefaultOverrideCtx still launches the refresh goroutine before the
-	// first fetch, so the context below must be cancelled on error to avoid leaking that goroutine.
+	// NoErrorReturnFirstHTTPReq=false makes each attempt in load fail on a failed first fetch, so
+	// load retries instead of starting with an empty key set.
 	noErrFirstReq := false
 	// RateLimitWaitMax caps how long a single token validation waits on the on-demand
 	// refresh limiter; matching the HTTP timeout keeps a canceled request from
@@ -1100,19 +1198,25 @@ func newArgusAuthenticator(argusAuthURL, gameID string, opts refreshOptions) (*A
 		override.RefreshUnknownKID = rate.NewLimiter(rate.Every(opts.refreshUnknownKIDEvery), 1)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-
-	keyfn, err := keyfunc.NewDefaultOverrideCtx(ctx, []string{jwksURL}, override)
-	if err != nil {
-		cancel()
-		return nil, eris.Wrap(err, "failed to create keyfunc")
+	if opts.retryEvery <= 0 {
+		opts.retryEvery = argusKeysRetryEvery
 	}
 
-	return &ArgusAuthenticator{
-		audience: gameID,
-		keyfunc:  keyfn,
-		cancel:   cancel,
-	}, nil
+	if opts.loadTimeout <= 0 {
+		opts.loadTimeout = argusKeysLoadTimeout
+	}
+
+	if opts.onLoadFailure == nil {
+		// A wrong auth URL must crash the process.
+		opts.onLoadFailure = func(err error) { panic(err) }
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	a := &ArgusAuthenticator{audience: gameID, loaded: make(chan struct{}), cancel: cancel}
+
+	go a.load(ctx, jwksURL, override, opts)
+
+	return a, nil
 }
 
 // -------------------------------------------------------------------------------------------------

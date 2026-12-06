@@ -31,7 +31,7 @@ import (
 	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
-const addressService = ":8080"
+const defaultListenAddr = ":8080"
 
 // labelBeforeTickZero labels a snapshot of state from before tick 0 completes, such as the state a
 // debug Reset leaves. A label names the last completed tick and restore adds 1, so this label (0-1
@@ -174,7 +174,9 @@ func (w *World) StartGame() {
 	defer w.tel.RecoverAndFlush(true)
 
 	// Start the NATS connection and ConnectRPC service.
-	if err := w.service.init(addressService); err != nil {
+	w.tel.Logger.Info().Str("listen_addr", w.options.ListenAddr).Msg("starting ConnectRPC service")
+
+	if err := w.service.init(w.options.ListenAddr); err != nil {
 		panic(eris.Wrap(err, "failed to initialize service"))
 	}
 
