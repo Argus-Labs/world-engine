@@ -3,7 +3,9 @@ package host_test
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -432,8 +434,10 @@ func (s *stepped) left(before ...cardinal.TickNum) string {
 	require.NoError(s.t, err)
 
 	for _, entry := range entries {
-		// The lock is the living process's.
-		if entry.IsDir() || entry.Name() == "LOCK" {
+		// The lock is the living process's. A snapshot still being written is a temporary file
+		// the journal renames when it is done, and removes when it opens: a kill leaves nothing
+		// of it the next process reads.
+		if entry.IsDir() || entry.Name() == "LOCK" || strings.HasSuffix(entry.Name(), ".tmp") {
 			continue
 		}
 
@@ -512,10 +516,16 @@ func hostFile(t *testing.T, dir string) map[string]any {
 	return fields
 }
 
+// copyFile copies a file of a living journal. A file the journal removed after its directory was
+// read is left out, as a kill after the removal would leave it out.
 func copyFile(t *testing.T, from, to string) {
 	t.Helper()
 
 	in, err := os.Open(from)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+
 	require.NoError(t, err)
 
 	defer func() { _ = in.Close() }()
