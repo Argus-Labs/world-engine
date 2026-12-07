@@ -476,7 +476,10 @@ func TestReceiverCrashAfterDurableBeforeAck(t *testing.T) {
 	t.Run("recovery replays the applying tick", func(t *testing.T) {
 		t.Parallel()
 
-		p := newPair(t, nil)
+		// West takes no snapshot: on a loaded machine the messages can take as many ticks to
+		// arrive as the default interval, and a snapshot of the applying tick leaves recovery
+		// nothing to replay.
+		p := newPair(t, func(_, west *node) { west.every = 1 << 40 })
 
 		p.post(t, 3, 100)
 		applied := p.receive(t, 3)
