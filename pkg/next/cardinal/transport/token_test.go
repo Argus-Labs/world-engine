@@ -381,9 +381,10 @@ func TestSweepKeepsAnIdentityWhoseSessionIsOnItsWay(t *testing.T) {
 	assert.Zero(t, senders, "a command makes no sender: only an opening does")
 }
 
-// TestTokenIsOfOneStreamEpoch: a token names a sequence space of one history of the shard. A
-// client that names another stream epoch holds nothing of this one, whatever its token says.
-func TestTokenIsOfOneStreamEpoch(t *testing.T) {
+// TestTokenNamesItsSpaceWhateverTheStreamEpoch: a token names a sequence space of one history of
+// the shard, and the stream epoch a client names beside it has no say: a client that names the
+// space its identity has goes on in it, and its numbers are the ones the shard remembers.
+func TestTokenNamesItsSpaceWhateverTheStreamEpoch(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t, nil)
@@ -400,7 +401,14 @@ func TestTokenIsOfOneStreamEpoch(t *testing.T) {
 
 	requireCode(t, connect.CodeAborted, first.ended())
 	second.join()
-	assert.NotEqual(t, first.token(), second.token())
+	assert.Equal(t, first.token(), second.token())
+
+	second.put(1, 5)
+	awaitStats(t, h, func(s transport.Stats) bool { return s.Duplicate == 1 })
+	second.awaitTick(h.tick())
+
+	requireReply(t, second, 1, codeOK)
+	assert.Equal(t, []uint32{1}, h.runs(5))
 }
 
 // TestShardRestartStartsEverySequenceSpaceOver: a shard that starts again has another stream
@@ -438,7 +446,7 @@ func TestShardRestartStartsEverySequenceSpaceOver(t *testing.T) {
 // TestSendNamesItsSequenceSpace: the unary Send finds the caller's session by its identity alone.
 // A client that says which sequence space its commands are counted in is refused once another
 // instance of its identity has the session, so that its numbers never land in that instance's
-// space; a client from before the token, which says nothing, is served as before.
+// space; a request that names no space is taken for the session there is.
 func TestSendNamesItsSequenceSpace(t *testing.T) {
 	t.Parallel()
 

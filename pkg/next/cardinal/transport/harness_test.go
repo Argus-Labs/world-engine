@@ -456,7 +456,8 @@ type clientOptions struct {
 	// lastStream is the stream epoch the client says it held.
 	lastStream uint64
 	// hello, when set, is the hello the client sends: the one a mirror gives, which carries the
-	// reconnect token. Without it the client is one from before the token and sends none.
+	// reconnect token. Without it the client sends a hello with no token field, which is that of a
+	// client that has just started.
 	hello *cardinalv2.ClientHello
 	// via, when set, is the HTTP client the session is opened with: sessions opened with one
 	// client share its HTTP/2 connection. Without it the session gets a connection of its own.
@@ -470,16 +471,6 @@ type clientOptions struct {
 // space of its own.
 func (h *harness) fresh() clientOptions {
 	return clientOptions{hello: replica.NewMirror(h.catalog).Hello()}
-}
-
-// keeper is the options of a client instance that has just started and that keeps its sequence
-// space across a restart of the shard: its hello says so, and so do the hellos of the sessions it
-// opens after this one (see again).
-func (h *harness) keeper() clientOptions {
-	mirror := replica.NewMirror(h.catalog)
-	mirror.KeepSequenceSpace()
-
-	return clientOptions{hello: mirror.Hello()}
 }
 
 // again is the options of the same client instance opening another session: its hello carries the
@@ -596,11 +587,6 @@ func (h *harness) tryOpen(player string, opts clientOptions) (*client, error) {
 	c := &client{
 		t: h.t, h: h, id: id, sess: sess, mirror: replica.NewMirror(h.catalog), cancel: cancel,
 		replies: make(map[uint64][]replica.Reply), done: make(chan struct{}),
-	}
-
-	// What the instance said of itself in this hello, it says in the next.
-	if hello.GetKeepsSequenceSpace() {
-		c.mirror.KeepSequenceSpace()
 	}
 
 	go c.read()

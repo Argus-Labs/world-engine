@@ -65,19 +65,9 @@ message ClientHello {
   // The reconnect token from that ServerHello: it names the sequence space the client's command
   // numbers are counted in. A client that holds none, because it has just started, sends the
   // field with no bytes in it: the shard then starts a sequence space for it, so its numbers can
-  // begin at 1 whatever an earlier instance of the same identity sent.
-  //
-  // A client from before the token does not send the field at all. The shard serves it as it
-  // always did: its numbers go on in the sequence space its identity has.
+  // begin at 1 whatever an earlier instance of the same identity sent. A hello without the field
+  // is taken the same way: the field's presence means nothing.
   optional bytes reconnect_token = 4;
-
-  // Set by a client that keeps its unanswered commands and goes on counting when the ServerHello
-  // names another stream epoch than the one the client held and the reconnect token the client
-  // sent: the shard was restarted and has recovered what it remembered of the client's sequence
-  // space. A shard goes on in a sequence space across a restart only for a client that sets
-  // this. A client that leaves it unset is told another token after every restart, as it always
-  // was: it fails its unanswered commands and counts from 1 again.
-  bool keeps_sequence_space = 5;
 }
 
 // HelloStatus is the outcome of the handshake.

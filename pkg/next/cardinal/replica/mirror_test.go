@@ -434,15 +434,14 @@ func TestMirrorHelloBeginsASession(t *testing.T) {
 
 	const statusOK = cardinalv2.HelloStatus_HELLO_STATUS_OK
 
-	// A client that has just started asks for a sequence space of its own: the token field is in
-	// its hello, with no bytes in it. A client from before the token would not send the field.
+	// A client that has just started asks for a sequence space of its own: it holds no token, and
+	// its hello names none.
 	first := replica.NewMirror(w.catalog).Hello()
 	hash := w.catalog.SchemaHash()
 
 	assert.Equal(t, w.catalog.Epoch(), first.GetProtocolEpoch())
 	assert.Equal(t, hash[:], first.GetSchemaHash())
 	assert.Zero(t, first.GetStreamEpoch())
-	assert.NotNil(t, first.GetReconnectToken())
 	assert.Empty(t, first.GetReconnectToken())
 
 	m := readyMirror(t, w)
@@ -487,15 +486,14 @@ func TestMirrorHelloBeginsASession(t *testing.T) {
 	// A shard from before the token sends none, and the client's next hello says so.
 	require.NoError(t, m.Apply(hello(&cardinalv2.ServerHello{Status: statusOK, StreamEpoch: 7})))
 	assert.Empty(t, m.ReconnectToken())
-	assert.NotNil(t, m.Hello().GetReconnectToken())
 	assert.Empty(t, m.Hello().GetReconnectToken())
 }
 
 // TestMirrorSequenceSpaceKept: a hello tells the client whether its commands are still counted in
 // the sequence space it was in, which is what decides between sending its waiting commands again
 // and giving them up. The four rows of FRAME.md's table: the same token under the same stream
-// epoch keeps the space; under another stream epoch it keeps it only for a client that said it
-// holds on to its count, and never when the token has no bytes; another token never does.
+// epoch keeps the space; under another stream epoch it keeps it too, but never when the token has
+// no bytes; another token never does.
 func TestMirrorSequenceSpaceKept(t *testing.T) {
 	t.Parallel()
 
@@ -518,10 +516,9 @@ func TestMirrorSequenceSpaceKept(t *testing.T) {
 
 	cases := []struct {
 		name  string
-		keeps bool
 		steps []step
 	}{
-		{name: "a client that keeps its space", keeps: true, steps: []step{
+		{name: "a shard that sends a token", steps: []step{
 			// The first hello of a client's life begins a space.
 			{epoch: 7, token: "one", kept: false},
 			{epoch: 7, token: "one", kept: true},
@@ -534,15 +531,7 @@ func TestMirrorSequenceSpaceKept(t *testing.T) {
 			{epoch: 9, token: "three", kept: false},
 			{epoch: 9, token: "three", kept: true},
 		}},
-		{name: "a client that does not say so", steps: []step{
-			{epoch: 7, token: "one", kept: false},
-			{epoch: 7, token: "one", kept: true},
-			// It gives its waiting commands up at a new stream epoch whatever the token says.
-			{epoch: 8, token: "one", kept: false},
-			{epoch: 8, token: "one", kept: true},
-			{epoch: 8, token: "two", kept: false},
-		}},
-		{name: "a shard from before the token", keeps: true, steps: []step{
+		{name: "a shard from before the token", steps: []step{
 			{epoch: 7, token: "", kept: false},
 			// No token on two streams running is the same space, in one stream epoch.
 			{epoch: 7, token: "", kept: true},
@@ -557,16 +546,10 @@ func TestMirrorSequenceSpaceKept(t *testing.T) {
 			t.Parallel()
 
 			m := replica.NewMirror(w.catalog)
-			if tc.keeps {
-				m.KeepSequenceSpace()
-			}
 
 			assert.False(t, m.SequenceSpaceKept(), "before any hello")
 
 			for i, s := range tc.steps {
-				sent := m.Hello()
-				assert.Equal(t, tc.keeps, sent.GetKeepsSequenceSpace(), "hello %d", i)
-
 				require.NoError(t, m.Apply(hello(s.epoch, s.token)))
 				assert.Equal(t, s.kept, m.SequenceSpaceKept(), "hello %d: epoch %d, token %q", i, s.epoch, s.token)
 

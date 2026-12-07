@@ -3,7 +3,7 @@
 schema shapes
 
 # A row of every shape, and the same row with nothing in it: every array is then its zeros.
-connect 0a28080112200518e178e28c2306af809be118a9c3a97cb22f4fbaff22c643da397e9b6d1f6e22002801
+connect 0a26080112200518e178e28c2306af809be118a9c3a97cb22f4fbaff22c643da397e9b6d1f6e2200
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 0a2a080112200518e178e28c2306af809be118a9c3a97cb22f4fbaff22c643da397e9b6d1f6e18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}

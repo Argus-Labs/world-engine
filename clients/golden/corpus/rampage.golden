@@ -3,7 +3,7 @@
 schema rampage
 
 # Two players and three mobs, in a baseline of two parts, and the game phase.
-connect 0a2808021220a49077c8fac67dc4115cc0abe513405d23252a89a13920acc6186cbd0be228ba22002801
+connect 0a2608021220a49077c8fac67dc4115cc0abe513405d23252a89a13920acc6186cbd0be228ba2200
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"combat.ActiveContacts":{"Pairs":[]},"combat.ContactCooldowns":{"Hits":[]},"combat.DebugFlags":{"EnableDebugCommands":false,"InvulnerabilityEnabled":false,"ImmortalPlayers":false,"PlayerDamageMultiplier":"f32:00000000"},"combat.DelayedQueue":{"Hooks":[],"Deaths":[]},"combat.GamePhase":{"Paused":false,"TowerMode":false,"ManualCombat":false}}}}
 recv 0a2a08021220a49077c8fac67dc4115cc0abe513405d23252a89a13920acc6186cbd0be228ba180320013014
 want {"status":"syncing","streamEpoch":"3","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"combat.ActiveContacts":{"Pairs":[]},"combat.ContactCooldowns":{"Hits":[]},"combat.DebugFlags":{"EnableDebugCommands":false,"InvulnerabilityEnabled":false,"ImmortalPlayers":false,"PlayerDamageMultiplier":"f32:00000000"},"combat.DelayedQueue":{"Hooks":[],"Deaths":[]},"combat.GamePhase":{"Paused":false,"TowerMode":false,"ManualCombat":false}}}}

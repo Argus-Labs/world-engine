@@ -93,8 +93,8 @@ func TestSendCommand(t *testing.T) {
 	desc, err := client.Describe(t.Context())
 	require.NoError(t, err)
 
-	name, reply, err := client.SendCommand(t.Context(), desc, "CreatePlayer", []byte(`{"Nickname": "ada"}`),
-		shardv2.AsPlayer("tester"))
+	name, reply, err := client.SendCommand(t.Context(), desc, "tester", "CreatePlayer",
+		[]byte(`{"Nickname": "ada"}`), shardv2.AsPlayer("tester"))
 	require.NoError(t, err)
 
 	assert.Equal(t, "game.CreatePlayer", name)
@@ -104,23 +104,24 @@ func TestSendCommand(t *testing.T) {
 	assert.Positive(t, reply.Tick)
 	assert.Contains(t, nicknames(t, client), "ada")
 
-	// The same identity again, on another session: the second command runs too, with a
-	// sequence number of its own, and the system rejects it.
-	_, again, err := client.SendCommand(t.Context(), desc, "game.CreatePlayer", []byte(`{"Nickname": "ada"}`),
-		shardv2.AsPlayer("tester"))
+	// The same identity again, on another session: the client goes on in the identity's sequence
+	// space, so the second command is number 2. It runs too, and the system rejects it.
+	_, again, err := client.SendCommand(t.Context(), desc, "tester", "game.CreatePlayer",
+		[]byte(`{"Nickname": "ada"}`), shardv2.AsPlayer("tester"))
 	require.NoError(t, err)
 
 	assert.False(t, again.OK())
 	assert.Equal(t, "rejected", again.CodeName())
 	assert.Equal(t, `the nickname "ada" is taken`, again.Message)
-	assert.Greater(t, again.Seq, reply.Seq)
+	assert.Equal(t, uint64(1), reply.Seq)
+	assert.Equal(t, uint64(2), again.Seq)
 	assert.GreaterOrEqual(t, again.Tick, reply.Tick)
 
 	// What cannot be sent is refused here, before anything reaches the shard.
-	_, _, err = client.SendCommand(t.Context(), desc, "Jump", []byte(`{}`), shardv2.AsPlayer("tester"))
+	_, _, err = client.SendCommand(t.Context(), desc, "tester", "Jump", []byte(`{}`), shardv2.AsPlayer("tester"))
 	require.ErrorIs(t, err, shardv2.ErrUnknownType)
 
-	_, _, err = client.SendCommand(t.Context(), desc, "CreatePlayer", []byte(`{"Name": "bob"}`),
+	_, _, err = client.SendCommand(t.Context(), desc, "tester", "CreatePlayer", []byte(`{"Name": "bob"}`),
 		shardv2.AsPlayer("tester"))
 	require.ErrorContains(t, err, "the JSON is not a game.CreatePlayer")
 	assert.NotContains(t, nicknames(t, client), "bob")
@@ -140,8 +141,8 @@ func TestSendCommandToAPausedShard(t *testing.T) {
 	paused, err := client.Debug.Pause(t.Context(), connect.NewRequest(&cardinalv2.PauseRequest{}))
 	require.NoError(t, err)
 
-	_, reply, err := client.SendCommand(t.Context(), desc, "CreatePlayer", []byte(`{"Nickname": "grace"}`),
-		shardv2.AsPlayer("tester"))
+	_, reply, err := client.SendCommand(t.Context(), desc, "tester", "CreatePlayer",
+		[]byte(`{"Nickname": "grace"}`), shardv2.AsPlayer("tester"))
 	require.NoError(t, err)
 
 	assert.True(t, reply.Queued)
@@ -154,6 +155,79 @@ func TestSendCommandToAPausedShard(t *testing.T) {
 	assert.Contains(t, nicknames(t, client), "grace")
 }
 
+// TestQueuedCommandsOfAnIdentityAllRun: on a paused shard, each send of an identity opens a
+// session that goes on in the identity's sequence space, so the command queued by the send before
+// stays queued, and one step runs them all. Another identity counts in a space of its own.
+func TestQueuedCommandsOfAnIdentityAllRun(t *testing.T) {
+	t.Parallel()
+
+	shard := shardtest.Start(t, shardtest.Options{})
+	client := shard.Client()
+
+	desc, err := client.Describe(t.Context())
+	require.NoError(t, err)
+
+	_, err = client.Debug.Pause(t.Context(), connect.NewRequest(&cardinalv2.PauseRequest{}))
+	require.NoError(t, err)
+
+	sent := []struct {
+		who, nickname string
+		seq           uint64
+	}{
+		{"tester", "ada", 1}, {"tester", "grace", 2}, {"other", "linus", 1}, {"tester", "alan", 3},
+	}
+
+	for _, s := range sent {
+		_, reply, err := client.SendCommand(t.Context(), desc, s.who, "CreatePlayer",
+			[]byte(`{"Nickname": "`+s.nickname+`"}`), shardv2.AsPlayer(s.who))
+		require.NoError(t, err)
+
+		assert.True(t, reply.Queued, s.nickname)
+		assert.Equal(t, s.seq, reply.Seq, s.nickname)
+	}
+
+	assert.NotContains(t, nicknames(t, client), "ada", "no tick has run")
+
+	_, err = client.Debug.Step(t.Context(), connect.NewRequest(&cardinalv2.StepRequest{}))
+	require.NoError(t, err)
+
+	ran := nicknames(t, client)
+	for _, s := range sent {
+		assert.Contains(t, ran, s.nickname)
+	}
+}
+
+// TestSendAfterAnotherInstanceTookTheIdentity: a second client sending as the same identity is
+// another client instance, which the shard gives a sequence space of its own. The first client's
+// next send presents a token the shard no longer holds, is told another, and numbers its command
+// 1 in that new space, where it runs.
+func TestSendAfterAnotherInstanceTookTheIdentity(t *testing.T) {
+	t.Parallel()
+
+	shard := shardtest.Start(t, shardtest.Options{})
+	first, second := shard.Client(), shard.Client()
+
+	desc, err := first.Describe(t.Context())
+	require.NoError(t, err)
+
+	send := func(client *shardv2.Client, nickname string) shardv2.Reply {
+		_, reply, err := client.SendCommand(t.Context(), desc, "tester", "CreatePlayer",
+			[]byte(`{"Nickname": "`+nickname+`"}`), shardv2.AsPlayer("tester"))
+		require.NoError(t, err)
+		require.True(t, reply.OK(), "%+v", reply)
+
+		return reply
+	}
+
+	assert.Equal(t, uint64(1), send(first, "ada").Seq)
+	assert.Equal(t, uint64(2), send(first, "grace").Seq)
+	assert.Equal(t, uint64(1), send(second, "linus").Seq)
+	assert.Equal(t, uint64(1), send(first, "alan").Seq, "the space the first client held is gone")
+	assert.Equal(t, uint64(2), send(first, "edsger").Seq)
+
+	assert.Subset(t, nicknames(t, first), []string{"ada", "grace", "linus", "alan", "edsger"})
+}
+
 // TestSendWithoutAnIdentityTheShardAccepts: the shard's refusal of the session is the error.
 func TestSendWithoutAnIdentityTheShardAccepts(t *testing.T) {
 	t.Parallel()
@@ -164,7 +238,7 @@ func TestSendWithoutAnIdentityTheShardAccepts(t *testing.T) {
 	desc, err := client.Describe(t.Context())
 	require.NoError(t, err)
 
-	_, _, err = client.SendCommand(t.Context(), desc, "CreatePlayer", []byte(`{"Nickname": "eve"}`))
+	_, _, err = client.SendCommand(t.Context(), desc, "", "CreatePlayer", []byte(`{"Nickname": "eve"}`))
 	require.ErrorContains(t, err, "open a session on the shard")
 	assert.Equal(t, connect.CodeUnauthenticated, connect.CodeOf(err))
 }
@@ -186,7 +260,7 @@ func TestTheDebugServiceIsOnTheManagementListener(t *testing.T) {
 	desc, err := client.Describe(t.Context())
 	require.NoError(t, err)
 
-	_, reply, err := client.SendCommand(t.Context(), desc, "CreatePlayer", []byte(`{"Nickname": "lin"}`),
+	_, reply, err := client.SendCommand(t.Context(), desc, "tester", "CreatePlayer", []byte(`{"Nickname": "lin"}`),
 		shardv2.AsPlayer("tester"))
 	require.NoError(t, err)
 	assert.True(t, reply.OK(), "%+v", reply)
@@ -194,7 +268,7 @@ func TestTheDebugServiceIsOnTheManagementListener(t *testing.T) {
 	// A client of the management listener alone drives the debug service and sends nothing.
 	alone := shardv2.New("", shard.Management())
 
-	_, _, err = alone.SendCommand(t.Context(), desc, "CreatePlayer", []byte(`{"Nickname": "max"}`),
+	_, _, err = alone.SendCommand(t.Context(), desc, "tester", "CreatePlayer", []byte(`{"Nickname": "max"}`),
 		shardv2.AsPlayer("tester"))
 	require.ErrorIs(t, err, shardv2.ErrNoSessionAddress)
 	assert.NotContains(t, nicknames(t, alone), "max")

@@ -8,7 +8,7 @@ schema rampage
 # fought in a small arena, on one stream and then, after a reconnect, on a second. The run
 # of the arena ends once on the way. The frames carry the arena's types as well as
 # combat's, under type IDs a client generated from combat's lock does not know.
-connect 0a2808021220a49077c8fac67dc4115cc0abe513405d23252a89a13920acc6186cbd0be228ba22002801
+connect 0a2608021220a49077c8fac67dc4115cc0abe513405d23252a89a13920acc6186cbd0be228ba2200
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"combat.ActiveContacts":{"Pairs":[]},"combat.ContactCooldowns":{"Hits":[]},"combat.DebugFlags":{"EnableDebugCommands":false,"InvulnerabilityEnabled":false,"ImmortalPlayers":false,"PlayerDamageMultiplier":"f32:00000000"},"combat.DelayedQueue":{"Hooks":[],"Deaths":[]},"combat.GamePhase":{"Paused":false,"TowerMode":false,"ManualCombat":false}}}}
 recv 0a3f08021220c2b9a20770499edfaef41b6ddc38d307a0cfb6063f87c0b43b6e6bfcc61f2fd618f189a3e8bdbe980320013014420ce99e3b621a6f15bd00000005
 want {"status":"syncing","streamEpoch":"1796549873550577","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"combat.ActiveContacts":{"Pairs":[]},"combat.ContactCooldowns":{"Hits":[]},"combat.DebugFlags":{"EnableDebugCommands":false,"InvulnerabilityEnabled":false,"ImmortalPlayers":false,"PlayerDamageMultiplier":"f32:00000000"},"combat.DelayedQueue":{"Hooks":[],"Deaths":[]},"combat.GamePhase":{"Paused":false,"TowerMode":false,"ManualCombat":false}}}}
@@ -176,7 +176,7 @@ recv 1a9b09086312cf04082c121b0003060f1011121415161718191a1b1c1d1e1f3233343536373
 want-sha256 8dd0bf69049bc0e9f345317ab32cf0817dd2541b869cdca8ca05fed70cfb1a6b
 close
 want-sha256 4f6b6cdb3de4e5abfb2c5893e5bd19f17f8743e49b1a0c5dd47340453e6d4618
-connect 0a3d08021220a49077c8fac67dc4115cc0abe513405d23252a89a13920acc6186cbd0be228ba18f189a3e8bdbe9803220ce99e3b621a6f15bd000000052801
+connect 0a3b08021220a49077c8fac67dc4115cc0abe513405d23252a89a13920acc6186cbd0be228ba18f189a3e8bdbe9803220ce99e3b621a6f15bd00000005
 want-sha256 22840ed07aa01fdce5c0ef2b01055df8120d9bded90044f02c7f9475ef066565
 recv 0a3f08021220c2b9a20770499edfaef41b6ddc38d307a0cfb6063f87c0b43b6e6bfcc61f2fd618f189a3e8bdbe980320013014420ce99e3b621a6f15bd00000005
 want-sha256 7a58d0f6d29c3bc987ee717124f3d8f5d4662a6d8d9302ed7ca52e7641ec1c4b

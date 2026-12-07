@@ -103,8 +103,7 @@ const (
 //     start at 1 again. The state is kept.
 //   - Another stream epoch and the token the client held, which has bytes in it: the shard started
 //     again and its journal kept the client's sequence space. The state is dropped, and the
-//     waiting commands go again as in the first row. The client asks for this in its hello
-//     (ClientHello.keeps_sequence_space), which a client from before that field does not.
+//     waiting commands go again as in the first row.
 //   - Another stream epoch and anything else: the state is dropped, the waiting commands fail
 //     (code -3) and the numbers start at 1 again.
 //
@@ -130,10 +129,6 @@ type Client struct {
 	helloStatus  int32
 	// token is the reconnect token of the last accepted hello.
 	token []byte
-	// keeps says that the client's hello sets keeps_sequence_space: the client holds on to its
-	// count and to its waiting commands across a restart of the shard. NewClient sets it. A client
-	// from before the field is one that has it unset.
-	keeps bool
 
 	ready      bool
 	tick       uint64
@@ -163,7 +158,6 @@ func NewClient(cat *wire.Catalog, lock *wire.Lock) *Client {
 		lock:       lock,
 		sees:       sees,
 		status:     statusIdle,
-		keeps:      true,
 		tables:     make(map[uint32]map[cardinal.Entity]string),
 		singletons: make(map[uint32]string),
 		nextSeq:    1,
@@ -243,17 +237,15 @@ func (c *Client) open() bool {
 // Connect opens a stream and returns the ClientMessage the client sends first: its hello, with
 // the stream epoch and the reconnect token it last saw. A client that has seen none sends the
 // token field with no bytes in it, which asks the shard for a sequence space of its own. The
-// hello also says that the client keeps its sequence space across a restart of the shard. The
 // commands that wait for a reply go on waiting.
 func (c *Client) Connect() []byte {
 	c.helloSeen, c.baselineOpen = false, false
 
 	hash := c.cat.SchemaHash()
 	hello := &cardinalv2.ClientHello{
-		ProtocolEpoch:      c.cat.Epoch(),
-		SchemaHash:         hash[:],
-		ReconnectToken:     []byte{},
-		KeepsSequenceSpace: c.keeps,
+		ProtocolEpoch:  c.cat.Epoch(),
+		SchemaHash:     hash[:],
+		ReconnectToken: []byte{},
 	}
 
 	if c.haveEpoch {
@@ -422,9 +414,9 @@ func (c *Client) hello(hello *cardinalv2.ServerHello) bool {
 	sameEpoch := held && hello.GetStreamEpoch() == c.streamEpoch
 	sameToken := held && bytes.Equal(hello.GetReconnectToken(), c.token)
 	// The shard goes on in the sequence space the client was in: under the stream epoch the client
-	// held, or under another one when the client's hello said that it keeps its space and the
-	// token has bytes in it. A token with no bytes names no space that outlives a process.
-	kept := sameToken && (sameEpoch || (c.keeps && len(c.token) != 0))
+	// held, or under another one when the token has bytes in it. A token with no bytes names no
+	// space that outlives a process.
+	kept := sameToken && (sameEpoch || len(c.token) != 0)
 
 	c.streamEpoch, c.haveEpoch, c.tickRate = hello.GetStreamEpoch(), true, hello.GetTickRate()
 	c.token = bytes.Clone(hello.GetReconnectToken())
@@ -438,7 +430,7 @@ func (c *Client) hello(hello *cardinalv2.ServerHello) bool {
 
 		if !kept {
 			// The shard does not remember this client's numbers: its journal does not hold the
-			// client's sequence space, or the client did not ask to stay in it.
+			// client's sequence space.
 			c.nextSeq = 1
 			c.failPending(codeStreamEpochChanged)
 		}

@@ -142,7 +142,7 @@ func TestKillAndRestart(t *testing.T) {
 	require.True(t, one.fresh, "the first start is of a new journal")
 	require.NotZero(t, one.history)
 
-	f := &field{catalog: catalog, orders: newOrders(t, catalog), chaos: s.chaos, rough: true, keeps: true}
+	f := &field{catalog: catalog, orders: newOrders(t, catalog), chaos: s.chaos, rough: true}
 	f.url.Store(&one.url)
 
 	players := make([]*player, clients)

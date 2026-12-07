@@ -44,8 +44,8 @@ const crashSnapshotEvery = 10
 // -------------------------------------------------------------------------------------------------
 
 // caller is one client instance, as FRAME.md asks one to be: it keeps the stream epoch and the
-// reconnect token it was told, says in its hello that it keeps its sequence space across a stream
-// epoch, and sends a command again under the number it had.
+// reconnect token it was told, names them in its hello, and sends a command again under the
+// number it had.
 type caller struct {
 	t       *testing.T
 	index   int
@@ -79,7 +79,6 @@ func newCaller(t *testing.T, index int, catalog *wire.Catalog) *caller {
 	require.True(t, ok)
 
 	c := &caller{t: t, index: index, catalog: catalog, mirror: replica.NewMirror(catalog), attackID: attack.ID}
-	c.mirror.KeepSequenceSpace()
 
 	if boom, has := catalog.ByName("trouble.Boom"); has {
 		c.boomID = boom.ID

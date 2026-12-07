@@ -210,7 +210,7 @@ func TestCommandRunsOnceAcrossReconnects(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t, nil)
-	first := h.open("alice", clientOptions{}).join()
+	first := h.open("alice", h.fresh()).join()
 
 	// Twice in one tick: one runs.
 	first.put(1, 5)
@@ -226,7 +226,7 @@ func TestCommandRunsOnceAcrossReconnects(t *testing.T) {
 	require.Len(t, first.repliesTo(1), 1)
 
 	// A new session never saw that reply: repeating the command gets it, from memory.
-	second := h.open("alice", clientOptions{}).join()
+	second := h.open("alice", first.again()).join()
 	second.put(1, 5)
 	awaitStats(t, h, func(s transport.Stats) bool { return s.Replayed == 1 })
 	second.awaitTick(h.tick())
@@ -243,7 +243,7 @@ func TestCommandRunsOnceAcrossReconnects(t *testing.T) {
 	awaitStats(t, h, func(s transport.Stats) bool { return s.Closed == 2 })
 	h.tick()
 
-	third := h.open("alice", clientOptions{}).join()
+	third := h.open("alice", second.again()).join()
 	third.put(2, 6)
 	awaitStats(t, h, func(s transport.Stats) bool { return s.Replayed == 2 })
 	third.awaitTick(h.tick())
@@ -274,7 +274,7 @@ func TestRepeatFromASessionThatWasReplaced(t *testing.T) {
 	require.NoError(t, err)
 
 	// The first session's client has its reply to command 1.
-	first := h.open("alice", clientOptions{}).join()
+	first := h.open("alice", h.fresh()).join()
 	late := h.srv.ReaderOf(cardinal.PlayerIdentity("alice"))
 
 	first.put(1, 5)
@@ -289,7 +289,7 @@ func TestRepeatFromASessionThatWasReplaced(t *testing.T) {
 	awaitStats(t, h, func(s transport.Stats) bool { return s.Closed == 1 })
 	h.tick()
 
-	second := h.open("alice", clientOptions{}).join()
+	second := h.open("alice", first.again()).join()
 
 	// Both arrive again from the first session's reader, now that the second session is the
 	// identity's. Neither is answered there.
@@ -329,7 +329,7 @@ func TestCommandRefusedByTheTransport(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t, nil)
-	c := h.open("alice", clientOptions{}).join()
+	c := h.open("alice", h.fresh()).join()
 
 	require.NoError(t, c.sess.Send(1, 999_999, nil))
 	require.NoError(t, c.sess.Send(2, h.putID, []byte{0xff, 0xff, 0xff}))
@@ -353,7 +353,7 @@ func TestCommandRefusedByTheTransport(t *testing.T) {
 	assert.Zero(t, h.srv.Stats().Admitted)
 
 	// A new session that repeats it is told what the first was told.
-	next := h.open("alice", clientOptions{}).join()
+	next := h.open("alice", c.again()).join()
 	next.put(1, 9)
 	awaitStats(t, h, func(s transport.Stats) bool { return s.Replayed == 1 })
 	next.awaitTick(h.tick())

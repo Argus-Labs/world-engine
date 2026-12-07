@@ -107,33 +107,19 @@
 // The numbers are counted in a sequence space, which the reconnect token of the hello messages
 // names. An identity has one at a time. A client that opens a session says which token it holds:
 //
-//   - the one its identity's space has, with the stream epoch it was told it in: the session goes
-//     on in that space, and the client sends its unanswered commands again under their numbers;
-//   - the one its identity's space has, with the stream epoch of a process before this one, in a
-//     hello that says the client keeps its count across stream epochs
-//     (ClientHello.keeps_sequence_space): the journal brought the space back, and the session goes
-//     on in it as in the case above. A client that does not say so is given a new space, like any
-//     client before the field was: it fails its waiting commands and counts from 1 at a new
-//     stream epoch, and must not find its old numbers there;
-//   - none, the hello of a client instance that has just started, or one the shard does not hold
-//     any more, because it has forgotten the identity, because another instance took it over, or
-//     because no command of the space was in the journal when the shard started again: the
-//     session gets a new space and a new token. The client's numbers start at 1, and a client that
-//     held another token knows from the new one that the outcome of its unanswered commands is
-//     lost. What the shard remembered of the space before is dropped, and so are that space's
-//     commands that still waited for a tick and the ones that arrive from its sessions later:
-//     each would be answered under a number the new instance uses for a command of its own.
-//
-// A client from before the token does not send the field. Its session goes on in the space its
-// identity has, as it always did, so such a client must still keep its count for as long as it
-// keeps its identity. (When that space is one a client that sends the field was told, the two are
-// different instances, and the one from before the token gets a space of its own, as an instance
-// that takes an identity over does.) It counts with numbers of any size, as it could before there
-// were spaces: the CLI's client numbers its commands by its clock. A space that is started for
-// such a client is therefore plain: its commands are handed to the shard under the client's own
-// numbers, with no space above them, and the journal keeps nothing of it. That loses nothing,
-// because a client that was never told its space cannot ask for it back: it counts on after a
-// restart, in a space that is new, as it always did.
+//   - the one its identity's space has: the session goes on in that space, and the client sends
+//     its unanswered commands again under their numbers. That is so whichever stream epoch the
+//     client names: a space of a process before this one is there when the journal brought it
+//     back;
+//   - none, the hello of a client instance that has just started, whether it sends the field empty
+//     or leaves it out, or one the shard does not hold any more, because it has forgotten the
+//     identity, because another instance took it over, or because no command of the space was in
+//     the journal when the shard started again: the session gets a new space and a new token. The
+//     client's numbers start at 1, and a client that held another token knows from the new one
+//     that the outcome of its unanswered commands is lost. What the shard remembered of the space
+//     before is dropped, and so are that space's commands that still waited for a tick and the
+//     ones that arrive from its sessions later: each would be answered under a number the new
+//     instance uses for a command of its own.
 //
 // The handlers decide the space when a session registers, and tell the client at once; the tick
 // loop, which holds the memory, follows them in the order the sessions registered. The unary Send
@@ -150,8 +136,8 @@
 // no other instance was.
 //
 // A command that names no command type, does not decode, or has no sequence number from 1 to
-// [MaxSeq] (in a plain space: from 1 to the highest number with the top bit clear) is answered
-// here and never reaches the shard, and so is a command from an identity over its rate limit
+// [MaxSeq] is answered here and never reaches the shard, and so is a command from an identity
+// over its rate limit
 // ([Options.CommandRate], [Options.CommandBurst]), which is answered REPLY_CODE_THROTTLED: it did
 // not run, and its number is spent like any other. A session with more than [Options.MaxPending]
 // commands waiting for a tick is ended with CodeResourceExhausted, which bounds what a client can

@@ -4,7 +4,7 @@ schema shapes
 
 # Messages nest 999 levels below the row: through a list, through map entries, and through
 # lists of lists. An entry and its value are two levels, and so are a wrapper and its element.
-connect 0a28080112200518e178e28c2306af809be118a9c3a97cb22f4fbaff22c643da397e9b6d1f6e22002801
+connect 0a26080112200518e178e28c2306af809be118a9c3a97cb22f4fbaff22c643da397e9b6d1f6e2200
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 0a2a080112200518e178e28c2306af809be118a9c3a97cb22f4fbaff22c643da397e9b6d1f6e18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
@@ -14,7 +14,7 @@ want-sha256 b0c8d037bc35529d78d14f2571c675c89ff89f192f42ae1fea1af64502eb9669
 # One level deeper is malformed.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a28080112200518e178e28c2306af809be118a9c3a97cb22f4fbaff22c643da397e9b6d1f6e22002801
+connect 0a26080112200518e178e28c2306af809be118a9c3a97cb22f4fbaff22c643da397e9b6d1f6e2200
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 0a2a080112200518e178e28c2306af809be118a9c3a97cb22f4fbaff22c643da397e9b6d1f6e18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
@@ -24,7 +24,7 @@ want {"status":"faulted","pending":[]}
 # One level deeper is malformed.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a28080112200518e178e28c2306af809be118a9c3a97cb22f4fbaff22c643da397e9b6d1f6e22002801
+connect 0a26080112200518e178e28c2306af809be118a9c3a97cb22f4fbaff22c643da397e9b6d1f6e2200
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 0a2a080112200518e178e28c2306af809be118a9c3a97cb22f4fbaff22c643da397e9b6d1f6e18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
@@ -34,7 +34,7 @@ want {"status":"faulted","pending":[]}
 # One level deeper is malformed.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a28080112200518e178e28c2306af809be118a9c3a97cb22f4fbaff22c643da397e9b6d1f6e22002801
+connect 0a26080112200518e178e28c2306af809be118a9c3a97cb22f4fbaff22c643da397e9b6d1f6e2200
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 0a2a080112200518e178e28c2306af809be118a9c3a97cb22f4fbaff22c643da397e9b6d1f6e18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}

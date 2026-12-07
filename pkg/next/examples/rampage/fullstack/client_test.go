@@ -122,11 +122,6 @@ type field struct {
 	calm bool
 	// rough is set by a test that kills the shard: a session may then end in any way at any time.
 	rough bool
-	// keeps makes every player a client that holds on to its sequence space: its hellos carry the
-	// reconnect token it was last told and say that it keeps its count across a stream epoch.
-	// Without it a player is a client from before the token, which counts in whatever space its
-	// identity has.
-	keeps bool
 
 	mu sync.Mutex
 	// seen is the highest tick a session has applied under each stream epoch.
@@ -189,7 +184,7 @@ type player struct {
 	current   *stream
 	backwards int
 	// token is the reconnect token the player's sessions were last told, and tokenEpoch the stream
-	// epoch it came with. They are kept by a player of a field that keeps.
+	// epoch it came with.
 	token      []byte
 	tokenEpoch uint64
 	greeted    bool
@@ -220,7 +215,7 @@ func newPlayer(tb testing.TB, f *field, index int) *player {
 	}
 }
 
-// spaces counts what the hellos of a player that keeps its sequence space told it.
+// spaces counts what the hellos of a player told it of its sequence space.
 type spaces struct {
 	// kept counts the hellos under a new stream epoch that named the token the player held: the
 	// shard started again and remembers the player's numbers.
@@ -314,26 +309,15 @@ func (p *player) open(mirror *replica.Mirror) (*stream, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	hash := p.f.catalog.SchemaHash()
-	hello := &cardinalv2.ClientHello{ProtocolEpoch: p.f.catalog.Epoch(), SchemaHash: hash[:]}
+	hello := mirror.Hello()
 
-	if epoch, ok := mirror.StreamEpoch(); ok {
-		hello.StreamEpoch = epoch
+	// The player is one instance of a client, whichever mirror a session of its is given: a
+	// second session, on a mirror that has seen no hello, names the space the first counts in.
+	p.mu.Lock()
+	if p.greeted {
+		hello.StreamEpoch, hello.ReconnectToken = p.tokenEpoch, bytes.Clone(p.token)
 	}
-
-	if p.f.keeps {
-		mirror.KeepSequenceSpace()
-
-		hello = mirror.Hello()
-
-		// The player is one instance of a client, whichever mirror a session of its is given: a
-		// second session, on a mirror that has seen no hello, names the space the first counts in.
-		p.mu.Lock()
-		if p.greeted {
-			hello.StreamEpoch, hello.ReconnectToken = p.tokenEpoch, bytes.Clone(p.token)
-		}
-		p.mu.Unlock()
-	}
+	p.mu.Unlock()
 
 	header := http.Header{}
 	header.Set(transport.DevPlayerIDHeader, playerName(p.index))
@@ -418,9 +402,7 @@ func (l *stream) apply(msg []byte) error {
 	if !l.greeted {
 		l.greeted = true
 
-		if p.f.keeps {
-			p.told(epoch, l.mirror.ReconnectToken())
-		}
+		p.told(epoch, l.mirror.ReconnectToken())
 	}
 
 	// Only a baseline and a frame move the mirror's tick forward. A hello leaves it, or, when the
@@ -877,7 +859,7 @@ func (p *player) reopen(old *stream) *stream {
 
 // supersede opens a second session for the player while old is open. The shard ends old, and
 // replaced reports that it ended it for that. The second session is of the same instance of the
-// client: a player that keeps its sequence space names it on the second session too.
+// client: the player names its sequence space on the second session too.
 func (p *player) supersede(old *stream) (*stream, bool) {
 	l, err := p.open(nil)
 	if err != nil {

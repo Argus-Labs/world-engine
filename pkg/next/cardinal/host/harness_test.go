@@ -1,6 +1,7 @@
 package host_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -235,11 +236,6 @@ type player struct {
 	hero int
 	// eachMessage, when set, is called by a session's reader after every message it has applied.
 	eachMessage func(*stream)
-	// keeps makes the player a client that holds on to its sequence space: its hellos carry the
-	// reconnect token its mirror was told, and say that it keeps its count across a stream epoch.
-	// Without it the player is a client from before the token, which counts in whatever space its
-	// identity has.
-	keeps bool
 
 	attackID uint32
 	attack   wire.Codec[combat.AttackPlayerCommand]
@@ -255,6 +251,11 @@ type player struct {
 	samples map[cardinal.TickNum][]replicatest.State
 	// epochs are the stream epochs the player's sessions were told, in order, without repeats.
 	epochs []uint64
+	// token is the reconnect token the player's sessions were last told, and tokenEpoch the stream
+	// epoch it came with. The player is one instance of a client: every hello of its names them.
+	token      []byte
+	tokenEpoch uint64
+	greeted    bool
 	// settled is the sequence number up to which settle has checked the replies and forgotten
 	// them, and late counts the replies that came for a command at or below it.
 	settled uint64
@@ -300,6 +301,8 @@ type stream struct {
 	err    error
 	// frames counts the tick frames this session has applied.
 	frames int
+	// greeted is set once the session has applied its hello.
+	greeted bool
 }
 
 // open opens a session for the player. Its messages are applied to mirror, or to a new one.
@@ -335,18 +338,15 @@ func (p *player) open(mirror *replica.Mirror) (*stream, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	hash := p.catalog.SchemaHash()
-	hello := &cardinalv2.ClientHello{ProtocolEpoch: p.catalog.Epoch(), SchemaHash: hash[:]}
+	hello := mirror.Hello()
 
-	if epoch, ok := mirror.StreamEpoch(); ok {
-		hello.StreamEpoch = epoch
+	// The player is one instance of a client, whichever mirror a session of its is given: a
+	// second session, on a mirror that has seen no hello, names the space the first counts in.
+	p.mu.Lock()
+	if p.greeted {
+		hello.StreamEpoch, hello.ReconnectToken = p.tokenEpoch, bytes.Clone(p.token)
 	}
-
-	if p.keeps {
-		mirror.KeepSequenceSpace()
-
-		hello = mirror.Hello()
-	}
+	p.mu.Unlock()
 
 	header := http.Header{}
 	header.Set(transport.DevPlayerIDHeader, playerName(p.index))
@@ -412,8 +412,15 @@ func (l *stream) apply(msg []byte) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if epoch, ok := l.mirror.StreamEpoch(); ok && (len(p.epochs) == 0 || p.epochs[len(p.epochs)-1] != epoch) {
+	epoch, ok := l.mirror.StreamEpoch()
+	if ok && (len(p.epochs) == 0 || p.epochs[len(p.epochs)-1] != epoch) {
 		p.epochs = append(p.epochs, epoch)
+	}
+
+	// The first message of a stream is its hello.
+	if !l.greeted {
+		l.greeted = true
+		p.token, p.tokenEpoch, p.greeted = bytes.Clone(l.mirror.ReconnectToken()), epoch, true
 	}
 
 	// Only a baseline and a frame move the mirror's tick forward. A hello leaves it, or, when the

@@ -2,9 +2,8 @@
 # and `go test ./clients/golden -run TestCorpus -update` writes the files.
 schema shatter
 
-# A client that has just started. Its hello says that it keeps its sequence space across a
-# restart of the shard, as every hello of a client of today does. One command is answered.
-connect 0a2808011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa22002801
+# A client that has just started. One command is answered.
+connect 0a2608011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa2200
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
 recv 0a3308011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182920013014420773706163652d41
 want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
@@ -30,7 +29,7 @@ want {"status":"disconnected","streamEpoch":"41","tickRate":20,"helloStatus":1,"
 # held too, so the shard's journal kept the client's sequence space. The client drops its
 # state, as it does on every new stream epoch, and sends the waiting commands again, oldest
 # first, each under the number it had. None of them fails.
-connect 0a3108011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa1829220773706163652d412801
+connect 0a2f08011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa1829220773706163652d41
 want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["2","3","4"],"trace":["status connecting"],"state":{"ready":true,"tick":"6","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":49,"Max":50}}},"singletons":{}}}
 recv 0a3308011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182a20013014420773706163652d41
 send 1211080210011a0b0901000000020000001004
@@ -59,7 +58,7 @@ want {"status":"live","streamEpoch":"42","tickRate":20,"helloStatus":1,"pending"
 # The state is dropped, nothing is sent again, and the count still goes on: number 6.
 close
 want {"status":"disconnected","streamEpoch":"42","tickRate":20,"helloStatus":1,"pending":[],"trace":["status disconnected"],"state":{"ready":true,"tick":"10","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":40,"Max":50}}},"singletons":{}}}
-connect 0a3108011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182a220773706163652d412801
+connect 0a2f08011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182a220773706163652d41
 want {"status":"connecting","streamEpoch":"42","tickRate":20,"helloStatus":1,"pending":[],"trace":["status connecting"],"state":{"ready":true,"tick":"10","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":40,"Max":50}}},"singletons":{}}}
 recv 0a3308011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182b20013014420773706163652d41
 want {"status":"syncing","streamEpoch":"43","tickRate":20,"helloStatus":1,"pending":[],"trace":["remove combat.Health 4294967297","remove combat.Health 8589934593","epoch","status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
@@ -73,7 +72,7 @@ want {"status":"live","streamEpoch":"43","tickRate":20,"helloStatus":1,"pending"
 # and the count starts at 1 again.
 close
 want {"status":"disconnected","streamEpoch":"43","tickRate":20,"helloStatus":1,"pending":["6"],"trace":["status disconnected"],"state":{"ready":true,"tick":"12","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":40,"Max":50}}},"singletons":{}}}
-connect 0a3108011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182b220773706163652d412801
+connect 0a2f08011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182b220773706163652d41
 want {"status":"connecting","streamEpoch":"43","tickRate":20,"helloStatus":1,"pending":["6"],"trace":["status connecting"],"state":{"ready":true,"tick":"12","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":40,"Max":50}}},"singletons":{}}}
 recv 0a3308011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182c20013014420773706163652d42
 want {"status":"syncing","streamEpoch":"44","tickRate":20,"helloStatus":1,"pending":[],"trace":["remove combat.Health 4294967297","remove combat.Health 8589934593","done 6 -3","epoch","status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
@@ -89,7 +88,7 @@ want {"status":"live","streamEpoch":"44","tickRate":20,"helloStatus":1,"pending"
 # the command that waits fails, and the count starts at 1 again.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-connect 0a2808011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa22002801
+connect 0a2608011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa2200
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
 recv 0a2a08011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182920013014
 want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
@@ -99,7 +98,7 @@ command 1211080110011a0b090100000002000000100e
 want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":[],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
 close
 want {"status":"disconnected","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":["status disconnected"],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
-connect 0a2a08011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182922002801
+connect 0a2808011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa18292200
 want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":["status connecting"],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
 recv 0a2a08011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182a20013014
 want {"status":"syncing","streamEpoch":"42","tickRate":20,"helloStatus":1,"pending":[],"trace":["remove combat.Health 4294967297","remove combat.Health 8589934593","done 1 -3","epoch","status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}

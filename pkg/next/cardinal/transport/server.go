@@ -239,7 +239,7 @@ type Server struct {
 	sessions map[cardinal.Identity]*session // Guarded by mu.
 	// spaces names each remembered identity's sequence space: the reconnect token its sessions
 	// are told. The tick loop holds the memory the token stands for, and forgets both together.
-	spaces map[cardinal.Identity]space // Guarded by mu.
+	spaces map[cardinal.Identity]uint32 // Guarded by mu.
 	// lowestSpace is one more than the highest sequence space the memory held when the server was
 	// made: no number below it is ever handed out. The memory itself is the tick loop's from then
 	// on, and no handler reads it.
@@ -261,19 +261,6 @@ type Server struct {
 	tick tickSide
 }
 
-// space is an identity's sequence space, as the handlers know it.
-type space struct {
-	number uint32
-	// carried is set for a space that was started under an earlier stream epoch and that the
-	// shard's journal has brought back. Only a client that says it keeps its count across a stream
-	// epoch goes on in one.
-	carried bool
-	// plain is set for a space that was started for a client from before the reconnect token.
-	// Its numbers are the client's as they come, of any size, and it is in no journal: it ends
-	// with the process, as every space did before the journal kept them.
-	plain bool
-}
-
 // New returns a server. Mount its Handler on an HTTP server that speaks HTTP/2, such as the one
 // NewHTTPServer returns, and drive it from the tick loop.
 func New(opts Options) (*Server, error) {
@@ -284,7 +271,7 @@ func New(opts Options) (*Server, error) {
 	s := &Server{
 		opts:     opts,
 		sessions: make(map[cardinal.Identity]*session),
-		spaces:   make(map[cardinal.Identity]space),
+		spaces:   make(map[cardinal.Identity]uint32),
 	}
 
 	// A hello that cannot be encoded is found here, not by the first client.
@@ -296,7 +283,7 @@ func New(opts Options) (*Server, error) {
 	// that names one of these spaces can be told that it is still there.
 	for id, st := range opts.Memory.senders {
 		if st.space != 0 {
-			s.spaces[id] = space{number: st.space, carried: true}
+			s.spaces[id] = st.space
 		}
 	}
 
@@ -708,8 +695,8 @@ func (s *Server) register(sess *session, hello *cardinalv2.ClientHello) error {
 			return connect.NewError(connect.CodeUnavailable, errClosing)
 		}
 
-		if in, ok := s.spaceFor(sess.identity, hello); ok {
-			sess.space, sess.plain = in.number, in.plain
+		if space, ok := s.spaceFor(sess.identity, hello); ok {
+			sess.space = space
 
 			break
 		}
@@ -750,55 +737,27 @@ func (s *Server) register(sess *session, hello *cardinalv2.ClientHello) error {
 // in. It reports false when the session needs a new space and there is no number left to give it:
 // the caller reserves more and asks again. The caller holds s.mu.
 //
-//   - A client that names the space its identity has, with the stream epoch it was told it in,
-//     goes on in it: the shard still remembers its recent numbers.
-//   - A client that names the space its identity has with another stream epoch, the one of a
-//     process before this one, goes on in it when it says it keeps its count across stream epochs
-//     (ClientHello.keeps_sequence_space): the journal brought the memory of the space back. A
-//     client that does not say so was built to count from 1 after every restart, and must never
-//     find itself in a space that already holds its numbers.
-//   - Any other client that sends the token field gets a new space. It has just started and holds
-//     no token, or holds one of a space the shard has forgotten, has given up to another
-//     instance, or never made durable before it was restarted. What the identity's space before
-//     it remembered is dropped when the tick loop sees the session.
-//   - A client from before the token, which does not send the field, goes on in the space its
-//     identity has, as it always did, when that space was started for such a client. A space that
-//     is started for one is plain: the client counts in it with numbers of any size, as it could
-//     before there were spaces, and no journal keeps it, so it is never one of an earlier stream
-//     epoch: such a client counts on after a restart, and what it counted before is forgotten,
-//     as it always was. When the identity's space is one a client was told, the client from
-//     before the token is another instance, whose numbers do not fit there: it gets a plain
-//     space of its own.
+//   - A client that names the space its identity has goes on in it, whichever stream epoch it
+//     names: the shard still remembers its recent numbers, in this process or, brought back by the
+//     journal, from a process before this one.
+//   - Any other client gets a new space. It has just started and holds no token, which it says
+//     with the field empty or left out, or it holds one of a space the shard has forgotten, has
+//     given up to another instance, or never made durable before it was restarted. What the
+//     identity's space before it remembered is dropped when the tick loop sees the session.
 //
-// No two client instances of an identity that were told their space ever count in one. A number
-// is handed out once, under this lock here and by ReserveSpaces across restarts, and it is told
-// to the session it was handed out for and from then on only to a client that names it: the
-// instance that was told it.
-func (s *Server) spaceFor(id cardinal.Identity, hello *cardinalv2.ClientHello) (space, bool) {
-	current, known := s.spaces[id]
-	token := hello.GetReconnectToken() // nil when the client did not send the field.
-
-	switch {
-	case !known:
-	case token == nil:
-		if current.plain {
-			return current, true
-		}
-	case s.tokenIs(token, current.number):
-		if hello.GetStreamEpoch() == s.opts.StreamEpoch || hello.GetKeepsSequenceSpace() {
-			return current, true
-		}
+// No two client instances of an identity ever count in one space. A number is handed out once,
+// under this lock here and by ReserveSpaces across restarts, and it is told to the session it was
+// handed out for and from then on only to a client that names it: the instance that was told it.
+func (s *Server) spaceFor(id cardinal.Identity, hello *cardinalv2.ClientHello) (uint32, bool) {
+	if current, known := s.spaces[id]; known && s.tokenIs(hello.GetReconnectToken(), current) {
+		return current, true
 	}
 
 	if s.nextSpace >= s.endSpace {
-		return space{}, false
+		return 0, false
 	}
 
-	made := space{
-		number: uint32(s.nextSpace), //nolint:gosec // below endSpace, which is at most MaxSpace+1
-		plain:  token == nil,
-	}
-
+	made := uint32(s.nextSpace) //nolint:gosec // below endSpace, which is at most MaxSpace+1
 	s.nextSpace++
 	s.spaces[id] = made
 
