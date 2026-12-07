@@ -62,6 +62,48 @@ func From(senders Senders) Option {
 	return fromOption{senders: senders}
 }
 
+type durableOption struct{}
+
+func (durableOption) option() {}
+
+// Durable marks a command whose sender is answered only once the answer cannot be taken back.
+// It is valid on a command and on nothing else.
+//
+// The core records the mark and does nothing with it: a tick runs a durable command like any
+// other, and nothing about the mark is state. It is in no digest, no snapshot and no
+// cardinal.lock, and a journal written with it is replayed by a build without it, and the other
+// way round. The mark is for the host that serves the shard's sessions, and what it promises is
+// the host's to keep. Package host keeps it like this.
+//
+// What it promises: the reply to a durable command reaches its client only once the tick that
+// answered it is in the journal as safely as the journal is set up to keep it. With a journal
+// that syncs every batch (CARDINAL_JOURNAL_SYNC=batch, the default) that is on disk; with one
+// that leaves the sync to the operating system (none) it is written, which a kill of the process
+// cannot take back and a loss of power can; a shard with no journal answers at once. So a client
+// that holds a reply to a durable command, whatever the reply says (accepted, rejected by the
+// game, not handled, or failed with its tick), holds the outcome the shard still has after a
+// crash, and the command is never run a second time.
+//
+// What it does not promise: the state and the events of the tick are not held back. An observer,
+// and the sender itself, may see what a durable command did before its reply arrives, and a
+// crash can take that state back: the client is then given a new baseline, and its command, which
+// it has no reply to, is sent again and runs once. The reply costs one write and sync of the
+// journal more than the reply to any other command.
+//
+// A command that is not durable is answered with the frame of the tick that ran it, without
+// waiting for the journal. A crash can then take back a tick whose reply a client already holds:
+// the client was told that its command was accepted, and the command is in no history of the
+// shard. Nothing runs twice either way: the shard remembers the numbers of the commands its
+// journal kept, whether or not they are durable.
+//
+// A command another shard sends (From(Shards)) has no session to answer, so the mark changes
+// nothing for it: a message between shards is acknowledged to its sender only once the tick that
+// took it is durable, marked or not. On a command that both players and shards may send it
+// applies to the players'.
+func Durable() Option {
+	return durableOption{}
+}
+
 type syncEveryOption struct {
 	n int
 }
@@ -143,6 +185,10 @@ type SchemaEntry struct {
 	External bool
 	// From is the sender kinds accepted for a command or an external signal.
 	From Senders
+	// Durable is set for a command declared with Durable: its sender is answered only once the
+	// tick that answered it is in the journal. It is the host's to act on, and no part of the
+	// shard's state or of its wire schema.
+	Durable bool
 	// About, when set, returns the entity an event at ptr is about.
 	About func(ptr unsafe.Pointer) Entity
 	// To, when set, returns the identity an event at ptr is addressed to.
@@ -181,6 +227,9 @@ func applyOptions[T any](entry *SchemaEntry, opts []Option) error {
 		case syncEveryOption:
 			ok = entry.Kind == KindComponent && o.n >= 1
 			entry.SyncEvery = o.n
+		case durableOption:
+			ok = entry.Kind == KindCommand
+			entry.Durable = true
 		case flagOption:
 			ok = applyFlag(entry, o)
 		case aboutOption[T]:

@@ -238,14 +238,21 @@ type player struct {
 
 	attackID uint32
 	attack   wire.Codec[combat.AttackPlayerCommand]
+	// depositID and deposits are of the durable command, in a game that has the vault module.
+	depositID uint32
+	deposits  wire.Codec[Deposit]
 
 	mu sync.Mutex
 	// seq is the last sequence number used. pending holds the commands with no reply yet, and
 	// replies how many replies each command has had.
 	seq     uint64
-	pending map[uint64][]byte
+	pending map[uint64]sent
 	replies map[uint64]int
 	codes   map[cardinalv2.ReplyCode]int
+	// slips holds the durable commands the player sent: the slip each of them deposits.
+	slips map[uint64]int64
+	// told holds how each command was last answered.
+	told map[uint64]told
 	// samples is what the player's mirrors held at sampled ticks.
 	samples map[cardinal.TickNum][]replicatest.State
 	// epochs are the stream epochs the player's sessions were told, in order, without repeats.
@@ -268,6 +275,19 @@ type player struct {
 	conns      []net.Conn
 }
 
+// sent is a command a player sent.
+type sent struct {
+	typeID  uint32
+	payload []byte
+}
+
+// told is how a command was answered: the tick the reply was of, and whether the reply came in a
+// reply batch, as the reply to a durable command does, or in the frame of that tick.
+type told struct {
+	tick  cardinal.TickNum
+	batch bool
+}
+
 func newPlayer(tb testing.TB, index int, url string, catalog *wire.Catalog) *player {
 	tb.Helper()
 
@@ -277,12 +297,22 @@ func newPlayer(tb testing.TB, index int, url string, catalog *wire.Catalog) *pla
 	codec, err := wire.CodecFor[combat.AttackPlayerCommand](catalog)
 	require.NoError(tb, err)
 
-	return &player{
+	p := &player{
 		t: tb, index: index, url: url, catalog: catalog, hero: index,
 		attackID: entry.ID, attack: codec,
-		pending: map[uint64][]byte{}, replies: map[uint64]int{}, codes: make(map[cardinalv2.ReplyCode]int),
+		pending: map[uint64]sent{}, replies: map[uint64]int{}, codes: make(map[cardinalv2.ReplyCode]int),
+		slips: map[uint64]int64{}, told: map[uint64]told{},
 		samples: map[cardinal.TickNum][]replicatest.State{},
 	}
+
+	if deposit, has := catalog.ByName("vault.Deposit"); has {
+		p.depositID = deposit.ID
+
+		p.deposits, err = wire.CodecFor[Deposit](catalog)
+		require.NoError(tb, err)
+	}
+
+	return p
 }
 
 // stream is one session of a player: a stream, the mirror its messages are applied to, and the
@@ -423,15 +453,15 @@ func (l *stream) apply(msg []byte) error {
 	}
 
 	// Only a baseline and a frame move the mirror's tick forward. A hello leaves it, or, when the
-	// stream epoch is new, takes it back to zero; either way it leaves the replies of the last
-	// frame as they were, and on a mirror that is kept across a reconnect those are the session
-	// before's, already counted.
-	if l.mirror.Tick() <= before {
-		return nil
+	// stream epoch is new, takes it back to zero.
+	moved := l.mirror.Tick() > before
+	if moved {
+		l.frames++
 	}
 
-	l.frames++
-
+	// The replies are read after every message, and not only when the tick moved: the replies to
+	// durable commands come in a reply batch, which leaves the tick where it is. A hello and a
+	// baseline leave the mirror with no replies.
 	for _, reply := range l.mirror.Replies() {
 		if reply.Seq <= p.unread {
 			continue
@@ -446,10 +476,18 @@ func (l *stream) apply(msg []byte) error {
 		p.replies[reply.Seq]++
 		p.codes[reply.Code]++
 
+		// A reply of a frame is of the frame's tick, or was given without one. A reply of a batch
+		// says which tick answered it.
+		if reply.Tick != 0 {
+			p.told[reply.Seq] = told{tick: reply.Tick, batch: true}
+		} else {
+			p.told[reply.Seq] = told{tick: l.mirror.Tick()}
+		}
+
 		delete(p.pending, reply.Seq)
 	}
 
-	if tick := l.mirror.Tick(); l.mirror.Ready() && p.sampleEvery > 0 && tick%p.sampleEvery == 0 {
+	if tick := l.mirror.Tick(); moved && l.mirror.Ready() && p.sampleEvery > 0 && tick%p.sampleEvery == 0 {
 		p.samples[tick] = append(p.samples[tick], replicatest.Held(l.mirror, p.catalog))
 	}
 
@@ -538,7 +576,7 @@ func (p *player) hit(l *stream) {
 	p.seq++
 	seq := p.seq
 	payload := p.attack.Append(nil, &combat.AttackPlayerCommand{TargetNickname: heroName(p.hero), Damage: 1})
-	p.pending[seq] = payload
+	p.pending[seq] = sent{typeID: p.attackID, payload: payload}
 	p.mu.Unlock()
 
 	// A send that fails found the stream over: the command stays pending and goes out again on
@@ -546,17 +584,31 @@ func (p *player) hit(l *stream) {
 	_ = l.sess.Send(seq, p.attackID, payload)
 }
 
+// deposit sends a new durable command: a deposit under a slip no other command has.
+func (p *player) deposit(l *stream) {
+	p.mu.Lock()
+	p.seq++
+	seq := p.seq
+	slip := int64(p.index)<<32 | int64(seq)
+	payload := p.deposits.Append(nil, &Deposit{Slip: slip})
+	p.pending[seq] = sent{typeID: p.depositID, payload: payload}
+	p.slips[seq] = slip
+	p.mu.Unlock()
+
+	_ = l.sess.Send(seq, p.depositID, payload)
+}
+
 // resend sends again, on l, every command that has had no reply: the sessions they were sent on
 // may have ended before the command arrived or before its reply did.
 func (p *player) resend(l *stream) {
 	p.mu.Lock()
 
-	again := make(map[uint64][]byte, len(p.pending))
+	again := make(map[uint64]sent, len(p.pending))
 	maps.Copy(again, p.pending)
 	p.mu.Unlock()
 
-	for seq, payload := range again {
-		_ = l.sess.Send(seq, p.attackID, payload)
+	for seq, command := range again {
+		_ = l.sess.Send(seq, command.typeID, command.payload)
 	}
 }
 
@@ -640,6 +692,8 @@ func (p *player) settle() error {
 	}
 
 	clear(p.replies)
+	clear(p.told)
+	clear(p.slips)
 	p.settled = p.seq
 
 	return nil

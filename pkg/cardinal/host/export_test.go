@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"io"
 	"time"
 
@@ -26,6 +27,17 @@ func ResetRegistry() {
 // runs. A Pause that is sent to a host that serves finds it some ticks on.
 func (h *Host) StartPaused() {
 	h.loop.paused = true
+}
+
+// Durable returns the tick through which the host's journal is durable: what a process started
+// on the journal directory as it is now would find, at least. The tick loop reads it, between two
+// ticks: no other goroutine may ask the journal.
+func (h *Host) Durable(ctx context.Context) (cardinal.TickNum, error) {
+	var tick cardinal.TickNum
+
+	err := h.between(ctx, func() { tick = h.journal.Durable() })
+
+	return tick, err
 }
 
 // Ticker returns a function that runs one tick boundary of a host that is not being served, on the

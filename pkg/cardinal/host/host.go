@@ -414,6 +414,7 @@ func (h *Host) openSessions() error {
 
 	sessions := h.opts.Sessions
 	sessions.Catalog = h.catalog
+	sessions.Schema = h.shard.Schema()
 	sessions.Builder = h.builder
 	sessions.Authenticator = authenticator
 	sessions.StreamEpoch = h.meta.StreamEpoch
@@ -425,6 +426,17 @@ func (h *Host) openSessions() error {
 	sessions.Interest = h.opts.Interest
 	sessions.Interceptors = append([]connect.Interceptor{interceptor}, sessions.Interceptors...)
 	sessions.Log = h.log
+
+	// The wait of every batch of replies to durable commands, from the tick that answered them to
+	// the journal having it: the tick loop's goroutine records it as it lets the batch go.
+	held, embedder := h.metrics.repliesHeld, sessions.OnReleased
+	sessions.OnReleased = func(waited time.Duration) {
+		held.Record(context.Background(), waited.Seconds())
+
+		if embedder != nil {
+			embedder(waited)
+		}
+	}
 
 	if h.sessions, err = transport.New(sessions); err != nil {
 		return fmt.Errorf("host: %w", err)

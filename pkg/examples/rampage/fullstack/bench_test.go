@@ -131,8 +131,8 @@ type tap struct {
 	mu sync.Mutex
 	on bool
 	// samples holds the recorded values by series: a phase's name, "boundary" for the whole tick
-	// boundary, "held" for how long a tick's frames waited for the journal, "frames" for the size
-	// of a tick's frames.
+	// boundary, "held" for how long each batch of replies to durable commands waited for the
+	// journal, "frames" for the size of a tick's frames.
 	samples map[string][]float64
 }
 
@@ -176,7 +176,7 @@ func (m tapMeter) Float64Histogram(
 		return tapSeconds{Float64Histogram: h, tap: m.tap}, nil
 	case host.MetricTickDuration:
 		return tapSeconds{Float64Histogram: h, tap: m.tap, series: "boundary"}, nil
-	case host.MetricFramesHeld:
+	case host.MetricRepliesHeld:
 		return tapSeconds{Float64Histogram: h, tap: m.tap, series: "held"}, nil
 	}
 
@@ -515,8 +515,9 @@ func benchTierS(b *testing.B, rate int) {
 	}
 
 	// What is no part of a boundary: the loop's work when the journal has made ticks durable,
-	// each time it has, and how long each tick's frames waited for that, which is the disk's
-	// time. The first is a mean over the ticks, since one release can be for several.
+	// each time it has, and how long each batch of replies to durable commands (the heroes'
+	// casts) waited for that, which is the disk's time. The first is a mean over the ticks, since
+	// one release can be for several.
 	release := meters.samples["release"]
 
 	total := 0.0

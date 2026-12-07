@@ -10,7 +10,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
 	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
 	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
 
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
@@ -125,6 +128,61 @@ func TestSendCommand(t *testing.T) {
 		shardv2.AsPlayer("tester"))
 	require.ErrorContains(t, err, "the JSON is not a game.CreatePlayer")
 	assert.NotContains(t, nicknames(t, client), "bob")
+}
+
+// TestSendDurableCommand: the reply to a command the game declares durable comes outside the
+// frames, in a batch of replies, once the shard's journal has the tick that ran it. The command
+// line waits for it there, and says which tick ran the command. The mark is not in the lock: the
+// template's lock and codecs serve the game with it.
+func TestSendDurableCommand(t *testing.T) {
+	t.Parallel()
+
+	durable := cardinal.Module(game.ModuleName,
+		cardinal.Component[game.PlayerTag](cardinal.Public),
+		cardinal.Component[game.Health](cardinal.Public),
+		cardinal.Component[game.Gravestone](cardinal.Public),
+		cardinal.Singleton[game.Presence](cardinal.Public),
+
+		cardinal.Command[game.CreatePlayer](cardinal.Durable()),
+		cardinal.Command[game.AttackPlayer](),
+
+		cardinal.Event[game.NewPlayer](),
+		cardinal.Event[game.PlayerDeath](cardinal.To(func(e game.PlayerDeath) cardinal.Identity { return e.Killer })),
+
+		cardinal.Signal[game.PlayerDied](),
+
+		cardinal.Init[game.SpawnDefaultPlayers](),
+
+		cardinal.System[game.TrackSessions](),
+		cardinal.System[game.CreatePlayerSystem](),
+		cardinal.System[game.RegenSystem](),
+		cardinal.System[game.AttackPlayerSystem](),
+		cardinal.System[game.GraveyardSystem](),
+	)
+
+	shard := shardtest.Start(t, shardtest.Options{
+		Modules: []cardinal.ModuleDef{transport.Module(), durable}, Lock: game.WireLock(), Codecs: game.WireCodecs(),
+	})
+	client := shardv2.New(shard.URL)
+
+	desc, err := client.Describe(t.Context())
+	require.NoError(t, err)
+
+	_, reply, err := client.SendCommand(t.Context(), desc, "tester", "CreatePlayer",
+		[]byte(`{"Nickname": "ada"}`), shardv2.AsPlayer("tester"))
+	require.NoError(t, err)
+
+	assert.True(t, reply.OK(), "%+v", reply)
+	assert.Positive(t, reply.Tick)
+	assert.Contains(t, nicknames(t, client), "ada")
+
+	now, _, err := client.Status(t.Context())
+	require.NoError(t, err)
+	assert.LessOrEqual(t, reply.Tick, now, "the reply names the tick that ran the command")
+
+	stats := shard.Host.SessionStats()
+	assert.Equal(t, uint64(1), stats.RepliesHeld, "the reply waited for the journal")
+	assert.Equal(t, uint64(1), stats.RepliesReleased)
 }
 
 // TestSendCommandToAPausedShard: a paused shard takes the command and runs no tick, so the send

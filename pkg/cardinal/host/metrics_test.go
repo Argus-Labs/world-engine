@@ -208,7 +208,7 @@ func TestMetrics(t *testing.T) {
 
 	t.Cleanup(func() { _ = meters.Shutdown(context.Background()) })
 
-	mods := game(players, transport.Module(), troubleModule())
+	mods := game(players, transport.Module(), troubleModule(), vaultModule(cardinal.Durable()))
 	link := &recordingLink{admits: linkAdmits}
 
 	opts := options(t, t.TempDir(), mods)
@@ -244,6 +244,15 @@ func TestMetrics(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 
+	// Durable commands, on one session: their replies are held until the journal has their ticks.
+	const deposits = 12
+
+	for range deposits {
+		crowd[2].deposit(links[2])
+
+		time.Sleep(time.Millisecond)
+	}
+
 	// Commands that do not: a repeat, a type the shard does not have, a payload that does not
 	// decode. And one that aborts its tick.
 	first := crowd[0]
@@ -262,12 +271,15 @@ func TestMetrics(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, links[0].sess.Send(seq+3, boom.ID, boomCodec.Append(nil, &Boom{})))
 
+	// handed is how many commands were handed to a tick: the hits, the deposits, and the Boom.
+	const handed = players*hits + deposits + 1
+
 	// A session replaced by another of its identity, once the shard has every command above: what
 	// a session has sent and the shard has not yet taken is lost with it.
 	require.Eventually(t, func() bool {
 		stats := r.host.SessionStats()
 
-		return stats.Admitted == players*hits+1 && stats.Unknown == 1 && stats.Malformed == 1 && stats.Duplicate == 1
+		return stats.Admitted == handed && stats.Unknown == 1 && stats.Malformed == 1 && stats.Duplicate == 1
 	}, 60*time.Second, time.Millisecond, "stats: %+v", r.host.SessionStats())
 
 	replacement, err := crowd[1].open(nil)
@@ -281,9 +293,9 @@ func TestMetrics(t *testing.T) {
 	require.Eventually(t, func() bool {
 		stats := r.host.SessionStats()
 
-		return stats.Admitted == players*hits+1 && stats.Unknown == 1 && stats.Malformed == 1 &&
+		return stats.Admitted == handed && stats.Unknown == 1 && stats.Malformed == 1 &&
 			stats.Duplicate == 1 && stats.Superseded == 1 && link.committed() >= 4*snapshotEvery &&
-			replacement.tick() > 0 && snapshotsWritten(t, reader) >= 3
+			replacement.tick() > 0 && snapshotsWritten(t, reader) >= 3 && stats.RepliesReleased == deposits
 	}, 60*time.Second, 5*time.Millisecond, "stats: %+v", r.host.SessionStats())
 
 	// The shard goes on ticking while the metrics are collected, so what was collected is of some
@@ -316,23 +328,25 @@ func TestMetrics(t *testing.T) {
 	whole := got.histogram(t, host.MetricTickDuration, "")[""].sum
 	assert.InEpsilon(t, whole, inPhases, 0.05, "the phases of a tick add up to the tick")
 
-	// The sixth is no part of a tick: handing the frames of ticks the journal has made durable to
-	// the sessions, which happens whenever it has. One sync can cover several ticks, so there are
-	// at most as many as ticks, and each tick's frames were held once, for less than a second.
+	// The sixth is no part of a tick: telling the sessions and the links how far the journal is
+	// durable, which happens whenever that has moved, and lets the replies to durable commands go.
+	// One sync can cover several ticks, so there are at most as many as ticks.
 	release := phases["release"]
 	assert.Positive(t, release.count)
 	assert.LessOrEqual(t, float64(release.count), float64(ticks)+within)
 	assert.Positive(t, release.sum)
 
-	// A tick's frames are counted when they are let go, so the ticks the journal is behind by are
-	// not in the count yet: it is every tick but those.
-	behindBy := got.counts(t, host.MetricJournalLagTicks, "")[""]
+	// The replies to the durable commands, and no others, were held until the journal had their
+	// ticks: each is counted when it is held and again when it is let go. How long they waited is
+	// measured once for each batch of them, and a session's replies of one tick are one batch.
+	assert.Equal(t, map[string]int64{"": deposits}, got.counts(t, host.MetricRepliesHeldCount, ""))
+	assert.Equal(t, map[string]int64{"": deposits}, got.counts(t, host.MetricRepliesReleased, ""))
 
-	held := got.histogram(t, host.MetricFramesHeld, "")[""]
-	assert.LessOrEqual(t, float64(held.count), float64(ticks)+within, host.MetricFramesHeld)
-	assert.GreaterOrEqual(t, float64(held.count), float64(ticks)-float64(behindBy)-within, host.MetricFramesHeld)
+	held := got.histogram(t, host.MetricRepliesHeld, "")[""]
+	assert.Positive(t, held.count, host.MetricRepliesHeld)
+	assert.LessOrEqual(t, held.count, uint64(deposits), host.MetricRepliesHeld)
 	assert.Positive(t, held.sum)
-	assert.Less(t, held.sum/float64(held.count), 1.0, "%s: the mean", host.MetricFramesHeld)
+	assert.Less(t, held.sum/float64(held.count), 1.0, "%s: the mean", host.MetricRepliesHeld)
 
 	// One series per system of the schedule, one value per tick. The tick that aborted ran its
 	// systems up to the one that panicked, and then all of them again.
@@ -368,10 +382,10 @@ func TestMetrics(t *testing.T) {
 	assert.Equal(t, map[string]int64{"superseded": 1, "lagged": 0, "flooded": 0, "stalled": 0}, dropped)
 
 	// Inputs: what ran, by where it came from, and what did not, by why.
-	assert.Equal(t, map[string]int64{"": players*hits + 1}, got.counts(t, host.MetricTickCommands, ""))
+	assert.Equal(t, map[string]int64{"": handed}, got.counts(t, host.MetricTickCommands, ""))
 
 	admitted := got.counts(t, host.MetricInputsAdmitted, "cardinal.input.source")
-	assert.Equal(t, int64(players*hits+1), admitted["session"])
+	assert.Equal(t, int64(handed), admitted["session"])
 	assert.InDelta(t, linkAdmits*ticks, admitted["link"], linkAdmits*within)
 	// One Started, and a Connected for each identity: a replacement is not a new connection.
 	assert.Equal(t, int64(1+players), admitted["notice"])
@@ -416,7 +430,8 @@ func TestMetrics(t *testing.T) {
 		host.MetricCommitDuration, host.MetricSessionFrameSize, host.MetricTickFrameSize, host.MetricSessions,
 		host.MetricSessionsDropped, host.MetricInputsAdmitted, host.MetricInputsRejected,
 		host.MetricJournalLagTicks, host.MetricJournalLagBytes, host.MetricSnapshotDuration,
-		host.MetricSnapshotSize, host.MetricShardHalts, host.MetricFramesHeld,
+		host.MetricSnapshotSize, host.MetricShardHalts, host.MetricRepliesHeld, host.MetricRepliesHeldCount,
+		host.MetricRepliesReleased,
 	}
 
 	for _, name := range named {

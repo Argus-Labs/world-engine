@@ -63,8 +63,9 @@ const (
 	// numbers), and a Send of 256 commands, as many as one may hold, of the largest command of
 	// the Rampage port is 20 KiB, or 35 KiB in the JSON form, where a payload is base64.
 	DefaultMaxMessageBytes = 1 << 20
-	// DefaultHeldBytes bounds the frames and baselines that wait for their tick to be durable, in
-	// encoded bytes plus a fixed charge each, over all sessions together.
+	// DefaultHeldBytes bounds the replies to durable commands that wait for their tick to be
+	// durable, in encoded bytes plus a fixed charge for each batch of them, over all sessions
+	// together.
 	DefaultHeldBytes = 64 << 20
 	// compressMinBytes is the size below which a message is sent uncompressed even to a client
 	// that accepts compression: most tick frames are small, and compressing each one costs more
@@ -84,6 +85,11 @@ type Options struct {
 	// client's hello is checked against its protocol epoch, and its schema hash is sent to the
 	// client, which compares it with its own. The shard does not check the client's hash.
 	Catalog *wire.Catalog
+	// Schema is the shard's schema, as cardinal.Shard.Schema returns it. The server reads one
+	// thing from it: which commands the game declared durable (cardinal.Durable), whose replies
+	// wait until the tick that gave them is durable. The catalog does not say, because the mark is
+	// no part of the wire schema. Nil means no command is durable.
+	Schema []cardinal.SchemaEntry
 	// Builder builds the baselines and frames the sessions are sent. The server calls it only
 	// from the methods the tick loop calls.
 	Builder *replica.Builder
@@ -145,10 +151,14 @@ type Options struct {
 	// MaxMessageBytes is the largest message a client may send, encoded and once inflated: see
 	// DefaultMaxMessageBytes. A game whose commands are larger raises it. Zero means the default.
 	MaxMessageBytes int
-	// HeldBytes bounds what waits for the journal: the frames of ticks that are not durable yet,
-	// for all sessions together. When that much waits and more comes, the sessions that wait are
-	// ended as stalled. Zero means the default.
+	// HeldBytes bounds what waits for the journal: the replies to durable commands of ticks that
+	// are not durable yet, for all sessions together. When that much waits and more comes, the
+	// sessions that have a reply waiting are ended as stalled. Zero means the default.
 	HeldBytes int
+	// OnReleased, when set, is called for every batch of held replies that is queued for its
+	// session, with how long it was held: the wait for the journal. It runs on the goroutine that
+	// ticks the shard, inside Release or Poll, and must not block.
+	OnReleased func(held time.Duration)
 
 	// Interceptors are added to the session handlers before the validating interceptor.
 	Interceptors []connect.Interceptor
@@ -224,8 +234,8 @@ func orDefault[T int | time.Duration](v, def T) T {
 // and on the other the methods through which the tick loop takes their commands and hands back
 // frames.
 //
-// The HTTP handlers run on their own goroutines. Poll, Inputs, Committed and Publish belong to
-// the goroutine that ticks the shard, and are the only code that touches the builder.
+// The HTTP handlers run on their own goroutines. Poll, Inputs, Committed, Publish and Release
+// belong to the goroutine that ticks the shard, and are the only code that touches the builder.
 type Server struct {
 	opts Options
 

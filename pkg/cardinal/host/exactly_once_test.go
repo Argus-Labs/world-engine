@@ -54,7 +54,7 @@ type caller struct {
 	// mirror is kept across the client's sessions: its next hello is the mirror's.
 	mirror *replica.Mirror
 
-	attackID, boomID uint32
+	attackID, boomID, depositID uint32
 
 	mu sync.Mutex
 	// replies holds the replies the session that is open has had, by sequence number.
@@ -83,6 +83,10 @@ func newCaller(t *testing.T, index int, catalog *wire.Catalog) *caller {
 
 	if boom, has := catalog.ByName("trouble.Boom"); has {
 		c.boomID = boom.ID
+	}
+
+	if deposit, has := catalog.ByName("vault.Deposit"); has {
+		c.depositID = deposit.ID
 	}
 
 	return c
@@ -156,7 +160,8 @@ func (c *caller) read(sess *transport.ClientSession, done chan struct{}) {
 		case kind.GetHello() != nil:
 			c.hello, c.kept = true, c.mirror.SequenceSpaceKept()
 			c.token = append([]byte(nil), c.mirror.ReconnectToken()...)
-		case kind.GetTick() != nil:
+		case kind.GetTick() != nil, kind.GetReplies() != nil:
+			// A frame's replies, or a reply batch's: the replies to durable commands.
 			for _, reply := range c.mirror.Replies() {
 				c.replies[reply.Seq] = append(c.replies[reply.Seq], reply)
 			}
@@ -317,7 +322,14 @@ func startStepped(t *testing.T, mods []cardinal.ModuleDef) *stepped {
 func steppedOn(t *testing.T, dir string, mods []cardinal.ModuleDef) *stepped {
 	t.Helper()
 
-	r := boot(t, crashOptions(t, dir, mods), mods)
+	return steppedWith(t, dir, mods, crashOptions(t, dir, mods))
+}
+
+// steppedWith is steppedOn for a host whose options the test has set.
+func steppedWith(t *testing.T, dir string, mods []cardinal.ModuleDef, opts host.Options) *stepped {
+	t.Helper()
+
+	r := boot(t, opts, mods)
 	r.host.StartPaused()
 
 	s := &stepped{running: r.start(), t: t, dir: dir, mods: mods}
@@ -357,6 +369,19 @@ func (s *stepped) stepTo(tick cardinal.TickNum) {
 	if at < tick {
 		require.Equal(s.t, tick, s.step(int(tick-at)))
 	}
+}
+
+// durable waits until the journal has a tick: from then on a copy of its directory holds
+// everything up to that tick. A frame says nothing of that: a session has the frame of a tick
+// before the journal has the tick.
+func (s *stepped) durable(tick cardinal.TickNum) {
+	s.t.Helper()
+
+	require.Eventually(s.t, func() bool {
+		got, err := s.host.Durable(s.t.Context())
+
+		return err == nil && got >= tick
+	}, 30*time.Second, time.Millisecond, "the journal does not have tick %d", tick)
 }
 
 // snapshotOf waits until the journal has stored the snapshot of a tick.
@@ -567,8 +592,9 @@ func TestRepeatOfACommandFromBeforeTheSnapshotIsAnsweredFromMemory(t *testing.T)
 			first.stepTo(tc.until)
 			first.snapshotOf(crashSnapshotEvery)
 
-			// A frame a session has is of a tick that is durable: the copy holds everything up to it.
+			// The copy holds everything up to the tick the journal has.
 			alice.at(tc.until)
+			first.durable(tc.until)
 
 			hp := health(t, first.running, 0)
 			require.Less(t, hp, int64(heroHP), "the hit landed")
@@ -662,6 +688,7 @@ func TestSequenceSpaceStartedAfterTheSnapshotIsRecovered(t *testing.T) {
 	require.Equal(t, codeOK, landed.Code)
 	require.Equal(t, codeRejected, rejected.Code)
 	fresh.at(ran)
+	first.durable(ran)
 
 	hp := health(t, first.running, 0)
 
@@ -766,6 +793,7 @@ func TestRepeatOfACommandOfAnAbortedTickIsAnsweredInternal(t *testing.T) {
 			}
 
 			alice.at(tc.until)
+			first.durable(tc.until)
 			require.Equal(t, int64(heroHP), health(t, first.running, 0), "the hit did not land: its tick aborted")
 
 			second := first.killed()
@@ -850,8 +878,10 @@ func TestRepeatIsAnsweredFromMemoryAfterTheSecondRestart(t *testing.T) {
 			missed := alice.reply(2)
 			require.Equal(t, codeRejected, missed.Code)
 
-			// The client has the tick, so its record is in the log. The snapshot is not there yet.
+			// The journal has the tick: its record is in the log. The copy is taken without the
+			// tick's snapshot.
 			alice.at(last)
+			first.durable(last)
 
 			second := steppedOn(t, first.left(last), mods)
 
@@ -881,6 +911,7 @@ func TestRepeatIsAnsweredFromMemoryAfterTheSecondRestart(t *testing.T) {
 			second.stepTo(tc.until)
 			second.snapshotOf(tc.snapshot)
 			alice.at(tc.until)
+			second.durable(tc.until)
 
 			hp := health(t, second.running, 0)
 
@@ -932,7 +963,7 @@ func TestSequenceSpaceNumbersOutliveTheProcess(t *testing.T) {
 	alice.hit(1)
 	require.Eventually(t, func() bool { return first.host.SessionStats().Admitted == 1 },
 		30*time.Second, time.Millisecond)
-	first.step(1)
+	first.durable(first.step(1))
 	require.Equal(t, codeOK, alice.reply(1).Code)
 
 	// Bob's is not: his first command is still waiting for a tick when the process dies.

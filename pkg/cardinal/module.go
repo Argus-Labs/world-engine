@@ -259,7 +259,8 @@ func (p commandPart[T]) install(b *shardBuilder, module moduleRef, _ *StageName)
 }
 
 // Command declares an inbound message. Exactly one system must hold Cmds[T] for it. It takes
-// From; the default is Players.
+// From, whose default is Players, and Durable, for a command whose sender must not be answered
+// from a tick that a crash can still take back.
 func Command[T any](opts ...Option) Part {
 	return commandPart[T]{opts: opts}
 }

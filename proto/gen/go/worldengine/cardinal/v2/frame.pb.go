@@ -91,7 +91,8 @@ type ReplyCode int32
 
 const (
 	ReplyCode_REPLY_CODE_UNSPECIFIED ReplyCode = 0
-	// The command was accepted. Its effects are in this frame.
+	// The command was accepted. Its effects are in this frame; for a reply in a ReplyBatch, in the
+	// frame of Reply.tick, which the client was sent before the reply.
 	ReplyCode_REPLY_CODE_OK ReplyCode = 1
 	// The game rejected the command. Reply.message is the game's message for the player.
 	ReplyCode_REPLY_CODE_REJECTED ReplyCode = 2
@@ -257,7 +258,8 @@ func (*ClientMessage_Command) isClientMessage_Kind() {}
 // ServerMessage is one message from a shard to a client on a session stream.
 //
 // After an OK hello the server sends one baseline (as one or more Baseline messages), and then
-// tick frames in increasing tick order.
+// tick frames in increasing tick order. Between the frames it sends the replies to durable
+// commands, each batch once the tick that answered them is in the shard's journal.
 type ServerMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Kind:
@@ -265,6 +267,7 @@ type ServerMessage struct {
 	//	*ServerMessage_Hello
 	//	*ServerMessage_Baseline
 	//	*ServerMessage_Tick
+	//	*ServerMessage_Replies
 	Kind          isServerMessage_Kind `protobuf_oneof:"kind"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -334,6 +337,15 @@ func (x *ServerMessage) GetTick() *TickFrame {
 	return nil
 }
 
+func (x *ServerMessage) GetReplies() *ReplyBatch {
+	if x != nil {
+		if x, ok := x.Kind.(*ServerMessage_Replies); ok {
+			return x.Replies
+		}
+	}
+	return nil
+}
+
 type isServerMessage_Kind interface {
 	isServerMessage_Kind()
 }
@@ -353,11 +365,18 @@ type ServerMessage_Tick struct {
 	Tick *TickFrame `protobuf:"bytes,3,opt,name=tick,proto3,oneof"`
 }
 
+type ServerMessage_Replies struct {
+	// Replies that travel outside a tick frame: the replies to this session's durable commands.
+	Replies *ReplyBatch `protobuf:"bytes,4,opt,name=replies,proto3,oneof"`
+}
+
 func (*ServerMessage_Hello) isServerMessage_Kind() {}
 
 func (*ServerMessage_Baseline) isServerMessage_Kind() {}
 
 func (*ServerMessage_Tick) isServerMessage_Kind() {}
+
+func (*ServerMessage_Replies) isServerMessage_Kind() {}
 
 // ClientHello opens a session and says which schema the client was generated from.
 type ClientHello struct {
@@ -715,7 +734,9 @@ type TickFrame struct {
 	Events []*EventBatch `protobuf:"bytes,4,rep,name=events,proto3" json:"events,omitempty"`
 	// Rows removed, grouped by table.
 	Deletes []*TableDeletes `protobuf:"bytes,5,rep,name=deletes,proto3" json:"deletes,omitempty"`
-	// The outcome of this session's commands that ran this tick.
+	// The outcome of this session's commands that ran this tick, and of the ones the shard refused
+	// without running them since the frame before. The reply to a command the game declared
+	// durable is not here: it travels in a ReplyBatch, once this tick is in the shard's journal.
 	Replies []*Reply `protobuf:"bytes,6,rep,name=replies,proto3" json:"replies,omitempty"`
 	// Set when the tick committed a reset of the run. The deletes of this frame remove every row
 	// the session held, and entity IDs start again from the first: an ID in a later frame names a
@@ -1066,7 +1087,10 @@ type Reply struct {
 	Seq  uint64    `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`
 	Code ReplyCode `protobuf:"varint,2,opt,name=code,proto3,enum=worldengine.cardinal.v2.ReplyCode" json:"code,omitempty"`
 	// Text for the sender. Set for REJECTED; may be empty otherwise.
-	Message       string `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	Message string `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	// The tick that answered the command, in a reply that travels in a ReplyBatch. Zero in a reply
+	// of a TickFrame, which is of the frame's tick or was given without one.
+	Tick          uint64 `protobuf:"varint,4,opt,name=tick,proto3" json:"tick,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1122,6 +1146,63 @@ func (x *Reply) GetMessage() string {
 	return ""
 }
 
+func (x *Reply) GetTick() uint64 {
+	if x != nil {
+		return x.Tick
+	}
+	return 0
+}
+
+// ReplyBatch carries replies outside a tick frame: the replies to the session's commands that the
+// game declared durable. A shard that keeps a journal sends the reply to such a command only once
+// the tick that answered it is in the journal, which is after that tick's frame and may be after
+// the frames of later ticks; it is in no TickFrame. A client completes the commands by seq, as it
+// does for the replies of a frame. A reply whose seq no command is waiting under is ignored.
+type ReplyBatch struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The replies, in the order the shard answered the commands.
+	Replies       []*Reply `protobuf:"bytes,1,rep,name=replies,proto3" json:"replies,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReplyBatch) Reset() {
+	*x = ReplyBatch{}
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReplyBatch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReplyBatch) ProtoMessage() {}
+
+func (x *ReplyBatch) ProtoReflect() protoreflect.Message {
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReplyBatch.ProtoReflect.Descriptor instead.
+func (*ReplyBatch) Descriptor() ([]byte, []int) {
+	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *ReplyBatch) GetReplies() []*Reply {
+	if x != nil {
+		return x.Replies
+	}
+	return nil
+}
+
 var File_worldengine_cardinal_v2_frame_proto protoreflect.FileDescriptor
 
 const file_worldengine_cardinal_v2_frame_proto_rawDesc = "" +
@@ -1130,11 +1211,12 @@ const file_worldengine_cardinal_v2_frame_proto_rawDesc = "" +
 	"\rClientMessage\x12<\n" +
 	"\x05hello\x18\x01 \x01(\v2$.worldengine.cardinal.v2.ClientHelloH\x00R\x05hello\x12<\n" +
 	"\acommand\x18\x02 \x01(\v2 .worldengine.cardinal.v2.CommandH\x00R\acommandB\x06\n" +
-	"\x04kind\"\xd0\x01\n" +
+	"\x04kind\"\x91\x02\n" +
 	"\rServerMessage\x12<\n" +
 	"\x05hello\x18\x01 \x01(\v2$.worldengine.cardinal.v2.ServerHelloH\x00R\x05hello\x12?\n" +
 	"\bbaseline\x18\x02 \x01(\v2!.worldengine.cardinal.v2.BaselineH\x00R\bbaseline\x128\n" +
-	"\x04tick\x18\x03 \x01(\v2\".worldengine.cardinal.v2.TickFrameH\x00R\x04tickB\x06\n" +
+	"\x04tick\x18\x03 \x01(\v2\".worldengine.cardinal.v2.TickFrameH\x00R\x04tick\x12?\n" +
+	"\areplies\x18\x04 \x01(\v2#.worldengine.cardinal.v2.ReplyBatchH\x00R\arepliesB\x06\n" +
 	"\x04kind\"\xba\x01\n" +
 	"\vClientHello\x12%\n" +
 	"\x0eprotocol_epoch\x18\x01 \x01(\rR\rprotocolEpoch\x12\x1f\n" +
@@ -1188,11 +1270,15 @@ const file_worldengine_cardinal_v2_frame_proto_rawDesc = "" +
 	"\fTableDeletes\x12\x17\n" +
 	"\atype_id\x18\x01 \x01(\rR\x06typeId\x12\x18\n" +
 	"\aindexes\x18\x02 \x03(\rR\aindexes\x12 \n" +
-	"\vgenerations\x18\x03 \x03(\rR\vgenerations\"k\n" +
+	"\vgenerations\x18\x03 \x03(\rR\vgenerations\"\x7f\n" +
 	"\x05Reply\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x126\n" +
 	"\x04code\x18\x02 \x01(\x0e2\".worldengine.cardinal.v2.ReplyCodeR\x04code\x12\x18\n" +
-	"\amessage\x18\x03 \x01(\tR\amessage*b\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\x12\x12\n" +
+	"\x04tick\x18\x04 \x01(\x04R\x04tick\"F\n" +
+	"\n" +
+	"ReplyBatch\x128\n" +
+	"\areplies\x18\x01 \x03(\v2\x1e.worldengine.cardinal.v2.ReplyR\areplies*b\n" +
 	"\vHelloStatus\x12\x1c\n" +
 	"\x18HELLO_STATUS_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fHELLO_STATUS_OK\x10\x01\x12 \n" +
@@ -1222,7 +1308,7 @@ func file_worldengine_cardinal_v2_frame_proto_rawDescGZIP() []byte {
 }
 
 var file_worldengine_cardinal_v2_frame_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_worldengine_cardinal_v2_frame_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_worldengine_cardinal_v2_frame_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_worldengine_cardinal_v2_frame_proto_goTypes = []any{
 	(HelloStatus)(0),        // 0: worldengine.cardinal.v2.HelloStatus
 	(ReplyCode)(0),          // 1: worldengine.cardinal.v2.ReplyCode
@@ -1238,6 +1324,7 @@ var file_worldengine_cardinal_v2_frame_proto_goTypes = []any{
 	(*EventBatch)(nil),      // 11: worldengine.cardinal.v2.EventBatch
 	(*TableDeletes)(nil),    // 12: worldengine.cardinal.v2.TableDeletes
 	(*Reply)(nil),           // 13: worldengine.cardinal.v2.Reply
+	(*ReplyBatch)(nil),      // 14: worldengine.cardinal.v2.ReplyBatch
 }
 var file_worldengine_cardinal_v2_frame_proto_depIdxs = []int32{
 	4,  // 0: worldengine.cardinal.v2.ClientMessage.hello:type_name -> worldengine.cardinal.v2.ClientHello
@@ -1245,20 +1332,22 @@ var file_worldengine_cardinal_v2_frame_proto_depIdxs = []int32{
 	5,  // 2: worldengine.cardinal.v2.ServerMessage.hello:type_name -> worldengine.cardinal.v2.ServerHello
 	7,  // 3: worldengine.cardinal.v2.ServerMessage.baseline:type_name -> worldengine.cardinal.v2.Baseline
 	8,  // 4: worldengine.cardinal.v2.ServerMessage.tick:type_name -> worldengine.cardinal.v2.TickFrame
-	0,  // 5: worldengine.cardinal.v2.ServerHello.status:type_name -> worldengine.cardinal.v2.HelloStatus
-	9,  // 6: worldengine.cardinal.v2.Baseline.tables:type_name -> worldengine.cardinal.v2.TableUpserts
-	10, // 7: worldengine.cardinal.v2.Baseline.singletons:type_name -> worldengine.cardinal.v2.SingletonUpsert
-	9,  // 8: worldengine.cardinal.v2.TickFrame.upserts:type_name -> worldengine.cardinal.v2.TableUpserts
-	10, // 9: worldengine.cardinal.v2.TickFrame.singletons:type_name -> worldengine.cardinal.v2.SingletonUpsert
-	11, // 10: worldengine.cardinal.v2.TickFrame.events:type_name -> worldengine.cardinal.v2.EventBatch
-	12, // 11: worldengine.cardinal.v2.TickFrame.deletes:type_name -> worldengine.cardinal.v2.TableDeletes
-	13, // 12: worldengine.cardinal.v2.TickFrame.replies:type_name -> worldengine.cardinal.v2.Reply
-	1,  // 13: worldengine.cardinal.v2.Reply.code:type_name -> worldengine.cardinal.v2.ReplyCode
-	14, // [14:14] is the sub-list for method output_type
-	14, // [14:14] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	14, // 5: worldengine.cardinal.v2.ServerMessage.replies:type_name -> worldengine.cardinal.v2.ReplyBatch
+	0,  // 6: worldengine.cardinal.v2.ServerHello.status:type_name -> worldengine.cardinal.v2.HelloStatus
+	9,  // 7: worldengine.cardinal.v2.Baseline.tables:type_name -> worldengine.cardinal.v2.TableUpserts
+	10, // 8: worldengine.cardinal.v2.Baseline.singletons:type_name -> worldengine.cardinal.v2.SingletonUpsert
+	9,  // 9: worldengine.cardinal.v2.TickFrame.upserts:type_name -> worldengine.cardinal.v2.TableUpserts
+	10, // 10: worldengine.cardinal.v2.TickFrame.singletons:type_name -> worldengine.cardinal.v2.SingletonUpsert
+	11, // 11: worldengine.cardinal.v2.TickFrame.events:type_name -> worldengine.cardinal.v2.EventBatch
+	12, // 12: worldengine.cardinal.v2.TickFrame.deletes:type_name -> worldengine.cardinal.v2.TableDeletes
+	13, // 13: worldengine.cardinal.v2.TickFrame.replies:type_name -> worldengine.cardinal.v2.Reply
+	1,  // 14: worldengine.cardinal.v2.Reply.code:type_name -> worldengine.cardinal.v2.ReplyCode
+	13, // 15: worldengine.cardinal.v2.ReplyBatch.replies:type_name -> worldengine.cardinal.v2.Reply
+	16, // [16:16] is the sub-list for method output_type
+	16, // [16:16] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_worldengine_cardinal_v2_frame_proto_init() }
@@ -1274,6 +1363,7 @@ func file_worldengine_cardinal_v2_frame_proto_init() {
 		(*ServerMessage_Hello)(nil),
 		(*ServerMessage_Baseline)(nil),
 		(*ServerMessage_Tick)(nil),
+		(*ServerMessage_Replies)(nil),
 	}
 	file_worldengine_cardinal_v2_frame_proto_msgTypes[2].OneofWrappers = []any{}
 	type x struct{}
@@ -1282,7 +1372,7 @@ func file_worldengine_cardinal_v2_frame_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_worldengine_cardinal_v2_frame_proto_rawDesc), len(file_worldengine_cardinal_v2_frame_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   12,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

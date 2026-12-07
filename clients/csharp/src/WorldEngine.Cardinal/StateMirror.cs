@@ -113,7 +113,11 @@ namespace WorldEngine.Cardinal
         /// </summary>
         public bool Ready { get; internal set; }
 
-        /// <summary>The tick the state is as of: that of the last baseline or tick frame applied.</summary>
+        /// <summary>
+        /// The tick the state is as of: that of the last baseline or tick frame applied. It goes up
+        /// from frame to frame, and a baseline may set it to any tick: the baseline after a restart of
+        /// the shard can be of a lower tick than the state the session held before it.
+        /// </summary>
         public ulong Tick { get; internal set; }
 
         /// <summary>Every table, in ascending type-ID order.</summary>

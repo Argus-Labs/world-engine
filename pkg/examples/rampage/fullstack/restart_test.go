@@ -95,15 +95,24 @@ func windows(r *rand.Rand, kills int) []window {
 // is told its space is gone sends them all the same, which the protocol says it must not, so
 // that a shard that forgot a command it ran is caught running it again.
 //
+// The clients send both kinds of command in the same ticks: Cast, which the game declares
+// durable, and the others, which are not.
+//
 // What the test holds the shard to:
 //
-//   - No command ran twice. The journal the run ends with is replayed, and every command a
-//     client sent is in it once.
-//   - No command was answered from a tick that was lost: a reply a client holds is of a tick the
-//     next process still had. The same goes for state: no session saw a tick the journal lost.
-//   - A client that had a reply in its sequence space is told the same reconnect token after the
-//     restart.
-//   - Every command is answered exactly once, with the outcome the journal has for it.
+//   - No command ran twice, of either kind. The journal the run ends with is replayed, and every
+//     command a client sent is in it once at most.
+//   - No durable command was answered from a tick that was lost: a reply a client holds to one
+//     is of a tick the next process still had. Nor did any reply a tick gave to one come in a
+//     frame.
+//   - A command that is not durable may have been answered from a tick that was lost: a lost
+//     acknowledgement. Its client does not send it again, and it is in no tick the journal has.
+//     The test counts them, and the sessions that saw state of lost ticks, and asserts neither: a
+//     run that kills where the journal has not caught up has some.
+//   - A client that had a reply in its sequence space from a tick the journal kept is told the
+//     same reconnect token after the restart.
+//   - Every command is answered exactly once, with the outcome the journal has for it, unless its
+//     acknowledgement was lost.
 //   - Nothing that was in the journal when a process died is gone or different afterwards: the
 //     directory a kill left behind is replayed, and the journal the run ends with has the same
 //     digest at every one of its ticks.
@@ -231,7 +240,13 @@ func TestKillAndRestart(t *testing.T) {
 		}
 	}
 
-	var told spaces
+	var (
+		told spaces
+		// forgotten counts the tokens told in place of a space a client had replies in from ticks
+		// the journal kept, and overLost the ones told in place of a space whose every reply was
+		// of lost ticks: the shard rightly never knew of it.
+		forgotten, overLost int
+	)
 
 	for i, p := range players {
 		l := results[i].final
@@ -245,7 +260,16 @@ func TestKillAndRestart(t *testing.T) {
 
 		told.kept += p.spaces.kept
 		told.over += p.spaces.over
-		told.forgotten += p.spaces.forgotten
+
+		// A token the player was told in place of its own, when the player had been answered from
+		// a tick the journal kept, forgot a command that ran.
+		for _, had := range p.spaces.overs {
+			if had.kept(limits) {
+				forgotten++
+			} else {
+				overLost++
+			}
+		}
 		p.mu.Unlock()
 
 		l.mu.Lock()
@@ -263,7 +287,8 @@ func TestKillAndRestart(t *testing.T) {
 		require.Zero(t, gaps, "player %d missed a frame after the last restart", i)
 	}
 
-	commands, codes, kinds := requireAnswered(t, players)
+	got := requireAnswered(t, players)
+	commands, codes, kinds := got.commands, got.codes, got.kinds
 
 	// The reference: the journal the run ended with, replayed here.
 	check, beyond := newChecker(t, catalog, players, limits, last)
@@ -276,8 +301,9 @@ func TestKillAndRestart(t *testing.T) {
 		check.requireEnd(i, last, results[i].final.held())
 	}
 
-	// Nothing durable was lost: what each killed process left is still there, tick for tick. And
-	// what the sessions had seen of a process when it died, the next process still had.
+	// Nothing durable was lost: what each killed process left is still there, tick for tick. What
+	// the sessions had seen of a process when it died the next process may not have had: frames go
+	// out without waiting for the journal. Those kills are counted.
 	var seenLost, ticksLost cardinal.TickNum
 
 	for i, k := range died {
@@ -316,25 +342,110 @@ func TestKillAndRestart(t *testing.T) {
 			k.next.streamEpoch)
 	}
 
-	// Every command a client has a reply for is in the journal with that outcome, from a tick no
-	// later than the one the reply came in. A reply from a tick that was lost with its process
-	// would be a reply to a command that, as far as the journal goes, never ran. A command that
-	// is in the journal twice ran twice: its client sent it again, and the shard did not know it.
-	var inLost, twice int
+	j := judgeReplies(t, players, replay, limits)
+
+	var reconnects, supersedes, unexpected, sessions int
+
+	for i := range results {
+		reconnects += results[i].reconnects
+		supersedes += results[i].supersedes
+		unexpected += results[i].unexpected
+		sessions += results[i].sessions
+	}
+
+	t.Logf("%d kills %v; stopped at tick %d; %d commands, each answered once (%v), %d in reply batches; ran twice %v; "+
+		"%d durable commands were answered from a tick that was lost, and %d replies a tick gave to durable commands "+
+		"came in frames; %d lost acknowledgements of commands that are not durable, %d replies sent again from memory "+
+		"in frames of lost ticks, %d replies of lost ticks to commands that ran later; %d kills lost ticks a session "+
+		"had seen (%d ticks), and %d samples were of lost ticks; %d samples compared; %d sessions: %d reconnects, %d "+
+		"supersedes, %d ended by a kill or by the shard",
+		kills, where, last, commands, codes, got.batched, j.twice, j.durableLost, got.framed, j.lostAcks, j.fromMemory,
+		j.lostRan, seenLost, ticksLost, beyond, check.compared, sessions, reconnects, supersedes, unexpected)
+	t.Logf("a new stream epoch kept a client's sequence space %d times; a client was told another token %d times, "+
+		"%d of them with a reply from a tick the journal kept to a command of the space it held, and %d with replies "+
+		"from lost ticks only", told.kept, told.over, forgotten, overLost)
+	t.Logf("commands sent %v", kinds)
+
+	assert.Zero(t, j.twice["durable"], "durable commands ran twice")
+	assert.Zero(t, j.twice["other"], "commands that are not durable ran twice")
+	assert.Zero(t, j.durableLost, "durable commands were answered from a tick that was lost")
+	assert.Zero(t, got.framed, "replies a tick gave to durable commands came in frames")
+	assert.Zero(t, j.lostRan, "commands answered from a tick that was lost ran in a later one")
+	assert.Zero(t, forgotten, "clients with a reply from a kept tick in their sequence space were told another token")
+	assert.Positive(t, told.kept, "no sequence space was kept across a restart")
+	assert.Positive(t, kinds["cast"], "no durable command was sent")
+
+	assert.Greater(t, check.compared, clients*int(last)/int(sampleEvery)/2, "too few samples were compared")
+	assert.Len(t, died, kills)
+
+	// The binary's own replay of the journal that went through the kills.
+	t.Log(requireSameReplay(t, native(), s, dir, replay))
+}
+
+// judged is what the replies the players hold came to, against the journal the run ended with.
+type judged struct {
+	// durableLost counts the replies to durable commands that are of ticks that were lost.
+	// lostAcks counts the replies to other commands that came in a frame of a lost tick and whose
+	// command is in no tick the journal has: lost acknowledgements. fromMemory counts the ones
+	// that came in such a frame and are the outcome the journal has for the command from a tick it
+	// kept, sent again from memory, and lostRan the rest: commands answered from a lost tick that
+	// ran again later. twice counts the commands that ran twice, by kind.
+	durableLost, lostAcks, fromMemory, lostRan int
+	twice                                      map[string]int
+}
+
+// judgeReplies checks that every command a client has a reply for is in the journal with that
+// outcome, from a tick no later than the one the reply came in, unless the reply is of a tick
+// that was lost with its process, and counts what it finds. limits says, for every stream epoch
+// but the last, the last tick of it that the journal has.
+//
+// A reply to a durable command names the tick that answered it, and that tick must have been
+// kept. A reply to another command is of the tick whose frame carried it. When that tick was
+// lost, the reply is either a lost acknowledgement, and the command is then in no tick the
+// journal has, or one the shard sent again from memory to a client that repeated the command,
+// and it is then the outcome the journal has for the command from a tick it kept. A command that
+// is in the journal twice ran twice: its client sent it again, and the shard did not know it.
+func judgeReplies(t *testing.T, players []*player, replay *replayed, limits map[uint64]cardinal.TickNum) judged {
+	t.Helper()
+
+	out := judged{twice: map[string]int{}}
 
 	for i, p := range players {
 		for seq := uint64(1); seq <= p.seq; seq++ {
 			got := p.answers[seq]
 			ran := replay.ran[issued{sender: playerIdentity(i), seq: seq}]
 
-			if limit, limited := limits[got.at.epoch]; limited && got.at.tick > limit {
-				inLost++
-
-				continue
+			kind := "other"
+			if p.durable[seq] {
+				kind = "durable"
 			}
 
 			if len(ran) > 1 {
-				twice++
+				out.twice[kind]++
+			}
+
+			if limit, limited := limits[got.at.epoch]; limited && got.at.tick > limit {
+				kept := false
+				for _, o := range ran {
+					kept = kept || (o.tick <= limit && wireCode(o.code) == got.code)
+				}
+
+				switch {
+				case p.durable[seq]:
+					out.durableLost++
+				case len(ran) == 0:
+					out.lostAcks++
+				case kept:
+					out.fromMemory++
+				default:
+					out.lostRan++
+
+					t.Logf("player %d: command %d was answered %v in a frame of tick %d of stream epoch %d, which was "+
+						"lost (the journal kept that epoch's ticks to %d), and the journal has %v",
+						i, seq, got.code, got.at.tick, got.at.epoch, limit, ran)
+				}
+
+				continue
 			}
 
 			found := false
@@ -347,34 +458,5 @@ func TestKillAndRestart(t *testing.T) {
 		}
 	}
 
-	var reconnects, supersedes, unexpected, sessions int
-
-	for i := range results {
-		reconnects += results[i].reconnects
-		supersedes += results[i].supersedes
-		unexpected += results[i].unexpected
-		sessions += results[i].sessions
-	}
-
-	t.Logf("%d kills %v; stopped at tick %d; %d commands, each answered once (%v); %d ran twice; %d were answered "+
-		"from a tick that was lost; %d kills lost ticks a session had seen (%d ticks), and %d samples were of lost "+
-		"ticks; %d samples compared; %d sessions: %d reconnects, %d supersedes, %d ended by a kill or by the shard",
-		kills, where, last, commands, codes, twice, inLost, seenLost, ticksLost, beyond, check.compared, sessions,
-		reconnects, supersedes, unexpected)
-	t.Logf("a new stream epoch kept a client's sequence space %d times; a client was told another token %d times, "+
-		"%d of them with a reply to a command of the space it held", told.kept, told.over, told.forgotten)
-	t.Logf("commands sent %v", kinds)
-
-	assert.Zero(t, twice, "commands ran twice")
-	assert.Zero(t, inLost, "commands were answered from a tick that was lost")
-	assert.Zero(t, seenLost, "kills lost ticks a session had seen")
-	assert.Zero(t, beyond, "the players have samples of ticks that were lost")
-	assert.Zero(t, told.forgotten, "clients with a reply in their sequence space were told another token")
-	assert.Positive(t, told.kept, "no sequence space was kept across a restart")
-
-	assert.Greater(t, check.compared, clients*int(last)/int(sampleEvery)/2, "too few samples were compared")
-	assert.Len(t, died, kills)
-
-	// The binary's own replay of the journal that went through the kills.
-	t.Log(requireSameReplay(t, native(), s, dir, replay))
+	return out
 }

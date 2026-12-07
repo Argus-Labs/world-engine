@@ -23,8 +23,8 @@ type loop struct {
 	// stopped is closed when the loop has ended.
 	stopped chan struct{}
 	// wake holds a token whenever the journal's writer has made more of the log durable since the
-	// loop last looked: the loop then releases the frames that waited for it, without waiting for
-	// its next tick. Capacity 1.
+	// loop last looked: the loop then releases the replies to durable commands that waited for it,
+	// without waiting for its next tick. Capacity 1.
 	wake chan struct{}
 
 	paused bool
@@ -40,19 +40,9 @@ type loop struct {
 	ends     []int
 	// durable is the watermark the sessions and the links were last told.
 	durable cardinal.TickNum
-	// holds are the ticks whose frames wait for the journal, oldest first from holdHead on, with
-	// when each was built: what the hold-time metric is measured from.
-	holds    []hold
-	holdHead int
 	// frameSizes are the sizes of the frames of the tick being run, which are recorded once the
 	// tick is done.
 	frameSizes []int64
-}
-
-// hold is a tick whose frames wait to be durable.
-type hold struct {
-	tick cardinal.TickNum
-	at   time.Time
 }
 
 // run is the tick loop. It returns when ctx ends, or with the error that stopped the shard.
@@ -64,8 +54,8 @@ func (h *Host) run(ctx context.Context) (err error) {
 	l.ends = make([]int, len(h.opts.Links))
 	l.durable = h.journal.Durable()
 
-	// The tick the shard was recovered to is durable: a session that opens before the first tick
-	// gets its baseline at once.
+	// The tick the shard was recovered to is durable: the reply to a durable command of a tick
+	// before this start, sent again by a client that comes back, goes out at once.
 	h.sessions.Release(l.durable)
 
 	// Every link that recovered is closed, whatever happens next.
@@ -231,8 +221,9 @@ func (h *Host) tick(start time.Time) {
 
 	done := time.Now()
 
-	// What the journal made durable while the tick ran goes to the sessions before anything is
-	// recorded: no session waits for a collector. It is not part of the tick's duration.
+	// What the journal made durable while the tick ran lets go of the replies that waited for it
+	// before anything is recorded: no session waits for a collector. It is not part of the tick's
+	// duration.
 	h.released(ctx, done)
 
 	// The driver's call is the shard's run of the tick, which the observer timed, and the
@@ -269,8 +260,9 @@ func (h *Host) recordFrames(ctx context.Context) {
 }
 
 // publish hands a committed tick to everyone who consumes it: the session service and the links
-// get their replies, and the session service the tick's frames, which it holds until the tick is
-// durable. It returns when the frames were built.
+// get their replies, and the session service the tick's frames, which it queues for the sessions
+// at once. The replies to durable commands are not in the frames: the session service holds them
+// until the tick is durable. It returns when the frames were built.
 func (h *Host) publish(ctx context.Context, res *cardinal.TickResult, fromSessions int) (time.Time, error) {
 	l, m := &h.loop, h.metrics
 
@@ -286,11 +278,14 @@ func (h *Host) publish(ctx context.Context, res *cardinal.TickResult, fromSessio
 			"host: tick %d has %d replies for %d inputs", res.Tick, len(replies), len(l.inputs))
 	}
 
-	// The session service first: it remembers the replies to its commands, and puts the numbers
-	// its clients count in back into them, which the frames then carry.
-	h.sessions.Committed(res.Tick, replies[:fromSessions])
+	// The session service first: it remembers the replies to its commands, puts the numbers its
+	// clients count in back into them, and takes out the replies to durable commands, which it
+	// holds until the tick is durable. What it returns is what the frames carry: the sessions'
+	// replies are the only ones that have a session to go to.
+	framed := *res
+	framed.Replies = h.sessions.Committed(res.Tick, replies[:fromSessions])
 
-	frames, err := h.builder.Build(*res)
+	frames, err := h.builder.Build(framed)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("host: build the frames of tick %d: %w", res.Tick, err)
 	}
@@ -298,10 +293,9 @@ func (h *Host) publish(ctx context.Context, res *cardinal.TickResult, fromSessio
 	built := time.Now()
 
 	// Taken before the next tick: the frames alias the builder's buffers, which the next Build
-	// overwrites. The session service copies them here, and holds them until the journal says
-	// that the tick is durable.
+	// overwrites. The session service copies them here and queues them for the sessions, whether
+	// or not the journal has the tick yet.
 	h.sessions.Publish(res.Tick, frames)
-	l.holds = append(l.holds, hold{tick: res.Tick, at: built})
 
 	l.frameSizes = l.frameSizes[:0]
 	for i := range frames {
@@ -339,13 +333,14 @@ func (h *Host) wakeDurable() {
 }
 
 // released tells the sessions and the links how far the journal is durable, when that has moved:
-// the sessions get the frames that waited for it. began is when the caller started on it, for the
-// release phase of the tick metrics, and the time it returns is when it was done: began itself
-// when the watermark had not moved, so that a caller that goes on timing reads no second clock.
+// the sessions get the replies to durable commands that waited for it. began is when the caller
+// started on it, for the release phase of the tick metrics, and the time it returns is when it
+// was done: began itself when the watermark had not moved, so that a caller that goes on timing
+// reads no second clock.
 //
 // It runs at every tick boundary, after every tick, and whenever the journal's writer wakes the
-// loop between two ticks: a frame waits for its tick's record to reach the disk, and not for the
-// next tick as well.
+// loop between two ticks: the reply to a durable command waits for its tick's record to reach the
+// disk, and not for the next tick as well.
 func (h *Host) released(ctx context.Context, began time.Time) time.Time {
 	l, m := &h.loop, h.metrics
 
@@ -356,20 +351,9 @@ func (h *Host) released(ctx context.Context, began time.Time) time.Time {
 
 	l.durable = durable
 
-	// The sessions first: clients wait for these.
+	// The sessions first: clients wait for these. How long each reply waited is recorded from
+	// inside the call (Options.Sessions.OnReleased).
 	h.sessions.Release(durable)
-
-	now := time.Now()
-
-	n := l.holdHead
-	for n < len(l.holds) && l.holds[n].tick <= durable {
-		m.framesHeld.Record(ctx, now.Sub(l.holds[n].at).Seconds())
-		n++
-	}
-
-	if l.holdHead = n; n == len(l.holds) {
-		l.holds, l.holdHead = l.holds[:0], 0
-	}
 
 	for _, link := range h.opts.Links {
 		link.Durable(durable)

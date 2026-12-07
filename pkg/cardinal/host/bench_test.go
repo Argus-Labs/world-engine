@@ -263,11 +263,17 @@ func measureTierS(tb testing.TB, reader *sdkmetric.ManualReader) tierSMeasured {
 
 	require.NoError(tb, syscall.Getrusage(syscall.RUSAGE_SELF, &usage))
 
+	// Combat declares no command durable: no reply is held, and nothing is recorded of it.
+	var held series
+	if _, ok := got[host.MetricRepliesHeld]; ok {
+		held = got.histogram(tb, host.MetricRepliesHeld, "")[""]
+	}
+
 	return tierSMeasured{
 		phases: got.histogram(tb, host.MetricTickPhase, "cardinal.tick.phase"),
 		whole:  got.histogram(tb, host.MetricTickDuration, "")[""],
 		frames: got.histogram(tb, host.MetricTickFrameSize, "")[""],
-		held:   got.histogram(tb, host.MetricFramesHeld, "")[""],
+		held:   held,
 		cpu:    time.Duration(usage.Utime.Nano() + usage.Stime.Nano()),
 	}
 }
@@ -283,15 +289,15 @@ func measureTierS(tb testing.TB, reader *sdkmetric.ManualReader) tierSMeasured {
 //   - journal-ns: encoding the tick's record and handing it to the journal's writer, and on a
 //     snapshot tick encoding the snapshot;
 //   - build-ns: building the four sessions' frames;
-//   - write-ns: copying each frame to where it is held for its session and handing out the
-//     replies;
+//   - write-ns: copying each frame to its session's queue and handing out the replies;
 //   - host-ns: the whole boundary, which is the sum of the five;
 //   - around-ns: host-ns less tick-ns, the cost of being a server;
 //   - release-ns: the loop's work when the journal has made ticks durable, a tick: queueing the
-//     held frames for their sessions and telling the link. It is not in host-ns: it runs when
-//     the journal's writer says so, after the tick or between two ticks;
-//   - held-ns: how long a tick's frames waited for the journal, on average, which is the disk's
-//     time and no work of the loop's.
+//     held replies to durable commands for their sessions and telling the link. It is not in
+//     host-ns: it runs when the journal's writer says so, after the tick or between two ticks;
+//   - held-ns: how long the replies to durable commands waited for the journal, on average,
+//     which is the disk's time and no work of the loop's. Combat declares no command durable, so
+//     this world reports none.
 //
 // These are the tick loop's goroutine alone. The sessions' writers put the frames on their sockets
 // and the journal's writer syncs the log on goroutines of their own: cpu-ns is the processor time

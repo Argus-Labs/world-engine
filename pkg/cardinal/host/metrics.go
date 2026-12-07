@@ -34,7 +34,9 @@ const (
 	MetricCommitDuration   = "cardinal.commit.duration"
 	MetricSessionFrameSize = "cardinal.session.frame.size"
 	MetricTickFrameSize    = "cardinal.tick.frame.size"
-	MetricFramesHeld       = "cardinal.frames.held.duration"
+	MetricRepliesHeld      = "cardinal.replies.held.duration"
+	MetricRepliesHeldCount = "cardinal.replies.held"
+	MetricRepliesReleased  = "cardinal.replies.released"
 	MetricSessions         = "cardinal.sessions"
 	MetricSessionsDropped  = "cardinal.sessions.dropped"
 	MetricInputsAdmitted   = "cardinal.inputs.admitted"
@@ -95,7 +97,7 @@ type metrics struct {
 	commitDuration metric.Float64Histogram
 	sessionFrame   metric.Int64Histogram
 	tickFrame      metric.Int64Histogram
-	framesHeld     metric.Float64Histogram
+	repliesHeld    metric.Float64Histogram
 	snapshotTime   metric.Float64Histogram
 	snapshotSize   metric.Int64Histogram
 	halts          metric.Int64Counter
@@ -164,17 +166,17 @@ func newMetrics(meters metric.MeterProvider, tracers trace.TracerProvider) (*met
 	}
 
 	m.tickDuration = duration(MetricTickDuration,
-		"Wall time of each tick: admitting its inputs, logging and running it, and taking its frames, "+
-			"which wait for the journal from then on.")
+		"Wall time of each tick: admitting its inputs, logging and running it, and queueing its frames "+
+			"for the sessions.")
 	m.tickPhase = duration(MetricTickPhase,
 		"Wall time of each part of a tick on the tick loop: admit (taking the inputs), tick (systems and "+
 			"commit), journal (logging the tick, and encoding a snapshot when one is due), build (the frames), "+
-			"write (handing out the replies and taking the frames to hold). And release, which is no part "+
-			"of a tick's duration: queueing the frames of ticks the journal has made durable for their "+
-			"sessions, whenever it has.")
-	m.framesHeld = duration(MetricFramesHeld,
-		"How long each tick's frames waited for the journal: from being built to being queued for the "+
-			"sessions, once the tick was durable.")
+			"write (handing out the replies and queueing the frames for the sessions). And release, which is "+
+			"no part of a tick's duration: queueing the replies to durable commands of the ticks the journal "+
+			"has made durable for their sessions, and telling the links, whenever it has.")
+	m.repliesHeld = duration(MetricRepliesHeld,
+		"How long each batch of replies to durable commands waited for the journal: from the end of the "+
+			"tick that answered them to being queued for their session, once the tick was durable.")
 	m.systemDuration = duration(MetricSystemDuration, "Wall time of each run of a system, by system.")
 	m.commitDuration = duration(MetricCommitDuration,
 		"Wall time of each tick's commit: settling its changes and its digest.")
@@ -245,6 +247,11 @@ func (m *metrics) observe(
 		"Commands the session service answered itself or dropped, by reason.")
 	dropped := counter(MetricSessionsDropped, "{session}",
 		"Sessions the shard ended, by reason: superseded, lagged, flooded, stalled.")
+	held := counter(MetricRepliesHeldCount, "{reply}",
+		"Replies to durable commands that were held until their tick was durable.")
+	released := counter(MetricRepliesReleased, "{reply}",
+		"Held replies to durable commands that were queued for their session. The others wait, or were "+
+			"dropped with a session that ended.")
 
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("host: create the metrics: %w", err)
@@ -286,9 +293,11 @@ func (m *metrics) observe(
 		o.ObserveInt64(dropped, count(stats.Lagged), lagged)
 		o.ObserveInt64(dropped, count(stats.Flooded), flooded)
 		o.ObserveInt64(dropped, count(stats.Stalled), stalled)
+		o.ObserveInt64(held, count(stats.RepliesHeld))
+		o.ObserveInt64(released, count(stats.RepliesReleased))
 
 		return nil
-	}, open, behind, lagTicks, lagBytes, commands, admitted, rejected, dropped)
+	}, open, behind, lagTicks, lagBytes, commands, admitted, rejected, dropped, held, released)
 	if err != nil {
 		return fmt.Errorf("host: register the metrics callback: %w", err)
 	}

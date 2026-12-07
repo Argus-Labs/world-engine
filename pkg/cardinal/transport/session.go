@@ -28,9 +28,12 @@ var (
 	// errOversized ends a session whose client sent a message larger than
 	// Options.MaxMessageBytes. Clients see it as CodeResourceExhausted.
 	errOversized = errors.New("session ended: the client sent a message larger than the shard takes")
-	// errStalled ends a session whose frames were held for ticks the journal had not made durable
-	// until Options.HeldBytes of them waited. Clients see it as CodeUnavailable and reconnect.
-	errStalled = errors.New("session stalled: the shard's journal is behind, and its frames could not be kept")
+	// errStalled ends a session whose replies to durable commands were held for ticks the journal
+	// had not made durable until Options.HeldBytes of them waited. Clients see it as
+	// CodeUnavailable and reconnect.
+	errStalled = errors.New(
+		"session stalled: the shard's journal is behind, and the replies to its durable commands could not be kept",
+	)
 	// errClosing ends every session when the server shuts down. Clients see it as CodeUnavailable.
 	errClosing = errors.New("the shard is shutting down")
 	// errClientGone ends a session whose client closed or broke its stream. Nobody sees it.

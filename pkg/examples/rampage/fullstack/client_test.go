@@ -41,11 +41,13 @@ const inFlight = transport.DefaultDedupeWindow / 2
 // The commands of the game
 // -------------------------------------------------------------------------------------------------
 
-// order is one command as it travels: the type ID and the payload.
+// order is one command as it travels: the type ID and the payload. durable is set for a command
+// the game declared durable, whose reply waits for the journal.
 type order struct {
 	kind    string
 	typeID  uint32
 	payload []byte
+	durable bool
 }
 
 // orders encodes the commands a player of the game sends: the arena's and combat's.
@@ -58,7 +60,7 @@ type orders struct {
 	inflict func(*combat.InflictStatusEffectCommand) order
 }
 
-func encoder[T any](tb testing.TB, catalog *wire.Catalog, kind string) func(*T) order {
+func encoder[T any](tb testing.TB, catalog *wire.Catalog, durable map[reflect.Type]bool, kind string) func(*T) order {
 	tb.Helper()
 
 	codec, err := wire.CodecFor[T](catalog)
@@ -68,20 +70,41 @@ func encoder[T any](tb testing.TB, catalog *wire.Catalog, kind string) func(*T) 
 	require.True(tb, ok)
 
 	return func(v *T) order {
-		return order{kind: kind, typeID: entry.ID, payload: codec.Append(nil, v)}
+		return order{kind: kind, typeID: entry.ID, payload: codec.Append(nil, v), durable: durable[entry.Type]}
 	}
+}
+
+// durableCommands returns the command types the game declared durable, as the shard's schema
+// says: what the transport reads them from.
+func durableCommands(tb testing.TB) map[reflect.Type]bool {
+	tb.Helper()
+
+	shard, _ := setup{seats: 1}.build(tb)
+	out := map[reflect.Type]bool{}
+
+	for _, entry := range shard.Schema() {
+		if entry.Kind == cardinal.KindCommand && entry.Durable {
+			out[entry.Type] = true
+		}
+	}
+
+	return out
 }
 
 func newOrders(tb testing.TB, catalog *wire.Catalog) *orders {
 	tb.Helper()
 
+	durable := durableCommands(tb)
+	require.Equal(tb, map[reflect.Type]bool{reflect.TypeFor[arena.Cast](): true}, durable,
+		"the tests count Cast as the game's one durable command")
+
 	return &orders{
-		move:    encoder[arena.Move](tb, catalog, "move"),
-		cast:    encoder[arena.Cast](tb, catalog, "cast"),
-		swing:   encoder[arena.Swing](tb, catalog, "swing"),
-		trip:    encoder[arena.Trip](tb, catalog, "trip"),
-		attack:  encoder[combat.AttackPlayerCommand](tb, catalog, "attack"),
-		inflict: encoder[combat.InflictStatusEffectCommand](tb, catalog, "inflict"),
+		move:    encoder[arena.Move](tb, catalog, durable, "move"),
+		cast:    encoder[arena.Cast](tb, catalog, durable, "cast"),
+		swing:   encoder[arena.Swing](tb, catalog, durable, "swing"),
+		trip:    encoder[arena.Trip](tb, catalog, durable, "trip"),
+		attack:  encoder[combat.AttackPlayerCommand](tb, catalog, durable, "attack"),
+		inflict: encoder[combat.InflictStatusEffectCommand](tb, catalog, durable, "inflict"),
 	}
 }
 
@@ -96,10 +119,11 @@ type at struct {
 	tick  cardinal.TickNum
 }
 
-// answer is one reply a player was sent.
+// answer is one reply a player was sent. batched is set for a reply that came in a reply batch.
 type answer struct {
-	at   at
-	code cardinalv2.ReplyCode
+	at      at
+	code    cardinalv2.ReplyCode
+	batched bool
 }
 
 // field is what the players of one test share: where the shard is, and what they keep track of
@@ -163,12 +187,16 @@ type player struct {
 
 	mu sync.Mutex
 	// seq is the last sequence number used. pending holds the commands with no reply yet, and
-	// replies how many replies each command has had.
+	// replies how many replies each command has had. durable is set for the numbers of durable
+	// commands, and framed counts the replies a tick gave to one of them that came in a frame,
+	// which a shard that holds them never sends.
 	seq     uint64
 	pending map[uint64]order
 	replies map[uint64]int
 	answers map[uint64]answer
 	sent    map[string]int
+	durable map[uint64]bool
+	framed  int
 	// samples is what the player's mirrors held at sampled ticks.
 	samples map[at][]replicatest.State
 	// epochs are the stream epochs the player's current session was told, in order, without
@@ -185,17 +213,19 @@ type player struct {
 	token      []byte
 	tokenEpoch uint64
 	greeted    bool
-	// answered says that the player has a reply, from a tick, to a command it sent in the
-	// sequence space the token names.
-	answered bool
+	// answered is what the player was answered from ticks in the sequence space the token names:
+	// see evidence.
+	answered evidence
 	// spaces counts what a new stream epoch did to the player's sequence space.
 	spaces spaces
-	// timed makes the player keep, in took, how long each of its commands waited for its reply:
-	// from just before it was sent to the reply's frame being applied. sentAt holds the moment
-	// each unanswered command was first sent.
-	timed  bool
-	sentAt map[uint64]time.Time
-	took   []time.Duration
+	// timed makes the player keep how long each of its commands waited for its reply, from just
+	// before it was sent to the reply being applied: in took for a command that is not durable, and
+	// in tookDurable for one that is. sentAt holds the moment each unanswered command was first
+	// sent.
+	timed       bool
+	sentAt      map[uint64]time.Time
+	took        []time.Duration
+	tookDurable []time.Duration
 
 	transports []*http.Transport
 	conns      []net.Conn
@@ -208,7 +238,8 @@ func newPlayer(tb testing.TB, f *field, index int) *player {
 		t: tb, f: f, index: index,
 		r:       rand.New(rand.NewPCG(uint64(index), 0xf00d)),
 		pending: map[uint64]order{}, replies: map[uint64]int{}, answers: map[uint64]answer{},
-		sent: map[string]int{}, samples: map[at][]replicatest.State{}, last: map[uint64]cardinal.TickNum{},
+		sent: map[string]int{}, durable: map[uint64]bool{}, samples: map[at][]replicatest.State{},
+		last: map[uint64]cardinal.TickNum{},
 	}
 }
 
@@ -217,11 +248,51 @@ type spaces struct {
 	// kept counts the hellos under a new stream epoch that named the token the player held: the
 	// shard started again and remembers the player's numbers.
 	kept int
-	// over counts the hellos that named another token than the player held, and forgotten the
-	// ones among them that came when the player had a reply to a command of the space it held. A
-	// reply from a tick says that the tick ran the command, so a shard that says the space is
-	// gone has forgotten a command it ran.
-	over, forgotten int
+	// over counts the hellos that named another token than the player held, and overs keeps,
+	// for each that came when the player had a reply from a tick in the space it held, what it
+	// had been answered: see evidence.
+	over  int
+	overs []evidence
+}
+
+// evidence is what a player was answered from ticks in one sequence space: the reply to a durable
+// command, or for each stream epoch the lowest tick a reply came from. A reply from a tick says
+// that the tick ran a command of the space, so a shard that kept that tick and says the space is
+// gone has forgotten a command it ran. A reply to a durable command is sent only once its tick is
+// in the journal. A reply to another command may be of a tick that a kill took back, and says
+// nothing about the journal until the test knows which ticks were kept.
+type evidence struct {
+	durable bool
+	lowest  map[uint64]cardinal.TickNum
+}
+
+// add records a reply from a tick.
+func (e *evidence) add(here at, durable bool) {
+	e.durable = e.durable || durable
+
+	if e.lowest == nil {
+		e.lowest = map[uint64]cardinal.TickNum{}
+	}
+
+	if low, ok := e.lowest[here.epoch]; !ok || here.tick < low {
+		e.lowest[here.epoch] = here.tick
+	}
+}
+
+// kept reports whether a reply it records is of a tick the journal kept. limits says, for every
+// stream epoch but the last, the last tick of it that the journal has.
+func (e *evidence) kept(limits map[uint64]cardinal.TickNum) bool {
+	if e.durable {
+		return true
+	}
+
+	for epoch, low := range e.lowest {
+		if limit, limited := limits[epoch]; !limited || low <= limit {
+			return true
+		}
+	}
+
+	return false
 }
 
 // told records the stream epoch and the reconnect token of a hello. The caller holds p.mu.
@@ -233,11 +304,11 @@ func (p *player) told(epoch uint64, token []byte) {
 		case !same:
 			p.spaces.over++
 
-			if p.answered {
-				p.spaces.forgotten++
+			if p.answered.durable || len(p.answered.lowest) != 0 {
+				p.spaces.overs = append(p.spaces.overs, p.answered)
 			}
 
-			p.answered = false
+			p.answered = evidence{}
 		}
 	}
 
@@ -402,32 +473,23 @@ func (l *stream) apply(msg []byte) error {
 		p.told(epoch, l.mirror.ReconnectToken())
 	}
 
-	// Only a baseline and a frame move the mirror's tick forward. A hello leaves it, or, when the
-	// stream epoch is new, takes it back to zero; either way it leaves the replies of the last
-	// frame as they were, and on a mirror that is kept across a reconnect those are the session
-	// before's, already counted.
+	// The replies are read after every message: a frame's, and a reply batch's, which carries the
+	// replies to durable commands outside the frames and leaves the tick where it is. A hello and
+	// a baseline bring none.
 	tick := l.mirror.Tick()
+	here := at{epoch: epoch, tick: tick}
+
+	for _, reply := range l.mirror.Replies() {
+		p.reply(reply, here)
+	}
+
+	// Only a baseline and a frame move the mirror's tick forward. A hello leaves it, or, when the
+	// stream epoch is new, takes it back to zero.
 	if tick <= before {
 		return nil
 	}
 
 	l.frames++
-
-	here := at{epoch: epoch, tick: tick}
-
-	for _, reply := range l.mirror.Replies() {
-		p.replies[reply.Seq]++
-		p.answers[reply.Seq] = answer{at: here, code: reply.Code}
-		p.answered = p.answered || ranInATick(reply.Code)
-
-		if sent, timed := p.sentAt[reply.Seq]; timed {
-			p.took = append(p.took, time.Since(sent))
-
-			delete(p.sentAt, reply.Seq)
-		}
-
-		delete(p.pending, reply.Seq)
-	}
 
 	if !l.mirror.Ready() {
 		return nil
@@ -442,6 +504,39 @@ func (l *stream) apply(msg []byte) error {
 	}
 
 	return nil
+}
+
+// reply takes the reply to one of the player's commands, which came in the frame of the tick here
+// names or in a reply batch. A reply of a batch names the tick that answered its command itself:
+// by the time the journal has that tick, the session may be at a later one. The caller holds p.mu.
+func (p *player) reply(reply replica.Reply, here at) {
+	if reply.Tick != 0 {
+		here.tick = reply.Tick
+	} else if p.durable[reply.Seq] && ranInATick(reply.Code) {
+		// What a tick answered a durable command with travels in a batch, once the tick is in the
+		// journal, and in no frame.
+		p.framed++
+	}
+
+	p.replies[reply.Seq]++
+	p.answers[reply.Seq] = answer{at: here, code: reply.Code, batched: reply.Tick != 0}
+
+	if ranInATick(reply.Code) {
+		p.answered.add(here, p.durable[reply.Seq])
+	}
+
+	if sent, timed := p.sentAt[reply.Seq]; timed {
+		took := time.Since(sent)
+		if p.durable[reply.Seq] {
+			p.tookDurable = append(p.tookDurable, took)
+		} else {
+			p.took = append(p.took, took)
+		}
+
+		delete(p.sentAt, reply.Seq)
+	}
+
+	delete(p.pending, reply.Seq)
 }
 
 // tick returns the tick the session's mirror is at, or zero before its baseline.
@@ -512,6 +607,7 @@ func (p *player) send(l *stream, o order) {
 	seq := p.seq
 	p.pending[seq] = o
 	p.sent[o.kind]++
+	p.durable[seq] = o.durable
 
 	if p.timed {
 		if p.sentAt == nil {

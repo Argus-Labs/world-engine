@@ -113,6 +113,23 @@ const (
 // the same identity replaced, and says so. The client then fails its waiting commands (code -8),
 // because it must not open a stream again by itself: two instances that both did would replace
 // each other for ever. The application may connect it again when its user asks.
+//
+// # Durable commands
+//
+// A game may declare a command durable. The shard then holds the command's reply until the tick
+// that answered it is in its journal, and sends it in a ReplyBatch, outside the frames: the frame
+// of that tick carries what the command did and not its reply, so a client can hold the effects
+// of a command that still waits. A client is not told which commands are durable and need not
+// know: it completes a command by its number, wherever the reply arrives. A batch changes no
+// state and is of no tick. The trace has no entry for the batch itself, only one for each command
+// it completes. A reply in a batch names the tick that answered its command, which a client does
+// not act on.
+//
+// A shard does not wait for its journal before it sends a frame. One that is killed starts again
+// at the last tick its journal has: the baseline after a new stream epoch can be of a lower tick
+// than the state the client dropped, and the reply a client holds to a command that is not
+// durable can be of a tick that is gone. The client keeps that outcome and does not send the
+// command again. A durable command is never in that case: without its reply it goes again.
 type Client struct {
 	cat  *wire.Catalog
 	lock *wire.Lock
@@ -368,6 +385,13 @@ func (c *Client) Receive(message []byte) {
 		ok = c.baseline(kind.Baseline)
 	case *cardinalv2.ServerMessage_Tick:
 		ok = c.frame(kind.Tick)
+	case *cardinalv2.ServerMessage_Replies:
+		// A ReplyBatch completes commands as the replies of a frame do, and does nothing else.
+		// Like a frame, it breaks the protocol anywhere but after a complete baseline: before the
+		// hello, before the baseline, and between the parts of one.
+		if ok = c.status == statusLive; ok {
+			c.replies(kind.Replies.GetReplies())
+		}
 	}
 
 	if !ok {

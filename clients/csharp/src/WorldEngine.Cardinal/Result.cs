@@ -59,7 +59,10 @@ namespace WorldEngine.Cardinal
 
         Unspecified = 0,
 
-        /// <summary>The command was accepted. Its effects are in the frame that carried the reply.</summary>
+        /// <summary>
+        /// The command was accepted. Its effects are in the frame that carried the reply. The reply
+        /// to a durable command arrives in a reply batch, after the frame that carried its effects.
+        /// </summary>
         Ok = 1,
 
         /// <summary>The game rejected the command. The message is the game's, for the player.</summary>

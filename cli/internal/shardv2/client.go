@@ -379,12 +379,18 @@ func (c *Client) await(ctx context.Context, sess *session, seq uint64) (Reply, e
 	for {
 		select {
 		case msg := <-sess.messages:
-			frame := msg.GetTick()
+			// The reply is in the frame of the tick that ran the command, or, for a command the game
+			// declared durable, in a batch of replies once that tick is in the shard's journal. A
+			// reply of a batch names its tick itself.
+			replies, tick := msg.GetTick().GetReplies(), msg.GetTick().GetTick()
+			if batch := msg.GetReplies(); batch != nil {
+				replies, tick = batch.GetReplies(), 0
+			}
 
-			for _, reply := range frame.GetReplies() {
+			for _, reply := range replies {
 				if reply.GetSeq() == seq {
 					return Reply{
-						Seq: seq, Tick: frame.GetTick(), Code: reply.GetCode(), Message: reply.GetMessage(),
+						Seq: seq, Tick: max(tick, reply.GetTick()), Code: reply.GetCode(), Message: reply.GetMessage(),
 					}, nil
 				}
 			}

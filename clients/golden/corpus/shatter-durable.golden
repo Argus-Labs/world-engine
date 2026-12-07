@@ -1,0 +1,114 @@
+# Cardinal golden frame corpus. Do not edit: clients/golden/doc.go describes the format,
+# and `go test ./clients/golden -run TestCorpus -update` writes the files.
+schema shatter
+
+# The game declared CastShatter durable and Attack not. No message says so: a client learns
+# it only from where the reply arrives.
+connect 0a2608011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa2200
+want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
+recv 0a3308011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182920013014420773706163652d41
+want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
+recv 121c080512180804120201021a020101220608c80110c801220408641064
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["add combat.Health 4294967297","add combat.Health 8589934593","status live","baseline"],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+
+# A cast and an attack, and the frame of the tick that ran both. It carries what both did and
+# the reply to the attack alone: the mark the cast set is in the state, and the cast waits.
+command 120f080110021a09090100000002000000
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":[],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+command 1211080210011a0b0901000000010000001014
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1","2"],"trace":[],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+recv 1a3c0806121008041201011a0101220608b40110c801120f08051201021a010122050890031042220f0803120b0901000000010000001014320408021001
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":["update combat.Health 4294967297","add combat.ShatterMark 8589934593","event combat.DamageDealt {\"Target\":\"4294967297\",\"Amount\":10,\"Shattered\":false}","done 2 1 \"\"","frame 6 skipped 0"],"state":{"ready":true,"tick":"6","tables":{"combat.Health":{"4294967297":{"Current":90,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"8589934593":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+
+# The frames of later ticks, while the shard's journal takes tick 6. The cast goes on waiting.
+recv 1a020807
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":["frame 7 skipped 0"],"state":{"ready":true,"tick":"7","tables":{"combat.Health":{"4294967297":{"Current":90,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"8589934593":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+recv 1a250808121008041201011a0101220608aa0110c801220f0803120b090100000001000000100a
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":["update combat.Health 4294967297","event combat.DamageDealt {\"Target\":\"4294967297\",\"Amount\":5,\"Shattered\":false}","frame 8 skipped 0"],"state":{"ready":true,"tick":"8","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"8589934593":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+
+# The journal has tick 6, and the reply comes in a batch of its own, outside the frames. It
+# names the tick that answered the command. The batch changes no state and is of no tick: the
+# state is still as of tick 8, and the next frame follows as if no batch had come between.
+recv 22080a06080110012006
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["done 1 1 \"\""],"state":{"ready":true,"tick":"8","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"8589934593":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+recv 1a020809
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["frame 9 skipped 0"],"state":{"ready":true,"tick":"9","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"8589934593":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+
+# Three casts, and one batch that answers them in the shard's order, each with the outcome its
+# tick gave it: rejected by the game, with the game's text, accepted, and failed with its tick.
+# Replies are told apart by their sequence number, in a batch as in a frame.
+command 120f080310021a09090100000001000000
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["3"],"trace":[],"state":{"ready":true,"tick":"9","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"8589934593":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+command 120f080410021a09090100000063000000
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["3","4"],"trace":[],"state":{"ready":true,"tick":"9","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"8589934593":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+command 120f080510021a09090100000002000000
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["3","4","5"],"trace":[],"state":{"ready":true,"tick":"9","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"8589934593":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+recv 1a13080a120f08051201011a010122050890031046
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["3","4","5"],"trace":["add combat.ShatterMark 4294967297","frame 10 skipped 0"],"state":{"ready":true,"tick":"10","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"70"},"8589934593":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+recv 1a02080b
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["3","4","5"],"trace":["frame 11 skipped 0"],"state":{"ready":true,"tick":"11","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"70"},"8589934593":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+recv 22320a20080410021a187461726765742063616e6e6f742062652064616d61676564200a0a0608031001200a0a0608051003200b
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["done 4 2 \"target cannot be damaged\"","done 3 1 \"\"","done 5 3 \"\""],"state":{"ready":true,"tick":"11","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"70"},"8589934593":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+
+# A reply nobody waits for is ignored, in a batch as in a frame: a number the client never
+# sent, and one that has its outcome already. A batch with no reply in it changes nothing.
+recv 222b0a0708e8071001200b0a20080310021a1861207265706c79206e6f626f647920776169747320666f72200a
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":[],"state":{"ready":true,"tick":"11","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"70"},"8589934593":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+recv 2200
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":[],"state":{"ready":true,"tick":"11","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"70"},"8589934593":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+
+# A reply the shard gives without handing the command to a tick is in the next frame, whatever
+# the command's type: this cast came from a sender over its rate limit. No journal holds such a
+# refusal, so it waits for none.
+command 120f080610021a09090100000001000000
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["6"],"trace":[],"state":{"ready":true,"tick":"11","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"70"},"8589934593":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+recv 1a28080c3224080610081a1e7472616e73706f72743a2072617465206c696d6974206578636565646564
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["done 6 8 \"transport: rate limit exceeded\"","frame 12 skipped 0"],"state":{"ready":true,"tick":"12","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"70"},"8589934593":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+
+# One batch written every odd way the format allows: fields nobody knows around the batch,
+# in it and in its replies, a reply's fields in reverse order, and its code twice: the last one
+# counts.
+command 120f080710021a09090100000063000000
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["7"],"trace":[],"state":{"ready":true,"tick":"12","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"70"},"8589934593":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+command 120f080810021a09090100000002000000
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["7","8"],"trace":[],"state":{"ready":true,"tick":"12","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"70"},"8589934593":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+recv 1a13080d120f08051201021a010122050890031049
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["7","8"],"trace":["update combat.ShatterMark 8589934593","frame 13 skipped 0"],"state":{"ready":true,"tick":"13","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"70"},"8589934593":{"Percent":200,"ExpiresAt":"73"}}},"singletons":{}}}
+recv c002808080808020ca020f66726f6d2074686520667574757265d502efbeadded9020df0fecacefaedfee3020807131a0a696e20612067726f757014e40222e202a001808080808020aa010f66726f6d2074686520667574757265b501efbeaddeb9010df0fecacefaedfec3010807131a0a696e20612067726f757014c4010a60200d1a187461726765742063616e6e6f742062652064616d61676564100180018080808080208a010f66726f6d20746865206675747572659501efbeadde99010df0fecacefaedfea3010807131a0a696e20612067726f757014a40110020807f001808080808020fa010f66726f6d20746865206675747572658502efbeadde89020df0fecacefaedfe93020807131a0a696e20612067726f75701494020a4408081001200dc801808080808020d2010f66726f6d2074686520667574757265dd01efbeaddee1010df0fecacefaedfeeb010807131a0a696e20612067726f757014ec0190038080808080209a030f66726f6d2074686520667574757265a503efbeaddea9030df0fecacefaedfeb3030807131a0a696e20612067726f757014b403e002808080808020ea020f66726f6d2074686520667574757265f502efbeaddef9020df0fecacefaedfe83030807131a0a696e20612067726f7570148403
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["done 7 2 \"target cannot be damaged\"","done 8 1 \"\""],"state":{"ready":true,"tick":"13","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"70"},"8589934593":{"Percent":200,"ExpiresAt":"73"}}},"singletons":{}}}
+
+# A baseline on a stream that is live, while a cast waits for its reply. The baseline replaces
+# the state, the cast goes on waiting, and the batch that answers it comes once the baseline
+# is complete. It names a tick before the baseline's: the state is the baseline's all the same.
+command 120f080910021a09090100000001000000
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["9"],"trace":[],"state":{"ready":true,"tick":"13","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"70"},"8589934593":{"Percent":200,"ExpiresAt":"73"}}},"singletons":{}}}
+recv 1a13080e120f08051201011a01012205089003104a
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["9"],"trace":["update combat.ShatterMark 4294967297","frame 14 skipped 0"],"state":{"ready":true,"tick":"14","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"74"},"8589934593":{"Percent":200,"ExpiresAt":"73"}}},"singletons":{}}}
+recv 121e081412180804120201021a020101220608aa0110c8012204086410642001
+want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["9"],"trace":["remove combat.Health 4294967297","remove combat.Health 8589934593","remove combat.ShatterMark 4294967297","remove combat.ShatterMark 8589934593","status syncing","add combat.Health 4294967297","add combat.Health 8589934593"],"state":{"ready":false,"tick":"20","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+recv 121c081412180805120201021a0201012205089003104a22050890031049
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["9"],"trace":["add combat.ShatterMark 4294967297","add combat.ShatterMark 8589934593","status live","baseline"],"state":{"ready":true,"tick":"20","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"74"},"8589934593":{"Percent":200,"ExpiresAt":"73"}}},"singletons":{}}}
+recv 22080a0608091001200e
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["done 9 1 \"\""],"state":{"ready":true,"tick":"20","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"74"},"8589934593":{"Percent":200,"ExpiresAt":"73"}}},"singletons":{}}}
+recv 1a020815
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["frame 21 skipped 0"],"state":{"ready":true,"tick":"21","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"74"},"8589934593":{"Percent":200,"ExpiresAt":"73"}}},"singletons":{}}}
+
+# The stream ends before the reply to a cast: the reply that waited for the journal went with
+# the stream. The cast waits for the next stream like any other command and goes again under
+# its number. The shard does not run it a second time: it answers from memory, in a batch,
+# after the baseline.
+command 120f080a10021a09090100000002000000
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["10"],"trace":[],"state":{"ready":true,"tick":"21","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"74"},"8589934593":{"Percent":200,"ExpiresAt":"73"}}},"singletons":{}}}
+recv 1a130816120f08051201021a010122050890031052
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["10"],"trace":["update combat.ShatterMark 8589934593","frame 22 skipped 0"],"state":{"ready":true,"tick":"22","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"74"},"8589934593":{"Percent":200,"ExpiresAt":"82"}}},"singletons":{}}}
+close
+want {"status":"disconnected","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["10"],"trace":["status disconnected"],"state":{"ready":true,"tick":"22","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"74"},"8589934593":{"Percent":200,"ExpiresAt":"82"}}},"singletons":{}}}
+connect 0a2f08011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa1829220773706163652d41
+want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["10"],"trace":["status connecting"],"state":{"ready":true,"tick":"22","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"74"},"8589934593":{"Percent":200,"ExpiresAt":"82"}}},"singletons":{}}}
+recv 0a3308011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182920013014420773706163652d41
+send 120f080a10021a09090100000002000000
+want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["10"],"trace":["resend 10","status syncing"],"state":{"ready":true,"tick":"22","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"74"},"8589934593":{"Percent":200,"ExpiresAt":"82"}}},"singletons":{}}}
+recv 1236081e12180804120201021a020101220608aa0110c80122040864106412180805120201021a0201012205089003104a22050890031052
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["10"],"trace":["remove combat.Health 4294967297","remove combat.Health 8589934593","remove combat.ShatterMark 4294967297","remove combat.ShatterMark 8589934593","add combat.Health 4294967297","add combat.Health 8589934593","add combat.ShatterMark 4294967297","add combat.ShatterMark 8589934593","status live","baseline"],"state":{"ready":true,"tick":"30","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"74"},"8589934593":{"Percent":200,"ExpiresAt":"82"}}},"singletons":{}}}
+recv 22080a06080a10012016
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["done 10 1 \"\""],"state":{"ready":true,"tick":"30","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"74"},"8589934593":{"Percent":200,"ExpiresAt":"82"}}},"singletons":{}}}

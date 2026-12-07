@@ -163,20 +163,28 @@ func requireSameReplay(t *testing.T, b build, s setup, dir string, want *replaye
 // The test
 // -------------------------------------------------------------------------------------------------
 
+// answered is what the replies the players were sent came to.
+type answered struct {
+	commands int
+	codes    map[cardinalv2.ReplyCode]int
+	kinds    map[string]int
+	// batched counts the replies that came in a reply batch, and framed the replies a tick gave to
+	// a durable command that came in a frame instead, which a shard that holds them never sends.
+	batched, framed int
+}
+
 // requireAnswered checks that every command of the players was answered exactly once, and returns
-// how many there were and how the replies were coded.
-func requireAnswered(t *testing.T, players []*player) (int, map[cardinalv2.ReplyCode]int, map[string]int) {
+// how many there were and how the replies were coded and carried.
+func requireAnswered(t *testing.T, players []*player) answered {
 	t.Helper()
 
-	commands := 0
-	codes := make(map[cardinalv2.ReplyCode]int)
-	kinds := map[string]int{}
+	out := answered{codes: make(map[cardinalv2.ReplyCode]int), kinds: map[string]int{}}
 
 	for i, p := range players {
 		// Read under the lock, assert after: a failed assertion runs the cleanups, and the
 		// player's closeIdle takes p.mu.
 		p.mu.Lock()
-		pending, last := maps.Clone(p.pending), p.seq
+		pending, last, framed := maps.Clone(p.pending), p.seq, p.framed
 		replies, answers, sent := maps.Clone(p.replies), maps.Clone(p.answers), maps.Clone(p.sent)
 		p.mu.Unlock()
 
@@ -185,19 +193,24 @@ func requireAnswered(t *testing.T, players []*player) (int, map[cardinalv2.Reply
 		for seq := uint64(1); seq <= last; seq++ {
 			require.Equal(t, 1, replies[seq], "player %d: command %d", i, seq)
 
-			codes[answers[seq].code]++
+			out.codes[answers[seq].code]++
+
+			if answers[seq].batched {
+				out.batched++
+			}
 		}
 
 		require.Len(t, replies, int(last), "player %d got replies to commands it never sent", i)
 
 		for kind, n := range sent {
-			kinds[kind] += n
+			out.kinds[kind] += n
 		}
 
-		commands += int(last)
+		out.commands += int(last)
+		out.framed += framed
 	}
 
-	return commands, codes, kinds
+	return out
 }
 
 // TestFullStack is the example as a game ships it, end to end: the shard binary in a process of
@@ -284,7 +297,8 @@ func TestFullStack(t *testing.T) {
 		require.Equal(t, last, results[i].final.tick(), "player %d did not get the last tick", i)
 	}
 
-	commands, codes, kinds := requireAnswered(t, players)
+	got := requireAnswered(t, players)
+	commands, codes, kinds := got.commands, got.codes, got.kinds
 
 	for _, p := range players {
 		p.closeIdle()
@@ -326,11 +340,17 @@ func TestFullStack(t *testing.T) {
 
 	require.Equal(t, commands, replay.commands(), "the journal ran other commands than the players sent")
 
-	t.Logf("%d ticks at %d Hz, %d commands, %d replies (%d in the frame of their tick, %d sent again later), "+
-		"%d samples compared; %d sessions: %d reconnects, %d supersedes, %d unexpected ends; %d ticks aborted",
-		last, s.tickRate, commands, commands, onTime, commands-onTime, check.compared,
+	t.Logf("%d ticks at %d Hz, %d commands, %d replies (%d of the tick that ran their command, %d sent again later; "+
+		"%d in reply batches), %d samples compared; %d sessions: %d reconnects, %d supersedes, %d unexpected ends; "+
+		"%d ticks aborted",
+		last, s.tickRate, commands, commands, onTime, commands-onTime, got.batched, check.compared,
 		sessions, reconnects, supersedes, unexpected, srv.out.aborted())
 	t.Logf("commands sent %v; replies %v", kinds, codes)
+
+	// The replies to Cast, which the game declares durable, came in reply batches, and none of what a
+	// tick answered one with came in a frame.
+	assert.Positive(t, got.batched, "no reply came in a reply batch")
+	assert.Zero(t, got.framed, "replies to durable commands came in frames")
 
 	assert.Greater(t, check.compared, clients*int(ticks)/sampleEvery/2, "too few samples were compared")
 	assert.Positive(t, reconnects)
