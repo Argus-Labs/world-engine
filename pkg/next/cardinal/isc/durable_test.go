@@ -43,7 +43,14 @@ func publishedWhileNotDurable(t *testing.T, atCommit bool) (uint64, uint64) {
 
 	// The journal says so itself: the ticks ran and are not durable.
 	require.Less(t, p.east.driver.Durable(), p.east.shard.TickNum()-ticks+1)
-	require.Equal(t, ticks*perTick, p.east.outbox(), "the posts committed (and the canary's acknowledgement with them)")
+
+	// The posts committed (and the canary's acknowledgement with them). A link that publishes at
+	// commit has the broker acknowledge them while the ticks go on, and a later tick may already
+	// have taken some out of the outbox: there, that they reached the broker says they committed.
+	if !atCommit {
+		require.Equal(t, ticks*perTick, p.east.outbox(),
+			"the posts committed (and the canary's acknowledgement with them)")
+	}
 
 	await(t, func() bool {
 		stats := p.east.link.Stats()
