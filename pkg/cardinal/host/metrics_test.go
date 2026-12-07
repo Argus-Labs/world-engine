@@ -381,6 +381,17 @@ func TestMetrics(t *testing.T) {
 	dropped := got.counts(t, host.MetricSessionsDropped, "cardinal.session.reason")
 	assert.Equal(t, map[string]int64{"superseded": 1, "lagged": 0, "flooded": 0, "stalled": 0}, dropped)
 
+	// The replaced session was said goodbye to, and its stream ended one way or another.
+	goodbyes := got.counts(t, host.MetricSessionGoodbyes, "cardinal.goodbye.outcome")
+	assert.Equal(t, int64(1), goodbyes["said"], "%v", goodbyes)
+	assert.Equal(
+		t,
+		int64(1),
+		goodbyes["answered"]+goodbyes["gone"]+goodbyes["unanswered"]+goodbyes["cut"]+goodbyes["unwritten"],
+		"%v",
+		goodbyes,
+	)
+
 	// Inputs: what ran, by where it came from, and what did not, by why.
 	assert.Equal(t, map[string]int64{"": handed}, got.counts(t, host.MetricTickCommands, ""))
 
@@ -428,7 +439,7 @@ func TestMetrics(t *testing.T) {
 		host.MetricTickDuration, host.MetricTickOverruns, host.MetricTickCommands, host.MetricTickPhase,
 		host.MetricTickBehind, host.MetricTickSlipped, host.MetricTickAborts, host.MetricSystemDuration,
 		host.MetricCommitDuration, host.MetricSessionFrameSize, host.MetricTickFrameSize, host.MetricSessions,
-		host.MetricSessionsDropped, host.MetricInputsAdmitted, host.MetricInputsRejected,
+		host.MetricSessionsDropped, host.MetricSessionGoodbyes, host.MetricInputsAdmitted, host.MetricInputsRejected,
 		host.MetricJournalLagTicks, host.MetricJournalLagBytes, host.MetricSnapshotDuration,
 		host.MetricSnapshotSize, host.MetricShardHalts, host.MetricRepliesHeld, host.MetricRepliesHeldCount,
 		host.MetricRepliesReleased,

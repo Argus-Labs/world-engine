@@ -2,6 +2,9 @@ package transport
 
 import "github.com/argus-labs/world-engine/pkg/cardinal"
 
+// GoodbyeDropBytes is how much the shard reads and drops of a stream that waits after a goodbye.
+const GoodbyeDropBytes = goodbyeDropBytes
+
 // Waiting returns how many arrivals the handlers have put in the inbox since the last Poll, so
 // that a test can wait for one without polling.
 func (s *Server) Waiting() int {

@@ -54,6 +54,7 @@ namespace WorldEngine.Cardinal.Grpc
         // gives up on it.
         private static readonly TimeSpan RefusalGrace = TimeSpan.FromSeconds(2);
 
+
         private static readonly Marshaller<Raw> Bytes = Marshallers.Create<Raw>(Raw.Serialize, Raw.Deserialize);
 
         private static readonly Method<Raw, Raw> OpenMethod =
@@ -85,6 +86,10 @@ namespace WorldEngine.Cardinal.Grpc
         private Status _endStatus;
         private bool _ended;
 
+        // The shard's goodbye, once it has arrived: written by the receiving task, under _gate.
+        private Goodbye? _goodbye;
+        private bool _saidGoodbye;
+
         /// <summary>
         /// Makes a transport for one stream. Nothing is sent until the session's hello, which
         /// <see cref="ShardSession.Connect"/> writes.
@@ -113,6 +118,14 @@ namespace WorldEngine.Cardinal.Grpc
         }
 
         public GrpcSessionMode Mode { get; }
+
+        /// <summary>
+        /// How long the stream may go on after the shard's goodbye before the transport ends it
+        /// itself. A shard ends it as soon as the transport has closed its sending half, or a few
+        /// seconds after the goodbye when that half stays open: this is for one that does neither.
+        /// The session does not wait for it: it ends at the goodbye.
+        /// </summary>
+        public TimeSpan GoodbyeGrace { get; set; } = TimeSpan.FromSeconds(15);
 
         public bool IsClosed => Volatile.Read(ref _ended) && _incoming.IsEmpty;
 
@@ -151,9 +164,31 @@ namespace WorldEngine.Cardinal.Grpc
             }
         }
 
+        /// <summary>
+        /// The shard's goodbye, once it has arrived: why the shard ended the session. When it is
+        /// set, <see cref="End"/> is what it means, whatever the call ended with afterwards, and
+        /// <see cref="EndStatus"/> is still that status, for a log.
+        /// </summary>
+        /// <remarks>
+        /// The transport acts on a goodbye as it arrives, before the session polls: it sends
+        /// nothing more, drops what waits to be sent, and on <c>Open</c> closes its half of the
+        /// stream, after the message it may be writing. The shard ends the stream when that half is
+        /// closed, so the end has nothing in it to reset.
+        /// </remarks>
+        public Goodbye? Goodbye
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _goodbye;
+                }
+            }
+        }
+
         public void Send(ReadOnlySpan<byte> message)
         {
-            if (Volatile.Read(ref _ended))
+            if (Volatile.Read(ref _ended) || Volatile.Read(ref _saidGoodbye))
             {
                 return;
             }
@@ -186,14 +221,17 @@ namespace WorldEngine.Cardinal.Grpc
 
         private CallOptions Options => new CallOptions(_headers, cancellationToken: _cancel.Token);
 
-        /// <summary>Records why the stream ended, the first time, and stops both tasks.</summary>
+        /// <summary>
+        /// Records why the stream ended, the first time, and stops both tasks. After a goodbye the
+        /// goodbye says why, whoever ends the stream and however.
+        /// </summary>
         private void Finish(StreamEnd end, Status status)
         {
             lock (_gate)
             {
                 if (_end == StreamEnd.None)
                 {
-                    _end = end;
+                    _end = _goodbye?.End ?? end;
                     _endStatus = status;
                 }
             }
@@ -218,7 +256,7 @@ namespace WorldEngine.Cardinal.Grpc
                 {
                     await _wake.WaitAsync(_cancel.Token).ConfigureAwait(false);
 
-                    while (_outgoing.TryDequeue(out Raw? message))
+                    while (!Volatile.Read(ref _saidGoodbye) && _outgoing.TryDequeue(out Raw? message))
                     {
                         if (!_started)
                         {
@@ -235,6 +273,12 @@ namespace WorldEngine.Cardinal.Grpc
                             await SendCommandsAsync(message).ConfigureAwait(false);
                         }
                     }
+
+                    if (Volatile.Read(ref _saidGoodbye))
+                    {
+                        await AnswerGoodbyeAsync().ConfigureAwait(false);
+                        return;
+                    }
                 }
             }
             catch (OperationCanceledException)
@@ -249,6 +293,34 @@ namespace WorldEngine.Cardinal.Grpc
                 {
                     Finish(StreamEnd.Closed, new Status(StatusCode.Unknown, e.Message));
                 }
+            }
+        }
+
+        /// <summary>
+        /// Does what a client does once the shard has said goodbye, on the sending task, which is
+        /// the one that writes: what waits to be sent is dropped, and the request half of an
+        /// <c>Open</c> stream is closed. It is closed after the message being written, never inside
+        /// one, and the call is left to end by itself: disposing it now would reset the stream.
+        /// </summary>
+        private async Task AnswerGoodbyeAsync()
+        {
+            while (_outgoing.TryDequeue(out Raw? dropped))
+            {
+                dropped.Return();
+            }
+
+            if (Mode != GrpcSessionMode.Bidirectional || _requests == null)
+            {
+                return;
+            }
+
+            try
+            {
+                await _requests.CompleteAsync().ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is RpcException || e is InvalidOperationException || e is System.IO.IOException)
+            {
+                // The call ended first: the receiving task has its status.
             }
         }
 
@@ -345,13 +417,31 @@ namespace WorldEngine.Cardinal.Grpc
         /// </summary>
         private async Task SendRefusedAsync(Status status)
         {
-            if (status.StatusCode == StatusCode.FailedPrecondition && _receiving != null)
+            switch (status.StatusCode)
             {
-                // The shard has no session of ours, or one of another instance: the stream is ending
-                // or has ended, and its own status says which (a replaced session ends "aborted").
-                await Task.WhenAny(_receiving, Task.Delay(RefusalGrace, _cancel.Token)).ConfigureAwait(false);
-                Finish(StreamEnd.Closed, status);
-                return;
+                case StatusCode.FailedPrecondition:
+                case StatusCode.Aborted:
+                case StatusCode.ResourceExhausted:
+                case StatusCode.Unavailable:
+                    if (_receiving == null)
+                    {
+                        break;
+                    }
+
+                    // The session is over, or there is none of ours: the stream is ending or has
+                    // ended, and its goodbye and its status say why (a replaced session ends
+                    // "aborted"). They are waited for, so that the session reads the goodbye that
+                    // is on its way. A Send that fails "failed precondition" says nothing itself.
+                    try
+                    {
+                        await Task.WhenAny(_receiving, Task.Delay(RefusalGrace, _cancel.Token)).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+
+                    Finish(status.StatusCode == StatusCode.FailedPrecondition ? StreamEnd.Closed : Map(status.StatusCode), status);
+                    return;
             }
 
             Finish(Map(status.StatusCode), status);
@@ -367,12 +457,27 @@ namespace WorldEngine.Cardinal.Grpc
                 while (await stream.MoveNext(_cancel.Token).ConfigureAwait(false))
                 {
                     Raw message = stream.Current;
+                    if (Volatile.Read(ref _saidGoodbye))
+                    {
+                        // The goodbye is the last message: a shard sends nothing after it.
+                        message.Return();
+                        continue;
+                    }
+
                     if (Mode == GrpcSessionMode.ServerStreamAndUnary)
                     {
                         NoteToken(message.Memory.Span);
                     }
 
+                    bool goodbye = NoteGoodbye(message.Memory.Span);
                     _incoming.Enqueue(message);
+                    if (goodbye)
+                    {
+                        // The sending task answers it, between two messages.
+                        Volatile.Write(ref _saidGoodbye, true);
+                        _wake.Release();
+                        _ = EndAfterGoodbyeAsync();
+                    }
                 }
             }
             catch (RpcException e)
@@ -390,6 +495,43 @@ namespace WorldEngine.Cardinal.Grpc
             }
 
             Finish(end, status);
+        }
+
+        /// <summary>
+        /// Keeps the shard's goodbye, when the message is one, and reports whether it was. From then
+        /// on the goodbye is why the stream ended.
+        /// </summary>
+        private bool NoteGoodbye(ReadOnlySpan<byte> message)
+        {
+            if (!Cardinal.Goodbye.TryRead(message, out Goodbye goodbye))
+            {
+                return false;
+            }
+
+            lock (_gate)
+            {
+                _goodbye = goodbye;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Ends the stream after the goodbye if the shard does not: a shard ends it when the
+        /// sending half closes, or a few seconds after its goodbye when that half stays open.
+        /// </summary>
+        private async Task EndAfterGoodbyeAsync()
+        {
+            try
+            {
+                await Task.Delay(GoodbyeGrace, _cancel.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            Finish(StreamEnd.Closed, new Status(StatusCode.Cancelled, "the shard said goodbye and did not end the stream"));
         }
 
         /// <summary>

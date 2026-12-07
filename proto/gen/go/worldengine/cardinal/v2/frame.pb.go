@@ -85,6 +85,76 @@ func (HelloStatus) EnumDescriptor() ([]byte, []int) {
 	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{0}
 }
 
+// GoodbyeReason says why a shard ends a session it had accepted.
+type GoodbyeReason int32
+
+const (
+	// No reason this build has a name for. A client treats it, and any value it does not know, as
+	// an end after which it must not open a new stream by itself.
+	GoodbyeReason_GOODBYE_REASON_UNSPECIFIED GoodbyeReason = 0
+	// A newer session of the same identity replaced this one. The client fails its unanswered
+	// commands and does not open a new stream by itself: two instances that both did would replace
+	// each other for ever.
+	GoodbyeReason_GOODBYE_REASON_REPLACED GoodbyeReason = 1
+	// More of the client's commands waited for a tick than the shard holds for one session. The
+	// client does not open a new stream by itself: it would do the same again.
+	GoodbyeReason_GOODBYE_REASON_FLOODED GoodbyeReason = 2
+	// The client did not read the stream fast enough. It may open a new stream at once.
+	GoodbyeReason_GOODBYE_REASON_LAGGED GoodbyeReason = 3
+	// The shard's journal fell behind, and the replies to the session's durable commands that waited
+	// for it could not be kept. The client may open a new stream at once.
+	GoodbyeReason_GOODBYE_REASON_STALLED GoodbyeReason = 4
+	// The shard is stopping. The client may open a new stream at once.
+	GoodbyeReason_GOODBYE_REASON_STOPPING GoodbyeReason = 5
+)
+
+// Enum value maps for GoodbyeReason.
+var (
+	GoodbyeReason_name = map[int32]string{
+		0: "GOODBYE_REASON_UNSPECIFIED",
+		1: "GOODBYE_REASON_REPLACED",
+		2: "GOODBYE_REASON_FLOODED",
+		3: "GOODBYE_REASON_LAGGED",
+		4: "GOODBYE_REASON_STALLED",
+		5: "GOODBYE_REASON_STOPPING",
+	}
+	GoodbyeReason_value = map[string]int32{
+		"GOODBYE_REASON_UNSPECIFIED": 0,
+		"GOODBYE_REASON_REPLACED":    1,
+		"GOODBYE_REASON_FLOODED":     2,
+		"GOODBYE_REASON_LAGGED":      3,
+		"GOODBYE_REASON_STALLED":     4,
+		"GOODBYE_REASON_STOPPING":    5,
+	}
+)
+
+func (x GoodbyeReason) Enum() *GoodbyeReason {
+	p := new(GoodbyeReason)
+	*p = x
+	return p
+}
+
+func (x GoodbyeReason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (GoodbyeReason) Descriptor() protoreflect.EnumDescriptor {
+	return file_worldengine_cardinal_v2_frame_proto_enumTypes[1].Descriptor()
+}
+
+func (GoodbyeReason) Type() protoreflect.EnumType {
+	return &file_worldengine_cardinal_v2_frame_proto_enumTypes[1]
+}
+
+func (x GoodbyeReason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use GoodbyeReason.Descriptor instead.
+func (GoodbyeReason) EnumDescriptor() ([]byte, []int) {
+	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{1}
+}
+
 // ReplyCode classifies the outcome of one command. A client treats a code it does not know as a
 // failure.
 type ReplyCode int32
@@ -154,11 +224,11 @@ func (x ReplyCode) String() string {
 }
 
 func (ReplyCode) Descriptor() protoreflect.EnumDescriptor {
-	return file_worldengine_cardinal_v2_frame_proto_enumTypes[1].Descriptor()
+	return file_worldengine_cardinal_v2_frame_proto_enumTypes[2].Descriptor()
 }
 
 func (ReplyCode) Type() protoreflect.EnumType {
-	return &file_worldengine_cardinal_v2_frame_proto_enumTypes[1]
+	return &file_worldengine_cardinal_v2_frame_proto_enumTypes[2]
 }
 
 func (x ReplyCode) Number() protoreflect.EnumNumber {
@@ -167,7 +237,7 @@ func (x ReplyCode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ReplyCode.Descriptor instead.
 func (ReplyCode) EnumDescriptor() ([]byte, []int) {
-	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{1}
+	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{2}
 }
 
 // ClientMessage is one message from a client to a shard on a session stream.
@@ -268,6 +338,7 @@ type ServerMessage struct {
 	//	*ServerMessage_Baseline
 	//	*ServerMessage_Tick
 	//	*ServerMessage_Replies
+	//	*ServerMessage_Goodbye
 	Kind          isServerMessage_Kind `protobuf_oneof:"kind"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -346,6 +417,15 @@ func (x *ServerMessage) GetReplies() *ReplyBatch {
 	return nil
 }
 
+func (x *ServerMessage) GetGoodbye() *Goodbye {
+	if x != nil {
+		if x, ok := x.Kind.(*ServerMessage_Goodbye); ok {
+			return x.Goodbye
+		}
+	}
+	return nil
+}
+
 type isServerMessage_Kind interface {
 	isServerMessage_Kind()
 }
@@ -370,6 +450,11 @@ type ServerMessage_Replies struct {
 	Replies *ReplyBatch `protobuf:"bytes,4,opt,name=replies,proto3,oneof"`
 }
 
+type ServerMessage_Goodbye struct {
+	// The shard is ending the session, and why. The last message of a stream: see Goodbye.
+	Goodbye *Goodbye `protobuf:"bytes,5,opt,name=goodbye,proto3,oneof"`
+}
+
 func (*ServerMessage_Hello) isServerMessage_Kind() {}
 
 func (*ServerMessage_Baseline) isServerMessage_Kind() {}
@@ -377,6 +462,8 @@ func (*ServerMessage_Baseline) isServerMessage_Kind() {}
 func (*ServerMessage_Tick) isServerMessage_Kind() {}
 
 func (*ServerMessage_Replies) isServerMessage_Kind() {}
+
+func (*ServerMessage_Goodbye) isServerMessage_Kind() {}
 
 // ClientHello opens a session and says which schema the client was generated from.
 type ClientHello struct {
@@ -568,6 +655,69 @@ func (x *ServerHello) GetReconnectToken() []byte {
 	return nil
 }
 
+// Goodbye says that the shard is ending the session, and why. It is the last message of the
+// stream: the shard sends nothing after it, and it neither runs nor answers a command that
+// arrives after it.
+//
+// A client that has read a Goodbye knows how its stream ended, whatever its transport reports
+// afterwards: the status of the RPC, a reset of the stream, or nothing at all. It must answer:
+// stop sending on the stream at once and close its half of it. The shard ends its own half, with
+// the status it ends such a stream with, when the client's half is closed or a few seconds have
+// passed. A client that does not close its half waits those seconds for the status, behind which
+// the stream may then be reset.
+type Goodbye struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Reason GoodbyeReason          `protobuf:"varint,1,opt,name=reason,proto3,enum=worldengine.cardinal.v2.GoodbyeReason" json:"reason,omitempty"`
+	// The shard's words for the reason, for a log. Not for parsing.
+	Message       string `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Goodbye) Reset() {
+	*x = Goodbye{}
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Goodbye) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Goodbye) ProtoMessage() {}
+
+func (x *Goodbye) ProtoReflect() protoreflect.Message {
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Goodbye.ProtoReflect.Descriptor instead.
+func (*Goodbye) Descriptor() ([]byte, []int) {
+	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *Goodbye) GetReason() GoodbyeReason {
+	if x != nil {
+		return x.Reason
+	}
+	return GoodbyeReason_GOODBYE_REASON_UNSPECIFIED
+}
+
+func (x *Goodbye) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
 // Command is one input from a client.
 type Command struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -588,7 +738,7 @@ type Command struct {
 
 func (x *Command) Reset() {
 	*x = Command{}
-	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[4]
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -600,7 +750,7 @@ func (x *Command) String() string {
 func (*Command) ProtoMessage() {}
 
 func (x *Command) ProtoReflect() protoreflect.Message {
-	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[4]
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -613,7 +763,7 @@ func (x *Command) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Command.ProtoReflect.Descriptor instead.
 func (*Command) Descriptor() ([]byte, []int) {
-	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{4}
+	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Command) GetSeq() uint64 {
@@ -659,7 +809,7 @@ type Baseline struct {
 
 func (x *Baseline) Reset() {
 	*x = Baseline{}
-	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[5]
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -671,7 +821,7 @@ func (x *Baseline) String() string {
 func (*Baseline) ProtoMessage() {}
 
 func (x *Baseline) ProtoReflect() protoreflect.Message {
-	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[5]
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -684,7 +834,7 @@ func (x *Baseline) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Baseline.ProtoReflect.Descriptor instead.
 func (*Baseline) Descriptor() ([]byte, []int) {
-	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{5}
+	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Baseline) GetTick() uint64 {
@@ -748,7 +898,7 @@ type TickFrame struct {
 
 func (x *TickFrame) Reset() {
 	*x = TickFrame{}
-	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[6]
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -760,7 +910,7 @@ func (x *TickFrame) String() string {
 func (*TickFrame) ProtoMessage() {}
 
 func (x *TickFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[6]
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -773,7 +923,7 @@ func (x *TickFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TickFrame.ProtoReflect.Descriptor instead.
 func (*TickFrame) Descriptor() ([]byte, []int) {
-	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{6}
+	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *TickFrame) GetTick() uint64 {
@@ -847,7 +997,7 @@ type TableUpserts struct {
 
 func (x *TableUpserts) Reset() {
 	*x = TableUpserts{}
-	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[7]
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -859,7 +1009,7 @@ func (x *TableUpserts) String() string {
 func (*TableUpserts) ProtoMessage() {}
 
 func (x *TableUpserts) ProtoReflect() protoreflect.Message {
-	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[7]
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -872,7 +1022,7 @@ func (x *TableUpserts) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TableUpserts.ProtoReflect.Descriptor instead.
 func (*TableUpserts) Descriptor() ([]byte, []int) {
-	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{7}
+	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *TableUpserts) GetTypeId() uint32 {
@@ -916,7 +1066,7 @@ type SingletonUpsert struct {
 
 func (x *SingletonUpsert) Reset() {
 	*x = SingletonUpsert{}
-	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[8]
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -928,7 +1078,7 @@ func (x *SingletonUpsert) String() string {
 func (*SingletonUpsert) ProtoMessage() {}
 
 func (x *SingletonUpsert) ProtoReflect() protoreflect.Message {
-	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[8]
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -941,7 +1091,7 @@ func (x *SingletonUpsert) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SingletonUpsert.ProtoReflect.Descriptor instead.
 func (*SingletonUpsert) Descriptor() ([]byte, []int) {
-	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{8}
+	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *SingletonUpsert) GetTypeId() uint32 {
@@ -972,7 +1122,7 @@ type EventBatch struct {
 
 func (x *EventBatch) Reset() {
 	*x = EventBatch{}
-	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[9]
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -984,7 +1134,7 @@ func (x *EventBatch) String() string {
 func (*EventBatch) ProtoMessage() {}
 
 func (x *EventBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[9]
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -997,7 +1147,7 @@ func (x *EventBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventBatch.ProtoReflect.Descriptor instead.
 func (*EventBatch) Descriptor() ([]byte, []int) {
-	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{9}
+	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *EventBatch) GetTypeId() uint32 {
@@ -1031,7 +1181,7 @@ type TableDeletes struct {
 
 func (x *TableDeletes) Reset() {
 	*x = TableDeletes{}
-	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[10]
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1043,7 +1193,7 @@ func (x *TableDeletes) String() string {
 func (*TableDeletes) ProtoMessage() {}
 
 func (x *TableDeletes) ProtoReflect() protoreflect.Message {
-	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[10]
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1056,7 +1206,7 @@ func (x *TableDeletes) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TableDeletes.ProtoReflect.Descriptor instead.
 func (*TableDeletes) Descriptor() ([]byte, []int) {
-	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{10}
+	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *TableDeletes) GetTypeId() uint32 {
@@ -1097,7 +1247,7 @@ type Reply struct {
 
 func (x *Reply) Reset() {
 	*x = Reply{}
-	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[11]
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1109,7 +1259,7 @@ func (x *Reply) String() string {
 func (*Reply) ProtoMessage() {}
 
 func (x *Reply) ProtoReflect() protoreflect.Message {
-	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[11]
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1122,7 +1272,7 @@ func (x *Reply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Reply.ProtoReflect.Descriptor instead.
 func (*Reply) Descriptor() ([]byte, []int) {
-	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{11}
+	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *Reply) GetSeq() uint64 {
@@ -1168,7 +1318,7 @@ type ReplyBatch struct {
 
 func (x *ReplyBatch) Reset() {
 	*x = ReplyBatch{}
-	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[12]
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1180,7 +1330,7 @@ func (x *ReplyBatch) String() string {
 func (*ReplyBatch) ProtoMessage() {}
 
 func (x *ReplyBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[12]
+	mi := &file_worldengine_cardinal_v2_frame_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1193,7 +1343,7 @@ func (x *ReplyBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplyBatch.ProtoReflect.Descriptor instead.
 func (*ReplyBatch) Descriptor() ([]byte, []int) {
-	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{12}
+	return file_worldengine_cardinal_v2_frame_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ReplyBatch) GetReplies() []*Reply {
@@ -1211,12 +1361,13 @@ const file_worldengine_cardinal_v2_frame_proto_rawDesc = "" +
 	"\rClientMessage\x12<\n" +
 	"\x05hello\x18\x01 \x01(\v2$.worldengine.cardinal.v2.ClientHelloH\x00R\x05hello\x12<\n" +
 	"\acommand\x18\x02 \x01(\v2 .worldengine.cardinal.v2.CommandH\x00R\acommandB\x06\n" +
-	"\x04kind\"\x91\x02\n" +
+	"\x04kind\"\xcf\x02\n" +
 	"\rServerMessage\x12<\n" +
 	"\x05hello\x18\x01 \x01(\v2$.worldengine.cardinal.v2.ServerHelloH\x00R\x05hello\x12?\n" +
 	"\bbaseline\x18\x02 \x01(\v2!.worldengine.cardinal.v2.BaselineH\x00R\bbaseline\x128\n" +
 	"\x04tick\x18\x03 \x01(\v2\".worldengine.cardinal.v2.TickFrameH\x00R\x04tick\x12?\n" +
-	"\areplies\x18\x04 \x01(\v2#.worldengine.cardinal.v2.ReplyBatchH\x00R\arepliesB\x06\n" +
+	"\areplies\x18\x04 \x01(\v2#.worldengine.cardinal.v2.ReplyBatchH\x00R\areplies\x12<\n" +
+	"\agoodbye\x18\x05 \x01(\v2 .worldengine.cardinal.v2.GoodbyeH\x00R\agoodbyeB\x06\n" +
 	"\x04kind\"\xba\x01\n" +
 	"\vClientHello\x12%\n" +
 	"\x0eprotocol_epoch\x18\x01 \x01(\rR\rprotocolEpoch\x12\x1f\n" +
@@ -1233,7 +1384,10 @@ const file_worldengine_cardinal_v2_frame_proto_rawDesc = "" +
 	"\x06status\x18\x04 \x01(\x0e2$.worldengine.cardinal.v2.HelloStatusR\x06status\x12\x18\n" +
 	"\amessage\x18\x05 \x01(\tR\amessage\x12\x1b\n" +
 	"\ttick_rate\x18\x06 \x01(\rR\btickRate\x12'\n" +
-	"\x0freconnect_token\x18\b \x01(\fR\x0ereconnectTokenJ\x04\b\a\x10\b\"N\n" +
+	"\x0freconnect_token\x18\b \x01(\fR\x0ereconnectTokenJ\x04\b\a\x10\b\"c\n" +
+	"\aGoodbye\x12>\n" +
+	"\x06reason\x18\x01 \x01(\x0e2&.worldengine.cardinal.v2.GoodbyeReasonR\x06reason\x12\x18\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"N\n" +
 	"\aCommand\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12\x17\n" +
 	"\atype_id\x18\x02 \x01(\rR\x06typeId\x12\x18\n" +
@@ -1282,7 +1436,14 @@ const file_worldengine_cardinal_v2_frame_proto_rawDesc = "" +
 	"\vHelloStatus\x12\x1c\n" +
 	"\x18HELLO_STATUS_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fHELLO_STATUS_OK\x10\x01\x12 \n" +
-	"\x1cHELLO_STATUS_UPDATE_REQUIRED\x10\x02*\x84\x02\n" +
+	"\x1cHELLO_STATUS_UPDATE_REQUIRED\x10\x02*\xbc\x01\n" +
+	"\rGoodbyeReason\x12\x1e\n" +
+	"\x1aGOODBYE_REASON_UNSPECIFIED\x10\x00\x12\x1b\n" +
+	"\x17GOODBYE_REASON_REPLACED\x10\x01\x12\x1a\n" +
+	"\x16GOODBYE_REASON_FLOODED\x10\x02\x12\x19\n" +
+	"\x15GOODBYE_REASON_LAGGED\x10\x03\x12\x1a\n" +
+	"\x16GOODBYE_REASON_STALLED\x10\x04\x12\x1b\n" +
+	"\x17GOODBYE_REASON_STOPPING\x10\x05*\x84\x02\n" +
 	"\tReplyCode\x12\x1a\n" +
 	"\x16REPLY_CODE_UNSPECIFIED\x10\x00\x12\x11\n" +
 	"\rREPLY_CODE_OK\x10\x01\x12\x17\n" +
@@ -1307,47 +1468,51 @@ func file_worldengine_cardinal_v2_frame_proto_rawDescGZIP() []byte {
 	return file_worldengine_cardinal_v2_frame_proto_rawDescData
 }
 
-var file_worldengine_cardinal_v2_frame_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_worldengine_cardinal_v2_frame_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_worldengine_cardinal_v2_frame_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_worldengine_cardinal_v2_frame_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_worldengine_cardinal_v2_frame_proto_goTypes = []any{
 	(HelloStatus)(0),        // 0: worldengine.cardinal.v2.HelloStatus
-	(ReplyCode)(0),          // 1: worldengine.cardinal.v2.ReplyCode
-	(*ClientMessage)(nil),   // 2: worldengine.cardinal.v2.ClientMessage
-	(*ServerMessage)(nil),   // 3: worldengine.cardinal.v2.ServerMessage
-	(*ClientHello)(nil),     // 4: worldengine.cardinal.v2.ClientHello
-	(*ServerHello)(nil),     // 5: worldengine.cardinal.v2.ServerHello
-	(*Command)(nil),         // 6: worldengine.cardinal.v2.Command
-	(*Baseline)(nil),        // 7: worldengine.cardinal.v2.Baseline
-	(*TickFrame)(nil),       // 8: worldengine.cardinal.v2.TickFrame
-	(*TableUpserts)(nil),    // 9: worldengine.cardinal.v2.TableUpserts
-	(*SingletonUpsert)(nil), // 10: worldengine.cardinal.v2.SingletonUpsert
-	(*EventBatch)(nil),      // 11: worldengine.cardinal.v2.EventBatch
-	(*TableDeletes)(nil),    // 12: worldengine.cardinal.v2.TableDeletes
-	(*Reply)(nil),           // 13: worldengine.cardinal.v2.Reply
-	(*ReplyBatch)(nil),      // 14: worldengine.cardinal.v2.ReplyBatch
+	(GoodbyeReason)(0),      // 1: worldengine.cardinal.v2.GoodbyeReason
+	(ReplyCode)(0),          // 2: worldengine.cardinal.v2.ReplyCode
+	(*ClientMessage)(nil),   // 3: worldengine.cardinal.v2.ClientMessage
+	(*ServerMessage)(nil),   // 4: worldengine.cardinal.v2.ServerMessage
+	(*ClientHello)(nil),     // 5: worldengine.cardinal.v2.ClientHello
+	(*ServerHello)(nil),     // 6: worldengine.cardinal.v2.ServerHello
+	(*Goodbye)(nil),         // 7: worldengine.cardinal.v2.Goodbye
+	(*Command)(nil),         // 8: worldengine.cardinal.v2.Command
+	(*Baseline)(nil),        // 9: worldengine.cardinal.v2.Baseline
+	(*TickFrame)(nil),       // 10: worldengine.cardinal.v2.TickFrame
+	(*TableUpserts)(nil),    // 11: worldengine.cardinal.v2.TableUpserts
+	(*SingletonUpsert)(nil), // 12: worldengine.cardinal.v2.SingletonUpsert
+	(*EventBatch)(nil),      // 13: worldengine.cardinal.v2.EventBatch
+	(*TableDeletes)(nil),    // 14: worldengine.cardinal.v2.TableDeletes
+	(*Reply)(nil),           // 15: worldengine.cardinal.v2.Reply
+	(*ReplyBatch)(nil),      // 16: worldengine.cardinal.v2.ReplyBatch
 }
 var file_worldengine_cardinal_v2_frame_proto_depIdxs = []int32{
-	4,  // 0: worldengine.cardinal.v2.ClientMessage.hello:type_name -> worldengine.cardinal.v2.ClientHello
-	6,  // 1: worldengine.cardinal.v2.ClientMessage.command:type_name -> worldengine.cardinal.v2.Command
-	5,  // 2: worldengine.cardinal.v2.ServerMessage.hello:type_name -> worldengine.cardinal.v2.ServerHello
-	7,  // 3: worldengine.cardinal.v2.ServerMessage.baseline:type_name -> worldengine.cardinal.v2.Baseline
-	8,  // 4: worldengine.cardinal.v2.ServerMessage.tick:type_name -> worldengine.cardinal.v2.TickFrame
-	14, // 5: worldengine.cardinal.v2.ServerMessage.replies:type_name -> worldengine.cardinal.v2.ReplyBatch
-	0,  // 6: worldengine.cardinal.v2.ServerHello.status:type_name -> worldengine.cardinal.v2.HelloStatus
-	9,  // 7: worldengine.cardinal.v2.Baseline.tables:type_name -> worldengine.cardinal.v2.TableUpserts
-	10, // 8: worldengine.cardinal.v2.Baseline.singletons:type_name -> worldengine.cardinal.v2.SingletonUpsert
-	9,  // 9: worldengine.cardinal.v2.TickFrame.upserts:type_name -> worldengine.cardinal.v2.TableUpserts
-	10, // 10: worldengine.cardinal.v2.TickFrame.singletons:type_name -> worldengine.cardinal.v2.SingletonUpsert
-	11, // 11: worldengine.cardinal.v2.TickFrame.events:type_name -> worldengine.cardinal.v2.EventBatch
-	12, // 12: worldengine.cardinal.v2.TickFrame.deletes:type_name -> worldengine.cardinal.v2.TableDeletes
-	13, // 13: worldengine.cardinal.v2.TickFrame.replies:type_name -> worldengine.cardinal.v2.Reply
-	1,  // 14: worldengine.cardinal.v2.Reply.code:type_name -> worldengine.cardinal.v2.ReplyCode
-	13, // 15: worldengine.cardinal.v2.ReplyBatch.replies:type_name -> worldengine.cardinal.v2.Reply
-	16, // [16:16] is the sub-list for method output_type
-	16, // [16:16] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	5,  // 0: worldengine.cardinal.v2.ClientMessage.hello:type_name -> worldengine.cardinal.v2.ClientHello
+	8,  // 1: worldengine.cardinal.v2.ClientMessage.command:type_name -> worldengine.cardinal.v2.Command
+	6,  // 2: worldengine.cardinal.v2.ServerMessage.hello:type_name -> worldengine.cardinal.v2.ServerHello
+	9,  // 3: worldengine.cardinal.v2.ServerMessage.baseline:type_name -> worldengine.cardinal.v2.Baseline
+	10, // 4: worldengine.cardinal.v2.ServerMessage.tick:type_name -> worldengine.cardinal.v2.TickFrame
+	16, // 5: worldengine.cardinal.v2.ServerMessage.replies:type_name -> worldengine.cardinal.v2.ReplyBatch
+	7,  // 6: worldengine.cardinal.v2.ServerMessage.goodbye:type_name -> worldengine.cardinal.v2.Goodbye
+	0,  // 7: worldengine.cardinal.v2.ServerHello.status:type_name -> worldengine.cardinal.v2.HelloStatus
+	1,  // 8: worldengine.cardinal.v2.Goodbye.reason:type_name -> worldengine.cardinal.v2.GoodbyeReason
+	11, // 9: worldengine.cardinal.v2.Baseline.tables:type_name -> worldengine.cardinal.v2.TableUpserts
+	12, // 10: worldengine.cardinal.v2.Baseline.singletons:type_name -> worldengine.cardinal.v2.SingletonUpsert
+	11, // 11: worldengine.cardinal.v2.TickFrame.upserts:type_name -> worldengine.cardinal.v2.TableUpserts
+	12, // 12: worldengine.cardinal.v2.TickFrame.singletons:type_name -> worldengine.cardinal.v2.SingletonUpsert
+	13, // 13: worldengine.cardinal.v2.TickFrame.events:type_name -> worldengine.cardinal.v2.EventBatch
+	14, // 14: worldengine.cardinal.v2.TickFrame.deletes:type_name -> worldengine.cardinal.v2.TableDeletes
+	15, // 15: worldengine.cardinal.v2.TickFrame.replies:type_name -> worldengine.cardinal.v2.Reply
+	2,  // 16: worldengine.cardinal.v2.Reply.code:type_name -> worldengine.cardinal.v2.ReplyCode
+	15, // 17: worldengine.cardinal.v2.ReplyBatch.replies:type_name -> worldengine.cardinal.v2.Reply
+	18, // [18:18] is the sub-list for method output_type
+	18, // [18:18] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_worldengine_cardinal_v2_frame_proto_init() }
@@ -1364,6 +1529,7 @@ func file_worldengine_cardinal_v2_frame_proto_init() {
 		(*ServerMessage_Baseline)(nil),
 		(*ServerMessage_Tick)(nil),
 		(*ServerMessage_Replies)(nil),
+		(*ServerMessage_Goodbye)(nil),
 	}
 	file_worldengine_cardinal_v2_frame_proto_msgTypes[2].OneofWrappers = []any{}
 	type x struct{}
@@ -1371,8 +1537,8 @@ func file_worldengine_cardinal_v2_frame_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_worldengine_cardinal_v2_frame_proto_rawDesc), len(file_worldengine_cardinal_v2_frame_proto_rawDesc)),
-			NumEnums:      2,
-			NumMessages:   13,
+			NumEnums:      3,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

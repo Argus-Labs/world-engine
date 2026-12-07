@@ -28,69 +28,77 @@ namespace WorldEngine.Proto.Cardinal.V2 {
             "bmdpbmUuY2FyZGluYWwudjIikwEKDUNsaWVudE1lc3NhZ2USPAoFaGVsbG8Y",
             "ASABKAsyJC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5DbGllbnRIZWxsb0gA",
             "UgVoZWxsbxI8Cgdjb21tYW5kGAIgASgLMiAud29ybGRlbmdpbmUuY2FyZGlu",
-            "YWwudjIuQ29tbWFuZEgAUgdjb21tYW5kQgYKBGtpbmQikQIKDVNlcnZlck1l",
+            "YWwudjIuQ29tbWFuZEgAUgdjb21tYW5kQgYKBGtpbmQizwIKDVNlcnZlck1l",
             "c3NhZ2USPAoFaGVsbG8YASABKAsyJC53b3JsZGVuZ2luZS5jYXJkaW5hbC52",
             "Mi5TZXJ2ZXJIZWxsb0gAUgVoZWxsbxI/CghiYXNlbGluZRgCIAEoCzIhLndv",
             "cmxkZW5naW5lLmNhcmRpbmFsLnYyLkJhc2VsaW5lSABSCGJhc2VsaW5lEjgK",
             "BHRpY2sYAyABKAsyIi53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5UaWNrRnJh",
             "bWVIAFIEdGljaxI/CgdyZXBsaWVzGAQgASgLMiMud29ybGRlbmdpbmUuY2Fy",
-            "ZGluYWwudjIuUmVwbHlCYXRjaEgAUgdyZXBsaWVzQgYKBGtpbmQiugEKC0Ns",
-            "aWVudEhlbGxvEiUKDnByb3RvY29sX2Vwb2NoGAEgASgNUg1wcm90b2NvbEVw",
-            "b2NoEh8KC3NjaGVtYV9oYXNoGAIgASgMUgpzY2hlbWFIYXNoEiEKDHN0cmVh",
-            "bV9lcG9jaBgDIAEoBFILc3RyZWFtRXBvY2gSLAoPcmVjb25uZWN0X3Rva2Vu",
-            "GAQgASgMSABSDnJlY29ubmVjdFRva2VuiAEBQhIKEF9yZWNvbm5lY3RfdG9r",
-            "ZW4inAIKC1NlcnZlckhlbGxvEiUKDnByb3RvY29sX2Vwb2NoGAEgASgNUg1w",
-            "cm90b2NvbEVwb2NoEh8KC3NjaGVtYV9oYXNoGAIgASgMUgpzY2hlbWFIYXNo",
-            "EiEKDHN0cmVhbV9lcG9jaBgDIAEoBFILc3RyZWFtRXBvY2gSPAoGc3RhdHVz",
-            "GAQgASgOMiQud29ybGRlbmdpbmUuY2FyZGluYWwudjIuSGVsbG9TdGF0dXNS",
-            "BnN0YXR1cxIYCgdtZXNzYWdlGAUgASgJUgdtZXNzYWdlEhsKCXRpY2tfcmF0",
-            "ZRgGIAEoDVIIdGlja1JhdGUSJwoPcmVjb25uZWN0X3Rva2VuGAggASgMUg5y",
-            "ZWNvbm5lY3RUb2tlbkoECAcQCCJOCgdDb21tYW5kEhAKA3NlcRgBIAEoBFID",
-            "c2VxEhcKB3R5cGVfaWQYAiABKA1SBnR5cGVJZBIYCgdwYXlsb2FkGAMgASgM",
-            "UgdwYXlsb2FkIrsBCghCYXNlbGluZRISCgR0aWNrGAEgASgEUgR0aWNrEj0K",
-            "BnRhYmxlcxgCIAMoCzIlLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlRhYmxl",
-            "VXBzZXJ0c1IGdGFibGVzEkgKCnNpbmdsZXRvbnMYAyADKAsyKC53b3JsZGVu",
-            "Z2luZS5jYXJkaW5hbC52Mi5TaW5nbGV0b25VcHNlcnRSCnNpbmdsZXRvbnMS",
-            "EgoEbW9yZRgEIAEoCFIEbW9yZSL4AgoJVGlja0ZyYW1lEhIKBHRpY2sYASAB",
-            "KARSBHRpY2sSPwoHdXBzZXJ0cxgCIAMoCzIlLndvcmxkZW5naW5lLmNhcmRp",
-            "bmFsLnYyLlRhYmxlVXBzZXJ0c1IHdXBzZXJ0cxJICgpzaW5nbGV0b25zGAMg",
-            "AygLMigud29ybGRlbmdpbmUuY2FyZGluYWwudjIuU2luZ2xldG9uVXBzZXJ0",
-            "UgpzaW5nbGV0b25zEjsKBmV2ZW50cxgEIAMoCzIjLndvcmxkZW5naW5lLmNh",
-            "cmRpbmFsLnYyLkV2ZW50QmF0Y2hSBmV2ZW50cxI/CgdkZWxldGVzGAUgAygL",
-            "MiUud29ybGRlbmdpbmUuY2FyZGluYWwudjIuVGFibGVEZWxldGVzUgdkZWxl",
-            "dGVzEjgKB3JlcGxpZXMYBiADKAsyHi53b3JsZGVuZ2luZS5jYXJkaW5hbC52",
-            "Mi5SZXBseVIHcmVwbGllcxIUCgVyZXNldBgHIAEoCFIFcmVzZXQidwoMVGFi",
-            "bGVVcHNlcnRzEhcKB3R5cGVfaWQYASABKA1SBnR5cGVJZBIYCgdpbmRleGVz",
-            "GAIgAygNUgdpbmRleGVzEiAKC2dlbmVyYXRpb25zGAMgAygNUgtnZW5lcmF0",
-            "aW9ucxISCgRyb3dzGAQgAygMUgRyb3dzIkAKD1NpbmdsZXRvblVwc2VydBIX",
-            "Cgd0eXBlX2lkGAEgASgNUgZ0eXBlSWQSFAoFdmFsdWUYAiABKAxSBXZhbHVl",
-            "IkEKCkV2ZW50QmF0Y2gSFwoHdHlwZV9pZBgBIAEoDVIGdHlwZUlkEhoKCHBh",
-            "eWxvYWRzGAIgAygMUghwYXlsb2FkcyJjCgxUYWJsZURlbGV0ZXMSFwoHdHlw",
-            "ZV9pZBgBIAEoDVIGdHlwZUlkEhgKB2luZGV4ZXMYAiADKA1SB2luZGV4ZXMS",
-            "IAoLZ2VuZXJhdGlvbnMYAyADKA1SC2dlbmVyYXRpb25zIn8KBVJlcGx5EhAK",
-            "A3NlcRgBIAEoBFIDc2VxEjYKBGNvZGUYAiABKA4yIi53b3JsZGVuZ2luZS5j",
-            "YXJkaW5hbC52Mi5SZXBseUNvZGVSBGNvZGUSGAoHbWVzc2FnZRgDIAEoCVIH",
-            "bWVzc2FnZRISCgR0aWNrGAQgASgEUgR0aWNrIkYKClJlcGx5QmF0Y2gSOAoH",
-            "cmVwbGllcxgBIAMoCzIeLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlJlcGx5",
-            "UgdyZXBsaWVzKmIKC0hlbGxvU3RhdHVzEhwKGEhFTExPX1NUQVRVU19VTlNQ",
-            "RUNJRklFRBAAEhMKD0hFTExPX1NUQVRVU19PSxABEiAKHEhFTExPX1NUQVRV",
-            "U19VUERBVEVfUkVRVUlSRUQQAiqEAgoJUmVwbHlDb2RlEhoKFlJFUExZX0NP",
-            "REVfVU5TUEVDSUZJRUQQABIRCg1SRVBMWV9DT0RFX09LEAESFwoTUkVQTFlf",
-            "Q09ERV9SRUpFQ1RFRBACEhcKE1JFUExZX0NPREVfSU5URVJOQUwQAxIYChRS",
-            "RVBMWV9DT0RFX1VOSEFORExFRBAEEhgKFFJFUExZX0NPREVfRk9SQklEREVO",
-            "EAUSFgoSUkVQTFlfQ09ERV9VTktOT1dOEAYSGAoUUkVQTFlfQ09ERV9NQUxG",
-            "T1JNRUQQBxIYChRSRVBMWV9DT0RFX1RIUk9UVExFRBAIEhYKElJFUExZX0NP",
-            "REVfRVhQSVJFRBAJQnRaUmdpdGh1Yi5jb20vYXJndXMtbGFicy93b3JsZC1l",
-            "bmdpbmUvcHJvdG8vZ2VuL2dvL3dvcmxkZW5naW5lL2NhcmRpbmFsL3YyO2Nh",
-            "cmRpbmFsdjKqAh1Xb3JsZEVuZ2luZS5Qcm90by5DYXJkaW5hbC5WMmIGcHJv",
-            "dG8z"));
+            "ZGluYWwudjIuUmVwbHlCYXRjaEgAUgdyZXBsaWVzEjwKB2dvb2RieWUYBSAB",
+            "KAsyIC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5Hb29kYnllSABSB2dvb2Ri",
+            "eWVCBgoEa2luZCK6AQoLQ2xpZW50SGVsbG8SJQoOcHJvdG9jb2xfZXBvY2gY",
+            "ASABKA1SDXByb3RvY29sRXBvY2gSHwoLc2NoZW1hX2hhc2gYAiABKAxSCnNj",
+            "aGVtYUhhc2gSIQoMc3RyZWFtX2Vwb2NoGAMgASgEUgtzdHJlYW1FcG9jaBIs",
+            "Cg9yZWNvbm5lY3RfdG9rZW4YBCABKAxIAFIOcmVjb25uZWN0VG9rZW6IAQFC",
+            "EgoQX3JlY29ubmVjdF90b2tlbiKcAgoLU2VydmVySGVsbG8SJQoOcHJvdG9j",
+            "b2xfZXBvY2gYASABKA1SDXByb3RvY29sRXBvY2gSHwoLc2NoZW1hX2hhc2gY",
+            "AiABKAxSCnNjaGVtYUhhc2gSIQoMc3RyZWFtX2Vwb2NoGAMgASgEUgtzdHJl",
+            "YW1FcG9jaBI8CgZzdGF0dXMYBCABKA4yJC53b3JsZGVuZ2luZS5jYXJkaW5h",
+            "bC52Mi5IZWxsb1N0YXR1c1IGc3RhdHVzEhgKB21lc3NhZ2UYBSABKAlSB21l",
+            "c3NhZ2USGwoJdGlja19yYXRlGAYgASgNUgh0aWNrUmF0ZRInCg9yZWNvbm5l",
+            "Y3RfdG9rZW4YCCABKAxSDnJlY29ubmVjdFRva2VuSgQIBxAIImMKB0dvb2Ri",
+            "eWUSPgoGcmVhc29uGAEgASgOMiYud29ybGRlbmdpbmUuY2FyZGluYWwudjIu",
+            "R29vZGJ5ZVJlYXNvblIGcmVhc29uEhgKB21lc3NhZ2UYAiABKAlSB21lc3Nh",
+            "Z2UiTgoHQ29tbWFuZBIQCgNzZXEYASABKARSA3NlcRIXCgd0eXBlX2lkGAIg",
+            "ASgNUgZ0eXBlSWQSGAoHcGF5bG9hZBgDIAEoDFIHcGF5bG9hZCK7AQoIQmFz",
+            "ZWxpbmUSEgoEdGljaxgBIAEoBFIEdGljaxI9CgZ0YWJsZXMYAiADKAsyJS53",
+            "b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5UYWJsZVVwc2VydHNSBnRhYmxlcxJI",
+            "CgpzaW5nbGV0b25zGAMgAygLMigud29ybGRlbmdpbmUuY2FyZGluYWwudjIu",
+            "U2luZ2xldG9uVXBzZXJ0UgpzaW5nbGV0b25zEhIKBG1vcmUYBCABKAhSBG1v",
+            "cmUi+AIKCVRpY2tGcmFtZRISCgR0aWNrGAEgASgEUgR0aWNrEj8KB3Vwc2Vy",
+            "dHMYAiADKAsyJS53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5UYWJsZVVwc2Vy",
+            "dHNSB3Vwc2VydHMSSAoKc2luZ2xldG9ucxgDIAMoCzIoLndvcmxkZW5naW5l",
+            "LmNhcmRpbmFsLnYyLlNpbmdsZXRvblVwc2VydFIKc2luZ2xldG9ucxI7CgZl",
+            "dmVudHMYBCADKAsyIy53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5FdmVudEJh",
+            "dGNoUgZldmVudHMSPwoHZGVsZXRlcxgFIAMoCzIlLndvcmxkZW5naW5lLmNh",
+            "cmRpbmFsLnYyLlRhYmxlRGVsZXRlc1IHZGVsZXRlcxI4CgdyZXBsaWVzGAYg",
+            "AygLMh4ud29ybGRlbmdpbmUuY2FyZGluYWwudjIuUmVwbHlSB3JlcGxpZXMS",
+            "FAoFcmVzZXQYByABKAhSBXJlc2V0IncKDFRhYmxlVXBzZXJ0cxIXCgd0eXBl",
+            "X2lkGAEgASgNUgZ0eXBlSWQSGAoHaW5kZXhlcxgCIAMoDVIHaW5kZXhlcxIg",
+            "CgtnZW5lcmF0aW9ucxgDIAMoDVILZ2VuZXJhdGlvbnMSEgoEcm93cxgEIAMo",
+            "DFIEcm93cyJACg9TaW5nbGV0b25VcHNlcnQSFwoHdHlwZV9pZBgBIAEoDVIG",
+            "dHlwZUlkEhQKBXZhbHVlGAIgASgMUgV2YWx1ZSJBCgpFdmVudEJhdGNoEhcK",
+            "B3R5cGVfaWQYASABKA1SBnR5cGVJZBIaCghwYXlsb2FkcxgCIAMoDFIIcGF5",
+            "bG9hZHMiYwoMVGFibGVEZWxldGVzEhcKB3R5cGVfaWQYASABKA1SBnR5cGVJ",
+            "ZBIYCgdpbmRleGVzGAIgAygNUgdpbmRleGVzEiAKC2dlbmVyYXRpb25zGAMg",
+            "AygNUgtnZW5lcmF0aW9ucyJ/CgVSZXBseRIQCgNzZXEYASABKARSA3NlcRI2",
+            "CgRjb2RlGAIgASgOMiIud29ybGRlbmdpbmUuY2FyZGluYWwudjIuUmVwbHlD",
+            "b2RlUgRjb2RlEhgKB21lc3NhZ2UYAyABKAlSB21lc3NhZ2USEgoEdGljaxgE",
+            "IAEoBFIEdGljayJGCgpSZXBseUJhdGNoEjgKB3JlcGxpZXMYASADKAsyHi53",
+            "b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5SZXBseVIHcmVwbGllcypiCgtIZWxs",
+            "b1N0YXR1cxIcChhIRUxMT19TVEFUVVNfVU5TUEVDSUZJRUQQABITCg9IRUxM",
+            "T19TVEFUVVNfT0sQARIgChxIRUxMT19TVEFUVVNfVVBEQVRFX1JFUVVJUkVE",
+            "EAIqvAEKDUdvb2RieWVSZWFzb24SHgoaR09PREJZRV9SRUFTT05fVU5TUEVD",
+            "SUZJRUQQABIbChdHT09EQllFX1JFQVNPTl9SRVBMQUNFRBABEhoKFkdPT0RC",
+            "WUVfUkVBU09OX0ZMT09ERUQQAhIZChVHT09EQllFX1JFQVNPTl9MQUdHRUQQ",
+            "AxIaChZHT09EQllFX1JFQVNPTl9TVEFMTEVEEAQSGwoXR09PREJZRV9SRUFT",
+            "T05fU1RPUFBJTkcQBSqEAgoJUmVwbHlDb2RlEhoKFlJFUExZX0NPREVfVU5T",
+            "UEVDSUZJRUQQABIRCg1SRVBMWV9DT0RFX09LEAESFwoTUkVQTFlfQ09ERV9S",
+            "RUpFQ1RFRBACEhcKE1JFUExZX0NPREVfSU5URVJOQUwQAxIYChRSRVBMWV9D",
+            "T0RFX1VOSEFORExFRBAEEhgKFFJFUExZX0NPREVfRk9SQklEREVOEAUSFgoS",
+            "UkVQTFlfQ09ERV9VTktOT1dOEAYSGAoUUkVQTFlfQ09ERV9NQUxGT1JNRUQQ",
+            "BxIYChRSRVBMWV9DT0RFX1RIUk9UVExFRBAIEhYKElJFUExZX0NPREVfRVhQ",
+            "SVJFRBAJQnRaUmdpdGh1Yi5jb20vYXJndXMtbGFicy93b3JsZC1lbmdpbmUv",
+            "cHJvdG8vZ2VuL2dvL3dvcmxkZW5naW5lL2NhcmRpbmFsL3YyO2NhcmRpbmFs",
+            "djKqAh1Xb3JsZEVuZ2luZS5Qcm90by5DYXJkaW5hbC5WMmIGcHJvdG8z"));
       descriptor = pbr::FileDescriptor.FromGeneratedCode(descriptorData,
           new pbr::FileDescriptor[] { },
-          new pbr::GeneratedClrTypeInfo(new[] {typeof(global::WorldEngine.Proto.Cardinal.V2.HelloStatus), typeof(global::WorldEngine.Proto.Cardinal.V2.ReplyCode), }, null, new pbr::GeneratedClrTypeInfo[] {
+          new pbr::GeneratedClrTypeInfo(new[] {typeof(global::WorldEngine.Proto.Cardinal.V2.HelloStatus), typeof(global::WorldEngine.Proto.Cardinal.V2.GoodbyeReason), typeof(global::WorldEngine.Proto.Cardinal.V2.ReplyCode), }, null, new pbr::GeneratedClrTypeInfo[] {
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.ClientMessage), global::WorldEngine.Proto.Cardinal.V2.ClientMessage.Parser, new[]{ "Hello", "Command" }, new[]{ "Kind" }, null, null, null),
-            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.ServerMessage), global::WorldEngine.Proto.Cardinal.V2.ServerMessage.Parser, new[]{ "Hello", "Baseline", "Tick", "Replies" }, new[]{ "Kind" }, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.ServerMessage), global::WorldEngine.Proto.Cardinal.V2.ServerMessage.Parser, new[]{ "Hello", "Baseline", "Tick", "Replies", "Goodbye" }, new[]{ "Kind" }, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.ClientHello), global::WorldEngine.Proto.Cardinal.V2.ClientHello.Parser, new[]{ "ProtocolEpoch", "SchemaHash", "StreamEpoch", "ReconnectToken" }, new[]{ "ReconnectToken" }, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.ServerHello), global::WorldEngine.Proto.Cardinal.V2.ServerHello.Parser, new[]{ "ProtocolEpoch", "SchemaHash", "StreamEpoch", "Status", "Message", "TickRate", "ReconnectToken" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.Goodbye), global::WorldEngine.Proto.Cardinal.V2.Goodbye.Parser, new[]{ "Reason", "Message" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.Command), global::WorldEngine.Proto.Cardinal.V2.Command.Parser, new[]{ "Seq", "TypeId", "Payload" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.Baseline), global::WorldEngine.Proto.Cardinal.V2.Baseline.Parser, new[]{ "Tick", "Tables", "Singletons", "More" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.Cardinal.V2.TickFrame), global::WorldEngine.Proto.Cardinal.V2.TickFrame.Parser, new[]{ "Tick", "Upserts", "Singletons", "Events", "Deletes", "Replies", "Reset" }, null, null, null, null),
@@ -120,6 +128,41 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     /// sends nothing else and ends the stream.
     /// </summary>
     [pbr::OriginalName("HELLO_STATUS_UPDATE_REQUIRED")] UpdateRequired = 2,
+  }
+
+  /// <summary>
+  /// GoodbyeReason says why a shard ends a session it had accepted.
+  /// </summary>
+  public enum GoodbyeReason {
+    /// <summary>
+    /// No reason this build has a name for. A client treats it, and any value it does not know, as
+    /// an end after which it must not open a new stream by itself.
+    /// </summary>
+    [pbr::OriginalName("GOODBYE_REASON_UNSPECIFIED")] Unspecified = 0,
+    /// <summary>
+    /// A newer session of the same identity replaced this one. The client fails its unanswered
+    /// commands and does not open a new stream by itself: two instances that both did would replace
+    /// each other for ever.
+    /// </summary>
+    [pbr::OriginalName("GOODBYE_REASON_REPLACED")] Replaced = 1,
+    /// <summary>
+    /// More of the client's commands waited for a tick than the shard holds for one session. The
+    /// client does not open a new stream by itself: it would do the same again.
+    /// </summary>
+    [pbr::OriginalName("GOODBYE_REASON_FLOODED")] Flooded = 2,
+    /// <summary>
+    /// The client did not read the stream fast enough. It may open a new stream at once.
+    /// </summary>
+    [pbr::OriginalName("GOODBYE_REASON_LAGGED")] Lagged = 3,
+    /// <summary>
+    /// The shard's journal fell behind, and the replies to the session's durable commands that waited
+    /// for it could not be kept. The client may open a new stream at once.
+    /// </summary>
+    [pbr::OriginalName("GOODBYE_REASON_STALLED")] Stalled = 4,
+    /// <summary>
+    /// The shard is stopping. The client may open a new stream at once.
+    /// </summary>
+    [pbr::OriginalName("GOODBYE_REASON_STOPPING")] Stopping = 5,
   }
 
   /// <summary>
@@ -531,6 +574,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         case KindOneofCase.Replies:
           Replies = other.Replies.Clone();
           break;
+        case KindOneofCase.Goodbye:
+          Goodbye = other.Goodbye.Clone();
+          break;
       }
 
       _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
@@ -602,6 +648,21 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       }
     }
 
+    /// <summary>Field number for the "goodbye" field.</summary>
+    public const int GoodbyeFieldNumber = 5;
+    /// <summary>
+    /// The shard is ending the session, and why. The last message of a stream: see Goodbye.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::WorldEngine.Proto.Cardinal.V2.Goodbye Goodbye {
+      get { return kindCase_ == KindOneofCase.Goodbye ? (global::WorldEngine.Proto.Cardinal.V2.Goodbye) kind_ : null; }
+      set {
+        kind_ = value;
+        kindCase_ = value == null ? KindOneofCase.None : KindOneofCase.Goodbye;
+      }
+    }
+
     private object kind_;
     /// <summary>Enum of possible cases for the "kind" oneof.</summary>
     public enum KindOneofCase {
@@ -610,6 +671,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       Baseline = 2,
       Tick = 3,
       Replies = 4,
+      Goodbye = 5,
     }
     private KindOneofCase kindCase_ = KindOneofCase.None;
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -644,6 +706,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       if (!object.Equals(Baseline, other.Baseline)) return false;
       if (!object.Equals(Tick, other.Tick)) return false;
       if (!object.Equals(Replies, other.Replies)) return false;
+      if (!object.Equals(Goodbye, other.Goodbye)) return false;
       if (KindCase != other.KindCase) return false;
       return Equals(_unknownFields, other._unknownFields);
     }
@@ -656,6 +719,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       if (kindCase_ == KindOneofCase.Baseline) hash ^= Baseline.GetHashCode();
       if (kindCase_ == KindOneofCase.Tick) hash ^= Tick.GetHashCode();
       if (kindCase_ == KindOneofCase.Replies) hash ^= Replies.GetHashCode();
+      if (kindCase_ == KindOneofCase.Goodbye) hash ^= Goodbye.GetHashCode();
       hash ^= (int) kindCase_;
       if (_unknownFields != null) {
         hash ^= _unknownFields.GetHashCode();
@@ -691,6 +755,10 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         output.WriteRawTag(34);
         output.WriteMessage(Replies);
       }
+      if (kindCase_ == KindOneofCase.Goodbye) {
+        output.WriteRawTag(42);
+        output.WriteMessage(Goodbye);
+      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(output);
       }
@@ -717,6 +785,10 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         output.WriteRawTag(34);
         output.WriteMessage(Replies);
       }
+      if (kindCase_ == KindOneofCase.Goodbye) {
+        output.WriteRawTag(42);
+        output.WriteMessage(Goodbye);
+      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(ref output);
       }
@@ -738,6 +810,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       }
       if (kindCase_ == KindOneofCase.Replies) {
         size += 1 + pb::CodedOutputStream.ComputeMessageSize(Replies);
+      }
+      if (kindCase_ == KindOneofCase.Goodbye) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(Goodbye);
       }
       if (_unknownFields != null) {
         size += _unknownFields.CalculateSize();
@@ -775,6 +850,12 @@ namespace WorldEngine.Proto.Cardinal.V2 {
             Replies = new global::WorldEngine.Proto.Cardinal.V2.ReplyBatch();
           }
           Replies.MergeFrom(other.Replies);
+          break;
+        case KindOneofCase.Goodbye:
+          if (Goodbye == null) {
+            Goodbye = new global::WorldEngine.Proto.Cardinal.V2.Goodbye();
+          }
+          Goodbye.MergeFrom(other.Goodbye);
           break;
       }
 
@@ -833,6 +914,15 @@ namespace WorldEngine.Proto.Cardinal.V2 {
             Replies = subBuilder;
             break;
           }
+          case 42: {
+            global::WorldEngine.Proto.Cardinal.V2.Goodbye subBuilder = new global::WorldEngine.Proto.Cardinal.V2.Goodbye();
+            if (kindCase_ == KindOneofCase.Goodbye) {
+              subBuilder.MergeFrom(Goodbye);
+            }
+            input.ReadMessage(subBuilder);
+            Goodbye = subBuilder;
+            break;
+          }
         }
       }
     #endif
@@ -886,6 +976,15 @@ namespace WorldEngine.Proto.Cardinal.V2 {
             }
             input.ReadMessage(subBuilder);
             Replies = subBuilder;
+            break;
+          }
+          case 42: {
+            global::WorldEngine.Proto.Cardinal.V2.Goodbye subBuilder = new global::WorldEngine.Proto.Cardinal.V2.Goodbye();
+            if (kindCase_ == KindOneofCase.Goodbye) {
+              subBuilder.MergeFrom(Goodbye);
+            }
+            input.ReadMessage(subBuilder);
+            Goodbye = subBuilder;
             break;
           }
         }
@@ -1693,6 +1792,256 @@ namespace WorldEngine.Proto.Cardinal.V2 {
   }
 
   /// <summary>
+  /// Goodbye says that the shard is ending the session, and why. It is the last message of the
+  /// stream: the shard sends nothing after it, and it neither runs nor answers a command that
+  /// arrives after it.
+  ///
+  /// A client that has read a Goodbye knows how its stream ended, whatever its transport reports
+  /// afterwards: the status of the RPC, a reset of the stream, or nothing at all. It must answer:
+  /// stop sending on the stream at once and close its half of it. The shard ends its own half, with
+  /// the status it ends such a stream with, when the client's half is closed or a few seconds have
+  /// passed. A client that does not close its half waits those seconds for the status, behind which
+  /// the stream may then be reset.
+  /// </summary>
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  public sealed partial class Goodbye : pb::IMessage<Goodbye>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<Goodbye> _parser = new pb::MessageParser<Goodbye>(() => new Goodbye());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<Goodbye> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::WorldEngine.Proto.Cardinal.V2.FrameReflection.Descriptor.MessageTypes[4]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public Goodbye() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public Goodbye(Goodbye other) : this() {
+      reason_ = other.reason_;
+      message_ = other.message_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public Goodbye Clone() {
+      return new Goodbye(this);
+    }
+
+    /// <summary>Field number for the "reason" field.</summary>
+    public const int ReasonFieldNumber = 1;
+    private global::WorldEngine.Proto.Cardinal.V2.GoodbyeReason reason_ = global::WorldEngine.Proto.Cardinal.V2.GoodbyeReason.Unspecified;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::WorldEngine.Proto.Cardinal.V2.GoodbyeReason Reason {
+      get { return reason_; }
+      set {
+        reason_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "message" field.</summary>
+    public const int MessageFieldNumber = 2;
+    private string message_ = "";
+    /// <summary>
+    /// The shard's words for the reason, for a log. Not for parsing.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string Message {
+      get { return message_; }
+      set {
+        message_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as Goodbye);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(Goodbye other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (Reason != other.Reason) return false;
+      if (Message != other.Message) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (Reason != global::WorldEngine.Proto.Cardinal.V2.GoodbyeReason.Unspecified) hash ^= Reason.GetHashCode();
+      if (Message.Length != 0) hash ^= Message.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (Reason != global::WorldEngine.Proto.Cardinal.V2.GoodbyeReason.Unspecified) {
+        output.WriteRawTag(8);
+        output.WriteEnum((int) Reason);
+      }
+      if (Message.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteString(Message);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (Reason != global::WorldEngine.Proto.Cardinal.V2.GoodbyeReason.Unspecified) {
+        output.WriteRawTag(8);
+        output.WriteEnum((int) Reason);
+      }
+      if (Message.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteString(Message);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (Reason != global::WorldEngine.Proto.Cardinal.V2.GoodbyeReason.Unspecified) {
+        size += 1 + pb::CodedOutputStream.ComputeEnumSize((int) Reason);
+      }
+      if (Message.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(Message);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(Goodbye other) {
+      if (other == null) {
+        return;
+      }
+      if (other.Reason != global::WorldEngine.Proto.Cardinal.V2.GoodbyeReason.Unspecified) {
+        Reason = other.Reason;
+      }
+      if (other.Message.Length != 0) {
+        Message = other.Message;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 8: {
+            Reason = (global::WorldEngine.Proto.Cardinal.V2.GoodbyeReason) input.ReadEnum();
+            break;
+          }
+          case 18: {
+            Message = input.ReadString();
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 8: {
+            Reason = (global::WorldEngine.Proto.Cardinal.V2.GoodbyeReason) input.ReadEnum();
+            break;
+          }
+          case 18: {
+            Message = input.ReadString();
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  /// <summary>
   /// Command is one input from a client.
   /// </summary>
   [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
@@ -1710,7 +2059,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::WorldEngine.Proto.Cardinal.V2.FrameReflection.Descriptor.MessageTypes[4]; }
+      get { return global::WorldEngine.Proto.Cardinal.V2.FrameReflection.Descriptor.MessageTypes[5]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -2004,7 +2353,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::WorldEngine.Proto.Cardinal.V2.FrameReflection.Descriptor.MessageTypes[5]; }
+      get { return global::WorldEngine.Proto.Cardinal.V2.FrameReflection.Descriptor.MessageTypes[6]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -2311,7 +2660,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::WorldEngine.Proto.Cardinal.V2.FrameReflection.Descriptor.MessageTypes[6]; }
+      get { return global::WorldEngine.Proto.Cardinal.V2.FrameReflection.Descriptor.MessageTypes[7]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -2709,7 +3058,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::WorldEngine.Proto.Cardinal.V2.FrameReflection.Descriptor.MessageTypes[7]; }
+      get { return global::WorldEngine.Proto.Cardinal.V2.FrameReflection.Descriptor.MessageTypes[8]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -3005,7 +3354,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::WorldEngine.Proto.Cardinal.V2.FrameReflection.Descriptor.MessageTypes[8]; }
+      get { return global::WorldEngine.Proto.Cardinal.V2.FrameReflection.Descriptor.MessageTypes[9]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -3250,7 +3599,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::WorldEngine.Proto.Cardinal.V2.FrameReflection.Descriptor.MessageTypes[9]; }
+      get { return global::WorldEngine.Proto.Cardinal.V2.FrameReflection.Descriptor.MessageTypes[10]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -3485,7 +3834,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::WorldEngine.Proto.Cardinal.V2.FrameReflection.Descriptor.MessageTypes[10]; }
+      get { return global::WorldEngine.Proto.Cardinal.V2.FrameReflection.Descriptor.MessageTypes[11]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -3751,7 +4100,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::WorldEngine.Proto.Cardinal.V2.FrameReflection.Descriptor.MessageTypes[11]; }
+      get { return global::WorldEngine.Proto.Cardinal.V2.FrameReflection.Descriptor.MessageTypes[12]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -4077,7 +4426,7 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static pbr::MessageDescriptor Descriptor {
-      get { return global::WorldEngine.Proto.Cardinal.V2.FrameReflection.Descriptor.MessageTypes[12]; }
+      get { return global::WorldEngine.Proto.Cardinal.V2.FrameReflection.Descriptor.MessageTypes[13]; }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]

@@ -10,6 +10,9 @@ namespace WorldEngine.Cardinal.UnitySample
     /// <item><c>-cardinalHost http://127.0.0.1:PORT [-cardinalPlayer NAME] [-cardinalStream open|subscribe]</c>
     /// connects to a shard that serves the ShatterMark sample, awaits a command and watches a table
     /// (<see cref="LiveSample"/>, which says what the two streams are).</item>
+    /// <item><c>-cardinalHost ... -cardinalEnd replaced|flooded</c> sends until the shard ends the
+    /// session, and reports what the session and its transport made of the end
+    /// (<see cref="EndedSample"/>).</item>
     /// <item><c>-cardinalBench DIRECTORY</c> applies the recorded frames of the golden corpus in
     /// that directory and reports what they allocate (<see cref="BenchRunner"/>).</item>
     /// </list>
@@ -27,6 +30,12 @@ namespace WorldEngine.Cardinal.UnitySample
             if (bench != null)
             {
                 Application.Quit(BenchRunner.Run(bench));
+            }
+            else if (host != null && Argument("-cardinalEnd") is string end)
+            {
+                var sample = new GameObject("Cardinal ended sample");
+                UnityEngine.Object.DontDestroyOnLoad(sample);
+                sample.AddComponent<EndedSample>().Begin(host, Argument("-cardinalPlayer") ?? "unity", Argument("-cardinalStream") != "subscribe", end);
             }
             else if (host != null)
             {
