@@ -53,9 +53,6 @@ type session struct {
 	// space names the sequence space the session's command numbers are counted in: the reconnect
 	// token of its ServerHello says it. It is set when the session is registered and never changes.
 	space uint32
-	// plain is set with space, for a space of a client from before the reconnect token: see
-	// Server.spaceFor.
-	plain bool
 
 	ctx    context.Context //nolint:containedctx // the session's own lifetime, not a request's
 	cancel context.CancelCauseFunc

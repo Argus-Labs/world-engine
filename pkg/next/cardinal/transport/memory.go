@@ -10,11 +10,8 @@ import (
 	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
 )
 
-// MaxSeq is the highest sequence number a command may have in a sequence space that is named to
-// its client, which is every client that sends the reconnect token field. Such a command is
-// handed to the shard, and so logged by a journal, under a number that carries its sequence space
-// above it: see [Memory]. A client from before the token counts as it always did, with numbers of
-// any size.
+// MaxSeq is the highest sequence number a command may have. A command is handed to the shard, and
+// so logged by a journal, under a number that carries its sequence space above it: see [Memory].
 const MaxSeq = 1<<seqBits - 1
 
 // MaxSpace is the highest number a sequence space may have.
@@ -25,10 +22,8 @@ const (
 	// are its sequence space.
 	seqBits   = 32
 	spaceBits = 31
-	// sealedBit marks a sealed number. A number without it is a client's own and nothing else:
-	// that of a command from a client from before the token, or one a build from before the
-	// sequence spaces logged. Neither ever set the bit: the first is refused a number that has
-	// it, and the second took its clients' counts, which start at 1, or follow a clock.
+	// sealedBit marks a sealed number. A number without it carries no sequence space: the inputs
+	// of the host and the ones a link brings carry numbers that mean something else.
 	sealedBit = 1 << (seqBits + spaceBits)
 )
 
@@ -86,12 +81,6 @@ const memoryVersion = 1
 // again: a command of a space newer than the one it remembers for the identity starts the
 // identity's memory over in that space, as the session that opened the space did in the run that
 // was lost.
-//
-// The sequence space of a client from before the reconnect token is the exception. Such a client
-// was never told which space it counts in and cannot ask for it back, so nothing of its space
-// needs to outlive the process, and its numbers, which were of any size before there were spaces
-// and still are, are handed to the shard as they came. The memory remembers them while the
-// process lives, stores nothing of them, and a recovery finds no space in them.
 //
 // Only what a tick answered is in a snapshot. A number the transport answered itself, for an
 // identity over its rate limit or a payload that did not decode, is in no log: after a restart it
@@ -214,7 +203,7 @@ func (m *Memory) AppendSnapshot(dst []byte, res *cardinal.TickResult) []byte {
 	m.sorted = m.sorted[:0]
 
 	for id, st := range m.senders {
-		if st.space != 0 && !st.plain && remembered(id) {
+		if st.space != 0 && remembered(id) {
 			m.sorted = append(m.sorted, st)
 		}
 	}

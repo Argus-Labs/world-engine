@@ -103,18 +103,17 @@ func (h *harness) restart(section []byte, snapshot, kept int, tune func(*transpo
 	return after
 }
 
-// TestRestartKeepsTheSequenceSpaceOfAClientThatAsksForIt: the shard is killed and started again
-// on its journal. A client that said it keeps its sequence space comes back with the token it
-// held, is told the same token under the new stream epoch, and sends its commands again: the ones
-// that ran before the snapshot the recovery started from, and the one that ran after it, which
-// only the log has. None runs again, and each is answered as it was.
-func TestRestartKeepsTheSequenceSpaceOfAClientThatAsksForIt(t *testing.T) {
+// TestRestartKeepsTheSequenceSpace: the shard is killed and started again on its journal. A client
+// comes back with the token it held, is told the same token under the new stream epoch, and sends
+// its commands again: the ones that ran before the snapshot the recovery started from, and the
+// one that ran after it, which only the log has. None runs again, and each is answered as it was.
+func TestRestartKeepsTheSequenceSpace(t *testing.T) {
 	t.Parallel()
 
 	mem := transport.NewMemory(0)
 	before := journaled(t, 77, mem, new(numbers), nil)
 
-	first := before.open("alice", before.keeper()).join()
+	first := before.open("alice", before.fresh()).join()
 	first.put(1, 5)
 	first.put(2, -1)
 	awaitStats(t, before, func(s transport.Stats) bool { return s.Admitted == 2 })
@@ -163,30 +162,26 @@ func TestRestartKeepsTheSequenceSpaceOfAClientThatAsksForIt(t *testing.T) {
 	assert.Equal(t, first.token(), third.token())
 }
 
-// TestRestartStartsOverForAClientThatDoesNotKeepItsSpace: a recovered sequence space is only for
-// the client that said it holds on to its count. A client that did not say so fails its waiting
-// commands and counts from 1 after a new stream epoch, as the protocol had it before the field,
-// so it must never find itself in a space that holds its numbers: it is told another token, and
-// what it sends runs.
-func TestRestartStartsOverForAClientThatDoesNotKeepItsSpace(t *testing.T) {
+// TestRestartStartsOverForAClientThatHasJustStarted: after a restart, as before one, a client
+// instance that has just started holds no token, whether its hello sends the field empty or leaves
+// it out, and gets a sequence space of its own, in which its number 1 is a new command. The space
+// the journal brought back for its identity goes with that: the instance that held it is told so
+// when it comes back.
+func TestRestartStartsOverForAClientThatHasJustStarted(t *testing.T) {
 	t.Parallel()
 
 	mem := transport.NewMemory(0)
 	before := journaled(t, 77, mem, new(numbers), nil)
 
-	// One client that sends its token and does not say that it keeps its space, one from before
-	// the token, and one that keeps its space.
-	plain := before.open("alice", before.fresh()).join()
-	old := before.open("bob", clientOptions{}).join()
-	keeper := before.open("carol", before.keeper()).join()
+	bob := before.open("bob", before.fresh()).join()
+	carol := before.open("carol", before.fresh()).join()
 
-	plain.put(1, 5)
-	old.put(1, 6)
-	keeper.put(1, 7)
-	awaitStats(t, before, func(s transport.Stats) bool { return s.Admitted == 3 })
+	bob.put(1, 6)
+	carol.put(1, 7)
+	awaitStats(t, before, func(s transport.Stats) bool { return s.Admitted == 2 })
 
 	tick := before.tick()
-	for _, c := range []*client{plain, old, keeper} {
+	for _, c := range []*client{bob, carol} {
 		c.awaitTick(tick)
 		requireReply(t, c, 1, codeOK)
 	}
@@ -194,39 +189,34 @@ func TestRestartStartsOverForAClientThatDoesNotKeepItsSpace(t *testing.T) {
 	section, snapshot := before.snapshot(mem)
 	after := before.restart(section, snapshot, snapshot, nil)
 
-	plainAgain := after.open("alice", plain.again()).join()
-	oldAgain := after.open("bob", clientOptions{lastStream: 77}).join()
+	// One new instance leaves the token field out, and one sends it with no bytes in it.
+	bare := after.open("bob", clientOptions{lastStream: 77}).join()
+	started := after.open("carol", after.fresh()).join()
 
-	assert.NotEqual(t, plain.token(), plainAgain.token())
-	assert.NotEqual(t, old.token(), oldAgain.token())
-
-	// A client that keeps its space and has just started holds no token: it names no space, and
-	// gets one of its own.
-	started := after.open("carol", after.keeper()).join()
-	assert.NotEqual(t, keeper.token(), started.token())
+	assert.NotEqual(t, bob.token(), bare.token())
+	assert.NotEqual(t, carol.token(), started.token())
 
 	// The space the journal brought back for carol went with that: the instance that held it is
 	// told so when it comes back.
-	keeperAgain := after.open("carol", keeper.again())
+	carolAgain := after.open("carol", carol.again())
 
 	requireCode(t, connect.CodeAborted, started.ended())
-	keeperAgain.join()
-	assert.NotEqual(t, keeper.token(), keeperAgain.token())
-	assert.NotEqual(t, started.token(), keeperAgain.token())
+	carolAgain.join()
+	assert.NotEqual(t, carol.token(), carolAgain.token())
+	assert.NotEqual(t, started.token(), carolAgain.token())
 
 	// Number 1 is a new command for each of them.
-	plainAgain.put(1, 15)
-	oldAgain.put(1, 16)
-	keeperAgain.put(1, 17)
-	awaitStats(t, after, func(s transport.Stats) bool { return s.Admitted == 3 })
+	bare.put(1, 16)
+	carolAgain.put(1, 17)
+	awaitStats(t, after, func(s transport.Stats) bool { return s.Admitted == 2 })
 
 	tick = after.tick()
-	for _, c := range []*client{plainAgain, oldAgain, keeperAgain} {
+	for _, c := range []*client{bare, carolAgain} {
 		c.awaitTick(tick)
 		requireReply(t, c, 1, codeOK)
 	}
 
-	assert.Equal(t, []uint32{1, 1, 1}, after.runs(15, 16, 17))
+	assert.Equal(t, []uint32{1, 1}, after.runs(16, 17))
 	assert.Zero(t, after.srv.Stats().Duplicate)
 }
 
@@ -241,7 +231,7 @@ func TestRestartWithATokenTheJournalDoesNotHave(t *testing.T) {
 	mem := transport.NewMemory(0)
 	before := journaled(t, 77, mem, new(numbers), nil)
 
-	alice := before.open("alice", before.keeper()).join()
+	alice := before.open("alice", before.fresh()).join()
 	alice.put(1, 5)
 	awaitStats(t, before, func(s transport.Stats) bool { return s.Admitted == 1 })
 	alice.awaitTick(before.tick())
@@ -250,7 +240,7 @@ func TestRestartWithATokenTheJournalDoesNotHave(t *testing.T) {
 	section, snapshot := before.snapshot(mem)
 
 	// Carol's first command runs in a tick the journal does not get to keep.
-	carol := before.open("carol", before.keeper()).join()
+	carol := before.open("carol", before.fresh()).join()
 	carol.put(1, 8)
 	awaitStats(t, before, func(s transport.Stats) bool { return s.Admitted == 2 })
 	carol.awaitTick(before.tick())
@@ -309,7 +299,7 @@ func TestRestartKeepsTheLastWindowOfNumbers(t *testing.T) {
 	mem := transport.NewMemory(0)
 	before := journaled(t, 77, mem, new(numbers), func(o *transport.Options) { o.CommandRate = -1 })
 
-	first := before.open("alice", before.keeper()).join()
+	first := before.open("alice", before.fresh()).join()
 
 	for seq := uint64(1); seq <= sent; seq++ {
 		first.put(seq, int64(seq))
@@ -464,7 +454,7 @@ func TestRestartFromASnapshotWhoseMemoryDoesNotDecode(t *testing.T) {
 	taken := new(numbers)
 	before := journaled(t, 77, mem, taken, nil)
 
-	first := before.open("alice", before.keeper()).join()
+	first := before.open("alice", before.fresh()).join()
 	first.put(1, 5)
 	awaitStats(t, before, func(s transport.Stats) bool { return s.Admitted == 1 })
 	first.awaitTick(before.tick())
@@ -616,10 +606,9 @@ func TestMemoryRejectsADamagedSection(t *testing.T) {
 // Sequence numbers and sequence spaces
 // -------------------------------------------------------------------------------------------------
 
-// TestSequenceNumbersEndAtTheLimit: the number of a command of a client that sends the token
-// field is logged with its sequence space above it, so it has 32 bits. The last number is taken,
-// and one above it is answered as a number that is none: MALFORMED, with nothing run and nothing
-// remembered.
+// TestSequenceNumbersEndAtTheLimit: the number of a command is logged with its sequence space
+// above it, so it has 32 bits. The last number is taken, and one above it is answered as a number
+// that is none: MALFORMED, with nothing run and nothing remembered.
 func TestSequenceNumbersEndAtTheLimit(t *testing.T) {
 	t.Parallel()
 
@@ -650,100 +639,12 @@ func TestSequenceNumbersEndAtTheLimit(t *testing.T) {
 	assert.Zero(t, h.srv.Stats().Duplicate)
 }
 
-// clockNumber is a sequence number of the size a client that counts by its clock sends: the
-// nanoseconds of a moment in 2026. The CLI's client of a shard is one.
-const clockNumber = 1_796_551_987_129_124_408
-
-// TestClientFromBeforeTheTokenCountsWithNumbersOfAnySize: a client that does not send the token
-// field was taken any number but 0 before there were sequence spaces, and still is. Its numbers
-// are deduplicated across its sessions as they always were: a number runs once.
-func TestClientFromBeforeTheTokenCountsWithNumbersOfAnySize(t *testing.T) {
-	t.Parallel()
-
-	h := newHarness(t, nil)
-
-	old := h.open("alice", clientOptions{}).join()
-	old.put(clockNumber, 5)
-	awaitStats(t, h, func(s transport.Stats) bool { return s.Admitted == 1 })
-	old.awaitTick(h.tick())
-
-	requireReply(t, old, clockNumber, codeOK)
-	assert.Equal(t, []uint32{1}, h.runs(5))
-
-	// Its next session is the same sequence space: the number it used is remembered there, and
-	// the one after it runs.
-	again := h.open("alice", clientOptions{})
-
-	requireCode(t, connect.CodeAborted, old.ended())
-	again.join()
-
-	assert.Equal(t, old.token(), again.token())
-
-	again.put(clockNumber, 5)
-	again.put(clockNumber+1, 6)
-	awaitStats(t, h, func(s transport.Stats) bool { return s.Replayed == 1 && s.Admitted == 2 })
-	again.awaitTick(h.tick())
-
-	requireReply(t, again, clockNumber, codeOK)
-	requireReply(t, again, clockNumber+1, codeOK)
-	assert.Equal(t, []uint32{1, 1}, h.runs(5, 6))
-
-	// The one bit such a client may not set is the one that marks a number the shard made: with
-	// it the log would read the number as one of a sequence space.
-	again.put(1<<63, 7)
-	awaitStats(t, h, func(s transport.Stats) bool { return s.Malformed == 1 })
-	again.put(1<<63-1, 8)
-	awaitStats(t, h, func(s transport.Stats) bool { return s.Admitted == 3 })
-	again.awaitTick(h.tick())
-
-	requireReply(t, again, 1<<63, codeMalformed)
-	requireReply(t, again, 1<<63-1, codeOK)
-	assert.Equal(t, []uint32{0, 1}, h.runs(7, 8))
-
-	stats := h.srv.Stats()
-	assert.Zero(t, stats.Restarted)
-	assert.Zero(t, stats.Orphaned)
-}
-
-// TestSessionsOfAClientFromBeforeTheTokenShareWhatWaits: a client from before the token opens a
-// session for every command, as the CLI does, and the shard is paused: the first command is taken
-// and waits for a tick when the second session opens. Both sessions are one sequence space, so
-// the second takes nothing from the first: both commands run in the next tick.
-func TestSessionsOfAClientFromBeforeTheTokenShareWhatWaits(t *testing.T) {
-	t.Parallel()
-
-	h := newHarness(t, nil)
-
-	first := h.open("alice", clientOptions{}).join()
-	first.put(clockNumber, 7)
-	awaitStats(t, h, func(s transport.Stats) bool { return s.Admitted == 1 })
-
-	second := h.open("alice", clientOptions{})
-
-	requireCode(t, connect.CodeAborted, first.ended())
-	second.join()
-
-	second.put(clockNumber+1, 8)
-	awaitStats(t, h, func(s transport.Stats) bool { return s.Admitted == 2 })
-	second.awaitTick(h.tick())
-
-	assert.Equal(t, []uint32{1, 1}, h.runs(7, 8), "the command that waited ran, and so did the one after it")
-
-	// The reply follows the identity: the session that is open gets both.
-	requireReply(t, second, clockNumber, codeOK)
-	requireReply(t, second, clockNumber+1, codeOK)
-
-	stats := h.srv.Stats()
-	assert.Zero(t, stats.Restarted)
-	assert.Zero(t, stats.Orphaned)
-}
-
-// TestClientFromBeforeTheTokenTakesOverFromOneThatWasToldItsSpace: an identity counts in a
-// sequence space that a client which sends the token field was told, and a client from before the
-// token opens a session under it. Its numbers, of any size, do not fit beside that space's, and
-// are not that instance's to be deduplicated against: it is another instance, and gets a space of
-// its own, in which its numbers run. The instance before it is told so when it comes back.
-func TestClientFromBeforeTheTokenTakesOverFromOneThatWasToldItsSpace(t *testing.T) {
+// TestHelloWithoutTheTokenFieldStartsASpace: a hello that leaves the token field out is that of a
+// client instance that holds no token, as one that sends the field with no bytes in it is. Under
+// an identity that counts in a space another instance was told, it gets a space of its own, in
+// which its number 1 is its own command and its numbers end at MaxSeq like any. The instance
+// before it is told so when it comes back.
+func TestHelloWithoutTheTokenFieldStartsASpace(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t, nil)
@@ -754,63 +655,57 @@ func TestClientFromBeforeTheTokenTakesOverFromOneThatWasToldItsSpace(t *testing.
 	told.awaitTick(h.tick())
 	requireReply(t, told, 1, codeOK)
 
-	old := h.open("alice", clientOptions{})
+	bare := h.open("alice", clientOptions{})
 
 	requireCode(t, connect.CodeAborted, told.ended())
-	old.join()
+	bare.join()
 
-	assert.NotEqual(t, told.token(), old.token())
+	assert.NotEqual(t, told.token(), bare.token())
 
-	// The number 1 is the new instance's own, and so is a number no sequence space has room for.
-	old.put(1, 6)
-	old.put(clockNumber, 7)
-	awaitStats(t, h, func(s transport.Stats) bool { return s.Admitted == 3 })
-	old.awaitTick(h.tick())
+	// The number 1 is the new instance's own, and a number above the limit is none.
+	bare.put(1, 6)
+	bare.put(transport.MaxSeq+1, 7)
+	awaitStats(t, h, func(s transport.Stats) bool { return s.Admitted == 2 && s.Malformed == 1 })
+	bare.awaitTick(h.tick())
 
-	requireReply(t, old, 1, codeOK)
-	requireReply(t, old, clockNumber, codeOK)
-	assert.Equal(t, []uint32{1, 1, 1}, h.runs(5, 6, 7))
+	requireReply(t, bare, 1, codeOK)
+	requireReply(t, bare, transport.MaxSeq+1, codeMalformed)
+	assert.Equal(t, []uint32{1, 1, 0}, h.runs(5, 6, 7))
 	assert.Equal(t, uint64(1), h.srv.Stats().Restarted)
 
 	// The first instance comes back with its token: its space is gone.
 	back := h.open("alice", told.again())
 
-	requireCode(t, connect.CodeAborted, old.ended())
+	requireCode(t, connect.CodeAborted, bare.ended())
 	back.join()
 
 	assert.NotEqual(t, told.token(), back.token())
-	assert.NotEqual(t, old.token(), back.token())
+	assert.NotEqual(t, bare.token(), back.token())
 }
 
-// TestRestartForgetsTheSpaceOfAClientFromBeforeTheToken: a client from before the token cannot
-// ask for its sequence space back, so the journal keeps nothing of it: its commands are logged
-// under the numbers it sent, its space is in no snapshot, and the ticks a recovery runs again
-// bring nothing of it back. After the restart it is in another space, as it was after every
-// restart before the journal kept any, and a client beside it that keeps its space is in its own.
-func TestRestartForgetsTheSpaceOfAClientFromBeforeTheToken(t *testing.T) {
+// TestRestartBringsTheSpaceBackFromEitherSnapshot: a command is logged under its client's number
+// with its sequence space above it, marked, and the space is in every snapshot taken after the
+// command ran. A recovery brings the space back whether it starts from a snapshot taken before the
+// command ran, whose tick it runs again, or from one taken after it: the client is told the token
+// it holds, and what it sends again is answered from memory.
+func TestRestartBringsTheSpaceBackFromEitherSnapshot(t *testing.T) {
 	t.Parallel()
 
-	alice, bob := cardinal.PlayerIdentity("alice"), cardinal.PlayerIdentity("bob")
+	bob := cardinal.PlayerIdentity("bob")
 
 	mem := transport.NewMemory(0)
 	before := journaled(t, 77, mem, new(numbers), nil)
 
 	early, start := before.snapshot(mem)
 
-	old := before.open("alice", clientOptions{}).join()
-	keeper := before.open("bob", before.keeper()).join()
+	first := before.open("bob", before.fresh()).join()
 
-	old.put(clockNumber, 5)
-	keeper.put(1, 6)
-	awaitStats(t, before, func(s transport.Stats) bool { return s.Admitted == 2 })
+	first.put(1, 6)
+	awaitStats(t, before, func(s transport.Stats) bool { return s.Admitted == 1 })
+	first.awaitTick(before.tick())
+	requireReply(t, first, 1, codeOK)
 
-	tick := before.tick()
-	old.awaitTick(tick)
-	keeper.awaitTick(tick)
-	requireReply(t, old, clockNumber, codeOK)
-	requireReply(t, keeper, 1, codeOK)
-
-	// The log has the one's number as it came, and the other's under its sequence space.
+	// The log has the number under its sequence space.
 	before.mu.Lock()
 	replies := slices.Clone(before.logged[len(before.logged)-1].Replies)
 	before.mu.Unlock()
@@ -820,7 +715,6 @@ func TestRestartForgetsTheSpaceOfAClientFromBeforeTheToken(t *testing.T) {
 		under[reply.Sender] = reply.Seq
 	}
 
-	assert.Equal(t, uint64(clockNumber), under[alice])
 	assert.Equal(t, uint64(1), under[bob]>>63, "a number with its sequence space is marked")
 	assert.Equal(t, uint64(1), under[bob]&transport.MaxSeq)
 
@@ -828,9 +722,9 @@ func TestRestartForgetsTheSpaceOfAClientFromBeforeTheToken(t *testing.T) {
 
 	stored := transport.NewMemory(0)
 	require.NoError(t, stored.Restore(late))
-	assert.Equal(t, 1, stored.Identities(), "the space of the client that keeps it, and no other")
+	assert.Equal(t, 1, stored.Identities())
 
-	// Once from a snapshot taken before the commands ran, whose tick is run again, and once from
+	// Once from a snapshot taken before the command ran, whose tick is run again, and once from
 	// one taken after it.
 	for _, from := range []struct {
 		section  []byte
@@ -838,24 +732,16 @@ func TestRestartForgetsTheSpaceOfAClientFromBeforeTheToken(t *testing.T) {
 	}{{early, start}, {late, end}} {
 		after := before.restart(from.section, from.snapshot, end, nil)
 
-		oldAgain := after.open("alice", clientOptions{lastStream: 77}).join()
-		keeperAgain := after.open("bob", keeper.again()).join()
+		again := after.open("bob", first.again()).join()
+		assert.Equal(t, first.token(), again.token())
 
-		assert.NotEqual(t, old.token(), oldAgain.token())
-		assert.Equal(t, keeper.token(), keeperAgain.token())
+		// What it sends again is answered from memory.
+		again.put(1, 6)
+		awaitStats(t, after, func(s transport.Stats) bool { return s.Replayed == 1 })
+		again.awaitTick(after.tick())
 
-		// What the one sends again runs, and what the other sends again is answered from memory.
-		oldAgain.put(clockNumber, 5)
-		keeperAgain.put(1, 6)
-		awaitStats(t, after, func(s transport.Stats) bool { return s.Admitted == 1 && s.Replayed == 1 })
-
-		ran := after.tick()
-		oldAgain.awaitTick(ran)
-		keeperAgain.awaitTick(ran)
-
-		requireReply(t, oldAgain, clockNumber, codeOK)
-		requireReply(t, keeperAgain, 1, codeOK)
-		assert.Equal(t, []uint32{1, 0}, after.runs(5, 6))
+		requireReply(t, again, 1, codeOK)
+		assert.Equal(t, []uint32{0}, after.runs(6))
 	}
 }
 
@@ -923,8 +809,7 @@ func TestSequenceSpacesAreReservedInBlocks(t *testing.T) {
 	require.Len(t, tokens, 3, "every space has a token of its own")
 
 	// Alice's space is still hers.
-	keeper := h.keeper()
-	back := h.open("alice", keeper).join()
+	back := h.open("alice", h.fresh()).join()
 	assert.NotContains(t, tokens, string(back.token()))
 
 	// The block is used up and the host cannot reserve another.

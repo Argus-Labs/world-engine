@@ -18,7 +18,6 @@ const (
 	messageRateLimited = "transport: rate limit exceeded"
 	messageExpired     = "transport: the sequence number is older than the shard remembers"
 	messageNoSeq       = "transport: a command needs a sequence number from 1 to 4294967295"
-	messageNoPlainSeq  = "transport: a command needs a sequence number from 1 to 9223372036854775807"
 	messageUnknown     = "transport: the shard has no command with this type ID"
 	messageMalformed   = "transport: the payload does not decode"
 )
@@ -218,9 +217,6 @@ type sender struct {
 	// of the identity the tick loop has seen open, or, in a memory that a recovery has rebuilt,
 	// the one of the last command of the identity that ran. Zero until there is one.
 	space uint32
-	// plain is set while the space is one of a client from before the reconnect token: its
-	// numbers are handed to the shard as the client sent them, and nothing of it is stored.
-	plain bool
 	// ring holds the most recent sequence numbers, each at index seq modulo its length.
 	ring []answer
 	// high is the highest sequence number taken.
@@ -230,16 +226,6 @@ type sender struct {
 	refilled uint64
 	// idle is the poll at which the identity's last session ended, or zero while it has one.
 	idle uint64
-}
-
-// number returns the number a command of the sender is handed to the shard under: the client's
-// own with its sequence space above it, or the client's own alone in a space that is plain.
-func (st *sender) number(seq uint64) uint64 {
-	if st.plain {
-		return seq
-	}
-
-	return seal(st.space, seq)
 }
 
 // spend takes one command out of the sender's budget, which regains refill per poll up to burst.
@@ -369,7 +355,7 @@ func (t *tickSide) attach(sess *session) {
 	// registered them, so what it remembers is always of the space the handlers last named.
 	st := t.sender(sess.identity)
 	if st.space != sess.space {
-		t.restart(st, sess.space, sess.plain)
+		t.restart(st, sess.space)
 	}
 
 	// A session that ended before the tick loop saw it never existed, as far as the shard goes.
@@ -484,10 +470,10 @@ func (t *tickSide) sender(id cardinal.Identity) *sender {
 // one's sessions: its numbers are forgotten, and its commands that still wait for a tick are
 // dropped, since their replies would come out under numbers the new instance uses for its own.
 // The instance that sent them learns from its next ServerHello that their outcome is lost.
-func (t *tickSide) restart(st *sender, space uint32, plain bool) {
+func (t *tickSide) restart(st *sender, space uint32) {
 	if st.space == 0 {
 		// The first space the tick loop sees for this identity: there is nothing to forget.
-		st.space, st.plain = space, plain
+		st.space = space
 
 		return
 	}
@@ -495,7 +481,7 @@ func (t *tickSide) restart(st *sender, space uint32, plain bool) {
 	t.srv.stats.restarted.Add(1)
 
 	clear(st.ring)
-	st.high, st.space, st.plain = 0, space, plain
+	st.high, st.space = 0, space
 
 	kept := t.staged[:0]
 
@@ -534,20 +520,14 @@ func (t *tickSide) admit(a *arrival) {
 	}
 
 	// A number that cannot be counted: zero is no number, and one above MaxSeq does not fit beside
-	// its sequence space in the number the shard, and with it the journal, is handed. A client
-	// from before the token is handed on as it counts, and only a number that would read as a
-	// sealed one is none. Nothing is remembered of any of them.
-	limit, message := uint64(MaxSeq), messageNoSeq
-	if st.plain {
-		limit, message = sealedBit-1, messageNoPlainSeq
-	}
-
-	if a.seq == 0 || a.seq > limit {
+	// its sequence space in the number the shard, and with it the journal, is handed. Nothing is
+	// remembered of either.
+	if a.seq == 0 || a.seq > MaxSeq {
 		a.sess.pending.Add(-1)
 		stats.malformed.Add(1)
 
 		if live := t.live[st.identity]; live != nil {
-			t.send(live, a.seq, cardinalv2.ReplyCode_REPLY_CODE_MALFORMED, message)
+			t.send(live, a.seq, cardinalv2.ReplyCode_REPLY_CODE_MALFORMED, messageNoSeq)
 		}
 
 		return
@@ -614,7 +594,7 @@ func (t *tickSide) stage(a *arrival, st *sender) (cardinalv2.ReplyCode, string) 
 	}
 
 	t.staged = append(t.staged, stagedInput{
-		input: cardinal.Input{Sender: st.identity, Seq: st.number(a.seq), Body: body.boxed},
+		input: cardinal.Input{Sender: st.identity, Seq: seal(st.space, a.seq), Body: body.boxed},
 		from:  st, space: st.space, sess: a.sess, body: body, typ: typ,
 	})
 
@@ -747,8 +727,7 @@ func (t *tickSide) sweep() {
 //
 // A command's Seq is not its client's number alone: above it is the sequence space the number is
 // counted in, which is how a journal that logs the input keeps the space with it. See Memory.
-// Committed puts the client's number back in the reply. The commands of a client from before the
-// token are handed on under the client's number as it stands.
+// Committed puts the client's number back in the reply.
 func (s *Server) Inputs(dst []cardinal.Input) []cardinal.Input {
 	t := &s.tick
 

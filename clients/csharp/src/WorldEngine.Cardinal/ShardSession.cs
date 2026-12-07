@@ -99,12 +99,11 @@ namespace WorldEngine.Cardinal
     /// </para>
     /// <para>
     /// A new stream epoch is a shard that started again. The session drops its state, whatever the
-    /// token, and the baseline that follows is the state the shard's journal kept. The session's
-    /// hello says that it keeps its sequence numbers and its waiting commands across such a
-    /// restart. When the shard's hello then shows the token the session held, the journal kept the
-    /// session's numbers too: the waiting commands go again as above, and the numbers go on. With
-    /// any other token, or none, the waiting commands fail
-    /// (<see cref="ResultCode.StreamEpochChanged"/>) and the numbers start at 1 again.
+    /// token, and the baseline that follows is the state the shard's journal kept. When the
+    /// shard's hello shows the token the session held, the journal kept the session's numbers too:
+    /// the waiting commands go again as above, and the numbers go on. With any other token, or
+    /// none, the waiting commands fail (<see cref="ResultCode.StreamEpochChanged"/>) and the
+    /// numbers start at 1 again.
     /// </para>
     /// </remarks>
     public sealed class ShardSession : IDisposable
@@ -299,8 +298,7 @@ namespace WorldEngine.Cardinal
         /// <summary>
         /// Starts a stream on the transport: sends the client's hello, with the stream epoch and
         /// the reconnect token the session last saw. A session that has seen none sends the token
-        /// field with no bytes in it, which asks the shard for a sequence space of its own. The
-        /// hello also says that the session keeps its sequence space across a restart of the shard.
+        /// field with no bytes in it, which asks the shard for a sequence space of its own.
         /// Any earlier transport is closed. Commands still waiting stay waiting until the shard's
         /// hello says whether it still knows their numbers.
         /// </summary>
@@ -335,13 +333,8 @@ namespace WorldEngine.Cardinal
                 writer.AppendBytes(2, Schema.SchemaHash);
                 writer.AppendUInt64(3, _haveStreamEpoch ? StreamEpoch : 0);
 
-                // The token field is always there, empty or not: a hello without it is one of a
-                // client from before the token, which the shard serves another way.
+                // The token the session holds, or the field with no bytes in it.
                 writer.PutBytes(4, _token);
-
-                // keeps_sequence_space: the session holds on to its count and to its waiting
-                // commands across a restart of the shard, and ApplyHello does what that promises.
-                writer.PutBool(5, true);
                 writer.EndMessage(hello);
                 transport.Send(writer.Written);
             }
@@ -829,9 +822,8 @@ namespace WorldEngine.Cardinal
             bool sameToken = held && token.SequenceEqual(_token);
 
             // The shard goes on in the sequence space the session was in: under the stream epoch
-            // the session held, or under another one when the token has bytes in it, because this
-            // session's hello said that it keeps its space. A token with no bytes names no space
-            // that outlives a process.
+            // the session held, or under another one when the token has bytes in it. A token with
+            // no bytes names no space that outlives a process.
             bool spaceKept = sameToken && (sameEpoch || _token.Length != 0);
             StreamEpoch = streamEpoch;
             _haveStreamEpoch = true;

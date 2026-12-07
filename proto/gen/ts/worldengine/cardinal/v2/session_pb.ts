@@ -70,8 +70,8 @@ export type SendRequest = Message<"worldengine.cardinal.v2.SendRequest"> & {
    * open session is found by its identity alone, so a client that was replaced by another
    * instance of its identity would otherwise put its commands, with its numbers, in that
    * instance's session. With the token the shard refuses them instead, with "failed
-   * precondition", when the caller's open session counts in another sequence space. A client
-   * from before the token leaves it empty and is served as before.
+   * precondition", when the caller's open session counts in another sequence space. A request
+   * that leaves it empty is taken for the caller's open session, whichever space that counts in.
    *
    * @generated from field: bytes reconnect_token = 2;
    */

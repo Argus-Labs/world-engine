@@ -65,8 +65,14 @@ func (v *v2Tools) state(args GetStateInput) GetStateOutput {
 func (v *v2Tools) send(command, payload string) SendCommandOutput {
 	v.t.Helper()
 
+	return v.sendAs("tester", command, payload)
+}
+
+func (v *v2Tools) sendAs(player, command, payload string) SendCommandOutput {
+	v.t.Helper()
+
 	out, err := v.s.sendCommandHandler(v.t.Context(), mcp.CallToolRequest{}, SendCommandInput{
-		ShardID: "game", ShardURL: v.shard.URL, CommandName: command, Payload: payload, PlayerID: "tester",
+		ShardID: "game", ShardURL: v.shard.URL, CommandName: command, Payload: payload, PlayerID: player,
 	})
 	require.NoError(v.t, err)
 	assert.Equal(v.t, "v2", out.Protocol)
@@ -245,6 +251,35 @@ func TestV2ShardThroughTheTools(t *testing.T) {
 	assert.Contains(t, nicknamesOf(t, fresh.Entities), "default-5")
 
 	v.control(debugOpResume, 0)
+}
+
+// TestV2QueuedCommandsOfAPlayerAllRun: on a paused shard, two send_command calls of one player
+// are both queued, and one step runs both. Each call opens a session of its own, which goes on in
+// the sequence space of the player's session before, so the command that waits there stays. The
+// command of another player, in a space of its own, waits beside them.
+func TestV2QueuedCommandsOfAPlayerAllRun(t *testing.T) {
+	t.Parallel()
+
+	v := newV2Tools(t, shardtest.Options{})
+	paused := v.control(debugOpPause, 0)
+
+	for _, sent := range []struct{ player, nickname string }{
+		{"tester", "ada"}, {"tester", "grace"}, {"other", "linus"},
+	} {
+		queued := v.sendAs(sent.player, "CreatePlayer", fmt.Sprintf(`{"Nickname": %q}`, sent.nickname))
+		assert.Equal(t, "queued", queued.Reply, sent.nickname)
+		assert.Equal(t, paused.TickHeight, queued.TickHeight)
+		assert.Contains(t, queued.Message, "is queued and runs in its next tick")
+	}
+
+	created := GetStateInput{Where: `game.PlayerTag.Nickname in ["ada", "grace", "linus"]`}
+	assert.Zero(t, v.state(created).Matched, "no tick has run")
+
+	stepped := v.control(debugOpStep, 0)
+	assert.Equal(t, paused.TickHeight+1, stepped.TickHeight)
+
+	ran := v.state(created)
+	assert.ElementsMatch(t, []string{"ada", "grace", "linus"}, nicknamesOf(t, ran.Entities))
 }
 
 // TestV2GetStateFilters: find, match, where and max_entities on a shard of the new runtime.

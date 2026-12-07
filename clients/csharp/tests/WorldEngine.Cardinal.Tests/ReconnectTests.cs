@@ -40,16 +40,10 @@ namespace WorldEngine.Cardinal.Tests
             var shard = new FakeShard();
             shard.Connect();
 
-            // A session that has just started has none, and says so with the field, empty: a hello
-            // without the field is that of a client from before the token.
+            // A session that has just started has none, and names none.
             Frame.ClientHello first = shard.ClientHello();
-            Assert.That(first.HasReconnectToken, Is.True);
             Assert.That(first.ReconnectToken.IsEmpty, Is.True);
             Assert.That(shard.Session.ReconnectToken.IsEmpty, Is.True);
-
-            // Every hello says that the session keeps its sequence space across a restart of the
-            // shard: the first one too, which has no space yet.
-            Assert.That(first.KeepsSequenceSpace, Is.True);
 
             shard.Hello(streamEpoch: 7, token: "space-1");
             Assert.That(shard.Session.ReconnectToken.ToArray(), Is.EqualTo("space-1"u8.ToArray()));
@@ -59,7 +53,6 @@ namespace WorldEngine.Cardinal.Tests
             Frame.ClientHello second = shard.ClientHello();
             Assert.That(second.StreamEpoch, Is.EqualTo(7ul));
             Assert.That(second.ReconnectToken.ToStringUtf8(), Is.EqualTo("space-1"));
-            Assert.That(second.KeepsSequenceSpace, Is.True);
 
             // The token is opaque: the session holds and sends back whatever the shard named,
             // of any length.
@@ -113,7 +106,6 @@ namespace WorldEngine.Cardinal.Tests
             Frame.ClientHello hello = shard.ClientHello();
             Assert.That(hello.StreamEpoch, Is.EqualTo(1ul));
             Assert.That(hello.ReconnectToken.ToStringUtf8(), Is.EqualTo("space-1"));
-            Assert.That(hello.KeepsSequenceSpace, Is.True);
             Assert.That(shard.Transport.Sent, Has.Count.EqualTo(1), "nothing goes again before the shard's hello");
             order.Clear();
 

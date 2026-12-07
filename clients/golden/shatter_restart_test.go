@@ -33,8 +33,7 @@ func shatterRestart(t *testing.T) *golden.Script {
 		)
 	}
 
-	s.Comment("A client that has just started. Its hello says that it keeps its sequence space across a")
-	s.Comment("restart of the shard, as every hello of a client of today does. One command is answered.")
+	s.Comment("A client that has just started. One command is answered.")
 	s.Connect()
 	s.Recv(f.helloIn(41, 20, "space-A"))
 	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 5, Tables: cast(50)}))

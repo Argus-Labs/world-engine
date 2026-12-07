@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"connectrpc.com/connect"
 	"github.com/expr-lang/expr"
@@ -78,7 +79,7 @@ func (w *worlds) dialV2(ctx context.Context, args debugTargetArgs, protocol stri
 		}
 	}
 
-	client := shardv2.New(target.shardURL)
+	client := w.shards.client(target.shardURL)
 
 	desc, err := client.Describe(ctx)
 	if err != nil {
@@ -91,6 +92,36 @@ func (w *worlds) dialV2(ctx context.Context, args debugTargetArgs, protocol stri
 	}
 
 	return &v2Shard{client: client, desc: desc, target: target}, nil
+}
+
+// v2Clients holds one client per shard address. A client is one client instance of each identity
+// it sends commands for, and the shard counts the commands of all its sessions of an identity in
+// one sequence space only while the client remembers that space: a command that waits on a paused
+// shard stays queued when the same player sends the next one.
+type v2Clients struct {
+	mu    sync.Mutex
+	byURL map[string]*shardv2.Client // Guarded by mu.
+}
+
+// client returns the client of the shard at url.
+func (c *v2Clients) client(url string) *shardv2.Client {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	url = strings.TrimRight(url, "/")
+
+	if client, ok := c.byURL[url]; ok {
+		return client
+	}
+
+	if c.byURL == nil {
+		c.byURL = map[string]*shardv2.Client{}
+	}
+
+	client := shardv2.New(url)
+	c.byURL[url] = client
+
+	return client
 }
 
 // runningTarget resolves a shard of the running world, as the v1 path does.
@@ -506,8 +537,8 @@ func sendCommandV2(ctx context.Context, shard *v2Shard, args SendCommandInput) (
 			"refusing to send %s to %q: the token is only used for worlds on this machine", argusTokenEnv, url)
 	}
 
-	name, reply, err := shard.client.SendCommand(ctx, shard.desc, args.CommandName, []byte(args.Payload),
-		connect.WithInterceptors(&devAuthInterceptor{playerID: args.PlayerID, target: url}))
+	name, reply, err := shard.client.SendCommand(ctx, shard.desc, args.PlayerID, args.CommandName,
+		[]byte(args.Payload), connect.WithInterceptors(&devAuthInterceptor{playerID: args.PlayerID, target: url}))
 	if err != nil {
 		return SendCommandOutput{}, eris.Wrapf(authHint(err), "failed to send command %q to shard instance %q",
 			args.CommandName, shard.target.instanceName)

@@ -424,7 +424,8 @@ func (p *devProject) runShard(t *testing.T, dir string) (uint64, uint64) {
 
 	attack := fmt.Sprintf(`{"Target": %q, "Damage": 30}`, attacked)
 
-	_, reply, err := client.SendCommand(ctx, desc, "game.AttackPlayer", []byte(attack), shardv2.AsPlayer("dev-loop"))
+	_, reply, err := client.SendCommand(ctx, desc, "dev-loop", "game.AttackPlayer", []byte(attack),
+		shardv2.AsPlayer("dev-loop"))
 	require.NoError(t, err)
 	require.True(t, reply.OK(), "the attack was not taken: %s %s", reply.CodeName(), reply.Message)
 	require.Greater(t, reply.Tick, steppedTo)

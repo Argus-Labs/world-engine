@@ -378,7 +378,6 @@ func TestKillAndRestart(t *testing.T) {
 
 	for i := range crowd {
 		crowd[i] = newPlayer(t, i, one.url, catalog)
-		crowd[i].keeps = true
 		t.Cleanup(crowd[i].closeIdle)
 
 		l, err := crowd[i].open(nil)

@@ -5,12 +5,13 @@
 package shardv2
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect"
@@ -33,7 +34,8 @@ const playerIDHeader = "X-Player-Id"
 // ErrNoReply is returned when a session ends before the reply to a command sent on it.
 var ErrNoReply = errors.New("the session ended before the command's reply")
 
-// Client talks to one shard.
+// Client talks to one shard. To the shard's session service it is one client instance of each
+// identity it sends commands for: see Send.
 type Client struct {
 	// URL is the base URL of the shard's services.
 	URL string
@@ -43,6 +45,25 @@ type Client struct {
 
 	// streams carries the session streams, which no timeout may cut.
 	streams *http.Client
+
+	mu sync.Mutex
+	// identities is what the client remembers of each identity it sent commands for, by the key
+	// Send was given.
+	identities map[string]*identity // Guarded by mu.
+}
+
+// identity is what a client remembers of one identity's sequence space.
+type identity struct {
+	// turn is held by the Send of the identity in progress: an identity has one session at a
+	// time, and a newer session would replace the one that waits for its reply.
+	turn chan struct{}
+
+	// The rest belongs to the holder of turn. token and epoch are what the shard's hello said to
+	// the identity's last session, and next is the number of its next command in the sequence
+	// space the token names.
+	token []byte
+	epoch uint64
+	next  uint64
 }
 
 // New returns a client of the shard at url. Nothing is sent until a method is called.
@@ -50,9 +71,10 @@ func New(url string) *Client {
 	url = strings.TrimRight(url, "/")
 
 	return &Client{
-		URL:     url,
-		Debug:   cardinalv2connect.NewDebugServiceClient(&http.Client{Timeout: RPCTimeout}, url),
-		streams: &http.Client{},
+		URL:        url,
+		Debug:      cardinalv2connect.NewDebugServiceClient(&http.Client{Timeout: RPCTimeout}, url),
+		streams:    &http.Client{},
+		identities: map[string]*identity{},
 	}
 }
 
@@ -156,9 +178,9 @@ func (p playerID) WrapStreamingHandler(next connect.StreamingHandlerFunc) connec
 // SendCommand sends one command, given by name and as JSON, and returns the wire name of the
 // command and the shard's reply. name is the command's wire name ("game.CreatePlayer"), or its
 // bare name when only one module has such a command. The options carry the caller's
-// credentials: see AsPlayer.
+// credentials, and who names the identity they carry: see AsPlayer and Send.
 func (c *Client) SendCommand(
-	ctx context.Context, desc *Description, name string, payloadJSON []byte, opts ...connect.ClientOption,
+	ctx context.Context, desc *Description, who, name string, payloadJSON []byte, opts ...connect.ClientOption,
 ) (string, Reply, error) {
 	wireName, err := desc.Schema.Resolve(wire.KindCommand, name)
 	if err != nil {
@@ -173,7 +195,7 @@ func (c *Client) SendCommand(
 	// A registered type of the lock has an ID.
 	typ, _ := desc.Schema.Type(wireName)
 
-	reply, err := c.Send(ctx, desc, typ.ID, payload, opts...)
+	reply, err := c.Send(ctx, desc, who, typ.ID, payload, opts...)
 
 	return wireName, reply, err
 }
@@ -181,15 +203,35 @@ func (c *Client) SendCommand(
 // Send sends one encoded command on a session of its own and returns the shard's reply, which
 // arrives in the frame of the tick that ran the command.
 //
+// who is the key the client knows the caller's identity by: the identity the options carry to
+// the shard (for AsPlayer(id), id), or "" for the one identity of a caller that names none. The
+// client is one client instance of each identity. Each session presents, in its hello, the
+// reconnect token the shard gave the identity's session before: while the shard holds that
+// sequence space, which outlives a restart of the shard when its journal kept the space, the
+// command is the space's next number. Otherwise the shard starts a new space, and the command is
+// its number 1. The sends of one identity take turns.
+//
 // A paused shard takes commands and runs no tick, so no reply comes: Send then returns a reply
-// that is Queued, and the command runs when the shard is stepped or resumed.
+// that is Queued, and the command runs in the shard's next tick, with the commands queued before
+// it. A shard that stops before it ticks again loses what it had queued.
 func (c *Client) Send(
-	ctx context.Context, desc *Description, typeID uint32, payload []byte, opts ...connect.ClientOption,
+	ctx context.Context, desc *Description, who string, typeID uint32, payload []byte, opts ...connect.ClientOption,
 ) (Reply, error) {
+	id := c.identity(who)
+
+	select {
+	case id.turn <- struct{}{}:
+	case <-ctx.Done():
+		return Reply{}, fmt.Errorf("wait for the identity's send before: %w", ctx.Err())
+	}
+
+	defer func() { <-id.turn }()
+
 	sessions := cardinalv2connect.NewSessionServiceClient(c.streams, c.URL, opts...)
 
 	sess, err := subscribe(ctx, sessions, &cardinalv2.ClientHello{
 		ProtocolEpoch: desc.GetProtocolEpoch(), SchemaHash: desc.GetSchemaHash(),
+		StreamEpoch: id.epoch, ReconnectToken: id.token,
 	})
 	if err != nil {
 		return Reply{}, err
@@ -197,17 +239,43 @@ func (c *Client) Send(
 
 	defer sess.close()
 
-	seq := nextSeq()
+	// The shard went on in the identity's sequence space when it told the session the token the
+	// hello presented; any other token names a space it has just started. The number is spent
+	// here, whatever becomes of the request. Neither limit of FRAME.md's numbering is in reach of
+	// a debug tool: 128 commands of the identity queued at once, or the last number.
+	seq := uint64(1)
+	if len(id.token) != 0 && bytes.Equal(sess.token, id.token) {
+		seq = id.next
+	}
+
+	id.token, id.epoch, id.next = sess.token, sess.epoch, seq+1
 
 	// Send returns once the shard has taken the command, which it does whether or not it ticks.
+	// The request names the session's sequence space: should another session of the identity have
+	// opened since, the shard refuses the command instead of counting it in that session's space.
 	_, err = sessions.Send(ctx, connect.NewRequest(&cardinalv2.SendRequest{
-		Commands: []*cardinalv2.Command{{Seq: seq, TypeId: typeID, Payload: payload}},
+		Commands:       []*cardinalv2.Command{{Seq: seq, TypeId: typeID, Payload: payload}},
+		ReconnectToken: sess.token,
 	}))
 	if err != nil {
 		return Reply{}, fmt.Errorf("send the command: %w", err)
 	}
 
 	return c.await(ctx, sess, seq)
+}
+
+// identity returns what the client remembers of the identity the key names.
+func (c *Client) identity(who string) *identity {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	id, ok := c.identities[who]
+	if !ok {
+		id = &identity{turn: make(chan struct{}, 1)}
+		c.identities[who] = id
+	}
+
+	return id
 }
 
 // session is one open session, read by a goroutine of its own, which is the only one to touch
@@ -219,6 +287,10 @@ type session struct {
 	messages chan *cardinalv2.ServerMessage
 	ended    chan struct{}
 	err      error
+	// token and epoch are the reconnect token and the stream epoch of the shard's hello: the
+	// token names the session's sequence space.
+	token []byte
+	epoch uint64
 }
 
 // subscribe opens a session and waits for the shard to accept it.
@@ -281,6 +353,8 @@ func (s *session) accepted() error {
 			return fmt.Errorf("the shard refused the session: %s", hello.GetMessage())
 		}
 
+		s.token, s.epoch = hello.GetReconnectToken(), hello.GetStreamEpoch()
+
 		return nil
 	case <-s.ended:
 		if s.err != nil {
@@ -327,24 +401,6 @@ func (c *Client) await(ctx context.Context, sess *session, seq uint64) (Reply, e
 			}
 
 			patience.Reset(replyPatience)
-		}
-	}
-}
-
-// lastSeq is the last sequence number this process used.
-var lastSeq atomic.Uint64 //nolint:gochecknoglobals // one sequence for the process, whatever the client
-
-// nextSeq returns a sequence number above every one this process used and, because it follows
-// the clock, above the ones an earlier process used for the same identity: a shard runs a
-// sequence number of an identity once, whichever session it comes on.
-func nextSeq() uint64 {
-	for {
-		last := lastSeq.Load()
-
-		next := max(last+1, uint64(time.Now().UnixNano()))
-
-		if lastSeq.CompareAndSwap(last, next) {
-			return next
 		}
 	}
 }

@@ -375,20 +375,11 @@ type ClientHello struct {
 	// The reconnect token from that ServerHello: it names the sequence space the client's command
 	// numbers are counted in. A client that holds none, because it has just started, sends the
 	// field with no bytes in it: the shard then starts a sequence space for it, so its numbers can
-	// begin at 1 whatever an earlier instance of the same identity sent.
-	//
-	// A client from before the token does not send the field at all. The shard serves it as it
-	// always did: its numbers go on in the sequence space its identity has.
+	// begin at 1 whatever an earlier instance of the same identity sent. A hello without the field
+	// is taken the same way: the field's presence means nothing.
 	ReconnectToken []byte `protobuf:"bytes,4,opt,name=reconnect_token,json=reconnectToken,proto3,oneof" json:"reconnect_token,omitempty"`
-	// Set by a client that keeps its unanswered commands and goes on counting when the ServerHello
-	// names another stream epoch than the one the client held and the reconnect token the client
-	// sent: the shard was restarted and has recovered what it remembered of the client's sequence
-	// space. A shard goes on in a sequence space across a restart only for a client that sets
-	// this. A client that leaves it unset is told another token after every restart, as it always
-	// was: it fails its unanswered commands and counts from 1 again.
-	KeepsSequenceSpace bool `protobuf:"varint,5,opt,name=keeps_sequence_space,json=keepsSequenceSpace,proto3" json:"keeps_sequence_space,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *ClientHello) Reset() {
@@ -447,13 +438,6 @@ func (x *ClientHello) GetReconnectToken() []byte {
 		return x.ReconnectToken
 	}
 	return nil
-}
-
-func (x *ClientHello) GetKeepsSequenceSpace() bool {
-	if x != nil {
-		return x.KeepsSequenceSpace
-	}
-	return false
 }
 
 // ServerHello answers ClientHello. A client treats any status other than OK, including one it
@@ -1151,14 +1135,13 @@ const file_worldengine_cardinal_v2_frame_proto_rawDesc = "" +
 	"\x05hello\x18\x01 \x01(\v2$.worldengine.cardinal.v2.ServerHelloH\x00R\x05hello\x12?\n" +
 	"\bbaseline\x18\x02 \x01(\v2!.worldengine.cardinal.v2.BaselineH\x00R\bbaseline\x128\n" +
 	"\x04tick\x18\x03 \x01(\v2\".worldengine.cardinal.v2.TickFrameH\x00R\x04tickB\x06\n" +
-	"\x04kind\"\xec\x01\n" +
+	"\x04kind\"\xba\x01\n" +
 	"\vClientHello\x12%\n" +
 	"\x0eprotocol_epoch\x18\x01 \x01(\rR\rprotocolEpoch\x12\x1f\n" +
 	"\vschema_hash\x18\x02 \x01(\fR\n" +
 	"schemaHash\x12!\n" +
 	"\fstream_epoch\x18\x03 \x01(\x04R\vstreamEpoch\x12,\n" +
-	"\x0freconnect_token\x18\x04 \x01(\fH\x00R\x0ereconnectToken\x88\x01\x01\x120\n" +
-	"\x14keeps_sequence_space\x18\x05 \x01(\bR\x12keepsSequenceSpaceB\x12\n" +
+	"\x0freconnect_token\x18\x04 \x01(\fH\x00R\x0ereconnectToken\x88\x01\x01B\x12\n" +
 	"\x10_reconnect_token\"\x9c\x02\n" +
 	"\vServerHello\x12%\n" +
 	"\x0eprotocol_epoch\x18\x01 \x01(\rR\rprotocolEpoch\x12\x1f\n" +
