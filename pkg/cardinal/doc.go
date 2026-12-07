@@ -43,6 +43,16 @@
 // command it was first built inside of is rejected, and whenever the host asks
 // ([Shard.InvalidateResources]); [Derived] says what that asks of an implementation.
 //
+// # Durable commands
+//
+// A command declared with [Durable] runs like any other: the mark is in no state, digest, snapshot
+// or cardinal.lock, and the core does nothing with it. It tells the host that serves the shard's
+// sessions to send the command's reply only once the tick that answered it is in the journal, so
+// that no client holds a reply to it that a crash can take back. The state and the events of that
+// tick are not held for it. The reply to any other command goes out with its tick's frame, and
+// can be of a tick a crash takes back. Mark a command durable when its sender must be able to
+// trust a reply it holds, such as a purchase; leave it unmarked when a fast reply matters more.
+//
 // # Other shards
 //
 // A message from another shard is a command like any other, declared with From(Shards): its

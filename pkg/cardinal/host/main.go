@@ -433,15 +433,18 @@ type scheduleJSON struct {
 }
 
 type systemJSON struct {
-	Name      string   `json:"name"`
-	Module    string   `json:"module"`
-	Stage     string   `json:"stage"`
-	Wave      int      `json:"wave"`
-	Reads     []string `json:"reads"`
-	Writes    []string `json:"writes"`
-	Sends     []string `json:"sends"`
-	Receives  []string `json:"receives"`
-	Commands  []string `json:"commands"`
+	Name     string   `json:"name"`
+	Module   string   `json:"module"`
+	Stage    string   `json:"stage"`
+	Wave     int      `json:"wave"`
+	Reads    []string `json:"reads"`
+	Writes   []string `json:"writes"`
+	Sends    []string `json:"sends"`
+	Receives []string `json:"receives"`
+	Commands []string `json:"commands"`
+	// Durable names the commands among Commands that the game declared durable
+	// (cardinal.Durable): their replies wait for the journal. Left out when there are none.
+	Durable   []string `json:"durable,omitempty"`
 	Emits     []string `json:"emits"`
 	Pushes    []string `json:"pushes"`
 	Drains    []string `json:"drains"`
@@ -473,8 +476,8 @@ func scheduleMode(args []string, stdout, stderr io.Writer, opts Options, mods []
 	out := scheduleJSON{
 		TickRate: opts.TickRate,
 		Stages:   make([]string, 0, len(opts.Stages)),
-		Init:     describeSystems(shard.InitSchedule()),
-		Systems:  describeSystems(shard.Schedule()),
+		Init:     describeSystems(shard.InitSchedule(), nil),
+		Systems:  describeSystems(shard.Schedule(), durableCommands(shard.Schema())),
 	}
 
 	for _, stage := range opts.Stages {
@@ -498,7 +501,20 @@ func scheduleMode(args []string, stdout, stderr io.Writer, opts Options, mods []
 	return nil
 }
 
-func describeSystems(systems []cardinal.ScheduledSystem) []systemJSON {
+// durableCommands returns the wire names of the commands the game declared durable.
+func durableCommands(schema []cardinal.SchemaEntry) map[string]bool {
+	out := map[string]bool{}
+
+	for i := range schema {
+		if schema[i].Kind == cardinal.KindCommand && schema[i].Durable {
+			out[schema[i].Name] = true
+		}
+	}
+
+	return out
+}
+
+func describeSystems(systems []cardinal.ScheduledSystem, durable map[string]bool) []systemJSON {
 	list := func(names []string) []string {
 		if names == nil {
 			return []string{}
@@ -515,6 +531,12 @@ func describeSystems(systems []cardinal.ScheduledSystem) []systemJSON {
 			Reads: list(sys.Reads), Writes: list(sys.Writes), Sends: list(sys.Sends), Receives: list(sys.Recvs),
 			Commands: list(sys.Commands), Emits: list(sys.Emits), Pushes: list(sys.Pushes), Drains: list(sys.Drains),
 			Posts: list(sys.Posts), Resources: list(sys.Resources), Entities: sys.Entities, Reset: sys.Reset,
+		}
+
+		for _, name := range sys.Commands {
+			if durable[name] {
+				out[i].Durable = append(out[i].Durable, name)
+			}
 		}
 	}
 
@@ -539,8 +561,8 @@ func printSchedule(stdout io.Writer, phase string, systems []systemJSON) {
 			names []string
 		}{
 			{"reads", sys.Reads}, {"writes", sys.Writes}, {"sends", sys.Sends}, {"receives", sys.Receives},
-			{"commands", sys.Commands}, {"emits", sys.Emits}, {"pushes", sys.Pushes}, {"drains", sys.Drains},
-			{"posts", sys.Posts}, {"resources", sys.Resources},
+			{"commands", sys.Commands}, {"durable", sys.Durable}, {"emits", sys.Emits}, {"pushes", sys.Pushes},
+			{"drains", sys.Drains}, {"posts", sys.Posts}, {"resources", sys.Resources},
 		} {
 			if len(access.names) > 0 {
 				fmt.Fprintf(stdout, " %s=%s", access.label, strings.Join(access.names, ","))

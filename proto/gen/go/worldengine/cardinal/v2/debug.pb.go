@@ -210,7 +210,10 @@ type DebugType struct {
 	// Set for a signal the host may inject.
 	External bool `protobuf:"varint,7,opt,name=external,proto3" json:"external,omitempty"`
 	// Set for a singleton, queue or outbox that survives a reset of the run.
-	PerShard      bool `protobuf:"varint,8,opt,name=per_shard,json=perShard,proto3" json:"per_shard,omitempty"`
+	PerShard bool `protobuf:"varint,8,opt,name=per_shard,json=perShard,proto3" json:"per_shard,omitempty"`
+	// Set for a command declared durable: its sender is answered only once the tick that answered
+	// it is in the journal.
+	Durable       bool `protobuf:"varint,9,opt,name=durable,proto3" json:"durable,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -297,6 +300,13 @@ func (x *DebugType) GetExternal() bool {
 func (x *DebugType) GetPerShard() bool {
 	if x != nil {
 		return x.PerShard
+	}
+	return false
+}
+
+func (x *DebugType) GetDurable() bool {
+	if x != nil {
+		return x.Durable
 	}
 	return false
 }
@@ -1523,7 +1533,7 @@ const file_worldengine_cardinal_v2_debug_proto_rawDesc = "" +
 	"\x06stages\x18\x06 \x03(\tR\x06stages\x12G\n" +
 	"\finit_systems\x18\a \x03(\v2$.worldengine.cardinal.v2.DebugSystemR\vinitSystems\x12>\n" +
 	"\asystems\x18\b \x03(\v2$.worldengine.cardinal.v2.DebugSystemR\asystems\x12!\n" +
-	"\fstream_epoch\x18\t \x01(\x04R\vstreamEpoch\"\xde\x01\n" +
+	"\fstream_epoch\x18\t \x01(\x04R\vstreamEpoch\"\xf8\x01\n" +
 	"\tDebugType\x12\x17\n" +
 	"\atype_id\x18\x01 \x01(\rR\x06typeId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
@@ -1535,7 +1545,8 @@ const file_worldengine_cardinal_v2_debug_proto_rawDesc = "" +
 	"sync_every\x18\x05 \x01(\rR\tsyncEvery\x12\x18\n" +
 	"\asenders\x18\x06 \x03(\tR\asenders\x12\x1a\n" +
 	"\bexternal\x18\a \x01(\bR\bexternal\x12\x1b\n" +
-	"\tper_shard\x18\b \x01(\bR\bperShard\"\xf7\x02\n" +
+	"\tper_shard\x18\b \x01(\bR\bperShard\x12\x18\n" +
+	"\adurable\x18\t \x01(\bR\adurable\"\xf7\x02\n" +
 	"\vDebugSystem\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
 	"\x06module\x18\x02 \x01(\tR\x06module\x12\x14\n" +

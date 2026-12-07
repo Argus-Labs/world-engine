@@ -63,6 +63,9 @@ type System struct {
 	Receives []string `json:"receives"`
 	Commands []string `json:"commands"`
 	Emits    []string `json:"emits"`
+	// Durable names the commands among Commands that the game declared durable: their replies
+	// wait for the shard's journal. A shard from before the mark leaves it out.
+	Durable []string `json:"durable,omitempty"`
 	// Pushes and Drains name its queues, Posts its outboxes, Resources the derived resources it
 	// holds.
 	Pushes    []string `json:"pushes"`
@@ -206,7 +209,7 @@ func also(sys *System) string {
 		label string
 		names []string
 	}{
-		{"receives", sys.Receives}, {"sends", sys.Sends}, {"commands", sys.Commands}, {"emits", sys.Emits},
+		{"receives", sys.Receives}, {"sends", sys.Sends}, {"commands", commands(sys)}, {"emits", sys.Emits},
 		{"pushes", sys.Pushes}, {"drains", sys.Drains}, {"posts", sys.Posts}, {"resources", sys.Resources},
 	} {
 		if len(access.names) > 0 {
@@ -223,6 +226,23 @@ func also(sys *System) string {
 	}
 
 	return dash(strings.Join(parts, "; "))
+}
+
+// commands names a system's commands, each durable one marked so.
+func commands(sys *System) []string {
+	out := make([]string, len(sys.Commands))
+
+	for i, name := range sys.Commands {
+		out[i] = name
+
+		for _, durable := range sys.Durable {
+			if durable == name {
+				out[i] = name + " (durable)"
+			}
+		}
+	}
+
+	return out
 }
 
 func names(list []string) string {

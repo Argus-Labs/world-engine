@@ -52,7 +52,7 @@ func stateParts() []cardinal.Part {
 func messageParts() []cardinal.Part {
 	return []cardinal.Part{
 		cardinal.Command[Move](),
-		cardinal.Command[Cast](),
+		cardinal.Command[Cast](cardinal.Durable()),
 		cardinal.Command[Swing](),
 		cardinal.Command[Trip](),
 

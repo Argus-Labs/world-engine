@@ -15,10 +15,12 @@ import (
 // TestCommandLatency measures, from where a client stands, how long a command waits for its
 // reply: the shard binary at Tier S with a file journal that syncs every batch, four clients over
 // the real transport, each sending a command at moments that have nothing to do with the shard's
-// ticks. A command waits for the next tick, which at twenty ticks a second is anything up to
-// fifty milliseconds, then for the tick, and then, on a shard that holds its frames until the
-// journal has the tick, for the journal: the tick's commit record goes to storage with the next
-// tick's record, so up to about another tick interval and a sync.
+// ticks. Each command is, as likely as not, a Move, which is not durable, or a Cast, which the
+// game declares durable. A command waits for the next tick, which at twenty ticks a second is
+// anything up to fifty milliseconds, and then for the tick. The reply to a Move goes out with the
+// tick's frame. The reply to a Cast waits, besides, for the journal: the tick's commit record goes
+// to storage with the next tick's record, so up to about another tick interval and a sync. The two
+// are measured apart, in the same run.
 //
 // It is a measurement and checks nothing but that every command was answered: it runs when
 // FULLSTACK_LATENCY_SECONDS says for how long. The journal is in the temporary directory, so run
@@ -75,7 +77,7 @@ func TestCommandLatency(t *testing.T) {
 
 	for _, p := range players {
 		p.mu.Lock()
-		p.took = nil
+		p.took, p.tookDurable = nil, nil
 		p.mu.Unlock()
 	}
 
@@ -90,7 +92,15 @@ func TestCommandLatency(t *testing.T) {
 			for time.Now().Before(end) {
 				time.Sleep(time.Duration(r.Int64N(int64(between))))
 
-				if p.room() {
+				if !p.room() {
+					continue
+				}
+
+				// A Cast at nothing in particular: whatever the game answers, the answer waits for the
+				// journal like any other a tick gives a durable command.
+				if r.IntN(2) == 0 {
+					p.send(streams[i], f.orders.cast(&arena.Cast{Slot: r.Uint32N(arena.CastSlots)}))
+				} else {
 					p.send(streams[i], f.orders.move(&arena.Move{X: r.Float64()*2 - 1, Y: r.Float64()*2 - 1}))
 				}
 			}
@@ -99,7 +109,7 @@ func TestCommandLatency(t *testing.T) {
 
 	wg.Wait()
 
-	var took []time.Duration
+	var took, tookDurable []time.Duration
 
 	for i, p := range players {
 		require.Eventually(t, func() bool { return p.unanswered() == 0 }, time.Minute, time.Millisecond,
@@ -108,6 +118,7 @@ func TestCommandLatency(t *testing.T) {
 
 		p.mu.Lock()
 		took = append(took, p.took...)
+		tookDurable = append(tookDurable, p.tookDurable...)
 		p.mu.Unlock()
 	}
 
@@ -115,20 +126,26 @@ func TestCommandLatency(t *testing.T) {
 
 	srv.stop()
 
-	slices.Sort(took)
-	require.NotEmpty(t, took)
+	for _, kind := range []struct {
+		name string
+		took []time.Duration
+	}{{"not durable (Move)", took}, {"durable (Cast)", tookDurable}} {
+		require.NotEmpty(t, kind.took, kind.name)
+		slices.Sort(kind.took)
 
-	at := func(q float64) time.Duration { return took[min(int(q*float64(len(took))), len(took)-1)] }
+		at := func(q float64) time.Duration { return kind.took[min(int(q*float64(len(kind.took))), len(kind.took)-1)] }
 
-	var sum time.Duration
-	for _, d := range took {
-		sum += d
+		var sum time.Duration
+		for _, d := range kind.took {
+			sum += d
+		}
+
+		t.Logf("%d Hz, %d s, %d commands %s from %d clients, the shard at tick %d; from a command being sent to its "+
+			"reply being applied: mean %.2f ms, p10 %.2f ms, p50 %.2f ms, p90 %.2f ms, p99 %.2f ms, max %.2f ms",
+			s.tickRate, seconds, len(kind.took), kind.name, clients, last,
+			ms(sum/time.Duration(len(kind.took))), ms(at(0.10)), ms(at(0.50)), ms(at(0.90)), ms(at(0.99)),
+			ms(kind.took[len(kind.took)-1]))
 	}
-
-	t.Logf("%d Hz, %d s, %d commands from %d clients, the shard at tick %d; from a command being sent to its reply "+
-		"being applied: mean %.2f ms, p10 %.2f ms, p50 %.2f ms, p90 %.2f ms, p99 %.2f ms, max %.2f ms",
-		s.tickRate, seconds, len(took), clients, last,
-		ms(sum/time.Duration(len(took))), ms(at(0.10)), ms(at(0.50)), ms(at(0.90)), ms(at(0.99)), ms(took[len(took)-1]))
 }
 
 // ms returns a duration in milliseconds.

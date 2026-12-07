@@ -29,7 +29,8 @@ message ClientMessage {
 // ServerMessage is one message from a shard to a client on a session stream.
 //
 // After an OK hello the server sends one baseline (as one or more Baseline messages), and then
-// tick frames in increasing tick order.
+// tick frames in increasing tick order. Between the frames it sends the replies to durable
+// commands, each batch once the tick that answered them is in the shard's journal.
 message ServerMessage {
   oneof kind {
     // The first message on every stream, sent exactly once.
@@ -40,6 +41,9 @@ message ServerMessage {
 
     // What changed for this session in one tick.
     TickFrame tick = 3;
+
+    // Replies that travel outside a tick frame: the replies to this session's durable commands.
+    ReplyBatch replies = 4;
   }
 }
 
@@ -181,7 +185,9 @@ message TickFrame {
   // Rows removed, grouped by table.
   repeated TableDeletes deletes = 5;
 
-  // The outcome of this session's commands that ran this tick.
+  // The outcome of this session's commands that ran this tick, and of the ones the shard refused
+  // without running them since the frame before. The reply to a command the game declared
+  // durable is not here: it travels in a ReplyBatch, once this tick is in the shard's journal.
   repeated Reply replies = 6;
 
   // Set when the tick committed a reset of the run. The deletes of this frame remove every row
@@ -248,7 +254,8 @@ message TableDeletes {
 enum ReplyCode {
   REPLY_CODE_UNSPECIFIED = 0;
 
-  // The command was accepted. Its effects are in this frame.
+  // The command was accepted. Its effects are in this frame; for a reply in a ReplyBatch, in the
+  // frame of Reply.tick, which the client was sent before the reply.
   REPLY_CODE_OK = 1;
 
   // The game rejected the command. Reply.message is the game's message for the player.
@@ -288,4 +295,18 @@ message Reply {
 
   // Text for the sender. Set for REJECTED; may be empty otherwise.
   string message = 3;
+
+  // The tick that answered the command, in a reply that travels in a ReplyBatch. Zero in a reply
+  // of a TickFrame, which is of the frame's tick or was given without one.
+  uint64 tick = 4;
+}
+
+// ReplyBatch carries replies outside a tick frame: the replies to the session's commands that the
+// game declared durable. A shard that keeps a journal sends the reply to such a command only once
+// the tick that answered it is in the journal, which is after that tick's frame and may be after
+// the frames of later ticks; it is in no TickFrame. A client completes the commands by seq, as it
+// does for the replies of a frame. A reply whose seq no command is waiting under is ignored.
+message ReplyBatch {
+  // The replies, in the order the shard answered the commands.
+  repeated Reply replies = 1;
 }

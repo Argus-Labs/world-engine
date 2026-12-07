@@ -21,7 +21,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file worldengine/cardinal/v2/frame.proto.
  */
 export const file_worldengine_cardinal_v2_frame: GenFile = /*@__PURE__*/
-  fileDesc("CiN3b3JsZGVuZ2luZS9jYXJkaW5hbC92Mi9mcmFtZS5wcm90bxIXd29ybGRlbmdpbmUuY2FyZGluYWwudjIigwEKDUNsaWVudE1lc3NhZ2USNQoFaGVsbG8YASABKAsyJC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5DbGllbnRIZWxsb0gAEjMKB2NvbW1hbmQYAiABKAsyIC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5Db21tYW5kSABCBgoEa2luZCK5AQoNU2VydmVyTWVzc2FnZRI1CgVoZWxsbxgBIAEoCzIkLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlNlcnZlckhlbGxvSAASNQoIYmFzZWxpbmUYAiABKAsyIS53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5CYXNlbGluZUgAEjIKBHRpY2sYAyABKAsyIi53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5UaWNrRnJhbWVIAEIGCgRraW5kIoIBCgtDbGllbnRIZWxsbxIWCg5wcm90b2NvbF9lcG9jaBgBIAEoDRITCgtzY2hlbWFfaGFzaBgCIAEoDBIUCgxzdHJlYW1fZXBvY2gYAyABKAQSHAoPcmVjb25uZWN0X3Rva2VuGAQgASgMSACIAQFCEgoQX3JlY29ubmVjdF90b2tlbiLJAQoLU2VydmVySGVsbG8SFgoOcHJvdG9jb2xfZXBvY2gYASABKA0SEwoLc2NoZW1hX2hhc2gYAiABKAwSFAoMc3RyZWFtX2Vwb2NoGAMgASgEEjQKBnN0YXR1cxgEIAEoDjIkLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLkhlbGxvU3RhdHVzEg8KB21lc3NhZ2UYBSABKAkSEQoJdGlja19yYXRlGAYgASgNEhcKD3JlY29ubmVjdF90b2tlbhgIIAEoDEoECAcQCCI4CgdDb21tYW5kEgsKA3NlcRgBIAEoBBIPCgd0eXBlX2lkGAIgASgNEg8KB3BheWxvYWQYAyABKAwimwEKCEJhc2VsaW5lEgwKBHRpY2sYASABKAQSNQoGdGFibGVzGAIgAygLMiUud29ybGRlbmdpbmUuY2FyZGluYWwudjIuVGFibGVVcHNlcnRzEjwKCnNpbmdsZXRvbnMYAyADKAsyKC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5TaW5nbGV0b25VcHNlcnQSDAoEbW9yZRgEIAEoCCK8AgoJVGlja0ZyYW1lEgwKBHRpY2sYASABKAQSNgoHdXBzZXJ0cxgCIAMoCzIlLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlRhYmxlVXBzZXJ0cxI8CgpzaW5nbGV0b25zGAMgAygLMigud29ybGRlbmdpbmUuY2FyZGluYWwudjIuU2luZ2xldG9uVXBzZXJ0EjMKBmV2ZW50cxgEIAMoCzIjLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLkV2ZW50QmF0Y2gSNgoHZGVsZXRlcxgFIAMoCzIlLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlRhYmxlRGVsZXRlcxIvCgdyZXBsaWVzGAYgAygLMh4ud29ybGRlbmdpbmUuY2FyZGluYWwudjIuUmVwbHkSDQoFcmVzZXQYByABKAgiUwoMVGFibGVVcHNlcnRzEg8KB3R5cGVfaWQYASABKA0SDwoHaW5kZXhlcxgCIAMoDRITCgtnZW5lcmF0aW9ucxgDIAMoDRIMCgRyb3dzGAQgAygMIjEKD1NpbmdsZXRvblVwc2VydBIPCgd0eXBlX2lkGAEgASgNEg0KBXZhbHVlGAIgASgMIi8KCkV2ZW50QmF0Y2gSDwoHdHlwZV9pZBgBIAEoDRIQCghwYXlsb2FkcxgCIAMoDCJFCgxUYWJsZURlbGV0ZXMSDwoHdHlwZV9pZBgBIAEoDRIPCgdpbmRleGVzGAIgAygNEhMKC2dlbmVyYXRpb25zGAMgAygNIlcKBVJlcGx5EgsKA3NlcRgBIAEoBBIwCgRjb2RlGAIgASgOMiIud29ybGRlbmdpbmUuY2FyZGluYWwudjIuUmVwbHlDb2RlEg8KB21lc3NhZ2UYAyABKAkqYgoLSGVsbG9TdGF0dXMSHAoYSEVMTE9fU1RBVFVTX1VOU1BFQ0lGSUVEEAASEwoPSEVMTE9fU1RBVFVTX09LEAESIAocSEVMTE9fU1RBVFVTX1VQREFURV9SRVFVSVJFRBACKoQCCglSZXBseUNvZGUSGgoWUkVQTFlfQ09ERV9VTlNQRUNJRklFRBAAEhEKDVJFUExZX0NPREVfT0sQARIXChNSRVBMWV9DT0RFX1JFSkVDVEVEEAISFwoTUkVQTFlfQ09ERV9JTlRFUk5BTBADEhgKFFJFUExZX0NPREVfVU5IQU5ETEVEEAQSGAoUUkVQTFlfQ09ERV9GT1JCSURERU4QBRIWChJSRVBMWV9DT0RFX1VOS05PV04QBhIYChRSRVBMWV9DT0RFX01BTEZPUk1FRBAHEhgKFFJFUExZX0NPREVfVEhST1RUTEVEEAgSFgoSUkVQTFlfQ09ERV9FWFBJUkVEEAlCdFpSZ2l0aHViLmNvbS9hcmd1cy1sYWJzL3dvcmxkLWVuZ2luZS9wcm90by9nZW4vZ28vd29ybGRlbmdpbmUvY2FyZGluYWwvdjI7Y2FyZGluYWx2MqoCHVdvcmxkRW5naW5lLlByb3RvLkNhcmRpbmFsLlYyYgZwcm90bzM");
+  fileDesc("CiN3b3JsZGVuZ2luZS9jYXJkaW5hbC92Mi9mcmFtZS5wcm90bxIXd29ybGRlbmdpbmUuY2FyZGluYWwudjIigwEKDUNsaWVudE1lc3NhZ2USNQoFaGVsbG8YASABKAsyJC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5DbGllbnRIZWxsb0gAEjMKB2NvbW1hbmQYAiABKAsyIC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5Db21tYW5kSABCBgoEa2luZCLxAQoNU2VydmVyTWVzc2FnZRI1CgVoZWxsbxgBIAEoCzIkLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlNlcnZlckhlbGxvSAASNQoIYmFzZWxpbmUYAiABKAsyIS53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5CYXNlbGluZUgAEjIKBHRpY2sYAyABKAsyIi53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5UaWNrRnJhbWVIABI2CgdyZXBsaWVzGAQgASgLMiMud29ybGRlbmdpbmUuY2FyZGluYWwudjIuUmVwbHlCYXRjaEgAQgYKBGtpbmQiggEKC0NsaWVudEhlbGxvEhYKDnByb3RvY29sX2Vwb2NoGAEgASgNEhMKC3NjaGVtYV9oYXNoGAIgASgMEhQKDHN0cmVhbV9lcG9jaBgDIAEoBBIcCg9yZWNvbm5lY3RfdG9rZW4YBCABKAxIAIgBAUISChBfcmVjb25uZWN0X3Rva2VuIskBCgtTZXJ2ZXJIZWxsbxIWCg5wcm90b2NvbF9lcG9jaBgBIAEoDRITCgtzY2hlbWFfaGFzaBgCIAEoDBIUCgxzdHJlYW1fZXBvY2gYAyABKAQSNAoGc3RhdHVzGAQgASgOMiQud29ybGRlbmdpbmUuY2FyZGluYWwudjIuSGVsbG9TdGF0dXMSDwoHbWVzc2FnZRgFIAEoCRIRCgl0aWNrX3JhdGUYBiABKA0SFwoPcmVjb25uZWN0X3Rva2VuGAggASgMSgQIBxAIIjgKB0NvbW1hbmQSCwoDc2VxGAEgASgEEg8KB3R5cGVfaWQYAiABKA0SDwoHcGF5bG9hZBgDIAEoDCKbAQoIQmFzZWxpbmUSDAoEdGljaxgBIAEoBBI1CgZ0YWJsZXMYAiADKAsyJS53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5UYWJsZVVwc2VydHMSPAoKc2luZ2xldG9ucxgDIAMoCzIoLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlNpbmdsZXRvblVwc2VydBIMCgRtb3JlGAQgASgIIrwCCglUaWNrRnJhbWUSDAoEdGljaxgBIAEoBBI2Cgd1cHNlcnRzGAIgAygLMiUud29ybGRlbmdpbmUuY2FyZGluYWwudjIuVGFibGVVcHNlcnRzEjwKCnNpbmdsZXRvbnMYAyADKAsyKC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5TaW5nbGV0b25VcHNlcnQSMwoGZXZlbnRzGAQgAygLMiMud29ybGRlbmdpbmUuY2FyZGluYWwudjIuRXZlbnRCYXRjaBI2CgdkZWxldGVzGAUgAygLMiUud29ybGRlbmdpbmUuY2FyZGluYWwudjIuVGFibGVEZWxldGVzEi8KB3JlcGxpZXMYBiADKAsyHi53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5SZXBseRINCgVyZXNldBgHIAEoCCJTCgxUYWJsZVVwc2VydHMSDwoHdHlwZV9pZBgBIAEoDRIPCgdpbmRleGVzGAIgAygNEhMKC2dlbmVyYXRpb25zGAMgAygNEgwKBHJvd3MYBCADKAwiMQoPU2luZ2xldG9uVXBzZXJ0Eg8KB3R5cGVfaWQYASABKA0SDQoFdmFsdWUYAiABKAwiLwoKRXZlbnRCYXRjaBIPCgd0eXBlX2lkGAEgASgNEhAKCHBheWxvYWRzGAIgAygMIkUKDFRhYmxlRGVsZXRlcxIPCgd0eXBlX2lkGAEgASgNEg8KB2luZGV4ZXMYAiADKA0SEwoLZ2VuZXJhdGlvbnMYAyADKA0iZQoFUmVwbHkSCwoDc2VxGAEgASgEEjAKBGNvZGUYAiABKA4yIi53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5SZXBseUNvZGUSDwoHbWVzc2FnZRgDIAEoCRIMCgR0aWNrGAQgASgEIj0KClJlcGx5QmF0Y2gSLwoHcmVwbGllcxgBIAMoCzIeLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlJlcGx5KmIKC0hlbGxvU3RhdHVzEhwKGEhFTExPX1NUQVRVU19VTlNQRUNJRklFRBAAEhMKD0hFTExPX1NUQVRVU19PSxABEiAKHEhFTExPX1NUQVRVU19VUERBVEVfUkVRVUlSRUQQAiqEAgoJUmVwbHlDb2RlEhoKFlJFUExZX0NPREVfVU5TUEVDSUZJRUQQABIRCg1SRVBMWV9DT0RFX09LEAESFwoTUkVQTFlfQ09ERV9SRUpFQ1RFRBACEhcKE1JFUExZX0NPREVfSU5URVJOQUwQAxIYChRSRVBMWV9DT0RFX1VOSEFORExFRBAEEhgKFFJFUExZX0NPREVfRk9SQklEREVOEAUSFgoSUkVQTFlfQ09ERV9VTktOT1dOEAYSGAoUUkVQTFlfQ09ERV9NQUxGT1JNRUQQBxIYChRSRVBMWV9DT0RFX1RIUk9UVExFRBAIEhYKElJFUExZX0NPREVfRVhQSVJFRBAJQnRaUmdpdGh1Yi5jb20vYXJndXMtbGFicy93b3JsZC1lbmdpbmUvcHJvdG8vZ2VuL2dvL3dvcmxkZW5naW5lL2NhcmRpbmFsL3YyO2NhcmRpbmFsdjKqAh1Xb3JsZEVuZ2luZS5Qcm90by5DYXJkaW5hbC5WMmIGcHJvdG8z");
 
 /**
  * ClientMessage is one message from a client to a shard on a session stream.
@@ -62,7 +62,8 @@ export const ClientMessageSchema: GenMessage<ClientMessage> = /*@__PURE__*/
  * ServerMessage is one message from a shard to a client on a session stream.
  *
  * After an OK hello the server sends one baseline (as one or more Baseline messages), and then
- * tick frames in increasing tick order.
+ * tick frames in increasing tick order. Between the frames it sends the replies to durable
+ * commands, each batch once the tick that answered them is in the shard's journal.
  *
  * @generated from message worldengine.cardinal.v2.ServerMessage
  */
@@ -94,6 +95,14 @@ export type ServerMessage = Message<"worldengine.cardinal.v2.ServerMessage"> & {
      */
     value: TickFrame;
     case: "tick";
+  } | {
+    /**
+     * Replies that travel outside a tick frame: the replies to this session's durable commands.
+     *
+     * @generated from field: worldengine.cardinal.v2.ReplyBatch replies = 4;
+     */
+    value: ReplyBatch;
+    case: "replies";
   } | { case: undefined; value?: undefined };
 };
 
@@ -365,7 +374,9 @@ export type TickFrame = Message<"worldengine.cardinal.v2.TickFrame"> & {
   deletes: TableDeletes[];
 
   /**
-   * The outcome of this session's commands that ran this tick.
+   * The outcome of this session's commands that ran this tick, and of the ones the shard refused
+   * without running them since the frame before. The reply to a command the game declared
+   * durable is not here: it travels in a ReplyBatch, once this tick is in the shard's journal.
    *
    * @generated from field: repeated worldengine.cardinal.v2.Reply replies = 6;
    */
@@ -553,6 +564,14 @@ export type Reply = Message<"worldengine.cardinal.v2.Reply"> & {
    * @generated from field: string message = 3;
    */
   message: string;
+
+  /**
+   * The tick that answered the command, in a reply that travels in a ReplyBatch. Zero in a reply
+   * of a TickFrame, which is of the frame's tick or was given without one.
+   *
+   * @generated from field: uint64 tick = 4;
+   */
+  tick: bigint;
 };
 
 /**
@@ -561,6 +580,31 @@ export type Reply = Message<"worldengine.cardinal.v2.Reply"> & {
  */
 export const ReplySchema: GenMessage<Reply> = /*@__PURE__*/
   messageDesc(file_worldengine_cardinal_v2_frame, 11);
+
+/**
+ * ReplyBatch carries replies outside a tick frame: the replies to the session's commands that the
+ * game declared durable. A shard that keeps a journal sends the reply to such a command only once
+ * the tick that answered it is in the journal, which is after that tick's frame and may be after
+ * the frames of later ticks; it is in no TickFrame. A client completes the commands by seq, as it
+ * does for the replies of a frame. A reply whose seq no command is waiting under is ignored.
+ *
+ * @generated from message worldengine.cardinal.v2.ReplyBatch
+ */
+export type ReplyBatch = Message<"worldengine.cardinal.v2.ReplyBatch"> & {
+  /**
+   * The replies, in the order the shard answered the commands.
+   *
+   * @generated from field: repeated worldengine.cardinal.v2.Reply replies = 1;
+   */
+  replies: Reply[];
+};
+
+/**
+ * Describes the message worldengine.cardinal.v2.ReplyBatch.
+ * Use `create(ReplyBatchSchema)` to create a new message.
+ */
+export const ReplyBatchSchema: GenMessage<ReplyBatch> = /*@__PURE__*/
+  messageDesc(file_worldengine_cardinal_v2_frame, 12);
 
 /**
  * HelloStatus is the outcome of the handshake.
@@ -610,7 +654,8 @@ export enum ReplyCode {
   UNSPECIFIED = 0,
 
   /**
-   * The command was accepted. Its effects are in this frame.
+   * The command was accepted. Its effects are in this frame; for a reply in a ReplyBatch, in the
+   * frame of Reply.tick, which the client was sent before the reply.
    *
    * @generated from enum value: REPLY_CODE_OK = 1;
    */

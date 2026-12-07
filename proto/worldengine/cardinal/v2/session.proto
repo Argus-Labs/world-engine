@@ -27,7 +27,8 @@ option go_package = "github.com/argus-labs/world-engine/proto/gen/go/worldengine
 //
 // A client uses either Open alone, or Subscribe together with Send. Both give the same session:
 // the same handshake, the same baseline, one frame per tick, and each command's reply in the
-// frame of the tick that ran it.
+// frame of the tick that ran it, or, for a command the game declared durable, in a ReplyBatch
+// once that tick is in the shard's journal.
 service SessionService {
   // Open is a session as one bidirectional stream. The client sends a ClientHello and then its
   // commands; the server sends a ServerHello, a baseline and then one tick frame per tick.

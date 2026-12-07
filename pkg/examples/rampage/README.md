@@ -63,7 +63,8 @@ go test ./pkg/examples/rampage/fullstack/ -run TestFullStack -v
   middle of such a run (`FULLSTACK_KILLS` for more), each kill aimed at one point of its work
   (records written and not synced, synced and nobody told, a snapshot half written, a tick that
   aborted), and started again on the same journal; no command may run twice, and no client may
-  hold a reply or state of a tick the journal lost
+  hold a reply to a durable command (`Cast`) of a tick the journal lost. State of lost ticks and
+  the acknowledgements of other commands lost with them are counted
   (`TestAnAbortTheKillCutOff` makes, in process, the rare state a kill can leave: a last
   tick that aborted with no marker in the log to say so). `TestReplayMatrix`: one journal replayed by the binary that wrote it, a `GOAMD64=v3` build and
   an arm64 build under qemu. `TestRecordedSession`: the corpus file of one real session, which

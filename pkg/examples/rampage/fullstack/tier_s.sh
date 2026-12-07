@@ -15,10 +15,12 @@
 #           the 99th percentile of the whole boundary.
 #
 # The boundary (host-ns, boundary-*) is the tick loop's work on a tick, from taking what the
-# sessions received to its frames being held. Two things are beside it: release-*, the loop's work
-# when the journal has made ticks durable, and held-*, how long a tick's frames waited for the
-# journal, which is up to about a tick interval and a sync: a tick's commit record goes to storage
-# with the next tick's record. A revision from before the frames were held has neither.
+# sessions received to its frames being queued. Two things are beside it: release-*, the loop's
+# work when the journal has made ticks durable, and held-*, how long the replies to durable
+# commands (the arena's Cast) waited for the journal, which is up to about a tick interval and a
+# sync: a tick's commit record goes to storage with the next tick's record. The gate world has no
+# sessions and so no held-*. A revision from before anything was held has neither; one from before
+# only durable replies were held measured, as held-*, how long a tick's frames waited.
 #
 # Every line has the load average of the moment before it beside it: a number taken under load is
 # not a number.

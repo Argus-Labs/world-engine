@@ -13,7 +13,8 @@ namespace WorldEngine.Proto.Cardinal.V2 {
   ///
   /// A client uses either Open alone, or Subscribe together with Send. Both give the same session:
   /// the same handshake, the same baseline, one frame per tick, and each command's reply in the
-  /// frame of the tick that ran it.
+  /// frame of the tick that ran it, or, for a command the game declared durable, in a ReplyBatch
+  /// once that tick is in the shard's journal.
   /// </summary>
   public static partial class SessionService
   {

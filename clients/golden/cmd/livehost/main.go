@@ -11,8 +11,9 @@
 //	mirror <identity>                opens a session as the identity, which ends any other
 //	                                 session it has, applies it to a Go replica.Mirror up to the
 //	                                 end of the baseline and closes it: mirror tick=<n> state=<json>
-//	attack <identity> <entity> <n>   sends one Attack as the identity and waits for its reply:
-//	                                 attacked code=<reply code> tick=<n>
+//	attack <identity> <entity> <n>   sends one Attack as the identity and waits for its reply, in
+//	                                 a frame or in a reply batch: attacked code=<reply code>
+//	                                 tick=<n>, the frame's tick or the one the batch names
 //	stats                            stats opened=<n> superseded=<n> admitted=<n> duplicate=<n>
 //	                                 replayed=<n> restarted=<n> orphaned=<n> stale=<n>
 //	stop                             stops the host cleanly: stopped
@@ -321,17 +322,28 @@ func (l *live) attack(ctx context.Context, out io.Writer, identity, target, amou
 		return fmt.Errorf("send the command: %w", err)
 	}
 
+	// The replies are read after every message, and not only when the mirror's tick has moved: the
+	// reply to a command the game declared durable comes in a batch of its own, outside the frames.
 	for {
 		if err = s.next(); err != nil {
 			return err
 		}
 
 		for _, reply := range s.mirror.Replies() {
-			if reply.Seq == 1 {
-				fmt.Fprintf(out, "attacked code=%d tick=%d\n", int32(reply.Code), uint64(s.mirror.Tick()))
-
-				return nil
+			if reply.Seq != 1 {
+				continue
 			}
+
+			// A reply of a frame is of the frame's tick. One of a batch names its tick itself: the
+			// mirror may hold a later tick by the time the shard's journal has the one that answered.
+			tick := s.mirror.Tick()
+			if reply.Tick != 0 {
+				tick = reply.Tick
+			}
+
+			fmt.Fprintf(out, "attacked code=%d tick=%d\n", int32(reply.Code), uint64(tick))
+
+			return nil
 		}
 	}
 }
