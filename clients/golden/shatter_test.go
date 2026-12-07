@@ -34,6 +34,7 @@ func shatterScenarios() []scenario {
 		{name: "shatter-durable", build: shatterDurable},
 		{name: "shatter-durable-faults", build: shatterDurableFaults},
 		{name: "shatter-rollback", build: shatterRollback},
+		{name: "shatter-goodbye", build: shatterGoodbye},
 	}
 }
 

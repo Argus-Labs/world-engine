@@ -20,6 +20,7 @@ it belongs to the transport and is not defined here.
 | 4 | server | `TickFrame` (many) | Deltas, increasing `tick`. |
 | any time after 3 | server | `ReplyBatch` | Replies to the session's durable commands, outside the frames. See [Durable commands](#durable-commands). |
 | any time after 2 | client | `Command` | `seq` starts at 1 and counts up by 1. See [Commands](#commands). |
+| last, after 2 | server | `Goodbye` | The shard ends the session, and says why. Nothing follows it but the end of the stream. The client answers it by closing its sending half (see [The goodbye](#the-goodbye)). |
 
 - **Epoch rule.** A shard serves a client only when `protocol_epoch` is equal. `schema_hash` is
   opaque bytes, compared for equality only. Inside one epoch a lock only adds to what its
@@ -281,11 +282,11 @@ The new `ServerHello` decides what the client holds on to:
 - **A reply to a durable command** is sent again like any other, in a `ReplyBatch`: see
   [Durable commands](#durable-commands).
 - **A session replaced by a newer one.** An identity has one session. A newer session of the
-  same identity ends the older stream with the RPC status "aborted". A client whose stream ends
-  that way fails its waiting commands and **must not open a new stream by itself**: two instances
-  that both reconnected would replace each other for ever. It may connect again when its user
-  asks. What a client may do after any other end is in the table under
-  [How a stream ends](#how-a-stream-ends).
+  same identity ends the older stream with the RPC status "aborted", after a `Goodbye` whose
+  reason is `REPLACED` to a client that answers one. A client whose stream ends that way fails
+  its waiting commands and **must not open a new stream by itself**: two instances that both
+  reconnected would replace each other for ever. It may connect again when its user asks. What a
+  client may do after any other end is in the table under [How a stream ends](#how-a-stream-ends).
 - **A shard from before the token** sends none; no token on two streams running is the same
   sequence space.
 - **The unary fallback.** `SessionService.Send` carries commands for a session opened with
@@ -326,8 +327,10 @@ the journal has, under a new stream epoch.
 ## How a stream ends
 
 A stream ends with the status of the RPC that carried it, and the status says what the client
-may do next. A client that opens a new stream after an end that will only repeat itself keeps a
-player waiting for a session that never comes, and keeps the shard refusing it.
+may do next. A session the shard ends after it accepted it is told why before the status, in a
+`Goodbye` (see [The goodbye](#the-goodbye)), which then says it instead. A client that opens a
+new stream after an end that will only repeat itself keeps a player waiting for a session that
+never comes, and keeps the shard refusing it.
 
 | The stream ends with | Because | A new stream |
 |---|---|---|
@@ -352,6 +355,58 @@ player waiting for a session that never comes, and keeps the shard refusing it.
   exception: "failed precondition" from `Send` says that the caller has no session open, or one
   that counts in another sequence space. The session's stream is then ending or has ended, and
   its own status says what the client may do.
+
+### The goodbye
+
+The status is the last thing on a stream, and a client can lose it: over HTTP/2, a shard that
+ends a stream while the client is still sending ends it with `RST_STREAM(NO_ERROR)` behind the
+status, and answers what the client had on its way with `RST_STREAM(STREAM_CLOSED)`. A client
+whose HTTP stack reports that reset before the status it had already received (.NET's does, now
+and then) takes the end for a broken connection, and comes back by itself: a replaced session
+then replaces the session that replaced it, and a flooding one floods again. So a shard that ends
+an established session (after an accepted `ServerHello`) says why first, in a `Goodbye`, the last
+message of the stream:
+
+| Why the shard ends the session | `Goodbye.reason` | The status after it | A new stream | Its waiting commands |
+|---|---|---|---|---|
+| A newer session of the same identity replaced it. | `REPLACED` | "aborted" | Not by itself, only when the user asks. | Fail. |
+| More of its commands waited for a tick than the shard holds for one session. | `FLOODED` | "resource exhausted" | Not by itself. | Wait for the stream the application opens. |
+| The client did not read the stream fast enough. | `LAGGED` | "unavailable" | At once. | Wait for the next stream. |
+| The shard's journal fell behind, and the replies to the session's durable commands that waited for it could not be kept. | `STALLED` | "unavailable" | At once. | Wait for the next stream. |
+| The shard is stopping. | `STOPPING` | "unavailable" | At once. | Wait for the next stream. |
+| A reason the client does not know, or `UNSPECIFIED`. | any other | any | Not by itself. | Wait for the stream the application opens. |
+
+- **The goodbye is the verdict.** A client that has read a `Goodbye` has ended the stream, by the
+  goodbye's reason, whatever its transport reports afterwards: the status, a reset of the stream,
+  or nothing at all. It applies nothing that comes after the goodbye. The status after it says
+  the same, as the table shows.
+- **A client must answer a goodbye.** When it reads one it stops sending on the stream at once
+  and, on a stream it sends on (`Open`), closes its half of it, after the message it may be
+  writing. Commands it had not sent yet are dealt with as its waiting commands are, in the table
+  above. A client that does not close its half gets the status only when the shard's wait below
+  is over, and then the stream as the shard ends it: whatever the client still sends after that
+  meets a closed stream, and the reset that answers it can come ahead of the status again, as
+  described at the top of this section.
+- **The shard, once it has said goodbye,** sends nothing more, and ends nothing, until the client
+  has closed its half of the stream or a few seconds have passed (a shard option, five by
+  default; no longer than the shard's teardown grace, a second by default, when the session
+  ended with frames the shard had not yet written, since such a client may have stopped
+  reading). Until then everything the client sends arrives on a stream that is open, so no HTTP
+  stack has a reset to report ahead of the goodbye; then the shard ends the stream with the
+  status, and a stream whose two halves have ended is closed, not reset. The session itself is
+  over when the goodbye is sent: what arrives after it is read and dropped, never runs and is
+  never answered.
+- **A stream that is not waited for** is ended at once after its goodbye, with the status: one
+  the shard has no room to wait for (it waits for a bounded number of streams in all, and for
+  one per identity: a stream of an identity that comes to wait ends the one it had waiting); one
+  whose client sends more after the goodbye than the shard reads and drops (a megabyte, the
+  window an HTTP/2 stream starts with); and the streams that still wait when a stopping shard
+  runs out of time. Such a client may still read the goodbye first, but nothing promises it.
+- **`SessionService.Subscribe`** carries no client half to wait for: the shard says goodbye and
+  ends the stream at once. The goodbye is still the verdict for the client, and a `Send` that
+  fails because the session is over says less than the goodbye on its way does.
+- **The reason is not for parsing**, and neither is `Goodbye.message`: the reason says what the
+  client does, and the message is the shard's words for a log.
 
 ## Payload encoding
 
@@ -477,6 +532,17 @@ Ratified for callers the shard refuses, with no message changed:
   not when its headers have. Before, the refusal could reach a client as a reset of its stream
   (over HTTP/2, the client's hello met a stream the shard had already ended), which a client
   took for a broken connection and tried again.
+
+Additions for the end of a session the shard chooses:
+
+- `ServerMessage.goodbye` (member 5), the message `Goodbye` and the enum `GoodbyeReason`, with
+  the rules under [The goodbye](#the-goodbye). Before them, over HTTP/2, a .NET client could read
+  a replaced or flooding session's end as a broken connection, and came back. No client had
+  shipped when they were added, so none is kept working without them: every client is sent the
+  goodbye, and must answer it.
+- Each reason means what the status after it always meant, with one addition: a reason a client
+  does not know is an end after which it does not come back by itself, whatever the status says.
+  A client that reads both acts on the goodbye.
 
 One addition, made when the core gained a reset of the run: `TickFrame.reset` (field 7), which an
 older client skips. A frame built from a `ChangeSet` sets it from `ChangeSet.Reset`. Queues, which

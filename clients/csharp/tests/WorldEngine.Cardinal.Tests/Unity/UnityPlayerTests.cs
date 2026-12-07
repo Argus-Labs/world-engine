@@ -293,6 +293,86 @@ namespace WorldEngine.Cardinal.Tests.Unity
             Assert.That(host.Stats()["opened"], Is.EqualTo(0ul), "a caller with no name gets no session");
         }
 
+        // A session the shard ends while the player sends, once over each way the player can reach
+        // the shard: replaced by a newer session of its identity, and ended for flooding. The
+        // player is told why in the shard's goodbye, whatever its HTTP stack then makes of the
+        // stream, and may not come back by itself. On Open, YetAnotherHttpHandler must carry the
+        // half-close that answers the goodbye: the shard counts the stream as answered, not as one
+        // it waited out or that went away.
+        [TestCase("open", "replaced")]
+        [TestCase("subscribe", "replaced")]
+        [TestCase("open", "flooded")]
+        [TestCase("subscribe", "flooded")]
+        public void ThePlayerIsToldWhyTheShardEndedItsSession(string stream, string end)
+        {
+            string player = Player();
+            SynchronizationContext.SetSynchronizationContext(null);
+
+            using LiveHost host = end == "flooded" ? LiveHost.Start(50, "-max-pending", "16") : LiveHost.Start();
+            using var run = new Run(
+                player, _scratch, "ended-" + stream + "-" + end, "-cardinalHost", host.Address, "-cardinalPlayer", "unity",
+                "-cardinalStream", stream, "-cardinalEnd", end);
+
+            LiveClient? newer = null;
+            try
+            {
+                if (end == "replaced")
+                {
+                    // Once the player sends, another instance of the same player opens a session.
+                    var clock = Stopwatch.StartNew();
+                    while (!run.HasExited && !run.Lines("SAMPLE").Contains("SAMPLE sending") && clock.Elapsed < Patience)
+                    {
+                        Thread.Sleep(10);
+                    }
+
+                    Assert.That(run.Lines("SAMPLE"), Does.Contain("SAMPLE sending"), "the player never sent\n" + run.Everything());
+                    newer = new LiveClient(Carrier.Http2Open, "unity");
+                    newer.GoLive(host.Address);
+                }
+
+                int code = run.Wait();
+                List<string> lines = run.Lines("SAMPLE");
+                foreach (string line in lines)
+                {
+                    TestContext.Progress.WriteLine("unity player: " + (line.Length > 300 ? line.Substring(0, 300) + "..." : line));
+                }
+
+                Assert.That(code, Is.EqualTo(0), "the player's exit code\n" + string.Join("\n", lines) + "\n" + run.Everything());
+
+                string ended = lines.Single(line => line.StartsWith("SAMPLE ended ", StringComparison.Ordinal));
+                string transport = lines.Single(line => line.StartsWith("SAMPLE transport ", StringComparison.Ordinal));
+                if (end == "replaced")
+                {
+                    Assert.That(ended, Does.StartWith("SAMPLE ended status=Superseded end=Superseded goodbye=Replaced mayReconnect=False "));
+                    Assert.That(ended, Does.EndWith(" waiting=0"), "every command that waited failed");
+                    Assert.That(transport, Does.StartWith("SAMPLE transport closed=True end=Superseded "));
+
+                    // The newer session was not disturbed, and the player did not come back.
+                    newer!.Session.Poll();
+                    Assert.That(newer.Session.Status, Is.EqualTo(SessionStatus.Live));
+                    Assert.That(newer.Await(newer.Shard.Combat.Attack(new Entity(999, 1), 1)).Code, Is.EqualTo(ResultCode.Rejected));
+                }
+                else
+                {
+                    Assert.That(ended, Does.StartWith("SAMPLE ended status=Disconnected end=Failed goodbye=Flooded mayReconnect=False "));
+                    Assert.That(transport, Does.StartWith("SAMPLE transport closed=True end=Failed "));
+                }
+
+                InOrder(lines, run, "SAMPLE status Live", "SAMPLE sending", "SAMPLE goodbye ", "SAMPLE status ", "SAMPLE ended ");
+
+                Dictionary<string, ulong> stats = host.Stats();
+                string goodbyes = string.Join(" ", stats.Select(pair => pair.Key + "=" + pair.Value));
+                Assert.That(stats["opened"], Is.EqualTo(end == "replaced" ? 2ul : 1ul), goodbyes);
+                Assert.That(stats["said"], Is.EqualTo(1ul), goodbyes);
+                Assert.That(stats["answered"], Is.EqualTo(stream == "open" ? 1ul : 0ul), "on Open the player closes its half of the stream: " + goodbyes);
+                Assert.That(stats["gone"] + stats["unanswered"] + stats["cut"] + stats["unwritten"], Is.EqualTo(0ul), goodbyes);
+            }
+            finally
+            {
+                newer?.Dispose();
+            }
+        }
+
         [Test]
         public void ThePlayerAppliesTheRecordedFramesAndReportsWhatTheyAllocate()
         {

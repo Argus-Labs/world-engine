@@ -341,6 +341,9 @@
 //	cardinal.inputs.rejected      {input}  commands not handed to a tick, by cardinal.input.reason
 //	cardinal.sessions             {session} open sessions
 //	cardinal.sessions.dropped     {session} sessions the shard ended, by cardinal.session.reason
+//	cardinal.sessions.goodbyes    {session} sessions the shard ended with a goodbye, and the
+//	                                       streams it waited for after one, by
+//	                                       cardinal.goodbye.outcome (below)
 //	cardinal.session.frame.size   By       each frame built for a session
 //	cardinal.tick.frame.size      By       all the frames of a tick together
 //	cardinal.replies.held.duration s       each batch of replies to durable commands, from the
@@ -371,6 +374,12 @@
 // The reasons a session is dropped for are superseded, lagged, flooded and stalled: the last is a
 // session whose replies to durable commands waited for the journal until CARDINAL_HELD_BYTES was
 // reached.
+//
+// The outcomes of cardinal.sessions.goodbyes: said, a goodbye the shard sent or meant to send as
+// the last message of a session it ended; then, for each stream it waited for after one, answered
+// (the client closed its half), gone (the client reset or lost the stream), unanswered (the wait
+// ran out), cut (it was not waited for to the end) or unwritten (the goodbye could not be
+// written), as [transport.GoodbyeStats] counts them.
 //
 // Each tick is a span, cardinal.tick, with a child span per system named after the system, one
 // for the commit, cardinal.commit, and one for the frames, cardinal.events.dispatch.

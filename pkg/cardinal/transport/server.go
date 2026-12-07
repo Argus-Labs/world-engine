@@ -139,6 +139,16 @@ type Options struct {
 	QueueBytes    int
 	LagLimit      time.Duration
 	TeardownGrace time.Duration
+	// GoodbyeWait is how long the shard waits, after it has told a client that its session is
+	// over, for the client to close its half of the stream: until then the shard ends nothing, so
+	// that the client reads the reason on a stream that is whole (see farewell). A client that
+	// answers closes its half at once; one that does not holds a stream, and no session, for this
+	// long, or for TeardownGrace if that is shorter and the session ended with frames it had not
+	// written. Zero means the default, and a negative value that the shard does not wait.
+	GoodbyeWait time.Duration
+	// GoodbyeWaiters is how many streams may wait for their clients after a goodbye at once. A
+	// stream that finds no room is ended at once. Zero means the default.
+	GoodbyeWaiters int
 	// RefusalWait is how long a request whose caller the authenticator did not name may take to
 	// arrive before it is refused all the same: a refusal is written once the client has sent
 	// what it sends unasked, so that it reaches the client as a refusal and not as a broken
@@ -191,6 +201,7 @@ func (o *Options) normalize() error {
 	o.LagLimit = orDefault(o.LagLimit, DefaultLagLimit)
 	o.TeardownGrace = orDefault(o.TeardownGrace, DefaultTeardownGrace)
 	o.RefusalWait = orDefault(o.RefusalWait, DefaultRefusalWait)
+	o.GoodbyeWaiters = orDefault(o.GoodbyeWaiters, DefaultGoodbyeWaiters)
 	o.CommandBurst = orDefault(o.CommandBurst, DefaultCommandBurst)
 	o.MaxPending = orDefault(o.MaxPending, DefaultMaxPending)
 	o.DedupeWindow = orDefault(o.DedupeWindow, DefaultDedupeWindow)
@@ -232,6 +243,10 @@ func (o *Options) normalize() error {
 
 	if o.CommandRate == 0 {
 		o.CommandRate = DefaultCommandRate
+	}
+
+	if o.GoodbyeWait == 0 {
+		o.GoodbyeWait = DefaultGoodbyeWait
 	}
 
 	return nil
@@ -279,6 +294,7 @@ type Server struct {
 	serial   atomic.Uint64
 	handlers sync.WaitGroup
 	stats    counters
+	byes     goodbyes
 
 	tick tickSide
 }
@@ -496,7 +512,7 @@ func (s *Server) open(ctx context.Context, stream *connect.BidiStream[cardinalv2
 	// The stream's commands are read beside its writer.
 	var reading chan struct{}
 
-	err = s.serve(ctx, hello, stream.Send, func(sess *session) {
+	err = s.serve(ctx, hello, stream.Send, func(sess *session) <-chan struct{} {
 		reading = make(chan struct{})
 
 		s.handlers.Go(func() {
@@ -504,11 +520,13 @@ func (s *Server) open(ctx context.Context, stream *connect.BidiStream[cardinalv2
 
 			s.read(sess, stream)
 		})
+
+		return reading
 	})
 
 	// The reader must be gone before the handler returns: Connect allows no Receive beside the end
-	// of a stream. It is most likely waiting for a command, which the request's read deadline
-	// releases it from.
+	// of a stream. Unless the client has closed its half of the stream, it is waiting for the
+	// client's next message, which the request's read deadline releases it from.
 	if reading != nil {
 		if deadline := streamWriteDeadlineFromContext(ctx); deadline != nil && deadline.expireRead() {
 			<-reading
@@ -518,29 +536,47 @@ func (s *Server) open(ctx context.Context, stream *connect.BidiStream[cardinalv2
 	return err
 }
 
-// read hands a session's commands to the tick loop until its stream ends.
+// read hands a session's commands to the tick loop until the client's half of the stream ends,
+// and says in sess.clientHalf how it did.
+//
+// It reads on when the session has ended: the shard may be waiting for the client to close its
+// half (see farewell), and what the client sends until it has read the goodbye must find a
+// stream that is open. What arrives then is dropped. It was sent to a session that is over: it
+// is not counted against the session, never reaches the tick loop, and is not answered.
 func (s *Server) read(sess *session, stream *connect.BidiStream[cardinalv2.ClientMessage, Message]) {
+	dropped := 0
+
 	for {
 		msg, err := stream.Receive()
 		if err != nil {
 			switch {
 			case errors.Is(err, io.EOF):
 				// A client that only closes its sending half keeps its session: it reads on.
+				sess.clientHalf.Store(halfClosed)
 			case connect.CodeOf(err) == connect.CodeResourceExhausted:
+				sess.clientHalf.Store(halfBroken)
 				sess.end(errOversized)
 			default:
+				sess.clientHalf.Store(halfBroken)
 				sess.end(errClientGone)
 			}
 
 			return
 		}
 
+		// A message that is no command is a second hello, or a kind this build does not know.
 		cmd := msg.GetCommand()
-		if cmd == nil {
-			continue // A second hello, or a kind this build does not know.
+		if cmd != nil && s.arrive(sess, cmd) {
+			continue
 		}
 
-		if !s.arrive(sess, cmd) {
+		if sess.ctx.Err() == nil {
+			continue
+		}
+
+		if dropped += len(cmd.GetPayload()) + droppedCharge; dropped > goodbyeDropBytes {
+			sess.clientHalf.Store(halfOverrun)
+
 			return
 		}
 	}
@@ -553,7 +589,8 @@ func (s *Server) subscribe(
 ) error {
 	defer s.leave(ctx)
 
-	return s.serve(ctx, req.Msg.GetHello(), stream.Send, func(*session) {})
+	// The request ended before the session began: there is no half of the stream to wait for.
+	return s.serve(ctx, req.Msg.GetHello(), stream.Send, func(*session) <-chan struct{} { return nil })
 }
 
 // leave tells the stream's deadline that its handler is returning: Connect writes the stream's end
@@ -589,17 +626,28 @@ func (s *Server) send(
 	}
 
 	for _, cmd := range req.Msg.GetCommands() {
-		if !s.arrive(sess, cmd) {
-			return nil, endError(sess.ctx)
+		if s.arrive(sess, cmd) {
+			continue
 		}
+
+		// The session ended under the call: the status of its stream, or, for one whose client
+		// ended it, that there is none.
+		if err := endError(sess.ctx); err != nil {
+			return nil, err
+		}
+
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("the caller has no open session"))
 	}
 
 	return connect.NewResponse(&cardinalv2.SendResponse{}), nil
 }
 
-// serve runs one session from its hello to its end, on the handler's goroutine.
+// serve runs one session from its hello to its end, on the handler's goroutine. started is
+// called when the session is registered, and returns the channel that is closed when the client's
+// half of the stream has ended: nil for a stream whose request was over before the session began.
 func (s *Server) serve(
-	ctx context.Context, hello *cardinalv2.ClientHello, send func(*Message) error, started func(*session),
+	ctx context.Context, hello *cardinalv2.ClientHello, send func(*Message) error,
+	started func(*session) <-chan struct{},
 ) error {
 	id, ok := IdentityFromContext(ctx)
 	if !ok {
@@ -640,9 +688,17 @@ func (s *Server) serve(
 
 	defer s.unregister(sess)
 
-	started(sess)
+	clientDone := started(sess)
 
-	return sess.serve(send)
+	err := sess.serve(send)
+
+	// The session is over, whatever becomes of its stream: it leaves the registry and the tick
+	// loop now, and not when the handler returns, which may be a while. A client that answers a
+	// goodbye is told why first, and its half of the stream is waited for.
+	s.retire(sess)
+	s.farewell(sess, send, clientDone)
+
+	return err
 }
 
 // refuse answers a client the shard cannot serve: an UPDATE_REQUIRED hello that says why, and the
@@ -786,13 +842,20 @@ func (s *Server) spaceFor(id cardinal.Identity, hello *cardinalv2.ClientHello) (
 	return made, true
 }
 
-// unregister removes sess unless a newer session has already replaced it, and tells the tick
-// loop that the session is over.
-func (s *Server) unregister(sess *session) {
+// retire ends sess, removes it from the registry unless a newer session has already replaced it,
+// and tells the tick loop that the session is over. A session is retired once: its handler does it
+// when the session ends, which may be some time before the handler returns.
+func (s *Server) retire(sess *session) {
 	sess.end(errClientGone)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if sess.retired {
+		return
+	}
+
+	sess.retired = true
 
 	if s.sessions[sess.identity] == sess {
 		delete(s.sessions, sess.identity)
@@ -800,6 +863,12 @@ func (s *Server) unregister(sess *session) {
 
 	s.inbox = append(s.inbox, arrival{kind: arrivalClose, sess: sess})
 	s.stats.closed.Add(1)
+}
+
+// unregister retires sess if it has not been, and counts its handler out: Shutdown waits for the
+// handlers, and so for the streams that still wait for their clients after a goodbye.
+func (s *Server) unregister(sess *session) {
+	s.retire(sess)
 	s.handlers.Done()
 }
 
@@ -870,12 +939,15 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 	}
 
-	// Out of time: cut the sessions off, which the write deadline enforces on blocked writers.
+	// Out of time: cut the sessions off, which the write deadline enforces on blocked writers,
+	// and the streams that wait for their clients after a goodbye.
 	s.mu.Lock()
 	for _, sess := range s.sessions {
 		sess.end(errClosing)
 	}
 	s.mu.Unlock()
+
+	s.byes.cutOff()
 
 	select {
 	case <-done:

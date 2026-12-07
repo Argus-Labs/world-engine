@@ -275,6 +275,14 @@ namespace WorldEngine.Cardinal
         public StreamEnd LastStreamEnd { get; private set; }
 
         /// <summary>
+        /// What the shard said when it ended the last stream, if it said goodbye: why it ended the
+        /// session. Null while a stream is open, before the first, and after a stream the shard
+        /// ended without one (it refused the session, or the client ended it) or that the network
+        /// ended. When it is set, <see cref="LastStreamEnd"/> is what it means, whatever the transport reported.
+        /// </summary>
+        public Goodbye? LastGoodbye { get; private set; }
+
+        /// <summary>
         /// Whether the stream ended in a way a new stream may cure, so that the application can open
         /// one without asking anybody: the network failed, the shard stopped or found the client too
         /// far behind. It is false for a session a newer one replaced, which must not come back by
@@ -338,6 +346,15 @@ namespace WorldEngine.Cardinal
         public event Action? RunReset;
 
         /// <summary>
+        /// Raised when the shard says goodbye: it ends the session, and says why. The session takes
+        /// the goodbye for how its stream ended (<see cref="LastGoodbye"/>,
+        /// <see cref="LastStreamEnd"/>), and right after the handlers return its status changes and
+        /// the commands that wait are dealt with as for any end of that kind. Nothing more is
+        /// applied from the stream, and nothing more is sent on it.
+        /// </summary>
+        public event Action<Goodbye>? GoodbyeReceived;
+
+        /// <summary>
         /// Raised when the shard came back with a new stream epoch: it started again. The state is
         /// dropped by then. The waiting commands have failed, unless the shard kept the session's
         /// sequence space: then they still wait, and go again right after the handlers return
@@ -384,8 +401,11 @@ namespace WorldEngine.Cardinal
         /// session's <see cref="InboundBudget"/> and sends the client's hello, with the stream epoch
         /// and the reconnect token the session last saw. A session that has seen none sends the
         /// token field with no bytes in it, which asks the shard for a sequence space of its own.
-        /// Any earlier transport is closed. Commands still waiting stay waiting until the shard's
-        /// hello says whether it still knows their numbers.
+        /// When the shard ends the session it says why in a last message, a goodbye, and the
+        /// session answers it: it sends nothing more on the stream, whose transport closes its
+        /// sending half (see <see cref="GoodbyeReceived"/>). Any earlier transport is closed.
+        /// Commands still waiting stay waiting until the shard's hello says whether it still knows
+        /// their numbers.
         /// </summary>
         public void Connect(ITransport transport)
         {
@@ -410,6 +430,7 @@ namespace WorldEngine.Cardinal
             _baselineOpen = false;
             FellBehind = false;
             LastStreamEnd = StreamEnd.None;
+            LastGoodbye = null;
             transport.Inbound.Budget = _budget;
 
             WireWriter writer = RentWriter();
@@ -995,7 +1016,7 @@ namespace WorldEngine.Cardinal
             var reader = new WireReader(message);
             while (reader.Next())
             {
-                if (reader.Field >= 1 && reader.Field <= 4)
+                if (reader.Field >= 1 && reader.Field <= 5)
                 {
                     kind = reader.Field;
                     body = reader.ReadSpan();
@@ -1019,6 +1040,9 @@ namespace WorldEngine.Cardinal
                     break;
                 case 4:
                     ApplyReplies(body);
+                    break;
+                case 5:
+                    ApplyGoodbye(body);
                     break;
                 default:
                     // A kind of message this client does not know: skipped.
@@ -1057,6 +1081,27 @@ namespace WorldEngine.Cardinal
                     return;
                 }
             }
+        }
+
+        /// <summary>
+        /// The shard ends the session and says why. The goodbye is the verdict on the stream: the
+        /// session ends it here, by the goodbye's reason, and whatever the transport reports
+        /// afterwards changes nothing. The transport is left to finish the stream: one that holds a
+        /// sending half has seen the goodbye go by and closes the half itself, which lets the shard
+        /// end the stream with no reset.
+        /// </summary>
+        private void ApplyGoodbye(ReadOnlySpan<byte> body)
+        {
+            Goodbye goodbye = Goodbye.Read(body);
+            LastGoodbye = goodbye;
+            GoodbyeReceived?.Invoke(goodbye);
+            if (Interrupted)
+            {
+                // A handler connected again, or closed the session: the end is the application's.
+                return;
+            }
+
+            StreamEnded(goodbye.End);
         }
 
         private void ApplyHello(ReadOnlySpan<byte> hello)

@@ -15,7 +15,10 @@
 //	                                 a frame or in a reply batch: attacked code=<reply code>
 //	                                 tick=<n>, the frame's tick or the one the batch names
 //	stats                            stats opened=<n> superseded=<n> admitted=<n> duplicate=<n>
-//	                                 replayed=<n> restarted=<n> orphaned=<n> stale=<n>
+//	                                 replayed=<n> restarted=<n> orphaned=<n> stale=<n> closed=<n>
+//	                                 flooded=<n> lagged=<n> stalled=<n> said=<n> answered=<n>
+//	                                 gone=<n> unanswered=<n> cut=<n> unwritten=<n> waiting=<n>
+//	                                 (the last seven are the goodbyes: transport.GoodbyeStats)
 //	stop                             stops the host cleanly: stopped
 //
 // A line it cannot serve is answered "error <text>". The end of standard input stops it like
@@ -93,6 +96,8 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	journalDir := flags.String("journal", "", "journal directory (required)")
 	tickRate := flags.Int("tick-rate", defaultTickRate, "ticks per second")
 	targets := flags.Int("targets", defaultTargets, "entities with Health")
+	maxPending := flags.Int("max-pending", 0,
+		"commands of one session that may wait for a tick before the session is ended as flooding (0: the default)")
 
 	if err := flags.Parse(args); err != nil {
 		return host.ExitUsage
@@ -121,6 +126,7 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 			Lock:          combat.WireLock(),
 			Codecs:        combat.WireCodecs(),
 			Authenticator: transport.DevAuthenticator{},
+			Sessions:      transport.Options{MaxPending: *maxPending},
 			Log:           zerolog.New(errOut).Level(zerolog.WarnLevel),
 		},
 		mods: []cardinal.ModuleDef{
@@ -217,8 +223,12 @@ func (l *live) serve(out io.Writer, fields []string) error {
 		s := l.host.SessionStats()
 		fmt.Fprintf(out, "stats opened=%d superseded=%d admitted=%d duplicate=%d",
 			s.Opened, s.Superseded, s.Admitted, s.Duplicate)
-		fmt.Fprintf(out, " replayed=%d restarted=%d orphaned=%d stale=%d\n",
-			s.Replayed, s.Restarted, s.Orphaned, s.Stale)
+		fmt.Fprintf(out, " replayed=%d restarted=%d orphaned=%d stale=%d", s.Replayed, s.Restarted, s.Orphaned, s.Stale)
+		fmt.Fprintf(out, " closed=%d flooded=%d lagged=%d stalled=%d", s.Closed, s.Flooded, s.Lagged, s.Stalled)
+
+		g := l.host.Goodbyes()
+		fmt.Fprintf(out, " said=%d answered=%d gone=%d unanswered=%d cut=%d unwritten=%d waiting=%d\n",
+			g.Said, g.Answered, g.Gone, g.Unanswered, g.Cut, g.Unwritten, g.Waiting)
 
 		return nil
 	}
