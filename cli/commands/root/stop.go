@@ -56,7 +56,7 @@ func progressForTerminal() phasebox.Progress {
 
 // runSingleStep runs one lifecycle op (`world stop`, `world purge`) through a
 // one-row phasebox section labelled rowLabel; resultVerb + project becomes the
-// collapsed summary (e.g. "stopped — rampage (2s)").
+// collapsed summary (e.g. "stopped — example (2s)").
 func runSingleStep(
 	ctx context.Context,
 	project, rowID, rowLabel, resultVerb string,

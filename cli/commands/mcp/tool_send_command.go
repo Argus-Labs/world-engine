@@ -29,14 +29,19 @@ type SendCommandInput struct {
 	Payload      string `json:"payload"                 jsonschema_description:"JSON payload for the command as a JSON-stringified object (a string containing a serialized JSON object, not a bare object). Serialize the command input object to a JSON string and pass that string here so large int64/uint64 values (e.g. nanosecond timestamps, large IDs) survive the MCP transport without float64 rounding."`
 	ShardURL     string `json:"shard_url,omitempty"     jsonschema_description:"Cardinal shard API URL; auto-resolved (per instance) from the running containers when omitted. When set, Docker is not contacted: pair it with instance_name (the exact instance, e.g. 'game-2') when targeting a non-default instance so the request address matches the shard. Also pass project to skip the container lookup entirely; otherwise it is still auto-resolved from the containers."`
 	PlayerID     string `json:"player_id,omitempty"     jsonschema_description:"Player ID for dev auth (defaults to mcp-dev-player)"`
+	Protocol     string `json:"protocol,omitempty"      jsonschema_description:"Service to speak: 'v2' for a shard built on the new runtime, 'v1' for the first Cardinal. 'auto' (the default) asks the shard. On a v2 shard command_name is the command's wire name as introspect lists it ('game.CreatePlayer', or 'CreatePlayer' when only one module has one), the payload's fields are the Go field names, and the shard's reply to the command is returned."                  jsonschema:"enum=auto,enum=v1,enum=v2"`
 }
 
 // SendCommandOutput is the structured output for the send_command tool.
 type SendCommandOutput struct {
 	ShardID      string `json:"shard_id"`
-	InstanceName string `json:"instance_name"     jsonschema_description:"The pool instance (container) this command was routed to"`
+	InstanceName string `json:"instance_name"           jsonschema_description:"The pool instance (container) this command was routed to"`
 	CommandName  string `json:"command_name"`
 	Message      string `json:"message,omitempty"`
+	Protocol     string `json:"protocol,omitempty"      jsonschema_description:"'v2' when the shard is built on the new runtime; the fields below are then set"`
+	Reply        string `json:"reply,omitempty"         jsonschema_description:"v2 only: what the shard made of the command: 'ok' (it ran), 'rejected' (its system or the rate limit refused it; reply_message says why), 'forbidden', 'unknown', 'malformed', 'unhandled', 'internal', or 'queued' (the shard is paused and has taken the command; it runs in the next tick)"`
+	ReplyMessage string `json:"reply_message,omitempty" jsonschema_description:"v2 only: the message of a reply that is not 'ok'"`
+	TickHeight   uint64 `json:"tick_height,omitempty"   jsonschema_description:"v2 only: the tick that ran the command, or the tick a paused shard stands at"`
 }
 
 // registerSendCommandTool registers the send_command tool.
@@ -51,7 +56,9 @@ func (s *mcpServer) registerSendCommandTool(srv *server.MCPServer) {
 				"introspect tool first to list the commands and their payload schemas — it reflects what "+
 				"the running shard actually accepts, which grepping the source does not (unwired or "+
 				"not-yet-deployed commands). One introspect per session is enough; its results only go "+
-				"stale when a reload changes the shard's registered types.",
+				"stale when a reload changes the shard's registered types. A shard built on the new runtime "+
+				"is recognised by asking it (see protocol): its commands go by wire name, such as "+
+				"'game.CreatePlayer', and the shard's reply to the command is returned.",
 		),
 		mcp.WithInputSchema[SendCommandInput](),
 		mcp.WithOutputSchema[SendCommandOutput](),
@@ -71,6 +78,21 @@ func (s *mcpServer) sendCommandHandler(
 
 	ctx, cancel := ensureDeadline(ctx, defaultCommandTimeout)
 	defer cancel()
+
+	// A shard on the new runtime takes commands on its session service, in its own encoding.
+	v2, err := s.worlds.dialV2(ctx, debugTargetArgs{
+		shardID:      args.ShardID,
+		instanceName: args.InstanceName,
+		project:      args.Project,
+		shardURL:     args.ShardURL,
+	}, args.Protocol)
+	if err != nil {
+		return SendCommandOutput{}, eris.Wrap(err, "failed to resolve command target")
+	}
+
+	if v2 != nil {
+		return sendCommandV2(ctx, v2, args)
+	}
 
 	// Resolve the shard's project from the container labels (no world.toml). The
 	// organization is not part of the address any more.

@@ -74,13 +74,13 @@ func TestBuildLogTargets(t *testing.T) {
 			t.Parallel()
 
 			cfg := &service.Config{
-				WorldToml: worldtoml.Config{Project: "rampage", Shards: tt.shards},
+				WorldToml: worldtoml.Config{Project: "example", Shards: tt.shards},
 			}
 			rt := local.New(nil, cfg)
 			got := buildLogTargets(rt, cfg)
 
 			platforms := rt.PlatformContainers()
-			require.Equal(t, []string{"rampage-nats", "rampage-db"}, platforms)
+			require.Equal(t, []string{"example-nats", "example-db"}, platforms)
 			require.Len(t, got, len(tt.wantShard)+len(platforms), "row count")
 
 			for i, want := range tt.wantShard {

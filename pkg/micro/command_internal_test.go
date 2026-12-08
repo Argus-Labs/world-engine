@@ -19,10 +19,10 @@ import (
 func TestParseCommandSubject(t *testing.T) {
 	t.Parallel()
 
-	gameplay := GetAddress("rampage", "gameplay-usw1-3")
-	platform := GetAddress("rampage", "platform")
+	gameplay := GetAddress("example", "gameplay-usw1-3")
+	platform := GetAddress("example", "platform")
 
-	const subject = "rampage.gameplay-usw1-3.isc.plat_result.rampage.platform"
+	const subject = "example.gameplay-usw1-3.isc.plat_result.example.platform"
 
 	require.Equal(t, subject, CommandRoute{To: gameplay, Name: "plat_result", From: platform}.Subject())
 
@@ -34,15 +34,15 @@ func TestParseCommandSubject(t *testing.T) {
 
 	for _, bad := range []string{
 		// The sender has one token.
-		"rampage.gameplay-usw1-3.isc.plat_result.rampage",
+		"example.gameplay-usw1-3.isc.plat_result.example",
 		// The old "command" endpoint.
-		"rampage.gameplay-usw1-3.command.plat_result.rampage.platform",
+		"example.gameplay-usw1-3.command.plat_result.example.platform",
 		// A sender with four tokens (the old region and organization address).
-		"rampage.gameplay-usw1-3.isc.plat_result.us-west1.argus.rampage.platform",
+		"example.gameplay-usw1-3.isc.plat_result.us-west1.argus.example.platform",
 		// A name that is not one subject token's worth of [a-zA-Z0-9_-].
-		"rampage.gameplay-usw1-3.isc.plat$result.rampage.platform",
+		"example.gameplay-usw1-3.isc.plat$result.example.platform",
 		// An uppercase service ID.
-		"rampage.gameplay-usw1-3.isc.plat_result.rampage.Platform",
+		"example.gameplay-usw1-3.isc.plat_result.example.Platform",
 	} {
 		_, err := ParseCommandSubject(bad)
 		assert.Error(t, err, bad)
@@ -54,7 +54,7 @@ func TestCommand_RoundTrip(t *testing.T) {
 	prng := testutils.NewRand(t)
 
 	svc, client := newTestService(t, prng)
-	from := GetAddress("rampage", "sender-"+strconv.FormatUint(prng.Uint64(), 36))
+	from := GetAddress("example", "sender-"+strconv.FormatUint(prng.Uint64(), 36))
 	received := make(chan Command, 8)
 
 	require.NoError(t, svc.AddCommand("greet", func(_ context.Context, cmd Command) error {
@@ -84,7 +84,7 @@ func TestCommand_RoundTrip(t *testing.T) {
 
 		raw, err := wire.NextMsgWithContext(ctx)
 		require.NoError(t, err)
-		assert.Equal(t, String(svc.Address)+".isc.greet.rampage."+from.GetServiceId(), raw.Subject)
+		assert.Equal(t, String(svc.Address)+".isc.greet.example."+from.GetServiceId(), raw.Subject)
 		assert.Equal(t, []byte{0x08, 0x2a}, raw.Data)
 
 		cmd := <-received
@@ -113,7 +113,7 @@ func TestCommand_RoundTrip(t *testing.T) {
 	{
 		reply, err := client.RequestWithContext(
 			ctx,
-			String(svc.Address)+".isc.greet.rampage",
+			String(svc.Address)+".isc.greet.example",
 			[]byte("x"),
 		)
 		require.NoError(t, err)
@@ -144,8 +144,8 @@ func TestCommand_RoundTrip(t *testing.T) {
 
 	// Names must be one subject token, or one subscription would overlap another.
 	{
-		require.Error(t, svc.AddCommand("greet.rampage", func(context.Context, Command) error { return nil }))
-		require.Error(t, client.SendCommand(ctx, from, svc.Address, "greet.rampage", nil))
+		require.Error(t, svc.AddCommand("greet.example", func(context.Context, Command) error { return nil }))
+		require.Error(t, client.SendCommand(ctx, from, svc.Address, "greet.example", nil))
 	}
 
 	// A name nobody serves has no responders.

@@ -1,0 +1,83 @@
+Package detmath contains code derived from the Go standard library, parts of
+which are in turn derived from two older works. The license and the two
+notices are reproduced below and apply to the indicated files; each of those
+files states its provenance in its header comment. Everything else in this
+package is covered by the license of this repository.
+
+--------------------------------------------------------------------------
+1. The Go standard library (https://go.dev), package math — BSD 3-Clause
+   License
+
+Applies to explog.go (Exp, Log and their helpers), pow.go (PowInt), trig.go
+(Sin, Cos, Sincos, Tan), reduce.go (the argument reduction for huge
+arguments) and atan.go (Atan, Atan2), derived from math/exp.go, math/log.go,
+math/frexp.go, math/ldexp.go, math/pow.go, math/sin.go, math/sincos.go,
+math/tan.go, math/trig_reduce.go, math/atan.go and math/atan2.go.
+
+Copyright 2009 The Go Authors.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--------------------------------------------------------------------------
+2. FreeBSD's libm — Sun Microsystems notice
+
+The exponential and logarithm in the Go standard library (explog.go here)
+are derived from FreeBSD's /usr/src/lib/msun/src/e_exp.c and e_log.c, which
+carry this notice:
+
+Copyright (C) 1993, 2004 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+
+--------------------------------------------------------------------------
+3. The Cephes Math Library — notice
+
+The sine, cosine, tangent and arctangent in the Go standard library (trig.go
+and atan.go here) are derived from sin.c, cos.c, tan.c and atan.c of the
+Cephes Math Library, available from http://www.netlib.org/cephes/cmath.tgz,
+which carry this notice:
+
+Cephes Math Library Release 2.8:  June, 2000
+Copyright 1984, 1987, 1989, 1992, 2000 by Stephen L. Moshier
+
+The readme file at http://netlib.sandia.gov/cephes/ says:
+   Some software in this archive may be from the book _Methods and
+Programs for Mathematical Functions_ (Prentice-Hall or Simon & Schuster
+International, 1989) or from the Cephes Mathematical Library, a
+commercial product. In either event, it is copyrighted by the author.
+What you see here may be used freely but it comes with no support or
+guarantee.
+
+  The two known misprints in the book are repaired here in the
+source listings for the gamma function and the incomplete beta
+integral.
+
+  Stephen L. Moshier
+  moshier@na-net.ornl.gov

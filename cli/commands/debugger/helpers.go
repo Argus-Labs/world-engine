@@ -51,9 +51,45 @@ func resolveTargets(dir string, instanceIDs []string) ([]debugTarget, error) {
 	return targets, nil
 }
 
-// runDebugAction runs action in parallel and reports results in target order.
+// Connection is the flags every debug command shares: where the shard is, when it is not one of
+// the running world's, and which debug service it speaks.
+type Connection struct {
+	URL      string `help:"Address of one shard's API (e.g. http://localhost:5000), for a shard that runs outside the world started by 'world start'. Default: the shards of world.toml, through the local edge." name:"url"      placeholder:"URL"`
+	Protocol string `help:"Debug service to speak: v2 for a shard built on the new runtime, v1 for the first Cardinal. auto asks the shard."                                                                      name:"protocol"                   default:"auto" enum:"auto,v1,v2"`
+}
+
+// targets returns the instances a command addresses: the selected shards of world.toml, or the
+// one shard at the URL.
+func (c Connection) targets(instanceIDs []string) ([]debugTarget, error) {
+	if c.URL == "" {
+		return resolveTargets("", instanceIDs)
+	}
+
+	// A URL is one shard. Its name is only how the result is reported.
+	switch len(instanceIDs) {
+	case 0:
+		return []debugTarget{{instanceID: c.URL, url: c.URL}}, nil
+	case 1:
+		return []debugTarget{{instanceID: instanceIDs[0], url: c.URL}}, nil
+	default:
+		return nil, eris.Errorf("--url addresses one shard, and %d were named", len(instanceIDs))
+	}
+}
+
+// runDebugAction runs action in parallel on the shards of world.toml and reports results in
+// target order.
 func runDebugAction(ctx context.Context, instanceIDs []string, verb string, action debug.Action) error {
-	targets, err := resolveTargets("", instanceIDs)
+	return Connection{}.run(ctx, instanceIDs, verb, action)
+}
+
+// run runs action in parallel on the command's shards and reports results in target order.
+func (c Connection) run(ctx context.Context, instanceIDs []string, verb string, action debug.Action) error {
+	protocol, err := debug.ParseProtocol(c.Protocol)
+	if err != nil {
+		return err
+	}
+
+	targets, err := c.targets(instanceIDs)
 	if err != nil {
 		return err
 	}
@@ -64,7 +100,7 @@ func runDebugAction(ctx context.Context, instanceIDs []string, verb string, acti
 	var wg sync.WaitGroup
 	for i, target := range targets {
 		wg.Go(func() {
-			msgs[i], errs[i] = action(ctx, debug.NewClient(target.url), target.instanceID)
+			msgs[i], errs[i] = action(ctx, debug.Dial(target.url, protocol), target.instanceID)
 		})
 	}
 

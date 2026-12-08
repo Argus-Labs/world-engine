@@ -20,13 +20,19 @@ type IntrospectInput struct {
 	Organization string `json:"organization,omitempty"  jsonschema_description:"Ignored: since the organization left a shard's address, project alone identifies the world"`
 	Project      string `json:"project,omitempty"       jsonschema_description:"Project (auto-derived from the running containers when omitted)"`
 	ShardURL     string `json:"shard_url,omitempty"     jsonschema_description:"Cardinal shard API URL; auto-resolved (per instance) from the running containers when omitted. When set, Docker is not contacted: pair it with instance_name (the exact instance, e.g. 'game-2'). Also pass project to skip the container lookup entirely; otherwise it is still auto-resolved from the containers."`
+	Protocol     string `json:"protocol,omitempty"      jsonschema_description:"Debug service to speak: 'v2' for a shard built on the new runtime, 'v1' for the first Cardinal. 'auto' (the default) asks the shard."                                                                                                                                                                                jsonschema:"enum=auto,enum=v1,enum=v2"`
 }
 
 // IntrospectOutput is the structured output for the introspect tool.
 type IntrospectOutput struct {
-	Commands   []NamedSchema `json:"commands"   jsonschema_description:"List of available commands with their schemas"`
-	Components []NamedSchema `json:"components" jsonschema_description:"List of available components with their schemas"`
-	Events     []NamedSchema `json:"events"     jsonschema_description:"List of available events with their schemas"`
+	Commands   []NamedSchema `json:"commands"             jsonschema_description:"List of available commands with their schemas"`
+	Components []NamedSchema `json:"components"           jsonschema_description:"List of available components with their schemas"`
+	Events     []NamedSchema `json:"events"               jsonschema_description:"List of available events with their schemas"`
+	Protocol   string        `json:"protocol,omitempty"   jsonschema_description:"'v2' when the shard is built on the new runtime. Its type names are wire names ('game.Health'), its schemas describe the JSON send_command takes (fields by their Go names; a 64-bit integer is a decimal string in state and may be a string or a number in a payload), and the fields below are set."`
+	Singletons []NamedSchema `json:"singletons,omitempty" jsonschema_description:"v2 only: the singletons with their schemas"`
+	TickRate   uint32        `json:"tick_rate,omitempty"  jsonschema_description:"v2 only: ticks per second"`
+	Stages     []string      `json:"stages,omitempty"     jsonschema_description:"v2 only: the stages in run order; empty for a shard without stages"`
+	Systems    []SystemInfo  `json:"systems,omitempty"    jsonschema_description:"v2 only: the systems in run order, with what each reads and writes"`
 }
 
 // NamedSchema is one registered type with its reflection-derived JSON Schema.
@@ -49,7 +55,9 @@ func (s *mcpServer) registerIntrospectTool(srv *server.MCPServer) {
 				"call it once and reuse it rather than re-calling before every command. It only goes stale "+
 				"when the shard is redeployed with changed types: after a reload (or start) that "+
 				"added, removed, or changed a command, component, or event, call it again. "+
-				"Requires a running world.",
+				"Requires a running world. A shard built on the new runtime is recognised by asking it "+
+				"(see protocol): its types go by wire name, such as 'game.Health', and its singletons, "+
+				"tick rate and schedule are returned too.",
 		),
 		mcp.WithInputSchema[IntrospectInput](),
 		mcp.WithOutputSchema[IntrospectOutput](),
@@ -67,12 +75,23 @@ func (s *mcpServer) introspectHandler(
 	ctx, cancel := ensureDeadline(ctx, defaultCommandTimeout)
 	defer cancel()
 
-	client, _, err := s.worlds.dialShardDebugService(ctx, debugTargetArgs{
+	target := debugTargetArgs{
 		shardID:      args.ShardID,
 		instanceName: args.InstanceName,
 		project:      args.Project,
 		shardURL:     args.ShardURL,
-	})
+	}
+
+	v2, err := s.worlds.dialV2(ctx, target, args.Protocol)
+	if err != nil {
+		return IntrospectOutput{}, eris.Wrap(err, "failed to resolve introspection target")
+	}
+
+	if v2 != nil {
+		return introspectV2(v2)
+	}
+
+	client, _, err := s.worlds.dialShardDebugService(ctx, target)
 	if err != nil {
 		return IntrospectOutput{}, eris.Wrap(err, "failed to resolve introspection target")
 	}

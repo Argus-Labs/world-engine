@@ -193,7 +193,7 @@ type worldOptionsEnv struct {
 	// Argus Auth service URL. This value is required when AuthMode is ARGUS.
 	ArgusAuthURL string `env:"CARDINAL_ARGUS_AUTH_URL"`
 
-	// Argus Auth game ID that player tokens are issued for (their aud claim, e.g. "argus/rampage").
+	// Argus Auth game ID that player tokens are issued for (their aud claim, e.g. "argus/example").
 	// This value is required when AuthMode is ARGUS.
 	ArgusAuthGameID string `env:"CARDINAL_ARGUS_AUTH_GAME_ID"`
 }

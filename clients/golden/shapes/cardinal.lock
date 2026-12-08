@@ -1,0 +1,260 @@
+# cardinal.lock pins this shard's wire schema: the type ID of every registered type and the
+# number of every field. Neither is ever reused. `world gen` writes this file: commit it and
+# review its diffs, but do not edit it by hand.
+version 1
+epoch 1
+
+component depot.Jar = 1 {
+  Label string = 1
+  Grams double = 2
+  Tags list<string> = 3
+}
+
+command depot.Restock = 2 {
+  Jar depot.Jar = 1
+  Count uint32 = 2
+  At depot.Vec = 3
+}
+
+event depot.Restocked = 3 {
+  Stock uint32 = 1
+  Shelf depot.Shelf = 2
+  At depot.Vec = 3
+}
+
+struct depot.Shelf {
+  Jars array<2,depot.Jar> = 1
+  Level sint32 = 2
+}
+
+singleton depot.Stock = 4 {
+  Value uint32 = 1
+}
+
+struct depot.Vec {
+  X float = 1
+  Y float = 2
+  Z float = 3
+}
+
+struct shapes.Action {
+  Result shapes.Result = 1
+}
+
+signal shapes.Bell = 5 {
+  Rings uint32 = 1
+  At shapes.Vec = 2
+}
+
+struct shapes.Cell {
+  Col sint32 = 1
+  Row sint32 = 2
+  On bool = 3
+}
+
+event shapes.Echo = 6 {
+  All shapes.Everything = 1
+  From entity = 2
+}
+
+component shapes.Empty = 7 {
+}
+
+struct shapes.Entity {
+  ID entity = 1
+  Other entity = 2
+}
+
+struct shapes.Everything {
+  Scalars shapes.Scalars = 1
+  Shapes shapes.Shapes = 2
+  Measures shapes.Measures = 3
+  Words shapes.Words = 4
+  Empty shapes.Empty = 5
+  Heat double = 6
+  Grid array<4,sint32> = 7
+}
+
+component shapes.Grid = 8 {
+  Value array<4,sint32> = 1
+}
+
+singleton shapes.Heat = 9 {
+  Value double = 1
+}
+
+component shapes.Leaf = 10 {
+  Name string = 1
+  Heat double = 2
+  Kids list<shapes.Leaf> = 3
+  Mem map<string,shapes.Leaf> = 4
+  Rows list<list<shapes.Leaf>> = 5
+}
+
+component shapes.Measures = 11 {
+  Weight fixed = 1
+  Row array<3,fixed> = 2
+  Weights list<fixed> = 3
+  ByName map<string,fixed> = 4
+  ByWeight map<fixed,string> = 5
+  Tiers list<list<fixed>> = 6
+  Steps list<array<2,fixed>> = 7
+}
+
+command shapes.Order = 12 {
+  Dish string = 1
+  Count uint32 = 2
+  Notes list<string> = 3
+  For entity = 4
+}
+
+struct shapes.Result {
+  Ok bool = 1
+  Code sint32 = 2
+}
+
+singleton shapes.Round = 13 {
+  Number uint32 = 1
+  Best shapes.Vec = 2
+  Board map<string,sint64> = 3
+  Grid array<4,sint32> = 4
+}
+
+component shapes.Scalars = 14 {
+  B bool = 1
+  I sint64 = 2
+  I8 sint32 = 3
+  I16 sint32 = 4
+  I32 sint32 = 5
+  I64 sint64 = 6
+  U uint64 = 7
+  U8 uint32 = 8
+  U16 uint32 = 9
+  U32 uint32 = 10
+  U64 uint64 = 11
+  F32 float = 12
+  F64 double = 13
+  S string = 14
+  E entity = 15
+  Fix fixed = 16
+  Flag bool = 17
+  Score sint64 = 18
+  Ratio float = 19
+  Heat double = 20
+  Label string = 21
+  Level uint32 = 22
+  Tick uint64 = 23
+}
+
+event shapes.Served = 15 {
+  Dish string = 1
+  To entity = 2
+  Heat double = 3
+  Jar depot.Jar = 4
+}
+
+component shapes.Shapes = 16 {
+  Vec shapes.Vec = 1
+  Cell shapes.Cell = 2
+  Leaf shapes.Leaf = 3
+  Jar depot.Jar = 4
+  Shelf depot.Shelf = 5
+  Stock uint32 = 6
+  Far depot.Vec = 7
+  Hash bytes<8> = 8
+  Raw bytes<5> = 9
+  Blob bytes = 10
+  Grid array<4,sint32> = 11
+  Vecs array<2,shapes.Vec> = 12
+  Cells array<3,shapes.Cell> = 13
+  Names array<3,string> = 14
+  Heats array<3,double> = 15
+  Flags array<3,bool> = 16
+  Levels array<3,uint32> = 17
+  Ents array<2,entity> = 18
+  Ints list<sint32> = 19
+  Longs list<sint64> = 20
+  Narrow list<uint32> = 21
+  Wide list<uint64> = 22
+  Bools list<bool> = 23
+  Ratios list<float> = 24
+  Doubles list<double> = 25
+  Strs list<string> = 26
+  VecList list<shapes.Vec> = 27
+  Cells2 list<shapes.Cell> = 28
+  Leaves list<shapes.Leaf> = 29
+  Jars list<depot.Jar> = 30
+  Targets list<entity> = 31
+  Hashes list<bytes<8>> = 32
+  Blobs list<bytes> = 33
+  Pairs list<array<2,float>> = 34
+  Nested list<list<sint32>> = 35
+  Deep list<list<list<string>>> = 36
+  Maps list<map<string,sint64>> = 37
+  Lists array<2,list<string>> = 38
+  Grids array<2,array<3,sint32>> = 39
+  ByName map<string,float> = 40
+  ByID map<sint32,shapes.Leaf> = 41
+  ByLong map<sint64,uint32> = 42
+  ByKey map<uint64,list<sint64>> = 43
+  ByLabel map<string,array<2,shapes.Vec>> = 44
+  ByEnt map<entity,bool> = 45
+  ByLevel map<uint32,shapes.Cell> = 46
+  OfMaps map<string,map<sint32,bool>> = 47
+  OfBlobs map<string,bytes> = 48
+  OfHash map<sint32,bytes<8>> = 49
+  OfEnts map<uint32,entity> = 50
+}
+
+command shapes.Submit = 17 {
+  All shapes.Everything = 1
+  Seq uint32 = 2
+}
+
+struct shapes.System {
+  Task shapes.Task = 1
+  Entity shapes.Entity = 2
+}
+
+struct shapes.Table {
+  Rows list<shapes.System> = 1
+}
+
+struct shapes.Task {
+  Action shapes.Action = 1
+}
+
+queue shapes.Ticket = 18 {
+  Dish string = 1
+  Due uint64 = 2
+  Weight fixed = 3
+  Extras list<string> = 4
+}
+
+struct shapes.Vec {
+  X double = 1
+  Y double = 2
+}
+
+component shapes.Words = 19 {
+  Class sint32 = 1
+  Event bool = 2
+  In uint32 = 3
+  Out uint32 = 4
+  Ref string = 5
+  Params list<string> = 6
+  Default shapes.Vec = 7
+  Lock array<2,sint32> = 8
+  Object map<string,sint32> = 9
+  String string = 10
+  Namespace string = 11
+  Words bool = 12
+  Equals bool = 13
+  GetHashCode sint32 = 14
+  ToString string = 15
+  GetType uint32 = 16
+  ID uint32 = 17
+  HTTPCode sint32 = 18
+  Value sint64 = 19
+  Table shapes.Table = 20
+}

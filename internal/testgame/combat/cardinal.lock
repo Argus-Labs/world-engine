@@ -1,0 +1,70 @@
+# cardinal.lock pins this shard's wire schema: the type ID of every registered type and the
+# number of every field. Neither is ever reused. `world gen` writes this file: commit it and
+# review its diffs, but do not edit it by hand.
+version 1
+epoch 1
+
+command combat.AttackPlayerCommand = 1 {
+  TargetNickname string = 1
+  Damage uint32 = 2
+}
+
+struct combat.ContactPair {
+  A entity = 1
+  B entity = 2
+}
+
+singleton combat.DebugFlags = 2 {
+  Enabled bool = 1
+}
+
+event combat.EnemyDeath = 3 {
+  Enemy entity = 1
+  Pos combat.Position = 2
+}
+
+component combat.EnemyTag = 4 {
+  Type string = 1
+  IsElite bool = 2
+}
+
+component combat.Health = 5 {
+  HP sint64 = 1
+  MaxHP sint64 = 2
+}
+
+queue combat.HealthIntent = 6 {
+  Player entity = 1
+  DeltaHP sint64 = 2
+}
+
+event combat.Hit = 7 {
+  Target entity = 1
+}
+
+component combat.LastHit = 8 {
+  Pair combat.ContactPair = 1
+}
+
+component combat.PlayerTag = 9 {
+  Nickname string = 1
+}
+
+component combat.Position = 10 {
+  X double = 1
+  Y double = 2
+  Altitude double = 3
+}
+
+signal combat.Pulse = 11 {
+  Value sint64 = 1
+}
+
+singleton combat.Roster = 12 {
+  Names list<string> = 1
+}
+
+component combat.Velocity = 13 {
+  X double = 1
+  Y double = 2
+}

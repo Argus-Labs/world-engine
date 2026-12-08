@@ -1,0 +1,33 @@
+package host
+
+import (
+	"io"
+	"time"
+
+	"github.com/argus-labs/world-engine/pkg/next/cardinal"
+)
+
+// RunMain is Main without the process: it takes the arguments and the options Main would read
+// from the command line and the environment, and returns the exit code.
+func RunMain(args []string, stdout, stderr io.Writer, opts Options, mods ...cardinal.ModuleDef) int {
+	return run(args, stdout, stderr, func() Options { return opts }, mods)
+}
+
+// ResetRegistry forgets what Wire and Configure registered.
+func ResetRegistry() {
+	global.mu.Lock()
+	defer global.mu.Unlock()
+
+	global.lock, global.codecs, global.configure = "", nil, nil
+}
+
+// Ticker returns a function that runs one tick boundary of a host that is not being served, on the
+// caller's goroutine, as the tick loop would: a benchmark's way to run the loop's own work without
+// its clock. The links are not told that the shard recovered.
+func (h *Host) Ticker() func() {
+	h.loop.ends = make([]int, len(h.opts.Links))
+	h.loop.durable = h.journal.Durable()
+	h.observer.live = true
+
+	return func() { h.boundary(time.Hour) }
+}

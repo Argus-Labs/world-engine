@@ -40,7 +40,7 @@ func TestNewClientConfig_Success(t *testing.T) {
 
 	const sample = `
 organization = "argus"
-project = "rampage"
+project = "example"
 [[shards]]
 id = "matchmaking"
 `
@@ -62,11 +62,11 @@ id = "matchmaking"
 		t.Fatalf("expected Debug to be true")
 	}
 
-	if cfg.WorldToml.Organization != "argus" || cfg.WorldToml.Project != "rampage" {
+	if cfg.WorldToml.Organization != "argus" || cfg.WorldToml.Project != "example" {
 		t.Fatalf("unexpected world.toml values: %+v", cfg.WorldToml)
 	}
 
-	if cfg.NATSURL != "nats://rampage-nats:4222" {
+	if cfg.NATSURL != "nats://example-nats:4222" {
 		t.Fatalf("unexpected NATSURL %q", cfg.NATSURL)
 	}
 }

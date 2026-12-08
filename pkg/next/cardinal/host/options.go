@@ -1,0 +1,346 @@
+package host
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/caarlos0/env/v11"
+	"github.com/rs/zerolog"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/argus-labs/world-engine/pkg/next/cardinal"
+	"github.com/argus-labs/world-engine/pkg/next/cardinal/journal"
+	"github.com/argus-labs/world-engine/pkg/next/cardinal/replica"
+	"github.com/argus-labs/world-engine/pkg/next/cardinal/transport"
+	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
+)
+
+// Defaults for the zero Options.
+const (
+	// DefaultListen is the address a shard serves on when none is configured.
+	DefaultListen = ":5000"
+	// DefaultJournalDir is the journal directory FromEnv uses when CARDINAL_JOURNAL_DIR is unset.
+	DefaultJournalDir = "journal"
+	// DefaultShutdownTimeout bounds a clean shutdown: the sessions' last frames, the links, and
+	// the journal's last snapshot.
+	DefaultShutdownTimeout = 15 * time.Second
+)
+
+// Options configures a shard's host. FromEnv fills it from the environment; a program may also
+// build one in code.
+type Options struct {
+	// Project and ShardID name the shard, in logs and telemetry.
+	Project string
+	ShardID string
+
+	// TickRate is the shard's fixed ticks per second. Zero means cardinal.DefaultTickRate.
+	TickRate int
+	// Stages lists the shard's stages in run order, as in cardinal.ShardOptions.
+	Stages []cardinal.StageName
+	// Genesis is the simulated time of tick 0. Zero means the time of the journal's first start,
+	// which the host then keeps beside the journal. A journal has one genesis: starting an
+	// existing journal with another is refused.
+	Genesis time.Time
+
+	// Listen is the TCP address the shard serves on. Empty means DefaultListen.
+	Listen string
+
+	// JournalDir is the directory of the shard's journal: its log, its snapshots, and the host's
+	// own host.json. One process uses it at a time. Required.
+	JournalDir string
+	// SnapshotEvery, KeepSnapshots and Sync are the journal's options of the same names.
+	SnapshotEvery uint64
+	KeepSnapshots int
+	Sync          journal.SyncPolicy
+	// ModuleConfig is the journal's option of the same name: the host's encoding of the
+	// configuration the modules were built with.
+	ModuleConfig []byte
+
+	// Lock is the text of the game's cardinal.lock and Codecs its generated codecs: what the
+	// game's generated WireLock and WireCodecs return. The host refuses to start a shard whose
+	// schema they do not match.
+	Lock   string
+	Codecs []wire.Generated
+
+	// Authenticator names the sender of every client request. When nil, AuthMode chooses one:
+	// DEV trusts the X-Player-Id header, ARGUS verifies Argus ID player tokens for
+	// ArgusAuthGameID against the key set at ArgusAuthURL.
+	Authenticator   transport.Authenticator
+	AuthMode        transport.AuthMode
+	ArgusAuthURL    string
+	ArgusAuthGameID string
+
+	// Debug mounts the debug service beside the session service, with no authentication. It is
+	// for development.
+	Debug bool
+
+	// Links connect the tick loop to the world outside the shard, in this order: see Link.
+	Links []Link
+	// Interest returns the interest of an identity's sessions. Nil means every session sees the
+	// whole shard.
+	Interest func(id cardinal.Identity) replica.Interest
+
+	// Sessions tunes the session service: its lag policy, command rate limit and dedupe window.
+	// The host fills in the rest.
+	Sessions transport.Options
+
+	// MaxCatchUp is how many ticks the loop may run back to back to make up for time it lost.
+	// Lost time beyond it is not made up: the schedule slips, and the slip is counted. Zero means
+	// one second of ticks.
+	MaxCatchUp int
+	// ShutdownTimeout bounds a clean shutdown. Zero means DefaultShutdownTimeout.
+	ShutdownTimeout time.Duration
+
+	// Log receives the host's log lines and what systems write through their Log handles. The
+	// zero value discards them. Run replaces it with the telemetry logger.
+	Log zerolog.Logger
+	// MeterProvider and TracerProvider receive the host's metrics and spans. Nil means the
+	// process's global providers, which telemetry.New installs.
+	MeterProvider  metric.MeterProvider
+	TracerProvider trace.TracerProvider
+
+	// WrapStorage, when set, wraps the journal's file storage. It is for tests that make storage
+	// slow or make it fail.
+	WrapStorage func(journal.Storage) journal.Storage
+
+	// err is what FromEnv could not parse, reported when the options are used.
+	err error
+}
+
+// envOptions is what the environment configures.
+type envOptions struct {
+	Project string `env:"CARDINAL_PROJECT"`
+	ShardID string `env:"CARDINAL_SHARD_ID"`
+	// Ticks per second, a whole number. Unset or 0 means the default.
+	TickRate uint32 `env:"CARDINAL_TICK_RATE"`
+	// RFC 3339 time of tick 0. Unset means the time of the journal's first start.
+	Genesis string `env:"CARDINAL_GENESIS"`
+	Listen  string `env:"CARDINAL_LISTEN"`
+
+	JournalDir string `env:"CARDINAL_JOURNAL_DIR"`
+	// Ticks between snapshots.
+	SnapshotRate  uint64 `env:"CARDINAL_SNAPSHOT_RATE"`
+	KeepSnapshots int    `env:"CARDINAL_SNAPSHOT_KEEP"`
+	// "batch" (the default) or "none".
+	JournalSync string `env:"CARDINAL_JOURNAL_SYNC"`
+
+	Debug           bool   `env:"CARDINAL_DEBUG"`
+	AuthMode        string `env:"CARDINAL_AUTH_MODE"          envDefault:"DEV"`
+	ArgusAuthURL    string `env:"CARDINAL_ARGUS_AUTH_URL"`
+	ArgusAuthGameID string `env:"CARDINAL_ARGUS_AUTH_GAME_ID"`
+
+	// Commands per second an identity may send, and how many at once.
+	CommandRate  float64 `env:"CARDINAL_COMMAND_RATE"`
+	CommandBurst int     `env:"CARDINAL_COMMAND_BURST"`
+	// How long a frame may wait for a client, and how many bytes of frames may.
+	LagLimit   time.Duration `env:"CARDINAL_LAG_LIMIT"`
+	QueueBytes int           `env:"CARDINAL_QUEUE_BYTES"`
+
+	ShutdownTimeout time.Duration `env:"CARDINAL_SHUTDOWN_TIMEOUT"`
+}
+
+// FromEnv returns the options the environment configures, with what Wire and Configure
+// registered applied on top. A variable that does not parse is reported by Run or New, not here,
+// so that FromEnv can be passed straight to Run.
+//
+// The variables are listed in the package documentation.
+func FromEnv() Options {
+	opts, err := fromEnv()
+	opts.err = err
+
+	return opts
+}
+
+func fromEnv() (Options, error) {
+	var cfg envOptions
+	if err := env.Parse(&cfg); err != nil {
+		return registered(Options{}), envError(err)
+	}
+
+	opts := Options{
+		Project:         cfg.Project,
+		ShardID:         cfg.ShardID,
+		TickRate:        int(cfg.TickRate),
+		Listen:          cfg.Listen,
+		JournalDir:      cfg.JournalDir,
+		SnapshotEvery:   cfg.SnapshotRate,
+		KeepSnapshots:   cfg.KeepSnapshots,
+		Debug:           cfg.Debug,
+		ArgusAuthURL:    cfg.ArgusAuthURL,
+		ArgusAuthGameID: cfg.ArgusAuthGameID,
+		ShutdownTimeout: cfg.ShutdownTimeout,
+		Sessions: transport.Options{
+			CommandRate:  cfg.CommandRate,
+			CommandBurst: cfg.CommandBurst,
+			LagLimit:     cfg.LagLimit,
+			QueueBytes:   cfg.QueueBytes,
+		},
+	}
+
+	if opts.JournalDir == "" {
+		opts.JournalDir = DefaultJournalDir
+	}
+
+	var errs []error
+
+	if cfg.Genesis != "" {
+		genesis, err := time.Parse(time.RFC3339Nano, cfg.Genesis)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("host: CARDINAL_GENESIS is not an RFC 3339 time: %w", err))
+		}
+
+		opts.Genesis = genesis
+	}
+
+	switch strings.ToLower(cfg.JournalSync) {
+	case "", "batch":
+		opts.Sync = journal.SyncBatch
+	case "none":
+		opts.Sync = journal.SyncNone
+	default:
+		errs = append(errs, fmt.Errorf("host: CARDINAL_JOURNAL_SYNC is %q: want batch or none", cfg.JournalSync))
+	}
+
+	mode, err := transport.ParseAuthMode(cfg.AuthMode)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("host: CARDINAL_AUTH_MODE: %w", err))
+	}
+
+	opts.AuthMode = mode
+
+	return registered(opts), errors.Join(errs...)
+}
+
+// envError names the variables that did not parse: the library names the struct's fields, which
+// mean nothing to whoever set the environment.
+func envError(err error) error {
+	var all env.AggregateError
+	if !errors.As(err, &all) {
+		return fmt.Errorf("host: read the environment: %w", err)
+	}
+
+	errs := make([]error, 0, len(all.Errors))
+
+	for _, one := range all.Errors {
+		if parse, ok := errors.AsType[env.ParseError](one); ok {
+			if field, known := reflect.TypeFor[envOptions]().FieldByName(parse.Name); known {
+				errs = append(errs, fmt.Errorf("host: %s does not parse: %w", field.Tag.Get("env"), parse.Err))
+
+				continue
+			}
+		}
+
+		errs = append(errs, fmt.Errorf("host: read the environment: %w", one))
+	}
+
+	return errors.Join(errs...)
+}
+
+// -------------------------------------------------------------------------------------------------
+// What a game registers before Main
+// -------------------------------------------------------------------------------------------------
+
+// registry is what Wire and Configure were given. A game's main registers before it calls Main,
+// which has no parameter for it: the registry is how the two meet.
+type registry struct {
+	mu        sync.Mutex
+	lock      string
+	codecs    []wire.Generated
+	configure []func(*Options)
+}
+
+//nolint:gochecknoglobals // Main(mods...) is a fixed signature, and the game's lock has to reach it
+var global registry
+
+// Wire registers the game's wire lock and generated codecs, which FromEnv then puts in the
+// options. Call it before Main, with what the game's generated code returns:
+//
+//	host.Wire(game.WireLock(), game.WireCodecs()...)
+//
+// A game of several packages passes the lock of the whole shard, and every package's codecs.
+func Wire(lock string, codecs ...wire.Generated) {
+	global.mu.Lock()
+	defer global.mu.Unlock()
+
+	global.lock = lock
+	global.codecs = slices.Clone(codecs)
+}
+
+// Configure registers a function that edits the options FromEnv returns, after the environment
+// was read: the stages, the links, and whatever else is decided in code. Functions run in the
+// order they were registered. Call it before Main.
+func Configure(edit func(*Options)) {
+	global.mu.Lock()
+	defer global.mu.Unlock()
+
+	global.configure = append(global.configure, edit)
+}
+
+// registered applies what Wire and Configure registered to opts.
+func registered(opts Options) Options {
+	global.mu.Lock()
+	lock, codecs := global.lock, global.codecs
+	edits := slices.Clone(global.configure)
+	global.mu.Unlock()
+
+	if lock != "" {
+		opts.Lock, opts.Codecs = lock, codecs
+	}
+
+	for _, edit := range edits {
+		edit(&opts)
+	}
+
+	return opts
+}
+
+// -------------------------------------------------------------------------------------------------
+// Validation
+// -------------------------------------------------------------------------------------------------
+
+// normalize fills the defaults in and reports what is missing.
+func (o *Options) normalize() error {
+	if o.err != nil {
+		return o.err
+	}
+
+	switch {
+	case o.TickRate < 0:
+		return fmt.Errorf("host: the tick rate is %d", o.TickRate)
+	case o.JournalDir == "":
+		return errors.New("host: no journal directory: set Options.JournalDir or CARDINAL_JOURNAL_DIR")
+	case o.Lock == "":
+		return errors.New(
+			"host: no wire lock: call host.Wire with the game's WireLock and WireCodecs, or set Options.Lock",
+		)
+	}
+
+	if o.TickRate == 0 {
+		o.TickRate = cardinal.DefaultTickRate
+	}
+
+	if o.Listen == "" {
+		o.Listen = DefaultListen
+	}
+
+	if o.MaxCatchUp <= 0 {
+		o.MaxCatchUp = o.TickRate
+	}
+
+	if o.ShutdownTimeout <= 0 {
+		o.ShutdownTimeout = DefaultShutdownTimeout
+	}
+
+	return nil
+}
+
+// shardOptions returns the options the shard is built with, apart from its log and observer.
+func (o *Options) shardOptions(genesis time.Time) cardinal.ShardOptions {
+	return cardinal.ShardOptions{TickRate: o.TickRate, Stages: o.Stages, Genesis: genesis}
+}
