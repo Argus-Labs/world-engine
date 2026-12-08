@@ -3,6 +3,7 @@ package isc_test
 import (
 	"context"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
@@ -50,7 +52,13 @@ func startBroker(t testing.TB) *broker {
 
 	b.port = addr.Port
 
-	t.Cleanup(func() { b.srv.Shutdown() })
+	// Shutdown does not wait for a consumer's state flusher that is mid-write, so the store can
+	// gain a file after it returns. Remove the store once that write lands, before t.TempDir's
+	// cleanup, which fails on a directory that is not empty.
+	t.Cleanup(func() {
+		b.srv.Shutdown()
+		assert.Eventually(t, func() bool { return os.RemoveAll(b.dir) == nil }, 5*time.Second, 10*time.Millisecond)
+	})
 
 	return b
 }
