@@ -25,6 +25,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gomod "golang.org/x/mod/modfile"
 
 	"github.com/argus-labs/world-engine/cli/commands/replay"
 	"github.com/argus-labs/world-engine/cli/commands/schedule"
@@ -227,12 +228,26 @@ func scaffoldNextBasic(t *testing.T) *devProject {
 		assert.FileExists(t, filepath.Join(dir, "shards", "game", "game", generated))
 	}
 
-	// World Engine is this checkout, and its go.sum already holds the checksum of every module
-	// the project can need. With -mod=mod the go command completes the project's go.mod from
-	// World Engine's on the first build, which is what `go mod tidy` does for a scaffolded
-	// project, without tidy's lookups of modules that only other platforms build.
-	replaced := goMod + "\nreplace github.com/argus-labs/world-engine => " + strconv.Quote(engine) + "\n"
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte(replaced), 0o600))
+	// World Engine is this checkout, and its go.mod and go.sum already hold every module the
+	// project can need. The project requires World Engine's modules as `go mod tidy` would, so
+	// the go command finds each package in a listed module and never loads the full module
+	// graph, which would read the go.mod of modules nothing builds and that the module cache
+	// may not hold.
+	projectMod, err := gomod.Parse("go.mod", []byte(goMod), nil)
+	require.NoError(t, err)
+
+	engineMod, err := gomod.Parse("go.mod", []byte(readFile(t, filepath.Join(engine, "go.mod"))), nil)
+	require.NoError(t, err)
+
+	for _, r := range engineMod.Require {
+		projectMod.AddNewRequire(r.Mod.Path, r.Mod.Version, true)
+	}
+
+	require.NoError(t, projectMod.AddReplace("github.com/argus-labs/world-engine", "", engine, ""))
+
+	replaced, err := projectMod.Format()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), replaced, 0o600))
 	require.NoError(
 		t,
 		os.WriteFile(filepath.Join(dir, "go.sum"), []byte(readFile(t, filepath.Join(engine, "go.sum"))), 0o600),
