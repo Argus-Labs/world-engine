@@ -2,6 +2,7 @@ package fullstack_test
 
 import (
 	"bufio"
+	"maps"
 	"os"
 	"regexp"
 	"runtime"
@@ -172,24 +173,28 @@ func requireAnswered(t *testing.T, players []*player) (int, map[cardinalv2.Reply
 	kinds := map[string]int{}
 
 	for i, p := range players {
+		// Read under the lock, assert after: a failed assertion runs the cleanups, and the
+		// player's closeIdle takes p.mu.
 		p.mu.Lock()
+		pending, last := maps.Clone(p.pending), p.seq
+		replies, answers, sent := maps.Clone(p.replies), maps.Clone(p.answers), maps.Clone(p.sent)
+		p.mu.Unlock()
 
-		require.Empty(t, p.pending, "player %d has unanswered commands", i)
+		require.Empty(t, pending, "player %d has unanswered commands", i)
 
-		for seq := uint64(1); seq <= p.seq; seq++ {
-			require.Equal(t, 1, p.replies[seq], "player %d: command %d", i, seq)
+		for seq := uint64(1); seq <= last; seq++ {
+			require.Equal(t, 1, replies[seq], "player %d: command %d", i, seq)
 
-			codes[p.answers[seq].code]++
+			codes[answers[seq].code]++
 		}
 
-		require.Len(t, p.replies, int(p.seq), "player %d got replies to commands it never sent", i)
+		require.Len(t, replies, int(last), "player %d got replies to commands it never sent", i)
 
-		for kind, n := range p.sent {
+		for kind, n := range sent {
 			kinds[kind] += n
 		}
 
-		commands += int(p.seq)
-		p.mu.Unlock()
+		commands += int(last)
 	}
 
 	return commands, codes, kinds
