@@ -7,15 +7,12 @@ syntax = "proto3";
 
 package rampagesim;
 
+// Private components and singletons, and the structs only they hold, are left out: no client
+// receives them.
+
 // The component rampagesim.Altitude, type ID 1.
 message Altitude {
   double Height = 1;
-}
-
-// The component rampagesim.Brain, type ID 2.
-message Brain {
-  fixed64 Target = 1;
-  uint32 Timer = 2;
 }
 
 // The component rampagesim.Cooldowns, type ID 3.

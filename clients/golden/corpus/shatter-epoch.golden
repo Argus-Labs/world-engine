@@ -3,9 +3,9 @@
 schema shatter
 
 # A first stream, with reserved fields in the shard's hello that a client of today skips.
-connect 0a2408011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa
+connect 0a2408011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-recv 0a3f08011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa1829200130143803421161207265636f6e6e65637420746f6b656e
+recv 0a3f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829200130143803421161207265636f6e6e65637420746f6b656e
 want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
 recv 121c080512180804120201021a020101220608c80110c801220408641064
 want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["add combat.Health 4294967297","add combat.Health 8589934593","status live","baseline"],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
@@ -14,9 +14,9 @@ want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending"
 
 # A second stream in the same stream epoch: the client's hello names the epoch it holds. Nothing
 # is dropped at the hello; the baseline then replaces the state, row by row.
-connect 0a2608011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa1829
+connect 0a2608011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829
 want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":["status connecting"],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
-recv 0a2a08011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182920013014
+recv 0a2a08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014
 want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":["status syncing"],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
 recv 12120809120e08041201021a0101220408501064
 want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":["remove combat.Health 4294967297","remove combat.Health 8589934593","add combat.Health 8589934593","status live","baseline"],"state":{"ready":true,"tick":"9","tables":{"combat.Health":{"8589934593":{"Current":40,"Max":50}}},"singletons":{}}}
@@ -25,9 +25,9 @@ want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending"
 
 # A third stream, and the shard has a new stream epoch: it lost ticks. The client drops its
 # state and fails every command still waiting, and sequence numbers start again at 1.
-connect 0a2608011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa1829
+connect 0a2608011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829
 want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1","2"],"trace":["status connecting"],"state":{"ready":true,"tick":"9","tables":{"combat.Health":{"8589934593":{"Current":40,"Max":50}}},"singletons":{}}}
-recv 0a2a08011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182a2001301e
+recv 0a2a08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182a2001301e
 want {"status":"syncing","streamEpoch":"42","tickRate":30,"helloStatus":1,"pending":[],"trace":["remove combat.Health 8589934593","done 1 -3","done 2 -3","epoch","status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
 command 1211080110011a0b0901000000010000001002
 want {"status":"syncing","streamEpoch":"42","tickRate":30,"helloStatus":1,"pending":["1"],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
