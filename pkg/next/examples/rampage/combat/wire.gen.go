@@ -24,11 +24,11 @@ func WireCodecs() []wire.Generated {
 	return []wire.Generated{
 		wire.GeneratedCodec(0x9274e85205ebdae1, wireAppendAbilityCooldownReduced, wireDecodeAbilityCooldownReduced, wireEqualAbilityCooldownReduced),                      // combat.AbilityCooldownReduced
 		wire.GeneratedCodec(0x9a6989f781e252eb, wireAppendAbilityInstance, wireDecodeAbilityInstance, wireEqualAbilityInstance),                                           // combat.AbilityInstance
-		wire.GeneratedCodec(0xaf1f3129b87b8a90, wireAppendAbilityRuntime, wireDecodeAbilityRuntime, wireEqualAbilityRuntime),                                              // combat.AbilityRuntime
+		wire.GeneratedCodec(0xbfef415b4c913350, wireAppendAbilityRuntime, wireDecodeAbilityRuntime, wireEqualAbilityRuntime),                                              // combat.AbilityRuntime
 		wire.GeneratedCodec(0x097ad95f9d1de20c, wireAppendActiveAbilityCooldownFinished, wireDecodeActiveAbilityCooldownFinished, wireEqualActiveAbilityCooldownFinished), // combat.ActiveAbilityCooldownFinished
 		wire.GeneratedCodec(0xe0afd38873154f73, wireAppendActiveContacts, wireDecodeActiveContacts, wireEqualActiveContacts),                                              // combat.ActiveContacts
 		wire.GeneratedCodec(0x1ae4b0bc65475a58, wireAppendAoEZone, wireDecodeAoEZone, wireEqualAoEZone),                                                                   // combat.AoEZone
-		wire.GeneratedCodec(0xedbc6580f922844e, wireAppendApplyDamageSignal, wireDecodeApplyDamageSignal, wireEqualApplyDamageSignal),                                     // combat.ApplyDamageSignal
+		wire.GeneratedCodec(0x9657152303d4f133, wireAppendApplyDamageSignal, wireDecodeApplyDamageSignal, wireEqualApplyDamageSignal),                                     // combat.ApplyDamageSignal
 		wire.GeneratedCodec(0xbb5d7245100a7692, wireAppendAttackPlayerCommand, wireDecodeAttackPlayerCommand, wireEqualAttackPlayerCommand),                               // combat.AttackPlayerCommand
 		wire.GeneratedCodec(0x3928b6023d2f4954, wireAppendBossDeath, wireDecodeBossDeath, wireEqualBossDeath),                                                             // combat.BossDeath
 		wire.GeneratedCodec(0x27330fcecda38d01, wireAppendBossHealthUpdate, wireDecodeBossHealthUpdate, wireEqualBossHealthUpdate),                                        // combat.BossHealthUpdate
@@ -41,14 +41,14 @@ func WireCodecs() []wire.Generated {
 		wire.GeneratedCodec(0x05df419ac1d19e78, wireAppendDamageApplied, wireDecodeDamageApplied, wireEqualDamageApplied),                                                 // combat.DamageApplied
 		wire.GeneratedCodec(0xa96c114cbe377b8e, wireAppendDashState, wireDecodeDashState, wireEqualDashState),                                                             // combat.DashState
 		wire.GeneratedCodec(0xbd6c7280a01c5d59, wireAppendDebugFlags, wireDecodeDebugFlags, wireEqualDebugFlags),                                                          // combat.DebugFlags
-		wire.GeneratedCodec(0x88911559d599aec3, wireAppendDelayedQueue, wireDecodeDelayedQueue, wireEqualDelayedQueue),                                                    // combat.DelayedQueue
+		wire.GeneratedCodec(0xaff3db23009073e2, wireAppendDelayedQueue, wireDecodeDelayedQueue, wireEqualDelayedQueue),                                                    // combat.DelayedQueue
 		wire.GeneratedCodec(0x3f7f8530e2324e73, wireAppendDoT, wireDecodeDoT, wireEqualDoT),                                                                               // combat.DoT
 		wire.GeneratedCodec(0x459fdc7b9a5ad3c8, wireAppendDownedState, wireDecodeDownedState, wireEqualDownedState),                                                       // combat.DownedState
 		wire.GeneratedCodec(0x4674b250bc7db2fc, wireAppendEnemyDeath, wireDecodeEnemyDeath, wireEqualEnemyDeath),                                                          // combat.EnemyDeath
 		wire.GeneratedCodec(0x1c3d84d2826e2fe8, wireAppendEnemyHealthUpdate, wireDecodeEnemyHealthUpdate, wireEqualEnemyHealthUpdate),                                     // combat.EnemyHealthUpdate
 		wire.GeneratedCodec(0xc26acd3d46ff5426, wireAppendEnemyStats, wireDecodeEnemyStats, wireEqualEnemyStats),                                                          // combat.EnemyStats
 		wire.GeneratedCodec(0x1b0879a8de963e8e, wireAppendEnemyTag, wireDecodeEnemyTag, wireEqualEnemyTag),                                                                // combat.EnemyTag
-		wire.GeneratedCodec(0xfbb99f575bac8452, wireAppendExecuteHookSignal, wireDecodeExecuteHookSignal, wireEqualExecuteHookSignal),                                     // combat.ExecuteHookSignal
+		wire.GeneratedCodec(0x8ebd7dd804c2051a, wireAppendExecuteHookSignal, wireDecodeExecuteHookSignal, wireEqualExecuteHookSignal),                                     // combat.ExecuteHookSignal
 		wire.GeneratedCodec(0x62dbde24f789b16d, wireAppendGamePhase, wireDecodeGamePhase, wireEqualGamePhase),                                                             // combat.GamePhase
 		wire.GeneratedCodec(0x2b653ead57b3f73a, wireAppendHealth, wireDecodeHealth, wireEqualHealth),                                                                      // combat.Health
 		wire.GeneratedCodec(0x978e6e876f9810e4, wireAppendHealthIntent, wireDecodeHealthIntent, wireEqualHealthIntent),                                                    // combat.HealthIntent
@@ -57,7 +57,7 @@ func WireCodecs() []wire.Generated {
 		wire.GeneratedCodec(0x0f8c91fc4a4b19cb, wireAppendInvulnerable, wireDecodeInvulnerable, wireEqualInvulnerable),                                                    // combat.Invulnerable
 		wire.GeneratedCodec(0x0591b219c20dffb4, wireAppendLastHit, wireDecodeLastHit, wireEqualLastHit),                                                                   // combat.LastHit
 		wire.GeneratedCodec(0xe5fd473cbba1a63e, wireAppendLevelUpMode, wireDecodeLevelUpMode, wireEqualLevelUpMode),                                                       // combat.LevelUpMode
-		wire.GeneratedCodec(0xcaf11245bac8a7b7, wireAppendMeleeContactSignal, wireDecodeMeleeContactSignal, wireEqualMeleeContactSignal),                                  // combat.MeleeContactSignal
+		wire.GeneratedCodec(0x3ab7b692e792616c, wireAppendMeleeContactSignal, wireDecodeMeleeContactSignal, wireEqualMeleeContactSignal),                                  // combat.MeleeContactSignal
 		wire.GeneratedCodec(0x31b1cc401739b62e, wireAppendMeleeHistory, wireDecodeMeleeHistory, wireEqualMeleeHistory),                                                    // combat.MeleeHistory
 		wire.GeneratedCodec(0xf90d1e4a7744c8dd, wireAppendMetric, wireDecodeMetric, wireEqualMetric),                                                                      // combat.Metric
 		wire.GeneratedCodec(0x8fd1339a6d8075ec, wireAppendMobAbilityState, wireDecodeMobAbilityState, wireEqualMobAbilityState),                                           // combat.MobAbilityState
