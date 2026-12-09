@@ -21,8 +21,10 @@ import (
 //   - when a tick aborts, which the journal records so a replay invalidates at the same tick;
 //   - when a tick commits a [Reset];
 //   - on [Shard.Load] and [Shard.Restore];
-//   - when a command is rejected that the resource was first built inside of: it was built from
-//     writes the rejection undoes. A resource that was built when the command started is kept.
+//   - when a command is rejected that the resource was first built inside of, whatever the command
+//     wrote: the resource may hold writes the rejection undoes, and even when it holds none, a
+//     shard that never got the command would not have built it then. A resource that was built
+//     when the command started is kept.
 //
 // Then the live run and a run restored from any snapshot lose the cache at the same ticks, and
 // from each of those ticks on they compute the same thing.
