@@ -529,24 +529,38 @@ func (h *Host) Serve(ctx context.Context) error {
 }
 
 // shutdown ends the sessions, the server and the journal, once the tick loop has stopped.
+//
+// Options.ShutdownTimeout is split so that no step can spend another's time: see
+// shutdownBudget.
 func (h *Host) shutdown() error {
-	ctx, cancel := context.WithTimeout(context.Background(), h.opts.ShutdownTimeout)
-	defer cancel()
+	budget := h.opts.shutdownBudget()
+
+	// The sessions and the HTTP server share the drain. The sessions are cut off a teardown
+	// before its end, which leaves the server time to close their connections.
+	drain, cancelDrain := context.WithTimeout(context.Background(), budget.drain)
+	defer cancelDrain()
+
+	sessions, cancelSessions := context.WithTimeout(drain, budget.drain-budget.teardown)
+	defer cancelSessions()
 
 	var errs []error
 
 	// The sessions first: each gets the frames still queued for it, and then the end of its
 	// stream. The server can only shut down once they are gone.
-	if err := h.sessions.Shutdown(ctx); err != nil {
+	if err := h.sessions.Shutdown(sessions); err != nil {
 		errs = append(errs, err)
 	}
 
-	if err := h.server.Shutdown(ctx); err != nil {
+	if err := h.server.Shutdown(drain); err != nil {
 		errs = append(errs, fmt.Errorf("host: shut the HTTP server down: %w", err), h.server.Close())
 	}
 
-	// The last snapshot, so that the next start has nothing to replay.
-	if err := h.driver.Close(ctx); err != nil && !errors.Is(err, cardinal.ErrShardHalted) {
+	// The last snapshot, so that the next start has nothing to replay. Its context starts now:
+	// however long the drain took, the journal has the whole of its own budget.
+	closing, cancelClosing := context.WithTimeout(context.Background(), budget.journal)
+	defer cancelClosing()
+
+	if err := h.driver.Close(closing); err != nil && !errors.Is(err, cardinal.ErrShardHalted) {
 		errs = append(errs, fmt.Errorf("host: close the journal: %w", err))
 	}
 

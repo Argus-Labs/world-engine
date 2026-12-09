@@ -541,7 +541,9 @@ func (s *Server) Sessions() int {
 // Shutdown ends every session and waits for their handlers. New sessions are refused from the
 // call on. What each session's queue holds is written first, so a client receives every frame of
 // every tick the shard ran, in order, before its stream ends with CodeUnavailable; a session
-// still writing when ctx ends is cut off.
+// still writing when ctx ends is cut off. Shutdown returns at the latest Options.TeardownGrace
+// and a second after ctx ends: a cut-off session's blocked write is forced to fail after the
+// grace.
 //
 // Call it when the tick loop has stopped, and shut the HTTP server down after it.
 func (s *Server) Shutdown(ctx context.Context) error {

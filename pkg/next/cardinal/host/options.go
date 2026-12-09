@@ -27,8 +27,8 @@ const (
 	DefaultListen = ":5000"
 	// DefaultJournalDir is the journal directory FromEnv uses when CARDINAL_JOURNAL_DIR is unset.
 	DefaultJournalDir = "journal"
-	// DefaultShutdownTimeout bounds a clean shutdown: the sessions' last frames, the links, and
-	// the journal's last snapshot.
+	// DefaultShutdownTimeout is the default of Options.ShutdownTimeout, which bounds a clean
+	// shutdown: the links, then the sessions' last frames and the journal's last snapshot.
 	DefaultShutdownTimeout = 15 * time.Second
 )
 
@@ -94,7 +94,10 @@ type Options struct {
 	// Lost time beyond it is not made up: the schedule slips, and the slip is counted. Zero means
 	// one second of ticks.
 	MaxCatchUp int
-	// ShutdownTimeout bounds a clean shutdown. Zero means DefaultShutdownTimeout.
+	// ShutdownTimeout bounds each of the two parts of a clean shutdown: the tick loop's, which
+	// syncs the journal and closes the links, and then the sessions' last frames and the
+	// journal's last snapshot. The snapshot keeps a third of the second part, which the sessions
+	// cannot spend. Zero means DefaultShutdownTimeout.
 	ShutdownTimeout time.Duration
 
 	// Log receives the host's log lines and what systems write through their Log handles. The
@@ -343,4 +346,45 @@ func (o *Options) normalize() error {
 // shardOptions returns the options the shard is built with, apart from its log and observer.
 func (o *Options) shardOptions(genesis time.Time) cardinal.ShardOptions {
 	return cardinal.ShardOptions{TickRate: o.TickRate, Stages: o.Stages, Genesis: genesis}
+}
+
+// shutdownBudget is what each step of a clean shutdown may take.
+type shutdownBudget struct {
+	// drain is the sessions' and then the HTTP server's: each session is written what is queued
+	// for it, and the server closes once the sessions are gone.
+	drain time.Duration
+	// teardown is the end of the drain, after the sessions still writing are cut off.
+	teardown time.Duration
+	// journal is the journal's close, which writes the last snapshot.
+	journal time.Duration
+}
+
+// shutdownBudget splits ShutdownTimeout between the steps of a clean shutdown, so that a step
+// that runs out of time cannot take another's:
+//
+//   - The journal's close keeps a third, 5 s of the default 15 s, for one snapshot written and
+//     synced on a disk that may be slow under load.
+//   - The sessions drain in the rest, until a teardown before its end, when the ones still writing
+//     are cut off. The teardown is Sessions.TeardownGrace and a second, the longest
+//     transport.Server.Shutdown waits for the sessions it cut off: their writes, and their
+//     streams' ends, are forced to fail after the grace. With the defaults the sessions have 8 s:
+//     more than the lag limit and the teardown grace, which is all a client that has fallen
+//     behind gets before it is ended as lagged in any case.
+//   - The HTTP server closes in what is left of the drain once the sessions are gone: at least
+//     the second of the teardown that the grace does not take, unless the machine is so slow
+//     that the forced writes take that too.
+//
+// A share rather than a fixed reserve or an option of its own keeps ShutdownTimeout the one bound
+// on the whole: raising it for clients that need longer to drain gives the journal more too, and
+// lowering it for a quick restart lowers both. Under 3 s the sessions get no drain: they are cut
+// off at once.
+func (o *Options) shutdownBudget() shutdownBudget {
+	grace := o.Sessions.TeardownGrace
+	if grace <= 0 {
+		grace = transport.DefaultTeardownGrace
+	}
+
+	journal := o.ShutdownTimeout / 3
+
+	return shutdownBudget{drain: o.ShutdownTimeout - journal, teardown: grace + time.Second, journal: journal}
 }
