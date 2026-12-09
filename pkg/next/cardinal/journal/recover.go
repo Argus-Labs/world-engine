@@ -10,8 +10,10 @@ import (
 )
 
 var (
-	// ErrNoSnapshot reports a log with records and no snapshot that can be loaded to replay them
-	// from. A journal writes a snapshot before its first record, so this is damaged storage.
+	// ErrNoSnapshot reports a storage that holds snapshots none of which can be loaded, or a log
+	// with records and no snapshot to replay them from. A journal writes a snapshot before its
+	// first record, so this is damaged storage, and starting the shard afresh would drop its
+	// history.
 	ErrNoSnapshot = errors.New("journal: no usable snapshot")
 	// ErrConfigMismatch reports a log or snapshot written under another tick rate or genesis
 	// time than the shard's. It is another shard's storage, or the shard's options changed.
@@ -31,8 +33,8 @@ var (
 
 // Recovery is what Recover found and did.
 type Recovery struct {
-	// Fresh is set when the storage held nothing: the shard keeps the state it came with, and a
-	// snapshot of that state is the first thing in storage.
+	// Fresh is set when the storage held nothing: no snapshot and no record. The shard keeps the
+	// state it came with, and a snapshot of that state is the first thing in storage.
 	Fresh bool
 	// Snapshot is the tick of the snapshot the shard was loaded from.
 	Snapshot cardinal.TickNum
@@ -154,8 +156,10 @@ func (p *replayer) loadSnapshot(limit uint64, limited bool) (envelope, bool, boo
 	return envelope{}, false, false, nil
 }
 
-// tryLoad loads one stored snapshot into the shard. A failure leaves the shard as some earlier
-// load or the caller left it, and the next older snapshot can be tried.
+// tryLoad loads one stored snapshot into the shard. A snapshot that loads to another digest than
+// the one it was written at is left loaded: the next one tried replaces the whole state, and a
+// recovery that finds none it can use refuses to start (see begin). Any other failure leaves the
+// shard as some earlier load or the caller left it.
 func (p *replayer) tryLoad(tick uint64) (envelope, bool, error) {
 	ctx, cancel := p.j.ioContext()
 	defer cancel()
@@ -308,6 +312,10 @@ func (p *replayer) step(g *group) (cardinal.TickResult, bool, error) {
 // while replaying it is handled like an abort of a live tick.
 //
 // A storage that holds nothing is started: the shard's state as it is becomes the first snapshot.
+// A storage whose snapshots all fail to load is not one that holds nothing: Recover returns
+// ErrNoSnapshot, whatever the log holds, and writes nothing. A segment long enough to hold a
+// header that does not start with one is refused too, with ErrCorrupt: only a segment shorter
+// than a header is taken for one whose creation a crash cut short.
 //
 // Records another build wrote (a different schema hash or config hash) are replayed without the
 // digest check and counted in Recovery.Unverified, unless Options.Strict refuses them. A snapshot
@@ -416,14 +424,25 @@ func (j *Journal) recover(p *replayer, w *writer, rec *Recovery) error {
 // begin starts a storage that holds nothing to recover: the shard's state becomes the first
 // snapshot, and the shard's resources are invalidated, as after every snapshot. The snapshot is
 // in storage before any record is.
+//
+// A storage with a snapshot in it held something, even when the log after the snapshot is gone:
+// when none loaded, begin refuses before it writes anything. The shard may hold the state of the
+// last one tried by then.
 func (j *Journal) begin(p *replayer, w *writer, view *logView, rec *Recovery) error {
+	if n := len(p.skipped); n > 0 {
+		newest := p.skipped[0]
+
+		return fmt.Errorf("%w: none of the %d stored snapshots loads; the newest, of tick %d: %w",
+			ErrNoSnapshot, n, newest.Tick, newest.Err)
+	}
+
 	first, err := view.groups(0).read()
 	if err != nil {
 		return err
 	}
 
 	if first != nil {
-		return fmt.Errorf("%w: the log has records and %d snapshots were tried", ErrNoSnapshot, len(p.skipped))
+		return fmt.Errorf("%w: the log has records and there is no snapshot", ErrNoSnapshot)
 	}
 
 	rec.Fresh = true

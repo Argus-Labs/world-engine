@@ -2,8 +2,11 @@ package journal_test
 
 import (
 	"context"
+	"encoding/binary"
+	"hash/crc32"
 	"log/slog"
 	"math/rand/v2"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -211,4 +214,227 @@ func TestRecoverUnderOtherOptions(t *testing.T) {
 	assert.Equal(t, journal.ConfigHash(live.shard, []byte("a")), journal.ConfigHash(newLab(t).shard, []byte("a")))
 	assert.NotEqual(t, journal.ConfigHash(live.shard, []byte("a")), journal.ConfigHash(live.shard, []byte("b")))
 	assert.NotEqual(t, journal.ConfigHash(live.shard, nil), journal.ConfigHash(newCombatWorld(t, tierS()).shard, nil))
+}
+
+// stored is everything a storage holds: the bytes of each snapshot and of each segment.
+type stored struct {
+	snapshots map[uint64][]byte
+	segments  map[uint64][]byte
+}
+
+// summary names every snapshot and segment with the checksum of its bytes.
+func (s stored) summary() map[string]uint32 {
+	out := map[string]uint32{}
+
+	for tick, data := range s.snapshots {
+		out["snapshot "+strconv.FormatUint(tick, 10)] = crc32.ChecksumIEEE(data)
+	}
+
+	for id, data := range s.segments {
+		out["segment "+strconv.FormatUint(id, 10)] = crc32.ChecksumIEEE(data)
+	}
+
+	return out
+}
+
+func contentsOf(t *testing.T, storage *journal.MemStorage) stored {
+	t.Helper()
+
+	ctx := testContext(t)
+	out := stored{snapshots: map[uint64][]byte{}, segments: map[uint64][]byte{}}
+
+	ticks, err := storage.Snapshots(ctx)
+	require.NoError(t, err)
+
+	for _, tick := range ticks {
+		out.snapshots[tick], err = storage.ReadSnapshot(ctx, tick)
+		require.NoError(t, err)
+	}
+
+	ids, err := storage.Segments(ctx)
+	require.NoError(t, err)
+
+	for _, id := range ids {
+		out.segments[id], err = storage.ReadSegment(ctx, id)
+		require.NoError(t, err)
+	}
+
+	return out
+}
+
+// rewriteSnapshots stores what change makes of every snapshot in its place; nil removes it.
+func rewriteSnapshots(t *testing.T, storage *journal.MemStorage, change func([]byte) []byte) {
+	t.Helper()
+
+	ctx := testContext(t)
+
+	for tick, data := range contentsOf(t, storage).snapshots {
+		if data = change(data); data == nil {
+			require.NoError(t, storage.RemoveSnapshot(ctx, tick))
+		} else {
+			require.NoError(t, storage.WriteSnapshot(ctx, tick, data))
+		}
+	}
+}
+
+// rewriteSegments stores what change makes of every segment in its place; nil removes it.
+func rewriteSegments(t *testing.T, storage *journal.MemStorage, change func([]byte) []byte) {
+	t.Helper()
+
+	ctx := testContext(t)
+
+	for id, data := range contentsOf(t, storage).segments {
+		require.NoError(t, storage.RemoveSegment(ctx, id))
+
+		if data = change(data); data != nil {
+			require.NoError(t, storage.AppendSegment(ctx, id, data))
+			require.NoError(t, storage.SyncSegment(ctx, id))
+		}
+	}
+}
+
+// TestRecoverRefusesStorageItCannotRead: a storage whose snapshots all fail to load is not a
+// storage that held nothing, whatever the log says, and neither is a log whose segments do not
+// start with a header. Recover refuses both, writes nothing, and never starts the shard again at
+// tick 0. A segment shorter than a header is what a crash leaves of a segment it cut short while
+// creating it, and a storage with nothing else is started.
+func TestRecoverRefusesStorageItCannotRead(t *testing.T) {
+	t.Parallel()
+
+	ctx := testContext(t)
+	storage := journal.NewMemStorage()
+	live := newLab(t)
+	_, driver, _ := live.start(t, storage, live.options())
+
+	var ran history
+
+	drive(t, live, driver, rand.New(rand.NewPCG(91, 19)), labMix{}, 2*labEvery+5, &ran)
+	require.NoError(t, driver.Close(ctx))
+
+	headerLen, _ := journal.SegmentHeaderLen()
+
+	// Each damage keeps the length of what it damages.
+	badChecksum := func(data []byte) []byte {
+		data[len(data)-1] ^= 0xff
+		return data
+	}
+	// The digest follows the magic, the version and the tick: see envelope.go. The checksum is
+	// made again, so the snapshot loads, to a state that is not the one it says it holds.
+	badDigest := func(data []byte) []byte {
+		body := data[:len(data)-journal.SnapshotChecksumLen]
+		binary.LittleEndian.PutUint64(body[16:], ^binary.LittleEndian.Uint64(body[16:]))
+
+		return journal.Seal(body)
+	}
+	badHeader := func(data []byte) []byte {
+		data[headerLen/2] ^= 0xff
+		return data
+	}
+	gone := func([]byte) []byte { return nil }
+	stub := func(data []byte) []byte { return data[:headerLen-1] }
+
+	noneLoads := []error{journal.ErrNoSnapshot, journal.ErrCorrupt}
+	noneMatches := []error{journal.ErrNoSnapshot, journal.ErrDigest}
+
+	for _, tc := range []struct {
+		name string
+		// newestOnly removes every snapshot but the newest before the damage.
+		newestOnly bool
+		snapshots  func([]byte) []byte
+		segments   func([]byte) []byte
+		want       []error
+	}{
+		{"corrupt snapshots, unreadable segment headers", false, badChecksum, badHeader, noneLoads},
+		{"corrupt snapshots, no log", false, badChecksum, gone, noneLoads},
+		{"corrupt snapshots, segments cut short", false, badChecksum, stub, noneLoads},
+		{"snapshots of another state, unreadable segment headers", false, badDigest, badHeader, noneMatches},
+		{"one snapshot of another state, unreadable segment headers", true, badDigest, badHeader, noneMatches},
+		{"no snapshot, unreadable segment headers", false, gone, badHeader, []error{journal.ErrCorrupt}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			damaged := storage.Clone()
+
+			if tc.newestOnly {
+				ticks, err := damaged.Snapshots(ctx)
+				require.NoError(t, err)
+
+				for _, tick := range ticks[:len(ticks)-1] {
+					require.NoError(t, damaged.RemoveSnapshot(ctx, tick))
+				}
+			}
+
+			rewriteSnapshots(t, damaged, tc.snapshots)
+			rewriteSegments(t, damaged, tc.segments)
+
+			before := contentsOf(t, damaged)
+			l := newLab(t)
+
+			j, err := journal.Open(damaged, l.options())
+			require.NoError(t, err)
+
+			recovery, err := j.Recover(l.shard)
+
+			assert.False(t, recovery.Fresh, "started again at tick %d", recovery.Tick)
+			assert.Len(t, recovery.SkippedSnapshots, len(before.snapshots), "every stored snapshot was tried")
+			assert.Equal(t, before.summary(), contentsOf(t, damaged).summary(), "a refused recovery writes nothing")
+
+			for _, want := range tc.want {
+				require.ErrorIs(t, err, want)
+			}
+
+			require.NoError(t, j.Close(ctx))
+		})
+	}
+
+	// A snapshot that loads to another state is passed over for an older one, which replaces the
+	// whole state: the log after it brings the shard to where the live run stopped.
+	t.Run("newest snapshot of another state", func(t *testing.T) {
+		t.Parallel()
+
+		damaged := storage.Clone()
+
+		ticks, err := damaged.Snapshots(ctx)
+		require.NoError(t, err)
+
+		newest := ticks[len(ticks)-1]
+		data, err := damaged.ReadSnapshot(ctx, newest)
+		require.NoError(t, err)
+		require.NoError(t, damaged.WriteSnapshot(ctx, newest, badDigest(data)))
+
+		l := newLab(t)
+		j, _, recovery := l.start(t, damaged, l.options())
+
+		require.Len(t, recovery.SkippedSnapshots, 1)
+		require.ErrorIs(t, recovery.SkippedSnapshots[0].Err, journal.ErrDigest)
+		assert.Equal(t, cardinal.TickNum(ticks[len(ticks)-2]), recovery.Snapshot)
+		assert.Equal(t, ran.last(), recovery.Tick)
+		assert.Equal(t, live.shard.Digest(), l.shard.Digest())
+		require.NoError(t, j.Close(ctx))
+	})
+
+	// The case kept: a fresh start whose first segment a crash cut short is started again.
+	t.Run("no snapshot, segments cut short", func(t *testing.T) {
+		t.Parallel()
+
+		damaged := storage.Clone()
+		rewriteSnapshots(t, damaged, gone)
+		rewriteSegments(t, damaged, stub)
+
+		stubs := contentsOf(t, damaged).segments
+		l := newLab(t)
+		j, _, recovery := l.start(t, damaged, l.options())
+
+		assert.True(t, recovery.Fresh)
+		assert.Equal(t, cardinal.TickNum(0), recovery.Tick)
+
+		after := contentsOf(t, damaged)
+		for id := range stubs {
+			assert.NotContains(t, after.segments, id, "a stub is removed")
+		}
+
+		assert.Contains(t, after.snapshots, uint64(0))
+		require.NoError(t, j.Close(ctx))
+	})
 }

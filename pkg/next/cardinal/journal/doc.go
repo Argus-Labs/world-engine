@@ -61,7 +61,10 @@
 // length, a CRC-32C and a payload. The header carries what the records were written under: the
 // snapshot interval, the tick rate, the genesis time, the lock's epoch and schema hash, and the
 // config hash (see [ConfigHash]). A frame cut short by a crash fails its length or its checksum,
-// and ends its segment: nothing after it is read.
+// and ends its segment: nothing after it is read. A header is written on its own and synced before
+// anything follows it, so a segment shorter than a header is one whose creation a crash cut short:
+// it never held a record, and the next start removes it. A segment long enough to hold a header
+// that does not start with one is damage, and Recover refuses it with [ErrCorrupt].
 //
 // Every run of the process starts a segment of its own, and a new segment starts after every
 // snapshot and when one grows past [Options.SegmentBytes]. The last record of a log that was not
@@ -79,6 +82,8 @@
 //
 // The newest [Options.KeepSnapshots] snapshots are kept, with every segment a replay from the
 // oldest of them reads. A snapshot that fails its checksum is removed and the one before it used.
+// When no stored snapshot can be used, Recover refuses with [ErrNoSnapshot] and writes nothing:
+// a storage that held a snapshot held a history, and starting afresh would drop it.
 //
 // # Durability
 //
