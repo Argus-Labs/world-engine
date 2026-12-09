@@ -86,8 +86,8 @@ type Options struct {
 	// whole shard.
 	Interest func(id cardinal.Identity) replica.Interest
 
-	// Sessions tunes the session service: its lag policy, command rate limit and dedupe window.
-	// The host fills in the rest.
+	// Sessions tunes the session service: its lag policy, command rate limit, dedupe window and
+	// message size limit. The host fills in the rest.
 	Sessions transport.Options
 
 	// MaxCatchUp is how many ticks the loop may run back to back to make up for time it lost.

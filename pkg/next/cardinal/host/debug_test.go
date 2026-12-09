@@ -3,6 +3,7 @@ package host_test
 import (
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -356,5 +357,30 @@ func TestDebugServiceIsOptIn(t *testing.T) {
 	require.ErrorContains(t, err, "DebugModule")
 
 	_, err = debug.Pause(t.Context(), request(&cardinalv2.PauseRequest{}))
+	require.NoError(t, err)
+}
+
+// TestDebugServiceRefusesOversizedRequests: the debug service has no authentication, so its
+// requests are bounded as the session service's are. A request larger than
+// transport.DefaultMaxMessageBytes is refused with CodeResourceExhausted before it is decoded.
+func TestDebugServiceRefusesOversizedRequests(t *testing.T) {
+	t.Parallel()
+
+	mods := game(1)
+	opts := options(t, t.TempDir(), mods)
+	opts.Debug = true
+
+	r := serve(t, opts, mods)
+	debug, closeDebug := debugClient(r)
+
+	defer closeDebug()
+
+	_, err := debug.GetState(t.Context(), request(&cardinalv2.GetStateRequest{
+		Types: []string{strings.Repeat("x", transport.DefaultMaxMessageBytes)},
+	}))
+	requireCode(t, connect.CodeResourceExhausted, err)
+
+	// A request within the limit is served.
+	_, err = debug.GetState(t.Context(), request(&cardinalv2.GetStateRequest{OmitJson: true}))
 	require.NoError(t, err)
 }

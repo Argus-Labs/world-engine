@@ -25,6 +25,9 @@ var (
 	// errFlooded ends a session that sent more commands than a tick takes while earlier ones were
 	// still waiting. Clients see it as CodeResourceExhausted.
 	errFlooded = errors.New("session flooded: too many commands are waiting for a tick")
+	// errOversized ends a session whose client sent a message larger than
+	// Options.MaxMessageBytes. Clients see it as CodeResourceExhausted.
+	errOversized = errors.New("session ended: the client sent a message larger than the shard takes")
 	// errClosing ends every session when the server shuts down. Clients see it as CodeUnavailable.
 	errClosing = errors.New("the shard is shutting down")
 	// errClientGone ends a session whose client closed or broke its stream. Nobody sees it.
@@ -286,7 +289,7 @@ func endError(ctx context.Context) error {
 		return connect.NewError(connect.CodeAborted, cause)
 	case errors.Is(cause, errLagged), errors.Is(cause, errClosing):
 		return connect.NewError(connect.CodeUnavailable, cause)
-	case errors.Is(cause, errFlooded):
+	case errors.Is(cause, errFlooded), errors.Is(cause, errOversized):
 		return connect.NewError(connect.CodeResourceExhausted, cause)
 	case errors.Is(cause, errClientGone):
 		return nil

@@ -49,6 +49,19 @@ const (
 	// DefaultRetention is how long the shard remembers the sequence numbers of an identity that
 	// has no session.
 	DefaultRetention = 10 * time.Minute
+	// DefaultMaxMessageBytes is the largest message a client may send: a ClientMessage of Open, a
+	// SubscribeRequest, a SendRequest. It bounds the message as it arrives and again once it is
+	// inflated, so a small compressed body cannot make the shard hold more.
+	//
+	// It is the flow-control window net/http gives a stream of a server such as NewHTTPServer's,
+	// 1 MiB: what a client may have on its way before the shard has read any of it. A message is
+	// held whole to be decoded, and the limit keeps that to what the connection could already make
+	// the shard buffer for the stream. The protocol has no cap of its own on a command's payload,
+	// whose type the game decides, so this is that cap, and the most room the window leaves. The
+	// shipped messages need far less: a hello is 53 bytes (a 32-byte schema hash and two
+	// numbers), and a Send of 256 commands, as many as one may hold, of the largest command of
+	// the Rampage port is 20 KiB, or 35 KiB in the JSON form, where a payload is base64.
+	DefaultMaxMessageBytes = 1 << 20
 	// compressMinBytes is the size below which a message is sent uncompressed even to a client
 	// that accepts compression: most tick frames are small, and compressing each one costs more
 	// than it saves.
@@ -98,6 +111,9 @@ type Options struct {
 	DedupeWindow int
 	// Retention is how long an identity with no session is remembered. Zero means the default.
 	Retention time.Duration
+	// MaxMessageBytes is the largest message a client may send, encoded and once inflated: see
+	// DefaultMaxMessageBytes. A game whose commands are larger raises it. Zero means the default.
+	MaxMessageBytes int
 
 	// Interceptors are added to the session handlers before the validating interceptor.
 	Interceptors []connect.Interceptor
@@ -124,6 +140,7 @@ func (o *Options) normalize() error {
 	o.MaxPending = orDefault(o.MaxPending, DefaultMaxPending)
 	o.DedupeWindow = orDefault(o.DedupeWindow, DefaultDedupeWindow)
 	o.Retention = orDefault(o.Retention, DefaultRetention)
+	o.MaxMessageBytes = orDefault(o.MaxMessageBytes, DefaultMaxMessageBytes)
 
 	if o.CommandRate == 0 {
 		o.CommandRate = DefaultCommandRate
@@ -221,6 +238,7 @@ func (s *Server) Handler() (string, http.Handler) {
 		handlerCodecs(),
 		connect.WithInterceptors(interceptors...),
 		connect.WithCompressMinBytes(compressMinBytes),
+		connect.WithReadMaxBytes(s.opts.MaxMessageBytes),
 	}
 
 	mux := http.NewServeMux()
@@ -260,7 +278,13 @@ func (s *Server) open(ctx context.Context, stream *connect.BidiStream[cardinalv2
 
 	first, err := stream.Receive()
 	if err != nil {
-		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("no ClientHello: %w", err))
+		// A hello over Options.MaxMessageBytes keeps the code it was refused with.
+		code := connect.CodeInvalidArgument
+		if connect.CodeOf(err) == connect.CodeResourceExhausted {
+			code = connect.CodeResourceExhausted
+		}
+
+		return connect.NewError(code, fmt.Errorf("no ClientHello: %w", err))
 	}
 
 	hello := first.GetHello()
@@ -298,8 +322,12 @@ func (s *Server) read(sess *session, stream *connect.BidiStream[cardinalv2.Clien
 	for {
 		msg, err := stream.Receive()
 		if err != nil {
-			// A client that only closes its sending half keeps its session: it reads on.
-			if !errors.Is(err, io.EOF) {
+			switch {
+			case errors.Is(err, io.EOF):
+				// A client that only closes its sending half keeps its session: it reads on.
+			case connect.CodeOf(err) == connect.CodeResourceExhausted:
+				sess.end(errOversized)
+			default:
 				sess.end(errClientGone)
 			}
 
