@@ -4,6 +4,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -244,7 +245,7 @@ func TestSegmentHeaderLength(t *testing.T) {
 
 // TestRecoverRemovesSegmentsCutShortAtCreation: a segment shorter than its header never held a
 // record, and the next start removes it. A segment that is long enough and does not start with a
-// header is damage, and is left where it is.
+// header is damage: the start refuses it and leaves the storage as it was.
 func TestRecoverRemovesSegmentsCutShortAtCreation(t *testing.T) {
 	t.Parallel()
 
@@ -270,18 +271,33 @@ func TestRecoverRemovesSegmentsCutShortAtCreation(t *testing.T) {
 
 	require.NoError(t, left.AppendSegment(ctx, last+1, make([]byte, assumed-1)))
 	require.NoError(t, left.AppendSegment(ctx, last+2, nil))
-	require.NoError(t, left.AppendSegment(ctx, last+3, make([]byte, assumed+40)))
+
+	// A segment as long as a header, and not one, is refused.
+	damaged := left.Clone()
+	require.NoError(t, damaged.AppendSegment(ctx, last+3, make([]byte, assumed+40)))
+
+	refused := newLab(t)
+	j3, err := journal.Open(damaged, refused.options())
+	require.NoError(t, err)
+
+	_, err = j3.Recover(refused.shard)
+	require.ErrorIs(t, err, journal.ErrCorrupt)
+	require.NoError(t, j3.Close(ctx))
+
+	kept, err := damaged.Segments(ctx)
+	require.NoError(t, err)
+	require.Equal(t, append(slices.Clone(before), last+1, last+2, last+3), kept)
 
 	second := newLab(t)
 	j2, _, recovery := second.start(t, left, second.options())
 
 	assert.Equal(t, ran.last(), recovery.Tick)
 	assert.Equal(t, first.shard.Digest(), second.shard.Digest())
-	assert.Equal(t, 2*assumed-1+40, recovery.TornBytes)
+	assert.Equal(t, assumed-1, recovery.TornBytes)
 
 	after, err := left.Segments(ctx)
 	require.NoError(t, err)
-	// The two stubs are gone; the damaged segment stays, and the new run's segment is above it.
-	require.Equal(t, append(before, last+3, last+4), after)
+	// The two stubs are gone, and the new run's segment is above where they were.
+	require.Equal(t, append(before, last+3), after)
 	require.NoError(t, j2.Close(ctx))
 }

@@ -35,9 +35,14 @@ func (j *Journal) view() (*logView, error) {
 	return &logView{j: j, ids: ids}, nil
 }
 
-// load reads segment i. It reports false for a segment that does not start with a whole header:
-// a crash cut its creation short, and nothing in it can be read. Only the segment's id and size
+// load reads segment i. It reports false for a stub: a segment shorter than a header, whose
+// creation a crash cut short, and in which nothing can be read. Only the segment's id and size
 // are set then.
+//
+// A segment as long as a header that does not start with a whole one is damage, not a crash: a
+// journal appends the header on its own and syncs it before it appends anything else, and the
+// write a crash cuts short leaves fewer bytes than that. Reading on past it, or reading an empty
+// log, could drop records without a word.
 func (v *logView) load(i int) (*segment, bool, error) {
 	ctx, cancel := v.j.ioContext()
 	defer cancel()
@@ -49,6 +54,10 @@ func (v *logView) load(i int) (*segment, bool, error) {
 
 	payload, rest, ok := nextFrame(data)
 	if !ok {
+		if len(data) >= segmentHeaderLen {
+			return nil, false, fmt.Errorf("%w: segment %d does not start with a header", ErrCorrupt, v.ids[i])
+		}
+
 		v.torn += len(data)
 
 		return &segment{id: v.ids[i], size: len(data)}, false, nil
@@ -62,7 +71,7 @@ func (v *logView) load(i int) (*segment, bool, error) {
 	return &segment{id: v.ids[i], size: len(data), header: header, frames: rest}, true, nil
 }
 
-// metas returns the id and base of every readable segment, oldest first, and the ids of the
+// metas returns the id and base of every segment but the stubs, oldest first, and the ids of the
 // stubs: segments shorter than a header. A journal syncs a segment's header before it appends
 // anything else to it, so a stub is a segment whose creation a crash cut short, and it never held
 // a record.
@@ -78,10 +87,9 @@ func (v *logView) metas() ([]segmentMeta, []uint64, error) {
 			return nil, nil, err
 		}
 
-		switch {
-		case ok:
+		if ok {
 			metas = append(metas, segmentMeta{id: seg.id, base: seg.header.base})
-		case seg.size < segmentHeaderLen:
+		} else {
 			stubs = append(stubs, seg.id)
 		}
 	}
