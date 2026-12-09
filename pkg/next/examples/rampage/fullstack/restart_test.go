@@ -185,13 +185,19 @@ func TestKillAndRestart(t *testing.T) {
 
 		require.Equal(t, last, l.tick(), "player %d did not get the last tick", i)
 
+		// Read under the locks, assert after: a failed assertion runs the cleanups, and the
+		// player's closeIdle takes p.mu.
 		p.mu.Lock()
-		require.Equal(t, want, p.epochs, "player %d", i)
+		epochs, backwards := append([]uint64(nil), p.epochs...), p.backwards
 		p.mu.Unlock()
 
 		l.mu.Lock()
-		require.Zero(t, l.mirror.Gaps(), "player %d missed a frame after the last restart", i)
+		gaps := l.mirror.Gaps()
 		l.mu.Unlock()
+
+		require.Equal(t, want, epochs, "player %d", i)
+		require.Zero(t, backwards, "player %d: a mirror was told an older stream epoch than it held", i)
+		require.Zero(t, gaps, "player %d missed a frame after the last restart", i)
 	}
 
 	commands, codes, kinds := requireAnswered(t, players)

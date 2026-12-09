@@ -170,10 +170,15 @@ type player struct {
 	sent    map[string]int
 	// samples is what the player's mirrors held at sampled ticks.
 	samples map[at][]replicatest.State
-	// epochs are the stream epochs the player's sessions were told, in order, without repeats,
-	// and last the highest tick its sessions applied under each.
-	epochs []uint64
-	last   map[uint64]cardinal.TickNum
+	// epochs are the stream epochs the player's current session was told, in order, without
+	// repeats, and last the highest tick its sessions applied under each. current is the session
+	// the player opened last: a superseded session can still be applying frames the process
+	// before sent, after the current one's hello from the next. backwards counts the times a
+	// mirror was told an older stream epoch than the one it held, which no session may do.
+	epochs    []uint64
+	last      map[uint64]cardinal.TickNum
+	current   *stream
+	backwards int
 
 	transports []*http.Transport
 	conns      []net.Conn
@@ -256,6 +261,10 @@ func (p *player) open(mirror *replica.Mirror) (*stream, error) {
 
 	l := &stream{p: p, sess: sess, cancel: cancel, done: make(chan struct{}), mirror: mirror}
 
+	p.mu.Lock()
+	p.current = l
+	p.mu.Unlock()
+
 	go l.read()
 
 	return l, nil
@@ -293,6 +302,7 @@ func (l *stream) apply(msg []byte) error {
 	defer l.mu.Unlock()
 
 	before := l.mirror.Tick()
+	held, had := l.mirror.StreamEpoch()
 
 	if err := l.mirror.Apply(msg); err != nil {
 		return err //nolint:wrapcheck // the mirror's own error
@@ -306,7 +316,11 @@ func (l *stream) apply(msg []byte) error {
 	defer p.mu.Unlock()
 
 	epoch, ok := l.mirror.StreamEpoch()
-	if ok && (len(p.epochs) == 0 || p.epochs[len(p.epochs)-1] != epoch) {
+	if ok && had && epoch < held {
+		p.backwards++
+	}
+
+	if ok && l == p.current && (len(p.epochs) == 0 || p.epochs[len(p.epochs)-1] != epoch) {
 		p.epochs = append(p.epochs, epoch)
 	}
 
