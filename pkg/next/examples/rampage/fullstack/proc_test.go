@@ -171,6 +171,11 @@ func (s setup) env(dir string) []string {
 		// Dropping a client that lags is the host package's to test.
 		"CARDINAL_LAG_LIMIT=30s",
 		"CARDINAL_QUEUE_BYTES=33554432",
+		// A shard told to stop writes each session the frames still queued for it, and this test
+		// checks that every mirror gets them all. A mirror here may be up to the lag limit behind, so
+		// the sessions' share of the shutdown bound, 8 s of the default 15 s, has to cover the 30 s
+		// above: a minute gives them 38 s.
+		"CARDINAL_SHUTDOWN_TIMEOUT=1m",
 		"RAMPAGE_TIER=S",
 		"RAMPAGE_SEATS=" + strconv.Itoa(s.seats),
 		"RAMPAGE_MOBS=" + strconv.Itoa(s.mobs),
