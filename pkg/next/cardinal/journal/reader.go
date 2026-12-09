@@ -39,10 +39,11 @@ func (j *Journal) view() (*logView, error) {
 // creation a crash cut short, and in which nothing can be read. Only the segment's id and size
 // are set then.
 //
-// A segment as long as a header that does not start with a whole one is damage, not a crash: a
-// journal appends the header on its own and syncs it before it appends anything else, and the
-// write a crash cuts short leaves fewer bytes than that. Reading on past it, or reading an empty
-// log, could drop records without a word.
+// A segment as long as a header that does not start with a whole one is refused. A journal
+// appends the header on its own and syncs it before it appends anything else, and the write a
+// crash of the process cuts short leaves fewer bytes than that. A power loss can leave the
+// header's length with other bytes in it: then the segment held nothing, but it cannot be told
+// from damage. Reading on past it, or reading an empty log, could drop records without a word.
 func (v *logView) load(i int) (*segment, bool, error) {
 	ctx, cancel := v.j.ioContext()
 	defer cancel()
