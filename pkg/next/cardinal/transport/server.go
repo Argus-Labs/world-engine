@@ -76,8 +76,9 @@ const (
 
 // Options configures a Server.
 type Options struct {
-	// Catalog is the shard's bound wire catalog: command bodies are decoded with its codecs, and
-	// its protocol epoch and schema hash are what a client's hello is checked against.
+	// Catalog is the shard's bound wire catalog: command bodies are decoded with its codecs, a
+	// client's hello is checked against its protocol epoch, and its schema hash is sent to the
+	// client, which compares it with its own. The shard does not check the client's hash.
 	Catalog *wire.Catalog
 	// Builder builds the baselines and frames the sessions are sent. The server calls it only
 	// from the methods the tick loop calls.
