@@ -31,3 +31,11 @@ func (h *Host) Ticker() func() {
 
 	return func() { h.boundary(time.Hour) }
 }
+
+// SessionsDrain returns how long a clean shutdown under opts writes the sessions their queues
+// before it cuts off the ones still writing.
+func SessionsDrain(opts Options) time.Duration {
+	budget := opts.shutdownBudget()
+
+	return budget.drain - budget.teardown
+}

@@ -92,7 +92,7 @@
 //	CARDINAL_COMMAND_BURST       commands an identity may send at once (default 240)
 //	CARDINAL_LAG_LIMIT           how long a frame may wait for a client, a duration (default 5s)
 //	CARDINAL_QUEUE_BYTES         bytes of frames that may wait for a client (default 4194304)
-//	CARDINAL_SHUTDOWN_TIMEOUT    bound on a clean shutdown, a duration (default 15s)
+//	CARDINAL_SHUTDOWN_TIMEOUT    bound on each part of a clean shutdown, a duration (default 15s)
 //
 // Telemetry is configured by the variables package telemetry reads (OTEL_EXPORTER_OTLP_ENDPOINT,
 // LOG_LEVEL and the rest).
@@ -142,7 +142,10 @@
 // When Serve's context ends, the loop stops between two ticks. Everything that ran is synced, the
 // links are told so and closed, every session is written the frames still queued for it and then
 // the end of its stream, and the journal takes a last snapshot, so that the next start has
-// nothing to replay.
+// nothing to replay. [Options.ShutdownTimeout] bounds the first two steps, and then the last two.
+// The snapshot keeps a third of that second bound for itself: a session still writing when the
+// rest has run out is cut off, and a client that does not read cannot keep the journal from its
+// snapshot.
 //
 // # Telemetry
 //
