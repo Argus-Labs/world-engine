@@ -14,12 +14,12 @@ singleton arena.Director = 1001 {
   Lo uint64 = 2
 }
 
-component arena.Heading = 1002 {
+public component arena.Heading = 1002 {
   X float = 1
   Y float = 2
 }
 
-component arena.Hero = 1003 {
+owner component arena.Hero = 1003 {
   Seat uint32 = 1
   CastReadyAt uint64 = 2
   SwingReadyAt uint64 = 3
@@ -68,7 +68,7 @@ command arena.Swing = 1010 {
 command arena.Trip = 1011 {
 }
 
-singleton arena.Wave = 1012 {
+public singleton arena.Wave = 1012 {
   Run uint32 = 1
   StartedAt uint64 = 2
   Seated bool = 3
