@@ -366,7 +366,7 @@ func (h *Host) openSessions() error {
 		case transport.AuthModeDev:
 			authenticator = transport.DevAuthenticator{}
 		case transport.AuthModeArgus:
-			argus, err := transport.NewArgusAuthenticator(h.opts.ArgusAuthURL, h.opts.ArgusAuthGameID)
+			argus, err := transport.NewArgusAuthenticator(h.opts.ArgusAuthURL, h.opts.ArgusAuthGameID, h.log)
 			if err != nil {
 				return fmt.Errorf("host: %w", err)
 			}

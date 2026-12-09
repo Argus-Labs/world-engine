@@ -110,6 +110,11 @@
 // [DevAuthenticator] trusts the X-Player-Id header and is for development only. Both return
 // [cardinal.PlayerIdentity] of the player.
 //
+// A refused request ends with CodeUnauthenticated, and its client should not come back with the
+// same credentials. A token signed by a key the shard does not hold sets off a fetch of Argus
+// Auth's key set, at most one every two seconds; when the key set cannot be fetched now, the
+// request ends with CodeUnavailable instead, and its client may come back.
+//
 // # Telling the game
 //
 // A game that includes [Module] receives a [Connected] signal when an identity gets a session and
