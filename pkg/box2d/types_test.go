@@ -150,55 +150,6 @@ func TestDefaultChainDef(t *testing.T) {
 	assert.InDelta(t, 0.6, other.Materials[0].Friction, 0)
 }
 
-func TestDefaultDebugDraw(t *testing.T) {
-	t.Parallel()
-
-	draw := box2d.DefaultDebugDraw()
-
-	// Every callback must be non-nil so callers may implement a subset.
-	assert.NotNil(t, draw.DrawPolygonFcn)
-	assert.NotNil(t, draw.DrawSolidPolygonFcn)
-	assert.NotNil(t, draw.DrawCircleFcn)
-	assert.NotNil(t, draw.DrawSolidCircleFcn)
-	assert.NotNil(t, draw.DrawSolidCapsuleFcn)
-	assert.NotNil(t, draw.DrawLineFcn)
-	assert.NotNil(t, draw.DrawTransformFcn)
-	assert.NotNil(t, draw.DrawPointFcn)
-	assert.NotNil(t, draw.DrawStringFcn)
-
-	assert.Equal(t, box2d.Vec2{X: -math.MaxFloat32, Y: -math.MaxFloat32}, draw.DrawingBounds.LowerBound)
-	assert.Equal(t, box2d.Vec2{X: math.MaxFloat32, Y: math.MaxFloat32}, draw.DrawingBounds.UpperBound)
-	assert.InDelta(t, 1.0, draw.ForceScale, 0)
-	assert.InDelta(t, 1.0, draw.JointScale, 0)
-	assert.True(t, draw.DrawShapes)
-
-	// Not set by the upstream constructor.
-	assert.Equal(t, box2d.DrawContactsNone, draw.ContactDrawType)
-	assert.False(t, draw.DrawJoints)
-	assert.False(t, draw.DrawJointExtras)
-	assert.False(t, draw.DrawBounds)
-	assert.False(t, draw.DrawMass)
-	assert.False(t, draw.DrawBodyNames)
-	assert.False(t, draw.DrawGraphColors)
-	assert.False(t, draw.DrawContactFeatures)
-	assert.False(t, draw.DrawContactNormals)
-	assert.False(t, draw.DrawContactForces)
-	assert.False(t, draw.DrawFrictionForces)
-	assert.False(t, draw.DrawIslands)
-	assert.Nil(t, draw.Context)
-
-	// The empty callbacks must be safe to invoke.
-	draw.DrawPolygonFcn(nil, box2d.ColorRed, nil)
-	draw.DrawSolidPolygonFcn(box2d.TransformIdentity, nil, 0, box2d.ColorRed, nil)
-	draw.DrawCircleFcn(box2d.Vec2{}, 1, box2d.ColorRed, nil)
-	draw.DrawSolidCircleFcn(box2d.TransformIdentity, 1, box2d.ColorRed, nil)
-	draw.DrawSolidCapsuleFcn(box2d.Vec2{}, box2d.Vec2{}, 1, box2d.ColorRed, nil)
-	draw.DrawLineFcn(box2d.Vec2{}, box2d.Vec2{}, box2d.ColorRed, nil)
-	draw.DrawTransformFcn(box2d.TransformIdentity, nil)
-	draw.DrawPointFcn(box2d.Vec2{}, 1, box2d.ColorRed, nil)
-	draw.DrawStringFcn(box2d.Vec2{}, "", box2d.ColorRed, nil)
-}
-
 // TestDefaultEnumOrdinals pins the upstream enum ordinals that the defs above
 // depend on.
 func TestDefaultEnumOrdinals(t *testing.T) {
@@ -223,14 +174,4 @@ func TestDefaultEnumOrdinals(t *testing.T) {
 	assert.Equal(t, box2d.RevoluteJoint, box2d.JointType(4))
 	assert.Equal(t, box2d.WeldJoint, box2d.JointType(5))
 	assert.Equal(t, box2d.WheelJoint, box2d.JointType(6))
-
-	assert.Equal(t, box2d.DrawContactsNone, box2d.ContactDrawType(0))
-	assert.Equal(t, box2d.DrawContactsClip, box2d.ContactDrawType(1))
-	assert.Equal(t, box2d.DrawContactsAnchorA, box2d.ContactDrawType(2))
-	assert.Equal(t, box2d.DrawContactsAnchorB, box2d.ContactDrawType(3))
-	assert.Equal(t, box2d.DrawContactsAverage, box2d.ContactDrawType(4))
-
-	assert.Equal(t, box2d.ColorBox2DRed, box2d.HexColor(0xDC3132))
-	assert.Equal(t, box2d.ColorBlack, box2d.HexColor(0x000000))
-	assert.Equal(t, box2d.ColorWhite, box2d.HexColor(0xFFFFFF))
 }

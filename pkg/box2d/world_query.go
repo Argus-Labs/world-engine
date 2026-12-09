@@ -1,8 +1,7 @@
 // Ported to Go from Box2D v3.2.0 (https://github.com/erincatto/box2d) — file
 // src/physics_world.c (world-level query section: b2World_OverlapAABB,
 // b2World_OverlapShape, b2World_CastRay, b2World_CastRayClosest,
-// b2World_CastShape, b2World_CastMover, b2World_CollideMover and their
-// internal callback contexts).
+// b2World_CastShape and their internal callback contexts).
 //
 // DESIGN DEVIATION (approved, see world.go): upstream resolves the world
 // through the global b2_worlds array via b2GetWorldFromId. This port has no
@@ -11,10 +10,6 @@
 // `any` value and the internal callback context structs are passed to the
 // dynamic tree callbacks as `any` (matching the tree callback signatures in
 // dynamic_tree.go).
-//
-// NOTE: upstream declares an unused `b2MoverContext`/`b2CharacterCallbackContext`
-// typedef next to WorldMoverCastContext. It is dead code in C and is not
-// ported.
 
 package box2d
 
@@ -40,18 +35,14 @@ package box2d
 // These fields never participate in simulation arithmetic, so they cannot
 // affect bit-determinism.
 type worldQueryScratch struct {
-	query     worldQueryContext
-	overlap   worldOverlapContext
-	rayCast   worldRayCastContext
-	moverCast worldMoverCastContext
-	mover     worldMoverContext
+	query   worldQueryContext
+	overlap worldOverlapContext
+	rayCast worldRayCastContext
 
 	// rayCastInput backs World.CastRay and World.CastRayClosest,
-	// shapeCastInput backs World.CastShape, moverCastInput backs
-	// World.CastMover.
+	// shapeCastInput backs World.CastShape.
 	rayCastInput   RayCastInput
 	shapeCastInput ShapeCastInput
-	moverCastInput ShapeCastInput
 
 	// rayResult backs the RayResult that World.CastRayClosest passes to
 	// rayCastClosestFcn as the user context.
@@ -516,198 +507,4 @@ func (w *World) CastShape(proxy *ShapeProxy, translation Vec2, filter QueryFilte
 	w.queryScratch.shapeCastInput, w.queryScratch.rayCast = savedInput, savedContext
 
 	return treeStats
-}
-
-// worldMoverCastContext is the callback context for World.CastMover
-// (upstream WorldMoverCastContext).
-type worldMoverCastContext struct {
-	world    *World
-	filter   QueryFilter
-	fraction float64
-}
-
-// moverCastCallback is the dynamic tree callback used by World.CastMover
-// (upstream static MoverCastCallback).
-func moverCastCallback(input *ShapeCastInput, proxyID int, userData uint64, context any) float64 {
-	_ = proxyID
-
-	shapeID := int(userData)
-
-	worldContext, ok := context.(*worldMoverCastContext)
-	assert(ok)
-
-	if !ok {
-		return 0.0
-	}
-
-	world := worldContext.world
-
-	s := &world.shapes[shapeID]
-
-	if !shouldQueryCollide(s.filter, worldContext.filter) {
-		return worldContext.fraction
-	}
-
-	b := &world.bodies[s.bodyID]
-	transform := world.getBodyTransformQuick(b)
-
-	output := shapeCastShape(input, s, transform)
-	if output.Fraction == 0.0 {
-		// Ignore overlapping shapes.
-		return worldContext.fraction
-	}
-
-	worldContext.fraction = output.Fraction
-
-	return output.Fraction
-}
-
-// CastMover casts a capsule mover through the world (upstream
-// b2World_CastMover). This is a special shape cast that handles sliding along
-// other shapes while reducing clipping.
-func (w *World) CastMover(mover *Capsule, translation Vec2, filter QueryFilter) float64 {
-	if debugAsserts {
-		assert(IsValidVec2(translation))
-	}
-
-	assert(mover.Radius > 2.0*LinearSlop)
-
-	w.panicIfPoisoned()
-	assert(!w.locked)
-
-	if w.locked {
-		return 1.0
-	}
-
-	// See worldQueryScratch: reused storage keeps the input and the context
-	// off the heap.
-	savedInput, savedContext := w.queryScratch.moverCastInput, w.queryScratch.moverCast
-
-	input := &w.queryScratch.moverCastInput
-	*input = ShapeCastInput{}
-	input.Proxy.Points[0] = mover.Center1
-	input.Proxy.Points[1] = mover.Center2
-	input.Proxy.Count = 2
-	input.Proxy.Radius = mover.Radius
-	input.Translation = translation
-	input.MaxFraction = 1.0
-	input.CanEncroach = true
-
-	worldContext := &w.queryScratch.moverCast
-	*worldContext = worldMoverCastContext{
-		world:    w,
-		filter:   filter,
-		fraction: 1.0,
-	}
-
-	for i := range int(BodyTypeCount) {
-		w.broadPhase.trees[i].ShapeCast(input, filter.MaskBits, moverCastCallback, worldContext)
-
-		if worldContext.fraction == 0.0 {
-			break
-		}
-
-		input.MaxFraction = worldContext.fraction
-	}
-
-	fraction := worldContext.fraction
-
-	w.queryScratch.moverCastInput, w.queryScratch.moverCast = savedInput, savedContext
-
-	return fraction
-}
-
-// worldMoverContext is the callback context for World.CollideMover
-// (upstream WorldMoverContext).
-type worldMoverContext struct {
-	world       *World
-	fcn         PlaneResultFcn
-	filter      QueryFilter
-	mover       Capsule
-	userContext any
-
-	// planeResult backs the *PlaneResult handed to fcn. Upstream passes the
-	// address of a C stack local, so the pointee is only valid for the
-	// duration of the callback either way; reusing one slot here keeps the
-	// per-hit heap allocation out of the traversal.
-	planeResult PlaneResult
-}
-
-// treeCollideCallback is the dynamic tree callback used by World.CollideMover
-// (upstream static TreeCollideCallback).
-func treeCollideCallback(proxyID int, userData uint64, context any) bool {
-	_ = proxyID
-
-	shapeID := int(userData)
-
-	worldContext, ok := context.(*worldMoverContext)
-	assert(ok)
-
-	if !ok {
-		return false
-	}
-
-	world := worldContext.world
-
-	s := &world.shapes[shapeID]
-
-	if !shouldQueryCollide(s.filter, worldContext.filter) {
-		return true
-	}
-
-	b := &world.bodies[s.bodyID]
-	transform := world.getBodyTransformQuick(b)
-
-	// The pointer handed to fcn is only valid for the duration of the call
-	// (as upstream, where it points at a C stack local), so the shared slot
-	// on the context is safe. See worldMoverContext.planeResult.
-	result := &worldContext.planeResult
-	*result = collideMover(&worldContext.mover, s, transform)
-
-	// todo handle deep overlap
-	if result.Hit && IsNormalized(result.Plane.Normal) {
-		id := ShapeID{index1: int32(s.id + 1), world0: world.worldID, generation: s.generation}
-		return worldContext.fcn(id, result, worldContext.userContext)
-	}
-
-	return true
-}
-
-// CollideMover collides a capsule mover with the world, gathering collision
-// planes that can be fed to SolvePlanes (upstream b2World_CollideMover).
-// Useful for kinematic character movement.
-//
-// It is tempting to use a shape proxy for the mover, but this makes handling
-// deep overlap difficult and the generality may not be worth it.
-func (w *World) CollideMover(mover *Capsule, filter QueryFilter, fcn PlaneResultFcn, context any) {
-	w.panicIfPoisoned()
-	assert(!w.locked)
-
-	if w.locked {
-		return
-	}
-
-	r := Vec2{X: mover.Radius, Y: mover.Radius}
-
-	var aabb AABB
-
-	aabb.LowerBound = Sub(Min(mover.Center1, mover.Center2), r)
-	aabb.UpperBound = Add(Max(mover.Center1, mover.Center2), r)
-
-	// See worldQueryScratch: reused storage keeps the context off the heap.
-	saved := w.queryScratch.mover
-	worldContext := &w.queryScratch.mover
-	*worldContext = worldMoverContext{
-		world:       w,
-		fcn:         fcn,
-		filter:      filter,
-		mover:       *mover,
-		userContext: context,
-	}
-
-	for i := range int(BodyTypeCount) {
-		w.broadPhase.trees[i].Query(aabb, filter.MaskBits, treeCollideCallback, worldContext)
-	}
-
-	w.queryScratch.mover = saved
 }

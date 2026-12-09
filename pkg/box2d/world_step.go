@@ -497,7 +497,6 @@ func (w *World) Step(timeStep float64, subStepCount int) {
 	}
 
 	w.invH = ctx.invH
-	w.invDt = ctx.invDT
 
 	// Hertz values get reduced for large time steps
 	contactHertz := minFloat(w.contactHertz, 0.125*ctx.invH)

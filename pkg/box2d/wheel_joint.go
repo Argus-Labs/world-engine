@@ -586,37 +586,3 @@ func solveWheelJoint(base *jointSim, ctx *stepContext, useBias bool) {
 		stateB.angularVelocity = wB
 	}
 }
-
-// drawWheelJoint renders a wheel joint (upstream b2DrawWheelJoint).
-func drawWheelJoint(draw *DebugDraw, base *jointSim, transformA, transformB Transform, drawScale float64) {
-	assert(base.jointType == WheelJoint)
-
-	j := &base.wheelJoint
-
-	frameA := MulTransforms(transformA, base.localFrameA)
-	frameB := MulTransforms(transformB, base.localFrameB)
-	axisA := RotateVector(frameA.Q, Vec2{X: 1.0, Y: 0.0})
-
-	c1 := ColorGray
-	c2 := ColorGreen
-	c3 := ColorRed
-	c4 := ColorDimGray
-	c5 := ColorBlue
-
-	draw.DrawLineFcn(frameA.P, frameB.P, c5, draw.Context)
-
-	if j.enableLimit {
-		lower := MulAdd(frameA.P, j.lowerTranslation, axisA)
-		upper := MulAdd(frameA.P, j.upperTranslation, axisA)
-		perp := LeftPerp(axisA)
-
-		draw.DrawLineFcn(lower, upper, c1, draw.Context)
-		draw.DrawLineFcn(MulSub(lower, 0.1*drawScale, perp), MulAdd(lower, 0.1*drawScale, perp), c2, draw.Context)
-		draw.DrawLineFcn(MulSub(upper, 0.1*drawScale, perp), MulAdd(upper, 0.1*drawScale, perp), c3, draw.Context)
-	} else {
-		draw.DrawLineFcn(MulSub(frameA.P, 1.0, axisA), MulAdd(frameA.P, 1.0, axisA), c1, draw.Context)
-	}
-
-	draw.DrawPointFcn(frameA.P, 5.0, c1, draw.Context)
-	draw.DrawPointFcn(frameB.P, 5.0, c4, draw.Context)
-}

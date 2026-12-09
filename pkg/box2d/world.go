@@ -181,12 +181,6 @@ type World struct {
 	// case every stage dispatch takes its serial branch.
 	pool *workerPool
 
-	// Used to track debug draw.
-	debugBodySet    bitSet
-	debugJointSet   bitSet
-	debugContactSet bitSet
-	debugIslandSet  bitSet
-
 	// Id that is incremented every time step.
 	stepIndex uint64
 
@@ -230,9 +224,6 @@ type World struct {
 	// Inverse sub-step.
 	invH float64
 
-	// Inverse full-step.
-	invDt float64
-
 	taskCount int
 
 	worldID uint16
@@ -244,7 +235,7 @@ type World struct {
 
 	// stepPanicked is set when a panic (or runtime.Goexit) unwound Step
 	// mid-flight, abandoning a half-integrated simulation state. Step and
-	// every world-level read path (queries, event accessors, Draw) check it
+	// every world-level read path (queries, event accessors) check it
 	// first via panicIfPoisoned and fail loudly in every build: continuing
 	// would silently diverge from any deterministic replica, and the latched
 	// locked flag would otherwise turn every later Step into a silent no-op
@@ -422,11 +413,6 @@ func NewWorld(def *WorldDef) *World {
 		w.pool = newWorkerPool(w.workerCount)
 	}
 
-	w.debugBodySet = createBitSet(256)
-	w.debugJointSet = createBitSet(256)
-	w.debugContactSet = createBitSet(256)
-	w.debugIslandSet = createBitSet(256)
-
 	return w
 }
 
@@ -471,10 +457,6 @@ func (w *World) Destroy() {
 	}
 
 	w.taskContexts = nil
-	destroyBitSet(&w.debugBodySet)
-	destroyBitSet(&w.debugJointSet)
-	destroyBitSet(&w.debugContactSet)
-	destroyBitSet(&w.debugIslandSet)
 
 	w.bodyMoveEvents = nil
 	w.sensorBeginEvents = nil

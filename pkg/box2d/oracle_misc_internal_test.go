@@ -1,10 +1,7 @@
 // Oracle tests for unexported helpers of the float64 port whose expectations
 // come from the vendored C source of truth only:
 //
-//   - shapeDrawColor: the b2HexColor if/else ladder of DrawQueryCallback,
-//     src/physics_world.c:959-1009.
-//   - getShapeRadius / getShapeProjectedPerimeter:
-//     src/shape.c b2GetShapeRadius, b2GetShapeProjectedPerimeter.
+//   - getShapeRadius: src/shape.c b2GetShapeRadius.
 //   - getArenaCapacity: src/arena_allocator.c b2GetArenaCapacity.
 //   - validateIsland: src/island.c b2ValidateIsland.
 //   - DynamicTree node pool invariants of test_dynamic_tree.c TreeCreateDestroy.
@@ -20,194 +17,6 @@ import (
 	tassert "github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// ---------------------------------------------------------------------------
-// shapeDrawColor: the exact C ladder
-// ---------------------------------------------------------------------------
-
-// TestOracleShapeDrawColorLadder walks every rung of the color ladder in
-// src/physics_world.c:959-1009 (DrawQueryCallback). The ladder is an ordered
-// if/else chain, so each case is built to satisfy its own condition plus every
-// lower-priority condition, proving the ordering and not just the mapping.
-//
-// C ladder, in order (src/physics_world.c):
-//
-//	961: shape->material.customColor != 0        -> customColor
-//	965: type == dynamic && body->mass == 0      -> b2_colorRed
-//	970: body->setIndex == b2_disabledSet        -> b2_colorSlateGray
-//	974: shape->sensorIndex != B2_NULL_INDEX     -> b2_colorWheat
-//	978: body->flags & b2_hadTimeOfImpact        -> b2_colorLime
-//	982: (sim->flags & b2_isBullet) && awake     -> b2_colorTurquoise
-//	986: body->flags & b2_isSpeedCapped          -> b2_colorYellow
-//	990: sim->flags & b2_isFast                  -> b2_colorSalmon
-//	994: type == b2_staticBody                   -> b2_colorPaleGreen
-//	998: type == b2_kinematicBody                -> b2_colorRoyalBlue
-//	1002: body->setIndex == b2_awakeSet          -> b2_colorPink
-//	1006: else                                   -> b2_colorGray
-func TestOracleShapeDrawColorLadder(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name  string
-		mutar func(b *body, sim *bodySim, s *shape)
-		want  HexColor
-	}{
-		{
-			// C 961: customColor wins over every later rung, so this case also
-			// sets mass 0 (rung 965) and the disabled set (rung 970).
-			name: "custom color beats everything",
-			mutar: func(b *body, _ *bodySim, s *shape) {
-				s.material.CustomColor = uint32(ColorMagenta)
-				b.mass = 0.0
-				b.setIndex = disabledSet
-			},
-			want: ColorMagenta,
-		},
-		{
-			// C 965: dynamic with zero mass is the "bad body" case. Also flag
-			// the sensor index (rung 974) to prove 965 has priority.
-			name: "dynamic zero mass is red",
-			mutar: func(b *body, _ *bodySim, s *shape) {
-				b.mass = 0.0
-				s.sensorIndex = 3
-			},
-			want: ColorRed,
-		},
-		{
-			// C 970: disabled set. Also a sensor (rung 974) to prove ordering.
-			name: "disabled body is slate gray",
-			mutar: func(b *body, _ *bodySim, s *shape) {
-				b.setIndex = disabledSet
-				s.sensorIndex = 3
-			},
-			want: ColorSlateGray,
-		},
-		{
-			// C 974: sensor. Also carries hadTimeOfImpact (rung 978).
-			name: "sensor is wheat",
-			mutar: func(b *body, _ *bodySim, s *shape) {
-				s.sensorIndex = 0
-				b.flags |= hadTimeOfImpact
-			},
-			want: ColorWheat,
-		},
-		{
-			// C 978: body-level hadTimeOfImpact. Also a bullet (rung 982).
-			name: "time of impact is lime",
-			mutar: func(b *body, sim *bodySim, _ *shape) {
-				b.flags |= hadTimeOfImpact
-				sim.flags |= isBullet
-			},
-			want: ColorLime,
-		},
-		{
-			// C 982: bullet AND awake. Also speed capped (rung 986).
-			name: "awake bullet is turquoise",
-			mutar: func(b *body, sim *bodySim, _ *shape) {
-				sim.flags |= isBullet
-				b.flags |= isSpeedCapped
-			},
-			want: ColorTurquoise,
-		},
-		{
-			// C 982 is a conjunction: a bullet that is NOT in the awake set
-			// must fall through to the next true rung. Here the next true rung
-			// is 986 (speed capped).
-			name: "sleeping bullet falls through to speed capped",
-			mutar: func(b *body, sim *bodySim, _ *shape) {
-				sim.flags |= isBullet
-				b.setIndex = firstSleepingSet
-				b.flags |= isSpeedCapped
-			},
-			want: ColorYellow,
-		},
-		{
-			// C 986: body-level isSpeedCapped. Also sim-level isFast (990).
-			name: "speed capped is yellow",
-			mutar: func(b *body, sim *bodySim, _ *shape) {
-				b.flags |= isSpeedCapped
-				sim.flags |= isFast
-			},
-			want: ColorYellow,
-		},
-		{
-			// C 990: sim-level isFast. A static body too (rung 994).
-			name: "fast is salmon",
-			mutar: func(_ *body, sim *bodySim, _ *shape) {
-				sim.flags |= isFast
-			},
-			want: ColorSalmon,
-		},
-		{
-			// C 994: static. Static bodies live in the static set, and the
-			// zero-mass rung 965 only applies to dynamic bodies.
-			name: "static is pale green",
-			mutar: func(b *body, _ *bodySim, _ *shape) {
-				b.bodyType = StaticBody
-				b.mass = 0.0
-				b.setIndex = staticSet
-			},
-			want: ColorPaleGreen,
-		},
-		{
-			// C 998: kinematic. Kinematic bodies also have zero mass, and rung
-			// 965 must not claim them.
-			name: "kinematic is royal blue",
-			mutar: func(b *body, _ *bodySim, _ *shape) {
-				b.bodyType = KinematicBody
-				b.mass = 0.0
-			},
-			want: ColorRoyalBlue,
-		},
-		{
-			// C 1002: plain awake dynamic body.
-			name:  "awake dynamic is pink",
-			mutar: func(_ *body, _ *bodySim, _ *shape) {},
-			want:  ColorPink,
-		},
-		{
-			// C 1006: the else. A dynamic body outside the awake set with a
-			// non-zero mass and no flags.
-			name: "sleeping dynamic is gray",
-			mutar: func(b *body, _ *bodySim, _ *shape) {
-				b.setIndex = firstSleepingSet
-			},
-			want: ColorGray,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			// The baseline "falls through the whole ladder" state: a normal
-			// awake dynamic body with non-zero mass and no flags.
-			b := body{bodyType: DynamicBody, mass: 1.0, setIndex: awakeSet}
-			sim := bodySim{}
-			s := shape{sensorIndex: NullIndex}
-			test.mutar(&b, &sim, &s)
-
-			tassert.Equal(t, test.want, shapeDrawColor(&b, &sim, &s))
-		})
-	}
-}
-
-// TestOracleShapeDrawColorCustomColorIsPassedThrough checks the C cast at
-// src/physics_world.c:963 (`color = shape->material.customColor;`): the raw
-// uint32 becomes the b2HexColor unchanged, including values that are not in
-// the b2HexColor enum.
-func TestOracleShapeDrawColorCustomColorIsPassedThrough(t *testing.T) {
-	t.Parallel()
-
-	const raw = uint32(0x123456)
-
-	b := body{bodyType: DynamicBody, mass: 1.0, setIndex: awakeSet}
-	sim := bodySim{}
-	s := shape{sensorIndex: NullIndex}
-	s.material.CustomColor = raw
-
-	tassert.Equal(t, HexColor(raw), shapeDrawColor(&b, &sim, &s))
-}
 
 // ---------------------------------------------------------------------------
 // shape.c geometric helpers
@@ -258,118 +67,6 @@ func TestOracleGetShapeRadius(t *testing.T) {
 
 			s := test.s
 			tassert.InDelta(t, test.want, getShapeRadius(&s), 1e-12)
-		})
-	}
-}
-
-// TestOracleGetShapeProjectedPerimeter encodes b2GetShapeProjectedPerimeter,
-// src/shape.c. The C code projects the shape onto an infinite line and returns
-// the projected extent:
-//
-//	capsule: 2 * radius + |dot(center2 - center1, line)|
-//	circle : 2 * radius
-//	polygon: (max - min) of dot(vertex, line) + 2 * polygon radius
-//	segment: |dot(p2 - p1, line)|
-//
-// This is the perimeter used by the explosion impulse, so the values feed
-// world_explode.go directly.
-func TestOracleGetShapeProjectedPerimeter(t *testing.T) {
-	t.Parallel()
-
-	xAxis := Vec2{X: 1.0, Y: 0.0}
-	yAxis := Vec2{X: 0.0, Y: 1.0}
-
-	// A 2 x 4 box centred at the origin: x extent 2, y extent 4.
-	box := MakeBox(1.0, 2.0)
-	rounded := MakeRoundedBox(1.0, 2.0, 0.25)
-
-	tests := []struct {
-		name string
-		s    shape
-		line Vec2
-		want float64
-	}{
-		{
-			name: "horizontal capsule along x",
-			s: shape{
-				shapeType: CapsuleShape,
-				capsule: Capsule{
-					Center1: Vec2{X: -1.0, Y: 0.0},
-					Center2: Vec2{X: 1.0, Y: 0.0},
-					Radius:  0.5,
-				},
-			},
-			line: xAxis,
-			// 2 * 0.5 + |2.0| = 3.0
-			want: 3.0,
-		},
-		{
-			name: "horizontal capsule along y",
-			s: shape{
-				shapeType: CapsuleShape,
-				capsule: Capsule{
-					Center1: Vec2{X: -1.0, Y: 0.0},
-					Center2: Vec2{X: 1.0, Y: 0.0},
-					Radius:  0.5,
-				},
-			},
-			line: yAxis,
-			// 2 * 0.5 + |0| = 1.0
-			want: 1.0,
-		},
-		{
-			name: "circle is direction independent",
-			s:    shape{shapeType: CircleShape, circle: Circle{Radius: 0.6}},
-			line: yAxis,
-			want: 1.2,
-		},
-		{
-			name: "box along x",
-			s:    shape{shapeType: PolygonShape, polygon: box},
-			line: xAxis,
-			want: 2.0,
-		},
-		{
-			name: "box along y",
-			s:    shape{shapeType: PolygonShape, polygon: box},
-			line: yAxis,
-			want: 4.0,
-		},
-		{
-			name: "rounded box adds twice the polygon radius",
-			s:    shape{shapeType: PolygonShape, polygon: rounded},
-			line: xAxis,
-			// b2MakeRoundedBox (src/geometry.c:158) keeps the b2MakeBox
-			// vertices and only sets shape.radius, so the C expression
-			// `(upper - lower) + 2 * radius` is 2.0 + 2 * 0.25.
-			want: 2.5,
-		},
-		{
-			name: "segment along its own direction",
-			s: shape{
-				shapeType: SegmentShape,
-				segment:   Segment{Point1: Vec2{X: 0.0, Y: 0.0}, Point2: Vec2{X: 3.0, Y: 0.0}},
-			},
-			line: xAxis,
-			want: 3.0,
-		},
-		{
-			name: "segment perpendicular to the line",
-			s: shape{
-				shapeType: SegmentShape,
-				segment:   Segment{Point1: Vec2{X: 0.0, Y: 0.0}, Point2: Vec2{X: 3.0, Y: 0.0}},
-			},
-			line: yAxis,
-			want: 0.0,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			s := test.s
-			tassert.InDelta(t, test.want, getShapeProjectedPerimeter(&s, test.line), 1e-12)
 		})
 	}
 }
@@ -857,9 +554,6 @@ func TestOracleShapeHelpersDefaultArm(t *testing.T) {
 	// b2GetShapeCentroid: the C returns b2Vec2_zero.
 	tassert.Equal(t, Vec2Zero, getShapeCentroid(&s))
 
-	// b2GetShapeProjectedPerimeter returns 0.
-	tassert.InDelta(t, 0.0, getShapeProjectedPerimeter(&s, Vec2{X: 1.0, Y: 0.0}), 0.0)
-
 	// b2GetShapeRadius returns 0 for anything that is not round.
 	tassert.InDelta(t, 0.0, getShapeRadius(&s), 0.0)
 
@@ -888,16 +582,6 @@ func TestOracleShapeHelpersDefaultArm(t *testing.T) {
 	castInput.Translation = Vec2{X: 20.0, Y: 0.0}
 	castInput.MaxFraction = 1.0
 	tassert.Equal(t, CastOutput{}, shapeCastShape(&castInput, &s, xf))
-
-	// b2CollideMover returns the zeroed b2PlaneResult, so hit stays false.
-	mover := Capsule{
-		Center1: Vec2{X: 3.0, Y: -0.5},
-		Center2: Vec2{X: 3.0, Y: 0.5},
-		Radius:  0.5,
-	}
-	result := collideMover(&mover, &s, xf)
-	tassert.False(t, result.Hit)
-	tassert.Equal(t, PlaneResult{}, result)
 
 	// b2MakeShapeDistanceProxy (src/shape.c:1020) returns a zeroed
 	// b2ShapeProxy behind B2_ASSERT( false ).

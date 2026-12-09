@@ -244,9 +244,6 @@ func TestOracleWorldCoverage(t *testing.T) {
 	require.InDelta(t, g.X, w.Gravity().X, 0.0)
 	require.InDelta(t, g.Y, w.Gravity().Y, 0.0)
 
-	explosionDef := box2d.DefaultExplosionDef()
-	w.Explode(&explosionDef)
-
 	w.SetContactTuning(10.0, 2.0, 4.0)
 
 	w.SetMaximumLinearSpeed(10.0)

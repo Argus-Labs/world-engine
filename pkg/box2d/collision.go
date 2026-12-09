@@ -176,19 +176,6 @@ type Hull struct {
 	Count int
 }
 
-// PlaneResult is a collision plane returned from World_CollideMover.
-type PlaneResult struct {
-	// Plane is the collision plane between the mover and a convex shape.
-	Plane Plane
-
-	// Point is the collision point on the shape.
-	Point Vec2
-
-	// Hit reports whether the collision registered a hit. If not, this plane
-	// should be ignored.
-	Hit bool
-}
-
 // SegmentDistanceResult holds the result of computing the distance between two
 // line segments.
 type SegmentDistanceResult struct {

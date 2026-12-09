@@ -49,9 +49,6 @@ func TestDefaultJointDefs(t *testing.T) {
 	tassert.True(t, whd.EnableSpring)
 	tassert.InDelta(t, 1.0, whd.Hertz, 0)
 	tassert.InDelta(t, 0.7, whd.DampingRatio, 0)
-
-	ed := DefaultExplosionDef()
-	tassert.Equal(t, DefaultMaskBits, ed.MaskBits)
 }
 
 // jointTestBody creates a dynamic circle body for joint bookkeeping tests.
