@@ -19,12 +19,12 @@ event combat.DamageDealt = 3 {
   Shattered bool = 3
 }
 
-component combat.Health = 4 {
+public component combat.Health = 4 {
   Current sint32 = 1
   Max sint32 = 2
 }
 
-component combat.ShatterMark = 5 {
+public component combat.ShatterMark = 5 {
   Percent sint32 = 1
   ExpiresAt uint64 = 2
 }

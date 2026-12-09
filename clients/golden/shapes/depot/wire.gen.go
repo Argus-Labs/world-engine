@@ -13,7 +13,7 @@ func WireCodecs() []wire.Generated {
 	return []wire.Generated{
 		wire.GeneratedCodec(0x3792dcf19da296d7, wireAppendJar, wireDecodeJar, wireEqualJar),                   // depot.Jar
 		wire.GeneratedCodec(0x5fa2e84dd7939c6e, wireAppendRestock, wireDecodeRestock, wireEqualRestock),       // depot.Restock
-		wire.GeneratedCodec(0x611f4dd1cce6afff, wireAppendRestocked, wireDecodeRestocked, wireEqualRestocked), // depot.Restocked
+		wire.GeneratedCodec(0x855455718ea4e3a4, wireAppendRestocked, wireDecodeRestocked, wireEqualRestocked), // depot.Restocked
 		wire.GeneratedCodec(0x305411aa7955f0d2, wireAppendStock, wireDecodeStock, wireEqualStock),             // depot.Stock
 	}
 }

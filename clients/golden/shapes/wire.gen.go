@@ -24,21 +24,21 @@ func WireLock() string {
 // passes them to wire.Bind, which uses each in place of the codec it would build from reflection.
 func WireCodecs() []wire.Generated {
 	return []wire.Generated{
-		wire.GeneratedCodec(0xd62d9af63693ac6c, wireAppendBell, wireDecodeBell, wireEqualBell),             // shapes.Bell
-		wire.GeneratedCodec(0x8184562345811d86, wireAppendEcho, wireDecodeEcho, wireEqualEcho),             // shapes.Echo
+		wire.GeneratedCodec(0x574b16239c74dbad, wireAppendBell, wireDecodeBell, wireEqualBell),             // shapes.Bell
+		wire.GeneratedCodec(0xd9740d478617ad16, wireAppendEcho, wireDecodeEcho, wireEqualEcho),             // shapes.Echo
 		wire.GeneratedCodec(0xd80291ca0a532a02, wireAppendEmpty, wireDecodeEmpty, wireEqualEmpty),          // shapes.Empty
 		wire.GeneratedCodec(0x4a046362c2e82a0c, wireAppendGrid, wireDecodeGrid, wireEqualGrid),             // shapes.Grid
 		wire.GeneratedCodec(0xb6f95950f83835b1, wireAppendHeat, wireDecodeHeat, wireEqualHeat),             // shapes.Heat
 		wire.GeneratedCodec(0x84cbe5061e6c6d36, wireAppendLeaf, wireDecodeLeaf, wireEqualLeaf),             // shapes.Leaf
 		wire.GeneratedCodec(0x84f2b7a2468df2f5, wireAppendMeasures, wireDecodeMeasures, wireEqualMeasures), // shapes.Measures
-		wire.GeneratedCodec(0xe8c7daa7dc59d54e, wireAppendOrder, wireDecodeOrder, wireEqualOrder),          // shapes.Order
+		wire.GeneratedCodec(0xb80708f283843489, wireAppendOrder, wireDecodeOrder, wireEqualOrder),          // shapes.Order
 		wire.GeneratedCodec(0x73147bea4d9a6fb5, wireAppendRound, wireDecodeRound, wireEqualRound),          // shapes.Round
-		wire.GeneratedCodec(0xcef064f9dd7a00e6, wireAppendScalars, wireDecodeScalars, wireEqualScalars),    // shapes.Scalars
+		wire.GeneratedCodec(0xf39e7d22dd3aeab1, wireAppendScalars, wireDecodeScalars, wireEqualScalars),    // shapes.Scalars
 		wire.GeneratedCodec(0x2851c77bc215b40b, wireAppendServed, wireDecodeServed, wireEqualServed),       // shapes.Served
-		wire.GeneratedCodec(0x88724d4c73a9f033, wireAppendShapes, wireDecodeShapes, wireEqualShapes),       // shapes.Shapes
-		wire.GeneratedCodec(0xdf69c997c66a0e8e, wireAppendSubmit, wireDecodeSubmit, wireEqualSubmit),       // shapes.Submit
+		wire.GeneratedCodec(0xa9c9295d1c526ee1, wireAppendShapes, wireDecodeShapes, wireEqualShapes),       // shapes.Shapes
+		wire.GeneratedCodec(0x6b70cf08820e5296, wireAppendSubmit, wireDecodeSubmit, wireEqualSubmit),       // shapes.Submit
 		wire.GeneratedCodec(0x1489bb108463d959, wireAppendTicket, wireDecodeTicket, wireEqualTicket),       // shapes.Ticket
-		wire.GeneratedCodec(0xde483483624ddb7d, wireAppendWords, wireDecodeWords, wireEqualWords),          // shapes.Words
+		wire.GeneratedCodec(0xc5e456c8d48fe3b2, wireAppendWords, wireDecodeWords, wireEqualWords),          // shapes.Words
 	}
 }
 

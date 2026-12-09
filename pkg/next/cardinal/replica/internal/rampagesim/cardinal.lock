@@ -4,7 +4,7 @@
 version 1
 epoch 1
 
-component rampagesim.Altitude = 1 {
+public component rampagesim.Altitude = 1 {
   Height double = 1
 }
 
@@ -13,23 +13,23 @@ component rampagesim.Brain = 2 {
   Timer uint32 = 2
 }
 
-component rampagesim.Cooldowns = 3 {
+owner component rampagesim.Cooldowns = 3 {
   Remaining array<4,uint32> = 1
 }
 
-component rampagesim.CoopPacing = 4 {
+public component rampagesim.CoopPacing = 4 {
   Round sint64 = 1
   Phase string = 2
   ElapsedFightingTicks uint64 = 3
   FeaturedEnemyID entity = 4
 }
 
-component rampagesim.EnemyFacing = 5 {
+public component rampagesim.EnemyFacing = 5 {
   AppliedDirX double = 1
   AppliedDirZ double = 2
 }
 
-component rampagesim.EnemyTag = 6 {
+public component rampagesim.EnemyTag = 6 {
   Type string = 1
   Role string = 2
   IsElite bool = 3
@@ -197,7 +197,7 @@ event rampagesim.Ev39 = 46 {
   Body bytes = 1
 }
 
-component rampagesim.Health = 47 {
+public component rampagesim.Health = 47 {
   HP sint64 = 1
   MaxHP sint64 = 2
   BaseMaxHP sint64 = 3
@@ -221,23 +221,23 @@ event rampagesim.Notice = 50 {
   Code uint32 = 2
 }
 
-component rampagesim.PlayerInputAck = 51 {
+public component rampagesim.PlayerInputAck = 51 {
   LastProcessedInputSeq uint32 = 1
 }
 
-component rampagesim.PlayerTag = 52 {
+public component rampagesim.PlayerTag = 52 {
   Nickname string = 1
   PlayerID string = 2
   CharacterID string = 3
   VisualPetID string = 4
 }
 
-component rampagesim.Projectile = 53 {
+public component rampagesim.Projectile = 53 {
   OwnerEntityID entity = 1
   CurrentScale float = 2
 }
 
-component rampagesim.ProjectileKind = 54 {
+public component rampagesim.ProjectileKind = 54 {
   ProjectileID string = 1
   AbilityID string = 2
 }
@@ -262,7 +262,7 @@ event rampagesim.To3 = 58 {
   Body bytes = 2
 }
 
-component rampagesim.Transform2D = 59 {
+public component rampagesim.Transform2D = 59 {
   Position rampagesim.Vec2 = 1
   Rotation double = 2
 }
@@ -272,7 +272,7 @@ struct rampagesim.Vec2 {
   Y double = 2
 }
 
-component rampagesim.Velocity2D = 60 {
+public component rampagesim.Velocity2D = 60 {
   Linear rampagesim.Vec2 = 1
   Angular double = 2
 }

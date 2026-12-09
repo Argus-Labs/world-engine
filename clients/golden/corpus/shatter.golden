@@ -3,9 +3,9 @@
 schema shatter
 
 # The handshake: the client's hello, then the shard's.
-connect 0a2408011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa
+connect 0a2408011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-recv 0a2a08011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182920013014
+recv 0a2a08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014
 want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
 
 # A baseline in three parts. A table comes in more than one entry and more than one part, a row

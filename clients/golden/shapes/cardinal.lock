@@ -24,7 +24,7 @@ event depot.Restocked = 3 {
 
 struct depot.Shelf {
   Jars array<2,depot.Jar> = 1
-  Level sint32 = 2
+  Level sint8 = 2
 }
 
 singleton depot.Stock = 4 {
@@ -42,13 +42,13 @@ struct shapes.Action {
 }
 
 signal shapes.Bell = 5 {
-  Rings uint32 = 1
+  Rings uint8 = 1
   At shapes.Vec = 2
 }
 
 struct shapes.Cell {
-  Col sint32 = 1
-  Row sint32 = 2
+  Col sint16 = 1
+  Row sint16 = 2
   On bool = 3
 }
 
@@ -103,7 +103,7 @@ component shapes.Measures = 11 {
 
 command shapes.Order = 12 {
   Dish string = 1
-  Count uint32 = 2
+  Count uint16 = 2
   Notes list<string> = 3
   For entity = 4
 }
@@ -123,13 +123,13 @@ singleton shapes.Round = 13 {
 component shapes.Scalars = 14 {
   B bool = 1
   I sint64 = 2
-  I8 sint32 = 3
-  I16 sint32 = 4
+  I8 sint8 = 3
+  I16 sint16 = 4
   I32 sint32 = 5
   I64 sint64 = 6
   U uint64 = 7
-  U8 uint32 = 8
-  U16 uint32 = 9
+  U8 uint8 = 8
+  U16 uint16 = 9
   U32 uint32 = 10
   U64 uint64 = 11
   F32 float = 12
@@ -142,7 +142,7 @@ component shapes.Scalars = 14 {
   Ratio float = 19
   Heat double = 20
   Label string = 21
-  Level uint32 = 22
+  Level uint8 = 22
   Tick uint64 = 23
 }
 
@@ -170,11 +170,11 @@ component shapes.Shapes = 16 {
   Names array<3,string> = 14
   Heats array<3,double> = 15
   Flags array<3,bool> = 16
-  Levels array<3,uint32> = 17
+  Levels array<3,uint8> = 17
   Ents array<2,entity> = 18
   Ints list<sint32> = 19
   Longs list<sint64> = 20
-  Narrow list<uint32> = 21
+  Narrow list<uint16> = 21
   Wide list<uint64> = 22
   Bools list<bool> = 23
   Ratios list<float> = 24
@@ -192,17 +192,17 @@ component shapes.Shapes = 16 {
   Deep list<list<list<string>>> = 36
   Maps list<map<string,sint64>> = 37
   Lists array<2,list<string>> = 38
-  Grids array<2,array<3,sint32>> = 39
+  Grids array<2,array<3,sint16>> = 39
   ByName map<string,float> = 40
-  ByID map<sint32,shapes.Leaf> = 41
+  ByID map<sint16,shapes.Leaf> = 41
   ByLong map<sint64,uint32> = 42
   ByKey map<uint64,list<sint64>> = 43
   ByLabel map<string,array<2,shapes.Vec>> = 44
   ByEnt map<entity,bool> = 45
-  ByLevel map<uint32,shapes.Cell> = 46
+  ByLevel map<uint8,shapes.Cell> = 46
   OfMaps map<string,map<sint32,bool>> = 47
   OfBlobs map<string,bytes> = 48
-  OfHash map<sint32,bytes<8>> = 49
+  OfHash map<sint8,bytes<8>> = 49
   OfEnts map<uint32,entity> = 50
 }
 
@@ -239,8 +239,8 @@ struct shapes.Vec {
 component shapes.Words = 19 {
   Class sint32 = 1
   Event bool = 2
-  In uint32 = 3
-  Out uint32 = 4
+  In uint8 = 3
+  Out uint8 = 4
   Ref string = 5
   Params list<string> = 6
   Default shapes.Vec = 7
@@ -252,7 +252,7 @@ component shapes.Words = 19 {
   Equals bool = 13
   GetHashCode sint32 = 14
   ToString string = 15
-  GetType uint32 = 16
+  GetType uint8 = 16
   ID uint32 = 17
   HTTPCode sint32 = 18
   Value sint64 = 19
