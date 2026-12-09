@@ -308,6 +308,67 @@ func TestSensors(t *testing.T) {
 	}
 }
 
+// TestSensorsSeeChains: a sensor that overlaps a static chain or chain loop gets a TriggerBegin
+// for it, and the pair is in ActiveContacts, as for an edge, the one-segment shape the chain
+// cases are measured against. The filters are honoured: a chain whose mask leaves the sensor out
+// is not seen.
+func TestSensorsSeeChains(t *testing.T) {
+	t.Parallel()
+
+	const (
+		sensorCat = uint64(0x4)
+		wallCat   = uint64(0x8)
+	)
+
+	gate := withFilter(asSensor(box(1, 1)), sensorCat, wallCat, 0)
+
+	for _, tc := range []struct {
+		name string
+		wall physics.ColliderShape
+		// x is where the gate stands: across the wall's line.
+		x    float64
+		seen bool
+	}{
+		{"edge", edge(vec(-3, 0), vec(3, 0)), 0, true},
+		{"chain", chain(vec(-3, 0), vec(-1, 0), vec(1, 0), vec(3, 0)), 0, true},
+		{"chain loop", chainLoop(vec(-2, -2), vec(2, -2), vec(2, 2), vec(-2, 2)), 2, true},
+		{"chain filtered out", chain(vec(-3, 0), vec(-1, 0), vec(1, 0), vec(3, 0)), 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			mask := sensorCat
+			if !tc.seen {
+				mask = wallCat
+			}
+
+			h := newWorld(t)
+			wall := h.spawn("wall", 0, 0, body(physics.BodyTypeStatic, withFilter(tc.wall, wallCat, mask, 0)))
+			sensor := h.spawn("gate", tc.x, 0, body(physics.BodyTypeStatic, gate))
+
+			h.tickN(3)
+
+			if !tc.seen {
+				assert.Zero(t, h.countBetween(triggerBegin, wall, sensor))
+				assert.Empty(t, h.activePairs())
+
+				return
+			}
+
+			begins := h.eventsBetween(triggerBegin, wall, sensor)
+			require.Len(t, begins, 1, "one TriggerBegin for the pair")
+
+			slot, ok := begins[0].shapeIndexFor(wall)
+			require.True(t, ok)
+			assert.Zero(t, slot, "the payload names the wall's slot")
+			assert.True(t, scenarioSensorSide(begins[0], sensor))
+			assert.False(t, scenarioSensorSide(begins[0], wall))
+			assert.Zero(t, h.countBetween(contactBegin, wall, sensor))
+			assert.Len(t, h.activePairs(), 1, "the overlap is in ActiveContacts")
+		})
+	}
+}
+
 // TestContacts checks ContactBegin/ContactEnd payloads (entity IDs, shape slots, world-space
 // contact point, unit normal, shape filters) and lifecycle (no per-tick re-firing, lift ends,
 // bounce begin/end pairs).

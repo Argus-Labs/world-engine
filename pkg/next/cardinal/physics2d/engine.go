@@ -514,6 +514,10 @@ func (e *engine) attachShape(b *body, slot int, sh *ColliderShape) box2d.ShapeID
 		def.UserData = uint64(slot) //nolint:gosec // G115: a collider slot index is not negative.
 		def.Points = points
 		def.IsLoop = sh.ShapeType == ShapeTypeStaticChainLoop
+		// Box2D leaves a chain out of sensor queries unless asked. It has no contact events
+		// switch, and turns them off on the segments: a contact with one is still reported,
+		// because the other shape, never a chain, has them on.
+		def.EnableSensorEvents = true
 		def.Materials = []box2d.SurfaceMaterial{material}
 		def.Filter = boxFilter(sh)
 
