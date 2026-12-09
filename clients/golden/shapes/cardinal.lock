@@ -4,7 +4,7 @@
 version 1
 epoch 1
 
-component depot.Jar = 1 {
+public component depot.Jar = 1 {
   Label string = 1
   Grams double = 2
   Tags list<string> = 3
@@ -27,7 +27,7 @@ struct depot.Shelf {
   Level sint8 = 2
 }
 
-singleton depot.Stock = 4 {
+public singleton depot.Stock = 4 {
   Value uint32 = 1
 }
 
@@ -57,7 +57,7 @@ event shapes.Echo = 6 {
   From entity = 2
 }
 
-component shapes.Empty = 7 {
+public component shapes.Empty = 7 {
 }
 
 struct shapes.Entity {
@@ -75,15 +75,15 @@ struct shapes.Everything {
   Grid array<4,sint32> = 7
 }
 
-component shapes.Grid = 8 {
+public component shapes.Grid = 8 {
   Value array<4,sint32> = 1
 }
 
-singleton shapes.Heat = 9 {
+public singleton shapes.Heat = 9 {
   Value double = 1
 }
 
-component shapes.Leaf = 10 {
+public component shapes.Leaf = 10 {
   Name string = 1
   Heat double = 2
   Kids list<shapes.Leaf> = 3
@@ -91,7 +91,7 @@ component shapes.Leaf = 10 {
   Rows list<list<shapes.Leaf>> = 5
 }
 
-component shapes.Measures = 11 {
+public component shapes.Measures = 11 {
   Weight fixed = 1
   Row array<3,fixed> = 2
   Weights list<fixed> = 3
@@ -113,14 +113,14 @@ struct shapes.Result {
   Code sint32 = 2
 }
 
-singleton shapes.Round = 13 {
+public singleton shapes.Round = 13 {
   Number uint32 = 1
   Best shapes.Vec = 2
   Board map<string,sint64> = 3
   Grid array<4,sint32> = 4
 }
 
-component shapes.Scalars = 14 {
+public component shapes.Scalars = 14 {
   B bool = 1
   I sint64 = 2
   I8 sint8 = 3
@@ -153,7 +153,7 @@ event shapes.Served = 15 {
   Jar depot.Jar = 4
 }
 
-component shapes.Shapes = 16 {
+public component shapes.Shapes = 16 {
   Vec shapes.Vec = 1
   Cell shapes.Cell = 2
   Leaf shapes.Leaf = 3
@@ -236,7 +236,7 @@ struct shapes.Vec {
   Y double = 2
 }
 
-component shapes.Words = 19 {
+public component shapes.Words = 19 {
   Class sint32 = 1
   Event bool = 2
   In uint8 = 3
