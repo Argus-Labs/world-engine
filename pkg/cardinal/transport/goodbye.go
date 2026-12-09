@@ -58,7 +58,8 @@ import (
 //
 // Every client is said goodbye to, and must answer by closing its half. One that does not holds
 // its stream until the wait is over, and then gets the status, behind which the reset can come
-// back for it: by then it should have long stopped sending.
+// back for it: by then it should have long stopped sending. A stopping shard waits no longer than
+// Options.TeardownGrace (see goodbyeWait).
 //
 // What a client can make the shard hold by not answering: one stream per identity, since an
 // identity whose stream comes to wait releases the one it had waiting, and
@@ -363,18 +364,25 @@ func (s *Server) farewell(sess *session, send func(*Message) error, clientDone <
 }
 
 // goodbyeWait is how long the stream of sess waits for its client's half after the goodbye:
-// Options.GoodbyeWait, or no longer than Options.TeardownGrace for a session that ended with frames
-// it had not written. Such a client was not reading as fast as the shard wrote, and may have
-// stopped: its goodbye can only have fitted in what was left of the stream's flow-control window,
-// behind what it has not read. The shard treats it as it treats a write that has not moved since
-// the session ended, which it gives Options.TeardownGrace. A client that reads answers well within
-// that, and one that stopped holds its stream no longer than a write to it that does not move.
+// Options.GoodbyeWait, or no longer than Options.TeardownGrace in two cases.
+//
+//   - A session that ended with frames it had not written. Such a client was not reading as fast
+//     as the shard wrote, and may have stopped: its goodbye can only have fitted in what was left
+//     of the stream's flow-control window, behind what it has not read. The shard treats it as it
+//     treats a write that has not moved since the session ended, which it gives
+//     Options.TeardownGrace. A client that reads answers well within that, and one that stopped
+//     holds its stream no longer than a write to it that does not move.
+//   - A session that ended because the shard is stopping (STOPPING). Its client may come back at
+//     once, which is also what a client that lost the goodbye to a reset does: the wait protects
+//     nothing a client acts on, and a longer one would only hold the shutdown, whose sessions'
+//     share must also cover the lag limit and the teardown of a client that stopped reading.
 func (s *Server) goodbyeWait(sess *session) time.Duration {
-	if wait := s.opts.GoodbyeWait; wait > 0 && sess.buffered() > 0 {
+	wait := s.opts.GoodbyeWait
+	if wait > 0 && (sess.buffered() > 0 || errors.Is(context.Cause(sess.ctx), errClosing)) {
 		return min(wait, s.opts.TeardownGrace)
 	}
 
-	return s.opts.GoodbyeWait
+	return wait
 }
 
 // count counts a stream whose client's half has ended, by how it ended.

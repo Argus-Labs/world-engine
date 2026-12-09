@@ -391,7 +391,8 @@ message of the stream:
   has closed its half of the stream or a few seconds have passed (a shard option, five by
   default; no longer than the shard's teardown grace, a second by default, when the session
   ended with frames the shard had not yet written, since such a client may have stopped
-  reading). Until then everything the client sends arrives on a stream that is open, so no HTTP
+  reading, or when the shard is stopping, since a client told `STOPPING` comes back at once
+  either way). Until then everything the client sends arrives on a stream that is open, so no HTTP
   stack has a reset to report ahead of the goodbye; then the shard ends the stream with the
   status, and a stream whose two halves have ended is closed, not reset. The session itself is
   over when the goodbye is sent: what arrives after it is read and dropped, never runs and is

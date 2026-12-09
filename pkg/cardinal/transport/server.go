@@ -144,7 +144,8 @@ type Options struct {
 	// that the client reads the reason on a stream that is whole (see farewell). A client that
 	// answers closes its half at once; one that does not holds a stream, and no session, for this
 	// long, or for TeardownGrace if that is shorter and the session ended with frames it had not
-	// written. Zero means the default, and a negative value that the shard does not wait.
+	// written or because the shard is stopping. Zero means the default, and a negative value that
+	// the shard does not wait.
 	GoodbyeWait time.Duration
 	// GoodbyeWaiters is how many streams may wait for their clients after a goodbye at once. A
 	// stream that finds no room is ended at once. Zero means the default.
