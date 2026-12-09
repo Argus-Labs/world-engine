@@ -16,7 +16,7 @@ command bridge.Said = 2 {
   Text string = 2
 }
 
-component game.Activity = 3 {
+public component game.Activity = 3 {
   Online bool = 1
   LastActive uint64 = 2
 }
@@ -35,7 +35,7 @@ command game.Move = 6 {
   Y sint32 = 2
 }
 
-component game.Player = 7 {
+public component game.Player = 7 {
   Nickname string = 1
 }
 
@@ -56,12 +56,12 @@ event game.PlayerMoved = 10 {
   Y sint32 = 3
 }
 
-component game.Position = 11 {
+public component game.Position = 11 {
   X sint32 = 1
   Y sint32 = 2
 }
 
-component game.Speech = 12 {
+public component game.Speech = 12 {
   Text string = 1
   Until uint64 = 2
 }

@@ -16,7 +16,7 @@ outbox bridge.Said = 2 {
   Text string = 2
 }
 
-component chat.Line = 3 {
+public component chat.Line = 3 {
   Seq uint64 = 1
   Author string = 2
   Text string = 3
@@ -27,7 +27,7 @@ singleton chat.Log = 4 {
   Written uint64 = 1
 }
 
-component chat.Member = 5 {
+public component chat.Member = 5 {
   Nickname string = 1
   X sint32 = 2
   Y sint32 = 3
