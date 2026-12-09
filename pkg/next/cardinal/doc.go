@@ -39,8 +39,9 @@
 // PerShard stays.
 //
 // A derived resource ([Resource], [Res]) is a cache built from state. It is not state. The shard
-// tells it to forget what it holds on a Load, a Restore, an aborted tick and a reset, and whenever
-// the host asks ([Shard.InvalidateResources]); [Derived] says what that asks of an implementation.
+// tells it to forget what it holds on a Load, a Restore, an aborted tick and a reset, when a
+// command it was first built inside of is rejected, and whenever the host asks
+// ([Shard.InvalidateResources]); [Derived] says what that asks of an implementation.
 //
 // # Other shards
 //

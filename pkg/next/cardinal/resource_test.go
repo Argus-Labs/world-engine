@@ -25,6 +25,10 @@ func (r *resIndex) Invalidate() {
 	r.invalidated++
 }
 
+func (r *resIndex) Built() bool {
+	return r.built
+}
+
 type resCmd struct {
 	Panic, Reset bool
 }
@@ -203,9 +207,149 @@ func TestDerivedResourceInvalidation(t *testing.T) {
 	assert.Equal(t, otherBuilds+3, otherIndex.builds)
 }
 
+// lazyCmd spawns a row of Add hit points when Add is set, then uses the index when Use is set,
+// which builds it if it is not built. It is rejected when Reject is set.
+type lazyCmd struct {
+	Add         int32
+	Use, Reject bool
+}
+
+// lazyUser builds the index only when something uses it: a command, or the system itself before
+// it handles any when early is set.
+type lazyUser struct {
+	HP    cardinal.Write[hpComp]
+	World cardinal.Entities
+	Index cardinal.Res[*resIndex]
+	Cmds  cardinal.Cmds[lazyCmd]
+	early bool
+}
+
+func (s lazyUser) use() {
+	index := s.Index.Get()
+	if index.built {
+		return
+	}
+
+	index.sum = 0
+	for _, hp := range s.HP.All() {
+		index.sum += hp.Current
+	}
+
+	index.built = true
+	index.builds++
+}
+
+func (s lazyUser) Run(cardinal.Tick) {
+	if s.early {
+		s.use()
+	}
+
+	s.Cmds.Each(func(c cardinal.Cmd[lazyCmd]) error {
+		if c.Body.Add != 0 {
+			s.HP.Set(s.World.Spawn("world"), hpComp{Current: c.Body.Add, Max: c.Body.Add})
+		}
+
+		if c.Body.Use {
+			s.use()
+		}
+
+		if c.Body.Reject {
+			return cardinal.Reject("no")
+		}
+
+		return nil
+	})
+}
+
+// TestResourceFirstBuiltInRejectedCommandIsInvalidated: a resource built inside a command was
+// built from tables that hold the command's writes. When the command is rejected the shard undoes
+// the writes and invalidates the resource with them, so the next use builds it from the tables
+// as they are. A resource that was built before the command started is kept, rejected or not.
+func TestResourceFirstBuiltInRejectedCommandIsInvalidated(t *testing.T) {
+	t.Parallel()
+
+	alice := cardinal.PlayerIdentity("alice")
+
+	newShard := func(t *testing.T, early bool) (*cardinal.Shard, *resIndex) {
+		t.Helper()
+
+		var index *resIndex
+
+		shard, err := cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("res",
+			cardinal.Component[hpComp](),
+			cardinal.Command[lazyCmd](),
+			cardinal.Resource(func() *resIndex {
+				index = &resIndex{}
+				return index
+			}),
+			cardinal.Init[resSeed](),
+			cardinal.System(lazyUser{early: early}),
+		))
+		require.NoError(t, err)
+
+		// The seed's row of 10, and nothing built yet.
+		_, err = shard.Tick(cardinal.TickInput{})
+		require.NoError(t, err)
+
+		return shard, index
+	}
+
+	tick := func(t *testing.T, shard *cardinal.Shard, cmds ...lazyCmd) {
+		t.Helper()
+
+		in := cardinal.TickInput{}
+		for i, cmd := range cmds {
+			in.Inputs = append(in.Inputs, cardinal.Input{Sender: alice, Seq: uint64(i), Body: cmd})
+		}
+
+		_, err := shard.Tick(in)
+		require.NoError(t, err)
+	}
+
+	t.Run("built in a rejected command", func(t *testing.T) {
+		t.Parallel()
+
+		shard, index := newShard(t, false)
+
+		tick(t, shard, lazyCmd{Add: 5, Use: true, Reject: true})
+		assert.Equal(t, 1, index.builds)
+		assert.Equal(t, 1, index.invalidated, "invalidated with the command")
+		assert.False(t, index.built)
+
+		// The next use builds it from the tables without the rejected row.
+		tick(t, shard, lazyCmd{Use: true})
+		assert.Equal(t, 2, index.builds)
+		assert.Equal(t, int32(10), index.sum)
+	})
+
+	t.Run("built in an accepted command", func(t *testing.T) {
+		t.Parallel()
+
+		shard, index := newShard(t, false)
+
+		tick(t, shard, lazyCmd{Add: 5, Use: true}, lazyCmd{Add: 1, Use: true, Reject: true})
+		assert.Equal(t, 1, index.builds)
+		assert.Zero(t, index.invalidated, "a later rejection does not undo an accepted build")
+		assert.Equal(t, int32(15), index.sum)
+	})
+
+	t.Run("built before the command", func(t *testing.T) {
+		t.Parallel()
+
+		shard, index := newShard(t, true)
+
+		tick(t, shard, lazyCmd{Add: 5, Use: true, Reject: true})
+		assert.Equal(t, 1, index.builds)
+		assert.Zero(t, index.invalidated, "a rejection does not drop what it did not build")
+		assert.Equal(t, int32(10), index.sum)
+	})
+}
+
 type resNil struct{}
 
 func (*resNil) Invalidate() {}
+
+func (*resNil) Built() bool { return false }
 
 func TestDerivedResourceRegistration(t *testing.T) {
 	t.Parallel()

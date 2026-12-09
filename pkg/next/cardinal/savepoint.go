@@ -77,7 +77,8 @@ func (tx *txState) logUndo(kind undoKind, owner uint16, at uint32) {
 
 // openSavepoint starts a command's savepoint for the system behind ctx. It takes an image of
 // every row the system has already taken through Mut and of every singleton it can write: the
-// system may still hold those pointers and write through them inside the command.
+// system may still hold those pointers and write through them inside the command. It notes which
+// of the system's derived resources are built, so that a rollback can drop one the command built.
 func (s *Shard) openSavepoint(ctx *systemCtx) {
 	tx := s.tx
 	tx.inSavepoint = true
@@ -96,6 +97,10 @@ func (s *Shard) openSavepoint(ctx *systemCtx) {
 
 	for i, q := range ctx.drains {
 		ctx.drainMarks[i] = q.cursor()
+	}
+
+	for i, res := range ctx.resources {
+		ctx.built[i] = res.value.Built()
 	}
 
 	tx.resetMark = tx.reset
@@ -129,6 +134,13 @@ func (s *Shard) rollbackSavepoint(ctx *systemCtx) {
 
 	for i, q := range ctx.drains {
 		q.setCursor(ctx.drainMarks[i])
+	}
+
+	// A resource first built inside the command was built from the writes undone above.
+	for i, res := range ctx.resources {
+		if !ctx.built[i] && res.value.Built() {
+			res.value.Invalidate()
+		}
 	}
 
 	tx.reset = tx.resetMark
