@@ -29,8 +29,9 @@ Run these in the project directory. None of them needs Docker.
   Commit all three with the change that caused them.
 - **A breaking change:** `world gen` refuses a change that breaks the wire protocol (a removed or
   retyped field, a removed type). For a rename, pass `--rename FROM=TO`. Otherwise ask the user
-  before passing `--allow-breaking`: it raises the protocol epoch, and clients generated before
-  it are refused.
+  before passing `--allow-breaking`. A breaking change to a type clients receive raises the
+  protocol epoch, and clients generated before it are refused; one to a private type does not,
+  but the data the shard stored under the old type is still lost.
 - **Several shards:** name the shard in `world schedule` and `world replay`. A type that two
   shards exchange is in both locks: run `world gen` for each shard.
 
