@@ -392,8 +392,10 @@ func corruptOneInput(t *testing.T, dir string) {
 
 	const header = 8 // A frame is a 4-byte length, a 4-byte CRC-32C of the payload, and the payload.
 
-	// Every frame that holds a hit on the hero, past the first segment: a new segment starts after
-	// every snapshot, so those are past the first snapshot interval.
+	// Every frame that holds a hit on the hero, past the first snapshot interval. A new segment
+	// starts after every snapshot, the first one included: the empty storage's snapshot of tick 0
+	// leaves the first segment with no record, and the second holds ticks 1 to 64. So the frames
+	// past the interval are those of the third segment on.
 	type hit struct {
 		path string
 		// frame is where the frame starts in its file, and name where the hero's name starts in
@@ -403,7 +405,9 @@ func corruptOneInput(t *testing.T, dir string) {
 
 	var hits []hit
 
-	for _, path := range segments[1:] {
+	require.Greater(t, len(segments), 2, "the run ended before its second snapshot")
+
+	for _, path := range segments[2:] {
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
 
@@ -423,7 +427,7 @@ func corruptOneInput(t *testing.T, dir string) {
 		}
 	}
 
-	require.NotEmpty(t, hits, "no frame of the journal past its first segment holds a hit on %s", heroName(0))
+	require.NotEmpty(t, hits, "no frame of the journal past its second segment holds a hit on %s", heroName(0))
 
 	// One from the middle of them, so that many ticks reproduce before the one that does not. On
 	// a busy machine the hits may all be late in the run, so it is not taken by its place in the
