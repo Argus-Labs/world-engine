@@ -25,7 +25,7 @@ type Cmd struct {
 	ProtoPackage  string   `                   help:"Protobuf package of the .proto file (default: the first package's Go name)"`
 	Proto         string   `                   help:"Path of the .proto file (default: <proto-package>.proto next to cardinal.lock)"                                                           type:"path"`
 	Rename        []string `                   help:"Note that a type or field was renamed, so it keeps its number: combat.Health.HP=Current, combat.Health=combat.Vitals"                                 placeholder:"FROM=TO"`
-	AllowBreaking bool     `                   help:"Accept a change that breaks the wire protocol, and raise the protocol epoch"`
+	AllowBreaking bool     `                   help:"Accept a breaking change. One to a type clients receive also raises the protocol epoch; one to a private type does not"`
 }
 
 // Run generates the files, or with --check reports whether they are current.

@@ -11,7 +11,9 @@
 // lock. Adding a type or a field is compatible; removing or retyping one is breaking and raises
 // the lock's protocol epoch. The lock records the width of int8, int16, uint8 and uint16 fields,
 // which travel as sint32 and uint32: narrowing an integer is retyping it, and widening one within
-// its sign is compatible, since every value written before fits.
+// its sign is compatible, since every value written before fits. No tool converts a lock written
+// before it recorded widths: such a lock spells those fields sint32 or uint32, and [Check] reads
+// them as narrowed, which is breaking.
 //
 // The lock also records the visibility of each component and singleton. Making one private is
 // breaking, since clients stop receiving it. No client receives a private type, or a struct only
