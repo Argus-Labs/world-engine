@@ -11,7 +11,9 @@
 // A session belongs to one authenticated identity. A shard keeps one session per identity: opening
 // a session while the identity has one ends the older one with the Connect code "aborted".
 // A session whose client does not read fast enough ends with "unavailable"; the client opens a new
-// one and gets a new baseline.
+// one and gets a new baseline. A message larger than the shard takes (1 MiB unless the shard is
+// configured otherwise, measured encoded and again once inflated) is refused with "resource
+// exhausted"; on an Open stream that also ends the session.
 //
 // Compatibility: this file is append-only, like frame.proto.
 

@@ -407,8 +407,12 @@ func (h *Host) openSessions() error {
 	mux.Handle(h.sessions.Handler())
 
 	if h.opts.Debug {
+		// Anyone who reaches the listener reaches the debug service, so its requests are bounded
+		// like the sessions' ones. The largest, a GetState that names types, is far smaller.
 		mux.Handle(cardinalv2connect.NewDebugServiceHandler(
-			&debugService{host: h}, connect.WithInterceptors(interceptor, validate.NewInterceptor()),
+			&debugService{host: h},
+			connect.WithInterceptors(interceptor, validate.NewInterceptor()),
+			connect.WithReadMaxBytes(transport.DefaultMaxMessageBytes),
 		))
 		h.log.Warn().Msg("the debug service is mounted beside the session service, with no authentication")
 	}

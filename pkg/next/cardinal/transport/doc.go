@@ -70,6 +70,12 @@
 // with more than [Options.MaxPending] commands waiting for a tick is ended with
 // CodeResourceExhausted, which bounds what a client can make a paused shard hold.
 //
+// A message larger than [Options.MaxMessageBytes], as it arrives or once inflated, is refused
+// before it is decoded: Send and Subscribe fail with CodeResourceExhausted, and an Open stream
+// ends with it. The wire puts no cap of its own on a command's payload, so this is that cap: a
+// SendRequest with all its commands, or one ClientMessage, must fit. In the Connect protocol's
+// JSON form a payload is base64, a third larger.
+//
 // # A client that falls behind
 //
 // A slow client never slows a tick: each session has a queue and its own writer. The policy is
