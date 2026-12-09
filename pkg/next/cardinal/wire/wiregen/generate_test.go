@@ -36,8 +36,8 @@ func TestStaticSchemaEqualsReflectedSchemaKitchen(t *testing.T) {
 	require.True(t, ok)
 
 	for name, want := range map[string]string{
-		"Blob": "bytes", "Raw": "bytes<5>", "Hash": "bytes<8>", "Levels": "array<3,uint32>",
-		"Blobs": "list<bytes>", "OfHash": "map<sint32,bytes<8>>",
+		"Blob": "bytes", "Raw": "bytes<5>", "Hash": "bytes<8>", "Levels": "array<3,uint8>",
+		"Blobs": "list<bytes>", "OfHash": "map<sint8,bytes<8>>",
 	} {
 		field, found := shapes.Field(name)
 		require.True(t, found, name)
@@ -302,7 +302,7 @@ func TestGenerateFollowsTheSchema(t *testing.T) {
 
 	// A type renamed, with a note: it keeps its ID.
 	e.edit("evolve.go", "type Position struct {", "type Place struct {")
-	e.edit("evolve.go", "cardinal.Component[Position]()", "cardinal.Component[Place]()")
+	e.edit("evolve.go", "cardinal.Component[Position](", "cardinal.Component[Place](")
 
 	moved := e.write(wiregen.Options{Renames: []wire.Rename{{From: "evolve.Position", To: "evolve.Place"}}})
 	assert.False(t, wire.Breaking(moved.Findings))
@@ -314,7 +314,7 @@ func TestGenerateFollowsTheSchema(t *testing.T) {
 
 	// A component removed and a field retyped: breaking, written only when that is asked for,
 	// and then the protocol epoch goes up and the old numbers are never used again.
-	e.edit("evolve.go", "\t\tcardinal.Component[Legacy](),\n", "")
+	e.edit("evolve.go", "\t\tcardinal.Component[Legacy](cardinal.Public),\n", "")
 	e.edit("evolve.go", "\tArmor float32\n", "\tArmor float64\n")
 
 	_, err = e.generate(wiregen.Options{})

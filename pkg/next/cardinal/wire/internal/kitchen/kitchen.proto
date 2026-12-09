@@ -7,6 +7,9 @@ syntax = "proto3";
 
 package kitchen;
 
+// Private components and singletons, and the structs only they hold, are left out: no client
+// receives them.
+
 // The signal kitchen.Bell, type ID 1.
 message Bell {
   uint32 Rings = 1;
@@ -271,9 +274,4 @@ message pantry_Shelf {
   // An array: no elements, or exactly 2.
   repeated pantry_Jar Jars = 1;
   sint32 Level = 2;
-}
-
-// The singleton pantry.Stock, type ID 12.
-message pantry_Stock {
-  uint32 Value = 1;
 }

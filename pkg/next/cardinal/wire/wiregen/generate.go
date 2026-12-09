@@ -1,6 +1,6 @@
 // Package wiregen is the generator behind `world gen`. From the Go packages that declare a
 // shard's modules it derives the wire schema, brings cardinal.lock up to date with it, and writes
-// the Go codecs and a .proto file for the types the lock pins.
+// the Go codecs for the types the lock pins and a .proto file for the ones clients receive.
 package wiregen
 
 import (
@@ -38,8 +38,10 @@ type Options struct {
 	// Renames are notes that a type or field in the lock has a new name in the Go code. A note
 	// is needed once, for the run that updates the lock.
 	Renames []wire.Rename
-	// AllowBreaking lets a run write a lock with a higher protocol epoch. Without it a breaking
-	// change is an error, so that a renamed field cannot retire its number unnoticed.
+	// AllowBreaking lets a run write a lock after a breaking change: one that raises the protocol
+	// epoch, or one to a private type that keeps the epoch but loses data stored under the old
+	// lock. Without it a breaking change is an error, so that a renamed field cannot retire its
+	// number unnoticed.
 	AllowBreaking bool
 }
 
@@ -57,7 +59,8 @@ type Result struct {
 	Lock *wire.Lock
 	// Findings are the differences between the Go types and the lock found on disk.
 	Findings []wire.Finding
-	// Files are the lock, the .proto file, and one Go file per package that registers a type.
+	// Files are the lock, the .proto file for clients, and one Go file per package that registers
+	// a type.
 	Files []File
 }
 
@@ -134,16 +137,21 @@ func updateLock(opts Options, schema wire.Schema) (*Result, error) {
 
 	// A lock that is not there yet cannot be broken.
 	if current != nil && wire.Breaking(findings) && !opts.AllowBreaking {
+		if lock.Epoch == current.Epoch {
+			return result, fmt.Errorf("%w: data stored under the lock would be lost; protocol epoch %d stays, "+
+				"since no client receives the types", ErrBreaking, current.Epoch)
+		}
+
 		return result, fmt.Errorf("%w: protocol epoch %d would become %d", ErrBreaking, current.Epoch, lock.Epoch)
 	}
 
 	return result, nil
 }
 
-// generateFiles returns the lock, the .proto file and the Go file of each package, after checking
-// that the packages compile with their Go files.
+// generateFiles returns the lock, the .proto file for clients and the Go file of each package,
+// after checking that the packages compile with their Go files.
 func generateFiles(opts Options, source *Source, lock *wire.Lock) ([]File, error) {
-	proto, err := Proto(lock, opts.ProtoPackage)
+	proto, err := ClientProto(lock, opts.ProtoPackage)
 	if err != nil {
 		return nil, err
 	}

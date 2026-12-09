@@ -208,8 +208,9 @@ func (c *Catalog) ByType(t reflect.Type) (*Entry, bool) {
 }
 
 // Fingerprint returns a hash of how the lock pins the named type and every struct it holds,
-// directly or not: the part of the lock a codec for the type depends on. It reports false when
-// the lock has no such type.
+// directly or not: the part of the lock a codec for the type depends on. A type's visibility is
+// not part of it, since it does not change how the type is encoded. It reports false when the
+// lock has no such type.
 func (l *Lock) Fingerprint(name string) (uint64, bool) {
 	if _, ok := l.Type(name); !ok {
 		return 0, false
@@ -229,7 +230,9 @@ func (l *Lock) Fingerprint(name string) (uint64, bool) {
 
 	for _, n := range names {
 		if t, ok := l.Type(n); ok {
-			formatType(&b, t)
+			codecPart := *t
+			codecPart.Visibility = VisibilityPrivate
+			formatType(&b, &codecPart)
 		}
 	}
 

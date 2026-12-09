@@ -38,8 +38,8 @@ type Retired struct {
 
 // Lock is a parsed cardinal.lock: a schema whose types and fields are numbered.
 type Lock struct {
-	// Epoch is the protocol epoch. It starts at 1 and goes up by one with every breaking change.
-	// A client generated from another epoch is refused.
+	// Epoch is the protocol epoch. It starts at 1 and goes up by one with every breaking change
+	// that is not Private, see [RaisesEpoch]. A client generated from another epoch is refused.
 	Epoch uint32
 	// Types are sorted by wire name, and their fields by number.
 	Types []Type
@@ -96,6 +96,10 @@ func (l *Lock) format(b *strings.Builder) {
 }
 
 func formatType(b *strings.Builder, t *Type) {
+	if t.Visibility != VisibilityPrivate {
+		fmt.Fprintf(b, "%s ", t.Visibility)
+	}
+
 	if t.Kind.Registered() {
 		fmt.Fprintf(b, "%s %s = %d {\n", t.Kind, t.Name, t.ID)
 	} else {
@@ -194,10 +198,18 @@ func (p *lockParser) line(words []string) error {
 	return p.openType(words)
 }
 
-// openType reads "<kind> <name> = <id> {" or "struct <name> {".
+// openType reads "<kind> <name> = <id> {" or "struct <name> {". A component or singleton that
+// clients receive has its visibility before the kind: "public component <name> = <id> {".
 func (p *lockParser) openType(words []string) error {
+	line := strings.Join(words, " ")
+
+	visibility, marked := parseVisibility(words[0])
+	if marked {
+		words = words[1:]
+	}
+
 	if len(words) < 3 || words[len(words)-1] != "{" {
-		return fmt.Errorf("cannot read %q", strings.Join(words, " "))
+		return fmt.Errorf("cannot read %q", line)
 	}
 
 	kind, ok := parseKind(words[0])
@@ -205,11 +217,15 @@ func (p *lockParser) openType(words []string) error {
 		return fmt.Errorf("%q is not a kind of type", words[0])
 	}
 
+	if marked && !kind.HasVisibility() {
+		return fmt.Errorf("a %s has no visibility: %q", kind, line)
+	}
+
 	if !validWireName(words[1]) {
 		return fmt.Errorf("%q is not a wire name", words[1])
 	}
 
-	t := Type{Name: words[1], Kind: kind}
+	t := Type{Name: words[1], Kind: kind, Visibility: visibility}
 
 	switch {
 	case !kind.Registered() && len(words) == 3:
@@ -221,7 +237,7 @@ func (p *lockParser) openType(words []string) error {
 
 		t.ID = id
 	default:
-		return fmt.Errorf("cannot read %q", strings.Join(words, " "))
+		return fmt.Errorf("cannot read %q", line)
 	}
 
 	p.lock.Types = append(p.lock.Types, t)

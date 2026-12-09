@@ -45,15 +45,16 @@ func TestReflectMapsGoTypes(t *testing.T) {
 	require.Equal(t, schema, again, "deriving a schema twice gives the same schema")
 
 	want := map[string]string{
-		// Scalars: what each Go type travels as.
-		"kitchen.Scalars.B": "bool", "kitchen.Scalars.I": "sint64", "kitchen.Scalars.I8": "sint32",
-		"kitchen.Scalars.I16": "sint32", "kitchen.Scalars.I32": "sint32", "kitchen.Scalars.I64": "sint64",
-		"kitchen.Scalars.U": "uint64", "kitchen.Scalars.U8": "uint32", "kitchen.Scalars.U16": "uint32",
+		// Scalars: what each Go type is in the lock. An integer of 32 bits or fewer travels as a
+		// sint32 or uint32; the lock records the width of a narrower one.
+		"kitchen.Scalars.B": "bool", "kitchen.Scalars.I": "sint64", "kitchen.Scalars.I8": "sint8",
+		"kitchen.Scalars.I16": "sint16", "kitchen.Scalars.I32": "sint32", "kitchen.Scalars.I64": "sint64",
+		"kitchen.Scalars.U": "uint64", "kitchen.Scalars.U8": "uint8", "kitchen.Scalars.U16": "uint16",
 		"kitchen.Scalars.U32": "uint32", "kitchen.Scalars.U64": "uint64", "kitchen.Scalars.F32": "float",
 		"kitchen.Scalars.F64": "double", "kitchen.Scalars.S": "string", "kitchen.Scalars.E": "entity",
 		// Named scalars travel as what they are underneath.
 		"kitchen.Scalars.Flag": "bool", "kitchen.Scalars.Score": "sint64", "kitchen.Scalars.Ratio": "float",
-		"kitchen.Scalars.Heat": "double", "kitchen.Scalars.Label": "string", "kitchen.Scalars.Level": "uint32",
+		"kitchen.Scalars.Heat": "double", "kitchen.Scalars.Label": "string", "kitchen.Scalars.Level": "uint8",
 		"kitchen.Scalars.Tick": "uint64",
 		// Structs by wire name: registered ones by the name they are registered under, others by
 		// their Go package and type.
@@ -63,12 +64,12 @@ func TestReflectMapsGoTypes(t *testing.T) {
 		"kitchen.Shapes.Stock": "uint32", "kitchen.Shapes.Grid": "array<4,sint32>",
 		// Bytes are lists and arrays of the unnamed byte type only.
 		"kitchen.Shapes.Blob": "bytes", "kitchen.Shapes.Raw": "bytes<5>", "kitchen.Shapes.Hash": "bytes<8>",
-		"kitchen.Shapes.Levels": "array<3,uint32>",
+		"kitchen.Shapes.Levels": "array<3,uint8>",
 		// Collections, and collections of collections.
 		"kitchen.Shapes.Ints": "list<sint32>", "kitchen.Shapes.Targets": "list<entity>",
 		"kitchen.Shapes.Pairs": "list<array<2,float>>", "kitchen.Shapes.Deep": "list<list<list<string>>>",
-		"kitchen.Shapes.Grids": "array<2,array<3,sint32>>", "kitchen.Shapes.Lists": "array<2,list<string>>",
-		"kitchen.Shapes.ByID": "map<sint32,kitchen.Leaf>", "kitchen.Shapes.ByEnt": "map<entity,bool>",
+		"kitchen.Shapes.Grids": "array<2,array<3,sint16>>", "kitchen.Shapes.Lists": "array<2,list<string>>",
+		"kitchen.Shapes.ByID": "map<sint16,kitchen.Leaf>", "kitchen.Shapes.ByEnt": "map<entity,bool>",
 		"kitchen.Shapes.OfMaps": "map<string,map<sint32,bool>>", "kitchen.Shapes.OfBlobs": "map<string,bytes>",
 		// A registered type that is not a struct is a message with one field.
 		"kitchen.Grid.Value": "array<4,sint32>", "kitchen.Heat.Value": "double", "pantry.Stock.Value": "uint32",

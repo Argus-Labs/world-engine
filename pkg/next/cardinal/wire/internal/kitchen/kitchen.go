@@ -1,6 +1,8 @@
 // Package kitchen is the generator's fixture: a shard whose registered types take every shape the
 // wire layer carries. Its generated files are checked in, and the tests of packages wire and
 // wiregen hold the generated codecs to the reflection codec, value for value and byte for byte.
+// Its components and singletons are public, so that the .proto file for clients has every shape
+// too. Package pantry's are private; they stay in that file because the kitchen's types hold them.
 //
 // Regenerate with, from the repository root:
 //
@@ -203,14 +205,14 @@ func Module() cardinal.ModuleDef {
 
 func parts() []cardinal.Part {
 	return []cardinal.Part{
-		cardinal.Component[Scalars](),
-		cardinal.Component[Shapes](),
-		cardinal.Component[Empty](),
-		cardinal.Component[Grid](),
-		cardinal.Component[Leaf](),
-		cardinal.Component[Measures](),
-		cardinal.Singleton[Round](),
-		cardinal.Singleton[Heat](),
+		cardinal.Component[Scalars](cardinal.Public),
+		cardinal.Component[Shapes](cardinal.Public),
+		cardinal.Component[Empty](cardinal.Public),
+		cardinal.Component[Grid](cardinal.Public),
+		cardinal.Component[Leaf](cardinal.Public),
+		cardinal.Component[Measures](cardinal.Public),
+		cardinal.Singleton[Round](cardinal.Public),
+		cardinal.Singleton[Heat](cardinal.Public),
 		cardinal.Queue[Ticket](),
 		cardinal.Outbox[Parcel](),
 		cardinal.Command[Order](),

@@ -52,7 +52,8 @@ const (
 // has an Equal method. The price is that a manifest must be written so that it can be read:
 // cardinal.Module called with a constant name, and every cardinal.Component, Singleton, Queue,
 // Outbox, Command, Event and Signal call either inside that Module call or in a function reached
-// from the function that makes it.
+// from the function that makes it. A component's or singleton's visibility, and whether a signal
+// is External, must be written out in the call as constants.
 type Source struct {
 	// Decls are the registered types, sorted by wire name.
 	Decls []wire.Decl
@@ -80,6 +81,8 @@ type registration struct {
 	pos    token.Pos
 	pkg    *packages.Package
 	module string
+	// visibility is a component's or singleton's.
+	visibility wire.Visibility
 	// skip is set for a signal that is not External: it never leaves the shard.
 	skip bool
 }
@@ -195,7 +198,12 @@ func (l *loader) scan(pkg *packages.Package) error {
 			return err
 		}
 
-		decl := wire.Decl{Name: reg.module + "." + typeName(reg.typ), Kind: reg.kind, Type: desc}
+		decl := wire.Decl{
+			Name:       reg.module + "." + typeName(reg.typ),
+			Kind:       reg.kind,
+			Visibility: reg.visibility,
+			Type:       desc,
+		}
 		out.Decls = append(out.Decls, decl)
 		l.source.Decls = append(l.source.Decls, decl)
 	}
@@ -435,6 +443,15 @@ func (s *scanner) registration(name string, ident *ast.Ident, call *ast.CallExpr
 		reg.skip = !external
 	}
 
+	if reg.kind.HasVisibility() {
+		visibility, err := s.visibility(call)
+		if err != nil {
+			return nil, err
+		}
+
+		reg.visibility = visibility
+	}
+
 	return reg, nil
 }
 
@@ -479,6 +496,47 @@ func (s *scanner) isExternal(call *ast.CallExpr) (bool, error) {
 	}
 
 	return false, nil
+}
+
+// nameVisibility is the name of the core's visibility type.
+const nameVisibility = "Visibility"
+
+// visibility returns the visibility a cardinal.Component or Singleton call passes: the last
+// cardinal.Visibility among its options, as the core takes it, or private when it passes none.
+// A visibility must be a constant. Other options, such as cardinal.SyncEvery(n) or a variable
+// holding one, are not the generator's concern; a visibility hidden in an Option variable is not
+// seen, and the boot check then refuses the lock.
+func (s *scanner) visibility(call *ast.CallExpr) (wire.Visibility, error) {
+	if call.Ellipsis.IsValid() {
+		return 0, fmt.Errorf("%w: %s: the options of a component or singleton must be written out, so that "+
+			"the generator can see its visibility", ErrSource, s.position(call.Pos()))
+	}
+
+	visibility := wire.VisibilityPrivate
+
+	for _, arg := range call.Args {
+		tv := s.pkg.TypesInfo.Types[arg]
+
+		named, ok := types.Unalias(tv.Type).(*types.Named)
+		if !ok || named.Obj().Name() != nameVisibility || named.Obj().Pkg() == nil ||
+			named.Obj().Pkg().Path() != s.core {
+			continue
+		}
+
+		if tv.Value == nil {
+			return 0, fmt.Errorf("%w: %s: a visibility must be a constant such as cardinal.Public, so that the "+
+				"generator can see it", ErrSource, s.position(arg.Pos()))
+		}
+
+		v, exact := constant.Uint64Val(tv.Value)
+		if !exact || v > uint64(wire.VisibilityOwner) {
+			return 0, fmt.Errorf("%w: %s: %s is not a visibility", ErrSource, s.position(arg.Pos()), tv.Value)
+		}
+
+		visibility = wire.Visibility(v)
+	}
+
+	return visibility, nil
 }
 
 // attribute gives a module to every registration that is not written inside a Module call: the

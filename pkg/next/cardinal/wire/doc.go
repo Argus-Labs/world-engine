@@ -9,7 +9,14 @@
 // file that `world gen` writes: every registered type gets a type ID and every field a field
 // number, and neither is ever reused. [Check] classifies the difference between a schema and a
 // lock. Adding a type or a field is compatible; removing or retyping one is breaking and raises
-// the lock's protocol epoch.
+// the lock's protocol epoch. The lock records the width of int8, int16, uint8 and uint16 fields,
+// which travel as sint32 and uint32: narrowing an integer is retyping it, and widening one within
+// its sign is compatible, since every value written before fits.
+//
+// The lock also records the visibility of each component and singleton. Making one private is
+// breaking, since clients stop receiving it. No client receives a private type, or a struct only
+// private types hold, so a breaking change to one does not raise the epoch, and the .proto file
+// `world gen` writes for clients leaves those types out.
 //
 // # Boot check
 //

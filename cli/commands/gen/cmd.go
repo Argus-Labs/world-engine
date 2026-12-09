@@ -52,7 +52,7 @@ func (c *Cmd) Run() error {
 			return eris.Wrap(ErrDrift, err.Error())
 		}
 
-		return eris.Wrap(err, "pass --rename FROM=TO for a rename, or --allow-breaking to raise the protocol epoch")
+		return eris.Wrap(err, "pass --rename FROM=TO for a rename, or --allow-breaking to accept the change")
 	}
 
 	if err != nil {
