@@ -370,8 +370,12 @@ type shutdownBudget struct {
 //     are cut off. The teardown is Sessions.TeardownGrace and a second, the longest
 //     transport.Server.Shutdown waits for the sessions it cut off: their writes, and their
 //     streams' ends, are forced to fail after the grace. With the defaults the sessions have 8 s:
-//     more than the lag limit and the teardown grace, which is all a client that has fallen
-//     behind gets before it is ended as lagged in any case.
+//     more than the 7 s a client that has fallen behind can take in any case, the lag limit
+//     before it is ended as lagged, a teardown grace for the write of its goodbye, and another
+//     for the wait for its half of the stream. A goodbye that says the shard is stopping is
+//     waited for no longer than the grace (transport.Options.GoodbyeWait), so a client that
+//     does not answer it holds no session for the whole of a goodbye wait. A stream that was
+//     already waiting after another goodbye is cut off with the sessions.
 //   - The HTTP server closes in what is left of the drain once the sessions are gone: at least
 //     the second of the teardown that the grace does not take, unless the machine is so slow
 //     that the forced writes take that too.
