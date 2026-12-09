@@ -751,37 +751,3 @@ func solvePrismaticJoint(base *jointSim, ctx *stepContext, useBias bool) {
 		stateB.angularVelocity = wB
 	}
 }
-
-// drawPrismaticJoint renders a prismatic joint (upstream b2DrawPrismaticJoint).
-func drawPrismaticJoint(draw *DebugDraw, base *jointSim, transformA, transformB Transform, drawScale float64) {
-	assert(base.jointType == PrismaticJoint)
-
-	j := &base.prismaticJoint
-
-	frameA := MulTransforms(transformA, base.localFrameA)
-	frameB := MulTransforms(transformB, base.localFrameB)
-	axisA := RotateVector(frameA.Q, Vec2{X: 1.0, Y: 0.0})
-
-	draw.DrawLineFcn(frameA.P, frameB.P, ColorDimGray, draw.Context)
-
-	if j.enableLimit {
-		b := 0.25 * drawScale
-		lower := MulAdd(frameA.P, j.lowerTranslation, axisA)
-		upper := MulAdd(frameA.P, j.upperTranslation, axisA)
-		perp := LeftPerp(axisA)
-
-		draw.DrawLineFcn(lower, upper, ColorGray, draw.Context)
-		draw.DrawLineFcn(MulSub(lower, b, perp), MulAdd(lower, b, perp), ColorGreen, draw.Context)
-		draw.DrawLineFcn(MulSub(upper, b, perp), MulAdd(upper, b, perp), ColorRed, draw.Context)
-	} else {
-		draw.DrawLineFcn(MulSub(frameA.P, 1.0, axisA), MulAdd(frameA.P, 1.0, axisA), ColorGray, draw.Context)
-	}
-
-	if j.enableSpring {
-		p := MulAdd(frameA.P, j.targetTranslation, axisA)
-		draw.DrawPointFcn(p, 8.0, ColorViolet, draw.Context)
-	}
-
-	draw.DrawPointFcn(frameA.P, 5.0, ColorGray, draw.Context)
-	draw.DrawPointFcn(frameB.P, 5.0, ColorBlue, draw.Context)
-}

@@ -29,7 +29,8 @@ const (
 	// lockAngularZ means this body has fixed rotation.
 	lockAngularZ uint32 = 0x00000004
 
-	// isFast is used for debug draw.
+	// isFast marks a dynamic body whose motion triggered continuous collision
+	// handling in the current time step.
 	isFast uint32 = 0x00000008
 
 	// isBullet means this dynamic body does a final CCD pass against all body

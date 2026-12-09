@@ -275,6 +275,35 @@ func TestDynamicTree_QueryEarlyTermination(t *testing.T) {
 	assert.Equal(t, 1, stats.LeafVisits)
 }
 
+func TestDynamicTree_QueryAllEmptyTree(t *testing.T) {
+	t.Parallel()
+
+	tree := box2d.NewDynamicTree()
+	visits := 0
+	stats := tree.QueryAll(hugeAABB(), func(_ int, _ uint64, _ any) bool {
+		visits++
+		return true
+	}, nil)
+
+	assert.Equal(t, 0, visits)
+	assert.Equal(t, box2d.TreeStats{}, stats)
+
+	// Emptying a previously populated tree must take the same early-return path.
+	id := tree.CreateProxy(box2d.AABB{
+		LowerBound: box2d.Vec2{X: -1.0, Y: -1.0},
+		UpperBound: box2d.Vec2{X: 1.0, Y: 1.0},
+	}, box2d.DefaultCategoryBits, 1)
+	tree.DestroyProxy(id)
+
+	stats = tree.QueryAll(hugeAABB(), func(_ int, _ uint64, _ any) bool {
+		visits++
+		return true
+	}, nil)
+
+	assert.Equal(t, 0, visits)
+	assert.Equal(t, box2d.TreeStats{}, stats)
+}
+
 func TestDynamicTree_RayCastMatchesBruteForce(t *testing.T) {
 	t.Parallel()
 
@@ -419,6 +448,48 @@ func TestDynamicTree_ShapeCastFindsOverlaps(t *testing.T) {
 			return 0.0
 		}, nil)
 	assert.Equal(t, 1, terminated.LeafVisits)
+}
+
+func TestDynamicTree_ShapeCastMultiPointProxy(t *testing.T) {
+	t.Parallel()
+
+	tree := box2d.NewDynamicTree()
+
+	lowerID := tree.CreateProxy(box2d.AABB{
+		LowerBound: box2d.Vec2{X: 4.0, Y: -3.5},
+		UpperBound: box2d.Vec2{X: 5.0, Y: -2.5},
+	}, box2d.DefaultCategoryBits, 1)
+	upperID := tree.CreateProxy(box2d.AABB{
+		LowerBound: box2d.Vec2{X: 4.0, Y: 2.5},
+		UpperBound: box2d.Vec2{X: 5.0, Y: 3.5},
+	}, box2d.DefaultCategoryBits, 2)
+	farID := tree.CreateProxy(box2d.AABB{
+		LowerBound: box2d.Vec2{X: 4.0, Y: 10.0},
+		UpperBound: box2d.Vec2{X: 5.0, Y: 11.0},
+	}, box2d.DefaultCategoryBits, 3)
+
+	// Two-point vertical proxy: Points[0] alone only sweeps near y = -3, so
+	// hitting upperID requires expanding originAABB across Points[1] as well.
+	input := box2d.ShapeCastInput{
+		Proxy: box2d.MakeProxy([]box2d.Vec2{
+			{X: -2.0, Y: -3.0},
+			{X: -2.0, Y: 3.0},
+		}, 2, 0.25),
+		Translation: box2d.Vec2{X: 10.0, Y: 0.0},
+		MaxFraction: 1.0,
+	}
+
+	visited := make(map[int]struct{})
+	stats := tree.ShapeCast(&input, box2d.DefaultMaskBits,
+		func(sub *box2d.ShapeCastInput, proxyID int, _ uint64, _ any) float64 {
+			visited[proxyID] = struct{}{}
+			return sub.MaxFraction
+		}, nil)
+
+	assert.Equal(t, 2, stats.LeafVisits)
+	assert.Contains(t, visited, lowerID)
+	assert.Contains(t, visited, upperID)
+	assert.NotContains(t, visited, farID)
 }
 
 func TestDynamicTree_RebuildPreservesLeaves(t *testing.T) {

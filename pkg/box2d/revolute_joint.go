@@ -8,8 +8,6 @@
 
 package box2d
 
-import "strconv"
-
 // revoluteJoint is the revolute joint solver state (upstream b2RevoluteJoint
 // in joint.h). Lives in the jointSim per-type union.
 type revoluteJoint struct {
@@ -560,51 +558,4 @@ func solveRevoluteJoint(base *jointSim, ctx *stepContext, useBias bool) {
 		stateB.linearVelocity = vB
 		stateB.angularVelocity = wB
 	}
-}
-
-// drawRevoluteJoint renders a revolute joint (upstream b2DrawRevoluteJoint).
-func drawRevoluteJoint(draw *DebugDraw, base *jointSim, transformA, transformB Transform, drawScale float64) {
-	assert(base.jointType == RevoluteJoint)
-
-	j := &base.revoluteJoint
-
-	frameA := MulTransforms(transformA, base.localFrameA)
-	frameB := MulTransforms(transformB, base.localFrameB)
-
-	radius := 0.25 * drawScale
-	draw.DrawCircleFcn(frameB.P, radius, ColorGray, draw.Context)
-
-	rx := Vec2{X: radius, Y: 0.0}
-	r := RotateVector(frameA.Q, rx)
-	draw.DrawLineFcn(frameA.P, Add(frameA.P, r), ColorGray, draw.Context)
-
-	r = RotateVector(frameB.Q, rx)
-	draw.DrawLineFcn(frameB.P, Add(frameB.P, r), ColorBlue, draw.Context)
-
-	if draw.DrawJointExtras {
-		jointAngle := RelativeAngle(frameA.Q, frameB.Q)
-		draw.DrawStringFcn(Add(frameA.P, r), " "+strconv.FormatFloat(180.0*jointAngle/Pi, 'f', 1, 64)+" deg", ColorWhite, draw.Context)
-	}
-
-	if j.enableLimit {
-		rotLo := MulRot(frameA.Q, MakeRot(j.lowerAngle))
-		rlo := RotateVector(rotLo, rx)
-
-		rotHi := MulRot(frameA.Q, MakeRot(j.upperAngle))
-		rhi := RotateVector(rotHi, rx)
-
-		draw.DrawLineFcn(frameB.P, Add(frameB.P, rlo), ColorGreen, draw.Context)
-		draw.DrawLineFcn(frameB.P, Add(frameB.P, rhi), ColorRed, draw.Context)
-	}
-
-	if j.enableSpring {
-		q := MulRot(frameA.Q, MakeRot(j.targetAngle))
-		v := RotateVector(q, rx)
-		draw.DrawLineFcn(frameB.P, Add(frameB.P, v), ColorViolet, draw.Context)
-	}
-
-	color := ColorGold
-	draw.DrawLineFcn(transformA.P, frameA.P, color, draw.Context)
-	draw.DrawLineFcn(frameA.P, frameB.P, color, draw.Context)
-	draw.DrawLineFcn(transformB.P, frameB.P, color, draw.Context)
 }

@@ -11,14 +11,10 @@
 //     geometry union in shape.go.
 //   - b2Joint_GetWorld is not ported: there is no world registry, callers
 //     already hold the *World (see world.go).
-//   - b2DrawJoint and the per-type draw functions are ported below.
 
 package box2d
 
-import (
-	"math"
-	"strconv"
-)
+import "math"
 
 // jointEdge connects bodies and joints together in a joint graph where each
 // body is a node and each joint is an edge (upstream b2JointEdge). A joint
@@ -55,8 +51,6 @@ type joint struct {
 	// Index into the island's joints array for O(1) swap-removal.
 	// NullIndex when not in an island.
 	islandIndex int
-
-	drawScale float64
 
 	jointType JointType
 
@@ -218,12 +212,6 @@ func DefaultWheelJointDef() WheelJointDef {
 	return def
 }
 
-// DefaultExplosionDef initializes an explosion definition
-// (upstream b2DefaultExplosionDef, which lives in joint.c).
-func DefaultExplosionDef() ExplosionDef {
-	return ExplosionDef{MaskBits: DefaultMaskBits}
-}
-
 // ---------------------------------------------------------------------------
 // Lookup helpers
 // ---------------------------------------------------------------------------
@@ -358,7 +346,6 @@ func (w *World) createJointInternal(def *JointDef, jointType JointType) jointPai
 	j.localIndex = NullIndex
 	j.islandID = NullIndex
 	j.islandIndex = NullIndex
-	j.drawScale = def.DrawScale
 	j.jointType = jointType
 	j.collideConnected = def.CollideConnected
 
@@ -1105,97 +1092,6 @@ func (w *World) getJointConstraintTorque(j *joint) float64 {
 		assert(false)
 		return 0.0
 	}
-}
-
-// drawJoint renders a single joint and its optional graph-color and force/torque
-// extras (upstream b2DrawJoint).
-func (w *World) drawJoint(draw *DebugDraw, j *joint) {
-	bodyA := &w.bodies[j.edges[0].bodyID]
-	bodyB := &w.bodies[j.edges[1].bodyID]
-
-	if bodyA.setIndex == disabledSet || bodyB.setIndex == disabledSet {
-		return
-	}
-
-	jointSim := w.getJointSim(j)
-
-	transformA := w.getBodyTransformQuick(bodyA)
-	transformB := w.getBodyTransformQuick(bodyB)
-	pA := TransformPoint(transformA, jointSim.localFrameA.P)
-	pB := TransformPoint(transformB, jointSim.localFrameB.P)
-
-	scale := maxFloat(0.0001, draw.JointScale*j.drawScale)
-
-	switch j.jointType {
-	case DistanceJoint:
-		drawDistanceJoint(draw, jointSim, transformA, transformB)
-
-	case FilterJoint:
-		draw.DrawLineFcn(pA, pB, ColorGold, draw.Context)
-
-	case MotorJoint:
-		draw.DrawPointFcn(pA, 8.0, ColorYellowGreen, draw.Context)
-		draw.DrawPointFcn(pB, 8.0, ColorPlum, draw.Context)
-		draw.DrawLineFcn(pA, pB, ColorLightGray, draw.Context)
-
-	case PrismaticJoint:
-		drawPrismaticJoint(draw, jointSim, transformA, transformB, scale)
-
-	case RevoluteJoint:
-		drawRevoluteJoint(draw, jointSim, transformA, transformB, scale)
-
-	case WeldJoint:
-		drawWeldJoint(draw, jointSim, transformA, transformB, scale)
-
-	case WheelJoint:
-		drawWheelJoint(draw, jointSim, transformA, transformB, scale)
-
-	default:
-		color := ColorDarkSeaGreen
-		draw.DrawLineFcn(transformA.P, pA, color, draw.Context)
-		draw.DrawLineFcn(pA, pB, color, draw.Context)
-		draw.DrawLineFcn(transformB.P, pB, color, draw.Context)
-	}
-
-	if draw.DrawGraphColors {
-		colorIndex := j.colorIndex
-		if colorIndex != NullIndex {
-			p := Lerp(pA, pB, 0.5)
-			draw.DrawPointFcn(p, 5.0, graphColorPalette[colorIndex], draw.Context)
-		}
-	}
-
-	if draw.DrawJointExtras {
-		force := w.getJointConstraintForce(j)
-		torque := w.getJointConstraintTorque(j)
-		p := Lerp(pA, pB, 0.5)
-
-		draw.DrawLineFcn(p, MulAdd(p, 0.001, force), ColorAzure, draw.Context)
-		draw.DrawStringFcn(p, "f = ["+strconv.FormatFloat(force.X, 'g', -1, 64)+", "+strconv.FormatFloat(force.Y, 'g', -1, 64)+"], t = "+strconv.FormatFloat(torque, 'g', -1, 64), ColorAzure, draw.Context)
-	}
-}
-
-// drawWeldJoint renders a weld joint (upstream b2DrawWeldJoint).
-func drawWeldJoint(draw *DebugDraw, base *jointSim, transformA, transformB Transform, drawScale float64) {
-	assert(base.jointType == WeldJoint)
-
-	frameA := MulTransforms(transformA, base.localFrameA)
-	frameB := MulTransforms(transformB, base.localFrameB)
-
-	box := MakeBox(0.25*drawScale, 0.125*drawScale)
-
-	var points [4]Vec2
-	for i := range 4 {
-		points[i] = TransformPoint(frameA, box.Vertices[i])
-	}
-
-	draw.DrawPolygonFcn(points[:4], ColorDarkOrange, draw.Context)
-
-	for i := range 4 {
-		points[i] = TransformPoint(frameB, box.Vertices[i])
-	}
-
-	draw.DrawPolygonFcn(points[:4], ColorDarkCyan, draw.Context)
 }
 
 // JointConstraintForce returns the current constraint force for this joint.

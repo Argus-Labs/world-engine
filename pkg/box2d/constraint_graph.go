@@ -7,7 +7,7 @@
 //     wideConstraints/overflowConstraints) collapse to the single scalar
 //     constraints slice below: this port solves every color through the
 //     scalar contact solver (see contact_solver.go).
-//   - b2_graphColors (debug draw palette) arrives with the debug draw stage.
+//   - b2_graphColors (upstream palette in src/constraint_graph.c) is not ported.
 
 package box2d
 

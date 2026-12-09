@@ -9,8 +9,6 @@
 //     unions); only the field selected by shapeType is meaningful.
 //   - b2Shape_GetWorld / b2Chain_GetWorld are not ported: there is no world
 //     registry, callers already hold the *World (see world.go).
-//   - The b2CollideMover* dispatch (b2CollideMover) is ported here; the
-//     per-shape b2CollideMoverAnd* functions live in geometry.go.
 
 package box2d
 
@@ -738,54 +736,6 @@ func getShapeCentroid(s *shape) Vec2 {
 	}
 }
 
-// getShapeProjectedPerimeter projects the shape perimeter onto an infinite
-// line (upstream b2GetShapeProjectedPerimeter).
-func getShapeProjectedPerimeter(s *shape, line Vec2) float64 {
-	//nolint:exhaustive // ShapeTypeCount is a sentinel, not a shape type; the default case mirrors upstream.
-	switch s.shapeType {
-	case CapsuleShape:
-		axis := Sub(s.capsule.Center2, s.capsule.Center1)
-		projectedLength := absFloat(Dot(axis, line))
-
-		return mulAdd(2.0, s.capsule.Radius, projectedLength)
-
-	case CircleShape:
-		return 2.0 * s.circle.Radius
-
-	case PolygonShape:
-		points := s.polygon.Vertices
-		count := s.polygon.Count
-		assert(count > 0)
-
-		value := Dot(points[0], line)
-		lower := value
-
-		upper := value
-		for i := 1; i < count; i++ {
-			value = Dot(points[i], line)
-			lower = minFloat(lower, value)
-			upper = maxFloat(upper, value)
-		}
-
-		return mulAdd(2.0, s.polygon.Radius, upper-lower)
-
-	case SegmentShape:
-		value1 := Dot(s.segment.Point1, line)
-		value2 := Dot(s.segment.Point2, line)
-
-		return absFloat(value2 - value1)
-
-	case ChainSegmentShape:
-		value1 := Dot(s.chainSegment.Segment.Point1, line)
-		value2 := Dot(s.chainSegment.Segment.Point2, line)
-
-		return absFloat(value2 - value1)
-
-	default:
-		return 0.0
-	}
-}
-
 // computeShapeMass computes the mass data of a shape from its geometry and
 // density (upstream b2ComputeShapeMass).
 func computeShapeMass(s *shape) MassData {
@@ -940,41 +890,6 @@ func shapeCastShape(input *ShapeCastInput, s *shape, transform Transform) CastOu
 	output.Normal = RotateVector(transform.Q, output.Normal)
 
 	return output
-}
-
-// collideMover collides a capsule mover with a shape (upstream
-// b2CollideMover).
-func collideMover(mover *Capsule, s *shape, transform Transform) PlaneResult {
-	localMover := Capsule{
-		Center1: InvTransformPoint(transform, mover.Center1),
-		Center2: InvTransformPoint(transform, mover.Center2),
-		Radius:  mover.Radius,
-	}
-
-	result := PlaneResult{}
-	//nolint:exhaustive // ShapeTypeCount is a sentinel, not a shape type; the default case mirrors upstream.
-	switch s.shapeType {
-	case CapsuleShape:
-		result = CollideMoverAndCapsule(&localMover, &s.capsule)
-	case CircleShape:
-		result = CollideMoverAndCircle(&localMover, &s.circle)
-	case PolygonShape:
-		result = CollideMoverAndPolygon(&localMover, &s.polygon)
-	case SegmentShape:
-		result = CollideMoverAndSegment(&localMover, &s.segment)
-	case ChainSegmentShape:
-		result = CollideMoverAndSegment(&localMover, &s.chainSegment.Segment)
-	default:
-		return result
-	}
-
-	if !result.Hit {
-		return result
-	}
-
-	result.Plane.Normal = RotateVector(transform.Q, result.Plane.Normal)
-
-	return result
 }
 
 // createShapeProxy creates the broad-phase proxy for a shape (upstream
