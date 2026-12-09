@@ -131,6 +131,11 @@ func (e *engine) Invalidate() {
 	*e = engine{gravity: e.gravity, subSteps: e.subSteps, workers: e.workers}
 }
 
+// Built implements cardinal.Derived: it reports whether there is a Box2D world.
+func (e *engine) Built() bool {
+	return e.world != nil
+}
+
 // ensure builds the world if there is none, and reports whether it did.
 //
 // The rebuild is a function of the tables and nothing else. It creates the bodies in entity

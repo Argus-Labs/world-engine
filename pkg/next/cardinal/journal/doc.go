@@ -39,7 +39,9 @@
 // whose number the snapshot interval divides, whether or not a snapshot was written; every abort;
 // every on-demand snapshot, a clean stop's included; and the start of a storage that held nothing.
 // A recovery starts only from a snapshot, where the live run's resources were lost too. One piece
-// of code, used by the driver, by Recover and by Replay, decides all of this.
+// of code, used by the driver, by Recover and by Replay, decides all of this. A rejected command
+// also drops a resource it built (see cardinal.Derived), but inside its tick: a replay that runs
+// the tick drops it at the same point, and the log needs no marker for it.
 //
 // A replay does not run an attempt the log says aborted. It invalidates the resources, which is
 // all the abort left, so it does not depend on the panic happening again.

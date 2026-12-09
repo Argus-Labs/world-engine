@@ -75,6 +75,10 @@ func (c *arenaCache) Invalidate() {
 	c.built = false
 }
 
+func (c *arenaCache) Built() bool {
+	return c.built
+}
+
 // arenaPhysics answers combat's physics queries with what this tick's Overlap input said.
 type arenaPhysics struct {
 	hits []cardinal.Entity

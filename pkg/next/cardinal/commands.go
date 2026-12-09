@@ -100,7 +100,8 @@ type Cmds[T any] struct {
 // If f returns an error, everything the system did during that call is undone: table and
 // singleton writes, spawns and destroys, signals sent, events emitted and urgent marks. That
 // includes writes made through a pointer the system took from Mut earlier, before Each or in an
-// earlier command. The error becomes the command's reply: an error from Reject is shown to the
+// earlier command. A derived resource the call built is invalidated, since it was built from
+// those writes. The error becomes the command's reply: an error from Reject is shown to the
 // client, any other is reported to it as an internal error.
 //
 // Inside f, write a row with Get and Set, or with Update. A pointer taken from Mut is saved again by

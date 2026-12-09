@@ -94,6 +94,10 @@ func (c *probeCache) Invalidate() {
 	c.built = false
 }
 
+func (c *probeCache) Built() bool {
+	return c.built
+}
+
 // Opening builds what a run starts from. It also warms the probe's cache, as an Init system that
 // used a physics world would: a recovery from the first snapshot starts cold, so the live run has
 // to lose that warmth too.

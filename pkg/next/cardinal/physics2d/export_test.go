@@ -6,8 +6,9 @@ import (
 )
 
 // The accessors below let the tests of this package look at the Box2D world behind a Query. They
-// are not part of the module: the world is a cache the shard may drop at any tick boundary, so
-// nothing outside the module may hold on to it or to an id from it.
+// are not part of the module: the world is a cache the shard may drop at any tick boundary, and
+// when a command that built it is rejected, so nothing outside the module may hold on to it or to
+// an id from it.
 
 // WorldOf returns the Box2D world behind q, or nil if the shard dropped it and nothing has built
 // a new one yet. It does not build one.

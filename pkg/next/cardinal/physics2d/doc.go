@@ -72,7 +72,8 @@
 // A system that queries before the step, on the tick after the world was dropped, makes the
 // rebuild happen then: its query sees the tables as they are at that moment, where on any other
 // tick it sees the world as the last step left it. The step that follows applies what was written
-// in between, as always.
+// in between, as always. A world built by a query inside a command that is then rejected holds
+// the command's writes, and the shard drops it with them: the next query builds it again.
 //
 // # What a rebuild costs
 //
