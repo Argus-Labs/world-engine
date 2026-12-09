@@ -12,6 +12,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal/replica"
@@ -171,6 +172,18 @@ func rawEnds() []rawEnd {
 				for seq := uint64(1); seq <= 5; seq++ {
 					conn.data(rawPut(t, h, seq, int64(seq)), false)
 				}
+			},
+		},
+		{
+			name: "oversized", reason: byeFlooded, status: "resource_exhausted",
+			tune: func(o *transport.Options) { o.MaxMessageBytes = 4 << 10 },
+			end: func(t *testing.T, h *harness, conn *h2Conn, _ string) {
+				t.Helper()
+
+				// A command larger than the shard reads.
+				conn.data(enveloped(t, &cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Command{
+					Command: &cardinalv2.Command{Seq: 1, TypeId: h.putID, Payload: make([]byte, 8<<10)},
+				}}), false)
 			},
 		},
 	}
@@ -400,6 +413,13 @@ func TestEveryEndTheShardChoosesSaysGoodbye(t *testing.T) {
 				for seq := uint64(1); seq <= 8; seq++ {
 					_ = c.sess.Send(seq, h.putID, nil)
 				}
+			},
+		},
+		{
+			name: "oversized", reason: byeFlooded, code: connect.CodeResourceExhausted, want: transport.EndFailed,
+			tune: func(o *transport.Options) { o.MaxMessageBytes = 4 << 10 },
+			end: func(_ *testing.T, h *harness, c *client) {
+				_ = c.sess.Send(1, h.putID, make([]byte, 8<<10))
 			},
 		},
 		{
@@ -700,7 +720,8 @@ func TestOneStreamOfAnIdentityWaitsAndTheRestAreBounded(t *testing.T) {
 }
 
 // TestWhatArrivesAfterAGoodbyeIsDroppedUpToABound: a client that goes on sending after the
-// goodbye is read, and what it sends dropped, up to a megabyte. Then the shard stops reading and
+// goodbye is read, and what it sends dropped, up to a bound: a megabyte, the window an HTTP/2
+// stream starts with, after as much as Options.MaxMessageBytes. Then the shard stops reading and
 // ends the stream.
 func TestWhatArrivesAfterAGoodbyeIsDroppedUpToABound(t *testing.T) {
 	t.Parallel()
@@ -719,18 +740,166 @@ func TestWhatArrivesAfterAGoodbyeIsDroppedUpToABound(t *testing.T) {
 	}})
 
 	before := h.srv.Stats()
+	sent := 0
 
-	for sent := 0; sent <= transport.GoodbyeDropBytes+size && len(endedFrames(conn.sent())) == 0; sent += size {
+	for ; sent <= transport.GoodbyeDropBytes+size && len(endedFrames(conn.sent())) == 0; sent += size {
 		conn.data(command, false)
 		time.Sleep(time.Millisecond)
 	}
 
 	require.True(t, conn.awaitEnd(), "the shard went on reading")
+	assert.Greater(t, sent, transport.GoodbyeDropBytes, "the shard stopped reading before the bound")
 	awaitGoodbyes(t, h, transport.GoodbyeStats{Said: 1, Cut: 1})
 
 	h.tick()
 	assert.Equal(t, before.Admitted, h.srv.Stats().Admitted)
 	assert.Equal(t, before.Malformed, h.srv.Stats().Malformed, "a dropped command was looked at")
+}
+
+// TestWhatArrivesAfterAGoodbyeCountsAsItArrived: what a client sends after the goodbye counts
+// against the bound as the bytes it arrived as, whatever it is. A second hello is no command, and
+// a command whose payload comes many times over decodes to the last of them: neither is let past
+// the bound by what it decodes to.
+func TestWhatArrivesAfterAGoodbyeCountsAsItArrived(t *testing.T) {
+	t.Parallel()
+
+	// Each message fills most of a frame, as in TestWhatArrivesAfterAGoodbyeIsDroppedUpToABound.
+	const size = 12 << 10
+
+	for _, tc := range []struct {
+		name    string
+		message func(h *harness) []byte
+	}{
+		{
+			name: "hello",
+			message: func(h *harness) []byte {
+				hello := freshHello(h)
+				hello.SchemaHash = make([]byte, size)
+
+				return enveloped(t, &cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Hello{Hello: hello}})
+			},
+		},
+		{
+			name: "repeated payload",
+			message: func(h *harness) []byte {
+				// Command.payload, field 3, a kilobyte at a time: only the last one is kept.
+				var command []byte
+
+				command = protowire.AppendTag(command, 2, protowire.VarintType)
+				command = protowire.AppendVarint(command, uint64(h.putID))
+
+				for range size >> 10 {
+					command = protowire.AppendTag(command, 3, protowire.BytesType)
+					command = protowire.AppendBytes(command, make([]byte, 1<<10))
+				}
+
+				// ClientMessage.command, field 2.
+				message := protowire.AppendTag(nil, 2, protowire.BytesType)
+				message = protowire.AppendBytes(message, command)
+
+				decoded := &cardinalv2.ClientMessage{}
+				require.NoError(t, proto.Unmarshal(message, decoded))
+				require.Less(t, proto.Size(decoded), 2<<10, "the payload did not decode to one kilobyte")
+
+				return append(binary.BigEndian.AppendUint32([]byte{0}, uint32(len(message))), message...)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, func(o *transport.Options) { o.GoodbyeWait = time.Minute })
+
+			conn := rawOpen(t, h, grpcContent, "dana")
+			h.open("dana", h.fresh())
+			awaitGoodbye(t, conn)
+
+			message := tc.message(h)
+			sent := 0
+
+			for sent <= transport.GoodbyeDropBytes+len(message) && len(endedFrames(conn.sent())) == 0 {
+				conn.data(message, false)
+				sent += len(message)
+
+				time.Sleep(time.Millisecond)
+			}
+
+			require.True(t, conn.awaitEnd(), "the shard went on reading")
+			assert.Greater(t, sent, transport.GoodbyeDropBytes, "the shard stopped reading before the bound")
+			awaitGoodbyes(t, h, transport.GoodbyeStats{Said: 1, Cut: 1})
+		})
+	}
+}
+
+// TestTheBoundAfterAGoodbyeIsTheBytesThatArrive: the bound on what is read after a goodbye holds
+// inside a message, too. One that says it is larger than the shard reads is not read to its end
+// to be dropped: the shard stops at the bound. And a shard that takes larger messages reads that
+// much more of a stream before it stops.
+func TestTheBoundAfterAGoodbyeIsTheBytesThatArrive(t *testing.T) {
+	t.Parallel()
+
+	// What each DATA frame carries: most of a frame.
+	chunk := make([]byte, 12<<10)
+
+	for _, tc := range []struct {
+		name string
+		// limit is Options.MaxMessageBytes, and head the bytes sent before the chunks.
+		limit int
+		head  func(h *harness) []byte
+		// message is what each chunk is: a whole message, or a piece of the one that head began.
+		message func(h *harness) []byte
+	}{
+		{
+			name: "inside a message larger than the shard reads", limit: transport.DefaultMaxMessageBytes,
+			head: func(*harness) []byte {
+				// The prefix of a message of 64 MiB, which never comes whole.
+				return binary.BigEndian.AppendUint32([]byte{0}, 64<<20)
+			},
+			message: func(*harness) []byte { return chunk },
+		},
+		{
+			name: "a shard that takes larger messages", limit: 3 << 20,
+			head: func(*harness) []byte { return nil },
+			message: func(h *harness) []byte {
+				hello := freshHello(h)
+				hello.SchemaHash = make([]byte, len(chunk)-64)
+
+				return enveloped(t, &cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Hello{Hello: hello}})
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, func(o *transport.Options) {
+				o.GoodbyeWait, o.MaxMessageBytes = time.Minute, tc.limit
+			})
+
+			// What the shard reads from the session's end on: an HTTP/2 stream's first window, and
+			// a message.
+			bound := transport.GoodbyeDropBytes - transport.DefaultMaxMessageBytes + tc.limit
+
+			conn := rawOpen(t, h, grpcContent, "dana")
+			h.open("dana", h.fresh())
+			awaitGoodbye(t, conn)
+
+			conn.data(tc.head(h), false)
+
+			message := tc.message(h)
+			sent := 0
+
+			for sent <= bound+len(message) && len(endedFrames(conn.sent())) == 0 {
+				conn.data(message, false)
+				sent += len(message)
+
+				time.Sleep(time.Millisecond)
+			}
+
+			require.True(t, conn.awaitEnd(), "the shard went on reading")
+			assert.Greater(t, sent, bound, "the shard stopped reading before the bound")
+			awaitGoodbyes(t, h, transport.GoodbyeStats{Said: 1, Cut: 1})
+		})
+	}
 }
 
 // TestGoodbyeIn: what is, and is not, a goodbye among the bytes of a stream, for a transport that

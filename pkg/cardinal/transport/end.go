@@ -22,6 +22,7 @@ import (
 //	cause (session.go)   goodbye reason        status               end
 //	errSuperseded        REPLACED              aborted              EndSuperseded
 //	errFlooded           FLOODED               resource exhausted   EndFailed
+//	errOversized         FLOODED               resource exhausted   EndFailed
 //	errLagged            LAGGED                unavailable          EndUnavailable
 //	errStalled           STALLED               unavailable          EndUnavailable
 //	errClosing           STOPPING              unavailable          EndUnavailable

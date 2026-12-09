@@ -48,7 +48,10 @@ namespace WorldEngine.Cardinal
         /// <summary>A newer session of the same identity replaced this one.</summary>
         Replaced = 1,
 
-        /// <summary>More of the client's commands waited for a tick than the shard holds for one session.</summary>
+        /// <summary>
+        /// The client sent more than the shard takes: more of its commands waited for a tick than
+        /// the shard holds for one session, or a message was larger than the shard reads.
+        /// </summary>
         Flooded = 2,
 
         /// <summary>The client did not read the stream fast enough.</summary>

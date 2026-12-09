@@ -96,8 +96,9 @@ const (
 	// commands and does not open a new stream by itself: two instances that both did would replace
 	// each other for ever.
 	GoodbyeReason_GOODBYE_REASON_REPLACED GoodbyeReason = 1
-	// More of the client's commands waited for a tick than the shard holds for one session. The
-	// client does not open a new stream by itself: it would do the same again.
+	// The client sent more than the shard takes: more of its commands waited for a tick than the
+	// shard holds for one session, or a message was larger than the shard reads. The client does
+	// not open a new stream by itself: it would do the same again.
 	GoodbyeReason_GOODBYE_REASON_FLOODED GoodbyeReason = 2
 	// The client did not read the stream fast enough. It may open a new stream at once.
 	GoodbyeReason_GOODBYE_REASON_LAGGED GoodbyeReason = 3
