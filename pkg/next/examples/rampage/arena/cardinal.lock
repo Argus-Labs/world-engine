@@ -1,6 +1,10 @@
 # cardinal.lock pins this shard's wire schema: the type ID of every registered type and the
 # number of every field. Neither is ever reused. `world gen` writes this file: commit it and
 # review its diffs, but do not edit it by hand.
+#
+# The revision lines at the end are its history, one for each run of `world gen` that changed it:
+# an ID chained over the revision before, the protocol epoch and the schema hash. Never merge two
+# locks: on a conflict here, take the lock of the branch you merge into and run `world gen` again.
 version 1
 epoch 1
 
@@ -14,12 +18,12 @@ singleton arena.Director = 1001 {
   Lo uint64 = 2
 }
 
-component arena.Heading = 1002 {
+public component arena.Heading = 1002 {
   X float = 1
   Y float = 2
 }
 
-component arena.Hero = 1003 {
+owner component arena.Hero = 1003 {
   Seat uint32 = 1
   CastReadyAt uint64 = 2
   SwingReadyAt uint64 = 3
@@ -68,7 +72,7 @@ command arena.Swing = 1010 {
 command arena.Trip = 1011 {
 }
 
-singleton arena.Wave = 1012 {
+public singleton arena.Wave = 1012 {
   Run uint32 = 1
   StartedAt uint64 = 2
   Seated bool = 3
@@ -86,3 +90,5 @@ event arena.Welcome = 1013 {
 }
 
 retired 999 arena.TypeIDsStartAt1000
+
+revision cad0222b9ae2414249303ff226e05d7060554c4d89d921ebd4b6d57ee9bc1277 epoch 1 schema fa3d7506315a6febfc79c6dc10f0f118923a2ea4dad2432b599ff29c01486dc8

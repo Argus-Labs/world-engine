@@ -7,16 +7,13 @@ syntax = "proto3";
 
 package arena;
 
+// Private components and singletons, and the structs only they hold, are left out: no client
+// receives them.
+
 // The command arena.Cast, type ID 1000.
 message Cast {
   uint32 Slot = 1;
   fixed64 Target = 2;
-}
-
-// The singleton arena.Director, type ID 1001.
-message Director {
-  uint64 Hi = 1;
-  uint64 Lo = 2;
 }
 
 // The component arena.Heading, type ID 1002.
@@ -40,30 +37,10 @@ message HeroRevived {
   sint64 HP = 2;
 }
 
-// The component arena.Intent, type ID 1005.
-message Intent {
-  double X = 1;
-  double Y = 2;
-  bool Away = 3;
-}
-
-// The component arena.Mob, type ID 1006.
-message Mob {
-  fixed64 Target = 1;
-  double Speed = 2;
-  double Reach = 3;
-}
-
 // The command arena.Move, type ID 1007.
 message Move {
   double X = 1;
   double Y = 2;
-}
-
-// The singleton arena.Roster, type ID 1008.
-message Roster {
-  repeated string Present = 1;
-  uint32 Runs = 2;
 }
 
 // The event arena.RunOver, type ID 1009.
