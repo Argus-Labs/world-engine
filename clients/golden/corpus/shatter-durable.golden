@@ -4,9 +4,9 @@ schema shatter
 
 # The game declared CastShatter durable and Attack not. No message says so: a client learns
 # it only from where the reply arrives.
-connect 0a2608011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa2200
+connect 0a2608011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f22200
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-recv 0a3308011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182920013014420773706163652d41
+recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d41
 want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
 recv 121c080512180804120201021a020101220608c80110c801220408641064
 want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["add combat.Health 4294967297","add combat.Health 8589934593","status live","baseline"],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
@@ -103,9 +103,9 @@ recv 1a130816120f08051201021a010122050890031052
 want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["10"],"trace":["update combat.ShatterMark 8589934593","frame 22 skipped 0"],"state":{"ready":true,"tick":"22","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"74"},"8589934593":{"Percent":200,"ExpiresAt":"82"}}},"singletons":{}}}
 close
 want {"status":"disconnected","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["10"],"trace":["status disconnected"],"state":{"ready":true,"tick":"22","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"74"},"8589934593":{"Percent":200,"ExpiresAt":"82"}}},"singletons":{}}}
-connect 0a2f08011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa1829220773706163652d41
+connect 0a2f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d41
 want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["10"],"trace":["status connecting"],"state":{"ready":true,"tick":"22","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"74"},"8589934593":{"Percent":200,"ExpiresAt":"82"}}},"singletons":{}}}
-recv 0a3308011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182920013014420773706163652d41
+recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d41
 send 120f080a10021a09090100000002000000
 want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["10"],"trace":["resend 10","status syncing"],"state":{"ready":true,"tick":"22","tables":{"combat.Health":{"4294967297":{"Current":85,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"74"},"8589934593":{"Percent":200,"ExpiresAt":"82"}}},"singletons":{}}}
 recv 1236081e12180804120201021a020101220608aa0110c80122040864106412180805120201021a0201012205089003104a22050890031052

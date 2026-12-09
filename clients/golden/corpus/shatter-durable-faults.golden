@@ -5,9 +5,9 @@ schema shatter
 # A reply batch with no baseline at all. A command may be sent as soon as the shard said
 # hello, and its reply may not come before the state it is of: the batch breaks the protocol,
 # as a tick frame does there, and the command fails. Nothing is applied after a fault.
-connect 0a2608011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa2200
+connect 0a2608011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f22200
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-recv 0a3308011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182920013014420773706163652d41
+recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d41
 want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
 command 120f080110021a09090100000001000000
 want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
@@ -19,9 +19,9 @@ want {"status":"faulted","pending":[]}
 # A reply batch while the baseline is still arriving.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-connect 0a2608011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa2200
+connect 0a2608011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f22200
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-recv 0a3308011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182920013014420773706163652d41
+recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d41
 want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
 command 120f080110021a09090100000001000000
 want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
@@ -34,9 +34,9 @@ want {"status":"faulted","pending":[]}
 # complete again until the baseline's last part, and a batch may not come before that.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-connect 0a2608011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa2200
+connect 0a2608011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f22200
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-recv 0a3308011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182920013014420773706163652d41
+recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d41
 want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
 recv 12120805120e08041201011a0101220408021002
 want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["add combat.Health 4294967297","status live","baseline"],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":1,"Max":1}}},"singletons":{}}}
@@ -54,9 +54,9 @@ want {"status":"faulted","pending":[]}
 # the command's number.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-connect 0a2608011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa2200
+connect 0a2608011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f22200
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-recv 0a3308011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182920013014420773706163652d41
+recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d41
 want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
 recv 12120805120e08041201011a0101220408021002
 want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["add combat.Health 4294967297","status live","baseline"],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":1,"Max":1}}},"singletons":{}}}
@@ -64,7 +64,7 @@ command 120f080110021a09090100000001000000
 want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":[],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":1,"Max":1}}},"singletons":{}}}
 close
 want {"status":"disconnected","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":["status disconnected"],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":1,"Max":1}}},"singletons":{}}}
-connect 0a2f08011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa1829220773706163652d41
+connect 0a2f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d41
 want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":["status connecting"],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":1,"Max":1}}},"singletons":{}}}
 recv 22080a06080110012006
 want {"status":"faulted","pending":[]}
@@ -73,15 +73,15 @@ want {"status":"faulted","pending":[]}
 # hello, and before the baseline.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-connect 0a2608011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa2200
+connect 0a2608011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f22200
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
 recv 2200
 want {"status":"faulted","pending":[]}
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-connect 0a2608011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa2200
+connect 0a2608011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f22200
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-recv 0a3308011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182920013014420773706163652d41
+recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d41
 want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
 recv 2200
 want {"status":"faulted","pending":[]}
@@ -90,9 +90,9 @@ want {"status":"faulted","pending":[]}
 # short.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-connect 0a2608011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa2200
+connect 0a2608011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f22200
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-recv 0a3308011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182920013014420773706163652d41
+recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d41
 want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
 recv 12120805120e08041201011a0101220408021002
 want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["add combat.Health 4294967297","status live","baseline"],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":1,"Max":1}}},"singletons":{}}}
@@ -104,9 +104,9 @@ want {"status":"faulted","pending":[]}
 # A reply batch that ends three bytes early.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-connect 0a2608011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa2200
+connect 0a2608011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f22200
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
-recv 0a3308011220e727de81901452d4693d53a096053372e919e9c2d1972a8845237707a9d875fa182920013014420773706163652d41
+recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d41
 want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
 recv 12120805120e08041201011a0101220408021002
 want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["add combat.Health 4294967297","status live","baseline"],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":1,"Max":1}}},"singletons":{}}}
