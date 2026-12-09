@@ -1,21 +1,25 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect"
 	"github.com/goccy/go-json"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
@@ -26,7 +30,7 @@ func TestAuthenticatorArgusAcceptsGamePlayerToken(t *testing.T) {
 	require.NoError(t, err)
 
 	server := newAuthTestServer(t, publicKey)
-	authenticator, err := NewArgusAuthenticator(server.URL, "argus/rampage")
+	authenticator, err := NewArgusAuthenticator(server.URL, "argus/rampage", zerolog.Nop())
 	require.NoError(t, err)
 	t.Cleanup(authenticator.Close)
 
@@ -48,7 +52,7 @@ func TestAuthenticatorArgusRejectsInvalidGameClaims(t *testing.T) {
 	require.NoError(t, err)
 
 	server := newAuthTestServer(t, publicKey)
-	authenticator, err := NewArgusAuthenticator(server.URL, "argus/rampage")
+	authenticator, err := NewArgusAuthenticator(server.URL, "argus/rampage", zerolog.Nop())
 	require.NoError(t, err)
 	t.Cleanup(authenticator.Close)
 
@@ -107,7 +111,7 @@ func TestAuthenticatorArgusRejectsInvalidGameClaims(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			token := signGameToken(t, test.key, test.claims)
 			_, authErr := authenticator.Authenticate(context.Background(), requestWithBearer(t, token))
-			requireUnauthenticated(t, authErr)
+			requireInvalidToken(t, authErr)
 		})
 	}
 
@@ -117,7 +121,7 @@ func TestAuthenticatorArgusRejectsInvalidGameClaims(t *testing.T) {
 		signed, signErr := token.SignedString([]byte("test-secret"))
 		require.NoError(t, signErr)
 		_, authErr := authenticator.Authenticate(context.Background(), requestWithBearer(t, signed))
-		requireUnauthenticated(t, authErr)
+		requireInvalidToken(t, authErr)
 	})
 }
 
@@ -136,7 +140,7 @@ func TestAuthenticatorArgusRejectsNonEdDSAKeyFromJWKS(t *testing.T) {
 		"n":   base64.RawURLEncoding.EncodeToString(rsaKey.N.Bytes()),
 		"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(rsaKey.E)).Bytes()),
 	})
-	authenticator, err := NewArgusAuthenticator(server.URL, "argus/rampage")
+	authenticator, err := NewArgusAuthenticator(server.URL, "argus/rampage", zerolog.Nop())
 	require.NoError(t, err)
 	t.Cleanup(authenticator.Close)
 
@@ -159,7 +163,7 @@ func TestNewArgusAuthenticatorRejectsInvalidGameID(t *testing.T) {
 	server := newAuthTestServer(t, publicKey)
 
 	for _, gameID := range []string{"", "rampage", "/rampage", "argus/", "argus/games/rampage", "argus/ram page"} {
-		_, err := NewArgusAuthenticator(server.URL, gameID)
+		_, err := NewArgusAuthenticator(server.URL, gameID, zerolog.Nop())
 		require.ErrorContains(t, err, "must have the form <owner>/<name>", "game ID %q", gameID)
 	}
 }
@@ -178,7 +182,7 @@ func TestArgusAuthenticatorAcceptsNewKeyAfterRotation(t *testing.T) {
 	keyB := ed25519JWK("key-b", pubB)
 
 	server := newMutableJWKSServer(t, keyA)
-	authenticator, err := NewArgusAuthenticator(server.URL, "argus/rampage")
+	authenticator, err := NewArgusAuthenticator(server.URL, "argus/rampage", zerolog.Nop())
 	require.NoError(t, err)
 	t.Cleanup(authenticator.Close)
 
@@ -211,7 +215,7 @@ func TestArgusAuthenticatorRejectsRetiredKeyAfterRotation(t *testing.T) {
 	keyB := ed25519JWK("key-b", pubB)
 
 	server := newMutableJWKSServer(t, keyA)
-	authenticator, err := newArgusAuthenticator(server.URL, "argus/rampage", refreshOptions{
+	authenticator, err := newArgusAuthenticator(server.URL, "argus/rampage", zerolog.Nop(), refreshOptions{
 		refreshUnknownKIDEvery: 10 * time.Millisecond,
 	})
 	require.NoError(t, err)
@@ -253,7 +257,7 @@ func TestArgusAuthenticatorPeriodicRefreshRetiresKeys(t *testing.T) {
 	keyB := ed25519JWK("key-b", pubB)
 
 	server := newMutableJWKSServer(t, keyA)
-	authenticator, err := newArgusAuthenticator(server.URL, "argus/rampage", refreshOptions{
+	authenticator, err := newArgusAuthenticator(server.URL, "argus/rampage", zerolog.Nop(), refreshOptions{
 		refreshInterval:        50 * time.Millisecond,
 		refreshUnknownKIDEvery: 10 * time.Millisecond,
 	})
@@ -276,6 +280,164 @@ func TestArgusAuthenticatorPeriodicRefreshRetiresKeys(t *testing.T) {
 	requireUnauthenticated(t, err)
 }
 
+// The caller learns only that its token is invalid; the shard's log says why.
+func TestArgusAuthenticatorLogsWhyItRefusedAToken(t *testing.T) {
+	t.Parallel()
+
+	publicKey, privateKey, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	server := newAuthTestServer(t, publicKey)
+
+	var logged bytes.Buffer
+
+	authenticator, err := NewArgusAuthenticator(server.URL, "argus/rampage", zerolog.New(&logged))
+	require.NoError(t, err)
+	t.Cleanup(authenticator.Close)
+
+	claims := gameClaims("player-123")
+	claims.Audience = jwt.ClaimStrings{"argus/other"}
+	_, err = authenticator.Authenticate(t.Context(), requestWithBearer(t, signGameToken(t, privateKey, claims)))
+	requireInvalidToken(t, err)
+	require.Contains(t, logged.String(), "token has invalid audience")
+}
+
+// A token whose key ID the JWKS does not publish spends an on-demand refresh. Under keyfunc's
+// default of one such refresh every five minutes, that made the shard refuse, as unauthenticated,
+// the next valid token signed by a key Argus Auth had published since, and a client that is
+// refused so does not come back.
+func TestArgusAuthenticatorUnknownKeyDoesNotLockOutRotatedKey(t *testing.T) {
+	t.Parallel()
+
+	pubA, _, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	pubB, privB, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	_, junk, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+
+	keyA, keyB := ed25519JWK("key-a", pubA), ed25519JWK("key-b", pubB)
+	server := newMutableJWKSServer(t, keyA)
+	authenticator := startArgus(t, server.URL)
+
+	// The refresh this token sets off finds no such key, so it is refused for good.
+	_, err = authenticator.Authenticate(t.Context(),
+		requestWithBearer(t, signGameTokenWithKID(t, junk, "junk-kid", gameClaims("mallory"))))
+	requireUnauthenticated(t, err)
+
+	server.setKeys(keyA, keyB)
+	requireEventuallyAccepted(t, authenticator, signGameTokenWithKID(t, privB, "key-b", gameClaims("player-b")),
+		"player-b", keyWait+time.Second)
+}
+
+// However fast one caller sends tokens with unknown key IDs, the shard fetches the JWKS at most
+// once per unknownKIDRefreshEvery, and the first fetch after a rotation teaches it the new key for
+// everybody: a valid token is accepted soon after, and is never refused as unauthenticated.
+func TestArgusAuthenticatorUnknownKeyFloodCannotStarveRotation(t *testing.T) {
+	t.Parallel()
+
+	pubA, _, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	pubB, privB, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	_, junk, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+
+	keyA, keyB := ed25519JWK("key-a", pubA), ed25519JWK("key-b", pubB)
+	server := newMutableJWKSServer(t, keyA)
+	authenticator := startArgus(t, server.URL)
+	before := server.fetches.Load()
+
+	const floodFor, flooders = 4 * time.Second, 4
+
+	junkTokens := make([]string, flooders)
+	for f := range junkTokens {
+		junkTokens[f] = signGameTokenWithKID(t, junk, fmt.Sprintf("junk-%d", f), gameClaims("mallory"))
+	}
+
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		odd  []error
+		sent int
+	)
+
+	start := time.Now()
+	flood, stop := context.WithTimeout(t.Context(), floodFor)
+
+	defer stop()
+
+	for _, token := range junkTokens {
+		wg.Go(func() {
+			for flood.Err() == nil {
+				_, authErr := authenticator.Authenticate(t.Context(), requestWithBearer(t, token))
+				code := connect.CodeOf(authErr)
+
+				mu.Lock()
+
+				sent++
+
+				if code != connect.CodeUnauthenticated && code != connect.CodeUnavailable {
+					odd = append(odd, authErr)
+				}
+				mu.Unlock()
+				time.Sleep(time.Millisecond)
+			}
+		})
+	}
+
+	t.Cleanup(wg.Wait)
+
+	// Rotate while the flood takes every fetch it can get.
+	time.Sleep(floodFor / 4)
+	server.setKeys(keyA, keyB)
+	requireEventuallyAccepted(t, authenticator, signGameTokenWithKID(t, privB, "key-b", gameClaims("player-b")),
+		"player-b", 2*unknownKIDRefreshEvery+keyWait+time.Second)
+
+	wg.Wait()
+
+	elapsed := time.Since(start)
+
+	require.Empty(t, odd, "a token with an unknown key ID is refused or put off, nothing else")
+
+	// The first fetch is at once, and each later one an interval after the one before.
+	limit := 1 + int64(elapsed/unknownKIDRefreshEvery)
+	fetched := server.fetches.Load() - before
+	t.Logf("%d tokens with unknown key IDs made %d JWKS fetches in %v", sent, fetched, elapsed.Round(time.Millisecond))
+	require.LessOrEqual(t, fetched, limit, "JWKS fetches set off by %d tokens", sent)
+}
+
+// When the JWKS cannot be fetched, a token signed by a key the shard has not seen is neither
+// accepted nor refused: the shard is unavailable, and the client comes back. Tokens signed by
+// keys it holds are still accepted.
+func TestArgusAuthenticatorUnreachableJWKSIsUnavailable(t *testing.T) {
+	t.Parallel()
+
+	pubA, privA, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	pubB, privB, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+
+	keyA, keyB := ed25519JWK("key-a", pubA), ed25519JWK("key-b", pubB)
+	server := newMutableJWKSServer(t, keyA)
+	authenticator := startArgus(t, server.URL)
+
+	server.setKeys(keyA, keyB)
+	server.down.Store(true)
+
+	tokB := signGameTokenWithKID(t, privB, "key-b", gameClaims("player-b"))
+	_, err = authenticator.Authenticate(t.Context(), requestWithBearer(t, tokB))
+	require.Error(t, err)
+	require.Equal(t, connect.CodeUnavailable, connect.CodeOf(err), "error: %v", err)
+
+	player, err := authenticator.Authenticate(t.Context(),
+		requestWithBearer(t, signGameTokenWithKID(t, privA, "key-a", gameClaims("player-a"))))
+	require.NoError(t, err)
+	require.Equal(t, cardinal.PlayerIdentity("player-a"), player)
+
+	server.down.Store(false)
+	requireEventuallyAccepted(t, authenticator, tokB, "player-b", keyWait+time.Second)
+}
+
 // TestNewArgusAuthenticatorFailsFastWhenJWKSUnreachable ensures the refresh-capable constructor
 // still fails at startup when the JWKS cannot be fetched, instead of silently starting with an
 // empty key set (keyfunc.NewDefault does not return this error by default).
@@ -286,7 +448,7 @@ func TestNewArgusAuthenticatorFailsFastWhenJWKSUnreachable(t *testing.T) {
 		}))
 		t.Cleanup(server.Close)
 
-		_, err := NewArgusAuthenticator(server.URL, "argus/rampage")
+		_, err := NewArgusAuthenticator(server.URL, "argus/rampage", zerolog.Nop())
 		require.Error(t, err)
 		require.ErrorContains(t, err, "failed to create keyfunc")
 	})
@@ -297,7 +459,7 @@ func TestNewArgusAuthenticatorFailsFastWhenJWKSUnreachable(t *testing.T) {
 		}))
 		server.Close() // Stop the server so the JWKS fetch is unreachable.
 
-		_, err := NewArgusAuthenticator(server.URL, "argus/rampage")
+		_, err := NewArgusAuthenticator(server.URL, "argus/rampage", zerolog.Nop())
 		require.Error(t, err)
 		require.ErrorContains(t, err, "failed to create keyfunc")
 	})
@@ -319,6 +481,50 @@ func requireUnauthenticated(t *testing.T, err error) {
 	t.Helper()
 	require.Error(t, err)
 	require.Equal(t, connect.CodeUnauthenticated, connect.CodeOf(err), "error: %v", err)
+}
+
+// startArgus starts an authenticator with the production refresh settings against the JWKS at
+// url, for the game "argus/rampage".
+func startArgus(t *testing.T, url string) *ArgusAuthenticator {
+	t.Helper()
+
+	authenticator, err := NewArgusAuthenticator(url, "argus/rampage", zerolog.Nop())
+	require.NoError(t, err)
+	t.Cleanup(authenticator.Close)
+
+	return authenticator
+}
+
+// requireInvalidToken requires the refusal of a bearer token, which tells the caller nothing more.
+func requireInvalidToken(t *testing.T, err error) {
+	t.Helper()
+	requireUnauthenticated(t, err)
+
+	var connectErr *connect.Error
+	require.ErrorAs(t, err, &connectErr)
+	require.Equal(t, "invalid token", connectErr.Message())
+}
+
+// requireEventuallyAccepted authenticates token the way a client that is told the shard is
+// unavailable comes back, until it is accepted as subject. No answer may be another refusal.
+func requireEventuallyAccepted(t *testing.T, a Authenticator, token, subject string, within time.Duration) {
+	t.Helper()
+
+	start := time.Now()
+
+	for attempt := 1; ; attempt++ {
+		player, err := a.Authenticate(t.Context(), requestWithBearer(t, token))
+		if err == nil {
+			require.Equal(t, cardinal.PlayerIdentity(subject), player)
+			t.Logf("accepted on attempt %d after %v", attempt, time.Since(start).Round(time.Millisecond))
+
+			return
+		}
+
+		require.Equal(t, connect.CodeUnavailable, connect.CodeOf(err), "attempt %d: %v", attempt, err)
+		require.Less(t, time.Since(start), within, "attempt %d: still unavailable: %v", attempt, err)
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // newAuthTestServer serves a JWKS with publicKey as "test-key", followed by extraKeys.
@@ -398,6 +604,10 @@ func ed25519JWK(kid string, publicKey ed25519.PublicKey) map[string]string {
 type mutableJWKSServer struct {
 	*httptest.Server
 
+	// fetches counts the requests for the JWKS; while down is set, they fail.
+	fetches atomic.Int64
+	down    atomic.Bool
+
 	mu   sync.Mutex
 	keys []map[string]string
 }
@@ -407,6 +617,13 @@ func newMutableJWKSServer(t *testing.T, keys ...map[string]string) *mutableJWKSS
 
 	server := &mutableJWKSServer{keys: keys}
 	server.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		server.fetches.Add(1)
+
+		if server.down.Load() {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+
 		server.mu.Lock()
 		snapshot := append([]map[string]string(nil), server.keys...)
 		server.mu.Unlock()
