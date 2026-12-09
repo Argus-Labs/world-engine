@@ -148,8 +148,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     /// </summary>
     [pbr::OriginalName("GOODBYE_REASON_REPLACED")] Replaced = 1,
     /// <summary>
-    /// More of the client's commands waited for a tick than the shard holds for one session. The
-    /// client does not open a new stream by itself: it would do the same again.
+    /// The client sent more than the shard takes: more of its commands waited for a tick than the
+    /// shard holds for one session, or a message was larger than the shard reads. The client does
+    /// not open a new stream by itself: it would do the same again.
     /// </summary>
     [pbr::OriginalName("GOODBYE_REASON_FLOODED")] Flooded = 2,
     /// <summary>

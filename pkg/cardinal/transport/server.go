@@ -479,7 +479,8 @@ func (s *Server) Handler() (string, http.Handler) {
 		cardinalv2connect.SessionServiceSendProcedure, s.send, opts...,
 	))
 
-	return "/" + cardinalv2connect.SessionServiceName + "/", s.identified(withStreamWriteDeadline(mux))
+	return "/" + cardinalv2connect.SessionServiceName + "/",
+		s.identified(withStreamWriteDeadline(countReceived(mux)))
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -512,8 +513,13 @@ func (s *Server) open(ctx context.Context, stream *connect.BidiStream[cardinalv2
 	// The stream's commands are read beside its writer.
 	var reading chan struct{}
 
+	body := receivedFromContext(ctx)
+
 	err = s.serve(ctx, hello, stream.Send, func(sess *session) <-chan struct{} {
 		reading = make(chan struct{})
+
+		// From the session's end on, what the client sends is read and dropped, up to a bound.
+		context.AfterFunc(sess.ctx, func() { body.stopAfter(s.dropBytes()) })
 
 		s.handlers.Go(func() {
 			defer close(reading)
@@ -542,10 +548,10 @@ func (s *Server) open(ctx context.Context, stream *connect.BidiStream[cardinalv2
 // It reads on when the session has ended: the shard may be waiting for the client to close its
 // half (see farewell), and what the client sends until it has read the goodbye must find a
 // stream that is open. What arrives then is dropped. It was sent to a session that is over: it
-// is not counted against the session, never reaches the tick loop, and is not answered.
+// is not counted against the session, never reaches the tick loop, and is not answered. Its
+// bytes count, whatever they are: from the session's end on the request is read no further than
+// Server.dropBytes (see open).
 func (s *Server) read(sess *session, stream *connect.BidiStream[cardinalv2.ClientMessage, Message]) {
-	dropped := 0
-
 	for {
 		msg, err := stream.Receive()
 		if err != nil {
@@ -553,9 +559,14 @@ func (s *Server) read(sess *session, stream *connect.BidiStream[cardinalv2.Clien
 			case errors.Is(err, io.EOF):
 				// A client that only closes its sending half keeps its session: it reads on.
 				sess.clientHalf.Store(halfClosed)
+			case errors.Is(err, errOverrun):
+				sess.clientHalf.Store(halfOverrun)
 			case connect.CodeOf(err) == connect.CodeResourceExhausted:
-				sess.clientHalf.Store(halfBroken)
+				// A message over Options.MaxMessageBytes, which Connect has read off the stream
+				// and dropped: the stream is whole, and its session over.
 				sess.end(errOversized)
+
+				continue
 			default:
 				sess.clientHalf.Store(halfBroken)
 				sess.end(errClientGone)
@@ -564,20 +575,10 @@ func (s *Server) read(sess *session, stream *connect.BidiStream[cardinalv2.Clien
 			return
 		}
 
-		// A message that is no command is a second hello, or a kind this build does not know.
-		cmd := msg.GetCommand()
-		if cmd != nil && s.arrive(sess, cmd) {
-			continue
-		}
-
-		if sess.ctx.Err() == nil {
-			continue
-		}
-
-		if dropped += len(cmd.GetPayload()) + droppedCharge; dropped > goodbyeDropBytes {
-			sess.clientHalf.Store(halfOverrun)
-
-			return
+		// A message that is no command is a second hello, or a kind this build does not know: it
+		// is dropped, as is a command that arrives after the session's end.
+		if cmd := msg.GetCommand(); cmd != nil {
+			s.arrive(sess, cmd)
 		}
 	}
 }

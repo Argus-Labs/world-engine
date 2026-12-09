@@ -337,7 +337,7 @@ never comes, and keeps the shard refusing it.
 | a `ServerHello` whose `status` is not `OK` | The shard refused the handshake. `UPDATE_REQUIRED`: the client cannot be served, being of another protocol epoch, without a `schema_hash`, or of a lock that is neither the shard's nor an ancestor of it (step 2 above). | Not until the client has changed: it is refused again as it is. Its waiting commands fail. |
 | "unauthenticated" | The shard cannot name the caller: it sent no credentials, or ones the shard does not take. | Not with the same credentials. The client keeps its state and its waiting commands for the stream it opens with new ones. |
 | "invalid argument" | The stream did not begin with a `ClientHello`, or the request is not a valid one. | No: the same request is refused again. |
-| "resource exhausted" | More of the client's commands waited for a tick than the shard holds for one session. | Not by itself: the client would do it again. |
+| "resource exhausted" | The client sent more than the shard takes: more of its commands waited for a tick than the shard holds for one session, or a message was larger than the shard reads (a megabyte by default). | Not by itself: the client would do it again. |
 | "permission denied", "failed precondition", "not found", "unimplemented" | What answers at the address will not serve this caller a session: another service, a shard that does not speak this protocol, an authenticator that knows the caller and does not let it in. | No. |
 | "aborted" | A newer session of the same identity replaced this one. | Not by itself, only when the user asks (see [Reconnecting](#reconnecting)). Its waiting commands fail. |
 | "unavailable" | The client fell too far behind, the shard's journal did, or the shard is stopping. | At once. |
@@ -345,8 +345,8 @@ never comes, and keeps the shard refusing it.
 
 - **A refusal is final for the call, not for the player.** A game shows it, or acts on it: it
   asks for a new token after "unauthenticated", and for an update after `UPDATE_REQUIRED`.
-- **The shard refuses a caller at the start of its stream** in the first three ways, and gives
-  it no session. It writes the refusal when the client's request has arrived:
+- **The shard refuses a caller at the start of its stream** in the first three ways, or with
+  "resource exhausted" for a hello larger than it reads, and gives it no session. It writes the refusal when the client's request has arrived:
   the whole request of an RPC that takes one message, and the `ClientHello` of a stream that the
   client goes on sending on. A client therefore sends nothing but its hello before the
   `ServerHello` (the stream's table above), and what it gets back is the refusal, not the end of
@@ -370,7 +370,7 @@ message of the stream:
 | Why the shard ends the session | `Goodbye.reason` | The status after it | A new stream | Its waiting commands |
 |---|---|---|---|---|
 | A newer session of the same identity replaced it. | `REPLACED` | "aborted" | Not by itself, only when the user asks. | Fail. |
-| More of its commands waited for a tick than the shard holds for one session. | `FLOODED` | "resource exhausted" | Not by itself. | Wait for the stream the application opens. |
+| More of its commands waited for a tick than the shard holds for one session, or it sent a message larger than the shard reads. | `FLOODED` | "resource exhausted" | Not by itself. | Wait for the stream the application opens. |
 | The client did not read the stream fast enough. | `LAGGED` | "unavailable" | At once. | Wait for the next stream. |
 | The shard's journal fell behind, and the replies to the session's durable commands that waited for it could not be kept. | `STALLED` | "unavailable" | At once. | Wait for the next stream. |
 | The shard is stopping. | `STOPPING` | "unavailable" | At once. | Wait for the next stream. |
@@ -399,8 +399,9 @@ message of the stream:
 - **A stream that is not waited for** is ended at once after its goodbye, with the status: one
   the shard has no room to wait for (it waits for a bounded number of streams in all, and for
   one per identity: a stream of an identity that comes to wait ends the one it had waiting); one
-  whose client sends more after the goodbye than the shard reads and drops (a megabyte, the
-  window an HTTP/2 stream starts with); and the streams that still wait when a stopping shard
+  whose client sends more from the session's end on than the shard reads and drops (a megabyte,
+  the window an HTTP/2 stream starts with, after the rest of a message the client may be in the
+  middle of, counted as the bytes arrive); and the streams that still wait when a stopping shard
   runs out of time. Such a client may still read the goodbye first, but nothing promises it.
 - **`SessionService.Subscribe`** carries no client half to wait for: the shard says goodbye and
   ends the stream at once. The goodbye is still the verdict for the client, and a `Send` that

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
 	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
 )
 
 // -------------------------------------------------------------------------------------------------
@@ -60,8 +63,8 @@ import (
 // What a client can make the shard hold by not answering: one stream per identity, since an
 // identity whose stream comes to wait releases the one it had waiting, and
 // Options.GoodbyeWaiters streams in all, each for at most Options.GoodbyeWait and up to
-// goodbyeDropBytes of what it sends meanwhile. A stream that finds no room is ended at once,
-// after its goodbye.
+// Server.dropBytes of what it sends from its session's end on, counted as it arrives. A stream
+// that finds no room is ended at once, after its goodbye.
 
 // Defaults for the zero Options.
 const (
@@ -73,13 +76,76 @@ const (
 	DefaultGoodbyeWaiters = 1024
 )
 
-// goodbyeDropBytes is how much is read and dropped of a stream that waits for its client's half
-// to close. It is the flow-control window an HTTP/2 stream starts with here: more than a client
-// that stops when it reads the goodbye can have on its way.
+// goodbyeDropBytes is the flow-control window an HTTP/2 stream starts with here: more than a
+// client that stops when it reads the goodbye can have on its way. See Server.dropBytes.
 const goodbyeDropBytes = refusedRequestBytes
 
-// droppedCharge is what a dropped message counts against goodbyeDropBytes besides its payload.
-const droppedCharge = 16
+// errOverrun fails the reads of a stream whose client sent more, from its session's end on, than
+// the shard reads and drops.
+var errOverrun = errors.New("the client sent more after its session ended than the shard reads")
+
+// dropBytes is how much is read and dropped of an Open stream from its session's end on, while
+// the shard says goodbye and waits for the client's half to close: a window's worth, after the
+// rest of the message the client may be in the middle of, which can be as large as
+// Options.MaxMessageBytes. It is counted in the bytes the client sent, as they arrived: what a
+// message decodes to says little of that, since a field that comes again replaces what came
+// before.
+func (s *Server) dropBytes() int64 {
+	return goodbyeDropBytes + int64(s.opts.MaxMessageBytes)
+}
+
+// received counts what is read of an Open stream's request: the bytes its client sent, as they
+// arrived. Once a limit is set, it reads no further than that and then fails with errOverrun.
+type received struct {
+	body  io.ReadCloser
+	read  atomic.Int64
+	limit atomic.Int64 // Zero while there is none.
+}
+
+type receivedKey struct{}
+
+// countReceived counts the request of every Open stream (see received), for its handler to bound.
+func countReceived(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == cardinalv2connect.SessionServiceOpenProcedure {
+			body := &received{body: r.Body}
+			r = r.WithContext(context.WithValue(r.Context(), receivedKey{}, body))
+			r.Body = body
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func receivedFromContext(ctx context.Context) *received {
+	body, _ := ctx.Value(receivedKey{}).(*received)
+	return body
+}
+
+// stopAfter lets n more bytes be read, from now on. Only the first call sets the limit.
+func (r *received) stopAfter(n int64) {
+	r.limit.CompareAndSwap(0, r.read.Load()+n)
+}
+
+func (r *received) Read(p []byte) (int, error) {
+	if limit := r.limit.Load(); limit > 0 {
+		left := limit - r.read.Load()
+		if left <= 0 {
+			return 0, errOverrun
+		}
+
+		p = p[:min(int64(len(p)), left)]
+	}
+
+	n, err := r.body.Read(p)
+	r.read.Add(int64(n))
+
+	return n, err
+}
+
+func (r *received) Close() error {
+	return r.body.Close()
+}
 
 // How the client's half of a session's stream ended: session.clientHalf, whose zero value is a
 // half that is still open.
@@ -203,7 +269,7 @@ func goodbyeFor(cause error) (cardinalv2.GoodbyeReason, bool) {
 	switch {
 	case errors.Is(cause, errSuperseded):
 		return cardinalv2.GoodbyeReason_GOODBYE_REASON_REPLACED, true
-	case errors.Is(cause, errFlooded):
+	case errors.Is(cause, errFlooded), errors.Is(cause, errOversized):
 		return cardinalv2.GoodbyeReason_GOODBYE_REASON_FLOODED, true
 	case errors.Is(cause, errLagged):
 		return cardinalv2.GoodbyeReason_GOODBYE_REASON_LAGGED, true

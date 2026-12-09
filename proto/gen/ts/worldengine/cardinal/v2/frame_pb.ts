@@ -708,8 +708,9 @@ export enum GoodbyeReason {
   REPLACED = 1,
 
   /**
-   * More of the client's commands waited for a tick than the shard holds for one session. The
-   * client does not open a new stream by itself: it would do the same again.
+   * The client sent more than the shard takes: more of its commands waited for a tick than the
+   * shard holds for one session, or a message was larger than the shard reads. The client does
+   * not open a new stream by itself: it would do the same again.
    *
    * @generated from enum value: GOODBYE_REASON_FLOODED = 2;
    */

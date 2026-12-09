@@ -26,7 +26,7 @@ var (
 	// still waiting. Clients see it as CodeResourceExhausted.
 	errFlooded = errors.New("session flooded: too many commands are waiting for a tick")
 	// errOversized ends a session whose client sent a message larger than
-	// Options.MaxMessageBytes. Clients see it as CodeResourceExhausted.
+	// Options.MaxMessageBytes. Clients are told FLOODED, and see it as CodeResourceExhausted.
 	errOversized = errors.New("session ended: the client sent a message larger than the shard takes")
 	// errStalled ends a session whose replies to durable commands were held for ticks the journal
 	// had not made durable until Options.HeldBytes of them waited. Clients see it as

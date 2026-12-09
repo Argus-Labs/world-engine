@@ -14,7 +14,7 @@
 // by itself for that reason alone: two instances that both did would replace each other for ever.
 // A message larger than the shard takes (1 MiB unless the shard is configured otherwise, measured
 // encoded and again once inflated) is refused with "resource exhausted"; on an Open stream that
-// also ends the session.
+// also ends the session, after a Goodbye that says FLOODED.
 //
 // Compatibility: this file is append-only, like frame.proto.
 
