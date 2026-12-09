@@ -34,7 +34,7 @@ singleton physics2d.ActiveContacts = 1 {
 }
 
 struct physics2d.ColliderShape {
-  ShapeType uint32 = 1
+  ShapeType uint8 = 1
   LocalOffset physics2d.Vec2 = 2
   LocalRotation double = 3
   IsSensor bool = 4
@@ -66,7 +66,7 @@ struct physics2d.ContactPair {
 }
 
 component physics2d.PhysicsBody2D = 2 {
-  BodyType uint32 = 1
+  BodyType uint8 = 1
   LinearDamping double = 2
   AngularDamping double = 3
   GravityScale double = 4
@@ -85,7 +85,7 @@ struct physics2d.ShapeFilter {
   GroupIndex sint32 = 3
 }
 
-component physics2d.Transform2D = 3 {
+public component physics2d.Transform2D = 3 {
   Position physics2d.Vec2 = 1
   Rotation double = 2
 }
@@ -95,7 +95,7 @@ struct physics2d.Vec2 {
   Y double = 2
 }
 
-component physics2d.Velocity2D = 4 {
+public component physics2d.Velocity2D = 4 {
   Linear physics2d.Vec2 = 1
   Angular double = 2
 }

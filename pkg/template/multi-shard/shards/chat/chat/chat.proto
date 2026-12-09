@@ -7,6 +7,9 @@ syntax = "proto3";
 
 package chat;
 
+// Private components and singletons, and the structs only they hold, are left out: no client
+// receives them.
+
 // The command bridge.Moved, type ID 1.
 message bridge_Moved {
   string Player = 1;
@@ -27,11 +30,6 @@ message Line {
   string Author = 2;
   string Text = 3;
   uint64 At = 4;
-}
-
-// The singleton chat.Log, type ID 4.
-message Log {
-  uint64 Written = 1;
 }
 
 // The component chat.Member, type ID 5.
@@ -58,17 +56,28 @@ message isc_Arrived {
   uint64 History = 2;
   uint64 Tick = 3;
   uint32 Seq = 4;
+  bool Command = 5;
 }
 
-// The singleton isc.Inbox, type ID 9.
-message isc_Inbox {
-  map<string, isc_Mark> Marks = 1;
+// The command isc.Batch, type ID 13.
+message isc_Batch {
 }
 
-// The struct isc.Mark.
-message isc_Mark {
-  uint64 Tick = 1;
-  uint32 Seq = 2;
+// The signal isc.Buried, type ID 14.
+message isc_Buried {
+  string Sender = 1;
+  uint64 History = 2;
+  uint64 Tick = 3;
+  uint32 Seq = 4;
+}
+
+// The signal isc.Parking, type ID 16.
+message isc_Parking {
+  string To = 1;
+  uint64 Tick = 2;
+  uint32 Seq = 3;
+  string Reason = 4;
+  bool Resumed = 5;
 }
 
 // The signal session.Connected, type ID 10.

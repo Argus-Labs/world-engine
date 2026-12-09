@@ -1,6 +1,10 @@
 # cardinal.lock pins this shard's wire schema: the type ID of every registered type and the
 # number of every field. Neither is ever reused. `world gen` writes this file: commit it and
 # review its diffs, but do not edit it by hand.
+#
+# The revision lines at the end are its history, one for each run of `world gen` that changed it:
+# an ID chained over the revision before, the protocol epoch and the schema hash. Never merge two
+# locks: on a conflict here, take the lock of the branch you merge into and run `world gen` again.
 version 1
 epoch 1
 
@@ -16,7 +20,7 @@ outbox bridge.Said = 2 {
   Text string = 2
 }
 
-component chat.Line = 3 {
+public component chat.Line = 3 {
   Seq uint64 = 1
   Author string = 2
   Text string = 3
@@ -27,7 +31,7 @@ singleton chat.Log = 4 {
   Written uint64 = 1
 }
 
-component chat.Member = 5 {
+public component chat.Member = 5 {
   Nickname string = 1
   X sint32 = 2
   Y sint32 = 3
@@ -47,15 +51,50 @@ signal isc.Arrived = 8 {
   History uint64 = 2
   Tick uint64 = 3
   Seq uint32 = 4
+  Command bool = 5
+}
+
+command isc.Batch = 13 {
+}
+
+signal isc.Buried = 14 {
+  Sender string = 1
+  History uint64 = 2
+  Tick uint64 = 3
+  Seq uint32 = 4
+}
+
+struct isc.Debt {
+  Reason string = 1
+  Tick uint64 = 2
 }
 
 singleton isc.Inbox = 9 {
   Marks map<string,isc.Mark> = 1
+  Owed map<string,isc.Debt> = 2
 }
 
 struct isc.Mark {
   Tick uint64 = 1
   Seq uint32 = 2
+}
+
+singleton isc.Outbound = 15 {
+  Parked map<string,isc.Parked> = 1
+}
+
+struct isc.Parked {
+  Tick uint64 = 1
+  Seq uint32 = 2
+  Reason string = 3
+}
+
+signal isc.Parking = 16 {
+  To string = 1
+  Tick uint64 = 2
+  Seq uint32 = 3
+  Reason string = 4
+  Resumed bool = 5
 }
 
 signal session.Connected = 10 {
@@ -69,3 +108,6 @@ signal session.Disconnected = 11 {
 signal session.Started = 12 {
   StreamEpoch uint64 = 1
 }
+
+revision 1dc09b0d1738c1958fe8dadfc95df3d48e5d229a81e682a898b912cb385d8989 epoch 1 schema 8a15045d13e6c67d7d4fb4634cf3ba178ad3d9c696090a2b9df2d20865001ae9
+revision b0405c2ee89c2fdd1715031c338c3660de41eb61b008a095d2f88418322d2a44 epoch 1 schema d3ef12ca4dd351f97ea6d9ecc3a75231ecf480014f48a5b4fb1c0e72ce1ad23d

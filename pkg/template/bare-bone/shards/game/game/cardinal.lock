@@ -1,6 +1,10 @@
 # cardinal.lock pins this shard's wire schema: the type ID of every registered type and the
 # number of every field. Neither is ever reused. `world gen` writes this file: commit it and
 # review its diffs, but do not edit it by hand.
+#
+# The revision lines at the end are its history, one for each run of `world gen` that changed it:
+# an ID chained over the revision before, the protocol epoch and the schema hash. Never merge two
+# locks: on a conflict here, take the lock of the branch you merge into and run `world gen` again.
 version 1
 epoch 1
 
@@ -15,3 +19,5 @@ signal session.Disconnected = 2 {
 signal session.Started = 3 {
   StreamEpoch uint64 = 1
 }
+
+revision db3bda12af104e844510c5553f45de7bbc3875545df486015229e494fbf7bb43 epoch 1 schema ddda980ddb60744bc4875ec897c7cea7b87ce96798a4b76abb4a40c5883551ec
