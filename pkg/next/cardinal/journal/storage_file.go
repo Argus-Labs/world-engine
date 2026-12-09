@@ -11,16 +11,23 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 const (
 	segmentSuffix  = ".seg"
 	snapshotSuffix = ".snap"
 	tempSuffix     = ".tmp"
+	// lockName is the file a storage locks to have its directory to itself. It is empty.
+	lockName = "LOCK"
 
 	filePerm = 0o600
 	dirPerm  = 0o750
 )
+
+// ErrLocked is returned by [NewFileStorage] for a directory another storage has open, in this
+// process or in another.
+var ErrLocked = errors.New("journal: the directory is locked by another file storage")
 
 // FileStorage is a [Storage] in one directory of the local file system. A segment is a file named
 // by its id, twenty digits and ".seg"; a snapshot is a file named by its tick, twenty digits and
@@ -38,15 +45,30 @@ const (
 //   - Removing does not sync the directory. A removed file that a crash brings back is removed
 //     again by the journal's next retention pass.
 //
-// A directory belongs to one journal at a time. Nothing here stops two processes from opening the
-// same one: the host has to.
+// A directory belongs to one storage at a time, and so to one journal. [NewFileStorage] takes an
+// exclusive flock(2) on a file named LOCK in the directory, without waiting, and fails with
+// [ErrLocked] when another storage holds it, whether that one is in another process or in this
+// one. The lock is held until [FileStorage.Close], which a journal calls when it is closed, or
+// until the process dies, when the kernel gives it up: a start after a crash is not refused. A
+// second process cannot read the directory through a storage of its own either, while the first
+// has it. The lock is advisory, as flock is: it stops another FileStorage, and nothing else.
+//
+// After Close every method but Close fails with an error that wraps [os.ErrClosed]: a storage
+// that has given up its lock does not touch the directory again.
 //
 // The contexts are not consulted: a call to the local file system cannot be interrupted, and a
 // write abandoned half way would be a write the journal could not reason about.
 type FileStorage struct {
 	dir string
+	// closed is set by Close, under mu. The methods that only read look at it without mu, so
+	// that a replay does not wait for a write.
+	closed atomic.Bool
 
+	// mu is held by every method that changes the directory, and by Close: a write that has
+	// started finishes before the lock is given up.
 	mu sync.Mutex
+	// lock is the open lock file, which holds the flock. It is nil once the storage is closed.
+	lock *os.File
 	// active is the segment being appended to, kept open between appends.
 	active   *os.File
 	activeID uint64
@@ -58,15 +80,33 @@ type FileStorage struct {
 
 var _ Storage = (*FileStorage)(nil)
 
-// NewFileStorage opens a directory as a storage, creating it if it does not exist.
+// NewFileStorage opens a directory as a storage, creating it if it does not exist, and locks it.
+// It wraps [ErrLocked] when another storage has the directory, and has then changed nothing in
+// it. The caller closes the storage it gets, or the journal it gives the storage to.
 func NewFileStorage(dir string) (*FileStorage, error) {
 	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return nil, fmt.Errorf("journal: create %s: %w", dir, err)
 	}
 
+	// The lock comes before anything else is touched: the temporary file removed below may be
+	// the snapshot the storage that holds the lock is in the middle of writing.
+	lock, err := lockFile(filepath.Join(dir, lockName))
+	if err != nil {
+		return nil, fmt.Errorf("journal: lock %s: %w", dir, err)
+	}
+
+	if err := removeTemporary(dir); err != nil {
+		return nil, errors.Join(err, unlockFile(lock))
+	}
+
+	return &FileStorage{dir: dir, lock: lock}, nil
+}
+
+// removeTemporary removes the temporary files a crash in the middle of a snapshot write left.
+func removeTemporary(dir string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, fmt.Errorf("journal: read %s: %w", dir, err)
+		return fmt.Errorf("journal: read %s: %w", dir, err)
 	}
 
 	for _, entry := range entries {
@@ -75,11 +115,21 @@ func NewFileStorage(dir string) (*FileStorage, error) {
 		}
 
 		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
-			return nil, fmt.Errorf("journal: remove a leftover temporary file: %w", err)
+			return fmt.Errorf("journal: remove a leftover temporary file: %w", err)
 		}
 	}
 
-	return &FileStorage{dir: dir}, nil
+	return nil
+}
+
+// usable returns an error once the storage is closed. A method that changes the directory calls
+// it with mu held, so that Close cannot come between the check and the change.
+func (s *FileStorage) usable() error {
+	if s.closed.Load() {
+		return fmt.Errorf("journal: the file storage of %s is closed: %w", s.dir, os.ErrClosed)
+	}
+
+	return nil
 }
 
 func (s *FileStorage) at(point string) {
@@ -171,11 +221,19 @@ func (s *FileStorage) syncDir() error {
 
 // Segments implements [Storage].
 func (s *FileStorage) Segments(context.Context) ([]uint64, error) {
+	if err := s.usable(); err != nil {
+		return nil, err
+	}
+
 	return s.list(segmentSuffix)
 }
 
 // ReadSegment implements [Storage].
 func (s *FileStorage) ReadSegment(_ context.Context, id uint64) ([]byte, error) {
+	if err := s.usable(); err != nil {
+		return nil, err
+	}
+
 	return s.read(id, segmentSuffix)
 }
 
@@ -209,6 +267,10 @@ func (s *FileStorage) AppendSegment(_ context.Context, id uint64, data []byte) e
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.usable(); err != nil {
+		return err
+	}
+
 	if err := s.open(id); err != nil {
 		return err
 	}
@@ -236,6 +298,10 @@ func (s *FileStorage) AppendSegment(_ context.Context, id uint64, data []byte) e
 func (s *FileStorage) SyncSegment(_ context.Context, id uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if err := s.usable(); err != nil {
+		return err
+	}
 
 	if err := s.open(id); err != nil {
 		return err
@@ -265,6 +331,10 @@ func (s *FileStorage) RemoveSegment(_ context.Context, id uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.usable(); err != nil {
+		return err
+	}
+
 	if s.active != nil && s.activeID == id {
 		err := s.active.Close()
 		s.active = nil
@@ -279,16 +349,31 @@ func (s *FileStorage) RemoveSegment(_ context.Context, id uint64) error {
 
 // Snapshots implements [Storage].
 func (s *FileStorage) Snapshots(context.Context) ([]uint64, error) {
+	if err := s.usable(); err != nil {
+		return nil, err
+	}
+
 	return s.list(snapshotSuffix)
 }
 
 // ReadSnapshot implements [Storage].
 func (s *FileStorage) ReadSnapshot(_ context.Context, tick uint64) ([]byte, error) {
+	if err := s.usable(); err != nil {
+		return nil, err
+	}
+
 	return s.read(tick, snapshotSuffix)
 }
 
 // WriteSnapshot implements [Storage].
 func (s *FileStorage) WriteSnapshot(_ context.Context, tick uint64, data []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.usable(); err != nil {
+		return err
+	}
+
 	path := s.path(tick, snapshotSuffix)
 	temp := path + tempSuffix
 
@@ -342,23 +427,39 @@ func (s *FileStorage) writeTemp(path string, data []byte) error {
 
 // RemoveSnapshot implements [Storage].
 func (s *FileStorage) RemoveSnapshot(_ context.Context, tick uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.usable(); err != nil {
+		return err
+	}
+
 	return remove(s.path(tick, snapshotSuffix))
 }
 
-// Close implements [Storage].
+// Close implements [Storage]. It closes the open segment and gives up the lock on the directory,
+// which another storage can then open. Closing a second time does nothing.
 func (s *FileStorage) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.active == nil {
+	if s.closed.Swap(true) {
 		return nil
 	}
 
-	err := s.active.Close()
-	s.active = nil
+	var err error
+
+	if s.active != nil {
+		err = s.active.Close()
+		s.active = nil
+	}
+
+	// The lock goes last: until here the directory was this storage's.
+	err = errors.Join(err, unlockFile(s.lock))
+	s.lock = nil
 
 	if err != nil {
-		return fmt.Errorf("journal: %w", err)
+		return fmt.Errorf("journal: close the file storage of %s: %w", s.dir, err)
 	}
 
 	return nil

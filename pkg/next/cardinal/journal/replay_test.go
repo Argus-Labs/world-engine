@@ -104,7 +104,7 @@ func TestReplayWithoutAnInvalidationDiverges(t *testing.T) {
 	r := rand.New(rand.NewPCG(8, 8))
 
 	for tick := cardinal.TickNum(1); tick <= ticks; tick++ {
-		inputs := labInputs(r, labMix{})
+		inputs := labInputs(r, labMix{}, tick)
 
 		switch tick {
 		case abortAt:

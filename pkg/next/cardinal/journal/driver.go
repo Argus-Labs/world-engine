@@ -152,7 +152,8 @@ func (e *engine) run(inputs []cardinal.Input, k known) (cardinal.TickResult, boo
 
 	// Second attempt: the commands are taken out and answered here. The signals stay, because
 	// they are not requests that can be refused: a disconnect that was dropped would never be
-	// seen again.
+	// seen again. So do the acknowledgements of outbox messages, for the same reason: the host
+	// has delivered the message, and does not acknowledge it twice.
 	retry := e.strip(inputs)
 
 	if k.aborts >= 2 {
@@ -195,6 +196,8 @@ func (e *engine) aborted(tick cardinal.TickNum, err error, k known) error {
 
 // strip returns inputs without the commands, and prepares the reply of every input: an internal
 // error for each command, and for each input that stays, the place its reply will come from.
+// What stays is everything that is not a command: a signal, an acknowledgement of an outbox
+// message, and a body the shard refuses, which it refuses again.
 func (e *engine) strip(inputs []cardinal.Input) []cardinal.Input {
 	e.retry, e.kept, e.replies = e.retry[:0], e.kept[:0], e.replies[:0]
 
@@ -355,10 +358,12 @@ func NewDriver(j *Journal, shard *cardinal.Shard) (*Driver, error) {
 // batch is, or a Sync or a Flush has run.
 //
 // If a system panics, the abort is logged and the tick runs again without its commands, each of
-// which is answered with CodeInternal. External signals stay in. The result is that second
-// attempt's, with one reply per input in input order. If the second attempt panics too, the shard
-// is halted: the poison inputs and the last committed state are made durable, Tick returns a
-// *HaltError, which matches cardinal.ErrShardHalted, and every later call returns it again.
+// which is answered with CodeInternal. External signals and acknowledgements of outbox messages
+// stay in. The result is that second attempt's, with one reply per input in input order. If the
+// second attempt panics too, the shard is halted: the poison inputs and the last committed state
+// are made durable, Tick returns a *HaltError, which matches cardinal.ErrShardHalted, and every
+// later call returns it again. A halted tick's acknowledgements removed nothing: the host has
+// them in the inputs it passed, and the next start gives them back in Recovery.Halt.
 //
 // As with the shard's own Tick, the result is valid until the next call.
 func (d *Driver) Tick(in cardinal.TickInput) (cardinal.TickResult, error) {

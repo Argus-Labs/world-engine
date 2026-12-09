@@ -10,22 +10,33 @@ import (
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
 )
 
-// ErrMalformedInput reports an input body that its wire codec will not decode again: a string
-// that is not valid UTF-8, or a value nested deeper than the codec follows. A tick that ran such
-// an input cannot be replayed, so the journal refuses to make it durable.
+// ErrMalformedInput reports an input body that its wire codec will not decode again. The one
+// body a shard runs that is like that is a value nested deeper than [wire.MaxDepth], which takes
+// a type that holds itself through a List or a Map. A tick that ran such an input cannot be
+// replayed, so the journal refuses to make it durable, and stops.
+//
+// A string that is not valid UTF-8 is not such a body: the log gives it back as it was.
 var ErrMalformedInput = errors.New("journal: an input body does not decode")
 
 // unknownBody stands in, when a record is replayed, for an input whose body was of a type the
 // shard had not registered. The shard refuses it the way it refused the original.
 type unknownBody struct{}
 
-// inputType is one type a shard takes as input: a command, or an External signal.
+// inputType is one type a shard takes as input: a command, an External signal, or the
+// acknowledgement of an outbox message.
 type inputType struct {
-	id      uint32
-	name    string
+	// mark is what the log writes for the type: its wire type ID, or ackMark.
+	mark uint64
+	name string
+	// codec is the type's wire codec. An acknowledgement has none: wire encodes it by itself.
 	codec   *wire.RowCodec
 	typ     reflect.Type
 	command bool
+	ack     bool
+	// unbounded is set for a type whose values can nest without limit, and so deeper than the
+	// codec will decode: see unboundedTypes. Only a body of such a type needs checking before it
+	// is made durable.
+	unbounded bool
 	// scratch is a value of typ that a body passed by value is copied into to be encoded: the
 	// codec needs an address and a value inside an interface has none to give.
 	scratch    reflect.Value
@@ -54,12 +65,18 @@ type inputRef struct {
 type inputTable struct {
 	byGo map[reflect.Type]inputRef
 	byID map[uint32]*inputType
+	// ack is the acknowledgement of an outbox message, which every shard takes and no catalog
+	// lists.
+	ack *inputType
 	// touched lists the types whose pools the last decode drew on.
 	touched []*inputType
 }
 
 // newInputTable finds, in the catalog, the codec of every type the shard takes as input.
-func newInputTable(schema []cardinal.SchemaEntry, catalog *wire.Catalog) (*inputTable, error) {
+// unbounded names the types whose values can nest without limit, by wire name.
+func newInputTable(
+	schema []cardinal.SchemaEntry, catalog *wire.Catalog, unbounded map[string]bool,
+) (*inputTable, error) {
 	t := &inputTable{byGo: make(map[reflect.Type]inputRef), byID: make(map[uint32]*inputType)}
 
 	for i := range schema {
@@ -75,22 +92,38 @@ func newInputTable(schema []cardinal.SchemaEntry, catalog *wire.Catalog) (*input
 			return nil, fmt.Errorf("%w: input type %s is not in the catalog", wire.ErrNotBound, entry.Name)
 		}
 
-		scratch := reflect.New(entry.Type)
-		it := &inputType{
-			id: bound.ID, name: entry.Name, codec: bound.Codec, typ: entry.Type, command: command,
-			scratch: scratch.Elem(), scratchPtr: scratch.UnsafePointer(),
-			nilBody: reflect.Zero(reflect.PointerTo(entry.Type)).Interface(),
-		}
+		it := newInputType(entry.Type, entry.Name)
+		it.mark, it.codec, it.command, it.unbounded = uint64(bound.ID), bound.Codec, command, unbounded[bound.Name]
 
-		t.byGo[entry.Type] = inputRef{typ: it}
-		t.byGo[reflect.PointerTo(entry.Type)] = inputRef{typ: it, pointer: true}
+		t.add(it)
 		t.byID[bound.ID] = it
 	}
+
+	t.ack = newInputType(reflect.TypeFor[cardinal.OutboxAck](), "OutboxAck")
+	t.ack.mark, t.ack.ack = ackMark, true
+	t.add(t.ack)
 
 	return t, nil
 }
 
+func newInputType(typ reflect.Type, name string) *inputType {
+	scratch := reflect.New(typ)
+
+	return &inputType{
+		name: name, typ: typ, scratch: scratch.Elem(), scratchPtr: scratch.UnsafePointer(),
+		nilBody: reflect.Zero(reflect.PointerTo(typ)).Interface(),
+	}
+}
+
+// add makes the table find a type by a value of it and by a pointer to one.
+func (t *inputTable) add(it *inputType) {
+	t.byGo[it.typ] = inputRef{typ: it}
+	t.byGo[reflect.PointerTo(it.typ)] = inputRef{typ: it, pointer: true}
+}
+
 // isCommand reports whether body is a value of a registered command type, or a pointer to one.
+// Everything else stays in a tick that is run again after an abort: a signal, an acknowledgement,
+// and what the shard refuses anyway.
 func (t *inputTable) isCommand(body any) bool {
 	ref, ok := t.byGo[reflect.TypeOf(body)]
 
@@ -98,18 +131,31 @@ func (t *inputTable) isCommand(body any) bool {
 }
 
 // appendInput appends one input to a record. A body of a type the shard has not registered is
-// written with type ID zero and no bytes; a nil pointer to a registered type as a nil body. The
-// shard refuses both, and a replay must hand it the same thing to refuse.
-func (t *inputTable) appendInput(b []byte, in *cardinal.Input) []byte {
+// written as unknownType with no bytes; a nil pointer to a type it takes as a nil body. The shard
+// refuses both, and a replay must hand it the same thing to refuse.
+//
+// It reports whether the body has to be checked before the record is made durable: see
+// inputType.unbounded.
+func (t *inputTable) appendInput(b []byte, in *cardinal.Input) ([]byte, bool) {
 	ref, ok := t.byGo[reflect.TypeOf(in.Body)]
 	if !ok {
-		out, at := beginInput(b, string(in.Sender), in.Seq, 0)
+		out, at := beginInput(b, string(in.Sender), in.Seq, unknownType)
 		endInput(out, at, false)
 
-		return out
+		return out, false
 	}
 
-	b, at := beginInput(b, string(in.Sender), in.Seq, ref.typ.id)
+	b, at := beginInput(b, string(in.Sender), in.Seq, ref.typ.mark)
+
+	if ref.typ.ack {
+		var isNil bool
+
+		b, isNil = appendAck(b, in.Body)
+		endInput(b, at, isNil)
+
+		return b, false
+	}
+
 	v := reflect.ValueOf(in.Body)
 
 	switch {
@@ -119,18 +165,36 @@ func (t *inputTable) appendInput(b []byte, in *cardinal.Input) []byte {
 	case v.IsNil():
 		endInput(b, at, true)
 
-		return b
+		return b, false
 	default:
 		b = ref.typ.codec.Append(b, v.UnsafePointer())
 	}
 
 	endInput(b, at, false)
 
-	return b
+	return b, ref.typ.unbounded
+}
+
+// appendAck appends the body of an acknowledgement, which arrives as the value or as a pointer to
+// it. It reports a nil pointer, for which it appends nothing.
+func appendAck(b []byte, body any) ([]byte, bool) {
+	switch ack := body.(type) {
+	case cardinal.OutboxAck:
+		return wire.AppendOutboxAck(b, ack), false
+	case *cardinal.OutboxAck:
+		if ack != nil {
+			return wire.AppendOutboxAck(b, *ack), false
+		}
+	}
+
+	return b, true
 }
 
 // decode turns a record's inputs back into what the shard was given. The bodies are pointers into
 // the table's pools: they are valid until the next call to decode.
+//
+// A body is decoded as stored bytes are: a string in it that is not valid UTF-8 comes back as the
+// live tick saw it.
 func (t *inputTable) decode(dst []cardinal.Input, raws []rawInput) ([]cardinal.Input, error) {
 	for _, it := range t.touched {
 		it.used = 0
@@ -143,6 +207,9 @@ func (t *inputTable) decode(dst []cardinal.Input, raws []rawInput) ([]cardinal.I
 		in := cardinal.Input{Sender: cardinal.Identity(raw.sender), Seq: raw.seq}
 
 		it, ok := t.byID[raw.typeID]
+		if raw.ack {
+			it, ok = t.ack, true
+		}
 
 		switch {
 		case !ok:
@@ -153,7 +220,7 @@ func (t *inputTable) decode(dst []cardinal.Input, raws []rawInput) ([]cardinal.I
 			in.Body = it.nilBody
 		default:
 			slot := t.take(it)
-			if err := it.codec.Decode(raw.body, slot.ptr); err != nil {
+			if err := it.decodeBody(raw.body, slot.ptr); err != nil {
 				return dst, fmt.Errorf("%w: input %d (%s): %w", ErrMalformedInput, i, it.name, err)
 			}
 
@@ -164,6 +231,18 @@ func (t *inputTable) decode(dst []cardinal.Input, raws []rawInput) ([]cardinal.I
 	}
 
 	return dst, nil
+}
+
+// decodeBody decodes the stored bytes of a body into the value of the type at p.
+func (it *inputType) decodeBody(body []byte, p unsafe.Pointer) error {
+	if !it.ack {
+		return it.codec.DecodeStored(body, p)
+	}
+
+	ack, err := wire.DecodeOutboxAck(body)
+	*(*cardinal.OutboxAck)(p) = ack
+
+	return err
 }
 
 func (t *inputTable) take(it *inputType) pooledBody {
@@ -182,7 +261,8 @@ func (t *inputTable) take(it *inputType) pooledBody {
 	return slot
 }
 
-// own replaces the pooled bodies of inputs with copies that outlive the next decode.
+// own replaces the pooled bodies of inputs with copies that outlive the next decode: a body that
+// was decoded into a pool becomes a value of its type. A nil pointer stays the nil pointer it was.
 func (t *inputTable) own(inputs []cardinal.Input) []cardinal.Input {
 	out := make([]cardinal.Input, len(inputs))
 
@@ -202,7 +282,8 @@ func (t *inputTable) own(inputs []cardinal.Input) []cardinal.Input {
 	return out
 }
 
-// verify decodes every input body of the record in payload and reports the first that fails.
+// verify decodes the bodies, in the record in payload, of the types whose values can nest without
+// limit, and reports the first that does not decode.
 func (t *inputTable) verify(payload []byte) error {
 	e, err := decodeEntry(payload)
 	if err != nil {
@@ -213,11 +294,11 @@ func (t *inputTable) verify(payload []byte) error {
 		raw := &e.inputs[i]
 
 		it, ok := t.byID[raw.typeID]
-		if !ok || raw.isNil {
+		if !ok || raw.ack || raw.isNil || !it.unbounded {
 			continue
 		}
 
-		if err := it.codec.Decode(raw.body, it.scratchPtr); err != nil {
+		if err := it.codec.DecodeStored(raw.body, it.scratchPtr); err != nil {
 			return fmt.Errorf("%w: tick %d input %d (%s): %w", ErrMalformedInput, e.tick, i, it.name, err)
 		}
 	}

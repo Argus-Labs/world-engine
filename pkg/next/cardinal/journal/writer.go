@@ -26,8 +26,8 @@ type segmentMeta struct {
 // one: a group commit.
 type writer struct {
 	j *Journal
-	// types decodes input bodies to check them. It is the writer's own: an inputTable is not
-	// safe for concurrent use.
+	// types decodes the input bodies that have to be checked. It is the writer's own: an
+	// inputTable is not safe for concurrent use.
 	types *inputTable
 	// segs lists the segments in storage, oldest first. The last one is being written.
 	segs []segmentMeta
@@ -36,14 +36,18 @@ type writer struct {
 	// dirty is set while the current segment holds bytes that are not synced.
 	dirty bool
 
-	spare     []byte
-	spareCuts []cut
+	spare       []byte
+	spareCuts   []cut
+	spareChecks []int
 }
 
 // batch is what the writer took from the journal in one swap.
 type batch struct {
 	log  []byte
 	cuts []cut
+	// checks lists where in log the records start whose input bodies have to be decoded before
+	// the record is written, in ascending order.
+	checks []int
 	// seq is the number of log entries appended up to the end of log.
 	seq  uint64
 	snap snapshotJob
@@ -81,7 +85,7 @@ func (w *writer) loop() {
 		}
 
 		err := w.writeLog(&b)
-		w.spare, w.spareCuts = b.log[:0], b.cuts[:0]
+		w.spare, w.spareCuts, w.spareChecks = b.log[:0], b.cuts[:0], b.checks[:0]
 
 		var snapErr error
 		if err == nil && b.snap.has {
@@ -143,10 +147,10 @@ func (w *writer) take() (batch, bool) {
 	j.wake = false
 
 	b := batch{
-		log: j.pending, cuts: j.cuts, seq: j.pendingSeq, snap: j.snap,
+		log: j.pending, cuts: j.cuts, checks: j.checks, seq: j.pendingSeq, snap: j.snap,
 		syncReq: j.syncReq, force: j.syncDone < j.syncReq,
 	}
-	j.pending, j.cuts, j.snap = w.spare, w.spareCuts, snapshotJob{}
+	j.pending, j.cuts, j.checks, j.snap = w.spare, w.spareCuts, w.spareChecks, snapshotJob{}
 
 	// The tick loop may be waiting for room in the pending log.
 	j.change.Broadcast()
@@ -175,7 +179,7 @@ func (w *writer) finishSnapshot(job snapshotJob, logErr, snapErr error) {
 // it if the policy, a waiting snapshot or a caller of Sync asks.
 func (w *writer) writeLog(b *batch) error {
 	// A record that will not decode again must not become durable: a replay could not run it.
-	good, verr := w.verify(b.log)
+	good, verr := w.verify(b.log, b.checks)
 
 	pos := 0
 
@@ -211,33 +215,23 @@ func (w *writer) writeLog(b *batch) error {
 	return nil
 }
 
-// verify decodes the input bodies of every record in log. It returns how many bytes of log are
-// sound, and the error of the first record that is not.
+// verify decodes the input bodies of the records in log that start at checks. It returns how many
+// bytes of log are sound, and the error of the first record that is not.
 //
-// This is the price of replaying with the strict decoder, which is the only one the wire package
-// exports: the tick loop runs whatever body it is handed, a string that is not valid UTF-8
-// included, and the strict decoder refuses to give that string back.
-func (w *writer) verify(log []byte) (int, error) {
-	if w.j.hooks.trustInputs {
-		return len(log), nil
-	}
-
-	pos := 0
-
-	for pos < len(log) {
+// Almost no record is checked. The log gives back any body the wire codec wrote, except one
+// nested deeper than the codec will decode, and only a value of a type that holds itself can be
+// that deep: the tick loop marks the records that carry one. The shard runs such a body without
+// complaint, so the check has to be made, and it is made here, off the tick loop.
+func (w *writer) verify(log []byte, checks []int) (int, error) {
+	for _, pos := range checks {
 		n := int(binary.LittleEndian.Uint32(log[pos:]))
-		payload := log[pos+frameHeaderLen : pos+frameHeaderLen+n]
 
-		if entryKind(payload[0]) == kindRecord {
-			if err := w.types.verify(payload); err != nil {
-				return pos, err
-			}
+		if err := w.types.verify(log[pos+frameHeaderLen : pos+frameHeaderLen+n]); err != nil {
+			return pos, err
 		}
-
-		pos += frameHeaderLen + n
 	}
 
-	return pos, nil
+	return len(log), nil
 }
 
 func (w *writer) current() uint64 {

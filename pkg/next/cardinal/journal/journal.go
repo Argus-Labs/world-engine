@@ -116,7 +116,7 @@ type Options struct {
 	OnError func(err error)
 }
 
-// normalize fills in the defaults and returns the parsed Lock.
+// normalize checks the options, fills in the defaults and returns the parsed lock.
 func (o *Options) normalize() (*wire.Lock, error) {
 	if o.Catalog == nil {
 		return nil, fmt.Errorf("%w: no catalog", ErrOptions)
@@ -214,6 +214,9 @@ type Stats struct {
 	// Records and Bytes count what was appended to the log.
 	Records uint64
 	Bytes   uint64
+	// Checked counts the records the writer decodes before it writes them, which are the ones
+	// with an input of a type that can nest without limit: see ErrMalformedInput.
+	Checked uint64
 	// PendingBytes is how much of the log waits for the writer.
 	PendingBytes int
 	// Blocked counts the appends that had to wait for the writer.
@@ -240,7 +243,9 @@ type Journal struct {
 	storage Storage
 	opts    Options
 	catalog *wire.Catalog
-	hooks   hooks
+	// unbounded names the types whose values can nest deeper than the wire decoder follows.
+	unbounded map[string]bool
+	hooks     hooks
 	// revision is the ID of the lock's own revision, which every snapshot names, and history
 	// the IDs of every revision of the lock: the snapshots this build loads are of one of them.
 	revision [32]byte
@@ -284,6 +289,9 @@ type Journal struct {
 	pending    []byte
 	pendingSeq uint64
 	cuts       []cut
+	// checks lists where in pending the records start that the writer has to decode before it
+	// writes them: the ones with a body of a type that can nest without limit.
+	checks []int
 	// wake is set when pending holds an entry that the writer is to take at once: anything but a
 	// commit record, which waits for the next one.
 	wake bool
@@ -334,8 +342,10 @@ func Open(storage Storage, opts Options) (*Journal, error) {
 		return nil, err
 	}
 
-	j := &Journal{storage: storage, opts: opts, catalog: opts.Catalog, done: make(chan struct{})}
-	j.revision = opts.Catalog.Revision().ID
+	j := &Journal{
+		storage: storage, opts: opts, catalog: opts.Catalog, unbounded: unboundedTypes(lock.Types),
+		revision: opts.Catalog.Revision().ID, done: make(chan struct{}),
+	}
 
 	for _, r := range lock.History() {
 		j.history = append(j.history, r.ID)
@@ -386,8 +396,18 @@ func (j *Journal) Append(rec TickRecord) error {
 	j.lastRecord = uint64(rec.Tick)
 
 	b, start := beginRecord(j.pending, uint64(rec.Tick), rec.PrevDigest, len(rec.Inputs))
+	check := false
+
 	for i := range rec.Inputs {
-		b = j.types.appendInput(b, &rec.Inputs[i])
+		var unbounded bool
+
+		b, unbounded = j.types.appendInput(b, &rec.Inputs[i])
+		check = check || unbounded
+	}
+
+	if check {
+		j.checks = append(j.checks, before)
+		j.stats.Checked++
 	}
 
 	endFrame(b, start)
@@ -743,5 +763,10 @@ func (j *Journal) report(err error) {
 }
 
 func (j *Journal) ioContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), j.opts.IOTimeout)
+	return j.ioContextIn(context.Background())
+}
+
+// ioContextIn is ioContext for a call made on behalf of a caller that brought a context.
+func (j *Journal) ioContextIn(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, j.opts.IOTimeout)
 }

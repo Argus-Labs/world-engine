@@ -336,3 +336,43 @@ func TestIdentityKinds(t *testing.T) {
 	// A player cannot name themselves into another kind: the prefix is part of the identity.
 	assert.False(t, cardinal.PlayerIdentity("host").IsHost())
 }
+
+// TestTickSystemTakesAnySignalFromTheHost: in a tick that runs one system alone, the host may
+// stand in for the systems that did not run and hand it a signal that is not External. Nobody
+// else may, and a whole tick still refuses one.
+func TestTickSystemTakesAnySignalFromTheHost(t *testing.T) {
+	t.Parallel()
+
+	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, pingModule())
+	require.NoError(t, err)
+
+	var nilPing *sigPing
+
+	inputs := []cardinal.Input{
+		{Sender: cardinal.HostIdentity, Seq: 1, Body: sigPing{N: 7}},
+		{Sender: cardinal.HostIdentity, Seq: 2, Body: &sigPing{N: 8}},
+		{Sender: cardinal.PlayerIdentity("alice"), Seq: 3, Body: sigPing{N: 9}},
+		{Sender: cardinal.HostIdentity, Seq: 4, Body: nilPing},
+		{Sender: cardinal.HostIdentity, Seq: 5, Body: 42},
+	}
+
+	res, err := shard.TickSystem("sig.pingLast", cardinal.TickInput{Inputs: inputs})
+	require.NoError(t, err)
+
+	codes := make([]cardinal.ReplyCode, 0, len(res.Replies))
+	for _, reply := range res.Replies {
+		codes = append(codes, reply.Code)
+	}
+
+	assert.Equal(t, []cardinal.ReplyCode{
+		cardinal.CodeOK, cardinal.CodeOK, cardinal.CodeUnknown, cardinal.CodeUnknown, cardinal.CodeUnknown,
+	}, codes)
+
+	trace, ok := cardinal.GetSingleton[sigTrace](shard)
+	require.True(t, ok)
+	assert.Equal(t, []string{"last 7", "last 8"}, slices.Collect(trace.Lines.Values()))
+
+	res, err = shard.Tick(cardinal.TickInput{Inputs: inputs[:1]})
+	require.NoError(t, err)
+	assert.Equal(t, cardinal.CodeUnknown, res.Replies[0].Code, "a whole tick takes External signals only")
+}

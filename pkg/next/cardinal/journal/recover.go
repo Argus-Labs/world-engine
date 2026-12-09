@@ -152,8 +152,6 @@ type hooks struct {
 	trustSnapshot bool
 	// trustLog turns off the checks of replayed ticks against the log's digests.
 	trustLog bool
-	// trustInputs turns off the writer's check that every record it writes decodes again.
-	trustInputs bool
 }
 
 // replayer runs logged ticks through the engine and checks them against the log.
@@ -470,12 +468,12 @@ func (j *Journal) Recover(shard *cardinal.Shard) (Recovery, error) {
 		return rec, ErrRecovered
 	}
 
-	types, err := newInputTable(shard.Schema(), j.catalog)
+	types, err := newInputTable(shard.Schema(), j.catalog, j.unbounded)
 	if err != nil {
 		return rec, err
 	}
 
-	writerTypes, err := newInputTable(shard.Schema(), j.catalog)
+	writerTypes, err := newInputTable(shard.Schema(), j.catalog, j.unbounded)
 	if err != nil {
 		return rec, err
 	}
@@ -832,8 +830,10 @@ func (j *Journal) rerun(p *replayer, g *group, rec *Recovery) error {
 // A nil error does not say that every tick was checked: Audit does. Replay is Audit without the
 // report.
 //
-// Replay only reads the storage. It returns ErrPruned when the storage no longer holds what the
-// range needs, and ErrPastEnd when the log ends before to.
+// Replay only reads the storage, and so needs the journal open: Close closes the storage, and a
+// [FileStorage] that is closed reads nothing. It returns ErrPruned when the storage no longer
+// holds what the range needs, and ErrPastEnd when the log ends before to. [Journal.Range] returns
+// the lowest from and the highest to for which it returns neither.
 func (j *Journal) Replay(
 	shard *cardinal.Shard, from, to cardinal.TickNum, onTick func(cardinal.TickResult),
 ) error {
@@ -872,7 +872,7 @@ func (j *Journal) Audit(
 		return Audit{}, fmt.Errorf("%w: Replay needs a shard of its own, not the one the journal drives", ErrOptions)
 	}
 
-	types, err := newInputTable(shard.Schema(), j.catalog)
+	types, err := newInputTable(shard.Schema(), j.catalog, j.unbounded)
 	if err != nil {
 		return Audit{}, err
 	}

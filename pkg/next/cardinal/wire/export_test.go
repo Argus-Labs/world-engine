@@ -1,8 +1,6 @@
 package wire
 
 import (
-	"unsafe"
-
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
 )
 
@@ -18,11 +16,6 @@ func ReflectAnonymous(entries []cardinal.SchemaEntry) (Schema, error) {
 // BindAnonymous is Bind for types that hold anonymous structs.
 func BindAnonymous(entries []cardinal.SchemaEntry, lock *Lock, generated ...Generated) (*Catalog, error) {
 	return bind(entries, lock, generated, true)
-}
-
-// DecodeStored decodes the way a snapshot's rows are decoded: without checking strings.
-func (c *RowCodec) DecodeStored(b []byte, p unsafe.Pointer) error {
-	return c.decodeStored(b, p)
 }
 
 // The NaN the encoder writes, for each width.

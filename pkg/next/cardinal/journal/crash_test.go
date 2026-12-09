@@ -69,7 +69,7 @@ func crashPoints() []string {
 // shard before, the host leaves out the signal that did it.
 func crashInputs(seed uint64, tick cardinal.TickNum, defused bool) []cardinal.Input {
 	r := rand.New(rand.NewPCG(seed, uint64(tick)))
-	inputs := labInputs(r, labMix{poison: 60, whistle: 15, meltdown: 6})
+	inputs := labInputs(r, labMix{poison: 60, whistle: 15, meltdown: 6}, tick)
 
 	if !defused {
 		return inputs
@@ -608,7 +608,7 @@ func crashAftermath(
 	r := rand.New(rand.NewPCG(ref.seed, 0xaf7e))
 
 	for range labEvery {
-		_, err := driver.Tick(cardinal.TickInput{Inputs: labInputs(r, labMix{})})
+		_, err := driver.Tick(cardinal.TickInput{Inputs: labInputs(r, labMix{}, l.shard.TickNum()+1)})
 		require.NoError(t, err)
 	}
 

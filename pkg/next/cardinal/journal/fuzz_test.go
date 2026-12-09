@@ -53,7 +53,9 @@ var fuzzCorpusOnce = sync.OnceValues(func() (*fuzzCorpus, error) {
 	r := rand.New(rand.NewPCG(21, 12))
 
 	for tick := 1; tick <= 3*labEvery; tick++ {
-		_, err := driver.Tick(cardinal.TickInput{Inputs: labInputs(r, labMix{poison: 150, whistle: 60})})
+		inputs := labInputs(r, labMix{poison: 150, whistle: 60}, l.shard.TickNum()+1)
+
+		_, err := driver.Tick(cardinal.TickInput{Inputs: inputs})
 		if err != nil {
 			return nil, err
 		}
@@ -142,6 +144,13 @@ func fuzzRecover(t *testing.T, storage *journal.MemStorage) {
 
 	j, err := journal.Open(storage, l.options())
 	require.NoError(t, err)
+
+	// Range reads the same bytes first, and returns too: with an error, or with a range that has
+	// a tick in it.
+	if first, last, err := j.Range(testContext(t)); err == nil {
+		require.Positive(t, first)
+		require.LessOrEqual(t, first, last)
+	}
 
 	if _, err := j.Recover(l.shard); err != nil {
 		// A recovery that failed part way may have started the writer.
