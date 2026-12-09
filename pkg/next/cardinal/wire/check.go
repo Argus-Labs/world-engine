@@ -20,6 +20,13 @@ const (
 	FieldRemoved Change = "field removed"
 	FieldRenamed Change = "field renamed"
 	FieldRetyped Change = "field retyped"
+	// FieldWidened reports an integer field, or integers in a field's list, array or map, made
+	// wider within their kind: int8 to int16, uint16 to uint32. Every value already written fits,
+	// and the field keeps its number.
+	FieldWidened Change = "field widened"
+	// VisibilityChanged reports a component or singleton whose visibility changed. Was and Now
+	// are "public", "owner" or "private".
+	VisibilityChanged Change = "visibility changed"
 	// RenameUnmatched reports a rename note that names nothing in the lock, or that would give
 	// two things one name. The note is ignored. It is not breaking in itself: if the thing it
 	// meant to cover is in the lock under another name, that shows up as a removal.
@@ -38,8 +45,14 @@ type Finding struct {
 	Was string
 	Now string
 	// Breaking is set when data written under the lock cannot be read under the schema, or the
-	// other way round. A breaking change raises the protocol epoch.
+	// other way round, and when clients stop receiving a type. A breaking change raises the
+	// protocol epoch unless it is Private; see [RaisesEpoch].
 	Breaking bool
+	// Private is set when no client receives the type, under the lock and under the schema: it
+	// is a private component or singleton, or a struct that only those hold. No client's code
+	// depends on a private type, so a breaking change to one loses data the server stored under
+	// the lock but leaves the protocol epoch where it was.
+	Private bool
 }
 
 // String describes the finding in one line.
@@ -63,7 +76,11 @@ func (f Finding) String() string {
 	}
 
 	severity := "compatible"
-	if f.Breaking {
+
+	switch {
+	case f.Breaking && f.Private:
+		severity = "BREAKING (private)"
+	case f.Breaking:
 		severity = "BREAKING"
 	}
 
@@ -73,6 +90,12 @@ func (f Finding) String() string {
 // Breaking reports whether any finding is breaking.
 func Breaking(findings []Finding) bool {
 	return slices.ContainsFunc(findings, func(f Finding) bool { return f.Breaking })
+}
+
+// RaisesEpoch reports whether the findings raise the protocol epoch: whether any of them is
+// breaking and not Private, so that a client generated from the lock would misread the shard.
+func RaisesEpoch(findings []Finding) bool {
+	return slices.ContainsFunc(findings, func(f Finding) bool { return f.Breaking && !f.Private })
 }
 
 // Rename is a note that something in the lock has a new name in the Go code. Without it a rename
@@ -89,10 +112,31 @@ type Rename struct {
 // Check classifies every difference between the schema of the Go code and a lock.
 //
 // Compatible: a type added, a field added, fields reordered (which is no difference at all:
-// numbers are pinned), a rename covered by a note, a struct that nothing holds any more.
+// numbers are pinned), a rename covered by a note, a struct that nothing holds any more, an
+// integer made wider within its kind (int8 to int16 or int32, uint8 to uint16 or uint32, in a
+// field or in a field's list, array or map; a list or array of uint8 is bytes, another kind).
 //
 // Breaking: a registered type removed or changed to another kind, a field removed, a field
-// retyped. A rename with no note is a removal and an addition.
+// retyped. A rename with no note is a removal and an addition. An integer made narrower is
+// retyped, although every integer of 32 bits or fewer travels as a sint32 or uint32: a decoder
+// refuses a value its Go type cannot hold. So is one that changes sign or becomes 64 bits wide,
+// which travels as another protobuf type.
+//
+// For data written before the change, a widened integer is as safe as an added field: every
+// value fits, so the field keeps its number and a snapshot from before loads with its values.
+// Like any change to the lock it changes the schema hash, and the shard's digest hashes each
+// integer at its Go width, so a snapshot written before is migrated rather than verified. The
+// other way round it is not as safe: a build from before the change refuses a value too wide for
+// it, where it would skip an unknown field, and the epoch does not keep that build out.
+//
+// Visibility: a component or singleton made private is breaking, since clients stop receiving it.
+// One made public or owner-only is compatible: clients gain a type they did not know. A change
+// between public and owner-only is compatible too: it changes which clients receive the type,
+// not how it is encoded.
+//
+// A finding about a type no client receives, before or after the change, is Private: a breaking
+// one loses data the server stored under the lock, and needs the same care, but does not raise
+// the protocol epoch.
 //
 // A nil lock is an empty one, so everything is an addition.
 func Check(schema Schema, lock *Lock, renames ...Rename) []Finding {
@@ -185,6 +229,21 @@ func renameRef(r TypeRef, from, to string) TypeRef {
 
 // diff lists the differences between a schema and a lock, by type name and then by field.
 func diff(schema Schema, lock *Lock) []Finding {
+	findings := diffTypes(schema, lock)
+
+	// A type is private when neither the schema nor the lock lets a client receive it.
+	inSchema, inLock := clientTypes(schema.Types), clientTypes(lock.Types)
+
+	for i := range findings {
+		_, schemaClient := inSchema[findings[i].Type]
+		_, lockClient := inLock[findings[i].Type]
+		findings[i].Private = !schemaClient && !lockClient
+	}
+
+	return findings
+}
+
+func diffTypes(schema Schema, lock *Lock) []Finding {
 	var findings []Finding
 
 	seen := make(map[string]struct{}, len(schema.Types))
@@ -226,6 +285,13 @@ func diffType(st, lt *Type) []Finding {
 		})
 	}
 
+	if st.Kind.HasVisibility() && lt.Kind.HasVisibility() && st.Visibility != lt.Visibility {
+		findings = append(findings, Finding{
+			Change: VisibilityChanged, Type: st.Name, Was: lt.Visibility.String(), Now: st.Visibility.String(),
+			Breaking: st.Visibility == VisibilityPrivate,
+		})
+	}
+
 	for _, sf := range st.Fields {
 		lf, ok := lt.Field(sf.Name)
 
@@ -235,6 +301,10 @@ func diffType(st, lt *Type) []Finding {
 				findings,
 				Finding{Change: FieldAdded, Type: st.Name, Field: sf.Name, Now: sf.Type.String()},
 			)
+		case widened(lf.Type, sf.Type):
+			findings = append(findings, Finding{
+				Change: FieldWidened, Type: st.Name, Field: sf.Name, Was: lf.Type.String(), Now: sf.Type.String(),
+			})
 		case !lf.Type.Equal(sf.Type):
 			findings = append(findings, Finding{
 				Change: FieldRetyped, Type: st.Name, Field: sf.Name,
@@ -267,14 +337,15 @@ func NewLock(schema Schema) *Lock {
 // What is already pinned keeps its number. A new type takes the next type ID and a new field the
 // next field number of its type. The number of a removed or retyped field is reserved, the ID of
 // a removed type is retired, and neither is handed out again. A retyped field takes a new number,
-// so data written with the old type is skipped and never misread. If any finding is breaking the
-// epoch goes up by one.
+// so data written with the old type is skipped and never misread. A widened field keeps its
+// number, and its type in the lock becomes the wider one. If any finding raises the epoch
+// (see [RaisesEpoch]) it goes up by one.
 func (l *Lock) Update(schema Schema, renames ...Rename) (*Lock, []Finding) {
 	base, findings := renamed(l, renames)
 	findings = append(findings, diff(schema, base)...)
 
 	next := &Lock{Epoch: base.Epoch, Retired: base.Retired, Types: make([]Type, 0, len(schema.Types))}
-	if Breaking(findings) {
+	if RaisesEpoch(findings) {
 		next.Epoch++
 	}
 
@@ -285,7 +356,7 @@ func (l *Lock) Update(schema Schema, renames ...Rename) (*Lock, []Finding) {
 		st := &schema.Types[i]
 		seen[st.Name] = struct{}{}
 
-		nt := Type{Name: st.Name, Kind: st.Kind}
+		nt := Type{Name: st.Name, Kind: st.Kind, Visibility: st.Visibility}
 
 		lt, ok := base.Type(st.Name)
 		if ok {
@@ -336,7 +407,7 @@ func pinFields(nt *Type, st, lt *Type) {
 	kept := make(map[string]uint32, len(lt.Fields))
 
 	for _, lf := range lt.Fields {
-		if sf, ok := st.Field(lf.Name); ok && sf.Type.Equal(lf.Type) {
+		if sf, ok := st.Field(lf.Name); ok && fitsIn(lf.Type, sf.Type) {
 			kept[lf.Name] = lf.Number
 			continue
 		}

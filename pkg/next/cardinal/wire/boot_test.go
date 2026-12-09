@@ -42,9 +42,9 @@ func gameV1(t *testing.T) *cardinal.Shard {
 	}
 
 	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("game",
-		cardinal.Component[Health](),
-		cardinal.Component[Legacy](),
-		cardinal.Singleton[Round](),
+		cardinal.Component[Health](cardinal.Public),
+		cardinal.Component[Legacy](cardinal.Public),
+		cardinal.Singleton[Round](cardinal.Public),
 		cardinal.System[bootSystem](),
 	))
 	require.NoError(t, err)
@@ -90,9 +90,9 @@ func gameV2(t *testing.T) (*cardinal.Shard, func(e cardinal.Entity) (int, int, i
 	}
 
 	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("game",
-		cardinal.Component[Mana](),
-		cardinal.Component[Health](),
-		cardinal.Singleton[Round](),
+		cardinal.Component[Mana](cardinal.Public),
+		cardinal.Component[Health](cardinal.Public),
+		cardinal.Singleton[Round](cardinal.Public),
 		cardinal.System[bootSystem](),
 	))
 	require.NoError(t, err)

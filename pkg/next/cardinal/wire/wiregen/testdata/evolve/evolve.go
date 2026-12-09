@@ -31,8 +31,8 @@ type Legacy struct {
 // Module declares the types.
 func Module() cardinal.ModuleDef {
 	return cardinal.Module("evolve",
-		cardinal.Component[Health](),
-		cardinal.Component[Position](),
-		cardinal.Component[Legacy](),
+		cardinal.Component[Health](cardinal.Public),
+		cardinal.Component[Position](cardinal.Public),
+		cardinal.Component[Legacy](cardinal.Public),
 	)
 }

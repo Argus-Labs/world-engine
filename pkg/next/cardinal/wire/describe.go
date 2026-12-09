@@ -62,12 +62,14 @@ type FieldDesc struct {
 	Offset uintptr
 }
 
-// Decl is one registered type: its wire name, its kind and its Go type.
+// Decl is one registered type: its wire name, its kind, its visibility and its Go type.
 type Decl struct {
 	// Name is the wire name, "<module>.<TypeName>".
 	Name string
 	Kind Kind
-	Type *TypeDesc
+	// Visibility is that of a component or singleton, and zero for every other kind.
+	Visibility Visibility
+	Type       *TypeDesc
 }
 
 // valueField is the name of the single field of a registered type that is not a struct, such as
@@ -126,6 +128,9 @@ func (b *schemaBuilder) claim(decl Decl) error {
 			ErrSchema, decl.Name)
 	case decl.Type == nil:
 		return fmt.Errorf("%w: %s has no type", ErrSchema, decl.Name)
+	case decl.Visibility > VisibilityOwner,
+		decl.Visibility != VisibilityPrivate && !decl.Kind.HasVisibility():
+		return fmt.Errorf("%w: %s is a %s with visibility %s", ErrSchema, decl.Name, decl.Kind, decl.Visibility)
 	}
 
 	if _, dup := b.owners[decl.Name]; dup {
@@ -163,6 +168,7 @@ func (b *schemaBuilder) declare(decl Decl) error {
 		}
 
 		b.types[decl.Name].Kind = decl.Kind
+		b.types[decl.Name].Visibility = decl.Visibility
 
 		return nil
 	}
@@ -173,7 +179,12 @@ func (b *schemaBuilder) declare(decl Decl) error {
 		return err
 	}
 
-	b.types[decl.Name] = &Type{Name: decl.Name, Kind: decl.Kind, Fields: []Field{{Name: valueField, Type: ref}}}
+	b.types[decl.Name] = &Type{
+		Name:       decl.Name,
+		Kind:       decl.Kind,
+		Visibility: decl.Visibility,
+		Fields:     []Field{{Name: valueField, Type: ref}},
+	}
 
 	return nil
 }
@@ -238,11 +249,21 @@ func (b *schemaBuilder) ref(d *TypeDesc, path string) (TypeRef, error) {
 	switch d.Kind { //nolint:exhaustive // every kind not listed is unsupported
 	case reflect.Bool:
 		return TypeRef{Kind: RefBool}, nil
-	case reflect.Int8, reflect.Int16, reflect.Int32:
+	// An integer of 32 bits or fewer travels as a sint32 or uint32, with its width in the schema.
+	// int and uint are 64 bits on every platform the engine runs on.
+	case reflect.Int8:
+		return TypeRef{Kind: RefSint32, Bits: 8}, nil
+	case reflect.Int16:
+		return TypeRef{Kind: RefSint32, Bits: 16}, nil
+	case reflect.Int32:
 		return TypeRef{Kind: RefSint32}, nil
 	case reflect.Int, reflect.Int64:
 		return TypeRef{Kind: RefSint64}, nil
-	case reflect.Uint8, reflect.Uint16, reflect.Uint32:
+	case reflect.Uint8:
+		return TypeRef{Kind: RefUint32, Bits: 8}, nil
+	case reflect.Uint16:
+		return TypeRef{Kind: RefUint32, Bits: 16}, nil
+	case reflect.Uint32:
 		return TypeRef{Kind: RefUint32}, nil
 	case reflect.Uint, reflect.Uint64:
 		return TypeRef{Kind: RefUint64}, nil

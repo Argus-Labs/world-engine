@@ -24,18 +24,18 @@ func WireLock() string {
 // passes them to wire.Bind, which uses each in place of the codec it would build from reflection.
 func WireCodecs() []wire.Generated {
 	return []wire.Generated{
-		wire.GeneratedCodec(0x5e7b9973aa74c7f7, wireAppendBell, wireDecodeBell, wireEqualBell),             // kitchen.Bell
+		wire.GeneratedCodec(0xc3b7930aa6d38663, wireAppendBell, wireDecodeBell, wireEqualBell),             // kitchen.Bell
 		wire.GeneratedCodec(0x928727685ea98945, wireAppendEmpty, wireDecodeEmpty, wireEqualEmpty),          // kitchen.Empty
 		wire.GeneratedCodec(0x3077840b2a6131d4, wireAppendGrid, wireDecodeGrid, wireEqualGrid),             // kitchen.Grid
 		wire.GeneratedCodec(0x73770eb89dcef4a3, wireAppendHeat, wireDecodeHeat, wireEqualHeat),             // kitchen.Heat
 		wire.GeneratedCodec(0x59f5d9a803acffef, wireAppendLeaf, wireDecodeLeaf, wireEqualLeaf),             // kitchen.Leaf
 		wire.GeneratedCodec(0x411ff0f3e1908437, wireAppendMeasures, wireDecodeMeasures, wireEqualMeasures), // kitchen.Measures
-		wire.GeneratedCodec(0xe9a3aba635a5c681, wireAppendOrder, wireDecodeOrder, wireEqualOrder),          // kitchen.Order
-		wire.GeneratedCodec(0xa4faceead29a34c7, wireAppendParcel, wireDecodeParcel, wireEqualParcel),       // kitchen.Parcel
+		wire.GeneratedCodec(0x41f381cf53b8c027, wireAppendOrder, wireDecodeOrder, wireEqualOrder),          // kitchen.Order
+		wire.GeneratedCodec(0x94c79724671cfc2b, wireAppendParcel, wireDecodeParcel, wireEqualParcel),       // kitchen.Parcel
 		wire.GeneratedCodec(0x190dba5705d13c1a, wireAppendRound, wireDecodeRound, wireEqualRound),          // kitchen.Round
-		wire.GeneratedCodec(0x33e49c14405c8045, wireAppendScalars, wireDecodeScalars, wireEqualScalars),    // kitchen.Scalars
+		wire.GeneratedCodec(0xf6639327354904e2, wireAppendScalars, wireDecodeScalars, wireEqualScalars),    // kitchen.Scalars
 		wire.GeneratedCodec(0x3aac01848f4bac96, wireAppendServed, wireDecodeServed, wireEqualServed),       // kitchen.Served
-		wire.GeneratedCodec(0x29b515f654843af5, wireAppendShapes, wireDecodeShapes, wireEqualShapes),       // kitchen.Shapes
+		wire.GeneratedCodec(0xc32e394a157c82ae, wireAppendShapes, wireDecodeShapes, wireEqualShapes),       // kitchen.Shapes
 		wire.GeneratedCodec(0xa6064fc4f8195461, wireAppendTicket, wireDecodeTicket, wireEqualTicket),       // kitchen.Ticket
 	}
 }

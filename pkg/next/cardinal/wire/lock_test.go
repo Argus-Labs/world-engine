@@ -24,7 +24,8 @@ func field(t testing.TB, name, typ string) wire.Field {
 	return wire.Field{Name: name, Type: ref}
 }
 
-// schemaOf builds a schema from types written as "kind name: Field type, Field type".
+// schemaOf builds a schema from types written as "kind name: Field type, Field type", with a
+// component's or singleton's visibility in front when it is not private: "public component ...".
 func schemaOf(t testing.TB, types ...string) wire.Schema {
 	t.Helper()
 
@@ -32,10 +33,21 @@ func schemaOf(t testing.TB, types ...string) wire.Schema {
 
 	for _, line := range types {
 		head, body, _ := strings.Cut(line, ":")
-		kind, name, ok := strings.Cut(strings.TrimSpace(head), " ")
-		require.True(t, ok, line)
 
-		typ := wire.Type{Name: name, Kind: wire.Kind(kind)}
+		// A component or singleton is private unless its line starts with its visibility, as in
+		// a lock.
+		words := strings.Fields(head)
+		visibility := wire.VisibilityPrivate
+
+		for _, v := range []wire.Visibility{wire.VisibilityPublic, wire.VisibilityOwner} {
+			if len(words) > 0 && words[0] == v.String() {
+				visibility, words = v, words[1:]
+			}
+		}
+
+		require.Len(t, words, 2, line)
+
+		typ := wire.Type{Name: words[1], Kind: wire.Kind(words[0]), Visibility: visibility}
 
 		// Fields are separated by a comma and a space; a type's own commas have no space.
 		for f := range strings.SplitSeq(body, ", ") {
@@ -57,12 +69,12 @@ func baseSchema(t testing.TB) wire.Schema {
 	t.Helper()
 
 	return schemaOf(t,
-		"component game.Health: HP sint64, Max sint64",
-		"component game.Pos: At game.Vec, Tags list<string>",
+		"public component game.Health: HP sint64, Max sint64",
+		"public component game.Pos: At game.Vec, Tags list<string>",
 		"struct game.Vec: X double, Y double",
 		"command game.Move: To game.Vec, Run bool",
 		"event game.Hit: Target entity, Amount sint32",
-		"singleton game.Round: Number uint32",
+		"public singleton game.Round: Number uint32",
 	)
 }
 
@@ -95,63 +107,63 @@ func TestCheckClassifies(t *testing.T) {
 		{
 			name: "nothing changed",
 			schema: []string{
-				"component game.Health: HP sint64, Max sint64",
-				"component game.Pos: At game.Vec, Tags list<string>",
+				"public component game.Health: HP sint64, Max sint64",
+				"public component game.Pos: At game.Vec, Tags list<string>",
 				"struct game.Vec: X double, Y double",
 				"command game.Move: To game.Vec, Run bool",
 				"event game.Hit: Target entity, Amount sint32",
-				"singleton game.Round: Number uint32",
+				"public singleton game.Round: Number uint32",
 			},
 		},
 		{
 			name: "a field appended",
 			schema: []string{
-				"component game.Health: HP sint64, Max sint64, Shield sint64",
-				"component game.Pos: At game.Vec, Tags list<string>",
+				"public component game.Health: HP sint64, Max sint64, Shield sint64",
+				"public component game.Pos: At game.Vec, Tags list<string>",
 				"struct game.Vec: X double, Y double",
 				"command game.Move: To game.Vec, Run bool",
 				"event game.Hit: Target entity, Amount sint32",
-				"singleton game.Round: Number uint32",
+				"public singleton game.Round: Number uint32",
 			},
 			want: []string{"field added game.Health.Shield"},
 		},
 		{
 			name: "a field added in the middle and to a struct",
 			schema: []string{
-				"component game.Health: HP sint64, Regen float, Max sint64",
-				"component game.Pos: At game.Vec, Tags list<string>",
+				"public component game.Health: HP sint64, Regen float, Max sint64",
+				"public component game.Pos: At game.Vec, Tags list<string>",
 				"struct game.Vec: Z double, X double, Y double",
 				"command game.Move: To game.Vec, Run bool",
 				"event game.Hit: Target entity, Amount sint32",
-				"singleton game.Round: Number uint32",
+				"public singleton game.Round: Number uint32",
 			},
 			want: []string{"field added game.Health.Regen", "field added game.Vec.Z"},
 		},
 		{
 			name: "fields reordered",
 			schema: []string{
-				"component game.Health: Max sint64, HP sint64",
-				"component game.Pos: Tags list<string>, At game.Vec",
+				"public component game.Health: Max sint64, HP sint64",
+				"public component game.Pos: Tags list<string>, At game.Vec",
 				"struct game.Vec: Y double, X double",
 				"command game.Move: Run bool, To game.Vec",
 				"event game.Hit: Amount sint32, Target entity",
-				"singleton game.Round: Number uint32",
+				"public singleton game.Round: Number uint32",
 			},
 		},
 		{
 			name: "a table, a command, an event, a singleton and a struct added",
 			schema: []string{
-				"component game.Health: HP sint64, Max sint64",
-				"component game.Pos: At game.Vec, Tags list<string>",
+				"public component game.Health: HP sint64, Max sint64",
+				"public component game.Pos: At game.Vec, Tags list<string>",
 				"struct game.Vec: X double, Y double",
 				"command game.Move: To game.Vec, Run bool",
 				"event game.Hit: Target entity, Amount sint32",
-				"singleton game.Round: Number uint32",
-				"component game.Mana: MP sint64, Pool game.Pool",
+				"public singleton game.Round: Number uint32",
+				"public component game.Mana: MP sint64, Pool game.Pool",
 				"struct game.Pool: Size uint32",
 				"command game.Cast: Spell string",
 				"event game.Died: Who entity",
-				"singleton game.Clock: Now uint64",
+				"public singleton game.Clock: Now uint64",
 			},
 			want: []string{
 				"type added game.Cast", "type added game.Clock", "type added game.Died",
@@ -161,12 +173,12 @@ func TestCheckClassifies(t *testing.T) {
 		{
 			name: "a field retyped",
 			schema: []string{
-				"component game.Health: HP sint32, Max sint64",
-				"component game.Pos: At game.Vec, Tags list<string>",
+				"public component game.Health: HP sint32, Max sint64",
+				"public component game.Pos: At game.Vec, Tags list<string>",
 				"struct game.Vec: X double, Y double",
 				"command game.Move: To game.Vec, Run bool",
 				"event game.Hit: Target entity, Amount sint32",
-				"singleton game.Round: Number uint32",
+				"public singleton game.Round: Number uint32",
 			},
 			want:     []string{"field retyped game.Health.HP"},
 			breaking: true,
@@ -174,12 +186,12 @@ func TestCheckClassifies(t *testing.T) {
 		{
 			name: "a list turned into an array",
 			schema: []string{
-				"component game.Health: HP sint64, Max sint64",
-				"component game.Pos: At game.Vec, Tags array<3,string>",
+				"public component game.Health: HP sint64, Max sint64",
+				"public component game.Pos: At game.Vec, Tags array<3,string>",
 				"struct game.Vec: X double, Y double",
 				"command game.Move: To game.Vec, Run bool",
 				"event game.Hit: Target entity, Amount sint32",
-				"singleton game.Round: Number uint32",
+				"public singleton game.Round: Number uint32",
 			},
 			want:     []string{"field retyped game.Pos.Tags"},
 			breaking: true,
@@ -187,12 +199,12 @@ func TestCheckClassifies(t *testing.T) {
 		{
 			name: "a field removed",
 			schema: []string{
-				"component game.Health: HP sint64",
-				"component game.Pos: At game.Vec, Tags list<string>",
+				"public component game.Health: HP sint64",
+				"public component game.Pos: At game.Vec, Tags list<string>",
 				"struct game.Vec: X double, Y double",
 				"command game.Move: To game.Vec, Run bool",
 				"event game.Hit: Target entity, Amount sint32",
-				"singleton game.Round: Number uint32",
+				"public singleton game.Round: Number uint32",
 			},
 			want:     []string{"field removed game.Health.Max"},
 			breaking: true,
@@ -200,11 +212,11 @@ func TestCheckClassifies(t *testing.T) {
 		{
 			name: "a table removed",
 			schema: []string{
-				"component game.Pos: At game.Vec, Tags list<string>",
+				"public component game.Pos: At game.Vec, Tags list<string>",
 				"struct game.Vec: X double, Y double",
 				"command game.Move: To game.Vec, Run bool",
 				"event game.Hit: Target entity, Amount sint32",
-				"singleton game.Round: Number uint32",
+				"public singleton game.Round: Number uint32",
 			},
 			want:     []string{"type removed game.Health"},
 			breaking: true,
@@ -212,12 +224,12 @@ func TestCheckClassifies(t *testing.T) {
 		{
 			name: "a field renamed with no note",
 			schema: []string{
-				"component game.Health: Current sint64, Max sint64",
-				"component game.Pos: At game.Vec, Tags list<string>",
+				"public component game.Health: Current sint64, Max sint64",
+				"public component game.Pos: At game.Vec, Tags list<string>",
 				"struct game.Vec: X double, Y double",
 				"command game.Move: To game.Vec, Run bool",
 				"event game.Hit: Target entity, Amount sint32",
-				"singleton game.Round: Number uint32",
+				"public singleton game.Round: Number uint32",
 			},
 			want:     []string{"field added game.Health.Current", "field removed game.Health.HP"},
 			breaking: true,
@@ -225,12 +237,12 @@ func TestCheckClassifies(t *testing.T) {
 		{
 			name: "a field renamed with a note",
 			schema: []string{
-				"component game.Health: Current sint64, Max sint64",
-				"component game.Pos: At game.Vec, Tags list<string>",
+				"public component game.Health: Current sint64, Max sint64",
+				"public component game.Pos: At game.Vec, Tags list<string>",
 				"struct game.Vec: X double, Y double",
 				"command game.Move: To game.Vec, Run bool",
 				"event game.Hit: Target entity, Amount sint32",
-				"singleton game.Round: Number uint32",
+				"public singleton game.Round: Number uint32",
 			},
 			renames: []wire.Rename{{From: "game.Health.HP", To: "Current"}},
 			want:    []string{"field renamed game.Health.Current"},
@@ -238,12 +250,12 @@ func TestCheckClassifies(t *testing.T) {
 		{
 			name: "a type renamed with no note",
 			schema: []string{
-				"component game.Life: HP sint64, Max sint64",
-				"component game.Pos: At game.Vec, Tags list<string>",
+				"public component game.Life: HP sint64, Max sint64",
+				"public component game.Pos: At game.Vec, Tags list<string>",
 				"struct game.Vec: X double, Y double",
 				"command game.Move: To game.Vec, Run bool",
 				"event game.Hit: Target entity, Amount sint32",
-				"singleton game.Round: Number uint32",
+				"public singleton game.Round: Number uint32",
 			},
 			want:     []string{"type added game.Life", "type removed game.Health"},
 			breaking: true,
@@ -251,12 +263,12 @@ func TestCheckClassifies(t *testing.T) {
 		{
 			name: "a table and a struct renamed with notes",
 			schema: []string{
-				"component game.Life: HP sint64, Max sint64",
-				"component game.Pos: At game.Vec2, Tags list<string>",
+				"public component game.Life: HP sint64, Max sint64",
+				"public component game.Pos: At game.Vec2, Tags list<string>",
 				"struct game.Vec2: X double, Y double",
 				"command game.Move: To game.Vec2, Run bool",
 				"event game.Hit: Target entity, Amount sint32",
-				"singleton game.Round: Number uint32",
+				"public singleton game.Round: Number uint32",
 			},
 			renames: []wire.Rename{{From: "game.Health", To: "game.Life"}, {From: "game.Vec", To: "game.Vec2"}},
 			want:    []string{"type renamed game.Life", "type renamed game.Vec2"},
@@ -264,12 +276,12 @@ func TestCheckClassifies(t *testing.T) {
 		{
 			name: "a note that names nothing",
 			schema: []string{
-				"component game.Health: HP sint64, Max sint64",
-				"component game.Pos: At game.Vec, Tags list<string>",
+				"public component game.Health: HP sint64, Max sint64",
+				"public component game.Pos: At game.Vec, Tags list<string>",
 				"struct game.Vec: X double, Y double",
 				"command game.Move: To game.Vec, Run bool",
 				"event game.Hit: Target entity, Amount sint32",
-				"singleton game.Round: Number uint32",
+				"public singleton game.Round: Number uint32",
 			},
 			renames: []wire.Rename{{From: "game.Health.Stamina", To: "Energy"}},
 			want:    []string{"rename does not apply "},
@@ -277,12 +289,12 @@ func TestCheckClassifies(t *testing.T) {
 		{
 			name: "a note with a typo leaves the rename uncovered",
 			schema: []string{
-				"component game.Health: Current sint64, Max sint64",
-				"component game.Pos: At game.Vec, Tags list<string>",
+				"public component game.Health: Current sint64, Max sint64",
+				"public component game.Pos: At game.Vec, Tags list<string>",
 				"struct game.Vec: X double, Y double",
 				"command game.Move: To game.Vec, Run bool",
 				"event game.Hit: Target entity, Amount sint32",
-				"singleton game.Round: Number uint32",
+				"public singleton game.Round: Number uint32",
 			},
 			renames: []wire.Rename{{From: "game.Health.Hp", To: "Current"}},
 			want: []string{
@@ -293,12 +305,12 @@ func TestCheckClassifies(t *testing.T) {
 		{
 			name: "a note that would give two fields one name",
 			schema: []string{
-				"component game.Health: Max sint64",
-				"component game.Pos: At game.Vec, Tags list<string>",
+				"public component game.Health: Max sint64",
+				"public component game.Pos: At game.Vec, Tags list<string>",
 				"struct game.Vec: X double, Y double",
 				"command game.Move: To game.Vec, Run bool",
 				"event game.Hit: Target entity, Amount sint32",
-				"singleton game.Round: Number uint32",
+				"public singleton game.Round: Number uint32",
 			},
 			renames:  []wire.Rename{{From: "game.Health.HP", To: "Max"}},
 			want:     []string{"rename does not apply ", "field removed game.Health.HP"},
@@ -307,12 +319,12 @@ func TestCheckClassifies(t *testing.T) {
 		{
 			name: "a component turned into a singleton",
 			schema: []string{
-				"singleton game.Health: HP sint64, Max sint64",
-				"component game.Pos: At game.Vec, Tags list<string>",
+				"public singleton game.Health: HP sint64, Max sint64",
+				"public component game.Pos: At game.Vec, Tags list<string>",
 				"struct game.Vec: X double, Y double",
 				"command game.Move: To game.Vec, Run bool",
 				"event game.Hit: Target entity, Amount sint32",
-				"singleton game.Round: Number uint32",
+				"public singleton game.Round: Number uint32",
 			},
 			want:     []string{"kind changed game.Health"},
 			breaking: true,
@@ -320,23 +332,23 @@ func TestCheckClassifies(t *testing.T) {
 		{
 			name: "a struct registered as a component",
 			schema: []string{
-				"component game.Health: HP sint64, Max sint64",
-				"component game.Pos: At game.Vec, Tags list<string>",
-				"component game.Vec: X double, Y double",
+				"public component game.Health: HP sint64, Max sint64",
+				"public component game.Pos: At game.Vec, Tags list<string>",
+				"public component game.Vec: X double, Y double",
 				"command game.Move: To game.Vec, Run bool",
 				"event game.Hit: Target entity, Amount sint32",
-				"singleton game.Round: Number uint32",
+				"public singleton game.Round: Number uint32",
 			},
 			want: []string{"kind changed game.Vec"},
 		},
 		{
 			name: "the last field holding a struct removed",
 			schema: []string{
-				"component game.Health: HP sint64, Max sint64",
-				"component game.Pos: Tags list<string>",
+				"public component game.Health: HP sint64, Max sint64",
+				"public component game.Pos: Tags list<string>",
 				"command game.Move: Run bool",
 				"event game.Hit: Target entity, Amount sint32",
-				"singleton game.Round: Number uint32",
+				"public singleton game.Round: Number uint32",
 			},
 			want:     []string{"field removed game.Move.To", "field removed game.Pos.At", "type removed game.Vec"},
 			breaking: true,
@@ -465,19 +477,19 @@ func TestUpdateNumbers(t *testing.T) {
 	t.Parallel()
 
 	first := wire.NewLock(schemaOf(t,
-		"component game.Health: HP sint64, Max sint64",
+		"public component game.Health: HP sint64, Max sint64",
 		"struct game.Vec: X double, Y double",
-		"component game.Pos: At game.Vec",
+		"public component game.Pos: At game.Vec",
 	))
 	require.Equal(t, `version 1
 epoch 1
 
-component game.Health = 1 {
+public component game.Health = 1 {
   HP sint64 = 1
   Max sint64 = 2
 }
 
-component game.Pos = 2 {
+public component game.Pos = 2 {
   At game.Vec = 1
 }
 
@@ -489,21 +501,21 @@ struct game.Vec {
 
 	// Remove Max, retype HP, add Shield first in the struct; drop Pos; add Mana.
 	second, findings := first.Update(schemaOf(t,
-		"component game.Health: Shield float, HP sint32",
-		"component game.Mana: MP uint32",
+		"public component game.Health: Shield float, HP sint32",
+		"public component game.Mana: MP uint32",
 	))
 	require.True(t, wire.Breaking(findings))
 	require.Equal(t, `version 1
 epoch 2
 
-component game.Health = 1 {
+public component game.Health = 1 {
   reserved 1 HP
   reserved 2 Max
   Shield float = 3
   HP sint32 = 4
 }
 
-component game.Mana = 3 {
+public component game.Mana = 3 {
   MP uint32 = 1
 }
 
@@ -512,15 +524,15 @@ retired 2 game.Pos
 
 	// Bring back a field called Max, and a type called Pos: both get new numbers.
 	third, findings := second.Update(schemaOf(t,
-		"component game.Health: Shield float, HP sint32, Max sint64",
-		"component game.Mana: MP uint32",
-		"component game.Pos: X double",
+		"public component game.Health: Shield float, HP sint32, Max sint64",
+		"public component game.Mana: MP uint32",
+		"public component game.Pos: X double",
 	))
 	require.False(t, wire.Breaking(findings))
 	require.Equal(t, `version 1
 epoch 2
 
-component game.Health = 1 {
+public component game.Health = 1 {
   reserved 1 HP
   reserved 2 Max
   Shield float = 3
@@ -528,11 +540,11 @@ component game.Health = 1 {
   Max sint64 = 5
 }
 
-component game.Mana = 3 {
+public component game.Mana = 3 {
   MP uint32 = 1
 }
 
-component game.Pos = 4 {
+public component game.Pos = 4 {
   X double = 1
 }
 
@@ -613,7 +625,10 @@ func compatibleChange(t *testing.T, r *rand.Rand, schema wire.Schema, tag string
 	}
 
 	target := &types[r.IntN(len(types))]
-	scalars := []string{"bool", "sint32", "sint64", "uint32", "uint64", "float", "double", "string", "entity", "bytes"}
+	scalars := []string{
+		"bool", "sint8", "sint16", "sint32", "sint64", "uint8", "uint16", "uint32", "uint64", "float", "double",
+		"string", "entity", "bytes",
+	}
 
 	var notes []wire.Rename
 
@@ -731,9 +746,10 @@ func TestLockTextRoundTrips(t *testing.T) {
 	t.Parallel()
 
 	lock := wire.NewLock(schemaOf(t,
-		"component game.All: A bool, B sint32, C sint64, D uint32, E uint64, F float, G double, H string,"+
+		"public component game.All: A bool, B sint32, C sint64, D uint32, E uint64, F float, G double, H string,"+
 			" I bytes, J bytes<16>, K entity, L fixed, M game.Vec, N list<game.Vec>, O array<3,float>,"+
-			" P map<string,game.Vec>, Q list<list<array<2,map<entity,list<bytes>>>>>, R map<fixed,bytes<4>>",
+			" P map<string,game.Vec>, Q list<list<array<2,map<entity,list<bytes>>>>>, R map<fixed,bytes<4>>,"+
+			" S sint8, T sint16, U uint8, V uint16, W map<uint16,list<sint8>>",
 		"struct game.Vec: X double, Y double",
 	))
 
@@ -744,16 +760,16 @@ func TestLockTextRoundTrips(t *testing.T) {
 
 	all, ok := parsed.Type("game.All")
 	require.True(t, ok)
-	require.Len(t, all.Fields, 18)
+	require.Len(t, all.Fields, 23)
 
 	fp1, ok := lock.Fingerprint("game.All")
 	require.True(t, ok)
 
 	// A fingerprint covers a type and the structs it holds, and nothing else.
 	grown, _ := lock.Update(schemaOf(t,
-		"component game.All: A bool",
+		"public component game.All: A bool",
 		"struct game.Vec: X double, Y double",
-		"component game.Other: X bool",
+		"public component game.Other: X bool",
 	))
 	_, ok = grown.Fingerprint("game.Missing")
 	assert.False(t, ok)
@@ -763,9 +779,9 @@ func TestLockTextRoundTrips(t *testing.T) {
 
 	other1, _ := grown.Fingerprint("game.Other")
 	regrown, _ := grown.Update(schemaOf(t,
-		"component game.All: A bool, Z bool",
+		"public component game.All: A bool, Z bool",
 		"struct game.Vec: X double, Y double",
-		"component game.Other: X bool",
+		"public component game.Other: X bool",
 	))
 	other2, _ := regrown.Fingerprint("game.Other")
 	assert.Equal(t, other1, other2)
@@ -783,69 +799,69 @@ func TestLockLineage(t *testing.T) {
 	// Breaking changes still descend: what went is reserved or retired, and never read as
 	// something else.
 	second, findings := first.Update(schemaOf(t,
-		"component game.Health: Shield float, HP sint32",
-		"component game.Place: At game.Point, Tags list<string>",
+		"public component game.Health: Shield float, HP sint32",
+		"public component game.Place: At game.Point, Tags list<string>",
 		"struct game.Point: X double, Y double, Z double",
 		"command game.Move: To game.Point",
 		"event game.Round: Number uint32",
-		"component game.Mana: MP uint32",
+		"public component game.Mana: MP uint32",
 	), wire.Rename{From: "game.Pos", To: "game.Place"}, wire.Rename{From: "game.Vec", To: "game.Point"})
 	require.True(t, wire.Breaking(findings))
 	require.NoError(t, second.DescendsFrom(first))
 	require.Error(t, first.DescendsFrom(second), "an older lock does not descend from a newer one")
 
-	third, _ := second.Update(schemaOf(t, "component game.Mana: MP uint32, Max uint32"))
+	third, _ := second.Update(schemaOf(t, "public component game.Mana: MP uint32, Max uint32"))
 	require.NoError(t, third.DescendsFrom(first))
 	require.NoError(t, third.DescendsFrom(second))
 
 	// Locks that give a number another meaning do not descend.
 	strangers := map[string]wire.Schema{
 		"a field of another type": schemaOf(t,
-			"component game.Health: HP double, Max sint64",
-			"component game.Pos: At game.Vec, Tags list<string>",
+			"public component game.Health: HP double, Max sint64",
+			"public component game.Pos: At game.Vec, Tags list<string>",
 			"struct game.Vec: X double, Y double",
 			"command game.Move: To game.Vec, Run bool",
 			"event game.Hit: Target entity, Amount sint32",
-			"singleton game.Round: Number uint32",
+			"public singleton game.Round: Number uint32",
 		),
 		"a field gone without a trace": schemaOf(t,
-			"component game.Health: HP sint64",
-			"component game.Pos: At game.Vec, Tags list<string>",
+			"public component game.Health: HP sint64",
+			"public component game.Pos: At game.Vec, Tags list<string>",
 			"struct game.Vec: X double, Y double",
 			"command game.Move: To game.Vec, Run bool",
 			"event game.Hit: Target entity, Amount sint32",
-			"singleton game.Round: Number uint32",
+			"public singleton game.Round: Number uint32",
 		),
 		"a held struct with another field": schemaOf(t,
-			"component game.Health: HP sint64, Max sint64",
-			"component game.Pos: At game.Vec, Tags list<string>",
+			"public component game.Health: HP sint64, Max sint64",
+			"public component game.Pos: At game.Vec, Tags list<string>",
 			"struct game.Vec: X double, Y float",
 			"command game.Move: To game.Vec, Run bool",
 			"event game.Hit: Target entity, Amount sint32",
-			"singleton game.Round: Number uint32",
+			"public singleton game.Round: Number uint32",
 		),
 		"an element of another type": schemaOf(t,
-			"component game.Health: HP sint64, Max sint64",
-			"component game.Pos: At game.Vec, Tags list<bytes>",
+			"public component game.Health: HP sint64, Max sint64",
+			"public component game.Pos: At game.Vec, Tags list<bytes>",
 			"struct game.Vec: X double, Y double",
 			"command game.Move: To game.Vec, Run bool",
 			"event game.Hit: Target entity, Amount sint32",
-			"singleton game.Round: Number uint32",
+			"public singleton game.Round: Number uint32",
 		),
 		"a type of another kind": schemaOf(t,
-			"singleton game.Health: HP sint64, Max sint64",
-			"component game.Pos: At game.Vec, Tags list<string>",
+			"public singleton game.Health: HP sint64, Max sint64",
+			"public component game.Pos: At game.Vec, Tags list<string>",
 			"struct game.Vec: X double, Y double",
 			"command game.Move: To game.Vec, Run bool",
 			"event game.Hit: Target entity, Amount sint32",
-			"singleton game.Round: Number uint32",
+			"public singleton game.Round: Number uint32",
 		),
 		"a type gone without a trace": schemaOf(t,
-			"component game.Health: HP sint64, Max sint64",
-			"component game.Pos: At game.Vec, Tags list<string>",
+			"public component game.Health: HP sint64, Max sint64",
+			"public component game.Pos: At game.Vec, Tags list<string>",
 			"struct game.Vec: X double, Y double",
 			"command game.Move: To game.Vec, Run bool",
-			"singleton game.Round: Number uint32",
+			"public singleton game.Round: Number uint32",
 		),
 	}
 	for name, schema := range strangers {

@@ -89,6 +89,11 @@ const (
 // TypeRef is the type of a field as the wire sees it.
 type TypeRef struct {
 	Kind RefKind
+	// Bits is the width of the Go integer behind a RefSint32 or RefUint32 when it is narrower than
+	// 32 bits: 8 or 16. It is zero for a 32-bit integer and for every other kind. The wire carries
+	// a narrow integer as a sint32 or uint32 all the same, but a decoder refuses a value the Go
+	// type cannot hold, so the lock records the width: a narrower one is a retype.
+	Bits int
 	// Name is the wire name of the struct type, for RefStruct.
 	Name string
 	// Len is the length of a RefArray, or of a fixed-length RefBytes.
@@ -139,8 +144,23 @@ func scalarKind(name string) (RefKind, bool) {
 	return 0, false
 }
 
+// narrowRef returns the integer narrower than 32 bits that a lock spells name: sint8, sint16,
+// uint8 or uint16.
+func narrowRef(name string) (TypeRef, bool) {
+	for _, k := range [...]RefKind{RefSint32, RefUint32} {
+		for _, bits := range [...]int{8, 16} {
+			if r := (TypeRef{Kind: k, Bits: bits}); r.String() == name {
+				return r, true
+			}
+		}
+	}
+
+	return TypeRef{}, false
+}
+
 // String returns the canonical spelling of the type, as a lock writes it: a scalar name, a struct's
-// wire name, "bytes", "bytes<16>", "list<T>", "array<3,T>" or "map<K,V>".
+// wire name, "bytes", "bytes<16>", "list<T>", "array<3,T>" or "map<K,V>". An integer narrower than
+// 32 bits is spelled by its width, "sint8" or "uint16", though it travels as a sint32 or uint32.
 func (r TypeRef) String() string {
 	switch r.Kind {
 	case RefBytes:
@@ -157,7 +177,13 @@ func (r TypeRef) String() string {
 		return refArrayPrefix + strconv.Itoa(r.Len) + "," + r.Elem.String() + ">"
 	case RefMap:
 		return refMapPrefix + r.Key.String() + "," + r.Elem.String() + ">"
-	case RefBool, RefSint32, RefSint64, RefUint32, RefUint64, RefFloat, RefDouble, RefString, RefEntity, RefFixed:
+	case RefSint32, RefUint32:
+		if r.Bits != 0 {
+			return strings.TrimSuffix(scalarName(r.Kind), "32") + strconv.Itoa(r.Bits)
+		}
+
+		return scalarName(r.Kind)
+	case RefBool, RefSint64, RefUint64, RefFloat, RefDouble, RefString, RefEntity, RefFixed:
 		return scalarName(r.Kind)
 	}
 
@@ -167,6 +193,39 @@ func (r TypeRef) String() string {
 // Equal reports whether r and o are the same type.
 func (r TypeRef) Equal(o TypeRef) bool {
 	return r.String() == o.String()
+}
+
+// intWidth returns the width in bits of the Go integer behind a RefSint32 or RefUint32, and zero
+// for every other kind.
+func (r TypeRef) intWidth() int {
+	switch {
+	case r.Kind != RefSint32 && r.Kind != RefUint32:
+		return 0
+	case r.Bits == 0:
+		return 32
+	}
+
+	return r.Bits
+}
+
+// widened reports whether now is was with one or more integers made wider within their kind,
+// int8 to int16 or int32 or uint8 to uint16 or uint32, and nothing else changed. Every value of
+// was fits now and travels the same way, so what was written as was reads as now.
+func widened(was, now TypeRef) bool {
+	return !was.Equal(now) && fitsIn(was, now)
+}
+
+// fitsIn reports whether now is was, or was with integers made wider within their kind.
+func fitsIn(was, now TypeRef) bool {
+	switch {
+	case was.Kind != now.Kind, was.Len != now.Len, was.Name != now.Name, was.intWidth() > now.intWidth(),
+		(was.Key == nil) != (now.Key == nil), (was.Elem == nil) != (now.Elem == nil):
+		return false
+	case was.Key != nil && !fitsIn(*was.Key, *now.Key):
+		return false
+	}
+
+	return was.Elem == nil || fitsIn(*was.Elem, *now.Elem)
 }
 
 // Collection reports whether the type is a list, array or map: something protobuf cannot nest
@@ -244,6 +303,10 @@ func parseRef(s string) (TypeRef, string, error) {
 
 	if k, ok := scalarKind(name); ok {
 		return TypeRef{Kind: k}, rest, nil
+	}
+
+	if ref, ok := narrowRef(name); ok {
+		return ref, rest, nil
 	}
 
 	if !validWireName(name) {
@@ -399,6 +462,8 @@ type Type struct {
 	// for a struct.
 	Name string
 	Kind Kind
+	// Visibility is that of a component or singleton. It is zero for every other kind.
+	Visibility Visibility
 	// ID is the type ID. It is zero for a struct, and in a schema that no lock has numbered.
 	ID uint32
 	// Fields are in Go declaration order in a schema derived from Go types, and in field-number

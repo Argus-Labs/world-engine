@@ -24,6 +24,10 @@ const (
 	mapEntryKey   = "key"
 	mapEntryValue = "value"
 	protoSuffix   = ".proto"
+
+	// leftOutNote says, in a file written for clients, that private types are not in it.
+	leftOutNote = "// Private components and singletons, and the structs only they hold, are left out: no client\n" +
+		"// receives them."
 )
 
 // ProtoFile is the .proto file describing a game's schema: one message per type the lock pins.
@@ -33,6 +37,8 @@ type ProtoFile struct {
 	// Package is the protobuf package.
 	Package  string
 	Messages []*ProtoMessage
+	// LeftOut is the number of private types the file leaves out, in a file written for clients.
+	LeftOut int
 }
 
 // ProtoMessage is one message.
@@ -119,6 +125,22 @@ func Proto(lock *wire.Lock, pkg string) (*ProtoFile, error) {
 
 		file.Messages = append(file.Messages, msg)
 	}
+
+	return file, nil
+}
+
+// ClientProto is Proto for the part of the lock that clients receive: it leaves out the private
+// components and singletons, and the structs only they hold. It is the .proto file `world gen`
+// writes.
+func ClientProto(lock *wire.Lock, pkg string) (*ProtoFile, error) {
+	client := lock.WithoutPrivate()
+
+	file, err := Proto(client, pkg)
+	if err != nil {
+		return nil, err
+	}
+
+	file.LeftOut = len(lock.Types) - len(client.Types)
 
 	return file, nil
 }
@@ -315,6 +337,11 @@ func (f *ProtoFile) Format() []byte {
 	b.WriteString("// in pkg/next/cardinal/wire says how the shard encodes a value of each type.\n\n")
 	b.WriteString("syntax = \"proto3\";\n\n")
 	b.WriteString("package " + f.Package + ";\n")
+
+	// Said without a count, so that a change to the private types alone leaves the file as it is.
+	if f.LeftOut > 0 {
+		b.WriteString("\n" + leftOutNote + "\n")
+	}
 
 	for _, msg := range f.Messages {
 		b.WriteByte('\n')

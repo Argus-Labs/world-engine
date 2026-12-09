@@ -7,8 +7,9 @@ import (
 
 // descendsFrom reports, as a nil error, that data written under old still means the same thing
 // under l: l was reached from old by Update alone. Every type ID old knows is the same type in l
-// or is retired there, every field number is a field of the same wire type or is reserved, and
-// nothing old had given up is in use again. Names do not matter: a rename keeps the number.
+// or is retired there, every field number is a field of the same wire type, perhaps with its
+// integers widened, or is reserved, and nothing old had given up is in use again. Names do not
+// matter: a rename keeps the number.
 func (l *Lock) descendsFrom(old *Lock) error {
 	if old.Epoch > l.Epoch {
 		return fmt.Errorf("it was written at protocol epoch %d, and this build is at epoch %d", old.Epoch, l.Epoch)
@@ -115,10 +116,11 @@ func (c *lineage) sameType(was, now *Type) error {
 	return nil
 }
 
-// sameRef reports whether two field types are the same on the wire. Structs are compared by what
-// they hold and not by name, so a renamed struct is the same struct.
+// sameRef reports whether two field types are the same on the wire, and every integer of now at
+// least as wide as the one it was: every value written fits. Structs are compared by what they
+// hold and not by name, so a renamed struct is the same struct.
 func (c *lineage) sameRef(was, now TypeRef) bool {
-	if was.Kind != now.Kind || was.Len != now.Len {
+	if was.Kind != now.Kind || was.Len != now.Len || was.intWidth() > now.intWidth() {
 		return false
 	}
 

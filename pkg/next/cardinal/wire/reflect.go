@@ -57,7 +57,12 @@ func reflectDecls(entries []cardinal.SchemaEntry, nameAnonymous bool) (Schema, [
 			return Schema{}, nil, fmt.Errorf("%w: %s has no Go type", ErrSchema, entry.Name)
 		}
 
-		decls = append(decls, Decl{Name: entry.Name, Kind: kind, Type: d.describe(entry.Type)})
+		decls = append(decls, Decl{
+			Name:       entry.Name,
+			Kind:       kind,
+			Visibility: entryVisibility(entry),
+			Type:       d.describe(entry.Type),
+		})
 	}
 
 	schema, err := build(decls, nameAnonymous)
@@ -88,6 +93,20 @@ func entryKind(entry *cardinal.SchemaEntry) (Kind, bool) {
 	}
 
 	return "", false
+}
+
+// entryVisibility maps a core visibility to a schema one. Build refuses one it does not know.
+func entryVisibility(entry *cardinal.SchemaEntry) Visibility {
+	switch entry.Visibility {
+	case cardinal.Private:
+		return VisibilityPrivate
+	case cardinal.Public:
+		return VisibilityPublic
+	case cardinal.Owner:
+		return VisibilityOwner
+	}
+
+	return Visibility(entry.Visibility)
 }
 
 // describer builds one TypeDesc per Go type.
