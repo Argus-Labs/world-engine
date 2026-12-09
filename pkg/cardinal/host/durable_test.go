@@ -3,6 +3,7 @@ package host_test
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -143,33 +144,57 @@ func (c *caller) vault(slip int64) uint32 {
 type gate struct {
 	journal.Storage
 
-	appends, syncs sync.Mutex
+	appends, syncs stop
+}
+
+// stop is one kind of call of a gate: while the test holds it, the call waits.
+type stop struct {
+	mu sync.Mutex
+
+	// waiting counts the calls at the stop.
+	waiting atomic.Int32
 }
 
 func (g *gate) AppendSegment(ctx context.Context, id uint64, data []byte) error {
-	g.appends.Lock()
-	g.appends.Unlock() //nolint:staticcheck // an empty critical section: wait while the test holds the gate
+	g.appends.pass()
 
 	return g.Storage.AppendSegment(ctx, id, data)
 }
 
 func (g *gate) SyncSegment(ctx context.Context, id uint64) error {
-	g.syncs.Lock()
-	g.syncs.Unlock() //nolint:staticcheck // an empty critical section: wait while the test holds the gate
+	g.syncs.pass()
 
 	return g.Storage.SyncSegment(ctx, id)
 }
 
+// pass returns once the test does not hold the stop.
+func (s *stop) pass() {
+	s.waiting.Add(1)
+	defer s.waiting.Add(-1)
+
+	s.mu.Lock()
+	s.mu.Unlock() //nolint:staticcheck // an empty critical section: wait while the test holds the gate
+}
+
+// reached waits until the journal's writer is at the stop the test holds. The writer appends a
+// tick's record and then syncs it, so at the syncs the record is written.
+func (s *stop) reached(t *testing.T) {
+	t.Helper()
+
+	require.Eventually(t, func() bool { return s.waiting.Load() > 0 },
+		30*time.Second, time.Millisecond, "the journal's writer is not at the stop")
+}
+
 // shut stops the journal's writer at its next call of one kind, and returns what lets it go on.
 // The test's end lets it go on too: a host cannot stop while its journal waits.
-func (g *gate) shut(t *testing.T, calls *sync.Mutex) func() {
+func (g *gate) shut(t *testing.T, calls *stop) func() {
 	t.Helper()
 
 	var once sync.Once
 
-	calls.Lock()
+	calls.mu.Lock()
 
-	open := func() { once.Do(calls.Unlock) }
+	open := func() { once.Do(calls.mu.Unlock) }
 	t.Cleanup(open)
 
 	return open
@@ -227,14 +252,14 @@ func TestKillBetweenTheFrameAndTheSync(t *testing.T) {
 	cases := []struct {
 		name string
 		// stops picks the call the journal's writer stops at.
-		stops func(*gate) *sync.Mutex
+		stops func(*gate) *stop
 		// written says that the directory the process leaves has the tick's record.
 		written bool
 	}{
-		{name: "the record was never written", stops: func(g *gate) *sync.Mutex { return &g.appends }},
+		{name: "the record was never written", stops: func(g *gate) *stop { return &g.appends }},
 		{
 			name:    "the record was written and not synced",
-			stops:   func(g *gate) *sync.Mutex { return &g.syncs },
+			stops:   func(g *gate) *stop { return &g.syncs },
 			written: true,
 		},
 	}
@@ -264,7 +289,8 @@ func TestKillBetweenTheFrameAndTheSync(t *testing.T) {
 
 			// The disk stops answering. A deposit, which is durable, and a hit, which is not, run
 			// in the next tick.
-			disk.shut(t, tc.stops(disk))
+			stopped := tc.stops(disk)
+			disk.shut(t, stopped)
 
 			alice.deposit(2, slip)
 			alice.hit(3)
@@ -285,7 +311,9 @@ func TestKillBetweenTheFrameAndTheSync(t *testing.T) {
 			require.Zero(t, stats.RepliesReleased, "%+v", stats)
 			require.False(t, alice.answered(2), "a durable command was answered from a tick the journal does not have")
 
-			// The process is killed.
+			// The process is killed while its writer waits for the disk.
+			stopped.reached(t)
+
 			second := steppedOn(t, first.left(), mods)
 			recovery := second.host.Recovery()
 
