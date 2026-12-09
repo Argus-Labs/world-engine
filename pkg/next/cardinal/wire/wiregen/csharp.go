@@ -51,8 +51,11 @@ func CSharpNamespace(protoPackage string) string {
 // the WorldEngine.Cardinal runtime and no protobuf library. Queues and signals never reach a
 // client and are left out, with the structs only they hold. So are private components and
 // singletons and the structs only they hold, which the client .proto file leaves out too
-// (Lock.WithoutPrivate). The schema hash is still that of the whole lock, which the shard
-// compares.
+// (Lock.WithoutPrivate). The schema hash is still that of the whole lock. A shard does not compare
+// it: it accepts any client of its protocol epoch. The client compares the hash the shard sends
+// with the one generated into it (ShardSession.SchemaMatches). So a client generated before a
+// change to a private type sees them differ, though the epoch and its types and codecs stay the
+// same: generating it again changes only its SchemaHash and SchemaHashHex constants.
 func CSharp(lock *wire.Lock, opts CSharpOptions) (File, error) {
 	if opts.Path == "" {
 		return File{}, fmt.Errorf("%w: no output path", ErrCSharp)
