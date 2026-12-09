@@ -654,7 +654,8 @@ func (w *World) finalizeBodiesTask(startIndex, endIndex, workerIndex int, ctx *s
 			b.sleepTime = 0.0
 
 			if b.bodyType == DynamicBody && enableContinuous && maxVelocity*timeStep > 0.5*sim.minExtent {
-				// This flag is only retained for debug draw
+				// Mark as fast so shape AABB updates below skip redundant refits
+				// handled by solveContinuous / bullet CCD.
 				sim.flags |= isFast
 
 				// Store in the worker's fast array for the continuous

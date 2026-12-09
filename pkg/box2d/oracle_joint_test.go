@@ -4,13 +4,13 @@
 // was ported, or from the upstream documentation — never from the Go
 // implementation's own output:
 //
-//   - src/joint.c           b2Joint_*, b2GetJointReaction, b2DrawJoint
-//   - src/distance_joint.c  b2DistanceJoint_*, b2SolveDistanceJoint, b2DrawDistanceJoint
-//   - src/revolute_joint.c  b2RevoluteJoint_*, b2SolveRevoluteJoint, b2DrawRevoluteJoint
-//   - src/prismatic_joint.c b2PrismaticJoint_*, b2SolvePrismaticJoint, b2DrawPrismaticJoint
+//   - src/joint.c           b2Joint_*, b2GetJointReaction
+//   - src/distance_joint.c  b2DistanceJoint_*, b2SolveDistanceJoint
+//   - src/revolute_joint.c  b2RevoluteJoint_*, b2SolveRevoluteJoint
+//   - src/prismatic_joint.c b2PrismaticJoint_*, b2SolvePrismaticJoint
 //   - src/motor_joint.c     b2MotorJoint_*
-//   - src/weld_joint.c      b2WeldJoint_*, b2DrawWeldJoint
-//   - src/wheel_joint.c     b2WheelJoint_*, b2SolveWheelJoint, b2DrawWheelJoint
+//   - src/weld_joint.c      b2WeldJoint_*
+//   - src/wheel_joint.c     b2WheelJoint_*, b2SolveWheelJoint
 //   - include/box2d/box2d.h documented per-function contracts
 //   - docs/simulation.md    "Joints" section behavioral contracts
 //
@@ -69,8 +69,7 @@ func oracleJointWorld(t *testing.T, gravity box2d.Vec2) *box2d.World {
 }
 
 // oracleJointBody creates a body carrying one 0.5x0.5 box so the broad phase
-// (and therefore World.Draw, which only visits bodies it finds through the
-// trees) can see it. Density is the ShapeDef default of 1, hence mass 0.25.
+// can see it. Density is the ShapeDef default of 1, hence mass 0.25.
 func oracleJointBody(t *testing.T, world *box2d.World, bodyType box2d.BodyType,
 	position box2d.Vec2, rotation box2d.Rot,
 ) box2d.BodyID {

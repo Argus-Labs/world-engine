@@ -8,8 +8,6 @@
 // Deviation from upstream: the B2_WELD_BLOCK_SOLVE branch of b2SolveWeldJoint
 // is compiled out upstream (the macro is 0 because block solving does not work
 // with mixed stiffness values) and is not ported.
-//
-// TODO(E13b): b2DrawWeldJoint is deferred to the debug draw stage.
 
 package box2d
 

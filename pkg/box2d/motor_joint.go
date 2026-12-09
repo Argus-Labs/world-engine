@@ -4,8 +4,6 @@
 // Public API mapping: b2MotorJoint_SetLinearVelocity →
 // (*World).SetMotorJointLinearVelocity, b2MotorJoint_GetLinearVelocity →
 // (*World).MotorJointLinearVelocity, and so on (getters are Get-less).
-//
-// TODO(E13b): b2DrawJoint's motor case is deferred to the debug draw stage.
 
 package box2d
 

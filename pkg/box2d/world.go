@@ -1,6 +1,6 @@
 // Ported to Go from Box2D v3.2.0 (https://github.com/erincatto/box2d) — file src/physics_world.c, src/physics_world.h
 // (world struct, create/destroy, id validation and lookup helpers; Step,
-// queries, events and debug draw arrive with later stages).
+// queries and events live in sibling files).
 //
 // DESIGN DEVIATION (approved): no world registry, owner tokens instead.
 //
@@ -589,7 +589,7 @@ const stepPanickedMsg = "box2d: this world's previous Step was unwound by a pani
 // callback) stepPanicked is false, so behavior there is unchanged.
 //
 // Scope — a deliberate contract call: Step and every READ path (the world
-// queries, event accessors, Draw, and the per-body/shape/chain data getters)
+// queries, event accessors, and the per-body/shape/chain data getters)
 // check the poison, because a zero-value read is a wrong answer a caller
 // acts on. The MUTATORS keep their plain locked-guard shape unchecked: a
 // recovered tick cannot complete without hitting a read or Step, so it dies

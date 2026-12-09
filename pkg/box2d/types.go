@@ -332,7 +332,7 @@ type SurfaceMaterial struct {
 	// combining functions. It is not used internally.
 	UserMaterialID uint64
 
-	// Custom debug draw color.
+	// Custom color retained for API compatibility; unused.
 	CustomColor uint32
 }
 
@@ -545,7 +545,7 @@ type JointDef struct {
 	// Constraint damping ratio (advanced feature)
 	ConstraintDampingRatio float64
 
-	// Debug draw scale
+	// Draw scale retained for API compatibility; unused.
 	DrawScale float64
 
 	// Set this flag to true if the attached bodies should collide
