@@ -13,12 +13,12 @@ command game.CreatePlayer = 2 {
   Nickname string = 1
 }
 
-component game.Gravestone = 3 {
+public component game.Gravestone = 3 {
   Nickname string = 1
   DiedAt uint64 = 2
 }
 
-component game.Health = 4 {
+public component game.Health = 4 {
   HP sint64 = 1
 }
 
@@ -31,11 +31,11 @@ event game.PlayerDeath = 6 {
   Killer string = 2
 }
 
-component game.PlayerTag = 7 {
+public component game.PlayerTag = 7 {
   Nickname string = 1
 }
 
-singleton game.Presence = 8 {
+public singleton game.Presence = 8 {
   Online uint32 = 1
 }
 

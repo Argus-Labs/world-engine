@@ -7,23 +7,15 @@ syntax = "proto3";
 
 package linked;
 
+// Private components and singletons, and the structs only they hold, are left out: no client
+// receives them.
+
 // The signal isc.Arrived, type ID 1.
 message isc_Arrived {
   string Sender = 1;
   uint64 History = 2;
   uint64 Tick = 3;
   uint32 Seq = 4;
-}
-
-// The singleton isc.Inbox, type ID 2.
-message isc_Inbox {
-  map<string, isc_Mark> Marks = 1;
-}
-
-// The struct isc.Mark.
-message isc_Mark {
-  uint64 Tick = 1;
-  uint32 Seq = 2;
 }
 
 // The component linked.Beacon, type ID 3.

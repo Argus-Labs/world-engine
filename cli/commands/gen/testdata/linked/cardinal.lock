@@ -20,7 +20,7 @@ struct isc.Mark {
   Seq uint32 = 2
 }
 
-component linked.Beacon = 3 {
+public component linked.Beacon = 3 {
   Lit bool = 1
   Switched uint32 = 2
 }
@@ -29,7 +29,7 @@ command linked.Light = 4 {
   On bool = 1
 }
 
-singleton linked.Visits = 5 {
+public singleton linked.Visits = 5 {
   Sessions uint32 = 1
 }
 
