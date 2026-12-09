@@ -1,6 +1,10 @@
 # cardinal.lock pins this shard's wire schema: the type ID of every registered type and the
 # number of every field. Neither is ever reused. `world gen` writes this file: commit it and
 # review its diffs, but do not edit it by hand.
+#
+# The revision lines at the end are its history, one for each run of `world gen` that changed it:
+# an ID chained over the revision before, the protocol epoch and the schema hash. Never merge two
+# locks: on a conflict here, take the lock of the branch you merge into and run `world gen` again.
 version 1
 epoch 1
 
@@ -9,10 +13,27 @@ signal isc.Arrived = 1 {
   History uint64 = 2
   Tick uint64 = 3
   Seq uint32 = 4
+  Command bool = 5
+}
+
+command isc.Batch = 9 {
+}
+
+signal isc.Buried = 10 {
+  Sender string = 1
+  History uint64 = 2
+  Tick uint64 = 3
+  Seq uint32 = 4
+}
+
+struct isc.Debt {
+  Reason string = 1
+  Tick uint64 = 2
 }
 
 singleton isc.Inbox = 2 {
   Marks map<string,isc.Mark> = 1
+  Owed map<string,isc.Debt> = 2
 }
 
 struct isc.Mark {
@@ -20,7 +41,25 @@ struct isc.Mark {
   Seq uint32 = 2
 }
 
-component linked.Beacon = 3 {
+singleton isc.Outbound = 11 {
+  Parked map<string,isc.Parked> = 1
+}
+
+struct isc.Parked {
+  Tick uint64 = 1
+  Seq uint32 = 2
+  Reason string = 3
+}
+
+signal isc.Parking = 12 {
+  To string = 1
+  Tick uint64 = 2
+  Seq uint32 = 3
+  Reason string = 4
+  Resumed bool = 5
+}
+
+public component linked.Beacon = 3 {
   Lit bool = 1
   Switched uint32 = 2
 }
@@ -29,7 +68,7 @@ command linked.Light = 4 {
   On bool = 1
 }
 
-singleton linked.Visits = 5 {
+public singleton linked.Visits = 5 {
   Sessions uint32 = 1
 }
 
@@ -44,3 +83,6 @@ signal session.Disconnected = 7 {
 signal session.Started = 8 {
   StreamEpoch uint64 = 1
 }
+
+revision 4ada0a374ac5466bc1a5cec0b9852e17fb64ec3b074c85046ee5d94c4d456290 epoch 1 schema 8071349b069159e10a251a42d18b0fd5bd233b75d8a1d47fc1ed5feebb258231
+revision dd35bf0cc1a3ccd6bb71c443c1774d2e9635497003b95664931c6d4b9dc8f9b3 epoch 1 schema 017d47d71c03e2e06a607d4aa338b4775feb36755ec908d61d1ce6a9363ab2fc
