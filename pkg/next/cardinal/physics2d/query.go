@@ -16,7 +16,12 @@ import (
 //	}
 //
 // A query sees the world as the last step left it. What the game has written to the tables
-// since then is not in it until the next step.
+// since then is not in it until the next step. The exception is the tick after the shard dropped
+// the world (see the package documentation): the first query builds a new one from the tables as
+// they are at that moment, with what the tick has written so far. The shard also drops the world
+// in the middle of a tick, when a command is rejected after its query built it, whatever the
+// command wrote: the next query that tick builds it again (see the package documentation for the
+// cost).
 type Query struct {
 	Engine     cardinal.Res[*engine]
 	Transforms cardinal.Read[Transform2D]

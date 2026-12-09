@@ -66,7 +66,10 @@
 // and ends its segment: nothing after it is read. A header is written on its own and synced before
 // anything follows it, so a segment shorter than a header is one whose creation a crash cut short:
 // it never held a record, and the next start removes it. A segment long enough to hold a header
-// that does not start with one is damage, and Recover refuses it with [ErrCorrupt].
+// that does not start with one, Recover refuses with [ErrCorrupt]. A crash of the process never
+// leaves one, but a power loss can, while the journal creates a segment: the file system may keep
+// the header's length and not its bytes. Recovery cannot tell that segment, which held nothing,
+// from damage, and stops until it is removed.
 //
 // Every run of the process starts a segment of its own, and a new segment starts after every
 // snapshot and when one grows past [Options.SegmentBytes]. The last record of a log that was not

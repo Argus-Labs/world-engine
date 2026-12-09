@@ -94,10 +94,11 @@ func (s step) flushContacts(e *engine) {
 }
 
 // quietStep reports whether Box2D saw no contact and no sensor overlap begin or end in the step
-// that just ran. Every shape the module builds has sensor events on, and every one but a chain's
-// segments has contact events on, which a contact needs on one of its two shapes: a chain is
-// static and only touches shapes that are not. So a touch that begins or ends in a step is
-// always in these lists.
+// that just ran. Every shape the module builds has sensor events on, chains included, and every
+// one but a chain's segments has contact events on. A contact needs them on one of its two shapes,
+// and Box2D makes no contact between two segments, chained or not: the other shape of a chain
+// segment's contact is a circle, a capsule or a polygon, which has them on, whatever body either
+// belongs to. So a touch that begins or ends in a step is always in these lists.
 func (e *engine) quietStep() bool {
 	contacts := e.world.ContactEvents()
 	sensors := e.world.SensorEvents()
