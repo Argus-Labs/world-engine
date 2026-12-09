@@ -32,11 +32,11 @@ struct combat.AbilityKit {
   Scaling list<combat.ScalingRule> = 9
 }
 
-component combat.AbilityRuntime = 3 {
+owner component combat.AbilityRuntime = 3 {
   OwnerEntity entity = 1
   IsAutoCast bool = 2
   Suspended bool = 3
-  Phase uint32 = 4
+  Phase uint8 = 4
   CooldownRemaining float = 5
   CooldownStarted bool = 6
   CooldownReducedUnsent bool = 7
@@ -66,7 +66,7 @@ signal combat.ApplyDamageSignal = 7 {
   Tag string = 5
   EntityType string = 6
   SourceAbilityID string = 7
-  SourceKind uint32 = 8
+  SourceKind uint8 = 8
   SourceBossID string = 9
   SourceDmgMult float = 10
   Kit combat.AbilityKit = 11
@@ -101,7 +101,7 @@ event combat.BossHealthUpdate = 10 {
   Reason string = 6
 }
 
-component combat.BossMetadata = 11 {
+public component combat.BossMetadata = 11 {
   BossID string = 1
   DefenseMultiplier float = 2
   Featured bool = 3
@@ -118,7 +118,7 @@ component combat.Buff = 12 {
   Target entity = 8
 }
 
-component combat.BuffList = 13 {
+public component combat.BuffList = 13 {
   MovementSpeedModifierSum float = 1
   DamageModifierSum float = 2
   CooldownModifierSum float = 3
@@ -132,7 +132,7 @@ event combat.ConstructHealthUpdate = 14 {
   Change sint64 = 4
 }
 
-component combat.ConstructTag = 15 {
+public component combat.ConstructTag = 15 {
   IsAlive bool = 1
 }
 
@@ -169,7 +169,7 @@ event combat.DamageApplied = 17 {
   IsStatusEffectTick bool = 6
 }
 
-component combat.DashState = 18 {
+public component combat.DashState = 18 {
   IsDashing bool = 1
   DamageTakenMultiplier float = 2
 }
@@ -216,7 +216,7 @@ component combat.DoT = 21 {
   Crit combat.CritConfig = 14
 }
 
-component combat.DownedState = 22 {
+public component combat.DownedState = 22 {
   IsDowned bool = 1
   DownedAtTick uint64 = 2
   ConsecutiveDownedCount sint64 = 3
@@ -241,7 +241,7 @@ component combat.EnemyStats = 25 {
   BodyRadius double = 3
 }
 
-component combat.EnemyTag = 26 {
+public component combat.EnemyTag = 26 {
   Type string = 1
   IsElite bool = 2
   IsBoss bool = 3
@@ -252,13 +252,13 @@ signal combat.ExecuteHookSignal = 27 {
   Context combat.HookContext = 2
 }
 
-singleton combat.GamePhase = 28 {
+public singleton combat.GamePhase = 28 {
   Paused bool = 1
   TowerMode bool = 2
   ManualCombat bool = 3
 }
 
-component combat.Health = 29 {
+public component combat.Health = 29 {
   HP sint64 = 1
   MaxHP sint64 = 2
   BaseMaxHP sint64 = 3
@@ -292,7 +292,7 @@ struct combat.HookContext {
   ContextDamage double = 9
   Trigger string = 10
   EntityType string = 11
-  SourceKind uint32 = 12
+  SourceKind uint8 = 12
   IsReturning bool = 13
   AuraEntity entity = 14
   AoETag string = 15
@@ -364,7 +364,7 @@ command combat.InflictStatusEffectCommand = 32 {
   StackBehavior string = 8
 }
 
-component combat.Invulnerable = 33 {
+public component combat.Invulnerable = 33 {
   Source string = 1
   ExpiresAtTick uint64 = 2
 }
@@ -376,7 +376,7 @@ component combat.LastHit = 34 {
   Tag string = 4
 }
 
-component combat.LevelUpMode = 35 {
+owner component combat.LevelUpMode = 35 {
   Protected bool = 1
 }
 
@@ -393,7 +393,7 @@ signal combat.MeleeContactSignal = 36 {
   Radius double = 10
   From double = 11
   To double = 12
-  SourceKind uint32 = 13
+  SourceKind uint8 = 13
 }
 
 component combat.MeleeHistory = 37 {
@@ -404,7 +404,7 @@ component combat.MeleeHistory = 37 {
   Tip combat.Vec2 = 5
 }
 
-component combat.Metric = 38 {
+public component combat.Metric = 38 {
   DamageDealt sint64 = 1
   BossDamageDealt sint64 = 2
   DamageReceived sint64 = 3
@@ -419,7 +419,7 @@ component combat.MobAbilityState = 39 {
   CastLockDurationTicks uint64 = 2
 }
 
-component combat.PetShield = 40 {
+public component combat.PetShield = 40 {
   Active bool = 1
   VisualPetID string = 2
   RemainingAbsorb sint64 = 3
@@ -433,14 +433,14 @@ event combat.PlayerDowned = 41 {
   BleedoutDuration double = 4
 }
 
-component combat.PlayerTag = 42 {
+public component combat.PlayerTag = 42 {
   Owner string = 1
   Nickname string = 2
   IsBot bool = 3
   Level sint64 = 4
 }
 
-component combat.PlayerWildcards = 43 {
+owner component combat.PlayerWildcards = 43 {
   DamageMultiplier float = 1
   DoTDamageMultiplier float = 2
   ProjectileDamageMultiplier float = 3
@@ -454,13 +454,13 @@ component combat.PlayerWildcards = 43 {
   FocusMultiplier float = 11
 }
 
-component combat.Position = 44 {
+public component combat.Position = 44 {
   X double = 1
   Y double = 2
   Altitude double = 3
 }
 
-component combat.RendMark = 45 {
+public component combat.RendMark = 45 {
   UntilTick uint64 = 1
 }
 
@@ -508,7 +508,7 @@ struct combat.StackEntry {
   SlowStepSize sint64 = 6
 }
 
-component combat.StackState = 49 {
+public component combat.StackState = 49 {
   Entries list<combat.StackEntry> = 1
 }
 
@@ -542,7 +542,7 @@ event combat.StatusEffectRemoved = 53 {
   StatusKind string = 3
 }
 
-component combat.Stunned = 54 {
+public component combat.Stunned = 54 {
   UntilTick uint64 = 1
   EffectID string = 2
 }
@@ -566,10 +566,11 @@ struct combat.Vec2 {
   Y double = 2
 }
 
-component combat.Velocity = 56 {
+public component combat.Velocity = 56 {
   X double = 1
   Y double = 2
 }
 
 revision 58332cb793203c54c04202249b1c973db4b9095f309fe3cbe1caaf97997b8c92 epoch 1 schema 4859a83afacfccfbe7d2b3764b83a26c3b887554dd548805d168ce44a020505d
 revision a9b82ec4ecf1e94234e6a5fd429f6f923bfc57304e22d6fa1bbb17e59d625d44 epoch 1 schema 5a4f709f2e65eafc69a7768b97c1c0493b6a34a9ecae4324000055629e7f01f8
+revision c4d56af86eb338a711a27740e534ab5f5cae0361b8dd7412b282fa6b5e87b4c0 epoch 2 schema 8c4ded68dd1e75151164211c57c91221ffb8e22b957a0eb62bbe95450aacdcde
