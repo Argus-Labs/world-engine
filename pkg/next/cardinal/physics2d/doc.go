@@ -72,8 +72,13 @@
 // A system that queries before the step, on the tick after the world was dropped, makes the
 // rebuild happen then: its query sees the tables as they are at that moment, where on any other
 // tick it sees the world as the last step left it. The step that follows applies what was written
-// in between, as always. A world built by a query inside a command that is then rejected holds
-// the command's writes, and the shard drops it with them: the next query builds it again.
+// in between, as always. A world built by a query inside a command that is then rejected is
+// dropped with the command, whatever the command wrote, and the next query builds it again. It may
+// hold the command's writes; and even when it does not, the writes after it would reach Box2D
+// through the step's sync, where a shard that never got the command builds its world at the step
+// from the final tables, and the two are not the same. The cost: on the tick after the world was
+// dropped, each rejected command whose query builds the world builds it again. With 3,000 bodies,
+// 200 such commands take about a second (Argus-Labs/world-engine#1257).
 //
 // # What a rebuild costs
 //

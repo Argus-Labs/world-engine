@@ -16,6 +16,11 @@ func WorldOf(q Query) *box2d.World {
 	return q.Engine.Get().world
 }
 
+// Builds returns how many Box2D worlds the module behind q has built since the shard was built.
+func Builds(q Query) int {
+	return q.Engine.Get().builds
+}
+
 // BuildWorld builds the Box2D world behind q if the shard dropped it, as any query would.
 func BuildWorld(q Query) *box2d.World {
 	return q.world().world

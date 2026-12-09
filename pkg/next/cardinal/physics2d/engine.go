@@ -26,6 +26,9 @@ type engine struct {
 
 	// world is nil from an Invalidate until the next rebuild.
 	world *box2d.World
+	// builds counts the worlds ensure has built since the shard was built. Invalidate keeps it.
+	// Only the tests read it.
+	builds int
 	// bodies finds a record by entity. It is never ranged over.
 	bodies map[cardinal.Entity]*body
 	// order holds every record. A rebuild fills it in entity order; the sync appends to it in the
@@ -128,7 +131,7 @@ func (e *engine) Invalidate() {
 		e.world.Destroy()
 	}
 
-	*e = engine{gravity: e.gravity, subSteps: e.subSteps, workers: e.workers}
+	*e = engine{gravity: e.gravity, subSteps: e.subSteps, workers: e.workers, builds: e.builds}
 }
 
 // Built implements cardinal.Derived: it reports whether there is a Box2D world.
@@ -151,6 +154,7 @@ func (e *engine) ensure(t tables) bool {
 	def.Gravity = e.gravity
 	def.WorkerCount = e.workers
 	e.world = box2d.NewWorld(&def)
+	e.builds++
 	e.bodies = make(map[cardinal.Entity]*body, t.bodies.Len())
 	e.fresh = true
 	e.contactsDirty = true
