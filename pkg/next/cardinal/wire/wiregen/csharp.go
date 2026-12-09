@@ -49,7 +49,10 @@ func CSharpNamespace(protoPackage string) string {
 //
 // The code is derived from the lock alone, so the same lock always gives the same bytes. It needs
 // the WorldEngine.Cardinal runtime and no protobuf library. Queues and signals never reach a
-// client and are left out.
+// client and are left out, with the structs only they hold. So are private components and
+// singletons and the structs only they hold, which the client .proto file leaves out too
+// (Lock.WithoutPrivate). The schema hash is still that of the whole lock, which the shard
+// compares.
 func CSharp(lock *wire.Lock, opts CSharpOptions) (File, error) {
 	if opts.Path == "" {
 		return File{}, fmt.Errorf("%w: no output path", ErrCSharp)
@@ -224,13 +227,15 @@ func clientKind(k wire.Kind) bool {
 }
 
 // model reads the lock into the types, fields and modules the file declares, and refuses a lock
-// whose names C# cannot hold apart.
+// whose names C# cannot hold apart. A private component or singleton is declared only when a type
+// a client sees holds it.
 func (g *csGen) model() error {
 	seen := make(map[string]struct{})
 	writes := make(map[string]struct{})
+	client := g.lock.WithoutPrivate()
 
-	for i := range g.lock.Types {
-		t := &g.lock.Types[i]
+	for i := range client.Types {
+		t := &client.Types[i]
 		if !clientKind(t.Kind) {
 			continue
 		}

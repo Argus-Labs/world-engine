@@ -74,20 +74,30 @@ func hexOf(b []byte) string {
 }
 
 // TestCSharpDeclaresWhatAClientSees: a struct for every type a client can receive or send, a
-// registration by type ID for every component, singleton, event and command, and nothing for a
-// queue, an outbox or a signal, which never reach a client.
+// registration by type ID for every component, singleton, event and command a client sees, and
+// nothing for a queue, an outbox or a signal, which never reach a client, or for a private
+// component or singleton that no client type holds.
 func TestCSharpDeclaresWhatAClientSees(t *testing.T) {
 	t.Parallel()
 
 	source := csharp(t, kitchen.WireLock(), "kitchen")
 	lock := parseLock(t, kitchen.WireLock())
+	client := lock.WithoutPrivate()
 
 	for _, typ := range lock.Types {
 		name := wiregen.MessageName(typ.Name, "kitchen")
 		declared := strings.Contains(source, "public readonly struct "+name+"\n")
+		_, sent := client.Type(typ.Name)
 
 		switch typ.Kind {
 		case wire.KindComponent, wire.KindSingleton, wire.KindEvent, wire.KindCommand:
+			if !sent {
+				assert.False(t, declared, typ.Name)
+				assert.NotContains(t, source, `"`+typ.Name+`"`, typ.Name)
+
+				continue
+			}
+
 			assert.True(t, declared, typ.Name)
 			assert.Contains(t, source, "<"+name+">("+uintText(typ.ID)+", \""+typ.Name+"\",", typ.Name)
 		case wire.KindQueue, wire.KindOutbox, wire.KindSignal:
@@ -104,8 +114,10 @@ func TestCSharpDeclaresWhatAClientSees(t *testing.T) {
 	assert.Contains(t, source, "public global::System.Threading.Tasks.Task<global::WorldEngine.Cardinal.Result> Order(")
 	assert.NotContains(t, source, "class PantryApi", "a module with no command and no event has no API")
 
-	// A type of another package has the name of its message in the .proto file.
+	// A type of another package has the name of its message in the .proto file. pantry.Jar is a
+	// private component, but kitchen types that clients receive hold it.
 	assert.Contains(t, source, "public readonly struct pantry_Jar\n")
+	assert.NotContains(t, source, "pantry_Stock", "a private singleton no client type holds")
 
 	// Only what a command holds is ever written by a client.
 	assert.Contains(t, source, "internal static void WriteOrder(")
@@ -130,7 +142,7 @@ func uintText(v uint32) string {
 func TestCSharpKeepsNamesLegal(t *testing.T) {
 	t.Parallel()
 
-	source := csharp(t, lockHead+`component demo.Words = 1 {
+	source := csharp(t, lockHead+`public component demo.Words = 1 {
   Class sint32 = 1
   Event bool = 2
   Words bool = 3
@@ -165,17 +177,17 @@ func TestCSharpRefusesNamesItCannotHoldApart(t *testing.T) {
 	t.Parallel()
 
 	for name, body := range map[string]string{
-		"two fields, one parameter": `component demo.Thing = 1 {
+		"two fields, one parameter": `public component demo.Thing = 1 {
   ID uint32 = 1
   Id uint32 = 2
 }
 `,
-		"two fields, one property": `component demo.Thing = 1 {
+		"two fields, one property": `public component demo.Thing = 1 {
   Equals bool = 1
   Equals_ bool = 2
 }
 `,
-		"a type named like the schema class": `component demo.DemoSchema = 1 {
+		"a type named like the schema class": `public component demo.DemoSchema = 1 {
   X bool = 1
 }
 `,
@@ -187,11 +199,11 @@ struct demo.DemoApi {
   X bool = 1
 }
 
-component demo.Holder = 2 {
+public component demo.Holder = 2 {
   Api demo.DemoApi = 1
 }
 `,
-		"a registered type named like a member of the schema class": `component demo.Schema = 1 {
+		"a registered type named like a member of the schema class": `public component demo.Schema = 1 {
   X bool = 1
 }
 `,
@@ -255,4 +267,82 @@ func TestCSharpFileIsNamedByItsPath(t *testing.T) {
 
 	_, err = wiregen.CSharp(lock, wiregen.CSharpOptions{Dir: dir, ProtoPackage: "combat"})
 	require.ErrorIs(t, err, wiregen.ErrCSharp)
+}
+
+// TestCSharpLeavesOutPrivateTypes: a client never receives a private component or singleton, so
+// the C# file leaves it out, with the structs only private types hold, as the client .proto file
+// does. A private component or struct that a type a client sees holds stays, since a client
+// decodes it as a field. The .proto file also keeps what only a signal holds, and C# does not:
+// no client sees a signal. The schema hash is the whole lock's, which the shard compares.
+func TestCSharpLeavesOutPrivateTypes(t *testing.T) {
+	t.Parallel()
+
+	const text = lockHead + `singleton demo.Config = 1 {
+  Only demo.OnlySecret = 1
+}
+
+component demo.Hidden = 2 {
+  X sint32 = 1
+}
+
+struct demo.Kit {
+  Z bool = 1
+}
+
+struct demo.OnlySecret {
+  Y bool = 1
+}
+
+signal demo.Ping = 5 {
+  Kit demo.Kit = 1
+}
+
+component demo.Secret = 3 {
+  Inner demo.Shared = 1
+  Only demo.OnlySecret = 2
+  Kit demo.Kit = 3
+}
+
+public component demo.Seen = 4 {
+  Inner demo.Shared = 1
+  Held demo.Hidden = 2
+}
+
+struct demo.Shared {
+  X bool = 1
+}
+`
+
+	source := csharp(t, text, "demo")
+	lock := parseLock(t, text)
+
+	for name, want := range map[string]bool{
+		"Seen":       true,
+		"Shared":     true, // held by Seen as well as by the private Secret
+		"Hidden":     true, // a private component, held by Seen
+		"Secret":     false,
+		"Config":     false,
+		"OnlySecret": false, // held by private types only
+		"Kit":        false, // held by a private type and a signal
+		"Ping":       false,
+	} {
+		assert.Equal(t, want, strings.Contains(source, "public readonly struct "+name+"\n"), name)
+	}
+
+	assert.NotContains(t, source, `"demo.Secret"`)
+	assert.NotContains(t, source, `"demo.Config"`)
+
+	proto, err := wiregen.ClientProto(lock, "demo")
+	require.NoError(t, err)
+
+	var messages []string
+	for _, m := range proto.Messages {
+		messages = append(messages, m.Name)
+	}
+
+	assert.ElementsMatch(t, []string{"Seen", "Shared", "Hidden", "Kit", "Ping"}, messages,
+		"the client .proto leaves out the same private types, and keeps the signal")
+
+	hash := lock.Hash()
+	assert.Contains(t, source, `public const string SchemaHashHex = "`+hexOf(hash[:])+`";`)
 }

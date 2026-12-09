@@ -3,9 +3,9 @@
 schema shapes
 
 # A sint32 in 32 fixed bits.
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12130801120f080e1201011a010122052d01000000
 want {"status":"faulted","pending":[]}
@@ -13,9 +13,9 @@ want {"status":"faulted","pending":[]}
 # A sint32 that does not fit 32 bits.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 121408011210080e1201011a01012206288080808010
 want {"status":"faulted","pending":[]}
@@ -23,9 +23,9 @@ want {"status":"faulted","pending":[]}
 # A uint32 that does not fit 32 bits.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 121408011210080e1201011a01012206508080808010
 want {"status":"faulted","pending":[]}
@@ -33,9 +33,9 @@ want {"status":"faulted","pending":[]}
 # A float in 64 bits.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 121708011213080e1201011a01012209610000000000000000
 want {"status":"faulted","pending":[]}
@@ -43,9 +43,9 @@ want {"status":"faulted","pending":[]}
 # A double in 32 bits.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12130801120f080e1201011a010122056d00000000
 want {"status":"faulted","pending":[]}
@@ -53,9 +53,9 @@ want {"status":"faulted","pending":[]}
 # A string in a varint.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12100801120c080e1201011a010122027001
 want {"status":"faulted","pending":[]}
@@ -63,9 +63,9 @@ want {"status":"faulted","pending":[]}
 # An entity in a varint.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12100801120c080e1201011a010122027801
 want {"status":"faulted","pending":[]}
@@ -73,9 +73,9 @@ want {"status":"faulted","pending":[]}
 # A fixed-point number in 32 bits.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 121408011210080e1201011a01012206850101000000
 want {"status":"faulted","pending":[]}
@@ -83,9 +83,9 @@ want {"status":"faulted","pending":[]}
 # A bool in 32 bits.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12130801120f080e1201011a010122050d01000000
 want {"status":"faulted","pending":[]}
@@ -93,9 +93,9 @@ want {"status":"faulted","pending":[]}
 # A bool in a group.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12100801120c080e1201011a010122020b0c
 want {"status":"faulted","pending":[]}
@@ -103,9 +103,9 @@ want {"status":"faulted","pending":[]}
 # Field number zero.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12100801120c080e1201011a010122020000
 want {"status":"faulted","pending":[]}
@@ -113,9 +113,9 @@ want {"status":"faulted","pending":[]}
 # Wire type 7.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12100801120c080e1201011a01012202a706
 want {"status":"faulted","pending":[]}
@@ -123,9 +123,9 @@ want {"status":"faulted","pending":[]}
 # The end of a group that never started.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12100801120c080e1201011a01012202a406
 want {"status":"faulted","pending":[]}
@@ -133,9 +133,9 @@ want {"status":"faulted","pending":[]}
 # A group that does not end.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12120801120e080e1201011a01012204a3060801
 want {"status":"faulted","pending":[]}
@@ -143,9 +143,9 @@ want {"status":"faulted","pending":[]}
 # A group that ends with another number.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12120801120e080e1201011a01012204a306ac06
 want {"status":"faulted","pending":[]}
@@ -153,9 +153,9 @@ want {"status":"faulted","pending":[]}
 # A varint of ten bytes that does not fit 64 bits.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 121908011215080e1201011a0101220b30ffffffffffffffffff7f
 want {"status":"faulted","pending":[]}
@@ -163,9 +163,9 @@ want {"status":"faulted","pending":[]}
 # A varint that does not end.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12100801120c080e1201011a010122023080
 want {"status":"faulted","pending":[]}
@@ -173,9 +173,9 @@ want {"status":"faulted","pending":[]}
 # A length that reaches past the end.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12120801120e080e1201011a01012204720a6162
 want {"status":"faulted","pending":[]}
@@ -183,9 +183,9 @@ want {"status":"faulted","pending":[]}
 # An array one element short.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12130801120f08101201011a010122055a03020406
 want {"status":"faulted","pending":[]}
@@ -193,9 +193,9 @@ want {"status":"faulted","pending":[]}
 # An array with one element too many.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12150801121108101201011a010122075a050102030405
 want {"status":"faulted","pending":[]}
@@ -203,9 +203,9 @@ want {"status":"faulted","pending":[]}
 # An array of structs one element short.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12100801120c08101201011a010122026200
 want {"status":"faulted","pending":[]}
@@ -213,9 +213,9 @@ want {"status":"faulted","pending":[]}
 # An array of collections one element short.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12110801120d08101201011a01012203b20200
 want {"status":"faulted","pending":[]}
@@ -223,9 +223,9 @@ want {"status":"faulted","pending":[]}
 # A byte array one byte short.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12170801121308101201011a01012209420701020304050607
 want {"status":"faulted","pending":[]}
@@ -233,9 +233,9 @@ want {"status":"faulted","pending":[]}
 # A byte array with one byte too many.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12190801121508101201011a0101220b4209010203040506070809
 want {"status":"faulted","pending":[]}
@@ -243,9 +243,9 @@ want {"status":"faulted","pending":[]}
 # A packed list that ends inside a varint.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12130801120f08101201011a010122059a01020280
 want {"status":"faulted","pending":[]}
@@ -253,9 +253,9 @@ want {"status":"faulted","pending":[]}
 # A packed list of sint32 with an element that does not fit.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12160801121208101201011a010122089a01058080808010
 want {"status":"faulted","pending":[]}
@@ -263,9 +263,9 @@ want {"status":"faulted","pending":[]}
 # Packed floats that are not a whole number of floats.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12160801121208101201011a01012208c201050102030405
 want {"status":"faulted","pending":[]}
@@ -273,9 +273,9 @@ want {"status":"faulted","pending":[]}
 # Packed doubles that are not a whole number of doubles.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 121a0801121608101201011a0101220cca0109000000000000000000
 want {"status":"faulted","pending":[]}
@@ -283,9 +283,9 @@ want {"status":"faulted","pending":[]}
 # A list of strings with a varint for an element.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12110801120d08101201011a01012203d00101
 want {"status":"faulted","pending":[]}
@@ -293,9 +293,9 @@ want {"status":"faulted","pending":[]}
 # A list of doubles with 32 bits for an element.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12140801121008101201011a01012206cd0101000000
 want {"status":"faulted","pending":[]}
@@ -303,9 +303,9 @@ want {"status":"faulted","pending":[]}
 # A struct in a varint.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12100801120c08101201011a010122020801
 want {"status":"faulted","pending":[]}
@@ -313,9 +313,9 @@ want {"status":"faulted","pending":[]}
 # A struct whose own field is cut short.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12120801120e08101201011a010122040a020901
 want {"status":"faulted","pending":[]}
@@ -323,9 +323,9 @@ want {"status":"faulted","pending":[]}
 # A struct in a list, with a field of the wrong wire type.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12160801121208101201011a01012208e201050d01000000
 want {"status":"faulted","pending":[]}
@@ -333,9 +333,9 @@ want {"status":"faulted","pending":[]}
 # A map key of the wrong wire type.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 121a0801121608101201011a0101220cd20209090000000000000000
 want {"status":"faulted","pending":[]}
@@ -343,9 +343,9 @@ want {"status":"faulted","pending":[]}
 # A map value that does not fit 32 bits.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12170801121308101201011a01012209d20206108080808010
 want {"status":"faulted","pending":[]}
@@ -353,9 +353,9 @@ want {"status":"faulted","pending":[]}
 # A map entry that is not a message.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12110801120d08101201011a01012203d00201
 want {"status":"faulted","pending":[]}
@@ -363,9 +363,9 @@ want {"status":"faulted","pending":[]}
 # A list in a list, with 64 bits for an element of the inner one.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 121a0801121608101201011a0101220c9a0209090100000000000000
 want {"status":"faulted","pending":[]}
@@ -373,9 +373,9 @@ want {"status":"faulted","pending":[]}
 # A registered array one element short.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12130801120f08081201011a010122050a03010203
 want {"status":"faulted","pending":[]}
@@ -383,9 +383,9 @@ want {"status":"faulted","pending":[]}
 # A singleton whose field has the wrong wire type.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 120d08011a09080d12050d01000000
 want {"status":"faulted","pending":[]}
@@ -393,9 +393,9 @@ want {"status":"faulted","pending":[]}
 # An event whose field has the wrong wire type.
 session
 want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-connect 0a2408011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d3
+connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
-recv 0a2a08011220e9fc4ba09308b3784d856add1f7958a75f31c8a6d523f4d0298ef30f3ed590d318072001303c
+recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 12020801
 want {"status":"live","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status live","baseline"],"state":{"ready":true,"tick":"1","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}

@@ -2,7 +2,8 @@
 // the Rampage combat module do not carry: a registered type of every kind and a field of every
 // shape the wire layer has, in state, in an event and in a command, and the names a generator for
 // another language trips over. Nothing in it does anything: its systems only make the shard
-// start.
+// start. Its components and singletons, and package depot's, are public, so that the client
+// code generated for it has every one of them.
 //
 // Regenerate with, from the repository root:
 //
@@ -263,15 +264,15 @@ type Bell struct {
 // Module declares the fixture's types.
 func Module() cardinal.ModuleDef {
 	return cardinal.Module("shapes",
-		cardinal.Component[Scalars](),
-		cardinal.Component[Shapes](),
-		cardinal.Component[Measures](),
-		cardinal.Component[Empty](),
-		cardinal.Component[Grid](),
-		cardinal.Component[Leaf](),
-		cardinal.Component[Words](),
-		cardinal.Singleton[Round](),
-		cardinal.Singleton[Heat](),
+		cardinal.Component[Scalars](cardinal.Public),
+		cardinal.Component[Shapes](cardinal.Public),
+		cardinal.Component[Measures](cardinal.Public),
+		cardinal.Component[Empty](cardinal.Public),
+		cardinal.Component[Grid](cardinal.Public),
+		cardinal.Component[Leaf](cardinal.Public),
+		cardinal.Component[Words](cardinal.Public),
+		cardinal.Singleton[Round](cardinal.Public),
+		cardinal.Singleton[Heat](cardinal.Public),
 		cardinal.Queue[Ticket](),
 		cardinal.Command[Order](),
 		cardinal.Command[Submit](),

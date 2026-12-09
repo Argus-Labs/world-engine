@@ -64,6 +64,9 @@ const (
 type Client struct {
 	cat  *wire.Catalog
 	lock *wire.Lock
+	// sees holds the names of the types a client receives: the lock without its private
+	// components and singletons, as the client code generated from it.
+	sees map[string]struct{}
 
 	status       string
 	helloSeen    bool
@@ -84,11 +87,19 @@ type Client struct {
 }
 
 // NewClient returns a client generated, so to speak, from the lock the catalog was bound to: it
-// knows the components, singletons, events and commands of that lock and nothing else.
+// knows the components, singletons, events and commands of that lock that clients receive, and
+// nothing else. A private component or singleton is unknown to it, unless a type it knows holds
+// one.
 func NewClient(cat *wire.Catalog, lock *wire.Lock) *Client {
+	sees := make(map[string]struct{})
+	for _, t := range lock.WithoutPrivate().Types {
+		sees[t.Name] = struct{}{}
+	}
+
 	c := &Client{
 		cat:        cat,
 		lock:       lock,
+		sees:       sees,
 		status:     statusIdle,
 		tables:     make(map[uint32]map[cardinal.Entity]string),
 		singletons: make(map[uint32]string),
@@ -97,6 +108,10 @@ func NewClient(cat *wire.Catalog, lock *wire.Lock) *Client {
 	}
 
 	for _, entry := range cat.Entries() {
+		if _, ok := sees[entry.Name]; !ok {
+			continue
+		}
+
 		switch entry.Kind { //nolint:exhaustive // a client holds no other kind of state
 		case wire.KindComponent:
 			c.tables[entry.ID] = make(map[cardinal.Entity]string)
@@ -113,6 +128,10 @@ func NewClient(cat *wire.Catalog, lock *wire.Lock) *Client {
 func (c *Client) known(id uint32, kind wire.Kind) (*wire.Entry, bool) {
 	entry, ok := c.cat.ByID(id)
 	if !ok || entry.Kind != kind {
+		return nil, false
+	}
+
+	if _, sees := c.sees[entry.Name]; !sees {
 		return nil, false
 	}
 

@@ -54,8 +54,8 @@ func (Clerk) Run(cardinal.Tick) {}
 // Module declares the depot's types.
 func Module() cardinal.ModuleDef {
 	return cardinal.Module("depot",
-		cardinal.Component[Jar](),
-		cardinal.Singleton[Stock](),
+		cardinal.Component[Jar](cardinal.Public),
+		cardinal.Singleton[Stock](cardinal.Public),
 		cardinal.Command[Restock](),
 		cardinal.Event[Restocked](),
 		cardinal.System[Clerk](),

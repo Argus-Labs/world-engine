@@ -7,9 +7,6 @@ syntax = "proto3";
 
 package shapes;
 
-// Private components and singletons, and the structs only they hold, are left out: no client
-// receives them.
-
 // The component depot.Jar, type ID 1.
 message depot_Jar {
   string Label = 1;
@@ -36,6 +33,11 @@ message depot_Shelf {
   // An array: no elements, or exactly 2.
   repeated depot_Jar Jars = 1;
   sint32 Level = 2;
+}
+
+// The singleton depot.Stock, type ID 4.
+message depot_Stock {
+  uint32 Value = 1;
 }
 
 // The struct depot.Vec.
@@ -91,6 +93,17 @@ message Everything {
   repeated sint32 Grid = 7;
 }
 
+// The component shapes.Grid, type ID 8.
+message Grid {
+  // An array: no elements, or exactly 4.
+  repeated sint32 Value = 1;
+}
+
+// The singleton shapes.Heat, type ID 9.
+message Heat {
+  double Value = 1;
+}
+
 // The component shapes.Leaf, type ID 10.
 message Leaf {
   // One element of Rows: protobuf cannot nest a collection in another directly.
@@ -140,6 +153,15 @@ message Order {
 message Result {
   bool Ok = 1;
   sint32 Code = 2;
+}
+
+// The singleton shapes.Round, type ID 13.
+message Round {
+  uint32 Number = 1;
+  Vec Best = 2;
+  map<string, sint64> Board = 3;
+  // An array: no elements, or exactly 4.
+  repeated sint32 Grid = 4;
 }
 
 // The component shapes.Scalars, type ID 14.
