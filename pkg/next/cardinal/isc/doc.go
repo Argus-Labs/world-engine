@@ -58,6 +58,11 @@
 // journal runs such a tick again without its commands, so every inbound message of that tick
 // is dead-lettered, the one that caused the panic and the others with it.
 //
+// A body that does not decode includes one from a newer build. Widening an integer field is
+// compatible for the lock, but a receiver still on a build from before the change refuses a value
+// too wide for its type: during a rolling deploy, it dead-letters every message that carries one.
+// Deploy the receivers before the senders.
+//
 // A reply to an inbound command goes nowhere in this version. The link logs every reply that is
 // not ok and counts it; the sending shard is not told. A shard that wants an answer posts one.
 //
