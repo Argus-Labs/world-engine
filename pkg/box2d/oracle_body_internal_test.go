@@ -1,5 +1,6 @@
-// Internal oracle tests for body mass, inertia and local center of mass
-// (src/body.c b2UpdateBodyMassData / b2Body_ApplyMassFromShapes).
+// Internal oracle tests for body mass, inertia, local center of mass and
+// static/kinematic semantics (src/body.c b2UpdateBodyMassData /
+// b2Body_ApplyMassFromShapes).
 
 package box2d
 
@@ -23,13 +24,6 @@ func newBodyOracleWorld(t *testing.T) *World {
 	t.Cleanup(w.Destroy)
 
 	return w
-}
-
-func testBodyMassData(w *World, bodyID BodyID) MassData {
-	b := w.getBodyFullID(bodyID)
-	bSim := w.getBodySim(b)
-
-	return MassData{Mass: b.mass, Center: bSim.localCenter, RotationalInertia: b.inertia}
 }
 
 // TestOracleApplyMassFromShapes checks b2Body_ApplyMassFromShapes and
@@ -59,12 +53,12 @@ func TestOracleApplyMassFromShapes(t *testing.T) {
 
 		// geometry.c b2ComputePolygonMass for a centered 1x1 box, density 1:
 		// m = 1, I = m*(w^2 + h^2)/12 = 1/6 about the centroid.
-		md := testBodyMassData(w, body)
+		b := w.getBodyFullID(body)
+		bSim := w.getBodySim(b)
 		require.InDelta(t, 1.0, w.BodyMass(body), 1e-9)
-		require.InDelta(t, 1.0, md.Mass, 1e-9)
-		require.InDelta(t, 1.0/6.0, md.RotationalInertia, 1e-9)
-		require.InDelta(t, 0.0, md.Center.X, 1e-12)
-		require.InDelta(t, 0.0, md.Center.Y, 1e-12)
+		require.InDelta(t, 1.0/6.0, b.inertia, 1e-9)
+		require.InDelta(t, 0.0, bSim.localCenter.X, 1e-12)
+		require.InDelta(t, 0.0, bSim.localCenter.Y, 1e-12)
 
 		w.Step(bodyOracleDT, bodyOracleSubSteps)
 	})
@@ -87,9 +81,10 @@ func TestOracleApplyMassFromShapes(t *testing.T) {
 		circle := Circle{Center: Vec2{X: 2.0, Y: 0.0}, Radius: 0.5}
 		w.CreateCircleShape(body, &zeroSd, &circle)
 
-		md := testBodyMassData(w, body)
+		b := w.getBodyFullID(body)
+		bSim := w.getBodySim(b)
 		require.InDelta(t, 1.0, w.BodyMass(body), 1e-9)
-		require.InDelta(t, 0.0, md.Center.X, 1e-12)
+		require.InDelta(t, 0.0, bSim.localCenter.X, 1e-12)
 	})
 
 	t.Run("KinematicHasZeroMass", func(t *testing.T) {
@@ -107,9 +102,9 @@ func TestOracleApplyMassFromShapes(t *testing.T) {
 		// body.c:716-736: non-dynamic bodies keep zero mass and inertia.
 		w.ApplyBodyMassFromShapes(body)
 
-		md := testBodyMassData(w, body)
+		b := w.getBodyFullID(body)
 		require.InDelta(t, 0.0, w.BodyMass(body), 0.0)
-		require.InDelta(t, 0.0, md.RotationalInertia, 0.0)
+		require.InDelta(t, 0.0, b.inertia, 0.0)
 	})
 }
 
@@ -138,9 +133,9 @@ func TestOracleKinematicAndStaticSemantics(t *testing.T) {
 	sd := DefaultShapeDef()
 	w.CreateCircleShape(kin, &sd, &circle)
 
-	kinMass := testBodyMassData(w, kin)
+	kinBody := w.getBodyFullID(kin)
 	require.InDelta(t, 0.0, w.BodyMass(kin), 0.0)
-	require.InDelta(t, 0.0, kinMass.RotationalInertia, 0.0)
+	require.InDelta(t, 0.0, kinBody.inertia, 0.0)
 
 	w.SetBodyLinearVelocity(kin, Vec2{X: 2.0, Y: 0.0})
 	w.ApplyBodyForceToCenter(kin, Vec2{X: 100.0, Y: 100.0}, true)

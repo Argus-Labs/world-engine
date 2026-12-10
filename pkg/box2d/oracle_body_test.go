@@ -1,5 +1,5 @@
-// Oracle tests for body behavior: target transforms, velocities, mass, AABBs,
-// damping, gravity scale, motion locks, sleep and disable/enable.
+// Oracle tests for body behavior: impulse speed clamping, contacts, damping,
+// gravity scale, motion locks, bullet flag, sleep and disable/enable.
 //
 // Every expectation in this file is derived from the vendored C source of
 // truth (box2d/src at v3.2.0-era vendor), upstream test_world.c, or

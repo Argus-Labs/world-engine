@@ -321,14 +321,6 @@ func TestDynamicTree_PartitionMid(t *testing.T) {
 	}
 }
 
-func treeRootBounds(tree *DynamicTree) AABB {
-	if tree.root == NullIndex {
-		return AABB{}
-	}
-
-	return tree.nodes[tree.root].AABB
-}
-
 func treeCollectAll(tree *DynamicTree, aabb AABB) []int {
 	var ids []int
 
@@ -371,13 +363,25 @@ func TestDynamicTree_RebuildPreservesLeaves(t *testing.T) {
 	t.Parallel()
 
 	rnd := &treeRand{state: 0xc0ffee11}
+	randomBox := func() AABB {
+		cx := rnd.float(-100.0, 100.0)
+		cy := rnd.float(-100.0, 100.0)
+		ex := rnd.float(0.1, 4.0)
+		ey := rnd.float(0.1, 4.0)
+
+		return AABB{
+			LowerBound: Vec2{X: cx - ex, Y: cy - ey},
+			UpperBound: Vec2{X: cx + ex, Y: cy + ey},
+		}
+	}
+
 	tree := NewDynamicTree()
 
 	const proxyCount = 200
 
 	boxes := make(map[int]AABB, proxyCount)
 	for i := range proxyCount {
-		aabb := rnd.aabb()
+		aabb := randomBox()
 		boxes[tree.CreateProxy(aabb, DefaultCategoryBits, uint64(i))] = aabb
 	}
 
@@ -385,11 +389,12 @@ func TestDynamicTree_RebuildPreservesLeaves(t *testing.T) {
 
 	before := make([]map[int]struct{}, len(queries))
 	for i := range queries {
-		queries[i] = rnd.aabb()
+		queries[i] = randomBox()
 		before[i] = treeSetOf(treeCollectAll(&tree, queries[i]))
 	}
 
-	rootBefore := treeRootBounds(&tree)
+	require.NotEqual(t, NullIndex, tree.root)
+	rootBefore := tree.nodes[tree.root].AABB
 
 	sorted := tree.Rebuild(true)
 	tassert.Equal(t, proxyCount, sorted)
@@ -406,7 +411,8 @@ func TestDynamicTree_RebuildPreservesLeaves(t *testing.T) {
 		tassert.Equal(t, aabb, tree.GetAABB(id))
 	}
 
-	tassert.Equal(t, rootBefore, treeRootBounds(&tree))
+	require.NotEqual(t, NullIndex, tree.root)
+	tassert.Equal(t, rootBefore, tree.nodes[tree.root].AABB)
 
 	for i := range queries {
 		tassert.Equalf(t, before[i], treeSetOf(treeCollectAll(&tree, queries[i])), "query %d after rebuild", i)
@@ -417,7 +423,7 @@ func TestDynamicTree_RebuildPreservesLeaves(t *testing.T) {
 	require.NoError(t, tree.ValidateNoEnlarged())
 	tree.Rebuild(false)
 	require.NoError(t, tree.Validate())
-	tassert.Equal(t, proxyCount, tree.proxyCount)
+	require.Len(t, treeCollectAll(&tree, treeHugeAABB()), proxyCount)
 }
 
 func TestDynamicTree_SingleProxyRebuild(t *testing.T) {
@@ -430,13 +436,13 @@ func TestDynamicTree_SingleProxyRebuild(t *testing.T) {
 	tassert.Equal(t, 1, tree.Rebuild(true))
 	require.NoError(t, tree.Validate())
 	tassert.Equal(t, 0, tree.GetHeight())
-	tassert.Equal(t, aabb, treeRootBounds(&tree))
+	require.NotEqual(t, NullIndex, tree.root)
+	tassert.Equal(t, aabb, tree.nodes[tree.root].AABB)
 	tassert.Equal(t, uint64(7), tree.GetUserData(id))
 
 	tree.DestroyProxy(id)
 	tassert.Equal(t, 0, tree.proxyCount)
 	tassert.Equal(t, NullIndex, tree.root)
-	tassert.Equal(t, AABB{}, treeRootBounds(&tree))
 	tassert.Equal(t, 0, tree.Rebuild(true))
 }
 
@@ -475,7 +481,8 @@ func TestDynamicTree_FatAABBBehavior(t *testing.T) {
 
 	tassert.Equal(t, grownFat, tree.GetAABB(id))
 	tassert.True(t, AABBContains(grownFat, grownTight))
-	tassert.True(t, AABBContains(treeRootBounds(&tree), grownFat))
+	require.NotEqual(t, NullIndex, tree.root)
+	tassert.True(t, AABBContains(tree.nodes[tree.root].AABB, grownFat))
 	require.NoError(t, tree.Validate())
 	tassert.Error(t, tree.ValidateNoEnlarged())
 }

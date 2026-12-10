@@ -1136,6 +1136,34 @@ func (w *World) SetShapeFilter(shapeID ShapeID, filter Filter) {
 	// overlaps are updated the next time step
 }
 
+// SetChainSurfaceMaterial sets the material on a chain shape at the given
+// index (upstream b2Chain_SetSurfaceMaterial).
+func (w *World) SetChainSurfaceMaterial(chainID ChainID, material SurfaceMaterial, materialIndex int) {
+	if w.locked {
+		assert(false)
+		return
+	}
+
+	chain := w.getChainShape(chainID)
+	assert(0 <= materialIndex && materialIndex < len(chain.materials))
+	chain.materials[materialIndex] = material
+
+	assert(len(chain.materials) == 1 || len(chain.materials) == len(chain.shapeIndices))
+	count := len(chain.shapeIndices)
+
+	if len(chain.materials) == 1 {
+		for i := range count {
+			shapeID := chain.shapeIndices[i]
+			s := &w.shapes[shapeID]
+			s.material = material
+		}
+	} else {
+		shapeID := chain.shapeIndices[materialIndex]
+		s := &w.shapes[shapeID]
+		s.material = material
+	}
+}
+
 // ShapeSensorCapacity returns the maximum capacity required for retrieving
 // all the overlapped shapes on a sensor shape. This returns 0 if the provided
 // shape is not a sensor (upstream b2Shape_GetSensorCapacity).
@@ -1188,34 +1216,6 @@ func (w *World) ShapeSensorData(shapeID ShapeID, visitorIDs []ShapeID) int {
 	}
 
 	return count
-}
-
-// SetChainSurfaceMaterial sets the material on a chain shape at the given
-// index (upstream b2Chain_SetSurfaceMaterial).
-func (w *World) SetChainSurfaceMaterial(chainID ChainID, material SurfaceMaterial, materialIndex int) {
-	if w.locked {
-		assert(false)
-		return
-	}
-
-	chain := w.getChainShape(chainID)
-	assert(0 <= materialIndex && materialIndex < len(chain.materials))
-	chain.materials[materialIndex] = material
-
-	assert(len(chain.materials) == 1 || len(chain.materials) == len(chain.shapeIndices))
-	count := len(chain.shapeIndices)
-
-	if len(chain.materials) == 1 {
-		for i := range count {
-			shapeID := chain.shapeIndices[i]
-			s := &w.shapes[shapeID]
-			s.material = material
-		}
-	} else {
-		shapeID := chain.shapeIndices[materialIndex]
-		s := &w.shapes[shapeID]
-		s.material = material
-	}
 }
 
 // getShapeRadius returns the round radius of a shape (upstream
