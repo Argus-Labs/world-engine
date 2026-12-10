@@ -118,17 +118,23 @@ func (e *Edge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Two prefixes, the same two the chart's HTTPRoute matches: /<project>/<instance>/... is
 	// what clients dial; /<org>/<project>/<instance>/... is kept while the world has an
 	// organization, for clients built before it left the path.
+	//
+	// The longer prefix is tried first, as Gateway API picks the longest matching path.
+	// When organization == project, /<org>/<project>/<instance>/... also starts with a
+	// valid /<project>/<instance>/ prefix; matching that first would send it to the wrong
+	// instance. Trying the legacy key first cannot steal a two-segment request: its third
+	// segment is a dotted ConnectRPC service name, and instance IDs are DNS labels.
 	seg := strings.SplitN(r.URL.Path, "/", 5) // "", a, b, c, rest
-	if len(seg) >= 4 {
-		if backend, ok := routes[seg[1]+"/"+seg[2]]; ok {
-			e.serve(w, r, backend, "/"+strings.Join(seg[3:], "/"), seg[2])
+	if len(seg) == 5 {
+		if backend, ok := routes[seg[1]+"/"+seg[2]+"/"+seg[3]]; ok {
+			e.serve(w, r, backend, "/"+seg[4], seg[3])
 			return
 		}
 	}
 
-	if len(seg) == 5 {
-		if backend, ok := routes[seg[1]+"/"+seg[2]+"/"+seg[3]]; ok {
-			e.serve(w, r, backend, "/"+seg[4], seg[3])
+	if len(seg) >= 4 {
+		if backend, ok := routes[seg[1]+"/"+seg[2]]; ok {
+			e.serve(w, r, backend, "/"+strings.Join(seg[3:], "/"), seg[2])
 			return
 		}
 	}

@@ -126,6 +126,95 @@ func TestEdgeUnknownRouteIs404(t *testing.T) {
 	}
 }
 
+// namedBackend mimics a shard that reports its own name and the path it saw, so a
+// test can tell which backend a request reached.
+func namedBackend(t *testing.T, name string) *url.URL {
+	t.Helper()
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Backend", name)
+		w.Header().Set("X-Path", r.URL.Path)
+	}))
+	srv.Config.Protocols = new(http.Protocols)
+	srv.Config.Protocols.SetUnencryptedHTTP2(true) // shards speak h2c only
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return u
+}
+
+// With organization == project, a legacy /<org>/<project>/<instance>/ path also starts
+// with a valid /<project>/<instance>/ prefix. The edge must take the longer match, as
+// Gateway API does, and still route plain two-segment paths that no legacy key claims.
+func TestEdgePrefersLongestPrefix(t *testing.T) {
+	const (
+		org     = "demo"
+		project = "demo"
+		rpc     = "/worldengine.cardinal.v1.CardinalService/SendCommand"
+	)
+
+	routes := map[string]*url.URL{}
+
+	for _, instance := range []string{"demo", "main"} {
+		u := namedBackend(t, instance)
+		routes[edge.RouteKey(project, instance)] = u
+		routes[edge.LegacyRouteKey(org, project, instance)] = u
+	}
+	// A second organization's legacy key, whose path collides with no two-segment key.
+	routes[edge.LegacyRouteKey("argus", project, "main")] = routes[edge.RouteKey(project, "main")]
+
+	e := edge.New()
+	e.SetRoutes(routes)
+
+	srv := httptest.NewServer(e)
+	t.Cleanup(srv.Close)
+
+	tests := []struct {
+		name    string
+		path    string
+		backend string // empty: 404
+	}{
+		{name: "legacy path whose head is another instance's key", path: "/demo/demo/main" + rpc, backend: "main"},
+		{name: "legacy path whose head is the same instance's key", path: "/demo/demo/demo" + rpc, backend: "demo"},
+		{name: "legacy path", path: "/argus/demo/main" + rpc, backend: "main"},
+		{name: "two-segment path", path: "/demo/main" + rpc, backend: "main"},
+		{name: "two-segment path that is a legacy key prefix", path: "/demo/demo" + rpc, backend: "demo"},
+		{name: "no match", path: "/demo/lobby" + rpc},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp, err := http.Get(srv.URL + tt.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_ = resp.Body.Close()
+
+			if tt.backend == "" {
+				if resp.StatusCode != http.StatusNotFound {
+					t.Fatalf("status = %d, want 404", resp.StatusCode)
+				}
+
+				return
+			}
+
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200", resp.StatusCode)
+			}
+
+			backend, path := resp.Header.Get("X-Backend"), resp.Header.Get("X-Path")
+			if backend != tt.backend || path != rpc {
+				t.Fatalf("reached backend %q with path %q, want %q with %q", backend, path, tt.backend, rpc)
+			}
+		})
+	}
+}
+
 func TestEdgeStreamsFlushes(t *testing.T) {
 	release := make(chan struct{})
 	_, srv := newEdge(t, release)
