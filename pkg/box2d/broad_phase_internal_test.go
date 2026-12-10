@@ -110,9 +110,9 @@ func TestBroadPhase_CreateProxyPerBodyType(t *testing.T) {
 	tassert.Equal(t, DynamicBody, proxyKeyType(dynamicKey))
 
 	// Each proxy lands in the tree for its body type.
-	tassert.Equal(t, 1, bp.trees[StaticBody].GetProxyCount())
-	tassert.Equal(t, 1, bp.trees[KinematicBody].GetProxyCount())
-	tassert.Equal(t, 1, bp.trees[DynamicBody].GetProxyCount())
+	tassert.Equal(t, 1, bp.trees[StaticBody].proxyCount)
+	tassert.Equal(t, 1, bp.trees[KinematicBody].proxyCount)
+	tassert.Equal(t, 1, bp.trees[DynamicBody].proxyCount)
 
 	// Static proxies are not buffered unless pair creation is forced.
 	tassert.Equal(t, []int{kinematicKey, dynamicKey}, bp.moveArray)
@@ -126,7 +126,7 @@ func TestBroadPhase_CreateProxyPerBodyType(t *testing.T) {
 	tassert.Equal(t, 33, bp.getShapeIndex(dynamicKey))
 
 	// Category bits are stored per proxy.
-	tassert.Equal(t, uint64(0x4), bp.trees[DynamicBody].GetCategoryBits(proxyKeyID(dynamicKey)))
+	tassert.Equal(t, uint64(0x4), bp.trees[DynamicBody].nodes[proxyKeyID(dynamicKey)].CategoryBits)
 
 	require.NoError(t, bp.validate())
 }
@@ -167,18 +167,18 @@ func TestBroadPhase_MoveEnlargeAndDestroy(t *testing.T) {
 	bp.rebuildTrees()
 	require.NoError(t, bp.validate())
 	require.NoError(t, bp.validateNoEnlarged())
-	tassert.Equal(t, 3, bp.trees[DynamicBody].GetProxyCount())
+	tassert.Equal(t, 3, bp.trees[DynamicBody].proxyCount)
 
 	// Destroying removes the proxy from the tree and from the move buffer.
 	bp.destroyProxy(dynamicKey)
-	tassert.Equal(t, 2, bp.trees[DynamicBody].GetProxyCount())
+	tassert.Equal(t, 2, bp.trees[DynamicBody].proxyCount)
 	tassert.Empty(t, bp.moveArray)
 	tassert.Equal(t, 0, getSetCount(&bp.moveSet))
 	require.NoError(t, bp.validate())
 
 	bp.destroyProxy(otherKey)
 	bp.destroyProxy(farKey)
-	tassert.Equal(t, 0, bp.trees[DynamicBody].GetProxyCount())
+	tassert.Equal(t, 0, bp.trees[DynamicBody].proxyCount)
 }
 
 func TestBroadPhase_CreateAndDestroyLifecycle(t *testing.T) {

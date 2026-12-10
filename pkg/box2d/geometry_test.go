@@ -45,11 +45,6 @@ func TestMakeBoxAndSquare(t *testing.T) {
 
 	square := box2d.MakeSquare(1.5)
 	assert.Equal(t, box2d.MakeBox(1.5, 1.5), square)
-
-	rounded := box2d.MakeRoundedBox(2, 3, 0.25)
-	assert.InDelta(t, 0.25, rounded.Radius, 0)
-	assert.Equal(t, box.Vertices, rounded.Vertices)
-	assert.Equal(t, box.Normals, rounded.Normals)
 }
 
 func TestMakeBoxOffset(t *testing.T) {
@@ -71,10 +66,6 @@ func TestMakeBoxOffset(t *testing.T) {
 	assert.Equal(t, box2d.Vec2{X: -1, Y: 2}, turned.Vertices[2])
 	assert.Equal(t, box2d.Vec2{X: -1, Y: -2}, turned.Vertices[3])
 	assert.Equal(t, box2d.Vec2{X: 1, Y: 0}, turned.Normals[0])
-
-	roundedOffset := box2d.MakeOffsetRoundedBox(2, 1, box2d.Vec2{}, rot90, 0.5)
-	assert.InDelta(t, 0.5, roundedOffset.Radius, 0)
-	assert.Equal(t, turned.Vertices, roundedOffset.Vertices)
 }
 
 func TestGeometryMakePolygonFromHull(t *testing.T) {
@@ -91,27 +82,6 @@ func TestGeometryMakePolygonFromHull(t *testing.T) {
 	assert.Equal(t, box2d.MakeBox(1, 1).Vertices, poly.Vertices)
 	assert.Equal(t, box2d.MakeBox(1, 1).Normals, poly.Normals)
 	assertVec2(t, box2d.Vec2{}, poly.Centroid, 1e-15)
-
-	offset := box2d.MakeOffsetPolygon(&hull, box2d.Vec2{X: 3, Y: 4}, box2d.RotIdentity)
-	assert.InDelta(t, 0.0, offset.Radius, 0)
-	assert.Equal(t, box2d.Vec2{X: 2, Y: 3}, offset.Vertices[0])
-	assertVec2(t, box2d.Vec2{X: 3, Y: 4}, offset.Centroid, 1e-15)
-}
-
-func TestGeometryTransformPolygon(t *testing.T) {
-	t.Parallel()
-
-	box := box2d.MakeBox(2, 1)
-	xf := box2d.Transform{P: box2d.Vec2{X: 1, Y: 1}, Q: rot90}
-	got := box2d.TransformPolygon(xf, &box)
-
-	require.Equal(t, 4, got.Count)
-	assert.Equal(t, box2d.Vec2{X: 2, Y: -1}, got.Vertices[0])
-	assert.Equal(t, box2d.Vec2{X: 2, Y: 3}, got.Vertices[1])
-	assert.Equal(t, box2d.Vec2{X: 0, Y: 3}, got.Vertices[2])
-	assert.Equal(t, box2d.Vec2{X: 0, Y: -1}, got.Vertices[3])
-	assert.Equal(t, box2d.Vec2{X: 1, Y: 0}, got.Normals[0])
-	assert.Equal(t, box2d.Vec2{X: 1, Y: 1}, got.Centroid)
 }
 
 func TestGeometryIsValidRay(t *testing.T) {
@@ -260,7 +230,8 @@ func TestMassRoundedPolygonIsHeavier(t *testing.T) {
 	t.Parallel()
 
 	sharp := box2d.MakeBox(1, 1)
-	rounded := box2d.MakeRoundedBox(1, 1, 0.25)
+	rounded := box2d.MakeBox(1, 1)
+	rounded.Radius = 0.25
 
 	mdSharp := box2d.ComputePolygonMass(&sharp, 1.0)
 	mdRounded := box2d.ComputePolygonMass(&rounded, 1.0)
@@ -330,7 +301,8 @@ func TestAABBComputePolygon(t *testing.T) {
 	}, got)
 
 	// The polygon radius inflates the box.
-	rounded := box2d.MakeRoundedBox(1, 2, 0.5)
+	rounded := box2d.MakeBox(1, 2)
+	rounded.Radius = 0.5
 	got = box2d.ComputePolygonAABB(&rounded, box2d.TransformIdentity)
 	assert.Equal(t, box2d.AABB{
 		LowerBound: box2d.Vec2{X: -1.5, Y: -2.5},
@@ -398,48 +370,6 @@ func TestAABBIsValid(t *testing.T) {
 		LowerBound: box2d.Vec2{X: -1, Y: -1},
 		UpperBound: box2d.Vec2{X: math.Inf(1), Y: 1},
 	}), "infinite bound")
-}
-
-// ---------------------------------------------------------------------------
-// Point containment
-// ---------------------------------------------------------------------------
-
-func TestPointInCircleShape(t *testing.T) {
-	t.Parallel()
-
-	circle := box2d.Circle{Center: box2d.Vec2{X: 1, Y: 1}, Radius: 2}
-
-	assert.True(t, box2d.PointInCircle(&circle, box2d.Vec2{X: 1, Y: 1}), "center")
-	assert.True(t, box2d.PointInCircle(&circle, box2d.Vec2{X: 2, Y: 1}), "inside")
-	assert.True(t, box2d.PointInCircle(&circle, box2d.Vec2{X: 3, Y: 1}), "on the boundary is inside")
-	assert.False(t, box2d.PointInCircle(&circle, box2d.Vec2{X: 3.001, Y: 1}), "just outside")
-	assert.False(t, box2d.PointInCircle(&circle, box2d.Vec2{X: 10, Y: 10}), "far outside")
-}
-
-func TestPointInCapsuleShape(t *testing.T) {
-	t.Parallel()
-
-	capsule := box2d.Capsule{
-		Center1: box2d.Vec2{X: -1, Y: 0},
-		Center2: box2d.Vec2{X: 1, Y: 0},
-		Radius:  1,
-	}
-
-	assert.True(t, box2d.PointInCapsule(&capsule, box2d.Vec2{X: 0, Y: 0}), "center")
-	assert.True(t, box2d.PointInCapsule(&capsule, box2d.Vec2{X: 0, Y: 1}), "on the flat boundary")
-	assert.False(t, box2d.PointInCapsule(&capsule, box2d.Vec2{X: 0, Y: 1.5}), "above the flat side")
-	assert.True(t, box2d.PointInCapsule(&capsule, box2d.Vec2{X: 1.5, Y: 0}), "inside the end cap")
-	assert.True(t, box2d.PointInCapsule(&capsule, box2d.Vec2{X: 2, Y: 0}), "on the end cap boundary")
-	assert.False(t, box2d.PointInCapsule(&capsule, box2d.Vec2{X: 2.5, Y: 0}), "past the end cap")
-
-	// A zero length capsule behaves as a circle.
-	degenerate := box2d.Capsule{
-		Center1: box2d.Vec2{X: 4, Y: 4},
-		Center2: box2d.Vec2{X: 4, Y: 4},
-		Radius:  1,
-	}
-	assert.True(t, box2d.PointInCapsule(&degenerate, box2d.Vec2{X: 4.5, Y: 4}))
-	assert.False(t, box2d.PointInCapsule(&degenerate, box2d.Vec2{X: 6, Y: 4}))
 }
 
 // ---------------------------------------------------------------------------
@@ -775,62 +705,5 @@ func TestRayCastPolygonShape(t *testing.T) {
 		assert.InDelta(t, 9.0/20.0, got.Fraction, 1e-15)
 		assertVec2(t, box2d.Vec2{X: 9, Y: 0}, got.Point, 1e-14)
 		assertVec2(t, box2d.Vec2{X: -1, Y: 0}, got.Normal, 1e-15)
-	})
-}
-
-func TestRayCastAABB(t *testing.T) {
-	t.Parallel()
-
-	aabb := box2d.AABB{
-		LowerBound: box2d.Vec2{X: -1, Y: -1},
-		UpperBound: box2d.Vec2{X: 1, Y: 1},
-	}
-
-	t.Run("hit along x", func(t *testing.T) {
-		t.Parallel()
-
-		got := box2d.AABBRayCast(aabb, box2d.Vec2{X: -3, Y: 0}, box2d.Vec2{X: 3, Y: 0})
-		require.True(t, got.Hit)
-		assert.InDelta(t, 1.0/3.0, got.Fraction, 1e-15)
-		assert.Equal(t, box2d.Vec2{X: -1, Y: 0}, got.Normal)
-		assertVec2(t, box2d.Vec2{X: -1, Y: 0}, got.Point, 1e-15)
-	})
-
-	t.Run("hit along y", func(t *testing.T) {
-		t.Parallel()
-		// The ray spans 10 units and enters the box after 4 of them.
-		got := box2d.AABBRayCast(aabb, box2d.Vec2{X: 0, Y: 5}, box2d.Vec2{X: 0, Y: -5})
-		require.True(t, got.Hit)
-		assert.InDelta(t, 0.4, got.Fraction, 1e-15)
-		assert.Equal(t, box2d.Vec2{X: 0, Y: 1}, got.Normal)
-		assertVec2(t, box2d.Vec2{X: 0, Y: 1}, got.Point, 1e-15)
-	})
-
-	t.Run("parallel miss", func(t *testing.T) {
-		t.Parallel()
-
-		got := box2d.AABBRayCast(aabb, box2d.Vec2{X: -3, Y: 2}, box2d.Vec2{X: 3, Y: 2})
-		assert.False(t, got.Hit)
-	})
-
-	t.Run("diagonal miss", func(t *testing.T) {
-		t.Parallel()
-
-		got := box2d.AABBRayCast(aabb, box2d.Vec2{X: -3, Y: -3}, box2d.Vec2{X: -3, Y: 3})
-		assert.False(t, got.Hit)
-	})
-
-	t.Run("starts inside is a miss", func(t *testing.T) {
-		t.Parallel()
-
-		got := box2d.AABBRayCast(aabb, box2d.Vec2{X: 0, Y: 0}, box2d.Vec2{X: 3, Y: 0})
-		assert.False(t, got.Hit, "upstream rejects rays that start inside")
-	})
-
-	t.Run("stops short", func(t *testing.T) {
-		t.Parallel()
-
-		got := box2d.AABBRayCast(aabb, box2d.Vec2{X: -3, Y: 0}, box2d.Vec2{X: -2, Y: 0})
-		assert.False(t, got.Hit)
 	})
 }

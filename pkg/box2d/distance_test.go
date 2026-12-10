@@ -456,38 +456,14 @@ func TestGetSweepTransform(t *testing.T) {
 	})
 }
 
-func TestPointInPolygon(t *testing.T) {
-	t.Parallel()
-
-	square := box2d.MakeSquare(0.5)
-	rounded := box2d.MakeRoundedBox(0.5, 0.5, 0.1)
-
-	t.Run("sharp box", func(t *testing.T) {
-		t.Parallel()
-		require.True(t, box2d.PointInPolygon(&square, box2d.Vec2{X: 0, Y: 0}))
-		require.True(t, box2d.PointInPolygon(&square, box2d.Vec2{X: 0.49, Y: 0.49}))
-		// Exactly on the edge: distance zero.
-		require.True(t, box2d.PointInPolygon(&square, box2d.Vec2{X: 0.5, Y: 0}))
-		require.False(t, box2d.PointInPolygon(&square, box2d.Vec2{X: 0.51, Y: 0}))
-		require.False(t, box2d.PointInPolygon(&square, box2d.Vec2{X: 0, Y: 2}))
-	})
-
-	t.Run("rounded box", func(t *testing.T) {
-		t.Parallel()
-		require.True(t, box2d.PointInPolygon(&rounded, box2d.Vec2{X: 0, Y: 0}))
-		// Inside the radius band around the core hull.
-		require.True(t, box2d.PointInPolygon(&rounded, box2d.Vec2{X: 0.55, Y: 0}))
-		require.False(t, box2d.PointInPolygon(&rounded, box2d.Vec2{X: 0.65, Y: 0}))
-	})
-}
-
 func TestShapeCastPolygonRayConsistency(t *testing.T) {
 	t.Parallel()
 
 	t.Run("rounded polygon matches ray cast exactly", func(t *testing.T) {
 		t.Parallel()
 
-		rounded := box2d.MakeRoundedBox(0.5, 0.5, 0.25)
+		rounded := box2d.MakeBox(0.5, 0.5)
+		rounded.Radius = 0.25
 		ray := box2d.RayCastInput{
 			Origin:      box2d.Vec2{X: 2, Y: 0.1},
 			Translation: box2d.Vec2{X: -2, Y: 0},
@@ -539,7 +515,8 @@ func TestShapeCastPolygonRayConsistency(t *testing.T) {
 		t.Parallel()
 		// Regression for the removed E2 assert+miss fallback: a rounded
 		// polygon ray cast must hit via the shape-cast path.
-		rounded := box2d.MakeRoundedBox(0.5, 0.5, 0.25)
+		rounded := box2d.MakeBox(0.5, 0.5)
+		rounded.Radius = 0.25
 		ray := box2d.RayCastInput{
 			Origin:      box2d.Vec2{X: 2, Y: 0},
 			Translation: box2d.Vec2{X: -2, Y: 0},

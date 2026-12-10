@@ -175,57 +175,13 @@ func TestOracleMathTest_TransformComposition(t *testing.T) {
 	t.Parallel()
 
 	transform1 := box2d.Transform{P: box2d.Vec2{X: -2.0, Y: 3.0}, Q: box2d.MakeRot(1.0)}
-	transform2 := box2d.Transform{P: box2d.Vec2{X: 1.0, Y: 0.0}, Q: box2d.MakeRot(-2.0)}
 	two := box2d.Vec2{X: 2.0, Y: 2.0}
 
-	transform := box2d.MulTransforms(transform2, transform1)
-	v := box2d.TransformPoint(transform2, box2d.TransformPoint(transform1, two))
-	u := box2d.TransformPoint(transform, two)
-
-	// test_math.c:120-121.
-	assert.InDelta(t, v.X, u.X, 10.0*oracleFltEpsilon, "MulTransforms associativity x")
-	assert.InDelta(t, v.Y, u.Y, 10.0*oracleFltEpsilon, "MulTransforms associativity y")
-
 	// test_math.c:123-127.
-	v = box2d.TransformPoint(transform1, two)
+	v := box2d.TransformPoint(transform1, two)
 	v = box2d.InvTransformPoint(transform1, v)
 	assert.InDelta(t, two.X, v.X, 8.0*oracleFltEpsilon, "InvTransformPoint round trip x")
 	assert.InDelta(t, two.Y, v.Y, 8.0*oracleFltEpsilon, "InvTransformPoint round trip y")
-}
-
-// TestOracleMathTest_RotationBetweenUnitVectors ports test_math.c:129-147.
-func TestOracleMathTest_RotationBetweenUnitVectors(t *testing.T) {
-	t.Parallel()
-
-	v := box2d.Normalize(box2d.Vec2{X: 0.2, Y: -0.5})
-
-	for y := -1.0; y <= 1.0; y += 0.01 {
-		for x := -1.0; x <= 1.0; x += 0.01 {
-			if x == 0.0 && y == 0.0 {
-				continue
-			}
-
-			u := box2d.Normalize(box2d.Vec2{X: x, Y: y})
-			if u == (box2d.Vec2{}) {
-				// The float64 loop accumulator crosses zero at ~7.5e-16 rather
-				// than exactly 0.0, so the x==0&&y==0 guard above (upstream's,
-				// written for a float32 accumulator with a larger residual)
-				// misses the singular point and Normalize returns the zero
-				// vector — not a unit vector, so the comparison below would be
-				// zero-against-zero and ComputeRotationBetweenUnitVectors'
-				// unit-length precondition (asserted under box2d_asserts)
-				// would be violated. Skip it like upstream intends.
-				continue
-			}
-
-			r := box2d.ComputeRotationBetweenUnitVectors(v, u)
-			w := box2d.RotateVector(r, v)
-
-			// test_math.c:144-145.
-			assert.InDelta(t, u.X, w.X, 4.0*oracleFltEpsilon, "rotation between (%v, %v) x", x, y)
-			assert.InDelta(t, u.Y, w.Y, 4.0*oracleFltEpsilon, "rotation between (%v, %v) y", x, y)
-		}
-	}
 }
 
 // TestOracleMathTest_NLerp ports test_math.c:149-161. Upstream notes the NLerp
@@ -429,12 +385,6 @@ func TestOracleVec2Ops_CReference(t *testing.T) {
 	lerp := box2d.Lerp(box2d.Vec2{X: -1.0, Y: 2.0}, box2d.Vec2{X: 3.0, Y: -4.0}, 0.25)
 	mulAdd := box2d.MulAdd(box2d.Vec2{X: 1.0, Y: 2.0}, 3.0, box2d.Vec2{X: -0.5, Y: 0.25})
 	mulSub := box2d.MulSub(box2d.Vec2{X: 1.0, Y: 2.0}, 3.0, box2d.Vec2{X: -0.5, Y: 0.25})
-	mul := box2d.Mul(box2d.Vec2{X: 1.5, Y: -2.0}, box2d.Vec2{X: -4.0, Y: 0.25})
-	clamp := box2d.Clamp(
-		box2d.Vec2{X: -3.0, Y: 7.0},
-		box2d.Vec2{X: -1.0, Y: -1.0},
-		box2d.Vec2{X: 1.0, Y: 1.0},
-	)
 
 	checkOracleFloats(t, []oracleFloatCase{
 		// math_functions.h:225-228.
@@ -446,12 +396,6 @@ func TestOracleVec2Ops_CReference(t *testing.T) {
 		// math_functions.h:249-253.
 		{"MulSub.x", 2.5, mulSub.X, 0.0},
 		{"MulSub.y", 1.25, mulSub.Y, 0.0},
-		// math_functions.h:231-234, component-wise product: (1.5*-4, -2*0.25).
-		{"Mul.x", -6.0, mul.X, 0.0},
-		{"Mul.y", -0.5, mul.Y, 0.0},
-		// math_functions.h:282-288, component-wise clamp into [-1, 1].
-		{"Clamp.x", -1.0, clamp.X, 0.0},
-		{"Clamp.y", 1.0, clamp.Y, 0.0},
 		// Lengths and products.
 		{"Length(3,4)", 5.0, box2d.Length(box2d.Vec2{X: 3.0, Y: 4.0}), 0.0},
 		{"LengthSquared(3,4)", 25.0, box2d.LengthSquared(box2d.Vec2{X: 3.0, Y: 4.0}), 0.0},
@@ -469,16 +413,6 @@ func TestOracleVec2Ops_CReference(t *testing.T) {
 		},
 		{"Dot((1,2),(3,4))", 11.0, box2d.Dot(box2d.Vec2{X: 1.0, Y: 2.0}, box2d.Vec2{X: 3.0, Y: 4.0}), 0.0},
 		{"Cross((1,2),(3,4))", -2.0, box2d.Cross(box2d.Vec2{X: 1.0, Y: 2.0}, box2d.Vec2{X: 3.0, Y: 4.0}), 0.0},
-		// math_functions.h b2PlaneSeparation: dot((0,1),(5,3.5)) - 2.
-		{
-			"PlaneSeparation",
-			1.5,
-			box2d.PlaneSeparation(
-				box2d.Plane{Normal: box2d.Vec2{X: 0.0, Y: 1.0}, Offset: 2.0},
-				box2d.Vec2{X: 5.0, Y: 3.5},
-			),
-			0.0,
-		},
 	})
 }
 
@@ -534,13 +468,7 @@ func TestOracleRotOps_CReference(t *testing.T) {
 	integrated := box2d.IntegrateRotation(r1, 0.25)
 	nlerp := box2d.NLerp(box2d.RotIdentity, box2d.MakeRot(0.5*box2d.Pi), 0.25)
 	normalized := box2d.NormalizeRot(box2d.Rot{C: 3.0, S: 4.0})
-	between := box2d.ComputeRotationBetweenUnitVectors(
-		box2d.Normalize(box2d.Vec2{X: 0.2, Y: -0.5}),
-		box2d.Normalize(box2d.Vec2{X: -0.7, Y: 0.3}),
-	)
 	inverted := box2d.InvertRot(r1)
-	xAxis := box2d.RotGetXAxis(r1)
-	yAxis := box2d.RotGetYAxis(r1)
 
 	checkOracleFloats(t, []oracleFloatCase{
 		{"MakeRot(1).C", 0.540659428, r1.C, oracleC32Tol},
@@ -561,25 +489,10 @@ func TestOracleRotOps_CReference(t *testing.T) {
 		{"NLerp(identity, pi/2, 0.25).S", 0.316227764, nlerp.S, oracleC32Tol},
 		{"NormalizeRot(3, 4).C", 0.600000024, normalized.C, oracleC32Tol},
 		{"NormalizeRot(3, 4).S", 0.800000012, normalized.S, oracleC32Tol},
-		{"ComputeRotationBetweenUnitVectors.C", -0.707106829, between.C, oracleC32Tol},
-		{"ComputeRotationBetweenUnitVectors.S", -0.707106829, between.S, oracleC32Tol},
-		// math_functions.h b2InvertRot / b2Rot_GetXAxis / b2Rot_GetYAxis are
-		// pure field shuffles, so they must be exact.
+		// math_functions.h b2InvertRot is a pure field shuffle, so it must be exact.
 		{"InvertRot(r1).C", r1.C, inverted.C, 0.0},
 		{"InvertRot(r1).S", -r1.S, inverted.S, 0.0},
-		{"RotGetXAxis(r1).X", r1.C, xAxis.X, 0.0},
-		{"RotGetXAxis(r1).Y", r1.S, xAxis.Y, 0.0},
-		{"RotGetYAxis(r1).X", -r1.S, yAxis.X, 0.0},
-		{"RotGetYAxis(r1).Y", r1.C, yAxis.Y, 0.0},
 	})
-
-	// math_functions.h:387-391: b2MakeRotFromUnitVector copies the vector into
-	// the rotation without change.
-	unit := box2d.Normalize(box2d.Vec2{X: 0.2, Y: -0.5})
-	fromUnit := box2d.MakeRotFromUnitVector(unit)
-	assert.InDelta(t, unit.X, fromUnit.C, 0.0, "MakeRotFromUnitVector.C")
-	assert.InDelta(t, unit.Y, fromUnit.S, 0.0, "MakeRotFromUnitVector.S")
-	assert.True(t, box2d.IsNormalizedRot(fromUnit), "MakeRotFromUnitVector not normalized")
 }
 
 // TestOracleTransforms_CReference checks the transform helpers against the C
@@ -592,7 +505,6 @@ func TestOracleTransforms_CReference(t *testing.T) {
 	two := box2d.Vec2{X: 2.0, Y: 2.0}
 	v := box2d.Vec2{X: 2.0, Y: -3.0}
 
-	mul := box2d.MulTransforms(t2, t1)
 	invMul := box2d.InvMulTransforms(t1, t2)
 	point := box2d.TransformPoint(t1, two)
 	invPoint := box2d.InvTransformPoint(t1, two)
@@ -600,10 +512,6 @@ func TestOracleTransforms_CReference(t *testing.T) {
 	invRotated := box2d.InvRotateVector(t1.Q, v)
 
 	checkOracleFloats(t, []oracleFloatCase{
-		{"MulTransforms(t2, t1).P.X", 4.56073189, mul.P.X, oracleC32Tol},
-		{"MulTransforms(t2, t1).P.Y", 0.566735506, mul.P.Y, oracleC32Tol},
-		{"MulTransforms(t2, t1).Q.C", 0.539136589, mul.Q.C, oracleC32Tol},
-		{"MulTransforms(t2, t1).Q.S", -0.842218339, mul.Q.S, oracleC32Tol},
 		{"InvMulTransforms(t1, t2).P.X", -0.901746273, invMul.P.X, oracleC32Tol},
 		{"InvMulTransforms(t1, t2).P.Y", -4.14570284, invMul.P.Y, oracleC32Tol},
 		{"InvMulTransforms(t1, t2).Q.C", -0.990067899, invMul.Q.C, oracleC32Tol},
@@ -803,23 +711,6 @@ func TestOracleValidity_CReference(t *testing.T) {
 		box2d.IsValidTransform(box2d.Transform{P: box2d.Vec2Zero, Q: box2d.Rot{C: 2.0, S: 0.0}}),
 		"IsValidTransform unnormalized rotation",
 	)
-
-	// math_functions.c:64-66.
-	assert.True(
-		t,
-		box2d.IsValidPlane(box2d.Plane{Normal: box2d.Vec2{X: 0.0, Y: 1.0}, Offset: 3.0}),
-		"IsValidPlane unit normal",
-	)
-	assert.False(
-		t,
-		box2d.IsValidPlane(box2d.Plane{Normal: box2d.Vec2{X: 2.0, Y: 0.0}, Offset: 3.0}),
-		"IsValidPlane non-unit normal",
-	)
-	assert.False(
-		t,
-		box2d.IsValidPlane(box2d.Plane{Normal: box2d.Vec2{X: 0.0, Y: 1.0}, Offset: nan}),
-		"IsValidPlane NaN offset",
-	)
 }
 
 // TestOraclePerpAndCross_CReference checks the perpendicular and scalar-cross
@@ -871,18 +762,11 @@ func TestOraclePerpAndCross_CReference(t *testing.T) {
 func TestOracleIdTest_RoundTrip(t *testing.T) {
 	t.Parallel()
 
-	// test_id.c:10.
-	const a = uint32(0x01234567)
-
-	worldID := box2d.UnpackWorldID(a)
-	assert.Equal(t, a, box2d.PackWorldID(worldID), "world id round trip")
-
 	// test_id.c:18.
 	const x = uint64(0x0123456789ABCDEF)
 
 	assert.Equal(t, x, box2d.PackBodyID(box2d.UnpackBodyID(x)), "body id round trip")
 	assert.Equal(t, x, box2d.PackShapeID(box2d.UnpackShapeID(x)), "shape id round trip")
-	assert.Equal(t, x, box2d.PackChainID(box2d.UnpackChainID(x)), "chain id round trip")
 	assert.Equal(t, x, box2d.PackJointID(box2d.UnpackJointID(x)), "joint id round trip")
 }
 
@@ -899,18 +783,11 @@ func TestOracleIdTest_NegativeIndexRoundTrip(t *testing.T) {
 
 	assert.Equal(t, x, box2d.PackBodyID(box2d.UnpackBodyID(x)), "body id round trip")
 	assert.Equal(t, x, box2d.PackShapeID(box2d.UnpackShapeID(x)), "shape id round trip")
-	assert.Equal(t, x, box2d.PackChainID(box2d.UnpackChainID(x)), "chain id round trip")
 	assert.Equal(t, x, box2d.PackJointID(box2d.UnpackJointID(x)), "joint id round trip")
-
-	// index1 is non-zero, so B2_IS_NON_NULL holds (include/box2d/id.h:102-105).
-	assert.True(t, box2d.UnpackBodyID(x).IsNonNull(), "body id non-null")
-	assert.False(t, box2d.UnpackBodyID(x).IsNull(), "body id null")
 }
 
 // TestOracleIds_NullMacros checks B2_IS_NULL and B2_IS_NON_NULL
-// (include/box2d/id.h:102-105) for every id type. The macros test index1
-// against zero, so an id whose only non-zero fields are world0 and generation
-// is still null, and the zero value is null for all of them (id.h:92-99).
+// (include/box2d/id.h:102-105) for the kept id predicates.
 func TestOracleIds_NullMacros(t *testing.T) {
 	t.Parallel()
 
@@ -921,110 +798,28 @@ func TestOracleIds_NullMacros(t *testing.T) {
 	// index1 == 1: non-null.
 	const indexOne = uint64(0x00000001ABCDEF01)
 
-	assert.True(t, box2d.UnpackWorldID(0x0000BEEF).IsNull(), "world id with index1 == 0 is null")
-	assert.False(t, box2d.UnpackWorldID(0x0000BEEF).IsNonNull(), "world id with index1 == 0")
-	assert.True(t, box2d.UnpackWorldID(0x0001BEEF).IsNonNull(), "world id with index1 == 1")
-	assert.False(t, box2d.UnpackWorldID(0x0001BEEF).IsNull(), "world id with index1 == 1")
-
-	assert.True(t, box2d.UnpackBodyID(indexZero).IsNull(), "body id null")
-	assert.False(t, box2d.UnpackBodyID(indexZero).IsNonNull(), "body id null")
-	assert.True(t, box2d.UnpackBodyID(indexOne).IsNonNull(), "body id non-null")
-
 	assert.True(t, box2d.UnpackShapeID(indexZero).IsNull(), "shape id null")
-	assert.False(t, box2d.UnpackShapeID(indexZero).IsNonNull(), "shape id null")
-	assert.True(t, box2d.UnpackShapeID(indexOne).IsNonNull(), "shape id non-null")
 	assert.False(t, box2d.UnpackShapeID(indexOne).IsNull(), "shape id non-null")
-
-	assert.True(t, box2d.UnpackChainID(indexZero).IsNull(), "chain id null")
-	assert.False(t, box2d.UnpackChainID(indexZero).IsNonNull(), "chain id null")
-	assert.True(t, box2d.UnpackChainID(indexOne).IsNonNull(), "chain id non-null")
-	assert.False(t, box2d.UnpackChainID(indexOne).IsNull(), "chain id non-null")
 
 	assert.True(t, box2d.UnpackJointID(indexZero).IsNull(), "joint id null")
 	assert.False(t, box2d.UnpackJointID(indexZero).IsNonNull(), "joint id null")
 	assert.True(t, box2d.UnpackJointID(indexOne).IsNonNull(), "joint id non-null")
 	assert.False(t, box2d.UnpackJointID(indexOne).IsNull(), "joint id non-null")
 
-	// Zero initialization yields a null id for every type (id.h:92-99).
+	// Zero initialization yields a null id (id.h:92-99).
 	var (
-		worldID box2d.WorldID
-		bodyID  box2d.BodyID
 		shapeID box2d.ShapeID
-		chainID box2d.ChainID
 		jointID box2d.JointID
 	)
 
-	assert.True(t, worldID.IsNull(), "zero-value world id")
-	assert.True(t, bodyID.IsNull(), "zero-value body id")
 	assert.True(t, shapeID.IsNull(), "zero-value shape id")
-	assert.True(t, chainID.IsNull(), "zero-value chain id")
 	assert.True(t, jointID.IsNull(), "zero-value joint id")
-	assert.False(t, worldID.IsNonNull(), "zero-value world id")
-	assert.False(t, bodyID.IsNonNull(), "zero-value body id")
-	assert.False(t, shapeID.IsNonNull(), "zero-value shape id")
-	assert.False(t, chainID.IsNonNull(), "zero-value chain id")
 	assert.False(t, jointID.IsNonNull(), "zero-value joint id")
-}
-
-// TestOracleContactID_CReference checks b2StoreContactId / b2LoadContactId
-// (include/box2d/id.h:176-192) and the B2_IS_NULL / B2_IS_NON_NULL macros
-// (id.h:102-105) against the C.
-func TestOracleContactID_CReference(t *testing.T) {
-	t.Parallel()
-
-	// Running the C on values = {0x89ABCDEF, 0x0000BEEF, 0xDEADBEEF} yields
-	// index1 = -1985229329, world0 = 48879, padding = 0,
-	// generation = 3735928559, and storing it back reproduces the same three
-	// words.
-	values := [3]uint32{0x89ABCDEF, 0x0000BEEF, 0xDEADBEEF}
-	id := box2d.UnpackContactID(values)
-
-	assert.Equal(t, values, box2d.PackContactID(id), "contact id round trip")
-	assert.True(t, id.IsNonNull(), "contact id non-null")
-	assert.False(t, id.IsNull(), "contact id null")
-
-	// A zero-valued id is null (id.h:88-99).
-	zero := box2d.UnpackContactID([3]uint32{0, 0, 0})
-	assert.True(t, zero.IsNull(), "zero contact id null")
-	assert.False(t, zero.IsNonNull(), "zero contact id non-null")
-	assert.Equal(t, [3]uint32{0, 0, 0}, box2d.PackContactID(zero), "zero contact id round trip")
-
-	// world0 is a uint16_t, so b2LoadContactId truncates values[1]. The C
-	// reports world0 == 9029 (0x2345) for values[1] == 0x00012345, and storing
-	// the id back therefore yields the truncated word.
-	truncating := box2d.UnpackContactID([3]uint32{7, 0x00012345, 9})
-	assert.Equal(t, [3]uint32{7, 0x2345, 9}, box2d.PackContactID(truncating), "world0 truncation")
-
-	// Slot 0 must feed index1 SPECIFICALLY, not merely survive a round trip:
-	// index1 and generation are both lossless 32-bit fields, so every check
-	// above would also pass if both Pack and Unpack swapped slots 0 and 2 in
-	// concert. IsNull is defined as index1 == 0, which makes it the one
-	// external observer that can tell the slots apart. PackContactID's doc
-	// promises slot 0 as a compact table key (physics2d's contact gather
-	// indexes its seen-stamp table by it), so pin the order here.
-	assert.True(t, box2d.UnpackContactID([3]uint32{7, 5, 0}).IsNonNull(),
-		"a nonzero slot 0 alone makes the id non-null: slot 0 is index1")
-	assert.True(t, box2d.UnpackContactID([3]uint32{0, 5, 7}).IsNull(),
-		"a nonzero generation alone leaves the id null: slot 2 is not index1")
-
-	// The zero value of the Go struct is also null, matching the C's
-	// documented "you may also use zero initialization to get null".
-	var zeroValue box2d.ContactID
-
-	assert.True(t, zeroValue.IsNull(), "zero-value contact id null")
-	assert.False(t, zeroValue.IsNonNull(), "zero-value contact id non-null")
 }
 
 // ---------------------------------------------------------------------------
 // src/core.c, src/timer.c and include/box2d/constants.h.
 // ---------------------------------------------------------------------------
-
-// TestOracleGetVersion_CReference checks GetVersion against src/core.c:100-107.
-func TestOracleGetVersion_CReference(t *testing.T) {
-	t.Parallel()
-
-	assert.Equal(t, box2d.Version{Major: 3, Minor: 2, Revision: 0}, box2d.GetVersion(), "GetVersion")
-}
 
 // TestOracleHash_CReference checks the djb2 hash of src/timer.c:297-306 with
 // B2_HASH_INIT from include/box2d/base.h:144. The values below were produced by
@@ -1094,60 +889,5 @@ func TestOracleConstants_CReference(t *testing.T) {
 		// TestOracleUnwindAngle_B2PiConstantDivergence: the C evaluates it to
 		// 0.78539818525314331, this port to 0.25*3.14159265359.
 		{"B2_MAX_ROTATION", 0.78539818525314331, box2d.MaxRotation, 0.25*b2PiRepresentationDelta + 1e-12},
-	})
-}
-
-// TestOracleLengthUnits_CReference checks b2SetLengthUnitsPerMeter /
-// b2GetLengthUnitsPerMeter (src/core.c:38-47) together with the length-scaled
-// macros of include/box2d/constants.h, which re-read the length unit at every
-// use.
-//
-// The length unit is process-global, so this test must not run in parallel and
-// restores the default before returning.
-func TestOracleLengthUnits_CReference(t *testing.T) {
-	original := box2d.GetLengthUnitsPerMeter()
-
-	t.Cleanup(func() {
-		box2d.SetLengthUnitsPerMeter(original)
-	})
-
-	require.InDelta(t, 1.0, original, 0.0, "default length unit is 1 (core.c:36)")
-
-	// A power of two so the scaling is exact in binary floating point.
-	const units = 32.0
-
-	box2d.SetLengthUnitsPerMeter(units)
-
-	assert.InDelta(t, units, box2d.GetLengthUnitsPerMeter(), 0.0, "GetLengthUnitsPerMeter")
-
-	checkOracleFloats(t, []oracleFloatCase{
-		// constants.h:24 - 0.005f * b2GetLengthUnitsPerMeter().
-		{"B2_LINEAR_SLOP", 0.005 * units, box2d.LinearSlop, 1e-9},
-		// constants.h:10 - 100000.0f * b2GetLengthUnitsPerMeter().
-		{"B2_HUGE", 100000.0 * units, box2d.Huge, 0.0},
-		// constants.h:39 - 4.0f * B2_LINEAR_SLOP.
-		{"B2_SPECULATIVE_DISTANCE", 4.0 * 0.005 * units, box2d.SpeculativeDistance, 1e-9},
-		// constants.h:42 - 10.0f * B2_LINEAR_SLOP.
-		{"B2_CONTACT_RECYCLE_DISTANCE", 10.0 * 0.005 * units, box2d.ContactRecycleDistance, 1e-9},
-		// constants.h:48 - 0.05f * b2GetLengthUnitsPerMeter().
-		{"B2_MAX_AABB_MARGIN", 0.05 * units, box2d.MaxAABBMargin, 1e-9},
-	})
-
-	// constants.h:34 and :51-54 are dimensionless, so they must not move.
-	checkOracleFloats(t, []oracleFloatCase{
-		{"B2_MAX_ROTATION", 0.25 * box2d.Pi, box2d.MaxRotation, 0.0},
-		{"B2_AABB_MARGIN_FRACTION", 0.125, box2d.AABBMarginFraction, 0.0},
-		{"B2_TIME_TO_SLEEP", 0.5, box2d.TimeToSleep, 0.0},
-	})
-
-	// Restoring the default unit must restore the exact default values.
-	box2d.SetLengthUnitsPerMeter(1.0)
-
-	checkOracleFloats(t, []oracleFloatCase{
-		{"B2_LINEAR_SLOP restored", 0.005, box2d.LinearSlop, 0.0},
-		{"B2_HUGE restored", 100000.0, box2d.Huge, 0.0},
-		{"B2_SPECULATIVE_DISTANCE restored", 0.02, box2d.SpeculativeDistance, 0.0},
-		{"B2_CONTACT_RECYCLE_DISTANCE restored", 0.05, box2d.ContactRecycleDistance, 0.0},
-		{"B2_MAX_AABB_MARGIN restored", 0.05, box2d.MaxAABBMargin, 0.0},
 	})
 }

@@ -486,7 +486,7 @@ func TestConstructorBuiltDefinitionsDoNotPanic(t *testing.T) {
 		bd := box2d.DefaultBodyDef()
 		bd.Type = box2d.DynamicBody
 		bodyID := w.CreateBody(&bd)
-		require.True(t, bodyID.IsNonNull())
+		require.True(t, w.IsBodyValid(bodyID))
 
 		sd := box2d.DefaultShapeDef()
 		circle := box2d.Circle{Center: box2d.Vec2Zero, Radius: 0.5}

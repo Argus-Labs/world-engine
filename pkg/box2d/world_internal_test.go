@@ -22,11 +22,11 @@ func TestNewWorldDefaults(t *testing.T) {
 	tassert.Equal(t, disabledSet, w.solverSets[disabledSet].setIndex)
 	tassert.Equal(t, awakeSet, w.solverSets[awakeSet].setIndex)
 
-	tassert.Equal(t, Vec2{X: 0.0, Y: -10.0}, w.Gravity())
-	tassert.True(t, w.IsSleepingEnabled())
-	tassert.True(t, w.IsContinuousEnabled())
-	tassert.True(t, w.IsWarmStartingEnabled())
-	tassert.Equal(t, 0, w.AwakeBodyCount())
+	tassert.Equal(t, Vec2{X: 0.0, Y: -10.0}, w.gravity)
+	tassert.True(t, w.enableSleep)
+	tassert.True(t, w.enableContinuous)
+	tassert.True(t, w.enableWarmStarting)
+	tassert.Empty(t, w.solverSets[awakeSet].bodySims)
 
 	counters := w.Counters()
 	tassert.Equal(t, 0, counters.BodyCount)
@@ -36,7 +36,7 @@ func TestNewWorldDefaults(t *testing.T) {
 	tassert.Equal(t, 0, counters.IslandCount)
 
 	id := w.ID()
-	tassert.True(t, id.IsNonNull())
+	tassert.NotZero(t, id.index1)
 	tassert.True(t, w.IsWorldValid(id))
 
 	w.Destroy()
@@ -63,32 +63,7 @@ func TestWorldSettersAndGetters(t *testing.T) {
 	defer w.Destroy()
 
 	w.SetGravity(Vec2{X: 1.0, Y: 2.0})
-	tassert.Equal(t, Vec2{X: 1.0, Y: 2.0}, w.Gravity())
-
-	w.SetRestitutionThreshold(2.5)
-	tassert.InDelta(t, 2.5, w.RestitutionThreshold(), 0.0)
-
-	w.SetHitEventThreshold(3.5)
-	tassert.InDelta(t, 3.5, w.HitEventThreshold(), 0.0)
-
-	w.SetContactRecycleDistance(0.25)
-	tassert.InDelta(t, 0.25, w.ContactRecycleDistance(), 0.0)
-
-	w.SetMaximumLinearSpeed(123.0)
-	tassert.InDelta(t, 123.0, w.MaximumLinearSpeed(), 0.0)
-
-	w.EnableContinuous(false)
-	tassert.False(t, w.IsContinuousEnabled())
-
-	w.EnableWarmStarting(false)
-	tassert.False(t, w.IsWarmStartingEnabled())
-
-	w.SetUserData(77)
-	tassert.Equal(t, uint64(77), w.UserData())
-
-	// Negative values clamp to zero.
-	w.SetRestitutionThreshold(-1.0)
-	tassert.InDelta(t, 0.0, w.RestitutionThreshold(), 0.0)
+	tassert.Equal(t, Vec2{X: 1.0, Y: 2.0}, w.gravity)
 }
 
 func TestWorldIDValidationRejectsGarbage(t *testing.T) {
@@ -208,11 +183,11 @@ func TestDisableEnableBody(t *testing.T) {
 	shapeID := w.CreateCircleShape(id, &shapeDef, &circle)
 
 	require.True(t, w.IsBodyEnabled(id))
-	require.Equal(t, 1, w.broadPhase.trees[DynamicBody].GetProxyCount())
+	require.Equal(t, 1, w.broadPhase.trees[DynamicBody].proxyCount)
 
 	w.DisableBody(id)
 	tassert.False(t, w.IsBodyEnabled(id))
-	tassert.Equal(t, 0, w.broadPhase.trees[DynamicBody].GetProxyCount())
+	tassert.Equal(t, 0, w.broadPhase.trees[DynamicBody].proxyCount)
 	b := w.getBodyFullID(id)
 	tassert.Equal(t, disabledSet, b.setIndex)
 	tassert.Equal(t, NullIndex, b.islandID)
@@ -220,27 +195,10 @@ func TestDisableEnableBody(t *testing.T) {
 
 	w.EnableBody(id)
 	tassert.True(t, w.IsBodyEnabled(id))
-	tassert.Equal(t, 1, w.broadPhase.trees[DynamicBody].GetProxyCount())
+	tassert.Equal(t, 1, w.broadPhase.trees[DynamicBody].proxyCount)
 	b = w.getBodyFullID(id)
 	tassert.Equal(t, awakeSet, b.setIndex)
 	tassert.NotEqual(t, NullIndex, b.islandID)
-}
-
-func TestEnableSleepingFalseWakesAll(t *testing.T) {
-	def := DefaultWorldDef()
-
-	w := NewWorld(&def)
-	defer w.Destroy()
-
-	bodyDef := DefaultBodyDef()
-	bodyDef.Type = DynamicBody
-	id := w.CreateBody(&bodyDef)
-	w.SetBodyAwake(id, false)
-	require.False(t, w.IsBodyAwake(id))
-
-	w.EnableSleeping(false)
-	tassert.False(t, w.IsSleepingEnabled())
-	tassert.True(t, w.IsBodyAwake(id))
 }
 
 // buildDeterministicScene runs an identical operation sequence against a

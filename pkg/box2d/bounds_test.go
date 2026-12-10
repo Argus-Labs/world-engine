@@ -267,25 +267,6 @@ func TestCreatePolygonShapeRejectsInvalidCount(t *testing.T) {
 	}
 }
 
-func TestSetShapePolygonRejectsInvalidCount(t *testing.T) {
-	t.Parallel()
-
-	w := preconditionWorld(t)
-	bd := box2d.DefaultBodyDef()
-	bd.Type = box2d.DynamicBody
-	bodyID := w.CreateBody(&bd)
-
-	sd := box2d.DefaultShapeDef()
-	box := box2d.MakeBox(0.5, 0.5)
-	shapeID := w.CreatePolygonShape(bodyID, &sd, &box)
-
-	polygon := badPolygon(box2d.MaxPolygonVertices + 1)
-
-	requirePanicMessage(t, wantPolygonShapeCountPanic, "Polygon.Count", func() {
-		w.SetShapePolygon(shapeID, &polygon)
-	})
-}
-
 func TestPolygonShapeCreationAcceptsValidPolygons(t *testing.T) {
 	t.Parallel()
 
@@ -297,7 +278,7 @@ func TestPolygonShapeCreationAcceptsValidPolygons(t *testing.T) {
 	sd := box2d.DefaultShapeDef()
 	box := box2d.MakeBox(0.5, 0.5)
 	shapeID := w.CreatePolygonShape(bodyID, &sd, &box)
-	require.True(t, shapeID.IsNonNull())
+	require.False(t, shapeID.IsNull())
 
 	// A hull built the supported way (ComputeHull plus MakePolygon) is accepted
 	// at both counts a caller is likely to hit: the triangle lower bound and the
@@ -308,7 +289,7 @@ func TestPolygonShapeCreationAcceptsValidPolygons(t *testing.T) {
 	triangle := box2d.MakePolygon(&triangleHull, 0.0)
 	require.Equal(t, 3, triangle.Count)
 	require.NotPanics(t, func() {
-		w.SetShapePolygon(shapeID, &triangle)
+		w.CreatePolygonShape(bodyID, &sd, &triangle)
 	})
 
 	octagonPoints := make([]box2d.Vec2, 0, box2d.MaxPolygonVertices)
@@ -322,7 +303,7 @@ func TestPolygonShapeCreationAcceptsValidPolygons(t *testing.T) {
 	octagon := box2d.MakePolygon(&octagonHull, 0.0)
 	require.Equal(t, box2d.MaxPolygonVertices, octagon.Count)
 	require.NotPanics(t, func() {
-		w.SetShapePolygon(shapeID, &octagon)
+		w.CreatePolygonShape(bodyID, &sd, &octagon)
 	})
 
 	// The world still steps with a valid polygon shape attached.

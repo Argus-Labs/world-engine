@@ -22,5 +22,4 @@ func TestGeometryMakePolygonFromDegenerateHullPanicsWithAsserts(t *testing.T) {
 
 	bad := box2d.Hull{Count: 2}
 	assert.Panics(t, func() { box2d.MakePolygon(&bad, 0) })
-	assert.Panics(t, func() { box2d.MakeOffsetRoundedPolygon(&bad, box2d.Vec2{}, box2d.RotIdentity, 0.5) })
 }

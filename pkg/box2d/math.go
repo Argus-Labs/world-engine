@@ -208,11 +208,6 @@ func Lerp(a, b Vec2, t float64) Vec2 {
 	return Vec2{dot2(omt, a.X, t, b.X), dot2(omt, a.Y, t, b.Y)}
 }
 
-// Mul returns the component-wise product of two vectors.
-func Mul(a, b Vec2) Vec2 {
-	return Vec2{a.X * b.X, a.Y * b.Y}
-}
-
 // MulSV returns the product of a scalar and a vector.
 func MulSV(s float64, v Vec2) Vec2 {
 	return Vec2{s * v.X, s * v.Y}
@@ -241,11 +236,6 @@ func Min(a, b Vec2) Vec2 {
 // Max returns the component-wise maximum vector.
 func Max(a, b Vec2) Vec2 {
 	return Vec2{maxFloat(a.X, b.X), maxFloat(a.Y, b.Y)}
-}
-
-// Clamp clamps vector v component-wise into the range [a, b].
-func Clamp(v, a, b Vec2) Vec2 {
-	return Vec2{clampFloat(v.X, a.X, b.X), clampFloat(v.Y, a.Y, b.Y)}
 }
 
 // Length returns the length (norm) of the vector.
@@ -342,12 +332,6 @@ func MakeRot(radians float64) Rot {
 	return Rot{cs.Cosine, cs.Sine}
 }
 
-// MakeRotFromUnitVector makes a rotation from a unit vector.
-func MakeRotFromUnitVector(unitVector Vec2) Rot {
-	assert(IsNormalized(unitVector))
-	return Rot{unitVector.X, unitVector.Y}
-}
-
 // IsNormalizedRot reports whether the rotation is normalized.
 func IsNormalizedRot(q Rot) bool {
 	// Larger tolerance due to failure on mingw 32-bit (kept from upstream).
@@ -388,16 +372,6 @@ func ComputeAngularVelocity(q1, q2 Rot, invH float64) float64 {
 // RotGetAngle returns the angle in radians in the range [-pi, pi].
 func RotGetAngle(q Rot) float64 {
 	return Atan2(q.S, q.C)
-}
-
-// RotGetXAxis returns the x-axis of the rotation.
-func RotGetXAxis(q Rot) Vec2 {
-	return Vec2{q.C, q.S}
-}
-
-// RotGetYAxis returns the y-axis of the rotation.
-func RotGetYAxis(q Rot) Vec2 {
-	return Vec2{-q.S, q.C}
 }
 
 // MulRot multiplies two rotations: q * r.
@@ -461,19 +435,6 @@ func InvTransformPoint(t Transform, p Vec2) Vec2 {
 	vy := p.Y - t.P.Y
 
 	return Vec2{dot2(t.Q.C, vx, t.Q.S, vy), cross2(t.Q.C, vy, t.Q.S, vx)}
-}
-
-// MulTransforms multiplies two transforms. If the result is applied to a
-// point p local to frame B, the transform first converts p to a point local
-// to frame A, then into a point in the world frame.
-//
-//	v2 = A.q.Rot(B.q.Rot(v1) + B.p) + A.p
-//	   = (A.q * B.q).Rot(v1) + A.q.Rot(B.p) + A.p
-func MulTransforms(a, b Transform) Transform {
-	return Transform{
-		Q: MulRot(a.Q, b.Q),
-		P: Add(RotateVector(a.Q, b.P), a.P),
-	}
 }
 
 // InvMulTransforms creates a transform that converts a local point in frame B
@@ -581,11 +542,6 @@ func MakeAABB(points []Vec2, radius float64) AABB {
 	a.UpperBound = Add(a.UpperBound, r)
 
 	return a
-}
-
-// PlaneSeparation returns the signed separation of a point from a plane.
-func PlaneSeparation(plane Plane, point Vec2) float64 {
-	return Dot(plane.Normal, point) - plane.Offset
 }
 
 // SpringDamper is a one-dimensional mass-spring-damper simulation. It returns

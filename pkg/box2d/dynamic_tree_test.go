@@ -137,7 +137,6 @@ func TestDynamicTree_ValidateAfterRandomOperations(t *testing.T) {
 		}
 
 		require.NoErrorf(t, tree.Validate(), "batch %d", batch)
-		require.Equalf(t, len(live), tree.GetProxyCount(), "batch %d proxy count", batch)
 
 		// The tree enumerates exactly the live proxies.
 		leaves := collectQuery(&tree, hugeAABB())
@@ -227,19 +226,6 @@ func TestDynamicTree_QueryMaskBitsFilter(t *testing.T) {
 	assert.Equal(t, []int{idA}, collectQuery2(&tree, unit, 0x1))
 	assert.Equal(t, []int{idB}, collectQuery2(&tree, unit, 0x2))
 	assert.Len(t, collectQuery2(&tree, unit, 0x3), 2)
-
-	// QueryAll ignores category bits entirely.
-	var all []int
-
-	tree.QueryAll(unit, func(proxyID int, _ uint64, _ any) bool {
-		all = append(all, proxyID)
-		return true
-	}, nil)
-	assert.Len(t, all, 2)
-
-	tree.SetCategoryBits(idA, 0x2)
-	assert.Len(t, collectQuery2(&tree, unit, 0x2), 2)
-	assert.Equal(t, uint64(0x2), tree.GetCategoryBits(idA))
 	require.NoError(t, tree.Validate())
 }
 
@@ -275,33 +261,45 @@ func TestDynamicTree_QueryEarlyTermination(t *testing.T) {
 	assert.Equal(t, 1, stats.LeafVisits)
 }
 
-func TestDynamicTree_QueryAllEmptyTree(t *testing.T) {
-	t.Parallel()
+func testRayHitsAABB(a box2d.AABB, p1, p2 box2d.Vec2) bool {
+	tmin := -math.MaxFloat64
+	tmax := math.MaxFloat64
+	d := box2d.Sub(p2, p1)
 
-	tree := box2d.NewDynamicTree()
-	visits := 0
-	stats := tree.QueryAll(hugeAABB(), func(_ int, _ uint64, _ any) bool {
-		visits++
-		return true
-	}, nil)
+	for _, axis := range [2][4]float64{
+		{p1.X, d.X, a.LowerBound.X, a.UpperBound.X},
+		{p1.Y, d.Y, a.LowerBound.Y, a.UpperBound.Y},
+	} {
+		if math.Abs(axis[1]) < 1e-12 {
+			if axis[0] < axis[2] || axis[3] < axis[0] {
+				return false
+			}
 
-	assert.Equal(t, 0, visits)
-	assert.Equal(t, box2d.TreeStats{}, stats)
+			continue
+		}
 
-	// Emptying a previously populated tree must take the same early-return path.
-	id := tree.CreateProxy(box2d.AABB{
-		LowerBound: box2d.Vec2{X: -1.0, Y: -1.0},
-		UpperBound: box2d.Vec2{X: 1.0, Y: 1.0},
-	}, box2d.DefaultCategoryBits, 1)
-	tree.DestroyProxy(id)
+		invD := 1.0 / axis[1]
+		t1 := (axis[2] - axis[0]) * invD
+		t2 := (axis[3] - axis[0]) * invD
 
-	stats = tree.QueryAll(hugeAABB(), func(_ int, _ uint64, _ any) bool {
-		visits++
-		return true
-	}, nil)
+		if t1 > t2 {
+			t1, t2 = t2, t1
+		}
 
-	assert.Equal(t, 0, visits)
-	assert.Equal(t, box2d.TreeStats{}, stats)
+		if t1 > tmin {
+			tmin = t1
+		}
+
+		if t2 < tmax {
+			tmax = t2
+		}
+
+		if tmin > tmax {
+			return false
+		}
+	}
+
+	return tmin >= 0.0 && tmin <= 1.0
 }
 
 func TestDynamicTree_RayCastMatchesBruteForce(t *testing.T) {
@@ -336,8 +334,7 @@ func TestDynamicTree_RayCastMatchesBruteForce(t *testing.T) {
 			func(sub *box2d.RayCastInput, proxyID int, _ uint64, _ any) float64 {
 				p2 := box2d.MulAdd(sub.Origin, sub.MaxFraction, sub.Translation)
 
-				out := box2d.AABBRayCast(boxes[proxyID], sub.Origin, p2)
-				if out.Hit {
+				if testRayHitsAABB(boxes[proxyID], sub.Origin, p2) {
 					hits[proxyID] = struct{}{}
 				}
 				// Continue without clipping so every candidate is reported.
@@ -348,7 +345,7 @@ func TestDynamicTree_RayCastMatchesBruteForce(t *testing.T) {
 		expected := make(map[int]struct{})
 
 		for id, aabb := range boxes {
-			if box2d.AABBRayCast(aabb, input.Origin, p2).Hit {
+			if testRayHitsAABB(aabb, input.Origin, p2) {
 				expected[id] = struct{}{}
 			}
 		}
@@ -514,12 +511,9 @@ func TestDynamicTree_RebuildPreservesLeaves(t *testing.T) {
 		before[i] = setOf(collectQuery(&tree, queries[i]))
 	}
 
-	rootBefore := tree.GetRootBounds()
-
 	sorted := tree.Rebuild(true)
 	assert.Equal(t, proxyCount, sorted)
 	require.NoError(t, tree.Validate())
-	assert.Equal(t, proxyCount, tree.GetProxyCount())
 
 	// The leaf set is unchanged: same ids, same boxes.
 	leaves := collectQuery(&tree, hugeAABB())
@@ -530,8 +524,6 @@ func TestDynamicTree_RebuildPreservesLeaves(t *testing.T) {
 		require.Truef(t, ok, "rebuild introduced unknown proxy %d", id)
 		assert.Equal(t, aabb, tree.GetAABB(id))
 	}
-
-	assert.Equal(t, rootBefore, tree.GetRootBounds())
 
 	for i := range queries {
 		assert.Equalf(t, before[i], setOf(collectQuery(&tree, queries[i])), "query %d after rebuild", i)
@@ -586,14 +578,11 @@ func TestDynamicTree_SingleProxyRebuild(t *testing.T) {
 	assert.Equal(t, 1, tree.Rebuild(true))
 	require.NoError(t, tree.Validate())
 	assert.Equal(t, 0, tree.GetHeight())
-	assert.Equal(t, aabb, tree.GetRootBounds())
 	assert.Equal(t, uint64(7), tree.GetUserData(id))
 
 	tree.DestroyProxy(id)
-	assert.Equal(t, 0, tree.GetProxyCount())
-	assert.Equal(t, box2d.AABB{}, tree.GetRootBounds())
+	assert.Empty(t, collectQuery(&tree, hugeAABB()))
 	assert.Equal(t, 0, tree.Rebuild(true))
-	assert.InDelta(t, 0.0, tree.GetAreaRatio(), 0.0)
 }
 
 func TestDynamicTree_FatAABBBehavior(t *testing.T) {
@@ -631,18 +620,16 @@ func TestDynamicTree_FatAABBBehavior(t *testing.T) {
 
 	assert.Equal(t, grownFat, tree.GetAABB(id))
 	assert.True(t, box2d.AABBContains(grownFat, grownTight))
-	assert.True(t, box2d.AABBContains(tree.GetRootBounds(), grownFat))
 	require.NoError(t, tree.Validate())
 	assert.Error(t, tree.ValidateNoEnlarged())
 }
 
-func TestDynamicTree_AreaRatioAndDestroy(t *testing.T) {
+func TestDynamicTree_DestroyZeroesTree(t *testing.T) {
 	t.Parallel()
 
 	rnd := newXorshift32(0x777f00d)
 	tree := box2d.NewDynamicTree()
 
-	assert.InDelta(t, 0.0, tree.GetAreaRatio(), 0.0)
 	assert.Equal(t, 0, tree.GetHeight())
 
 	ids := make([]int, 0, 64)
@@ -650,19 +637,16 @@ func TestDynamicTree_AreaRatioAndDestroy(t *testing.T) {
 		ids = append(ids, tree.CreateProxy(randomAABB(rnd), box2d.DefaultCategoryBits, uint64(i)))
 	}
 
-	assert.Positive(t, tree.GetAreaRatio())
-
 	for _, id := range ids {
 		tree.DestroyProxy(id)
 	}
 
-	assert.Equal(t, 0, tree.GetProxyCount())
+	assert.Empty(t, collectQuery(&tree, hugeAABB()))
 	require.NoError(t, tree.Validate())
 
-	// Destroy zeroes the tree, exactly like the upstream memset. The result is
-	// not a usable tree; only the counters are meaningful.
+	// Destroy zeroes the tree, exactly like the upstream memset.
 	tree.Destroy()
-	assert.Equal(t, 0, tree.GetProxyCount())
+	assert.Equal(t, box2d.DynamicTree{}, tree)
 }
 
 // fatten inflates an AABB the way upstream b2ComputeShapeMargin does for a

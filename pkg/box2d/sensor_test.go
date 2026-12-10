@@ -235,52 +235,6 @@ func TestSensorEventsDisabledOnSensor(t *testing.T) {
 	}
 }
 
-func TestSensorEventFlagToggledMidSim(t *testing.T) {
-	t.Parallel()
-
-	w := newSensorWorld(t)
-
-	_, sensorShape := sensorAddBox(w, box2d.StaticBody, box2d.Vec2{X: 0.0, Y: 0.0}, 1.0, 1.0, true, false)
-	_, visitorShape := sensorAddBox(w, box2d.StaticBody, box2d.Vec2{X: 0.5, Y: 0.0}, 0.25, 0.25, false, true)
-
-	// Sensor events are off on the sensor: the overlap is invisible.
-	require.True(t, sensorStep(w).empty())
-
-	// Enabling the sensor makes the standing overlap begin.
-	w.EnableShapeSensorEvents(sensorShape, true)
-	log := sensorStep(w)
-	require.Len(t, log.begins, 1)
-	require.Empty(t, log.ends)
-	require.Equal(t, sensorShape, log.begins[0].SensorShapeID)
-	require.Equal(t, visitorShape, log.begins[0].VisitorShapeID)
-
-	// A persisting overlap is silent.
-	require.True(t, sensorStep(w).empty())
-
-	// Disabling the visitor drops it from the query results: end event.
-	w.EnableShapeSensorEvents(visitorShape, false)
-	log = sensorStep(w)
-	require.Empty(t, log.begins)
-	require.Len(t, log.ends, 1)
-	require.Equal(t, visitorShape, log.ends[0].VisitorShapeID)
-
-	// Re-enabling the visitor begins again.
-	w.EnableShapeSensorEvents(visitorShape, true)
-	log = sensorStep(w)
-	require.Len(t, log.begins, 1)
-	require.Empty(t, log.ends)
-
-	// Disabling the sensor drops every overlap it holds: end event.
-	w.EnableShapeSensorEvents(sensorShape, false)
-	log = sensorStep(w)
-	require.Empty(t, log.begins)
-	require.Len(t, log.ends, 1)
-	require.Equal(t, visitorShape, log.ends[0].VisitorShapeID)
-
-	// A disabled sensor stays quiet.
-	require.True(t, sensorStep(w).empty())
-}
-
 func TestSensorOnDynamicBodySweepsStaticShapes(t *testing.T) {
 	t.Parallel()
 
@@ -606,13 +560,14 @@ type sensorBodyState struct {
 func sensorSnapshot(w *box2d.World, bodies []box2d.BodyID) []sensorBodyState {
 	states := make([]sensorBodyState, 0, len(bodies))
 	for _, id := range bodies {
-		xf := w.BodyTransform(id)
+		p := w.BodyPosition(id)
+		q := w.BodyRotation(id)
 		v := w.BodyLinearVelocity(id)
 		states = append(states, sensorBodyState{
-			PX:       math.Float64bits(xf.P.X),
-			PY:       math.Float64bits(xf.P.Y),
-			RC:       math.Float64bits(xf.Q.C),
-			RS:       math.Float64bits(xf.Q.S),
+			PX:       math.Float64bits(p.X),
+			PY:       math.Float64bits(p.Y),
+			RC:       math.Float64bits(q.C),
+			RS:       math.Float64bits(q.S),
 			VX:       math.Float64bits(v.X),
 			VY:       math.Float64bits(v.Y),
 			Omega:    math.Float64bits(w.BodyAngularVelocity(id)),

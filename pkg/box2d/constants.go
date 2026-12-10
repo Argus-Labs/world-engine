@@ -49,36 +49,11 @@ const (
 	maxAABBMarginPerMeter          = 0.05
 )
 
-// The length-scaled tolerances. Upstream declares each of these as a macro that
-// calls b2GetLengthUnitsPerMeter() at every use, for example
-//
-//	#define B2_LINEAR_SLOP ( 0.005f * b2GetLengthUnitsPerMeter() )
-//
-// so they follow b2SetLengthUnitsPerMeter. Go has no macros, so this port
-// mirrors upstream's mutable global with package-level variables that
-// SetLengthUnitsPerMeter recomputes. They are deliberately variables, not
-// constants: freezing them would silently diverge from upstream collision, CCD
-// and broad-phase behaviour for any caller that picks a non-meter length unit.
-//
-// Each variable is its per-meter constant multiplied by the current length
-// unit. At the default unit of 1.0 that product is exact (IEEE-754 guarantees
-// x*1.0 == x for finite x), so every default is bit-identical to the untyped
-// constant it replaced and the golden traces are unaffected.
-//
-// # Warning
-//
-// This state is process-global, exactly as upstream's is. Set the length unit
-// once during start-up, BEFORE creating any World — upstream documents the same
-// contract ("This must be modified before any calls to Box2D"). Changing it
-// while a simulation is live invalidates every length already stored in world
-// state (AABBs, contact separations, joint frames) and voids the determinism
-// guarantee of this package, because the same input sequence then produces
-// different results depending on when the change occurred. With
-// WorldDef.WorkerCount > 1 it is also a genuine data race, not just a
-// semantic hazard: Step's pool workers (worker_pool.go) read these variables
-// concurrently.
-//
-// Treat these as read-only outside SetLengthUnitsPerMeter.
+// The length-scaled tolerances. Each variable is its per-meter constant
+// multiplied by lengthUnitsPerMeter (1.0). At the default unit of 1.0 that
+// product is exact (IEEE-754 guarantees x*1.0 == x for finite x), so every
+// default is bit-identical to the untyped constant it replaced and the golden
+// traces are unaffected.
 var (
 	// LinearSlop is B2_LINEAR_SLOP (0.005f * b2GetLengthUnitsPerMeter()).
 	LinearSlop = linearSlopPerMeter * lengthUnitsPerMeter
@@ -95,15 +70,3 @@ var (
 	// MaxAABBMargin is B2_MAX_AABB_MARGIN (0.05f * b2GetLengthUnitsPerMeter()).
 	MaxAABBMargin = maxAABBMarginPerMeter * lengthUnitsPerMeter
 )
-
-// updateLengthScaledConstants re-evaluates the length-scaled tolerances for the
-// given length unit. It reproduces the initializers above term for term, so
-// passing the default unit of 1.0 restores the exact default bit patterns.
-// SetLengthUnitsPerMeter is the only caller.
-func updateLengthScaledConstants(lengthUnits float64) {
-	LinearSlop = linearSlopPerMeter * lengthUnits
-	Huge = hugePerMeter * lengthUnits
-	SpeculativeDistance = speculativeDistancePerMeter * lengthUnits
-	ContactRecycleDistance = contactRecycleDistancePerMeter * lengthUnits
-	MaxAABBMargin = maxAABBMarginPerMeter * lengthUnits
-}

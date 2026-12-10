@@ -52,15 +52,6 @@ type Version struct {
 	Revision int
 }
 
-// GetVersion returns the current Box2D version (upstream b2GetVersion).
-func GetVersion() Version {
-	return Version{
-		Major:    3,
-		Minor:    2,
-		Revision: 0,
-	}
-}
-
 // HashInit is the starting value for the djb2 hash (upstream B2_HASH_INIT).
 const HashInit = 5381
 
@@ -74,39 +65,9 @@ func Hash(hash uint32, data []byte) uint32 {
 	return result
 }
 
-// lengthUnitsPerMeter is the port of upstream's b2_lengthUnitsPerMeter global.
-// It is process-global mutable state on purpose: the value it holds is what the
-// upstream tolerance macros read, and the port cannot reproduce their behaviour
-// without it. Read it through GetLengthUnitsPerMeter; write it only through
-// SetLengthUnitsPerMeter, which keeps the derived tolerances in constants.go in
-// step.
+// lengthUnitsPerMeter is the port of upstream's b2_lengthUnitsPerMeter global
+// fixed at its default value of 1.0 (meters).
 var lengthUnitsPerMeter = 1.0
-
-// SetLengthUnitsPerMeter allows the user to change the length units at runtime (upstream b2SetLengthUnitsPerMeter).
-//
-// It also recomputes the length-scaled tolerances declared in constants.go
-// (LinearSlop, Huge, SpeculativeDistance, ContactRecycleDistance and
-// MaxAABBMargin). Upstream defines those as macros that re-read the length unit
-// at every use, so they must follow this setter; a Go port that froze them
-// would give a caller with a non-meter length unit silently upstream-divergent
-// collision, continuous-collision and broad-phase behaviour.
-//
-// # Warning
-//
-// The length unit and everything derived from it are process-global, as they
-// are upstream. Call this once during start-up, BEFORE creating any World —
-// upstream states the same contract, "This must be modified before any calls to
-// Box2D". Calling it while a simulation is live invalidates in-flight state,
-// because lengths already stored in a world (AABBs, contact separations, joint
-// frames) were computed against the previous unit, and it voids this package's
-// determinism guarantee: replaying the same inputs no longer reproduces the same
-// results unless the change happens at the same point in the sequence. It is
-// also not safe to call concurrently with any other use of the package.
-func SetLengthUnitsPerMeter(lengthUnits float64) {
-	assert(IsValidFloat(lengthUnits) && lengthUnits > 0.0)
-	lengthUnitsPerMeter = lengthUnits
-	updateLengthScaledConstants(lengthUnits)
-}
 
 // GetLengthUnitsPerMeter returns the current length units per meter (upstream b2GetLengthUnitsPerMeter).
 func GetLengthUnitsPerMeter() float64 {

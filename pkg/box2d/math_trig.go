@@ -60,11 +60,6 @@ func IsValidTransform(t Transform) bool {
 	return IsValidRotation(t.Q)
 }
 
-// IsValidPlane reports whether the plane has a valid unit normal and offset.
-func IsValidPlane(a Plane) bool {
-	return IsValidVec2(a.Normal) && IsNormalized(a.Normal) && IsValidFloat(a.Offset)
-}
-
 // Atan2 computes an approximate arctangent in the range [-pi, pi]. This is
 // hand coded for cross-platform determinism (the standard library atan2 is
 // not guaranteed bit-identical across platforms). Accurate to around 0.0023
@@ -152,18 +147,4 @@ func ComputeCosSin(radians float64) CosSin {
 	}
 
 	return CosSin{Cosine: c * invMag, Sine: s * invMag}
-}
-
-// ComputeRotationBetweenUnitVectors computes the rotation between two unit
-// vectors.
-func ComputeRotationBetweenUnitVectors(v1, v2 Vec2) Rot {
-	assert(absFloat(1.0-Length(v1)) < 100.0*epsilon)
-	assert(absFloat(1.0-Length(v2)) < 100.0*epsilon)
-
-	rot := Rot{
-		C: Dot(v1, v2),
-		S: Cross(v1, v2),
-	}
-
-	return NormalizeRot(rot)
 }

@@ -118,26 +118,6 @@ func MakeProxy(points []Vec2, count int, radius float64) ShapeProxy {
 	return proxy
 }
 
-// MakeOffsetProxy makes a proxy with a transform (upstream b2MakeOffsetProxy).
-// This is a deep copy of the points.
-func MakeOffsetProxy(points []Vec2, count int, radius float64, position Vec2, rotation Rot) ShapeProxy {
-	count = minInt(count, MaxPolygonVertices)
-	transform := Transform{
-		P: position,
-		Q: rotation,
-	}
-
-	var proxy ShapeProxy
-	for i := range count {
-		proxy.Points[i] = TransformPoint(transform, points[i])
-	}
-
-	proxy.Count = count
-	proxy.Radius = radius
-
-	return proxy
-}
-
 // weight2 is upstream b2Weight2.
 func weight2(a1 float64, w1 Vec2, a2 float64, w2 Vec2) Vec2 {
 	// upstream: a1 * w1.x + a2 * w2.x (and .y)

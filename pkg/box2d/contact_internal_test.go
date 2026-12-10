@@ -617,14 +617,6 @@ func TestContactDataAccessors(t *testing.T) {
 	n := w.BodyContactData(bodyIDA, buffer)
 	require.Equal(t, 1, n)
 	tassert.Equal(t, data, buffer[0])
-
-	// b2Shape_GetContactData
-	require.Equal(t, 1, w.ShapeContactCapacity(shapeIDB))
-
-	buffer2 := make([]ContactData, 4)
-	n = w.ShapeContactData(shapeIDB, buffer2)
-	require.Equal(t, 1, n)
-	tassert.Equal(t, data, buffer2[0])
 }
 
 func TestDemoteContactUnlinksIslandAndGraph(t *testing.T) {

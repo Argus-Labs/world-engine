@@ -204,7 +204,6 @@ func TestStepAfterCallbackPanicFailsLoudly(t *testing.T) {
 				// for every persisted touching pair.
 				"BodyContactCapacity": func() { w.BodyContactCapacity(probeBody) },
 				"BodyContactData":     func() { w.BodyContactData(probeBody, nil) },
-				"ComputeBodyAABB":     func() { w.ComputeBodyAABB(probeBody) },
 			} {
 				var got any
 

@@ -66,7 +66,8 @@ func computeGoldenManifolds() []goldenManifoldCase {
 	capsuleV := box2d.Capsule{Center1: box2d.Vec2{X: 0, Y: -0.4}, Center2: box2d.Vec2{X: 0, Y: 0.4}, Radius: 0.15}
 	box := box2d.MakeBox(0.5, 0.5)
 	boxWide := box2d.MakeBox(1.0, 0.25)
-	roundedBox := box2d.MakeRoundedBox(0.4, 0.4, 0.1)
+	roundedBox := box2d.MakeBox(0.4, 0.4)
+	roundedBox.Radius = 0.1
 	square := box2d.MakeSquare(0.35)
 	segment := box2d.Segment{Point1: box2d.Vec2{X: -1, Y: 0}, Point2: box2d.Vec2{X: 1, Y: 0}}
 	segmentDiag := box2d.Segment{Point1: box2d.Vec2{X: -1, Y: -0.5}, Point2: box2d.Vec2{X: 1, Y: 0.5}}

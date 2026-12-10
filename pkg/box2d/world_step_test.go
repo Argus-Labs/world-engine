@@ -78,8 +78,6 @@ func TestHelloWorld(t *testing.T) {
 	require.Less(t, math.Abs(w.BodyAngularVelocity(body)), 0.01)
 
 	// With sleep enabled the body must fall asleep.
-	require.True(t, w.IsSleepingEnabled())
-
 	asleep := false
 
 	for range 120 {
@@ -382,7 +380,7 @@ func TestContactEvents(t *testing.T) {
 		for _, e := range events.HitEvents {
 			sawHit = true
 
-			require.Greater(t, e.ApproachSpeed, w.HitEventThreshold())
+			require.Greater(t, e.ApproachSpeed, box2d.DefaultWorldDef().HitEventThreshold)
 			ids := []box2d.ShapeID{e.ShapeIDA, e.ShapeIDB}
 			require.Contains(t, ids, groundShape)
 			require.Contains(t, ids, ballShape)

@@ -48,7 +48,10 @@ func weldTestBoxBody(w *box2d.World, pos box2d.Vec2) box2d.BodyID {
 // weldTestRelativeTransform returns the transform of bodyB in the frame of
 // bodyA, the quantity a rigid weld must hold constant.
 func weldTestRelativeTransform(w *box2d.World, bodyA, bodyB box2d.BodyID) box2d.Transform {
-	return box2d.InvMulTransforms(w.BodyTransform(bodyA), w.BodyTransform(bodyB))
+	xfA := box2d.Transform{P: w.BodyPosition(bodyA), Q: w.BodyRotation(bodyA)}
+	xfB := box2d.Transform{P: w.BodyPosition(bodyB), Q: w.BodyRotation(bodyB)}
+
+	return box2d.InvMulTransforms(xfA, xfB)
 }
 
 func TestWeldJointRigidHoldsRelativeTransform(t *testing.T) {
