@@ -23,8 +23,9 @@ func (s *mcpServer) registerWorldStatusTool(srv *server.MCPServer) {
 	worldStatusTool := mcp.NewTool(
 		"get_world_start_status",
 		mcp.WithDescription(
-			"List Cardinal shard pools and their container instances from local Docker. "+
-				"Shows each shard's pool size, image, phase, and per-container readiness/restarts. "+
+			"List every Cardinal shard pool deployed for the project on local Docker, with each pool's "+
+				"size, image, phase, and per-container readiness/restarts. inspect_shard returns the same "+
+				"entry for one shard; describe_world returns only the organization, project and shard IDs. "+
 				"Requires a running world ('world start').",
 		),
 		mcp.WithInputSchema[GetWorldStartStatusInput](),

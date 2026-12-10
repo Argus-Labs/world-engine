@@ -461,7 +461,7 @@ Key patterns:
 - Text input: visual click + real click/focus + `agent-browser fill selector "text"` +
   `wait 250-300`
 - Special key: `demoKey(keyName)` + `agent-browser press <key>` + `wait 250`
-- Caption: `demoSubtitle(text, ms)` + `wait <ms + 200>`
+- Caption: `demoSubtitle(text, ms)` + `wait <ms + 500>`
 - Cursor parking: `demoMoveTo(x, y)` + `wait 550-700` before stopping the recording
 
 ## Assertions
@@ -532,7 +532,7 @@ Use captions to label a feature, state, or transition between related flows:
 
 ```bash
 agent-browser eval "demoSubtitle('Empty state', 1200)"
-agent-browser wait 1400
+agent-browser wait 1700
 ```
 
 Avoid captions for every click. If the action is obvious from the UI, skip the caption.
