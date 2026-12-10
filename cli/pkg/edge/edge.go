@@ -83,14 +83,14 @@ type resolvedRoute struct {
 	instance string
 }
 
-// RouteKey is "project/instance": the path a client dials, and the first prefix the
-// chart's HTTPRoute matches. Segments are used as-is, as the chart uses them.
+// RouteKey is "project/instance": the path a client dials, and one of the two prefixes
+// the chart's HTTPRoute matches. Segments are used as-is, as the chart uses them.
 func RouteKey(project, instance string) string {
 	return project + "/" + instance
 }
 
-// LegacyRouteKey is "org/project/instance", the second prefix the chart still routes
-// while organization is set, for clients built before the organization left the path.
+// LegacyRouteKey is "org/project/instance", the other prefix the chart's HTTPRoute
+// matches while organization is set, for clients built before the organization left the path.
 func LegacyRouteKey(org, project, instance string) string {
 	return org + "/" + project + "/" + instance
 }

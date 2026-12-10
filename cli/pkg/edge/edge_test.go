@@ -15,7 +15,7 @@ import (
 	"github.com/argus-labs/world-engine/cli/pkg/edge"
 )
 
-// h2cBackend mimics a shard: h2c-only, echoes the path it saw and streams two
+// h2cBackend mimics a shard: h2c-only, echoes the host and path it saw and streams two
 // chunks, holding the second until release is closed (nil: write both at once).
 func h2cBackend(t *testing.T, release <-chan struct{}) *url.URL {
 	t.Helper()
@@ -33,6 +33,7 @@ func h2cBackend(t *testing.T, release <-chan struct{}) *url.URL {
 		ReadHeaderTimeout: time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Proto", r.Proto)
+			w.Header().Set("X-Host", r.Host) // the edge dials this backend's own address
 			w.Header().Set("X-Path", r.URL.Path)
 			w.WriteHeader(http.StatusOK)
 			fmt.Fprint(w, "one;")
@@ -126,28 +127,6 @@ func TestEdgeUnknownRouteIs404(t *testing.T) {
 	}
 }
 
-// namedBackend mimics a shard that reports its own name and the path it saw, so a
-// test can tell which backend a request reached.
-func namedBackend(t *testing.T, name string) *url.URL {
-	t.Helper()
-
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Backend", name)
-		w.Header().Set("X-Path", r.URL.Path)
-	}))
-	srv.Config.Protocols = new(http.Protocols)
-	srv.Config.Protocols.SetUnencryptedHTTP2(true) // shards speak h2c only
-	srv.Start()
-	t.Cleanup(srv.Close)
-
-	u, err := url.Parse(srv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return u
-}
-
 // With organization == project, a legacy /<org>/<project>/<instance>/ path also starts
 // with a valid /<project>/<instance>/ prefix. The edge must take the longer match, as
 // Gateway API does, and still route plain two-segment paths that no legacy key claims.
@@ -158,10 +137,10 @@ func TestEdgePrefersLongestPrefix(t *testing.T) {
 		rpc     = "/worldengine.cardinal.v1.CardinalService/SendCommand"
 	)
 
+	backends := map[string]*url.URL{"demo": h2cBackend(t, nil), "main": h2cBackend(t, nil)}
 	routes := map[string]*url.URL{}
 
-	for _, instance := range []string{"demo", "main"} {
-		u := namedBackend(t, instance)
+	for instance, u := range backends {
 		routes[edge.RouteKey(project, instance)] = u
 		routes[edge.LegacyRouteKey(org, project, instance)] = u
 	}
@@ -207,8 +186,14 @@ func TestEdgePrefersLongestPrefix(t *testing.T) {
 				t.Fatalf("status = %d, want 200", resp.StatusCode)
 			}
 
-			backend, path := resp.Header.Get("X-Backend"), resp.Header.Get("X-Path")
-			if backend != tt.backend || path != rpc {
+			backend := resp.Header.Get("X-Host")
+			for name, u := range backends {
+				if u.Host == backend {
+					backend = name
+				}
+			}
+
+			if path := resp.Header.Get("X-Path"); backend != tt.backend || path != rpc {
 				t.Fatalf("reached backend %q with path %q, want %q with %q", backend, path, tt.backend, rpc)
 			}
 		})
