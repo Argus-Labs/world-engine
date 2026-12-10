@@ -35,8 +35,13 @@ func TestChainID_Pack(t *testing.T) {
 	t.Parallel()
 
 	id := ChainID{index1: 999, world0: 1, generation: 12}
-	x := PackChainID(id)
-	require.NotZero(t, x)
+	want := (uint64(999) << 32) | (uint64(1) << 16) | uint64(12)
+	require.Equal(t, want, PackChainID(id))
+
+	negative := ChainID{index1: -1, world0: 7, generation: 9}
+	wantNeg := (uint64(0xFFFFFFFF) << 32) | (uint64(7) << 16) | uint64(9)
+	require.Equal(t, wantNeg, PackChainID(negative))
+
 	require.Zero(t, PackChainID(ChainID{}))
 }
 

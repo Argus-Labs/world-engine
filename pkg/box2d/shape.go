@@ -657,6 +657,44 @@ func (w *World) DestroyChain(chainID ChainID) {
 	w.validateSolverSets()
 }
 
+// ChainSegmentCount returns the number of segments on this chain shape
+// (upstream b2Chain_GetSegmentCount).
+func (w *World) ChainSegmentCount(chainID ChainID) int {
+	w.panicIfPoisoned()
+
+	if w.locked {
+		assert(false)
+		return 0
+	}
+
+	chain := w.getChainShape(chainID)
+
+	return len(chain.shapeIndices)
+}
+
+// ChainSegments fills segmentArray with the shape ids of the chain segments,
+// up to len(segmentArray), and returns the number of ids stored
+// (upstream b2Chain_GetSegments).
+func (w *World) ChainSegments(chainID ChainID, segmentArray []ShapeID) int {
+	w.panicIfPoisoned()
+
+	if w.locked {
+		assert(false)
+		return 0
+	}
+
+	chain := w.getChainShape(chainID)
+
+	count := minInt(len(chain.shapeIndices), len(segmentArray))
+	for i := range count {
+		shapeID := chain.shapeIndices[i]
+		s := &w.shapes[shapeID]
+		segmentArray[i] = ShapeID{index1: int32(shapeID + 1), world0: chainID.world0, generation: s.generation}
+	}
+
+	return count
+}
+
 // computeShapeAABB computes the AABB of a shape under a transform (upstream
 // b2ComputeShapeAABB).
 func computeShapeAABB(s *shape, xf Transform) AABB {
@@ -917,6 +955,30 @@ func (w *World) IsShapeSensor(shapeID ShapeID) bool {
 	return s.sensorIndex != NullIndex
 }
 
+// ShapeTestPoint tests a point for overlap with a shape
+// (upstream b2Shape_TestPoint).
+func (w *World) ShapeTestPoint(shapeID ShapeID, point Vec2) bool {
+	s := w.getShape(shapeID)
+
+	transform := w.getBodyTransform(s.bodyID)
+	localPoint := InvTransformPoint(transform, point)
+
+	//nolint:exhaustive // ShapeTypeCount is a sentinel, not a shape type; the default case mirrors upstream.
+	switch s.shapeType {
+	case CapsuleShape:
+		return PointInCapsule(&s.capsule, localPoint)
+
+	case CircleShape:
+		return PointInCircle(&s.circle, localPoint)
+
+	case PolygonShape:
+		return PointInPolygon(&s.polygon, localPoint)
+
+	default:
+		return false
+	}
+}
+
 // SetShapeDensity sets the mass density of a shape, usually in kg/m^2. This
 // will optionally update the mass properties on the parent body
 // (upstream b2Shape_SetDensity).
@@ -1126,6 +1188,34 @@ func (w *World) ShapeSensorData(shapeID ShapeID, visitorIDs []ShapeID) int {
 	}
 
 	return count
+}
+
+// SetChainSurfaceMaterial sets the material on a chain shape at the given
+// index (upstream b2Chain_SetSurfaceMaterial).
+func (w *World) SetChainSurfaceMaterial(chainID ChainID, material SurfaceMaterial, materialIndex int) {
+	if w.locked {
+		assert(false)
+		return
+	}
+
+	chain := w.getChainShape(chainID)
+	assert(0 <= materialIndex && materialIndex < len(chain.materials))
+	chain.materials[materialIndex] = material
+
+	assert(len(chain.materials) == 1 || len(chain.materials) == len(chain.shapeIndices))
+	count := len(chain.shapeIndices)
+
+	if len(chain.materials) == 1 {
+		for i := range count {
+			shapeID := chain.shapeIndices[i]
+			s := &w.shapes[shapeID]
+			s.material = material
+		}
+	} else {
+		shapeID := chain.shapeIndices[materialIndex]
+		s := &w.shapes[shapeID]
+		s.material = material
+	}
 }
 
 // getShapeRadius returns the round radius of a shape (upstream

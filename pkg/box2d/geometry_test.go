@@ -373,6 +373,48 @@ func TestAABBIsValid(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// Point in shape
+// ---------------------------------------------------------------------------
+
+func TestPointInCircleShape(t *testing.T) {
+	t.Parallel()
+
+	circle := box2d.Circle{Center: box2d.Vec2{X: 1, Y: 1}, Radius: 2}
+
+	assert.True(t, box2d.PointInCircle(&circle, box2d.Vec2{X: 1, Y: 1}), "center")
+	assert.True(t, box2d.PointInCircle(&circle, box2d.Vec2{X: 2, Y: 1}), "inside")
+	assert.True(t, box2d.PointInCircle(&circle, box2d.Vec2{X: 3, Y: 1}), "on the boundary is inside")
+	assert.False(t, box2d.PointInCircle(&circle, box2d.Vec2{X: 3.001, Y: 1}), "just outside")
+	assert.False(t, box2d.PointInCircle(&circle, box2d.Vec2{X: 10, Y: 10}), "far outside")
+}
+
+func TestPointInCapsuleShape(t *testing.T) {
+	t.Parallel()
+
+	capsule := box2d.Capsule{
+		Center1: box2d.Vec2{X: -1, Y: 0},
+		Center2: box2d.Vec2{X: 1, Y: 0},
+		Radius:  1,
+	}
+
+	assert.True(t, box2d.PointInCapsule(&capsule, box2d.Vec2{X: 0, Y: 0}), "center")
+	assert.True(t, box2d.PointInCapsule(&capsule, box2d.Vec2{X: 0, Y: 1}), "on the flat boundary")
+	assert.False(t, box2d.PointInCapsule(&capsule, box2d.Vec2{X: 0, Y: 1.5}), "above the flat side")
+	assert.True(t, box2d.PointInCapsule(&capsule, box2d.Vec2{X: 1.5, Y: 0}), "inside the end cap")
+	assert.True(t, box2d.PointInCapsule(&capsule, box2d.Vec2{X: 2, Y: 0}), "on the end cap boundary")
+	assert.False(t, box2d.PointInCapsule(&capsule, box2d.Vec2{X: 2.5, Y: 0}), "past the end cap")
+
+	// A zero length capsule behaves as a circle.
+	degenerate := box2d.Capsule{
+		Center1: box2d.Vec2{X: 4, Y: 4},
+		Center2: box2d.Vec2{X: 4, Y: 4},
+		Radius:  1,
+	}
+	assert.True(t, box2d.PointInCapsule(&degenerate, box2d.Vec2{X: 4.5, Y: 4}))
+	assert.False(t, box2d.PointInCapsule(&degenerate, box2d.Vec2{X: 6, Y: 4}))
+}
+
+// ---------------------------------------------------------------------------
 // Ray casts
 // ---------------------------------------------------------------------------
 

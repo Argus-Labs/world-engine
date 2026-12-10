@@ -332,11 +332,8 @@ func (o *opWorld) createShape(s opSource, bodyID box2d.BodyID, sensor bool) {
 		o.world.CreateCapsuleShape(bodyID, &shapeDef, &capsule)
 	default:
 		points := make([]box2d.Vec2, 6)
-		xf := box2d.Transform{P: offset, Q: rotation}
-
 		for i := range points {
-			p := box2d.Vec2{X: srcRange(s, -0.6, 0.6), Y: srcRange(s, -0.6, 0.6)}
-			points[i] = box2d.TransformPoint(xf, p)
+			points[i] = box2d.Vec2{X: srcRange(s, -0.6, 0.6), Y: srcRange(s, -0.6, 0.6)}
 		}
 
 		hull := box2d.ComputeHull(points)
@@ -347,6 +344,11 @@ func (o *opWorld) createShape(s opSource, bodyID box2d.BodyID, sensor bool) {
 			o.world.CreatePolygonShape(bodyID, &shapeDef, &square)
 
 			return
+		}
+
+		xf := box2d.Transform{P: offset, Q: rotation}
+		for i := range hull.Count {
+			hull.Points[i] = box2d.TransformPoint(xf, hull.Points[i])
 		}
 
 		polygon := box2d.MakePolygon(&hull, 0.0)

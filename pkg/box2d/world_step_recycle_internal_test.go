@@ -86,7 +86,7 @@ func createBoxBody(t *testing.T, w *World, halfExtent Vec2, pos Vec2, enableEven
 // pos. Gravity and sleep are off; contact events are enabled on both shapes
 // when enableEvents is true. The recycle distance is left at the default
 // (ContactRecycleDistance) so callers can override it for an isolated cosine
-// gate (SetContactRecycleDistance) or keep the default to exercise the
+// gate (w.contactRecycleDistance) or keep the default to exercise the
 // distance/sine gate. Transform-setting tests reset the pose before each
 // step; the spinning test preserves integrated motion.
 func recycleTestWorld(t *testing.T, halfExtent Vec2, pos Vec2, enableEvents bool) (*World, BodyID, ShapeID, ShapeID) {

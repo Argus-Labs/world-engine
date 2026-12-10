@@ -318,6 +318,57 @@ func TestOracleShapeAABBs(t *testing.T) {
 // geometry.go: point containment (upstream PointInShapeTest in test_shape.c)
 // ---------------------------------------------------------------------------
 
+func TestOraclePointInShapes(t *testing.T) {
+	t.Parallel()
+
+	p1 := box2d.Vec2{X: 0.5, Y: 0.5}
+	p2 := box2d.Vec2{X: 4, Y: -4}
+
+	t.Run("circle", func(t *testing.T) {
+		t.Parallel()
+
+		circle := box2d.Circle{Center: box2d.Vec2{X: 1, Y: 0}, Radius: 1}
+		require.True(t, box2d.PointInCircle(&circle, p1))
+		require.False(t, box2d.PointInCircle(&circle, p2))
+	})
+
+	t.Run("polygon", func(t *testing.T) {
+		t.Parallel()
+
+		b := box2d.MakeBox(1, 1)
+		require.True(t, box2d.PointInPolygon(&b, p1))
+		require.False(t, box2d.PointInPolygon(&b, p2))
+	})
+
+	t.Run("capsule interior and caps", func(t *testing.T) {
+		t.Parallel()
+		// geometry.c b2PointInCapsule: distance from the point to the
+		// clamped segment closest point vs radius. (0,0.4) is 0.4 from the
+		// axis (inside, r=0.5); (1.6,0) is 0.6 from center2 (outside).
+		capsule := box2d.Capsule{
+			Center1: box2d.Vec2{X: -1, Y: 0},
+			Center2: box2d.Vec2{X: 1, Y: 0},
+			Radius:  0.5,
+		}
+		require.True(t, box2d.PointInCapsule(&capsule, box2d.Vec2{X: 0, Y: 0.4}))
+		require.True(t, box2d.PointInCapsule(&capsule, box2d.Vec2{X: 1.4, Y: 0}))
+		require.False(t, box2d.PointInCapsule(&capsule, box2d.Vec2{X: 1.6, Y: 0}))
+		require.False(t, box2d.PointInCapsule(&capsule, box2d.Vec2{X: 0, Y: 0.6}))
+	})
+
+	t.Run("degenerate capsule is a circle", func(t *testing.T) {
+		t.Parallel()
+		// geometry.c b2PointInCapsule dd == 0 branch.
+		capsule := box2d.Capsule{
+			Center1: box2d.Vec2{X: 1, Y: 2},
+			Center2: box2d.Vec2{X: 1, Y: 2},
+			Radius:  0.5,
+		}
+		require.True(t, box2d.PointInCapsule(&capsule, box2d.Vec2{X: 1.3, Y: 2}))
+		require.False(t, box2d.PointInCapsule(&capsule, box2d.Vec2{X: 2, Y: 2}))
+	})
+}
+
 // ---------------------------------------------------------------------------
 // geometry.go: ray casts (upstream RayCastShapeTest in test_shape.c plus
 // hand-derived branch cases from vendored geometry.c:506/582/718/799)

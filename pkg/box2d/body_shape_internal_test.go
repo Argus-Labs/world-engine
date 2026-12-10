@@ -485,6 +485,11 @@ func TestShapeAccessors(t *testing.T) {
 	w.SetShapeDensity(sid, 2.0, true)
 	tassert.InDelta(t, 2.0, w.ShapeDensity(sid), 0.0)
 	tassert.InDelta(t, 2.0*Pi*0.25, w.BodyMass(id), 1e-12)
+
+	// Point tests in world space.
+	center := TransformPoint(Transform{P: w.BodyPosition(id), Q: w.BodyRotation(id)}, circle.Center)
+	tassert.True(t, w.ShapeTestPoint(sid, center))
+	tassert.False(t, w.ShapeTestPoint(sid, Add(center, Vec2{X: 10.0, Y: 0.0})))
 }
 
 func TestSetShapeFilterKeepsProxy(t *testing.T) {
@@ -573,11 +578,11 @@ func TestChainCreateDestroy(t *testing.T) {
 	require.True(t, w.IsChainValid(chainID))
 
 	// A loop of n points makes n segments.
-	tassert.Equal(t, 5, w.BodyShapeCount(id))
+	tassert.Equal(t, 5, w.ChainSegmentCount(chainID))
 	tassert.Equal(t, 5, w.Counters().ShapeCount)
 
 	segments := make([]ShapeID, 8)
-	n := w.BodyShapes(id, segments)
+	n := w.ChainSegments(chainID, segments)
 	require.Equal(t, 5, n)
 
 	for i := range n {
@@ -585,6 +590,15 @@ func TestChainCreateDestroy(t *testing.T) {
 		s := w.getShape(segments[i])
 		tassert.Equal(t, ChainSegmentShape, s.shapeType)
 		tassert.Equal(t, int(chainID.index1)-1, s.chainSegment.ChainID)
+	}
+
+	// Chain materials fan out to all segments when there is one material.
+	material := DefaultSurfaceMaterial()
+	material.Friction = 0.9
+	w.SetChainSurfaceMaterial(chainID, material, 0)
+
+	for i := range n {
+		tassert.InDelta(t, 0.9, w.ShapeFriction(segments[i]), 0.0)
 	}
 
 	w.DestroyChain(chainID)
@@ -632,11 +646,12 @@ func TestDestroyShapeRejectsChainSegment(t *testing.T) {
 	require.True(t, w.IsChainValid(chainID))
 
 	const segCount = 3
+	require.Equal(t, segCount, w.ChainSegmentCount(chainID))
 	require.Equal(t, segCount, w.BodyShapeCount(bodyID))
 	require.Equal(t, segCount, w.Counters().ShapeCount)
 
 	segments := make([]ShapeID, segCount)
-	require.Equal(t, segCount, w.BodyShapes(bodyID, segments))
+	require.Equal(t, segCount, w.ChainSegments(chainID, segments))
 
 	for i := range segCount {
 		require.True(t, w.IsShapeValid(segments[i]))
@@ -744,7 +759,7 @@ func TestDestroyShapeGuardPreventsRecycledSlotCorruption(t *testing.T) {
 	require.True(t, w.IsChainValid(chainID))
 
 	segments := make([]ShapeID, 3)
-	require.Equal(t, 3, w.BodyShapes(groundID, segments))
+	require.Equal(t, 3, w.ChainSegments(chainID, segments))
 	seg0Internal := int(segments[0].index1) - 1
 
 	otherDef := DefaultBodyDef()

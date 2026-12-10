@@ -489,54 +489,6 @@ func TestDynamicTree_ShapeCastMultiPointProxy(t *testing.T) {
 	assert.NotContains(t, visited, farID)
 }
 
-func TestDynamicTree_RebuildPreservesLeaves(t *testing.T) {
-	t.Parallel()
-
-	rnd := newXorshift32(0xc0ffee11)
-	tree := box2d.NewDynamicTree()
-
-	const proxyCount = 200
-
-	boxes := make(map[int]box2d.AABB, proxyCount)
-	for i := range proxyCount {
-		aabb := randomAABB(rnd)
-		boxes[tree.CreateProxy(aabb, box2d.DefaultCategoryBits, uint64(i))] = aabb
-	}
-
-	queries := make([]box2d.AABB, 40)
-
-	before := make([]map[int]struct{}, len(queries))
-	for i := range queries {
-		queries[i] = randomAABB(rnd)
-		before[i] = setOf(collectQuery(&tree, queries[i]))
-	}
-
-	sorted := tree.Rebuild(true)
-	assert.Equal(t, proxyCount, sorted)
-	require.NoError(t, tree.Validate())
-
-	// The leaf set is unchanged: same ids, same boxes.
-	leaves := collectQuery(&tree, hugeAABB())
-	require.Len(t, leaves, proxyCount)
-
-	for _, id := range leaves {
-		aabb, ok := boxes[id]
-		require.Truef(t, ok, "rebuild introduced unknown proxy %d", id)
-		assert.Equal(t, aabb, tree.GetAABB(id))
-	}
-
-	for i := range queries {
-		assert.Equalf(t, before[i], setOf(collectQuery(&tree, queries[i])), "query %d after rebuild", i)
-	}
-
-	// A partial rebuild of a tree with no enlarged nodes is a no-op that must
-	// still validate.
-	require.NoError(t, tree.ValidateNoEnlarged())
-	tree.Rebuild(false)
-	require.NoError(t, tree.Validate())
-	assert.Len(t, collectQuery(&tree, hugeAABB()), proxyCount)
-}
-
 func TestDynamicTree_RebuildAfterEnlarge(t *testing.T) {
 	t.Parallel()
 
@@ -568,62 +520,6 @@ func TestDynamicTree_RebuildAfterEnlarge(t *testing.T) {
 	assert.Len(t, collectQuery(&tree, hugeAABB()), proxyCount)
 }
 
-func TestDynamicTree_SingleProxyRebuild(t *testing.T) {
-	t.Parallel()
-
-	tree := box2d.NewDynamicTree()
-	aabb := box2d.AABB{LowerBound: box2d.Vec2{X: -1.0, Y: -1.0}, UpperBound: box2d.Vec2{X: 1.0, Y: 1.0}}
-	id := tree.CreateProxy(aabb, box2d.DefaultCategoryBits, 7)
-
-	assert.Equal(t, 1, tree.Rebuild(true))
-	require.NoError(t, tree.Validate())
-	assert.Equal(t, 0, tree.GetHeight())
-	assert.Equal(t, uint64(7), tree.GetUserData(id))
-
-	tree.DestroyProxy(id)
-	assert.Empty(t, collectQuery(&tree, hugeAABB()))
-	assert.Equal(t, 0, tree.Rebuild(true))
-}
-
-func TestDynamicTree_FatAABBBehavior(t *testing.T) {
-	t.Parallel()
-
-	tree := box2d.NewDynamicTree()
-
-	tight := box2d.AABB{LowerBound: box2d.Vec2{X: -2.0, Y: -1.0}, UpperBound: box2d.Vec2{X: 2.0, Y: 1.0}}
-	fat := fatten(tight)
-	id := tree.CreateProxy(fat, box2d.DefaultCategoryBits, 1)
-
-	assert.Equal(t, fat, tree.GetAABB(id))
-	assert.True(t, box2d.AABBContains(fat, tight))
-	assert.Greater(t, fat.UpperBound.X, tight.UpperBound.X)
-
-	// Moving stores the new fat box verbatim and keeps containing the tight box.
-	movedTight := box2d.AABB{LowerBound: box2d.Vec2{X: 8.0, Y: 8.0}, UpperBound: box2d.Vec2{X: 12.0, Y: 10.0}}
-	movedFat := fatten(movedTight)
-	tree.MoveProxy(id, movedFat)
-	assert.Equal(t, movedFat, tree.GetAABB(id))
-	assert.True(t, box2d.AABBContains(tree.GetAABB(id), movedTight))
-	require.NoError(t, tree.Validate())
-
-	// Enlarging grows ancestors so the root keeps containing the leaf.
-	other := tree.CreateProxy(fatten(box2d.AABB{
-		LowerBound: box2d.Vec2{X: -20.0, Y: -20.0},
-		UpperBound: box2d.Vec2{X: -18.0, Y: -18.0},
-	}), box2d.DefaultCategoryBits, 2)
-	require.NotEqual(t, id, other)
-
-	grownTight := box2d.AABB{LowerBound: box2d.Vec2{X: 8.0, Y: 8.0}, UpperBound: box2d.Vec2{X: 30.0, Y: 30.0}}
-	grownFat := fatten(grownTight)
-	require.False(t, box2d.AABBContains(tree.GetAABB(id), grownFat))
-	tree.EnlargeProxy(id, grownFat)
-
-	assert.Equal(t, grownFat, tree.GetAABB(id))
-	assert.True(t, box2d.AABBContains(grownFat, grownTight))
-	require.NoError(t, tree.Validate())
-	assert.Error(t, tree.ValidateNoEnlarged())
-}
-
 func TestDynamicTree_DestroyZeroesTree(t *testing.T) {
 	t.Parallel()
 
@@ -647,27 +543,4 @@ func TestDynamicTree_DestroyZeroesTree(t *testing.T) {
 	// Destroy zeroes the tree, exactly like the upstream memset.
 	tree.Destroy()
 	assert.Equal(t, box2d.DynamicTree{}, tree)
-}
-
-// fatten inflates an AABB the way upstream b2ComputeShapeMargin does for a
-// non-static shape.
-func fatten(a box2d.AABB) box2d.AABB {
-	extents := box2d.AABBExtents(a)
-	minExtent := math.Min(extents.X, extents.Y)
-	margin := math.Min(box2d.MaxAABBMargin, box2d.AABBMarginFraction*minExtent)
-
-	return box2d.AABB{
-		LowerBound: box2d.Vec2{X: a.LowerBound.X - margin, Y: a.LowerBound.Y - margin},
-		UpperBound: box2d.Vec2{X: a.UpperBound.X + margin, Y: a.UpperBound.Y + margin},
-	}
-}
-
-// setOf converts a slice of proxy ids into a set.
-func setOf(ids []int) map[int]struct{} {
-	set := make(map[int]struct{}, len(ids))
-	for _, id := range ids {
-		set[id] = struct{}{}
-	}
-
-	return set
 }

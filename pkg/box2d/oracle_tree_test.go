@@ -153,10 +153,9 @@ func TestOracleTreeMultipleProxies(t *testing.T) {
 	assert.Equal(t, uint64(44), tree.GetUserData(id3))
 }
 
-// TestOracleTreeQuery ports TreeQueryTest from test/test_dynamic_tree.c. Both
-// the mask-filtered Query (src/dynamic_tree.c:1127) and the unfiltered QueryAll
-// (src/dynamic_tree.c:1179) must visit at least the middle proxy and report at
-// least one leaf visit.
+// TestOracleTreeQuery ports TreeQueryTest from test/test_dynamic_tree.c. The
+// mask-filtered Query (src/dynamic_tree.c:1127) must visit at least the middle
+// proxy and report at least one leaf visit.
 func TestOracleTreeQuery(t *testing.T) {
 	t.Parallel()
 

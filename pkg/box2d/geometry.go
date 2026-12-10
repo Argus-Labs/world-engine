@@ -444,6 +444,59 @@ func ComputeSegmentAABB(shape *Segment, xf Transform) AABB {
 	return aabb
 }
 
+// PointInCircle tests a point for overlap with a circle in local space
+// (upstream b2PointInCircle).
+func PointInCircle(shape *Circle, point Vec2) bool {
+	center := shape.Center
+	return DistanceSquared(point, center) <= shape.Radius*shape.Radius
+}
+
+// PointInCapsule tests a point for overlap with a capsule in local space
+// (upstream b2PointInCapsule).
+func PointInCapsule(shape *Capsule, point Vec2) bool {
+	rr := shape.Radius * shape.Radius
+	p1 := shape.Center1
+	p2 := shape.Center2
+
+	d := Sub(p2, p1)
+
+	dd := Dot(d, d)
+	if dd == 0.0 {
+		// Capsule is really a circle
+		return DistanceSquared(point, p1) <= rr
+	}
+
+	// Get closest point on capsule segment
+	// c = p1 + t * d
+	// dot(point - c, d) = 0
+	// dot(point - p1 - t * d, d) = 0
+	// t = dot(point - p1, d) / dot(d, d)
+	t := Dot(Sub(point, p1), d) / dd
+	t = clampFloat(t, 0.0, 1.0)
+	c := MulAdd(p1, t, d)
+
+	// Is query point within radius around closest point?
+	return DistanceSquared(point, c) <= rr
+}
+
+// PointInPolygon tests a point for overlap with a convex polygon in local
+// space (upstream b2PointInPolygon).
+func PointInPolygon(shape *Polygon, point Vec2) bool {
+	var input DistanceInput
+
+	input.ProxyA = MakeProxy(shape.Vertices[:], shape.Count, 0.0)
+	input.ProxyB = MakeProxy([]Vec2{point}, 1, 0.0)
+	input.TransformA = TransformIdentity
+	input.TransformB = TransformIdentity
+	input.UseRadii = false
+
+	var cache SimplexCache
+
+	output := ShapeDistance(&input, &cache, nil)
+
+	return output.Distance <= shape.Radius
+}
+
 // RayCastCircle casts a ray against a circle shape in local space (upstream
 // b2RayCastCircle).
 //

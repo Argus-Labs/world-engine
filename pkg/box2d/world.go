@@ -242,10 +242,9 @@ type World struct {
 	// and every read into a silent zero-value wrong answer. Destroy still
 	// works on a poisoned world. Go-only state — upstream C has no
 	// recoverable unwind out of b2World_Step.
-	stepPanicked      bool
-	enableContinuous  bool
-	enableSpeculative bool
-	inUse             bool
+	stepPanicked     bool
+	enableContinuous bool
+	inUse            bool
 
 	// Single-threaded query scratch: the callback contexts and tree inputs
 	// that upstream keeps on the C stack. Go must assume a pointer passed to
@@ -391,7 +390,6 @@ func NewWorld(def *WorldDef) *World {
 	w.enableWarmStarting = true
 	w.enableContactSoftening = def.EnableContactSoftening
 	w.enableContinuous = def.EnableContinuous
-	w.enableSpeculative = true
 	w.userData = def.UserData
 
 	// Effective worker count: WorkerCount taken as given (0 means 1), already

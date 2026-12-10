@@ -85,14 +85,12 @@ func buildOracleShapeScene(t *testing.T) *oracleShapeScene {
 	segmentGeom := oracleSegmentGeom
 	segmentID := world.CreateSegmentShape(makeBody(box2d.Vec2{X: 15.0, Y: 0.0}), &shapeDef, &segmentGeom)
 
-	chainBody := makeBody(box2d.Vec2{X: 0.0, Y: 0.0})
 	chainDef := box2d.DefaultChainDef()
 	chainDef.Points = oracleChainPoints
-	chainID := world.CreateChain(chainBody, &chainDef)
+	chainID := world.CreateChain(makeBody(box2d.Vec2{X: 0.0, Y: 0.0}), &chainDef)
 
-	segments := make([]box2d.ShapeID, world.BodyShapeCount(chainBody))
-	n := world.BodyShapes(chainBody, segments)
-	require.Positive(t, n)
+	segments := make([]box2d.ShapeID, world.ChainSegmentCount(chainID))
+	require.Positive(t, world.ChainSegments(chainID, segments))
 
 	return &oracleShapeScene{
 		world:   world,
@@ -101,9 +99,135 @@ func buildOracleShapeScene(t *testing.T) *oracleShapeScene {
 		polygon: polygonID,
 		segment: segmentID,
 		chain:   chainID,
-		// BodyShapes returns shapes in LIFO creation order, so the first chain
-		// segment (-2, 20) -> (2, 20) is at segments[n-1].
-		chainA: segments[n-1],
+		chainA:  segments[0],
+	}
+}
+
+// TestOracleShapeTestPoint encodes b2Shape_TestPoint, src/shape.c: only the
+// circle, capsule and polygon arms test anything; every other shape type falls
+// into the C `default: return false`.
+func TestOracleShapeTestPoint(t *testing.T) {
+	t.Parallel()
+
+	scene := buildOracleShapeScene(t)
+	w := scene.world
+
+	// An open chain of n points has exactly n - 3 solid segments.
+	assert.Equal(t, len(oracleChainPoints)-3, w.ChainSegmentCount(scene.chain))
+
+	// The circle body sits at the origin, radius 0.5.
+	assert.True(t, w.ShapeTestPoint(scene.circle, box2d.Vec2{X: 0.25, Y: 0.0}))
+	assert.False(t, w.ShapeTestPoint(scene.circle, box2d.Vec2{X: 0.75, Y: 0.0}))
+
+	// The capsule body sits at (5, 0); the capsule spans x in [4.5, 5.5] with
+	// radius 0.25.
+	assert.True(t, w.ShapeTestPoint(scene.capsule, box2d.Vec2{X: 5.0, Y: 0.2}))
+	assert.False(t, w.ShapeTestPoint(scene.capsule, box2d.Vec2{X: 5.0, Y: 0.3}))
+
+	// The polygon body sits at (10, 0); the box spans x in [9, 11], y in
+	// [-2, 2].
+	assert.True(t, w.ShapeTestPoint(scene.polygon, box2d.Vec2{X: 10.5, Y: 1.5}))
+	assert.False(t, w.ShapeTestPoint(scene.polygon, box2d.Vec2{X: 11.5, Y: 0.0}))
+
+	// C default arm: a segment and a chain segment never contain a point.
+	assert.False(t, w.ShapeTestPoint(scene.segment, box2d.Vec2{X: 15.0, Y: 0.0}))
+	assert.False(t, w.ShapeTestPoint(scene.chainA, oracleChainPoints[1]))
+}
+
+// TestOracleChainSurfaceMaterials encodes b2Chain_GetSegmentCount,
+// b2Chain_GetSegments and the per-segment arm of b2Chain_SetSurfaceMaterial
+// (src/shape.c).
+func TestOracleChainSurfaceMaterials(t *testing.T) {
+	t.Parallel()
+
+	worldDef := box2d.DefaultWorldDef()
+	world := box2d.NewWorld(&worldDef)
+	t.Cleanup(world.Destroy)
+
+	bodyDef := box2d.DefaultBodyDef()
+	bodyID := world.CreateBody(&bodyDef)
+
+	points := []box2d.Vec2{
+		{X: -4.0, Y: -4.0},
+		{X: 4.0, Y: -4.0},
+		{X: 4.0, Y: 4.0},
+		{X: -4.0, Y: 4.0},
+	}
+
+	materials := make([]box2d.SurfaceMaterial, len(points))
+	for i := range materials {
+		m := box2d.DefaultSurfaceMaterial()
+		m.Friction = 0.1 * float64(i+1)
+		materials[i] = m
+	}
+
+	chainDef := box2d.DefaultChainDef()
+	chainDef.Points = points
+	chainDef.Materials = materials
+	chainDef.IsLoop = true
+	chainID := world.CreateChain(bodyID, &chainDef)
+
+	// A loop chain of n points has n segments.
+	segmentCount := world.ChainSegmentCount(chainID)
+	require.Equal(t, len(points), segmentCount)
+
+	segments := make([]box2d.ShapeID, segmentCount)
+	require.Equal(t, segmentCount, world.ChainSegments(chainID, segments))
+
+	for i := range points {
+		assert.InDelta(t, 0.1*float64(i+1), world.ShapeFriction(segments[i]), 1e-12)
+	}
+
+	// Per-segment materials: only index 1 changes.
+	replacement := box2d.DefaultSurfaceMaterial()
+	replacement.Friction = 0.95
+	world.SetChainSurfaceMaterial(chainID, replacement, 1)
+
+	assert.InDelta(t, 0.95, world.ShapeFriction(segments[1]), 1e-12)
+	assert.InDelta(t, 0.1, world.ShapeFriction(segments[0]), 1e-12)
+	assert.InDelta(t, 0.3, world.ShapeFriction(segments[2]), 1e-12)
+	assert.InDelta(t, 0.4, world.ShapeFriction(segments[3]), 1e-12)
+
+	// b2Chain_GetSegments stops at the caller's array length.
+	short := make([]box2d.ShapeID, 1)
+	assert.Equal(t, 1, world.ChainSegments(chainID, short))
+}
+
+// TestOracleChainSingleMaterialFansOut checks the other arm of
+// b2Chain_SetSurfaceMaterial (src/shape.c): with exactly one material the C
+// code loops over every segment and assigns the same value.
+func TestOracleChainSingleMaterialFansOut(t *testing.T) {
+	t.Parallel()
+
+	worldDef := box2d.DefaultWorldDef()
+	world := box2d.NewWorld(&worldDef)
+	t.Cleanup(world.Destroy)
+
+	bodyDef := box2d.DefaultBodyDef()
+	bodyID := world.CreateBody(&bodyDef)
+
+	chainDef := box2d.DefaultChainDef()
+	chainDef.Points = []box2d.Vec2{
+		{X: -6.0, Y: 0.0},
+		{X: -2.0, Y: 0.0},
+		{X: 2.0, Y: 0.0},
+		{X: 6.0, Y: 0.0},
+		{X: 10.0, Y: 0.0},
+	}
+	chainID := world.CreateChain(bodyID, &chainDef)
+
+	material := box2d.DefaultSurfaceMaterial()
+	material.Restitution = 0.7
+	world.SetChainSurfaceMaterial(chainID, material, 0)
+
+	segmentCount := world.ChainSegmentCount(chainID)
+	require.Equal(t, len(chainDef.Points)-3, segmentCount)
+
+	segments := make([]box2d.ShapeID, segmentCount)
+	require.Equal(t, segmentCount, world.ChainSegments(chainID, segments))
+
+	for _, segment := range segments {
+		assert.InDelta(t, 0.7, world.ShapeRestitution(segment), 1e-12)
 	}
 }
 
@@ -384,6 +508,10 @@ func TestOracleShapeAPIIsInertWhileTheWorldIsLocked(t *testing.T) {
 		world.SetShapeFriction(shapeID, 0.99)
 		world.SetShapeRestitution(shapeID, 0.99)
 
+		material := box2d.DefaultSurfaceMaterial()
+		material.Friction = 0.01
+		world.SetChainSurfaceMaterial(chainID, material, 0)
+
 		// Destroyers: also guarded.
 		world.DestroyShape(shapeID, true)
 		world.DestroyChain(chainID)
@@ -391,6 +519,8 @@ func TestOracleShapeAPIIsInertWhileTheWorldIsLocked(t *testing.T) {
 		// Queries: guarded ones report zero while locked.
 		assert.Equal(t, 0, world.ShapeSensorCapacity(shapeID))
 		assert.Equal(t, 0, world.ShapeSensorData(shapeID, make([]box2d.ShapeID, 4)))
+		assert.Equal(t, 0, world.ChainSegmentCount(chainID))
+		assert.Equal(t, 0, world.ChainSegments(chainID, make([]box2d.ShapeID, 4)))
 
 		return true
 	}, nil)
