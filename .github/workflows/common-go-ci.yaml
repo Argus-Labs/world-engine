@@ -1,7 +1,28 @@
 name: CI (Go)
 
+# Pull requests run here, each on its head merged into its base, so a PR whose base is another
+# PR's branch gets its own run. Pushes run only for main, release branches and tags; a push to a
+# PR's branch is covered by the PR's run. Path filters are not applied to tag pushes.
 on:
   push:
+    branches:
+      - main
+      - 'release/**'
+    tags:
+      - '**'
+    paths:
+      - '**.go'
+      - '**/go.mod'
+      - '**/go.sum'
+      - '.moon/**'
+      - '**/moon.yml'
+      - '.prototools'
+      - '**/.golangci.yaml'
+      - '.ko.yaml'
+      - '.github/workflows/common-go-ci.yaml'
+      - '!**.md'
+      - '!docs/**'
+  pull_request:
     paths:
       - '**.go'
       - '**/go.mod'
