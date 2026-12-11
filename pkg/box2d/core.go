@@ -9,7 +9,7 @@ package box2d
 // which discards the expression unevaluated, so match it per site by cost:
 // a bare assert(...) is fine when the condition inlines to nothing (field
 // compares, IsValidFloat), but a condition that does real work — the
-// multi-line validators (IsValidVec2/AABB/Rotation/Transform/Ray/Plane,
+// multi-line validators (IsValidVec2/AABB/Rotation/Transform/Ray,
 // ValidateHull) exceed the inline budget and survive as real calls in the
 // release binary — must be wrapped in `if debugAsserts { ... }` so the
 // compile-time const folds the whole evaluation away.
@@ -43,13 +43,6 @@ func requireValidDefField(ok bool, defName, fieldName, requirement string) {
 	if !ok {
 		panic("box2d: " + defName + "." + fieldName + " is invalid: " + requirement)
 	}
-}
-
-// Version mirrors b2Version from base.h.
-type Version struct {
-	Major    int
-	Minor    int
-	Revision int
 }
 
 // HashInit is the starting value for the djb2 hash (upstream B2_HASH_INIT).

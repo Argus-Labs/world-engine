@@ -36,7 +36,6 @@ func TestDefaultWorldDef(t *testing.T) {
 	assert.False(t, def.EnableContactSoftening)
 	assert.Nil(t, def.FrictionCallback)
 	assert.Nil(t, def.RestitutionCallback)
-	assert.Zero(t, def.UserData)
 }
 
 func TestDefaultBodyDef(t *testing.T) {
@@ -58,7 +57,6 @@ func TestDefaultBodyDef(t *testing.T) {
 	assert.Zero(t, def.AngularVelocity)
 	assert.Zero(t, def.LinearDamping)
 	assert.Zero(t, def.AngularDamping)
-	assert.Empty(t, def.Name)
 	assert.Zero(t, def.UserData)
 	assert.Equal(t, box2d.MotionLocks{}, def.MotionLocks)
 	assert.False(t, def.IsBullet)

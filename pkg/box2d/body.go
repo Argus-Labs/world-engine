@@ -5,18 +5,12 @@
 // (*World).ApplyBodyLinearImpulse, and so on (getters are Get-less).
 //
 // Deviations from upstream:
-//   - The fixed char name[32] becomes a Go string truncated to 31 bytes.
 //   - b2Body_GetWorld is not ported: there is no world registry, callers
 //     already hold the *World (see world.go).
 
 package box2d
 
 import "math"
-
-// nameLength is the length of the body debug name buffer including the NUL
-// terminator (upstream B2_NAME_LENGTH). Go strings keep up to nameLength-1
-// bytes.
-const nameLength = 32
 
 // Body flags (upstream enum b2BodyFlags).
 const (
@@ -68,9 +62,6 @@ const (
 // body holds organizational details that are not used in the solver
 // (upstream b2Body).
 type body struct {
-	// Body debug name. Deviation from upstream: string instead of char[32].
-	name string
-
 	// User data. Deviation from upstream: the C void* becomes a uint64 so the
 	// ECS wrapper can pack an entity id directly.
 	userData uint64
@@ -174,8 +165,7 @@ type bodySim struct {
 	// location of center of mass relative to the body origin
 	localCenter Vec2
 
-	force  Vec2
-	torque float64
+	force Vec2
 
 	// inverse inertia
 	invMass    float64
@@ -203,16 +193,6 @@ func makeSweep(sim *bodySim) Sweep {
 		Q2:          sim.transform.Q,
 		LocalCenter: sim.localCenter,
 	}
-}
-
-// truncateName clamps a body name to nameLength-1 bytes, mirroring the
-// upstream copy loop into char name[B2_NAME_LENGTH].
-func truncateName(name string) string {
-	if len(name) > nameLength-1 {
-		return name[:nameLength-1]
-	}
-
-	return name
 }
 
 // limitVelocity clamps the linear velocity of a body state (upstream static
@@ -468,7 +448,6 @@ func (w *World) CreateBody(def *BodyDef) BodyID {
 
 	b := &w.bodies[bodyID]
 
-	b.name = truncateName(def.Name)
 	b.userData = def.UserData
 	b.setIndex = setID
 	b.localIndex = len(set.bodySims) - 1

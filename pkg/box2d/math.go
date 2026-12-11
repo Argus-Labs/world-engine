@@ -48,12 +48,6 @@ type AABB struct {
 	LowerBound, UpperBound Vec2
 }
 
-// Plane satisfies: separation = dot(normal, point) - offset.
-type Plane struct {
-	Normal Vec2
-	Offset float64
-}
-
 // Identity and zero values (upstream b2Vec2_zero, b2Rot_identity, ...).
 // Treat as read-only.
 var (

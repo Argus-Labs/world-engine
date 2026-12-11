@@ -459,7 +459,7 @@ func integrateVelocitiesTask(startIndex, endIndex int, ctx *stepContext) {
 		v := state.linearVelocity
 		wAng := state.angularVelocity
 
-		// Apply forces, torque, gravity, and damping
+		// Apply forces, gravity, and damping
 		// Apply damping.
 		// Differential equation: dv/dt + c * v = 0
 		// Solution: v(t) = v0 * exp(-c * t)
@@ -478,11 +478,9 @@ func integrateVelocitiesTask(startIndex, endIndex int, ctx *stepContext) {
 
 		// lvd = h * im * f + h * g
 		linearVelocityDelta := Add(MulSV(h*sim.invMass, sim.force), MulSV(h*gravityScale, gravity))
-		angularVelocityDelta := float64(h * sim.invInertia * sim.torque)
 
 		v = MulAdd(linearVelocityDelta, linearDamping, v)
-		// w = angularVelocityDelta + angularDamping * w
-		wAng = angularVelocityDelta + float64(angularDamping*wAng)
+		wAng = float64(angularDamping * wAng)
 
 		// Clamp to max linear speed
 		if Dot(v, v) > maxLinearSpeedSquared {
@@ -637,9 +635,8 @@ func (w *World) finalizeBodiesTask(startIndex, endIndex, workerIndex int, ctx *s
 		moveEvents[simIndex].UserData = b.userData
 		moveEvents[simIndex].FellAsleep = false
 
-		// reset applied force and torque
+		// reset applied force
 		sim.force = Vec2Zero
-		sim.torque = 0.0
 
 		// If you hit this then it means you deferred mass computation but
 		// never called ApplyBodyMassFromShapes.

@@ -208,17 +208,11 @@ type World struct {
 
 	generation uint16
 
-	profile Profile
-
 	preSolveFcn     PreSolveFcn
 	preSolveContext any
 
 	customFilterFcn     CustomFilterFcn
 	customFilterContext any
-
-	// User data. Deviation from upstream: the C void* becomes a uint64 so the
-	// ECS wrapper can pack an entity id directly.
-	userData uint64
 
 	// Remember type step used for reporting forces and torques.
 	// Inverse sub-step.
@@ -390,7 +384,6 @@ func NewWorld(def *WorldDef) *World {
 	w.enableWarmStarting = true
 	w.enableContactSoftening = def.EnableContactSoftening
 	w.enableContinuous = def.EnableContinuous
-	w.userData = def.UserData
 
 	// Effective worker count: WorkerCount taken as given (0 means 1), already
 	// validated <= MaxWorkers above. Deliberately NOT clamped to
@@ -473,7 +466,7 @@ func (w *World) Destroy() {
 			freeChainData(chain)
 		} else {
 			assert(chain.shapeIndices == nil)
-			assert(chain.materials == nil)
+			assert(chain.materialCount == 0)
 		}
 	}
 

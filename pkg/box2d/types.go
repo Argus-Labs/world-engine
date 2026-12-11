@@ -100,10 +100,6 @@ type WorldDef struct {
 	// field is kept so world definitions stay source-compatible with upstream.
 	EnableContactSoftening bool
 
-	// User data. Deviation from upstream: the C void* becomes a uint64 so the
-	// ECS wrapper can pack an entity id directly.
-	UserData uint64
-
 	// WorkerCount is the number of workers World.Step may use. 0 means 1
 	// (serial). NewWorld rejects values outside [0, MaxWorkers] (upstream
 	// B2_MAX_WORKERS) and otherwise takes the value as given — like
@@ -195,9 +191,6 @@ type BodyDef struct {
 
 	// Sleep speed threshold, default is 0.05 meters per second
 	SleepThreshold float64
-
-	// Optional body name for debugging. Up to 31 characters.
-	Name string
 
 	// Use this to store application specific body data. Deviation from
 	// upstream: the C void* becomes a uint64 so the ECS wrapper can pack an
@@ -450,33 +443,6 @@ type ChainDef struct {
 	// It is set by DefaultChainDef. Do not set it yourself: World.CreateChain
 	// always checks it and panics on a definition that skipped the constructor.
 	initialized bool
-}
-
-// Profile holds profiling data. Times are in milliseconds (upstream b2Profile).
-type Profile struct {
-	Step                float64
-	Pairs               float64
-	Collide             float64
-	Solve               float64
-	PrepareStages       float64
-	SolveConstraints    float64
-	PrepareConstraints  float64
-	IntegrateVelocities float64
-	WarmStart           float64
-	SolveImpulses       float64
-	IntegratePositions  float64
-	RelaxImpulses       float64
-	ApplyRestitution    float64
-	StoreImpulses       float64
-	SplitIslands        float64
-	Transforms          float64
-	SensorHits          float64
-	JointEvents         float64
-	HitEvents           float64
-	Refit               float64
-	Bullets             float64
-	SleepIslands        float64
-	Sensors             float64
 }
 
 // Counters give details of the simulation size (upstream b2Counters).
