@@ -234,6 +234,49 @@ func TestOracleChainSingleMaterialFansOut(t *testing.T) {
 	}
 }
 
+// TestSetChainSurfaceMaterialOutOfRangePanics pins the release-mode bounds
+// panic for out-of-range material indices on a one-material chain (index 1 and
+// index -1), matching the slice bounds check prior to replacing
+// chain.materials with materialCount.
+func TestSetChainSurfaceMaterialOutOfRangePanics(t *testing.T) {
+	t.Parallel()
+
+	worldDef := box2d.DefaultWorldDef()
+	world := box2d.NewWorld(&worldDef)
+	t.Cleanup(world.Destroy)
+
+	bodyDef := box2d.DefaultBodyDef()
+	bodyID := world.CreateBody(&bodyDef)
+
+	chainDef := box2d.DefaultChainDef()
+	chainDef.Points = []box2d.Vec2{
+		{X: 0.0, Y: 0.0},
+		{X: 1.0, Y: 0.0},
+		{X: 2.0, Y: 0.0},
+		{X: 3.0, Y: 0.0},
+		{X: 4.0, Y: 0.0},
+	}
+	chainID := world.CreateChain(bodyID, &chainDef)
+
+	material := box2d.DefaultSurfaceMaterial()
+	material.Friction = 0.9
+
+	for _, idx := range []int{1, -1} {
+		require.Panics(t, func() {
+			world.SetChainSurfaceMaterial(chainID, material, idx)
+		}, "materialIndex=%d on a 1-material chain must panic", idx)
+	}
+
+	segmentCount := world.ChainSegmentCount(chainID)
+	segments := make([]box2d.ShapeID, segmentCount)
+	require.Equal(t, segmentCount, world.ChainSegments(chainID, segments))
+
+	for _, segment := range segments {
+		assert.InDelta(t, 0.6, world.ShapeFriction(segment), 1e-12,
+			"rejected out-of-range SetChainSurfaceMaterial must not mutate segment materials")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // src/sensor.c
 // ---------------------------------------------------------------------------

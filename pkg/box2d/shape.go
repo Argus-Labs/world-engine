@@ -1145,7 +1145,9 @@ func (w *World) SetChainSurfaceMaterial(chainID ChainID, material SurfaceMateria
 	}
 
 	chain := w.getChainShape(chainID)
-	assert(0 <= materialIndex && materialIndex < chain.materialCount)
+	if materialIndex < 0 || materialIndex >= chain.materialCount {
+		panic("box2d: chain material index out of range")
+	}
 
 	assert(chain.materialCount == 1 || chain.materialCount == len(chain.shapeIndices))
 	count := len(chain.shapeIndices)

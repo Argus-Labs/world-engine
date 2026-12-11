@@ -233,7 +233,7 @@ func TestOracleMotionLocks(t *testing.T) {
 	require.InDelta(t, 10.0, w.BodyPosition(lockY).Y, 0.0)
 	require.InDelta(t, 1.0, w.BodyLinearVelocity(lockY).X, 1e-12)
 
-	// solver.c:134-137: locked angular velocity is zeroed despite torque.
+	// solver.c:134-137: locked angular velocity is zeroed despite angular impulse.
 	require.InDelta(t, 0.0, w.BodyAngularVelocity(lockAng), 0.0)
 }
 

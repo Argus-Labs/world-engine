@@ -166,6 +166,11 @@ type bodySim struct {
 	localCenter Vec2
 
 	force Vec2
+	// torque is never set to a non-zero value after ApplyBodyTorque was
+	// removed in #1260, but the field and solver expression are kept for
+	// bit-exact IEEE-754 parity (-0 angular velocity canonicalization and
+	// subnormal-inertia NaN behavior).
+	torque float64
 
 	// inverse inertia
 	invMass    float64
@@ -1026,9 +1031,7 @@ func (w *World) ApplyBodyLinearImpulseToCenter(bodyID BodyID, impulse Vec2, wake
 // ApplyBodyAngularImpulse applies an angular impulse. The impulse is ignored
 // if the body is not awake (upstream b2Body_ApplyAngularImpulse).
 //
-// Warning: this should be used for one-shot impulses. If you need a steady
-// torque, use a torque instead, which will work better with the sub-stepping
-// solver.
+// Warning: this should be used for one-shot impulses.
 func (w *World) ApplyBodyAngularImpulse(bodyID BodyID, impulse float64, wake bool) {
 	assert(w.IsBodyValid(bodyID))
 	b := w.getBodyFullID(bodyID)
