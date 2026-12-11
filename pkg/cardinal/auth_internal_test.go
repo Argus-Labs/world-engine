@@ -1,6 +1,7 @@
 package cardinal
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -9,13 +10,19 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect"
+	sentrygo "github.com/getsentry/sentry-go"
 	"github.com/goccy/go-json"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/rotisserie/eris"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 )
 
@@ -274,31 +281,146 @@ func TestArgusAuthenticatorPeriodicRefreshRetiresKeys(t *testing.T) {
 	requireUnauthenticated(t, err)
 }
 
-// TestNewArgusAuthenticatorFailsFastWhenJWKSUnreachable ensures the refresh-capable constructor
-// still fails at startup when the JWKS cannot be fetched, instead of silently starting with an
-// empty key set (keyfunc.NewDefault does not return this error by default).
-func TestNewArgusAuthenticatorFailsFastWhenJWKSUnreachable(t *testing.T) {
-	t.Run("non-200 response", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "down", http.StatusInternalServerError)
-		}))
-		t.Cleanup(server.Close)
+// A slow Argus Auth must not hold up the shard start, which also holds up its health pings.
+// Requests before the keys load get CodeUnavailable, which clients retry.
+func TestNewArgusAuthenticatorDoesNotWaitForJWKS(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		<-req.Context().Done()
+	}))
+	t.Cleanup(server.Close)
 
-		_, err := NewArgusAuthenticator(server.URL, "argus/rampage")
-		require.Error(t, err)
-		require.ErrorContains(t, err, "failed to create keyfunc")
+	start := time.Now()
+	authenticator, err := NewArgusAuthenticator(server.URL, "argus/rampage")
+	require.NoError(t, err)
+	t.Cleanup(authenticator.Close)
+	require.Less(t, time.Since(start), time.Second)
+
+	_, privateKey, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	token := signGameToken(t, privateKey, gameClaims("player-a"))
+	_, err = authenticator.Authenticate(ctx, requestWithBearer(t, token))
+	require.Equal(t, connect.CodeUnavailable, connect.CodeOf(err), "error: %v", err)
+}
+
+func TestArgusAuthenticatorLoadsKeysAfterJWKSRecovers(t *testing.T) {
+	publicKey, privateKey, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	keys := newAuthTestServer(t, publicKey)
+
+	var calls atomic.Int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if calls.Add(1) <= 2 {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+
+		keys.Config.Handler.ServeHTTP(w, req)
+	}))
+	t.Cleanup(server.Close)
+
+	var logs bytes.Buffer
+
+	authenticator, err := newArgusAuthenticator(server.URL, "argus/rampage", refreshOptions{
+		retryEvery: 10 * time.Millisecond,
+		log:        zerolog.New(&logs),
 	})
+	require.NoError(t, err)
+	t.Cleanup(authenticator.Close)
 
-	t.Run("connection refused", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"keys":[]}`))
-		}))
-		server.Close() // Stop the server so the JWKS fetch is unreachable.
+	token := signGameToken(t, privateKey, gameClaims("player-a"))
+	player, err := authenticator.Authenticate(context.Background(), requestWithBearer(t, token))
+	require.NoError(t, err)
+	require.Equal(t, &Player{ID: "player-a"}, player)
+	require.GreaterOrEqual(t, calls.Load(), int32(3))
+	// Written before the keys are published, so Authenticate returning orders these reads.
+	require.Contains(t, logs.String(), "argus auth keys not loaded, retrying")
+	require.Contains(t, logs.String(), "argus auth keys loaded")
+}
 
-		_, err := NewArgusAuthenticator(server.URL, "argus/rampage")
-		require.Error(t, err)
-		require.ErrorContains(t, err, "failed to create keyfunc")
+// The key load fails in its own goroutine, outside the recover in StartGame.
+func TestServiceReportsKeyLoadFailureToSentry(t *testing.T) {
+	transport := &countingSentryTransport{}
+	prev := sentrygo.CurrentHub().Client()
+
+	require.NoError(t, sentrygo.Init(sentrygo.ClientOptions{
+		DisableTelemetryBuffer: true,
+		Transport:              transport,
+	}))
+	t.Cleanup(func() { sentrygo.CurrentHub().BindClient(prev) })
+
+	s := &service{world: &World{}}
+
+	require.Panics(t, func() { s.crashOnKeyLoadFailure(eris.New("no argus auth keys")) })
+	require.Equal(t, int32(1), transport.events.Load())
+	require.Equal(t, int32(1), transport.flushes.Load())
+}
+
+type countingSentryTransport struct {
+	events, flushes atomic.Int32
+}
+
+func (c *countingSentryTransport) Configure(sentrygo.ClientOptions) {}
+func (c *countingSentryTransport) SendEvent(*sentrygo.Event)        { c.events.Add(1) }
+func (c *countingSentryTransport) Close()                           {}
+
+func (c *countingSentryTransport) Flush(time.Duration) bool {
+	c.flushes.Add(1)
+	return true
+}
+
+func (c *countingSentryTransport) FlushWithContext(context.Context) bool {
+	c.flushes.Add(1)
+	return true
+}
+
+func TestArgusAuthenticatorCloseStopsKeyLoad(t *testing.T) {
+	server := newDownJWKSServer(t)
+	failed := make(chan error, 1)
+	authenticator, err := newArgusAuthenticator(server.URL, "argus/rampage", refreshOptions{
+		retryEvery:    10 * time.Millisecond,
+		loadTimeout:   100 * time.Millisecond,
+		onLoadFailure: func(err error) { failed <- err },
 	})
+	require.NoError(t, err)
+	authenticator.Close()
+
+	select {
+	case err := <-failed:
+		t.Fatalf("the key load gave up after Close: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+// A wrong auth URL must crash the process. The crash happens in a child test process.
+func TestArgusAuthenticatorCrashesWhenJWKSNeverLoads(t *testing.T) {
+	if os.Getenv("ARGUS_AUTH_CRASH_TEST") == "1" {
+		server := newDownJWKSServer(t)
+		_, err := newArgusAuthenticator(server.URL, "argus/rampage", refreshOptions{
+			retryEvery:  10 * time.Millisecond,
+			loadTimeout: 50 * time.Millisecond,
+		})
+		require.NoError(t, err)
+		time.Sleep(5 * time.Second)
+
+		return
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestArgusAuthenticatorCrashesWhenJWKSNeverLoads$")
+
+	cmd.Env = append(os.Environ(), "ARGUS_AUTH_CRASH_TEST=1")
+
+	out, err := cmd.CombinedOutput()
+
+	var exitErr *exec.ExitError
+
+	require.ErrorAs(t, err, &exitErr, "output: %s", out)
+	require.Contains(t, string(out), "panic: ")
+	require.Contains(t, string(out), "/auth/jwks")
 }
 
 func TestAuthenticatorDevUsesPlayerID(t *testing.T) {
@@ -317,6 +439,18 @@ func requireUnauthenticated(t *testing.T, err error) {
 	t.Helper()
 	require.Error(t, err)
 	require.Equal(t, connect.CodeUnauthenticated, connect.CodeOf(err), "error: %v", err)
+}
+
+// newDownJWKSServer answers every JWKS request with 503.
+func newDownJWKSServer(t *testing.T) *httptest.Server {
+	t.Helper()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
+
+	return server
 }
 
 // newAuthTestServer serves a JWKS with publicKey as "test-key", followed by extraKeys.

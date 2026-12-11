@@ -107,3 +107,28 @@ func TestNewWorld_RejectsTickRateWithZeroInterval(t *testing.T) {
 	_, err = NewWorld(WorldOptions{TickRate: math.Inf(1), SnapshotRate: 1})
 	require.ErrorContains(t, err, "is too high")
 }
+
+// TestNewWorld_ListenAddr: default, env, then WorldOptions over env.
+func TestNewWorld_ListenAddr(t *testing.T) {
+	t.Setenv("CARDINAL_PROJECT", "rampage")
+	t.Setenv("CARDINAL_SHARD_ID", "game")
+	t.Setenv("CARDINAL_LISTEN_ADDR", "")
+
+	opts := WorldOptions{TickRate: 1, SnapshotRate: 1}
+
+	w, err := NewWorld(opts)
+	require.NoError(t, err)
+	require.Equal(t, ":8080", w.options.ListenAddr)
+
+	t.Setenv("CARDINAL_LISTEN_ADDR", ":8090")
+
+	w, err = NewWorld(opts)
+	require.NoError(t, err)
+	require.Equal(t, ":8090", w.options.ListenAddr)
+
+	opts.ListenAddr = ":7070"
+
+	w, err = NewWorld(opts)
+	require.NoError(t, err)
+	require.Equal(t, ":7070", w.options.ListenAddr)
+}

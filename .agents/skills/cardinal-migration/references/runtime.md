@@ -78,6 +78,7 @@ replace the `aud`, `CARDINAL_ORG` and `InterShardCommand` rows above.
 | Snapshot names: JetStream bucket `<project>_<shardID>_snapshot`, S3 key `<project>/<shardID>/snapshot` | A shard finds no snapshot at the new name and starts an empty world without an error. Copy each snapshot first if its state must survive. The lobby plugin component is now `lobby_v2`, so a copied lobby snapshot fails to restore |
 | World CLI MCP `send_command` drops its `region` argument                                                                           | Stop passing it                                                                                                                 |
 | `world.toml` keeps `organization`; only the local cluster uses it, Cardinal does not                                               | Keep it                                                                                                                         |
+| `cardinal.NewArgusAuthenticator` returns before the keys load and retries the first fetch | A wrong Argus Auth URL no longer returns an error: the process panics after a minute. Early requests get `Unavailable` |
 
 ## Generated wire code
 

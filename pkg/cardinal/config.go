@@ -24,6 +24,7 @@ type WorldOptions struct {
 	AuthMode            AuthMode             // Authentication mode for the client ConnectRPC service
 	ArgusAuthURL        string               // Argus Auth service URL; required when AuthMode is ARGUS
 	ArgusAuthGameID     string               // Argus Auth game ID tokens are issued for; required when AuthMode is ARGUS
+	ListenAddr          string               // ConnectRPC listen address; default :8080
 }
 
 // tickInterval is the time between ticks, or zero when no tick rate is set (as in TestWorld).
@@ -48,6 +49,7 @@ func newDefaultWorldOptions() WorldOptions {
 		AuthMode:            AuthModeDev,
 		ArgusAuthURL:        "",
 		ArgusAuthGameID:     "",
+		ListenAddr:          defaultListenAddr,
 	}
 }
 
@@ -91,6 +93,10 @@ func (opt *WorldOptions) apply(newOpt WorldOptions) {
 
 	if newOpt.ArgusAuthGameID != "" {
 		opt.ArgusAuthGameID = newOpt.ArgusAuthGameID
+	}
+
+	if newOpt.ListenAddr != "" {
+		opt.ListenAddr = newOpt.ListenAddr
 	}
 }
 
@@ -196,6 +202,9 @@ type worldOptionsEnv struct {
 	// Argus Auth game ID that player tokens are issued for (their aud claim, e.g. "argus/rampage").
 	// This value is required when AuthMode is ARGUS.
 	ArgusAuthGameID string `env:"CARDINAL_ARGUS_AUTH_GAME_ID"`
+
+	// ConnectRPC listen address, for pods where another container already holds :8080 (an Agones sidecar).
+	ListenAddr string `env:"CARDINAL_LISTEN_ADDR"`
 }
 
 // loadWorldOptionsEnv reads and validates world options from environment variables.
@@ -244,5 +253,6 @@ func (cfg *worldOptionsEnv) toOptions() WorldOptions {
 		AuthMode:            authMode,
 		ArgusAuthURL:        cfg.ArgusAuthURL,
 		ArgusAuthGameID:     cfg.ArgusAuthGameID,
+		ListenAddr:          cfg.ListenAddr,
 	}
 }
