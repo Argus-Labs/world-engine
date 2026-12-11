@@ -312,7 +312,7 @@ func crashRecovery(t *testing.T, dir string, opts func(string, *neighbour) shard
 //
 // Not parallel: the shard binary that replays reads its tick rate from the environment.
 func TestLinkedShardOnTheGeneratedLock(t *testing.T) {
-	t.Setenv("CARDINAL_TICK_RATE", strconv.Itoa(shardtest.TickRate))
+	t.Setenv("WORLD_TICK_RATE", strconv.Itoa(shardtest.TickRate))
 
 	const messages = 25
 

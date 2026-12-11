@@ -157,7 +157,7 @@ command. The baseline of the stream it opens next replaces the state. See
 ### Durable commands
 
 A game declares, per command type, whether the command is durable. The mark is the shard's own:
-it is not in `cardinal.lock`, no message carries it, and a client needs to know nothing of it
+it is not in `world.lock`, no message carries it, and a client needs to know nothing of it
 but where the reply arrives.
 
 - **The rule.** Every reply that a tick gave to a durable command waits until that tick is in
@@ -398,7 +398,7 @@ message of the stream:
 `rows`, `value`, `payloads` and `Command.payload` each hold one protobuf message (proto3, no
 length prefix: the enclosing `bytes` field gives the length). `world gen` emits a `.proto` file
 for the game's types; code generated from it by stock `protoc` decodes and encodes these
-payloads. Type IDs and field numbers are pinned in the game's `cardinal.lock` and never reused.
+payloads. Type IDs and field numbers are pinned in the game's `world.lock` and never reused.
 
 | Go type | Protobuf type | Notes |
 |---|---|---|
@@ -434,7 +434,7 @@ payloads. Type IDs and field numbers are pinned in the game's `cardinal.lock` an
   type for a known field, has an integer that does not fit the Go field, has an array with a
   number of elements other than 0 or N, has a string that is not valid UTF-8, or nests messages
   more than 1000 deep.
-- **The `.proto` file.** `world gen` writes one file per `cardinal.lock`, named after its protobuf
+- **The `.proto` file.** `world gen` writes one file per `world.lock`, named after its protobuf
   package. Fields keep their Go names. A type whose wire name starts with the package
   (`combat.Health` in package `combat`) is message `Health`; any other (`pantry.Jar`) is the wire
   name with its dots turned into underscores (`pantry_Jar`). The wrapper of a collection nested in
@@ -528,11 +528,11 @@ Additions for the end of a session the shard chooses:
 One addition, made when the core gained a reset of the run: `TickFrame.reset` (field 7), which an
 older client skips. A frame built from a `ChangeSet` sets it from `ChangeSet.Reset`. Queues, which
 the core gained at the same time, are state for snapshots only: nothing about them is in a frame,
-and a queue's item type gets a type ID in `cardinal.lock` and a message in the `.proto` file like
+and a queue's item type gets a type ID in `world.lock` and a message in the `.proto` file like
 any other registered type.
 
 The same holds for outboxes, which the core gained later: the messages a shard has posted to other
 shards and that are not yet acknowledged are state for snapshots only, and nothing about them is
-in a frame. An outbox's message type is in `cardinal.lock` with the kind `outbox` and has a message
+in a frame. An outbox's message type is in `world.lock` with the kind `outbox` and has a message
 in the `.proto` file. A host encodes a posted message for the shard it is addressed to with that
 type's codec, by the rules above.

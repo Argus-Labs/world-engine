@@ -2,7 +2,7 @@
 // to the chat shard, and what a player says there is shown over its avatar here.
 //
 // Everything the shard keeps and every message it takes or sends is declared in Module. The
-// wire schema of those types is pinned in cardinal.lock, and wire.gen.go holds their codecs:
+// wire schema of those types is pinned in world.lock, and wire.gen.go holds their codecs:
 // run `world gen ./shards/game/game` after changing a type, and commit what it writes.
 package game
 
@@ -76,7 +76,7 @@ func Bridge() world.ModuleDef {
 //     makes a message that is delivered twice apply once.
 //   - Bridge declares the messages the shard exchanges with the chat shard.
 //
-// `world gen` reads this function: a module named here gets its types into cardinal.lock, and
+// `world gen` reads this function: a module named here gets its types into world.lock, and
 // `world gen --check` fails until it has.
 func Modules(cfg Config) []world.ModuleDef {
 	return []world.ModuleDef{

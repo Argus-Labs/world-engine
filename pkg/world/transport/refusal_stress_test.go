@@ -24,7 +24,7 @@ import (
 // refusedAttemptsEnv says how many calls each carrier of TestEveryRefusedCallerSeesARefusal makes
 // as a caller the shard cannot name: a few by default, so that the test runs with the others, and
 // thousands for a stress run.
-const refusedAttemptsEnv = "CARDINAL_REFUSED_ATTEMPTS"
+const refusedAttemptsEnv = "WORLD_REFUSED_ATTEMPTS"
 
 const defaultRefusedAttempts = 40
 
@@ -162,7 +162,7 @@ func refusedCarriers(h *harness) []refusedCarrier {
 // Sessions of callers the shard does name stream from the same shard meanwhile, one of them on
 // the HTTP/2 connection half of the refused calls are made on, and must not notice.
 //
-// CARDINAL_REFUSED_ATTEMPTS says how many calls each carrier makes.
+// WORLD_REFUSED_ATTEMPTS says how many calls each carrier makes.
 func TestEveryRefusedCallerSeesARefusal(t *testing.T) {
 	t.Parallel()
 

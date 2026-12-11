@@ -86,7 +86,7 @@ func reloadShards(
 type shardBuilder interface {
 	ImagesToPull(ctx context.Context, services []service.Service) []string
 	PullImages(ctx context.Context, services []service.Service, progress func(docker.Progress)) error
-	BuildCardinalImages(ctx context.Context, services []service.Service, progress func(docker.Progress)) error
+	BuildWorldImages(ctx context.Context, services []service.Service, progress func(docker.Progress)) error
 }
 
 // pullBuildDeps pulls any missing or :latest images required by services in one "Image Pull" box.
@@ -122,11 +122,11 @@ func pullBuildDeps(
 
 // buildShardImages builds every shard image in box; run pullBuildDeps first.
 func buildShardImages(box *phasebox.Box, dockerClient shardBuilder, dockerServices []service.Service) error {
-	imageNames := docker.CardinalBuildImageNames(dockerServices)
+	imageNames := docker.WorldBuildImageNames(dockerServices)
 
 	return box.Run(
 		func(ctx context.Context, sess phasebox.Session) error {
-			return dockerClient.BuildCardinalImages(ctx, dockerServices, phasebox.BuildProgress(sess, imageNames))
+			return dockerClient.BuildWorldImages(ctx, dockerServices, phasebox.BuildProgress(sess, imageNames))
 		},
 		func(elapsed time.Duration) string {
 			// Pooled instances share an image, so count images, not services.

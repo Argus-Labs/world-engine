@@ -10,10 +10,10 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
-//go:embed cardinal.lock
+//go:embed world.lock
 var wireLock string
 
-// WireLock returns the text of the cardinal.lock these codecs were generated from. A host passes it to
+// WireLock returns the text of the world.lock these codecs were generated from. A host passes it to
 // wire.BindText, which refuses to start a shard whose types the lock does not pin.
 func WireLock() string {
 	return wireLock

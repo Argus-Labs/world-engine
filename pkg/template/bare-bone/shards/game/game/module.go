@@ -1,7 +1,7 @@
 // Package game is the shard's game. It starts empty: declare the game's state, its messages and
 // its systems in Module.
 //
-// The wire schema of the declared types is pinned in cardinal.lock, and wire.gen.go holds their
+// The wire schema of the declared types is pinned in world.lock, and wire.gen.go holds their
 // codecs: run `world gen ./shards/game/game` after changing a type, and commit what it writes.
 package game
 
@@ -26,7 +26,7 @@ func Module() world.ModuleDef {
 // transport.Module declares the signals with which the host tells the game about its sessions.
 //
 // `world gen` reads this function: a framework module named here gets its types into
-// cardinal.lock, and `world gen --check` fails until it has.
+// world.lock, and `world gen --check` fails until it has.
 func Modules() []world.ModuleDef {
 	return []world.ModuleDef{
 		transport.Module(),

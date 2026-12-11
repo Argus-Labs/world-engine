@@ -18,16 +18,16 @@ const meterName = "github.com/argus-labs/world-engine/pkg/world/isc"
 
 // Metric names. Keep these stable: dashboards and alerts key on them.
 const (
-	metricOutboxDepth  = "cardinal.isc.outbox.depth"
-	metricOutboxAge    = "cardinal.isc.outbox.oldest_age"
-	metricPublished    = "cardinal.isc.outbox.published"
-	metricPublishRetry = "cardinal.isc.outbox.publish_errors"
-	metricInboxApplied = "cardinal.isc.inbox.applied"
-	metricInboxDups    = "cardinal.isc.inbox.duplicates"
-	metricInboxDead    = "cardinal.isc.inbox.dead_letters"
-	metricInboxRefused = "cardinal.isc.inbox.replies_not_ok"
-	metricInboxQueued  = "cardinal.isc.inbox.queued"
-	metricSessions     = "cardinal.isc.inbox.sessions"
+	metricOutboxDepth  = "world.isc.outbox.depth"
+	metricOutboxAge    = "world.isc.outbox.oldest_age"
+	metricPublished    = "world.isc.outbox.published"
+	metricPublishRetry = "world.isc.outbox.publish_errors"
+	metricInboxApplied = "world.isc.inbox.applied"
+	metricInboxDups    = "world.isc.inbox.duplicates"
+	metricInboxDead    = "world.isc.inbox.dead_letters"
+	metricInboxRefused = "world.isc.inbox.replies_not_ok"
+	metricInboxQueued  = "world.isc.inbox.queued"
+	metricSessions     = "world.isc.inbox.sessions"
 )
 
 // Stats is a link's counters. The counts start at zero in every process: they say what this
@@ -191,7 +191,7 @@ func (l *Link) register() error {
 		return errs
 	}
 
-	attrs := metric.WithAttributes(attribute.String("cardinal.shard", string(l.opts.Address)))
+	attrs := metric.WithAttributes(attribute.String("world.shard", string(l.opts.Address)))
 
 	l.unregister, err = meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 		stats := l.Stats()

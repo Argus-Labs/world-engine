@@ -14,10 +14,10 @@ import (
 	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
 )
 
-// TestBuildCardinalImagesWithKo_BareBoneTemplate exercises the Cardinal image
+// TestBuildWorldImagesWithKo_BareBoneTemplate exercises the Cardinal image
 // build path using the bare-bone template world project embedded in this
 // repository and loads the resulting image into the local Docker daemon.
-func TestBuildCardinalImagesWithKo_BareBoneTemplate(t *testing.T) {
+func TestBuildWorldImagesWithKo_BareBoneTemplate(t *testing.T) {
 	t.Log("This test requires a running Docker daemon and network access.")
 
 	// Resolve the test template directory relative to this file.
@@ -56,12 +56,12 @@ func TestBuildCardinalImagesWithKo_BareBoneTemplate(t *testing.T) {
 		_ = client.Close()
 	}()
 
-	cardinalServices := service.CardinalShards(cfg)
+	worldServices := service.WorldShards(cfg)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	if err := client.BuildCardinalImages(ctx, cardinalServices, nil); err != nil {
-		t.Fatalf("BuildCardinalImages failed for bare-bone template: %v", err)
+	if err := client.BuildWorldImages(ctx, worldServices, nil); err != nil {
+		t.Fatalf("BuildWorldImages failed for bare-bone template: %v", err)
 	}
 }

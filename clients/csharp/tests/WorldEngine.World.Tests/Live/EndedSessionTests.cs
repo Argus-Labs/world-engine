@@ -21,10 +21,10 @@ namespace WorldEngine.World.Tests.Live
     /// replaces the session that replaced it.
     /// </summary>
     /// <remarks>
-    /// CARDINAL_ENDED_ATTEMPTS says how many sessions of each kind each carrier ends: a few by
+    /// WORLD_ENDED_ATTEMPTS says how many sessions of each kind each carrier ends: a few by
     /// default, so that the tests run with the others, and thousands for a stress run.
-    /// CARDINAL_ENDED_LOG names a file every session's outcome is appended to, and
-    /// CARDINAL_ENDED_PRESSURE says how many commands a client keeps on their way.
+    /// WORLD_ENDED_LOG names a file every session's outcome is appended to, and
+    /// WORLD_ENDED_PRESSURE says how many commands a client keeps on their way.
     /// </remarks>
     [TestFixture(Carrier.Http2Open)]
     [TestFixture(Carrier.Http2SubscribeAndSend)]
@@ -65,7 +65,7 @@ namespace WorldEngine.World.Tests.Live
         private sealed class Tally
         {
             private readonly SortedDictionary<string, int> _outcomes = new SortedDictionary<string, int>(StringComparer.Ordinal);
-            private readonly string? _log = Environment.GetEnvironmentVariable("CARDINAL_ENDED_LOG");
+            private readonly string? _log = Environment.GetEnvironmentVariable("WORLD_ENDED_LOG");
             private readonly string _what;
             private readonly Stopwatch _clock = Stopwatch.StartNew();
 
@@ -224,8 +224,8 @@ namespace WorldEngine.World.Tests.Live
         [Test]
         public void AReplacedSessionIsToldSoWhileItSends()
         {
-            int attempts = Number("CARDINAL_ENDED_ATTEMPTS", DefaultAttempts);
-            int pressure = Number("CARDINAL_ENDED_PRESSURE", DefaultPressure);
+            int attempts = Number("WORLD_ENDED_ATTEMPTS", DefaultAttempts);
+            int pressure = Number("WORLD_ENDED_PRESSURE", DefaultPressure);
 
             using LiveHost host = LiveHost.Start();
             using var others = new Bystanders(_carrier, host.Address);
@@ -357,7 +357,7 @@ namespace WorldEngine.World.Tests.Live
         [Test]
         public void AFloodingSessionIsToldSo()
         {
-            int attempts = Number("CARDINAL_ENDED_ATTEMPTS", DefaultAttempts);
+            int attempts = Number("WORLD_ENDED_ATTEMPTS", DefaultAttempts);
 
             // A shard that holds few commands of one session for a tick: a session's window of
             // numbers then lets out more at once than the shard takes.
@@ -422,8 +422,8 @@ namespace WorldEngine.World.Tests.Live
         public void ASessionOfAShardThatStopsIsToldToComeBack()
         {
             // A stop and a start of the shard per attempt: a tenth as many as of the other ends.
-            int attempts = Math.Max(2, Number("CARDINAL_ENDED_ATTEMPTS", DefaultAttempts) / 10);
-            int pressure = Number("CARDINAL_ENDED_PRESSURE", DefaultPressure);
+            int attempts = Math.Max(2, Number("WORLD_ENDED_ATTEMPTS", DefaultAttempts) / 10);
+            int pressure = Number("WORLD_ENDED_PRESSURE", DefaultPressure);
 
             using LiveHost host = LiveHost.Start();
             var tally = new Tally(_carrier, "stopping");

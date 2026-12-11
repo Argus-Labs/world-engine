@@ -206,7 +206,7 @@ func (c *v2Client) Reset(
 		if connect.CodeOf(err) == connect.CodeUnimplemented {
 			return nil, connect.NewError(connect.CodeUnimplemented, fmt.Errorf(
 				"a reset needs host.DebugModule() among the game's modules, and an entry for it in "+
-					"cardinal.lock (world gen): %w", err))
+					"world.lock (world gen): %w", err))
 		}
 
 		return nil, err //nolint:wrapcheck // the caller reads the Connect code off it
@@ -279,7 +279,7 @@ func (a *autoClient) explain(err error) error {
 	}
 
 	return connect.NewError(connect.CodeOf(err), fmt.Errorf(
-		"%s serves no debug service (a shard on the new runtime serves one only with CARDINAL_DEBUG=true): %w",
+		"%s serves no debug service (a shard on the new runtime serves one only with WORLD_DEBUG=true): %w",
 		a.url, err))
 }
 

@@ -36,7 +36,7 @@ func player(t *testing.T, w *worldtest.World, owner world.Identity, nickname str
 }
 
 // TestLockMatchesTheGame is the host's boot check: the types the manifest registers are the ones
-// cardinal.lock pins, and the generated codecs were generated from that lock. It fails when a
+// world.lock pins, and the generated codecs were generated from that lock. It fails when a
 // type changed and `world gen` was not run.
 func TestLockMatchesTheGame(t *testing.T) {
 	t.Parallel()

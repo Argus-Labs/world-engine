@@ -370,7 +370,7 @@ func TestReplayJSON(t *testing.T) {
 // a journal, and `world replay` reproduces it on the template's own binary, built and run by the
 // go command. Not parallel: it sets the tick rate the binary reads from the environment.
 func TestReplayOfTheTemplatesJournal(t *testing.T) {
-	t.Setenv("CARDINAL_TICK_RATE", strconv.Itoa(shardtest.TickRate))
+	t.Setenv("WORLD_TICK_RATE", strconv.Itoa(shardtest.TickRate))
 
 	shard := shardtest.Start(t, shardtest.Options{})
 	at := shard.WaitForTick(120)

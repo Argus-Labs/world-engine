@@ -129,7 +129,7 @@ namespace WorldEngine.World.Tests
         public override string ToString() => Name;
 
         /// <summary>
-        /// The corpus Go wrote: the directory CARDINAL_GOLDEN_CORPUS names, or clients/golden/corpus
+        /// The corpus Go wrote: the directory WORLD_GOLDEN_CORPUS names, or clients/golden/corpus
         /// of the repository the tests were built in. The tests read the checked-in files
         /// themselves, so that no copy can go stale.
         /// </summary>
@@ -137,7 +137,7 @@ namespace WorldEngine.World.Tests
         {
             get
             {
-                string? named = Environment.GetEnvironmentVariable("CARDINAL_GOLDEN_CORPUS");
+                string? named = Environment.GetEnvironmentVariable("WORLD_GOLDEN_CORPUS");
                 if (!string.IsNullOrEmpty(named))
                 {
                     return named;
@@ -153,7 +153,7 @@ namespace WorldEngine.World.Tests
                 }
 
                 throw new DirectoryNotFoundException(
-                    "no clients/golden/corpus above " + TestContext.CurrentContext.TestDirectory + "; set CARDINAL_GOLDEN_CORPUS");
+                    "no clients/golden/corpus above " + TestContext.CurrentContext.TestDirectory + "; set WORLD_GOLDEN_CORPUS");
             }
         }
 

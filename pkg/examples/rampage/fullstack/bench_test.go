@@ -214,7 +214,7 @@ func (h tapSeconds) Record(ctx context.Context, seconds float64, opts ...metric.
 
 	if series == "" {
 		set := metric.NewRecordConfig(opts).Attributes()
-		name, _ := set.Value(attribute.Key("cardinal.tick.phase"))
+		name, _ := set.Value(attribute.Key("world.tick.phase"))
 		series = name.AsString()
 	}
 
@@ -579,7 +579,7 @@ func systemTimes(tb testing.TB, reader *sdkmetric.ManualReader) map[string]spent
 
 			for _, point := range points.DataPoints {
 				name := "(commit)"
-				if value, has := point.Attributes.Value(attribute.Key("cardinal.system.name")); has {
+				if value, has := point.Attributes.Value(attribute.Key("world.system.name")); has {
 					name = value.AsString()
 				}
 

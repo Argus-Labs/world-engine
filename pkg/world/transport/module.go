@@ -39,7 +39,7 @@ type Started struct {
 // replay delivers them again. They arrive in the order things happened, among the commands of the
 // same tick, so a Connected precedes the first command of its identity's session.
 //
-// The three types are part of the game's wire schema: they need entries in its cardinal.lock,
+// The three types are part of the game's wire schema: they need entries in its world.lock,
 // which `world gen` writes when this package is among the ones it is run on.
 func Module() world.ModuleDef {
 	return world.Module(ModuleName,

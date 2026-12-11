@@ -59,13 +59,13 @@ func (c *BuildCmd) services(cfg *service.Config) ([]service.Service, error) {
 		dockerServices = append(service.ShardBuildServices(cfg), service.SourceGameServices(cfg)...)
 	}
 
-	if !slices.ContainsFunc(dockerServices, docker.IsCardinalService) {
+	if !slices.ContainsFunc(dockerServices, docker.IsWorldService) {
 		return nil, eris.New("no Cardinal shards found in this project")
 	}
 
 	if c.LDFlags != "" {
 		for i := range dockerServices {
-			if docker.IsCardinalService(dockerServices[i]) {
+			if docker.IsWorldService(dockerServices[i]) {
 				dockerServices[i].BuildArgs[service.LDFlagsBuildArg] = c.LDFlags
 			}
 		}
@@ -86,7 +86,7 @@ func buildShards(
 	dockerServices []service.Service,
 ) error {
 	buildServices := slices.DeleteFunc(slices.Clone(dockerServices), func(s service.Service) bool {
-		return !docker.IsCardinalService(s)
+		return !docker.IsWorldService(s)
 	})
 	if err := pullBuildDeps(ctx, dash, b, buildServices); err != nil {
 		return err

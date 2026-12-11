@@ -205,7 +205,7 @@ func TestGenerateCoversFrameworkModules(t *testing.T) {
 	require.NoError(t, result.Write())
 	assert.Empty(t, g.stale())
 
-	lock := g.read("cardinal.lock")
+	lock := g.read("world.lock")
 	assert.Contains(t, lock, "singleton framework.Score = ")
 	assert.Contains(t, lock, "signal session.Connected = ")
 	assert.Contains(t, lock, "signal session.Disconnected = ")
@@ -241,8 +241,8 @@ func TestGenerateCoversFrameworkModules(t *testing.T) {
 	g.edit("\"github.com/argus-labs/world-engine/pkg/world\"\n",
 		"\"github.com/argus-labs/world-engine/pkg/world\"\n\t\""+iscPkg+"\"\n")
 
-	assert.ElementsMatch(t, []string{"cardinal.lock", "framework.proto"}, g.stale())
-	assert.NotContains(t, g.read("cardinal.lock"), "isc.", "a check writes nothing")
+	assert.ElementsMatch(t, []string{"world.lock", "framework.proto"}, g.stale())
+	assert.NotContains(t, g.read("world.lock"), "isc.", "a check writes nothing")
 
 	grown := g.generate()
 	require.NoError(t, grown.Write())
@@ -250,7 +250,7 @@ func TestGenerateCoversFrameworkModules(t *testing.T) {
 	assert.False(t, wire.Breaking(grown.Findings), "a module added is compatible")
 	assert.Equal(t, uint32(1), grown.Lock.Epoch)
 
-	lock = g.read("cardinal.lock")
+	lock = g.read("world.lock")
 	assert.Contains(t, lock, "singleton isc.Inbox = ")
 	assert.Contains(t, lock, "signal isc.Arrived = ")
 	assert.Contains(t, lock, "struct isc.Mark {")

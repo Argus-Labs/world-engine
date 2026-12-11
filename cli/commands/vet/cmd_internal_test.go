@@ -73,7 +73,7 @@ func vet(t *testing.T, cmd Cmd) (string, error) {
 
 // TestVetReportsEverySeededViolation: on a package with one violation of each of the six
 // analyzers and one fused multiply-add, `world vet --json` reports each at its line, and nothing
-// else: the code that is clean, and the two findings a //cardinal:allow comment covers, stay out.
+// else: the code that is clean, and the two findings a //world:allow comment covers, stay out.
 // Not parallel: the assembly scan compiles the package for two targets.
 func TestVetReportsEverySeededViolation(t *testing.T) {
 	out, err := vet(t, Cmd{Packages: []string{seededPkg}, JSON: true})

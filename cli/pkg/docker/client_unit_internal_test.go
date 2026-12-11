@@ -151,24 +151,24 @@ func TestExtractPullPercent(t *testing.T) {
 	}
 }
 
-func TestIsCardinalService(t *testing.T) {
+func TestIsWorldService(t *testing.T) {
 	t.Parallel()
 
-	// A real shard, as CardinalFromShard builds it: the build pipeline selects on the
+	// A real shard, as WorldFromShard builds it: the build pipeline selects on the
 	// build target, so the fixture has to carry one.
 	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}}
 
-	shard := service.CardinalFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game", Path: "shards/game"}, 8081)
-	if !IsCardinalService(shard) {
+	shard := service.WorldFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game", Path: "shards/game"}, 8081)
+	if !IsWorldService(shard) {
 		t.Fatalf("expected a shard to be built: %#v", shard)
 	}
 
-	if IsCardinalService(service.NATS(cfg)) {
+	if IsWorldService(service.NATS(cfg)) {
 		t.Fatal("expected a pulled image not to be built")
 	}
 }
 
-func TestCardinalBuildImageNamesDedupesInOrder(t *testing.T) {
+func TestWorldBuildImageNamesDedupesInOrder(t *testing.T) {
 	t.Parallel()
 
 	services := []service.Service{
@@ -178,7 +178,7 @@ func TestCardinalBuildImageNamesDedupesInOrder(t *testing.T) {
 		service.NATS(&service.Config{}),
 	}
 
-	names := CardinalBuildImageNames(services)
+	names := WorldBuildImageNames(services)
 
 	want := []string{"world-game-shard", "world-chat-shard"}
 	if len(names) != len(want) {
@@ -192,31 +192,31 @@ func TestCardinalBuildImageNamesDedupesInOrder(t *testing.T) {
 	}
 }
 
-func TestBuildCardinalImages_NoCardinalServices(t *testing.T) {
+func TestBuildWorldImages_NoWorldServices(t *testing.T) {
 	t.Parallel()
 
 	c := &Client{cfg: &service.Config{RootDir: t.TempDir()}, logger: slog.New(slog.DiscardHandler)}
-	// NATS is a pulled image, so BuildCardinalImages should be a no-op.
+	// NATS is a pulled image, so BuildWorldImages should be a no-op.
 	natsSvc := service.NATS(&service.Config{})
 
-	if err := c.BuildCardinalImages(context.Background(), []service.Service{natsSvc}, nil); err != nil {
+	if err := c.BuildWorldImages(context.Background(), []service.Service{natsSvc}, nil); err != nil {
 		t.Fatalf("expected no error when there are no Cardinal services, got %v", err)
 	}
 }
 
-func TestBuildCardinalImages_MissingShardPath(t *testing.T) {
+func TestBuildWorldImages_MissingShardPath(t *testing.T) {
 	t.Parallel()
 
 	c := &Client{cfg: &service.Config{RootDir: t.TempDir()}, logger: slog.New(slog.DiscardHandler)}
 
-	cardinalSvc := service.Service{
-		Name:        "cardinal-shard",
+	worldSvc := service.Service{
+		Name:        "world-shard",
 		BuildTarget: "runtime",
 		// BuildArgs intentionally missing SHARD_PATH.
 		BuildArgs: map[string]string{},
 	}
 
-	if err := c.BuildCardinalImages(context.Background(), []service.Service{cardinalSvc}, nil); err == nil {
+	if err := c.BuildWorldImages(context.Background(), []service.Service{worldSvc}, nil); err == nil {
 		t.Fatalf("expected error when Cardinal service is missing SHARD_PATH build arg")
 	}
 }
@@ -242,8 +242,8 @@ func derefArgs(t *testing.T, args map[string]*string) map[string]string {
 func pooledShardServices(ldflags string) []service.Service {
 	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}}
 	svcs := []service.Service{
-		service.CardinalFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game", Path: "shards/game"}, 8081),
-		service.CardinalFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game-2", Path: "shards/game"}, 8082),
+		service.WorldFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game", Path: "shards/game"}, 8081),
+		service.WorldFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game-2", Path: "shards/game"}, 8082),
 		service.NATS(cfg),
 	}
 
@@ -306,7 +306,7 @@ func TestGroupShardBuildsTrimsShardPath(t *testing.T) {
 // BuildKit drops a build arg the Dockerfile does not declare with only a warning, and an
 // ARG above the first FROM is global: FROM lines see it, but the builder's RUN does not.
 // A renamed constant or a moved ARG would silently stop the value reaching go build.
-func TestCardinalDockerfileDeclaresEveryBuildArg(t *testing.T) {
+func TestWorldDockerfileDeclaresEveryBuildArg(t *testing.T) {
 	t.Parallel()
 
 	global := make(map[string]bool)
@@ -314,7 +314,7 @@ func TestCardinalDockerfileDeclaresEveryBuildArg(t *testing.T) {
 	stage := global
 
 	// Instructions are case-insensitive; ARG names are not.
-	for line := range strings.Lines(string(cardinalDockerfile)) {
+	for line := range strings.Lines(string(worldDockerfile)) {
 		line = strings.TrimSpace(line)
 
 		lower := strings.ToLower(line)
@@ -342,41 +342,41 @@ func TestCardinalDockerfileDeclaresEveryBuildArg(t *testing.T) {
 		// GO_IMAGE picks the builder's FROM image, so it is the one global build arg.
 		if name == service.GoImageBuildArg {
 			if !global[name] {
-				t.Errorf("build arg %s has no ARG above the first FROM in cardinal.Dockerfile", name)
+				t.Errorf("build arg %s has no ARG above the first FROM in world.Dockerfile", name)
 			}
 
 			continue
 		}
 
 		if !builder[name] {
-			t.Errorf("build arg %s has no ARG in cardinal.Dockerfile's builder stage", name)
+			t.Errorf("build arg %s has no ARG in world.Dockerfile's builder stage", name)
 		}
 	}
 
-	if !strings.Contains(string(cardinalDockerfile), `-ldflags "${`+service.LDFlagsBuildArg+`}"`) {
-		t.Errorf("cardinal.Dockerfile does not pass %s to go build -ldflags", service.LDFlagsBuildArg)
+	if !strings.Contains(string(worldDockerfile), `-ldflags "${`+service.LDFlagsBuildArg+`}"`) {
+		t.Errorf("world.Dockerfile does not pass %s to go build -ldflags", service.LDFlagsBuildArg)
 	}
 }
 
 // A path-kind [[services]] entry builds from project source, so the build pipeline must
 // pick it up. Selecting by role instead silently skipped it and `world start` then tried
 // to pull an image that only ever exists locally.
-func TestIsCardinalService_IncludesPathKindGameServices(t *testing.T) {
+func TestIsWorldService_IncludesPathKindGameServices(t *testing.T) {
 	t.Parallel()
 
 	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}}
 	built := service.GameServiceFromConfig(cfg, worldtoml.GameService{ID: "meta", Path: "services/meta"})
 	pulled := service.GameServiceFromConfig(cfg, worldtoml.GameService{ID: "db", Image: "postgres:16"})
 
-	if !IsCardinalService(built) {
+	if !IsWorldService(built) {
 		t.Fatalf("path-kind service must be built: %#v", built)
 	}
 
-	if IsCardinalService(pulled) {
+	if IsWorldService(pulled) {
 		t.Fatalf("image-kind service must not be built: %#v", pulled)
 	}
 
-	if names := CardinalBuildImageNames(
+	if names := WorldBuildImageNames(
 		[]service.Service{built, pulled},
 	); len(names) != 1 ||
 		names[0] != "demo-meta-service" {
@@ -396,24 +396,24 @@ func TestOwnsBuiltImage(t *testing.T) {
 		want   bool
 	}{
 		"this project, labelled": {
-			map[string]string{service.ProjectLabel: "demo", service.CardinalImageNameLabel: "demo-game-shard"}, true,
+			map[string]string{service.ProjectLabel: "demo", service.WorldImageNameLabel: "demo-game-shard"}, true,
 		},
 		"another project, labelled": {
-			map[string]string{service.ProjectLabel: "other", service.CardinalImageNameLabel: "other-game-shard"}, false,
+			map[string]string{service.ProjectLabel: "other", service.WorldImageNameLabel: "other-game-shard"}, false,
 		},
 		"legacy image of this project": {
-			map[string]string{service.CardinalImageNameLabel: "demo-game-shard"}, true,
+			map[string]string{service.WorldImageNameLabel: "demo-game-shard"}, true,
 		},
 		"legacy path-kind service of this project": {
-			map[string]string{service.CardinalImageNameLabel: "demo-meta-service"}, true,
+			map[string]string{service.WorldImageNameLabel: "demo-meta-service"}, true,
 		},
 		"legacy image of another project": {
-			map[string]string{service.CardinalImageNameLabel: "other-game-shard"}, false,
+			map[string]string{service.WorldImageNameLabel: "other-game-shard"}, false,
 		},
 		"no labels at all": {map[string]string{}, false},
 		// A labelled image wins on the label even when the name happens to collide.
 		"another project whose image name we also build": {
-			map[string]string{service.ProjectLabel: "other", service.CardinalImageNameLabel: "demo-game-shard"}, false,
+			map[string]string{service.ProjectLabel: "other", service.WorldImageNameLabel: "demo-game-shard"}, false,
 		},
 	}
 	for name, tc := range cases {

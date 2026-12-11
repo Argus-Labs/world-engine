@@ -312,7 +312,7 @@ func TestMetrics(t *testing.T) {
 		assert.Less(t, h.sum/float64(h.count), 0.5, "%s: the mean", name)
 	}
 
-	phases := got.histogram(t, host.MetricTickPhase, "cardinal.tick.phase")
+	phases := got.histogram(t, host.MetricTickPhase, "world.tick.phase")
 	require.Len(t, phases, 6)
 
 	inPhases := 0.0
@@ -350,7 +350,7 @@ func TestMetrics(t *testing.T) {
 
 	// One series per system of the schedule, one value per tick. The tick that aborted ran its
 	// systems up to the one that panicked, and then all of them again.
-	systems := got.histogram(t, host.MetricSystemDuration, "cardinal.system.name")
+	systems := got.histogram(t, host.MetricSystemDuration, "world.system.name")
 	shard, err := world.NewShard(world.ShardOptions{}, mods...)
 	require.NoError(t, err)
 
@@ -378,11 +378,11 @@ func TestMetrics(t *testing.T) {
 	// Sessions.
 	assert.Equal(t, map[string]int64{"": players}, got.counts(t, host.MetricSessions, ""))
 
-	dropped := got.counts(t, host.MetricSessionsDropped, "cardinal.session.reason")
+	dropped := got.counts(t, host.MetricSessionsDropped, "world.session.reason")
 	assert.Equal(t, map[string]int64{"superseded": 1, "lagged": 0, "flooded": 0, "stalled": 0}, dropped)
 
 	// The replaced session was said goodbye to, and its stream ended one way or another.
-	goodbyes := got.counts(t, host.MetricSessionGoodbyes, "cardinal.goodbye.outcome")
+	goodbyes := got.counts(t, host.MetricSessionGoodbyes, "world.goodbye.outcome")
 	assert.Equal(t, int64(1), goodbyes["said"], "%v", goodbyes)
 	assert.Equal(
 		t,
@@ -395,13 +395,13 @@ func TestMetrics(t *testing.T) {
 	// Inputs: what ran, by where it came from, and what did not, by why.
 	assert.Equal(t, map[string]int64{"": handed}, got.counts(t, host.MetricTickCommands, ""))
 
-	admitted := got.counts(t, host.MetricInputsAdmitted, "cardinal.input.source")
+	admitted := got.counts(t, host.MetricInputsAdmitted, "world.input.source")
 	assert.Equal(t, int64(handed), admitted["session"])
 	assert.InDelta(t, linkAdmits*ticks, admitted["link"], linkAdmits*within)
 	// One Started, and a Connected for each identity: a replacement is not a new connection.
 	assert.Equal(t, int64(1+players), admitted["notice"])
 
-	rejected := got.counts(t, host.MetricInputsRejected, "cardinal.input.reason")
+	rejected := got.counts(t, host.MetricInputsRejected, "world.input.reason")
 	assert.Equal(t, map[string]int64{
 		"duplicate": 1, "unknown": 1, "malformed": 1, "stale": 0, "rate_limited": 0, "orphaned": 0,
 	}, rejected)
@@ -432,7 +432,7 @@ func TestMetrics(t *testing.T) {
 	// The Boom aborted one tick, and nothing halted the shard.
 	assert.Equal(t, map[string]int64{"": 1}, got.counts(t, host.MetricTickAborts, ""))
 	assert.Equal(t, map[string]int64{"recovery": 0, "live": 0},
-		got.counts(t, host.MetricShardHalts, "cardinal.halt.phase"))
+		got.counts(t, host.MetricShardHalts, "world.halt.phase"))
 
 	// Every metric the package names was collected, and nothing it does not name.
 	named := []string{
@@ -450,7 +450,7 @@ func TestMetrics(t *testing.T) {
 	}
 
 	for name := range got {
-		if len(name) > 9 && name[:9] == "cardinal." {
+		if strings.HasPrefix(name, "world.") {
 			assert.Contains(t, named, name, "a metric the package does not name")
 		}
 	}
@@ -493,7 +493,7 @@ func TestMetrics(t *testing.T) {
 	assert.Equal(t, ran, perTick.count)
 	assert.InDelta(t, perTick.sum, perSession.sum, 0, "the frames of a tick add up to the tick's total")
 
-	systems = final.histogram(t, host.MetricSystemDuration, "cardinal.system.name")
+	systems = final.histogram(t, host.MetricSystemDuration, "world.system.name")
 	reran, found := uint64(1), false
 
 	for _, sys := range want {
@@ -541,12 +541,12 @@ func TestTickSpans(t *testing.T) {
 	)
 
 	for _, span := range recorder.Ended() {
-		if span.Name() != "cardinal.tick" {
+		if span.Name() != "world.tick" {
 			continue
 		}
 
 		for _, kv := range span.Attributes() {
-			if kv.Key == "cardinal.tick.height" && kv.Value.AsInt64() == 3 {
+			if kv.Key == "world.tick.height" && kv.Value.AsInt64() == 3 {
 				root = span
 			}
 		}
@@ -565,12 +565,12 @@ func TestTickSpans(t *testing.T) {
 
 	for i, sys := range schedule {
 		assert.Equal(t, sys.Name, children[i].Name())
-		assert.Contains(t, children[i].Attributes(), attribute.String("cardinal.system.name", sys.Name))
-		assert.Contains(t, children[i].Attributes(), attribute.String("cardinal.system.hook", "update"))
+		assert.Contains(t, children[i].Attributes(), attribute.String("world.system.name", sys.Name))
+		assert.Contains(t, children[i].Attributes(), attribute.String("world.system.hook", "update"))
 	}
 
-	assert.Equal(t, "cardinal.commit", children[len(schedule)].Name())
-	assert.Equal(t, "cardinal.events.dispatch", children[len(schedule)+1].Name())
+	assert.Equal(t, "world.commit", children[len(schedule)].Name())
+	assert.Equal(t, "world.events.dispatch", children[len(schedule)+1].Name())
 
 	for i := 1; i < len(children); i++ {
 		assert.False(t, children[i].StartTime().Before(children[i-1].EndTime()), "span %d overlaps the one before", i)
@@ -632,7 +632,7 @@ func TestHaltStopsTheShardAndRecoveryGoesOn(t *testing.T) {
 
 	// The halt was counted before the collection callback was unregistered: read the counter
 	// through a collection of the synchronous instruments.
-	assert.Equal(t, int64(1), collect(t, reader).counts(t, host.MetricShardHalts, "cardinal.halt.phase")["live"])
+	assert.Equal(t, int64(1), collect(t, reader).counts(t, host.MetricShardHalts, "world.halt.phase")["live"])
 
 	// The link was told of everything that ran, and closed.
 	calls := link.snapshot()
@@ -650,6 +650,6 @@ func TestHaltStopsTheShardAndRecoveryGoesOn(t *testing.T) {
 
 	require.Eventually(t, func() bool { return link.committed() >= halted+20 }, 30*time.Second, time.Millisecond)
 
-	assert.Equal(t, int64(1), collect(t, reader).counts(t, host.MetricShardHalts, "cardinal.halt.phase")["recovery"])
+	assert.Equal(t, int64(1), collect(t, reader).counts(t, host.MetricShardHalts, "world.halt.phase")["recovery"])
 	require.NoError(t, r.stop())
 }

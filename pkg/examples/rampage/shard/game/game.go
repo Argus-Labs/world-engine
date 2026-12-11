@@ -5,7 +5,7 @@
 //
 // # The lock
 //
-// cardinal.lock in this directory pins the whole shard: combat's types, the arena's, and the
+// world.lock in this directory pins the whole shard: combat's types, the arena's, and the
 // session signals of the framework's transport module. `world gen` does not write it. Run on this
 // package it would pin the types of the modules included here, but it writes Go codecs only for
 // the packages it is run on and codes the included ones by reflection; and run on all three it
@@ -47,10 +47,10 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
-//go:embed cardinal.lock
+//go:embed world.lock
 var wireLock string
 
-// WireLock returns the text of the shard's cardinal.lock.
+// WireLock returns the text of the shard's world.lock.
 func WireLock() string {
 	return wireLock
 }

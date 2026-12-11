@@ -511,16 +511,16 @@ func TestWireAndConfigureReachFromEnv(t *testing.T) {
 
 	dir := t.TempDir()
 
-	t.Setenv("CARDINAL_PROJECT", "rampage")
-	t.Setenv("CARDINAL_SHARD_ID", "eu-1")
-	t.Setenv("CARDINAL_TICK_RATE", "30")
-	t.Setenv("CARDINAL_GENESIS", "2031-02-03T04:05:06Z")
-	t.Setenv("CARDINAL_JOURNAL_DIR", dir)
-	t.Setenv("CARDINAL_SNAPSHOT_RATE", "90")
-	t.Setenv("CARDINAL_JOURNAL_SYNC", "none")
-	t.Setenv("CARDINAL_DEBUG", "true")
-	t.Setenv("CARDINAL_COMMAND_RATE", "7.5")
-	t.Setenv("CARDINAL_LAG_LIMIT", "3s")
+	t.Setenv("WORLD_PROJECT", "rampage")
+	t.Setenv("WORLD_SHARD_ID", "eu-1")
+	t.Setenv("WORLD_TICK_RATE", "30")
+	t.Setenv("WORLD_GENESIS", "2031-02-03T04:05:06Z")
+	t.Setenv("WORLD_JOURNAL_DIR", dir)
+	t.Setenv("WORLD_SNAPSHOT_RATE", "90")
+	t.Setenv("WORLD_JOURNAL_SYNC", "none")
+	t.Setenv("WORLD_DEBUG", "true")
+	t.Setenv("WORLD_COMMAND_RATE", "7.5")
+	t.Setenv("WORLD_LAG_LIMIT", "3s")
 
 	mods, wired := combatOnly()
 
@@ -555,21 +555,21 @@ func TestWireAndConfigureReachFromEnv(t *testing.T) {
 	assert.Equal(t, host.ExitOK, got.code, got.stderr)
 
 	// What does not parse is reported when the options are used, not when they are read.
-	t.Setenv("CARDINAL_GENESIS", "yesterday")
-	t.Setenv("CARDINAL_JOURNAL_SYNC", "sometimes")
+	t.Setenv("WORLD_GENESIS", "yesterday")
+	t.Setenv("WORLD_JOURNAL_SYNC", "sometimes")
 
 	_, err = host.New(host.FromEnv(), mods...)
-	require.ErrorContains(t, err, "CARDINAL_GENESIS")
-	require.ErrorContains(t, err, "CARDINAL_JOURNAL_SYNC")
+	require.ErrorContains(t, err, "WORLD_GENESIS")
+	require.ErrorContains(t, err, "WORLD_JOURNAL_SYNC")
 
 	got = runMain(host.FromEnv(), mods, "version")
 	assert.Equal(t, host.ExitUsage, got.code)
-	assert.Contains(t, got.stderr, "CARDINAL_GENESIS")
+	assert.Contains(t, got.stderr, "WORLD_GENESIS")
 
-	t.Setenv("CARDINAL_TICK_RATE", "fast")
+	t.Setenv("WORLD_TICK_RATE", "fast")
 
 	_, err = host.New(host.FromEnv(), mods...)
-	require.ErrorContains(t, err, "CARDINAL_TICK_RATE")
+	require.ErrorContains(t, err, "WORLD_TICK_RATE")
 }
 
 // TestArgusModeNeedsItsURLAndGameID: a shard told to authenticate with Argus does not start
@@ -583,19 +583,19 @@ func TestArgusModeNeedsItsURLAndGameID(t *testing.T) {
 	host.Wire(wired.Lock, wired.Codecs...)
 	host.Configure(func(o *host.Options) { o.Listen = "127.0.0.1:0" })
 
-	t.Setenv("CARDINAL_JOURNAL_DIR", t.TempDir())
-	t.Setenv("CARDINAL_AUTH_MODE", "ARGUS")
+	t.Setenv("WORLD_JOURNAL_DIR", t.TempDir())
+	t.Setenv("WORLD_AUTH_MODE", "ARGUS")
 
 	_, err := host.New(host.FromEnv(), mods...)
 	require.ErrorContains(t, err, "argus auth URL cannot be empty")
 
-	t.Setenv("CARDINAL_ARGUS_AUTH_URL", "https://auth.example")
+	t.Setenv("WORLD_ARGUS_AUTH_URL", "https://auth.example")
 
 	_, err = host.New(host.FromEnv(), mods...)
 	require.ErrorContains(t, err, "argus auth game ID")
 
-	t.Setenv("CARDINAL_AUTH_MODE", "NONE")
+	t.Setenv("WORLD_AUTH_MODE", "NONE")
 
 	_, err = host.New(host.FromEnv(), mods...)
-	require.ErrorContains(t, err, "CARDINAL_AUTH_MODE")
+	require.ErrorContains(t, err, "WORLD_AUTH_MODE")
 }

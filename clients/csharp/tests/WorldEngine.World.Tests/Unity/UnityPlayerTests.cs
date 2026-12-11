@@ -20,8 +20,8 @@ namespace WorldEngine.World.Tests.Unity
     /// </summary>
     /// <remarks>
     /// The tests need a player, which only a Unity editor can build:
-    /// <c>moon run client-csharp:unity-build</c>. CARDINAL_UNITY_PLAYER names its executable; without
-    /// it the tests are ignored. CARDINAL_UNITY_LOGS names a directory to keep the player's logs in.
+    /// <c>moon run client-csharp:unity-build</c>. WORLD_UNITY_PLAYER names its executable; without
+    /// it the tests are ignored. WORLD_UNITY_LOGS names a directory to keep the player's logs in.
     /// Run them alone with <c>dotnet test --filter TestCategory=Unity</c>.
     /// </remarks>
     [Category("Unity")]
@@ -36,7 +36,7 @@ namespace WorldEngine.World.Tests.Unity
         [OneTimeSetUp]
         public void FindAPlaceForTheLogs()
         {
-            string? named = Environment.GetEnvironmentVariable("CARDINAL_UNITY_LOGS");
+            string? named = Environment.GetEnvironmentVariable("WORLD_UNITY_LOGS");
             _keepLogs = !string.IsNullOrEmpty(named);
             _scratch = _keepLogs ? named! : Path.Combine(Path.GetTempPath(), "cardinal-unity-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(_scratch);
@@ -53,13 +53,13 @@ namespace WorldEngine.World.Tests.Unity
 
         private static string Player()
         {
-            string? player = Environment.GetEnvironmentVariable("CARDINAL_UNITY_PLAYER");
+            string? player = Environment.GetEnvironmentVariable("WORLD_UNITY_PLAYER");
             if (string.IsNullOrEmpty(player))
             {
-                Assert.Ignore("CARDINAL_UNITY_PLAYER names no built player of clients/csharp/unity (moon run client-csharp:unity-build)");
+                Assert.Ignore("WORLD_UNITY_PLAYER names no built player of clients/csharp/unity (moon run client-csharp:unity-build)");
             }
 
-            Assert.That(File.Exists(player), Is.True, "CARDINAL_UNITY_PLAYER names " + player + ", which is not there");
+            Assert.That(File.Exists(player), Is.True, "WORLD_UNITY_PLAYER names " + player + ", which is not there");
             return player!;
         }
 
@@ -205,7 +205,7 @@ namespace WorldEngine.World.Tests.Unity
             Entity attacked = targets[0], watched = targets[1];
 
             using var run = new Run(
-                player, _scratch, "live-" + stream, "-cardinalHost", host.Address, "-cardinalPlayer", "unity", "-cardinalStream", stream);
+                player, _scratch, "live-" + stream, "-worldHost", host.Address, "-worldPlayer", "unity", "-worldStream", stream);
 
             // Once the sample's own attack has landed, another player hits the row it watches.
             bob.PollUntil(
@@ -271,7 +271,7 @@ namespace WorldEngine.World.Tests.Unity
 
             // The development authenticator names no caller whose name is empty.
             using var run = new Run(
-                player, _scratch, "refused-" + stream, "-cardinalHost", host.Address, "-cardinalPlayer", "", "-cardinalStream", stream);
+                player, _scratch, "refused-" + stream, "-worldHost", host.Address, "-worldPlayer", "", "-worldStream", stream);
 
             int code = run.Wait();
             List<string> lines = run.Lines("SAMPLE");
@@ -310,8 +310,8 @@ namespace WorldEngine.World.Tests.Unity
 
             using LiveHost host = end == "flooded" ? LiveHost.Start(50, "-max-pending", "16") : LiveHost.Start();
             using var run = new Run(
-                player, _scratch, "ended-" + stream + "-" + end, "-cardinalHost", host.Address, "-cardinalPlayer", "unity",
-                "-cardinalStream", stream, "-cardinalEnd", end);
+                player, _scratch, "ended-" + stream + "-" + end, "-worldHost", host.Address, "-worldPlayer", "unity",
+                "-worldStream", stream, "-worldEnd", end);
 
             LiveClient? newer = null;
             try
@@ -378,7 +378,7 @@ namespace WorldEngine.World.Tests.Unity
         {
             string player = Player();
 
-            using var run = new Run(player, _scratch, "bench", "-cardinalBench", CorpusFile.Directory);
+            using var run = new Run(player, _scratch, "bench", "-worldBench", CorpusFile.Directory);
             int code = run.Wait();
             List<string> lines = run.Lines("BENCH");
             foreach (string line in lines)

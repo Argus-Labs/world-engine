@@ -24,7 +24,7 @@ namespace WorldEngine.World
 
     /// <summary>
     /// One registered type of a shard's schema, as generated code declares it: the type ID and wire
-    /// name its cardinal.lock pins, and the functions that read and write it.
+    /// name its world.lock pins, and the functions that read and write it.
     /// </summary>
     public abstract class SchemaType
     {
@@ -174,7 +174,7 @@ namespace WorldEngine.World
 
     /// <summary>
     /// A shard's schema as one generated file declares it: every type a client can receive or send,
-    /// with the protocol epoch and schema hash of the cardinal.lock it was generated from.
+    /// with the protocol epoch and schema hash of the world.lock it was generated from.
     /// </summary>
     public sealed class Schema
     {

@@ -113,18 +113,18 @@ func TestValueClosedState(t *testing.T) {
 		path string
 		why  string
 	}{
-		{world.Component[vcSlice](), "cardinal_test.vcSlice.Inner.Tags", "use world.List"},
-		{world.Component[vcMap](), "cardinal_test.vcMap.M", "use world.Map"},
-		{world.Component[vcPtr](), "cardinal_test.vcPtr.P", "a pointer"},
-		{world.Singleton[vcIface](), "cardinal_test.vcIface.V", "an interface"},
-		{world.Singleton[vcFunc](), "cardinal_test.vcFunc.F", "a func"},
-		{world.Signal[vcChan](), "cardinal_test.vcChan.C", "a channel"},
-		{world.Command[vcUintptr](), "cardinal_test.vcUintptr.U", "not a supported scalar"},
-		{world.Event[vcComplex](), "cardinal_test.vcComplex.C", "not a supported scalar"},
-		{world.Component[vcInList](), "cardinal_test.vcInList.Items[].P", "a pointer"},
-		{world.Component[vcInMap](), "cardinal_test.vcInMap.Items[].M", "use world.Map"},
-		{world.Component[vcInArray](), "cardinal_test.vcInArray.Arr[].V", "an interface"},
-		{world.Queue[vcPtr](), "cardinal_test.vcPtr.P", "a pointer"},
+		{world.Component[vcSlice](), "world_test.vcSlice.Inner.Tags", "use world.List"},
+		{world.Component[vcMap](), "world_test.vcMap.M", "use world.Map"},
+		{world.Component[vcPtr](), "world_test.vcPtr.P", "a pointer"},
+		{world.Singleton[vcIface](), "world_test.vcIface.V", "an interface"},
+		{world.Singleton[vcFunc](), "world_test.vcFunc.F", "a func"},
+		{world.Signal[vcChan](), "world_test.vcChan.C", "a channel"},
+		{world.Command[vcUintptr](), "world_test.vcUintptr.U", "not a supported scalar"},
+		{world.Event[vcComplex](), "world_test.vcComplex.C", "not a supported scalar"},
+		{world.Component[vcInList](), "world_test.vcInList.Items[].P", "a pointer"},
+		{world.Component[vcInMap](), "world_test.vcInMap.Items[].M", "use world.Map"},
+		{world.Component[vcInArray](), "world_test.vcInArray.Arr[].V", "an interface"},
+		{world.Queue[vcPtr](), "world_test.vcPtr.P", "a pointer"},
 	} {
 		_, err := world.NewShard(world.ShardOptions{}, world.Module("vc", tc.part))
 		require.ErrorIs(t, err, world.ErrNotValueClosed, tc.path)
@@ -139,13 +139,13 @@ func TestValueClosedState(t *testing.T) {
 		part world.Part
 		path string
 	}{
-		{world.Component[vcHidden](), "cardinal_test.vcHidden.secret"},
-		{world.Singleton[vcHiddenDeep](), "cardinal_test.vcHiddenDeep.Inner.secret"},
-		{world.Signal[vcHiddenInList](), "cardinal_test.vcHiddenInList.Items[].secret"},
-		{world.Command[vcHiddenInMap](), "cardinal_test.vcHiddenInMap.Items[].secret"},
-		{world.Event[vcHiddenInArray](), "cardinal_test.vcHiddenInArray.Arr[].secret"},
-		{world.Queue[vcHiddenEmbedded](), "cardinal_test.vcHiddenEmbedded.vcEmbedded"},
-		{world.Component[vcTime](), "cardinal_test.vcTime.When.wall"},
+		{world.Component[vcHidden](), "world_test.vcHidden.secret"},
+		{world.Singleton[vcHiddenDeep](), "world_test.vcHiddenDeep.Inner.secret"},
+		{world.Signal[vcHiddenInList](), "world_test.vcHiddenInList.Items[].secret"},
+		{world.Command[vcHiddenInMap](), "world_test.vcHiddenInMap.Items[].secret"},
+		{world.Event[vcHiddenInArray](), "world_test.vcHiddenInArray.Arr[].secret"},
+		{world.Queue[vcHiddenEmbedded](), "world_test.vcHiddenEmbedded.vcEmbedded"},
+		{world.Component[vcTime](), "world_test.vcTime.When.wall"},
 	} {
 		_, err := world.NewShard(world.ShardOptions{}, world.Module("vc", tc.part))
 		require.ErrorIs(t, err, world.ErrUnexportedStateField, tc.path)

@@ -12,12 +12,12 @@ import (
 
 // directivePrefix starts the escape hatch comment:
 //
-//	//cardinal:allow <rule>[,<rule>...] <reason>
+//	//world:allow <rule>[,<rule>...] <reason>
 //
 // The reason is mandatory. See the package comment for where the comment may go.
-const directivePrefix = "//cardinal:allow"
+const directivePrefix = "//world:allow"
 
-// directive is one parsed //cardinal:allow comment.
+// directive is one parsed //world:allow comment.
 type directive struct {
 	comment *ast.Comment
 	rules   []string
@@ -37,7 +37,7 @@ func parseDirective(c *ast.Comment) (directive, bool) {
 
 	fields := strings.Fields(rest)
 	if len(fields) == 0 {
-		d.problem = "names no rule: write //cardinal:allow <rule> <reason>"
+		d.problem = "names no rule: write //world:allow <rule> <reason>"
 
 		return d, true
 	}
@@ -166,12 +166,12 @@ func (a *allowances) allowed(rule string, pos token.Pos) bool {
 	return false
 }
 
-// newDirectiveAnalyzer reports malformed //cardinal:allow comments: an escape hatch that names no
+// newDirectiveAnalyzer reports malformed //world:allow comments: an escape hatch that names no
 // rule, an unknown rule, or no reason allows nothing, and saying so beats ignoring it silently.
 func newDirectiveAnalyzer() *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name: RuleDirective,
-		Doc:  "report //cardinal:allow comments that name no rule, an unknown rule, or no reason",
+		Doc:  "report //world:allow comments that name no rule, an unknown rule, or no reason",
 		Run: func(pass *analysis.Pass) (any, error) {
 			for _, file := range sourceFiles(pass) {
 				for _, group := range file.Comments {
@@ -179,7 +179,7 @@ func newDirectiveAnalyzer() *analysis.Analyzer {
 						if d, ok := parseDirective(c); ok && d.problem != "" {
 							pass.Report(analysis.Diagnostic{
 								Pos: c.Pos(), End: c.End(), Category: RuleDirective,
-								Message: "cardinal:allow " + d.problem,
+								Message: "world:allow " + d.problem,
 							})
 						}
 					}

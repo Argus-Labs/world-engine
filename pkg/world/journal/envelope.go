@@ -7,7 +7,7 @@ import (
 
 // A stored snapshot is an envelope around the state bytes of wire.EncodeState. The envelope makes
 // the snapshot stand alone: it says which tick and digest the state is at, which build wrote it,
-// and carries the text of the cardinal.lock the state was encoded under, so that a later build
+// and carries the text of the world.lock the state was encoded under, so that a later build
 // whose types have grown can still decode it with wire.DecodeStateFrom. A CRC-32C over everything
 // before it ends the envelope, so a snapshot damaged in storage is told from a good one before
 // anything is loaded.
@@ -49,7 +49,7 @@ type envelope struct {
 	epoch    uint32
 	schema   [32]byte
 	config   [32]byte
-	// lock is the text of the cardinal.lock the state was encoded under.
+	// lock is the text of the world.lock the state was encoded under.
 	lock string
 	// state is the encoding of the shard's state. It aliases the snapshot's bytes.
 	state []byte

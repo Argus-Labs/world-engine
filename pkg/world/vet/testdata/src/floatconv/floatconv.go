@@ -67,10 +67,10 @@ func allowed(f float64) int {
 		return 0
 	}
 
-	return int(f) //cardinal:allow floatconv f is in [0, 1000] here
+	return int(f) //world:allow floatconv f is in [0, 1000] here
 }
 
-//cardinal:allow floatconv a display helper whose result never reaches state
+//world:allow floatconv a display helper whose result never reaches state
 func allowedFunction(f float64) int {
 	return int(f)
 }

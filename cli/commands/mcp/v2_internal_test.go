@@ -437,7 +437,7 @@ func TestProtocolChoice(t *testing.T) {
 	// Forced to v2 on a shard that is not one, the call says what it expected.
 	_, err := control(v1.URL, "v2")
 	require.ErrorContains(t, err, "did not answer as a shard on the new runtime")
-	require.ErrorContains(t, err, "CARDINAL_DEBUG=true")
+	require.ErrorContains(t, err, "WORLD_DEBUG=true")
 
 	// Forced to v1 on a v2 shard, the first Cardinal's service is not there to answer.
 	_, err = control(v.shard.URL, "v1")

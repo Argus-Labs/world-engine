@@ -112,7 +112,7 @@ func TestDirectiveAnalyzer(t *testing.T) {
 }
 
 // TestAnalyzersAreNamedAfterTheirRules keeps the three places a rule name appears in step: the
-// analyzer, the //cardinal:allow comment and the finding.
+// analyzer, the //world:allow comment and the finding.
 func TestAnalyzersAreNamedAfterTheirRules(t *testing.T) {
 	t.Parallel()
 

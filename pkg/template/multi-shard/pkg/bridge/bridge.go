@@ -8,7 +8,7 @@
 //
 // Keeping the types in one package that both shards import is what keeps the two sides in step.
 // After a change here, run `world gen` for both shards: each pins the messages in its own
-// cardinal.lock, and the two must number a message's fields alike.
+// world.lock, and the two must number a message's fields alike.
 package bridge
 
 import (
@@ -40,7 +40,7 @@ type Said struct {
 }
 
 // Game returns the address of a project's game shard. A shard is told its project by the
-// CARDINAL_PROJECT variable, which `world start` sets from world.toml.
+// WORLD_PROJECT variable, which `world start` sets from world.toml.
 func Game(project string) world.Address {
 	return world.ShardAddress(project, GameShard)
 }

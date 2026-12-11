@@ -49,7 +49,7 @@ const (
 	undefinedAuthModeString = "UNDEFINED"
 )
 
-// String returns the mode as CARDINAL_AUTH_MODE spells it.
+// String returns the mode as WORLD_AUTH_MODE spells it.
 func (a AuthMode) String() string {
 	switch a {
 	case AuthModeUndefined:

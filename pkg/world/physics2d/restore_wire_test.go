@@ -28,7 +28,7 @@ const (
 )
 
 // stateCatalog binds a shard's schema to the first lock of that schema: what `world gen` writes
-// for a game that has no cardinal.lock yet.
+// for a game that has no world.lock yet.
 func stateCatalog(t testing.TB, s *world.Shard) *wire.Catalog {
 	t.Helper()
 

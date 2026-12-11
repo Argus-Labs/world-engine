@@ -377,7 +377,7 @@ end or to `lo` would cost O(n), where they go straight there in O(log n).
 
 To build from a Go map, use `immutable.MapFrom(maps.All(goMap))`. The result is the same whatever
 order the Go map yields. `world vet` reports every `maps.All` call all the same, so in simulation
-code put `//cardinal:allow maprange` and the reason on the line above, as the full example does.
+code put `//world:allow maprange` and the reason on the line above, as the full example does.
 
 ### Things to know
 
@@ -448,7 +448,7 @@ type TopThreat struct {
 
 // NewThreat starts every boss ignoring the test accounts for the first 1000 ticks.
 func NewThreat() Threat {
-	//cardinal:allow maprange MapFrom sorts by key, so the order the Go map yields changes nothing
+	//world:allow maprange MapFrom sorts by key, so the order the Go map yields changes nothing
 	return Threat{Bans: immutable.MapFrom(maps.All(map[string]uint64{"tester-1": 1000, "tester-2": 1000}))} // MapFrom
 }
 

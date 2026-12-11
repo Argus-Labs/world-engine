@@ -16,9 +16,9 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
-var update = flag.Bool("update", false, "rewrite cardinal.lock instead of checking it")
+var update = flag.Bool("update", false, "rewrite world.lock instead of checking it")
 
-const lockFile = "cardinal.lock"
+const lockFile = "world.lock"
 
 // TestLockIsCurrent: the checked-in lock is what the shard's code gives. With -update it rewrites
 // the lock.
@@ -39,7 +39,7 @@ func TestLockIsCurrent(t *testing.T) {
 	const howToFix = "run `go test ./pkg/examples/rampage/shard/game -run TestLockIsCurrent -update` " +
 		"and commit the result"
 
-	require.Equal(t, want, string(onDisk), "cardinal.lock is stale: "+howToFix)
+	require.Equal(t, want, string(onDisk), "world.lock is stale: "+howToFix)
 
 	if !*update {
 		require.Equal(t, want, game.WireLock(), "the binary embeds another lock than the one on disk")

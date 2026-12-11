@@ -31,12 +31,12 @@ import (
 const (
 	// soakEnv sets how long TestSoak runs, as a Go duration: "10m", "1h". Unset, the test runs for
 	// soakDefault, which shows that it works and little else.
-	soakEnv     = "CARDINAL_SOAK_DURATION"
+	soakEnv     = "WORLD_SOAK_DURATION"
 	soakDefault = 3 * time.Second
 	// soakProfilesEnv names a directory. Set, the test writes the goroutine and heap profiles of
 	// the last sample of the first tenth of the run and of the last sample there, for whoever has
 	// to find what grew.
-	soakProfilesEnv = "CARDINAL_SOAK_PROFILES"
+	soakProfilesEnv = "WORLD_SOAK_PROFILES"
 	// soakLong is the duration from which the heap is held to the strict bound: a shorter run
 	// ends before the process's caches have filled.
 	soakLong = time.Minute
@@ -546,7 +546,7 @@ func dirSize(dir string) int64 {
 	return total
 }
 
-// TestSoak runs a shard with clients that come and go, for the duration CARDINAL_SOAK_DURATION
+// TestSoak runs a shard with clients that come and go, for the duration WORLD_SOAK_DURATION
 // gives, and checks that the process does not grow: the number of goroutines and the heap after a
 // collection are the same in the last tenth of the run as in the first.
 //
@@ -562,7 +562,7 @@ func dirSize(dir string) int64 {
 // The test is not parallel: goroutines and heap are the process's, and another test's would be
 // counted.
 //
-//	CARDINAL_SOAK_DURATION=10m go test ./pkg/world/host -run '^TestSoak$' -v -timeout 20m
+//	WORLD_SOAK_DURATION=10m go test ./pkg/world/host -run '^TestSoak$' -v -timeout 20m
 func TestSoak(t *testing.T) {
 	duration := soakDefault
 

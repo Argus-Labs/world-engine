@@ -27,14 +27,14 @@ namespace WorldEngine.World.Tests
         private const string FileName = "fullstack-rampage.golden";
 
         /// <summary>
-        /// The recording, in the directory of the tests' sources: the file CARDINAL_FULLSTACK_CORPUS
+        /// The recording, in the directory of the tests' sources: the file WORLD_FULLSTACK_CORPUS
         /// names, or the checked-in one of the repository the tests were built in.
         /// </summary>
         private static string CorpusPath
         {
             get
             {
-                string? named = Environment.GetEnvironmentVariable("CARDINAL_FULLSTACK_CORPUS");
+                string? named = Environment.GetEnvironmentVariable("WORLD_FULLSTACK_CORPUS");
                 if (!string.IsNullOrEmpty(named))
                 {
                     return named;
@@ -51,7 +51,7 @@ namespace WorldEngine.World.Tests
                 }
 
                 throw new FileNotFoundException(
-                    "no " + FileName + " above " + TestContext.CurrentContext.TestDirectory + "; set CARDINAL_FULLSTACK_CORPUS");
+                    "no " + FileName + " above " + TestContext.CurrentContext.TestDirectory + "; set WORLD_FULLSTACK_CORPUS");
             }
         }
 

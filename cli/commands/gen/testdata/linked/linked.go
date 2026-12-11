@@ -1,7 +1,7 @@
 // Package linked is a small game whose manifest includes two of the framework's own modules
 // beside its own: transport's, for the session signals, and isc's, for the record of what the
 // shard has taken from other shards. `world gen ./cli/commands/gen/testdata/linked` wrote its
-// cardinal.lock, which covers the types of all three; the tests of package gen boot the game on
+// world.lock, which covers the types of all three; the tests of package gen boot the game on
 // that lock and check that the lock is current.
 package linked
 

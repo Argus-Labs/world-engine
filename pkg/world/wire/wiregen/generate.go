@@ -1,5 +1,5 @@
 // Package wiregen is the generator behind `world gen`. From the Go packages that declare a
-// shard's modules it derives the wire schema, brings cardinal.lock up to date with it, and writes
+// shard's modules it derives the wire schema, brings world.lock up to date with it, and writes
 // the Go codecs for the types the lock pins and a .proto file for the ones clients receive.
 package wiregen
 
@@ -17,7 +17,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
-// ErrBreaking reports Go types that differ from cardinal.lock in a way that breaks the wire, when
+// ErrBreaking reports Go types that differ from world.lock in a way that breaks the wire, when
 // the caller did not say that is intended.
 var ErrBreaking = errors.New("wiregen: the change breaks the wire protocol")
 
@@ -29,7 +29,7 @@ type Options struct {
 	// None is the package in Dir. A shard built from several packages names them all: one lock
 	// pins the whole shard.
 	Patterns []string
-	// LockPath is the path of cardinal.lock. Empty puts it in the directory of the first of the
+	// LockPath is the path of world.lock. Empty puts it in the directory of the first of the
 	// packages, in import-path order, that registers a type. A package in the lock's directory
 	// embeds it.
 	LockPath string

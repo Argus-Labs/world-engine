@@ -53,21 +53,21 @@ tasks:
       go clean -cache -testcache
   # Cardinal. The framework packages must give the same bits on every
   # architecture; games opt in with `world vet --enforce`. The gate also runs inside `test` and
-  # `test-ci`; these tasks exist so .github/workflows/cardinal-determinism.yaml can run it per
+  # `test-ci`; these tasks exist so .github/workflows/world-determinism.yaml can run it per
   # architecture and name each step.
-  cardinal-determinism-gate:
+  world-determinism-gate:
     options:
       runInCI: true
     description: 'Assert the Cardinal framework packages compile to no fused multiply-add and break no source rule'
     command: "go test ./pkg/world/vet/ -run '^TestFramework' -count 1 -v"
-  cardinal-determinism-golden:
+  world-determinism-golden:
     options:
       runInCI: true
     description: 'Run the Cardinal golden tests: state digest, wire bytes, fixed point, deterministic math, physics traces'
     script: |
       go test -count 1 -run Golden ./pkg/world/ ./pkg/world/wire/
       go test -count 1 ./pkg/world/fixed/... ./pkg/world/detmath/... ./pkg/world/physics2d/...
-  cardinal-determinism-golden-v3:
+  world-determinism-golden-v3:
     options:
       runInCI: true
     description: 'Run the Cardinal golden tests compiled for GOAMD64=v3, where amd64 can fuse a multiply-add'
@@ -76,12 +76,12 @@ tasks:
     script: |
       go test -count 1 -run Golden ./pkg/world/ ./pkg/world/wire/
       go test -count 1 ./pkg/world/fixed/... ./pkg/world/detmath/... ./pkg/world/physics2d/...
-  cardinal-allocs:
+  world-allocs:
     options:
       runInCI: true
     description: 'Assert the Cardinal hot paths allocate nothing, in a plain build: race and coverage builds skip some of these tests'
     command: "go test -count 1 -run Allocat ./pkg/world/... ./pkg/examples/..."
-  cardinal-fuzz:
+  world-fuzz:
     options:
       runInCI: true
     description: 'Fuzz the Cardinal shard against its reference model for ten minutes'

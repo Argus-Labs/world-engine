@@ -29,7 +29,7 @@ type TopThreat struct {
 
 // NewThreat starts every boss ignoring the test accounts for the first 1000 ticks.
 func NewThreat() Threat {
-	//cardinal:allow maprange MapFrom sorts by key, so the order the Go map yields changes nothing
+	//world:allow maprange MapFrom sorts by key, so the order the Go map yields changes nothing
 	return Threat{Bans: immutable.MapFrom(maps.All(map[string]uint64{"tester-1": 1000, "tester-2": 1000}))} // MapFrom
 }
 

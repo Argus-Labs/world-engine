@@ -14,9 +14,9 @@ import (
 )
 
 var (
-	// ErrLockMismatch reports a shard whose types are not the ones its cardinal.lock pins. Bind
+	// ErrLockMismatch reports a shard whose types are not the ones its world.lock pins. Bind
 	// returns it, wrapped in a *MismatchError that lists the differences.
-	ErrLockMismatch = errors.New("wire: the shard's types do not match cardinal.lock")
+	ErrLockMismatch = errors.New("wire: the shard's types do not match world.lock")
 	// ErrStaleCodec reports a generated codec that was generated from another lock.
 	ErrStaleCodec = errors.New("wire: a generated codec is out of date")
 )
@@ -72,7 +72,7 @@ type Catalog struct {
 
 // Bind is the boot check. It derives the schema of the types a shard registered and compares it
 // with the lock: if they differ in any way it returns a *MismatchError and the host must not
-// start, so a binary whose cardinal.lock is stale cannot deploy.
+// start, so a binary whose world.lock is stale cannot deploy.
 //
 // On success it returns the shard's Catalog. Each type is coded by its generated codec when one
 // is passed in, and by a codec built from reflection otherwise. A generated codec that was
@@ -82,7 +82,7 @@ func Bind(entries []world.SchemaEntry, lock *Lock, generated ...Generated) (*Cat
 }
 
 // BindText is Bind for a lock still in its text form, as a host has it when it embeds
-// cardinal.lock in the binary.
+// world.lock in the binary.
 func BindText(entries []world.SchemaEntry, lockText string, generated ...Generated) (*Catalog, error) {
 	lock, err := ParseLock(lockText)
 	if err != nil {
@@ -165,7 +165,7 @@ func bindCodec(cc *coderCompiler, lock *Lock, decl Decl, generated map[reflect.T
 	}
 
 	if want, _ := lock.Fingerprint(decl.Name); g.fingerprint != want {
-		return nil, fmt.Errorf("%w: the codec of %s was generated from another cardinal.lock; run `world gen`",
+		return nil, fmt.Errorf("%w: the codec of %s was generated from another world.lock; run `world gen`",
 			ErrStaleCodec, decl.Name)
 	}
 

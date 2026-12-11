@@ -71,13 +71,13 @@ func (durableOption) option() {}
 //
 // The core records the mark and does nothing with it: a tick runs a durable command like any
 // other, and nothing about the mark is state. It is in no digest, no snapshot and no
-// cardinal.lock, and a journal written with it is replayed by a build without it, and the other
+// world.lock, and a journal written with it is replayed by a build without it, and the other
 // way round. The mark is for the host that serves the shard's sessions, and what it promises is
 // the host's to keep. Package host keeps it like this.
 //
 // What it promises: the reply to a durable command reaches its client only once the tick that
 // answered it is in the journal as safely as the journal is set up to keep it. With a journal
-// that syncs every batch (CARDINAL_JOURNAL_SYNC=batch, the default) that is on disk; with one
+// that syncs every batch (WORLD_JOURNAL_SYNC=batch, the default) that is on disk; with one
 // that leaves the sync to the operating system (none) it is written, which a kill of the process
 // cannot take back and a loss of power can; a shard with no journal answers at once. So a client
 // that holds a reply to a durable command, whatever the reply says (accepted, rejected by the

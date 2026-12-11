@@ -11,8 +11,8 @@ type Config struct {
 }
 
 // Auth configures how the shards `world start` runs authenticate players. Deployed shards
-// don't read world.toml; their deployment sets CARDINAL_AUTH_MODE and
-// CARDINAL_ARGUS_AUTH_URL instead.
+// don't read world.toml; their deployment sets WORLD_AUTH_MODE and
+// WORLD_ARGUS_AUTH_URL instead.
 type Auth struct {
 	// Mode is AuthModeArgus (validate Argus Auth game tokens) or AuthModeDev (trust the
 	// dev header). validate sets it to AuthModeDev when world.toml leaves it out.

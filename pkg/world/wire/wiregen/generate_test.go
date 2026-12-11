@@ -74,7 +74,7 @@ func TestCheckedInOutputsAreCurrent(t *testing.T) {
 
 			result, err := wiregen.Generate(wiregen.Options{Patterns: tc.patterns})
 			require.NoError(t, err)
-			assert.Empty(t, result.Findings, "the Go types and cardinal.lock differ: run `world gen`")
+			assert.Empty(t, result.Findings, "the Go types and world.lock differ: run `world gen`")
 			assert.Empty(t, result.Stale(), "generated files are out of date: run `world gen`")
 			assert.Len(t, result.Files, tc.files)
 
@@ -222,7 +222,7 @@ func TestGenerateDetectsDrift(t *testing.T) {
 
 	e := newEvolving(t)
 
-	assert.ElementsMatch(t, []string{"cardinal.lock", "evolve.proto", "wire.gen.go"}, e.stale())
+	assert.ElementsMatch(t, []string{"world.lock", "evolve.proto", "wire.gen.go"}, e.stale())
 	e.write(wiregen.Options{})
 
 	// A generated file edited by hand.
@@ -237,19 +237,19 @@ func TestGenerateDetectsDrift(t *testing.T) {
 
 	// The lock edited by hand. Its numbers are the truth, so everything generated from it is
 	// now out of date; the lock itself is too, because its fields are no longer in number order.
-	e.edit("cardinal.lock", "HP sint64 = 1", "HP sint64 = 7")
-	assert.ElementsMatch(t, []string{"cardinal.lock", "evolve.proto", "wire.gen.go"}, e.stale())
-	e.edit("cardinal.lock", "HP sint64 = 7", "HP sint64 = 1")
+	e.edit("world.lock", "HP sint64 = 1", "HP sint64 = 7")
+	assert.ElementsMatch(t, []string{"world.lock", "evolve.proto", "wire.gen.go"}, e.stale())
+	e.edit("world.lock", "HP sint64 = 7", "HP sint64 = 1")
 	e.current()
 
 	// The lock edited into something that is not its canonical text.
-	e.edit("cardinal.lock", "epoch 1\n", "epoch 1\n\n# reviewed\n")
-	assert.Equal(t, []string{"cardinal.lock"}, e.stale())
+	e.edit("world.lock", "epoch 1\n", "epoch 1\n\n# reviewed\n")
+	assert.Equal(t, []string{"world.lock"}, e.stale())
 	e.write(wiregen.Options{})
 
 	// A Go type edited.
 	e.edit("evolve.go", "\tHP    int\n", "\tHP    int\n\tRegen int\n")
-	assert.ElementsMatch(t, []string{"cardinal.lock", "evolve.proto", "wire.gen.go"}, e.stale())
+	assert.ElementsMatch(t, []string{"world.lock", "evolve.proto", "wire.gen.go"}, e.stale())
 }
 
 // TestGenerateFollowsTheSchema walks a schema through the changes the lock classifies and checks
@@ -261,8 +261,8 @@ func TestGenerateFollowsTheSchema(t *testing.T) {
 
 	first := e.write(wiregen.Options{})
 	require.Equal(t, uint32(1), first.Lock.Epoch)
-	assert.Contains(t, e.read("cardinal.lock"), "  HP sint64 = 1\n  Max sint64 = 2\n  Armor float = 3\n")
-	assert.Contains(t, e.read("wire.gen.go"), "//go:embed cardinal.lock")
+	assert.Contains(t, e.read("world.lock"), "  HP sint64 = 1\n  Max sint64 = 2\n  Armor float = 3\n")
+	assert.Contains(t, e.read("wire.gen.go"), "//go:embed world.lock")
 	assert.Contains(t, e.read("evolve.proto"), "package evolve;")
 
 	// A field added in front of the others: compatible, and the old numbers stay.
@@ -274,7 +274,7 @@ func TestGenerateFollowsTheSchema(t *testing.T) {
 	assert.Equal(t, uint32(1), added.Lock.Epoch)
 	assert.Contains(
 		t,
-		e.read("cardinal.lock"),
+		e.read("world.lock"),
 		"  HP sint64 = 1\n  Max sint64 = 2\n  Armor float = 3\n  Shield sint64 = 4\n",
 	)
 
@@ -297,7 +297,7 @@ func TestGenerateFollowsTheSchema(t *testing.T) {
 	renamed := e.write(wiregen.Options{Renames: []wire.Rename{{From: "evolve.Health.HP", To: "Current"}}})
 	assert.False(t, wire.Breaking(renamed.Findings))
 	assert.Equal(t, uint32(1), renamed.Lock.Epoch)
-	assert.Contains(t, e.read("cardinal.lock"), "  Current sint64 = 1\n")
+	assert.Contains(t, e.read("world.lock"), "  Current sint64 = 1\n")
 	assert.Contains(t, e.read("wire.gen.go"), "wire.AppendSint(b, 1, v.Current)")
 
 	// A type renamed, with a note: it keeps its ID.
@@ -324,7 +324,7 @@ func TestGenerateFollowsTheSchema(t *testing.T) {
 	broken := e.write(wiregen.Options{AllowBreaking: true})
 	assert.Equal(t, uint32(2), broken.Lock.Epoch)
 
-	lock := e.read("cardinal.lock")
+	lock := e.read("world.lock")
 	assert.Contains(t, lock, "epoch 2\n")
 	assert.Contains(t, lock, "  reserved 3 Armor\n")
 	assert.Contains(t, lock, "  Armor double = 5\n")

@@ -40,7 +40,7 @@
 //
 // A comment allows one or more rules where a finding is known to be harmless, and must say why:
 //
-//	//cardinal:allow <rule>[,<rule>...] <reason>
+//	//world:allow <rule>[,<rule>...] <reason>
 //
 // It covers different amounts of code depending on where it stands:
 //

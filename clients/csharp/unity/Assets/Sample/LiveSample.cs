@@ -30,7 +30,7 @@ namespace WorldEngine.World.UnitySample
     /// the sample does unless told otherwise. It has been run on Linux x64 without TLS only.</item>
     /// <item><c>Subscribe</c> and <c>Send</c> as gRPC-Web over HTTP/1.1, a server stream and unary
     /// calls, which Unity's own handler does carry: for a game that will not ship a native
-    /// library, or a platform that has none. <c>-cardinalStream subscribe</c> asks for it.</item>
+    /// library, or a platform that has none. <c>-worldStream subscribe</c> asks for it.</item>
     /// </list>
     /// Nothing but the channel and the transport's mode differs between the two.
     /// </remarks>

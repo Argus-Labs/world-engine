@@ -21,51 +21,52 @@ import (
 const scopeName = "github.com/argus-labs/world-engine/pkg/world/host"
 
 // Metric names. Keep them stable: dashboards and alerts key on them. The first three are the
-// names the first Cardinal used.
+// first Cardinal's cardinal.tick.duration, cardinal.tick.overruns and cardinal.tick.commands,
+// renamed with the world prefix.
 const (
-	MetricTickDuration     = "cardinal.tick.duration"
-	MetricTickOverruns     = "cardinal.tick.overruns"
-	MetricTickCommands     = "cardinal.tick.commands"
-	MetricTickPhase        = "cardinal.tick.phase.duration"
-	MetricTickBehind       = "cardinal.tick.behind"
-	MetricTickSlipped      = "cardinal.tick.slipped"
-	MetricTickAborts       = "cardinal.tick.aborts"
-	MetricSystemDuration   = "cardinal.system.duration"
-	MetricCommitDuration   = "cardinal.commit.duration"
-	MetricSessionFrameSize = "cardinal.session.frame.size"
-	MetricTickFrameSize    = "cardinal.tick.frame.size"
-	MetricRepliesHeld      = "cardinal.replies.held.duration"
-	MetricRepliesHeldCount = "cardinal.replies.held"
-	MetricRepliesReleased  = "cardinal.replies.released"
-	MetricSessions         = "cardinal.sessions"
-	MetricSessionsDropped  = "cardinal.sessions.dropped"
-	MetricSessionGoodbyes  = "cardinal.sessions.goodbyes"
-	MetricInputsAdmitted   = "cardinal.inputs.admitted"
-	MetricInputsRejected   = "cardinal.inputs.rejected"
-	MetricJournalLagTicks  = "cardinal.journal.lag.ticks"
-	MetricJournalLagBytes  = "cardinal.journal.lag.bytes"
-	MetricSnapshotDuration = "cardinal.snapshot.duration"
-	MetricSnapshotSize     = "cardinal.snapshot.size"
-	MetricShardHalts       = "cardinal.shard.halts"
+	MetricTickDuration     = "world.tick.duration"
+	MetricTickOverruns     = "world.tick.overruns"
+	MetricTickCommands     = "world.tick.commands"
+	MetricTickPhase        = "world.tick.phase.duration"
+	MetricTickBehind       = "world.tick.behind"
+	MetricTickSlipped      = "world.tick.slipped"
+	MetricTickAborts       = "world.tick.aborts"
+	MetricSystemDuration   = "world.system.duration"
+	MetricCommitDuration   = "world.commit.duration"
+	MetricSessionFrameSize = "world.session.frame.size"
+	MetricTickFrameSize    = "world.tick.frame.size"
+	MetricRepliesHeld      = "world.replies.held.duration"
+	MetricRepliesHeldCount = "world.replies.held"
+	MetricRepliesReleased  = "world.replies.released"
+	MetricSessions         = "world.sessions"
+	MetricSessionsDropped  = "world.sessions.dropped"
+	MetricSessionGoodbyes  = "world.sessions.goodbyes"
+	MetricInputsAdmitted   = "world.inputs.admitted"
+	MetricInputsRejected   = "world.inputs.rejected"
+	MetricJournalLagTicks  = "world.journal.lag.ticks"
+	MetricJournalLagBytes  = "world.journal.lag.bytes"
+	MetricSnapshotDuration = "world.snapshot.duration"
+	MetricSnapshotSize     = "world.snapshot.size"
+	MetricShardHalts       = "world.shard.halts"
 )
 
 // Span names and attribute keys. The tick span and its per-system children keep the shape the
 // first Cardinal had.
 const (
-	spanTick     = "cardinal.tick"
-	spanCommit   = "cardinal.commit"
-	spanDispatch = "cardinal.events.dispatch"
+	spanTick     = "world.tick"
+	spanCommit   = "world.commit"
+	spanDispatch = "world.events.dispatch"
 
-	attrTickHeight   = attribute.Key("cardinal.tick.height")
-	attrTickInputs   = attribute.Key("cardinal.tick.commands")
-	attrTickPhase    = attribute.Key("cardinal.tick.phase")
-	attrSystemName   = attribute.Key("cardinal.system.name")
-	attrSystemHook   = attribute.Key("cardinal.system.hook")
-	attrInputSource  = attribute.Key("cardinal.input.source")
-	attrRejectReason = attribute.Key("cardinal.input.reason")
-	attrDropReason   = attribute.Key("cardinal.session.reason")
-	attrGoodbye      = attribute.Key("cardinal.goodbye.outcome")
-	attrHaltPhase    = attribute.Key("cardinal.halt.phase")
+	attrTickHeight   = attribute.Key("world.tick.height")
+	attrTickInputs   = attribute.Key("world.tick.commands")
+	attrTickPhase    = attribute.Key("world.tick.phase")
+	attrSystemName   = attribute.Key("world.system.name")
+	attrSystemHook   = attribute.Key("world.system.hook")
+	attrInputSource  = attribute.Key("world.input.source")
+	attrRejectReason = attribute.Key("world.input.reason")
+	attrDropReason   = attribute.Key("world.session.reason")
+	attrGoodbye      = attribute.Key("world.goodbye.outcome")
+	attrHaltPhase    = attribute.Key("world.halt.phase")
 )
 
 // durationBuckets resolve a tick's parts, from a system of a few microseconds to a tick that

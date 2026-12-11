@@ -62,7 +62,7 @@ namespace WorldEngine.World.Tests.Live
         }
 
         /// <summary>
-        /// Builds the host program, once: CARDINAL_LIVEHOST names a binary built already, and
+        /// Builds the host program, once: WORLD_LIVEHOST names a binary built already, and
         /// otherwise the Go toolchain builds it from the repository the tests were built in.
         /// </summary>
         private static string Binary()
@@ -74,7 +74,7 @@ namespace WorldEngine.World.Tests.Live
                     return _binary;
                 }
 
-                string? named = Environment.GetEnvironmentVariable("CARDINAL_LIVEHOST");
+                string? named = Environment.GetEnvironmentVariable("WORLD_LIVEHOST");
                 if (!string.IsNullOrEmpty(named))
                 {
                     return _binary = named;
@@ -161,10 +161,10 @@ namespace WorldEngine.World.Tests.Live
 
         private void Listen()
         {
-            // CARDINAL_LIVEHOST_STDERR names a file the host's standard error is also kept in, for a
+            // WORLD_LIVEHOST_STDERR names a file the host's standard error is also kept in, for a
             // run that looks at what the host logged: with GODEBUG=http2debug=2 in the environment,
             // which the host inherits, that is every HTTP/2 frame it read and wrote.
-            string? kept = Environment.GetEnvironmentVariable("CARDINAL_LIVEHOST_STDERR");
+            string? kept = Environment.GetEnvironmentVariable("WORLD_LIVEHOST_STDERR");
 
             _process.ErrorDataReceived += (sender, e) =>
             {

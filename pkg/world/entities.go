@@ -504,7 +504,7 @@ func (es *entityStore) clear() {
 }
 
 func (es *entityStore) clearOwners() {
-	//cardinal:allow maprange every list is zeroed before it is pooled, so the pool's order carries no state
+	//world:allow maprange every list is zeroed before it is pooled, so the pool's order carries no state
 	for _, list := range es.owners {
 		*list = ownedList{}
 		es.ownerPool = append(es.ownerPool, list)

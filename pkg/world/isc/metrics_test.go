@@ -88,11 +88,11 @@ func TestBackpressure(t *testing.T) {
 	require.Greater(t, age, 9*time.Second)
 
 	seen := collect(t, reader)
-	require.InDelta(t, 2, seen["cardinal.isc.outbox.depth"], 0)
-	require.InDelta(t, age.Seconds(), seen["cardinal.isc.outbox.oldest_age"], 1e-9)
-	require.Positive(t, seen["cardinal.isc.outbox.publish_errors"])
-	require.Contains(t, seen, "cardinal.isc.inbox.dead_letters")
-	require.Contains(t, seen, "cardinal.isc.inbox.replies_not_ok")
+	require.InDelta(t, 2, seen["world.isc.outbox.depth"], 0)
+	require.InDelta(t, age.Seconds(), seen["world.isc.outbox.oldest_age"], 1e-9)
+	require.Positive(t, seen["world.isc.outbox.publish_errors"])
+	require.Contains(t, seen, "world.isc.inbox.dead_letters")
+	require.Contains(t, seen, "world.isc.inbox.replies_not_ok")
 
 	// The destination appears. Everything that waited goes, in order, and the gauges fall back.
 	west.start()
@@ -101,7 +101,7 @@ func TestBackpressure(t *testing.T) {
 	requireCorrespondence(t, east, west)
 
 	seen = collect(t, reader)
-	require.Zero(t, seen["cardinal.isc.outbox.depth"])
-	require.Zero(t, seen["cardinal.isc.outbox.oldest_age"])
-	require.InDelta(t, 2, seen["cardinal.isc.outbox.published"], 0)
+	require.Zero(t, seen["world.isc.outbox.depth"])
+	require.Zero(t, seen["world.isc.outbox.oldest_age"])
+	require.InDelta(t, 2, seen["world.isc.outbox.published"], 0)
 }

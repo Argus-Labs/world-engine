@@ -102,5 +102,5 @@ type CachedSystem struct {
 }
 
 func (s *CachedSystem) Run(world.Tick) {
-	s.buf = s.buf[:0] //cardinal:allow sysstate scratch buffer, emptied at the start of every tick
+	s.buf = s.buf[:0] //world:allow sysstate scratch buffer, emptied at the start of every tick
 }

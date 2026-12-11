@@ -30,13 +30,13 @@ import (
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
 )
 
-//go:embed cardinal.Dockerfile
-var cardinalDockerfile []byte
+//go:embed world.Dockerfile
+var worldDockerfile []byte
 
-// cardinalDockerfileName is the in-tar path under which the embedded Dockerfile
+// worldDockerfileName is the in-tar path under which the embedded Dockerfile
 // is injected into every Cardinal build context. The leading underscore avoids
 // collisions with anything a user might check in.
-const cardinalDockerfileName = "__cardinal.Dockerfile"
+const worldDockerfileName = "__cardinal.Dockerfile"
 
 // defaultBuildIgnores returns paths always excluded from the build context, regardless
 // of the project's .dockerignore. Keeps the context small when a consumer
@@ -53,14 +53,14 @@ func defaultBuildIgnores() []string {
 	}
 }
 
-// CardinalBuildImageNames returns the unique Cardinal image tags that would be
+// WorldBuildImageNames returns the unique Cardinal image tags that would be
 // built for services, preserving first-seen service order.
-func CardinalBuildImageNames(services []service.Service) []string {
+func WorldBuildImageNames(services []service.Service) []string {
 	names := make([]string, 0, len(services))
 
 	seen := make(map[string]struct{}, len(services))
 	for _, svc := range services {
-		if !IsCardinalService(svc) {
+		if !IsWorldService(svc) {
 			continue
 		}
 
@@ -93,7 +93,7 @@ func (sb *shardBuild) buildArgs() map[string]*string {
 	}
 
 	// Forward GO_IMAGE from the GoBuilderImage constant so source builds use the
-	// Go version the dependency pre-pull fetched, not cardinal.Dockerfile's older
+	// Go version the dependency pre-pull fetched, not world.Dockerfile's older
 	// ARG default — the constant is the single source of truth.
 	goImage := service.GoBuilderImage
 	out[service.GoImageBuildArg] = &goImage
@@ -109,7 +109,7 @@ func groupShardBuilds(services []service.Service) (map[string]*shardBuild, []str
 	var order []string
 
 	for _, s := range services {
-		if !IsCardinalService(s) {
+		if !IsWorldService(s) {
 			continue
 		}
 
@@ -142,7 +142,7 @@ func groupShardBuilds(services []service.Service) (map[string]*shardBuild, []str
 	return builds, order, nil
 }
 
-// BuildCardinalImages builds Docker images for all Cardinal shard services
+// BuildWorldImages builds Docker images for all Cardinal shard services
 // using the dockerd-embedded BuildKit. Non-Cardinal services in the slice are
 // silently skipped. The optional progress callback is called as each image
 // build progresses. Passing nil means "no progress needed". The callback is
@@ -153,7 +153,7 @@ func groupShardBuilds(services []service.Service) (map[string]*shardBuild, []str
 //   - State: StateBuilding while in progress, StateBuilt on completion
 //   - Err:   non-nil when the individual image build fails (the function's
 //     return value is the authoritative error; Err is for per-item UI updates)
-func (c *Client) BuildCardinalImages(
+func (c *Client) BuildWorldImages(
 	ctx context.Context,
 	services []service.Service,
 	progress func(Progress),
@@ -190,8 +190,8 @@ func (c *Client) BuildCardinalImages(
 		ctx,
 		c.cfg.RootDir,
 		ignorePatterns,
-		cardinalDockerfile,
-		cardinalDockerfileName,
+		worldDockerfile,
+		worldDockerfileName,
 	)
 	if err != nil {
 		err = eris.Wrap(err, "failed to build context tarball")
@@ -211,7 +211,7 @@ func (c *Client) BuildCardinalImages(
 		g.Go(func() error {
 			notify(progress, Progress{Name: build.image, State: StateBuilding})
 
-			err := c.buildSingleCardinalWithDocker(gctx, build, platform, buildContext)
+			err := c.buildSingleWorldWithDocker(gctx, build, platform, buildContext)
 			if err != nil {
 				notify(progress, Progress{Name: build.image, State: StateBuilding, Err: itemErr(gctx, err)})
 				return err
@@ -226,7 +226,7 @@ func (c *Client) BuildCardinalImages(
 	return g.Wait()
 }
 
-func (c *Client) buildSingleCardinalWithDocker(
+func (c *Client) buildSingleWorldWithDocker(
 	ctx context.Context,
 	sb *shardBuild,
 	platform ocispec.Platform,
@@ -246,7 +246,7 @@ func (c *Client) buildSingleCardinalWithDocker(
 
 	opts := client.ImageBuildOptions{
 		Tags:        []string{sb.image},
-		Dockerfile:  cardinalDockerfileName,
+		Dockerfile:  worldDockerfileName,
 		Target:      target,
 		Platforms:   []ocispec.Platform{platform},
 		Remove:      true,
@@ -254,12 +254,12 @@ func (c *Client) buildSingleCardinalWithDocker(
 		Version:     build.BuilderBuildKit,
 		BuildArgs:   sb.buildArgs(),
 		Labels: map[string]string{
-			service.CardinalImageLabel: service.CardinalImageValue,
+			service.WorldImageLabel: service.WorldImageValue,
 			// Scopes `purge --image` to this world; without it the prune filter matches
 			// every project's images on the machine.
-			service.ProjectLabel:             c.cfg.WorldToml.Project,
-			service.CardinalServiceNameLabel: sb.serviceName,
-			service.CardinalImageNameLabel:   sb.image,
+			service.ProjectLabel:          c.cfg.WorldToml.Project,
+			service.WorldServiceNameLabel: sb.serviceName,
+			service.WorldImageNameLabel:   sb.image,
 		},
 	}
 
@@ -506,9 +506,9 @@ func closeAndLog(ctx context.Context, logger *slog.Logger, label string, c io.Cl
 	}
 }
 
-// IsCardinalService reports whether the service's image is built from project source.
+// IsWorldService reports whether the service's image is built from project source.
 // Shards always are; so are path-kind [[services]]. Keying off the build rather than the
 // role is what keeps a service's image building — a role check silently skipped them.
-func IsCardinalService(s service.Service) bool {
+func IsWorldService(s service.Service) bool {
 	return s.BuildTarget != ""
 }

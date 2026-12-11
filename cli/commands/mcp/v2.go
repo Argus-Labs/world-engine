@@ -85,7 +85,7 @@ func (w *worlds) dialV2(ctx context.Context, args debugTargetArgs, protocol stri
 	if err != nil {
 		if want == debug.ProtocolV2 {
 			return nil, eris.Wrapf(err, "shard %q at %s did not answer as a shard on the new runtime "+
-				"(it serves its debug service only with CARDINAL_DEBUG=true)", shardID, target.shardURL)
+				"(it serves its debug service only with WORLD_DEBUG=true)", shardID, target.shardURL)
 		}
 
 		return nil, nil //nolint:nilnil // not a v2 shard, or not reachable: the v1 path says which

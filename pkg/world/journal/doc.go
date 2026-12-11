@@ -100,7 +100,7 @@
 // # Snapshots
 //
 // A snapshot is the state as [wire.AppendState] encodes it, inside an envelope with the tick, the
-// digest, the hashes above, a checksum, and the text of the cardinal.lock the state was encoded
+// digest, the hashes above, a checksum, and the text of the world.lock the state was encoded
 // under. The lock travels with the snapshot so that a later build whose schema has grown can load
 // it with nothing but its own lock: Recover hands the stored lock to [wire.DecodeStateFrom], a
 // field added since is zero and a table added since is empty. A snapshot of the same schema is

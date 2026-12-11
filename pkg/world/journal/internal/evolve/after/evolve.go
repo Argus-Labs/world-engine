@@ -1,6 +1,6 @@
 // Package evolve is the shard of the sibling package as a later build of the game has it: Score
 // has gained a field, Award has gained a field, and there is a new table, Badge. Every change is
-// one a cardinal.lock can be updated across.
+// one a world.lock can be updated across.
 package evolve
 
 import "github.com/argus-labs/world-engine/pkg/world"

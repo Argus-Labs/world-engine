@@ -1,6 +1,6 @@
 // A directive above the package clause covers the whole file.
 //
-//cardinal:allow nondet,maprange this file wires the shard to the host; nothing in it runs inside a tick
+//world:allow nondet,maprange this file wires the shard to the host; nothing in it runs inside a tick
 
 package nondet
 
@@ -14,5 +14,5 @@ func hostMain() string {
 
 	go func() { _ = started }()
 
-	return os.Getenv("CARDINAL_SHARD")
+	return os.Getenv("WORLD_SHARD")
 }

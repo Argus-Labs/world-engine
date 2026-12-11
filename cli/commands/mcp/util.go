@@ -336,7 +336,7 @@ func buildWorldImages(
 				return eris.Wrap(err, "failed to pull images")
 			}
 
-			if err := dockerClient.BuildCardinalImages(ctx, buildServices, nil); err != nil {
+			if err := dockerClient.BuildWorldImages(ctx, buildServices, nil); err != nil {
 				return eris.Wrap(err, "failed to build Cardinal images")
 			}
 

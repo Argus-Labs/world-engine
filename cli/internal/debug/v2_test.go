@@ -274,7 +274,7 @@ func TestDialOfWhatServesNeitherService(t *testing.T) {
 
 	_, err := debug.Pause(t.Context(), debug.Dial(server.URL, debug.ProtocolAuto), "game")
 	require.ErrorContains(t, err, "serves no debug service")
-	require.ErrorContains(t, err, "CARDINAL_DEBUG=true")
+	require.ErrorContains(t, err, "WORLD_DEBUG=true")
 
 	// An address that does not answer is reported as the first Cardinal's client reports it.
 	server.Close()

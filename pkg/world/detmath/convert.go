@@ -23,7 +23,7 @@ func ToInt64(x float64) int64 {
 		return math.MinInt64
 	}
 
-	return int64(x) //cardinal:allow floatconv x is inside the int64 range here
+	return int64(x) //world:allow floatconv x is inside the int64 range here
 }
 
 // ToInt32 converts x to an int32, truncating toward zero. Values beyond the range saturate to
@@ -39,7 +39,7 @@ func ToInt32(x float64) int32 {
 	}
 
 	// Everything left truncates to a value inside the range, -2147483648.5 included.
-	return int32(x) //cardinal:allow floatconv x truncates to a value inside the int32 range here
+	return int32(x) //world:allow floatconv x truncates to a value inside the int32 range here
 }
 
 // ToUint64 converts x to a uint64, truncating toward zero. Negative values give 0, values at or
@@ -52,7 +52,7 @@ func ToUint64(x float64) uint64 {
 		return math.MaxUint64
 	}
 
-	return uint64(x) //cardinal:allow floatconv x truncates to a value inside the uint64 range here
+	return uint64(x) //world:allow floatconv x truncates to a value inside the uint64 range here
 }
 
 // ToUint32 converts x to a uint32, truncating toward zero. Negative values give 0, values at or
@@ -65,5 +65,5 @@ func ToUint32(x float64) uint32 {
 		return math.MaxUint32
 	}
 
-	return uint32(x) //cardinal:allow floatconv x truncates to a value inside the uint32 range here
+	return uint32(x) //world:allow floatconv x truncates to a value inside the uint32 range here
 }

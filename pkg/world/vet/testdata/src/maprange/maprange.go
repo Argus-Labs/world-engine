@@ -194,16 +194,16 @@ func generic[M ~map[K]V, K comparable, V any](m M) int {
 func allowed(m map[string]int) int {
 	total := 0
 
-	//cardinal:allow maprange a sum does not depend on the order of its terms
+	//world:allow maprange a sum does not depend on the order of its terms
 	for _, v := range m {
 		total += v
 	}
 
-	for k := range m { //cardinal:allow maprange deleting every entry leaves the same map in any order
+	for k := range m { //world:allow maprange deleting every entry leaves the same map in any order
 		delete(m, k)
 	}
 
-	//cardinal:allow maprange
+	//world:allow maprange
 	for _, v := range m { // want `range over a map visits keys in a different order on every run`
 		total += v
 	}

@@ -62,7 +62,7 @@ func TestPingHandler(t *testing.T) {
 	require.Len(t, result.Content, 1)
 	textContent, ok := result.Content[0].(mcp.TextContent)
 	require.True(t, ok)
-	assert.Equal(t, "cardinal-mcp is running", textContent.Text)
+	assert.Equal(t, "world-mcp is running", textContent.Text)
 }
 
 // -------------------------------------------------------------------------------------------------

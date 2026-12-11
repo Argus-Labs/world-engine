@@ -149,7 +149,7 @@ func TestTheShardsAreDeterministic(t *testing.T) {
 }
 
 // TestTheShardsAgreeOnTheMessagesTheyExchange compares the two shards' locks. Each shard numbers
-// the fields of a bridge type in its own cardinal.lock, and a message is decoded by the numbers of
+// the fields of a bridge type in its own world.lock, and a message is decoded by the numbers of
 // the shard that receives it, so the two must pin the same fields: a field added to a bridge type
 // needs `world gen` on both shards. What one shard posts the other must take as a command.
 func TestTheShardsAgreeOnTheMessagesTheyExchange(t *testing.T) {

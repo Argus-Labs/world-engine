@@ -565,7 +565,7 @@ func (s *Snapshot) knownTo(written *Lock) error {
 }
 
 // DecodeStateFrom reads a snapshot that an earlier version of the same shard wrote: written is
-// the cardinal.lock that version was built with, which the host keeps with the snapshot or takes
+// the world.lock that version was built with, which the host keeps with the snapshot or takes
 // from version control.
 //
 // Tables are found by type ID and fields by number, so a field added since then loads as zero, a

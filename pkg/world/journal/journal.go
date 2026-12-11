@@ -59,7 +59,7 @@ const (
 type Options struct {
 	// Catalog is the shard's bound wire catalog. Input bodies and snapshots are encoded with it.
 	Catalog *wire.Catalog
-	// Lock is the text of the cardinal.lock the catalog was bound to. It is stored inside every
+	// Lock is the text of the world.lock the catalog was bound to. It is stored inside every
 	// snapshot, so that a later build with a grown schema can still load it.
 	Lock string
 	// Shard is what the shard was built with. The journal records the tick rate and the genesis

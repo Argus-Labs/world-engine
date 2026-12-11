@@ -125,13 +125,13 @@ func machineState(p *int) uintptr {
 
 // The escape hatch.
 func allowed() int64 {
-	//cardinal:allow nondet profiling only; the value never reaches state
+	//world:allow nondet profiling only; the value never reaches state
 	start := time.Now()
 
-	return time.Since(start).Nanoseconds() //cardinal:allow nondet profiling only; the value never reaches state
+	return time.Since(start).Nanoseconds() //world:allow nondet profiling only; the value never reaches state
 }
 
-//cardinal:allow nondet host wiring, not simulation code
+//world:allow nondet host wiring, not simulation code
 func allowedFunction() string {
 	go func() {}()
 

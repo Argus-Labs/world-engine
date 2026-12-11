@@ -107,7 +107,7 @@ func TestGenerateFollowsVisibility(t *testing.T) {
 
 	first := e.write(wiregen.Options{})
 	require.Equal(t, uint32(1), first.Lock.Epoch)
-	assert.Contains(t, e.read("cardinal.lock"), "\npublic component evolve.Legacy = ")
+	assert.Contains(t, e.read("world.lock"), "\npublic component evolve.Legacy = ")
 	assert.Contains(t, e.read("evolve.proto"), "message Legacy {")
 
 	// Made private: clients stop receiving it, which is breaking and raises the epoch.
@@ -128,11 +128,11 @@ func TestGenerateFollowsVisibility(t *testing.T) {
 		stale = append(stale, filepath.Base(path))
 	}
 
-	assert.ElementsMatch(t, []string{"cardinal.lock", "evolve.proto"}, stale)
+	assert.ElementsMatch(t, []string{"world.lock", "evolve.proto"}, stale)
 
 	hidden := e.write(wiregen.Options{AllowBreaking: true})
 	assert.Equal(t, uint32(2), hidden.Lock.Epoch)
-	assert.Contains(t, e.read("cardinal.lock"), "\ncomponent evolve.Legacy = ")
+	assert.Contains(t, e.read("world.lock"), "\ncomponent evolve.Legacy = ")
 	assert.NotContains(t, e.read("evolve.proto"), "Legacy")
 	assert.Contains(t, e.read("evolve.proto"), leftOut)
 
@@ -156,11 +156,11 @@ func TestGenerateFollowsVisibility(t *testing.T) {
 		stale = append(stale, filepath.Base(path))
 	}
 
-	assert.ElementsMatch(t, []string{"cardinal.lock", "wire.gen.go"}, stale)
+	assert.ElementsMatch(t, []string{"world.lock", "wire.gen.go"}, stale)
 
 	retyped := e.write(wiregen.Options{AllowBreaking: true})
 	assert.Equal(t, uint32(2), retyped.Lock.Epoch)
-	assert.Contains(t, e.read("cardinal.lock"), "  reserved 1 Note\n  Note sint64 = 2\n")
+	assert.Contains(t, e.read("world.lock"), "  reserved 1 Note\n  Note sint64 = 2\n")
 	assert.NotContains(t, e.read("evolve.proto"), "Legacy")
 
 	// Made owner-only: clients gain a type, which is compatible. A constant of the package's own
@@ -172,7 +172,7 @@ func TestGenerateFollowsVisibility(t *testing.T) {
 	require.Len(t, shown.Findings, 1)
 	assert.Equal(t, "compatible: visibility changed: evolve.Legacy (private -> owner)", shown.Findings[0].String())
 	assert.Equal(t, uint32(2), shown.Lock.Epoch)
-	assert.Contains(t, e.read("cardinal.lock"), "\nowner component evolve.Legacy = ")
+	assert.Contains(t, e.read("world.lock"), "\nowner component evolve.Legacy = ")
 	assert.Contains(t, e.read("evolve.proto"), "message Legacy {")
 	assert.NotContains(t, e.read("evolve.proto"), leftOut)
 

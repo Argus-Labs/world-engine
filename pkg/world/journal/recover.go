@@ -46,7 +46,7 @@ type Recovery struct {
 	Fresh bool
 	// Snapshot is the tick of the snapshot the shard was loaded from.
 	Snapshot world.TickNum
-	// Migrated is set when that snapshot was written under an earlier cardinal.lock of the same
+	// Migrated is set when that snapshot was written under an earlier world.lock of the same
 	// shard: fields added since are zero and tables added since are empty.
 	Migrated bool
 	// Tick is the tick the shard is at.
@@ -328,7 +328,7 @@ func (p *replayer) step(g *group) (world.TickResult, bool, error) {
 //
 // Records another build wrote (a different schema hash or config hash) are replayed without the
 // digest check and counted in Recovery.Unverified, unless Options.Strict refuses them. A snapshot
-// written under an earlier cardinal.lock is loaded through wire.DecodeStateFrom.
+// written under an earlier world.lock is loaded through wire.DecodeStateFrom.
 func (j *Journal) Recover(shard *world.Shard) (Recovery, error) {
 	var rec Recovery
 

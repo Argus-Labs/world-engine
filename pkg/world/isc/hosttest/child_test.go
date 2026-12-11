@@ -166,7 +166,7 @@ func childFixture(g game, catalog *wire.Catalog) *fixture {
 		emit: (&emitter{out: os.NewFile(reportFD, "reports")}).emit,
 	}
 
-	opts.tickRate, _ = strconv.Atoi(os.Getenv("CARDINAL_TICK_RATE"))
+	opts.tickRate, _ = strconv.Atoi(os.Getenv("WORLD_TICK_RATE"))
 
 	if text := os.Getenv(envDuplicates); text != "" {
 		if opts.duplicates, err = time.ParseDuration(text); err != nil {

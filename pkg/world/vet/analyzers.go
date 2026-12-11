@@ -10,7 +10,7 @@ import (
 )
 
 // Rule names. Each analyzer is named after the rule it reports, and the same name goes in a
-// //cardinal:allow comment and in [Finding.Rule].
+// //world:allow comment and in [Finding.Rule].
 const (
 	// RuleFMA is a fused multiply-add instruction in compiled code, found by [ScanFMA].
 	RuleFMA = "fma"
@@ -25,11 +25,11 @@ const (
 	RuleNondet = "nondet"
 	// RuleSysState is a write to a non-handle field of a system from one of its methods.
 	RuleSysState = "sysstate"
-	// RuleDirective is a malformed //cardinal:allow comment.
+	// RuleDirective is a malformed //world:allow comment.
 	RuleDirective = "directive"
 )
 
-// suppressibleRules are the rules a //cardinal:allow comment may name. RuleFMA is not one of
+// suppressibleRules are the rules a //world:allow comment may name. RuleFMA is not one of
 // them: rounding a product costs nothing at run time, so there is never a reason to keep a fused
 // instruction.
 func suppressibleRules() []string {
@@ -37,7 +37,7 @@ func suppressibleRules() []string {
 }
 
 // Analyzers returns the source analyzers, one per rule, plus the one that checks the
-// //cardinal:allow comments themselves. Each call returns new values.
+// //world:allow comments themselves. Each call returns new values.
 func Analyzers() []*analysis.Analyzer {
 	return []*analysis.Analyzer{
 		newMathCallAnalyzer(),

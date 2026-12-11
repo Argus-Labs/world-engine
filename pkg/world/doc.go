@@ -46,7 +46,7 @@
 // # Durable commands
 //
 // A command declared with [Durable] runs like any other: the mark is in no state, digest, snapshot
-// or cardinal.lock, and the core does nothing with it. It tells the host that serves the shard's
+// or world.lock, and the core does nothing with it. It tells the host that serves the shard's
 // sessions to send the command's reply only once the tick that answered it is in the journal, so
 // that no client holds a reply to it that a crash can take back. The state and the events of that
 // tick are not held for it. The reply to any other command goes out with its tick's frame, and

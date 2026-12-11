@@ -226,8 +226,8 @@ func deployServices(
 				return eris.Wrap(err, "pull service build dependencies")
 			}
 
-			imageNames := docker.CardinalBuildImageNames(pathKind)
-			if err := dockerClient.BuildCardinalImages(
+			imageNames := docker.WorldBuildImageNames(pathKind)
+			if err := dockerClient.BuildWorldImages(
 				ctx,
 				pathKind,
 				phasebox.BuildProgress(sess, imageNames),

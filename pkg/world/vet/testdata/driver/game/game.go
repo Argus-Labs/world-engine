@@ -52,7 +52,7 @@ func Clean(s *State, dt float64) float64 {
 	s.Velocity = math.Max(math.Abs(s.Velocity), 1)
 
 	total := 0
-	//cardinal:allow maprange a sum does not depend on the order of its terms
+	//world:allow maprange a sum does not depend on the order of its terms
 	for _, score := range s.Scores {
 		total += score
 	}

@@ -43,7 +43,7 @@ func NewServer() *server.MCPServer {
 	// Create the MCP server that will be launched by an MCP-capable client
 	// (Claude, Cursor, etc.) as the "cardinal" tool server.
 	srv := server.NewMCPServer(
-		"cardinal-mcp",
+		"world-mcp",
 		"0.1.0",
 		server.WithToolCapabilities(true),
 	)

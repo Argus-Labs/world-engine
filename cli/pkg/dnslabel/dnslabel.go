@@ -1,6 +1,6 @@
 // Package dnslabel normalizes arbitrary strings into DNS-label-safe segments.
 // world.toml validation normalizes project and shard IDs to canonical form (spaces
-// dropped, anything else must already be a DNS label), so the names the cardinal-shard
+// dropped, anything else must already be a DNS label), so the names the world-shard
 // chart turns into Kubernetes objects and route paths are used as-is on both the
 // cluster and the local edge.
 package dnslabel

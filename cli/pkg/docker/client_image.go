@@ -131,7 +131,7 @@ func (c *Client) filterImages(ctx context.Context, images map[string]ocispec.Pla
 			c.logger.DebugContext(ctx, "force pulling latest image", "image", svc.Image)
 		}
 
-		if !IsCardinalService(svc) {
+		if !IsWorldService(svc) {
 			if hasPlatform(svc.Platform) {
 				images[svc.Image] = svc.Platform
 				c.logger.DebugContext(ctx, "added image to pull list", "image", svc.Image, "platform", svc.Platform)

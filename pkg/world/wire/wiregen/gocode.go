@@ -198,7 +198,7 @@ type pending struct {
 }
 
 // goFile returns the source of the generated file of one package: the codecs of the types its
-// modules register. embedLock is set for the package cardinal.lock is written next to, which
+// modules register. embedLock is set for the package world.lock is written next to, which
 // then carries the lock in the binary.
 func (s *Source) goFile(pkg *SourcePackage, lock *wire.Lock, embedLock bool) ([]byte, error) {
 	g := &gen{
@@ -918,7 +918,7 @@ func (g *gen) readElem(b *body, d *wire.TypeDesc, p place, r source) {
 
 	switch sh { //nolint:exhaustive // the scalar shapes are handled above
 	case shapeByteList:
-		b.printf("%s = %s.ListOf(%s.Bytes()...)\n", p.expr, g.importName(wire.CorePkgPath(), "cardinal"), r.name)
+		b.printf("%s = %s.ListOf(%s.Bytes()...)\n", p.expr, g.importName(wire.CorePkgPath(), "world"), r.name)
 	case shapeByteArray:
 		b.printf("%s.ReadByteArray(%s, %s[:])\n", g.wire, r.ptr, p.recv)
 	case shapeStruct:

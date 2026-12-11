@@ -42,7 +42,7 @@ func (s ResetSystem) Run(world.Tick) {
 // DebugModule returns the module a game includes to let the debug service's Reset end its run:
 // one host-injected signal, and the system that answers it by requesting a reset, as a system of
 // the game's own would. Without the module Reset answers that it is not implemented. The signal
-// is part of the game's wire schema and needs an entry in its cardinal.lock.
+// is part of the game's wire schema and needs an entry in its world.lock.
 func DebugModule() world.ModuleDef {
 	return world.Module(DebugModuleName,
 		world.Signal[ResetRequested](world.External),

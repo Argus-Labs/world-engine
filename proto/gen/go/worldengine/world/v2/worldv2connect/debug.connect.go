@@ -4,7 +4,7 @@
 
 // The World v2 debug service: stop a shard's tick loop at a tick boundary, step it, and read
 // its whole state. It is for development tools (the world CLI's debugger, MCP tools) and is
-// mounted only when the shard runs with CARDINAL_DEBUG=true. It is not authenticated.
+// mounted only when the shard runs with WORLD_DEBUG=true. It is not authenticated.
 //
 // It keeps the shape of worldengine.cardinal.v1.DebugService: the same RPC names, tick_height in
 // the same places, and the same error codes ("failed precondition" from Pause on a paused shard,

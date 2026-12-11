@@ -115,7 +115,7 @@ func setupBenchShard(
 
 // BenchmarkTableGet compares Read[T].Get across 200 entities against plain Go map and slice baselines.
 func BenchmarkTableGet(b *testing.B) {
-	b.Run("CardinalReadGet_200", func(b *testing.B) {
+	b.Run("WorldReadGet_200", func(b *testing.B) {
 		var sink int32
 
 		shard := setupBenchShard(b, func(hp world.Write[benchHealth], targets []world.Entity) {
@@ -200,7 +200,7 @@ func BenchmarkTableGet(b *testing.B) {
 // BenchmarkTableMut compares Write[T].Mut (including dirty tracking + undo log) across 200 entities
 // against plain Go map-of-pointers and slice baselines.
 func BenchmarkTableMut(b *testing.B) {
-	b.Run("CardinalWriteMut_200", func(b *testing.B) {
+	b.Run("WorldWriteMut_200", func(b *testing.B) {
 		shard := setupBenchShard(b, func(hp world.Write[benchHealth], targets []world.Entity) {
 			for _, e := range targets {
 				if p := hp.Mut(e); p != nil {
@@ -311,7 +311,7 @@ func BenchmarkTableMutFloats(b *testing.B) {
 
 // BenchmarkTableSet compares Write[T].Set (in-place update) across 200 entities against plain Go map and slice.
 func BenchmarkTableSet(b *testing.B) {
-	b.Run("CardinalWriteSet_200", func(b *testing.B) {
+	b.Run("WorldWriteSet_200", func(b *testing.B) {
 		shard := setupBenchShard(b, func(hp world.Write[benchHealth], targets []world.Entity) {
 			for _, e := range targets {
 				hp.Set(e, benchHealth{HP: 99, MaxHP: 100})
@@ -367,7 +367,7 @@ func BenchmarkTableSet(b *testing.B) {
 
 // BenchmarkTableAll compares Read[T].All() iteration across 200 entities against plain Go map and slice.
 func BenchmarkTableAll(b *testing.B) {
-	b.Run("CardinalAll_200", func(b *testing.B) {
+	b.Run("WorldAll_200", func(b *testing.B) {
 		var sink int32
 
 		shard := setupBenchShard(b, func(hp world.Write[benchHealth], _ []world.Entity) {

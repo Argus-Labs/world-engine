@@ -20,8 +20,8 @@ namespace WorldEngine.World.Tests.Live
     /// are made on, and must not notice.
     /// </summary>
     /// <remarks>
-    /// CARDINAL_REFUSED_ATTEMPTS says how many refused calls each carrier makes: a few by default,
-    /// so that the test runs with the others, and thousands for a stress run. CARDINAL_REFUSED_LOG
+    /// WORLD_REFUSED_ATTEMPTS says how many refused calls each carrier makes: a few by default,
+    /// so that the test runs with the others, and thousands for a stress run. WORLD_REFUSED_LOG
     /// names a file every call's outcome is appended to.
     /// </remarks>
     [TestFixture(Carrier.Http2Open)]
@@ -60,7 +60,7 @@ namespace WorldEngine.World.Tests.Live
 
         private static int Attempts()
         {
-            string? named = Environment.GetEnvironmentVariable("CARDINAL_REFUSED_ATTEMPTS");
+            string? named = Environment.GetEnvironmentVariable("WORLD_REFUSED_ATTEMPTS");
             return string.IsNullOrEmpty(named) ? DefaultAttempts : int.Parse(named, CultureInfo.InvariantCulture);
         }
 
@@ -68,7 +68,7 @@ namespace WorldEngine.World.Tests.Live
         public void EveryRefusedCallerSeesARefusal()
         {
             int attempts = Attempts();
-            string? log = Environment.GetEnvironmentVariable("CARDINAL_REFUSED_LOG");
+            string? log = Environment.GetEnvironmentVariable("WORLD_REFUSED_LOG");
 
             // Two callers the shard names, streaming throughout: alice on the channel half of the
             // refused calls share, and bob on a connection of his own.

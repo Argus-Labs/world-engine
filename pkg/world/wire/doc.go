@@ -1,11 +1,11 @@
 // Package wire is the wire layer of a Cardinal shard: the schema derived from a game's Go types,
-// the cardinal.lock that pins its type IDs and field numbers, the codecs that turn rows, events
+// the world.lock that pins its type IDs and field numbers, the codecs that turn rows, events
 // and commands into protobuf bytes, and the snapshot encoding of a whole shard state.
 //
 // # Schema and lock
 //
 // [Reflect] derives a [Schema] from the types a shard registered. The schema says what each type
-// looks like on the wire; it carries no numbers. Numbers live in cardinal.lock, a checked-in text
+// looks like on the wire; it carries no numbers. Numbers live in world.lock, a checked-in text
 // file that `world gen` writes: every registered type gets a type ID and every field a field
 // number, and neither is ever reused. [Check] classifies the difference between a schema and a
 // lock. Adding a type or a field is compatible; removing or retyping one is breaking and raises

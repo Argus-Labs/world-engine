@@ -86,28 +86,28 @@
 //
 // [FromEnv] reads these variables. All are optional.
 //
-//	CARDINAL_PROJECT             name of the project, for logs and telemetry
-//	CARDINAL_SHARD_ID            name of the shard, for logs and telemetry
-//	CARDINAL_TICK_RATE           ticks per second, a whole number (default 20)
-//	CARDINAL_GENESIS             simulated time of tick 0, RFC 3339 (default: the first start)
-//	CARDINAL_LISTEN              TCP address to serve on (default ":5000")
-//	CARDINAL_JOURNAL_DIR         journal directory (default "journal")
-//	CARDINAL_SNAPSHOT_RATE       ticks between snapshots (default 600)
-//	CARDINAL_SNAPSHOT_KEEP       snapshots to keep; negative keeps all (default 3)
-//	CARDINAL_JOURNAL_SYNC        "batch" syncs every batch of ticks, "none" leaves it to the
+//	WORLD_PROJECT             name of the project, for logs and telemetry
+//	WORLD_SHARD_ID            name of the shard, for logs and telemetry
+//	WORLD_TICK_RATE           ticks per second, a whole number (default 20)
+//	WORLD_GENESIS             simulated time of tick 0, RFC 3339 (default: the first start)
+//	WORLD_LISTEN              TCP address to serve on (default ":5000")
+//	WORLD_JOURNAL_DIR         journal directory (default "journal")
+//	WORLD_SNAPSHOT_RATE       ticks between snapshots (default 600)
+//	WORLD_SNAPSHOT_KEEP       snapshots to keep; negative keeps all (default 3)
+//	WORLD_JOURNAL_SYNC        "batch" syncs every batch of ticks, "none" leaves it to the
 //	                             operating system (default "batch")
-//	CARDINAL_DEBUG               "true" mounts the debug service, unauthenticated (default false)
-//	CARDINAL_AUTH_MODE           "DEV" trusts the X-Player-Id header, "ARGUS" verifies Argus ID
+//	WORLD_DEBUG               "true" mounts the debug service, unauthenticated (default false)
+//	WORLD_AUTH_MODE           "DEV" trusts the X-Player-Id header, "ARGUS" verifies Argus ID
 //	                             player tokens (default "DEV")
-//	CARDINAL_ARGUS_AUTH_URL      Argus Auth URL, for ARGUS
-//	CARDINAL_ARGUS_AUTH_GAME_ID  game the tokens are issued for, for ARGUS
-//	CARDINAL_COMMAND_RATE        commands per second an identity may send (default 120)
-//	CARDINAL_COMMAND_BURST       commands an identity may send at once (default 240)
-//	CARDINAL_LAG_LIMIT           how long a frame may wait for a client, a duration (default 5s)
-//	CARDINAL_QUEUE_BYTES         bytes of frames that may wait for a client (default 4194304)
-//	CARDINAL_HELD_BYTES          bytes of replies to durable commands that may wait for the
+//	WORLD_ARGUS_AUTH_URL      Argus Auth URL, for ARGUS
+//	WORLD_ARGUS_AUTH_GAME_ID  game the tokens are issued for, for ARGUS
+//	WORLD_COMMAND_RATE        commands per second an identity may send (default 120)
+//	WORLD_COMMAND_BURST       commands an identity may send at once (default 240)
+//	WORLD_LAG_LIMIT           how long a frame may wait for a client, a duration (default 5s)
+//	WORLD_QUEUE_BYTES         bytes of frames that may wait for a client (default 4194304)
+//	WORLD_HELD_BYTES          bytes of replies to durable commands that may wait for the
 //	                             journal (default 67108864)
-//	CARDINAL_SHUTDOWN_TIMEOUT    bound on each part of a clean shutdown, a duration (default 15s)
+//	WORLD_SHUTDOWN_TIMEOUT    bound on each part of a clean shutdown, a duration (default 15s)
 //
 // Telemetry is configured by the variables package telemetry reads (OTEL_EXPORTER_OTLP_ENDPOINT,
 // LOG_LEVEL and the rest).
@@ -134,7 +134,7 @@
 //
 // Beside the journal the host keeps a file, host.json, with what the journal does not record:
 //
-//   - the genesis, the simulated time of tick 0, which is CARDINAL_GENESIS or the time of the
+//   - the genesis, the simulated time of tick 0, which is WORLD_GENESIS or the time of the
 //     journal's first start, and is the journal's for life;
 //   - the history, a random number drawn when the journal is started from nothing, which names
 //     this journal to the shard's peers ([Link]): a journal wiped and started again is another
@@ -182,13 +182,13 @@
 // saw, and the client's state is replaced by the baseline of its next stream. A reply a client
 // holds to a durable command is of a command the journal says ran; a reply to another command
 // can be of a lost tick, a lost acknowledgement (see package transport, "Only durable replies
-// wait for the journal"). No command runs twice either way. With CARDINAL_JOURNAL_SYNC=none the
+// wait for the journal"). No command runs twice either way. With WORLD_JOURNAL_SYNC=none the
 // watermark is what is written, not what is synced: enough against a kill of the process, not
 // against a loss of power.
 //
 // Nothing in the loop waits for a client or for the disk: frames are queued for writers of their
 // own, and the journal writes behind the loop's back. A journal that falls behind makes the held
-// replies grow, up to CARDINAL_HELD_BYTES; then the sessions they are for are ended, as stalled,
+// replies grow, up to WORLD_HELD_BYTES; then the sessions they are for are ended, as stalled,
 // and come back to send their durable commands again and be answered from memory. The sessions
 // with no durable reply waiting are not touched. A loop that falls behind runs its ticks back to
 // back until it has caught up, up to [Options.MaxCatchUp] ticks; beyond that the schedule slips,
@@ -248,7 +248,7 @@
 // ticks, when one sync covered them, so there are at most as many as ticks.
 //
 // The reasons a session is dropped for are superseded, lagged, flooded and stalled: the last is a
-// session whose replies to durable commands waited for the journal until CARDINAL_HELD_BYTES was
+// session whose replies to durable commands waited for the journal until WORLD_HELD_BYTES was
 // reached.
 //
 // Each tick is a span, cardinal.tick, with a child span per system named after the system, one

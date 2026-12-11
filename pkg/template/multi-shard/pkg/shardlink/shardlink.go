@@ -1,4 +1,4 @@
-//cardinal:allow nondet this package wires a shard to its broker and is not part of the simulation
+//world:allow nondet this package wires a shard to its broker and is not part of the simulation
 
 // Package shardlink connects a shard of the project to the others: it gives the Cardinal host
 // the inter-shard link (isc) that publishes what the shard's systems post and feeds it what the
@@ -15,9 +15,9 @@
 //
 // # Environment
 //
-//	CARDINAL_PROJECT   the project the shard belongs to (default "local"); `world start` sets it
+//	WORLD_PROJECT   the project the shard belongs to (default "local"); `world start` sets it
 //	                   from world.toml
-//	CARDINAL_SHARD_ID  the shard's name in the project (default: the name its main passes)
+//	WORLD_SHARD_ID  the shard's name in the project (default: the name its main passes)
 //	NATS_URL           the project's NATS server (default nats://127.0.0.1:4222, where
 //	                   `world start` publishes it)
 //
@@ -49,16 +49,16 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
-// DefaultProject is the project of a shard that is run with no CARDINAL_PROJECT, by hand.
+// DefaultProject is the project of a shard that is run with no WORLD_PROJECT, by hand.
 const DefaultProject = "local"
 
 // reconnectWait is the pause between two attempts to reach the broker.
 const reconnectWait = time.Second
 
-// Project returns the project the shard belongs to: CARDINAL_PROJECT, or DefaultProject. The
+// Project returns the project the shard belongs to: WORLD_PROJECT, or DefaultProject. The
 // address of every shard starts with it, so a shard's main hands it to the game's configuration.
 func Project() string {
-	if project := os.Getenv("CARDINAL_PROJECT"); project != "" {
+	if project := os.Getenv("WORLD_PROJECT"); project != "" {
 		return project
 	}
 

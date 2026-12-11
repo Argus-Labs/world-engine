@@ -25,7 +25,7 @@ tasks:
     options:
       runInCI: true
   test:
-    description: 'Run the headless C# client tests: the golden corpus, the session rules, the allocation measurement, and the live tests against a real Go host. The Unity player tests are ignored unless CARDINAL_UNITY_PLAYER names a built player'
+    description: 'Run the headless C# client tests: the golden corpus, the session rules, the allocation measurement, and the live tests against a real Go host. The Unity player tests are ignored unless WORLD_UNITY_PLAYER names a built player'
     script: 'dotnet test WorldEngine.World.slnx --configuration Release --no-build --logger "console;verbosity=normal"'
     deps: ['build']
     options:
@@ -45,18 +45,18 @@ tasks:
   # with Linux IL2CPP support, which UNITY_EDITOR names, and opens no window. The editor fetches
   # the packages of unity/Packages/manifest.json itself: Unity's Linux toolchain from its registry
   # and YetAnotherHttpHandler from GitHub, at a pinned commit. The task writes the player
-  # to CARDINAL_UNITY_PLAYER (unity/Build/cardinal-sample when unset); CARDINAL_UNITY_DEVELOPMENT=true
+  # to WORLD_UNITY_PLAYER (unity/Build/cardinal-sample when unset); WORLD_UNITY_DEVELOPMENT=true
   # makes it a development build, the one whose profiler counters give exact allocation counts, and
-  # CARDINAL_UNITY_CODE_GENERATION=size asks IL2CPP for its smaller, shared generic code.
+  # WORLD_UNITY_CODE_GENERATION=size asks IL2CPP for its smaller, shared generic code.
   unity-sync:
     description: 'Copy the runtime, the gRPC transport, two generated sample shards and the NuGet libraries they need into the Unity sample'
     command: 'dotnet build unity/Sync --nologo'
   unity-build:
     description: 'Build the Unity sample as a Linux standalone IL2CPP player, in batch mode with no window'
-    script: '"${UNITY_EDITOR:?name the Unity 6000.6.7f1 editor binary}" -batchmode -nographics -quit -projectPath "$(pwd)/unity" -buildTarget StandaloneLinux64 -executeMethod WorldEngine.World.UnitySample.Editor.PlayerBuild.Build -playerOutput "${CARDINAL_UNITY_PLAYER:-$(pwd)/unity/Build/cardinal-sample}" -playerDevelopment "${CARDINAL_UNITY_DEVELOPMENT:-false}" -playerCodeGeneration "${CARDINAL_UNITY_CODE_GENERATION:-speed}" -logFile -'
+    script: '"${UNITY_EDITOR:?name the Unity 6000.6.7f1 editor binary}" -batchmode -nographics -quit -projectPath "$(pwd)/unity" -buildTarget StandaloneLinux64 -executeMethod WorldEngine.World.UnitySample.Editor.PlayerBuild.Build -playerOutput "${WORLD_UNITY_PLAYER:-$(pwd)/unity/Build/cardinal-sample}" -playerDevelopment "${WORLD_UNITY_DEVELOPMENT:-false}" -playerCodeGeneration "${WORLD_UNITY_CODE_GENERATION:-speed}" -logFile -'
     deps: ['unity-sync']
   test-unity:
-    description: 'Run the built player of the Unity sample, which CARDINAL_UNITY_PLAYER names, with no window: against a real shard host, and on the recorded frames of the corpus for what they allocate under IL2CPP'
+    description: 'Run the built player of the Unity sample, which WORLD_UNITY_PLAYER names, with no window: against a real shard host, and on the recorded frames of the corpus for what they allocate under IL2CPP'
     script: 'dotnet test WorldEngine.World.slnx --configuration Release --no-build --filter TestCategory=Unity --logger "console;verbosity=normal"'
     deps: ['build']
   golden:
@@ -72,7 +72,7 @@ tasks:
       runFromWorkspaceRoot: true
       runInCI: true
   gen:
-    description: 'Regenerate the sample shards with world gen: cardinal.lock, the .proto file, the Go codecs and the C# client code'
+    description: 'Regenerate the sample shards with world gen: world.lock, the .proto file, the Go codecs and the C# client code'
     script: |
       go run ./cli/cmd/world gen ./clients/golden/shatter/combat --csharp clients/csharp/samples/WorldEngine.World.Samples/ShatterMark &&
       go run ./cli/cmd/world gen ./clients/golden/shapes ./clients/golden/shapes/depot --csharp clients/csharp/samples/WorldEngine.World.Samples/Shapes &&

@@ -70,13 +70,13 @@ func (s *Mover) Run(world.Tick) {
 
 // Stamp is allowed to read the clock, and says why: `world vet` honours the comment.
 func Stamp() int64 {
-	//cardinal:allow nondet the fixture shows an allowed finding; the value never reaches state
+	//world:allow nondet the fixture shows an allowed finding; the value never reaches state
 	return time.Now().UnixNano()
 }
 
 // Sum is allowed to range over a map, in the doc comment's way, which covers the function.
 //
-//cardinal:allow maprange a sum does not depend on the order of its terms
+//world:allow maprange a sum does not depend on the order of its terms
 func Sum(scores map[string]int) int {
 	total := 0
 	for _, score := range scores {
@@ -90,6 +90,6 @@ func Sum(scores map[string]int) int {
 // reported.
 func Unexplained(scores map[string]int) int {
 	// directive: no reason given.
-	//cardinal:allow maprange
+	//world:allow maprange
 	return len(scores)
 }

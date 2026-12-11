@@ -160,10 +160,10 @@ func TestNeedsAutoProjectDB(t *testing.T) {
 	}
 }
 
-// TestBuildCardinalEnvSharesProjectDB locks that shards read the SAME DSN the
+// TestBuildWorldEnvSharesProjectDB locks that shards read the SAME DSN the
 // db = true service does (one database per project) — the coupling that lets the
 // meta service seed config the shards then load.
-func TestBuildCardinalEnvSharesProjectDB(t *testing.T) {
+func TestBuildWorldEnvSharesProjectDB(t *testing.T) {
 	t.Parallel()
 
 	cfg := &Config{
@@ -173,17 +173,17 @@ func TestBuildCardinalEnvSharesProjectDB(t *testing.T) {
 		},
 	}
 
-	env := buildCardinalEnv(cfg, worldtoml.Shard{ID: "gameplay", InstanceID: "gameplay"})
+	env := buildWorldEnv(cfg, worldtoml.Shard{ID: "gameplay", InstanceID: "gameplay"})
 	if !slices.Contains(env, "DB_DSN=postgres://postgres:postgres@rampage-db:5432/rampage?sslmode=disable") {
 		t.Fatalf("expected shard DB_DSN to point at the auto project db, got %#v", env)
 	}
 }
 
-func TestCardinalFromShardUsesLogicalIDForImageAndInstanceIDForContainer(t *testing.T) {
+func TestWorldFromShardUsesLogicalIDForImageAndInstanceIDForContainer(t *testing.T) {
 	t.Parallel()
 
 	cfg := &Config{WorldToml: worldtoml.Config{Project: "world"}}
-	svc := CardinalFromShard(cfg, worldtoml.Shard{
+	svc := WorldFromShard(cfg, worldtoml.Shard{
 		ID:         "game",
 		InstanceID: "game-2",
 		Path:       "shards/game/",
@@ -197,16 +197,16 @@ func TestCardinalFromShardUsesLogicalIDForImageAndInstanceIDForContainer(t *test
 		t.Fatalf("expected shared image %q, got %q", "world-game-shard", svc.Image)
 	}
 
-	if !slices.Contains(svc.Env, "CARDINAL_SHARD_ID=game-2") {
-		t.Fatalf("expected CARDINAL_SHARD_ID to use instance ID, got %#v", svc.Env)
+	if !slices.Contains(svc.Env, "WORLD_SHARD_ID=game-2") {
+		t.Fatalf("expected WORLD_SHARD_ID to use instance ID, got %#v", svc.Env)
 	}
 	// Every instance of a pool keeps a journal of its own, where the env says it is.
 	if !slices.Equal(svc.Binds, []string{"world-game-2-shard-journal:/journal"}) {
 		t.Fatalf("expected the instance's journal volume at /journal, got %#v", svc.Binds)
 	}
 
-	if !slices.Contains(svc.Env, "CARDINAL_JOURNAL_DIR=/journal") {
-		t.Fatalf("expected CARDINAL_JOURNAL_DIR to be the volume's mount point, got %#v", svc.Env)
+	if !slices.Contains(svc.Env, "WORLD_JOURNAL_DIR=/journal") {
+		t.Fatalf("expected WORLD_JOURNAL_DIR to be the volume's mount point, got %#v", svc.Env)
 	}
 	// Cardinal shards build from source through the shared applySourceBuild;
 	// lock the build fields so the byte-identity refactor stays honest.
@@ -245,10 +245,10 @@ func envMap(t *testing.T, env []string) map[string]string {
 	return out
 }
 
-// TestBuildCardinalEnvContract pins the env `world start` gives a shard. The
-// cardinal-shard chart must render the same keys; it lives in monorepo, so nothing
+// TestBuildWorldEnvContract pins the env `world start` gives a shard. The
+// world-shard chart must render the same keys; it lives in monorepo, so nothing
 // here can check that mechanically.
-func TestBuildCardinalEnvContract(t *testing.T) {
+func TestBuildWorldEnvContract(t *testing.T) {
 	t.Parallel()
 
 	cfg := &Config{
@@ -260,20 +260,25 @@ func TestBuildCardinalEnvContract(t *testing.T) {
 			Services:     []worldtoml.GameService{{ID: "meta", Path: "services/meta/cmd", DB: true}},
 		},
 	}
-	got := envMap(t, buildCardinalEnv(cfg, worldtoml.Shard{ID: "gameplay", InstanceID: "gameplay-2", TickRate: 20}))
+	got := envMap(t, buildWorldEnv(cfg, worldtoml.Shard{ID: "gameplay", InstanceID: "gameplay-2", TickRate: 20}))
 
 	want := map[string]string{
-		"CARDINAL_SHARD_ID":              "gameplay-2",
-		"CARDINAL_PROJECT":               "rampage",
 		"LOG_LEVEL":                      "info",
+		"WORLD_LISTEN":                   ":8080",
+		"WORLD_JOURNAL_DIR":              "/journal",
 		"CARDINAL_SNAPSHOT_STORAGE_TYPE": "JETSTREAM",
-		"CARDINAL_LISTEN":                ":8080",
-		"CARDINAL_JOURNAL_DIR":           "/journal",
-		"CARDINAL_AUTH_MODE":             "DEV",
+		"CARDINAL_MODE":                  "LEADER",
 		"NATS_URL":                       "nats://rampage-nats:4222",
 		"DB_DSN":                         "postgres://postgres:postgres@rampage-db:5432/rampage?sslmode=disable",
+		"WORLD_SHARD_ID":                 "gameplay-2",
+		"CARDINAL_SHARD_ID":              "gameplay-2",
+		"WORLD_PROJECT":                  "rampage",
+		"CARDINAL_PROJECT":               "rampage",
+		"WORLD_AUTH_MODE":                "DEV",
+		"CARDINAL_AUTH_MODE":             "DEV",
+		"WORLD_TICK_RATE":                "20",
 		"CARDINAL_TICK_RATE":             "20",
-		"CARDINAL_MODE":                  "LEADER",
+		"WORLD_DEBUG":                    "true",
 		"CARDINAL_DEBUG":                 "true",
 		"OTEL_EXPORTER_OTLP_ENDPOINT":    "",
 		"OTEL_RESOURCE_ATTRIBUTES":       "shard.id=gameplay,service.instance.id=gameplay-2",
@@ -284,32 +289,32 @@ func TestBuildCardinalEnvContract(t *testing.T) {
 	}
 }
 
-func TestBuildCardinalEnvOmitsOptionalKeys(t *testing.T) {
+func TestBuildWorldEnvOmitsOptionalKeys(t *testing.T) {
 	t.Parallel()
 
 	cfg := &Config{NATSURL: NatsURL("g"), WorldToml: worldtoml.Config{Organization: "o", Project: "g"}}
 
-	got := envMap(t, buildCardinalEnv(cfg, worldtoml.Shard{ID: "a", InstanceID: "a"}))
-	for _, k := range []string{"CARDINAL_TICK_RATE", "OTEL_TRACE_SAMPLE_RATE"} {
+	got := envMap(t, buildWorldEnv(cfg, worldtoml.Shard{ID: "a", InstanceID: "a"}))
+	for _, k := range []string{"WORLD_TICK_RATE", "CARDINAL_TICK_RATE", "OTEL_TRACE_SAMPLE_RATE"} {
 		if _, ok := got[k]; ok {
 			t.Fatalf("%s must be omitted when unset, got %#v", k, got)
 		}
 	}
 
-	if got["CARDINAL_DEBUG"] != "false" || got["DB_DSN"] == "" || got["CARDINAL_MODE"] != "LEADER" {
+	if got["WORLD_DEBUG"] != "false" || got["DB_DSN"] == "" || got["CARDINAL_MODE"] != "LEADER" {
 		t.Fatalf("unexpected env %#v", got)
 	}
 
 	got = envMap(
 		t,
-		buildCardinalEnv(cfg, worldtoml.Shard{ID: "a", InstanceID: "a", Mode: "FOLLOWER", LogLevel: "debug"}),
+		buildWorldEnv(cfg, worldtoml.Shard{ID: "a", InstanceID: "a", Mode: "FOLLOWER", LogLevel: "debug"}),
 	)
 	if got["CARDINAL_MODE"] != "FOLLOWER" || got["LOG_LEVEL"] != "debug" {
 		t.Fatalf("unexpected env %#v", got)
 	}
 }
 
-func TestCardinalShardsBindLoopbackPorts(t *testing.T) {
+func TestWorldShardsBindLoopbackPorts(t *testing.T) {
 	t.Parallel()
 
 	cfg := &Config{NATSURL: NatsURL("g"), WorldToml: worldtoml.Config{
@@ -317,7 +322,7 @@ func TestCardinalShardsBindLoopbackPorts(t *testing.T) {
 		Shards: []worldtoml.Shard{{ID: "gameplay", InstanceID: "gameplay"}, {ID: "gameplay", InstanceID: "gameplay-2"}},
 	}}
 
-	svcs := CardinalShards(cfg)
+	svcs := WorldShards(cfg)
 	if len(svcs) != 2 {
 		t.Fatalf("svcs = %d", len(svcs))
 	}
@@ -397,39 +402,46 @@ func TestNATSAndProjectDBArePerProject(t *testing.T) {
 	}
 }
 
-// TestBuildCardinalEnvArgusAuth locks the ARGUS pair: a local world can then be
+// TestBuildWorldEnvArgusAuth locks the ARGUS pair: a local world can then be
 // played with the same Argus accounts a hosted one uses.
-func TestBuildCardinalEnvArgusAuth(t *testing.T) {
+func TestBuildWorldEnvArgusAuth(t *testing.T) {
 	t.Parallel()
 
 	cfg := &Config{NATSURL: NatsURL("g"), WorldToml: worldtoml.Config{
 		Organization: "o", Project: "g",
 		Auth: worldtoml.Auth{Mode: worldtoml.AuthModeArgus, URL: "https://api.argus.dev"},
 	}}
-	got := envMap(t, buildCardinalEnv(cfg, worldtoml.Shard{ID: "a", InstanceID: "a"}))
+	got := envMap(t, buildWorldEnv(cfg, worldtoml.Shard{ID: "a", InstanceID: "a"}))
 	// The engine refuses to start an ARGUS shard without the game ID the tokens are issued for.
-	if got["CARDINAL_ARGUS_AUTH_GAME_ID"] != "o/g" {
-		t.Fatalf("CARDINAL_ARGUS_AUTH_GAME_ID = %q, want o/g (<organization>/<project>)",
-			got["CARDINAL_ARGUS_AUTH_GAME_ID"])
+	if got["WORLD_ARGUS_AUTH_GAME_ID"] != "o/g" {
+		t.Fatalf("WORLD_ARGUS_AUTH_GAME_ID = %q, want o/g (<organization>/<project>)",
+			got["WORLD_ARGUS_AUTH_GAME_ID"])
 	}
 
-	if got["CARDINAL_AUTH_MODE"] != "ARGUS" || got["CARDINAL_ARGUS_AUTH_URL"] != "https://api.argus.dev" {
+	if got["WORLD_AUTH_MODE"] != "ARGUS" || got["WORLD_ARGUS_AUTH_URL"] != "https://api.argus.dev" {
 		t.Fatalf("argus env = %#v", got)
+	}
+
+	// A shard of the first Cardinal reads the same settings under CARDINAL_*.
+	for _, key := range []string{"AUTH_MODE", "ARGUS_AUTH_URL", "ARGUS_AUTH_GAME_ID"} {
+		if got["CARDINAL_"+key] != got["WORLD_"+key] {
+			t.Fatalf("CARDINAL_%s = %q, want WORLD_%s's %q", key, got["CARDINAL_"+key], key, got["WORLD_"+key])
+		}
 	}
 }
 
 // An unparsed config (MCP reads by project name) must still produce a mode the shard accepts.
-func TestBuildCardinalEnvDefaultsToDevAuth(t *testing.T) {
+func TestBuildWorldEnvDefaultsToDevAuth(t *testing.T) {
 	t.Parallel()
 
 	cfg := &Config{NATSURL: NatsURL("g"), WorldToml: worldtoml.Config{Organization: "o", Project: "g"}}
 
-	got := envMap(t, buildCardinalEnv(cfg, worldtoml.Shard{ID: "a", InstanceID: "a"}))
-	if got["CARDINAL_AUTH_MODE"] != "DEV" {
-		t.Fatalf("auth mode = %q, want DEV", got["CARDINAL_AUTH_MODE"])
+	got := envMap(t, buildWorldEnv(cfg, worldtoml.Shard{ID: "a", InstanceID: "a"}))
+	if got["WORLD_AUTH_MODE"] != "DEV" {
+		t.Fatalf("auth mode = %q, want DEV", got["WORLD_AUTH_MODE"])
 	}
 
-	if _, ok := got["CARDINAL_ARGUS_AUTH_URL"]; ok {
+	if _, ok := got["WORLD_ARGUS_AUTH_URL"]; ok {
 		t.Fatalf("DEV must not carry an argus URL: %#v", got)
 	}
 }

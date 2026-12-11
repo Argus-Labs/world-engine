@@ -96,7 +96,7 @@ func (r *Runtime) Status(ctx context.Context) ([]worldstatus.PoolStatus, error) 
 		index[shardID] = len(out)
 		out = append(
 			out,
-			worldstatus.PoolStatus{ShardID: shardID, Image: service.CardinalShardImageName(r.project(), shardID)},
+			worldstatus.PoolStatus{ShardID: shardID, Image: service.WorldShardImageName(r.project(), shardID)},
 		)
 
 		return &out[len(out)-1]
@@ -122,8 +122,8 @@ func (r *Runtime) Status(ctx context.Context) ([]worldstatus.PoolStatus, error) 
 				inst.Age = humanDuration(now.Sub(st.StartedAt))
 			}
 
-			if st.Running && st.CardinalHostPort > 0 {
-				inst.Ready = shardReady(ctx, st.CardinalHostPort)
+			if st.Running && st.WorldHostPort > 0 {
+				inst.Ready = shardReady(ctx, st.WorldHostPort)
 			}
 		}
 

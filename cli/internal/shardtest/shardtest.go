@@ -26,7 +26,7 @@ import (
 )
 
 // TickRate is the tick rate of a test shard: fast, so that a test covers hundreds of ticks in a
-// second or two. A replay of its journal by a shard binary needs CARDINAL_TICK_RATE set to it.
+// second or two. A replay of its journal by a shard binary needs WORLD_TICK_RATE set to it.
 const TickRate = 200
 
 // Timeout bounds every wait of a test on a shard. It is long because the machine is shared.
@@ -39,7 +39,7 @@ const pollEvery = 5 * time.Millisecond
 type Options struct {
 	// JournalDir is the shard's journal directory. Empty means a temporary one.
 	JournalDir string
-	// Modules, Lock and Codecs are the game: its manifest, the text of its cardinal.lock and its
+	// Modules, Lock and Codecs are the game: its manifest, the text of its world.lock and its
 	// generated codecs. With no modules they are the basic template's.
 	Modules []world.ModuleDef
 	Lock    string

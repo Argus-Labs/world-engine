@@ -40,7 +40,7 @@ type Client struct {
 	// URL is the base URL of the shard's services.
 	URL string
 	// Debug is the shard's debug service. A shard serves it only when it runs with
-	// CARDINAL_DEBUG=true.
+	// WORLD_DEBUG=true.
 	Debug worldv2connect.DebugServiceClient
 
 	// streams carries the session streams, which no timeout may cut.
@@ -103,7 +103,7 @@ func (c *Client) Describe(ctx context.Context) (*Description, error) {
 
 // NotServed reports whether err says that the address answered and does not serve the service:
 // a shard built on the first Cardinal, or one on the new runtime that runs without
-// CARDINAL_DEBUG=true.
+// WORLD_DEBUG=true.
 func NotServed(err error) bool {
 	code := connect.CodeOf(err)
 

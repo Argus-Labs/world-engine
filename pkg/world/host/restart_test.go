@@ -35,9 +35,9 @@ import (
 
 const (
 	// childEnv, when set, makes the test binary a shard: it runs childMain and none of its tests.
-	childEnv = "CARDINAL_HOST_TEST_CHILD"
+	childEnv = "WORLD_HOST_TEST_CHILD"
 	// stallEnv names the file whose existence hangs the child's journal storage.
-	stallEnv = "CARDINAL_HOST_TEST_STALL"
+	stallEnv = "WORLD_HOST_TEST_STALL"
 	// stalledSuffix is added to the stall file's name for the file the child writes when its
 	// storage has hung.
 	stalledSuffix = ".stalled"
@@ -235,14 +235,14 @@ func startChild(t *testing.T, dir, stallFile string) (*child, started) {
 	c.cmd.Env = []string{
 		childEnv + "=1",
 		stallEnv + "=" + stallFile,
-		"CARDINAL_PROJECT=test",
-		"CARDINAL_SHARD_ID=one",
-		fmt.Sprintf("CARDINAL_TICK_RATE=%d", testTickRate),
-		"CARDINAL_JOURNAL_DIR=" + dir,
-		"CARDINAL_SNAPSHOT_RATE=100",
-		"CARDINAL_AUTH_MODE=DEV",
+		"WORLD_PROJECT=test",
+		"WORLD_SHARD_ID=one",
+		fmt.Sprintf("WORLD_TICK_RATE=%d", testTickRate),
+		"WORLD_JOURNAL_DIR=" + dir,
+		"WORLD_SNAPSHOT_RATE=100",
+		"WORLD_AUTH_MODE=DEV",
 		// The test asks the first process how far it has ticked while its disk hangs.
-		"CARDINAL_DEBUG=true",
+		"WORLD_DEBUG=true",
 		"OTEL_EXPORTER_OTLP_ENDPOINT=",
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=",
 		"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=",

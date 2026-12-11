@@ -270,7 +270,7 @@ func measureTierS(tb testing.TB, reader *sdkmetric.ManualReader) tierSMeasured {
 	}
 
 	return tierSMeasured{
-		phases: got.histogram(tb, host.MetricTickPhase, "cardinal.tick.phase"),
+		phases: got.histogram(tb, host.MetricTickPhase, "world.tick.phase"),
 		whole:  got.histogram(tb, host.MetricTickDuration, "")[""],
 		frames: got.histogram(tb, host.MetricTickFrameSize, "")[""],
 		held:   held,

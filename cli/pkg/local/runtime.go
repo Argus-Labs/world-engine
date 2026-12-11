@@ -165,7 +165,7 @@ func (r *Runtime) shardServices(shardID string) []service.Service {
 
 	for i, sh := range r.cfg.WorldToml.Shards {
 		if sh.ID == shardID {
-			out = append(out, service.CardinalFromShard(r.cfg, sh, service.ShardHostPort(i)))
+			out = append(out, service.WorldFromShard(r.cfg, sh, service.ShardHostPort(i)))
 		}
 	}
 
@@ -315,7 +315,7 @@ func (r *Runtime) Purge(ctx context.Context, images bool, progress func(docker.P
 	}
 
 	if images {
-		return r.docker.PruneCardinalImages(ctx)
+		return r.docker.PruneWorldImages(ctx)
 	}
 
 	return nil

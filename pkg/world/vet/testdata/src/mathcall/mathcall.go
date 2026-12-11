@@ -63,18 +63,18 @@ func complexNumbers(z complex128) float64 {
 
 // The escape hatch, with its reason, in each place it may go.
 func allowed(x float64) float64 {
-	a := math.Sin(x) //cardinal:allow mathcall display only, never stored in state
+	a := math.Sin(x) //world:allow mathcall display only, never stored in state
 
-	//cardinal:allow mathcall display only, never stored in state
+	//world:allow mathcall display only, never stored in state
 	b := math.Cos(x)
 
 	// A comment for another rule does not cover this one.
-	c := math.Tan(x) //cardinal:allow nondet wrong rule // want `math\.Tan is not bit-identical across architectures`
+	c := math.Tan(x) //world:allow nondet wrong rule // want `math\.Tan is not bit-identical across architectures`
 
 	return a + b + c
 }
 
-//cardinal:allow mathcall this whole function builds a debug overlay
+//world:allow mathcall this whole function builds a debug overlay
 func allowedFunction(x float64) float64 {
 	return math.Sin(x) + math.Cos(x)
 }

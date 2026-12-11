@@ -18,11 +18,11 @@ import (
 // The module's types on the wire. The plugin's components went to clients as JSON and into
 // snapshots as MessagePack, and its tests pinned the names, the field names and a lossless round
 // trip of both. Here one codec does both jobs: every registered type is a proto3 message whose
-// type ID and field numbers a game's cardinal.lock pins. These tests pin the module's side of
+// type ID and field numbers a game's world.lock pins. These tests pin the module's side of
 // that: what it registers and under which names, and that every field of every component comes
 // back from the bytes as it went in.
 
-// wireLock is the cardinal.lock of a shard that runs the physics module alone. A game's lock holds
+// wireLock is the world.lock of a shard that runs the physics module alone. A game's lock holds
 // these types under the same names with the same fields, so a difference here is a difference in
 // every game's lock: renaming or retyping anything below makes the snapshots of a running game
 // unreadable and its clients stale. Change it only together with the types, and say so.

@@ -114,10 +114,10 @@ func Run(opts Options, mods ...world.ModuleDef) error {
 
 func serviceName(opts Options) string {
 	if opts.Project == "" && opts.ShardID == "" {
-		return "cardinal"
+		return "world"
 	}
 
-	return "cardinal." + opts.Project + "." + opts.ShardID
+	return "world." + opts.Project + "." + opts.ShardID
 }
 
 // ErrJournalInUse is returned by New for a journal directory that another host has open, in this

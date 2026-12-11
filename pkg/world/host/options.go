@@ -25,7 +25,7 @@ import (
 const (
 	// DefaultListen is the address a shard serves on when none is configured.
 	DefaultListen = ":5000"
-	// DefaultJournalDir is the journal directory FromEnv uses when CARDINAL_JOURNAL_DIR is unset.
+	// DefaultJournalDir is the journal directory FromEnv uses when WORLD_JOURNAL_DIR is unset.
 	DefaultJournalDir = "journal"
 	// DefaultShutdownTimeout is the default of Options.ShutdownTimeout, which bounds a clean
 	// shutdown: the links, then the sessions' last frames and the journal's last snapshot.
@@ -62,7 +62,7 @@ type Options struct {
 	// configuration the modules were built with.
 	ModuleConfig []byte
 
-	// Lock is the text of the game's cardinal.lock and Codecs its generated codecs: what the
+	// Lock is the text of the game's world.lock and Codecs its generated codecs: what the
 	// game's generated WireLock and WireCodecs return. The host refuses to start a shard whose
 	// schema they do not match.
 	Lock   string
@@ -118,35 +118,35 @@ type Options struct {
 
 // envOptions is what the environment configures.
 type envOptions struct {
-	Project string `env:"CARDINAL_PROJECT"`
-	ShardID string `env:"CARDINAL_SHARD_ID"`
+	Project string `env:"WORLD_PROJECT"`
+	ShardID string `env:"WORLD_SHARD_ID"`
 	// Ticks per second, a whole number. Unset or 0 means the default.
-	TickRate uint32 `env:"CARDINAL_TICK_RATE"`
+	TickRate uint32 `env:"WORLD_TICK_RATE"`
 	// RFC 3339 time of tick 0. Unset means the time of the journal's first start.
-	Genesis string `env:"CARDINAL_GENESIS"`
-	Listen  string `env:"CARDINAL_LISTEN"`
+	Genesis string `env:"WORLD_GENESIS"`
+	Listen  string `env:"WORLD_LISTEN"`
 
-	JournalDir string `env:"CARDINAL_JOURNAL_DIR"`
+	JournalDir string `env:"WORLD_JOURNAL_DIR"`
 	// Ticks between snapshots.
-	SnapshotRate  uint64 `env:"CARDINAL_SNAPSHOT_RATE"`
-	KeepSnapshots int    `env:"CARDINAL_SNAPSHOT_KEEP"`
+	SnapshotRate  uint64 `env:"WORLD_SNAPSHOT_RATE"`
+	KeepSnapshots int    `env:"WORLD_SNAPSHOT_KEEP"`
 	// "batch" (the default) or "none".
-	JournalSync string `env:"CARDINAL_JOURNAL_SYNC"`
+	JournalSync string `env:"WORLD_JOURNAL_SYNC"`
 
-	Debug           bool   `env:"CARDINAL_DEBUG"`
-	AuthMode        string `env:"CARDINAL_AUTH_MODE"          envDefault:"DEV"`
-	ArgusAuthURL    string `env:"CARDINAL_ARGUS_AUTH_URL"`
-	ArgusAuthGameID string `env:"CARDINAL_ARGUS_AUTH_GAME_ID"`
+	Debug           bool   `env:"WORLD_DEBUG"`
+	AuthMode        string `env:"WORLD_AUTH_MODE"          envDefault:"DEV"`
+	ArgusAuthURL    string `env:"WORLD_ARGUS_AUTH_URL"`
+	ArgusAuthGameID string `env:"WORLD_ARGUS_AUTH_GAME_ID"`
 
 	// Commands per second an identity may send, and how many at once.
-	CommandRate  float64 `env:"CARDINAL_COMMAND_RATE"`
-	CommandBurst int     `env:"CARDINAL_COMMAND_BURST"`
+	CommandRate  float64 `env:"WORLD_COMMAND_RATE"`
+	CommandBurst int     `env:"WORLD_COMMAND_BURST"`
 	// How long a frame may wait for a client, and how many bytes of frames may.
-	LagLimit   time.Duration `env:"CARDINAL_LAG_LIMIT"`
-	QueueBytes int           `env:"CARDINAL_QUEUE_BYTES"`
-	HeldBytes  int           `env:"CARDINAL_HELD_BYTES"`
+	LagLimit   time.Duration `env:"WORLD_LAG_LIMIT"`
+	QueueBytes int           `env:"WORLD_QUEUE_BYTES"`
+	HeldBytes  int           `env:"WORLD_HELD_BYTES"`
 
-	ShutdownTimeout time.Duration `env:"CARDINAL_SHUTDOWN_TIMEOUT"`
+	ShutdownTimeout time.Duration `env:"WORLD_SHUTDOWN_TIMEOUT"`
 }
 
 // FromEnv returns the options the environment configures, with what Wire and Configure
@@ -197,7 +197,7 @@ func fromEnv() (Options, error) {
 	if cfg.Genesis != "" {
 		genesis, err := time.Parse(time.RFC3339Nano, cfg.Genesis)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("host: CARDINAL_GENESIS is not an RFC 3339 time: %w", err))
+			errs = append(errs, fmt.Errorf("host: WORLD_GENESIS is not an RFC 3339 time: %w", err))
 		}
 
 		opts.Genesis = genesis
@@ -209,12 +209,12 @@ func fromEnv() (Options, error) {
 	case "none":
 		opts.Sync = journal.SyncNone
 	default:
-		errs = append(errs, fmt.Errorf("host: CARDINAL_JOURNAL_SYNC is %q: want batch or none", cfg.JournalSync))
+		errs = append(errs, fmt.Errorf("host: WORLD_JOURNAL_SYNC is %q: want batch or none", cfg.JournalSync))
 	}
 
 	mode, err := transport.ParseAuthMode(cfg.AuthMode)
 	if err != nil {
-		errs = append(errs, fmt.Errorf("host: CARDINAL_AUTH_MODE: %w", err))
+		errs = append(errs, fmt.Errorf("host: WORLD_AUTH_MODE: %w", err))
 	}
 
 	opts.AuthMode = mode
@@ -319,7 +319,7 @@ func (o *Options) normalize() error {
 	case o.TickRate < 0:
 		return fmt.Errorf("host: the tick rate is %d", o.TickRate)
 	case o.JournalDir == "":
-		return errors.New("host: no journal directory: set Options.JournalDir or CARDINAL_JOURNAL_DIR")
+		return errors.New("host: no journal directory: set Options.JournalDir or WORLD_JOURNAL_DIR")
 	case o.Lock == "":
 		return errors.New(
 			"host: no wire lock: call host.Wire with the game's WireLock and WireCodecs, or set Options.Lock",

@@ -1,5 +1,5 @@
 // Package gen implements `world gen`: it derives a shard's wire schema from its Go packages,
-// brings cardinal.lock up to date, and writes the Go codecs and the .proto file.
+// brings world.lock up to date, and writes the Go codecs and the .proto file.
 package gen
 
 import (
@@ -21,11 +21,11 @@ var ErrDrift = errors.New("generated files are out of date; run `world gen` and 
 
 // Cmd is the `world gen` command.
 type Cmd struct {
-	Packages      []string `arg:"" optional:"" help:"Go packages that declare the shard's modules, as 'go list' takes them (default: the current directory). One cardinal.lock pins them all."`
-	Check         bool     `                   help:"Write nothing; exit non-zero if cardinal.lock, the Go codecs or the .proto file are missing or out of date"`
-	Lock          string   `                   help:"Path of cardinal.lock (default: in the first package's directory)"                                                                               type:"path"`
+	Packages      []string `arg:"" optional:"" help:"Go packages that declare the shard's modules, as 'go list' takes them (default: the current directory). One world.lock pins them all."`
+	Check         bool     `                   help:"Write nothing; exit non-zero if world.lock, the Go codecs or the .proto file are missing or out of date"`
+	Lock          string   `                   help:"Path of world.lock (default: in the first package's directory)"                                                                                  type:"path"`
 	ProtoPackage  string   `                   help:"Protobuf package of the .proto file (default: the first package's Go name)"`
-	Proto         string   `                   help:"Path of the .proto file (default: <proto-package>.proto next to cardinal.lock)"                                                                  type:"path"`
+	Proto         string   `                   help:"Path of the .proto file (default: <proto-package>.proto next to world.lock)"                                                                     type:"path"`
 	Rename        []string `                   help:"Note that a type or field was renamed, so it keeps its number: combat.Health.HP=Current, combat.Health=combat.Vitals"                                        placeholder:"FROM=TO"`
 	AllowBreaking bool     `                   help:"Accept a breaking change. One to a type clients receive also raises the protocol epoch; one to a private type does not"`
 	CSharp        string   `                   help:"Also write the C# client code: to this file if it ends in .cs, otherwise into this directory as <ProtoPackage>.g.cs. --check then covers it too" type:"path" placeholder:"PATH"      name:"csharp"`

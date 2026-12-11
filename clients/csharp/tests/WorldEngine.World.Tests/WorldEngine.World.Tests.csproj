@@ -46,7 +46,7 @@
     The live tests (Live/, category "Live") build clients/golden/cmd/livehost with the Go toolchain
     and run it: see Live/LiveHost.cs.
     The Unity tests (Unity/, category "Unity") run a built player of clients/csharp/unity, which
-    CARDINAL_UNITY_PLAYER names, and are ignored without one: see Unity/UnityPlayerTests.cs.
+    WORLD_UNITY_PLAYER names, and are ignored without one: see Unity/UnityPlayerTests.cs.
   -->
 
 </Project>

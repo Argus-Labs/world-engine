@@ -27,7 +27,7 @@ import (
 
 // The probe is a plain GET of "/", which no service of the host answers: the host must still
 // reply, or `world start` would wait out its timeout on a healthy shard.
-func TestShardReadyAcceptsAShardOnTheCardinalHost(t *testing.T) {
+func TestShardReadyAcceptsAShardOnTheWorldHost(t *testing.T) {
 	t.Parallel()
 
 	shard := shardtest.Start(t, shardtest.Options{})
@@ -44,7 +44,7 @@ func TestShardReadyAcceptsAShardOnTheCardinalHost(t *testing.T) {
 // The edge speaks h2c to the shard and strips the route. Behind it the shard is described,
 // takes a command on a session stream and answers it, and is paused and resumed, by the clients
 // `world debug` and the MCP tools use.
-func TestTheEdgeCarriesAShardOnTheCardinalHost(t *testing.T) {
+func TestTheEdgeCarriesAShardOnTheWorldHost(t *testing.T) {
 	t.Parallel()
 
 	shard := shardtest.Start(t, shardtest.Options{})

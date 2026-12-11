@@ -169,7 +169,7 @@ func (m *measuredShard) sample(tb testing.TB) costSample {
 				case host.MetricTickDuration:
 					out.whole = one
 				case host.MetricTickPhase:
-					phase, _ := point.Attributes.Value(attribute.Key("cardinal.tick.phase"))
+					phase, _ := point.Attributes.Value(attribute.Key("world.tick.phase"))
 					out.phases[phase.AsString()] = one
 				}
 			}

@@ -29,7 +29,7 @@ import (
 // TestEverySessionTheShardEndsIsToldWhy has the shard end: a few by default, so that the test runs
 // with the others, and thousands for a stress run. The C# client's live tests read the same
 // variable.
-const endedAttemptsEnv = "CARDINAL_ENDED_ATTEMPTS"
+const endedAttemptsEnv = "WORLD_ENDED_ATTEMPTS"
 
 const defaultEndedAttempts = 25
 
@@ -399,7 +399,7 @@ func endedKinds() []endedKind {
 // Every one of them is told in a goodbye, and every one on Open answers it: the shard counts no
 // stream that it waited for in vain, and none that it had to cut off.
 //
-// CARDINAL_ENDED_ATTEMPTS says how many sessions of each kind each carrier ends.
+// WORLD_ENDED_ATTEMPTS says how many sessions of each kind each carrier ends.
 func TestEverySessionTheShardEndsIsToldWhy(t *testing.T) {
 	t.Parallel()
 

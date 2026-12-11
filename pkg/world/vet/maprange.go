@@ -32,7 +32,7 @@ const (
 // The second needs the loop body to be exactly that append and the sort to be the next statement.
 // A sort with a comparator is not accepted: a comparator that looks at part of the key leaves
 // ties in map order. A loop whose result does not depend on order (a sum, a lookup, a deletion of
-// every match) needs a //cardinal:allow maprange comment that says so.
+// every match) needs a //world:allow maprange comment that says so.
 func newMapRangeAnalyzer() *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name: RuleMapRange,

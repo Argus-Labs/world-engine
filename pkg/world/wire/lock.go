@@ -9,7 +9,7 @@ import (
 )
 
 // LockFileName is the name of the file `world gen` writes the lock to.
-const LockFileName = "cardinal.lock"
+const LockFileName = "world.lock"
 
 // lockVersion is the version of the lock's text format.
 const lockVersion = 1
@@ -21,10 +21,10 @@ const (
 	lastReservedNumber  = 19999
 )
 
-// ErrLockSyntax reports text that is not a cardinal.lock.
-var ErrLockSyntax = errors.New("wire: malformed cardinal.lock")
+// ErrLockSyntax reports text that is not a world.lock.
+var ErrLockSyntax = errors.New("wire: malformed world.lock")
 
-const lockHeader = `# cardinal.lock pins this shard's wire schema: the type ID of every registered type and the
+const lockHeader = `# world.lock pins this shard's wire schema: the type ID of every registered type and the
 # number of every field. Neither is ever reused. ` + "`world gen`" + ` writes this file: commit it and
 # review its diffs, but do not edit it by hand.
 `
@@ -36,7 +36,7 @@ type Retired struct {
 	Name string
 }
 
-// Lock is a parsed cardinal.lock: a schema whose types and fields are numbered.
+// Lock is a parsed world.lock: a schema whose types and fields are numbered.
 type Lock struct {
 	// Epoch is the protocol epoch. It starts at 1 and goes up by one with every breaking change
 	// that is not Private, see [RaisesEpoch]. A client generated from another epoch is refused.
@@ -67,7 +67,7 @@ func (l *Lock) Hash() [sha256.Size]byte {
 	return sha256.Sum256([]byte(b.String()))
 }
 
-// Format returns the lock's canonical text, which is what `world gen` writes to cardinal.lock.
+// Format returns the lock's canonical text, which is what `world gen` writes to world.lock.
 func (l *Lock) Format() []byte {
 	var b strings.Builder
 
@@ -123,7 +123,7 @@ func formatType(b *strings.Builder, t *Type) {
 	b.WriteString("}\n")
 }
 
-// ParseLock parses the text of a cardinal.lock.
+// ParseLock parses the text of a world.lock.
 func ParseLock(text string) (*Lock, error) {
 	p := &lockParser{lock: &Lock{}}
 
