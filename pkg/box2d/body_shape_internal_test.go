@@ -555,11 +555,12 @@ func TestSensorShapeBookkeeping(t *testing.T) {
 	tassert.Equal(t, s2.id, w.sensors[0].shapeID)
 }
 
-func TestChainCreateDestroy(t *testing.T) {
-	def := DefaultWorldDef()
+func newTestLoopChain(t *testing.T) (*World, ChainID) {
+	t.Helper()
 
+	def := DefaultWorldDef()
 	w := NewWorld(&def)
-	defer w.Destroy()
+	t.Cleanup(w.Destroy)
 
 	bodyDef := DefaultBodyDef()
 	id := w.CreateBody(&bodyDef)
@@ -576,6 +577,12 @@ func TestChainCreateDestroy(t *testing.T) {
 
 	chainID := w.CreateChain(id, &chainDef)
 	require.True(t, w.IsChainValid(chainID))
+
+	return w, chainID
+}
+
+func TestChainCreateDestroy(t *testing.T) {
+	w, chainID := newTestLoopChain(t)
 
 	// A loop of n points makes n segments.
 	tassert.Equal(t, 5, w.ChainSegmentCount(chainID))
@@ -607,6 +614,35 @@ func TestChainCreateDestroy(t *testing.T) {
 
 	for i := range n {
 		tassert.False(t, w.IsShapeValid(segments[i]))
+	}
+}
+
+// TestSetChainSurfaceMaterialOutOfRangePanics verifies that an out-of-range
+// materialIndex panics without mutating any segment material, even with
+// box2d_asserts disabled.
+func TestSetChainSurfaceMaterialOutOfRangePanics(t *testing.T) {
+	t.Parallel()
+
+	w, chainID := newTestLoopChain(t)
+
+	material := DefaultSurfaceMaterial()
+	material.Friction = 0.9
+
+	for _, idx := range []int{1, -1} {
+		require.PanicsWithValue(t, "box2d: chain material index out of range", func() {
+			w.SetChainSurfaceMaterial(chainID, material, idx)
+		}, "materialIndex=%d on a 1-material chain must panic", idx)
+	}
+
+	segments := make([]ShapeID, w.ChainSegmentCount(chainID))
+	n := w.ChainSegments(chainID, segments)
+	require.Len(t, segments, n)
+
+	wantFriction := DefaultSurfaceMaterial().Friction
+
+	for _, segment := range segments {
+		tassert.InDelta(t, wantFriction, w.ShapeFriction(segment), 1e-12,
+			"rejected out-of-range SetChainSurfaceMaterial must not mutate segment materials")
 	}
 }
 

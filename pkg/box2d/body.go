@@ -166,10 +166,10 @@ type bodySim struct {
 	localCenter Vec2
 
 	force Vec2
-	// torque is never set to a non-zero value after ApplyBodyTorque was
-	// removed in #1260, but the field and solver expression are kept for
-	// bit-exact IEEE-754 parity (-0 angular velocity canonicalization and
-	// subnormal-inertia NaN behavior).
+	// torque is always zero (the port exposes no torque-applying API) but stays
+	// in integrateVelocitiesTask for upstream bit parity:
+	// h*invInertia*torque + damping*w turns -0 into +0, and gives NaN when
+	// invInertia is +Inf.
 	torque float64
 
 	// inverse inertia
