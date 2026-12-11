@@ -173,10 +173,18 @@ func TestDisabledContinuousDoesTunnel(t *testing.T) {
 		radius = 0.05
 	)
 
-	w := makeWallWorld(t, float64(0.5*float64(count))+10.0)
+	def := box2d.DefaultWorldDef()
+	def.Gravity = box2d.Vec2Zero
+	def.EnableContinuous = false
+
+	w := box2d.NewWorld(&def)
 	defer w.Destroy()
 
-	w.EnableContinuous(false)
+	gd := box2d.DefaultBodyDef()
+	ground := w.CreateBody(&gd)
+	wall := box2d.MakeBox(0.05, float64(0.5*float64(count))+10.0)
+	sd := box2d.DefaultShapeDef()
+	w.CreatePolygonShape(ground, &sd, &wall)
 
 	rng := xorshift64{state: 0x9E3779B97F4A7C15}
 

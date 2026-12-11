@@ -239,8 +239,10 @@ func TestCollidePolygons(t *testing.T) {
 	t.Run("rounded polygons", func(t *testing.T) {
 		t.Parallel()
 
-		roundedA := box2d.MakeRoundedBox(0.5, 0.5, 0.1)
-		roundedB := box2d.MakeRoundedBox(0.5, 0.5, 0.1)
+		roundedA := box2d.MakeBox(0.5, 0.5)
+		roundedA.Radius = 0.1
+		roundedB := box2d.MakeBox(0.5, 0.5)
+		roundedB.Radius = 0.1
 		m := box2d.CollidePolygons(&roundedA, xf(0, 0, 0), &roundedB, xf(0, 1.15, 0))
 		require.Equal(t, 2, m.PointCount)
 		requireVec(t, box2d.Vec2{X: 0, Y: 1}, m.Normal, 1e-12)

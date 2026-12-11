@@ -27,7 +27,8 @@ import (
 func TestOracleGetShapeRadius(t *testing.T) {
 	t.Parallel()
 
-	rounded := MakeRoundedBox(1.0, 1.0, 0.1)
+	rounded := MakeBox(1.0, 1.0)
+	rounded.Radius = 0.1
 
 	tests := []struct {
 		name string
@@ -227,12 +228,12 @@ func TestOracleTreeCreateDestroyNodePool(t *testing.T) {
 	tree.CreateProxy(a, 1, 0)
 
 	tassert.Positive(t, tree.nodeCount)
-	tassert.Equal(t, 1, tree.GetProxyCount())
+	tassert.Equal(t, 1, tree.proxyCount)
 
 	tree.Destroy()
 
 	tassert.Equal(t, 0, tree.nodeCount)
-	tassert.Equal(t, 0, tree.GetProxyCount())
+	tassert.Equal(t, 0, tree.proxyCount)
 }
 
 // TestOracleTreeFreeListInvariant encodes the accounting assertion at the tail

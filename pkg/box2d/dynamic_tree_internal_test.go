@@ -4,6 +4,7 @@
 package box2d
 
 import (
+	"math"
 	"testing"
 
 	tassert "github.com/stretchr/testify/assert"
@@ -318,4 +319,203 @@ func TestDynamicTree_PartitionMid(t *testing.T) {
 	for i := pivot; i < 4; i++ {
 		tassert.GreaterOrEqualf(t, centers[i].X, 5.0, "right slot %d", i)
 	}
+}
+
+func treeCollectAll(tree *DynamicTree, aabb AABB) []int {
+	var ids []int
+
+	tree.Query(aabb, DefaultMaskBits, func(proxyID int, _ uint64, _ any) bool {
+		ids = append(ids, proxyID)
+		return true
+	}, nil)
+
+	return ids
+}
+
+func treeHugeAABB() AABB {
+	return AABB{
+		LowerBound: Vec2{X: -1e6, Y: -1e6},
+		UpperBound: Vec2{X: 1e6, Y: 1e6},
+	}
+}
+
+func treeFatten(a AABB) AABB {
+	extents := AABBExtents(a)
+	minExtent := math.Min(extents.X, extents.Y)
+	margin := math.Min(MaxAABBMargin, AABBMarginFraction*minExtent)
+
+	return AABB{
+		LowerBound: Vec2{X: a.LowerBound.X - margin, Y: a.LowerBound.Y - margin},
+		UpperBound: Vec2{X: a.UpperBound.X + margin, Y: a.UpperBound.Y + margin},
+	}
+}
+
+func treeSetOf(ids []int) map[int]struct{} {
+	set := make(map[int]struct{}, len(ids))
+	for _, id := range ids {
+		set[id] = struct{}{}
+	}
+
+	return set
+}
+
+func TestDynamicTree_RebuildPreservesLeaves(t *testing.T) {
+	t.Parallel()
+
+	rnd := &treeRand{state: 0xc0ffee11}
+	randomBox := func() AABB {
+		cx := rnd.float(-100.0, 100.0)
+		cy := rnd.float(-100.0, 100.0)
+		ex := rnd.float(0.1, 4.0)
+		ey := rnd.float(0.1, 4.0)
+
+		return AABB{
+			LowerBound: Vec2{X: cx - ex, Y: cy - ey},
+			UpperBound: Vec2{X: cx + ex, Y: cy + ey},
+		}
+	}
+
+	tree := NewDynamicTree()
+
+	const proxyCount = 200
+
+	boxes := make(map[int]AABB, proxyCount)
+	for i := range proxyCount {
+		aabb := randomBox()
+		boxes[tree.CreateProxy(aabb, DefaultCategoryBits, uint64(i))] = aabb
+	}
+
+	queries := make([]AABB, 40)
+
+	before := make([]map[int]struct{}, len(queries))
+	for i := range queries {
+		queries[i] = randomBox()
+		before[i] = treeSetOf(treeCollectAll(&tree, queries[i]))
+	}
+
+	require.NotEqual(t, NullIndex, tree.root)
+	rootBefore := tree.nodes[tree.root].AABB
+
+	sorted := tree.Rebuild(true)
+	tassert.Equal(t, proxyCount, sorted)
+	require.NoError(t, tree.Validate())
+	tassert.Equal(t, proxyCount, tree.proxyCount)
+
+	// The leaf set is unchanged: same ids, same boxes.
+	leaves := treeCollectAll(&tree, treeHugeAABB())
+	require.Len(t, leaves, proxyCount)
+
+	for _, id := range leaves {
+		aabb, ok := boxes[id]
+		require.Truef(t, ok, "rebuild introduced unknown proxy %d", id)
+		tassert.Equal(t, aabb, tree.GetAABB(id))
+	}
+
+	require.NotEqual(t, NullIndex, tree.root)
+	tassert.Equal(t, rootBefore, tree.nodes[tree.root].AABB)
+
+	for i := range queries {
+		tassert.Equalf(t, before[i], treeSetOf(treeCollectAll(&tree, queries[i])), "query %d after rebuild", i)
+	}
+
+	// A partial rebuild of a tree with no enlarged nodes is a no-op that must
+	// still validate.
+	require.NoError(t, tree.ValidateNoEnlarged())
+	tree.Rebuild(false)
+	require.NoError(t, tree.Validate())
+	require.Len(t, treeCollectAll(&tree, treeHugeAABB()), proxyCount)
+}
+
+func TestDynamicTree_SingleProxyRebuild(t *testing.T) {
+	t.Parallel()
+
+	tree := NewDynamicTree()
+	aabb := AABB{LowerBound: Vec2{X: -1.0, Y: -1.0}, UpperBound: Vec2{X: 1.0, Y: 1.0}}
+	id := tree.CreateProxy(aabb, DefaultCategoryBits, 7)
+
+	tassert.Equal(t, 1, tree.Rebuild(true))
+	require.NoError(t, tree.Validate())
+	tassert.Equal(t, 0, tree.GetHeight())
+	require.NotEqual(t, NullIndex, tree.root)
+	tassert.Equal(t, aabb, tree.nodes[tree.root].AABB)
+	tassert.Equal(t, uint64(7), tree.GetUserData(id))
+
+	tree.DestroyProxy(id)
+	tassert.Equal(t, 0, tree.proxyCount)
+	tassert.Equal(t, NullIndex, tree.root)
+	tassert.Equal(t, 0, tree.Rebuild(true))
+}
+
+func TestDynamicTree_FatAABBBehavior(t *testing.T) {
+	t.Parallel()
+
+	tree := NewDynamicTree()
+
+	tight := AABB{LowerBound: Vec2{X: -2.0, Y: -1.0}, UpperBound: Vec2{X: 2.0, Y: 1.0}}
+	fat := treeFatten(tight)
+	id := tree.CreateProxy(fat, DefaultCategoryBits, 1)
+
+	tassert.Equal(t, fat, tree.GetAABB(id))
+	tassert.True(t, AABBContains(fat, tight))
+	tassert.Greater(t, fat.UpperBound.X, tight.UpperBound.X)
+
+	// Moving stores the new fat box verbatim and keeps containing the tight box.
+	movedTight := AABB{LowerBound: Vec2{X: 8.0, Y: 8.0}, UpperBound: Vec2{X: 12.0, Y: 10.0}}
+	movedFat := treeFatten(movedTight)
+	tree.MoveProxy(id, movedFat)
+	tassert.Equal(t, movedFat, tree.GetAABB(id))
+	tassert.True(t, AABBContains(tree.GetAABB(id), movedTight))
+	require.NoError(t, tree.Validate())
+
+	// Enlarging grows ancestors so the root keeps containing the leaf.
+	other := tree.CreateProxy(treeFatten(AABB{
+		LowerBound: Vec2{X: -20.0, Y: -20.0},
+		UpperBound: Vec2{X: -18.0, Y: -18.0},
+	}), DefaultCategoryBits, 2)
+	require.NotEqual(t, id, other)
+
+	grownTight := AABB{LowerBound: Vec2{X: 8.0, Y: 8.0}, UpperBound: Vec2{X: 30.0, Y: 30.0}}
+	grownFat := treeFatten(grownTight)
+	require.False(t, AABBContains(tree.GetAABB(id), grownFat))
+	tree.EnlargeProxy(id, grownFat)
+
+	tassert.Equal(t, grownFat, tree.GetAABB(id))
+	tassert.True(t, AABBContains(grownFat, grownTight))
+	require.NotEqual(t, NullIndex, tree.root)
+	tassert.True(t, AABBContains(tree.nodes[tree.root].AABB, grownFat))
+	require.NoError(t, tree.Validate())
+	tassert.Error(t, tree.ValidateNoEnlarged())
+}
+
+// TestOracleTreeRootBounds pins down the root-bounds invariant
+// (src/dynamic_tree.c): the root node's AABB is the union of every leaf AABB,
+// and an empty tree has a null root.
+func TestOracleTreeRootBounds(t *testing.T) {
+	t.Parallel()
+
+	tree := NewDynamicTree()
+	defer tree.Destroy()
+
+	// Four unit boxes spanning [0, 7] x [0, 7].
+	corners := [][2]float64{{0, 0}, {6, 0}, {0, 6}, {6, 6}}
+	for i, corner := range corners {
+		a := AABB{
+			LowerBound: Vec2{X: corner[0], Y: corner[1]},
+			UpperBound: Vec2{X: corner[0] + 1.0, Y: corner[1] + 1.0},
+		}
+		tree.CreateProxy(a, 1, uint64(i))
+	}
+
+	require.NotEqual(t, NullIndex, tree.root)
+	bounds := tree.nodes[tree.root].AABB
+	tassert.InDelta(t, 0.0, bounds.LowerBound.X, 1e-12)
+	tassert.InDelta(t, 0.0, bounds.LowerBound.Y, 1e-12)
+	tassert.InDelta(t, 7.0, bounds.UpperBound.X, 1e-12)
+	tassert.InDelta(t, 7.0, bounds.UpperBound.Y, 1e-12)
+
+	// An empty tree has a null root.
+	empty := NewDynamicTree()
+	defer empty.Destroy()
+
+	tassert.Equal(t, NullIndex, empty.root)
 }

@@ -1,5 +1,5 @@
-// Oracle tests for body behavior: target transforms, velocities, mass, AABBs,
-// damping, gravity scale, motion locks, sleep and disable/enable.
+// Oracle tests for body behavior: impulse speed clamping, contacts, damping,
+// gravity scale, motion locks, bullet flag, sleep and disable/enable.
 //
 // Every expectation in this file is derived from the vendored C source of
 // truth (box2d/src at v3.2.0-era vendor), upstream test_world.c, or
@@ -10,261 +10,12 @@ package box2d_test
 
 import (
 	"math"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/pkg/box2d"
 )
-
-// TestOracleSetBodyTargetTransform checks b2Body_SetTargetTransform
-// (body.c:825-879): linearVelocity = (target*localCenter - center)/dt
-// (body.c:848-851) and angularVelocity = b2RelativeAngle(q1, q2)/dt
-// (body.c:854-857), with the early-outs for disabled, static, non-positive
-// time steps, sleeping bodies with wake=false, and sleepy target motion
-// (body.c:830-843, 860-872).
-func TestOracleSetBodyTargetTransform(t *testing.T) {
-	t.Parallel()
-
-	newSleepingFloater := func(t *testing.T, w *box2d.World) box2d.BodyID {
-		t.Helper()
-
-		bd := box2d.DefaultBodyDef()
-		bd.Type = box2d.DynamicBody
-		bd.GravityScale = 0.0
-		body := w.CreateBody(&bd)
-		circle := box2d.Circle{Center: box2d.Vec2Zero, Radius: 0.4}
-		sd := box2d.DefaultShapeDef()
-		w.CreateCircleShape(body, &sd, &circle)
-		w.SetBodyAwake(body, false)
-		require.False(t, w.IsBodyAwake(body))
-
-		return body
-	}
-
-	t.Run("KinematicFollowsTarget", func(t *testing.T) {
-		t.Parallel()
-
-		w := wboNewWorld(t)
-		bd := box2d.DefaultBodyDef()
-		bd.Type = box2d.KinematicBody
-		bd.Position = box2d.Vec2{X: 1.0, Y: 2.0}
-		body := w.CreateBody(&bd)
-
-		target := box2d.Transform{
-			P: box2d.Vec2{X: 1.5, Y: 2.25},
-			Q: box2d.MakeRot(0.3),
-		}
-		w.SetBodyTargetTransform(body, target, wboDT, true)
-
-		// body.c:848-851: v = (c2 - c1)/dt. Kinematic local center is the
-		// origin, so v = (0.5, 0.25) * 60 = (30, 15).
-		vel := w.BodyLinearVelocity(body)
-		require.InDelta(t, 30.0, vel.X, 1e-9)
-		require.InDelta(t, 15.0, vel.Y, 1e-9)
-
-		// body.c:854-857: w = b2RelativeAngle(q1, q2)/dt. The exact identity
-		// uses the ported b2RelativeAngle (math_functions.c b2Atan2 is a
-		// polynomial approximation with ~2.3e-3 rad max error, so the result
-		// is near — not exactly — 0.3 * 60 = 18).
-		wantAngular := box2d.RelativeAngle(box2d.RotIdentity, target.Q) / wboDT
-		require.InDelta(t, wantAngular, w.BodyAngularVelocity(body), 1e-9)
-		require.InDelta(t, 18.0, w.BodyAngularVelocity(body), 0.3)
-
-		// One step of position integration lands on the target position
-		// exactly (v*dt telescopes over the sub-steps); the rotation uses the
-		// first-order b2IntegrateRotation plus the approximate atan2, so it
-		// is close but not exact.
-		w.Step(wboDT, wboSubSteps)
-		pos := w.BodyPosition(body)
-		require.InDelta(t, target.P.X, pos.X, 1e-9)
-		require.InDelta(t, target.P.Y, pos.Y, 1e-9)
-		require.InDelta(t, 0.3, box2d.RotGetAngle(w.BodyRotation(body)), 1e-2)
-	})
-
-	t.Run("StaticIsNoOp", func(t *testing.T) {
-		t.Parallel()
-
-		w := wboNewWorld(t)
-		bd := box2d.DefaultBodyDef()
-		bd.Position = box2d.Vec2{X: 3.0, Y: 0.0}
-		body := w.CreateBody(&bd)
-
-		target := box2d.Transform{P: box2d.Vec2{X: 9.0, Y: 9.0}, Q: box2d.RotIdentity}
-		// body.c:835-838: static bodies return early.
-		w.SetBodyTargetTransform(body, target, wboDT, true)
-
-		vel := w.BodyLinearVelocity(body)
-		require.InDelta(t, 0.0, vel.X, 0.0)
-		require.InDelta(t, 0.0, vel.Y, 0.0)
-
-		w.Step(wboDT, wboSubSteps)
-		pos := w.BodyPosition(body)
-		require.InDelta(t, 3.0, pos.X, 0.0)
-		require.InDelta(t, 0.0, pos.Y, 0.0)
-	})
-
-	t.Run("ZeroTimeStepIsNoOp", func(t *testing.T) {
-		t.Parallel()
-
-		w := wboNewWorld(t)
-		bd := box2d.DefaultBodyDef()
-		bd.Type = box2d.KinematicBody
-		body := w.CreateBody(&bd)
-
-		target := box2d.Transform{P: box2d.Vec2{X: 5.0, Y: 0.0}, Q: box2d.RotIdentity}
-		// body.c:835-838: timeStep <= 0 returns early.
-		w.SetBodyTargetTransform(body, target, 0.0, true)
-
-		require.InDelta(t, 0.0, w.BodyLinearVelocity(body).X, 0.0)
-	})
-
-	t.Run("SleepingWithoutWakeIsNoOp", func(t *testing.T) {
-		t.Parallel()
-
-		w := wboNewWorld(t)
-		body := newSleepingFloater(t, w)
-
-		target := box2d.Transform{P: box2d.Vec2{X: 5.0, Y: 0.0}, Q: box2d.RotIdentity}
-		// body.c:840-843: sleeping body with wake == false returns early.
-		w.SetBodyTargetTransform(body, target, wboDT, false)
-		require.False(t, w.IsBodyAwake(body))
-	})
-
-	t.Run("SleepingStaysAsleepForSleepyMotion", func(t *testing.T) {
-		t.Parallel()
-
-		w := wboNewWorld(t)
-		body := newSleepingFloater(t, w)
-
-		// body.c:860-868: maxVelocity = |v| + |w|*maxExtent = 0.0005*60 =
-		// 0.03 stays below the default sleep threshold 0.05 (types.c
-		// b2DefaultBodyDef), so the body stays asleep.
-		target := box2d.Transform{P: box2d.Vec2{X: 0.0005, Y: 0.0}, Q: box2d.RotIdentity}
-		w.SetBodyTargetTransform(body, target, wboDT, true)
-		require.False(t, w.IsBodyAwake(body))
-	})
-
-	t.Run("SleepingWakesForLargeMotion", func(t *testing.T) {
-		t.Parallel()
-
-		w := wboNewWorld(t)
-		body := newSleepingFloater(t, w)
-
-		// v = 0.5*60 = 30 >> sleep threshold: body.c:871 wakes the body and
-		// body.c:876-878 stores the derived velocity.
-		target := box2d.Transform{P: box2d.Vec2{X: 0.5, Y: 0.0}, Q: box2d.RotIdentity}
-		w.SetBodyTargetTransform(body, target, wboDT, true)
-
-		require.True(t, w.IsBodyAwake(body))
-		vel := w.BodyLinearVelocity(body)
-		require.InDelta(t, 30.0, vel.X, 1e-9)
-		require.InDelta(t, 0.0, vel.Y, 1e-9)
-	})
-
-	t.Run("DisabledIsNoOp", func(t *testing.T) {
-		t.Parallel()
-
-		w := wboNewWorld(t)
-		bd := box2d.DefaultBodyDef()
-		bd.Type = box2d.DynamicBody
-		body := w.CreateBody(&bd)
-		w.DisableBody(body)
-
-		target := box2d.Transform{P: box2d.Vec2{X: 5.0, Y: 0.0}, Q: box2d.RotIdentity}
-		// body.c:830-833: disabled bodies return early.
-		w.SetBodyTargetTransform(body, target, wboDT, true)
-
-		require.False(t, w.IsBodyEnabled(body))
-		require.InDelta(t, 0.0, w.BodyLinearVelocity(body).X, 0.0)
-	})
-}
-
-// TestOracleBodyLocalPointVelocity checks b2Body_GetLocalPointVelocity:
-// v + w x r with r = R*(localPoint - localCenter) (body.c), plus the zero
-// result for bodies without a state (static or sleeping).
-func TestOracleBodyLocalPointVelocity(t *testing.T) {
-	t.Parallel()
-
-	w := wboNewWorld(t)
-
-	bd := box2d.DefaultBodyDef()
-	bd.Type = box2d.DynamicBody
-	bd.Position = box2d.Vec2{X: 2.0, Y: 1.0}
-	bd.Rotation = box2d.MakeRot(0.5 * math.Pi)
-	bd.GravityScale = 0.0
-	body := w.CreateBody(&bd)
-
-	w.SetBodyLinearVelocity(body, box2d.Vec2{X: 1.0, Y: 2.0})
-	w.SetBodyAngularVelocity(body, 3.0)
-
-	// r = R(pi/2)*(0.5, 0) = (0, 0.5); v + w x r = (1,2) + 3*(-0.5, 0)
-	// = (-0.5, 2).
-	local := w.BodyLocalPointVelocity(body, box2d.Vec2{X: 0.5, Y: 0.0})
-	require.InDelta(t, -0.5, local.X, 1e-9)
-	require.InDelta(t, 2.0, local.Y, 1e-9)
-
-	// The same point expressed in world space must agree
-	// (body.c b2Body_GetWorldPointVelocity uses r = worldPoint - center).
-	worldPoint := w.BodyWorldPoint(body, box2d.Vec2{X: 0.5, Y: 0.0})
-	world := w.BodyWorldPointVelocity(body, worldPoint)
-	require.InDelta(t, local.X, world.X, 1e-12)
-	require.InDelta(t, local.Y, world.Y, 1e-12)
-
-	// Static bodies have no state: zero velocity.
-	sbd := box2d.DefaultBodyDef()
-	staticBody := w.CreateBody(&sbd)
-	v := w.BodyLocalPointVelocity(staticBody, box2d.Vec2{X: 1.0, Y: 1.0})
-	require.InDelta(t, 0.0, v.X, 0.0)
-	require.InDelta(t, 0.0, v.Y, 0.0)
-
-	// Sleeping bodies have no state either.
-	w.SetBodyLinearVelocity(body, box2d.Vec2Zero)
-	w.SetBodyAngularVelocity(body, 0.0)
-	w.SetBodyAwake(body, false)
-	v = w.BodyLocalPointVelocity(body, box2d.Vec2{X: 0.5, Y: 0.0})
-	require.InDelta(t, 0.0, v.X, 0.0)
-	require.InDelta(t, 0.0, v.Y, 0.0)
-}
-
-// TestOracleWakeBodyTouching checks b2Body_WakeTouching (body.c:1528): waking
-// the bodies touching a body via contacts. Waking a body in a sleeping set
-// wakes the whole set, so the entire sleeping stack wakes.
-func TestOracleWakeBodyTouching(t *testing.T) {
-	t.Parallel()
-
-	w := wboNewWorld(t)
-	wboGround(t, w)
-	bottom, _ := wboDynamicBox(t, w, box2d.Vec2{X: 0.0, Y: 0.5})
-	top, _ := wboDynamicBox(t, w, box2d.Vec2{X: 0.0, Y: 1.5})
-
-	asleep := false
-
-	for range 600 {
-		w.Step(wboDT, wboSubSteps)
-
-		if !w.IsBodyAwake(bottom) && !w.IsBodyAwake(top) {
-			asleep = true
-			break
-		}
-	}
-
-	require.True(t, asleep, "stack must fall asleep first")
-
-	// The top box only touches the bottom box; waking the bottom box wakes
-	// its sleeping solver set, which holds the whole island.
-	w.WakeBodyTouching(top)
-	require.True(t, w.IsBodyAwake(bottom))
-	require.True(t, w.IsBodyAwake(top))
-
-	// Walk the contact list from the other body too: the bottom box holds
-	// contact edges with both orientations (ground contact and top contact),
-	// and waking awake bodies is a no-op (body.c b2WakeBody).
-	w.WakeBodyTouching(bottom)
-	require.True(t, w.IsBodyAwake(bottom))
-	require.True(t, w.IsBodyAwake(top))
-}
 
 // TestOracleMaxLinearSpeedClampsImpulse checks b2LimitVelocity (body.c:28-35)
 // invoked from b2Body_ApplyLinearImpulse and
@@ -273,8 +24,10 @@ func TestOracleWakeBodyTouching(t *testing.T) {
 func TestOracleMaxLinearSpeedClampsImpulse(t *testing.T) {
 	t.Parallel()
 
-	w := wboNewWorld(t)
-	w.SetMaximumLinearSpeed(10.0)
+	def := box2d.DefaultWorldDef()
+	def.MaximumLinearSpeed = 10.0
+	w := box2d.NewWorld(&def)
+	t.Cleanup(w.Destroy)
 
 	newBall := func(x float64) box2d.BodyID {
 		bd := box2d.DefaultBodyDef()
@@ -296,71 +49,14 @@ func TestOracleMaxLinearSpeedClampsImpulse(t *testing.T) {
 	require.InDelta(t, 0.0, vel.Y, 1e-9)
 
 	offCenter := newBall(5.0)
-	point := w.BodyWorldPoint(offCenter, box2d.Vec2{X: 0.0, Y: 0.4})
+	xf := box2d.Transform{P: w.BodyPosition(offCenter), Q: w.BodyRotation(offCenter)}
+	point := box2d.TransformPoint(xf, box2d.Vec2{X: 0.0, Y: 0.4})
 	w.ApplyBodyLinearImpulse(offCenter, box2d.Vec2{X: 1000.0, Y: 0.0}, point, true)
 	vel = w.BodyLinearVelocity(offCenter)
 	speed := math.Hypot(vel.X, vel.Y)
 	require.InDelta(t, 10.0, speed, 1e-9)
 	require.NotEqual(t, 0.0, w.BodyAngularVelocity(offCenter),
 		"off-center impulse must add spin")
-}
-
-// TestOracleBodyNameTruncation: the body name buffer is
-// char[B2_NAME_LENGTH=32] and the copy loop keeps at most 31 characters
-// (body.c:270-284 at creation, body.c:1306-1320 in b2Body_SetName).
-func TestOracleBodyNameTruncation(t *testing.T) {
-	t.Parallel()
-
-	w := wboNewWorld(t)
-	longName := strings.Repeat("a", 40)
-	want := strings.Repeat("a", 31)
-
-	bd := box2d.DefaultBodyDef()
-	bd.Name = longName
-	body := w.CreateBody(&bd)
-	require.Equal(t, want, w.BodyName(body))
-
-	w.SetBodyName(body, longName+"b")
-	require.Equal(t, want, w.BodyName(body))
-
-	w.SetBodyName(body, "short")
-	require.Equal(t, "short", w.BodyName(body))
-}
-
-// TestOracleComputeBodyAABB checks b2Body_ComputeAABB (body.c:483): with no
-// shapes the AABB is a point at the body origin; otherwise it is the union of
-// the shape AABBs. Shape AABBs carry the speculative margin
-// (shape.c:90-101 b2UpdateShapeAABBs adds B2_SPECULATIVE_DISTANCE).
-func TestOracleComputeBodyAABB(t *testing.T) {
-	t.Parallel()
-
-	w := wboNewWorld(t)
-
-	bd := box2d.DefaultBodyDef()
-	bd.Position = box2d.Vec2{X: 2.0, Y: 3.0}
-	body := w.CreateBody(&bd)
-
-	aabb := w.ComputeBodyAABB(body)
-	require.InDelta(t, 2.0, aabb.LowerBound.X, 0.0)
-	require.InDelta(t, 3.0, aabb.LowerBound.Y, 0.0)
-	require.InDelta(t, 2.0, aabb.UpperBound.X, 0.0)
-	require.InDelta(t, 3.0, aabb.UpperBound.Y, 0.0)
-
-	sd := box2d.DefaultShapeDef()
-	c1 := box2d.Circle{Center: box2d.Vec2{X: 1.0, Y: 0.0}, Radius: 0.5}
-	w.CreateCircleShape(body, &sd, &c1)
-
-	c2 := box2d.Circle{Center: box2d.Vec2{X: -1.0, Y: 0.0}, Radius: 0.25}
-	w.CreateCircleShape(body, &sd, &c2)
-
-	// Union of world circle AABBs (geometry.c b2ComputeCircleAABB: p +- r)
-	// inflated by the speculative distance (shape.c:97-100).
-	spec := box2d.SpeculativeDistance
-	aabb = w.ComputeBodyAABB(body)
-	require.InDelta(t, 0.75-spec, aabb.LowerBound.X, 1e-12)
-	require.InDelta(t, 2.5-spec, aabb.LowerBound.Y, 1e-12)
-	require.InDelta(t, 3.5+spec, aabb.UpperBound.X, 1e-12)
-	require.InDelta(t, 3.5+spec, aabb.UpperBound.Y, 1e-12)
 }
 
 // TestOracleBodyContactCapacityAndData checks b2Body_GetContactCapacity and
@@ -399,167 +95,6 @@ func TestOracleBodyContactCapacityAndData(t *testing.T) {
 
 	w.DestroyBody(body)
 	require.False(t, w.IsContactValid(contactID))
-}
-
-// TestOracleApplyMassFromShapes checks b2Body_ApplyMassFromShapes and
-// b2UpdateBodyMassData (body.c): deferred mass with updateBodyMass=false
-// (upstream DeferredMassFlagSyncTest, test_world.c:537), the analytic box
-// mass/inertia, zero-density shapes, and the kinematic zero-mass path.
-func TestOracleApplyMassFromShapes(t *testing.T) {
-	t.Parallel()
-
-	t.Run("DeferredMassThenApply", func(t *testing.T) {
-		t.Parallel()
-
-		w := wboNewWorld(t)
-		bd := box2d.DefaultBodyDef()
-		bd.Type = box2d.DynamicBody
-		body := w.CreateBody(&bd)
-
-		box := box2d.MakeBox(0.5, 0.5)
-		sd := box2d.DefaultShapeDef()
-		sd.UpdateBodyMass = false
-		w.CreatePolygonShape(body, &sd, &box)
-
-		// No automatic mass update: the shapeless-body mass (zero) remains.
-		require.InDelta(t, 0.0, w.BodyMass(body), 0.0)
-
-		w.ApplyBodyMassFromShapes(body)
-
-		// geometry.c b2ComputePolygonMass for a centered 1x1 box, density 1:
-		// m = 1, I = m*(w^2 + h^2)/12 = 1/6 about the centroid.
-		require.InDelta(t, 1.0, w.BodyMass(body), 1e-9)
-		require.InDelta(t, 1.0/6.0, w.BodyRotationalInertia(body), 1e-9)
-		center := w.BodyLocalCenterOfMass(body)
-		require.InDelta(t, 0.0, center.X, 1e-12)
-		require.InDelta(t, 0.0, center.Y, 1e-12)
-
-		w.Step(wboDT, wboSubSteps)
-	})
-
-	t.Run("ZeroDensityShapeIsSkipped", func(t *testing.T) {
-		t.Parallel()
-
-		w := wboNewWorld(t)
-		bd := box2d.DefaultBodyDef()
-		bd.Type = box2d.DynamicBody
-		body := w.CreateBody(&bd)
-
-		box := box2d.MakeBox(0.5, 0.5)
-		sd := box2d.DefaultShapeDef()
-		w.CreatePolygonShape(body, &sd, &box)
-
-		// body.c b2UpdateBodyMassData skips shapes with zero density.
-		zeroSd := box2d.DefaultShapeDef()
-		zeroSd.Density = 0.0
-		circle := box2d.Circle{Center: box2d.Vec2{X: 2.0, Y: 0.0}, Radius: 0.5}
-		w.CreateCircleShape(body, &zeroSd, &circle)
-
-		require.InDelta(t, 1.0, w.BodyMass(body), 1e-9)
-		center := w.BodyLocalCenterOfMass(body)
-		require.InDelta(t, 0.0, center.X, 1e-12)
-	})
-
-	t.Run("KinematicHasZeroMass", func(t *testing.T) {
-		t.Parallel()
-
-		w := wboNewWorld(t)
-		bd := box2d.DefaultBodyDef()
-		bd.Type = box2d.KinematicBody
-		body := w.CreateBody(&bd)
-
-		circle := box2d.Circle{Center: box2d.Vec2Zero, Radius: 0.5}
-		sd := box2d.DefaultShapeDef()
-		w.CreateCircleShape(body, &sd, &circle)
-
-		// body.c:716-736: non-dynamic bodies keep zero mass and inertia.
-		w.ApplyBodyMassFromShapes(body)
-		require.InDelta(t, 0.0, w.BodyMass(body), 0.0)
-		require.InDelta(t, 0.0, w.BodyRotationalInertia(body), 0.0)
-	})
-}
-
-// TestOracleSetBodyMassDataOverride checks b2Body_SetMassData (body.c): the
-// override replaces mass, inertia and local center, and the world center of
-// mass moves to transform * center (docs/simulation.md, mass override rules).
-func TestOracleSetBodyMassDataOverride(t *testing.T) {
-	t.Parallel()
-
-	w := wboNewWorld(t)
-	bd := box2d.DefaultBodyDef()
-	bd.Type = box2d.DynamicBody
-	bd.Position = box2d.Vec2{X: 1.0, Y: 2.0}
-	body := w.CreateBody(&bd)
-	box := box2d.MakeBox(0.5, 0.5)
-	sd := box2d.DefaultShapeDef()
-	w.CreatePolygonShape(body, &sd, &box)
-
-	override := box2d.MassData{
-		Mass:              5.0,
-		Center:            box2d.Vec2{X: 0.5, Y: 0.0},
-		RotationalInertia: 2.0,
-	}
-	w.SetBodyMassData(body, override)
-
-	got := w.BodyMassData(body)
-	require.InDelta(t, 5.0, got.Mass, 0.0)
-	require.InDelta(t, 2.0, got.RotationalInertia, 0.0)
-	require.InDelta(t, 0.5, got.Center.X, 0.0)
-
-	require.InDelta(t, 5.0, w.BodyMass(body), 0.0)
-	require.InDelta(t, 2.0, w.BodyRotationalInertia(body), 0.0)
-
-	worldCenter := w.BodyWorldCenterOfMass(body)
-	require.InDelta(t, 1.5, worldCenter.X, 1e-12)
-	require.InDelta(t, 2.0, worldCenter.Y, 1e-12)
-}
-
-// TestOracleKinematicAndStaticSemantics encodes the docs body-type contracts
-// (docs/simulation.md "Body types"): static and kinematic bodies store zero
-// mass, static bodies never gain velocity, and kinematic bodies move by their
-// velocity while ignoring gravity, forces, torques and impulses
-// (solver.c:99: gravity needs invMass > 0; body.c force/impulse setters
-// early-out for non-dynamic bodies).
-func TestOracleKinematicAndStaticSemantics(t *testing.T) {
-	t.Parallel()
-
-	w := wboNewWorld(t)
-
-	sbd := box2d.DefaultBodyDef()
-	staticBody := w.CreateBody(&sbd)
-	require.InDelta(t, 0.0, w.BodyMass(staticBody), 0.0)
-	w.SetBodyLinearVelocity(staticBody, box2d.Vec2{X: 1.0, Y: 1.0})
-	require.InDelta(t, 0.0, w.BodyLinearVelocity(staticBody).X, 0.0)
-
-	kbd := box2d.DefaultBodyDef()
-	kbd.Type = box2d.KinematicBody
-	kbd.Position = box2d.Vec2{X: 0.0, Y: 5.0}
-	kin := w.CreateBody(&kbd)
-	circle := box2d.Circle{Center: box2d.Vec2Zero, Radius: 0.5}
-	sd := box2d.DefaultShapeDef()
-	w.CreateCircleShape(kin, &sd, &circle)
-
-	require.InDelta(t, 0.0, w.BodyMass(kin), 0.0)
-	require.InDelta(t, 0.0, w.BodyRotationalInertia(kin), 0.0)
-
-	w.SetBodyLinearVelocity(kin, box2d.Vec2{X: 2.0, Y: 0.0})
-	w.ApplyBodyForceToCenter(kin, box2d.Vec2{X: 100.0, Y: 100.0}, true)
-	w.ApplyBodyTorque(kin, 50.0, true)
-	w.ApplyBodyLinearImpulseToCenter(kin, box2d.Vec2{X: 100.0, Y: 100.0}, true)
-	w.ApplyBodyAngularImpulse(kin, 50.0, true)
-
-	for range 60 {
-		w.Step(wboDT, wboSubSteps)
-	}
-
-	// Velocity is untouched by gravity/forces; x advances by v*t = 2.
-	vel := w.BodyLinearVelocity(kin)
-	require.InDelta(t, 2.0, vel.X, 1e-12)
-	require.InDelta(t, 0.0, vel.Y, 1e-12)
-	require.InDelta(t, 0.0, w.BodyAngularVelocity(kin), 1e-12)
-	pos := w.BodyPosition(kin)
-	require.InDelta(t, 2.0, pos.X, 1e-9)
-	require.InDelta(t, 5.0, pos.Y, 1e-9)
 }
 
 // TestOracleGravityScale checks the gravity-scale contract
@@ -684,7 +219,7 @@ func TestOracleMotionLocks(t *testing.T) {
 	// body.c b2Body_SetAngularVelocity: ignored under lockAngularZ.
 	w.SetBodyAngularVelocity(lockAng, 5.0)
 	require.InDelta(t, 0.0, w.BodyAngularVelocity(lockAng), 0.0)
-	w.ApplyBodyTorque(lockAng, 50.0, true)
+	w.ApplyBodyAngularImpulse(lockAng, 50.0, true)
 
 	w.Step(wboDT, wboSubSteps)
 
@@ -872,10 +407,6 @@ func TestOracleSleepEnableFlag(t *testing.T) {
 		require.True(t, w.IsBodyAwake(body), "sleep-disabled body must stay awake")
 	}
 
-	// Sleep threshold round-trip (body.c b2Body_SetSleepThreshold).
-	w.SetBodySleepThreshold(body, 0.1)
-	require.InDelta(t, 0.1, w.BodySleepThreshold(body), 0.0)
-
 	w.EnableBodySleep(body, true)
 	require.True(t, w.IsBodySleepEnabled(body))
 
@@ -895,78 +426,4 @@ func TestOracleSleepEnableFlag(t *testing.T) {
 	// EnableBodySleep(false) wakes a sleeping body (body.c b2Body_EnableSleep).
 	w.EnableBodySleep(body, false)
 	require.True(t, w.IsBodyAwake(body))
-}
-
-// TestOracleContactAndHitEventToggles checks b2Body_EnableContactEvents and
-// b2Body_EnableHitEvents (body.c): contact begin events follow the shape
-// flags (contact.c: events are enabled when either shape opts in) and hit
-// events fire when the approach speed exceeds the world threshold
-// (solver.c:1948-2001).
-func TestOracleContactAndHitEventToggles(t *testing.T) {
-	t.Parallel()
-
-	w := wboNewWorld(t)
-	wboGround(t, w) // ground shape has contact events off (default)
-
-	newEventBox := func(x float64) (box2d.BodyID, box2d.ShapeID) {
-		bd := box2d.DefaultBodyDef()
-		bd.Type = box2d.DynamicBody
-		bd.Position = box2d.Vec2{X: x, Y: 2.0}
-		body := w.CreateBody(&bd)
-		box := box2d.MakeBox(0.5, 0.5)
-		sd := box2d.DefaultShapeDef()
-		sd.EnableContactEvents = true
-		shape := w.CreatePolygonShape(body, &sd, &box)
-
-		return body, shape
-	}
-
-	silentBody, silentShape := newEventBox(0.0)
-	loudBody, loudShape := newEventBox(5.0)
-
-	// Toggle before the contacts are created: the contact picks up the shape
-	// flags at creation time.
-	w.EnableBodyContactEvents(silentBody, false)
-	w.EnableBodyHitEvents(loudBody, true)
-
-	sawSilentBegin := false
-	sawLoudBegin := false
-	sawHit := false
-
-	var hitSpeed float64
-
-	for range 240 {
-		w.Step(wboDT, wboSubSteps)
-
-		events := w.ContactEvents()
-		for i := range events.BeginEvents {
-			e := &events.BeginEvents[i]
-			if e.ShapeIDA == silentShape || e.ShapeIDB == silentShape {
-				sawSilentBegin = true
-			}
-
-			if e.ShapeIDA == loudShape || e.ShapeIDB == loudShape {
-				sawLoudBegin = true
-			}
-		}
-
-		for i := range events.HitEvents {
-			e := &events.HitEvents[i]
-			if e.ShapeIDA == loudShape || e.ShapeIDB == loudShape {
-				sawHit = true
-				hitSpeed = e.ApproachSpeed
-			}
-		}
-	}
-
-	require.False(t, sawSilentBegin, "disabled contact events must suppress begin events")
-	require.True(t, sawLoudBegin, "enabled contact events must produce begin events")
-	require.True(t, sawHit, "enabled hit events must produce a hit on impact")
-
-	// solver.c:1964,1974: only approach speeds above the threshold are kept.
-	require.Greater(t, hitSpeed, w.HitEventThreshold())
-
-	// _ = silentBody keeps parity with upstream naming.
-	require.True(t, w.IsBodyValid(silentBody))
-	require.True(t, w.IsBodyValid(loudBody))
 }

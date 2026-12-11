@@ -209,11 +209,13 @@ func TestBodyCenterOfMassTwoOffsetShapes(t *testing.T) {
 	w.CreateCircleShape(id, &shapeDef, &c1)
 	w.CreateCircleShape(id, &shapeDef, &c2)
 
-	localCenter := w.BodyLocalCenterOfMass(id)
+	b := w.getBodyFullID(id)
+	bSim := w.getBodySim(b)
+	localCenter := bSim.localCenter
 	tassert.InDelta(t, 1.0, localCenter.X, 1e-12)
 	tassert.InDelta(t, 0.0, localCenter.Y, 1e-12)
 
-	worldCenter := w.BodyWorldCenterOfMass(id)
+	worldCenter := bSim.center
 	tassert.InDelta(t, 6.0, worldCenter.X, 1e-12)
 	tassert.InDelta(t, -3.0, worldCenter.Y, 1e-12)
 
@@ -223,40 +225,7 @@ func TestBodyCenterOfMassTwoOffsetShapes(t *testing.T) {
 	m := Pi
 	expectedInertia := 2.0 * (m*0.5 + m*1.0)
 	tassert.InDelta(t, 2.0*m, w.BodyMass(id), 1e-12)
-	tassert.InDelta(t, expectedInertia, w.BodyRotationalInertia(id), 1e-11)
-}
-
-func TestSetBodyMassDataOverride(t *testing.T) {
-	def := DefaultWorldDef()
-
-	w := NewWorld(&def)
-	defer w.Destroy()
-
-	bodyDef := DefaultBodyDef()
-	bodyDef.Type = DynamicBody
-	id := w.CreateBody(&bodyDef)
-
-	shapeDef := DefaultShapeDef()
-	circle := Circle{Center: Vec2Zero, Radius: 1.0}
-	w.CreateCircleShape(id, &shapeDef, &circle)
-
-	override := MassData{Mass: 5.0, Center: Vec2{X: 0.25, Y: -0.5}, RotationalInertia: 2.0}
-	w.SetBodyMassData(id, override)
-
-	tassert.InDelta(t, 5.0, w.BodyMass(id), 0.0)
-	tassert.InDelta(t, 2.0, w.BodyRotationalInertia(id), 0.0)
-	tassert.Equal(t, override.Center, w.BodyLocalCenterOfMass(id))
-	tassert.Equal(t, override, w.BodyMassData(id))
-
-	b := w.getBodyFullID(id)
-	bSim := w.getBodySim(b)
-	tassert.InDelta(t, 1.0/5.0, bSim.invMass, 1e-15)
-	tassert.InDelta(t, 1.0/2.0, bSim.invInertia, 1e-15)
-
-	// ApplyBodyMassFromShapes restores the computed values.
-	w.ApplyBodyMassFromShapes(id)
-	tassert.InDelta(t, Pi, w.BodyMass(id), 1e-12)
-	tassert.Equal(t, Vec2Zero, w.BodyLocalCenterOfMass(id))
+	tassert.InDelta(t, expectedInertia, b.inertia, 1e-11)
 }
 
 func TestMotionLocksZeroVelocities(t *testing.T) {
@@ -306,23 +275,15 @@ func TestBodyTransformRoundTrip(t *testing.T) {
 	rotation := MakeRot(-1.25)
 	w.SetBodyTransform(id, position, rotation)
 
-	transform := w.BodyTransform(id)
-	tassert.Equal(t, position, transform.P)
-	tassert.Equal(t, rotation, transform.Q)
+	tassert.Equal(t, position, w.BodyPosition(id))
+	tassert.Equal(t, rotation, w.BodyRotation(id))
 
 	// World/local point round trip.
 	localPoint := Vec2{X: 0.5, Y: -0.25}
-	worldPoint := w.BodyWorldPoint(id, localPoint)
+	worldPoint := TransformPoint(Transform{P: position, Q: rotation}, localPoint)
 	back := w.BodyLocalPoint(id, worldPoint)
 	tassert.InDelta(t, localPoint.X, back.X, 1e-14)
 	tassert.InDelta(t, localPoint.Y, back.Y, 1e-14)
-
-	// World/local vector round trip.
-	localVector := Vec2{X: 1.0, Y: 1.0}
-	worldVector := w.BodyWorldVector(id, localVector)
-	backVector := w.BodyLocalVector(id, worldVector)
-	tassert.InDelta(t, localVector.X, backVector.X, 1e-14)
-	tassert.InDelta(t, localVector.Y, backVector.Y, 1e-14)
 }
 
 func TestBodyVelocitySetGet(t *testing.T) {
@@ -374,9 +335,6 @@ func TestBodyDampingGravityScaleSleepThreshold(t *testing.T) {
 	w.SetBodyGravityScale(id, 2.0)
 	tassert.InDelta(t, 2.0, w.BodyGravityScale(id), 0.0)
 
-	w.SetBodySleepThreshold(id, 0.123)
-	tassert.InDelta(t, 0.123, w.BodySleepThreshold(id), 0.0)
-
 	tassert.True(t, w.IsBodySleepEnabled(id))
 	w.EnableBodySleep(id, false)
 	tassert.False(t, w.IsBodySleepEnabled(id))
@@ -385,12 +343,6 @@ func TestBodyDampingGravityScaleSleepThreshold(t *testing.T) {
 	tassert.True(t, w.IsBodyBullet(id))
 	w.SetBodyBullet(id, false)
 	tassert.False(t, w.IsBodyBullet(id))
-
-	w.SetBodyName(id, "crate")
-	tassert.Equal(t, "crate", w.BodyName(id))
-
-	w.SetBodyUserData(id, 42)
-	tassert.Equal(t, uint64(42), w.BodyUserData(id))
 }
 
 func TestShapeProxyCounts(t *testing.T) {
@@ -418,15 +370,15 @@ func TestShapeProxyCounts(t *testing.T) {
 	sDynamic := w.CreateCircleShape(dynamicID, &shapeDef, &circle)
 	w.CreateCircleShape(kinematicID, &shapeDef, &circle)
 
-	tassert.Equal(t, 1, w.broadPhase.trees[StaticBody].GetProxyCount())
-	tassert.Equal(t, 1, w.broadPhase.trees[DynamicBody].GetProxyCount())
-	tassert.Equal(t, 1, w.broadPhase.trees[KinematicBody].GetProxyCount())
+	tassert.Equal(t, 1, w.broadPhase.trees[StaticBody].proxyCount)
+	tassert.Equal(t, 1, w.broadPhase.trees[DynamicBody].proxyCount)
+	tassert.Equal(t, 1, w.broadPhase.trees[KinematicBody].proxyCount)
 
 	w.DestroyShape(sDynamic, true)
-	tassert.Equal(t, 0, w.broadPhase.trees[DynamicBody].GetProxyCount())
+	tassert.Equal(t, 0, w.broadPhase.trees[DynamicBody].proxyCount)
 
 	w.DestroyShape(sStatic, true)
-	tassert.Equal(t, 0, w.broadPhase.trees[StaticBody].GetProxyCount())
+	tassert.Equal(t, 0, w.broadPhase.trees[StaticBody].proxyCount)
 
 	tassert.Equal(t, 1, w.Counters().ShapeCount)
 }
@@ -447,28 +399,25 @@ func TestShapeAABBMatchesComputed(t *testing.T) {
 	circle := Circle{Center: Vec2{X: 0.5, Y: -0.5}, Radius: 0.5}
 	sid := w.CreateCircleShape(id, &shapeDef, &circle)
 
-	transform := w.BodyTransform(id)
+	transform := Transform{P: w.BodyPosition(id), Q: w.BodyRotation(id)}
 	expected := ComputeCircleAABB(&circle, transform)
 	expected.LowerBound.X -= SpeculativeDistance
 	expected.LowerBound.Y -= SpeculativeDistance
 	expected.UpperBound.X += SpeculativeDistance
 	expected.UpperBound.Y += SpeculativeDistance
 
-	tassert.Equal(t, expected, w.ShapeAABB(sid))
+	tassert.Equal(t, expected, w.getShape(sid).aabb)
 
 	// SetBodyTransform refreshes the shape AABB the same way.
 	w.SetBodyTransform(id, Vec2{X: -4.0, Y: 1.0}, MakeRot(-0.3))
-	transform = w.BodyTransform(id)
+	transform = Transform{P: w.BodyPosition(id), Q: w.BodyRotation(id)}
 	expected = ComputeCircleAABB(&circle, transform)
 	expected.LowerBound.X -= SpeculativeDistance
 	expected.LowerBound.Y -= SpeculativeDistance
 	expected.UpperBound.X += SpeculativeDistance
 	expected.UpperBound.Y += SpeculativeDistance
 
-	tassert.Equal(t, expected, w.ShapeAABB(sid))
-
-	// ComputeBodyAABB unions the shape AABBs (single shape here).
-	tassert.Equal(t, w.ShapeAABB(sid), w.ComputeBodyAABB(id))
+	tassert.Equal(t, expected, w.getShape(sid).aabb)
 }
 
 func TestDestroyBodyDestroysShapes(t *testing.T) {
@@ -492,7 +441,7 @@ func TestDestroyBodyDestroysShapes(t *testing.T) {
 
 	require.Equal(t, 3, w.BodyShapeCount(id))
 	require.Equal(t, 3, w.Counters().ShapeCount)
-	require.Equal(t, 3, w.broadPhase.trees[DynamicBody].GetProxyCount())
+	require.Equal(t, 3, w.broadPhase.trees[DynamicBody].proxyCount)
 
 	w.DestroyBody(id)
 
@@ -503,7 +452,7 @@ func TestDestroyBodyDestroysShapes(t *testing.T) {
 	tassert.Equal(t, 0, w.Counters().ShapeCount)
 	tassert.Equal(t, 0, w.Counters().BodyCount)
 	tassert.Equal(t, 0, w.Counters().IslandCount)
-	tassert.Equal(t, 0, w.broadPhase.trees[DynamicBody].GetProxyCount())
+	tassert.Equal(t, 0, w.broadPhase.trees[DynamicBody].proxyCount)
 }
 
 func TestShapeAccessors(t *testing.T) {
@@ -517,14 +466,14 @@ func TestShapeAccessors(t *testing.T) {
 	id := w.CreateBody(&bodyDef)
 
 	shapeDef := DefaultShapeDef()
+	shapeDef.UserData = 99
 	circle := Circle{Center: Vec2{X: 0.1, Y: 0.2}, Radius: 0.5}
 	sid := w.CreateCircleShape(id, &shapeDef, &circle)
 
-	tassert.Equal(t, CircleShape, w.ShapeType(sid))
-	tassert.Equal(t, circle, w.ShapeCircle(sid))
 	tassert.False(t, w.IsShapeSensor(sid))
 	tassert.InDelta(t, 1.0, w.ShapeDensity(sid), 0.0)
 	tassert.InDelta(t, 0.6, w.ShapeFriction(sid), 1e-15)
+	tassert.Equal(t, uint64(99), w.ShapeUserData(sid))
 
 	w.SetShapeFriction(sid, 0.9)
 	tassert.InDelta(t, 0.9, w.ShapeFriction(sid), 0.0)
@@ -532,43 +481,15 @@ func TestShapeAccessors(t *testing.T) {
 	w.SetShapeRestitution(sid, 0.4)
 	tassert.InDelta(t, 0.4, w.ShapeRestitution(sid), 0.0)
 
-	w.SetShapeUserMaterial(sid, 33)
-	tassert.Equal(t, uint64(33), w.ShapeUserMaterial(sid))
-
-	w.SetShapeUserData(sid, 99)
-	tassert.Equal(t, uint64(99), w.ShapeUserData(sid))
-
 	// Density change recomputes mass.
 	w.SetShapeDensity(sid, 2.0, true)
 	tassert.InDelta(t, 2.0, w.ShapeDensity(sid), 0.0)
 	tassert.InDelta(t, 2.0*Pi*0.25, w.BodyMass(id), 1e-12)
 
 	// Point tests in world space.
-	center := w.BodyWorldPoint(id, circle.Center)
+	center := TransformPoint(Transform{P: w.BodyPosition(id), Q: w.BodyRotation(id)}, circle.Center)
 	tassert.True(t, w.ShapeTestPoint(sid, center))
 	tassert.False(t, w.ShapeTestPoint(sid, Add(center, Vec2{X: 10.0, Y: 0.0})))
-
-	// Closest point of an internal target is the target itself.
-	closest := w.ShapeClosestPoint(sid, center)
-	tassert.InDelta(t, center.X, closest.X, 1e-12)
-	tassert.InDelta(t, center.Y, closest.Y, 1e-12)
-
-	// Ray cast through the shape center hits the surface.
-	origin := Add(center, Vec2{X: -5.0, Y: 0.0})
-	input := RayCastInput{Origin: origin, Translation: Vec2{X: 10.0, Y: 0.0}, MaxFraction: 1.0}
-	output := w.ShapeRayCast(sid, &input)
-	require.True(t, output.Hit)
-	tassert.InDelta(t, center.X-circle.Radius, output.Point.X, 1e-12)
-
-	// Event flags.
-	w.EnableShapeSensorEvents(sid, true)
-	tassert.True(t, w.AreShapeSensorEventsEnabled(sid))
-	w.EnableShapeContactEvents(sid, true)
-	tassert.True(t, w.AreShapeContactEventsEnabled(sid))
-	w.EnableShapeHitEvents(sid, true)
-	tassert.True(t, w.AreShapeHitEventsEnabled(sid))
-	w.EnableShapePreSolveEvents(sid, true)
-	tassert.True(t, w.AreShapePreSolveEventsEnabled(sid))
 }
 
 func TestSetShapeFilterKeepsProxy(t *testing.T) {
@@ -599,9 +520,9 @@ func TestSetShapeFilterKeepsProxy(t *testing.T) {
 	filter.CategoryBits = 0x02
 	w.SetShapeFilter(sid, filter)
 	tassert.Equal(t, filter, w.ShapeFilter(sid))
-	tassert.Equal(t, 1, w.broadPhase.trees[DynamicBody].GetProxyCount())
+	tassert.Equal(t, 1, w.broadPhase.trees[DynamicBody].proxyCount)
 	tassert.Equal(t, filter.CategoryBits,
-		w.broadPhase.trees[DynamicBody].GetCategoryBits(proxyKeyID(w.shapes[int(sid.index1)-1].proxyKey)))
+		w.broadPhase.trees[DynamicBody].nodes[proxyKeyID(w.shapes[int(sid.index1)-1].proxyKey)].CategoryBits)
 }
 
 func TestSensorShapeBookkeeping(t *testing.T) {
@@ -666,8 +587,9 @@ func TestChainCreateDestroy(t *testing.T) {
 
 	for i := range n {
 		require.True(t, w.IsShapeValid(segments[i]))
-		tassert.Equal(t, ChainSegmentShape, w.ShapeType(segments[i]))
-		tassert.Equal(t, chainID, w.ShapeParentChain(segments[i]))
+		s := w.getShape(segments[i])
+		tassert.Equal(t, ChainSegmentShape, s.shapeType)
+		tassert.Equal(t, int(chainID.index1)-1, s.chainSegment.ChainID)
 	}
 
 	// Chain materials fan out to all segments when there is one material.
@@ -733,8 +655,9 @@ func TestDestroyShapeRejectsChainSegment(t *testing.T) {
 
 	for i := range segCount {
 		require.True(t, w.IsShapeValid(segments[i]))
-		require.Equal(t, ChainSegmentShape, w.ShapeType(segments[i]))
-		require.Equal(t, chainID, w.ShapeParentChain(segments[i]))
+		s := w.getShape(segments[i])
+		require.Equal(t, ChainSegmentShape, s.shapeType)
+		require.Equal(t, int(chainID.index1)-1, s.chainSegment.ChainID)
 	}
 
 	// Snapshot the internal slot and the free list so the no-op can be
@@ -759,8 +682,8 @@ func TestDestroyShapeRejectsChainSegment(t *testing.T) {
 
 		// The segment is still live and still chain-owned.
 		tassert.True(t, w.IsShapeValid(segments[0]))
-		tassert.Equal(t, ChainSegmentShape, w.ShapeType(segments[0]))
-		tassert.Equal(t, chainID, w.ShapeParentChain(segments[0]))
+		tassert.Equal(t, ChainSegmentShape, seg0.shapeType)
+		tassert.Equal(t, int(chainID.index1)-1, seg0.chainSegment.ChainID)
 
 		// The internal slot was not freed: the id is unchanged, the chain
 		// back-pointer is intact, and the free list did not grow (the buggy
@@ -877,7 +800,7 @@ func TestDestroyShapeGuardPreventsRecycledSlotCorruption(t *testing.T) {
 	}
 
 	tassert.True(t, w.IsShapeValid(otherShape), "the unrelated circle must survive DestroyChain")
-	tassert.Equal(t, CircleShape, w.ShapeType(otherShape))
+	tassert.Equal(t, CircleShape, w.getShape(otherShape).shapeType)
 	tassert.Equal(t, otherBody, w.ShapeBody(otherShape))
 	tassert.Equal(t, 1, w.BodyShapeCount(otherBody), "the circle's body keeps its one shape")
 	tassert.Equal(t, 0, w.BodyShapeCount(groundID), "the chain body loses all its segments")
@@ -910,26 +833,12 @@ func TestApplyForcesAndImpulses(t *testing.T) {
 	tassert.InDelta(t, 0.0, velocity.Y, 1e-12)
 
 	// Angular impulse: dw = L / I.
-	inertia := w.BodyRotationalInertia(id)
-	w.ApplyBodyAngularImpulse(id, inertia, true)
+	b := w.getBodyFullID(id)
+	w.ApplyBodyAngularImpulse(id, b.inertia, true)
 	tassert.InDelta(t, 1.0, w.BodyAngularVelocity(id), 1e-12)
 
-	// Forces accumulate on the body sim until the solver runs.
-	w.ApplyBodyForce(id, Vec2{X: 10.0, Y: 0.0}, w.BodyWorldCenterOfMass(id), true)
-	w.ApplyBodyTorque(id, 3.0, true)
-	b := w.getBodyFullID(id)
+	// Force to center accumulates on the body sim until the solver runs.
+	w.ApplyBodyForceToCenter(id, Vec2{X: 10.0, Y: 0.0}, true)
 	bSim := w.getBodySim(b)
 	tassert.Equal(t, Vec2{X: 10.0, Y: 0.0}, bSim.force)
-	tassert.InDelta(t, 3.0, bSim.torque, 0.0)
-
-	w.ClearBodyForces(id)
-	tassert.Equal(t, Vec2Zero, bSim.force)
-	tassert.InDelta(t, 0.0, bSim.torque, 0.0)
-
-	// Point velocity of a rotating body: v = w x r.
-	w.SetBodyLinearVelocity(id, Vec2Zero)
-	w.SetBodyAngularVelocity(id, 2.0)
-	pv := w.BodyWorldPointVelocity(id, Add(w.BodyWorldCenterOfMass(id), Vec2{X: 1.0, Y: 0.0}))
-	tassert.InDelta(t, 0.0, pv.X, 1e-12)
-	tassert.InDelta(t, 2.0, pv.Y, 1e-12)
 }

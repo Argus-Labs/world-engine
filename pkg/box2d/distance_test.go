@@ -460,7 +460,8 @@ func TestPointInPolygon(t *testing.T) {
 	t.Parallel()
 
 	square := box2d.MakeSquare(0.5)
-	rounded := box2d.MakeRoundedBox(0.5, 0.5, 0.1)
+	rounded := box2d.MakeBox(0.5, 0.5)
+	rounded.Radius = 0.1
 
 	t.Run("sharp box", func(t *testing.T) {
 		t.Parallel()
@@ -487,7 +488,8 @@ func TestShapeCastPolygonRayConsistency(t *testing.T) {
 	t.Run("rounded polygon matches ray cast exactly", func(t *testing.T) {
 		t.Parallel()
 
-		rounded := box2d.MakeRoundedBox(0.5, 0.5, 0.25)
+		rounded := box2d.MakeBox(0.5, 0.5)
+		rounded.Radius = 0.25
 		ray := box2d.RayCastInput{
 			Origin:      box2d.Vec2{X: 2, Y: 0.1},
 			Translation: box2d.Vec2{X: -2, Y: 0},
@@ -539,7 +541,8 @@ func TestShapeCastPolygonRayConsistency(t *testing.T) {
 		t.Parallel()
 		// Regression for the removed E2 assert+miss fallback: a rounded
 		// polygon ray cast must hit via the shape-cast path.
-		rounded := box2d.MakeRoundedBox(0.5, 0.5, 0.25)
+		rounded := box2d.MakeBox(0.5, 0.5)
+		rounded.Radius = 0.25
 		ray := box2d.RayCastInput{
 			Origin:      box2d.Vec2{X: 2, Y: 0},
 			Translation: box2d.Vec2{X: -2, Y: 0},

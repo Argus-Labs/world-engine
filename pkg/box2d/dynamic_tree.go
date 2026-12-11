@@ -10,7 +10,7 @@
 //     cache line, two nodes per Apple M 128-byte line) and the query/ray-cast
 //     hot loops are bound by node loads. A few locals are int32 too, for the
 //     same reason rather than by oversight — the fixed traversal stacks
-//     ([treeStackSize]int32 in Query, QueryAll, RayCast and ShapeCast, 4 KiB
+//     ([treeStackSize]int32 in Query, RayCast and ShapeCast, 4 KiB
 //     of frame instead of 8) and removeLeaf's sibling scratch, all of which
 //     hold values read straight out of those int32 fields. No
 //     index ever approaches 2^31, so the narrow storage cannot affect
@@ -189,11 +189,6 @@ func defaultTreeNode() TreeNode {
 // isLeaf reports whether the node is a leaf (upstream b2IsLeaf).
 func isLeaf(node *TreeNode) bool {
 	return node.Flags&leafNode != 0
-}
-
-// isAllocated reports whether the node is allocated (upstream b2IsAllocated).
-func isAllocated(node *TreeNode) bool {
-	return node.Flags&allocatedNode != 0
 }
 
 // maxUInt16 returns the larger of two uint16 values (upstream b2MaxUInt16).
@@ -867,12 +862,6 @@ func (tree *DynamicTree) DestroyProxy(proxyID int) {
 	tree.proxyCount--
 }
 
-// GetProxyCount returns the number of proxies created (upstream
-// b2DynamicTree_GetProxyCount).
-func (tree *DynamicTree) GetProxyCount() int {
-	return tree.proxyCount
-}
-
 // MoveProxy moves a proxy to a new AABB by removing and reinserting it
 // (upstream b2DynamicTree_MoveProxy).
 func (tree *DynamicTree) MoveProxy(proxyID int, aabb AABB) {
@@ -934,39 +923,6 @@ func (tree *DynamicTree) EnlargeProxy(proxyID int, aabb AABB) {
 	}
 }
 
-// SetCategoryBits modifies the category bits on a proxy. This is an expensive
-// operation (upstream b2DynamicTree_SetCategoryBits).
-func (tree *DynamicTree) SetCategoryBits(proxyID int, categoryBits uint64) {
-	nodes := tree.nodes
-
-	assert(nodes[proxyID].Child1 == NullIndex)
-	assert(nodes[proxyID].Child2 == NullIndex)
-	assert(nodes[proxyID].Flags&leafNode == leafNode)
-
-	nodes[proxyID].CategoryBits = categoryBits
-
-	// Fix up category bits in ancestor internal nodes
-	nodeIndex := nodes[proxyID].Parent
-	for nodeIndex != NullIndex {
-		node := &nodes[nodeIndex]
-		child1 := node.Child1
-		assert(child1 != NullIndex)
-
-		child2 := node.Child2
-		assert(child2 != NullIndex)
-		node.CategoryBits = nodes[child1].CategoryBits | nodes[child2].CategoryBits
-
-		nodeIndex = node.Parent
-	}
-}
-
-// GetCategoryBits returns the category bits on a proxy (upstream
-// b2DynamicTree_GetCategoryBits).
-func (tree *DynamicTree) GetCategoryBits(proxyID int) uint64 {
-	assert(0 <= proxyID && proxyID < tree.nodeCapacity)
-	return tree.nodes[proxyID].CategoryBits
-}
-
 // GetHeight returns the height of the binary tree (upstream
 // b2DynamicTree_GetHeight).
 func (tree *DynamicTree) GetHeight() int {
@@ -975,40 +931,6 @@ func (tree *DynamicTree) GetHeight() int {
 	}
 
 	return int(tree.nodes[tree.root].Height)
-}
-
-// GetAreaRatio returns the ratio of the sum of the internal node areas to the
-// root area (upstream b2DynamicTree_GetAreaRatio).
-func (tree *DynamicTree) GetAreaRatio() float64 {
-	if tree.root == NullIndex {
-		return 0.0
-	}
-
-	root := &tree.nodes[tree.root]
-	rootArea := perimeter(root.AABB)
-
-	totalArea := 0.0
-
-	for i := range tree.nodeCapacity {
-		node := &tree.nodes[i]
-		if !isAllocated(node) || isLeaf(node) || i == tree.root {
-			continue
-		}
-
-		totalArea += perimeter(node.AABB)
-	}
-
-	return totalArea / rootArea
-}
-
-// GetRootBounds returns the bounding box that contains the entire tree
-// (upstream b2DynamicTree_GetRootBounds).
-func (tree *DynamicTree) GetRootBounds() AABB {
-	if tree.root != NullIndex {
-		return tree.nodes[tree.root].AABB
-	}
-
-	return AABB{LowerBound: Vec2Zero, UpperBound: Vec2Zero}
 }
 
 // GetUserData returns the user data of a proxy (upstream
@@ -1236,52 +1158,6 @@ func (tree *DynamicTree) Query(aabb AABB, maskBits uint64, callback TreeQueryCal
 		result.NodeVisits++
 
 		if AABBOverlaps(node.AABB, aabb) && node.CategoryBits&maskBits != 0 {
-			switch {
-			case isLeaf(node):
-				// callback to user code with proxy id
-				proceed := callback(int(nodeID), node.UserData, context)
-				result.LeafVisits++
-
-				if !proceed {
-					return result
-				}
-			case stackCount < treeStackSize-1:
-				stack[stackCount] = node.Child1
-				stackCount++
-				stack[stackCount] = node.Child2
-				stackCount++
-			default:
-				assert(stackCount < treeStackSize-1)
-			}
-		}
-	}
-
-	return result
-}
-
-// QueryAll finds all proxies overlapping the supplied AABB without filtering
-// (upstream b2DynamicTree_QueryAll).
-func (tree *DynamicTree) QueryAll(aabb AABB, callback TreeQueryCallbackFcn, context any) TreeStats {
-	var result TreeStats
-
-	if tree.nodeCount == 0 {
-		return result
-	}
-
-	var stack [treeStackSize]int32
-
-	stackCount := 0
-	stack[stackCount] = int32(tree.root)
-	stackCount++
-
-	for stackCount > 0 {
-		stackCount--
-		nodeID := stack[stackCount]
-
-		node := &tree.nodes[nodeID]
-		result.NodeVisits++
-
-		if AABBOverlaps(node.AABB, aabb) {
 			switch {
 			case isLeaf(node):
 				// callback to user code with proxy id

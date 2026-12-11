@@ -1,8 +1,8 @@
 // Ported to Go from Box2D v3.2.0 (https://github.com/erincatto/box2d) — file src/body.c, src/body.h.
 //
 // Public API mapping: b2Body_GetPosition → (*World).BodyPosition,
-// b2Body_SetTransform → (*World).SetBodyTransform, b2Body_ApplyForce →
-// (*World).ApplyBodyForce, and so on (getters are Get-less).
+// b2Body_SetTransform → (*World).SetBodyTransform, b2Body_ApplyLinearImpulse →
+// (*World).ApplyBodyLinearImpulse, and so on (getters are Get-less).
 //
 // Deviations from upstream:
 //   - The fixed char name[32] becomes a Go string truncated to 31 bytes.
@@ -691,35 +691,6 @@ func (w *World) BodyContactData(bodyID BodyID, contactData []ContactData) int {
 	return index
 }
 
-// ComputeBodyAABB returns the current world AABB that contains all the
-// attached shapes. Note that this may not encompass the body origin. If there
-// are no shapes attached then the returned AABB is empty and centered on the
-// body origin (upstream b2Body_ComputeAABB).
-func (w *World) ComputeBodyAABB(bodyID BodyID) AABB {
-	w.panicIfPoisoned()
-
-	if w.locked {
-		assert(false)
-		return AABB{}
-	}
-
-	b := w.getBodyFullID(bodyID)
-	if b.headShapeID == NullIndex {
-		transform := w.getBodyTransform(b.id)
-		return AABB{LowerBound: transform.P, UpperBound: transform.P}
-	}
-
-	s := &w.shapes[b.headShapeID]
-
-	aabb := s.aabb
-	for s.nextShapeID != NullIndex {
-		s = &w.shapes[s.nextShapeID]
-		aabb = AABBUnion(aabb, s.aabb)
-	}
-
-	return aabb
-}
-
 // updateBodyMassData recomputes a body's mass, center of mass and rotational
 // inertia from its shapes (upstream b2UpdateBodyMassData).
 func (w *World) updateBodyMassData(b *body) {
@@ -857,13 +828,6 @@ func (w *World) BodyRotation(bodyID BodyID) Rot {
 	return w.getBodyTransformQuick(b).Q
 }
 
-// BodyTransform returns the world transform of a body
-// (upstream b2Body_GetTransform).
-func (w *World) BodyTransform(bodyID BodyID) Transform {
-	b := w.getBodyFullID(bodyID)
-	return w.getBodyTransformQuick(b)
-}
-
 // BodyLocalPoint returns a local point on a body given a world point
 // (upstream b2Body_GetLocalPoint).
 func (w *World) BodyLocalPoint(bodyID BodyID, worldPoint Vec2) Vec2 {
@@ -871,33 +835,6 @@ func (w *World) BodyLocalPoint(bodyID BodyID, worldPoint Vec2) Vec2 {
 	transform := w.getBodyTransformQuick(b)
 
 	return InvTransformPoint(transform, worldPoint)
-}
-
-// BodyWorldPoint returns a world point on a body given a local point
-// (upstream b2Body_GetWorldPoint).
-func (w *World) BodyWorldPoint(bodyID BodyID, localPoint Vec2) Vec2 {
-	b := w.getBodyFullID(bodyID)
-	transform := w.getBodyTransformQuick(b)
-
-	return TransformPoint(transform, localPoint)
-}
-
-// BodyLocalVector returns a local vector on a body given a world vector
-// (upstream b2Body_GetLocalVector).
-func (w *World) BodyLocalVector(bodyID BodyID, worldVector Vec2) Vec2 {
-	b := w.getBodyFullID(bodyID)
-	transform := w.getBodyTransformQuick(b)
-
-	return InvRotateVector(transform.Q, worldVector)
-}
-
-// BodyWorldVector returns a world vector on a body given a local vector
-// (upstream b2Body_GetWorldVector).
-func (w *World) BodyWorldVector(bodyID BodyID, localVector Vec2) Vec2 {
-	b := w.getBodyFullID(bodyID)
-	transform := w.getBodyTransformQuick(b)
-
-	return RotateVector(transform.Q, localVector)
 }
 
 // SetBodyTransform sets the world transform of a body. This acts as a
@@ -1028,119 +965,6 @@ func (w *World) SetBodyAngularVelocity(bodyID BodyID, angularVelocity float64) {
 	state.angularVelocity = angularVelocity
 }
 
-// SetBodyTargetTransform sets the velocity to reach the given transform after
-// a given time step. The result will be close but maybe not exact. This makes
-// it difficult to push a body that is connected with joints or in contact
-// with heavy bodies (upstream b2Body_SetTargetTransform).
-func (w *World) SetBodyTargetTransform(bodyID BodyID, target Transform, timeStep float64, wake bool) {
-	b := w.getBodyFullID(bodyID)
-
-	if b.setIndex == disabledSet {
-		return
-	}
-
-	if b.bodyType == StaticBody || timeStep <= 0.0 {
-		return
-	}
-
-	if b.setIndex != awakeSet && !wake {
-		return
-	}
-
-	sim := w.getBodySim(b)
-
-	// Compute linear velocity
-	center1 := sim.center
-	center2 := TransformPoint(target, sim.localCenter)
-	invTimeStep := 1.0 / timeStep
-	linearVelocity := MulSV(invTimeStep, Sub(center2, center1))
-
-	// Compute angular velocity
-	q1 := sim.transform.Q
-	q2 := target.Q
-	deltaAngle := RelativeAngle(q1, q2)
-	angularVelocity := invTimeStep * deltaAngle
-
-	// Early out if the body is asleep already and the desired movement is small
-	if b.setIndex != awakeSet {
-		maxVelocity := mulAdd(absFloat(angularVelocity), sim.maxExtent, Length(linearVelocity))
-
-		// Return if velocity would be sleepy
-		if maxVelocity < b.sleepThreshold {
-			return
-		}
-
-		// Must wake for state to exist
-		w.wakeBody(b)
-	}
-
-	assert(b.setIndex == awakeSet)
-
-	state := w.getBodyState(b)
-	state.linearVelocity = linearVelocity
-	state.angularVelocity = angularVelocity
-}
-
-// BodyLocalPointVelocity returns the linear velocity of a local point
-// attached to a body, usually in meters per second
-// (upstream b2Body_GetLocalPointVelocity).
-func (w *World) BodyLocalPointVelocity(bodyID BodyID, localPoint Vec2) Vec2 {
-	b := w.getBodyFullID(bodyID)
-
-	state := w.getBodyState(b)
-	if state == nil {
-		return Vec2Zero
-	}
-
-	set := &w.solverSets[b.setIndex]
-	bSim := &set.bodySims[b.localIndex]
-
-	r := RotateVector(bSim.transform.Q, Sub(localPoint, bSim.localCenter))
-
-	return Add(state.linearVelocity, CrossSV(state.angularVelocity, r))
-}
-
-// BodyWorldPointVelocity returns the linear velocity of a world point
-// attached to a body, usually in meters per second
-// (upstream b2Body_GetWorldPointVelocity).
-func (w *World) BodyWorldPointVelocity(bodyID BodyID, worldPoint Vec2) Vec2 {
-	b := w.getBodyFullID(bodyID)
-
-	state := w.getBodyState(b)
-	if state == nil {
-		return Vec2Zero
-	}
-
-	set := &w.solverSets[b.setIndex]
-	bSim := &set.bodySims[b.localIndex]
-
-	r := Sub(worldPoint, bSim.center)
-
-	return Add(state.linearVelocity, CrossSV(state.angularVelocity, r))
-}
-
-// ApplyBodyForce applies a force at a world point. If the force is not
-// applied at the center of mass, it will generate a torque and affect the
-// angular velocity. The force is ignored if the body is not awake
-// (upstream b2Body_ApplyForce).
-func (w *World) ApplyBodyForce(bodyID BodyID, force, point Vec2, wake bool) {
-	b := w.getBodyFullID(bodyID)
-
-	if b.bodyType != DynamicBody || b.setIndex == disabledSet {
-		return
-	}
-
-	if wake && b.setIndex >= firstSleepingSet {
-		w.wakeBody(b)
-	}
-
-	if b.setIndex == awakeSet {
-		bSim := w.getBodySim(b)
-		bSim.force = Add(bSim.force, force)
-		bSim.torque += Cross(Sub(point, bSim.center), force)
-	}
-}
-
 // ApplyBodyForceToCenter applies a force to the center of mass. The force is
 // ignored if the body is not awake (upstream b2Body_ApplyForceToCenter).
 func (w *World) ApplyBodyForceToCenter(bodyID BodyID, force Vec2, wake bool) {
@@ -1158,35 +982,6 @@ func (w *World) ApplyBodyForceToCenter(bodyID BodyID, force Vec2, wake bool) {
 		bSim := w.getBodySim(b)
 		bSim.force = Add(bSim.force, force)
 	}
-}
-
-// ApplyBodyTorque applies a torque. This affects the angular velocity without
-// affecting the linear velocity. The torque is ignored if the body is not
-// awake (upstream b2Body_ApplyTorque).
-func (w *World) ApplyBodyTorque(bodyID BodyID, torque float64, wake bool) {
-	b := w.getBodyFullID(bodyID)
-
-	if b.bodyType != DynamicBody || b.setIndex == disabledSet {
-		return
-	}
-
-	if wake && b.setIndex >= firstSleepingSet {
-		w.wakeBody(b)
-	}
-
-	if b.setIndex == awakeSet {
-		bSim := w.getBodySim(b)
-		bSim.torque += torque
-	}
-}
-
-// ClearBodyForces clears the accumulated force and torque on a body
-// (upstream b2Body_ClearForces).
-func (w *World) ClearBodyForces(bodyID BodyID) {
-	b := w.getBodyFullID(bodyID)
-	bSim := w.getBodySim(b)
-	bSim.force = Vec2Zero
-	bSim.torque = 0.0
 }
 
 // ApplyBodyLinearImpulse applies an impulse at a point. This immediately
@@ -1494,24 +1289,6 @@ func (w *World) SetBodyType(bodyID BodyID, bodyType BodyType) {
 	w.validateIsland(b.islandID)
 }
 
-// SetBodyName sets the body name, up to 31 bytes (upstream b2Body_SetName).
-func (w *World) SetBodyName(bodyID BodyID, name string) {
-	b := w.getBodyFullID(bodyID)
-	b.name = truncateName(name)
-}
-
-// BodyName returns the body name (upstream b2Body_GetName).
-func (w *World) BodyName(bodyID BodyID) string {
-	b := w.getBodyFullID(bodyID)
-	return b.name
-}
-
-// SetBodyUserData sets the user data on a body (upstream b2Body_SetUserData).
-func (w *World) SetBodyUserData(bodyID BodyID, userData uint64) {
-	b := w.getBodyFullID(bodyID)
-	b.userData = userData
-}
-
 // BodyUserData returns the user data stored on a body
 // (upstream b2Body_GetUserData).
 func (w *World) BodyUserData(bodyID BodyID) uint64 {
@@ -1524,80 +1301,6 @@ func (w *World) BodyUserData(bodyID BodyID) uint64 {
 func (w *World) BodyMass(bodyID BodyID) float64 {
 	b := w.getBodyFullID(bodyID)
 	return b.mass
-}
-
-// BodyRotationalInertia returns the rotational inertia of the body, usually
-// in kg*m^2 (upstream b2Body_GetRotationalInertia).
-func (w *World) BodyRotationalInertia(bodyID BodyID) float64 {
-	b := w.getBodyFullID(bodyID)
-	return b.inertia
-}
-
-// BodyLocalCenterOfMass returns the center of mass position of the body in
-// local space (upstream b2Body_GetLocalCenterOfMass).
-func (w *World) BodyLocalCenterOfMass(bodyID BodyID) Vec2 {
-	b := w.getBodyFullID(bodyID)
-	bSim := w.getBodySim(b)
-
-	return bSim.localCenter
-}
-
-// BodyWorldCenterOfMass returns the center of mass position of the body in
-// world space (upstream b2Body_GetWorldCenterOfMass).
-func (w *World) BodyWorldCenterOfMass(bodyID BodyID) Vec2 {
-	b := w.getBodyFullID(bodyID)
-	bSim := w.getBodySim(b)
-
-	return bSim.center
-}
-
-// SetBodyMassData overrides the body's mass properties. Normally this is
-// computed automatically using the shape geometry and density. This
-// information is lost if a shape is added or removed or if the body type
-// changes (upstream b2Body_SetMassData).
-func (w *World) SetBodyMassData(bodyID BodyID, massData MassData) {
-	assert(IsValidFloat(massData.Mass) && massData.Mass >= 0.0)
-	assert(IsValidFloat(massData.RotationalInertia) && massData.RotationalInertia >= 0.0)
-
-	if debugAsserts {
-		assert(IsValidVec2(massData.Center))
-	}
-
-	if w.locked {
-		assert(false)
-		return
-	}
-
-	b := w.getBodyFullID(bodyID)
-	bSim := w.getBodySim(b)
-
-	b.mass = massData.Mass
-	b.inertia = massData.RotationalInertia
-	bSim.localCenter = massData.Center
-
-	center := TransformPoint(bSim.transform, massData.Center)
-	bSim.center = center
-	bSim.center0 = center
-
-	if b.mass > 0.0 {
-		bSim.invMass = 1.0 / b.mass
-	} else {
-		bSim.invMass = 0.0
-	}
-
-	if b.inertia > 0.0 {
-		bSim.invInertia = 1.0 / b.inertia
-	} else {
-		bSim.invInertia = 0.0
-	}
-}
-
-// BodyMassData returns the mass data for a body (upstream b2Body_GetMassData).
-func (w *World) BodyMassData(bodyID BodyID) MassData {
-	b := w.getBodyFullID(bodyID)
-	bSim := w.getBodySim(b)
-
-	return MassData{Mass: b.mass, Center: bSim.localCenter, RotationalInertia: b.inertia}
 }
 
 // ApplyBodyMassFromShapes updates the body mass data. This should be called
@@ -1719,32 +1422,6 @@ func (w *World) SetBodyAwake(bodyID BodyID, awake bool) {
 	}
 }
 
-// WakeBodyTouching wakes all the bodies touching this body via contacts
-// (upstream b2Body_WakeTouching).
-func (w *World) WakeBodyTouching(bodyID BodyID) {
-	b := w.getBodyFullID(bodyID)
-
-	contactKey := b.headContactKey
-	for contactKey != NullIndex {
-		contactID := contactKey >> 1
-		edgeIndex := contactKey & 1
-
-		c := &w.contacts[contactID]
-		shapeA := &w.shapes[c.shapeIDA]
-		shapeB := &w.shapes[c.shapeIDB]
-
-		if shapeA.bodyID == int(bodyID.index1)-1 {
-			otherBody := &w.bodies[shapeB.bodyID]
-			w.wakeBody(otherBody)
-		} else {
-			otherBody := &w.bodies[shapeA.bodyID]
-			w.wakeBody(otherBody)
-		}
-
-		contactKey = c.edges[edgeIndex].nextKey
-	}
-}
-
 // IsBodyEnabled reports whether this body is enabled
 // (upstream b2Body_IsEnabled).
 func (w *World) IsBodyEnabled(bodyID BodyID) bool {
@@ -1757,20 +1434,6 @@ func (w *World) IsBodyEnabled(bodyID BodyID) bool {
 func (w *World) IsBodySleepEnabled(bodyID BodyID) bool {
 	b := w.getBodyFullID(bodyID)
 	return b.enableSleep
-}
-
-// SetBodySleepThreshold sets the sleep threshold, usually in meters per
-// second (upstream b2Body_SetSleepThreshold).
-func (w *World) SetBodySleepThreshold(bodyID BodyID, sleepThreshold float64) {
-	b := w.getBodyFullID(bodyID)
-	b.sleepThreshold = sleepThreshold
-}
-
-// BodySleepThreshold returns the sleep threshold, usually in meters per
-// second (upstream b2Body_GetSleepThreshold).
-func (w *World) BodySleepThreshold(bodyID BodyID) float64 {
-	b := w.getBodyFullID(bodyID)
-	return b.sleepThreshold
 }
 
 // EnableBodySleep enables or disables sleeping for this body. If sleep is
@@ -2036,35 +1699,6 @@ func (w *World) IsBodyBullet(bodyID BodyID) bool {
 	bSim := w.getBodySim(b)
 
 	return bSim.flags&isBullet != 0
-}
-
-// EnableBodyContactEvents enables/disables contact events on all shapes
-// (upstream b2Body_EnableContactEvents).
-//
-// Warning: changing this at runtime may cause mismatched begin/end touch
-// events.
-func (w *World) EnableBodyContactEvents(bodyID BodyID, flag bool) {
-	b := w.getBodyFullID(bodyID)
-
-	shapeID := b.headShapeID
-	for shapeID != NullIndex {
-		s := &w.shapes[shapeID]
-		s.enableContactEvents = flag
-		shapeID = s.nextShapeID
-	}
-}
-
-// EnableBodyHitEvents enables/disables hit events on all shapes
-// (upstream b2Body_EnableHitEvents).
-func (w *World) EnableBodyHitEvents(bodyID BodyID, flag bool) {
-	b := w.getBodyFullID(bodyID)
-
-	shapeID := b.headShapeID
-	for shapeID != NullIndex {
-		s := &w.shapes[shapeID]
-		s.enableHitEvents = flag
-		shapeID = s.nextShapeID
-	}
 }
 
 // BodyShapeCount returns the number of shapes on this body

@@ -86,7 +86,7 @@ func createBoxBody(t *testing.T, w *World, halfExtent Vec2, pos Vec2, enableEven
 // pos. Gravity and sleep are off; contact events are enabled on both shapes
 // when enableEvents is true. The recycle distance is left at the default
 // (ContactRecycleDistance) so callers can override it for an isolated cosine
-// gate (SetContactRecycleDistance) or keep the default to exercise the
+// gate (w.contactRecycleDistance) or keep the default to exercise the
 // distance/sine gate. Transform-setting tests reset the pose before each
 // step; the spinning test preserves integrated motion.
 func recycleTestWorld(t *testing.T, halfExtent Vec2, pos Vec2, enableEvents bool) (*World, BodyID, ShapeID, ShapeID) {
@@ -117,7 +117,7 @@ func recycleTestWorld(t *testing.T, halfExtent Vec2, pos Vec2, enableEvents bool
 func recycleGuardTestWorld(t *testing.T) (*World, BodyID) {
 	t.Helper()
 	w, body, _, _ := recycleTestWorld(t, Vec2{X: 0.05, Y: 0.05}, guardRestPos, false)
-	w.SetContactRecycleDistance(enlargedRecycleDistance)
+	w.contactRecycleDistance = enlargedRecycleDistance
 
 	return w, body
 }
@@ -406,7 +406,7 @@ func TestContactRecycleAsymmetricRotation(t *testing.T) {
 	t.Parallel()
 
 	w, bodyA, _ := twoOverlappingBoxes(t)
-	w.SetContactRecycleDistance(enlargedRecycleDistance)
+	w.contactRecycleDistance = enlargedRecycleDistance
 
 	sim := stepAndFindContact(t, w, bodyA)
 	require.Equal(t, w.getBodyFullID(bodyA).id, w.shapes[sim.shapeIDA].bodyID,
@@ -451,7 +451,7 @@ func setupRecycleEventWorld(t *testing.T, halfExtent Vec2, pos Vec2, recycleDist
 	t.Helper()
 
 	w, body, groundShape, bodyShape := recycleTestWorld(t, halfExtent, pos, true)
-	w.SetContactRecycleDistance(recycleDistance)
+	w.contactRecycleDistance = recycleDistance
 
 	sim := stepAndFindContact(t, w, body)
 

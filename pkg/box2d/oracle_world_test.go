@@ -80,12 +80,22 @@ func wboDynamicBox(t *testing.T, w *box2d.World, pos box2d.Vec2) (box2d.BodyID, 
 func wboRestingPreSolveScene(t *testing.T) (*box2d.World, box2d.BodyID) {
 	t.Helper()
 
-	w := wboNewWorld(t)
-	w.SetGravity(box2d.Vec2Zero)
-	w.EnableSleeping(false)
+	def := box2d.DefaultWorldDef()
+	def.Gravity = box2d.Vec2Zero
+	def.EnableSleep = false
+	w := box2d.NewWorld(&def)
+	t.Cleanup(w.Destroy)
+
 	wboGround(t, w)
-	body, boxShape := wboDynamicBox(t, w, box2d.Vec2{X: 0.0, Y: wboRestingBoxY})
-	w.EnableShapePreSolveEvents(boxShape, true)
+
+	bd := box2d.DefaultBodyDef()
+	bd.Type = box2d.DynamicBody
+	bd.Position = box2d.Vec2{X: 0.0, Y: wboRestingBoxY}
+	body := w.CreateBody(&bd)
+	box := box2d.MakeBox(0.5, 0.5)
+	sd := box2d.DefaultShapeDef()
+	sd.EnablePreSolveEvents = true
+	w.CreatePolygonShape(body, &sd, &box)
 
 	return w, body
 }
@@ -202,22 +212,6 @@ func TestOracleWorldCoverage(t *testing.T) {
 	w := box2d.NewWorld(&def)
 	t.Cleanup(w.Destroy)
 
-	w.EnableSleeping(true)
-	w.EnableSleeping(false)
-	require.False(t, w.IsSleepingEnabled())
-
-	w.EnableContinuous(false)
-	w.EnableContinuous(true)
-	require.True(t, w.IsContinuousEnabled())
-
-	w.SetRestitutionThreshold(0.0)
-	w.SetRestitutionThreshold(2.0)
-	require.InDelta(t, 2.0, w.RestitutionThreshold(), 0.0)
-
-	w.SetHitEventThreshold(0.0)
-	w.SetHitEventThreshold(100.0)
-	require.InDelta(t, 100.0, w.HitEventThreshold(), 0.0)
-
 	// test_world.c:293-294: register callbacks; upstream only checks linkage.
 	w.SetCustomFilterCallback(func(_, _ box2d.ShapeID, ctx any) bool {
 		require.Nil(t, ctx)
@@ -239,50 +233,8 @@ func TestOracleWorldCoverage(t *testing.T) {
 	})
 	w.SetRestitutionCallback(nil)
 
-	g := box2d.Vec2{X: 1.0, Y: 2.0}
-	w.SetGravity(g)
-	require.InDelta(t, g.X, w.Gravity().X, 0.0)
-	require.InDelta(t, g.Y, w.Gravity().Y, 0.0)
-
-	w.SetContactTuning(10.0, 2.0, 4.0)
-
-	w.SetMaximumLinearSpeed(10.0)
-	require.InDelta(t, 10.0, w.MaximumLinearSpeed(), 0.0)
-
-	w.EnableWarmStarting(true)
-	require.True(t, w.IsWarmStartingEnabled())
-
-	require.Equal(t, 0, w.AwakeBodyCount())
-
-	w.SetUserData(42)
-	require.Equal(t, uint64(42), w.UserData())
-
+	w.SetGravity(box2d.Vec2{X: 1.0, Y: 2.0})
 	w.Step(1.0, 1)
-}
-
-// TestOracleContactTuningAndRecycleDistance covers the unlocked paths of
-// b2World_SetContactTuning and b2World_SetContactRecycleDistance
-// (physics_world.c): the recycle distance must round-trip and a scene must
-// keep settling with modified tuning.
-func TestOracleContactTuningAndRecycleDistance(t *testing.T) {
-	t.Parallel()
-
-	w := wboNewWorld(t)
-	wboGround(t, w)
-
-	w.SetContactRecycleDistance(2.5)
-	require.InDelta(t, 2.5, w.ContactRecycleDistance(), 0.0)
-
-	w.SetContactTuning(45.0, 5.0, 2.0)
-
-	body, _ := wboDynamicBox(t, w, box2d.Vec2{X: 0.0, Y: 1.0})
-	for range 120 {
-		w.Step(wboDT, wboSubSteps)
-	}
-
-	// Analytic rest height: ground top (y=0) + half extent (0.5), within a
-	// few linear slops (core.h B2_LINEAR_SLOP scale).
-	require.InDelta(t, 0.5, w.BodyPosition(body).Y, 4.0*box2d.LinearSlop)
 }
 
 // TestOracleLockedWorldIgnoresCalls verifies the locked-world guards. The
@@ -345,14 +297,6 @@ func TestOracleLockedWorldIgnoresCalls(t *testing.T) {
 		require.Empty(t, w.JointEvents().JointEvents)
 
 		// World mutators are ignored while locked.
-		w.EnableSleeping(false)
-		w.EnableWarmStarting(false)
-		w.EnableContinuous(false)
-		w.SetRestitutionThreshold(9.0)
-		w.SetHitEventThreshold(9.0)
-		w.SetContactRecycleDistance(9.0)
-		w.SetMaximumLinearSpeed(9.0)
-		w.SetContactTuning(60.0, 5.0, 5.0)
 		w.SetFrictionCallback(func(_ float64, _ uint64, _ float64, _ uint64) float64 {
 			return 0.0
 		})
@@ -370,16 +314,12 @@ func TestOracleLockedWorldIgnoresCalls(t *testing.T) {
 		w.SetBodyGravityScale(body, 9.0)
 		w.SetBodyAwake(body, false)
 		w.EnableBodySleep(body, false)
-		w.SetBodyMassData(body, box2d.MassData{Mass: 9.0, RotationalInertia: 9.0})
 		w.SetBodyMotionLocks(body, box2d.MotionLocks{LinearX: true})
 
 		// Body getters return zero values while locked
-		// (body.c b2Body_GetContactCapacity / GetContactData / ComputeAABB).
+		// (body.c b2Body_GetContactCapacity / GetContactData).
 		require.Equal(t, 0, w.BodyContactCapacity(body))
 		require.Equal(t, 0, w.BodyContactData(body, make([]box2d.ContactData, 4)))
-		aabb := w.ComputeBodyAABB(body)
-		require.InDelta(t, 0.0, aabb.LowerBound.X, 0.0)
-		require.InDelta(t, 0.0, aabb.UpperBound.Y, 0.0)
 
 		return true
 	}, nil)
@@ -388,14 +328,6 @@ func TestOracleLockedWorldIgnoresCalls(t *testing.T) {
 	require.True(t, fired, "pre-solve callback must fire for the resting contact")
 
 	// All locked mutations must have been dropped.
-	require.True(t, w.IsSleepingEnabled())
-	require.True(t, w.IsWarmStartingEnabled())
-	require.True(t, w.IsContinuousEnabled())
-	require.InDelta(t, box2d.DefaultWorldDef().RestitutionThreshold, w.RestitutionThreshold(), 0.0)
-	require.InDelta(t, box2d.DefaultWorldDef().HitEventThreshold, w.HitEventThreshold(), 0.0)
-	require.InDelta(t, box2d.ContactRecycleDistance, w.ContactRecycleDistance(), 0.0)
-	require.InDelta(t, box2d.DefaultWorldDef().MaximumLinearSpeed, w.MaximumLinearSpeed(), 0.0)
-
 	require.True(t, w.IsBodyValid(body), "locked DestroyBody must be ignored")
 	require.True(t, w.IsBodyEnabled(body), "locked DisableBody must be ignored")
 	require.False(t, w.IsBodyEnabled(disabledBody), "locked EnableBody must be ignored")
@@ -456,12 +388,13 @@ func TestOracleCustomFilterDisablesCollision(t *testing.T) {
 func TestOraclePreSolveDisablesContact(t *testing.T) {
 	t.Parallel()
 
-	w := wboNewWorld(t)
-	wboGround(t, w)
-
 	// Continuous is disabled so only the (disabled) discrete contact could
 	// stop the box.
-	w.EnableContinuous(false)
+	def := box2d.DefaultWorldDef()
+	def.EnableContinuous = false
+	w := box2d.NewWorld(&def)
+	t.Cleanup(w.Destroy)
+	wboGround(t, w)
 
 	bd := box2d.DefaultBodyDef()
 	bd.Type = box2d.DynamicBody
@@ -527,59 +460,6 @@ func TestOraclePreSolveToggleReEnablesContactWhileResting(t *testing.T) {
 	// upward movement rather than a final resting height.
 	require.Greater(t, w.BodyPosition(body).Y, wboRestingBoxY+float64(4.0*box2d.LinearSlop),
 		"the re-enabled contact must push the overlapping box up")
-}
-
-// TestOraclePreSolveRecycleZeroDisablesContactWhileResting pins the
-// enabled→disabled direction of conditional collision filtering for resting
-// pairs under the documented World.SetContactRecycleDistance(0) workaround:
-// disabling the recycling fast path makes the narrow phase re-run
-// updateContact every step, so the pre-solve callback is re-consulted for an
-// already-enabled resting pair and the enabled→disabled toggle takes effect
-// (the box drops through the ground).
-func TestOraclePreSolveRecycleZeroDisablesContactWhileResting(t *testing.T) {
-	t.Parallel()
-
-	w, body := wboRestingPreSolveScene(t)
-	w.SetGravity(box2d.DefaultWorldDef().Gravity)
-	w.SetContactRecycleDistance(0.0)
-
-	const enabledSteps = 30
-
-	enabled := true
-	calls := 0
-
-	w.SetPreSolveCallback(func(_, _ box2d.ShapeID, _, _ box2d.Vec2, _ any) bool {
-		calls++
-		return enabled
-	}, nil)
-
-	wboStep(w, enabledSteps)
-	require.Equal(t, enabledSteps, calls,
-		"with recycle distance 0 the callback fires every step even for the resting enabled pair")
-	require.InDelta(t, 0.5, w.BodyPosition(body).Y, 4.0*box2d.LinearSlop,
-		"the enabled contact must hold the box near its resting height")
-
-	enabled = false
-	// The pair still overlaps for several steps after the toggle; the callback
-	// must keep firing across those consecutive overlapping steps, then the
-	// box falls.
-	const (
-		checkedSteps    = 4
-		postToggleSteps = 120
-	)
-
-	mid := calls
-
-	for range checkedSteps {
-		wboStep(w, 1)
-		require.Greater(t, calls, mid,
-			"the callback must keep firing each overlapping step after the toggle to disabled")
-		mid = calls
-	}
-
-	wboStep(w, postToggleSteps-checkedSteps)
-	require.Less(t, w.BodyPosition(body).Y, -5.0,
-		"the disabled contact must let the box fall through the ground")
 }
 
 // TestOraclePreSolveDisabledContactRefreshesMaterialCallbacks checks that the
@@ -727,9 +607,11 @@ func TestOracleRollingResistanceSlowsSpin(t *testing.T) {
 	spinAfter := func(t *testing.T, rollingResistance float64) float64 {
 		t.Helper()
 
-		w := wboNewWorld(t)
+		def := box2d.DefaultWorldDef()
+		def.EnableSleep = false
+		w := box2d.NewWorld(&def)
+		t.Cleanup(w.Destroy)
 		wboGround(t, w)
-		w.EnableSleeping(false)
 
 		bd := box2d.DefaultBodyDef()
 		bd.Type = box2d.DynamicBody
@@ -906,65 +788,6 @@ func TestOracleSleepingSetMergeOnJointCreate(t *testing.T) {
 	}
 }
 
-// TestOracleSpeculativeDisabledStillSettles: b2World_EnableSpeculative is an
-// upstream testing flag; with it off, two-point manifolds with large
-// separation get trimmed (contact.c) yet a box must still settle at the
-// analytic rest height.
-func TestOracleSpeculativeDisabledStillSettles(t *testing.T) {
-	t.Parallel()
-
-	w := wboNewWorld(t)
-	wboGround(t, w)
-	w.EnableSpeculative(false)
-
-	body, _ := wboDynamicBox(t, w, box2d.Vec2{X: 0.0, Y: 1.0})
-	for range 180 {
-		w.Step(wboDT, wboSubSteps)
-	}
-
-	require.InDelta(t, 0.5, w.BodyPosition(body).Y, 4.0*box2d.LinearSlop)
-	require.Less(t, math.Abs(w.BodyLinearVelocity(body).Y), 0.05)
-}
-
-// TestOracleRebuildStaticTree: b2World_RebuildStaticTree rebuilds the static
-// broad-phase tree in place (physics_world.c); resting contacts must survive
-// the rebuild.
-func TestOracleRebuildStaticTree(t *testing.T) {
-	t.Parallel()
-
-	w := wboNewWorld(t)
-
-	// A row of static unit boxes whose tops form the line y = 0.
-	for i := range 10 {
-		bd := box2d.DefaultBodyDef()
-		bd.Position = box2d.Vec2{X: float64(2*i) - 9.0, Y: -0.5}
-		ground := w.CreateBody(&bd)
-		box := box2d.MakeBox(1.0, 0.5)
-		sd := box2d.DefaultShapeDef()
-		w.CreatePolygonShape(ground, &sd, &box)
-	}
-
-	bd := box2d.DefaultBodyDef()
-	bd.Type = box2d.DynamicBody
-	bd.Position = box2d.Vec2{X: 1.0, Y: 0.5}
-	ball := w.CreateBody(&bd)
-	circle := box2d.Circle{Center: box2d.Vec2Zero, Radius: 0.5}
-	sd := box2d.DefaultShapeDef()
-	w.CreateCircleShape(ball, &sd, &circle)
-
-	for range 60 {
-		w.Step(wboDT, wboSubSteps)
-	}
-
-	w.RebuildStaticTree()
-
-	for range 60 {
-		w.Step(wboDT, wboSubSteps)
-	}
-
-	require.InDelta(t, 0.5, w.BodyPosition(ball).Y, 4.0*box2d.LinearSlop)
-}
-
 // TestOracleProfileAndCounters: b2World_GetProfile and b2World_GetCounters
 // report simulation statistics (physics_world.c). This port keeps the timing
 // fields at zero deterministically; the counters must match the scene.
@@ -979,10 +802,6 @@ func TestOracleProfileAndCounters(t *testing.T) {
 	for range 10 {
 		w.Step(wboDT, wboSubSteps)
 	}
-
-	profile := w.Profile()
-	require.GreaterOrEqual(t, profile.Step, 0.0)
-	require.GreaterOrEqual(t, profile.Solve, 0.0)
 
 	counters := w.Counters()
 	require.Equal(t, 3, counters.BodyCount)

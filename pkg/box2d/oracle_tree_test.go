@@ -53,11 +53,11 @@ func TestOracleTreeCreateDestroy(t *testing.T) {
 	tree := box2d.NewDynamicTree()
 	tree.CreateProxy(a, 1, 0)
 
-	assert.Equal(t, 1, tree.GetProxyCount())
+	assert.Len(t, collectQuery(&tree, hugeAABB()), 1)
 
 	tree.Destroy()
 
-	assert.Equal(t, 0, tree.GetProxyCount())
+	assert.Equal(t, box2d.DynamicTree{}, tree)
 }
 
 // TestOracleTreeRayCast ports all thirteen sub-cases of TreeRayCastTest from
@@ -146,21 +146,16 @@ func TestOracleTreeMultipleProxies(t *testing.T) {
 	id2 := tree.CreateProxy(a2, 0x2, 43)
 	id3 := tree.CreateProxy(a3, 0x4, 44)
 
-	assert.Equal(t, 3, tree.GetProxyCount())
+	assert.Len(t, collectQuery(&tree, hugeAABB()), 3)
 
 	assert.Equal(t, uint64(42), tree.GetUserData(id1))
 	assert.Equal(t, uint64(43), tree.GetUserData(id2))
 	assert.Equal(t, uint64(44), tree.GetUserData(id3))
-
-	assert.Equal(t, uint64(0x1), tree.GetCategoryBits(id1))
-	assert.Equal(t, uint64(0x2), tree.GetCategoryBits(id2))
-	assert.Equal(t, uint64(0x4), tree.GetCategoryBits(id3))
 }
 
-// TestOracleTreeQuery ports TreeQueryTest from test/test_dynamic_tree.c. Both
-// the mask-filtered Query (src/dynamic_tree.c:1127) and the unfiltered QueryAll
-// (src/dynamic_tree.c:1179) must visit at least the middle proxy and report at
-// least one leaf visit.
+// TestOracleTreeQuery ports TreeQueryTest from test/test_dynamic_tree.c. The
+// mask-filtered Query (src/dynamic_tree.c:1127) must visit at least the middle
+// proxy and report at least one leaf visit.
 func TestOracleTreeQuery(t *testing.T) {
 	t.Parallel()
 
@@ -185,17 +180,6 @@ func TestOracleTreeQuery(t *testing.T) {
 
 	assert.True(t, found[id2], "the middle proxy must be visited")
 	assert.GreaterOrEqual(t, stats.LeafVisits, 1)
-
-	var list []int
-
-	allStats := tree.QueryAll(queryA, func(proxyID int, _ uint64, _ any) bool {
-		list = append(list, proxyID)
-		return true
-	}, nil)
-
-	assert.GreaterOrEqual(t, len(list), 1)
-	assert.GreaterOrEqual(t, allStats.LeafVisits, 1)
-	assert.Contains(t, list, id2)
 }
 
 // TestOracleTreeMoveAndEnlarge ports TreeMoveAndEnlargeTest from
@@ -260,7 +244,7 @@ func TestOracleTreeRebuildAndValidate(t *testing.T) {
 
 	assert.GreaterOrEqual(t, sorted, 0)
 	assert.Positive(t, tree.GetHeight())
-	assert.Equal(t, 12, tree.GetProxyCount())
+	assert.Len(t, collectQuery(&tree, hugeAABB()), 12)
 	require.NoError(t, tree.Validate())
 }
 
@@ -419,7 +403,7 @@ func TestOracleTreeRebuildPartialVersusFull(t *testing.T) {
 
 		leafCount := tree.Rebuild(false)
 		assert.GreaterOrEqual(t, leafCount, 0)
-		assert.Equal(t, 64, tree.GetProxyCount())
+		assert.Len(t, collectQuery(&tree, hugeAABB()), 64)
 		require.NoError(t, tree.Validate())
 		require.NoError(t, tree.ValidateNoEnlarged())
 	})
@@ -432,7 +416,7 @@ func TestOracleTreeRebuildPartialVersusFull(t *testing.T) {
 
 		leafCount := tree.Rebuild(true)
 		assert.Equal(t, 64, leafCount, "a full rebuild gathers every leaf")
-		assert.Equal(t, 64, tree.GetProxyCount())
+		assert.Len(t, collectQuery(&tree, hugeAABB()), 64)
 		require.NoError(t, tree.Validate())
 		require.NoError(t, tree.ValidateNoEnlarged())
 	})
@@ -454,7 +438,7 @@ func TestOracleTreeRebuildEmptyAndSingle(t *testing.T) {
 
 		assert.Equal(t, 0, tree.Rebuild(true))
 		assert.Equal(t, 0, tree.GetHeight())
-		assert.Equal(t, 0, tree.GetProxyCount())
+		assert.Empty(t, collectQuery(&tree, hugeAABB()))
 		require.NoError(t, tree.Validate())
 	})
 
@@ -470,10 +454,7 @@ func TestOracleTreeRebuildEmptyAndSingle(t *testing.T) {
 		tree.Rebuild(true)
 
 		assert.Equal(t, 0, tree.GetHeight())
-		assert.Equal(t, 1, tree.GetProxyCount())
-		// b2DynamicTree_GetAreaRatio returns 0 for a leaf root
-		// (src/dynamic_tree.c:922 early-outs when the root is a leaf).
-		assert.InDelta(t, 0.0, tree.GetAreaRatio(), 0.0)
+		assert.Len(t, collectQuery(&tree, hugeAABB()), 1)
 		require.NoError(t, tree.Validate())
 	})
 }
@@ -525,20 +506,11 @@ func TestOracleTreeQueryMaskBits(t *testing.T) {
 	assert.Equal(t, []int{ids[0]}, collect(0x1))
 	assert.Equal(t, []int{ids[1]}, collect(0x2))
 	assert.ElementsMatch(t, ids, collect(0x7))
-
-	// b2DynamicTree_SetCategoryBits (src/dynamic_tree.c:881) rewrites the leaf
-	// bits and re-unions the ancestors, so the filter follows the change.
-	tree.SetCategoryBits(ids[0], 0x8)
-	assert.Empty(t, collect(0x1))
-	assert.Equal(t, []int{ids[0]}, collect(0x8))
-	assert.Equal(t, uint64(0x8), tree.GetCategoryBits(ids[0]))
 	require.NoError(t, tree.Validate())
 }
 
-// TestOracleTreeQueryEarlyOut pins down the early-out contract shared by
-// b2DynamicTree_Query and b2DynamicTree_QueryAll: returning false from the
-// callback stops the traversal (src/dynamic_tree.c:1127 and :1179 both
-// `return result` on a false callback).
+// TestOracleTreeQueryEarlyOut pins down the early-out contract of
+// b2DynamicTree_Query: returning false from the callback stops the traversal.
 func TestOracleTreeQueryEarlyOut(t *testing.T) {
 	t.Parallel()
 
@@ -566,14 +538,6 @@ func TestOracleTreeQueryEarlyOut(t *testing.T) {
 		return false
 	}, nil)
 	assert.Equal(t, 1, queryVisits, "Query stops on the first false callback")
-
-	allVisits := 0
-
-	tree.QueryAll(everything, func(_ int, _ uint64, _ any) bool {
-		allVisits++
-		return false
-	}, nil)
-	assert.Equal(t, 1, allVisits, "QueryAll stops on the first false callback")
 }
 
 // TestOracleTreeRayCastClipsMaxFraction pins down the clipping contract of
@@ -687,49 +651,6 @@ func TestOracleTreeShapeCastMaskAndEarlyOut(t *testing.T) {
 	assert.Equal(t, 1, stopped, "a zero return terminates the shape cast")
 }
 
-// TestOracleTreeAreaRatioAndRootBounds pins down b2DynamicTree_GetAreaRatio
-// (src/dynamic_tree.c:922) and b2DynamicTree_GetRootBounds
-// (src/dynamic_tree.c:947).
-//
-// The area ratio is the total internal-node perimeter divided by the root
-// perimeter, so it is at least 1 for any tree with internal nodes, and the
-// root bounds are the union of every leaf AABB.
-func TestOracleTreeAreaRatioAndRootBounds(t *testing.T) {
-	t.Parallel()
-
-	tree := box2d.NewDynamicTree()
-	defer tree.Destroy()
-
-	// Four unit boxes spanning [0, 7] x [0, 7].
-	corners := [][2]float64{{0, 0}, {6, 0}, {0, 6}, {6, 6}}
-	for i, corner := range corners {
-		a := box2d.AABB{
-			LowerBound: box2d.Vec2{X: corner[0], Y: corner[1]},
-			UpperBound: box2d.Vec2{X: corner[0] + 1.0, Y: corner[1] + 1.0},
-		}
-		tree.CreateProxy(a, 1, uint64(i))
-	}
-
-	bounds := tree.GetRootBounds()
-	assert.InDelta(t, 0.0, bounds.LowerBound.X, 1e-12)
-	assert.InDelta(t, 0.0, bounds.LowerBound.Y, 1e-12)
-	assert.InDelta(t, 7.0, bounds.UpperBound.X, 1e-12)
-	assert.InDelta(t, 7.0, bounds.UpperBound.Y, 1e-12)
-
-	assert.GreaterOrEqual(t, tree.GetAreaRatio(), 1.0,
-		"the root perimeter is one of the summed internal perimeters")
-
-	// An empty tree has a null root, and b2DynamicTree_GetRootBounds returns
-	// the zero AABB in that case.
-	empty := box2d.NewDynamicTree()
-	defer empty.Destroy()
-
-	emptyBounds := empty.GetRootBounds()
-	assert.InDelta(t, 0.0, emptyBounds.LowerBound.X, 0.0)
-	assert.InDelta(t, 0.0, emptyBounds.UpperBound.X, 0.0)
-	assert.InDelta(t, 0.0, empty.GetAreaRatio(), 0.0)
-}
-
 // TestOracleTreeDestroyProxyEmptiesTree checks the b2DynamicTree_DestroyProxy
 // contract (src/dynamic_tree.c:807): removing the last leaf leaves a null root,
 // so the tree reports zero proxies, zero height and validates.
@@ -752,7 +673,7 @@ func TestOracleTreeDestroyProxyEmptiesTree(t *testing.T) {
 
 	for i, id := range ids {
 		tree.DestroyProxy(id)
-		assert.Equal(t, len(ids)-i-1, tree.GetProxyCount())
+		assert.Len(t, collectQuery(&tree, hugeAABB()), len(ids)-i-1)
 		require.NoError(t, tree.Validate())
 	}
 
@@ -761,7 +682,7 @@ func TestOracleTreeDestroyProxyEmptiesTree(t *testing.T) {
 	// The pool is reusable after the tree drains.
 	a := box2d.AABB{LowerBound: box2d.Vec2{X: 0.0, Y: 0.0}, UpperBound: box2d.Vec2{X: 1.0, Y: 1.0}}
 	reused := tree.CreateProxy(a, 1, 99)
-	assert.Equal(t, 1, tree.GetProxyCount())
+	assert.Len(t, collectQuery(&tree, hugeAABB()), 1)
 	assert.Equal(t, uint64(99), tree.GetUserData(reused))
 	require.NoError(t, tree.Validate())
 }

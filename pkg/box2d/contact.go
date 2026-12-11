@@ -694,23 +694,6 @@ func (w *World) updateContact(contactSim *contactSim, shapeA *shape, transformA 
 		}
 	}
 
-	// This flag is for testing
-	if !w.enableSpeculative && pointCount == 2 {
-		switch {
-		case contactSim.manifold.Points[0].Separation > 1.5*LinearSlop:
-			contactSim.manifold.Points[0] = contactSim.manifold.Points[1]
-			contactSim.manifold.PointCount = 1
-		// Faithful transliteration: upstream v3.2.0 repeats the Points[0]
-		// condition here (likely intending Points[1]), making this branch
-		// unreachable. Kept for parity.
-		case contactSim.manifold.Points[0].Separation > 1.5*LinearSlop: //nolint:gocritic // dupCase: upstream duplicate, see above.
-			contactSim.manifold.PointCount = 1
-		default:
-		}
-
-		pointCount = contactSim.manifold.PointCount
-	}
-
 	if touching && (shapeA.enableHitEvents || shapeB.enableHitEvents) {
 		contactSim.simFlags |= simEnableHitEvent
 	} else {

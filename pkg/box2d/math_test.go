@@ -144,10 +144,6 @@ func TestRotOps(t *testing.T) {
 	assert.InDelta(t, v.X, w.X, 1e-12)
 	assert.InDelta(t, v.Y, w.Y, 1e-12)
 
-	// Axes.
-	assert.Equal(t, box2d.Vec2{X: q.C, Y: q.S}, box2d.RotGetXAxis(q))
-	assert.Equal(t, box2d.Vec2{X: -q.S, Y: q.C}, box2d.RotGetYAxis(q))
-
 	// RelativeAngle recovers the angle difference.
 	assert.InDelta(t, -2.0, box2d.RelativeAngle(q, r), 1e-2)
 
@@ -163,12 +159,6 @@ func TestRotOps(t *testing.T) {
 	}
 
 	assert.True(t, box2d.IsNormalizedRot(acc))
-
-	// ComputeRotationBetweenUnitVectors.
-	v1 := box2d.Vec2{X: 1, Y: 0}
-	v2 := box2d.Normalize(box2d.Vec2{X: 1, Y: 1})
-	rot := box2d.ComputeRotationBetweenUnitVectors(v1, v2)
-	assert.InDelta(t, math.Pi/4, box2d.RotGetAngle(rot), 1e-3)
 }
 
 func TestTransformOps(t *testing.T) {
@@ -182,15 +172,12 @@ func TestTransformOps(t *testing.T) {
 	assert.InDelta(t, p.X, q.X, 1e-12)
 	assert.InDelta(t, p.Y, q.Y, 1e-12)
 
-	// MulTransforms is composition.
-	xf2 := box2d.Transform{P: box2d.Vec2{X: -0.5, Y: 3}, Q: box2d.MakeRot(-1.1)}
-	composed := box2d.MulTransforms(xf, xf2)
-	want := box2d.TransformPoint(xf, box2d.TransformPoint(xf2, p))
-	got := box2d.TransformPoint(composed, p)
-	assert.InDelta(t, want.X, got.X, 1e-12)
-	assert.InDelta(t, want.Y, got.Y, 1e-12)
-
 	// InvMulTransforms undoes composition: InvMul(A, A*B) == B.
+	xf2 := box2d.Transform{P: box2d.Vec2{X: -0.5, Y: 3}, Q: box2d.MakeRot(-1.1)}
+	composed := box2d.Transform{
+		P: box2d.TransformPoint(xf, xf2.P),
+		Q: box2d.MulRot(xf.Q, xf2.Q),
+	}
 	rel := box2d.InvMulTransforms(xf, composed)
 	assert.InDelta(t, xf2.P.X, rel.P.X, 1e-12)
 	assert.InDelta(t, xf2.P.Y, rel.P.Y, 1e-12)
@@ -264,17 +251,6 @@ func TestValidity(t *testing.T) {
 
 	assert.True(t, box2d.IsValidTransform(box2d.TransformIdentity))
 	assert.False(t, box2d.IsValidTransform(box2d.Transform{P: box2d.Vec2{X: nan}, Q: box2d.RotIdentity}))
-
-	assert.True(t, box2d.IsValidPlane(box2d.Plane{Normal: box2d.Vec2{X: 0, Y: 1}, Offset: 2}))
-	assert.False(t, box2d.IsValidPlane(box2d.Plane{Normal: box2d.Vec2{X: 0, Y: 2}, Offset: 2}))
-}
-
-func TestPlaneSeparation(t *testing.T) {
-	t.Parallel()
-
-	p := box2d.Plane{Normal: box2d.Vec2{X: 0, Y: 1}, Offset: 1}
-	assert.InDelta(t, 1.0, box2d.PlaneSeparation(p, box2d.Vec2{X: 7, Y: 2}), 0)
-	assert.InDelta(t, -1.0, box2d.PlaneSeparation(p, box2d.Vec2{X: -3, Y: 0}), 0)
 }
 
 func TestSpringDamper(t *testing.T) {

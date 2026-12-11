@@ -72,133 +72,6 @@ func TestOracleAABBValidity(t *testing.T) {
 	}))
 }
 
-// TestOracleAABBRayCast ports the 14 cases of AABBRayCastTest from upstream
-// test_collision.c against vendored aabb.c b2AABB_RayCast (aabb.c:19). All
-// fractions are exact geometry: e.g. a ray from x=-3 to x=3 crosses x=-1 at
-// t = 2/6 = 1/3.
-func TestOracleAABBRayCast(t *testing.T) {
-	t.Parallel()
-
-	aabb := box2d.AABB{
-		LowerBound: box2d.Vec2{X: -1, Y: -1},
-		UpperBound: box2d.Vec2{X: 1, Y: 1},
-	}
-
-	cases := []struct {
-		name     string
-		box      box2d.AABB
-		p1, p2   box2d.Vec2
-		hit      bool
-		fraction float64
-		normal   box2d.Vec2
-		point    box2d.Vec2
-		hasPoint bool
-	}{
-		{
-			name: "hit from left", box: aabb,
-			p1: box2d.Vec2{X: -3, Y: 0}, p2: box2d.Vec2{X: 3, Y: 0},
-			hit: true, fraction: 1.0 / 3.0, normal: box2d.Vec2{X: -1, Y: 0},
-			point: box2d.Vec2{X: -1, Y: 0}, hasPoint: true,
-		},
-		{
-			name: "hit from right", box: aabb,
-			p1: box2d.Vec2{X: 3, Y: 0}, p2: box2d.Vec2{X: -3, Y: 0},
-			hit: true, fraction: 1.0 / 3.0, normal: box2d.Vec2{X: 1, Y: 0},
-			point: box2d.Vec2{X: 1, Y: 0}, hasPoint: true,
-		},
-		{
-			name: "hit from bottom", box: aabb,
-			p1: box2d.Vec2{X: 0, Y: -3}, p2: box2d.Vec2{X: 0, Y: 3},
-			hit: true, fraction: 1.0 / 3.0, normal: box2d.Vec2{X: 0, Y: -1},
-			point: box2d.Vec2{X: 0, Y: -1}, hasPoint: true,
-		},
-		{
-			name: "hit from top", box: aabb,
-			p1: box2d.Vec2{X: 0, Y: 3}, p2: box2d.Vec2{X: 0, Y: -3},
-			hit: true, fraction: 1.0 / 3.0, normal: box2d.Vec2{X: 0, Y: 1},
-			point: box2d.Vec2{X: 0, Y: 1}, hasPoint: true,
-		},
-		{
-			name: "miss parallel to x axis", box: aabb,
-			p1: box2d.Vec2{X: -3, Y: 2}, p2: box2d.Vec2{X: 3, Y: 2},
-		},
-		{
-			name: "miss parallel to y axis", box: aabb,
-			p1: box2d.Vec2{X: 2, Y: -3}, p2: box2d.Vec2{X: 2, Y: 3},
-		},
-		{
-			name: "start inside is a miss", box: aabb,
-			p1: box2d.Vec2{X: 0, Y: 0}, p2: box2d.Vec2{X: 2, Y: 0},
-		},
-		{
-			name: "diagonal corner hit", box: aabb,
-			p1: box2d.Vec2{X: -2, Y: -2}, p2: box2d.Vec2{X: 2, Y: 2},
-			hit: true, fraction: 0.25,
-			// Normal is (-1,0) or (0,-1); the vendored loop processes x
-			// first and y overwrites on strict >, so the tie keeps x.
-			normal: box2d.Vec2{X: -1, Y: 0},
-		},
-		{
-			name: "parallel outside edge misses", box: aabb,
-			p1: box2d.Vec2{X: -2, Y: 1.5}, p2: box2d.Vec2{X: 2, Y: 1.5},
-		},
-		{
-			name: "parallel exactly on boundary hits", box: aabb,
-			p1: box2d.Vec2{X: -2, Y: 1}, p2: box2d.Vec2{X: 2, Y: 1},
-			hit: true, fraction: 0.25, normal: box2d.Vec2{X: -1, Y: 0},
-		},
-		{
-			name: "short ray misses", box: aabb,
-			p1: box2d.Vec2{X: -3, Y: 0}, p2: box2d.Vec2{X: -2.5, Y: 0},
-		},
-		{
-			name: "zero length ray misses", box: aabb,
-			p1: box2d.Vec2{X: 0, Y: 0}, p2: box2d.Vec2{X: 0, Y: 0},
-		},
-		{
-			name: "hit exactly at t equals one", box: aabb,
-			p1: box2d.Vec2{X: -2, Y: 0}, p2: box2d.Vec2{X: -1, Y: 0},
-			hit: true, fraction: 1.0, normal: box2d.Vec2{X: -1, Y: 0},
-		},
-		{
-			// Enters the x slab at t=1/3 and leaves it at t=2/3, but only
-			// reaches y=1 at t=5/6: tmin > tmax in the y block (aabb.c:19).
-			name: "diagonal slab miss", box: aabb,
-			p1: box2d.Vec2{X: -3, Y: 6}, p2: box2d.Vec2{X: 3, Y: 0},
-		},
-		{
-			name: "offset aabb",
-			box: box2d.AABB{
-				LowerBound: box2d.Vec2{X: 2, Y: 3},
-				UpperBound: box2d.Vec2{X: 4, Y: 5},
-			},
-			p1: box2d.Vec2{X: 0, Y: 4}, p2: box2d.Vec2{X: 6, Y: 4},
-			hit: true, fraction: 1.0 / 3.0, normal: box2d.Vec2{X: -1, Y: 0},
-			point: box2d.Vec2{X: 2, Y: 4}, hasPoint: true,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			out := box2d.AABBRayCast(tc.box, tc.p1, tc.p2)
-			require.Equal(t, tc.hit, out.Hit)
-
-			if !tc.hit {
-				return
-			}
-
-			require.InDelta(t, tc.fraction, out.Fraction, 1e-6)
-			requireVec(t, tc.normal, out.Normal, 1e-6)
-
-			if tc.hasPoint {
-				requireVec(t, tc.point, out.Point, 1e-6)
-			}
-		})
-	}
-}
-
 // ---------------------------------------------------------------------------
 // geometry.go: mass properties (upstream ShapeMassTest in test_shape.c,
 // vendored geometry.c:220/234/273)
@@ -332,7 +205,8 @@ func TestOracleShapeMass(t *testing.T) {
 		// within the 1e-6 relative tolerance below.
 		const w, radius = 0.5, 0.25
 
-		rb := box2d.MakeRoundedBox(w, w, radius)
+		rb := box2d.MakeBox(w, w)
+		rb.Radius = radius
 		md := box2d.ComputePolygonMass(&rb, 1.0)
 
 		a := w + 1.412*radius*invSqrt2
@@ -424,7 +298,8 @@ func TestOracleShapeAABBs(t *testing.T) {
 		// b2ComputeFatShapeAABB, which the vendored v3.2.0 C does not have.
 		// This float64 port keeps the extents exactly at 1e7 as well, which
 		// is what the C algorithm produces in exact arithmetic.
-		rb := box2d.MakeRoundedBox(0.5, 0.5, 0.1)
+		rb := box2d.MakeBox(0.5, 0.5)
+		rb.Radius = 0.1
 		got := box2d.ComputePolygonAABB(&rb, box2d.TransformIdentity)
 		requireVec(t, box2d.Vec2{X: -0.6, Y: -0.6}, got.LowerBound, 1e-6)
 		requireVec(t, box2d.Vec2{X: 0.6, Y: 0.6}, got.UpperBound, 1e-6)
@@ -920,7 +795,8 @@ func TestOracleRayCastPolygonBranches(t *testing.T) {
 		// denominator dot((8,0),(-1,0)) = -8 lands in one step:
 		//   fraction = (3.5 - 0.245)/8 = 0.406875
 		// with the hit point pushed to the rounded surface x = -0.75.
-		rb := box2d.MakeRoundedBox(0.5, 0.5, 0.25)
+		rb := box2d.MakeBox(0.5, 0.5)
+		rb.Radius = 0.25
 		input := box2d.RayCastInput{
 			Origin:      box2d.Vec2{X: -4, Y: 0},
 			Translation: box2d.Vec2{X: 8, Y: 0},
@@ -1037,23 +913,16 @@ func TestOracleSegmentDistanceTable(t *testing.T) {
 // distance.go: proxies
 // ---------------------------------------------------------------------------
 
-// TestOracleMakeOffsetProxy checks b2MakeOffsetProxy (distance.c:121): each
-// point is transformed by {position, rotation}. Rot 90deg maps (1,0)->(0,1)
-// and (0,1)->(-1,0); adding (2,3) gives (2,4) and (1,3).
-func TestOracleMakeOffsetProxy(t *testing.T) {
+// TestOracleMakeProxy checks b2MakeProxy (distance.c:104).
+func TestOracleMakeProxy(t *testing.T) {
 	t.Parallel()
 
 	points := []box2d.Vec2{{X: 1, Y: 0}, {X: 0, Y: 1}}
-	proxy := box2d.MakeOffsetProxy(points, 2, 0.3, box2d.Vec2{X: 2, Y: 3}, box2d.MakeRot(0.5*math.Pi))
-
-	require.Equal(t, 2, proxy.Count)
-	require.InDelta(t, 0.3, proxy.Radius, 0)
-	requireVec(t, box2d.Vec2{X: 2, Y: 4}, proxy.Points[0], 1e-12)
-	requireVec(t, box2d.Vec2{X: 1, Y: 3}, proxy.Points[1], 1e-12)
 
 	// The plain proxy is a deep copy with no transform (distance.c:104).
 	plain := box2d.MakeProxy(points, 2, 0.25)
 	require.Equal(t, 2, plain.Count)
+	require.InDelta(t, 0.25, plain.Radius, 0)
 	requireVec(t, points[0], plain.Points[0], 0)
 	requireVec(t, points[1], plain.Points[1], 0)
 }
@@ -1603,42 +1472,6 @@ func TestOracleHullEdgeCases(t *testing.T) {
 		h.Points[2] = box2d.Vec2{X: 0.5, Y: 0.002}
 		require.False(t, box2d.ValidateHull(&h))
 	})
-}
-
-// TestOracleMakeOffsetRoundedPolygon checks b2MakeOffsetRoundedPolygon
-// (geometry.c b2MakeOffsetRoundedPolygon): vertices and centroid map through
-// {position, rotation} and the radius is stored.
-func TestOracleMakeOffsetRoundedPolygon(t *testing.T) {
-	t.Parallel()
-
-	hull := box2d.ComputeHull([]box2d.Vec2{{X: 0, Y: 0}, {X: 1, Y: 0}, {X: 0, Y: 1}})
-	require.Equal(t, 3, hull.Count)
-
-	poly := box2d.MakeOffsetRoundedPolygon(&hull, box2d.Vec2{X: 2, Y: 3}, box2d.MakeRot(0.5*math.Pi), 0.25)
-	require.Equal(t, 3, poly.Count)
-	require.InDelta(t, 0.25, poly.Radius, 0)
-	// Triangle centroid (1/3,1/3) rotated 90deg is (-1/3,1/3); plus (2,3).
-	requireVec(t, box2d.Vec2{X: 2.0 - 1.0/3.0, Y: 3.0 + 1.0/3.0}, poly.Centroid, 1e-9)
-
-	// The zero-radius wrapper (geometry.c b2MakeOffsetPolygon) produces the
-	// same geometry with radius 0.
-	flat := box2d.MakeOffsetPolygon(&hull, box2d.Vec2{X: 2, Y: 3}, box2d.MakeRot(0.5*math.Pi))
-	require.InDelta(t, 0.0, flat.Radius, 0)
-	requireVec(t, poly.Centroid, flat.Centroid, 1e-12)
-
-	// geometry.c b2MakeOffsetRoundedPolygon "handle a bad hull when
-	// assertions are disabled": an empty hull yields b2MakeSquare(0.5). The
-	// box2d_asserts build panics in assert(ValidateHull) before the fallback,
-	// like an upstream debug build, so only the release build can reach it.
-	if !buildWithAsserts {
-		var bad box2d.Hull
-
-		fallback := box2d.MakeOffsetRoundedPolygon(&bad, box2d.Vec2{X: 9, Y: 9}, box2d.RotIdentity, 0.5)
-		require.Equal(t, 4, fallback.Count)
-		require.InDelta(t, 0.0, fallback.Radius, 0)
-		requireVec(t, box2d.Vec2{X: -0.5, Y: -0.5}, fallback.Vertices[0], 0)
-		requireVec(t, box2d.Vec2{X: 0.5, Y: 0.5}, fallback.Vertices[2], 0)
-	}
 }
 
 // ---------------------------------------------------------------------------

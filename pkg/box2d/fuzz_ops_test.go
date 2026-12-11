@@ -346,7 +346,12 @@ func (o *opWorld) createShape(s opSource, bodyID box2d.BodyID, sensor bool) {
 			return
 		}
 
-		polygon := box2d.MakeOffsetPolygon(&hull, offset, rotation)
+		xf := box2d.Transform{P: offset, Q: rotation}
+		for i := range hull.Count {
+			hull.Points[i] = box2d.TransformPoint(xf, hull.Points[i])
+		}
+
+		polygon := box2d.MakePolygon(&hull, 0.0)
 		o.world.CreatePolygonShape(bodyID, &shapeDef, &polygon)
 	}
 }
@@ -596,11 +601,13 @@ func hashOpWorld(o *opWorld) uint32 {
 		// constant within one world so the sort order above is unaffected.
 		mixBits(key &^ worldTokenMask)
 
-		transform := o.world.BodyTransform(bodyID)
-		mixFloat(transform.P.X)
-		mixFloat(transform.P.Y)
-		mixFloat(transform.Q.C)
-		mixFloat(transform.Q.S)
+		pos := o.world.BodyPosition(bodyID)
+		rot := o.world.BodyRotation(bodyID)
+
+		mixFloat(pos.X)
+		mixFloat(pos.Y)
+		mixFloat(rot.C)
+		mixFloat(rot.S)
 
 		velocity := o.world.BodyLinearVelocity(bodyID)
 		mixFloat(velocity.X)

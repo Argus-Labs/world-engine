@@ -133,60 +133,6 @@ func MakePolygon(hull *Hull, radius float64) Polygon {
 	return shape
 }
 
-// MakeOffsetPolygon makes an offset convex polygon from a convex hull
-// (upstream b2MakeOffsetPolygon). This will assert if the hull is not valid.
-//
-// Do not manually fill in the hull data, it must come directly from ComputeHull.
-func MakeOffsetPolygon(hull *Hull, position Vec2, rotation Rot) Polygon {
-	return MakeOffsetRoundedPolygon(hull, position, rotation, 0.0)
-}
-
-// MakeOffsetRoundedPolygon makes an offset rounded convex polygon from a
-// convex hull (upstream b2MakeOffsetRoundedPolygon). This will assert if the
-// hull is not valid.
-//
-// Do not manually fill in the hull data, it must come directly from ComputeHull.
-func MakeOffsetRoundedPolygon(hull *Hull, position Vec2, rotation Rot, radius float64) Polygon {
-	if debugAsserts {
-		assert(ValidateHull(hull))
-	}
-
-	if hull.Count < 3 {
-		// Handle a bad hull when assertions are disabled
-		return MakeSquare(0.5)
-	}
-
-	transform := Transform{P: position, Q: rotation}
-
-	var shape Polygon
-
-	shape.Count = hull.Count
-	shape.Radius = radius
-
-	// Copy vertices
-	for i := range shape.Count {
-		shape.Vertices[i] = TransformPoint(transform, hull.Points[i])
-	}
-
-	// Compute normals. Ensure the edges have non-zero length.
-	for i := range shape.Count {
-		i1 := i
-
-		i2 := 0
-		if i+1 < shape.Count {
-			i2 = i + 1
-		}
-
-		edge := Sub(shape.Vertices[i2], shape.Vertices[i1])
-		assert(Dot(edge, edge) > epsilon*epsilon)
-		shape.Normals[i] = Normalize(CrossVS(edge, 1.0))
-	}
-
-	shape.Centroid = computePolygonCentroid(shape.Vertices[:shape.Count])
-
-	return shape
-}
-
 // MakeSquare makes a square polygon, bypassing the need for a convex hull
 // (upstream b2MakeSquare). halfWidth is the half-width.
 func MakeSquare(halfWidth float64) Polygon {
@@ -217,17 +163,6 @@ func MakeBox(halfWidth, halfHeight float64) Polygon {
 	return shape
 }
 
-// MakeRoundedBox makes a rounded box, bypassing the need for a convex hull
-// (upstream b2MakeRoundedBox). radius is the radius of the rounded extension.
-func MakeRoundedBox(halfWidth, halfHeight, radius float64) Polygon {
-	assert(IsValidFloat(radius) && radius >= 0.0)
-
-	shape := MakeBox(halfWidth, halfHeight)
-	shape.Radius = radius
-
-	return shape
-}
-
 // MakeOffsetBox makes an offset box, bypassing the need for a convex hull
 // (upstream b2MakeOffsetBox). center is the local center of the box and
 // rotation is the local rotation.
@@ -249,45 +184,6 @@ func MakeOffsetBox(halfWidth, halfHeight float64, center Vec2, rotation Rot) Pol
 	shape.Centroid = xf.P
 
 	return shape
-}
-
-// MakeOffsetRoundedBox makes an offset rounded box, bypassing the need for a
-// convex hull (upstream b2MakeOffsetRoundedBox).
-func MakeOffsetRoundedBox(halfWidth, halfHeight float64, center Vec2, rotation Rot, radius float64) Polygon {
-	assert(IsValidFloat(radius) && radius >= 0.0)
-
-	xf := Transform{P: center, Q: rotation}
-
-	var shape Polygon
-
-	shape.Count = 4
-	shape.Vertices[0] = TransformPoint(xf, Vec2{-halfWidth, -halfHeight})
-	shape.Vertices[1] = TransformPoint(xf, Vec2{halfWidth, -halfHeight})
-	shape.Vertices[2] = TransformPoint(xf, Vec2{halfWidth, halfHeight})
-	shape.Vertices[3] = TransformPoint(xf, Vec2{-halfWidth, halfHeight})
-	shape.Normals[0] = RotateVector(xf.Q, Vec2{0.0, -1.0})
-	shape.Normals[1] = RotateVector(xf.Q, Vec2{1.0, 0.0})
-	shape.Normals[2] = RotateVector(xf.Q, Vec2{0.0, 1.0})
-	shape.Normals[3] = RotateVector(xf.Q, Vec2{-1.0, 0.0})
-	shape.Radius = radius
-	shape.Centroid = xf.P
-
-	return shape
-}
-
-// TransformPolygon transforms a polygon (upstream b2TransformPolygon). This is
-// useful for transferring a shape from one body to another.
-func TransformPolygon(transform Transform, polygon *Polygon) Polygon {
-	p := *polygon
-
-	for i := range p.Count {
-		p.Vertices[i] = TransformPoint(transform, p.Vertices[i])
-		p.Normals[i] = RotateVector(transform.Q, p.Normals[i])
-	}
-
-	p.Centroid = TransformPoint(transform, p.Centroid)
-
-	return p
 }
 
 // ComputeCircleMass computes the mass properties of a circle (upstream
