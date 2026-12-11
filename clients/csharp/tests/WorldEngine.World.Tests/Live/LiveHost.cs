@@ -53,7 +53,7 @@ namespace WorldEngine.World.Tests.Live
             {
                 if (_scratch == null)
                 {
-                    _scratch = Path.Combine(Path.GetTempPath(), "cardinal-live-" + Guid.NewGuid().ToString("N"));
+                    _scratch = Path.Combine(Path.GetTempPath(), "world-live-" + Guid.NewGuid().ToString("N"));
                     Directory.CreateDirectory(_scratch);
                 }
 

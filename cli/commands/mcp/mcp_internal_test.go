@@ -209,13 +209,13 @@ func TestToShardPools(t *testing.T) {
 		Instances: []worldstatus.InstanceStatus{
 			{
 				Name:         "gameplay",
-				Runtime:      "cardinal-gameplay-pool-0",
+				Runtime:      "world-gameplay-pool-0",
 				Phase:        "Running",
 				Ready:        true,
 				RestartCount: 1,
 				Age:          "5m",
 			},
-			{Name: "gameplay-2", Runtime: "cardinal-gameplay-pool-1", Phase: "Pending", Ready: false},
+			{Name: "gameplay-2", Runtime: "world-gameplay-pool-1", Phase: "Pending", Ready: false},
 		},
 	}}
 
@@ -224,7 +224,7 @@ func TestToShardPools(t *testing.T) {
 	assert.Equal(t, "gameplay", pools[0].ShardID)
 	assert.Equal(t, int32(2), pools[0].PoolSize)
 	require.Len(t, pools[0].Instances, 2)
-	assert.Equal(t, "cardinal-gameplay-pool-0", pools[0].Instances[0].Container)
+	assert.Equal(t, "world-gameplay-pool-0", pools[0].Instances[0].Container)
 	assert.True(t, pools[0].Instances[0].Ready)
 	assert.Equal(t, int32(1), pools[0].Instances[0].RestartCount)
 	assert.False(t, pools[0].Instances[1].Ready)

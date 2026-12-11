@@ -1,4 +1,4 @@
-# Rampage on the new Cardinal
+# Rampage on World
 
 Rampage's combat, ported to `pkg/world`, and run the way a game ships: one process that
 serves a shard to its players and keeps a journal on disk.

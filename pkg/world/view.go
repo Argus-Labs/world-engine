@@ -43,7 +43,7 @@ func (s *Shard) View() StateView {
 // error.
 func (v StateView) source() *Shard {
 	if v.s.loading {
-		panic("cardinal: a view of the shard was read while the shard was being loaded")
+		panic("world: a view of the shard was read while the shard was being loaded")
 	}
 
 	return v.s
@@ -313,7 +313,7 @@ func (q QueueView) Len() int {
 func (q QueueView) Item(i int) unsafe.Pointer {
 	first, n := q.q.window()
 	if i < 0 || i >= n {
-		panic("cardinal: QueueView.Item: index out of range")
+		panic("world: QueueView.Item: index out of range")
 	}
 
 	return unsafe.Add(first, uintptr(i)*q.q.base().plan.size)

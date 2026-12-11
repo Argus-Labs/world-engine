@@ -71,7 +71,7 @@ func (f *fakeShardBuilder) callOrder() []string {
 	return out
 }
 
-// testShardServices builds one Cardinal shard service for the "demo" project,
+// testShardServices builds one World shard service for the "demo" project,
 // matching what BuildCmd.Run produces for a single-shard world.toml.
 func testShardServices() []service.Service {
 	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}}
@@ -182,10 +182,10 @@ func TestBuildShards_BuildErrorPropagates(t *testing.T) {
 	err := buildShards(ctx, dash, fake, testShardServices())
 	require.Error(t, err)
 	assert.ErrorIs(t, err, buildErr)
-	assert.Contains(t, err.Error(), "Failed to build Cardinal images")
+	assert.Contains(t, err.Error(), "Failed to build World images")
 }
 
-// TestBuildShards_OnlyPullsWorldServices verifies that non-Cardinal services
+// TestBuildShards_OnlyPullsWorldServices verifies that non-World services
 // (such as NATS) passed into buildShards are excluded from PullImages.
 func TestBuildShards_OnlyPullsWorldServices(t *testing.T) {
 	t.Parallel()

@@ -16,7 +16,7 @@ import (
 	"github.com/argus-labs/world-engine/cli/pkg/local"
 )
 
-// ReloadCmd rebuilds one or more Cardinal shards and recreates their containers
+// ReloadCmd rebuilds one or more World shards and recreates their containers
 // in the running world. Inner-loop alternative to `world stop` + `world start`.
 type ReloadCmd struct {
 	Instances []string `arg:"" optional:"" help:"Instance IDs to reload; a pool reloads as a whole, so naming one instance restarts its siblings too. Defaults to every instance"`
@@ -25,7 +25,7 @@ type ReloadCmd struct {
 }
 
 func (c *ReloadCmd) Run(ctx context.Context) error {
-	telemetry.PosthogCaptureEvent("reload-cardinal-command", map[string]any{
+	telemetry.PosthogCaptureEvent("reload-world-command", map[string]any{
 		"instances": c.Instances,
 	})
 

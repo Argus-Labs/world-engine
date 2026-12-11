@@ -1,4 +1,4 @@
-// Package golden writes and checks the golden frame corpus that every Cardinal client is tested
+// Package golden writes and checks the golden frame corpus that every World client is tested
 // against: sequences of real session messages, and for each one what a client that follows
 // pkg/world/wire/FRAME.md must hold after it.
 //

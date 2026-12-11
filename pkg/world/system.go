@@ -387,7 +387,7 @@ func (s *Shard) runSystem(sys *registeredSystem, tick Tick) error {
 		// and the system recovered the panic itself: the command is half run, with its savepoint
 		// open. That must not commit, so the tick aborts here, under the right system's name.
 		if s.tx.inEach || s.tx.inSavepoint {
-			panic("cardinal: a panic inside Cmds.Each was recovered by the system")
+			panic("world: a panic inside Cmds.Each was recovered by the system")
 		}
 	}()
 

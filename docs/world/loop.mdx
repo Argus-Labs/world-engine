@@ -2,7 +2,7 @@
 title: 'Loop-driven Runtime'
 ---
 
-Cardinal employs a loop-driven runtime. This is in contrast to EVM smart contracts that are event-driven in nature. But how do they differ?
+World employs a loop-driven runtime. This is in contrast to EVM smart contracts that are event-driven in nature. But how do they differ?
 
 ### Event-driven Runtime
 
@@ -26,13 +26,13 @@ The workaround for this is to run a "crank" that creates a transaction which cal
 
 ![Loop-driven runtime](/images/loop.jpg)
 
-To mitigate the issues of an event-driven runtime like the EVM, Cardinal adopts loop-driven runtime architecture, commonly used by modern game engines. This allows Cardinal to consistently execute state transitions without the need of a crank.
+To mitigate the issues of an event-driven runtime like the EVM, World adopts loop-driven runtime architecture, commonly used by modern game engines. This allows World to consistently execute state transitions without the need of a crank.
 
 This is achieved by having a "tick" that is executed at a fixed interval. A "tick" in game development refers to a single iteration of a game's main loop and represents an atomic unit of time in the game. This tick is executed by the protocol and is not dependent on any external factors like transactions.
 
 Games are then organized around the loop that continuously executes systems and performs state updates. During each tick, the game can perform several operations such as processing player input, applying gravity to objects, handling collisions, applying damage, etc.
 
-By doing this, Cardinal's loop-driven runtime provides the following benefits:
+By doing this, World's loop-driven runtime provides the following benefits:
 
 - **Support for broader game mechanics**: Event-driven runtimes limit the types of game mechanics that can be implemented. For example, it is not possible to reliably implement a gravity mechanic that updates the player's location every subsecond. With a loop-driven runtime, this can be trivially accomplished.
 
@@ -42,7 +42,7 @@ By doing this, Cardinal's loop-driven runtime provides the following benefits:
 
 ### Tracing the Loop
 
-Cardinal exports OpenTelemetry traces over OTLP gRPC. The defaults target groundcover: `OTEL_EXPORTER_OTLP_ENDPOINT` defaults to the in-cluster sensor at `groundcover-sensor.groundcover.svc.cluster.local:4317`, which is reached in plaintext. To send directly to groundcover's BYOC ingestion endpoint from outside the cluster, set the endpoint to `https://{BYOC_ENDPOINT}` (the `https://` scheme turns on TLS) and pass the ingestion key through `OTEL_EXPORTER_OTLP_HEADERS=apikey={ingestion-key}`. Set `OTEL_TRACE_SAMPLE_RATE` between `0.0` and `1.0` to control how many ticks are sampled. Setting `OTEL_EXPORTER_OTLP_ENDPOINT` to an empty string disables tracing.
+World exports OpenTelemetry traces over OTLP gRPC. The defaults target groundcover: `OTEL_EXPORTER_OTLP_ENDPOINT` defaults to the in-cluster sensor at `groundcover-sensor.groundcover.svc.cluster.local:4317`, which is reached in plaintext. To send directly to groundcover's BYOC ingestion endpoint from outside the cluster, set the endpoint to `https://{BYOC_ENDPOINT}` (the `https://` scheme turns on TLS) and pass the ingestion key through `OTEL_EXPORTER_OTLP_HEADERS=apikey={ingestion-key}`. Set `OTEL_TRACE_SAMPLE_RATE` between `0.0` and `1.0` to control how many ticks are sampled. Setting `OTEL_EXPORTER_OTLP_ENDPOINT` to an empty string disables tracing.
 
 Each tick is one root trace named `cardinal.tick` with these children:
 
@@ -70,7 +70,7 @@ defer span.End()
 
 ### Metrics
 
-Cardinal exports OpenTelemetry metrics over OTLP gRPC when `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` is set, for example to `groundcover-sensor.groundcover.svc.cluster.local:4317`. Unlike traces, metrics never fall back to `OTEL_EXPORTER_OTLP_ENDPOINT`, because the cardinal operator points that variable at a collector that accepts traces only. The endpoint takes the same forms as the trace endpoint, and `OTEL_EXPORTER_OTLP_METRICS_INSECURE` overrides `OTEL_EXPORTER_OTLP_INSECURE`. Metrics are pushed every `OTEL_METRIC_EXPORT_INTERVAL` milliseconds (default 60000) and are not sampled.
+World exports OpenTelemetry metrics over OTLP gRPC when `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` is set, for example to `groundcover-sensor.groundcover.svc.cluster.local:4317`. Unlike traces, metrics never fall back to `OTEL_EXPORTER_OTLP_ENDPOINT`, because the cardinal operator points that variable at a collector that accepts traces only. The endpoint takes the same forms as the trace endpoint, and `OTEL_EXPORTER_OTLP_METRICS_INSECURE` overrides `OTEL_EXPORTER_OTLP_INSECURE`. Metrics are pushed every `OTEL_METRIC_EXPORT_INTERVAL` milliseconds (default 60000) and are not sampled.
 
 | Metric | Type | Attributes |
 |:--|:--|:--|

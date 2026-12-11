@@ -19,8 +19,8 @@ type IntrospectInput struct {
 	InstanceName string `json:"instance_name,omitempty" jsonschema_description:"Specific pool instance; accepts variants like 'game-5', 'game 5', 'game5', or '5'. Defaults to the shard's first instance."`
 	Organization string `json:"organization,omitempty"  jsonschema_description:"Ignored: since the organization left a shard's address, project alone identifies the world"`
 	Project      string `json:"project,omitempty"       jsonschema_description:"Project (auto-derived from the running containers when omitted)"`
-	ShardURL     string `json:"shard_url,omitempty"     jsonschema_description:"Cardinal shard API URL; auto-resolved (per instance) from the running containers when omitted. When set, Docker is not contacted: pair it with instance_name (the exact instance, e.g. 'game-2'). Also pass project to skip the container lookup entirely; otherwise it is still auto-resolved from the containers."`
-	Protocol     string `json:"protocol,omitempty"      jsonschema_description:"Debug service to speak: 'v2' for a shard built on the new runtime, 'v1' for the first Cardinal. 'auto' (the default) asks the shard."                                                                                                                                                                                jsonschema:"enum=auto,enum=v1,enum=v2"`
+	ShardURL     string `json:"shard_url,omitempty"     jsonschema_description:"World shard API URL; auto-resolved (per instance) from the running containers when omitted. When set, Docker is not contacted: pair it with instance_name (the exact instance, e.g. 'game-2'). Also pass project to skip the container lookup entirely; otherwise it is still auto-resolved from the containers."`
+	Protocol     string `json:"protocol,omitempty"      jsonschema_description:"Debug service to speak: 'v2' for a shard built on the new runtime, 'v1' for the first Cardinal. 'auto' (the default) asks the shard."                                                                                                                                                                             jsonschema:"enum=auto,enum=v1,enum=v2"`
 }
 
 // IntrospectOutput is the structured output for the introspect tool.
@@ -52,7 +52,7 @@ func (s *mcpServer) registerIntrospectTool(srv *server.MCPServer) {
 	introspectTool := mcp.NewTool(
 		"introspect",
 		mcp.WithDescription(
-			"Retrieve metadata about a Cardinal shard's registered types (components, commands, and events). "+
+			"Retrieve metadata about a World shard's registered types (components, commands, and events). "+
 				"Returns each type's schema, useful for understanding the shard's API and generating code. "+
 				"The result describes the deployed shard binary, so it stays valid for the whole session — "+
 				"call it once and reuse it rather than re-calling before every command. It only goes stale "+

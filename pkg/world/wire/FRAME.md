@@ -1,4 +1,4 @@
-# Cardinal v2 frame format
+# World v2 frame format
 
 Status: **frozen**. Changes are append-only (new fields, new enum values, new messages).
 

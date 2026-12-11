@@ -15,7 +15,7 @@ type StepCmd struct {
 }
 
 func (c *StepCmd) Run(ctx context.Context) error {
-	telemetry.PosthogCaptureEvent("step-cardinal-command", map[string]any{
+	telemetry.PosthogCaptureEvent("step-world-command", map[string]any{
 		"instances": c.Instances,
 	})
 

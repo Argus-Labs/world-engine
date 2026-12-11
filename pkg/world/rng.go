@@ -59,7 +59,7 @@ func (r *RNG) Uint64() uint64 {
 // Panics if n == 0.
 func (r *RNG) Uint64N(n uint64) uint64 {
 	if n == 0 {
-		panic("cardinal: RNG.Uint64N: n must be > 0")
+		panic("world: RNG.Uint64N: n must be > 0")
 	}
 
 	if n&(n-1) == 0 {
@@ -82,7 +82,7 @@ func (r *RNG) Uint64N(n uint64) uint64 {
 // Panics if n <= 0.
 func (r *RNG) IntN(n int) int {
 	if n <= 0 {
-		panic("cardinal: RNG.IntN: n must be > 0")
+		panic("world: RNG.IntN: n must be > 0")
 	}
 
 	return int(r.Uint64N(uint64(n))) //nolint:gosec // result is strictly < n which fits in int
@@ -92,7 +92,7 @@ func (r *RNG) IntN(n int) int {
 // Panics if n <= 0.
 func (r *RNG) Int64N(n int64) int64 {
 	if n <= 0 {
-		panic("cardinal: RNG.Int64N: n must be > 0")
+		panic("world: RNG.Int64N: n must be > 0")
 	}
 
 	return int64(r.Uint64N(uint64(n))) //nolint:gosec // result is strictly < n which fits in int64
@@ -108,7 +108,7 @@ func (r *RNG) Float64() float64 {
 // Panics if maxVal <= minVal.
 func (r *RNG) Range(minVal, maxVal int) int {
 	if maxVal <= minVal {
-		panic("cardinal: RNG.Range: max must be greater than min")
+		panic("world: RNG.Range: max must be greater than min")
 	}
 
 	span := uint64(maxVal) - uint64(minVal) //nolint:gosec // handles full signed int span without overflow

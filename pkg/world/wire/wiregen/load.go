@@ -26,7 +26,7 @@ var ErrSource = errors.New("wiregen: cannot read the manifest from source")
 // GenFileName is the name of the Go file the generator writes into each package.
 const GenFileName = "wire.gen.go"
 
-// The names in the cardinal package the generator looks for.
+// The names in the world package the generator looks for.
 const (
 	fnModule      = "Module"
 	fnComponent   = "Component"
@@ -553,7 +553,7 @@ func (s *scanner) position(pos token.Pos) string {
 	return fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line)
 }
 
-// coreFunc returns the name of the cardinal function a call invokes, or "".
+// coreFunc returns the name of the world function a call invokes, or "".
 func (s *scanner) coreFunc(call *ast.CallExpr) (string, *ast.Ident) {
 	fun := ast.Unparen(call.Fun)
 
@@ -694,7 +694,7 @@ func (s *scanner) moduleCall(call *ast.CallExpr, fn *ast.FuncDecl) (*moduleCall,
 func (s *scanner) registration(name string, ident *ast.Ident, call *ast.CallExpr) (*registration, error) {
 	instance, ok := s.pkg.TypesInfo.Instances[ident]
 	if !ok || instance.TypeArgs.Len() != 1 {
-		return nil, fmt.Errorf("%w: %s: cannot tell which type cardinal.%s registers",
+		return nil, fmt.Errorf("%w: %s: cannot tell which type world.%s registers",
 			ErrSource, s.position(call.Pos()), name)
 	}
 

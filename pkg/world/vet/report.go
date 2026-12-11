@@ -134,7 +134,7 @@ func (r *Result) writeHeader(b *strings.Builder) {
 		mode = "enforce mode"
 	}
 
-	fmt.Fprintf(b, "cardinal vet: %s, %s\n", plural(len(r.Packages), "package"), mode)
+	fmt.Fprintf(b, "world vet: %s, %s\n", plural(len(r.Packages), "package"), mode)
 
 	const show = 8
 

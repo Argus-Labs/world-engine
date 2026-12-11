@@ -14,7 +14,7 @@ type PauseCmd struct {
 }
 
 func (c *PauseCmd) Run(ctx context.Context) error {
-	telemetry.PosthogCaptureEvent("pause-cardinal-command", map[string]any{
+	telemetry.PosthogCaptureEvent("pause-world-command", map[string]any{
 		"instances": c.Instances,
 	})
 

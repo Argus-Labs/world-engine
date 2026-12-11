@@ -77,7 +77,7 @@ type QueueChange struct {
 // only, and is valid until the next tick.
 func (c QueueChange) At(i int) unsafe.Pointer {
 	if i < 0 || i >= c.Pushed {
-		panic("cardinal: QueueChange.At: index out of range")
+		panic("world: QueueChange.At: index out of range")
 	}
 
 	return unsafe.Add(c.first, uintptr(i)*c.size)
@@ -339,7 +339,7 @@ func (q *queue[T]) checkpoint() queueCheckpoint {
 func (c *queueCopy[T]) restore(raw anyQueue) {
 	q, ok := raw.(*queue[T])
 	if !ok {
-		panic("cardinal: checkpoint does not match the shard's queues")
+		panic("world: checkpoint does not match the shard's queues")
 	}
 
 	q.clearItems()

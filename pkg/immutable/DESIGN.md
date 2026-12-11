@@ -5,7 +5,7 @@ How `Slice` and `Map` are stored and why. This is for maintainers and reviewers;
 
 ## The requirement: free copies and cheap edits
 
-Cardinal hands components across the world boundary on every `Get` and `Set`, and game code copies
+World hands components across the world boundary on every `Get` and `Set`, and game code copies
 values with plain assignment (`d := c.Items`). Both must be free, and an edit to one copy must never
 show in another.
 
@@ -233,7 +233,7 @@ one element by moving the last into its place is a `Set` and a `Delete`, and the
 
 - **Copy on every edit, plus builders** (the first version). Safe and fastest to read, but every edit
   copied the whole array, and loops needed a second API with its own misuse rules.
-- **Edit in place, copy at Cardinal's boundaries** (the second version). Every `Get` and `Set` copied
+- **Edit in place, copy at World's boundaries** (the second version). Every `Get` and `Set` copied
   the whole collection, and `d := a` shared storage, so an edit to `d` could change `a`.
 - **A persistent vector of Map chunks.** O(log n) lookups, but a chunk splitting or merging shifts
   every later chunk. The prolly index made lookups 1.6x and random inserts 5.5x faster at a million

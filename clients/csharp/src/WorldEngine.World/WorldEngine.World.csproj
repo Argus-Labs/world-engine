@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    The Cardinal client runtime. It targets netstandard2.1 and C# 9 so that Unity can take it
+    The World client runtime. It targets netstandard2.1 and C# 9 so that Unity can take it
     either as a built assembly or as source, and it references nothing outside the BCL.
   -->
   <PropertyGroup>

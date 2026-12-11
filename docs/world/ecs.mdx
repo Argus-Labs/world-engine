@@ -2,7 +2,7 @@
 title: ECS
 ---
 
-Cardinal uses the Entity Component System (ECS) architecture to structure game code. ECS separates data from logic and encourages a data-driven design that scales well with complexity and performance demands.
+World uses the Entity Component System (ECS) architecture to structure game code. ECS separates data from logic and encourages a data-driven design that scales well with complexity and performance demands.
 
 In ECS:
 
@@ -46,9 +46,9 @@ func main() {
 }
 ```
 
-Above, we also pass several options to configure the behavior of Cardinal:
+Above, we also pass several options to configure the behavior of World:
 
-1. `TickRate` sets how many times per second the game loop runs. A **tick** represents a single state change in Cardinal.
+1. `TickRate` sets how many times per second the game loop runs. A **tick** represents a single state change in World.
 2. `EpochFrequency` sets how many ticks to include in an epoch. An **epoch** is a group of ticks that will be persisted to a blockchain.
 
 There are other options, but these are all you need to run your world.

@@ -247,7 +247,7 @@ func couldNotRun(runErr error, stderr []byte) error {
 		return eris.Wrap(runErr, "world replay could not run the shard's replay mode")
 	default:
 		return eris.New("world replay: the shard's replay mode printed no result; " +
-			"is the shard built on the Cardinal host (host.Main)?")
+			"is the shard built on the World host (host.Main)?")
 	}
 }
 

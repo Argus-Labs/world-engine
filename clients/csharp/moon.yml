@@ -45,7 +45,7 @@ tasks:
   # with Linux IL2CPP support, which UNITY_EDITOR names, and opens no window. The editor fetches
   # the packages of unity/Packages/manifest.json itself: Unity's Linux toolchain from its registry
   # and YetAnotherHttpHandler from GitHub, at a pinned commit. The task writes the player
-  # to WORLD_UNITY_PLAYER (unity/Build/cardinal-sample when unset); WORLD_UNITY_DEVELOPMENT=true
+  # to WORLD_UNITY_PLAYER (unity/Build/world-sample when unset); WORLD_UNITY_DEVELOPMENT=true
   # makes it a development build, the one whose profiler counters give exact allocation counts, and
   # WORLD_UNITY_CODE_GENERATION=size asks IL2CPP for its smaller, shared generic code.
   unity-sync:
@@ -53,7 +53,7 @@ tasks:
     command: 'dotnet build unity/Sync --nologo'
   unity-build:
     description: 'Build the Unity sample as a Linux standalone IL2CPP player, in batch mode with no window'
-    script: '"${UNITY_EDITOR:?name the Unity 6000.6.7f1 editor binary}" -batchmode -nographics -quit -projectPath "$(pwd)/unity" -buildTarget StandaloneLinux64 -executeMethod WorldEngine.World.UnitySample.Editor.PlayerBuild.Build -playerOutput "${WORLD_UNITY_PLAYER:-$(pwd)/unity/Build/cardinal-sample}" -playerDevelopment "${WORLD_UNITY_DEVELOPMENT:-false}" -playerCodeGeneration "${WORLD_UNITY_CODE_GENERATION:-speed}" -logFile -'
+    script: '"${UNITY_EDITOR:?name the Unity 6000.6.7f1 editor binary}" -batchmode -nographics -quit -projectPath "$(pwd)/unity" -buildTarget StandaloneLinux64 -executeMethod WorldEngine.World.UnitySample.Editor.PlayerBuild.Build -playerOutput "${WORLD_UNITY_PLAYER:-$(pwd)/unity/Build/world-sample}" -playerDevelopment "${WORLD_UNITY_DEVELOPMENT:-false}" -playerCodeGeneration "${WORLD_UNITY_CODE_GENERATION:-speed}" -logFile -'
     deps: ['unity-sync']
   test-unity:
     description: 'Run the built player of the Unity sample, which WORLD_UNITY_PLAYER names, with no window: against a real shard host, and on the recorded frames of the corpus for what they allocate under IL2CPP'

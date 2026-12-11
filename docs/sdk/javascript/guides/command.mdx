@@ -37,7 +37,7 @@ This command creates a new player entity with the specified properties.
 
 ## Type Safety
 
-For better type safety and maintainability, declare command interfaces that match your Cardinal command structs:
+For better type safety and maintainability, declare command interfaces that match your World command structs:
 
 ```typescript Type Safety
 import { shard } from './shard'
@@ -144,13 +144,13 @@ export async function handleCommand() {
 
 ## Best Practices
 
-1. **Always declare interfaces** that match your Cardinal command structs
+1. **Always declare interfaces** that match your World command structs
 2. **Use `satisfies`** for compile-time type checking
 3. **Check for errors** in the response
 4. **Keep payload structure** consistent with your Go structs
-5. **Use descriptive command names** that match your Cardinal system names
+5. **Use descriptive command names** that match your World system names
 
-<Accordion title="Cardinal Command Struct Example">
+<Accordion title="World Command Struct Example">
 
 Your TypeScript interfaces should match your Go command structs:
 

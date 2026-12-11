@@ -14,7 +14,7 @@ type ResumeCmd struct {
 }
 
 func (c *ResumeCmd) Run(ctx context.Context) error {
-	telemetry.PosthogCaptureEvent("resume-cardinal-command", map[string]any{
+	telemetry.PosthogCaptureEvent("resume-world-command", map[string]any{
 		"instances": c.Instances,
 	})
 

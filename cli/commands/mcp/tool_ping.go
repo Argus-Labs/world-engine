@@ -12,7 +12,7 @@ import (
 func registerPingTool(srv *server.MCPServer) {
 	pingTool := mcp.NewTool(
 		"ping",
-		mcp.WithDescription("Simple health check for the Cardinal MCP server"),
+		mcp.WithDescription("Simple health check for the World MCP server"),
 	)
 	srv.AddTool(pingTool, pingHandler)
 }

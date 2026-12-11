@@ -1,6 +1,6 @@
 # immutable
 
-The collections a Cardinal component may hold: `Slice` for lists and `Map` for lookup tables.
+The collections a World component may hold: `Slice` for lists and `Map` for lookup tables.
 Written for AI agents and people writing game code. The source of truth is the Go doc in
 `slice.go` and `map.go`; this file is the short version. How they are stored and why is in
 [DESIGN.md](DESIGN.md).

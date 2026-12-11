@@ -19,7 +19,7 @@ type PurgeCmd struct {
 
 // Run removes the project's containers, volumes and network.
 func (c *PurgeCmd) Run(ctx context.Context) error {
-	telemetry.PosthogCaptureEvent("purge-cardinal-command", map[string]any{
+	telemetry.PosthogCaptureEvent("purge-world-command", map[string]any{
 		"image": c.Image,
 	})
 

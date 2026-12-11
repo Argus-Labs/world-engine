@@ -58,7 +58,7 @@ func SourceGameServices(cfg *Config) []Service {
 }
 
 // GameServiceFromConfig builds the docker service for one [[services]] entry.
-// Image-kind entries run a pulled image; path-kind entries ride the Cardinal shard
+// Image-kind entries run a pulled image; path-kind entries ride the World shard
 // build pipeline, which selects them by their build target (see IsWorldService).
 func GameServiceFromConfig(cfg *Config, svc worldtoml.GameService) Service {
 	out := buildBaseGameService(cfg, svc)

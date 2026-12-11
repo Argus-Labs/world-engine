@@ -396,7 +396,7 @@ func driveMatrix(t testing.TB, s *world.Shard, cfg matrixConfig, tick world.Tick
 
 			// Every product is rounded before it is added to: left to itself the compiler fuses a
 			// multiply and an add on arm64 and not on amd64, and the driver would then feed the two
-			// architectures different scenes. Game code has the same trap; see cardinal/vet.
+			// architectures different scenes. Game code has the same trap; see world/vet.
 			if d2 := float64(dx*dx) + float64(dy*dy); d2 < 64 {
 				push := 12 / (1 + d2)
 				kickX, kickY := float64(dx*push), float64(dy*push)

@@ -206,32 +206,32 @@
 //
 // The host records these metrics, through the process's meter provider:
 //
-//	cardinal.tick.duration        s        each tick, from admission to its frames being queued
-//	cardinal.tick.phase.duration  s        its parts, by cardinal.tick.phase (below)
-//	cardinal.system.duration      s        each run of a system, by cardinal.system.name
-//	cardinal.commit.duration      s        each tick's commit
-//	cardinal.tick.overruns        {tick}   ticks that took longer than the tick interval
-//	cardinal.tick.behind          {tick}   ticks the loop is behind its schedule now
-//	cardinal.tick.slipped         {tick}   ticks the schedule gave up making up for
-//	cardinal.tick.aborts          {tick}   ticks that aborted
-//	cardinal.shard.halts          {halt}   ticks that aborted twice, by cardinal.halt.phase
-//	cardinal.tick.commands        {command} commands handed to ticks
-//	cardinal.inputs.admitted      {input}  inputs handed to ticks, by cardinal.input.source
-//	cardinal.inputs.rejected      {input}  commands not handed to a tick, by cardinal.input.reason
-//	cardinal.sessions             {session} open sessions
-//	cardinal.sessions.dropped     {session} sessions the shard ended, by cardinal.session.reason
-//	cardinal.session.frame.size   By       each frame built for a session
-//	cardinal.tick.frame.size      By       all the frames of a tick together
-//	cardinal.replies.held.duration s       each batch of replies to durable commands, from the
+//	world.tick.duration        s        each tick, from admission to its frames being queued
+//	world.tick.phase.duration  s        its parts, by world.tick.phase (below)
+//	world.system.duration      s        each run of a system, by world.system.name
+//	world.commit.duration      s        each tick's commit
+//	world.tick.overruns        {tick}   ticks that took longer than the tick interval
+//	world.tick.behind          {tick}   ticks the loop is behind its schedule now
+//	world.tick.slipped         {tick}   ticks the schedule gave up making up for
+//	world.tick.aborts          {tick}   ticks that aborted
+//	world.shard.halts          {halt}   ticks that aborted twice, by world.halt.phase
+//	world.tick.commands        {command} commands handed to ticks
+//	world.inputs.admitted      {input}  inputs handed to ticks, by world.input.source
+//	world.inputs.rejected      {input}  commands not handed to a tick, by world.input.reason
+//	world.sessions             {session} open sessions
+//	world.sessions.dropped     {session} sessions the shard ended, by world.session.reason
+//	world.session.frame.size   By       each frame built for a session
+//	world.tick.frame.size      By       all the frames of a tick together
+//	world.replies.held.duration s       each batch of replies to durable commands, from the
 //	                                       tick that answered them to being let go: the wait for
 //	                                       the journal
-//	cardinal.replies.held         {reply}  replies to durable commands held for the journal
-//	cardinal.replies.released     {reply}  held replies queued for their sessions; the others
+//	world.replies.held         {reply}  replies to durable commands held for the journal
+//	world.replies.released     {reply}  held replies queued for their sessions; the others
 //	                                       wait, or were dropped with a session that ended
-//	cardinal.journal.lag.ticks    {tick}   ticks that ran and are not durable yet
-//	cardinal.journal.lag.bytes    By       log waiting for the journal's writer
-//	cardinal.snapshot.duration    s        each snapshot's write to storage
-//	cardinal.snapshot.size        By       each snapshot written
+//	world.journal.lag.ticks    {tick}   ticks that ran and are not durable yet
+//	world.journal.lag.bytes    By       log waiting for the journal's writer
+//	world.snapshot.duration    s        each snapshot's write to storage
+//	world.snapshot.size        By       each snapshot written
 //
 // The phases of a tick are what the tick loop's own goroutine spends on it, and add up to its
 // duration: admit (taking what the sessions received and asking the links), tick (the shard's
@@ -242,7 +242,7 @@
 // sessions' and the journal's own goroutines do those. Taking out and holding the replies to
 // durable commands is in build, which begins with it.
 //
-// A sixth value of cardinal.tick.phase is no part of a tick, and not in its duration: release,
+// A sixth value of world.tick.phase is no part of a tick, and not in its duration: release,
 // the loop's work each time the journal's watermark has moved, which is queueing the held replies
 // to durable commands for their sessions and telling the links. One release can be for several
 // ticks, when one sync covered them, so there are at most as many as ticks.
@@ -251,8 +251,8 @@
 // session whose replies to durable commands waited for the journal until WORLD_HELD_BYTES was
 // reached.
 //
-// Each tick is a span, cardinal.tick, with a child span per system named after the system, one
-// for the commit, cardinal.commit, and one for the frames, cardinal.events.dispatch.
+// Each tick is a span, world.tick, with a child span per system named after the system, one
+// for the commit, world.commit, and one for the frames, world.events.dispatch.
 //
 // # Debugging
 //

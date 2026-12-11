@@ -1,4 +1,4 @@
-// Package worldtest is an in-process test harness for cardinal shards.
+// Package worldtest is an in-process test harness for world shards.
 //
 // A World wraps a shard with a manual clock. Tests seed state with Spawn, SpawnChild, Set and
 // Push, queue commands with Send and acknowledgements with Ack, step with Tick, and read back with

@@ -20,7 +20,7 @@ import (
 	"github.com/argus-labs/world-engine/cli/pkg/edge"
 )
 
-// A shard on the Cardinal host (host.Main) is what `world start` runs for a project of today's
+// A shard on the World host (host.Main) is what `world start` runs for a project of today's
 // templates. Docker aside, two things of `world start` stand between a client and the shard: the
 // readiness probe, and the edge proxy that serves the shard at /<project>/<instance>. These
 // tests put a real host, in this process, behind both.

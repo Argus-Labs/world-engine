@@ -18,12 +18,12 @@ type GetWorldStartStatusOutput struct {
 }
 
 // registerWorldStatusTool registers the get_world_start_status tool.
-// It lists the Cardinal shard pools deployed for the project.
+// It lists the World shard pools deployed for the project.
 func (s *mcpServer) registerWorldStatusTool(srv *server.MCPServer) {
 	worldStatusTool := mcp.NewTool(
 		"get_world_start_status",
 		mcp.WithDescription(
-			"List Cardinal shard pools and their container instances from local Docker. "+
+			"List World shard pools and their container instances from local Docker. "+
 				"Shows each shard's pool size, image, phase, and per-container readiness/restarts. "+
 				"Requires a running world ('world start').",
 		),

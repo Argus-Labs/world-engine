@@ -14,7 +14,7 @@ import (
 	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
 )
 
-// TestBuildWorldImagesWithKo_BareBoneTemplate exercises the Cardinal image
+// TestBuildWorldImagesWithKo_BareBoneTemplate exercises the World image
 // build path using the bare-bone template world project embedded in this
 // repository and loads the resulting image into the local Docker daemon.
 func TestBuildWorldImagesWithKo_BareBoneTemplate(t *testing.T) {
@@ -50,7 +50,7 @@ func TestBuildWorldImagesWithKo_BareBoneTemplate(t *testing.T) {
 
 	client, err := NewClient(cfg, nil)
 	if err != nil {
-		t.Skipf("skipping Cardinal integration test; Docker not available: %v", err)
+		t.Skipf("skipping World integration test; Docker not available: %v", err)
 	}
 	defer func() {
 		_ = client.Close()

@@ -1,4 +1,4 @@
-// The game shard: the modules of package game, served by the Cardinal host, with a link to the
+// The game shard: the modules of package game, served by the World host, with a link to the
 // project's other shards.
 //
 // With no arguments the binary serves the shard, configured by the WORLD_* environment

@@ -162,7 +162,7 @@ func (t *table[T]) checkpoint() tableCheckpoint {
 func (c *tableCopy[T]) restore(raw anyTable) {
 	t, ok := raw.(*table[T])
 	if !ok {
-		panic("cardinal: checkpoint does not match the shard's tables")
+		panic("world: checkpoint does not match the shard's tables")
 	}
 
 	t.clearRows()
@@ -193,7 +193,7 @@ func (s *singleton[T]) checkpoint() singletonCheckpoint {
 func (c *singletonCopy[T]) restore(raw anySingleton) {
 	cell, ok := raw.(*singleton[T])
 	if !ok {
-		panic("cardinal: checkpoint does not match the shard's singletons")
+		panic("world: checkpoint does not match the shard's singletons")
 	}
 
 	cell.val = c.val

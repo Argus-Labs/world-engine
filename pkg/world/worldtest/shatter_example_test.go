@@ -9,7 +9,7 @@ import (
 )
 
 // Verbatim port of ideal/combat/{types,systems,module,combat_test}.go
-// with only the import path changed to pkg/spike/cardinal and pkg/spike/worldtest.
+// with only the import path changed to pkg/spike/cardinal and pkg/spike/cardinaltest.
 
 type Health struct{ Current, Max int32 }
 

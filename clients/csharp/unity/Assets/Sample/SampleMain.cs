@@ -33,13 +33,13 @@ namespace WorldEngine.World.UnitySample
             }
             else if (host != null && Argument("-worldEnd") is string end)
             {
-                var sample = new GameObject("Cardinal ended sample");
+                var sample = new GameObject("World ended sample");
                 UnityEngine.Object.DontDestroyOnLoad(sample);
                 sample.AddComponent<EndedSample>().Begin(host, Argument("-worldPlayer") ?? "unity", Argument("-worldStream") != "subscribe", end);
             }
             else if (host != null)
             {
-                var sample = new GameObject("Cardinal sample");
+                var sample = new GameObject("World sample");
                 UnityEngine.Object.DontDestroyOnLoad(sample);
                 sample.AddComponent<LiveSample>().Begin(host, Argument("-worldPlayer") ?? "unity", Argument("-worldStream") != "subscribe");
             }

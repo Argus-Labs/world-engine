@@ -1,6 +1,6 @@
 # physics2d
 
-2D rigid-body physics for a Cardinal shard, on the Go port of Box2D v3 in
+2D rigid-body physics for a World shard, on the Go port of Box2D v3 in
 [`pkg/box2d`](../../box2d).
 
 The reference is the package documentation: `go doc ./pkg/world/physics2d`, or

@@ -166,7 +166,7 @@ func outcomeFor(b byte) uint8 {
 const (
 	fzOpPanic        = "fuzz: op panic"
 	fzCommandPanic   = "fuzz: command panic"
-	fzRecoveredPanic = "cardinal: a panic inside Cmds.Each was recovered by the system"
+	fzRecoveredPanic = "world: a panic inside Cmds.Each was recovered by the system"
 )
 
 const (

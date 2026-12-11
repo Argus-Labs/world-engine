@@ -1,4 +1,4 @@
-// Package combat ports Rampage's core combat subsystem onto the Cardinal runtime.
+// Package combat ports Rampage's core combat subsystem onto the World runtime.
 //
 // Dependencies outside combat (physics queries, movement state, game phase, debug flags,
 // pet shields, wildcards, and authored ability data) are represented by the minimal stubs

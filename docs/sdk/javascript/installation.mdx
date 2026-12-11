@@ -70,7 +70,7 @@ export const world = createSDK(config)
 
 ## Registering Shard Client
 
-A shard client connects to a specific Cardinal shard.
+A shard client connects to a specific World shard.
 It lets you send commands to that shard and listen for its events.
 
 ```typescript shard.ts
@@ -85,7 +85,7 @@ export const shard = world.shard.register({
 
 ## Sending your first command
 
-With the `shard` registered, you can now `sendCommand` to the Cardinal shard.
+With the `shard` registered, you can now `sendCommand` to the World shard.
 
 ```typescript spawn-player.ts
 import { shard } from './shard'
@@ -118,7 +118,7 @@ export async function spawnPlayer() {
 
 <Accordion title="I got an error.">
   The example assumes you scaffolded the project using the World CLI, and have the following
-  command and system on your Cardinal shard:
+  command and system on your World shard:
 
 ```go system/player_spawn.go
 type PlayerSpawnCommand struct {

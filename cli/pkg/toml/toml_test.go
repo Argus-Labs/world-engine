@@ -1233,7 +1233,7 @@ mode = "PRIMARY"
 	require.ErrorContains(t, err, "must be LEADER or FOLLOWER")
 }
 
-// Cardinal appends /auth/jwks to the URL string, so anything after the path is rejected
+// World appends /auth/jwks to the URL string, so anything after the path is rejected
 // and every trailing slash is dropped.
 func TestLoad_AuthURLShape(t *testing.T) {
 	const world = "organization = \"o\"\nproject = \"g\"\n[[shards]]\nid = \"a\"\npath = \"a\"\n[auth]\nmode = \"argus\"\n"

@@ -27,9 +27,9 @@ type SendCommandInput struct {
 	Project      string `json:"project,omitempty"       jsonschema_description:"Project (auto-derived from the running containers when omitted)"`
 	CommandName  string `json:"command_name"            jsonschema_description:"Name of the command to execute (e.g., 'create-player', 'player-attack')"`
 	Payload      string `json:"payload"                 jsonschema_description:"JSON payload for the command as a JSON-stringified object (a string containing a serialized JSON object, not a bare object). Serialize the command input object to a JSON string and pass that string here so large int64/uint64 values (e.g. nanosecond timestamps, large IDs) survive the MCP transport without float64 rounding."`
-	ShardURL     string `json:"shard_url,omitempty"     jsonschema_description:"Cardinal shard API URL; auto-resolved (per instance) from the running containers when omitted. When set, Docker is not contacted: pair it with instance_name (the exact instance, e.g. 'game-2') when targeting a non-default instance so the request address matches the shard. Also pass project to skip the container lookup entirely; otherwise it is still auto-resolved from the containers."`
+	ShardURL     string `json:"shard_url,omitempty"     jsonschema_description:"World shard API URL; auto-resolved (per instance) from the running containers when omitted. When set, Docker is not contacted: pair it with instance_name (the exact instance, e.g. 'game-2') when targeting a non-default instance so the request address matches the shard. Also pass project to skip the container lookup entirely; otherwise it is still auto-resolved from the containers."`
 	PlayerID     string `json:"player_id,omitempty"     jsonschema_description:"Player ID for dev auth (defaults to mcp-dev-player)"`
-	Protocol     string `json:"protocol,omitempty"      jsonschema_description:"Service to speak: 'v2' for a shard built on the new runtime, 'v1' for the first Cardinal. 'auto' (the default) asks the shard. On a v2 shard command_name is the command's wire name as introspect lists it ('game.CreatePlayer', or 'CreatePlayer' when only one module has one), the payload's fields are the Go field names, and the shard's reply to the command is returned."                  jsonschema:"enum=auto,enum=v1,enum=v2"`
+	Protocol     string `json:"protocol,omitempty"      jsonschema_description:"Service to speak: 'v2' for a shard built on the new runtime, 'v1' for the first Cardinal. 'auto' (the default) asks the shard. On a v2 shard command_name is the command's wire name as introspect lists it ('game.CreatePlayer', or 'CreatePlayer' when only one module has one), the payload's fields are the Go field names, and the shard's reply to the command is returned."               jsonschema:"enum=auto,enum=v1,enum=v2"`
 }
 
 // SendCommandOutput is the structured output for the send_command tool.
@@ -45,12 +45,12 @@ type SendCommandOutput struct {
 }
 
 // registerSendCommandTool registers the send_command tool.
-// It sends a command directly to a specific Cardinal shard.
+// It sends a command directly to a specific World shard.
 func (s *mcpServer) registerSendCommandTool(srv *server.MCPServer) {
 	sendCommandTool := mcp.NewTool(
 		"send_command",
 		mcp.WithDescription(
-			"Send a command to a Cardinal shard. Commands are mutations that trigger game logic (e.g., "+
+			"Send a command to a World shard. Commands are mutations that trigger game logic (e.g., "+
 				"create-player, player-attack). Requires a running world. NOTE: Command names must match "+
 				"the shard's registered names (e.g., 'create-player' not 'CreatePlayer'). Call the "+
 				"introspect tool first to list the commands and their payload schemas — it reflects what "+
@@ -66,7 +66,7 @@ func (s *mcpServer) registerSendCommandTool(srv *server.MCPServer) {
 	srv.AddTool(sendCommandTool, strictToolHandler(s.sendCommandHandler))
 }
 
-// sendCommandHandler sends a command directly to the specified Cardinal shard.
+// sendCommandHandler sends a command directly to the specified World shard.
 func (s *mcpServer) sendCommandHandler(
 	ctx context.Context,
 	_ mcp.CallToolRequest,

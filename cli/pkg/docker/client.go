@@ -95,7 +95,7 @@ func pruneWorldImages(
 	project string,
 	owned map[string]struct{},
 ) error {
-	// Every image world builds carries world-cli=cardinal. Listing on that alone and
+	// Every image world builds carries world-cli=world. Listing on that alone and
 	// filtering in Go, rather than ANDing a second label filter, is deliberate: the
 	// project label was added later, so an image an older CLI built carries only the
 	// first one and a two-label filter would silently stop reclaiming it.
@@ -124,7 +124,7 @@ func pruneWorldImages(
 		})
 		if removeErr != nil {
 			// Best-effort cleanup: log and continue.
-			logger.WarnContext(ctx, "failed to remove Cardinal image", "image", img.ID, "error", removeErr)
+			logger.WarnContext(ctx, "failed to remove World image", "image", img.ID, "error", removeErr)
 		}
 	}
 

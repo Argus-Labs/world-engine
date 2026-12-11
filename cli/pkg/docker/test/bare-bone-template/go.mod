@@ -2,7 +2,7 @@ module bare-bone-template
 
 go 1.25.5
 
-// The shard under shards/game is written against the Cardinal of this repository's HEAD
+// The shard under shards/game is written against World at this repository's HEAD
 // (host.Main, a wire lock), which no released World Engine carries yet. Until one does, this
 // module does not build and the Docker integration test that builds its image fails at
 // `go build`. At that release: set the requirement below to it and run `go mod tidy` here.

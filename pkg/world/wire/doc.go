@@ -1,4 +1,4 @@
-// Package wire is the wire layer of a Cardinal shard: the schema derived from a game's Go types,
+// Package wire is the wire layer of a World shard: the schema derived from a game's Go types,
 // the world.lock that pins its type IDs and field numbers, the codecs that turn rows, events
 // and commands into protobuf bytes, and the snapshot encoding of a whole shard state.
 //

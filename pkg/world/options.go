@@ -205,7 +205,7 @@ type SchemaEntry struct {
 // type without knowing the type. It allocates nothing.
 func (e *SchemaEntry) Same(a, b unsafe.Pointer) bool {
 	if e.plan == nil {
-		panic("cardinal: SchemaEntry.Same on an entry no shard registered")
+		panic("world: SchemaEntry.Same on an entry no shard registered")
 	}
 
 	return e.plan.equal(a, b)

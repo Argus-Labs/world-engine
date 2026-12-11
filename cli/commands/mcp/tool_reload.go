@@ -44,7 +44,7 @@ func (s *mcpServer) registerReloadTool(srv *server.MCPServer) {
 	reloadTool := mcp.NewTool(
 		"reload",
 		mcp.WithDescription(
-			"Rebuild a running world's Cardinal shards from local source and recreate their containers. "+
+			"Rebuild a running world's World shards from local source and recreate their containers. "+
 				"Use this after editing shard code to (1) confirm the new code compiles — a build failure "+
 				"aborts with the compiler error and leaves the world untouched — and (2) run against it. "+
 				"By default every shard is reloaded and existing state is kept; set shard_id to reload one "+

@@ -16,7 +16,7 @@ const (
 	fixedTypeName  = "Fixed"
 )
 
-// CorePkgPath returns the import path of the cardinal package this build of the wire layer works
+// CorePkgPath returns the import path of the world package this build of the wire layer works
 // with. `world gen` recognises world.Entity, world.Component and the rest by it.
 func CorePkgPath() string {
 	return reflect.TypeFor[world.Entity]().PkgPath()

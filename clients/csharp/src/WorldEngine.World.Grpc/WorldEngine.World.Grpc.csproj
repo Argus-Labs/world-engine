@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    The Cardinal client's transport over gRPC: SessionService of session.proto, on Grpc.Net.Client.
+    The World client's transport over gRPC: SessionService of session.proto, on Grpc.Net.Client.
     It is an assembly of its own so that the runtime keeps referencing nothing outside the BCL: a
     game that brings another transport, or replays recorded frames, does not carry gRPC.
     Like the runtime it targets netstandard2.1 and C# 9, so that Unity can take it as source.

@@ -104,7 +104,7 @@ func (s *mcpServer) registerGetShardLogsTool(srv *server.MCPServer) {
 	getShardLogsTool := mcp.NewTool(
 		"get_shard_logs",
 		mcp.WithDescription(
-			"Fetch recent logs for a Cardinal shard's container(s). Requires a running world.",
+			"Fetch recent logs for a World shard's container(s). Requires a running world.",
 		),
 		mcp.WithInputSchema[GetShardLogsInput](),
 		mcp.WithOutputSchema[GetShardLogsOutput](),

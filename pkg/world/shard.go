@@ -386,7 +386,7 @@ func (s *Shard) tick(in TickInput, systems []*registeredSystem, first int, lone 
 // enter refuses a call made from inside a system, where it would corrupt the running tick.
 func (s *Shard) enter() {
 	if s.busy {
-		panic("cardinal: the shard was called from inside a system")
+		panic("world: the shard was called from inside a system")
 	}
 
 	s.busy = true

@@ -1,4 +1,4 @@
-name: Determinism (Cardinal)
+name: Determinism (World)
 
 # The framework packages under pkg/world (the shard core, fixed, detmath,
 # physics2d and the wire codec) must give the same bits on every architecture:

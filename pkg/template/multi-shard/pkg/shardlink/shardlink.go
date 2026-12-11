@@ -1,6 +1,6 @@
 //world:allow nondet this package wires a shard to its broker and is not part of the simulation
 
-// Package shardlink connects a shard of the project to the others: it gives the Cardinal host
+// Package shardlink connects a shard of the project to the others: it gives the World host
 // the inter-shard link (isc) that publishes what the shard's systems post and feeds it what the
 // other shards post to it, over the project's NATS server.
 //

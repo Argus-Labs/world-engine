@@ -124,7 +124,7 @@ func TestVetReportFormat(t *testing.T) {
 	out, err := vet(t, Cmd{Packages: []string{seededPkg}, NoScan: true})
 	require.NoError(t, err)
 
-	assert.True(t, strings.HasPrefix(out, "cardinal vet: 1 package, report mode\n"), out)
+	assert.True(t, strings.HasPrefix(out, "world vet: 1 package, report mode\n"), out)
 	assert.Contains(t, out, "assembly scan: skipped\n")
 	assert.Contains(t, out, "\nmathcall: 1\n")
 	assert.Contains(t, out, "\nsysstate: 1\n")
@@ -208,7 +208,7 @@ func TestVetIsCleanOnTheTemplate(t *testing.T) {
 	out, err := vet(t, Cmd{Packages: []string{templatePkgs}, Enforce: true})
 	require.NoError(t, err, out)
 
-	assert.Contains(t, out, "cardinal vet: 2 packages, enforce mode\n")
+	assert.Contains(t, out, "world vet: 2 packages, enforce mode\n")
 	assert.Contains(t, out, "assembly scan: arm64, amd64/v3\n")
 	assert.Contains(t, out, "  total         0\nno findings\n")
 }

@@ -279,7 +279,7 @@ func (s benchMoveSys) Run(tick world.Tick) {
 	}
 }
 
-// BenchmarkTableMutFloats is BenchmarkTableMut's Cardinal case on a component that holds floats:
+// BenchmarkTableMutFloats is BenchmarkTableMut's World case on a component that holds floats:
 // 200 rows changed through Mut every tick, with the commit that compares and hashes them.
 func BenchmarkTableMutFloats(b *testing.B) {
 	entities := make([]world.Entity, rampageMobScale)

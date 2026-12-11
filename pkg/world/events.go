@@ -21,7 +21,7 @@ type EventBatch struct {
 // until the next tick.
 func (b EventBatch) At(i int) unsafe.Pointer {
 	if i < 0 || i >= b.Count {
-		panic("cardinal: EventBatch.At: index out of range")
+		panic("world: EventBatch.At: index out of range")
 	}
 
 	return unsafe.Add(b.base, uintptr(i)*b.size)

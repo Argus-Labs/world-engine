@@ -145,7 +145,7 @@ func (es *entityStore) spawnInto(owner Identity, parent uint32) Entity {
 		idx = es.free[es.freeTop]
 	} else {
 		if len(es.slots) >= math.MaxUint32 {
-			panic("cardinal: entity slots exhausted")
+			panic("world: entity slots exhausted")
 		}
 
 		idx = uint32(len(es.slots)) //nolint:gosec // G115: checked against MaxUint32 above.

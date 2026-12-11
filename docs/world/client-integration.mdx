@@ -2,7 +2,7 @@
 title: Client Integration
 ---
 
-High-level overview of integrating game clients with Cardinal using the client SDKs.
+High-level overview of integrating game clients with World using the client SDKs.
 
 For the full SDK reference documentation, see:
 
@@ -48,7 +48,7 @@ Create a client with a configuration object that specifies the auth URL and regi
 
 ## Authentication
 
-`client.AuthStatus` says what the game can do: `SignedOut`, `NeedsRefresh` (a saved login needs a fresh game token), or `Ready`. `client.Player` says who is playing. `client.AuthChanged` fires on Unity's main thread whenever either changes. Cardinal identifies the player by the stable player ID in the game token.
+`client.AuthStatus` says what the game can do: `SignedOut`, `NeedsRefresh` (a saved login needs a fresh game token), or `Ready`. `client.Player` says who is playing. `client.AuthChanged` fires on Unity's main thread whenever either changes. World identifies the player by the stable player ID in the game token.
 
 <Tabs>
   <Tab title="Unity C#">
@@ -134,7 +134,7 @@ Disconnect from the shard when you no longer need it.
 
 ## Sending Commands
 
-Build a command payload and send it to the shard. See [Commands](/cardinal/commands) for more details.
+Build a command payload and send it to the shard. See [Commands](/world/commands) for more details.
 
 <Tabs>
   <Tab title="Unity C#">
@@ -157,7 +157,7 @@ Build a command payload and send it to the shard. See [Commands](/cardinal/comma
 
 ## Subscribing to Events
 
-Subscribe to events with handler callbacks. See [Events](/cardinal/events) for more details.
+Subscribe to events with handler callbacks. See [Events](/world/events) for more details.
 
 <Tabs>
   <Tab title="Unity C#">

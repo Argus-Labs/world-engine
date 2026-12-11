@@ -128,7 +128,7 @@ func TestScheduleThatCouldNotRunExitsWithUsage(t *testing.T) {
 			want: "the schema does not match world.lock",
 		},
 		{
-			name:   "a binary that is not a Cardinal host",
+			name:   "a binary that is not a World host",
 			shard:  "./shards/arena",
 			binary: canned{stdout: "hello\n"},
 			want:   "printed no schedule",

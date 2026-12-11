@@ -264,7 +264,7 @@ func TestReplayThatCouldNotRunExitsWithUsage(t *testing.T) {
 			want:   "executable file not found",
 		},
 		{
-			name:   "a binary that is not a Cardinal host",
+			name:   "a binary that is not a World host",
 			binary: canned{stdout: "hello\n"},
 			want:   "printed no result",
 		},

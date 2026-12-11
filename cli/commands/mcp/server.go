@@ -33,7 +33,7 @@ func newMCPServer() *mcpServer {
 	return &mcpServer{worlds: newWorlds()}
 }
 
-// NewServer creates and configures the Cardinal MCP server with all tools
+// NewServer creates and configures the World MCP server with all tools
 // registered. The returned *server.MCPServer is transport-agnostic: callers
 // choose how to serve it (stdio for the world-cli command, or an HTTP transport
 // when hosted from a long-running app such as the Cardinal Editor).
@@ -41,7 +41,7 @@ func NewServer() *server.MCPServer {
 	s := newMCPServer()
 
 	// Create the MCP server that will be launched by an MCP-capable client
-	// (Claude, Cursor, etc.) as the "cardinal" tool server.
+	// (Claude, Cursor, etc.) as the "world" tool server.
 	srv := server.NewMCPServer(
 		"world-mcp",
 		"0.1.0",
@@ -56,7 +56,7 @@ func NewServer() *server.MCPServer {
 	s.registerGetShardLogsTool(srv)
 	s.registerGetNatsLogsTool(srv)
 
-	// Register RPC tools for interacting with Cardinal shards
+	// Register RPC tools for interacting with World shards
 	s.registerSendCommandTool(srv)
 	s.registerIntrospectTool(srv)
 	s.registerGetStateTool(srv)

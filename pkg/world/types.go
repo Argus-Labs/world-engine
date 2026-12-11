@@ -15,51 +15,51 @@ const DefaultTickRate = 20
 
 // Registration errors, returned by NewShard.
 var (
-	ErrEmptyModuleName         = errors.New("cardinal: module name must not be empty")
-	ErrDuplicateModule         = errors.New("cardinal: duplicate module name")
-	ErrDuplicateType           = errors.New("cardinal: duplicate type registration")
-	ErrUndeclaredType          = errors.New("cardinal: system references undeclared type")
-	ErrInvalidType             = errors.New("cardinal: invalid registered type")
-	ErrNotValueClosed          = errors.New("cardinal: type is not value-closed")
-	ErrUnexportedStateField    = errors.New("cardinal: state and message types must not have unexported fields")
-	ErrInvalidOption           = errors.New("cardinal: option does not apply")
-	ErrInvalidSystem           = errors.New("cardinal: invalid system definition")
-	ErrUnexportedField         = errors.New("cardinal: system handle field must be exported")
-	ErrDuplicateCommandHandler = errors.New("cardinal: command type handled by more than one system")
-	ErrCommandWithoutHandler   = errors.New("cardinal: command type has no system holding Cmds for it")
-	ErrDuplicateQueueDrainer   = errors.New("cardinal: queue drained by more than one system")
-	ErrQueueWithoutDrainer     = errors.New("cardinal: queue has no system holding Drain for it")
-	ErrUnknownStage            = errors.New("cardinal: unknown stage")
-	ErrUnstagedSystem          = errors.New("cardinal: system has no stage but the shard declares stages")
-	ErrSignalNeverRead         = errors.New("cardinal: signal is sent but no later system receives it")
-	ErrSignalNeverSent         = errors.New("cardinal: signal is received but no earlier system sends it")
-	ErrInitFailed              = errors.New("cardinal: init system panicked")
+	ErrEmptyModuleName         = errors.New("world: module name must not be empty")
+	ErrDuplicateModule         = errors.New("world: duplicate module name")
+	ErrDuplicateType           = errors.New("world: duplicate type registration")
+	ErrUndeclaredType          = errors.New("world: system references undeclared type")
+	ErrInvalidType             = errors.New("world: invalid registered type")
+	ErrNotValueClosed          = errors.New("world: type is not value-closed")
+	ErrUnexportedStateField    = errors.New("world: state and message types must not have unexported fields")
+	ErrInvalidOption           = errors.New("world: option does not apply")
+	ErrInvalidSystem           = errors.New("world: invalid system definition")
+	ErrUnexportedField         = errors.New("world: system handle field must be exported")
+	ErrDuplicateCommandHandler = errors.New("world: command type handled by more than one system")
+	ErrCommandWithoutHandler   = errors.New("world: command type has no system holding Cmds for it")
+	ErrDuplicateQueueDrainer   = errors.New("world: queue drained by more than one system")
+	ErrQueueWithoutDrainer     = errors.New("world: queue has no system holding Drain for it")
+	ErrUnknownStage            = errors.New("world: unknown stage")
+	ErrUnstagedSystem          = errors.New("world: system has no stage but the shard declares stages")
+	ErrSignalNeverRead         = errors.New("world: signal is sent but no later system receives it")
+	ErrSignalNeverSent         = errors.New("world: signal is received but no earlier system sends it")
+	ErrInitFailed              = errors.New("world: init system panicked")
 )
 
 // Runtime errors.
 var (
 	// ErrUnhandled is the reply to a command its system never reached with Cmds.Each.
-	ErrUnhandled = errors.New("cardinal: command was not handled")
+	ErrUnhandled = errors.New("world: command was not handled")
 	// ErrTickAborted wraps the error Tick returns when a system panics. State is as before the tick.
-	ErrTickAborted = errors.New("cardinal: tick aborted")
+	ErrTickAborted = errors.New("world: tick aborted")
 	// ErrShardHalted is returned by a host that stopped a shard after repeated aborts.
-	ErrShardHalted = errors.New("cardinal: shard halted")
+	ErrShardHalted = errors.New("world: shard halted")
 	// ErrSenderNotAllowed is the reply to an input whose sender kind its type does not accept.
-	ErrSenderNotAllowed = errors.New("cardinal: sender is not allowed to send this input")
+	ErrSenderNotAllowed = errors.New("world: sender is not allowed to send this input")
 	// ErrUnknownInput is the reply to an input whose body is neither a command nor an external signal.
-	ErrUnknownInput = errors.New("cardinal: input type is not a registered command or external signal")
+	ErrUnknownInput = errors.New("world: input type is not a registered command or external signal")
 	// ErrInvalidEntity reports a setup edit on an entity that is not alive.
-	ErrInvalidEntity = errors.New("cardinal: entity is not alive")
+	ErrInvalidEntity = errors.New("world: entity is not alive")
 	// ErrUnregisteredComponent reports a setup edit naming a type that is not a registered component.
-	ErrUnregisteredComponent = errors.New("cardinal: component type is not registered")
+	ErrUnregisteredComponent = errors.New("world: component type is not registered")
 	// ErrUnregisteredSingleton reports a setup edit naming a type that is not a registered singleton.
-	ErrUnregisteredSingleton = errors.New("cardinal: singleton type is not registered")
+	ErrUnregisteredSingleton = errors.New("world: singleton type is not registered")
 	// ErrUnregisteredQueue reports a setup edit naming a type that is not a registered queue.
-	ErrUnregisteredQueue = errors.New("cardinal: queue type is not registered")
+	ErrUnregisteredQueue = errors.New("world: queue type is not registered")
 	// ErrInvalidState reports a StateSource or Checkpoint that does not describe a valid shard state.
-	ErrInvalidState = errors.New("cardinal: invalid state")
+	ErrInvalidState = errors.New("world: invalid state")
 	// ErrUnknownSystem reports a TickSystem call naming a system that is not scheduled.
-	ErrUnknownSystem = errors.New("cardinal: unknown system")
+	ErrUnknownSystem = errors.New("world: unknown system")
 )
 
 // errNilInput is the reply to an input whose body is a nil pointer.

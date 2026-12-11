@@ -20,15 +20,15 @@
           },
 
           {
-            "group": "Cardinal",
+            "group": "World",
             "pages": [
-              "cardinal/ecs",
-              "cardinal/commands",
-              "cardinal/events",
-              "cardinal/system-events",
-              "cardinal/snapshots",
-              "cardinal/client-integration",
-              "cardinal/testing"
+              "world/ecs",
+              "world/commands",
+              "world/events",
+              "world/system-events",
+              "world/snapshots",
+              "world/client-integration",
+              "world/testing"
             ]
           },
 

@@ -110,7 +110,7 @@ func (c Cmds[T]) Each(f func(Cmd[T]) error) {
 	shard := c.ctx.shard
 
 	if shard.tx.inEach {
-		panic("cardinal: Cmds.Each called inside Cmds.Each")
+		panic("world: Cmds.Each called inside Cmds.Each")
 	}
 
 	shard.tx.inEach = true

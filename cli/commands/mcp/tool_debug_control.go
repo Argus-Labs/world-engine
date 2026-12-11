@@ -27,12 +27,12 @@ const (
 // DebugControlInput is the structured input for the debug_control tool.
 type DebugControlInput struct {
 	ShardID      string `json:"shard_id"                jsonschema_description:"ID of the shard to control"`
-	Operation    string `json:"operation"               jsonschema_description:"Debug op: 'pause' halts ticking; 'resume' continues after a pause; 'step' advances exactly one tick (requires paused); 'reset' restores the world to its pre-tick-0 state (requires paused)."                                                                 jsonschema:"enum=pause,enum=resume,enum=step,enum=reset"`
+	Operation    string `json:"operation"               jsonschema_description:"Debug op: 'pause' halts ticking; 'resume' continues after a pause; 'step' advances exactly one tick (requires paused); 'reset' restores the world to its pre-tick-0 state (requires paused)."                                                              jsonschema:"enum=pause,enum=resume,enum=step,enum=reset"`
 	InstanceName string `json:"instance_name,omitempty" jsonschema_description:"Specific pool instance; accepts variants like 'game-5', 'game 5', 'game5', or '5'. Defaults to the shard's first instance."`
 	Project      string `json:"project,omitempty"       jsonschema_description:"Project (defaults to the world.toml in the working directory)"`
 	Ticks        int    `json:"ticks,omitempty"         jsonschema_description:"For 'step': how many ticks to advance (default 1)."`
-	ShardURL     string `json:"shard_url,omitempty"     jsonschema_description:"Cardinal shard API URL; auto-resolved (per instance) from the running containers when omitted. Set it for a shard that runs outside the world started by world_lifecycle, such as one on the new runtime started with 'go run' (e.g. http://localhost:5000)."`
-	Protocol     string `json:"protocol,omitempty"      jsonschema_description:"Debug service to speak: 'v2' for a shard built on the new runtime, 'v1' for the first Cardinal. 'auto' (the default) asks the shard."                                                                                                                         jsonschema:"enum=auto,enum=v1,enum=v2"`
+	ShardURL     string `json:"shard_url,omitempty"     jsonschema_description:"World shard API URL; auto-resolved (per instance) from the running containers when omitted. Set it for a shard that runs outside the world started by world_lifecycle, such as one on the new runtime started with 'go run' (e.g. http://localhost:5000)."`
+	Protocol     string `json:"protocol,omitempty"      jsonschema_description:"Debug service to speak: 'v2' for a shard built on the new runtime, 'v1' for the first Cardinal. 'auto' (the default) asks the shard."                                                                                                                      jsonschema:"enum=auto,enum=v1,enum=v2"`
 }
 
 // DebugControlOutput is the structured output for the debug_control tool.
@@ -44,13 +44,13 @@ type DebugControlOutput struct {
 }
 
 // registerDebugControlTool registers the debug_control tool. It drives a
-// Cardinal shard's debug lifecycle (pause/resume/step/reset) by dialing the
+// World shard's debug lifecycle (pause/resume/step/reset) by dialing the
 // shard's DebugService directly through the local edge.
 func (s *mcpServer) registerDebugControlTool(srv *server.MCPServer) {
 	debugControlTool := mcp.NewTool(
 		"debug_control",
 		mcp.WithDescription(
-			"Drive a Cardinal shard's debug lifecycle: "+
+			"Drive a World shard's debug lifecycle: "+
 				"pause (halt ticking), resume (continue after a pause), step (advance one tick, requires "+
 				"paused), or reset (restore the pre-tick-0 state, requires paused). Pause and step return "+
 				"the current tick height. Requires a running world. Pair with the get_state tool to "+

@@ -163,7 +163,7 @@ func prune(fake *fakeImageClient) error {
 func discardLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 // TestPruneWorldImages_ForcesRemovalOfEveryLabeledImage is the primary
-// regression guard for the fix: every Cardinal-labeled image must be removed
+// regression guard for the fix: every World-labeled image must be removed
 // with Force=true. On the buggy (unforced) code path the fake daemon rejects
 // the multi-tagged images, so this assertion fails there.
 func TestPruneWorldImages_ForcesRemovalOfEveryLabeledImage(t *testing.T) {
@@ -274,7 +274,7 @@ func TestPruneWorldImages_BestEffortLogsAndContinues(t *testing.T) {
 	assert.NoError(t, fake.removed[1].err, "the healthy image must still be removed")
 }
 
-// TestPruneWorldImages_NoLabeledImagesIsNoOp confirms an empty Cardinal
+// TestPruneWorldImages_NoLabeledImagesIsNoOp confirms an empty World
 // pass does not error and attempts no removals.
 func TestPruneWorldImages_NoLabeledImagesIsNoOp(t *testing.T) {
 	t.Parallel()
@@ -282,7 +282,7 @@ func TestPruneWorldImages_NoLabeledImagesIsNoOp(t *testing.T) {
 	fake := &fakeImageClient{images: nil}
 
 	require.NoError(t, prune(fake))
-	assert.Empty(t, fake.removed, "no Cardinal-labeled images means no removal attempts")
+	assert.Empty(t, fake.removed, "no World-labeled images means no removal attempts")
 }
 
 // TestPruneWorldImages_NATSKeepsCurrentAndPrunesOld verifies the second
@@ -312,14 +312,14 @@ func TestPruneWorldImages_NATSKeepsCurrentAndPrunesOld(t *testing.T) {
 }
 
 // TestPruneWorldImages_WorldListErrorPropagates verifies an ImageList
-// failure in the Cardinal pass is returned rather than swallowed.
+// failure in the World pass is returned rather than swallowed.
 func TestPruneWorldImages_WorldListErrorPropagates(t *testing.T) {
 	t.Parallel()
 
 	fake := &fakeImageClient{
 		listFn: func(opts client.ImageListOptions) (client.ImageListResult, error) {
 			if _, ok := opts.Filters["label"]; ok {
-				return client.ImageListResult{}, errors.New("cardinal list failed")
+				return client.ImageListResult{}, errors.New("world list failed")
 			}
 
 			return client.ImageListResult{}, nil
@@ -328,18 +328,18 @@ func TestPruneWorldImages_WorldListErrorPropagates(t *testing.T) {
 
 	err := prune(fake)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "cardinal list failed")
+	assert.Contains(t, err.Error(), "world list failed")
 }
 
 // TestPruneWorldImages_NATSListErrorPropagates verifies an ImageList
-// failure in the NATS pass (after a successful Cardinal pass) is returned.
+// failure in the NATS pass (after a successful World pass) is returned.
 func TestPruneWorldImages_NATSListErrorPropagates(t *testing.T) {
 	t.Parallel()
 
 	fake := &fakeImageClient{
 		listFn: func(opts client.ImageListOptions) (client.ImageListResult, error) {
 			if _, ok := opts.Filters["label"]; ok {
-				return client.ImageListResult{}, nil // Cardinal pass: no images, no error.
+				return client.ImageListResult{}, nil // World pass: no images, no error.
 			}
 
 			return client.ImageListResult{}, errors.New("nats list failed")
@@ -353,8 +353,8 @@ func TestPruneWorldImages_NATSListErrorPropagates(t *testing.T) {
 
 // TestPruneWorldImages_OnlyWorldLabeledImagesTargeted verifies the
 // label filter is honored: an unrelated (non-world-cli) image on the host is
-// never listed for the Cardinal pass and thus never removed — even if it
-// happens to share a repo-tag prefix with a Cardinal image.
+// never listed for the World pass and thus never removed — even if it
+// happens to share a repo-tag prefix with a World image.
 func TestPruneWorldImages_OnlyWorldLabeledImagesTargeted(t *testing.T) {
 	t.Parallel()
 

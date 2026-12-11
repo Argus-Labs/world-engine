@@ -200,7 +200,7 @@ func TestBuildWorldImages_NoWorldServices(t *testing.T) {
 	natsSvc := service.NATS(&service.Config{})
 
 	if err := c.BuildWorldImages(context.Background(), []service.Service{natsSvc}, nil); err != nil {
-		t.Fatalf("expected no error when there are no Cardinal services, got %v", err)
+		t.Fatalf("expected no error when there are no World services, got %v", err)
 	}
 }
 
@@ -217,7 +217,7 @@ func TestBuildWorldImages_MissingShardPath(t *testing.T) {
 	}
 
 	if err := c.BuildWorldImages(context.Background(), []service.Service{worldSvc}, nil); err == nil {
-		t.Fatalf("expected error when Cardinal service is missing SHARD_PATH build arg")
+		t.Fatalf("expected error when World service is missing SHARD_PATH build arg")
 	}
 }
 

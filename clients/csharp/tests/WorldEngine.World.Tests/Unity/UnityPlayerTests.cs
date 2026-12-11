@@ -38,7 +38,7 @@ namespace WorldEngine.World.Tests.Unity
         {
             string? named = Environment.GetEnvironmentVariable("WORLD_UNITY_LOGS");
             _keepLogs = !string.IsNullOrEmpty(named);
-            _scratch = _keepLogs ? named! : Path.Combine(Path.GetTempPath(), "cardinal-unity-" + Guid.NewGuid().ToString("N"));
+            _scratch = _keepLogs ? named! : Path.Combine(Path.GetTempPath(), "world-unity-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(_scratch);
         }
 

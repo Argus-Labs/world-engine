@@ -216,7 +216,7 @@ func TestWriteReport(t *testing.T) {
 	report := out.String()
 
 	for _, want := range []string{
-		"cardinal vet: 1 package, report mode\n  " + gameImportPath + "\nassembly scan: arm64, amd64/v3\n",
+		"world vet: 1 package, report mode\n  " + gameImportPath + "\nassembly scan: arm64, amd64/v3\n",
 		"\nfma: 2\n",
 		// Positions are relative to the run directory, and the source line is quoted.
 		"  testdata/driver/game/game.go:27: fused multiply-add: arm64 1x FMADDD; amd64/v3 none\n",
@@ -263,20 +263,20 @@ func TestMainExitStatus(t *testing.T) {
 	code, stdout, stderr := run("-no-scan", gamePackage)
 	assert.Zero(t, code)
 	assert.Empty(t, stderr)
-	assert.Contains(t, stdout, "cardinal vet: 1 package, report mode\n  "+gameImportPath+"\nassembly scan: skipped\n")
+	assert.Contains(t, stdout, "world vet: 1 package, report mode\n  "+gameImportPath+"\nassembly scan: skipped\n")
 	assert.Contains(t, stdout, "  total         5\n")
 
 	// Enforce mode turns the same findings into exit status 1, and still prints them.
 	code, stdout, stderr = run("-enforce", "-no-scan", gamePackage)
 	assert.Equal(t, 1, code)
 	assert.Empty(t, stderr)
-	assert.Contains(t, stdout, "cardinal vet: 1 package, enforce mode\n")
+	assert.Contains(t, stdout, "world vet: 1 package, enforce mode\n")
 	assert.Contains(t, stdout, "enforce mode: findings fail the run\n")
 
 	// Enforce mode on clean code is status 0.
 	code, stdout, _ = run("-enforce", "-no-scan", "-C", "..", "./fixed", "./detmath")
 	assert.Zero(t, code)
-	assert.Contains(t, stdout, "cardinal vet: 2 packages, enforce mode\n")
+	assert.Contains(t, stdout, "world vet: 2 packages, enforce mode\n")
 	assert.Contains(t, stdout, "no findings\n")
 
 	// A run that cannot be made is status 2, with the reason on stderr.

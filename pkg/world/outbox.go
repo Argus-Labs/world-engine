@@ -12,7 +12,7 @@ import (
 )
 
 // ErrInvalidOutboxID reports text that is not an OutboxID.
-var ErrInvalidOutboxID = errors.New("cardinal: invalid outbox ID")
+var ErrInvalidOutboxID = errors.New("world: invalid outbox ID")
 
 // Address names a shard a message can be posted to: "<project>.<shard>". It is the part of a
 // shard's [Identity] after "s:", so a message from the shard at an address arrives with the sender
@@ -371,7 +371,7 @@ func (o *outbox[T]) checkpoint() outboxCheckpoint {
 func (c *outboxCopy[T]) restore(raw anyOutbox) {
 	o, ok := raw.(*outbox[T])
 	if !ok {
-		panic("cardinal: checkpoint does not match the shard's outboxes")
+		panic("world: checkpoint does not match the shard's outboxes")
 	}
 
 	o.clearItems()
@@ -514,7 +514,7 @@ func (o OutboxView) Len() int {
 // Message returns message i, oldest first: the messages are in ID order.
 func (o OutboxView) Message(i int) OutboxMessage {
 	if i < 0 || i >= o.box.size() {
-		panic("cardinal: OutboxView.Message: index out of range")
+		panic("world: OutboxView.Message: index out of range")
 	}
 
 	return o.box.message(i)

@@ -57,7 +57,7 @@ func (s *SetupCloneTestSuite) TestScaffold_DirectoryExists() {
 	tmpl := GameTemplate{
 		Name:        "Basic Example",
 		ShortName:   "basic",
-		Description: "Simple example demonstrating core Cardinal concepts",
+		Description: "Simple example demonstrating core World concepts",
 		URL:         "https://example.com/repo.git",
 		Subdir:      "",
 	}

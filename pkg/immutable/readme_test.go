@@ -17,7 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// What README.md says about Cardinal is checked here, so that it cannot fall behind the framework:
+// What README.md says about World is checked here, so that it cannot fall behind the framework:
 // its two full examples are files this package compiles and these tests run, and the rules it
 // states (what a shard refuses, when an edit is stored) each have a test.
 

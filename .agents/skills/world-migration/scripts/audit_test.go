@@ -1,4 +1,4 @@
-// Run: cd .agents/skills/cardinal-migration/scripts && go test audit.go audit_test.go
+// Run: cd .agents/skills/world-migration/scripts && go test audit.go audit_test.go
 package main
 
 import (

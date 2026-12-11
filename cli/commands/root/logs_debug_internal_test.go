@@ -9,7 +9,7 @@ import (
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
 )
 
-// The tail view's debug hotkeys drive a shard on the Cardinal host: the shard `world start` runs
+// The tail view's debug hotkeys drive a shard on the World host: the shard `world start` runs
 // for a project of today's templates. They pause it, step it and resume it, and say that a reset
 // needs the host's debug module when the game has none.
 func TestDebugHotkeysOnAShardOnTheWorldHost(t *testing.T) {

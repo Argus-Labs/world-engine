@@ -40,7 +40,7 @@ The World CLI is organized around several core systems:
 - `cmd/world/` - Contains the main CLI command implementations
   - `main.go` - Entry point for the CLI application
   - `root/` - Root command and core commands like `create` and `doctor`
-  - `cardinal/` - Cardinal game shard management commands
+  - `world/` - World game shard management commands
   - `evm/` - EVM-related commands
 - `common/` - Shared utility code used across the application
   - `config/` - Configuration loading and management
@@ -79,7 +79,7 @@ The World CLI uses a TOML configuration file to manage settings for various serv
 
 Key sections in the configuration file include:
 
-- `[cardinal]` - Settings for the Cardinal game shard
+- `[world]` - Settings for the World game shard
 - `[evm]` - Settings for the Ethereum Virtual Machine
 - `[common]` - Common settings shared across components
 - `[nakama]` - Settings for the Nakama game server
@@ -135,8 +135,8 @@ The World CLI uses the following libraries for terminal user interface developme
 
 The CLI manages several Docker services:
 
-1. **Cardinal**: Core game shard service
-2. **Cardinal Editor**: Development tool for Cardinal
+1. **World**: Core game shard service
+2. **Cardinal Editor**: Development tool for World
 3. **Nakama**: Game server for multiplayer functionality
 4. **NakamaDB**: Database for Nakama
 5. **Redis**: In-memory data store

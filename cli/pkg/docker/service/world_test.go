@@ -208,7 +208,7 @@ func TestWorldFromShardUsesLogicalIDForImageAndInstanceIDForContainer(t *testing
 	if !slices.Contains(svc.Env, "WORLD_JOURNAL_DIR=/journal") {
 		t.Fatalf("expected WORLD_JOURNAL_DIR to be the volume's mount point, got %#v", svc.Env)
 	}
-	// Cardinal shards build from source through the shared applySourceBuild;
+	// World shards build from source through the shared applySourceBuild;
 	// lock the build fields so the byte-identity refactor stays honest.
 	if svc.BuildTarget != "runtime" {
 		t.Fatalf("expected build target runtime, got %q", svc.BuildTarget)
