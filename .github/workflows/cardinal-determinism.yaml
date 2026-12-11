@@ -1,6 +1,6 @@
 name: Determinism (Cardinal)
 
-# The framework packages under pkg/cardinal (the shard core, fixed, detmath,
+# The framework packages under pkg/world (the shard core, fixed, detmath,
 # physics2d and the wire codec) must give the same bits on every architecture:
 # a journal recorded on one machine is replayed on another. Games are not
 # gated here; a game opts in with `world vet --enforce`.
@@ -14,7 +14,7 @@ name: Determinism (Cardinal)
 on:
   push:
     paths:
-      - 'pkg/cardinal/**'
+      - 'pkg/world/**'
       - 'pkg/examples/**'
       - 'pkg/box2d/**'
       - 'pkg/immutable/**'
@@ -26,7 +26,7 @@ on:
       - '.github/workflows/cardinal-determinism.yaml'
   pull_request:
     paths:
-      - 'pkg/cardinal/**'
+      - 'pkg/world/**'
       - 'pkg/examples/**'
       - 'pkg/box2d/**'
       - 'pkg/immutable/**'

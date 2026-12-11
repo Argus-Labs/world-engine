@@ -1,5 +1,5 @@
 // Package vet implements `world vet`: it checks a game's simulation packages against the
-// determinism rules, with the analyzers and the assembly scan of pkg/cardinal/vet.
+// determinism rules, with the analyzers and the assembly scan of pkg/world/vet.
 package vet
 
 import (
@@ -14,7 +14,7 @@ import (
 
 	"github.com/rotisserie/eris"
 
-	cardinalvet "github.com/argus-labs/world-engine/pkg/cardinal/vet"
+	worldvet "github.com/argus-labs/world-engine/pkg/world/vet"
 
 	pkgerrors "github.com/argus-labs/world-engine/cli/internal/errors"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
@@ -57,7 +57,7 @@ func (c *Cmd) run(ctx context.Context, stdout io.Writer) error {
 		patterns = []string{"./..."}
 	}
 
-	result, err := cardinalvet.Run(ctx, cardinalvet.Options{
+	result, err := worldvet.Run(ctx, worldvet.Options{
 		Dir:      c.Dir,
 		Enforce:  c.Enforce,
 		SkipScan: c.NoScan,
@@ -136,12 +136,12 @@ type Site struct {
 // rules lists every rule a finding can have, in the report's order.
 func rules() []string {
 	return []string{
-		cardinalvet.RuleFMA, cardinalvet.RuleAssembly, cardinalvet.RuleMathCall, cardinalvet.RuleFloatConv,
-		cardinalvet.RuleMapRange, cardinalvet.RuleNondet, cardinalvet.RuleSysState, cardinalvet.RuleDirective,
+		worldvet.RuleFMA, worldvet.RuleAssembly, worldvet.RuleMathCall, worldvet.RuleFloatConv,
+		worldvet.RuleMapRange, worldvet.RuleNondet, worldvet.RuleSysState, worldvet.RuleDirective,
 	}
 }
 
-func newReport(result *cardinalvet.Result) Report {
+func newReport(result *worldvet.Result) Report {
 	relative := func(name string) string {
 		if rel, err := filepath.Rel(result.Dir, name); err == nil && !strings.HasPrefix(rel, "..") {
 			return filepath.ToSlash(rel)
@@ -183,7 +183,7 @@ func newReport(result *cardinalvet.Result) Report {
 	return report
 }
 
-func writeJSON(w io.Writer, result *cardinalvet.Result) error {
+func writeJSON(w io.Writer, result *worldvet.Result) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 

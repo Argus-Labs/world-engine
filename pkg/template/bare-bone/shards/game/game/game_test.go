@@ -6,10 +6,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 	"github.com/argus-labs/world-engine/pkg/template/bare-bone/shards/game/game"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // TestLockMatchesTheGame is the host's boot check: the types the manifest registers are the ones
@@ -18,7 +18,7 @@ import (
 func TestLockMatchesTheGame(t *testing.T) {
 	t.Parallel()
 
-	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, game.Modules()...)
+	shard, err := world.NewShard(world.ShardOptions{}, game.Modules()...)
 	require.NoError(t, err)
 
 	_, err = wire.BindText(shard.Schema(), game.WireLock(), game.WireCodecs()...)
@@ -30,8 +30,8 @@ func TestLockMatchesTheGame(t *testing.T) {
 func TestTheShardTicks(t *testing.T) {
 	t.Parallel()
 
-	w := cardinaltest.New(t, game.Modules()...)
+	w := worldtest.New(t, game.Modules()...)
 	w.TickN(3)
 
-	assert.Equal(t, cardinal.TickNum(3), w.TickNum())
+	assert.Equal(t, world.TickNum(3), w.TickNum())
 }

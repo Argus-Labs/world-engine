@@ -1,7 +1,7 @@
 package arena
 
 import (
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // Names of the arena's two modules. The first prefixes the wire names of the arena's types.
@@ -17,68 +17,68 @@ const (
 // The arena declares its own two modules and names no other package's: the shard's game package
 // puts them together with combat and the session signals (game.Modules). `world gen` on this
 // package therefore pins the arena's types and nothing else.
-func Module(cfg Config, field *Field) cardinal.ModuleDef {
-	parts := make([]cardinal.Part, 0, 32)
+func Module(cfg Config, field *Field) world.ModuleDef {
+	parts := make([]world.Part, 0, 32)
 	parts = append(parts, stateParts()...)
 	parts = append(parts, messageParts()...)
 	parts = append(parts, systemParts(cfg, field)...)
 
-	return cardinal.Module(ModuleName, parts...)
+	return world.Module(ModuleName, parts...)
 }
 
 // AfterModule lists the arena's systems that run after combat: they read what combat decided.
-func AfterModule(cfg Config) cardinal.ModuleDef {
-	return cardinal.Module(AfterModuleName,
-		cardinal.System(Tally{RunTicks: cfg.RunTicks}),
-		cardinal.System[Medic](),
+func AfterModule(cfg Config) world.ModuleDef {
+	return world.Module(AfterModuleName,
+		world.System(Tally{RunTicks: cfg.RunTicks}),
+		world.System[Medic](),
 	)
 }
 
-func stateParts() []cardinal.Part {
-	return []cardinal.Part{
-		cardinal.Component[Hero](cardinal.Owner),
-		cardinal.Component[Intent](cardinal.Private),
+func stateParts() []world.Part {
+	return []world.Part{
+		world.Component[Hero](world.Owner),
+		world.Component[Intent](world.Private),
 		// Sent at most every HeadingEvery ticks. A hero's is marked urgent when it turns.
-		cardinal.Component[Heading](cardinal.Public, cardinal.SyncEvery(HeadingEvery)),
-		cardinal.Component[Mob](cardinal.Private),
+		world.Component[Heading](world.Public, world.SyncEvery(HeadingEvery)),
+		world.Component[Mob](world.Private),
 
-		cardinal.Singleton[Wave](cardinal.Public),
-		cardinal.Singleton[Director](cardinal.Private),
+		world.Singleton[Wave](world.Public),
+		world.Singleton[Director](world.Private),
 		// Who is connected outlives a run: the next run's heroes are seated from it.
-		cardinal.Singleton[Roster](cardinal.Private, cardinal.PerShard),
+		world.Singleton[Roster](world.Private, world.PerShard),
 	}
 }
 
-func messageParts() []cardinal.Part {
-	return []cardinal.Part{
-		cardinal.Command[Move](),
-		cardinal.Command[Cast](cardinal.Durable()),
-		cardinal.Command[Swing](),
-		cardinal.Command[Trip](),
+func messageParts() []world.Part {
+	return []world.Part{
+		world.Command[Move](),
+		world.Command[Cast](world.Durable()),
+		world.Command[Swing](),
+		world.Command[Trip](),
 
-		cardinal.Event[Welcome](cardinal.To(func(e Welcome) cardinal.Identity { return e.Identity })),
-		cardinal.Event[HeroRevived](cardinal.About(func(e HeroRevived) cardinal.Entity { return e.Hero })),
-		cardinal.Event[RunOver](),
+		world.Event[Welcome](world.To(func(e Welcome) world.Identity { return e.Identity })),
+		world.Event[HeroRevived](world.About(func(e HeroRevived) world.Entity { return e.Hero })),
+		world.Event[RunOver](),
 	}
 }
 
-func systemParts(cfg Config, field *Field) []cardinal.Part {
+func systemParts(cfg Config, field *Field) []world.Part {
 	kit := Kit()
 	seating := Seating{Seats: cfg.Seats, Kit: kit}
 
-	return []cardinal.Part{
-		cardinal.Init(Kickoff{Seed: cfg.Seed, DebugCommands: cfg.DebugCommands}),
+	return []world.Part{
+		world.Init(Kickoff{Seed: cfg.Seed, DebugCommands: cfg.DebugCommands}),
 
 		// 1. Who is here, and what they ask for.
-		cardinal.System(Lobby{Seating: seating}),
-		cardinal.System[MoveSystem](),
-		cardinal.System(CastSystem{Kit: kit, Field: field}),
-		cardinal.System(SwingSystem{Kit: kit}),
-		cardinal.System(TripSystem{Chaos: cfg.Chaos}),
+		world.System(Lobby{Seating: seating}),
+		world.System[MoveSystem](),
+		world.System(CastSystem{Kit: kit, Field: field}),
+		world.System(SwingSystem{Kit: kit}),
+		world.System(TripSystem{Chaos: cfg.Chaos}),
 
 		// 2. The world moves, and the field is filled with where it now stands.
-		cardinal.System(Spawner{Mobs: cfg.Mobs, PerTick: cfg.SpawnsPerTick, HalfExtent: cfg.HalfExtent}),
-		cardinal.System(Steer{HalfExtent: cfg.HalfExtent}),
-		cardinal.System(BroadPhase{Field: field}),
+		world.System(Spawner{Mobs: cfg.Mobs, PerTick: cfg.SpawnsPerTick, HalfExtent: cfg.HalfExtent}),
+		world.System(Steer{HalfExtent: cfg.HalfExtent}),
+		world.System(BroadPhase{Field: field}),
 	}
 }

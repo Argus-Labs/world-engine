@@ -16,8 +16,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 const (
@@ -58,7 +58,7 @@ func TestArcFollowupE2E_FalloffAppliedOnceThroughSpatialPipeline(t *testing.T) {
 	w.Tick()
 
 	// The hop's dealt damage = base*falloff = 2.5, applied exactly once. Pre-fix this was 0.625.
-	hits := cardinaltest.Signals[combat.ApplyDamageSignal](w)
+	hits := worldtest.Signals[combat.ApplyDamageSignal](w)
 	require.Len(t, hits, 1, "the replayed hook is one hit")
 	require.Equal(t, enemyB, hits[0].Target, "the hit lands on the chained target")
 	require.InDelta(t, 2.5, float64(hits[0].Damage), 1e-6,

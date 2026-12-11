@@ -1,7 +1,7 @@
 package arena
 
 import (
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // --- Components ---
@@ -12,8 +12,8 @@ type Hero struct {
 	// Seat is the hero's number in the run, from 0, in the order the heroes were seated.
 	Seat uint32
 	// CastReadyAt and SwingReadyAt are the first ticks at which the hero may cast and swing again.
-	CastReadyAt  cardinal.TickNum
-	SwingReadyAt cardinal.TickNum
+	CastReadyAt  world.TickNum
+	SwingReadyAt world.TickNum
 	// Casts and Swings count the hero's casts and swings. A swing's count is its sequence number.
 	Casts  uint32
 	Swings uint32
@@ -37,7 +37,7 @@ type Heading struct {
 // Mob is a mob's own mind: the hero it walks at, how far it walks in a tick, and how near the
 // hero's centre it gets, which is where the two touch.
 type Mob struct {
-	Target cardinal.Entity
+	Target world.Entity
 	Speed  float64
 	Reach  float64
 }
@@ -49,7 +49,7 @@ type Wave struct {
 	// Run numbers the shard's runs from 1.
 	Run uint32
 	// StartedAt is the tick the run's first tick was.
-	StartedAt cardinal.TickNum
+	StartedAt world.TickNum
 	// Seated says the run's first tick has seated the identities that were connected.
 	Seated bool
 	// Spawned and Slain count the run's mobs, the bosses among them.
@@ -57,11 +57,11 @@ type Wave struct {
 	Slain   uint64
 	// BossAlive says a boss is in the arena. When none is, the next one comes at BossDueAt.
 	BossAlive bool
-	BossDueAt cardinal.TickNum
+	BossDueAt world.TickNum
 	BossSlain uint32
 }
 
-// Director holds the spawner's random numbers: the two words of a cardinal.RNG. They are state, so
+// Director holds the spawner's random numbers: the two words of a world.RNG. They are state, so
 // a restored or replayed run draws the numbers the first run drew.
 type Director struct {
 	Hi uint64
@@ -71,7 +71,7 @@ type Director struct {
 // Roster is who is connected, in the order they connected, and how many runs the shard has
 // finished. It belongs to the shard, not to the run: the heroes of a new run are seated from it.
 type Roster struct {
-	Present cardinal.List[cardinal.Identity]
+	Present world.List[world.Identity]
 	Runs    uint32
 }
 
@@ -87,7 +87,7 @@ type Move struct {
 // Cast fires hook Slot of the hero's ability at Target, a mob in range and in sight.
 type Cast struct {
 	Slot   uint32
-	Target cardinal.Entity
+	Target world.Entity
 }
 
 // Swing swings the hero's weapon along (X, Y): an arc, or with Thrust a jab.
@@ -105,14 +105,14 @@ type Trip struct{}
 
 // Welcome tells an identity which hero is its own, when the hero is seated.
 type Welcome struct {
-	Identity cardinal.Identity
-	Hero     cardinal.Entity
+	Identity world.Identity
+	Hero     world.Entity
 	Seat     uint32
 }
 
 // HeroRevived says a hero that was down is on its feet again.
 type HeroRevived struct {
-	Hero cardinal.Entity
+	Hero world.Entity
 	HP   int
 }
 

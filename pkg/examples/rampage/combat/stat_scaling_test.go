@@ -13,9 +13,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 const healTag = "active_healing"
@@ -25,7 +25,7 @@ const healTag = "active_healing"
 func healAuraKit() combat.AbilityKit {
 	return combat.AbilityKit{
 		AbilityID: "aura_heal",
-		Scaling: cardinal.ListOf(
+		Scaling: world.ListOf(
 			combat.ScalingRule{
 				Tag: healTag, Stat: combat.ScalingStatSupportivePotency, Target: "damagePerTick",
 				Operation: combat.ScalingOperationAdd, PerPoint: -0.08,
@@ -41,7 +41,7 @@ func healAuraKit() combat.AbilityKit {
 // healAuraHook is the aura's apply-DoT hook as authored: 80 healed a tick.
 func healAuraHook() combat.HookSpec {
 	return combat.HookSpec{
-		Kind: combat.HookApplyDot, Tags: cardinal.ListOf(healTag),
+		Kind: combat.HookApplyDot, Tags: world.ListOf(healTag),
 		Damage: -80, DurationSec: 3, TickIntervalSec: 1, StackBehavior: combat.StackBehaviorStack,
 		Tag: "aura_heal_effect",
 	}
@@ -49,7 +49,7 @@ func healAuraHook() combat.HookSpec {
 
 // spawnScalingPlayer spawns a player with the stats a scaling rule reads. level 0 is a player
 // whose level was never set.
-func spawnScalingPlayer(w *cardinaltest.World, stats combat.Stats, level int) cardinal.Entity {
+func spawnScalingPlayer(w *worldtest.World, stats combat.Stats, level int) world.Entity {
 	owner := w.Player("owner")
 
 	return w.Spawn(owner,
@@ -61,13 +61,13 @@ func spawnScalingPlayer(w *cardinaltest.World, stats combat.Stats, level int) ca
 }
 
 // executorOutput runs HookExecutorSystem alone on one hook and returns the hook as it dispatched it.
-func executorOutput(t *testing.T, w *cardinaltest.World, ctx combat.HookContext) combat.HookSpec {
+func executorOutput(t *testing.T, w *worldtest.World, ctx combat.HookContext) combat.HookSpec {
 	t.Helper()
 
-	cardinaltest.SendSignal(w, combat.ExecuteHookSignal{Context: ctx})
-	cardinaltest.RunSystem[combat.HookExecutorSystem](w)
+	worldtest.SendSignal(w, combat.ExecuteHookSignal{Context: ctx})
+	worldtest.RunSystem[combat.HookExecutorSystem](w)
 
-	dispatched := cardinaltest.Signals[combat.DispatchedHookSignal](w)
+	dispatched := worldtest.Signals[combat.DispatchedHookSignal](w)
 	require.Len(t, dispatched, 1, "the executor dispatches the hook")
 
 	return dispatched[0].Context.Spec
@@ -80,57 +80,57 @@ func TestHookExecutorScalesTaggedParametersFromOwnerStats(t *testing.T) {
 
 	// Each case builds the context the executor is given; want is the heal it dispatches.
 	for name, tc := range map[string]struct {
-		build func(w *cardinaltest.World) combat.HookContext
+		build func(w *worldtest.World) combat.HookContext
 		want  float32
 	}{
 		// The recorded run: -80 - 500*0.08 = -120, and level 1 leaves it there.
 		"a player at the stats of the recorded run": {
-			build: func(w *cardinaltest.World) combat.HookContext {
+			build: func(w *worldtest.World) combat.HookContext {
 				return combat.HookContext{Caster: spawnScalingPlayer(w, recorded, 1)}
 			},
 			want: -120,
 		},
 		// -120 * (1 + 3*0.03) = -130.8, rounded away from zero.
 		"a level past the first, rounded up": {
-			build: func(w *cardinaltest.World) combat.HookContext {
+			build: func(w *worldtest.World) combat.HookContext {
 				return combat.HookContext{Caster: spawnScalingPlayer(w, recorded, 4)}
 			},
 			want: -131,
 		},
 		"a player with no level scales as level 1": {
-			build: func(w *cardinaltest.World) combat.HookContext {
+			build: func(w *worldtest.World) combat.HookContext {
 				return combat.HookContext{Caster: spawnScalingPlayer(w, recorded, 0)}
 			},
 			want: -120,
 		},
 		"a player with no potency keeps the authored heal": {
-			build: func(w *cardinaltest.World) combat.HookContext {
+			build: func(w *worldtest.World) combat.HookContext {
 				return combat.HookContext{Caster: spawnScalingPlayer(w, combat.Stats{}, 1)}
 			},
 			want: -80,
 		},
 		"an enemy's hook does not scale, whatever stats it has": {
-			build: func(w *cardinaltest.World) combat.HookContext {
+			build: func(w *worldtest.World) combat.HookContext {
 				enemy := spawnEnemy(w, "slime", 100, combat.Position{})
-				cardinaltest.Set(w, enemy, recorded)
+				worldtest.Set(w, enemy, recorded)
 
 				return combat.HookContext{Caster: enemy}
 			},
 			want: -80,
 		},
 		"a hook without the rule's tag": {
-			build: func(w *cardinaltest.World) combat.HookContext {
+			build: func(w *worldtest.World) combat.HookContext {
 				hook := healAuraHook()
-				hook.Tags = cardinal.ListOf("Damage")
+				hook.Tags = world.ListOf("Damage")
 
 				return combat.HookContext{Caster: spawnScalingPlayer(w, recorded, 4), Spec: hook}
 			},
 			want: -80,
 		},
 		"a tag written in another case, with spaces": {
-			build: func(w *cardinaltest.World) combat.HookContext {
+			build: func(w *worldtest.World) combat.HookContext {
 				hook := healAuraHook()
-				hook.Tags = cardinal.ListOf("Damage", " Active_Healing ")
+				hook.Tags = world.ListOf("Damage", " Active_Healing ")
 
 				return combat.HookContext{Caster: spawnScalingPlayer(w, recorded, 4), Spec: hook}
 			},
@@ -232,10 +232,10 @@ func TestScalingRuleReachesOnlyAParameterTheHookAuthors(t *testing.T) {
 			w := newCombatWorld(t, combat.Config{})
 			player := spawnScalingPlayer(w, combat.Stats{Power: 600}, 1)
 
-			tc.hook.Tags = cardinal.ListOf("t")
+			tc.hook.Tags = world.ListOf("t")
 			got := executorOutput(t, w, combat.HookContext{
 				Caster: player, Target: player, Spec: tc.hook, HasKit: true,
-				Kit: combat.AbilityKit{AbilityID: "a", Scaling: cardinal.ListOf(rule(tc.target))},
+				Kit: combat.AbilityKit{AbilityID: "a", Scaling: world.ListOf(rule(tc.target))},
 			})
 			require.InDelta(t, tc.want, tc.read(got), 1e-4)
 		})
@@ -247,11 +247,11 @@ func TestScalingRuleReachesOnlyAParameterTheHookAuthors(t *testing.T) {
 func TestFocusScalingTakesTheFocusWildcard(t *testing.T) {
 	t.Parallel()
 
-	kit := combat.AbilityKit{AbilityID: "a", Scaling: cardinal.ListOf(combat.ScalingRule{
+	kit := combat.AbilityKit{AbilityID: "a", Scaling: world.ListOf(combat.ScalingRule{
 		Tag: "t", Stat: combat.ScalingStatFocus, Target: "duration",
 		Operation: combat.ScalingOperationAdd, Baseline: 500, PerPoint: 0.01,
 	})}
-	hook := combat.HookSpec{Kind: combat.HookApplyStun, Tags: cardinal.ListOf("t"), DurationSec: 3}
+	hook := combat.HookSpec{Kind: combat.HookApplyStun, Tags: world.ListOf("t"), DurationSec: 3}
 
 	for name, tc := range map[string]struct {
 		wildcard float32
@@ -266,7 +266,7 @@ func TestFocusScalingTakesTheFocusWildcard(t *testing.T) {
 
 			w := newCombatWorld(t, combat.Config{})
 			player := spawnScalingPlayer(w, combat.Stats{Focus: 500}, 1)
-			cardinaltest.Set(w, player, combat.PlayerWildcards{FocusMultiplier: tc.wildcard})
+			worldtest.Set(w, player, combat.PlayerWildcards{FocusMultiplier: tc.wildcard})
 
 			got := executorOutput(t, w, combat.HookContext{
 				Caster: player, Target: player, Spec: hook, Kit: kit, HasKit: true,
@@ -290,20 +290,20 @@ func TestDelayedHookIsScaledWhenItRuns(t *testing.T) {
 	})
 	w.Tick()
 
-	require.Empty(t, cardinaltest.Signals[combat.DispatchedHookSignal](w), "the hook waits")
+	require.Empty(t, worldtest.Signals[combat.DispatchedHookSignal](w), "the hook waits")
 
-	waiting := cardinaltest.GetSingleton[combat.DelayedQueue](w).Hooks
+	waiting := worldtest.GetSingleton[combat.DelayedQueue](w).Hooks
 	require.Equal(t, 1, waiting.Len())
 	require.InDelta(t, -80, waiting.At(0).Context.Spec.Damage, 0, "it waits as authored")
 
 	// The owner's potency doubles while the hook waits.
-	cardinaltest.Set(w, player, combat.Stats{SupportivePotency: 1000})
+	worldtest.Set(w, player, combat.Stats{SupportivePotency: 1000})
 	w.Tick()
-	require.Empty(t, cardinaltest.Signals[combat.DispatchedHookSignal](w), "one tick is not the delay")
+	require.Empty(t, worldtest.Signals[combat.DispatchedHookSignal](w), "one tick is not the delay")
 
 	w.Tick()
 
-	dispatched := cardinaltest.Signals[combat.DispatchedHookSignal](w)
+	dispatched := worldtest.Signals[combat.DispatchedHookSignal](w)
 	require.Len(t, dispatched, 1)
 	require.InDelta(t, -160, dispatched[0].Context.Spec.Damage, 1e-4, "-80 - 1000*0.08")
 
@@ -335,7 +335,7 @@ func TestDamageCarriesScalingRulesOnlyForItsFollowUps(t *testing.T) {
 			player := spawnScalingPlayer(w, combat.Stats{DamageDealtMultiplier: 1}, 1)
 			target := spawnEnemy(w, "slime", 1000, combat.Position{})
 
-			followUp := cardinal.ListOf(combat.HookSpec{Kind: combat.HookApplyDamage, Damage: 1})
+			followUp := world.ListOf(combat.HookSpec{Kind: combat.HookApplyDamage, Damage: 1})
 			kit := healAuraKit()
 
 			if tc.onKill {
@@ -358,7 +358,7 @@ func TestDamageCarriesScalingRulesOnlyForItsFollowUps(t *testing.T) {
 
 			w.Tick()
 
-			damage := cardinaltest.Signals[combat.ApplyDamageSignal](w)
+			damage := worldtest.Signals[combat.ApplyDamageSignal](w)
 			require.Len(t, damage, 1)
 			require.Equal(t, tc.want, damage[0].Kit.Scaling.Len(), "on the damage event")
 

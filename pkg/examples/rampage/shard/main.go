@@ -18,8 +18,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/host"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/shard/game"
+	"github.com/argus-labs/world-engine/pkg/world/host"
 )
 
 func main() {

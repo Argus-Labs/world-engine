@@ -6,8 +6,8 @@
 package main
 
 import (
-	"github.com/argus-labs/world-engine/pkg/cardinal/host"
 	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
+	"github.com/argus-labs/world-engine/pkg/world/host"
 )
 
 func main() {

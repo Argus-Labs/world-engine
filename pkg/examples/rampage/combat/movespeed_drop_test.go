@@ -21,8 +21,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // The movementSpeedBoost family has no constant: these are the authored and dispatch spellings the
@@ -83,7 +83,7 @@ func TestMovementSpeedBoostHookIsDroppedByDispatcher(t *testing.T) {
 		sendHook(w, combat.HookContext{Caster: caster, Target: target, AbilityID: "snowball", Spec: slow})
 		w.Tick()
 
-		require.Empty(t, cardinaltest.Signals[combat.DispatchedHookSignal](w), "the hook must be dropped")
+		require.Empty(t, worldtest.Signals[combat.DispatchedHookSignal](w), "the hook must be dropped")
 		require.Empty(t, buffsOnTarget(w, target), "a dropped slow slows nothing")
 
 		// The same hook under the kind the data was migrated to is routed, and slows.
@@ -91,7 +91,7 @@ func TestMovementSpeedBoostHookIsDroppedByDispatcher(t *testing.T) {
 		sendHook(w, combat.HookContext{Caster: caster, Target: target, AbilityID: "snowball", Spec: slow})
 		w.Tick()
 
-		require.Len(t, cardinaltest.Signals[combat.DispatchedHookSignal](w), 1)
+		require.Len(t, worldtest.Signals[combat.DispatchedHookSignal](w), 1)
 		require.Len(t, buffsOnTarget(w, target), 1)
 	}
 }

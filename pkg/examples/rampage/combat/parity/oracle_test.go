@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // inc is one life of a Rampage entity ID. Rampage hands a freed ID to the next entity it creates,
@@ -109,7 +109,7 @@ func byName(n int, name func(int) string) map[string]int {
 type oracle struct {
 	t  testing.TB
 	tr *trace
-	w  *cardinaltest.World
+	w  *worldtest.World
 	// adopt makes the port take Rampage's state after every tick, so that each tick is judged on
 	// its own: what the port does from Rampage's state with Rampage's inputs.
 	adopt bool
@@ -122,13 +122,13 @@ type oracle struct {
 	// entity the oracle knows, alive or dead. gone is the port entity of the last dead holder of
 	// an ID, and stand an entity made to stand for an ID outside the boundary, such as a
 	// projectile's.
-	ents  map[inc]cardinal.Entity
-	back  map[cardinal.Entity]uint32
-	gone  map[uint32]cardinal.Entity
-	stand map[uint32]cardinal.Entity
+	ents  map[inc]world.Entity
+	back  map[world.Entity]uint32
+	gone  map[uint32]world.Entity
+	stand map[uint32]world.Entity
 	// forgotten is the port entity that stands for the ID Rampage puts in place of a reference to
 	// an entity that died: an entity of the port that is dead too.
-	forgotten cardinal.Entity
+	forgotten world.Entity
 
 	// The tick being replayed.
 	tick    uint64
@@ -155,8 +155,8 @@ func newOracle(t testing.TB, tr *trace) *oracle {
 	o := &oracle{
 		t: t, tr: tr,
 		live: map[uint32]*modelEnt{}, births: map[uint32]int{}, single: map[string]rv{},
-		ents: map[inc]cardinal.Entity{}, back: map[cardinal.Entity]uint32{},
-		gone: map[uint32]cardinal.Entity{}, stand: map[uint32]cardinal.Entity{},
+		ents: map[inc]world.Entity{}, back: map[world.Entity]uint32{},
+		gone: map[uint32]world.Entity{}, stand: map[uint32]world.Entity{},
 		dirty: map[uint64]bool{},
 	}
 
@@ -210,7 +210,7 @@ func slotFor(k int) int {
 
 // replay runs the whole trace and returns what it found.
 func (o *oracle) replay() {
-	o.w = cardinaltest.New(o.t, oracleModule(configOf(o.tr, o), o))
+	o.w = worldtest.New(o.t, oracleModule(configOf(o.tr, o), o))
 	// The second shard would run every feeder twice, and a feeder spawns entities and keeps the map.
 	o.w.DisableShadow()
 
@@ -302,13 +302,13 @@ func (o *oracle) command(cmd []any) {
 		o.t.Fatalf("tick %d: the trace carries the command %s, which has no bridge", o.tick, name)
 	}
 
-	o.w.Send(cardinal.PlayerIdentity(sender), body)
+	o.w.Send(world.PlayerIdentity(sender), body)
 }
 
 // feed runs inside the port's tick, as feeder slot or as the sink: it replays every segment Rampage
 // ran at that point. A gap is input, and goes into the port. What a combat system did is what the
 // port is expected to do itself, and goes into the model only.
-func (o *oracle) feed(slot int, h *handles, s *sends, _ cardinal.Tick) {
+func (o *oracle) feed(slot int, h *handles, s *sends, _ world.Tick) {
 	o.h = h
 	defer func() { o.h = nil }()
 
@@ -637,7 +637,7 @@ func (o *oracle) feedQueue(before []combat.HealthIntent) {
 
 // The port, inside a tick through a feeder's handles and between ticks through the test world.
 
-func (o *oracle) spawn(owner cardinal.Identity) cardinal.Entity {
+func (o *oracle) spawn(owner world.Identity) world.Entity {
 	if o.h != nil {
 		return o.h.World.Spawn(owner)
 	}
@@ -645,7 +645,7 @@ func (o *oracle) spawn(owner cardinal.Identity) cardinal.Entity {
 	return o.w.Spawn(owner)
 }
 
-func (o *oracle) spawnChild(parent cardinal.Entity) cardinal.Entity {
+func (o *oracle) spawnChild(parent world.Entity) world.Entity {
 	if o.h != nil {
 		return o.h.World.SpawnChild(parent)
 	}
@@ -653,7 +653,7 @@ func (o *oracle) spawnChild(parent cardinal.Entity) cardinal.Entity {
 	return o.w.SpawnChild(parent)
 }
 
-func (o *oracle) destroy(e cardinal.Entity) {
+func (o *oracle) destroy(e world.Entity) {
 	if o.h != nil {
 		o.h.World.Destroy(e)
 
@@ -663,7 +663,7 @@ func (o *oracle) destroy(e cardinal.Entity) {
 	o.w.Destroy(e)
 }
 
-func (o *oracle) alive(e cardinal.Entity) bool {
+func (o *oracle) alive(e world.Entity) bool {
 	if o.h != nil {
 		return o.h.World.Alive(e)
 	}
@@ -673,7 +673,7 @@ func (o *oracle) alive(e cardinal.Entity) bool {
 
 // ref returns the port entity for a Rampage ID as a recorded value holds it: the entity that has
 // the ID now, or the last one that had it, or one made to stand for an ID outside the boundary.
-func (o *oracle) ref(id uint32) cardinal.Entity {
+func (o *oracle) ref(id uint32) world.Entity {
 	if id == 0 {
 		return 0
 	}
@@ -725,7 +725,7 @@ func (o *oracle) parentRaw(m *modelEnt) uint32 {
 	return 0
 }
 
-func (o *oracle) parentOf(m *modelEnt) cardinal.Entity {
+func (o *oracle) parentOf(m *modelEnt) world.Entity {
 	p := o.live[o.parentRaw(m)]
 	if p == nil {
 		return 0
@@ -739,15 +739,15 @@ func (o *oracle) parentOf(m *modelEnt) cardinal.Entity {
 }
 
 // place makes the port entity for m.
-func (o *oracle) place(m *modelEnt) cardinal.Entity {
-	var e cardinal.Entity
+func (o *oracle) place(m *modelEnt) world.Entity {
+	var e world.Entity
 
 	if parent := o.parentOf(m); !parent.IsZero() {
 		e = o.spawnChild(parent)
 	} else {
-		var owner cardinal.Identity
+		var owner world.Identity
 		if tag, ok := m.comps["playertag"]; ok {
-			owner = cardinal.PlayerIdentity(tag.get("PlayerID").str())
+			owner = world.PlayerIdentity(tag.get("PlayerID").str())
 		}
 
 		e = o.spawn(owner)
@@ -869,7 +869,7 @@ func (o *oracle) bind() {
 // under the same tag.
 func (o *oracle) sameEffect(want, got any, strict bool) bool {
 	target := func(v any) string {
-		return o.rawOf(cardinal.Entity(reflect.ValueOf(v).FieldByName("Target").Uint()))
+		return o.rawOf(world.Entity(reflect.ValueOf(v).FieldByName("Target").Uint()))
 	}
 	tag := func(v any) string { return reflect.ValueOf(v).FieldByName("Tag").String() }
 
@@ -893,9 +893,9 @@ func kindOf(has func(table string) bool) string {
 
 // settleEntities compares which entities are alive. It returns the port entities it made for
 // entities only Rampage had, whose rows are then written without being judged one by one.
-func (o *oracle) settleEntities() map[cardinal.Entity]bool {
-	fresh := map[cardinal.Entity]bool{}
-	bound := map[cardinal.Entity]bool{}
+func (o *oracle) settleEntities() map[world.Entity]bool {
+	fresh := map[world.Entity]bool{}
+	bound := map[world.Entity]bool{}
 
 	for _, m := range o.sortedLive() {
 		e, ok := o.ents[m.id]
@@ -929,7 +929,7 @@ func (o *oracle) settleEntities() map[cardinal.Entity]bool {
 		}
 	}
 
-	extra := map[cardinal.Entity]map[string]bool{}
+	extra := map[world.Entity]map[string]bool{}
 
 	for _, tb := range portTables {
 		_, rows := tb.rows(o.w)
@@ -960,7 +960,7 @@ func (o *oracle) settleEntities() map[cardinal.Entity]bool {
 	return fresh
 }
 
-func (o *oracle) settleRows(fresh map[cardinal.Entity]bool) {
+func (o *oracle) settleRows(fresh map[world.Entity]bool) {
 	live := o.sortedLive()
 
 	for _, tb := range portTables {
@@ -1032,7 +1032,7 @@ func (o *oracle) settleQueue() {
 		want = append(want, item)
 	}
 
-	for _, item := range cardinaltest.Queued[combat.HealthIntent](o.w) {
+	for _, item := range worldtest.Queued[combat.HealthIntent](o.w) {
 		got = append(got, item)
 	}
 

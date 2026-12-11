@@ -7,10 +7,10 @@
 package chat
 
 import (
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/isc"
-	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/bridge"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/isc"
+	"github.com/argus-labs/world-engine/pkg/world/transport"
 )
 
 // ModuleName prefixes the wire name of every type the module declares: "chat.Line".
@@ -31,33 +31,33 @@ func (c Config) Encode() []byte {
 }
 
 // game returns the address of the project's game shard.
-func (c Config) game() cardinal.Address {
+func (c Config) game() world.Address {
 	return bridge.Game(c.Project)
 }
 
 // Module declares the chat: its tables, its messages, and its systems in the order they run.
-func Module(cfg Config) cardinal.ModuleDef {
-	return cardinal.Module(ModuleName,
-		cardinal.Component[Member](cardinal.Public),
-		cardinal.Component[Line](cardinal.Public),
-		cardinal.Singleton[Log](),
+func Module(cfg Config) world.ModuleDef {
+	return world.Module(ModuleName,
+		world.Component[Member](world.Public),
+		world.Component[Line](world.Public),
+		world.Singleton[Log](),
 
-		cardinal.Command[Say](),
+		world.Command[Say](),
 
-		cardinal.Event[Spoke](),
+		world.Event[Spoke](),
 
-		cardinal.System[HearGameSystem](),
-		cardinal.System(SaySystem{Config: cfg}),
-		cardinal.System[TrimLogSystem](),
+		world.System[HearGameSystem](),
+		world.System(SaySystem{Config: cfg}),
+		world.System[TrimLogSystem](),
 	)
 }
 
 // Bridge declares the chat shard's side of the messages between the shards: it posts Said and
 // takes Moved. The game shard declares the reverse.
-func Bridge() cardinal.ModuleDef {
-	return cardinal.Module(bridge.ModuleName,
-		cardinal.Outbox[bridge.Said](),
-		cardinal.Command[bridge.Moved](cardinal.From(cardinal.Shards)),
+func Bridge() world.ModuleDef {
+	return world.Module(bridge.ModuleName,
+		world.Outbox[bridge.Said](),
+		world.Command[bridge.Moved](world.From(world.Shards)),
 	)
 }
 
@@ -70,8 +70,8 @@ func Bridge() cardinal.ModuleDef {
 //
 // `world gen` reads this function: a module named here gets its types into cardinal.lock, and
 // `world gen --check` fails until it has.
-func Modules(cfg Config) []cardinal.ModuleDef {
-	return []cardinal.ModuleDef{
+func Modules(cfg Config) []world.ModuleDef {
+	return []world.ModuleDef{
 		transport.Module(),
 		isc.Module(),
 		Bridge(),

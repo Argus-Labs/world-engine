@@ -3,7 +3,7 @@
 /* eslint-disable */
 
 // The Cardinal v2 session service: the RPCs that carry the messages of frame.proto between a
-// client and a shard. pkg/cardinal/wire/FRAME.md says what the messages mean; this file says
+// client and a shard. pkg/world/wire/FRAME.md says what the messages mean; this file says
 // how they travel.
 //
 // A session belongs to one authenticated identity. A shard keeps one session per identity: opening

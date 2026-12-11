@@ -9,9 +9,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // This file is how a tick is judged when a critical strike rolled another way in the port than in
@@ -73,12 +73,12 @@ var rollTables, rollStreams = func() (map[string]bool, map[string]bool) {
 }()
 
 // handleOf splits the type of a system's field into the handle and the type it is a handle on:
-// cardinal.Write[combat.Health] is "Write" and "Health". A field that is no handle gives "".
+// world.Write[combat.Health] is "Write" and "Health". A field that is no handle gives "".
 func handleOf(t reflect.Type) (string, string) {
 	name := t.Name()
 
 	open := strings.IndexByte(name, '[')
-	if open < 0 || !strings.HasSuffix(t.PkgPath(), "/cardinal") {
+	if open < 0 || !strings.HasSuffix(t.PkgPath(), "/world") {
 		return "", ""
 	}
 
@@ -115,8 +115,8 @@ const (
 
 // rolls are the hits of a tick whose critical strike rolled differently, by the port's entities.
 type rolls struct {
-	targets map[cardinal.Entity]bool
-	sources map[cardinal.Entity]bool
+	targets map[world.Entity]bool
+	sources map[world.Entity]bool
 	hits    []string
 }
 
@@ -127,16 +127,16 @@ func (r *rolls) any() bool { return len(r.targets) > 0 }
 // be only when both reported as many hits; when they did not, no roll is looked for and the tick is
 // judged whole.
 func (o *oracle) findRolls() {
-	o.roll = rolls{targets: map[cardinal.Entity]bool{}, sources: map[cardinal.Entity]bool{}}
+	o.roll = rolls{targets: map[world.Entity]bool{}, sources: map[world.Entity]bool{}}
 
 	recorded := o.signals["damage_applied_system_event"]
-	if len(recorded) != len(cardinaltest.Signals[combat.DamageAppliedSignal](o.w)) {
+	if len(recorded) != len(worldtest.Signals[combat.DamageAppliedSignal](o.w)) {
 		return
 	}
 
 	i := 0
 
-	for _, got := range cardinaltest.Signals[combat.DamageAppliedSignal](o.w) {
+	for _, got := range worldtest.Signals[combat.DamageAppliedSignal](o.w) {
 		p := recorded[i].payload
 		i++
 
@@ -174,12 +174,12 @@ func (o *oracle) noteRolls(start int) {
 }
 
 // names reports whether a value of a port type holds one of the entities, at any depth.
-func names(v reflect.Value, set map[cardinal.Entity]bool) bool {
+func names(v reflect.Value, set map[world.Entity]bool) bool {
 	t := v.Type()
 
 	switch {
 	case t == entityType:
-		return set[cardinal.Entity(v.Uint())]
+		return set[world.Entity(v.Uint())]
 	case isList(t):
 		for _, item := range listItems(v) {
 			if names(item, set) {
@@ -200,13 +200,13 @@ func names(v reflect.Value, set map[cardinal.Entity]bool) bool {
 // sparesRow reports whether a differing roll takes the row of a table out of the comparison for
 // the port's entity e: a target's row in a table the damage system or a later one writes, and a
 // source's Metric.
-func (o *oracle) sparesRow(table string, e cardinal.Entity) bool {
+func (o *oracle) sparesRow(table string, e world.Entity) bool {
 	return (o.roll.targets[e] && rollTables[table]) || (o.roll.sources[e] && table == metricTable)
 }
 
 // fallen are the targets of a differing roll that are dead after the tick on at least one side.
-func (o *oracle) fallen() map[cardinal.Entity]bool {
-	out := map[cardinal.Entity]bool{}
+func (o *oracle) fallen() map[world.Entity]bool {
+	out := map[world.Entity]bool{}
 
 	for e := range o.roll.targets {
 		m := o.live[o.back[e]]
@@ -239,7 +239,7 @@ func (o *oracle) sparesLife(m *modelEnt) bool {
 
 // sparesOwnLife is sparesLife for an entity only the port has: such a target, or an entity with a
 // row that names one, as a DoT names what it burns.
-func (o *oracle) sparesOwnLife(e cardinal.Entity) bool {
+func (o *oracle) sparesOwnLife(e world.Entity) bool {
 	if !o.roll.any() {
 		return false
 	}

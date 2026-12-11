@@ -5,7 +5,7 @@ import (
 
 	"github.com/argus-labs/world-engine/clients/golden"
 	"github.com/argus-labs/world-engine/clients/golden/shatter/combat"
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/world"
 	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
 )
 
@@ -27,7 +27,7 @@ func (f fixture) batch(replies ...*cardinalv2.Reply) []byte {
 }
 
 // marked is the ShatterMark a cast sets, with the tick it expires at.
-func marked(expiresAt cardinal.TickNum) combat.ShatterMark {
+func marked(expiresAt world.TickNum) combat.ShatterMark {
 	return combat.ShatterMark{Percent: 200, ExpiresAt: expiresAt}
 }
 

@@ -6,8 +6,8 @@
 package game
 
 import (
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/transport"
 )
 
 // ModuleName prefixes the wire name of every type the module declares: "game.Health".
@@ -15,11 +15,11 @@ const ModuleName = "game"
 
 // Module declares the game: its tables, its messages, and its systems in the order they run.
 //
-//	cardinal.Component[Health](cardinal.Public),
-//	cardinal.Command[Heal](),
-//	cardinal.System[HealSystem](),
-func Module() cardinal.ModuleDef {
-	return cardinal.Module(ModuleName)
+//	world.Component[Health](world.Public),
+//	world.Command[Heal](),
+//	world.System[HealSystem](),
+func Module() world.ModuleDef {
+	return world.Module(ModuleName)
 }
 
 // Modules is the shard's manifest: the game's own module, and the framework modules it uses.
@@ -27,8 +27,8 @@ func Module() cardinal.ModuleDef {
 //
 // `world gen` reads this function: a framework module named here gets its types into
 // cardinal.lock, and `world gen --check` fails until it has.
-func Modules() []cardinal.ModuleDef {
-	return []cardinal.ModuleDef{
+func Modules() []world.ModuleDef {
+	return []world.ModuleDef{
 		transport.Module(),
 		Module(),
 	}

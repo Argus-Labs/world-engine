@@ -8,13 +8,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/host"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/host"
 )
 
 // record serves a new journal in dir, has clients play the shard until a session has seen the
 // tick, and stops the shard cleanly. It returns the players, each with the session it ended on.
-func record(t *testing.T, s setup, dir string, clients int, ticks cardinal.TickNum) ([]*player, []played) {
+func record(t *testing.T, s setup, dir string, clients int, ticks world.TickNum) ([]*player, []played) {
 	t.Helper()
 
 	_, catalog := s.build(t)
@@ -61,7 +61,7 @@ type measured struct {
 	// equal is set when the build replayed every tick to the digest this process got.
 	equal bool
 	// diverged is the first tick whose digest differs, when equal is not set.
-	diverged cardinal.TickNum
+	diverged world.TickNum
 	ticks    int
 	summary  string
 }
@@ -122,7 +122,7 @@ func measureReplay(t *testing.T, b build, s setup, dir string, want *replayed) m
 func TestReplayMatrix(t *testing.T) {
 	const clients = 16
 
-	ticks := cardinal.TickNum(envInt(t, "FULLSTACK_MATRIX_TICKS", 1500))
+	ticks := world.TickNum(envInt(t, "FULLSTACK_MATRIX_TICKS", 1500))
 	s := setup{
 		tickRate: envInt(t, "FULLSTACK_TICK_RATE", 100),
 		seats:    clients, mobs: 200, runTicks: 600, chaos: true, snapshotRate: 250,

@@ -39,12 +39,12 @@ import (
 
 	"github.com/caarlos0/env/v11"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/host"
-	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/arena"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/host"
+	"github.com/argus-labs/world-engine/pkg/world/transport"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
 //go:embed cardinal.lock
@@ -65,14 +65,14 @@ func WireCodecs() []wire.Generated {
 // and the arena's systems that follow combat.
 //
 // Every call returns modules with a Field of their own: build each shard from its own call.
-func Modules(cfg arena.Config) ([]cardinal.ModuleDef, error) {
+func Modules(cfg arena.Config) ([]world.ModuleDef, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 
 	field := arena.NewField(cfg)
 
-	return []cardinal.ModuleDef{
+	return []world.ModuleDef{
 		transport.Module(),
 		arena.Module(cfg, field),
 		combat.Module(combat.Config{Physics: field}),
@@ -96,8 +96,8 @@ const (
 // It fails when a package's types are not what its own lock pins, which a change to the package
 // that was not followed by `world gen` does, and when a package's lock has left its block of
 // type IDs.
-func DeriveLock(mods []cardinal.ModuleDef) (string, error) {
-	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, mods...)
+func DeriveLock(mods []world.ModuleDef) (string, error) {
+	shard, err := world.NewShard(world.ShardOptions{}, mods...)
 	if err != nil {
 		return "", fmt.Errorf("game: build the shard: %w", err)
 	}
@@ -209,8 +209,8 @@ func inBlock(lock *wire.Lock, whose string, first, end uint32) error {
 
 // Bind builds a shard from mods and returns it with its wire catalog, bound to the checked-in
 // lock: what a host does when it boots, for a program that wants the shard without the host.
-func Bind(opts cardinal.ShardOptions, mods []cardinal.ModuleDef) (*cardinal.Shard, *wire.Catalog, error) {
-	shard, err := cardinal.NewShard(opts, mods...)
+func Bind(opts world.ShardOptions, mods []world.ModuleDef) (*world.Shard, *wire.Catalog, error) {
+	shard, err := world.NewShard(opts, mods...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("game: build the shard: %w", err)
 	}

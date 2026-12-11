@@ -13,8 +13,8 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
 )
 
@@ -162,7 +162,7 @@ type Client struct {
 
 	ready      bool
 	tick       uint64
-	tables     map[uint32]map[cardinal.Entity]string
+	tables     map[uint32]map[world.Entity]string
 	singletons map[uint32]string
 
 	nextSeq uint64
@@ -188,7 +188,7 @@ func NewClient(cat *wire.Catalog, lock *wire.Lock) *Client {
 		lock:       lock,
 		sees:       sees,
 		status:     statusIdle,
-		tables:     make(map[uint32]map[cardinal.Entity]string),
+		tables:     make(map[uint32]map[world.Entity]string),
 		singletons: make(map[uint32]string),
 		nextSeq:    1,
 		pending:    make(map[uint64][]byte),
@@ -201,7 +201,7 @@ func NewClient(cat *wire.Catalog, lock *wire.Lock) *Client {
 
 		switch entry.Kind { //nolint:exhaustive // a client holds no other kind of state
 		case wire.KindComponent:
-			c.tables[entry.ID] = make(map[cardinal.Entity]string)
+			c.tables[entry.ID] = make(map[world.Entity]string)
 		case wire.KindSingleton:
 			c.singletons[entry.ID] = c.zero(&entry)
 		}
@@ -640,8 +640,8 @@ func (c *Client) upserts(tables []*cardinalv2.TableUpserts) bool {
 	return true
 }
 
-func entity(index, generation uint32) cardinal.Entity {
-	return cardinal.Entity(uint64(index)<<32 | uint64(generation))
+func entity(index, generation uint32) world.Entity {
+	return world.Entity(uint64(index)<<32 | uint64(generation))
 }
 
 func (c *Client) singletonUpserts(upserts []*cardinalv2.SingletonUpsert) bool {
@@ -779,7 +779,7 @@ func (c *Client) state(b *strings.Builder) {
 		entry, _ := c.cat.ByID(id)
 		b.WriteString(quoted(entry.Name) + ":{")
 
-		for i, e := range slices.SortedFunc(maps.Keys(rows), cmp.Compare[cardinal.Entity]) {
+		for i, e := range slices.SortedFunc(maps.Keys(rows), cmp.Compare[world.Entity]) {
 			if i > 0 {
 				b.WriteByte(',')
 			}

@@ -28,7 +28,7 @@ const worldEngineExamplePrefix = "github.com/argus-labs/world-engine/pkg/templat
 
 // cardinalPackage is the import path of the Cardinal framework every template is built on. Tidy
 // names it to `go get` when the module cannot be resolved.
-const cardinalPackage = "github.com/argus-labs/world-engine/pkg/cardinal"
+const cardinalPackage = "github.com/argus-labs/world-engine/pkg/world"
 
 //go:embed templates/go_mod_template
 var goModTemplate string

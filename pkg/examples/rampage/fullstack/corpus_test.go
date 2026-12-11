@@ -18,11 +18,11 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/argus-labs/world-engine/clients/golden"
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/replica"
-	"github.com/argus-labs/world-engine/pkg/cardinal/replica/replicatest"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/replica"
+	"github.com/argus-labs/world-engine/pkg/world/replica/replicatest"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
 )
 
@@ -43,7 +43,7 @@ const corpusSchema = "rampage"
 func combatOnly(tb testing.TB) (*wire.Catalog, *wire.Lock) {
 	tb.Helper()
 
-	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, combat.Module(combat.Config{}), combat.ProjectileStub())
+	shard, err := world.NewShard(world.ShardOptions{}, combat.Module(combat.Config{}), combat.ProjectileStub())
 	require.NoError(tb, err)
 
 	lock, err := wire.ParseLock(combat.WireLock())
@@ -292,7 +292,7 @@ func recordSession(t *testing.T) []byte {
 	// The reference, as in the other tests: the journal, replayed here.
 	var want replicatest.State
 
-	replay := replayJournal(t, s, dir, func(res cardinal.TickResult, shard *cardinal.Shard) {
+	replay := replayJournal(t, s, dir, func(res world.TickResult, shard *world.Shard) {
 		if res.Tick == last {
 			want = visible(shard, catalog, recorded)
 		}

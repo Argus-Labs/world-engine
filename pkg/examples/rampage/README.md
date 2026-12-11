@@ -1,6 +1,6 @@
 # Rampage on the new Cardinal
 
-Rampage's combat, ported to `pkg/cardinal`, and run the way a game ships: one process that
+Rampage's combat, ported to `pkg/world`, and run the way a game ships: one process that
 serves a shard to its players and keeps a journal on disk.
 
 | Directory | What it is |
@@ -70,7 +70,7 @@ go test ./pkg/examples/rampage/fullstack/ -run TestFullStack -v
   an arm64 build under qemu. `TestRecordedSession`: the corpus file of one real session, which
   the C# client's `FullStackCorpusTests` decodes with the generated Rampage code (`-update`
   records it again).
-- **Determinism vet**: `go run ./pkg/cardinal/vet/cmd/cardinal-vet ./pkg/examples/rampage/arena ./pkg/examples/rampage/combat`
+- **Determinism vet**: `go run ./pkg/world/vet/cmd/world-vet ./pkg/examples/rampage/arena ./pkg/examples/rampage/combat`
   lists the places where a build for another architecture could compute another bit.
 - **Tier S budget**: `pkg/examples/rampage/fullstack/tier_s.sh` measures the tick boundary
   at 20 Hz, per phase, and prints the load average beside every number.

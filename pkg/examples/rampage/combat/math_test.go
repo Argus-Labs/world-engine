@@ -6,9 +6,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // Hooks arrive through an External signal, so a duration can be anything a float32 can hold. None
@@ -24,11 +24,11 @@ func TestDurationsOfAnySizeAreBounded(t *testing.T) {
 			t.Parallel()
 
 			lifetime := combat.BuffLifetimeTicks(sec)
-			require.Greater(t, lifetime, cardinal.TickNum(1<<39), "the buff never ends in practice")
-			require.Less(t, lifetime, cardinal.TickNum(1<<41), "and its deadline cannot wrap")
+			require.Greater(t, lifetime, world.TickNum(1<<39), "the buff never ends in practice")
+			require.Less(t, lifetime, world.TickNum(1<<41), "and its deadline cannot wrap")
 
-			require.Less(t, combat.DelayTicks(sec), cardinal.TickNum(1<<41))
-			require.Less(t, cardinal.TickNum(combat.SecondsToTicks(sec)), cardinal.TickNum(1<<41))
+			require.Less(t, combat.DelayTicks(sec), world.TickNum(1<<41))
+			require.Less(t, world.TickNum(combat.SecondsToTicks(sec)), world.TickNum(1<<41))
 		})
 	}
 
@@ -64,7 +64,7 @@ func TestTickCountsFollowRampage(t *testing.T) {
 	}
 
 	// A delayed hook is stamped in whole milliseconds and runs on the first tick at or past it.
-	for sec, want := range map[float32]cardinal.TickNum{
+	for sec, want := range map[float32]world.TickNum{
 		0: 0, -1: 0, 0.001: 1, 0.05: 1, 0.051: 2, 0.1: 2, 0.25: 5, 1: 20, 1.4: 28, 1.42: 29,
 	} {
 		require.Equal(t, want, combat.DelayTicks(sec), "DelayTicks(%v)", sec)
@@ -84,7 +84,7 @@ func TestDelayedHookRunsOnTheFirstTickAtOrPastItsStamp(t *testing.T) {
 	})
 	w.Tick() // the executor takes the hook and stamps it
 
-	queued := cardinaltest.GetSingleton[combat.DelayedQueue](w).Hooks
+	queued := worldtest.GetSingleton[combat.DelayedQueue](w).Hooks
 	require.Equal(t, 1, queued.Len())
 	require.Equal(t, queued.At(0).CreatedAt+29, queued.At(0).ExecuteAt)
 
@@ -132,7 +132,7 @@ func TestStatBaselinesFollowRampage(t *testing.T) {
 			target := spawnEnemy(w, "slime", 1000, combat.Position{})
 
 			tc.stats.DamageDealtMultiplier = 1
-			cardinaltest.Set(w, caster, tc.stats)
+			worldtest.Set(w, caster, tc.stats)
 
 			sendHook(w, combat.HookContext{
 				Caster: caster, Target: target, EntityType: combat.EntityTypeEnemy,

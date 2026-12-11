@@ -5,7 +5,7 @@ syntax = "proto3";
 // encoding, named by a numeric type ID that the game's cardinal.lock pins.
 //
 // This file defines messages only. The session RPC that carries them is defined with the
-// transport. pkg/cardinal/wire/FRAME.md is the implementer's guide: what a client must do
+// transport. pkg/world/wire/FRAME.md is the implementer's guide: what a client must do
 // with each message, and how the opaque payloads are encoded.
 //
 // Compatibility: this file is append-only. A field number or enum value is never reused or

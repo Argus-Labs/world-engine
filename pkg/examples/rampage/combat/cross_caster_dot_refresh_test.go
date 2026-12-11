@@ -21,9 +21,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // These tests pin the per-caster refresh contract of ApplyDotHookSystem: a refresh-tagged DoT is
@@ -46,7 +46,7 @@ type crossCasterDotSpec struct {
 // newCrossCasterDoTWorld stands up the combat world for the apply path alone. Rampage's world for
 // these tests registers ApplyDotHookSystem and DotAddSystem and nothing else; here the tests run
 // ApplyDotHookSystem alone, so no other system touches the DoTs.
-func newCrossCasterDoTWorld(t *testing.T) *cardinaltest.World {
+func newCrossCasterDoTWorld(t *testing.T) *worldtest.World {
 	t.Helper()
 
 	return newCombatWorld(t, combat.Config{})
@@ -54,7 +54,7 @@ func newCrossCasterDoTWorld(t *testing.T) *cardinaltest.World {
 
 // seedDoTTarget spawns the entity the DoTs land on: an ability owner that is no enemy and no
 // player, with zero-valued stats.
-func seedDoTTarget(w *cardinaltest.World) cardinal.Entity {
+func seedDoTTarget(w *worldtest.World) world.Entity {
 	return w.Spawn("world",
 		combat.Health{HP: 100, MaxHP: 100, BaseMaxHP: 100},
 		combat.Stats{},
@@ -65,7 +65,7 @@ func seedDoTTarget(w *cardinaltest.World) cardinal.Entity {
 // spawnCaster spawns an entity to cast as. It is no player and has no stats or wildcards, so nothing
 // scales or rolls for it: Rampage's tests name their casters by IDs (42, 43, 44) that belong to no
 // entity at all.
-func spawnCaster(w *cardinaltest.World) cardinal.Entity {
+func spawnCaster(w *worldtest.World) world.Entity {
 	return w.Spawn("world", combat.Position{})
 }
 
@@ -74,20 +74,20 @@ func spawnCaster(w *cardinaltest.World) cardinal.Entity {
 // crit config, and a HookSpec carrying the DoT shape) and sends it to the hook executor, so the
 // next tick runs the refresh-or-apply exactly as in the game. The tag is the shared crossCasterTag
 // the co-op scenario collides on.
-func emitApplyDoT(w *cardinaltest.World, target, caster cardinal.Entity, s crossCasterDotSpec) {
+func emitApplyDoT(w *worldtest.World, target, caster world.Entity, s crossCasterDotSpec) {
 	sendHook(w, applyDoTContext(target, caster, s))
 }
 
 // applyDoTAlone hands the same hook straight to ApplyDotHookSystem and runs that system alone: the
 // tick of a Rampage world that registers only the apply path.
-func applyDoTAlone(w *cardinaltest.World, target, caster cardinal.Entity, s crossCasterDotSpec) {
-	cardinaltest.SendSignal(w, combat.DispatchedHookSignal{
+func applyDoTAlone(w *worldtest.World, target, caster world.Entity, s crossCasterDotSpec) {
+	worldtest.SendSignal(w, combat.DispatchedHookSignal{
 		Kind: combat.HookApplyDot, Context: applyDoTContext(target, caster, s),
 	})
-	cardinaltest.RunSystem[combat.ApplyDotHookSystem](w)
+	worldtest.RunSystem[combat.ApplyDotHookSystem](w)
 }
 
-func applyDoTContext(target, caster cardinal.Entity, s crossCasterDotSpec) combat.HookContext {
+func applyDoTContext(target, caster world.Entity, s crossCasterDotSpec) combat.HookContext {
 	return combat.HookContext{
 		Caster:    caster,
 		Target:    target,
@@ -106,21 +106,21 @@ func applyDoTContext(target, caster cardinal.Entity, s crossCasterDotSpec) comba
 	}
 }
 
-func loadDoT(t *testing.T, w *cardinaltest.World, dot cardinal.Entity) combat.DoT {
+func loadDoT(t *testing.T, w *worldtest.World, dot world.Entity) combat.DoT {
 	t.Helper()
 
-	loaded, ok := cardinaltest.Get[combat.DoT](w, dot)
+	loaded, ok := worldtest.Get[combat.DoT](w, dot)
 	require.True(t, ok, "DoT entity %d must still exist", uint64(dot))
 
 	return loaded
 }
 
 // targetDoTIDs lists the DoT entities on target, oldest first: Rampage's DoTEntityList.
-func targetDoTIDs(t *testing.T, w *cardinaltest.World, target cardinal.Entity) []cardinal.Entity {
+func targetDoTIDs(t *testing.T, w *worldtest.World, target world.Entity) []world.Entity {
 	t.Helper()
 	require.True(t, w.Alive(target), "the target must still exist")
 
-	var ids []cardinal.Entity
+	var ids []world.Entity
 	for _, dot := range dotsOn(w, target) {
 		ids = append(ids, dot.Entity)
 	}
@@ -134,7 +134,7 @@ func targetDoTIDs(t *testing.T, w *cardinaltest.World, target cardinal.Entity) [
 func requireDoTOwnership(
 	t *testing.T,
 	dot combat.DoT,
-	caster cardinal.Entity,
+	caster world.Entity,
 	s crossCasterDotSpec,
 ) {
 	t.Helper()
@@ -212,7 +212,7 @@ func TestApplyDoTHookSystem_CrossCasterDoesNotHijack(t *testing.T) {
 	requireDoTOwnership(t, loadDoT(t, w, allDots[0]), casterA, specA)
 
 	// B's DoT is a fresh entity with B's values and B's Source.
-	var bDotID cardinal.Entity
+	var bDotID world.Entity
 
 	for _, id := range allDots {
 		if id != aDotID {
@@ -270,7 +270,7 @@ func TestApplyDoTHookSystem_SameCasterRefreshesInPlace(t *testing.T) {
 // lived: incoherent per-tick attribution and coupled expiry. They use a real enemy as the DoT
 // target so DamageProcessingSystem applies HP damage.
 
-func newDoTTickChainWorld(t *testing.T) *cardinaltest.World {
+func newDoTTickChainWorld(t *testing.T) *worldtest.World {
 	t.Helper()
 
 	// DoTTickSystem no-ops while the game phase is paused; a new world is running.
@@ -280,7 +280,7 @@ func newDoTTickChainWorld(t *testing.T) *cardinaltest.World {
 // seedDoTTargetEnemy creates a real enemy with enough HP to survive the full DoT window and the
 // components the enemy branch of DamageProcessingSystem reads. It has Health, so DoTTickSystem does
 // not treat the DoT as orphaned.
-func seedDoTTargetEnemy(w *cardinaltest.World) cardinal.Entity {
+func seedDoTTargetEnemy(w *worldtest.World) world.Entity {
 	return spawnEnemy(w, "test_mob", 1000, combat.Position{X: 1, Y: 1})
 }
 
@@ -290,8 +290,8 @@ func seedDoTTargetEnemy(w *cardinaltest.World) cardinal.Entity {
 // interval (0.05s = 1 tick at 20 Hz) is fixed so a DoT fires every tick; durSec maps to whole ticks
 // at the 20 Hz server rate. DotsCanCrit is true for both casters.
 func emitChainApplyDoT(
-	w *cardinaltest.World,
-	target, caster cardinal.Entity,
+	w *worldtest.World,
+	target, caster world.Entity,
 	abilityID string,
 	damagePerTick int,
 	durSec, critMult float32,
@@ -315,11 +315,11 @@ func emitChainApplyDoT(
 
 // tickAndCollect runs one tick and returns that tick's ApplyDamageSignal and RemoveDoTSignal
 // (Signals is per tick, so only this tick's signals are returned).
-func tickAndCollect(t *testing.T, w *cardinaltest.World) ([]combat.ApplyDamageSignal, []combat.RemoveDoTSignal) {
+func tickAndCollect(t *testing.T, w *worldtest.World) ([]combat.ApplyDamageSignal, []combat.RemoveDoTSignal) {
 	t.Helper()
 	w.Tick()
 
-	return cardinaltest.Signals[combat.ApplyDamageSignal](w), cardinaltest.Signals[combat.RemoveDoTSignal](w)
+	return worldtest.Signals[combat.ApplyDamageSignal](w), worldtest.Signals[combat.RemoveDoTSignal](w)
 }
 
 // TestDoTTickChain_CrossCasterAttributionIsCoherent is the downstream attribution proof (guarantee
@@ -352,7 +352,7 @@ func TestDoTTickChain_CrossCasterAttributionIsCoherent(t *testing.T) {
 	require.Len(t, damage2, 2,
 		"each caster's DoT must tick once on tick 2 (the bug would collapse them to one)")
 
-	byCaster := make(map[cardinal.Entity]combat.ApplyDamageSignal, 2)
+	byCaster := make(map[world.Entity]combat.ApplyDamageSignal, 2)
 
 	for _, ev := range damage2 {
 		require.True(t, ev.IsDoT, "DoT-tick damage events must be marked IsDoT")
@@ -384,7 +384,7 @@ func TestDoTTickChain_CrossCasterAttributionIsCoherent(t *testing.T) {
 	dots := targetDoTIDs(t, w, target)
 	require.Len(t, dots, 2, "two casters with staggered applies must own two distinct DoT entities")
 
-	sources := make(map[cardinal.Entity]struct{}, 2)
+	sources := make(map[world.Entity]struct{}, 2)
 	for _, id := range dots {
 		sources[loadDoT(t, w, id).Source] = struct{}{}
 	}
@@ -394,7 +394,7 @@ func TestDoTTickChain_CrossCasterAttributionIsCoherent(t *testing.T) {
 
 	// DamageProcessingSystem applied all three ticks (A alone, then A+B) to the shared enemy: crit
 	// chance 0 and non-player casters mean no wildcards/crit, so HP dropped by exactly 11+11+13.
-	require.True(t, cardinaltest.Has[combat.EnemyTag](w, target))
+	require.True(t, worldtest.Has[combat.EnemyTag](w, target))
 	require.InDelta(t, 1000.0-11.0-11.0-13.0, float64(mustGet[combat.Health](t, w, target).HP), 1e-6,
 		"both casters' ticks applied to the enemy through DamageProcessingSystem")
 }
@@ -422,7 +422,7 @@ func TestDoTTickChain_DoTsExpireIndependently(t *testing.T) {
 	w.Tick() // tick 2: both tick.
 
 	// Map each DoT entity to its caster so a RemoveDoTSignal can be attributed.
-	dotByCaster := make(map[cardinal.Entity]cardinal.Entity, 2)
+	dotByCaster := make(map[world.Entity]world.Entity, 2)
 	for _, id := range targetDoTIDs(t, w, target) {
 		dotByCaster[loadDoT(t, w, id).Source] = id
 	}
@@ -436,7 +436,7 @@ func TestDoTTickChain_DoTsExpireIndependently(t *testing.T) {
 	// carry only B's damage; tick 9 carries only B's removal.
 	for tick := 3; tick <= 9; tick++ {
 		damage, removal := tickAndCollect(t, w)
-		require.Equal(t, applied+cardinal.TickNum(tick), w.TickNum())
+		require.Equal(t, applied+world.TickNum(tick), w.TickNum())
 
 		for _, ev := range removal {
 			switch ev.DoT {

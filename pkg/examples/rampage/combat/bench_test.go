@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 const (
@@ -29,55 +29,55 @@ const (
 // pointers: a pointer goes into an interface without allocating.
 func BenchmarkRampageCombatTick200Mobs(b *testing.B) {
 	b.Run("Sequential", func(b *testing.B) {
-		world := newBenchWorld(b)
+		bw := newBenchWorld(b)
 
-		inputs := make([][]cardinal.Input, benchMobs)
+		inputs := make([][]world.Input, benchMobs)
 		for tick := range inputs {
-			inputs[tick] = world.inputs(nil, tick)
+			inputs[tick] = bw.inputs(nil, tick)
 		}
 
 		b.ReportAllocs()
 		b.ResetTimer()
 
 		for tick := range b.N {
-			if _, err := world.shard.Tick(cardinal.TickInput{Inputs: inputs[tick%len(inputs)]}); err != nil {
+			if _, err := bw.shard.Tick(world.TickInput{Inputs: inputs[tick%len(inputs)]}); err != nil {
 				b.Fatal(err)
 			}
 		}
 	})
 
 	b.Run("BuildInputs", func(b *testing.B) {
-		world := newBenchWorld(b)
+		bw := newBenchWorld(b)
 
-		var buf []cardinal.Input
+		var buf []world.Input
 
 		b.ReportAllocs()
 		b.ResetTimer()
 
 		for tick := range b.N {
-			buf = world.inputs(buf[:0], tick)
+			buf = bw.inputs(buf[:0], tick)
 
-			if _, err := world.shard.Tick(cardinal.TickInput{Inputs: buf}); err != nil {
+			if _, err := bw.shard.Tick(world.TickInput{Inputs: buf}); err != nil {
 				b.Fatal(err)
 			}
 		}
 	})
 
 	b.Run("PooledInputs", func(b *testing.B) {
-		world := newBenchWorld(b)
+		bw := newBenchWorld(b)
 
 		var (
 			pool inputPool
-			buf  []cardinal.Input
+			buf  []world.Input
 		)
 
 		b.ReportAllocs()
 		b.ResetTimer()
 
 		for tick := range b.N {
-			buf = world.pooledInputs(&pool, buf[:0], tick)
+			buf = bw.pooledInputs(&pool, buf[:0], tick)
 
-			if _, err := world.shard.Tick(cardinal.TickInput{Inputs: buf}); err != nil {
+			if _, err := bw.shard.Tick(world.TickInput{Inputs: buf}); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -92,12 +92,12 @@ func TestPooledInputsMatchBoxedInputs(t *testing.T) {
 	var pool inputPool
 
 	for tick := range 60 {
-		want, err := boxed.shard.Tick(cardinal.TickInput{Inputs: boxed.inputs(nil, tick)})
+		want, err := boxed.shard.Tick(world.TickInput{Inputs: boxed.inputs(nil, tick)})
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		got, err := pooled.shard.Tick(cardinal.TickInput{Inputs: pooled.pooledInputs(&pool, nil, tick)})
+		got, err := pooled.shard.Tick(world.TickInput{Inputs: pooled.pooledInputs(&pool, nil, tick)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -122,11 +122,11 @@ func TestPooledInputsMatchBoxedInputs(t *testing.T) {
 
 // benchWorld is the populated shard the combat benchmark ticks.
 type benchWorld struct {
-	shard   *cardinal.Shard
-	owners  []cardinal.Identity
+	shard   *world.Shard
+	owners  []world.Identity
 	names   []string
-	players []cardinal.Entity
-	mobs    []cardinal.Entity
+	players []world.Entity
+	mobs    []world.Entity
 	hitSpec combat.HookSpec
 	hitKit  combat.AbilityKit
 }
@@ -144,13 +144,13 @@ func (w *benchWorld) hit(tick, k int) combat.ExecuteHookSignal {
 
 // inputs appends one tick's inputs to buf: the ability hits landing this tick, then one client
 // command per player.
-func (w *benchWorld) inputs(buf []cardinal.Input, tick int) []cardinal.Input {
+func (w *benchWorld) inputs(buf []world.Input, tick int) []world.Input {
 	for k := range benchHits {
-		buf = append(buf, cardinal.Input{Sender: cardinal.HostIdentity, Body: w.hit(tick, k)})
+		buf = append(buf, world.Input{Sender: world.HostIdentity, Body: w.hit(tick, k)})
 	}
 
 	for i, owner := range w.owners {
-		buf = append(buf, cardinal.Input{
+		buf = append(buf, world.Input{
 			Sender: owner,
 			Body:   combat.AttackPlayerCommand{TargetNickname: w.names[i], Damage: 1},
 		})
@@ -167,15 +167,15 @@ type inputPool struct {
 }
 
 // pooledInputs builds the inputs that inputs builds, in pool, and appends pointers to them.
-func (w *benchWorld) pooledInputs(pool *inputPool, buf []cardinal.Input, tick int) []cardinal.Input {
+func (w *benchWorld) pooledInputs(pool *inputPool, buf []world.Input, tick int) []world.Input {
 	for k := range pool.hits {
 		pool.hits[k] = w.hit(tick, k)
-		buf = append(buf, cardinal.Input{Sender: cardinal.HostIdentity, Body: &pool.hits[k]})
+		buf = append(buf, world.Input{Sender: world.HostIdentity, Body: &pool.hits[k]})
 	}
 
 	for i, owner := range w.owners {
 		pool.cmds[i] = combat.AttackPlayerCommand{TargetNickname: w.names[i], Damage: 1}
-		buf = append(buf, cardinal.Input{Sender: owner, Body: &pool.cmds[i]})
+		buf = append(buf, world.Input{Sender: owner, Body: &pool.cmds[i]})
 	}
 
 	return buf
@@ -186,8 +186,8 @@ func newBenchWorld(b testing.TB) *benchWorld {
 
 	phys := &stubPhysics{}
 
-	shard, err := cardinal.NewShard(
-		cardinal.ShardOptions{},
+	shard, err := world.NewShard(
+		world.ShardOptions{},
 		combat.Module(combat.Config{Physics: phys}),
 		combat.ProjectileStub(),
 	)
@@ -209,7 +209,7 @@ func newBenchWorld(b testing.TB) *benchWorld {
 		},
 	}
 
-	if err := cardinal.SetSingleton(shard, combat.DebugFlags{EnableDebugCommands: true}); err != nil {
+	if err := world.SetSingleton(shard, combat.DebugFlags{EnableDebugCommands: true}); err != nil {
 		b.Fatal(err)
 	}
 
@@ -225,7 +225,7 @@ func newBenchWorld(b testing.TB) *benchWorld {
 		}
 	}
 
-	err = cardinal.SetSingleton(shard, combat.ActiveContacts{Pairs: cardinal.ListOf(contacts...)})
+	err = world.SetSingleton(shard, combat.ActiveContacts{Pairs: world.ListOf(contacts...)})
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func newBenchWorld(b testing.TB) *benchWorld {
 	return w
 }
 
-func (w *benchWorld) spawn(b testing.TB, owner cardinal.Identity, components ...any) cardinal.Entity {
+func (w *benchWorld) spawn(b testing.TB, owner world.Identity, components ...any) world.Entity {
 	b.Helper()
 
 	e, err := w.shard.Spawn(owner, components...)
@@ -245,7 +245,7 @@ func (w *benchWorld) spawn(b testing.TB, owner cardinal.Identity, components ...
 }
 
 // spawnChild spawns an entity that belongs to parent: an ability instance, a DoT, a buff.
-func (w *benchWorld) spawnChild(b testing.TB, parent cardinal.Entity, components ...any) {
+func (w *benchWorld) spawnChild(b testing.TB, parent world.Entity, components ...any) {
 	b.Helper()
 
 	if _, err := w.shard.SpawnChild(parent, components...); err != nil {
@@ -258,7 +258,7 @@ func (w *benchWorld) spawnPlayers(b testing.TB) {
 
 	for i := range benchPlayers {
 		name := fmt.Sprintf("player_%d", i)
-		owner := cardinal.PlayerIdentity(name)
+		owner := world.PlayerIdentity(name)
 
 		p := w.spawn(b, owner,
 			combat.PlayerTag{Owner: owner, Nickname: name},
@@ -297,10 +297,10 @@ func (w *benchWorld) spawnPlayers(b testing.TB) {
 func (w *benchWorld) spawnMobs(b testing.TB) {
 	b.Helper()
 
-	const world cardinal.Identity = "world"
+	const worldID world.Identity = "world"
 
 	for i := range benchMobs {
-		m := w.spawn(b, world,
+		m := w.spawn(b, worldID,
 			combat.EnemyTag{Type: "fodder", IsElite: i%20 == 0},
 			combat.EnemyStats{ContactDamage: 5, PierceValue: 1, BodyRadius: 0.5},
 			combat.Health{HP: 1000000, MaxHP: 1000000},
@@ -323,14 +323,14 @@ func (w *benchWorld) spawnMobs(b testing.TB) {
 				ModifierAmount: -0.25, Infinite: true, Tag: "chill",
 			})
 
-			if err := cardinal.Set(w.shard, m, combat.BuffList{MovementSpeedModifierSum: -0.25}); err != nil {
+			if err := world.Set(w.shard, m, combat.BuffList{MovementSpeedModifierSum: -0.25}); err != nil {
 				b.Fatal(err)
 			}
 		}
 	}
 
 	// 1 boss.
-	w.spawn(b, world,
+	w.spawn(b, worldID,
 		combat.EnemyTag{Type: "lava_wyrm", IsBoss: true},
 		combat.BossMetadata{BossID: "lava_wyrm", DefenseMultiplier: 15, Featured: true},
 		combat.Health{HP: 5000000, MaxHP: 5000000},
@@ -339,7 +339,7 @@ func (w *benchWorld) spawnMobs(b testing.TB) {
 }
 
 // markMob stuns, marks and stacks one mob, so the status systems have work every tick.
-func (w *benchWorld) markMob(b testing.TB, m cardinal.Entity) {
+func (w *benchWorld) markMob(b testing.TB, m world.Entity) {
 	b.Helper()
 
 	var st combat.StackState
@@ -355,9 +355,9 @@ func (w *benchWorld) markMob(b testing.TB, m cardinal.Entity) {
 	)
 
 	for _, err := range []error{
-		cardinal.Set(w.shard, m, combat.Stunned{UntilTick: 1 << 30, EffectID: "stun"}),
-		cardinal.Set(w.shard, m, combat.RendMark{UntilTick: 1 << 30}),
-		cardinal.Set(w.shard, m, st),
+		world.Set(w.shard, m, combat.Stunned{UntilTick: 1 << 30, EffectID: "stun"}),
+		world.Set(w.shard, m, combat.RendMark{UntilTick: 1 << 30}),
+		world.Set(w.shard, m, st),
 	} {
 		if err != nil {
 			b.Fatal(err)

@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/detmath"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/detmath"
 )
 
 // The stat baselines of Rampage's hook_utils.go: the Power, and the offensive or supportive potency,
@@ -136,12 +136,12 @@ func SecondsToTicks(sec float32) uint32 {
 // current tick plus the count, cannot wrap however large the duration a hook carries. It is some
 // 1,700 years of ticks: a status that long never ends in practice, which is what Rampage's
 // arithmetic gives for such a duration where it is defined at all.
-const maxTimedTicks cardinal.TickNum = 1 << 40
+const maxTimedTicks world.TickNum = 1 << 40
 
 // wholeTicks is the number of whole ticks in sec seconds, rounded down and with no minimum. It is
 // what Rampage computes for the lifetime of a stun and of a rend mark. sec must not be negative.
-func wholeTicks(sec float32) cardinal.TickNum {
-	return min(cardinal.TickNum(detmath.ToUint64(float64(sec*float32(ServerTickRateHz)))), maxTimedTicks)
+func wholeTicks(sec float32) world.TickNum {
+	return min(world.TickNum(detmath.ToUint64(float64(sec*float32(ServerTickRateHz)))), maxTimedTicks)
 }
 
 // tickMillis is the length of one tick in milliseconds.
@@ -149,14 +149,14 @@ const tickMillis = 1000 / ServerTickRateHz
 
 // delayTicks is the number of ticks a hook delayed by sec seconds waits. Rampage stamps a delayed
 // event in whole milliseconds and runs it on the first tick at or past its stamp.
-func delayTicks(sec float32) cardinal.TickNum {
+func delayTicks(sec float32) world.TickNum {
 	if sec <= 0 {
 		return 0
 	}
 
 	ms := detmath.ToUint64(float64(sec * 1000))
 
-	ticks := cardinal.TickNum(ms / tickMillis)
+	ticks := world.TickNum(ms / tickMillis)
 	if ms%tickMillis != 0 {
 		ticks++
 	}
@@ -171,7 +171,7 @@ func millisSeconds(ms uint64) float64 {
 }
 
 // tickSeconds is the time n ticks take, in seconds.
-func tickSeconds(n cardinal.TickNum) float64 {
+func tickSeconds(n world.TickNum) float64 {
 	return millisSeconds(uint64(n) * tickMillis)
 }
 
@@ -189,7 +189,7 @@ func buffRemainingSeconds(durationSec float32, elapsedMs uint64) float64 {
 // buffLifetimeTicks is the number of ticks a buff of sec seconds lasts. Rampage's buff clock moves
 // 50 ms a tick and a buff ends on the first tick where its elapsed seconds reach its duration, so a
 // duration that is not a whole number of ticks lasts until the tick after it.
-func buffLifetimeTicks(sec float32) cardinal.TickNum {
+func buffLifetimeTicks(sec float32) world.TickNum {
 	if sec <= 0 {
 		return 0
 	}
@@ -201,7 +201,7 @@ func buffLifetimeTicks(sec float32) cardinal.TickNum {
 		return maxTimedTicks
 	}
 
-	n := cardinal.TickNum(detmath.ToUint64(want * ServerTickRateHz))
+	n := world.TickNum(detmath.ToUint64(want * ServerTickRateHz))
 
 	for n > 0 && tickSeconds(n-1) >= want {
 		n--
@@ -216,14 +216,14 @@ func buffLifetimeTicks(sec float32) cardinal.TickNum {
 
 // remainingDurationSeconds is the time buff has left at tick: +Inf for an infinite buff, else its
 // duration less the time since it started, never below 0.
-func remainingDurationSeconds(buff Buff, tick cardinal.TickNum) float64 {
+func remainingDurationSeconds(buff Buff, tick world.TickNum) float64 {
 	if buff.Infinite {
 		return math.Inf(1)
 	}
 
 	// The ticks since the buff began: its lifetime less the ticks it still has. A pause moves the
 	// expiry tick, and with it the start.
-	var elapsed cardinal.TickNum
+	var elapsed world.TickNum
 	if lifetime := buffLifetimeTicks(buff.DurationSec); tick+lifetime > buff.ExpiresAtTick {
 		elapsed = tick + lifetime - buff.ExpiresAtTick
 	}
@@ -245,7 +245,7 @@ type CriticalStrikeResult struct {
 }
 
 // ResolveCriticalStrike rolls critical strike tiers deterministically from (tick, caster, target, sourceDoT).
-func ResolveCriticalStrike(tick cardinal.TickNum, evt ApplyDamageSignal) CriticalStrikeResult {
+func ResolveCriticalStrike(tick world.TickNum, evt ApplyDamageSignal) CriticalStrikeResult {
 	if !critEligible(evt) {
 		return CriticalStrikeResult{Damage: evt.Damage}
 	}
@@ -286,7 +286,7 @@ func critEligible(evt ApplyDamageSignal) bool {
 	return true
 }
 
-func critTiers(tick cardinal.TickNum, evt ApplyDamageSignal) int {
+func critTiers(tick world.TickNum, evt ApplyDamageSignal) int {
 	guaranteed := int(evt.Crit.Chance)
 
 	fraction := evt.Crit.Chance - float32(guaranteed)
@@ -344,7 +344,7 @@ func DeriveStatusKindFromBuffType(buffType string, modifierAmount float32) strin
 // removed event. A DoT with a tag is named by the tag alone, so two DoTs under one tag share an ID;
 // a DoT without one is named by its status kind and its entity (Rampage's
 // system/dot_status_effect.go:19).
-func DoTEffectID(tag, statusKind string, dotEntity cardinal.Entity) string {
+func DoTEffectID(tag, statusKind string, dotEntity world.Entity) string {
 	if tag != "" {
 		return tag
 	}
@@ -356,13 +356,13 @@ func DoTEffectID(tag, statusKind string, dotEntity cardinal.Entity) string {
 // NextStatusEffectID does: "se_<tick>_<target>_<site>_<kind>_<seq>". site keeps two systems'
 // counters apart and seq, which it advances, keeps two applications of one kind to one target in
 // one tick apart. A replay of the tick names the effect the same way.
-func nextStatusEffectID(tick cardinal.TickNum, site, kind string, target cardinal.Entity, seq *int) string {
+func nextStatusEffectID(tick world.TickNum, site, kind string, target world.Entity, seq *int) string {
 	*seq++
 
 	return fmt.Sprintf("se_%d_%d_%s_%s_%d", uint64(tick), uint64(target), site, kind, *seq)
 }
 
-func buildBuffIdentityTag(target cardinal.Entity, buffType string, modifierAmount float32) string {
+func buildBuffIdentityTag(target world.Entity, buffType string, modifierAmount float32) string {
 	kind := DeriveStatusKindFromBuffType(buffType, modifierAmount)
 	absMod := float32(math.Abs(float64(modifierAmount)))
 	modStr := strconv.FormatFloat(float64(absMod), 'f', -1, 32)

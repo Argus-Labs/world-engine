@@ -8,11 +8,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/bridge"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/chat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // project is the project of the test shards.
@@ -20,20 +20,20 @@ const project = "test"
 
 // newWorld returns a test world running the shard's whole manifest. No link carries its messages:
 // a test reads what the shard posted, and sends what the game shard would.
-func newWorld(t *testing.T) *cardinaltest.World {
+func newWorld(t *testing.T) *worldtest.World {
 	t.Helper()
 
-	return cardinaltest.New(t, chat.Modules(chat.Config{Project: project})...)
+	return worldtest.New(t, chat.Modules(chat.Config{Project: project})...)
 }
 
 // lines returns the chat log, oldest line first. The owners are the players who spoke and, for
 // the shard's own lines, the host.
-func lines(w *cardinaltest.World, owners ...cardinal.Identity) []chat.Line {
+func lines(w *worldtest.World, owners ...world.Identity) []chat.Line {
 	var log []chat.Line
 
-	for _, owner := range append(owners, cardinal.HostIdentity) {
+	for _, owner := range append(owners, world.HostIdentity) {
 		for _, e := range w.OwnedBy(owner) {
-			if line, ok := cardinaltest.Get[chat.Line](w, e); ok {
+			if line, ok := worldtest.Get[chat.Line](w, e); ok {
 				log = append(log, line)
 			}
 		}
@@ -50,7 +50,7 @@ func lines(w *cardinaltest.World, owners ...cardinal.Identity) []chat.Line {
 func TestLockMatchesTheGame(t *testing.T) {
 	t.Parallel()
 
-	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, chat.Modules(chat.Config{Project: project})...)
+	shard, err := world.NewShard(world.ShardOptions{}, chat.Modules(chat.Config{Project: project})...)
 	require.NoError(t, err)
 
 	catalog, err := wire.BindText(shard.Schema(), chat.WireLock(), chat.WireCodecs()...)
@@ -76,9 +76,9 @@ func TestSayWritesALineAndTellsTheGame(t *testing.T) {
 		[]chat.Line{{Seq: 1, Author: string(alice), Text: "hello", At: w.TickNum()}},
 		lines(w, alice),
 	)
-	assert.Equal(t, []chat.Spoke{{Author: string(alice), Text: "hello"}}, cardinaltest.Events[chat.Spoke](w))
+	assert.Equal(t, []chat.Spoke{{Author: string(alice), Text: "hello"}}, worldtest.Events[chat.Spoke](w))
 
-	posted := cardinaltest.Posted[bridge.Said](w)
+	posted := worldtest.Posted[bridge.Said](w)
 	require.Len(t, posted, 1)
 	assert.Equal(t, bridge.Game(project), posted[0].To)
 	assert.Equal(t, bridge.Said{Player: alice, Text: "hello"}, posted[0].Body)
@@ -90,8 +90,8 @@ func TestSayWritesALineAndTellsTheGame(t *testing.T) {
 
 	require.Error(t, empty.Err())
 	require.ErrorContains(t, long.Err(), "at most")
-	assert.True(t, cardinal.IsRejection(long.Err()))
-	assert.Empty(t, cardinaltest.Posted[bridge.Said](w), "a rejected command posts nothing")
+	assert.True(t, world.IsRejection(long.Err()))
+	assert.Empty(t, worldtest.Posted[bridge.Said](w), "a rejected command posts nothing")
 }
 
 func TestTheChatHearsWhereAPlayerIs(t *testing.T) {
@@ -115,7 +115,7 @@ func TestTheChatHearsWhereAPlayerIs(t *testing.T) {
 	members := w.OwnedBy(alice)
 	require.Len(t, members, 1)
 
-	member, _ := cardinaltest.Get[chat.Member](w, members[0])
+	member, _ := worldtest.Get[chat.Member](w, members[0])
 	assert.Equal(t, chat.Member{Nickname: "Alice", X: 3, Y: 4}, member)
 
 	log := lines(w)
@@ -128,12 +128,12 @@ func TestTheChatHearsWhereAPlayerIs(t *testing.T) {
 	said := w.Send(alice, chat.Say{Text: "here"})
 	w.Tick()
 	require.NoError(t, said.Err())
-	assert.Equal(t, []chat.Spoke{{Author: "Alice", Text: "here"}}, cardinaltest.Events[chat.Spoke](w))
+	assert.Equal(t, []chat.Spoke{{Author: "Alice", Text: "here"}}, worldtest.Events[chat.Spoke](w))
 
 	// Only a shard may send it.
 	forged := w.Send(alice, bridge.Moved{Player: alice, Nickname: "Mallory"})
 	w.Tick()
-	require.ErrorIs(t, forged.Err(), cardinal.ErrSenderNotAllowed)
+	require.ErrorIs(t, forged.Err(), world.ErrSenderNotAllowed)
 }
 
 func TestTheLogKeepsItsNewestLines(t *testing.T) {
@@ -153,7 +153,7 @@ func TestTheLogKeepsItsNewestLines(t *testing.T) {
 	require.Len(t, log, chat.MaxLines)
 	assert.Equal(t, uint64(extra+1), log[0].Seq)
 	assert.Equal(t, fmt.Sprintf("line %d", extra+1), log[0].Text)
-	assert.Equal(t, chat.Log{Written: chat.MaxLines + extra}, cardinaltest.GetSingleton[chat.Log](w))
+	assert.Equal(t, chat.Log{Written: chat.MaxLines + extra}, worldtest.GetSingleton[chat.Log](w))
 }
 
 // TestChatIsDeterministic runs one scripted chat in two worlds and compares their digests after
@@ -161,10 +161,10 @@ func TestTheLogKeepsItsNewestLines(t *testing.T) {
 func TestChatIsDeterministic(t *testing.T) {
 	t.Parallel()
 
-	build := func() *cardinaltest.World { return newWorld(t) }
+	build := func() *worldtest.World { return newWorld(t) }
 	game := bridge.Game(project).Identity()
 
-	cardinaltest.RequireDeterministic(t, 400, build, func(w *cardinaltest.World, tick int) {
+	worldtest.RequireDeterministic(t, 400, build, func(w *worldtest.World, tick int) {
 		player := w.Player([]string{"alice", "bob", "carol"}[tick%3])
 
 		switch {
@@ -175,7 +175,7 @@ func TestChatIsDeterministic(t *testing.T) {
 		}
 
 		// Acknowledge what the last tick posted, as a host does once the broker has it.
-		for _, posted := range cardinaltest.Posted[bridge.Said](w) {
+		for _, posted := range worldtest.Posted[bridge.Said](w) {
 			w.Ack(posted.ID)
 		}
 	})

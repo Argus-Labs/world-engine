@@ -13,8 +13,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // A hit at the rim of a falloff blast carries a 0.25 multiplier. It scales the hit's direct damage
@@ -48,7 +48,7 @@ func TestAoEFalloffScalesDamageAndDoTButNotBuffStrength(t *testing.T) {
 
 	w.Tick()
 
-	hits := cardinaltest.Signals[combat.ApplyDamageSignal](w)
+	hits := worldtest.Signals[combat.ApplyDamageSignal](w)
 	require.Len(t, hits, 1)
 	require.InDelta(t, 25.0, hits[0].Damage, 1e-6, "direct damage is 100 x 0.25")
 

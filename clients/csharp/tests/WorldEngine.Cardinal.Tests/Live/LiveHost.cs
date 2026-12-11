@@ -12,7 +12,7 @@ namespace WorldEngine.Cardinal.Tests.Live
 {
     /// <summary>
     /// A real shard for a test: the program clients/golden/cmd/livehost, which serves the
-    /// ShatterMark shard of the corpus on a host of pkg/cardinal/host. It is built once per
+    /// ShatterMark shard of the corpus on a host of pkg/world/host. It is built once per
     /// test run into a temporary directory and started once per test on a journal of its own. It
     /// listens on 127.0.0.1 at a port the system picks and says which on its standard output; the
     /// test drives it through its standard input.

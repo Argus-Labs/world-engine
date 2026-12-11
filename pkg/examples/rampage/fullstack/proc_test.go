@@ -19,8 +19,8 @@ import (
 	"github.com/goccy/go-json"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/arena"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // -------------------------------------------------------------------------------------------------
@@ -144,13 +144,13 @@ func (s setup) config() arena.Config {
 }
 
 // shardOptions returns what the shard of the setup is built with.
-func (s setup) shardOptions(tb testing.TB) cardinal.ShardOptions {
+func (s setup) shardOptions(tb testing.TB) world.ShardOptions {
 	tb.Helper()
 
 	at, err := time.Parse(time.RFC3339, genesis)
 	require.NoError(tb, err)
 
-	return cardinal.ShardOptions{TickRate: s.tickRate, Genesis: at}
+	return world.ShardOptions{TickRate: s.tickRate, Genesis: at}
 }
 
 // env returns the whole environment of a process that serves, or replays, a journal directory
@@ -321,8 +321,8 @@ type server struct {
 // started is what a server's log says of its start.
 type started struct {
 	url         string
-	tick        cardinal.TickNum
-	snapshot    cardinal.TickNum
+	tick        world.TickNum
+	snapshot    world.TickNum
 	replayed    int
 	unverified  int
 	history     uint64
@@ -391,7 +391,7 @@ func (l *serverLog) line(text string) {
 	switch line.Message {
 	case "the shard was recovered from its journal":
 		l.start = started{
-			tick: cardinal.TickNum(line.Tick), snapshot: cardinal.TickNum(line.Snapshot),
+			tick: world.TickNum(line.Tick), snapshot: world.TickNum(line.Snapshot),
 			replayed: line.Replayed, unverified: line.Unverified, history: line.History,
 			streamEpoch: line.StreamEpoch, fresh: line.Fresh, rerun: line.Rerun, tornBytes: line.TornBytes,
 		}

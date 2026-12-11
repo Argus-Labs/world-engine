@@ -20,9 +20,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // shippedDashTicks is how long the shipped dash lasts: abilities.json authors 6 m over 0.5 s, and no
@@ -47,9 +47,9 @@ func TestDashKeepsLevelRewardProtection(t *testing.T) {
 				Source:        combat.InvulnerableSourceShield,
 				ExpiresAtTick: w.TickNum() + combat.ServerTickRateHz,
 			}
-			cardinaltest.Set(w, p, protection)
+			worldtest.Set(w, p, protection)
 			require.Equal(t, combat.InvulnerableSourceShield, mustGet[combat.Invulnerable](t, w, p).Source)
-			require.Equal(t, cardinal.TickNum(20), mustGet[combat.Invulnerable](t, w, p).ExpiresAtTick)
+			require.Equal(t, world.TickNum(20), mustGet[combat.Invulnerable](t, w, p).ExpiresAtTick)
 
 			if dash {
 				startDashByHand(t, w, p)
@@ -82,7 +82,7 @@ func TestDashKeepsLevelRewardProtection(t *testing.T) {
 			}
 
 			hitDasher(w, p)
-			require.False(t, cardinaltest.Has[combat.Invulnerable](w, p), "the reward's protection is over")
+			require.False(t, worldtest.Has[combat.Invulnerable](w, p), "the reward's protection is over")
 			require.Equal(t, 75, mustGet[combat.Health](t, w, p).HP, "the same hit lands once the window is over")
 		})
 	}
@@ -92,7 +92,7 @@ func TestDashKeepsLevelRewardProtection(t *testing.T) {
 // which then ends with the dash.
 func TestDashCoversATimedWindowThatEndsMidDash(t *testing.T) {
 	w, p := newTimedProtectionWorld(t)
-	cardinaltest.Set(w, p, combat.Invulnerable{Source: combat.InvulnerableSourceShield, ExpiresAtTick: 4})
+	worldtest.Set(w, p, combat.Invulnerable{Source: combat.InvulnerableSourceShield, ExpiresAtTick: 4})
 	startDashByHand(t, w, p)
 	require.Equal(t, combat.InvulnerableSourceShield, mustGet[combat.Invulnerable](t, w, p).Source,
 		"the dash leaves the running window in place")
@@ -116,19 +116,19 @@ func TestDashCoversATimedWindowThatEndsMidDash(t *testing.T) {
 
 	endDashByHand(w, p)
 	require.False(t, mustGet[combat.DashState](t, w, p).IsDashing, "dash completed naturally")
-	require.False(t, cardinaltest.Has[combat.Invulnerable](w, p), "no invulnerability is left once the dash is over")
+	require.False(t, worldtest.Has[combat.Invulnerable](w, p), "no invulnerability is left once the dash is over")
 	hitDasher(w, p)
 	require.Equal(t, 75, mustGet[combat.Health](t, w, p).HP, "protection ends with the dash")
 }
 
 // newTimedProtectionWorld is a running game with one player at full health who is not dashing.
-func newTimedProtectionWorld(t *testing.T) (*cardinaltest.World, cardinal.Entity) {
+func newTimedProtectionWorld(t *testing.T) (*worldtest.World, world.Entity) {
 	t.Helper()
 
 	w := newCombatWorld(t, combat.Config{})
 	p := spawnPlayer(w, w.Player("dasher"), "Dasher", 100)
-	cardinaltest.Set(w, p, combat.Position{X: 10, Y: 10})
-	cardinaltest.Set(w, p, combat.DashState{})
+	worldtest.Set(w, p, combat.Position{X: 10, Y: 10})
+	worldtest.Set(w, p, combat.DashState{})
 
 	return w, p
 }
@@ -138,17 +138,17 @@ func newTimedProtectionWorld(t *testing.T) (*cardinaltest.World, cardinal.Entity
 // state, and the dash's invulnerability, which GrantDashInvulnerability
 // (shards/gameplay/system/dash_state_manager.go:217-223) leaves out while a timed window is still
 // running on the tick the hook runs.
-func startDashByHand(t *testing.T, w *cardinaltest.World, player cardinal.Entity) {
+func startDashByHand(t *testing.T, w *worldtest.World, player world.Entity) {
 	t.Helper()
 
-	cardinaltest.Set(w, player, combat.DashState{IsDashing: true})
+	worldtest.Set(w, player, combat.DashState{IsDashing: true})
 
-	protection, _ := cardinaltest.Get[combat.Invulnerable](w, player)
+	protection, _ := worldtest.Get[combat.Invulnerable](w, player)
 	hookTick := w.TickNum() + 1
 	timedWindowRunning := protection.ExpiresAtTick != 0 && hookTick < protection.ExpiresAtTick
 
 	if protection.Source != combat.InvulnerableSourceDash && !timedWindowRunning {
-		cardinaltest.Set(w, player, combat.Invulnerable{Source: combat.InvulnerableSourceDash})
+		worldtest.Set(w, player, combat.Invulnerable{Source: combat.InvulnerableSourceDash})
 	}
 
 	require.True(t, mustGet[combat.DashState](t, w, player).IsDashing, "real dash hook executed")
@@ -158,19 +158,19 @@ func startDashByHand(t *testing.T, w *cardinaltest.World, player cardinal.Entity
 // CancelDash does (shards/gameplay/system/dash_state_manager.go:143-152 and :201-214): the dash
 // state is cleared, and the invulnerability is released only when the dash is its source. With no
 // debug flag the base source it goes back to is none, which is no Invulnerable row here.
-func endDashByHand(w *cardinaltest.World, player cardinal.Entity) {
-	cardinaltest.Set(w, player, combat.DashState{})
+func endDashByHand(w *worldtest.World, player world.Entity) {
+	worldtest.Set(w, player, combat.DashState{})
 
-	if protection, ok := cardinaltest.Get[combat.Invulnerable](w, player); ok &&
+	if protection, ok := worldtest.Get[combat.Invulnerable](w, player); ok &&
 		protection.Source == combat.InvulnerableSourceDash {
-		cardinaltest.Delete[combat.Invulnerable](w, player)
+		worldtest.Delete[combat.Invulnerable](w, player)
 	}
 }
 
 // hitDasher lands a 25-damage hit on the player through damage processing and player health: Rampage's
 // hitPlayer.
-func hitDasher(w *cardinaltest.World, player cardinal.Entity) {
-	cardinaltest.SendSignal(w, combat.ApplyDamageSignal{
+func hitDasher(w *worldtest.World, player world.Entity) {
+	worldtest.SendSignal(w, combat.ApplyDamageSignal{
 		Target:          player,
 		Damage:          25,
 		EntityType:      combat.EntityTypePlayer,

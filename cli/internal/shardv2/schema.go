@@ -12,8 +12,8 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/dynamicpb"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire/wiregen"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
+	"github.com/argus-labs/world-engine/pkg/world/wire/wiregen"
 )
 
 // ErrUnknownType is returned for a wire name the shard's schema does not hold.

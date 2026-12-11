@@ -19,9 +19,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 func TestCriticalForkCreatesOneDeferredStrikeFromTheHitEnemy(t *testing.T) {
@@ -34,12 +34,12 @@ func TestCriticalForkCreatesOneDeferredStrikeFromTheHitEnemy(t *testing.T) {
 	kit := combat.AbilityKit{
 		AbilityID:       "lightning_arc",
 		Crit:            combat.CritConfig{Chance: 1, Multiplier: 2},
-		OnProjectileHit: cardinal.ListOf(combat.HookSpec{Kind: combat.HookApplyDamage, Damage: 18.75}),
-		OnCrit:          cardinal.ListOf(fork),
+		OnProjectileHit: world.ListOf(combat.HookSpec{Kind: combat.HookApplyDamage, Damage: 18.75}),
+		OnCrit:          world.ListOf(fork),
 	}
 
 	// A certain crit: 5 doubles to the 10 Rampage's test passes as the hit's damage.
-	cardinaltest.SendSignal(w, combat.ApplyDamageSignal{
+	worldtest.SendSignal(w, combat.ApplyDamageSignal{
 		Target:     hit,
 		Caster:     caster,
 		Damage:     5,
@@ -50,11 +50,11 @@ func TestCriticalForkCreatesOneDeferredStrikeFromTheHitEnemy(t *testing.T) {
 	})
 	w.Tick()
 
-	applied := cardinaltest.Events[combat.DamageApplied](w)
+	applied := worldtest.Events[combat.DamageApplied](w)
 	require.Len(t, applied, 1)
 	require.True(t, applied[0].IsCrit, "the hit is a critical hit")
 
-	queued := cardinaltest.GetSingleton[combat.DelayedQueue](w).Hooks
+	queued := worldtest.GetSingleton[combat.DelayedQueue](w).Hooks
 	if queued.Len() != 1 {
 		t.Fatalf("got %d hooks and contexts, want one each", queued.Len())
 	}

@@ -18,9 +18,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // physicsQuery is one query the melee system made: its kind and its four numbers.
@@ -42,12 +42,12 @@ func sightQuery(ax, az, bx, bz float64) physicsQuery {
 // was asked. Its answers depend on nothing but what the test set: the test world runs every tick on
 // two shards and compares them, and both ask this one stub.
 type scriptedPhysics struct {
-	found  []cardinal.Entity
+	found  []world.Entity
 	walled map[combat.Vec2]bool // by the line's far end
 	asked  []physicsQuery
 }
 
-func (p *scriptedPhysics) OverlapAABB(minX, minZ, maxX, maxZ float64) []cardinal.Entity {
+func (p *scriptedPhysics) OverlapAABB(minX, minZ, maxX, maxZ float64) []world.Entity {
 	p.asked = append(p.asked, overlapQuery(minX, minZ, maxX, maxZ))
 
 	return slices.Clone(p.found)
@@ -86,18 +86,18 @@ func requireQueries(t *testing.T, p *scriptedPhysics, want ...physicsQuery) {
 }
 
 // newDungeon starts a world whose match is a Combat Dungeon, with scripted physics.
-func newDungeon(t *testing.T) (*cardinaltest.World, *scriptedPhysics) {
+func newDungeon(t *testing.T) (*worldtest.World, *scriptedPhysics) {
 	t.Helper()
 
 	phys := &scriptedPhysics{walled: map[combat.Vec2]bool{}}
 	w := newCombatWorld(t, combat.Config{Physics: phys})
-	cardinaltest.SetSingleton(w, combat.GamePhase{ManualCombat: true})
+	worldtest.SetSingleton(w, combat.GamePhase{ManualCombat: true})
 
 	return w, phys
 }
 
 // spawnMob spawns an enemy with a body of the given radius.
-func spawnMob(w *cardinaltest.World, hp int, radius float64, pos combat.Position) cardinal.Entity {
+func spawnMob(w *worldtest.World, hp int, radius float64, pos combat.Position) world.Entity {
 	return w.Spawn("world",
 		combat.EnemyTag{Type: "mob"},
 		combat.EnemyStats{PierceValue: 1, BodyRadius: radius},
@@ -111,23 +111,23 @@ func spawnMob(w *cardinaltest.World, hp int, radius float64, pos combat.Position
 func swordKit() combat.AbilityKit {
 	return combat.AbilityKit{
 		AbilityID:  "manual_sword",
-		OnMeleeHit: cardinal.ListOf(combat.HookSpec{Kind: combat.HookApplyDamage, Damage: 12}),
+		OnMeleeHit: world.ListOf(combat.HookSpec{Kind: combat.HookApplyDamage, Damage: 12}),
 	}
 }
 
 func spearKit() combat.AbilityKit {
 	return combat.AbilityKit{
 		AbilityID: "manual_spear_jab",
-		OnMeleeHit: cardinal.ListOf(combat.HookSpec{
+		OnMeleeHit: world.ListOf(combat.HookSpec{
 			Kind: combat.HookApplyDamage, Damage: 9, SourceAbilityID: "manual_spear",
 		}),
 	}
 }
 
 // swing sends one contact and runs the melee system alone for a tick.
-func swing(w *cardinaltest.World, c combat.MeleeContactSignal) []combat.HookContext {
-	cardinaltest.SendSignal(w, c)
-	cardinaltest.RunSystem[combat.MeleeContactSystem](w)
+func swing(w *worldtest.World, c combat.MeleeContactSignal) []combat.HookContext {
+	worldtest.SendSignal(w, c)
+	worldtest.RunSystem[combat.MeleeContactSystem](w)
 
 	return ranHooks(w)
 }
@@ -158,7 +158,7 @@ func TestMeleeThrustSweepsTheTipsPath(t *testing.T) {
 	}
 
 	// The swing opened a tick before, with its tip at the player.
-	cardinaltest.Set(w, bob, combat.MeleeHistory{
+	worldtest.Set(w, bob, combat.MeleeHistory{
 		Sequence: 3, Index: 0, HasTip: true, Tip: combat.Vec2{X: originX, Y: originZ},
 	})
 
@@ -177,7 +177,7 @@ func TestMeleeThrustSweepsTheTipsPath(t *testing.T) {
 	// Tick 155: from a quarter to a half, starting at the tip the last contact left.
 	second := jab
 	second.From, second.To = 0.2500000000000001, 0.5000000000000001
-	phys.asked, phys.found = nil, []cardinal.Entity{mob}
+	phys.asked, phys.found = nil, []world.Entity{mob}
 
 	hooks := swing(w, second)
 
@@ -199,7 +199,7 @@ func TestMeleeThrustSweepsTheTipsPath(t *testing.T) {
 	assert.True(t, sameSpec(spearKit().OnMeleeHit.At(0), hit.Spec))
 
 	hist = mustGet[combat.MeleeHistory](t, w, bob)
-	require.Equal(t, []cardinal.Entity{mob}, slices.Collect(hist.Targets.Values()))
+	require.Equal(t, []world.Entity{mob}, slices.Collect(hist.Targets.Values()))
 	require.Equal(t, combat.Vec2{X: -13.6893677237747, Y: 20.636937932788435}, hist.Tip)
 }
 
@@ -224,7 +224,7 @@ func TestMeleeArcHitsInsideItsSectorOnly(t *testing.T) {
 
 	// Physics returns the two in any order, and one of them twice: the system takes them in entity
 	// order, each once.
-	phys.found = []cardinal.Entity{side, near, side}
+	phys.found = []world.Entity{side, near, side}
 
 	hooks := swing(w, combat.MeleeContactSignal{
 		Owner: alice, Sequence: 7, Index: 0, Kit: swordKit(),
@@ -245,7 +245,7 @@ func TestMeleeArcHitsInsideItsSectorOnly(t *testing.T) {
 	assert.Equal(t, combat.TargetPoint{X: float32(nearX), Y: float32(nearZ)}, hooks[0].TargetPos)
 
 	hist := mustGet[combat.MeleeHistory](t, w, alice)
-	assert.Equal(t, []cardinal.Entity{near}, slices.Collect(hist.Targets.Values()))
+	assert.Equal(t, []world.Entity{near}, slices.Collect(hist.Targets.Values()))
 	assert.False(t, hist.HasTip, "an arc leaves no tip (system.go:166)")
 }
 
@@ -280,7 +280,7 @@ func TestMeleeArcReachesToItsEdges(t *testing.T) {
 			w, phys := newDungeon(t)
 			alice := spawnPlayer(w, w.Player("alice"), "Alice", 100)
 			mob := spawnMob(w, 50, tc.radius, tc.pos)
-			phys.found = []cardinal.Entity{mob}
+			phys.found = []world.Entity{mob}
 
 			hooks := swing(w, combat.MeleeContactSignal{
 				Owner: alice, Sequence: 1, Kit: swordKit(), Direction: combat.Vec2{X: 1},
@@ -323,7 +323,7 @@ func TestMeleeThrustReachesAlongItsPath(t *testing.T) {
 			w, phys := newDungeon(t)
 			bob := spawnPlayer(w, w.Player("bob"), "Bob", 100)
 			mob := spawnMob(w, 50, 0.5, tc.pos)
-			phys.found = []cardinal.Entity{mob}
+			phys.found = []world.Entity{mob}
 
 			hooks := swing(w, combat.MeleeContactSignal{
 				Owner: bob, Sequence: 1, Kit: spearKit(), Direction: combat.Vec2{X: 1},
@@ -356,7 +356,7 @@ func TestMeleeThrustSweepsOnFromItsLastTip(t *testing.T) {
 	w, phys := newDungeon(t)
 	bob := spawnPlayer(w, w.Player("bob"), "Bob", 100)
 	mob := spawnMob(w, 50, 0.1, combat.Position{X: 3, Y: 0.75})
-	phys.found = []cardinal.Entity{mob}
+	phys.found = []world.Entity{mob}
 
 	jab := combat.MeleeContactSignal{
 		Owner: bob, Sequence: 1, Kit: spearKit(), Direction: combat.Vec2{X: 1},
@@ -397,7 +397,7 @@ func TestMeleeSwingHitsATargetOnce(t *testing.T) {
 		Pattern: combat.MeleePatternThrust, Reach: 4, Radius: 0.25, From: 0.25, To: 0.5,
 	}
 
-	phys.found = []cardinal.Entity{mob}
+	phys.found = []world.Entity{mob}
 
 	require.Len(t, swing(w, jab), 1)
 
@@ -423,7 +423,7 @@ func TestMeleeSwingHitsATargetOnce(t *testing.T) {
 
 	hist = mustGet[combat.MeleeHistory](t, w, bob)
 	require.Equal(t, uint32(2), hist.Sequence)
-	require.Equal(t, []cardinal.Entity{mob}, slices.Collect(hist.Targets.Values()))
+	require.Equal(t, []world.Entity{mob}, slices.Collect(hist.Targets.Values()))
 	require.Equal(t, combat.Vec2{X: 2}, hist.Tip)
 }
 
@@ -435,14 +435,14 @@ func TestMeleeLeavesOutWhatItCannotHit(t *testing.T) {
 	w, phys := newDungeon(t)
 	alice := spawnPlayer(w, w.Player("alice"), "Alice", 100)
 	friend := spawnPlayer(w, w.Player("carol"), "Carol", 100)
-	cardinaltest.Set(w, friend, combat.Position{X: 1})
+	worldtest.Set(w, friend, combat.Position{X: 1})
 
 	dead := spawnMob(w, 0, 0.5, combat.Position{X: 1.5})
 	hidden := spawnMob(w, 50, 0.5, combat.Position{X: 2})
 	open := spawnMob(w, 50, 0.5, combat.Position{X: 2.5})
 
 	phys.walled[combat.Vec2{X: 2}] = true
-	phys.found = []cardinal.Entity{friend, dead, hidden, open}
+	phys.found = []world.Entity{friend, dead, hidden, open}
 
 	hooks := swing(w, combat.MeleeContactSignal{
 		Owner: alice, Sequence: 1, Kit: swordKit(), Direction: combat.Vec2{X: 1},
@@ -455,7 +455,7 @@ func TestMeleeLeavesOutWhatItCannotHit(t *testing.T) {
 	require.Equal(t, open, hooks[0].Target)
 
 	hist := mustGet[combat.MeleeHistory](t, w, alice)
-	require.Equal(t, []cardinal.Entity{open}, slices.Collect(hist.Targets.Values()),
+	require.Equal(t, []world.Entity{open}, slices.Collect(hist.Targets.Values()),
 		"a target behind a wall is not in the history: a later contact may reach it")
 }
 
@@ -466,7 +466,7 @@ func TestMeleeLeavesOutWhatItCannotHit(t *testing.T) {
 func TestMeleeContactsThatResolveNothing(t *testing.T) {
 	t.Parallel()
 
-	contact := func(owner cardinal.Entity) combat.MeleeContactSignal {
+	contact := func(owner world.Entity) combat.MeleeContactSignal {
 		return combat.MeleeContactSignal{
 			Owner: owner, Sequence: 4, Kit: swordKit(), Direction: combat.Vec2{X: 1},
 			Pattern: combat.MeleePatternArc, Reach: 5, ArcDegrees: 90,
@@ -478,13 +478,13 @@ func TestMeleeContactsThatResolveNothing(t *testing.T) {
 		t.Parallel()
 
 		w, phys := newDungeon(t)
-		cardinaltest.SetSingleton(w, combat.GamePhase{})
+		worldtest.SetSingleton(w, combat.GamePhase{})
 
 		alice := spawnPlayer(w, w.Player("alice"), "Alice", 100)
 		mob := spawnMob(w, 50, 0.5, combat.Position{X: 2})
-		phys.found = []cardinal.Entity{mob}
+		phys.found = []world.Entity{mob}
 
-		cardinaltest.Set(w, alice, before)
+		worldtest.Set(w, alice, before)
 
 		require.Empty(t, swing(w, contact(alice)))
 		requireQueries(t, phys)
@@ -497,11 +497,11 @@ func TestMeleeContactsThatResolveNothing(t *testing.T) {
 		w, phys := newDungeon(t)
 		owner := spawnMob(w, 50, 0.5, combat.Position{})
 		mob := spawnMob(w, 50, 0.5, combat.Position{X: 2})
-		phys.found = []cardinal.Entity{mob}
+		phys.found = []world.Entity{mob}
 
 		require.Empty(t, swing(w, contact(owner)))
 		requireQueries(t, phys)
-		require.False(t, cardinaltest.Has[combat.MeleeHistory](w, owner))
+		require.False(t, worldtest.Has[combat.MeleeHistory](w, owner))
 	})
 
 	t.Run("a swing bound to no ability", func(t *testing.T) {
@@ -510,9 +510,9 @@ func TestMeleeContactsThatResolveNothing(t *testing.T) {
 		w, phys := newDungeon(t)
 		alice := spawnPlayer(w, w.Player("alice"), "Alice", 100)
 		mob := spawnMob(w, 50, 0.5, combat.Position{X: 2})
-		phys.found = []cardinal.Entity{mob}
+		phys.found = []world.Entity{mob}
 
-		cardinaltest.Set(w, alice, before)
+		worldtest.Set(w, alice, before)
 
 		unbound := contact(alice)
 		unbound.Kit = combat.AbilityKit{}
@@ -531,7 +531,7 @@ func TestMeleeContactsThatResolveNothing(t *testing.T) {
 		w, phys := newDungeon(t)
 		alice := spawnPlayer(w, w.Player("alice"), "Alice", 100)
 		mob := spawnMob(w, 50, 0.5, combat.Position{X: 2})
-		phys.found = []cardinal.Entity{mob}
+		phys.found = []world.Entity{mob}
 
 		shapeless := contact(alice)
 		shapeless.Pattern = ""
@@ -550,12 +550,12 @@ func TestMeleeHitTakesTheArcWildcard(t *testing.T) {
 
 	w, phys := newDungeon(t)
 	alice := spawnPlayer(w, w.Player("alice"), "Alice", 100)
-	cardinaltest.Set(w, alice, combat.PlayerWildcards{ArcDamageMultiplier: 1.5, ProjectileDamageMultiplier: 3})
+	worldtest.Set(w, alice, combat.PlayerWildcards{ArcDamageMultiplier: 1.5, ProjectileDamageMultiplier: 3})
 
 	mob := spawnMob(w, 100, 0.5, combat.Position{X: 2})
-	phys.found = []cardinal.Entity{mob}
+	phys.found = []world.Entity{mob}
 
-	cardinaltest.SendSignal(w, combat.MeleeContactSignal{
+	worldtest.SendSignal(w, combat.MeleeContactSignal{
 		Owner: alice, Sequence: 1, Kit: swordKit(), Direction: combat.Vec2{X: 1},
 		Pattern: combat.MeleePatternArc, Reach: 5, ArcDegrees: 90, SourceKind: combat.SourceKindArc,
 	})
@@ -565,9 +565,9 @@ func TestMeleeHitTakesTheArcWildcard(t *testing.T) {
 
 	// The same swing as a direct hit, the kind of a spear's jab: no wildcard is scoped to it.
 	jabbed := spawnMob(w, 100, 0.5, combat.Position{X: 2})
-	phys.found = []cardinal.Entity{jabbed}
+	phys.found = []world.Entity{jabbed}
 
-	cardinaltest.SendSignal(w, combat.MeleeContactSignal{
+	worldtest.SendSignal(w, combat.MeleeContactSignal{
 		Owner: alice, Sequence: 2, Kit: swordKit(), Direction: combat.Vec2{X: 1},
 		Pattern: combat.MeleePatternArc, Reach: 5, ArcDegrees: 90, SourceKind: combat.SourceKindDirect,
 	})

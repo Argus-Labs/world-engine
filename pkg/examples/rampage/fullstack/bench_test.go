@@ -23,11 +23,11 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/host"
-	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/arena"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/shard/game"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/host"
+	"github.com/argus-labs/world-engine/pkg/world/transport"
 )
 
 // -------------------------------------------------------------------------------------------------
@@ -69,7 +69,7 @@ func clientsMain(url string) {
 	mods, err := game.Modules(arena.TierS())
 	require.NoError(tb, err)
 
-	_, catalog, err := game.Bind(cardinal.ShardOptions{}, mods)
+	_, catalog, err := game.Bind(world.ShardOptions{}, mods)
 	require.NoError(tb, err)
 
 	// The parent holds the other end of stdin for as long as it wants clients.
@@ -236,7 +236,7 @@ func (h tapBytes) Record(ctx context.Context, size int64, opts ...metric.RecordO
 // for a tick and can say what load the measured ticks carried.
 type probe struct {
 	mu      sync.Mutex
-	shard   *cardinal.Shard
+	shard   *world.Shard
 	ran     int
 	waiting int
 	reached chan struct{}
@@ -246,7 +246,7 @@ type probe struct {
 
 var _ host.Link = (*probe)(nil)
 
-func (p *probe) Recovered(shard *cardinal.Shard, _ uint64, _ cardinal.TickNum) error {
+func (p *probe) Recovered(shard *world.Shard, _ uint64, _ world.TickNum) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -255,9 +255,9 @@ func (p *probe) Recovered(shard *cardinal.Shard, _ uint64, _ cardinal.TickNum) e
 	return nil
 }
 
-func (p *probe) Admit(dst []cardinal.Input) []cardinal.Input { return dst }
+func (p *probe) Admit(dst []world.Input) []world.Input { return dst }
 
-func (p *probe) Committed(res *cardinal.TickResult, _ []cardinal.Reply) {
+func (p *probe) Committed(res *world.TickResult, _ []world.Reply) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -275,7 +275,7 @@ func (p *probe) Committed(res *cardinal.TickResult, _ []cardinal.Reply) {
 	}
 }
 
-func (p *probe) Durable(cardinal.TickNum) {}
+func (p *probe) Durable(world.TickNum) {}
 
 func (p *probe) Close(context.Context) error { return nil }
 

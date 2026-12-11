@@ -5,7 +5,7 @@ using System.Collections.Generic;
 namespace WorldEngine.Cardinal
 {
     /// <summary>
-    /// A read-only list, as the shard's <c>cardinal.List[T]</c> and its fixed-length arrays. The
+    /// A read-only list, as the shard's <c>world.List[T]</c> and its fixed-length arrays. The
     /// default value is the empty list.
     /// </summary>
     public readonly struct CardinalList<T> : IReadOnlyList<T>

@@ -17,7 +17,7 @@ import (
 	"github.com/expr-lang/expr/parser"
 	"github.com/rotisserie/eris"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
 
 	"github.com/argus-labs/world-engine/cli/internal/debug"
@@ -25,7 +25,7 @@ import (
 )
 
 // -------------------------------------------------------------------------------------------------
-// Shards built on the new runtime (pkg/cardinal)
+// Shards built on the new runtime (pkg/world)
 //
 // Each shard tool has two paths: the first Cardinal's, which the rest of this package is, and
 // the one in this file for a shard on the new runtime. A call takes this one when the shard,

@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/clients/golden"
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
 	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
 )
 
@@ -165,7 +165,7 @@ const (
 	benchParts = 3
 )
 
-func benchEntity(i int) cardinal.Entity {
+func benchEntity(i int) world.Entity {
 	return ent(uint32(i)+1, uint32(i%3)+1)
 }
 

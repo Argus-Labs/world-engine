@@ -5,7 +5,7 @@ using System.Collections.Generic;
 namespace WorldEngine.Cardinal
 {
     /// <summary>
-    /// A read-only lookup table, as the shard's <c>cardinal.Map[K, V]</c>. Entries are held in
+    /// A read-only lookup table, as the shard's <c>world.Map[K, V]</c>. Entries are held in
     /// ascending key order, which is the order the shard writes and iterates them in. The default
     /// value is the empty map.
     /// </summary>

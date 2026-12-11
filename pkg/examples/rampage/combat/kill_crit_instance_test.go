@@ -24,9 +24,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // spawnAoEHookKind is Rampage's spawnAoE hook, which the port has no handler for. The blasts of Pyre
@@ -73,11 +73,11 @@ func flashpointKit(t *testing.T, fixture string) combat.AbilityKit {
 		AbilityID: "flame_spitter",
 		// The shipped flame_spitter's CriticalChance and CriticalDamageMultiplier.
 		Crit: combat.CritConfig{Chance: 0.1, Multiplier: 1.5},
-		OnProjectileHit: cardinal.ListOf(
+		OnProjectileHit: world.ListOf(
 			shippedSpec(t, "instance:"+fixture+"/OnProjectileHit/0"),
 			shippedSpec(t, "instance:"+fixture+"/OnProjectileHit/1", "damagePerTick"),
 		),
-		OnCrit: cardinal.ListOf(shippedBlast(t, "instance:"+fixture+"/OnCrit/0")),
+		OnCrit: world.ListOf(shippedBlast(t, "instance:"+fixture+"/OnCrit/0")),
 	}
 }
 
@@ -89,7 +89,7 @@ func pyreAndFlashpointKit(t *testing.T) combat.AbilityKit {
 	const fixture = "flame_spitter_pyre_flashpoint"
 
 	kit := flashpointKit(t, fixture)
-	kit.OnKill = cardinal.ListOf(shippedBlast(t, "instance:"+fixture+"/OnKill/0"))
+	kit.OnKill = world.ListOf(shippedBlast(t, "instance:"+fixture+"/OnKill/0"))
 
 	return kit
 }
@@ -100,7 +100,7 @@ func pyreAndFlashpointHit(
 	t *testing.T,
 	kit combat.AbilityKit,
 	kind combat.HookKind,
-	caster, target cardinal.Entity,
+	caster, target world.Entity,
 ) combat.HookContext {
 	t.Helper()
 
@@ -121,7 +121,7 @@ func pyreAndFlashpointHit(
 }
 
 // queuedPostDamageHooks returns the hooks a kill or crit queued for the next tick.
-func queuedPostDamageHooks(w *cardinaltest.World) []combat.HookContext {
+func queuedPostDamageHooks(w *worldtest.World) []combat.HookContext {
 	hooks := queuedHooks(w)
 
 	contexts := make([]combat.HookContext, 0, hooks.Len())
@@ -185,7 +185,7 @@ func TestHitKillQueuesNoPyreBlast(t *testing.T) {
 	require.Len(t, burns, 1)
 
 	// A hit with the kill trigger the burn carries, which is not a tick of the burn.
-	cardinaltest.SendSignal(w, combat.ApplyDamageSignal{
+	worldtest.SendSignal(w, combat.ApplyDamageSignal{
 		Caster: caster,
 		Target: target,
 		Damage: 10,
@@ -210,7 +210,7 @@ func TestCritBlastKeepsTheUpgradedInstance(t *testing.T) {
 	sendHook(w, pyreAndFlashpointHit(t, kit, combat.HookApplyDamage, caster, target))
 	w.Tick()
 
-	damage := cardinaltest.Signals[combat.ApplyDamageSignal](w)
+	damage := worldtest.Signals[combat.ApplyDamageSignal](w)
 	require.Len(t, damage, 1)
 	require.True(t, damage[0].HasKit)
 	require.Equal(t, kit, damage[0].Kit)
@@ -235,7 +235,7 @@ func TestBlastCritDoesNotBurstAgain(t *testing.T) {
 	caster := spawnPlayer(w, w.Player("caster"), "Caster", 100)
 	target := spawnEnemy(w, "mob", 1000, combat.Position{})
 
-	cardinaltest.SendSignal(w, combat.ApplyDamageSignal{
+	worldtest.SendSignal(w, combat.ApplyDamageSignal{
 		Caster:     caster,
 		Target:     target,
 		Damage:     10,
@@ -246,7 +246,7 @@ func TestBlastCritDoesNotBurstAgain(t *testing.T) {
 	})
 	w.Tick()
 
-	applied := cardinaltest.Events[combat.DamageApplied](w)
+	applied := worldtest.Events[combat.DamageApplied](w)
 	require.Len(t, applied, 1)
 	require.True(t, applied[0].IsCrit, "the blast's hit must crit for this to prove anything")
 	require.Empty(t, queuedPostDamageHooks(w))

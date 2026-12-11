@@ -3,9 +3,9 @@ package arena
 import (
 	"math"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/detmath"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/detmath"
 )
 
 // Spawner keeps the arena full: while fewer than Mobs mobs are alive it spawns some on the rim,
@@ -16,20 +16,20 @@ type Spawner struct {
 	PerTick    int
 	HalfExtent float64
 
-	Director  cardinal.WriteSingleton[Director]
-	Wave      cardinal.WriteSingleton[Wave]
-	Entities  cardinal.Entities
-	Minds     cardinal.Write[Mob]
-	Headings  cardinal.Write[Heading]
-	Enemies   cardinal.Write[combat.EnemyTag]
-	Stats     cardinal.Write[combat.EnemyStats]
-	Bosses    cardinal.Write[combat.BossMetadata]
-	Health    cardinal.Write[combat.Health]
-	Positions cardinal.Write[combat.Position]
+	Director  world.WriteSingleton[Director]
+	Wave      world.WriteSingleton[Wave]
+	Entities  world.Entities
+	Minds     world.Write[Mob]
+	Headings  world.Write[Heading]
+	Enemies   world.Write[combat.EnemyTag]
+	Stats     world.Write[combat.EnemyStats]
+	Bosses    world.Write[combat.BossMetadata]
+	Health    world.Write[combat.Health]
+	Positions world.Write[combat.Position]
 }
 
 // Run implements the system.
-func (s Spawner) Run(t cardinal.Tick) {
+func (s Spawner) Run(t world.Tick) {
 	wave := s.Wave.Get()
 
 	alive := s.Minds.Len()
@@ -48,7 +48,7 @@ func (s Spawner) Run(t cardinal.Tick) {
 
 	if spawns > 0 {
 		director := s.Director.Mut()
-		rng := cardinal.RNG{Hi: director.Hi, Lo: director.Lo}
+		rng := world.RNG{Hi: director.Hi, Lo: director.Lo}
 
 		for range spawns {
 			kind := kindFodder()
@@ -81,7 +81,7 @@ func (s Spawner) Run(t cardinal.Tick) {
 }
 
 // spawn makes one mob of a kind at a place. A mob has no owner.
-func (s Spawner) spawn(kind mobKind, at combat.Position) cardinal.Entity {
+func (s Spawner) spawn(kind mobKind, at combat.Position) world.Entity {
 	e := s.Entities.Spawn("")
 
 	s.Enemies.Set(e, combat.EnemyTag{Type: kind.name, IsElite: kind.elite})
@@ -96,7 +96,7 @@ func (s Spawner) spawn(kind mobKind, at combat.Position) cardinal.Entity {
 
 // heroAt is a hero a mob can walk at, and where it stands.
 type heroAt struct {
-	entity cardinal.Entity
+	entity world.Entity
 	x, y   float64
 }
 
@@ -105,20 +105,20 @@ type heroAt struct {
 type Steer struct {
 	HalfExtent float64
 
-	Heroes    cardinal.Read[Hero]
-	Intents   cardinal.Read[Intent]
-	Downed    cardinal.Read[combat.DownedState]
-	Minds     cardinal.Write[Mob]
-	Headings  cardinal.Write[Heading]
-	Positions cardinal.Write[combat.Position]
-	Velocity  cardinal.Write[combat.Velocity]
-	Stunned   cardinal.Read[combat.Stunned]
-	BuffLists cardinal.Read[combat.BuffList]
-	Stacks    cardinal.Read[combat.StackState]
+	Heroes    world.Read[Hero]
+	Intents   world.Read[Intent]
+	Downed    world.Read[combat.DownedState]
+	Minds     world.Write[Mob]
+	Headings  world.Write[Heading]
+	Positions world.Write[combat.Position]
+	Velocity  world.Write[combat.Velocity]
+	Stunned   world.Read[combat.Stunned]
+	BuffLists world.Read[combat.BuffList]
+	Stacks    world.Read[combat.StackState]
 }
 
 // Run implements the system.
-func (s Steer) Run(t cardinal.Tick) {
+func (s Steer) Run(t world.Tick) {
 	// The heroes a mob can walk at: the ones on their feet whose players are here. The array is
 	// on the stack; a run seats at most MaxSeats.
 	var (
@@ -143,7 +143,7 @@ func (s Steer) Run(t cardinal.Tick) {
 
 // walk moves one hero a step along its intent and reports where it stands, and whether a mob can
 // walk at it.
-func (s Steer) walk(hero cardinal.Entity) (heroAt, bool) {
+func (s Steer) walk(hero world.Entity) (heroAt, bool) {
 	pos := s.Positions.Mut(hero)
 	if pos == nil {
 		return heroAt{}, false
@@ -183,7 +183,7 @@ func (s Steer) walk(hero cardinal.Entity) (heroAt, bool) {
 
 // chase moves one mob a step toward its hero. Now and then, and whenever its hero is gone, it
 // picks the nearest one again; the mobs take turns at that, by entity index.
-func (s Steer) chase(tick cardinal.TickNum, e cardinal.Entity, mind Mob, heroes []heroAt) {
+func (s Steer) chase(tick world.TickNum, e world.Entity, mind Mob, heroes []heroAt) {
 	if s.Stunned.Has(e) {
 		return
 	}
@@ -266,15 +266,15 @@ func clamp(v, limit float64) float64 {
 type BroadPhase struct {
 	Field *Field
 
-	Heroes    cardinal.Read[Hero]
-	Positions cardinal.Read[combat.Position]
-	Enemies   cardinal.Read[combat.EnemyTag]
-	Stats     cardinal.Read[combat.EnemyStats]
-	Contacts  cardinal.WriteSingleton[combat.ActiveContacts]
+	Heroes    world.Read[Hero]
+	Positions world.Read[combat.Position]
+	Enemies   world.Read[combat.EnemyTag]
+	Stats     world.Read[combat.EnemyStats]
+	Contacts  world.WriteSingleton[combat.ActiveContacts]
 }
 
 // Run implements the system.
-func (s BroadPhase) Run(cardinal.Tick) {
+func (s BroadPhase) Run(world.Tick) {
 	f := s.Field
 	f.reset()
 
@@ -314,6 +314,6 @@ func (s BroadPhase) Run(cardinal.Tick) {
 	}
 
 	if !same {
-		s.Contacts.Set(combat.ActiveContacts{Pairs: cardinal.ListOf(pairs...)})
+		s.Contacts.Set(combat.ActiveContacts{Pairs: world.ListOf(pairs...)})
 	}
 }

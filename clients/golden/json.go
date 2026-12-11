@@ -5,8 +5,8 @@ import (
 	"reflect"
 	"strconv"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
 // jsonWriter writes canonical JSON. It keeps track of nothing: the caller writes the commas.
@@ -81,7 +81,7 @@ func (w *jsonWriter) message(t *wire.Type, v reflect.Value) {
 	w.raw("}")
 }
 
-// isCollection reports whether a Go type is a cardinal.List or cardinal.Map, which are structs
+// isCollection reports whether a Go type is a world.List or world.Map, which are structs
 // in Go and collections on the wire.
 func isCollection(t reflect.Type) bool {
 	return t.PkgPath() == wire.ImmutablePkgPath()
@@ -129,7 +129,7 @@ func bytesOf(v reflect.Value) []byte {
 		return out
 	}
 
-	list, _ := reflect.TypeAssert[cardinal.List[byte]](v)
+	list, _ := reflect.TypeAssert[world.List[byte]](v)
 
 	out := make([]byte, 0, list.Len())
 	for c := range list.Values() {

@@ -15,11 +15,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/host"
-	"github.com/argus-labs/world-engine/pkg/cardinal/isc"
-	"github.com/argus-labs/world-engine/pkg/cardinal/journal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/host"
+	"github.com/argus-labs/world-engine/pkg/world/isc"
+	"github.com/argus-labs/world-engine/pkg/world/journal"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
 
 	"github.com/argus-labs/world-engine/cli/commands/gen/testdata/linked"
@@ -76,7 +76,7 @@ const tinyGame = `// Package tiny is a game a test of package gen writes and rem
 package tiny
 
 import (
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/world"
 //import
 )
 
@@ -86,10 +86,10 @@ type Score struct {
 }
 
 // Modules returns the shard's manifest.
-func Modules() []cardinal.ModuleDef {
-	return []cardinal.ModuleDef{
+func Modules() []world.ModuleDef {
+	return []world.ModuleDef{
 //module
-		cardinal.Module("tiny", cardinal.Singleton[Score](cardinal.Public)),
+		world.Module("tiny", world.Singleton[Score](world.Public)),
 	}
 }
 `
@@ -101,7 +101,7 @@ func TestCheckFailsWhenTheManifestGainsAFrameworkModule(t *testing.T) {
 	t.Parallel()
 
 	const (
-		iscImport = "\t\"github.com/argus-labs/world-engine/pkg/cardinal/isc\"\n"
+		iscImport = "\t\"github.com/argus-labs/world-engine/pkg/world/isc\"\n"
 		iscModule = "\t\tisc.Module(),\n"
 	)
 
@@ -128,7 +128,7 @@ func TestCheckFailsWhenTheManifestGainsAFrameworkModule(t *testing.T) {
 			name:    "transport.Module joins a game with no framework module",
 			without: tinyGame,
 			with: strings.NewReplacer(
-				"//import\n", "\t\"github.com/argus-labs/world-engine/pkg/cardinal/transport\"\n",
+				"//import\n", "\t\"github.com/argus-labs/world-engine/pkg/world/transport\"\n",
 				"//module\n", "\t\ttransport.Module(),\n",
 			).Replace(tinyGame),
 			had: []string{"singleton tiny.Score = "},
@@ -142,7 +142,7 @@ func TestCheckFailsWhenTheManifestGainsAFrameworkModule(t *testing.T) {
 			name:    "host.DebugModule joins a game with no framework module",
 			without: tinyGame,
 			with: strings.NewReplacer(
-				"//import\n", "\t\"github.com/argus-labs/world-engine/pkg/cardinal/host\"\n",
+				"//import\n", "\t\"github.com/argus-labs/world-engine/pkg/world/host\"\n",
 				"//module\n", "\t\thost.DebugModule(),\n",
 			).Replace(tinyGame),
 			had:    []string{"singleton tiny.Score = "},
@@ -225,24 +225,24 @@ type neighbour struct {
 	arrived  uint64
 }
 
-func (n *neighbour) Recovered(*cardinal.Shard, uint64, cardinal.TickNum) error { return nil }
+func (n *neighbour) Recovered(*world.Shard, uint64, world.TickNum) error { return nil }
 
-func (n *neighbour) Admit(dst []cardinal.Input) []cardinal.Input {
+func (n *neighbour) Admit(dst []world.Input) []world.Input {
 	if n.arrived == n.messages {
 		return dst
 	}
 
 	n.arrived++
 
-	return append(dst, cardinal.Input{
-		Sender: cardinal.HostIdentity,
+	return append(dst, world.Input{
+		Sender: world.HostIdentity,
 		Body:   &isc.Arrived{Sender: "world.lobby", History: 7, Tick: n.arrived, Seq: 1},
 	})
 }
 
-func (n *neighbour) Committed(*cardinal.TickResult, []cardinal.Reply) {}
-func (n *neighbour) Durable(cardinal.TickNum)                         {}
-func (n *neighbour) Close(context.Context) error                      { return nil }
+func (n *neighbour) Committed(*world.TickResult, []world.Reply) {}
+func (n *neighbour) Durable(world.TickNum)                      {}
+func (n *neighbour) Close(context.Context) error                { return nil }
 
 // linkedState is what the linked game holds, as the debug service shows it.
 type linkedState struct {

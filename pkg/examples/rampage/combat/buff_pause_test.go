@@ -11,8 +11,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // A global pause (boss intro, level-up, disconnect hold) freezes combat, so it must not spend a timed
@@ -45,7 +45,7 @@ func TestTimedBuffKeepsRemainingDurationAcrossGlobalPause(t *testing.T) {
 			w.Tick()
 			require.Len(t, buffsOn(w, target), 1, "Ice Blast slows the target")
 
-			cardinaltest.SetSingleton(w, combat.GamePhase{Paused: true})
+			worldtest.SetSingleton(w, combat.GamePhase{Paused: true})
 
 			for i := range tc.pausedSeconds * second {
 				if tc.restoreAfter > 0 && i == tc.restoreAfter*second {
@@ -56,12 +56,12 @@ func TestTimedBuffKeepsRemainingDurationAcrossGlobalPause(t *testing.T) {
 				require.Len(t, buffsOn(w, target), 1, "the slow holds while combat is frozen")
 			}
 
-			cardinaltest.SetSingleton(w, combat.GamePhase{Paused: false})
+			worldtest.SetSingleton(w, combat.GamePhase{Paused: false})
 
 			for range second {
 				w.Tick()
 				require.Len(t, buffsOn(w, target), 1, "0.5s of the slow is left after the first running second")
-				require.Empty(t, cardinaltest.Events[combat.StatusEffectRemoved](w))
+				require.Empty(t, worldtest.Events[combat.StatusEffectRemoved](w))
 			}
 
 			// The slow landed one tick before the first running second, so it has 30 - 1 - 20 = 9
@@ -71,7 +71,7 @@ func TestTimedBuffKeepsRemainingDurationAcrossGlobalPause(t *testing.T) {
 			for i := range second {
 				w.Tick()
 
-				removed += len(cardinaltest.Events[combat.StatusEffectRemoved](w))
+				removed += len(worldtest.Events[combat.StatusEffectRemoved](w))
 
 				if i < 9 {
 					require.Len(t, buffsOn(w, target), 1, "the slow has %d ticks left", 9-i)

@@ -15,9 +15,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // TestOverlappingSlowZonesKeepTheSlow runs two wyvern_slow_zones zones with the shipped hooks through
@@ -56,7 +56,7 @@ func TestOverlappingSlowZonesKeepTheSlow(t *testing.T) {
 
 			// Two wyvern slow zones side by side, of one ability and owned by nobody.
 			driver := &slowZoneDriver{w: w, player: player, enter: enter, exit: exit, inside: tt.inside}
-			driver.zones = []cardinal.Entity{
+			driver.zones = []world.Entity{
 				w.Spawn("world", combat.AoEZone{AbilityID: wyvernSlowZones}),
 				w.Spawn("world", combat.AoEZone{AbilityID: wyvernSlowZones}),
 			}
@@ -64,10 +64,10 @@ func TestOverlappingSlowZonesKeepTheSlow(t *testing.T) {
 			for tick, want := range tt.want {
 				driver.run(t, tick)
 				w.Tick()
-				require.True(t, cardinaltest.Has[combat.PlayerTag](w, player))
+				require.True(t, worldtest.Has[combat.PlayerTag](w, player))
 
 				// An entity with no buff left has no BuffList row: every sum is zero.
-				sums, _ := cardinaltest.Get[combat.BuffList](w, player)
+				sums, _ := worldtest.Get[combat.BuffList](w, player)
 				require.InDelta(t, want, sums.MovementSpeedModifierSum, 1e-6,
 					"movement-speed modifier after tick %d (zones holding the player: %v)", tick, tt.inside[tick])
 			}
@@ -78,9 +78,9 @@ func TestOverlappingSlowZonesKeepTheSlow(t *testing.T) {
 // slowZoneDriver stands in for the collision pass over every zone, with the player inside exactly
 // the zones its script lists for the current tick.
 type slowZoneDriver struct {
-	w           *cardinaltest.World
-	player      cardinal.Entity
-	zones       []cardinal.Entity
+	w           *worldtest.World
+	player      world.Entity
+	zones       []world.Entity
 	enter, exit combat.HookSpec
 	inside      [][]int
 }
@@ -95,7 +95,7 @@ func (s *slowZoneDriver) run(t *testing.T, tick int) {
 		return
 	}
 
-	holds := make(map[cardinal.Entity]bool, len(s.inside[tick]))
+	holds := make(map[world.Entity]bool, len(s.inside[tick]))
 	for _, zone := range s.inside[tick] {
 		holds[s.zones[zone]] = true
 	}
@@ -106,14 +106,14 @@ func (s *slowZoneDriver) run(t *testing.T, tick int) {
 		switch wasInside := zone.Contains(s.player); {
 		case holds[id] && !wasInside:
 			s.fire(id, zone, combat.TriggerOnEnter, combat.EntityTypePlayer, s.enter)
-			zone.Members = cardinal.ListOf(s.player)
+			zone.Members = world.ListOf(s.player)
 		case !holds[id] && wasInside:
 			// An exit names no entity type.
 			s.fire(id, zone, combat.TriggerOnExit, "", s.exit)
-			zone.Members = cardinal.ListOf[cardinal.Entity]()
+			zone.Members = world.ListOf[world.Entity]()
 		}
 
-		cardinaltest.Set(s.w, id, zone)
+		worldtest.Set(s.w, id, zone)
 	}
 }
 
@@ -121,13 +121,13 @@ func (s *slowZoneDriver) run(t *testing.T, tick int) {
 // run with: the zone's owner as caster (it has none), the zone as the aura the player crossed, and
 // no distance falloff.
 func (s *slowZoneDriver) fire(
-	id cardinal.Entity,
+	id world.Entity,
 	zone combat.AoEZone,
 	trigger combat.TriggerType,
 	entityType string,
 	hook combat.HookSpec,
 ) {
-	where, _ := cardinaltest.Get[combat.Position](s.w, s.player)
+	where, _ := worldtest.Get[combat.Position](s.w, s.player)
 
 	sendHook(s.w, combat.HookContext{
 		Target:     s.player,

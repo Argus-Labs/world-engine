@@ -10,8 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // TestSelfHasteRefreshRemovalBroadcastsSpeedBoostStatusKind: an existing positive movement_speed
@@ -54,7 +54,7 @@ func TestSelfHasteRefreshRemovalBroadcastsSpeedBoostStatusKind(t *testing.T) {
 	})
 	w.Tick()
 
-	removed := cardinaltest.Events[combat.StatusEffectRemoved](w)
+	removed := worldtest.Events[combat.StatusEffectRemoved](w)
 	require.Len(t, removed, 1, "exactly one refresh-removal broadcast")
 	require.Equal(t, "self_haste_v1", removed[0].EffectID,
 		"the OLD tag (v1) is broadcast on refresh-removal, not v2")

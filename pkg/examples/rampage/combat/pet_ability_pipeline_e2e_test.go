@@ -19,9 +19,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // TestPetAbilityPipelineAcquiresAndAdvancesToReadyToCast is the guard for the pet ability lifecycle,
@@ -103,8 +103,8 @@ func TestPetAbilityPipelineAcquiresAndAdvancesToReadyToCast(t *testing.T) {
 
 // petE2EState is what the test saw of the pet's ability across the ticks.
 type petE2EState struct {
-	petID             cardinal.Entity
-	enemyID           cardinal.Entity
+	petID             world.Entity
+	enemyID           world.Entity
 	maxInstanceCount  int
 	lastInstanceCount int
 	ownerLookupFailed bool
@@ -121,11 +121,11 @@ func (s *petE2EState) notePhase(p combat.AbilityPhase) {
 
 // observe records, after a tick: the number of ability instances, the phase of the pet's, and
 // whether the pet still is an ability owner.
-func (s *petE2EState) observe(t *testing.T, w *cardinaltest.World, instance cardinal.Entity) {
+func (s *petE2EState) observe(t *testing.T, w *worldtest.World, instance world.Entity) {
 	t.Helper()
 
 	count := abilityInstanceCount(t, w)
-	if runtime, ok := cardinaltest.Get[combat.AbilityRuntime](w, instance); ok {
+	if runtime, ok := worldtest.Get[combat.AbilityRuntime](w, instance); ok {
 		s.notePhase(runtime.Phase)
 	}
 
@@ -135,7 +135,7 @@ func (s *petE2EState) observe(t *testing.T, w *cardinaltest.World, instance card
 
 	s.lastInstanceCount = count
 
-	if !cardinaltest.Has[combat.Health](w, s.petID) {
+	if !worldtest.Has[combat.Health](w, s.petID) {
 		s.ownerLookupFailed = true
 	}
 }

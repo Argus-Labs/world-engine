@@ -6,9 +6,9 @@ import (
 	_ "embed"
 
 	"github.com/argus-labs/world-engine/clients/golden/shapes/depot"
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/fixed"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/fixed"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
 //go:embed cardinal.lock
@@ -509,7 +509,7 @@ func wireDecodeEcho(r *wire.Reader, v *Echo) {
 			wireDecodeEverything(&sub, &v.All)
 			r.Fail(sub.Err())
 		case 2:
-			v.From = wire.ReadFixed64[cardinal.Entity](r)
+			v.From = wire.ReadFixed64[world.Entity](r)
 		default:
 			r.Skip()
 		}
@@ -526,9 +526,9 @@ func wireDecodeEntity2(r *wire.Reader, v *Entity) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.ID = wire.ReadFixed64[cardinal.Entity](r)
+			v.ID = wire.ReadFixed64[world.Entity](r)
 		case 2:
-			v.Other = wire.ReadFixed64[cardinal.Entity](r)
+			v.Other = wire.ReadFixed64[world.Entity](r)
 		default:
 			r.Skip()
 		}
@@ -601,7 +601,7 @@ func wireDecodeHeat(r *wire.Reader, v *Heat) {
 func wireDecodeLeaf(r *wire.Reader, v *Leaf) {
 	var (
 		items3 []Leaf
-		items5 []cardinal.List[Leaf]
+		items5 []world.List[Leaf]
 	)
 
 	for r.Next() {
@@ -634,7 +634,7 @@ func wireDecodeMeasures(r *wire.Reader, v *Measures) {
 	var (
 		n2     int
 		items3 []fixed.Fixed
-		items6 []cardinal.List[fixed.Fixed]
+		items6 []world.List[fixed.Fixed]
 		items7 [][2]fixed.Fixed
 	)
 
@@ -685,7 +685,7 @@ func wireDecodeOrder(r *wire.Reader, v *Order) {
 		case 3:
 			items3 = wireReadListOfString(r, items3)
 		case 4:
-			v.For = wire.ReadFixed64[cardinal.Entity](r)
+			v.For = wire.ReadFixed64[world.Entity](r)
 		default:
 			r.Skip()
 		}
@@ -764,7 +764,7 @@ func wireDecodeScalars(r *wire.Reader, v *Scalars) {
 		case 14:
 			v.S = wire.ReadString[string](r)
 		case 15:
-			v.E = wire.ReadFixed64[cardinal.Entity](r)
+			v.E = wire.ReadFixed64[world.Entity](r)
 		case 16:
 			v.Fix = wire.ReadSfixed64[fixed.Fixed](r)
 		case 17:
@@ -780,7 +780,7 @@ func wireDecodeScalars(r *wire.Reader, v *Scalars) {
 		case 22:
 			v.Level = wire.ReadUint[Level](r)
 		case 23:
-			v.Tick = wire.ReadUint[cardinal.TickNum](r)
+			v.Tick = wire.ReadUint[world.TickNum](r)
 		default:
 			r.Skip()
 		}
@@ -793,7 +793,7 @@ func wireDecodeServed(r *wire.Reader, v *Served) {
 		case 1:
 			v.Dish = wire.ReadString[Label](r)
 		case 2:
-			v.To = wire.ReadFixed64[cardinal.Entity](r)
+			v.To = wire.ReadFixed64[world.Entity](r)
 		case 3:
 			v.Heat = wire.ReadFloat64[Heat](r)
 		case 4:
@@ -828,13 +828,13 @@ func wireDecodeShapes(r *wire.Reader, v *Shapes) {
 		items28 []Cell
 		items29 []Leaf
 		items30 []depot.Jar
-		items31 []cardinal.Entity
+		items31 []world.Entity
 		items32 []Hash
-		items33 []cardinal.List[byte]
+		items33 []world.List[byte]
 		items34 [][2]float32
-		items35 []cardinal.List[int32]
-		items36 []cardinal.List[cardinal.List[string]]
-		items37 []cardinal.Map[string, int]
+		items35 []world.List[int32]
+		items36 []world.List[world.List[string]]
+		items37 []world.Map[string, int]
 		n38     int
 		n39     int
 	)
@@ -872,7 +872,7 @@ func wireDecodeShapes(r *wire.Reader, v *Shapes) {
 		case 9:
 			wire.ReadByteArray(r, v.Raw[:])
 		case 10:
-			v.Blob = cardinal.ListOf(r.Bytes()...)
+			v.Blob = world.ListOf(r.Bytes()...)
 		case 11:
 			n11 = wire.ReadSintsInto(r, v.Grid[:], n11)
 		case 12:
@@ -1116,7 +1116,7 @@ func wireDecodeTicket(r *wire.Reader, v *Ticket) {
 		case 1:
 			v.Dish = wire.ReadString[Label](r)
 		case 2:
-			v.Due = wire.ReadUint[cardinal.TickNum](r)
+			v.Due = wire.ReadUint[world.TickNum](r)
 		case 3:
 			v.Weight = wire.ReadSfixed64[fixed.Fixed](r)
 		case 4:
@@ -1228,7 +1228,7 @@ func wireEqualArray2OfFloat32(a, b *[2]float32) bool {
 	return true
 }
 
-func wireEqualArray2OfListOfString(a, b *[2]cardinal.List[string]) bool {
+func wireEqualArray2OfListOfString(a, b *[2]world.List[string]) bool {
 	for i := range a {
 		if !a[i].EqualFunc(b[i], wireSameString) {
 			return false
@@ -1493,7 +1493,7 @@ func wireFieldArray2OfDepotJar(b []byte, num uint32, v *[2]depot.Jar) []byte {
 	return wire.EndArray(b, num, first, len(v))
 }
 
-func wireFieldArray2OfEntity(b []byte, num uint32, v *[2]cardinal.Entity) []byte {
+func wireFieldArray2OfEntity(b []byte, num uint32, v *[2]world.Entity) []byte {
 	var s0 int
 
 	b, s0 = wire.BeginMessage(b, num)
@@ -1537,7 +1537,7 @@ func wireFieldArray2OfInt32(b []byte, num uint32, v *[2]int32) []byte {
 	return wire.EndPackedArray(b, num, s0)
 }
 
-func wireFieldArray2OfListOfString(b []byte, num uint32, v *[2]cardinal.List[string]) []byte {
+func wireFieldArray2OfListOfString(b []byte, num uint32, v *[2]world.List[string]) []byte {
 	first := len(b)
 
 	for i := range v {
@@ -1651,7 +1651,7 @@ func wireFieldGrid(b []byte, num uint32, v *Grid) []byte {
 	return wire.EndPackedArray(b, num, s0)
 }
 
-func wireFieldListOfArray2OfFixed(b []byte, num uint32, v *cardinal.List[[2]fixed.Fixed]) []byte {
+func wireFieldListOfArray2OfFixed(b []byte, num uint32, v *world.List[[2]fixed.Fixed]) []byte {
 	for e := range v.Values() {
 		b = wireWrapArray2OfFixed(b, num, &e)
 	}
@@ -1659,7 +1659,7 @@ func wireFieldListOfArray2OfFixed(b []byte, num uint32, v *cardinal.List[[2]fixe
 	return b
 }
 
-func wireFieldListOfArray2OfFloat32(b []byte, num uint32, v *cardinal.List[[2]float32]) []byte {
+func wireFieldListOfArray2OfFloat32(b []byte, num uint32, v *world.List[[2]float32]) []byte {
 	for e := range v.Values() {
 		b = wireWrapArray2OfFloat32(b, num, &e)
 	}
@@ -1667,7 +1667,7 @@ func wireFieldListOfArray2OfFloat32(b []byte, num uint32, v *cardinal.List[[2]fl
 	return b
 }
 
-func wireFieldListOfBool(b []byte, num uint32, v *cardinal.List[bool]) []byte {
+func wireFieldListOfBool(b []byte, num uint32, v *world.List[bool]) []byte {
 	var s0 int
 
 	if v.Len() == 0 {
@@ -1682,7 +1682,7 @@ func wireFieldListOfBool(b []byte, num uint32, v *cardinal.List[bool]) []byte {
 	return wire.EndMessage(b, s0)
 }
 
-func wireFieldListOfCell(b []byte, num uint32, v *cardinal.List[Cell]) []byte {
+func wireFieldListOfCell(b []byte, num uint32, v *world.List[Cell]) []byte {
 	var s0 int
 
 	for e := range v.Values() {
@@ -1694,7 +1694,7 @@ func wireFieldListOfCell(b []byte, num uint32, v *cardinal.List[Cell]) []byte {
 	return b
 }
 
-func wireFieldListOfDepotJar(b []byte, num uint32, v *cardinal.List[depot.Jar]) []byte {
+func wireFieldListOfDepotJar(b []byte, num uint32, v *world.List[depot.Jar]) []byte {
 	var s0 int
 
 	for e := range v.Values() {
@@ -1706,7 +1706,7 @@ func wireFieldListOfDepotJar(b []byte, num uint32, v *cardinal.List[depot.Jar]) 
 	return b
 }
 
-func wireFieldListOfEntity(b []byte, num uint32, v *cardinal.List[cardinal.Entity]) []byte {
+func wireFieldListOfEntity(b []byte, num uint32, v *world.List[world.Entity]) []byte {
 	var s0 int
 
 	if v.Len() == 0 {
@@ -1721,7 +1721,7 @@ func wireFieldListOfEntity(b []byte, num uint32, v *cardinal.List[cardinal.Entit
 	return wire.EndMessage(b, s0)
 }
 
-func wireFieldListOfFixed(b []byte, num uint32, v *cardinal.List[fixed.Fixed]) []byte {
+func wireFieldListOfFixed(b []byte, num uint32, v *world.List[fixed.Fixed]) []byte {
 	var s0 int
 
 	if v.Len() == 0 {
@@ -1736,7 +1736,7 @@ func wireFieldListOfFixed(b []byte, num uint32, v *cardinal.List[fixed.Fixed]) [
 	return wire.EndMessage(b, s0)
 }
 
-func wireFieldListOfFloat64(b []byte, num uint32, v *cardinal.List[float64]) []byte {
+func wireFieldListOfFloat64(b []byte, num uint32, v *world.List[float64]) []byte {
 	var s0 int
 
 	if v.Len() == 0 {
@@ -1751,7 +1751,7 @@ func wireFieldListOfFloat64(b []byte, num uint32, v *cardinal.List[float64]) []b
 	return wire.EndMessage(b, s0)
 }
 
-func wireFieldListOfHash(b []byte, num uint32, v *cardinal.List[Hash]) []byte {
+func wireFieldListOfHash(b []byte, num uint32, v *world.List[Hash]) []byte {
 	for e := range v.Values() {
 		b = wire.PutByteArray(b, num, e[:])
 	}
@@ -1759,7 +1759,7 @@ func wireFieldListOfHash(b []byte, num uint32, v *cardinal.List[Hash]) []byte {
 	return b
 }
 
-func wireFieldListOfInt32(b []byte, num uint32, v *cardinal.List[int32]) []byte {
+func wireFieldListOfInt32(b []byte, num uint32, v *world.List[int32]) []byte {
 	var s0 int
 
 	if v.Len() == 0 {
@@ -1774,7 +1774,7 @@ func wireFieldListOfInt32(b []byte, num uint32, v *cardinal.List[int32]) []byte 
 	return wire.EndMessage(b, s0)
 }
 
-func wireFieldListOfInt64(b []byte, num uint32, v *cardinal.List[int64]) []byte {
+func wireFieldListOfInt64(b []byte, num uint32, v *world.List[int64]) []byte {
 	var s0 int
 
 	if v.Len() == 0 {
@@ -1789,7 +1789,7 @@ func wireFieldListOfInt64(b []byte, num uint32, v *cardinal.List[int64]) []byte 
 	return wire.EndMessage(b, s0)
 }
 
-func wireFieldListOfLeaf(b []byte, num uint32, v *cardinal.List[Leaf]) []byte {
+func wireFieldListOfLeaf(b []byte, num uint32, v *world.List[Leaf]) []byte {
 	var s0 int
 
 	for e := range v.Values() {
@@ -1801,7 +1801,7 @@ func wireFieldListOfLeaf(b []byte, num uint32, v *cardinal.List[Leaf]) []byte {
 	return b
 }
 
-func wireFieldListOfListOfFixed(b []byte, num uint32, v *cardinal.List[cardinal.List[fixed.Fixed]]) []byte {
+func wireFieldListOfListOfFixed(b []byte, num uint32, v *world.List[world.List[fixed.Fixed]]) []byte {
 	for e := range v.Values() {
 		b = wireWrapListOfFixed(b, num, &e)
 	}
@@ -1809,7 +1809,7 @@ func wireFieldListOfListOfFixed(b []byte, num uint32, v *cardinal.List[cardinal.
 	return b
 }
 
-func wireFieldListOfListOfInt32(b []byte, num uint32, v *cardinal.List[cardinal.List[int32]]) []byte {
+func wireFieldListOfListOfInt32(b []byte, num uint32, v *world.List[world.List[int32]]) []byte {
 	for e := range v.Values() {
 		b = wireWrapListOfInt32(b, num, &e)
 	}
@@ -1817,7 +1817,7 @@ func wireFieldListOfListOfInt32(b []byte, num uint32, v *cardinal.List[cardinal.
 	return b
 }
 
-func wireFieldListOfListOfLeaf(b []byte, num uint32, v *cardinal.List[cardinal.List[Leaf]]) []byte {
+func wireFieldListOfListOfLeaf(b []byte, num uint32, v *world.List[world.List[Leaf]]) []byte {
 	for e := range v.Values() {
 		b = wireWrapValueListOfLeaf(b, num, e)
 	}
@@ -1825,7 +1825,7 @@ func wireFieldListOfListOfLeaf(b []byte, num uint32, v *cardinal.List[cardinal.L
 	return b
 }
 
-func wireFieldListOfListOfListOfString(b []byte, num uint32, v *cardinal.List[cardinal.List[cardinal.List[string]]]) []byte {
+func wireFieldListOfListOfListOfString(b []byte, num uint32, v *world.List[world.List[world.List[string]]]) []byte {
 	for e := range v.Values() {
 		b = wireWrapListOfListOfString(b, num, &e)
 	}
@@ -1833,7 +1833,7 @@ func wireFieldListOfListOfListOfString(b []byte, num uint32, v *cardinal.List[ca
 	return b
 }
 
-func wireFieldListOfListOfString(b []byte, num uint32, v *cardinal.List[cardinal.List[string]]) []byte {
+func wireFieldListOfListOfString(b []byte, num uint32, v *world.List[world.List[string]]) []byte {
 	for e := range v.Values() {
 		b = wireWrapListOfString(b, num, &e)
 	}
@@ -1841,7 +1841,7 @@ func wireFieldListOfListOfString(b []byte, num uint32, v *cardinal.List[cardinal
 	return b
 }
 
-func wireFieldListOfListOfUint8(b []byte, num uint32, v *cardinal.List[cardinal.List[byte]]) []byte {
+func wireFieldListOfListOfUint8(b []byte, num uint32, v *world.List[world.List[byte]]) []byte {
 	for e := range v.Values() {
 		b = wire.PutBytes(b, num, e)
 	}
@@ -1849,7 +1849,7 @@ func wireFieldListOfListOfUint8(b []byte, num uint32, v *cardinal.List[cardinal.
 	return b
 }
 
-func wireFieldListOfMapOfStringToInt(b []byte, num uint32, v *cardinal.List[cardinal.Map[string, int]]) []byte {
+func wireFieldListOfMapOfStringToInt(b []byte, num uint32, v *world.List[world.Map[string, int]]) []byte {
 	for e := range v.Values() {
 		b = wireWrapMapOfStringToInt(b, num, &e)
 	}
@@ -1857,7 +1857,7 @@ func wireFieldListOfMapOfStringToInt(b []byte, num uint32, v *cardinal.List[card
 	return b
 }
 
-func wireFieldListOfRatio(b []byte, num uint32, v *cardinal.List[Ratio]) []byte {
+func wireFieldListOfRatio(b []byte, num uint32, v *world.List[Ratio]) []byte {
 	var s0 int
 
 	if v.Len() == 0 {
@@ -1872,7 +1872,7 @@ func wireFieldListOfRatio(b []byte, num uint32, v *cardinal.List[Ratio]) []byte 
 	return wire.EndMessage(b, s0)
 }
 
-func wireFieldListOfString(b []byte, num uint32, v *cardinal.List[string]) []byte {
+func wireFieldListOfString(b []byte, num uint32, v *world.List[string]) []byte {
 	for e := range v.Values() {
 		b = wire.PutString(b, num, e)
 	}
@@ -1880,7 +1880,7 @@ func wireFieldListOfString(b []byte, num uint32, v *cardinal.List[string]) []byt
 	return b
 }
 
-func wireFieldListOfSystem(b []byte, num uint32, v *cardinal.List[System]) []byte {
+func wireFieldListOfSystem(b []byte, num uint32, v *world.List[System]) []byte {
 	var s0 int
 
 	for e := range v.Values() {
@@ -1892,7 +1892,7 @@ func wireFieldListOfSystem(b []byte, num uint32, v *cardinal.List[System]) []byt
 	return b
 }
 
-func wireFieldListOfUint16(b []byte, num uint32, v *cardinal.List[uint16]) []byte {
+func wireFieldListOfUint16(b []byte, num uint32, v *world.List[uint16]) []byte {
 	var s0 int
 
 	if v.Len() == 0 {
@@ -1907,7 +1907,7 @@ func wireFieldListOfUint16(b []byte, num uint32, v *cardinal.List[uint16]) []byt
 	return wire.EndMessage(b, s0)
 }
 
-func wireFieldListOfUint64(b []byte, num uint32, v *cardinal.List[uint64]) []byte {
+func wireFieldListOfUint64(b []byte, num uint32, v *world.List[uint64]) []byte {
 	var s0 int
 
 	if v.Len() == 0 {
@@ -1922,7 +1922,7 @@ func wireFieldListOfUint64(b []byte, num uint32, v *cardinal.List[uint64]) []byt
 	return wire.EndMessage(b, s0)
 }
 
-func wireFieldListOfVec(b []byte, num uint32, v *cardinal.List[Vec]) []byte {
+func wireFieldListOfVec(b []byte, num uint32, v *world.List[Vec]) []byte {
 	var s0 int
 
 	for e := range v.Values() {
@@ -1934,7 +1934,7 @@ func wireFieldListOfVec(b []byte, num uint32, v *cardinal.List[Vec]) []byte {
 	return b
 }
 
-func wireFieldMapOfEntityToBool(b []byte, num uint32, v *cardinal.Map[cardinal.Entity, bool]) []byte {
+func wireFieldMapOfEntityToBool(b []byte, num uint32, v *world.Map[world.Entity, bool]) []byte {
 	var s0 int
 
 	for k, e := range v.All() {
@@ -1947,7 +1947,7 @@ func wireFieldMapOfEntityToBool(b []byte, num uint32, v *cardinal.Map[cardinal.E
 	return b
 }
 
-func wireFieldMapOfFixedToString(b []byte, num uint32, v *cardinal.Map[fixed.Fixed, string]) []byte {
+func wireFieldMapOfFixedToString(b []byte, num uint32, v *world.Map[fixed.Fixed, string]) []byte {
 	var s0 int
 
 	for k, e := range v.All() {
@@ -1960,7 +1960,7 @@ func wireFieldMapOfFixedToString(b []byte, num uint32, v *cardinal.Map[fixed.Fix
 	return b
 }
 
-func wireFieldMapOfInt16ToLeaf(b []byte, num uint32, v *cardinal.Map[int16, Leaf]) []byte {
+func wireFieldMapOfInt16ToLeaf(b []byte, num uint32, v *world.Map[int16, Leaf]) []byte {
 	var s0, s1 int
 
 	for k, e := range v.All() {
@@ -1975,7 +1975,7 @@ func wireFieldMapOfInt16ToLeaf(b []byte, num uint32, v *cardinal.Map[int16, Leaf
 	return b
 }
 
-func wireFieldMapOfInt32ToBool(b []byte, num uint32, v *cardinal.Map[int32, bool]) []byte {
+func wireFieldMapOfInt32ToBool(b []byte, num uint32, v *world.Map[int32, bool]) []byte {
 	var s0 int
 
 	for k, e := range v.All() {
@@ -1988,7 +1988,7 @@ func wireFieldMapOfInt32ToBool(b []byte, num uint32, v *cardinal.Map[int32, bool
 	return b
 }
 
-func wireFieldMapOfInt64ToUint32(b []byte, num uint32, v *cardinal.Map[int64, uint32]) []byte {
+func wireFieldMapOfInt64ToUint32(b []byte, num uint32, v *world.Map[int64, uint32]) []byte {
 	var s0 int
 
 	for k, e := range v.All() {
@@ -2001,7 +2001,7 @@ func wireFieldMapOfInt64ToUint32(b []byte, num uint32, v *cardinal.Map[int64, ui
 	return b
 }
 
-func wireFieldMapOfInt8ToHash(b []byte, num uint32, v *cardinal.Map[int8, Hash]) []byte {
+func wireFieldMapOfInt8ToHash(b []byte, num uint32, v *world.Map[int8, Hash]) []byte {
 	var s0 int
 
 	for k, e := range v.All() {
@@ -2014,7 +2014,7 @@ func wireFieldMapOfInt8ToHash(b []byte, num uint32, v *cardinal.Map[int8, Hash])
 	return b
 }
 
-func wireFieldMapOfLabelToArray2OfVec(b []byte, num uint32, v *cardinal.Map[Label, [2]Vec]) []byte {
+func wireFieldMapOfLabelToArray2OfVec(b []byte, num uint32, v *world.Map[Label, [2]Vec]) []byte {
 	var s0 int
 
 	for k, e := range v.All() {
@@ -2027,7 +2027,7 @@ func wireFieldMapOfLabelToArray2OfVec(b []byte, num uint32, v *cardinal.Map[Labe
 	return b
 }
 
-func wireFieldMapOfLevelToCell(b []byte, num uint32, v *cardinal.Map[Level, Cell]) []byte {
+func wireFieldMapOfLevelToCell(b []byte, num uint32, v *world.Map[Level, Cell]) []byte {
 	var s0, s1 int
 
 	for k, e := range v.All() {
@@ -2042,7 +2042,7 @@ func wireFieldMapOfLevelToCell(b []byte, num uint32, v *cardinal.Map[Level, Cell
 	return b
 }
 
-func wireFieldMapOfStringToFixed(b []byte, num uint32, v *cardinal.Map[string, fixed.Fixed]) []byte {
+func wireFieldMapOfStringToFixed(b []byte, num uint32, v *world.Map[string, fixed.Fixed]) []byte {
 	var s0 int
 
 	for k, e := range v.All() {
@@ -2055,7 +2055,7 @@ func wireFieldMapOfStringToFixed(b []byte, num uint32, v *cardinal.Map[string, f
 	return b
 }
 
-func wireFieldMapOfStringToFloat32(b []byte, num uint32, v *cardinal.Map[string, float32]) []byte {
+func wireFieldMapOfStringToFloat32(b []byte, num uint32, v *world.Map[string, float32]) []byte {
 	var s0 int
 
 	for k, e := range v.All() {
@@ -2068,7 +2068,7 @@ func wireFieldMapOfStringToFloat32(b []byte, num uint32, v *cardinal.Map[string,
 	return b
 }
 
-func wireFieldMapOfStringToInt(b []byte, num uint32, v *cardinal.Map[string, int]) []byte {
+func wireFieldMapOfStringToInt(b []byte, num uint32, v *world.Map[string, int]) []byte {
 	var s0 int
 
 	for k, e := range v.All() {
@@ -2081,7 +2081,7 @@ func wireFieldMapOfStringToInt(b []byte, num uint32, v *cardinal.Map[string, int
 	return b
 }
 
-func wireFieldMapOfStringToInt32(b []byte, num uint32, v *cardinal.Map[string, int32]) []byte {
+func wireFieldMapOfStringToInt32(b []byte, num uint32, v *world.Map[string, int32]) []byte {
 	var s0 int
 
 	for k, e := range v.All() {
@@ -2094,7 +2094,7 @@ func wireFieldMapOfStringToInt32(b []byte, num uint32, v *cardinal.Map[string, i
 	return b
 }
 
-func wireFieldMapOfStringToLeaf(b []byte, num uint32, v *cardinal.Map[string, Leaf]) []byte {
+func wireFieldMapOfStringToLeaf(b []byte, num uint32, v *world.Map[string, Leaf]) []byte {
 	var s0, s1 int
 
 	for k, e := range v.All() {
@@ -2109,7 +2109,7 @@ func wireFieldMapOfStringToLeaf(b []byte, num uint32, v *cardinal.Map[string, Le
 	return b
 }
 
-func wireFieldMapOfStringToListOfUint8(b []byte, num uint32, v *cardinal.Map[string, cardinal.List[byte]]) []byte {
+func wireFieldMapOfStringToListOfUint8(b []byte, num uint32, v *world.Map[string, world.List[byte]]) []byte {
 	var s0 int
 
 	for k, e := range v.All() {
@@ -2122,7 +2122,7 @@ func wireFieldMapOfStringToListOfUint8(b []byte, num uint32, v *cardinal.Map[str
 	return b
 }
 
-func wireFieldMapOfStringToMapOfInt32ToBool(b []byte, num uint32, v *cardinal.Map[string, cardinal.Map[int32, bool]]) []byte {
+func wireFieldMapOfStringToMapOfInt32ToBool(b []byte, num uint32, v *world.Map[string, world.Map[int32, bool]]) []byte {
 	var s0 int
 
 	for k, e := range v.All() {
@@ -2135,7 +2135,7 @@ func wireFieldMapOfStringToMapOfInt32ToBool(b []byte, num uint32, v *cardinal.Ma
 	return b
 }
 
-func wireFieldMapOfStringToScore(b []byte, num uint32, v *cardinal.Map[string, Score]) []byte {
+func wireFieldMapOfStringToScore(b []byte, num uint32, v *world.Map[string, Score]) []byte {
 	var s0 int
 
 	for k, e := range v.All() {
@@ -2148,7 +2148,7 @@ func wireFieldMapOfStringToScore(b []byte, num uint32, v *cardinal.Map[string, S
 	return b
 }
 
-func wireFieldMapOfUint32ToEntity(b []byte, num uint32, v *cardinal.Map[uint32, cardinal.Entity]) []byte {
+func wireFieldMapOfUint32ToEntity(b []byte, num uint32, v *world.Map[uint32, world.Entity]) []byte {
 	var s0 int
 
 	for k, e := range v.All() {
@@ -2161,7 +2161,7 @@ func wireFieldMapOfUint32ToEntity(b []byte, num uint32, v *cardinal.Map[uint32, 
 	return b
 }
 
-func wireFieldMapOfUint64ToListOfInt64(b []byte, num uint32, v *cardinal.Map[uint64, cardinal.List[int64]]) []byte {
+func wireFieldMapOfUint64ToListOfInt64(b []byte, num uint32, v *world.Map[uint64, world.List[int64]]) []byte {
 	var s0 int
 
 	for k, e := range v.All() {
@@ -2202,8 +2202,8 @@ func wireReadArray2OfDepotJar(r *wire.Reader, v *[2]depot.Jar, n int) int {
 	return n + 1
 }
 
-func wireReadArray2OfListOfString(r *wire.Reader, v *[2]cardinal.List[string], n int) int {
-	var extra cardinal.List[string]
+func wireReadArray2OfListOfString(r *wire.Reader, v *[2]world.List[string], n int) int {
+	var extra world.List[string]
 
 	slot := &extra
 	if n < len(v) {
@@ -2312,56 +2312,56 @@ func wireReadListOfLeaf(r *wire.Reader, items []Leaf) []Leaf {
 	return append(items, e)
 }
 
-func wireReadListOfListOfFixed(r *wire.Reader, items []cardinal.List[fixed.Fixed]) []cardinal.List[fixed.Fixed] {
-	var e cardinal.List[fixed.Fixed]
+func wireReadListOfListOfFixed(r *wire.Reader, items []world.List[fixed.Fixed]) []world.List[fixed.Fixed] {
+	var e world.List[fixed.Fixed]
 
 	wireUnwrapListOfFixed(r, &e)
 
 	return append(items, e)
 }
 
-func wireReadListOfListOfInt32(r *wire.Reader, items []cardinal.List[int32]) []cardinal.List[int32] {
-	var e cardinal.List[int32]
+func wireReadListOfListOfInt32(r *wire.Reader, items []world.List[int32]) []world.List[int32] {
+	var e world.List[int32]
 
 	wireUnwrapListOfInt32(r, &e)
 
 	return append(items, e)
 }
 
-func wireReadListOfListOfLeaf(r *wire.Reader, items []cardinal.List[Leaf]) []cardinal.List[Leaf] {
-	var e cardinal.List[Leaf]
+func wireReadListOfListOfLeaf(r *wire.Reader, items []world.List[Leaf]) []world.List[Leaf] {
+	var e world.List[Leaf]
 
 	wireUnwrapListOfLeaf(r, &e)
 
 	return append(items, e)
 }
 
-func wireReadListOfListOfListOfString(r *wire.Reader, items []cardinal.List[cardinal.List[string]]) []cardinal.List[cardinal.List[string]] {
-	var e cardinal.List[cardinal.List[string]]
+func wireReadListOfListOfListOfString(r *wire.Reader, items []world.List[world.List[string]]) []world.List[world.List[string]] {
+	var e world.List[world.List[string]]
 
 	wireUnwrapListOfListOfString(r, &e)
 
 	return append(items, e)
 }
 
-func wireReadListOfListOfString(r *wire.Reader, items []cardinal.List[string]) []cardinal.List[string] {
-	var e cardinal.List[string]
+func wireReadListOfListOfString(r *wire.Reader, items []world.List[string]) []world.List[string] {
+	var e world.List[string]
 
 	wireUnwrapListOfString(r, &e)
 
 	return append(items, e)
 }
 
-func wireReadListOfListOfUint8(r *wire.Reader, items []cardinal.List[byte]) []cardinal.List[byte] {
-	var e cardinal.List[byte]
+func wireReadListOfListOfUint8(r *wire.Reader, items []world.List[byte]) []world.List[byte] {
+	var e world.List[byte]
 
-	e = cardinal.ListOf(r.Bytes()...)
+	e = world.ListOf(r.Bytes()...)
 
 	return append(items, e)
 }
 
-func wireReadListOfMapOfStringToInt(r *wire.Reader, items []cardinal.Map[string, int]) []cardinal.Map[string, int] {
-	var e cardinal.Map[string, int]
+func wireReadListOfMapOfStringToInt(r *wire.Reader, items []world.Map[string, int]) []world.Map[string, int] {
+	var e world.Map[string, int]
 
 	wireUnwrapMapOfStringToInt(r, &e)
 
@@ -2392,18 +2392,18 @@ func wireReadListOfVec(r *wire.Reader, items []Vec) []Vec {
 	return append(items, e)
 }
 
-func wireReadMapOfEntityToBool(r *wire.Reader, v *cardinal.Map[cardinal.Entity, bool]) {
+func wireReadMapOfEntityToBool(r *wire.Reader, v *world.Map[world.Entity, bool]) {
 	entry := r.Message()
 
 	var (
-		k cardinal.Entity
+		k world.Entity
 		e bool
 	)
 
 	for entry.Next() {
 		switch entry.Num() {
 		case 1:
-			k = wire.ReadFixed64[cardinal.Entity](&entry)
+			k = wire.ReadFixed64[world.Entity](&entry)
 		case 2:
 			e = wire.ReadBool[bool](&entry)
 		default:
@@ -2420,7 +2420,7 @@ func wireReadMapOfEntityToBool(r *wire.Reader, v *cardinal.Map[cardinal.Entity, 
 	v.Set(k, e)
 }
 
-func wireReadMapOfFixedToString(r *wire.Reader, v *cardinal.Map[fixed.Fixed, string]) {
+func wireReadMapOfFixedToString(r *wire.Reader, v *world.Map[fixed.Fixed, string]) {
 	entry := r.Message()
 
 	var (
@@ -2448,7 +2448,7 @@ func wireReadMapOfFixedToString(r *wire.Reader, v *cardinal.Map[fixed.Fixed, str
 	v.Set(k, e)
 }
 
-func wireReadMapOfInt16ToLeaf(r *wire.Reader, v *cardinal.Map[int16, Leaf]) {
+func wireReadMapOfInt16ToLeaf(r *wire.Reader, v *world.Map[int16, Leaf]) {
 	entry := r.Message()
 
 	var (
@@ -2478,7 +2478,7 @@ func wireReadMapOfInt16ToLeaf(r *wire.Reader, v *cardinal.Map[int16, Leaf]) {
 	v.Set(k, e)
 }
 
-func wireReadMapOfInt32ToBool(r *wire.Reader, v *cardinal.Map[int32, bool]) {
+func wireReadMapOfInt32ToBool(r *wire.Reader, v *world.Map[int32, bool]) {
 	entry := r.Message()
 
 	var (
@@ -2506,7 +2506,7 @@ func wireReadMapOfInt32ToBool(r *wire.Reader, v *cardinal.Map[int32, bool]) {
 	v.Set(k, e)
 }
 
-func wireReadMapOfInt64ToUint32(r *wire.Reader, v *cardinal.Map[int64, uint32]) {
+func wireReadMapOfInt64ToUint32(r *wire.Reader, v *world.Map[int64, uint32]) {
 	entry := r.Message()
 
 	var (
@@ -2534,7 +2534,7 @@ func wireReadMapOfInt64ToUint32(r *wire.Reader, v *cardinal.Map[int64, uint32]) 
 	v.Set(k, e)
 }
 
-func wireReadMapOfInt8ToHash(r *wire.Reader, v *cardinal.Map[int8, Hash]) {
+func wireReadMapOfInt8ToHash(r *wire.Reader, v *world.Map[int8, Hash]) {
 	entry := r.Message()
 
 	var (
@@ -2562,7 +2562,7 @@ func wireReadMapOfInt8ToHash(r *wire.Reader, v *cardinal.Map[int8, Hash]) {
 	v.Set(k, e)
 }
 
-func wireReadMapOfLabelToArray2OfVec(r *wire.Reader, v *cardinal.Map[Label, [2]Vec]) {
+func wireReadMapOfLabelToArray2OfVec(r *wire.Reader, v *world.Map[Label, [2]Vec]) {
 	entry := r.Message()
 
 	var (
@@ -2590,7 +2590,7 @@ func wireReadMapOfLabelToArray2OfVec(r *wire.Reader, v *cardinal.Map[Label, [2]V
 	v.Set(k, e)
 }
 
-func wireReadMapOfLevelToCell(r *wire.Reader, v *cardinal.Map[Level, Cell]) {
+func wireReadMapOfLevelToCell(r *wire.Reader, v *world.Map[Level, Cell]) {
 	entry := r.Message()
 
 	var (
@@ -2620,7 +2620,7 @@ func wireReadMapOfLevelToCell(r *wire.Reader, v *cardinal.Map[Level, Cell]) {
 	v.Set(k, e)
 }
 
-func wireReadMapOfStringToFixed(r *wire.Reader, v *cardinal.Map[string, fixed.Fixed]) {
+func wireReadMapOfStringToFixed(r *wire.Reader, v *world.Map[string, fixed.Fixed]) {
 	entry := r.Message()
 
 	var (
@@ -2648,7 +2648,7 @@ func wireReadMapOfStringToFixed(r *wire.Reader, v *cardinal.Map[string, fixed.Fi
 	v.Set(k, e)
 }
 
-func wireReadMapOfStringToFloat32(r *wire.Reader, v *cardinal.Map[string, float32]) {
+func wireReadMapOfStringToFloat32(r *wire.Reader, v *world.Map[string, float32]) {
 	entry := r.Message()
 
 	var (
@@ -2676,7 +2676,7 @@ func wireReadMapOfStringToFloat32(r *wire.Reader, v *cardinal.Map[string, float3
 	v.Set(k, e)
 }
 
-func wireReadMapOfStringToInt(r *wire.Reader, v *cardinal.Map[string, int]) {
+func wireReadMapOfStringToInt(r *wire.Reader, v *world.Map[string, int]) {
 	entry := r.Message()
 
 	var (
@@ -2704,7 +2704,7 @@ func wireReadMapOfStringToInt(r *wire.Reader, v *cardinal.Map[string, int]) {
 	v.Set(k, e)
 }
 
-func wireReadMapOfStringToInt32(r *wire.Reader, v *cardinal.Map[string, int32]) {
+func wireReadMapOfStringToInt32(r *wire.Reader, v *world.Map[string, int32]) {
 	entry := r.Message()
 
 	var (
@@ -2732,7 +2732,7 @@ func wireReadMapOfStringToInt32(r *wire.Reader, v *cardinal.Map[string, int32]) 
 	v.Set(k, e)
 }
 
-func wireReadMapOfStringToLeaf(r *wire.Reader, v *cardinal.Map[string, Leaf]) {
+func wireReadMapOfStringToLeaf(r *wire.Reader, v *world.Map[string, Leaf]) {
 	entry := r.Message()
 
 	var (
@@ -2762,12 +2762,12 @@ func wireReadMapOfStringToLeaf(r *wire.Reader, v *cardinal.Map[string, Leaf]) {
 	v.Set(k, e)
 }
 
-func wireReadMapOfStringToListOfUint8(r *wire.Reader, v *cardinal.Map[string, cardinal.List[byte]]) {
+func wireReadMapOfStringToListOfUint8(r *wire.Reader, v *world.Map[string, world.List[byte]]) {
 	entry := r.Message()
 
 	var (
 		k string
-		e cardinal.List[byte]
+		e world.List[byte]
 	)
 
 	for entry.Next() {
@@ -2775,7 +2775,7 @@ func wireReadMapOfStringToListOfUint8(r *wire.Reader, v *cardinal.Map[string, ca
 		case 1:
 			k = wire.ReadString[string](&entry)
 		case 2:
-			e = cardinal.ListOf(entry.Bytes()...)
+			e = world.ListOf(entry.Bytes()...)
 		default:
 			entry.Skip()
 		}
@@ -2790,12 +2790,12 @@ func wireReadMapOfStringToListOfUint8(r *wire.Reader, v *cardinal.Map[string, ca
 	v.Set(k, e)
 }
 
-func wireReadMapOfStringToMapOfInt32ToBool(r *wire.Reader, v *cardinal.Map[string, cardinal.Map[int32, bool]]) {
+func wireReadMapOfStringToMapOfInt32ToBool(r *wire.Reader, v *world.Map[string, world.Map[int32, bool]]) {
 	entry := r.Message()
 
 	var (
 		k string
-		e cardinal.Map[int32, bool]
+		e world.Map[int32, bool]
 	)
 
 	for entry.Next() {
@@ -2818,7 +2818,7 @@ func wireReadMapOfStringToMapOfInt32ToBool(r *wire.Reader, v *cardinal.Map[strin
 	v.Set(k, e)
 }
 
-func wireReadMapOfStringToScore(r *wire.Reader, v *cardinal.Map[string, Score]) {
+func wireReadMapOfStringToScore(r *wire.Reader, v *world.Map[string, Score]) {
 	entry := r.Message()
 
 	var (
@@ -2846,12 +2846,12 @@ func wireReadMapOfStringToScore(r *wire.Reader, v *cardinal.Map[string, Score]) 
 	v.Set(k, e)
 }
 
-func wireReadMapOfUint32ToEntity(r *wire.Reader, v *cardinal.Map[uint32, cardinal.Entity]) {
+func wireReadMapOfUint32ToEntity(r *wire.Reader, v *world.Map[uint32, world.Entity]) {
 	entry := r.Message()
 
 	var (
 		k uint32
-		e cardinal.Entity
+		e world.Entity
 	)
 
 	for entry.Next() {
@@ -2859,7 +2859,7 @@ func wireReadMapOfUint32ToEntity(r *wire.Reader, v *cardinal.Map[uint32, cardina
 		case 1:
 			k = wire.ReadUint[uint32](&entry)
 		case 2:
-			e = wire.ReadFixed64[cardinal.Entity](&entry)
+			e = wire.ReadFixed64[world.Entity](&entry)
 		default:
 			entry.Skip()
 		}
@@ -2874,12 +2874,12 @@ func wireReadMapOfUint32ToEntity(r *wire.Reader, v *cardinal.Map[uint32, cardina
 	v.Set(k, e)
 }
 
-func wireReadMapOfUint64ToListOfInt64(r *wire.Reader, v *cardinal.Map[uint64, cardinal.List[int64]]) {
+func wireReadMapOfUint64ToListOfInt64(r *wire.Reader, v *world.Map[uint64, world.List[int64]]) {
 	entry := r.Message()
 
 	var (
 		k uint64
-		e cardinal.List[int64]
+		e world.List[int64]
 	)
 
 	for entry.Next() {
@@ -2926,7 +2926,7 @@ func wireSameDepotJar(x, y depot.Jar) bool {
 	return wireEqualDepotJar(&x, &y)
 }
 
-func wireSameEntity(x, y cardinal.Entity) bool {
+func wireSameEntity(x, y world.Entity) bool {
 	return x == y
 }
 
@@ -2962,39 +2962,39 @@ func wireSameLeaf(x, y Leaf) bool {
 	return wireEqualLeaf(&x, &y)
 }
 
-func wireSameListOfFixed(x, y cardinal.List[fixed.Fixed]) bool {
+func wireSameListOfFixed(x, y world.List[fixed.Fixed]) bool {
 	return x.EqualFunc(y, wireSameFixed)
 }
 
-func wireSameListOfInt32(x, y cardinal.List[int32]) bool {
+func wireSameListOfInt32(x, y world.List[int32]) bool {
 	return x.EqualFunc(y, wireSameInt32)
 }
 
-func wireSameListOfInt64(x, y cardinal.List[int64]) bool {
+func wireSameListOfInt64(x, y world.List[int64]) bool {
 	return x.EqualFunc(y, wireSameInt64)
 }
 
-func wireSameListOfLeaf(x, y cardinal.List[Leaf]) bool {
+func wireSameListOfLeaf(x, y world.List[Leaf]) bool {
 	return x.EqualFunc(y, wireSameLeaf)
 }
 
-func wireSameListOfListOfString(x, y cardinal.List[cardinal.List[string]]) bool {
+func wireSameListOfListOfString(x, y world.List[world.List[string]]) bool {
 	return x.EqualFunc(y, wireSameListOfString)
 }
 
-func wireSameListOfString(x, y cardinal.List[string]) bool {
+func wireSameListOfString(x, y world.List[string]) bool {
 	return x.EqualFunc(y, wireSameString)
 }
 
-func wireSameListOfUint8(x, y cardinal.List[byte]) bool {
+func wireSameListOfUint8(x, y world.List[byte]) bool {
 	return x.EqualFunc(y, wireSameUint8)
 }
 
-func wireSameMapOfInt32ToBool(x, y cardinal.Map[int32, bool]) bool {
+func wireSameMapOfInt32ToBool(x, y world.Map[int32, bool]) bool {
 	return x.EqualFunc(y, wireSameBool)
 }
 
-func wireSameMapOfStringToInt(x, y cardinal.Map[string, int]) bool {
+func wireSameMapOfStringToInt(x, y world.Map[string, int]) bool {
 	return x.EqualFunc(y, wireSameInt)
 }
 
@@ -3110,7 +3110,7 @@ func wireUnwrapArray3OfInt16(r *wire.Reader, v *[3]int16) {
 	r.Fail(w.Err())
 }
 
-func wireUnwrapListOfFixed(r *wire.Reader, v *cardinal.List[fixed.Fixed]) {
+func wireUnwrapListOfFixed(r *wire.Reader, v *world.List[fixed.Fixed]) {
 	w := r.Message()
 
 	var items []fixed.Fixed
@@ -3131,7 +3131,7 @@ func wireUnwrapListOfFixed(r *wire.Reader, v *cardinal.List[fixed.Fixed]) {
 	r.Fail(w.Err())
 }
 
-func wireUnwrapListOfInt32(r *wire.Reader, v *cardinal.List[int32]) {
+func wireUnwrapListOfInt32(r *wire.Reader, v *world.List[int32]) {
 	w := r.Message()
 
 	var items []int32
@@ -3152,7 +3152,7 @@ func wireUnwrapListOfInt32(r *wire.Reader, v *cardinal.List[int32]) {
 	r.Fail(w.Err())
 }
 
-func wireUnwrapListOfInt64(r *wire.Reader, v *cardinal.List[int64]) {
+func wireUnwrapListOfInt64(r *wire.Reader, v *world.List[int64]) {
 	w := r.Message()
 
 	var items []int64
@@ -3173,7 +3173,7 @@ func wireUnwrapListOfInt64(r *wire.Reader, v *cardinal.List[int64]) {
 	r.Fail(w.Err())
 }
 
-func wireUnwrapListOfLeaf(r *wire.Reader, v *cardinal.List[Leaf]) {
+func wireUnwrapListOfLeaf(r *wire.Reader, v *world.List[Leaf]) {
 	w := r.Message()
 
 	var items []Leaf
@@ -3194,10 +3194,10 @@ func wireUnwrapListOfLeaf(r *wire.Reader, v *cardinal.List[Leaf]) {
 	r.Fail(w.Err())
 }
 
-func wireUnwrapListOfListOfString(r *wire.Reader, v *cardinal.List[cardinal.List[string]]) {
+func wireUnwrapListOfListOfString(r *wire.Reader, v *world.List[world.List[string]]) {
 	w := r.Message()
 
-	var items []cardinal.List[string]
+	var items []world.List[string]
 
 	for w.Next() {
 		if w.Num() != 1 {
@@ -3215,7 +3215,7 @@ func wireUnwrapListOfListOfString(r *wire.Reader, v *cardinal.List[cardinal.List
 	r.Fail(w.Err())
 }
 
-func wireUnwrapListOfString(r *wire.Reader, v *cardinal.List[string]) {
+func wireUnwrapListOfString(r *wire.Reader, v *world.List[string]) {
 	w := r.Message()
 
 	var items []string
@@ -3236,7 +3236,7 @@ func wireUnwrapListOfString(r *wire.Reader, v *cardinal.List[string]) {
 	r.Fail(w.Err())
 }
 
-func wireUnwrapMapOfInt32ToBool(r *wire.Reader, v *cardinal.Map[int32, bool]) {
+func wireUnwrapMapOfInt32ToBool(r *wire.Reader, v *world.Map[int32, bool]) {
 	w := r.Message()
 
 	for w.Next() {
@@ -3251,7 +3251,7 @@ func wireUnwrapMapOfInt32ToBool(r *wire.Reader, v *cardinal.Map[int32, bool]) {
 	r.Fail(w.Err())
 }
 
-func wireUnwrapMapOfStringToInt(r *wire.Reader, v *cardinal.Map[string, int]) {
+func wireUnwrapMapOfStringToInt(r *wire.Reader, v *world.Map[string, int]) {
 	w := r.Message()
 
 	for w.Next() {
@@ -3294,56 +3294,56 @@ func wireWrapArray3OfInt16(b []byte, num uint32, v *[3]int16) []byte {
 	return wire.EndMessage(b, s0)
 }
 
-func wireWrapListOfFixed(b []byte, num uint32, v *cardinal.List[fixed.Fixed]) []byte {
+func wireWrapListOfFixed(b []byte, num uint32, v *world.List[fixed.Fixed]) []byte {
 	b, s0 := wire.BeginMessage(b, num)
 	b = wireFieldListOfFixed(b, 1, v)
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireWrapListOfInt32(b []byte, num uint32, v *cardinal.List[int32]) []byte {
+func wireWrapListOfInt32(b []byte, num uint32, v *world.List[int32]) []byte {
 	b, s0 := wire.BeginMessage(b, num)
 	b = wireFieldListOfInt32(b, 1, v)
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireWrapListOfInt64(b []byte, num uint32, v *cardinal.List[int64]) []byte {
+func wireWrapListOfInt64(b []byte, num uint32, v *world.List[int64]) []byte {
 	b, s0 := wire.BeginMessage(b, num)
 	b = wireFieldListOfInt64(b, 1, v)
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireWrapListOfLeaf(b []byte, num uint32, v *cardinal.List[Leaf]) []byte {
+func wireWrapListOfLeaf(b []byte, num uint32, v *world.List[Leaf]) []byte {
 	b, s0 := wire.BeginMessage(b, num)
 	b = wireFieldListOfLeaf(b, 1, v)
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireWrapListOfListOfString(b []byte, num uint32, v *cardinal.List[cardinal.List[string]]) []byte {
+func wireWrapListOfListOfString(b []byte, num uint32, v *world.List[world.List[string]]) []byte {
 	b, s0 := wire.BeginMessage(b, num)
 	b = wireFieldListOfListOfString(b, 1, v)
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireWrapListOfString(b []byte, num uint32, v *cardinal.List[string]) []byte {
+func wireWrapListOfString(b []byte, num uint32, v *world.List[string]) []byte {
 	b, s0 := wire.BeginMessage(b, num)
 	b = wireFieldListOfString(b, 1, v)
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireWrapMapOfInt32ToBool(b []byte, num uint32, v *cardinal.Map[int32, bool]) []byte {
+func wireWrapMapOfInt32ToBool(b []byte, num uint32, v *world.Map[int32, bool]) []byte {
 	b, s0 := wire.BeginMessage(b, num)
 	b = wireFieldMapOfInt32ToBool(b, 1, v)
 
 	return wire.EndMessage(b, s0)
 }
 
-func wireWrapMapOfStringToInt(b []byte, num uint32, v *cardinal.Map[string, int]) []byte {
+func wireWrapMapOfStringToInt(b []byte, num uint32, v *world.Map[string, int]) []byte {
 	b, s0 := wire.BeginMessage(b, num)
 	b = wireFieldMapOfStringToInt(b, 1, v)
 
@@ -3351,6 +3351,6 @@ func wireWrapMapOfStringToInt(b []byte, num uint32, v *cardinal.Map[string, int]
 }
 
 //go:noinline
-func wireWrapValueListOfLeaf(b []byte, num uint32, v cardinal.List[Leaf]) []byte {
+func wireWrapValueListOfLeaf(b []byte, num uint32, v world.List[Leaf]) []byte {
 	return wireWrapListOfLeaf(b, num, &v)
 }

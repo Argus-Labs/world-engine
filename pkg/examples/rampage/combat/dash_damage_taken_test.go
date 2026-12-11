@@ -12,8 +12,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // A player in a damageTaken dash takes that fraction of each hit; once the dash is over, the full hit.
@@ -24,16 +24,16 @@ func TestDashingPlayerTakesTheDamageTakenFraction(t *testing.T) {
 	}{{dashing: true, want: 20}, {dashing: false, want: 50}} {
 		w := newCombatWorld(t, combat.Config{})
 		player := spawnPlayer(w, w.Player("kid"), "Kid", 100)
-		cardinaltest.Set(w, player, combat.DashState{IsDashing: tc.dashing, DamageTakenMultiplier: 0.4})
+		worldtest.Set(w, player, combat.DashState{IsDashing: tc.dashing, DamageTakenMultiplier: 0.4})
 
-		cardinaltest.SendSignal(w, combat.ApplyDamageSignal{
+		worldtest.SendSignal(w, combat.ApplyDamageSignal{
 			Target:     player,
 			Damage:     50,
 			EntityType: combat.EntityTypePlayer,
 		})
 		w.Tick()
 
-		applied := cardinaltest.Events[combat.DamageApplied](w)
+		applied := worldtest.Events[combat.DamageApplied](w)
 		require.Len(t, applied, 1)
 		require.Equal(t, tc.want, applied[0].Damage, "dashing %v", tc.dashing)
 		require.Equal(t, 100-tc.want, mustGet[combat.Health](t, w, player).HP, "dashing %v", tc.dashing)

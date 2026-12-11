@@ -8,8 +8,8 @@ import (
 	"log/slog"
 	"maps"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/immutable"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 type Threat struct {
@@ -34,28 +34,28 @@ func NewThreat() Threat {
 }
 
 // ThreatModule registers the types and the system.
-func ThreatModule() cardinal.ModuleDef {
-	return cardinal.Module("threat",
-		cardinal.Component[Threat](),
-		cardinal.Command[Hit](),
-		cardinal.Event[TopThreat](),
-		cardinal.System[ThreatSystem](),
+func ThreatModule() world.ModuleDef {
+	return world.Module("threat",
+		world.Component[Threat](),
+		world.Command[Hit](),
+		world.Event[TopThreat](),
+		world.System[ThreatSystem](),
 	)
 }
 
 type ThreatSystem struct {
-	Hits    cardinal.Cmds[Hit]
-	Threats cardinal.Write[Threat]
-	Top     cardinal.Emit[TopThreat]
-	Log     cardinal.Log
+	Hits    world.Cmds[Hit]
+	Threats world.Write[Threat]
+	Top     world.Emit[TopThreat]
+	Log     world.Log
 }
 
-func (s ThreatSystem) Run(tick cardinal.Tick) {
+func (s ThreatSystem) Run(tick world.Tick) {
 	now := uint64(tick.Number)
 
 	var hits []Hit
 
-	s.Hits.Each(func(cmd cardinal.Cmd[Hit]) error {
+	s.Hits.Each(func(cmd world.Cmd[Hit]) error {
 		hits = append(hits, cmd.Body)
 
 		return nil

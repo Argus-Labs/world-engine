@@ -9,7 +9,7 @@ import (
 
 	"github.com/argus-labs/world-engine/clients/golden"
 	"github.com/argus-labs/world-engine/clients/golden/shatter/combat"
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/world"
 	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
 )
 
@@ -40,7 +40,7 @@ func shatterScenarios() []scenario {
 
 // The entities of the scenarios. Between them they have a generation above 1, an index above
 // 2^31, and every bit set.
-func shatterCast() (cardinal.Entity, cardinal.Entity, cardinal.Entity, cardinal.Entity, cardinal.Entity) {
+func shatterCast() (world.Entity, world.Entity, world.Entity, world.Entity, world.Entity) {
 	return ent(1, 1), ent(2, 1), ent(3, 2), ent(0x8000_0001, 7), ent(math.MaxUint32, math.MaxUint32)
 }
 

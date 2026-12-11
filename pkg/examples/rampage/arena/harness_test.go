@@ -8,12 +8,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
-	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/arena"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/shard/game"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/transport"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // small is an arena a test can read at a glance: two seats, a few mobs, no wall.
@@ -21,7 +21,7 @@ func small() arena.Config {
 	return arena.Config{Seats: 2, Mobs: 6, SpawnsPerTick: 2, HalfExtent: 12, Seed: 7, DebugCommands: true}
 }
 
-func modules(tb testing.TB, cfg arena.Config) []cardinal.ModuleDef {
+func modules(tb testing.TB, cfg arena.Config) []world.ModuleDef {
 	tb.Helper()
 
 	mods, err := game.Modules(cfg)
@@ -30,33 +30,33 @@ func modules(tb testing.TB, cfg arena.Config) []cardinal.ModuleDef {
 	return mods
 }
 
-func newWorld(tb testing.TB, cfg arena.Config) *cardinaltest.World {
+func newWorld(tb testing.TB, cfg arena.Config) *worldtest.World {
 	tb.Helper()
 
-	return cardinaltest.New(tb, modules(tb, cfg)...)
+	return worldtest.New(tb, modules(tb, cfg)...)
 }
 
 func playerName(i int) string { return fmt.Sprintf("player-%d", i) }
 
-func player(i int) cardinal.Identity { return cardinal.PlayerIdentity(playerName(i)) }
+func player(i int) world.Identity { return world.PlayerIdentity(playerName(i)) }
 
 // connect tells the shard, as its host would, that the players have opened sessions.
-func connect(w *cardinaltest.World, players ...int) {
+func connect(w *worldtest.World, players ...int) {
 	for _, i := range players {
-		cardinaltest.SendSignal(w, transport.Connected{Identity: player(i)})
+		worldtest.SendSignal(w, transport.Connected{Identity: player(i)})
 	}
 }
 
-func disconnect(w *cardinaltest.World, players ...int) {
+func disconnect(w *worldtest.World, players ...int) {
 	for _, i := range players {
-		cardinaltest.SendSignal(w, transport.Disconnected{Identity: player(i)})
+		worldtest.SendSignal(w, transport.Disconnected{Identity: player(i)})
 	}
 }
 
 // heroOf returns the hero of a player, or zero.
-func heroOf(w *cardinaltest.World, i int) cardinal.Entity {
+func heroOf(w *worldtest.World, i int) world.Entity {
 	for _, e := range w.OwnedBy(player(i)) {
-		if cardinaltest.Has[arena.Hero](w, e) {
+		if worldtest.Has[arena.Hero](w, e) {
 			return e
 		}
 	}
@@ -65,17 +65,17 @@ func heroOf(w *cardinaltest.World, i int) cardinal.Entity {
 }
 
 // enemies returns the mobs and the boss, in the order of combat's table of them.
-func enemies(tb testing.TB, w *cardinaltest.World) []cardinal.Entity {
+func enemies(tb testing.TB, w *worldtest.World) []world.Entity {
 	tb.Helper()
 
 	view, ok := w.Shard().View().TableByName("combat.EnemyTag")
 	require.True(tb, ok)
 
-	return append([]cardinal.Entity(nil), view.Entities()...)
+	return append([]world.Entity(nil), view.Entities()...)
 }
 
-func position(w *cardinaltest.World, e cardinal.Entity) combat.Position {
-	pos, _ := cardinaltest.Get[combat.Position](w, e)
+func position(w *worldtest.World, e world.Entity) combat.Position {
+	pos, _ := worldtest.Get[combat.Position](w, e)
 
 	return pos
 }
@@ -85,9 +85,9 @@ func distance(a, b combat.Position) float64 {
 }
 
 // nearestMob returns the living enemy nearest to a place, or zero when there is none.
-func nearestMob(w *cardinaltest.World, mobs []cardinal.Entity, from combat.Position) cardinal.Entity {
+func nearestMob(w *worldtest.World, mobs []world.Entity, from combat.Position) world.Entity {
 	var (
-		best cardinal.Entity
+		best world.Entity
 		near = math.Inf(1)
 	)
 
@@ -103,7 +103,7 @@ func nearestMob(w *cardinaltest.World, mobs []cardinal.Entity, from combat.Posit
 // sent is one command a script sent, and what became of it.
 type sent struct {
 	kind   string
-	result cardinaltest.Result
+	result worldtest.Result
 }
 
 // script plays the players of an arena. What it sends in a tick depends on the tick's number and
@@ -119,7 +119,7 @@ type script struct {
 }
 
 // step queues the inputs of the tick with the given index and returns the commands among them.
-func (s script) step(tb testing.TB, w *cardinaltest.World, tick int) []sent {
+func (s script) step(tb testing.TB, w *worldtest.World, tick int) []sent {
 	tb.Helper()
 
 	if tick == 0 {
@@ -153,7 +153,7 @@ func (s script) step(tb testing.TB, w *cardinaltest.World, tick int) []sent {
 
 // act queues what one player does in one tick.
 func (s script) act(
-	w *cardinaltest.World, r *rand.Rand, i int, mobs []cardinal.Entity, out []sent,
+	w *worldtest.World, r *rand.Rand, i int, mobs []world.Entity, out []sent,
 ) []sent {
 	id := player(i)
 

@@ -1,4 +1,4 @@
-// Package shardv2 is the CLI's client of a shard built on the new runtime (pkg/cardinal):
+// Package shardv2 is the CLI's client of a shard built on the new runtime (pkg/world):
 // its debug service, which describes, pauses, steps and reads the shard, and its session
 // service, which carries commands in and replies out. The shard's own description is all it
 // needs: no code of the game is linked.
@@ -16,7 +16,7 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
 )

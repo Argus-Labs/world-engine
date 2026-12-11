@@ -15,9 +15,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // Warden ground slam: a "mob" AoE buffs the caster's fellow mobs, and onlyEntityType splits the
@@ -55,7 +55,7 @@ func TestMobTargetTypeAndHookParams(t *testing.T) {
 		})
 		w.Tick()
 
-		dispatched := cardinaltest.Signals[combat.DispatchedHookSignal](w)
+		dispatched := worldtest.Signals[combat.DispatchedHookSignal](w)
 		require.Equal(t, tc.want, len(dispatched) == 1, "onlyEntityType %q, hit on %q", tc.only, tc.entityType)
 		require.Equal(t, tc.want, len(buffsOn(w, target)) == 1,
 			"onlyEntityType %q, hit on %q: the buff lands only past the gate", tc.only, tc.entityType)
@@ -64,7 +64,7 @@ func TestMobTargetTypeAndHookParams(t *testing.T) {
 
 // Two wardens' slams stack on one mob (+25% each), unlike plain "damage" buffs where the strongest wins.
 func TestStackingDamageBuffsAddUpAcrossSources(t *testing.T) {
-	stacking := func(source cardinal.Entity) combat.Buff {
+	stacking := func(source world.Entity) combat.Buff {
 		return combat.Buff{BuffType: combat.BuffTypeStackingDamage, ModifierAmount: 0.25, Source: source}
 	}
 

@@ -4,7 +4,7 @@ import (
 	"math"
 	"strconv"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // Constants mirrored from Rampage's damage_processing.go and player_health.go.
@@ -22,14 +22,14 @@ const (
 // ApplyDamageHookSystem consumes dispatched apply_damage hooks, scales raw damage by power,
 // buffs, kinetic/rend/falloff multipliers, and emits ApplyDamageSignal into DamageProcessingSystem.
 type ApplyDamageHookSystem struct {
-	Hooks cardinal.Recv[DispatchedHookSignal]
-	Stats cardinal.Read[Stats]
-	Buffs cardinal.Read[BuffList]
-	Out   cardinal.Send[ApplyDamageSignal]
+	Hooks world.Recv[DispatchedHookSignal]
+	Stats world.Read[Stats]
+	Buffs world.Read[BuffList]
+	Out   world.Send[ApplyDamageSignal]
 }
 
 // Run resolves every dispatched apply_damage hook in dispatch order.
-func (s ApplyDamageHookSystem) Run(cardinal.Tick) {
+func (s ApplyDamageHookSystem) Run(world.Tick) {
 	for evt := range s.Hooks.All() {
 		if evt.Kind != HookApplyDamage {
 			continue
@@ -87,7 +87,7 @@ func damageSourceAbility(ctx HookContext) string {
 }
 
 // owner reads what a damage hook needs of its caster.
-func (s ApplyDamageHookSystem) owner(caster cardinal.Entity) hookOwner {
+func (s ApplyDamageHookSystem) owner(caster world.Entity) hookOwner {
 	owner := hookOwner{attackMult: 1}
 
 	if cs, ok := s.Stats.Get(caster); ok {
@@ -101,7 +101,7 @@ func (s ApplyDamageHookSystem) owner(caster cardinal.Entity) hookOwner {
 	return owner
 }
 
-func resolveHookTarget(ctx HookContext) cardinal.Entity {
+func resolveHookTarget(ctx HookContext) world.Entity {
 	if ctx.Spec.TargetSelf {
 		return ctx.Caster
 	}
@@ -118,46 +118,46 @@ func resolveHookTarget(ctx HookContext) cardinal.Entity {
 type DamageProcessingSystem struct {
 	BlastMobTypes map[string]string // mob types whose lethal blow lights a fuse instead of killing immediately
 
-	Incoming      cardinal.Recv[ApplyDamageSignal]
-	Health        cardinal.Write[Health]
-	RoomBounds    cardinal.Write[RoomBound]
-	Constructs    cardinal.Write[ConstructTag]
-	PetShields    cardinal.Write[PetShield]
-	LastHits      cardinal.Write[LastHit]
-	MobAbilities  cardinal.Write[MobAbilityState]
-	Runtimes      cardinal.Write[AbilityRuntime]
-	Delayed       cardinal.WriteSingleton[DelayedQueue]
-	HealthIntents cardinal.Push[HealthIntent]
+	Incoming      world.Recv[ApplyDamageSignal]
+	Health        world.Write[Health]
+	RoomBounds    world.Write[RoomBound]
+	Constructs    world.Write[ConstructTag]
+	PetShields    world.Write[PetShield]
+	LastHits      world.Write[LastHit]
+	MobAbilities  world.Write[MobAbilityState]
+	Runtimes      world.Write[AbilityRuntime]
+	Delayed       world.WriteSingleton[DelayedQueue]
+	HealthIntents world.Push[HealthIntent]
 
-	Positions    cardinal.Read[Position]
-	Instances    cardinal.Read[AbilityInstance]
-	Enemies      cardinal.Read[EnemyTag]
-	EnemyStats   cardinal.Read[EnemyStats]
-	Bosses       cardinal.Read[BossMetadata]
-	Players      cardinal.Read[PlayerTag]
-	Downed       cardinal.Read[DownedState]
-	DashStates   cardinal.Read[DashState]
-	LevelUps     cardinal.Read[LevelUpMode]
-	Invulnerable cardinal.Read[Invulnerable]
-	Wildcards    cardinal.Read[PlayerWildcards]
-	Stats        cardinal.Read[Stats]
-	Debug        cardinal.ReadSingleton[DebugFlags]
-	Phase        cardinal.ReadSingleton[GamePhase]
+	Positions    world.Read[Position]
+	Instances    world.Read[AbilityInstance]
+	Enemies      world.Read[EnemyTag]
+	EnemyStats   world.Read[EnemyStats]
+	Bosses       world.Read[BossMetadata]
+	Players      world.Read[PlayerTag]
+	Downed       world.Read[DownedState]
+	DashStates   world.Read[DashState]
+	LevelUps     world.Read[LevelUpMode]
+	Invulnerable world.Read[Invulnerable]
+	Wildcards    world.Read[PlayerWildcards]
+	Stats        world.Read[Stats]
+	Debug        world.ReadSingleton[DebugFlags]
+	Phase        world.ReadSingleton[GamePhase]
 
-	EnemyDeaths   cardinal.Send[EnemyDeathSignal]
-	BossDeaths    cardinal.Send[BossDeathSignal]
-	MetricsDamage cardinal.Send[DamageAppliedSignal]
-	ProjResolved  cardinal.Send[ProjectileDamageResolvedSignal]
-	DamageEvents  cardinal.Emit[DamageApplied]
-	EnemyHPEvents cardinal.Emit[EnemyHealthUpdate]
-	BossHPEvents  cardinal.Emit[BossHealthUpdate]
-	BossDeathEvts cardinal.Emit[BossDeath]
-	ConstructEvts cardinal.Emit[ConstructHealthUpdate]
-	ShieldEvents  cardinal.Emit[ShieldStateChanged]
+	EnemyDeaths   world.Send[EnemyDeathSignal]
+	BossDeaths    world.Send[BossDeathSignal]
+	MetricsDamage world.Send[DamageAppliedSignal]
+	ProjResolved  world.Send[ProjectileDamageResolvedSignal]
+	DamageEvents  world.Emit[DamageApplied]
+	EnemyHPEvents world.Emit[EnemyHealthUpdate]
+	BossHPEvents  world.Emit[BossHealthUpdate]
+	BossDeathEvts world.Emit[BossDeath]
+	ConstructEvts world.Emit[ConstructHealthUpdate]
+	ShieldEvents  world.Emit[ShieldStateChanged]
 }
 
 // Run resolves every ApplyDamageSignal emitted earlier this tick.
-func (s DamageProcessingSystem) Run(t cardinal.Tick) {
+func (s DamageProcessingSystem) Run(t world.Tick) {
 	manualCombat := s.Phase.Get().ManualCombat
 
 	for evt := range s.Incoming.All() {
@@ -195,7 +195,7 @@ func (s DamageProcessingSystem) Run(t cardinal.Tick) {
 	}
 }
 
-func (s DamageProcessingSystem) resolveEntityType(target cardinal.Entity, hint string) string {
+func (s DamageProcessingSystem) resolveEntityType(target world.Entity, hint string) string {
 	if hint == "" {
 		return s.inferEntityType(target)
 	}
@@ -207,7 +207,7 @@ func (s DamageProcessingSystem) resolveEntityType(target cardinal.Entity, hint s
 	return hint
 }
 
-func (s DamageProcessingSystem) inferEntityType(target cardinal.Entity) string {
+func (s DamageProcessingSystem) inferEntityType(target world.Entity) string {
 	if s.Bosses.Has(target) {
 		return EntityTypeBoss
 	}
@@ -247,7 +247,7 @@ func (s DamageProcessingSystem) applyWildcards(evt *ApplyDamageSignal) (PlayerWi
 	return held, true
 }
 
-func (s DamageProcessingSystem) applyToEnemy(t cardinal.Tick, evt ApplyDamageSignal) {
+func (s DamageProcessingSystem) applyToEnemy(t world.Tick, evt ApplyDamageSignal) {
 	enemyTag, ok := s.Enemies.Get(evt.Target)
 	if !ok {
 		return
@@ -324,7 +324,7 @@ func (s DamageProcessingSystem) dealtByManualPlayer(evt ApplyDamageSignal, targe
 // is what gives a client the countdown and the telegraph, and the cast lock is stamped. The lock is
 // stamped whether or not the ability could be started, so the mob always goes off after the fuse
 // (Rampage's LightFuseOnLethalDamage, internal/enemies/systems/enemy_death_fuse.go:48).
-func (s DamageProcessingSystem) tryLightFuse(tick cardinal.TickNum, target cardinal.Entity, mobType string) bool {
+func (s DamageProcessingSystem) tryLightFuse(tick world.TickNum, target world.Entity, mobType string) bool {
 	if _, fuses := s.BlastMobTypes[mobType]; !fuses {
 		return false
 	}
@@ -348,7 +348,7 @@ func (s DamageProcessingSystem) tryLightFuse(tick cardinal.TickNum, target cardi
 // it did. An ability that is idle or awaits a command, and is not cooling down, starts targeting.
 // One that is already under way or cooling down is left alone (Rampage's triggerMobAbilityByOwner,
 // internal/enemies/systems/mob_ability.go:428).
-func (s DamageProcessingSystem) startMobAbility(mob cardinal.Entity, abilityID string) bool {
+func (s DamageProcessingSystem) startMobAbility(mob world.Entity, abilityID string) bool {
 	for e, inst := range s.Instances.Of(mob) {
 		if inst.Kit.AbilityID != abilityID {
 			continue
@@ -380,7 +380,7 @@ func (s DamageProcessingSystem) startMobAbility(mob cardinal.Entity, abilityID s
 	return false
 }
 
-func (s DamageProcessingSystem) applyToPlayer(t cardinal.Tick, evt ApplyDamageSignal) {
+func (s DamageProcessingSystem) applyToPlayer(t world.Tick, evt ApplyDamageSignal) {
 	if !s.Players.Has(evt.Target) {
 		return
 	}
@@ -429,7 +429,7 @@ func (s DamageProcessingSystem) applyToPlayer(t cardinal.Tick, evt ApplyDamageSi
 	s.emitProjResolved(evt, EntityTypePlayer, hpBefore, 0, false, DefaultPierceValue)
 }
 
-func (s DamageProcessingSystem) applyHealToPlayer(tick cardinal.TickNum, evt ApplyDamageSignal) {
+func (s DamageProcessingSystem) applyHealToPlayer(tick world.TickNum, evt ApplyDamageSignal) {
 	heal := calculateDamage(evt.Damage, 0)
 	if heal >= 0 {
 		return
@@ -439,7 +439,7 @@ func (s DamageProcessingSystem) applyHealToPlayer(tick cardinal.TickNum, evt App
 	s.emitDamageApplied(tick, evt, heal, EntityTypePlayer, 0)
 }
 
-func (s DamageProcessingSystem) isPlayerDamageBlocked(target cardinal.Entity) bool {
+func (s DamageProcessingSystem) isPlayerDamageBlocked(target world.Entity) bool {
 	if s.Debug.Get().InvulnerabilityEnabled {
 		return true
 	}
@@ -455,7 +455,7 @@ func (s DamageProcessingSystem) isPlayerDamageBlocked(target cardinal.Entity) bo
 	return false
 }
 
-func (s DamageProcessingSystem) applyCasterDamageDealtMult(caster cardinal.Entity, dmg float32) float32 {
+func (s DamageProcessingSystem) applyCasterDamageDealtMult(caster world.Entity, dmg float32) float32 {
 	if dmg <= 0 || caster.IsZero() {
 		return dmg
 	}
@@ -471,7 +471,7 @@ func (s DamageProcessingSystem) applyCasterDamageDealtMult(caster cardinal.Entit
 	return dmg
 }
 
-func (s DamageProcessingSystem) absorbPetShield(target cardinal.Entity, dmg int) int {
+func (s DamageProcessingSystem) absorbPetShield(target world.Entity, dmg int) int {
 	cur, ok := s.PetShields.Get(target)
 	if !ok || !cur.Active || cur.RemainingAbsorb <= 0 || dmg <= 0 {
 		return dmg
@@ -537,7 +537,7 @@ func (s DamageProcessingSystem) noteDownCause(evt ApplyDamageSignal) {
 	}
 }
 
-func (s DamageProcessingSystem) applyToBoss(t cardinal.Tick, evt ApplyDamageSignal) {
+func (s DamageProcessingSystem) applyToBoss(t world.Tick, evt ApplyDamageSignal) {
 	bossMeta, ok := s.Bosses.Get(evt.Target)
 	if !ok {
 		return
@@ -585,7 +585,7 @@ func (s DamageProcessingSystem) applyToBoss(t cardinal.Tick, evt ApplyDamageSign
 	s.emitProjResolved(evt, EntityTypeBoss, hpBefore, bossMeta.DefenseMultiplier, true, DefaultPierceValue)
 }
 
-func (s DamageProcessingSystem) applyToConstruct(t cardinal.Tick, evt ApplyDamageSignal) {
+func (s DamageProcessingSystem) applyToConstruct(t world.Tick, evt ApplyDamageSignal) {
 	if !s.Constructs.Has(evt.Target) {
 		return
 	}
@@ -619,7 +619,7 @@ func (s DamageProcessingSystem) applyToConstruct(t cardinal.Tick, evt ApplyDamag
 }
 
 func (s DamageProcessingSystem) emitDamageApplied(
-	tick cardinal.TickNum,
+	tick world.TickNum,
 	evt ApplyDamageSignal,
 	actual int,
 	targetType string,
@@ -671,7 +671,7 @@ func killSnapshotKit(kit AbilityKit) AbilityKit {
 }
 
 func (s DamageProcessingSystem) scheduleOnKillHooks(
-	tick cardinal.TickNum,
+	tick world.TickNum,
 	evt ApplyDamageSignal,
 	pos Position,
 	targetType string,
@@ -709,7 +709,7 @@ func (s DamageProcessingSystem) scheduleOnKillHooks(
 }
 
 func (s DamageProcessingSystem) scheduleOnCritHooks(
-	tick cardinal.TickNum,
+	tick world.TickNum,
 	evt ApplyDamageSignal,
 	targetType string,
 	actual int,
@@ -850,23 +850,23 @@ func clampHP(hp, maxHP int) int {
 type PlayerHealthSystem struct {
 	BleedoutDurations []float64 // indexed by ConsecutiveDownedCount-1
 
-	Phase      cardinal.ReadSingleton[GamePhase]
-	Intents    cardinal.Drain[HealthIntent]
-	Health     cardinal.Write[Health]
-	Downed     cardinal.Write[DownedState]
-	Metrics    cardinal.Write[Metric]
-	Velocities cardinal.Write[Velocity]
-	Dashes     cardinal.Write[DashState]
-	LastHits   cardinal.Write[LastHit]
-	Players    cardinal.Read[PlayerTag]
-	Positions  cardinal.Read[Position]
+	Phase      world.ReadSingleton[GamePhase]
+	Intents    world.Drain[HealthIntent]
+	Health     world.Write[Health]
+	Downed     world.Write[DownedState]
+	Metrics    world.Write[Metric]
+	Velocities world.Write[Velocity]
+	Dashes     world.Write[DashState]
+	LastHits   world.Write[LastHit]
+	Players    world.Read[PlayerTag]
+	Positions  world.Read[Position]
 
-	HealthReqs cardinal.Send[HealthUpdateRequestSignal]
-	DownedEvts cardinal.Emit[PlayerDowned]
+	HealthReqs world.Send[HealthUpdateRequestSignal]
+	DownedEvts world.Emit[PlayerDowned]
 }
 
 // Run applies queued player health deltas when gameplay is not paused.
-func (s PlayerHealthSystem) Run(t cardinal.Tick) {
+func (s PlayerHealthSystem) Run(t world.Tick) {
 	if s.Phase.Get().Paused {
 		return
 	}
@@ -876,7 +876,7 @@ func (s PlayerHealthSystem) Run(t cardinal.Tick) {
 	}
 }
 
-func (s PlayerHealthSystem) applyIntent(tick cardinal.TickNum, intent HealthIntent) {
+func (s PlayerHealthSystem) applyIntent(tick world.TickNum, intent HealthIntent) {
 	playerTag, ok := s.Players.Get(intent.Player)
 	if !ok {
 		return
@@ -919,8 +919,8 @@ func (s PlayerHealthSystem) applyIntent(tick cardinal.TickNum, intent HealthInte
 }
 
 func (s PlayerHealthSystem) enterDowned(
-	tick cardinal.TickNum,
-	player cardinal.Entity,
+	tick world.TickNum,
+	player world.Entity,
 	tag PlayerTag,
 	oldHP, maxHP int,
 ) {
@@ -986,12 +986,12 @@ func (s PlayerHealthSystem) bleedoutFor(consecutive int) float64 {
 
 // HealthUpdateEmitterSystem assigns unique per-tick EventIDs to HealthUpdate client events.
 type HealthUpdateEmitterSystem struct {
-	Requests cardinal.Recv[HealthUpdateRequestSignal]
-	Updates  cardinal.Emit[HealthUpdate]
+	Requests world.Recv[HealthUpdateRequestSignal]
+	Updates  world.Emit[HealthUpdate]
 }
 
 // Run emits deduplicated HealthUpdate events for every request received this tick.
-func (s HealthUpdateEmitterSystem) Run(t cardinal.Tick) {
+func (s HealthUpdateEmitterSystem) Run(t world.Tick) {
 	var seq uint64
 
 	for req := range s.Requests.All() {
@@ -1010,7 +1010,7 @@ func (s HealthUpdateEmitterSystem) Run(t cardinal.Tick) {
 }
 
 // healthEventID returns "hp_<tick>_<seq>_<entity>", unique within a shard's history.
-func healthEventID(tick cardinal.TickNum, seq uint64, e cardinal.Entity) string {
+func healthEventID(tick world.TickNum, seq uint64, e world.Entity) string {
 	// The longest ID is 65 bytes: "hp_", three 20-digit numbers and two separators. It fits the
 	// buffer, so the string is the only allocation.
 	var scratch [72]byte
@@ -1027,15 +1027,15 @@ func healthEventID(tick cardinal.TickNum, seq uint64, e cardinal.Entity) string 
 
 // MetricTrackingSystem records per-player damage dealt, received, ally healing, and kills.
 type MetricTrackingSystem struct {
-	Phase       cardinal.ReadSingleton[GamePhase]
-	DamageEvts  cardinal.Recv[DamageAppliedSignal]
-	EnemyDeaths cardinal.Recv[EnemyDeathSignal]
-	BossDeaths  cardinal.Recv[BossDeathSignal]
-	Metrics     cardinal.Write[Metric]
+	Phase       world.ReadSingleton[GamePhase]
+	DamageEvts  world.Recv[DamageAppliedSignal]
+	EnemyDeaths world.Recv[EnemyDeathSignal]
+	BossDeaths  world.Recv[BossDeathSignal]
+	Metrics     world.Write[Metric]
 }
 
 // Run updates player combat metrics for every damage and death signal in this tick.
-func (s MetricTrackingSystem) Run(cardinal.Tick) {
+func (s MetricTrackingSystem) Run(world.Tick) {
 	if s.Phase.Get().Paused {
 		return
 	}
@@ -1084,7 +1084,7 @@ func (s MetricTrackingSystem) trackDamage(evt DamageAppliedSignal) {
 	}
 }
 
-func (s MetricTrackingSystem) creditKill(killer cardinal.Entity, isElite bool) {
+func (s MetricTrackingSystem) creditKill(killer world.Entity, isElite bool) {
 	if killer.IsZero() {
 		return
 	}

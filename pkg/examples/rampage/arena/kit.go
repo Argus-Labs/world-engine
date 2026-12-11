@@ -1,8 +1,8 @@
 package arena
 
 import (
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // The arena counts in ticks and in units a tick, so that a run is the same run at any tick rate:
@@ -18,8 +18,8 @@ const (
 	// heroRing is the radius of the circle the heroes are seated on, about the origin.
 	heroRing = 3.0
 
-	castCooldown  cardinal.TickNum = 2
-	swingCooldown cardinal.TickNum = 6
+	castCooldown  world.TickNum = 2
+	swingCooldown world.TickNum = 6
 	// castRange is how far a hero can cast.
 	castRange = 14.0
 
@@ -32,9 +32,9 @@ const (
 
 	// reviveAfter is how long a hero stays down, and regenEvery how often one that is hurt gets
 	// regenHP back.
-	reviveAfter cardinal.TickNum = 60
-	regenEvery  cardinal.TickNum = 20
-	regenHP                      = 15
+	reviveAfter world.TickNum = 60
+	regenEvery  world.TickNum = 20
+	regenHP                   = 15
 
 	// retargetEvery is how often a mob looks for a nearer hero than the one it walks at.
 	retargetEvery = 16
@@ -42,7 +42,7 @@ const (
 	contactSlack = 0.05
 
 	// bossRespawn is how long after a boss dies the next one comes.
-	bossRespawn cardinal.TickNum = 200
+	bossRespawn world.TickNum = 200
 
 	defaultBodyRadius = 0.5
 )
@@ -92,7 +92,7 @@ func Kit() combat.AbilityKit {
 	return combat.AbilityKit{
 		AbilityID: "firebolt",
 		Crit:      combat.CritConfig{Chance: 0.25, Multiplier: 1.5},
-		OnCast: cardinal.ListOf(
+		OnCast: world.ListOf(
 			combat.HookSpec{Kind: combat.HookApplyDamage, Damage: 90, ModifierAmount: 10, Tag: "firebolt"},
 			combat.HookSpec{
 				Kind: combat.HookApplyDot, Damage: 20, DurationSec: 1.5, TickIntervalSec: 0.2, Tag: "burn",
@@ -109,9 +109,9 @@ func Kit() combat.AbilityKit {
 			},
 			combat.HookSpec{Kind: combat.HookRend, DurationSec: 2, ReturnMarkAmplifier: 2},
 		),
-		OnKill: cardinal.ListOf(combat.HookSpec{
+		OnKill: world.ListOf(combat.HookSpec{
 			Kind: combat.HookApplyBuff, BuffType: combat.BuffTypeDamage, ModifierAmount: 0.1, DurationSec: 1,
 		}),
-		OnMeleeHit: cardinal.ListOf(combat.HookSpec{Kind: combat.HookApplyDamage, Damage: 45, Tag: "slash"}),
+		OnMeleeHit: world.ListOf(combat.HookSpec{Kind: combat.HookApplyDamage, Damage: 45, Tag: "slash"}),
 	}
 }

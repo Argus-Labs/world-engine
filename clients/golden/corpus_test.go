@@ -15,8 +15,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/argus-labs/world-engine/clients/golden"
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
 )
 
@@ -161,11 +161,11 @@ type fixture struct {
 }
 
 func newFixture(
-	t *testing.T, name, lockText string, codecs []wire.Generated, modules ...cardinal.ModuleDef,
+	t *testing.T, name, lockText string, codecs []wire.Generated, modules ...world.ModuleDef,
 ) fixture {
 	t.Helper()
 
-	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, modules...)
+	shard, err := world.NewShard(world.ShardOptions{}, modules...)
 	require.NoError(t, err)
 
 	lock, err := wire.ParseLock(lockText)
@@ -202,14 +202,14 @@ func (f fixture) command(s *golden.Script, body any) {
 	require.NoError(f.t, s.Command(body))
 }
 
-func ent(index, generation uint32) cardinal.Entity {
-	return cardinal.Entity(uint64(index)<<32 | uint64(generation))
+func ent(index, generation uint32) world.Entity {
+	return world.Entity(uint64(index)<<32 | uint64(generation))
 }
 
 // row is one row of a table: the entity and its value. In a delete the value only names the
 // table.
 type row struct {
-	e cardinal.Entity
+	e world.Entity
 	v any
 }
 
@@ -395,7 +395,7 @@ func (f fixture) nums(typeName string) map[string]protowire.Number {
 }
 
 // rawUpserts is one row whose payload is written by hand, of the table of v's type.
-func (f fixture) rawUpserts(v any, e cardinal.Entity, payload []byte) []*cardinalv2.TableUpserts {
+func (f fixture) rawUpserts(v any, e world.Entity, payload []byte) []*cardinalv2.TableUpserts {
 	return []*cardinalv2.TableUpserts{{
 		TypeId:      f.typeID(v),
 		Indexes:     []uint32{e.Index()},

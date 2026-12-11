@@ -3,9 +3,9 @@ package arena
 import (
 	"math"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/detmath"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/detmath"
 )
 
 const (
@@ -42,14 +42,14 @@ type Field struct {
 	// reach is the largest radius among the bodies: a query's box grows by it.
 	reach float64
 	// found is the answer to the last OverlapAABB, overwritten by the next.
-	found []cardinal.Entity
+	found []world.Entity
 	// pairs is the BroadPhase system's buffer for the tick's contacts.
 	pairs []combat.ContactPair
 }
 
 // body is one enemy as the field sees it: a circle.
 type body struct {
-	entity cardinal.Entity
+	entity world.Entity
 	x, y   float64
 	radius float64
 	cell   int32
@@ -85,7 +85,7 @@ func (f *Field) reset() {
 }
 
 // add puts one enemy in the field being filled.
-func (f *Field) add(e cardinal.Entity, x, y, radius float64) {
+func (f *Field) add(e world.Entity, x, y, radius float64) {
 	cell := int32(f.column(y)*f.cols + f.column(x)) //nolint:gosec // G115: at most cols*cols, a few thousand
 
 	f.staged = append(f.staged, body{entity: e, x: x, y: y, radius: radius, cell: cell})
@@ -131,7 +131,7 @@ func (f *Field) Len() int {
 // OverlapAABB returns the enemies whose bodies reach into the box, in the field's order: by grid
 // cell, and inside a cell in table order. The slice is the field's and is overwritten by the next
 // call.
-func (f *Field) OverlapAABB(minX, minZ, maxX, maxZ float64) []cardinal.Entity {
+func (f *Field) OverlapAABB(minX, minZ, maxX, maxZ float64) []world.Entity {
 	f.found = f.found[:0]
 
 	if !(minX <= maxX && minZ <= maxZ) {
@@ -156,7 +156,7 @@ func (f *Field) OverlapAABB(minX, minZ, maxX, maxZ float64) []cardinal.Entity {
 
 // touching appends to dst a contact for every enemy whose body touches a hero standing at (x, y),
 // or stands within contactSlack of touching it, in the field's order.
-func (f *Field) touching(dst []combat.ContactPair, hero cardinal.Entity, x, y float64) []combat.ContactPair {
+func (f *Field) touching(dst []combat.ContactPair, hero world.Entity, x, y float64) []combat.ContactPair {
 	span := heroRadius + f.reach + contactSlack
 
 	c0, c1 := f.column(x-span), f.column(x+span)

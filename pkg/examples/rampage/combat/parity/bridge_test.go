@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // This file is the bridge: how a value Rampage recorded becomes the value of the port's type that
@@ -175,9 +175,9 @@ func hookSpec(kind combat.HookKind, raw rv) combat.HookSpec {
 
 // tagList is a hook's tags, which Rampage keeps beside the hook's parameters and the port on the
 // HookSpec itself.
-func tagList(l rv) cardinal.List[string] {
+func tagList(l rv) world.List[string] {
 	if l.isNil() {
-		return cardinal.List[string]{}
+		return world.List[string]{}
 	}
 
 	var tags []string
@@ -185,12 +185,12 @@ func tagList(l rv) cardinal.List[string] {
 		tags = append(tags, tag.str())
 	}
 
-	return cardinal.ListOf(tags...)
+	return world.ListOf(tags...)
 }
 
-func hookList(l rv) cardinal.List[combat.HookSpec] {
+func hookList(l rv) world.List[combat.HookSpec] {
 	if l.isNil() {
-		return cardinal.List[combat.HookSpec]{}
+		return world.List[combat.HookSpec]{}
 	}
 
 	var specs []combat.HookSpec
@@ -201,13 +201,13 @@ func hookList(l rv) cardinal.List[combat.HookSpec] {
 		specs = append(specs, spec)
 	}
 
-	return cardinal.ListOf(specs...)
+	return world.ListOf(specs...)
 }
 
 // scalingRules are an ability's stat-scaling rules, field for field.
-func scalingRules(l rv) cardinal.List[combat.ScalingRule] {
+func scalingRules(l rv) world.List[combat.ScalingRule] {
 	if l.isNil() {
-		return cardinal.List[combat.ScalingRule]{}
+		return world.List[combat.ScalingRule]{}
 	}
 
 	var rules []combat.ScalingRule
@@ -227,7 +227,7 @@ func scalingRules(l rv) cardinal.List[combat.ScalingRule] {
 		})
 	}
 
-	return cardinal.ListOf(rules...)
+	return world.ListOf(rules...)
 }
 
 // kitOf is the port's AbilityKit for one of Rampage's two forms of an ability's hooks: the ability
@@ -300,10 +300,10 @@ func deathPos(p rv) combat.Position {
 	return combat.Position{X: p.get("DeathX").f64(), Y: p.get("DeathZ").f64(), Altitude: p.get("DeathY").f64()}
 }
 
-func (o *oracle) ent(r rv) cardinal.Entity { return o.ref(r.u32()) }
+func (o *oracle) ent(r rv) world.Entity { return o.ref(r.u32()) }
 
 // entText is an entity Rampage names by the decimal string of its ID. An empty string is no entity.
-func (o *oracle) entText(r rv) cardinal.Entity {
+func (o *oracle) entText(r rv) world.Entity {
 	s := r.str()
 	if s == "" {
 		return 0
@@ -413,17 +413,17 @@ const msPerSecond = 1000
 // ticksCeil is the first tick at or after a time in milliseconds, and ticksFloor the tick a time
 // falls in. Rampage stamps delayed work in milliseconds of a clock that moves one tick's length a
 // tick; the port counts ticks.
-func (o *oracle) ticksCeil(ms int64) cardinal.TickNum {
+func (o *oracle) ticksCeil(ms int64) world.TickNum {
 	step := int64(o.tr.header.TickMS)
 
-	return cardinal.TickNum((ms + step - 1) / step)
+	return world.TickNum((ms + step - 1) / step)
 }
 
-func (o *oracle) ticksFloor(ms int64) cardinal.TickNum {
-	return cardinal.TickNum(ms / int64(o.tr.header.TickMS))
+func (o *oracle) ticksFloor(ms int64) world.TickNum {
+	return world.TickNum(ms / int64(o.tr.header.TickMS))
 }
 
-func tickNum(r rv) cardinal.TickNum { return cardinal.TickNum(r.u64()) }
+func tickNum(r rv) world.TickNum { return world.TickNum(r.u64()) }
 
 // phases maps Rampage's six ability phases to the port's four. The port's cooldown system acts on
 // idle, targeting and awaiting a command; the three phases of a cast in progress read as casting.
@@ -489,7 +489,7 @@ func rowPlayerTag(_ *oracle, m *modelEnt) (combat.PlayerTag, bool) {
 	_, bot := m.comps["bot_tag"]
 
 	row := combat.PlayerTag{
-		Owner:    cardinal.PlayerIdentity(c.get("PlayerID").str()),
+		Owner:    world.PlayerIdentity(c.get("PlayerID").str()),
 		Nickname: c.get("Nickname").str(),
 		IsBot:    bot,
 	}
@@ -709,12 +709,12 @@ func rowAoEZone(o *oracle, m *modelEnt) (combat.AoEZone, bool) {
 		return combat.AoEZone{}, false
 	}
 
-	var members []cardinal.Entity
+	var members []world.Entity
 	for _, e := range c.get("EntitiesInside").list() {
 		members = append(members, o.ent(e))
 	}
 
-	return combat.AoEZone{AbilityID: c.get("AbilityID").str(), Members: cardinal.ListOf(members...)}, true
+	return combat.AoEZone{AbilityID: c.get("AbilityID").str(), Members: world.ListOf(members...)}, true
 }
 
 func rowHealth(_ *oracle, m *modelEnt) (combat.Health, bool) {
@@ -802,7 +802,7 @@ func rowStackState(o *oracle, m *modelEnt) (combat.StackState, bool) {
 		})
 	}
 
-	return combat.StackState{Entries: cardinal.ListOf(entries...)}, len(entries) > 0
+	return combat.StackState{Entries: world.ListOf(entries...)}, len(entries) > 0
 }
 
 func rowBuffList(_ *oracle, m *modelEnt) (combat.BuffList, bool) {
@@ -968,7 +968,7 @@ func (o *oracle) oneActiveContacts() (combat.ActiveContacts, bool) {
 		})
 	}
 
-	return combat.ActiveContacts{Pairs: cardinal.ListOf(pairs...)}, true
+	return combat.ActiveContacts{Pairs: world.ListOf(pairs...)}, true
 }
 
 func (o *oracle) oneDelayedQueue() (combat.DelayedQueue, bool) {
@@ -1000,7 +1000,7 @@ func (o *oracle) oneDelayedQueue() (combat.DelayedQueue, bool) {
 		})
 	}
 
-	return combat.DelayedQueue{Hooks: cardinal.ListOf(hooks...), Deaths: cardinal.ListOf(deaths...)}, true
+	return combat.DelayedQueue{Hooks: world.ListOf(hooks...), Deaths: world.ListOf(deaths...)}, true
 }
 
 func (o *oracle) oneContactCooldowns() (combat.ContactCooldowns, bool) {
@@ -1018,7 +1018,7 @@ func (o *oracle) oneContactCooldowns() (combat.ContactCooldowns, bool) {
 		})
 	}
 
-	return combat.ContactCooldowns{Hits: cardinal.ListOf(hits...)}, true
+	return combat.ContactCooldowns{Hits: world.ListOf(hits...)}, true
 }
 
 // healthIntents is what Rampage's health intent queue holds.

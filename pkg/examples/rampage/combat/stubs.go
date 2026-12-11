@@ -6,7 +6,7 @@
 package combat
 
 import (
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // ServerTickRateHz matches Rampage's fixed 20 Hz gameplay tick rate.
@@ -88,26 +88,26 @@ func (d DebugFlags) EffectivePlayerDamageMultiplier() float32 {
 
 // ContactPair stubs one narrow-phase contact from physics2d ActiveContacts.
 type ContactPair struct {
-	EntityA   cardinal.Entity
-	EntityB   cardinal.Entity
+	EntityA   world.Entity
+	EntityB   world.Entity
 	CategoryA uint32
 	CategoryB uint32
 }
 
 // ActiveContacts stubs physics2d's per-tick narrow-phase contact list singleton.
 type ActiveContacts struct {
-	Pairs cardinal.List[ContactPair]
+	Pairs world.List[ContactPair]
 }
 
 // PhysicsQuery stubs the two physics2d queries melee contact uses: AABB overlap and LOS wall raycast.
 type PhysicsQuery interface {
-	OverlapAABB(minX, minZ, maxX, maxZ float64) []cardinal.Entity
+	OverlapAABB(minX, minZ, maxX, maxZ float64) []world.Entity
 	WallBlocksLOS(ax, az, bx, bz float64) bool
 }
 
 // PlayerTag stubs player identification and verified ownership.
 type PlayerTag struct {
-	Owner    cardinal.Identity
+	Owner    world.Identity
 	Nickname string
 	IsBot    bool
 	// Level is the player's level, which a stat-scaling rule may read. Rampage keeps it in a
@@ -187,7 +187,7 @@ func (w PlayerWildcards) DamageMultiplierFor(isDoT bool, sourceKind SourceKind) 
 // DownedState tracks a player's downed/bleedout status.
 type DownedState struct {
 	IsDowned               bool
-	DownedAtTick           cardinal.TickNum
+	DownedAtTick           world.TickNum
 	ConsecutiveDownedCount int
 	BleedoutDuration       float64
 }
@@ -245,33 +245,33 @@ type RoomBound struct {
 
 // MobAbilityState tracks an exploding mob's fuse cast lock.
 type MobAbilityState struct {
-	CastLockUntilTick     cardinal.TickNum
-	CastLockDurationTicks cardinal.TickNum
+	CastLockUntilTick     world.TickNum
+	CastLockDurationTicks world.TickNum
 }
 
 // AoEZone stubs active AoE zones checked by RemoveStatusEffectHookSystem's overlapping-zone guard.
 type AoEZone struct {
 	AbilityID string
-	Members   cardinal.List[cardinal.Entity]
+	Members   world.List[world.Entity]
 }
 
 // ProjectileStub stands in for the projectile module, which is not part of this example. Combat
 // tells it how much of a projectile's damage budget each hit used, with
 // ProjectileDamageResolvedSignal. A signal nothing receives is a startup error, so a shard that
 // runs combat without the real projectile module lists this one after it.
-func ProjectileStub() cardinal.ModuleDef {
-	return cardinal.Module("projectile_stub", cardinal.System[ProjectileResolvedSink]())
+func ProjectileStub() world.ModuleDef {
+	return world.Module("projectile_stub", world.System[ProjectileResolvedSink]())
 }
 
 // ProjectileResolvedSink receives ProjectileDamageResolvedSignal and does nothing with it.
 type ProjectileResolvedSink struct {
-	Resolved cardinal.Recv[ProjectileDamageResolvedSignal]
+	Resolved world.Recv[ProjectileDamageResolvedSignal]
 }
 
 // Run implements the system.
-func (ProjectileResolvedSink) Run(cardinal.Tick) {}
+func (ProjectileResolvedSink) Run(world.Tick) {}
 
 // Contains reports whether target is currently inside this zone.
-func (z AoEZone) Contains(target cardinal.Entity) bool {
-	return z.Members.ContainsFunc(func(e cardinal.Entity) bool { return e == target })
+func (z AoEZone) Contains(target world.Entity) bool {
+	return z.Members.ContainsFunc(func(e world.Entity) bool { return e == target })
 }

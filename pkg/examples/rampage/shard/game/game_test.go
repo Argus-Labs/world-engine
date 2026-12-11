@@ -8,12 +8,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/arena"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/shard/game"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/transport"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
 var update = flag.Bool("update", false, "rewrite cardinal.lock instead of checking it")
@@ -68,7 +68,7 @@ func TestShardBindsItsLockAndCodecs(t *testing.T) {
 	mods, err := game.Modules(arena.TierS())
 	require.NoError(t, err)
 
-	_, catalog, err := game.Bind(cardinal.ShardOptions{}, mods)
+	_, catalog, err := game.Bind(world.ShardOptions{}, mods)
 	require.NoError(t, err)
 
 	generated := make(map[string]bool)
@@ -78,7 +78,7 @@ func TestShardBindsItsLockAndCodecs(t *testing.T) {
 
 	for _, entry := range catalog.Entries() {
 		// The session signals are the framework's, never travel, and have no generated codec.
-		if entry.Type.PkgPath() == "github.com/argus-labs/world-engine/pkg/cardinal/transport" {
+		if entry.Type.PkgPath() == "github.com/argus-labs/world-engine/pkg/world/transport" {
 			continue
 		}
 
@@ -88,10 +88,10 @@ func TestShardBindsItsLockAndCodecs(t *testing.T) {
 	assert.True(t, transport.HasModule(mustShard(t, mods).Schema()), "the shard takes the session signals")
 }
 
-func mustShard(t *testing.T, mods []cardinal.ModuleDef) *cardinal.Shard {
+func mustShard(t *testing.T, mods []world.ModuleDef) *world.Shard {
 	t.Helper()
 
-	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, mods...)
+	shard, err := world.NewShard(world.ShardOptions{}, mods...)
 	require.NoError(t, err)
 
 	return shard
@@ -138,8 +138,8 @@ func TestCombatTypesKeepTheirNumbers(t *testing.T) {
 		}
 	}
 
-	combatShard, err := cardinal.NewShard(
-		cardinal.ShardOptions{}, combat.Module(combat.Config{}), combat.ProjectileStub())
+	combatShard, err := world.NewShard(
+		world.ShardOptions{}, combat.Module(combat.Config{}), combat.ProjectileStub())
 	require.NoError(t, err)
 
 	combatCatalog, err := wire.Bind(combatShard.Schema(), base, combat.WireCodecs()...)
@@ -148,7 +148,7 @@ func TestCombatTypesKeepTheirNumbers(t *testing.T) {
 	mods, err := game.Modules(arena.TierS())
 	require.NoError(t, err)
 
-	_, catalog, err := game.Bind(cardinal.ShardOptions{}, mods)
+	_, catalog, err := game.Bind(world.ShardOptions{}, mods)
 	require.NoError(t, err)
 
 	highest := uint32(0)

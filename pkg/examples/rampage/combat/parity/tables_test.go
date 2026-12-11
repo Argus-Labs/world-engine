@@ -4,9 +4,9 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // derivedComponent is the component the recorder writes for the facts combat reads that no Rampage
@@ -32,20 +32,20 @@ type portTable struct {
 
 	project func(o *oracle, m *modelEnt) (any, bool)
 
-	read   func(h *handles, e cardinal.Entity) (any, bool)
-	write  func(h *handles, e cardinal.Entity, v any)
-	remove func(h *handles, e cardinal.Entity)
+	read   func(h *handles, e world.Entity) (any, bool)
+	write  func(h *handles, e world.Entity, v any)
+	remove func(h *handles, e world.Entity)
 
-	rows func(w *cardinaltest.World) ([]cardinal.Entity, map[cardinal.Entity]any)
-	set  func(w *cardinaltest.World, e cardinal.Entity, v any)
-	del  func(w *cardinaltest.World, e cardinal.Entity)
+	rows func(w *worldtest.World) ([]world.Entity, map[world.Entity]any)
+	set  func(w *worldtest.World, e world.Entity, v any)
+	del  func(w *worldtest.World, e world.Entity)
 }
 
 // tableOf describes the table of T. absent, when given, says which values of T stand for no row:
 // Rampage keeps some components on an entity for its whole life and empties them where the port
 // deletes the row, and the two are the same state.
 func tableOf[T any](
-	pick func(*handles) cardinal.Write[T],
+	pick func(*handles) world.Write[T],
 	row func(*oracle, *modelEnt) (T, bool),
 	absent func(T) bool,
 	deps ...string,
@@ -60,7 +60,7 @@ func tableOf[T any](
 
 			return v, ok
 		},
-		read: func(h *handles, e cardinal.Entity) (any, bool) {
+		read: func(h *handles, e world.Entity) (any, bool) {
 			v, ok := pick(h).Get(e)
 			if ok && absent != nil && absent(v) {
 				return v, false
@@ -68,19 +68,19 @@ func tableOf[T any](
 
 			return v, ok
 		},
-		write:  func(h *handles, e cardinal.Entity, v any) { pick(h).Set(e, v.(T)) },
-		remove: func(h *handles, e cardinal.Entity) { pick(h).Delete(e) },
-		rows: func(w *cardinaltest.World) ([]cardinal.Entity, map[cardinal.Entity]any) {
+		write:  func(h *handles, e world.Entity, v any) { pick(h).Set(e, v.(T)) },
+		remove: func(h *handles, e world.Entity) { pick(h).Delete(e) },
+		rows: func(w *worldtest.World) ([]world.Entity, map[world.Entity]any) {
 			view, ok := w.Shard().View().TableByName("combat." + name)
 			if !ok {
 				panic("the port has no table " + name)
 			}
 
 			ents := slices.Clone(view.Entities())
-			out := make(map[cardinal.Entity]any, len(ents))
+			out := make(map[world.Entity]any, len(ents))
 
 			for _, e := range ents {
-				v, _ := cardinaltest.Get[T](w, e)
+				v, _ := worldtest.Get[T](w, e)
 				if absent != nil && absent(v) {
 					continue
 				}
@@ -90,8 +90,8 @@ func tableOf[T any](
 
 			return ents, out
 		},
-		set: func(w *cardinaltest.World, e cardinal.Entity, v any) { cardinaltest.Set(w, e, v.(T)) },
-		del: func(w *cardinaltest.World, e cardinal.Entity) { cardinaltest.Delete[T](w, e) },
+		set: func(w *worldtest.World, e world.Entity, v any) { worldtest.Set(w, e, v.(T)) },
+		del: func(w *worldtest.World, e world.Entity) { worldtest.Delete[T](w, e) },
 	}
 }
 
@@ -105,65 +105,65 @@ func noStacks(s combat.StackState) bool { return s.Entries.Len() == 0 }
 
 // portTables are the port's 29 component tables, in the order its manifest declares them.
 var portTables = []portTable{
-	tableOf(func(h *handles) cardinal.Write[combat.Position] { return h.Position },
+	tableOf(func(h *handles) world.Write[combat.Position] { return h.Position },
 		rowPosition, nil, "transform_2d", "altitude"),
-	tableOf(func(h *handles) cardinal.Write[combat.Velocity] { return h.Velocity },
+	tableOf(func(h *handles) world.Write[combat.Velocity] { return h.Velocity },
 		rowVelocity, nil, "velocity_2d"),
-	tableOf(func(h *handles) cardinal.Write[combat.PlayerTag] { return h.PlayerTag },
+	tableOf(func(h *handles) world.Write[combat.PlayerTag] { return h.PlayerTag },
 		rowPlayerTag, nil, "playertag", "bot_tag", "level"),
-	tableOf(func(h *handles) cardinal.Write[combat.DashState] { return h.DashState },
+	tableOf(func(h *handles) world.Write[combat.DashState] { return h.DashState },
 		rowDashState, nil, "dash_state"),
-	tableOf(func(h *handles) cardinal.Write[combat.LevelUpMode] { return h.LevelUpMode },
+	tableOf(func(h *handles) world.Write[combat.LevelUpMode] { return h.LevelUpMode },
 		rowLevelUpMode, nil, "level_up_mode"),
-	tableOf(func(h *handles) cardinal.Write[combat.PetShield] { return h.PetShield },
+	tableOf(func(h *handles) world.Write[combat.PetShield] { return h.PetShield },
 		rowPetShield, nil, "visual_pet_state"),
-	tableOf(func(h *handles) cardinal.Write[combat.PlayerWildcards] { return h.PlayerWildcards },
+	tableOf(func(h *handles) world.Write[combat.PlayerWildcards] { return h.PlayerWildcards },
 		rowPlayerWildcards, nil, "player_wildcards"),
-	tableOf(func(h *handles) cardinal.Write[combat.DownedState] { return h.DownedState },
+	tableOf(func(h *handles) world.Write[combat.DownedState] { return h.DownedState },
 		rowDownedState, nil, "downed_state"),
-	tableOf(func(h *handles) cardinal.Write[combat.LastHit] { return h.LastHit },
+	tableOf(func(h *handles) world.Write[combat.LastHit] { return h.LastHit },
 		rowLastHit, isZero[combat.LastHit], "last_hit"),
-	tableOf(func(h *handles) cardinal.Write[combat.Metric] { return h.Metric },
+	tableOf(func(h *handles) world.Write[combat.Metric] { return h.Metric },
 		rowMetric, nil, "combat_metric"),
-	tableOf(func(h *handles) cardinal.Write[combat.EnemyTag] { return h.EnemyTag },
+	tableOf(func(h *handles) world.Write[combat.EnemyTag] { return h.EnemyTag },
 		rowEnemyTag, nil, "enemytag"),
-	tableOf(func(h *handles) cardinal.Write[combat.EnemyStats] { return h.EnemyStats },
+	tableOf(func(h *handles) world.Write[combat.EnemyStats] { return h.EnemyStats },
 		rowEnemyStats, nil, "enemy_stats", bodyComponent),
-	tableOf(func(h *handles) cardinal.Write[combat.BossMetadata] { return h.BossMetadata },
+	tableOf(func(h *handles) world.Write[combat.BossMetadata] { return h.BossMetadata },
 		rowBossMetadata, nil, "boss_metadata", bossComponent),
-	tableOf(func(h *handles) cardinal.Write[combat.ConstructTag] { return h.ConstructTag },
+	tableOf(func(h *handles) world.Write[combat.ConstructTag] { return h.ConstructTag },
 		rowConstructTag, nil, "construct"),
-	tableOf(func(h *handles) cardinal.Write[combat.RoomBound] { return h.RoomBound },
+	tableOf(func(h *handles) world.Write[combat.RoomBound] { return h.RoomBound },
 		rowRoomBound, nil, "enemy_room_bound"),
-	tableOf(func(h *handles) cardinal.Write[combat.MobAbilityState] { return h.MobAbilityState },
+	tableOf(func(h *handles) world.Write[combat.MobAbilityState] { return h.MobAbilityState },
 		rowMobAbilityState, nil, "mob_ability_state"),
-	tableOf(func(h *handles) cardinal.Write[combat.AoEZone] { return h.AoEZone },
+	tableOf(func(h *handles) world.Write[combat.AoEZone] { return h.AoEZone },
 		rowAoEZone, nil, "aoe"),
-	tableOf(func(h *handles) cardinal.Write[combat.Health] { return h.Health },
+	tableOf(func(h *handles) world.Write[combat.Health] { return h.Health },
 		rowHealth, nil, "health"),
-	tableOf(func(h *handles) cardinal.Write[combat.Stats] { return h.Stats },
+	tableOf(func(h *handles) world.Write[combat.Stats] { return h.Stats },
 		rowStats, nil, "combat_stats"),
-	tableOf(func(h *handles) cardinal.Write[combat.Stunned] { return h.Stunned },
+	tableOf(func(h *handles) world.Write[combat.Stunned] { return h.Stunned },
 		rowStunned, isZero[combat.Stunned], "stunned"),
-	tableOf(func(h *handles) cardinal.Write[combat.RendMark] { return h.RendMark },
+	tableOf(func(h *handles) world.Write[combat.RendMark] { return h.RendMark },
 		rowRendMark, isZero[combat.RendMark], "rend_mark"),
-	tableOf(func(h *handles) cardinal.Write[combat.Invulnerable] { return h.Invulnerable },
+	tableOf(func(h *handles) world.Write[combat.Invulnerable] { return h.Invulnerable },
 		rowInvulnerable, isZero[combat.Invulnerable], "invulnerable"),
-	tableOf(func(h *handles) cardinal.Write[combat.StackState] { return h.StackState },
+	tableOf(func(h *handles) world.Write[combat.StackState] { return h.StackState },
 		rowStackState, noStacks, "stack_state"),
-	tableOf(func(h *handles) cardinal.Write[combat.DoT] { return h.DoT },
+	tableOf(func(h *handles) world.Write[combat.DoT] { return h.DoT },
 		rowDoT, nil, "dot"),
-	tableOf(func(h *handles) cardinal.Write[combat.Buff] { return h.Buff },
+	tableOf(func(h *handles) world.Write[combat.Buff] { return h.Buff },
 		rowBuff, nil, "buff"),
-	tableOf(func(h *handles) cardinal.Write[combat.BuffList] { return h.BuffList },
+	tableOf(func(h *handles) world.Write[combat.BuffList] { return h.BuffList },
 		rowBuffList, isZero[combat.BuffList], "buff_list"),
-	tableOf(func(h *handles) cardinal.Write[combat.AbilityInstance] { return h.AbilityInstance },
+	tableOf(func(h *handles) world.Write[combat.AbilityInstance] { return h.AbilityInstance },
 		rowAbilityInstance, nil, "ability_instance"),
-	tableOf(func(h *handles) cardinal.Write[combat.AbilityRuntime] { return h.AbilityRuntime },
+	tableOf(func(h *handles) world.Write[combat.AbilityRuntime] { return h.AbilityRuntime },
 		rowAbilityRuntime, nil, "ability_runtime"),
 	// The row is made from a component of another entity, the history that names the player as its
 	// owner, so it lists no component of its own: (*oracle).feedHistories feeds it.
-	tableOf(func(h *handles) cardinal.Write[combat.MeleeHistory] { return h.MeleeHistory },
+	tableOf(func(h *handles) world.Write[combat.MeleeHistory] { return h.MeleeHistory },
 		rowMeleeHistory, nil),
 }
 
@@ -177,12 +177,12 @@ type portSingle struct {
 	read  func(h *handles) any
 	write func(h *handles, v any)
 
-	get func(w *cardinaltest.World) any
-	set func(w *cardinaltest.World, v any)
+	get func(w *worldtest.World) any
+	set func(w *worldtest.World, v any)
 }
 
 func singleOf[T any](
-	pick func(*handles) cardinal.WriteSingleton[T], one func(*oracle) (T, bool), deps ...string,
+	pick func(*handles) world.WriteSingleton[T], one func(*oracle) (T, bool), deps ...string,
 ) portSingle {
 	return portSingle{
 		name: reflect.TypeFor[T]().Name(),
@@ -194,22 +194,22 @@ func singleOf[T any](
 		},
 		read:  func(h *handles) any { return pick(h).Get() },
 		write: func(h *handles, v any) { pick(h).Set(v.(T)) },
-		get:   func(w *cardinaltest.World) any { return cardinaltest.GetSingleton[T](w) },
-		set:   func(w *cardinaltest.World, v any) { cardinaltest.SetSingleton(w, v.(T)) },
+		get:   func(w *worldtest.World) any { return worldtest.GetSingleton[T](w) },
+		set:   func(w *worldtest.World, v any) { worldtest.SetSingleton(w, v.(T)) },
 	}
 }
 
 // portSingles are the port's five singletons.
 var portSingles = []portSingle{
-	singleOf(func(h *handles) cardinal.WriteSingleton[combat.GamePhase] { return h.GamePhase },
+	singleOf(func(h *handles) world.WriteSingleton[combat.GamePhase] { return h.GamePhase },
 		(*oracle).oneGamePhase, derivedComponent),
-	singleOf(func(h *handles) cardinal.WriteSingleton[combat.DebugFlags] { return h.DebugFlags },
+	singleOf(func(h *handles) world.WriteSingleton[combat.DebugFlags] { return h.DebugFlags },
 		(*oracle).oneDebugFlags, derivedComponent, "debug_flags"),
-	singleOf(func(h *handles) cardinal.WriteSingleton[combat.ActiveContacts] { return h.ActiveContacts },
+	singleOf(func(h *handles) world.WriteSingleton[combat.ActiveContacts] { return h.ActiveContacts },
 		(*oracle).oneActiveContacts, "active_contacts"),
-	singleOf(func(h *handles) cardinal.WriteSingleton[combat.DelayedQueue] { return h.DelayedQueue },
+	singleOf(func(h *handles) world.WriteSingleton[combat.DelayedQueue] { return h.DelayedQueue },
 		(*oracle).oneDelayedQueue, "DelayedEvents"),
-	singleOf(func(h *handles) cardinal.WriteSingleton[combat.ContactCooldowns] { return h.ContactCooldowns },
+	singleOf(func(h *handles) world.WriteSingleton[combat.ContactCooldowns] { return h.ContactCooldowns },
 		(*oracle).oneContactCooldowns, "ContactDamageCooldowns"),
 }
 
@@ -221,17 +221,17 @@ type portSignal struct {
 
 	bridge func(o *oracle, p rv) any
 	send   func(s *sends, v any)
-	sent   func(w *cardinaltest.World) []any
+	sent   func(w *worldtest.World) []any
 }
 
-func signalOf[T any](from string, pick func(*sends) cardinal.Send[T], bridge func(*oracle, rv) T) portSignal {
+func signalOf[T any](from string, pick func(*sends) world.Send[T], bridge func(*oracle, rv) T) portSignal {
 	sig := portSignal{
 		name: reflect.TypeFor[T]().Name(),
 		from: from,
 		send: func(s *sends, v any) { pick(s).Send(v.(T)) },
-		sent: func(w *cardinaltest.World) []any {
+		sent: func(w *worldtest.World) []any {
 			var out []any
-			for _, v := range cardinaltest.Signals[T](w) {
+			for _, v := range worldtest.Signals[T](w) {
 				out = append(out, v)
 			}
 
@@ -249,31 +249,31 @@ func signalOf[T any](from string, pick func(*sends) cardinal.Send[T], bridge fun
 // portSignals are the port's ten signals.
 var portSignals = []portSignal{
 	signalOf("execute_hook_system_event",
-		func(s *sends) cardinal.Send[combat.ExecuteHookSignal] { return s.ExecuteHook }, (*oracle).sigExecuteHook),
+		func(s *sends) world.Send[combat.ExecuteHookSignal] { return s.ExecuteHook }, (*oracle).sigExecuteHook),
 	signalOf("hook_system_event",
-		func(s *sends) cardinal.Send[combat.DispatchedHookSignal] { return s.DispatchedHook },
+		func(s *sends) world.Send[combat.DispatchedHookSignal] { return s.DispatchedHook },
 		(*oracle).sigDispatchedHook),
 	signalOf("apply_damage_system_event",
-		func(s *sends) cardinal.Send[combat.ApplyDamageSignal] { return s.ApplyDamage }, (*oracle).applyDamage),
+		func(s *sends) world.Send[combat.ApplyDamageSignal] { return s.ApplyDamage }, (*oracle).applyDamage),
 	signalOf("remove_dot_system_event",
-		func(s *sends) cardinal.Send[combat.RemoveDoTSignal] { return s.RemoveDoT }, (*oracle).sigRemoveDoT),
+		func(s *sends) world.Send[combat.RemoveDoTSignal] { return s.RemoveDoT }, (*oracle).sigRemoveDoT),
 	signalOf("enemy_death_system",
-		func(s *sends) cardinal.Send[combat.EnemyDeathSignal] { return s.EnemyDeath }, (*oracle).sigEnemyDeath),
+		func(s *sends) world.Send[combat.EnemyDeathSignal] { return s.EnemyDeath }, (*oracle).sigEnemyDeath),
 	signalOf("boss_death_system",
-		func(s *sends) cardinal.Send[combat.BossDeathSignal] { return s.BossDeath }, (*oracle).sigBossDeath),
+		func(s *sends) world.Send[combat.BossDeathSignal] { return s.BossDeath }, (*oracle).sigBossDeath),
 	signalOf("damage_applied_system_event",
-		func(s *sends) cardinal.Send[combat.DamageAppliedSignal] { return s.DamageApplied },
+		func(s *sends) world.Send[combat.DamageAppliedSignal] { return s.DamageApplied },
 		(*oracle).sigDamageApplied),
 	signalOf("projectile_damage_resolved_system_event",
-		func(s *sends) cardinal.Send[combat.ProjectileDamageResolvedSignal] { return s.ProjectileResolved },
+		func(s *sends) world.Send[combat.ProjectileDamageResolvedSignal] { return s.ProjectileResolved },
 		(*oracle).sigProjectileResolved),
 	signalOf("health_update_request_system_event",
-		func(s *sends) cardinal.Send[combat.HealthUpdateRequestSignal] { return s.HealthUpdate },
+		func(s *sends) world.Send[combat.HealthUpdateRequestSignal] { return s.HealthUpdate },
 		(*oracle).sigHealthUpdate),
 	// Rampage hands its melee system a swing through a queue, not a system event: the signal is
 	// made from the queue's items ((*oracle).feedContacts), and is an input only.
 	signalOf(contactQueue,
-		func(s *sends) cardinal.Send[combat.MeleeContactSignal] { return s.MeleeContact },
+		func(s *sends) world.Send[combat.MeleeContactSignal] { return s.MeleeContact },
 		(*oracle).sigMeleeContact),
 }
 
@@ -293,16 +293,16 @@ type portEvent struct {
 	from string
 
 	bridge  func(o *oracle, p rv) any
-	emitted func(w *cardinaltest.World) []any
+	emitted func(w *worldtest.World) []any
 }
 
 func eventOf[T any](from string, bridge func(*oracle, rv) T) portEvent {
 	ev := portEvent{
 		name: reflect.TypeFor[T]().Name(),
 		from: from,
-		emitted: func(w *cardinaltest.World) []any {
+		emitted: func(w *worldtest.World) []any {
 			var out []any
-			for _, v := range cardinaltest.Events[T](w) {
+			for _, v := range worldtest.Events[T](w) {
 				out = append(out, v)
 			}
 

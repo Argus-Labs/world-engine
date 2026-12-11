@@ -28,9 +28,9 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // instanceHook is one hook of a dumped ability instance: its key in testdata/shipped_hooks.json and
@@ -97,10 +97,10 @@ func instanceSpec(t *testing.T, h instanceHook, leftOut ...string) combat.HookSp
 }
 
 // instanceHookList returns one trigger list of a dumped instance as an ability kit carries it.
-func instanceHookList(t *testing.T, instance, trigger string, leftOut ...string) cardinal.List[combat.HookSpec] {
+func instanceHookList(t *testing.T, instance, trigger string, leftOut ...string) world.List[combat.HookSpec] {
 	t.Helper()
 
-	var list cardinal.List[combat.HookSpec]
+	var list world.List[combat.HookSpec]
 	for _, h := range instanceHooks(t, instance, trigger) {
 		list.Append(instanceSpec(t, h, leftOut...))
 	}
@@ -202,12 +202,12 @@ func TestStormbringerUsesConductiveStacks(t *testing.T) {
 	app.DurationTicks = 1000
 	// Two full cycles plus one, so the test sees it fire, reset, and fire again.
 	for hit := 1; hit <= threshold*2+1; hit++ {
-		result := stacks.Apply(app, cardinal.TickNum(hit))
+		result := stacks.Apply(app, world.TickNum(hit))
 		if result.ThresholdsReached != 0 {
 			t.Fatalf("hit %d automatically fired a threshold", hit)
 		}
 
-		_, _, consumed := combat.ConsumeStacksFromHook(&stacks, ctx, cardinal.TickNum(hit))
+		_, _, consumed := combat.ConsumeStacksFromHook(&stacks, ctx, world.TickNum(hit))
 
 		want := 0
 		if hit%threshold == 0 {
@@ -309,7 +309,7 @@ func TestShippedStackMilestones(t *testing.T) {
 
 	// The Overload payoff's damage is the expression "$ctx.SourceDamage * 2.5", which a HookSpec
 	// cannot hold; no assertion ported here reads it.
-	overloadPayoffs := func(t *testing.T) cardinal.List[combat.HookSpec] {
+	overloadPayoffs := func(t *testing.T) world.List[combat.HookSpec] {
 		t.Helper()
 
 		return instanceHookList(t, overload, "OnStackThreshold", "damage")
@@ -353,7 +353,7 @@ func TestShippedStackMilestones(t *testing.T) {
 			t.Fatalf("payoffs queued per hit = %v, want %v", queued, fired)
 		}
 
-		if left, ok := cardinaltest.Get[combat.StackState](w, target); ok {
+		if left, ok := worldtest.Get[combat.StackState](w, target); ok {
 			t.Fatalf("after 6 hits the enemy still carries %+v", left)
 		}
 	})

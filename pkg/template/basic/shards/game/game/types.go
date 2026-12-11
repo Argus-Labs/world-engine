@@ -1,6 +1,6 @@
 package game
 
-import "github.com/argus-labs/world-engine/pkg/cardinal"
+import "github.com/argus-labs/world-engine/pkg/world"
 
 // -------------------------------------------------------------------------------------------------
 // State
@@ -19,7 +19,7 @@ type Health struct {
 // Gravestone is what is left of a player who died, and the tick the player died in.
 type Gravestone struct {
 	Nickname string
-	DiedAt   cardinal.TickNum
+	DiedAt   world.TickNum
 }
 
 // Presence counts the identities that have a session open on the shard.
@@ -50,7 +50,7 @@ type NewPlayer struct {
 // PlayerDeath is the event the killer receives when its attack kills a player.
 type PlayerDeath struct {
 	Nickname string
-	Killer   cardinal.Identity
+	Killer   world.Identity
 }
 
 // PlayerDied is the signal the attack system sends the graveyard system, inside one tick.

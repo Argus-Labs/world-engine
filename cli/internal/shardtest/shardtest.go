@@ -16,11 +16,11 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/host"
-	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/host"
+	"github.com/argus-labs/world-engine/pkg/world/transport"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
 )
@@ -41,7 +41,7 @@ type Options struct {
 	JournalDir string
 	// Modules, Lock and Codecs are the game: its manifest, the text of its cardinal.lock and its
 	// generated codecs. With no modules they are the basic template's.
-	Modules []cardinal.ModuleDef
+	Modules []world.ModuleDef
 	Lock    string
 	Codecs  []wire.Generated
 	// Resettable adds the host's debug module to the template's game, which lets the debug
@@ -142,10 +142,10 @@ func Start(tb testing.TB, opts Options) *Shard {
 
 // GrowLock returns the lock of a game whose manifest has gained modules since lock was written:
 // lock, with the types the modules add numbered after its own.
-func GrowLock(tb testing.TB, lock string, mods []cardinal.ModuleDef) string {
+func GrowLock(tb testing.TB, lock string, mods []world.ModuleDef) string {
 	tb.Helper()
 
-	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, mods...)
+	shard, err := world.NewShard(world.ShardOptions{}, mods...)
 	require.NoError(tb, err)
 
 	schema, err := wire.Reflect(shard.Schema())

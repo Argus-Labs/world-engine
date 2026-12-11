@@ -12,7 +12,7 @@
 package bridge
 
 import (
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // ModuleName is the name of the module each shard declares the messages in. It prefixes their
@@ -27,7 +27,7 @@ const (
 
 // Moved is what the game shard tells the chat shard when a player joins or moves.
 type Moved struct {
-	Player   cardinal.Identity
+	Player   world.Identity
 	Nickname string
 	X        int32
 	Y        int32
@@ -35,17 +35,17 @@ type Moved struct {
 
 // Said is what the chat shard tells the game shard when a player says something.
 type Said struct {
-	Player cardinal.Identity
+	Player world.Identity
 	Text   string
 }
 
 // Game returns the address of a project's game shard. A shard is told its project by the
 // CARDINAL_PROJECT variable, which `world start` sets from world.toml.
-func Game(project string) cardinal.Address {
-	return cardinal.ShardAddress(project, GameShard)
+func Game(project string) world.Address {
+	return world.ShardAddress(project, GameShard)
 }
 
 // Chat returns the address of a project's chat shard.
-func Chat(project string) cardinal.Address {
-	return cardinal.ShardAddress(project, ChatShard)
+func Chat(project string) world.Address {
+	return world.ShardAddress(project, ChatShard)
 }

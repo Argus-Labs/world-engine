@@ -7,38 +7,38 @@
 package game
 
 import (
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/transport"
 )
 
 // ModuleName prefixes the wire name of every type the module declares: "game.Health".
 const ModuleName = "game"
 
 // Module declares the game: its tables, its messages, and its systems in the order they run.
-func Module() cardinal.ModuleDef {
-	return cardinal.Module(ModuleName,
-		cardinal.Component[PlayerTag](cardinal.Public),
-		cardinal.Component[Health](cardinal.Public),
-		cardinal.Component[Gravestone](cardinal.Public),
-		cardinal.Singleton[Presence](cardinal.Public),
+func Module() world.ModuleDef {
+	return world.Module(ModuleName,
+		world.Component[PlayerTag](world.Public),
+		world.Component[Health](world.Public),
+		world.Component[Gravestone](world.Public),
+		world.Singleton[Presence](world.Public),
 
 		// Durable: the reply to CreatePlayer waits until its tick is in the journal, so a client
 		// that is told its player exists never loses it to a crash. Other replies go out at once.
-		cardinal.Command[CreatePlayer](cardinal.Durable()),
-		cardinal.Command[AttackPlayer](),
+		world.Command[CreatePlayer](world.Durable()),
+		world.Command[AttackPlayer](),
 
-		cardinal.Event[NewPlayer](),
-		cardinal.Event[PlayerDeath](cardinal.To(func(e PlayerDeath) cardinal.Identity { return e.Killer })),
+		world.Event[NewPlayer](),
+		world.Event[PlayerDeath](world.To(func(e PlayerDeath) world.Identity { return e.Killer })),
 
-		cardinal.Signal[PlayerDied](),
+		world.Signal[PlayerDied](),
 
-		cardinal.Init[SpawnDefaultPlayers](),
+		world.Init[SpawnDefaultPlayers](),
 
-		cardinal.System[TrackSessions](),
-		cardinal.System[CreatePlayerSystem](),
-		cardinal.System[RegenSystem](),
-		cardinal.System[AttackPlayerSystem](),
-		cardinal.System[GraveyardSystem](),
+		world.System[TrackSessions](),
+		world.System[CreatePlayerSystem](),
+		world.System[RegenSystem](),
+		world.System[AttackPlayerSystem](),
+		world.System[GraveyardSystem](),
 	)
 }
 
@@ -47,8 +47,8 @@ func Module() cardinal.ModuleDef {
 //
 // `world gen` reads this function: a framework module named here gets its types into
 // cardinal.lock, and `world gen --check` fails until it has.
-func Modules() []cardinal.ModuleDef {
-	return []cardinal.ModuleDef{
+func Modules() []world.ModuleDef {
+	return []world.ModuleDef{
 		transport.Module(),
 		Module(),
 	}

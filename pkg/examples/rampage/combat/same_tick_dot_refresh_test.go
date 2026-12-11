@@ -14,8 +14,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // causticCloudBurn returns the shipped Caustic Cloud burn: a refresh-tagged applyDoT that fires on
@@ -63,7 +63,7 @@ func TestApplyDoTHookSystem_SameTickRefreshKeepsOneBurn(t *testing.T) {
 			w := newDoTTickChainWorld(t)
 
 			target := seedDoTTargetEnemy(w)
-			spawned := []cardinal.Entity{spawnCaster(w), spawnCaster(w)}
+			spawned := []world.Entity{spawnCaster(w), spawnCaster(w)}
 
 			for i, caster := range tc.casters {
 				sendHook(w, combat.HookContext{

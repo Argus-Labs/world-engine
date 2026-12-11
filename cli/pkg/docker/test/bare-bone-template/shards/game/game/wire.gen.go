@@ -5,7 +5,7 @@ package game
 import (
 	_ "embed"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
 //go:embed cardinal.lock

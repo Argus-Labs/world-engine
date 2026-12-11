@@ -3,10 +3,10 @@ package arena
 import (
 	"math"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/detmath"
-	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/detmath"
+	"github.com/argus-labs/world-engine/pkg/world/transport"
 )
 
 // Seating is what it takes to give an identity a hero. Kickoff and Lobby both seat heroes, and
@@ -15,25 +15,25 @@ type Seating struct {
 	Seats int
 	Kit   combat.AbilityKit
 
-	Entities  cardinal.Entities
-	Heroes    cardinal.Write[Hero]
-	Intents   cardinal.Write[Intent]
-	Headings  cardinal.Write[Heading]
-	Tags      cardinal.Write[combat.PlayerTag]
-	Health    cardinal.Write[combat.Health]
-	Positions cardinal.Write[combat.Position]
-	Velocity  cardinal.Write[combat.Velocity]
-	Metrics   cardinal.Write[combat.Metric]
-	Stats     cardinal.Write[combat.Stats]
-	Wildcards cardinal.Write[combat.PlayerWildcards]
-	Melee     cardinal.Write[combat.MeleeHistory]
-	Abilities cardinal.Write[combat.AbilityInstance]
-	Runtimes  cardinal.Write[combat.AbilityRuntime]
-	Welcomes  cardinal.Emit[Welcome]
+	Entities  world.Entities
+	Heroes    world.Write[Hero]
+	Intents   world.Write[Intent]
+	Headings  world.Write[Heading]
+	Tags      world.Write[combat.PlayerTag]
+	Health    world.Write[combat.Health]
+	Positions world.Write[combat.Position]
+	Velocity  world.Write[combat.Velocity]
+	Metrics   world.Write[combat.Metric]
+	Stats     world.Write[combat.Stats]
+	Wildcards world.Write[combat.PlayerWildcards]
+	Melee     world.Write[combat.MeleeHistory]
+	Abilities world.Write[combat.AbilityInstance]
+	Runtimes  world.Write[combat.AbilityRuntime]
+	Welcomes  world.Emit[Welcome]
 }
 
 // heroOf returns the hero an identity owns, or zero when it has none.
-func heroOf(entities cardinal.Entities, heroes cardinal.Read[Hero], id cardinal.Identity) cardinal.Entity {
+func heroOf(entities world.Entities, heroes world.Read[Hero], id world.Identity) world.Entity {
 	for e := range entities.OwnedBy(id) {
 		if heroes.Has(e) {
 			return e
@@ -44,7 +44,7 @@ func heroOf(entities cardinal.Entities, heroes cardinal.Read[Hero], id cardinal.
 }
 
 // seat gives id a hero, unless it has one or every seat is taken, and returns the hero it has.
-func (s Seating) seat(id cardinal.Identity) cardinal.Entity {
+func (s Seating) seat(id world.Identity) world.Entity {
 	if hero := heroOf(s.Entities, s.Heroes.Read, id); !hero.IsZero() {
 		return hero
 	}
@@ -100,15 +100,15 @@ type Kickoff struct {
 	Seed          uint64
 	DebugCommands bool
 
-	Roster   cardinal.ReadSingleton[Roster]
-	Flags    cardinal.WriteSingleton[combat.DebugFlags]
-	Phase    cardinal.WriteSingleton[combat.GamePhase]
-	Wave     cardinal.WriteSingleton[Wave]
-	Director cardinal.WriteSingleton[Director]
+	Roster   world.ReadSingleton[Roster]
+	Flags    world.WriteSingleton[combat.DebugFlags]
+	Phase    world.WriteSingleton[combat.GamePhase]
+	Wave     world.WriteSingleton[Wave]
+	Director world.WriteSingleton[Director]
 }
 
 // Run implements the Init system.
-func (s Kickoff) Run(t cardinal.Tick) {
+func (s Kickoff) Run(t world.Tick) {
 	roster := s.Roster.Get()
 
 	s.Flags.Set(combat.DebugFlags{EnableDebugCommands: s.DebugCommands})
@@ -116,7 +116,7 @@ func (s Kickoff) Run(t cardinal.Tick) {
 	s.Phase.Set(combat.GamePhase{ManualCombat: true})
 
 	// Every run draws its own numbers.
-	rng := cardinal.NewRNG(s.Seed, uint64(roster.Runs))
+	rng := world.NewRNG(s.Seed, uint64(roster.Runs))
 
 	s.Director.Set(Director{Hi: rng.Hi, Lo: rng.Lo})
 	s.Wave.Set(Wave{Run: roster.Runs + 1, StartedAt: t.Number})
@@ -129,15 +129,15 @@ func (s Kickoff) Run(t cardinal.Tick) {
 type Lobby struct {
 	Seating Seating
 
-	Started      cardinal.Recv[transport.Started]
-	Connected    cardinal.Recv[transport.Connected]
-	Disconnected cardinal.Recv[transport.Disconnected]
-	Roster       cardinal.WriteSingleton[Roster]
-	Wave         cardinal.WriteSingleton[Wave]
+	Started      world.Recv[transport.Started]
+	Connected    world.Recv[transport.Connected]
+	Disconnected world.Recv[transport.Disconnected]
+	Roster       world.WriteSingleton[Roster]
+	Wave         world.WriteSingleton[Wave]
 }
 
 // Run implements the system.
-func (s Lobby) Run(cardinal.Tick) {
+func (s Lobby) Run(world.Tick) {
 	if !s.Wave.Get().Seated {
 		for id := range s.Roster.Get().Present.Values() {
 			s.Seating.seat(id)
@@ -156,7 +156,7 @@ func (s Lobby) Run(cardinal.Tick) {
 			s.leave(id)
 		}
 
-		s.Roster.Mut().Present = cardinal.List[cardinal.Identity]{}
+		s.Roster.Mut().Present = world.List[world.Identity]{}
 	}
 
 	// An identity's sessions come and go in turn, so of the signals about one identity in one
@@ -176,7 +176,7 @@ func (s Lobby) Run(cardinal.Tick) {
 }
 
 // balance returns how many more sessions of id opened than ended this tick.
-func (s Lobby) balance(id cardinal.Identity) int {
+func (s Lobby) balance(id world.Identity) int {
 	n := 0
 
 	for joined := range s.Connected.All() {
@@ -195,8 +195,8 @@ func (s Lobby) balance(id cardinal.Identity) int {
 }
 
 // list puts id on the roster and reports whether it was not on it.
-func (s Lobby) list(id cardinal.Identity) bool {
-	if s.Roster.Get().Present.ContainsFunc(func(have cardinal.Identity) bool { return have == id }) {
+func (s Lobby) list(id world.Identity) bool {
+	if s.Roster.Get().Present.ContainsFunc(func(have world.Identity) bool { return have == id }) {
 		return false
 	}
 
@@ -206,8 +206,8 @@ func (s Lobby) list(id cardinal.Identity) bool {
 }
 
 // unlist takes id off the roster and reports whether it was on it.
-func (s Lobby) unlist(id cardinal.Identity) bool {
-	at := s.Roster.Get().Present.IndexFunc(func(have cardinal.Identity) bool { return have == id })
+func (s Lobby) unlist(id world.Identity) bool {
+	at := s.Roster.Get().Present.IndexFunc(func(have world.Identity) bool { return have == id })
 	if at < 0 {
 		return false
 	}
@@ -218,7 +218,7 @@ func (s Lobby) unlist(id cardinal.Identity) bool {
 }
 
 // join seats id's hero, or has the hero it left come back.
-func (s Lobby) join(id cardinal.Identity) {
+func (s Lobby) join(id world.Identity) {
 	hero := s.Seating.seat(id)
 	if hero.IsZero() {
 		return
@@ -230,7 +230,7 @@ func (s Lobby) join(id cardinal.Identity) {
 }
 
 // leave marks id's hero as away. The hero keeps its seat: its player may come back.
-func (s Lobby) leave(id cardinal.Identity) {
+func (s Lobby) leave(id world.Identity) {
 	hero := heroOf(s.Seating.Entities, s.Seating.Heroes.Read, id)
 	if hero.IsZero() {
 		return

@@ -8,80 +8,80 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // handles is every table, singleton and queue of the port. The oracle's own systems hold all of
 // them: a feeder writes what a system outside combat wrote, and the sink reads everything back.
 type handles struct {
-	World cardinal.Entities
+	World world.Entities
 
-	Position        cardinal.Write[combat.Position]
-	Velocity        cardinal.Write[combat.Velocity]
-	PlayerTag       cardinal.Write[combat.PlayerTag]
-	DashState       cardinal.Write[combat.DashState]
-	LevelUpMode     cardinal.Write[combat.LevelUpMode]
-	PetShield       cardinal.Write[combat.PetShield]
-	PlayerWildcards cardinal.Write[combat.PlayerWildcards]
-	DownedState     cardinal.Write[combat.DownedState]
-	LastHit         cardinal.Write[combat.LastHit]
-	Metric          cardinal.Write[combat.Metric]
-	EnemyTag        cardinal.Write[combat.EnemyTag]
-	EnemyStats      cardinal.Write[combat.EnemyStats]
-	BossMetadata    cardinal.Write[combat.BossMetadata]
-	ConstructTag    cardinal.Write[combat.ConstructTag]
-	RoomBound       cardinal.Write[combat.RoomBound]
-	MobAbilityState cardinal.Write[combat.MobAbilityState]
-	AoEZone         cardinal.Write[combat.AoEZone]
-	Health          cardinal.Write[combat.Health]
-	Stats           cardinal.Write[combat.Stats]
-	Stunned         cardinal.Write[combat.Stunned]
-	RendMark        cardinal.Write[combat.RendMark]
-	Invulnerable    cardinal.Write[combat.Invulnerable]
-	StackState      cardinal.Write[combat.StackState]
-	DoT             cardinal.Write[combat.DoT]
-	Buff            cardinal.Write[combat.Buff]
-	BuffList        cardinal.Write[combat.BuffList]
-	AbilityInstance cardinal.Write[combat.AbilityInstance]
-	AbilityRuntime  cardinal.Write[combat.AbilityRuntime]
-	MeleeHistory    cardinal.Write[combat.MeleeHistory]
+	Position        world.Write[combat.Position]
+	Velocity        world.Write[combat.Velocity]
+	PlayerTag       world.Write[combat.PlayerTag]
+	DashState       world.Write[combat.DashState]
+	LevelUpMode     world.Write[combat.LevelUpMode]
+	PetShield       world.Write[combat.PetShield]
+	PlayerWildcards world.Write[combat.PlayerWildcards]
+	DownedState     world.Write[combat.DownedState]
+	LastHit         world.Write[combat.LastHit]
+	Metric          world.Write[combat.Metric]
+	EnemyTag        world.Write[combat.EnemyTag]
+	EnemyStats      world.Write[combat.EnemyStats]
+	BossMetadata    world.Write[combat.BossMetadata]
+	ConstructTag    world.Write[combat.ConstructTag]
+	RoomBound       world.Write[combat.RoomBound]
+	MobAbilityState world.Write[combat.MobAbilityState]
+	AoEZone         world.Write[combat.AoEZone]
+	Health          world.Write[combat.Health]
+	Stats           world.Write[combat.Stats]
+	Stunned         world.Write[combat.Stunned]
+	RendMark        world.Write[combat.RendMark]
+	Invulnerable    world.Write[combat.Invulnerable]
+	StackState      world.Write[combat.StackState]
+	DoT             world.Write[combat.DoT]
+	Buff            world.Write[combat.Buff]
+	BuffList        world.Write[combat.BuffList]
+	AbilityInstance world.Write[combat.AbilityInstance]
+	AbilityRuntime  world.Write[combat.AbilityRuntime]
+	MeleeHistory    world.Write[combat.MeleeHistory]
 
-	GamePhase        cardinal.WriteSingleton[combat.GamePhase]
-	DebugFlags       cardinal.WriteSingleton[combat.DebugFlags]
-	ActiveContacts   cardinal.WriteSingleton[combat.ActiveContacts]
-	DelayedQueue     cardinal.WriteSingleton[combat.DelayedQueue]
-	ContactCooldowns cardinal.WriteSingleton[combat.ContactCooldowns]
+	GamePhase        world.WriteSingleton[combat.GamePhase]
+	DebugFlags       world.WriteSingleton[combat.DebugFlags]
+	ActiveContacts   world.WriteSingleton[combat.ActiveContacts]
+	DelayedQueue     world.WriteSingleton[combat.DelayedQueue]
+	ContactCooldowns world.WriteSingleton[combat.ContactCooldowns]
 
-	HealthIntents cardinal.Push[combat.HealthIntent]
+	HealthIntents world.Push[combat.HealthIntent]
 }
 
 // sends is every signal of the port, for a feeder to send what a system outside combat emitted.
 type sends struct {
-	ExecuteHook        cardinal.Send[combat.ExecuteHookSignal]
-	DispatchedHook     cardinal.Send[combat.DispatchedHookSignal]
-	ApplyDamage        cardinal.Send[combat.ApplyDamageSignal]
-	RemoveDoT          cardinal.Send[combat.RemoveDoTSignal]
-	EnemyDeath         cardinal.Send[combat.EnemyDeathSignal]
-	BossDeath          cardinal.Send[combat.BossDeathSignal]
-	DamageApplied      cardinal.Send[combat.DamageAppliedSignal]
-	ProjectileResolved cardinal.Send[combat.ProjectileDamageResolvedSignal]
-	HealthUpdate       cardinal.Send[combat.HealthUpdateRequestSignal]
-	MeleeContact       cardinal.Send[combat.MeleeContactSignal]
+	ExecuteHook        world.Send[combat.ExecuteHookSignal]
+	DispatchedHook     world.Send[combat.DispatchedHookSignal]
+	ApplyDamage        world.Send[combat.ApplyDamageSignal]
+	RemoveDoT          world.Send[combat.RemoveDoTSignal]
+	EnemyDeath         world.Send[combat.EnemyDeathSignal]
+	BossDeath          world.Send[combat.BossDeathSignal]
+	DamageApplied      world.Send[combat.DamageAppliedSignal]
+	ProjectileResolved world.Send[combat.ProjectileDamageResolvedSignal]
+	HealthUpdate       world.Send[combat.HealthUpdateRequestSignal]
+	MeleeContact       world.Send[combat.MeleeContactSignal]
 }
 
 // recvs is every signal of the port, for the sink to read the tick's whole streams.
 type recvs struct {
-	ExecuteHook        cardinal.Recv[combat.ExecuteHookSignal]
-	DispatchedHook     cardinal.Recv[combat.DispatchedHookSignal]
-	ApplyDamage        cardinal.Recv[combat.ApplyDamageSignal]
-	RemoveDoT          cardinal.Recv[combat.RemoveDoTSignal]
-	EnemyDeath         cardinal.Recv[combat.EnemyDeathSignal]
-	BossDeath          cardinal.Recv[combat.BossDeathSignal]
-	DamageApplied      cardinal.Recv[combat.DamageAppliedSignal]
-	ProjectileResolved cardinal.Recv[combat.ProjectileDamageResolvedSignal]
-	HealthUpdate       cardinal.Recv[combat.HealthUpdateRequestSignal]
-	MeleeContact       cardinal.Recv[combat.MeleeContactSignal]
+	ExecuteHook        world.Recv[combat.ExecuteHookSignal]
+	DispatchedHook     world.Recv[combat.DispatchedHookSignal]
+	ApplyDamage        world.Recv[combat.ApplyDamageSignal]
+	RemoveDoT          world.Recv[combat.RemoveDoTSignal]
+	EnemyDeath         world.Recv[combat.EnemyDeathSignal]
+	BossDeath          world.Recv[combat.BossDeathSignal]
+	DamageApplied      world.Recv[combat.DamageAppliedSignal]
+	ProjectileResolved world.Recv[combat.ProjectileDamageResolvedSignal]
+	HealthUpdate       world.Recv[combat.HealthUpdateRequestSignal]
+	MeleeContact       world.Recv[combat.MeleeContactSignal]
 }
 
 // feedCore is a feeder: the system that stands, in the port's schedule, where the systems outside
@@ -97,7 +97,7 @@ type feedCore struct {
 }
 
 // Run implements the system.
-func (f feedCore) Run(t cardinal.Tick) { f.oracle.feed(f.slot, &f.handles, &f.sends, t) }
+func (f feedCore) Run(t world.Tick) { f.oracle.feed(f.slot, &f.handles, &f.sends, t) }
 
 // sink is the last system of the schedule. It replays what ran after the last combat system. It
 // receives every signal, which is what lets every feeder hold a Send for each: a signal no later
@@ -111,7 +111,7 @@ type sink struct {
 }
 
 // Run implements the system.
-func (s sink) Run(t cardinal.Tick) {
+func (s sink) Run(t world.Tick) {
 	s.oracle.feed(s.slot, &s.handles, nil, t)
 }
 
@@ -163,124 +163,124 @@ var portSystems = []string{
 // oracleModule is the port's module with the oracle's systems between the port's own. The port
 // declares its manifest in unexported functions, so this repeats the declarations; it holds none of
 // the port's logic, and TestOracleShardMatchesPort fails when the two drift apart.
-func oracleModule(cfg combat.Config, o *oracle) cardinal.ModuleDef {
+func oracleModule(cfg combat.Config, o *oracle) world.ModuleDef {
 	core := func(slot int) feedCore { return feedCore{slot: slot, oracle: o} }
 
 	parts := oracleStateParts()
 	parts = append(parts, oracleMessageParts()...)
 	parts = append(parts,
-		cardinal.System(feed00{core(0)}), cardinal.System(combat.MeleeContactSystem{Physics: cfg.Physics}),
-		cardinal.System(feed01{core(1)}), cardinal.System[combat.EnemyCollisionSystem](),
-		cardinal.System(feed02{core(2)}), cardinal.System[combat.AttackPlayerSystem](),
-		cardinal.System(feed03{core(3)}), cardinal.System[combat.StunExpirySystem](),
-		cardinal.System(feed04{core(4)}), cardinal.System[combat.StackExpirySystem](),
-		cardinal.System(feed05{core(5)}), cardinal.System[combat.BuffManagerSystem](),
-		cardinal.System(feed06{core(6)}), cardinal.System[combat.InvulnerabilityExpirySystem](),
-		cardinal.System(feed07{core(7)}), cardinal.System[combat.DoTTickSystem](),
-		cardinal.System(feed08{core(8)}), cardinal.System[combat.AbilityCooldownSystem](),
-		cardinal.System(feed09{core(9)}), cardinal.System[combat.InflictStatusEffectCommandSystem](),
-		cardinal.System(feed10{core(10)}), cardinal.System[combat.DelayedEventQueueSystem](),
-		cardinal.System(feed11{core(11)}), cardinal.System[combat.HookExecutorSystem](),
-		cardinal.System(feed12{core(12)}), cardinal.System[combat.RendHookSystem](),
-		cardinal.System(feed13{core(13)}), cardinal.System[combat.StackHookSystem](),
-		cardinal.System(feed14{core(14)}), cardinal.System[combat.ApplyDamageHookSystem](),
-		cardinal.System(feed15{core(15)}), cardinal.System[combat.ApplyStunHookSystem](),
-		cardinal.System(feed16{core(16)}), cardinal.System[combat.RemoveStatusEffectHookSystem](),
-		cardinal.System(feed17{core(17)}), cardinal.System[combat.ApplyStatBoostHookSystem](),
-		cardinal.System(feed18{core(18)}), cardinal.System[combat.ApplyDotHookSystem](),
-		cardinal.System(feed19{core(19)}), cardinal.System[combat.RemoveDotHookSystem](),
-		cardinal.System(feed20{core(20)}),
-		cardinal.System(combat.MobFuseDetonationSystem{BlastMobTypes: cfg.BlastMobTypes}),
-		cardinal.System(feed21{core(21)}),
-		cardinal.System(combat.DamageProcessingSystem{BlastMobTypes: cfg.BlastMobTypes}),
-		cardinal.System(feed22{core(22)}),
-		cardinal.System(combat.MobDeathExplosionSystem{
+		world.System(feed00{core(0)}), world.System(combat.MeleeContactSystem{Physics: cfg.Physics}),
+		world.System(feed01{core(1)}), world.System[combat.EnemyCollisionSystem](),
+		world.System(feed02{core(2)}), world.System[combat.AttackPlayerSystem](),
+		world.System(feed03{core(3)}), world.System[combat.StunExpirySystem](),
+		world.System(feed04{core(4)}), world.System[combat.StackExpirySystem](),
+		world.System(feed05{core(5)}), world.System[combat.BuffManagerSystem](),
+		world.System(feed06{core(6)}), world.System[combat.InvulnerabilityExpirySystem](),
+		world.System(feed07{core(7)}), world.System[combat.DoTTickSystem](),
+		world.System(feed08{core(8)}), world.System[combat.AbilityCooldownSystem](),
+		world.System(feed09{core(9)}), world.System[combat.InflictStatusEffectCommandSystem](),
+		world.System(feed10{core(10)}), world.System[combat.DelayedEventQueueSystem](),
+		world.System(feed11{core(11)}), world.System[combat.HookExecutorSystem](),
+		world.System(feed12{core(12)}), world.System[combat.RendHookSystem](),
+		world.System(feed13{core(13)}), world.System[combat.StackHookSystem](),
+		world.System(feed14{core(14)}), world.System[combat.ApplyDamageHookSystem](),
+		world.System(feed15{core(15)}), world.System[combat.ApplyStunHookSystem](),
+		world.System(feed16{core(16)}), world.System[combat.RemoveStatusEffectHookSystem](),
+		world.System(feed17{core(17)}), world.System[combat.ApplyStatBoostHookSystem](),
+		world.System(feed18{core(18)}), world.System[combat.ApplyDotHookSystem](),
+		world.System(feed19{core(19)}), world.System[combat.RemoveDotHookSystem](),
+		world.System(feed20{core(20)}),
+		world.System(combat.MobFuseDetonationSystem{BlastMobTypes: cfg.BlastMobTypes}),
+		world.System(feed21{core(21)}),
+		world.System(combat.DamageProcessingSystem{BlastMobTypes: cfg.BlastMobTypes}),
+		world.System(feed22{core(22)}),
+		world.System(combat.MobDeathExplosionSystem{
 			BlastMobTypes: cfg.BlastMobTypes, BlastAbilities: cfg.BlastAbilities,
 		}),
-		cardinal.System(feed23{core(23)}), cardinal.System[combat.MetricTrackingSystem](),
-		cardinal.System(feed24{core(24)}),
-		cardinal.System(combat.PlayerHealthSystem{BleedoutDurations: cfg.BleedoutDurations}),
-		cardinal.System(feed25{core(25)}), cardinal.System[combat.HealthUpdateEmitterSystem](),
-		cardinal.System(feed26{core(26)}), cardinal.System[combat.DotRemovalSystem](),
-		cardinal.System(feed27{core(27)}), cardinal.System[combat.EnemyCleanupSystem](),
-		cardinal.System(sink{slot: len(portSystems), oracle: o}),
+		world.System(feed23{core(23)}), world.System[combat.MetricTrackingSystem](),
+		world.System(feed24{core(24)}),
+		world.System(combat.PlayerHealthSystem{BleedoutDurations: cfg.BleedoutDurations}),
+		world.System(feed25{core(25)}), world.System[combat.HealthUpdateEmitterSystem](),
+		world.System(feed26{core(26)}), world.System[combat.DotRemovalSystem](),
+		world.System(feed27{core(27)}), world.System[combat.EnemyCleanupSystem](),
+		world.System(sink{slot: len(portSystems), oracle: o}),
 	)
 
-	return cardinal.Module("combat", parts...)
+	return world.Module("combat", parts...)
 }
 
-func oracleStateParts() []cardinal.Part {
-	return []cardinal.Part{
-		cardinal.Component[combat.Position](cardinal.Public),
-		cardinal.Component[combat.Velocity](cardinal.Public),
-		cardinal.Component[combat.PlayerTag](cardinal.Public),
-		cardinal.Component[combat.DashState](cardinal.Public),
-		cardinal.Component[combat.LevelUpMode](cardinal.Owner),
-		cardinal.Component[combat.PetShield](cardinal.Public),
-		cardinal.Component[combat.PlayerWildcards](cardinal.Owner),
-		cardinal.Component[combat.DownedState](cardinal.Public),
-		cardinal.Component[combat.LastHit](cardinal.Private),
-		cardinal.Component[combat.Metric](cardinal.Public),
-		cardinal.Component[combat.EnemyTag](cardinal.Public),
-		cardinal.Component[combat.EnemyStats](cardinal.Private),
-		cardinal.Component[combat.BossMetadata](cardinal.Public),
-		cardinal.Component[combat.ConstructTag](cardinal.Public),
-		cardinal.Component[combat.RoomBound](cardinal.Private),
-		cardinal.Component[combat.MobAbilityState](cardinal.Private),
-		cardinal.Component[combat.AoEZone](cardinal.Private),
-		cardinal.Component[combat.Health](cardinal.Public),
-		cardinal.Component[combat.Stats](cardinal.Private),
-		cardinal.Component[combat.Stunned](cardinal.Public),
-		cardinal.Component[combat.RendMark](cardinal.Public),
-		cardinal.Component[combat.Invulnerable](cardinal.Public),
-		cardinal.Component[combat.StackState](cardinal.Public),
-		cardinal.Component[combat.DoT](cardinal.Private),
-		cardinal.Component[combat.Buff](cardinal.Private),
-		cardinal.Component[combat.BuffList](cardinal.Public),
-		cardinal.Component[combat.AbilityInstance](cardinal.Private),
-		cardinal.Component[combat.AbilityRuntime](cardinal.Owner),
-		cardinal.Component[combat.MeleeHistory](cardinal.Private),
-		cardinal.Singleton[combat.GamePhase](cardinal.Public),
-		cardinal.Singleton[combat.DebugFlags](cardinal.Private),
-		cardinal.Singleton[combat.ActiveContacts](cardinal.Private),
-		cardinal.Singleton[combat.DelayedQueue](cardinal.Private),
-		cardinal.Singleton[combat.ContactCooldowns](cardinal.Private),
-		cardinal.Queue[combat.HealthIntent](),
+func oracleStateParts() []world.Part {
+	return []world.Part{
+		world.Component[combat.Position](world.Public),
+		world.Component[combat.Velocity](world.Public),
+		world.Component[combat.PlayerTag](world.Public),
+		world.Component[combat.DashState](world.Public),
+		world.Component[combat.LevelUpMode](world.Owner),
+		world.Component[combat.PetShield](world.Public),
+		world.Component[combat.PlayerWildcards](world.Owner),
+		world.Component[combat.DownedState](world.Public),
+		world.Component[combat.LastHit](world.Private),
+		world.Component[combat.Metric](world.Public),
+		world.Component[combat.EnemyTag](world.Public),
+		world.Component[combat.EnemyStats](world.Private),
+		world.Component[combat.BossMetadata](world.Public),
+		world.Component[combat.ConstructTag](world.Public),
+		world.Component[combat.RoomBound](world.Private),
+		world.Component[combat.MobAbilityState](world.Private),
+		world.Component[combat.AoEZone](world.Private),
+		world.Component[combat.Health](world.Public),
+		world.Component[combat.Stats](world.Private),
+		world.Component[combat.Stunned](world.Public),
+		world.Component[combat.RendMark](world.Public),
+		world.Component[combat.Invulnerable](world.Public),
+		world.Component[combat.StackState](world.Public),
+		world.Component[combat.DoT](world.Private),
+		world.Component[combat.Buff](world.Private),
+		world.Component[combat.BuffList](world.Public),
+		world.Component[combat.AbilityInstance](world.Private),
+		world.Component[combat.AbilityRuntime](world.Owner),
+		world.Component[combat.MeleeHistory](world.Private),
+		world.Singleton[combat.GamePhase](world.Public),
+		world.Singleton[combat.DebugFlags](world.Private),
+		world.Singleton[combat.ActiveContacts](world.Private),
+		world.Singleton[combat.DelayedQueue](world.Private),
+		world.Singleton[combat.ContactCooldowns](world.Private),
+		world.Queue[combat.HealthIntent](),
 	}
 }
 
 // oracleMessageParts declares the port's signals, commands and events. The events carry no About
 // option: it says who is sent an event, which no tick reads.
-func oracleMessageParts() []cardinal.Part {
-	return []cardinal.Part{
-		cardinal.Signal[combat.ExecuteHookSignal](cardinal.External),
-		cardinal.Signal[combat.DispatchedHookSignal](),
-		cardinal.Signal[combat.ApplyDamageSignal](cardinal.External),
-		cardinal.Signal[combat.RemoveDoTSignal](),
-		cardinal.Signal[combat.EnemyDeathSignal](),
-		cardinal.Signal[combat.BossDeathSignal](),
-		cardinal.Signal[combat.DamageAppliedSignal](),
-		cardinal.Signal[combat.ProjectileDamageResolvedSignal](),
-		cardinal.Signal[combat.HealthUpdateRequestSignal](),
-		cardinal.Signal[combat.MeleeContactSignal](cardinal.External),
-		cardinal.Command[combat.AttackPlayerCommand](),
-		cardinal.Command[combat.InflictStatusEffectCommand](),
-		cardinal.Event[combat.DamageApplied](),
-		cardinal.Event[combat.EnemyHealthUpdate](),
-		cardinal.Event[combat.EnemyDeath](),
-		cardinal.Event[combat.BossHealthUpdate](),
-		cardinal.Event[combat.BossDeath](),
-		cardinal.Event[combat.ConstructHealthUpdate](),
-		cardinal.Event[combat.HealthUpdate](),
-		cardinal.Event[combat.PlayerDowned](),
-		cardinal.Event[combat.StatusEffectApplied](),
-		cardinal.Event[combat.StatusEffectRemoved](),
-		cardinal.Event[combat.SpeedBoostApplied](),
-		cardinal.Event[combat.StacksChanged](),
-		cardinal.Event[combat.ShieldStateChanged](),
-		cardinal.Event[combat.ActiveAbilityCooldownFinished](),
-		cardinal.Event[combat.AbilityCooldownReduced](),
-		cardinal.Event[combat.VFXSpawned](),
+func oracleMessageParts() []world.Part {
+	return []world.Part{
+		world.Signal[combat.ExecuteHookSignal](world.External),
+		world.Signal[combat.DispatchedHookSignal](),
+		world.Signal[combat.ApplyDamageSignal](world.External),
+		world.Signal[combat.RemoveDoTSignal](),
+		world.Signal[combat.EnemyDeathSignal](),
+		world.Signal[combat.BossDeathSignal](),
+		world.Signal[combat.DamageAppliedSignal](),
+		world.Signal[combat.ProjectileDamageResolvedSignal](),
+		world.Signal[combat.HealthUpdateRequestSignal](),
+		world.Signal[combat.MeleeContactSignal](world.External),
+		world.Command[combat.AttackPlayerCommand](),
+		world.Command[combat.InflictStatusEffectCommand](),
+		world.Event[combat.DamageApplied](),
+		world.Event[combat.EnemyHealthUpdate](),
+		world.Event[combat.EnemyDeath](),
+		world.Event[combat.BossHealthUpdate](),
+		world.Event[combat.BossDeath](),
+		world.Event[combat.ConstructHealthUpdate](),
+		world.Event[combat.HealthUpdate](),
+		world.Event[combat.PlayerDowned](),
+		world.Event[combat.StatusEffectApplied](),
+		world.Event[combat.StatusEffectRemoved](),
+		world.Event[combat.SpeedBoostApplied](),
+		world.Event[combat.StacksChanged](),
+		world.Event[combat.ShieldStateChanged](),
+		world.Event[combat.ActiveAbilityCooldownFinished](),
+		world.Event[combat.AbilityCooldownReduced](),
+		world.Event[combat.VFXSpawned](),
 	}
 }
 
@@ -289,7 +289,7 @@ func oracleMessageParts() []cardinal.Part {
 // trace (recordedPhysics).
 type nullPhysics struct{}
 
-func (nullPhysics) OverlapAABB(_, _, _, _ float64) []cardinal.Entity { return nil }
+func (nullPhysics) OverlapAABB(_, _, _, _ float64) []world.Entity { return nil }
 
 func (nullPhysics) WallBlocksLOS(_, _, _, _ float64) bool { return false }
 
@@ -305,24 +305,24 @@ func TestOracleShardMatchesPort(t *testing.T) {
 		BleedoutDurations: []float64{30},
 	}
 
-	port, err := cardinal.NewShard(cardinal.ShardOptions{}, combat.Module(cfg), combat.ProjectileStub())
+	port, err := world.NewShard(world.ShardOptions{}, combat.Module(cfg), combat.ProjectileStub())
 	require.NoError(t, err)
 
-	mirror, err := cardinal.NewShard(cardinal.ShardOptions{}, oracleModule(cfg, newOracle(t, nil)))
+	mirror, err := world.NewShard(world.ShardOptions{}, oracleModule(cfg, newOracle(t, nil)))
 	require.NoError(t, err)
 
 	type entry struct {
 		Name       string
-		Kind       cardinal.Kind
+		Kind       world.Kind
 		Type       string
-		Visibility cardinal.Visibility
+		Visibility world.Visibility
 		SyncEvery  int
 		PerShard   bool
 		External   bool
-		From       cardinal.Senders
+		From       world.Senders
 	}
 
-	schema := func(s *cardinal.Shard) []entry {
+	schema := func(s *world.Shard) []entry {
 		var out []entry
 
 		for _, e := range s.Schema() {
@@ -344,7 +344,7 @@ func TestOracleShardMatchesPort(t *testing.T) {
 		Entities, Reset                        bool
 	}
 
-	schedule := func(s *cardinal.Shard, keep func(cardinal.ScheduledSystem) bool) []system {
+	schedule := func(s *world.Shard, keep func(world.ScheduledSystem) bool) []system {
 		var out []system
 
 		for _, sys := range s.Schedule() {
@@ -361,8 +361,8 @@ func TestOracleShardMatchesPort(t *testing.T) {
 
 		return out
 	}
-	portSchedule := schedule(port, func(sys cardinal.ScheduledSystem) bool { return sys.Module == "combat" })
-	mirrorSchedule := schedule(mirror, func(sys cardinal.ScheduledSystem) bool {
+	portSchedule := schedule(port, func(sys world.ScheduledSystem) bool { return sys.Module == "combat" })
+	mirrorSchedule := schedule(mirror, func(sys world.ScheduledSystem) bool {
 		return sys.Type.PkgPath() == "github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
 	})
 	assert.Equal(t, portSchedule, mirrorSchedule, "the oracle's schedule is not the port's with feeders between")
@@ -395,11 +395,11 @@ func TestOracleShardMatchesPort(t *testing.T) {
 // of none the port does not have. A type the port adds fails here until it has a bridge or a line
 // in BOUNDARY.md.
 func TestBridgeCoversSchema(t *testing.T) {
-	port, err := cardinal.NewShard(cardinal.ShardOptions{}, combat.Module(combat.Config{Physics: nullPhysics{}}),
+	port, err := world.NewShard(world.ShardOptions{}, combat.Module(combat.Config{Physics: nullPhysics{}}),
 		combat.ProjectileStub())
 	require.NoError(t, err)
 
-	declared := make(map[cardinal.Kind][]string)
+	declared := make(map[world.Kind][]string)
 	for _, e := range port.Schema() {
 		declared[e.Kind] = append(declared[e.Kind], e.Type.Name())
 	}
@@ -413,15 +413,15 @@ func TestBridgeCoversSchema(t *testing.T) {
 		return out
 	}
 
-	assert.ElementsMatch(t, declared[cardinal.KindComponent],
+	assert.ElementsMatch(t, declared[world.KindComponent],
 		names(len(portTables), func(i int) string { return portTables[i].name }))
-	assert.ElementsMatch(t, declared[cardinal.KindSingleton],
+	assert.ElementsMatch(t, declared[world.KindSingleton],
 		names(len(portSingles), func(i int) string { return portSingles[i].name }))
-	assert.ElementsMatch(t, declared[cardinal.KindSignal],
+	assert.ElementsMatch(t, declared[world.KindSignal],
 		names(len(portSignals), func(i int) string { return portSignals[i].name }))
-	assert.ElementsMatch(t, declared[cardinal.KindEvent],
+	assert.ElementsMatch(t, declared[world.KindEvent],
 		names(len(portEvents), func(i int) string { return portEvents[i].name }))
-	assert.Equal(t, []string{"HealthIntent"}, declared[cardinal.KindQueue])
+	assert.Equal(t, []string{"HealthIntent"}, declared[world.KindQueue])
 	assert.ElementsMatch(t, []string{"AttackPlayerCommand", "InflictStatusEffectCommand"},
-		declared[cardinal.KindCommand], "the commands (*oracle).command bridges")
+		declared[world.KindCommand], "the commands (*oracle).command bridges")
 }

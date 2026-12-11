@@ -5,9 +5,9 @@ package game
 import (
 	_ "embed"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/bridge"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
 //go:embed cardinal.lock
@@ -129,7 +129,7 @@ func wireDecodeActivity(r *wire.Reader, v *Activity) {
 		case 1:
 			v.Online = wire.ReadBool[bool](r)
 		case 2:
-			v.LastActive = wire.ReadUint[cardinal.TickNum](r)
+			v.LastActive = wire.ReadUint[world.TickNum](r)
 		default:
 			r.Skip()
 		}
@@ -140,7 +140,7 @@ func wireDecodeBridgeMoved(r *wire.Reader, v *bridge.Moved) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Player = wire.ReadString[cardinal.Identity](r)
+			v.Player = wire.ReadString[world.Identity](r)
 		case 2:
 			v.Nickname = wire.ReadString[string](r)
 		case 3:
@@ -157,7 +157,7 @@ func wireDecodeBridgeSaid(r *wire.Reader, v *bridge.Said) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Player = wire.ReadString[cardinal.Identity](r)
+			v.Player = wire.ReadString[world.Identity](r)
 		case 2:
 			v.Text = wire.ReadString[string](r)
 		default:
@@ -215,7 +215,7 @@ func wireDecodePlayerJoined(r *wire.Reader, v *PlayerJoined) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Player = wire.ReadString[cardinal.Identity](r)
+			v.Player = wire.ReadString[world.Identity](r)
 		case 2:
 			v.Nickname = wire.ReadString[string](r)
 		case 3:
@@ -232,7 +232,7 @@ func wireDecodePlayerLeft(r *wire.Reader, v *PlayerLeft) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Player = wire.ReadString[cardinal.Identity](r)
+			v.Player = wire.ReadString[world.Identity](r)
 		default:
 			r.Skip()
 		}
@@ -243,7 +243,7 @@ func wireDecodePlayerMoved(r *wire.Reader, v *PlayerMoved) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Player = wire.ReadString[cardinal.Identity](r)
+			v.Player = wire.ReadString[world.Identity](r)
 		case 2:
 			v.X = wire.ReadSint[int32](r)
 		case 3:
@@ -273,7 +273,7 @@ func wireDecodeSpeech(r *wire.Reader, v *Speech) {
 		case 1:
 			v.Text = wire.ReadString[string](r)
 		case 2:
-			v.Until = wire.ReadUint[cardinal.TickNum](r)
+			v.Until = wire.ReadUint[world.TickNum](r)
 		default:
 			r.Skip()
 		}

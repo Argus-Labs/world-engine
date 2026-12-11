@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/immutable"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -91,12 +91,12 @@ func TestReadme_FullExamplesAreTheCompiledFiles(t *testing.T) {
 func TestReadme_InventoryExample(t *testing.T) {
 	t.Parallel()
 
-	w := cardinaltest.New(t, InventoryModule())
+	w := worldtest.New(t, InventoryModule())
 	alice := w.Player("alice")
 	bag := w.Spawn(alice, NewInventory())
 
 	inventory := func() ([]Item, []string) {
-		inv, ok := cardinaltest.Get[Inventory](w, bag)
+		inv, ok := worldtest.Get[Inventory](w, bag)
 		require.True(t, ok)
 
 		return slices.Collect(inv.Items.Values()), slices.Collect(inv.Recent.Values())
@@ -130,7 +130,7 @@ func TestReadme_InventoryExample(t *testing.T) {
 		Sorted: immutable.SliceOf("golden-key", "map", "potion"),
 		Newest: immutable.SliceOf("potion", "golden-key", "potion"),
 		Total:  7,
-	}}, cardinaltest.Events[InventoryChanged](w))
+	}}, worldtest.Events[InventoryChanged](w))
 
 	// A quiet tick clears the recent pickups, which is a change.
 	w.Tick()
@@ -139,14 +139,14 @@ func TestReadme_InventoryExample(t *testing.T) {
 	require.Len(t, items, 3)
 	require.Empty(t, recent)
 
-	changed := cardinaltest.Events[InventoryChanged](w)
+	changed := worldtest.Events[InventoryChanged](w)
 	require.Len(t, changed, 1)
 	require.Zero(t, changed[0].Newest.Len())
 	require.Equal(t, 7, changed[0].Total)
 
 	// The next one changes nothing: the system stores nothing and sends nothing.
 	w.Tick()
-	require.Empty(t, cardinaltest.Events[InventoryChanged](w))
+	require.Empty(t, worldtest.Events[InventoryChanged](w))
 	require.Empty(t, w.Changes().Tables)
 
 	// Giving the map away empties its stack, which is dropped. The tick after, the map is back,
@@ -174,7 +174,7 @@ func TestReadme_InventoryExample(t *testing.T) {
 	require.Len(t, items, 9)
 	require.Equal(t, []string{"b", "c", "d", "e", "f"}, recent)
 
-	changed = cardinaltest.Events[InventoryChanged](w)
+	changed = worldtest.Events[InventoryChanged](w)
 	require.Len(t, changed, 1)
 	require.Equal(t, []string{"f", "e", "d", "c", "b"}, slices.Collect(changed[0].Newest.Values()))
 	require.Equal(t, 13, changed[0].Total)
@@ -184,18 +184,18 @@ func TestReadme_InventoryExample(t *testing.T) {
 func TestReadme_ThreatExample(t *testing.T) {
 	t.Parallel()
 
-	w := cardinaltest.New(t, ThreatModule())
+	w := worldtest.New(t, ThreatModule())
 	alice := w.Player("alice")
-	boss := w.Spawn(cardinal.HostIdentity, NewThreat())
+	boss := w.Spawn(world.HostIdentity, NewThreat())
 
 	threat := func() (map[string]int64, []string) {
-		th, ok := cardinaltest.Get[Threat](w, boss)
+		th, ok := worldtest.Get[Threat](w, boss)
 		require.True(t, ok)
 
 		return maps.Collect(th.Table.All()), slices.Collect(th.Bans.Keys())
 	}
 	top := func() (string, map[string]int64) {
-		sent := cardinaltest.Events[TopThreat](w)
+		sent := worldtest.Events[TopThreat](w)
 		require.Len(t, sent, 1)
 
 		return sent[0].Player, maps.Collect(sent[0].Table.All())
@@ -220,19 +220,19 @@ func TestReadme_ThreatExample(t *testing.T) {
 
 	// A quiet tick changes nothing: the system stores nothing and sends nothing.
 	w.Tick()
-	require.Empty(t, cardinaltest.Events[TopThreat](w))
+	require.Empty(t, worldtest.Events[TopThreat](w))
 	require.Empty(t, w.Changes().Tables)
 
 	// The bans end at tick 1000, and a hit from a test account counts from then on.
 	w.TickN(997)
 	require.EqualValues(t, 999, w.TickNum())
-	require.Empty(t, cardinaltest.Events[TopThreat](w))
+	require.Empty(t, worldtest.Events[TopThreat](w))
 
 	w.Tick()
 
 	_, bans = threat()
 	require.Empty(t, bans)
-	require.Len(t, cardinaltest.Events[TopThreat](w), 1)
+	require.Len(t, worldtest.Events[TopThreat](w), 1)
 
 	w.Send(alice, Hit{Attacker: "tester-1", Damage: 99})
 	w.Tick()
@@ -271,51 +271,51 @@ func TestReadme_WhatAShardRefuses(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		part cardinal.Part
+		part world.Part
 		why  string
 	}{
-		{cardinal.Component[readmePlainSlice](), "readmePlainSlice.Items is a raw slice; use cardinal.List"},
-		{cardinal.Event[readmePlainSlice](), "readmePlainSlice.Items is a raw slice; use cardinal.List"},
-		{cardinal.Component[readmePlainMap](), "readmePlainMap.Table is a raw map; use cardinal.Map"},
-		{cardinal.Singleton[readmePlainMap](), "readmePlainMap.Table is a raw map; use cardinal.Map"},
-		{cardinal.Component[readmePointers](), "readmePointers.Items[] is a pointer"},
+		{world.Component[readmePlainSlice](), "readmePlainSlice.Items is a raw slice; use world.List"},
+		{world.Event[readmePlainSlice](), "readmePlainSlice.Items is a raw slice; use world.List"},
+		{world.Component[readmePlainMap](), "readmePlainMap.Table is a raw map; use world.Map"},
+		{world.Singleton[readmePlainMap](), "readmePlainMap.Table is a raw map; use world.Map"},
+		{world.Component[readmePointers](), "readmePointers.Items[] is a pointer"},
 	} {
-		_, err := cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("readme", tc.part))
-		require.ErrorIs(t, err, cardinal.ErrNotValueClosed, tc.why)
+		_, err := world.NewShard(world.ShardOptions{}, world.Module("readme", tc.part))
+		require.ErrorIs(t, err, world.ErrNotValueClosed, tc.why)
 		require.ErrorContains(t, err, tc.why)
 	}
 
 	// time.Time holds a pointer behind fields no codec can read, and the unexported field is
 	// found first.
-	_, err := cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("readme", cardinal.Component[readmeTimes]()))
-	require.ErrorIs(t, err, cardinal.ErrUnexportedStateField)
+	_, err := world.NewShard(world.ShardOptions{}, world.Module("readme", world.Component[readmeTimes]()))
+	require.ErrorIs(t, err, world.ErrUnexportedStateField)
 
 	// The same lists and tables as List and Map are accepted, under either name.
-	_, err = cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("readme",
-		cardinal.Component[Inventory](),
-		cardinal.Component[Threat](),
-		cardinal.Singleton[cardinal.List[Item]](),
-		cardinal.Event[cardinal.Map[string, int64]](),
+	_, err = world.NewShard(world.ShardOptions{}, world.Module("readme",
+		world.Component[Inventory](),
+		world.Component[Threat](),
+		world.Singleton[world.List[Item]](),
+		world.Event[world.Map[string, int64]](),
 	))
 	require.NoError(t, err)
 
 	var (
-		list  cardinal.List[Item]
-		table cardinal.Map[string, int64]
+		list  world.List[Item]
+		table world.Map[string, int64]
 	)
 
 	assert.IsType(t, immutable.Slice[Item]{}, list)
 	assert.IsType(t, immutable.Map[string, int64]{}, table)
-	assert.Equal(t, immutable.SliceOf(Item{ID: "map"}), cardinal.ListOf(Item{ID: "map"}))
+	assert.Equal(t, immutable.SliceOf(Item{ID: "map"}), world.ListOf(Item{ID: "map"}))
 }
 
 // readmeEdits makes the edits the README's "edit, then Set" rule is about, each on the inventory
 // whose first item names it.
 type readmeEdits struct {
-	Inventories cardinal.Write[Inventory]
+	Inventories world.Write[Inventory]
 }
 
-func (s readmeEdits) Run(cardinal.Tick) {
+func (s readmeEdits) Run(world.Tick) {
 	stored, late := Item{ID: "stored"}, Item{ID: "late"}
 
 	for e, inv := range s.Inventories.All() {
@@ -340,14 +340,14 @@ func (s readmeEdits) Run(cardinal.Tick) {
 func TestReadme_EditThenSet(t *testing.T) {
 	t.Parallel()
 
-	w := cardinaltest.New(t, cardinal.Module("readme",
-		cardinal.Component[Inventory](),
-		cardinal.System[readmeEdits](),
+	w := worldtest.New(t, world.Module("readme",
+		world.Component[Inventory](),
+		world.System[readmeEdits](),
 	))
 
-	rows := make(map[string]cardinal.Entity)
+	rows := make(map[string]world.Entity)
 	for _, name := range []string{"never set", "get, never set", "set", "mut"} {
-		rows[name] = w.Spawn(cardinal.HostIdentity, Inventory{Items: immutable.SliceOf(Item{ID: name})})
+		rows[name] = w.Spawn(world.HostIdentity, Inventory{Items: immutable.SliceOf(Item{ID: name})})
 	}
 
 	w.Tick()
@@ -358,7 +358,7 @@ func TestReadme_EditThenSet(t *testing.T) {
 		"set":            {{ID: "set"}, {ID: "stored"}},
 		"mut":            {{ID: "mut"}, {ID: "stored"}},
 	} {
-		inv, ok := cardinaltest.Get[Inventory](w, rows[name])
+		inv, ok := worldtest.Get[Inventory](w, rows[name])
 		require.True(t, ok)
 		assert.Equal(t, want, slices.Collect(inv.Items.Values()), name)
 	}
@@ -375,13 +375,13 @@ type (
 // readmeSender sends a value each way a system can, and edits its own copy afterwards. It
 // replaces the first element, which is the edit a Go slice would share with what was sent.
 type readmeSender struct {
-	Events cardinal.Emit[InventoryChanged]
-	Notes  cardinal.Send[readmeNote]
-	Jobs   cardinal.Push[readmeJob]
-	Mail   cardinal.Post[readmeMail]
+	Events world.Emit[InventoryChanged]
+	Notes  world.Send[readmeNote]
+	Jobs   world.Push[readmeJob]
+	Mail   world.Post[readmeMail]
 }
 
-func (s readmeSender) Run(cardinal.Tick) {
+func (s readmeSender) Run(world.Tick) {
 	const edited = "edited after sending"
 
 	event := InventoryChanged{IDs: immutable.SliceOf("sent")}
@@ -397,18 +397,18 @@ func (s readmeSender) Run(cardinal.Tick) {
 	job.Tags.Set(0, edited)
 
 	mail := readmeMail{Tags: immutable.SliceOf("sent")}
-	s.Mail.To(cardinal.ShardAddress("project", "elsewhere"), mail)
+	s.Mail.To(world.ShardAddress("project", "elsewhere"), mail)
 	mail.Tags.Set(0, edited)
 }
 
 // readmeFirstReader edits its copy of every note. It is also the system a queue must have to
 // drain it, and takes nothing.
 type readmeFirstReader struct {
-	Notes cardinal.Recv[readmeNote]
-	Jobs  cardinal.Drain[readmeJob]
+	Notes world.Recv[readmeNote]
+	Jobs  world.Drain[readmeJob]
 }
 
-func (s readmeFirstReader) Run(cardinal.Tick) {
+func (s readmeFirstReader) Run(world.Tick) {
 	for note := range s.Notes.All() {
 		note.Tags.Set(0, "edited by a reader")
 	}
@@ -416,11 +416,11 @@ func (s readmeFirstReader) Run(cardinal.Tick) {
 
 // readmeSecondReader keeps what it reads after the first reader's edit.
 type readmeSecondReader struct {
-	Notes cardinal.Recv[readmeNote]
-	Seen  cardinal.WriteSingleton[readmeSeen]
+	Notes world.Recv[readmeNote]
+	Seen  world.WriteSingleton[readmeSeen]
 }
 
-func (s readmeSecondReader) Run(cardinal.Tick) {
+func (s readmeSecondReader) Run(world.Tick) {
 	for note := range s.Notes.All() {
 		s.Seen.Set(readmeSeen(note))
 	}
@@ -431,27 +431,27 @@ func (s readmeSecondReader) Run(cardinal.Tick) {
 func TestReadme_WhatIsSentIsSafe(t *testing.T) {
 	t.Parallel()
 
-	w := cardinaltest.New(t, cardinal.Module("readme",
-		cardinal.Singleton[readmeSeen](),
-		cardinal.Event[InventoryChanged](),
-		cardinal.Signal[readmeNote](),
-		cardinal.Queue[readmeJob](),
-		cardinal.Outbox[readmeMail](),
-		cardinal.System[readmeSender](),
-		cardinal.System[readmeFirstReader](),
-		cardinal.System[readmeSecondReader](),
+	w := worldtest.New(t, world.Module("readme",
+		world.Singleton[readmeSeen](),
+		world.Event[InventoryChanged](),
+		world.Signal[readmeNote](),
+		world.Queue[readmeJob](),
+		world.Outbox[readmeMail](),
+		world.System[readmeSender](),
+		world.System[readmeFirstReader](),
+		world.System[readmeSecondReader](),
 	))
 
 	w.Tick()
 
 	sent := immutable.SliceOf("sent")
 
-	assert.Equal(t, []InventoryChanged{{IDs: sent}}, cardinaltest.Events[InventoryChanged](w))
-	assert.Equal(t, []readmeNote{{Tags: sent}}, cardinaltest.Signals[readmeNote](w))
-	assert.Equal(t, readmeSeen{Tags: sent}, cardinaltest.GetSingleton[readmeSeen](w))
-	assert.Equal(t, []readmeJob{{Tags: sent}}, cardinaltest.Queued[readmeJob](w))
+	assert.Equal(t, []InventoryChanged{{IDs: sent}}, worldtest.Events[InventoryChanged](w))
+	assert.Equal(t, []readmeNote{{Tags: sent}}, worldtest.Signals[readmeNote](w))
+	assert.Equal(t, readmeSeen{Tags: sent}, worldtest.GetSingleton[readmeSeen](w))
+	assert.Equal(t, []readmeJob{{Tags: sent}}, worldtest.Queued[readmeJob](w))
 
-	posted := cardinaltest.Posted[readmeMail](w)
+	posted := worldtest.Posted[readmeMail](w)
 	require.Len(t, posted, 1)
 	assert.Equal(t, readmeMail{Tags: sent}, posted[0].Body)
 }

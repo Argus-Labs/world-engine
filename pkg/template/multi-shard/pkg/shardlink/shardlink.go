@@ -43,10 +43,10 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/host"
-	"github.com/argus-labs/world-engine/pkg/cardinal/isc"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/host"
+	"github.com/argus-labs/world-engine/pkg/world/isc"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
 // DefaultProject is the project of a shard that is run with no CARDINAL_PROJECT, by hand.
@@ -79,7 +79,7 @@ func Configure(shard string) func(*host.Options) {
 		}
 
 		opts.Links = append(opts.Links, New(Options{
-			Address:  cardinal.ShardAddress(opts.Project, opts.ShardID),
+			Address:  world.ShardAddress(opts.Project, opts.ShardID),
 			URL:      os.Getenv("NATS_URL"),
 			Lock:     opts.Lock,
 			Codecs:   opts.Codecs,
@@ -92,14 +92,14 @@ func Configure(shard string) func(*host.Options) {
 // Options says which shard a link belongs to and how it reaches the others.
 type Options struct {
 	// Address is the shard's own address: "<project>.<shard>".
-	Address cardinal.Address
+	Address world.Address
 	// URL is the NATS server's URL. Empty means nats.DefaultURL.
 	URL string
 	// Lock and Codecs are the game's wire lock and generated codecs, as host.Wire takes them:
 	// message bodies are encoded and decoded with them.
 	Lock   string
 	Codecs []wire.Generated
-	// TickRate is the shard's tick rate. Zero means cardinal.DefaultTickRate.
+	// TickRate is the shard's tick rate. Zero means world.DefaultTickRate.
 	TickRate int
 	// Log receives the link's log. The zero value discards it.
 	Log zerolog.Logger
@@ -122,7 +122,7 @@ func New(opts Options) *Link {
 
 // Recovered implements host.Link: it binds the wire catalog to the recovered shard, starts
 // connecting to the broker, and starts the isc link.
-func (l *Link) Recovered(shard *cardinal.Shard, history uint64, durable cardinal.TickNum) error {
+func (l *Link) Recovered(shard *world.Shard, history uint64, durable world.TickNum) error {
 	catalog, err := wire.BindText(shard.Schema(), l.opts.Lock, l.opts.Codecs...)
 	if err != nil {
 		return fmt.Errorf("shardlink: bind the wire catalog: %w", err)
@@ -180,7 +180,7 @@ func (l *Link) Recovered(shard *cardinal.Shard, history uint64, durable cardinal
 }
 
 // Admit implements host.Link.
-func (l *Link) Admit(dst []cardinal.Input) []cardinal.Input {
+func (l *Link) Admit(dst []world.Input) []world.Input {
 	if l.inner == nil {
 		return dst
 	}
@@ -189,14 +189,14 @@ func (l *Link) Admit(dst []cardinal.Input) []cardinal.Input {
 }
 
 // Committed implements host.Link.
-func (l *Link) Committed(res *cardinal.TickResult, replies []cardinal.Reply) {
+func (l *Link) Committed(res *world.TickResult, replies []world.Reply) {
 	if l.inner != nil {
 		l.inner.Committed(res, replies)
 	}
 }
 
 // Durable implements host.Link.
-func (l *Link) Durable(through cardinal.TickNum) {
+func (l *Link) Durable(through world.TickNum) {
 	if l.inner != nil {
 		l.inner.Durable(through)
 	}

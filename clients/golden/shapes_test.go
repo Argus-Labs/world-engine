@@ -10,7 +10,7 @@ import (
 	"github.com/argus-labs/world-engine/clients/golden"
 	"github.com/argus-labs/world-engine/clients/golden/shapes"
 	"github.com/argus-labs/world-engine/clients/golden/shapes/depot"
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/world"
 	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
 )
 
@@ -134,7 +134,7 @@ func shapesCollections(t *testing.T) *golden.Script {
 	f.command(s, shapes.Submit{All: fullEverything(), Seq: math.MaxUint32})
 	f.command(s, shapes.Submit{})
 	f.command(s, shapes.Submit{All: shapes.Everything{Scalars: lowScalars(), Grid: shapes.Grid{-1, 0, 0, 0}}})
-	f.command(s, shapes.Order{Dish: "soup", Count: math.MaxUint16, Notes: cardinal.ListOf("hot", ""), For: b})
+	f.command(s, shapes.Order{Dish: "soup", Count: math.MaxUint16, Notes: world.ListOf("hot", ""), For: b})
 	f.command(s, shapes.Order{})
 	f.command(s, depot.Restock{Jar: someJar(), Count: 3, At: depot.Vec{X: 1, Y: 2, Z: 3}})
 	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 3, Replies: []*cardinalv2.Reply{
@@ -233,7 +233,7 @@ func shapesOdd(t *testing.T) *golden.Script {
 	return s
 }
 
-func oddScalars(f fixture, e cardinal.Entity) []byte {
+func oddScalars(f fixture, e world.Entity) []byte {
 	n := f.nums("shapes.Scalars")
 	overlong := func(b []byte, num protowire.Number, sevens ...byte) []byte {
 		return append(protowire.AppendTag(b, num, protowire.VarintType), sevens...)
@@ -264,7 +264,7 @@ func oddScalars(f fixture, e cardinal.Entity) []byte {
 	return unknowns(row, 200)
 }
 
-func oddShapes(f fixture, near, far cardinal.Entity) []byte {
+func oddShapes(f fixture, near, far world.Entity) []byte {
 	n := f.nums("shapes.Shapes")
 	f32, f64 := math.Float32bits, math.Float64bits
 	fixed64s := func(values ...uint64) []byte {

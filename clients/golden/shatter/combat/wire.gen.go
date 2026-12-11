@@ -5,8 +5,8 @@ package combat
 import (
 	_ "embed"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
 //go:embed cardinal.lock
@@ -69,7 +69,7 @@ func wireDecodeAttack(r *wire.Reader, v *Attack) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Target = wire.ReadFixed64[cardinal.Entity](r)
+			v.Target = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			v.Amount = wire.ReadSint[int32](r)
 		default:
@@ -82,7 +82,7 @@ func wireDecodeCastShatter(r *wire.Reader, v *CastShatter) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Target = wire.ReadFixed64[cardinal.Entity](r)
+			v.Target = wire.ReadFixed64[world.Entity](r)
 		default:
 			r.Skip()
 		}
@@ -93,7 +93,7 @@ func wireDecodeDamageDealt(r *wire.Reader, v *DamageDealt) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Target = wire.ReadFixed64[cardinal.Entity](r)
+			v.Target = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			v.Amount = wire.ReadSint[int32](r)
 		case 3:
@@ -123,7 +123,7 @@ func wireDecodeShatterMark(r *wire.Reader, v *ShatterMark) {
 		case 1:
 			v.Percent = wire.ReadSint[int32](r)
 		case 2:
-			v.ExpiresAt = wire.ReadUint[cardinal.TickNum](r)
+			v.ExpiresAt = wire.ReadUint[world.TickNum](r)
 		default:
 			r.Skip()
 		}

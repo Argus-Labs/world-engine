@@ -18,9 +18,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // The pure helpers behind the applyBuff merge (remainingDurationSeconds, shouldRefreshMatchingBuff)
@@ -29,7 +29,7 @@ import (
 
 // emitApplyBuff queues one applyBuff hook from caster onto target for the next tick.
 func emitApplyBuff(
-	w *cardinaltest.World, caster, target cardinal.Entity, buffType string, amount, duration float32, tag string,
+	w *worldtest.World, caster, target world.Entity, buffType string, amount, duration float32, tag string,
 ) {
 	sendHook(w, combat.HookContext{
 		Caster: caster,
@@ -45,9 +45,9 @@ func emitApplyBuff(
 }
 
 // appliedEffectIDs lists the effects the last tick announced to clients as applied.
-func appliedEffectIDs(w *cardinaltest.World) []string {
+func appliedEffectIDs(w *worldtest.World) []string {
 	var ids []string
-	for _, sent := range cardinaltest.Events[combat.StatusEffectApplied](w) {
+	for _, sent := range worldtest.Events[combat.StatusEffectApplied](w) {
 		ids = append(ids, sent.EffectID)
 	}
 
@@ -55,12 +55,12 @@ func appliedEffectIDs(w *cardinaltest.World) []string {
 }
 
 // waitBuffSecond runs the ticks that leave the next tick one second of buff time after the last.
-func waitBuffSecond(w *cardinaltest.World) {
+func waitBuffSecond(w *worldtest.World) {
 	w.TickN(combat.ServerTickRateHz - 1)
 }
 
 // buffStartTick is the tick a timed buff started on: the tick it expires at less its lifetime.
-func buffStartTick(buff combat.Buff) cardinal.TickNum {
+func buffStartTick(buff combat.Buff) world.TickNum {
 	return buff.ExpiresAtTick - combat.BuffLifetimeTicks(buff.DurationSec)
 }
 
@@ -128,7 +128,7 @@ func TestApplyBuffShorterReapplyIsNoOp(t *testing.T) {
 
 	require.Equal(t, first, buffsOnTarget(w, target), "the longer-lived slow must be kept unchanged")
 	require.Empty(t, appliedEffectIDs(w), "a re-apply that changes nothing must not be announced")
-	require.Empty(t, cardinaltest.Events[combat.SpeedBoostApplied](w))
+	require.Empty(t, worldtest.Events[combat.SpeedBoostApplied](w))
 }
 
 // Buffs only merge within one buff type: a damage debuff of the same size as a slow already on the
@@ -170,12 +170,12 @@ func TestApplyBuffStackingDamageFromAnotherSourceAddsSecondBuff(t *testing.T) {
 
 	require.Equal(t, []string{secondTag}, appliedEffectIDs(w))
 
-	sources := map[string]cardinal.Entity{}
+	sources := map[string]world.Entity{}
 	for _, buff := range buffsOnTarget(w, target) {
 		sources[buff.Tag] = buff.Source
 	}
 
-	require.Equal(t, map[string]cardinal.Entity{firstTag: first, secondTag: second}, sources)
+	require.Equal(t, map[string]world.Entity{firstTag: first, secondTag: second}, sources)
 }
 
 // The same source re-applying its stacking_damage buff with more time left refreshes its one

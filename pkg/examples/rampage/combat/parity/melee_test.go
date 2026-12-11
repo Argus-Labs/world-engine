@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // This file is what the oracle does for melee: the swings Rampage's melee system took from its
@@ -143,13 +143,13 @@ func (p recordedPhysics) answer(kind, name string, args [4]float64) *recordedQue
 }
 
 // OverlapAABB implements combat.PhysicsQuery.
-func (p recordedPhysics) OverlapAABB(minX, minZ, maxX, maxZ float64) []cardinal.Entity {
+func (p recordedPhysics) OverlapAABB(minX, minZ, maxX, maxZ float64) []world.Entity {
 	q := p.answer(queryOverlap, "OverlapAABB", [4]float64{minX, minZ, maxX, maxZ})
 	if q == nil {
 		return nil
 	}
 
-	out := make([]cardinal.Entity, 0, len(q.hits))
+	out := make([]world.Entity, 0, len(q.hits))
 	for _, id := range q.hits {
 		out = append(out, p.o.ref(id))
 	}
@@ -274,7 +274,7 @@ func rowMeleeHistory(o *oracle, m *modelEnt) (combat.MeleeHistory, bool) {
 		return combat.MeleeHistory{}, false
 	}
 
-	var targets []cardinal.Entity
+	var targets []world.Entity
 	for _, id := range h.get("Targets").list() {
 		targets = append(targets, o.ent(id))
 	}
@@ -282,7 +282,7 @@ func rowMeleeHistory(o *oracle, m *modelEnt) (combat.MeleeHistory, bool) {
 	return combat.MeleeHistory{
 		Sequence: h.get("Sequence").u32(),
 		Index:    h.get("Index").u32(),
-		Targets:  cardinal.ListOf(targets...),
+		Targets:  world.ListOf(targets...),
 		HasTip:   h.get("HasTip").boolean(),
 		Tip:      combat.Vec2{X: h.get("TipX").f64(), Y: h.get("TipZ").f64()},
 	}, true

@@ -12,8 +12,8 @@ package combat_test
 import (
 	"testing"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // Uses the shipped Gale Rend upgrade and actual mark, detonation and damage-resolution code.
@@ -71,14 +71,14 @@ func TestGaleRendMarkSurvivesPause(t *testing.T) {
 			}
 
 			if tc.pause {
-				cardinaltest.SetSingleton(w, combat.GamePhase{Paused: true})
+				worldtest.SetSingleton(w, combat.GamePhase{Paused: true})
 
 				for range 120 {
 					// Run 120 paused world steps (six seconds at the production 20 Hz rate).
 					w.Tick()
 				}
 
-				cardinaltest.SetSingleton(w, combat.GamePhase{})
+				worldtest.SetSingleton(w, combat.GamePhase{})
 				// Exactly one tick later per paused tick: a double bump would also pass the 2x check.
 				if got := mustGet[combat.RendMark](t, w, enemy).UntilTick; got != deadline+120 {
 					t.Fatalf("after 120 paused ticks the mark runs until tick %d, want %d", got, deadline+120)

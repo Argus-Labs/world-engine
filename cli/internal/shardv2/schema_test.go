@@ -8,9 +8,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 
 	"github.com/argus-labs/world-engine/cli/internal/shardv2"
 )
@@ -285,7 +285,7 @@ func TestSchemaEncodesWhatTheGamesCodecDoes(t *testing.T) {
 	schema, err := shardv2.ParseSchema(game.WireLock())
 	require.NoError(t, err)
 
-	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, game.Modules()...)
+	shard, err := world.NewShard(world.ShardOptions{}, game.Modules()...)
 	require.NoError(t, err)
 
 	catalog, err := wire.BindText(shard.Schema(), game.WireLock(), game.WireCodecs()...)

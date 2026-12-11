@@ -3,8 +3,8 @@
 package depot
 
 import (
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
 // WireCodecs returns the generated codec of every type this package's modules register. A host
@@ -234,7 +234,7 @@ func wireFieldArray2OfJar(b []byte, num uint32, v *[2]Jar) []byte {
 	return wire.EndArray(b, num, first, len(v))
 }
 
-func wireFieldListOfString(b []byte, num uint32, v *cardinal.List[string]) []byte {
+func wireFieldListOfString(b []byte, num uint32, v *world.List[string]) []byte {
 	for e := range v.Values() {
 		b = wire.PutString(b, num, e)
 	}

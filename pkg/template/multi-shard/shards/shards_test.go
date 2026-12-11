@@ -20,15 +20,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
-	"github.com/argus-labs/world-engine/pkg/cardinal/host"
-	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/bridge"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/shardlink"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/chat"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/game/game"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/host"
+	"github.com/argus-labs/world-engine/pkg/world/transport"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 const (
@@ -48,16 +48,16 @@ const (
 // each shard what the other posted, as a command from the other shard, and acknowledges it, which
 // is what the link does through NATS.
 type pair struct {
-	game *cardinaltest.World
-	chat *cardinaltest.World
+	game *worldtest.World
+	chat *worldtest.World
 }
 
 func newPair(t *testing.T) *pair {
 	t.Helper()
 
 	return &pair{
-		game: cardinaltest.New(t, game.Modules(game.Config{Project: project})...),
-		chat: cardinaltest.New(t, chat.Modules(chat.Config{Project: project})...),
+		game: worldtest.New(t, game.Modules(game.Config{Project: project})...),
+		chat: worldtest.New(t, chat.Modules(chat.Config{Project: project})...),
 	}
 }
 
@@ -66,12 +66,12 @@ func (p *pair) tick() {
 	p.game.Tick()
 	p.chat.Tick()
 
-	for _, moved := range cardinaltest.Posted[bridge.Moved](p.game) {
+	for _, moved := range worldtest.Posted[bridge.Moved](p.game) {
 		p.chat.Send(bridge.Game(project).Identity(), moved.Body)
 		p.game.Ack(moved.ID)
 	}
 
-	for _, said := range cardinaltest.Posted[bridge.Said](p.chat) {
+	for _, said := range worldtest.Posted[bridge.Said](p.chat) {
 		p.game.Send(bridge.Chat(project).Identity(), said.Body)
 		p.chat.Ack(said.ID)
 	}
@@ -89,7 +89,7 @@ func TestAMoveInTheGameIsHeardInTheChat(t *testing.T) {
 
 	assert.Equal(t,
 		[]chat.Spoke{{Author: chat.Announcer, Text: "Alice is at (1, 2)"}},
-		cardinaltest.Events[chat.Spoke](p.chat),
+		worldtest.Events[chat.Spoke](p.chat),
 	)
 
 	p.chat.Send(alice, chat.Say{Text: "hello"})
@@ -99,14 +99,14 @@ func TestAMoveInTheGameIsHeardInTheChat(t *testing.T) {
 	avatars := p.game.OwnedBy(alice)
 	require.Len(t, avatars, 1)
 
-	speech, ok := cardinaltest.Get[game.Speech](p.game, avatars[0])
+	speech, ok := worldtest.Get[game.Speech](p.game, avatars[0])
 	require.True(t, ok)
 	assert.Equal(t, "hello", speech.Text)
 
 	// Every message was acknowledged: nothing is left to deliver.
 	p.tick()
-	assert.Empty(t, cardinaltest.Outbox[bridge.Moved](p.game))
-	assert.Empty(t, cardinaltest.Outbox[bridge.Said](p.chat))
+	assert.Empty(t, worldtest.Outbox[bridge.Moved](p.game))
+	assert.Empty(t, worldtest.Outbox[bridge.Said](p.chat))
 }
 
 // TestTheShardsAreDeterministic plays one script on two pairs of shards and compares the digests
@@ -145,7 +145,7 @@ func TestTheShardsAreDeterministic(t *testing.T) {
 	}
 
 	// The script did something: messages crossed in both directions.
-	assert.NotZero(t, cardinaltest.GetSingleton[chat.Log](first.chat).Written)
+	assert.NotZero(t, worldtest.GetSingleton[chat.Log](first.chat).Written)
 }
 
 // TestTheShardsAgreeOnTheMessagesTheyExchange compares the two shards' locks. Each shard numbers
@@ -201,12 +201,12 @@ func TestTheShardsAgreeOnTheMessagesTheyExchange(t *testing.T) {
 // committed. The host calls it from the goroutine that ticks the shard.
 type probe struct {
 	// watch is called after every committed tick with the shard between two ticks.
-	watch func(shard *cardinal.Shard, res *cardinal.TickResult)
+	watch func(shard *world.Shard, res *world.TickResult)
 
-	shard *cardinal.Shard
+	shard *world.Shard
 
 	mu       sync.Mutex
-	queued   []cardinal.Input
+	queued   []world.Input
 	seq      uint64
 	rejected []string
 }
@@ -214,12 +214,12 @@ type probe struct {
 var _ host.Link = (*probe)(nil)
 
 // send queues a command for the shard's next tick.
-func (p *probe) send(from cardinal.Identity, command any) {
+func (p *probe) send(from world.Identity, command any) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	p.seq++
-	p.queued = append(p.queued, cardinal.Input{Sender: from, Seq: p.seq, Body: command})
+	p.queued = append(p.queued, world.Input{Sender: from, Seq: p.seq, Body: command})
 }
 
 // refused returns the replies to the test's commands that were not ok.
@@ -230,13 +230,13 @@ func (p *probe) refused() []string {
 	return slices.Clone(p.rejected)
 }
 
-func (p *probe) Recovered(shard *cardinal.Shard, _ uint64, _ cardinal.TickNum) error {
+func (p *probe) Recovered(shard *world.Shard, _ uint64, _ world.TickNum) error {
 	p.shard = shard
 
 	return nil
 }
 
-func (p *probe) Admit(dst []cardinal.Input) []cardinal.Input {
+func (p *probe) Admit(dst []world.Input) []world.Input {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -246,7 +246,7 @@ func (p *probe) Admit(dst []cardinal.Input) []cardinal.Input {
 	return dst
 }
 
-func (p *probe) Committed(res *cardinal.TickResult, replies []cardinal.Reply) {
+func (p *probe) Committed(res *world.TickResult, replies []world.Reply) {
 	p.mu.Lock()
 
 	for _, reply := range replies {
@@ -262,7 +262,7 @@ func (p *probe) Committed(res *cardinal.TickResult, replies []cardinal.Reply) {
 	}
 }
 
-func (*probe) Durable(cardinal.TickNum) {}
+func (*probe) Durable(world.TickNum) {}
 
 func (*probe) Close(context.Context) error { return nil }
 
@@ -291,7 +291,7 @@ type shardOptions struct {
 	lock    string
 	codecs  []wire.Generated
 	config  []byte
-	modules []cardinal.ModuleDef
+	modules []world.ModuleDef
 	probe   *probe
 }
 
@@ -314,7 +314,7 @@ func serve(t *testing.T, opts shardOptions) func() {
 		AuthMode:     transport.AuthModeDev,
 		Links: []host.Link{
 			shardlink.New(shardlink.Options{
-				Address:  cardinal.ShardAddress(project, opts.name),
+				Address:  world.ShardAddress(project, opts.name),
 				URL:      opts.nats,
 				Lock:     opts.lock,
 				Codecs:   opts.codecs,
@@ -391,11 +391,11 @@ func TestTheShardsTalkThroughNATS(t *testing.T) {
 	t.Parallel()
 
 	nats := startBroker(t)
-	alice := cardinal.PlayerIdentity("alice")
+	alice := world.PlayerIdentity("alice")
 
 	var saw seen
 
-	watchGame := func(shard *cardinal.Shard, _ *cardinal.TickResult) {
+	watchGame := func(shard *world.Shard, _ *world.TickResult) {
 		saw.mu.Lock()
 		defer saw.mu.Unlock()
 
@@ -404,23 +404,23 @@ func TestTheShardsTalkThroughNATS(t *testing.T) {
 		for e := range shard.OwnedBy(alice) {
 			saw.avatars++
 
-			if speech, ok := cardinal.Get[game.Speech](shard, e); ok {
+			if speech, ok := world.Get[game.Speech](shard, e); ok {
 				saw.speech = speech.Text
 			}
 		}
 
-		saw.owedByGame = len(cardinal.OutboxOf[bridge.Moved](shard))
+		saw.owedByGame = len(world.OutboxOf[bridge.Moved](shard))
 	}
 
-	watchChat := func(shard *cardinal.Shard, res *cardinal.TickResult) {
+	watchChat := func(shard *world.Shard, res *world.TickResult) {
 		saw.mu.Lock()
 		defer saw.mu.Unlock()
 
-		for _, spoke := range cardinal.EventsOf[chat.Spoke](res.Changes) {
+		for _, spoke := range world.EventsOf[chat.Spoke](res.Changes) {
 			saw.lines = append(saw.lines, spoke.Author+": "+spoke.Text)
 		}
 
-		saw.owedByChat = len(cardinal.OutboxOf[bridge.Said](shard))
+		saw.owedByChat = len(world.OutboxOf[bridge.Said](shard))
 	}
 
 	eventually := func(what string, holds func() bool) {
@@ -491,11 +491,11 @@ func TestTheShardsTalkThroughNATS(t *testing.T) {
 func TestAShardServesWithoutTheBroker(t *testing.T) {
 	t.Parallel()
 
-	alice := cardinal.PlayerIdentity("alice")
+	alice := world.PlayerIdentity("alice")
 
 	var saw seen
 
-	p := &probe{watch: func(shard *cardinal.Shard, _ *cardinal.TickResult) {
+	p := &probe{watch: func(shard *world.Shard, _ *world.TickResult) {
 		saw.mu.Lock()
 		defer saw.mu.Unlock()
 
@@ -504,7 +504,7 @@ func TestAShardServesWithoutTheBroker(t *testing.T) {
 			saw.avatars++
 		}
 
-		saw.owedByGame = len(cardinal.OutboxOf[bridge.Moved](shard))
+		saw.owedByGame = len(world.OutboxOf[bridge.Moved](shard))
 	}}
 
 	// Nothing listens on port 1.

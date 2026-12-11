@@ -6,9 +6,9 @@
 package linked
 
 import (
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/isc"
-	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/isc"
+	"github.com/argus-labs/world-engine/pkg/world/transport"
 )
 
 // ModuleName is the name of the game's own module.
@@ -33,23 +33,23 @@ type Light struct {
 
 // seed builds the state a run starts from: one beacon.
 type seed struct {
-	World   cardinal.Entities
-	Beacons cardinal.Write[Beacon]
+	World   world.Entities
+	Beacons world.Write[Beacon]
 }
 
 // Run implements the system.
-func (s seed) Run(cardinal.Tick) {
-	s.Beacons.Set(s.World.Spawn(cardinal.HostIdentity), Beacon{})
+func (s seed) Run(world.Tick) {
+	s.Beacons.Set(s.World.Spawn(world.HostIdentity), Beacon{})
 }
 
 // countVisits keeps Visits from the session signals of transport.Module.
 type countVisits struct {
-	Connected cardinal.Recv[transport.Connected]
-	Visits    cardinal.WriteSingleton[Visits]
+	Connected world.Recv[transport.Connected]
+	Visits    world.WriteSingleton[Visits]
 }
 
 // Run implements the system.
-func (s countVisits) Run(cardinal.Tick) {
+func (s countVisits) Run(world.Tick) {
 	if s.Connected.Len() == 0 {
 		return
 	}
@@ -63,13 +63,13 @@ func (s countVisits) Run(cardinal.Tick) {
 
 // switchBeacons applies every Light command.
 type switchBeacons struct {
-	Commands cardinal.Cmds[Light]
-	Beacons  cardinal.Write[Beacon]
+	Commands world.Cmds[Light]
+	Beacons  world.Write[Beacon]
 }
 
 // Run implements the system.
-func (s switchBeacons) Run(cardinal.Tick) {
-	s.Commands.Each(func(cmd cardinal.Cmd[Light]) error {
+func (s switchBeacons) Run(world.Tick) {
+	s.Commands.Each(func(cmd world.Cmd[Light]) error {
 		for e, beacon := range s.Beacons.All() {
 			s.Beacons.Set(e, Beacon{Lit: cmd.Body.On, Switched: beacon.Switched + 1})
 		}
@@ -79,20 +79,20 @@ func (s switchBeacons) Run(cardinal.Tick) {
 }
 
 // Module returns the game's own module.
-func Module() cardinal.ModuleDef {
-	return cardinal.Module(ModuleName,
-		cardinal.Component[Beacon](cardinal.Public),
-		cardinal.Singleton[Visits](cardinal.Public),
-		cardinal.Command[Light](),
-		cardinal.Init[seed](),
-		cardinal.System[countVisits](),
-		cardinal.System[switchBeacons](),
+func Module() world.ModuleDef {
+	return world.Module(ModuleName,
+		world.Component[Beacon](world.Public),
+		world.Singleton[Visits](world.Public),
+		world.Command[Light](),
+		world.Init[seed](),
+		world.System[countVisits](),
+		world.System[switchBeacons](),
 	)
 }
 
 // Modules returns the shard's manifest: the framework's two modules and the game's own.
-func Modules() []cardinal.ModuleDef {
-	return []cardinal.ModuleDef{
+func Modules() []world.ModuleDef {
+	return []world.ModuleDef{
 		transport.Module(),
 		isc.Module(),
 		Module(),

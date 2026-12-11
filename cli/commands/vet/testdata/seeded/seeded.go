@@ -7,7 +7,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // Body is a component.
@@ -52,13 +52,13 @@ func Step(s *State, dt, drag float64) int {
 
 // Mover is a system that keeps a count in a field of its own, which is not state.
 type Mover struct {
-	Bodies cardinal.Write[Body]
+	Bodies world.Write[Body]
 
 	moved int
 }
 
 // Run implements the system.
-func (s *Mover) Run(cardinal.Tick) {
+func (s *Mover) Run(world.Tick) {
 	for e, body := range s.Bodies.All() {
 		body.Position += float64(body.Velocity * 0.05)
 		s.Bodies.Set(e, body)

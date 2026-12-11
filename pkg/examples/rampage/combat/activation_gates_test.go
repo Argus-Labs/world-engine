@@ -22,9 +22,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // gatedHit is the part of a hook context the activation and AoE-tag gates read.
@@ -44,7 +44,7 @@ func runGatedHook(t *testing.T, hit gatedHit, gate func(*combat.HookSpec)) bool 
 	w := newCombatWorld(t, combat.Config{})
 	caster := spawnPlayer(w, w.Player("caster"), "Caster", 100)
 
-	cardinaltest.SendSignal(w, combat.ExecuteHookSignal{
+	worldtest.SendSignal(w, combat.ExecuteHookSignal{
 		Context: combat.HookContext{
 			Caster:        caster,
 			AbilityID:     cooldownTestAbility,
@@ -54,9 +54,9 @@ func runGatedHook(t *testing.T, hit gatedHit, gate func(*combat.HookSpec)) bool 
 			AoETag:        hit.aoeTag,
 		},
 	})
-	cardinaltest.RunSystem[combat.HookExecutorSystem](w)
+	worldtest.RunSystem[combat.HookExecutorSystem](w)
 
-	dispatched := cardinaltest.Signals[combat.DispatchedHookSignal](w)
+	dispatched := worldtest.Signals[combat.DispatchedHookSignal](w)
 	if len(dispatched) == 0 {
 		return false
 	}
@@ -137,7 +137,7 @@ func TestOnCritHooksFilterByDamageKind(t *testing.T) {
 		AbilityID: "crit_kind_test",
 		// Every hit crits, a DoT tick too.
 		Crit:   combat.CritConfig{Chance: 1, Multiplier: 2, DotsCanCrit: true},
-		OnCrit: cardinal.ListOf(globuleBlast, burnBlast, combat.HookSpec{Kind: combat.HookApplyStun, DurationSec: 1}),
+		OnCrit: world.ListOf(globuleBlast, burnBlast, combat.HookSpec{Kind: combat.HookApplyStun, DurationSec: 1}),
 	}
 
 	// critHooks deals one critical hit and returns the on-crit hooks it queued, oldest first.
@@ -151,15 +151,15 @@ func TestOnCritHooksFilterByDamageKind(t *testing.T) {
 		hit.EntityType = combat.EntityTypeEnemy
 		hit.Kit, hit.HasKit, hit.Crit = kit, true, kit.Crit
 
-		cardinaltest.SendSignal(w, hit)
+		worldtest.SendSignal(w, hit)
 		w.Tick()
 
-		damage := cardinaltest.Events[combat.DamageApplied](w)
+		damage := worldtest.Events[combat.DamageApplied](w)
 		require.Len(t, damage, 1)
 		require.True(t, damage[0].IsCrit, "premise: the hit crit")
 
 		var queued []combat.DelayedHook
-		for hook := range cardinaltest.GetSingleton[combat.DelayedQueue](w).Hooks.Values() {
+		for hook := range worldtest.GetSingleton[combat.DelayedQueue](w).Hooks.Values() {
 			queued = append(queued, hook)
 		}
 

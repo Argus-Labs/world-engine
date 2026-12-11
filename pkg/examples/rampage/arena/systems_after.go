@@ -1,8 +1,8 @@
 package arena
 
 import (
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // Tally keeps the scoreboard from combat's death signals, and ends a run that has lasted its
@@ -11,16 +11,16 @@ import (
 type Tally struct {
 	RunTicks int
 
-	Deaths     cardinal.Recv[combat.EnemyDeathSignal]
-	BossDeaths cardinal.Recv[combat.BossDeathSignal]
-	Wave       cardinal.WriteSingleton[Wave]
-	Roster     cardinal.WriteSingleton[Roster]
-	Over       cardinal.Emit[RunOver]
-	Reset      cardinal.Reset
+	Deaths     world.Recv[combat.EnemyDeathSignal]
+	BossDeaths world.Recv[combat.BossDeathSignal]
+	Wave       world.WriteSingleton[Wave]
+	Roster     world.WriteSingleton[Roster]
+	Over       world.Emit[RunOver]
+	Reset      world.Reset
 }
 
 // Run implements the system.
-func (s Tally) Run(t cardinal.Tick) {
+func (s Tally) Run(t world.Tick) {
 	if slain := s.Deaths.Len() + s.BossDeaths.Len(); slain > 0 {
 		wave := s.Wave.Mut()
 		wave.Slain += uint64(slain)
@@ -33,7 +33,7 @@ func (s Tally) Run(t cardinal.Tick) {
 	}
 
 	wave := s.Wave.Get()
-	if s.RunTicks <= 0 || t.Number-wave.StartedAt < cardinal.TickNum(s.RunTicks) {
+	if s.RunTicks <= 0 || t.Number-wave.StartedAt < world.TickNum(s.RunTicks) {
 		return
 	}
 
@@ -47,15 +47,15 @@ func (s Tally) Run(t cardinal.Tick) {
 // goes through combat's queue of health intents, which combat drained earlier in the tick: the
 // intent waits in the queue, across the tick boundary, for the next tick.
 type Medic struct {
-	Heroes  cardinal.Read[Hero]
-	Downed  cardinal.Write[combat.DownedState]
-	Health  cardinal.Write[combat.Health]
-	Mend    cardinal.Push[combat.HealthIntent]
-	Revived cardinal.Emit[HeroRevived]
+	Heroes  world.Read[Hero]
+	Downed  world.Write[combat.DownedState]
+	Health  world.Write[combat.Health]
+	Mend    world.Push[combat.HealthIntent]
+	Revived world.Emit[HeroRevived]
 }
 
 // Run implements the system.
-func (s Medic) Run(t cardinal.Tick) {
+func (s Medic) Run(t world.Tick) {
 	for hero, state := range s.Heroes.All() {
 		hp, ok := s.Health.Get(hero)
 		if !ok {
@@ -77,7 +77,7 @@ func (s Medic) Run(t cardinal.Tick) {
 		}
 
 		// The heroes take turns, by seat.
-		if hp.HP < hp.MaxHP && (t.Number+cardinal.TickNum(state.Seat))%regenEvery == 0 {
+		if hp.HP < hp.MaxHP && (t.Number+world.TickNum(state.Seat))%regenEvery == 0 {
 			s.Mend.Push(combat.HealthIntent{Player: hero, DeltaHP: regenHP})
 		}
 	}
