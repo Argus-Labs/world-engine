@@ -18,7 +18,7 @@ import (
 	"github.com/rotisserie/eris"
 
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 
 	"github.com/argus-labs/world-engine/cli/internal/debug"
 	"github.com/argus-labs/world-engine/cli/internal/shardv2"
@@ -246,7 +246,7 @@ type OutboxMessage struct {
 // decoded from their wire payloads through the shard's lock, so that numbers compare as numbers
 // whatever their width.
 func getStateV2(ctx context.Context, shard *v2Shard, args GetStateInput, filter stateFilter) (GetStateOutput, error) {
-	res, err := shard.client.Debug.GetState(ctx, connect.NewRequest(&cardinalv2.GetStateRequest{}))
+	res, err := shard.client.Debug.GetState(ctx, connect.NewRequest(&worldv2.GetStateRequest{}))
 	if err != nil {
 		return GetStateOutput{}, eris.Wrapf(err, "failed to read state from shard %q", args.ShardID)
 	}
@@ -323,12 +323,12 @@ type v2Entity struct {
 	// names are the wire names of the entity's components, in schema order, with each one's
 	// row beside it.
 	names []string
-	rows  []*cardinalv2.DebugRow
+	rows  []*worldv2.DebugRow
 }
 
 // gatherV2Entities turns the state's tables, which hold one row per entity that has the
 // component, into the entities with their components. Entities come in ascending index order.
-func gatherV2Entities(state *cardinalv2.GetStateResponse) []*v2Entity {
+func gatherV2Entities(state *worldv2.GetStateResponse) []*v2Entity {
 	entities := make([]*v2Entity, 0, len(state.GetEntities()))
 	byID := make(map[uint64]*v2Entity, len(state.GetEntities()))
 
@@ -360,7 +360,7 @@ func gatherV2Entities(state *cardinalv2.GetStateResponse) []*v2Entity {
 // flattenV2State is flattenWorldState for a v2 shard's state: the entities the filter accepts,
 // at most limit of them, each with its components keyed by wire name.
 func flattenV2State(
-	state *cardinalv2.GetStateResponse, schema *shardv2.Schema, limit int, filter stateFilter, where string,
+	state *worldv2.GetStateResponse, schema *shardv2.Schema, limit int, filter stateFilter, where string,
 ) (flattenResult, error) {
 	entities := gatherV2Entities(state)
 	result := flattenResult{entities: make([]EntityState, 0), total: len(entities)}

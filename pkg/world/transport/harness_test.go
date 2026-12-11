@@ -21,7 +21,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/replica"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // -------------------------------------------------------------------------------------------------
@@ -478,7 +478,7 @@ type clientOptions struct {
 	// hello, when set, is the hello the client sends: the one a mirror gives, which carries the
 	// reconnect token. Without it the client sends a hello with no token field, which is that of a
 	// client that has just started.
-	hello *cardinalv2.ClientHello
+	hello *worldv2.ClientHello
 	// via, when set, is the HTTP client the session is opened with: sessions opened with one
 	// client share its HTTP/2 connection. Without it the session gets a connection of its own.
 	via *http.Client
@@ -573,7 +573,7 @@ func (h *harness) tryOpen(player string, opts clientOptions) (*client, error) {
 	h.t.Cleanup(cancel)
 
 	hash := h.catalog.SchemaHash()
-	hello := &cardinalv2.ClientHello{
+	hello := &worldv2.ClientHello{
 		ProtocolEpoch: h.catalog.Epoch(), SchemaHash: hash[:], StreamEpoch: opts.lastStream,
 	}
 

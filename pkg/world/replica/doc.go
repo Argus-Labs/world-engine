@@ -1,7 +1,7 @@
 // Package replica replicates a shard's state to its clients. A Builder turns each tick's
 // ChangeSet into one frame per session, according to each table's visibility and each session's
 // interest, and a Mirror is the Go client that applies those frames. The bytes are the messages of
-// proto/worldengine/cardinal/v2/frame.proto; pkg/world/wire/FRAME.md says what a client
+// proto/worldengine/world/v2/frame.proto; pkg/world/wire/FRAME.md says what a client
 // does with them. The session stream itself, admission and authentication belong to the transport:
 // this package produces and consumes bytes.
 //

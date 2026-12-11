@@ -25,8 +25,8 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/journal"
 	"github.com/argus-labs/world-engine/pkg/world/replica/replicatest"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // -------------------------------------------------------------------------------------------------
@@ -410,9 +410,9 @@ func TestKillAndRestart(t *testing.T) {
 	httpClient, closeIdle := transport.NewH2CClient()
 	defer closeIdle()
 
-	debug := cardinalv2connect.NewDebugServiceClient(httpClient, one.url)
+	debug := worldv2connect.NewDebugServiceClient(httpClient, one.url)
 	height := func() world.TickNum {
-		resp, err := debug.GetState(t.Context(), connect.NewRequest(&cardinalv2.GetStateRequest{}))
+		resp, err := debug.GetState(t.Context(), connect.NewRequest(&worldv2.GetStateRequest{}))
 		require.NoError(t, err)
 
 		return world.TickNum(resp.Msg.GetTickHeight())
@@ -592,7 +592,7 @@ func TestKillAndRestart(t *testing.T) {
 		}
 
 		require.Len(t, p.codes, 1, "player %d was answered %v", i, p.codes)
-		require.Equal(t, int(p.seq), p.codes[cardinalv2.ReplyCode_REPLY_CODE_OK], "player %d", i)
+		require.Equal(t, int(p.seq), p.codes[worldv2.ReplyCode_REPLY_CODE_OK], "player %d", i)
 
 		commands += int(p.seq)
 		deposits += len(p.slips)

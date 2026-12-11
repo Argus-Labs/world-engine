@@ -17,8 +17,8 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/replica"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // TestSessionHandshakeBaselineAndFrames: a session gets a hello, a baseline taken at a tick
@@ -57,10 +57,10 @@ func TestSessionHandshakeBaselineAndFrames(t *testing.T) {
 
 	ok := alice.repliesTo(1)
 	require.Len(t, ok, 1)
-	assert.Equal(t, cardinalv2.ReplyCode_REPLY_CODE_OK, ok[0].Code)
+	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_OK, ok[0].Code)
 
 	rejected := alice.repliesTo(2)
-	assert.Equal(t, cardinalv2.ReplyCode_REPLY_CODE_REJECTED, rejected[0].Code)
+	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_REJECTED, rejected[0].Code)
 	assert.Equal(t, "negative", rejected[0].Message)
 
 	alice.with(func() {
@@ -233,7 +233,7 @@ func TestCommandRunsOnceAcrossReconnects(t *testing.T) {
 
 	replayed := second.repliesTo(1)
 	require.Len(t, replayed, 1)
-	assert.Equal(t, cardinalv2.ReplyCode_REPLY_CODE_OK, replayed[0].Code)
+	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_OK, replayed[0].Code)
 
 	// A command whose session ends before its tick still runs, once. Its reply reaches the next
 	// session when that one asks.
@@ -339,10 +339,10 @@ func TestCommandRefusedByTheTransport(t *testing.T) {
 	awaitStats(t, h, func(s transport.Stats) bool { return s.Unknown == 2 && s.Malformed == 2 })
 	c.awaitTick(h.tick())
 
-	assert.Equal(t, cardinalv2.ReplyCode_REPLY_CODE_UNKNOWN, c.repliesTo(1)[0].Code)
-	assert.Equal(t, cardinalv2.ReplyCode_REPLY_CODE_MALFORMED, c.repliesTo(2)[0].Code)
-	assert.Equal(t, cardinalv2.ReplyCode_REPLY_CODE_MALFORMED, c.repliesTo(0)[0].Code)
-	assert.Equal(t, cardinalv2.ReplyCode_REPLY_CODE_UNKNOWN, c.repliesTo(3)[0].Code)
+	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_UNKNOWN, c.repliesTo(1)[0].Code)
+	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_MALFORMED, c.repliesTo(2)[0].Code)
+	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_MALFORMED, c.repliesTo(0)[0].Code)
+	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_UNKNOWN, c.repliesTo(3)[0].Code)
 	assert.Zero(t, h.srv.Stats().Admitted)
 
 	// The number is spent: a valid command under it does not run.
@@ -357,7 +357,7 @@ func TestCommandRefusedByTheTransport(t *testing.T) {
 	next.put(1, 9)
 	awaitStats(t, h, func(s transport.Stats) bool { return s.Replayed == 1 })
 	next.awaitTick(h.tick())
-	assert.Equal(t, cardinalv2.ReplyCode_REPLY_CODE_UNKNOWN, next.repliesTo(1)[0].Code)
+	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_UNKNOWN, next.repliesTo(1)[0].Code)
 }
 
 // TestCommandRateLimit: an identity over its budget has its commands answered by the transport,
@@ -384,16 +384,16 @@ func TestCommandRateLimit(t *testing.T) {
 	bob.awaitTick(ran)
 
 	for seq := uint64(1); seq <= 3; seq++ {
-		assert.Equal(t, cardinalv2.ReplyCode_REPLY_CODE_OK, alice.repliesTo(seq)[0].Code, "seq %d", seq)
+		assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_OK, alice.repliesTo(seq)[0].Code, "seq %d", seq)
 	}
 
 	for seq := uint64(4); seq <= 5; seq++ {
 		reply := alice.repliesTo(seq)[0]
-		assert.Equal(t, cardinalv2.ReplyCode_REPLY_CODE_THROTTLED, reply.Code, "seq %d", seq)
+		assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_THROTTLED, reply.Code, "seq %d", seq)
 		assert.Contains(t, reply.Message, "rate limit")
 	}
 
-	assert.Equal(t, cardinalv2.ReplyCode_REPLY_CODE_OK, bob.repliesTo(1)[0].Code)
+	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_OK, bob.repliesTo(1)[0].Code)
 
 	// A throttled command did not run, and its number is spent: the same number again is a repeat,
 	// which this session has had its answer to, and the command goes again under a new number once
@@ -439,18 +439,18 @@ func TestSubscribeAndSendOverGRPC(t *testing.T) {
 	h.tick()
 
 	httpClient := &http.Client{Transport: h2cTransport(t, 0)}
-	client := cardinalv2connect.NewSessionServiceClient(httpClient, h.http.URL, connect.WithGRPC())
+	client := worldv2connect.NewSessionServiceClient(httpClient, h.http.URL, connect.WithGRPC())
 
 	// No session yet: there is nothing to send into.
-	send := connect.NewRequest(&cardinalv2.SendRequest{Commands: []*cardinalv2.Command{{Seq: 1, TypeId: h.putID}}})
+	send := connect.NewRequest(&worldv2.SendRequest{Commands: []*worldv2.Command{{Seq: 1, TypeId: h.putID}}})
 	send.Header().Set(transport.DevPlayerIDHeader, "carol")
 
 	_, err := client.Send(t.Context(), send)
 	requireCode(t, connect.CodeFailedPrecondition, err)
 
 	hash := h.catalog.SchemaHash()
-	subscribe := connect.NewRequest(&cardinalv2.SubscribeRequest{
-		Hello: &cardinalv2.ClientHello{ProtocolEpoch: h.catalog.Epoch(), SchemaHash: hash[:]},
+	subscribe := connect.NewRequest(&worldv2.SubscribeRequest{
+		Hello: &worldv2.ClientHello{ProtocolEpoch: h.catalog.Epoch(), SchemaHash: hash[:]},
 	})
 	subscribe.Header().Set(transport.DevPlayerIDHeader, "carol")
 
@@ -460,7 +460,7 @@ func TestSubscribeAndSendOverGRPC(t *testing.T) {
 	stream, err := client.Subscribe(ctx, subscribe)
 	require.NoError(t, err)
 
-	messages := make(chan *cardinalv2.ServerMessage, 64)
+	messages := make(chan *worldv2.ServerMessage, 64)
 
 	go func() {
 		defer close(messages)
@@ -473,14 +473,14 @@ func TestSubscribeAndSendOverGRPC(t *testing.T) {
 	h.tick()
 
 	hello := nextMessage(t, messages)
-	require.Equal(t, cardinalv2.HelloStatus_HELLO_STATUS_OK, hello.GetHello().GetStatus())
+	require.Equal(t, worldv2.HelloStatus_HELLO_STATUS_OK, hello.GetHello().GetStatus())
 	assert.Equal(t, uint64(77), hello.GetHello().GetStreamEpoch())
 	require.NotNil(t, nextMessage(t, messages).GetBaseline())
 
 	codec, err := wire.CodecFor[Put](h.catalog)
 	require.NoError(t, err)
 
-	send = connect.NewRequest(&cardinalv2.SendRequest{Commands: []*cardinalv2.Command{
+	send = connect.NewRequest(&worldv2.SendRequest{Commands: []*worldv2.Command{
 		{Seq: 1, TypeId: h.putID, Payload: codec.Append(nil, &Put{Value: 3})},
 		{Seq: 2, TypeId: h.putID, Payload: codec.Append(nil, &Put{Value: -3})},
 	}})
@@ -491,23 +491,23 @@ func TestSubscribeAndSendOverGRPC(t *testing.T) {
 
 	h.tick()
 
-	var replies []*cardinalv2.Reply
+	var replies []*worldv2.Reply
 	for len(replies) < 2 {
 		replies = append(replies, nextMessage(t, messages).GetTick().GetReplies()...)
 	}
 
-	assert.Equal(t, cardinalv2.ReplyCode_REPLY_CODE_OK, replies[0].GetCode())
-	assert.Equal(t, cardinalv2.ReplyCode_REPLY_CODE_REJECTED, replies[1].GetCode())
+	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_OK, replies[0].GetCode())
+	assert.Equal(t, worldv2.ReplyCode_REPLY_CODE_REJECTED, replies[1].GetCode())
 
 	// An empty Send is refused by the validating interceptor.
-	empty := connect.NewRequest(&cardinalv2.SendRequest{})
+	empty := connect.NewRequest(&worldv2.SendRequest{})
 	empty.Header().Set(transport.DevPlayerIDHeader, "carol")
 
 	_, err = client.Send(t.Context(), empty)
 	requireCode(t, connect.CodeInvalidArgument, err)
 }
 
-func nextMessage(t *testing.T, messages <-chan *cardinalv2.ServerMessage) *cardinalv2.ServerMessage {
+func nextMessage(t *testing.T, messages <-chan *worldv2.ServerMessage) *worldv2.ServerMessage {
 	t.Helper()
 
 	select {

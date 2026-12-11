@@ -13,8 +13,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/argus-labs/world-engine/pkg/world"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // -------------------------------------------------------------------------------------------------
@@ -108,7 +108,7 @@ type receivedKey struct{}
 // countReceived counts the request of every Open stream (see received), for its handler to bound.
 func countReceived(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == cardinalv2connect.SessionServiceOpenProcedure {
+		if r.URL.Path == worldv2connect.SessionServiceOpenProcedure {
 			body := &received{body: r.Body}
 			r = r.WithContext(context.WithValue(r.Context(), receivedKey{}, body))
 			r.Body = body
@@ -266,21 +266,21 @@ func (g *goodbyes) cutOff() {
 
 // goodbyeFor returns the reason a client is told when its session ended with cause, and whether
 // it is told one: only the ends the shard chose are said goodbye to.
-func goodbyeFor(cause error) (cardinalv2.GoodbyeReason, bool) {
+func goodbyeFor(cause error) (worldv2.GoodbyeReason, bool) {
 	switch {
 	case errors.Is(cause, errSuperseded):
-		return cardinalv2.GoodbyeReason_GOODBYE_REASON_REPLACED, true
+		return worldv2.GoodbyeReason_GOODBYE_REASON_REPLACED, true
 	case errors.Is(cause, errFlooded), errors.Is(cause, errOversized):
-		return cardinalv2.GoodbyeReason_GOODBYE_REASON_FLOODED, true
+		return worldv2.GoodbyeReason_GOODBYE_REASON_FLOODED, true
 	case errors.Is(cause, errLagged):
-		return cardinalv2.GoodbyeReason_GOODBYE_REASON_LAGGED, true
+		return worldv2.GoodbyeReason_GOODBYE_REASON_LAGGED, true
 	case errors.Is(cause, errStalled):
-		return cardinalv2.GoodbyeReason_GOODBYE_REASON_STALLED, true
+		return worldv2.GoodbyeReason_GOODBYE_REASON_STALLED, true
 	case errors.Is(cause, errClosing):
-		return cardinalv2.GoodbyeReason_GOODBYE_REASON_STOPPING, true
+		return worldv2.GoodbyeReason_GOODBYE_REASON_STOPPING, true
 	default:
 		// The client ended the stream, or the connection did: there is nobody to tell.
-		return cardinalv2.GoodbyeReason_GOODBYE_REASON_UNSPECIFIED, false
+		return worldv2.GoodbyeReason_GOODBYE_REASON_UNSPECIFIED, false
 	}
 }
 
@@ -302,8 +302,8 @@ func (s *Server) farewell(sess *session, send func(*Message) error, clientDone <
 	counters := &s.byes.counters
 	counters.said.Add(1)
 
-	data, err := proto.Marshal(&cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Goodbye{
-		Goodbye: &cardinalv2.Goodbye{Reason: reason, Message: cause.Error()},
+	data, err := proto.Marshal(&worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Goodbye{
+		Goodbye: &worldv2.Goodbye{Reason: reason, Message: cause.Error()},
 	}})
 	if err != nil {
 		// A reason and a text always encode.

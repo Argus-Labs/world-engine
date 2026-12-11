@@ -1,5 +1,5 @@
 // Package transport is a shard's session service: the v2 protocol of
-// proto/worldengine/cardinal/v2/session.proto, served over Connect. One handler speaks Connect,
+// proto/worldengine/world/v2/session.proto, served over Connect. One handler speaks Connect,
 // gRPC and gRPC-Web, so a browser, a Unity client and a Go program reach the same shard.
 //
 // # A session

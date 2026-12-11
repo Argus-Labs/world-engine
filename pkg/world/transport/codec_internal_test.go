@@ -16,8 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // h2cClient returns an HTTP client that speaks unencrypted HTTP/2, which a bidirectional stream
@@ -40,22 +40,22 @@ func TestFrameCodecInteroperates(t *testing.T) {
 	t.Parallel()
 
 	// A frame large enough to be compressed and one that is not.
-	big := &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Tick{Tick: &cardinalv2.TickFrame{
+	big := &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Tick{Tick: &worldv2.TickFrame{
 		Tick: 7,
-		Events: []*cardinalv2.EventBatch{{
+		Events: []*worldv2.EventBatch{{
 			TypeId: 3, Payloads: [][]byte{[]byte(strings.Repeat("compressible ", 400))},
 		}},
 	}}}
-	hello := &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Hello{Hello: &cardinalv2.ServerHello{
-		ProtocolEpoch: 4, StreamEpoch: 99, Status: cardinalv2.HelloStatus_HELLO_STATUS_OK, TickRate: 20,
+	hello := &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{Hello: &worldv2.ServerHello{
+		ProtocolEpoch: 4, StreamEpoch: 99, Status: worldv2.HelloStatus_HELLO_STATUS_OK, TickRate: 20,
 	}}}
 
 	otelInterceptor, err := otelconnect.NewInterceptor()
 	require.NoError(t, err)
 
 	handler := connect.NewBidiStreamHandler(
-		cardinalv2connect.SessionServiceOpenProcedure,
-		func(_ context.Context, stream *connect.BidiStream[cardinalv2.ClientMessage, Message]) error {
+		worldv2connect.SessionServiceOpenProcedure,
+		func(_ context.Context, stream *connect.BidiStream[worldv2.ClientMessage, Message]) error {
 			first, err := stream.Receive()
 			if err != nil {
 				return err
@@ -65,7 +65,7 @@ func TestFrameCodecInteroperates(t *testing.T) {
 				return connect.NewError(connect.CodeInvalidArgument, errors.New("no hello"))
 			}
 
-			for _, msg := range []*cardinalv2.ServerMessage{hello, big} {
+			for _, msg := range []*worldv2.ServerMessage{hello, big} {
 				data, err := proto.Marshal(msg)
 				if err != nil {
 					return err
@@ -87,10 +87,10 @@ func TestFrameCodecInteroperates(t *testing.T) {
 					return err
 				}
 
-				reply := &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Tick{Tick: &cardinalv2.TickFrame{
+				reply := &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Tick{Tick: &worldv2.TickFrame{
 					Tick: msg.GetCommand().GetSeq(),
-					Replies: []*cardinalv2.Reply{
-						{Seq: msg.GetCommand().GetSeq(), Code: cardinalv2.ReplyCode_REPLY_CODE_OK},
+					Replies: []*worldv2.Reply{
+						{Seq: msg.GetCommand().GetSeq(), Code: worldv2.ReplyCode_REPLY_CODE_OK},
 					},
 				}}}
 
@@ -110,7 +110,7 @@ func TestFrameCodecInteroperates(t *testing.T) {
 	)
 
 	mux := http.NewServeMux()
-	mux.Handle(cardinalv2connect.SessionServiceOpenProcedure, handler)
+	mux.Handle(worldv2connect.SessionServiceOpenProcedure, handler)
 
 	server := httptest.NewUnstartedServer(mux)
 	server.Config.Protocols = h2cProtocols()
@@ -131,11 +131,11 @@ func TestFrameCodecInteroperates(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			client := cardinalv2connect.NewSessionServiceClient(h2cClient(t), server.URL, opts...)
+			client := worldv2connect.NewSessionServiceClient(h2cClient(t), server.URL, opts...)
 			stream := client.Open(t.Context())
 
-			require.NoError(t, stream.Send(&cardinalv2.ClientMessage{
-				Kind: &cardinalv2.ClientMessage_Hello{Hello: &cardinalv2.ClientHello{ProtocolEpoch: 4}},
+			require.NoError(t, stream.Send(&worldv2.ClientMessage{
+				Kind: &worldv2.ClientMessage_Hello{Hello: &worldv2.ClientHello{ProtocolEpoch: 4}},
 			}))
 
 			got, err := stream.Receive()
@@ -147,8 +147,8 @@ func TestFrameCodecInteroperates(t *testing.T) {
 			assert.True(t, proto.Equal(big, got), "large frame")
 
 			for seq := uint64(1); seq <= 3; seq++ {
-				require.NoError(t, stream.Send(&cardinalv2.ClientMessage{
-					Kind: &cardinalv2.ClientMessage_Command{Command: &cardinalv2.Command{Seq: seq, TypeId: 1}},
+				require.NoError(t, stream.Send(&worldv2.ClientMessage{
+					Kind: &worldv2.ClientMessage_Command{Command: &worldv2.Command{Seq: seq, TypeId: 1}},
 				}))
 
 				got, err = stream.Receive()
@@ -170,14 +170,14 @@ func TestFrameCodecInteroperates(t *testing.T) {
 func TestFrameCodecRawClient(t *testing.T) {
 	t.Parallel()
 
-	want, err := proto.Marshal(&cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Tick{
-		Tick: &cardinalv2.TickFrame{Tick: 12},
+	want, err := proto.Marshal(&worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Tick{
+		Tick: &worldv2.TickFrame{Tick: 12},
 	}})
 	require.NoError(t, err)
 
 	handler := connect.NewBidiStreamHandler(
-		cardinalv2connect.SessionServiceOpenProcedure,
-		func(_ context.Context, stream *connect.BidiStream[cardinalv2.ClientMessage, Message]) error {
+		worldv2connect.SessionServiceOpenProcedure,
+		func(_ context.Context, stream *connect.BidiStream[worldv2.ClientMessage, Message]) error {
 			msg, err := stream.Receive()
 			if err != nil {
 				return err
@@ -193,7 +193,7 @@ func TestFrameCodecRawClient(t *testing.T) {
 	)
 
 	mux := http.NewServeMux()
-	mux.Handle(cardinalv2connect.SessionServiceOpenProcedure, handler)
+	mux.Handle(worldv2connect.SessionServiceOpenProcedure, handler)
 
 	server := httptest.NewUnstartedServer(mux)
 	server.Config.Protocols = h2cProtocols()
@@ -201,12 +201,12 @@ func TestFrameCodecRawClient(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	client := connect.NewClient[Message, Message](
-		h2cClient(t), server.URL+cardinalv2connect.SessionServiceOpenProcedure, clientCodec(),
+		h2cClient(t), server.URL+worldv2connect.SessionServiceOpenProcedure, clientCodec(),
 	)
 	stream := client.CallBidiStream(t.Context())
 
-	helloBytes, err := proto.Marshal(&cardinalv2.ClientMessage{
-		Kind: &cardinalv2.ClientMessage_Hello{Hello: &cardinalv2.ClientHello{StreamEpoch: 5}},
+	helloBytes, err := proto.Marshal(&worldv2.ClientMessage{
+		Kind: &worldv2.ClientMessage_Hello{Hello: &worldv2.ClientHello{StreamEpoch: 5}},
 	})
 	require.NoError(t, err)
 	require.NoError(t, stream.Send(&Message{Data: helloBytes}))

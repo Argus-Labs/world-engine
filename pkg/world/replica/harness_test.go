@@ -9,7 +9,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/world/replica"
 	"github.com/argus-labs/world-engine/pkg/world/replica/replicatest"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // client is one session with the mirror that applies its messages.
@@ -181,13 +181,13 @@ func mix(vals ...uint64) uint64 {
 
 // wantReplies returns the replies a tick result holds for one identity, as a frame carries them.
 func wantReplies(result world.TickResult, identity world.Identity) []replica.Reply {
-	codes := map[world.ReplyCode]cardinalv2.ReplyCode{
-		world.CodeOK:        cardinalv2.ReplyCode_REPLY_CODE_OK,
-		world.CodeRejected:  cardinalv2.ReplyCode_REPLY_CODE_REJECTED,
-		world.CodeInternal:  cardinalv2.ReplyCode_REPLY_CODE_INTERNAL,
-		world.CodeUnhandled: cardinalv2.ReplyCode_REPLY_CODE_UNHANDLED,
-		world.CodeForbidden: cardinalv2.ReplyCode_REPLY_CODE_FORBIDDEN,
-		world.CodeUnknown:   cardinalv2.ReplyCode_REPLY_CODE_UNKNOWN,
+	codes := map[world.ReplyCode]worldv2.ReplyCode{
+		world.CodeOK:        worldv2.ReplyCode_REPLY_CODE_OK,
+		world.CodeRejected:  worldv2.ReplyCode_REPLY_CODE_REJECTED,
+		world.CodeInternal:  worldv2.ReplyCode_REPLY_CODE_INTERNAL,
+		world.CodeUnhandled: worldv2.ReplyCode_REPLY_CODE_UNHANDLED,
+		world.CodeForbidden: worldv2.ReplyCode_REPLY_CODE_FORBIDDEN,
+		world.CodeUnknown:   worldv2.ReplyCode_REPLY_CODE_UNKNOWN,
 	}
 
 	var out []replica.Reply

@@ -20,8 +20,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/argus-labs/world-engine/pkg/world/transport"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // TestOversizedMessagesAreRefused: a message larger than Options.MaxMessageBytes is refused with
@@ -45,8 +45,8 @@ func TestOversizedMessagesAreRefused(t *testing.T) {
 
 	epoch := h.catalog.Epoch()
 
-	hello, err := proto.Marshal(&cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Hello{
-		Hello: &cardinalv2.ClientHello{ProtocolEpoch: epoch},
+	hello, err := proto.Marshal(&worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Hello{
+		Hello: &worldv2.ClientHello{ProtocolEpoch: epoch},
 	}})
 	require.NoError(t, err)
 
@@ -59,16 +59,16 @@ func TestOversizedMessagesAreRefused(t *testing.T) {
 		// opened says the oversized message follows a hello, on a session that is open.
 		opened bool
 	}{
-		{"open-hello", cardinalv2connect.SessionServiceOpenProcedure, func(n int) []byte {
+		{"open-hello", worldv2connect.SessionServiceOpenProcedure, func(n int) []byte {
 			return nest(1, helloHead(epoch, n), n) // ClientMessage.hello
 		}, false},
-		{"open-command", cardinalv2connect.SessionServiceOpenProcedure, func(n int) []byte {
+		{"open-command", worldv2connect.SessionServiceOpenProcedure, func(n int) []byte {
 			return nest(2, commandHead(h.putID, n), n) // ClientMessage.command
 		}, true},
-		{"subscribe", cardinalv2connect.SessionServiceSubscribeProcedure, func(n int) []byte {
+		{"subscribe", worldv2connect.SessionServiceSubscribeProcedure, func(n int) []byte {
 			return nest(1, helloHead(epoch, n), n) // SubscribeRequest.hello
 		}, false},
-		{"send", cardinalv2connect.SessionServiceSendProcedure, func(n int) []byte {
+		{"send", worldv2connect.SessionServiceSendProcedure, func(n int) []byte {
 			return nest(1, commandHead(h.putID, n), n) // SendRequest.commands
 		}, false},
 	}
@@ -223,14 +223,14 @@ func rawCall(
 	client := connect.NewClient[rawMessage, rawMessage](httpClient, h.http.URL+procedure, opts...)
 
 	switch procedure {
-	case cardinalv2connect.SessionServiceSendProcedure:
+	case worldv2connect.SessionServiceSendProcedure:
 		req := connect.NewRequest(&rawMessage{data: messages[0]})
 		req.Header().Set(transport.DevPlayerIDHeader, player)
 
 		_, err := client.CallUnary(ctx, req)
 
 		return err
-	case cardinalv2connect.SessionServiceSubscribeProcedure:
+	case worldv2connect.SessionServiceSubscribeProcedure:
 		req := connect.NewRequest(&rawMessage{data: messages[0]})
 		req.Header().Set(transport.DevPlayerIDHeader, player)
 

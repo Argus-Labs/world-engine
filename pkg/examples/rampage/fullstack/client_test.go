@@ -26,7 +26,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/replica/replicatest"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 func playerName(i int) string { return fmt.Sprintf("player-%d", i) }
@@ -122,7 +122,7 @@ type at struct {
 // answer is one reply a player was sent. batched is set for a reply that came in a reply batch.
 type answer struct {
 	at      at
-	code    cardinalv2.ReplyCode
+	code    worldv2.ReplyCode
 	batched bool
 }
 
@@ -317,15 +317,15 @@ func (p *player) told(epoch uint64, token []byte) {
 
 // ranInATick reports whether a reply code is one a tick gives: the command ran, or was in a tick
 // that failed. The others are the transport's own, for a command it did not let through.
-func ranInATick(code cardinalv2.ReplyCode) bool {
+func ranInATick(code worldv2.ReplyCode) bool {
 	switch code {
-	case cardinalv2.ReplyCode_REPLY_CODE_OK, cardinalv2.ReplyCode_REPLY_CODE_REJECTED,
-		cardinalv2.ReplyCode_REPLY_CODE_INTERNAL, cardinalv2.ReplyCode_REPLY_CODE_UNHANDLED,
-		cardinalv2.ReplyCode_REPLY_CODE_FORBIDDEN:
+	case worldv2.ReplyCode_REPLY_CODE_OK, worldv2.ReplyCode_REPLY_CODE_REJECTED,
+		worldv2.ReplyCode_REPLY_CODE_INTERNAL, worldv2.ReplyCode_REPLY_CODE_UNHANDLED,
+		worldv2.ReplyCode_REPLY_CODE_FORBIDDEN:
 		return true
-	case cardinalv2.ReplyCode_REPLY_CODE_UNSPECIFIED, cardinalv2.ReplyCode_REPLY_CODE_UNKNOWN,
-		cardinalv2.ReplyCode_REPLY_CODE_MALFORMED, cardinalv2.ReplyCode_REPLY_CODE_THROTTLED,
-		cardinalv2.ReplyCode_REPLY_CODE_EXPIRED:
+	case worldv2.ReplyCode_REPLY_CODE_UNSPECIFIED, worldv2.ReplyCode_REPLY_CODE_UNKNOWN,
+		worldv2.ReplyCode_REPLY_CODE_MALFORMED, worldv2.ReplyCode_REPLY_CODE_THROTTLED,
+		worldv2.ReplyCode_REPLY_CODE_EXPIRED:
 		return false
 	}
 

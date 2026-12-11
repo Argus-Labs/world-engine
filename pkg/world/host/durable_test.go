@@ -16,7 +16,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/replica"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // The tests of this file are about what a game gets for declaring a command durable: its sender
@@ -83,7 +83,7 @@ func deposited(t *testing.T, r *running, slips ...int64) []uint32 {
 
 	var vault Vault
 
-	for _, singleton := range state(t, debug, &cardinalv2.GetStateRequest{}).GetSingletons() {
+	for _, singleton := range state(t, debug, &worldv2.GetStateRequest{}).GetSingletons() {
 		if singleton.GetName() == "vault.Vault" {
 			require.NoError(t, codec.Decode(singleton.GetPayload(), &vault))
 		}

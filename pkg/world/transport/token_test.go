@@ -13,8 +13,8 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // runs returns how often the Put commands with the given values ran, in the order given.
@@ -42,10 +42,10 @@ func (h *harness) putPayload(value int64) []byte {
 	return codec.Append(nil, &Put{Value: value})
 }
 
-func requireReply(t *testing.T, c *client, seq uint64, want ...cardinalv2.ReplyCode) {
+func requireReply(t *testing.T, c *client, seq uint64, want ...worldv2.ReplyCode) {
 	t.Helper()
 
-	var got []cardinalv2.ReplyCode
+	var got []worldv2.ReplyCode
 
 	for _, reply := range c.repliesTo(seq) {
 		got = append(got, reply.Code)
@@ -55,9 +55,9 @@ func requireReply(t *testing.T, c *client, seq uint64, want ...cardinalv2.ReplyC
 }
 
 const (
-	codeOK       = cardinalv2.ReplyCode_REPLY_CODE_OK
-	codeRejected = cardinalv2.ReplyCode_REPLY_CODE_REJECTED
-	codeExpired  = cardinalv2.ReplyCode_REPLY_CODE_EXPIRED
+	codeOK       = worldv2.ReplyCode_REPLY_CODE_OK
+	codeRejected = worldv2.ReplyCode_REPLY_CODE_REJECTED
+	codeExpired  = worldv2.ReplyCode_REPLY_CODE_EXPIRED
 )
 
 // tokenLen is the length of the reconnect tokens the server makes: eight bytes that name the
@@ -454,9 +454,9 @@ func TestSendNamesItsSequenceSpace(t *testing.T) {
 	h.tick()
 
 	httpClient := &http.Client{Transport: h2cTransport(t, 0)}
-	service := cardinalv2connect.NewSessionServiceClient(httpClient, h.http.URL, connect.WithGRPC())
+	service := worldv2connect.NewSessionServiceClient(httpClient, h.http.URL, connect.WithGRPC())
 
-	subscribe := connect.NewRequest(&cardinalv2.SubscribeRequest{Hello: h.fresh().hello})
+	subscribe := connect.NewRequest(&worldv2.SubscribeRequest{Hello: h.fresh().hello})
 	subscribe.Header().Set(transport.DevPlayerIDHeader, "carol")
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -465,7 +465,7 @@ func TestSendNamesItsSequenceSpace(t *testing.T) {
 	stream, err := service.Subscribe(ctx, subscribe)
 	require.NoError(t, err)
 
-	messages := make(chan *cardinalv2.ServerMessage, 64)
+	messages := make(chan *worldv2.ServerMessage, 64)
 
 	go func() {
 		defer close(messages)
@@ -479,8 +479,8 @@ func TestSendNamesItsSequenceSpace(t *testing.T) {
 	require.Len(t, mine, tokenLen)
 
 	send := func(token []byte, seq uint64, value int64) error {
-		req := connect.NewRequest(&cardinalv2.SendRequest{
-			Commands:       []*cardinalv2.Command{{Seq: seq, TypeId: h.putID, Payload: h.putPayload(value)}},
+		req := connect.NewRequest(&worldv2.SendRequest{
+			Commands:       []*worldv2.Command{{Seq: seq, TypeId: h.putID, Payload: h.putPayload(value)}},
 			ReconnectToken: token,
 		})
 		req.Header().Set(transport.DevPlayerIDHeader, "carol")

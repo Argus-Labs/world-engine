@@ -7,7 +7,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // Message is one message of a session stream that is already in its wire encoding: a
@@ -119,7 +119,7 @@ func (c frameCodec) typed(msg any, raw *Message, isRaw bool) (proto.Message, err
 		return typed, nil
 	}
 
-	server := new(cardinalv2.ServerMessage)
+	server := new(worldv2.ServerMessage)
 	if err := proto.Unmarshal(raw.appendTo(nil), server); err != nil {
 		return nil, fmt.Errorf("transport: a frame is not a ServerMessage: %w", err)
 	}

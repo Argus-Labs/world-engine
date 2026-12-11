@@ -23,7 +23,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/replica"
 	"github.com/argus-labs/world-engine/pkg/world/replica/replicatest"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 var update = flag.Bool("update", false, "record the session again and rewrite the corpus file")
@@ -32,7 +32,7 @@ var update = flag.Bool("update", false, "record the session again and rewrite th
 // clients/golden/corpus: that directory holds what the scenarios of package golden write, and
 // its test removes every file no scenario wrote. A recording of a real run is not something a
 // scenario can write again.
-const corpusFile = "../../../../clients/csharp/tests/WorldEngine.Cardinal.Tests/fullstack-rampage.golden"
+const corpusFile = "../../../../clients/csharp/tests/WorldEngine.World.Tests/fullstack-rampage.golden"
 
 // corpusSchema is the name by which a client's test finds its generated code for the frames:
 // the code generated from combat's lock.
@@ -145,7 +145,7 @@ func TestRecordedSession(t *testing.T) {
 			message, err := hex.DecodeString(rest)
 			require.NoError(t, err, "line %d", n)
 
-			var carried cardinalv2.ClientMessage
+			var carried worldv2.ClientMessage
 
 			require.NoError(t, proto.Unmarshal(message, &carried), "line %d", n)
 

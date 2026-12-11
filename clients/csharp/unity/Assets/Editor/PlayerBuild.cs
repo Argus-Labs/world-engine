@@ -6,13 +6,13 @@ using UnityEditor.Build.Reporting;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 
-namespace WorldEngine.Cardinal.UnitySample.Editor
+namespace WorldEngine.World.UnitySample.Editor
 {
     /// <summary>
     /// Builds the sample as a Linux standalone IL2CPP player, from the command line:
     /// <code>
     /// Unity -batchmode -nographics -quit -projectPath clients/csharp/unity -buildTarget StandaloneLinux64
-    ///     -executeMethod WorldEngine.Cardinal.UnitySample.Editor.PlayerBuild.Build
+    ///     -executeMethod WorldEngine.World.UnitySample.Editor.PlayerBuild.Build
     ///     -playerOutput /somewhere/cardinal-sample [-playerDevelopment true] [-playerCodeGeneration size]
     /// </code>
     /// The project checks in no settings, so every setting the player depends on is set here.

@@ -26,8 +26,8 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/replica"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // The tests of this file are about one promise: a command a client sends is applied exactly once
@@ -135,7 +135,7 @@ func (c *caller) connect(url string) *caller {
 func (c *caller) read(sess *transport.ClientSession, done chan struct{}) {
 	defer close(done)
 
-	var kind cardinalv2.ServerMessage
+	var kind worldv2.ServerMessage
 
 	for {
 		msg, err := sess.Receive()
@@ -292,7 +292,7 @@ type stepped struct {
 	t     *testing.T
 	dir   string
 	mods  []world.ModuleDef
-	debug cardinalv2connect.DebugServiceClient
+	debug worldv2connect.DebugServiceClient
 }
 
 // crashOptions returns the options of these tests' hosts on dir.
@@ -346,7 +346,7 @@ func steppedWith(t *testing.T, dir string, mods []world.ModuleDef, opts host.Opt
 func (s *stepped) step(ticks int) world.TickNum {
 	s.t.Helper()
 
-	resp, err := s.debug.Step(s.t.Context(), request(&cardinalv2.StepRequest{Ticks: uint32(ticks)}))
+	resp, err := s.debug.Step(s.t.Context(), request(&worldv2.StepRequest{Ticks: uint32(ticks)}))
 	require.NoError(s.t, err)
 
 	return world.TickNum(resp.Msg.GetTickHeight())
@@ -356,7 +356,7 @@ func (s *stepped) step(ticks int) world.TickNum {
 func (s *stepped) now() world.TickNum {
 	s.t.Helper()
 
-	return world.TickNum(state(s.t, s.debug, &cardinalv2.GetStateRequest{}).GetTickHeight())
+	return world.TickNum(state(s.t, s.debug, &worldv2.GetStateRequest{}).GetTickHeight())
 }
 
 // stepTo runs ticks until the shard is at a tick.
@@ -507,7 +507,7 @@ func health(t *testing.T, r *running, index int) int64 {
 	debug, closeDebug := debugClient(r)
 	defer closeDebug()
 
-	got := state(t, debug, &cardinalv2.GetStateRequest{})
+	got := state(t, debug, &worldv2.GetStateRequest{})
 
 	for _, entity := range got.GetEntities() {
 		if entity.GetOwner() == string(playerIdentity(index)) {
@@ -533,9 +533,9 @@ func requireNotRun(t *testing.T, r *running, repeats uint64) {
 }
 
 const (
-	codeOK       = cardinalv2.ReplyCode_REPLY_CODE_OK
-	codeRejected = cardinalv2.ReplyCode_REPLY_CODE_REJECTED
-	codeInternal = cardinalv2.ReplyCode_REPLY_CODE_INTERNAL
+	codeOK       = worldv2.ReplyCode_REPLY_CODE_OK
+	codeRejected = worldv2.ReplyCode_REPLY_CODE_REJECTED
+	codeInternal = worldv2.ReplyCode_REPLY_CODE_INTERNAL
 )
 
 // -------------------------------------------------------------------------------------------------

@@ -15,7 +15,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/wire"
 	"github.com/argus-labs/world-engine/pkg/world/wire/internal/kitchen"
 	"github.com/argus-labs/world-engine/pkg/world/wire/internal/kitchen/pantry"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // bindShard pins a shard's schema with a first lock and binds the reflection codecs to it.
@@ -228,7 +228,7 @@ func snapshotRestoreDigest(t *testing.T, catalog *wire.Catalog) {
 }
 
 // TestSnapshotIsTheSnapshotMessage: the bytes EncodeState writes by hand are a
-// worldengine.cardinal.v2.Snapshot, in the form stock protobuf writes it.
+// worldengine.world.v2.Snapshot, in the form stock protobuf writes it.
 func TestSnapshotIsTheSnapshotMessage(t *testing.T) {
 	t.Parallel()
 
@@ -249,7 +249,7 @@ func TestSnapshotIsTheSnapshotMessage(t *testing.T) {
 	encoded, err := wire.EncodeState(catalog, view)
 	require.NoError(t, err)
 
-	var msg cardinalv2.Snapshot
+	var msg worldv2.Snapshot
 
 	require.NoError(t, proto.Unmarshal(encoded, &msg))
 	require.Empty(t, msg.ProtoReflect().GetUnknown())
@@ -283,7 +283,7 @@ func TestSnapshotIsTheSnapshotMessage(t *testing.T) {
 	for i := range view.EntitySlots() {
 		slot := view.EntitySlot(i)
 		assert.Equal(t, slot.Generation, store.GetGenerations()[i])
-		assert.Equal(t, slot.Alive, store.GetStates()[i] == cardinalv2.SlotState_SLOT_STATE_ALIVE)
+		assert.Equal(t, slot.Alive, store.GetStates()[i] == worldv2.SlotState_SLOT_STATE_ALIVE)
 
 		var owner string
 		if ref := store.GetOwnerRefs()[i]; ref > 0 {
@@ -388,7 +388,7 @@ func TestSnapshotRejectsMalformed(t *testing.T) {
 	encoded, err := wire.EncodeState(catalog, sim.shard.View())
 	require.NoError(t, err)
 
-	var good cardinalv2.Snapshot
+	var good worldv2.Snapshot
 
 	require.NoError(t, proto.Unmarshal(encoded, &good))
 	require.GreaterOrEqual(t, len(good.GetTables()[0].GetRows()), 2)
@@ -402,8 +402,8 @@ func TestSnapshotRejectsMalformed(t *testing.T) {
 	const noSuchType = 9999
 
 	// mutate returns the snapshot with one thing changed, encoded again.
-	mutate := func(change func(msg *cardinalv2.Snapshot)) []byte {
-		msg, ok := proto.Clone(&good).(*cardinalv2.Snapshot)
+	mutate := func(change func(msg *worldv2.Snapshot)) []byte {
+		msg, ok := proto.Clone(&good).(*worldv2.Snapshot)
 		require.True(t, ok)
 		change(msg)
 
@@ -417,7 +417,7 @@ func TestSnapshotRejectsMalformed(t *testing.T) {
 	// snapshot, not a broken one: nothing in the message says how long it should be. The journal's
 	// checksum over a stored snapshot is what catches a cut like that.
 	cut := len(encoded) / 2
-	for cut > 0 && proto.Unmarshal(encoded[:cut], &cardinalv2.Snapshot{}) == nil {
+	for cut > 0 && proto.Unmarshal(encoded[:cut], &worldv2.Snapshot{}) == nil {
 		cut--
 	}
 
@@ -426,32 +426,32 @@ func TestSnapshotRejectsMalformed(t *testing.T) {
 	decodeErrors := map[string][]byte{
 		"empty":          nil,
 		"truncated":      encoded[:cut],
-		"no header":      mutate(func(m *cardinalv2.Snapshot) { m.Header = nil }),
-		"unknown format": mutate(func(m *cardinalv2.Snapshot) { m.Header.Format = 2 }),
-		"another epoch":  mutate(func(m *cardinalv2.Snapshot) { m.Header.ProtocolEpoch = 9 }),
-		"another schema": mutate(func(m *cardinalv2.Snapshot) { m.Header.SchemaHash[5] ^= 1 }),
-		"no schema hash": mutate(func(m *cardinalv2.Snapshot) { m.Header.SchemaHash = nil }),
-		"short column":   mutate(func(m *cardinalv2.Snapshot) { m.Entities.States = m.GetEntities().GetStates()[1:] }),
-		"unknown state":  mutate(func(m *cardinalv2.Snapshot) { m.Entities.States[0] = 7 }),
-		"owner past end": mutate(func(m *cardinalv2.Snapshot) { m.Entities.OwnerRefs[0] = 999 }),
+		"no header":      mutate(func(m *worldv2.Snapshot) { m.Header = nil }),
+		"unknown format": mutate(func(m *worldv2.Snapshot) { m.Header.Format = 2 }),
+		"another epoch":  mutate(func(m *worldv2.Snapshot) { m.Header.ProtocolEpoch = 9 }),
+		"another schema": mutate(func(m *worldv2.Snapshot) { m.Header.SchemaHash[5] ^= 1 }),
+		"no schema hash": mutate(func(m *worldv2.Snapshot) { m.Header.SchemaHash = nil }),
+		"short column":   mutate(func(m *worldv2.Snapshot) { m.Entities.States = m.GetEntities().GetStates()[1:] }),
+		"unknown state":  mutate(func(m *worldv2.Snapshot) { m.Entities.States[0] = 7 }),
+		"owner past end": mutate(func(m *worldv2.Snapshot) { m.Entities.OwnerRefs[0] = 999 }),
 		"row without key": mutate(
-			func(m *cardinalv2.Snapshot) { m.Tables[0].Indexes = m.GetTables()[0].GetIndexes()[1:] },
+			func(m *worldv2.Snapshot) { m.Tables[0].Indexes = m.GetTables()[0].GetIndexes()[1:] },
 		),
-		"short parent column": mutate(func(m *cardinalv2.Snapshot) {
+		"short parent column": mutate(func(m *worldv2.Snapshot) {
 			m.Entities.ParentIndexes = m.GetEntities().GetParentIndexes()[1:]
 			m.Entities.ParentGenerations = m.GetEntities().GetParentGenerations()[1:]
 		}),
-		"one parent column": mutate(func(m *cardinalv2.Snapshot) { m.Entities.ParentGenerations = nil }),
+		"one parent column": mutate(func(m *worldv2.Snapshot) { m.Entities.ParentGenerations = nil }),
 		"short spawn numbers": mutate(
-			func(m *cardinalv2.Snapshot) { m.Entities.SpawnSeqs = m.GetEntities().GetSpawnSeqs()[1:] },
+			func(m *worldv2.Snapshot) { m.Entities.SpawnSeqs = m.GetEntities().GetSpawnSeqs()[1:] },
 		),
-		"table of an unknown type": mutate(func(m *cardinalv2.Snapshot) { m.Tables[0].TypeId = noSuchType }),
-		"table with a singleton's ID": mutate(func(m *cardinalv2.Snapshot) {
+		"table of an unknown type": mutate(func(m *worldv2.Snapshot) { m.Tables[0].TypeId = noSuchType }),
+		"table with a singleton's ID": mutate(func(m *worldv2.Snapshot) {
 			m.Tables[0].TypeId = m.GetSingletons()[0].GetTypeId()
 		}),
-		"singleton of an unknown type": mutate(func(m *cardinalv2.Snapshot) { m.Singletons[0].TypeId = noSuchType }),
-		"queue of an unknown type":     mutate(func(m *cardinalv2.Snapshot) { m.Queues[0].TypeId = noSuchType }),
-		"queue with a table's ID": mutate(func(m *cardinalv2.Snapshot) {
+		"singleton of an unknown type": mutate(func(m *worldv2.Snapshot) { m.Singletons[0].TypeId = noSuchType }),
+		"queue of an unknown type":     mutate(func(m *worldv2.Snapshot) { m.Queues[0].TypeId = noSuchType }),
+		"queue with a table's ID": mutate(func(m *worldv2.Snapshot) {
 			m.Queues[0].TypeId = m.GetTables()[0].GetTypeId()
 		}),
 	}
@@ -470,36 +470,36 @@ func TestSnapshotRejectsMalformed(t *testing.T) {
 	}
 
 	loadErrors := map[string]loadError{
-		"free list repeats a slot": {input: mutate(func(m *cardinalv2.Snapshot) {
+		"free list repeats a slot": {input: mutate(func(m *worldv2.Snapshot) {
 			m.Entities.Free[0] = m.GetEntities().GetFree()[len(m.GetEntities().GetFree())-1]
 		}), want: world.ErrInvalidState, says: "free list"},
 		"free list drops a slot": {input: mutate(
-			func(m *cardinalv2.Snapshot) { m.Entities.Free = m.GetEntities().GetFree()[1:] },
+			func(m *worldv2.Snapshot) { m.Entities.Free = m.GetEntities().GetFree()[1:] },
 		), want: world.ErrInvalidState, says: "free list"},
 		"generation zero": {input: mutate(
-			func(m *cardinalv2.Snapshot) { m.Entities.Generations[0] = 0 },
+			func(m *worldv2.Snapshot) { m.Entities.Generations[0] = 0 },
 		), want: world.ErrInvalidState, says: "slot 0"},
-		"row of a dead entity": {input: mutate(func(m *cardinalv2.Snapshot) {
+		"row of a dead entity": {input: mutate(func(m *worldv2.Snapshot) {
 			m.Tables[0].Generations[0] += 5
 		}), want: world.ErrInvalidState, says: "not alive"},
-		"two rows for one entity": {input: mutate(func(m *cardinalv2.Snapshot) {
+		"two rows for one entity": {input: mutate(func(m *worldv2.Snapshot) {
 			table := m.GetTables()[0]
 			table.Indexes[1], table.Generations[1] = table.GetIndexes()[0], table.GetGenerations()[0]
 		}), want: world.ErrInvalidState, says: "two rows"},
 		"parent that is not alive": {input: mutate(
-			func(m *cardinalv2.Snapshot) { m.Entities.ParentGenerations[child] += 5 },
+			func(m *worldv2.Snapshot) { m.Entities.ParentGenerations[child] += 5 },
 		), want: world.ErrInvalidState, says: "parent"},
 		"spawn counter behind the spawn numbers": {input: mutate(
-			func(m *cardinalv2.Snapshot) { m.Entities.SpawnSeq = 1 },
+			func(m *worldv2.Snapshot) { m.Entities.SpawnSeq = 1 },
 		), want: world.ErrInvalidState, says: "spawn"},
 		"row that is not protobuf": {input: mutate(
-			func(m *cardinalv2.Snapshot) { m.Tables[0].Rows[0] = []byte{0xff} },
+			func(m *worldv2.Snapshot) { m.Tables[0].Rows[0] = []byte{0xff} },
 		), want: wire.ErrSnapshot, says: ", row 0 ("},
 		"queue item that is not protobuf": {input: mutate(
-			func(m *cardinalv2.Snapshot) { m.Queues[0].Items[1] = []byte{0xff} },
+			func(m *worldv2.Snapshot) { m.Queues[0].Items[1] = []byte{0xff} },
 		), want: wire.ErrSnapshot, says: "queue combat.HealthIntent, item 1"},
 		"singleton that is not protobuf": {input: mutate(
-			func(m *cardinalv2.Snapshot) { m.Singletons[0].Value = []byte{0xff} },
+			func(m *worldv2.Snapshot) { m.Singletons[0].Value = []byte{0xff} },
 		), want: wire.ErrSnapshot, says: "singleton combat."},
 	}
 	for name, c := range loadErrors {

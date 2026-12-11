@@ -15,7 +15,7 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // ErrNotSent reports a command the reference client did not send, because the shard has not
@@ -272,7 +272,7 @@ func (c *Client) Connect() []byte {
 	c.helloSeen, c.baselineOpen = false, false
 
 	hash := c.cat.SchemaHash()
-	hello := &cardinalv2.ClientHello{
+	hello := &worldv2.ClientHello{
 		ProtocolEpoch:  c.cat.Epoch(),
 		SchemaHash:     hash[:],
 		ReconnectToken: []byte{},
@@ -285,7 +285,7 @@ func (c *Client) Connect() []byte {
 
 	c.setStatus(statusConnecting)
 
-	return marshal(&cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Hello{Hello: hello}})
+	return marshal(&worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Hello{Hello: hello}})
 }
 
 // Send sends a command and returns the ClientMessage that carries it. It returns ErrNotSent
@@ -311,8 +311,8 @@ func (c *Client) Send(body any) ([]byte, error) {
 	seq := c.nextSeq
 	c.nextSeq++
 
-	command := &cardinalv2.Command{Seq: seq, TypeId: id, Payload: payload}
-	message := marshal(&cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Command{Command: command}})
+	command := &worldv2.Command{Seq: seq, TypeId: id, Payload: payload}
+	message := marshal(&worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Command{Command: command}})
 	c.pending[seq] = message
 
 	return message, nil
@@ -335,9 +335,9 @@ func (c *Client) Would(body any) ([]byte, error) {
 		return nil, err
 	}
 
-	command := &cardinalv2.Command{Seq: c.nextSeq, TypeId: id, Payload: payload}
+	command := &worldv2.Command{Seq: c.nextSeq, TypeId: id, Payload: payload}
 
-	return marshal(&cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Command{Command: command}}), nil
+	return marshal(&worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Command{Command: command}}), nil
 }
 
 // Close ends the stream, as the shard or the network does. The commands that wait for a reply go
@@ -383,7 +383,7 @@ func (c *Client) Receive(message []byte) {
 		return
 	}
 
-	var msg cardinalv2.ServerMessage
+	var msg worldv2.ServerMessage
 	if err := proto.Unmarshal(message, &msg); err != nil {
 		c.fault()
 		return
@@ -392,20 +392,20 @@ func (c *Client) Receive(message []byte) {
 	ok := true
 
 	switch kind := msg.GetKind().(type) {
-	case *cardinalv2.ServerMessage_Hello:
+	case *worldv2.ServerMessage_Hello:
 		ok = c.hello(kind.Hello)
-	case *cardinalv2.ServerMessage_Baseline:
+	case *worldv2.ServerMessage_Baseline:
 		ok = c.baseline(kind.Baseline)
-	case *cardinalv2.ServerMessage_Tick:
+	case *worldv2.ServerMessage_Tick:
 		ok = c.frame(kind.Tick)
-	case *cardinalv2.ServerMessage_Replies:
+	case *worldv2.ServerMessage_Replies:
 		// A ReplyBatch completes commands as the replies of a frame do, and does nothing else.
 		// Like a frame, it breaks the protocol anywhere but after a complete baseline: before the
 		// hello, before the baseline, and between the parts of one.
 		if ok = c.status == statusLive; ok {
 			c.replies(kind.Replies.GetReplies())
 		}
-	case *cardinalv2.ServerMessage_Goodbye:
+	case *worldv2.ServerMessage_Goodbye:
 		c.goodbye(kind.Goodbye)
 	}
 
@@ -422,15 +422,15 @@ const (
 )
 
 // goodbye ends the stream by the shard's reason: see "Goodbyes" under [Client].
-func (c *Client) goodbye(goodbye *cardinalv2.Goodbye) {
+func (c *Client) goodbye(goodbye *worldv2.Goodbye) {
 	end := endFailed
 
 	//nolint:exhaustive // no reason, flooded, and every reason this client does not know, are failed
 	switch goodbye.GetReason() {
-	case cardinalv2.GoodbyeReason_GOODBYE_REASON_REPLACED:
+	case worldv2.GoodbyeReason_GOODBYE_REASON_REPLACED:
 		end = endSuperseded
-	case cardinalv2.GoodbyeReason_GOODBYE_REASON_LAGGED, cardinalv2.GoodbyeReason_GOODBYE_REASON_STALLED,
-		cardinalv2.GoodbyeReason_GOODBYE_REASON_STOPPING:
+	case worldv2.GoodbyeReason_GOODBYE_REASON_LAGGED, worldv2.GoodbyeReason_GOODBYE_REASON_STALLED,
+		worldv2.GoodbyeReason_GOODBYE_REASON_STOPPING:
 		end = endUnavailable
 	}
 
@@ -459,7 +459,7 @@ func (c *Client) failPending(code int) {
 	}
 }
 
-func (c *Client) hello(hello *cardinalv2.ServerHello) bool {
+func (c *Client) hello(hello *worldv2.ServerHello) bool {
 	if c.helloSeen {
 		return false
 	}
@@ -467,7 +467,7 @@ func (c *Client) hello(hello *cardinalv2.ServerHello) bool {
 	c.helloSeen = true
 	c.helloStatus = int32(hello.GetStatus())
 
-	if hello.GetStatus() != cardinalv2.HelloStatus_HELLO_STATUS_OK {
+	if hello.GetStatus() != worldv2.HelloStatus_HELLO_STATUS_OK {
 		// Any status but OK is a refusal, whether the client knows it or not.
 		c.setStatus(statusRefused)
 		c.failPending(codeRefused)
@@ -545,7 +545,7 @@ func (c *Client) clear() {
 	}
 }
 
-func (c *Client) baseline(b *cardinalv2.Baseline) bool {
+func (c *Client) baseline(b *worldv2.Baseline) bool {
 	if c.status != statusSyncing && c.status != statusLive {
 		return false
 	}
@@ -577,7 +577,7 @@ func (c *Client) baseline(b *cardinalv2.Baseline) bool {
 	return true
 }
 
-func (c *Client) frame(f *cardinalv2.TickFrame) bool {
+func (c *Client) frame(f *worldv2.TickFrame) bool {
 	if c.status != statusLive || f.GetTick() <= c.tick {
 		return false
 	}
@@ -603,7 +603,7 @@ func (c *Client) frame(f *cardinalv2.TickFrame) bool {
 	return true
 }
 
-func (c *Client) upserts(tables []*cardinalv2.TableUpserts) bool {
+func (c *Client) upserts(tables []*worldv2.TableUpserts) bool {
 	for _, t := range tables {
 		if len(t.GetIndexes()) != len(t.GetRows()) || len(t.GetGenerations()) != len(t.GetRows()) {
 			return false
@@ -644,7 +644,7 @@ func entity(index, generation uint32) world.Entity {
 	return world.Entity(uint64(index)<<32 | uint64(generation))
 }
 
-func (c *Client) singletonUpserts(upserts []*cardinalv2.SingletonUpsert) bool {
+func (c *Client) singletonUpserts(upserts []*worldv2.SingletonUpsert) bool {
 	for _, u := range upserts {
 		entry, ok := c.known(u.GetTypeId(), wire.KindSingleton)
 		if !ok {
@@ -663,7 +663,7 @@ func (c *Client) singletonUpserts(upserts []*cardinalv2.SingletonUpsert) bool {
 	return true
 }
 
-func (c *Client) events(batches []*cardinalv2.EventBatch) bool {
+func (c *Client) events(batches []*worldv2.EventBatch) bool {
 	for _, batch := range batches {
 		entry, ok := c.known(batch.GetTypeId(), wire.KindEvent)
 		if !ok {
@@ -683,7 +683,7 @@ func (c *Client) events(batches []*cardinalv2.EventBatch) bool {
 	return true
 }
 
-func (c *Client) deletes(tables []*cardinalv2.TableDeletes) bool {
+func (c *Client) deletes(tables []*worldv2.TableDeletes) bool {
 	for _, t := range tables {
 		if len(t.GetIndexes()) != len(t.GetGenerations()) {
 			return false
@@ -708,7 +708,7 @@ func (c *Client) deletes(tables []*cardinalv2.TableDeletes) bool {
 	return true
 }
 
-func (c *Client) replies(replies []*cardinalv2.Reply) {
+func (c *Client) replies(replies []*worldv2.Reply) {
 	for _, r := range replies {
 		if _, waiting := c.pending[r.GetSeq()]; !waiting {
 			continue

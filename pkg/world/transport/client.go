@@ -11,15 +11,15 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/argus-labs/world-engine/pkg/world/replica"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // Client opens sessions on a shard from a Go program: a test, a tool, a bot. It hands the server's
 // messages over as the bytes they arrived as, which is what a replica.Mirror applies.
 //
 // A program that wants the generated message types instead uses
-// cardinalv2connect.NewSessionServiceClient: both speak the same protocol.
+// worldv2connect.NewSessionServiceClient: both speak the same protocol.
 type Client struct {
 	calls *connect.Client[Message, Message]
 }
@@ -31,7 +31,7 @@ func NewClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.Cl
 
 	return &Client{
 		calls: connect.NewClient[Message, Message](
-			httpClient, baseURL+cardinalv2connect.SessionServiceOpenProcedure, opts...,
+			httpClient, baseURL+worldv2connect.SessionServiceOpenProcedure, opts...,
 		),
 	}
 }
@@ -68,7 +68,7 @@ func NewH2CClient() (*http.Client, func()) {
 // A shard that ends the session says why in a goodbye first, and the session answers it: it stops
 // sending and closes its half of the stream, so that the reason reaches the caller whatever
 // becomes of the stream: see [ClientSession.Receive] and [GoodbyeError].
-func (c *Client) Open(ctx context.Context, hello *cardinalv2.ClientHello, header http.Header) (*ClientSession, error) {
+func (c *Client) Open(ctx context.Context, hello *worldv2.ClientHello, header http.Header) (*ClientSession, error) {
 	stream := c.calls.CallBidiStream(ctx)
 
 	for name, values := range header {
@@ -84,7 +84,7 @@ func (c *Client) Open(ctx context.Context, hello *cardinalv2.ClientHello, header
 	// the stream is closed here.
 	sess.stop = context.AfterFunc(ctx, sess.end)
 
-	if err := sess.send(&cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Hello{Hello: hello}}); err != nil {
+	if err := sess.send(&worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Hello{Hello: hello}}); err != nil {
 		// A send that fails says only that the stream is over: the reason is what Receive returns.
 		if _, cause := stream.Receive(); cause != nil {
 			err = cause
@@ -106,7 +106,7 @@ type ClientSession struct {
 	out    Message
 	stop   func() bool
 	// goodbye is the goodbye the shard said, once it has: nothing is sent after it.
-	goodbye atomic.Pointer[cardinalv2.Goodbye]
+	goodbye atomic.Pointer[worldv2.Goodbye]
 	// sending is held while a message is written, and while the session's half of the stream is
 	// closed after a goodbye: the half is closed between two messages, never inside one.
 	sending sync.Mutex
@@ -124,12 +124,12 @@ func (s *ClientSession) end() {
 // reply, and a command that is sent again after a reconnect into the same space goes under the
 // number it had.
 func (s *ClientSession) Send(seq uint64, typeID uint32, payload []byte) error {
-	return s.send(&cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Command{
-		Command: &cardinalv2.Command{Seq: seq, TypeId: typeID, Payload: payload},
+	return s.send(&worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Command{
+		Command: &worldv2.Command{Seq: seq, TypeId: typeID, Payload: payload},
 	}})
 }
 
-func (s *ClientSession) send(msg *cardinalv2.ClientMessage) error {
+func (s *ClientSession) send(msg *worldv2.ClientMessage) error {
 	s.sending.Lock()
 	defer s.sending.Unlock()
 
@@ -189,7 +189,7 @@ func (s *ClientSession) Receive() ([]byte, error) {
 // session's half of the stream is closed. A message that is being written is let through first,
 // on a goroutine of its own so that Receive does not wait for it: cutting it in two would leave
 // the shard with a stream that broke where one that ended was meant.
-func (s *ClientSession) answer(goodbye *cardinalv2.Goodbye) {
+func (s *ClientSession) answer(goodbye *worldv2.Goodbye) {
 	s.goodbye.Store(goodbye)
 
 	go func() {

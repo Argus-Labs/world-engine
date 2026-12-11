@@ -2,9 +2,9 @@
 
 Status: **frozen**. Changes are append-only (new fields, new enum values, new messages).
 
-Definitions: [`proto/worldengine/cardinal/v2/frame.proto`](../../../proto/worldengine/cardinal/v2/frame.proto).
-Generated bindings: `proto/gen/go/worldengine/cardinal/v2`, `proto/gen/ts/worldengine/cardinal/v2`,
-`proto/gen/csharp/WorldEngine/Proto/Cardinal/V2`. This page says what the proto file cannot: what a
+Definitions: [`proto/worldengine/world/v2/frame.proto`](../../../proto/worldengine/world/v2/frame.proto).
+Generated bindings: `proto/gen/go/worldengine/world/v2`, `proto/gen/ts/worldengine/world/v2`,
+`proto/gen/csharp/WorldEngine/Proto/World/V2`. This page says what the proto file cannot: what a
 client does with each message, and how the opaque payloads are encoded.
 
 ## Stream

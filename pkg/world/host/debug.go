@@ -13,8 +13,8 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // maxStep bounds one Step call, which holds the tick loop for as long as it runs.
@@ -56,7 +56,7 @@ type debugService struct {
 	host *Host
 }
 
-var _ cardinalv2connect.DebugServiceHandler = (*debugService)(nil)
+var _ worldv2connect.DebugServiceHandler = (*debugService)(nil)
 
 // between runs f between two ticks and maps a loop that is gone to a status.
 func (d *debugService) between(ctx context.Context, f func()) error {
@@ -73,14 +73,14 @@ func (d *debugService) between(ctx context.Context, f func()) error {
 
 // Introspect implements the debug service.
 func (d *debugService) Introspect(
-	context.Context, *connect.Request[cardinalv2.IntrospectRequest],
-) (*connect.Response[cardinalv2.IntrospectResponse], error) {
+	context.Context, *connect.Request[worldv2.IntrospectRequest],
+) (*connect.Response[worldv2.IntrospectResponse], error) {
 	h := d.host
 	hash := h.catalog.SchemaHash()
 
 	// The schema and the schedule are fixed once the shard is built, so no tick boundary is
 	// needed to read them.
-	resp := &cardinalv2.IntrospectResponse{
+	resp := &worldv2.IntrospectResponse{
 		TickRate:      uint32(h.opts.TickRate), //nolint:gosec // a tick rate
 		ProtocolEpoch: h.catalog.Epoch(),
 		SchemaHash:    hash[:],
@@ -98,7 +98,7 @@ func (d *debugService) Introspect(
 	for i := range schema {
 		entry := &schema[i]
 
-		typ := &cardinalv2.DebugType{
+		typ := &worldv2.DebugType{
 			Name:      entry.Name,
 			Kind:      string(entry.Kind),
 			SyncEvery: uint32(max(entry.SyncEvery, 0)), //nolint:gosec // a small interval
@@ -140,11 +140,11 @@ func senderNames(from world.Senders) []string {
 	return out
 }
 
-func debugSystems(systems []world.ScheduledSystem) []*cardinalv2.DebugSystem {
-	out := make([]*cardinalv2.DebugSystem, len(systems))
+func debugSystems(systems []world.ScheduledSystem) []*worldv2.DebugSystem {
+	out := make([]*worldv2.DebugSystem, len(systems))
 	for i := range systems {
 		sys := &systems[i]
-		out[i] = &cardinalv2.DebugSystem{
+		out[i] = &worldv2.DebugSystem{
 			Name:      sys.Name,
 			Module:    sys.Module,
 			Stage:     string(sys.Stage),
@@ -168,8 +168,8 @@ func debugSystems(systems []world.ScheduledSystem) []*cardinalv2.DebugSystem {
 
 // Pause implements the debug service.
 func (d *debugService) Pause(
-	ctx context.Context, _ *connect.Request[cardinalv2.PauseRequest],
-) (*connect.Response[cardinalv2.PauseResponse], error) {
+	ctx context.Context, _ *connect.Request[worldv2.PauseRequest],
+) (*connect.Response[worldv2.PauseResponse], error) {
 	h := d.host
 
 	var tick world.TickNum
@@ -183,13 +183,13 @@ func (d *debugService) Pause(
 
 	h.log.Info().Uint64("tick", uint64(tick)).Msg("the shard was paused by the debug service")
 
-	return connect.NewResponse(&cardinalv2.PauseResponse{TickHeight: uint64(tick)}), nil
+	return connect.NewResponse(&worldv2.PauseResponse{TickHeight: uint64(tick)}), nil
 }
 
 // Resume implements the debug service.
 func (d *debugService) Resume(
-	ctx context.Context, _ *connect.Request[cardinalv2.ResumeRequest],
-) (*connect.Response[cardinalv2.ResumeResponse], error) {
+	ctx context.Context, _ *connect.Request[worldv2.ResumeRequest],
+) (*connect.Response[worldv2.ResumeResponse], error) {
 	h := d.host
 
 	if err := d.between(ctx, func() { h.loop.paused = false }); err != nil {
@@ -198,13 +198,13 @@ func (d *debugService) Resume(
 
 	h.log.Info().Msg("the shard was resumed by the debug service")
 
-	return connect.NewResponse(&cardinalv2.ResumeResponse{}), nil
+	return connect.NewResponse(&worldv2.ResumeResponse{}), nil
 }
 
 // Step implements the debug service.
 func (d *debugService) Step(
-	ctx context.Context, req *connect.Request[cardinalv2.StepRequest],
-) (*connect.Response[cardinalv2.StepResponse], error) {
+	ctx context.Context, req *connect.Request[worldv2.StepRequest],
+) (*connect.Response[worldv2.StepResponse], error) {
 	h := d.host
 
 	ticks := max(req.Msg.GetTicks(), 1)
@@ -249,13 +249,13 @@ func (d *debugService) Step(
 		return nil, connect.NewError(connect.CodeInternal, failed)
 	}
 
-	return connect.NewResponse(&cardinalv2.StepResponse{TickHeight: uint64(tick)}), nil
+	return connect.NewResponse(&worldv2.StepResponse{TickHeight: uint64(tick)}), nil
 }
 
 // Reset implements the debug service.
 func (d *debugService) Reset(
-	ctx context.Context, _ *connect.Request[cardinalv2.ResetRequest],
-) (*connect.Response[cardinalv2.ResetResponse], error) {
+	ctx context.Context, _ *connect.Request[worldv2.ResetRequest],
+) (*connect.Response[worldv2.ResetResponse], error) {
 	h := d.host
 
 	if !h.hasDebugModule {
@@ -272,15 +272,15 @@ func (d *debugService) Reset(
 
 	h.log.Info().Msg("a reset of the run was requested by the debug service")
 
-	return connect.NewResponse(&cardinalv2.ResetResponse{}), nil
+	return connect.NewResponse(&worldv2.ResetResponse{}), nil
 }
 
 // GetState implements the debug service.
 func (d *debugService) GetState(
-	ctx context.Context, req *connect.Request[cardinalv2.GetStateRequest],
-) (*connect.Response[cardinalv2.GetStateResponse], error) {
+	ctx context.Context, req *connect.Request[worldv2.GetStateRequest],
+) (*connect.Response[worldv2.GetStateResponse], error) {
 	var (
-		resp   *cardinalv2.GetStateResponse
+		resp   *worldv2.GetStateResponse
 		failed error
 	)
 
@@ -307,11 +307,11 @@ func hasDebugModule(schema []world.SchemaEntry) bool {
 // -------------------------------------------------------------------------------------------------
 
 // state renders the shard's state. It runs on the tick loop's goroutine, between ticks.
-func (h *Host) state(req *cardinalv2.GetStateRequest) (*cardinalv2.GetStateResponse, error) {
+func (h *Host) state(req *worldv2.GetStateRequest) (*worldv2.GetStateResponse, error) {
 	view := h.shard.View()
 	render := stateRenderer{catalog: h.catalog, json: !req.GetOmitJson(), only: req.GetTypes()}
 
-	resp := &cardinalv2.GetStateResponse{
+	resp := &worldv2.GetStateResponse{
 		IsPaused:   h.loop.paused,
 		TickHeight: uint64(view.Tick()),
 		Digest:     h.shard.Digest(),
@@ -324,7 +324,7 @@ func (h *Host) state(req *cardinalv2.GetStateRequest) (*cardinalv2.GetStateRespo
 				continue
 			}
 
-			resp.Entities = append(resp.Entities, &cardinalv2.DebugEntity{
+			resp.Entities = append(resp.Entities, &worldv2.DebugEntity{
 				Id:     uint64(i)<<32 | uint64(slot.Generation),
 				Owner:  string(slot.Owner),
 				Parent: uint64(slot.Parent),
@@ -340,14 +340,14 @@ func (h *Host) state(req *cardinalv2.GetStateRequest) (*cardinalv2.GetStateRespo
 			continue
 		}
 
-		out := &cardinalv2.DebugTable{
+		out := &worldv2.DebugTable{
 			TypeId: entry.ID, Name: entry.Name, Visibility: table.Entry().Visibility.String(),
 		}
 
 		for row := range table.Len() {
 			entity, ptr := table.Row(row)
 			payload, text := render.value(entry, ptr)
-			out.Rows = append(out.Rows, &cardinalv2.DebugRow{Entity: uint64(entity), Payload: payload, Json: text})
+			out.Rows = append(out.Rows, &worldv2.DebugRow{Entity: uint64(entity), Payload: payload, Json: text})
 		}
 
 		resp.Tables = append(resp.Tables, out)
@@ -362,7 +362,7 @@ func (h *Host) state(req *cardinalv2.GetStateRequest) (*cardinalv2.GetStateRespo
 		}
 
 		payload, text := render.value(entry, ptr)
-		resp.Singletons = append(resp.Singletons, &cardinalv2.DebugSingleton{
+		resp.Singletons = append(resp.Singletons, &worldv2.DebugSingleton{
 			TypeId: entry.ID, Name: entry.Name, Payload: payload, Json: text, Visibility: schema.Visibility.String(),
 		})
 	}
@@ -373,7 +373,7 @@ func (h *Host) state(req *cardinalv2.GetStateRequest) (*cardinalv2.GetStateRespo
 }
 
 // queues renders the queues and the outboxes.
-func (h *Host) queues(view world.StateView, render *stateRenderer, resp *cardinalv2.GetStateResponse) {
+func (h *Host) queues(view world.StateView, render *stateRenderer, resp *worldv2.GetStateResponse) {
 	for i := range view.Queues() {
 		queue := view.Queue(i)
 
@@ -382,11 +382,11 @@ func (h *Host) queues(view world.StateView, render *stateRenderer, resp *cardina
 			continue
 		}
 
-		out := &cardinalv2.DebugQueue{TypeId: entry.ID, Name: entry.Name}
+		out := &worldv2.DebugQueue{TypeId: entry.ID, Name: entry.Name}
 
 		for item := range queue.Len() {
 			payload, text := render.value(entry, queue.Item(item))
-			out.Items = append(out.Items, &cardinalv2.DebugItem{Payload: payload, Json: text})
+			out.Items = append(out.Items, &worldv2.DebugItem{Payload: payload, Json: text})
 		}
 
 		resp.Queues = append(resp.Queues, out)
@@ -400,12 +400,12 @@ func (h *Host) queues(view world.StateView, render *stateRenderer, resp *cardina
 			continue
 		}
 
-		out := &cardinalv2.DebugOutbox{TypeId: entry.ID, Name: entry.Name}
+		out := &worldv2.DebugOutbox{TypeId: entry.ID, Name: entry.Name}
 
 		for at := range outbox.Len() {
 			msg := outbox.Message(at)
 			payload, text := render.value(entry, msg.Body)
-			out.Messages = append(out.Messages, &cardinalv2.DebugOutboxMessage{
+			out.Messages = append(out.Messages, &worldv2.DebugOutboxMessage{
 				Tick: uint64(msg.ID.Tick), Seq: msg.ID.Seq, To: string(msg.To), Payload: payload, Json: text,
 			})
 		}

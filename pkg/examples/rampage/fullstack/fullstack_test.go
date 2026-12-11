@@ -18,7 +18,7 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/world/host"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // envInt returns the whole number an environment variable holds, or def when it is not set.
@@ -60,23 +60,23 @@ func requireNoGoroutineLeak(tb testing.TB, base int) {
 }
 
 // wireCode returns the reply code a client is sent for an outcome in the shard.
-func wireCode(code world.ReplyCode) cardinalv2.ReplyCode {
+func wireCode(code world.ReplyCode) worldv2.ReplyCode {
 	switch code {
 	case world.CodeOK:
-		return cardinalv2.ReplyCode_REPLY_CODE_OK
+		return worldv2.ReplyCode_REPLY_CODE_OK
 	case world.CodeRejected:
-		return cardinalv2.ReplyCode_REPLY_CODE_REJECTED
+		return worldv2.ReplyCode_REPLY_CODE_REJECTED
 	case world.CodeInternal:
-		return cardinalv2.ReplyCode_REPLY_CODE_INTERNAL
+		return worldv2.ReplyCode_REPLY_CODE_INTERNAL
 	case world.CodeUnhandled:
-		return cardinalv2.ReplyCode_REPLY_CODE_UNHANDLED
+		return worldv2.ReplyCode_REPLY_CODE_UNHANDLED
 	case world.CodeForbidden:
-		return cardinalv2.ReplyCode_REPLY_CODE_FORBIDDEN
+		return worldv2.ReplyCode_REPLY_CODE_FORBIDDEN
 	case world.CodeUnknown:
-		return cardinalv2.ReplyCode_REPLY_CODE_UNKNOWN
+		return worldv2.ReplyCode_REPLY_CODE_UNKNOWN
 	}
 
-	return cardinalv2.ReplyCode_REPLY_CODE_UNSPECIFIED
+	return worldv2.ReplyCode_REPLY_CODE_UNSPECIFIED
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -166,7 +166,7 @@ func requireSameReplay(t *testing.T, b build, s setup, dir string, want *replaye
 // answered is what the replies the players were sent came to.
 type answered struct {
 	commands int
-	codes    map[cardinalv2.ReplyCode]int
+	codes    map[worldv2.ReplyCode]int
 	kinds    map[string]int
 	// batched counts the replies that came in a reply batch, and framed the replies a tick gave to
 	// a durable command that came in a frame instead, which a shard that holds them never sends.
@@ -178,7 +178,7 @@ type answered struct {
 func requireAnswered(t *testing.T, players []*player) answered {
 	t.Helper()
 
-	out := answered{codes: make(map[cardinalv2.ReplyCode]int), kinds: map[string]int{}}
+	out := answered{codes: make(map[worldv2.ReplyCode]int), kinds: map[string]int{}}
 
 	for i, p := range players {
 		// Read under the lock, assert after: a failed assertion runs the cleanups, and the
@@ -355,10 +355,10 @@ func TestFullStack(t *testing.T) {
 	assert.Greater(t, check.compared, clients*int(ticks)/sampleEvery/2, "too few samples were compared")
 	assert.Positive(t, reconnects)
 	assert.Positive(t, supersedes)
-	assert.Positive(t, codes[cardinalv2.ReplyCode_REPLY_CODE_OK])
-	assert.Positive(t, codes[cardinalv2.ReplyCode_REPLY_CODE_REJECTED])
+	assert.Positive(t, codes[worldv2.ReplyCode_REPLY_CODE_OK])
+	assert.Positive(t, codes[worldv2.ReplyCode_REPLY_CODE_REJECTED])
 	assert.Positive(t, srv.out.aborted(), "no tick aborted")
-	assert.Positive(t, codes[cardinalv2.ReplyCode_REPLY_CODE_INTERNAL], "no command was in a tick that aborted")
+	assert.Positive(t, codes[worldv2.ReplyCode_REPLY_CODE_INTERNAL], "no command was in a tick that aborted")
 
 	for _, kind := range []string{"move", "cast", "swing", "attack", "inflict", "trip"} {
 		assert.Positive(t, kinds[kind], "no %s command was sent", kind)

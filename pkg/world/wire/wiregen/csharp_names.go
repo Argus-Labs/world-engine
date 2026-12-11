@@ -7,7 +7,7 @@ import (
 
 // csRuntime is the namespace of the C# client runtime, spelled so that no name a game declares
 // can stand in its way.
-const csRuntime = "global::WorldEngine.Cardinal."
+const csRuntime = "global::WorldEngine.World."
 
 // csSystem is the BCL's root namespace, spelled the same way.
 const csSystem = "global::System."

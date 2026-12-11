@@ -20,8 +20,8 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // The content types the session service's RPCs travel under.
@@ -60,10 +60,10 @@ func enveloped(t *testing.T, msg proto.Message) []byte {
 }
 
 // freshHello is the hello of a client that has just started.
-func freshHello(h *harness) *cardinalv2.ClientHello {
+func freshHello(h *harness) *worldv2.ClientHello {
 	hash := h.catalog.SchemaHash()
 
-	return &cardinalv2.ClientHello{ProtocolEpoch: h.catalog.Epoch(), SchemaHash: hash[:], ReconnectToken: []byte{}}
+	return &worldv2.ClientHello{ProtocolEpoch: h.catalog.Epoch(), SchemaHash: hash[:], ReconnectToken: []byte{}}
 }
 
 // refusedCalls returns the three RPCs of the session service, each in gRPC and in the Connect
@@ -72,19 +72,19 @@ func refusedCalls(t *testing.T, h *harness) map[string]refusedCall {
 	t.Helper()
 
 	hello := freshHello(h)
-	open := enveloped(t, &cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Hello{Hello: hello}})
-	subscribe := enveloped(t, &cardinalv2.SubscribeRequest{Hello: hello})
+	open := enveloped(t, &worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Hello{Hello: hello}})
+	subscribe := enveloped(t, &worldv2.SubscribeRequest{Hello: hello})
 
-	sendMessage := &cardinalv2.SendRequest{Commands: []*cardinalv2.Command{{Seq: 1, TypeId: h.putID}}}
+	sendMessage := &worldv2.SendRequest{Commands: []*worldv2.Command{{Seq: 1, TypeId: h.putID}}}
 	send := enveloped(t, sendMessage)
 
 	sendPlain, err := proto.Marshal(sendMessage)
 	require.NoError(t, err)
 
 	const (
-		openPath      = cardinalv2connect.SessionServiceOpenProcedure
-		subscribePath = cardinalv2connect.SessionServiceSubscribeProcedure
-		sendPath      = cardinalv2connect.SessionServiceSendProcedure
+		openPath      = worldv2connect.SessionServiceOpenProcedure
+		subscribePath = worldv2connect.SessionServiceSubscribeProcedure
+		sendPath      = worldv2connect.SessionServiceSendProcedure
 	)
 
 	calls := make(map[string]refusedCall)
@@ -201,13 +201,13 @@ func TestANamedCallerIsTurnedAwayAfterItsRequestToo(t *testing.T) {
 	other := freshHello(h)
 	other.ProtocolEpoch++
 
-	command := &cardinalv2.Command{Seq: 1, TypeId: h.putID}
-	hello := &cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Hello{Hello: freshHello(h)}}
+	command := &worldv2.Command{Seq: 1, TypeId: h.putID}
+	hello := &worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Hello{Hello: freshHello(h)}}
 
 	const (
-		openPath      = cardinalv2connect.SessionServiceOpenProcedure
-		subscribePath = cardinalv2connect.SessionServiceSubscribeProcedure
-		sendPath      = cardinalv2connect.SessionServiceSendProcedure
+		openPath      = worldv2connect.SessionServiceOpenProcedure
+		subscribePath = worldv2connect.SessionServiceSubscribeProcedure
+		sendPath      = worldv2connect.SessionServiceSendProcedure
 	)
 
 	for i, tc := range []struct {
@@ -222,31 +222,31 @@ func TestANamedCallerIsTurnedAwayAfterItsRequestToo(t *testing.T) {
 	}{
 		{
 			name: "open/the first message is not a hello", path: openPath, contentType: grpcContent, handled: true,
-			message: &cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Command{Command: command}},
+			message: &worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Command{Command: command}},
 		},
 		{
 			name: "open/another protocol epoch", path: openPath, contentType: grpcContent, handled: true,
-			message: &cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Hello{Hello: other}},
+			message: &worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Hello{Hello: other}},
 		},
 		{
 			name: "subscribe/another protocol epoch", path: subscribePath, contentType: grpcContent, handled: true,
-			whole: true, message: &cardinalv2.SubscribeRequest{Hello: other},
+			whole: true, message: &worldv2.SubscribeRequest{Hello: other},
 		},
 		{
 			name: "subscribe/no hello", path: subscribePath, contentType: grpcContent, handled: true,
-			whole: true, message: &cardinalv2.SubscribeRequest{},
+			whole: true, message: &worldv2.SubscribeRequest{},
 		},
 		{
 			name: "send/no session", path: sendPath, contentType: grpcContent, handled: true,
-			whole: true, message: &cardinalv2.SendRequest{Commands: []*cardinalv2.Command{command}},
+			whole: true, message: &worldv2.SendRequest{Commands: []*worldv2.Command{command}},
 		},
 		{
 			name: "a procedure the service does not have", contentType: grpcContent, message: hello,
-			path: "/" + cardinalv2connect.SessionServiceName + "/Elsewhere",
+			path: "/" + worldv2connect.SessionServiceName + "/Elsewhere",
 		},
 		{
 			name: "a path nothing is mounted at", contentType: grpcContent, message: hello,
-			path: "/worldengine.cardinal.v2.ElsewhereService/Open",
+			path: "/worldengine.world.v2.ElsewhereService/Open",
 		},
 		{
 			name: "a content type Connect does not take", contentType: "text/plain", message: hello,
@@ -437,7 +437,7 @@ func TestRefusalReadsNoMoreThanItsBound(t *testing.T) {
 	}()
 
 	req, err := http.NewRequestWithContext(
-		t.Context(), http.MethodPost, h.http.URL+cardinalv2connect.SessionServiceSendProcedure, body,
+		t.Context(), http.MethodPost, h.http.URL+worldv2connect.SessionServiceSendProcedure, body,
 	)
 	require.NoError(t, err)
 
@@ -483,7 +483,7 @@ func TestRefusalLeavesAnHTTP1ConnectionUsable(t *testing.T) {
 	tr := &http.Transport{MaxConnsPerHost: 1, MaxIdleConnsPerHost: 1}
 	defer tr.CloseIdleConnections()
 
-	client := cardinalv2connect.NewSessionServiceClient(&http.Client{Transport: tr}, h.http.URL)
+	client := worldv2connect.NewSessionServiceClient(&http.Client{Transport: tr}, h.http.URL)
 
 	// reused says, for each call, whether its request went out on a connection that was there.
 	var (
@@ -502,14 +502,14 @@ func TestRefusalLeavesAnHTTP1ConnectionUsable(t *testing.T) {
 		})
 	}
 
-	_, err := client.Send(traced(), connect.NewRequest(&cardinalv2.SendRequest{
-		Commands: []*cardinalv2.Command{{Seq: 1, TypeId: h.putID}},
+	_, err := client.Send(traced(), connect.NewRequest(&worldv2.SendRequest{
+		Commands: []*worldv2.Command{{Seq: 1, TypeId: h.putID}},
 	}))
 	requireCode(t, connect.CodeUnauthenticated, err)
 
 	refused := time.Now()
 
-	subscribe := connect.NewRequest(&cardinalv2.SubscribeRequest{Hello: freshHello(h)})
+	subscribe := connect.NewRequest(&worldv2.SubscribeRequest{Hello: freshHello(h)})
 	subscribe.Header().Set(transport.DevPlayerIDHeader, "carol")
 
 	ctx, cancel := context.WithCancel(traced())

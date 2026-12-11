@@ -48,7 +48,7 @@ func CSharpNamespace(protoPackage string) string {
 // for each event.
 //
 // The code is derived from the lock alone, so the same lock always gives the same bytes. It needs
-// the WorldEngine.Cardinal runtime and no protobuf library. Queues and signals never reach a
+// the WorldEngine.World runtime and no protobuf library. Queues and signals never reach a
 // client and are left out, with the structs only they hold. So are private components and
 // singletons and the structs only they hold, which the client .proto file leaves out too
 // (Lock.WithoutPrivate). The schema hash is still that of the whole lock. A shard does not compare

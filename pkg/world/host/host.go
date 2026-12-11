@@ -24,7 +24,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/replica"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // Host is one running shard: the shard, its journal, its session service and the loop that ticks
@@ -452,7 +452,7 @@ func (h *Host) openSessions() error {
 	if h.opts.Debug {
 		// Anyone who reaches the listener reaches the debug service, so its requests are bounded
 		// like the sessions' ones. The largest, a GetState that names types, is far smaller.
-		mux.Handle(cardinalv2connect.NewDebugServiceHandler(
+		mux.Handle(worldv2connect.NewDebugServiceHandler(
 			&debugService{host: h},
 			connect.WithInterceptors(interceptor, validate.NewInterceptor()),
 			connect.WithReadMaxBytes(transport.DefaultMaxMessageBytes),

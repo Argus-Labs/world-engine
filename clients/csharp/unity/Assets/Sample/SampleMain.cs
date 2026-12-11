@@ -1,7 +1,7 @@
 using System;
 using UnityEngine;
 
-namespace WorldEngine.Cardinal.UnitySample
+namespace WorldEngine.World.UnitySample
 {
     /// <summary>
     /// Where the sample player starts. Its command line says what it does, so that a test can run

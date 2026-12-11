@@ -13,10 +13,10 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
-const codeMalformed = cardinalv2.ReplyCode_REPLY_CODE_MALFORMED
+const codeMalformed = worldv2.ReplyCode_REPLY_CODE_MALFORMED
 
 // -------------------------------------------------------------------------------------------------
 // A shard that is started again

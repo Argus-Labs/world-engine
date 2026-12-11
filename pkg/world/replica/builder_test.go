@@ -11,7 +11,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/world/replica"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // The seed system leaves four entities: an unowned root and its child, then a root owned by p:a
@@ -27,14 +27,14 @@ const (
 )
 
 // tickFrame decodes the frame the builder made for a client, with the stock protobuf decoder.
-func (w *testWorld) tickFrame(frames []replica.Frame, c *client) *cardinalv2.TickFrame {
+func (w *testWorld) tickFrame(frames []replica.Frame, c *client) *worldv2.TickFrame {
 	w.t.Helper()
 
 	return frameFor(w.t, w, frames, c.id)
 }
 
 // frameFor decodes the frame the builder made for a session.
-func frameFor(t testing.TB, w *testWorld, frames []replica.Frame, id replica.SessionID) *cardinalv2.TickFrame {
+func frameFor(t testing.TB, w *testWorld, frames []replica.Frame, id replica.SessionID) *worldv2.TickFrame {
 	t.Helper()
 
 	for _, frame := range frames {
@@ -42,7 +42,7 @@ func frameFor(t testing.TB, w *testWorld, frames []replica.Frame, id replica.Ses
 			continue
 		}
 
-		var msg cardinalv2.ServerMessage
+		var msg worldv2.ServerMessage
 		require.NoError(t, proto.Unmarshal(frame.AppendTo(nil), &msg))
 		require.NotNil(t, msg.GetTick(), "a frame is a ServerMessage holding a TickFrame")
 		require.Equal(t, uint64(w.shard.TickNum()), msg.GetTick().GetTick())
@@ -56,7 +56,7 @@ func frameFor(t testing.TB, w *testWorld, frames []replica.Frame, id replica.Ses
 }
 
 // upserted returns the rows of table T a frame upserts.
-func upserted[T any](w *testWorld, frame *cardinalv2.TickFrame) map[world.Entity]T {
+func upserted[T any](w *testWorld, frame *worldv2.TickFrame) map[world.Entity]T {
 	w.t.Helper()
 
 	codec, err := wire.CodecFor[T](w.catalog)
@@ -86,7 +86,7 @@ func upserted[T any](w *testWorld, frame *cardinalv2.TickFrame) map[world.Entity
 }
 
 // deleted returns the entities whose row of table T a frame deletes.
-func deleted[T any](w *testWorld, frame *cardinalv2.TickFrame) []world.Entity {
+func deleted[T any](w *testWorld, frame *worldv2.TickFrame) []world.Entity {
 	w.t.Helper()
 
 	var out []world.Entity
@@ -336,8 +336,8 @@ func TestARepliesTravelWithItsEffects(t *testing.T) {
 
 	w.deliver(frames, a, b)
 	assert.Equal(t, []replica.Reply{
-		{Seq: accepted.Seq, Code: cardinalv2.ReplyCode_REPLY_CODE_OK},
-		{Seq: rejected.Seq, Code: cardinalv2.ReplyCode_REPLY_CODE_REJECTED, Message: "no:p:a"},
+		{Seq: accepted.Seq, Code: worldv2.ReplyCode_REPLY_CODE_OK},
+		{Seq: rejected.Seq, Code: worldv2.ReplyCode_REPLY_CODE_REJECTED, Message: "no:p:a"},
 	}, a.mirror.Replies())
 	assert.True(t, a.mirror.Replies()[0].OK())
 	assert.False(t, a.mirror.Replies()[1].OK())
@@ -350,15 +350,15 @@ func TestATransportReplyGoesToItsSession(t *testing.T) {
 	first, second := w.connect(alice, nil), w.connect(alice, nil)
 
 	// The transport refused a command before any tick saw it.
-	require.NoError(t, w.builder.Reply(second.id, 7, cardinalv2.ReplyCode_REPLY_CODE_MALFORMED, "bad"))
+	require.NoError(t, w.builder.Reply(second.id, 7, worldv2.ReplyCode_REPLY_CODE_MALFORMED, "bad"))
 	require.ErrorIs(t,
-		w.builder.Reply(9999, 7, cardinalv2.ReplyCode_REPLY_CODE_MALFORMED, ""), replica.ErrUnknownSession)
+		w.builder.Reply(9999, 7, worldv2.ReplyCode_REPLY_CODE_MALFORMED, ""), replica.ErrUnknownSession)
 
 	frames := w.step()
 	w.deliver(frames, first, second)
 	assert.Empty(t, first.mirror.Replies())
 	assert.Equal(t,
-		[]replica.Reply{{Seq: 7, Code: cardinalv2.ReplyCode_REPLY_CODE_MALFORMED, Message: "bad"}},
+		[]replica.Reply{{Seq: 7, Code: worldv2.ReplyCode_REPLY_CODE_MALFORMED, Message: "bad"}},
 		second.mirror.Replies())
 
 	// It is sent once.
@@ -640,7 +640,7 @@ func TestABaselineInParts(t *testing.T) {
 	mirror := replica.NewMirror(w.catalog)
 
 	for i, part := range parts {
-		var msg cardinalv2.ServerMessage
+		var msg worldv2.ServerMessage
 		require.NoError(t, proto.Unmarshal(part, &msg))
 		require.NotNil(t, msg.GetBaseline())
 		assert.Equal(t, uint64(3), msg.GetBaseline().GetTick())

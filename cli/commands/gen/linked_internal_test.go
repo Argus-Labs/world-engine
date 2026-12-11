@@ -20,7 +20,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/isc"
 	"github.com/argus-labs/world-engine/pkg/world/journal"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 
 	"github.com/argus-labs/world-engine/cli/commands/gen/testdata/linked"
 	"github.com/argus-labs/world-engine/cli/commands/replay"
@@ -254,7 +254,7 @@ type linkedState struct {
 func readLinkedState(t *testing.T, url string) linkedState {
 	t.Helper()
 
-	res, err := shardv2.New(url).Debug.GetState(t.Context(), connect.NewRequest(&cardinalv2.GetStateRequest{}))
+	res, err := shardv2.New(url).Debug.GetState(t.Context(), connect.NewRequest(&worldv2.GetStateRequest{}))
 	require.NoError(t, err)
 
 	var state linkedState

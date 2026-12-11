@@ -6,7 +6,7 @@ using System.Text;
 using System.Threading.Tasks;
 using Combat = Rampage.Combat;
 
-namespace WorldEngine.Cardinal.Bench
+namespace WorldEngine.World.Bench
 {
     /// <summary>
     /// What a piece of work allocated, as far as the runtime it ran on can tell. A number the
@@ -100,7 +100,7 @@ namespace WorldEngine.Cardinal.Bench
     /// corpus scenario rampage-bench, 300 mobs and frames that change 300 rows each, and the
     /// scenario rampage as it was recorded. It is one file with no dependency but the runtime and
     /// the generated Rampage client, so that the .NET tests and a Unity player run the very same
-    /// cases and differ only in the meter: tests/WorldEngine.Cardinal.Tests compiles this file too.
+    /// cases and differ only in the meter: tests/WorldEngine.World.Tests compiles this file too.
     /// </summary>
     /// <remarks>
     /// The same frame can be applied only once, so each is replayed with a tick of its own: the

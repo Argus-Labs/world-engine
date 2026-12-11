@@ -22,7 +22,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/journal"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // -------------------------------------------------------------------------------------------------
@@ -462,12 +462,12 @@ func TestMetrics(t *testing.T) {
 
 	first.mu.Lock()
 	// The Boom is answered with INTERNAL, and so is any hit that shared its tick.
-	internal := first.codes[cardinalv2.ReplyCode_REPLY_CODE_INTERNAL]
-	accepted := first.codes[cardinalv2.ReplyCode_REPLY_CODE_OK]
+	internal := first.codes[worldv2.ReplyCode_REPLY_CODE_INTERNAL]
+	accepted := first.codes[worldv2.ReplyCode_REPLY_CODE_OK]
 	assert.GreaterOrEqual(t, internal, 1, "%v", first.codes)
 	assert.Equal(t, hits+1, internal+accepted, "%v", first.codes)
-	assert.Equal(t, 1, first.codes[cardinalv2.ReplyCode_REPLY_CODE_UNKNOWN], "%v", first.codes)
-	assert.Equal(t, 1, first.codes[cardinalv2.ReplyCode_REPLY_CODE_MALFORMED], "%v", first.codes)
+	assert.Equal(t, 1, first.codes[worldv2.ReplyCode_REPLY_CODE_UNKNOWN], "%v", first.codes)
+	assert.Equal(t, 1, first.codes[worldv2.ReplyCode_REPLY_CODE_MALFORMED], "%v", first.codes)
 	first.mu.Unlock()
 
 	require.NoError(t, r.stop())

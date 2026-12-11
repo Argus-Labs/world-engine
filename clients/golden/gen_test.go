@@ -21,7 +21,7 @@ type sample struct {
 	file string
 }
 
-const samplesDir = "../csharp/samples/WorldEngine.Cardinal.Samples"
+const samplesDir = "../csharp/samples/WorldEngine.World.Samples"
 
 func samples() []sample {
 	return []sample{

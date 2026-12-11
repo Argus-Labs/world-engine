@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The checked-in output of `world gen` for three shards, built the way a game would build it:
+    netstandard2.1, C# 9, nullable enabled, warnings as errors. The golden tests decode with it.
+  -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <RootNamespace>WorldEngine.World.Samples</RootNamespace>
+    <AssemblyName>WorldEngine.World.Samples</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/WorldEngine.World/WorldEngine.World.csproj" />
+  </ItemGroup>
+
+</Project>

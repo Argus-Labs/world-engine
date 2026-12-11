@@ -13,7 +13,7 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 var (
@@ -47,7 +47,7 @@ func (e Event) Value() any {
 // Reply is the outcome of one command, as a frame or a reply batch delivered it.
 type Reply struct {
 	Seq     uint64
-	Code    cardinalv2.ReplyCode
+	Code    worldv2.ReplyCode
 	Message string
 	// Tick is the tick that answered the command, for a reply that came in a reply batch: the
 	// reply to a durable command, which the shard sends once that tick is in its journal. It is
@@ -57,7 +57,7 @@ type Reply struct {
 
 // OK reports whether the command was accepted. A code the client does not know is a failure.
 func (r Reply) OK() bool {
-	return r.Code == cardinalv2.ReplyCode_REPLY_CODE_OK
+	return r.Code == worldv2.ReplyCode_REPLY_CODE_OK
 }
 
 // mirrorTable holds the rows of one table in the order they arrived, with the hole a delete
@@ -139,7 +139,7 @@ type Mirror struct {
 	kept bool
 
 	// goodbye is the goodbye the shard ended the session with, when it said one.
-	goodbye *cardinalv2.Goodbye
+	goodbye *worldv2.Goodbye
 
 	events  []Event
 	replies []Reply
@@ -148,7 +148,7 @@ type Mirror struct {
 	gaps    uint64
 	onEvent func(Event)
 
-	msg cardinalv2.ServerMessage
+	msg worldv2.ServerMessage
 }
 
 // NewMirror returns an empty mirror for the types of catalog.
@@ -270,7 +270,7 @@ func (m *Mirror) SequenceSpaceKept() bool {
 // ServerHello applied. A mirror that has applied none says so with a zero epoch and a token with
 // no bytes in it, which is how a client that has just started asks for a sequence space of its
 // own.
-func (m *Mirror) Hello() *cardinalv2.ClientHello {
+func (m *Mirror) Hello() *worldv2.ClientHello {
 	hash := m.catalog.SchemaHash()
 
 	token := []byte{}
@@ -278,7 +278,7 @@ func (m *Mirror) Hello() *cardinalv2.ClientHello {
 		token = append(token, m.token...)
 	}
 
-	return &cardinalv2.ClientHello{
+	return &worldv2.ClientHello{
 		ProtocolEpoch:  m.catalog.Epoch(),
 		SchemaHash:     hash[:],
 		StreamEpoch:    m.epoch,
@@ -306,15 +306,15 @@ func (m *Mirror) Apply(msg []byte) error {
 	}
 
 	switch kind := m.msg.GetKind().(type) {
-	case *cardinalv2.ServerMessage_Hello:
+	case *worldv2.ServerMessage_Hello:
 		return m.applyHello(kind.Hello)
-	case *cardinalv2.ServerMessage_Baseline:
+	case *worldv2.ServerMessage_Baseline:
 		return m.applyBaseline(kind.Baseline)
-	case *cardinalv2.ServerMessage_Tick:
+	case *worldv2.ServerMessage_Tick:
 		return m.applyFrame(kind.Tick)
-	case *cardinalv2.ServerMessage_Replies:
+	case *worldv2.ServerMessage_Replies:
 		return m.applyReplies(kind.Replies)
-	case *cardinalv2.ServerMessage_Goodbye:
+	case *worldv2.ServerMessage_Goodbye:
 		// It brings nothing to read either: what the message before it brought is not read twice.
 		m.goodbye = proto.CloneOf(kind.Goodbye)
 		m.events, m.replies, m.reset, m.skipped = nil, nil, false, 0
@@ -334,7 +334,7 @@ func (m *Mirror) Apply(msg []byte) error {
 // the reason the session ended, whatever the stream then ended with: the table under "How a
 // stream ends" in FRAME.md says what a client does about each. The next hello the mirror applies
 // begins another session, which has none.
-func (m *Mirror) Goodbye() (*cardinalv2.Goodbye, bool) {
+func (m *Mirror) Goodbye() (*worldv2.Goodbye, bool) {
 	return m.goodbye, m.goodbye != nil
 }
 
@@ -351,7 +351,7 @@ const (
 // so it costs a frame nothing. As for any oneof, the last member on the wire is the one that is
 // set. Bytes that are no message carry no goodbye: the mirror that applies them says what is
 // wrong with them.
-func GoodbyeIn(msg []byte) (*cardinalv2.Goodbye, bool) {
+func GoodbyeIn(msg []byte) (*worldv2.Goodbye, bool) {
 	var member []byte
 
 	found := false
@@ -387,7 +387,7 @@ func GoodbyeIn(msg []byte) (*cardinalv2.Goodbye, bool) {
 		return nil, false
 	}
 
-	goodbye := &cardinalv2.Goodbye{}
+	goodbye := &worldv2.Goodbye{}
 	if err := proto.Unmarshal(member, goodbye); err != nil {
 		return nil, false
 	}
@@ -395,8 +395,8 @@ func GoodbyeIn(msg []byte) (*cardinalv2.Goodbye, bool) {
 	return goodbye, true
 }
 
-func (m *Mirror) applyHello(hello *cardinalv2.ServerHello) error {
-	if status := hello.GetStatus(); status != cardinalv2.HelloStatus_HELLO_STATUS_OK {
+func (m *Mirror) applyHello(hello *worldv2.ServerHello) error {
+	if status := hello.GetStatus(); status != worldv2.HelloStatus_HELLO_STATUS_OK {
 		return fmt.Errorf("%w: %s: %s", ErrRefused, status, hello.GetMessage())
 	}
 
@@ -421,7 +421,7 @@ func (m *Mirror) applyHello(hello *cardinalv2.ServerHello) error {
 	return nil
 }
 
-func (m *Mirror) applyBaseline(baseline *cardinalv2.Baseline) error {
+func (m *Mirror) applyBaseline(baseline *worldv2.Baseline) error {
 	tick := world.TickNum(baseline.GetTick())
 	if m.partial && tick != m.tick {
 		return fmt.Errorf("%w: a baseline part of tick %d follows one of tick %d", ErrMalformed, tick, m.tick)
@@ -448,7 +448,7 @@ func (m *Mirror) applyBaseline(baseline *cardinalv2.Baseline) error {
 	return nil
 }
 
-func (m *Mirror) applyFrame(frame *cardinalv2.TickFrame) error {
+func (m *Mirror) applyFrame(frame *worldv2.TickFrame) error {
 	if !m.ready {
 		return ErrNoBaseline
 	}
@@ -511,7 +511,7 @@ func (m *Mirror) applyFrame(frame *cardinalv2.TickFrame) error {
 // applyReplies takes a batch of replies that travels outside a tick frame. It changes no state
 // and is of no tick of its own. A shard sends none before the session's baseline, and a mirror
 // holds it to that.
-func (m *Mirror) applyReplies(batch *cardinalv2.ReplyBatch) error {
+func (m *Mirror) applyReplies(batch *worldv2.ReplyBatch) error {
 	if !m.ready {
 		return fmt.Errorf("%w: a reply batch", ErrNoBaseline)
 	}
@@ -552,7 +552,7 @@ func (m *Mirror) store(staged []stagedRow) {
 
 // decodeUpserts decodes the rows of every table the catalog knows, and checks the ones it does
 // not know only for shape.
-func (m *Mirror) decodeUpserts(staged []stagedRow, upserts []*cardinalv2.TableUpserts) ([]stagedRow, error) {
+func (m *Mirror) decodeUpserts(staged []stagedRow, upserts []*worldv2.TableUpserts) ([]stagedRow, error) {
 	for _, up := range upserts {
 		idx, gen, rows := up.GetIndexes(), up.GetGenerations(), up.GetRows()
 		if len(idx) != len(gen) || len(idx) != len(rows) {
@@ -586,7 +586,7 @@ func (m *Mirror) decodeUpserts(staged []stagedRow, upserts []*cardinalv2.TableUp
 	return staged, nil
 }
 
-func (m *Mirror) decodeSingletons(staged []stagedRow, upserts []*cardinalv2.SingletonUpsert) ([]stagedRow, error) {
+func (m *Mirror) decodeSingletons(staged []stagedRow, upserts []*worldv2.SingletonUpsert) ([]stagedRow, error) {
 	for _, up := range upserts {
 		s := m.singles[up.GetTypeId()]
 		if s == nil {
@@ -608,7 +608,7 @@ func (m *Mirror) decodeSingletons(staged []stagedRow, upserts []*cardinalv2.Sing
 	return staged, nil
 }
 
-func (m *Mirror) decodeEvents(batches []*cardinalv2.EventBatch) ([]Event, error) {
+func (m *Mirror) decodeEvents(batches []*worldv2.EventBatch) ([]Event, error) {
 	var events []Event
 
 	for _, batch := range batches {
@@ -647,7 +647,7 @@ func (m *Mirror) unknown(typeID uint32, want string) error {
 		ErrMalformed, typeID, entry.Name, want, entry.Kind)
 }
 
-func checkDeletes(deletes []*cardinalv2.TableDeletes) error {
+func checkDeletes(deletes []*worldv2.TableDeletes) error {
 	for _, del := range deletes {
 		if len(del.GetIndexes()) != len(del.GetGenerations()) {
 			return fmt.Errorf("%w: type %d has %d deleted indexes and %d generations",

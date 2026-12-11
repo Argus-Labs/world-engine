@@ -25,7 +25,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/replica/replicatest"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // -------------------------------------------------------------------------------------------------
@@ -248,7 +248,7 @@ type player struct {
 	seq     uint64
 	pending map[uint64]sent
 	replies map[uint64]int
-	codes   map[cardinalv2.ReplyCode]int
+	codes   map[worldv2.ReplyCode]int
 	// slips holds the durable commands the player sent: the slip each of them deposits.
 	slips map[uint64]int64
 	// told holds how each command was last answered.
@@ -300,7 +300,7 @@ func newPlayer(tb testing.TB, index int, url string, catalog *wire.Catalog) *pla
 	p := &player{
 		t: tb, index: index, url: url, catalog: catalog, hero: index,
 		attackID: entry.ID, attack: codec,
-		pending: map[uint64]sent{}, replies: map[uint64]int{}, codes: make(map[cardinalv2.ReplyCode]int),
+		pending: map[uint64]sent{}, replies: map[uint64]int{}, codes: make(map[worldv2.ReplyCode]int),
 		slips: map[uint64]int64{}, told: map[uint64]told{},
 		samples: map[world.TickNum][]replicatest.State{},
 	}

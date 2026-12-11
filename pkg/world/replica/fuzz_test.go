@@ -18,7 +18,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/replica"
 	"github.com/argus-labs/world-engine/pkg/world/replica/replicatest"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // FuzzPrivacy is the privacy fuzz. The input is a script: sessions that come and go, some with an
@@ -188,7 +188,7 @@ func (p *privacy) churn() {
 		p.sent++
 		seq := uint64(0xfe)<<32 | p.sent
 		message := toMark(string(c.identity))
-		require.NoError(p.t, p.builder.Reply(c.id, seq, cardinalv2.ReplyCode_REPLY_CODE_MALFORMED, message))
+		require.NoError(p.t, p.builder.Reply(c.id, seq, worldv2.ReplyCode_REPLY_CODE_MALFORMED, message))
 		p.refused[c.id] = append(p.refused[c.id], seq)
 	}
 }
@@ -232,7 +232,7 @@ func (p *privacy) checkBaseline(c *client) {
 	p.owner = p.owners()
 
 	for _, part := range parts {
-		var msg cardinalv2.ServerMessage
+		var msg worldv2.ServerMessage
 		require.NoError(p.t, proto.Unmarshal(part, &msg))
 		require.NotNil(p.t, msg.GetBaseline())
 
@@ -380,7 +380,7 @@ func (p *privacy) checkMarks(c *client, msg []byte) {
 func (p *privacy) checkFrame(c *client, msg []byte) {
 	p.t.Helper()
 
-	var decoded cardinalv2.ServerMessage
+	var decoded worldv2.ServerMessage
 	require.NoError(p.t, proto.Unmarshal(msg, &decoded))
 
 	frame := decoded.GetTick()
@@ -403,7 +403,7 @@ func (p *privacy) checkFrame(c *client, msg []byte) {
 	}
 }
 
-func (p *privacy) checkTables(c *client, tables []*cardinalv2.TableUpserts) {
+func (p *privacy) checkTables(c *client, tables []*worldv2.TableUpserts) {
 	p.t.Helper()
 
 	for _, up := range tables {
@@ -447,7 +447,7 @@ func (p *privacy) checkOwned(c *client, e world.Entity, mark string) {
 	require.Equal(p.t, ownMark(c.identity), mark)
 }
 
-func (p *privacy) checkSingletons(singles []*cardinalv2.SingletonUpsert) {
+func (p *privacy) checkSingletons(singles []*worldv2.SingletonUpsert) {
 	p.t.Helper()
 
 	for _, up := range singles {
@@ -456,7 +456,7 @@ func (p *privacy) checkSingletons(singles []*cardinalv2.SingletonUpsert) {
 	}
 }
 
-func (p *privacy) checkDeletes(c *client, deletes []*cardinalv2.TableDeletes) {
+func (p *privacy) checkDeletes(c *client, deletes []*worldv2.TableDeletes) {
 	p.t.Helper()
 
 	for _, del := range deletes {
@@ -477,7 +477,7 @@ func (p *privacy) checkDeletes(c *client, deletes []*cardinalv2.TableDeletes) {
 	}
 }
 
-func (p *privacy) checkEvents(c *client, batches []*cardinalv2.EventBatch) {
+func (p *privacy) checkEvents(c *client, batches []*worldv2.EventBatch) {
 	p.t.Helper()
 
 	for _, batch := range batches {

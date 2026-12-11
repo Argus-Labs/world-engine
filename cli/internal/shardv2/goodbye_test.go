@@ -11,8 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 
 	"github.com/argus-labs/world-engine/cli/internal/shardv2"
 )
@@ -20,18 +20,18 @@ import (
 // goodbyeShard plays a shard that takes the command and then ends the session, saying why, and
 // then ends the stream with a status that says the opposite.
 type goodbyeShard struct {
-	cardinalv2connect.UnimplementedSessionServiceHandler
+	worldv2connect.UnimplementedSessionServiceHandler
 
 	sent chan struct{}
 }
 
 func (s *goodbyeShard) Subscribe(
-	ctx context.Context, _ *connect.Request[cardinalv2.SubscribeRequest],
-	stream *connect.ServerStream[cardinalv2.ServerMessage],
+	ctx context.Context, _ *connect.Request[worldv2.SubscribeRequest],
+	stream *connect.ServerStream[worldv2.ServerMessage],
 ) error {
 	if err := stream.Send(
-		&cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Hello{Hello: &cardinalv2.ServerHello{
-			Status: cardinalv2.HelloStatus_HELLO_STATUS_OK,
+		&worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{Hello: &worldv2.ServerHello{
+			Status: worldv2.HelloStatus_HELLO_STATUS_OK,
 		}}},
 	); err != nil {
 		return err
@@ -44,8 +44,8 @@ func (s *goodbyeShard) Subscribe(
 	}
 
 	if err := stream.Send(
-		&cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Goodbye{Goodbye: &cardinalv2.Goodbye{
-			Reason:  cardinalv2.GoodbyeReason_GOODBYE_REASON_REPLACED,
+		&worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Goodbye{Goodbye: &worldv2.Goodbye{
+			Reason:  worldv2.GoodbyeReason_GOODBYE_REASON_REPLACED,
 			Message: "session superseded by a newer session for this identity",
 		}}},
 	); err != nil {
@@ -56,11 +56,11 @@ func (s *goodbyeShard) Subscribe(
 }
 
 func (s *goodbyeShard) Send(
-	context.Context, *connect.Request[cardinalv2.SendRequest],
-) (*connect.Response[cardinalv2.SendResponse], error) {
+	context.Context, *connect.Request[worldv2.SendRequest],
+) (*connect.Response[worldv2.SendResponse], error) {
 	close(s.sent)
 
-	return connect.NewResponse(&cardinalv2.SendResponse{}), nil
+	return connect.NewResponse(&worldv2.SendResponse{}), nil
 }
 
 // TestSendToASessionTheShardEnds: a goodbye before the reply is why no reply came, whatever status
@@ -70,13 +70,13 @@ func TestSendToASessionTheShardEnds(t *testing.T) {
 
 	shard := &goodbyeShard{sent: make(chan struct{})}
 	mux := http.NewServeMux()
-	mux.Handle(cardinalv2connect.NewSessionServiceHandler(shard))
+	mux.Handle(worldv2connect.NewSessionServiceHandler(shard))
 
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 
 	client := shardv2.New(server.URL)
-	desc := &shardv2.Description{IntrospectResponse: &cardinalv2.IntrospectResponse{}}
+	desc := &shardv2.Description{IntrospectResponse: &worldv2.IntrospectResponse{}}
 
 	_, err := client.Send(t.Context(), desc, "tester", 1, nil, shardv2.AsPlayer("tester"))
 	require.ErrorIs(t, err, shardv2.ErrNoReply)

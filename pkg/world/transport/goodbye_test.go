@@ -17,17 +17,17 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/world/replica"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // The reasons of a goodbye, as the tests name them.
 const (
-	byeReplaced = cardinalv2.GoodbyeReason_GOODBYE_REASON_REPLACED
-	byeFlooded  = cardinalv2.GoodbyeReason_GOODBYE_REASON_FLOODED
-	byeLagged   = cardinalv2.GoodbyeReason_GOODBYE_REASON_LAGGED
-	byeStalled  = cardinalv2.GoodbyeReason_GOODBYE_REASON_STALLED
-	byeStopping = cardinalv2.GoodbyeReason_GOODBYE_REASON_STOPPING
+	byeReplaced = worldv2.GoodbyeReason_GOODBYE_REASON_REPLACED
+	byeFlooded  = worldv2.GoodbyeReason_GOODBYE_REASON_FLOODED
+	byeLagged   = worldv2.GoodbyeReason_GOODBYE_REASON_LAGGED
+	byeStalled  = worldv2.GoodbyeReason_GOODBYE_REASON_STALLED
+	byeStopping = worldv2.GoodbyeReason_GOODBYE_REASON_STOPPING
 )
 
 // endStreamFlag marks the envelope a stream of the Connect protocol ends with.
@@ -36,12 +36,12 @@ const endStreamFlag = 0x02
 // messagesOf returns the server messages among the frames of a stream, in order: what the DATA
 // frames carry, envelope by envelope, without the envelope the Connect protocol ends a stream
 // with. An envelope that has not arrived whole yet is left out.
-func messagesOf(t *testing.T, frames []h2Frame) []*cardinalv2.ServerMessage {
+func messagesOf(t *testing.T, frames []h2Frame) []*worldv2.ServerMessage {
 	t.Helper()
 
 	const prefix = 5
 
-	var messages []*cardinalv2.ServerMessage
+	var messages []*worldv2.ServerMessage
 
 	for body := []byte(bodyOf(frames)); len(body) >= prefix; {
 		size := int(binary.BigEndian.Uint32(body[1:prefix]))
@@ -50,7 +50,7 @@ func messagesOf(t *testing.T, frames []h2Frame) []*cardinalv2.ServerMessage {
 		}
 
 		if body[0]&endStreamFlag == 0 {
-			msg := &cardinalv2.ServerMessage{}
+			msg := &worldv2.ServerMessage{}
 			require.NoError(t, proto.Unmarshal(body[prefix:prefix+size], msg))
 
 			messages = append(messages, msg)
@@ -63,7 +63,7 @@ func messagesOf(t *testing.T, frames []h2Frame) []*cardinalv2.ServerMessage {
 }
 
 // goodbyeOf returns the goodbye the shard has sent on the stream, or nil.
-func goodbyeOf(t *testing.T, frames []h2Frame) *cardinalv2.Goodbye {
+func goodbyeOf(t *testing.T, frames []h2Frame) *worldv2.Goodbye {
 	t.Helper()
 
 	messages := messagesOf(t, frames)
@@ -82,9 +82,9 @@ func rawOpen(t *testing.T, h *harness, contentType, player string) *h2Conn {
 	hello := freshHello(h)
 
 	conn := dialH2(t, h.http.URL)
-	conn.request(cardinalv2connect.SessionServiceOpenProcedure, contentType,
+	conn.request(worldv2connect.SessionServiceOpenProcedure, contentType,
 		connectVersion, "1", transport.DevPlayerIDHeader, player)
-	conn.data(enveloped(t, &cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Hello{Hello: hello}}), false)
+	conn.data(enveloped(t, &worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Hello{Hello: hello}}), false)
 
 	// The hello, and the baseline once the tick loop has seen the session.
 	require.Eventually(t, func() bool {
@@ -100,16 +100,16 @@ func rawOpen(t *testing.T, h *harness, contentType, player string) *h2Conn {
 func rawPut(t *testing.T, h *harness, seq uint64, value int64) []byte {
 	t.Helper()
 
-	return enveloped(t, &cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Command{
-		Command: &cardinalv2.Command{Seq: seq, TypeId: h.putID, Payload: h.putPayload(value)},
+	return enveloped(t, &worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Command{
+		Command: &worldv2.Command{Seq: seq, TypeId: h.putID, Payload: h.putPayload(value)},
 	}})
 }
 
 // awaitGoodbye waits for the shard's goodbye on the stream and returns it.
-func awaitGoodbye(t *testing.T, conn *h2Conn) *cardinalv2.Goodbye {
+func awaitGoodbye(t *testing.T, conn *h2Conn) *worldv2.Goodbye {
 	t.Helper()
 
-	var goodbye *cardinalv2.Goodbye
+	var goodbye *worldv2.Goodbye
 
 	require.Eventually(t, func() bool {
 		goodbye = goodbyeOf(t, conn.sent())
@@ -146,7 +146,7 @@ func awaitGoodbyes(t *testing.T, h *harness, want transport.GoodbyeStats) {
 // rawEnd is one way the shard ends a raw session while its client goes on sending.
 type rawEnd struct {
 	name   string
-	reason cardinalv2.GoodbyeReason
+	reason worldv2.GoodbyeReason
 	status string
 	tune   func(*transport.Options)
 	// end makes the shard end the session of the player.
@@ -181,8 +181,8 @@ func rawEnds() []rawEnd {
 				t.Helper()
 
 				// A command larger than the shard reads.
-				conn.data(enveloped(t, &cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Command{
-					Command: &cardinalv2.Command{Seq: 1, TypeId: h.putID, Payload: make([]byte, 8<<10)},
+				conn.data(enveloped(t, &worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Command{
+					Command: &worldv2.Command{Seq: 1, TypeId: h.putID, Payload: make([]byte, 8<<10)},
 				}}), false)
 			},
 		},
@@ -354,9 +354,9 @@ func TestSubscribeIsSaidGoodbyeAndEndsAtOnce(t *testing.T) {
 			hello := freshHello(h)
 
 			conn := dialH2(t, h.http.URL)
-			conn.request(cardinalv2connect.SessionServiceSubscribeProcedure, protocol.contentType,
+			conn.request(worldv2connect.SessionServiceSubscribeProcedure, protocol.contentType,
 				connectVersion, "1", transport.DevPlayerIDHeader, "dana")
-			conn.data(enveloped(t, &cardinalv2.SubscribeRequest{Hello: hello}), true)
+			conn.data(enveloped(t, &worldv2.SubscribeRequest{Hello: hello}), true)
 
 			require.Eventually(t, func() bool {
 				h.poll()
@@ -398,7 +398,7 @@ func TestEveryEndTheShardChoosesSaysGoodbye(t *testing.T) {
 		window int
 		// end makes the shard end c's session.
 		end    func(t *testing.T, h *harness, c *client)
-		reason cardinalv2.GoodbyeReason
+		reason worldv2.GoodbyeReason
 		code   connect.Code
 		want   transport.StreamEnd
 	}{
@@ -532,13 +532,13 @@ func TestEveryEndTheShardChoosesSaysGoodbye(t *testing.T) {
 
 // fakeShard serves SessionService.Open by hand: it reads the client's hello, sends the messages,
 // and then does what after says with the stream.
-func fakeShard(t *testing.T, messages []*cardinalv2.ServerMessage, after func(ctx context.Context) error) string {
+func fakeShard(t *testing.T, messages []*worldv2.ServerMessage, after func(ctx context.Context) error) string {
 	t.Helper()
 
 	mux := http.NewServeMux()
-	mux.Handle(cardinalv2connect.SessionServiceOpenProcedure, connect.NewBidiStreamHandler(
-		cardinalv2connect.SessionServiceOpenProcedure,
-		func(ctx context.Context, stream *connect.BidiStream[cardinalv2.ClientMessage, cardinalv2.ServerMessage]) error {
+	mux.Handle(worldv2connect.SessionServiceOpenProcedure, connect.NewBidiStreamHandler(
+		worldv2connect.SessionServiceOpenProcedure,
+		func(ctx context.Context, stream *connect.BidiStream[worldv2.ClientMessage, worldv2.ServerMessage]) error {
 			if _, err := stream.Receive(); err != nil {
 				return err
 			}
@@ -573,19 +573,19 @@ func fakeShard(t *testing.T, messages []*cardinalv2.ServerMessage, after func(ct
 func TestTheGoodbyeIsTheVerdict(t *testing.T) {
 	t.Parallel()
 
-	hello := &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Hello{Hello: &cardinalv2.ServerHello{
-		Status: cardinalv2.HelloStatus_HELLO_STATUS_OK,
+	hello := &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{Hello: &worldv2.ServerHello{
+		Status: worldv2.HelloStatus_HELLO_STATUS_OK,
 	}}}
 
-	said := func(reason cardinalv2.GoodbyeReason) *cardinalv2.ServerMessage {
-		return &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Goodbye{
-			Goodbye: &cardinalv2.Goodbye{Reason: reason, Message: "by hand"},
+	said := func(reason worldv2.GoodbyeReason) *worldv2.ServerMessage {
+		return &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Goodbye{
+			Goodbye: &worldv2.Goodbye{Reason: reason, Message: "by hand"},
 		}}
 	}
 
 	for _, tc := range []struct {
 		name   string
-		reason cardinalv2.GoodbyeReason
+		reason worldv2.GoodbyeReason
 		// after is what the shard does with the stream once it has said goodbye.
 		after func(ctx context.Context) error
 		want  transport.StreamEnd
@@ -627,7 +627,7 @@ func TestTheGoodbyeIsTheVerdict(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			url := fakeShard(t, []*cardinalv2.ServerMessage{hello, said(tc.reason)}, tc.after)
+			url := fakeShard(t, []*worldv2.ServerMessage{hello, said(tc.reason)}, tc.after)
 
 			httpClient, closeIdle := transport.NewH2CClient()
 			defer closeIdle()
@@ -635,7 +635,7 @@ func TestTheGoodbyeIsTheVerdict(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 
-			sess, err := transport.NewClient(httpClient, url).Open(ctx, &cardinalv2.ClientHello{}, nil)
+			sess, err := transport.NewClient(httpClient, url).Open(ctx, &worldv2.ClientHello{}, nil)
 			require.NoError(t, err)
 
 			// The hello, and the goodbye: the session hands both over.
@@ -735,8 +735,8 @@ func TestWhatArrivesAfterAGoodbyeIsDroppedUpToABound(t *testing.T) {
 	// Commands with a payload that fills most of a frame, a little more of them than the bound.
 	const size = 12 << 10
 
-	command := enveloped(t, &cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Command{
-		Command: &cardinalv2.Command{Seq: 1, TypeId: h.putID, Payload: make([]byte, size)},
+	command := enveloped(t, &worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Command{
+		Command: &worldv2.Command{Seq: 1, TypeId: h.putID, Payload: make([]byte, size)},
 	}})
 
 	before := h.srv.Stats()
@@ -776,7 +776,7 @@ func TestWhatArrivesAfterAGoodbyeCountsAsItArrived(t *testing.T) {
 				hello := freshHello(h)
 				hello.SchemaHash = make([]byte, size)
 
-				return enveloped(t, &cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Hello{Hello: hello}})
+				return enveloped(t, &worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Hello{Hello: hello}})
 			},
 		},
 		{
@@ -797,7 +797,7 @@ func TestWhatArrivesAfterAGoodbyeCountsAsItArrived(t *testing.T) {
 				message := protowire.AppendTag(nil, 2, protowire.BytesType)
 				message = protowire.AppendBytes(message, command)
 
-				decoded := &cardinalv2.ClientMessage{}
+				decoded := &worldv2.ClientMessage{}
 				require.NoError(t, proto.Unmarshal(message, decoded))
 				require.Less(t, proto.Size(decoded), 2<<10, "the payload did not decode to one kilobyte")
 
@@ -864,7 +864,7 @@ func TestTheBoundAfterAGoodbyeIsTheBytesThatArrive(t *testing.T) {
 				hello := freshHello(h)
 				hello.SchemaHash = make([]byte, len(chunk)-64)
 
-				return enveloped(t, &cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Hello{Hello: hello}})
+				return enveloped(t, &worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Hello{Hello: hello}})
 			},
 		},
 	} {
@@ -907,18 +907,18 @@ func TestTheBoundAfterAGoodbyeIsTheBytesThatArrive(t *testing.T) {
 func TestGoodbyeIn(t *testing.T) {
 	t.Parallel()
 
-	marshal := func(msg *cardinalv2.ServerMessage) []byte {
+	marshal := func(msg *worldv2.ServerMessage) []byte {
 		data, err := proto.Marshal(msg)
 		require.NoError(t, err)
 
 		return data
 	}
 
-	goodbye := marshal(&cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Goodbye{
-		Goodbye: &cardinalv2.Goodbye{Reason: byeFlooded, Message: "too many"},
+	goodbye := marshal(&worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Goodbye{
+		Goodbye: &worldv2.Goodbye{Reason: byeFlooded, Message: "too many"},
 	}})
 	frame := marshal(
-		&cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Tick{Tick: &cardinalv2.TickFrame{Tick: 7}}},
+		&worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Tick{Tick: &worldv2.TickFrame{Tick: 7}}},
 	)
 
 	// A field nobody knows, number 99, as a varint.

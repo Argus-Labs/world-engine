@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // -------------------------------------------------------------------------------------------------
@@ -45,7 +45,7 @@ type streamWriteDeadlineKey struct{}
 func withStreamWriteDeadline(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case cardinalv2connect.SessionServiceOpenProcedure, cardinalv2connect.SessionServiceSubscribeProcedure:
+		case worldv2connect.SessionServiceOpenProcedure, worldv2connect.SessionServiceSubscribeProcedure:
 		default:
 			next.ServeHTTP(w, r)
 			return

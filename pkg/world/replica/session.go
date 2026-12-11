@@ -4,7 +4,7 @@ import (
 	"slices"
 
 	"github.com/argus-labs/world-engine/pkg/world"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // SessionID names one connected session. IDs are never reused by a builder.
@@ -126,7 +126,7 @@ func (b *Builder) Disconnect(id SessionID) error {
 // Reply queues the outcome of a command that never reached a tick, because the transport could
 // not decode it or did not admit it. It goes out in the session's next frame, to that session
 // alone. Replies to commands a tick ran come from the TickResult and need no call.
-func (b *Builder) Reply(id SessionID, seq uint64, code cardinalv2.ReplyCode, message string) error {
+func (b *Builder) Reply(id SessionID, seq uint64, code worldv2.ReplyCode, message string) error {
 	s := b.byID[id]
 	if s == nil {
 		return ErrUnknownSession

@@ -112,7 +112,7 @@ func TestCSharpDeclaresWhatAClientSees(t *testing.T) {
 	// One API class per module that has a command or an event, with the shape of the API sketch.
 	assert.Contains(t, source, "public sealed class KitchenApi\n")
 	assert.Contains(t, source, "public event global::System.Action<Served> Served\n")
-	assert.Contains(t, source, "public global::System.Threading.Tasks.Task<global::WorldEngine.Cardinal.Result> Order(")
+	assert.Contains(t, source, "public global::System.Threading.Tasks.Task<global::WorldEngine.World.Result> Order(")
 	assert.NotContains(t, source, "class PantryApi", "a module with no command and no event has no API")
 
 	// A type of another package has the name of its message in the .proto file. pantry.Jar is a

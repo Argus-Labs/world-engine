@@ -10,7 +10,7 @@ import (
 	"github.com/argus-labs/world-engine/clients/golden"
 	"github.com/argus-labs/world-engine/clients/golden/shatter/combat"
 	"github.com/argus-labs/world-engine/pkg/world"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // The ShatterMark example: five small types, so its scenarios are the ones that walk through the
@@ -60,16 +60,16 @@ func shatterSession(t *testing.T) *golden.Script {
 
 	s.Comment("A baseline in three parts. A table comes in more than one entry and more than one part, a row")
 	s.Comment("whose fields are all zero is an empty payload, and the state is not ready until the last part.")
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 100, More: true, Tables: f.upserts(
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 100, More: true, Tables: f.upserts(
 		row{alice, combat.Health{Current: 100, Max: 100}},
 		row{bob, combat.Health{Current: 50, Max: 50}},
 	)}))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 100, More: true, Tables: f.upserts(
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 100, More: true, Tables: f.upserts(
 		row{bob, combat.ShatterMark{Percent: 200, ExpiresAt: 160}},
 		row{reused, combat.Health{Current: 10, Max: 10}},
 		row{far, combat.Health{}},
 	)}))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 100, Tables: f.upserts(
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 100, Tables: f.upserts(
 		row{last, combat.Health{Current: -1, Max: math.MaxInt32}},
 		row{last, combat.ShatterMark{Percent: math.MinInt32, ExpiresAt: math.MaxUint64}},
 	)}))
@@ -78,25 +78,25 @@ func shatterSession(t *testing.T) *golden.Script {
 	s.Comment("and after them: upserts, then events, then deletes, then replies.")
 	f.command(s, combat.Attack{Target: bob, Amount: 10})
 	f.command(s, combat.Attack{Target: ent(99, 1), Amount: 5})
-	s.Recv(f.tick(&cardinalv2.TickFrame{
+	s.Recv(f.tick(&worldv2.TickFrame{
 		Tick:    101,
 		Upserts: f.upserts(row{bob, combat.Health{Current: 30, Max: 50}}),
 		Events:  f.events(combat.DamageDealt{Target: bob, Amount: 20, Shattered: true}),
 		Deletes: f.deletes(row{bob, combat.ShatterMark{}}),
-		Replies: []*cardinalv2.Reply{
-			reply(1, cardinalv2.ReplyCode_REPLY_CODE_OK, ""),
-			reply(2, cardinalv2.ReplyCode_REPLY_CODE_REJECTED, "no such target"),
+		Replies: []*worldv2.Reply{
+			reply(1, worldv2.ReplyCode_REPLY_CODE_OK, ""),
+			reply(2, worldv2.ReplyCode_REPLY_CODE_REJECTED, "no such target"),
 		},
 	}))
 
 	s.Comment("A lethal hit, two ticks later. The event about the entity comes while its row is still there,")
 	s.Comment("and a delete for a row the client does not hold is not an error.")
 	f.command(s, combat.Attack{Target: reused, Amount: 50})
-	s.Recv(f.tick(&cardinalv2.TickFrame{
+	s.Recv(f.tick(&worldv2.TickFrame{
 		Tick:    103,
 		Events:  f.events(combat.DamageDealt{Target: reused, Amount: 50}),
 		Deletes: f.deletes(row{reused, combat.Health{}}, row{reused, combat.ShatterMark{}}),
-		Replies: []*cardinalv2.Reply{reply(3, cardinalv2.ReplyCode_REPLY_CODE_OK, "")},
+		Replies: []*worldv2.Reply{reply(3, worldv2.ReplyCode_REPLY_CODE_OK, "")},
 	}))
 
 	s.Comment("A reply of every code, of a code no client knows, and one nobody is waiting for. The shard's")
@@ -106,19 +106,19 @@ func shatterSession(t *testing.T) *golden.Script {
 		f.command(s, combat.CastShatter{Target: alice})
 	}
 
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 104, Replies: []*cardinalv2.Reply{
-		reply(4, cardinalv2.ReplyCode_REPLY_CODE_UNSPECIFIED, ""),
-		reply(5, cardinalv2.ReplyCode_REPLY_CODE_INTERNAL, ""),
-		reply(6, cardinalv2.ReplyCode_REPLY_CODE_UNHANDLED, ""),
-		reply(7, cardinalv2.ReplyCode_REPLY_CODE_FORBIDDEN, ""),
-		reply(8, cardinalv2.ReplyCode_REPLY_CODE_UNKNOWN, ""),
-		reply(9, cardinalv2.ReplyCode_REPLY_CODE_MALFORMED, ""),
-		reply(10, cardinalv2.ReplyCode(99), "a code from the future"),
-		reply(1000, cardinalv2.ReplyCode_REPLY_CODE_OK, ""),
-		reply(11, cardinalv2.ReplyCode_REPLY_CODE_REJECTED, "target \"cannot\" be damaged:\t100\\100 é✓"),
-		reply(12, cardinalv2.ReplyCode_REPLY_CODE_THROTTLED, "transport: rate limit exceeded"),
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 104, Replies: []*worldv2.Reply{
+		reply(4, worldv2.ReplyCode_REPLY_CODE_UNSPECIFIED, ""),
+		reply(5, worldv2.ReplyCode_REPLY_CODE_INTERNAL, ""),
+		reply(6, worldv2.ReplyCode_REPLY_CODE_UNHANDLED, ""),
+		reply(7, worldv2.ReplyCode_REPLY_CODE_FORBIDDEN, ""),
+		reply(8, worldv2.ReplyCode_REPLY_CODE_UNKNOWN, ""),
+		reply(9, worldv2.ReplyCode_REPLY_CODE_MALFORMED, ""),
+		reply(10, worldv2.ReplyCode(99), "a code from the future"),
+		reply(1000, worldv2.ReplyCode_REPLY_CODE_OK, ""),
+		reply(11, worldv2.ReplyCode_REPLY_CODE_REJECTED, "target \"cannot\" be damaged:\t100\\100 é✓"),
+		reply(12, worldv2.ReplyCode_REPLY_CODE_THROTTLED, "transport: rate limit exceeded"),
 		reply(
-			13, cardinalv2.ReplyCode_REPLY_CODE_EXPIRED,
+			13, worldv2.ReplyCode_REPLY_CODE_EXPIRED,
 			"transport: the sequence number is older than the shard remembers",
 		),
 	}}))
@@ -138,21 +138,21 @@ func shatterSession(t *testing.T) *golden.Script {
 
 	s.Comment("A reset of the run. The frame's deletes remove every row the session held, and an ID in a")
 	s.Comment("later frame names a new entity.")
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 107, Reset_: true, Deletes: f.deletes(
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 107, Reset_: true, Deletes: f.deletes(
 		row{alice, combat.Health{}}, row{bob, combat.Health{}}, row{far, combat.Health{}}, row{last, combat.Health{}},
 		row{last, combat.ShatterMark{}},
 	)}))
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 108, Upserts: f.upserts(row{alice, combat.Health{Current: 5, Max: 5}})}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 108, Upserts: f.upserts(row{alice, combat.Health{Current: 5, Max: 5}})}))
 
 	s.Comment("A baseline on a stream that is live: the shard may send one at any time. It replaces the")
 	s.Comment("state as the first one did, and the state is not ready again until its last part.")
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 120, More: true, Tables: f.upserts(
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 120, More: true, Tables: f.upserts(
 		row{bob, combat.Health{Current: 9, Max: 9}},
 	)}))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 120, Tables: f.upserts(
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 120, Tables: f.upserts(
 		row{far, combat.Health{Current: 8, Max: 8}},
 	)}))
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 121, Upserts: f.upserts(row{bob, combat.Health{Current: 7, Max: 9}})}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 121, Upserts: f.upserts(row{bob, combat.Health{Current: 7, Max: 9}})}))
 
 	s.Comment("The stream ends with a command still waiting. It goes on waiting for the next stream, until")
 	s.Comment("the application gives it up.")
@@ -174,25 +174,25 @@ func shatterOtherKinds(f fixture, tick uint64) []byte {
 
 	upserts := f.upserts(row{alice, combat.Health{Current: 66, Max: 100}})
 	upserts = append(upserts,
-		&cardinalv2.TableUpserts{TypeId: dealt, Indexes: indexes, Generations: generations, Rows: [][]byte{junk}},
-		&cardinalv2.TableUpserts{TypeId: attack, Indexes: indexes, Generations: generations, Rows: [][]byte{junk}},
+		&worldv2.TableUpserts{TypeId: dealt, Indexes: indexes, Generations: generations, Rows: [][]byte{junk}},
+		&worldv2.TableUpserts{TypeId: attack, Indexes: indexes, Generations: generations, Rows: [][]byte{junk}},
 	)
 
 	events := f.events(combat.DamageDealt{Target: alice, Amount: 34})
 	events = append(events,
-		&cardinalv2.EventBatch{TypeId: health, Payloads: [][]byte{junk}},
-		&cardinalv2.EventBatch{TypeId: attack, Payloads: [][]byte{junk}},
+		&worldv2.EventBatch{TypeId: health, Payloads: [][]byte{junk}},
+		&worldv2.EventBatch{TypeId: attack, Payloads: [][]byte{junk}},
 	)
 
-	return f.tick(&cardinalv2.TickFrame{
+	return f.tick(&worldv2.TickFrame{
 		Tick:    tick,
 		Upserts: upserts,
-		Singletons: []*cardinalv2.SingletonUpsert{
+		Singletons: []*worldv2.SingletonUpsert{
 			{TypeId: health, Value: junk},
 			{TypeId: dealt, Value: junk},
 		},
 		Events: events,
-		Deletes: []*cardinalv2.TableDeletes{
+		Deletes: []*worldv2.TableDeletes{
 			{TypeId: dealt, Indexes: []uint32{alice.Index()}, Generations: []uint32{alice.Generation()}},
 			{TypeId: attack, Indexes: []uint32{alice.Index()}, Generations: []uint32{alice.Generation()}},
 		},
@@ -209,7 +209,7 @@ func shatterOddFrame(f fixture, tick, seq uint64) []byte {
 	zigzag := protowire.EncodeZigZag
 
 	// Replies first, though they apply last.
-	frame := field(nil, 6, marshal(f.t, reply(seq, cardinalv2.ReplyCode_REPLY_CODE_OK, "")))
+	frame := field(nil, 6, marshal(f.t, reply(seq, worldv2.ReplyCode_REPLY_CODE_OK, "")))
 	frame = unknowns(frame, 90)
 
 	// Deletes: unpacked keys, unknown fields, the type ID last.
@@ -277,7 +277,7 @@ func shatterEpoch(t *testing.T) *golden.Script {
 	s.Comment("knows, which a client of today skips, and the reconnect token.")
 	s.Connect()
 	s.Recv(field(nil, 1, field(varint(protoBody(f.helloIn(41, 20, "space-1")), 7, 3), 9, []byte("from the future"))))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 5, Tables: f.upserts(
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 5, Tables: f.upserts(
 		row{alice, combat.Health{Current: 100, Max: 100}},
 		row{bob, combat.Health{Current: 50, Max: 50}},
 	)}))
@@ -288,7 +288,7 @@ func shatterEpoch(t *testing.T) *golden.Script {
 	s.Comment("sent again, and the baseline then replaces the state, row by row.")
 	s.Connect()
 	s.Recv(f.helloIn(41, 20, "space-1"))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 9, Tables: f.upserts(
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 9, Tables: f.upserts(
 		row{bob, combat.Health{Current: 40, Max: 50}},
 	)}))
 	f.command(s, combat.CastShatter{Target: bob})
@@ -300,13 +300,13 @@ func shatterEpoch(t *testing.T) *golden.Script {
 	s.Connect()
 	s.Recv(f.helloIn(42, 30, "space-2"))
 	f.command(s, combat.Attack{Target: alice, Amount: 1})
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 3, Tables: f.upserts(
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 3, Tables: f.upserts(
 		row{alice, combat.Health{Current: 7, Max: 7}},
 	)}))
-	s.Recv(f.tick(&cardinalv2.TickFrame{
+	s.Recv(f.tick(&worldv2.TickFrame{
 		Tick:    4,
 		Upserts: f.upserts(row{alice, combat.Health{Current: 6, Max: 7}}),
-		Replies: []*cardinalv2.Reply{reply(1, cardinalv2.ReplyCode_REPLY_CODE_OK, "")},
+		Replies: []*worldv2.Reply{reply(1, worldv2.ReplyCode_REPLY_CODE_OK, "")},
 	}))
 	s.Close()
 	s.Connect()
@@ -320,8 +320,8 @@ func shatterReconnect(t *testing.T) *golden.Script {
 	t.Helper()
 
 	const (
-		ok       = cardinalv2.ReplyCode_REPLY_CODE_OK
-		rejected = cardinalv2.ReplyCode_REPLY_CODE_REJECTED
+		ok       = worldv2.ReplyCode_REPLY_CODE_OK
+		rejected = worldv2.ReplyCode_REPLY_CODE_REJECTED
 	)
 
 	f := shatterFixture(t)
@@ -333,14 +333,14 @@ func shatterReconnect(t *testing.T) *golden.Script {
 	s.Comment("bytes in it. The shard's hello names the sequence space its commands are counted in.")
 	s.Connect()
 	s.Recv(f.helloIn(41, 20, "space-A"))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 5, Tables: both}))
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 5, Tables: both}))
 
 	s.Comment("Three commands, and a frame that answers the second alone: replies are told apart by their")
 	s.Comment("sequence number, whatever order they come in.")
 	f.command(s, combat.Attack{Target: bob, Amount: 1})
 	f.command(s, combat.Attack{Target: bob, Amount: 2})
 	f.command(s, combat.Attack{Target: bob, Amount: 3})
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 6, Replies: []*cardinalv2.Reply{reply(2, ok, "")}}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 6, Replies: []*worldv2.Reply{reply(2, ok, "")}}))
 
 	s.Comment("The stream ends. The two commands without a reply go on waiting.")
 	s.Close()
@@ -350,11 +350,11 @@ func shatterReconnect(t *testing.T) *golden.Script {
 	s.Comment("sends the waiting commands again, oldest first, under the numbers they had.")
 	s.Connect()
 	s.Recv(f.helloIn(41, 20, "space-A"))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 20, Tables: both}))
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 20, Tables: both}))
 
 	s.Comment("The shard answers them, in its own order. The reply to the second command comes once more,")
 	s.Comment("as it can when a command was sent on two streams, and nobody is waiting for it now.")
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 21, Replies: []*cardinalv2.Reply{
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 21, Replies: []*worldv2.Reply{
 		reply(2, ok, ""), reply(3, rejected, "no such target"), reply(1, ok, ""),
 	}}))
 
@@ -362,7 +362,7 @@ func shatterReconnect(t *testing.T) *golden.Script {
 	f.command(s, combat.CastShatter{Target: alice})
 	s.Connect()
 	s.Recv(f.helloIn(41, 20, "space-A"))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 30, Tables: both}))
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 30, Tables: both}))
 
 	s.Comment("The stream ends, and the next hello has another token in the same stream epoch: the shard")
 	s.Comment("forgot the client, or another instance of its identity took its place. The client cannot")
@@ -371,19 +371,19 @@ func shatterReconnect(t *testing.T) *golden.Script {
 	s.Close()
 	s.Connect()
 	s.Recv(f.helloIn(41, 20, "space-B"))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 40, Tables: both}))
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 40, Tables: both}))
 	f.command(s, combat.Attack{Target: alice, Amount: 4})
 
 	s.Comment("A reply under a number of the sequence space that is gone answers nothing.")
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 41, Replies: []*cardinalv2.Reply{reply(4, ok, ""), reply(1, ok, "")}}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 41, Replies: []*worldv2.Reply{reply(4, ok, ""), reply(1, ok, "")}}))
 
 	s.Comment("A refusal fails the commands that wait: the stream after it could be of any shard.")
 	f.command(s, combat.Attack{Target: alice, Amount: 5})
 	s.Close()
 	s.Connect()
-	s.Recv(f.helloWith(&cardinalv2.ServerHello{
+	s.Recv(f.helloWith(&worldv2.ServerHello{
 		ProtocolEpoch: f.cat.Epoch() + 1,
-		Status:        cardinalv2.HelloStatus_HELLO_STATUS_UPDATE_REQUIRED,
+		Status:        worldv2.HelloStatus_HELLO_STATUS_UPDATE_REQUIRED,
 		Message:       "update the client",
 	}))
 
@@ -393,9 +393,9 @@ func shatterReconnect(t *testing.T) *golden.Script {
 	s.Session()
 	s.Connect()
 	s.Recv(f.helloIn(41, 20, "space-C"))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 50, Tables: both}))
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 50, Tables: both}))
 	f.command(s, combat.Attack{Target: bob, Amount: 6})
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 51, Replies: []*cardinalv2.Reply{reply(1, ok, "")}}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 51, Replies: []*worldv2.Reply{reply(1, ok, "")}}))
 
 	s.Comment("Another instance of the same identity opens a session, and the shard ends this one and says")
 	s.Comment("so. The client fails the command that waits, with its own code, and does not connect again")
@@ -407,16 +407,16 @@ func shatterReconnect(t *testing.T) *golden.Script {
 	s.Comment("shard starts one more for this client, which counts from 1 again.")
 	s.Connect()
 	s.Recv(f.helloIn(41, 20, "space-D"))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 55, Tables: both}))
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 55, Tables: both}))
 	f.command(s, combat.Attack{Target: bob, Amount: 9})
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 56, Replies: []*cardinalv2.Reply{reply(1, ok, "")}}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 56, Replies: []*worldv2.Reply{reply(1, ok, "")}}))
 
 	s.Comment("A shard from before the token sends none, on this stream and on the next: no token twice is")
 	s.Comment("the same sequence space, the one the identity always had.")
 	s.Session()
 	s.Connect()
 	s.Recv(f.hello(41, 20))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 60, Tables: both}))
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 60, Tables: both}))
 	f.command(s, combat.Attack{Target: bob, Amount: 7})
 	s.Close()
 	s.Connect()
@@ -430,7 +430,7 @@ func shatterReconnect(t *testing.T) *golden.Script {
 func shatterWindow(t *testing.T) *golden.Script {
 	t.Helper()
 
-	const ok = cardinalv2.ReplyCode_REPLY_CODE_OK
+	const ok = worldv2.ReplyCode_REPLY_CODE_OK
 
 	f := shatterFixture(t)
 	s := f.script()
@@ -440,7 +440,7 @@ func shatterWindow(t *testing.T) *golden.Script {
 
 	s.Connect()
 	s.Recv(f.helloIn(41, 20, "space-A"))
-	s.Recv(f.baseline(&cardinalv2.Baseline{
+	s.Recv(f.baseline(&worldv2.Baseline{
 		Tick: 5, Tables: f.upserts(row{alice, combat.Health{Current: 100, Max: 100}}),
 	}))
 
@@ -456,19 +456,19 @@ func shatterWindow(t *testing.T) *golden.Script {
 	require.NoError(t, s.Ask(attack))
 
 	s.Comment("A reply to number 1. The oldest unanswered command is number 2 now, and number 129 may go.")
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 6, Replies: []*cardinalv2.Reply{reply(1, ok, "")}}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 6, Replies: []*worldv2.Reply{reply(1, ok, "")}}))
 	f.command(s, attack)
 	require.NoError(t, s.Ask(attack))
 
 	s.Comment("Replies to every command but number 2. One command without a reply is enough to hold the")
 	s.Comment("numbers back: counting the commands that wait is not the rule, the distance is.")
 
-	replies := make([]*cardinalv2.Reply, 0, golden.Window)
+	replies := make([]*worldv2.Reply, 0, golden.Window)
 	for seq := uint64(3); seq <= golden.Window+1; seq++ {
 		replies = append(replies, reply(seq, ok, ""))
 	}
 
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 7, Replies: replies}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 7, Replies: replies}))
 	require.NoError(t, s.Ask(attack))
 
 	s.Comment("The stream ends and the next one is of the same sequence space: the client sends number 2")
@@ -476,13 +476,13 @@ func shatterWindow(t *testing.T) *golden.Script {
 	s.Close()
 	s.Connect()
 	s.Recv(f.helloIn(41, 20, "space-A"))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 8}))
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 8}))
 	require.NoError(t, s.Ask(attack))
 
 	s.Comment("The reply to number 2, and the numbers go on.")
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 9, Replies: []*cardinalv2.Reply{reply(2, ok, "")}}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 9, Replies: []*worldv2.Reply{reply(2, ok, "")}}))
 	f.command(s, attack)
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 10, Replies: []*cardinalv2.Reply{reply(golden.Window+2, ok, "")}}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 10, Replies: []*worldv2.Reply{reply(golden.Window+2, ok, "")}}))
 
 	return s
 }

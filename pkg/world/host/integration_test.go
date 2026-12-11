@@ -18,7 +18,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/replica/replicatest"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // reference is a Link that reads, straight from the shard on the tick loop's goroutine, what each
@@ -417,7 +417,7 @@ func TestSixteenClients(t *testing.T) {
 		}
 
 		require.Len(t, p.replies, int(p.seq), "player %d got replies to commands it never sent", i)
-		assert.Positive(t, p.codes[cardinalv2.ReplyCode_REPLY_CODE_OK], "player %d: %v", i, p.codes)
+		assert.Positive(t, p.codes[worldv2.ReplyCode_REPLY_CODE_OK], "player %d: %v", i, p.codes)
 
 		commands += int(p.seq)
 		p.mu.Unlock()

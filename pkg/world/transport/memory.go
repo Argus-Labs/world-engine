@@ -7,7 +7,7 @@ import (
 	"slices"
 
 	"github.com/argus-labs/world-engine/pkg/world"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // MaxSeq is the highest sequence number a command may have. A command is handed to the shard, and
@@ -325,7 +325,7 @@ func restoreAnswers(d *sectionReader, st *sender) error {
 		a := answer{state: answerShard}
 		a.seq = d.uvarint()
 		a.tick = world.TickNum(d.uvarint())
-		a.code = cardinalv2.ReplyCode(d.uvarint()) //nolint:gosec // an enum value this build wrote
+		a.code = worldv2.ReplyCode(d.uvarint()) //nolint:gosec // an enum value this build wrote
 		a.message = string(d.bytes())
 
 		if d.err != nil {

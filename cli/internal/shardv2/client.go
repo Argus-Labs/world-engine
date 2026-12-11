@@ -17,8 +17,8 @@ import (
 	"connectrpc.com/connect"
 
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // RPCTimeout bounds one request to a shard that is not a stream.
@@ -41,7 +41,7 @@ type Client struct {
 	URL string
 	// Debug is the shard's debug service. A shard serves it only when it runs with
 	// CARDINAL_DEBUG=true.
-	Debug cardinalv2connect.DebugServiceClient
+	Debug worldv2connect.DebugServiceClient
 
 	// streams carries the session streams, which no timeout may cut.
 	streams *http.Client
@@ -72,7 +72,7 @@ func New(url string) *Client {
 
 	return &Client{
 		URL:        url,
-		Debug:      cardinalv2connect.NewDebugServiceClient(&http.Client{Timeout: RPCTimeout}, url),
+		Debug:      worldv2connect.NewDebugServiceClient(&http.Client{Timeout: RPCTimeout}, url),
 		streams:    &http.Client{},
 		identities: map[string]*identity{},
 	}
@@ -80,7 +80,7 @@ func New(url string) *Client {
 
 // Description is what a shard says about itself, with the schema its lock pins.
 type Description struct {
-	*cardinalv2.IntrospectResponse
+	*worldv2.IntrospectResponse
 
 	Schema *Schema
 }
@@ -88,7 +88,7 @@ type Description struct {
 // Describe asks the shard to describe itself. The error is the service's own when the shard did
 // not answer: NotServed tells a shard that does not serve the service from one that failed.
 func (c *Client) Describe(ctx context.Context) (*Description, error) {
-	res, err := c.Debug.Introspect(ctx, connect.NewRequest(&cardinalv2.IntrospectRequest{}))
+	res, err := c.Debug.Introspect(ctx, connect.NewRequest(&worldv2.IntrospectRequest{}))
 	if err != nil {
 		return nil, err //nolint:wrapcheck // the caller reads the Connect code off it
 	}
@@ -113,7 +113,7 @@ func NotServed(err error) bool {
 // Status returns the last tick the shard committed and whether its tick loop is paused.
 func (c *Client) Status(ctx context.Context) (uint64, bool, error) {
 	// A type no shard registers: the answer carries the tick and nothing of the state.
-	res, err := c.Debug.GetState(ctx, connect.NewRequest(&cardinalv2.GetStateRequest{
+	res, err := c.Debug.GetState(ctx, connect.NewRequest(&worldv2.GetStateRequest{
 		Types: []string{"shardv2.none"}, OmitJson: true, OmitEntities: true,
 	}))
 	if err != nil {
@@ -133,13 +133,13 @@ type Reply struct {
 	// Tick is the tick that ran the command, or the tick a paused shard stands at.
 	Tick uint64
 	// Code and Message are the shard's reply.
-	Code    cardinalv2.ReplyCode
+	Code    worldv2.ReplyCode
 	Message string
 }
 
 // OK reports whether the command ran and its system did not reject it.
 func (r Reply) OK() bool {
-	return !r.Queued && r.Code == cardinalv2.ReplyCode_REPLY_CODE_OK
+	return !r.Queued && r.Code == worldv2.ReplyCode_REPLY_CODE_OK
 }
 
 // CodeName returns the reply's code as a word: "ok", "rejected", "unknown" and so on.
@@ -227,11 +227,11 @@ func (c *Client) Send(
 
 	defer func() { <-id.turn }()
 
-	sessions := cardinalv2connect.NewSessionServiceClient(c.streams, c.URL, opts...)
+	sessions := worldv2connect.NewSessionServiceClient(c.streams, c.URL, opts...)
 
 	// The session answers a goodbye as a session on Subscribe can: it reads it as why the session
 	// ended, whatever the stream does after it.
-	sess, err := subscribe(ctx, sessions, &cardinalv2.ClientHello{
+	sess, err := subscribe(ctx, sessions, &worldv2.ClientHello{
 		ProtocolEpoch: desc.GetProtocolEpoch(), SchemaHash: desc.GetSchemaHash(),
 		StreamEpoch: id.epoch, ReconnectToken: id.token,
 	})
@@ -255,8 +255,8 @@ func (c *Client) Send(
 	// Send returns once the shard has taken the command, which it does whether or not it ticks.
 	// The request names the session's sequence space: should another session of the identity have
 	// opened since, the shard refuses the command instead of counting it in that session's space.
-	_, err = sessions.Send(ctx, connect.NewRequest(&cardinalv2.SendRequest{
-		Commands:       []*cardinalv2.Command{{Seq: seq, TypeId: typeID, Payload: payload}},
+	_, err = sessions.Send(ctx, connect.NewRequest(&worldv2.SendRequest{
+		Commands:       []*worldv2.Command{{Seq: seq, TypeId: typeID, Payload: payload}},
 		ReconnectToken: sess.token,
 	}))
 	if err != nil {
@@ -286,7 +286,7 @@ type session struct {
 	cancel context.CancelFunc
 	// messages carries what the shard sends, in order. ended is closed after the last, and err
 	// is then why the stream ended, nil for a clean end.
-	messages chan *cardinalv2.ServerMessage
+	messages chan *worldv2.ServerMessage
 	ended    chan struct{}
 	err      error
 	// token and epoch are the reconnect token and the stream epoch of the shard's hello: the
@@ -297,11 +297,11 @@ type session struct {
 
 // subscribe opens a session and waits for the shard to accept it.
 func subscribe(
-	ctx context.Context, sessions cardinalv2connect.SessionServiceClient, hello *cardinalv2.ClientHello,
+	ctx context.Context, sessions worldv2connect.SessionServiceClient, hello *worldv2.ClientHello,
 ) (*session, error) {
 	ctx, cancel := context.WithCancel(ctx)
 
-	stream, err := sessions.Subscribe(ctx, connect.NewRequest(&cardinalv2.SubscribeRequest{Hello: hello}))
+	stream, err := sessions.Subscribe(ctx, connect.NewRequest(&worldv2.SubscribeRequest{Hello: hello}))
 	if err != nil {
 		cancel()
 
@@ -309,7 +309,7 @@ func subscribe(
 	}
 
 	sess := &session{
-		cancel: cancel, messages: make(chan *cardinalv2.ServerMessage), ended: make(chan struct{}),
+		cancel: cancel, messages: make(chan *worldv2.ServerMessage), ended: make(chan struct{}),
 	}
 
 	go func() {
@@ -351,7 +351,7 @@ func (s *session) accepted() error {
 		switch {
 		case hello == nil:
 			return errors.New("open a session on the shard: its first message is not a hello")
-		case hello.GetStatus() != cardinalv2.HelloStatus_HELLO_STATUS_OK:
+		case hello.GetStatus() != worldv2.HelloStatus_HELLO_STATUS_OK:
 			return fmt.Errorf("the shard refused the session: %s", hello.GetMessage())
 		}
 
@@ -423,7 +423,7 @@ func (c *Client) await(ctx context.Context, sess *session, seq uint64) (Reply, e
 var ErrEnded = errors.New("the shard ended the session")
 
 // goodbyeError says why the shard ended the session, in the shard's words.
-func goodbyeError(goodbye *cardinalv2.Goodbye) error {
+func goodbyeError(goodbye *worldv2.Goodbye) error {
 	reason := strings.ToLower(strings.TrimPrefix(goodbye.GetReason().String(), "GOODBYE_REASON_"))
 
 	return fmt.Errorf("%w (%s): %s", ErrEnded, reason, goodbye.GetMessage())

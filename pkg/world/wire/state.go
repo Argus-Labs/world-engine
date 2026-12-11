@@ -16,7 +16,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world"
 )
 
-// A snapshot is a worldengine.cardinal.v2.Snapshot message (proto/worldengine/cardinal/v2/
+// A snapshot is a worldengine.world.v2.Snapshot message (proto/worldengine/world/v2/
 // snapshot.proto), written here straight to wire bytes. The numbers below are that message's
 // field numbers.
 const (

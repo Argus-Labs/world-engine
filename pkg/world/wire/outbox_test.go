@@ -13,7 +13,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/wire"
 	"github.com/argus-labs/world-engine/pkg/world/wire/internal/kitchen"
 	"github.com/argus-labs/world-engine/pkg/world/wire/internal/kitchen/pantry"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 func newKitchen(t testing.TB) *world.Shard {
@@ -205,7 +205,7 @@ func TestSnapshotRestoresTheOutbox(t *testing.T) {
 // kitchenSnapshot returns a kitchen that has run the first ticks of the script, with a ticket in
 // its queue and a row in a table, and its snapshot as protobuf-go reads it. After six ticks the
 // outbox holds five messages: 1/1, 3/0, 4/0, 4/2 and 6/0.
-func kitchenSnapshot(t *testing.T, fx *fixture, ticks int) (*world.Shard, []byte, *cardinalv2.Snapshot) {
+func kitchenSnapshot(t *testing.T, fx *fixture, ticks int) (*world.Shard, []byte, *worldv2.Snapshot) {
 	t.Helper()
 
 	shard := newKitchen(t)
@@ -221,7 +221,7 @@ func kitchenSnapshot(t *testing.T, fx *fixture, ticks int) (*world.Shard, []byte
 	encoded, err := wire.EncodeState(fx.generated, shard.View())
 	require.NoError(t, err)
 
-	var msg cardinalv2.Snapshot
+	var msg worldv2.Snapshot
 
 	require.NoError(t, proto.Unmarshal(encoded, &msg))
 
@@ -301,8 +301,8 @@ func TestSnapshotRejectsMalformedOutbox(t *testing.T) {
 	require.Len(t, good.GetQueues()[outboxAt].GetItems(), 5)
 	require.NotEmpty(t, good.GetTables())
 
-	mutate := func(change func(queue, outbox *cardinalv2.QueueState, msg *cardinalv2.Snapshot)) []byte {
-		msg, ok := proto.Clone(good).(*cardinalv2.Snapshot)
+	mutate := func(change func(queue, outbox *worldv2.QueueState, msg *worldv2.Snapshot)) []byte {
+		msg, ok := proto.Clone(good).(*worldv2.Snapshot)
 		require.True(t, ok)
 		change(msg.GetQueues()[queueAt], msg.GetQueues()[outboxAt], msg)
 
@@ -313,37 +313,37 @@ func TestSnapshotRejectsMalformedOutbox(t *testing.T) {
 	}
 
 	decodeErrors := map[string][]byte{
-		"outbox without message IDs": mutate(func(_, o *cardinalv2.QueueState, _ *cardinalv2.Snapshot) {
+		"outbox without message IDs": mutate(func(_, o *worldv2.QueueState, _ *worldv2.Snapshot) {
 			o.PostTicks, o.PostSeqs, o.Addresses = nil, nil, nil
 		}),
-		"short tick column": mutate(func(_, o *cardinalv2.QueueState, _ *cardinalv2.Snapshot) {
+		"short tick column": mutate(func(_, o *worldv2.QueueState, _ *worldv2.Snapshot) {
 			o.PostTicks = o.GetPostTicks()[1:]
 		}),
-		"short sequence column": mutate(func(_, o *cardinalv2.QueueState, _ *cardinalv2.Snapshot) {
+		"short sequence column": mutate(func(_, o *worldv2.QueueState, _ *worldv2.Snapshot) {
 			o.PostSeqs = o.GetPostSeqs()[1:]
 		}),
-		"short address column": mutate(func(_, o *cardinalv2.QueueState, _ *cardinalv2.Snapshot) {
+		"short address column": mutate(func(_, o *worldv2.QueueState, _ *worldv2.Snapshot) {
 			o.Addresses = o.GetAddresses()[1:]
 		}),
-		"more message IDs than messages": mutate(func(_, o *cardinalv2.QueueState, _ *cardinalv2.Snapshot) {
+		"more message IDs than messages": mutate(func(_, o *worldv2.QueueState, _ *worldv2.Snapshot) {
 			o.Items = o.GetItems()[1:]
 		}),
-		"queue with message IDs": mutate(func(q, _ *cardinalv2.QueueState, _ *cardinalv2.Snapshot) {
+		"queue with message IDs": mutate(func(q, _ *worldv2.QueueState, _ *worldv2.Snapshot) {
 			q.PostTicks, q.PostSeqs, q.Addresses = []uint64{1}, []uint32{0}, []string{"kitchen.table-0"}
 		}),
-		"outbox under a queue's type ID": mutate(func(q, o *cardinalv2.QueueState, _ *cardinalv2.Snapshot) {
+		"outbox under a queue's type ID": mutate(func(q, o *worldv2.QueueState, _ *worldv2.Snapshot) {
 			o.TypeId = q.GetTypeId()
 		}),
-		"queue under an outbox's type ID": mutate(func(q, o *cardinalv2.QueueState, _ *cardinalv2.Snapshot) {
+		"queue under an outbox's type ID": mutate(func(q, o *worldv2.QueueState, _ *worldv2.Snapshot) {
 			q.TypeId = o.GetTypeId()
 		}),
-		"outbox of an unknown type": mutate(func(_, o *cardinalv2.QueueState, _ *cardinalv2.Snapshot) {
+		"outbox of an unknown type": mutate(func(_, o *worldv2.QueueState, _ *worldv2.Snapshot) {
 			o.TypeId = noSuchType
 		}),
-		"outbox with a table's ID": mutate(func(_, o *cardinalv2.QueueState, m *cardinalv2.Snapshot) {
+		"outbox with a table's ID": mutate(func(_, o *worldv2.QueueState, m *worldv2.Snapshot) {
 			o.TypeId = m.GetTables()[0].GetTypeId()
 		}),
-		"table with an outbox's ID": mutate(func(_, o *cardinalv2.QueueState, m *cardinalv2.Snapshot) {
+		"table with an outbox's ID": mutate(func(_, o *worldv2.QueueState, m *worldv2.Snapshot) {
 			m.Tables[0].TypeId = o.GetTypeId()
 		}),
 	}
@@ -361,19 +361,19 @@ func TestSnapshotRejectsMalformedOutbox(t *testing.T) {
 	}
 
 	loadErrors := map[string]loadError{
-		"message from tick zero": {input: mutate(func(_, o *cardinalv2.QueueState, _ *cardinalv2.Snapshot) {
+		"message from tick zero": {input: mutate(func(_, o *worldv2.QueueState, _ *worldv2.Snapshot) {
 			o.PostTicks[0] = 0
 		}), want: world.ErrInvalidState, says: "message 0/1"},
 		"message from a tick after the snapshot's": {input: mutate(
-			func(_, o *cardinalv2.QueueState, _ *cardinalv2.Snapshot) { o.PostTicks[4] = 7 },
+			func(_, o *worldv2.QueueState, _ *worldv2.Snapshot) { o.PostTicks[4] = 7 },
 		), want: world.ErrInvalidState, says: "message 7/0"},
-		"messages out of order": {input: mutate(func(_, o *cardinalv2.QueueState, _ *cardinalv2.Snapshot) {
+		"messages out of order": {input: mutate(func(_, o *worldv2.QueueState, _ *worldv2.Snapshot) {
 			o.PostTicks[0], o.PostTicks[1] = o.GetPostTicks()[1], o.GetPostTicks()[0]
 		}), want: world.ErrInvalidState, says: "after message"},
-		"one message ID twice": {input: mutate(func(_, o *cardinalv2.QueueState, _ *cardinalv2.Snapshot) {
+		"one message ID twice": {input: mutate(func(_, o *worldv2.QueueState, _ *worldv2.Snapshot) {
 			o.PostSeqs[3] = o.GetPostSeqs()[2]
 		}), want: world.ErrInvalidState, says: "message 4/0 after message 4/0"},
-		"message that is not protobuf": {input: mutate(func(_, o *cardinalv2.QueueState, _ *cardinalv2.Snapshot) {
+		"message that is not protobuf": {input: mutate(func(_, o *worldv2.QueueState, _ *worldv2.Snapshot) {
 			o.Items[1] = []byte{0xff}
 		}), want: wire.ErrSnapshot, says: "outbox kitchen.Parcel, message 1 (3/0)"},
 	}
@@ -396,8 +396,8 @@ func TestSnapshotRejectsMalformedOutbox(t *testing.T) {
 	}
 
 	// An outbox written in two pieces is one outbox, in order.
-	pieces := mutate(func(_, o *cardinalv2.QueueState, m *cardinalv2.Snapshot) {
-		m.Queues = append(m.Queues, &cardinalv2.QueueState{
+	pieces := mutate(func(_, o *worldv2.QueueState, m *worldv2.Snapshot) {
+		m.Queues = append(m.Queues, &worldv2.QueueState{
 			TypeId:    o.GetTypeId(),
 			Items:     o.GetItems()[2:],
 			PostTicks: o.GetPostTicks()[2:],
@@ -421,8 +421,8 @@ func TestSnapshotRejectsMalformedOutbox(t *testing.T) {
 	)
 
 	// A piece without IDs among pieces that have them is damage like any other.
-	_, err = wire.DecodeState(fx.generated, mutate(func(_, o *cardinalv2.QueueState, m *cardinalv2.Snapshot) {
-		m.Queues = append(m.Queues, &cardinalv2.QueueState{TypeId: o.GetTypeId(), Items: o.GetItems()[:1]})
+	_, err = wire.DecodeState(fx.generated, mutate(func(_, o *worldv2.QueueState, m *worldv2.Snapshot) {
+		m.Queues = append(m.Queues, &worldv2.QueueState{TypeId: o.GetTypeId(), Items: o.GetItems()[:1]})
 	}))
 	require.ErrorIs(t, err, wire.ErrSnapshot)
 	require.ErrorContains(t, err, "6 messages and the IDs of 5")

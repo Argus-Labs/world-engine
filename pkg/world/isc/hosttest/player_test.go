@@ -11,7 +11,7 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/world/transport"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // player is a client of one shard: a session, on which it sends Send commands. Its commands are
@@ -46,7 +46,7 @@ func openPlayer(url string, catalog *wire.Catalog, name string) (*player, error)
 	ctx, cancel := context.WithCancel(context.Background())
 
 	hash := catalog.SchemaHash()
-	hello := &cardinalv2.ClientHello{ProtocolEpoch: catalog.Epoch(), SchemaHash: hash[:]}
+	hello := &worldv2.ClientHello{ProtocolEpoch: catalog.Epoch(), SchemaHash: hash[:]}
 
 	header := http.Header{}
 	header.Set(transport.DevPlayerIDHeader, name)

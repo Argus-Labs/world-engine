@@ -21,8 +21,8 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/host"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // TickRate is the tick rate of a test shard: fast, so that a test covers hundreds of ticks in a
@@ -67,7 +67,7 @@ type Shard struct {
 	// JournalDir is the shard's journal directory.
 	JournalDir string
 
-	debug  cardinalv2connect.DebugServiceClient
+	debug  worldv2connect.DebugServiceClient
 	cancel context.CancelFunc
 	done   chan error
 	once   sync.Once
@@ -127,7 +127,7 @@ func Start(tb testing.TB, opts Options) *Shard {
 	}
 
 	httpClient, closeClient := transport.NewH2CClient()
-	s.debug = cardinalv2connect.NewDebugServiceClient(httpClient, s.URL)
+	s.debug = worldv2connect.NewDebugServiceClient(httpClient, s.URL)
 
 	go func() { s.done <- h.Serve(ctx) }()
 
@@ -190,7 +190,7 @@ func (s *Shard) Tick() (uint64, bool) {
 	defer cancel()
 
 	// A type no shard registers: the answer carries the tick and nothing of the state.
-	res, err := s.debug.GetState(ctx, connect.NewRequest(&cardinalv2.GetStateRequest{
+	res, err := s.debug.GetState(ctx, connect.NewRequest(&worldv2.GetStateRequest{
 		Types: []string{"shardtest.none"}, OmitJson: true, OmitEntities: true,
 	}))
 	require.NoError(s.tb, err)

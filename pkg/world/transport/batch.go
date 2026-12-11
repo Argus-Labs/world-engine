@@ -4,7 +4,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/argus-labs/world-engine/pkg/world"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // The field numbers of frame.proto that a reply batch is written with.
@@ -20,7 +20,7 @@ const (
 // appendBatchReply appends one reply to the entries of a ReplyBatch: the reply a tick gave to a
 // durable command, with the tick that gave it. A reply in a frame is of the frame's tick; one in
 // a batch arrives when that tick is durable, which is later, and says its tick itself.
-func appendBatchReply(dst []byte, seq uint64, code cardinalv2.ReplyCode, message string, tick world.TickNum) []byte {
+func appendBatchReply(dst []byte, seq uint64, code worldv2.ReplyCode, message string, tick world.TickNum) []byte {
 	size := protowire.SizeTag(fieldReplySeq) + protowire.SizeVarint(seq) +
 		protowire.SizeTag(fieldReplyCode) + protowire.SizeVarint(uint64(code)) + //nolint:gosec // an enum value
 		protowire.SizeTag(fieldReplyTick) + protowire.SizeVarint(uint64(tick))

@@ -6,7 +6,7 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 var (
@@ -492,22 +492,22 @@ func (b *Builder) replies(replies []world.Reply) {
 
 // replyCode maps the core's reply code to the frame's. A code this build does not know travels
 // as INTERNAL: a client treats it as a failure either way.
-func replyCode(code world.ReplyCode) cardinalv2.ReplyCode {
+func replyCode(code world.ReplyCode) worldv2.ReplyCode {
 	switch code {
 	case world.CodeOK:
-		return cardinalv2.ReplyCode_REPLY_CODE_OK
+		return worldv2.ReplyCode_REPLY_CODE_OK
 	case world.CodeRejected:
-		return cardinalv2.ReplyCode_REPLY_CODE_REJECTED
+		return worldv2.ReplyCode_REPLY_CODE_REJECTED
 	case world.CodeInternal:
-		return cardinalv2.ReplyCode_REPLY_CODE_INTERNAL
+		return worldv2.ReplyCode_REPLY_CODE_INTERNAL
 	case world.CodeUnhandled:
-		return cardinalv2.ReplyCode_REPLY_CODE_UNHANDLED
+		return worldv2.ReplyCode_REPLY_CODE_UNHANDLED
 	case world.CodeForbidden:
-		return cardinalv2.ReplyCode_REPLY_CODE_FORBIDDEN
+		return worldv2.ReplyCode_REPLY_CODE_FORBIDDEN
 	case world.CodeUnknown:
-		return cardinalv2.ReplyCode_REPLY_CODE_UNKNOWN
+		return worldv2.ReplyCode_REPLY_CODE_UNKNOWN
 	default:
-		return cardinalv2.ReplyCode_REPLY_CODE_INTERNAL
+		return worldv2.ReplyCode_REPLY_CODE_INTERNAL
 	}
 }
 

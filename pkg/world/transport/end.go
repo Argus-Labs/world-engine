@@ -7,7 +7,7 @@ import (
 	"connectrpc.com/connect"
 
 	"github.com/argus-labs/world-engine/pkg/world/replica"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // StreamEnd is what the end of a session's stream means for a client that wants its session back:
@@ -78,7 +78,7 @@ func (e StreamEnd) MayReconnect() bool {
 // whatever the stream then ended with: [EndOf] reads the reason and nothing else of the error.
 type GoodbyeError struct {
 	// Reason is the shard's reason, and Message its words for it, for a log.
-	Reason  cardinalv2.GoodbyeReason
+	Reason  worldv2.GoodbyeReason
 	Message string
 	// Err is what the stream ended with after the goodbye: the status of the RPC as a Connect
 	// error, or whatever the transport made of a stream that broke first. It says nothing about
@@ -101,19 +101,19 @@ func (e *GoodbyeError) End() StreamEnd {
 }
 
 // goodbyeName names a reason for a log: "replaced", or the number of one this build does not know.
-func goodbyeName(reason cardinalv2.GoodbyeReason) string {
+func goodbyeName(reason worldv2.GoodbyeReason) string {
 	switch reason {
-	case cardinalv2.GoodbyeReason_GOODBYE_REASON_REPLACED:
+	case worldv2.GoodbyeReason_GOODBYE_REASON_REPLACED:
 		return "replaced"
-	case cardinalv2.GoodbyeReason_GOODBYE_REASON_FLOODED:
+	case worldv2.GoodbyeReason_GOODBYE_REASON_FLOODED:
 		return "flooded"
-	case cardinalv2.GoodbyeReason_GOODBYE_REASON_LAGGED:
+	case worldv2.GoodbyeReason_GOODBYE_REASON_LAGGED:
 		return "lagged"
-	case cardinalv2.GoodbyeReason_GOODBYE_REASON_STALLED:
+	case worldv2.GoodbyeReason_GOODBYE_REASON_STALLED:
 		return "stalled"
-	case cardinalv2.GoodbyeReason_GOODBYE_REASON_STOPPING:
+	case worldv2.GoodbyeReason_GOODBYE_REASON_STOPPING:
 		return "stopping"
-	case cardinalv2.GoodbyeReason_GOODBYE_REASON_UNSPECIFIED:
+	case worldv2.GoodbyeReason_GOODBYE_REASON_UNSPECIFIED:
 		return "no reason given"
 	default:
 		return fmt.Sprintf("reason %d", int32(reason))
@@ -123,15 +123,15 @@ func goodbyeName(reason cardinalv2.GoodbyeReason) string {
 // EndOfGoodbye says what a goodbye with the reason means for a client that wants its session
 // back: the table under "How a stream ends" in FRAME.md. A reason this build does not know is
 // [EndFailed]: the client does not come back by itself.
-func EndOfGoodbye(reason cardinalv2.GoodbyeReason) StreamEnd {
+func EndOfGoodbye(reason worldv2.GoodbyeReason) StreamEnd {
 	switch reason {
-	case cardinalv2.GoodbyeReason_GOODBYE_REASON_REPLACED:
+	case worldv2.GoodbyeReason_GOODBYE_REASON_REPLACED:
 		return EndSuperseded
-	case cardinalv2.GoodbyeReason_GOODBYE_REASON_LAGGED,
-		cardinalv2.GoodbyeReason_GOODBYE_REASON_STALLED,
-		cardinalv2.GoodbyeReason_GOODBYE_REASON_STOPPING:
+	case worldv2.GoodbyeReason_GOODBYE_REASON_LAGGED,
+		worldv2.GoodbyeReason_GOODBYE_REASON_STALLED,
+		worldv2.GoodbyeReason_GOODBYE_REASON_STOPPING:
 		return EndUnavailable
-	case cardinalv2.GoodbyeReason_GOODBYE_REASON_FLOODED, cardinalv2.GoodbyeReason_GOODBYE_REASON_UNSPECIFIED:
+	case worldv2.GoodbyeReason_GOODBYE_REASON_FLOODED, worldv2.GoodbyeReason_GOODBYE_REASON_UNSPECIFIED:
 		return EndFailed
 	default:
 		// A reason that was added after this build. It is either safe for a client to read as

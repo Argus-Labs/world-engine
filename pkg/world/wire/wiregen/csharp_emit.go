@@ -81,11 +81,11 @@ func (g *csGen) typeOf(r wire.TypeRef) string {
 	case wire.RefStruct:
 		return g.byName[r.Name].name
 	case wire.RefList, wire.RefArray:
-		return csRuntime + "CardinalList<" + g.typeOf(*r.Elem) + ">"
+		return csRuntime + "WorldList<" + g.typeOf(*r.Elem) + ">"
 	case wire.RefMap:
-		return csRuntime + "CardinalMap<" + g.typeOf(*r.Key) + ", " + g.typeOf(*r.Elem) + ">"
+		return csRuntime + "WorldMap<" + g.typeOf(*r.Key) + ", " + g.typeOf(*r.Elem) + ">"
 	default:
-		return csRuntime + "CardinalList<byte>"
+		return csRuntime + "WorldList<byte>"
 	}
 }
 
@@ -140,7 +140,7 @@ func (g *csGen) zeroField(r wire.TypeRef) string {
 		if r.Kind == wire.RefArray {
 			// The element's own zero is declared first: static fields are set in the order they
 			// are written.
-			init = fmt.Sprintf("%sCardinalList.Repeat<%s>(%s, %d)",
+			init = fmt.Sprintf("%sWorldList.Repeat<%s>(%s, %d)",
 				csRuntime, g.typeOf(*r.Elem), g.zeroOf(*r.Elem), r.Len)
 		} else {
 			init = fmt.Sprintf("new %s(new byte[%d])", g.typeOf(r), r.Len)
@@ -1017,7 +1017,7 @@ func (g *csGen) file() []byte {
 		"//",
 		"// The C# client code for the wire schema that cardinal.lock pins, at protocol epoch "+
 			strconv.FormatUint(uint64(g.lock.Epoch), 10)+" and",
-		fmt.Sprintf("// schema hash %x. It needs the WorldEngine.Cardinal runtime and nothing else.", hash[:6]),
+		fmt.Sprintf("// schema hash %x. It needs the WorldEngine.World runtime and nothing else.", hash[:6]),
 		"",
 		"#nullable enable",
 		"",

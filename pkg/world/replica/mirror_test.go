@@ -14,7 +14,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/replica"
 	"github.com/argus-labs/world-engine/pkg/world/replica/replicatest"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // encode returns the wire encoding of a registered value.
@@ -36,16 +36,16 @@ func marshal(t *testing.T, msg proto.Message) []byte {
 	return b
 }
 
-func baselineMsg(baseline *cardinalv2.Baseline) *cardinalv2.ServerMessage {
-	return &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Baseline{Baseline: baseline}}
+func baselineMsg(baseline *worldv2.Baseline) *worldv2.ServerMessage {
+	return &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Baseline{Baseline: baseline}}
 }
 
-func frameMsg(frame *cardinalv2.TickFrame) *cardinalv2.ServerMessage {
-	return &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Tick{Tick: frame}}
+func frameMsg(frame *worldv2.TickFrame) *worldv2.ServerMessage {
+	return &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Tick{Tick: frame}}
 }
 
-func pubRows(w *testWorld, rows map[world.Entity]Pub) *cardinalv2.TableUpserts {
-	up := &cardinalv2.TableUpserts{TypeId: typeID[Pub](w)}
+func pubRows(w *testWorld, rows map[world.Entity]Pub) *worldv2.TableUpserts {
+	up := &worldv2.TableUpserts{TypeId: typeID[Pub](w)}
 
 	keys := make([]world.Entity, 0, len(rows))
 	for e := range rows {
@@ -63,8 +63,8 @@ func pubRows(w *testWorld, rows map[world.Entity]Pub) *cardinalv2.TableUpserts {
 	return up
 }
 
-func pubDeletes(w *testWorld, entities ...world.Entity) *cardinalv2.TableDeletes {
-	del := &cardinalv2.TableDeletes{TypeId: typeID[Pub](w)}
+func pubDeletes(w *testWorld, entities ...world.Entity) *worldv2.TableDeletes {
+	del := &worldv2.TableDeletes{TypeId: typeID[Pub](w)}
 	for _, e := range entities {
 		del.Indexes = append(del.Indexes, e.Index())
 		del.Generations = append(del.Generations, e.Generation())
@@ -78,7 +78,7 @@ func readyMirror(t *testing.T, w *testWorld) *replica.Mirror {
 	t.Helper()
 
 	m := replica.NewMirror(w.catalog)
-	require.NoError(t, m.Apply(marshal(t, baselineMsg(&cardinalv2.Baseline{Tick: 10}))))
+	require.NoError(t, m.Apply(marshal(t, baselineMsg(&worldv2.Baseline{Tick: 10}))))
 	require.True(t, m.Ready())
 
 	return m
@@ -97,19 +97,19 @@ func TestMirrorAppliesSectionsInFieldOrder(t *testing.T) {
 
 	// One frame's sections, each encoded on its own: a TickFrame may arrive with them in any
 	// order, and split, which is how the builder sends a session its shared and its own part.
-	tick := marshal(t, &cardinalv2.TickFrame{Tick: 11})
-	upserts := marshal(t, &cardinalv2.TickFrame{Upserts: []*cardinalv2.TableUpserts{
+	tick := marshal(t, &worldv2.TickFrame{Tick: 11})
+	upserts := marshal(t, &worldv2.TickFrame{Upserts: []*worldv2.TableUpserts{
 		pubRows(w, map[world.Entity]Pub{e1: {N: 1}, e2: {N: 2}}),
 	}})
-	single := marshal(t, &cardinalv2.TickFrame{Singletons: []*cardinalv2.SingletonUpsert{
+	single := marshal(t, &worldv2.TickFrame{Singletons: []*worldv2.SingletonUpsert{
 		{TypeId: typeID[Score](w), Value: encode(w, Score{N: 3})},
 	}})
-	events := marshal(t, &cardinalv2.TickFrame{Events: []*cardinalv2.EventBatch{
+	events := marshal(t, &worldv2.TickFrame{Events: []*worldv2.EventBatch{
 		{TypeId: typeID[Seen](w), Payloads: [][]byte{encode(w, Seen{Entity: e1, N: 4})}},
 	}})
-	deletes := marshal(t, &cardinalv2.TickFrame{Deletes: []*cardinalv2.TableDeletes{pubDeletes(w, e1)}})
-	replies := marshal(t, &cardinalv2.TickFrame{
-		Replies: []*cardinalv2.Reply{{Seq: 5, Code: cardinalv2.ReplyCode_REPLY_CODE_OK}},
+	deletes := marshal(t, &worldv2.TickFrame{Deletes: []*worldv2.TableDeletes{pubDeletes(w, e1)}})
+	replies := marshal(t, &worldv2.TickFrame{
+		Replies: []*worldv2.Reply{{Seq: 5, Code: worldv2.ReplyCode_REPLY_CODE_OK}},
 	})
 
 	orders := map[string][][]byte{
@@ -158,9 +158,9 @@ func TestMirrorTypedReads(t *testing.T) {
 	w := newWorld(t)
 	m := replica.NewMirror(w.catalog)
 
-	require.NoError(t, m.Apply(marshal(t, baselineMsg(&cardinalv2.Baseline{
+	require.NoError(t, m.Apply(marshal(t, baselineMsg(&worldv2.Baseline{
 		Tick:   4,
-		Tables: []*cardinalv2.TableUpserts{pubRows(w, map[world.Entity]Pub{e1: {N: 1}, e2: {N: 2}, e3: {N: 3}})},
+		Tables: []*worldv2.TableUpserts{pubRows(w, map[world.Entity]Pub{e1: {N: 1}, e2: {N: 2}, e3: {N: 3}})},
 	}))))
 
 	assert.Equal(t, 3, replica.Len[Pub](m))
@@ -192,9 +192,9 @@ func TestMirrorTypedReads(t *testing.T) {
 	}
 
 	// A delete fills the hole with the last row; the rest stay readable.
-	require.NoError(t, m.Apply(marshal(t, frameMsg(&cardinalv2.TickFrame{
+	require.NoError(t, m.Apply(marshal(t, frameMsg(&worldv2.TickFrame{
 		Tick:    5,
-		Deletes: []*cardinalv2.TableDeletes{pubDeletes(w, e1, world.Entity(9<<32|1))},
+		Deletes: []*worldv2.TableDeletes{pubDeletes(w, e1, world.Entity(9<<32|1))},
 	}))))
 	assert.Equal(t, 2, replica.Len[Pub](m))
 
@@ -225,27 +225,27 @@ func TestMirrorRefusesMalformedFramesWhole(t *testing.T) {
 	wrongKind := pubRows(w, map[world.Entity]Pub{e1: {N: 1}})
 	wrongKind.TypeId = typeID[Shout](w)
 
-	rows := []*cardinalv2.TableUpserts{good}
+	rows := []*worldv2.TableUpserts{good}
 
-	cases := map[string]*cardinalv2.TickFrame{
-		"fewer rows than keys":       {Tick: 11, Upserts: []*cardinalv2.TableUpserts{good, short}},
-		"no generations":             {Tick: 11, Upserts: []*cardinalv2.TableUpserts{good, noGen}},
-		"entity zero":                {Tick: 11, Upserts: []*cardinalv2.TableUpserts{good, zero}},
-		"a row that does not decode": {Tick: 11, Upserts: []*cardinalv2.TableUpserts{good, garbage}},
-		"an event type as a table":   {Tick: 11, Upserts: []*cardinalv2.TableUpserts{good, wrongKind}},
-		"a singleton that does not decode": {Tick: 11, Upserts: rows, Singletons: []*cardinalv2.SingletonUpsert{
+	cases := map[string]*worldv2.TickFrame{
+		"fewer rows than keys":       {Tick: 11, Upserts: []*worldv2.TableUpserts{good, short}},
+		"no generations":             {Tick: 11, Upserts: []*worldv2.TableUpserts{good, noGen}},
+		"entity zero":                {Tick: 11, Upserts: []*worldv2.TableUpserts{good, zero}},
+		"a row that does not decode": {Tick: 11, Upserts: []*worldv2.TableUpserts{good, garbage}},
+		"an event type as a table":   {Tick: 11, Upserts: []*worldv2.TableUpserts{good, wrongKind}},
+		"a singleton that does not decode": {Tick: 11, Upserts: rows, Singletons: []*worldv2.SingletonUpsert{
 			{TypeId: typeID[Score](w), Value: []byte{0xff}},
 		}},
-		"a table as a singleton": {Tick: 11, Upserts: rows, Singletons: []*cardinalv2.SingletonUpsert{
+		"a table as a singleton": {Tick: 11, Upserts: rows, Singletons: []*worldv2.SingletonUpsert{
 			{TypeId: typeID[Pub](w)},
 		}},
-		"an event that does not decode": {Tick: 11, Upserts: rows, Events: []*cardinalv2.EventBatch{
+		"an event that does not decode": {Tick: 11, Upserts: rows, Events: []*worldv2.EventBatch{
 			{TypeId: typeID[Shout](w), Payloads: [][]byte{{0xff}}},
 		}},
-		"a table as an event": {Tick: 11, Upserts: rows, Events: []*cardinalv2.EventBatch{
+		"a table as an event": {Tick: 11, Upserts: rows, Events: []*worldv2.EventBatch{
 			{TypeId: typeID[Pub](w), Payloads: [][]byte{nil}},
 		}},
-		"deletes of different lengths": {Tick: 11, Upserts: rows, Deletes: []*cardinalv2.TableDeletes{
+		"deletes of different lengths": {Tick: 11, Upserts: rows, Deletes: []*worldv2.TableDeletes{
 			{TypeId: typeID[Pub](w), Indexes: []uint32{1, 2}, Generations: []uint32{1}},
 		}},
 	}
@@ -270,10 +270,10 @@ func TestMirrorRefusesMalformedFramesWhole(t *testing.T) {
 
 	// The same checks hold for a baseline.
 	require.ErrorIs(t,
-		m.Apply(marshal(t, baselineMsg(&cardinalv2.Baseline{Tick: 12, Tables: []*cardinalv2.TableUpserts{short}}))),
+		m.Apply(marshal(t, baselineMsg(&worldv2.Baseline{Tick: 12, Tables: []*worldv2.TableUpserts{short}}))),
 		replica.ErrMalformed)
 	require.ErrorIs(t,
-		m.Apply(marshal(t, baselineMsg(&cardinalv2.Baseline{Tick: 12, Singletons: []*cardinalv2.SingletonUpsert{
+		m.Apply(marshal(t, baselineMsg(&worldv2.Baseline{Tick: 12, Singletons: []*worldv2.SingletonUpsert{
 			{TypeId: typeID[Score](w), Value: []byte{0xff}},
 		}}))),
 		replica.ErrMalformed)
@@ -289,16 +289,16 @@ func TestMirrorSkipsWhatItDoesNotKnow(t *testing.T) {
 
 	const unknown = 9999
 
-	require.NoError(t, m.Apply(marshal(t, frameMsg(&cardinalv2.TickFrame{
+	require.NoError(t, m.Apply(marshal(t, frameMsg(&worldv2.TickFrame{
 		Tick: 11,
-		Upserts: []*cardinalv2.TableUpserts{
+		Upserts: []*worldv2.TableUpserts{
 			{TypeId: unknown, Indexes: []uint32{1}, Generations: []uint32{1}, Rows: [][]byte{{0xff}}},
 			pubRows(w, map[world.Entity]Pub{e1: {N: 1}}),
 		},
-		Singletons: []*cardinalv2.SingletonUpsert{{TypeId: unknown, Value: []byte{0xff}}},
-		Events:     []*cardinalv2.EventBatch{{TypeId: unknown, Payloads: [][]byte{{0xff}}}},
-		Deletes:    []*cardinalv2.TableDeletes{{TypeId: unknown, Indexes: []uint32{1}, Generations: []uint32{1}}},
-		Replies:    []*cardinalv2.Reply{{Seq: 1, Code: 77}},
+		Singletons: []*worldv2.SingletonUpsert{{TypeId: unknown, Value: []byte{0xff}}},
+		Events:     []*worldv2.EventBatch{{TypeId: unknown, Payloads: [][]byte{{0xff}}}},
+		Deletes:    []*worldv2.TableDeletes{{TypeId: unknown, Indexes: []uint32{1}, Generations: []uint32{1}}},
+		Replies:    []*worldv2.Reply{{Seq: 1, Code: 77}},
 	}))))
 
 	assert.True(t, replica.Has[Pub](m, e1))
@@ -318,26 +318,26 @@ func TestMirrorTickOrder(t *testing.T) {
 	w := newWorld(t)
 
 	fresh := replica.NewMirror(w.catalog)
-	require.ErrorIs(t, fresh.Apply(marshal(t, frameMsg(&cardinalv2.TickFrame{Tick: 1}))), replica.ErrNoBaseline)
+	require.ErrorIs(t, fresh.Apply(marshal(t, frameMsg(&worldv2.TickFrame{Tick: 1}))), replica.ErrNoBaseline)
 
 	m := readyMirror(t, w)
 
 	// A frame the baseline already covers, and a frame sent twice, are refused.
-	require.ErrorIs(t, m.Apply(marshal(t, frameMsg(&cardinalv2.TickFrame{Tick: 10}))), replica.ErrStaleFrame)
-	require.NoError(t, m.Apply(marshal(t, frameMsg(&cardinalv2.TickFrame{Tick: 11}))))
-	require.ErrorIs(t, m.Apply(marshal(t, frameMsg(&cardinalv2.TickFrame{Tick: 11}))), replica.ErrStaleFrame)
+	require.ErrorIs(t, m.Apply(marshal(t, frameMsg(&worldv2.TickFrame{Tick: 10}))), replica.ErrStaleFrame)
+	require.NoError(t, m.Apply(marshal(t, frameMsg(&worldv2.TickFrame{Tick: 11}))))
+	require.ErrorIs(t, m.Apply(marshal(t, frameMsg(&worldv2.TickFrame{Tick: 11}))), replica.ErrStaleFrame)
 	assert.Zero(t, m.Gaps())
 
 	// The format lets a server skip a tick, so a hole is applied and counted, not refused.
-	require.NoError(t, m.Apply(marshal(t, frameMsg(&cardinalv2.TickFrame{Tick: 15}))))
+	require.NoError(t, m.Apply(marshal(t, frameMsg(&worldv2.TickFrame{Tick: 15}))))
 	assert.Equal(t, uint64(3), m.Skipped())
 	assert.Equal(t, uint64(3), m.Gaps())
-	require.NoError(t, m.Apply(marshal(t, frameMsg(&cardinalv2.TickFrame{Tick: 16}))))
+	require.NoError(t, m.Apply(marshal(t, frameMsg(&worldv2.TickFrame{Tick: 16}))))
 	assert.Zero(t, m.Skipped())
 	assert.Equal(t, uint64(3), m.Gaps())
 
 	// A new baseline starts the count again.
-	require.NoError(t, m.Apply(marshal(t, baselineMsg(&cardinalv2.Baseline{Tick: 20}))))
+	require.NoError(t, m.Apply(marshal(t, baselineMsg(&worldv2.Baseline{Tick: 20}))))
 	assert.Zero(t, m.Gaps())
 }
 
@@ -347,16 +347,16 @@ func TestMirrorBaselineParts(t *testing.T) {
 	w := newWorld(t)
 	m := readyMirror(t, w)
 
-	require.NoError(t, m.Apply(marshal(t, frameMsg(&cardinalv2.TickFrame{
+	require.NoError(t, m.Apply(marshal(t, frameMsg(&worldv2.TickFrame{
 		Tick:       11,
-		Upserts:    []*cardinalv2.TableUpserts{pubRows(w, map[world.Entity]Pub{e1: {N: 1}})},
-		Singletons: []*cardinalv2.SingletonUpsert{{TypeId: typeID[Score](w), Value: encode(w, Score{N: 8})}},
+		Upserts:    []*worldv2.TableUpserts{pubRows(w, map[world.Entity]Pub{e1: {N: 1}})},
+		Singletons: []*worldv2.SingletonUpsert{{TypeId: typeID[Score](w), Value: encode(w, Score{N: 8})}},
 	}))))
 
 	// The first part of a new baseline clears what the mirror held, singletons included.
-	require.NoError(t, m.Apply(marshal(t, baselineMsg(&cardinalv2.Baseline{
+	require.NoError(t, m.Apply(marshal(t, baselineMsg(&worldv2.Baseline{
 		Tick: 30, More: true,
-		Tables: []*cardinalv2.TableUpserts{pubRows(w, map[world.Entity]Pub{e2: {N: 2}})},
+		Tables: []*worldv2.TableUpserts{pubRows(w, map[world.Entity]Pub{e2: {N: 2}})},
 	}))))
 	assert.False(t, m.Ready())
 	assert.False(t, replica.Has[Pub](m, e1))
@@ -365,14 +365,14 @@ func TestMirrorBaselineParts(t *testing.T) {
 	assert.Equal(t, Score{}, score)
 
 	// Until the last part, a tick frame has nothing whole to apply to.
-	require.ErrorIs(t, m.Apply(marshal(t, frameMsg(&cardinalv2.TickFrame{Tick: 31}))), replica.ErrNoBaseline)
+	require.ErrorIs(t, m.Apply(marshal(t, frameMsg(&worldv2.TickFrame{Tick: 31}))), replica.ErrNoBaseline)
 	require.ErrorIs(t,
-		m.Apply(marshal(t, baselineMsg(&cardinalv2.Baseline{Tick: 31}))),
+		m.Apply(marshal(t, baselineMsg(&worldv2.Baseline{Tick: 31}))),
 		replica.ErrMalformed, "the parts of one baseline have one tick")
 
-	require.NoError(t, m.Apply(marshal(t, baselineMsg(&cardinalv2.Baseline{
+	require.NoError(t, m.Apply(marshal(t, baselineMsg(&worldv2.Baseline{
 		Tick:   30,
-		Tables: []*cardinalv2.TableUpserts{pubRows(w, map[world.Entity]Pub{e3: {N: 3}})},
+		Tables: []*worldv2.TableUpserts{pubRows(w, map[world.Entity]Pub{e3: {N: 3}})},
 	}))))
 	assert.True(t, m.Ready())
 	assert.True(t, replica.Has[Pub](m, e2), "a later part adds to an earlier one")
@@ -386,16 +386,16 @@ func TestMirrorHello(t *testing.T) {
 	w := newWorld(t)
 	m := readyMirror(t, w)
 
-	hello := func(h *cardinalv2.ServerHello) []byte {
-		return marshal(t, &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Hello{Hello: h}})
+	hello := func(h *worldv2.ServerHello) []byte {
+		return marshal(t, &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{Hello: h}})
 	}
 
 	_, known := m.StreamEpoch()
 	assert.False(t, known)
 
-	const statusOK = cardinalv2.HelloStatus_HELLO_STATUS_OK
+	const statusOK = worldv2.HelloStatus_HELLO_STATUS_OK
 
-	require.NoError(t, m.Apply(hello(&cardinalv2.ServerHello{Status: statusOK, StreamEpoch: 7, TickRate: 20})))
+	require.NoError(t, m.Apply(hello(&worldv2.ServerHello{Status: statusOK, StreamEpoch: 7, TickRate: 20})))
 
 	epoch, known := m.StreamEpoch()
 	assert.True(t, known)
@@ -404,18 +404,18 @@ func TestMirrorHello(t *testing.T) {
 	assert.True(t, m.Ready(), "the first hello drops nothing")
 
 	// The same epoch again keeps the state: the shard lost nothing.
-	require.NoError(t, m.Apply(hello(&cardinalv2.ServerHello{Status: statusOK, StreamEpoch: 7})))
+	require.NoError(t, m.Apply(hello(&worldv2.ServerHello{Status: statusOK, StreamEpoch: 7})))
 	assert.True(t, m.Ready())
 
 	// Any status but OK is a refusal, a status this build does not know included.
-	old := &cardinalv2.ServerHello{Status: cardinalv2.HelloStatus_HELLO_STATUS_UPDATE_REQUIRED, Message: "old"}
+	old := &worldv2.ServerHello{Status: worldv2.HelloStatus_HELLO_STATUS_UPDATE_REQUIRED, Message: "old"}
 	require.ErrorIs(t, m.Apply(hello(old)), replica.ErrRefused)
-	require.ErrorIs(t, m.Apply(hello(&cardinalv2.ServerHello{Status: 99})), replica.ErrRefused)
-	require.ErrorIs(t, m.Apply(hello(&cardinalv2.ServerHello{})), replica.ErrRefused)
+	require.ErrorIs(t, m.Apply(hello(&worldv2.ServerHello{Status: 99})), replica.ErrRefused)
+	require.ErrorIs(t, m.Apply(hello(&worldv2.ServerHello{})), replica.ErrRefused)
 	assert.True(t, m.Ready())
 
 	// Another stream epoch: ticks and entity IDs of the old one mean nothing now.
-	require.NoError(t, m.Apply(hello(&cardinalv2.ServerHello{Status: statusOK, StreamEpoch: 8})))
+	require.NoError(t, m.Apply(hello(&worldv2.ServerHello{Status: statusOK, StreamEpoch: 8})))
 	assert.False(t, m.Ready())
 	assert.Zero(t, m.Tick())
 }
@@ -427,9 +427,9 @@ func TestMirrorKeepsTheGoodbye(t *testing.T) {
 
 	w := newWorld(t)
 	m := readyMirror(t, w)
-	require.NoError(t, m.Apply(marshal(t, frameMsg(&cardinalv2.TickFrame{
-		Tick: 11, Upserts: []*cardinalv2.TableUpserts{pubRows(w, map[world.Entity]Pub{e1: {N: 1, Tag: "a"}})},
-		Replies: []*cardinalv2.Reply{{Seq: 1, Code: cardinalv2.ReplyCode_REPLY_CODE_OK}},
+	require.NoError(t, m.Apply(marshal(t, frameMsg(&worldv2.TickFrame{
+		Tick: 11, Upserts: []*worldv2.TableUpserts{pubRows(w, map[world.Entity]Pub{e1: {N: 1, Tag: "a"}})},
+		Replies: []*worldv2.Reply{{Seq: 1, Code: worldv2.ReplyCode_REPLY_CODE_OK}},
 	}))))
 	require.Len(t, m.Replies(), 1)
 
@@ -438,10 +438,10 @@ func TestMirrorKeepsTheGoodbye(t *testing.T) {
 	_, said := m.Goodbye()
 	assert.False(t, said)
 
-	goodbye := &cardinalv2.Goodbye{Reason: cardinalv2.GoodbyeReason_GOODBYE_REASON_LAGGED, Message: "behind"}
+	goodbye := &worldv2.Goodbye{Reason: worldv2.GoodbyeReason_GOODBYE_REASON_LAGGED, Message: "behind"}
 	require.NoError(
 		t,
-		m.Apply(marshal(t, &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Goodbye{Goodbye: goodbye}})),
+		m.Apply(marshal(t, &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Goodbye{Goodbye: goodbye}})),
 	)
 
 	got, said := m.Goodbye()
@@ -455,16 +455,16 @@ func TestMirrorKeepsTheGoodbye(t *testing.T) {
 	assert.Empty(t, m.Events())
 
 	// A reason this build does not know is kept as it came.
-	require.NoError(t, m.Apply(marshal(t, &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Goodbye{
-		Goodbye: &cardinalv2.Goodbye{Reason: 99},
+	require.NoError(t, m.Apply(marshal(t, &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Goodbye{
+		Goodbye: &worldv2.Goodbye{Reason: 99},
 	}})))
 
 	got, _ = m.Goodbye()
-	assert.Equal(t, cardinalv2.GoodbyeReason(99), got.GetReason())
+	assert.Equal(t, worldv2.GoodbyeReason(99), got.GetReason())
 
 	// The next hello begins another session, which has said no goodbye.
-	require.NoError(t, m.Apply(marshal(t, &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Hello{
-		Hello: &cardinalv2.ServerHello{Status: cardinalv2.HelloStatus_HELLO_STATUS_OK, StreamEpoch: 7},
+	require.NoError(t, m.Apply(marshal(t, &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{
+		Hello: &worldv2.ServerHello{Status: worldv2.HelloStatus_HELLO_STATUS_OK, StreamEpoch: 7},
 	}})))
 
 	_, said = m.Goodbye()
@@ -479,11 +479,11 @@ func TestMirrorHelloBeginsASession(t *testing.T) {
 
 	w := newWorld(t)
 
-	hello := func(h *cardinalv2.ServerHello) []byte {
-		return marshal(t, &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Hello{Hello: h}})
+	hello := func(h *worldv2.ServerHello) []byte {
+		return marshal(t, &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{Hello: h}})
 	}
 
-	const statusOK = cardinalv2.HelloStatus_HELLO_STATUS_OK
+	const statusOK = worldv2.HelloStatus_HELLO_STATUS_OK
 
 	// A client that has just started asks for a sequence space of its own: it holds no token, and
 	// its hello names none.
@@ -498,7 +498,7 @@ func TestMirrorHelloBeginsASession(t *testing.T) {
 	m := readyMirror(t, w)
 	assert.Nil(t, m.ReconnectToken())
 
-	require.NoError(t, m.Apply(hello(&cardinalv2.ServerHello{
+	require.NoError(t, m.Apply(hello(&worldv2.ServerHello{
 		Status: statusOK, StreamEpoch: 7, ReconnectToken: []byte("token-1"),
 	})))
 	assert.Equal(t, []byte("token-1"), m.ReconnectToken())
@@ -507,10 +507,10 @@ func TestMirrorHelloBeginsASession(t *testing.T) {
 	assert.Equal(t, uint64(7), next.GetStreamEpoch())
 	assert.Equal(t, []byte("token-1"), next.GetReconnectToken())
 
-	require.NoError(t, m.Apply(marshal(t, frameMsg(&cardinalv2.TickFrame{
+	require.NoError(t, m.Apply(marshal(t, frameMsg(&worldv2.TickFrame{
 		Tick:    11,
-		Events:  []*cardinalv2.EventBatch{{TypeId: typeID[Shout](w), Payloads: [][]byte{encode(w, Shout{})}}},
-		Replies: []*cardinalv2.Reply{{Seq: 1, Code: cardinalv2.ReplyCode_REPLY_CODE_OK}},
+		Events:  []*worldv2.EventBatch{{TypeId: typeID[Shout](w), Payloads: [][]byte{encode(w, Shout{})}}},
+		Replies: []*worldv2.Reply{{Seq: 1, Code: worldv2.ReplyCode_REPLY_CODE_OK}},
 		Reset_:  true,
 	}))))
 	require.Len(t, m.Events(), 1)
@@ -519,7 +519,7 @@ func TestMirrorHelloBeginsASession(t *testing.T) {
 
 	// The next session's hello, in the same stream epoch: the state stays, and what the last frame
 	// of the session before it delivered is not delivered again.
-	require.NoError(t, m.Apply(hello(&cardinalv2.ServerHello{
+	require.NoError(t, m.Apply(hello(&worldv2.ServerHello{
 		Status: statusOK, StreamEpoch: 7, ReconnectToken: []byte("token-2"),
 	})))
 	assert.Empty(t, m.Events())
@@ -531,11 +531,11 @@ func TestMirrorHelloBeginsASession(t *testing.T) {
 	assert.Equal(t, []byte("token-2"), m.ReconnectToken())
 
 	// A refusal changes nothing, the token included.
-	require.ErrorIs(t, m.Apply(hello(&cardinalv2.ServerHello{ReconnectToken: []byte("token-3")})), replica.ErrRefused)
+	require.ErrorIs(t, m.Apply(hello(&worldv2.ServerHello{ReconnectToken: []byte("token-3")})), replica.ErrRefused)
 	assert.Equal(t, []byte("token-2"), m.ReconnectToken())
 
 	// A shard from before the token sends none, and the client's next hello says so.
-	require.NoError(t, m.Apply(hello(&cardinalv2.ServerHello{Status: statusOK, StreamEpoch: 7})))
+	require.NoError(t, m.Apply(hello(&worldv2.ServerHello{Status: statusOK, StreamEpoch: 7})))
 	assert.Empty(t, m.ReconnectToken())
 	assert.Empty(t, m.Hello().GetReconnectToken())
 }
@@ -551,12 +551,12 @@ func TestMirrorSequenceSpaceKept(t *testing.T) {
 	w := newWorld(t)
 
 	hello := func(epoch uint64, token string) []byte {
-		h := &cardinalv2.ServerHello{Status: cardinalv2.HelloStatus_HELLO_STATUS_OK, StreamEpoch: epoch}
+		h := &worldv2.ServerHello{Status: worldv2.HelloStatus_HELLO_STATUS_OK, StreamEpoch: epoch}
 		if token != "" {
 			h.ReconnectToken = []byte(token)
 		}
 
-		return marshal(t, &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Hello{Hello: h}})
+		return marshal(t, &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{Hello: h}})
 	}
 
 	type step struct {
@@ -612,8 +612,8 @@ func TestMirrorSequenceSpaceKept(t *testing.T) {
 			// A refusal says nothing of the space, and changes nothing.
 			before := m.SequenceSpaceKept()
 
-			require.ErrorIs(t, m.Apply(marshal(t, &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Hello{
-				Hello: &cardinalv2.ServerHello{StreamEpoch: 99, ReconnectToken: []byte("other")},
+			require.ErrorIs(t, m.Apply(marshal(t, &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{
+				Hello: &worldv2.ServerHello{StreamEpoch: 99, ReconnectToken: []byte("other")},
 			}})), replica.ErrRefused)
 			assert.Equal(t, before, m.SequenceSpaceKept())
 		})
@@ -630,38 +630,38 @@ func TestMirrorReplyBatch(t *testing.T) {
 
 	w := newWorld(t)
 
-	batch := func(replies ...*cardinalv2.Reply) []byte {
-		return marshal(t, &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Replies{
-			Replies: &cardinalv2.ReplyBatch{Replies: replies},
+	batch := func(replies ...*worldv2.Reply) []byte {
+		return marshal(t, &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Replies{
+			Replies: &worldv2.ReplyBatch{Replies: replies},
 		}})
 	}
 
-	ok, rejected := cardinalv2.ReplyCode_REPLY_CODE_OK, cardinalv2.ReplyCode_REPLY_CODE_REJECTED
+	ok, rejected := worldv2.ReplyCode_REPLY_CODE_OK, worldv2.ReplyCode_REPLY_CODE_REJECTED
 
 	// Before any baseline, and between the parts of one.
 	fresh := replica.NewMirror(w.catalog)
-	require.ErrorIs(t, fresh.Apply(batch(&cardinalv2.Reply{Seq: 1, Code: ok, Tick: 3})), replica.ErrNoBaseline)
+	require.ErrorIs(t, fresh.Apply(batch(&worldv2.Reply{Seq: 1, Code: ok, Tick: 3})), replica.ErrNoBaseline)
 
-	require.NoError(t, fresh.Apply(marshal(t, baselineMsg(&cardinalv2.Baseline{Tick: 10, More: true}))))
-	require.ErrorIs(t, fresh.Apply(batch(&cardinalv2.Reply{Seq: 1, Code: ok, Tick: 3})), replica.ErrNoBaseline)
+	require.NoError(t, fresh.Apply(marshal(t, baselineMsg(&worldv2.Baseline{Tick: 10, More: true}))))
+	require.ErrorIs(t, fresh.Apply(batch(&worldv2.Reply{Seq: 1, Code: ok, Tick: 3})), replica.ErrNoBaseline)
 	assert.Empty(t, fresh.Replies())
 	assert.False(t, fresh.Ready())
 
 	m := readyMirror(t, w)
 
-	require.NoError(t, m.Apply(marshal(t, frameMsg(&cardinalv2.TickFrame{
+	require.NoError(t, m.Apply(marshal(t, frameMsg(&worldv2.TickFrame{
 		Tick:    11,
-		Upserts: []*cardinalv2.TableUpserts{pubRows(w, map[world.Entity]Pub{e1: {N: 1}})},
-		Events:  []*cardinalv2.EventBatch{{TypeId: typeID[Shout](w), Payloads: [][]byte{encode(w, Shout{})}}},
-		Replies: []*cardinalv2.Reply{{Seq: 2, Code: ok}},
+		Upserts: []*worldv2.TableUpserts{pubRows(w, map[world.Entity]Pub{e1: {N: 1}})},
+		Events:  []*worldv2.EventBatch{{TypeId: typeID[Shout](w), Payloads: [][]byte{encode(w, Shout{})}}},
+		Replies: []*worldv2.Reply{{Seq: 2, Code: ok}},
 		Reset_:  true,
 	}))))
 	require.Len(t, m.Events(), 1)
 	assert.Equal(t, []replica.Reply{{Seq: 2, Code: ok}}, m.Replies(), "a reply of a frame names no tick")
 
 	require.NoError(t, m.Apply(batch(
-		&cardinalv2.Reply{Seq: 1, Code: ok, Tick: 11},
-		&cardinalv2.Reply{Seq: 3, Code: rejected, Message: "sold out", Tick: 11},
+		&worldv2.Reply{Seq: 1, Code: ok, Tick: 11},
+		&worldv2.Reply{Seq: 3, Code: rejected, Message: "sold out", Tick: 11},
 	)))
 
 	assert.Equal(t, []replica.Reply{

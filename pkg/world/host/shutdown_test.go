@@ -13,8 +13,8 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/host"
 	"github.com/argus-labs/world-engine/pkg/world/replica"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // TestSlowDrainLeavesTheJournalItsBudget: a client that stops reading holds its session's last
@@ -173,13 +173,13 @@ func TestAShutdownWaitsBrieflyForClientsThatDoNotAnswer(t *testing.T) {
 }
 
 // byeStopping is the reason of the goodbye a stopping shard says.
-const byeStopping = cardinalv2.GoodbyeReason_GOODBYE_REASON_STOPPING
+const byeStopping = worldv2.GoodbyeReason_GOODBYE_REASON_STOPPING
 
 // silentSession is a client that opens a session, reads everything the shard sends, and never
 // closes its half of the stream, not even after the shard's goodbye.
 type silentSession struct {
 	name    string
-	goodbye chan *cardinalv2.Goodbye
+	goodbye chan *worldv2.Goodbye
 }
 
 // openSilent opens a silent session as the named identity and waits for its baseline.
@@ -192,13 +192,13 @@ func openSilent(t *testing.T, r *running, name string) *silentSession {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	stream := cardinalv2connect.NewSessionServiceClient(httpClient, r.url).Open(ctx)
+	stream := worldv2connect.NewSessionServiceClient(httpClient, r.url).Open(ctx)
 	stream.RequestHeader().Set(transport.DevPlayerIDHeader, name)
 
 	hello := replica.NewMirror(r.host.Catalog()).Hello()
-	require.NoError(t, stream.Send(&cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Hello{Hello: hello}}))
+	require.NoError(t, stream.Send(&worldv2.ClientMessage{Kind: &worldv2.ClientMessage_Hello{Hello: hello}}))
 
-	c := &silentSession{name: name, goodbye: make(chan *cardinalv2.Goodbye, 1)}
+	c := &silentSession{name: name, goodbye: make(chan *worldv2.Goodbye, 1)}
 	live := make(chan struct{})
 
 	go func() {
@@ -229,7 +229,7 @@ func openSilent(t *testing.T, r *running, name string) *silentSession {
 }
 
 // awaitGoodbye returns the goodbye the session read.
-func (c *silentSession) awaitGoodbye(t *testing.T) *cardinalv2.Goodbye {
+func (c *silentSession) awaitGoodbye(t *testing.T) *worldv2.Goodbye {
 	t.Helper()
 
 	select {

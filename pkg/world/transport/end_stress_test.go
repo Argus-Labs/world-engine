@@ -21,8 +21,8 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/world/transport"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // endedAttemptsEnv says how many sessions of each kind each carrier of
@@ -232,7 +232,7 @@ func subscribeSender(
 ) *endedSession {
 	t.Helper()
 
-	service := cardinalv2connect.NewSessionServiceClient(httpClient, h.http.URL, options...)
+	service := worldv2connect.NewSessionServiceClient(httpClient, h.http.URL, options...)
 	ctx, cancel := context.WithCancel(context.Background())
 
 	header := http.Header{}
@@ -240,7 +240,7 @@ func subscribeSender(
 
 	// The session answers a goodbye as far as a session on Subscribe can: it reads it, and takes
 	// it for how the session ended.
-	req := connect.NewRequest(&cardinalv2.SubscribeRequest{Hello: h.fresh().hello})
+	req := connect.NewRequest(&worldv2.SubscribeRequest{Hello: h.fresh().hello})
 	maps.Copy(req.Header(), header)
 
 	stream, err := service.Subscribe(ctx, req)
@@ -260,7 +260,7 @@ func subscribeSender(
 	running.Go(func() {
 		defer close(s.done)
 
-		var goodbye *cardinalv2.Goodbye
+		var goodbye *worldv2.Goodbye
 
 		ready := false
 
@@ -312,12 +312,12 @@ func subscribeSender(
 		// more of them to a tick than a flooding session may have waiting, however slowly the
 		// calls go (the race detector makes each a millisecond).
 		for seq := uint64(1); !stop.Load(); seq += sendBatch {
-			commands := make([]*cardinalv2.Command, 0, sendBatch)
+			commands := make([]*worldv2.Command, 0, sendBatch)
 			for n := range uint64(sendBatch) {
-				commands = append(commands, &cardinalv2.Command{Seq: seq + n, TypeId: h.putID, Payload: payload})
+				commands = append(commands, &worldv2.Command{Seq: seq + n, TypeId: h.putID, Payload: payload})
 			}
 
-			send := connect.NewRequest(&cardinalv2.SendRequest{Commands: commands, ReconnectToken: token})
+			send := connect.NewRequest(&worldv2.SendRequest{Commands: commands, ReconnectToken: token})
 			maps.Copy(send.Header(), header)
 
 			if _, err := service.Send(ctx, send); !s.noteSend(err) {
@@ -367,7 +367,7 @@ type endedKind struct {
 	// the goodbye before it says.
 	want   transport.StreamEnd
 	code   connect.Code
-	reason cardinalv2.GoodbyeReason
+	reason worldv2.GoodbyeReason
 }
 
 func endedKinds() []endedKind {
@@ -376,12 +376,12 @@ func endedKinds() []endedKind {
 			// A sender that is not to be ended for what it sends: the shard holds as many of its
 			// commands as arrive.
 			name: "replaced", replaces: true, want: transport.EndSuperseded, code: connect.CodeAborted,
-			reason: cardinalv2.GoodbyeReason_GOODBYE_REASON_REPLACED,
+			reason: worldv2.GoodbyeReason_GOODBYE_REASON_REPLACED,
 			tune:   func(o *transport.Options) { o.MaxPending = 1 << 30 },
 		},
 		{
 			name: "flooded", want: transport.EndFailed, code: connect.CodeResourceExhausted,
-			reason: cardinalv2.GoodbyeReason_GOODBYE_REASON_FLOODED,
+			reason: worldv2.GoodbyeReason_GOODBYE_REASON_FLOODED,
 			tune:   func(o *transport.Options) { o.MaxPending = 16 },
 		},
 	}

@@ -9,7 +9,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
-// The builder writes the messages of proto/worldengine/cardinal/v2/frame.proto by hand, so that a
+// The builder writes the messages of proto/worldengine/world/v2/frame.proto by hand, so that a
 // tick's frames cost no allocation and public rows are encoded once. Every field number in that
 // file is under 16, which makes each tag a single byte: number<<3 | wire type.
 const (

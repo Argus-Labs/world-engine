@@ -20,8 +20,8 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/world/replica"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // Defaults for the zero Options.
@@ -373,12 +373,12 @@ func (s *Server) reserve() error {
 func (s *Server) hello(space uint32) ([]byte, error) {
 	hash := s.opts.Catalog.SchemaHash()
 
-	data, err := proto.Marshal(&cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Hello{
-		Hello: &cardinalv2.ServerHello{
+	data, err := proto.Marshal(&worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{
+		Hello: &worldv2.ServerHello{
 			ProtocolEpoch:  s.opts.Catalog.Epoch(),
 			SchemaHash:     hash[:],
 			StreamEpoch:    s.opts.StreamEpoch,
-			Status:         cardinalv2.HelloStatus_HELLO_STATUS_OK,
+			Status:         worldv2.HelloStatus_HELLO_STATUS_OK,
 			TickRate:       uint32(s.opts.TickRate), //nolint:gosec // a tick rate is small and positive
 			ReconnectToken: s.token(space),
 		},
@@ -455,17 +455,17 @@ func (s *Server) Handler() (string, http.Handler) {
 	}
 
 	mux := http.NewServeMux()
-	mux.Handle(cardinalv2connect.SessionServiceOpenProcedure, connect.NewBidiStreamHandler(
-		cardinalv2connect.SessionServiceOpenProcedure, s.open, opts...,
+	mux.Handle(worldv2connect.SessionServiceOpenProcedure, connect.NewBidiStreamHandler(
+		worldv2connect.SessionServiceOpenProcedure, s.open, opts...,
 	))
-	mux.Handle(cardinalv2connect.SessionServiceSubscribeProcedure, connect.NewServerStreamHandler(
-		cardinalv2connect.SessionServiceSubscribeProcedure, s.subscribe, opts...,
+	mux.Handle(worldv2connect.SessionServiceSubscribeProcedure, connect.NewServerStreamHandler(
+		worldv2connect.SessionServiceSubscribeProcedure, s.subscribe, opts...,
 	))
-	mux.Handle(cardinalv2connect.SessionServiceSendProcedure, connect.NewUnaryHandler(
-		cardinalv2connect.SessionServiceSendProcedure, s.send, opts...,
+	mux.Handle(worldv2connect.SessionServiceSendProcedure, connect.NewUnaryHandler(
+		worldv2connect.SessionServiceSendProcedure, s.send, opts...,
 	))
 
-	return "/" + cardinalv2connect.SessionServiceName + "/",
+	return "/" + worldv2connect.SessionServiceName + "/",
 		s.identified(withStreamWriteDeadline(countReceived(mux)))
 }
 
@@ -477,7 +477,7 @@ func (s *Server) Handler() (string, http.Handler) {
 // wins: opening one while the identity already has a session replaces it, and the old one ends
 // with CodeAborted ("superseded"). A session whose client falls behind ends with CodeUnavailable
 // ("lagged").
-func (s *Server) open(ctx context.Context, stream *connect.BidiStream[cardinalv2.ClientMessage, Message]) error {
+func (s *Server) open(ctx context.Context, stream *connect.BidiStream[worldv2.ClientMessage, Message]) error {
 	defer s.leave(ctx)
 
 	first, err := stream.Receive()
@@ -537,7 +537,7 @@ func (s *Server) open(ctx context.Context, stream *connect.BidiStream[cardinalv2
 // is not counted against the session, never reaches the tick loop, and is not answered. Its
 // bytes count, whatever they are: from the session's end on the request is read no further than
 // Server.dropBytes (see open).
-func (s *Server) read(sess *session, stream *connect.BidiStream[cardinalv2.ClientMessage, Message]) {
+func (s *Server) read(sess *session, stream *connect.BidiStream[worldv2.ClientMessage, Message]) {
 	for {
 		msg, err := stream.Receive()
 		if err != nil {
@@ -572,7 +572,7 @@ func (s *Server) read(sess *session, stream *connect.BidiStream[cardinalv2.Clien
 // subscribe serves SessionService.Subscribe: the same session for a client that cannot send on a
 // stream it reads. Its commands arrive through Send.
 func (s *Server) subscribe(
-	ctx context.Context, req *connect.Request[cardinalv2.SubscribeRequest], stream *connect.ServerStream[Message],
+	ctx context.Context, req *connect.Request[worldv2.SubscribeRequest], stream *connect.ServerStream[Message],
 ) error {
 	defer s.leave(ctx)
 
@@ -590,8 +590,8 @@ func (s *Server) leave(ctx context.Context) {
 
 // send serves SessionService.Send: commands for the caller's open session.
 func (s *Server) send(
-	ctx context.Context, req *connect.Request[cardinalv2.SendRequest],
-) (*connect.Response[cardinalv2.SendResponse], error) {
+	ctx context.Context, req *connect.Request[worldv2.SendRequest],
+) (*connect.Response[worldv2.SendResponse], error) {
 	id, ok := IdentityFromContext(ctx)
 	if !ok {
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("no identity"))
@@ -626,14 +626,14 @@ func (s *Server) send(
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("the caller has no open session"))
 	}
 
-	return connect.NewResponse(&cardinalv2.SendResponse{}), nil
+	return connect.NewResponse(&worldv2.SendResponse{}), nil
 }
 
 // serve runs one session from its hello to its end, on the handler's goroutine. started is
 // called when the session is registered, and returns the channel that is closed when the client's
 // half of the stream has ended: nil for a stream whose request was over before the session began.
 func (s *Server) serve(
-	ctx context.Context, hello *cardinalv2.ClientHello, send func(*Message) error,
+	ctx context.Context, hello *worldv2.ClientHello, send func(*Message) error,
 	started func(*session) <-chan struct{},
 ) error {
 	id, ok := IdentityFromContext(ctx)
@@ -690,15 +690,15 @@ func (s *Server) serve(
 
 // refuse answers a client of another protocol epoch: an UPDATE_REQUIRED hello, and the end of the
 // stream.
-func (s *Server) refuse(send func(*Message) error, hello *cardinalv2.ClientHello) error {
+func (s *Server) refuse(send func(*Message) error, hello *worldv2.ClientHello) error {
 	hash := s.opts.Catalog.SchemaHash()
 
-	data, err := proto.Marshal(&cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Hello{
-		Hello: &cardinalv2.ServerHello{
+	data, err := proto.Marshal(&worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{
+		Hello: &worldv2.ServerHello{
 			ProtocolEpoch: s.opts.Catalog.Epoch(),
 			SchemaHash:    hash[:],
 			StreamEpoch:   s.opts.StreamEpoch,
-			Status:        cardinalv2.HelloStatus_HELLO_STATUS_UPDATE_REQUIRED,
+			Status:        worldv2.HelloStatus_HELLO_STATUS_UPDATE_REQUIRED,
 			Message: fmt.Sprintf(
 				"the shard speaks protocol epoch %d and the client %d: update the client",
 				s.opts.Catalog.Epoch(), hello.GetProtocolEpoch(),
@@ -721,7 +721,7 @@ func (s *Server) refuse(send func(*Message) error, hello *cardinalv2.ClientHello
 // loop. It decides which sequence space the session's commands are counted in and queues the
 // ServerHello that says so, as the session's first message: the tick loop learns of the session,
 // and can queue its baseline, only from the inbox entry made here.
-func (s *Server) register(sess *session, hello *cardinalv2.ClientHello) error {
+func (s *Server) register(sess *session, hello *worldv2.ClientHello) error {
 	s.mu.Lock()
 
 	for {
@@ -784,7 +784,7 @@ func (s *Server) register(sess *session, hello *cardinalv2.ClientHello) error {
 // No two client instances of an identity ever count in one space. A number is handed out once,
 // under this lock here and by ReserveSpaces across restarts, and it is told to the session it was
 // handed out for and from then on only to a client that names it: the instance that was told it.
-func (s *Server) spaceFor(id world.Identity, hello *cardinalv2.ClientHello) (uint32, bool) {
+func (s *Server) spaceFor(id world.Identity, hello *worldv2.ClientHello) (uint32, bool) {
 	if current, known := s.spaces[id]; known && s.tokenIs(hello.GetReconnectToken(), current) {
 		return current, true
 	}
@@ -832,7 +832,7 @@ func (s *Server) unregister(sess *session) {
 
 // arrive puts one command of a session in the inbox. It reports false when the session has ended,
 // which a session with too many commands waiting does here.
-func (s *Server) arrive(sess *session, cmd *cardinalv2.Command) bool {
+func (s *Server) arrive(sess *session, cmd *worldv2.Command) bool {
 	if sess.ctx.Err() != nil {
 		return false
 	}

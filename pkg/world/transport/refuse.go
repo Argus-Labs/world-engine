@@ -10,7 +10,7 @@ import (
 	"connectrpc.com/authn"
 	"connectrpc.com/connect"
 
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // -------------------------------------------------------------------------------------------------
@@ -111,7 +111,7 @@ func (s *Server) turnAway(refusals *connect.ErrorWriter, w http.ResponseWriter, 
 func awaitRequest(r *http.Request) {
 	limit := int64(refusedRequestBytes)
 
-	if r.URL.Path == cardinalv2connect.SessionServiceOpenProcedure {
+	if r.URL.Path == worldv2connect.SessionServiceOpenProcedure {
 		var prefix [envelopePrefix]byte
 
 		if _, err := io.ReadFull(r.Body, prefix[:]); err != nil {

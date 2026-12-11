@@ -11,7 +11,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/world/replica"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // The messages of the replies the transport makes itself. A client may show them.
@@ -280,7 +280,7 @@ type answer struct {
 	// to is the serial of the last session the transport queued the reply for: the one it made
 	// the answer for, or the one it sent the answer to again. Zero when it queued it for none.
 	to      uint64
-	code    cardinalv2.ReplyCode
+	code    worldv2.ReplyCode
 	message string
 }
 
@@ -559,7 +559,7 @@ func (t *tickSide) admit(a *arrival, now time.Time) {
 		stats.malformed.Add(1)
 
 		if live := t.live[st.identity]; live != nil {
-			t.send(live, a.seq, cardinalv2.ReplyCode_REPLY_CODE_MALFORMED, messageNoSeq)
+			t.send(live, a.seq, worldv2.ReplyCode_REPLY_CODE_MALFORMED, messageNoSeq)
 		}
 
 		return
@@ -588,7 +588,7 @@ func (t *tickSide) admit(a *arrival, now time.Time) {
 	st.high = max(st.high, a.seq)
 
 	code, message := t.stage(a, st)
-	if code == cardinalv2.ReplyCode_REPLY_CODE_UNSPECIFIED {
+	if code == worldv2.ReplyCode_REPLY_CODE_UNSPECIFIED {
 		stats.admitted.Add(1)
 
 		return
@@ -600,20 +600,20 @@ func (t *tickSide) admit(a *arrival, now time.Time) {
 
 // stage decodes a command and stages it. It returns the code and message of the reply when the
 // command is refused instead.
-func (t *tickSide) stage(a *arrival, st *sender) (cardinalv2.ReplyCode, string) {
+func (t *tickSide) stage(a *arrival, st *sender) (worldv2.ReplyCode, string) {
 	stats := &t.srv.stats
 
 	if t.refill > 0 && !st.spend(t.polls, t.refill, float64(t.srv.opts.CommandBurst)) {
 		stats.rateLimited.Add(1)
 
-		return cardinalv2.ReplyCode_REPLY_CODE_THROTTLED, messageRateLimited
+		return worldv2.ReplyCode_REPLY_CODE_THROTTLED, messageRateLimited
 	}
 
 	typ, ok := t.types[a.typeID]
 	if !ok {
 		stats.unknown.Add(1)
 
-		return cardinalv2.ReplyCode_REPLY_CODE_UNKNOWN, messageUnknown
+		return worldv2.ReplyCode_REPLY_CODE_UNKNOWN, messageUnknown
 	}
 
 	body := typ.take()
@@ -622,7 +622,7 @@ func (t *tickSide) stage(a *arrival, st *sender) (cardinalv2.ReplyCode, string) 
 
 		stats.malformed.Add(1)
 
-		return cardinalv2.ReplyCode_REPLY_CODE_MALFORMED, messageMalformed
+		return worldv2.ReplyCode_REPLY_CODE_MALFORMED, messageMalformed
 	}
 
 	t.staged = append(t.staged, stagedInput{
@@ -630,12 +630,12 @@ func (t *tickSide) stage(a *arrival, st *sender) (cardinalv2.ReplyCode, string) 
 		from:  st, space: st.space, sess: a.sess, body: body, typ: typ,
 	})
 
-	return cardinalv2.ReplyCode_REPLY_CODE_UNSPECIFIED, ""
+	return worldv2.ReplyCode_REPLY_CODE_UNSPECIFIED, ""
 }
 
 // reply answers a command the transport refused, to the identity's session, and remembers the
 // answer.
-func (t *tickSide) reply(st *sender, seq uint64, code cardinalv2.ReplyCode, message string) {
+func (t *tickSide) reply(st *sender, seq uint64, code worldv2.ReplyCode, message string) {
 	live := t.live[st.identity]
 
 	var to uint64
@@ -655,11 +655,11 @@ func (t *tickSide) reply(st *sender, seq uint64, code cardinalv2.ReplyCode, mess
 // window belongs to a newer one: a client that sends the command again is told the same again.
 func (t *tickSide) expire(st *sender, a *arrival) {
 	if live := t.live[st.identity]; live != nil && live == a.sess {
-		t.send(live, a.seq, cardinalv2.ReplyCode_REPLY_CODE_EXPIRED, messageExpired)
+		t.send(live, a.seq, worldv2.ReplyCode_REPLY_CODE_EXPIRED, messageExpired)
 	}
 }
 
-func (t *tickSide) send(sess *session, seq uint64, code cardinalv2.ReplyCode, message string) {
+func (t *tickSide) send(sess *session, seq uint64, code worldv2.ReplyCode, message string) {
 	if !sess.attached {
 		return
 	}
@@ -962,22 +962,22 @@ func (t *tickSide) holdBatches(tick world.TickNum) {
 }
 
 // replyCode maps a core reply code to the wire's.
-func replyCode(code world.ReplyCode) cardinalv2.ReplyCode {
+func replyCode(code world.ReplyCode) worldv2.ReplyCode {
 	switch code {
 	case world.CodeOK:
-		return cardinalv2.ReplyCode_REPLY_CODE_OK
+		return worldv2.ReplyCode_REPLY_CODE_OK
 	case world.CodeRejected:
-		return cardinalv2.ReplyCode_REPLY_CODE_REJECTED
+		return worldv2.ReplyCode_REPLY_CODE_REJECTED
 	case world.CodeInternal:
-		return cardinalv2.ReplyCode_REPLY_CODE_INTERNAL
+		return worldv2.ReplyCode_REPLY_CODE_INTERNAL
 	case world.CodeUnhandled:
-		return cardinalv2.ReplyCode_REPLY_CODE_UNHANDLED
+		return worldv2.ReplyCode_REPLY_CODE_UNHANDLED
 	case world.CodeForbidden:
-		return cardinalv2.ReplyCode_REPLY_CODE_FORBIDDEN
+		return worldv2.ReplyCode_REPLY_CODE_FORBIDDEN
 	case world.CodeUnknown:
-		return cardinalv2.ReplyCode_REPLY_CODE_UNKNOWN
+		return worldv2.ReplyCode_REPLY_CODE_UNKNOWN
 	default:
-		return cardinalv2.ReplyCode_REPLY_CODE_INTERNAL
+		return worldv2.ReplyCode_REPLY_CODE_INTERNAL
 	}
 }
 

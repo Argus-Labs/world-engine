@@ -8,7 +8,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/argus-labs/world-engine/pkg/world"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // BenchmarkBuild times Builder.Build, and nothing else, on the workload load describes: the timer
@@ -94,7 +94,7 @@ func benchBuild(b *testing.B, mobs, players int, matched bool) {
 
 	var (
 		stats loadStats
-		frame cardinalv2.ServerMessage
+		frame worldv2.ServerMessage
 		took  = make([]time.Duration, 0, b.N)
 	)
 
@@ -138,7 +138,7 @@ type loadStats struct {
 }
 
 func (s *loadStats) add(
-	b *testing.B, result *world.TickResult, took time.Duration, frame []byte, msg *cardinalv2.ServerMessage,
+	b *testing.B, result *world.TickResult, took time.Duration, frame []byte, msg *worldv2.ServerMessage,
 ) {
 	b.Helper()
 

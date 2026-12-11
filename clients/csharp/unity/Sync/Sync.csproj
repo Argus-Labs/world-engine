@@ -9,16 +9,16 @@
 
         dotnet build clients/csharp/unity/Sync        (moon run client-csharp:unity-sync)
 
-    The package versions are those of src/WorldEngine.Cardinal.Grpc and of the tests.
+    The package versions are those of src/WorldEngine.World.Grpc and of the tests.
   -->
   <PropertyGroup>
     <TargetFramework>netstandard2.1</TargetFramework>
-    <AssemblyName>WorldEngine.Cardinal.UnitySync</AssemblyName>
+    <AssemblyName>WorldEngine.World.UnitySync</AssemblyName>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
     <!-- CS2008: there are no sources to compile, on purpose. -->
     <NoWarn>$(NoWarn);CS2008</NoWarn>
-    <UnityAssets>$(MSBuildThisFileDirectory)../Assets/Cardinal/</UnityAssets>
+    <UnityAssets>$(MSBuildThisFileDirectory)../Assets/World/</UnityAssets>
     <ClientRoot>$(MSBuildThisFileDirectory)../../</ClientRoot>
   </PropertyGroup>
 
@@ -31,10 +31,10 @@
 
   <Target Name="SyncUnitySample" AfterTargets="Build">
     <ItemGroup>
-      <RuntimeSource Include="$(ClientRoot)src/WorldEngine.Cardinal/*.cs" />
-      <GrpcSource Include="$(ClientRoot)src/WorldEngine.Cardinal.Grpc/*.cs" />
-      <ShatterMarkSource Include="$(ClientRoot)samples/WorldEngine.Cardinal.Samples/ShatterMark/*.cs" />
-      <RampageSource Include="$(ClientRoot)samples/WorldEngine.Cardinal.Samples/Rampage/*.cs" />
+      <RuntimeSource Include="$(ClientRoot)src/WorldEngine.World/*.cs" />
+      <GrpcSource Include="$(ClientRoot)src/WorldEngine.World.Grpc/*.cs" />
+      <ShatterMarkSource Include="$(ClientRoot)samples/WorldEngine.World.Samples/ShatterMark/*.cs" />
+      <RampageSource Include="$(ClientRoot)samples/WorldEngine.World.Samples/Rampage/*.cs" />
 
       <!--
         The libraries of the packages and of what they depend on, but for the System.* ones that

@@ -9,9 +9,9 @@ using Grpc.Net.Client;
 using Grpc.Net.Client.Web;
 using Shard.Combat;
 using UnityEngine;
-using WorldEngine.Cardinal.Grpc;
+using WorldEngine.World.Grpc;
 
-namespace WorldEngine.Cardinal.UnitySample
+namespace WorldEngine.World.UnitySample
 {
     /// <summary>
     /// A game's client in its smallest form: the generated ShatterMark client on a session, the

@@ -11,7 +11,7 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/world/replica"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // sees returns how often the client's mirror says the commands with the values ran.
@@ -418,8 +418,8 @@ func TestRefusalOfADurableCommandDoesNotWait(t *testing.T) {
 	ran := h.tick()
 	c.awaitTick(ran)
 
-	requireReply(t, c, 1, cardinalv2.ReplyCode_REPLY_CODE_MALFORMED)
-	requireReply(t, c, 3, cardinalv2.ReplyCode_REPLY_CODE_THROTTLED)
+	requireReply(t, c, 1, worldv2.ReplyCode_REPLY_CODE_MALFORMED)
+	requireReply(t, c, 3, worldv2.ReplyCode_REPLY_CODE_THROTTLED)
 	assert.Zero(t, c.repliesTo(1)[0].Tick, "a refusal comes in a frame")
 	assert.Zero(t, c.repliesTo(3)[0].Tick)
 

@@ -14,7 +14,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
 	"github.com/argus-labs/world-engine/cli/internal/shardv2"
@@ -24,7 +24,7 @@ import (
 func nicknames(t *testing.T, client *shardv2.Client) []string {
 	t.Helper()
 
-	res, err := client.Debug.GetState(t.Context(), connect.NewRequest(&cardinalv2.GetStateRequest{
+	res, err := client.Debug.GetState(t.Context(), connect.NewRequest(&worldv2.GetStateRequest{
 		Types: []string{"game.PlayerTag"}, OmitEntities: true,
 	}))
 	require.NoError(t, err)
@@ -196,7 +196,7 @@ func TestSendCommandToAPausedShard(t *testing.T) {
 	desc, err := client.Describe(t.Context())
 	require.NoError(t, err)
 
-	paused, err := client.Debug.Pause(t.Context(), connect.NewRequest(&cardinalv2.PauseRequest{}))
+	paused, err := client.Debug.Pause(t.Context(), connect.NewRequest(&worldv2.PauseRequest{}))
 	require.NoError(t, err)
 
 	_, reply, err := client.SendCommand(t.Context(), desc, "tester", "CreatePlayer",
@@ -208,7 +208,7 @@ func TestSendCommandToAPausedShard(t *testing.T) {
 	assert.Equal(t, paused.Msg.GetTickHeight(), reply.Tick)
 	assert.NotContains(t, nicknames(t, client), "grace", "no tick has run")
 
-	_, err = client.Debug.Step(t.Context(), connect.NewRequest(&cardinalv2.StepRequest{}))
+	_, err = client.Debug.Step(t.Context(), connect.NewRequest(&worldv2.StepRequest{}))
 	require.NoError(t, err)
 	assert.Contains(t, nicknames(t, client), "grace")
 }
@@ -225,7 +225,7 @@ func TestQueuedCommandsOfAnIdentityAllRun(t *testing.T) {
 	desc, err := client.Describe(t.Context())
 	require.NoError(t, err)
 
-	_, err = client.Debug.Pause(t.Context(), connect.NewRequest(&cardinalv2.PauseRequest{}))
+	_, err = client.Debug.Pause(t.Context(), connect.NewRequest(&worldv2.PauseRequest{}))
 	require.NoError(t, err)
 
 	sent := []struct {
@@ -246,7 +246,7 @@ func TestQueuedCommandsOfAnIdentityAllRun(t *testing.T) {
 
 	assert.NotContains(t, nicknames(t, client), "ada", "no tick has run")
 
-	_, err = client.Debug.Step(t.Context(), connect.NewRequest(&cardinalv2.StepRequest{}))
+	_, err = client.Debug.Step(t.Context(), connect.NewRequest(&worldv2.StepRequest{}))
 	require.NoError(t, err)
 
 	ran := nicknames(t, client)

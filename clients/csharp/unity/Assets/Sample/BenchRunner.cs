@@ -1,9 +1,9 @@
 using System;
 using Unity.Profiling;
 using UnityEngine.Scripting;
-using WorldEngine.Cardinal.Bench;
+using WorldEngine.World.Bench;
 
-namespace WorldEngine.Cardinal.UnitySample
+namespace WorldEngine.World.UnitySample
 {
     /// <summary>
     /// Runs <see cref="FrameBench"/> in the player and reports what each case allocates.
