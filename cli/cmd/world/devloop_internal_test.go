@@ -1,3 +1,5 @@
+//go:build !windows
+
 package main
 
 import (
@@ -12,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -69,12 +70,8 @@ const (
 //
 // It needs no network and no service: the project's go.mod replaces World Engine with this
 // repository, the Go modules come from the module cache that built this test, and the shard
-// listens on 127.0.0.1:0.
+// listens on 127.0.0.1:0. Not on Windows: it stops the shard with a signal to its process group.
 func TestDevLoopOnAScaffoldedNextBasicProject(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the test stops the shard with SIGTERM")
-	}
-
 	p := scaffoldNextBasic(t)
 
 	// --- world gen --check: the scaffolded lock and codecs are current, and a changed type is drift.
@@ -119,13 +116,15 @@ func TestDevLoopOnAScaffoldedNextBasicProject(t *testing.T) {
 	journal := filepath.Join(t.TempDir(), "journal")
 	commandTick, lastTick := p.runShard(t, journal)
 
-	// --- world replay: the journal reproduces.
+	// --- world replay: the journal reproduces, and the binary that wrote it verifies every tick.
 	var clean replay.Result
 
 	out, status = p.world(t, "replay", "--journal", journal, "--json")
 	require.Equal(t, 0, status, "world replay of the journal as written:\n%s", out)
 	decodeOnly(t, out, &clean)
-	require.False(t, clean.Diverged, "the replay diverged: %+v", clean.Divergence)
+	require.Equal(t, replay.OutcomeOK, clean.Outcome, "the replay: %+v", clean)
+	assert.Equal(t, clean.Ticks, clean.Verified, "a tick of the shard's own binary was not verified")
+	assert.Nil(t, clean.OpenTail, "a clean stop leaves no open tail")
 	assert.Equal(t, uint64(1), clean.From, "the replay did not start at the first tick")
 	assert.GreaterOrEqual(t, clean.To, lastTick, "the replay stopped before the last tick the shard was seen at")
 	assert.Equal(t, clean.To-clean.From+1, clean.Ticks)
@@ -147,7 +146,7 @@ func TestDevLoopOnAScaffoldedNextBasicProject(t *testing.T) {
 	out, status = p.world(t, "replay", "--journal", journal, "--json")
 	require.Equal(t, 1, status, "world replay of the journal with a changed input:\n%s", out)
 	decodeOnly(t, out, &broken)
-	require.True(t, broken.Diverged)
+	require.Equal(t, replay.OutcomeDiverged, broken.Outcome)
 	require.NotNil(t, broken.Divergence)
 	assert.Equal(t, commandTick, broken.Divergence.Tick)
 	assert.NotEqual(t, broken.Divergence.Want, broken.Divergence.Got)
@@ -340,27 +339,27 @@ func (p *devProject) world(t *testing.T, args ...string) (string, int) {
 // The shard
 // -------------------------------------------------------------------------------------------------
 
-// runShard builds the project's shard, runs the binary with a file journal in dir, and stops it
-// after a few hundred ticks. While it runs, `world debug` pauses, steps and resumes it, and a
-// session sends one attack. It returns the tick the attack ran in and the last tick the shard
-// was seen at.
+// runShard runs the project's shard as a developer does, with `go run ./shards/game`, with a file
+// journal in dir, and stops it after a few hundred ticks with SIGINT, as Ctrl-C does. While it
+// runs, `world debug` pauses, steps and resumes it, and a session sends one attack. It returns the
+// tick the attack ran in and the last tick the shard was seen at.
+//
+// `go run` builds the binary `world replay` builds, and the journal records which binary wrote
+// it: a replay checks only the ticks of its own build (`go build` links another binary).
 func (p *devProject) runShard(t *testing.T, dir string) (uint64, uint64) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)
 	defer cancel()
 
-	shardBin := filepath.Join(t.TempDir(), "game-shard")
-
-	build := exec.CommandContext(ctx, "go", "build", "-o", shardBin, "./shards/game") // #nosec G204 -- fixed arguments
-	build.Dir, build.Env = p.dir, p.env
-
-	built, err := build.CombinedOutput()
-	require.NoError(t, err, "go build ./shards/game in the project:\n%s", built)
-
 	output := &shardOutput{serving: make(chan servedAt, 1)}
 
-	shard := exec.Command(shardBin) // #nosec G204 -- the binary built above
+	// The go command and the binary it runs are a process group of their own, which a signal to
+	// the group reaches whole: the go command leaves SIGINT to the binary, and exits once the
+	// binary has stopped.
+	shard := exec.Command("go", "run", "./shards/game") // #nosec G204 -- fixed arguments
+	shard.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	shard.WaitDelay = 10 * time.Second
 	shard.Dir = p.dir
 	// The debug service is on the management listener, on a port of its own: the default,
 	// 127.0.0.1:5001, is one per machine.
@@ -378,7 +377,8 @@ func (p *devProject) runShard(t *testing.T, dir string) (uint64, uint64) {
 
 	t.Cleanup(func() {
 		if !stopped {
-			_ = shard.Process.Kill()
+			// The group: the binary would outlive the go command, and keep the journal locked.
+			_ = syscall.Kill(-shard.Process.Pid, syscall.SIGKILL)
 
 			<-exited
 		}
@@ -436,19 +436,24 @@ func (p *devProject) runShard(t *testing.T, dir string) (uint64, uint64) {
 
 	last := waitForTick(ctx, t, client, reply.Tick+200)
 
-	// A clean stop: the shard syncs its journal, takes a last snapshot and frees the directory.
-	require.NoError(t, shard.Process.Signal(syscall.SIGTERM))
+	// A clean stop: the shard syncs its journal, takes a last snapshot and frees the directory. The
+	// go command waits for it, and exits with status 1 after an interrupt whatever the binary's
+	// own: that is the "exit status" line the go command prints for a binary that failed, which a
+	// clean stop leaves out.
+	require.NoError(t, syscall.Kill(-shard.Process.Pid, syscall.SIGINT))
 
 	select {
 	case err := <-exited:
 		stopped = true
 
-		require.NoError(t, err, "the shard did not stop cleanly:\n%s", output.String())
+		var exit *exec.ExitError
+		require.True(t, err == nil || errors.As(err, &exit), "the go command did not run: %v", err)
 	case <-ctx.Done():
 		require.FailNowf(t, "the shard did not stop", "%s", output.String())
 	}
 
 	assert.Contains(t, output.String(), "the shard stopped cleanly")
+	assert.NotContains(t, output.String(), "exit status", "the shard's binary failed")
 
 	return reply.Tick, last
 }

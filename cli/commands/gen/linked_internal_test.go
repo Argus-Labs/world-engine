@@ -24,6 +24,7 @@ import (
 
 	"github.com/argus-labs/world-engine/cli/commands/gen/testdata/linked"
 	"github.com/argus-labs/world-engine/cli/commands/replay"
+	"github.com/argus-labs/world-engine/cli/internal/shardbin"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
 	"github.com/argus-labs/world-engine/cli/internal/shardv2"
 )
@@ -317,10 +318,15 @@ func TestLinkedShardOnTheGeneratedLock(t *testing.T) {
 	const messages = 25
 
 	dir := t.TempDir()
+	// The shard logs its ticks as the game's binary, which replays them at the end, so that the
+	// replay checks every tick against the outcome this process logged: logged as this test
+	// binary, another build, they would replay unverified.
+	version := shardtest.SimVersion(t, shardbin.Target{Dir: linkedPkg, Package: linkedMain})
+
 	opts := func(dir string, link *neighbour) shardtest.Options {
 		return shardtest.Options{
 			JournalDir: dir, Modules: linked.Modules(), Lock: linked.WireLock(), Codecs: linked.WireCodecs(),
-			SnapshotEvery: 40, KeepSnapshots: -1, Links: []host.Link{link},
+			SnapshotEvery: 40, KeepSnapshots: -1, Links: []host.Link{link}, SimVersion: version,
 		}
 	}
 
@@ -395,7 +401,8 @@ func TestLinkedShardOnTheGeneratedLock(t *testing.T) {
 
 	second.Stop()
 
-	// Replays: `world replay` on the game's own binary reproduces every tick of both runs.
+	// Replays: `world replay` on the game's own binary reproduces and verifies every tick of both
+	// runs.
 	var out bytes.Buffer
 
 	cmd := &replay.Cmd{Dir: linkedPkg, Shard: linkedMain, Journal: dir, JSON: true}
@@ -404,8 +411,9 @@ func TestLinkedShardOnTheGeneratedLock(t *testing.T) {
 	var result replay.Result
 	require.NoError(t, json.Unmarshal(out.Bytes(), &result))
 
-	assert.False(t, result.Diverged)
+	assert.Equal(t, replay.OutcomeOK, result.Outcome)
 	assert.Equal(t, uint64(1), result.From)
 	assert.GreaterOrEqual(t, result.To, last)
 	assert.Equal(t, result.To, result.Ticks, "every tick from the first reproduced")
+	assert.Equal(t, result.Ticks, result.Verified, "every tick was checked against the journal")
 }

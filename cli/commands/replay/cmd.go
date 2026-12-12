@@ -1,5 +1,6 @@
 // Package replay implements `world replay`: it replays a shard's journal on the shard's own
-// binary and reports whether every tick reproduced, and the first tick that did not.
+// binary, checks every tick against the outcome the journal records, and reports how each tick
+// was checked and the first tick that did not reproduce.
 package replay
 
 import (
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/rotisserie/eris"
 
@@ -25,14 +27,30 @@ import (
 // records. The report has been printed by then.
 var ErrDiverged = errors.New("world replay: the replay diverged from the journal")
 
+// ErrUnverified is returned by `world replay` when no tick diverged and some could not be
+// checked, unless --allow-unverified accepts that. The report has been printed by then.
+var ErrUnverified = errors.New("world replay: replayed, but some ticks were not verified")
+
+// Outcomes of a replay, as Result.Outcome states them.
+const (
+	// OutcomeOK: every tick replayed was verified.
+	OutcomeOK = "ok"
+	// OutcomeUnverified: no tick diverged, and some were reconstructed or unverified.
+	OutcomeUnverified = "unverified"
+	// OutcomeDiverged: a tick's outcome is not the one the journal records.
+	OutcomeDiverged = "diverged"
+)
+
 // progressEvery is how many replayed ticks pass between two progress lines.
 const progressEvery = 1000
 
 // Cmd is the `world replay` command.
 //
-// Exit status: 0 when every tick of the range reproduced; 1 when a tick diverged; 2 when the
+// Exit status: 0 when every tick of the range was verified; 1 when a tick diverged; 2 when the
 // replay could not be run (the shard does not build, the journal cannot be opened, it is in use
-// by a serving shard).
+// by a serving shard); 3 when no tick diverged and some were not verified: the journal ends before
+// their outcome, or another build of the shard wrote them. --allow-unverified makes that last
+// case 0.
 type Cmd struct {
 	Shard   string `arg:"" optional:"" help:"The shard to replay: its ID in world.toml, or the Go package of its main (./shards/game). Default: the project's only shard."`
 	Journal string `                   help:"The journal directory to replay. It must not be in use by a serving shard."                                                   required:"" type:"path" placeholder:"DIR"`
@@ -41,6 +59,9 @@ type Cmd struct {
 	Digests bool   `                   help:"Print the state digest after every tick"`
 	JSON    bool   `                   help:"Print the result as JSON instead of the progress and the report"                                                                                                         name:"json"`
 	Dir     string `                   help:"The project directory (default: the current one)"                                                                                         type:"path" placeholder:"DIR"              short:"C"`
+
+	// AllowUnverified accepts a replay that found nothing wrong and could not check every tick.
+	AllowUnverified bool `help:"Exit with 0, not 3, when no tick diverged and some could not be verified: ticks another build of the shard wrote, or a last tick whose outcome the journal does not hold" name:"allow-unverified"`
 
 	// run runs one mode of the shard binary. Tests replace it.
 	run shardbin.Runner
@@ -59,21 +80,45 @@ func (c *Cmd) Run(ctx context.Context) error {
 
 // Result is what a replay found, and what `world replay --json` prints.
 type Result struct {
+	// Outcome is OutcomeOK when every tick replayed was verified, OutcomeUnverified when none
+	// diverged and some were not verified or the range ended at an open tail that aborted, and
+	// OutcomeDiverged when one diverged.
+	Outcome string `json:"outcome"`
 	// Journal is the journal directory.
 	Journal string `json:"journal"`
-	// From and To are the first and the last tick of the range. Both are zero when the journal
-	// holds nothing to replay.
+	// From and To are the first and the last tick of the range. Both are zero when no tick of it
+	// reproduced: the journal holds nothing to replay, or the range holds only an open tail that
+	// aborted.
 	From uint64 `json:"from"`
 	To   uint64 `json:"to"`
-	// Ticks counts the ticks that reproduced.
-	Ticks uint64 `json:"ticks"`
+	// Ticks counts the ticks that reproduced. Verified, Reconstructed and Unverified, which add up
+	// to it, say how each was checked: verified, this build wrote it and reached the outcome the
+	// journal records; reconstructed, the journal ends before its outcome, because the shard that
+	// wrote it stopped in the tick (a crash or a kill) or is running it; unverified, another build
+	// of the shard wrote it, and its outcome is not this build's to check.
+	Ticks         uint64 `json:"ticks"`
+	Verified      uint64 `json:"verified"`
+	Reconstructed uint64 `json:"reconstructed"`
+	Unverified    uint64 `json:"unverified"`
 	// Digest is the state digest after the last tick that reproduced, as 16 hex digits. It is
 	// empty when no tick was replayed, and after a divergence.
 	Digest string `json:"digest,omitempty"`
-	// Diverged is set when a tick's outcome was not the logged one. Divergence then describes
-	// that tick, the first such.
-	Diverged   bool        `json:"diverged"`
+	// OpenTail is set when the range reaches the journal's last tick and the journal does not
+	// hold its outcome. When the tick committed in the replay it is To, counted reconstructed;
+	// when it aborted it is past To, counted in none of the counts, and its reason names the
+	// abort.
+	OpenTail *OpenTail `json:"open_tail,omitempty"`
+	// Divergence describes the first tick whose outcome was not the logged one, when the
+	// outcome is OutcomeDiverged.
 	Divergence *Divergence `json:"divergence,omitempty"`
+}
+
+// OpenTail is the last tick of a journal whose outcome the journal does not hold: the replay ran
+// it, and could not check it.
+type OpenTail struct {
+	Tick uint64 `json:"tick"`
+	// Reason says why the journal does not hold the outcome.
+	Reason string `json:"reason"`
 }
 
 // Divergence is the first tick of a replay whose outcome was not the one the journal records.
@@ -135,19 +180,28 @@ func (c *Cmd) replay(ctx context.Context, stdout io.Writer) error {
 		return pkgerrors.WithExitCode(couldNotRun(runErr, stderr.Bytes()), pkgerrors.ExitUsage)
 	}
 
-	if err := c.report(stdout, outcome.result); err != nil {
+	result := outcome.result
+
+	if err := c.report(stdout, result); err != nil {
 		return pkgerrors.WithExitCode(err, pkgerrors.ExitUsage)
 	}
 
-	if outcome.result.Diverged {
-		// The report is on standard output already: main prints nothing more.
+	// The answer is the result's, whatever --allow-unverified made the binary's exit status, and
+	// the report is on standard output already: main prints nothing more.
+	switch {
+	case result.Outcome == OutcomeDiverged:
 		return pkgerrors.WithExitCode(
-			pkgerrors.NewSilent(fmt.Errorf("%w at tick %d", ErrDiverged, outcome.result.Divergence.Tick)),
+			pkgerrors.NewSilent(fmt.Errorf("%w at tick %d", ErrDiverged, result.Divergence.Tick)),
 			pkgerrors.ExitFailed,
 		)
+	case result.Outcome == OutcomeUnverified && !c.AllowUnverified:
+		return pkgerrors.WithExitCode(
+			pkgerrors.NewSilent(fmt.Errorf("%w: %s", ErrUnverified, unverifiedSummary(result))),
+			pkgerrors.ExitUnverified,
+		)
+	default:
+		return nil
 	}
-
-	return nil
 }
 
 type parseOutcome struct {
@@ -179,6 +233,10 @@ func (c *Cmd) plan() (shardbin.Target, []string, error) {
 
 	if c.To != 0 {
 		args = append(args, "--to", strconv.FormatUint(c.To, 10))
+	}
+
+	if c.AllowUnverified {
+		args = append(args, "--allow-unverified")
 	}
 
 	return target, args, nil
@@ -218,21 +276,74 @@ func (c *Cmd) report(stdout io.Writer, result *Result) error {
 	}
 
 	switch {
-	case result.Diverged:
+	case result.Outcome == OutcomeDiverged:
 		d := result.Divergence
 
 		fmt.Fprintf(stdout, "✖ Replay diverged at tick %d: %s\n", d.Tick, d.Reason)
 		fmt.Fprintf(stdout, "  the journal records digest %s, the replay computed %s\n", d.Want, d.Got)
-		fmt.Fprintf(stdout, "  %d ticks reproduced before it (ticks %d to %d were asked for)\n",
-			result.Ticks, result.From, result.To)
-	case result.Ticks == 0 && result.To == 0:
+		fmt.Fprintf(stdout, "  %d ticks reproduced before it (ticks %d to %d were asked for)%s\n",
+			result.Ticks, result.From, result.To, notVerified(result))
+	case result.Outcome == OutcomeUnverified:
+		if result.Ticks == 0 {
+			fmt.Fprintf(stdout, "⚠ Replayed nothing that could be checked: %s\n", unverifiedSummary(result))
+		} else {
+			fmt.Fprintf(stdout, "⚠ Replayed, but %s (ticks %d to %d), final digest %s\n",
+				unverifiedSummary(result), result.From, result.To, result.Digest)
+		}
+
+		if result.Unverified > 0 {
+			fmt.Fprintf(stdout, "  %d written by another build of the shard: their outcomes are not this build's "+
+				"to check; replay the journal on the build that wrote it to verify them\n", result.Unverified)
+		}
+
+		if tail := result.OpenTail; tail != nil {
+			fmt.Fprintf(stdout, "  tick %d is the journal's open tail: %s\n", tail.Tick, tail.Reason)
+		}
+	case result.Ticks == 0:
 		fmt.Fprintf(stdout, "✔ Nothing to replay: the journal holds no tick after its newest snapshot\n")
 	default:
-		fmt.Fprintf(stdout, "✔ Replay reproduced %d ticks (%d to %d), final digest %s\n",
+		fmt.Fprintf(stdout, "✔ Replay verified all %d ticks (%d to %d), final digest %s\n",
 			result.Ticks, result.From, result.To, result.Digest)
 	}
 
 	return nil
+}
+
+// unverifiedSummary says what a replay did not verify, and why: the ticks it ran and could not
+// check, and an open tail that aborted, which it could not run to an outcome at all.
+func unverifiedSummary(result *Result) string {
+	var parts []string
+
+	if n := result.Reconstructed + result.Unverified; n > 0 || !tailAborted(result) {
+		parts = append(
+			parts,
+			fmt.Sprintf("%d of %d ticks were not verified: %d written by another build, %d reconstructed",
+				n, result.Ticks, result.Unverified, result.Reconstructed),
+		)
+	}
+
+	if tailAborted(result) {
+		parts = append(parts, fmt.Sprintf(
+			"the journal's last tick, %d, aborted and the journal does not say how it ended", result.OpenTail.Tick))
+	}
+
+	return strings.Join(parts, "; ")
+}
+
+// tailAborted reports whether the replay ended before the journal's open tail: the tail aborted,
+// and is counted in none of the counts.
+func tailAborted(result *Result) bool {
+	return result.OpenTail != nil && result.OpenTail.Tick > result.To
+}
+
+// notVerified notes, in a divergence's report, the ticks before it that were not verified.
+func notVerified(result *Result) string {
+	if result.Reconstructed+result.Unverified == 0 {
+		return ""
+	}
+
+	return fmt.Sprintf(", %d of them not verified: %d written by another build, %d reconstructed",
+		result.Reconstructed+result.Unverified, result.Unverified, result.Reconstructed)
 }
 
 // couldNotRun is the error for a binary that printed no answer: it did not build, or its replay

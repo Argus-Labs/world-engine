@@ -6,10 +6,14 @@
 package shardtest
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -26,6 +30,7 @@ import (
 	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
 
+	"github.com/argus-labs/world-engine/cli/internal/shardbin"
 	"github.com/argus-labs/world-engine/cli/internal/shardv2"
 )
 
@@ -62,6 +67,10 @@ type Options struct {
 	// ManagementToken is the bearer token the shard's management listener requires; empty
 	// requires none.
 	ManagementToken string
+	// SimVersion is the simulation version the shard logs its ticks under. Zero is the host's
+	// default, this test binary's own: a shard binary that replays the journal is another build,
+	// and does not check those ticks. See SimVersion.
+	SimVersion [32]byte
 }
 
 // Shard is a shard being served for a test.
@@ -119,6 +128,7 @@ func Boot(tb testing.TB, opts Options) (*host.Host, string) {
 		// A port of its own: the default is one per machine, and tests run many shards at once.
 		ManagementListen: "127.0.0.1:0",
 		ManagementToken:  opts.ManagementToken,
+		SimVersion:       opts.SimVersion,
 		Links:            opts.Links,
 		Log:              zerolog.New(zerolog.NewTestWriter(tb)).Level(zerolog.WarnLevel),
 	}, opts.Modules...)
@@ -148,6 +158,39 @@ func Start(tb testing.TB, opts Options) *Shard {
 	tb.Cleanup(func() { _ = s.stop() })
 
 	return s
+}
+
+// SimVersion returns the simulation version a shard binary derives for itself, as its version
+// mode prints it, built and run by the go command as `world replay` runs it. A shard of the same
+// game that logs under it (Options.SimVersion) writes a journal whose ticks the binary's replay
+// checks: it takes them for its own. The environment must be the replay's, which the version
+// covers through the module configuration.
+func SimVersion(tb testing.TB, target shardbin.Target) [32]byte {
+	tb.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
+	defer cancel()
+
+	var stdout, stderr bytes.Buffer
+
+	require.NoError(tb, shardbin.Run(ctx, target, &stdout, &stderr, "version"), stderr.String())
+
+	for line := range strings.SplitSeq(stdout.String(), "\n") {
+		digits, ok := strings.CutPrefix(line, "sim_version=")
+		if !ok {
+			continue
+		}
+
+		version, err := hex.DecodeString(digits)
+		require.NoError(tb, err, line)
+		require.Len(tb, version, sha256.Size, line)
+
+		return [sha256.Size]byte(version)
+	}
+
+	require.FailNow(tb, "the version mode printed no sim_version", "%s", stdout.String())
+
+	return [sha256.Size]byte{}
 }
 
 // Management returns how to reach the shard's management listener, with its token.

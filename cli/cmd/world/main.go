@@ -154,7 +154,8 @@ func main() {
 		reportFailure(realCtx, err, machine)
 
 		// 1 unless the command asked for another status: world vet and world replay tell "the
-		// answer is no" (1) from "could not run" (2).
+		// answer is no" (1) from "could not run" (2), and world replay also "nothing wrong, and
+		// not everything could be checked" (3).
 		exitCode = pkgerrors.ExitCode(err)
 	}
 	// print log stack

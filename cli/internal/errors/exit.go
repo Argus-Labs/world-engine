@@ -3,7 +3,8 @@ package errors
 import "errors"
 
 // Exit statuses a command can ask for beyond plain failure. A command whose answer scripts read
-// (world vet, world replay) tells "ran, and the answer is no" from "could not run".
+// (world vet, world replay) tells "ran, and the answer is no" from "could not run", and world
+// replay also "found nothing wrong, and could not check everything".
 const (
 	// ExitFailed is the status of a command that ran and whose answer is no. It is also what any
 	// other error exits with.
@@ -11,6 +12,9 @@ const (
 	// ExitUsage is the status of a command that could not do what it was asked: the arguments are
 	// wrong, the project does not build, a tool it needs is missing.
 	ExitUsage = 2
+	// ExitUnverified is the status of a command that ran, found nothing wrong, and could not check
+	// everything: world replay, when some ticks were not verified and none diverged.
+	ExitUnverified = 3
 )
 
 // ExitError is an error that says which status the process should exit with.
