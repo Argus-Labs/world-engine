@@ -1,6 +1,10 @@
 # cardinal.lock pins this shard's wire schema: the type ID of every registered type and the
 # number of every field. Neither is ever reused. `world gen` writes this file: commit it and
 # review its diffs, but do not edit it by hand.
+#
+# The revision lines at the end are its history, one for each run of `world gen` that changed it:
+# an ID chained over the revision before, the protocol epoch and the schema hash. Never merge two
+# locks: on a conflict here, take the lock of the branch you merge into and run `world gen` again.
 version 1
 epoch 1
 
@@ -172,3 +176,5 @@ struct pantry.Shelf {
 singleton pantry.Stock = 12 {
   Value uint32 = 1
 }
+
+revision 0c8e9a036e5d14e810cb381a3ebff30e018634d23ff399bae196ecb897a8b0d5 epoch 1 schema 0d62e1327453c5a8ba22b9519ba3c79a0ce5873fc63e14a53b93e4bcc55a7969
