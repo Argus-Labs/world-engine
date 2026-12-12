@@ -42,14 +42,14 @@ type Cmd struct {
 	Reload   *ReloadCmd       `cmd:"" group:"Cardinal Commands:" help:"Rebuild and roll Cardinal shards in the running world"`
 	Logs     *LogsCmd         `cmd:"" group:"Cardinal Commands:" help:"View and tail logs for shards + platform components"`
 	Gen      *gen.Cmd         `cmd:"" group:"Cardinal Commands:" help:"Generate cardinal.lock, Go codecs and a .proto file from a shard's Go types"`
-	Vet      *vet.Cmd         `cmd:"" group:"Cardinal Commands:" help:"Check a game's simulation packages against the determinism rules"`
+	Vet      *vet.Cmd         `cmd:"" group:"Cardinal Commands:" help:"Run the named determinism checks over a game's simulation packages (a clean run is not proof of replay)"`
 	Replay   *replay.Cmd      `cmd:"" group:"Cardinal Commands:" help:"Replay a shard's journal and report the first tick that does not reproduce"`
 	Schedule *schedule.Cmd    `cmd:"" group:"Cardinal Commands:" help:"Show a shard's stages, its systems in order, and what each reads and writes"`
-	Debug    *debugger.Cmd    `cmd:"" group:"Debugger Commands:" help:"Debug commands for Cardinal shards"                                                  aliases:"db"`
-	Build    *BuildCmd        `cmd:""                            help:"Build Cardinal shard images without starting containers (CI use)"                                 hidden:""`
-	MCP      *mcp.Cmd         `cmd:""                            help:"MCP server for AI tools (internal)"                                                               hidden:""`
-	Version  kong.VersionFlag `                                  help:"Show the version of the CLI"                                                                                name:"version"`
-	Verbose  bool             `                                  help:"Enable World CLI Debug logs"                                                                                               short:"v"`
+	Debug    *debugger.Cmd    `cmd:"" group:"Debugger Commands:" help:"Debug commands for Cardinal shards"                                                                      aliases:"db"`
+	Build    *BuildCmd        `cmd:""                            help:"Build Cardinal shard images without starting containers (CI use)"                                                     hidden:""`
+	MCP      *mcp.Cmd         `cmd:""                            help:"MCP server for AI tools (internal)"                                                                                   hidden:""`
+	Version  kong.VersionFlag `                                  help:"Show the version of the CLI"                                                                                                    name:"version"`
+	Verbose  bool             `                                  help:"Enable World CLI Debug logs"                                                                                                                   short:"v"`
 }
 
 // GetEnv resolves runtime environment.

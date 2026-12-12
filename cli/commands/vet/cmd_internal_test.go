@@ -85,6 +85,8 @@ func TestVetReportsEverySeededViolation(t *testing.T) {
 
 	assert.False(t, report.Enforce)
 	assert.Equal(t, []string{"arm64", "amd64/v3"}, report.Targets)
+	assert.Equal(t, rules(), report.Checks, "the JSON names every check that ran")
+	assert.Equal(t, []string{"linux/arm64", "linux/amd64/v3"}, report.Builds, "and every build the source rules read")
 	require.Len(t, report.Packages, 1)
 	assert.True(t, strings.HasSuffix(report.Packages[0], "/cli/commands/vet/testdata/seeded"), report.Packages[0])
 
@@ -179,6 +181,10 @@ func TestVetExitCodes(t *testing.T) {
 		assert.True(t, report.Enforce)
 		assert.Equal(t, 6, report.Total)
 		assert.Empty(t, report.Targets, "the scan was skipped")
+		assert.NotContains(t, report.Checks, cardinalvet.RuleFMA, "fma is the scan's check")
+		assert.Equal(t, rules()[1:], report.Checks)
+		assert.Equal(t, []string{"linux/arm64", "linux/amd64/v3"}, report.Builds,
+			"the source rules read every target's build without the scan")
 	})
 
 	t.Run("a package that does not compile", func(t *testing.T) {

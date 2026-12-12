@@ -98,6 +98,12 @@ type Report struct {
 	Enforce bool `json:"enforce"`
 	// Packages are the import paths that were checked.
 	Packages []string `json:"packages"`
+	// Checks are the names of the checks that ran, in report order: every rule, less fma when the
+	// scan was skipped. A rule that is not here was not checked.
+	Checks []string `json:"checks"`
+	// Builds are the build selections the source analyzers checked, as GOOS/GOARCH with the
+	// GOAMD64 level when there is one. A file no build includes was not checked.
+	Builds []string `json:"builds"`
 	// Targets are the targets the assembly scan compiled for. Empty when the scan was skipped.
 	Targets []string `json:"targets"`
 	// Counts holds the number of findings of every rule, zero included.
@@ -154,6 +160,8 @@ func newReport(result *cardinalvet.Result) Report {
 		Dir:      result.Dir,
 		Enforce:  result.Enforce,
 		Packages: append([]string{}, result.Packages...),
+		Checks:   append([]string{}, result.Checks...),
+		Builds:   append([]string{}, result.Builds...),
 		Targets:  append([]string{}, result.Targets...),
 		Counts:   make(map[string]int, len(rules())),
 		Total:    len(result.Findings),
