@@ -18,6 +18,10 @@ order the *effects* of those messages run is section 1.1. "Applied" means one of
   allowed, a tick that panicked) and was dead-lettered; it is then never offered to a system
   again.
 
+One message is outside the claim by an operator's decision: one the broker refuses for good, which
+an operator drops with `Link.Drop` (section 8.1). It is dead-lettered at the sender and never
+reaches the receiver.
+
 The claim holds under five assumptions. Each is checked against the code or the broker in
 section 7, and each names what breaks without it.
 
@@ -145,7 +149,8 @@ only in `Durable(through)` with `through >= its tick`, or in `Recovered` when it
 broker ID outside the process. By J1 a durable tick is never run again with another outcome, and
 by A4 the history number is not reused. A tick that was lost was never published.
 
-**S3. In a destination's stream, a sender's messages first appear in ID order, with no gap.**
+**S3. In a destination's stream, a sender's messages first appear in ID order, with no gap** but
+the messages an operator dropped (section 8.1).
 Let `m1 < m2 < ...` be the messages one sender life posted to one destination. Claim: when the
 broker first accepts `mk`, it has already accepted every `mj` with `j < k`.
 *Proof.* A publisher sends `mk` only when it is the head of the destination's queue. The queue
@@ -154,7 +159,9 @@ tail with later IDs (`ChangeSet.Outbox` is in ID order, and `Durable` releases i
 each `mj` below `mk` either was ahead of `mk` in this queue, and left it only on its PubAck; or
 was not in the outboxes when this process started, which means an `OutboxAck` for it had
 committed, and the link admits an `OutboxAck` only after the PubAck (in this process or an
-earlier one, by induction). ∎
+earlier one, by induction), or after the PubAck of the dead letter of a message an operator
+dropped. ∎ A parked destination's queue does not move at all until `Retry` or `Drop`, so parking
+skips nothing.
 A repeat of a message (a republish after a crash, once the broker's duplicate window has passed)
 can sit anywhere after its first appearance.
 
@@ -369,7 +376,8 @@ two journals, and A4 makes them two senders; they would still fight over one inb
 
 **A3.** See W5. Also: the inbox stream must never drop a message for a limit, so it has no age
 limit and discards *new* messages when a size limit is set; the publisher then retries, and the
-message waits in the outbox, which is where back-pressure belongs.
+message waits in the outbox, which is where back-pressure belongs. A full stream is not a
+refusal for good: the link never parks a destination for it (section 8.1).
 
 **A4.** `history` is a random non-zero number the host draws when it starts a journal from
 nothing, keeps beside the journal and passes unchanged on every later start; the host refuses to
@@ -399,4 +407,60 @@ and schema hash; they are logged with every dead letter.
 - A dead letter for an inbound command that its system did not reach (`unhandled`) is lost if the
   receiver crashes after the tick is durable and before the broker has the dead letter (section
   6). A tick that panicked owes its dead letters in state and loses none.
-- The outbox is unbounded; the link reports its depth and the age of its oldest message.
+- The outbox is bounded per destination only when the shard sets `ShardOptions.Outbox` (section
+  8.1); the link reports its depth and the age of its oldest message either way.
+
+### 8.1 Bounds, and a message the broker will never take
+
+**Bounds at the post.** `ShardOptions.Outbox` (`cardinal.OutboxLimits`) bounds, for each
+destination, how many messages and how many bytes the outboxes may hold, and how large one
+message may be. `isc.Sizer(addr, lock)` measures a message as the link publishes it: the complete
+envelope and the header that carries its broker ID, which is what the broker compares with its
+`max_payload`. With `MessageBytes` at the broker's `max_payload` (`DefaultMaxPayload` unless the
+server says otherwise), a message the broker would refuse is refused by `Post.To` instead, in the
+tick that posts it, and the system sees `ErrMessageTooLarge`; a destination that holds its budget
+gives `ErrOutboxFull`. Nothing is posted and no ID is taken, so the outbox, and with it the
+snapshots, stop growing when a destination is away for long.
+*Tests: `TestSizerRefusesWhatTheBrokerWouldRefuse`, `TestOutboxLimitsReplayAfterACrash`, and the
+core's `TestOutboxLimits*`.*
+
+The answer is computed, not read from the broker: the limits are configuration, the size depends
+on the message, the address and the lock, and the broker ID's history number is counted at its
+widest, twenty digits, so a shard recovered or replayed under the same configuration refuses the
+same posts. A host must keep the limits fixed for a journal's life and feed them to the config
+hash it gives the journal (`journal.Options.ModuleConfig`): the journal does not compare them.
+
+A receiver whose answer (section 1.1) is refused by a limit chooses in its own code: return
+`Reject` and undo the operation with the answer, or keep the operation and keep the answer in its
+own state to post when the destination has room.
+
+**A message the broker refuses for good.** A limit that is not set, or set above what the
+broker takes, lets through a message the broker refuses whatever the link does: larger than the
+connection's `max_payload` (`nats.ErrMaxPayload`) or the stream's `max_msg_size` (error 10054).
+Retrying it for ever would freeze its destination, and skipping it would break S3. The link
+**parks** the destination instead:
+
+- the publisher stops; the message and everything behind it stay in the outbox, in order;
+- the link admits a `Parking` signal, and the module's system records the destination, the
+  message's ID and the broker's answer in the per-shard singleton `Outbound`: the record is
+  state, in every snapshot, and survives the process;
+- `Stats.Parked`, the gauge `cardinal.isc.outbox.parked` and an error log say so.
+
+A new process finds the record and tries the message once more; a broker that still refuses it
+parks the destination again. An operator resolves it with one of two calls on the link:
+
+- `Retry(to)`, after making the broker take the message (a larger `max_payload` or
+  `max_msg_size`, and the connection reconnected): the link publishes from the refused message
+  on, and the first message the broker takes clears the record;
+- `Drop(to)`, when the message is not to be delivered: the link publishes a dead letter to the
+  sender's own dead-letter stream with reason `rejected by the broker`, the broker's answer and
+  no body, acknowledges the message out of the outbox, clears the record and goes on. The drop is
+  durable when the tick with the acknowledgement is; a crash before it parks the destination
+  again.
+
+The host exposes both to its operators. *Tests: `TestARefusedMessageParksItsDestination`,
+`TestAParkedDestinationOutlivesTheProcess`.*
+
+A dead letter the broker refuses for good (the message with the dead letter's headers is more
+than it takes) goes again without its body, with the body's size in `Isc-Dead-Bytes`: the reader
+does not wait for ever on it. *Test: `TestADeadLetterTooLargeForTheBrokerGoesWithoutItsBody`.*

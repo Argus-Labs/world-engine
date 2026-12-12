@@ -75,6 +75,39 @@ type Arrived struct {
 // did not run, and records the dead letters it owes for them in [Inbox]. Only the host can send it.
 type Batch struct{}
 
+// Outbound is the record of the destinations a [Link] has stopped publishing to because the
+// broker refuses their oldest message for good: a message larger than the broker takes, for
+// one. It is state, per shard like [Inbox], so the refusal outlives the process that met it and
+// is in every snapshot. The messages stay in the outbox, in order: nothing behind the refused one
+// goes before it. An operator resolves it with [Link.Retry], once the broker takes the message,
+// or [Link.Drop].
+type Outbound struct {
+	// Parked holds, for each parked destination's address, the message the broker refused.
+	Parked cardinal.Map[string, Parked]
+}
+
+// Parked is a message the broker refused for good, and what it said.
+type Parked struct {
+	// Tick and Seq are the message's outbox ID.
+	Tick uint64
+	Seq  uint32
+	// Reason is the broker's answer.
+	Reason string
+}
+
+// Parking is the signal a [Link] admits when it parks a destination, and when a parked
+// destination flows again. Only the host can send it.
+type Parking struct {
+	// To is the destination's address.
+	To string
+	// Tick, Seq and Reason are those of [Parked]. They are zero when Resumed is set.
+	Tick   uint64
+	Seq    uint32
+	Reason string
+	// Resumed says that the destination's messages flow again, and the record goes.
+	Resumed bool
+}
+
 // Buried is the signal a [Link] admits once the broker has accepted the dead letter of a message
 // that [Inbox] says is owed: the module's system then forgets the debt. Only the host can send it.
 type Buried struct {
@@ -152,12 +185,15 @@ func parseOwedKey(s string) (markKey, cardinal.OutboxID, bool) {
 }
 
 // arrivals raises the marks of Inbox to the IDs the tick's Arrived signals name, records the
-// dead letters a tick that lost its commands owes, and forgets those the Buried signals name.
+// dead letters a tick that lost its commands owes, and forgets those the Buried signals name. It
+// also keeps Outbound.
 type arrivals struct {
-	Arrived cardinal.Recv[Arrived]
-	Buried  cardinal.Recv[Buried]
-	Batches cardinal.Cmds[Batch]
-	Inbox   cardinal.WriteSingleton[Inbox]
+	Arrived  cardinal.Recv[Arrived]
+	Buried   cardinal.Recv[Buried]
+	Batches  cardinal.Cmds[Batch]
+	Inbox    cardinal.WriteSingleton[Inbox]
+	Parkings cardinal.Recv[Parking]
+	Outbound cardinal.WriteSingleton[Outbound]
 }
 
 // Run implements the system. A mark is only ever raised, so the order the signals come in and a
@@ -170,21 +206,47 @@ func (s arrivals) Run(tick cardinal.Tick) {
 		s.Batches.Each(func(cardinal.Cmd[Batch]) error { return nil })
 	}
 
-	if s.Buried.Len() > 0 {
-		inbox := s.Inbox.Mut()
+	if s.Parkings.Len() > 0 {
+		s.park()
+	}
 
-		for buried := range s.Buried.All() {
-			key := markKey{sender: buried.Sender, history: buried.History}
-			inbox.Owed.Delete(owedKey(key, cardinal.OutboxID{Tick: cardinal.TickNum(buried.Tick), Seq: buried.Seq}))
+	if s.Buried.Len() > 0 {
+		s.forget()
+	}
+
+	if s.Arrived.Len() > 0 {
+		s.arrive(tick, lost)
+	}
+}
+
+// park keeps Outbound, in the order the link met the Parkings: a destination can be parked again
+// after it resumed.
+func (s arrivals) park() {
+	outbound := s.Outbound.Mut()
+
+	for parking := range s.Parkings.All() {
+		if parking.Resumed {
+			outbound.Parked.Delete(parking.To)
+		} else {
+			outbound.Parked.Set(parking.To, Parked{Tick: parking.Tick, Seq: parking.Seq, Reason: parking.Reason})
 		}
 	}
+}
 
-	if s.Arrived.Len() == 0 {
-		return
+// forget drops the debts the Buried signals name.
+func (s arrivals) forget() {
+	inbox := s.Inbox.Mut()
+
+	for buried := range s.Buried.All() {
+		key := markKey{sender: buried.Sender, history: buried.History}
+		inbox.Owed.Delete(owedKey(key, cardinal.OutboxID{Tick: cardinal.TickNum(buried.Tick), Seq: buried.Seq}))
 	}
+}
 
+// arrive raises the marks, and records a debt for every message whose command the tick lost.
+func (s arrivals) arrive(tick cardinal.Tick, lost bool) {
 	var (
-		inbox *Inbox
+		inbox = s.Inbox.Mut()
 		key   markKey
 		name  string
 		mark  Mark
@@ -201,10 +263,6 @@ func (s arrivals) Run(tick cardinal.Tick) {
 	}
 
 	for arrived := range s.Arrived.All() {
-		if inbox == nil {
-			inbox = s.Inbox.Mut()
-		}
-
 		if !have || arrived.Sender != key.sender || arrived.History != key.history {
 			flush()
 
@@ -243,8 +301,9 @@ func InStage(name cardinal.StageName) ModuleOption {
 
 // Module returns the module every shard that uses a [Link] adds to its manifest. It holds the
 // record of what the shard has taken from other shards and of the dead letters it owes
-// ([Inbox]), the inputs the link feeds it with ([Arrived], [Batch], [Buried]) and the system
-// that keeps it. [Link.Recovered] fails on a shard without it.
+// ([Inbox]), the record of the destinations the broker refuses ([Outbound]), the inputs the link
+// feeds them with ([Arrived], [Batch], [Buried], [Parking]) and the system that keeps them.
+// [Link.Recovered] fails on a shard without it.
 func Module(opts ...ModuleOption) cardinal.ModuleDef {
 	var cfg moduleConfig
 	for _, opt := range opts {
@@ -258,8 +317,10 @@ func Module(opts ...ModuleOption) cardinal.ModuleDef {
 
 	return cardinal.Module(ModuleName,
 		cardinal.Singleton[Inbox](cardinal.PerShard),
+		cardinal.Singleton[Outbound](cardinal.PerShard),
 		cardinal.Signal[Arrived](cardinal.External),
 		cardinal.Signal[Buried](cardinal.External),
+		cardinal.Signal[Parking](cardinal.External),
 		cardinal.Command[Batch](cardinal.From(cardinal.Host)),
 		system,
 	)

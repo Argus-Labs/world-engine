@@ -35,6 +35,8 @@ var (
 	ErrNotBound = errors.New("isc: the catalog was not bound to this shard")
 	// ErrState reports an Inbox the link cannot read: it was not written by this module.
 	ErrState = errors.New("isc: the shard's Inbox is not valid")
+	// ErrNotParked reports a Retry or a Drop for a destination the link has not parked.
+	ErrNotParked = errors.New("isc: the destination is not parked")
 )
 
 // Defaults for the zero Options.
@@ -168,13 +170,15 @@ type admitted struct {
 	// items are the deliveries the Admit dealt with, in order. One with inputs set has that many
 	// inputs after the acknowledgements: the command and its signal, or the signal alone.
 	items []*delivery
-	// batch is set when the Admit added a Batch, the last of its inputs, because it added a
+	// batch is set when the Admit added a Batch, after the deliveries' inputs, because it added a
 	// command.
 	batch bool
+	// parkings are the Parking signals, the last of the inputs.
+	parkings []Parking
 }
 
 func (a *admitted) empty() bool {
-	return len(a.acks) == 0 && len(a.items) == 0
+	return len(a.acks) == 0 && len(a.items) == 0 && len(a.parkings) == 0
 }
 
 // owedID names a message whose dead letter Inbox records as owed.
@@ -299,6 +303,7 @@ func New(opts Options) (*Link, error) {
 		drain:    make(chan struct{}),
 	}
 	l.acks.wake = make(chan struct{}, 1)
+	l.send.parked = make(map[cardinal.Address]*destination)
 
 	if err := l.register(); err != nil {
 		return nil, fmt.Errorf("isc: register metrics: %w", err)
@@ -353,6 +358,7 @@ func (l *Link) Recovered(shard *cardinal.Shard, history uint64, durable cardinal
 	slices.SortFunc(held, func(a, b cardinal.OutboxMessage) int { return a.ID.Compare(b.ID) })
 
 	l.post(held)
+	l.recallParked(shard)
 	l.release(durable)
 	l.gauge()
 
@@ -364,6 +370,40 @@ func (l *Link) Recovered(shard *cardinal.Shard, history uint64, durable cardinal
 		Msg("inter-shard link started")
 
 	return nil
+}
+
+// recallParked reads the destinations the shard's Outbound records as parked. Each is tried again,
+// once its messages are released: a broker that takes the message clears the record, and one
+// that still refuses it parks the destination again. A record with no message left behind it is
+// cleared at once.
+func (l *Link) recallParked(shard *cardinal.Shard) {
+	outbound, _ := cardinal.GetSingleton[Outbound](shard)
+	if outbound.Parked.Len() == 0 {
+		return
+	}
+
+	waiting := make(map[cardinal.Address]bool, len(l.waiting))
+	for _, m := range l.waiting {
+		waiting[m.to] = true
+	}
+
+	l.send.mu.Lock()
+	defer l.send.mu.Unlock()
+
+	for to, parked := range outbound.Parked.All() {
+		addr := cardinal.Address(to)
+
+		l.log.Warn().Str("to", to).Uint64("tick", parked.Tick).Uint32("seq", parked.Seq).Str("reason", parked.Reason).
+			Msg("the shard's state records this destination as parked; trying it again")
+
+		if !waiting[addr] {
+			l.send.notify(Parking{To: to, Resumed: true})
+
+			continue
+		}
+
+		l.route(addr).recorded = true
+	}
 }
 
 // bind finds the codec of every type the shard posts and of every type another shard may name.
@@ -610,11 +650,20 @@ func (l *Link) Admit(dst []cardinal.Input) []cardinal.Input {
 		dst = l.admitDeliveries(dst)
 	}
 
+	if l.send.noticed.Load() > 0 {
+		l.batch.parkings = l.send.takeParkings(l.batch.parkings[:0])
+
+		for i := range l.batch.parkings {
+			dst = append(dst, cardinal.Input{Sender: cardinal.HostIdentity, Body: &l.batch.parkings[i]})
+		}
+	}
+
 	return dst
 }
 
 func (l *Link) giveBack() {
 	l.send.giveBack(l.batch.acks)
+	l.send.giveBackParkings(l.batch.parkings)
 
 	for _, d := range l.batch.items {
 		d.inputs = 0
@@ -808,6 +857,12 @@ func (l *Link) settle(tick cardinal.TickNum, replies []cardinal.Reply) {
 		cur.next()
 	}
 
+	for range l.batch.parkings {
+		if r := cur.next(); r == nil || !r.OK() {
+			l.log.Error().Uint64("tick", uint64(tick)).Msg("the shard refused a Parking signal")
+		}
+	}
+
 	l.raiseMarks()
 
 	// The shard refused an Arrived signal, or the host passed other replies than the batch's.
@@ -826,7 +881,9 @@ func (l *Link) settle(tick cardinal.TickNum, replies []cardinal.Reply) {
 	}
 
 	clear(l.batch.items)
+	clear(l.batch.parkings)
 	l.batch.acks, l.batch.items, l.batch.batch = l.batch.acks[:0], l.batch.items[:0], false
+	l.batch.parkings = l.batch.parkings[:0]
 }
 
 // replyCursor walks the replies to the link's inputs in the order Admit appended them.

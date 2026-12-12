@@ -94,7 +94,15 @@
 //
 // # Back-pressure
 //
-// The core's outbox is unbounded. A destination that cannot be reached holds its messages in
-// the sender's outbox, and holds up no other destination. [Stats] and the link's metrics report
-// how many messages the outbox holds and how old the oldest is.
+// A destination that cannot be reached holds its messages in the sender's outbox, and holds up
+// no other destination. [Stats] and the link's metrics report how many messages the outbox holds
+// and how old the oldest is. The outbox is bounded per destination when the shard sets
+// cardinal.ShardOptions.Outbox: with [Sizer] measuring messages as the link publishes them and
+// MessageBytes at the broker's max_payload, Post.To refuses, in the tick that posts it, a message
+// the broker would refuse, and a post to a destination that holds its budget.
+//
+// A message the broker refuses for good all the same, larger than it takes, parks its
+// destination: nothing more goes there, the messages stay in the outbox in order, and the shard's
+// [Outbound] records why. An operator calls [Link.Retry] once the broker takes the message, or
+// [Link.Drop] to dead-letter it and go on.
 package isc

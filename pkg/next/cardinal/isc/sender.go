@@ -2,6 +2,8 @@ package isc
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,6 +28,18 @@ type destination struct {
 	queue   []*outMsg
 	head    int
 	running bool
+
+	// The fields below are guarded by the sender's lock too.
+
+	// refusal is what the broker said when it refused the oldest message for good, and parked is
+	// set from then until Retry or Drop: no publisher runs for a parked destination.
+	refusal error
+	parked  bool
+	// drop makes the publisher dead-letter the oldest message instead of publishing it.
+	drop bool
+	// recorded is set while the shard's Outbound records the destination as parked: the next
+	// message the broker takes for it makes the link admit the Parking that clears the record.
+	recorded bool
 }
 
 // first returns the oldest message waiting, or nil.
@@ -75,6 +89,45 @@ type sender struct {
 	// about yet. accepted is its length, readable without the lock.
 	done     []cardinal.OutboxID
 	accepted atomic.Int64
+	// parkings holds what the shard's Outbound is to record, in the order it happened, and
+	// noticed is its length, readable without the lock.
+	parkings []Parking
+	noticed  atomic.Int64
+	// parked holds the parked destinations, by address, for Retry and Drop. stalled is its length.
+	parked  map[cardinal.Address]*destination
+	stalled atomic.Int64
+}
+
+// notify queues a Parking for the shard. The caller holds the lock.
+func (s *sender) notify(p Parking) {
+	s.parkings = append(s.parkings, p)
+	s.noticed.Store(int64(len(s.parkings)))
+}
+
+// takeParkings moves the Parkings waiting for the shard to dst.
+func (s *sender) takeParkings(dst []Parking) []Parking {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	dst = append(dst, s.parkings...)
+	clear(s.parkings)
+	s.parkings = s.parkings[:0]
+	s.noticed.Store(0)
+
+	return dst
+}
+
+// giveBackParkings returns Parkings whose tick did not commit. They go first.
+func (s *sender) giveBackParkings(list []Parking) {
+	if len(list) == 0 {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.parkings = append(append(make([]Parking, 0, len(list)+len(s.parkings)), list...), s.parkings...)
+	s.noticed.Store(int64(len(s.parkings)))
 }
 
 // enqueue hands released messages, in ID order, to their destinations' publishers.
@@ -86,12 +139,63 @@ func (s *sender) enqueue(l *Link, msgs []*outMsg) {
 		dest := m.dest
 		dest.queue = append(dest.queue, m)
 
-		if !dest.running && s.ctx.Err() == nil {
-			dest.running = true
-
-			l.wg.Go(func() { l.publish(dest) })
-		}
+		l.start(dest)
 	}
+}
+
+// start starts a publisher for dest unless one runs, the destination is parked or the link has
+// stopped. The caller holds the sender's lock.
+func (l *Link) start(dest *destination) {
+	if !dest.running && !dest.parked && l.send.ctx.Err() == nil {
+		dest.running = true
+
+		l.wg.Go(func() { l.publish(dest) })
+	}
+}
+
+// Retry makes the link publish to a parked destination again, beginning with the message the
+// broker refused: for after the broker has been made to take it, by a larger max_payload or
+// max_msg_size. If the broker still refuses it, the destination is parked again. The shard's
+// Outbound keeps the record until the broker takes the message.
+//
+// Retry may be called from any goroutine. It returns ErrNotParked for a destination that is not.
+func (l *Link) Retry(to cardinal.Address) error {
+	return l.resume(to, false)
+}
+
+// Drop gives up on the message the broker refused for a parked destination: the link publishes a
+// dead letter for it to this shard's own dead-letter stream, without its body (reason
+// [DeadRejected], with the broker's answer), acknowledges it out of the outbox, and goes on with
+// the messages behind it. It is the one way a message leaves an outbox undelivered, and so the one
+// gap a receiver can see in a sender's messages: an operator's decision, recorded in the dead
+// letter and in the tick that acknowledges the message. Until that tick commits the drop is not
+// durable, and a crash parks the destination again.
+//
+// Drop may be called from any goroutine. It returns ErrNotParked for a destination that is not.
+func (l *Link) Drop(to cardinal.Address) error {
+	return l.resume(to, true)
+}
+
+func (l *Link) resume(to cardinal.Address, drop bool) error {
+	s := &l.send
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	dest, ok := s.parked[to]
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrNotParked, to)
+	}
+
+	delete(s.parked, to)
+	s.stalled.Store(int64(len(s.parked)))
+
+	dest.parked, dest.drop = false, drop
+	l.start(dest)
+
+	l.log.Warn().Str("to", string(to)).Bool("drop", drop).Msg("an operator resumed a parked destination")
+
+	return nil
 }
 
 // take moves up to limit accepted IDs to dst.
@@ -120,9 +224,9 @@ func (s *sender) giveBack(ids []cardinal.OutboxID) {
 	s.accepted.Store(int64(len(s.done)))
 }
 
-// publish sends a destination's messages until its queue is empty. The check and the hand-off
-// in enqueue share a lock, so enqueue either appends to a queue this loop will still see or
-// starts a new publisher after this one has finished.
+// publish sends a destination's messages until its queue is empty or the destination is parked.
+// The check and the hand-off in enqueue share a lock, so enqueue either appends to a queue this
+// loop will still see or starts a new publisher after this one has finished.
 func (l *Link) publish(dest *destination) {
 	s := &l.send
 
@@ -130,31 +234,47 @@ func (l *Link) publish(dest *destination) {
 		s.mu.Lock()
 
 		m := dest.first()
-		if m == nil || s.ctx.Err() != nil {
+		if m == nil || s.ctx.Err() != nil || dest.parked {
 			dest.running = false
 			s.mu.Unlock()
 
 			return
 		}
 
+		drop, refusal := dest.drop, dest.refusal
 		s.mu.Unlock()
 
-		if !l.publishOne(dest, m) {
+		var ok bool
+		if drop {
+			ok = l.dropOne(dest, m, refusal)
+		} else {
+			ok = l.publishOne(dest, m)
+		}
+
+		if !ok {
 			continue
 		}
 
 		s.mu.Lock()
 
 		dest.pop()
+		dest.drop, dest.refusal = false, nil
 
 		s.done = append(s.done, m.id)
 		s.accepted.Store(int64(len(s.done)))
+
+		if dest.recorded {
+			dest.recorded = false
+			s.notify(Parking{To: string(dest.addr), Resumed: true})
+		}
+
 		s.mu.Unlock()
 	}
 }
 
 // publishOne publishes one message and reports whether the broker accepted it. It returns false
-// only when the link has stopped.
+// when the link has stopped, and when the broker refused the message for good, after parking the
+// destination.
 func (l *Link) publishOne(dest *destination, m *outMsg) bool {
 	msg := &nats.Msg{Subject: dest.subject, Data: m.data, Header: nats.Header{}}
 	id := brokerID(l.opts.Address, l.history, m.id)
@@ -166,7 +286,7 @@ func (l *Link) publishOne(dest *destination, m *outMsg) bool {
 		id = deadPrefix + id
 	}
 
-	ack, ok := l.deliver(l.send.ctx, msg, id, func(err error, attempt int) {
+	ack, err := l.deliver(l.send.ctx, msg, id, func(err error, attempt int) {
 		l.count.pubErrors.Add(1)
 
 		// Every power of two: a destination that is down for a day says so about seventeen times.
@@ -174,8 +294,12 @@ func (l *Link) publishOne(dest *destination, m *outMsg) bool {
 			l.log.Warn().Err(err).Str("to", string(dest.addr)).Stringer("id", m.id).Int("attempt", attempt).
 				Msg("a message for another shard was not accepted by the broker; it stays in the outbox")
 		}
-	})
-	if !ok {
+	}, refusedForGood)
+	if err != nil {
+		if !errors.Is(err, errStopped) {
+			l.park(dest, m, err)
+		}
+
 		return false
 	}
 
@@ -194,12 +318,82 @@ func (l *Link) publishOne(dest *destination, m *outMsg) bool {
 	return true
 }
 
+// park stops publishing to a destination whose oldest message the broker refused for good, and
+// queues the Parking that records it in the shard's state. The messages stay where they are.
+func (l *Link) park(dest *destination, m *outMsg, refusal error) {
+	s := &l.send
+
+	s.mu.Lock()
+
+	dest.parked, dest.refusal, dest.recorded = true, refusal, true
+	s.parked[dest.addr] = dest
+	s.stalled.Store(int64(len(s.parked)))
+	s.notify(Parking{To: string(dest.addr), Tick: uint64(m.id.Tick), Seq: m.id.Seq, Reason: refusal.Error()})
+
+	s.mu.Unlock()
+
+	l.log.Error().Err(refusal).Str("to", string(dest.addr)).Stringer("id", m.id).Int("bytes", len(m.data)).
+		Msg("the broker refuses a message for another shard for good; the destination is parked until an " +
+			"operator calls Retry or Drop, and its messages stay in the outbox, in order")
+}
+
+// dropOne publishes the dead letter of a message an operator dropped to this shard's own
+// dead-letter stream, without the body the broker refused, and reports whether the broker has it.
+// It returns false only when the link has stopped.
+func (l *Link) dropOne(dest *destination, m *outMsg, refusal error) bool {
+	dead := &nats.Msg{Subject: deadSubject(l.self, string(l.opts.Address)), Header: nats.Header{}}
+	dead.Header.Set(HeaderDeadReason, string(DeadRejected))
+	dead.Header.Set(HeaderDeadDetail, fmt.Sprintf("dropped by an operator after the broker refused %d bytes: %v",
+		len(m.data), refusal))
+	dead.Header.Set(HeaderDeadSubject, dest.subject)
+
+	id := deadPrefix + brokerID(l.opts.Address, l.history, m.id)
+
+	_, err := l.deliver(l.send.ctx, dead, id, func(err error, attempt int) {
+		if attempt&(attempt-1) == 0 {
+			l.log.Warn().Err(err).Int("attempt", attempt).Msg("the dead letter of a dropped message was not accepted")
+		}
+	}, nil)
+	if err != nil {
+		return false
+	}
+
+	l.count.dropped.Add(1)
+	l.count.dead.Add(1)
+	l.log.Error().Str("to", string(dest.addr)).Stringer("id", m.id).
+		Msg("a message the broker refused was dropped by an operator and dead-lettered; the messages behind it go on")
+
+	return true
+}
+
+// The error codes of the broker's answers that no retry changes, from nats-server's
+// server/errors.json: a message larger than the stream's max_msg_size, and a header block larger
+// than the broker allows.
+const (
+	codeMessageTooLarge jetstream.ErrorCode = 10054
+	codeHeaderTooLarge  jetstream.ErrorCode = 10097
+)
+
+// refusedForGood reports whether the broker will never take a message it refused with err: it is
+// larger than the connection's max_payload or the stream's max_msg_size. A full stream is not
+// one of these: that is back-pressure, and the publisher waits it out.
+func refusedForGood(err error) bool {
+	if errors.Is(err, nats.ErrMaxPayload) {
+		return true
+	}
+
+	var api *jetstream.APIError
+
+	return errors.As(err, &api) && (api.ErrorCode == codeMessageTooLarge || api.ErrorCode == codeHeaderTooLarge)
+}
+
 // deliver publishes msg under a broker ID until the broker acknowledges it, pausing longer after
-// every failure. It returns false when ctx ends first. Every attempt has its own deadline: a
-// publish to a broker that is away would otherwise wait for it to come back.
+// every failure. It returns errStopped when ctx ends first, and the broker's error when giveUp,
+// if set, says no retry will change it. Every attempt has its own deadline: a publish to a broker
+// that is away would otherwise wait for it to come back.
 func (l *Link) deliver(
-	ctx context.Context, msg *nats.Msg, id string, failed func(err error, attempt int),
-) (*jetstream.PubAck, bool) {
+	ctx context.Context, msg *nats.Msg, id string, failed func(err error, attempt int), giveUp func(error) bool,
+) (*jetstream.PubAck, error) {
 	pause := l.opts.RetryMin
 
 	// The library's own retry is turned off: the pause between attempts is decided here.
@@ -210,7 +404,7 @@ func (l *Link) deliver(
 
 	for attempt := 1; ; attempt++ {
 		if ctx.Err() != nil {
-			return nil, false
+			return nil, errStopped
 		}
 
 		call, cancel := context.WithTimeout(ctx, l.opts.PublishTimeout)
@@ -219,17 +413,21 @@ func (l *Link) deliver(
 		cancel()
 
 		if err == nil {
-			return ack, true
+			return ack, nil
 		}
 
 		if ctx.Err() != nil {
-			return nil, false
+			return nil, errStopped
 		}
 
 		failed(err, attempt)
 
+		if giveUp != nil && giveUp(err) {
+			return nil, err
+		}
+
 		if !sleep(ctx, pause) {
-			return nil, false
+			return nil, errStopped
 		}
 
 		pause = min(2*pause, l.opts.RetryMax)

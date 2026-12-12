@@ -20,6 +20,7 @@ const meterName = "github.com/argus-labs/world-engine/pkg/next/cardinal/isc"
 const (
 	metricOutboxDepth  = "cardinal.isc.outbox.depth"
 	metricOutboxAge    = "cardinal.isc.outbox.oldest_age"
+	metricOutboxParked = "cardinal.isc.outbox.parked"
 	metricPublished    = "cardinal.isc.outbox.published"
 	metricPublishRetry = "cardinal.isc.outbox.publish_errors"
 	metricInboxApplied = "cardinal.isc.inbox.applied"
@@ -55,6 +56,12 @@ type Stats struct {
 	// Unroutable counts posted messages whose address is not a shard address. They are
 	// dead-lettered at the sender and are part of Published.
 	Unroutable uint64
+	// Parked is how many destinations are parked now: the broker refused the oldest message for
+	// each for good, and nothing goes to it until an operator calls Retry or Drop. Dropped counts
+	// the messages operators dropped; they are dead-lettered at the sender and are part of
+	// DeadLetters.
+	Parked  int
+	Dropped uint64
 	// AcksAdmitted counts the OutboxAcks the link admitted and AcksCommitted the messages they
 	// removed.
 	AcksAdmitted  uint64
@@ -109,6 +116,7 @@ type counters struct {
 	brokerAcks atomic.Uint64
 	sessions   atomic.Uint64
 	owed       atomic.Int64
+	dropped    atomic.Uint64
 }
 
 // Stats returns the link's counters. It may be called from any goroutine.
@@ -125,6 +133,8 @@ func (l *Link) Stats() Stats {
 		Republished:     c.republish.Load(),
 		PublishErrors:   c.pubErrors.Load(),
 		Unroutable:      c.unroutable.Load(),
+		Parked:          int(l.send.stalled.Load()),
+		Dropped:         c.dropped.Load(),
 		AcksAdmitted:    c.ackIn.Load(),
 		AcksCommitted:   c.ackDone.Load(),
 		Received:        c.received.Load(),
@@ -180,6 +190,8 @@ func (l *Link) register() error {
 	depth := gauge(metricOutboxDepth, "{message}",
 		"Messages posted to other shards and not yet acknowledged out of the outboxes.")
 	queued := gauge(metricInboxQueued, "{message}", "Deliveries from other shards waiting for the tick loop.")
+	parked := gauge(metricOutboxParked, "{destination}",
+		"Destinations whose oldest message the broker refused for good, waiting for an operator.")
 	published := counter(metricPublished, "{message}", "Posted messages the broker accepted.")
 	retries := counter(metricPublishRetry, "{attempt}", "Publish attempts that failed and were made again.")
 	applied := counter(metricInboxApplied, "{message}", "Messages from other shards a system accepted.")
@@ -207,6 +219,7 @@ func (l *Link) register() error {
 
 		o.ObserveInt64(depth, int64(stats.OutboxDepth), attrs)
 		o.ObserveInt64(queued, int64(stats.Queued), attrs)
+		o.ObserveInt64(parked, int64(stats.Parked), attrs)
 		o.ObserveFloat64(age, stats.OutboxAge.Seconds(), attrs)
 		o.ObserveInt64(published, signed(stats.Published), attrs)
 		o.ObserveInt64(retries, signed(stats.PublishErrors), attrs)

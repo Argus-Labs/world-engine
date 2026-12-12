@@ -93,6 +93,7 @@ func TestBackpressure(t *testing.T) {
 	require.Positive(t, seen["cardinal.isc.outbox.publish_errors"])
 	require.Contains(t, seen, "cardinal.isc.inbox.dead_letters")
 	require.Contains(t, seen, "cardinal.isc.inbox.dead_letters_owed")
+	require.Contains(t, seen, "cardinal.isc.outbox.parked")
 	require.Contains(t, seen, "cardinal.isc.inbox.replies_not_ok")
 
 	// The destination appears. Everything that waited goes, in order, and the gauges fall back.

@@ -34,8 +34,12 @@ const (
 	HeaderDeadReason = "Isc-Dead-Reason"
 	// HeaderDeadDetail is the header that holds the error or the reply behind the reason.
 	HeaderDeadDetail = "Isc-Dead-Detail"
-	// HeaderDeadSubject is the header that holds the subject the message arrived on.
+	// HeaderDeadSubject is the header that holds the subject the message arrived on, or for a
+	// dropped message the subject it was refused on.
 	HeaderDeadSubject = "Isc-Dead-Subject"
+	// HeaderDeadBytes is the header of a dead letter whose body was left out because the broker
+	// would not take it: the size of the body that was.
+	HeaderDeadBytes = "Isc-Dead-Bytes"
 )
 
 // The fields of an encoded envelope. Numbers are never reused.

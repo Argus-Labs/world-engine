@@ -39,12 +39,21 @@ type broker struct {
 	dir  string
 	port int
 	srv  *server.Server
+	// maxPayload is the server's max_payload. Zero means the server's default.
+	maxPayload int32
 }
 
 func startBroker(t testing.TB) *broker {
 	t.Helper()
 
-	b := &broker{t: t, dir: t.TempDir(), port: -1}
+	return startBrokerWith(t, 0)
+}
+
+// startBrokerWith starts a broker whose max_payload is maxPayload, or the default for zero.
+func startBrokerWith(t testing.TB, maxPayload int32) *broker {
+	t.Helper()
+
+	b := &broker{t: t, dir: t.TempDir(), port: -1, maxPayload: maxPayload}
 	b.run()
 
 	addr, ok := b.srv.Addr().(*net.TCPAddr)
@@ -66,7 +75,7 @@ func startBroker(t testing.TB) *broker {
 func (b *broker) run() {
 	b.srv = natstest.RunServer(&server.Options{
 		Host: "127.0.0.1", Port: b.port, NoLog: true, NoSigs: true, MaxControlLine: 4096,
-		DisableShortFirstPing: true, JetStream: true, StoreDir: b.dir,
+		DisableShortFirstPing: true, JetStream: true, StoreDir: b.dir, MaxPayload: b.maxPayload,
 	})
 }
 
@@ -474,6 +483,9 @@ type node struct {
 	// every is the journal's snapshot interval, and tune adjusts the link's options.
 	every uint64
 	tune  func(*isc.Options)
+	// limits are the shard's outbox limits. With sized set, their Size is isc.Sizer's.
+	limits cardinal.OutboxLimits
+	sized  bool
 
 	storage *gate
 
@@ -509,7 +521,22 @@ func newNode(t testing.TB, b *broker, addr string, m mail) *node {
 func (n *node) start() *node {
 	n.t.Helper()
 
-	shard, err := cardinal.NewShard(n.mail.shardOptions(), n.mail.modules()...)
+	shardOpts := n.mail.shardOptions()
+	shardOpts.Outbox = n.limits
+
+	if n.sized {
+		// The sizer is built from the lock, which a host reads from its file before it builds the
+		// shard; here a first shard of the same modules gives it.
+		probe, err := cardinal.NewShard(n.mail.shardOptions(), n.mail.modules()...)
+		require.NoError(n.t, err)
+
+		schema, err := wire.Reflect(probe.Schema())
+		require.NoError(n.t, err)
+
+		shardOpts.Outbox.Size = isc.Sizer(n.addr, string(wire.NewLock(schema).Format()))
+	}
+
+	shard, err := cardinal.NewShard(shardOpts, n.mail.modules()...)
 	require.NoError(n.t, err)
 
 	schema, err := wire.Reflect(shard.Schema())

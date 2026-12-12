@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"sync"
 	"sync/atomic"
 
@@ -47,6 +48,9 @@ const (
 	DeadRefused DeadReason = "refused by the shard"
 	// DeadUnroutable: a system posted to something that is not a shard address.
 	DeadUnroutable DeadReason = "unroutable address"
+	// DeadRejected: the broker refused a posted message for good, and an operator dropped it
+	// ([Link.Drop]). The dead letter is in the posting shard's own stream and has no body.
+	DeadRejected DeadReason = "rejected by the broker"
 )
 
 // deadPrefix starts the broker ID of a dead letter, so that it never collides with the ID of
@@ -402,13 +406,24 @@ func (l *Link) bury(ctx context.Context, msg jetstream.Msg, id string, reason De
 		id = deadPrefix + id
 	}
 
-	_, ok := l.deliver(ctx, dead, id, func(err error, attempt int) {
+	failed := func(err error, attempt int) {
 		if attempt&(attempt-1) == 0 {
 			l.log.Warn().Err(err).Int("attempt", attempt).
 				Msg("a dead letter was not accepted by the broker; the inbox waits for it")
 		}
-	})
-	if !ok {
+	}
+
+	_, err := l.deliver(ctx, dead, id, failed, refusedForGood)
+	if err != nil && !errors.Is(err, errStopped) {
+		// The message with the dead letter's headers is more than the broker takes. The headers
+		// say what it was; the body stays in the journal of the tick that took it, if one did.
+		dead.Header.Set(HeaderDeadBytes, strconv.Itoa(len(dead.Data)))
+		dead.Data = nil
+
+		_, err = l.deliver(ctx, dead, id, failed, nil)
+	}
+
+	if err != nil {
 		return false
 	}
 
