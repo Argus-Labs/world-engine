@@ -4,7 +4,7 @@ title: System Events
 
 System events are how systems communicate with each other inside a single shard. They are internal messages that one system emits and other systems receive during the same tick.
 
-Unlike [events](/cardinal/events), which are broadcast to game clients, system events never leave the server. They're useful for decoupling systems that need to react to each other's logic. System events are scoped to a single tick: they're produced and consumed within the tick, then cleared.
+Unlike [events](/cardinal-v0/events), which are broadcast to game clients, system events never leave the server. They're useful for decoupling systems that need to react to each other's logic. System events are scoped to a single tick: they're produced and consumed within the tick, then cleared.
 
 ## Defining System Events
 
