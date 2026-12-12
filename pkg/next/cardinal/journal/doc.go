@@ -101,8 +101,9 @@
 // covers every tick that ran during the sync before it. A tick's commit record does not wake the
 // writer: it goes to storage with the next tick's record, so that a tick costs one sync and not
 // two. [Journal.Durable] is the tick through which everything is synced, commit records included,
-// so it trails the last tick by one while the shard runs, and catches up when it stops or a Sync
-// runs. What must not leave the shard before its tick is durable, such as an outbox entry, waits
+// so it trails the last tick by one while the shard runs, and catches up when it stops, a Sync
+// runs, or [Journal.Flush] hands the last commit record over without waiting, as a host does when
+// it pauses its shard. What must not leave the shard before its tick is durable, such as an outbox entry, waits
 // for it. A recovery after any crash, of the process or of the machine, reaches at least that
 // tick, and checks every tick up to it against the outcome its commit record holds. Under
 // [SyncNone] the watermark is the tick through which everything is written, which a crash of the

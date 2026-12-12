@@ -181,3 +181,77 @@ func TestCommitRecordWaitsForTheNextRecord(t *testing.T) {
 	assert.Equal(t, []string{"record", "commit"}, logKinds(t, storage, 5))
 	require.NoError(t, j.Close(ctx))
 }
+
+// TestFlushTakesALastCommitRecordAlong: a commit record that no record follows stays pending,
+// since it does not wake the writer, so a shard that stops ticking and keeps running, paused by a
+// debugger, would leave its last tick short of durable for as long as it stays paused. Flush hands
+// it to the writer without waiting for storage, and the writer writes and syncs it on its own.
+func TestFlushTakesALastCommitRecordAlong(t *testing.T) {
+	t.Parallel()
+
+	ctx := testContext(t)
+	storage := newGate()
+	l := newLab(t)
+	j, _, _ := l.start(t, storage, l.options())
+
+	// The first record after the start's snapshot opens a segment of its own: out of the way.
+	require.NoError(t, j.Append(journal.TickRecord{Tick: 1}))
+	require.NoError(t, j.Sync(ctx))
+
+	// Nothing pending: Flush has nothing to hand over, and starts no batch.
+	before := j.Stats()
+	j.Flush()
+	time.Sleep(10 * time.Millisecond)
+	require.Equal(t, before.Batches, j.Stats().Batches)
+
+	// The writer takes tick 2's record and is held writing it; the commit record arrives meanwhile.
+	storage.hold(gateAppend)
+	require.NoError(t, j.Append(journal.TickRecord{Tick: 2}))
+	require.Equal(t, gateAppend, <-storage.entered)
+	require.NoError(t, j.Commit(2, 2))
+	storage.release(gateAppend)
+	require.Eventually(t, func() bool { return j.Stats().Batches == before.Batches+1 }, time.Minute, time.Millisecond)
+
+	// No record follows: the commit record waits, and a crash of the machine now loses it.
+	time.Sleep(10 * time.Millisecond)
+	require.Positive(t, j.Stats().PendingBytes, "the commit record waits")
+	require.Equal(t, []string{"record"}, logKinds(t, storage.Crash(), 2))
+
+	// Flush returns at once, and the writer takes the commit record on its own and syncs it.
+	j.Flush()
+	require.Eventually(t, func() bool { return j.Stats().PendingBytes == 0 }, time.Minute, time.Millisecond)
+	require.Eventually(t, func() bool {
+		return len(logKinds(t, storage.Crash(), 2)) == 2
+	}, time.Minute, time.Millisecond)
+	assert.Equal(t, []string{"record", "commit"}, logKinds(t, storage.Crash(), 2))
+	require.NoError(t, j.Close(ctx))
+}
+
+// TestDriverFlushMakesTheLastTickDurable: a driver whose shard stops ticking makes the last tick
+// durable when it is flushed, without a Sync and without another tick.
+func TestDriverFlushMakesTheLastTickDurable(t *testing.T) {
+	t.Parallel()
+
+	const ticks = 5
+
+	storage := journal.NewMemStorage()
+	l := newLab(t)
+
+	opts := l.options()
+	opts.SnapshotEvery = 1_000
+
+	j, driver, _ := l.start(t, storage, opts)
+
+	var ran history
+
+	drive(t, l, driver, rand.New(rand.NewPCG(3, 33)), labMix{}, ticks, &ran)
+	driver.Flush()
+
+	require.Eventually(t, func() bool { return driver.Durable() == ticks }, time.Minute, time.Millisecond)
+
+	entries, err := journal.ReadLog(testContext(t), storage.Crash())
+	require.NoError(t, err)
+	require.Equal(t, "commit", entries[len(entries)-1].Kind)
+	require.Equal(t, uint64(ticks), entries[len(entries)-1].Tick)
+	require.NoError(t, j.Close(testContext(t)))
+}

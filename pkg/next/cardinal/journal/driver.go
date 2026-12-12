@@ -352,7 +352,7 @@ func NewDriver(j *Journal, shard *cardinal.Shard) (*Driver, error) {
 // does not wait for storage unless the writer has fallen far behind (see Journal.Append). Once the
 // tick has committed its commit record follows, with the digest the tick left. That record goes to
 // storage with the next tick's, so the tick is durable (Journal.Durable) only once the next tick's
-// batch is, or a Sync has run.
+// batch is, or a Sync or a Flush has run.
 //
 // If a system panics, the abort is logged and the tick runs again without its commands, each of
 // which is answered with CodeInternal. External signals stay in. The result is that second
@@ -411,6 +411,14 @@ func (d *Driver) Snapshot() error {
 // Durable returns the journal's durable-through watermark: see Journal.Durable.
 func (d *Driver) Durable() cardinal.TickNum {
 	return d.j.Durable()
+}
+
+// Flush hands the last tick's commit record to the writer now: see Journal.Flush. A host calls it
+// when the shard stops ticking for a while and keeps running, as when a debugger pauses or steps
+// it, so that the last tick becomes durable without waiting for a next one. It does not wait for
+// storage.
+func (d *Driver) Flush() {
+	d.j.Flush()
 }
 
 // Close takes a last snapshot, so that the next start has nothing to replay, waits for everything

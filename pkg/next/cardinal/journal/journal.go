@@ -439,6 +439,25 @@ func (j *Journal) commit(tick cardinal.TickNum, digest uint64) error {
 	return nil
 }
 
+// Flush hands what is pending to the writer now instead of with the next tick's record, and
+// returns at once without waiting for storage. A commit record does not wake the writer (see
+// commit), so the last tick a shard ran stays pending until another tick runs: a host calls Flush
+// when its shard stops ticking without stopping, as when a debugger pauses it or steps it, and the
+// writer then writes the last commit record, syncs it under the sync policy, and Durable reaches
+// the last tick. Flush does nothing when nothing is pending, or once the journal has failed or is
+// closing. It is safe for concurrent use.
+func (j *Journal) Flush() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	if len(j.pending) == 0 || j.err != nil || j.closing {
+		return
+	}
+
+	j.wake = true
+	j.work.Signal()
+}
+
 // waitForSpace blocks while the pending log is over its limit. The caller holds j.mu.
 func (j *Journal) waitForSpace() error {
 	waited := false
