@@ -284,12 +284,14 @@ func TestRecoverAcrossASchemaChange(t *testing.T) {
 	assert.Equal(t, recovered.shard.Digest(), across.shard.Digest())
 	require.NoError(t, j4.Close(ctx))
 
-	// The old build does not load what the new one wrote: it is told the schema is not its own.
+	// The old build does not load what the new one wrote: the new build's lock revision is not in
+	// the old lock's history, since the new lock descends from the old one.
 	stale := oldBuild(t)
 
 	j5, err := journal.Open(left.Clone(), stale.options())
 	require.NoError(t, err)
 
 	_, err = j5.Recover(stale.shard)
-	require.ErrorIs(t, err, wire.ErrSchemaMismatch)
+	require.ErrorIs(t, err, journal.ErrLockRevision)
+	require.ErrorContains(t, err, "lock revision "+recovered.lock.Revision().String())
 }

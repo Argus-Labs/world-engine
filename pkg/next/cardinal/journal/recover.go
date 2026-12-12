@@ -35,6 +35,12 @@ var (
 	// the snapshot the recovery starts from, which this build would run in place of the build
 	// that wrote them. The error is a *SimVersionError, whose message says what to do.
 	ErrSimVersion = errors.New("journal: the log holds history another simulation version has to replay")
+	// ErrLockRevision reports a stored snapshot written under a cardinal.lock revision that is
+	// not in the history of this build's lock: the lock that wrote it was generated separately
+	// from this build's (a sibling, which may give one type ID to another type of the same
+	// shape), or descends from it. Nothing in the state tells such a snapshot apart, so it is
+	// not loaded, and the recovery or replay stops.
+	ErrLockRevision = errors.New("journal: a snapshot was written under a lock this build's lock does not descend from")
 )
 
 // SimVersionError is the error Recover returns when the history it would replay was written by
@@ -251,7 +257,8 @@ func (p *replayer) loadSnapshot(limit uint64, limited bool) (envelope, bool, boo
 			return env, migrated, true, nil
 		}
 
-		if errors.Is(err, ErrConfigMismatch) || errors.Is(err, wire.ErrSchemaMismatch) {
+		if errors.Is(err, ErrConfigMismatch) || errors.Is(err, wire.ErrSchemaMismatch) ||
+			errors.Is(err, ErrLockRevision) {
 			return envelope{}, false, false, fmt.Errorf("journal: snapshot %d: %w", tick, err)
 		}
 
@@ -285,6 +292,16 @@ func (p *replayer) tryLoad(tick uint64) (envelope, bool, error) {
 
 	if int(env.tickRate) != p.j.opts.Shard.TickRate || env.genesis != p.j.genesis() {
 		return env, false, ErrConfigMismatch
+	}
+
+	if !slices.Contains(p.j.history, env.revision) {
+		return env, false, fmt.Errorf(
+			"%w: it was written under lock revision %x, which is not in the history of this build's "+
+				"cardinal.lock (revision %x): the two locks were generated separately, or the snapshot's "+
+				"descends from this build's. Start a build whose cardinal.lock was generated from the one "+
+				"that wrote the snapshot",
+			ErrLockRevision, env.revision[:6], p.j.revision[:6],
+		)
 	}
 
 	var (

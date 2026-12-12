@@ -83,11 +83,17 @@
 // # Snapshots
 //
 // A snapshot is the state as [wire.AppendState] encodes it, inside an envelope with the tick, the
-// digest, the hashes above, a checksum, and the text of the cardinal.lock the state was encoded
-// under. The lock travels with the snapshot so that a later build whose schema has grown can load
-// it with nothing but its own lock: Recover hands the stored lock to [wire.DecodeStateFrom], a
-// field added since is zero and a table added since is empty. A snapshot of the same schema is
-// checked against its digest after it is loaded.
+// digest, the hashes above, a checksum, the revision of the cardinal.lock the state was encoded
+// under ([wire.Revision]) and the text of that lock. The lock travels with the snapshot so that a
+// later build whose schema has grown can load it with nothing but its own lock: Recover hands the
+// stored lock to [wire.DecodeStateFrom], a field added since is zero and a table added since is
+// empty. A snapshot of the same schema is checked against its digest after it is loaded.
+//
+// A build loads a snapshot only when the snapshot's lock revision is in its own lock's history,
+// at any epoch. A snapshot written under a sibling lock, generated separately from a common
+// ancestor, may give one type ID to another type of the same shape, which nothing in the state
+// tells apart; one written under a lock that descends from this build's is ahead of it. Recover
+// and Replay refuse either with [ErrLockRevision].
 //
 // The newest [Options.KeepSnapshots] snapshots are kept, with every segment a replay from the
 // oldest of them reads. A snapshot that fails its checksum is removed and the one before it used.

@@ -7,8 +7,9 @@ import (
 
 // A stored snapshot is an envelope around the state bytes of wire.EncodeState. The envelope makes
 // the snapshot stand alone: it says which tick and digest the state is at, which build wrote it,
-// and carries the text of the cardinal.lock the state was encoded under, so that a later build
-// whose types have grown can still decode it with wire.DecodeStateFrom. A CRC-32C over everything
+// which revision of the cardinal.lock (wire.Revision) the state was encoded under, and carries
+// the text of that lock, so that a later build whose types have grown can still decode it with
+// wire.DecodeStateFrom. A CRC-32C over everything
 // before it ends the envelope, so a snapshot damaged in storage is told from a good one before
 // anything is loaded.
 //
@@ -17,15 +18,16 @@ import (
 //	magic "CJS1", version u32
 //	tick u64, digest u64, genesis i64
 //	tick rate u32, epoch u32
-//	schema hash [32], config hash [32], simulation version [32]
+//	schema hash [32], config hash [32], simulation version [32], lock revision [32]
 //	lock length u32, state length u32
 //	lock text, state bytes
 //	crc32c u32
 const (
-	snapshotMagic   = "CJS1"
-	snapshotVersion = 1
+	snapshotMagic = "CJS1"
+	// snapshotVersion is 2 since the envelope carries the simulation version and the lock revision.
+	snapshotVersion = 2
 	// envelopeFixedLen is the length of everything before the lock text.
-	envelopeFixedLen = 4 + 4 + 8 + 8 + 8 + 4 + 4 + 32 + 32 + 32 + 4 + 4
+	envelopeFixedLen = 4 + 4 + 8 + 8 + 8 + 4 + 4 + 32 + 32 + 32 + 32 + 4 + 4
 	// envelopeStateLenAt is where the state length is written once the state has been appended.
 	envelopeStateLenAt = envelopeFixedLen - 4
 	envelopeCRCLen     = 4
@@ -43,6 +45,10 @@ type envelope struct {
 	// simVersion is the simulation version of the build that took the snapshot, or zero. A
 	// recovery may start from a snapshot of any version: it is there for diagnostics.
 	simVersion [32]byte
+	// revision is the ID of the revision of the cardinal.lock the state was encoded under (see
+	// wire.Revision): the lock's own, the last of its history. A build loads the snapshot only
+	// when its own lock's history holds it.
+	revision [32]byte
 	// lock is the text of the cardinal.lock the state was encoded under.
 	lock string
 	// state is the encoding of the shard's state. It aliases the snapshot's bytes.
@@ -62,6 +68,7 @@ func beginEnvelope(b []byte, e *envelope) []byte {
 	b = append(b, e.schema[:]...)
 	b = append(b, e.config[:]...)
 	b = append(b, e.simVersion[:]...)
+	b = append(b, e.revision[:]...)
 	b = binary.LittleEndian.AppendUint32(b, uint32(len(e.lock))) //nolint:gosec // a lock is far below 4 GiB
 	b = binary.LittleEndian.AppendUint32(b, 0)
 
@@ -119,6 +126,7 @@ func decodeEnvelope(data []byte) (envelope, error) {
 	copy(e.schema[:], d.bytes(len(e.schema)))
 	copy(e.config[:], d.bytes(len(e.config)))
 	copy(e.simVersion[:], d.bytes(len(e.simVersion)))
+	copy(e.revision[:], d.bytes(len(e.revision)))
 
 	lockLen, stateLen := d.u32(), d.u32()
 	e.lock = string(d.bytes(int(lockLen)))

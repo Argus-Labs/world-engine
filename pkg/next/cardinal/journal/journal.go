@@ -116,18 +116,20 @@ type Options struct {
 	OnError func(err error)
 }
 
-func (o *Options) normalize() error {
+// normalize fills in the defaults and returns the parsed Lock.
+func (o *Options) normalize() (*wire.Lock, error) {
 	if o.Catalog == nil {
-		return fmt.Errorf("%w: no catalog", ErrOptions)
+		return nil, fmt.Errorf("%w: no catalog", ErrOptions)
 	}
 
 	lock, err := wire.ParseLock(o.Lock)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrOptions, err)
+		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 	}
 
-	if lock.Hash() != o.Catalog.SchemaHash() {
-		return fmt.Errorf("%w: Lock is not the lock the catalog was bound to", ErrOptions)
+	// The revision names the lock's history as well as what it pins, which every snapshot carries.
+	if lock.Hash() != o.Catalog.SchemaHash() || lock.Revision() != o.Catalog.Revision() {
+		return nil, fmt.Errorf("%w: Lock is not the lock the catalog was bound to", ErrOptions)
 	}
 
 	if o.Shard.TickRate <= 0 {
@@ -154,7 +156,7 @@ func (o *Options) normalize() error {
 		o.IOTimeout = DefaultIOTimeout
 	}
 
-	return nil
+	return lock, nil
 }
 
 // ConfigHash returns the config hash the journal writes in its headers for a shard: the SHA-256
@@ -232,13 +234,17 @@ type Stats struct {
 // and drive the shard through a Driver.
 //
 // Recover, Append, Snapshot, Durable and the Driver belong to the goroutine that drives the shard.
-// Sync, Close, Stats and Err may be called from any goroutine. Replay reads the storage and a
+// Sync, Flush, Close, Stats and Err may be called from any goroutine. Replay reads the storage and a
 // shard of its own, and may run beside the others.
 type Journal struct {
 	storage Storage
 	opts    Options
 	catalog *wire.Catalog
 	hooks   hooks
+	// revision is the ID of the lock's own revision, which every snapshot names, and history
+	// the IDs of every revision of the lock: the snapshots this build loads are of one of them.
+	revision [32]byte
+	history  [][32]byte
 
 	// The fields below are set by Recover and constant afterwards.
 	shard   *cardinal.Shard
@@ -323,11 +329,18 @@ func Open(storage Storage, opts Options) (*Journal, error) {
 		return nil, fmt.Errorf("%w: no storage", ErrOptions)
 	}
 
-	if err := opts.normalize(); err != nil {
+	lock, err := opts.normalize()
+	if err != nil {
 		return nil, err
 	}
 
 	j := &Journal{storage: storage, opts: opts, catalog: opts.Catalog, done: make(chan struct{})}
+	j.revision = opts.Catalog.Revision().ID
+
+	for _, r := range lock.History() {
+		j.history = append(j.history, r.ID)
+	}
+
 	j.work = sync.NewCond(&j.mu)
 	j.change = sync.NewCond(&j.mu)
 
@@ -534,7 +547,8 @@ func (j *Journal) beginSnapshot(tick cardinal.TickNum) []byte {
 	return beginEnvelope(buf, &envelope{
 		tick: uint64(tick), digest: j.shard.Digest(),
 		genesis: j.header.genesis, tickRate: j.header.tickRate, epoch: j.header.epoch,
-		schema: j.header.schema, config: j.header.config, simVersion: j.header.simVersion, lock: j.opts.Lock,
+		schema: j.header.schema, config: j.header.config, simVersion: j.header.simVersion, revision: j.revision,
+		lock: j.opts.Lock,
 	})
 }
 
