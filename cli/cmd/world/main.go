@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
@@ -22,6 +23,24 @@ import (
 func checkVerboseFlag() bool {
 	for _, arg := range os.Args {
 		if arg == "-v" || arg == "--verbose" {
+			return true
+		}
+	}
+
+	return false
+}
+
+// wantsMachineOutput reports whether the command line asks for output a program reads (--json).
+// Standard output then carries that output and nothing else: no environment banner and no
+// trailing blank line, and errors go to standard error. Like checkVerboseFlag it reads the
+// arguments itself, because the banner is printed before kong has parsed them.
+func wantsMachineOutput(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+
+		if arg == "--json" || arg == "--json=true" {
 			return true
 		}
 	}
@@ -101,10 +120,13 @@ func main() {
 		"version": version,
 	})
 
-	switch env {
-	case "LOCAL":
+	machine := wantsMachineOutput(os.Args[1:])
+
+	switch {
+	case machine:
+	case env == "LOCAL":
 		printer.Notificationln("World CLI Env: LOCAL")
-	case "DEV":
+	case env == "DEV":
 		printer.Notificationln("World CLI Env: DEV")
 	}
 
@@ -129,24 +151,45 @@ func main() {
 
 	err := ctx.Run()
 	if err != nil {
-		if logger.Verbose() {
-			logger.Slog().ErrorContext(realCtx, err.Error())
-		}
-		// Only print errors that should be shown to the user, non expected errors should be captured by Sentry
-		if pkgerrors.ShouldPrint(err) {
-			sentry.CaptureException(err)
-			// One ✖ per failure, each with its whole chain: the outermost wrap
-			// alone ("initial shard build") hides the cause.
-			for _, msg := range failureMessages(err) {
-				printer.Errorln(msg)
-			}
-		}
+		reportFailure(realCtx, err, machine)
 
-		exitCode = 1
+		// 1 unless the command asked for another status: world vet and world replay tell "the
+		// answer is no" (1) from "could not run" (2), and world replay also "nothing wrong, and
+		// not everything could be checked" (3).
+		exitCode = pkgerrors.ExitCode(err)
 	}
 	// print log stack
 	logger.PrintLogs()
-	printer.NewLine(1)
+
+	if !machine {
+		printer.NewLine(1)
+	}
+}
+
+// reportFailure prints a command's error, unless the command has said that it is not to be
+// printed. With machine output it goes to standard error, plain, so that standard output stays
+// what a program can parse.
+func reportFailure(ctx context.Context, err error, machine bool) {
+	if logger.Verbose() {
+		logger.Slog().ErrorContext(ctx, err.Error())
+	}
+
+	// Only print errors that should be shown to the user, non expected errors should be captured by Sentry
+	if !pkgerrors.ShouldPrint(err) {
+		return
+	}
+
+	sentry.CaptureException(err)
+
+	// One ✖ per failure, each with its whole chain: the outermost wrap
+	// alone ("initial shard build") hides the cause.
+	for _, msg := range failureMessages(err) {
+		if machine {
+			fmt.Fprintln(os.Stderr, msg)
+		} else {
+			printer.Errorln(msg)
+		}
+	}
 }
 
 // contextWithSigterm provides a context that automatically terminates when either the parent context is canceled or

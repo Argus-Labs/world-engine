@@ -188,13 +188,16 @@ func TestMainRefusesWhatItDoesNotKnow(t *testing.T) {
 // -------------------------------------------------------------------------------------------------
 
 // record runs a host on dir with players that hit their heroes until the shard has run ticks
-// ticks, and stops it. It returns the modules and options the journal was written under.
-func record(t *testing.T, dir string, ticks cardinal.TickNum) ([]cardinal.ModuleDef, host.Options) {
+// ticks, and stops it. It returns the modules and options the journal was written under: the
+// test game's, with the transport and extra.
+func record(
+	t *testing.T, dir string, ticks cardinal.TickNum, extra ...cardinal.ModuleDef,
+) ([]cardinal.ModuleDef, host.Options) {
 	t.Helper()
 
 	const players = 3
 
-	mods := game(players, transport.Module())
+	mods := game(players, append([]cardinal.ModuleDef{transport.Module()}, extra...)...)
 	opts := options(t, dir, mods)
 	opts.SnapshotEvery = 64
 	opts.KeepSnapshots = -1
@@ -483,6 +486,99 @@ func TestMainReplayReportsAnOpenTail(t *testing.T) {
 	before := runMain(opts, mods, "replay", "--journal", dir, "--to", strconv.FormatUint(tail-1, 10))
 	require.Equal(t, host.ExitOK, before.code, before.stdout)
 	require.NotNil(t, replayOK.FindStringSubmatch(before.stdout), before.stdout)
+}
+
+// Trap is a system that panics in tick At, and in no tick when At is zero. Builds of a game
+// with Trap at different ticks have the same schedule and so the same simulation version: one
+// replays the other's journal as its own.
+type Trap struct {
+	At cardinal.TickNum
+}
+
+// Run implements the system.
+func (s Trap) Run(t cardinal.Tick) {
+	if t.Number == s.At {
+		panic("trapped")
+	}
+}
+
+func trapModule(at cardinal.TickNum) cardinal.ModuleDef {
+	return cardinal.Module("trap", cardinal.System(Trap{At: at}))
+}
+
+// TestMainReplayOfAnOpenTailThatAborts: a journal whose last tick has no outcome in it, replayed
+// by a build in which that tick aborts, reproduces every tick before it, and the abort is not a
+// divergence: the journal says nothing the replay contradicts. The open tail line names the abort,
+// the range ends at the tick before it, the tick is counted in none of the counts, and the replay
+// exits with ExitUnverified: the last tick of the journal was not checked. Before the fix the
+// replay reported a divergence and exited with ExitFailed.
+func TestMainReplayOfAnOpenTailThatAborts(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	mods, opts := record(t, dir, 100, trapModule(0))
+	tail := openTheTail(t, dir)
+
+	trapped := append(slices.Clone(mods[:len(mods)-1]), trapModule(cardinal.TickNum(tail)))
+
+	// The ticks before the tail, verified, and the digest of the last of them.
+	before := runMain(opts, mods, "replay", "--journal", dir, "--to", strconv.FormatUint(tail-1, 10))
+	require.Equal(t, host.ExitOK, before.code, before.stdout)
+
+	clean := replayOK.FindStringSubmatch(before.stdout)
+	require.NotNil(t, clean, before.stdout)
+
+	got := runMain(opts, trapped, "replay", "--journal", dir)
+	require.Equal(t, host.ExitUnverified, got.code, "stdout: %s\nstderr: %s", got.stdout, got.stderr)
+	assert.Empty(t, got.stderr)
+
+	lines := strings.Split(strings.TrimSuffix(got.stdout, "\n"), "\n")
+	require.Len(t, lines, 2, "the open tail and the summary: %q", lines)
+
+	open := openTailLine.FindStringSubmatch(lines[0])
+	require.NotNil(t, open, "open tail line: %q", lines[0])
+	assert.Equal(t, tail, number(t, open[1]))
+	assert.Contains(t, open[2], "trapped", "the reason names the abort")
+
+	summary := replayUnverified.FindStringSubmatch(lines[1] + "\n")
+	require.NotNil(t, summary, "summary line: %q", lines[1])
+	assert.Equal(t, tail-1, number(t, summary[2]), "the range ends at the tick before the tail")
+	assert.Equal(t, tail-1, number(t, summary[3]), "every tick before the tail reproduced")
+	assert.Equal(t, []string{strconv.FormatUint(tail-1, 10), "0", "0"}, summary[4:7],
+		"verified, reconstructed, unverified: the tail is in none")
+	assert.Equal(t, clean[5], summary[7], "the digest is the last reproduced tick's")
+
+	allowed := runMain(opts, trapped, "replay", "--journal", dir, "--allow-unverified")
+	require.Equal(t, host.ExitOK, allowed.code, allowed.stderr)
+	assert.Equal(t, got.stdout, allowed.stdout)
+
+	var result struct {
+		Result        string `json:"result"`
+		To            uint64 `json:"to"`
+		Ticks         uint64 `json:"ticks"`
+		Reconstructed int    `json:"reconstructed"`
+		OpenTail      struct {
+			Tick   uint64 `json:"tick"`
+			Reason string `json:"reason"`
+		} `json:"open_tail"`
+		Divergence *struct{} `json:"divergence"`
+	}
+
+	asJSON := runMain(opts, trapped, "replay", "--journal", dir, "--json")
+	require.Equal(t, host.ExitUnverified, asJSON.code, asJSON.stderr)
+	require.NoError(t, json.Unmarshal([]byte(asJSON.stdout), &result), asJSON.stdout)
+	assert.Equal(t, "unverified", result.Result)
+	assert.Equal(t, tail-1, result.To)
+	assert.Equal(t, tail-1, result.Ticks)
+	assert.Zero(t, result.Reconstructed)
+	assert.Equal(t, tail, result.OpenTail.Tick)
+	assert.Equal(t, open[2], result.OpenTail.Reason)
+	assert.Nil(t, result.Divergence)
+
+	// A range of the tail alone reproduces no tick, and is no more verified.
+	alone := runMain(opts, trapped, "replay", "--journal", dir, "--from", strconv.FormatUint(tail, 10))
+	require.Equal(t, host.ExitUnverified, alone.code, "stdout: %s\nstderr: %s", alone.stdout, alone.stderr)
+	assert.Equal(t, lines[0]+"\nreplay unverified journal="+dir+" ticks=0\n", alone.stdout)
 }
 
 // openTheTail leaves the journal in dir as a shard killed in its last tick would have left it:

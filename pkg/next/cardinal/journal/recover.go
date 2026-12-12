@@ -41,6 +41,15 @@ var (
 	// shape), or descends from it. Nothing in the state tells such a snapshot apart, so it is
 	// not loaded, and the recovery or replay stops.
 	ErrLockRevision = errors.New("journal: a snapshot was written under a lock this build's lock does not descend from")
+	// ErrOpenTail reports a Replay that reached the log's last record, found no outcome of its
+	// tick after it (neither the tick's commit record nor the markers of a halt), and saw the tick
+	// abort. A record is logged before its tick runs and the marker of an abort after, so this is
+	// what a process leaves that stopped in between, and the log of a shard that is running such
+	// a tick. It is not a divergence: the log says nothing the replay contradicts. Every tick
+	// before that one was reproduced, the tick itself is counted in none of the Checks, and a
+	// recovery of the storage runs the tick again and logs how it ends. The error wraps the
+	// abort.
+	ErrOpenTail = errors.New("journal: the log's last tick aborts, and the log ends before saying how the tick ended")
 )
 
 // SimVersionError is the error Recover returns when the history it would replay was written by
@@ -402,6 +411,9 @@ func (p *replayer) step(g *group) (cardinal.TickResult, bool, error) {
 
 	res, committed, err := p.eng.run(inputs, known{
 		aborts: g.aborts, reset: g.reset, marks: g.marks, closed: true, every: g.header.every,
+		// Nothing follows the record that says how the tick ended: neither its commit record nor
+		// the markers of a halt.
+		open: g.last() && g.unfinished(),
 	})
 	if err != nil || !committed {
 		return res, committed, err
@@ -834,6 +846,10 @@ func (j *Journal) rerun(p *replayer, g *group, rec *Recovery) error {
 // [FileStorage] that is closed reads nothing. It returns ErrPruned when the storage no longer
 // holds what the range needs, and ErrPastEnd when the log ends before to. [Journal.Range] returns
 // the lowest from and the highest to for which it returns neither.
+//
+// The log's last record can be of a tick whose outcome was never logged: the process stopped in
+// it, or is running it. Replay runs that tick like any other, and when the tick aborts it returns
+// ErrOpenTail and not a divergence. onTick has then been called for every tick before it.
 func (j *Journal) Replay(
 	shard *cardinal.Shard, from, to cardinal.TickNum, onTick func(cardinal.TickResult),
 ) error {
@@ -852,14 +868,16 @@ type Audit struct {
 	// OpenTail is the log's last tick when the replay ran it and the log does not say how it
 	// ended: its record is the last thing in the log, with no commit record after it, because the
 	// process that wrote it stopped before it got there, or is still running it. The replay could
-	// not check it, and counted it as reconstructed. Zero otherwise.
+	// not check it. When the tick committed it is counted as reconstructed; when it aborted,
+	// Audit returns ErrOpenTail and the tick is counted in none of the Checks. Zero otherwise.
 	OpenTail cardinal.TickNum
 }
 
 // Audit replays as Replay does, and reports how each tick was checked against the log: verified
 // against the outcome the log records; reconstructed, when the log ends before the outcome of its
 // last tick; or unverified, when another build wrote the tick's record (see Checks). The report
-// counts the ticks from from on, the one that diverged excluded, and is valid with any error.
+// counts the ticks from from on, the one that diverged and an open tail that aborted excluded, and
+// is valid with any error.
 func (j *Journal) Audit(
 	shard *cardinal.Shard, from, to cardinal.TickNum, onTick func(cardinal.TickResult),
 ) (Audit, error) {
@@ -950,8 +968,13 @@ func (p *replayer) replayRange(
 		first = false
 
 		res, committed, err := p.step(g)
-		if committed && res.Tick >= from {
+
+		switch {
+		case committed && res.Tick >= from:
 			audit.ran(g, res, onTick)
+		case errors.Is(err, ErrOpenTail):
+			// The log's open tail, which aborted: it is counted in none of the checks.
+			audit.OpenTail = cardinal.TickNum(g.tick)
 		}
 
 		if err != nil {

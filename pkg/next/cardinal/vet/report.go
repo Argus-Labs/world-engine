@@ -180,7 +180,7 @@ func (r *Result) writeSummary(b *strings.Builder) {
 	case r.Enforce:
 		b.WriteString("enforce mode: findings fail the run\n")
 	default:
-		b.WriteString("report mode: findings do not fail the run; pass -enforce to gate on them\n")
+		b.WriteString("report mode: findings do not fail the run; pass --enforce to gate on them\n")
 	}
 
 	b.WriteString("a clean run is not proof of replay: test replay on every architecture you deploy to\n")

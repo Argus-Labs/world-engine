@@ -62,6 +62,7 @@
 //	replay ok journal=<dir> from=<number> to=<number> <counts> digest=<16 hex digits>
 //	replay unverified journal=<dir> from=<number> to=<number> <counts> digest=<16 hex digits>
 //	replay ok journal=<dir> ticks=0
+//	replay unverified journal=<dir> ticks=0
 //	replay diverged journal=<dir> from=<number> to=<number> <counts> first_divergence=<number>
 //
 // where <counts> is
@@ -69,9 +70,18 @@
 //	ticks=<count> verified=<count> reconstructed=<count> unverified=<count>
 //
 // ticks counts the ticks that reproduced, the three counts after it add up to it, digest is the
-// last one's, and the third form is a journal with nothing to replay. "replay ok" means that
-// every tick was verified; "replay unverified" that none diverged and some were reconstructed or
-// unverified.
+// last one's, the third form is a journal with nothing to replay, and the fourth a range whose
+// only tick is an open tail that aborted (see below). "replay ok" means that every tick was
+// verified; "replay unverified" that none diverged and some were reconstructed or unverified, or
+// that the range ended at an open tail that aborted.
+//
+// A shard stopped while it ran a tick leaves that tick's record as the last of its journal, with
+// nothing that says how the tick ended: the open tail. When the tick commits in the replay it is
+// counted as reconstructed. When it aborts, that is not a divergence, since the journal says
+// nothing the replay contradicts: the open tail line's reason names the abort, the range ends at
+// the tick before it, the last that reproduced, the tick is counted in none of the counts, and
+// the summary is "replay unverified", in the fourth form when no tick before it is in the range.
+// The shard's next start runs that tick again and logs how it ends.
 //
 // With --json it prints none of those lines, and one JSON object instead, with the keys in this
 // order: result ("ok", "unverified" or "diverged"), journal, from, to, ticks, verified,
@@ -80,8 +90,8 @@
 // reason, left out when there is none).
 //
 // It exits with ExitOK when every tick was verified, with ExitFailed on a divergence, and with
-// ExitUnverified when none diverged and some were reconstructed or unverified; --allow-unverified
-// makes that last case ExitOK.
+// ExitUnverified when none diverged and some were reconstructed or unverified, or the range ended
+// at an open tail that aborted; --allow-unverified makes that last case ExitOK.
 //
 // schedule [--json] prints the order the shard runs its systems in. Without --json it prints one
 // line per system, the Init systems first:

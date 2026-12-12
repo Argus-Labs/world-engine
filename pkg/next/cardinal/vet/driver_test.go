@@ -249,7 +249,7 @@ func TestWriteReport(t *testing.T) {
 		"  mathcall      1\n",
 		"  sysstate      0\n",
 		"  total         8\n",
-		"report mode: findings do not fail the run; pass -enforce to gate on them\n" +
+		"report mode: findings do not fail the run; pass --enforce to gate on them\n" +
 			"a clean run is not proof of replay: test replay on every architecture you deploy to\n",
 	} {
 		assert.Contains(t, report, want)
