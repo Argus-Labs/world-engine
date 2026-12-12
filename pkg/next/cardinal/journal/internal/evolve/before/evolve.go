@@ -49,7 +49,11 @@ func (s Scoring) Run(cardinal.Tick) {
 			s.Scores.Set(player, Score{})
 		}
 
-		s.Scores.Mut(player).Points += cmd.Body.Points
+		// Get, edit and Set, not Mut: in a command loop, Mut makes every later command's
+		// savepoint copy the row again.
+		score, _ := s.Scores.Get(player)
+		score.Points += cmd.Body.Points
+		s.Scores.Set(player, score)
 
 		return nil
 	})

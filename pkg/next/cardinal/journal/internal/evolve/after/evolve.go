@@ -60,9 +60,12 @@ func (s Scoring) Run(cardinal.Tick) {
 			s.Scores.Set(player, Score{})
 		}
 
-		score := s.Scores.Mut(player)
+		// Get, edit and Set, not Mut: in a command loop, Mut makes every later command's
+		// savepoint copy the row again.
+		score, _ := s.Scores.Get(player)
 		score.Points += cmd.Body.Points + cmd.Body.Bonus
 		score.Streak++
+		s.Scores.Set(player, score)
 
 		if score.Points >= BadgeAt && !s.Badges.Has(player) {
 			s.Badges.Set(player, Badge{Level: 1})
