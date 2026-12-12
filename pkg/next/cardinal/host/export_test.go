@@ -1,0 +1,72 @@
+package host
+
+import (
+	"context"
+	"io"
+	"time"
+
+	"github.com/argus-labs/world-engine/pkg/next/cardinal"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+)
+
+// RunMain is Main without the process: it takes the arguments and the options Main would read
+// from the command line and the environment, and returns the exit code.
+func RunMain(args []string, stdout, stderr io.Writer, opts Options, mods ...cardinal.ModuleDef) int {
+	return run(args, stdout, stderr, func() Options { return opts }, mods)
+}
+
+// ResetRegistry forgets what Wire and Configure registered.
+func ResetRegistry() {
+	global.mu.Lock()
+	defer global.mu.Unlock()
+
+	global.lock, global.codecs, global.configure = "", nil, nil
+}
+
+// Ticker returns a function that runs one tick boundary of a host that is not being served, on the
+// caller's goroutine, as the tick loop would: a benchmark's way to run the loop's own work without
+// its clock. The links are not told that the shard recovered.
+func (h *Host) Ticker() func() {
+	h.loop.ends = make([]int, len(h.opts.Links))
+	h.loop.durable = h.journal.Durable()
+	h.observer.live = true
+
+	return func() { h.boundary(time.Hour) }
+}
+
+// SessionsDrain returns how long a clean shutdown under opts writes the sessions their queues
+// before it cuts off the ones still writing.
+func SessionsDrain(opts Options) time.Duration {
+	budget := opts.shutdownBudget()
+
+	return budget.drain - budget.teardown
+}
+
+// TickRate returns the tick rate the host runs at, its default filled in.
+func (h *Host) TickRate() int {
+	return h.opts.TickRate
+}
+
+// Between runs f on the tick loop's goroutine, between two ticks, and waits for it.
+func (h *Host) Between(ctx context.Context, f func()) error {
+	return h.between(ctx, f)
+}
+
+// Normalized returns opts with the defaults New fills in, or the error New would refuse them with.
+func Normalized(opts Options) (Options, error) {
+	err := opts.normalize()
+
+	return opts, err
+}
+
+// State runs read on the tick loop's goroutine, between two ticks, with the shard, and waits for
+// it: a test's way to read the state of a shard being served.
+func (h *Host) State(ctx context.Context, read func(shard *cardinal.Shard)) error {
+	return h.between(ctx, func() { read(h.shard) })
+}
+
+// CallLinkService calls the link service of a host directly, without its listener: a test's way
+// to reach it after the listener has closed.
+func CallLinkService(h *Host, call func(cardinalv2connect.LinkServiceHandler) error) error {
+	return call(&linkService{host: h, links: h.opts.operable()})
+}

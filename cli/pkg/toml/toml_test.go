@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/argus-labs/world-engine/pkg/next/cardinal"
+
 	"github.com/argus-labs/world-engine/cli/pkg/toml"
 )
 
@@ -616,6 +618,29 @@ func TestLoad_NegativeTickRate_ReturnsError(t *testing.T) {
 	_, err := toml.Load(strings.NewReader(sample))
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "tick_rate must be non-negative")
+}
+
+// A tick rate whose tick would be shorter than a nanosecond is refused, as the shard's host
+// refuses it at boot (review F14); the greatest one with an interval is taken.
+func TestLoad_TickRateWithNoInterval_ReturnsError(t *testing.T) {
+	t.Parallel()
+
+	const sample = `
+	organization = "argus"
+	project = "rampage"
+
+	[[shards]]
+	id = "gameplay"
+	tick_rate = %d
+	`
+
+	cfg, err := toml.Load(strings.NewReader(fmt.Sprintf(sample, cardinal.MaxTickRate)))
+	require.NoError(t, err)
+	require.Equal(t, int32(cardinal.MaxTickRate), cfg.Shards[0].TickRate)
+
+	_, err = toml.Load(strings.NewReader(fmt.Sprintf(sample, cardinal.MaxTickRate+1)))
+	require.ErrorIs(t, err, cardinal.ErrInvalidTickRate)
+	require.ErrorContains(t, err, "shards[0].tick_rate")
 }
 
 func TestLoad_NegativeResourceRequest_ReturnsError(t *testing.T) {

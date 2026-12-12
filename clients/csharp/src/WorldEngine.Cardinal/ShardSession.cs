@@ -158,8 +158,11 @@ namespace WorldEngine.Cardinal
         public uint ServerProtocolEpoch { get; private set; }
 
         /// <summary>
-        /// Whether the shard's schema hash equals this client's. Inside one protocol epoch a
-        /// different hash is fine: the schemas differ by additions only.
+        /// Whether the shard's schema hash equals this client's. A shard serves a client whose
+        /// hash is that of its own cardinal.lock or of one its lock descends from at the same
+        /// protocol epoch, so a different hash on an accepted session means the client was
+        /// generated from an ancestor of the shard's lock: the shard has what the client knows,
+        /// and may have more.
         /// </summary>
         public bool SchemaMatches { get; private set; }
 
@@ -172,7 +175,11 @@ namespace WorldEngine.Cardinal
         /// <summary>The shard's explanation of a refusal. Not for parsing.</summary>
         public string HelloMessage { get; private set; } = "";
 
-        /// <summary>Whether the shard refused the session because the client must be updated.</summary>
+        /// <summary>
+        /// Whether the shard refused the session as one it cannot serve: the client's protocol
+        /// epoch or schema hash is not one the shard accepts. The client must be updated, or the
+        /// shard when the client is the newer of the two; <see cref="HelloMessage"/> says which.
+        /// </summary>
         public bool UpdateRequired => Status == SessionStatus.Refused && HelloStatus == 2;
 
         /// <summary>How many commands are waiting for a reply.</summary>

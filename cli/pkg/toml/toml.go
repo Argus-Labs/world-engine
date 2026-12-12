@@ -12,6 +12,8 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 
+	"github.com/argus-labs/world-engine/pkg/next/cardinal"
+
 	"github.com/argus-labs/world-engine/cli/pkg/dnslabel"
 )
 
@@ -162,6 +164,11 @@ func validateShard(i int, shard *Shard, seen map[string]bool) error {
 
 	if shard.TickRate < 0 {
 		return eris.Errorf("shards[%d].tick_rate must be non-negative", i)
+	}
+
+	// The shard's host refuses a rate whose tick has no interval at boot: refuse it here first.
+	if _, err := cardinal.TickInterval(int(shard.TickRate)); err != nil {
+		return eris.Wrapf(err, "shards[%d].tick_rate", i)
 	}
 
 	return validateShardResources(i, shard.Resources)

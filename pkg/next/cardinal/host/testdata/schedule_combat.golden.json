@@ -1,0 +1,826 @@
+{
+  "tick_rate": 20,
+  "stages": [],
+  "init": [],
+  "systems": [
+    {
+      "name": "combat.MeleeContactSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 0,
+      "reads": [
+        "combat.GamePhase",
+        "combat.PlayerTag",
+        "combat.EnemyTag",
+        "combat.Health",
+        "combat.Position",
+        "combat.EnemyStats"
+      ],
+      "writes": [
+        "combat.MeleeHistory"
+      ],
+      "sends": [
+        "combat.ExecuteHookSignal"
+      ],
+      "receives": [
+        "combat.MeleeContactSignal"
+      ],
+      "commands": [],
+      "emits": [],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.EnemyCollisionSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 0,
+      "reads": [
+        "combat.GamePhase",
+        "combat.DebugFlags",
+        "combat.ActiveContacts",
+        "combat.PlayerTag",
+        "combat.DownedState",
+        "combat.LevelUpMode",
+        "combat.Invulnerable",
+        "combat.Position",
+        "combat.EnemyTag",
+        "combat.EnemyStats",
+        "combat.BuffList"
+      ],
+      "writes": [
+        "combat.ContactCooldowns"
+      ],
+      "sends": [
+        "combat.ApplyDamageSignal"
+      ],
+      "receives": [],
+      "commands": [],
+      "emits": [],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.AttackPlayerSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 1,
+      "reads": [
+        "combat.GamePhase",
+        "combat.DebugFlags",
+        "combat.PlayerTag",
+        "combat.LevelUpMode",
+        "combat.Invulnerable"
+      ],
+      "writes": [],
+      "sends": [
+        "combat.ApplyDamageSignal"
+      ],
+      "receives": [],
+      "commands": [
+        "combat.AttackPlayerCommand"
+      ],
+      "emits": [],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.StunExpirySystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 1,
+      "reads": [
+        "combat.GamePhase"
+      ],
+      "writes": [
+        "combat.Stunned"
+      ],
+      "sends": [],
+      "receives": [],
+      "commands": [],
+      "emits": [
+        "combat.StatusEffectRemoved"
+      ],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.StackExpirySystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 1,
+      "reads": [
+        "combat.GamePhase"
+      ],
+      "writes": [
+        "combat.StackState"
+      ],
+      "sends": [],
+      "receives": [],
+      "commands": [],
+      "emits": [
+        "combat.StacksChanged"
+      ],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.BuffManagerSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 2,
+      "reads": [
+        "combat.GamePhase",
+        "combat.Health"
+      ],
+      "writes": [
+        "combat.Buff",
+        "combat.BuffList"
+      ],
+      "sends": [],
+      "receives": [],
+      "commands": [],
+      "emits": [
+        "combat.SpeedBoostApplied",
+        "combat.StatusEffectRemoved"
+      ],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": true,
+      "reset": false
+    },
+    {
+      "name": "combat.InvulnerabilityExpirySystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 3,
+      "reads": [
+        "combat.GamePhase",
+        "combat.DebugFlags",
+        "combat.PlayerTag",
+        "combat.DashState"
+      ],
+      "writes": [
+        "combat.Invulnerable"
+      ],
+      "sends": [],
+      "receives": [],
+      "commands": [],
+      "emits": [],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.DoTTickSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 3,
+      "reads": [
+        "combat.GamePhase",
+        "combat.Health",
+        "combat.LevelUpMode",
+        "combat.EnemyTag",
+        "combat.Position"
+      ],
+      "writes": [
+        "combat.DoT"
+      ],
+      "sends": [
+        "combat.ApplyDamageSignal",
+        "combat.RemoveDoTSignal"
+      ],
+      "receives": [],
+      "commands": [],
+      "emits": [
+        "combat.VFXSpawned"
+      ],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.AbilityCooldownSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 4,
+      "reads": [
+        "combat.GamePhase",
+        "combat.AbilityInstance",
+        "combat.Health",
+        "combat.DownedState",
+        "combat.BuffList"
+      ],
+      "writes": [
+        "combat.AbilityRuntime"
+      ],
+      "sends": [],
+      "receives": [],
+      "commands": [],
+      "emits": [
+        "combat.ActiveAbilityCooldownFinished",
+        "combat.AbilityCooldownReduced"
+      ],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": true,
+      "reset": false
+    },
+    {
+      "name": "combat.InflictStatusEffectCommandSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 5,
+      "reads": [
+        "combat.DebugFlags",
+        "combat.PlayerTag",
+        "combat.EnemyTag"
+      ],
+      "writes": [],
+      "sends": [
+        "combat.DispatchedHookSignal"
+      ],
+      "receives": [],
+      "commands": [
+        "combat.InflictStatusEffectCommand"
+      ],
+      "emits": [],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.DelayedEventQueueSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 5,
+      "reads": [
+        "combat.GamePhase",
+        "combat.Health"
+      ],
+      "writes": [
+        "combat.DelayedQueue"
+      ],
+      "sends": [
+        "combat.ExecuteHookSignal"
+      ],
+      "receives": [],
+      "commands": [],
+      "emits": [
+        "combat.EnemyDeath"
+      ],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.HookExecutorSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 6,
+      "reads": [
+        "combat.EnemyTag",
+        "combat.PlayerTag",
+        "combat.Stats",
+        "combat.PlayerWildcards"
+      ],
+      "writes": [
+        "combat.DelayedQueue"
+      ],
+      "sends": [
+        "combat.DispatchedHookSignal"
+      ],
+      "receives": [
+        "combat.ExecuteHookSignal"
+      ],
+      "commands": [],
+      "emits": [],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.RendHookSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 7,
+      "reads": [
+        "combat.GamePhase",
+        "combat.EnemyTag",
+        "combat.BossMetadata"
+      ],
+      "writes": [
+        "combat.RendMark",
+        "combat.DelayedQueue"
+      ],
+      "sends": [],
+      "receives": [
+        "combat.DispatchedHookSignal"
+      ],
+      "commands": [],
+      "emits": [],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.StackHookSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 8,
+      "reads": [
+        "combat.EnemyTag",
+        "combat.BossMetadata"
+      ],
+      "writes": [
+        "combat.StackState",
+        "combat.DelayedQueue"
+      ],
+      "sends": [],
+      "receives": [
+        "combat.DispatchedHookSignal"
+      ],
+      "commands": [],
+      "emits": [
+        "combat.StacksChanged"
+      ],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.ApplyDamageHookSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 8,
+      "reads": [
+        "combat.Stats",
+        "combat.BuffList"
+      ],
+      "writes": [],
+      "sends": [
+        "combat.ApplyDamageSignal"
+      ],
+      "receives": [
+        "combat.DispatchedHookSignal"
+      ],
+      "commands": [],
+      "emits": [],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.ApplyStunHookSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 8,
+      "reads": [
+        "combat.Health"
+      ],
+      "writes": [
+        "combat.Stunned"
+      ],
+      "sends": [],
+      "receives": [
+        "combat.DispatchedHookSignal"
+      ],
+      "commands": [],
+      "emits": [
+        "combat.StatusEffectApplied",
+        "combat.StatusEffectRemoved"
+      ],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.RemoveStatusEffectHookSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 9,
+      "reads": [
+        "combat.Health",
+        "combat.AoEZone",
+        "combat.DoT"
+      ],
+      "writes": [
+        "combat.Stunned",
+        "combat.Buff",
+        "combat.BuffList"
+      ],
+      "sends": [
+        "combat.RemoveDoTSignal"
+      ],
+      "receives": [
+        "combat.DispatchedHookSignal"
+      ],
+      "commands": [],
+      "emits": [
+        "combat.StatusEffectRemoved",
+        "combat.SpeedBoostApplied"
+      ],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": true,
+      "reset": false
+    },
+    {
+      "name": "combat.ApplyStatBoostHookSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 10,
+      "reads": [
+        "combat.Health",
+        "combat.PlayerWildcards"
+      ],
+      "writes": [
+        "combat.Buff",
+        "combat.BuffList"
+      ],
+      "sends": [],
+      "receives": [
+        "combat.DispatchedHookSignal"
+      ],
+      "commands": [],
+      "emits": [
+        "combat.SpeedBoostApplied",
+        "combat.StatusEffectApplied",
+        "combat.StatusEffectRemoved"
+      ],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": true,
+      "reset": false
+    },
+    {
+      "name": "combat.ApplyDotHookSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 11,
+      "reads": [
+        "combat.Stats",
+        "combat.PlayerWildcards"
+      ],
+      "writes": [
+        "combat.DoT"
+      ],
+      "sends": [],
+      "receives": [
+        "combat.DispatchedHookSignal"
+      ],
+      "commands": [],
+      "emits": [
+        "combat.StatusEffectApplied"
+      ],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": true,
+      "reset": false
+    },
+    {
+      "name": "combat.RemoveDotHookSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 12,
+      "reads": [
+        "combat.Health",
+        "combat.DoT"
+      ],
+      "writes": [],
+      "sends": [
+        "combat.RemoveDoTSignal"
+      ],
+      "receives": [
+        "combat.DispatchedHookSignal"
+      ],
+      "commands": [],
+      "emits": [],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.MobFuseDetonationSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 13,
+      "reads": [
+        "combat.GamePhase",
+        "combat.EnemyTag",
+        "combat.MobAbilityState",
+        "combat.Position"
+      ],
+      "writes": [
+        "combat.Health",
+        "combat.DelayedQueue"
+      ],
+      "sends": [
+        "combat.EnemyDeathSignal"
+      ],
+      "receives": [],
+      "commands": [],
+      "emits": [],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.DamageProcessingSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 14,
+      "reads": [
+        "combat.Position",
+        "combat.AbilityInstance",
+        "combat.EnemyTag",
+        "combat.EnemyStats",
+        "combat.BossMetadata",
+        "combat.PlayerTag",
+        "combat.DownedState",
+        "combat.DashState",
+        "combat.LevelUpMode",
+        "combat.Invulnerable",
+        "combat.PlayerWildcards",
+        "combat.Stats",
+        "combat.DebugFlags",
+        "combat.GamePhase"
+      ],
+      "writes": [
+        "combat.Health",
+        "combat.RoomBound",
+        "combat.ConstructTag",
+        "combat.PetShield",
+        "combat.LastHit",
+        "combat.MobAbilityState",
+        "combat.AbilityRuntime",
+        "combat.DelayedQueue"
+      ],
+      "sends": [
+        "combat.EnemyDeathSignal",
+        "combat.BossDeathSignal",
+        "combat.DamageAppliedSignal",
+        "combat.ProjectileDamageResolvedSignal"
+      ],
+      "receives": [
+        "combat.ApplyDamageSignal"
+      ],
+      "commands": [],
+      "emits": [
+        "combat.DamageApplied",
+        "combat.EnemyHealthUpdate",
+        "combat.BossHealthUpdate",
+        "combat.BossDeath",
+        "combat.ConstructHealthUpdate",
+        "combat.ShieldStateChanged"
+      ],
+      "pushes": [
+        "combat.HealthIntent"
+      ],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.MobDeathExplosionSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 15,
+      "reads": [],
+      "writes": [
+        "combat.DelayedQueue"
+      ],
+      "sends": [],
+      "receives": [
+        "combat.EnemyDeathSignal"
+      ],
+      "commands": [],
+      "emits": [],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.MetricTrackingSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 15,
+      "reads": [
+        "combat.GamePhase"
+      ],
+      "writes": [
+        "combat.Metric"
+      ],
+      "sends": [],
+      "receives": [
+        "combat.DamageAppliedSignal",
+        "combat.EnemyDeathSignal",
+        "combat.BossDeathSignal"
+      ],
+      "commands": [],
+      "emits": [],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.PlayerHealthSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 16,
+      "reads": [
+        "combat.GamePhase",
+        "combat.PlayerTag",
+        "combat.Position"
+      ],
+      "writes": [
+        "combat.Health",
+        "combat.DownedState",
+        "combat.Metric",
+        "combat.Velocity",
+        "combat.DashState",
+        "combat.LastHit"
+      ],
+      "sends": [
+        "combat.HealthUpdateRequestSignal"
+      ],
+      "receives": [],
+      "commands": [],
+      "emits": [
+        "combat.PlayerDowned"
+      ],
+      "pushes": [],
+      "drains": [
+        "combat.HealthIntent"
+      ],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.HealthUpdateEmitterSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 17,
+      "reads": [],
+      "writes": [],
+      "sends": [],
+      "receives": [
+        "combat.HealthUpdateRequestSignal"
+      ],
+      "commands": [],
+      "emits": [
+        "combat.HealthUpdate"
+      ],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    },
+    {
+      "name": "combat.DotRemovalSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 18,
+      "reads": [
+        "combat.DoT"
+      ],
+      "writes": [],
+      "sends": [],
+      "receives": [
+        "combat.RemoveDoTSignal"
+      ],
+      "commands": [],
+      "emits": [
+        "combat.StatusEffectRemoved"
+      ],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": true,
+      "reset": false
+    },
+    {
+      "name": "combat.EnemyCleanupSystem",
+      "module": "combat",
+      "stage": "",
+      "wave": 19,
+      "reads": [
+        "combat.DoT",
+        "combat.Buff",
+        "combat.Stunned"
+      ],
+      "writes": [],
+      "sends": [],
+      "receives": [
+        "combat.EnemyDeathSignal",
+        "combat.BossDeathSignal"
+      ],
+      "commands": [],
+      "emits": [
+        "combat.StatusEffectRemoved"
+      ],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": true,
+      "reset": false
+    },
+    {
+      "name": "projectile_stub.ProjectileResolvedSink",
+      "module": "projectile_stub",
+      "stage": "",
+      "wave": 20,
+      "reads": [],
+      "writes": [],
+      "sends": [],
+      "receives": [
+        "combat.ProjectileDamageResolvedSignal"
+      ],
+      "commands": [],
+      "emits": [],
+      "pushes": [],
+      "drains": [],
+      "posts": [],
+      "resources": [],
+      "entities": false,
+      "reset": false
+    }
+  ]
+}

@@ -257,6 +257,17 @@ func TestARefusedMessageParksItsDestination(t *testing.T) {
 	require.Equal(t, 1, p.east.link.Stats().Parked)
 	require.Empty(t, blobsGot(t, p.west), "the small blob went before the big one")
 
+	// What an operator is shown: the destination, the broker's answer, the refused blob, and both
+	// blobs waiting.
+	listed := p.east.link.Parked()
+	require.Len(t, listed, 1)
+	require.Equal(t, p.west.addr, listed[0].To)
+	require.Equal(t, parked.Reason, listed[0].Reason)
+	require.Equal(t, cardinal.OutboxID{Tick: cardinal.TickNum(parked.Tick), Seq: parked.Seq}, listed[0].Refused)
+	require.Equal(t, 2, listed[0].Messages)
+	require.Greater(t, listed[0].Bytes, 2*smallPayload)
+	require.False(t, listed[0].Since.IsZero())
+
 	require.ErrorIs(t, p.east.link.Retry("world.nowhere"), isc.ErrNotParked)
 	require.NoError(t, p.east.link.Drop(p.west.addr))
 
@@ -275,6 +286,7 @@ func TestARefusedMessageParksItsDestination(t *testing.T) {
 	stats := p.east.link.Stats()
 	require.Zero(t, stats.Parked)
 	require.Equal(t, uint64(1), stats.Dropped)
+	require.Empty(t, p.east.link.Parked())
 }
 
 // TestAParkedDestinationOutlivesTheProcess parks a destination, restarts the sender, and finds

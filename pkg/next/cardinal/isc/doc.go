@@ -37,6 +37,38 @@
 // nothing and has kept beside it since. The inputs Admit appends are for the tick that follows:
 // their bodies point at values the link uses again at the next Admit.
 //
+// A game served by package host does not write that loop: it puts the link in the host's options,
+// with the outbox limits that keep a message the broker would refuse from being posted, and the
+// host's meter provider for the link's metrics, in a function it registers with host.Configure
+// before host.Main:
+//
+//	host.Configure(func(o *host.Options) {
+//		// Measure a message as the link publishes it; the largest is the broker's max_payload
+//		// unless CARDINAL_OUTBOX_MESSAGE_BYTES says otherwise.
+//		o.Outbox.Size = isc.Sizer(addr, o.Lock, o.Codecs...)
+//		if o.Outbox.MessageBytes == 0 {
+//			o.Outbox.MessageBytes = isc.DefaultMaxPayload
+//		}
+//
+//		provider := o.MeterProvider
+//		if provider == nil {
+//			provider = otel.GetMeterProvider() // the one host.Run installs
+//		}
+//
+//		link, err := isc.New(isc.Options{
+//			Address: addr, Conn: nc, Catalog: catalog, TickRate: o.TickRate,
+//			Meter: provider.Meter(isc.MeterName),
+//		})
+//		if err != nil {
+//			log.Fatal(err)
+//		}
+//
+//		o.Links = append(o.Links, link)
+//	})
+//
+// The limits apply in every mode of host.Main, the replay's too: they are part of the journal's
+// config hash, and a replay under other limits checks nothing.
+//
 // # What happens to a message
 //
 // A posted message is state of the sending shard until it is acknowledged. The link publishes
@@ -104,5 +136,7 @@
 // A message the broker refuses for good all the same, larger than it takes, parks its
 // destination: nothing more goes there, the messages stay in the outbox in order, and the shard's
 // [Outbound] records why. An operator calls [Link.Retry] once the broker takes the message, or
-// [Link.Drop] to dead-letter it and go on.
+// [Link.Drop] to dead-letter it and go on; [Link.Parked] lists what waits. A Link is a
+// host.OperableLink: a host serves the three, as the protocol's LinkService, on its management
+// listener.
 package isc
