@@ -35,7 +35,8 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&opts.Dir, "C", "", "run in `dir` instead of the current directory")
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, "usage: cardinal-vet [flags] packages...")
-		fmt.Fprintln(stderr, "Checks the determinism rules of the simulation packages named by the patterns.")
+		fmt.Fprintln(stderr, "Runs the named determinism checks over the simulation packages the patterns match.")
+		fmt.Fprintln(stderr, "A clean run is not proof of replay: test replay on every architecture you deploy to.")
 		flags.PrintDefaults()
 	}
 
@@ -148,6 +149,8 @@ func (r *Result) writeHeader(b *strings.Builder) {
 		fmt.Fprintf(b, "  %s\n", pkg)
 	}
 
+	fmt.Fprintf(b, "checks: %s\n", strings.Join(r.Checks, ", "))
+
 	if len(r.Targets) == 0 {
 		b.WriteString("assembly scan: skipped\n")
 	} else {
@@ -178,6 +181,8 @@ func (r *Result) writeSummary(b *strings.Builder) {
 	default:
 		b.WriteString("report mode: findings do not fail the run; pass -enforce to gate on them\n")
 	}
+
+	b.WriteString("a clean run is not proof of replay: test replay on every architecture you deploy to\n")
 }
 
 // instructionCounts totals the fused instructions of the plain package build per target, and says

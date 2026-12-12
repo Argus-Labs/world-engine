@@ -64,6 +64,10 @@ func TestRunReportsEveryRule(t *testing.T) {
 
 	assert.Equal(t, []string{gameImportPath}, res.Packages)
 	assert.Equal(t, []string{"arm64", "amd64/v3"}, res.Targets)
+	assert.Equal(t, []string{
+		vet.RuleFMA, vet.RuleAssembly, vet.RuleMathCall, vet.RuleFloatConv,
+		vet.RuleMapRange, vet.RuleNondet, vet.RuleSysState, vet.RuleDirective,
+	}, res.Checks)
 
 	for _, f := range res.Findings {
 		assert.NotEmpty(t, f.Message, "%s has no message", f.Rule)
@@ -108,6 +112,8 @@ func TestRunEnforce(t *testing.T) {
 
 	// Without the scan there is no fma finding and no target.
 	assert.Empty(t, res.Targets)
+	assert.NotContains(t, res.Checks, vet.RuleFMA)
+	assert.Len(t, res.Checks, 7)
 	assert.Zero(t, res.Count(vet.RuleFMA))
 	assert.Len(t, res.Findings, 5)
 
@@ -216,7 +222,9 @@ func TestWriteReport(t *testing.T) {
 	report := out.String()
 
 	for _, want := range []string{
-		"cardinal vet: 1 package, report mode\n  " + gameImportPath + "\nassembly scan: arm64, amd64/v3\n",
+		"cardinal vet: 1 package, report mode\n  " + gameImportPath +
+			"\nchecks: fma, assembly, mathcall, floatconv, maprange, nondet, sysstate, directive" +
+			"\nassembly scan: arm64, amd64/v3\n",
 		"\nfma: 2\n",
 		// Positions are relative to the run directory, and the source line is quoted.
 		"  testdata/driver/game/game.go:27: fused multiply-add: arm64 1x FMADDD; amd64/v3 none\n",
@@ -236,7 +244,8 @@ func TestWriteReport(t *testing.T) {
 		"  mathcall      1\n",
 		"  sysstate      0\n",
 		"  total         7\n",
-		"report mode: findings do not fail the run; pass -enforce to gate on them\n",
+		"report mode: findings do not fail the run; pass -enforce to gate on them\n" +
+			"a clean run is not proof of replay: test replay on every architecture you deploy to\n",
 	} {
 		assert.Contains(t, report, want)
 	}
@@ -263,7 +272,8 @@ func TestMainExitStatus(t *testing.T) {
 	code, stdout, stderr := run("-no-scan", gamePackage)
 	assert.Zero(t, code)
 	assert.Empty(t, stderr)
-	assert.Contains(t, stdout, "cardinal vet: 1 package, report mode\n  "+gameImportPath+"\nassembly scan: skipped\n")
+	assert.Contains(t, stdout, "cardinal vet: 1 package, report mode\n  "+gameImportPath+
+		"\nchecks: assembly, mathcall, floatconv, maprange, nondet, sysstate, directive\nassembly scan: skipped\n")
 	assert.Contains(t, stdout, "  total         5\n")
 
 	// Enforce mode turns the same findings into exit status 1, and still prints them.
@@ -277,13 +287,14 @@ func TestMainExitStatus(t *testing.T) {
 	code, stdout, _ = run("-enforce", "-no-scan", "-C", "..", "./fixed", "./detmath")
 	assert.Zero(t, code)
 	assert.Contains(t, stdout, "cardinal vet: 2 packages, enforce mode\n")
-	assert.Contains(t, stdout, "no findings\n")
+	assert.Contains(t, stdout, "no findings\na clean run is not proof of replay")
 
 	// A run that cannot be made is status 2, with the reason on stderr.
 	code, stdout, stderr = run()
 	assert.Equal(t, 2, code)
 	assert.Empty(t, stdout)
 	assert.Contains(t, stderr, "usage: cardinal-vet [flags] packages...")
+	assert.Contains(t, stderr, "A clean run is not proof of replay")
 
 	code, _, stderr = run("-no-such-flag", gamePackage)
 	assert.Equal(t, 2, code)

@@ -71,6 +71,9 @@ type Result struct {
 	Findings []Finding
 	// Packages are the import paths that were checked.
 	Packages []string
+	// Checks are the names of the checks that ran, in report order: every rule, less fma when the
+	// scan was skipped.
+	Checks []string
 	// Targets are the names of the scanned targets; empty when the scan was skipped.
 	Targets []string
 	// Enforce is the mode the run was made in.
@@ -96,7 +99,10 @@ func Run(ctx context.Context, opts Options, patterns ...string) (*Result, error)
 		return nil, fmt.Errorf("vet: resolving the directory: %w", err)
 	}
 
-	res := &Result{Enforce: opts.Enforce, Dir: dir}
+	res := &Result{Enforce: opts.Enforce, Dir: dir, Checks: reportOrder()}
+	if opts.SkipScan {
+		res.Checks = slices.DeleteFunc(res.Checks, func(rule string) bool { return rule == RuleFMA })
+	}
 
 	pkgs, err := loadPackages(ctx, dir, patterns)
 	if err != nil {
@@ -108,25 +114,12 @@ func Run(ctx context.Context, opts Options, patterns ...string) (*Result, error)
 		res.Findings = append(res.Findings, assemblyFindings(pkg)...)
 	}
 
-	graph, err := checker.Analyze(Analyzers(), pkgs, nil)
+	findings, err := analyze(pkgs)
 	if err != nil {
-		return nil, fmt.Errorf("vet: running the analyzers: %w", err)
+		return nil, err
 	}
 
-	for _, act := range graph.Roots {
-		if act.Err != nil {
-			return nil, fmt.Errorf("vet: %s on %s: %w", act.Analyzer.Name, act.Package.PkgPath, act.Err)
-		}
-
-		for _, d := range act.Diagnostics {
-			finding := Finding{Rule: act.Analyzer.Name, Pos: act.Package.Fset.Position(d.Pos), Message: d.Message}
-			if len(d.SuggestedFixes) > 0 {
-				finding.Suggestion = d.SuggestedFixes[0].Message
-			}
-
-			res.Findings = append(res.Findings, finding)
-		}
-	}
+	res.Findings = append(res.Findings, findings...)
 
 	if !opts.SkipScan {
 		targets := opts.Targets
@@ -151,6 +144,33 @@ func Run(ctx context.Context, opts Options, patterns ...string) (*Result, error)
 	sortFindings(res.Findings)
 
 	return res, nil
+}
+
+// analyze runs every analyzer of [Analyzers] over pkgs and returns what they report.
+func analyze(pkgs []*packages.Package) ([]Finding, error) {
+	graph, err := checker.Analyze(Analyzers(), pkgs, nil)
+	if err != nil {
+		return nil, fmt.Errorf("vet: running the analyzers: %w", err)
+	}
+
+	var findings []Finding
+
+	for _, act := range graph.Roots {
+		if act.Err != nil {
+			return nil, fmt.Errorf("vet: %s on %s: %w", act.Analyzer.Name, act.Package.PkgPath, act.Err)
+		}
+
+		for _, d := range act.Diagnostics {
+			finding := Finding{Rule: act.Analyzer.Name, Pos: act.Package.Fset.Position(d.Pos), Message: d.Message}
+			if len(d.SuggestedFixes) > 0 {
+				finding.Suggestion = d.SuggestedFixes[0].Message
+			}
+
+			findings = append(findings, finding)
+		}
+	}
+
+	return findings, nil
 }
 
 // loadPackages loads and type-checks the non-test files of the matched packages. Dependencies

@@ -3,7 +3,7 @@
 //
 // # What it checks
 //
-// One check reads compiled code and the rest read source.
+// Enforcement is a fixed set of named checks. One reads compiled code and the rest read source:
 //
 //   - fma: [ScanFMA] compiles the packages for arm64 and for amd64 at GOAMD64=v3 and reports
 //     every fused multiply-add instruction. A fused a*b+c rounds once where the plain operations
@@ -15,8 +15,9 @@
 //   - floatconv: float-to-integer conversions, whose result for NaN and out-of-range values is
 //     left to the implementation and differs between amd64 and arm64.
 //   - maprange: iteration in map order, unless the keys are provably sorted first.
-//   - nondet: the wall clock, global and crypto randomness, goroutines, channels and select,
-//     I/O, environment reads, scheduler state, addresses and cgo.
+//   - nondet: the wall clock, global and crypto randomness, random hash seeds (hash/maphash),
+//     goroutines, channels and select, I/O, environment reads, scheduler state, addresses and
+//     cgo.
 //   - sysstate: writes to non-handle fields of a system from its own methods, plain fields kept
 //     beside handles included; such fields are immutable configuration. The framework and its
 //     handle types are recognised by import path, so a game package may share the framework's
@@ -55,11 +56,19 @@
 // reported. The fma and assembly rules have no escape hatch: rounding a product costs no
 // instruction, and nothing here can vouch for what an assembly file computes.
 //
+// # What a clean run means
+//
+// A clean run means that none of the checks above found anything in the packages it was given,
+// and nothing more. It does not prove that the simulation replays: the checks cannot see a
+// package that was not named, a mutable package variable, or a write hidden behind a method call
+// or an alias. Replay is a separate requirement. A game that relies on it needs replay tests that
+// run the same inputs twice and compare digests, on every architecture it deploys to.
+//
 // # Report and enforce
 //
-// [Run] returns structured findings and [Result.WriteReport] renders them. By default a run only
-// reports. With [Options.Enforce] the findings fail it: that is the mode for a game that opts
-// into the cross-architecture guarantee.
+// [Run] returns structured findings and [Result.WriteReport] renders them, starting with the
+// checks that ran. By default a run only reports. With [Options.Enforce] the findings fail it:
+// that is the mode for a game that gates its builds on the checks.
 //
 // Framework code has no choice: the tests of this package scan the framework's packages and fail
 // on any fused multiply-add or inexact math function.

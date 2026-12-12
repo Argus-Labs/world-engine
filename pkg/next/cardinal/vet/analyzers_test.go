@@ -97,6 +97,7 @@ func TestNondetAnalyzer(t *testing.T) {
 	assert.Contains(t, fixes["rand.Intn draws from the global random source"], "cardinal.RNG")
 	assert.Contains(t, fixes["go statement: goroutines run in an order the scheduler picks"], "Signal")
 	assert.Contains(t, fixes["os.Getenv does I/O or reads the environment"], "host side")
+	assert.Contains(t, fixes["maphash.MakeSeed makes a seed that is random in every process"], "hash/fnv")
 }
 
 func TestSysStateAnalyzer(t *testing.T) {
@@ -112,6 +113,24 @@ func TestSysStateKnowsTheFrameworkByPath(t *testing.T) {
 	t.Parallel()
 
 	analysistest.Run(t, analysistest.TestData(), analyzer(t, vet.RuleSysState), "samename")
+}
+
+// TestNondetFindsRandomSeeds runs the rule over the review's second probe, a system that hashes
+// with a new maphash seed.
+func TestNondetFindsRandomSeeds(t *testing.T) {
+	t.Parallel()
+
+	analysistest.Run(t, analysistest.TestData(), analyzer(t, vet.RuleNondet), "seeded")
+}
+
+// TestAnalyzersPassTheProbeControl runs every analyzer over the two probes written within the
+// rules: none reports anything.
+func TestAnalyzersPassTheProbeControl(t *testing.T) {
+	t.Parallel()
+
+	for _, a := range vet.Analyzers() {
+		analysistest.Run(t, analysistest.TestData(), a, "control")
+	}
 }
 
 func TestDirectiveAnalyzer(t *testing.T) {

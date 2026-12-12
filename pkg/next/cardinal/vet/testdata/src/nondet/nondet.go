@@ -5,6 +5,8 @@ import (
 	"bytes"
 	crand "crypto/rand"
 	"fmt"
+	"hash/fnv"
+	"hash/maphash"
 	"io"
 	"math/rand"
 	randv2 "math/rand/v2"
@@ -52,6 +54,28 @@ func randomness(seed uint64) int {
 	legacy := rand.New(rand.NewSource(int64(seed)))
 
 	return a + int(b) + c + seeded.IntN(10) + legacy.Intn(10)
+}
+
+// Every maphash seed is random: one from MakeSeed, and the one a Hash picks on first use when it
+// was given none.
+func hashSeeds(key string) uint64 {
+	seed := maphash.MakeSeed()                 // want `maphash\.MakeSeed makes a seed that is random in every process`
+	a := maphash.String(seed, key)             // want `maphash\.String hashes with a seed that is random in every process`
+	b := maphash.Comparable(maphash.Seed{}, 7) // want `maphash\.Comparable hashes with a seed that is random in every process`
+
+	var h maphash.Hash
+
+	h.WriteString(key)
+	maphash.WriteComparable(&h, 7)
+
+	c := h.Sum64()      // want `maphash\.Hash\.Sum64 hashes with a seed that is random in every process`
+	h.SetSeed(h.Seed()) // want `maphash\.Hash\.Seed returns a seed that is random in every process`
+
+	// A fixed hash function gives the same value in every process: no diagnostics.
+	f := fnv.New64a()
+	_, _ = f.Write([]byte(key))
+
+	return a + b + c + f.Sum64()
 }
 
 func concurrency(work []int) int {

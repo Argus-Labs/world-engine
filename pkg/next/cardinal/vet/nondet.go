@@ -12,8 +12,10 @@ import (
 
 // The fixes the nondeterminism rule suggests.
 const (
-	fixClock   = "use the Tick passed to Run: its Number and Time are the same in every replay"
-	fixRandom  = "use a cardinal.RNG kept in state, so the stream is part of the snapshot"
+	fixClock  = "use the Tick passed to Run: its Number and Time are the same in every replay"
+	fixRandom = "use a cardinal.RNG kept in state, so the stream is part of the snapshot"
+	fixSeed   = "maphash is seeded at random by design, and a Hash given no seed picks one on first use: " +
+		"hash with a fixed function such as hash/fnv, or draw from a cardinal.RNG kept in state"
 	fixSerial  = "systems run one at a time: pass values with a Signal, a Queue or a table"
 	fixIO      = "do I/O on the host side: data comes in as commands and leaves as events or outbox messages"
 	fixRuntime = "do not let scheduler or machine facts into state"
@@ -27,11 +29,15 @@ type nondetSource struct {
 	fix  string
 	// only limits the rule to these names. When nil, every function and variable counts.
 	only []string
+	// named says what a few names do, where it differs from does.
+	named map[string]string
 	// except lists names that are harmless: constructors that take an explicit seed.
 	except []string
 	// receivers lists the types of the package whose methods perform the I/O (io.Reader, os.File).
 	// Methods of its other types are pure: an os.FileMode or a net.IP only holds a value.
 	receivers []string
+	// methods limits the rule to these methods of the receivers. When nil, every method counts.
+	methods []string
 	// funcsOnly leaves the package's variables alone (io.EOF is only an error value).
 	funcsOnly bool
 }
@@ -65,10 +71,22 @@ func nondetSources() map[string]nondetSource {
 	}
 
 	return map[string]nondetSource{
-		"time":          {does: "reads the wall clock", fix: fixClock, only: clock},
-		"math/rand":     {does: "draws from the global random source", fix: fixRandom, except: seeded},
-		"math/rand/v2":  {does: "draws from the global random source", fix: fixRandom, except: seeded},
-		"crypto/rand":   {does: "draws crypto randomness", fix: fixRandom},
+		"time":         {does: "reads the wall clock", fix: fixClock, only: clock},
+		"math/rand":    {does: "draws from the global random source", fix: fixRandom, except: seeded},
+		"math/rand/v2": {does: "draws from the global random source", fix: fixRandom, except: seeded},
+		"crypto/rand":  {does: "draws crypto randomness", fix: fixRandom},
+		// Every maphash seed is random: MakeSeed makes one, and a Hash given none picks one on first
+		// use. What leaves the package is a hash or a seed; writing into a Hash only feeds it.
+		"hash/maphash": {
+			does: "hashes with a seed that is random in every process", fix: fixSeed,
+			only:      []string{"MakeSeed", "Bytes", "String", "Comparable"},
+			receivers: []string{"Hash"},
+			methods:   []string{"Sum", "Sum64", "Seed"},
+			named: map[string]string{
+				"MakeSeed": "makes a seed that is random in every process",
+				"Seed":     "returns a seed that is random in every process",
+			},
+		},
 		"runtime":       {does: "reads scheduler or machine state", fix: fixRuntime, only: scheduler},
 		"fmt":           {does: "does I/O on the standard streams", fix: fixIO, only: stdio},
 		"os":            system,
@@ -88,8 +106,8 @@ func nondetSources() map[string]nondetSource {
 }
 
 // newNondetAnalyzer reports sources of nondeterminism in simulation code: the wall clock, global
-// and crypto randomness, goroutines, channel operations and select, I/O, environment reads,
-// scheduler and machine state, addresses turned into integers, and cgo.
+// and crypto randomness, random hash seeds, goroutines, channel operations and select, I/O,
+// environment reads, scheduler and machine state, addresses turned into integers, and cgo.
 //
 // Every reference counts, not only calls: a function value is called later, out of sight. Types
 // and constants of the listed packages are not reported, so a [time.Duration] or an [os.FileMode] is
@@ -97,8 +115,8 @@ func nondetSources() map[string]nondetSource {
 func newNondetAnalyzer() *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name: RuleNondet,
-		Doc: "report nondeterminism sources: wall clock, global or crypto randomness, goroutines, " +
-			"channels and select, I/O and environment reads, scheduler state, addresses, cgo",
+		Doc: "report nondeterminism sources: wall clock, global or crypto randomness, random hash seeds, " +
+			"goroutines, channels and select, I/O and environment reads, scheduler state, addresses, cgo",
 		Run: runNondet,
 	}
 }
@@ -108,16 +126,16 @@ func runNondet(pass *analysis.Pass) (any, error) {
 	sources := nondetSources()
 
 	for _, file := range sourceFiles(pass) {
-		for _, imp := range file.Imports {
-			if imp.Path.Value == `"C"` {
-				rep.report(imp, "cgo runs C code the determinism checks cannot see", fixCgo)
-			}
-		}
+		reportCgo(rep, file)
+
+		inMemory := hashWrites(pass.TypesInfo, file)
 
 		ast.Inspect(file, func(n ast.Node) bool {
 			switch node := n.(type) {
 			case *ast.Ident:
-				reportNondetUse(pass.TypesInfo, rep, sources, node)
+				if !inMemory[node] {
+					reportNondetUse(pass.TypesInfo, rep, sources, node)
+				}
 			case *ast.GoStmt:
 				rep.report(nodeRange{pos: node.Go, end: node.Go + token.Pos(len("go"))},
 					"go statement: goroutines run in an order the scheduler picks", fixSerial)
@@ -147,13 +165,42 @@ func runNondet(pass *analysis.Pass) (any, error) {
 	return nil, nil //nolint:nilnil // an analyzer without a result returns (nil, nil) by contract
 }
 
+// reportCgo reports an import of "C".
+func reportCgo(rep *reporter, file *ast.File) {
+	for _, imp := range file.Imports {
+		if imp.Path.Value == `"C"` {
+			rep.report(imp, "cgo runs C code the determinism checks cannot see", fixCgo)
+		}
+	}
+}
+
+// hashWrites returns the selectors in file that call an io method on a hash: a [hash.Hash] is an
+// [io.Writer], but writing to it stays in memory.
+func hashWrites(info *types.Info, file *ast.File) map[*ast.Ident]bool {
+	writes := map[*ast.Ident]bool{}
+
+	ast.Inspect(file, func(n ast.Node) bool {
+		if expr, ok := n.(*ast.SelectorExpr); ok {
+			if sel := info.Selections[expr]; sel != nil && isHash(sel.Recv()) {
+				if path, _ := methodReceiver(sel.Obj()); path == "io" {
+					writes[expr.Sel] = true
+				}
+			}
+		}
+
+		return true
+	})
+
+	return writes
+}
+
 // reportNondetUse reports an identifier that names a nondeterministic function or variable.
 func reportNondetUse(info *types.Info, rep *reporter, sources map[string]nondetSource, id *ast.Ident) {
 	obj := info.Uses[id]
 
 	if path, receiver := methodReceiver(obj); path != "" {
-		if src, ok := sources[path]; ok && slices.Contains(src.receivers, receiver) {
-			rep.report(id, pathBase(path)+"."+receiver+"."+obj.Name()+" "+src.does, src.fix)
+		if src, ok := sources[path]; ok && src.coversMethod(receiver, obj.Name()) {
+			rep.report(id, pathBase(path)+"."+receiver+"."+obj.Name()+" "+src.what(obj.Name()), src.fix)
 		}
 
 		return
@@ -173,7 +220,21 @@ func reportNondetUse(info *types.Info, rep *reporter, sources map[string]nondetS
 		return
 	}
 
-	rep.report(id, pathBase(path)+"."+name+" "+src.does, src.fix)
+	rep.report(id, pathBase(path)+"."+name+" "+src.what(name), src.fix)
+}
+
+// coversMethod reports whether the method name of the package's type receiver is a source.
+func (src nondetSource) coversMethod(receiver, name string) bool {
+	return slices.Contains(src.receivers, receiver) && (src.methods == nil || slices.Contains(src.methods, name))
+}
+
+// what says what using name does.
+func (src nondetSource) what(name string) string {
+	if does, ok := src.named[name]; ok {
+		return does
+	}
+
+	return src.does
 }
 
 // reportNondetCall reports channel builtins and the conversion of an address to an integer.
@@ -200,6 +261,23 @@ func reportNondetCall(info *types.Info, rep *reporter, call *ast.CallExpr) {
 			rep.report(call, "conversion of a pointer to an integer exposes an address", fixAddress)
 		}
 	}
+}
+
+// isHash reports whether t, or the type t points to, is declared in package hash or below it,
+// such as the [hash.Hash64] hash/fnv returns.
+func isHash(t types.Type) bool {
+	if ptr, ok := t.Underlying().(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return false
+	}
+
+	path := named.Obj().Pkg().Path()
+
+	return path == "hash" || strings.HasPrefix(path, "hash/")
 }
 
 func isChan(t types.Type) bool {
