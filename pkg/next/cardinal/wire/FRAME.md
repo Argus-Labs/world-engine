@@ -16,7 +16,7 @@ it belongs to the transport and is not defined here.
 |---|---|---|---|
 | 1 | client | `ClientHello` | First and only hello. Carries the client's `protocol_epoch` and `schema_hash` (both constants the generator emits) and the last `stream_epoch` it saw, or 0. |
 | 2 | server | `ServerHello` | `status` other than `OK`, known or not, is a refusal and the stream ends. `UPDATE_REQUIRED` means the epochs differ. |
-| 3 | server | `Baseline` (1 or more) | Full visible state at one tick. |
+| 3 | server | `Baseline` (1 or more) | Full visible state at one tick, as this stream would hold it had it been connected all along (see the note on rate-limited tables below). |
 | 4 | server | `TickFrame` (many) | Deltas, increasing `tick`. |
 | any time after 2 | client | `Command` | `seq` starts at 1 and counts up by 1. |
 
@@ -50,6 +50,11 @@ Never narrow an entity to 32 bits.
    set every singleton to its zero value.
 2. Apply `tables`, then `singletons`, exactly as a tick frame's upserts.
 3. If `more` is false, the state is now complete as of `tick`. Until then it must not be shown.
+
+A table replicated at less than tick rate sends a row's latest value only on its flush ticks. A
+baseline carries, for such a table, the value last sent to the stream's peers, not the value the
+shard holds at `tick`: the next flush then brings a late joiner to the same state as everyone
+else. A client needs no special handling.
 
 ## Applying a `TickFrame`
 

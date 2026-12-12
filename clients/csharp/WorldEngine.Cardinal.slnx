@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/WorldEngine.Cardinal/WorldEngine.Cardinal.csproj" />
+  <Project Path="samples/WorldEngine.Cardinal.Samples/WorldEngine.Cardinal.Samples.csproj" />
+  <Project Path="tests/WorldEngine.Cardinal.Tests/WorldEngine.Cardinal.Tests.csproj" />
+</Solution>
