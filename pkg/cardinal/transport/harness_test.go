@@ -452,11 +452,12 @@ type client struct {
 	mirror *replica.Mirror
 	cancel context.CancelFunc
 
+	// early are the replies that came in a reply batch before the frame of the tick that answered
+	// them.
+	early *earlyReplies
+
 	mu      sync.Mutex
 	replies map[uint64][]replica.Reply
-	// early are the numbers of the replies that came in a reply batch before the frame of the
-	// tick that answered them: a reply the shard let go too soon.
-	early   []uint64
 	blobs   []uint64
 	applied int
 	err     error
@@ -464,6 +465,29 @@ type client struct {
 	done chan struct{}
 	// hold stops the reader between two messages while it is held.
 	hold sync.Mutex
+}
+
+// earlyReplies are the numbers of the replies a stream was sent in a reply batch before the frame
+// of the tick that answered them: replies the shard let go too soon. They are kept apart from the
+// client, so that the check at the end of the test keeps nothing else of the client alive: a test
+// that opens sessions by the thousand would otherwise hold every one's mirror until it ends.
+type earlyReplies struct {
+	mu   sync.Mutex
+	seqs []uint64
+}
+
+func (e *earlyReplies) add(seq uint64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	e.seqs = append(e.seqs, seq)
+}
+
+func (e *earlyReplies) all() []uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	return slices.Clone(e.seqs)
 }
 
 type clientOptions struct {
@@ -605,17 +629,15 @@ func (h *harness) tryOpen(player string, opts clientOptions) (*client, error) {
 		return nil, err
 	}
 
+	early := &earlyReplies{}
 	c := &client{
 		t: h.t, h: h, id: id, sess: sess, mirror: replica.NewMirror(h.catalog), cancel: cancel,
-		replies: make(map[uint64][]replica.Reply), done: make(chan struct{}),
+		early: early, replies: make(map[uint64][]replica.Reply), done: make(chan struct{}),
 	}
 
 	// Whatever the test is about: a reply in a batch follows the frame of the tick it is of.
 	h.t.Cleanup(func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-
-		require.Empty(h.t, c.early, "stream %s was sent replies ahead of the frames of their ticks", id)
+		require.Empty(h.t, early.all(), "stream %s was sent replies ahead of the frames of their ticks", id)
 	})
 
 	go c.read()
@@ -670,7 +692,7 @@ func (c *client) read() {
 			c.replies[reply.Seq] = append(c.replies[reply.Seq], reply)
 
 			if reply.Tick > c.mirror.Tick() {
-				c.early = append(c.early, reply.Seq)
+				c.early.add(reply.Seq)
 			}
 		}
 

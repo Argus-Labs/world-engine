@@ -130,8 +130,11 @@ namespace WorldEngine.Cardinal.Tests.Live
             }
         }
 
-        /// <summary>Starts a shard on a journal of its own.</summary>
-        public static LiveHost Start(int tickRate = 50)
+        /// <summary>
+        /// Starts a shard on a journal of its own. The arguments after the tick rate are flags of
+        /// the host program with their values, for a test that needs a shard set up another way.
+        /// </summary>
+        public static LiveHost Start(int tickRate = 50, params string[] flags)
         {
             string journal = Path.Combine(Scratch, "journal-" + Guid.NewGuid().ToString("N"));
             var start = new ProcessStartInfo(Binary())
@@ -145,6 +148,10 @@ namespace WorldEngine.Cardinal.Tests.Live
             start.ArgumentList.Add(journal);
             start.ArgumentList.Add("-tick-rate");
             start.ArgumentList.Add(tickRate.ToString(CultureInfo.InvariantCulture));
+            foreach (string flag in flags)
+            {
+                start.ArgumentList.Add(flag);
+            }
 
             var host = new LiveHost(Process.Start(start)!, journal);
             host.Listen();

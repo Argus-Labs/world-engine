@@ -44,6 +44,9 @@ message ServerMessage {
 
     // Replies that travel outside a tick frame: the replies to this session's durable commands.
     ReplyBatch replies = 4;
+
+    // The shard is ending the session, and why. The last message of a stream: see Goodbye.
+    Goodbye goodbye = 5;
   }
 }
 
@@ -123,6 +126,50 @@ message ServerHello {
   // Different, inside one stream epoch, means the shard has started a new sequence space: the
   // client fails its unanswered commands, whose outcome it cannot learn, and counts from 1 again.
   bytes reconnect_token = 8;
+}
+
+// GoodbyeReason says why a shard ends a session it had accepted.
+enum GoodbyeReason {
+  // No reason this build has a name for. A client treats it, and any value it does not know, as
+  // an end after which it must not open a new stream by itself.
+  GOODBYE_REASON_UNSPECIFIED = 0;
+
+  // A newer session of the same identity replaced this one. The client fails its unanswered
+  // commands and does not open a new stream by itself: two instances that both did would replace
+  // each other for ever.
+  GOODBYE_REASON_REPLACED = 1;
+
+  // The client sent more than the shard takes: more of its commands waited for a tick than the
+  // shard holds for one session, or a message was larger than the shard reads. The client does
+  // not open a new stream by itself: it would do the same again.
+  GOODBYE_REASON_FLOODED = 2;
+
+  // The client did not read the stream fast enough. It may open a new stream at once.
+  GOODBYE_REASON_LAGGED = 3;
+
+  // The shard's journal fell behind, and the replies to the session's durable commands that waited
+  // for it could not be kept. The client may open a new stream at once.
+  GOODBYE_REASON_STALLED = 4;
+
+  // The shard is stopping. The client may open a new stream at once.
+  GOODBYE_REASON_STOPPING = 5;
+}
+
+// Goodbye says that the shard is ending the session, and why. It is the last message of the
+// stream: the shard sends nothing after it, and it neither runs nor answers a command that
+// arrives after it.
+//
+// A client that has read a Goodbye knows how its stream ended, whatever its transport reports
+// afterwards: the status of the RPC, a reset of the stream, or nothing at all. It must answer:
+// stop sending on the stream at once and close its half of it. The shard ends its own half, with
+// the status it ends such a stream with, when the client's half is closed or a few seconds have
+// passed. A client that does not close its half waits those seconds for the status, behind which
+// the stream may then be reset.
+message Goodbye {
+  GoodbyeReason reason = 1;
+
+  // The shard's words for the reason, for a log. Not for parsing.
+  string message = 2;
 }
 
 // Command is one input from a client.

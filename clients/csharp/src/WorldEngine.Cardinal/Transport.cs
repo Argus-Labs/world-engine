@@ -37,6 +37,151 @@ namespace WorldEngine.Cardinal
     }
 
     /// <summary>
+    /// Why the shard ended a session it had accepted: <c>Goodbye.reason</c> in frame.proto. A value
+    /// this client does not know is kept as its number.
+    /// </summary>
+    public enum GoodbyeReason
+    {
+        /// <summary>The shard gave no reason this client has a name for.</summary>
+        Unspecified = 0,
+
+        /// <summary>A newer session of the same identity replaced this one.</summary>
+        Replaced = 1,
+
+        /// <summary>
+        /// The client sent more than the shard takes: more of its commands waited for a tick than
+        /// the shard holds for one session, or a message was larger than the shard reads.
+        /// </summary>
+        Flooded = 2,
+
+        /// <summary>The client did not read the stream fast enough.</summary>
+        Lagged = 3,
+
+        /// <summary>
+        /// The shard's journal fell behind, and the replies to the session's durable commands that
+        /// waited for it could not be kept.
+        /// </summary>
+        Stalled = 4,
+
+        /// <summary>The shard is stopping.</summary>
+        Stopping = 5,
+    }
+
+    /// <summary>
+    /// What the shard said when it ended a session: the last message of its stream. It is why the
+    /// stream ended, whatever the transport reports afterwards (the status, a reset, or nothing).
+    /// </summary>
+    public readonly struct Goodbye
+    {
+        // ServerMessage.goodbye, and the highest field number of a member of ServerMessage's oneof.
+        private const uint ServerMessageGoodbye = 5;
+        private const uint ServerMessageMembers = 5;
+
+        public Goodbye(GoodbyeReason reason, string message)
+        {
+            Reason = reason;
+            Message = message ?? "";
+        }
+
+        /// <summary>Why the shard ended the session, as it travelled.</summary>
+        public GoodbyeReason Reason { get; }
+
+        /// <summary>The shard's words for the reason, for a log. Not for parsing.</summary>
+        public string Message { get; }
+
+        /// <summary>What the goodbye means for a client that wants its session back: see <see cref="EndOf"/>.</summary>
+        public StreamEnd End => EndOf(Reason);
+
+        /// <summary>
+        /// What a goodbye with the reason means for a client that wants its session back: the table
+        /// under "How a stream ends" in FRAME.md. A reason this client does not know, and no reason,
+        /// are <see cref="StreamEnd.Failed"/>: the client does not come back by itself.
+        /// </summary>
+        public static StreamEnd EndOf(GoodbyeReason reason)
+        {
+            switch (reason)
+            {
+                case GoodbyeReason.Replaced:
+                    return StreamEnd.Superseded;
+                case GoodbyeReason.Lagged:
+                case GoodbyeReason.Stalled:
+                case GoodbyeReason.Stopping:
+                    return StreamEnd.Unavailable;
+                default:
+                    return StreamEnd.Failed;
+            }
+        }
+
+        /// <summary>
+        /// Reads the goodbye an encoded <c>ServerMessage</c> carries, if it carries one: for a
+        /// transport, which must act on a goodbye the moment it arrives. As for any oneof, the last
+        /// member on the wire is the one that is set. Bytes that are no message carry no goodbye:
+        /// the session that applies them says what is wrong with them.
+        /// </summary>
+        public static bool TryRead(ReadOnlySpan<byte> serverMessage, out Goodbye goodbye)
+        {
+            goodbye = default;
+            try
+            {
+                uint member = 0;
+                ReadOnlySpan<byte> body = default;
+                var reader = new WireReader(serverMessage);
+                while (reader.Next())
+                {
+                    if (reader.Field >= 1 && reader.Field <= ServerMessageMembers && reader.Type == WireType.LengthDelimited)
+                    {
+                        member = reader.Field;
+                        body = reader.ReadSpan();
+                    }
+                    else
+                    {
+                        reader.Skip();
+                    }
+                }
+
+                if (member != ServerMessageGoodbye)
+                {
+                    return false;
+                }
+
+                goodbye = Read(body);
+                return true;
+            }
+            catch (WireException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>Reads a <c>Goodbye</c> message. It throws <see cref="WireException"/> for one that is malformed.</summary>
+        internal static Goodbye Read(ReadOnlySpan<byte> body)
+        {
+            int reason = 0;
+            string message = "";
+            var reader = new WireReader(body);
+            while (reader.Next())
+            {
+                switch (reader.Field)
+                {
+                    case 1:
+                        reason = unchecked((int)reader.ReadUInt64());
+                        break;
+                    case 2:
+                        message = reader.ReadString();
+                        break;
+                    default:
+                        reader.Skip();
+                        break;
+                }
+            }
+
+            return new Goodbye((GoodbyeReason)reason, message);
+        }
+
+        public override string ToString() => "goodbye " + Reason + " (" + End + "): " + Message;
+    }
+
+    /// <summary>
     /// The seam between a session and the network: one stream of whole messages each way. A
     /// <see cref="ShardSession"/> writes <c>ClientMessage</c> bytes to it and takes
     /// <c>ServerMessage</c> bytes from its <see cref="Inbound"/> queue, and knows nothing else about
