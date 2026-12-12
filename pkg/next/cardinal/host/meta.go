@@ -1,0 +1,160 @@
+package host
+
+import (
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/goccy/go-json"
+)
+
+// metaFileName is the file beside the journal that holds what the host must remember about it
+// and the journal itself does not record.
+const metaFileName = "host.json"
+
+// metaVersion is the layout of the file.
+const metaVersion = 1
+
+// errNoMeta reports a journal that has a log and no host.json.
+var errNoMeta = errors.New("host: the journal has a log but no " + metaFileName)
+
+// meta is the content of host.json. The numbers are written as strings: a 64-bit number does not
+// survive the tools that read JSON numbers as floats.
+type meta struct {
+	Version int `json:"version"`
+	// Genesis is the simulated time of tick 0, in Unix nanoseconds. A journal has one for its
+	// whole life.
+	Genesis int64 `json:"genesis_unix_nano,string"`
+	// History names the journal's history to the shard's peers. It is drawn at random when the
+	// journal is started from nothing and never changes after: a journal that was wiped and
+	// started again is another history, whose messages a peer must not take for repeats of the
+	// first one's.
+	History uint64 `json:"history,string"`
+	// StreamEpoch is the stream epoch of the newest start. Each start takes a higher one.
+	StreamEpoch uint64 `json:"stream_epoch,string"`
+}
+
+// readMeta reads dir's host.json. It reports false when there is none.
+func readMeta(dir string) (meta, bool, error) {
+	data, err := os.ReadFile(filepath.Join(dir, metaFileName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return meta{}, false, nil
+	}
+
+	if err != nil {
+		return meta{}, false, fmt.Errorf("host: read %s: %w", metaFileName, err)
+	}
+
+	var m meta
+	if err := json.Unmarshal(data, &m); err != nil {
+		return meta{}, false, fmt.Errorf("host: %s does not parse: %w", metaFileName, err)
+	}
+
+	if m.Version != metaVersion {
+		return meta{}, false, fmt.Errorf(
+			"host: %s has version %d, and this build reads %d",
+			metaFileName,
+			m.Version,
+			metaVersion,
+		)
+	}
+
+	if m.History == 0 {
+		return meta{}, false, fmt.Errorf("host: %s names no history", metaFileName)
+	}
+
+	return m, true, nil
+}
+
+// writeMeta replaces dir's host.json. After a crash a reader finds the old file or the new one.
+func writeMeta(dir string, m meta) error {
+	m.Version = metaVersion
+
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return fmt.Errorf("host: encode %s: %w", metaFileName, err)
+	}
+
+	path := filepath.Join(dir, metaFileName)
+	// Not ".tmp": the journal's file storage removes those when it opens the directory.
+	next := path + ".new"
+
+	if err := writeSynced(next, append(data, '\n')); err != nil {
+		return err
+	}
+
+	if err := os.Rename(next, path); err != nil {
+		return fmt.Errorf("host: replace %s: %w", metaFileName, err)
+	}
+
+	return syncDir(dir)
+}
+
+func writeSynced(path string, data []byte) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("host: write %s: %w", metaFileName, err)
+	}
+
+	_, err = file.Write(data)
+	if err == nil {
+		err = file.Sync()
+	}
+
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+
+	if err != nil {
+		return fmt.Errorf("host: write %s: %w", metaFileName, err)
+	}
+
+	return nil
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return fmt.Errorf("host: sync the journal directory: %w", err)
+	}
+
+	err = d.Sync()
+
+	if closeErr := d.Close(); err == nil {
+		err = closeErr
+	}
+
+	if err != nil {
+		return fmt.Errorf("host: sync the journal directory: %w", err)
+	}
+
+	return nil
+}
+
+// newHistory draws the name of a new history: any 64-bit number but zero.
+func newHistory() (uint64, error) {
+	var buf [8]byte
+
+	for {
+		if _, err := rand.Read(buf[:]); err != nil {
+			return 0, fmt.Errorf("host: draw a history: %w", err)
+		}
+
+		if history := binary.LittleEndian.Uint64(buf[:]); history != 0 {
+			return history, nil
+		}
+	}
+}
+
+// nextStreamEpoch returns a stream epoch for a start: the clock, in microseconds, so that epochs
+// say when a start happened, and in any case above the last one, whatever the clock says.
+func nextStreamEpoch(last uint64, now time.Time) uint64 {
+	epoch := uint64(max(now.UnixMicro(), 1))
+
+	return max(epoch, last+1)
+}

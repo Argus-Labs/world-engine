@@ -13,8 +13,9 @@ import (
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
 )
 
-// meterName is the instrumentation scope of the link's metrics.
-const meterName = "github.com/argus-labs/world-engine/pkg/next/cardinal/isc"
+// MeterName is the instrumentation scope of the link's metrics: the name to take Options.Meter by
+// from a meter provider, such as the host's.
+const MeterName = "github.com/argus-labs/world-engine/pkg/next/cardinal/isc"
 
 // Metric names. Keep these stable: dashboards and alerts key on them.
 const (
@@ -163,7 +164,7 @@ func (l *Link) Stats() Stats {
 func (l *Link) register() error {
 	meter := l.opts.Meter
 	if meter == nil {
-		meter = otel.Meter(meterName)
+		meter = otel.Meter(MeterName)
 	}
 
 	var (

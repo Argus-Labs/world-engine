@@ -55,7 +55,7 @@ func TestBackpressure(t *testing.T) {
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
 	east := newNode(t, b, "world.east", mail{})
-	east.tune = func(o *isc.Options) { o.Meter = provider.Meter(meterName) }
+	east.tune = func(o *isc.Options) { o.Meter = provider.Meter(isc.MeterName) }
 	east.start()
 
 	// West is not started: its address is fine and nothing reads it.

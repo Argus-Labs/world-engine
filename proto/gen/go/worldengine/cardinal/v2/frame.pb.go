@@ -39,8 +39,10 @@ const (
 	HelloStatus_HELLO_STATUS_UNSPECIFIED HelloStatus = 0
 	// The session is open. A baseline follows.
 	HelloStatus_HELLO_STATUS_OK HelloStatus = 1
-	// The client's protocol epoch is not the shard's: the client must be updated. The server
-	// sends nothing else and ends the stream.
+	// The shard cannot serve the client: its protocol epoch is not the shard's, or its schema hash
+	// is not one the shard accepts (see ClientHello.schema_hash). The client, or the shard when the
+	// client is the newer of the two, must be updated; the message says which case it is. The
+	// server sends nothing else and ends the stream.
 	HelloStatus_HELLO_STATUS_UPDATE_REQUIRED HelloStatus = 2
 )
 
@@ -354,9 +356,13 @@ type ClientHello struct {
 	// The protocol epoch of the cardinal.lock the client's code was generated from. The shard
 	// refuses a client whose epoch differs from its own.
 	ProtocolEpoch uint32 `protobuf:"varint,1,opt,name=protocol_epoch,json=protocolEpoch,proto3" json:"protocol_epoch,omitempty"`
-	// The schema hash of that cardinal.lock, as the generator emitted it. Opaque: compare it for
-	// equality and nothing else. Within one protocol epoch a client and a shard with different
-	// hashes still interoperate, because schema changes inside an epoch are additions only.
+	// The schema hash of that cardinal.lock, as the generator emitted it: 32 bytes. Opaque: compare
+	// it for equality and nothing else. The shard serves a client whose hash is that of its own
+	// lock or of a lock its lock descends from at the same protocol epoch, which it reads from its
+	// lock's history: inside one epoch a lock only adds to what its ancestors pinned. It refuses any
+	// other hash, empty included: two locks generated separately from one ancestor (siblings) can
+	// give one type ID to two different types at the same epoch, and so can a newer revision of the
+	// shard's lock.
 	SchemaHash []byte `protobuf:"bytes,2,opt,name=schema_hash,json=schemaHash,proto3" json:"schema_hash,omitempty"`
 	// The stream epoch from the last ServerHello this client received from this shard, or 0 when
 	// it has none.
@@ -422,7 +428,8 @@ type ServerHello struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The protocol epoch of the shard's cardinal.lock.
 	ProtocolEpoch uint32 `protobuf:"varint,1,opt,name=protocol_epoch,json=protocolEpoch,proto3" json:"protocol_epoch,omitempty"`
-	// The schema hash of the shard's cardinal.lock.
+	// The schema hash of the shard's cardinal.lock. A client the shard served has this hash or that
+	// of an ancestor of the shard's lock.
 	SchemaHash []byte `protobuf:"bytes,2,opt,name=schema_hash,json=schemaHash,proto3" json:"schema_hash,omitempty"`
 	// Identifies one unbroken history of the shard. Tick numbers, entity IDs and command sequence
 	// numbers mean something only inside one stream epoch. When a shard loses committed ticks (a
