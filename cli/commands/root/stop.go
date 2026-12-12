@@ -38,8 +38,13 @@ func (c *StopCmd) Run(ctx context.Context) error {
 	return nil
 }
 
+// worldStopper stops every container of a project. *local.Runtime satisfies it.
+type worldStopper interface {
+	Stop(ctx context.Context, progress func(docker.Progress)) error
+}
+
 // stopWorld stops every container of the project (volumes kept) in a one-row box.
-func stopWorld(ctx context.Context, rt *local.Runtime, cfg *service.Config) error {
+func stopWorld(ctx context.Context, rt worldStopper, cfg *service.Config) error {
 	return runSingleStep(ctx, cfg.WorldToml.Project, "stop", "Stopping containers", "stopped",
 		func(ctx context.Context) error { return rt.Stop(ctx, nil) })
 }
