@@ -1,9 +1,23 @@
 name: Determinism (pkg/next)
 
-# The framework packages under pkg/next (the shard core, fixed, detmath,
-# physics2d and the wire codec) must give the same bits on every architecture:
-# a journal recorded on one machine is replayed on another. Games are not
-# gated here; a game opts in with `world vet --enforce`.
+# The framework's simulation packages must give the same bits on every
+# architecture: a journal recorded on one machine is replayed on another.
+# The gate tests check the packages frameworkScope() lists in
+# pkg/next/cardinal/vet/gate_test.go, the one place to extend it: today the
+# shard core, fixed, detmath, wire, physics2d and isc. Every check fails the
+# gate on linux/arm64 and linux/amd64 (v3), except maprange on the core, which
+# is logged. isc is gated on every rule: the three files that hold its link's
+# goroutines (link.go, receiver.go, sender.go) allow nondet with a file-level
+# `//cardinal:allow nondet` and its reason, and the rest of isc has no
+# allowance. The test log prints the scope and each package's report. The
+# packages that run outside ticks (host, journal, transport, replica) are not
+# scanned; TestFrameworkScopeIsComplete makes a new package a choice between
+# the two lists.
+#
+# Games are not gated here. A game opts in with `world vet --enforce`, which
+# runs a set of named checks over its simulation packages. A clean run is not
+# proof of replay: a game still needs replay tests on every architecture it
+# deploys to.
 #
 # The gate tests also run in common-go-ci.yaml as part of the whole suite, on
 # amd64 only. This workflow runs them and the golden tests on a native arm64

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -48,6 +49,46 @@ func frameworkScope() []gatedPackage {
 		// allow nondet above their package clause, with the reason. The rest of isc, which runs
 		// inside the tick, has no allowance.
 		{dir: "../isc"},
+	}
+}
+
+// outOfScope names the framework's packages the gate does not check, and why. Every directory of
+// the framework is in frameworkScope or here, so that a package added later is a choice.
+func outOfScope() map[string]string {
+	return map[string]string{
+		"../cardinaltest": "test helpers: a game's tests import them, its simulation does not",
+		"../host":         "runs the process around the shard, outside ticks",
+		"../journal":      "records ticks and replays them; it calls the shard and runs outside ticks",
+		"../replica":      "a client's mirror of the state: it applies what the shard sent",
+		"../transport":    "carries sessions and frames, outside ticks",
+		"../vet":          "this tool",
+		"../testdata":     "fixtures",
+	}
+}
+
+// TestFrameworkScopeIsComplete: every directory of the framework is either in the gate's scope or
+// named as outside it, never both.
+func TestFrameworkScopeIsComplete(t *testing.T) {
+	t.Parallel()
+
+	entries, err := os.ReadDir("..")
+	require.NoError(t, err)
+
+	gated, excluded := frameworkPackages(), outOfScope()
+
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+
+		dir := "../" + entry.Name()
+		_, out := excluded[dir]
+		assert.NotEqual(t, slices.Contains(gated, dir), out,
+			"%s: put the package in frameworkScope if a simulation runs it, or in outOfScope with the reason", dir)
+	}
+
+	for dir := range excluded {
+		assert.DirExists(t, dir, "outOfScope names a package that is gone")
 	}
 }
 
