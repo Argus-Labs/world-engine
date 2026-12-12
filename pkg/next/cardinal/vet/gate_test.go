@@ -13,36 +13,46 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The cross-architecture gate for framework code (binding decision 3 of the plan): the packages
-// below must compile to no fused multiply-add on arm64 and on amd64 at GOAMD64=v3, and must call
-// no math function outside the exact set. A failure here is a determinism bug in the framework,
-// not a style finding. Game code is not gated; it gets a report from [vet.Run].
+// The cross-architecture gate for framework code (binding decision 3 of the plan): every package
+// a simulation is built from must compile to no fused multiply-add on arm64 and on amd64 at
+// GOAMD64=v3, and must break no source rule, with the one allowance below. A failure here is a
+// determinism bug in the framework, not a style finding; a finding known to be harmless takes a
+// //cardinal:allow comment with its reason. Game code is not gated; it gets a report from
+// [vet.Run].
 
-// corePackage is the framework core, relative to this directory. The cross-architecture rules are
-// a hard gate on it. The other rules are logged as a report: they are written for simulation code,
-// and the core is the machinery that makes simulation code deterministic. It ranges over maps
-// where the order cannot matter (a set intersection, a deep copy) and runs the systems of a wave
-// on goroutines it joins, which the rules flag but cannot judge.
-const corePackage = ".."
-
-// strictPackages are the framework packages every rule is a hard gate on. Add a framework package
-// with float code here when it lands (physics2d is next), or next to corePackage if it needs the
-// same allowance.
-func strictPackages() []string {
-	return []string{"../fixed", "../detmath"}
+// gatedPackage is a package in the scope of the gate.
+type gatedPackage struct {
+	dir string // relative to this directory
+	// reportOnly lists the rules whose findings in the package are logged instead of failing the
+	// gate, for the reason given where the package is listed.
+	reportOnly []string
 }
 
-// frameworkPackages lists every gated package.
+// frameworkScope is the scope of the gate: the core and every framework package a simulation is
+// built from. It is the one place to extend the gate. A framework package that runs inside a tick
+// goes here when it lands (the wire codec and physics2d are next), and the scan and the source
+// rules both cover it from then on.
+func frameworkScope() []gatedPackage {
+	return []gatedPackage{
+		// The core may range over a map where the order cannot matter, such as pooling lists it has
+		// zeroed: maprange flags the loop and cannot judge it, so on the core it only reports. Every
+		// other rule, float conversion included, is a hard gate.
+		{dir: "..", reportOnly: []string{vet.RuleMapRange}},
+		{dir: "../fixed"},
+		{dir: "../detmath"},
+	}
+}
+
+// frameworkPackages lists the directories of the scope.
 func frameworkPackages() []string {
-	return append([]string{corePackage}, strictPackages()...)
-}
+	scope := frameworkScope()
+	dirs := make([]string, 0, len(scope))
 
-// crossArchRules are the source rules that are a hard gate on every framework package. The fused
-// multiply-add scan is the other half of the gate; hand-written assembly is in the list because
-// the scan cannot see into it, and a malformed escape hatch because it would otherwise hide one of
-// the others.
-func crossArchRules() []string {
-	return []string{vet.RuleMathCall, vet.RuleAssembly, vet.RuleDirective}
+	for _, pkg := range scope {
+		dirs = append(dirs, pkg.dir)
+	}
+
+	return dirs
 }
 
 // probePackage is the consumer probe: see its package comment.
@@ -64,6 +74,7 @@ func TestFrameworkHasNoFusedMultiplyAdd(t *testing.T) {
 	t.Parallel()
 
 	packages := frameworkPackages()
+	t.Logf("scope: %s", strings.Join(packages, " "))
 
 	res, err := vet.ScanFMA(context.Background(), vet.ScanOptions{}, packages...)
 	require.NoError(t, err)
@@ -103,37 +114,25 @@ func TestFrameworkFloatAPIDoesNotFuseInCallers(t *testing.T) {
 			"operands it receives:%s", describeSites(res.Sites))
 }
 
-// TestFrameworkSourceRules is the hard gate on the source of the framework packages: the math
-// allowlist everywhere, and every rule on the packages of the determinism toolkit itself.
+// TestFrameworkSourceRules is the hard gate on the source of the framework packages: every rule on
+// every package of the scope, but for the allowance a package lists. The log shows each package's
+// report, so the scope checked is on record.
 func TestFrameworkSourceRules(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	for _, pkg := range frameworkScope() {
+		res, err := vet.Run(context.Background(), vet.Options{SkipScan: true, Enforce: true}, pkg.dir)
+		require.NoError(t, err)
+		require.Len(t, res.Packages, 1)
 
-	strict, err := vet.Run(ctx, vet.Options{SkipScan: true, Enforce: true}, strictPackages()...)
-	require.NoError(t, err)
-	require.Len(t, strict.Packages, len(strictPackages()))
+		var report bytes.Buffer
+		require.NoError(t, res.WriteReport(&report))
+		t.Logf("%s (logged only: %v)\n%s", pkg.dir, pkg.reportOnly, report.String())
 
-	var report bytes.Buffer
-	require.NoError(t, strict.WriteReport(&report))
-	require.NoError(t, strict.Err(), "framework code breaks a determinism rule:\n%s", report.String())
-
-	core, err := vet.Run(ctx, vet.Options{SkipScan: true}, corePackage)
-	require.NoError(t, err)
-	require.Len(t, core.Packages, 1)
-
-	gated := crossArchRules()
-
-	for _, f := range core.Findings {
-		line := fmt.Sprintf("%s: %s: %s", f.Pos, f.Rule, f.Message)
-		if f.Suggestion != "" {
-			line += " (fix: " + f.Suggestion + ")"
-		}
-
-		if slices.Contains(gated, f.Rule) {
-			assert.Fail(t, "the framework core breaks a cross-architecture rule", line)
-		} else {
-			t.Log("report only: " + line)
+		for _, f := range res.Findings {
+			if !slices.Contains(pkg.reportOnly, f.Rule) {
+				assert.Fail(t, "framework code breaks a determinism rule", "%s: %s: %s", f.Pos, f.Rule, f.Message)
+			}
 		}
 	}
 }

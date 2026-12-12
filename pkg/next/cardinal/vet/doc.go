@@ -70,6 +70,7 @@
 // checks that ran. By default a run only reports. With [Options.Enforce] the findings fail it:
 // that is the mode for a game that gates its builds on the checks.
 //
-// Framework code has no choice: the tests of this package scan the framework's packages and fail
-// on any fused multiply-add or inexact math function.
+// Framework code has no choice: the tests of this package run every check over every framework
+// package a simulation is built from, fail on any finding but a map range in the core, and log
+// that scope.
 package vet
