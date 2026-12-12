@@ -358,7 +358,7 @@ func scaffold(t *testing.T, template, project string) *devProject {
 // network, and with the shard's configuration.
 func devLoopEnv() []string {
 	dropped := []string{
-		"WORLD_", "OTEL_", "SENTRY_", "POSTHOG_", "LOG_", "GOFLAGS=", "GOPROXY=", "GOSUMDB=", "GOWORK=",
+		"WORLD_", "CARDINAL_", "OTEL_", "SENTRY_", "POSTHOG_", "LOG_", "GOFLAGS=", "GOPROXY=", "GOSUMDB=", "GOWORK=",
 		envRunCLI + "=", envDelegated + "=",
 	}
 

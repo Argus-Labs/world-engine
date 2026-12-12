@@ -287,6 +287,26 @@ func TestBuildWorldEnvContract(t *testing.T) {
 	if !maps.Equal(got, want) {
 		t.Fatalf("env mismatch:\n got %#v\nwant %#v", got, want)
 	}
+
+	requireNoLoneCardinalKey(t, got)
+}
+
+// requireNoLoneCardinalKey fails on a CARDINAL_* key set without its WORLD_* twin, other than the
+// keys only the first Cardinal reads. The new host refuses to start on such a key, so a shard
+// world start runs would not start.
+func requireNoLoneCardinalKey(t *testing.T, got map[string]string) {
+	t.Helper()
+
+	for key := range got {
+		name, ok := strings.CutPrefix(key, "CARDINAL_")
+		if !ok || name == "MODE" || name == "SNAPSHOT_STORAGE_TYPE" {
+			continue
+		}
+
+		if _, twin := got["WORLD_"+name]; !twin {
+			t.Fatalf("%s is set without WORLD_%s: the host refuses to start on it", key, name)
+		}
+	}
 }
 
 func TestBuildWorldEnvOmitsOptionalKeys(t *testing.T) {
@@ -428,6 +448,8 @@ func TestBuildWorldEnvArgusAuth(t *testing.T) {
 			t.Fatalf("CARDINAL_%s = %q, want WORLD_%s's %q", key, got["CARDINAL_"+key], key, got["WORLD_"+key])
 		}
 	}
+
+	requireNoLoneCardinalKey(t, got)
 }
 
 // An unparsed config (MCP reads by project name) must still produce a mode the shard accepts.

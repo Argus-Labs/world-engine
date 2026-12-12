@@ -599,3 +599,70 @@ func TestArgusModeNeedsItsURLAndGameID(t *testing.T) {
 	_, err = host.New(host.FromEnv(), mods...)
 	require.ErrorContains(t, err, "WORLD_AUTH_MODE")
 }
+
+// TestHostRefusesTheOldEnvNames: a CARDINAL_* variable set without the WORLD_* variable the host
+// reads in its place stops the host, named under both names, so a deployment not yet renamed does
+// not start on defaults. Both names set, as world start sets them, pass, and so do the variables
+// only the first Cardinal reads. Not parallel: it sets the environment and the registry.
+func TestHostRefusesTheOldEnvNames(t *testing.T) {
+	t.Cleanup(host.ResetRegistry)
+
+	mods, wired := combatOnly()
+
+	host.Wire(wired.Lock, wired.Codecs...)
+	host.Configure(func(o *host.Options) { o.Listen = "127.0.0.1:0" })
+
+	t.Setenv("WORLD_JOURNAL_DIR", t.TempDir())
+
+	renamed := []string{
+		"SHARD_ID", "PROJECT", "TICK_RATE", "AUTH_MODE", "ARGUS_AUTH_URL", "ARGUS_AUTH_GAME_ID", "DEBUG",
+		"SNAPSHOT_RATE",
+	}
+
+	for _, name := range renamed {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("CARDINAL_"+name, "1")
+
+			_, err := host.New(host.FromEnv(), mods...)
+			require.ErrorContains(t, err, "CARDINAL_"+name+" is set and WORLD_"+name+" is not")
+
+			got := runMain(host.FromEnv(), mods, "version")
+			assert.Equal(t, host.ExitUsage, got.code)
+			assert.Contains(t, got.stderr, "CARDINAL_"+name)
+		})
+	}
+
+	t.Run("every one is named, beside what does not parse", func(t *testing.T) {
+		t.Setenv("CARDINAL_PROJECT", "rampage")
+		t.Setenv("CARDINAL_AUTH_MODE", "ARGUS")
+		t.Setenv("WORLD_TICK_RATE", "fast")
+
+		_, err := host.New(host.FromEnv(), mods...)
+		require.ErrorContains(t, err, "CARDINAL_PROJECT is set and WORLD_PROJECT is not")
+		require.ErrorContains(t, err, "CARDINAL_AUTH_MODE is set and WORLD_AUTH_MODE is not")
+		require.ErrorContains(t, err, "WORLD_TICK_RATE")
+	})
+
+	t.Run("both names", func(t *testing.T) {
+		for name, value := range map[string]string{
+			"SHARD_ID":           "eu-1",
+			"PROJECT":            "rampage",
+			"TICK_RATE":          "30",
+			"AUTH_MODE":          "DEV",
+			"ARGUS_AUTH_URL":     "https://auth.example",
+			"ARGUS_AUTH_GAME_ID": "rampage",
+			"DEBUG":              "true",
+		} {
+			t.Setenv("CARDINAL_"+name, value)
+			t.Setenv("WORLD_"+name, value)
+		}
+
+		// Read only by the first Cardinal: there is no WORLD_ name to miss.
+		t.Setenv("CARDINAL_MODE", "PRODUCTION")
+		t.Setenv("CARDINAL_SNAPSHOT_STORAGE_TYPE", "NATS")
+
+		h, err := host.New(host.FromEnv(), mods...)
+		require.NoError(t, err)
+		require.NoError(t, h.Close())
+	})
+}

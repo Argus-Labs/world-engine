@@ -3,6 +3,7 @@ package host
 import (
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -162,9 +163,11 @@ func FromEnv() Options {
 }
 
 func fromEnv() (Options, error) {
+	renamed := renamedEnv(os.LookupEnv)
+
 	var cfg envOptions
 	if err := env.Parse(&cfg); err != nil {
-		return registered(Options{}), envError(err)
+		return registered(Options{}), errors.Join(renamed, envError(err))
 	}
 
 	opts := Options{
@@ -219,7 +222,34 @@ func fromEnv() (Options, error) {
 
 	opts.AuthMode = mode
 
-	return registered(opts), errors.Join(errs...)
+	return registered(opts), errors.Join(append([]error{renamed}, errs...)...)
+}
+
+// renamedEnv reports each CARDINAL_* variable that is set while the WORLD_* variable the host
+// reads in its place is not. The host does not read the old names: a deployment that still sets
+// only them would start on defaults, DEV auth in place of ARGUS among them. Setting both names,
+// as world start does for a shard of either runtime, passes. The variables only the first
+// Cardinal reads, such as CARDINAL_MODE, have no WORLD_* name and are not checked.
+func renamedEnv(lookup func(string) (string, bool)) error {
+	var errs []error
+
+	for field := range reflect.TypeFor[envOptions]().Fields() {
+		key := field.Tag.Get("env")
+		old := "CARDINAL_" + strings.TrimPrefix(key, "WORLD_")
+
+		if _, set := lookup(old); !set {
+			continue
+		}
+
+		if _, set := lookup(key); set {
+			continue
+		}
+
+		errs = append(errs, fmt.Errorf(
+			"host: %s is set and %s is not: the host reads %s; rename the variable", old, key, key))
+	}
+
+	return errors.Join(errs...)
 }
 
 // envError names the variables that did not parse: the library names the struct's fields, which

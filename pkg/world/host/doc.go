@@ -109,6 +109,11 @@
 //	                             journal (default 67108864)
 //	WORLD_SHUTDOWN_TIMEOUT    bound on each part of a clean shutdown, a duration (default 15s)
 //
+// A variable of the same name under CARDINAL_, the name it had before the framework was called
+// World, is not read. When one is set and its WORLD_ name is not, the host refuses to start and
+// names both: a deployment that still sets only CARDINAL_AUTH_MODE=ARGUS would otherwise run with
+// DEV auth.
+//
 // Telemetry is configured by the variables package telemetry reads (OTEL_EXPORTER_OTLP_ENDPOINT,
 // LOG_LEVEL and the rest).
 //
