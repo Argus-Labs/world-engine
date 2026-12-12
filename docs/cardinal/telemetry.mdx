@@ -1,0 +1,86 @@
+---
+title: Telemetry
+description: The logs, metrics and traces a Cardinal shard exports.
+---
+
+The host exports OpenTelemetry metrics and traces over OTLP gRPC, and writes its logs to standard
+output. The game's systems do not export anything themselves: the core reads no clock and does no
+I/O. A system logs through its `Log` handle, and the host times every system for it.
+
+## Configuration
+
+The host reads the variables of package `pkg/telemetry`:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | none | Where metrics go. Metrics are exported only when it is set, and never to the traces endpoint. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `groundcover-sensor.groundcover.svc.cluster.local:4317` | Where traces go. An empty value turns tracing off. |
+| `OTEL_EXPORTER_OTLP_HEADERS` | | Headers for the collector, such as an ingestion key |
+| `OTEL_TRACE_SAMPLE_RATE` | `1.0` | The share of ticks traced, from `0.0` to `1.0` |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
+| `LOG_FORMAT` | `json` | `json`, or `pretty` for a terminal |
+
+An endpoint is a `host:port`, sent in plaintext, or a URL: `https://` turns on TLS.
+`OTEL_EXPORTER_OTLP_INSECURE`, and its `_TRACES_` and `_METRICS_` forms, choose plaintext or TLS for
+a `host:port`. `world start` turns tracing off and logs in the `pretty` format.
+
+## Metrics
+
+Every metric is recorded by the host, under the instrumentation scope
+`github.com/argus-labs/world-engine/pkg/cardinal/host`.
+
+| Metric | Unit | What it measures |
+| --- | --- | --- |
+| `cardinal.tick.duration` | s | Each tick, from admitting its inputs to holding its frames |
+| `cardinal.tick.phase.duration` | s | The parts of a tick, by `cardinal.tick.phase` (below) |
+| `cardinal.system.duration` | s | Each run of a system, by `cardinal.system.name` |
+| `cardinal.commit.duration` | s | Each tick's commit: settling its changes and its digest |
+| `cardinal.tick.overruns` | `{tick}` | Ticks that took longer than the tick interval |
+| `cardinal.tick.behind` | `{tick}` | Ticks the loop is behind its schedule now |
+| `cardinal.tick.slipped` | `{tick}` | Ticks the schedule gave up making up for |
+| `cardinal.tick.aborts` | `{tick}` | Ticks that aborted because a system panicked |
+| `cardinal.shard.halts` | `{halt}` | Ticks that aborted twice and stopped the shard, by `cardinal.halt.phase`: `recovery` or `live` |
+| `cardinal.tick.commands` | `{command}` | Commands handed to ticks |
+| `cardinal.inputs.admitted` | `{input}` | Inputs handed to ticks, by `cardinal.input.source`: `session`, `notice` or `link` |
+| `cardinal.inputs.rejected` | `{input}` | Commands not handed to a tick, by `cardinal.input.reason`: `duplicate`, `stale`, `rate_limited`, `unknown`, `malformed` or `orphaned` |
+| `cardinal.sessions` | `{session}` | Open sessions |
+| `cardinal.sessions.dropped` | `{session}` | Sessions the shard ended, by `cardinal.session.reason`: `superseded`, `lagged`, `flooded` or `stalled` |
+| `cardinal.session.frame.size` | By | Each frame built for a session |
+| `cardinal.tick.frame.size` | By | All the frames of a tick together |
+| `cardinal.frames.held.duration` | s | Each tick's frames, from built to released: the wait for the journal |
+| `cardinal.journal.lag.ticks` | `{tick}` | Ticks that ran and are not durable yet: what a crash now would lose |
+| `cardinal.journal.lag.bytes` | By | Log waiting for the journal's writer |
+| `cardinal.snapshot.duration` | s | Each snapshot's write to storage |
+| `cardinal.snapshot.size` | By | Each snapshot written |
+
+The phases of a tick, `cardinal.tick.phase`, add up to its duration: `admit` (taking the inputs),
+`tick` (the systems and the commit), `journal` (logging the tick, and encoding a snapshot when one
+is due), `build` (the frames) and `write` (handing out the replies and holding the frames). A sixth
+value, `release`, is no part of a tick: it is the loop's work each time the journal has made more
+ticks durable, queueing their frames for the sessions.
+
+Counters that a healthy shard never adds to, such as `cardinal.tick.aborts`, start at zero, so a
+dashboard shows a zero rather than nothing.
+
+<Note>
+  Dashboards built for the first Cardinal keep `cardinal.tick.duration`, `cardinal.tick.overruns`
+  and `cardinal.tick.commands`, which have the same names. `cardinal.tick.commands` no longer has a
+  `cardinal.command.name` attribute, and `cardinal.events.sent` is gone.
+</Note>
+
+## Traces
+
+Each tick is one trace, rooted at a span named `cardinal.tick` with the attributes
+`cardinal.tick.height` (the tick number) and `cardinal.tick.commands` (its inputs). Its children
+are one span per system, named after the system and carrying `cardinal.system.name` and
+`cardinal.system.hook`, a
+`cardinal.commit` span for the commit, and a `cardinal.events.dispatch` span for the frames.
+
+## Logs
+
+The host logs JSON lines to standard output by default. `CARDINAL_PROJECT` and
+`CARDINAL_SHARD_ID` name the shard in its telemetry: its service name is
+`cardinal.<project>.<shard>`, or `cardinal` when neither is set. A record from a system's `Log`
+handle carries the system's name and the tick number. A tick logs once: a shard that is replaying
+ticks, in a restart or in `world replay`, logs nothing for them, and nor does the second shard of a
+test world.

@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
 
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	cardinalvet "github.com/argus-labs/world-engine/pkg/next/cardinal/vet"
+	cardinalvet "github.com/argus-labs/world-engine/pkg/cardinal/vet"
 
 	pkgerrors "github.com/argus-labs/world-engine/cli/internal/errors"
 )
@@ -24,8 +24,8 @@ const (
 	seededFile = "testdata/seeded/seeded.go"
 	// brokenPkg does not type-check.
 	brokenPkg = "./testdata/broken"
-	// templatePkgs is the game the `next-basic` template ships.
-	templatePkgs = "../../../pkg/template/next-basic/..."
+	// templatePkgs is the game the `basic` template ships.
+	templatePkgs = "../../../pkg/template/basic/..."
 )
 
 // seededRules are the rules the fixture breaks once each, with the comment that marks the line
@@ -194,7 +194,7 @@ func TestVetExitCodes(t *testing.T) {
 	})
 }
 
-// TestVetIsCleanOnTheTemplate: the game `world create` scaffolds from the next-basic template
+// TestVetIsCleanOnTheTemplate: the game `world create` scaffolds from the basic template
 // passes every rule in the mode that fails on a finding.
 func TestVetIsCleanOnTheTemplate(t *testing.T) {
 	t.Parallel()
@@ -211,7 +211,7 @@ func TestVetIsCleanOnTheTemplate(t *testing.T) {
 func TestVetDefaultsToEveryPackageOfTheDirectory(t *testing.T) {
 	t.Parallel()
 
-	out, err := vet(t, Cmd{Dir: filepath.FromSlash("../../../pkg/template/next-basic"), JSON: true})
+	out, err := vet(t, Cmd{Dir: filepath.FromSlash("../../../pkg/template/basic"), JSON: true})
 	require.NoError(t, err)
 
 	var report Report

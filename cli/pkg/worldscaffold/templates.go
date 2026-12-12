@@ -10,7 +10,7 @@ const exampleImportPrefix = "https://github.com/Argus-Labs/world-engine.git"
 // GameTemplate represents a game template that can be cloned.
 type GameTemplate struct {
 	Name        string
-	ShortName   string // Short name for CLI flag usage (e.g., "basic", "demo", "bare", "next-basic")
+	ShortName   string // Short name for CLI flag usage (e.g., "basic", "demo", "bare")
 	Description string
 	URL         string
 	Subdir      string
@@ -22,30 +22,23 @@ func GetAvailableTemplates() []GameTemplate {
 		{
 			Name:        "Basic Example",
 			ShortName:   "basic",
-			Description: "Simple example demonstrating core Cardinal concepts",
+			Description: "One shard: typed systems, commands and events, a wire lock, a journal you can replay",
 			URL:         exampleImportPrefix,
 			Subdir:      "pkg/template/basic",
 		},
 		{
 			Name:        "Demo Game",
 			ShortName:   "demo",
-			Description: "More complex game demonstration with multiple features",
+			Description: "Two shards, game and chat, that send each other messages through NATS",
 			URL:         exampleImportPrefix,
 			Subdir:      "pkg/template/multi-shard",
 		},
 		{
 			Name:        "Bare Bones",
 			ShortName:   "bare",
-			Description: "Empty template with only the bare essentials",
+			Description: "One shard with an empty module: the smallest project that builds and runs",
 			URL:         exampleImportPrefix,
 			Subdir:      "pkg/template/bare-bone",
-		},
-		{
-			Name:        "Basic Example (new runtime)",
-			ShortName:   "next-basic",
-			Description: "The basic example on the new Cardinal runtime: typed systems, a wire lock, replay",
-			URL:         exampleImportPrefix,
-			Subdir:      "pkg/template/next-basic",
 		},
 	}
 }

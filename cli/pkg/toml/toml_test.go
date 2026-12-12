@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/next/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal"
 
 	"github.com/argus-labs/world-engine/cli/pkg/toml"
 )

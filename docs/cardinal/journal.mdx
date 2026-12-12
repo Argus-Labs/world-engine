@@ -1,0 +1,171 @@
+---
+title: Journal and upgrades
+description: What a shard keeps on disk, what a restart recovers, and how to change a running game.
+---
+
+A Cardinal shard keeps its world in memory. What survives a restart is its **journal**: the
+inputs of every tick, logged before the tick runs, and snapshots of the world taken every few
+hundred ticks. A shard that starts again loads its latest snapshot and runs the logged ticks after
+it once more. Because the core is deterministic, that rebuilds the world it had.
+
+The host package's documentation is the reference for this page: what the journal records, what
+a restart checks, and which builds may continue a journal another build wrote. Read it with
+`go doc github.com/argus-labs/world-engine/pkg/cardinal/host` (sections *Booting* and *The tick
+loop*) and `go doc github.com/argus-labs/world-engine/pkg/cardinal/journal`.
+
+## Running a shard
+
+A shard is a Go program whose `main` hands the game's modules to the host:
+
+```go
+func main() {
+	host.Wire(game.WireLock(), game.WireCodecs()...)
+	host.Main(game.Modules()...)
+}
+```
+
+`world start` runs it in Docker with everything set for you. Run by hand, with `go run` or the
+built binary, it reads these variables, all optional:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `CARDINAL_LISTEN` | `:5000` | TCP address to serve on |
+| `CARDINAL_JOURNAL_DIR` | `journal` | Journal directory |
+| `CARDINAL_TICK_RATE` | `20` | Ticks per second |
+| `CARDINAL_SNAPSHOT_RATE` | `600` | Ticks between snapshots |
+| `CARDINAL_SNAPSHOT_KEEP` | `3` | Snapshots to keep; negative keeps all |
+| `CARDINAL_JOURNAL_SYNC` | `batch` | `batch` syncs every batch of ticks to disk; `none` leaves it to the operating system, and a shard with links needs `CARDINAL_UNSYNCED_EFFECTS` for it |
+| `CARDINAL_UNSYNCED_EFFECTS` | `false` | `true` lets a shard with links run with `CARDINAL_JOURNAL_SYNC=none`: a crash of the machine can then take back ticks whose messages the links already published |
+| `CARDINAL_GENESIS` | the first start | Simulated time of tick 0, RFC 3339 |
+| `CARDINAL_OUTBOX_MESSAGES`, `CARDINAL_OUTBOX_BYTES` | `0`, no limit | Messages, and bytes of messages, the outboxes may hold for one destination |
+| `CARDINAL_OUTBOX_MESSAGE_BYTES` | `0`, no limit | Bytes of the largest message the shard may post |
+| `CARDINAL_MANAGEMENT_LISTEN` | `127.0.0.1:5001` | TCP address of the management listener, which serves the debug service and the links' operations. An address off the loopback interface needs a token |
+| `CARDINAL_MANAGEMENT_TOKEN` | none | Bearer token every request to the management listener must carry |
+| `CARDINAL_DEBUG` | `false` | `true` serves the debug service (pause, step, state) on the management listener |
+| `CARDINAL_DEBUG_STATE_LIMIT` | 16 MiB | Bytes of state one `GetState` may return |
+| `CARDINAL_AUTH_MODE` | `DEV` | `DEV` trusts the `X-Player-Id` header; `ARGUS` verifies Argus ID player tokens |
+| `CARDINAL_ARGUS_AUTH_URL`, `CARDINAL_ARGUS_AUTH_GAME_ID` | | Argus Auth, for `ARGUS` |
+| `CARDINAL_PROJECT`, `CARDINAL_SHARD_ID` | | Names in logs and telemetry |
+| `CARDINAL_COMMAND_RATE`, `CARDINAL_COMMAND_BURST` | `120`, `240` | Commands an identity may send per second, and at once |
+| `CARDINAL_LAG_LIMIT`, `CARDINAL_QUEUE_BYTES` | `5s`, 4 MiB | How long, and how many bytes of frames, a client may fall behind |
+| `CARDINAL_HELD_BYTES` | 64 MiB | Bytes of frames that may wait for the journal |
+| `CARDINAL_SHUTDOWN_TIMEOUT` | `15s` | Bound on each part of a clean shutdown |
+| `CARDINAL_SIM_VERSION` | derived from the build | Pins the simulation version: a last resort to recover history another build logged (see [When a rebuilt shard refuses its journal](#when-a-rebuilt-shard-refuses-its-journal)) |
+
+`world start` sets the project, shard ID, tick rate, journal directory, debug flag and management
+listener itself: it publishes each shard's management listener on `127.0.0.1` only, with a token it
+generates for the run and keeps in the container, which `world debug` and the log view read back.
+
+The first Cardinal's storage settings, `CARDINAL_SNAPSHOT_STORAGE_TYPE` and the S3 and JetStream
+options, do not apply: the journal is a directory on the shard's disk.
+
+## What a client is told
+
+A tick is logged before it runs, and its frames, the state changes, events and replies its
+clients receive, wait until the journal has the tick on disk. So a shard that crashes has told its
+clients nothing the next process does not have: it comes back at a tick no lower than any client
+saw, and a reply a client holds is for a command the journal says ran. The wait is the length of
+one disk sync, milliseconds, not a tick. With `CARDINAL_JOURNAL_SYNC=none` the frames wait for the
+write only, which survives a crash of the process but not a loss of power.
+
+A command is never run twice. The shard remembers the last numbers of each client's commands, in
+its snapshots too, so a client that reconnects after a restart and sends a command again is given
+the reply it had.
+
+## Restarting
+
+On start, the host opens the journal directory and locks it: one process serves a journal at a
+time. It checks the game's types against `cardinal.lock`, so a binary whose generated files are
+stale does not serve. It then loads the latest snapshot, runs the logged ticks after it, and logs
+what it found: how many ticks it ran again, whether the last tick was run again, how many torn
+bytes it dropped. A clean stop (<kbd>Ctrl+C</kbd>, `SIGTERM`) takes a last snapshot, so the next
+start has nothing to run again.
+
+A tick whose system panics aborts: its state, tick number and digest stay as they were, and it
+runs again without its commands. A tick that aborts twice stops the shard.
+
+Next to the journal, `host.json` holds what the log does not: the simulated time of tick 0, an ID
+that names this journal to other shards, and the numbering clients' sessions use. Keep it with the
+journal. A journal that has a log and has lost its `host.json` does not start.
+
+## Replaying
+
+`world replay` runs every logged tick again and compares each tick's state digest with the one the
+journal logged:
+
+```bash
+world replay game                                # a journal from world start: by the shard's ID
+world replay ./shards/game --journal ./journal   # a journal from go run: by the shard's package
+```
+
+- **A journal from `world start`** is in the Docker volume of the shard's container. Stop the
+  shard first (`world stop`). `world replay game` runs the image that last ran on the journal, in a
+  container of its own with the container's environment and no network, so the ticks that build
+  and configuration wrote are verified.
+- **A journal from `go run`** is replayed on the shard's package, built by the go command. Set the
+  `CARDINAL_*` variables the run had: the outbox limits and the module configuration are part of
+  what a tick computes.
+
+Each tick replayed is **verified** when the build replaying it wrote it and the digest matches,
+**reconstructed** when the journal ends before its outcome (the shard was killed in it), and
+**unverified** when another build or configuration wrote it: its digest is not this build's to
+check. `world replay` exits with:
+
+| Status | Meaning |
+| --- | --- |
+| `0` | Every tick was verified |
+| `1` | A tick diverged: its digest is not the logged one. The report names the first |
+| `2` | The replay could not run: the shard does not build, or the journal is missing or in use |
+| `3` | Nothing diverged, and some ticks were not verified. `--allow-unverified` makes this `0` |
+
+## Changing a running game
+
+### Types
+
+The types a shard declares are its wire protocol, pinned in `cardinal.lock`. `world gen` updates
+the lock and the generated code when a type changes:
+
+- Adding a type or a field is compatible: the protocol epoch stays the same, and the shard still
+  accepts clients generated before the change.
+- Removing or retyping one is breaking. `world gen` refuses it until you say what it is:
+  `--rename FROM=TO` keeps a renamed type's or field's number, and `--allow-breaking` accepts the
+  change. A breaking change to a type clients receive also raises the **protocol epoch**, and the
+  shard refuses clients generated before it. A breaking change to a private type does not, but the
+  rows stored under the old type are lost.
+
+Review the lock's diff like code, and run `world gen --check` in CI.
+
+### Systems
+
+Every build is its own **simulation version**: a hash of the shard's executable and of its
+configuration, the module configuration and the outbox limits. The journal records the version of
+every tick. A build verifies only the ticks its own version wrote, and a change of outbox limits
+is an upgrade just as a new build is.
+
+A clean stop (<kbd>Ctrl+C</kbd>, `SIGTERM`, `world stop`, `world reload`) writes a snapshot, and
+the next build starts from it, whatever its version. A crash or a kill leaves ticks after the
+snapshot that only the build that wrote them may run again.
+
+### When a rebuilt shard refuses its journal
+
+A shard that finds ticks another version logged does not start. Its error names the tick and both
+versions. Recover with the build that wrote them:
+
+1. Run the old build on the journal, with the configuration it had, and let it recover. For a
+   shard of `world start`, check out the code that wrote the journal and run `world start` with
+   the same `world` CLI. The rebuild is the old build only when it is the same binary: the same
+   source, Go toolchain and dependencies. Otherwise the shard refuses the journal again.
+2. Stop it cleanly (<kbd>Ctrl+C</kbd> or `world stop`). It writes a snapshot.
+3. Start the new build. It starts from the snapshot.
+
+When the old state does not matter, start afresh instead: `world reload --purge` for `world start`,
+or remove the journal directory.
+
+When the old build is gone and the state matters, the last resort is to pin the new build to the
+logged version: set `CARDINAL_SIM_VERSION` to the 64 hex digits the error prints, on a shard you
+run yourself. The pinned build replays the history as its own and serves what it computes, which
+is sound only when its simulation is unchanged from the old build's. Remove the pin once the shard
+has recovered and stopped cleanly. `world start` never sets it.
+
+Which builds the host lets continue a journal is the host's to say, and its documentation
+(`go doc github.com/argus-labs/world-engine/pkg/cardinal/host`) is where that rule is written down.

@@ -1,0 +1,111 @@
+package host_test
+
+import (
+	"context"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/host"
+	"github.com/argus-labs/world-engine/pkg/cardinal/journal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
+)
+
+// slowSync is a journal storage whose syncs of the log take a set while, as a slow disk's do,
+// whatever the disk under the test does: the test measures how long frames wait for a sync. It
+// does not sync the file: no process of the test is killed, so nothing needs it synced.
+type slowSync struct {
+	journal.Storage
+
+	delay time.Duration
+}
+
+// SyncSegment implements journal.Storage.
+func (s slowSync) SyncSegment(context.Context, uint64) error {
+	time.Sleep(s.delay)
+
+	return nil
+}
+
+// TestFramesGoOutWhenTheJournalHasTheirTick: the frames of a tick wait for the journal to have the
+// tick, and for nothing else. A tick is durable once its commit record is, which goes to storage
+// with the next tick's record: the frames wait up to about a tick interval and that batch's sync.
+// The journal's writer says when it has synced, and the tick loop lets the frames go then: it does
+// not find out at the boundary after, which on a shard that ticks twice a second would make every
+// reply half a second later still.
+func TestFramesGoOutWhenTheJournalHasTheirTick(t *testing.T) {
+	t.Parallel()
+
+	const (
+		// rate is the ticks per second: half a second lies between two ticks.
+		rate     = 2
+		interval = time.Second / rate
+		ticks    = 8
+		// sync is how long a sync takes: longer than a tick, so that the tick after the one whose
+		// commit record a batch carries is over before the batch is durable, and only the writer
+		// can tell the loop in time. A tenth of an interval.
+		sync = interval / 10
+	)
+
+	reader := sdkmetric.NewManualReader()
+	meters := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+	t.Cleanup(func() { _ = meters.Shutdown(context.Background()) })
+
+	// A slow tick: the writer takes each tick's record before the tick commits, and the tick's
+	// commit record waits for the next tick's batch, as a heavy tick's does. A light tick's can
+	// still catch its own record's batch, and its frames go sooner.
+	mods := game(1, transport.Module(), cardinal.Module("slow", cardinal.System[SlowTick]()))
+
+	opts := options(t, t.TempDir(), mods)
+	opts.TickRate = rate
+	opts.MeterProvider = meters
+	opts.WrapStorage = func(inner journal.Storage) journal.Storage { return slowSync{inner, sync} }
+
+	r := serve(t, opts, mods)
+
+	p := newPlayer(t, 0, r.url, r.host.Catalog())
+	t.Cleanup(p.closeIdle)
+
+	l, err := p.open(nil)
+	require.NoError(t, err)
+
+	require.Eventually(t, l.live, 30*time.Second, time.Millisecond)
+
+	var waited []time.Duration
+
+	for range ticks {
+		sent := time.Now()
+
+		p.hit(l)
+		require.Eventually(t, func() bool { return p.unanswered() == 0 }, 30*time.Second, time.Millisecond)
+
+		waited = append(waited, time.Since(sent))
+	}
+
+	held := collect(t, reader).histogram(t, host.MetricFramesHeld, "")[""]
+	require.GreaterOrEqual(t, held.count, uint64(ticks))
+
+	// An interval and a sync, less the tick. Frames let go at the boundary after the sync would
+	// have waited two intervals.
+	mean := time.Duration(held.sum / float64(held.count) * float64(time.Second))
+	t.Logf("a tick's frames were held for %s on average, a tick interval being %s", mean, interval)
+	assert.Less(t, mean, interval*3/2, "a tick's frames were held for %s on average", mean)
+
+	// The same from where the client stands. Each command but the first is sent when the reply to
+	// the one before comes back, just after a boundary: it waits nearly an interval for the next
+	// boundary, then an interval for the one at which its tick's commit record goes to storage,
+	// and the sync. Two intervals and a sync; three if its reply also waited for the boundary
+	// after the sync.
+	slices.Sort(waited)
+
+	median := waited[len(waited)/2]
+	assert.Less(t, median, interval*5/2, "the replies came back after %v", waited)
+
+	require.NoError(t, r.stop())
+}

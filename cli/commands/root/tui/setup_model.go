@@ -23,12 +23,16 @@ const projectNameErrMsg = "Name must use lowercase letters, numbers, and single 
 // CloneFinishedMsg signals that the async clone operation has completed.
 type CloneFinishedMsg struct {
 	Err error
+	// Origin says where the template came from, when Err is nil.
+	Origin worldscaffold.Origin
 }
 
 // TidyFinishedMsg signals that the async tidy operation has completed.
 type TidyFinishedMsg struct {
 	Err     error
 	Removed bool
+	// Engine is the World Engine the tidied project requires, when Err is nil.
+	Engine worldscaffold.Requirement
 }
 
 // NewLogMsg signals a new log line to display.
@@ -63,6 +67,7 @@ type WorldSetupModel struct {
 	templateList     list.Model
 	selectedTemplate *worldscaffold.GameTemplate
 	templateFlag     string // Template name from --template flag (validated when step starts)
+	templateDir      string // Local template root from --template-dir; empty clones the template
 	showTemplateList bool
 	templateErr      error
 	nameErr          string // Inline validation error for the project name input
@@ -127,6 +132,14 @@ func NewWorldSetupModel(directory, templateFlag string) WorldSetupModel {
 		templateErr:      templateErr,
 		nameErr:          nameErr,
 	}
+}
+
+// WithTemplateDir makes the model take the template from a local template root, a World Engine
+// checkout or its pkg/template directory, instead of cloning it (see worldscaffold.Source).
+func (m WorldSetupModel) WithTemplateDir(dir string) WorldSetupModel {
+	m.templateDir = dir
+
+	return m
 }
 
 // Init returns an initial command for the application to run.

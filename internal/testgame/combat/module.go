@@ -2,7 +2,7 @@
 // It uses a single integer counter per player and a queue of adjustments.
 package combat
 
-import "github.com/argus-labs/world-engine/pkg/next/cardinal"
+import "github.com/argus-labs/world-engine/pkg/cardinal"
 
 type Position struct{ X, Y, Altitude float64 }
 type Velocity struct{ X, Y float64 }

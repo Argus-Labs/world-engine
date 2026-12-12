@@ -12,8 +12,8 @@ package shapes
 
 import (
 	"github.com/argus-labs/world-engine/clients/golden/shapes/depot"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/fixed"
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/fixed"
 )
 
 // Named scalars and arrays. On the wire each travels as its underlying type.

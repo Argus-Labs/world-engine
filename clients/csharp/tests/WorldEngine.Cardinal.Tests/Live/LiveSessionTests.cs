@@ -11,7 +11,7 @@ namespace WorldEngine.Cardinal.Tests.Live
     /// <summary>
     /// The client against a real shard: the generated ShatterMark client, a
     /// <see cref="ShardSession"/> and a <see cref="Grpc.GrpcTransport"/> on one side, and on the
-    /// other the host of pkg/next/cardinal/host serving the same module, with its journal, its tick
+    /// other the host of pkg/cardinal/host serving the same module, with its journal, its tick
     /// loop and its session service. Every test runs once per <see cref="Carrier"/>.
     /// </summary>
     /// <remarks>

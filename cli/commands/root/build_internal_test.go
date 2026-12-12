@@ -80,7 +80,7 @@ func testShardServices() []service.Service {
 		service.CardinalFromShard(
 			cfg,
 			worldtoml.Shard{ID: "game", InstanceID: "game", Path: "shards/game"},
-			8081,
+			0,
 		),
 	}
 }

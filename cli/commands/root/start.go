@@ -70,47 +70,37 @@ func (c *StartCmd) run(
 	dash := phasebox.Start(ctx, progressForTerminal())
 	defer dash.Complete()
 
-	if err := buildAndStartPlatform(ctx, dash, rt, cfg, dockerClient, dockerServices); err != nil {
+	var (
+		notReady *shardsNotReadyError
+		edgeErr  <-chan error
+	)
+
+	err = bringUp(ctx, dash, rt, dockerClient, cfg, dockerServices, func() error {
+		// Instances that never answered are not a reason to stop: the picker below is
+		// where their crash is read, and stopping would take `world logs` down with it.
+		if err := deployShardImages(dash, rt, targets, false); err != nil && !errors.As(err, &notReady) {
+			return eris.Wrap(err, "initial shard deploy")
+		}
+
+		if err := deployServices(dash, rt, dockerClient, cfg); err != nil {
+			return eris.Wrap(err, "initial service deploy")
+		}
+
+		// The edge is the only entry point; it dies with this process. Binding first
+		// makes a taken port this call's error, not a goroutine's later.
+		var err error
+
+		edgeErr, err = rt.StartEdge(ctx)
+		if err != nil {
+			return eris.Wrap(err, "start edge")
+		}
+
+		return nil
+	})
+	if err != nil {
 		return err
 	}
-	// The platform is up. Until the run commits to the log picker, a failure stops it
-	// again, so a failed start does not leave NATS, Postgres and services holding ports.
-	committed := false
-	defer func() {
-		if committed {
-			return
-		}
-
-		dash.Complete() // stopWorld draws its own box; two live dashboards would fight
-
-		stopCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-
-		if stopErr := stopWorld(stopCtx, rt, cfg); stopErr != nil {
-			printer.Errorf("Stop failed: %v\n", stopErr)
-		}
-	}()
-
-	// Instances that never answered are not a reason to stop: the picker below is
-	// where their crash is read, and stopping would take `world logs` down with it.
-	var notReady *shardsNotReadyError
-	if err := deployShardImages(dash, rt, targets, false); err != nil && !errors.As(err, &notReady) {
-		return eris.Wrap(err, "initial shard deploy")
-	}
-
-	if err := deployServices(dash, rt, dockerClient, cfg); err != nil {
-		return eris.Wrap(err, "initial service deploy")
-	}
-
-	// The edge is the only entry point; it dies with this process. Binding first
-	// makes a taken port this call's error, not a goroutine's later.
-	edgeErr, err := rt.StartEdge(ctx)
-	if err != nil {
-		return eris.Wrap(err, "start edge")
-	}
 	defer rt.StopEdge()
-
-	committed = true
 
 	dash.Complete()
 	// Its own box: the dashboard's width is frozen by now. 0 width = not a terminal.
@@ -148,26 +138,80 @@ func (c *StartCmd) run(
 	return err
 }
 
+// platformRuntime is the part of the runtime a start brings up, and takes down again when the
+// start fails. *local.Runtime satisfies it; tests substitute a fake.
+type platformRuntime interface {
+	worldStopper
+	IsRunning(ctx context.Context) (bool, error)
+	StartPlatform(ctx context.Context, step func(string)) error
+}
+
+// bringUp starts the world up to the point where `world start` commits to it: it builds the shard
+// images while the platform starts, and then calls deploy for the rest. A start that fails at any
+// step stops what it started: when the platform was not running before it, every container of the
+// project is stopped again (volumes kept), so a failed start does not leave NATS, Postgres and the
+// services holding their ports. A platform that was already running, which another `world start`
+// brought up, is left running.
+func bringUp(
+	ctx context.Context,
+	dash *phasebox.Dashboard,
+	rt platformRuntime,
+	builder shardBuilder,
+	cfg *service.Config,
+	dockerServices []service.Service,
+	deploy func() error,
+) (err error) {
+	wasRunning, err := rt.IsRunning(ctx)
+	if err != nil {
+		return eris.Wrap(err, "check world status")
+	}
+
+	started := false // the platform was asked to start, and may have come up in part
+
+	defer func() {
+		if err == nil || !started || wasRunning {
+			return
+		}
+
+		dash.Complete() // stopWorld draws its own box; two live dashboards would fight
+
+		// The start's own context may be what ended it (Ctrl+C), and the stop must still run.
+		stopCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+
+		if stopErr := stopWorld(stopCtx, rt, cfg); stopErr != nil {
+			printer.Errorf("Stop failed: %v\n", stopErr)
+		}
+	}()
+
+	if started, err = buildAndStartPlatform(ctx, dash, rt, builder, cfg, dockerServices); err != nil {
+		return err
+	}
+
+	return deploy()
+}
+
 // buildAndStartPlatform pulls required images, then builds shard images concurrently
-// with starting the platform containers (NATS, Postgres, image-kind services).
+// with starting the platform containers (NATS, Postgres, image-kind services). It reports
+// whether it asked the platform to start, which a failed pull does not.
 func buildAndStartPlatform(
 	ctx context.Context,
 	dash *phasebox.Dashboard,
-	rt *local.Runtime,
+	rt platformRuntime,
+	builder shardBuilder,
 	cfg *service.Config,
-	dockerClient *docker.Client,
 	dockerServices []service.Service,
-) error {
+) (bool, error) {
 	pullServices := append(slices.Clone(dockerServices), service.PlatformServices(cfg)...)
-	if err := pullBuildDeps(ctx, dash, dockerClient, pullServices); err != nil {
-		return err
+	if err := pullBuildDeps(ctx, dash, builder, pullServices); err != nil {
+		return false, err
 	}
 
 	// Build while NATS and Postgres come up; shards deploy only after a good build.
 	buildBox := dash.Open("Build")
 
 	buildDone := make(chan error, 1)
-	go func() { buildDone <- buildShardImages(buildBox, dockerClient, dockerServices) }()
+	go func() { buildDone <- buildShardImages(buildBox, builder, dockerServices) }()
 
 	platformErr := startPlatform(dash, rt, cfg)
 
@@ -178,14 +222,14 @@ func buildAndStartPlatform(
 
 	if platformErr != nil || buildErr != nil {
 		// They ran concurrently, so report both: the Build box only says "see error below".
-		return errorspkg.JoinFailures(platformErr, buildErr)
+		return true, errorspkg.JoinFailures(platformErr, buildErr)
 	}
 
-	return nil
+	return true, nil
 }
 
 // startPlatform starts the network, NATS, Postgres and image-kind services in a "Platform" box.
-func startPlatform(dash *phasebox.Dashboard, rt *local.Runtime, cfg *service.Config) error {
+func startPlatform(dash *phasebox.Dashboard, rt platformRuntime, cfg *service.Config) error {
 	if err := dash.Run("Platform",
 		func(ctx context.Context, sess phasebox.Session) error {
 			tracker := phasebox.NewStepTracker(sess)
@@ -266,8 +310,15 @@ func endpointList(cfg *service.Config) []endpoint {
 		})
 	}
 
+	// The management listener's token stays in the container: `world debug`, the log view's
+	// hotkeys and the MCP tools read it from there, and nothing prints it.
 	for i, sh := range cfg.WorldToml.Shards {
-		eps = append(eps, endpoint{sh.InstanceID, fmt.Sprintf("127.0.0.1:%d (direct)", service.ShardHostPort(i))})
+		addr := fmt.Sprintf("127.0.0.1:%d (direct)", service.ShardHostPort(i))
+		if cfg.ManagementToken != "" {
+			addr += fmt.Sprintf(", management 127.0.0.1:%d", service.ManagementHostPort(i))
+		}
+
+		eps = append(eps, endpoint{sh.InstanceID, addr})
 	}
 
 	for _, gs := range cfg.WorldToml.Services {

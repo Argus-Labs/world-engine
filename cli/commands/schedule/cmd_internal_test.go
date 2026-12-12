@@ -157,7 +157,7 @@ func TestScheduleThatCouldNotRunExitsWithUsage(t *testing.T) {
 	}
 }
 
-// TestScheduleOfTheTemplate runs the real thing: the next-basic template's own binary, built and
+// TestScheduleOfTheTemplate runs the real thing: the basic template's own binary, built and
 // run by the go command, states its schedule.
 func TestScheduleOfTheTemplate(t *testing.T) {
 	t.Parallel()

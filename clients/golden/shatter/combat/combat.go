@@ -1,6 +1,6 @@
 // Package combat is the ShatterMark example of the API sketch as a package of its own, so that
 // `world gen` can read it: the types, systems and module of
-// pkg/next/cardinal/cardinaltest/shatter_example_test.go, unchanged. The golden corpus under
+// pkg/cardinal/cardinaltest/shatter_example_test.go, unchanged. The golden corpus under
 // clients/golden/corpus holds frames of its types, and the C# client generated from it is the
 // one the sketch's Combat.g.cs describes.
 //
@@ -12,7 +12,7 @@ package combat
 import (
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/next/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal"
 )
 
 // Health is how much damage an entity can still take.

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 )
 
 // FileSuffix ends the name of a scenario's file under corpus/.

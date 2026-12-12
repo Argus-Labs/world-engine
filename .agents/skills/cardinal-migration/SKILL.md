@@ -1,6 +1,6 @@
 ---
 name: cardinal-migration
-description: Migrate a Cardinal game to world-engine v0.18 from v0.16.x (Run(w) systems, explicit Register* calls, Entity handles) or from v0.17.x and the retracted v1.0.x (NewTestWorld system tests, pprof removed). Use when upgrading world-engine in a game repo, or when a build fails with errors like `undefined: cardinal.BaseSystemState`, `undefined: cardinal.Ref`, `want Run(*cardinal.World)` or `unknown field Pprof in struct literal of type cardinal.WorldOptions`.
+description: Migrate a Cardinal game to world-engine v0.18 from v0.16.x (Run(w) systems, explicit Register* calls, Entity handles) or from v0.17.x and the retracted v1.0.x (NewTestWorld system tests, pprof removed). Use when upgrading world-engine in a game repo, or when a build fails with errors like `undefined: cardinal.BaseSystemState`, `undefined: cardinal.Ref`, `want Run(*cardinal.World)` or `unknown field Pprof in struct literal of type cardinal.WorldOptions`. Not for a port to the rewritten Cardinal (`cardinal.Module`, `host.Main`, `cardinal.lock`).
 ---
 
 # Cardinal migration
@@ -18,6 +18,19 @@ v1.0.1 pin as v0.17.1. Semver sorts it above v0.18.0, so `go get` must name the 
 
 Game behavior must not change. Do not merge, split, reorder or redesign systems while
 migrating. Leave game logic as it is, even where the new API invites a cleanup.
+
+## Scope
+
+- **Target:** world-engine v0.18.x, the last releases of the first Cardinal
+  (`cardinal.NewWorld`, `Run(w *cardinal.World)`, `pkg/plugin/*`).
+- **Sources:** v0.16.x, v0.17.x and the retracted v1.0.x.
+- **If the game must move to the rewritten Cardinal** (a game built from `cardinal.Module`,
+  handle fields, `host.Main` and a `cardinal.lock`): stop and tell the user. That port rewrites
+  every system, and neither this skill nor `scripts/audit.go` covers it. World Engine has no
+  migration guide for it yet.
+- `scripts/audit.go` and the references describe the v0.16 to v0.18 packages, which
+  world-engine's main branch no longer contains. The script reads the game's source as text, so
+  it runs from any checkout; pin the game's go.mod to a v0.18 release to build against them.
 
 ## From v0.17.x or v1.0.x
 

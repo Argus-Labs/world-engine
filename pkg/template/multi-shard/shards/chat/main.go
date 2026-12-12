@@ -1,31 +1,23 @@
+// The chat shard: the modules of package chat, served by the Cardinal host, with a link to the
+// project's other shards.
+//
+// With no arguments the binary serves the shard, configured by the CARDINAL_* environment
+// variables and NATS_URL. `replay`, `schedule` and `version` are the host's other modes, which
+// `world replay` and `world schedule` run.
 package main
 
 import (
-	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/command"
-	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/component"
-	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/event"
-	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/system"
-
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/host"
+	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/bridge"
+	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/shardlink"
+	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/chat"
 )
 
 func main() {
-	w, err := cardinal.NewWorld(cardinal.WorldOptions{
-		TickRate:     20,
-		SnapshotRate: 50,
-	})
-	if err != nil {
-		panic(err.Error())
-	}
+	cfg := chat.Config{Project: shardlink.Project()}
 
-	w.RegisterComponent[component.UserTag]()
-	w.RegisterComponent[component.Chat]()
-
-	w.RegisterCommand[command.UserChat]()
-
-	w.RegisterEvent[event.UserChat]()
-
-	w.RegisterSystem(&system.UserChatSystem{})
-
-	w.StartGame()
+	host.Wire(chat.WireLock(), chat.WireCodecs()...)
+	host.Configure(shardlink.Configure(bridge.ChatShard))
+	host.Configure(func(opts *host.Options) { opts.ModuleConfig = cfg.Encode() })
+	host.Main(chat.Modules(cfg)...)
 }

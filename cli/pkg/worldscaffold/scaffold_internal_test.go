@@ -195,7 +195,7 @@ func (s *SetupCloneTestSuite) TestRewriteImportsIn_RewritesExampleImports() {
 
 import (
 	c "github.com/argus-labs/world-engine/pkg/cardinal"
-	otherworld "github.com/argus-labs/world-engine/pkg/template/basic/other_world"
+	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
 )
 `
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "file.go"), []byte(src), 0o644))
@@ -206,12 +206,67 @@ import (
 	data, err := os.ReadFile(filepath.Join(dir, "file.go"))
 	require.NoError(t, err)
 
-	out := string(data)
+	// The engine's import is preserved and the template's is rewritten. The block is sorted
+	// again: the module's path sorts before the engine's here.
+	assert.Equal(t, `package x
 
-	// Engine import preserved
-	assert.Contains(t, out, `"github.com/argus-labs/world-engine/pkg/cardinal"`)
-	// Example import rewritten
-	assert.Contains(t, out, `"example.com/mymod/other_world"`)
+import (
+	"example.com/mymod/shards/game/game"
+	c "github.com/argus-labs/world-engine/pkg/cardinal"
+)
+`, string(data))
+}
+
+// A generated file is compared byte for byte by `world gen --check`, so a rewritten import must
+// end up where the generator would write it, whatever the project is called.
+func (s *SetupCloneTestSuite) TestRewriteImportsIn_KeepsImportBlocksSorted() {
+	t := s.T()
+
+	const src = `package game
+
+import (
+	_ "embed"
+
+	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/bridge"
+)
+
+var _ = bridge.ModuleName + wire.Name
+`
+
+	for module, want := range map[string]string{
+		// Sorts before the engine's path.
+		"arena": `	"arena/pkg/bridge"
+	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+`,
+		// Sorts after it.
+		"mygame": `	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"mygame/pkg/bridge"
+`,
+	} {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "wire.gen.go"), []byte(src), 0o644))
+		require.NoError(t, rewriteImportsIn(dir, module))
+
+		data, err := os.ReadFile(filepath.Join(dir, "wire.gen.go"))
+		require.NoError(t, err)
+		assert.Contains(t, string(data), "import (\n\t_ \"embed\"\n\n"+want+")\n", "module %s", module)
+	}
+}
+
+// A file that does not parse is still rewritten: formatting is a courtesy, not a gate.
+func (s *SetupCloneTestSuite) TestRewriteImportsIn_RewritesAFileThatDoesNotParse() {
+	t := s.T()
+	dir := t.TempDir()
+
+	const src = "package x\n\nimport \"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game\"\n\nfunc {\n"
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "file.go"), []byte(src), 0o644))
+	require.NoError(t, rewriteImportsIn(dir, "example.com/mymod"))
+
+	data, err := os.ReadFile(filepath.Join(dir, "file.go"))
+	require.NoError(t, err)
+	assert.Equal(t, "package x\n\nimport \"example.com/mymod/shards/game/game\"\n\nfunc {\n", string(data))
 }
 
 func (s *SetupCloneTestSuite) TestRewriteImportsIn_PreservesUnrelatedImports() {
@@ -242,7 +297,7 @@ func (s *SetupCloneTestSuite) TestRewriteImportsIn_SkipsGitDirectory() {
 	gitDir := filepath.Join(dir, ".git")
 	require.NoError(t, os.MkdirAll(gitDir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(gitDir, "hooks.go"), []byte(`package hooks
-import "github.com/argus-labs/world-engine/pkg/template/basic/other_world"
+import "github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
 `), 0o644))
 
 	// Run rewrite
@@ -348,8 +403,11 @@ func TestWriteAgentSkillsWritesBothLocationsAndKeepsExisting(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !strings.Contains(string(agents), "name: world-local-dev") || !strings.Contains(string(agents), "world start") {
-		t.Fatal("skill content missing")
+	// The skill covers both halves of the loop: the game on Docker, and the generated files.
+	for _, want := range []string{"name: world-local-dev", "world start", "world gen", "world replay"} {
+		if !strings.Contains(string(agents), want) {
+			t.Fatalf("skill content missing: %q", want)
+		}
 	}
 }
 

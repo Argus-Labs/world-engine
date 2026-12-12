@@ -26,7 +26,7 @@ const reloadTimeout = 5 * time.Minute
 type ReloadInput struct {
 	WorldPath string `json:"world_path"         jsonschema_description:"Path to the world project directory containing world.toml (the source that gets rebuilt). Required — unlike the read-only tools, this one compiles local code."`
 	ShardID   string `json:"shard_id,omitempty" jsonschema_description:"Shard to reload, e.g. 'game'. Defaults to every shard in world.toml. A pool reloads as a whole — its replicas cannot roll independently."`
-	Purge     bool   `json:"purge,omitempty"    jsonschema_description:"Wipe the reloaded shards' state (NATS JetStream) so they restart from tick 0. Defaults to false, which keeps existing state and just rolls the new images in."`
+	Purge     bool   `json:"purge,omitempty"    jsonschema_description:"Wipe the reloaded shards' state (each instance's journal; JetStream snapshots on the first Cardinal) so they restart from tick 0. Defaults to false, which keeps existing state and just rolls the new images in."`
 }
 
 // ReloadOutput is the structured output for the reload tool.

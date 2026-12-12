@@ -14,13 +14,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/next/cardinal"
-	"github.com/argus-labs/world-engine/pkg/template/next-basic/shards/game/game"
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
 
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
 	"github.com/argus-labs/world-engine/cli/internal/shardv2"
+	"github.com/argus-labs/world-engine/cli/pkg/docker"
 )
 
 // v2Tools calls the shard tools on one shard of the new runtime.
@@ -588,4 +589,43 @@ func TestV2ToolsSendTheManagementToken(t *testing.T) {
 	// sent.
 	_, err = pause("http://shard.example.com:5001")
 	require.ErrorContains(t, err, "refusing to send "+shardv2.TokenEnv)
+}
+
+// TestV2ToolsReachAShardOfTheRunningWorld: a call that names neither management_url nor
+// shard_url is to an instance of the running world, which the tools reach at the management
+// listener its container publishes, with the token the container keeps: not the operator's from
+// the environment. A forced v2 call to an instance whose container publishes none says so.
+// Not parallel: it clears the variable.
+func TestV2ToolsReachAShardOfTheRunningWorld(t *testing.T) {
+	t.Setenv(shardv2.TokenEnv, "")
+
+	v := newV2Tools(t, shardtest.Options{ManagementToken: "c0nta1ner"})
+	v.s.worlds.management = func(_ context.Context, project, instance string) (shardv2.Management, error) {
+		if project != "demo" || instance != "game" {
+			return shardv2.Management{}, docker.ErrNoManagement
+		}
+
+		return v.shard.Management(), nil
+	}
+
+	call := mcp.CallToolRequest{}
+
+	out, err := v.s.debugControlHandler(t.Context(), call, DebugControlInput{
+		ShardID: "game", Project: "demo", Operation: debugOpPause,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "v2", out.Protocol)
+
+	_, paused := v.shard.Tick()
+	require.True(t, paused)
+
+	intro, err := v.s.introspectHandler(t.Context(), call, IntrospectInput{ShardID: "game", Project: "demo"})
+	require.NoError(t, err)
+	assert.Equal(t, "v2", intro.Protocol)
+
+	_, err = v.s.debugControlHandler(t.Context(), call, DebugControlInput{
+		ShardID: "lobby", Project: "demo", Operation: debugOpResume, Protocol: "v2",
+	})
+	require.ErrorContains(t, err, "restart the world with this CLI, or pass management_url")
+	assert.NotContains(t, err.Error(), "c0nta1ner", "an error prints no token")
 }

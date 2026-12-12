@@ -14,9 +14,20 @@ import (
 
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
 
+	"github.com/argus-labs/world-engine/cli/internal/shardv2"
+	"github.com/argus-labs/world-engine/cli/pkg/docker"
 	"github.com/argus-labs/world-engine/cli/pkg/local"
 	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
 )
+
+// noManagement is a world whose shard containers publish no management listener.
+func noManagement(context.Context, string, string) (shardv2.Management, error) {
+	return shardv2.Management{}, docker.ErrNoManagement
+}
+
+// noContainers is the connection of the debug commands with no flags, in a world whose
+// containers publish no management listener: no test reaches Docker.
+var noContainers = Connection{management: noManagement}
 
 const poolWorldToml = `organization = "test-org"
 project = "test-project"
@@ -45,17 +56,29 @@ func TestResolveTargets(t *testing.T) {
 		t.Parallel()
 		dir := dirWithToml(t, poolWorldToml)
 
-		targets, err := resolveTargets(dir, []string{"game-2", "meta"})
+		// game-2's container publishes a management listener, meta's none.
+		lookup := func(_ context.Context, project, instance string) (shardv2.Management, error) {
+			if project == "test-project" && instance == "game-2" {
+				return shardv2.Management{URL: "http://127.0.0.1:15002", Token: "t0k3n"}, nil
+			}
+
+			return shardv2.Management{}, docker.ErrNoManagement
+		}
+
+		targets, err := resolveTargets(t.Context(), dir, []string{"game-2", "meta"}, lookup)
 
 		require.NoError(t, err)
 		assert.Equal(t, []debugTarget{
 			{
 				instanceID: "game-2",
-				url:        local.ShardAPIURL("test-project", "game-2"),
+				url:        "http://127.0.0.1:15002",
+				at:         shardv2.Management{URL: "http://127.0.0.1:15002", Token: "t0k3n"},
+				api:        local.ShardAPIURL("test-project", "game-2"),
 			},
 			{
 				instanceID: "meta",
 				url:        local.ShardAPIURL("test-project", "meta"),
+				api:        local.ShardAPIURL("test-project", "meta"),
 			},
 		}, targets)
 	})
@@ -63,7 +86,7 @@ func TestResolveTargets(t *testing.T) {
 	t.Run("missing world.toml", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := resolveTargets(t.TempDir(), nil)
+		_, err := resolveTargets(t.Context(), t.TempDir(), nil, noManagement)
 
 		require.Error(t, err)
 		assert.ErrorContains(t, err, worldtoml.FileName)
@@ -91,7 +114,7 @@ func TestRunDebugAction(t *testing.T) {
 			return "OK", nil
 		}
 
-		err := runDebugAction(context.Background(), []string{"game-2", "meta"}, "test", action)
+		err := noContainers.run(context.Background(), []string{"game-2", "meta"}, "test", action)
 
 		require.NoError(t, err)
 		assert.ElementsMatch(t, []string{"game-2", "meta"}, called)
@@ -107,7 +130,7 @@ func TestRunDebugAction(t *testing.T) {
 			return "", nil
 		}
 
-		err := runDebugAction(context.Background(), []string{"game", "nope"}, "pause", action)
+		err := noContainers.run(context.Background(), []string{"game", "nope"}, "pause", action)
 
 		require.Error(t, err)
 		assert.ErrorContains(t, err, `"nope"`)
@@ -135,7 +158,7 @@ func TestRunDebugAction(t *testing.T) {
 			return "OK", nil
 		}
 
-		err := runDebugAction(context.Background(), nil, "step", action)
+		err := noContainers.run(context.Background(), nil, "step", action)
 
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "1 of 3")

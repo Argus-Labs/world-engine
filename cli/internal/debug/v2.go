@@ -64,6 +64,26 @@ func Dial(at shardv2.Management, protocol Protocol) cardinalv1connect.DebugServi
 	}
 }
 
+// DialInstance returns a client of the debug service of a shard instance that `world start`
+// runs, whichever runtime it is built on. at is the instance's management listener with its
+// token, which a shard on the new runtime serves its debug service on; its URL is empty when the
+// instance's container publishes none. api is the instance's address through the edge, which a
+// shard of the first Cardinal serves its debug service on. With ProtocolAuto the management
+// listener is asked first, and a shard that does not answer there as a shard on the new runtime
+// is spoken to at api as the first Cardinal's.
+func DialInstance(at shardv2.Management, api string, protocol Protocol) cardinalv1connect.DebugServiceClient {
+	switch protocol {
+	case ProtocolV1:
+		return NewClient(api)
+	case ProtocolV2:
+		return NewV2Client(at.Debug())
+	case ProtocolAuto:
+		return &autoClient{at: at, v1: api}
+	default:
+		return &autoClient{at: at, v1: api}
+	}
+}
+
 // StepTicks returns the action that advances an instance by a number of ticks, pausing it first
 // if necessary. One tick is Step.
 func StepTicks(ticks uint32) Action {
@@ -251,15 +271,28 @@ func errNotV1(what string) error {
 // address that does not answer, is spoken to as v1 always was.
 type autoClient struct {
 	at shardv2.Management
+	// v1 is where the first Cardinal's service is asked when the shard does not answer at at as a
+	// shard on the new runtime: an instance's address through the edge (DialInstance). Empty means
+	// at.URL.
+	v1 string
 
 	once   sync.Once
 	client cardinalv1connect.DebugServiceClient
 	// notV2 is set when the address answered, and said that it does not serve the v2 service.
 	notV2 bool
+	// v2Err is why the management listener of an instance did not take the v2 service.
+	v2Err error
 }
 
 func (a *autoClient) resolve(ctx context.Context) cardinalv1connect.DebugServiceClient {
 	a.once.Do(func() {
+		if a.at.URL == "" {
+			// An instance whose container publishes no management listener.
+			a.client = NewClient(a.v1)
+
+			return
+		}
+
 		v2 := a.at.Debug()
 
 		_, err := v2.Introspect(ctx, connect.NewRequest(&cardinalv2.IntrospectRequest{}))
@@ -271,7 +304,14 @@ func (a *autoClient) resolve(ctx context.Context) cardinalv1connect.DebugService
 			return
 		}
 
-		a.notV2 = shardv2.NotServed(err)
+		a.notV2, a.v2Err = shardv2.NotServed(err), err
+
+		if a.v1 != "" {
+			a.client = NewClient(a.v1)
+
+			return
+		}
+
 		a.client = NewClient(a.at.URL)
 	})
 
@@ -280,7 +320,30 @@ func (a *autoClient) resolve(ctx context.Context) cardinalv1connect.DebugService
 
 // explain adds, to the error of a shard that serves neither debug service, the likeliest cause.
 func (a *autoClient) explain(err error) error {
-	if err == nil || !a.notV2 || !shardv2.NotServed(err) {
+	if err == nil || !shardv2.NotServed(err) {
+		return err
+	}
+
+	if a.v1 != "" {
+		if a.at.URL != "" && a.v2Err == nil {
+			// The management listener took the v2 service: the error is the service's own.
+			return err
+		}
+
+		// An instance of a world that its edge address answered for, as the first Cardinal's.
+		if a.at.URL == "" {
+			return connect.NewError(connect.CodeOf(err), fmt.Errorf(
+				"%s serves no debug service, and its container publishes no management listener, which a shard "+
+					"on the new runtime serves it on: start the world again with this CLI: %w", a.v1, err))
+		}
+
+		return connect.NewError(connect.CodeOf(err), fmt.Errorf(
+			"the shard serves no debug service: its management listener at %s did not take it (%v), "+
+				"and %s does not serve the first Cardinal's. A shard on the new runtime serves it only with "+
+				"CARDINAL_DEBUG=true, which `world start` sets unless --no-debug: %w", a.at.URL, a.v2Err, a.v1, err))
+	}
+
+	if !a.notV2 {
 		return err
 	}
 
