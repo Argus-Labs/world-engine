@@ -42,6 +42,9 @@ type anySingleton interface {
 	dropImage()
 	// commit settles whether the value changed this tick.
 	commit() bool
+	// commitReset zeroes the value, as a reset of the run does to a singleton that is not PerShard,
+	// and reports whether that differs from the value when the tick started.
+	commitReset() bool
 	abort()
 	checkpoint() singletonCheckpoint
 	zero()
@@ -56,15 +59,12 @@ type singleton[T any] struct {
 	val    T
 	shadow T
 	// image is the value when the open savepoint started.
-	image     T
-	userEqual func(a, b *T) bool
+	image T
 }
 
 func newSingleton[T any](entry *SchemaEntry, plan *typePlan) *singleton[T] {
-	s := &singleton[T]{
-		entry: entry, plan: plan, seed: nameSeed(entry.Name),
-		userEqual: userEqualOf[T](),
-	}
+	s := &singleton[T]{}
+	s.entry, s.plan, s.seed = entry, plan, nameSeed(entry.Name)
 	s.ptr = unsafe.Pointer(&s.val)
 	s.hash = s.scratchHash()
 
@@ -104,9 +104,27 @@ func (s *singleton[T]) commit() bool {
 
 	if !s.plan.equal(unsafe.Pointer(&s.shadow), s.ptr) {
 		s.hash = s.scratchHash()
-		changed = s.userEqual == nil || !s.userEqual(&s.shadow, &s.val)
+		changed = true
 	}
 
+	s.dropShadow()
+
+	return changed
+}
+
+func (s *singleton[T]) commitReset() bool {
+	var zero T
+
+	start := &s.val
+	if s.touched {
+		start = &s.shadow
+	}
+
+	changed := !s.plan.equal(unsafe.Pointer(start), unsafe.Pointer(&zero))
+
+	s.val = zero
+	s.touched = false
+	s.hash = s.scratchHash()
 	s.dropShadow()
 
 	return changed

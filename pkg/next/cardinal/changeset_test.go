@@ -251,7 +251,8 @@ func TestChangeSetEqualsModelDiff(t *testing.T) {
 
 type floatComp struct{ F float64 }
 
-// roughComp says two values are equal when they round to the same whole number.
+// roughComp says two values are equal when they round to the same whole number. The core does
+// not ask it: a type's own Equal decides nothing about what a tick reports.
 type roughComp struct{ F float64 }
 
 func (r roughComp) Equal(o roughComp) bool { return math.Round(r.F) == math.Round(o.F) }
@@ -277,9 +278,10 @@ func (s floatSystem) Run(cardinal.Tick) {
 	})
 }
 
-// TestDirtyRuleIsBitwise: rows are compared by their bits, as the wire would carry them. Writing
-// the same NaN is no change; writing -0 over +0 is one. A component's own Equal method, when it
-// has one, decides what is reported, while the digest follows the bits.
+// TestDirtyRuleIsBitwise: rows are compared as the wire would carry them, which is by their
+// bits with every NaN as one value. Writing a NaN over a NaN is no change, whatever their payloads;
+// writing -0 over +0 is one. A component's own Equal method is not consulted: what is reported and
+// what the digest covers are the same thing.
 func TestDirtyRuleIsBitwise(t *testing.T) {
 	t.Parallel()
 
@@ -310,28 +312,69 @@ func TestDirtyRuleIsBitwise(t *testing.T) {
 		return out
 	}
 
-	// The same NaN over a NaN: floatComp did not change. roughComp went from 1 to NaN, and
-	// Round(NaN) != Round(1) (NaN equals nothing), so it did.
+	both := []string{"m.floatComp", "m.roughComp"}
+
+	// The same NaN over a NaN: floatComp did not change. roughComp went from 1 to NaN.
 	assert.Equal(t, []string{"m.roughComp"}, names(write(math.NaN())))
 
-	// A NaN with a different payload is a different value.
-	otherNaN := math.Float64frombits(math.Float64bits(math.NaN()) ^ 2)
-	require.True(t, math.IsNaN(otherNaN))
-	assert.Contains(t, names(write(otherNaN)), "m.floatComp")
+	// A NaN with another payload, a NaN with its sign set, a signalling NaN: all the same value
+	// as the NaN in the row, so nothing changed.
+	for _, bits := range []uint64{
+		math.Float64bits(math.NaN()) ^ 2, math.Float64bits(math.NaN()) | 1<<63, 0x7ff4000000000000,
+	} {
+		otherNaN := math.Float64frombits(bits)
+		require.True(t, math.IsNaN(otherNaN))
+		assert.Empty(t, names(write(otherNaN)), "%016x", bits)
+	}
 
-	write(0)
+	assert.Equal(t, both, names(write(0)))
 
-	// -0 over +0: equal to ==, different on the wire. roughComp's own Equal calls them the same.
-	assert.Equal(t, []string{"m.floatComp"}, names(write(math.Copysign(0, -1))))
+	// -0 over +0: equal to ==, different on the wire. roughComp's own Equal calls them the same,
+	// and it is reported all the same.
+	assert.Equal(t, both, names(write(math.Copysign(0, -1))))
 
-	// 0.2 over -0: floatComp changed. roughComp's bits changed too, and the digest follows them
-	// (the test world checks the digest against one computed from the rows after every tick), but
-	// its Equal says nothing worth reporting happened.
-	assert.Equal(t, []string{"m.floatComp"}, names(write(0.2)))
+	// 0.2 over -0 rounds to the same whole number: reported.
+	assert.Equal(t, both, names(write(0.2)))
 
 	got, _ := cardinaltest.Get[roughComp](w, e)
-	assert.InDelta(t, 0.2, got.F, 0, "the write happened, reported or not")
+	assert.InDelta(t, 0.2, got.F, 0)
 
-	// 0.9 rounds to 1: now roughComp reports too.
-	assert.Equal(t, []string{"m.floatComp", "m.roughComp"}, names(write(0.9)))
+	assert.Equal(t, both, names(write(0.9)))
+
+	// The same value again is no change.
+	assert.Empty(t, names(write(0.9)))
+}
+
+// TestNaNsAreOneValueInTheDigest: two shards that hold a NaN in the same field, with the bits each
+// CPU architecture computes, have the same digest. So does a shard before and after a snapshot
+// round trip in which the encoder wrote one canonical NaN.
+func TestNaNsAreOneValueInTheDigest(t *testing.T) {
+	t.Parallel()
+
+	build := func(bits uint64) *cardinal.Shard {
+		s, err := cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("m",
+			cardinal.Component[floatComp](),
+			cardinal.Component[roughComp](),
+			cardinal.Command[floatCmd](),
+			cardinal.System[floatSystem](),
+		))
+		require.NoError(t, err)
+
+		_, err = s.Spawn("alice", floatComp{F: math.Float64frombits(bits)})
+		require.NoError(t, err)
+
+		return s
+	}
+
+	amd64, arm64 := build(0xfff8000000000000), build(0x7ff8000000000000)
+	assert.Equal(t, amd64.Digest(), arm64.Digest())
+	assert.Equal(t, amd64.Digest(), build(0x7ff0000000000001).Digest(), "a signalling NaN")
+
+	assert.NotEqual(t, amd64.Digest(), build(math.Float64bits(math.Inf(1))).Digest(), "an infinity is not a NaN")
+	assert.NotEqual(t, amd64.Digest(), build(math.Float64bits(math.Inf(-1))).Digest())
+	assert.NotEqual(t, build(0).Digest(), build(1<<63).Digest(), "-0 is not +0")
+
+	for _, s := range []*cardinal.Shard{amd64, arm64} {
+		assert.Equal(t, s.RecomputeDigest(), s.Digest())
+	}
 }

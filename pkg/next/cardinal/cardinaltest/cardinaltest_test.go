@@ -2,6 +2,7 @@ package cardinaltest_test
 
 import (
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -224,6 +225,77 @@ func TestSendSignalAndSignals(t *testing.T) {
 	assert.NotEmpty(t, msg, "Send takes registered commands only")
 }
 
+// TestResultErrBeforeItsTick: a Result has no reply until its command's tick has run. Asking
+// earlier fails the test: a nil error there would read as "the command succeeded" in a test that
+// forgot to tick.
+func TestResultErrBeforeItsTick(t *testing.T) {
+	t.Parallel()
+
+	msg := fatalMessage(t, func(tb testing.TB) {
+		w := cardinaltest.New(tb, htModule())
+		res := w.Send("p:a", htAdd{Points: 1})
+
+		_ = res.Err()
+	})
+	assert.Contains(t, msg, "before the command's tick has run")
+
+	// Once the tick has run the reply is there, for a command that failed and for one that did not.
+	w := cardinaltest.New(t, htModule())
+	a := w.Spawn("p:a", htScore{})
+	rejected := w.Send("p:a", htAdd{Points: 1})
+	accepted := w.Send("p:a", htAdd{Target: a, Points: 1})
+
+	w.Tick()
+
+	require.True(t, cardinal.IsRejection(rejected.Err()))
+	require.NoError(t, accepted.Err())
+
+	// The next command's Result is its own: the tick above did not settle it.
+	msg = fatalMessage(t, func(tb testing.TB) {
+		later := cardinaltest.New(tb, htModule())
+		later.Tick()
+
+		res := later.Send("p:a", htAdd{Points: 1})
+
+		_ = res.Err()
+	})
+	assert.Contains(t, msg, "before the command's tick has run")
+}
+
+// htReading is an event that holds a float and a List.
+type htReading struct {
+	Value float64
+	Trail cardinal.List[float64]
+}
+
+// htSensorSystem emits a reading whose value is not a number, as a division of zero by zero is.
+type htSensorSystem struct {
+	Out cardinal.Emit[htReading]
+}
+
+func (s htSensorSystem) Run(tick cardinal.Tick) {
+	s.Out.Send(htReading{Value: math.NaN(), Trail: cardinal.ListOf(math.NaN(), float64(tick.Number))})
+}
+
+// TestTwinCheckComparesEventsAsValues: the twin check compares events the way the shard compares
+// state, so an event that holds a NaN is the same event on both shards. Compared with ==, as
+// [reflect.DeepEqual] does, no NaN equals another and every such tick would fail the check.
+func TestTwinCheckComparesEventsAsValues(t *testing.T) {
+	t.Parallel()
+
+	w := cardinaltest.New(t, cardinal.Module("sensor",
+		cardinal.Event[htReading](),
+		cardinal.System[htSensorSystem](),
+	))
+
+	w.TickN(3)
+
+	readings := cardinaltest.Events[htReading](w)
+	require.Len(t, readings, 1)
+	assert.True(t, math.IsNaN(readings[0].Value))
+	assert.Equal(t, 2, readings[0].Trail.Len())
+}
+
 // TestRunSystem: one system runs, against prepared state, with the inputs queued for it.
 func TestRunSystem(t *testing.T) {
 	t.Parallel()
@@ -375,4 +447,146 @@ func TestRequireDeterministic(t *testing.T) {
 	})
 
 	assert.Equal(t, 40, steps, "step runs once per world per tick")
+}
+
+type htItem struct{ Name string }
+
+type htOrder struct{ Item string }
+
+type htTake struct{ Bag cardinal.Entity }
+
+// htPacker takes one queued order per command and puts it in the bag as a child entity.
+type htPacker struct {
+	Cmds   cardinal.Cmds[htTake]
+	Orders cardinal.Drain[htOrder]
+	Items  cardinal.Write[htItem]
+	World  cardinal.Entities
+}
+
+func (s htPacker) Run(cardinal.Tick) {
+	s.Cmds.Each(func(c cardinal.Cmd[htTake]) error {
+		for order := range s.Orders.All() {
+			s.Items.Set(s.World.SpawnChild(c.Body.Bag), htItem{Name: order.Item})
+			return nil
+		}
+
+		return cardinal.Reject("nothing ordered")
+	})
+}
+
+// TestChildrenAndQueues: the harness seeds children and queued items, on both of its shards, and
+// reads them back.
+func TestChildrenAndQueues(t *testing.T) {
+	t.Parallel()
+
+	w := cardinaltest.New(t, cardinal.Module("ht",
+		cardinal.Component[htItem](),
+		cardinal.Queue[htOrder](),
+		cardinal.Command[htTake](),
+		cardinal.System[htPacker](),
+	))
+
+	alice := w.Player("alice")
+	bag := w.Spawn(alice)
+	sword := w.SpawnChild(bag, htItem{Name: "sword"})
+
+	assert.Equal(t, bag, w.Parent(sword))
+	assert.Equal(t, []cardinal.Entity{sword}, w.Children(bag))
+	assert.Equal(t, []cardinal.Entity{bag, sword}, w.OwnedBy(alice))
+
+	cardinaltest.Push(w, htOrder{Item: "shield"})
+	cardinaltest.Push(w, htOrder{Item: "potion"})
+	assert.Equal(t, []htOrder{{Item: "shield"}, {Item: "potion"}}, cardinaltest.Queued[htOrder](w))
+
+	// A command may be sent as a pointer.
+	first := w.Send(alice, htTake{Bag: bag})
+	second := w.Send(alice, &htTake{Bag: bag})
+	third := w.Send(alice, htTake{Bag: bag})
+
+	w.Tick()
+
+	require.NoError(t, first.Err())
+	require.NoError(t, second.Err())
+	assert.True(t, cardinal.IsRejection(third.Err()))
+	assert.Empty(t, cardinaltest.Queued[htOrder](w))
+
+	children := w.Children(bag)
+	require.Len(t, children, 3)
+
+	potion, _ := cardinaltest.Get[htItem](w, children[2])
+	assert.Equal(t, "potion", potion.Name)
+
+	w.Destroy(bag)
+	assert.False(t, w.Alive(children[2]))
+	assert.Empty(t, w.OwnedBy(alice))
+}
+
+type htLetter struct{ Text string }
+
+type htWrite struct{ Text string }
+
+// htScribe posts a letter for every htWrite command, to the shard the command came from.
+type htScribe struct {
+	Writes  cardinal.Cmds[htWrite]
+	Letters cardinal.Post[htLetter]
+}
+
+func (s htScribe) Run(cardinal.Tick) {
+	s.Writes.Each(func(c cardinal.Cmd[htWrite]) error {
+		from, ok := c.Sender.Address()
+		if !ok || c.Body.Text == "" {
+			return cardinal.Reject("nothing to write, or no one to write to")
+		}
+
+		s.Letters.To(from, htLetter{Text: c.Body.Text})
+
+		return nil
+	})
+}
+
+// TestPostedOutboxAndAck: a test sends a command as another shard, reads what the tick posted
+// with Posted and what is still owed with Outbox, and acknowledges a message with Ack. The second
+// shard checks every posted message on the way.
+func TestPostedOutboxAndAck(t *testing.T) {
+	t.Parallel()
+
+	w := cardinaltest.New(t, cardinal.Module("ht",
+		cardinal.Outbox[htLetter](),
+		cardinal.Command[htWrite](cardinal.From(cardinal.Shards)),
+		cardinal.System[htScribe](),
+	))
+
+	lobby := cardinal.ShardAddress("game", "lobby")
+
+	first := w.Send(lobby.Identity(), htWrite{Text: "one"})
+	empty := w.Send(lobby.Identity(), htWrite{})
+	second := w.Send(lobby.Identity(), htWrite{Text: "two"})
+	w.Tick()
+
+	require.NoError(t, first.Err())
+	require.True(t, cardinal.IsRejection(empty.Err()))
+	require.NoError(t, second.Err())
+
+	one := cardinal.Posted[htLetter]{ID: cardinal.OutboxID{Tick: 1, Seq: 0}, To: lobby, Body: htLetter{Text: "one"}}
+	two := cardinal.Posted[htLetter]{ID: cardinal.OutboxID{Tick: 1, Seq: 1}, To: lobby, Body: htLetter{Text: "two"}}
+
+	assert.Equal(t, []cardinal.Posted[htLetter]{one, two}, cardinaltest.Posted[htLetter](w))
+	assert.Equal(t, []cardinal.Posted[htLetter]{one, two}, cardinaltest.Outbox[htLetter](w))
+
+	w.Ack(one.ID)
+	w.Tick()
+
+	assert.Empty(t, cardinaltest.Posted[htLetter](w), "the tick posted nothing")
+	assert.Equal(t, []cardinal.Posted[htLetter]{two}, cardinaltest.Outbox[htLetter](w))
+	assert.Equal(t, []cardinal.OutboxID{one.ID}, w.Changes().OutboxAcked)
+
+	// A snapshot holds the outbox too.
+	snap := w.Snapshot()
+
+	w.Ack(two.ID)
+	w.Tick()
+	assert.Empty(t, cardinaltest.Outbox[htLetter](w))
+
+	w.Restore(snap)
+	assert.Equal(t, []cardinal.Posted[htLetter]{two}, cardinaltest.Outbox[htLetter](w))
 }

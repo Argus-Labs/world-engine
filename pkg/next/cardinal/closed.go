@@ -10,6 +10,9 @@ import (
 // checkValueClosed reports the first field path of t that holds something a state or message type
 // may not hold. A value-closed type is built only from bool, integers, floats, strings, arrays,
 // structs, List and Map, so copying a value copies everything it means.
+//
+// Every field must also be exported, at any depth. A codec that works through reflection cannot
+// read an unexported field, so a snapshot or a frame would silently drop what it holds.
 func checkValueClosed(t reflect.Type) error {
 	return closedWalk(t, t.String(), make(map[reflect.Type]struct{}))
 }
@@ -61,8 +64,17 @@ func closedWalkStruct(t reflect.Type, path string, seen map[reflect.Type]struct{
 	}
 
 	for f := range t.Fields() {
-		if err := closedWalk(f.Type, path+"."+f.Name, seen); err != nil {
+		fieldPath := path + "." + f.Name
+
+		// What a field holds is checked before whether it is exported, so a type that holds a
+		// pointer is reported as not value-closed wherever the pointer sits.
+		if err := closedWalk(f.Type, fieldPath, seen); err != nil {
 			return err
+		}
+
+		// A blank field is padding: it holds no state, and comparing and hashing skip it.
+		if !f.IsExported() && f.Name != "_" {
+			return fmt.Errorf("%w: %w: %s (%s)", ErrInvalidType, ErrUnexportedStateField, fieldPath, f.Type.String())
 		}
 	}
 

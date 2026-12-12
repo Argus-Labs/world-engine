@@ -1,17 +1,22 @@
 // Package cardinaltest is an in-process test harness for cardinal shards.
 //
-// A World wraps a shard with a manual clock. Tests seed state with Spawn and Set, queue commands
-// with Send, step with Tick, and read back with Get, Events and Changes.
+// A World wraps a shard with a manual clock. Tests seed state with Spawn, SpawnChild, Set and
+// Push, queue commands with Send and acknowledgements with Ack, step with Tick, and read back with
+// Get, Children, Queued, Events, Posted, Outbox and Changes.
 //
 // Every World also runs a second shard built from the same modules and fed the same edits and
-// inputs. After every tick the two digests must match, and each shard's incremental digest must
-// equal one computed from scratch; otherwise the test fails. Go randomises map iteration, so most
-// ordering bugs in a system show up on the first run. A system that touches anything outside the
-// shard runs twice per tick under this check: call DisableShadow for such tests.
+// inputs. After every tick the two must agree on everything a tick produces: the digest, every
+// reply, every event, every posted message, and what the ChangeSet lists as changed. Each shard's
+// incremental digest must also equal one computed from scratch. Otherwise the test fails. Go
+// randomises map iteration, so most ordering bugs in a system show up on the first run, whether
+// the order reaches a table or only an event or a reply. A system that touches anything outside
+// the shard runs twice per tick under this check: call DisableShadow for such tests.
 package cardinaltest
 
 import (
+	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
@@ -32,8 +37,9 @@ type World struct {
 
 // outcome is where a queued input's reply lands once its tick has run.
 type outcome struct {
-	err    error
-	signal bool
+	err     error
+	signal  bool
+	settled bool
 }
 
 // New builds a shard from modules with default options. Determinism checks run on every Tick.
@@ -52,7 +58,11 @@ func NewWithOptions(t testing.TB, opts cardinal.ShardOptions, mods ...cardinal.M
 		t.Fatalf("cardinaltest.New: %v", err)
 	}
 
-	shadow, err := cardinal.NewShard(opts, mods...)
+	// The second shard logs nothing: every record would be written twice.
+	shadowOpts := opts
+	shadowOpts.Log = nil
+
+	shadow, err := cardinal.NewShard(shadowOpts, mods...)
 	if err != nil {
 		t.Fatalf("cardinaltest.New: second shard: %v", err)
 	}
@@ -112,9 +122,47 @@ func (w *World) Spawn(owner cardinal.Identity, components ...any) cardinal.Entit
 	return spawned
 }
 
-// Destroy removes e and all its component rows at once.
+// SpawnChild creates a child of parent with the given components. The child has parent's owner
+// and is destroyed with it.
+func (w *World) SpawnChild(parent cardinal.Entity, components ...any) cardinal.Entity {
+	w.t.Helper()
+
+	var spawned cardinal.Entity
+
+	w.each(func(s *cardinal.Shard) {
+		e, err := s.SpawnChild(parent, components...)
+		if err != nil {
+			w.t.Fatalf("cardinaltest.SpawnChild: %v", err)
+		}
+
+		if s != w.shard && e != spawned {
+			w.t.Fatalf("cardinaltest.SpawnChild: the two shards disagree on the new entity: %s and %s", spawned, e)
+		}
+
+		spawned = e
+	})
+
+	return spawned
+}
+
+// Destroy removes e and every descendant of e, with all their component rows, at once.
 func (w *World) Destroy(e cardinal.Entity) {
 	w.each(func(s *cardinal.Shard) { s.Destroy(e) })
+}
+
+// Parent returns the entity e was spawned as a child of, or the zero Entity.
+func (w *World) Parent(e cardinal.Entity) cardinal.Entity {
+	return w.shard.Parent(e)
+}
+
+// Children returns e's live children in spawn order.
+func (w *World) Children(e cardinal.Entity) []cardinal.Entity {
+	return slices.Collect(w.shard.Children(e))
+}
+
+// OwnedBy returns the live entities id owns, in spawn order.
+func (w *World) OwnedBy(id cardinal.Identity) []cardinal.Entity {
+	return slices.Collect(w.shard.OwnedBy(id))
 }
 
 // Alive reports whether e is currently live.
@@ -124,25 +172,38 @@ func (w *World) Alive(e cardinal.Entity) bool {
 
 // Result is a pending command reply, filled in when the command's tick has run.
 type Result struct {
+	t   testing.TB
 	out *outcome
 }
 
 // Err returns the command's reply error, or nil if it succeeded. A rejection satisfies
 // cardinal.IsRejection; a command its system never reached is cardinal.ErrUnhandled; a command
-// whose tick aborted wraps cardinal.ErrTickAborted.
+// whose tick aborted wraps cardinal.ErrTickAborted. Calling it before the command's tick has run
+// fails the test: there is no reply yet, and nil would read as success.
 func (r Result) Err() error {
+	r.t.Helper()
+
+	if !r.out.settled {
+		r.t.Fatalf("cardinaltest: Result.Err called before the command's tick has run")
+	}
+
 	return r.out.err
 }
 
-// Send queues a command for the next tick.
+// Send queues a command for the next tick. cmd is a registered command or a pointer to one.
 func (w *World) Send(from cardinal.Identity, cmd any) Result {
 	w.t.Helper()
 
-	if entry, ok := w.schema[reflect.TypeOf(cmd)]; !ok || entry.Kind != cardinal.KindCommand {
+	cmdType := reflect.TypeOf(cmd)
+	if cmdType != nil && cmdType.Kind() == reflect.Pointer {
+		cmdType = cmdType.Elem()
+	}
+
+	if entry, ok := w.schema[cmdType]; !ok || entry.Kind != cardinal.KindCommand {
 		w.t.Fatalf("cardinaltest.Send(%T): not a registered command", cmd)
 	}
 
-	return Result{out: w.queue(from, cmd, false)}
+	return Result{t: w.t, out: w.queue(from, cmd, false)}
 }
 
 func (w *World) queue(from cardinal.Identity, body any, signal bool) *outcome {
@@ -190,16 +251,7 @@ func (w *World) step(system string) (cardinal.TickResult, error) {
 
 	res, err := run(w.shard, system, in)
 	if w.shadow != nil {
-		_, shadowErr := run(w.shadow, system, in)
-		if (err == nil) != (shadowErr == nil) {
-			w.t.Fatalf("cardinaltest: determinism check failed: one shard aborted (%v) and the other did not (%v)",
-				err, shadowErr)
-		}
-
-		if a, b := w.shard.Digest(), w.shadow.Digest(); a != b {
-			w.t.Fatalf("cardinaltest: determinism check failed at tick %d: digests %016x and %016x differ",
-				w.shard.TickNum(), a, b)
-		}
+		w.checkShadow(system, in, res, err)
 	}
 
 	if inc, scratch := w.shard.Digest(), w.shard.RecomputeDigest(); inc != scratch {
@@ -216,6 +268,149 @@ func (w *World) step(system string) (cardinal.TickResult, error) {
 	return res, err
 }
 
+// checkShadow runs the tick the shard just ran on the shadow shard, and fails the test unless the
+// two agree on whether it aborted, on everything it told the outside, and on the digest.
+func (w *World) checkShadow(system string, in cardinal.TickInput, res cardinal.TickResult, err error) {
+	w.t.Helper()
+
+	shadowRes, shadowErr := run(w.shadow, system, in)
+	if (err == nil) != (shadowErr == nil) {
+		w.t.Fatalf("cardinaltest: determinism check failed: one shard aborted (%v) and the other did not (%v)",
+			err, shadowErr)
+	}
+
+	if err == nil {
+		if diff := diffOutputs(res, shadowRes); diff != "" {
+			w.t.Fatalf("cardinaltest: determinism check failed at tick %d: %s", w.shard.TickNum(), diff)
+		}
+	}
+
+	if a, b := w.shard.Digest(), w.shadow.Digest(); a != b {
+		w.t.Fatalf("cardinaltest: determinism check failed at tick %d: digests %016x and %016x differ",
+			w.shard.TickNum(), a, b)
+	}
+}
+
+// diffOutputs says how what two shards told the outside differs: replies, events, and what the
+// ChangeSet lists. Events, replies and urgent marks are not state, so the digest cannot show a
+// system that computes them from something that is not state. It returns "" when the two agree.
+func diffOutputs(a, b cardinal.TickResult) string {
+	if diff := diffReplies(a.Replies, b.Replies); diff != "" {
+		return diff
+	}
+
+	if diff := diffEvents(a.Changes.Events, b.Changes.Events); diff != "" {
+		return diff
+	}
+
+	return diffChanges(a.Changes, b.Changes)
+}
+
+func diffReplies(a, b []cardinal.Reply) string {
+	if len(a) != len(b) {
+		return "the two shards replied to a different number of inputs"
+	}
+
+	for i := range a {
+		if a[i].Code != b[i].Code || a[i].Message != b[i].Message {
+			return fmt.Sprintf("reply %d is %s (%q) on one shard and %s (%q) on the other", i,
+				a[i].Code, a[i].Message, b[i].Code, b[i].Message)
+		}
+	}
+
+	return ""
+}
+
+func diffEvents(a, b []cardinal.EventBatch) string {
+	if len(a) != len(b) {
+		return "the two shards emitted different event types"
+	}
+
+	for i, batch := range a {
+		other := b[i]
+		if batch.Name != other.Name || batch.Count != other.Count {
+			return "the two shards emitted different " + batch.Name + " events"
+		}
+
+		// Compared as the shard compares state, not with ==: an event that holds a NaN is the same
+		// event on both shards.
+		for j := range batch.Count {
+			if !batch.Entry.Same(batch.At(j), other.At(j)) {
+				return fmt.Sprintf("%s event %d differs between the two shards", batch.Name, j)
+			}
+		}
+	}
+
+	return ""
+}
+
+// diffChanges compares what two ChangeSets list as changed. The values the lists lead to are
+// state, which the digest covers.
+func diffChanges(x, y cardinal.ChangeSet) string {
+	if x.Reset != y.Reset || !slices.Equal(x.Spawned, y.Spawned) || !slices.Equal(x.Destroyed, y.Destroyed) {
+		return "the two shards spawned or destroyed different entities"
+	}
+
+	if len(x.Tables) != len(y.Tables) || len(x.Singletons) != len(y.Singletons) || len(x.Queues) != len(y.Queues) {
+		return "the two shards changed different tables, singletons or queues"
+	}
+
+	for i, change := range x.Tables {
+		other := y.Tables[i]
+		if change.Name != other.Name || !slices.Equal(rowEntities(change.Inserted), rowEntities(other.Inserted)) ||
+			!slices.Equal(rowEntities(change.Updated), rowEntities(other.Updated)) ||
+			!slices.Equal(change.Deleted, other.Deleted) || !slices.Equal(change.Urgent, other.Urgent) {
+			return "the two shards report different changes to " + change.Name
+		}
+	}
+
+	for i, change := range x.Singletons {
+		if change.Name != y.Singletons[i].Name {
+			return "the two shards changed different singletons"
+		}
+	}
+
+	for i, change := range x.Queues {
+		other := y.Queues[i]
+		if change.Name != other.Name || change.Popped != other.Popped || change.Pushed != other.Pushed {
+			return "the two shards report different changes to queue " + change.Name
+		}
+	}
+
+	return diffOutbox(x, y)
+}
+
+// diffOutbox compares what two ChangeSets list as posted to other shards and as acknowledged. A
+// posted message leaves the shard, so it is compared in full: ID, destination, type and body.
+func diffOutbox(x, y cardinal.ChangeSet) string {
+	if len(x.Outbox) != len(y.Outbox) {
+		return "the two shards posted a different number of messages"
+	}
+
+	for i, msg := range x.Outbox {
+		other := y.Outbox[i]
+		if msg.ID != other.ID || msg.To != other.To || msg.Entry.Type != other.Entry.Type ||
+			!msg.Entry.Same(msg.Body, other.Body) {
+			return fmt.Sprintf("posted message %s differs between the two shards", msg.ID)
+		}
+	}
+
+	if !slices.Equal(x.OutboxAcked, y.OutboxAcked) {
+		return "the two shards acknowledged different messages"
+	}
+
+	return ""
+}
+
+func rowEntities(rows []cardinal.Row) []cardinal.Entity {
+	out := make([]cardinal.Entity, len(rows))
+	for i, row := range rows {
+		out[i] = row.Entity
+	}
+
+	return out
+}
+
 func run(s *cardinal.Shard, system string, in cardinal.TickInput) (cardinal.TickResult, error) {
 	if system == "" {
 		return s.Tick(in)
@@ -229,6 +424,8 @@ func (w *World) settle(res cardinal.TickResult, err error) {
 	w.t.Helper()
 
 	for i, out := range w.results {
+		out.settled = true
+
 		switch {
 		case err != nil:
 			out.err = err
@@ -348,6 +545,23 @@ func SetSingleton[T any](w *World, v T) {
 	})
 }
 
+// Push appends v at the back of queue T outside a tick, as a system holding Push[T] would inside
+// one.
+func Push[T any](w *World, v T) {
+	w.t.Helper()
+
+	w.each(func(s *cardinal.Shard) {
+		if err := cardinal.PushQueue(s, v); err != nil {
+			w.t.Fatalf("cardinaltest.Push[%T]: %v", v, err)
+		}
+	})
+}
+
+// Queued returns what queue T holds, front first.
+func Queued[T any](w *World) []T {
+	return cardinal.QueueItems[T](w.shard)
+}
+
 // SendSignal queues a value of an External signal for the next tick, as the host would inject it.
 // It is how a test drives one module in place of the modules that would feed it.
 func SendSignal[T any](w *World, v T) {
@@ -374,6 +588,23 @@ func Events[T any](w *World) []T {
 	}
 
 	return append([]T(nil), events...)
+}
+
+// Ack queues, for the next tick, the host's acknowledgement of the posted message with this ID,
+// as a host sends it once the message has been published.
+func (w *World) Ack(id cardinal.OutboxID) {
+	w.queue(cardinal.HostIdentity, cardinal.OutboxAck{ID: id}, true)
+}
+
+// Posted returns the messages of type T the last tick posted to other shards, in posting order,
+// or none if that tick aborted.
+func Posted[T any](w *World) []cardinal.Posted[T] {
+	return cardinal.PostedOf[T](w.last.Changes)
+}
+
+// Outbox returns what outbox T holds: the messages posted and not yet acknowledged, oldest first.
+func Outbox[T any](w *World) []cardinal.Posted[T] {
+	return cardinal.OutboxOf[T](w.shard)
 }
 
 // RunSystem runs one tick in which only system S runs, against the state the test prepared.

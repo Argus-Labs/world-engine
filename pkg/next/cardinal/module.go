@@ -69,6 +69,8 @@ func declare[T any](b *shardBuilder, module moduleRef, kind Kind, opts []Option)
 		return nil, nil, err
 	}
 
+	entry.plan = plan
+
 	s := b.shard
 	if existing, dup := s.byType[goType]; dup {
 		return nil, nil, fmt.Errorf("%w: %s already registered as %s", ErrDuplicateType, goType.String(), existing.Name)
@@ -137,7 +139,7 @@ func (p singletonPart[T]) install(b *shardBuilder, module moduleRef, _ *StageNam
 }
 
 // Singleton declares a single value, zero when the shard starts. It takes a Visibility and
-// PerShard.
+// PerShard; by default a reset of the run zeroes it.
 func Singleton[T any](opts ...Option) Part {
 	return singletonPart[T]{opts: opts}
 }
@@ -160,6 +162,7 @@ func (p signalPart[T]) install(b *shardBuilder, module moduleRef, _ *StageName) 
 
 	if entry.External {
 		b.shard.inputs[entry.Type] = sig
+		b.shard.inputs[reflect.PointerTo(entry.Type)] = sig
 	}
 
 	return nil
@@ -169,6 +172,69 @@ func (p signalPart[T]) install(b *shardBuilder, module moduleRef, _ *StageName) 
 // are never persisted and do not cross ticks. It takes External and, with it, From.
 func Signal[T any](opts ...Option) Part {
 	return signalPart[T]{opts: opts}
+}
+
+type queuePart[T any] struct {
+	opts []Option
+}
+
+func (queuePart[T]) part() {}
+
+func (p queuePart[T]) install(b *shardBuilder, module moduleRef, _ *StageName) error {
+	entry, plan, err := declare[T](b, module, KindQueue, p.opts)
+	if err != nil {
+		return err
+	}
+
+	q := newQueue[T](entry, plan)
+	b.shard.queues = append(b.shard.queues, q)
+	b.shard.queuesByType[entry.Type] = q
+
+	return nil
+}
+
+// Queue declares a persisted first-in, first-out queue of T. Any system may hold Push[T] for it;
+// exactly one system must hold Drain[T]. What is queued is state: it is in snapshots and the
+// digest, and survives from tick to tick until the draining system takes it. It takes PerShard;
+// by default a reset of the run empties the queue.
+func Queue[T any](opts ...Option) Part {
+	return queuePart[T]{opts: opts}
+}
+
+type outboxPart[T any] struct {
+	opts []Option
+}
+
+func (outboxPart[T]) part() {}
+
+func (p outboxPart[T]) install(b *shardBuilder, module moduleRef, _ *StageName) error {
+	entry, plan, err := declare[T](b, module, KindOutbox, p.opts)
+	if err != nil {
+		return err
+	}
+
+	// An outbox belongs to the shard whether or not the manifest says PerShard: see Outbox.
+	entry.PerShard = true
+
+	box := newOutbox[T](entry, plan)
+	b.shard.outboxes = append(b.shard.outboxes, box)
+	b.shard.outboxesByType[entry.Type] = box
+
+	return nil
+}
+
+// Outbox declares a persisted message to other shards. Any system may hold Post[T] for it. A
+// posted message is state from the commit of the tick that posted it until the host acknowledges
+// it with an [OutboxAck]: it is in snapshots and the digest, and a [ChangeSet] lists it for the
+// host, which publishes it once the tick is durable.
+//
+// Nothing but an acknowledgement removes a message. In particular a reset of the run does not:
+// an outbox always belongs to the shard, and takes PerShard only to say so. A message is owed to
+// another shard, not to the run that posted it. If a reset dropped it, a host that crashed after
+// the reset was snapshotted and before the message was published would recover a shard that no
+// longer knew the message existed.
+func Outbox[T any](opts ...Option) Part {
+	return outboxPart[T]{opts: opts}
 }
 
 type commandPart[T any] struct {
@@ -187,6 +253,7 @@ func (p commandPart[T]) install(b *shardBuilder, module moduleRef, _ *StageName)
 	b.shard.cmds = append(b.shard.cmds, q)
 	b.shard.cmdsByType[entry.Type] = q
 	b.shard.inputs[entry.Type] = q
+	b.shard.inputs[reflect.PointerTo(entry.Type)] = q
 
 	return nil
 }
@@ -263,9 +330,12 @@ func System[S interface{ Run(Tick) }](init ...S) Part {
 	return systemPart[S]{templates: init}
 }
 
-// Init registers a system that runs once, inside NewShard, to build the genesis state. It may
-// hold table, singleton and Entities handles only. Init systems run in the same order as systems
-// do, and see Tick number 0.
+// Init registers a system that builds the state a run starts from. Init systems run inside
+// NewShard, where they see Tick number 0, and again at the start of the tick after a Reset, before
+// that tick's systems. An Init system may hold table, singleton, Entities, Push, Res and Log
+// handles only: what it does is the run's starting state, and no one is there to receive a signal,
+// an event or a posted message from a shard that is still being built. Init systems run in the
+// same order as systems do.
 func Init[S interface{ Run(Tick) }](init ...S) Part {
 	return systemPart[S]{templates: init, init: true}
 }

@@ -12,13 +12,19 @@ type StageName string
 
 // accessSet is what a system's handle fields say it touches.
 type accessSet struct {
-	reads    []*SchemaEntry // components and singletons it reads
-	writes   []*SchemaEntry // components and singletons it writes
-	sends    []*SchemaEntry
-	recvs    []*SchemaEntry
-	cmds     []*SchemaEntry
-	emits    []*SchemaEntry
-	entities bool
+	reads  []*SchemaEntry // components and singletons it reads
+	writes []*SchemaEntry // components and singletons it writes
+	sends  []*SchemaEntry
+	recvs  []*SchemaEntry
+	cmds   []*SchemaEntry
+	emits  []*SchemaEntry
+	pushes []*SchemaEntry
+	drains []*SchemaEntry
+	posts  []*SchemaEntry
+	// resources are the names of the derived resources it holds.
+	resources []string
+	entities  bool
+	reset     bool
 }
 
 func addEntry(list []*SchemaEntry, entry *SchemaEntry) []*SchemaEntry {
@@ -35,6 +41,17 @@ func (a *accessSet) addSend(e *SchemaEntry)  { a.sends = addEntry(a.sends, e) }
 func (a *accessSet) addRecv(e *SchemaEntry)  { a.recvs = addEntry(a.recvs, e) }
 func (a *accessSet) addCmd(e *SchemaEntry)   { a.cmds = addEntry(a.cmds, e) }
 func (a *accessSet) addEmit(e *SchemaEntry)  { a.emits = addEntry(a.emits, e) }
+func (a *accessSet) addPush(e *SchemaEntry)  { a.pushes = addEntry(a.pushes, e) }
+func (a *accessSet) addDrain(e *SchemaEntry) { a.drains = addEntry(a.drains, e) }
+func (a *accessSet) addPost(e *SchemaEntry)  { a.posts = addEntry(a.posts, e) }
+
+func addName(list []string, name string) []string {
+	if slices.Contains(list, name) {
+		return list
+	}
+
+	return append(list, name)
+}
 
 func overlaps(a, b []*SchemaEntry) bool {
 	for _, e := range a {
@@ -47,11 +64,16 @@ func overlaps(a, b []*SchemaEntry) bool {
 }
 
 // conflicts reports whether two systems could not run at the same time: one writes what the other
-// reads or writes, one receives a signal the other sends, or either spawns and destroys.
+// reads or writes, one receives a signal the other sends, both send one signal or emit one event
+// (a stream's order is schedule order), both touch one queue or one derived resource, both post
+// messages (a tick numbers its posts across every outbox), or either spawns and destroys.
 func (a *accessSet) conflicts(b *accessSet) bool {
-	return a.entities || b.entities ||
+	return a.entities || b.entities || (len(a.posts) > 0 && len(b.posts) > 0) ||
 		overlaps(a.writes, b.writes) || overlaps(a.writes, b.reads) || overlaps(b.writes, a.reads) ||
-		overlaps(a.sends, b.recvs) || overlaps(b.sends, a.recvs)
+		overlaps(a.sends, b.recvs) || overlaps(b.sends, a.recvs) ||
+		overlaps(a.sends, b.sends) || overlaps(a.emits, b.emits) ||
+		overlaps(a.pushes, b.pushes) || overlaps(a.pushes, b.drains) || overlaps(b.pushes, a.drains) ||
+		slices.ContainsFunc(a.resources, func(name string) bool { return slices.Contains(b.resources, name) })
 }
 
 // fieldBinder is implemented by every handle type.
@@ -68,13 +90,18 @@ type systemCtx struct {
 	writeSingletons []anySingleton
 	// signalOuts are the streams the system sends on, published when it returns.
 	signalOuts []anySignal
-	// outs are the streams a savepoint must be able to cut back: signals sent and events emitted.
+	// outs are the streams a savepoint must be able to cut back: signals sent, events emitted,
+	// queue items pushed and messages posted.
 	outs  []outBuffer
 	marks []int
+	// drains are the queues the system drains. A savepoint puts back what a command took.
+	drains     []anyQueue
+	drainMarks []int
 }
 
 type systemBinder struct {
 	shard  *Shard
+	name   string
 	access accessSet
 	ctx    *systemCtx
 	init   bool
@@ -127,8 +154,17 @@ type ScheduledSystem struct {
 	Recvs    []string
 	Commands []string
 	Emits    []string
+	// Pushes and Drains are the queues the system pushes to and drains.
+	Pushes []string
+	Drains []string
+	// Posts are the outboxes the system posts to.
+	Posts []string
+	// Resources are the derived resources the system holds.
+	Resources []string
 	// Entities is set when the system can spawn and destroy.
 	Entities bool
+	// Reset is set when the system can request a reset of the run.
+	Reset bool
 
 	// Wave groups adjacent systems whose access sets do not conflict. The shard runs systems one
 	// after another whatever the wave; this is an analysis of what could run side by side.
@@ -169,8 +205,14 @@ func describeSystems(systems []*registeredSystem) []ScheduledSystem {
 			Recvs:    names(sys.access.recvs),
 			Commands: names(sys.access.cmds),
 			Emits:    names(sys.access.emits),
-			Entities: sys.access.entities,
-			Wave:     wave,
+			Pushes:   names(sys.access.pushes),
+			Drains:   names(sys.access.drains),
+			Posts:    names(sys.access.posts),
+			// A copy, like the lists above: the caller may keep and change what it is given.
+			Resources: slices.Clone(sys.access.resources),
+			Entities:  sys.access.entities,
+			Reset:     sys.access.reset,
+			Wave:      wave,
 		}
 	}
 
@@ -191,7 +233,7 @@ func bindSystem[S interface{ Run(Tick) }](s *Shard, module string, template S, i
 	}
 
 	ctx := &systemCtx{shard: s}
-	binder := &systemBinder{shard: s, ctx: ctx, init: init}
+	binder := &systemBinder{shard: s, name: name, ctx: ctx, init: init}
 
 	// An addressable copy, so reflection can set its handle fields.
 	bound := reflect.New(sysType)
@@ -201,12 +243,13 @@ func bindSystem[S interface{ Run(Tick) }](s *Shard, module string, template S, i
 		return nil, err
 	}
 
-	if init && (len(binder.access.sends)+len(binder.access.recvs)+len(binder.access.emits) > 0) {
-		return nil, fmt.Errorf("%w: Init system %s may only hold table, singleton and Entities handles",
+	if init && (len(binder.access.sends)+len(binder.access.recvs)+len(binder.access.emits) > 0 || binder.access.reset) {
+		return nil, fmt.Errorf("%w: Init system %s may only hold table, singleton, Entities, Push, Res and Log handles",
 			ErrInvalidSystem, name)
 	}
 
 	ctx.marks = make([]int, len(ctx.outs))
+	ctx.drainMarks = make([]int, len(ctx.drains))
 
 	instance, ok := reflect.TypeAssert[S](bound.Elem())
 	if !ok {
@@ -249,16 +292,39 @@ func bindStructFields(b *systemBinder, sysName string, structVal reflect.Value) 
 			if err := bindStructFields(b, sysName, fv); err != nil {
 				return err
 			}
+		case unreachableHandles(sf.Type, binderIface):
+			return fmt.Errorf("%w: %s.%s holds handles in a pointer, array, slice or map, where they cannot be bound",
+				ErrInvalidSystem, sysName, sf.Name)
 		}
 	}
 
 	return nil
 }
 
+// unreachableHandles reports whether t is a pointer, array, slice or map that leads to a handle.
+// Such a handle would stay unbound, and the system would panic on its first use.
+func unreachableHandles(t reflect.Type, binderIface reflect.Type) bool {
+	switch t.Kind() { //nolint:exhaustive // Only the kinds that contain another type.
+	case reflect.Array, reflect.Slice, reflect.Pointer, reflect.Map:
+		elem := t.Elem()
+
+		return elem.Implements(binderIface) || unreachableHandles(elem, binderIface) ||
+			(elem.Kind() == reflect.Struct && holdsHandles(elem, binderIface))
+	default:
+		return false
+	}
+}
+
 // bindHandleField binds one handle field of a system struct.
 func bindHandleField(b *systemBinder, sysName string, sf reflect.StructField, fv reflect.Value) error {
 	if !sf.IsExported() {
 		return fmt.Errorf("%w: %s.%s (%s)", ErrUnexportedField, sysName, sf.Name, sf.Type.String())
+	}
+
+	// A pointer to a handle type has the handle's methods, but there is no handle behind it.
+	if sf.Type.Kind() == reflect.Pointer {
+		return fmt.Errorf("%w: %s.%s is a pointer to a handle; declare the handle itself",
+			ErrInvalidSystem, sysName, sf.Name)
 	}
 
 	handle, ok := reflect.TypeAssert[fieldBinder](reflect.Zero(sf.Type))
@@ -299,8 +365,19 @@ func (s *Shard) runSystem(sys *registeredSystem, tick Tick) error {
 			}
 		}()
 
+		for _, q := range sys.ctx.drains {
+			q.begin()
+		}
+
 		s.tx.track = sys.ctx.hasCmds
 		sys.run(tick)
+
+		// Each clears both flags when it returns. If either is set, a command's function panicked
+		// and the system recovered the panic itself: the command is half run, with its savepoint
+		// open. That must not commit, so the tick aborts here, under the right system's name.
+		if s.tx.inEach || s.tx.inSavepoint {
+			panic("cardinal: a panic inside Cmds.Each was recovered by the system")
+		}
 	}()
 
 	if abort != nil {

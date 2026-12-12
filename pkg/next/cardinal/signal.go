@@ -48,11 +48,14 @@ func (s *signal[T]) reset() {
 }
 
 // admit takes a host-injected value. It is visible from the start of the tick.
-func (s *signal[T]) admit(_ Identity, body any, _ int) {
-	// The shard found this stream by the body's type, so the assertion holds.
-	v, _ := body.(T)
-	s.items = append(s.items, v)
-	s.visible = len(s.items)
+func (s *signal[T]) admit(_ Identity, body any, _ int) bool {
+	v, ok := inputBody[T](body)
+	if ok {
+		s.items = append(s.items, v)
+		s.visible = len(s.items)
+	}
+
+	return ok
 }
 
 // Send appends to a signal stream. A signal is visible to the systems scheduled after the sender,
