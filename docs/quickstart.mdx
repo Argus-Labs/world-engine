@@ -67,14 +67,23 @@ CARDINAL_LISTEN=127.0.0.1:5000 CARDINAL_JOURNAL_DIR=./journal CARDINAL_DEBUG=tru
 ```
 
 The shard logs `the shard is serving` and ticks 20 times a second. Every tick goes to the
-journal in `./journal`, which you can replay later. From another terminal, pause it, step it one
-tick at a time, and let it go:
+journal in `./journal`, which you can replay later. The debug service is on the shard's management
+listener, `127.0.0.1:5001` unless `CARDINAL_MANAGEMENT_LISTEN` names another address, and not on
+the address players connect to. From another terminal, pause the shard, step it one tick at a
+time, and let it go:
 
 ```bash
-world debug pause --url http://127.0.0.1:5000
-world debug step --url http://127.0.0.1:5000
-world debug resume --url http://127.0.0.1:5000
+world debug pause --url http://127.0.0.1:5001
+world debug step --url http://127.0.0.1:5001
+world debug resume --url http://127.0.0.1:5001
 ```
+
+A second shard on the same machine needs a `CARDINAL_MANAGEMENT_LISTEN` of its own. A listener off
+the loopback interface needs `CARDINAL_MANAGEMENT_TOKEN`. Other variables bound the outboxes
+(`CARDINAL_OUTBOX_MESSAGES`, `CARDINAL_OUTBOX_BYTES`, `CARDINAL_OUTBOX_MESSAGE_BYTES`), let a
+shard with links skip the disk sync (`CARDINAL_UNSYNCED_EFFECTS`), and pin the simulation version
+as a last resort (`CARDINAL_SIM_VERSION`). [Journal and upgrades](/cardinal/journal#running-a-shard)
+lists them all.
 
 Press <kbd>Ctrl+C</kbd> to stop it. It syncs the journal and takes a last snapshot. Keep
 `journal/` out of version control.
@@ -275,11 +284,11 @@ Run the shard again as in step 3, let it tick for a few seconds, and stop it wit
 world replay ./shards/game --journal ./journal
 ```
 
-`world replay` checks each tick's state digest against the one the journal logged, and exits 0
-when every tick reproduced, 1 when one diverged (it names the first), and 2 when it could not run.
-A journal written by `go run` replays by the shard's package, as here; a journal from
-`world start` replays by the shard's ID (`world replay game --journal DIR`). The journal must not
-be in use: stop the shard first.
+`world replay` checks each tick's state digest against the one the journal logged. It exits 0
+when every tick was verified, 1 when one diverged (it names the first), 2 when it could not run,
+and 3 when nothing diverged and some ticks were not verified because another build or
+configuration wrote them. A journal written by `go run` replays by the shard's package, as here,
+with the variables the run had. The journal must not be in use: stop the shard first.
 
 ## 9. Run the project on Docker
 
@@ -292,6 +301,11 @@ serves each shard at `http://localhost:8080/<project>/<instance>`: here
 `http://localhost:8080/my-game/game`. It stays attached:
 <kbd>Ctrl+C</kbd> stops the containers and keeps their data. `world reload` rebuilds and restarts
 the shards; `world purge` deletes the project's state.
+
+Each shard keeps its journal in a Docker volume. To replay it, stop the world and replay the shard
+by its ID: `world replay game` runs the shard's own image on the journal. A shard stopped cleanly
+writes a snapshot that its next build starts from. After a crash, a rebuilt shard can refuse its
+journal: see [When a rebuilt shard refuses its journal](/cardinal/journal#when-a-rebuilt-shard-refuses-its-journal).
 
 <Note>
   A project scaffolded with `--template-dir` builds against your checkout through a `replace`,
