@@ -10,6 +10,7 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/host"
+	"github.com/argus-labs/world-engine/pkg/next/cardinal/journal"
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/transport"
 )
 
@@ -58,4 +59,61 @@ func TestATickRateNeedsAnInterval(t *testing.T) {
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	assert.Empty(t, entries, "nothing was opened: no lock, no host.json, no log")
+}
+
+// TestLinksNeedASyncedJournal is the host's part of the review's F13. Under
+// CARDINAL_JOURNAL_SYNC=none a link was told that a tick was durable once it was written, and
+// published the tick's messages and acknowledged its deliveries on a tick that a crash of the
+// machine could take back. A shard with links does not start on such a journal, unless told to
+// accept that loss; one without links does, and so do the modes that do not serve.
+func TestLinksNeedASyncedJournal(t *testing.T) {
+	t.Parallel()
+
+	mods := game(1, transport.Module())
+
+	dir := t.TempDir()
+	opts := options(t, dir, mods)
+	opts.Sync = journal.SyncNone
+	opts.Links = []host.Link{&recordingLink{}}
+
+	h, err := host.New(opts, mods...)
+	if h != nil {
+		require.NoError(t, h.Close(), "a host that should not have started")
+	}
+
+	require.ErrorContains(t, err, "CARDINAL_JOURNAL_SYNC=none")
+	require.ErrorContains(t, err, "CARDINAL_UNSYNCED_EFFECTS=true")
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "nothing was opened")
+
+	// The modes that do not serve run no links.
+	for _, mode := range []string{"schedule", "version"} {
+		got := runMain(opts, mods, mode)
+		assert.Equal(t, host.ExitOK, got.code, "%s: %s", mode, got.stderr)
+	}
+
+	// Told to accept the loss, it starts.
+	opts.UnsyncedEffects = true
+
+	h, err = host.New(opts, mods...)
+	require.NoError(t, err)
+	require.NoError(t, h.Close())
+
+	// So do a shard with links on a journal that syncs, and one with none on a journal that does not.
+	for _, tc := range []struct {
+		sync  journal.SyncPolicy
+		links []host.Link
+	}{
+		{journal.SyncBatch, []host.Link{&recordingLink{}}},
+		{journal.SyncNone, nil},
+	} {
+		other := options(t, t.TempDir(), mods)
+		other.Sync, other.Links = tc.sync, tc.links
+
+		started, err := host.New(other, mods...)
+		require.NoError(t, err)
+		require.NoError(t, started.Close())
+	}
 }

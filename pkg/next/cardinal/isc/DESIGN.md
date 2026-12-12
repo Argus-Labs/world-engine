@@ -371,7 +371,11 @@ J3, and the fact that a halted tick takes no ID). Holes:
 1. *`SyncNone`.* The watermark is then "written", not "synced". A machine crash can lose a tick
    below it after the link published its messages (the same ID can then name other content) or
    after the link acknowledged a delivery (the message is lost). `SyncNone` gives exactly-once
-   across process crashes only.
+   across process crashes only. Closed by the host for the default: it refuses to start a shard
+   with links on a journal that does not sync (`CARDINAL_JOURNAL_SYNC=none`), unless told to
+   accept the loss (`CARDINAL_UNSYNCED_EFFECTS=true`, `host.Options.UnsyncedEffects`, which covers
+   every external effect the host holds until its tick is durable), which is for development and
+   tests.
 2. *Another build.* The journal replays records written under another schema or config hash
    without checking digests (`Recovery.Unverified`), and the hashes cannot see a change to a
    system's code. A durable, published tick could then be run again by code that posts something

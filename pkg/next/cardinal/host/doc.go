@@ -115,7 +115,11 @@
 //	CARDINAL_SNAPSHOT_RATE       ticks between snapshots (default 600)
 //	CARDINAL_SNAPSHOT_KEEP       snapshots to keep; negative keeps all (default 3)
 //	CARDINAL_JOURNAL_SYNC        "batch" syncs every batch of ticks, "none" leaves it to the
-//	                             operating system (default "batch")
+//	                             operating system (default "batch"); a shard with links does not
+//	                             start with "none" unless CARDINAL_UNSYNCED_EFFECTS is "true"
+//	CARDINAL_UNSYNCED_EFFECTS    "true" lets a shard's external effects, what its links publish
+//	                             and acknowledge, run with "none", and a crash of the machine
+//	                             take back ticks they acted on (default false)
 //	CARDINAL_DEBUG               "true" mounts the debug service, unauthenticated (default false)
 //	CARDINAL_AUTH_MODE           "DEV" trusts the X-Player-Id header, "ARGUS" verifies Argus ID
 //	                             player tokens (default "DEV")
@@ -132,16 +136,19 @@
 //
 // # Booting
 //
-// [New] first checks the options, the tick rate among them: a rate whose tick would be shorter
-// than a nanosecond is refused before anything is opened or bound. It opens the journal
-// directory, which locks it: one process serves a journal at a time, and a second is refused with
+// [New] first checks the options, before anything is opened or bound. A tick rate whose tick
+// would be shorter than a nanosecond is refused. So is a shard with links on a journal that does
+// not sync, unless [Options.UnsyncedEffects] accepts it: a link publishes a tick's messages, and
+// acknowledges the deliveries it admitted, once the journal says the tick is durable, which
+// without a sync a crash of the machine can take back. It opens the journal directory, which
+// locks it: one process serves a journal at a time, and a second is refused with
 // [ErrJournalInUse]. It builds the shard and checks its schema against the wire lock, so a binary
-// whose lock is stale does not serve. It then recovers the shard from
-// the journal and logs what the recovery found: how many ticks were replayed and how many of them
-// were verified, reconstructed and unverified (as in the replay mode), whether the last tick was
-// run again, how many torn bytes were dropped, whether the snapshot was migrated. A last tick that
-// had aborted twice is logged as an error and counted, its inputs are dropped, and the shard goes
-// on from the tick before it.
+// whose lock is stale does not serve. It then recovers the shard from the journal and logs what
+// the recovery found: how many ticks were replayed and how many of them were verified,
+// reconstructed and unverified (as in the replay mode), whether the last tick was run again, how
+// many torn bytes were dropped, whether the snapshot was migrated. A last tick that had aborted
+// twice is logged as an error and counted, its inputs are dropped, and the shard goes on from the
+// tick before it.
 //
 // Beside the journal the host keeps a file, host.json, with what the journal does not record:
 //

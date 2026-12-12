@@ -90,6 +90,14 @@ type Options struct {
 
 	// Links connect the tick loop to the world outside the shard, in this order: see Link.
 	Links []Link
+	// UnsyncedEffects lets a shard's external effects run on a journal that does not sync (Sync
+	// is journal.SyncNone). An external effect is what the host lets out of the shard once a tick
+	// is durable: here, what its links publish and acknowledge. Without a sync a tick is durable
+	// once it is written, not once it is synced, so a crash of the machine can take the tick back
+	// after another shard has its messages, or after a link acknowledged a delivery the shard no
+	// longer has. Without UnsyncedEffects New refuses a shard with links and SyncNone. It is for
+	// development and tests.
+	UnsyncedEffects bool
 	// Interest returns the interest of an identity's sessions. Nil means every session sees the
 	// whole shard.
 	Interest func(id cardinal.Identity) replica.Interest
@@ -140,6 +148,8 @@ type envOptions struct {
 	KeepSnapshots int    `env:"CARDINAL_SNAPSHOT_KEEP"`
 	// "batch" (the default) or "none".
 	JournalSync string `env:"CARDINAL_JOURNAL_SYNC"`
+	// "true" lets a shard's external effects (its links) run with "none".
+	UnsyncedEffects bool `env:"CARDINAL_UNSYNCED_EFFECTS"`
 
 	Debug           bool   `env:"CARDINAL_DEBUG"`
 	AuthMode        string `env:"CARDINAL_AUTH_MODE"          envDefault:"DEV"`
@@ -186,6 +196,7 @@ func fromEnv() (Options, error) {
 		ArgusAuthURL:    cfg.ArgusAuthURL,
 		ArgusAuthGameID: cfg.ArgusAuthGameID,
 		ShutdownTimeout: cfg.ShutdownTimeout,
+		UnsyncedEffects: cfg.UnsyncedEffects,
 		Sessions: transport.Options{
 			CommandRate:  cfg.CommandRate,
 			CommandBurst: cfg.CommandBurst,
@@ -329,6 +340,8 @@ func (o *Options) normalize() error {
 	switch {
 	case o.JournalDir == "":
 		return errors.New("host: no journal directory: set Options.JournalDir or CARDINAL_JOURNAL_DIR")
+	case o.Sync == journal.SyncNone && len(o.Links) > 0 && !o.UnsyncedEffects:
+		return errUnsyncedEffects
 	case o.Lock == "":
 		return errors.New(
 			"host: no wire lock: call host.Wire with the game's WireLock and WireCodecs, or set Options.Lock",
@@ -349,6 +362,14 @@ func (o *Options) normalize() error {
 
 	return nil
 }
+
+// errUnsyncedEffects refuses a shard whose links would publish and acknowledge on ticks the
+// journal has not synced.
+var errUnsyncedEffects = errors.New("host: the journal does not sync (CARDINAL_JOURNAL_SYNC=none) " +
+	"and the shard has links, which would publish messages and acknowledge deliveries on ticks a " +
+	"crash of the machine can take back: sync the journal (CARDINAL_JOURNAL_SYNC=batch, the " +
+	"default), or accept that loss for every external effect with CARDINAL_UNSYNCED_EFFECTS=true " +
+	"(Options.UnsyncedEffects)")
 
 // checkTickRate refuses a tick rate whose tick has no interval, as the shard would, and fills
 // the default in.

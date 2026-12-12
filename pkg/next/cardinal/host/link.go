@@ -25,7 +25,9 @@ type Link interface {
 	// valid only during the call. replies are the link's own inputs' replies, in Admit order.
 	Committed(res *cardinal.TickResult, replies []cardinal.Reply)
 	// Durable reports that every tick up to and including through is synced to the journal's
-	// storage: a crash from now on cannot lose it. "Appended" is not enough.
+	// storage: a crash from now on cannot lose it. "Appended" is not enough, and the host does not
+	// run links on a journal that does not sync, unless Options.UnsyncedEffects says to: then it is
+	// "written", which a crash of the process cannot take back and a crash of the machine can.
 	Durable(through cardinal.TickNum)
 	// Close stops the link. Called once at shutdown, after the last Durable.
 	Close(ctx context.Context) error
