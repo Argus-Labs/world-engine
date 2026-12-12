@@ -1,6 +1,7 @@
 package worldscaffold
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -19,12 +21,20 @@ import (
 	copydir "github.com/otiai10/copy"
 	"github.com/rotisserie/eris"
 	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/semver"
 
 	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
 	"github.com/argus-labs/world-engine/cli/pkg/version"
 )
 
 const worldEngineExamplePrefix = "github.com/argus-labs/world-engine/pkg/template/"
+
+// worldEngineModule is the module the templates are part of, and every project requires.
+const worldEngineModule = "github.com/argus-labs/world-engine"
+
+// localEngineVersion is the World Engine version a project scaffolded from a local template
+// requires. A replace directive points the module at the checkout, so the version names nothing.
+const localEngineVersion = "v0.0.0"
 
 // cardinalPackage is the import path of the Cardinal framework every template is built on. Tidy
 // names it to `go get` when the module cannot be resolved.
@@ -42,6 +52,33 @@ var localDevSkill string
 //
 //nolint:gochecknoglobals // fixed list
 var skillDirs = []string{".claude/skills/world-local-dev", ".agents/skills/world-local-dev"}
+
+// Source is where a template is taken from.
+type Source struct {
+	// Dir is a local template root: a World Engine checkout, or its pkg/template directory. The
+	// template is copied from it, and the project builds against the checkout it is in. When Dir
+	// is empty, the template is cloned from its repository at Ref.
+	Dir string
+	// Ref is the tag or branch a template is cloned at: the World Engine release this binary was
+	// built from, or main for a build that is not a release (see version.WorldEngine).
+	Ref string
+}
+
+// Origin says where a scaffolded project's template came from, for `world setup` to show.
+type Origin struct {
+	// Template is where the template was taken from: the repository and the ref it was cloned
+	// at, or the local directory it was copied from.
+	Template string
+	// Commit is the commit the template was taken at: the clone's, or the HEAD of the local
+	// checkout. It is empty when a local checkout's HEAD cannot be read.
+	Commit string
+	// Checkout is the World Engine checkout the project's go.mod replaces World Engine with, for
+	// a local template. It is empty for a cloned one.
+	Checkout string
+	// Release reports whether the template was cloned at a release tag. A clone of a branch is
+	// pinned to the commit it was cloned at instead.
+	Release bool
+}
 
 // Scaffold creates a new project at targetDir from the given template: it clones
 // and instantiates the template (see InstantiateTemplate) at the World Engine
@@ -68,22 +105,50 @@ func Scaffold(ctx context.Context, tmpl GameTemplate, targetDir string) error {
 // imports to the module path, and sets world.toml's project field. On any failure
 // the partially-created targetDir is removed so the name stays retryable. All
 // paths are explicit — no [os.Chdir].
+//
+// The go.mod requires World Engine at the revision the template was cloned at: version itself
+// when it is a release tag, and otherwise (a branch, such as main) the commit the clone checked
+// out, so that the template and the module it builds against are one revision.
 func InstantiateTemplate(ctx context.Context, url, version, targetDir, subdir string) error {
+	_, err := Instantiate(ctx, GameTemplate{URL: url, Subdir: subdir}, Source{Ref: version}, targetDir)
+
+	return err
+}
+
+// Instantiate turns tmpl, taken from src, into a ready-to-build project at targetDir, as
+// InstantiateTemplate does, and says where the template came from.
+//
+// A template from a local template root (src.Dir) is copied from it, and the project's go.mod
+// requires World Engine at v0.0.0 with a replace directive to the World Engine checkout the root
+// is in: the template and the module are then one checkout, uncommitted changes included. A root
+// that is not inside a World Engine checkout is refused.
+func Instantiate(ctx context.Context, tmpl GameTemplate, src Source, targetDir string) (Origin, error) {
 	if err := os.Mkdir(targetDir, 0o755); err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			return eris.Errorf("Project named '%s' already exists in this directory, "+
+			return Origin{}, eris.Errorf("Project named '%s' already exists in this directory, "+
 				"please change the directory or use another name", targetDir)
 		}
 
-		return eris.Wrap(err, "failed to create project directory")
+		return Origin{}, eris.Wrap(err, "failed to create project directory")
 	}
 
-	if err := instantiate(ctx, url, version, targetDir, subdir); err != nil {
+	var (
+		origin Origin
+		err    error
+	)
+
+	if src.Dir != "" {
+		origin, err = instantiateLocal(src.Dir, targetDir, tmpl.Subdir)
+	} else {
+		origin, err = instantiate(ctx, tmpl.URL, src.Ref, targetDir, tmpl.Subdir)
+	}
+
+	if err != nil {
 		removeAll(ctx, targetDir)
-		return err
+		return Origin{}, err
 	}
 
-	return nil
+	return origin, nil
 }
 
 // removeAll removes path best-effort, logging (rather than silently discarding)
@@ -95,13 +160,13 @@ func removeAll(ctx context.Context, path string) {
 	}
 }
 
-// instantiate does the clone + project setup into targetDir. InstantiateTemplate
-// owns the existence check and the failure cleanup.
-func instantiate(ctx context.Context, url, version, targetDir, subdir string) error {
+// instantiate does the clone + project setup into targetDir. Instantiate owns the existence
+// check and the failure cleanup.
+func instantiate(ctx context.Context, url, version, targetDir, subdir string) (Origin, error) {
 	// Clone to temp directory
 	tempDir, err := os.MkdirTemp("", "world-cli-clone-*")
 	if err != nil {
-		return eris.Wrap(err, "failed to create temp directory")
+		return Origin{}, eris.Wrap(err, "failed to create temp directory")
 	}
 	defer removeAll(ctx, tempDir)
 
@@ -113,16 +178,34 @@ func instantiate(ctx context.Context, url, version, targetDir, subdir string) er
 		ReferenceName: plumbing.NewTagReferenceName(version),
 	}
 
-	_, err = gogit.PlainCloneContext(ctx, tempDir, false, cloneOpts)
+	repo, err := gogit.PlainCloneContext(ctx, tempDir, false, cloneOpts)
 	if err != nil {
 		if eris.Is(err, plumbing.ErrReferenceNotFound) || errors.As(err, &gogit.NoMatchingRefSpecError{}) {
 			cloneOpts.ReferenceName = plumbing.NewBranchReferenceName(version)
-			_, err = gogit.PlainCloneContext(ctx, tempDir, false, cloneOpts)
+			repo, err = gogit.PlainCloneContext(ctx, tempDir, false, cloneOpts)
 		}
 	}
 
 	if err != nil {
-		return eris.Wrapf(err, "failed to clone repository from %s", url)
+		return Origin{}, eris.Wrapf(err, "failed to clone repository from %s", url)
+	}
+
+	head, err := repo.Head()
+	if err != nil {
+		return Origin{}, eris.Wrapf(err, "failed to read the commit cloned from %s", url)
+	}
+
+	origin := Origin{
+		Template: url + " at " + version,
+		Commit:   head.Hash().String(),
+		Release:  semver.IsValid(version),
+	}
+
+	// A branch moves: the module is required at the commit the template came from, which go mod
+	// tidy turns into that commit's version.
+	required := version
+	if !origin.Release {
+		required = origin.Commit
 	}
 
 	// Determine source path
@@ -130,22 +213,111 @@ func instantiate(ctx context.Context, url, version, targetDir, subdir string) er
 	if subdir != "" {
 		srcPath = filepath.Join(tempDir, subdir)
 		if _, err := os.Stat(srcPath); errors.Is(err, fs.ErrNotExist) {
-			return eris.Errorf("subdirectory '%s' not found in repository", subdir)
+			return Origin{}, eris.Errorf("subdirectory '%s' not found in repository", subdir)
 		}
 	}
 
+	return origin, setupProject(srcPath, targetDir, required, "")
+}
+
+// instantiateLocal copies the template from the local template root into targetDir and sets the
+// project up to build against the World Engine checkout the root is in.
+func instantiateLocal(root, targetDir, subdir string) (Origin, error) {
+	srcPath, err := localTemplateDir(root, subdir)
+	if err != nil {
+		return Origin{}, err
+	}
+
+	checkout, err := engineCheckout(srcPath)
+	if err != nil {
+		return Origin{}, err
+	}
+
+	origin := Origin{Template: srcPath, Commit: headCommit(checkout), Checkout: checkout}
+
+	return origin, setupProject(srcPath, targetDir, localEngineVersion, checkout)
+}
+
+// localTemplateDir finds the template subdir names (pkg/template/<name>) under root, which is a
+// World Engine checkout or its template root, and returns its absolute path.
+func localTemplateDir(root, subdir string) (string, error) {
+	name := path.Base(subdir)
+
+	for _, dir := range []string{filepath.Join(root, filepath.FromSlash(subdir)), filepath.Join(root, name)} {
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			abs, err := filepath.Abs(dir)
+			if err != nil {
+				return "", eris.Wrapf(err, "failed to resolve %s", dir)
+			}
+
+			return abs, nil
+		}
+	}
+
+	return "", eris.Errorf("no template '%s' in %s: pass a World Engine checkout or its pkg/template directory",
+		name, root)
+}
+
+// engineCheckout returns the root of the World Engine module that dir is in: the nearest
+// directory at or above dir whose go.mod declares it.
+func engineCheckout(dir string) (string, error) {
+	for at := dir; ; {
+		data, err := os.ReadFile(filepath.Join(at, "go.mod"))
+		if err == nil && modfile.ModulePath(data) == worldEngineModule {
+			return at, nil
+		}
+
+		parent := filepath.Dir(at)
+		if parent == at {
+			return "", eris.Errorf("%s is not inside a World Engine checkout: a local template builds against "+
+				"the World Engine it is part of, which is the module %s", dir, worldEngineModule)
+		}
+
+		at = parent
+	}
+}
+
+// headCommit returns the commit checked out in the git repository dir is in, or "" when there is
+// none to read. A linked worktree reads its refs from the repository's common directory.
+func headCommit(dir string) string {
+	repo, err := gogit.PlainOpenWithOptions(
+		dir,
+		&gogit.PlainOpenOptions{DetectDotGit: true, EnableDotGitCommonDir: true},
+	)
+	if err != nil {
+		return ""
+	}
+
+	head, err := repo.Head()
+	if err != nil {
+		return ""
+	}
+
+	return head.Hash().String()
+}
+
+// setupProject copies the template at srcPath into targetDir and makes it a project: a go.mod
+// that requires World Engine at engineVersion (and replaces it with the checkout at engineDir,
+// when there is one), the template's imports rewritten to the module, world.toml's project, and
+// the agent skills. All paths are explicit, no chdir.
+func setupProject(srcPath, targetDir, engineVersion, engineDir string) error {
 	// Copy to target (using otiai10/copy with git artifact filtering)
 	if err := copyTemplateDirectory(srcPath, targetDir); err != nil {
 		return eris.Wrap(err, "failed to copy template")
 	}
 
-	// Setup Go module (all paths explicit, no chdir). The project name (world.toml
-	// + folder) is the target's base; the module path used for import rewriting is
-	// whatever go.mod actually declares, so the two stay consistent even if a
-	// template ever ships its own go.mod.
+	// Setup Go module. The project name (world.toml + folder) is the target's base; the module
+	// path used for import rewriting is whatever go.mod actually declares, so the two stay
+	// consistent even if a template ever ships its own go.mod.
 	projectName := filepath.Base(targetDir)
-	if err := createGoModIn(targetDir, projectName, version); err != nil {
+	if err := createGoModIn(targetDir, projectName, engineVersion); err != nil {
 		return eris.Wrap(err, "failed to create go.mod")
+	}
+
+	if engineDir != "" {
+		if err := replaceEngine(targetDir, engineDir); err != nil {
+			return eris.Wrap(err, "failed to point go.mod at the World Engine checkout")
+		}
 	}
 
 	if err := rewriteImportsIn(targetDir, moduleNameFromGoMod(targetDir, projectName)); err != nil {
@@ -158,6 +330,91 @@ func instantiate(ctx context.Context, url, version, targetDir, subdir string) er
 	}
 
 	return writeAgentSkills(targetDir)
+}
+
+// replaceEngine adds a replace directive to dir's go.mod that points World Engine at engineDir.
+func replaceEngine(dir, engineDir string) error {
+	goModPath := filepath.Join(dir, "go.mod")
+
+	data, err := os.ReadFile(goModPath)
+	if err != nil {
+		return err
+	}
+
+	file, err := modfile.Parse(goModPath, data, nil)
+	if err != nil {
+		return err
+	}
+
+	if err := file.AddReplace(worldEngineModule, "", engineDir, ""); err != nil {
+		return err
+	}
+
+	out, err := file.Format()
+	if err != nil {
+		return err
+	}
+
+	return os.WriteFile(goModPath, out, 0o600) // #nosec G703 -- the go.mod of the project being scaffolded
+}
+
+// Requirement is the World Engine a project's go.mod requires.
+type Requirement struct {
+	// Version is the required version.
+	Version string
+	// Replacement is the directory a replace directive points World Engine at, or "".
+	Replacement string
+}
+
+// EngineRequirement reads the World Engine requirement of the project in dir: after Tidy, the
+// version the project builds against. A version go.mod holds before tidy (a branch, a commit) is
+// returned as written.
+func EngineRequirement(dir string) (Requirement, error) {
+	goModPath := filepath.Join(dir, "go.mod")
+
+	data, err := os.ReadFile(goModPath)
+	if err != nil {
+		return Requirement{}, eris.Wrap(err, "failed to read go.mod")
+	}
+
+	// Before tidy a version may be a branch or a commit, which the parser takes only as a valid
+	// version: it is given a placeholder, and World Engine's is reported as written.
+	var written string
+
+	file, err := modfile.Parse(goModPath, data, func(path, v string) (string, error) {
+		if semver.IsValid(v) {
+			return v, nil
+		}
+
+		if path == worldEngineModule {
+			written = v
+		}
+
+		return localEngineVersion, nil
+	})
+	if err != nil {
+		return Requirement{}, eris.Wrap(err, "failed to parse go.mod")
+	}
+
+	var req Requirement
+
+	for _, r := range file.Require {
+		if r.Mod.Path == worldEngineModule {
+			req.Version = cmp.Or(written, r.Mod.Version)
+		}
+	}
+
+	if req.Version == "" {
+		return Requirement{}, eris.Errorf("%s does not require %s", goModPath, worldEngineModule)
+	}
+
+	for _, r := range file.Replace {
+		if r.Old.Path == worldEngineModule && (r.Old.Version == "" || r.Old.Version == req.Version) {
+			req.Replacement = r.New.Path
+		}
+	}
+
+	return req, nil
 }
 
 // writeAgentSkills drops the local-dev skill into the project; a template that ships its own copy wins.
@@ -338,12 +595,17 @@ func Tidy(ctx context.Context, projectDir string) error {
 		return nil
 	}
 
-	// Check for world-engine module resolution issues
+	// Check for world-engine module resolution issues. The retry gets World Engine at the version
+	// go.mod requires, the revision the template was taken at; a replaced World Engine is not
+	// fetched, so there is nothing to retry.
 	outStr := string(out)
-	if strings.Contains(outStr, "module for package github.com/argus-labs/world-engine/") ||
-		strings.Contains(outStr, cardinalPackage) {
-		worldEngineURL := cardinalPackage + "@" + version.WorldEngine()
-		// #nosec G204 -- version.WorldEngine is this binary's own module version
+	req, reqErr := EngineRequirement(absDir)
+
+	if reqErr == nil && req.Replacement == "" &&
+		(strings.Contains(outStr, "module for package github.com/argus-labs/world-engine/") ||
+			strings.Contains(outStr, cardinalPackage)) {
+		worldEngineURL := cardinalPackage + "@" + req.Version
+		// #nosec G204 -- the version the project's own go.mod requires
 		if _, getErr := goCommand(ctx, absDir, "get", worldEngineURL).CombinedOutput(); getErr != nil {
 			return prettifyGoToolError(outStr)
 		}
