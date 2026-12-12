@@ -26,7 +26,8 @@ tasks:
     description: 'Run all Go tests'
     command: 'go tool gotestsum -- ./pkg/...'
   test-ci:
-    inputs: ['pkg/**/*', 'go.mod', 'go.sum', '.golangci.yaml', '.prototools', 'moon.yml']
+    # docs/cardinal/telemetry.mdx: the host's tests check its table of metrics.
+    inputs: ['pkg/**/*', 'docs/cardinal/telemetry.mdx', 'go.mod', 'go.sum', '.golangci.yaml', '.prototools', 'moon.yml']
     description: 'Run Go tests with coverage and JUnit reports'
     command: 'go tool gotestsum --junitfile junit.xml -- -coverprofile coverage.out -covermode atomic ./pkg/...'
     outputs: ['coverage.out', 'junit.xml']
