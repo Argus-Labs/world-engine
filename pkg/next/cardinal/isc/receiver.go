@@ -1,3 +1,8 @@
+// The receiver reads and acknowledges on the link's goroutines, outside the tick: what arrives
+// reaches the tick only through Admit, whose inputs the journal records.
+//
+//cardinal:allow nondet the receiver runs on the link's goroutines, outside the tick
+
 package isc
 
 import (

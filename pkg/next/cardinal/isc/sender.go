@@ -1,3 +1,8 @@
+// The sender publishes on the link's goroutines, outside the tick, what durable ticks posted: when
+// it publishes changes nothing a tick computes.
+//
+//cardinal:allow nondet the sender runs on the link's goroutines, outside the tick
+
 package isc
 
 import (

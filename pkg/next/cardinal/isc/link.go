@@ -1,3 +1,9 @@
+// The link runs on goroutines of its own, outside the tick: its channels, selects and timers
+// decide only when a message is published, read or acknowledged, and the tick sees what arrived
+// through Admit alone, whose inputs the journal records.
+//
+//cardinal:allow nondet the link's own goroutines run outside the tick; the tick sees only Admit
+
 package isc
 
 import (
