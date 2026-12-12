@@ -25,6 +25,10 @@ func (r *resIndex) Invalidate() {
 	r.invalidated++
 }
 
+func (r *resIndex) Built() bool {
+	return r.built
+}
+
 type resCmd struct {
 	Panic, Reset bool
 }
@@ -203,9 +207,288 @@ func TestDerivedResourceInvalidation(t *testing.T) {
 	assert.Equal(t, otherBuilds+3, otherIndex.builds)
 }
 
+// lazyCmd spawns a row of Add hit points when Add is set. It adds Bump to the first row, through
+// the pointer the system took before its commands or, when ViaSet is set, through Set. It counts
+// itself in the singleton when Tally is set, and takes the first row through Mut without writing
+// it when Touch is set. Then it uses the index when Use is set, which builds it if it is not
+// built. When PutBack is set it then takes back its Bump and its Tally. It is rejected when Reject
+// is set.
+type lazyCmd struct {
+	Add, Bump            int32
+	ViaSet, Tally, Touch bool
+	Use, PutBack, Reject bool
+}
+
+// lazyUser builds the index only when something uses it: a command, or the system itself before
+// it handles any when early is set. When hold is set it takes the first row through Mut before its
+// commands, and keeps the pointer.
+type lazyUser struct {
+	HP    cardinal.Write[hpComp]
+	World cardinal.Entities
+	Index cardinal.Res[*resIndex]
+	Count cardinal.WriteSingleton[counterSingleton]
+	Cmds  cardinal.Cmds[lazyCmd]
+	early bool
+	hold  bool
+}
+
+func (s lazyUser) use() {
+	index := s.Index.Get()
+	if index.built {
+		return
+	}
+
+	index.sum = 0
+	for _, hp := range s.HP.All() {
+		index.sum += hp.Current
+	}
+
+	index.built = true
+	index.builds++
+}
+
+func (s lazyUser) Run(cardinal.Tick) {
+	if s.early {
+		s.use()
+	}
+
+	var (
+		first cardinal.Entity
+		held  *hpComp
+	)
+
+	for e := range s.HP.All() {
+		first = e
+		break
+	}
+
+	if s.hold {
+		held = s.HP.Mut(first)
+	}
+
+	s.Cmds.Each(func(c cardinal.Cmd[lazyCmd]) error {
+		bump := func(by int32) {
+			if c.Body.ViaSet {
+				hp, _ := s.HP.Get(first)
+				hp.Current += by
+				s.HP.Set(first, hp)
+			} else {
+				held.Current += by
+			}
+		}
+
+		if c.Body.Add != 0 {
+			s.HP.Set(s.World.Spawn("world"), hpComp{Current: c.Body.Add, Max: c.Body.Add})
+		}
+
+		if c.Body.Bump != 0 {
+			bump(c.Body.Bump)
+		}
+
+		if c.Body.Tally {
+			s.Count.Mut().Value++
+		}
+
+		if c.Body.Touch {
+			s.HP.Mut(first)
+		}
+
+		if c.Body.Use {
+			s.use()
+		}
+
+		if c.Body.PutBack {
+			if c.Body.Bump != 0 {
+				bump(-c.Body.Bump)
+			}
+
+			if c.Body.Tally {
+				s.Count.Mut().Value--
+			}
+		}
+
+		if c.Body.Reject {
+			return cardinal.Reject("no")
+		}
+
+		return nil
+	})
+}
+
+// TestResourceFirstBuiltInRejectedCommandIsInvalidated: a resource built inside a command was
+// built from tables that hold the command's writes. When the command is rejected the shard undoes
+// the writes and invalidates the resource with them, so the next use builds it from the tables
+// as they are. It does so whatever the command wrote: nothing, a write it put back, or a write
+// through a pointer the system took before the command, which the shard cannot see. A resource
+// that was built before the command started is kept, rejected or not.
+func TestResourceFirstBuiltInRejectedCommandIsInvalidated(t *testing.T) {
+	t.Parallel()
+
+	alice := cardinal.PlayerIdentity("alice")
+
+	newShard := func(t *testing.T, user lazyUser) (*cardinal.Shard, *resIndex) {
+		t.Helper()
+
+		var index *resIndex
+
+		shard, err := cardinal.NewShard(cardinal.ShardOptions{}, cardinal.Module("res",
+			cardinal.Component[hpComp](),
+			cardinal.Singleton[counterSingleton](),
+			cardinal.Command[lazyCmd](),
+			cardinal.Resource(func() *resIndex {
+				index = &resIndex{}
+				return index
+			}),
+			cardinal.Init[resSeed](),
+			cardinal.System(user),
+		))
+		require.NoError(t, err)
+
+		// The seed's row of 10, and nothing built yet.
+		_, err = shard.Tick(cardinal.TickInput{})
+		require.NoError(t, err)
+
+		return shard, index
+	}
+
+	tick := func(t *testing.T, shard *cardinal.Shard, cmds ...lazyCmd) {
+		t.Helper()
+
+		in := cardinal.TickInput{}
+		for i, cmd := range cmds {
+			in.Inputs = append(in.Inputs, cardinal.Input{Sender: alice, Seq: uint64(i), Body: cmd})
+		}
+
+		_, err := shard.Tick(in)
+		require.NoError(t, err)
+	}
+
+	t.Run("built in a rejected command", func(t *testing.T) {
+		t.Parallel()
+
+		shard, index := newShard(t, lazyUser{})
+
+		tick(t, shard, lazyCmd{Add: 5, Use: true, Reject: true})
+		assert.Equal(t, 1, index.builds)
+		assert.Equal(t, 1, index.invalidated, "invalidated with the command")
+		assert.False(t, index.built)
+
+		// The next use builds it from the tables without the rejected row.
+		tick(t, shard, lazyCmd{Use: true})
+		assert.Equal(t, 2, index.builds)
+		assert.Equal(t, int32(10), index.sum)
+	})
+
+	t.Run("built in rejected commands that wrote nothing", func(t *testing.T) {
+		t.Parallel()
+
+		shard, index := newShard(t, lazyUser{})
+
+		tick(t, shard,
+			lazyCmd{Use: true, Reject: true}, lazyCmd{Use: true, Reject: true}, lazyCmd{Use: true, Reject: true})
+		assert.Equal(t, 3, index.builds, "each rejected command builds the resource again")
+		assert.Equal(t, 3, index.invalidated, "a rejected command kept a resource it built")
+		assert.False(t, index.built)
+	})
+
+	t.Run("built after a write through a pointer held from before the command", func(t *testing.T) {
+		t.Parallel()
+
+		shard, index := newShard(t, lazyUser{hold: true})
+
+		tick(t, shard, lazyCmd{Bump: 5, Use: true, Reject: true})
+		assert.Equal(t, 1, index.builds)
+		assert.Equal(t, 1, index.invalidated, "invalidated with the command")
+
+		tick(t, shard, lazyCmd{Use: true})
+		assert.Equal(t, 2, index.builds)
+		assert.Equal(t, int32(10), index.sum)
+	})
+
+	// Each of these commands leaves the tables as it found them, so a rollback has nothing to undo.
+	// The index was built while they held the write.
+	for _, put := range []struct {
+		name string
+		user lazyUser
+		cmd  lazyCmd
+	}{
+		{"a write through a held pointer", lazyUser{hold: true}, lazyCmd{Bump: 5}},
+		{"a Set of a held row", lazyUser{hold: true}, lazyCmd{Bump: 5, ViaSet: true}},
+		{"a singleton write", lazyUser{}, lazyCmd{Tally: true}},
+	} {
+		t.Run("built after "+put.name+" that the command put back", func(t *testing.T) {
+			t.Parallel()
+
+			shard, index := newShard(t, put.user)
+
+			cmd := put.cmd
+			cmd.Use, cmd.PutBack, cmd.Reject = true, true, true
+			tick(t, shard, cmd)
+			assert.Equal(t, 1, index.builds)
+			assert.Equal(t, 1, index.invalidated, "kept an index built from a write")
+
+			tick(t, shard, lazyCmd{Use: true})
+			assert.Equal(t, 2, index.builds)
+			assert.Equal(t, int32(10), index.sum)
+		})
+	}
+
+	t.Run("built after a singleton write", func(t *testing.T) {
+		t.Parallel()
+
+		shard, index := newShard(t, lazyUser{})
+
+		tick(t, shard, lazyCmd{Tally: true, Use: true, Reject: true})
+		assert.Equal(t, 1, index.builds)
+		assert.Equal(t, 1, index.invalidated, "invalidated with the command")
+	})
+
+	t.Run("built after a Mut that wrote nothing", func(t *testing.T) {
+		t.Parallel()
+
+		shard, index := newShard(t, lazyUser{})
+
+		tick(t, shard, lazyCmd{Touch: true, Use: true, Reject: true})
+		assert.Equal(t, 1, index.invalidated)
+	})
+
+	t.Run("built while the system holds a pointer", func(t *testing.T) {
+		t.Parallel()
+
+		shard, index := newShard(t, lazyUser{hold: true})
+
+		tick(t, shard, lazyCmd{Use: true, Reject: true})
+		assert.Equal(t, 1, index.invalidated)
+	})
+
+	t.Run("built in an accepted command", func(t *testing.T) {
+		t.Parallel()
+
+		shard, index := newShard(t, lazyUser{})
+
+		tick(t, shard, lazyCmd{Add: 5, Use: true}, lazyCmd{Add: 1, Use: true, Reject: true})
+		assert.Equal(t, 1, index.builds)
+		assert.Zero(t, index.invalidated, "a later rejection does not undo an accepted build")
+		assert.Equal(t, int32(15), index.sum)
+	})
+
+	t.Run("built before the command", func(t *testing.T) {
+		t.Parallel()
+
+		shard, index := newShard(t, lazyUser{early: true})
+
+		tick(t, shard, lazyCmd{Add: 5, Use: true, Reject: true})
+		assert.Equal(t, 1, index.builds)
+		assert.Zero(t, index.invalidated, "a rejection does not drop what it did not build")
+		assert.Equal(t, int32(10), index.sum)
+	})
+}
+
 type resNil struct{}
 
 func (*resNil) Invalidate() {}
+
+func (*resNil) Built() bool { return false }
 
 func TestDerivedResourceRegistration(t *testing.T) {
 	t.Parallel()

@@ -97,6 +97,10 @@ type systemCtx struct {
 	// drains are the queues the system drains. A savepoint puts back what a command took.
 	drains     []anyQueue
 	drainMarks []int
+	// resources are the derived resources the system holds, and built says which of them were
+	// built when the open savepoint started.
+	resources []*resource
+	built     []bool
 }
 
 type systemBinder struct {
@@ -123,6 +127,12 @@ func (b *systemBinder) addSignalOut(sig anySignal) {
 func (b *systemBinder) addOut(out outBuffer) {
 	if !slices.Contains(b.ctx.outs, out) {
 		b.ctx.outs = append(b.ctx.outs, out)
+	}
+}
+
+func (b *systemBinder) addResource(res *resource) {
+	if !slices.Contains(b.ctx.resources, res) {
+		b.ctx.resources = append(b.ctx.resources, res)
 	}
 }
 
@@ -250,6 +260,7 @@ func bindSystem[S interface{ Run(Tick) }](s *Shard, module string, template S, i
 
 	ctx.marks = make([]int, len(ctx.outs))
 	ctx.drainMarks = make([]int, len(ctx.drains))
+	ctx.built = make([]bool, len(ctx.resources))
 
 	instance, ok := reflect.TypeAssert[S](bound.Elem())
 	if !ok {
