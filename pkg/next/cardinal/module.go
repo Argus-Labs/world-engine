@@ -228,6 +228,9 @@ func (p outboxPart[T]) install(b *shardBuilder, module moduleRef, _ *StageName) 
 // it with an [OutboxAck]: it is in snapshots and the digest, and a [ChangeSet] lists it for the
 // host, which publishes it once the tick is durable.
 //
+// What the outboxes may hold for one destination is bounded by ShardOptions.Outbox, when it sets
+// limits: see [OutboxLimits].
+//
 // Nothing but an acknowledgement removes a message. In particular a reset of the run does not:
 // an outbox always belongs to the shard, and takes PerShard only to say so. A message is owed to
 // another shard, not to the run that posted it. If a reset dropped it, a host that crashed after

@@ -11,8 +11,209 @@ import (
 	"unsafe"
 )
 
-// ErrInvalidOutboxID reports text that is not an OutboxID.
-var ErrInvalidOutboxID = errors.New("cardinal: invalid outbox ID")
+var (
+	// ErrInvalidOutboxID reports text that is not an OutboxID.
+	ErrInvalidOutboxID = errors.New("cardinal: invalid outbox ID")
+	// ErrOutboxFull is what Post.To returns when the outboxes already hold as many messages, or as
+	// many bytes, for the destination as ShardOptions.Outbox allows. Nothing is posted.
+	ErrOutboxFull = errors.New("cardinal: the outbox holds all it may for this destination")
+	// ErrMessageTooLarge is what Post.To returns for a message larger than
+	// OutboxLimits.MessageBytes. Nothing is posted.
+	ErrMessageTooLarge = errors.New("cardinal: the message is larger than the outbox allows")
+	// ErrInvalidLimits reports OutboxLimits NewShard cannot use.
+	ErrInvalidLimits = errors.New("cardinal: invalid outbox limits")
+)
+
+// OutboxLimits bounds what a shard posts, destination by destination. A post that would pass a
+// limit is refused: Post.To returns ErrOutboxFull or ErrMessageTooLarge, posts nothing and takes
+// no ID, and the system goes on as it chooses. A post counts against its destination from the
+// moment it is made, so the tick's own posts count; a command that is rejected gives its posts'
+// share back, and an acknowledgement gives back its message's share when its tick commits.
+//
+// The limits decide what a tick computes, as the tick rate does: a shard run again on the same
+// inputs under other limits, or with a Size that measures differently, can refuse a post the
+// first run made. A host keeps them fixed for a journal's life, and covers them by the config hash
+// it gives the journal.
+//
+// The zero value limits nothing and costs nothing.
+type OutboxLimits struct {
+	// Messages is how many messages to one destination the outboxes may hold: posted, by the
+	// running tick or an earlier one, and not acknowledged. Zero means no limit.
+	Messages int
+	// Bytes is how many bytes of messages to one destination the outboxes may hold, as Size
+	// measures them. Zero means no limit.
+	Bytes int
+	// MessageBytes is the size, as Size measures it, of the largest message the shard may post.
+	// Zero means no limit.
+	MessageBytes int
+	// Size measures messages as they will travel. NewShard calls it once, with the shard's
+	// schema, for the function that measures each post, and each message a Load brings in. That
+	// function must give the same size for the same message whenever and wherever it is called:
+	// it sees nothing else. Bytes and MessageBytes need it.
+	Size OutboxSizer
+}
+
+// OutboxSizer returns the function that measures a posted message for OutboxLimits, built for a
+// shard's schema. The function is called on the goroutine that ticks the shard.
+type OutboxSizer func(schema []SchemaEntry) (func(msg OutboxMessage) int, error)
+
+func (l *OutboxLimits) enabled() bool {
+	return l.Messages != 0 || l.Bytes != 0 || l.MessageBytes != 0
+}
+
+// limiter keeps what the outboxes hold for each destination and refuses a post that would pass
+// a limit. A shard whose OutboxLimits are zero has none.
+type limiter struct {
+	limits OutboxLimits
+	size   func(OutboxMessage) int
+	// use is what the outboxes hold for each destination that has messages: the committed ones and
+	// the running tick's posts.
+	use map[Address]*outUse
+	// log holds one entry per post of the running tick, in posting order, so log[i] is message
+	// (tick, i). A rollback or an abort gives the entries it cuts back to their destinations.
+	log []outPost
+}
+
+type outUse struct {
+	count, bytes int
+}
+
+type outPost struct {
+	to   Address
+	use  *outUse
+	size int
+}
+
+func newLimiter(limits OutboxLimits, schema []SchemaEntry) (*limiter, error) {
+	switch {
+	case limits.Messages < 0 || limits.Bytes < 0 || limits.MessageBytes < 0:
+		return nil, fmt.Errorf("%w: a limit is negative", ErrInvalidLimits)
+	case (limits.Bytes != 0 || limits.MessageBytes != 0) && limits.Size == nil:
+		return nil, fmt.Errorf("%w: Bytes and MessageBytes need Size", ErrInvalidLimits)
+	case !limits.enabled():
+		return nil, nil //nolint:nilnil // no limits, no limiter
+	}
+
+	l := &limiter{limits: limits, use: make(map[Address]*outUse)}
+
+	if limits.Size != nil {
+		size, err := limits.Size(schema)
+		if err != nil {
+			return nil, fmt.Errorf("%w: Size: %w", ErrInvalidLimits, err)
+		}
+
+		if size == nil {
+			return nil, fmt.Errorf("%w: Size returned no function", ErrInvalidLimits)
+		}
+
+		l.size = size
+	}
+
+	return l, nil
+}
+
+// admit counts a post against its destination, or says which limit it would pass. msg.Body
+// points at the posted value.
+func (l *limiter) admit(msg OutboxMessage) (int, error) {
+	size := 0
+	if l.size != nil {
+		size = l.size(msg)
+	}
+
+	if most := l.limits.MessageBytes; most > 0 && size > most {
+		return 0, fmt.Errorf("%w: %s of %d bytes to %s, where %d may go", ErrMessageTooLarge, msg.Entry.Name, size,
+			msg.To, most)
+	}
+
+	use := l.use[msg.To]
+	if use == nil {
+		use = &outUse{}
+	}
+
+	if most := l.limits.Messages; most > 0 && use.count >= most {
+		return 0, fmt.Errorf("%w: %s holds %d messages, of %d", ErrOutboxFull, msg.To, use.count, most)
+	}
+
+	if most := l.limits.Bytes; most > 0 && use.bytes+size > most {
+		return 0, fmt.Errorf("%w: %s holds %d bytes, and %d more would pass %d", ErrOutboxFull, msg.To, use.bytes,
+			size, most)
+	}
+
+	if use.count == 0 {
+		l.use[msg.To] = use
+	}
+
+	use.count++
+	use.bytes += size
+	l.log = append(l.log, outPost{to: msg.To, use: use, size: size})
+
+	return size, nil
+}
+
+// truncate gives back the share of every post of the running tick from post n on.
+func (l *limiter) truncate(n int) {
+	for i := len(l.log) - 1; i >= n; i-- {
+		l.give(l.log[i].to, l.log[i].use, l.log[i].size)
+	}
+
+	clear(l.log[n:])
+	l.log = l.log[:n]
+}
+
+// commit keeps the running tick's posts: their shares stay counted.
+func (l *limiter) commit() {
+	clear(l.log)
+	l.log = l.log[:0]
+}
+
+// release gives back the share of an acknowledged message.
+func (l *limiter) release(to Address, size int) {
+	l.give(to, l.use[to], size)
+}
+
+func (l *limiter) give(to Address, use *outUse, size int) {
+	if use == nil {
+		return
+	}
+
+	use.count--
+	use.bytes -= size
+
+	// A destination with nothing in the outboxes costs nothing. The running tick's posts keep
+	// their destination's count above zero, so no entry of the log is left pointing at it.
+	if use.count == 0 && l.use[to] == use {
+		delete(l.use, to)
+	}
+}
+
+// recount measures every message the outboxes hold and counts it again, after a Load or a Restore
+// replaced them.
+func (l *limiter) recount(boxes []anyOutbox) {
+	clear(l.use)
+	l.commit()
+
+	for _, box := range boxes {
+		for i := range box.size() {
+			msg := box.message(i)
+
+			size := 0
+			if l.size != nil {
+				size = l.size(msg)
+			}
+
+			box.setSize(i, size)
+
+			use := l.use[msg.To]
+			if use == nil {
+				use = &outUse{}
+				l.use[msg.To] = use
+			}
+
+			use.count++
+			use.bytes += size
+		}
+	}
+}
 
 // Address names a shard a message can be posted to: "<project>.<shard>". It is the part of a
 // shard's [Identity] after "s:", so a message from the shard at an address arrives with the sender
@@ -177,8 +378,9 @@ type anyOutbox interface {
 	outBuffer
 	base() *outboxBase
 	// commit removes the entries acks names, which is in ID order, and then keeps the tick's
-	// posts. With cs set it lists both there.
-	commit(acks []OutboxID, cs *ChangeSet)
+	// posts. With cs set it lists both there. With lim set it gives back the share of every entry
+	// it removes.
+	commit(acks []OutboxID, cs *ChangeSet, lim *limiter)
 	abort()
 	checkpoint() outboxCheckpoint
 	clearItems()
@@ -190,6 +392,8 @@ type anyOutbox interface {
 	settle()
 	size() int
 	message(i int) OutboxMessage
+	// setSize records what the limiter measured entry i at.
+	setSize(i, size int)
 	scratchAcc() uint64
 }
 
@@ -211,11 +415,13 @@ func (o *outboxBase) digest() uint64 {
 	return fold(o.acc^fold(uint64(o.count)^o.seed, hashK1), hashK3)
 }
 
-// outboxItem is one posted message.
+// outboxItem is one posted message. size is what the shard's limiter measured it at, which an
+// acknowledgement gives back; it is zero without a limiter.
 type outboxItem[T any] struct {
 	id   OutboxID
 	to   Address
 	body T
+	size int
 }
 
 // outbox holds the messages of one type that were posted and not yet acknowledged, in ID order.
@@ -252,9 +458,9 @@ func (o *outbox[T]) term(item *outboxItem[T]) uint64 {
 	return fold(h^hashK0, hashK2)
 }
 
-func (o *outbox[T]) commit(acks []OutboxID, cs *ChangeSet) {
+func (o *outbox[T]) commit(acks []OutboxID, cs *ChangeSet, lim *limiter) {
 	if len(acks) > 0 && o.len0 > 0 {
-		o.acknowledge(acks, cs)
+		o.acknowledge(acks, cs, lim)
 	}
 
 	for i := o.len0; i < len(o.items); i++ {
@@ -276,7 +482,7 @@ func (o *outbox[T]) commit(acks []OutboxID, cs *ChangeSet) {
 
 // acknowledge removes the entries held since before the tick that acks names. Both lists are in
 // ID order, so one pass over the two finds every match.
-func (o *outbox[T]) acknowledge(acks []OutboxID, cs *ChangeSet) {
+func (o *outbox[T]) acknowledge(acks []OutboxID, cs *ChangeSet, lim *limiter) {
 	kept, next := 0, 0
 
 	for i := range o.len0 {
@@ -291,6 +497,10 @@ func (o *outbox[T]) acknowledge(acks []OutboxID, cs *ChangeSet) {
 
 			if cs != nil {
 				cs.OutboxAcked = append(cs.OutboxAcked, item.id)
+			}
+
+			if lim != nil {
+				lim.release(item.to, item.size)
 			}
 
 			continue
@@ -348,6 +558,10 @@ func (o *outbox[T]) scratchAcc() uint64 {
 	return acc
 }
 
+func (o *outbox[T]) setSize(i, size int) {
+	o.items[i].size = size
+}
+
 func (o *outbox[T]) message(i int) OutboxMessage {
 	item := &o.items[i]
 
@@ -388,17 +602,41 @@ func (c *outboxCopy[T]) restore(raw anyOutbox) {
 // may not have gone out. Delivery is therefore at least once, and the receiver tells a repeat by
 // the message's ID.
 type Post[T any] struct {
-	box *outbox[T]
-	tx  *txState
+	box   *outbox[T]
+	tx    *txState
+	limit *limiter
 }
 
 // To posts v to the shard at addr. The message is posted only if the tick commits; a command that
 // returns an error takes back what it posted, and takes back the IDs with it, so the tick's
 // messages are still numbered without a gap.
-func (p Post[T]) To(addr Address, v T) {
-	tx := p.tx
-	p.box.items = append(p.box.items, outboxItem[T]{id: OutboxID{Tick: tx.tick, Seq: tx.posted}, to: addr, body: v})
+//
+// It returns an error, and posts nothing, when the post would pass ShardOptions.Outbox:
+// ErrMessageTooLarge for a message larger than one may be, ErrOutboxFull for a destination whose
+// messages already fill the outbox. The answer depends on the state and the limits alone, so a
+// replay gives the same one. A shard without limits always posts.
+func (p Post[T]) To(addr Address, v T) error {
+	tx, box := p.tx, p.box
+	box.items = append(box.items, outboxItem[T]{id: OutboxID{Tick: tx.tick, Seq: tx.posted}, to: addr, body: v})
+
+	if p.limit != nil {
+		item := &box.items[len(box.items)-1]
+
+		msg := OutboxMessage{ID: item.id, To: addr, Entry: box.entry, Body: unsafe.Pointer(&item.body)}
+
+		size, err := p.limit.admit(msg)
+		if err != nil {
+			box.truncate(len(box.items) - 1)
+
+			return err
+		}
+
+		item.size = size
+	}
+
 	tx.posted++
+
+	return nil
 }
 
 func (Post[T]) bindField(b *systemBinder, field reflect.Value) error {
@@ -413,7 +651,7 @@ func (Post[T]) bindField(b *systemBinder, field reflect.Value) error {
 
 	b.access.addPost(box.entry)
 	b.addOut(box)
-	field.Set(reflect.ValueOf(Post[T]{box: box, tx: b.shard.tx}))
+	field.Set(reflect.ValueOf(Post[T]{box: box, tx: b.shard.tx, limit: b.shard.limit}))
 
 	return nil
 }
@@ -475,7 +713,11 @@ func (s *Shard) commitOutboxes(cs *ChangeSet) {
 	}
 
 	for _, box := range s.outboxes {
-		box.commit(acks, cs)
+		box.commit(acks, cs, s.limit)
+	}
+
+	if s.limit != nil {
+		s.limit.commit()
 	}
 
 	// Each outbox listed its own in ID order; the IDs are the shard's, so one order for all.
@@ -490,6 +732,10 @@ func (s *Shard) commitOutboxes(cs *ChangeSet) {
 func (s *Shard) abortOutboxes() {
 	for _, box := range s.outboxes {
 		box.abort()
+	}
+
+	if s.limit != nil {
+		s.limit.truncate(0)
 	}
 
 	s.acks = s.acks[:0]
@@ -606,7 +852,15 @@ func (s *Shard) loadOutboxes(src StateSource) error {
 		total += box.size()
 	}
 
-	return s.checkOutboxIDs(total)
+	if err := s.checkOutboxIDs(total); err != nil {
+		return err
+	}
+
+	if s.limit != nil {
+		s.limit.recount(s.outboxes)
+	}
+
+	return nil
 }
 
 // checkOutboxIDs reports an ID two outboxes both hold. An ID is the shard's, not the outbox's: an

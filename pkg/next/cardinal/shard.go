@@ -23,6 +23,9 @@ type ShardOptions struct {
 	// Observer is told when each tick, each system and each commit begins and ends, so that the
 	// host can time them. Nil means no one is told, at no cost.
 	Observer Observer
+	// Outbox bounds what the shard may post to each destination: see OutboxLimits. The zero value
+	// bounds nothing.
+	Outbox OutboxLimits
 }
 
 // Shard is a deterministic in-memory game shard. It is not safe for concurrent use: one goroutine
@@ -57,6 +60,8 @@ type Shard struct {
 	queuesByType     map[reflect.Type]anyQueue
 	outboxes         []anyOutbox
 	outboxesByType   map[reflect.Type]anyOutbox
+	// limit enforces ShardOptions.Outbox. It is nil when the options set no limit.
+	limit *limiter
 	// acks are the IDs this tick's OutboxAck inputs named. The commit removes those entries.
 	acks            []OutboxID
 	resources       []*resource
@@ -122,6 +127,11 @@ func NewShard(opts ShardOptions, mods ...ModuleDef) (*Shard, error) {
 
 	b := &shardBuilder{shard: s, plans: newPlanBuilder()}
 	if err := b.installModules(mods); err != nil {
+		return nil, err
+	}
+
+	// Before the systems bind: a Post takes the limiter with it.
+	if s.limit, err = newLimiter(opts.Outbox, s.Schema()); err != nil {
 		return nil, err
 	}
 

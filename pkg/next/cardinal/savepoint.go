@@ -155,6 +155,11 @@ func (s *Shard) rollbackSavepoint(ctx *systemCtx) {
 
 	tx.reset = tx.resetMark
 	tx.deadWrites = tx.deadMark
+
+	if s.limit != nil {
+		s.limit.truncate(int(tx.postMark))
+	}
+
 	tx.posted = tx.postMark
 
 	s.closeSavepoint(ctx)
