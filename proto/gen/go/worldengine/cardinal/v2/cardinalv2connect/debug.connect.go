@@ -4,11 +4,11 @@
 
 // The Cardinal v2 debug service: stop a shard's tick loop at a tick boundary, step it, and read
 // its whole state. It is for development tools (the world CLI's debugger, MCP tools) and
-// operators, and is served only when the shard runs with CARDINAL_DEBUG=true, on a listener of its
-// own (CARDINAL_DEBUG_LISTEN, by default 127.0.0.1:5001), never on the session listener. When the
-// shard has an operator token (CARDINAL_DEBUG_TOKEN, required off the loopback interface), every
-// request carries it in an "Authorization: Bearer <token>" header, and one without it fails with
-// "unauthenticated".
+// operators, and is served only when the shard runs with CARDINAL_DEBUG=true, on the shard's
+// management listener (CARDINAL_MANAGEMENT_LISTEN, by default 127.0.0.1:5001), never on the
+// session listener. When the shard has an operator token (CARDINAL_MANAGEMENT_TOKEN, required off
+// the loopback interface), every request carries it in an "Authorization: Bearer <token>" header,
+// and one without it fails with "unauthenticated".
 //
 // It keeps the shape of worldengine.cardinal.v1.DebugService: the same RPC names, tick_height in
 // the same places, and the same error codes ("failed precondition" from Pause on a paused shard,
