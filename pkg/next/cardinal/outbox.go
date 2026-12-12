@@ -53,7 +53,10 @@ func (id Identity) Address() (Address, bool) {
 // order the posts were made. Only posts that committed are counted, so a tick's messages are
 // numbered 0, 1, 2 and so on with no gap, and a shard that replays the same inputs gives every
 // message the same ID. A host makes the ID unique beyond the shard by putting the shard's address
-// and stream epoch in front of it: "<shard>/<epoch>/<tick>/<seq>".
+// and a number for the shard's durable history in front of it: "<shard>/<history>/<tick>/<seq>".
+// The history number is the same on every restart and recovery of one log and differs for a log
+// started afresh. That is enough as long as the host publishes a message only once its tick is
+// durable: a durable tick is never run again with other inputs.
 type OutboxID struct {
 	Tick TickNum
 	Seq  uint32

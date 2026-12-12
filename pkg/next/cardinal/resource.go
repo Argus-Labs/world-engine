@@ -20,15 +20,22 @@ import (
 //     snapshot of, in the live run as well as in a replay;
 //   - when a tick aborts, which the journal records so a replay invalidates at the same tick;
 //   - when a tick commits a [Reset];
-//   - on [Shard.Load] and [Shard.Restore].
+//   - on [Shard.Load] and [Shard.Restore];
+//   - when a command is rejected that the resource was first built inside of, whatever the command
+//     wrote: the resource may hold writes the rejection undoes, and even when it holds none, a
+//     shard that never got the command would not have built it then. A resource that was built
+//     when the command started is kept.
 //
 // Then the live run and a run restored from any snapshot lose the cache at the same ticks, and
 // from each of those ticks on they compute the same thing.
 //
 // The contract for an implementation:
 //
-//   - Invalidate drops everything derived. It runs between systems or between ticks, never while
-//     a system is using the resource. It must not read tables.
+//   - Invalidate drops everything derived. It runs between systems, between ticks or between two
+//     commands of one [Cmds.Each], never while a system is using the resource. It must not read
+//     tables.
+//   - Built reports whether there is anything to drop. The shard asks when each command of a
+//     system that holds the resource starts, and again when one is rejected.
 //   - After Invalidate, the first system to use the resource rebuilds it from tables alone, into
 //     a brand-new instance of whatever it wraps. Reusing the old instance, even emptied, is not
 //     equivalent: what it has allocated and freed shows in what it computes next.
@@ -39,6 +46,9 @@ import (
 //     at the same place in the schedule in the live run and in a replay.
 type Derived interface {
 	Invalidate()
+	// Built reports whether the resource holds something derived: it is false from an Invalidate
+	// until the rebuild that follows it.
+	Built() bool
 }
 
 // resource is one registered derived resource.
@@ -93,8 +103,9 @@ func resourceName(t reflect.Type) string {
 }
 
 // Resource declares a derived resource: a value built from tables and kept between ticks, which
-// the shard may tell to forget what it holds at any tick boundary. newR is called once, when the
-// shard is built; R is usually a pointer type. See [Derived] for what an implementation owes.
+// the shard may tell to forget what it holds at any tick boundary, and when a command that built
+// it is rejected. newR is called once, when the shard is built; R is usually a pointer type. See
+// [Derived] for what an implementation owes.
 func Resource[R Derived](newR func() R) Part {
 	return resourcePart[R]{newR: newR}
 }
@@ -125,6 +136,7 @@ func (Res[R]) bindField(b *systemBinder, field reflect.Value) error {
 	}
 
 	b.access.resources = addName(b.access.resources, res.name)
+	b.addResource(res)
 
 	field.Set(reflect.ValueOf(Res[R]{value: value}))
 
