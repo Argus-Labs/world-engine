@@ -21,8 +21,15 @@ it belongs to the transport and is not defined here.
 | any time after 2 | client | `Command` | `seq` starts at 1 and counts up by 1. |
 
 - **Epoch rule.** A shard serves a client only when `protocol_epoch` is equal. `schema_hash` is
-  opaque bytes, compared for equality only; inside one epoch a different hash is fine, because
-  schemas inside an epoch differ by additions only.
+  opaque bytes, compared for equality only. Inside one epoch a lock only adds to what its
+  ancestors pinned, so a client generated from the shard's lock or from an ancestor of it reads
+  and writes the shard's types, whatever its hash. That holds along one line of descent only: two
+  locks generated separately from one ancestor (siblings) can give one type ID to two different
+  types at the same epoch, and only their hashes differ. Each `cardinal.lock` records the schema
+  hashes of its ancestors in its history. `world gen --check --released <git revision>` refuses a
+  lock that does not descend from the released one, so a sibling does not ship, and a shard tells
+  the hash of an ancestor's client from a sibling's by that history (`Catalog.AcceptsClient` in
+  the Go wire package).
 - **Stream epoch.** Ticks, entity IDs and `seq` values are meaningful inside one `stream_epoch`. If
   `ServerHello.stream_epoch` differs from the value the client held, the client drops its state
   and fails every command still waiting for a reply.
@@ -125,6 +132,10 @@ new baseline today.
 Clarifications that changed no meaning: the `[N]byte` length rule, the row for a registered type
 that is not a struct, the UTF-8 and nesting-depth rejections, and the paragraph on the emitted
 `.proto` file.
+
+A correction to the epoch rule: it said that schemas inside an epoch differ by additions only,
+which holds along one line of descent but not between sibling locks. Nothing on the wire changed;
+the lock gained its history, and the rule now says what tells a sibling's client apart.
 
 One addition, made when the core gained a reset of the run: `TickFrame.reset` (field 7), which an
 older client skips. A frame built from a `ChangeSet` sets it from `ChangeSet.Reset`. Queues, which

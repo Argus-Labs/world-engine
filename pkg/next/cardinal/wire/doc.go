@@ -20,6 +20,25 @@
 // private types hold, so a breaking change to one does not raise the epoch, and the .proto file
 // `world gen` writes for clients leaves those types out.
 //
+// # Lineage
+//
+// Inside one protocol epoch a lock only adds to what its ancestors pinned, so a client generated
+// from an ancestor of a shard's lock still reads and writes the shard's types. That holds along
+// one line of descent only. Two locks generated separately from one parent are siblings: each
+// hands the next type ID to its own new type, so a client of one names the other's type by that
+// ID, at the same epoch. Nothing either lock pins tells them apart, since a renamed type keeps
+// its ID.
+//
+// So a lock carries its history: a [Revision] for each run of `world gen` that changed it, with
+// the epoch and schema hash it left the lock at and an ID chained over the revision before. The
+// schema hash covers what the lock pins and not its history. [ParseLock] refuses a lock whose
+// history does not lead to what it pins, which is what merging two locks by hand produces; a lock
+// with no history at all starts a new one. [Lock.CheckLineage] tells whether a lock descends from
+// a released one: `world gen --check --released <git revision>` runs it in CI, so that a sibling
+// of a released lock does not ship. [Catalog.AcceptsClient] tells whether a shard can serve a
+// client generated from a lock with a given epoch and schema hash: the shard's own lock's, or an
+// ancestor's at the same epoch ([Lock.Accepted]), and never a sibling's.
+//
 // # Boot check
 //
 // A host calls [Bind] before it serves anything. Bind fails unless the schema of the running

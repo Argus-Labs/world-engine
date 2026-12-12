@@ -95,10 +95,11 @@ func clientTypes(types []Type) map[string]struct{} {
 
 // WithoutPrivate returns the part of the lock that clients receive: the lock without its private
 // components and singletons, and without the structs that only those hold. A client's code is
-// generated from it. The result shares its types' fields with l.
+// generated from it. The result shares its types' fields with l, and has l's history: a client
+// generated from it identifies itself by l's schema hash and revision, not by those of the part.
 func (l *Lock) WithoutPrivate() *Lock {
 	client := clientTypes(l.Types)
-	out := &Lock{Epoch: l.Epoch, Retired: l.Retired, Types: make([]Type, 0, len(client))}
+	out := &Lock{Epoch: l.Epoch, Retired: l.Retired, Types: make([]Type, 0, len(client)), history: l.revisions()}
 
 	for i := range l.Types {
 		if _, ok := client[l.Types[i].Name]; ok {

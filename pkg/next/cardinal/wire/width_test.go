@@ -191,9 +191,10 @@ func TestCheckSeesIntegerWidths(t *testing.T) {
 
 	// A lock that kept the number across a narrowing, which only an edit by hand makes, does not
 	// descend from the lock before it: a snapshot written under that one is refused, rather than
-	// read into an integer that cannot hold its values.
+	// read into an integer that cannot hold its values. (The edit drops the history, which would
+	// no longer lead to what the lock pins: see TestParseLockRefusesAHistoryThatDoesNotLeadToIt.)
 	wide := wire.NewLock(counterSchema(t, i32))
-	narrow, err := wire.ParseLock(strings.Replace(string(wide.Format()), "N sint32 = 1", "N sint8 = 1", 1))
+	narrow, err := wire.ParseLock(strings.Replace(body(wide), "N sint32 = 1", "N sint8 = 1", 1))
 	require.NoError(t, err)
 	require.ErrorContains(t, narrow.DescendsFrom(wide), "field 1 of game.Counter was N sint32 and is N sint8")
 }

@@ -3,6 +3,7 @@
 package gen
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -26,6 +27,7 @@ type Cmd struct {
 	Proto         string   `                   help:"Path of the .proto file (default: <proto-package>.proto next to cardinal.lock)"                                                           type:"path"`
 	Rename        []string `                   help:"Note that a type or field was renamed, so it keeps its number: combat.Health.HP=Current, combat.Health=combat.Vitals"                                 placeholder:"FROM=TO"`
 	AllowBreaking bool     `                   help:"Accept a breaking change. One to a type clients receive also raises the protocol epoch; one to a private type does not"`
+	Released      []string `                   help:"Refuse a lock not descended from the one in this git revision (a release tag, origin/main); REV:PATH for another path"                                placeholder:"REV[:PATH]"`
 }
 
 // Run generates the files, or with --check reports whether they are current.
@@ -63,6 +65,10 @@ func (c *Cmd) Run() error {
 		printer.Infoln(line)
 	}
 
+	if err := c.checkReleased(result); err != nil {
+		return err
+	}
+
 	stale := result.Stale()
 
 	if c.Check {
@@ -87,6 +93,30 @@ func (c *Cmd) Run() error {
 	}
 
 	printer.Successf("%d generated files are up to date\n", len(result.Files))
+
+	return nil
+}
+
+// checkReleased requires the lock to descend from each released lock. A revision with no lock at
+// the path is reported and skipped: nothing was released there.
+func (c *Cmd) checkReleased(result *wiregen.Result) error {
+	for _, spec := range c.Released {
+		released, where, err := wiregen.ReleasedLock(context.Background(), "", result.LockPath, spec)
+		if err != nil {
+			return eris.Wrapf(err, "--released %s", spec)
+		}
+
+		if released == nil {
+			printer.Notificationf("! %s does not exist: nothing released there to check the lineage against\n", where)
+			continue
+		}
+
+		if err := result.Lock.CheckLineage(released); err != nil {
+			return eris.Wrapf(err, "--released %s", where)
+		}
+
+		printer.Infof("descends from %s (revision %s)\n", where, released.Revision())
+	}
 
 	return nil
 }

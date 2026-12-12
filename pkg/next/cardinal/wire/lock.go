@@ -27,6 +27,10 @@ var ErrLockSyntax = errors.New("wire: malformed cardinal.lock")
 const lockHeader = `# cardinal.lock pins this shard's wire schema: the type ID of every registered type and the
 # number of every field. Neither is ever reused. ` + "`world gen`" + ` writes this file: commit it and
 # review its diffs, but do not edit it by hand.
+#
+# The revision lines at the end are its history, one for each run of ` + "`world gen`" + ` that changed it:
+# an ID chained over the revision before, the protocol epoch and the schema hash. Never merge two
+# locks: on a conflict here, take the lock of the branch you merge into and run ` + "`world gen`" + ` again.
 `
 
 // Retired is a type ID a lock has retired: the type was removed or changed kind.
@@ -45,6 +49,10 @@ type Lock struct {
 	Types []Type
 	// Retired lists the type IDs that are no longer in use, in ascending order.
 	Retired []Retired
+
+	// history is every revision of the lock, oldest first, ending at this one: see [Revision].
+	// Only ParseLock and Update set it, so that a lock's history always leads to what it pins.
+	history []Revision
 }
 
 // Type returns the type with the given wire name.
@@ -58,7 +66,8 @@ func (l *Lock) Schema() Schema {
 }
 
 // Hash returns the schema hash: the SHA-256 of everything the lock pins, which is its canonical
-// text without the comment at the top. Two locks with the same hash pin the same schema.
+// text without the comment at the top and without its history. Two locks with the same hash pin
+// the same schema, however each was reached; [Lock.Revision] tells how.
 func (l *Lock) Hash() [sha256.Size]byte {
 	var b strings.Builder
 
@@ -73,11 +82,13 @@ func (l *Lock) Format() []byte {
 
 	b.WriteString(lockHeader)
 	l.format(&b)
+	l.formatHistory(&b)
 
 	return []byte(b.String())
 }
 
-// format writes what the lock pins: everything but the comment at the top of the file.
+// format writes what the lock pins: everything but the comment at the top of the file and the
+// history at its end.
 func (l *Lock) format(b *strings.Builder) {
 	fmt.Fprintf(b, "version %d\nepoch %d\n", lockVersion, l.Epoch)
 
@@ -124,6 +135,11 @@ func formatType(b *strings.Builder, t *Type) {
 }
 
 // ParseLock parses the text of a cardinal.lock.
+//
+// Its revision lines must lead to what it pins: each ID chained over the one before it and its
+// schema hash, the last with the lock's own schema hash and epoch. Otherwise it was edited by
+// hand or merged, and ParseLock returns an error wrapping ErrLockHistory. A lock with no revision
+// lines is read as the first revision of a new history.
 func ParseLock(text string) (*Lock, error) {
 	p := &lockParser{lock: &Lock{}}
 
@@ -154,6 +170,17 @@ func ParseLock(text string) (*Lock, error) {
 
 	p.lock.sort()
 
+	// A lock with no revision lines has not been through `world gen` since it was written, or its
+	// history was deleted on purpose: it starts a new one. A released lock is not among its
+	// ancestors then, which [Lock.CheckLineage] refuses.
+	if len(p.lock.history) == 0 {
+		p.lock.history = []Revision{p.lock.root()}
+	}
+
+	if err := p.lock.checkHistory(); err != nil {
+		return nil, err
+	}
+
 	return p.lock, nil
 }
 
@@ -178,6 +205,11 @@ func (p *lockParser) line(words []string) error {
 	case len(words) == 2 && words[0] == "epoch":
 		v, err := parseNumber(words[1])
 		p.lock.Epoch = v
+
+		return err
+	case words[0] == "revision":
+		r, err := parseRevision(words[1:])
+		p.lock.history = append(p.lock.history, r)
 
 		return err
 	case len(words) == 3 && words[0] == "retired":

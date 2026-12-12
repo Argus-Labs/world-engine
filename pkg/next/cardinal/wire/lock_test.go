@@ -557,18 +557,42 @@ retired 2 game.Pos
 	reparsed, err := wire.ParseLock("# another comment\n\n" + body(third))
 	require.NoError(t, err)
 	assert.Equal(t, third.Hash(), reparsed.Hash())
+
+	// Each run that changed the lock added one revision, at the epoch it left the lock at, with the
+	// hash of what it pinned. The history is not part of the hash: without it the lock is the same
+	// schema with a history of its own.
+	history := third.History()
+	require.Len(t, history, 3)
+	assert.Equal(t, []uint32{1, 2, 2}, []uint32{history[0].Epoch, history[1].Epoch, history[2].Epoch})
+	assert.Equal(t, first.Revision(), history[0])
+	assert.Equal(t, second.Revision(), history[1])
+	assert.Equal(t, third.Hash(), history[2].SchemaHash)
+	assert.Equal(t, second.History(), history[:2])
+	assert.NotEqual(t, third.Revision(), reparsed.Revision())
+	assert.Equal(t, []wire.Revision{reparsed.Revision()}, reparsed.History())
+
+	again, err := wire.ParseLock(string(third.Format()))
+	require.NoError(t, err)
+	assert.Equal(t, history, again.History())
+	assert.True(t, strings.HasSuffix(string(third.Format()), fmt.Sprintf(
+		"\n\nrevision %x epoch 1 schema %x\nrevision %x epoch 2 schema %x\nrevision %x epoch 2 schema %x\n",
+		history[0].ID, history[0].SchemaHash, history[1].ID, history[1].SchemaHash,
+		history[2].ID, history[2].SchemaHash)), string(third.Format()))
 }
 
-// body returns a lock's text without the comment at the top.
+// body returns what a lock pins, in its text: without the comment at the top and without the
+// history at the end. Parsed, it is a lock with the same schema hash and a new history.
 func body(lock *wire.Lock) string {
 	_, rest, _ := strings.Cut(string(lock.Format()), "version ")
+	pinned, _, _ := strings.Cut(rest, "\nrevision ")
 
-	return "version " + rest
+	return "version " + pinned
 }
 
 // TestCheckIsMonotone: a compatible change followed by a compatible change is compatible. After
 // any run of compatible changes, the result is compatible with every earlier lock in the run, the
-// epoch has not moved, and no number has changed its meaning.
+// epoch has not moved, no number has changed its meaning, and the result's history holds every
+// earlier lock's revision, so that it descends from each and accepts a client of each.
 func TestCheckIsMonotone(t *testing.T) {
 	t.Parallel()
 
@@ -606,6 +630,8 @@ func TestCheckIsMonotone(t *testing.T) {
 			// The new lock reads what every older one wrote.
 			for i, old := range locks {
 				require.NoError(t, next.DescendsFrom(old), "run %d: lock %d", run, i)
+				require.NoError(t, next.CheckLineage(old), "run %d: lock %d", run, i)
+				require.Contains(t, next.Accepted(), old.Revision(), "run %d: lock %d", run, i)
 			}
 
 			locks = append(locks, next)

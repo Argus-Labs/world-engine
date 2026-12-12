@@ -235,11 +235,25 @@ func TestGenerateDetectsDrift(t *testing.T) {
 	assert.Equal(t, []string{"evolve.proto"}, e.stale())
 	e.write(wiregen.Options{})
 
-	// The lock edited by hand. Its numbers are the truth, so everything generated from it is
-	// now out of date; the lock itself is too, because its fields are no longer in number order.
+	// The lock edited by hand. What it pins no longer matches its history, which then cannot
+	// name its ancestors: the generator refuses it, and says how to get back.
 	e.edit("cardinal.lock", "HP sint64 = 1", "HP sint64 = 7")
-	assert.ElementsMatch(t, []string{"cardinal.lock", "evolve.proto", "wire.gen.go"}, e.stale())
+
+	_, err := e.generate(wiregen.Options{})
+	require.ErrorIs(t, err, wire.ErrLockHistory)
+	require.ErrorContains(t, err, "run `world gen` again")
 	e.edit("cardinal.lock", "HP sint64 = 7", "HP sint64 = 1")
+	e.current()
+
+	// The same edit with the history deleted: a lock that starts a new history, whose numbers are
+	// the truth. Everything generated from it is now out of date; the lock itself is too, because
+	// its fields are no longer in number order and it has no revision line yet.
+	sealed := e.read("cardinal.lock")
+	pinned, _, _ := strings.Cut(sealed, "\nrevision ")
+	require.NoError(t, os.WriteFile(e.path("cardinal.lock"),
+		[]byte(strings.Replace(pinned, "HP sint64 = 1", "HP sint64 = 7", 1)), 0o600))
+	assert.ElementsMatch(t, []string{"cardinal.lock", "evolve.proto", "wire.gen.go"}, e.stale())
+	require.NoError(t, os.WriteFile(e.path("cardinal.lock"), []byte(sealed), 0o600))
 	e.current()
 
 	// The lock edited into something that is not its canonical text.

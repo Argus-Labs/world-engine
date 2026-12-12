@@ -153,6 +153,7 @@ func renamed(lock *Lock, renames []Rename) (*Lock, []Finding) {
 		base.Epoch = lock.Epoch
 		base.Retired = slices.Clone(lock.Retired)
 		base.Types = slices.Clone(lock.Types)
+		base.history = slices.Clone(lock.history)
 
 		for i := range base.Types {
 			base.Types[i].Fields = slices.Clone(base.Types[i].Fields)
@@ -340,6 +341,9 @@ func NewLock(schema Schema) *Lock {
 // so data written with the old type is skipped and never misread. A widened field keeps its
 // number, and its type in the lock becomes the wider one. If any finding raises the epoch
 // (see [RaisesEpoch]) it goes up by one.
+//
+// The new lock's history is l's with one more revision, whose ID is chained over l's, when what
+// the lock pins changed. With a nil l it starts a history of one revision.
 func (l *Lock) Update(schema Schema, renames ...Rename) (*Lock, []Finding) {
 	base, findings := renamed(l, renames)
 	findings = append(findings, diff(schema, base)...)
@@ -389,6 +393,7 @@ func (l *Lock) Update(schema Schema, renames ...Rename) (*Lock, []Finding) {
 	}
 
 	next.sort()
+	next.history = extendHistory(base.history, next)
 
 	return next, findings
 }

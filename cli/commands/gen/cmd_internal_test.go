@@ -1,12 +1,18 @@
 package gen
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire/wiregen"
 )
 
 // The packages the tests run the command on, relative to this directory.
@@ -74,4 +80,77 @@ func TestRunRefusesBadInput(t *testing.T) {
 	require.Error(t, err)
 	require.NotErrorIs(t, err, ErrDrift)
 	assert.ErrorContains(t, err, "combat.Nope")
+}
+
+// TestReleasedChecksTheLineage: --released reads a lock from a git revision and requires the
+// shard's lock to descend from it. A sibling of it is refused; a revision without the lock is
+// skipped with a warning; a name git does not know as a commit is an error, never a release with
+// nothing in it.
+func TestReleasedChecksTheLineage(t *testing.T) {
+	t.Parallel()
+
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = dir
+
+		env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })
+		env = append(env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
+			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com")
+		cmd.Env = env
+
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, out)
+	}
+
+	parent, err := wire.ParseLock("version 1\nepoch 1\n\npublic component game.Score = 1 {\n  Points uint32 = 1\n}\n")
+	require.NoError(t, err)
+
+	grown := func(command string) *wire.Lock {
+		schema := parent.Schema()
+		schema.Types = append(slices.Clone(schema.Types), wire.Type{Name: command, Kind: wire.KindCommand})
+		lock, _ := parent.Update(schema)
+
+		return lock
+	}
+	bank, collect := grown("game.Bank"), grown("game.Collect")
+
+	lockPath := filepath.Join(dir, "game", wire.LockFileName)
+	require.NoError(t, os.MkdirAll(filepath.Dir(lockPath), 0o750))
+	git("init", "-q", "-b", "main")
+	git("commit", "-q", "--allow-empty", "-m", "before the lock")
+	git("tag", "empty")
+
+	for _, step := range []struct {
+		lock *wire.Lock
+		tag  string
+	}{{parent, "v1"}, {bank, "bank"}} {
+		require.NoError(t, os.WriteFile(lockPath, step.lock.Format(), 0o600))
+		git("add", "-A")
+		git("commit", "-q", "-m", step.tag)
+		git("tag", step.tag)
+	}
+
+	check := func(lock *wire.Lock, released ...string) error {
+		return (&Cmd{Released: released}).checkReleased(&wiregen.Result{Lock: lock, LockPath: lockPath})
+	}
+
+	require.NoError(t, check(collect, "v1"))
+	require.NoError(t, check(bank, "v1", "bank"))
+	require.NoError(t, check(collect, "empty"), "nothing released there")
+
+	err = check(collect, "v1", "bank")
+	require.ErrorIs(t, err, wire.ErrLineage)
+	assert.ErrorContains(t, err, "--released bank:game/cardinal.lock")
+
+	err = check(collect, "no-such-revision")
+	require.ErrorIs(t, err, wiregen.ErrRevision)
+	assert.ErrorContains(t, err, "--released no-such-revision")
 }

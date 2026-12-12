@@ -85,7 +85,7 @@ func TestLockRecordsVisibility(t *testing.T) {
 
 	// A lock that differs from the shard only in a visibility is not the shard's: the boot check
 	// refuses it.
-	flipped, err := wire.ParseLock(strings.Replace(string(lock.Format()),
+	flipped, err := wire.ParseLock(strings.Replace(body(lock),
 		"public component game.Seen", "component game.Seen", 1))
 	require.NoError(t, err)
 

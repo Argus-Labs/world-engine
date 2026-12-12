@@ -57,6 +57,8 @@ type File struct {
 type Result struct {
 	// Lock is the lock the files were generated from.
 	Lock *wire.Lock
+	// LockPath is the path of cardinal.lock.
+	LockPath string
 	// Findings are the differences between the Go types and the lock found on disk.
 	Findings []wire.Finding
 	// Files are the lock, the .proto file for clients, and one Go file per package that registers
@@ -133,7 +135,7 @@ func updateLock(opts Options, schema wire.Schema) (*Result, error) {
 		}
 	}
 
-	result := &Result{Lock: lock, Findings: findings}
+	result := &Result{Lock: lock, LockPath: opts.LockPath, Findings: findings}
 
 	// A lock that is not there yet cannot be broken.
 	if current != nil && wire.Breaking(findings) && !opts.AllowBreaking {
@@ -302,7 +304,8 @@ func (r *Result) Summary() string {
 	}
 
 	hash := r.Lock.Hash()
-	fmt.Fprintf(&b, "%d registered types, protocol epoch %d, schema hash %x\n", registered, r.Lock.Epoch, hash[:6])
+	fmt.Fprintf(&b, "%d registered types, protocol epoch %d, schema hash %x, revision %s\n",
+		registered, r.Lock.Epoch, hash[:6], r.Lock.Revision())
 
 	return b.String()
 }

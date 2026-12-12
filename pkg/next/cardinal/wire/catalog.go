@@ -61,13 +61,16 @@ type Entry struct {
 // and its codec. Bind builds it. A Catalog is immutable and safe for concurrent use.
 type Catalog struct {
 	// lock is the catalog's own copy of the lock it was bound to.
-	lock    *Lock
-	epoch   uint32
-	hash    [sha256.Size]byte
-	entries []Entry
-	byID    map[uint32]*Entry
-	byName  map[string]*Entry
-	byType  map[reflect.Type]*Entry
+	lock  *Lock
+	epoch uint32
+	hash  [sha256.Size]byte
+	// accepted holds the schema hash of every revision in the lock's history at its epoch: see
+	// [Catalog.AcceptsClient].
+	accepted map[[sha256.Size]byte]struct{}
+	entries  []Entry
+	byID     map[uint32]*Entry
+	byName   map[string]*Entry
+	byType   map[reflect.Type]*Entry
 }
 
 // Bind is the boot check. It derives the schema of the types a shard registered and compares it
@@ -117,14 +120,21 @@ func bind(entries []cardinal.SchemaEntry, lock *Lock, generated []Generated, nam
 
 	own, _ := renamed(lock, nil)
 
+	accepted := lock.Accepted()
+
 	c := &Catalog{
-		lock:    own,
-		epoch:   lock.Epoch,
-		hash:    lock.Hash(),
-		entries: make([]Entry, 0, len(decls)),
-		byID:    make(map[uint32]*Entry, len(decls)),
-		byName:  make(map[string]*Entry, len(decls)),
-		byType:  make(map[reflect.Type]*Entry, len(decls)),
+		lock:     own,
+		epoch:    lock.Epoch,
+		hash:     lock.Hash(),
+		accepted: make(map[[sha256.Size]byte]struct{}, len(accepted)),
+		entries:  make([]Entry, 0, len(decls)),
+		byID:     make(map[uint32]*Entry, len(decls)),
+		byName:   make(map[string]*Entry, len(decls)),
+		byType:   make(map[reflect.Type]*Entry, len(decls)),
+	}
+
+	for _, r := range accepted {
+		c.accepted[r.SchemaHash] = struct{}{}
 	}
 
 	compiler := newCoderCompiler(lock)
@@ -180,6 +190,35 @@ func (c *Catalog) Epoch() uint32 {
 // SchemaHash returns the schema hash of the lock the catalog was bound to.
 func (c *Catalog) SchemaHash() [sha256.Size]byte {
 	return c.hash
+}
+
+// Revision returns the revision of the lock the catalog was bound to: the last entry of its
+// history.
+func (c *Catalog) Revision() Revision {
+	return c.lock.Revision()
+}
+
+// Accepted returns the revisions of the lock's history that a client may have been generated from:
+// those at the lock's protocol epoch, oldest first, ending with the lock's own. See
+// [Lock.Accepted].
+func (c *Catalog) Accepted() []Revision {
+	return c.lock.Accepted()
+}
+
+// AcceptsClient reports whether the shard can serve a client generated from a lock with the given
+// protocol epoch and schema hash: the epoch is the shard's, and the schema hash is that of the
+// shard's lock or of one of its ancestors at that epoch (see [Lock.Accepted]). A client generated
+// from a sibling of the shard's lock, which may give one type ID to another type, has a schema
+// hash that is not among them, and so does one generated from a lock that descends from the
+// shard's.
+func (c *Catalog) AcceptsClient(epoch uint32, schemaHash []byte) bool {
+	if epoch != c.epoch || len(schemaHash) != sha256.Size {
+		return false
+	}
+
+	_, ok := c.accepted[[sha256.Size]byte(schemaHash)]
+
+	return ok
 }
 
 // Entries returns every registered type in ascending type-ID order. The slice is the catalog's
