@@ -1,0 +1,93 @@
+syntax = "proto3";
+
+// The Cardinal v2 link service: what an operator does about what a shard's links wait on them for.
+// Today that is the inter-shard link's parked destinations. When the broker refuses a destination's
+// oldest message for good, a message larger than it takes, the link stops sending to that
+// destination and keeps its messages in the outbox, in order: nothing behind the refused message
+// goes before it. The destination waits until an operator retries the message, once the broker
+// has been made to take it, or drops it.
+//
+// It is for operators and their tools, and is served on the shard's management listener
+// (CARDINAL_MANAGEMENT_LISTEN, by default 127.0.0.1:5001) when one of the shard's links offers
+// these operations, never on the session listener. When the shard has an operator token
+// (CARDINAL_MANAGEMENT_TOKEN, required off the loopback interface), every request carries it in an
+// "Authorization: Bearer <token>" header, and one without it fails with "unauthenticated". A
+// request to a shard that is stopping fails with "unavailable".
+//
+// Compatibility: this file is append-only.
+package worldengine.cardinal.v2;
+
+import "buf/validate/validate.proto";
+
+option csharp_namespace = "WorldEngine.Proto.Cardinal.V2";
+option go_package = "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2;cardinalv2";
+
+// LinkService lists and resolves the destinations a shard's links have parked.
+service LinkService {
+  // Parked lists the destinations the shard's links have parked, in address order.
+  rpc Parked(ParkedRequest) returns (ParkedResponse);
+
+  // Retry makes the link send to a parked destination again, beginning with the message the broker
+  // refused: for once the broker takes it, after its max_payload or the stream's max_msg_size was
+  // raised. A broker that still refuses it parks the destination again. It fails with "not found"
+  // for an address no link has parked.
+  rpc Retry(RetryRequest) returns (RetryResponse);
+
+  // Drop gives up on the message the broker refused for a parked destination: the link publishes a
+  // dead letter for it, without its body, to the shard's own dead-letter stream (reason
+  // "rejected"), acknowledges it out of the outbox, and goes on with the messages behind it. It is
+  // the one way a message leaves an outbox undelivered, and the one gap the receiving shard can see
+  // in what this shard sends it. It fails with "not found" for an address no link has parked.
+  rpc Drop(DropRequest) returns (DropResponse);
+}
+
+// ParkedRequest is the request of Parked.
+message ParkedRequest {}
+
+// ParkedResponse lists the parked destinations.
+message ParkedResponse {
+  // The parked destinations, in address order.
+  repeated ParkedDestination destinations = 1;
+}
+
+// ParkedDestination is a destination a link has stopped sending to.
+message ParkedDestination {
+  // The destination's address, "<project>.<shard>".
+  string address = 1;
+
+  // What the broker said when it refused the message.
+  string reason = 2;
+
+  // The outbox ID of the message the broker refused, the oldest waiting: the tick that posted it
+  // and its number in that tick. Nothing this shard posted to the destination from then on has
+  // gone to it since.
+  uint64 tick = 3;
+  uint32 seq = 4;
+
+  // When the link parked the destination, in nanoseconds since the Unix epoch, by the shard's
+  // clock. A restart tries the message again and parks the destination anew.
+  int64 parked_at_unix_nano = 5;
+
+  // What waits for the destination, the refused message among it: how many messages, and how many
+  // bytes as the link publishes them.
+  uint64 messages = 6;
+  uint64 bytes = 7;
+}
+
+// RetryRequest names the destination to retry.
+message RetryRequest {
+  // The destination's address, as Parked lists it.
+  string address = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+// RetryResponse is empty.
+message RetryResponse {}
+
+// DropRequest names the destination whose refused message to drop.
+message DropRequest {
+  // The destination's address, as Parked lists it.
+  string address = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+// DropResponse is empty.
+message DropResponse {}
