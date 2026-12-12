@@ -875,8 +875,10 @@ namespace Rampage.Combat
         }
 
         /// <summary>
-        /// Sends the command combat.AttackPlayerCommand. The task completes when the shard's reply arrives, in the
-        /// frame that carries the command's effects.
+        /// Sends the command combat.AttackPlayerCommand. The task completes when the shard's reply arrives: in the
+        /// frame that carries the command's effects, or, for a command the game declared durable, in a
+        /// reply batch of its own once the tick that ran it is in the shard's journal. The effects of a
+        /// durable command can show in the state before its reply; only the reply confirms it.
         /// </summary>
         public global::System.Threading.Tasks.Task<global::WorldEngine.Cardinal.Result> AttackPlayerCommand(string targetNickname, uint damage)
         {
@@ -884,8 +886,10 @@ namespace Rampage.Combat
         }
 
         /// <summary>
-        /// Sends the command combat.InflictStatusEffectCommand. The task completes when the shard's reply arrives, in the
-        /// frame that carries the command's effects.
+        /// Sends the command combat.InflictStatusEffectCommand. The task completes when the shard's reply arrives: in the
+        /// frame that carries the command's effects, or, for a command the game declared durable, in a
+        /// reply batch of its own once the tick that ran it is in the shard's journal. The effects of a
+        /// durable command can show in the state before its reply; only the reply confirms it.
         /// </summary>
         public global::System.Threading.Tasks.Task<global::WorldEngine.Cardinal.Result> InflictStatusEffectCommand(global::WorldEngine.Cardinal.Entity target, string targetSelector, string statusKind, float durationSeconds, float dps, float movementSpeedFactor, float attackDamageFactor, string stackBehavior)
         {
