@@ -47,7 +47,9 @@ tasks:
     # Every checked-in cardinal.lock must descend from the one on main: a lock generated
     # separately from an ancestor of it (a sibling) may give one type ID to two types. The result
     # depends on a git ref and not only on files, so it is never cached. Add each shard's
-    # packages here when it gets a lock.
+    # packages here when it gets a lock. The Rampage shard's lock (examples/rampage/shard/game)
+    # is not world gen's: game.DeriveLock joins combat's lock and the arena's, both checked here,
+    # and TestLockIsCurrent checks the result.
     description: 'Check that every cardinal.lock descends from the one on origin/main'
     script: |
       set -e
@@ -57,6 +59,7 @@ tasks:
       go run ./cli/cmd/world gen --check --released origin/main ./clients/golden/shapes ./clients/golden/shapes/depot
       go run ./cli/cmd/world gen --check --released origin/main ./clients/golden/shatter/combat
       go run ./cli/cmd/world gen --check --released origin/main ./pkg/template/next-basic/shards/game/game
+      go run ./cli/cmd/world gen --check --released origin/main ./pkg/next/examples/rampage/arena
     options:
       cache: false
       runInCI: true
