@@ -22,10 +22,12 @@ import (
 // Authenticator names the sender of a request. A session is authenticated once, when its stream
 // opens; every command on it carries the identity returned then.
 type Authenticator interface {
-	// Authenticate returns the identity a request speaks for. Every refusal is an error with the
-	// Connect code "unauthenticated", which tells a client not to come back with the same
-	// credentials. An authenticator that cannot decide now, and wants the client back, returns
-	// "unavailable".
+	// Authenticate returns the identity a request speaks for. It decides from the request's
+	// headers and must not read the body: the server reads that itself, when the answer is a
+	// refusal as well. Every refusal is an error with the Connect code "unauthenticated", which
+	// tells a client not to come back with the same credentials; an error that is no Connect
+	// error is sent as that. An authenticator that cannot decide now, and wants the client back,
+	// returns "unavailable".
 	Authenticate(ctx context.Context, req *http.Request) (cardinal.Identity, error)
 }
 

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"connectrpc.com/connect"
 	"github.com/expr-lang/expr"
@@ -84,7 +85,7 @@ func (w *worlds) dialV2(ctx context.Context, args debugTargetArgs, protocol stri
 		return nil, err
 	}
 
-	client := shardv2.New(target.shardURL, at)
+	client := w.shards.client(target.shardURL, at)
 
 	desc, err := client.Describe(ctx)
 	if err != nil {
@@ -93,6 +94,46 @@ func (w *worlds) dialV2(ctx context.Context, args debugTargetArgs, protocol stri
 	}
 
 	return &v2Shard{client: client, desc: desc, target: target}, nil
+}
+
+// v2Clients holds one client per shard: per session address, management listener and token. A
+// client is one client instance of each identity it sends commands for, and the shard counts the
+// commands of all its sessions of an identity in one sequence space only while the client
+// remembers that space: a command that waits on a paused shard stays queued when the same player
+// sends the next one.
+type v2Clients struct {
+	mu    sync.Mutex
+	byKey map[v2ClientKey]*shardv2.Client // Guarded by mu.
+}
+
+// v2ClientKey is what tells two shards' clients apart: the addresses, and the token the client's
+// debug service sends, which the environment can change between two calls.
+type v2ClientKey struct {
+	session    string
+	management shardv2.Management
+}
+
+// client returns the client of the shard whose session service is at url and whose management
+// listener is at.
+func (c *v2Clients) client(url string, at shardv2.Management) *shardv2.Client {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	at.URL = strings.TrimRight(at.URL, "/")
+	key := v2ClientKey{session: strings.TrimRight(url, "/"), management: at}
+
+	if client, ok := c.byKey[key]; ok {
+		return client
+	}
+
+	if c.byKey == nil {
+		c.byKey = map[v2ClientKey]*shardv2.Client{}
+	}
+
+	client := shardv2.New(key.session, at)
+	c.byKey[key] = client
+
+	return client
 }
 
 // managementAt returns how a tool reaches a v2 shard's management listener: the URL the caller
@@ -517,8 +558,8 @@ func sendCommandV2(ctx context.Context, shard *v2Shard, args SendCommandInput) (
 			"refusing to send %s to %q: the token is only used for worlds on this machine", argusTokenEnv, url)
 	}
 
-	name, reply, err := shard.client.SendCommand(ctx, shard.desc, args.CommandName, []byte(args.Payload),
-		connect.WithInterceptors(&devAuthInterceptor{playerID: args.PlayerID, target: url}))
+	name, reply, err := shard.client.SendCommand(ctx, shard.desc, args.PlayerID, args.CommandName,
+		[]byte(args.Payload), connect.WithInterceptors(&devAuthInterceptor{playerID: args.PlayerID, target: url}))
 	if err != nil {
 		return SendCommandOutput{}, eris.Wrapf(authHint(err), "failed to send command %q to shard instance %q",
 			args.CommandName, shard.target.instanceName)

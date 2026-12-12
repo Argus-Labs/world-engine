@@ -351,7 +351,8 @@ func TestLinkedShardOnTheGeneratedLock(t *testing.T) {
 		desc, err := client.Describe(t.Context())
 		require.NoError(t, err)
 
-		_, reply, err := client.SendCommand(t.Context(), desc, "Light", []byte(payload), shardv2.AsPlayer("tester"))
+		_, reply, err := client.SendCommand(t.Context(), desc, "tester", "Light", []byte(payload),
+			shardv2.AsPlayer("tester"))
 		require.NoError(t, err)
 		require.True(t, reply.OK(), "%+v", reply)
 	}

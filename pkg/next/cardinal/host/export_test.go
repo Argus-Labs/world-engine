@@ -23,6 +23,13 @@ func ResetRegistry() {
 	global.lock, global.codecs, global.configure = "", nil, nil
 }
 
+// StartPaused makes a host that is not being served yet start its tick loop paused, as the debug
+// service's Pause leaves it, before its first tick: a test's way to decide every tick the shard
+// runs. A Pause that is sent to a host that serves finds it some ticks on.
+func (h *Host) StartPaused() {
+	h.loop.paused = true
+}
+
 // Ticker returns a function that runs one tick boundary of a host that is not being served, on the
 // caller's goroutine, as the tick loop would: a benchmark's way to run the loop's own work without
 // its clock. The links are not told that the shard recovered.
@@ -50,6 +57,12 @@ func (h *Host) TickRate() int {
 // Between runs f on the tick loop's goroutine, between two ticks, and waits for it.
 func (h *Host) Between(ctx context.Context, f func()) error {
 	return h.between(ctx, f)
+}
+
+// Released returns the watermark the tick loop last let go of: the sessions have been handed the
+// frames of every tick up to it. Call it on the loop's goroutine, from Between.
+func (h *Host) Released() cardinal.TickNum {
+	return h.loop.durable
 }
 
 // Normalized returns opts with the defaults New fills in, or the error New would refuse them with.

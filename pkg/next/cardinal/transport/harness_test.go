@@ -192,6 +192,16 @@ type harness struct {
 	putID   uint32
 	blobID  uint32
 
+	// behind, while set, keeps tick from telling the server that the tick it ran is durable: the
+	// test plays a journal that is behind, and says what is durable itself.
+	behind atomic.Bool
+	// logging makes tick keep what a journal would have of each tick, in logged: its number and
+	// its replies as the shard gave them, before the server put the clients' numbers in them.
+	logging bool
+	logged  []cardinal.TickResult
+	// taken is the journal's record of the sequence space numbers its hosts have reserved, for a
+	// harness that plays a shard with a journal.
+	taken *numbers
 	// mu serializes the ticks of tests that tick from more than one goroutine.
 	mu     sync.Mutex
 	blasts []cardinal.Input
@@ -328,13 +338,34 @@ func (h *harness) tick() cardinal.TickNum {
 	res, err := h.shard.Tick(cardinal.TickInput{Inputs: h.inputs})
 	require.NoError(h.t, err)
 
+	if h.logging {
+		h.logged = append(h.logged, cardinal.TickResult{Tick: res.Tick, Replies: slices.Clone(res.Replies)})
+	}
+
+	// The replies first: Committed puts the clients' own numbers in them, and the frames carry them.
+	h.srv.Committed(res.Tick, res.Replies[:fromSessions])
+
 	frames, err := h.builder.Build(res)
 	require.NoError(h.t, err)
 
-	h.srv.Publish(frames)
-	h.srv.Committed(res.Tick, res.Replies[:fromSessions])
+	h.srv.Publish(res.Tick, frames)
+
+	// A harness has no journal: a tick is as durable as it gets when it has run, unless the test
+	// plays a journal that is behind.
+	if !h.behind.Load() {
+		h.srv.Release(res.Tick)
+	}
 
 	return res.Tick
+}
+
+// durable tells the server that the journal is durable through a tick, as a journal that was
+// behind does when it has caught up.
+func (h *harness) durable(through cardinal.TickNum) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.srv.Release(through)
 }
 
 // poll lets the server see what arrived without running a tick, as a paused host does.
@@ -425,8 +456,15 @@ type clientOptions struct {
 	// lastStream is the stream epoch the client says it held.
 	lastStream uint64
 	// hello, when set, is the hello the client sends: the one a mirror gives, which carries the
-	// reconnect token. Without it the client is one from before the token and sends none.
+	// reconnect token. Without it the client sends a hello with no token field, which is that of a
+	// client that has just started.
 	hello *cardinalv2.ClientHello
+	// via, when set, is the HTTP client the session is opened with: sessions opened with one
+	// client share its HTTP/2 connection. Without it the session gets a connection of its own.
+	via *http.Client
+	// protocol, when set, is the RPC protocol the session speaks instead of Connect's own:
+	// connect.WithGRPC or connect.WithGRPCWeb.
+	protocol connect.ClientOption
 }
 
 // fresh is the options of a client instance that has just started: its hello asks for a sequence
@@ -494,13 +532,22 @@ func (h *harness) closeClients() {
 }
 
 func (h *harness) tryOpen(player string, opts clientOptions) (*client, error) {
-	tr := h2cTransport(h.t, opts.window)
+	httpClient := opts.via
 
-	h.exitsMu.Lock()
-	h.transports = append(h.transports, tr)
-	h.exitsMu.Unlock()
+	if httpClient == nil {
+		tr := h2cTransport(h.t, opts.window)
 
-	httpClient := &http.Client{Transport: tr}
+		h.exitsMu.Lock()
+		h.transports = append(h.transports, tr)
+		h.exitsMu.Unlock()
+
+		httpClient = &http.Client{Transport: tr}
+	}
+
+	var protocol []connect.ClientOption
+	if opts.protocol != nil {
+		protocol = append(protocol, opts.protocol)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	h.t.Cleanup(cancel)
@@ -530,7 +577,7 @@ func (h *harness) tryOpen(player string, opts clientOptions) (*client, error) {
 		header.Set(transport.DevPlayerIDHeader, player)
 	}
 
-	sess, err := transport.NewClient(httpClient, h.http.URL).Open(ctx, hello, header)
+	sess, err := transport.NewClient(httpClient, h.http.URL, protocol...).Open(ctx, hello, header)
 	if err != nil {
 		cancel()
 

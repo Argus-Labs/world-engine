@@ -540,6 +540,10 @@ func (j *Journal) recover(p *replayer, w *writer, rec *Recovery) error {
 		return err
 	}
 
+	if j.opts.OnRecoveredSnapshot != nil {
+		j.opts.OnRecoveredSnapshot(cardinal.TickNum(env.tick), env.extra)
+	}
+
 	j.dropCorruptSnapshots(p.skipped)
 
 	tail, err := p.replayLog(view, env.tick, rec)
@@ -612,7 +616,7 @@ func (j *Journal) begin(p *replayer, w *writer, view *logView, rec *Recovery) er
 		return err
 	}
 
-	if err := p.eng.snapshot(); err != nil {
+	if err := p.eng.snapshot(nil); err != nil {
 		return err
 	}
 

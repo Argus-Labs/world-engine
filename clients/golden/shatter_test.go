@@ -27,6 +27,7 @@ func shatterScenarios() []scenario {
 		{name: "shatter", build: shatterSession},
 		{name: "shatter-epoch", build: shatterEpoch},
 		{name: "shatter-reconnect", build: shatterReconnect},
+		{name: "shatter-restart", build: shatterRestart},
 		{name: "shatter-window", build: shatterWindow},
 		{name: "shatter-refused", build: shatterRefused},
 		{name: "shatter-faults", build: shatterFaults},
@@ -258,8 +259,9 @@ func shatterOddFrame(f fixture, tick, seq uint64) []byte {
 }
 
 // shatterEpoch is a client that reconnects twice: first into the same stream epoch, where it
-// keeps what it holds until the new baseline replaces it, and then into another one, where it
-// drops everything and fails the commands still waiting.
+// keeps what it holds until the new baseline replaces it, and then into another one with another
+// token, where it drops everything and fails the commands still waiting. shatterRestart is the
+// new stream epoch whose hello has the token the client held.
 func shatterEpoch(t *testing.T) *golden.Script {
 	t.Helper()
 
@@ -287,9 +289,10 @@ func shatterEpoch(t *testing.T) *golden.Script {
 	)}))
 	f.command(s, combat.CastShatter{Target: bob})
 
-	s.Comment("A third stream, and the shard has a new stream epoch: it lost ticks. The client drops its")
-	s.Comment("state and fails every command still waiting, and sequence numbers start again at 1. Its next")
-	s.Comment("hello carries the new epoch and the new token.")
+	s.Comment("A third stream, and the shard has a new stream epoch and another token: it started again,")
+	s.Comment("and it does not hold the client's sequence space. The client drops its state and fails every")
+	s.Comment("command still waiting, and sequence numbers start again at 1. Its next hello carries the new")
+	s.Comment("epoch and the new token.")
 	s.Connect()
 	s.Recv(f.helloIn(42, 30, "space-2"))
 	f.command(s, combat.Attack{Target: alice, Amount: 1})

@@ -257,6 +257,42 @@ namespace WorldEngine.Cardinal.Tests.Unity
             Assert.That(LiveClient.WithoutTick(state), Is.EqualTo(bob.StateJson()));
         }
 
+        // A caller the shard cannot name, once over each way the player can reach the shard: the
+        // player is told that it is refused, by the status and with the shard's reason, and not that
+        // its stream broke, which it would open again for ever.
+        [TestCase("subscribe", "SessionService.Subscribe and Send as gRPC-Web on HTTP/1.1")]
+        [TestCase("open", "SessionService.Open on HTTP/2")]
+        public void ThePlayerIsToldThatTheShardCannotNameIt(string stream, string carrier)
+        {
+            string player = Player();
+            SynchronizationContext.SetSynchronizationContext(null);
+
+            using LiveHost host = LiveHost.Start();
+
+            // The development authenticator names no caller whose name is empty.
+            using var run = new Run(
+                player, _scratch, "refused-" + stream, "-cardinalHost", host.Address, "-cardinalPlayer", "", "-cardinalStream", stream);
+
+            int code = run.Wait();
+            List<string> lines = run.Lines("SAMPLE");
+            foreach (string line in lines)
+            {
+                TestContext.Progress.WriteLine("unity player: " + (line.Length > 300 ? line.Substring(0, 300) + "..." : line));
+            }
+
+            Assert.That(code, Is.EqualTo(1), "the player's exit code\n" + string.Join("\n", lines) + "\n" + run.Everything());
+            InOrder(lines, run,
+                "SAMPLE connecting to " + host.Address + " as , " + carrier,
+                "SAMPLE status Connecting",
+                "SAMPLE status Disconnected",
+                "SAMPLE failed: the session is Disconnected (), the stream ended with Failed (Status(StatusCode=\"Unauthenticated\"");
+            Assert.That(
+                lines.Single(line => line.StartsWith("SAMPLE failed: ", StringComparison.Ordinal)),
+                Does.Contain("X-Player-Id header is required"));
+            Assert.That(lines.Any(line => line.StartsWith("SAMPLE status Syncing", StringComparison.Ordinal)), Is.False);
+            Assert.That(host.Stats()["opened"], Is.EqualTo(0ul), "a caller with no name gets no session");
+        }
+
         [Test]
         public void ThePlayerAppliesTheRecordedFramesAndReportsWhatTheyAllocate()
         {

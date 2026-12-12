@@ -324,7 +324,7 @@ func (SlowTick) Run(cardinal.Tick) { time.Sleep(5 * time.Millisecond) }
 // tick's record, and a paused shard runs no next tick: its last tick stayed short of durable for
 // as long as it was paused, and its links were never told they could publish it. Pause, and Step,
 // which leaves the shard paused, hand the commit record to the journal's writer at once, and the
-// links are told at the next boundary.
+// links are told when the writer has synced it.
 func TestPauseAndStepMakeTheLastTickDurable(t *testing.T) {
 	t.Parallel()
 

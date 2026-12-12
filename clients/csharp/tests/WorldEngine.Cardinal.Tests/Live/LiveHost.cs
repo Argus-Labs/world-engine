@@ -154,13 +154,25 @@ namespace WorldEngine.Cardinal.Tests.Live
 
         private void Listen()
         {
+            // CARDINAL_LIVEHOST_STDERR names a file the host's standard error is also kept in, for a
+            // run that looks at what the host logged: with GODEBUG=http2debug=2 in the environment,
+            // which the host inherits, that is every HTTP/2 frame it read and wrote.
+            string? kept = Environment.GetEnvironmentVariable("CARDINAL_LIVEHOST_STDERR");
+
             _process.ErrorDataReceived += (sender, e) =>
             {
                 if (e.Data != null)
                 {
                     lock (_errors)
                     {
-                        _errors.AppendLine(e.Data);
+                        if (string.IsNullOrEmpty(kept))
+                        {
+                            _errors.AppendLine(e.Data);
+                        }
+                        else
+                        {
+                            File.AppendAllText(kept, e.Data + "\n");
+                        }
                     }
                 }
             };
@@ -250,7 +262,7 @@ namespace WorldEngine.Cardinal.Tests.Live
 
         /// <summary>
         /// Stops the shard cleanly and boots it again on the same journal, as a shard that restarted:
-        /// a new stream epoch, a new port, the state the journal holds.
+        /// a new stream epoch, a new port, and the state and the sequence spaces the journal holds.
         /// </summary>
         public void Restart() => ReadReady(Ask("restart", "ready"));
 

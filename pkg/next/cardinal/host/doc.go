@@ -153,6 +153,7 @@
 //	CARDINAL_COMMAND_BURST       commands an identity may send at once (default 240)
 //	CARDINAL_LAG_LIMIT           how long a frame may wait for a client, a duration (default 5s)
 //	CARDINAL_QUEUE_BYTES         bytes of frames that may wait for a client (default 4194304)
+//	CARDINAL_HELD_BYTES          bytes of frames that may wait for the journal (default 67108864)
 //	CARDINAL_SHUTDOWN_TIMEOUT    bound on each part of a clean shutdown, a duration (default 15s)
 //	CARDINAL_SIM_VERSION         the simulation version, 64 hexadecimal digits: a last resort to
 //	                             recover history another build logged (see Builds and upgrades)
@@ -177,6 +178,17 @@
 // twice is logged as an error and counted, its inputs are dropped, and the shard goes on from the
 // tick before it.
 //
+// The recovery also brings back what the session service remembers of its clients' commands
+// ([transport.Memory]): for every identity, the sequence space its numbers are counted in and its
+// last numbers with the replies they were given. The memory is stored with every snapshot, in
+// the snapshot's host section, as of the snapshot's tick, and each tick the recovery runs again
+// adds its replies, the log's last record among them, which is run as a live tick when the log
+// has no commit record for it. So a command that ran in a tick the journal kept is known to the
+// process that comes next, whichever process ran it: sent again, it is answered with the reply it
+// had, and does not run. A snapshot from before the memory was stored, or one whose section does
+// not decode, which is logged, starts the memory empty: every client is then told that its
+// sequence space is gone.
+//
 // Beside the journal the host keeps a file, host.json, with what the journal does not record:
 //
 //   - the genesis, the simulated time of tick 0, which is CARDINAL_GENESIS or the time of the
@@ -185,9 +197,15 @@
 //     this journal to the shard's peers ([Link]): a journal wiped and started again is another
 //     history, whose messages must not be taken for repeats of the first one's. A journal that
 //     has a log and has lost its host.json is not started;
-//   - the stream epoch of the newest start. Every start takes a higher one, because what the
-//     session service remembers of its clients' commands is lost with the process: a client that
-//     sees a new stream epoch knows that its unanswered commands are gone.
+//   - the stream epoch of the newest start. Every start takes a higher one: a client that sees
+//     a new stream epoch knows that the shard is another process, drops its state and takes a
+//     baseline, and learns from the reconnect token whether its sequence space came through;
+//   - the lowest sequence space number that is not reserved yet. The session service numbers a
+//     sequence space when a client instance starts, and the host reserves the numbers in blocks
+//     of 4096, writing the end of the block here, durably, before a number of it is handed out.
+//     The number of a space that was lost with its process, which no log mentions, is therefore
+//     never given to another, and the token a client still holds for it never comes to name
+//     someone else's space.
 //
 // # Builds and upgrades
 //
@@ -250,14 +268,32 @@
 //  3. runs the tick through the journal's driver, which logs it first. A tick that aborts is run
 //     again without its commands; one that aborts twice halts the shard, and Serve returns an
 //     error that matches cardinal.ErrShardHalted;
-//  4. builds the tick's frames and queues each session's before the next tick, hands the session
-//     service and each link the replies to their own inputs, and tells the links how far the
-//     journal is synced when that has moved.
+//  4. hands the session service the replies to its own inputs, builds the tick's frames and
+//     gives them to the session service, which holds them, and hands each link its replies;
+//  5. lets go of what the journal has made durable: the session service queues the held frames
+//     of every tick up to the journal's watermark for their sessions, and the links are told the
+//     watermark.
+//
+// The fifth step is not only a tick boundary's. The journal's writer wakes the loop when a batch of
+// the log is written and synced, and the loop runs the step then, between two ticks. A tick is
+// durable once its commit record is, and that record goes to storage with the next tick's record
+// (see package journal, "Durability"): a tick's frames wait up to about a tick interval, which at
+// twenty ticks a second is fifty milliseconds, and the sync of that batch, and not for the boundary
+// after the sync as well, which would be another interval. The step also runs right after a tick,
+// before the tick's own bookkeeping, and first thing at a boundary, before the tick's clock starts.
+//
+// So a session is sent a tick, its state, its events and its replies, only once the journal has
+// it. A process that is killed has told its clients nothing that the next process does not have:
+// it comes back at a tick no lower than any client saw, and a reply a client holds is of a
+// command the journal says ran. With CARDINAL_JOURNAL_SYNC=none the watermark is what is written,
+// not what is synced: enough against a kill of the process, not against a loss of power.
 //
 // Nothing in the loop waits for a client or for the disk: frames are queued for writers of their
-// own, and the journal writes behind the loop's back. A loop that falls behind runs its ticks back
-// to back until it has caught up, up to [Options.MaxCatchUp] ticks; beyond that the schedule
-// slips, and the slip is counted.
+// own, and the journal writes behind the loop's back. A journal that falls behind makes the held
+// frames grow, up to CARDINAL_HELD_BYTES; then the sessions they are for are ended, as stalled,
+// and come back to be answered from memory (see package transport, "Frames wait for the
+// journal"). A loop that falls behind runs its ticks back to back until it has caught up, up to
+// [Options.MaxCatchUp] ticks; beyond that the schedule slips, and the slip is counted.
 //
 // When Serve's context ends, the loop stops between two ticks. Everything that ran is synced, the
 // links are told so and closed, every session is written the frames still queued for it and then
@@ -271,7 +307,7 @@
 //
 // The host records these metrics, through the process's meter provider:
 //
-//	cardinal.tick.duration        s        each tick, from admission to its frames being queued
+//	cardinal.tick.duration        s        each tick, from admission to its frames being held
 //	cardinal.tick.phase.duration  s        its parts, by cardinal.tick.phase (below)
 //	cardinal.system.duration      s        each run of a system, by cardinal.system.name
 //	cardinal.commit.duration      s        each tick's commit
@@ -285,8 +321,10 @@
 //	cardinal.inputs.rejected      {input}  commands not handed to a tick, by cardinal.input.reason
 //	cardinal.sessions             {session} open sessions
 //	cardinal.sessions.dropped     {session} sessions the shard ended, by cardinal.session.reason
-//	cardinal.session.frame.size   By       each frame queued for a session
+//	cardinal.session.frame.size   By       each frame built for a session
 //	cardinal.tick.frame.size      By       all the frames of a tick together
+//	cardinal.frames.held.duration s        each tick's frames, from built to let go: the wait
+//	                                       for the journal
 //	cardinal.journal.lag.ticks    {tick}   ticks that ran and are not durable yet
 //	cardinal.journal.lag.bytes    By       log waiting for the journal's writer
 //	cardinal.snapshot.duration    s        each snapshot's write to storage
@@ -296,9 +334,17 @@
 // duration: admit (taking what the sessions received and asking the links), tick (the shard's
 // systems and commit; both runs of a tick that aborted), journal (the rest of the driver's call:
 // encoding the tick's record and handing it to the writer, and on a snapshot tick encoding the
-// snapshot), build (the frames), and write (copying each session's frame to its queue and handing
-// out the replies). The writes to the sockets and to the disk are not in them: the sessions' and
-// the journal's own goroutines do those.
+// snapshot), build (the frames), and write (copying each session's frame to where it is held and
+// handing out the replies). The writes to the sockets and to the disk are not in them: the
+// sessions' and the journal's own goroutines do those.
+//
+// A sixth value of cardinal.tick.phase is no part of a tick, and not in its duration: release,
+// the loop's work each time the journal's watermark has moved, which is queueing the held frames
+// for their sessions and telling the links. One release can be for several ticks, when one sync
+// covered them, so there are at most as many as ticks.
+//
+// The reasons a session is dropped for are superseded, lagged, flooded and stalled: the last is a
+// session whose frames waited for the journal until CARDINAL_HELD_BYTES was reached.
 //
 // Each tick is a span, cardinal.tick, with a child span per system named after the system, one
 // for the commit, cardinal.commit, and one for the frames, cardinal.events.dispatch.
@@ -348,8 +394,8 @@
 // two ticks, Introspect describes its schema and schedule, and Reset ends the run when the game
 // includes [DebugModule]. A tick's commit record goes to storage with the next tick's record, and
 // a paused shard runs no next tick: Pause, and Step after its last tick, hand that record to the
-// journal's writer, so that the last tick becomes durable and the links are told so at the next
-// boundary, which a paused shard still runs.
+// journal's writer, so that the last tick becomes durable, and its frames go out and the links are
+// told so when the writer wakes the loop.
 //
 // Every debug request runs between two ticks, on the tick loop's goroutine. A GetState renders at
 // most CARDINAL_DEBUG_STATE_LIMIT bytes of values and their JSON; a larger state is refused with

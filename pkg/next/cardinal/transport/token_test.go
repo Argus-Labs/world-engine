@@ -60,29 +60,39 @@ const (
 	codeExpired  = cardinalv2.ReplyCode_REPLY_CODE_EXPIRED
 )
 
+// tokenLen is the length of the reconnect tokens the server makes: eight bytes that name the
+// history of its journal and four that number the sequence space. A client must not rely on it.
+const tokenLen = 12
+
 // TestCommandOlderThanTheWindowIsAnsweredExpired: a command whose number the shard no longer
 // remembers does not run and is not dropped in silence: it is answered REPLY_CODE_EXPIRED, on the
 // session it came in on, every time it is asked.
 func TestCommandOlderThanTheWindowIsAnsweredExpired(t *testing.T) {
 	t.Parallel()
 
-	const window = 8
+	// The narrowest window a server takes, and twelve numbers more than it. A command sent again
+	// carries a value no first command has, so that the test sees whether it ran.
+	const (
+		window = transport.MinDedupeWindow
+		sent   = window + 12
+		again  = 1000
+	)
 
 	h := newHarness(t, func(o *transport.Options) { o.DedupeWindow, o.CommandRate = window, -1 })
 	first := h.open("alice", h.fresh()).join()
 	late := h.srv.ReaderOf(cardinal.PlayerIdentity("alice"))
 
-	for seq := uint64(1); seq <= 20; seq++ {
+	for seq := uint64(1); seq <= sent; seq++ {
 		first.put(seq, int64(seq))
 	}
 
-	awaitStats(t, h, func(s transport.Stats) bool { return s.Admitted == 20 })
+	awaitStats(t, h, func(s transport.Stats) bool { return s.Admitted == sent })
 	first.awaitTick(h.tick())
 
-	// Number 13 is the oldest of the eight the shard remembers: a repeat, which this session has
+	// Number 13 is the oldest of the 128 the shard remembers: a repeat, which this session has
 	// had its answer to. Number 12 is one older: the shard cannot say whether it ran.
-	first.put(13, 99)
-	first.put(12, 99)
+	first.put(13, again)
+	first.put(12, again)
 	awaitStats(t, h, func(s transport.Stats) bool { return s.Duplicate == 1 && s.Stale == 1 })
 	first.awaitTick(h.tick())
 
@@ -90,7 +100,7 @@ func TestCommandOlderThanTheWindowIsAnsweredExpired(t *testing.T) {
 	requireReply(t, first, 12, codeOK, codeExpired)
 
 	// Asked again, it is told again: nothing is remembered of a number that old.
-	first.put(12, 99)
+	first.put(12, again)
 	awaitStats(t, h, func(s transport.Stats) bool { return s.Stale == 2 })
 	first.awaitTick(h.tick())
 	requireReply(t, first, 12, codeOK, codeExpired, codeExpired)
@@ -101,18 +111,18 @@ func TestCommandOlderThanTheWindowIsAnsweredExpired(t *testing.T) {
 	requireCode(t, connect.CodeAborted, first.ended())
 	second.join()
 
-	late(5, h.putID, h.putPayload(99))
+	late(5, h.putID, h.putPayload(again))
 	awaitStats(t, h, func(s transport.Stats) bool { return s.Stale == 3 })
 	second.awaitTick(h.tick())
 	requireReply(t, second, 5)
 
-	second.put(5, 99)
+	second.put(5, again)
 	awaitStats(t, h, func(s transport.Stats) bool { return s.Stale == 4 })
 	second.awaitTick(h.tick())
 	requireReply(t, second, 5, codeExpired)
 
-	assert.Equal(t, []uint32{1, 1, 1, 0}, h.runs(5, 12, 13, 99))
-	assert.Equal(t, uint64(20), h.srv.Stats().Admitted)
+	assert.Equal(t, []uint32{1, 1, 1, 0}, h.runs(5, 12, 13, again))
+	assert.Equal(t, uint64(sent), h.srv.Stats().Admitted)
 }
 
 // TestClientThatStartsOverIsServed: a client instance that has just started, an application that
@@ -137,8 +147,8 @@ func TestClientThatStartsOverIsServed(t *testing.T) {
 
 	second := h.open("alice", h.fresh()).join()
 
-	require.Len(t, first.token(), 8)
-	require.Len(t, second.token(), 8)
+	require.Len(t, first.token(), tokenLen)
+	require.Len(t, second.token(), tokenLen)
 	assert.NotEqual(t, first.token(), second.token(), "a new instance is told a new token")
 
 	second.put(1, 30)
@@ -377,9 +387,10 @@ func TestSweepKeepsAnIdentityWhoseSessionIsOnItsWay(t *testing.T) {
 	assert.Zero(t, senders, "a command makes no sender: only an opening does")
 }
 
-// TestTokenIsOfOneStreamEpoch: a token names a sequence space of one history of the shard. A
-// client that names another stream epoch holds nothing of this one, whatever its token says.
-func TestTokenIsOfOneStreamEpoch(t *testing.T) {
+// TestTokenNamesItsSpaceWhateverTheStreamEpoch: a token names a sequence space of one history of
+// the shard, and the stream epoch a client names beside it has no say: a client that names the
+// space its identity has goes on in it, and its numbers are the ones the shard remembers.
+func TestTokenNamesItsSpaceWhateverTheStreamEpoch(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t, nil)
@@ -396,7 +407,14 @@ func TestTokenIsOfOneStreamEpoch(t *testing.T) {
 
 	requireCode(t, connect.CodeAborted, first.ended())
 	second.join()
-	assert.NotEqual(t, first.token(), second.token())
+	assert.Equal(t, first.token(), second.token())
+
+	second.put(1, 5)
+	awaitStats(t, h, func(s transport.Stats) bool { return s.Duplicate == 1 })
+	second.awaitTick(h.tick())
+
+	requireReply(t, second, 1, codeOK)
+	assert.Equal(t, []uint32{1}, h.runs(5))
 }
 
 // TestShardRestartStartsEverySequenceSpaceOver: a shard that starts again has another stream
@@ -434,7 +452,7 @@ func TestShardRestartStartsEverySequenceSpaceOver(t *testing.T) {
 // TestSendNamesItsSequenceSpace: the unary Send finds the caller's session by its identity alone.
 // A client that says which sequence space its commands are counted in is refused once another
 // instance of its identity has the session, so that its numbers never land in that instance's
-// space; a client from before the token, which says nothing, is served as before.
+// space; a request that names no space is taken for the session there is.
 func TestSendNamesItsSequenceSpace(t *testing.T) {
 	t.Parallel()
 
@@ -464,7 +482,7 @@ func TestSendNamesItsSequenceSpace(t *testing.T) {
 	}()
 
 	mine := nextMessage(t, messages).GetHello().GetReconnectToken()
-	require.Len(t, mine, 8)
+	require.Len(t, mine, tokenLen)
 
 	send := func(token []byte, seq uint64, value int64) error {
 		req := connect.NewRequest(&cardinalv2.SendRequest{

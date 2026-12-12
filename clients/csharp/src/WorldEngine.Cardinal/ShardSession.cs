@@ -95,9 +95,16 @@ namespace WorldEngine.Cardinal
     /// the session's sequence numbers: the session sends every waiting command again, oldest
     /// first, under the number it had, and the shard runs the ones it never took and answers the
     /// others from memory. So a command runs at most once and gets exactly one outcome, however
-    /// often the stream breaks. Another token fails the waiting commands
-    /// (<see cref="ResultCode.SequenceLost"/>) and another stream epoch does too
-    /// (<see cref="ResultCode.StreamEpochChanged"/>): the shard cannot say whether they ran.
+    /// often the stream breaks. Another token in the same stream epoch fails the waiting commands
+    /// (<see cref="ResultCode.SequenceLost"/>): the shard cannot say whether they ran.
+    /// </para>
+    /// <para>
+    /// A new stream epoch is a shard that started again. The session drops its state, whatever the
+    /// token, and the baseline that follows is the state the shard's journal kept. When the
+    /// shard's hello shows the token the session held, the journal kept the session's numbers too:
+    /// the waiting commands go again as above, and the numbers go on. With any other token, or
+    /// none, the waiting commands fail (<see cref="ResultCode.StreamEpochChanged"/>) and the
+    /// numbers start at 1 again.
     /// </para>
     /// <para>
     /// A handler that throws while a message is applied leaves the session
@@ -196,8 +203,10 @@ namespace WorldEngine.Cardinal
         public string FaultReason { get; private set; } = "";
 
         /// <summary>
-        /// The stream epoch of the last accepted handshake: one unbroken history of the shard. Ticks,
-        /// entity IDs and command sequence numbers mean something only inside it.
+        /// The stream epoch of the last accepted handshake: one process of the shard, from its start
+        /// to its stop. The state the session holds is of one stream epoch. Command sequence
+        /// numbers go on into the next one only when the shard kept the session's sequence space
+        /// across its restart: see <see cref="StreamEpochChanged"/>.
         /// </summary>
         public ulong StreamEpoch { get; private set; }
 
@@ -309,8 +318,10 @@ namespace WorldEngine.Cardinal
         public event Action? RunReset;
 
         /// <summary>
-        /// Raised when the shard came back with a new stream epoch, after the state is dropped and the
-        /// waiting commands have failed.
+        /// Raised when the shard came back with a new stream epoch: it started again. The state is
+        /// dropped by then. The waiting commands have failed, unless the shard kept the session's
+        /// sequence space: then they still wait, and go again right after the handlers return
+        /// (<see cref="CommandResent"/>).
         /// </summary>
         public event Action? StreamEpochChanged;
 
@@ -389,8 +400,7 @@ namespace WorldEngine.Cardinal
                 writer.AppendBytes(2, Schema.SchemaHash);
                 writer.AppendUInt64(3, _haveStreamEpoch ? StreamEpoch : 0);
 
-                // The token field is always there, empty or not: a hello without it is one of a
-                // client from before the token, which the shard serves another way.
+                // The token the session holds, or the field with no bytes in it.
                 writer.PutBytes(4, _token);
                 writer.EndMessage(hello);
                 transport.Send(writer.Written);
@@ -1049,8 +1059,16 @@ namespace WorldEngine.Cardinal
                     "the shard accepted the session at protocol epoch " + protocolEpoch + ", and this client is at " + Schema.ProtocolEpoch);
             }
 
-            bool epochChanged = _haveStreamEpoch && streamEpoch != StreamEpoch;
-            bool spaceChanged = _haveStreamEpoch && !epochChanged && !token.SequenceEqual(_token);
+            // The rows of the table under "Reconnecting" in FRAME.md. A session that held nothing
+            // is in none of them: it has no state to drop and no command that waits.
+            bool held = _haveStreamEpoch;
+            bool sameEpoch = held && streamEpoch == StreamEpoch;
+            bool sameToken = held && token.SequenceEqual(_token);
+
+            // The shard goes on in the sequence space the session was in: under the stream epoch
+            // the session held, or under another one when the token has bytes in it. A token with
+            // no bytes names no space that outlives a process.
+            bool spaceKept = sameToken && (sameEpoch || _token.Length != 0);
             StreamEpoch = streamEpoch;
             _haveStreamEpoch = true;
             TickRate = tickRate;
@@ -1060,17 +1078,28 @@ namespace WorldEngine.Cardinal
                 _token = token.ToArray();
             }
 
-            if (epochChanged)
+            if (held && !sameEpoch)
             {
-                // Another history of the shard: nothing the client holds belongs to it. All of it
-                // goes whatever a handler does on the way, so that nothing of the old epoch is left.
+                // Another process of the shard: it stopped or was killed, and started from its
+                // journal. The state goes whatever the token, and the baseline that follows is what
+                // the journal kept. Without the session's sequence space the waiting commands go
+                // too. All of it goes whatever a handler does on the way, so that nothing of the
+                // old epoch is left.
                 State.Ready = false;
                 State.Tick = 0;
-                _nextSeq = 1;
-                _oldest = 1;
+                if (!spaceKept)
+                {
+                    _nextSeq = 1;
+                    _oldest = 1;
+                }
+
                 State.Clear();
                 State.ForgetWatches();
-                FailPending(ResultCode.StreamEpochChanged, "the shard came back with a new stream epoch", ref _deferred);
+                if (!spaceKept)
+                {
+                    FailPending(ResultCode.StreamEpochChanged, "the shard started again and no longer remembers the command's sequence number", ref _deferred);
+                }
+
                 if (Interrupted)
                 {
                     return;
@@ -1082,10 +1111,11 @@ namespace WorldEngine.Cardinal
                     return;
                 }
             }
-            else if (spaceChanged)
+            else if (held && !spaceKept)
             {
                 // Another sequence space: the shard does not remember this session's numbers. The
-                // state is still of this history, and the baseline that follows replaces it as ever.
+                // state is still of this stream epoch, and the baseline that follows replaces it as
+                // ever.
                 _nextSeq = 1;
                 _oldest = 1;
                 FailPending(ResultCode.SequenceLost, "the shard no longer remembers the command's sequence number", ref _deferred);

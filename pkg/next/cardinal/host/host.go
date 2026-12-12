@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -42,6 +43,14 @@ type Host struct {
 	recovery journal.Recovery
 	// simVersion is the simulation version the journal records for this binary.
 	simVersion [32]byte
+
+	// memory is what the session service remembers of its clients' commands. The journal's
+	// recovery rebuilds it, and from then on it is the session service's: only the tick loop's
+	// goroutine touches it.
+	memory *transport.Memory
+	// nextSpace is the lowest sequence space number not reserved yet: host.json's next_space.
+	spaceMu   sync.Mutex
+	nextSpace uint64 // Guarded by spaceMu.
 
 	sessions *transport.Server
 	auth     *transport.ArgusAuthenticator
@@ -135,6 +144,7 @@ func New(opts Options, mods ...cardinal.ModuleDef) (*Host, error) {
 	h := &Host{opts: opts, log: opts.Log}
 	h.loop.requests = make(chan func())
 	h.loop.stopped = make(chan struct{})
+	h.loop.wake = make(chan struct{}, 1)
 
 	if err := h.boot(mods); err != nil {
 		return nil, errors.Join(err, h.release())
@@ -186,7 +196,7 @@ func (h *Host) boot(mods []cardinal.ModuleDef) error {
 		return err
 	}
 
-	h.meta = next
+	h.meta, h.nextSpace = next, next.NextSpace
 
 	if err := h.recover(shardOpts); err != nil {
 		return err
@@ -247,8 +257,9 @@ func (h *Host) nextMeta(empty bool) (meta, error) {
 		return meta{}, err
 	}
 
-	// The stream epoch only ever grows, across wipes too: a client that kept one compares it.
-	next := meta{StreamEpoch: nextStreamEpoch(saved.StreamEpoch, time.Now())}
+	// The stream epoch only ever grows, across wipes too: a client that kept one compares it. So
+	// do the sequence space numbers, which cost nothing to keep.
+	next := meta{StreamEpoch: nextStreamEpoch(saved.StreamEpoch, time.Now()), NextSpace: saved.NextSpace}
 	configured := h.opts.Genesis
 
 	switch {
@@ -290,6 +301,11 @@ func (h *Host) recover(shardOpts cardinal.ShardOptions) error {
 
 	storage := h.storage
 
+	// What the session service remembered when the process before this one died is in the
+	// journal: with the snapshot the recovery starts from, and in the replies of the ticks it runs
+	// again. The recovery rebuilds it here, before there is a session service to give it to.
+	h.memory = transport.NewMemory(h.opts.Sessions.DedupeWindow)
+
 	h.journal, err = journal.Open(storage, journal.Options{
 		Catalog:       h.catalog,
 		Lock:          h.opts.Lock,
@@ -299,6 +315,17 @@ func (h *Host) recover(shardOpts cardinal.ShardOptions) error {
 		SnapshotEvery: h.opts.SnapshotEvery,
 		KeepSnapshots: h.opts.KeepSnapshots,
 		Sync:          h.opts.Sync,
+		SnapshotExtra: h.memory.AppendSnapshot,
+		OnRecoveredSnapshot: func(tick cardinal.TickNum, section []byte) {
+			if err := h.memory.Restore(section); err != nil {
+				// The memory is empty then, and Replay leaves it so, which is safe: every client is
+				// told that its sequence space is gone.
+				h.log.Error().Err(err).Uint64("tick", uint64(tick)).
+					Msg("the snapshot's memory of the sessions' commands could not be read: it starts empty")
+			}
+		},
+		OnRecoveredTick: h.memory.Replay,
+		OnDurable:       h.wakeDurable,
 		OnAbort: func(tick cardinal.TickNum, err error) {
 			h.metrics.tickAborts.Add(context.Background(), 1)
 			h.log.Error().Err(err).Uint64("tick", uint64(tick)).Msg("a tick aborted: a system panicked")
@@ -378,6 +405,7 @@ func (h *Host) logRecovery() {
 		Hex("sim_version", h.simVersion[:]).
 		Hex("snapshot_sim_version", rec.SnapshotVersion[:]).
 		Int("skipped_snapshots", len(rec.SkippedSnapshots)).
+		Int("remembered_identities", h.memory.Identities()).
 		Uint64("history", h.meta.History).
 		Uint64("stream_epoch", h.meta.StreamEpoch).
 		Time("genesis", time.Unix(0, h.meta.Genesis).UTC()).
@@ -433,6 +461,9 @@ func (h *Host) openSessions() error {
 	sessions.Builder = h.builder
 	sessions.Authenticator = authenticator
 	sessions.StreamEpoch = h.meta.StreamEpoch
+	sessions.History = h.meta.History
+	sessions.Memory = h.memory
+	sessions.ReserveSpaces = h.reserveSpaces
 	sessions.TickRate = h.opts.TickRate
 	sessions.Notices = transport.HasModule(h.shard.Schema())
 	sessions.Interest = h.opts.Interest
@@ -454,6 +485,36 @@ func (h *Host) openSessions() error {
 	h.openManagement(interceptor)
 
 	return nil
+}
+
+// reserveSpaces reserves the next block of sequence space numbers for the session service: it
+// records in host.json that they are taken, durably, and only then returns them. A number a
+// client was told is therefore never handed out again, whenever the process dies. The session
+// service calls it from a handler's goroutine, never from the tick loop.
+//
+// The block starts at from when the file's record is below it: from is above every number the
+// recovered memory holds, and a file that an older build rewrote, or that was put back from a
+// copy, may say less than the journal does.
+func (h *Host) reserveSpaces(from uint32) (uint32, uint32, error) {
+	h.spaceMu.Lock()
+	defer h.spaceMu.Unlock()
+
+	first := max(h.nextSpace, uint64(from), 1)
+	if first+spaceBlock > transport.MaxSpace+1 {
+		return 0, 0, errors.New("host: the journal has handed out every sequence space number there is")
+	}
+
+	// Everything else in the file is what this start wrote, and never changes while it runs.
+	next := h.meta
+	next.NextSpace = first + spaceBlock
+
+	if err := writeMeta(h.opts.JournalDir, next); err != nil {
+		return 0, 0, err
+	}
+
+	h.nextSpace = next.NextSpace
+
+	return uint32(first), spaceBlock, nil
 }
 
 // rpcTelemetry returns the interceptor that records the RPCs' spans and metrics, with the host's

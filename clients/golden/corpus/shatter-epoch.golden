@@ -26,9 +26,10 @@ want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending"
 command 120f080210021a09090100000002000000
 want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1","2"],"trace":[],"state":{"ready":true,"tick":"9","tables":{"combat.Health":{"8589934593":{"Current":40,"Max":50}}},"singletons":{}}}
 
-# A third stream, and the shard has a new stream epoch: it lost ticks. The client drops its
-# state and fails every command still waiting, and sequence numbers start again at 1. Its next
-# hello carries the new epoch and the new token.
+# A third stream, and the shard has a new stream epoch and another token: it started again,
+# and it does not hold the client's sequence space. The client drops its state and fails every
+# command still waiting, and sequence numbers start again at 1. Its next hello carries the new
+# epoch and the new token.
 connect 0a2f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d31
 want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1","2"],"trace":["status connecting"],"state":{"ready":true,"tick":"9","tables":{"combat.Health":{"8589934593":{"Current":40,"Max":50}}},"singletons":{}}}
 recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182a2001301e420773706163652d32

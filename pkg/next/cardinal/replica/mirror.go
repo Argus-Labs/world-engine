@@ -1,6 +1,7 @@
 package replica
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"iter"
@@ -128,6 +129,8 @@ type Mirror struct {
 	hasEpoch bool
 	tickRate uint32
 	token    []byte
+	// kept says whether the last hello applied left the client in the space it was in.
+	kept bool
 
 	events  []Event
 	replies []Reply
@@ -237,6 +240,20 @@ func (m *Mirror) ReconnectToken() []byte {
 	return m.token
 }
 
+// SequenceSpaceKept reports whether the last ServerHello applied left the client in the sequence
+// space it was in. When it did, the client sends its unanswered commands again, oldest first and
+// each under the number it had, and goes on counting. When it did not, their outcome cannot be
+// learnt: the client fails them and counts from 1 again. It is false after the first hello a
+// mirror applies, which has no space before it.
+//
+// The space is kept when the hello names the token the mirror held, under the stream epoch the
+// mirror held, or under another one when the token has bytes in it: the shard started again and
+// its journal brought the space back. A shard from before the token sends none, and remembers
+// nothing across a restart.
+func (m *Mirror) SequenceSpaceKept() bool {
+	return m.kept
+}
+
 // Hello returns the ClientHello a client that holds this mirror opens its next session with: the
 // catalog's protocol epoch and schema hash, and the stream epoch and reconnect token of the last
 // ServerHello applied. A mirror that has applied none says so with a zero epoch and a token with
@@ -293,11 +310,15 @@ func (m *Mirror) applyHello(hello *cardinalv2.ServerHello) error {
 		return fmt.Errorf("%w: %s: %s", ErrRefused, status, hello.GetMessage())
 	}
 
-	if m.hasEpoch && m.epoch != hello.GetStreamEpoch() {
+	sameEpoch := m.hasEpoch && m.epoch == hello.GetStreamEpoch()
+	sameToken := m.hasEpoch && bytes.Equal(m.token, hello.GetReconnectToken())
+
+	if m.hasEpoch && !sameEpoch {
 		m.clear()
 		m.tick, m.ready, m.partial = 0, false, false
 	}
 
+	m.kept = sameToken && (sameEpoch || len(m.token) != 0)
 	m.epoch, m.hasEpoch, m.tickRate = hello.GetStreamEpoch(), true, hello.GetTickRate()
 	m.token = append(m.token[:0], hello.GetReconnectToken()...)
 

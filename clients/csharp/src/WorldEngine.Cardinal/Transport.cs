@@ -30,7 +30,8 @@ namespace WorldEngine.Cardinal
 
         /// <summary>
         /// The shard refused the stream, or ended it, for a reason a new stream will not cure by
-        /// itself: the caller is not who it says it is, or sent more than the shard takes.
+        /// itself: it cannot name the caller, the request is not a valid one, or the client sent
+        /// more than the shard takes. The table under "How a stream ends" in FRAME.md lists them.
         /// </summary>
         Failed,
     }

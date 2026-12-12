@@ -180,36 +180,46 @@ func (c collected) histogram(t testing.TB, name, key string) map[string]series {
 	return out
 }
 
+// between is what collectBetween found between two ticks.
+type between struct {
+	// ticks is the number of ticks the shard has run, and released the tick up to which the loop
+	// has handed their held frames to the sessions.
+	ticks, released uint64
+	got             collected
+	// elapsed is the time since the test began.
+	elapsed time.Duration
+}
+
 // collectBetween collects the metrics of the host r serves between two of its ticks, with the
-// number of ticks the shard has run, which link counts, and the time since began.
+// number of ticks the shard has run, which link counts, the watermark the loop has let go of, and
+// the time since began.
 func collectBetween(
 	t *testing.T, r *running, reader *sdkmetric.ManualReader, link *recordingLink, began time.Time,
-) (uint64, collected, time.Duration) {
+) between {
 	t.Helper()
 
 	var (
-		ticks   uint64
-		data    metricdata.ResourceMetrics
-		err     error
-		elapsed time.Duration
+		out  between
+		data metricdata.ResourceMetrics
+		err  error
 	)
 
 	require.NoError(t, r.host.Between(context.Background(), func() {
-		ticks = uint64(link.committed())
+		out.ticks, out.released = uint64(link.committed()), uint64(r.host.Released())
 		err = reader.Collect(context.Background(), &data)
-		elapsed = time.Since(began)
+		out.elapsed = time.Since(began)
 	}))
 	require.NoError(t, err)
 
-	out := collected{}
+	out.got = collected{}
 
 	for _, scope := range data.ScopeMetrics {
 		for _, m := range scope.Metrics {
-			out[m.Name] = m
+			out.got[m.Name] = m
 		}
 	}
 
-	return ticks, out, elapsed
+	return out
 }
 
 // snapshotsWritten returns how many snapshot writes the host has measured so far.
@@ -325,7 +335,8 @@ func TestMetrics(t *testing.T) {
 	// The metrics are collected between two ticks, with the count of ticks: every tick is in all
 	// of them, or in none. Collected while the shard ticks, a tick could be in some and not yet in
 	// others, and one slow tick would put the sums below out by more than any tolerance.
-	ticks, got, elapsed := collectBetween(t, r, reader, link, began)
+	at := collectBetween(t, r, reader, link, began)
+	ticks, got, elapsed := at.ticks, at.got, at.elapsed
 
 	// Durations: one value per tick, in seconds. The ticks ran one after another since began, and
 	// each commit within its tick.
@@ -341,7 +352,7 @@ func TestMetrics(t *testing.T) {
 	assert.Less(t, commits.sum, tickDurations.sum, "the commits are part of their ticks")
 
 	phases := got.histogram(t, host.MetricTickPhase, "cardinal.tick.phase")
-	require.Len(t, phases, 5)
+	require.Len(t, phases, 6)
 
 	inPhases := 0.0
 
@@ -354,6 +365,27 @@ func TestMetrics(t *testing.T) {
 
 	// The phases are the tick: they add up to its duration, but for the rounding of the sums.
 	assert.InEpsilon(t, tickDurations.sum, inPhases, 1e-9, "the phases of a tick add up to the tick")
+
+	// The sixth is no part of a tick: handing the frames of ticks the journal has made durable to
+	// the sessions, which happens whenever it has. Each tick's frames are let go once, when the
+	// loop finds the watermark at or past the tick, and counted then: as many as the ticks up to
+	// the watermark the loop let go of, which a tick of its own got to, exactly. One release can
+	// cover several ticks, so there are at most as many releases as ticks let go of.
+	require.Positive(t, at.released, "no tick's frames were let go")
+	require.LessOrEqual(t, at.released, ticks)
+
+	held := got.histogram(t, host.MetricFramesHeld, "")[""]
+	assert.Equal(t, at.released, held.count, host.MetricFramesHeld)
+
+	release := phases["release"]
+	assert.Positive(t, release.count)
+	assert.LessOrEqual(t, release.count, held.count)
+	assert.Positive(t, release.sum)
+
+	// Every hold began after the test did and ended before the collection: whatever the machine's
+	// load, no tick's frames were held longer than the run.
+	assert.Positive(t, held.sum)
+	assert.LessOrEqual(t, held.sum, float64(held.count)*elapsed.Seconds(), "%s: the sum", host.MetricFramesHeld)
 
 	// One series per system of the schedule, one value per tick. The tick that aborted ran its
 	// systems up to the one that panicked, and then all of them again.
@@ -389,7 +421,7 @@ func TestMetrics(t *testing.T) {
 	assert.Equal(t, map[string]int64{"": players}, got.counts(t, host.MetricSessions, ""))
 
 	dropped := got.counts(t, host.MetricSessionsDropped, "cardinal.session.reason")
-	assert.Equal(t, map[string]int64{"superseded": 1, "lagged": 0, "flooded": 0}, dropped)
+	assert.Equal(t, map[string]int64{"superseded": 1, "lagged": 0, "flooded": 0, "stalled": 0}, dropped)
 
 	// Inputs: what ran, by where it came from, and what did not, by why.
 	assert.Equal(t, map[string]int64{"": players*hits + 1}, got.counts(t, host.MetricTickCommands, ""))
@@ -440,7 +472,7 @@ func TestMetrics(t *testing.T) {
 		host.MetricCommitDuration, host.MetricSessionFrameSize, host.MetricTickFrameSize, host.MetricSessions,
 		host.MetricSessionsDropped, host.MetricInputsAdmitted, host.MetricInputsRejected,
 		host.MetricJournalLagTicks, host.MetricJournalLagBytes, host.MetricSnapshotDuration,
-		host.MetricSnapshotSize, host.MetricShardHalts,
+		host.MetricSnapshotSize, host.MetricShardHalts, host.MetricFramesHeld,
 	}
 
 	for _, name := range named {
