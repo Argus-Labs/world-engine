@@ -13,6 +13,14 @@ import (
 // component holds: whether the game is paused, in tower mode, and the process's debug flags.
 const derivedComponent = "~derived"
 
+// bossComponent is the component the recorder writes on a boss for what Rampage's swarm director
+// says of it: whether its death would be the round's featured encounter.
+const bossComponent = "~boss"
+
+// bodyComponent is the component the recorder writes on an enemy for the one fact combat reads
+// from its physics body: the radius of its first shape.
+const bodyComponent = "~body"
+
 // portTable is one of the port's component tables with everything the oracle does to it: make the
 // row Rampage's components stand for, and read, write and delete rows inside a tick (through a
 // feeder's handles) and between ticks (through the test world).
@@ -120,9 +128,9 @@ var portTables = []portTable{
 	tableOf(func(h *handles) cardinal.Write[combat.EnemyTag] { return h.EnemyTag },
 		rowEnemyTag, nil, "enemytag"),
 	tableOf(func(h *handles) cardinal.Write[combat.EnemyStats] { return h.EnemyStats },
-		rowEnemyStats, nil, "enemy_stats"),
+		rowEnemyStats, nil, "enemy_stats", bodyComponent),
 	tableOf(func(h *handles) cardinal.Write[combat.BossMetadata] { return h.BossMetadata },
-		rowBossMetadata, nil, "boss_metadata"),
+		rowBossMetadata, nil, "boss_metadata", bossComponent),
 	tableOf(func(h *handles) cardinal.Write[combat.ConstructTag] { return h.ConstructTag },
 		rowConstructTag, nil, "construct"),
 	tableOf(func(h *handles) cardinal.Write[combat.RoomBound] { return h.RoomBound },
@@ -153,10 +161,10 @@ var portTables = []portTable{
 		rowAbilityInstance, nil, "ability_instance"),
 	tableOf(func(h *handles) cardinal.Write[combat.AbilityRuntime] { return h.AbilityRuntime },
 		rowAbilityRuntime, nil, "ability_runtime"),
-	// Rampage's melee strike history is keyed by spawn serial, which the port does not have; no
-	// recorded run swings a melee weapon, and the row is never made from a trace.
+	// The row is made from a component of another entity, the history that names the player as its
+	// owner, so it lists no component of its own: (*oracle).feedHistories feeds it.
 	tableOf(func(h *handles) cardinal.Write[combat.MeleeHistory] { return h.MeleeHistory },
-		func(*oracle, *modelEnt) (combat.MeleeHistory, bool) { return combat.MeleeHistory{}, false }, nil),
+		rowMeleeHistory, nil),
 }
 
 // portSingle is one of the port's singletons, as portTable is a table.
@@ -262,9 +270,11 @@ var portSignals = []portSignal{
 	signalOf("health_update_request_system_event",
 		func(s *sends) cardinal.Send[combat.HealthUpdateRequestSignal] { return s.HealthUpdate },
 		(*oracle).sigHealthUpdate),
-	// Rampage reports a melee swing through a queue and a physics query; no recorded run has one.
-	signalOf[combat.MeleeContactSignal]("",
-		func(s *sends) cardinal.Send[combat.MeleeContactSignal] { return s.MeleeContact }, nil),
+	// Rampage hands its melee system a swing through a queue, not a system event: the signal is
+	// made from the queue's items ((*oracle).feedContacts), and is an input only.
+	signalOf(contactQueue,
+		func(s *sends) cardinal.Send[combat.MeleeContactSignal] { return s.MeleeContact },
+		(*oracle).sigMeleeContact),
 }
 
 // unbridgedSystemEvents are the system events Rampage's combat systems send that the port has no
@@ -273,6 +283,7 @@ var unbridgedSystemEvents = map[string]bool{
 	"add_dot_system_event":                     true,
 	"player_downed_system":                     true,
 	"apply_status_effect_request_system_event": true,
+	"melee_contact_resolved":                   true,
 }
 
 // portEvent is one of the port's client events and the Rampage event it stands for.
@@ -314,15 +325,15 @@ var portEvents = []portEvent{
 	eventOf("enemy_health_update", (*oracle).evEnemyHealthUpdate),
 	eventOf("enemy_death", (*oracle).evEnemyDeath),
 	eventOf("boss_health_update", (*oracle).evBossHealthUpdate),
-	eventOf[combat.BossDeath]("", nil),
-	eventOf[combat.ConstructHealthUpdate]("", nil),
+	eventOf("boss_death", (*oracle).evBossDeath),
+	eventOf("construct_health_update", (*oracle).evConstructHealthUpdate),
 	eventOf("health_update", (*oracle).evHealthUpdate),
 	eventOf("player_downed", (*oracle).evPlayerDowned),
 	eventOf("status_effect_applied", (*oracle).evStatusApplied),
 	eventOf("status_effect_removed", (*oracle).evStatusRemoved),
 	eventOf("speed_boost_applied", (*oracle).evSpeedBoost),
-	eventOf[combat.StacksChanged]("", nil),
-	eventOf[combat.ShieldStateChanged]("", nil),
+	eventOf("stacks_changed", (*oracle).evStacksChanged),
+	eventOf("visual_pet_shield_state", (*oracle).evShieldState),
 	eventOf("active_ability_cooldown_finished", (*oracle).evCooldownFinished),
 	eventOf[combat.AbilityCooldownReduced]("", nil),
 	eventOf("vfx_spawned", (*oracle).evVFXSpawned),

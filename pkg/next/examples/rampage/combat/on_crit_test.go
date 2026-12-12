@@ -91,7 +91,7 @@ func TestOnCritBuildsAuthoredHookContexts(t *testing.T) {
 
 	for i, ctx := range contexts {
 		if ctx.Trigger != combat.TriggerOnCrit ||
-			ctx.Target != target || ctx.TargetPos != onCritTargetPos() ||
+			ctx.Target != target || ctx.TargetPos != combat.TargetPointOf(onCritTargetPos()) ||
 			ctx.ContextDamage != 23 || ctx.Projectile != onCritProjectile ||
 			ctx.SourceKind != combat.SourceKindProjectile || !sameSpec(ctx.Spec, kit.OnCrit.At(i)) {
 			t.Fatalf("incorrect context for hook %d: %+v", i, ctx)

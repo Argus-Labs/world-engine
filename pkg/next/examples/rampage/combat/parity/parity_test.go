@@ -15,21 +15,32 @@ import (
 // runs are the recorded Rampage runs under testdata: <run>.jsonl.gz is the trace and <run>.gate the
 // divergences known when the gate was last written. testdata/recorder/README.md has the commands
 // that record them.
-var runs = []string{"coop", "combat-commands"}
+var runs = []string{"coop", "combat-commands", "dungeon", "arsenal"}
 
 // gateEnv, set to "write", makes TestParity write each run's gate file from what it finds instead
 // of checking it. It is for the lane that changes the port: rerun, read the diff of the gate.
 const gateEnv = "PARITY_GATE"
 
+// runEnv, set to the name of a run, makes TestParity replay that run alone.
+const runEnv = "PARITY_RUN"
+
 // logEnv, set to anything, makes TestParity log every divergence of the resynced replay, decoded.
 const logEnv = "PARITY_LOG"
+
+// judgedInPart is what a gate's summary calls the ticks in which a critical strike rolled
+// differently, and unjudged what it called them when such a tick was not judged at all.
+const (
+	judgedInPart = "judged in part"
+	unjudged     = "unjudged"
+)
 
 // outcome is one replay of a trace.
 type outcome struct {
 	ticks int
 	// clean counts the ticks after which the port matched Rampage exactly.
 	clean int
-	// rolled counts the ticks left unjudged for a critical strike that rolled differently.
+	// rolled counts the ticks judged in part, for a critical strike that rolled differently: what the
+	// roll reaches is left out of the comparison (roll_test.go).
 	rolled int
 	found  []finding
 }
@@ -68,6 +79,10 @@ func (r outcome) summary() string {
 // listed one that no longer diverges.
 func TestParity(t *testing.T) {
 	for _, run := range runs {
+		if only := os.Getenv(runEnv); only != "" && only != run {
+			continue
+		}
+
 		t.Run(run, func(t *testing.T) {
 			tr, err := loadTrace(filepath.Join("testdata", run+".jsonl.gz"))
 			require.NoError(t, err)
@@ -76,8 +91,8 @@ func TestParity(t *testing.T) {
 			sync := play(t, tr, true)
 
 			t.Logf("%s, the port left to itself: %s", run, free.summary())
-			t.Logf("%s, the port resynced after every tick: %s (%d more ticks unjudged for a critical "+
-				"strike roll)", run, sync.summary(), sync.rolled)
+			t.Logf("%s, the port resynced after every tick: %s (%d of the other ticks judged in part, for "+
+				"a critical strike roll)", run, sync.summary(), sync.rolled)
 
 			for name, r := range map[string]outcome{"left to itself": free, "resynced": sync} {
 				if len(r.found) > 0 {
@@ -115,7 +130,9 @@ const gateHeader = `# Known divergences of the combat port from Rampage in the r
 # TestParity reads this file. The two lines below say how the replays went. Every line after them is
 # one field and the ticks at which the port, resynced to Rampage after every tick, differed from
 # Rampage on it. A divergence not listed here fails the test; so does a listed one that is gone.
-# DIVERGENCES.md explains each field. To rewrite the file after a change to the port:
+# The ticks judged in part are those of the line "forced: critical strike roll": the roll is seeded
+# with entity IDs, so its outcome and what the outcome reaches are not compared there, and the rest
+# of the tick is. DIVERGENCES.md explains each field. To rewrite the file after a change to the port:
 #
 #   PARITY_GATE=write go test ./pkg/next/examples/rampage/combat/parity/ -run TestParity
 `
@@ -126,7 +143,7 @@ func gateText(run string, free, sync outcome) string {
 
 	fmt.Fprintf(&b, gateHeader, run)
 	fmt.Fprintf(&b, "\nleft to itself: %s\n", free.summary())
-	fmt.Fprintf(&b, "resynced: %s, %d ticks unjudged\n\n", sync.summary(), sync.rolled)
+	fmt.Fprintf(&b, "resynced: %s, %d ticks %s\n\n", sync.summary(), sync.rolled, judgedInPart)
 
 	ticks := map[string][]uint64{}
 
@@ -189,6 +206,9 @@ func gateLines(t *testing.T, text string) ([]string, map[string]map[uint64]bool)
 		key, rest := line[:at], line[at+2:]
 
 		if key == "left to itself" || key == "resynced" {
+			// A gate written before roll ticks were judged in part calls them unjudged. The count is
+			// of the same ticks, so such a gate still holds and need not be rewritten for the word.
+			line = strings.Replace(line, " ticks "+unjudged, " ticks "+judgedInPart, 1)
 			replays = append(replays, line)
 
 			continue

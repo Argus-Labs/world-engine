@@ -68,12 +68,24 @@ func (p params) value(key string) rv {
 	return p.r.opt(key)
 }
 
+// num reads a number. A number authored as an expression over the hook's context
+// ("$ctx.SourceDamage * 0.3") reads as 0, the value a HookSpec holds for a parameter left out:
+// Rampage's handlers evaluate the expression when they run (hook_utils.go:264), and the port's
+// HookSpec has a float32 and nothing to evaluate. DIVERGENCES.md has what follows from it.
 func (p params) num(key string) float32 {
-	if v := p.value(key); !v.isNil() {
-		return v.f32()
+	v := p.value(key)
+	if v.isNil() || isExpression(v) {
+		return 0
 	}
 
-	return 0
+	return v.f32()
+}
+
+// isExpression reports whether a parameter's value is an expression over the hook's context.
+func isExpression(v rv) bool {
+	s, ok := v.v.(string)
+
+	return ok && strings.HasPrefix(s, "$ctx.")
 }
 
 func (p params) count(key string) int { return int(p.num(key)) }
@@ -120,6 +132,8 @@ func hookSpec(kind combat.HookKind, raw rv) combat.HookSpec {
 		MinUniqueTargets:    p.count("minUniqueTargets"),
 		ExcludeMobPrefix:    p.text("excludeMobTypePrefix"),
 		PreExecuteDelaySec:  p.num("preExecuteDelay"),
+		LaunchVFXID:         p.text("launchVfxId"),
+		SourceAbilityID:     p.text("sourceAbilityId"),
 		TargetSelf:          targetsSelf(p.text("targetId")),
 		Damage:              p.num("damage"),
 		ModifierAmount:      p.num("powerModifier"),
@@ -227,7 +241,7 @@ func kitOf(inst rv) combat.AbilityKit {
 	kit := combat.AbilityKit{
 		AbilityID:        inst.get("AbilityID").str(),
 		OnProjectileHit:  hookList(inst.opt("OnProjectileHit")),
-		OnMeleeHit:       hookList(inst.opt("OnArcHit")),
+		OnMeleeHit:       hookList(inst.opt("OnMeleeHit")),
 		OnKill:           hookList(inst.opt("OnKill")),
 		OnCrit:           hookList(inst.opt("OnCrit")),
 		OnStackThreshold: hookList(inst.opt("OnStackThreshold")),
@@ -247,19 +261,27 @@ func kitOf(inst rv) combat.AbilityKit {
 	return kit
 }
 
-// sourceKind is the port's SourceKind for Rampage's delivery kind. The port has no kind for an arc,
-// an orb, a laser or a direct hit: they read as unknown, as an untagged emitter does.
-func sourceKind(kind string) combat.SourceKind {
-	switch kind {
-	case "projectile":
-		return combat.SourceKindProjectile
-	case "melee":
-		return combat.SourceKindMelee
-	case "aoe":
-		return combat.SourceKindAoE
+// sourceKinds are the port's SourceKind for each of Rampage's delivery kinds
+// (internal/abilities/events/hook_types.go:28). The empty kind is an emitter that set none.
+var sourceKinds = map[string]combat.SourceKind{
+	"":           combat.SourceKindUnknown,
+	"direct":     combat.SourceKindDirect,
+	"projectile": combat.SourceKindProjectile,
+	"aoe":        combat.SourceKindAoE,
+	"arc":        combat.SourceKindArc,
+	"orb":        combat.SourceKindOrb,
+	"laser":      combat.SourceKindLaser,
+}
+
+// sourceKind is the port's SourceKind for Rampage's delivery kind. A kind Rampage does not have
+// stops the replay.
+func sourceKind(r rv) combat.SourceKind {
+	kind, known := sourceKinds[r.str()]
+	if !known {
+		r.fail("one of Rampage's delivery kinds")
 	}
 
-	return combat.SourceKindUnknown
+	return kind
 }
 
 // whole returns a float32 Rampage sends where the port sends an int. A value with a fraction has no
@@ -305,8 +327,8 @@ func (o *oracle) hookContext(kind combat.HookKind, c rv) combat.HookContext {
 			Y:        c.get("CasterPosition").get("Y").f64(),
 			Altitude: c.get("CasterAltY").f64(),
 		},
-		TargetPos: combat.Position{
-			X: c.get("TargetX").widen(), Y: c.get("TargetZ").widen(), Altitude: c.get("TargetY").widen(),
+		TargetPos: combat.TargetPoint{
+			X: c.get("TargetX").f32(), Y: c.get("TargetZ").f32(), Altitude: c.get("TargetY").f32(),
 		},
 		AbilityID:       c.get("AbilityID").str(),
 		HasKit:          c.get("HasAbilityInstance").boolean(),
@@ -314,7 +336,7 @@ func (o *oracle) hookContext(kind combat.HookKind, c rv) combat.HookContext {
 		ContextDamage:   c.get("ContextDamage").f64(),
 		Trigger:         combat.TriggerType(x.get("TriggerType").str()),
 		EntityType:      x.get("EntityType").str(),
-		SourceKind:      sourceKind(x.get("SourceKind").str()),
+		SourceKind:      sourceKind(x.get("SourceKind")),
 		IsReturning:     x.get("IsReturning").boolean(),
 		AuraEntity:      o.ent(x.get("AuraEntity")),
 		AoETag:          x.get("AoETag").str(),
@@ -364,7 +386,7 @@ func (o *oracle) applyDamage(p rv) combat.ApplyDamageSignal {
 		Tag:             p.get("Tag").str(),
 		EntityType:      p.get("EntityType").str(),
 		SourceAbilityID: p.get("SourceAbilityID").str(),
-		SourceKind:      sourceKind(p.get("SourceKind").str()),
+		SourceKind:      sourceKind(p.get("SourceKind")),
 		SourceBossID:    p.get("SourceBossID").str(),
 		SourceDmgMult:   p.get("SourceDamageMultiplier").f32(),
 		Kit:             kit,
@@ -529,6 +551,7 @@ func rowPlayerWildcards(_ *oracle, m *modelEnt) (combat.PlayerWildcards, bool) {
 		DamageMultiplier:           c.get("DamageMultiplier").f32(),
 		DoTDamageMultiplier:        c.get("DoTMultiplier").f32(),
 		ProjectileDamageMultiplier: c.get("ProjectileMultiplier").f32(),
+		ArcDamageMultiplier:        c.get("ArcMultiplier").f32(),
 		AoEDamageMultiplier:        c.get("AoEMultiplier").f32(),
 		NonCritDamageMultiplier:    c.get("NonCritDamageMultiplier").f32(),
 		CritDamageBonus:            c.get("CritDamageBonus").f32(),
@@ -614,11 +637,18 @@ func rowEnemyStats(_ *oracle, m *modelEnt) (combat.EnemyStats, bool) {
 		return combat.EnemyStats{}, false
 	}
 
-	return combat.EnemyStats{
+	row := combat.EnemyStats{
 		ContactDamage: c.get("ContactDamage").f32(),
 		PierceValue:   c.get("PierceValue").integer(),
-		BodyRadius:    c.get("CollisionRadius").widen(),
-	}, true
+	}
+
+	// The radius Rampage's melee system adds to a swing's reach is the radius of the first shape of
+	// the enemy's physics body, 0 when it has none; the recorder writes it beside the enemy.
+	if body, has := m.comps[bodyComponent]; has {
+		row.BodyRadius = body.get("Radius").f64()
+	}
+
+	return row, true
 }
 
 func rowBossMetadata(_ *oracle, m *modelEnt) (combat.BossMetadata, bool) {
@@ -627,18 +657,29 @@ func rowBossMetadata(_ *oracle, m *modelEnt) (combat.BossMetadata, bool) {
 		return combat.BossMetadata{}, false
 	}
 
-	return combat.BossMetadata{
+	row := combat.BossMetadata{
 		BossID:            c.get("BossID").str(),
 		DefenseMultiplier: c.get("DefenseMultiplier").f32(),
-	}, true
+	}
+
+	// Rampage asks its swarm director whether a boss's death is the round's featured encounter when
+	// the boss dies; the recorder writes the answer beside the boss whenever it reads the state.
+	if derived, has := m.comps[bossComponent]; has {
+		row.Featured = derived.get("Featured").boolean()
+	}
+
+	return row, true
 }
 
-// rowConstructTag: Rampage has no flag for a construct that is alive; it destroys the entity. A
-// construct the trace still has is alive.
+// rowConstructTag: the damage system clears IsAlive on the hit that takes a construct's last health
+// (damage_processing.go:548), and a system outside combat destroys the entity afterwards.
 func rowConstructTag(_ *oracle, m *modelEnt) (combat.ConstructTag, bool) {
-	_, ok := m.comps["construct"]
+	c, ok := m.comps["construct"]
+	if !ok {
+		return combat.ConstructTag{}, false
+	}
 
-	return combat.ConstructTag{IsAlive: ok}, ok
+	return combat.ConstructTag{IsAlive: c.get("IsAlive").boolean()}, true
 }
 
 func rowRoomBound(_ *oracle, m *modelEnt) (combat.RoomBound, bool) {
@@ -882,7 +923,14 @@ func (o *oracle) oneGamePhase() (combat.GamePhase, bool) {
 		return combat.GamePhase{}, false
 	}
 
-	return combat.GamePhase{Paused: c.get("Paused").boolean(), TowerMode: c.get("TowerMode").boolean()}, true
+	// ManualCombat is Rampage's combatmovequery.Enabled: the match is a Combat Dungeon. The port's
+	// damage system reads it to double what a player deals (damage_processing.go:50), and its melee
+	// system to resolve contacts at all (internal/melee/internal/systems/system.go:27).
+	return combat.GamePhase{
+		Paused:       c.get("Paused").boolean(),
+		TowerMode:    c.get("TowerMode").boolean(),
+		ManualCombat: c.get("ManualCombat").boolean(),
+	}, true
 }
 
 func (o *oracle) oneDebugFlags() (combat.DebugFlags, bool) {
@@ -1000,10 +1048,24 @@ func (o *oracle) sigExecuteHook(p rv) combat.ExecuteHookSignal {
 	}
 }
 
+// consumeBehavior is the stack behaviour by which Rampage marks a consume-stacks hook once it has
+// dispatched it under the apply-stacks kind (stack_hook_system.go:76).
+const consumeBehavior = "consume"
+
+// sigDispatchedHook: Rampage has one dispatch kind for the two stack hooks and tells them apart by
+// the mark above, which its executor writes; the port keeps the hook's own kind. An apply-stacks
+// hook authored with that behaviour would read here as a consume too, and the port, which
+// dispatches it as it was authored, would be reported.
 func (o *oracle) sigDispatchedHook(p rv) combat.DispatchedHookSignal {
 	kind := hookKind(p.get("Kind").str())
+	ctx := o.hookContext(kind, p.get("HookContext"))
 
-	return combat.DispatchedHookSignal{Kind: kind, Context: o.hookContext(kind, p.get("HookContext"))}
+	if kind == combat.HookApplyStacks && ctx.Spec.StackBehavior == consumeBehavior {
+		kind = combat.HookConsumeStacks
+		ctx.Spec.Kind, ctx.Spec.StackBehavior = kind, ""
+	}
+
+	return combat.DispatchedHookSignal{Kind: kind, Context: ctx}
 }
 
 func (o *oracle) sigRemoveDoT(p rv) combat.RemoveDoTSignal {
@@ -1108,6 +1170,42 @@ func (o *oracle) evBossHealthUpdate(p rv) combat.BossHealthUpdate {
 		MaxHP:     p.get("MaxHP").integer(),
 		Change:    p.get("Change").integer(),
 		Reason:    p.get("Reason").str(),
+	}
+}
+
+func (o *oracle) evBossDeath(p rv) combat.BossDeath {
+	return combat.BossDeath{Boss: o.ent(p.get("EntityID"))}
+}
+
+func (o *oracle) evConstructHealthUpdate(p rv) combat.ConstructHealthUpdate {
+	return combat.ConstructHealthUpdate{
+		Construct: o.ent(p.get("EntityID")),
+		CurrentHP: p.get("CurrentHP").integer(),
+		MaxHP:     p.get("MaxHP").integer(),
+		Change:    p.get("Change").integer(),
+	}
+}
+
+// evStacksChanged: Rampage names the stacks' owner by a string that is empty for stacks every
+// caster shares, which is no entity in the port.
+func (o *oracle) evStacksChanged(p rv) combat.StacksChanged {
+	return combat.StacksChanged{
+		Target:           o.entText(p.get("EntityID")),
+		StackKey:         p.get("StackKey").str(),
+		Owner:            o.entText(p.get("OwnerEntityID")),
+		Count:            p.get("Count").integer(),
+		ExpiresInSeconds: p.get("ExpiresInSeconds").f32(),
+		Threshold:        p.get("Threshold").integer(),
+	}
+}
+
+func (o *oracle) evShieldState(p rv) combat.ShieldStateChanged {
+	return combat.ShieldStateChanged{
+		Owner:           o.ent(p.get("OwnerID")),
+		VisualPetID:     p.get("VisualPetID").str(),
+		Active:          p.get("Active").boolean(),
+		RemainingAbsorb: p.get("RemainingAbsorb").integer(),
+		MaxAbsorb:       p.get("MaxAbsorb").integer(),
 	}
 }
 

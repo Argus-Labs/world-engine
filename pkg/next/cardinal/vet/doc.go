@@ -78,5 +78,6 @@
 //
 // Framework code has no choice: the tests of this package run every check over every framework
 // package a simulation is built from, fail on any finding but a map range in the core, and log
-// that scope.
+// that scope. The files of isc whose link runs on its own goroutines, outside the tick, allow
+// nondet with a directive above their package clause; the rest of isc is gated like the core.
 package vet

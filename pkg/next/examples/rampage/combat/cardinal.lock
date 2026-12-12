@@ -6,7 +6,7 @@
 # an ID chained over the revision before, the protocol epoch and the schema hash. Never merge two
 # locks: on a conflict here, take the lock of the branch you merge into and run `world gen` again.
 version 1
-epoch 1
+epoch 2
 
 event combat.AbilityCooldownReduced = 1 {
   Owner entity = 1
@@ -80,7 +80,7 @@ signal combat.ApplyDamageSignal = 7 {
   Projectile entity = 19
   UseProjBudget bool = 20
   OverkillEnabled bool = 21
-  ManualAttack bool = 22
+  reserved 22 ManualAttack
 }
 
 command combat.AttackPlayerCommand = 8 {
@@ -255,6 +255,7 @@ signal combat.ExecuteHookSignal = 27 {
 public singleton combat.GamePhase = 28 {
   Paused bool = 1
   TowerMode bool = 2
+  ManualCombat bool = 3
 }
 
 public component combat.Health = 29 {
@@ -283,7 +284,7 @@ struct combat.HookContext {
   Caster entity = 1
   Target entity = 2
   CasterPos combat.Position = 3
-  TargetPos combat.Position = 4
+  reserved 4 TargetPos
   AbilityID string = 5
   Kit combat.AbilityKit = 6
   HasKit bool = 7
@@ -306,6 +307,7 @@ struct combat.HookContext {
   HitsOnTarget sint64 = 24
   UniqueTargets sint64 = 25
   StackCount sint64 = 26
+  TargetPos combat.TargetPoint = 27
 }
 
 struct combat.HookSpec {
@@ -347,6 +349,8 @@ struct combat.HookSpec {
   SlowStepSize sint64 = 36
   BlastDamageOnDetonate float = 37
   Tags list<string> = 38
+  LaunchVFXID string = 39
+  SourceAbilityID string = 40
 }
 
 command combat.InflictStatusEffectCommand = 32 {
@@ -383,12 +387,21 @@ signal combat.MeleeContactSignal = 36 {
   Origin combat.Position = 4
   Reach double = 5
   Kit combat.AbilityKit = 6
+  Direction combat.Vec2 = 7
+  Pattern string = 8
+  ArcDegrees double = 9
+  Radius double = 10
+  From double = 11
+  To double = 12
+  SourceKind uint8 = 13
 }
 
 component combat.MeleeHistory = 37 {
   Sequence uint32 = 1
   Index uint32 = 2
   Targets list<entity> = 3
+  HasTip bool = 4
+  Tip combat.Vec2 = 5
 }
 
 public component combat.Metric = 38 {
@@ -431,7 +444,7 @@ owner component combat.PlayerWildcards = 43 {
   DamageMultiplier float = 1
   DoTDamageMultiplier float = 2
   ProjectileDamageMultiplier float = 3
-  MeleeDamageMultiplier float = 4
+  ArcDamageMultiplier float = 4
   AoEDamageMultiplier float = 5
   NonCritDamageMultiplier float = 6
   CritDamageBonus float = 7
@@ -534,12 +547,23 @@ public component combat.Stunned = 54 {
   EffectID string = 2
 }
 
+struct combat.TargetPoint {
+  X float = 1
+  Y float = 2
+  Altitude float = 3
+}
+
 event combat.VFXSpawned = 55 {
   VFXID string = 1
   Source entity = 2
   Target entity = 3
   Pos combat.Position = 4
   Tag string = 5
+}
+
+struct combat.Vec2 {
+  X double = 1
+  Y double = 2
 }
 
 public component combat.Velocity = 56 {
@@ -549,3 +573,4 @@ public component combat.Velocity = 56 {
 
 revision 58332cb793203c54c04202249b1c973db4b9095f309fe3cbe1caaf97997b8c92 epoch 1 schema 4859a83afacfccfbe7d2b3764b83a26c3b887554dd548805d168ce44a020505d
 revision a9b82ec4ecf1e94234e6a5fd429f6f923bfc57304e22d6fa1bbb17e59d625d44 epoch 1 schema 5a4f709f2e65eafc69a7768b97c1c0493b6a34a9ecae4324000055629e7f01f8
+revision c4d56af86eb338a711a27740e534ab5f5cae0361b8dd7412b282fa6b5e87b4c0 epoch 2 schema 8c4ded68dd1e75151164211c57c91221ffb8e22b957a0eb62bbe95450aacdcde

@@ -15,7 +15,7 @@ import (
 
 // The cross-architecture gate for framework code (binding decision 3 of the plan): every package
 // a simulation is built from must compile to no fused multiply-add on arm64 and on amd64 at
-// GOAMD64=v3, and must break no source rule, with the one allowance below. A failure here is a
+// GOAMD64=v3, and must break no source rule, with the allowances below. A failure here is a
 // determinism bug in the framework, not a style finding; a finding known to be harmless takes a
 // //cardinal:allow comment with its reason. Game code is not gated; it gets a report from
 // [vet.Run].
@@ -41,6 +41,13 @@ func frameworkScope() []gatedPackage {
 		{dir: "../detmath"},
 		{dir: "../wire"},
 		{dir: "../physics2d"},
+		// isc is a hard gate on every rule. Its link publishes, reads and acknowledges on goroutines
+		// of its own, outside the tick, and hands the tick what arrived through Admit, whose inputs
+		// the journal records: nondet flags those goroutines, channels, selects and timers and
+		// cannot judge them, so the three files that hold them (link.go, receiver.go, sender.go)
+		// allow nondet above their package clause, with the reason. The rest of isc, which runs
+		// inside the tick, has no allowance.
+		{dir: "../isc"},
 	}
 }
 

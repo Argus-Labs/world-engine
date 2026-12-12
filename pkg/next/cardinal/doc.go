@@ -55,6 +55,9 @@
 // commits. Every message has an [OutboxID], the tick that posted it and its number among that
 // tick's posts, which replaying the same inputs reproduces. A command that is rejected and a tick
 // that aborts post nothing and use up no ID. A reset of the run leaves the outboxes alone.
+// [ShardOptions].Outbox can bound how many messages, and how many bytes, the outboxes hold for
+// each destination and how large one message may be: [Post.To] then refuses a post that would
+// pass a limit, and the system sees the error in the same tick.
 //
 // # Tick semantics
 //

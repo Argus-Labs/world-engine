@@ -18,6 +18,9 @@ const (
 	simHitsTick = 6
 )
 
+// simSwingReach is the reach of a melee swing: wider than anything the sim spawns.
+const simSwingReach = 1e6
+
 // simPhysics stands in for the physics queries melee contact makes. What it answers is set
 // before each tick, from the tick's plan.
 type simPhysics struct {
@@ -95,6 +98,8 @@ func (c *combatShard) seed(t testing.TB) {
 	t.Helper()
 
 	require.NoError(t, cardinal.SetSingleton(c.shard, combat.DebugFlags{EnableDebugCommands: true}))
+	// Melee swings resolve only in a Combat Dungeon.
+	require.NoError(t, cardinal.SetSingleton(c.shard, combat.GamePhase{ManualCombat: true}))
 
 	c.players = c.players[:0]
 
@@ -307,8 +312,11 @@ func (s *combatSim) activity() simPlan {
 		plan.hits = []cardinal.Entity{pick(s.r, s.mobs), pick(s.r, s.mobs)}
 		plan.inputs = append(plan.inputs, cardinal.Input{
 			Sender: cardinal.HostIdentity,
+			// A full circle wide enough to hold every mob: whatever physics answers is in reach.
 			Body: combat.MeleeContactSignal{
-				Owner: pick(s.r, s.players), Sequence: s.r.Uint32N(1000), Reach: 5, Kit: s.kit,
+				Owner: pick(s.r, s.players), Sequence: s.r.Uint32N(1000), Reach: simSwingReach, Kit: s.kit,
+				Direction: combat.Vec2{X: 1}, Pattern: combat.MeleePatternArc, ArcDegrees: 360,
+				SourceKind: combat.SourceKindArc,
 			},
 		})
 	}
