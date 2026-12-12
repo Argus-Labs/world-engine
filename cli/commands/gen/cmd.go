@@ -32,6 +32,7 @@ type Cmd struct {
 	Released      []string `                   help:"Refuse a lock not descended from the one in this git revision (a release tag, origin/main); REV:PATH for another path"                                       placeholder:"REV[:PATH]"`
 	CSharp        string   `                   help:"Also write the C# client code: to this file if it ends in .cs, otherwise into this directory as <ProtoPackage>.g.cs. --check then covers it too" type:"path" placeholder:"PATH"       name:"csharp"`
 	CSharpNS      string   `                   help:"C# namespace of the client code (default: Shard.<ProtoPackage>)"                                                                                             placeholder:"NAMESPACE"  name:"csharp-namespace"`
+	Dir           string   `                   help:"The directory the packages are resolved from (default: the current one)"                                                                         type:"path" placeholder:"DIR"                                short:"C"`
 }
 
 // Run generates the files, or with --check reports whether they are current.
@@ -42,6 +43,7 @@ func (c *Cmd) Run() error {
 	}
 
 	result, err := wiregen.Generate(wiregen.Options{
+		Dir:           c.Dir,
 		Patterns:      c.Packages,
 		LockPath:      c.Lock,
 		ProtoPackage:  c.ProtoPackage,
@@ -109,7 +111,7 @@ func (c *Cmd) Run() error {
 // the path is reported and skipped: nothing was released there.
 func (c *Cmd) checkReleased(result *wiregen.Result) error {
 	for _, spec := range c.Released {
-		released, where, err := wiregen.ReleasedLock(context.Background(), "", result.LockPath, spec)
+		released, where, err := wiregen.ReleasedLock(context.Background(), c.Dir, result.LockPath, spec)
 		if err != nil {
 			return eris.Wrapf(err, "--released %s", spec)
 		}

@@ -56,6 +56,7 @@ tasks:
       go run ./cli/cmd/world gen --check --released origin/main ./pkg/next/cardinal/replica/internal/loadtest
       go run ./cli/cmd/world gen --check --released origin/main ./clients/golden/shapes ./clients/golden/shapes/depot
       go run ./cli/cmd/world gen --check --released origin/main ./clients/golden/shatter/combat
+      go run ./cli/cmd/world gen --check --released origin/main ./pkg/template/next-basic/shards/game/game
     options:
       cache: false
       runInCI: true
@@ -67,6 +68,36 @@ tasks:
     script: |
       rm -f coverage.out junit.xml
       go clean -cache -testcache
+  # pkg/next (the next Cardinal). The framework packages must give the same bits on every machine
+  # that runs the same build; games opt in with `world vet --enforce`. The gate also runs inside
+  # `test` and `test-ci`; these tasks exist so .github/workflows/next-determinism.yaml can name each
+  # step and run the goldens per architecture.
+  next-determinism-gate:
+    options:
+      runInCI: true
+    description: 'Assert the pkg/next framework packages break no determinism source rule'
+    command: "go test ./pkg/next/cardinal/vet/ -run '^TestFramework' -count 1 -v"
+  next-determinism-golden:
+    options:
+      runInCI: true
+    description: 'Run the pkg/next golden tests: state digest, wire bytes, fixed point, physics traces (plain amd64 only)'
+    script: |
+      go test -count 1 -run Golden ./pkg/next/cardinal/ ./pkg/next/cardinal/wire/
+      go test -count 1 ./pkg/next/cardinal/fixed/... ./pkg/next/cardinal/physics2d/...
+  next-determinism-golden-v3:
+    options:
+      runInCI: true
+    description: 'Run the pkg/next golden tests compiled for GOAMD64=v3, where amd64 can fuse a multiply-add'
+    env:
+      GOAMD64: 'v3'
+    script: |
+      go test -count 1 -run Golden ./pkg/next/cardinal/ ./pkg/next/cardinal/wire/
+      go test -count 1 ./pkg/next/cardinal/fixed/... ./pkg/next/cardinal/physics2d/...
+  next-fuzz:
+    options:
+      runInCI: true
+    description: 'Fuzz the pkg/next shard against its reference model for ten minutes'
+    command: "go test ./pkg/next/cardinal/ -run '^$' -fuzz '^FuzzShardVsModel$' -fuzztime 10m"
   determinism-fma:
     options:
       runInCI: true

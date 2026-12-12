@@ -8,6 +8,8 @@ import (
 )
 
 type ResumeCmd struct {
+	Connection `embed:""`
+
 	Instances []string `name:"shards" aliases:"shard-id,instances" help:"Shard IDs to resume, e.g. game or game-2. Repeatable or comma-separated; resumes every shard if omitted."`
 }
 
@@ -16,5 +18,5 @@ func (c *ResumeCmd) Run(ctx context.Context) error {
 		"instances": c.Instances,
 	})
 
-	return runDebugAction(ctx, c.Instances, "resume", debug.Resume)
+	return c.run(ctx, c.Instances, "resume", debug.Resume)
 }

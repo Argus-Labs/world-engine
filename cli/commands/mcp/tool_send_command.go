@@ -21,22 +21,28 @@ import (
 
 // SendCommandInput is the structured input for the send_command tool.
 type SendCommandInput struct {
-	ShardID      string `json:"shard_id"                jsonschema_description:"ID of the shard to send the command to (a shard running on local Docker)"`
-	InstanceName string `json:"instance_name,omitempty" jsonschema_description:"Specific pool instance to target (e.g., 'game-2', 'game 2', '2'); defaults to the shard's first instance. Each instance is a distinct container with its own state."`
-	Organization string `json:"organization,omitempty"  jsonschema_description:"Ignored: since the organization left a shard's address, project alone identifies the world"`
-	Project      string `json:"project,omitempty"       jsonschema_description:"Project (auto-derived from the running containers when omitted)"`
-	CommandName  string `json:"command_name"            jsonschema_description:"Name of the command to execute (e.g., 'create-player', 'player-attack')"`
-	Payload      string `json:"payload"                 jsonschema_description:"JSON payload for the command as a JSON-stringified object (a string containing a serialized JSON object, not a bare object). Serialize the command input object to a JSON string and pass that string here so large int64/uint64 values (e.g. nanosecond timestamps, large IDs) survive the MCP transport without float64 rounding."`
-	ShardURL     string `json:"shard_url,omitempty"     jsonschema_description:"Cardinal shard API URL; auto-resolved (per instance) from the running containers when omitted. When set, Docker is not contacted: pair it with instance_name (the exact instance, e.g. 'game-2') when targeting a non-default instance so the request address matches the shard. Also pass project to skip the container lookup entirely; otherwise it is still auto-resolved from the containers."`
-	PlayerID     string `json:"player_id,omitempty"     jsonschema_description:"Player ID for dev auth (defaults to mcp-dev-player)"`
+	ShardID       string `json:"shard_id"                 jsonschema_description:"ID of the shard to send the command to (a shard running on local Docker)"`
+	InstanceName  string `json:"instance_name,omitempty"  jsonschema_description:"Specific pool instance to target (e.g., 'game-2', 'game 2', '2'); defaults to the shard's first instance. Each instance is a distinct container with its own state."`
+	Organization  string `json:"organization,omitempty"   jsonschema_description:"Ignored: since the organization left a shard's address, project alone identifies the world"`
+	Project       string `json:"project,omitempty"        jsonschema_description:"Project (auto-derived from the running containers when omitted)"`
+	CommandName   string `json:"command_name"             jsonschema_description:"Name of the command to execute (e.g., 'create-player', 'player-attack')"`
+	Payload       string `json:"payload"                  jsonschema_description:"JSON payload for the command as a JSON-stringified object (a string containing a serialized JSON object, not a bare object). Serialize the command input object to a JSON string and pass that string here so large int64/uint64 values (e.g. nanosecond timestamps, large IDs) survive the MCP transport without float64 rounding."`
+	ShardURL      string `json:"shard_url,omitempty"      jsonschema_description:"Cardinal shard API URL; auto-resolved (per instance) from the running containers when omitted. When set, Docker is not contacted: pair it with instance_name (the exact instance, e.g. 'game-2') when targeting a non-default instance so the request address matches the shard. Also pass project to skip the container lookup entirely; otherwise it is still auto-resolved from the containers."`
+	ManagementURL string `json:"management_url,omitempty" jsonschema_description:"For a shard on the new runtime: its management listener, which serves its debug service and is not the address players reach: http:// and the management_address the shard logs (http://127.0.0.1:5001 by default). Required to reach such a shard. The listener's token, when it has one, is read from CARDINAL_MANAGEMENT_TOKEN in the CLI's environment and sent to this machine only. shard_url stays the address players reach, which the command is sent to."`
+	PlayerID      string `json:"player_id,omitempty"      jsonschema_description:"Player ID for dev auth (defaults to mcp-dev-player)"`
+	Protocol      string `json:"protocol,omitempty"       jsonschema_description:"Service to speak: 'v2' for a shard built on the new runtime, 'v1' for the first Cardinal. 'auto' (the default) asks the shard. On a v2 shard command_name is the command's wire name as introspect lists it ('game.CreatePlayer', or 'CreatePlayer' when only one module has one), the payload's fields are the Go field names, and the shard's reply to the command is returned."                                                                                  jsonschema:"enum=auto,enum=v1,enum=v2"`
 }
 
 // SendCommandOutput is the structured output for the send_command tool.
 type SendCommandOutput struct {
 	ShardID      string `json:"shard_id"`
-	InstanceName string `json:"instance_name"     jsonschema_description:"The pool instance (container) this command was routed to"`
+	InstanceName string `json:"instance_name"           jsonschema_description:"The pool instance (container) this command was routed to"`
 	CommandName  string `json:"command_name"`
 	Message      string `json:"message,omitempty"`
+	Protocol     string `json:"protocol,omitempty"      jsonschema_description:"'v2' when the shard is built on the new runtime; the fields below are then set"`
+	Reply        string `json:"reply,omitempty"         jsonschema_description:"v2 only: what the shard made of the command: 'ok' (it ran), 'rejected' (its system or the rate limit refused it; reply_message says why), 'forbidden', 'unknown', 'malformed', 'unhandled', 'internal', or 'queued' (the shard is paused and has taken the command; it runs in the next tick)"`
+	ReplyMessage string `json:"reply_message,omitempty" jsonschema_description:"v2 only: the message of a reply that is not 'ok'"`
+	TickHeight   uint64 `json:"tick_height,omitempty"   jsonschema_description:"v2 only: the tick that ran the command, or the tick a paused shard stands at"`
 }
 
 // registerSendCommandTool registers the send_command tool.
@@ -51,7 +57,10 @@ func (s *mcpServer) registerSendCommandTool(srv *server.MCPServer) {
 				"introspect tool first to list the commands and their payload schemas — it reflects what "+
 				"the running shard actually accepts, which grepping the source does not (unwired or "+
 				"not-yet-deployed commands). One introspect per session is enough; its results only go "+
-				"stale when a reload changes the shard's registered types.",
+				"stale when a reload changes the shard's registered types. A shard built on the new runtime "+
+				"is described by its management listener (management_url) and takes the command at "+
+				"shard_url, the address players reach (see protocol): its commands go by wire name, such "+
+				"as 'game.CreatePlayer', and the shard's reply to the command is returned.",
 		),
 		mcp.WithInputSchema[SendCommandInput](),
 		mcp.WithOutputSchema[SendCommandOutput](),
@@ -71,6 +80,22 @@ func (s *mcpServer) sendCommandHandler(
 
 	ctx, cancel := ensureDeadline(ctx, defaultCommandTimeout)
 	defer cancel()
+
+	// A shard on the new runtime takes commands on its session service, in its own encoding.
+	v2, err := s.worlds.dialV2(ctx, debugTargetArgs{
+		shardID:       args.ShardID,
+		instanceName:  args.InstanceName,
+		project:       args.Project,
+		shardURL:      args.ShardURL,
+		managementURL: args.ManagementURL,
+	}, args.Protocol)
+	if err != nil {
+		return SendCommandOutput{}, eris.Wrap(err, "failed to resolve command target")
+	}
+
+	if v2 != nil {
+		return sendCommandV2(ctx, v2, args)
+	}
 
 	// Resolve the shard's project from the container labels (no world.toml). The
 	// organization is not part of the address any more.

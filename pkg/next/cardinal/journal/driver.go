@@ -89,6 +89,10 @@ type known struct {
 	// when the crash cut its outcome off: when the log has the tick's record and not its commit
 	// record.
 	closed bool
+	// open is set, with closed, for the last record of a log a Replay reads when nothing after
+	// the record says how its tick ended: the process was running the tick, or died in it. The
+	// log is silent about such a tick, so an abort of it, or a reset, contradicts nothing.
+	open bool
 	// every is the snapshot interval the tick ran under.
 	every uint64
 }
@@ -183,6 +187,10 @@ func (e *engine) aborted(tick cardinal.TickNum, err error, k known) error {
 		return err
 	}
 
+	if k.open {
+		return fmt.Errorf("%w: tick %d: %w", ErrOpenTail, tick, err)
+	}
+
 	if k.closed {
 		return &DivergenceError{Tick: tick, Reason: "the tick aborted, and the log says it committed", Abort: err}
 	}
@@ -237,18 +245,8 @@ func (e *engine) commit(res cardinal.TickResult, k known) (cardinal.TickResult, 
 		e.j.committed = res.Tick
 	}
 
-	switch {
-	case k.closed && res.Changes.Reset != k.reset:
-		reason := "the tick reset the run, and the log says it did not"
-		if k.reset {
-			reason = "the tick did not reset the run, and the log says it did"
-		}
-
-		return res, true, &DivergenceError{Tick: res.Tick, Reason: reason}
-	case !k.closed && res.Changes.Reset:
-		if err := e.j.mark(kindReset, res.Tick, res.Digest); err != nil {
-			return res, true, err
-		}
+	if err := e.reset(res, k); err != nil {
+		return res, true, err
 	}
 
 	// The tick's outcome, which a replay checks the tick against, and without which a recovery
@@ -277,6 +275,26 @@ func (e *engine) commit(res cardinal.TickResult, k known) (cardinal.TickResult, 
 	}
 
 	return res, true, nil
+}
+
+// reset checks a committed tick's reset against the log, or logs it.
+func (e *engine) reset(res cardinal.TickResult, k known) error {
+	switch {
+	case k.open && res.Changes.Reset && !k.reset:
+		// The marker of the reset is what the process did not get to write.
+		return nil
+	case k.closed && res.Changes.Reset != k.reset:
+		reason := "the tick reset the run, and the log says it did not"
+		if k.reset {
+			reason = "the tick did not reset the run, and the log says it did"
+		}
+
+		return &DivergenceError{Tick: res.Tick, Reason: reason}
+	case !k.closed && res.Changes.Reset:
+		return e.j.mark(kindReset, res.Tick, res.Digest)
+	}
+
+	return nil
 }
 
 // snapshot encodes the shard's state as it is now and hands it to the writer, unless a snapshot of

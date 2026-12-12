@@ -31,6 +31,18 @@ func TestGetTemplateByName(t *testing.T) {
 		assert.Equal(t, "bare", template.ShortName)
 	})
 
+	t.Run("finds the new runtime's basic template", func(t *testing.T) {
+		template, err := worldscaffold.GetTemplateByName("next-basic")
+		require.NoError(t, err)
+		assert.Equal(t, "next-basic", template.ShortName)
+		assert.Equal(t, "pkg/template/next-basic", template.Subdir)
+
+		// It stands beside the first Cardinal's basic template and does not replace it.
+		basic, err := worldscaffold.GetTemplateByName("basic")
+		require.NoError(t, err)
+		assert.Equal(t, "pkg/template/basic", basic.Subdir)
+	})
+
 	t.Run("case insensitive matching", func(t *testing.T) {
 		tests := []struct {
 			input    string
@@ -84,7 +96,7 @@ func TestGetAvailableTemplates(t *testing.T) {
 	templates := worldscaffold.GetAvailableTemplates()
 
 	t.Run("returns expected number of templates", func(t *testing.T) {
-		assert.Len(t, templates, 3)
+		assert.Len(t, templates, 4)
 	})
 
 	t.Run("all templates have required fields", func(t *testing.T) {

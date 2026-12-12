@@ -11,6 +11,9 @@ import (
 	"github.com/argus-labs/world-engine/cli/commands/debugger"
 	"github.com/argus-labs/world-engine/cli/commands/gen"
 	"github.com/argus-labs/world-engine/cli/commands/mcp"
+	"github.com/argus-labs/world-engine/cli/commands/replay"
+	"github.com/argus-labs/world-engine/cli/commands/schedule"
+	"github.com/argus-labs/world-engine/cli/commands/vet"
 	"github.com/argus-labs/world-engine/cli/internal/dependency"
 	"github.com/argus-labs/world-engine/cli/internal/logger"
 	"github.com/argus-labs/world-engine/cli/pkg/docker"
@@ -30,20 +33,23 @@ var (
 )
 
 type Cmd struct {
-	Setup   *SetupCmd        `cmd:"" group:"Getting Started:"   help:"Setup a new World Engine project"`
-	Docs    *DocsCmd         `cmd:"" group:"Getting Started:"   help:"Open the World CLI documentation"`
-	Doctor  *DoctorCmd       `cmd:"" group:"Getting Started:"   help:"Check your development environment"`
-	Start   *StartCmd        `cmd:"" group:"Cardinal Commands:" help:"Launch your Cardinal game environment"`
-	Stop    *StopCmd         `cmd:"" group:"Cardinal Commands:" help:"Gracefully shut down your Cardinal game environment"`
-	Purge   *PurgeCmd        `cmd:"" group:"Cardinal Commands:" help:"Reset your Cardinal game shard to a clean state by removing all data and containers"`
-	Reload  *ReloadCmd       `cmd:"" group:"Cardinal Commands:" help:"Rebuild and roll Cardinal shards in the running world"`
-	Logs    *LogsCmd         `cmd:"" group:"Cardinal Commands:" help:"View and tail logs for shards + platform components"`
-	Gen     *gen.Cmd         `cmd:"" group:"Cardinal Commands:" help:"Generate cardinal.lock, Go codecs and a .proto file from a shard's Go types"`
-	Debug   *debugger.Cmd    `cmd:"" group:"Debugger Commands:" help:"Debug commands for Cardinal shards"                                                  aliases:"db"`
-	Build   *BuildCmd        `cmd:""                            help:"Build Cardinal shard images without starting containers (CI use)"                                 hidden:""`
-	MCP     *mcp.Cmd         `cmd:""                            help:"MCP server for AI tools (internal)"                                                               hidden:""`
-	Version kong.VersionFlag `                                  help:"Show the version of the CLI"                                                                                name:"version"`
-	Verbose bool             `                                  help:"Enable World CLI Debug logs"                                                                                               short:"v"`
+	Setup    *SetupCmd        `cmd:"" group:"Getting Started:"   help:"Setup a new World Engine project"`
+	Docs     *DocsCmd         `cmd:"" group:"Getting Started:"   help:"Open the World CLI documentation"`
+	Doctor   *DoctorCmd       `cmd:"" group:"Getting Started:"   help:"Check your development environment"`
+	Start    *StartCmd        `cmd:"" group:"Cardinal Commands:" help:"Launch your Cardinal game environment"`
+	Stop     *StopCmd         `cmd:"" group:"Cardinal Commands:" help:"Gracefully shut down your Cardinal game environment"`
+	Purge    *PurgeCmd        `cmd:"" group:"Cardinal Commands:" help:"Reset your Cardinal game shard to a clean state by removing all data and containers"`
+	Reload   *ReloadCmd       `cmd:"" group:"Cardinal Commands:" help:"Rebuild and roll Cardinal shards in the running world"`
+	Logs     *LogsCmd         `cmd:"" group:"Cardinal Commands:" help:"View and tail logs for shards + platform components"`
+	Gen      *gen.Cmd         `cmd:"" group:"Cardinal Commands:" help:"Generate cardinal.lock, Go codecs and a .proto file from a shard's Go types"`
+	Vet      *vet.Cmd         `cmd:"" group:"Cardinal Commands:" help:"Run the named determinism checks over a game's simulation packages (a clean run is not proof of replay)"`
+	Replay   *replay.Cmd      `cmd:"" group:"Cardinal Commands:" help:"Replay a shard's journal, say how each tick was checked, and report the first that does not reproduce"`
+	Schedule *schedule.Cmd    `cmd:"" group:"Cardinal Commands:" help:"Show a shard's stages, its systems in order, and what each reads and writes"`
+	Debug    *debugger.Cmd    `cmd:"" group:"Debugger Commands:" help:"Debug commands for Cardinal shards"                                                                      aliases:"db"`
+	Build    *BuildCmd        `cmd:""                            help:"Build Cardinal shard images without starting containers (CI use)"                                                     hidden:""`
+	MCP      *mcp.Cmd         `cmd:""                            help:"MCP server for AI tools (internal)"                                                                                   hidden:""`
+	Version  kong.VersionFlag `                                  help:"Show the version of the CLI"                                                                                                    name:"version"`
+	Verbose  bool             `                                  help:"Enable World CLI Debug logs"                                                                                                                   short:"v"`
 }
 
 // GetEnv resolves runtime environment.
