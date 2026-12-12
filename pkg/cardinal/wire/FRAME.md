@@ -192,6 +192,11 @@ but where the reply arrives.
 - **A repeat follows the rule.** A durable command sent again on a new stream is answered from
   the shard's memory, in a `ReplyBatch`, and not before the tick that first answered it is in the
   journal.
+- **The journal keeps the reply.** The shard's journal holds every reply to a durable command
+  with the tick that gave it, and has it before the reply goes out. A shard that started again
+  answers a repeat with that reply, the one the client was first given, and not with what its own
+  build would answer: one that would answer otherwise, and is the same build as far as the shard
+  can tell, refuses to start.
 - **A stream that ends** takes the replies that waited for it with it. The client sends the
   commands again on its next stream and is answered then.
 - **The window still counts.** A durable command is unanswered for as long as the journal takes.

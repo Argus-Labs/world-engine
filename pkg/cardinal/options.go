@@ -82,7 +82,9 @@ func (durableOption) option() {}
 // cannot take back and a loss of power can; a shard with no journal answers at once. So a client
 // that holds a reply to a durable command, whatever the reply says (accepted, rejected by the
 // game, not handled, or failed with its tick), holds the outcome the shard still has after a
-// crash, and the command is never run a second time.
+// crash, and the command is never run a second time. The journal holds the reply itself, with the
+// tick: a client that sends the command again after a crash is told that reply, and not one the
+// recovering build computes, which is the same or fails the recovery.
 //
 // What it does not promise: the state and the events of the tick are not held back. An observer,
 // and the sender itself, may see what a durable command did before its reply arrives, and a

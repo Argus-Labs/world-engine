@@ -50,6 +50,11 @@ var (
 	// recovery of the storage runs the tick again and logs how it ends. The error wraps the
 	// abort.
 	ErrOpenTail = errors.New("journal: the log's last tick aborts, and the log ends before saying how the tick ended")
+	// ErrLoggedReply is the Err of a reply that a recovery or a replay took from a commit record in
+	// place of the one the tick computed: a tick another build logged answered a durable command
+	// otherwise than the log says the command was answered (see Checks.Unverified). The reply's
+	// code and message are the log's. The error the logging build had for it is not in the log.
+	ErrLoggedReply = errors.New("journal: the reply the log holds for a durable command")
 )
 
 // SimVersionError is the error Recover returns when the history it would replay was written by
@@ -122,15 +127,18 @@ type Recovery struct {
 // stops there.
 type Checks struct {
 	// Verified ticks were run by the build that wrote them, and reached the digest the log records
-	// for the state after them: the tick's commit record's, or the next record's.
+	// for the state after them, the tick's commit record's or the next record's, and gave the
+	// replies to durable commands that the commit record holds.
 	Verified int
 	// Reconstructed ticks were run by the build that wrote them, and the log holds no outcome to
 	// check them against: the log's last record when the process that wrote it stopped before
 	// its commit record. A recovery runs such a tick again as a live tick (Recovery.Rerun).
 	Reconstructed int
-	// Unverified ticks were written by another build, one with another schema hash or config
-	// hash, and were run without checking their digests: the digests of another build's state are
-	// not this build's to compare. Options.Strict refuses them instead.
+	// Unverified ticks were written by another build, one with another schema hash, config hash or
+	// simulation version, and were run without checking their digests or their replies: another
+	// build's outcomes are not this build's to compare. What such a tick answered a durable command
+	// is what its commit record holds, which replaces the reply the run computed (ErrLoggedReply):
+	// that is the reply the command's sender was given. Options.Strict refuses them instead.
 	Unverified int
 }
 
@@ -427,11 +435,57 @@ func (p *replayer) step(g *group) (cardinal.TickResult, bool, error) {
 		}
 	}
 
+	if err := p.answers(g, &res); err != nil {
+		return res, true, err
+	}
+
 	if res.Tick >= p.countFrom {
 		p.count(g, checked)
 	}
 
 	return res, true, nil
+}
+
+// answers holds a replayed tick to the replies its commit record holds, which are what the senders
+// of its durable commands were told. Run by the build that logged them, a tick that answers one
+// otherwise has diverged, as it has when it reaches another digest. Run by another build, whose
+// answers are not the log's to check, the tick gives the logged reply in place of its own: a
+// recovery remembers that one, and a client that sends the command again is told what it was told.
+func (p *replayer) answers(g *group, res *cardinal.TickResult) error {
+	if len(g.replies) == 0 {
+		return nil
+	}
+
+	checked := p.verifies(g.header) && p.verifies(g.postHeader)
+
+	for i := range g.replies {
+		logged := &g.replies[i]
+
+		if logged.input >= len(res.Replies) {
+			return fmt.Errorf("%w: the commit record of tick %d answers input %d of a tick of %d inputs",
+				ErrCorrupt, res.Tick, logged.input, len(res.Replies))
+		}
+
+		r := &res.Replies[logged.input]
+		if string(r.Code) == string(logged.code) && r.Message == string(logged.message) {
+			continue
+		}
+
+		if checked {
+			return &DivergenceError{
+				Tick: res.Tick,
+				Reason: fmt.Sprintf("the durable command of input %d, number %d of %s, is answered %s %q, "+
+					"and the log has %s %q", logged.input, r.Seq, r.Sender, r.Code, r.Message, logged.code, logged.message),
+			}
+		}
+
+		r.Code, r.Message, r.Err = cardinal.ReplyCode(logged.code), string(logged.message), nil
+		if r.Code != cardinal.CodeOK {
+			r.Err = ErrLoggedReply
+		}
+	}
+
+	return nil
 }
 
 // count counts a tick that ran from a group: checked says whether its outcome was compared with
@@ -451,11 +505,11 @@ func (p *replayer) count(g *group, checked bool) {
 // be appended to. It runs once, before anything else is done with the journal.
 //
 // It loads the newest snapshot that can be loaded and replays the log from there to its end,
-// checking every tick against the outcome the log records: its commit record, or the digest the
-// next record was written at. The shard's Log handles are muted meanwhile. A frame the crash cut
-// short ends the log. A last record without its commit record is logged again and run as a live
-// tick would be, because the crash may have come before the tick finished: an abort while
-// replaying it is handled like an abort of a live tick.
+// checking every tick against the outcome the log records: its commit record, with the digest and
+// the replies to durable commands, or the digest the next record was written at. The shard's Log
+// handles are muted meanwhile. A frame the crash cut short ends the log. A last record without its
+// commit record is logged again and run as a live tick would be, because the crash may have come
+// before the tick finished: an abort while replaying it is handled like an abort of a live tick.
 //
 // A storage that holds nothing is started: the shard's state as it is becomes the first snapshot.
 // A storage whose snapshots all fail to load is not one that holds nothing: Recover returns
@@ -469,9 +523,9 @@ func (p *replayer) count(g *group, checked bool) {
 // of another version may be loaded: that is how an upgrade starts.
 //
 // Recovery.Checks says how each tick was checked. Records another build wrote (a different schema
-// hash or config hash) are replayed without the digest check and counted in Recovery.Unverified,
-// unless Options.Strict refuses them. A rerun is counted as reconstructed, or as unverified when
-// another build logged it. A snapshot
+// hash or config hash) are replayed without the checks, with the replies to durable commands their
+// commit records hold, and counted in Recovery.Unverified, unless Options.Strict refuses them. A
+// rerun is counted as reconstructed, or as unverified when another build logged it. A snapshot
 // written under an earlier cardinal.lock is loaded through wire.DecodeStateFrom.
 func (j *Journal) Recover(shard *cardinal.Shard) (Recovery, error) {
 	var rec Recovery
@@ -838,10 +892,10 @@ func (j *Journal) rerun(p *replayer, g *group, rec *Recovery) error {
 // from the same modules as the shard the log is of, and not that shard: Replay replaces its state.
 // Its Log handles are muted meanwhile.
 //
-// Every replayed tick is checked against the digest the log records. When one differs Replay
-// stops and returns a *DivergenceError naming it: the first tick whose outcome is not the logged
-// one. onTick has then been called for that tick and for none after it. A result is valid until
-// onTick returns.
+// Every replayed tick is checked against the digest the log records, and against the replies to
+// durable commands its commit record holds. When one differs Replay stops and returns a
+// *DivergenceError naming it: the first tick whose outcome is not the logged one. onTick has then
+// been called for that tick and for none after it. A result is valid until onTick returns.
 //
 // A nil error does not say that every tick was checked: Audit does. Replay is Audit without the
 // report.

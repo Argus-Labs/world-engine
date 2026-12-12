@@ -18,7 +18,8 @@ type DivergenceError struct {
 	// Tick is the first tick whose outcome differs: every tick before it reproduced.
 	Tick cardinal.TickNum
 	// Want and Got are the digest the log records after the tick and the one the replay reached.
-	// Both are zero when the difference is not one of state.
+	// Both are zero when the difference is not one of state: a reset, an abort, or the reply to a
+	// durable command, which the tick's commit record holds.
 	Want uint64
 	Got  uint64
 	// Reason says what differed.
@@ -144,7 +145,7 @@ func (e *engine) run(inputs []cardinal.Input, k known) (cardinal.TickResult, boo
 	if k.aborts == 0 {
 		res, err := e.shard.Tick(cardinal.TickInput{Inputs: inputs})
 		if err == nil {
-			return e.commit(res, k)
+			return e.commit(res, k, inputs)
 		}
 
 		if err = e.aborted(tick, err, k); err != nil {
@@ -170,7 +171,7 @@ func (e *engine) run(inputs []cardinal.Input, k known) (cardinal.TickResult, boo
 	if cause == nil {
 		res.Replies = e.merge(res.Replies)
 
-		return e.commit(res, k)
+		return e.commit(res, k, inputs)
 	}
 
 	if err := e.aborted(tick, cause, k); err != nil {
@@ -239,8 +240,9 @@ func (e *engine) merge(replies []cardinal.Reply) []cardinal.Reply {
 	return e.replies
 }
 
-// commit does what follows a committed tick, live and replayed alike.
-func (e *engine) commit(res cardinal.TickResult, k known) (cardinal.TickResult, bool, error) {
+// commit does what follows a committed tick, live and replayed alike. inputs are the tick's, one
+// per reply of res in input order, the commands of a retried tick included.
+func (e *engine) commit(res cardinal.TickResult, k known, inputs []cardinal.Input) (cardinal.TickResult, bool, error) {
 	if e.j != nil && !k.closed {
 		e.j.committed = res.Tick
 	}
@@ -250,9 +252,9 @@ func (e *engine) commit(res cardinal.TickResult, k known) (cardinal.TickResult, 
 	}
 
 	// The tick's outcome, which a replay checks the tick against, and without which a recovery
-	// cannot know that the tick finished.
+	// cannot know that the tick finished: the digest, and the replies to durable commands.
 	if !k.closed {
-		if err := e.j.commit(res.Tick, res.Digest); err != nil {
+		if err := e.j.commit(res.Tick, res.Digest, inputs, res.Replies); err != nil {
 			return res, true, err
 		}
 	}

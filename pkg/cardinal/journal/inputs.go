@@ -32,6 +32,9 @@ type inputType struct {
 	codec   *wire.RowCodec
 	typ     reflect.Type
 	command bool
+	// durable is set for a command the game declared durable (cardinal.Durable): the commit record
+	// of a tick holds the reply the tick gave it.
+	durable bool
 	ack     bool
 	// unbounded is set for a type whose values can nest without limit, and so deeper than the
 	// codec will decode: see unboundedTypes. Only a body of such a type needs checking before it
@@ -68,6 +71,9 @@ type inputTable struct {
 	// ack is the acknowledgement of an outbox message, which every shard takes and no catalog
 	// lists.
 	ack *inputType
+	// durable is set when the shard has a durable command: only then does a commit record hold
+	// replies.
+	durable bool
 	// touched lists the types whose pools the last decode drew on.
 	touched []*inputType
 }
@@ -94,6 +100,8 @@ func newInputTable(
 
 		it := newInputType(entry.Type, entry.Name)
 		it.mark, it.codec, it.command, it.unbounded = uint64(bound.ID), bound.Codec, command, unbounded[bound.Name]
+		it.durable = command && entry.Durable
+		t.durable = t.durable || it.durable
 
 		t.add(it)
 		t.byID[bound.ID] = it
@@ -128,6 +136,22 @@ func (t *inputTable) isCommand(body any) bool {
 	ref, ok := t.byGo[reflect.TypeOf(body)]
 
 	return ok && ref.typ.command
+}
+
+// durableInputs appends to dst the indexes of the inputs whose bodies are values of a command the
+// game declared durable, or pointers to one, and returns it.
+func (t *inputTable) durableInputs(dst []int, inputs []cardinal.Input) []int {
+	if !t.durable {
+		return dst
+	}
+
+	for i := range inputs {
+		if ref, ok := t.byGo[reflect.TypeOf(inputs[i].Body)]; ok && ref.typ.durable {
+			dst = append(dst, i)
+		}
+	}
+
+	return dst
 }
 
 // appendInput appends one input to a record. A body of a type the shard has not registered is

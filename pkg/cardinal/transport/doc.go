@@ -84,10 +84,14 @@
 // The reply to a durable command that is sent again from memory, to a client that repeated the
 // command on a new session, follows the same rule: it goes in a ReplyBatch of its own, at once
 // when the tick that answered the command is durable, which every tick before the process started
-// is, and held for that tick otherwise. A batch is never queued ahead of its session's baseline,
-// which is queued when the session attaches, before anything can be held for it. A held batch of
-// a session that has ended is dropped: its client sends the commands again on its next session
-// and is answered from memory then, or was told a new sequence space and has failed them.
+// is, and held for that tick otherwise. After a restart it is the reply the journal holds: package
+// journal writes a durable command's reply into its tick's commit record, which is durable before
+// the reply leaves the shard, and a recovery hands that reply to [Memory.Replay] in place of any
+// other the recovering build computes. A client that repeats the command is told what it was
+// told. A batch is never queued ahead of its session's baseline, which is queued when the session
+// attaches, before anything can be held for it. A held batch of a session that has ended is
+// dropped: its client sends the commands again on its next session and is answered from memory
+// then, or was told a new sequence space and has failed them.
 //
 // The tick loop never waits for the disk, so a journal that falls behind makes the held replies
 // grow. They are bounded by [Options.HeldBytes]. When what is held has reached the bound and more

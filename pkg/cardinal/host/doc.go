@@ -247,10 +247,13 @@
 // history as its own and serves what it computes. That is sound only for the binary that logged
 // the history, or one whose simulation is unchanged from it: the same systems computing the same
 // results from the same inputs. Any other binary serves outcomes the logged ones never had, which
-// a digest that still matches does not show: a command answered otherwise changes no state. The
-// configuration must be the logged one too, outbox limits included: under the logged config hash
-// each replayed tick's digest is checked, and under another the ticks are replayed unchecked, as
-// another build's, and the limits decide anew what the history's posts were. Remove the pin once
+// a digest that still matches does not show: a command answered otherwise may change no state.
+// The replies to durable commands are the exception: the journal holds each with its tick, and a
+// pinned binary that answers one otherwise does not start, the recovery diverging at that tick.
+// The configuration must be the logged one too, outbox limits included: under the logged config
+// hash each replayed tick's digest and durable replies are checked, and under another the ticks
+// are replayed unchecked, as another build's, a durable command keeps the reply the journal holds
+// for it, and the limits decide anew what the history's posts were. Remove the pin once
 // the binary has recovered and stopped cleanly, or it keeps naming every later build that
 // version. A pin replaces the whole version, the executable's part and the config hash's; the
 // version mode prints it.
@@ -290,11 +293,13 @@
 // has the tick. A process that is killed may have sent its clients ticks the next process does
 // not have: it comes back at the last tick its journal has, which can be lower than what a client
 // saw, and the client's state is replaced by the baseline of its next stream. A reply a client
-// holds to a durable command is of a command the journal says ran; a reply to another command
-// can be of a lost tick, a lost acknowledgement (see package transport, "Only durable replies
-// wait for the journal"). No command runs twice either way. With CARDINAL_JOURNAL_SYNC=none the
-// watermark is what is written, not what is synced: enough against a kill of the process, not
-// against a loss of power.
+// holds to a durable command is of a command the journal says ran, and is the reply the journal
+// holds: the tick's commit record carries it, and the memory a recovery rebuilds of the sessions'
+// commands takes it from there, so a client that sends the command again after a restart is told
+// the same. A reply to another command can be of a lost tick, a lost acknowledgement (see package
+// transport, "Only durable replies wait for the journal"). No command runs twice either way. With
+// CARDINAL_JOURNAL_SYNC=none the watermark is what is written, not what is synced: enough against
+// a kill of the process, not against a loss of power.
 //
 // Nothing in the loop waits for a client or for the disk: frames are queued for writers of their
 // own, and the journal writes behind the loop's back. A journal that falls behind makes the held

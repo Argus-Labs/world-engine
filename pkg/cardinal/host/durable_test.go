@@ -2,6 +2,7 @@ package host_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -44,12 +45,20 @@ type Vault struct {
 type VaultSystem struct {
 	Deposits cardinal.Cmds[Deposit]
 	Vault    cardinal.WriteSingleton[Vault]
+
+	// Refusal, when set, is what a negative slip is rejected with instead of "no such slip": a
+	// build that answers otherwise and computes the same state.
+	Refusal string
 }
 
 // Run implements the system.
 func (s VaultSystem) Run(cardinal.Tick) {
 	s.Deposits.Each(func(cmd cardinal.Cmd[Deposit]) error {
 		if cmd.Body.Slip < 0 {
+			if s.Refusal != "" {
+				return cardinal.Reject(s.Refusal)
+			}
+
 			return cardinal.Reject("no such slip")
 		}
 
@@ -64,10 +73,15 @@ func (s VaultSystem) Run(cardinal.Tick) {
 // vaultModule is the module of the Deposit command, declared with the options a test gives:
 // cardinal.Durable(), or nothing.
 func vaultModule(opts ...cardinal.Option) cardinal.ModuleDef {
+	return vaultModuleWith(VaultSystem{}, opts...)
+}
+
+// vaultModuleWith is vaultModule with a system configured as the test says.
+func vaultModuleWith(sys VaultSystem, opts ...cardinal.Option) cardinal.ModuleDef {
 	return cardinal.Module("vault",
 		cardinal.Singleton[Vault](cardinal.Public),
 		cardinal.Command[Deposit](opts...),
-		cardinal.System[VaultSystem](),
+		cardinal.System(sys),
 	)
 }
 
@@ -629,4 +643,86 @@ func TestDurableMarkIsNotInTheJournal(t *testing.T) {
 			assert.Equal(t, []uint32{1, 1}, deposited(t, other, 11, 13))
 		})
 	}
+}
+
+// TestRepeatAfterACrashIsAnsweredWhatTheJournalRecords is the review's F1 with an actual
+// reconnect. A client's durable command is rejected, the client is told so, and the process is
+// killed. The binary that comes back answers that command otherwise, with the same state: no
+// digest tells it from the one that logged the tick. The client comes back and sends the command
+// again, and is answered from the sequence memory the recovery rebuilt.
+//
+// It used to be told the new binary's answer, which no tick of the shard ever gave it. The
+// journal's commit record holds the reply the client was given, and:
+//
+//   - pinned to the logged version (CARDINAL_SIM_VERSION) under another configuration, the binary
+//     replays the history as another build's, unchecked, and its memory has the logged answer:
+//     the client is told again what it was told, from the tick that told it;
+//   - pinned under the logged configuration, the binary is the logging build as far as any check
+//     goes, and its answer diverges from the log: it does not start.
+func TestRepeatAfterACrashIsAnsweredWhatTheJournalRecords(t *testing.T) {
+	t.Parallel()
+
+	version := sha256.Sum256([]byte("the build that logged the history"))
+	pinned := func(config string) func(*host.Options) {
+		return func(opts *host.Options) {
+			opts.SimVersion = version
+			opts.ModuleConfig = []byte(config)
+		}
+	}
+
+	mods := game(2, transport.Module(), host.DebugModule(), vaultModule(cardinal.Durable()))
+	first := startStepped(t, mods, pinned("logged"))
+
+	alice := newCaller(t, 0, first.host.Catalog()).connect(first.url)
+	token, _ := alice.said()
+
+	alice.deposit(1, -1)
+	first.taken(1)
+
+	ran := first.step(1)
+	told := alice.reply(1)
+
+	require.Equal(t, codeRejected, told.Code)
+	require.Equal(t, "no such slip", told.Message)
+	require.Equal(t, ran, told.Tick)
+
+	// Killed: the client holds its reply, so the journal has the tick.
+	logged, again := first.left(), first.left()
+
+	otherwise := game(2, transport.Module(), host.DebugModule(),
+		vaultModuleWith(VaultSystem{Refusal: "the vault is closed"}, cardinal.Durable()))
+
+	// Under the logged configuration the other binary passes for the logging one, until its answer.
+	h, err := host.New(crashOptions(t, again, otherwise, pinned("logged")), otherwise...)
+	if h != nil {
+		require.NoError(t, h.Close(), "a host that should not have started")
+	}
+
+	var diverged *journal.DivergenceError
+
+	if assert.ErrorAs(t, err, &diverged) {
+		assert.Equal(t, ran, diverged.Tick)
+	}
+
+	// Under another configuration it starts, and counts what it replayed as unverified.
+	second := steppedOn(t, logged, otherwise, pinned("another"))
+	recovery := second.host.Recovery()
+
+	require.Equal(t, ran, recovery.Tick)
+	assert.Equal(t, recovery.Replayed, recovery.Unverified, "%+v", recovery)
+
+	alice.close()
+	alice.connect(second.url)
+
+	kept, same := alice.said()
+	require.Equal(t, token, kept)
+	require.True(t, same, "the journal kept the client's sequence space")
+
+	alice.deposit(1, -1)
+
+	repeated := alice.reply(1)
+	assert.Equal(t, codeRejected, repeated.Code)
+	assert.Equal(t, "no such slip", repeated.Message, "the answer the client was first given")
+	assert.Equal(t, ran, repeated.Tick, "from the tick that gave it")
+	assert.Equal(t, uint64(1), second.host.SessionStats().Replayed, "answered from memory, not run again")
 }
