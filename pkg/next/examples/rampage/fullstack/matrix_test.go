@@ -86,8 +86,10 @@ func measureReplay(t *testing.T, b build, s setup, dir string, want *replayed) m
 	out := parseReplay(t, got.stdout)
 	m := measured{build: b.name, ticks: len(out.digests)}
 
-	// The first tick the two replays differ on. The binary's replay stops at the first tick whose
-	// digest is not the journal's, so a tick it did not print is a tick it did not reach.
+	// The first tick the two replays differ on. Another build than the one that wrote the journal
+	// does not check the journal's digests, which are not its own to compare: it runs every tick
+	// and counts it unverified, and this comparison is the check. A tick it did not print is a tick
+	// it did not reach.
 	for tick := want.first; tick <= want.last; tick++ {
 		if digest, ok := out.digests[tick]; !ok || digest != want.digests[tick] {
 			m.diverged = tick

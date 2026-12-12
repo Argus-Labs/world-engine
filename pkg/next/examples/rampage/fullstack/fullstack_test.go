@@ -85,15 +85,21 @@ func wireCode(code cardinal.ReplyCode) cardinalv2.ReplyCode {
 
 var (
 	replayTick = regexp.MustCompile(`^tick=(\d+) digest=([0-9a-f]{16})$`)
-	replayOK   = regexp.MustCompile(`^replay ok journal=\S+ from=(\d+) to=(\d+) ticks=(\d+) digest=([0-9a-f]{16})$`)
-	replayDiff = regexp.MustCompile(
-		`^replay diverged journal=\S+ from=(\d+) to=(\d+) ticks=(\d+) first_divergence=(\d+)$`)
+	// The summary of a replay that did not diverge: "ok" when it verified every tick, "unverified"
+	// when it could not check some.
+	replayOK = regexp.MustCompile(`^replay (ok|unverified) journal=\S+ from=(\d+) to=(\d+) ticks=(\d+) ` +
+		`verified=(\d+) reconstructed=(\d+) unverified=(\d+) digest=([0-9a-f]{16})$`)
+	replayDiff = regexp.MustCompile(`^replay diverged journal=\S+ from=(\d+) to=(\d+) ticks=(\d+) ` +
+		`verified=\d+ reconstructed=\d+ unverified=\d+ first_divergence=(\d+)$`)
 )
 
 // replayOutput is what `shard replay --digests` printed.
 type replayOutput struct {
-	ok              bool
+	// ok is set when the replay did not diverge, and verified when it also checked every tick.
+	ok, verified    bool
 	from, to, ticks uint64
+	// counts are the ticks the replay verified, reconstructed and could not verify, in that order.
+	counts [3]uint64
 	// diverged is the first tick whose digest was not the journal's, when the replay was not ok.
 	diverged uint64
 	digests  map[cardinal.TickNum]uint64
@@ -121,7 +127,9 @@ func parseReplay(tb testing.TB, stdout string) replayOutput {
 		}
 
 		if m := replayOK.FindStringSubmatch(line); m != nil {
-			out.ok, out.from, out.to, out.ticks = true, number(m[1], 10), number(m[2], 10), number(m[3], 10)
+			out.ok, out.verified = true, m[1] == "ok"
+			out.from, out.to, out.ticks = number(m[2], 10), number(m[3], 10), number(m[4], 10)
+			out.counts = [3]uint64{number(m[5], 10), number(m[6], 10), number(m[7], 10)}
 
 			continue
 		}
@@ -135,9 +143,9 @@ func parseReplay(tb testing.TB, stdout string) replayOutput {
 	return out
 }
 
-// requireSameReplay runs `shard replay --journal dir --digests` with a build of the binary and
-// requires what it prints to be the replay of this process: the whole journal, from its first
-// tick, with the same digest after every tick.
+// requireSameReplay runs `shard replay --journal dir --digests` with a build of the binary that
+// wrote the journal and requires what it prints to be the replay of this process: the whole
+// journal, from its first tick, every tick verified, with the same digest after every tick.
 //
 // The digests are compared, and not only the exit status: the exit status says the binary's
 // replay agrees with the journal, and the comparison says it agrees with this process's too.
@@ -148,10 +156,11 @@ func requireSameReplay(t *testing.T, b build, s setup, dir string, want *replaye
 	require.Equal(t, host.ExitOK, got.code, "stdout: %.2000s\nstderr: %s", got.stdout, got.stderr)
 
 	out := parseReplay(t, got.stdout)
-	require.True(t, out.ok, "stdout: %.2000s", got.stdout)
+	require.True(t, out.verified, "stdout: %.2000s", got.stdout)
 	require.Equal(t, uint64(1), out.from)
 	require.Equal(t, uint64(want.last), out.to)
 	require.Equal(t, uint64(want.last), out.ticks)
+	require.Equal(t, [3]uint64{uint64(want.last), 0, 0}, out.counts, "verified, reconstructed, unverified")
 	require.Equal(t, want.digests, out.digests, "the binary's replay and this process's differ")
 
 	last := strings.TrimSpace(got.stdout)

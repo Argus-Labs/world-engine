@@ -25,8 +25,11 @@ import (
 // A recovery of such a directory runs the last record again as the live tick it was, meets the
 // abort again, logs it and goes on: nothing is lost. A replay of the directory before any
 // recovery reproduces every tick before that one and reports the tick as the log's open tail,
-// which is not a divergence. replayLeft tells that from a journal that really does not replay,
-// and this test holds it to both.
+// which is not a divergence, and which the replay could not check. replayLeft tells that from a
+// journal that really does not replay, and this test holds it to both.
+//
+// The journal is written here under the simulation version of the shard binary, built from the
+// same source, so that the binary's replay counts the ticks as its own and verifies them.
 func TestAnAbortTheKillCutOff(t *testing.T) {
 	const (
 		trippedAt = 12
@@ -40,10 +43,12 @@ func TestAnAbortTheKillCutOff(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
+	version := simVersion(t, native(), s)
 	options := func(onAbort func(cardinal.TickNum, error)) journal.Options {
 		return journal.Options{
 			Catalog: catalog, Lock: game.WireLock(), Shard: s.shardOptions(t), ModuleConfig: s.config().Encode(),
 			SnapshotEvery: uint64(s.snapshotRate), KeepSnapshots: -1, Strict: true, OnAbort: onAbort,
+			SimVersion: version,
 		}
 	}
 
@@ -110,17 +115,20 @@ func TestAnAbortTheKillCutOff(t *testing.T) {
 		require.Equal(t, digests[tick], digest, "tick %d", tick)
 	}
 
-	// The shard binary's replay of it says the same: the ticks before reproduce, the last one is
-	// named as the open tail, and the mode does not fail.
+	// The shard binary's replay of it says the same: the ticks before reproduce and are verified,
+	// the last one is named as the open tail, with its abort, and the mode does not fail; it exits
+	// with ExitUnverified, because the tail was not checked.
 	ofBinary := copyJournal(t, left)
 	ran := runShard(t, native(), s.env(ofBinary), "replay", "--journal", ofBinary, "--digests")
-	require.Equal(t, host.ExitOK, ran.code, "stdout: %.2000s\nstderr: %s", ran.stdout, ran.stderr)
-	require.Contains(t, ran.stdout, fmt.Sprintf("\nopen tail tick=%d reason=", trippedAt))
+	require.Equal(t, host.ExitUnverified, ran.code, "stdout: %.2000s\nstderr: %s", ran.stdout, ran.stderr)
+	require.Regexp(t, fmt.Sprintf(`\nopen tail tick=%d reason=".*tripped.*"\n`, trippedAt), ran.stdout)
 
 	printed := parseReplay(t, ran.stdout)
 	require.True(t, printed.ok, "stdout: %.2000s", ran.stdout)
+	require.False(t, printed.verified)
 	require.Equal(t, uint64(trippedAt-1), printed.to)
 	require.Equal(t, uint64(trippedAt-1), printed.ticks)
+	require.Equal(t, [3]uint64{trippedAt - 1, 0, 0}, printed.counts, "verified, reconstructed, unverified")
 	require.Equal(t, got.digests, printed.digests)
 
 	// A recovery of it: the last record is run again, aborts again, and commits without its

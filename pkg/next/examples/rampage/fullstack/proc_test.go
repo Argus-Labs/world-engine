@@ -3,11 +3,13 @@ package fullstack_test
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
+	"github.com/argus-labs/world-engine/pkg/next/cardinal/host"
 	"github.com/argus-labs/world-engine/pkg/next/examples/rampage/arena"
 )
 
@@ -262,6 +265,25 @@ func command(ctx context.Context, b build, path string, env []string, args ...st
 	return cmd
 }
 
+// simVersion returns the simulation version of a build of the shard binary under the setup, which
+// its version mode prints.
+func simVersion(tb testing.TB, b build, s setup) [32]byte {
+	tb.Helper()
+
+	got := runShard(tb, b, s.env(tb.TempDir()), "version")
+	require.Equal(tb, host.ExitOK, got.code, "stderr: %s", got.stderr)
+
+	m := regexp.MustCompile(`(?m)^sim_version=([0-9a-f]{64})$`).FindStringSubmatch(got.stdout)
+	require.NotNil(tb, m, "stdout: %s", got.stdout)
+
+	var version [32]byte
+
+	_, err := hex.Decode(version[:], []byte(m[1]))
+	require.NoError(tb, err)
+
+	return version
+}
+
 // ran is what a process that was run to its end printed and exited with.
 type ran struct {
 	stdout, stderr string
@@ -315,16 +337,19 @@ type server struct {
 
 // started is what a server's log says of its start.
 type started struct {
-	url         string
-	tick        cardinal.TickNum
-	snapshot    cardinal.TickNum
-	replayed    int
-	unverified  int
-	history     uint64
-	streamEpoch uint64
-	fresh       bool
-	rerun       bool
-	tornBytes   int
+	url      string
+	tick     cardinal.TickNum
+	snapshot cardinal.TickNum
+	// replayed is how many ticks the recovery ran again, and verified, reconstructed and
+	// unverified say how each was checked.
+	replayed                            int
+	verified, reconstructed, unverified int
+	simVersion                          string
+	history                             uint64
+	streamEpoch                         uint64
+	fresh                               bool
+	rerun                               bool
+	tornBytes                           int
 }
 
 // serverLog takes a server's output: it keeps the lines, and reads the start out of them.
@@ -339,17 +364,20 @@ type serverLog struct {
 
 // logLine is the part of a log line the tests read.
 type logLine struct {
-	Message     string `json:"message"`
-	Address     string `json:"address"`
-	Tick        uint64 `json:"tick"`
-	Snapshot    uint64 `json:"snapshot"`
-	Replayed    int    `json:"replayed"`
-	Unverified  int    `json:"unverified"`
-	History     uint64 `json:"history"`
-	StreamEpoch uint64 `json:"stream_epoch"`
-	Fresh       bool   `json:"fresh"`
-	Rerun       bool   `json:"rerun"`
-	TornBytes   int    `json:"torn_bytes"`
+	Message       string `json:"message"`
+	Address       string `json:"address"`
+	Tick          uint64 `json:"tick"`
+	Snapshot      uint64 `json:"snapshot"`
+	Replayed      int    `json:"replayed"`
+	Verified      int    `json:"verified"`
+	Reconstructed int    `json:"reconstructed"`
+	Unverified    int    `json:"unverified"`
+	SimVersion    string `json:"sim_version"`
+	History       uint64 `json:"history"`
+	StreamEpoch   uint64 `json:"stream_epoch"`
+	Fresh         bool   `json:"fresh"`
+	Rerun         bool   `json:"rerun"`
+	TornBytes     int    `json:"torn_bytes"`
 }
 
 func (l *serverLog) Write(p []byte) (int, error) {
@@ -387,7 +415,8 @@ func (l *serverLog) line(text string) {
 	case "the shard was recovered from its journal":
 		l.start = started{
 			tick: cardinal.TickNum(line.Tick), snapshot: cardinal.TickNum(line.Snapshot),
-			replayed: line.Replayed, unverified: line.Unverified, history: line.History,
+			replayed: line.Replayed, verified: line.Verified, reconstructed: line.Reconstructed,
+			unverified: line.Unverified, simVersion: line.SimVersion, history: line.History,
 			streamEpoch: line.StreamEpoch, fresh: line.Fresh, rerun: line.Rerun, tornBytes: line.TornBytes,
 		}
 	case "the shard is serving":

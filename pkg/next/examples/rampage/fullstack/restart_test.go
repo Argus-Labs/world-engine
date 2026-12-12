@@ -127,11 +127,20 @@ func TestKillAndRestart(t *testing.T) {
 
 		starts = append(starts, k.next)
 
-		// It is the same history, under a new stream epoch, and what it replayed it could check.
+		// It is the same history, under a new stream epoch, and the same binary, which checked what
+		// it replayed: every tick against the outcome the journal holds, but for the last record
+		// when the kill cut its commit record off, which it ran again.
 		assert.False(t, k.next.fresh)
 		assert.Equal(t, one.history, k.next.history, "a restart is the same history")
 		assert.Greater(t, k.next.streamEpoch, running.streamEpoch, "a restart is a new stream epoch")
+		assert.Equal(t, one.simVersion, k.next.simVersion, "the same binary")
 		assert.Zero(t, k.next.unverified)
+		assert.Equal(t, k.next.replayed, k.next.verified+k.next.reconstructed)
+		assert.LessOrEqual(t, k.next.reconstructed, 1, "only the last record goes without its outcome")
+
+		if k.next.reconstructed == 1 {
+			assert.True(t, k.next.rerun, "a reconstructed tick is the record run again")
+		}
 
 		return k
 	}
