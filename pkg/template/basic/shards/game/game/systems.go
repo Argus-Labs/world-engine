@@ -138,13 +138,18 @@ func (s AttackPlayerSystem) Run(cardinal.Tick) {
 			return cardinal.Rejectf("no player is called %q", cmd.Body.Target)
 		}
 
-		health := s.Health.Mut(target)
-		if health == nil {
+		// Get, edit, Set: a copy of the row, written back. Each command runs in a savepoint, and
+		// a row taken with Mut stays borrowed until the system returns, so every later command of
+		// the batch would save it again.
+		health, ok := s.Health.Get(target)
+		if !ok {
 			return cardinal.Rejectf("%q cannot be damaged", cmd.Body.Target)
 		}
 
 		health.HP -= int(cmd.Body.Damage)
 		if health.HP > 0 {
+			s.Health.Set(target, health)
+
 			return nil
 		}
 
