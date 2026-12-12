@@ -39,7 +39,8 @@ type Options struct {
 	Project string
 	ShardID string
 
-	// TickRate is the shard's fixed ticks per second. Zero means cardinal.DefaultTickRate.
+	// TickRate is the shard's fixed ticks per second, at most cardinal.MaxTickRate. Zero means
+	// cardinal.DefaultTickRate.
 	TickRate int
 	// Stages lists the shard's stages in run order, as in cardinal.ShardOptions.
 	Stages []cardinal.StageName
@@ -320,19 +321,18 @@ func (o *Options) normalize() error {
 		return o.err
 	}
 
+	// Before anything is opened: a rate with no interval would stop the loop at its first tick.
+	if err := o.checkTickRate(); err != nil {
+		return err
+	}
+
 	switch {
-	case o.TickRate < 0:
-		return fmt.Errorf("host: the tick rate is %d", o.TickRate)
 	case o.JournalDir == "":
 		return errors.New("host: no journal directory: set Options.JournalDir or CARDINAL_JOURNAL_DIR")
 	case o.Lock == "":
 		return errors.New(
 			"host: no wire lock: call host.Wire with the game's WireLock and WireCodecs, or set Options.Lock",
 		)
-	}
-
-	if o.TickRate == 0 {
-		o.TickRate = cardinal.DefaultTickRate
 	}
 
 	if o.Listen == "" {
@@ -345,6 +345,20 @@ func (o *Options) normalize() error {
 
 	if o.ShutdownTimeout <= 0 {
 		o.ShutdownTimeout = DefaultShutdownTimeout
+	}
+
+	return nil
+}
+
+// checkTickRate refuses a tick rate whose tick has no interval, as the shard would, and fills
+// the default in.
+func (o *Options) checkTickRate() error {
+	if _, err := cardinal.TickInterval(o.TickRate); err != nil {
+		return fmt.Errorf("host: Options.TickRate (CARDINAL_TICK_RATE): %w", err)
+	}
+
+	if o.TickRate == 0 {
+		o.TickRate = cardinal.DefaultTickRate
 	}
 
 	return nil

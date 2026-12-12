@@ -107,7 +107,8 @@
 //
 //	CARDINAL_PROJECT             name of the project, for logs and telemetry
 //	CARDINAL_SHARD_ID            name of the shard, for logs and telemetry
-//	CARDINAL_TICK_RATE           ticks per second, a whole number (default 20)
+//	CARDINAL_TICK_RATE           ticks per second, a whole number up to 1000000000, a tick a
+//	                             nanosecond (cardinal.MaxTickRate) (default 20)
 //	CARDINAL_GENESIS             simulated time of tick 0, RFC 3339 (default: the first start)
 //	CARDINAL_LISTEN              TCP address to serve on (default ":5000")
 //	CARDINAL_JOURNAL_DIR         journal directory (default "journal")
@@ -131,9 +132,11 @@
 //
 // # Booting
 //
-// [New] opens the journal directory, which locks it: one process serves a journal at a time, and
-// a second is refused with [ErrJournalInUse]. It builds the shard and checks its schema against
-// the wire lock, so a binary whose lock is stale does not serve. It then recovers the shard from
+// [New] first checks the options, the tick rate among them: a rate whose tick would be shorter
+// than a nanosecond is refused before anything is opened or bound. It opens the journal
+// directory, which locks it: one process serves a journal at a time, and a second is refused with
+// [ErrJournalInUse]. It builds the shard and checks its schema against the wire lock, so a binary
+// whose lock is stale does not serve. It then recovers the shard from
 // the journal and logs what the recovery found: how many ticks were replayed and how many of them
 // were verified, reconstructed and unverified (as in the replay mode), whether the last tick was
 // run again, how many torn bytes were dropped, whether the snapshot was migrated. A last tick that

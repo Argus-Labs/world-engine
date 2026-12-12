@@ -39,3 +39,8 @@ func SessionsDrain(opts Options) time.Duration {
 
 	return budget.drain - budget.teardown
 }
+
+// TickRate returns the tick rate the host runs at, its default filled in.
+func (h *Host) TickRate() int {
+	return h.opts.TickRate
+}

@@ -128,8 +128,8 @@ func build(opts *Options, genesis time.Time, mods []cardinal.ModuleDef) (*cardin
 			"host: no wire lock: call host.Wire with the game's WireLock and WireCodecs before host.Main")
 	}
 
-	if opts.TickRate == 0 {
-		opts.TickRate = cardinal.DefaultTickRate
+	if err := opts.checkTickRate(); err != nil {
+		return nil, nil, err
 	}
 
 	shard, err := cardinal.NewShard(opts.shardOptions(genesis), mods...)
