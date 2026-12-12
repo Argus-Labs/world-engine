@@ -41,7 +41,7 @@ const startFailureAdvice = " (the world may be in a bad state — a purge usuall
 
 // WorldLifecycleInput is the structured input for the world_lifecycle tool.
 type WorldLifecycleInput struct {
-	Operation string `json:"operation"            jsonschema:"enum=start,enum=stop,enum=purge" jsonschema_description:"Lifecycle op. 'start' starts NATS, Postgres and the shards as containers — run/boot/launch it. 'stop' stops the containers and keeps database and NATS state — shut down/turn off/pause. 'purge' removes the world's containers, volumes and network — wipe/clean/nuke/reset/start over; this stops it too, so never pair a stop with it."`
+	Operation string `json:"operation"            jsonschema:"enum=start,enum=stop,enum=purge" jsonschema_description:"Lifecycle op. 'start' starts NATS, Postgres and the shards as containers — run/boot/launch it. 'stop' stops the containers and keeps database and NATS state — shut down/turn off; to halt ticking with the containers still up, use debug_control pause instead. 'purge' removes the world's containers, volumes and network — wipe/clean/nuke/reset/start over; this stops it too, so never pair a stop with it."`
 	WorldPath string `json:"world_path,omitempty"                                              jsonschema_description:"Path to the world project directory containing world.toml. Required for every operation: 'start' compiles and deploys its shards; 'stop' and 'purge' act on its containers."`
 	Purge     bool   `json:"purge,omitempty"                                                   jsonschema_description:"Only valid with 'start': purge the world first so it comes up completely fresh — the 'clean everything and start it again' request. The 'purge' operation already wipes the world, and 'stop' deliberately preserves state."`
 }
@@ -63,8 +63,7 @@ func (s *mcpServer) registerWorldLifecycleTool(srv *server.MCPServer) {
 		"world_lifecycle",
 		mcp.WithDescription(
 			"Drive the local world's lifecycle on Docker: bring the world up, shut it down, or wipe it. "+
-				"Callers rarely use these words — 'run the world', 'turn it off', 'clean the "+
-				"docker and start it again', 'nuke everything', 'start from scratch' all land here. "+
+				"Use it for any request to run, stop, or wipe the whole local world, however it is phrased. "+
 				"'start' runs NATS, Postgres and the shards of the world at world_path as containers, building "+
 				"the shards first so code that won't compile leaves Docker untouched; the edge proxy on "+
 				"localhost:8080 runs inside this MCP process. 'stop' stops the containers and preserves state, "+

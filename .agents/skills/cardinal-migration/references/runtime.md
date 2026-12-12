@@ -5,8 +5,7 @@
 - world-engine `v0.18.0`. It has the same Cardinal API, snapshot format and generated
   code as v0.17.x, adds `cardinal.NewTestWorld`, and removes the pprof server and the
   debug `StreamPerf` RPC. v1.0.0 and v1.0.1 are retracted; v1.0.1 is v0.17.1. From a
-  v1.0.1 pin, `go get ...@v0.18.0` downgrades by semver and works; `@latest` resolves to
-  v0.18.0.
+  v1.0.1 pin, `go get ...@v0.18.0` downgrades by semver and works.
 - Go `1.27.1`. The API uses generic methods (`w.Commands[T]()`). Set `go 1.27.1` in
   go.mod; `go get` raises it for you. Builders pinned to an older Go image fail.
 - World CLI ships in the world-engine module. Install the global command with
