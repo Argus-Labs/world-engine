@@ -445,3 +445,18 @@ func TestItemErrReportsFalloutAsCanceled(t *testing.T) {
 		t.Fatalf("canceled group: want context.Canceled, got %v", got)
 	}
 }
+
+// TestStopOptionsOutlastAShardsCleanShutdown: a stop sends SIGINT and waits longer than a shard's
+// clean shutdown, two host bounds of 15 s, before Docker kills the container.
+func TestStopOptionsOutlastAShardsCleanShutdown(t *testing.T) {
+	t.Parallel()
+
+	opts := stopOptions()
+	if opts.Signal != "SIGINT" {
+		t.Fatalf("stop signal %q, want SIGINT", opts.Signal)
+	}
+
+	if opts.Timeout == nil || *opts.Timeout <= 2*15 {
+		t.Fatalf("stop timeout %v s: a shard needs more than 30 s, and none is Docker's 10 s", opts.Timeout)
+	}
+}

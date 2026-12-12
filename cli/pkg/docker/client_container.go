@@ -84,11 +84,7 @@ func (c *Client) removeContainer(ctx context.Context, name string, keepVolumes b
 
 	// A container that disappears after the inspect is already gone, which is the goal.
 	id := res.Container.ID
-	if _, err := c.client.ContainerStop(
-		ctx,
-		id,
-		client.ContainerStopOptions{Signal: "SIGINT"},
-	); err != nil && !cerrdefs.IsNotFound(err) {
+	if _, err := c.client.ContainerStop(ctx, id, stopOptions()); err != nil && !cerrdefs.IsNotFound(err) {
 		return eris.Wrapf(err, "stop container %s", name)
 	}
 
@@ -246,6 +242,20 @@ func (c *Client) startContainer(ctx context.Context, svc service.Service, fresh 
 	return nil
 }
 
+// stopGraceSeconds is how long a stop waits after SIGINT before Docker kills the container. A
+// shard's clean shutdown takes up to two of its host's shutdown bounds (15 s each by default):
+// the links, then the sessions' last frames and the journal's last snapshot. Docker's own default
+// of 10 s would kill it before the snapshot, and a shard killed that way refuses to start again
+// on a rebuilt image, which cannot recover history another build logged.
+const stopGraceSeconds = 35
+
+// stopOptions stops a container the way a shard stops cleanly: SIGINT, then stopGraceSeconds.
+func stopOptions() client.ContainerStopOptions {
+	grace := stopGraceSeconds
+
+	return client.ContainerStopOptions{Signal: "SIGINT", Timeout: &grace}
+}
+
 // stopContainer sends SIGINT and waits for exit; a missing container is a no-op.
 func (c *Client) stopContainer(ctx context.Context, name string) error {
 	exist, err := c.containerExists(ctx, name)
@@ -253,7 +263,7 @@ func (c *Client) stopContainer(ctx context.Context, name string) error {
 		return err
 	}
 
-	if _, err := c.client.ContainerStop(ctx, name, client.ContainerStopOptions{Signal: "SIGINT"}); err != nil {
+	if _, err := c.client.ContainerStop(ctx, name, stopOptions()); err != nil {
 		return eris.Wrapf(err, "stop container %s", name)
 	}
 
