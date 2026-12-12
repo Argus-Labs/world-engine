@@ -427,7 +427,9 @@ type ChainDef struct {
 	// Surface materials for each segment. These are cloned.
 	// The length must be 1 or len(Points). This allows you to provide one
 	// material for all segments or a unique material per segment. For open
-	// chains, the material on the ghost segments are place holders.
+	// chains, the material on the ghost segments are place holders: solid
+	// segment i takes Materials[i+1]. SetChainSurfaceMaterial takes the solid
+	// segment index, not the Materials index.
 	Materials []SurfaceMaterial
 
 	// Contact filtering data.

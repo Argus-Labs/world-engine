@@ -1137,7 +1137,20 @@ func (w *World) SetShapeFilter(shapeID ShapeID, filter Filter) {
 }
 
 // SetChainSurfaceMaterial sets the material on a chain shape at the given
-// index (upstream b2Chain_SetSurfaceMaterial).
+// index (upstream b2Chain_SetSurfaceMaterial). A single-material chain takes
+// index 0 and applies the material to every segment. Otherwise materialIndex
+// is a solid-segment index in ChainSegments order, in [0, ChainSegmentCount).
+// An index outside that range panics in every build.
+//
+// Deviation from upstream: the setter comes from upstream af12713, which
+// indexed segments by material index and asserted
+// materialCount == segment count. That holds for loops, but an open chain of
+// n points keeps n materials for n-3 solid segments (segment i takes
+// ChainDef.Materials[i+1]), so every per-point update on an open chain
+// tripped the assert. The segment-index bound follows upstream #1107, which
+// bounds the index by the segment count. #1107 also moved single-material
+// fan-out to b2Chain_SetAllSurfaceMaterials; this port keeps the fan-out at
+// index 0 on purpose, because physics2d callers rely on it.
 func (w *World) SetChainSurfaceMaterial(chainID ChainID, material SurfaceMaterial, materialIndex int) {
 	if w.locked {
 		assert(false)
@@ -1145,12 +1158,16 @@ func (w *World) SetChainSurfaceMaterial(chainID ChainID, material SurfaceMateria
 	}
 
 	chain := w.getChainShape(chainID)
-	if materialIndex < 0 || materialIndex >= chain.materialCount {
-		panic("box2d: chain material index out of range")
+	count := len(chain.shapeIndices)
+
+	indexLimit := count
+	if chain.materialCount == 1 {
+		indexLimit = 1
 	}
 
-	assert(chain.materialCount == 1 || chain.materialCount == len(chain.shapeIndices))
-	count := len(chain.shapeIndices)
+	if materialIndex < 0 || materialIndex >= indexLimit {
+		panic("box2d: chain material index out of range")
+	}
 
 	if chain.materialCount == 1 {
 		for i := range count {
