@@ -43,10 +43,12 @@ func TestOversizedMessagesAreRefused(t *testing.T) {
 		perBomb = 32 * limit
 	)
 
-	epoch := h.catalog.Epoch()
+	epoch, hash := h.catalog.Epoch(), h.catalog.SchemaHash()
 
+	// The hello of an opened session is one the shard accepts. An oversized hello is refused
+	// before it is read, whatever hash it would have held.
 	hello, err := proto.Marshal(&cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Hello{
-		Hello: &cardinalv2.ClientHello{ProtocolEpoch: epoch},
+		Hello: &cardinalv2.ClientHello{ProtocolEpoch: epoch, SchemaHash: hash[:]},
 	}})
 	require.NoError(t, err)
 

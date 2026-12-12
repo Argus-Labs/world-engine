@@ -15,7 +15,7 @@ it belongs to the transport and is not defined here.
 | Step | Direction | Message | Rule |
 |---|---|---|---|
 | 1 | client | `ClientHello` | First and only hello. Carries the client's `protocol_epoch` and `schema_hash` (both constants the generator emits) and the last `stream_epoch` it saw, or 0. |
-| 2 | server | `ServerHello` | `status` other than `OK`, known or not, is a refusal and the stream ends. `UPDATE_REQUIRED` means the epochs differ. |
+| 2 | server | `ServerHello` | `status` other than `OK`, known or not, is a refusal and the stream ends. `UPDATE_REQUIRED` means the epochs differ, or the shard does not accept the client's `schema_hash` (the epoch rule below); `message` says which. |
 | 3 | server | `Baseline` (1 or more) | Full visible state at one tick, as this stream would hold it had it been connected all along (see the note on rate-limited tables below). |
 | 4 | server | `TickFrame` (many) | Deltas, increasing `tick`. |
 | any time after 2 | client | `Command` | `seq` starts at 1 and counts up by 1. |
@@ -29,7 +29,9 @@ it belongs to the transport and is not defined here.
   hashes of its ancestors in its history. `world gen --check --released <git revision>` refuses a
   lock that does not descend from the released one, so a sibling does not ship, and a shard tells
   the hash of an ancestor's client from a sibling's by that history (`Catalog.AcceptsClient` in
-  the Go wire package).
+  the Go wire package). A shard serves a client only when its `schema_hash` is that of the
+  shard's lock or of an ancestor at the shard's epoch. It refuses the client of a sibling and the
+  client of a newer revision of its lock, which it cannot tell apart, with `UPDATE_REQUIRED`.
 - **Stream epoch.** Ticks, entity IDs and `seq` values are meaningful inside one `stream_epoch`. If
   `ServerHello.stream_epoch` differs from the value the client held, the client drops its state
   and fails every command still waiting for a reply.

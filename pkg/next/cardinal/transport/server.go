@@ -76,9 +76,12 @@ const (
 
 // Options configures a Server.
 type Options struct {
-	// Catalog is the shard's bound wire catalog: command bodies are decoded with its codecs, a
-	// client's hello is checked against its protocol epoch, and its schema hash is sent to the
-	// client, which compares it with its own. The shard does not check the client's hash.
+	// Catalog is the shard's bound wire catalog: command bodies are decoded with its codecs, and
+	// a client's hello is checked against it (wire.Catalog.AcceptsClient): the client's protocol
+	// epoch must be the shard's, and its schema hash that of the shard's lock or of an ancestor
+	// of it at that epoch. A client generated from a sibling of the shard's lock, or from a newer
+	// revision of it, is refused. The catalog's schema hash is sent to the client, which may
+	// compare it with its own.
 	Catalog *wire.Catalog
 	// Builder builds the baselines and frames the sessions are sent. The server calls it only
 	// from the methods the tick loop calls.
@@ -399,7 +402,7 @@ func (s *Server) serve(
 		return connect.NewError(connect.CodeUnauthenticated, errors.New("no identity"))
 	}
 
-	if hello.GetProtocolEpoch() != s.opts.Catalog.Epoch() {
+	if !s.opts.Catalog.AcceptsClient(hello.GetProtocolEpoch(), hello.GetSchemaHash()) {
 		s.stats.refused.Add(1)
 
 		// The refusal is written with no session to watch its write, and nothing but the stream's
@@ -440,8 +443,8 @@ func (s *Server) serve(
 	return sess.serve(send)
 }
 
-// refuse answers a client of another protocol epoch: an UPDATE_REQUIRED hello, and the end of the
-// stream.
+// refuse answers a client the shard cannot serve: an UPDATE_REQUIRED hello that says why, and the
+// end of the stream.
 func (s *Server) refuse(send func(*Message) error, hello *cardinalv2.ClientHello) error {
 	hash := s.opts.Catalog.SchemaHash()
 
@@ -451,11 +454,8 @@ func (s *Server) refuse(send func(*Message) error, hello *cardinalv2.ClientHello
 			SchemaHash:    hash[:],
 			StreamEpoch:   s.opts.StreamEpoch,
 			Status:        cardinalv2.HelloStatus_HELLO_STATUS_UPDATE_REQUIRED,
-			Message: fmt.Sprintf(
-				"the shard speaks protocol epoch %d and the client %d: update the client",
-				s.opts.Catalog.Epoch(), hello.GetProtocolEpoch(),
-			),
-			TickRate: uint32(s.opts.TickRate), //nolint:gosec // a tick rate is small and positive
+			Message:       refusal(s.opts.Catalog, hello),
+			TickRate:      uint32(s.opts.TickRate), //nolint:gosec // a tick rate is small and positive
 		},
 	}})
 	if err != nil {
@@ -467,6 +467,38 @@ func (s *Server) refuse(send func(*Message) error, hello *cardinalv2.ClientHello
 	}
 
 	return nil
+}
+
+// refusal says why the shard cannot serve the client of hello, which it refused.
+//
+// Inside one epoch the shard cannot tell a client of a sibling of its lock from one of a newer
+// revision of it: it knows its own lock's history, and neither hash is in it. So that refusal
+// names both, and the remedy of each.
+func refusal(catalog *wire.Catalog, hello *cardinalv2.ClientHello) string {
+	epoch, theirs := catalog.Epoch(), hello.GetProtocolEpoch()
+	hash, ours := hello.GetSchemaHash(), catalog.SchemaHash()
+
+	switch {
+	case theirs < epoch:
+		return fmt.Sprintf("the shard speaks protocol epoch %d and the client %d: update the client", epoch, theirs)
+	case theirs > epoch:
+		return fmt.Sprintf("the client speaks protocol epoch %d and the shard %d: "+
+			"the client is newer than the shard; update the shard", theirs, epoch)
+	case len(hash) != len(ours):
+		return fmt.Sprintf(
+			"the client's hello has no schema hash (it has %d bytes, and a hash has %d): "+
+				"send the SchemaHash its generated code holds",
+			len(hash), len(ours),
+		)
+	default:
+		return fmt.Sprintf(
+			"the client's schema hash %x is not that of the shard's cardinal.lock (%x) or of a lock it descends "+
+				"from at protocol epoch %d: the client was generated from a sibling of the shard's lock, which "+
+				"may give the shard's type IDs to other types, or from a newer revision of it. Generate the "+
+				"client from the shard's lock, or update the shard",
+			hash[:6], ours[:6], epoch,
+		)
+	}
 }
 
 // register makes sess its identity's session, cancels the session it replaces, and tells the tick

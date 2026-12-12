@@ -136,8 +136,9 @@ func (s seenSystem) Run(cardinal.Tick) {
 	}
 }
 
-func probeModule() cardinal.ModuleDef {
-	return cardinal.Module("probe",
+// probeModule is the module the tests serve, with extra parts a test adds to it.
+func probeModule(extra ...cardinal.Part) cardinal.ModuleDef {
+	parts := []cardinal.Part{
 		cardinal.Singleton[Clock](cardinal.Public),
 		cardinal.Singleton[Applied](cardinal.Public),
 		cardinal.Singleton[Seen](cardinal.Public),
@@ -149,7 +150,9 @@ func probeModule() cardinal.ModuleDef {
 		cardinal.System[putSystem](),
 		cardinal.System[blastSystem](),
 		cardinal.System[seenSystem](),
-	)
+	}
+
+	return cardinal.Module("probe", append(parts, extra...)...)
 }
 
 // incompressible returns n bytes that a compressor cannot shrink, so that a test that fills a
@@ -205,13 +208,33 @@ const testStreamIDHeader = "X-Test-Stream-Id"
 func newHarness(t *testing.T, tune func(*transport.Options)) *harness {
 	t.Helper()
 
-	shard, err := cardinal.NewShard(cardinal.ShardOptions{TickRate: testTickRate}, probeModule(), transport.Module())
+	return newHarnessOf(t, harnessGame{}, tune)
+}
+
+// harnessGame changes the game a harness serves.
+type harnessGame struct {
+	// extra are parts added to the probe module.
+	extra []cardinal.Part
+	// lock returns the lock the shard is bound to, given its schema. Nil means a new lock.
+	lock func(wire.Schema) *wire.Lock
+}
+
+func newHarnessOf(t *testing.T, game harnessGame, tune func(*transport.Options)) *harness {
+	t.Helper()
+
+	shard, err := cardinal.NewShard(cardinal.ShardOptions{TickRate: testTickRate}, probeModule(game.extra...),
+		transport.Module())
 	require.NoError(t, err)
 
 	schema, err := wire.Reflect(shard.Schema())
 	require.NoError(t, err)
 
-	catalog, err := wire.Bind(shard.Schema(), wire.NewLock(schema))
+	lock := wire.NewLock(schema)
+	if game.lock != nil {
+		lock = game.lock(schema)
+	}
+
+	catalog, err := wire.Bind(shard.Schema(), lock)
 	require.NoError(t, err)
 
 	builder, err := replica.NewBuilder(shard, catalog)
@@ -396,6 +419,8 @@ type clientOptions struct {
 	window int
 	// epoch overrides the protocol epoch of the hello.
 	epoch *uint32
+	// hash overrides the schema hash of the hello.
+	hash *[]byte
 	// lastStream is the stream epoch the client says it held.
 	lastStream uint64
 }
@@ -460,6 +485,10 @@ func (h *harness) tryOpen(player string, opts clientOptions) (*client, error) {
 
 	if opts.epoch != nil {
 		hello.ProtocolEpoch = *opts.epoch
+	}
+
+	if opts.hash != nil {
+		hello.SchemaHash = *opts.hash
 	}
 
 	id := strconv.FormatInt(h.streams.Add(1), 10)

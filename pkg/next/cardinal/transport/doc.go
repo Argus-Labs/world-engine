@@ -9,8 +9,11 @@
 // client that cannot send on the stream it reads opens the same session with Subscribe, a server
 // stream, and sends its commands with Send, a unary call.
 //
-// The hello is answered at once. A client built against another protocol epoch gets a ServerHello
-// with HELLO_STATUS_UPDATE_REQUIRED and the stream ends: it cannot decode the rest. The baseline
+// The hello is answered at once. A client the shard cannot serve gets a ServerHello with
+// HELLO_STATUS_UPDATE_REQUIRED, whose message says why, and the stream ends: one built against
+// another protocol epoch, or whose schema hash is neither that of the shard's cardinal.lock nor of
+// an ancestor of it at that epoch (wire.Catalog.AcceptsClient), such as a client of a sibling lock
+// that gives the shard's type IDs to other types. The baseline
 // is taken at the next tick boundary, and from then on the session gets the frame of every tick,
 // in order, with no gap and no repeat. A command's reply is in the frame of the tick that ran it.
 //
