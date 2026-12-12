@@ -23,7 +23,7 @@ func TestConfigDBDSN(t *testing.T) {
 		{
 			name: "no config_db service",
 			cfg: worldtoml.Config{
-				Project:  "rampage",
+				Project:  "example",
 				Services: []worldtoml.GameService{{ID: "postgres", Image: "postgres:16"}},
 			},
 			want: "",
@@ -31,7 +31,7 @@ func TestConfigDBDSN(t *testing.T) {
 		{
 			name: "ignores service env, uses default creds + project-named db",
 			cfg: worldtoml.Config{
-				Project: "rampage",
+				Project: "example",
 				Services: []worldtoml.GameService{
 					{
 						ID:       "postgres",
@@ -45,7 +45,7 @@ func TestConfigDBDSN(t *testing.T) {
 					},
 				},
 			},
-			want: "postgres://postgres:postgres@rampage-postgres-service:5432/rampage?sslmode=disable",
+			want: "postgres://postgres:postgres@example-postgres-service:5432/example?sslmode=disable",
 		},
 		{
 			name: "defaults to 5432 and project db when ports absent",
@@ -91,21 +91,21 @@ func TestShardDBDSN(t *testing.T) {
 		{
 			name: "auto-provisioned project db by default",
 			cfg: worldtoml.Config{
-				Project:  "rampage",
+				Project:  "example",
 				Services: []worldtoml.GameService{{ID: "meta", Path: "services/meta/cmd", DB: true}},
 			},
-			want: "postgres://postgres:postgres@rampage-db:5432/rampage?sslmode=disable",
+			want: "postgres://postgres:postgres@example-db:5432/example?sslmode=disable",
 		},
 		{
 			name: "explicit config_db service takes precedence over auto",
 			cfg: worldtoml.Config{
-				Project: "rampage",
+				Project: "example",
 				Services: []worldtoml.GameService{
 					{ID: "postgres", Image: "postgres:16", ConfigDB: true, Ports: []int{5432}},
 					{ID: "meta", Path: "services/meta/cmd", DB: true},
 				},
 			},
-			want: "postgres://postgres:postgres@rampage-postgres-service:5432/rampage?sslmode=disable",
+			want: "postgres://postgres:postgres@example-postgres-service:5432/example?sslmode=disable",
 		},
 	}
 	for _, tt := range tests {
@@ -130,14 +130,14 @@ func TestNeedsAutoProjectDB(t *testing.T) {
 		{
 			name: "no config_db -> auto-provision",
 			cfg: worldtoml.Config{
-				Project:  "rampage",
+				Project:  "example",
 				Services: []worldtoml.GameService{{ID: "meta", Path: "x", DB: true}},
 			},
 			want: true,
 		},
 		{
 			name: "explicit config_db replaces it",
-			cfg: worldtoml.Config{Project: "rampage", Services: []worldtoml.GameService{
+			cfg: worldtoml.Config{Project: "example", Services: []worldtoml.GameService{
 				{ID: "postgres", Image: "postgres:16", ConfigDB: true},
 				{ID: "meta", Path: "x", DB: true},
 			}},
@@ -145,7 +145,7 @@ func TestNeedsAutoProjectDB(t *testing.T) {
 		},
 		{
 			name: "shards alone still get a project db",
-			cfg:  worldtoml.Config{Project: "rampage", Services: []worldtoml.GameService{{ID: "meta", Path: "x"}}},
+			cfg:  worldtoml.Config{Project: "example", Services: []worldtoml.GameService{{ID: "meta", Path: "x"}}},
 			want: true,
 		},
 	}
@@ -168,13 +168,13 @@ func TestBuildCardinalEnvSharesProjectDB(t *testing.T) {
 
 	cfg := &Config{
 		WorldToml: worldtoml.Config{
-			Project:  "rampage",
+			Project:  "example",
 			Services: []worldtoml.GameService{{ID: "meta", Path: "services/meta/cmd", DB: true}},
 		},
 	}
 
 	env := buildCardinalEnv(cfg, worldtoml.Shard{ID: "gameplay", InstanceID: "gameplay"})
-	if !slices.Contains(env, "DB_DSN=postgres://postgres:postgres@rampage-db:5432/rampage?sslmode=disable") {
+	if !slices.Contains(env, "DB_DSN=postgres://postgres:postgres@example-db:5432/example?sslmode=disable") {
 		t.Fatalf("expected shard DB_DSN to point at the auto project db, got %#v", env)
 	}
 }
@@ -244,11 +244,11 @@ func TestBuildCardinalEnvContract(t *testing.T) {
 	t.Parallel()
 
 	cfg := &Config{
-		NATSURL: NatsURL("rampage"),
+		NATSURL: NatsURL("example"),
 		Debug:   true,
 		WorldToml: worldtoml.Config{
 			Organization: "argus",
-			Project:      "rampage",
+			Project:      "example",
 			Services:     []worldtoml.GameService{{ID: "meta", Path: "services/meta/cmd", DB: true}},
 		},
 	}
@@ -256,12 +256,12 @@ func TestBuildCardinalEnvContract(t *testing.T) {
 
 	want := map[string]string{
 		"CARDINAL_SHARD_ID":              "gameplay-2",
-		"CARDINAL_PROJECT":               "rampage",
+		"CARDINAL_PROJECT":               "example",
 		"LOG_LEVEL":                      "info",
 		"CARDINAL_SNAPSHOT_STORAGE_TYPE": "JETSTREAM",
 		"CARDINAL_AUTH_MODE":             "DEV",
-		"NATS_URL":                       "nats://rampage-nats:4222",
-		"DB_DSN":                         "postgres://postgres:postgres@rampage-db:5432/rampage?sslmode=disable",
+		"NATS_URL":                       "nats://example-nats:4222",
+		"DB_DSN":                         "postgres://postgres:postgres@example-db:5432/example?sslmode=disable",
 		"CARDINAL_TICK_RATE":             "20",
 		"CARDINAL_MODE":                  "LEADER",
 		"CARDINAL_DEBUG":                 "true",
@@ -436,7 +436,7 @@ func TestNetworkNameNeverCollidesWithDockerBuiltins(t *testing.T) {
 		}
 	}
 
-	if got := NetworkName("rampage"); got != "world-rampage" {
-		t.Fatalf("NetworkName(rampage) = %q, want world-rampage", got)
+	if got := NetworkName("example"); got != "world-example" {
+		t.Fatalf("NetworkName(example) = %q, want world-example", got)
 	}
 }

@@ -18,7 +18,7 @@ func TestLoad_ParsesSampleConfig(t *testing.T) {
 	organization = "argus"
 
 	# The project name.
-	project = "rampage"
+	project = "example"
 
 	# The shard ID injected into the container.
 	[[shards]]
@@ -32,14 +32,14 @@ func TestLoad_ParsesSampleConfig(t *testing.T) {
 	# Optional path override.
 	[[shards]]
 	id = "game"
-	path = "shards/rampage/"
+	path = "shards/example/"
 	`
 
 	cfg, err := toml.Load(strings.NewReader(sample))
 	require.NoError(t, err, "Load should parse sample TOML without error.")
 
 	require.Equal(t, "argus", cfg.Organization)
-	require.Equal(t, "rampage", cfg.Project)
+	require.Equal(t, "example", cfg.Project)
 	require.Len(t, cfg.Shards, 3)
 
 	// First shard: matchmaking.
@@ -55,7 +55,7 @@ func TestLoad_ParsesSampleConfig(t *testing.T) {
 	// Third shard: game with path override.
 	require.Equal(t, "game", cfg.Shards[2].ID)
 	require.Equal(t, "info", cfg.Shards[2].LogLevel)
-	require.Equal(t, "shards/rampage/", cfg.Shards[2].Path)
+	require.Equal(t, "shards/example/", cfg.Shards[2].Path)
 }
 
 func TestLoad_UnknownKeys_Ignored(t *testing.T) {
@@ -63,7 +63,7 @@ func TestLoad_UnknownKeys_Ignored(t *testing.T) {
 
 	const sampleWithUnknown = `
     organization = "argus"
-    project = "rampage"
+    project = "example"
     unknown = 123
     [[shards]]
     id = "s1"
@@ -72,7 +72,7 @@ func TestLoad_UnknownKeys_Ignored(t *testing.T) {
 	cfg, err := toml.Load(strings.NewReader(sampleWithUnknown))
 	require.NoError(t, err)
 	require.Equal(t, "argus", cfg.Organization)
-	require.Equal(t, "rampage", cfg.Project)
+	require.Equal(t, "example", cfg.Project)
 	require.Len(t, cfg.Shards, 1)
 	require.Equal(t, "s1", cfg.Shards[0].ID)
 }
@@ -111,7 +111,7 @@ func TestLoad_NoShards_ReturnsError(t *testing.T) {
 
 	const noShards = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 	`
 
 	_, err := toml.Load(strings.NewReader(noShards))
@@ -124,7 +124,7 @@ func TestLoad_ShardsMissingID_ReturnsError(t *testing.T) {
 
 	const shardMissingID = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 	[[shards]]
 	log_level = "info"
 	`
@@ -139,7 +139,7 @@ func TestLoadFile_ParsesSampleConfig(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 	[[shards]]
 	id = "matchmaking"
 	[[shards]]
@@ -147,7 +147,7 @@ func TestLoadFile_ParsesSampleConfig(t *testing.T) {
 	log_level = "warn"
 	[[shards]]
 	id = "game"
-	path = "shards/rampage/"
+	path = "shards/example/"
 	`
 
 	tmpDir := t.TempDir()
@@ -161,7 +161,7 @@ func TestLoadFile_ParsesSampleConfig(t *testing.T) {
 	cfg, err := toml.LoadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, "argus", cfg.Organization)
-	require.Equal(t, "rampage", cfg.Project)
+	require.Equal(t, "example", cfg.Project)
 	require.Len(t, cfg.Shards, 3)
 }
 
@@ -170,7 +170,7 @@ func TestLoad_DuplicateShardID_ReturnsErrorWithIndex(t *testing.T) {
 
 	const dup = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 	[[shards]]
 	id = "s1"
 	[[shards]]
@@ -187,7 +187,7 @@ func TestLoad_OrganizationWithSpaces_SpacesRemoved(t *testing.T) {
 
 	const configWithSpaces = `
 	organization = "argus labs"
-	project = "rampage"
+	project = "example"
 	[[shards]]
 	id = "s1"
 	`
@@ -202,7 +202,7 @@ func TestLoad_ProjectWithSpecialCharacters_ReturnsError(t *testing.T) {
 
 	const configWithSpecialChars = `
 	organization = "argus"
-	project = "rampage@#$"
+	project = "example@#$"
 	[[shards]]
 	id = "s1"
 	`
@@ -217,7 +217,7 @@ func TestLoad_ShardIDWithSpaces_SpacesRemoved(t *testing.T) {
 
 	const configWithShardSpaces = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 	[[shards]]
 	id = "shard 1"
 	`
@@ -232,7 +232,7 @@ func TestLoad_ValidConfigWithSpaces_SpacesRemoved(t *testing.T) {
 
 	const configWithSpaces = `
 	organization = "argus labs"
-	project = "rampage game"
+	project = "example game"
 	[[shards]]
 	id = "shard 1"
 	`
@@ -240,7 +240,7 @@ func TestLoad_ValidConfigWithSpaces_SpacesRemoved(t *testing.T) {
 	cfg, err := toml.Load(strings.NewReader(configWithSpaces))
 	require.NoError(t, err)
 	require.Equal(t, "arguslabs", cfg.Organization)
-	require.Equal(t, "rampagegame", cfg.Project)
+	require.Equal(t, "examplegame", cfg.Project)
 	require.Equal(t, "shard1", cfg.Shards[0].ID)
 }
 
@@ -249,7 +249,7 @@ func TestLoad_EmptyOrganizationAfterNormalization_ReturnsError(t *testing.T) {
 
 	const configWithEmptyOrg = `
 	organization = "   "
-	project = "rampage"
+	project = "example"
 	[[shards]]
 	id = "s1"
 	`
@@ -279,7 +279,7 @@ func TestLoad_EmptyShardIDAfterNormalization_ReturnsError(t *testing.T) {
 
 	const configWithEmptyShard = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 	[[shards]]
 	id = "   "
 	`
@@ -294,7 +294,7 @@ func TestLoad_PoolSizeDefaultsToOne_NoExpansion(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 	[[shards]]
 	id = "game"
 	`
@@ -311,7 +311,7 @@ func TestLoad_PoolSizeExpandsIntoNumberedReplicas(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 	[[shards]]
 	id = "game"
 	pool_size = 3
@@ -348,7 +348,7 @@ func TestLoad_PoolSizeExpansionInheritsLogLevelAndOTEL(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 	[[shards]]
 	id = "game"
 	pool_size = 2
@@ -371,7 +371,7 @@ func TestLoad_PoolSizeExpansionCollidesWithExplicitID_ReturnsError(t *testing.T)
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 	[[shards]]
 	id = "game"
 	pool_size = 2
@@ -392,7 +392,7 @@ func TestLoad_PoolSizeExplicitZero_DefaultsToOne(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 	[[shards]]
 	id = "game"
 	pool_size = 0
@@ -410,7 +410,7 @@ func TestLoad_NegativePoolSize_DefaultsToOne(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 	[[shards]]
 	id = "game"
 	pool_size = -1
@@ -433,7 +433,7 @@ func TestLoad_HugePoolSize_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 	[[shards]]
 	id = "game"
 	pool_size = 100000000000
@@ -458,7 +458,7 @@ func TestLoad_PoolSizeAboveMax_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 	[[shards]]
 	id = "game"
 	pool_size = 101
@@ -478,7 +478,7 @@ func TestLoad_PoolSizeAtMax_Allowed(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 	[[shards]]
 	id = "game"
 	pool_size = 100
@@ -505,7 +505,7 @@ func TestLoad_TotalPoolSizeAboveMax_ReturnsError(t *testing.T) {
 	t.Parallel()
 
 	var b strings.Builder
-	b.WriteString("organization = \"argus\"\nproject = \"rampage\"\n")
+	b.WriteString("organization = \"argus\"\nproject = \"example\"\n")
 
 	for i := range 11 {
 		fmt.Fprintf(&b, "[[shards]]\nid = \"s%d\"\npool_size = 100\n", i)
@@ -524,7 +524,7 @@ func TestLoad_ShardIDWithSpecialCharacters_ReturnsError(t *testing.T) {
 
 	const configWithShardSpecialChars = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 	[[shards]]
 	id = "shard@#$"
 	`
@@ -539,7 +539,7 @@ func TestLoad_ParsesTickRateModeAndResources(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -578,7 +578,7 @@ func TestLoad_PoolExpansionInheritsK8sFields(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -606,7 +606,7 @@ func TestLoad_NegativeTickRate_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -623,7 +623,7 @@ func TestLoad_NegativeResourceRequest_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -640,7 +640,7 @@ func TestLoad_NegativeResourceLimit_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -657,7 +657,7 @@ func TestLoad_LimitBelowRequest_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -674,7 +674,7 @@ func TestLoad_MemoryLimitBelowRequest_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -695,7 +695,7 @@ func TestLoad_RequestsWithoutLimits_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -714,7 +714,7 @@ func TestLoad_LimitsWithoutRequests_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -731,7 +731,7 @@ func TestLoad_ServiceImageKind_Parses(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -768,7 +768,7 @@ func TestLoad_ServicePathKind_Parses(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -776,7 +776,7 @@ func TestLoad_ServicePathKind_Parses(t *testing.T) {
 	[[services]]
 	id = "meta"
 	path = "services/meta/cmd"
-	env = { DB_DSN = "postgres://meta:meta@rampage-postgres-service:5432/meta?sslmode=disable" }
+	env = { DB_DSN = "postgres://meta:meta@example-postgres-service:5432/meta?sslmode=disable" }
 	`
 
 	cfg, err := toml.Load(strings.NewReader(sample))
@@ -797,7 +797,7 @@ func TestLoad_ServiceMissingID_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -816,7 +816,7 @@ func TestLoad_ServiceImageAndPathBothSet_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -837,7 +837,7 @@ func TestLoad_ServiceNeitherImageNorPath_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -856,7 +856,7 @@ func TestLoad_ServiceConfigDBAndDBBothSet_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -878,7 +878,7 @@ func TestLoad_DuplicateServiceID_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -902,7 +902,7 @@ func TestLoad_ServiceTwoConfigDB_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -928,7 +928,7 @@ func TestLoad_ServiceInvalidHealthcheck_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -949,7 +949,7 @@ func TestLoad_ServiceConfigDBMultiPort_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -971,7 +971,7 @@ func TestLoad_ServiceConfigDBNon5432Port_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -993,7 +993,7 @@ func TestLoad_ServiceConfigDBWithPath_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -1014,7 +1014,7 @@ func TestLoad_ServicePortOutOfRange_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -1035,7 +1035,7 @@ func TestLoad_ServiceRelativeVolume_ReturnsError(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -1059,7 +1059,7 @@ func TestLoad_LimitsEqualRequests_Allowed(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 
 	[[shards]]
 	id = "gameplay"
@@ -1085,7 +1085,7 @@ func TestGameService_IsBuiltFromSource(t *testing.T) {
 
 // worldTomlFor builds a minimal valid world.toml with one field set to value.
 func worldTomlFor(field, value string) string {
-	org, project, shardID, serviceID := "argus", "rampage", "gameplay", "meta"
+	org, project, shardID, serviceID := "argus", "example", "gameplay", "meta"
 
 	switch field {
 	case "organization":
@@ -1116,7 +1116,7 @@ func TestLoad_CanonicalNames(t *testing.T) {
 		field, value string
 		ok           bool
 	}{
-		{"project", "Rampage", false},
+		{"project", "Example", false},
 		{"project", "my_proj", false},
 		{"project", "-game", false},
 		{"shardID", "Game", false},
@@ -1142,7 +1142,7 @@ func TestLoad_AuthDefaultsToDev(t *testing.T) {
 
 	cfg, err := toml.Load(strings.NewReader(`
 organization = "argus"
-project = "rampage"
+project = "example"
 [[shards]]
 id = "game"
 `))
@@ -1156,7 +1156,7 @@ func TestLoad_AuthArgus(t *testing.T) {
 
 	cfg, err := toml.Load(strings.NewReader(`
 organization = "argus"
-project = "rampage"
+project = "example"
 [auth]
 mode = "argus"
 url = "https://api.argus.dev/"
@@ -1183,7 +1183,7 @@ func TestLoad_AuthRejectsBadSections(t *testing.T) {
 
 			_, err := toml.Load(strings.NewReader(`
 organization = "argus"
-project = "rampage"
+project = "example"
 [auth]
 ` + tt.section + `
 [[shards]]
@@ -1199,7 +1199,7 @@ func TestLoad_AuthDevIgnoresURL(t *testing.T) {
 
 	cfg, err := toml.Load(strings.NewReader(`
 organization = "argus"
-project = "rampage"
+project = "example"
 [auth]
 mode = "dev"
 url = "https://api.argus.dev"
@@ -1215,7 +1215,7 @@ func TestLoad_ShardModeNormalizedAndChecked(t *testing.T) {
 
 	cfg, err := toml.Load(strings.NewReader(`
 organization = "argus"
-project = "rampage"
+project = "example"
 [[shards]]
 id = "game"
 mode = " follower "
@@ -1225,7 +1225,7 @@ mode = " follower "
 
 	_, err = toml.Load(strings.NewReader(`
 organization = "argus"
-project = "rampage"
+project = "example"
 [[shards]]
 id = "game"
 mode = "PRIMARY"
@@ -1322,7 +1322,7 @@ func TestLoad_PoolExpansionExceedsLabelLength(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 	[[shards]]
 	id = "%s"
 	pool_size = 2
@@ -1344,7 +1344,7 @@ func TestLoad_PoolExpansionAtLabelLengthAccepted(t *testing.T) {
 
 	const sample = `
 	organization = "argus"
-	project = "rampage"
+	project = "example"
 	[[shards]]
 	id = "%s"
 	pool_size = 2

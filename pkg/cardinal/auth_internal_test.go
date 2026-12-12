@@ -24,14 +24,14 @@ func TestAuthenticatorArgusAcceptsGamePlayerToken(t *testing.T) {
 	require.NoError(t, err)
 
 	server := newAuthTestServer(t, publicKey)
-	authenticator, err := NewArgusAuthenticator(server.URL, "argus/rampage")
+	authenticator, err := NewArgusAuthenticator(server.URL, "argus/example")
 	require.NoError(t, err)
 	t.Cleanup(authenticator.Close)
 
 	token := signGameToken(t, privateKey, jwt.RegisteredClaims{
 		Subject:   "player-123",
 		Issuer:    server.URL + "/auth",
-		Audience:  jwt.ClaimStrings{"argus/rampage"},
+		Audience:  jwt.ClaimStrings{"argus/example"},
 		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Minute)),
 	})
 	player, err := authenticator.Authenticate(context.Background(), requestWithBearer(t, token))
@@ -46,14 +46,14 @@ func TestAuthenticatorArgusRejectsInvalidGameClaims(t *testing.T) {
 	require.NoError(t, err)
 
 	server := newAuthTestServer(t, publicKey)
-	authenticator, err := NewArgusAuthenticator(server.URL, "argus/rampage")
+	authenticator, err := NewArgusAuthenticator(server.URL, "argus/example")
 	require.NoError(t, err)
 	t.Cleanup(authenticator.Close)
 
 	validClaims := jwt.RegisteredClaims{
 		Subject:   "player-123",
 		Issuer:    server.URL + "/auth",
-		Audience:  jwt.ClaimStrings{"argus/rampage"},
+		Audience:  jwt.ClaimStrings{"argus/example"},
 		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Minute)),
 	}
 	for _, test := range []struct {
@@ -134,13 +134,13 @@ func TestAuthenticatorArgusRejectsNonEdDSAKeyFromJWKS(t *testing.T) {
 		"n":   base64.RawURLEncoding.EncodeToString(rsaKey.N.Bytes()),
 		"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(rsaKey.E)).Bytes()),
 	})
-	authenticator, err := NewArgusAuthenticator(server.URL, "argus/rampage")
+	authenticator, err := NewArgusAuthenticator(server.URL, "argus/example")
 	require.NoError(t, err)
 	t.Cleanup(authenticator.Close)
 
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.RegisteredClaims{
 		Subject:   "player-123",
-		Audience:  jwt.ClaimStrings{"argus/rampage"},
+		Audience:  jwt.ClaimStrings{"argus/example"},
 		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Minute)),
 	})
 	token.Header["kid"] = "rsa-key"
@@ -156,7 +156,7 @@ func TestNewArgusAuthenticatorRejectsInvalidGameID(t *testing.T) {
 	require.NoError(t, err)
 	server := newAuthTestServer(t, publicKey)
 
-	for _, gameID := range []string{"", "rampage", "/rampage", "argus/", "argus/games/rampage", "argus/ram page"} {
+	for _, gameID := range []string{"", "example", "/example", "argus/", "argus/games/example", "argus/exa mple"} {
 		_, err := NewArgusAuthenticator(server.URL, gameID)
 		require.ErrorContains(t, err, "must have the form <owner>/<name>", "game ID %q", gameID)
 	}
@@ -176,7 +176,7 @@ func TestArgusAuthenticatorAcceptsNewKeyAfterRotation(t *testing.T) {
 	keyB := ed25519JWK("key-b", pubB)
 
 	server := newMutableJWKSServer(t, keyA)
-	authenticator, err := NewArgusAuthenticator(server.URL, "argus/rampage")
+	authenticator, err := NewArgusAuthenticator(server.URL, "argus/example")
 	require.NoError(t, err)
 	t.Cleanup(authenticator.Close)
 
@@ -209,7 +209,7 @@ func TestArgusAuthenticatorRejectsRetiredKeyAfterRotation(t *testing.T) {
 	keyB := ed25519JWK("key-b", pubB)
 
 	server := newMutableJWKSServer(t, keyA)
-	authenticator, err := newArgusAuthenticator(server.URL, "argus/rampage", refreshOptions{
+	authenticator, err := newArgusAuthenticator(server.URL, "argus/example", refreshOptions{
 		refreshUnknownKIDEvery: 10 * time.Millisecond,
 	})
 	require.NoError(t, err)
@@ -251,7 +251,7 @@ func TestArgusAuthenticatorPeriodicRefreshRetiresKeys(t *testing.T) {
 	keyB := ed25519JWK("key-b", pubB)
 
 	server := newMutableJWKSServer(t, keyA)
-	authenticator, err := newArgusAuthenticator(server.URL, "argus/rampage", refreshOptions{
+	authenticator, err := newArgusAuthenticator(server.URL, "argus/example", refreshOptions{
 		refreshInterval:        50 * time.Millisecond,
 		refreshUnknownKIDEvery: 10 * time.Millisecond,
 	})
@@ -284,7 +284,7 @@ func TestNewArgusAuthenticatorFailsFastWhenJWKSUnreachable(t *testing.T) {
 		}))
 		t.Cleanup(server.Close)
 
-		_, err := NewArgusAuthenticator(server.URL, "argus/rampage")
+		_, err := NewArgusAuthenticator(server.URL, "argus/example")
 		require.Error(t, err)
 		require.ErrorContains(t, err, "failed to create keyfunc")
 	})
@@ -295,7 +295,7 @@ func TestNewArgusAuthenticatorFailsFastWhenJWKSUnreachable(t *testing.T) {
 		}))
 		server.Close() // Stop the server so the JWKS fetch is unreachable.
 
-		_, err := NewArgusAuthenticator(server.URL, "argus/rampage")
+		_, err := NewArgusAuthenticator(server.URL, "argus/example")
 		require.Error(t, err)
 		require.ErrorContains(t, err, "failed to create keyfunc")
 	})
@@ -374,7 +374,7 @@ func requestWithBearer(t *testing.T, token string) *http.Request {
 func gameClaims(subject string) jwt.RegisteredClaims {
 	return jwt.RegisteredClaims{
 		Subject:   subject,
-		Audience:  jwt.ClaimStrings{"argus/rampage"},
+		Audience:  jwt.ClaimStrings{"argus/example"},
 		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 	}
 }

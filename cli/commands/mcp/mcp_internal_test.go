@@ -204,7 +204,7 @@ func TestToShardPools(t *testing.T) {
 	status := []worldstatus.PoolStatus{{
 		ShardID:  "gameplay",
 		PoolSize: 2,
-		Image:    "rampage-gameplay-shard",
+		Image:    "example-gameplay-shard",
 		Phase:    "Running",
 		Instances: []worldstatus.InstanceStatus{
 			{
@@ -1141,10 +1141,10 @@ func TestResolveShardTarget_PinnedURL(t *testing.T) {
 	t.Parallel()
 
 	w := newWorlds()
-	target, err := w.resolveShardTarget(context.Background(), "game", "game-2", "http://custom:9999", "rampage")
+	target, err := w.resolveShardTarget(context.Background(), "game", "game-2", "http://custom:9999", "example")
 	require.NoError(t, err)
 	assert.Equal(t, "http://custom:9999", target.shardURL)
-	assert.Equal(t, "rampage.game-2", micro.String(target.address))
+	assert.Equal(t, "example.game-2", micro.String(target.address))
 }
 
 // The MCP transport decodes JSON numbers as float64 before BindArguments runs, which rounds

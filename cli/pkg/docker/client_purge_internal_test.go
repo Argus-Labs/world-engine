@@ -142,7 +142,7 @@ func fakeRepoTagCount(images []image.Summary, id string) int {
 	return 0
 }
 
-// cardinalImage builds an image world built for project "rampage" with the given
+// cardinalImage builds an image world built for project "example" with the given
 // image ID and repo tags — modeling what `world reload` leaves on the host.
 func cardinalImage(id string, tags ...string) image.Summary {
 	return image.Summary{
@@ -150,14 +150,14 @@ func cardinalImage(id string, tags ...string) image.Summary {
 		RepoTags: tags,
 		Labels: map[string]string{
 			service.CardinalImageLabel: service.CardinalImageValue,
-			service.ProjectLabel:       "rampage",
+			service.ProjectLabel:       "example",
 		},
 	}
 }
 
-// prune runs the purge for project "rampage" against fake.
+// prune runs the purge for project "example" against fake.
 func prune(fake *fakeImageClient) error {
-	return pruneCardinalImages(context.Background(), fake, discardLogger(), "rampage", nil)
+	return pruneCardinalImages(context.Background(), fake, discardLogger(), "example", nil)
 }
 
 func discardLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
@@ -175,14 +175,14 @@ func TestPruneCardinalImages_ForcesRemovalOfEveryLabeledImage(t *testing.T) {
 			// tag plus the per-reload registry tag — always 2 refs.
 			cardinalImage(
 				"sha256:stalelastbuild",
-				"rampage-stale-shard:latest",
-				"k3d-testreg.localhost:5000/rampage/stale:local-1780199123",
+				"example-stale-shard:latest",
+				"k3d-testreg.localhost:5000/example/stale:local-1780199123",
 			),
 			// Current-ID last build, likewise multi-tagged.
 			cardinalImage(
 				"sha256:currentlastbuild",
-				"rampage-gameplay-shard:latest",
-				"k3d-testreg.localhost:5000/rampage/gameplay:local-1780200000",
+				"example-gameplay-shard:latest",
+				"k3d-testreg.localhost:5000/example/gameplay:local-1780200000",
 			),
 		},
 	}
@@ -213,8 +213,8 @@ func TestPruneCardinalImages_RemovesStaleMultiTaggedID(t *testing.T) {
 		images: []image.Summary{
 			cardinalImage(
 				staleID,
-				"rampage-stale-shard:latest",
-				"k3d-testreg.localhost:5000/rampage/stale:local-1780199123",
+				"example-stale-shard:latest",
+				"k3d-testreg.localhost:5000/example/stale:local-1780199123",
 			),
 		},
 	}
@@ -237,7 +237,7 @@ func TestPruneCardinalImages_RemovesSingleTaggedLabeledImage(t *testing.T) {
 		images: []image.Summary{
 			cardinalImage(
 				"sha256:oldoldbuild",
-				"k3d-testreg.localhost:5000/rampage/gameplay:local-1780100000",
+				"k3d-testreg.localhost:5000/example/gameplay:local-1780100000",
 			),
 		},
 	}
@@ -256,8 +256,8 @@ func TestPruneCardinalImages_BestEffortLogsAndContinues(t *testing.T) {
 
 	fake := &fakeImageClient{
 		images: []image.Summary{
-			cardinalImage("sha256:a", "rampage-a-shard:latest"),
-			cardinalImage("sha256:b", "rampage-b-shard:latest"),
+			cardinalImage("sha256:a", "example-a-shard:latest"),
+			cardinalImage("sha256:b", "example-b-shard:latest"),
 		},
 		removeFn: func(imageRef string, _ client.ImageRemoveOptions) error {
 			if imageRef == "sha256:a" {
@@ -360,8 +360,8 @@ func TestPruneCardinalImages_OnlyCardinalLabeledImagesTargeted(t *testing.T) {
 
 	fake := &fakeImageClient{
 		images: []image.Summary{
-			cardinalImage("sha256:card", "rampage-gameplay-shard:latest"),
-			{ID: "sha256:foreign", RepoTags: []string{"rampage-gameplay-shard:latest"}, Labels: nil},
+			cardinalImage("sha256:card", "example-gameplay-shard:latest"),
+			{ID: "sha256:foreign", RepoTags: []string{"example-gameplay-shard:latest"}, Labels: nil},
 		},
 	}
 
@@ -378,7 +378,7 @@ func TestPruneCardinalImages_LeavesOtherProjectsImages(t *testing.T) {
 	other := cardinalImage("sha256:other", "demo-gameplay-shard:latest")
 	other.Labels[service.ProjectLabel] = "demo"
 	fake := &fakeImageClient{images: []image.Summary{
-		cardinalImage("sha256:mine", "rampage-gameplay-shard:latest"),
+		cardinalImage("sha256:mine", "example-gameplay-shard:latest"),
 		other,
 	}}
 
