@@ -95,11 +95,12 @@ type Options struct {
 	ArgusAuthGameID string
 
 	// ManagementListen is the TCP address of the management listener, which serves the operators'
-	// services, the debug service among them, when the shard has one; with none it is not bound.
-	// The session listener, which players reach, never serves them. Empty means
-	// DefaultManagementListen, on the loopback interface. The host refuses to start with an
-	// address that is not a loopback one (an empty host, 0.0.0.0, a host name) unless
-	// ManagementToken is set. See the package documentation's Management and debugging section.
+	// services when the shard has one: the debug service (Debug), and the link service when a
+	// link in Links is an OperableLink. With none it is not bound. The session listener, which
+	// players reach, never serves them. Empty means DefaultManagementListen, on the loopback
+	// interface. The host refuses to start with an address that is not a loopback one (an empty
+	// host, 0.0.0.0, a host name) unless ManagementToken is set. See the package documentation's
+	// Management and debugging section.
 	ManagementListen string
 	// ManagementToken, when set, is the operator's bearer token: every request to the management
 	// listener, to any of its services, must carry it in an "Authorization: Bearer <token>"

@@ -145,6 +145,8 @@ type linkReport struct {
 	Republished   uint64 `json:"republished"`
 	PublishErrors uint64 `json:"publish_errors"`
 	Unroutable    uint64 `json:"unroutable"`
+	Parked        int    `json:"parked"`
+	Dropped       uint64 `json:"dropped"`
 	AcksAdmitted  uint64 `json:"acks_admitted"`
 	AcksCommitted uint64 `json:"acks_committed"`
 	Received      uint64 `json:"received"`
@@ -163,7 +165,7 @@ func reportLink(s isc.Stats) linkReport {
 	return linkReport{
 		OutboxDepth: s.OutboxDepth, OutboxOldest: uint64(s.OutboxOldest),
 		Posted: s.Posted, Released: s.Released, Published: s.Published, Republished: s.Republished,
-		PublishErrors: s.PublishErrors, Unroutable: s.Unroutable,
+		PublishErrors: s.PublishErrors, Unroutable: s.Unroutable, Parked: s.Parked, Dropped: s.Dropped,
 		AcksAdmitted: s.AcksAdmitted, AcksCommitted: s.AcksCommitted,
 		Received: s.Received, Admitted: s.Admitted, Applied: s.Applied, Duplicates: s.Duplicates,
 		DeadLetters: s.DeadLetters, RepliesNotOK: s.RepliesNotOK, Stale: s.Stale,
@@ -482,7 +484,13 @@ type checked struct {
 	lostTicks uint64
 }
 
-var _ host.Link = (*checked)(nil)
+var (
+	_ host.Link         = (*checked)(nil)
+	_ host.OperableLink = (*checked)(nil)
+	// The link itself offers operators its parked destinations: the alias isc.ParkedDestination
+	// and host.ParkedDestination are one type.
+	_ host.OperableLink = (*isc.Link)(nil)
+)
 
 // enter notes a call in progress.
 func (c *checked) enter(call string) func() {
@@ -770,6 +778,13 @@ func (c *checked) checkWaiting(after string) {
 		)
 	}
 }
+
+// Parked, Retry and Drop are the link's operations, which the host serves to operators. They may
+// be called from any goroutine, beside the host's other calls, and are not held to the order of
+// those.
+func (c *checked) Parked() []host.ParkedDestination { return c.inner.Parked() }
+func (c *checked) Retry(to cardinal.Address) error  { return c.inner.Retry(to) } //nolint:wrapcheck // the link's own
+func (c *checked) Drop(to cardinal.Address) error   { return c.inner.Drop(to) }  //nolint:wrapcheck // the link's own
 
 func (c *checked) Close(ctx context.Context) error {
 	defer c.enter("Close")()

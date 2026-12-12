@@ -9,6 +9,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,9 +39,11 @@ type destination struct {
 	// The fields below are guarded by the sender's lock too.
 
 	// refusal is what the broker said when it refused the oldest message for good, and parked is
-	// set from then until Retry or Drop: no publisher runs for a parked destination.
-	refusal error
-	parked  bool
+	// set from then until Retry or Drop: no publisher runs for a parked destination. parkedAt is
+	// when it was parked.
+	refusal  error
+	parked   bool
+	parkedAt time.Time
 	// drop makes the publisher dead-letter the oldest message instead of publishing it.
 	drop bool
 	// recorded is set while the shard's Outbound records the destination as parked: the next
@@ -156,6 +160,63 @@ func (l *Link) start(dest *destination) {
 
 		l.wg.Go(func() { l.publish(dest) })
 	}
+}
+
+// ParkedDestination is a destination the link has stopped publishing to, as [Link.Parked] lists
+// it.
+//
+// It is an alias of an unnamed struct type, which package host names as well
+// (host.ParkedDestination): a Link is then a host.OperableLink, whose operations the host serves
+// to operators, without either package importing the other. The two must stay the same type.
+type ParkedDestination = struct {
+	// To is the destination's address.
+	To cardinal.Address
+	// Refused is the outbox ID of the message the broker refused, the oldest waiting, and Reason
+	// what the broker said.
+	Refused cardinal.OutboxID
+	Reason  string
+	// Since is when the link parked the destination, in this process: a restart tries the message
+	// again and parks the destination anew.
+	Since time.Time
+	// Messages and Bytes are what waits for the destination, the refused message among it, as the
+	// link publishes it. A message whose tick is not durable yet is not counted.
+	Messages int
+	Bytes    int
+}
+
+// Parked lists the destinations the link has parked and waits on an operator for, in address
+// order: each gets nothing until Retry or Drop. A destination the shard's Outbound still records
+// and the link is trying again, after Retry or after a restart, is not listed until the broker
+// refuses it again. Parked may be called from any goroutine.
+func (l *Link) Parked() []ParkedDestination {
+	s := &l.send
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	out := make([]ParkedDestination, 0, len(s.parked))
+
+	for _, addr := range slices.Sorted(maps.Keys(s.parked)) {
+		dest := s.parked[addr]
+		p := ParkedDestination{To: addr, Since: dest.parkedAt}
+
+		if dest.refusal != nil {
+			p.Reason = dest.refusal.Error()
+		}
+
+		if m := dest.first(); m != nil {
+			p.Refused = m.id
+		}
+
+		for _, m := range dest.queue[dest.head:] {
+			p.Messages++
+			p.Bytes += len(m.data)
+		}
+
+		out = append(out, p)
+	}
+
+	return out
 }
 
 // Retry makes the link publish to a parked destination again, beginning with the message the
@@ -330,7 +391,7 @@ func (l *Link) park(dest *destination, m *outMsg, refusal error) {
 
 	s.mu.Lock()
 
-	dest.parked, dest.refusal, dest.recorded = true, refusal, true
+	dest.parked, dest.refusal, dest.recorded, dest.parkedAt = true, refusal, true, time.Now()
 	s.parked[dest.addr] = dest
 	s.stalled.Store(int64(len(s.parked)))
 	s.notify(Parking{To: string(dest.addr), Tick: uint64(m.id.Tick), Seq: m.id.Seq, Reason: refusal.Error()})

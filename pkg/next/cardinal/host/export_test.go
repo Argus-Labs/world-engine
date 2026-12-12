@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
 )
 
 // RunMain is Main without the process: it takes the arguments and the options Main would read
@@ -62,4 +63,10 @@ func Normalized(opts Options) (Options, error) {
 // it: a test's way to read the state of a shard being served.
 func (h *Host) State(ctx context.Context, read func(shard *cardinal.Shard)) error {
 	return h.between(ctx, func() { read(h.shard) })
+}
+
+// CallLinkService calls the link service of a host directly, without its listener: a test's way
+// to reach it after the listener has closed.
+func CallLinkService(h *Host, call func(cardinalv2connect.LinkServiceHandler) error) error {
+	return call(&linkService{host: h, links: h.opts.operable()})
 }

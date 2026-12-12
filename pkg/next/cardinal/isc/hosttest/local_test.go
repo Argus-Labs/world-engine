@@ -37,16 +37,18 @@ type local struct {
 // a child through its environment, and what the game's Configure adds.
 func (w *world) hostOptions(s *shard, lock string) host.Options {
 	opts := host.Options{
-		Project:       projectName,
-		ShardID:       s.name(),
-		TickRate:      w.tickRate(),
-		Listen:        "127.0.0.1:0",
-		JournalDir:    s.dir,
-		SnapshotEvery: s.snapshotEvery,
-		KeepSnapshots: -1,
-		Lock:          lock,
-		Authenticator: transport.DevAuthenticator{},
-		Log:           zerolog.New(zerolog.NewTestWriter(w.t)).Level(zerolog.WarnLevel),
+		Project:  projectName,
+		ShardID:  s.name(),
+		TickRate: w.tickRate(),
+		Listen:   "127.0.0.1:0",
+		// The link offers its operations, so the shard has a management listener.
+		ManagementListen: "127.0.0.1:0",
+		JournalDir:       s.dir,
+		SnapshotEvery:    s.snapshotEvery,
+		KeepSnapshots:    -1,
+		Lock:             lock,
+		Authenticator:    transport.DevAuthenticator{},
+		Log:              zerolog.New(zerolog.NewTestWriter(w.t)).Level(zerolog.WarnLevel),
 	}
 
 	limitOutbox(&opts, s.game.address())
@@ -96,7 +98,7 @@ func (w *world) serveLocal(s *shard, rate *Rate) {
 	w.t.Cleanup(func() { _ = here.stop() })
 
 	s.mu.Lock()
-	s.local, s.url = here, "http://"+h.Addr().String()
+	s.local, s.url, s.management = here, "http://"+h.Addr().String(), "http://"+h.ManagementAddr().String()
 	s.mu.Unlock()
 }
 

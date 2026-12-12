@@ -123,8 +123,10 @@ func shardMain() {
 	serving := len(os.Args) == 1
 
 	host.Configure(func(opts *host.Options) {
-		// Whatever the environment says, a test's server takes a port the system picks.
+		// Whatever the environment says, a test's servers take ports the system picks: the link
+		// offers its operations, so the shard has a management listener too.
 		opts.Listen = "127.0.0.1:0"
+		opts.ManagementListen = "127.0.0.1:0"
 
 		// In every mode: the limits are part of the config hash a replay checks the journal with.
 		limitOutbox(opts, g.address())

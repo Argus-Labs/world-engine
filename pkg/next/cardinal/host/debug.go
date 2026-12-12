@@ -60,7 +60,13 @@ var _ cardinalv2connect.DebugServiceHandler = (*debugService)(nil)
 
 // between runs f between two ticks and maps a loop that is gone to a status.
 func (d *debugService) between(ctx context.Context, f func()) error {
-	if err := d.host.between(ctx, f); err != nil {
+	return d.host.serveBetween(ctx, f)
+}
+
+// serveBetween runs f between two ticks for a request of an operator's service, and maps a loop
+// that is gone to CodeUnavailable and a request that ended first to CodeCanceled.
+func (h *Host) serveBetween(ctx context.Context, f func()) error {
+	if err := h.between(ctx, f); err != nil {
 		if errors.Is(err, errStopped) {
 			return connect.NewError(connect.CodeUnavailable, err)
 		}

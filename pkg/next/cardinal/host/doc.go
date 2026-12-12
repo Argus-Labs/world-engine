@@ -289,7 +289,8 @@
 // The operators' services have a listener of their own, the management listener, at
 // [Options.ManagementListen]: the session listener, which players reach, never serves them,
 // whatever the player authentication is. The host binds it when it has a service to put on it:
-// the debug service, with [Options.Debug]. Otherwise nothing listens there.
+// the debug service, with [Options.Debug], and the link service, when a link in [Options.Links]
+// is an [OperableLink], as the inter-shard link is. Otherwise nothing listens there.
 //
 // The default, [DefaultManagementListen], is 127.0.0.1:5001, on the loopback interface: on a
 // developer's machine the CLI reaches it and nothing else does. Two shards on one machine each
@@ -303,6 +304,15 @@
 // address, every request to every service on the listener must carry it in an
 // "Authorization: Bearer <token>" header, and one that does not is refused with
 // CodeUnauthenticated before it is read. Use a long random secret.
+//
+// The link service (link.proto): Parked lists the destinations the shard's links have parked,
+// because the broker refuses their oldest message for good (a message larger than it takes), with
+// the broker's reason, the refused message's outbox ID, when it was parked and what waits behind
+// it. Retry makes the link send to one again, from the refused message, once the broker has been
+// made to take it; Drop dead-letters the refused message and goes on with the ones behind it. An
+// address no link has parked is CodeNotFound. Each call runs between two ticks, like the debug
+// service's, and a stopping shard answers CodeUnavailable. An operator's Retry and Drop are
+// logged. A parked destination is also in the link's metrics (see Telemetry).
 //
 // The debug service: Pause stops the loop at a tick boundary and keeps the sessions, Step runs
 // ticks on a paused shard, Resume starts the loop again, GetState reads the shard's state between
@@ -318,8 +328,9 @@
 // a few types in the request, or with omit_json and omit_entities. A Step runs at most 10,000
 // ticks.
 //
-// A tool that drives an operator's service, such as the world CLI's debugger, connects to the
-// management listener and not to the session address, and sends the token when there is one:
+// A tool that drives an operator's service, such as the world CLI's debugger or an operator's
+// console for parked destinations, connects to the management listener and not to the session
+// address, and sends the token when there is one:
 //
 //   - A shard the CLI runs as a process on the developer's machine listens on the default, or on
 //     the address the CLI gives it in CARDINAL_MANAGEMENT_LISTEN, and needs no token.

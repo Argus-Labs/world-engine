@@ -136,5 +136,7 @@
 // A message the broker refuses for good all the same, larger than it takes, parks its
 // destination: nothing more goes there, the messages stay in the outbox in order, and the shard's
 // [Outbound] records why. An operator calls [Link.Retry] once the broker takes the message, or
-// [Link.Drop] to dead-letter it and go on.
+// [Link.Drop] to dead-letter it and go on; [Link.Parked] lists what waits. A Link is a
+// host.OperableLink: a host serves the three, as the protocol's LinkService, on its management
+// listener.
 package isc

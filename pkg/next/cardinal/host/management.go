@@ -34,14 +34,15 @@ const (
 var errStateTooLarge = errors.New("host: the state is larger than the debug service's limit")
 
 // managed reports whether the host serves the management listener: whether it has an operator's
-// service to put on it. Today that is the debug service, when Options.Debug asks for it.
+// service to put on it. Those are the debug service, when Options.Debug asks for it, and the link
+// service, when a link in Options.Links is an OperableLink.
 func (o *Options) managed() bool {
-	return o.Debug
+	return o.Debug || len(o.operable()) > 0
 }
 
 // normalizeManagement fills in the management listener's defaults and refuses one that is not on
-// the loopback interface and has no token: whoever reaches it could pause the shard and read all
-// of its state.
+// the loopback interface and has no token: whoever reaches it could pause the shard, read all of
+// its state, or drop the messages its links hold.
 func (o *Options) normalizeManagement() error {
 	if o.DebugStateLimit <= 0 {
 		o.DebugStateLimit = DefaultDebugStateLimit
@@ -99,14 +100,19 @@ func (h *Host) openManagement(interceptor connect.Interceptor) {
 
 	mux := http.NewServeMux()
 
+	// The requests are bounded like the sessions' ones. The largest, a GetState that names types,
+	// is far smaller.
+	options := []connect.HandlerOption{
+		connect.WithInterceptors(interceptor, validate.NewInterceptor()),
+		connect.WithReadMaxBytes(transport.DefaultMaxMessageBytes),
+	}
+
 	if h.opts.Debug {
-		// The requests are bounded like the sessions' ones. The largest, a GetState that names
-		// types, is far smaller.
-		mux.Handle(cardinalv2connect.NewDebugServiceHandler(
-			&debugService{host: h},
-			connect.WithInterceptors(interceptor, validate.NewInterceptor()),
-			connect.WithReadMaxBytes(transport.DefaultMaxMessageBytes),
-		))
+		mux.Handle(cardinalv2connect.NewDebugServiceHandler(&debugService{host: h}, options...))
+	}
+
+	if links := h.opts.operable(); len(links) > 0 {
+		mux.Handle(cardinalv2connect.NewLinkServiceHandler(&linkService{host: h, links: links}, options...))
 	}
 
 	var handler http.Handler = mux

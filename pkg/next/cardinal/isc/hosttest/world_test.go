@@ -62,12 +62,13 @@ type shard struct {
 	// last is the newest report of the shard's state, and seen whether there is one.
 	last report
 	seen bool
-	// url is where the process serves, once it says so.
-	url       string
-	recovered *report
-	stalled   *report
-	killed    *report
-	closed    *report
+	// url is where the process serves, once it says so, and management its management listener.
+	url        string
+	management string
+	recovered  *report
+	stalled    *report
+	killed     *report
+	closed     *report
 }
 
 func (s *shard) name() string { return s.game.name() }
@@ -142,7 +143,8 @@ func (s *shard) onReport(r report) {
 		problems = append(problems, fmt.Sprintf("the probe's signals came out of turn: %+v", r.Ledger.Probes))
 	}
 
-	if r.Link.DeadLetters > 0 || r.Link.RepliesNotOK > 0 || r.Link.Unroutable > 0 {
+	// An operator's drop is a dead letter, and only an operator makes one.
+	if r.Link.DeadLetters > r.Link.Dropped || r.Link.RepliesNotOK > 0 || r.Link.Unroutable > 0 {
 		problems = append(problems, fmt.Sprintf("the link dead-lettered or was refused: %+v", r.Link))
 	}
 
@@ -153,8 +155,9 @@ func (s *shard) onReport(r report) {
 
 // servingLine is the part of a host's log line that a test reads.
 type servingLine struct {
-	Message string `json:"message"`
-	Address string `json:"address"`
+	Message    string `json:"message"`
+	Address    string `json:"address"`
+	Management string `json:"management_address"`
 }
 
 // onLine takes one line of the output of the shard's process.
@@ -169,6 +172,11 @@ func (s *shard) onLine(line string) {
 		if json.Unmarshal([]byte(line), &parsed) == nil && parsed.Address != "" {
 			s.mu.Lock()
 			s.url = "http://" + parsed.Address
+
+			if parsed.Management != "" {
+				s.management = "http://" + parsed.Management
+			}
+
 			s.mu.Unlock()
 		}
 	}
@@ -318,8 +326,9 @@ func (w *world) env(s *shard, kill string) []string {
 		"CARDINAL_PROJECT=" + projectName,
 		"CARDINAL_SHARD_ID=" + s.name(),
 		"CARDINAL_TICK_RATE=" + strconv.Itoa(w.tickRate()),
-		// Never the default, which is a fixed port. The fixture sets the same in code.
+		// Never the defaults, which are fixed ports. The fixture sets the same in code.
 		"CARDINAL_LISTEN=127.0.0.1:0",
+		"CARDINAL_MANAGEMENT_LISTEN=127.0.0.1:0",
 		"CARDINAL_JOURNAL_DIR=" + s.dir,
 		"CARDINAL_SNAPSHOT_RATE=" + strconv.FormatUint(s.snapshotEvery, 10),
 		// Every snapshot is kept, so that a replay covers the journal from its first tick.
@@ -354,7 +363,7 @@ func (w *world) launch(s *shard, kill string) {
 
 	s.mu.Lock()
 	s.lives++
-	s.seen, s.url = false, ""
+	s.seen, s.url, s.management = false, "", ""
 	s.recovered, s.stalled, s.killed, s.closed = nil, nil, nil, nil
 	rate := s.rate
 	s.mu.Unlock()
