@@ -149,6 +149,9 @@ type Counting struct {
 	PerturbAt cardinal.TickNum
 	// Defused is set in a build whose bug has been fixed: nothing panics any more.
 	Defused bool
+	// Refusal, when set, is what a bump of zero is rejected with instead of "nothing to add": a
+	// build that answers differently and computes the same state.
+	Refusal string
 }
 
 // Run implements the system.
@@ -172,6 +175,10 @@ func (s Counting) Run(tick cardinal.Tick) {
 
 	s.Bumps.Each(func(cmd cardinal.Cmd[Bump]) error {
 		if cmd.Body.By == 0 {
+			if s.Refusal != "" {
+				return cardinal.Reject(s.Refusal)
+			}
+
 			return cardinal.Reject("nothing to add")
 		}
 
@@ -274,6 +281,7 @@ func (s Referee) Run(cardinal.Tick) {
 type labConfig struct {
 	perturbAt cardinal.TickNum
 	defused   bool
+	refusal   string
 	// log is where the shard's Log handles write. Nil means nowhere.
 	log slog.Handler
 }
@@ -296,7 +304,7 @@ func labModule(cfg labConfig) cardinal.ModuleDef {
 		cardinal.Resource(func() *probeCache { return &probeCache{} }),
 		cardinal.Init[Opening](),
 		cardinal.System[Probe](),
-		cardinal.System(Counting{PerturbAt: cfg.perturbAt, Defused: cfg.defused}),
+		cardinal.System(Counting{PerturbAt: cfg.perturbAt, Defused: cfg.defused, Refusal: cfg.refusal}),
 		cardinal.System[Cells](),
 		cardinal.System[Clerk](),
 		cardinal.System[Foreman](),

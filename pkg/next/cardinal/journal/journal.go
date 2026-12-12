@@ -85,9 +85,20 @@ type Options struct {
 	PendingBytes int
 	// Sync says when the log is made durable.
 	Sync SyncPolicy
+	// SimVersion names the simulation this build runs: everything that decides what the shard's
+	// systems compute and that the schema hash and the config hash cannot see, the code of the
+	// systems above all. The host derives it from the game's executable and its config hash. It
+	// is written into every segment header and every snapshot.
+	//
+	// When it is set, Recover refuses unapplied history that another version wrote (see
+	// ErrSimVersion), and a record of another version counts as written by another build: a
+	// replay runs it without checking its digests, and counts it unverified. The zero value means
+	// that the build does not know its version: nothing is refused for it, and the versions in the
+	// log are not compared.
+	SimVersion [32]byte
 	// Strict makes Recover and Replay fail, with ErrBuildMismatch, on a record that was written
-	// under another schema hash or config hash. Otherwise such records are replayed without
-	// checking digests, and counted.
+	// under another schema hash, config hash or, when SimVersion is set, simulation version.
+	// Otherwise such records are replayed without checking digests, and counted.
 	Strict bool
 	// IOTimeout bounds each call to the storage, and how long a halt waits for durability. Zero
 	// means DefaultIOTimeout.
@@ -504,7 +515,7 @@ func (j *Journal) beginSnapshot(tick cardinal.TickNum) []byte {
 	return beginEnvelope(buf, &envelope{
 		tick: uint64(tick), digest: j.shard.Digest(),
 		genesis: j.header.genesis, tickRate: j.header.tickRate, epoch: j.header.epoch,
-		schema: j.header.schema, config: j.header.config, lock: j.opts.Lock,
+		schema: j.header.schema, config: j.header.config, simVersion: j.header.simVersion, lock: j.opts.Lock,
 	})
 }
 

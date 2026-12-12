@@ -17,7 +17,7 @@ import (
 //	magic "CJS1", version u32
 //	tick u64, digest u64, genesis i64
 //	tick rate u32, epoch u32
-//	schema hash [32], config hash [32]
+//	schema hash [32], config hash [32], simulation version [32]
 //	lock length u32, state length u32
 //	lock text, state bytes
 //	crc32c u32
@@ -25,7 +25,7 @@ const (
 	snapshotMagic   = "CJS1"
 	snapshotVersion = 1
 	// envelopeFixedLen is the length of everything before the lock text.
-	envelopeFixedLen = 4 + 4 + 8 + 8 + 8 + 4 + 4 + 32 + 32 + 4 + 4
+	envelopeFixedLen = 4 + 4 + 8 + 8 + 8 + 4 + 4 + 32 + 32 + 32 + 4 + 4
 	// envelopeStateLenAt is where the state length is written once the state has been appended.
 	envelopeStateLenAt = envelopeFixedLen - 4
 	envelopeCRCLen     = 4
@@ -40,6 +40,9 @@ type envelope struct {
 	epoch    uint32
 	schema   [32]byte
 	config   [32]byte
+	// simVersion is the simulation version of the build that took the snapshot, or zero. A
+	// recovery may start from a snapshot of any version: it is there for diagnostics.
+	simVersion [32]byte
 	// lock is the text of the cardinal.lock the state was encoded under.
 	lock string
 	// state is the encoding of the shard's state. It aliases the snapshot's bytes.
@@ -58,6 +61,7 @@ func beginEnvelope(b []byte, e *envelope) []byte {
 	b = binary.LittleEndian.AppendUint32(b, e.epoch)
 	b = append(b, e.schema[:]...)
 	b = append(b, e.config[:]...)
+	b = append(b, e.simVersion[:]...)
 	b = binary.LittleEndian.AppendUint32(b, uint32(len(e.lock))) //nolint:gosec // a lock is far below 4 GiB
 	b = binary.LittleEndian.AppendUint32(b, 0)
 
@@ -114,6 +118,7 @@ func decodeEnvelope(data []byte) (envelope, error) {
 	e.epoch = d.u32()
 	copy(e.schema[:], d.bytes(len(e.schema)))
 	copy(e.config[:], d.bytes(len(e.config)))
+	copy(e.simVersion[:], d.bytes(len(e.simVersion)))
 
 	lockLen, stateLen := d.u32(), d.u32()
 	e.lock = string(d.bytes(int(lockLen)))

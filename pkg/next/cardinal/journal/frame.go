@@ -107,13 +107,17 @@ type segmentHeader struct {
 	schema  [32]byte
 	// config is the config hash: see ConfigHash.
 	config [32]byte
+	// simVersion is the simulation version of the build that wrote the segment, or zero when it
+	// did not know its own: see Options.SimVersion.
+	simVersion [32]byte
 }
 
 const (
-	segmentMagic   = "CJL1"
-	segmentVersion = 1
+	segmentMagic = "CJL1"
+	// segmentVersion is 2 since the header carries the simulation version.
+	segmentVersion = 2
 	// segmentHeaderLen is the length of a segment header's frame: every field is of a fixed size.
-	segmentHeaderLen = frameHeaderLen + 1 + len(segmentMagic) + 4 + 8 + 8 + 4 + 4 + 8 + 32 + 32
+	segmentHeaderLen = frameHeaderLen + 1 + len(segmentMagic) + 4 + 8 + 8 + 4 + 4 + 8 + 32 + 32 + 32
 )
 
 func appendSegmentHeader(b []byte, h *segmentHeader) []byte {
@@ -128,6 +132,7 @@ func appendSegmentHeader(b []byte, h *segmentHeader) []byte {
 	b = binary.LittleEndian.AppendUint64(b, uint64(h.genesis)) //nolint:gosec // bit pattern of a time
 	b = append(b, h.schema[:]...)
 	b = append(b, h.config[:]...)
+	b = append(b, h.simVersion[:]...)
 	endFrame(b, start)
 
 	return b
@@ -157,6 +162,7 @@ func decodeSegmentHeader(payload []byte) (segmentHeader, error) {
 	h.genesis = int64(d.u64()) //nolint:gosec // bit pattern of a time
 	copy(h.schema[:], d.bytes(len(h.schema)))
 	copy(h.config[:], d.bytes(len(h.config)))
+	copy(h.simVersion[:], d.bytes(len(h.simVersion)))
 
 	if d.err != nil || len(d.b) != 0 {
 		return h, fmt.Errorf("%w: malformed segment header", ErrCorrupt)

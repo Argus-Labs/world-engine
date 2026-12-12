@@ -18,8 +18,9 @@ var (
 	// ErrConfigMismatch reports a log or snapshot written under another tick rate or genesis
 	// time than the shard's. It is another shard's storage, or the shard's options changed.
 	ErrConfigMismatch = errors.New("journal: written under another tick rate or genesis time")
-	// ErrBuildMismatch reports, under Options.Strict, a record written under another schema hash
-	// or config hash than the shard's: another build wrote it, and this one may not reproduce it.
+	// ErrBuildMismatch reports, under Options.Strict, a record written under another schema hash,
+	// config hash or simulation version than the shard's: another build wrote it, and this one may
+	// not reproduce it.
 	ErrBuildMismatch = errors.New("journal: written by another build")
 	// ErrDigest reports a snapshot that loaded into a state with another digest than the one it
 	// was written at: the snapshot does not hold the state its shard had.
@@ -29,7 +30,45 @@ var (
 	ErrPruned = errors.New("journal: the ticks asked for are no longer in storage")
 	// ErrPastEnd reports a Replay asked to go beyond the last tick the log holds.
 	ErrPastEnd = errors.New("journal: the log ends before the tick asked for")
+	// ErrSimVersion reports a Recover, by a build that knows its simulation version
+	// (Options.SimVersion), of a log whose unapplied history another version wrote: records after
+	// the snapshot the recovery starts from, which this build would run in place of the build
+	// that wrote them. The error is a *SimVersionError, whose message says what to do.
+	ErrSimVersion = errors.New("journal: the log holds history another simulation version has to replay")
 )
+
+// SimVersionError is the error Recover returns when the history it would replay was written by
+// another simulation version. It matches ErrSimVersion. Recover has replayed and written nothing.
+//
+// The way through is the one an upgrade takes: start the build that wrote the history on the same
+// storage, let it recover and stop it cleanly. Its stop writes a snapshot, after which the log
+// holds nothing to replay, and a build of any version may start from a snapshot.
+type SimVersionError struct {
+	// Tick is the first tick after the snapshot whose record another version wrote, and Snapshot
+	// the tick of the snapshot the recovery would start from.
+	Tick     cardinal.TickNum
+	Snapshot cardinal.TickNum
+	// Logged is the version that wrote the record, and Running this build's. A zero Logged is a
+	// build that did not know its version.
+	Logged  [32]byte
+	Running [32]byte
+}
+
+// Error implements error.
+func (e *SimVersionError) Error() string {
+	return fmt.Sprintf(
+		"journal: tick %d, after the snapshot of tick %d, was logged by simulation version %x and this "+
+			"build is version %x: a build replays only the history it wrote. Start the build that wrote "+
+			"the log on this storage, let it recover and stop it cleanly, which writes a snapshot that "+
+			"leaves nothing to replay; then start this build",
+		e.Tick, e.Snapshot, e.Logged[:8], e.Running[:8],
+	)
+}
+
+// Is makes [errors.Is] match ErrSimVersion.
+func (e *SimVersionError) Is(target error) bool {
+	return target == ErrSimVersion
+}
 
 // Recovery is what Recover found and did.
 type Recovery struct {
@@ -39,8 +78,11 @@ type Recovery struct {
 	// Fresh is set when the storage held nothing: no snapshot and no record. The shard keeps the
 	// state it came with, and a snapshot of that state is the first thing in storage.
 	Fresh bool
-	// Snapshot is the tick of the snapshot the shard was loaded from.
-	Snapshot cardinal.TickNum
+	// Snapshot is the tick of the snapshot the shard was loaded from, and SnapshotVersion the
+	// simulation version of the build that took it, zero when that build did not know its own.
+	// It differs from Options.SimVersion after an upgrade.
+	Snapshot        cardinal.TickNum
+	SnapshotVersion [32]byte
 	// Migrated is set when that snapshot was written under an earlier cardinal.lock of the same
 	// shard: fields added since are zero and tables added since are empty.
 	Migrated bool
@@ -113,11 +155,12 @@ type replayer struct {
 	j     *Journal
 	eng   engine
 	hooks hooks
-	// schema and config are the hashes of this build: a record written under others cannot be
-	// checked.
-	schema [32]byte
-	config [32]byte
-	inputs []cardinal.Input
+	// schema and config are the hashes of this build, and simVersion its simulation version or
+	// zero: a record written under others cannot be checked.
+	schema     [32]byte
+	config     [32]byte
+	simVersion [32]byte
+	inputs     []cardinal.Input
 
 	// checks counts the ticks run from countFrom on.
 	checks    Checks
@@ -132,6 +175,7 @@ func (j *Journal) replayer(shard *cardinal.Shard, types *inputTable) *replayer {
 		j:     j,
 		eng:   engine{shard: shard, types: types, skip: j.hooks.skip},
 		hooks: j.hooks, schema: j.catalog.SchemaHash(), config: ConfigHash(shard, j.opts.ModuleConfig),
+		simVersion: j.opts.SimVersion,
 	}
 }
 
@@ -143,9 +187,47 @@ func (j *Journal) genesis() int64 {
 	return j.opts.Shard.Genesis.UnixNano()
 }
 
-// sameBuild reports whether a segment was written by a build that computes what this one does.
+// sameBuild reports whether a segment was written by a build that computes what this one does:
+// the same schema and config hashes, and the same simulation version when this build knows its
+// own.
 func (p *replayer) sameBuild(h *segmentHeader) bool {
-	return h.schema == p.schema && h.config == p.config
+	return h.schema == p.schema && h.config == p.config && (p.simVersion == [32]byte{} || h.simVersion == p.simVersion)
+}
+
+// fence refuses a recovery from the snapshot of tick snapshot when a record after it, which the
+// recovery would run, was written by another simulation version. It reads the log and changes
+// nothing. A tick that halted the shard is not run, only reported, and is let through: the build
+// that fixes what made it abort is the build an operator starts next.
+func (p *replayer) fence(view *logView, snapshot uint64) error {
+	if p.simVersion == [32]byte{} {
+		return nil
+	}
+
+	torn := view.torn
+	defer func() { view.torn = torn }()
+
+	from, err := view.start(snapshot)
+	if err != nil {
+		return err
+	}
+
+	groups := view.groups(from)
+
+	for {
+		g, err := groups.read()
+		if err != nil || g == nil {
+			return err
+		}
+
+		if g.tick <= snapshot || g.superseded() || g.poison() || g.header.simVersion == p.simVersion {
+			continue
+		}
+
+		return &SimVersionError{
+			Tick: cardinal.TickNum(g.tick), Snapshot: cardinal.TickNum(snapshot),
+			Logged: g.header.simVersion, Running: p.simVersion,
+		}
+	}
 }
 
 // loadSnapshot loads the newest stored snapshot that can be loaded, looking only at ticks up to
@@ -354,6 +436,11 @@ func (p *replayer) count(g *group, checked bool) {
 // header that does not start with one is refused too, with ErrCorrupt: only a segment shorter
 // than a header is taken for one whose creation a crash cut short.
 //
+// A build that knows its simulation version (Options.SimVersion) replays only history it wrote:
+// when a record after the snapshot was written by another version, Recover returns a
+// *SimVersionError, which matches ErrSimVersion, before it replays or writes anything. A snapshot
+// of another version may be loaded: that is how an upgrade starts.
+//
 // Recovery.Checks says how each tick was checked. Records another build wrote (a different schema
 // hash or config hash) are replayed without the digest check and counted in Recovery.Unverified,
 // unless Options.Strict refuses them. A rerun is counted as reconstructed, or as unverified when
@@ -382,6 +469,7 @@ func (j *Journal) Recover(shard *cardinal.Shard) (Recovery, error) {
 		tickRate: uint32(j.opts.Shard.TickRate), //nolint:gosec // a tick rate
 		epoch:    j.catalog.Epoch(), genesis: j.genesis(),
 		schema: j.catalog.SchemaHash(), config: ConfigHash(shard, j.opts.ModuleConfig),
+		simVersion: j.opts.SimVersion,
 	}
 
 	muted := shard.Replaying()
@@ -418,7 +506,12 @@ func (j *Journal) recover(p *replayer, w *writer, rec *Recovery) error {
 		return j.begin(p, w, view, rec)
 	}
 
-	rec.Snapshot, rec.Migrated = cardinal.TickNum(env.tick), migrated
+	rec.Snapshot, rec.SnapshotVersion, rec.Migrated = cardinal.TickNum(env.tick), env.simVersion, migrated
+
+	// Before anything is written or replayed: a refused recovery leaves the storage as it was.
+	if err := p.fence(view, env.tick); err != nil {
+		return err
+	}
 
 	j.dropCorruptSnapshots(p.skipped)
 

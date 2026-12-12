@@ -63,9 +63,10 @@
 //
 // The log is a sequence of segments. A segment is a header followed by frames; a frame is a
 // length, a CRC-32C and a payload. The header carries what the records were written under: the
-// snapshot interval, the tick rate, the genesis time, the lock's epoch and schema hash, and the
-// config hash (see [ConfigHash]). A frame cut short by a crash fails its length or its checksum,
-// and ends its segment: nothing after it is read. A header is written on its own and synced before
+// snapshot interval, the tick rate, the genesis time, the lock's epoch and schema hash, the
+// config hash (see [ConfigHash]) and the simulation version ([Options.SimVersion]). A frame cut
+// short by a crash fails its length or its checksum, and ends its segment: nothing after it is
+// read. A header is written on its own and synced before
 // anything follows it, so a segment shorter than a header is one whose creation a crash cut short:
 // it never held a record, and the next start removes it. A segment long enough to hold a header
 // that does not start with one, Recover refuses with [ErrCorrupt]. A crash of the process never
@@ -127,6 +128,17 @@
 // [Recovery.Unverified], and [Options.Strict] refuses them instead ([ErrBuildMismatch]). The way
 // to change builds without an unchecked tick is to stop cleanly: the last snapshot is then all the
 // next build needs.
+//
+// The hashes do not see the code of a system: a build that changes only what a system does has
+// the schema hash and config hash of the build before it, and would replay that build's history
+// as its own, with its own outcomes. [Options.SimVersion] names the code. A build that knows its
+// version replays only history that version wrote: [Journal.Recover] refuses a log whose records
+// after the snapshot it starts from another version wrote ([ErrSimVersion]), before it replays or
+// writes anything. Such records exist only after a crash or a kill, since a clean stop writes a
+// snapshot after which there is nothing to replay. The upgrade is that stop: start the build that
+// wrote the log, let it recover and stop it cleanly, and then start the new build, which may start
+// from a snapshot of any version. A replay is not refused: it counts the records of another
+// version as unverified.
 //
 // Every tick a recovery or a replay runs is counted once, by how it was checked ([Checks]):
 // verified against the outcome the log records, reconstructed when the log ends before its last
