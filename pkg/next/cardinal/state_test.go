@@ -193,6 +193,7 @@ func TestOptions(t *testing.T) {
 		"SyncEvery on a singleton":   cardinal.Singleton[counterSingleton](cardinal.SyncEvery(2)),
 		"PerShard on a component":    cardinal.Component[hpComp](cardinal.PerShard),
 		"visibility on a command":    cardinal.Command[panicCmd](cardinal.Public),
+		"Owner on a singleton":       cardinal.Singleton[counterSingleton](cardinal.Owner),
 		"visibility on an event":     cardinal.Event[didDamage](cardinal.Owner),
 		"From on an internal signal": cardinal.Signal[sigPing](cardinal.From(cardinal.Players)),
 		"From on a component":        cardinal.Component[hpComp](cardinal.From(cardinal.Players)),

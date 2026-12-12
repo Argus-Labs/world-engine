@@ -5,6 +5,8 @@ package gen
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/rotisserie/eris"
@@ -22,12 +24,14 @@ var ErrDrift = errors.New("generated files are out of date; run `world gen` and 
 type Cmd struct {
 	Packages      []string `arg:"" optional:"" help:"Go packages that declare the shard's modules, as 'go list' takes them (default: the current directory). One cardinal.lock pins them all."`
 	Check         bool     `                   help:"Write nothing; exit non-zero if cardinal.lock, the Go codecs or the .proto file are missing or out of date"`
-	Lock          string   `                   help:"Path of cardinal.lock (default: in the first package's directory)"                                                                        type:"path"`
+	Lock          string   `                   help:"Path of cardinal.lock (default: in the first package's directory)"                                                                               type:"path"`
 	ProtoPackage  string   `                   help:"Protobuf package of the .proto file (default: the first package's Go name)"`
-	Proto         string   `                   help:"Path of the .proto file (default: <proto-package>.proto next to cardinal.lock)"                                                           type:"path"`
-	Rename        []string `                   help:"Note that a type or field was renamed, so it keeps its number: combat.Health.HP=Current, combat.Health=combat.Vitals"                                 placeholder:"FROM=TO"`
+	Proto         string   `                   help:"Path of the .proto file (default: <proto-package>.proto next to cardinal.lock)"                                                                  type:"path"`
+	Rename        []string `                   help:"Note that a type or field was renamed, so it keeps its number: combat.Health.HP=Current, combat.Health=combat.Vitals"                                        placeholder:"FROM=TO"`
 	AllowBreaking bool     `                   help:"Accept a breaking change. One to a type clients receive also raises the protocol epoch; one to a private type does not"`
-	Released      []string `                   help:"Refuse a lock not descended from the one in this git revision (a release tag, origin/main); REV:PATH for another path"                                placeholder:"REV[:PATH]"`
+	Released      []string `                   help:"Refuse a lock not descended from the one in this git revision (a release tag, origin/main); REV:PATH for another path"                                       placeholder:"REV[:PATH]"`
+	CSharp        string   `                   help:"Also write the C# client code: to this file if it ends in .cs, otherwise into this directory as <ProtoPackage>.g.cs. --check then covers it too" type:"path" placeholder:"PATH"       name:"csharp"`
+	CSharpNS      string   `                   help:"C# namespace of the client code (default: Shard.<ProtoPackage>)"                                                                                             placeholder:"NAMESPACE"  name:"csharp-namespace"`
 }
 
 // Run generates the files, or with --check reports whether they are current.
@@ -59,6 +63,10 @@ func (c *Cmd) Run() error {
 
 	if err != nil {
 		return eris.Wrap(err, "world gen")
+	}
+
+	if err := c.addCSharp(result); err != nil {
+		return err
 	}
 
 	for line := range strings.SplitSeq(strings.TrimSpace(result.Summary()), "\n") {
@@ -116,6 +124,31 @@ func (c *Cmd) checkReleased(result *wiregen.Result) error {
 		}
 
 		printer.Infof("descends from %s (revision %s)\n", where, released.Revision())
+	}
+
+	return nil
+}
+
+// addCSharp adds the C# client code to the files of the run when --csharp asks for it, so that
+// --check and the write below treat it as they treat the other generated files.
+func (c *Cmd) addCSharp(result *wiregen.Result) error {
+	if c.CSharp == "" {
+		return nil
+	}
+
+	err := result.AddCSharp(wiregen.CSharpOptions{Path: c.CSharp, ProtoPackage: c.ProtoPackage, Namespace: c.CSharpNS})
+	if err != nil {
+		return eris.Wrap(err, "world gen")
+	}
+
+	if c.Check {
+		return nil
+	}
+
+	// The C# file usually goes into another tree, whose directory may not be there yet.
+	dir := filepath.Dir(result.Files[len(result.Files)-1].Path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return eris.Wrap(err, "create the C# output directory")
 	}
 
 	return nil
