@@ -356,7 +356,7 @@ func TestLinkedShardOnTheGeneratedLock(t *testing.T) {
 
 	want := linkedState{
 		Visits: `{"Sessions":1}`,
-		Inbox:  `{"Marks":[{"key":"world.lobby/7","value":{"Tick":"25","Seq":1}}]}`,
+		Inbox:  `{"Marks":[{"key":"world.lobby/7","value":{"Tick":"25","Seq":1}}],"Owed":[]}`,
 		Beacon: `{"Lit":true,"Switched":1}`,
 	}
 	assert.Equal(t, want, readLinkedState(t, first.URL))
