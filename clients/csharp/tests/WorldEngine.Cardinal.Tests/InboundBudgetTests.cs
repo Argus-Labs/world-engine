@@ -185,6 +185,42 @@ namespace WorldEngine.Cardinal.Tests
             Assert.That(second.Result.Code, Is.EqualTo(ResultCode.Ok));
         }
 
+        // A session that fell behind ends the stream itself and drops what came after, the shard's
+        // reason for an end with it: a new stream cures that. A shard that had already ended the
+        // stream for a newer session of the same identity is believed, though: the session stays
+        // replaced and fails its commands, and does not come back by itself, or two instances of
+        // the identity would replace each other for ever.
+        [TestCase(StreamEnd.Closed, SessionStatus.Disconnected, StreamEnd.Unavailable)]
+        [TestCase(StreamEnd.Unavailable, SessionStatus.Disconnected, StreamEnd.Unavailable)]
+        [TestCase(StreamEnd.Superseded, SessionStatus.Superseded, StreamEnd.Superseded)]
+        public void ASessionReplacedWhileItWasBehindStaysReplaced(StreamEnd shardSaid, SessionStatus status, StreamEnd ended)
+        {
+            TimeSpan now = TimeSpan.Zero;
+            var shard = new FakeShard(() => now);
+            shard.GoLive(10, (Ann, 100, 100));
+            Task<Result> waiting = shard.Client.Combat.Attack(Ann, 10);
+
+            shard.TickUnpolled(new Frame.TickFrame { Tick = 11 });
+            shard.Transport.Close(shardSaid);
+            now = InboundBudget.Default.MaxAge + TimeSpan.FromSeconds(1);
+
+            Assert.That(shard.Session.Poll(), Is.EqualTo(0));
+            Assert.That(shard.Session.FellBehind, Is.True);
+            Assert.That(shard.Session.Status, Is.EqualTo(status));
+            Assert.That(shard.Session.LastStreamEnd, Is.EqualTo(ended));
+            Assert.That(shard.Session.MayReconnect, Is.EqualTo(ended != StreamEnd.Superseded));
+            if (ended == StreamEnd.Superseded)
+            {
+                Assert.That(waiting.IsCompleted && waiting.Result.Code == ResultCode.Superseded, Is.True);
+                Assert.That(shard.Session.PendingCommands, Is.EqualTo(0));
+            }
+            else
+            {
+                Assert.That(waiting.IsCompleted, Is.False, "the command waits for the next stream");
+                Assert.That(shard.Session.PendingCommands, Is.EqualTo(1));
+            }
+        }
+
         // A reader learns that the session fell behind the moment it adds the next message, so it
         // stops reading then, not at the session's next Poll. A reader held back by a full queue is
         // told no when the session gives the stream up.

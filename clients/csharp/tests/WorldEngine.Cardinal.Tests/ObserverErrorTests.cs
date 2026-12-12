@@ -26,6 +26,12 @@ namespace WorldEngine.Cardinal.Tests
             /// <summary>The shard ends the stream for a newer session of the same identity.</summary>
             Superseded,
 
+            /// <summary>
+            /// The shard ends the stream for a newer session of the same identity, and the session
+            /// has fallen behind it.
+            /// </summary>
+            SupersededBehind,
+
             /// <summary>The application gives up the commands that wait.</summary>
             Abandon,
 
@@ -56,6 +62,8 @@ namespace WorldEngine.Cardinal.Tests
 
         [TestCase(Ending.Superseded, Thrower.CommandCompleted, SessionStatus.Superseded, new[] { ResultCode.Superseded, ResultCode.Superseded, ResultCode.Superseded })]
         [TestCase(Ending.Superseded, Thrower.StatusChanged, SessionStatus.Superseded, new[] { ResultCode.Superseded, ResultCode.Superseded, ResultCode.Superseded })]
+        [TestCase(Ending.SupersededBehind, Thrower.CommandCompleted, SessionStatus.Superseded, new[] { ResultCode.Superseded, ResultCode.Superseded, ResultCode.Superseded })]
+        [TestCase(Ending.SupersededBehind, Thrower.StatusChanged, SessionStatus.Superseded, new[] { ResultCode.Superseded, ResultCode.Superseded, ResultCode.Superseded })]
         [TestCase(Ending.Abandon, Thrower.CommandCompleted, SessionStatus.Live, new[] { ResultCode.Disconnected, ResultCode.Disconnected, ResultCode.Disconnected })]
         [TestCase(Ending.Close, Thrower.CommandCompleted, SessionStatus.Closed, new[] { ResultCode.Closed, ResultCode.Closed, ResultCode.Closed })]
         [TestCase(Ending.Close, Thrower.StatusChanged, SessionStatus.Closed, new[] { ResultCode.Closed, ResultCode.Closed, ResultCode.Closed })]
@@ -67,7 +75,8 @@ namespace WorldEngine.Cardinal.Tests
         [TestCase(Ending.NewToken, Thrower.CommandCompleted, SessionStatus.Syncing, new[] { ResultCode.SequenceLost, ResultCode.SequenceLost, ResultCode.SequenceLost })]
         public void AThrowingObserverLeavesNoCommandWaiting(Ending ending, Thrower thrower, SessionStatus status, ResultCode[] codes)
         {
-            var shard = new FakeShard();
+            var clock = new Clock();
+            var shard = new FakeShard(() => clock.Now);
             shard.GoLive(10, (Ann, 100, 100));
             Task<Result>[] tasks =
             {
@@ -106,7 +115,7 @@ namespace WorldEngine.Cardinal.Tests
                 };
             }
 
-            Exception? thrown = Catch(() => End(shard, ending));
+            Exception? thrown = Catch(() => End(shard, ending, clock));
 
             for (int i = 0; i < tasks.Length; i++)
             {
@@ -150,7 +159,7 @@ namespace WorldEngine.Cardinal.Tests
                 }
             };
 
-            Assert.That(Catch(() => End(shard, Ending.StreamEnd)), Is.SameAs(failure));
+            Assert.That(Catch(() => End(shard, Ending.StreamEnd, new Clock())), Is.SameAs(failure));
             Assert.That(tasks.Any(task => task.IsCompleted), Is.False, "a command failed with its stream");
             Assert.That(shard.Session.PendingCommands, Is.EqualTo(3));
             Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Disconnected));
@@ -310,7 +319,13 @@ namespace WorldEngine.Cardinal.Tests
             Assert.That(waiting.IsCompleted && waiting.Result.Code == ResultCode.Disconnected, Is.True);
         }
 
-        private static void End(FakeShard shard, Ending ending)
+        /// <summary>The time the queue of a test's session measures waiting by.</summary>
+        private sealed class Clock
+        {
+            public TimeSpan Now;
+        }
+
+        private static void End(FakeShard shard, Ending ending, Clock clock)
         {
             switch (ending)
             {
@@ -318,6 +333,12 @@ namespace WorldEngine.Cardinal.Tests
                     shard.End();
                     break;
                 case Ending.Superseded:
+                    shard.End(StreamEnd.Superseded);
+                    break;
+                case Ending.SupersededBehind:
+                    // A frame waits unpolled past the budget's age when the shard ends the stream.
+                    shard.TickUnpolled(new Frame.TickFrame { Tick = 11 });
+                    clock.Now += InboundBudget.Default.MaxAge + TimeSpan.FromSeconds(1);
                     shard.End(StreamEnd.Superseded);
                     break;
                 case Ending.Abandon:

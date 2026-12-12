@@ -278,8 +278,9 @@ namespace WorldEngine.Cardinal
         /// <summary>
         /// Whether the session ended the last stream because it fell behind it: a message waited
         /// longer than <see cref="InboundBudget"/> allows. What waited was dropped, and the state is
-        /// as of the last frame applied. Connect again for a new baseline. <see cref="Connect"/>
-        /// sets it false.
+        /// as of the last frame applied. Connect again for a new baseline, unless the session is
+        /// <see cref="SessionStatus.Superseded"/>: the shard had ended the stream for a newer session
+        /// as well. <see cref="Connect"/> sets it false.
         /// </summary>
         public bool FellBehind { get; private set; }
 
@@ -415,7 +416,9 @@ namespace WorldEngine.Cardinal
         /// is <see cref="SessionStatus.Disconnected"/>, with <see cref="LastStreamEnd"/>
         /// <see cref="StreamEnd.Unavailable"/> and the state as of the last frame applied. The
         /// commands that wait keep waiting for the next stream, as for any stream that ended.
-        /// Connect again for a new baseline.
+        /// Connect again for a new baseline. A stream the transport already knew the shard ended
+        /// for a newer session of the same identity ends as <see cref="SessionStatus.Superseded"/>
+        /// all the same, behind or not, and fails the commands that wait.
         /// </remarks>
         public int Poll()
         {
@@ -458,10 +461,17 @@ namespace WorldEngine.Cardinal
         /// will not open another by itself then, so nothing would ever answer them. A session that
         /// fell behind ended the stream itself and dropped what came after, the shard's reason with
         /// it: the stream ended as <see cref="StreamEnd.Unavailable"/>, which a new stream cures.
+        /// When the transport already knew that the shard had ended the stream for a newer session,
+        /// that stands, behind or not: a replaced session must not come back by itself.
         /// </summary>
         private void StreamEnded(StreamEnd end)
         {
-            LastStreamEnd = FellBehind ? StreamEnd.Unavailable : (end == StreamEnd.None ? StreamEnd.Closed : end);
+            if (end == StreamEnd.None)
+            {
+                end = StreamEnd.Closed;
+            }
+
+            LastStreamEnd = FellBehind && end != StreamEnd.Superseded ? StreamEnd.Unavailable : end;
 
             if (LastStreamEnd != StreamEnd.Superseded)
             {
