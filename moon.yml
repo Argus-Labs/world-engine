@@ -43,6 +43,19 @@ tasks:
       runInCI: true
     description: 'Build all Go packages'
     command: 'go build ./pkg/...'
+  lock-lineage:
+    # Every checked-in cardinal.lock must descend from the one on main: a lock generated
+    # separately from an ancestor of it (a sibling) may give one type ID to two types. The result
+    # depends on a git ref and not only on files, so it is never cached. Add each shard's
+    # packages here when it gets a lock.
+    description: 'Check that every cardinal.lock descends from the one on origin/main'
+    script: |
+      set -e
+      go run ./cli/cmd/world gen --check --released origin/main ./pkg/next/cardinal/wire/internal/kitchen ./pkg/next/cardinal/wire/internal/kitchen/pantry
+      go run ./cli/cmd/world gen --check --released origin/main ./pkg/next/examples/rampage/combat
+    options:
+      cache: false
+      runInCI: true
   proto-gen:
     description: 'Regenerate the Go, TypeScript and C# clients from proto/ with buf.gen.yaml'
     command: 'buf generate'

@@ -15,8 +15,9 @@ import (
 )
 
 // The tests in this file check the type-erased comparison and hashing against a reference that
-// knows the types: canon writes a value out field by field, with floats as their bits and Maps
-// in key order. Two values are the same exactly when their canonical forms are.
+// knows the types: canon writes a value out field by field, with floats as their bits (every NaN
+// as the same bits) and Maps in key order. Two values are the same exactly when their canonical
+// forms are.
 
 type tpPadded struct {
 	A int8
@@ -50,14 +51,32 @@ type tpValue struct {
 	ML  Map[uint64, List[string]]
 }
 
+// tpBits32 and tpBits64 are a float as the reference sees it: its bits, with every NaN as one
+// value. They are written apart from the plan's own helpers on purpose.
+func tpBits32(f float32) uint32 {
+	if f != f {
+		return 0xffffffff
+	}
+
+	return math.Float32bits(f)
+}
+
+func tpBits64(f float64) uint64 {
+	if math.IsNaN(f) {
+		return 0xffffffffffffffff
+	}
+
+	return math.Float64bits(f)
+}
+
 func canonInner(b *strings.Builder, v tpInner) {
-	fmt.Fprintf(b, "(%d %d %t %08x %q)", v.A, v.B, v.C, math.Float32bits(v.D), v.S)
+	fmt.Fprintf(b, "(%d %d %t %08x %q)", v.A, v.B, v.C, tpBits32(v.D), v.S)
 }
 
 func canon(v *tpValue) string {
 	var b strings.Builder
 
-	fmt.Fprintf(&b, "%d %d %d %016x %q ", v.I8, v.U16, v.I, math.Float64bits(v.F), v.S)
+	fmt.Fprintf(&b, "%d %d %d %016x %q ", v.I8, v.U16, v.I, tpBits64(v.F), v.S)
 
 	for _, in := range v.Arr {
 		canonInner(&b, in)
@@ -111,9 +130,16 @@ func canon(v *tpValue) string {
 	return b.String()
 }
 
-// tpFloats are the values a bitwise comparison must tell apart or hold together.
+// tpNaNs are NaNs of every shape: the one Go's [math.NaN] returns, the one amd64 computes (sign
+// set), quiet ones with a payload, and signalling ones.
+var tpNaNs = [...]uint64{
+	0x7ff8000000000001, 0xfff8000000000000, 0x7ff8000000000000,
+	0x7ff8000000abc000, 0x7ff4000000000000, 0xfff0000020000000,
+}
+
+// tpFloat picks from the values the comparison must tell apart or hold together.
 func tpFloat(rng *rand.Rand) float64 {
-	switch rng.IntN(6) {
+	switch rng.IntN(8) {
 	case 0:
 		return 0
 	case 1:
@@ -121,10 +147,32 @@ func tpFloat(rng *rand.Rand) float64 {
 	case 2:
 		return math.NaN()
 	case 3:
-		return math.Float64frombits(0x7ff8000000000001) // a NaN with another payload
+		return math.Float64frombits(tpNaNs[rng.IntN(len(tpNaNs))])
+	case 4:
+		return math.Inf(1 - 2*rng.IntN(2))
 	default:
 		return rng.Float64()
 	}
+}
+
+// tpOtherNaN returns f, or when f is a NaN, a NaN with other bits: the same value.
+func tpOtherNaN(rng *rand.Rand, f float64) float64 {
+	if !math.IsNaN(f) {
+		return f
+	}
+
+	return math.Float64frombits(tpNaNs[rng.IntN(len(tpNaNs))])
+}
+
+// tpOtherNaNInner does the same for the float32 in an inner value. The float32 NaNs keep the
+// payload bits a float32 has room for, and the sign.
+func tpOtherNaNInner(rng *rand.Rand, in tpInner) tpInner {
+	if in.D != in.D {
+		bits := [...]uint32{0x7fc00000, 0xffc00000, 0x7fc00001, 0x7fa00000, 0xff800400}
+		in.D = math.Float32frombits(bits[rng.IntN(len(bits))])
+	}
+
+	return in
 }
 
 func tpString(rng *rand.Rand) string {
@@ -213,6 +261,11 @@ func tpGen(rng *rand.Rand) tpValue {
 func tpRebuild(rng *rand.Rand, v *tpValue) tpValue {
 	out := *v
 	out.S = strings.Clone(v.S)
+	out.F = tpOtherNaN(rng, v.F)
+
+	for i := range out.Arr {
+		out.Arr[i] = tpOtherNaNInner(rng, out.Arr[i])
+	}
 
 	out.L = List[int32]{}
 	for x := range v.L.Backward() {
@@ -228,7 +281,10 @@ func tpRebuild(rng *rand.Rand, v *tpValue) tpValue {
 
 	out.LS.Delete(0, 1)
 
-	out.LI = ListOf(slices.Collect(v.LI.Values())...)
+	out.LI = List[tpInner]{}
+	for x := range v.LI.Values() {
+		out.LI.Append(tpOtherNaNInner(rng, x))
+	}
 
 	out.M = Map[string, int64]{}
 	keys := slices.Collect(v.M.Keys())
@@ -247,7 +303,7 @@ func tpRebuild(rng *rand.Rand, v *tpValue) tpValue {
 
 	out.MI = Map[int32, tpInner]{}
 	for k, x := range v.MI.All() {
-		out.MI.Set(k, x)
+		out.MI.Set(k, tpOtherNaNInner(rng, x))
 	}
 
 	out.LL = List[List[int16]]{}
@@ -271,7 +327,11 @@ func tpTweak(rng *rand.Rand, v *tpValue) {
 	case 1:
 		v.I ^= 1 << 33
 	case 2:
-		v.F = math.Float64frombits(math.Float64bits(v.F) ^ 1<<63) // flips the sign, of a zero too
+		if math.IsNaN(v.F) {
+			v.F = math.Inf(1) // a NaN with its sign flipped is the same value
+		} else {
+			v.F = math.Float64frombits(math.Float64bits(v.F) ^ 1<<63) // flips the sign, of a zero too
+		}
 	case 3:
 		v.S += "!"
 	case 4:
@@ -291,8 +351,14 @@ func tpTweak(rng *rand.Rand, v *tpValue) {
 	case 8:
 		if n := v.LI.Len(); n > 0 {
 			i := rng.IntN(n)
+
 			in := v.LI.At(i)
-			in.D = float32(math.Float32frombits(math.Float32bits(in.D) ^ 1))
+			if in.D != in.D {
+				in.D = 0 // another payload would be the same value
+			} else {
+				in.D = math.Float32frombits(math.Float32bits(in.D) ^ 1)
+			}
+
 			v.LI.Set(i, in)
 		} else {
 			v.LI.Append(tpInner{})
@@ -433,7 +499,9 @@ func TestTypePlanFlatTypes(t *testing.T) {
 		flat     bool
 		pointers bool
 	}{
-		{reflect.TypeFor[vec3](), true, false},
+		// A float is compared by value, not as bytes: every NaN is the same value.
+		{reflect.TypeFor[vec3](), false, false},
+		{reflect.TypeFor[float32](), false, false},
 		{reflect.TypeFor[mixed](), true, false},
 		{reflect.TypeFor[[7]uint8](), true, false},
 		{reflect.TypeFor[struct{}](), true, false},
@@ -502,8 +570,62 @@ func TestHashBytes(t *testing.T) {
 	assert.Equal(t, uint64(0x21bcd85b6700a4e4), nameSeed("combat.Health"))
 }
 
-func TestImmutableLayoutCheck(t *testing.T) {
+// TestPlanWalksListsAndMaps checks that a plan reads a List and a Map the way their own iterators
+// do: the hash it computes is the one their elements give, in order, and contents reached by
+// another route compare equal. It replaces the layout guard the core ran at startup while it read
+// pkg/immutable's storage directly; the walk is pkg/immutable's own now.
+func TestPlanWalksListsAndMaps(t *testing.T) {
 	t.Parallel()
 
-	require.NoError(t, checkImmutableLayout())
+	// Long enough for a List three levels deep and a Map of several chunks.
+	const listLen, mapLen = 1100, 600
+
+	var (
+		list, relist List[uint64]
+		dict, redict Map[uint64, uint64]
+	)
+
+	for i := range uint64(listLen) {
+		list.Append(i * hashK2)
+	}
+
+	for i := range uint64(mapLen) {
+		dict.Set(i*hashK3, i)
+		redict.Set((mapLen-1-i)*hashK3, mapLen-1-i)
+	}
+
+	// The same contents reached by another route.
+	relist.Append(1)
+	relist.Append(slices.Collect(list.Values())...)
+	relist.Delete(0, 1)
+
+	wantList, wantMap := mix(hashK0, listLen), mix(hashK0, mapLen)
+	for v := range list.Values() {
+		wantList = mix(wantList, v)
+	}
+
+	for k, v := range dict.All() {
+		wantMap = mix(mix(wantMap, k), v)
+	}
+
+	b := newPlanBuilder()
+
+	listPlan, err := b.plan(reflect.TypeFor[List[uint64]]())
+	require.NoError(t, err)
+
+	mapPlan, err := b.plan(reflect.TypeFor[Map[uint64, uint64]]())
+	require.NoError(t, err)
+
+	assert.Equal(t, wantList, listPlan.hash(hashK0, unsafe.Pointer(&list)))
+	assert.True(t, listPlan.equal(unsafe.Pointer(&list), unsafe.Pointer(&relist)))
+	assert.Equal(t, wantMap, mapPlan.hash(hashK0, unsafe.Pointer(&dict)))
+	assert.True(t, mapPlan.equal(unsafe.Pointer(&dict), unsafe.Pointer(&redict)))
+
+	relist.Set(700, 1)
+	redict.Set(0, 99) // key 0 holds 0 in dict
+
+	assert.False(t, listPlan.equal(unsafe.Pointer(&list), unsafe.Pointer(&relist)))
+	assert.False(t, mapPlan.equal(unsafe.Pointer(&dict), unsafe.Pointer(&redict)))
+	assert.NotEqual(t, wantList, listPlan.hash(hashK0, unsafe.Pointer(&relist)))
+	assert.NotEqual(t, wantMap, mapPlan.hash(hashK0, unsafe.Pointer(&redict)))
 }

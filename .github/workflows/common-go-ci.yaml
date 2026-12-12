@@ -20,6 +20,7 @@ on:
       - '**/.golangci.yaml'
       - '.ko.yaml'
       - '.github/workflows/common-go-ci.yaml'
+      - '**/cardinal.lock'
       - '!**.md'
       - '!docs/**'
   pull_request:
@@ -33,6 +34,7 @@ on:
       - '**/.golangci.yaml'
       - '.ko.yaml'
       - '.github/workflows/common-go-ci.yaml'
+      - '**/cardinal.lock'
       - '!**.md'
       - '!docs/**'
 
@@ -162,6 +164,14 @@ jobs:
 
       - name: Run CLI tests
         run: moon run cli:test-ci
+
+      # Every cardinal.lock must descend from the lock main has: two branches that each generated
+      # from one lock are siblings, and may give one type ID to two types. On a push to main this
+      # would compare main with itself, so it runs for pull requests, which fetch-depth 0 gives
+      # origin/main.
+      - name: Check lock lineage against main
+        if: github.event_name == 'pull_request'
+        run: moon run world-engine:lock-lineage
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v5

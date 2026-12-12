@@ -30,8 +30,8 @@ type gatedPackage struct {
 
 // frameworkScope is the scope of the gate: the core and every framework package a simulation is
 // built from. It is the one place to extend the gate. A framework package that runs inside a tick
-// goes here when it lands (the wire codec and physics2d are next), and the scan and the source
-// rules both cover it from then on.
+// goes here when it lands (physics2d is next), and the scan and the source rules both cover it
+// from then on.
 func frameworkScope() []gatedPackage {
 	return []gatedPackage{
 		// The core may range over a map where the order cannot matter, such as pooling lists it has
@@ -40,6 +40,7 @@ func frameworkScope() []gatedPackage {
 		{dir: "..", reportOnly: []string{vet.RuleMapRange}},
 		{dir: "../fixed"},
 		{dir: "../detmath"},
+		{dir: "../wire"},
 	}
 }
 

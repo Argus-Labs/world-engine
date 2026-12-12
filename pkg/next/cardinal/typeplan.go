@@ -8,13 +8,15 @@ import (
 	"github.com/argus-labs/world-engine/pkg/immutable"
 )
 
-// A typePlan compares and hashes values of one value-closed type, bit for bit, without reflection
-// or allocation at run time. It is built once per type at registration by walking the type, and
-// then executed over raw memory.
+// A typePlan compares and hashes values of one value-closed type by what the wire would carry,
+// without reflection or allocation at run time. It is built once per type at registration by
+// walking the type, and then executed over raw memory.
 //
-// "Bit for bit" means what the wire would carry: scalars by their bytes (floats by their bits, so
-// NaN equals the same NaN and +0 differs from -0), strings by their bytes, Lists by their elements
-// in order and Maps by their entries in key order. Padding is never read.
+// What the wire carries: scalars by their bytes, strings by their bytes, Lists by their elements in
+// order and Maps by their entries in key order. Floats go by their bits, so +0 differs from -0,
+// with one exception: every NaN is the same value. The encoder writes one canonical NaN, and the
+// bits of a NaN an operation produces differ between amd64 and arm64, so two values that differ
+// only in which NaN they hold must compare equal and hash alike. Padding never decides anything.
 type typePlan struct {
 	size uintptr
 	// flat is set when the whole value is one run of scalar bytes with no padding.
@@ -27,7 +29,9 @@ type typePlan struct {
 type opKind uint8
 
 const (
-	opMem opKind = iota // size bytes of scalars
+	opMem     opKind = iota // size bytes of scalars
+	opFloat32               // one float32
+	opFloat64               // one float64
 	opString
 	opList
 	opMap
@@ -37,12 +41,13 @@ const (
 type planOp struct {
 	kind opKind
 	off  uintptr
+	// size is the run's bytes for opMem, one element's for opArray, one stored entry's for opMap.
 	size uintptr
 	n    int
 	elem *typePlan // List element, Map value, array element
-	key  *typePlan // Map key
-	list *listLayout
-	dict *mapLayout
+	key  *typePlan // Map key, at the start of a stored entry
+	// valueOff is where a Map's value sits in a stored entry.
+	valueOff uintptr
 }
 
 // planBuilder builds and shares plans. A List may hold the type that holds it, so a plan is
@@ -83,9 +88,14 @@ func (b *planBuilder) collect(p *typePlan, t reflect.Type, off uintptr) error {
 	switch t.Kind() { //nolint:exhaustive // every other kind fails checkValueClosed first
 	case reflect.Bool,
 		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
-		reflect.Float32, reflect.Float64:
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		p.addMem(off, t.Size())
+		return nil
+	case reflect.Float32:
+		p.ops = append(p.ops, planOp{kind: opFloat32, off: off})
+		return nil
+	case reflect.Float64:
+		p.ops = append(p.ops, planOp{kind: opFloat64, off: off})
 		return nil
 	case reflect.String:
 		p.ops = append(p.ops, planOp{kind: opString, off: off})
@@ -124,7 +134,7 @@ func (b *planBuilder) collectArray(p *typePlan, t reflect.Type, off uintptr) err
 
 func (b *planBuilder) collectStruct(p *typePlan, t reflect.Type, off uintptr) error {
 	if elemType, ok := immutable.SliceElem(t); ok {
-		return b.collectList(p, t, elemType, off)
+		return b.collectList(p, elemType, off)
 	}
 
 	if keyType, valueType, ok := immutable.MapTypes(t); ok {
@@ -144,27 +154,22 @@ func (b *planBuilder) collectStruct(p *typePlan, t reflect.Type, off uintptr) er
 	return nil
 }
 
-func (b *planBuilder) collectList(p *typePlan, t, elemType reflect.Type, off uintptr) error {
-	layout, err := listLayoutOf(t, elemType)
-	if err != nil {
-		return err
-	}
-
+func (b *planBuilder) collectList(p *typePlan, elemType reflect.Type, off uintptr) error {
 	elem, err := b.plan(elemType)
 	if err != nil {
 		return err
 	}
 
-	p.ops = append(p.ops, planOp{kind: opList, off: off, elem: elem, list: layout})
+	p.ops = append(p.ops, planOp{kind: opList, off: off, elem: elem})
 	p.pointers = true
 
 	return nil
 }
 
 func (b *planBuilder) collectMap(p *typePlan, t, keyType, valueType reflect.Type, off uintptr) error {
-	layout, err := mapLayoutOf(t, keyType, valueType)
-	if err != nil {
-		return err
+	entrySize, valueOff, ok := immutable.MapEntryLayout(t)
+	if !ok {
+		return fmt.Errorf("%w: %s is not a Map", ErrInvalidType, t.String())
 	}
 
 	key, err := b.plan(keyType)
@@ -177,7 +182,7 @@ func (b *planBuilder) collectMap(p *typePlan, t, keyType, valueType reflect.Type
 		return err
 	}
 
-	p.ops = append(p.ops, planOp{kind: opMap, off: off, key: key, elem: value, dict: layout})
+	p.ops = append(p.ops, planOp{kind: opMap, off: off, size: entrySize, key: key, elem: value, valueOff: valueOff})
 	p.pointers = true
 
 	return nil
@@ -199,10 +204,18 @@ func (p *typePlan) addMem(off, size uintptr) {
 	p.ops = append(p.ops, planOp{kind: opMem, off: off, size: size})
 }
 
-// equal reports whether the values at a and b are the same, bit for bit.
+// equal reports whether the values at a and b are the same.
 func (p *typePlan) equal(a, b unsafe.Pointer) bool {
+	// The same bytes are the same value, whatever the type holds: this settles the common case, a
+	// row that was written and not changed, in one pass. Different bytes settle it only for a type
+	// that is nothing but scalar bytes; otherwise they may be padding, a NaN, or other storage with
+	// the same contents.
+	if memEqual(a, b, p.size) {
+		return true
+	}
+
 	if p.flat {
-		return memEqual(a, b, p.size)
+		return false
 	}
 
 	for i := range p.ops {
@@ -219,12 +232,18 @@ func (op *planOp) equal(a, b unsafe.Pointer) bool {
 	switch op.kind {
 	case opMem:
 		return memEqual(a, b, op.size)
+	case opFloat32:
+		x, y := *(*uint32)(a), *(*uint32)(b)
+		return x == y || (isNaN32(x) && isNaN32(y))
+	case opFloat64:
+		x, y := *(*uint64)(a), *(*uint64)(b)
+		return x == y || (isNaN64(x) && isNaN64(y))
 	case opString:
 		return *(*string)(a) == *(*string)(b)
 	case opList:
-		return op.list.equal(a, b, op.elem)
+		return listEqual(a, b, op.elem)
 	case opMap:
-		return op.dict.equal(a, b, op.key, op.elem)
+		return op.mapEqual(a, b)
 	case opArray:
 		for i := range op.n {
 			at := uintptr(i) * op.size
@@ -255,17 +274,108 @@ func (op *planOp) hash(h uint64, v unsafe.Pointer) uint64 {
 	switch op.kind {
 	case opMem:
 		return hashBytes(h, v, op.size)
+	case opFloat32:
+		x := *(*uint32)(v)
+		if isNaN32(x) {
+			x = canonicalNaN32
+		}
+
+		return mix(h, uint64(x))
+	case opFloat64:
+		x := *(*uint64)(v)
+		if isNaN64(x) {
+			x = canonicalNaN64
+		}
+
+		return mix(h, x)
 	case opString:
 		return hashString(h, *(*string)(v))
 	case opList:
-		return op.list.hash(h, v, op.elem)
+		return listHash(h, v, op.elem)
 	case opMap:
-		return op.dict.hash(h, v, op.key, op.elem)
+		return op.mapHash(h, v)
 	case opArray:
 		for i := range op.n {
 			h = op.elem.hash(h, unsafe.Add(v, uintptr(i)*op.size))
 		}
 	}
+
+	return h
+}
+
+// The NaN every NaN is hashed as: the quiet NaN with no payload and the sign bit clear, which is
+// what the wire encoder writes.
+const (
+	canonicalNaN32 uint32 = 0x7fc00000
+	canonicalNaN64 uint64 = 0x7ff8000000000000
+)
+
+// isNaN32 and isNaN64 report whether the bits are a NaN: all exponent bits set, and a mantissa
+// that is not zero.
+func isNaN32(x uint32) bool { return x&0x7f800000 == 0x7f800000 && x&0x007fffff != 0 }
+
+func isNaN64(x uint64) bool {
+	return x&0x7ff0000000000000 == 0x7ff0000000000000 && x&0x000fffffffffffff != 0
+}
+
+// The four functions below walk a List or a Map through pkg/immutable's untyped walkers, which hand
+// back runs of elements. Their closures capture only locals and are not kept, so they stay on the
+// stack: comparing and hashing allocate nothing.
+
+// listEqual compares two Lists element by element. Storage both share is equal without a look.
+func listEqual(a, b unsafe.Pointer, elem *typePlan) bool {
+	return immutable.WalkSlicePair(a, b, func(runA, runB unsafe.Pointer, n int) bool {
+		return equalItems(runA, runB, n, elem)
+	})
+}
+
+// listHash absorbs a List's length and its elements in order. Where a run of elements ends depends
+// only on the List's length, so equal Lists hash alike.
+func listHash(h uint64, v unsafe.Pointer, elem *typePlan) uint64 {
+	h = mix(h, uint64(immutable.SliceLenAt(v))) //nolint:gosec // G115: a length is non-negative.
+
+	immutable.WalkSlice(v, func(run unsafe.Pointer, n int) bool {
+		h = hashItems(h, run, n, elem)
+		return true
+	})
+
+	return h
+}
+
+// mapEqual compares two Maps entry by entry. Where a Map cuts its entries into runs depends only
+// on its keys (and a per-process seed), so two Maps with the same keys are laid out alike, and a
+// difference in layout is a difference in keys.
+func (op *planOp) mapEqual(a, b unsafe.Pointer) bool {
+	return immutable.WalkMapPair(a, b, func(runA, runB unsafe.Pointer, n int) bool {
+		for i := range n {
+			at := uintptr(i) * op.size
+			entryA, entryB := unsafe.Add(runA, at), unsafe.Add(runB, at)
+
+			if !op.key.equal(entryA, entryB) ||
+				!op.elem.equal(unsafe.Add(entryA, op.valueOff), unsafe.Add(entryB, op.valueOff)) {
+				return false
+			}
+		}
+
+		return true
+	})
+}
+
+// mapHash absorbs a Map's size and its entries in key order. It absorbs entries one by one and
+// nothing about the runs that hold them: run boundaries follow a seed drawn per process, and the
+// digest must be the same in every process.
+func (op *planOp) mapHash(h uint64, v unsafe.Pointer) uint64 {
+	h = mix(h, uint64(immutable.MapLenAt(v))) //nolint:gosec // G115: a size is non-negative.
+
+	immutable.WalkMap(v, func(run unsafe.Pointer, n int) bool {
+		for i := range n {
+			entry := unsafe.Add(run, uintptr(i)*op.size)
+			h = op.key.hash(h, entry)
+			h = op.elem.hash(h, unsafe.Add(entry, op.valueOff))
+		}
+
+		return true
+	})
 
 	return h
 }
