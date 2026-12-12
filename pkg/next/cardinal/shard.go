@@ -10,7 +10,7 @@ import (
 
 // ShardOptions configures a Shard.
 type ShardOptions struct {
-	// TickRate is fixed ticks per second. Zero means DefaultTickRate.
+	// TickRate is fixed ticks per second, at most MaxTickRate. Zero means DefaultTickRate.
 	TickRate int
 	// Stages lists the shard's stages in run order. Leave it empty for a shard whose systems use
 	// no Stage: they then run in plain manifest order.
@@ -61,14 +61,14 @@ type Shard struct {
 // fixes the schedule, checks that no signal can be lost, and runs the Init systems to produce the
 // genesis state.
 func NewShard(opts ShardOptions, mods ...ModuleDef) (*Shard, error) {
-	rate := opts.TickRate
-	if rate <= 0 {
-		rate = DefaultTickRate
+	dt, err := TickInterval(opts.TickRate)
+	if err != nil {
+		return nil, err
 	}
 
 	tx := &txState{}
 	s := &Shard{
-		dt:               time.Second / time.Duration(rate),
+		dt:               dt,
 		tx:               tx,
 		ents:             newEntityStore(tx),
 		byType:           make(map[reflect.Type]*SchemaEntry),

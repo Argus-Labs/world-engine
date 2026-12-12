@@ -2,6 +2,7 @@ package cardinal_test
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -360,6 +361,46 @@ func TestTickTime(t *testing.T) {
 	tick := cardinal.Tick{Number: 7}
 	assert.Equal(t, time.UTC, tick.Time().Location())
 	assert.Equal(t, time.Unix(0, 0).Add(350*time.Millisecond).UTC(), tick.Time())
+}
+
+// TestTickRateHasAnInterval: a shard's tick rate is one whose tick has an interval, from one a
+// second to one a nanosecond. A rate above that would tick every 0 ns: it is refused, where it
+// used to give the shard the default interval without a word.
+func TestTickRateHasAnInterval(t *testing.T) {
+	t.Parallel()
+
+	mod := cardinal.Module("clock", cardinal.Singleton[clockLog](), cardinal.System[clockSystem]())
+
+	for _, tc := range []struct {
+		rate int
+		want time.Duration
+	}{
+		{0, 50 * time.Millisecond},
+		{1, time.Second},
+		{cardinal.MaxTickRate, time.Nanosecond},
+	} {
+		interval, err := cardinal.TickInterval(tc.rate)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, interval, "rate %d", tc.rate)
+
+		shard, err := cardinal.NewShard(cardinal.ShardOptions{TickRate: tc.rate}, mod)
+		require.NoError(t, err)
+
+		_, err = shard.Tick(cardinal.TickInput{})
+		require.NoError(t, err)
+
+		log, _ := cardinal.GetSingleton[clockLog](shard)
+		assert.Equal(t, int64(tc.want), log.StepNs, "rate %d", tc.rate)
+	}
+
+	for _, rate := range []int{cardinal.MaxTickRate + 1, -1} {
+		_, err := cardinal.TickInterval(rate)
+		require.ErrorIs(t, err, cardinal.ErrInvalidTickRate, "rate %d", rate)
+
+		_, err = cardinal.NewShard(cardinal.ShardOptions{TickRate: rate}, mod)
+		require.ErrorIs(t, err, cardinal.ErrInvalidTickRate, "rate %d", rate)
+		assert.ErrorContains(t, err, strconv.Itoa(rate))
+	}
 }
 
 type nestedEachSystem struct {

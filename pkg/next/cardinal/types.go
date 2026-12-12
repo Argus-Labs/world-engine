@@ -13,6 +13,26 @@ import (
 // DefaultTickRate is the fixed tick rate used when ShardOptions.TickRate is omitted.
 const DefaultTickRate = 20
 
+// MaxTickRate is the greatest tick rate a shard can have: a tick every nanosecond, the shortest
+// interval a [time.Duration] holds. At a greater rate a tick's interval would be zero.
+const MaxTickRate = int(time.Second)
+
+// TickInterval returns the fixed interval of a tick at rate ticks per second, zero meaning
+// DefaultTickRate. A rate that is negative or above MaxTickRate has no interval, and is an error
+// that wraps [ErrInvalidTickRate]: NewShard returns it, and a host or a tool that takes a rate
+// checks it with this before it starts anything.
+func TickInterval(rate int) (time.Duration, error) {
+	switch {
+	case rate == 0:
+		rate = DefaultTickRate
+	case rate < 0 || rate > MaxTickRate:
+		return 0, fmt.Errorf("%w: %d ticks a second: want 1 to %d, or 0 for the default of %d",
+			ErrInvalidTickRate, rate, MaxTickRate, DefaultTickRate)
+	}
+
+	return time.Second / time.Duration(rate), nil
+}
+
 // Registration errors, returned by NewShard.
 var (
 	ErrEmptyModuleName         = errors.New("cardinal: module name must not be empty")
@@ -31,6 +51,7 @@ var (
 	ErrSignalNeverRead         = errors.New("cardinal: signal is sent but no later system receives it")
 	ErrSignalNeverSent         = errors.New("cardinal: signal is received but no earlier system sends it")
 	ErrInitFailed              = errors.New("cardinal: init system panicked")
+	ErrInvalidTickRate         = errors.New("cardinal: the tick rate has no interval")
 )
 
 // Runtime errors.
