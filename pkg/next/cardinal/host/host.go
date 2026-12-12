@@ -48,11 +48,12 @@ type Host struct {
 	listener net.Listener
 	server   *http.Server
 
-	// debugServer and debugListener are the debug service's, which has a listener of its own.
-	// debugDone closes when debugServer has stopped serving.
-	debugServer   *http.Server
-	debugListener net.Listener
-	debugDone     chan struct{}
+	// managementServer and managementListener serve the operators' services, such as the debug
+	// service, on a listener of their own. managementDone closes when managementServer has stopped
+	// serving.
+	managementServer   *http.Server
+	managementListener net.Listener
+	managementDone     chan struct{}
 
 	metrics  *metrics
 	observer *observer
@@ -430,7 +431,7 @@ func (h *Host) openSessions() error {
 	mux.Handle(h.sessions.Handler())
 
 	h.server = transport.NewHTTPServer(mux)
-	h.openDebug(interceptor)
+	h.openManagement(interceptor)
 
 	return nil
 }
@@ -466,7 +467,7 @@ func (h *Host) listen() error {
 
 	h.listener = listener
 
-	return h.listenDebug()
+	return h.listenManagement()
 }
 
 // Addr returns the address the shard listens on, which is how a caller that asked for port 0
@@ -522,15 +523,15 @@ func (h *Host) Serve(ctx context.Context) error {
 
 	go func() { serverDone <- h.server.Serve(h.listener) }()
 
-	h.serveDebug()
+	h.serveManagement()
 
 	loopDone := make(chan error, 1)
 
 	go func() { loopDone <- h.run(ctx) }()
 
 	serving := h.log.Info().Str("address", h.listener.Addr().String())
-	if debug := h.DebugAddr(); debug != nil {
-		serving = serving.Str("debug_address", debug.String())
+	if management := h.ManagementAddr(); management != nil {
+		serving = serving.Str("management_address", management.String())
 	}
 
 	serving.Int("tick_rate", h.opts.TickRate).Uint64("tick", uint64(h.recovery.Tick)).Msg("the shard is serving")
@@ -570,9 +571,9 @@ func (h *Host) shutdown() error {
 
 	var errs []error
 
-	// The debug service has nothing left to do once the loop has stopped. It stops beside the
-	// rest, within a teardown, and takes none of the sessions' time.
-	debugStopped := h.stopDebug(budget.teardown)
+	// The operators' services have nothing left to do once the loop has stopped. The management
+	// listener stops beside the rest, within a teardown, and takes none of the sessions' time.
+	managementStopped := h.stopManagement(budget.teardown)
 
 	// The sessions first: each gets the frames still queued for it, and then the end of its
 	// stream. The server can only shut down once they are gone.
@@ -595,7 +596,7 @@ func (h *Host) shutdown() error {
 
 	h.driver, h.journal = nil, nil
 
-	debugStopped()
+	managementStopped()
 
 	errs = append(errs, h.release())
 
@@ -633,8 +634,8 @@ func (h *Host) release() error {
 		}
 	}
 
-	if h.debugListener != nil {
-		if err := h.debugListener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+	if h.managementListener != nil {
+		if err := h.managementListener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			errs = append(errs, err)
 		}
 	}

@@ -51,7 +51,7 @@ func DebugModule() cardinal.ModuleDef {
 }
 
 // debugService is the v2 debug service: it steers the tick loop and reads the shard's state. It is
-// served when Options.Debug is set, on the debug listener (see openDebug).
+// served when Options.Debug is set, on the management listener (see openManagement).
 type debugService struct {
 	host *Host
 }

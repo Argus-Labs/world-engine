@@ -617,8 +617,8 @@ func TestWireAndConfigureReachFromEnv(t *testing.T) {
 	t.Setenv("CARDINAL_JOURNAL_SYNC", "none")
 	t.Setenv("CARDINAL_UNSYNCED_EFFECTS", "true")
 	t.Setenv("CARDINAL_DEBUG", "true")
-	t.Setenv("CARDINAL_DEBUG_LISTEN", "127.0.0.1:0") // No test binds the default.
-	t.Setenv("CARDINAL_DEBUG_TOKEN", "operator-token")
+	t.Setenv("CARDINAL_MANAGEMENT_LISTEN", "127.0.0.1:0") // No test binds the default.
+	t.Setenv("CARDINAL_MANAGEMENT_TOKEN", "operator-token")
 	t.Setenv("CARDINAL_DEBUG_STATE_LIMIT", "4096")
 	t.Setenv("CARDINAL_COMMAND_RATE", "7.5")
 	t.Setenv("CARDINAL_LAG_LIMIT", "3s")
@@ -641,8 +641,8 @@ func TestWireAndConfigureReachFromEnv(t *testing.T) {
 	assert.Equal(t, journal.SyncNone, opts.Sync)
 	assert.True(t, opts.UnsyncedEffects)
 	assert.True(t, opts.Debug)
-	assert.Equal(t, "127.0.0.1:0", opts.DebugListen)
-	assert.Equal(t, "operator-token", opts.DebugToken)
+	assert.Equal(t, "127.0.0.1:0", opts.ManagementListen)
+	assert.Equal(t, "operator-token", opts.ManagementToken)
 	assert.Equal(t, 4096, opts.DebugStateLimit)
 	assert.Equal(t, transport.AuthModeDev, opts.AuthMode)
 	assert.InDelta(t, 7.5, opts.Sessions.CommandRate, 0)
@@ -653,7 +653,7 @@ func TestWireAndConfigureReachFromEnv(t *testing.T) {
 	// The options boot a shard as they are.
 	h, err := host.New(opts, mods...)
 	require.NoError(t, err)
-	assert.NotNil(t, h.DebugAddr())
+	assert.NotNil(t, h.ManagementAddr())
 	require.NoError(t, h.Close())
 
 	// The same registry serves the modes of Main: FromEnv is what Main reads.

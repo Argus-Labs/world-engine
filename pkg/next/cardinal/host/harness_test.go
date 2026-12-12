@@ -146,16 +146,16 @@ func options(tb testing.TB, dir string, mods []cardinal.ModuleDef) host.Options 
 	tb.Helper()
 
 	return host.Options{
-		Project:       "test",
-		ShardID:       "one",
-		TickRate:      testTickRate,
-		Listen:        "127.0.0.1:0",
-		DebugListen:   "127.0.0.1:0", // Used when a test sets Debug. No test binds the default.
-		JournalDir:    dir,
-		Lock:          lockFor(tb, mods),
-		Codecs:        combat.WireCodecs(),
-		Authenticator: transport.DevAuthenticator{},
-		Log:           zerolog.New(zerolog.NewTestWriter(tb)).Level(zerolog.WarnLevel),
+		Project:          "test",
+		ShardID:          "one",
+		TickRate:         testTickRate,
+		Listen:           "127.0.0.1:0",
+		ManagementListen: "127.0.0.1:0", // Used when a test sets Debug. No test binds the default.
+		JournalDir:       dir,
+		Lock:             lockFor(tb, mods),
+		Codecs:           combat.WireCodecs(),
+		Authenticator:    transport.DevAuthenticator{},
+		Log:              zerolog.New(zerolog.NewTestWriter(tb)).Level(zerolog.WarnLevel),
 	}
 }
 

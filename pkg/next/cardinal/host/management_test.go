@@ -31,10 +31,11 @@ func bearer(token string) connect.Interceptor {
 	})
 }
 
-// TestDebugServiceHasItsOwnListener: the debug service is served on its own listener, never on
-// the session listener that players reach (review F17). The session listener still serves the
-// sessions, and a host without Options.Debug listens on nothing more.
-func TestDebugServiceHasItsOwnListener(t *testing.T) {
+// TestDebugServiceIsServedOnTheManagementListener: the debug service is served on the management
+// listener, never on the session listener that players reach (review F17). The session listener
+// still serves the sessions, and a host without an operator's service, here without
+// Options.Debug, binds no management listener.
+func TestDebugServiceIsServedOnTheManagementListener(t *testing.T) {
 	t.Parallel()
 
 	mods := game(1)
@@ -42,8 +43,8 @@ func TestDebugServiceHasItsOwnListener(t *testing.T) {
 	opts.Debug = true
 
 	r := serve(t, opts, mods)
-	require.NotNil(t, r.host.DebugAddr())
-	require.NotEqual(t, r.host.Addr().String(), r.host.DebugAddr().String())
+	require.NotNil(t, r.host.ManagementAddr())
+	require.NotEqual(t, r.host.Addr().String(), r.host.ManagementAddr().String())
 
 	// On the session listener the debug service is not found.
 	httpClient, closeIdle := transport.NewH2CClient()
@@ -57,7 +58,8 @@ func TestDebugServiceHasItsOwnListener(t *testing.T) {
 	_, err = public.GetState(t.Context(), request(&cardinalv2.GetStateRequest{}))
 	requireCode(t, connect.CodeUnimplemented, err)
 
-	// On its own listener, which is on the loopback interface and has no token, it is served.
+	// On the management listener, which is on the loopback interface and has no token, it is
+	// served.
 	debug, closeDebug := debugClient(r)
 	defer closeDebug()
 
@@ -73,36 +75,36 @@ func TestDebugServiceHasItsOwnListener(t *testing.T) {
 
 	require.Eventually(t, func() bool { return l.tick() >= 1 }, 30*time.Second, time.Millisecond)
 
-	// Without Options.Debug there is no debug listener.
+	// Without Options.Debug there is no management listener.
 	off := serve(t, options(t, t.TempDir(), mods), mods)
-	assert.Nil(t, off.host.DebugAddr())
+	assert.Nil(t, off.host.ManagementAddr())
 }
 
-// TestDebugListenDefaultsToLoopback: the debug service listens on the loopback interface unless it
-// is told otherwise, and an address on the loopback interface needs no token.
-func TestDebugListenDefaultsToLoopback(t *testing.T) {
+// TestManagementListenDefaultsToLoopback: the management listener listens on the loopback
+// interface unless it is told otherwise, and an address on the loopback interface needs no token.
+func TestManagementListenDefaultsToLoopback(t *testing.T) {
 	t.Parallel()
 
 	mods := game(1)
 	opts := options(t, t.TempDir(), mods)
 	opts.Debug = true
-	opts.DebugListen = ""
+	opts.ManagementListen = ""
 
 	got, err := host.Normalized(opts)
 	require.NoError(t, err)
-	assert.Equal(t, host.DefaultDebugListen, got.DebugListen)
-	assert.Equal(t, "127.0.0.1:5001", got.DebugListen)
+	assert.Equal(t, host.DefaultManagementListen, got.ManagementListen)
+	assert.Equal(t, "127.0.0.1:5001", got.ManagementListen)
 	assert.Equal(t, host.DefaultDebugStateLimit, got.DebugStateLimit)
 
 	for _, address := range []string{"127.0.0.1:0", "127.0.0.2:5001", "localhost:5001", "[::1]:5001"} {
-		opts.DebugListen = address
+		opts.ManagementListen = address
 
 		_, err := host.Normalized(opts)
 		require.NoError(t, err, address)
 	}
 
 	// A name, rather than an address, is served on loopback as well.
-	opts.DebugListen = "localhost:0"
+	opts.ManagementListen = "localhost:0"
 	r := serve(t, opts, mods)
 
 	debug, closeDebug := debugClient(r)
@@ -112,10 +114,10 @@ func TestDebugListenDefaultsToLoopback(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestDebugListenOffLoopbackNeedsAToken: a shard told to serve the debug service on an address
-// other machines may reach, and given no token, does not start. It is refused before it takes its
-// journal directory or binds anything.
-func TestDebugListenOffLoopbackNeedsAToken(t *testing.T) {
+// TestManagementListenOffLoopbackNeedsAToken: a shard told to serve its management listener on an
+// address other machines may reach, and given no token, does not start. It is refused before it
+// takes its journal directory or binds anything.
+func TestManagementListenOffLoopbackNeedsAToken(t *testing.T) {
 	t.Parallel()
 
 	mods := game(1)
@@ -124,14 +126,14 @@ func TestDebugListenOffLoopbackNeedsAToken(t *testing.T) {
 	for _, address := range []string{":0", ":5001", "0.0.0.0:0", "[::]:0", "10.1.2.3:5001", "shard.example:5001"} {
 		opts := options(t, dir, mods)
 		opts.Debug = true
-		opts.DebugListen = address
+		opts.ManagementListen = address
 
 		_, err := host.New(opts, mods...)
 		require.ErrorContains(t, err, "not a loopback address", address)
-		require.ErrorContains(t, err, "CARDINAL_DEBUG_TOKEN", address)
+		require.ErrorContains(t, err, "CARDINAL_MANAGEMENT_TOKEN", address)
 
 		// With a token it would start: the address is the operator's call.
-		opts.DebugToken = "a-long-random-operator-token"
+		opts.ManagementToken = "a-long-random-operator-token"
 
 		_, err = host.Normalized(opts)
 		require.NoError(t, err, address)
@@ -139,14 +141,14 @@ func TestDebugListenOffLoopbackNeedsAToken(t *testing.T) {
 
 	opts := options(t, dir, mods)
 	opts.Debug = true
-	opts.DebugListen = "no port"
+	opts.ManagementListen = "no port"
 
 	_, err := host.New(opts, mods...)
 	require.ErrorContains(t, err, "not a host:port")
 
-	// Without Options.Debug the address is not used, and needs nothing.
+	// Without an operator's service the address is not used, and needs nothing.
 	opts.Debug = false
-	opts.DebugListen = "0.0.0.0:0"
+	opts.ManagementListen = "0.0.0.0:0"
 
 	_, err = host.Normalized(opts)
 	require.NoError(t, err)
@@ -160,9 +162,9 @@ func TestDebugListenOffLoopbackNeedsAToken(t *testing.T) {
 	require.NoError(t, h.Close())
 }
 
-// TestDebugTokenIsCheckedOnEveryRequest: with a token, every debug request must carry it, before
-// anything of the request is acted on.
-func TestDebugTokenIsCheckedOnEveryRequest(t *testing.T) {
+// TestManagementTokenIsCheckedOnEveryRequest: with a token, every request to the management
+// listener must carry it, before anything of the request is acted on.
+func TestManagementTokenIsCheckedOnEveryRequest(t *testing.T) {
 	t.Parallel()
 
 	const token = "a-long-random-operator-token"
@@ -170,7 +172,7 @@ func TestDebugTokenIsCheckedOnEveryRequest(t *testing.T) {
 	mods := game(1)
 	opts := options(t, t.TempDir(), mods)
 	opts.Debug = true
-	opts.DebugToken = token
+	opts.ManagementToken = token
 
 	r := serve(t, opts, mods)
 
@@ -191,7 +193,7 @@ func TestDebugTokenIsCheckedOnEveryRequest(t *testing.T) {
 	for _, header := range []string{"", "Bearer", "Bearer wrong", "Basic " + token, token, "Bearer " + token + "x"} {
 		_, err := debug.Pause(ctx, withToken(header))
 		requireCode(t, connect.CodeUnauthenticated, err)
-		require.ErrorContains(t, err, "CARDINAL_DEBUG_TOKEN")
+		require.ErrorContains(t, err, "CARDINAL_MANAGEMENT_TOKEN")
 	}
 
 	_, err := debug.GetState(ctx, request(&cardinalv2.GetStateRequest{}))
@@ -274,10 +276,11 @@ func TestDebugStateIsCapped(t *testing.T) {
 	}, 30*time.Second, time.Millisecond)
 }
 
-// TestADebugConnectionDoesNotHoldTheShutdown: a debug request that never finishes arriving does
-// not take the shutdown's time from the sessions. Its connection is closed beside the rest of the
-// shutdown, after a teardown, and the shard stops cleanly well within the sessions' drain.
-func TestADebugConnectionDoesNotHoldTheShutdown(t *testing.T) {
+// TestAManagementConnectionDoesNotHoldTheShutdown: a request to the management listener that never
+// finishes arriving does not take the shutdown's time from the sessions. Its connection is closed
+// beside the rest of the shutdown, after a teardown, and the shard stops cleanly well within the
+// sessions' drain.
+func TestAManagementConnectionDoesNotHoldTheShutdown(t *testing.T) {
 	t.Parallel()
 
 	mods := game(1)
@@ -288,7 +291,7 @@ func TestADebugConnectionDoesNotHoldTheShutdown(t *testing.T) {
 
 	r := serve(t, opts, mods)
 
-	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", r.host.DebugAddr().String())
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", r.host.ManagementAddr().String())
 	require.NoError(t, err)
 
 	defer conn.Close()
@@ -317,5 +320,5 @@ func TestADebugConnectionDoesNotHoldTheShutdown(t *testing.T) {
 	began := time.Now()
 
 	require.NoError(t, r.stop())
-	assert.Less(t, time.Since(began), 4*time.Second, "the debug connection held the shutdown")
+	assert.Less(t, time.Since(began), 4*time.Second, "the management connection held the shutdown")
 }

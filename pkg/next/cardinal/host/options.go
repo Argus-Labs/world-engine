@@ -84,17 +84,21 @@ type Options struct {
 	ArgusAuthURL    string
 	ArgusAuthGameID string
 
+	// ManagementListen is the TCP address of the management listener, which serves the operators'
+	// services, the debug service among them, when the shard has one; with none it is not bound.
+	// The session listener, which players reach, never serves them. Empty means
+	// DefaultManagementListen, on the loopback interface. The host refuses to start with an
+	// address that is not a loopback one (an empty host, 0.0.0.0, a host name) unless
+	// ManagementToken is set. See the package documentation's Management and debugging section.
+	ManagementListen string
+	// ManagementToken, when set, is the operator's bearer token: every request to the management
+	// listener, to any of its services, must carry it in an "Authorization: Bearer <token>"
+	// header, on any address.
+	ManagementToken string
+
 	// Debug serves the debug service, which pauses, steps and resets the shard and reads its
-	// state, on a listener of its own at DebugListen. The session listener, which players reach,
-	// never serves it. See the package documentation's Debugging section.
+	// state, on the management listener.
 	Debug bool
-	// DebugListen is the TCP address of the debug service. Empty means DefaultDebugListen, on the
-	// loopback interface. The host refuses to start with an address that is not a loopback one
-	// (an empty host, 0.0.0.0, a host name) unless DebugToken is set.
-	DebugListen string
-	// DebugToken, when set, is the operator's bearer token: every debug request must carry it in
-	// an "Authorization: Bearer <token>" header, on any address.
-	DebugToken string
 	// DebugStateLimit bounds the bytes one GetState renders, values and their JSON: a larger state
 	// is refused with CodeResourceExhausted, before the request holds the tick loop for longer.
 	// Zero means DefaultDebugStateLimit.
@@ -163,9 +167,10 @@ type envOptions struct {
 	// "true" lets a shard's external effects (its links) run with "none".
 	UnsyncedEffects bool `env:"CARDINAL_UNSYNCED_EFFECTS"`
 
-	Debug       bool   `env:"CARDINAL_DEBUG"`
-	DebugListen string `env:"CARDINAL_DEBUG_LISTEN"`
-	DebugToken  string `env:"CARDINAL_DEBUG_TOKEN"`
+	ManagementListen string `env:"CARDINAL_MANAGEMENT_LISTEN"`
+	ManagementToken  string `env:"CARDINAL_MANAGEMENT_TOKEN"`
+
+	Debug bool `env:"CARDINAL_DEBUG"`
 	// Bytes one GetState may render.
 	DebugStateLimit int `env:"CARDINAL_DEBUG_STATE_LIMIT"`
 
@@ -202,21 +207,21 @@ func fromEnv() (Options, error) {
 	}
 
 	opts := Options{
-		Project:         cfg.Project,
-		ShardID:         cfg.ShardID,
-		TickRate:        int(cfg.TickRate),
-		Listen:          cfg.Listen,
-		JournalDir:      cfg.JournalDir,
-		SnapshotEvery:   cfg.SnapshotRate,
-		KeepSnapshots:   cfg.KeepSnapshots,
-		Debug:           cfg.Debug,
-		DebugListen:     cfg.DebugListen,
-		DebugToken:      cfg.DebugToken,
-		DebugStateLimit: cfg.DebugStateLimit,
-		ArgusAuthURL:    cfg.ArgusAuthURL,
-		ArgusAuthGameID: cfg.ArgusAuthGameID,
-		ShutdownTimeout: cfg.ShutdownTimeout,
-		UnsyncedEffects: cfg.UnsyncedEffects,
+		Project:          cfg.Project,
+		ShardID:          cfg.ShardID,
+		TickRate:         int(cfg.TickRate),
+		Listen:           cfg.Listen,
+		JournalDir:       cfg.JournalDir,
+		SnapshotEvery:    cfg.SnapshotRate,
+		KeepSnapshots:    cfg.KeepSnapshots,
+		ManagementListen: cfg.ManagementListen,
+		ManagementToken:  cfg.ManagementToken,
+		Debug:            cfg.Debug,
+		DebugStateLimit:  cfg.DebugStateLimit,
+		ArgusAuthURL:     cfg.ArgusAuthURL,
+		ArgusAuthGameID:  cfg.ArgusAuthGameID,
+		ShutdownTimeout:  cfg.ShutdownTimeout,
+		UnsyncedEffects:  cfg.UnsyncedEffects,
 		Sessions: transport.Options{
 			CommandRate:  cfg.CommandRate,
 			CommandBurst: cfg.CommandBurst,
@@ -380,7 +385,7 @@ func (o *Options) normalize() error {
 		o.ShutdownTimeout = DefaultShutdownTimeout
 	}
 
-	return o.normalizeDebug()
+	return o.normalizeManagement()
 }
 
 // errUnsyncedEffects refuses a shard whose links would publish and acknowledge on ticks the

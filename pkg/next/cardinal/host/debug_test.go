@@ -22,13 +22,14 @@ import (
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
 )
 
-// debugClient returns a client of a host's debug service, and the function that closes its
-// connections. For a host that serves no debug service it is a client of the session listener.
+// debugClient returns a client of a host's debug service, on its management listener, and the
+// function that closes its connections. For a host that serves no management listener it is a
+// client of the session listener.
 func debugClient(r *running, opts ...connect.ClientOption) (cardinalv2connect.DebugServiceClient, func()) {
 	httpClient, closeIdle := transport.NewH2CClient()
 
 	url := r.url
-	if addr := r.host.DebugAddr(); addr != nil {
+	if addr := r.host.ManagementAddr(); addr != nil {
 		url = "http://" + addr.String()
 	}
 
