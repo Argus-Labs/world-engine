@@ -5,7 +5,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"runtime/pprof"
 	"strconv"
 	"strings"
@@ -40,11 +39,12 @@ func rulePositions(res *vet.Result) []string {
 	return out
 }
 
-// asmFile is the assembly file the loader reports for the fixture: the one of the architecture the
-// test is built for, which is the one the go command lists.
-func asmFile() string {
-	return "sum_" + runtime.GOARCH + ".s"
-}
+// The fixture's assembly files: the source check loads the package for every target, so each one
+// is reported, whatever the architecture the test runs on.
+const (
+	asmAMD64 = "assembly sum_amd64.s"
+	asmARM64 = "assembly sum_arm64.s"
+)
 
 func TestRunReportsEveryRule(t *testing.T) {
 	t.Parallel()
@@ -55,7 +55,8 @@ func TestRunReportsEveryRule(t *testing.T) {
 	assert.Equal(t, []string{
 		"fma game.go:27",
 		"fma game.go:65",
-		"assembly " + asmFile(),
+		asmAMD64,
+		asmARM64,
 		"mathcall game.go:30",
 		"floatconv game.go:33",
 		"maprange game.go:37",
@@ -92,9 +93,9 @@ func TestRunReportsEveryRule(t *testing.T) {
 	assert.Equal(t, "FNMSUBD", inlined.Sites[0].Mnemonic)
 	assert.True(t, strings.HasSuffix(inlined.Sites[0].Symbol, "game.Cell"), inlined.Sites[0].Symbol)
 
-	assert.Contains(t, res.Findings[3].Message, "math.Pow")
-	assert.Contains(t, res.Findings[3].Suggestion, "detmath.PowInt")
-	assert.Contains(t, res.Findings[4].Suggestion, "detmath.ToInt64")
+	assert.Contains(t, res.Findings[4].Message, "math.Pow")
+	assert.Contains(t, res.Findings[4].Suggestion, "detmath.PowInt")
+	assert.Contains(t, res.Findings[5].Suggestion, "detmath.ToInt64")
 
 	// Report mode: findings do not fail the run.
 	assert.False(t, res.Enforce)
@@ -115,7 +116,7 @@ func TestRunEnforce(t *testing.T) {
 	assert.NotContains(t, res.Checks, vet.RuleFMA)
 	assert.Len(t, res.Checks, 7)
 	assert.Zero(t, res.Count(vet.RuleFMA))
-	assert.Len(t, res.Findings, 5)
+	assert.Len(t, res.Findings, 6)
 
 	require.ErrorIs(t, res.Err(), vet.ErrFindings)
 	assert.Equal(t, 1, res.ExitCode())
@@ -140,7 +141,8 @@ func TestRunScansTestBinaries(t *testing.T) {
 		"fma game.go:27",
 		"fma game.go:65",
 		"fma game_test.go:20",
-		"assembly " + asmFile(),
+		asmAMD64,
+		asmARM64,
 		"mathcall game.go:30",
 		"floatconv game.go:33",
 		"maprange game.go:37",
@@ -224,7 +226,8 @@ func TestWriteReport(t *testing.T) {
 	for _, want := range []string{
 		"cardinal vet: 1 package, report mode\n  " + gameImportPath +
 			"\nchecks: fma, assembly, mathcall, floatconv, maprange, nondet, sysstate, directive" +
-			"\nassembly scan: arm64, amd64/v3\n",
+			"\nsource builds: linux/arm64, linux/amd64/v3",
+		"\nassembly scan: arm64, amd64/v3\n",
 		"\nfma: 2\n",
 		// Positions are relative to the run directory, and the source line is quoted.
 		"  testdata/driver/game/game.go:27: fused multiply-add: arm64 1x FMADDD; amd64/v3 none\n",
@@ -239,11 +242,13 @@ func TestWriteReport(t *testing.T) {
 		"\nfloatconv: 1\n  testdata/driver/game/game.go:33:10: ",
 		"\nmaprange: 1\n  testdata/driver/game/game.go:37:2: ",
 		"\nnondet: 1\n  testdata/driver/game/game.go:42:19: time.Since reads the wall clock\n",
-		"\nassembly: 1\n  testdata/driver/game/" + asmFile() + ": hand-written assembly",
+		"\nassembly: 2\n  fix: write it in Go, or keep it out of the packages the simulation is built from\n" +
+			"  testdata/driver/game/sum_amd64.s: hand-written assembly",
+		"  testdata/driver/game/sum_arm64.s: hand-written assembly",
 		"  fma           2   source lines; 2 instructions on arm64, 0 instructions on amd64/v3\n",
 		"  mathcall      1\n",
 		"  sysstate      0\n",
-		"  total         7\n",
+		"  total         8\n",
 		"report mode: findings do not fail the run; pass -enforce to gate on them\n" +
 			"a clean run is not proof of replay: test replay on every architecture you deploy to\n",
 	} {
@@ -273,8 +278,10 @@ func TestMainExitStatus(t *testing.T) {
 	assert.Zero(t, code)
 	assert.Empty(t, stderr)
 	assert.Contains(t, stdout, "cardinal vet: 1 package, report mode\n  "+gameImportPath+
-		"\nchecks: assembly, mathcall, floatconv, maprange, nondet, sysstate, directive\nassembly scan: skipped\n")
-	assert.Contains(t, stdout, "  total         5\n")
+		"\nchecks: assembly, mathcall, floatconv, maprange, nondet, sysstate, directive"+
+		"\nsource builds: linux/arm64, linux/amd64/v3")
+	assert.Contains(t, stdout, "\nassembly scan: skipped\n")
+	assert.Contains(t, stdout, "  total         6\n")
 
 	// Enforce mode turns the same findings into exit status 1, and still prints them.
 	code, stdout, stderr = run("-enforce", "-no-scan", gamePackage)
@@ -304,4 +311,38 @@ func TestMainExitStatus(t *testing.T) {
 	assert.Equal(t, 2, code)
 	assert.Empty(t, stdout)
 	assert.Contains(t, stderr, "do not compile")
+}
+
+// TestRunChecksEveryBuild: the source analyzers check a package's files as every target builds
+// them, so a file one architecture builds is checked wherever vet runs, and a package with files
+// for one architecture only is checked in that build.
+func TestRunChecksEveryBuild(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	res, err := vet.Run(ctx, vet.Options{Enforce: true, SkipScan: true}, "./testdata/driver/platform")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"nondet clock_arm64.go:7"}, rulePositions(res))
+	assert.Subset(t, res.Builds, []string{"linux/arm64", "linux/amd64/v3"})
+	assert.Len(t, res.Packages, 1)
+
+	armOnly, err := vet.Run(ctx, vet.Options{SkipScan: true}, "./testdata/driver/armonly", "./testdata/driver/platform")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"nondet armonly_arm64.go:8", "nondet clock_arm64.go:7"}, rulePositions(armOnly))
+	assert.Len(t, armOnly.Packages, 2)
+
+	// A package no checked build includes a file of cannot be vouched for.
+	_, err = vet.Run(ctx, vet.Options{SkipScan: true}, "./testdata/driver/nowhere")
+	require.ErrorContains(t, err, "no checked build (linux/arm64, linux/amd64/v3")
+
+	// The environment's own build joins when no target has its GOOS and GOARCH: it is the one that
+	// keeps cgo on.
+	other, err := vet.Run(ctx, vet.Options{
+		SkipScan: true,
+		Targets:  []vet.Target{{Name: "plan9", GOOS: "plan9", GOARCH: "386"}},
+	}, "./testdata/driver/platform")
+	require.NoError(t, err)
+	require.Len(t, other.Builds, 2)
+	assert.Equal(t, "plan9/386", other.Builds[0])
 }

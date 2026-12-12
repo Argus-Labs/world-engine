@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"go/token"
+	"maps"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -45,7 +48,8 @@ type Options struct {
 	Tests bool
 	// PGO names a CPU profile; the scan then repeats every build with it.
 	PGO string
-	// Targets overrides the scanned targets. Empty means [FusingTargets].
+	// Targets overrides the targets. Empty means [FusingTargets]. The scan compiles for each one,
+	// and the source analyzers check the files each one builds (see [Result.Builds]).
 	Targets []Target
 }
 
@@ -74,6 +78,10 @@ type Result struct {
 	// Checks are the names of the checks that ran, in report order: every rule, less fma when the
 	// scan was skipped.
 	Checks []string
+	// Builds are the build selections the source analyzers checked, as GOOS/GOARCH: one per target,
+	// and the environment's own when no target has its GOOS and GOARCH. Build constraints choose
+	// a package's files, so a file is checked by every build that includes it.
+	Builds []string
 	// Targets are the names of the scanned targets; empty when the scan was skipped.
 	Targets []string
 	// Enforce is the mode the run was made in.
@@ -83,12 +91,12 @@ type Result struct {
 }
 
 // Run checks the packages matching patterns: it runs every analyzer of [Analyzers] over their
-// non-test source and, unless opts.SkipScan is set, compiles them for both fusing targets and
-// collects the fused multiply-add instructions.
+// non-test source as each target builds it and, unless opts.SkipScan is set, compiles them for
+// each target and collects the fused multiply-add instructions.
 //
-// The error is non-nil only when the check could not be made: a pattern matched nothing, or a
-// package does not compile. Findings are not an error of Run; in enforce mode they are reported by
-// [Result.Err] and [Result.ExitCode].
+// The error is non-nil only when the check could not be made: a pattern matched nothing, a package
+// does not compile, or no checked build includes any file of a package. Findings are not an error
+// of Run; in enforce mode they are reported by [Result.Err] and [Result.ExitCode].
 func Run(ctx context.Context, opts Options, patterns ...string) (*Result, error) {
 	if len(patterns) == 0 {
 		return nil, errors.New("vet: no package patterns")
@@ -104,29 +112,16 @@ func Run(ctx context.Context, opts Options, patterns ...string) (*Result, error)
 		res.Checks = slices.DeleteFunc(res.Checks, func(rule string) bool { return rule == RuleFMA })
 	}
 
-	pkgs, err := loadPackages(ctx, dir, patterns)
-	if err != nil {
+	targets := opts.Targets
+	if len(targets) == 0 {
+		targets = FusingTargets()
+	}
+
+	if err = checkSource(ctx, res, targets, patterns); err != nil {
 		return nil, err
 	}
-
-	for _, pkg := range pkgs {
-		res.Packages = append(res.Packages, pkg.PkgPath)
-		res.Findings = append(res.Findings, assemblyFindings(pkg)...)
-	}
-
-	findings, err := analyze(pkgs)
-	if err != nil {
-		return nil, err
-	}
-
-	res.Findings = append(res.Findings, findings...)
 
 	if !opts.SkipScan {
-		targets := opts.Targets
-		if len(targets) == 0 {
-			targets = FusingTargets()
-		}
-
 		scanOpts := ScanOptions{Dir: dir, Targets: targets, Tests: opts.Tests, PGO: opts.PGO}
 
 		scan, scanErr := ScanFMA(ctx, scanOpts, patterns...)
@@ -144,6 +139,122 @@ func Run(ctx context.Context, opts Options, patterns ...string) (*Result, error)
 	sortFindings(res.Findings)
 
 	return res, nil
+}
+
+// checkSource runs the source analyzers and the assembly check over the packages as every source
+// build selects their files, and adds what they find to res once each.
+func checkSource(ctx context.Context, res *Result, targets []Target, patterns []string) error {
+	builds, err := sourceBuilds(ctx, res.Dir, targets)
+	if err != nil {
+		return err
+	}
+
+	// excluded counts the builds that include no file of a package.
+	excluded := map[string]int{}
+	seen := map[findingKey]bool{}
+
+	for _, build := range builds {
+		skipped, buildErr := checkBuild(ctx, res, build, patterns, seen)
+		if buildErr != nil {
+			return buildErr
+		}
+
+		for _, path := range skipped {
+			excluded[path]++
+		}
+	}
+
+	for _, path := range slices.Sorted(maps.Keys(excluded)) {
+		if excluded[path] == len(builds) {
+			return fmt.Errorf("vet: no checked build (%s) includes a file of %s", strings.Join(res.Builds, ", "), path)
+		}
+	}
+
+	return nil
+}
+
+// checkBuild checks the packages as one build selects their files. It adds the packages and the
+// findings seen does not hold yet to res, and returns the packages the build includes no file of.
+func checkBuild(ctx context.Context, res *Result, build Target, patterns []string, seen map[findingKey]bool) (
+	[]string, error,
+) {
+	pkgs, excluded, err := loadPackages(ctx, res.Dir, build, patterns)
+	if err != nil {
+		return nil, err
+	}
+
+	findings, err := analyze(pkgs)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, pkg := range pkgs {
+		if !slices.Contains(res.Packages, pkg.PkgPath) {
+			res.Packages = append(res.Packages, pkg.PkgPath)
+		}
+
+		findings = append(findings, assemblyFindings(pkg)...)
+	}
+
+	for _, f := range findings {
+		if key := keyOf(f); !seen[key] {
+			seen[key] = true
+
+			res.Findings = append(res.Findings, f)
+		}
+	}
+
+	res.Builds = append(res.Builds, buildName(build))
+
+	return excluded, nil
+}
+
+// sourceBuilds returns the build selections the source analyzers check: each target's, and the
+// environment's own when no target has its GOOS and GOARCH. A cross build turns cgo off, so the
+// environment's build is the one that sees a file that imports "C".
+func sourceBuilds(ctx context.Context, dir string, targets []Target) ([]Target, error) {
+	// Standard output only: the go command may warn on standard error.
+	cmd := exec.CommandContext(ctx, "go", "env", "GOOS", "GOARCH")
+	cmd.Dir = dir
+
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("vet: go env GOOS GOARCH: %w", err)
+	}
+
+	fields := strings.Fields(string(out))
+	if len(fields) != 2 {
+		return nil, fmt.Errorf("vet: go env GOOS GOARCH printed %q", out)
+	}
+
+	own := Target{Name: "environment", GOOS: fields[0], GOARCH: fields[1]}
+	builds := slices.Clone(targets)
+
+	if !slices.ContainsFunc(targets, func(t Target) bool { return t.GOOS == own.GOOS && t.GOARCH == own.GOARCH }) {
+		builds = append(builds, own)
+	}
+
+	return builds, nil
+}
+
+// buildName renders a build selection as GOOS/GOARCH, with the GOAMD64 level when it has one.
+func buildName(t Target) string {
+	name := t.GOOS + "/" + t.GOARCH
+	if t.GOAMD64 != "" {
+		name += "/" + t.GOAMD64
+	}
+
+	return name
+}
+
+// findingKey identifies a finding across builds: the same file checked twice gives it twice.
+type findingKey struct {
+	rule, file, message string
+	line, column        int
+}
+
+func keyOf(f Finding) findingKey {
+	return findingKey{rule: f.Rule, file: f.Pos.Filename, message: f.Message, line: f.Pos.Line, column: f.Pos.Column}
 }
 
 // analyze runs every analyzer of [Analyzers] over pkgs and returns what they report.
@@ -173,26 +284,46 @@ func analyze(pkgs []*packages.Package) ([]Finding, error) {
 	return findings, nil
 }
 
-// loadPackages loads and type-checks the non-test files of the matched packages. Dependencies
-// come from export data, so only the named packages are parsed.
-func loadPackages(ctx context.Context, dir string, patterns []string) ([]*packages.Package, error) {
-	cfg := &packages.Config{Mode: packages.LoadSyntax | packages.NeedModule, Context: ctx, Dir: dir}
+// loadPackages loads and type-checks the non-test files of the matched packages, as build selects
+// them. Dependencies come from export data, so only the named packages are parsed. A package build
+// includes no file of is left out, and its import path returned in excluded.
+func loadPackages(ctx context.Context, dir string, build Target, patterns []string) (
+	[]*packages.Package, []string, error,
+) {
+	cfg := &packages.Config{
+		Mode:    packages.LoadSyntax | packages.NeedModule,
+		Context: ctx,
+		Dir:     dir,
+		Env:     append(os.Environ(), build.env()...),
+	}
 
 	pkgs, err := packages.Load(cfg, patterns...)
 	if err != nil {
-		return nil, fmt.Errorf("vet: loading packages: %w", err)
+		return nil, nil, fmt.Errorf("vet: loading packages for %s: %w", buildName(build), err)
 	}
 
 	if len(pkgs) == 0 {
-		return nil, fmt.Errorf("vet: no packages match %s", strings.Join(patterns, " "))
+		return nil, nil, fmt.Errorf("vet: no packages match %s", strings.Join(patterns, " "))
 	}
 
-	var problems []string
+	var (
+		loaded   []*packages.Package
+		excluded []string
+		problems []string
+	)
 
 	for _, pkg := range pkgs {
+		if len(pkg.GoFiles) == 0 && len(pkg.IgnoredFiles) > 0 {
+			excluded = append(excluded, pkg.PkgPath)
+
+			continue
+		}
+
 		for _, pkgErr := range pkg.Errors {
 			problems = append(problems, pkgErr.Error())
 		}
+
+		loaded = append(loaded, pkg)
 	}
 
 	if len(problems) > 0 {
@@ -201,10 +332,11 @@ func loadPackages(ctx context.Context, dir string, patterns []string) ([]*packag
 			problems = append(problems[:show], fmt.Sprintf("... and %d more", len(problems)-show))
 		}
 
-		return nil, fmt.Errorf("vet: packages do not compile:\n%s", strings.Join(problems, "\n"))
+		return nil, nil, fmt.Errorf("vet: packages do not compile for %s:\n%s",
+			buildName(build), strings.Join(problems, "\n"))
 	}
 
-	return pkgs, nil
+	return loaded, excluded, nil
 }
 
 // assemblyFindings reports the assembly files of a package.

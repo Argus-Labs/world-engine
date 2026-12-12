@@ -39,6 +39,12 @@
 // goroutines for good reasons. The assembly scan covers a test binary only when asked to,
 // because golden values computed by test code diverge like any other.
 //
+// Build constraints choose a package's files, so the source rules check the files of every build
+// the scan targets (linux/arm64, and linux/amd64 at GOAMD64=v3), and of the environment's own
+// build when no target has its GOOS and GOARCH: a file for one architecture is checked wherever
+// vet runs, and a file that imports "C" is seen by the build that keeps cgo on. The report lists
+// the builds it checked.
+//
 // # The escape hatch
 //
 // A comment allows one or more rules where a finding is known to be harmless, and must say why:

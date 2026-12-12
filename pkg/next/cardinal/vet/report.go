@@ -150,6 +150,7 @@ func (r *Result) writeHeader(b *strings.Builder) {
 	}
 
 	fmt.Fprintf(b, "checks: %s\n", strings.Join(r.Checks, ", "))
+	fmt.Fprintf(b, "source builds: %s\n", strings.Join(r.Builds, ", "))
 
 	if len(r.Targets) == 0 {
 		b.WriteString("assembly scan: skipped\n")
