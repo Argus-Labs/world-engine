@@ -570,10 +570,9 @@ func (h *Host) shutdown() error {
 
 	var errs []error
 
-	// The debug service has nothing left to do once the loop has stopped.
-	if err := h.stopDebug(drain); err != nil {
-		errs = append(errs, err)
-	}
+	// The debug service has nothing left to do once the loop has stopped. It stops beside the
+	// rest, within a teardown, and takes none of the sessions' time.
+	debugStopped := h.stopDebug(budget.teardown)
 
 	// The sessions first: each gets the frames still queued for it, and then the end of its
 	// stream. The server can only shut down once they are gone.
@@ -595,6 +594,8 @@ func (h *Host) shutdown() error {
 	}
 
 	h.driver, h.journal = nil, nil
+
+	debugStopped()
 
 	errs = append(errs, h.release())
 

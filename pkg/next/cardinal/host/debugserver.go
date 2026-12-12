@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"time"
 
 	"connectrpc.com/authn"
 	"connectrpc.com/connect"
@@ -169,20 +170,31 @@ func (h *Host) serveDebug() {
 	}()
 }
 
-// stopDebug shuts the debug service down, once the tick loop has stopped: a request waiting for a
-// tick boundary is answered at once, with CodeUnavailable.
-func (h *Host) stopDebug(ctx context.Context) error {
+// stopDebug shuts the debug service down once the tick loop has stopped, beside the rest of the
+// shutdown and taking none of its time: a request waiting for a tick boundary is answered at once,
+// with CodeUnavailable, and a connection still open after within, such as a request that never
+// finishes arriving, is closed. It returns the function that waits until the service is down.
+// Nothing about the debug service fails a shutdown: a connection it had to close is logged.
+func (h *Host) stopDebug(within time.Duration) func() {
 	if h.debugServer == nil || h.debugDone == nil {
-		return nil
+		return func() {}
 	}
 
-	var errs []error
+	stopped := make(chan struct{})
 
-	if err := h.debugServer.Shutdown(ctx); err != nil {
-		errs = append(errs, fmt.Errorf("host: shut the debug service down: %w", err), h.debugServer.Close())
-	}
+	go func() {
+		defer close(stopped)
 
-	<-h.debugDone
+		ctx, cancel := context.WithTimeout(context.Background(), within)
+		defer cancel()
 
-	return errors.Join(errs...)
+		if err := h.debugServer.Shutdown(ctx); err != nil {
+			h.log.Warn().Err(errors.Join(err, h.debugServer.Close())).
+				Msg("the debug service's connections were closed: a request was still open")
+		}
+
+		<-h.debugDone
+	}()
+
+	return func() { <-stopped }
 }

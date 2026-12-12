@@ -1,7 +1,12 @@
 package host_test
 
 import (
+	"bufio"
 	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"testing"
 	"time"
 
@@ -267,4 +272,50 @@ func TestDebugStateIsCapped(t *testing.T) {
 
 		return now.Msg.GetTickHeight() > before.Msg.GetTickHeight()
 	}, 30*time.Second, time.Millisecond)
+}
+
+// TestADebugConnectionDoesNotHoldTheShutdown: a debug request that never finishes arriving does
+// not take the shutdown's time from the sessions. Its connection is closed beside the rest of the
+// shutdown, after a teardown, and the shard stops cleanly well within the sessions' drain.
+func TestADebugConnectionDoesNotHoldTheShutdown(t *testing.T) {
+	t.Parallel()
+
+	mods := game(1)
+	opts := options(t, t.TempDir(), mods)
+	opts.Debug = true
+	opts.ShutdownTimeout = 9 * time.Second // A drain of 6 s.
+	opts.Sessions.TeardownGrace = 100 * time.Millisecond
+
+	r := serve(t, opts, mods)
+
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", r.host.DebugAddr().String())
+	require.NoError(t, err)
+
+	defer conn.Close()
+
+	reader := bufio.NewReader(conn)
+
+	// One request answered, so that the server has the connection; then the head of one whose
+	// body never comes.
+	_, err = fmt.Fprint(conn, "POST "+cardinalv2connect.DebugServiceIntrospectProcedure+" HTTP/1.1\r\n"+
+		"Host: shard\r\nContent-Type: application/proto\r\nContent-Length: 0\r\n\r\n")
+	require.NoError(t, err)
+
+	resp, err := http.ReadResponse(reader, nil)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_, err = io.Copy(io.Discard, resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+
+	_, err = fmt.Fprint(conn, "POST "+cardinalv2connect.DebugServiceGetStateProcedure+" HTTP/1.1\r\n"+
+		"Host: shard\r\nContent-Type: application/proto\r\nContent-Length: 100\r\n\r\nab")
+	require.NoError(t, err)
+
+	time.Sleep(50 * time.Millisecond) // For the server to read the head: nothing says it has.
+
+	began := time.Now()
+
+	require.NoError(t, r.stop())
+	assert.Less(t, time.Since(began), 4*time.Second, "the debug connection held the shutdown")
 }
