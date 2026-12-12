@@ -22,6 +22,10 @@ type loop struct {
 	requests chan func()
 	// stopped is closed when the loop has ended.
 	stopped chan struct{}
+	// wake holds a token whenever the journal's writer has made more of the log durable since the
+	// loop last looked: the loop then releases the frames that waited for it, without waiting for
+	// its next tick. Capacity 1.
+	wake chan struct{}
 
 	paused bool
 	// failed is the error that stops the loop, once a tick has returned one.
@@ -34,11 +38,21 @@ type loop struct {
 	inputs   []cardinal.Input
 	fromHost int
 	ends     []int
-	// durable is the watermark the links were last told.
+	// durable is the watermark the sessions and the links were last told.
 	durable cardinal.TickNum
+	// holds are the ticks whose frames wait for the journal, oldest first from holdHead on, with
+	// when each was built: what the hold-time metric is measured from.
+	holds    []hold
+	holdHead int
 	// frameSizes are the sizes of the frames of the tick being run, which are recorded once the
 	// tick is done.
 	frameSizes []int64
+}
+
+// hold is a tick whose frames wait to be durable.
+type hold struct {
+	tick cardinal.TickNum
+	at   time.Time
 }
 
 // run is the tick loop. It returns when ctx ends, or with the error that stopped the shard.
@@ -49,6 +63,10 @@ func (h *Host) run(ctx context.Context) (err error) {
 
 	l.ends = make([]int, len(h.opts.Links))
 	l.durable = h.journal.Durable()
+
+	// The tick the shard was recovered to is durable: a session that opens before the first tick
+	// gets its baseline at once.
+	h.sessions.Release(l.durable)
 
 	// Every link that recovered is closed, whatever happens next.
 	recovered := 0
@@ -79,6 +97,8 @@ func (h *Host) run(ctx context.Context) (err error) {
 			return nil
 		case request := <-l.requests:
 			request()
+		case <-l.wake:
+			h.released(context.Background(), time.Now())
 		case <-timer.C:
 			h.boundary(interval)
 
@@ -91,14 +111,17 @@ func (h *Host) run(ctx context.Context) (err error) {
 	}
 }
 
-// boundary is what happens between two ticks: the sessions' arrivals are taken, the links are
-// told what became durable, and, unless the shard is paused, the next tick runs.
+// boundary is what happens between two ticks: the sessions and the links are told what became
+// durable, the sessions' arrivals are taken, and, unless the shard is paused, the next tick runs.
 func (h *Host) boundary(interval time.Duration) {
-	start := time.Now()
+	began := time.Now()
+
+	// What the journal made durable since the loop last looked goes out first. That is the release
+	// phase and no part of the tick: the tick's clock starts when it is over.
+	start := h.released(context.Background(), began)
 
 	// At every boundary, paused or not: a paused shard still accepts sessions.
 	h.sessions.Poll()
-	h.reportDurable()
 
 	if h.loop.paused {
 		return
@@ -106,7 +129,8 @@ func (h *Host) boundary(interval time.Duration) {
 
 	h.tick(start)
 
-	if time.Since(start) > interval {
+	// The interval is the budget of everything the boundary did.
+	if time.Since(began) > interval {
 		h.metrics.tickOverruns.Add(context.Background(), 1)
 	}
 }
@@ -139,7 +163,7 @@ func (h *Host) schedule(timer *time.Timer, due time.Time, interval time.Duration
 }
 
 // tick admits the inputs of one tick, runs it, and hands out what it produced. start is when the
-// boundary began, before the sessions' arrivals were taken.
+// boundary began on the tick, before the sessions' arrivals were taken.
 func (h *Host) tick(start time.Time) {
 	l, m := &h.loop, h.metrics
 
@@ -207,6 +231,10 @@ func (h *Host) tick(start time.Time) {
 
 	done := time.Now()
 
+	// What the journal made durable while the tick ran goes to the sessions before anything is
+	// recorded: no session waits for a collector. It is not part of the tick's duration.
+	h.released(ctx, done)
+
 	// The driver's call is the shard's run of the tick, which the observer timed, and the
 	// journal's work around it. A tick that aborted ran twice, and both runs are the tick's.
 	inTick := h.observer.inTick
@@ -219,23 +247,30 @@ func (h *Host) tick(start time.Time) {
 	m.tickPhase.Record(ctx, done.Sub(built).Seconds(), m.phaseWrite...)
 	m.tickDuration.Record(ctx, done.Sub(start).Seconds())
 
-	// The sizes of the frames, which publish left here: like the phases, they are recorded after
-	// the tick's last timestamp, so that no session waits for a collector.
+	h.recordFrames(ctx)
+	m.linkInputs.Add(int64(len(inputs) - l.fromHost))
+	m.lagTicks.Store(int64(res.Tick - l.durable)) //nolint:gosec // a small difference
+}
+
+// recordFrames records the sizes of a tick's frames, which publish left in the loop: like the
+// phases, they are recorded after the tick's last timestamp, so that no session waits for a
+// collector.
+func (h *Host) recordFrames(ctx context.Context) {
+	m := h.metrics
 	total := int64(0)
 
-	for _, size := range l.frameSizes {
+	for _, size := range h.loop.frameSizes {
 		total += size
 
 		m.sessionFrame.Record(ctx, size)
 	}
 
 	m.tickFrame.Record(ctx, total)
-	m.linkInputs.Add(int64(len(inputs) - l.fromHost))
-	m.lagTicks.Store(int64(res.Tick - l.durable)) //nolint:gosec // a small difference
 }
 
-// publish hands a committed tick to everyone who consumes it: the sessions get its frames, the
-// session service and the links their replies. It returns when the frames were built.
+// publish hands a committed tick to everyone who consumes it: the session service and the links
+// get their replies, and the session service the tick's frames, which it holds until the tick is
+// durable. It returns when the frames were built.
 func (h *Host) publish(ctx context.Context, res *cardinal.TickResult, fromSessions int) (time.Time, error) {
 	l, m := &h.loop, h.metrics
 
@@ -245,6 +280,16 @@ func (h *Host) publish(ctx context.Context, res *cardinal.TickResult, fromSessio
 		defer span.End()
 	}
 
+	replies := res.Replies
+	if len(replies) != len(l.inputs) {
+		return time.Time{}, fmt.Errorf(
+			"host: tick %d has %d replies for %d inputs", res.Tick, len(replies), len(l.inputs))
+	}
+
+	// The session service first: it remembers the replies to its commands, and puts the numbers
+	// its clients count in back into them, which the frames then carry.
+	h.sessions.Committed(res.Tick, replies[:fromSessions])
+
 	frames, err := h.builder.Build(*res)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("host: build the frames of tick %d: %w", res.Tick, err)
@@ -252,21 +297,16 @@ func (h *Host) publish(ctx context.Context, res *cardinal.TickResult, fromSessio
 
 	built := time.Now()
 
-	// Queued before the next tick: the frames alias the builder's buffers, which the next Build
-	// overwrites. The session service copies them here.
-	h.sessions.Publish(frames)
+	// Taken before the next tick: the frames alias the builder's buffers, which the next Build
+	// overwrites. The session service copies them here, and holds them until the journal says
+	// that the tick is durable.
+	h.sessions.Publish(res.Tick, frames)
+	l.holds = append(l.holds, hold{tick: res.Tick, at: built})
 
 	l.frameSizes = l.frameSizes[:0]
 	for i := range frames {
 		l.frameSizes = append(l.frameSizes, int64(frames[i].Len()))
 	}
-
-	replies := res.Replies
-	if len(replies) != len(l.inputs) {
-		return built, fmt.Errorf("host: tick %d has %d replies for %d inputs", res.Tick, len(replies), len(l.inputs))
-	}
-
-	h.sessions.Committed(res.Tick, replies[:fromSessions])
 
 	at := l.fromHost
 
@@ -274,8 +314,6 @@ func (h *Host) publish(ctx context.Context, res *cardinal.TickResult, fromSessio
 		link.Committed(res, replies[at:l.ends[i]])
 		at = l.ends[i]
 	}
-
-	h.reportDurable()
 
 	return built, nil
 }
@@ -291,20 +329,56 @@ func (h *Host) fail(span trace.Span, err error) {
 	h.loop.failed = err
 }
 
-// reportDurable tells the links how far the journal is synced, when that has moved.
-func (h *Host) reportDurable() {
-	l := &h.loop
+// wakeDurable is the journal's OnDurable: its writer calls it when more of the log is durable. It
+// leaves a token for the tick loop, which is the only goroutine that may ask the journal how far.
+func (h *Host) wakeDurable() {
+	select {
+	case h.loop.wake <- struct{}{}:
+	default: // The loop has not looked since the last one.
+	}
+}
+
+// released tells the sessions and the links how far the journal is durable, when that has moved:
+// the sessions get the frames that waited for it. began is when the caller started on it, for the
+// release phase of the tick metrics, and the time it returns is when it was done: began itself
+// when the watermark had not moved, so that a caller that goes on timing reads no second clock.
+//
+// It runs at every tick boundary, after every tick, and whenever the journal's writer wakes the
+// loop between two ticks: a frame waits for its tick's commit record to reach the disk, which it
+// does with the next tick's record, and not for the boundary after that as well.
+func (h *Host) released(ctx context.Context, began time.Time) time.Time {
+	l, m := &h.loop, h.metrics
 
 	durable := h.journal.Durable()
 	if durable <= l.durable {
-		return
+		return began
 	}
 
 	l.durable = durable
 
+	// The sessions first: clients wait for these.
+	h.sessions.Release(durable)
+
+	now := time.Now()
+
+	n := l.holdHead
+	for n < len(l.holds) && l.holds[n].tick <= durable {
+		m.framesHeld.Record(ctx, now.Sub(l.holds[n].at).Seconds())
+		n++
+	}
+
+	if l.holdHead = n; n == len(l.holds) {
+		l.holds, l.holdHead = l.holds[:0], 0
+	}
+
 	for _, link := range h.opts.Links {
 		link.Durable(durable)
 	}
+
+	done := time.Now()
+	m.tickPhase.Record(ctx, done.Sub(began).Seconds(), m.phaseRelease...)
+
+	return done
 }
 
 // finish ends the loop's side of a shutdown, on the loop's goroutine: everything that ran is
@@ -320,7 +394,7 @@ func (h *Host) finish(recovered int) error {
 		errs = append(errs, fmt.Errorf("host: sync the journal: %w", err))
 	}
 
-	h.reportDurable()
+	h.released(ctx, time.Now())
 	h.metrics.lagTicks.Store(int64(h.shard.TickNum() - h.loop.durable)) //nolint:gosec // a small difference
 
 	for i, link := range h.opts.Links[:recovered] {

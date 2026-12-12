@@ -38,8 +38,11 @@ namespace WorldEngine.Cardinal
         Refused = -4,
 
         /// <summary>
-        /// The shard came back with a new stream epoch: it lost the ticks this command may have run
-        /// in, and its sequence number means nothing any more.
+        /// The shard started again, under a new stream epoch, and did not go on in this client's
+        /// sequence space: its journal does not hold the space, or the shard keeps none. The
+        /// command's sequence number means nothing any more. A shard that tells a client its own
+        /// token back after a restart does not fail the command this way: the session sends it
+        /// again, and it gets a reply.
         /// </summary>
         StreamEpochChanged = -3,
 

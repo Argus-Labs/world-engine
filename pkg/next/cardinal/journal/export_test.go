@@ -61,7 +61,7 @@ func (s *FileStorage) SetHook(f func(point string)) {
 func (d *Driver) TakeSnapshot() error {
 	d.j.hasSnap = false
 
-	return d.eng.snapshot()
+	return d.eng.snapshot(nil)
 }
 
 // Commit appends a commit record, as the driver does after a tick commits.

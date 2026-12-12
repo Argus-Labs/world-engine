@@ -14,7 +14,7 @@ it belongs to the transport and is not defined here.
 
 | Step | Direction | Message | Rule |
 |---|---|---|---|
-| 1 | client | `ClientHello` | First and only hello. Carries the client's `protocol_epoch` and `schema_hash` (both constants the generator emits), the last `stream_epoch` it saw, or 0, and the `reconnect_token` it got with it, or the field with no bytes in it. |
+| 1 | client | `ClientHello` | First and only hello. Carries the client's `protocol_epoch` and `schema_hash` (both constants the generator emits), the last `stream_epoch` it saw, or 0, and the `reconnect_token` it got with it, or the field with no bytes in it (see [Reconnecting](#reconnecting)). |
 | 2 | server | `ServerHello` | `status` other than `OK`, known or not, is a refusal and the stream ends. `UPDATE_REQUIRED` is the refusal of a client the shard cannot serve: its `protocol_epoch` is older or newer than the shard's, its hello has no `schema_hash`, or the hash is neither that of the shard's lock nor that of an ancestor at the shard's epoch (the epoch rule below); `message` says which. An accepted hello names the `stream_epoch` and the `reconnect_token` of the session. |
 | 3 | server | `Baseline` (1 or more) | Full visible state at one tick, as this stream would hold it had it been connected all along (see the note on rate-limited tables below). |
 | 4 | server | `TickFrame` (many) | Deltas, increasing `tick`. |
@@ -34,9 +34,10 @@ it belongs to the transport and is not defined here.
   client of a newer revision of its lock, which it cannot tell apart, with `UPDATE_REQUIRED`.
   A `ServerHello` with status `OK` and a `protocol_epoch` that is not the client's breaks the
   protocol.
-- **Stream epoch.** Ticks, entity IDs and `seq` values are meaningful inside one `stream_epoch`. If
-  `ServerHello.stream_epoch` differs from the value the client held, the client drops its state,
-  fails every command still waiting for a reply, and counts `seq` from 1 again.
+- **Stream epoch.** Ticks and entity IDs are meaningful inside one `stream_epoch`. If
+  `ServerHello.stream_epoch` differs from the value the client held, the client drops its state.
+  What becomes of its `seq` values and of the commands still waiting for a reply is decided by
+  the `reconnect_token`: see [Reconnecting](#reconnecting).
 - **Unknown things are skipped, never fatal:** a member of `ServerMessage` the client does not
   know (a message with no member at all included), a `type_id` the client has no type for, a
   field number it does not know, an enum value it does not know (an unknown `ReplyCode` is a
@@ -126,18 +127,29 @@ the frame of the tick that ran it, or of the tick at which it was refused.
 | `UNHANDLED` | 4 | No system handled it this tick. |
 | `FORBIDDEN` | 5 | This sender may not send it. |
 | `UNKNOWN` | 6 | The shard has no command with this type ID. It did not run. |
-| `MALFORMED` | 7 | The payload is not a valid encoding of the command, or `seq` is 0. It did not run. |
+| `MALFORMED` | 7 | The payload is not a valid encoding of the command, or `seq` is 0 or above 4294967295. It did not run. |
 | `THROTTLED` | 8 | The sender is over its rate limit. It did not run, and its number is spent: send the command again later, under a new number. |
 | `EXPIRED` | 9 | `seq` is older than the shard remembers of this sender. It did not run now, and whether it ran before is forgotten. |
 
 A code the client does not know is a failure. The shard remembers the last 128 numbers of each
-sender with their replies. A number it has seen never runs a second time: when a client repeats
+sender with their replies, or more: never fewer, which is what makes the window rule below
+enough. A number it has seen never runs a second time: when a client repeats
 one, the shard sends the reply again if the session it was repeated on cannot have received it.
+
+A shard that keeps a journal remembers the numbers of the commands it ran for as long as it
+remembers the ticks that ran them, so a restart does not make it forget them (see
+[Reconnecting](#reconnecting)). Such a shard sends a frame, with its state, its events and its replies, only once the frame's tick is in the
+journal as safely as the journal is set up to keep
+it. A restart therefore takes back nothing a client was sent: the shard comes back at a tick no
+lower than the last frame of any client, and a reply a client holds is of a tick that is still
+there.
 
 **Rules for a client.**
 
 1. **Number in order.** `seq` starts at 1 and counts up by 1. A number is never used for another
    command, until the shard says the numbers start over (see [Reconnecting](#reconnecting)).
+   The last number is 4294967295. A client that gets there starts over by its own choice: it
+   waits for its replies, then opens a new stream with the token field empty.
 2. **Stay inside the window.** Never send a `seq` that is 128 or more above the `seq` of the
    oldest command that still has no reply. Counting the unanswered commands is not enough: it is
    the distance in numbers that matters, because that is what the shard remembers. A client at
@@ -157,40 +169,91 @@ one, the shard sends the reply again if the session it was repeated on cannot ha
 A stream ends when the network fails, when the shard stops or finds the client too far behind,
 or when the client closes it. The client keeps its state and the commands that wait for a reply,
 and opens a new stream whose `ClientHello` carries the `stream_epoch` and the `reconnect_token`
-of the last accepted `ServerHello`. The new `ServerHello` decides what the client holds on to:
+of the last accepted `ServerHello`. (A stream the shard refused, or ended for what the client
+did, is not followed by a new one just like that: see [How a stream ends](#how-a-stream-ends).)
+The new `ServerHello` decides what the client holds on to:
 
 | `stream_epoch` | `reconnect_token` | State | Commands that wait | Next `seq` |
 |---|---|---|---|---|
 | equal | equal | kept until the baseline replaces it | sent again, oldest first, each under the `seq` it had | goes on |
 | equal | different | kept until the baseline replaces it | failed: their outcome cannot be learnt | 1 |
-| different | any | dropped | failed | 1 |
+| different | equal and not empty | dropped | sent again, oldest first, each under the `seq` it had | goes on |
+| different | anything else | dropped | failed | 1 |
 
 - **The token names a sequence space**: the numbering the shard counts one client instance's
   commands in. It is opaque bytes, compared for equality only, and belongs with the stream epoch
   it came with. An identity has one sequence space at a time.
-- **A client that has just started** holds no token and sends the field with no bytes in it.
-  The shard then starts a new sequence space for the identity, so the client's `seq` can begin at
-  1 whatever an earlier instance sent. The space before is gone: its unanswered commands do not
-  run, and a client still holding its token is told a different one when it comes back.
+- **A client that has just started** holds no token and sends the field with no bytes in it. A
+  hello without the field is taken the same way. The shard then starts a new sequence space for
+  the identity, so the client's `seq` can begin at 1 whatever an earlier instance sent. The space
+  before is gone: its unanswered commands do not run, and a client still holding its token is
+  told a different one when it comes back.
 - **A token the shard no longer holds**, because it forgot an identity that had no session for a
   long time, or because another instance took the identity over, gets a new sequence space too.
-- **Sending again.** When epoch and token are equal the shard still remembers the client's
-  numbers. The client sends every waiting command again before any new one. The shard runs those
-  it never received and answers the others from memory, so each still runs at most once. The
-  window rule above is what makes this safe.
+- **A shard that started again.** A new stream epoch is another process of the shard: it stopped
+  or was killed, and started from its journal. The client's state is dropped whatever the token,
+  and the baseline that follows is the state the journal kept. The client holds on to its count
+  and to its waiting commands across such a restart, and the shard goes on in the sequence space
+  the token names, if its journal has that space: the hello tells the client the same token under
+  the new epoch, and the third row applies. A sequence space is in the journal for certain once
+  one of its commands ran in a tick the journal kept. Before that the space may be lost with the
+  process: the client that comes back with its token is then told another, the fourth row
+  applies, and none of the commands it fails has run in a tick that is still there. Either way
+  the hello says which it is. A client whose token is empty is never told it under another
+  epoch: a field with no bytes in it names no space.
+- **Sending again.** When the token is the one the client held, in one of the two rows that say
+  so, the shard still remembers the client's numbers. The client sends every waiting command
+  again before any new one. The shard runs those it never ran and answers the others from memory,
+  so each still runs at most once. The window rule above is what makes this safe.
+- **What a repeat is answered with.** The reply the command was first given: its code and its
+  message, in a frame of a later tick, whether the shard has started again since or not. A
+  command of a tick that failed was answered `INTERNAL`, and is answered `INTERNAL` again: it is
+  not run a second time. The codes the shard gives without running a command (`UNKNOWN`,
+  `MALFORMED`, `THROTTLED`) are in no journal. After a restart the shard has forgotten that it
+  gave one, and a repeat of such a command is judged as if it were new: it may run, for the first
+  time.
 - **A session replaced by a newer one.** An identity has one session. A newer session of the
   same identity ends the older stream with the RPC status "aborted". A client whose stream ends
   that way fails its waiting commands and **must not open a new stream by itself**: two instances
   that both reconnected would replace each other for ever. It may connect again when its user
-  asks. Every other end may be followed by a new stream at once.
-- **A client from before the token** does not send field 4 at all, which is not the same as
-  sending it empty: the shard serves it in the sequence space its identity already has, as it
-  always did. Such a client must keep its count for as long as it keeps its identity. **A shard
-  from before the token** sends none; no token on two streams running is the same sequence space.
+  asks. What a client may do after any other end is in the table under
+  [How a stream ends](#how-a-stream-ends).
+- **A shard from before the token** sends none; no token on two streams running is the same
+  sequence space.
 - **The unary fallback.** `SessionService.Send` carries commands for a session opened with
   `Subscribe`, and finds the session by the caller's identity. Its request names the
   `reconnect_token` of the session the commands are numbered for, and the shard refuses the
   request ("failed precondition") when the identity's session counts in another space.
+
+## How a stream ends
+
+A stream ends with the status of the RPC that carried it, and the status says what the client
+may do next. A client that opens a new stream after an end that will only repeat itself keeps a
+player waiting for a session that never comes, and keeps the shard refusing it.
+
+| The stream ends with | Because | A new stream |
+|---|---|---|
+| a `ServerHello` whose `status` is not `OK` | The shard refused the handshake. `UPDATE_REQUIRED`: the client cannot be served, being of another protocol epoch, without a `schema_hash`, or of a lock that is neither the shard's nor an ancestor of it (step 2 above). | Not until the client has changed: it is refused again as it is. Its waiting commands fail. |
+| "unauthenticated" | The shard cannot name the caller: it sent no credentials, or ones the shard does not take. | Not with the same credentials. The client keeps its state and its waiting commands for the stream it opens with new ones. |
+| "invalid argument" | The stream did not begin with a `ClientHello`, or the request is not a valid one. | No: the same request is refused again. |
+| "resource exhausted" | More of the client's commands waited for a tick than the shard holds for one session. | Not by itself: the client would do it again. |
+| "permission denied", "failed precondition", "not found", "unimplemented" | What answers at the address will not serve this caller a session: another service, a shard that does not speak this protocol, an authenticator that knows the caller and does not let it in. | No. |
+| "aborted" | A newer session of the same identity replaced this one. | Not by itself, only when the user asks (see [Reconnecting](#reconnecting)). Its waiting commands fail. |
+| "unavailable" | The client fell too far behind, the shard's journal did, or the shard is stopping. | At once. |
+| any other status, or none | The network failed, a deadline passed, or the client closed the stream. | Yes. |
+
+- **A refusal is final for the call, not for the player.** A game shows it, or acts on it: it
+  asks for a new token after "unauthenticated", and for an update after `UPDATE_REQUIRED`.
+- **The shard refuses a caller at the start of its stream** in the first three ways, and gives
+  it no session. It writes the refusal when the client's request has arrived:
+  the whole request of an RPC that takes one message, and the `ClientHello` of a stream that the
+  client goes on sending on. A client therefore sends nothing but its hello before the
+  `ServerHello` (the stream's table above), and what it gets back is the refusal, not the end of
+  a stream that the shard closed under it.
+- **`SessionService.Send` ends with the same statuses**, and they mean the same, with one
+  exception: "failed precondition" from `Send` says that the caller has no session open, or one
+  that counts in another sequence space. The session's stream is then ending or has ended, and
+  its own status says what the client may do.
 
 ## Payload encoding
 
@@ -277,6 +340,31 @@ Additions for commands across streams, each of which an older peer skips or neve
 - The rules for a client under [Commands](#commands) and [Reconnecting](#reconnecting): the
   window of 128, replies told apart by `seq`, commands sent again after a reconnect, and no
   reconnect by itself after "aborted".
+
+Additions for commands across a restart of the shard:
+
+- The third row of the table under [Reconnecting](#reconnecting), which used to be one row with
+  the fourth: a new stream epoch failed every waiting command, although the shard's journal may
+  have kept the ticks that ran them.
+- A shard that keeps a journal remembers its senders' numbers and replies across a restart, and
+  sends a frame only once its tick is in the journal. Before, a client could hold a reply, or
+  state, of a tick that a restart then took back, and a command sent again after a restart ran
+  again.
+- `seq` above 4294967295 is answered `MALFORMED`, where any number but 0 used to be taken. The
+  field is the `uint64` it was; the shard keeps the sequence space in the half of its own record
+  of a command's number that this frees.
+- A `reconnect_token` is 12 bytes where it was 8. It was and is opaque: a client compares it and
+  sends it back, and reads nothing in it.
+
+Ratified for callers the shard refuses, with no message changed:
+
+- The table under [How a stream ends](#how-a-stream-ends). This page used to say that every end
+  of a stream but "aborted" may be followed by a new stream at once, which is not so for a caller
+  the shard refuses: it is refused again, for as long as it comes back.
+- A shard writes the refusal of a caller it cannot name when the caller's request has arrived,
+  not when its headers have. Before, the refusal could reach a client as a reset of its stream
+  (over HTTP/2, the client's hello met a stream the shard had already ended), which a client
+  took for a broken connection and tried again.
 
 One addition, made when the core gained a reset of the run: `TickFrame.reset` (field 7), which an
 older client skips. A frame built from a `ChangeSet` sets it from `ChangeSet.Reset`. Queues, which

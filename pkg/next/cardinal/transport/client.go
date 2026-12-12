@@ -51,8 +51,12 @@ func NewH2CClient() (*http.Client, func()) {
 // FRAME.md: the stream epoch and the reconnect token of the last hello the mirror applied, or the
 // token field with no bytes in it for a mirror that has seen none, which makes the shard start a
 // sequence space for it. A hello built by hand without the token field (a nil ReconnectToken) is
-// that of a client from before the token: the shard serves it in the space its identity already
-// has, so the caller must go on counting where that identity's last session stopped.
+// taken the same way.
+//
+// The caller learns from the mirror whether the shard went on in its space
+// ([replica.Mirror.SequenceSpaceKept]), whether the shard is the process the caller was told the
+// token by or one that started again since: if it did, the caller sends its unanswered commands
+// again under their numbers, and if not it gives them up and counts from 1.
 //
 // A session that ends with the Connect code "aborted" was replaced by a newer session of the same
 // identity. The caller must not open another by itself for that reason: two programs that both
@@ -104,8 +108,9 @@ func (s *ClientSession) end() {
 
 // Send sends one command. Its reply arrives in the frame of the tick that ran it. The numbering
 // is the caller's to keep by the rules of FRAME.md: seq counts up from 1 inside one sequence
-// space, is never 128 or more above the caller's oldest command without a reply, and a command
-// that is sent again after a reconnect into the same space goes under the number it had.
+// space and ends at [MaxSeq], is never 128 or more above the caller's oldest command without a
+// reply, and a command that is sent again after a reconnect into the same space goes under the
+// number it had.
 func (s *ClientSession) Send(seq uint64, typeID uint32, payload []byte) error {
 	return s.send(&cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Command{
 		Command: &cardinalv2.Command{Seq: seq, TypeId: typeID, Payload: payload},
@@ -128,9 +133,11 @@ func (s *ClientSession) send(msg *cardinalv2.ClientMessage) error {
 }
 
 // Receive returns the next ServerMessage, encoded. The bytes are the caller's. It returns the
-// error the stream ended with: [io.EOF] after a refusal, and otherwise a Connect error whose code
-// says why (connect.CodeOf): "aborted" for a session a newer one replaced, "unavailable" for one
-// that lagged or whose shard is stopping.
+// error the stream ended with: [io.EOF] after a hello that refused the session, and otherwise a
+// Connect error whose code says why (connect.CodeOf): "aborted" for a session a newer one
+// replaced, "unavailable" for one that lagged or whose shard is stopping, "unauthenticated" for a
+// caller the shard cannot name. [EndOf] says what the error means for a client that wants its
+// session back.
 func (s *ClientSession) Receive() ([]byte, error) {
 	msg, err := s.stream.Receive()
 	if err != nil {

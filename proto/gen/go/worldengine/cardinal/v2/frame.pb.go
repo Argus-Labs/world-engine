@@ -381,10 +381,8 @@ type ClientHello struct {
 	// The reconnect token from that ServerHello: it names the sequence space the client's command
 	// numbers are counted in. A client that holds none, because it has just started, sends the
 	// field with no bytes in it: the shard then starts a sequence space for it, so its numbers can
-	// begin at 1 whatever an earlier instance of the same identity sent.
-	//
-	// A client from before the token does not send the field at all. The shard serves it as it
-	// always did: its numbers go on in the sequence space its identity has.
+	// begin at 1 whatever an earlier instance of the same identity sent. A hello without the field
+	// is taken the same way: the field's presence means nothing.
 	ReconnectToken []byte `protobuf:"bytes,4,opt,name=reconnect_token,json=reconnectToken,proto3,oneof" json:"reconnect_token,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
@@ -457,10 +455,11 @@ type ServerHello struct {
 	// The schema hash of the shard's cardinal.lock. A client the shard served has this hash or that
 	// of an ancestor of the shard's lock.
 	SchemaHash []byte `protobuf:"bytes,2,opt,name=schema_hash,json=schemaHash,proto3" json:"schema_hash,omitempty"`
-	// Identifies one unbroken history of the shard. Tick numbers, entity IDs and command sequence
-	// numbers mean something only inside one stream epoch. When a shard loses committed ticks (a
-	// crash before they were durable) it comes back with a new stream epoch: a client that sees a
-	// value different from the one it held must drop its state and fail its unanswered commands.
+	// Identifies one process of the shard. Tick numbers and entity IDs mean something only inside
+	// one stream epoch. A shard that stops or is killed and starts again from its journal comes
+	// back with a new stream epoch: a client that sees a value different from the one it held must
+	// drop its state. Whether its command sequence numbers go on, and its unanswered commands
+	// with them, is said by reconnect_token below.
 	StreamEpoch uint64      `protobuf:"varint,3,opt,name=stream_epoch,json=streamEpoch,proto3" json:"stream_epoch,omitempty"`
 	Status      HelloStatus `protobuf:"varint,4,opt,name=status,proto3,enum=worldengine.cardinal.v2.HelloStatus" json:"status,omitempty"`
 	// Human-readable detail when status is not OK. Not for parsing.

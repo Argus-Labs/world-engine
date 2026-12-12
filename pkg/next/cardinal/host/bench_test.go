@@ -250,6 +250,7 @@ type tierSMeasured struct {
 	phases map[string]series
 	whole  series
 	frames series
+	held   series
 	cpu    time.Duration
 }
 
@@ -266,6 +267,7 @@ func measureTierS(tb testing.TB, reader *sdkmetric.ManualReader) tierSMeasured {
 		phases: got.histogram(tb, host.MetricTickPhase, "cardinal.tick.phase"),
 		whole:  got.histogram(tb, host.MetricTickDuration, "")[""],
 		frames: got.histogram(tb, host.MetricTickFrameSize, "")[""],
+		held:   got.histogram(tb, host.MetricFramesHeld, "")[""],
 		cpu:    time.Duration(usage.Utime.Nano() + usage.Stime.Nano()),
 	}
 }
@@ -281,9 +283,16 @@ func measureTierS(tb testing.TB, reader *sdkmetric.ManualReader) tierSMeasured {
 //   - journal-ns: encoding the tick's record and handing it to the journal's writer, and on a
 //     snapshot tick encoding the snapshot;
 //   - build-ns: building the four sessions' frames;
-//   - write-ns: copying each frame to its session's queue and handing out the replies;
+//   - write-ns: copying each frame to where it is held for its session and handing out the
+//     replies;
 //   - host-ns: the whole boundary, which is the sum of the five;
-//   - around-ns: host-ns less tick-ns, the cost of being a server.
+//   - around-ns: host-ns less tick-ns, the cost of being a server;
+//   - release-ns: the loop's work when the journal has made ticks durable, a tick: queueing the
+//     held frames for their sessions and telling the link. It is not in host-ns: it runs when
+//     the journal's writer says so, after the tick or between two ticks;
+//   - held-ns: how long a tick's frames waited for the journal, on average: a tick's commit record
+//     goes to storage with the next tick's record, so up to about a tick interval and a sync, and
+//     no work of the loop's.
 //
 // These are the tick loop's goroutine alone. The sessions' writers put the frames on their sockets
 // and the journal's writer syncs the log on goroutines of their own: cpu-ns is the processor time
@@ -436,6 +445,12 @@ func benchTierSHost(b *testing.B, rate int) {
 
 	b.ReportMetric(whole, "host-ns/op")
 	b.ReportMetric(whole-perTick(after.phases["tick"], before.phases["tick"]), "around-ns/op")
+	b.ReportMetric(perTick(after.phases["release"], before.phases["release"]), "release-ns/op")
+
+	if released := after.held.count - before.held.count; released > 0 {
+		b.ReportMetric((after.held.sum-before.held.sum)*1e9/float64(released), "held-ns/op")
+	}
+
 	b.ReportMetric(float64(after.cpu-before.cpu)/ticks, "cpu-ns/op")
 	b.ReportMetric((after.frames.sum-before.frames.sum)/ticks, "frame-B/op")
 	b.ReportMetric(ticks, "ticks")

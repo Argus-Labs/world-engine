@@ -484,7 +484,10 @@ namespace WorldEngine.Cardinal.Tests
             return _json.ToString();
         }
 
-        /// <summary>A command the player sent: sequence numbers start again with a new stream epoch.</summary>
+        /// <summary>
+        /// A command the player sent. Its number does not name it for ever: sequence numbers start
+        /// again when the shard starts another sequence space for the session.
+        /// </summary>
         private sealed class Sent
         {
             public readonly ulong Seq;

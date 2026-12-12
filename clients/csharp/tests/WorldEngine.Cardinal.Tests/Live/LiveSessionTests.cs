@@ -101,7 +101,7 @@ namespace WorldEngine.Cardinal.Tests.Live
             Assert.That(alice.Session.TickRate, Is.EqualTo(50u));
             Assert.That(alice.Session.ServerProtocolEpoch, Is.EqualTo(CombatSchema.ProtocolEpoch));
             Assert.That(alice.Session.SchemaMatches, Is.True);
-            Assert.That(alice.Session.ReconnectToken.Length, Is.EqualTo(8), "the shard named a sequence space");
+            Assert.That(alice.Session.ReconnectToken.IsEmpty, Is.False, "the shard named a sequence space");
             Assert.That(alice.Shard.State.Ready, Is.True);
 
             Assert.That(alice.Health.Count, Is.EqualTo(3));
@@ -209,36 +209,114 @@ namespace WorldEngine.Cardinal.Tests.Live
             Assert.That(alice.Await(alice.Shard.Combat.Attack(target, 30)).Ok, Is.True);
 
             ulong epoch = alice.Session.StreamEpoch;
+            byte[] token = alice.Session.ReconnectToken.ToArray();
             int epochs = 0, baselines = 0;
+            var resent = new List<ulong>();
+            var outcomes = new List<ulong>();
             alice.Session.StreamEpochChanged += () => epochs++;
             alice.Session.BaselineApplied += () => baselines++;
+            alice.Session.CommandResent += resent.Add;
+            alice.Session.CommandCompleted += (seq, result) => outcomes.Add(seq);
 
-            // The shard stops and starts again on its journal. A command sent into the dead stream
-            // stays with the session.
+            // The shard stops and starts again on its journal. Two commands sent into the dead
+            // stream stay with the session: no shard has seen them.
             _host.Restart();
-            Task<Result> lost = alice.Shard.Combat.Attack(target, 1);
+            Task<Result> first = alice.Shard.Combat.Attack(target, 1);
+            Task<Result> second = alice.Shard.Combat.Attack(target, 2);
             alice.PollUntil(() => alice.Session.Status == SessionStatus.Disconnected, "the end of the stream");
 
             Assert.That(alice.Session.MayReconnect, Is.True, "ended with " + alice.Session.LastStreamEnd);
-            Assert.That(lost.IsCompleted, Is.False, "the next stream decides");
+            Assert.That(first.IsCompleted || second.IsCompleted, Is.False, "the next stream decides");
             Assert.That(alice.Shard.State.Ready, Is.True, "the state is kept while the client is away");
 
-            // A new stream, to the shard's new port: another stream epoch, so nothing the client
-            // held is of this history, and a fresh baseline.
+            // A new stream, to the shard's new port: another stream epoch, so the state the client
+            // held goes and a fresh baseline comes. The journal kept the session's sequence space:
+            // the shard names the token the session held, and the session sends the two commands
+            // again under the numbers they had.
             alice.Connect(_host.Address);
             alice.PollUntil(() => alice.Session.Status == SessionStatus.Live, "the session to be live again");
 
             Assert.That(_host.StreamEpoch, Is.Not.EqualTo(epoch));
             Assert.That(alice.Session.StreamEpoch, Is.EqualTo(_host.StreamEpoch));
             Assert.That((epochs, baselines), Is.EqualTo((1, 1)));
-            Assert.That(lost.Result.Code, Is.EqualTo(ResultCode.StreamEpochChanged));
-            Assert.That(alice.Health.Count, Is.EqualTo(3));
-            Assert.That(HealthOf(alice, target), Is.EqualTo(70), "the journal kept the hit, and the lost command never ran");
+            Assert.That(alice.Session.ReconnectToken.ToArray(), Is.EqualTo(token), "the same sequence space");
+            Assert.That(resent, Is.EqualTo(new ulong[] { 2, 3 }));
 
-            // The numbers start over, and the shard takes them.
+            // Each is answered, once, and each ran once: the game's state says so.
+            Result one = alice.Await(first), two = alice.Await(second);
+            Assert.That(one.Ok, Is.True, one.ToString());
+            Assert.That(two.Ok, Is.True, two.ToString());
+            Assert.That(outcomes, Is.EquivalentTo(new ulong[] { 2, 3 }));
+            Assert.That(alice.Health.Count, Is.EqualTo(3));
+            Assert.That(HealthOf(alice, target), Is.EqualTo(67), "the journal kept the first hit, and each command sent again ran once");
+
+            // The numbers go on, and the shard takes the next one.
             Assert.That(alice.Await(alice.Shard.Combat.Attack(target, 5)).Ok, Is.True);
-            Assert.That(HealthOf(alice, target), Is.EqualTo(65));
-            Assert.That(_host.Stats()["admitted"], Is.EqualTo(1ul), "commands the restarted shard ran");
+            Assert.That(outcomes, Is.EquivalentTo(new ulong[] { 2, 3, 4 }));
+            Assert.That(HealthOf(alice, target), Is.EqualTo(62));
+            Assert.That(alice.Session.PendingCommands, Is.EqualTo(0));
+
+            Dictionary<string, ulong> stats = _host.Stats();
+            Assert.That(stats["admitted"], Is.EqualTo(3ul), "commands the restarted shard ran");
+            Assert.That(stats["duplicate"], Is.EqualTo(0ul));
+            Assert.That(_host.Mirror("referee").State, Does.Contain("{\"Current\":62,\"Max\":100}"), "what another player sees");
+        }
+
+        [Test]
+        public void ACommandTheShardRanBeforeItStartedAgainIsNotRunASecondTime()
+        {
+            LiveClient alice = Client("alice");
+            alice.GoLive(_host.Address);
+            Entity target = alice.Health.Entities[0];
+
+            // The shard runs two commands, in the order the session sent them, and the client never
+            // reads the replies: it stops polling. The game rejects the first, and the second lands.
+            Task<Result> miss = alice.Shard.Combat.Attack(new Entity(999, 1), 1);
+            Task<Result> hit = alice.Shard.Combat.Attack(target, 10);
+            WaitForTheShardToHold("{\"Current\":90,\"Max\":100}");
+            Assert.That(miss.IsCompleted || hit.IsCompleted, Is.False);
+
+            byte[] token = alice.Session.ReconnectToken.ToArray();
+            ulong epoch = alice.Session.StreamEpoch;
+            int epochs = 0;
+            var resent = new List<ulong>();
+            var outcomes = new List<ulong>();
+            alice.Session.StreamEpochChanged += () => epochs++;
+            alice.Session.CommandResent += resent.Add;
+            alice.Session.CommandCompleted += (seq, result) => outcomes.Add(seq);
+
+            // The shard stops and starts again on its journal. The session opens its next stream
+            // over the dead one, so what that one still held for it, the replies, is gone.
+            _host.Restart();
+            alice.Connect(_host.Address);
+
+            // A new stream epoch, and the token the session held: the session sends both commands
+            // again under their numbers. The shard answers each from what its journal kept, with
+            // the reply it gave before it stopped, and runs neither.
+            Result rejected = alice.Await(miss), landed = alice.Await(hit);
+            Assert.That(rejected.Code, Is.EqualTo(ResultCode.Rejected));
+            Assert.That(rejected.Error, Is.EqualTo("no such target"));
+            Assert.That(landed.Ok, Is.True, landed.ToString());
+            Assert.That(resent, Is.EqualTo(new ulong[] { 1, 2 }));
+            Assert.That(outcomes, Is.EquivalentTo(new ulong[] { 1, 2 }));
+            Assert.That(epochs, Is.EqualTo(1));
+            Assert.That(alice.Session.StreamEpoch, Is.Not.EqualTo(epoch));
+            Assert.That(alice.Session.ReconnectToken.ToArray(), Is.EqualTo(token), "the same sequence space");
+
+            alice.PollUntil(() => alice.Session.Status == SessionStatus.Live, "the session to be live again");
+            Assert.That(HealthOf(alice, target), Is.EqualTo(90), "one hit, not two");
+
+            Dictionary<string, ulong> stats = _host.Stats();
+            Assert.That(stats["admitted"], Is.EqualTo(0ul), "commands the restarted shard ran");
+            Assert.That(stats["duplicate"], Is.EqualTo(2ul));
+            Assert.That(stats["replayed"], Is.EqualTo(2ul));
+
+            // The numbers go on.
+            Assert.That(alice.Await(alice.Shard.Combat.Attack(target, 5)).Ok, Is.True);
+            Assert.That(outcomes, Is.EquivalentTo(new ulong[] { 1, 2, 3 }));
+            Assert.That(HealthOf(alice, target), Is.EqualTo(85));
+            Assert.That(_host.Stats()["admitted"], Is.EqualTo(1ul));
+            Assert.That(_host.Mirror("referee").State, Does.Contain("{\"Current\":85,\"Max\":100}"), "what another player sees");
         }
 
         [Test]
@@ -447,42 +525,51 @@ namespace WorldEngine.Cardinal.Tests.Live
         public void ACallerTheShardCannotNameIsTurnedAway()
         {
             // DEV authentication takes the player from a header, and this caller sends none.
-            const int attempts = 5;
-            for (int attempt = 1; ; attempt++)
-            {
-                LiveClient nobody = Client("");
-                nobody.Connect(_host.Address);
-                nobody.PollUntil(() => nobody.Session.Status != SessionStatus.Connecting, "the shard's answer");
+            LiveClient nobody = Client("");
+            nobody.Connect(_host.Address);
+            nobody.PollUntil(() => nobody.Session.Status != SessionStatus.Connecting, "the shard's answer");
 
-                Assert.That(nobody.Session.Status, Is.EqualTo(SessionStatus.Disconnected));
-                Assert.That(nobody.Shard.State.Ready, Is.False);
+            // The shard's answer is a refusal, the first time and every time: it does not refuse a
+            // caller before the caller's request has arrived, so nothing of the request is left to
+            // meet a closed stream, and no reset of the stream can get ahead of the answer.
+            // RefusedCallerTests makes the same call thousands of times.
+            Assert.That(nobody.Session.Status, Is.EqualTo(SessionStatus.Disconnected));
+            Assert.That(nobody.Shard.State.Ready, Is.False);
+            Assert.That(nobody.Session.LastStreamEnd, Is.EqualTo(StreamEnd.Failed), nobody.Transport.EndStatus.ToString());
+            Assert.That(nobody.Session.MayReconnect, Is.False, "the same call would be turned away again");
 
-                // On HTTP/2 the client sometimes reports a reset of the stream ("Internal", HTTP/2
-                // error STREAM_CLOSED) and not the shard's refusal: in 14 of 120 calls when this
-                // test ran alone sixty times, and never in the 60 gRPC-Web calls beside them. What
-                // is known is that the shard authenticates a call before any handler reads from
-                // it. The likely rest: the caller's hello arrives on a stream the shard has
-                // already answered and closed, the shard resets it, and the client's HTTP stack
-                // lets the reset overtake the answer. The caller then knows only that its stream
-                // broke, and does what it may: it tries again.
-                bool overtaken = _carrier != Carrier.GrpcWebSubscribeAndSend
-                    && nobody.Transport.EndStatus.StatusCode == global::Grpc.Core.StatusCode.Internal
-                    && nobody.Session.LastStreamEnd == StreamEnd.Closed;
-                if (overtaken && attempt < attempts)
-                {
-                    Assert.That(nobody.Session.MayReconnect, Is.True);
-                    TestContext.Progress.WriteLine(
-                        "live (" + _carrier + "): the refusal was overtaken by the stream's reset, attempt " + attempt + ": " + nobody.Transport.EndStatus);
-                    continue;
-                }
-
-                Assert.That(nobody.Session.LastStreamEnd, Is.EqualTo(StreamEnd.Failed), nobody.Transport.EndStatus.ToString());
-                Assert.That(nobody.Transport.EndStatus.StatusCode, Is.EqualTo(global::Grpc.Core.StatusCode.Unauthenticated));
-                Assert.That(nobody.Session.MayReconnect, Is.False, "the same call would be turned away again");
-                break;
-            }
+            // The transport has the shard's reason, for the game to act on: with this status, to
+            // come back with other credentials.
+            global::Grpc.Core.Status status = nobody.Transport.EndStatus;
+            Assert.That(status.StatusCode, Is.EqualTo(global::Grpc.Core.StatusCode.Unauthenticated));
+            Assert.That(status.Detail, Does.Contain("X-Player-Id header is required"));
 
             Assert.That(_host.Stats()["opened"], Is.EqualTo(0ul), "a caller with no name gets no session");
+        }
+
+        [Test]
+        public void AStreamThatDoesNotBeginWithAHelloIsTurnedAway()
+        {
+            // A client that is not one: its stream's first message is a command.
+            // ClientMessage{command: Command{seq: 1, type_id: 1}}
+            byte[] command = { 0x12, 0x04, 0x08, 0x01, 0x10, 0x01 };
+
+            LiveClient alice = Client("alice");
+            Grpc.GrpcTransport transport = alice.Open(_host.Address);
+            transport.Send(command);
+
+            var clock = Stopwatch.StartNew();
+            while (!transport.IsClosed && clock.Elapsed < LiveClient.Patience)
+            {
+                Thread.Sleep(1);
+            }
+
+            // A request the shard cannot read as a session's is refused for good: the same bytes
+            // would be refused again.
+            Assert.That(transport.End, Is.EqualTo(StreamEnd.Failed), transport.EndStatus.ToString());
+            Assert.That(transport.EndStatus.StatusCode, Is.EqualTo(global::Grpc.Core.StatusCode.InvalidArgument));
+            Assert.That(transport.EndStatus.Detail, Is.Not.Empty);
+            Assert.That(_host.Stats()["opened"], Is.EqualTo(0ul));
         }
 
         [Test]

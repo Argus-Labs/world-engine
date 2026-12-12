@@ -131,7 +131,8 @@ type tap struct {
 	mu sync.Mutex
 	on bool
 	// samples holds the recorded values by series: a phase's name, "boundary" for the whole tick
-	// boundary, "frames" for the size of a tick's frames.
+	// boundary, "held" for how long a tick's frames waited for the journal, "frames" for the size
+	// of a tick's frames.
 	samples map[string][]float64
 }
 
@@ -171,8 +172,12 @@ func (m tapMeter) Float64Histogram(
 	}
 
 	switch name {
-	case host.MetricTickPhase, host.MetricTickDuration:
-		return tapSeconds{Float64Histogram: h, tap: m.tap, whole: name == host.MetricTickDuration}, nil
+	case host.MetricTickPhase:
+		return tapSeconds{Float64Histogram: h, tap: m.tap}, nil
+	case host.MetricTickDuration:
+		return tapSeconds{Float64Histogram: h, tap: m.tap, series: "boundary"}, nil
+	case host.MetricFramesHeld:
+		return tapSeconds{Float64Histogram: h, tap: m.tap, series: "held"}, nil
 	}
 
 	return h, nil
@@ -194,8 +199,10 @@ func (m tapMeter) Int64Histogram(name string, opts ...metric.Int64HistogramOptio
 type tapSeconds struct {
 	metric.Float64Histogram
 
-	tap   *tap
-	whole bool
+	tap *tap
+	// series is the name the values are kept under. With none they are a phase's, kept under the
+	// phase's name.
+	series string
 }
 
 // Record passes the value on and keeps it. The host records a tick's phases after it has taken
@@ -203,9 +210,9 @@ type tapSeconds struct {
 func (h tapSeconds) Record(ctx context.Context, seconds float64, opts ...metric.RecordOption) {
 	h.Float64Histogram.Record(ctx, seconds, opts...)
 
-	series := "boundary"
+	series := h.series
 
-	if !h.whole {
+	if series == "" {
 		set := metric.NewRecordConfig(opts).Attributes()
 		name, _ := set.Value(attribute.Key("cardinal.tick.phase"))
 		series = name.AsString()
@@ -505,6 +512,26 @@ func benchTierS(b *testing.B, rate int) {
 		if series == "boundary" {
 			b.ReportMetric(quantile(values, 0.99), series+"-p99-ns")
 		}
+	}
+
+	// What is no part of a boundary: the loop's work when the journal has made ticks durable, each
+	// time it has, and how long each tick's frames waited for that, which is up to about a tick
+	// interval and a sync: a tick's commit record goes to storage with the next tick's record. The
+	// first is a mean over the ticks, since one release can be for several.
+	release := meters.samples["release"]
+
+	total := 0.0
+	for _, v := range release {
+		total += v
+	}
+
+	b.ReportMetric(total/ticks, "release-ns/op")
+	b.ReportMetric(quantile(slices.Sorted(slices.Values(release)), 0.5), "release-p50-ns")
+
+	if held := slices.Sorted(slices.Values(meters.samples["held"])); len(held) > 0 {
+		b.ReportMetric(quantile(held, 0.5), "held-p50-ns")
+		b.ReportMetric(quantile(held, 0.99), "held-p99-ns")
+		b.ReportMetric(held[len(held)-1], "held-max-ns")
 	}
 
 	cpu := func(u *syscall.Rusage) float64 { return float64(u.Utime.Nano() + u.Stime.Nano()) }

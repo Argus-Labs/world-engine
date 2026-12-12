@@ -144,7 +144,7 @@ func TestResetOnAV2Shard(t *testing.T) {
 	desc, err := v2.Describe(t.Context())
 	require.NoError(t, err)
 
-	_, reply, err := v2.SendCommand(t.Context(), desc, "CreatePlayer", []byte(`{"Nickname": "ada"}`),
+	_, reply, err := v2.SendCommand(t.Context(), desc, "tester", "CreatePlayer", []byte(`{"Nickname": "ada"}`),
 		shardv2.AsPlayer("tester"))
 	require.NoError(t, err)
 	require.True(t, reply.OK(), "%+v", reply)

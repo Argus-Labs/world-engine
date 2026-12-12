@@ -47,6 +47,9 @@ type worlds struct {
 	mu       sync.Mutex
 	runtimes map[string]*local.Runtime
 	locks    map[string]*sync.Mutex
+
+	// shards holds the clients of the shards on the new runtime that tool calls reached.
+	shards v2Clients
 }
 
 func newWorlds() *worlds {

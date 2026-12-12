@@ -40,10 +40,35 @@ type issued struct {
 	seq    uint64
 }
 
+// A shard that remembers its senders across a restart logs a command of a client that was told
+// its sequence space under a number that is marked, with the space above the client's own number
+// (see FRAME.md, "Commands"). A number that is not marked is the client's as it stands: every
+// number in the journal of a shard that keeps no spaces, and the numbers of a client from before
+// the token in any journal.
+const (
+	// clientSeqBits is how many bits of a marked number are the client's.
+	clientSeqBits = 32
+	// spacedBit marks a logged number that carries a sequence space.
+	spacedBit = 1 << 63
+)
+
+// counted takes the number a command was logged under apart: the client's own number, and the
+// sequence space the shard counted it in, or zero.
+func counted(logged uint64) (uint64, uint64) {
+	if logged&spacedBit == 0 {
+		return logged, 0
+	}
+
+	return logged & (1<<clientSeqBits - 1), (logged &^ spacedBit) >> clientSeqBits
+}
+
 // outcome is how a command ended in a tick the journal has.
 type outcome struct {
 	tick cardinal.TickNum
 	code cardinal.ReplyCode
+	// space is the sequence space the shard counted the command in, or zero in the journal of a
+	// shard that does not log it.
+	space uint64
 }
 
 // replayed is what a replay of a journal in this process found.
@@ -162,8 +187,10 @@ func replayAllBut(
 				continue
 			}
 
-			key := issued{sender: reply.Sender, seq: reply.Seq}
-			out.ran[key] = append(out.ran[key], outcome{tick: res.Tick, code: reply.Code})
+			seq, space := counted(reply.Seq)
+
+			key := issued{sender: reply.Sender, seq: seq}
+			out.ran[key] = append(out.ran[key], outcome{tick: res.Tick, code: reply.Code, space: space})
 		}
 
 		if visit != nil {

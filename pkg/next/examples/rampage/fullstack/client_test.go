@@ -1,6 +1,7 @@
 package fullstack_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"maps"
@@ -182,6 +183,22 @@ type player struct {
 	last      map[uint64]cardinal.TickNum
 	current   *stream
 	backwards int
+	// token is the reconnect token the player's sessions were last told, and tokenEpoch the stream
+	// epoch it came with.
+	token      []byte
+	tokenEpoch uint64
+	greeted    bool
+	// answered says that the player has a reply, from a tick, to a command it sent in the
+	// sequence space the token names.
+	answered bool
+	// spaces counts what a new stream epoch did to the player's sequence space.
+	spaces spaces
+	// timed makes the player keep, in took, how long each of its commands waited for its reply:
+	// from just before it was sent to the reply's frame being applied. sentAt holds the moment
+	// each unanswered command was first sent.
+	timed  bool
+	sentAt map[uint64]time.Time
+	took   []time.Duration
 
 	transports []*http.Transport
 	conns      []net.Conn
@@ -198,6 +215,55 @@ func newPlayer(tb testing.TB, f *field, index int) *player {
 	}
 }
 
+// spaces counts what the hellos of a player told it of its sequence space.
+type spaces struct {
+	// kept counts the hellos under a new stream epoch that named the token the player held: the
+	// shard started again and remembers the player's numbers.
+	kept int
+	// over counts the hellos that named another token than the player held, and forgotten the
+	// ones among them that came when the player had a reply to a command of the space it held. A
+	// reply from a tick says that the tick ran the command, so a shard that says the space is
+	// gone has forgotten a command it ran.
+	over, forgotten int
+}
+
+// told records the stream epoch and the reconnect token of a hello. The caller holds p.mu.
+func (p *player) told(epoch uint64, token []byte) {
+	if p.greeted {
+		switch same := len(token) != 0 && bytes.Equal(p.token, token); {
+		case same && epoch != p.tokenEpoch:
+			p.spaces.kept++
+		case !same:
+			p.spaces.over++
+
+			if p.answered {
+				p.spaces.forgotten++
+			}
+
+			p.answered = false
+		}
+	}
+
+	p.greeted, p.token, p.tokenEpoch = true, bytes.Clone(token), epoch
+}
+
+// ranInATick reports whether a reply code is one a tick gives: the command ran, or was in a tick
+// that failed. The others are the transport's own, for a command it did not let through.
+func ranInATick(code cardinalv2.ReplyCode) bool {
+	switch code {
+	case cardinalv2.ReplyCode_REPLY_CODE_OK, cardinalv2.ReplyCode_REPLY_CODE_REJECTED,
+		cardinalv2.ReplyCode_REPLY_CODE_INTERNAL, cardinalv2.ReplyCode_REPLY_CODE_UNHANDLED,
+		cardinalv2.ReplyCode_REPLY_CODE_FORBIDDEN:
+		return true
+	case cardinalv2.ReplyCode_REPLY_CODE_UNSPECIFIED, cardinalv2.ReplyCode_REPLY_CODE_UNKNOWN,
+		cardinalv2.ReplyCode_REPLY_CODE_MALFORMED, cardinalv2.ReplyCode_REPLY_CODE_THROTTLED,
+		cardinalv2.ReplyCode_REPLY_CODE_EXPIRED:
+		return false
+	}
+
+	return false
+}
+
 // stream is one session of a player: a stream, the mirror its messages are applied to, and the
 // goroutine that reads it.
 type stream struct {
@@ -211,6 +277,8 @@ type stream struct {
 	err    error
 	// frames counts the tick frames this session has applied.
 	frames int
+	// greeted is set once the session's hello was applied.
+	greeted bool
 }
 
 // open opens a session for the player. Its messages are applied to mirror, or to a new one.
@@ -241,12 +309,15 @@ func (p *player) open(mirror *replica.Mirror) (*stream, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	hash := p.f.catalog.SchemaHash()
-	hello := &cardinalv2.ClientHello{ProtocolEpoch: p.f.catalog.Epoch(), SchemaHash: hash[:]}
+	hello := mirror.Hello()
 
-	if epoch, ok := mirror.StreamEpoch(); ok {
-		hello.StreamEpoch = epoch
+	// The player is one instance of a client, whichever mirror a session of its is given: a
+	// second session, on a mirror that has seen no hello, names the space the first counts in.
+	p.mu.Lock()
+	if p.greeted {
+		hello.StreamEpoch, hello.ReconnectToken = p.tokenEpoch, bytes.Clone(p.token)
 	}
+	p.mu.Unlock()
 
 	header := http.Header{}
 	header.Set(transport.DevPlayerIDHeader, playerName(p.index))
@@ -327,6 +398,13 @@ func (l *stream) apply(msg []byte) error {
 		p.epochs = append(p.epochs, epoch)
 	}
 
+	// The first message of a stream is its hello.
+	if !l.greeted {
+		l.greeted = true
+
+		p.told(epoch, l.mirror.ReconnectToken())
+	}
+
 	// Only a baseline and a frame move the mirror's tick forward. A hello leaves it, or, when the
 	// stream epoch is new, takes it back to zero; either way it leaves the replies of the last
 	// frame as they were, and on a mirror that is kept across a reconnect those are the session
@@ -343,6 +421,13 @@ func (l *stream) apply(msg []byte) error {
 	for _, reply := range l.mirror.Replies() {
 		p.replies[reply.Seq]++
 		p.answers[reply.Seq] = answer{at: here, code: reply.Code}
+		p.answered = p.answered || ranInATick(reply.Code)
+
+		if sent, timed := p.sentAt[reply.Seq]; timed {
+			p.took = append(p.took, time.Since(sent))
+
+			delete(p.sentAt, reply.Seq)
+		}
 
 		delete(p.pending, reply.Seq)
 	}
@@ -430,6 +515,14 @@ func (p *player) send(l *stream, o order) {
 	seq := p.seq
 	p.pending[seq] = o
 	p.sent[o.kind]++
+
+	if p.timed {
+		if p.sentAt == nil {
+			p.sentAt = map[uint64]time.Time{}
+		}
+
+		p.sentAt[seq] = time.Now()
+	}
 	p.mu.Unlock()
 
 	// A send that fails found the stream over: the command stays pending and goes out again on
@@ -765,7 +858,8 @@ func (p *player) reopen(old *stream) *stream {
 }
 
 // supersede opens a second session for the player while old is open. The shard ends old, and
-// replaced reports that it ended it for that.
+// replaced reports that it ended it for that. The second session is of the same instance of the
+// client: the player names its sequence space on the second session too.
 func (p *player) supersede(old *stream) (*stream, bool) {
 	l, err := p.open(nil)
 	if err != nil {
