@@ -196,7 +196,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
       }
 
       /// <summary>
-      /// GetState returns the shard's state at a tick boundary.
+      /// GetState returns the shard's state at a tick boundary. A state larger than the shard's limit
+      /// (CARDINAL_DEBUG_STATE_LIMIT bytes of payloads and JSON) fails with "resource exhausted": ask
+      /// for fewer types, or leave the JSON or the entities out.
       /// </summary>
       /// <param name="request">The request received from the client.</param>
       /// <param name="context">The context of the server-side call handler being invoked.</param>
@@ -493,7 +495,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         return CallInvoker.AsyncUnaryCall(__Method_Reset, null, options, request);
       }
       /// <summary>
-      /// GetState returns the shard's state at a tick boundary.
+      /// GetState returns the shard's state at a tick boundary. A state larger than the shard's limit
+      /// (CARDINAL_DEBUG_STATE_LIMIT bytes of payloads and JSON) fails with "resource exhausted": ask
+      /// for fewer types, or leave the JSON or the entities out.
       /// </summary>
       /// <param name="request">The request to send to the server.</param>
       /// <param name="headers">The initial metadata to send with the call. This parameter is optional.</param>
@@ -506,7 +510,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         return GetState(request, new grpc::CallOptions(headers, deadline, cancellationToken));
       }
       /// <summary>
-      /// GetState returns the shard's state at a tick boundary.
+      /// GetState returns the shard's state at a tick boundary. A state larger than the shard's limit
+      /// (CARDINAL_DEBUG_STATE_LIMIT bytes of payloads and JSON) fails with "resource exhausted": ask
+      /// for fewer types, or leave the JSON or the entities out.
       /// </summary>
       /// <param name="request">The request to send to the server.</param>
       /// <param name="options">The options for the call.</param>
@@ -517,7 +523,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         return CallInvoker.BlockingUnaryCall(__Method_GetState, null, options, request);
       }
       /// <summary>
-      /// GetState returns the shard's state at a tick boundary.
+      /// GetState returns the shard's state at a tick boundary. A state larger than the shard's limit
+      /// (CARDINAL_DEBUG_STATE_LIMIT bytes of payloads and JSON) fails with "resource exhausted": ask
+      /// for fewer types, or leave the JSON or the entities out.
       /// </summary>
       /// <param name="request">The request to send to the server.</param>
       /// <param name="headers">The initial metadata to send with the call. This parameter is optional.</param>
@@ -530,7 +538,9 @@ namespace WorldEngine.Proto.Cardinal.V2 {
         return GetStateAsync(request, new grpc::CallOptions(headers, deadline, cancellationToken));
       }
       /// <summary>
-      /// GetState returns the shard's state at a tick boundary.
+      /// GetState returns the shard's state at a tick boundary. A state larger than the shard's limit
+      /// (CARDINAL_DEBUG_STATE_LIMIT bytes of payloads and JSON) fails with "resource exhausted": ask
+      /// for fewer types, or leave the JSON or the entities out.
       /// </summary>
       /// <param name="request">The request to send to the server.</param>
       /// <param name="options">The options for the call.</param>
