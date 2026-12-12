@@ -311,6 +311,69 @@ func TestDebugService(t *testing.T) {
 	require.NoError(t, r.stop())
 }
 
+// SlowTick makes a tick last long enough for the journal's writer to take the tick's record
+// before the tick commits, as a heavy tick does: the tick's commit record then waits for the
+// next tick's batch.
+type SlowTick struct{}
+
+// Run implements the system.
+func (SlowTick) Run(cardinal.Tick) { time.Sleep(5 * time.Millisecond) }
+
+// TestPauseAndStepMakeTheLastTickDurable: a tick's commit record goes to storage with the next
+// tick's record, and a paused shard runs no next tick: its last tick stayed short of durable for
+// as long as it was paused, and its links were never told they could publish it. Pause, and Step,
+// which leaves the shard paused, hand the commit record to the journal's writer at once, and the
+// links are told at the next boundary.
+func TestPauseAndStepMakeTheLastTickDurable(t *testing.T) {
+	t.Parallel()
+
+	mods := game(1, transport.Module(), host.DebugModule(), cardinal.Module("slow", cardinal.System[SlowTick]()))
+	ticker := &recordingLink{}
+
+	opts := options(t, t.TempDir(), mods)
+	opts.Debug = true
+	opts.Links = []host.Link{ticker}
+	// A tick interval well above the slow tick and a batch's sync: the writer waits between ticks
+	// and takes each tick's record as soon as it is appended.
+	opts.TickRate = cardinal.DefaultTickRate
+
+	r := serve(t, opts, mods)
+
+	debug, closeDebug := debugClient(r)
+	defer closeDebug()
+
+	ctx := t.Context()
+	interval := time.Second / cardinal.DefaultTickRate
+
+	require.Eventually(t, func() bool { return ticker.committed() >= 5 }, 30*time.Second, time.Millisecond)
+
+	paused, err := debug.Pause(ctx, request(&cardinalv2.PauseRequest{}))
+	require.NoError(t, err)
+
+	start := time.Now()
+	at := cardinal.TickNum(paused.Msg.GetTickHeight())
+
+	require.Eventually(t, func() bool { return ticker.toldDurable() == at }, 30*time.Second, 100*time.Microsecond,
+		"paused at tick %d, and the link was not told the tick is durable", at)
+	t.Logf("paused at tick %d: the link was told it is durable after %s (a tick interval is %s)",
+		at, time.Since(start), interval)
+
+	// One tick, so that the writer is idle when its record comes, as it is after the pause: ticks
+	// stepped back to back can find it still syncing the one before, and their last commit record
+	// then goes with its own record.
+	stepped, err := debug.Step(ctx, request(&cardinalv2.StepRequest{Ticks: 1}))
+	require.NoError(t, err)
+
+	start = time.Now()
+	at = cardinal.TickNum(stepped.Msg.GetTickHeight())
+
+	require.Eventually(t, func() bool { return ticker.toldDurable() == at }, 30*time.Second, 100*time.Microsecond,
+		"stepped to tick %d, and the link was not told the tick is durable", at)
+	t.Logf("stepped to tick %d: the link was told it is durable after %s", at, time.Since(start))
+
+	require.NoError(t, r.stop())
+}
+
 // requireMirrorHolds checks that every public row of a state response is in what a mirror holds,
 // byte for byte, and returns how many rows that was.
 func requireMirrorHolds(t *testing.T, got *cardinalv2.GetStateResponse, held replicatest.State) int {

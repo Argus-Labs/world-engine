@@ -161,6 +161,20 @@ func (l *recordingLink) committed() cardinal.TickNum {
 	return 0
 }
 
+// toldDurable returns the last watermark the link was told was durable.
+func (l *recordingLink) toldDurable() cardinal.TickNum {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	for _, v := range slices.Backward(l.calls) {
+		if v.kind == "durable" {
+			return v.tick
+		}
+	}
+
+	return 0
+}
+
 // TestLinkCalls: a link is recovered once before anything else, then asked for inputs and told
 // the result around every tick, told of durability as it moves and at the end for everything,
 // and closed once, last. Its own inputs' replies come back to it, and to no other link.

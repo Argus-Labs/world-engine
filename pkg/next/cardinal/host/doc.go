@@ -262,7 +262,10 @@
 // With [Options.Debug] the host also serves the v2 debug service: Pause stops the loop at a tick
 // boundary and keeps the sessions, Step runs ticks on a paused shard, Resume starts the loop
 // again, GetState reads the shard's state between two ticks, Introspect describes its schema and
-// schedule, and Reset ends the run when the game includes [DebugModule].
+// schedule, and Reset ends the run when the game includes [DebugModule]. A tick's commit record
+// goes to storage with the next tick's record, and a paused shard runs no next tick: Pause, and
+// Step after its last tick, hand that record to the journal's writer, so that the last tick
+// becomes durable and the links are told so at the next boundary, which a paused shard still runs.
 //
 // It is an operator's service, and it has a listener of its own, [Options.DebugListen]: the
 // session listener, which players reach, never serves it, whatever the player authentication is.

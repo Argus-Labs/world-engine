@@ -176,6 +176,9 @@ func (d *debugService) Pause(
 	if err := d.between(ctx, func() {
 		h.loop.paused = true
 		tick = h.shard.TickNum()
+		// No tick follows to carry the last tick's commit record to storage: hand it over now,
+		// so that the tick becomes durable and the links are told at the next boundary.
+		h.driver.Flush()
 	}); err != nil {
 		return nil, err
 	}
@@ -235,6 +238,10 @@ func (d *debugService) Step(
 				break
 			}
 		}
+
+		// The shard stays paused after the step: the last stepped tick's commit record goes to
+		// storage now, not with a next tick.
+		h.driver.Flush()
 
 		tick = h.shard.TickNum()
 	}); err != nil {
