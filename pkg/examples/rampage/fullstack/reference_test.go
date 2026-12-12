@@ -11,18 +11,18 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/journal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/replica"
-	"github.com/argus-labs/world-engine/pkg/cardinal/replica/replicatest"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/arena"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/shard/game"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/journal"
+	"github.com/argus-labs/world-engine/pkg/world/replica"
+	"github.com/argus-labs/world-engine/pkg/world/replica/replicatest"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
 // build returns a shard of the setup in this process, with its catalog: the same modules, lock
 // and codecs the binary has.
-func (s setup) build(tb testing.TB) (*cardinal.Shard, *wire.Catalog) {
+func (s setup) build(tb testing.TB) (*world.Shard, *wire.Catalog) {
 	tb.Helper()
 
 	mods, err := game.Modules(s.config())
@@ -36,7 +36,7 @@ func (s setup) build(tb testing.TB) (*cardinal.Shard, *wire.Catalog) {
 
 // issued names one command: who sent it and the number it gave it.
 type issued struct {
-	sender cardinal.Identity
+	sender world.Identity
 	seq    uint64
 }
 
@@ -64,8 +64,8 @@ func counted(logged uint64) (uint64, uint64) {
 
 // outcome is how a command ended in a tick the journal has.
 type outcome struct {
-	tick cardinal.TickNum
-	code cardinal.ReplyCode
+	tick world.TickNum
+	code world.ReplyCode
 	// space is the sequence space the shard counted the command in, or zero in the journal of a
 	// shard that does not log it.
 	space uint64
@@ -73,9 +73,9 @@ type outcome struct {
 
 // replayed is what a replay of a journal in this process found.
 type replayed struct {
-	first, last cardinal.TickNum
+	first, last world.TickNum
 	// digests holds the digest after every replayed tick.
-	digests map[cardinal.TickNum]uint64
+	digests map[world.TickNum]uint64
 	// ran holds the outcome of every command in the journal, by command. A command that was sent
 	// again to a shard that had been started again may be there twice.
 	ran map[issued][]outcome
@@ -89,7 +89,7 @@ type replayed struct {
 // the one the journal was recorded under cannot pass for it. Every tick's digest is checked
 // against the one the journal recorded.
 func replayJournal(
-	tb testing.TB, s setup, dir string, visit func(res cardinal.TickResult, shard *cardinal.Shard),
+	tb testing.TB, s setup, dir string, visit func(res world.TickResult, shard *world.Shard),
 ) *replayed {
 	tb.Helper()
 
@@ -125,7 +125,7 @@ func replayLeft(tb testing.TB, s setup, dir string) (*replayed, bool) {
 
 // requireAborted checks that a replayed journal says a tick aborted: the tick had commands, and
 // each was answered as an aborted tick's commands are.
-func requireAborted(tb testing.TB, in *replayed, tick cardinal.TickNum) {
+func requireAborted(tb testing.TB, in *replayed, tick world.TickNum) {
 	tb.Helper()
 
 	commands := 0
@@ -138,7 +138,7 @@ func requireAborted(tb testing.TB, in *replayed, tick cardinal.TickNum) {
 
 			commands++
 
-			require.Equal(tb, cardinal.CodeInternal, o.code, "a command of tick %d", tick)
+			require.Equal(tb, world.CodeInternal, o.code, "a command of tick %d", tick)
 		}
 	}
 
@@ -149,8 +149,8 @@ func requireAborted(tb testing.TB, in *replayed, tick cardinal.TickNum) {
 // returns the error of the replay. In what it returns, last is the journal's last tick, replayed
 // or not.
 func replayAllBut(
-	tb testing.TB, s setup, dir string, drop cardinal.TickNum,
-	visit func(res cardinal.TickResult, shard *cardinal.Shard),
+	tb testing.TB, s setup, dir string, drop world.TickNum,
+	visit func(res world.TickResult, shard *world.Shard),
 ) (*replayed, error) {
 	tb.Helper()
 
@@ -170,15 +170,15 @@ func replayAllBut(
 
 	defer func() { require.NoError(tb, log.Close(ctx)) }()
 
-	out := &replayed{digests: map[cardinal.TickNum]uint64{}, ran: map[issued][]outcome{}}
+	out := &replayed{digests: map[world.TickNum]uint64{}, ran: map[issued][]outcome{}}
 
 	out.first, out.last, err = log.Range(ctx)
 	require.NoError(tb, err)
-	require.Equal(tb, cardinal.TickNum(1), out.first, "the journal has every snapshot, and so every tick")
+	require.Equal(tb, world.TickNum(1), out.first, "the journal has every snapshot, and so every tick")
 
 	require.Greater(tb, out.last, drop, "the journal is this short")
 
-	err = log.Replay(shard, out.first, out.last-drop, func(res cardinal.TickResult) {
+	err = log.Replay(shard, out.first, out.last-drop, func(res world.TickResult) {
 		out.digests[res.Tick] = res.Digest
 
 		for _, reply := range res.Replies {
@@ -217,7 +217,7 @@ func (r *replayed) commands() int {
 }
 
 // visible returns what a player may see of a shard's state.
-func visible(shard *cardinal.Shard, catalog *wire.Catalog, player int) replicatest.State {
+func visible(shard *world.Shard, catalog *wire.Catalog, player int) replicatest.State {
 	return replicatest.Visible(shard, catalog, playerIdentity(player), replica.AllEntities())
 }
 
@@ -233,11 +233,11 @@ type checker struct {
 	t       testing.TB
 	catalog *wire.Catalog
 	// samples are the players' samples of the ticks the journal has, by tick.
-	samples map[cardinal.TickNum][]sample
+	samples map[world.TickNum][]sample
 	// tail holds, for the last ticks of the journal back to the last one on which every table was
 	// flushed, what each player may see.
-	tail     map[cardinal.TickNum][]replicatest.State
-	tailFrom cardinal.TickNum
+	tail     map[world.TickNum][]replicatest.State
+	tailFrom world.TickNum
 	players  int
 
 	compared int
@@ -247,14 +247,14 @@ type checker struct {
 // last tick of it that the journal has: the tick the next process recovered to. What a session
 // saw after that is of ticks that were lost with the process, and is compared with nothing.
 func newChecker(
-	tb testing.TB, catalog *wire.Catalog, players []*player, limits map[uint64]cardinal.TickNum,
-	last cardinal.TickNum,
+	tb testing.TB, catalog *wire.Catalog, players []*player, limits map[uint64]world.TickNum,
+	last world.TickNum,
 ) (*checker, int) {
 	tb.Helper()
 
 	c := &checker{
 		t: tb, catalog: catalog, players: len(players),
-		samples: map[cardinal.TickNum][]sample{}, tail: map[cardinal.TickNum][]replicatest.State{},
+		samples: map[world.TickNum][]sample{}, tail: map[world.TickNum][]replicatest.State{},
 		// A table declared with SyncEvery(n) is flushed on the ticks n divides.
 		tailFrom: last - last%arena.HeadingEvery,
 	}
@@ -283,7 +283,7 @@ func newChecker(
 }
 
 // visit is the replay's callback.
-func (c *checker) visit(res cardinal.TickResult, shard *cardinal.Shard) {
+func (c *checker) visit(res world.TickResult, shard *world.Shard) {
 	want := map[int]replicatest.State{}
 
 	for _, s := range c.samples[res.Tick] {
@@ -316,7 +316,7 @@ func (c *checker) visit(res cardinal.TickResult, shard *cardinal.Shard) {
 // Everything must be the same, except that a row of the arena's Heading table, which is sent
 // every few ticks, may hold the value it had at any tick since the table was last flushed: the
 // one it was last sent with. A row that appeared or went since then must be there or gone.
-func (c *checker) requireEnd(player int, last cardinal.TickNum, held replicatest.State) {
+func (c *checker) requireEnd(player int, last world.TickNum, held replicatest.State) {
 	c.t.Helper()
 
 	end, ok := c.tail[last]

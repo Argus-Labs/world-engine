@@ -33,7 +33,7 @@ type StartCmd struct {
 // this process, so Ctrl+C (or quitting the log picker) stops the containers again,
 // keeping their volumes, like `docker compose up`.
 func (c *StartCmd) Run(ctx context.Context) error {
-	telemetry.PosthogCaptureEvent("start-cardinal-command", map[string]any{
+	telemetry.PosthogCaptureEvent("start-world-command", map[string]any{
 		"debug": c.Debug,
 	})
 
@@ -226,8 +226,8 @@ func deployServices(
 				return eris.Wrap(err, "pull service build dependencies")
 			}
 
-			imageNames := docker.CardinalBuildImageNames(pathKind)
-			if err := dockerClient.BuildCardinalImages(
+			imageNames := docker.WorldBuildImageNames(pathKind)
+			if err := dockerClient.BuildWorldImages(
 				ctx,
 				pathKind,
 				phasebox.BuildProgress(sess, imageNames),

@@ -7,8 +7,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // fill puts bodies in a field as the BroadPhase system does.
@@ -29,7 +29,7 @@ func scatter(r *rand.Rand, cfg Config, n int) []body {
 
 	for i := range n {
 		b := body{
-			entity: cardinal.Entity(i + 1),
+			entity: world.Entity(i + 1),
 			x:      (r.Float64()*2 - 1) * span,
 			y:      (r.Float64()*2 - 1) * span,
 			radius: 0.3 + r.Float64()*2,
@@ -67,7 +67,7 @@ func TestFieldOverlapIsTheBruteForceAnswer(t *testing.T) {
 					w, h = 0, 0
 				}
 
-				want := map[cardinal.Entity]bool{}
+				want := map[world.Entity]bool{}
 
 				for _, b := range bodies {
 					if b.x+b.radius >= x && b.x-b.radius <= x+w && b.y+b.radius >= y && b.y-b.radius <= y+h {
@@ -75,7 +75,7 @@ func TestFieldOverlapIsTheBruteForceAnswer(t *testing.T) {
 					}
 				}
 
-				got := map[cardinal.Entity]bool{}
+				got := map[world.Entity]bool{}
 
 				for _, e := range f.OverlapAABB(x, y, x+w, y+h) {
 					require.False(t, got[e], "entity %d is named twice", e)
@@ -109,7 +109,7 @@ func TestFieldOrder(t *testing.T) {
 	fill(fresh, bodies)
 
 	whole := cfg.HalfExtent + 10
-	all := append([]cardinal.Entity(nil), fresh.OverlapAABB(-whole, -whole, whole, whole)...)
+	all := append([]world.Entity(nil), fresh.OverlapAABB(-whole, -whole, whole, whole)...)
 
 	require.Len(t, all, len(bodies))
 	assert.Equal(t, all, used.OverlapAABB(-whole, -whole, whole, whole))
@@ -118,7 +118,7 @@ func TestFieldOrder(t *testing.T) {
 	pair := []body{{entity: 9, x: 1, y: 1, radius: 0.5}, {entity: 3, x: 1.5, y: 1.5, radius: 0.5}}
 
 	fill(fresh, pair)
-	assert.Equal(t, []cardinal.Entity{9, 3}, fresh.OverlapAABB(0, 0, 2, 2))
+	assert.Equal(t, []world.Entity{9, 3}, fresh.OverlapAABB(0, 0, 2, 2))
 
 	// An empty box, and a box that is inside out, hold nothing.
 	assert.Empty(t, fresh.OverlapAABB(2, 2, 0, 0))
@@ -135,14 +135,14 @@ func TestFieldTouching(t *testing.T) {
 	r := rand.New(rand.NewPCG(8, 9))
 	f := NewField(cfg)
 
-	const hero = cardinal.Entity(7777)
+	const hero = world.Entity(7777)
 
 	for round := range 30 {
 		bodies := scatter(r, cfg, 400)
 		fill(f, bodies)
 
 		x, y := (r.Float64()*2-1)*cfg.HalfExtent, (r.Float64()*2-1)*cfg.HalfExtent
-		want := map[cardinal.Entity]bool{}
+		want := map[world.Entity]bool{}
 
 		for _, b := range bodies {
 			dx, dy := b.x-x, b.y-y
@@ -153,7 +153,7 @@ func TestFieldTouching(t *testing.T) {
 			}
 		}
 
-		got := map[cardinal.Entity]bool{}
+		got := map[world.Entity]bool{}
 
 		for _, pair := range f.touching(nil, hero, x, y) {
 			require.Equal(t, hero, pair.EntityA)

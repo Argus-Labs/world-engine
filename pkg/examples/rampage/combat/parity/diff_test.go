@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // diffLine is one field on which two values of a port type differ.
@@ -22,7 +22,7 @@ type diffLine struct {
 }
 
 var (
-	entityType = reflect.TypeFor[cardinal.Entity]()
+	entityType = reflect.TypeFor[world.Entity]()
 	kitType    = reflect.TypeFor[combat.AbilityKit]()
 )
 
@@ -99,7 +99,7 @@ func (o *oracle) readEntities(s string) string {
 			continue
 		}
 
-		if id, ok := o.back[cardinal.Entity(n)]; ok {
+		if id, ok := o.back[world.Entity(n)]; ok {
 			tokens[i] = strconv.FormatUint(uint64(id), 10)
 		}
 	}
@@ -107,7 +107,7 @@ func (o *oracle) readEntities(s string) string {
 	return strings.Join(tokens, "_")
 }
 
-// isList reports whether t is a cardinal.List, which is a struct whose fields say how the items are
+// isList reports whether t is a world.List, which is a struct whose fields say how the items are
 // stored and not what they are.
 func isList(t reflect.Type) bool {
 	return t.Kind() == reflect.Struct && strings.HasPrefix(t.Name(), "Slice[") &&
@@ -129,7 +129,7 @@ func listItems(v reflect.Value) []reflect.Value {
 // rawOf names a port entity by the Rampage ID it stands for. Two port entities that stand for the
 // same Rampage ID compare equal: Rampage reuses an ID as soon as it is free, so a reference Rampage
 // holds to a dead entity and the port's reference to its own dead entity are the same reference.
-func (o *oracle) rawOf(e cardinal.Entity) string {
+func (o *oracle) rawOf(e world.Entity) string {
 	if e.IsZero() {
 		return "#0"
 	}
@@ -148,7 +148,7 @@ const forgottenID = math.MaxUint32
 // forgot reports whether theirs is Rampage's forgotten reference and ours a dead entity of the
 // port. The port's entity values are never handed to another entity, so the port keeps a reference
 // to a dead entity as it is; a lookup through either finds nothing.
-func (o *oracle) forgot(theirs, ours cardinal.Entity) bool {
+func (o *oracle) forgot(theirs, ours world.Entity) bool {
 	return !theirs.IsZero() && theirs == o.forgotten && !ours.IsZero() && !o.alive(ours)
 }
 
@@ -180,7 +180,7 @@ func (o *oracle) diff(key, path string, want, got reflect.Value, out *[]diffLine
 
 	switch {
 	case t == entityType:
-		theirs, ours := cardinal.Entity(want.Uint()), cardinal.Entity(got.Uint())
+		theirs, ours := world.Entity(want.Uint()), world.Entity(got.Uint())
 
 		a, b := o.rawOf(theirs), o.rawOf(ours)
 		if a != b && !o.forgot(theirs, ours) {
@@ -252,7 +252,7 @@ func (o *oracle) render(v reflect.Value) string {
 
 	switch {
 	case t == entityType:
-		return o.rawOf(cardinal.Entity(v.Uint()))
+		return o.rawOf(world.Entity(v.Uint()))
 	case t == kitType:
 		return "<" + v.FieldByName("AbilityID").String() + ">"
 	case isList(t):

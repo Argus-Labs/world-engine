@@ -58,7 +58,7 @@ func TestResolve(t *testing.T) {
 			worldTOML: oneShard,
 			want: shardbin.Target{
 				Package: "./shards/game",
-				Env:     []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=game"},
+				Env:     []string{"WORLD_PROJECT=proj", "WORLD_SHARD_ID=game"},
 			},
 		},
 		{
@@ -67,7 +67,7 @@ func TestResolve(t *testing.T) {
 			shard:     "game",
 			want: shardbin.Target{
 				Package: "./shards/game",
-				Env:     []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=game", "CARDINAL_TICK_RATE=30"},
+				Env:     []string{"WORLD_PROJECT=proj", "WORLD_SHARD_ID=game", "WORLD_TICK_RATE=30"},
 			},
 		},
 		{
@@ -76,7 +76,7 @@ func TestResolve(t *testing.T) {
 			shard:     "lobby",
 			want: shardbin.Target{
 				Package: "./services/lobby",
-				Env:     []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=lobby"},
+				Env:     []string{"WORLD_PROJECT=proj", "WORLD_SHARD_ID=lobby"},
 			},
 		},
 		{
@@ -85,7 +85,7 @@ func TestResolve(t *testing.T) {
 			shard:     "lobby-2",
 			want: shardbin.Target{
 				Package: "./services/lobby",
-				Env:     []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=lobby-2"},
+				Env:     []string{"WORLD_PROJECT=proj", "WORLD_SHARD_ID=lobby-2"},
 			},
 		},
 		{
@@ -118,7 +118,7 @@ func TestResolve(t *testing.T) {
 }
 
 func TestResolveLeavesATickRateOfTheEnvironmentAlone(t *testing.T) {
-	t.Setenv("CARDINAL_TICK_RATE", "60")
+	t.Setenv("WORLD_TICK_RATE", "60")
 
 	dir := project(t, twoShards)
 
@@ -126,19 +126,19 @@ func TestResolveLeavesATickRateOfTheEnvironmentAlone(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, shardbin.Target{
 		Dir: dir, Package: "./shards/game",
-		Env: []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=game"},
+		Env: []string{"WORLD_PROJECT=proj", "WORLD_SHARD_ID=game"},
 	}, got)
 }
 
 func TestResolveLeavesTheNamesOfTheEnvironmentAlone(t *testing.T) {
-	t.Setenv("CARDINAL_PROJECT", "elsewhere")
-	t.Setenv("CARDINAL_SHARD_ID", "game-9")
+	t.Setenv("WORLD_PROJECT", "elsewhere")
+	t.Setenv("WORLD_SHARD_ID", "game-9")
 
 	dir := project(t, twoShards)
 
 	got, err := shardbin.Resolve(dir, "game")
 	require.NoError(t, err)
-	assert.Equal(t, shardbin.Target{Dir: dir, Package: "./shards/game", Env: []string{"CARDINAL_TICK_RATE=30"}}, got)
+	assert.Equal(t, shardbin.Target{Dir: dir, Package: "./shards/game", Env: []string{"WORLD_TICK_RATE=30"}}, got)
 }
 
 func TestResolveDefaultsToTheCurrentDirectory(t *testing.T) {
@@ -153,7 +153,7 @@ func TestResolveDefaultsToTheCurrentDirectory(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, shardbin.Target{
 		Dir: want, Package: "./shards/game",
-		Env: []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=game"},
+		Env: []string{"WORLD_PROJECT=proj", "WORLD_SHARD_ID=game"},
 	}, got)
 }
 

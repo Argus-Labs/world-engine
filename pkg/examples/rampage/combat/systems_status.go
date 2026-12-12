@@ -1,6 +1,6 @@
 package combat
 
-import "github.com/argus-labs/world-engine/pkg/cardinal"
+import "github.com/argus-labs/world-engine/pkg/world"
 
 const (
 	defaultStackDurationSec float32 = 5.0
@@ -9,13 +9,13 @@ const (
 
 // StunExpirySystem clears expired Stunned rows (sparse table!) and shifts deadlines during pauses.
 type StunExpirySystem struct {
-	Phase   cardinal.ReadSingleton[GamePhase]
-	Stunned cardinal.Write[Stunned]
-	Removed cardinal.Emit[StatusEffectRemoved]
+	Phase   world.ReadSingleton[GamePhase]
+	Stunned world.Write[Stunned]
+	Removed world.Emit[StatusEffectRemoved]
 }
 
 // Run advances or expires every currently stunned entity.
-func (s StunExpirySystem) Run(t cardinal.Tick) {
+func (s StunExpirySystem) Run(t world.Tick) {
 	if s.Phase.Get().Paused {
 		for e := range s.Stunned.All() {
 			s.Stunned.Mut(e).UntilTick++
@@ -40,15 +40,15 @@ func (s StunExpirySystem) Run(t cardinal.Tick) {
 
 // ApplyStunHookSystem handles dispatched apply_stun hooks with duration-aware reapply logic.
 type ApplyStunHookSystem struct {
-	Hooks   cardinal.Recv[DispatchedHookSignal]
-	Health  cardinal.Read[Health]
-	Stunned cardinal.Write[Stunned]
-	Applied cardinal.Emit[StatusEffectApplied]
-	Removed cardinal.Emit[StatusEffectRemoved]
+	Hooks   world.Recv[DispatchedHookSignal]
+	Health  world.Read[Health]
+	Stunned world.Write[Stunned]
+	Applied world.Emit[StatusEffectApplied]
+	Removed world.Emit[StatusEffectRemoved]
 }
 
 // Run applies incoming stun hooks to live targets.
-func (s ApplyStunHookSystem) Run(t cardinal.Tick) {
+func (s ApplyStunHookSystem) Run(t world.Tick) {
 	seq := 0
 
 	for evt := range s.Hooks.All() {
@@ -67,7 +67,7 @@ func (s ApplyStunHookSystem) Run(t cardinal.Tick) {
 		}
 
 		// A stun lasts whole ticks, rounded down, and one shorter than a tick does nothing.
-		var durTicks cardinal.TickNum
+		var durTicks world.TickNum
 		if ctx.Spec.DurationSec >= 0 {
 			durTicks = wholeTicks(ctx.Spec.DurationSec)
 		}
@@ -105,7 +105,7 @@ func (s ApplyStunHookSystem) Run(t cardinal.Tick) {
 func decideStunReapply(
 	existing Stunned,
 	hasExisting bool,
-	tick, newUntil cardinal.TickNum,
+	tick, newUntil world.TickNum,
 	newEffectID string,
 ) (bool, bool) {
 	if !hasExisting || existing.UntilTick == 0 || tick >= existing.UntilTick {
@@ -125,13 +125,13 @@ func decideStunReapply(
 
 // StackExpirySystem removes expired stack entries (deleting the row when empty) and delays on pause.
 type StackExpirySystem struct {
-	Phase   cardinal.ReadSingleton[GamePhase]
-	Stacks  cardinal.Write[StackState]
-	Changed cardinal.Emit[StacksChanged]
+	Phase   world.ReadSingleton[GamePhase]
+	Stacks  world.Write[StackState]
+	Changed world.Emit[StacksChanged]
 }
 
 // Run advances or expires stack rows.
-func (s StackExpirySystem) Run(t cardinal.Tick) {
+func (s StackExpirySystem) Run(t world.Tick) {
 	if s.Phase.Get().Paused {
 		for e, cur := range s.Stacks.All() {
 			if cur.Entries.Len() == 0 {
@@ -172,22 +172,22 @@ func (s StackExpirySystem) Run(t cardinal.Tick) {
 	}
 }
 
-func hasExpiredStack(entries cardinal.List[StackEntry], tick cardinal.TickNum) bool {
+func hasExpiredStack(entries world.List[StackEntry], tick world.TickNum) bool {
 	return entries.ContainsFunc(func(e StackEntry) bool { return e.UntilTick <= tick })
 }
 
 // StackHookSystem handles apply_stacks and consume_stacks hooks and schedules threshold payoffs.
 type StackHookSystem struct {
-	Hooks   cardinal.Recv[DispatchedHookSignal]
-	Enemies cardinal.Read[EnemyTag]
-	Bosses  cardinal.Read[BossMetadata]
-	Stacks  cardinal.Write[StackState]
-	Delayed cardinal.WriteSingleton[DelayedQueue]
-	Changed cardinal.Emit[StacksChanged]
+	Hooks   world.Recv[DispatchedHookSignal]
+	Enemies world.Read[EnemyTag]
+	Bosses  world.Read[BossMetadata]
+	Stacks  world.Write[StackState]
+	Delayed world.WriteSingleton[DelayedQueue]
+	Changed world.Emit[StacksChanged]
 }
 
 // Run applies or consumes stacks for dispatched stack hooks.
-func (s StackHookSystem) Run(t cardinal.Tick) {
+func (s StackHookSystem) Run(t world.Tick) {
 	for evt := range s.Hooks.All() {
 		if evt.Kind != HookApplyStacks && evt.Kind != HookConsumeStacks {
 			continue
@@ -207,7 +207,7 @@ func (s StackHookSystem) Run(t cardinal.Tick) {
 	}
 }
 
-func (s StackHookSystem) apply(tick cardinal.TickNum, ctx HookContext) {
+func (s StackHookSystem) apply(tick world.TickNum, ctx HookContext) {
 	app, ok := stackApplicationFromHook(ctx)
 	if !ok {
 		return
@@ -243,7 +243,7 @@ func (s StackHookSystem) apply(tick cardinal.TickNum, ctx HookContext) {
 	}
 }
 
-func (s StackHookSystem) consume(tick cardinal.TickNum, ctx HookContext) {
+func (s StackHookSystem) consume(tick world.TickNum, ctx HookContext) {
 	// A copy of the target's stacks: the row is written only when the hook consumed a stack.
 	stacks, ok := s.Stacks.Get(ctx.Target)
 	if !ok {
@@ -292,7 +292,7 @@ func stackApplicationFromHook(ctx HookContext) (StackApplication, bool) {
 		Key:                key,
 		Count:              count,
 		MaxStacks:          ctx.Spec.MaxStacks,
-		DurationTicks:      cardinal.TickNum(SecondsToTicks(durSec)),
+		DurationTicks:      world.TickNum(SecondsToTicks(durSec)),
 		Threshold:          ctx.Spec.StackThreshold,
 		ConsumeOnThreshold: ctx.Spec.ConsumeOnThreshold,
 		SlowPerStep:        ctx.Spec.SlowPerStep,
@@ -310,13 +310,13 @@ func stackApplicationFromHook(ctx HookContext) (StackApplication, bool) {
 // a count of 0, when the hook names no stack, when the consuming ability has no payoff for that
 // stack (a consumer with no matching payoff cannot erase stacks another ability has built), or when
 // the count is below the hook's threshold.
-func consumeStacksFromHook(stacks *StackState, ctx HookContext, tick cardinal.TickNum) (string, cardinal.Entity, int) {
+func consumeStacksFromHook(stacks *StackState, ctx HookContext, tick world.TickNum) (string, world.Entity, int) {
 	key := ctx.Spec.StackKey
 	if key == "" || !ctx.HasKit || len(stackPayoffHooks(ctx.Kit.OnStackThreshold, key)) == 0 {
 		return key, 0, 0
 	}
 
-	var owner cardinal.Entity
+	var owner world.Entity
 	if ctx.Spec.PrivateStack {
 		owner = ctx.Caster
 	}
@@ -324,7 +324,7 @@ func consumeStacksFromHook(stacks *StackState, ctx HookContext, tick cardinal.Ti
 	return key, owner, stacks.Consume(key, owner, max(ctx.Spec.StackThreshold, 1), tick)
 }
 
-func (s StackHookSystem) schedulePayoff(tick cardinal.TickNum, ctx HookContext, key string, count int) {
+func (s StackHookSystem) schedulePayoff(tick world.TickNum, ctx HookContext, key string, count int) {
 	if !ctx.HasKit {
 		return
 	}
@@ -347,7 +347,7 @@ func (s StackHookSystem) schedulePayoff(tick cardinal.TickNum, ctx HookContext, 
 	}
 }
 
-func stackPayoffHooks(hooks cardinal.List[HookSpec], key string) []HookSpec {
+func stackPayoffHooks(hooks world.List[HookSpec], key string) []HookSpec {
 	var out []HookSpec
 
 	for h := range hooks.Values() {
@@ -362,16 +362,16 @@ func stackPayoffHooks(hooks cardinal.List[HookSpec], key string) []HookSpec {
 // RendHookSystem marks enemies on outbound hits and detonates live marks on returning hits,
 // echoing the ability's on-hit kit at (ReturnMarkAmplifier - 1).
 type RendHookSystem struct {
-	Phase   cardinal.ReadSingleton[GamePhase]
-	Hooks   cardinal.Recv[DispatchedHookSignal]
-	Enemies cardinal.Read[EnemyTag]
-	Bosses  cardinal.Read[BossMetadata]
-	Marks   cardinal.Write[RendMark]
-	Delayed cardinal.WriteSingleton[DelayedQueue]
+	Phase   world.ReadSingleton[GamePhase]
+	Hooks   world.Recv[DispatchedHookSignal]
+	Enemies world.Read[EnemyTag]
+	Bosses  world.Read[BossMetadata]
+	Marks   world.Write[RendMark]
+	Delayed world.WriteSingleton[DelayedQueue]
 }
 
 // Run bumps live marks during pauses and handles outbound mark / return detonation hooks.
-func (s RendHookSystem) Run(t cardinal.Tick) {
+func (s RendHookSystem) Run(t world.Tick) {
 	if s.Phase.Get().Paused {
 		s.delayMarks(t.Number)
 	}
@@ -385,7 +385,7 @@ func (s RendHookSystem) Run(t cardinal.Tick) {
 	}
 }
 
-func (s RendHookSystem) delayMarks(tick cardinal.TickNum) {
+func (s RendHookSystem) delayMarks(tick world.TickNum) {
 	for e, mark := range s.Marks.All() {
 		if mark.UntilTick > tick {
 			s.Marks.Mut(e).UntilTick++
@@ -393,7 +393,7 @@ func (s RendHookSystem) delayMarks(tick cardinal.TickNum) {
 	}
 }
 
-func (s RendHookSystem) handleHook(tick cardinal.TickNum, ctx HookContext) {
+func (s RendHookSystem) handleHook(tick world.TickNum, ctx HookContext) {
 	if ctx.Target.IsZero() || (!s.Enemies.Has(ctx.Target) && !s.Bosses.Has(ctx.Target)) {
 		return
 	}
@@ -419,7 +419,7 @@ func (s RendHookSystem) handleHook(tick cardinal.TickNum, ctx HookContext) {
 	s.detonate(tick, ctx)
 }
 
-func (s RendHookSystem) detonate(tick cardinal.TickNum, ctx HookContext) {
+func (s RendHookSystem) detonate(tick world.TickNum, ctx HookContext) {
 	if !ctx.HasKit {
 		return
 	}
@@ -453,15 +453,15 @@ func (s RendHookSystem) detonate(tick cardinal.TickNum, ctx HookContext) {
 // InvulnerabilityExpirySystem expires timed i-frames (e.g. post-revive), hands off to dash if
 // dashing, restores base debug/env source, and preserves remaining ticks during gameplay pauses.
 type InvulnerabilityExpirySystem struct {
-	Phase        cardinal.ReadSingleton[GamePhase]
-	Debug        cardinal.ReadSingleton[DebugFlags]
-	Players      cardinal.Read[PlayerTag]
-	Dashes       cardinal.Read[DashState]
-	Invulnerable cardinal.Write[Invulnerable]
+	Phase        world.ReadSingleton[GamePhase]
+	Debug        world.ReadSingleton[DebugFlags]
+	Players      world.Read[PlayerTag]
+	Dashes       world.Read[DashState]
+	Invulnerable world.Write[Invulnerable]
 }
 
 // Run advances or expires timed invulnerability rows.
-func (s InvulnerabilityExpirySystem) Run(t cardinal.Tick) {
+func (s InvulnerabilityExpirySystem) Run(t world.Tick) {
 	if s.Phase.Get().Paused {
 		for e, iv := range s.Invulnerable.All() {
 			if iv.ExpiresAtTick != 0 {

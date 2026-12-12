@@ -4,7 +4,7 @@ import (
 	"math"
 	"strings"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // Operations and stats of a ScalingRule, as Rampage's ability data writes them.
@@ -181,7 +181,7 @@ func authorsScalingTarget(authored *HookSpec, target string) bool {
 
 // hasTagFold reports whether tags holds target, comparing as Rampage does: exactly, or else
 // without regard to case and surrounding spaces.
-func hasTagFold(tags cardinal.List[string], target string) bool {
+func hasTagFold(tags world.List[string], target string) bool {
 	for tag := range tags.Values() {
 		if tag == target || strings.EqualFold(strings.TrimSpace(tag), strings.TrimSpace(target)) {
 			return true

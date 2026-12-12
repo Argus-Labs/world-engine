@@ -14,8 +14,8 @@ package combat_test
 import (
 	"testing"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // An on_stack_threshold applyDamage payoff that scales with the stack count must scale on the
@@ -23,7 +23,7 @@ import (
 // This drives the real production pipeline: StackState.Apply -> the queued payoff ->
 // HookContext.StackCount.
 func TestCountAtThresholdE2E(t *testing.T) {
-	kit := combat.AbilityKit{OnStackThreshold: cardinal.ListOf(
+	kit := combat.AbilityKit{OnStackThreshold: world.ListOf(
 		combat.HookSpec{Kind: combat.HookApplyDamage, StackKey: "test_stack"},
 	)}
 

@@ -314,16 +314,16 @@ func (c *Client) RemoveContainers(
 
 // ContainerState is the subset of docker inspect that status and readiness read.
 type ContainerState struct {
-	Name             string
-	Image            string
-	Running          bool
-	Status           string // created, running, exited, ...
-	Health           string // "" when the image has no healthcheck
-	ExitCode         int
-	StartedAt        time.Time
-	RestartCount     int
-	Labels           map[string]string
-	CardinalHostPort int // host port bound to :8080/tcp, or 0 when absent
+	Name          string
+	Image         string
+	Running       bool
+	Status        string // created, running, exited, ...
+	Health        string // "" when the image has no healthcheck
+	ExitCode      int
+	StartedAt     time.Time
+	RestartCount  int
+	Labels        map[string]string
+	WorldHostPort int // host port bound to :8080/tcp, or 0 when absent
 }
 
 // ContainerState inspects one container by name.
@@ -355,8 +355,8 @@ func (c *Client) ContainerState(ctx context.Context, name string) (ContainerStat
 		}
 	}
 
-	if port, err := cardinalHostPortFromInspect(name, cont); err == nil {
-		out.CardinalHostPort = port
+	if port, err := worldHostPortFromInspect(name, cont); err == nil {
+		out.WorldHostPort = port
 	}
 
 	return out, nil

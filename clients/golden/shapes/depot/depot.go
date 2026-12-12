@@ -3,13 +3,13 @@
 // its types has the name of a type of package shapes.
 package depot
 
-import "github.com/argus-labs/world-engine/pkg/cardinal"
+import "github.com/argus-labs/world-engine/pkg/world"
 
 // Jar is a component, and a struct that types of package shapes hold.
 type Jar struct {
 	Label string
 	Grams float64
-	Tags  cardinal.List[string]
+	Tags  world.List[string]
 }
 
 // Shelf is a struct that only other types hold.
@@ -44,20 +44,20 @@ type Restocked struct {
 
 // Clerk takes the module's command and sends its event, so that a shard with this module starts.
 type Clerk struct {
-	Restocks cardinal.Cmds[Restock]
-	Done     cardinal.Emit[Restocked]
+	Restocks world.Cmds[Restock]
+	Done     world.Emit[Restocked]
 }
 
 // Run implements the system.
-func (Clerk) Run(cardinal.Tick) {}
+func (Clerk) Run(world.Tick) {}
 
 // Module declares the depot's types.
-func Module() cardinal.ModuleDef {
-	return cardinal.Module("depot",
-		cardinal.Component[Jar](cardinal.Public),
-		cardinal.Singleton[Stock](cardinal.Public),
-		cardinal.Command[Restock](),
-		cardinal.Event[Restocked](),
-		cardinal.System[Clerk](),
+func Module() world.ModuleDef {
+	return world.Module("depot",
+		world.Component[Jar](world.Public),
+		world.Singleton[Stock](world.Public),
+		world.Command[Restock](),
+		world.Event[Restocked](),
+		world.System[Clerk](),
 	)
 }

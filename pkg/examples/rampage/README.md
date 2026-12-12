@@ -1,11 +1,11 @@
-# Rampage on the new Cardinal
+# Rampage on World
 
-Rampage's combat, ported to `pkg/cardinal`, and run the way a game ships: one process that
+Rampage's combat, ported to `pkg/world`, and run the way a game ships: one process that
 serves a shard to its players and keeps a journal on disk.
 
 | Directory | What it is |
 |---|---|
-| `combat/` | The port of Rampage's combat systems (28 systems, 56 registered types), with its own `cardinal.lock` and generated codecs. |
+| `combat/` | The port of Rampage's combat systems (28 systems, 56 registered types), with its own `world.lock` and generated codecs. |
 | `combat/parity/` | The oracle: the port replayed against traces recorded from Rampage's own combat, tick by tick. |
 | `arena/` | A small game around combat: heroes that the players steer, mobs that spawn at the rim and walk at them, a grid that answers combat's physics queries from the positions in the tables, runs that end and start again. Everything in it comes from player commands and from state, so a replay of the journal reproduces every digest. |
 | `shard/` | The binary: `host.Wire`, `host.Configure`, `host.Main` over `transport.Module()`, the arena, combat. `shard/game` holds its modules, its configuration and the lock of the whole shard. |
@@ -13,27 +13,27 @@ serves a shard to its players and keeps a journal on disk.
 
 ## Run the shard
 
-A shard listens on port 5000 of every interface unless `CARDINAL_LISTEN` says otherwise. On a
+A shard listens on port 5000 of every interface unless `WORLD_LISTEN` says otherwise. On a
 machine you share, always give it an address; `127.0.0.1:0` lets the system pick a port, and the
 line `the shard is serving` in the log names it.
 
 ```sh
 go build -o /var/tmp/rampage-shard ./pkg/examples/rampage/shard
 
-CARDINAL_LISTEN=127.0.0.1:0 CARDINAL_JOURNAL_DIR=/var/tmp/rampage-journal \
-CARDINAL_SNAPSHOT_KEEP=-1 LOG_FORMAT=json /var/tmp/rampage-shard
+WORLD_LISTEN=127.0.0.1:0 WORLD_JOURNAL_DIR=/var/tmp/rampage-journal \
+WORLD_SNAPSHOT_KEEP=-1 LOG_FORMAT=json /var/tmp/rampage-shard
 
 # The other modes read the same environment and serve nothing.
-CARDINAL_JOURNAL_DIR=/var/tmp/rampage-journal /var/tmp/rampage-shard replay --journal /var/tmp/rampage-journal --digests
+WORLD_JOURNAL_DIR=/var/tmp/rampage-journal /var/tmp/rampage-shard replay --journal /var/tmp/rampage-journal --digests
 /var/tmp/rampage-shard schedule
 /var/tmp/rampage-shard version
 ```
 
 `RAMPAGE_TIER` picks the arena: `S` is 4 heroes and 200 mobs (the default), `R` is 16 and 1,984.
 `RAMPAGE_SEATS`, `RAMPAGE_MOBS`, `RAMPAGE_RUN_TICKS`, `RAMPAGE_SEED` and `RAMPAGE_CHAOS` change one
-thing each (`shard/game` documents them); the `CARDINAL_` variables are the host's. A journal
+thing each (`shard/game` documents them); the `WORLD_` variables are the host's. A journal
 belongs to the configuration it was recorded under: replay it with the same variables.
-`CARDINAL_SNAPSHOT_KEEP=-1` keeps every snapshot, which a replay from tick 1 needs.
+`WORLD_SNAPSHOT_KEEP=-1` keeps every snapshot, which a replay from tick 1 needs.
 
 Players authenticate with the `X-Player-Id` header in the default `DEV` mode. A player that
 connects gets a hero and is told which in an `arena.Welcome` event. It sends `arena.Move`,
@@ -70,7 +70,7 @@ go test ./pkg/examples/rampage/fullstack/ -run TestFullStack -v
   an arm64 build under qemu. `TestRecordedSession`: the corpus file of one real session, which
   the C# client's `FullStackCorpusTests` decodes with the generated Rampage code (`-update`
   records it again).
-- **Determinism vet**: `go run ./pkg/cardinal/vet/cmd/cardinal-vet ./pkg/examples/rampage/arena ./pkg/examples/rampage/combat`
+- **Determinism vet**: `go run ./pkg/world/vet/cmd/world-vet ./pkg/examples/rampage/arena ./pkg/examples/rampage/combat`
   lists the places where a build for another architecture could compute another bit.
 - **Tier S budget**: `pkg/examples/rampage/fullstack/tier_s.sh` measures the tick boundary
   at 20 Hz, per phase, and prints the load average beside every number.

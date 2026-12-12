@@ -1,24 +1,24 @@
 package combat
 
-import "github.com/argus-labs/world-engine/pkg/cardinal"
+import "github.com/argus-labs/world-engine/pkg/world"
 
 // DoTTickSystem ticks all active DoT entities, emitting ApplyDamageSignal on cadence and
 // RemoveDoTSignal on expiry or dead target (generational Entity IDs prevent stale aliasing).
 type DoTTickSystem struct {
-	Phase     cardinal.ReadSingleton[GamePhase]
-	Dots      cardinal.Write[DoT]
-	Health    cardinal.Read[Health]
-	LevelUps  cardinal.Read[LevelUpMode]
-	Enemies   cardinal.Read[EnemyTag]
-	Positions cardinal.Read[Position]
+	Phase     world.ReadSingleton[GamePhase]
+	Dots      world.Write[DoT]
+	Health    world.Read[Health]
+	LevelUps  world.Read[LevelUpMode]
+	Enemies   world.Read[EnemyTag]
+	Positions world.Read[Position]
 
-	DamageOut cardinal.Send[ApplyDamageSignal]
-	RemoveOut cardinal.Send[RemoveDoTSignal]
-	VFXEvents cardinal.Emit[VFXSpawned]
+	DamageOut world.Send[ApplyDamageSignal]
+	RemoveOut world.Send[RemoveDoTSignal]
+	VFXEvents world.Emit[VFXSpawned]
 }
 
 // Run ticks DoT durations and emits periodic damage signals.
-func (s DoTTickSystem) Run(cardinal.Tick) {
+func (s DoTTickSystem) Run(world.Tick) {
 	if s.Phase.Get().Paused {
 		return
 	}
@@ -28,7 +28,7 @@ func (s DoTTickSystem) Run(cardinal.Tick) {
 	}
 }
 
-func (s DoTTickSystem) tickOne(e cardinal.Entity, cur DoT) {
+func (s DoTTickSystem) tickOne(e world.Entity, cur DoT) {
 	if !s.Health.Has(cur.Target) {
 		s.RemoveOut.Send(RemoveDoTSignal{DoT: e, Target: cur.Target})
 		return
@@ -60,7 +60,7 @@ func (s DoTTickSystem) tickOne(e cardinal.Entity, cur DoT) {
 	s.emitDoTTick(e, *dot)
 }
 
-func (s DoTTickSystem) emitDoTTick(e cardinal.Entity, dot DoT) {
+func (s DoTTickSystem) emitDoTTick(e world.Entity, dot DoT) {
 	sourceAbility := dot.SourceAbilityID
 	if sourceAbility == "" {
 		sourceAbility = dot.Kit.AbilityID
@@ -104,16 +104,16 @@ func (s DoTTickSystem) emitDoTTick(e cardinal.Entity, dot DoT) {
 // it waited. Rampage creates that DoT anyway and DoTTickSystem removes it on its next pass. Such a
 // DoT has no parent to be a child of, so it is a root, and it is looked for the slow way.
 type ApplyDotHookSystem struct {
-	Hooks     cardinal.Recv[DispatchedHookSignal]
-	Stats     cardinal.Read[Stats]
-	Wildcards cardinal.Read[PlayerWildcards]
-	Dots      cardinal.Write[DoT]
-	World     cardinal.Entities
-	Applied   cardinal.Emit[StatusEffectApplied]
+	Hooks     world.Recv[DispatchedHookSignal]
+	Stats     world.Read[Stats]
+	Wildcards world.Read[PlayerWildcards]
+	Dots      world.Write[DoT]
+	World     world.Entities
+	Applied   world.Emit[StatusEffectApplied]
 }
 
 // Run processes every dispatched apply_dot hook.
-func (s ApplyDotHookSystem) Run(cardinal.Tick) {
+func (s ApplyDotHookSystem) Run(world.Tick) {
 	for evt := range s.Hooks.All() {
 		if evt.Kind != HookApplyDot {
 			continue
@@ -125,7 +125,7 @@ func (s ApplyDotHookSystem) Run(cardinal.Tick) {
 
 // spawnDoT spawns the entity of a DoT on target: a child of the target, or a root when the target
 // is no longer alive.
-func (s ApplyDotHookSystem) spawnDoT(target cardinal.Entity) cardinal.Entity {
+func (s ApplyDotHookSystem) spawnDoT(target world.Entity) world.Entity {
 	if s.World.Alive(target) {
 		return s.World.SpawnChild(target)
 	}
@@ -232,9 +232,9 @@ type dotParams struct {
 
 func (s ApplyDotHookSystem) tryRefresh(
 	ctx HookContext,
-	target cardinal.Entity,
+	target world.Entity,
 	params dotParams,
-) (cardinal.Entity, bool) {
+) (world.Entity, bool) {
 	// The DoTs on a live target are its children. Only one aimed at an entity that was already
 	// gone is anywhere else, and only a hook aimed at that same entity can match it.
 	dots := s.Dots.Of(target)
@@ -272,7 +272,7 @@ func refreshDoTFields(existing *DoT, params dotParams) {
 	existing.Crit = params.crit
 }
 
-func (s ApplyDotHookSystem) applyPotency(caster cardinal.Entity, raw, potency float32) float32 {
+func (s ApplyDotHookSystem) applyPotency(caster world.Entity, raw, potency float32) float32 {
 	if potency == 0 {
 		return raw
 	}
@@ -301,10 +301,10 @@ func (s ApplyDotHookSystem) applyPotency(caster cardinal.Entity, raw, potency fl
 }
 
 func (s ApplyDotHookSystem) emitBurnApplied(
-	target cardinal.Entity,
+	target world.Entity,
 	tag, statusKind string,
 	duration float32,
-	dotEntity cardinal.Entity,
+	dotEntity world.Entity,
 ) {
 	if statusKind != StatusKindBurning {
 		return
@@ -320,14 +320,14 @@ func (s ApplyDotHookSystem) emitBurnApplied(
 
 // RemoveDotHookSystem handles remove_dot hooks (all DoTs or one matching tag+caster).
 type RemoveDotHookSystem struct {
-	Hooks     cardinal.Recv[DispatchedHookSignal]
-	Health    cardinal.Read[Health]
-	Dots      cardinal.Read[DoT]
-	RemoveOut cardinal.Send[RemoveDoTSignal]
+	Hooks     world.Recv[DispatchedHookSignal]
+	Health    world.Read[Health]
+	Dots      world.Read[DoT]
+	RemoveOut world.Send[RemoveDoTSignal]
 }
 
 // Run queues RemoveDoTSignal for matching DoT entities.
-func (s RemoveDotHookSystem) Run(cardinal.Tick) {
+func (s RemoveDotHookSystem) Run(world.Tick) {
 	for evt := range s.Hooks.All() {
 		if evt.Kind != HookRemoveDot {
 			continue
@@ -366,14 +366,14 @@ func (s RemoveDotHookSystem) Run(cardinal.Tick) {
 // DotRemovalSystem tears down DoT entities requested by DoTTickSystem, RemoveDotHookSystem, or
 // RemoveStatusEffectHookSystem, emitting StatusEffectRemoved before destroying the entity.
 type DotRemovalSystem struct {
-	Requests cardinal.Recv[RemoveDoTSignal]
-	Dots     cardinal.Read[DoT]
-	World    cardinal.Entities
-	Removed  cardinal.Emit[StatusEffectRemoved]
+	Requests world.Recv[RemoveDoTSignal]
+	Dots     world.Read[DoT]
+	World    world.Entities
+	Removed  world.Emit[StatusEffectRemoved]
 }
 
 // Run destroys every queued DoT entity and broadcasts its status removal event.
-func (s DotRemovalSystem) Run(cardinal.Tick) {
+func (s DotRemovalSystem) Run(world.Tick) {
 	for req := range s.Requests.All() {
 		dot, ok := s.Dots.Get(req.DoT)
 		if !ok {

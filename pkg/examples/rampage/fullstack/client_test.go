@@ -19,19 +19,19 @@ import (
 	"connectrpc.com/connect"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/replica"
-	"github.com/argus-labs/world-engine/pkg/cardinal/replica/replicatest"
-	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/arena"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/replica"
+	"github.com/argus-labs/world-engine/pkg/world/replica/replicatest"
+	"github.com/argus-labs/world-engine/pkg/world/transport"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 func playerName(i int) string { return fmt.Sprintf("player-%d", i) }
 
-func playerIdentity(i int) cardinal.Identity { return cardinal.PlayerIdentity(playerName(i)) }
+func playerIdentity(i int) world.Identity { return world.PlayerIdentity(playerName(i)) }
 
 // inFlight is how far a player lets its sequence numbers run ahead of its oldest unanswered
 // command: half of what the shard remembers (transport.DefaultDedupeWindow).
@@ -83,7 +83,7 @@ func durableCommands(tb testing.TB) map[reflect.Type]bool {
 	out := map[reflect.Type]bool{}
 
 	for _, entry := range shard.Schema() {
-		if entry.Kind == cardinal.KindCommand && entry.Durable {
+		if entry.Kind == world.KindCommand && entry.Durable {
 			out[entry.Type] = true
 		}
 	}
@@ -116,13 +116,13 @@ func newOrders(tb testing.TB, catalog *wire.Catalog) *orders {
 // number twice, with different outcomes: the ticks its journal did not have are run anew.
 type at struct {
 	epoch uint64
-	tick  cardinal.TickNum
+	tick  world.TickNum
 }
 
 // answer is one reply a player was sent. batched is set for a reply that came in a reply batch.
 type answer struct {
 	at      at
-	code    cardinalv2.ReplyCode
+	code    worldv2.ReplyCode
 	batched bool
 }
 
@@ -148,23 +148,23 @@ type field struct {
 
 	mu sync.Mutex
 	// seen is the highest tick a session has applied under each stream epoch.
-	seen map[uint64]cardinal.TickNum
+	seen map[uint64]world.TickNum
 }
 
 // saw records that a session applied a tick under a stream epoch.
-func (f *field) saw(epoch uint64, tick cardinal.TickNum) {
+func (f *field) saw(epoch uint64, tick world.TickNum) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	if f.seen == nil {
-		f.seen = map[uint64]cardinal.TickNum{}
+		f.seen = map[uint64]world.TickNum{}
 	}
 
 	f.seen[epoch] = max(f.seen[epoch], tick)
 }
 
 // highest returns the highest tick any session has applied under a stream epoch.
-func (f *field) highest(epoch uint64) cardinal.TickNum {
+func (f *field) highest(epoch uint64) world.TickNum {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -179,7 +179,7 @@ type player struct {
 	index int
 	// sampleEvery, when above zero, makes every session keep what its mirror holds at the ticks
 	// it divides.
-	sampleEvery cardinal.TickNum
+	sampleEvery world.TickNum
 	// tape, when set, is given everything the player's sessions do and receive, in order.
 	tape func(step string, message []byte)
 	// r decides what the player does. Only the goroutine that plays it uses it.
@@ -205,7 +205,7 @@ type player struct {
 	// before sent, after the current one's hello from the next. backwards counts the times a
 	// mirror was told an older stream epoch than the one it held, which no session may do.
 	epochs    []uint64
-	last      map[uint64]cardinal.TickNum
+	last      map[uint64]world.TickNum
 	current   *stream
 	backwards int
 	// token is the reconnect token the player's sessions were last told, and tokenEpoch the stream
@@ -239,7 +239,7 @@ func newPlayer(tb testing.TB, f *field, index int) *player {
 		r:       rand.New(rand.NewPCG(uint64(index), 0xf00d)),
 		pending: map[uint64]order{}, replies: map[uint64]int{}, answers: map[uint64]answer{},
 		sent: map[string]int{}, durable: map[uint64]bool{}, samples: map[at][]replicatest.State{},
-		last: map[uint64]cardinal.TickNum{},
+		last: map[uint64]world.TickNum{},
 	}
 }
 
@@ -263,7 +263,7 @@ type spaces struct {
 // nothing about the journal until the test knows which ticks were kept.
 type evidence struct {
 	durable bool
-	lowest  map[uint64]cardinal.TickNum
+	lowest  map[uint64]world.TickNum
 }
 
 // add records a reply from a tick.
@@ -271,7 +271,7 @@ func (e *evidence) add(here at, durable bool) {
 	e.durable = e.durable || durable
 
 	if e.lowest == nil {
-		e.lowest = map[uint64]cardinal.TickNum{}
+		e.lowest = map[uint64]world.TickNum{}
 	}
 
 	if low, ok := e.lowest[here.epoch]; !ok || here.tick < low {
@@ -281,7 +281,7 @@ func (e *evidence) add(here at, durable bool) {
 
 // kept reports whether a reply it records is of a tick the journal kept. limits says, for every
 // stream epoch but the last, the last tick of it that the journal has.
-func (e *evidence) kept(limits map[uint64]cardinal.TickNum) bool {
+func (e *evidence) kept(limits map[uint64]world.TickNum) bool {
 	if e.durable {
 		return true
 	}
@@ -317,15 +317,15 @@ func (p *player) told(epoch uint64, token []byte) {
 
 // ranInATick reports whether a reply code is one a tick gives: the command ran, or was in a tick
 // that failed. The others are the transport's own, for a command it did not let through.
-func ranInATick(code cardinalv2.ReplyCode) bool {
+func ranInATick(code worldv2.ReplyCode) bool {
 	switch code {
-	case cardinalv2.ReplyCode_REPLY_CODE_OK, cardinalv2.ReplyCode_REPLY_CODE_REJECTED,
-		cardinalv2.ReplyCode_REPLY_CODE_INTERNAL, cardinalv2.ReplyCode_REPLY_CODE_UNHANDLED,
-		cardinalv2.ReplyCode_REPLY_CODE_FORBIDDEN:
+	case worldv2.ReplyCode_REPLY_CODE_OK, worldv2.ReplyCode_REPLY_CODE_REJECTED,
+		worldv2.ReplyCode_REPLY_CODE_INTERNAL, worldv2.ReplyCode_REPLY_CODE_UNHANDLED,
+		worldv2.ReplyCode_REPLY_CODE_FORBIDDEN:
 		return true
-	case cardinalv2.ReplyCode_REPLY_CODE_UNSPECIFIED, cardinalv2.ReplyCode_REPLY_CODE_UNKNOWN,
-		cardinalv2.ReplyCode_REPLY_CODE_MALFORMED, cardinalv2.ReplyCode_REPLY_CODE_THROTTLED,
-		cardinalv2.ReplyCode_REPLY_CODE_EXPIRED:
+	case worldv2.ReplyCode_REPLY_CODE_UNSPECIFIED, worldv2.ReplyCode_REPLY_CODE_UNKNOWN,
+		worldv2.ReplyCode_REPLY_CODE_MALFORMED, worldv2.ReplyCode_REPLY_CODE_THROTTLED,
+		worldv2.ReplyCode_REPLY_CODE_EXPIRED:
 		return false
 	}
 
@@ -540,7 +540,7 @@ func (p *player) reply(reply replica.Reply, here at) {
 }
 
 // tick returns the tick the session's mirror is at, or zero before its baseline.
-func (l *stream) tick() cardinal.TickNum {
+func (l *stream) tick() world.TickNum {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -698,7 +698,7 @@ func (p *player) act(l *stream) (order, bool) {
 	}
 
 	// The player's own hero is the one row of the Owner table it is sent.
-	var hero cardinal.Entity
+	var hero world.Entity
 
 	for e := range replica.All[arena.Hero](m) {
 		hero = e
@@ -709,11 +709,11 @@ func (p *player) act(l *stream) (order, bool) {
 	here, _ := replica.Get[combat.Position](m, hero)
 
 	var (
-		target cardinal.Entity
+		target world.Entity
 		aim    combat.Position
 		near   = math.Inf(1)
 		count  int
-		random cardinal.Entity
+		random world.Entity
 	)
 
 	for mob := range replica.All[combat.EnemyTag](m) {

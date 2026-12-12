@@ -8,8 +8,8 @@ package combat_test
 import (
 	"testing"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // Mobs/bosses are always valid status-effect targets (that is the command's gameplay purpose),
@@ -21,15 +21,15 @@ func TestInflictTargetAllowed(t *testing.T) {
 	t.Parallel()
 
 	const (
-		sender cardinal.Entity = 7
-		victim cardinal.Entity = 9
-		mob    cardinal.Entity = 42
+		sender world.Entity = 7
+		victim world.Entity = 9
+		mob    world.Entity = 42
 	)
 
 	for name, tc := range map[string]struct {
 		isPlayer bool
-		target   cardinal.Entity
-		sender   cardinal.Entity
+		target   world.Entity
+		sender   world.Entity
 		want     bool
 	}{
 		"mob target is always allowed": {

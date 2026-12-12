@@ -8,12 +8,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/host"
-	"github.com/argus-labs/world-engine/pkg/cardinal/journal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/arena"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/shard/game"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/host"
+	"github.com/argus-labs/world-engine/pkg/world/journal"
+	"github.com/argus-labs/world-engine/pkg/world/transport"
 )
 
 // TestAnAbortTheKillCutOff makes, in this process, the one state of a killed shard's journal whose
@@ -40,7 +40,7 @@ func TestAnAbortTheKillCutOff(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	options := func(onAbort func(cardinal.TickNum, error)) journal.Options {
+	options := func(onAbort func(world.TickNum, error)) journal.Options {
 		return journal.Options{
 			Catalog: catalog, Lock: game.WireLock(), Shard: s.shardOptions(t), ModuleConfig: s.config().Encode(),
 			SnapshotEvery: uint64(s.snapshotRate), KeepSnapshots: -1, Strict: true, OnAbort: onAbort,
@@ -57,8 +57,8 @@ func TestAnAbortTheKillCutOff(t *testing.T) {
 
 	// The journal calls OnAbort when a tick has aborted and before it logs that it did. Once the
 	// tick's record is stored, the directory is what a kill at that moment leaves behind.
-	log, err = journal.Open(storage, options(func(tick cardinal.TickNum, _ error) {
-		require.Equal(t, cardinal.TickNum(trippedAt), tick)
+	log, err = journal.Open(storage, options(func(tick world.TickNum, _ error) {
+		require.Equal(t, world.TickNum(trippedAt), tick)
 		require.NoError(t, log.Sync(ctx))
 
 		left = copyJournal(t, dir)
@@ -72,28 +72,28 @@ func TestAnAbortTheKillCutOff(t *testing.T) {
 	require.NoError(t, err)
 
 	player := playerIdentity(0)
-	digests := map[cardinal.TickNum]uint64{}
+	digests := map[world.TickNum]uint64{}
 
-	for tick := cardinal.TickNum(1); tick <= ticks; tick++ {
-		var inputs []cardinal.Input
+	for tick := world.TickNum(1); tick <= ticks; tick++ {
+		var inputs []world.Input
 
 		switch tick {
 		case 1:
-			inputs = append(inputs, cardinal.Input{
-				Sender: cardinal.HostIdentity, Body: transport.Connected{Identity: player},
+			inputs = append(inputs, world.Input{
+				Sender: world.HostIdentity, Body: transport.Connected{Identity: player},
 			})
 		case trippedAt:
-			inputs = append(inputs, cardinal.Input{Sender: player, Seq: 1, Body: arena.Trip{}})
+			inputs = append(inputs, world.Input{Sender: player, Seq: 1, Body: arena.Trip{}})
 		}
 
-		res, err := driver.Tick(cardinal.TickInput{Inputs: inputs})
+		res, err := driver.Tick(world.TickInput{Inputs: inputs})
 		require.NoError(t, err)
 		require.Equal(t, tick, res.Tick)
 
 		digests[res.Tick] = res.Digest
 
 		if tick == trippedAt {
-			require.Equal(t, cardinal.CodeInternal, res.Replies[0].Code, "the tick did not abort")
+			require.Equal(t, world.CodeInternal, res.Replies[0].Code, "the tick did not abort")
 		}
 	}
 
@@ -103,7 +103,7 @@ func TestAnAbortTheKillCutOff(t *testing.T) {
 	// A replay of what the kill left: every tick before the last, and the last one set aside.
 	got, open := replayLeft(t, s, left)
 	require.True(t, open, "the replay took a tick whose abort the log does not have")
-	require.Equal(t, cardinal.TickNum(trippedAt), got.last)
+	require.Equal(t, world.TickNum(trippedAt), got.last)
 	require.Len(t, got.digests, trippedAt-1)
 
 	for tick, digest := range got.digests {
@@ -137,14 +137,14 @@ func TestAnAbortTheKillCutOff(t *testing.T) {
 	recovery, err := second.Recover(again)
 	require.NoError(t, err)
 	require.True(t, recovery.Rerun, "the recovery did not run the last record again")
-	require.Equal(t, cardinal.TickNum(trippedAt), again.TickNum())
+	require.Equal(t, world.TickNum(trippedAt), again.TickNum())
 	require.Equal(t, digests[trippedAt], again.Digest())
 	require.NoError(t, second.Close(ctx))
 
 	// What the recovery left says that the tick aborted, and so it replays to its last tick.
 	whole, open := replayLeft(t, s, recovered)
 	require.False(t, open)
-	require.Equal(t, cardinal.TickNum(trippedAt), whole.last)
+	require.Equal(t, world.TickNum(trippedAt), whole.last)
 	require.Equal(t, digests[trippedAt], whole.digests[trippedAt])
 	requireAborted(t, whole, trippedAt)
 }

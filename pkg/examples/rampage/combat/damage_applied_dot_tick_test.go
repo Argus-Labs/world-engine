@@ -11,8 +11,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // A DoT tick's DamageApplied says so, and a hit's does not: clients keep their hit feedback (camera
@@ -25,7 +25,7 @@ func TestDamageAppliedMarksDoTTicks(t *testing.T) {
 		caster := w.Spawn("world", combat.Position{})
 		target := spawnEnemy(w, "test_mob", 100, combat.Position{})
 
-		cardinaltest.SendSignal(w, combat.ApplyDamageSignal{
+		worldtest.SendSignal(w, combat.ApplyDamageSignal{
 			Target:          target,
 			Caster:          caster,
 			Damage:          -5,
@@ -36,7 +36,7 @@ func TestDamageAppliedMarksDoTTicks(t *testing.T) {
 		})
 		w.Tick()
 
-		applied := cardinaltest.Events[combat.DamageApplied](w)
+		applied := worldtest.Events[combat.DamageApplied](w)
 		require.Len(t, applied, 1)
 		require.Equal(t, dot, applied[0].IsStatusEffectTick, "IsDoT %v", dot)
 

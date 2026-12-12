@@ -5,43 +5,43 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 const (
-	contactDamageIntervalTicks       cardinal.TickNum = 10 // 0.5s at 20 Hz
-	maxContactDamageSourcesPerPlayer                  = 10
-	maxDelayedEventTTLTicks          cardinal.TickNum = 30 * ServerTickRateHz // 30s
-	targetSelectorAllMobs                             = "all_mobs"
-	targetSelectorAllPlayers                          = "all_players"
-	aoeZoneCore                                       = "core"
-	explodingMobFuseAbilityID                         = "exploding_mob_fuse"
+	contactDamageIntervalTicks       world.TickNum = 10 // 0.5s at 20 Hz
+	maxContactDamageSourcesPerPlayer               = 10
+	maxDelayedEventTTLTicks          world.TickNum = 30 * ServerTickRateHz // 30s
+	targetSelectorAllMobs                          = "all_mobs"
+	targetSelectorAllPlayers                       = "all_players"
+	aoeZoneCore                                    = "core"
+	explodingMobFuseAbilityID                      = "exploding_mob_fuse"
 )
 
 // AttackPlayerSystem handles the debug AttackPlayerCommand with verified sender ownership,
-// nickname disambiguation, and proper cardinal.Reject replies instead of silent log drops.
+// nickname disambiguation, and proper world.Reject replies instead of silent log drops.
 type AttackPlayerSystem struct {
-	Cmds         cardinal.Cmds[AttackPlayerCommand]
-	Phase        cardinal.ReadSingleton[GamePhase]
-	Debug        cardinal.ReadSingleton[DebugFlags]
-	Players      cardinal.Read[PlayerTag]
-	LevelUps     cardinal.Read[LevelUpMode]
-	Invulnerable cardinal.Read[Invulnerable]
-	DamageOut    cardinal.Send[ApplyDamageSignal]
+	Cmds         world.Cmds[AttackPlayerCommand]
+	Phase        world.ReadSingleton[GamePhase]
+	Debug        world.ReadSingleton[DebugFlags]
+	Players      world.Read[PlayerTag]
+	LevelUps     world.Read[LevelUpMode]
+	Invulnerable world.Read[Invulnerable]
+	DamageOut    world.Send[ApplyDamageSignal]
 }
 
 // Run validates and routes AttackPlayerCommands into ApplyDamageSignal.
-func (s AttackPlayerSystem) Run(cardinal.Tick) {
+func (s AttackPlayerSystem) Run(world.Tick) {
 	debug := s.Debug.Get()
 	paused := s.Phase.Get().Paused
 
-	s.Cmds.Each(func(c cardinal.Cmd[AttackPlayerCommand]) error {
+	s.Cmds.Each(func(c world.Cmd[AttackPlayerCommand]) error {
 		if !debug.EnableDebugCommands {
-			return cardinal.Reject("debug commands disabled")
+			return world.Reject("debug commands disabled")
 		}
 
 		if paused {
-			return cardinal.Reject("gameplay paused")
+			return world.Reject("gameplay paused")
 		}
 
 		target, err := s.resolveOwnedTarget(c.Sender, c.Body.TargetNickname)
@@ -60,8 +60,8 @@ func (s AttackPlayerSystem) Run(cardinal.Tick) {
 	})
 }
 
-func (s AttackPlayerSystem) resolveOwnedTarget(sender cardinal.Identity, nickname string) (cardinal.Entity, error) {
-	var viable cardinal.Entity
+func (s AttackPlayerSystem) resolveOwnedTarget(sender world.Identity, nickname string) (world.Entity, error) {
+	var viable world.Entity
 
 	matchCount, ownedCount, viableCount := 0, 0, 0
 	hadLevelUp := false
@@ -98,46 +98,46 @@ func (s AttackPlayerSystem) resolveOwnedTarget(sender cardinal.Identity, nicknam
 	case viableCount == 1:
 		return viable, nil
 	case matchCount == 0:
-		return 0, cardinal.Reject("target_not_found")
+		return 0, world.Reject("target_not_found")
 	case ownedCount == 0:
-		return 0, cardinal.Reject("target_not_owned")
+		return 0, world.Reject("target_not_owned")
 	case viableCount == 0 && hadLevelUp:
-		return 0, cardinal.Reject("target_in_level_up_mode")
+		return 0, world.Reject("target_in_level_up_mode")
 	case viableCount == 0:
-		return 0, cardinal.Reject("all_matches_invulnerable")
+		return 0, world.Reject("all_matches_invulnerable")
 	default:
-		return 0, cardinal.Reject("ambiguous_nickname")
+		return 0, world.Reject("ambiguous_nickname")
 	}
 }
 
 // InflictStatusEffectCommandSystem handles InflictStatusEffectCommand with verified sender
 // ownership checks (dropping non-owned player targets) and real savepoint rejection on errors.
 type InflictStatusEffectCommandSystem struct {
-	Cmds       cardinal.Cmds[InflictStatusEffectCommand]
-	Debug      cardinal.ReadSingleton[DebugFlags]
-	Players    cardinal.Read[PlayerTag]
-	Enemies    cardinal.Read[EnemyTag]
-	Dispatched cardinal.Send[DispatchedHookSignal]
+	Cmds       world.Cmds[InflictStatusEffectCommand]
+	Debug      world.ReadSingleton[DebugFlags]
+	Players    world.Read[PlayerTag]
+	Enemies    world.Read[EnemyTag]
+	Dispatched world.Send[DispatchedHookSignal]
 }
 
 // Run validates status infliction commands and dispatches them into the status hook pipeline.
-func (s InflictStatusEffectCommandSystem) Run(t cardinal.Tick) {
+func (s InflictStatusEffectCommandSystem) Run(t world.Tick) {
 	debug := s.Debug.Get()
 	seq := 0 // numbers this tick's effect IDs
 
-	s.Cmds.Each(func(c cardinal.Cmd[InflictStatusEffectCommand]) error {
+	s.Cmds.Each(func(c world.Cmd[InflictStatusEffectCommand]) error {
 		if !debug.EnableDebugCommands {
-			return cardinal.Reject("debug commands disabled")
+			return world.Reject("debug commands disabled")
 		}
 
 		// The kind as sent: Rampage's command takes only the four canonical names.
 		if !isSupportedInflictStatus(c.Body.StatusKind) {
-			return cardinal.Rejectf("unsupported status kind: %s", c.Body.StatusKind)
+			return world.Rejectf("unsupported status kind: %s", c.Body.StatusKind)
 		}
 
 		targets := s.resolveTargets(c.Sender, c.Body)
 		if len(targets) == 0 {
-			return cardinal.Reject("no authorized targets")
+			return world.Reject("no authorized targets")
 		}
 
 		for _, target := range targets {
@@ -158,13 +158,13 @@ func isSupportedInflictStatus(kind string) bool {
 }
 
 func (s InflictStatusEffectCommandSystem) resolveTargets(
-	sender cardinal.Identity,
+	sender world.Identity,
 	cmd InflictStatusEffectCommand,
-) []cardinal.Entity {
-	var raw []cardinal.Entity
+) []world.Entity {
+	var raw []world.Entity
 
 	if !cmd.Target.IsZero() {
-		raw = []cardinal.Entity{cmd.Target}
+		raw = []world.Entity{cmd.Target}
 	} else {
 		switch cmd.TargetSelector {
 		case targetSelectorAllMobs:
@@ -181,7 +181,7 @@ func (s InflictStatusEffectCommandSystem) resolveTargets(
 	// A player may be targeted only by the sender whose avatar it is; anything else is fair game.
 	senderEntity := s.avatarOf(sender)
 
-	out := make([]cardinal.Entity, 0, len(raw))
+	out := make([]world.Entity, 0, len(raw))
 	for _, target := range raw {
 		if !inflictTargetAllowed(s.Players.Has(target), target, senderEntity) {
 			continue
@@ -195,7 +195,7 @@ func (s InflictStatusEffectCommandSystem) resolveTargets(
 
 // avatarOf returns the player entity sender owns, or 0 when it owns none. The empty identity owns
 // nothing, so no sender can claim a bot.
-func (s InflictStatusEffectCommandSystem) avatarOf(sender cardinal.Identity) cardinal.Entity {
+func (s InflictStatusEffectCommandSystem) avatarOf(sender world.Identity) world.Entity {
 	if sender == "" {
 		return 0
 	}
@@ -211,7 +211,7 @@ func (s InflictStatusEffectCommandSystem) avatarOf(sender cardinal.Identity) car
 
 // inflictTargetAllowed reports whether a sender whose avatar is senderEntity may inflict a status
 // on targetEntity: always when it is not a player, and only on its own avatar when it is.
-func inflictTargetAllowed(isPlayer bool, targetEntity, senderEntity cardinal.Entity) bool {
+func inflictTargetAllowed(isPlayer bool, targetEntity, senderEntity world.Entity) bool {
 	if !isPlayer {
 		return true
 	}
@@ -220,8 +220,8 @@ func inflictTargetAllowed(isPlayer bool, targetEntity, senderEntity cardinal.Ent
 }
 
 func (s InflictStatusEffectCommandSystem) dispatchInflict(
-	tick cardinal.TickNum,
-	target cardinal.Entity,
+	tick world.TickNum,
+	target world.Entity,
 	cmd InflictStatusEffectCommand,
 	seq *int,
 ) {
@@ -298,19 +298,19 @@ func (s InflictStatusEffectCommandSystem) dispatchInflict(
 // BuffList.CooldownTickMultiplier, recovers auto-cast abilities after revive, and destroys
 // orphaned ability instances via O(1) Health.Has(owner) checks (no temporary owner maps).
 type AbilityCooldownSystem struct {
-	Phase       cardinal.ReadSingleton[GamePhase]
-	Instances   cardinal.Read[AbilityInstance]
-	Health      cardinal.Read[Health]
-	Downed      cardinal.Read[DownedState]
-	BuffLists   cardinal.Read[BuffList]
-	Runtimes    cardinal.Write[AbilityRuntime]
-	World       cardinal.Entities
-	ReadyEvents cardinal.Emit[ActiveAbilityCooldownFinished]
-	RedEvents   cardinal.Emit[AbilityCooldownReduced]
+	Phase       world.ReadSingleton[GamePhase]
+	Instances   world.Read[AbilityInstance]
+	Health      world.Read[Health]
+	Downed      world.Read[DownedState]
+	BuffLists   world.Read[BuffList]
+	Runtimes    world.Write[AbilityRuntime]
+	World       world.Entities
+	ReadyEvents world.Emit[ActiveAbilityCooldownFinished]
+	RedEvents   world.Emit[AbilityCooldownReduced]
 }
 
 // Run advances every ability instance's cooldown by one fixed tick.
-func (s AbilityCooldownSystem) Run(t cardinal.Tick) {
+func (s AbilityCooldownSystem) Run(t world.Tick) {
 	if s.Phase.Get().Paused {
 		return
 	}
@@ -331,7 +331,7 @@ func (s AbilityCooldownSystem) Run(t cardinal.Tick) {
 	}
 }
 
-func (s AbilityCooldownSystem) tryRecoverFromDowned(e cardinal.Entity, cur AbilityRuntime) bool {
+func (s AbilityCooldownSystem) tryRecoverFromDowned(e world.Entity, cur AbilityRuntime) bool {
 	if !cur.IsAutoCast || cur.Suspended || cur.Phase != AbilityPhaseAwaitingCommand {
 		return false
 	}
@@ -347,7 +347,7 @@ func (s AbilityCooldownSystem) tryRecoverFromDowned(e cardinal.Entity, cur Abili
 	return true
 }
 
-func (s AbilityCooldownSystem) stepCooldown(e cardinal.Entity, cur AbilityRuntime, dt float32) {
+func (s AbilityCooldownSystem) stepCooldown(e world.Entity, cur AbilityRuntime, dt float32) {
 	if cur.Phase == AbilityPhaseIdle && cur.CooldownRemaining <= 0 && !cur.CooldownStarted {
 		if cur.IsAutoCast && cur.Suspended {
 			return
@@ -431,15 +431,15 @@ func sendCooldownReduced(rt *AbilityRuntime, abilityID string) (AbilityCooldownR
 // stamps forward during gameplay pauses. Generational 64-bit Entity IDs eliminate Rampage's
 // DelayedEventQueueStaleRefsSystem and DelayedEventQueuePreSpawnStaleRefsSystem entirely.
 type DelayedEventQueueSystem struct {
-	Phase       cardinal.ReadSingleton[GamePhase]
-	Queue       cardinal.WriteSingleton[DelayedQueue]
-	Health      cardinal.Read[Health]
-	ExecuteOut  cardinal.Send[ExecuteHookSignal]
-	EnemyDeaths cardinal.Emit[EnemyDeath]
+	Phase       world.ReadSingleton[GamePhase]
+	Queue       world.WriteSingleton[DelayedQueue]
+	Health      world.Read[Health]
+	ExecuteOut  world.Send[ExecuteHookSignal]
+	EnemyDeaths world.Emit[EnemyDeath]
 }
 
 // Run defers pending entries when paused, or executes due entries and drops stale ones.
-func (s DelayedEventQueueSystem) Run(t cardinal.Tick) {
+func (s DelayedEventQueueSystem) Run(t world.Tick) {
 	cur := s.Queue.Get()
 	if cur.Hooks.Len() == 0 && cur.Deaths.Len() == 0 {
 		return
@@ -464,8 +464,8 @@ func (s DelayedEventQueueSystem) Run(t cardinal.Tick) {
 	}
 
 	// An entry leaves the queue when it is stale or due; only a due one that is not stale runs.
-	stale := func(createdAt cardinal.TickNum) bool { return t.Number-createdAt > maxDelayedEventTTLTicks }
-	due := func(executeAt cardinal.TickNum) bool { return t.Number >= executeAt }
+	stale := func(createdAt world.TickNum) bool { return t.Number-createdAt > maxDelayedEventTTLTicks }
+	due := func(executeAt world.TickNum) bool { return t.Number >= executeAt }
 
 	q := s.Queue.Mut()
 
@@ -496,25 +496,25 @@ func (s DelayedEventQueueSystem) Run(t cardinal.Tick) {
 // delayStamps returns the ExecuteAt and CreatedAt of an event that tick delays by delay seconds.
 // The event is due on the first tick at or past its ExecuteAt, and stale once its CreatedAt is more
 // than maxDelayedEventTTLTicks old.
-func delayStamps(tick cardinal.TickNum, delay float32) (cardinal.TickNum, cardinal.TickNum) {
+func delayStamps(tick world.TickNum, delay float32) (world.TickNum, world.TickNum) {
 	return tick + delayTicks(delay), tick
 }
 
 // scheduleHook queues the hook of ctx to run delay seconds after tick. The executor then skips the
 // hook's own pre-execute delay.
-func scheduleHook(q *DelayedQueue, tick cardinal.TickNum, delay float32, ctx HookContext) {
+func scheduleHook(q *DelayedQueue, tick world.TickNum, delay float32, ctx HookContext) {
 	executeAt, createdAt := delayStamps(tick, delay)
 	q.Hooks.Append(DelayedHook{ExecuteAt: executeAt, CreatedAt: createdAt, SkipDelay: true, Context: ctx})
 }
 
 // enqueuePostDamageHook queues a hook raised once damage is resolved, an on-kill or on-crit hook,
 // with no delay. The hook systems have run by then, so it runs at the top of the next tick.
-func enqueuePostDamageHook(q *DelayedQueue, tick cardinal.TickNum, ctx HookContext) {
+func enqueuePostDamageHook(q *DelayedQueue, tick world.TickNum, ctx HookContext) {
 	scheduleHook(q, tick, 0, ctx)
 }
 
 // scheduleEnemyDeath queues the public death of an enemy to be sent delay seconds after tick.
-func scheduleEnemyDeath(q *DelayedQueue, tick cardinal.TickNum, delay float32, death EnemyDeath) {
+func scheduleEnemyDeath(q *DelayedQueue, tick world.TickNum, delay float32, death EnemyDeath) {
 	executeAt, createdAt := delayStamps(tick, delay)
 	q.Deaths.Append(DelayedDeath{ExecuteAt: executeAt, CreatedAt: createdAt, Event: death})
 }
@@ -522,17 +522,17 @@ func scheduleEnemyDeath(q *DelayedQueue, tick cardinal.TickNum, delay float32, d
 // HookExecutorSystem evaluates hook gates (entity type, AoE zone/tag, activation hit counts,
 // mob type exclusions), schedules pre-execute delays, and dispatches passing hooks by HookKind.
 type HookExecutorSystem struct {
-	Incoming   cardinal.Recv[ExecuteHookSignal]
-	Enemies    cardinal.Read[EnemyTag]
-	Players    cardinal.Read[PlayerTag]
-	Stats      cardinal.Read[Stats]
-	Wildcards  cardinal.Read[PlayerWildcards]
-	Delayed    cardinal.WriteSingleton[DelayedQueue]
-	Dispatched cardinal.Send[DispatchedHookSignal]
+	Incoming   world.Recv[ExecuteHookSignal]
+	Enemies    world.Read[EnemyTag]
+	Players    world.Read[PlayerTag]
+	Stats      world.Read[Stats]
+	Wildcards  world.Read[PlayerWildcards]
+	Delayed    world.WriteSingleton[DelayedQueue]
+	Dispatched world.Send[DispatchedHookSignal]
 }
 
 // Run gates and routes every ExecuteHookSignal emitted earlier this tick.
-func (s HookExecutorSystem) Run(t cardinal.Tick) {
+func (s HookExecutorSystem) Run(t world.Tick) {
 	for evt := range s.Incoming.All() {
 		ctx := evt.Context
 		if !s.passesGates(ctx) {
@@ -596,7 +596,7 @@ func (s HookExecutorSystem) scaleForCurrentOwner(ctx *HookContext) {
 // Rampage also scales the hooks of a player's combat pet, from the stats of the pet's owner
 // (ResolveScalingContext in stat_scaling.go). The port has no pet component to find the owner by,
 // so a pet's hooks are not scaled here.
-func (s HookExecutorSystem) scalingContext(caster cardinal.Entity) (scalingContext, bool) {
+func (s HookExecutorSystem) scalingContext(caster world.Entity) (scalingContext, bool) {
 	player, isPlayer := s.Players.Get(caster)
 	if !isPlayer {
 		return scalingContext{}, false
@@ -653,35 +653,35 @@ func (s HookExecutorSystem) passesGates(ctx HookContext) bool {
 // EnemyCollisionSystem converts stubbed physics ActiveContacts into contact damage signals with
 // a 10-tick per-(player, enemy) cooldown and distance-sorted cap of 10 attackers per player.
 type EnemyCollisionSystem struct {
-	Phase        cardinal.ReadSingleton[GamePhase]
-	Debug        cardinal.ReadSingleton[DebugFlags]
-	Contacts     cardinal.ReadSingleton[ActiveContacts]
-	Cooldowns    cardinal.WriteSingleton[ContactCooldowns]
-	Players      cardinal.Read[PlayerTag]
-	Downed       cardinal.Read[DownedState]
-	LevelUps     cardinal.Read[LevelUpMode]
-	Invulnerable cardinal.Read[Invulnerable]
-	Positions    cardinal.Read[Position]
-	Enemies      cardinal.Read[EnemyTag]
-	EnemyStats   cardinal.Read[EnemyStats]
-	BuffLists    cardinal.Read[BuffList]
-	DamageOut    cardinal.Send[ApplyDamageSignal]
+	Phase        world.ReadSingleton[GamePhase]
+	Debug        world.ReadSingleton[DebugFlags]
+	Contacts     world.ReadSingleton[ActiveContacts]
+	Cooldowns    world.WriteSingleton[ContactCooldowns]
+	Players      world.Read[PlayerTag]
+	Downed       world.Read[DownedState]
+	LevelUps     world.Read[LevelUpMode]
+	Invulnerable world.Read[Invulnerable]
+	Positions    world.Read[Position]
+	Enemies      world.Read[EnemyTag]
+	EnemyStats   world.Read[EnemyStats]
+	BuffLists    world.Read[BuffList]
+	DamageOut    world.Send[ApplyDamageSignal]
 }
 
 type contactCandidate struct {
-	enemy      cardinal.Entity
+	enemy      world.Entity
 	distanceSq float64
 	damage     float32
 }
 
 // playerContact is one enemy touching one player.
 type playerContact struct {
-	player cardinal.Entity
-	enemy  cardinal.Entity
+	player world.Entity
+	enemy  world.Entity
 }
 
 // Run prunes expired contact cooldowns and emits contact damage signals for overlapping mobs.
-func (s EnemyCollisionSystem) Run(t cardinal.Tick) {
+func (s EnemyCollisionSystem) Run(t world.Tick) {
 	if s.Phase.Get().Paused || s.Debug.Get().ImmortalPlayers {
 		return
 	}
@@ -720,13 +720,13 @@ func (s EnemyCollisionSystem) Run(t cardinal.Tick) {
 	}
 
 	if changed {
-		s.Cooldowns.Set(ContactCooldowns{Hits: cardinal.ListOf(kept...)})
+		s.Cooldowns.Set(ContactCooldowns{Hits: world.ListOf(kept...)})
 	}
 }
 
 // contactsByPlayer returns the player-enemy contacts among pairs, grouped by player in ascending
 // order. Within one player they keep the order of pairs.
-func contactsByPlayer(pairs cardinal.List[ContactPair]) []playerContact {
+func contactsByPlayer(pairs world.List[ContactPair]) []playerContact {
 	if pairs.Len() == 0 {
 		return nil
 	}
@@ -750,7 +750,7 @@ func contactsByPlayer(pairs cardinal.List[ContactPair]) []playerContact {
 // applyForPlayer deals contact damage to the player that contacts belong to. It builds its
 // candidate list in buf, which must be empty.
 func (s EnemyCollisionSystem) applyForPlayer(
-	tick cardinal.TickNum,
+	tick world.TickNum,
 	contacts []playerContact,
 	buf []contactCandidate,
 	hits *[]ContactHit,
@@ -797,7 +797,7 @@ func (s EnemyCollisionSystem) applyForPlayer(
 	return recorded
 }
 
-func (s EnemyCollisionSystem) eligiblePlayerPos(player cardinal.Entity) (Position, bool) {
+func (s EnemyCollisionSystem) eligiblePlayerPos(player world.Entity) (Position, bool) {
 	if ds, ok := s.Downed.Get(player); ok && ds.IsDowned {
 		return Position{}, false
 	}
@@ -874,17 +874,17 @@ func sortContactCandidates(candidates []contactCandidate) {
 type MobFuseDetonationSystem struct {
 	BlastMobTypes map[string]string
 
-	Phase       cardinal.ReadSingleton[GamePhase]
-	Enemies     cardinal.Read[EnemyTag]
-	MobState    cardinal.Read[MobAbilityState]
-	Positions   cardinal.Read[Position]
-	Health      cardinal.Write[Health]
-	Delayed     cardinal.WriteSingleton[DelayedQueue]
-	EnemyDeaths cardinal.Send[EnemyDeathSignal]
+	Phase       world.ReadSingleton[GamePhase]
+	Enemies     world.Read[EnemyTag]
+	MobState    world.Read[MobAbilityState]
+	Positions   world.Read[Position]
+	Health      world.Write[Health]
+	Delayed     world.WriteSingleton[DelayedQueue]
+	EnemyDeaths world.Send[EnemyDeathSignal]
 }
 
 // Run checks every mob with a lit fuse and emits EnemyDeathSignal once the fuse expires.
-func (s MobFuseDetonationSystem) Run(t cardinal.Tick) {
+func (s MobFuseDetonationSystem) Run(t world.Tick) {
 	if s.Phase.Get().Paused {
 		return
 	}
@@ -928,15 +928,15 @@ type MobDeathExplosionSystem struct {
 	BlastMobTypes  map[string]string
 	BlastAbilities map[string]AbilityKit
 
-	EnemyDeaths cardinal.Recv[EnemyDeathSignal]
-	Delayed     cardinal.WriteSingleton[DelayedQueue]
+	EnemyDeaths world.Recv[EnemyDeathSignal]
+	Delayed     world.WriteSingleton[DelayedQueue]
 }
 
 // Run queues blast OnCast hooks with Caster=0 (orphan blast hostile to all) for dead exploding mobs.
 // The hooks carry the place of the death and the blast ability and nothing else: no caster, no
 // target and no trigger, so a blast hook gated to a trigger type does not pass the executor's gate
 // (Rampage's buildDetonationHookContext, internal/enemies/systems/enemy_explosion.go:181).
-func (s MobDeathExplosionSystem) Run(t cardinal.Tick) {
+func (s MobDeathExplosionSystem) Run(t world.Tick) {
 	for evt := range s.EnemyDeaths.All() {
 		abilityID, explodes := s.BlastMobTypes[evt.EnemyType]
 		if !explodes {
@@ -968,17 +968,17 @@ func (s MobDeathExplosionSystem) Run(t cardinal.Tick) {
 // which is what its DoTs, Buffs and AbilityInstances are. The system reads the DoTs and Buffs only
 // to say which statuses ended, and it reads them through the victim, not by scanning the tables.
 type EnemyCleanupSystem struct {
-	EnemyDeaths cardinal.Recv[EnemyDeathSignal]
-	BossDeaths  cardinal.Recv[BossDeathSignal]
-	Dots        cardinal.Read[DoT]
-	Buffs       cardinal.Read[Buff]
-	Stunned     cardinal.Read[Stunned]
-	World       cardinal.Entities
-	Removed     cardinal.Emit[StatusEffectRemoved]
+	EnemyDeaths world.Recv[EnemyDeathSignal]
+	BossDeaths  world.Recv[BossDeathSignal]
+	Dots        world.Read[DoT]
+	Buffs       world.Read[Buff]
+	Stunned     world.Read[Stunned]
+	World       world.Entities
+	Removed     world.Emit[StatusEffectRemoved]
 }
 
 // Run cleans up dead enemies and bosses and their child entities.
-func (s EnemyCleanupSystem) Run(cardinal.Tick) {
+func (s EnemyCleanupSystem) Run(world.Tick) {
 	for evt := range s.EnemyDeaths.All() {
 		s.cleanupVictim(evt.Enemy)
 	}
@@ -988,7 +988,7 @@ func (s EnemyCleanupSystem) Run(cardinal.Tick) {
 	}
 }
 
-func (s EnemyCleanupSystem) cleanupVictim(victim cardinal.Entity) {
+func (s EnemyCleanupSystem) cleanupVictim(victim world.Entity) {
 	if !s.World.Alive(victim) {
 		return
 	}

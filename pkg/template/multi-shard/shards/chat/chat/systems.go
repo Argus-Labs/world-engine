@@ -3,8 +3,8 @@ package chat
 import (
 	"fmt"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/bridge"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 const (
@@ -17,8 +17,8 @@ const (
 )
 
 // member returns the entity that holds what the chat knows of the identity.
-func member(world cardinal.Entities, members cardinal.Read[Member], id cardinal.Identity) (cardinal.Entity, bool) {
-	for e := range world.OwnedBy(id) {
+func member(entities world.Entities, members world.Read[Member], id world.Identity) (world.Entity, bool) {
+	for e := range entities.OwnedBy(id) {
 		if members.Has(e) {
 			return e, true
 		}
@@ -29,18 +29,18 @@ func member(world cardinal.Entities, members cardinal.Read[Member], id cardinal.
 
 // scribe is the handles a system needs to write a line of the log.
 type scribe struct {
-	world cardinal.Entities
-	lines cardinal.Write[Line]
-	log   cardinal.WriteSingleton[Log]
-	spoke cardinal.Emit[Spoke]
+	entities world.Entities
+	lines    world.Write[Line]
+	log      world.WriteSingleton[Log]
+	spoke    world.Emit[Spoke]
 }
 
 // write adds a line to the log, owned by owner, and tells the clients.
-func (s scribe) write(t cardinal.Tick, owner cardinal.Identity, author, text string) {
+func (s scribe) write(t world.Tick, owner world.Identity, author, text string) {
 	count := s.log.Mut()
 	count.Written++
 
-	e := s.world.Spawn(owner)
+	e := s.entities.Spawn(owner)
 	s.lines.Set(e, Line{Seq: count.Written, Author: author, Text: text, At: t.Number})
 	s.spoke.Send(Spoke{Author: author, Text: text})
 }
@@ -50,19 +50,19 @@ func (s scribe) write(t cardinal.Tick, owner cardinal.Identity, author, text str
 type HearGameSystem struct {
 	// Moved is declared in the bridge module as a command that accepts shards. Its sender is the
 	// game shard's identity, and the link has made sure that each message arrives once.
-	Commands cardinal.Cmds[bridge.Moved]
-	World    cardinal.Entities
-	Members  cardinal.Write[Member]
-	Lines    cardinal.Write[Line]
-	Log      cardinal.WriteSingleton[Log]
-	Spoke    cardinal.Emit[Spoke]
+	Commands world.Cmds[bridge.Moved]
+	World    world.Entities
+	Members  world.Write[Member]
+	Lines    world.Write[Line]
+	Log      world.WriteSingleton[Log]
+	Spoke    world.Emit[Spoke]
 }
 
 // Run implements the system.
-func (s HearGameSystem) Run(t cardinal.Tick) {
-	log := scribe{world: s.World, lines: s.Lines, log: s.Log, spoke: s.Spoke}
+func (s HearGameSystem) Run(t world.Tick) {
+	log := scribe{entities: s.World, lines: s.Lines, log: s.Log, spoke: s.Spoke}
 
-	s.Commands.Each(func(cmd cardinal.Cmd[bridge.Moved]) error {
+	s.Commands.Each(func(cmd world.Cmd[bridge.Moved]) error {
 		moved := cmd.Body
 
 		e, known := member(s.World, s.Members.Read, moved.Player)
@@ -72,7 +72,7 @@ func (s HearGameSystem) Run(t cardinal.Tick) {
 
 		s.Members.Set(e, Member{Nickname: moved.Nickname, X: moved.X, Y: moved.Y})
 
-		log.write(t, cardinal.HostIdentity, Announcer,
+		log.write(t, world.HostIdentity, Announcer,
 			fmt.Sprintf("%s is at (%d, %d)", moved.Nickname, moved.X, moved.Y))
 
 		return nil
@@ -81,13 +81,13 @@ func (s HearGameSystem) Run(t cardinal.Tick) {
 
 // SaySystem writes what a player says into the log, and tells the game shard.
 type SaySystem struct {
-	Commands cardinal.Cmds[Say]
-	World    cardinal.Entities
-	Members  cardinal.Read[Member]
-	Lines    cardinal.Write[Line]
-	Log      cardinal.WriteSingleton[Log]
-	Spoke    cardinal.Emit[Spoke]
-	ToGame   cardinal.Post[bridge.Said]
+	Commands world.Cmds[Say]
+	World    world.Entities
+	Members  world.Read[Member]
+	Lines    world.Write[Line]
+	Log      world.WriteSingleton[Log]
+	Spoke    world.Emit[Spoke]
+	ToGame   world.Post[bridge.Said]
 
 	// Config is the shard's configuration. A field that is not a handle is set once, in the
 	// manifest, and never changes.
@@ -95,17 +95,17 @@ type SaySystem struct {
 }
 
 // Run implements the system.
-func (s SaySystem) Run(t cardinal.Tick) {
-	log := scribe{world: s.World, lines: s.Lines, log: s.Log, spoke: s.Spoke}
+func (s SaySystem) Run(t world.Tick) {
+	log := scribe{entities: s.World, lines: s.Lines, log: s.Log, spoke: s.Spoke}
 
-	s.Commands.Each(func(cmd cardinal.Cmd[Say]) error {
+	s.Commands.Each(func(cmd world.Cmd[Say]) error {
 		text := cmd.Body.Text
 
 		switch {
 		case text == "":
-			return cardinal.Reject("say something")
+			return world.Reject("say something")
 		case len(text) > MaxText:
-			return cardinal.Rejectf("a line holds at most %d bytes", MaxText)
+			return world.Rejectf("a line holds at most %d bytes", MaxText)
 		}
 
 		// A player the game shard has not reported yet speaks under its identity.
@@ -127,13 +127,13 @@ func (s SaySystem) Run(t cardinal.Tick) {
 
 // TrimLogSystem removes the lines that are older than the newest MaxLines.
 type TrimLogSystem struct {
-	World cardinal.Entities
-	Lines cardinal.Read[Line]
-	Log   cardinal.ReadSingleton[Log]
+	World world.Entities
+	Lines world.Read[Line]
+	Log   world.ReadSingleton[Log]
 }
 
 // Run implements the system.
-func (s TrimLogSystem) Run(cardinal.Tick) {
+func (s TrimLogSystem) Run(world.Tick) {
 	written := s.Log.Get().Written
 	if written <= MaxLines {
 		return

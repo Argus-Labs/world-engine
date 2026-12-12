@@ -10,11 +10,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/transport"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
 	"github.com/argus-labs/world-engine/cli/internal/shardv2"
@@ -24,7 +24,7 @@ import (
 func nicknames(t *testing.T, client *shardv2.Client) []string {
 	t.Helper()
 
-	res, err := client.Debug.GetState(t.Context(), connect.NewRequest(&cardinalv2.GetStateRequest{
+	res, err := client.Debug.GetState(t.Context(), connect.NewRequest(&worldv2.GetStateRequest{
 		Types: []string{"game.PlayerTag"}, OmitEntities: true,
 	}))
 	require.NoError(t, err)
@@ -137,31 +137,31 @@ func TestSendCommand(t *testing.T) {
 func TestSendDurableCommand(t *testing.T) {
 	t.Parallel()
 
-	durable := cardinal.Module(game.ModuleName,
-		cardinal.Component[game.PlayerTag](cardinal.Public),
-		cardinal.Component[game.Health](cardinal.Public),
-		cardinal.Component[game.Gravestone](cardinal.Public),
-		cardinal.Singleton[game.Presence](cardinal.Public),
+	durable := world.Module(game.ModuleName,
+		world.Component[game.PlayerTag](world.Public),
+		world.Component[game.Health](world.Public),
+		world.Component[game.Gravestone](world.Public),
+		world.Singleton[game.Presence](world.Public),
 
-		cardinal.Command[game.CreatePlayer](cardinal.Durable()),
-		cardinal.Command[game.AttackPlayer](),
+		world.Command[game.CreatePlayer](world.Durable()),
+		world.Command[game.AttackPlayer](),
 
-		cardinal.Event[game.NewPlayer](),
-		cardinal.Event[game.PlayerDeath](cardinal.To(func(e game.PlayerDeath) cardinal.Identity { return e.Killer })),
+		world.Event[game.NewPlayer](),
+		world.Event[game.PlayerDeath](world.To(func(e game.PlayerDeath) world.Identity { return e.Killer })),
 
-		cardinal.Signal[game.PlayerDied](),
+		world.Signal[game.PlayerDied](),
 
-		cardinal.Init[game.SpawnDefaultPlayers](),
+		world.Init[game.SpawnDefaultPlayers](),
 
-		cardinal.System[game.TrackSessions](),
-		cardinal.System[game.CreatePlayerSystem](),
-		cardinal.System[game.RegenSystem](),
-		cardinal.System[game.AttackPlayerSystem](),
-		cardinal.System[game.GraveyardSystem](),
+		world.System[game.TrackSessions](),
+		world.System[game.CreatePlayerSystem](),
+		world.System[game.RegenSystem](),
+		world.System[game.AttackPlayerSystem](),
+		world.System[game.GraveyardSystem](),
 	)
 
 	shard := shardtest.Start(t, shardtest.Options{
-		Modules: []cardinal.ModuleDef{transport.Module(), durable}, Lock: game.WireLock(), Codecs: game.WireCodecs(),
+		Modules: []world.ModuleDef{transport.Module(), durable}, Lock: game.WireLock(), Codecs: game.WireCodecs(),
 	})
 	client := shardv2.New(shard.URL)
 
@@ -196,7 +196,7 @@ func TestSendCommandToAPausedShard(t *testing.T) {
 	desc, err := client.Describe(t.Context())
 	require.NoError(t, err)
 
-	paused, err := client.Debug.Pause(t.Context(), connect.NewRequest(&cardinalv2.PauseRequest{}))
+	paused, err := client.Debug.Pause(t.Context(), connect.NewRequest(&worldv2.PauseRequest{}))
 	require.NoError(t, err)
 
 	_, reply, err := client.SendCommand(t.Context(), desc, "tester", "CreatePlayer",
@@ -208,7 +208,7 @@ func TestSendCommandToAPausedShard(t *testing.T) {
 	assert.Equal(t, paused.Msg.GetTickHeight(), reply.Tick)
 	assert.NotContains(t, nicknames(t, client), "grace", "no tick has run")
 
-	_, err = client.Debug.Step(t.Context(), connect.NewRequest(&cardinalv2.StepRequest{}))
+	_, err = client.Debug.Step(t.Context(), connect.NewRequest(&worldv2.StepRequest{}))
 	require.NoError(t, err)
 	assert.Contains(t, nicknames(t, client), "grace")
 }
@@ -225,7 +225,7 @@ func TestQueuedCommandsOfAnIdentityAllRun(t *testing.T) {
 	desc, err := client.Describe(t.Context())
 	require.NoError(t, err)
 
-	_, err = client.Debug.Pause(t.Context(), connect.NewRequest(&cardinalv2.PauseRequest{}))
+	_, err = client.Debug.Pause(t.Context(), connect.NewRequest(&worldv2.PauseRequest{}))
 	require.NoError(t, err)
 
 	sent := []struct {
@@ -246,7 +246,7 @@ func TestQueuedCommandsOfAnIdentityAllRun(t *testing.T) {
 
 	assert.NotContains(t, nicknames(t, client), "ada", "no tick has run")
 
-	_, err = client.Debug.Step(t.Context(), connect.NewRequest(&cardinalv2.StepRequest{}))
+	_, err = client.Debug.Step(t.Context(), connect.NewRequest(&worldv2.StepRequest{}))
 	require.NoError(t, err)
 
 	ran := nicknames(t, client)

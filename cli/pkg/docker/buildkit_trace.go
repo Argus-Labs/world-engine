@@ -22,7 +22,7 @@ const (
 )
 
 // buildOutput collects what the build's steps print, from the trace. In
-// cardinal.Dockerfile only go build prints (module downloads, then any
+// world.Dockerfile only go build prints (module downloads, then any
 // errors), so the tail ends with the failure's own output, e.g. the compiler's.
 type buildOutput struct {
 	buf bytes.Buffer

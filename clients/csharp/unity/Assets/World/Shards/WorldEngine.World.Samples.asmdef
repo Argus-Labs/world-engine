@@ -1,0 +1,8 @@
+{
+  "name": "WorldEngine.World.Samples",
+  "references": [
+    "WorldEngine.World"
+  ],
+  "noEngineReferences": true,
+  "autoReferenced": false
+}

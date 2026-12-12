@@ -10,9 +10,9 @@ package combat_test
 import (
 	"testing"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // arcHookKind is Rampage's arc hook, which the port has no handler for.
@@ -29,7 +29,7 @@ const arcHookKind combat.HookKind = "arc"
 //
 // This test pins that OnCrit still fires on a lethal crit: the lethality gate that used to drop
 // every OnCrit hook on a kill was removed so Flashpoint's burst and Critical Fork still fire.
-func newArcCritWiringWorld(t *testing.T) *cardinaltest.World {
+func newArcCritWiringWorld(t *testing.T) *worldtest.World {
 	t.Helper()
 
 	return newCombatWorld(t, combat.Config{})
@@ -40,13 +40,13 @@ func newArcCritWiringWorld(t *testing.T) *cardinaltest.World {
 func onCritArcKillTrigger() combat.AbilityKit {
 	return combat.AbilityKit{
 		AbilityID: "lightning_arc",
-		OnCrit:    cardinal.ListOf(combat.HookSpec{Kind: arcHookKind}),
+		OnCrit:    world.ListOf(combat.HookSpec{Kind: arcHookKind}),
 	}
 }
 
 // seedArcCritEnemy creates an enemy with the components damage to an enemy reads (Health, EnemyTag,
 // Position; EnemyStats is zero-valued) and returns its entity.
-func seedArcCritEnemy(t *testing.T, w *cardinaltest.World, hp int) cardinal.Entity {
+func seedArcCritEnemy(t *testing.T, w *worldtest.World, hp int) world.Entity {
 	t.Helper()
 
 	return w.Spawn("world",
@@ -62,8 +62,8 @@ func seedArcCritEnemy(t *testing.T, w *cardinaltest.World, hp int) cardinal.Enti
 // amplifies to 1 + 2*(2-1) = 3, so the effective hit is 30. A target with HP > 30 survives; HP <= 30
 // dies this tick. Caster is 0 so the wildcard lookup and the delayed-queue caster-exists guard are
 // both bypassed, isolating the OnCrit path.
-func emitArcCritDamage(w *cardinaltest.World, target cardinal.Entity, trigger combat.AbilityKit) {
-	cardinaltest.SendSignal(w, combat.ApplyDamageSignal{
+func emitArcCritDamage(w *worldtest.World, target world.Entity, trigger combat.AbilityKit) {
+	worldtest.SendSignal(w, combat.ApplyDamageSignal{
 		Target:     target,
 		Damage:     10,
 		EntityType: combat.EntityTypeEnemy,
@@ -132,7 +132,7 @@ func TestLethalCritWiring_OnCritFiresOnLethalCrits(t *testing.T) {
 			// ExecuteHookSignal, for every case, since the gate was removed.
 			w.Tick()
 
-			critArc := onCritArcHooks(cardinaltest.Signals[combat.ExecuteHookSignal](w))
+			critArc := onCritArcHooks(worldtest.Signals[combat.ExecuteHookSignal](w))
 			assertOnCritFired(t, critArc, target)
 
 			if tc.lethal {
@@ -145,7 +145,7 @@ func TestLethalCritWiring_OnCritFiresOnLethalCrits(t *testing.T) {
 }
 
 // assertEnemyTookCrit verifies the surviving target is left with wantHP after the amplified hit.
-func assertEnemyTookCrit(t *testing.T, w *cardinaltest.World, target cardinal.Entity, wantHP int) {
+func assertEnemyTookCrit(t *testing.T, w *worldtest.World, target world.Entity, wantHP int) {
 	t.Helper()
 
 	if got := mustGet[combat.Health](t, w, target).HP; got != wantHP {
@@ -154,7 +154,7 @@ func assertEnemyTookCrit(t *testing.T, w *cardinaltest.World, target cardinal.En
 }
 
 // assertEnemyDestroyed verifies EnemyCleanupSystem destroyed the lethal hit's target this tick.
-func assertEnemyDestroyed(t *testing.T, w *cardinaltest.World, target cardinal.Entity) {
+func assertEnemyDestroyed(t *testing.T, w *worldtest.World, target world.Entity) {
 	t.Helper()
 
 	if w.Alive(target) {
@@ -163,7 +163,7 @@ func assertEnemyDestroyed(t *testing.T, w *cardinaltest.World, target cardinal.E
 }
 
 // assertOnCritFired verifies the OnCrit arc hook was enqueued and names the crit's target.
-func assertOnCritFired(t *testing.T, critArc []combat.ExecuteHookSignal, target cardinal.Entity) {
+func assertOnCritFired(t *testing.T, critArc []combat.ExecuteHookSignal, target world.Entity) {
 	t.Helper()
 
 	if len(critArc) != 1 {
@@ -177,7 +177,7 @@ func assertOnCritFired(t *testing.T, critArc []combat.ExecuteHookSignal, target 
 }
 
 // assertEnemyAlive verifies a surviving crit does not destroy the target this tick.
-func assertEnemyAlive(t *testing.T, w *cardinaltest.World, target cardinal.Entity) {
+func assertEnemyAlive(t *testing.T, w *worldtest.World, target world.Entity) {
 	t.Helper()
 
 	if !w.Alive(target) {
@@ -187,7 +187,7 @@ func assertEnemyAlive(t *testing.T, w *cardinaltest.World, target cardinal.Entit
 }
 
 // firstTarget returns the first hook's target for a failure message, or 0 when empty.
-func firstTarget(hooks []combat.ExecuteHookSignal) cardinal.Entity {
+func firstTarget(hooks []combat.ExecuteHookSignal) world.Entity {
 	if len(hooks) == 0 {
 		return 0
 	}

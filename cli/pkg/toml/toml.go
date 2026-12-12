@@ -99,7 +99,7 @@ func validateShards(cfg *Config) error {
 	}
 
 	// Expand pool_size > 1 into multiple shard entries. Naming mirrors
-	// the cardinal-shard chart: the first instance keeps the base ID, subsequent
+	// the world-shard chart: the first instance keeps the base ID, subsequent
 	// instances are numbered from 2 (e.g. "game", "game-2", "game-3").
 	expanded, err := expandPools(cfg.Shards)
 	if err != nil {

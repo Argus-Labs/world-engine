@@ -12,8 +12,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // TestRemainingDurationSecondsHonorsFractionalDurations guards the merge-path companion to the
@@ -23,10 +23,10 @@ func TestRemainingDurationSecondsHonorsFractionalDurations(t *testing.T) {
 	t.Parallel()
 
 	const (
-		startMs   int64            = 1_700_000_000_000 // arbitrary Unix-millisecond anchor
-		startTick cardinal.TickNum = 1_000             // the tick the buff began on
-		tickMs    int64            = 1000 / combat.ServerTickRateHz
-		eps       float64          = 1e-6
+		startMs   int64         = 1_700_000_000_000 // arbitrary Unix-millisecond anchor
+		startTick world.TickNum = 1_000             // the tick the buff began on
+		tickMs    int64         = 1000 / combat.ServerTickRateHz
+		eps       float64       = 1e-6
 	)
 
 	// remainingAt asks both forms for the seconds a buff of duration seconds has left at nowMs.
@@ -38,7 +38,7 @@ func TestRemainingDurationSecondsHonorsFractionalDurations(t *testing.T) {
 
 		if elapsed := nowMs - startMs; elapsed%tickMs == 0 {
 			buff := combat.Buff{DurationSec: duration, ExpiresAtTick: startTick + combat.BuffLifetimeTicks(duration)}
-			atTick := combat.RemainingDurationSeconds(buff, startTick+cardinal.TickNum(elapsed/tickMs))
+			atTick := combat.RemainingDurationSeconds(buff, startTick+world.TickNum(elapsed/tickMs))
 
 			if math.Abs(atTick-got) > eps {
 				t.Fatalf("RemainingDurationSeconds = %.9f at the tick, BuffRemainingSeconds = %.9f", atTick, got)
@@ -96,7 +96,7 @@ func TestRemainingDurationSecondsHonorsFractionalDurations(t *testing.T) {
 	t.Run("infinite -1 returns +Inf", func(t *testing.T) {
 		t.Parallel()
 
-		const oneDayTicks = cardinal.TickNum(24 * 60 * 60 * combat.ServerTickRateHz)
+		const oneDayTicks = world.TickNum(24 * 60 * 60 * combat.ServerTickRateHz)
 
 		buff := combat.Buff{DurationSec: -1, Infinite: true}
 		if got := combat.RemainingDurationSeconds(buff, startTick+oneDayTicks); !math.IsInf(got, 1) {
@@ -129,7 +129,7 @@ func TestRemainingDurationSecondsHonorsFractionalDurations(t *testing.T) {
 	t.Run("a buff lasts until the first tick with nothing left", func(t *testing.T) {
 		t.Parallel()
 
-		for duration, want := range map[float32]cardinal.TickNum{0.3: 7, 1.5: 30, 5: 100} {
+		for duration, want := range map[float32]world.TickNum{0.3: 7, 1.5: 30, 5: 100} {
 			got := combat.BuffLifetimeTicks(duration)
 			if got != want {
 				t.Fatalf("a %vs buff lasts %d ticks, want %d", duration, got, want)

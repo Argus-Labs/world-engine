@@ -36,20 +36,20 @@ type Cmd struct {
 	Setup    *SetupCmd        `cmd:"" group:"Getting Started:"   help:"Setup a new World Engine project"`
 	Docs     *DocsCmd         `cmd:"" group:"Getting Started:"   help:"Open the World CLI documentation"`
 	Doctor   *DoctorCmd       `cmd:"" group:"Getting Started:"   help:"Check your development environment"`
-	Start    *StartCmd        `cmd:"" group:"Cardinal Commands:" help:"Launch your Cardinal game environment"`
-	Stop     *StopCmd         `cmd:"" group:"Cardinal Commands:" help:"Gracefully shut down your Cardinal game environment"`
-	Purge    *PurgeCmd        `cmd:"" group:"Cardinal Commands:" help:"Reset your Cardinal game shard to a clean state by removing all data and containers"`
-	Reload   *ReloadCmd       `cmd:"" group:"Cardinal Commands:" help:"Rebuild and roll Cardinal shards in the running world"`
-	Logs     *LogsCmd         `cmd:"" group:"Cardinal Commands:" help:"View and tail logs for shards + platform components"`
-	Gen      *gen.Cmd         `cmd:"" group:"Cardinal Commands:" help:"Generate cardinal.lock, Go codecs and a .proto file from a shard's Go types"`
-	Vet      *vet.Cmd         `cmd:"" group:"Cardinal Commands:" help:"Check a game's simulation packages against the determinism rules"`
-	Replay   *replay.Cmd      `cmd:"" group:"Cardinal Commands:" help:"Replay a shard's journal and report the first tick that does not reproduce"`
-	Schedule *schedule.Cmd    `cmd:"" group:"Cardinal Commands:" help:"Show a shard's stages, its systems in order, and what each reads and writes"`
-	Debug    *debugger.Cmd    `cmd:"" group:"Debugger Commands:" help:"Debug commands for Cardinal shards"                                                  aliases:"db"`
-	Build    *BuildCmd        `cmd:""                            help:"Build Cardinal shard images without starting containers (CI use)"                                 hidden:""`
-	MCP      *mcp.Cmd         `cmd:""                            help:"MCP server for AI tools (internal)"                                                               hidden:""`
-	Version  kong.VersionFlag `                                  help:"Show the version of the CLI"                                                                                name:"version"`
-	Verbose  bool             `                                  help:"Enable World CLI Debug logs"                                                                                               short:"v"`
+	Start    *StartCmd        `cmd:"" group:"World Commands:"    help:"Launch your World game environment"`
+	Stop     *StopCmd         `cmd:"" group:"World Commands:"    help:"Gracefully shut down your World game environment"`
+	Purge    *PurgeCmd        `cmd:"" group:"World Commands:"    help:"Reset your World game shard to a clean state by removing all data and containers"`
+	Reload   *ReloadCmd       `cmd:"" group:"World Commands:"    help:"Rebuild and roll World shards in the running world"`
+	Logs     *LogsCmd         `cmd:"" group:"World Commands:"    help:"View and tail logs for shards + platform components"`
+	Gen      *gen.Cmd         `cmd:"" group:"World Commands:"    help:"Generate world.lock, Go codecs and a .proto file from a shard's Go types"`
+	Vet      *vet.Cmd         `cmd:"" group:"World Commands:"    help:"Check a game's simulation packages against the determinism rules"`
+	Replay   *replay.Cmd      `cmd:"" group:"World Commands:"    help:"Replay a shard's journal and report the first tick that does not reproduce"`
+	Schedule *schedule.Cmd    `cmd:"" group:"World Commands:"    help:"Show a shard's stages, its systems in order, and what each reads and writes"`
+	Debug    *debugger.Cmd    `cmd:"" group:"Debugger Commands:" help:"Debug commands for World shards"                                                  aliases:"db"`
+	Build    *BuildCmd        `cmd:""                            help:"Build World shard images without starting containers (CI use)"                                 hidden:""`
+	MCP      *mcp.Cmd         `cmd:""                            help:"MCP server for AI tools (internal)"                                                            hidden:""`
+	Version  kong.VersionFlag `                                  help:"Show the version of the CLI"                                                                             name:"version"`
+	Verbose  bool             `                                  help:"Enable World CLI Debug logs"                                                                                            short:"v"`
 }
 
 // GetEnv resolves runtime environment.

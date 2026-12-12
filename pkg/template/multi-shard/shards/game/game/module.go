@@ -2,15 +2,15 @@
 // to the chat shard, and what a player says there is shown over its avatar here.
 //
 // Everything the shard keeps and every message it takes or sends is declared in Module. The
-// wire schema of those types is pinned in cardinal.lock, and wire.gen.go holds their codecs:
+// wire schema of those types is pinned in world.lock, and wire.gen.go holds their codecs:
 // run `world gen ./shards/game/game` after changing a type, and commit what it writes.
 package game
 
 import (
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/isc"
-	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/bridge"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/isc"
+	"github.com/argus-labs/world-engine/pkg/world/transport"
 )
 
 // ModuleName prefixes the wire name of every type the module declares: "game.Position".
@@ -31,41 +31,41 @@ func (c Config) Encode() []byte {
 }
 
 // chat returns the address of the project's chat shard.
-func (c Config) chat() cardinal.Address {
+func (c Config) chat() world.Address {
 	return bridge.Chat(c.Project)
 }
 
 // Module declares the game: its tables, its messages, and its systems in the order they run.
-func Module(cfg Config) cardinal.ModuleDef {
-	return cardinal.Module(ModuleName,
-		cardinal.Component[Player](cardinal.Public),
-		cardinal.Component[Position](cardinal.Public),
-		cardinal.Component[Activity](cardinal.Public),
-		cardinal.Component[Speech](cardinal.Public),
+func Module(cfg Config) world.ModuleDef {
+	return world.Module(ModuleName,
+		world.Component[Player](world.Public),
+		world.Component[Position](world.Public),
+		world.Component[Activity](world.Public),
+		world.Component[Speech](world.Public),
 
-		cardinal.Command[Join](),
-		cardinal.Command[Move](),
-		cardinal.Command[Leave](),
+		world.Command[Join](),
+		world.Command[Move](),
+		world.Command[Leave](),
 
-		cardinal.Event[PlayerJoined](),
-		cardinal.Event[PlayerMoved](),
-		cardinal.Event[PlayerLeft](),
+		world.Event[PlayerJoined](),
+		world.Event[PlayerMoved](),
+		world.Event[PlayerLeft](),
 
-		cardinal.System(JoinSystem{Config: cfg}),
-		cardinal.System(MoveSystem{Config: cfg}),
-		cardinal.System[LeaveSystem](),
-		cardinal.System[IdleSystem](),
-		cardinal.System[HearChatSystem](),
-		cardinal.System[FadeSpeechSystem](),
+		world.System(JoinSystem{Config: cfg}),
+		world.System(MoveSystem{Config: cfg}),
+		world.System[LeaveSystem](),
+		world.System[IdleSystem](),
+		world.System[HearChatSystem](),
+		world.System[FadeSpeechSystem](),
 	)
 }
 
 // Bridge declares the game shard's side of the messages between the shards: it posts Moved and
 // takes Said. The chat shard declares the reverse.
-func Bridge() cardinal.ModuleDef {
-	return cardinal.Module(bridge.ModuleName,
-		cardinal.Outbox[bridge.Moved](),
-		cardinal.Command[bridge.Said](cardinal.From(cardinal.Shards)),
+func Bridge() world.ModuleDef {
+	return world.Module(bridge.ModuleName,
+		world.Outbox[bridge.Moved](),
+		world.Command[bridge.Said](world.From(world.Shards)),
 	)
 }
 
@@ -76,10 +76,10 @@ func Bridge() cardinal.ModuleDef {
 //     makes a message that is delivered twice apply once.
 //   - Bridge declares the messages the shard exchanges with the chat shard.
 //
-// `world gen` reads this function: a module named here gets its types into cardinal.lock, and
+// `world gen` reads this function: a module named here gets its types into world.lock, and
 // `world gen --check` fails until it has.
-func Modules(cfg Config) []cardinal.ModuleDef {
-	return []cardinal.ModuleDef{
+func Modules(cfg Config) []world.ModuleDef {
+	return []world.ModuleDef{
 		transport.Module(),
 		isc.Module(),
 		Bridge(),

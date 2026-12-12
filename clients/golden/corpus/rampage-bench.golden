@@ -1,4 +1,4 @@
-# Cardinal golden frame corpus. Do not edit: clients/golden/doc.go describes the format,
+# World golden frame corpus. Do not edit: clients/golden/doc.go describes the format,
 # and `go test ./clients/golden -run TestCorpus -update` writes the files.
 schema rampage
 

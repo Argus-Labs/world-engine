@@ -19,8 +19,8 @@ import (
 	"github.com/goccy/go-json"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/arena"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // -------------------------------------------------------------------------------------------------
@@ -144,13 +144,13 @@ func (s setup) config() arena.Config {
 }
 
 // shardOptions returns what the shard of the setup is built with.
-func (s setup) shardOptions(tb testing.TB) cardinal.ShardOptions {
+func (s setup) shardOptions(tb testing.TB) world.ShardOptions {
 	tb.Helper()
 
 	at, err := time.Parse(time.RFC3339, genesis)
 	require.NoError(tb, err)
 
-	return cardinal.ShardOptions{TickRate: s.tickRate, Genesis: at}
+	return world.ShardOptions{TickRate: s.tickRate, Genesis: at}
 }
 
 // env returns the whole environment of a process that serves, or replays, a journal directory
@@ -158,29 +158,29 @@ func (s setup) shardOptions(tb testing.TB) cardinal.ShardOptions {
 // log format and no port but the ones given here. The port is always one the system picks.
 func (s setup) env(dir string) []string {
 	return []string{
-		"CARDINAL_PROJECT=rampage",
-		"CARDINAL_SHARD_ID=fullstack",
-		"CARDINAL_LISTEN=127.0.0.1:0",
-		"CARDINAL_TICK_RATE=" + strconv.Itoa(s.tickRate),
-		"CARDINAL_GENESIS=" + genesis,
-		"CARDINAL_JOURNAL_DIR=" + dir,
-		"CARDINAL_SNAPSHOT_RATE=" + strconv.Itoa(s.snapshotRate),
+		"WORLD_PROJECT=rampage",
+		"WORLD_SHARD_ID=fullstack",
+		"WORLD_LISTEN=127.0.0.1:0",
+		"WORLD_TICK_RATE=" + strconv.Itoa(s.tickRate),
+		"WORLD_GENESIS=" + genesis,
+		"WORLD_JOURNAL_DIR=" + dir,
+		"WORLD_SNAPSHOT_RATE=" + strconv.Itoa(s.snapshotRate),
 		// Every snapshot is kept, so that the run can be replayed from its first tick.
-		"CARDINAL_SNAPSHOT_KEEP=-1",
-		"CARDINAL_JOURNAL_SYNC=batch",
-		"CARDINAL_AUTH_MODE=DEV",
-		"CARDINAL_COMMAND_RATE=5000",
-		"CARDINAL_COMMAND_BURST=5000",
+		"WORLD_SNAPSHOT_KEEP=-1",
+		"WORLD_JOURNAL_SYNC=batch",
+		"WORLD_AUTH_MODE=DEV",
+		"WORLD_COMMAND_RATE=5000",
+		"WORLD_COMMAND_BURST=5000",
 		// The clients are sixteen mirrors in one test process, which a busy machine or the race
 		// detector slows to a crawl: a session that is seconds behind is still a session here.
 		// Dropping a client that lags is the host package's to test.
-		"CARDINAL_LAG_LIMIT=30s",
-		"CARDINAL_QUEUE_BYTES=33554432",
+		"WORLD_LAG_LIMIT=30s",
+		"WORLD_QUEUE_BYTES=33554432",
 		// A shard told to stop writes each session the frames still queued for it, and this test
 		// checks that every mirror gets them all. A mirror here may be up to the lag limit behind, so
 		// the sessions' share of the shutdown bound, 8 s of the default 15 s, has to cover the 30 s
 		// above: a minute gives them 38 s.
-		"CARDINAL_SHUTDOWN_TIMEOUT=1m",
+		"WORLD_SHUTDOWN_TIMEOUT=1m",
 		"RAMPAGE_TIER=S",
 		"RAMPAGE_SEATS=" + strconv.Itoa(s.seats),
 		"RAMPAGE_MOBS=" + strconv.Itoa(s.mobs),
@@ -321,8 +321,8 @@ type server struct {
 // started is what a server's log says of its start.
 type started struct {
 	url         string
-	tick        cardinal.TickNum
-	snapshot    cardinal.TickNum
+	tick        world.TickNum
+	snapshot    world.TickNum
 	replayed    int
 	unverified  int
 	history     uint64
@@ -391,7 +391,7 @@ func (l *serverLog) line(text string) {
 	switch line.Message {
 	case "the shard was recovered from its journal":
 		l.start = started{
-			tick: cardinal.TickNum(line.Tick), snapshot: cardinal.TickNum(line.Snapshot),
+			tick: world.TickNum(line.Tick), snapshot: world.TickNum(line.Snapshot),
 			replayed: line.Replayed, unverified: line.Unverified, history: line.History,
 			streamEpoch: line.StreamEpoch, fresh: line.Fresh, rerun: line.Rerun, tornBytes: line.TornBytes,
 		}

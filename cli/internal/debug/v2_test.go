@@ -16,7 +16,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 
 	"github.com/argus-labs/world-engine/cli/internal/debug"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
@@ -48,7 +48,7 @@ func TestParseProtocol(t *testing.T) {
 func nicknames(t *testing.T, url string) []string {
 	t.Helper()
 
-	res, err := shardv2.New(url).Debug.GetState(t.Context(), connect.NewRequest(&cardinalv2.GetStateRequest{
+	res, err := shardv2.New(url).Debug.GetState(t.Context(), connect.NewRequest(&worldv2.GetStateRequest{
 		Types: []string{"game.PlayerTag"}, OmitEntities: true,
 	}))
 	require.NoError(t, err)
@@ -217,7 +217,7 @@ func TestDialFallsBackToTheFirstCardinal(t *testing.T) {
 
 	mux := http.NewServeMux()
 	mux.Handle(cardinalv1connect.NewDebugServiceHandler(service))
-	mux.HandleFunc("/worldengine.cardinal.v2.DebugService/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/worldengine.world.v2.DebugService/", func(w http.ResponseWriter, r *http.Request) {
 		asked.Add(1)
 		http.NotFound(w, r)
 	})
@@ -274,7 +274,7 @@ func TestDialOfWhatServesNeitherService(t *testing.T) {
 
 	_, err := debug.Pause(t.Context(), debug.Dial(server.URL, debug.ProtocolAuto), "game")
 	require.ErrorContains(t, err, "serves no debug service")
-	require.ErrorContains(t, err, "CARDINAL_DEBUG=true")
+	require.ErrorContains(t, err, "WORLD_DEBUG=true")
 
 	// An address that does not answer is reported as the first Cardinal's client reports it.
 	server.Close()

@@ -15,14 +15,14 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // delayedHooksOf returns the hooks waiting on the delayed queue, oldest first.
-func delayedHooksOf(w *cardinaltest.World) []combat.DelayedHook {
-	return slices.Collect(cardinaltest.GetSingleton[combat.DelayedQueue](w).Hooks.Values())
+func delayedHooksOf(w *worldtest.World) []combat.DelayedHook {
+	return slices.Collect(worldtest.GetSingleton[combat.DelayedQueue](w).Hooks.Values())
 }
 
 func TestAbilityHitConsumesStacksAndQueuesOnePayoff(t *testing.T) {
@@ -33,7 +33,7 @@ func TestAbilityHitConsumesStacksAndQueuesOnePayoff(t *testing.T) {
 	// Rampage's payoff is a spawnAoE, which the port does not run; any hook that names the stack is
 	// a payoff, so this one is an applyDamage.
 	payoffHook := combat.HookSpec{Kind: combat.HookApplyDamage, StackKey: "conductive", Damage: 30}
-	kit := combat.AbilityKit{AbilityID: "detonator", OnStackThreshold: cardinal.ListOf(payoffHook)}
+	kit := combat.AbilityKit{AbilityID: "detonator", OnStackThreshold: world.ListOf(payoffHook)}
 	ctx := combat.HookContext{
 		Caster: caster, Target: target, AbilityID: "detonator", Kit: kit, HasKit: true,
 		Spec: combat.HookSpec{Kind: combat.HookConsumeStacks, StackKey: "conductive"},
@@ -61,12 +61,12 @@ func TestAbilityHitConsumesStacksAndQueuesOnePayoff(t *testing.T) {
 
 	// The same through StackHookSystem: the enemy carries the seven stacks and the consuming ability
 	// hits it twice in one tick.
-	cardinaltest.Set(w, target, built)
+	worldtest.Set(w, target, built)
 	sendHook(w, ctx)
 	sendHook(w, ctx)
 	w.Tick()
 
-	if left, ok := cardinaltest.Get[combat.StackState](w, target); ok {
+	if left, ok := worldtest.Get[combat.StackState](w, target); ok {
 		t.Fatalf("remaining = %+v", left)
 	}
 
@@ -96,7 +96,7 @@ func TestAbilityHitConsumesStacksAndQueuesOnePayoff(t *testing.T) {
 func TestConsumeStacksHookRequiresMatchingPayoff(t *testing.T) {
 	t.Parallel()
 
-	stacks := combat.StackState{Entries: cardinal.ListOf(
+	stacks := combat.StackState{Entries: world.ListOf(
 		combat.StackEntry{Key: "conductive", Count: 4, UntilTick: 100})}
 
 	ctx := combat.HookContext{
@@ -115,7 +115,7 @@ func TestConsumeStacksHookRequiresMatchingPayoff(t *testing.T) {
 func TestConsumeStacksHookPrivateMinimum(t *testing.T) {
 	t.Parallel()
 
-	const caster = cardinal.Entity(7)
+	const caster = world.Entity(7)
 
 	consume := combat.HookSpec{
 		Kind: combat.HookConsumeStacks, StackKey: "conductive", PrivateStack: true, StackThreshold: 3,
@@ -125,10 +125,10 @@ func TestConsumeStacksHookPrivateMinimum(t *testing.T) {
 
 	ctx := combat.HookContext{
 		Caster: caster, Spec: consume, HasKit: true,
-		Kit: combat.AbilityKit{OnStackThreshold: cardinal.ListOf(payoff)},
+		Kit: combat.AbilityKit{OnStackThreshold: world.ListOf(payoff)},
 	}
 
-	stacks := combat.StackState{Entries: cardinal.ListOf(
+	stacks := combat.StackState{Entries: world.ListOf(
 		combat.StackEntry{Key: "conductive", Count: 9, UntilTick: 100},
 		combat.StackEntry{Key: "conductive", Owner: caster, Count: 2, UntilTick: 100},
 	)}
@@ -152,10 +152,10 @@ func dispatchAlone(t *testing.T, spec combat.HookSpec) combat.DispatchedHookSign
 	t.Helper()
 
 	w := newCombatWorld(t, combat.Config{})
-	cardinaltest.SendSignal(w, combat.ExecuteHookSignal{Context: combat.HookContext{Spec: spec}})
-	cardinaltest.RunSystem[combat.HookExecutorSystem](w)
+	worldtest.SendSignal(w, combat.ExecuteHookSignal{Context: combat.HookContext{Spec: spec}})
+	worldtest.RunSystem[combat.HookExecutorSystem](w)
 
-	dispatched := cardinaltest.Signals[combat.DispatchedHookSignal](w)
+	dispatched := worldtest.Signals[combat.DispatchedHookSignal](w)
 	if len(dispatched) != 1 {
 		t.Fatalf("the executor dispatched %d hooks for a %s hook, want 1", len(dispatched), spec.Kind)
 	}

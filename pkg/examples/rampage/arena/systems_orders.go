@@ -3,9 +3,9 @@ package arena
 import (
 	"math"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/detmath"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/detmath"
 )
 
 // What a command is rejected with. Clients read these.
@@ -25,30 +25,30 @@ const (
 // Actor is how a command system finds the hero of the command's sender and learns whether it can
 // act.
 type Actor struct {
-	Entities cardinal.Entities
-	Heroes   cardinal.Write[Hero]
-	Downed   cardinal.Read[combat.DownedState]
+	Entities world.Entities
+	Heroes   world.Write[Hero]
+	Downed   world.Read[combat.DownedState]
 }
 
 // hero returns the sender's hero, or the rejection of a sender that has none.
-func (a Actor) hero(sender cardinal.Identity) (cardinal.Entity, error) {
+func (a Actor) hero(sender world.Identity) (world.Entity, error) {
 	hero := heroOf(a.Entities, a.Heroes.Read, sender)
 	if hero.IsZero() {
-		return 0, cardinal.Reject(RejectNoHero)
+		return 0, world.Reject(RejectNoHero)
 	}
 
 	return hero, nil
 }
 
 // standing returns the sender's hero, or the rejection of a sender whose hero cannot act.
-func (a Actor) standing(sender cardinal.Identity) (cardinal.Entity, error) {
+func (a Actor) standing(sender world.Identity) (world.Entity, error) {
 	hero, err := a.hero(sender)
 	if err != nil {
 		return 0, err
 	}
 
 	if down, ok := a.Downed.Get(hero); ok && down.IsDowned {
-		return 0, cardinal.Reject(RejectDown)
+		return 0, world.Reject(RejectDown)
 	}
 
 	return hero, nil
@@ -71,14 +71,14 @@ func unit(x, y float64) (float64, float64, float64, bool) {
 
 // MoveSystem takes the Move commands: each sets where its sender's hero is headed.
 type MoveSystem struct {
-	Cmds    cardinal.Cmds[Move]
+	Cmds    world.Cmds[Move]
 	Actor   Actor
-	Intents cardinal.Write[Intent]
+	Intents world.Write[Intent]
 }
 
 // Run implements the system.
-func (s MoveSystem) Run(cardinal.Tick) {
-	s.Cmds.Each(func(c cardinal.Cmd[Move]) error {
+func (s MoveSystem) Run(world.Tick) {
+	s.Cmds.Each(func(c world.Cmd[Move]) error {
 		hero, err := s.Actor.hero(c.Sender)
 		if err != nil {
 			return err
@@ -86,7 +86,7 @@ func (s MoveSystem) Run(cardinal.Tick) {
 
 		x, y, _, ok := unit(c.Body.X, c.Body.Y)
 		if !ok {
-			return cardinal.Reject(RejectBadDirection)
+			return world.Reject(RejectBadDirection)
 		}
 
 		// A hero that is down takes the order and walks when it is up again.
@@ -102,47 +102,47 @@ type CastSystem struct {
 	Kit   combat.AbilityKit
 	Field *Field
 
-	Cmds      cardinal.Cmds[Cast]
+	Cmds      world.Cmds[Cast]
 	Actor     Actor
-	Positions cardinal.Read[combat.Position]
-	Enemies   cardinal.Read[combat.EnemyTag]
-	Health    cardinal.Read[combat.Health]
-	Hooks     cardinal.Send[combat.ExecuteHookSignal]
+	Positions world.Read[combat.Position]
+	Enemies   world.Read[combat.EnemyTag]
+	Health    world.Read[combat.Health]
+	Hooks     world.Send[combat.ExecuteHookSignal]
 }
 
 // Run implements the system.
-func (s CastSystem) Run(t cardinal.Tick) {
-	s.Cmds.Each(func(c cardinal.Cmd[Cast]) error {
+func (s CastSystem) Run(t world.Tick) {
+	s.Cmds.Each(func(c world.Cmd[Cast]) error {
 		hero, err := s.Actor.standing(c.Sender)
 		if err != nil {
 			return err
 		}
 
 		if int(c.Body.Slot) >= s.Kit.OnCast.Len() {
-			return cardinal.Reject(RejectNoSlot)
+			return world.Reject(RejectNoSlot)
 		}
 
 		state := s.Actor.Heroes.Mut(hero)
 		if t.Number < state.CastReadyAt {
-			return cardinal.Reject(RejectCooldown)
+			return world.Reject(RejectCooldown)
 		}
 
 		target := c.Body.Target
 
 		tag, isEnemy := s.Enemies.Get(target)
 		if hp, ok := s.Health.Get(target); !isEnemy || !ok || hp.HP <= 0 {
-			return cardinal.Reject(RejectNoTarget)
+			return world.Reject(RejectNoTarget)
 		}
 
 		from, _ := s.Positions.Get(hero)
 		to, _ := s.Positions.Get(target)
 
 		if detmath.Hypot(to.X-from.X, to.Y-from.Y) > castRange {
-			return cardinal.Reject(RejectOutOfRange)
+			return world.Reject(RejectOutOfRange)
 		}
 
 		if s.Field.WallBlocksLOS(from.X, from.Y, to.X, to.Y) {
-			return cardinal.Reject(RejectNoSight)
+			return world.Reject(RejectNoSight)
 		}
 
 		state.CastReadyAt = t.Number + castCooldown
@@ -175,15 +175,15 @@ func (s CastSystem) Run(t cardinal.Tick) {
 type SwingSystem struct {
 	Kit combat.AbilityKit
 
-	Cmds      cardinal.Cmds[Swing]
+	Cmds      world.Cmds[Swing]
 	Actor     Actor
-	Positions cardinal.Read[combat.Position]
-	Contacts  cardinal.Send[combat.MeleeContactSignal]
+	Positions world.Read[combat.Position]
+	Contacts  world.Send[combat.MeleeContactSignal]
 }
 
 // Run implements the system.
-func (s SwingSystem) Run(t cardinal.Tick) {
-	s.Cmds.Each(func(c cardinal.Cmd[Swing]) error {
+func (s SwingSystem) Run(t world.Tick) {
+	s.Cmds.Each(func(c world.Cmd[Swing]) error {
 		hero, err := s.Actor.standing(c.Sender)
 		if err != nil {
 			return err
@@ -191,16 +191,16 @@ func (s SwingSystem) Run(t cardinal.Tick) {
 
 		x, y, length, ok := unit(c.Body.X, c.Body.Y)
 		if !ok {
-			return cardinal.Reject(RejectBadDirection)
+			return world.Reject(RejectBadDirection)
 		}
 
 		if length == 0 {
-			return cardinal.Reject(RejectNoDirection)
+			return world.Reject(RejectNoDirection)
 		}
 
 		state := s.Actor.Heroes.Mut(hero)
 		if t.Number < state.SwingReadyAt {
-			return cardinal.Reject(RejectCooldown)
+			return world.Reject(RejectCooldown)
 		}
 
 		state.SwingReadyAt = t.Number + swingCooldown
@@ -235,14 +235,14 @@ func (s SwingSystem) Run(t cardinal.Tick) {
 type TripSystem struct {
 	Chaos bool
 
-	Cmds cardinal.Cmds[Trip]
+	Cmds world.Cmds[Trip]
 }
 
 // Run implements the system.
-func (s TripSystem) Run(cardinal.Tick) {
-	s.Cmds.Each(func(cardinal.Cmd[Trip]) error {
+func (s TripSystem) Run(world.Tick) {
+	s.Cmds.Each(func(world.Cmd[Trip]) error {
 		if !s.Chaos {
-			return cardinal.Reject(RejectNoChaos)
+			return world.Reject(RejectNoChaos)
 		}
 
 		panic("arena: tripped")

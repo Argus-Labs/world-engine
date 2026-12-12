@@ -228,8 +228,8 @@ func TestDevLoopOnAScaffoldedMultiShardProject(t *testing.T) {
 	journal := filepath.Join(t.TempDir(), "journal")
 
 	shard := p.startShard(ctx, t, "./shards/game",
-		"CARDINAL_PROJECT=arena", "CARDINAL_SHARD_ID=game", "NATS_URL=nats://127.0.0.1:1",
-		"CARDINAL_JOURNAL_DIR="+journal, "CARDINAL_DEBUG=true")
+		"WORLD_PROJECT=arena", "WORLD_SHARD_ID=game", "NATS_URL=nats://127.0.0.1:1",
+		"WORLD_JOURNAL_DIR="+journal, "WORLD_DEBUG=true")
 	last := waitForTick(ctx, t, shardv2.New(shard.url), 100)
 	shard.stop(ctx, t)
 
@@ -268,7 +268,7 @@ func scaffoldBasic(t *testing.T) *devProject {
 
 	p := scaffold(t, "basic", "mygame")
 
-	for _, generated := range []string{"cardinal.lock", "wire.gen.go", "game.proto"} {
+	for _, generated := range []string{"world.lock", "wire.gen.go", "game.proto"} {
 		assert.FileExists(t, filepath.Join(p.dir, "shards", "game", "game", generated))
 	}
 
@@ -358,7 +358,7 @@ func scaffold(t *testing.T, template, project string) *devProject {
 // network, and with the shard's configuration.
 func devLoopEnv() []string {
 	dropped := []string{
-		"CARDINAL_", "OTEL_", "SENTRY_", "POSTHOG_", "LOG_", "GOFLAGS=", "GOPROXY=", "GOSUMDB=", "GOWORK=",
+		"WORLD_", "CARDINAL_", "OTEL_", "SENTRY_", "POSTHOG_", "LOG_", "GOFLAGS=", "GOPROXY=", "GOSUMDB=", "GOWORK=",
 		envRunCLI + "=", envDelegated + "=",
 	}
 
@@ -381,9 +381,9 @@ func devLoopEnv() []string {
 		"GOWORK=off",
 		// A snapshot every 100 ticks, all of them kept: the replay starts at the first tick and
 		// passes the snapshots, however long the machine takes to stop the shard.
-		"CARDINAL_TICK_RATE="+strconv.Itoa(devLoopTickRate),
-		"CARDINAL_SNAPSHOT_RATE=100",
-		"CARDINAL_SNAPSHOT_KEEP=-1",
+		"WORLD_TICK_RATE="+strconv.Itoa(devLoopTickRate),
+		"WORLD_SNAPSHOT_RATE=100",
+		"WORLD_SNAPSHOT_KEEP=-1",
 		"LOG_FORMAT=json",
 		"LOG_LEVEL=info",
 	)
@@ -446,7 +446,7 @@ func (p *devProject) runShard(t *testing.T, dir string) (uint64, uint64) {
 	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)
 	defer cancel()
 
-	shard := p.startShard(ctx, t, "./shards/game", "CARDINAL_JOURNAL_DIR="+dir, "CARDINAL_DEBUG=true")
+	shard := p.startShard(ctx, t, "./shards/game", "WORLD_JOURNAL_DIR="+dir, "WORLD_DEBUG=true")
 	url := shard.url
 
 	client := shardv2.New(url)
@@ -524,7 +524,7 @@ func (p *devProject) startShard(ctx context.Context, t *testing.T, pkg string, e
 	}
 
 	s.cmd.Dir = p.dir
-	s.cmd.Env = p.envWith(append([]string{"CARDINAL_LISTEN=127.0.0.1:0"}, env...)...)
+	s.cmd.Env = p.envWith(append([]string{"WORLD_LISTEN=127.0.0.1:0"}, env...)...)
 	s.cmd.Stdout, s.cmd.Stderr = s.output, s.output
 
 	require.NoError(t, s.cmd.Start())

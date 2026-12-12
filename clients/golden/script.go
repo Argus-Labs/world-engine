@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
 // FileSuffix ends the name of a scenario's file under corpus/.
@@ -40,7 +40,7 @@ type Script struct {
 func NewScript(schema string, cat *wire.Catalog, lock *wire.Lock) *Script {
 	s := &Script{client: NewClient(cat, lock)}
 
-	s.text.WriteString("# Cardinal golden frame corpus. Do not edit: clients/golden/doc.go describes the format,\n")
+	s.text.WriteString("# World golden frame corpus. Do not edit: clients/golden/doc.go describes the format,\n")
 	s.text.WriteString("# and `go test ./clients/golden -run TestCorpus -update` writes the files.\n")
 	fmt.Fprintf(&s.text, "schema %s\n", schema)
 

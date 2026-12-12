@@ -24,7 +24,7 @@ World CLI is a comprehensive command-line tool for managing World Engine project
 ### Key Features
 
 - **Project Management** — Create new World Engine projects from templates
-- **Development Tools** — Run Cardinal game shards in development mode with hot reloading
+- **Development Tools** — Run World game shards in development mode with hot reloading
 - **Cloud Deployment** — Deploy your projects to World Engine cloud infrastructure
 - **User Management** — Manage organizations, projects, and team members
 - **Health Monitoring** — Check project status and view logs
@@ -107,7 +107,7 @@ url = "https://api.argus.dev"
 - **`world doctor`** — Check that all required dependencies are installed
 - **`world version`** — Display version information and check for updates
 
-### Cardinal Game Engine
+### World Game Engine
 
 - **`world start`** — Build the shards and run the world on Docker (stays attached; Ctrl+C stops it)
 - **`world reload`** — Rebuild and recreate the shard containers (`--purge` wipes their state first)
@@ -148,7 +148,7 @@ url = "https://api.argus.dev"
 
 World CLI is built around several key components:
 
-1. **Cardinal Engine** — The core game engine for World Engine projects
+1. **World** — The core game framework for World Engine projects
 2. **Cloud Infrastructure** — World Engine's managed cloud platform
 3. **Project Templates** — Pre-built starter templates for different game types
 4. **Docker Integration** — Containerized development and deployment
@@ -156,7 +156,7 @@ World CLI is built around several key components:
 ### Development Workflow
 
 1. **Setup** → Initialize a new project with `world setup`
-2. **Develop** → Use `world cardinal start/stop` for local development
+2. **Develop** → Use `world start` and `world stop` for local development
 3. **Deploy** → Use `world deploy` to push to cloud
 4. **Monitor** → Use `world status` and `world logs` for monitoring
 
@@ -193,7 +193,7 @@ World CLI manages the complete deployment lifecycle:
 - Ensure Docker is running
 - Run `world doctor` to check Docker setup
 
-**Cardinal won't start**
+**World won't start**
 - Run `world doctor`: it checks that the Docker daemon is reachable
 - Check that ports 8080 (shard API), 4222 (NATS) and 5432 (project database) are free on your machine
 - Upgrading from a CLI that used k3d: its cluster may still hold those ports — run `k3d cluster delete world-engine` once

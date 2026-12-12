@@ -1,0 +1,108 @@
+name: Determinism (World)
+
+# The framework packages under pkg/world (the shard core, fixed, detmath,
+# physics2d and the wire codec) must give the same bits on every architecture:
+# a journal recorded on one machine is replayed on another. Games are not
+# gated here; a game opts in with `world vet --enforce`.
+#
+# The gate tests also run in common-go-ci.yaml as part of the whole suite, on
+# amd64 only. This workflow runs them and the golden tests on a native arm64
+# machine as well, and gives the fuzz run its own status check.
+
+# Both triggers are needed, and the two path lists are duplicated, for the
+# reasons given in box2d-determinism.yaml.
+on:
+  push:
+    paths:
+      - 'pkg/world/**'
+      - 'pkg/examples/**'
+      - 'pkg/box2d/**'
+      - 'pkg/immutable/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.moon/**'
+      - 'moon.yml'
+      - '.prototools'
+      - '.github/workflows/world-determinism.yaml'
+  pull_request:
+    paths:
+      - 'pkg/world/**'
+      - 'pkg/examples/**'
+      - 'pkg/box2d/**'
+      - 'pkg/immutable/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.moon/**'
+      - 'moon.yml'
+      - '.prototools'
+      - '.github/workflows/world-determinism.yaml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: 1.27.4
+
+permissions:
+  contents: read
+
+jobs:
+  determinism:
+    name: Determinism (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - runner: nscloud-ubuntu-24.04-amd64-4x8
+            arch: amd64
+          - runner: nscloud-ubuntu-24.04-arm64-4x8
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # moon resolves the base revision in CI
+
+      - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      # Compiles the framework packages for arm64 and amd64 v3 and fails on a
+      # fused multiply-add, a math call outside the allowlist, hand-written
+      # assembly or a malformed //world:allow comment.
+      - name: Assert the framework breaks no determinism rule
+        run: moon run world-engine:world-determinism-gate
+
+      # The golden files hold exact bits and are the same files on both
+      # machines, so a pass on each is the cross-architecture comparison.
+      - name: Run golden tests
+        run: moon run world-engine:world-determinism-golden
+
+      # The default amd64 build cannot fuse a multiply-add; a v3 build can.
+      - name: Run golden tests compiled for amd64 v3
+        if: matrix.arch == 'amd64'
+        run: moon run world-engine:world-determinism-golden-v3
+
+      # The whole suite runs in common-go-ci.yaml with coverage, which changes what escapes to
+      # the heap, so the tests that count allocations skip there. This is where they run.
+      - name: Assert the hot paths allocate nothing
+        run: moon run world-engine:world-allocs
+
+  fuzz:
+    name: Fuzz shard against model
+    runs-on: nscloud-ubuntu-24.04-amd64-4x8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # moon resolves the base revision in CI
+
+      - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Fuzz for ten minutes
+        run: moon run world-engine:world-fuzz

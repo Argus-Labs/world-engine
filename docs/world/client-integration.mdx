@@ -1,0 +1,192 @@
+---
+title: Client Integration
+---
+
+High-level overview of integrating game clients with World using the client SDKs.
+
+For the full SDK reference documentation, see:
+
+- [JavaScript/TypeScript](/javascript/introduction)
+- [Unity C#](/csharp/introduction)
+
+## Initializing the Client
+
+Create a client with a configuration object that specifies the auth URL and region configs. For local development, use dev auth to bypass the normal authentication flow.
+
+<Tabs>
+  <Tab title="Unity C#">
+    ```csharp
+    using WorldEngine.SDK;
+    using WorldEngine.SDK.Client;
+
+    var config = new WorldClientConfig
+    {
+        AuthUrl = "http://localhost:3000",
+        // The game: sign-in and every shard use this organization and project.
+        Organization = "my-org",
+        Project = "my-game",
+        AuthClientOverride = new DevAuth("dev-player-1"),
+        Regions = new Dictionary<string, RegionConfig>
+        {
+            ["us-west1"] = new RegionConfig
+            {
+                GatewayUrl = "http://localhost:8080",
+                DisplayName = "US West"
+            }
+        }
+    };
+
+    var client = new WorldClient(config);
+    ```
+  </Tab>
+  <Tab title="TypeScript">
+    ```ts
+    // TODO: update
+    ```
+  </Tab>
+</Tabs>
+
+## Authentication
+
+`client.AuthStatus` says what the game can do: `SignedOut`, `NeedsRefresh` (a saved login needs a fresh game token), or `Ready`. `client.Player` says who is playing. `client.AuthChanged` fires on Unity's main thread whenever either changes. World identifies the player by the stable player ID in the game token.
+
+<Tabs>
+  <Tab title="Unity C#">
+    ```csharp
+    client.AuthChanged += Render;
+    Render();
+    if (client.AuthStatus == AuthStatus.NeedsRefresh)
+        await client.RefreshAuthAsync();
+
+    // On a sign-in button:
+    var result = await client.SignInAsync(); // or SignInAsGuestAsync()
+    if (result != AuthResult.Success)
+        Debug.LogWarning($"Sign-in did not finish: {result}");
+
+    void Render()
+    {
+        if (client.Player is PlayerState.Registered player)
+            Debug.Log($"Signed in as {player.Email} (Player: {player.Id})");
+    }
+    ```
+  </Tab>
+  <Tab title="TypeScript">
+    ```ts
+    // TODO: update
+    ```
+  </Tab>
+</Tabs>
+
+Sign out when the user logs out of your game.
+
+<Tabs>
+  <Tab title="Unity C#">
+    ```csharp
+    client.SignOut();
+    ```
+  </Tab>
+  <Tab title="TypeScript">
+    ```ts
+    // TODO: update
+    ```
+  </Tab>
+</Tabs>
+
+## Connecting to a Shard
+
+A shard is a single instance of your game world running on the server. The shard client is your connection to that instance, allowing you to send commands and subscribe to events.
+
+To connect, specify the shard's region and ID and call connect to get a shard client. The organization and project come from the client config.
+
+<Tabs>
+  <Tab title="Unity C#">
+    ```csharp
+    var addr = new ShardAddress
+    {
+        Region = "us-west1",
+        ShardId = "game-shard"
+    };
+
+    var shard = await client.ConnectShardAsync(addr);
+    ```
+  </Tab>
+  <Tab title="TypeScript">
+    ```ts
+    // TODO: update
+    ```
+  </Tab>
+</Tabs>
+
+Disconnect from the shard when you no longer need it.
+
+<Tabs>
+  <Tab title="Unity C#">
+    ```csharp
+    client.DisconnectShard(addr);
+    ```
+  </Tab>
+  <Tab title="TypeScript">
+    ```ts
+    // TODO: update
+    ```
+  </Tab>
+</Tabs>
+
+## Sending Commands
+
+Build a command payload and send it to the shard. See [Commands](/world/commands) for more details.
+
+<Tabs>
+  <Tab title="Unity C#">
+    ```csharp
+    var payload = new Dictionary<string, object>
+    {
+        ["target"] = "enemy-123",
+        ["damage"] = 50
+    };
+
+    await shard.SendCommandAsync("attack-player", payload);
+    ```
+  </Tab>
+  <Tab title="TypeScript">
+    ```ts
+    // TODO: update
+    ```
+  </Tab>
+</Tabs>
+
+## Subscribing to Events
+
+Subscribe to events with handler callbacks. See [Events](/world/events) for more details.
+
+<Tabs>
+  <Tab title="Unity C#">
+    ```csharp
+    var handler = evt =>
+    {
+        Debug.Log($"New player event: {evt.Payload}");
+    };
+    await shard.SubscribeEventAsync("new-player", handler);
+    ```
+  </Tab>
+  <Tab title="TypeScript">
+    ```ts
+    // TODO: update
+    ```
+  </Tab>
+</Tabs>
+
+Unsubscribe when you no longer need to receive events.
+
+<Tabs>
+  <Tab title="Unity C#">
+    ```csharp
+    await shard.UnsubscribeEventAsync("player-death", handler);
+    ```
+  </Tab>
+  <Tab title="TypeScript">
+    ```ts
+    // TODO: update
+    ```
+  </Tab>
+</Tabs>

@@ -11,9 +11,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // A place whose coordinates no float32 holds: the on-kill hook of the parity run "arsenal" at tick
@@ -22,7 +22,7 @@ func unevenPlace() combat.Position {
 	return combat.Position{X: -1.7147697333069432, Y: 20.583591320012328, Altitude: 0.30000000000000004}
 }
 
-func spawnConstruct(w *cardinaltest.World, hp int) cardinal.Entity {
+func spawnConstruct(w *worldtest.World, hp int) world.Entity {
 	return w.Spawn("world",
 		combat.ConstructTag{IsAlive: true},
 		combat.Health{HP: hp, MaxHP: hp},
@@ -37,18 +37,18 @@ func spawnConstruct(w *cardinaltest.World, hp int) cardinal.Entity {
 func hpLost(
 	t *testing.T,
 	phase combat.GamePhase,
-	build func(w *cardinaltest.World) (caster, target cardinal.Entity),
+	build func(w *worldtest.World) (caster, target world.Entity),
 	damage combat.ApplyDamageSignal,
 ) int {
 	t.Helper()
 
 	w := newCombatWorld(t, combat.Config{})
-	cardinaltest.SetSingleton(w, phase)
+	worldtest.SetSingleton(w, phase)
 
 	damage.Caster, damage.Target = build(w)
 	before := mustGet[combat.Health](t, w, damage.Target).HP
 
-	cardinaltest.SendSignal(w, damage)
+	worldtest.SendSignal(w, damage)
 	w.Tick()
 
 	return before - mustGet[combat.Health](t, w, damage.Target).HP
@@ -64,18 +64,18 @@ func TestCombatDungeonDoublesWhatAPlayerDeals(t *testing.T) {
 
 	dungeon := combat.GamePhase{ManualCombat: true}
 
-	type spawner = func(w *cardinaltest.World) cardinal.Entity
+	type spawner = func(w *worldtest.World) world.Entity
 
 	at := combat.Position{X: 3}
-	player := func(w *cardinaltest.World) cardinal.Entity { return spawnPlayer(w, w.Player("alice"), "Alice", 1000) }
-	mob := func(w *cardinaltest.World) cardinal.Entity { return spawnEnemy(w, "mob", 1000, combat.Position{X: 9}) }
-	nobody := func(*cardinaltest.World) cardinal.Entity { return 0 }
+	player := func(w *worldtest.World) world.Entity { return spawnPlayer(w, w.Player("alice"), "Alice", 1000) }
+	mob := func(w *worldtest.World) world.Entity { return spawnEnemy(w, "mob", 1000, combat.Position{X: 9}) }
+	nobody := func(*worldtest.World) world.Entity { return 0 }
 
 	targets := map[string]spawner{
-		"an enemy":    func(w *cardinaltest.World) cardinal.Entity { return spawnEnemy(w, "mob", 1000, at) },
-		"a boss":      func(w *cardinaltest.World) cardinal.Entity { return spawnBoss(w, "boss", 1000, at) },
-		"a construct": func(w *cardinaltest.World) cardinal.Entity { return spawnConstruct(w, 1000) },
-		"a player":    func(w *cardinaltest.World) cardinal.Entity { return spawnPlayer(w, w.Player("bob"), "Bob", 1000) },
+		"an enemy":    func(w *worldtest.World) world.Entity { return spawnEnemy(w, "mob", 1000, at) },
+		"a boss":      func(w *worldtest.World) world.Entity { return spawnBoss(w, "boss", 1000, at) },
+		"a construct": func(w *worldtest.World) world.Entity { return spawnConstruct(w, 1000) },
+		"a player":    func(w *worldtest.World) world.Entity { return spawnPlayer(w, w.Player("bob"), "Bob", 1000) },
 	}
 
 	for name, target := range targets {
@@ -90,7 +90,7 @@ func TestCombatDungeonDoublesWhatAPlayerDeals(t *testing.T) {
 			t.Run(casterName+" hits "+name, func(t *testing.T) {
 				t.Parallel()
 
-				build := func(w *cardinaltest.World) (cardinal.Entity, cardinal.Entity) { return tc.caster(w), target(w) }
+				build := func(w *worldtest.World) (world.Entity, world.Entity) { return tc.caster(w), target(w) }
 				hit := combat.ApplyDamageSignal{Damage: 12}
 
 				plain := hpLost(t, combat.GamePhase{}, build, hit)
@@ -109,7 +109,7 @@ func TestCombatDungeonDoublesWhatAPlayerDeals(t *testing.T) {
 	t.Run("a player's DoT tick", func(t *testing.T) {
 		t.Parallel()
 
-		build := func(w *cardinaltest.World) (cardinal.Entity, cardinal.Entity) { return player(w), mob(w) }
+		build := func(w *worldtest.World) (world.Entity, world.Entity) { return player(w), mob(w) }
 		tick := combat.ApplyDamageSignal{Damage: 7, IsDoT: true}
 
 		require.Equal(t, 7, hpLost(t, combat.GamePhase{}, build, tick))
@@ -121,9 +121,9 @@ func TestCombatDungeonDoublesWhatAPlayerDeals(t *testing.T) {
 	t.Run("before the wildcards", func(t *testing.T) {
 		t.Parallel()
 
-		build := func(w *cardinaltest.World) (cardinal.Entity, cardinal.Entity) {
+		build := func(w *worldtest.World) (world.Entity, world.Entity) {
 			alice := player(w)
-			cardinaltest.Set(w, alice, combat.PlayerWildcards{DamageMultiplier: 1.5})
+			worldtest.Set(w, alice, combat.PlayerWildcards{DamageMultiplier: 1.5})
 
 			return alice, mob(w)
 		}
@@ -189,11 +189,11 @@ func TestKillAndCritHooksCarryTheTargetsPlaceAsFloat32(t *testing.T) {
 		trigger combat.TriggerType
 	}{
 		"a kill": {
-			kit:     combat.AbilityKit{AbilityID: "reaper", OnKill: cardinal.ListOf(follow)},
+			kit:     combat.AbilityKit{AbilityID: "reaper", OnKill: world.ListOf(follow)},
 			trigger: combat.TriggerOnKill,
 		},
 		"a critical strike": {
-			kit:     combat.AbilityKit{AbilityID: "reaper", OnCrit: cardinal.ListOf(follow)},
+			kit:     combat.AbilityKit{AbilityID: "reaper", OnCrit: world.ListOf(follow)},
 			crit:    combat.CritConfig{Chance: 1, Multiplier: 2},
 			trigger: combat.TriggerOnCrit,
 		},
@@ -205,12 +205,12 @@ func TestKillAndCritHooksCarryTheTargetsPlaceAsFloat32(t *testing.T) {
 			alice := spawnPlayer(w, w.Player("alice"), "Alice", 100)
 			mob := spawnEnemy(w, "mob", 10, place)
 
-			cardinaltest.SendSignal(w, combat.ApplyDamageSignal{
+			worldtest.SendSignal(w, combat.ApplyDamageSignal{
 				Target: mob, Caster: alice, Damage: 500, Kit: tc.kit, HasKit: true, Crit: tc.crit,
 			})
 			w.Tick()
 
-			queued := cardinaltest.GetSingleton[combat.DelayedQueue](w)
+			queued := worldtest.GetSingleton[combat.DelayedQueue](w)
 			require.Equal(t, 1, queued.Hooks.Len())
 
 			ctx := queued.Hooks.At(0).Context
@@ -261,8 +261,8 @@ func TestExecutorDoesNotDelayAnAoEWithALaunchEffect(t *testing.T) {
 			sendHook(w, combat.HookContext{Caster: alice, AbilityID: "seeker_missile", Spec: tc.spec})
 			w.Tick()
 
-			dispatched := cardinaltest.Signals[combat.DispatchedHookSignal](w)
-			queued := cardinaltest.GetSingleton[combat.DelayedQueue](w)
+			dispatched := worldtest.Signals[combat.DispatchedHookSignal](w)
+			queued := worldtest.GetSingleton[combat.DelayedQueue](w)
 
 			if tc.delayed {
 				require.Empty(t, dispatched)
@@ -287,7 +287,7 @@ func TestExecutorDoesNotDelayAnAoEWithALaunchEffect(t *testing.T) {
 func TestTaggedDoTIsNamedByItsTagAlone(t *testing.T) {
 	t.Parallel()
 
-	const dot cardinal.Entity = 94
+	const dot world.Entity = 94
 
 	require.Equal(t, "flame_spitter_dot_tag", combat.DoTEffectID("flame_spitter_dot_tag", "burning", dot))
 	require.Equal(t, "burning_94", combat.DoTEffectID("", "burning", dot))
@@ -316,7 +316,7 @@ func TestTaggedDoTIsNamedByItsTagAlone(t *testing.T) {
 				want = fmt.Sprintf("burning_%d", uint64(burns[0].Entity))
 			}
 
-			applied := cardinaltest.Events[combat.StatusEffectApplied](w)
+			applied := worldtest.Events[combat.StatusEffectApplied](w)
 			require.Len(t, applied, 1)
 			require.Equal(t, want, applied[0].EffectID)
 
@@ -326,7 +326,7 @@ func TestTaggedDoTIsNamedByItsTagAlone(t *testing.T) {
 			for range 10 {
 				w.Tick()
 
-				removed = append(removed, cardinaltest.Events[combat.StatusEffectRemoved](w)...)
+				removed = append(removed, worldtest.Events[combat.StatusEffectRemoved](w)...)
 			}
 
 			require.Len(t, removed, 1)
@@ -343,7 +343,7 @@ const (
 	bomberFuse  = "exploding_mob_fuse"
 )
 
-func newBomberWorld(t *testing.T, blast combat.AbilityKit) *cardinaltest.World {
+func newBomberWorld(t *testing.T, blast combat.AbilityKit) *worldtest.World {
 	t.Helper()
 
 	return newCombatWorld(t, combat.Config{
@@ -352,7 +352,7 @@ func newBomberWorld(t *testing.T, blast combat.AbilityKit) *cardinaltest.World {
 	})
 }
 
-func spawnBomber(w *cardinaltest.World, fuseTicks cardinal.TickNum) cardinal.Entity {
+func spawnBomber(w *worldtest.World, fuseTicks world.TickNum) world.Entity {
 	return w.Spawn("world",
 		combat.EnemyTag{Type: bomberType},
 		combat.EnemyStats{PierceValue: 1},
@@ -372,15 +372,15 @@ func TestDeathBlastHooksCarryNoTrigger(t *testing.T) {
 
 	plain := combat.HookSpec{Kind: combat.HookSpawnAoE, Tag: "blast"}
 	gated := combat.HookSpec{Kind: combat.HookSpawnVFX, Tag: "on_hit_only", OnlyTriggerType: combat.TriggerOnHit}
-	blast := combat.AbilityKit{AbilityID: bomberBlast, OnCast: cardinal.ListOf(plain, gated)}
+	blast := combat.AbilityKit{AbilityID: bomberBlast, OnCast: world.ListOf(plain, gated)}
 
 	w := newBomberWorld(t, blast)
 	place := unevenPlace()
 
-	cardinaltest.SendSignal(w, combat.EnemyDeathSignal{Enemy: 7 << 32, EnemyType: bomberType, Pos: place})
-	cardinaltest.RunSystem[combat.MobDeathExplosionSystem](w)
+	worldtest.SendSignal(w, combat.EnemyDeathSignal{Enemy: 7 << 32, EnemyType: bomberType, Pos: place})
+	worldtest.RunSystem[combat.MobDeathExplosionSystem](w)
 
-	queued := cardinaltest.GetSingleton[combat.DelayedQueue](w)
+	queued := worldtest.GetSingleton[combat.DelayedQueue](w)
 	require.Equal(t, 2, queued.Hooks.Len())
 
 	for i, spec := range []combat.HookSpec{plain, gated} {
@@ -397,7 +397,7 @@ func TestDeathBlastHooksCarryNoTrigger(t *testing.T) {
 	// The next tick the queue releases both, and the executor drops the one gated to on_hit.
 	w.Tick()
 
-	dispatched := cardinaltest.Signals[combat.DispatchedHookSignal](w)
+	dispatched := worldtest.Signals[combat.DispatchedHookSignal](w)
 	require.Len(t, dispatched, 1)
 	require.True(t, sameSpec(plain, dispatched[0].Context.Spec))
 }
@@ -448,8 +448,8 @@ func TestKillingBlowStartsTheFuseAbility(t *testing.T) {
 			bite := spawnAbility(w, bomber, combat.AbilityKit{AbilityID: "mob_bite"}, waiting)
 			fuse := spawnAbility(w, bomber, combat.AbilityKit{AbilityID: bomberFuse}, tc.fuse)
 
-			cardinaltest.SendSignal(w, combat.ApplyDamageSignal{Target: bomber, Caster: alice, Damage: 999})
-			cardinaltest.RunSystem[combat.DamageProcessingSystem](w)
+			worldtest.SendSignal(w, combat.ApplyDamageSignal{Target: bomber, Caster: alice, Damage: 999})
+			worldtest.RunSystem[combat.DamageProcessingSystem](w)
 
 			lit := w.TickNum()
 
@@ -466,9 +466,9 @@ func TestKillingBlowStartsTheFuseAbility(t *testing.T) {
 
 			// A blow that lands while the fuse burns is absorbed: the ability is not started again
 			// and the lock is not stamped again (enemy_death_fuse.go:59).
-			cardinaltest.Set(w, fuse, waiting)
-			cardinaltest.SendSignal(w, combat.ApplyDamageSignal{Target: bomber, Caster: alice, Damage: 999})
-			cardinaltest.RunSystem[combat.DamageProcessingSystem](w)
+			worldtest.Set(w, fuse, waiting)
+			worldtest.SendSignal(w, combat.ApplyDamageSignal{Target: bomber, Caster: alice, Damage: 999})
+			worldtest.RunSystem[combat.DamageProcessingSystem](w)
 
 			require.Equal(t, 1, mustGet[combat.Health](t, w, bomber).HP)
 			require.Equal(t, lit+fuseTicks, mustGet[combat.MobAbilityState](t, w, bomber).CastLockUntilTick)
@@ -485,8 +485,8 @@ func TestKillingBlowStartsTheFuseAbility(t *testing.T) {
 		alice := spawnPlayer(w, w.Player("alice"), "Alice", 100)
 		bomber := spawnBomber(w, fuseTicks)
 
-		cardinaltest.SendSignal(w, combat.ApplyDamageSignal{Target: bomber, Caster: alice, Damage: 999})
-		cardinaltest.RunSystem[combat.DamageProcessingSystem](w)
+		worldtest.SendSignal(w, combat.ApplyDamageSignal{Target: bomber, Caster: alice, Damage: 999})
+		worldtest.RunSystem[combat.DamageProcessingSystem](w)
 
 		require.Equal(t, 1, mustGet[combat.Health](t, w, bomber).HP)
 		require.Equal(t, w.TickNum()+fuseTicks, mustGet[combat.MobAbilityState](t, w, bomber).CastLockUntilTick)
@@ -502,7 +502,7 @@ func TestKillingBlowStartsTheFuseAbility(t *testing.T) {
 		alice := spawnPlayer(w, w.Player("alice"), "Alice", 100)
 		bomber := spawnBomber(w, 0)
 
-		cardinaltest.SendSignal(w, combat.ApplyDamageSignal{Target: bomber, Caster: alice, Damage: 999})
+		worldtest.SendSignal(w, combat.ApplyDamageSignal{Target: bomber, Caster: alice, Damage: 999})
 		w.Tick()
 
 		require.Equal(t, w.TickNum(), mustGet[combat.MobAbilityState](t, w, bomber).CastLockUntilTick)
@@ -542,11 +542,11 @@ func TestApplyDamageHookNamesItsSourceAbility(t *testing.T) {
 			})
 			w.Tick()
 
-			damages := cardinaltest.Signals[combat.ApplyDamageSignal](w)
+			damages := worldtest.Signals[combat.ApplyDamageSignal](w)
 			require.Len(t, damages, 1)
 			require.Equal(t, tc.want, damages[0].SourceAbilityID)
 
-			applied := cardinaltest.Signals[combat.DamageAppliedSignal](w)
+			applied := worldtest.Signals[combat.DamageAppliedSignal](w)
 			require.Len(t, applied, 1)
 			require.Equal(t, tc.want, applied[0].SourceAbilityID)
 		})

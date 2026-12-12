@@ -18,25 +18,25 @@ const (
 	RoleDB      = "db"
 	RoleService = "service"
 
-	// CardinalImageLabel marks images built by `world`; purge --image prunes by it.
-	CardinalImageLabel = "world-cli"
-	CardinalImageValue = "cardinal"
-	// CardinalImageNameLabel is the image's own name. Predates ProjectLabel, so purge
+	// WorldImageLabel marks images built by `world`; purge --image prunes by it.
+	WorldImageLabel = "world-cli"
+	WorldImageValue = "world"
+	// WorldImageNameLabel is the image's own name. Predates ProjectLabel, so purge
 	// falls back to it to recognise images an older CLI built.
-	CardinalImageNameLabel = "world-cli-image-name"
-	// CardinalServiceNameLabel is the representative service the image was built for.
-	CardinalServiceNameLabel = "world-cli-service-name"
+	WorldImageNameLabel = "world-cli-image-name"
+	// WorldServiceNameLabel is the representative service the image was built for.
+	WorldServiceNameLabel = "world-cli-service-name"
 
 	// BaseImage is the distroless runtime base for built-from-source images.
 	BaseImage = "gcr.io/distroless/base-debian12"
 
-	// GoBuilderImage is the Go toolchain build stage shared by Cardinal shards and
+	// GoBuilderImage is the Go toolchain build stage shared by World shards and
 	// built-from-source game services. Keep the Go version in sync with .prototools
 	// (go = "...").
 	GoBuilderImage = "golang:1.27.4-bookworm"
 )
 
-// Build args of cardinal.Dockerfile. Each one needs a matching ARG there: BuildKit
+// Build args of world.Dockerfile. Each one needs a matching ARG there: BuildKit
 // drops an undeclared build arg with only a warning.
 const (
 	ShardPathBuildArg = "SHARD_PATH"

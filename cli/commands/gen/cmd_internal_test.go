@@ -1,21 +1,24 @@
 package gen
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
+	"github.com/argus-labs/world-engine/pkg/world/wire/wiregen"
 )
 
 // The packages the tests run the command on, relative to this directory.
 const (
-	kitchenPkg = "../../../pkg/cardinal/wire/internal/kitchen"
+	kitchenPkg = "../../../pkg/world/wire/internal/kitchen"
 	pantryPkg  = kitchenPkg + "/pantry"
 	combatPkg  = "../../../pkg/examples/rampage/combat"
 	// stalePkg has generated code that is out of date and no lock, and stays that way.
-	stalePkg = "../../../pkg/cardinal/wire/wiregen/testdata/stale"
+	stalePkg = "../../../pkg/world/wire/wiregen/testdata/stale"
 )
 
 func TestParseRenames(t *testing.T) {
@@ -74,4 +77,17 @@ func TestRunRefusesBadInput(t *testing.T) {
 	require.Error(t, err)
 	require.NotErrorIs(t, err, ErrDrift)
 	assert.ErrorContains(t, err, "combat.Nope")
+}
+
+// TestRunRefusesTheOldLockName: where a cardinal.lock sits and no world.lock, `world gen` refuses
+// and says how to move the lock, rather than start a new one that renumbers every type.
+func TestRunRefusesTheOldLockName(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cardinal.lock"), []byte("epoch 1\n"), 0o600))
+
+	err := (&Cmd{Packages: []string{kitchenPkg, pantryPkg}, Lock: filepath.Join(dir, wire.LockFileName), Check: true}).Run()
+	require.ErrorIs(t, err, wiregen.ErrOldLock)
+	require.ErrorContains(t, err, "git mv cardinal.lock world.lock")
 }

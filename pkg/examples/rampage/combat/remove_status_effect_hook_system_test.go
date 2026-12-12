@@ -12,9 +12,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // The selectors of the shipped hooks these tests read.
@@ -58,11 +58,11 @@ func TestRemoveStatusEffectClearsShippedWyvernSlow(t *testing.T) {
 			require.True(t, w.Alive(target))
 
 			// An entity with no buff left has no BuffList row: every sum is zero.
-			sums, _ := cardinaltest.Get[combat.BuffList](w, target)
+			sums, _ := worldtest.Get[combat.BuffList](w, target)
 			require.Zero(t, sums.MovementSpeedModifierSum,
 				"the target must move at full speed again")
 
-			removed := cardinaltest.Events[combat.StatusEffectRemoved](w)
+			removed := worldtest.Events[combat.StatusEffectRemoved](w)
 			require.Len(t, removed, 1)
 			require.Equal(t, slows[0].Tag, removed[0].EffectID,
 				"the client clears the icon it tracked under the applied tag")
@@ -117,7 +117,7 @@ func TestRemoveStatusEffectSparesUntargetedBuffs(t *testing.T) {
 			require.Len(t, kept, 1)
 			require.Equal(t, tc.spared.Tag, kept[0].Tag)
 
-			removed := cardinaltest.Events[combat.StatusEffectRemoved](w)
+			removed := worldtest.Events[combat.StatusEffectRemoved](w)
 			require.Len(t, removed, 1)
 			require.Equal(t, tc.removed.Tag, removed[0].EffectID)
 		})
@@ -137,6 +137,6 @@ func shippedHookOfKind(t *testing.T, selector string, kind combat.HookKind) comb
 	return spec
 }
 
-func emitHook(w *cardinaltest.World, target cardinal.Entity, spec combat.HookSpec) {
+func emitHook(w *worldtest.World, target world.Entity, spec combat.HookSpec) {
 	sendHook(w, combat.HookContext{Target: target, Spec: spec})
 }

@@ -24,7 +24,7 @@ func (s *mcpServer) registerInspectShardTool(srv *server.MCPServer) {
 	inspectShardTool := mcp.NewTool(
 		"inspect_shard",
 		mcp.WithDescription(
-			"Inspect the runtime state of a specific Cardinal shard: its pool and per-container "+
+			"Inspect the runtime state of a specific World shard: its pool and per-container "+
 				"phase/readiness/restarts. Requires a running world.",
 		),
 		mcp.WithInputSchema[InspectShardInput](),

@@ -5,14 +5,14 @@ package arena
 import (
 	_ "embed"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
-//go:embed cardinal.lock
+//go:embed world.lock
 var wireLock string
 
-// WireLock returns the text of the cardinal.lock these codecs were generated from. A host passes it to
+// WireLock returns the text of the world.lock these codecs were generated from. A host passes it to
 // wire.BindText, which refuses to start a shard whose types the lock does not pin.
 func WireLock() string {
 	return wireLock
@@ -101,7 +101,7 @@ func wireAppendMove(b []byte, v *Move) []byte {
 }
 
 func wireAppendRoster(b []byte, v *Roster) []byte {
-	b = wireFieldListOfCardinalIdentity(b, 1, &v.Present)
+	b = wireFieldListOfWorldIdentity(b, 1, &v.Present)
 	b = wire.AppendUint(b, 2, v.Runs)
 
 	return b
@@ -153,7 +153,7 @@ func wireDecodeCast(r *wire.Reader, v *Cast) {
 		case 1:
 			v.Slot = wire.ReadUint[uint32](r)
 		case 2:
-			v.Target = wire.ReadFixed64[cardinal.Entity](r)
+			v.Target = wire.ReadFixed64[world.Entity](r)
 		default:
 			r.Skip()
 		}
@@ -192,9 +192,9 @@ func wireDecodeHero(r *wire.Reader, v *Hero) {
 		case 1:
 			v.Seat = wire.ReadUint[uint32](r)
 		case 2:
-			v.CastReadyAt = wire.ReadUint[cardinal.TickNum](r)
+			v.CastReadyAt = wire.ReadUint[world.TickNum](r)
 		case 3:
-			v.SwingReadyAt = wire.ReadUint[cardinal.TickNum](r)
+			v.SwingReadyAt = wire.ReadUint[world.TickNum](r)
 		case 4:
 			v.Casts = wire.ReadUint[uint32](r)
 		case 5:
@@ -209,7 +209,7 @@ func wireDecodeHeroRevived(r *wire.Reader, v *HeroRevived) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Hero = wire.ReadFixed64[cardinal.Entity](r)
+			v.Hero = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			v.HP = wire.ReadSint[int](r)
 		default:
@@ -237,7 +237,7 @@ func wireDecodeMob(r *wire.Reader, v *Mob) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Target = wire.ReadFixed64[cardinal.Entity](r)
+			v.Target = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			v.Speed = wire.ReadFloat64[float64](r)
 		case 3:
@@ -262,12 +262,12 @@ func wireDecodeMove(r *wire.Reader, v *Move) {
 }
 
 func wireDecodeRoster(r *wire.Reader, v *Roster) {
-	var items1 []cardinal.Identity
+	var items1 []world.Identity
 
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			items1 = wireReadListOfCardinalIdentity(r, items1)
+			items1 = wireReadListOfWorldIdentity(r, items1)
 		case 2:
 			v.Runs = wire.ReadUint[uint32](r)
 		default:
@@ -320,7 +320,7 @@ func wireDecodeWave(r *wire.Reader, v *Wave) {
 		case 1:
 			v.Run = wire.ReadUint[uint32](r)
 		case 2:
-			v.StartedAt = wire.ReadUint[cardinal.TickNum](r)
+			v.StartedAt = wire.ReadUint[world.TickNum](r)
 		case 3:
 			v.Seated = wire.ReadBool[bool](r)
 		case 4:
@@ -330,7 +330,7 @@ func wireDecodeWave(r *wire.Reader, v *Wave) {
 		case 6:
 			v.BossAlive = wire.ReadBool[bool](r)
 		case 7:
-			v.BossDueAt = wire.ReadUint[cardinal.TickNum](r)
+			v.BossDueAt = wire.ReadUint[world.TickNum](r)
 		case 8:
 			v.BossSlain = wire.ReadUint[uint32](r)
 		default:
@@ -343,9 +343,9 @@ func wireDecodeWelcome(r *wire.Reader, v *Welcome) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Identity = wire.ReadString[cardinal.Identity](r)
+			v.Identity = wire.ReadString[world.Identity](r)
 		case 2:
-			v.Hero = wire.ReadFixed64[cardinal.Entity](r)
+			v.Hero = wire.ReadFixed64[world.Entity](r)
 		case 3:
 			v.Seat = wire.ReadUint[uint32](r)
 		default:
@@ -393,7 +393,7 @@ func wireEqualMove(a, b *Move) bool {
 }
 
 func wireEqualRoster(a, b *Roster) bool {
-	return a.Present.EqualFunc(b.Present, wireSameCardinalIdentity) &&
+	return a.Present.EqualFunc(b.Present, wireSameWorldIdentity) &&
 		a.Runs == b.Runs
 }
 
@@ -419,7 +419,7 @@ func wireEqualWelcome(a, b *Welcome) bool {
 	return *a == *b
 }
 
-func wireFieldListOfCardinalIdentity(b []byte, num uint32, v *cardinal.List[cardinal.Identity]) []byte {
+func wireFieldListOfWorldIdentity(b []byte, num uint32, v *world.List[world.Identity]) []byte {
 	for e := range v.Values() {
 		b = wire.PutString(b, num, e)
 	}
@@ -427,10 +427,10 @@ func wireFieldListOfCardinalIdentity(b []byte, num uint32, v *cardinal.List[card
 	return b
 }
 
-func wireReadListOfCardinalIdentity(r *wire.Reader, items []cardinal.Identity) []cardinal.Identity {
-	return append(items, wire.ReadString[cardinal.Identity](r))
+func wireReadListOfWorldIdentity(r *wire.Reader, items []world.Identity) []world.Identity {
+	return append(items, wire.ReadString[world.Identity](r))
 }
 
-func wireSameCardinalIdentity(x, y cardinal.Identity) bool {
+func wireSameWorldIdentity(x, y world.Identity) bool {
 	return x == y
 }

@@ -38,7 +38,7 @@
 //
 // # The lock
 //
-// cardinal.lock, arena.proto and wire.gen.go are written by `world gen` run on this package alone.
+// world.lock, arena.proto and wire.gen.go are written by `world gen` run on this package alone.
 // The lock was started by hand with one line, a retired type ID 999, so that `world gen`, which
 // never hands out a number at or below one it has retired, numbers the arena's types from 1000:
 // a shard that holds this package and combat needs the two to have different type IDs. Package

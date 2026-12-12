@@ -1,0 +1,352 @@
+syntax = "proto3";
+
+// The messages a World v2 session stream carries. They are the same for every game: rows,
+// singleton values, events and command bodies travel as opaque bytes in the game's own generated
+// encoding, named by a numeric type ID that the game's world.lock pins.
+//
+// This file defines messages only. The session RPC that carries them is defined with the
+// transport. pkg/world/wire/FRAME.md is the implementer's guide: what a client must do
+// with each message, and how the opaque payloads are encoded.
+//
+// Compatibility: this file is append-only. A field number or enum value is never reused or
+// retyped. A reader ignores fields and enum values it does not know.
+package worldengine.world.v2;
+
+option csharp_namespace = "WorldEngine.Proto.World.V2";
+option go_package = "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2;worldv2";
+
+// ClientMessage is one message from a client to a shard on a session stream.
+message ClientMessage {
+  oneof kind {
+    // The first message on every stream, sent exactly once.
+    ClientHello hello = 1;
+
+    // A command for the shard to run. Valid only after the server's hello reported OK.
+    Command command = 2;
+  }
+}
+
+// ServerMessage is one message from a shard to a client on a session stream.
+//
+// After an OK hello the server sends one baseline (as one or more Baseline messages), and then
+// tick frames in increasing tick order. Between the frames it sends the replies to durable
+// commands, each batch once the tick that answered them is in the shard's journal.
+message ServerMessage {
+  oneof kind {
+    // The first message on every stream, sent exactly once.
+    ServerHello hello = 1;
+
+    // A full copy of the state this session may see, at a tick boundary.
+    Baseline baseline = 2;
+
+    // What changed for this session in one tick.
+    TickFrame tick = 3;
+
+    // Replies that travel outside a tick frame: the replies to this session's durable commands.
+    ReplyBatch replies = 4;
+
+    // The shard is ending the session, and why. The last message of a stream: see Goodbye.
+    Goodbye goodbye = 5;
+  }
+}
+
+// ClientHello opens a session and says which schema the client was generated from.
+message ClientHello {
+  // The protocol epoch of the world.lock the client's code was generated from. The shard
+  // refuses a client whose epoch differs from its own.
+  uint32 protocol_epoch = 1;
+
+  // The schema hash of that world.lock, as the generator emitted it. Opaque: compare it for
+  // equality and nothing else. Within one protocol epoch a client and a shard with different
+  // hashes still interoperate, because schema changes inside an epoch are additions only.
+  bytes schema_hash = 2;
+
+  // The stream epoch from the last ServerHello this client received from this shard, or 0 when
+  // it has none.
+  uint64 stream_epoch = 3;
+
+  // The reconnect token from that ServerHello: it names the sequence space the client's command
+  // numbers are counted in. A client that holds none, because it has just started, sends the
+  // field with no bytes in it: the shard then starts a sequence space for it, so its numbers can
+  // begin at 1 whatever an earlier instance of the same identity sent. A hello without the field
+  // is taken the same way: the field's presence means nothing.
+  optional bytes reconnect_token = 4;
+}
+
+// HelloStatus is the outcome of the handshake.
+enum HelloStatus {
+  HELLO_STATUS_UNSPECIFIED = 0;
+
+  // The session is open. A baseline follows.
+  HELLO_STATUS_OK = 1;
+
+  // The client's protocol epoch is not the shard's: the client must be updated. The server
+  // sends nothing else and ends the stream.
+  HELLO_STATUS_UPDATE_REQUIRED = 2;
+}
+
+// ServerHello answers ClientHello. A client treats any status other than OK, including one it
+// does not know, as a refusal.
+message ServerHello {
+  // 7 is held for per-table replication settings (sync rate).
+  reserved 7;
+
+  // The protocol epoch of the shard's world.lock.
+  uint32 protocol_epoch = 1;
+
+  // The schema hash of the shard's world.lock.
+  bytes schema_hash = 2;
+
+  // Identifies one process of the shard. Tick numbers and entity IDs mean something only inside
+  // one stream epoch. A shard that stops or is killed and starts again from its journal comes
+  // back with a new stream epoch: a client that sees a value different from the one it held must
+  // drop its state. Whether its command sequence numbers go on, and its unanswered commands
+  // with them, is said by reconnect_token below.
+  uint64 stream_epoch = 3;
+
+  HelloStatus status = 4;
+
+  // Human-readable detail when status is not OK. Not for parsing.
+  string message = 5;
+
+  // The shard's fixed tick rate, in ticks per second. Tick numbers convert to time with it.
+  uint32 tick_rate = 6;
+
+  // Names the sequence space the shard counts this session's command numbers in. Opaque: a
+  // client keeps it with the stream epoch, sends both in its next ClientHello, and compares what
+  // comes back for equality. Equal means the shard still remembers the client's recent numbers:
+  // the client sends its unanswered commands again, with their numbers, and goes on counting.
+  // Different, inside one stream epoch, means the shard has started a new sequence space: the
+  // client fails its unanswered commands, whose outcome it cannot learn, and counts from 1 again.
+  bytes reconnect_token = 8;
+}
+
+// GoodbyeReason says why a shard ends a session it had accepted.
+enum GoodbyeReason {
+  // No reason this build has a name for. A client treats it, and any value it does not know, as
+  // an end after which it must not open a new stream by itself.
+  GOODBYE_REASON_UNSPECIFIED = 0;
+
+  // A newer session of the same identity replaced this one. The client fails its unanswered
+  // commands and does not open a new stream by itself: two instances that both did would replace
+  // each other for ever.
+  GOODBYE_REASON_REPLACED = 1;
+
+  // The client sent more than the shard takes: more of its commands waited for a tick than the
+  // shard holds for one session, or a message was larger than the shard reads. The client does
+  // not open a new stream by itself: it would do the same again.
+  GOODBYE_REASON_FLOODED = 2;
+
+  // The client did not read the stream fast enough. It may open a new stream at once.
+  GOODBYE_REASON_LAGGED = 3;
+
+  // The shard's journal fell behind, and the replies to the session's durable commands that waited
+  // for it could not be kept. The client may open a new stream at once.
+  GOODBYE_REASON_STALLED = 4;
+
+  // The shard is stopping. The client may open a new stream at once.
+  GOODBYE_REASON_STOPPING = 5;
+}
+
+// Goodbye says that the shard is ending the session, and why. It is the last message of the
+// stream: the shard sends nothing after it, and it neither runs nor answers a command that
+// arrives after it.
+//
+// A client that has read a Goodbye knows how its stream ended, whatever its transport reports
+// afterwards: the status of the RPC, a reset of the stream, or nothing at all. It must answer:
+// stop sending on the stream at once and close its half of it. The shard ends its own half, with
+// the status it ends such a stream with, when the client's half is closed or a few seconds have
+// passed. A client that does not close its half waits those seconds for the status, behind which
+// the stream may then be reset.
+message Goodbye {
+  GoodbyeReason reason = 1;
+
+  // The shard's words for the reason, for a log. Not for parsing.
+  string message = 2;
+}
+
+// Command is one input from a client.
+message Command {
+  // The client's sequence number for this command, echoed in its Reply. A client starts at 1,
+  // counts up by 1, and never reuses a number for a different command inside one sequence space
+  // (see ServerHello.reconnect_token). After a reconnect into the same sequence space it sends
+  // a command that has no reply yet again, under the number it had. It never sends a number 128
+  // or more above that of its oldest command without a reply: the shard remembers that many
+  // numbers back, and no further.
+  uint64 seq = 1;
+
+  // The type ID of the command, from world.lock.
+  uint32 type_id = 2;
+
+  // The command body in the game's generated encoding.
+  bytes payload = 3;
+}
+
+// Baseline is a full copy of what the session may see at the end of tick `tick`. It replaces
+// everything the client holds: rows and singleton values not in the baseline do not exist.
+//
+// A large baseline is split over consecutive Baseline messages with the same tick. Every part
+// but the last sets `more`. The client clears its state when the first part arrives and may read
+// it once the last part is applied.
+message Baseline {
+  // The tick the baseline was taken at. Tick frames that follow have greater ticks.
+  uint64 tick = 1;
+
+  // The rows of each table. A table may appear in more than one entry and in more than one part.
+  repeated TableUpserts tables = 2;
+
+  // The singleton values. A singleton that is absent holds its zero value.
+  repeated SingletonUpsert singletons = 3;
+
+  // Set when another Baseline message of the same baseline follows.
+  bool more = 4;
+}
+
+// TickFrame is what one committed tick changed, as far as this session may see it.
+//
+// A client applies the sections in field-number order: upserts, singletons, events, deletes,
+// replies. Events come before deletes so that an event about an entity destroyed this tick is
+// handled while the client still holds the entity's rows. Replies come last so that a command's
+// effects are visible when its reply is delivered.
+message TickFrame {
+  // The tick this frame describes. Frames arrive in increasing tick order, but not every tick
+  // produces a frame for every session.
+  uint64 tick = 1;
+
+  // Rows inserted or changed, grouped by table.
+  repeated TableUpserts upserts = 2;
+
+  // Singletons whose value changed.
+  repeated SingletonUpsert singletons = 3;
+
+  // Events emitted this tick, grouped by event type.
+  repeated EventBatch events = 4;
+
+  // Rows removed, grouped by table.
+  repeated TableDeletes deletes = 5;
+
+  // The outcome of this session's commands that ran this tick, and of the ones the shard refused
+  // without running them since the frame before. The reply to a command the game declared
+  // durable is not here: it travels in a ReplyBatch, once this tick is in the shard's journal.
+  repeated Reply replies = 6;
+
+  // Set when the tick committed a reset of the run. The deletes of this frame remove every row
+  // the session held, and entity IDs start again from the first: an ID in a later frame names a
+  // new entity, even when an entity before the reset had the same ID.
+  bool reset = 7;
+}
+
+// TableUpserts holds rows of one table to insert or replace.
+//
+// Row i belongs to the entity whose index is indexes[i] and whose generation is generations[i];
+// the 64-bit entity ID is index << 32 | generation. The three lists have the same length. A row
+// replaces any row the client holds for that entity in that table.
+message TableUpserts {
+  // The type ID of the table's row type, from world.lock.
+  uint32 type_id = 1;
+
+  // Entity indexes, one per row.
+  repeated uint32 indexes = 2;
+
+  // Entity generations, one per row.
+  repeated uint32 generations = 3;
+
+  // Row values in the game's generated encoding, one per row. A row whose fields are all zero is
+  // an empty value; it is still present.
+  repeated bytes rows = 4;
+}
+
+// SingletonUpsert replaces the value of one singleton.
+message SingletonUpsert {
+  // The type ID of the singleton, from world.lock.
+  uint32 type_id = 1;
+
+  // The value in the game's generated encoding.
+  bytes value = 2;
+}
+
+// EventBatch holds the events of one type, in the order the shard emitted them. The shard keeps
+// no order between events of different types in the same tick.
+message EventBatch {
+  // The type ID of the event, from world.lock.
+  uint32 type_id = 1;
+
+  // Event values in the game's generated encoding.
+  repeated bytes payloads = 2;
+}
+
+// TableDeletes names rows of one table to remove. Entry i is the entity whose index is
+// indexes[i] and whose generation is generations[i]. The two lists have the same length. A
+// delete for a row the client does not hold is ignored.
+message TableDeletes {
+  // The type ID of the table's row type, from world.lock.
+  uint32 type_id = 1;
+
+  // Entity indexes, one per deleted row.
+  repeated uint32 indexes = 2;
+
+  // Entity generations, one per deleted row.
+  repeated uint32 generations = 3;
+}
+
+// ReplyCode classifies the outcome of one command. A client treats a code it does not know as a
+// failure.
+enum ReplyCode {
+  REPLY_CODE_UNSPECIFIED = 0;
+
+  // The command was accepted. Its effects are in this frame; for a reply in a ReplyBatch, in the
+  // frame of Reply.tick, which the client was sent before the reply.
+  REPLY_CODE_OK = 1;
+
+  // The game rejected the command. Reply.message is the game's message for the player.
+  REPLY_CODE_REJECTED = 2;
+
+  // The command failed inside the shard. Reply.message says nothing about why.
+  REPLY_CODE_INTERNAL = 3;
+
+  // No system handled the command this tick.
+  REPLY_CODE_UNHANDLED = 4;
+
+  // This sender may not send this command.
+  REPLY_CODE_FORBIDDEN = 5;
+
+  // The shard has no command with this type ID.
+  REPLY_CODE_UNKNOWN = 6;
+
+  // The payload is not a valid encoding of the command.
+  REPLY_CODE_MALFORMED = 7;
+
+  // The shard did not take the command: its sender is over the rate limit. The command did not
+  // run and its number is spent: send it again later, under a new number.
+  REPLY_CODE_THROTTLED = 8;
+
+  // The command's number is older than the numbers the shard remembers of its sender. The shard
+  // did not run it now and cannot say whether it ran before. A client that keeps its numbers
+  // within 128 of its oldest unanswered command never gets this.
+  REPLY_CODE_EXPIRED = 9;
+}
+
+// Reply is the outcome of one Command.
+message Reply {
+  // The seq of the Command this answers.
+  uint64 seq = 1;
+
+  ReplyCode code = 2;
+
+  // Text for the sender. Set for REJECTED; may be empty otherwise.
+  string message = 3;
+
+  // The tick that answered the command, in a reply that travels in a ReplyBatch. Zero in a reply
+  // of a TickFrame, which is of the frame's tick or was given without one.
+  uint64 tick = 4;
+}
+
+// ReplyBatch carries replies outside a tick frame: the replies to the session's commands that the
+// game declared durable. A shard that keeps a journal sends the reply to such a command only once
+// the tick that answered it is in the journal, which is after that tick's frame and may be after
+// the frames of later ticks; it is in no TickFrame. A client completes the commands by seq, as it
+// does for the replies of a frame. A reply whose seq no command is waiting under is ignored.
+message ReplyBatch {
+  // The replies, in the order the shard answered the commands.
+  repeated Reply replies = 1;
+}

@@ -162,7 +162,7 @@ func TestBufferedBuildContextSendsContentLength(t *testing.T) {
 	defer cli.Close()
 
 	opts := client.ImageBuildOptions{Dockerfile: testDockerfileName}
-	// The same call buildSingleCardinalWithDocker makes.
+	// The same call buildSingleWorldWithDocker makes.
 	resp, err := cli.ImageBuild(context.Background(), bytes.NewReader(buildContext), opts)
 	if err != nil {
 		t.Fatal(err)

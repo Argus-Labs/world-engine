@@ -1,0 +1,9 @@
+{
+  "name": "WorldEngine.World.UnitySample.Editor",
+  "rootNamespace": "WorldEngine.World.UnitySample.Editor",
+  "references": [],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "autoReferenced": false
+}

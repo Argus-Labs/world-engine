@@ -26,9 +26,9 @@ import (
 
 const worldEngineExamplePrefix = "github.com/argus-labs/world-engine/pkg/template/"
 
-// cardinalPackage is the import path of the Cardinal framework every template is built on. Tidy
+// worldPackage is the import path of the World framework every template is built on. Tidy
 // names it to `go get` when the module cannot be resolved.
-const cardinalPackage = "github.com/argus-labs/world-engine/pkg/cardinal"
+const worldPackage = "github.com/argus-labs/world-engine/pkg/world"
 
 //go:embed templates/go_mod_template
 var goModTemplate string
@@ -249,7 +249,7 @@ func moduleNameFromGoMod(dir, fallback string) string {
 
 // rewriteImportsIn rewrites example imports in all .go files in the directory.
 // It rewrites imports that reference github.com/argus-labs/world-engine/pkg/template/<template>/<rest>
-// to <moduleName>/<rest>. Engine imports (the Cardinal framework's packages) are preserved.
+// to <moduleName>/<rest>. Engine imports (the World framework's packages) are preserved.
 //
 // A rewritten file is formatted again, which sorts its import blocks: the module's name sorts
 // elsewhere than the template's path did, and `world gen --check` compares a generated file byte
@@ -341,8 +341,8 @@ func Tidy(ctx context.Context, projectDir string) error {
 	// Check for world-engine module resolution issues
 	outStr := string(out)
 	if strings.Contains(outStr, "module for package github.com/argus-labs/world-engine/") ||
-		strings.Contains(outStr, cardinalPackage) {
-		worldEngineURL := cardinalPackage + "@" + version.WorldEngine()
+		strings.Contains(outStr, worldPackage) {
+		worldEngineURL := worldPackage + "@" + version.WorldEngine()
 		// #nosec G204 -- version.WorldEngine is this binary's own module version
 		if _, getErr := goCommand(ctx, absDir, "get", worldEngineURL).CombinedOutput(); getErr != nil {
 			return prettifyGoToolError(outStr)

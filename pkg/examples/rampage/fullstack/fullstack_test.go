@@ -16,9 +16,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/host"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/host"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // envInt returns the whole number an environment variable holds, or def when it is not set.
@@ -60,23 +60,23 @@ func requireNoGoroutineLeak(tb testing.TB, base int) {
 }
 
 // wireCode returns the reply code a client is sent for an outcome in the shard.
-func wireCode(code cardinal.ReplyCode) cardinalv2.ReplyCode {
+func wireCode(code world.ReplyCode) worldv2.ReplyCode {
 	switch code {
-	case cardinal.CodeOK:
-		return cardinalv2.ReplyCode_REPLY_CODE_OK
-	case cardinal.CodeRejected:
-		return cardinalv2.ReplyCode_REPLY_CODE_REJECTED
-	case cardinal.CodeInternal:
-		return cardinalv2.ReplyCode_REPLY_CODE_INTERNAL
-	case cardinal.CodeUnhandled:
-		return cardinalv2.ReplyCode_REPLY_CODE_UNHANDLED
-	case cardinal.CodeForbidden:
-		return cardinalv2.ReplyCode_REPLY_CODE_FORBIDDEN
-	case cardinal.CodeUnknown:
-		return cardinalv2.ReplyCode_REPLY_CODE_UNKNOWN
+	case world.CodeOK:
+		return worldv2.ReplyCode_REPLY_CODE_OK
+	case world.CodeRejected:
+		return worldv2.ReplyCode_REPLY_CODE_REJECTED
+	case world.CodeInternal:
+		return worldv2.ReplyCode_REPLY_CODE_INTERNAL
+	case world.CodeUnhandled:
+		return worldv2.ReplyCode_REPLY_CODE_UNHANDLED
+	case world.CodeForbidden:
+		return worldv2.ReplyCode_REPLY_CODE_FORBIDDEN
+	case world.CodeUnknown:
+		return worldv2.ReplyCode_REPLY_CODE_UNKNOWN
 	}
 
-	return cardinalv2.ReplyCode_REPLY_CODE_UNSPECIFIED
+	return worldv2.ReplyCode_REPLY_CODE_UNSPECIFIED
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -96,13 +96,13 @@ type replayOutput struct {
 	from, to, ticks uint64
 	// diverged is the first tick whose digest was not the journal's, when the replay was not ok.
 	diverged uint64
-	digests  map[cardinal.TickNum]uint64
+	digests  map[world.TickNum]uint64
 }
 
 func parseReplay(tb testing.TB, stdout string) replayOutput {
 	tb.Helper()
 
-	out := replayOutput{digests: map[cardinal.TickNum]uint64{}}
+	out := replayOutput{digests: map[world.TickNum]uint64{}}
 	number := func(text string, base int) uint64 {
 		n, err := strconv.ParseUint(text, base, 64)
 		require.NoError(tb, err)
@@ -115,7 +115,7 @@ func parseReplay(tb testing.TB, stdout string) replayOutput {
 		line := lines.Text()
 
 		if m := replayTick.FindStringSubmatch(line); m != nil {
-			out.digests[cardinal.TickNum(number(m[1], 10))] = number(m[2], 16)
+			out.digests[world.TickNum(number(m[1], 10))] = number(m[2], 16)
 
 			continue
 		}
@@ -166,7 +166,7 @@ func requireSameReplay(t *testing.T, b build, s setup, dir string, want *replaye
 // answered is what the replies the players were sent came to.
 type answered struct {
 	commands int
-	codes    map[cardinalv2.ReplyCode]int
+	codes    map[worldv2.ReplyCode]int
 	kinds    map[string]int
 	// batched counts the replies that came in a reply batch, and framed the replies a tick gave to
 	// a durable command that came in a frame instead, which a shard that holds them never sends.
@@ -178,7 +178,7 @@ type answered struct {
 func requireAnswered(t *testing.T, players []*player) answered {
 	t.Helper()
 
-	out := answered{codes: make(map[cardinalv2.ReplyCode]int), kinds: map[string]int{}}
+	out := answered{codes: make(map[worldv2.ReplyCode]int), kinds: map[string]int{}}
 
 	for i, p := range players {
 		// Read under the lock, assert after: a failed assertion runs the cleanups, and the
@@ -232,7 +232,7 @@ func TestFullStack(t *testing.T) {
 		sampleEvery = 20
 	)
 
-	ticks := cardinal.TickNum(envInt(t, "FULLSTACK_TICKS", 2000))
+	ticks := world.TickNum(envInt(t, "FULLSTACK_TICKS", 2000))
 	s := setup{
 		tickRate: envInt(t, "FULLSTACK_TICK_RATE", 100),
 		seats:    clients, mobs: 200, runTicks: 900, chaos: true, snapshotRate: 250,
@@ -355,10 +355,10 @@ func TestFullStack(t *testing.T) {
 	assert.Greater(t, check.compared, clients*int(ticks)/sampleEvery/2, "too few samples were compared")
 	assert.Positive(t, reconnects)
 	assert.Positive(t, supersedes)
-	assert.Positive(t, codes[cardinalv2.ReplyCode_REPLY_CODE_OK])
-	assert.Positive(t, codes[cardinalv2.ReplyCode_REPLY_CODE_REJECTED])
+	assert.Positive(t, codes[worldv2.ReplyCode_REPLY_CODE_OK])
+	assert.Positive(t, codes[worldv2.ReplyCode_REPLY_CODE_REJECTED])
 	assert.Positive(t, srv.out.aborted(), "no tick aborted")
-	assert.Positive(t, codes[cardinalv2.ReplyCode_REPLY_CODE_INTERNAL], "no command was in a tick that aborted")
+	assert.Positive(t, codes[worldv2.ReplyCode_REPLY_CODE_INTERNAL], "no command was in a tick that aborted")
 
 	for _, kind := range []string{"move", "cast", "swing", "attack", "inflict", "trip"} {
 		assert.Positive(t, kinds[kind], "no %s command was sent", kind)

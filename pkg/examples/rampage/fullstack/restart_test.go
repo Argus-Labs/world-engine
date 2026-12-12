@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // killed is what one kill of the shard came to.
@@ -28,7 +28,7 @@ type killed struct {
 }
 
 // waitFor waits until a session has applied the tick under a stream epoch.
-func waitFor(t *testing.T, f *field, srv *server, epoch uint64, tick cardinal.TickNum) {
+func waitFor(t *testing.T, f *field, srv *server, epoch uint64, tick world.TickNum) {
 	t.Helper()
 
 	deadline := time.Now().Add(5 * time.Minute)
@@ -137,9 +137,9 @@ func TestKillAndRestart(t *testing.T) {
 		seats:    clients, mobs: 200, runTicks: 500, chaos: true, snapshotRate: 100,
 	}
 	// stretch is how long the last process serves, at least.
-	stretch := cardinal.TickNum(envInt(t, "FULLSTACK_STRETCH", 300))
+	stretch := world.TickNum(envInt(t, "FULLSTACK_STRETCH", 300))
 	// A long run keeps as many samples of what the mirrors held as a short one.
-	sampleEvery := cardinal.TickNum(20 * max(1, kills/10))
+	sampleEvery := world.TickNum(20 * max(1, kills/10))
 
 	r := rand.New(rand.NewPCG(uint64(envInt(t, "FULLSTACK_SEED", 1)), 0x6b696c6c))
 	plan := append(windows(r, kills), window{})
@@ -183,7 +183,7 @@ func TestKillAndRestart(t *testing.T) {
 		running := starts[len(starts)-1]
 
 		// The sessions play under the process for a while, and then it dies.
-		waitFor(t, f, srv, running.streamEpoch, running.tick+cardinal.TickNum(40+r.IntN(80)))
+		waitFor(t, f, srv, running.streamEpoch, running.tick+world.TickNum(40+r.IntN(80)))
 
 		k := killed{where: srv.end(plan[i]), epoch: running.streamEpoch}
 		where[k.where]++
@@ -230,7 +230,7 @@ func TestKillAndRestart(t *testing.T) {
 	// tick with no frame missing since its last baseline. A process that was killed soon after it
 	// started may have had no session of some client.
 	want := make([]uint64, len(starts))
-	limits := map[uint64]cardinal.TickNum{}
+	limits := map[uint64]world.TickNum{}
 
 	for i, start := range starts {
 		want[i] = start.streamEpoch
@@ -304,7 +304,7 @@ func TestKillAndRestart(t *testing.T) {
 	// Nothing durable was lost: what each killed process left is still there, tick for tick. What
 	// the sessions had seen of a process when it died the next process may not have had: frames go
 	// out without waiting for the journal. Those kills are counted.
-	var seenLost, ticksLost cardinal.TickNum
+	var seenLost, ticksLost world.TickNum
 
 	for i, k := range died {
 		seen := f.highest(k.epoch)
@@ -405,7 +405,7 @@ type judged struct {
 // journal has, or one the shard sent again from memory to a client that repeated the command,
 // and it is then the outcome the journal has for the command from a tick it kept. A command that
 // is in the journal twice ran twice: its client sent it again, and the shard did not know it.
-func judgeReplies(t *testing.T, players []*player, replay *replayed, limits map[uint64]cardinal.TickNum) judged {
+func judgeReplies(t *testing.T, players []*player, replay *replayed, limits map[uint64]world.TickNum) judged {
 	t.Helper()
 
 	out := judged{twice: map[string]int{}}

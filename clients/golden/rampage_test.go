@@ -5,9 +5,9 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/clients/golden"
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	"github.com/argus-labs/world-engine/pkg/world"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // The Rampage combat module: the types of a real game, 56 of them registered. One scenario is a
@@ -40,7 +40,7 @@ func rampageFight(t *testing.T) *golden.Script {
 	s.Comment("Two players and three mobs, in a baseline of two parts, and the game phase.")
 	s.Connect()
 	s.Recv(f.hello(3, 20))
-	s.Recv(f.baseline(&cardinalv2.Baseline{
+	s.Recv(f.baseline(&worldv2.Baseline{
 		Tick: 400,
 		More: true,
 		Tables: f.upserts(
@@ -55,7 +55,7 @@ func rampageFight(t *testing.T) *golden.Script {
 		),
 		Singletons: f.singletons(combat.GamePhase{TowerMode: true}),
 	}))
-	s.Recv(f.baseline(&cardinalv2.Baseline{
+	s.Recv(f.baseline(&worldv2.Baseline{
 		Tick: 400,
 		Tables: f.upserts(
 			row{rat, combat.EnemyTag{Type: "rat"}},
@@ -73,7 +73,7 @@ func rampageFight(t *testing.T) *golden.Script {
 	}))
 
 	s.Comment("A tick of movement and a hit: a row is replaced, an event names two entities.")
-	s.Recv(f.tick(&cardinalv2.TickFrame{
+	s.Recv(f.tick(&worldv2.TickFrame{
 		Tick: 401,
 		Upserts: f.upserts(
 			row{rat, combat.Position{X: 3.5, Y: 3.5}},
@@ -93,7 +93,7 @@ func rampageFight(t *testing.T) *golden.Script {
 		StackBehavior: "refresh",
 	})
 	f.command(s, combat.AttackPlayerCommand{TargetNickname: "Nobody", Damage: 5})
-	s.Recv(f.tick(&cardinalv2.TickFrame{
+	s.Recv(f.tick(&worldv2.TickFrame{
 		Tick: 402,
 		Upserts: f.upserts(
 			row{
@@ -114,15 +114,15 @@ func rampageFight(t *testing.T) *golden.Script {
 		Events: f.events(combat.StatusEffectApplied{
 			EffectID: "402:burn", Target: bat, StatusKind: "burn", DurationSeconds: 2.5,
 		}),
-		Replies: []*cardinalv2.Reply{
-			reply(1, cardinalv2.ReplyCode_REPLY_CODE_OK, ""),
-			reply(2, cardinalv2.ReplyCode_REPLY_CODE_REJECTED, "no player is called Nobody"),
+		Replies: []*worldv2.Reply{
+			reply(1, worldv2.ReplyCode_REPLY_CODE_OK, ""),
+			reply(2, worldv2.ReplyCode_REPLY_CODE_REJECTED, "no player is called Nobody"),
 		},
 	}))
 
 	s.Comment("Five ticks without a frame, then the rat dies: the events about it arrive while its rows")
 	s.Comment("are still there, and then every row of it goes.")
-	s.Recv(f.tick(&cardinalv2.TickFrame{
+	s.Recv(f.tick(&worldv2.TickFrame{
 		Tick: 408,
 		Events: f.events(
 			combat.DamageApplied{Target: rat, Source: ann, Damage: 31, Tag: "projectile", IsCrit: true},
@@ -148,7 +148,7 @@ func rampageFight(t *testing.T) *golden.Script {
 	}))
 
 	s.Comment("The status effect ends, and the game is paused.")
-	s.Recv(f.tick(&cardinalv2.TickFrame{
+	s.Recv(f.tick(&worldv2.TickFrame{
 		Tick:       452,
 		Singletons: f.singletons(combat.GamePhase{Paused: true, TowerMode: true}),
 		Events:     f.events(combat.StatusEffectRemoved{EffectID: "402:burn", Target: bat}),
@@ -165,7 +165,7 @@ const (
 	benchParts = 3
 )
 
-func benchEntity(i int) cardinal.Entity {
+func benchEntity(i int) world.Entity {
 	return ent(uint32(i)+1, uint32(i%3)+1)
 }
 
@@ -197,7 +197,7 @@ func rampageBench(t *testing.T) *golden.Script {
 		}
 
 		slices := f.upserts(rows...)
-		s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 1000, More: part < benchParts-1, Tables: slices}))
+		s.Recv(f.baseline(&worldv2.Baseline{Tick: 1000, More: part < benchParts-1, Tables: slices}))
 	}
 
 	for step := 1; step <= 2; step++ {
@@ -209,7 +209,7 @@ func rampageBench(t *testing.T) *golden.Script {
 			rows = append(rows, row{benchEntity(i), combat.Position{X: x, Y: -x / 2, Altitude: float64(step)}})
 		}
 
-		s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 1000 + uint64(step), Upserts: f.upserts(rows...)}))
+		s.Recv(f.tick(&worldv2.TickFrame{Tick: 1000 + uint64(step), Upserts: f.upserts(rows...)}))
 	}
 
 	s.Comment("Frame 3: every mob gets another tag. 300 changed rows with a string each.")
@@ -219,7 +219,7 @@ func rampageBench(t *testing.T) *golden.Script {
 		rows = append(rows, row{benchEntity(i), combat.EnemyTag{Type: fmt.Sprintf("mob-%03d", i), IsElite: i%7 == 0}})
 	}
 
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 1003, Upserts: f.upserts(rows...)}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 1003, Upserts: f.upserts(rows...)}))
 
 	s.Comment("Frames 4 and 5: every mob loses its velocity, and gets one again. 300 rows removed, 300 added.")
 
@@ -229,8 +229,8 @@ func rampageBench(t *testing.T) *golden.Script {
 		back = append(back, row{benchEntity(i), combat.Velocity{X: float64(i), Y: 1}})
 	}
 
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 1004, Deletes: f.deletes(gone...)}))
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 1005, Upserts: f.upserts(back...)}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 1004, Deletes: f.deletes(gone...)}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 1005, Upserts: f.upserts(back...)}))
 
 	s.Comment("Frame 6: an event of numbers about every mob. 300 events.")
 
@@ -239,7 +239,7 @@ func rampageBench(t *testing.T) *golden.Script {
 		deaths = append(deaths, combat.EnemyDeath{Enemy: benchEntity(i), Pos: combat.Position{X: float64(i), Y: 2}})
 	}
 
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 1006, Events: f.events(deaths...)}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 1006, Events: f.events(deaths...)}))
 
 	return s
 }

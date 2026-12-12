@@ -14,8 +14,8 @@ package combat_test
 import (
 	"testing"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // galeRendWindbiter is the dumped instance of windbiter with upgrade_windbiter_evo_rend folded in.
@@ -53,7 +53,7 @@ func TestGaleRendMarkedReturnDoublesTheHit(t *testing.T) {
 	sendHook(w, pass)
 	w.Tick()
 
-	if mark, marked := cardinaltest.Get[combat.RendMark](w, enemy); !marked || mark.UntilTick == 0 {
+	if mark, marked := worldtest.Get[combat.RendMark](w, enemy); !marked || mark.UntilTick == 0 {
 		t.Fatalf("the outbound pass did not mark: %+v", mark)
 	}
 
@@ -61,7 +61,7 @@ func TestGaleRendMarkedReturnDoublesTheHit(t *testing.T) {
 	sendHook(w, pass)
 	w.Tick()
 
-	if mark, marked := cardinaltest.Get[combat.RendMark](w, enemy); marked {
+	if mark, marked := worldtest.Get[combat.RendMark](w, enemy); marked {
 		t.Fatalf("the return pass did not detonate: %+v", mark)
 	}
 

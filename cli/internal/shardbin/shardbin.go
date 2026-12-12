@@ -1,4 +1,4 @@
-// Package shardbin runs a shard's own binary from its project. A shard built on the Cardinal
+// Package shardbin runs a shard's own binary from its project. A shard built on the World
 // host (host.Main) has modes beside serving: replay, schedule and version. The CLI does not link
 // the game: it runs `go run <shard package> <mode> ...` in the project and reads what the mode
 // prints, which the host package documents and keeps stable.
@@ -24,9 +24,9 @@ import (
 // The variables the host reads what `world start` gives a shard from world.toml: the project,
 // the shard's instance ID and its tick rate.
 const (
-	projectEnv  = "CARDINAL_PROJECT"
-	shardIDEnv  = "CARDINAL_SHARD_ID"
-	tickRateEnv = "CARDINAL_TICK_RATE"
+	projectEnv  = "WORLD_PROJECT"
+	shardIDEnv  = "WORLD_SHARD_ID"
+	tickRateEnv = "WORLD_TICK_RATE"
 )
 
 // waitDelay is how long a cancelled run is waited for after the go command was killed.

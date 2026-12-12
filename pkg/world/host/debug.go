@@ -1,0 +1,458 @@
+package host
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"time"
+	"unsafe"
+
+	"connectrpc.com/connect"
+
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+)
+
+// maxStep bounds one Step call, which holds the tick loop for as long as it runs.
+const maxStep = 10_000
+
+// DebugModuleName is the module name of DebugModule, the prefix of its type's wire name.
+const DebugModuleName = "debug"
+
+// ResetRequested is the signal the debug service's Reset sends the shard.
+type ResetRequested struct{}
+
+// ResetSystem ends the run when the debug service asked for it.
+type ResetSystem struct {
+	Requests world.Recv[ResetRequested]
+	Reset    world.Reset
+}
+
+// Run implements the system.
+func (s ResetSystem) Run(world.Tick) {
+	if s.Requests.Len() > 0 {
+		s.Reset.Request()
+	}
+}
+
+// DebugModule returns the module a game includes to let the debug service's Reset end its run:
+// one host-injected signal, and the system that answers it by requesting a reset, as a system of
+// the game's own would. Without the module Reset answers that it is not implemented. The signal
+// is part of the game's wire schema and needs an entry in its world.lock.
+func DebugModule() world.ModuleDef {
+	return world.Module(DebugModuleName,
+		world.Signal[ResetRequested](world.External),
+		world.System[ResetSystem](),
+	)
+}
+
+// debugService is the v2 debug service: it steers the tick loop and reads the shard's state. It is
+// mounted when Options.Debug is set, with no authentication.
+type debugService struct {
+	host *Host
+}
+
+var _ worldv2connect.DebugServiceHandler = (*debugService)(nil)
+
+// between runs f between two ticks and maps a loop that is gone to a status.
+func (d *debugService) between(ctx context.Context, f func()) error {
+	if err := d.host.between(ctx, f); err != nil {
+		if errors.Is(err, errStopped) {
+			return connect.NewError(connect.CodeUnavailable, err)
+		}
+
+		return connect.NewError(connect.CodeCanceled, err)
+	}
+
+	return nil
+}
+
+// Introspect implements the debug service.
+func (d *debugService) Introspect(
+	context.Context, *connect.Request[worldv2.IntrospectRequest],
+) (*connect.Response[worldv2.IntrospectResponse], error) {
+	h := d.host
+	hash := h.catalog.SchemaHash()
+
+	// The schema and the schedule are fixed once the shard is built, so no tick boundary is
+	// needed to read them.
+	resp := &worldv2.IntrospectResponse{
+		TickRate:      uint32(h.opts.TickRate), //nolint:gosec // a tick rate
+		ProtocolEpoch: h.catalog.Epoch(),
+		SchemaHash:    hash[:],
+		Lock:          h.opts.Lock,
+		StreamEpoch:   h.meta.StreamEpoch,
+		InitSystems:   debugSystems(h.shard.InitSchedule()),
+		Systems:       debugSystems(h.shard.Schedule()),
+	}
+
+	for _, stage := range h.opts.Stages {
+		resp.Stages = append(resp.Stages, string(stage))
+	}
+
+	schema := h.shard.Schema()
+	for i := range schema {
+		entry := &schema[i]
+
+		typ := &worldv2.DebugType{
+			Name:      entry.Name,
+			Kind:      string(entry.Kind),
+			SyncEvery: uint32(max(entry.SyncEvery, 0)), //nolint:gosec // a small interval
+			Senders:   senderNames(entry.From),
+			External:  entry.External,
+			PerShard:  entry.PerShard,
+			Durable:   entry.Durable,
+		}
+
+		if entry.Kind == world.KindComponent || entry.Kind == world.KindSingleton {
+			typ.Visibility = entry.Visibility.String()
+		}
+
+		if bound, ok := h.catalog.ByName(entry.Name); ok {
+			typ.TypeId = bound.ID
+		}
+
+		resp.Types = append(resp.Types, typ)
+	}
+
+	return connect.NewResponse(resp), nil
+}
+
+func senderNames(from world.Senders) []string {
+	var out []string
+
+	if from&world.Players != 0 {
+		out = append(out, "players")
+	}
+
+	if from&world.Shards != 0 {
+		out = append(out, "shards")
+	}
+
+	if from&world.Host != 0 {
+		out = append(out, "host")
+	}
+
+	return out
+}
+
+func debugSystems(systems []world.ScheduledSystem) []*worldv2.DebugSystem {
+	out := make([]*worldv2.DebugSystem, len(systems))
+	for i := range systems {
+		sys := &systems[i]
+		out[i] = &worldv2.DebugSystem{
+			Name:      sys.Name,
+			Module:    sys.Module,
+			Stage:     string(sys.Stage),
+			Reads:     sys.Reads,
+			Writes:    sys.Writes,
+			Sends:     sys.Sends,
+			Receives:  sys.Recvs,
+			Commands:  sys.Commands,
+			Emits:     sys.Emits,
+			Pushes:    sys.Pushes,
+			Drains:    sys.Drains,
+			Posts:     sys.Posts,
+			Resources: sys.Resources,
+			Entities:  sys.Entities,
+			Reset_:    sys.Reset,
+		}
+	}
+
+	return out
+}
+
+// Pause implements the debug service.
+func (d *debugService) Pause(
+	ctx context.Context, _ *connect.Request[worldv2.PauseRequest],
+) (*connect.Response[worldv2.PauseResponse], error) {
+	h := d.host
+
+	var tick world.TickNum
+
+	if err := d.between(ctx, func() {
+		h.loop.paused = true
+		tick = h.shard.TickNum()
+	}); err != nil {
+		return nil, err
+	}
+
+	h.log.Info().Uint64("tick", uint64(tick)).Msg("the shard was paused by the debug service")
+
+	return connect.NewResponse(&worldv2.PauseResponse{TickHeight: uint64(tick)}), nil
+}
+
+// Resume implements the debug service.
+func (d *debugService) Resume(
+	ctx context.Context, _ *connect.Request[worldv2.ResumeRequest],
+) (*connect.Response[worldv2.ResumeResponse], error) {
+	h := d.host
+
+	if err := d.between(ctx, func() { h.loop.paused = false }); err != nil {
+		return nil, err
+	}
+
+	h.log.Info().Msg("the shard was resumed by the debug service")
+
+	return connect.NewResponse(&worldv2.ResumeResponse{}), nil
+}
+
+// Step implements the debug service.
+func (d *debugService) Step(
+	ctx context.Context, req *connect.Request[worldv2.StepRequest],
+) (*connect.Response[worldv2.StepResponse], error) {
+	h := d.host
+
+	ticks := max(req.Msg.GetTicks(), 1)
+	if ticks > maxStep {
+		return nil, connect.NewError(connect.CodeInvalidArgument,
+			fmt.Errorf("a step is at most %d ticks, and %d were asked for", maxStep, ticks))
+	}
+
+	var (
+		tick   world.TickNum
+		paused bool
+		failed error
+	)
+
+	if err := d.between(ctx, func() {
+		paused = h.loop.paused
+		if !paused {
+			return
+		}
+
+		for range ticks {
+			// Each stepped tick is a boundary like any other: the commands that arrived are taken.
+			start := time.Now()
+
+			h.sessions.Poll()
+			h.tick(start)
+
+			if failed = h.loop.failed; failed != nil {
+				break
+			}
+		}
+
+		tick = h.shard.TickNum()
+	}); err != nil {
+		return nil, err
+	}
+
+	switch {
+	case !paused:
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("the shard is not paused"))
+	case failed != nil:
+		return nil, connect.NewError(connect.CodeInternal, failed)
+	}
+
+	return connect.NewResponse(&worldv2.StepResponse{TickHeight: uint64(tick)}), nil
+}
+
+// Reset implements the debug service.
+func (d *debugService) Reset(
+	ctx context.Context, _ *connect.Request[worldv2.ResetRequest],
+) (*connect.Response[worldv2.ResetResponse], error) {
+	h := d.host
+
+	if !h.hasDebugModule {
+		return nil, connect.NewError(connect.CodeUnimplemented,
+			errors.New("the shard's manifest does not include host.DebugModule()"))
+	}
+
+	// The request is an input of the next tick, logged and replayed with it.
+	if err := d.between(ctx, func() {
+		h.loop.own = append(h.loop.own, world.Input{Sender: world.HostIdentity, Body: ResetRequested{}})
+	}); err != nil {
+		return nil, err
+	}
+
+	h.log.Info().Msg("a reset of the run was requested by the debug service")
+
+	return connect.NewResponse(&worldv2.ResetResponse{}), nil
+}
+
+// GetState implements the debug service.
+func (d *debugService) GetState(
+	ctx context.Context, req *connect.Request[worldv2.GetStateRequest],
+) (*connect.Response[worldv2.GetStateResponse], error) {
+	var (
+		resp   *worldv2.GetStateResponse
+		failed error
+	)
+
+	if err := d.between(ctx, func() { resp, failed = d.host.state(req.Msg) }); err != nil {
+		return nil, err
+	}
+
+	if failed != nil {
+		return nil, connect.NewError(connect.CodeInternal, failed)
+	}
+
+	return connect.NewResponse(resp), nil
+}
+
+// hasDebugModule reports whether a shard's schema declares the debug module's signal.
+func hasDebugModule(schema []world.SchemaEntry) bool {
+	return slices.ContainsFunc(schema, func(entry world.SchemaEntry) bool {
+		return entry.Type == reflect.TypeFor[ResetRequested]() && entry.External
+	})
+}
+
+// -------------------------------------------------------------------------------------------------
+// State
+// -------------------------------------------------------------------------------------------------
+
+// state renders the shard's state. It runs on the tick loop's goroutine, between ticks.
+func (h *Host) state(req *worldv2.GetStateRequest) (*worldv2.GetStateResponse, error) {
+	view := h.shard.View()
+	render := stateRenderer{catalog: h.catalog, json: !req.GetOmitJson(), only: req.GetTypes()}
+
+	resp := &worldv2.GetStateResponse{
+		IsPaused:   h.loop.paused,
+		TickHeight: uint64(view.Tick()),
+		Digest:     h.shard.Digest(),
+	}
+
+	if !req.GetOmitEntities() {
+		for i := range view.EntitySlots() {
+			slot := view.EntitySlot(i)
+			if !slot.Alive {
+				continue
+			}
+
+			resp.Entities = append(resp.Entities, &worldv2.DebugEntity{
+				Id:     uint64(i)<<32 | uint64(slot.Generation),
+				Owner:  string(slot.Owner),
+				Parent: uint64(slot.Parent),
+			})
+		}
+	}
+
+	for i := range view.Tables() {
+		table := view.Table(i)
+
+		entry, ok := render.wants(table.Entry())
+		if !ok {
+			continue
+		}
+
+		out := &worldv2.DebugTable{
+			TypeId: entry.ID, Name: entry.Name, Visibility: table.Entry().Visibility.String(),
+		}
+
+		for row := range table.Len() {
+			entity, ptr := table.Row(row)
+			payload, text := render.value(entry, ptr)
+			out.Rows = append(out.Rows, &worldv2.DebugRow{Entity: uint64(entity), Payload: payload, Json: text})
+		}
+
+		resp.Tables = append(resp.Tables, out)
+	}
+
+	for i := range view.Singletons() {
+		schema, ptr := view.Singleton(i)
+
+		entry, ok := render.wants(schema)
+		if !ok {
+			continue
+		}
+
+		payload, text := render.value(entry, ptr)
+		resp.Singletons = append(resp.Singletons, &worldv2.DebugSingleton{
+			TypeId: entry.ID, Name: entry.Name, Payload: payload, Json: text, Visibility: schema.Visibility.String(),
+		})
+	}
+
+	h.queues(view, &render, resp)
+
+	return resp, render.err
+}
+
+// queues renders the queues and the outboxes.
+func (h *Host) queues(view world.StateView, render *stateRenderer, resp *worldv2.GetStateResponse) {
+	for i := range view.Queues() {
+		queue := view.Queue(i)
+
+		entry, ok := render.wants(queue.Entry())
+		if !ok {
+			continue
+		}
+
+		out := &worldv2.DebugQueue{TypeId: entry.ID, Name: entry.Name}
+
+		for item := range queue.Len() {
+			payload, text := render.value(entry, queue.Item(item))
+			out.Items = append(out.Items, &worldv2.DebugItem{Payload: payload, Json: text})
+		}
+
+		resp.Queues = append(resp.Queues, out)
+	}
+
+	for i := range view.Outboxes() {
+		outbox := view.Outbox(i)
+
+		entry, ok := render.wants(outbox.Entry())
+		if !ok {
+			continue
+		}
+
+		out := &worldv2.DebugOutbox{TypeId: entry.ID, Name: entry.Name}
+
+		for at := range outbox.Len() {
+			msg := outbox.Message(at)
+			payload, text := render.value(entry, msg.Body)
+			out.Messages = append(out.Messages, &worldv2.DebugOutboxMessage{
+				Tick: uint64(msg.ID.Tick), Seq: msg.ID.Seq, To: string(msg.To), Payload: payload, Json: text,
+			})
+		}
+
+		resp.Outboxes = append(resp.Outboxes, out)
+	}
+}
+
+// stateRenderer encodes values for a state response: each as its wire bytes, which are exact, and
+// as JSON, which is for reading: see appendJSON.
+type stateRenderer struct {
+	catalog *wire.Catalog
+	json    bool
+	// only lists the wire names asked for. Empty means every type.
+	only []string
+	err  error
+}
+
+// wants returns the catalog entry of a type the response should include.
+func (r *stateRenderer) wants(schema *world.SchemaEntry) (*wire.Entry, bool) {
+	if len(r.only) > 0 && !slices.Contains(r.only, schema.Name) {
+		return nil, false
+	}
+
+	entry, ok := r.catalog.ByName(schema.Name)
+	if !ok {
+		r.err = errors.Join(r.err, fmt.Errorf("host: %s is not in the wire catalog", schema.Name))
+
+		return nil, false
+	}
+
+	return entry, true
+}
+
+func (r *stateRenderer) value(entry *wire.Entry, ptr unsafe.Pointer) ([]byte, string) {
+	payload := entry.Codec.Append(nil, ptr)
+
+	if !r.json {
+		return payload, ""
+	}
+
+	text, err := appendJSON(nil, reflect.NewAt(entry.Type, ptr).Elem())
+	if err != nil {
+		r.err = errors.Join(r.err, fmt.Errorf("host: render a %s as JSON: %w", entry.Name, err))
+
+		return payload, ""
+	}
+
+	return payload, string(text)
+}

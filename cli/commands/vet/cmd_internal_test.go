@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	cardinalvet "github.com/argus-labs/world-engine/pkg/cardinal/vet"
+	worldvet "github.com/argus-labs/world-engine/pkg/world/vet"
 
 	pkgerrors "github.com/argus-labs/world-engine/cli/internal/errors"
 )
@@ -32,13 +32,13 @@ const (
 // before each violation.
 func seededRules() map[string]string {
 	return map[string]string{
-		cardinalvet.RuleFMA:       "// fma:",
-		cardinalvet.RuleMathCall:  "// mathcall:",
-		cardinalvet.RuleFloatConv: "// floatconv:",
-		cardinalvet.RuleMapRange:  "// maprange:",
-		cardinalvet.RuleNondet:    "// nondet:",
-		cardinalvet.RuleSysState:  "// sysstate:",
-		cardinalvet.RuleDirective: "// directive:",
+		worldvet.RuleFMA:       "// fma:",
+		worldvet.RuleMathCall:  "// mathcall:",
+		worldvet.RuleFloatConv: "// floatconv:",
+		worldvet.RuleMapRange:  "// maprange:",
+		worldvet.RuleNondet:    "// nondet:",
+		worldvet.RuleSysState:  "// sysstate:",
+		worldvet.RuleDirective: "// directive:",
 	}
 }
 
@@ -73,7 +73,7 @@ func vet(t *testing.T, cmd Cmd) (string, error) {
 
 // TestVetReportsEverySeededViolation: on a package with one violation of each of the six
 // analyzers and one fused multiply-add, `world vet --json` reports each at its line, and nothing
-// else: the code that is clean, and the two findings a //cardinal:allow comment covers, stay out.
+// else: the code that is clean, and the two findings a //world:allow comment covers, stay out.
 // Not parallel: the assembly scan compiles the package for two targets.
 func TestVetReportsEverySeededViolation(t *testing.T) {
 	out, err := vet(t, Cmd{Packages: []string{seededPkg}, JSON: true})
@@ -101,7 +101,7 @@ func TestVetReportsEverySeededViolation(t *testing.T) {
 		assert.Equal(t, markedLine(t, marker), finding.Line, "%s: %s", finding.Rule, finding.Message)
 		assert.NotEmpty(t, finding.Message, finding.Rule)
 
-		if finding.Rule == cardinalvet.RuleFMA {
+		if finding.Rule == worldvet.RuleFMA {
 			assert.Zero(t, finding.Column, "the compiler attributes an instruction to a line")
 			assert.NotEmpty(t, finding.Sites)
 		} else {
@@ -113,18 +113,18 @@ func TestVetReportsEverySeededViolation(t *testing.T) {
 	}
 
 	assert.Empty(t, want, "rules with no finding")
-	assert.Zero(t, report.Counts[cardinalvet.RuleAssembly])
+	assert.Zero(t, report.Counts[worldvet.RuleAssembly])
 	assert.Len(t, report.Counts, 8, "every rule has a count, zero or not")
 }
 
-// TestVetReportFormat: without --json the output is the report cardinal-vet prints.
+// TestVetReportFormat: without --json the output is the report world-vet prints.
 func TestVetReportFormat(t *testing.T) {
 	t.Parallel()
 
 	out, err := vet(t, Cmd{Packages: []string{seededPkg}, NoScan: true})
 	require.NoError(t, err)
 
-	assert.True(t, strings.HasPrefix(out, "cardinal vet: 1 package, report mode\n"), out)
+	assert.True(t, strings.HasPrefix(out, "world vet: 1 package, report mode\n"), out)
 	assert.Contains(t, out, "assembly scan: skipped\n")
 	assert.Contains(t, out, "\nmathcall: 1\n")
 	assert.Contains(t, out, "\nsysstate: 1\n")
@@ -134,7 +134,7 @@ func TestVetReportFormat(t *testing.T) {
 	assert.Contains(t, out, "report mode: findings do not fail the run")
 
 	// What the library prints for the same run, byte for byte.
-	result, err := cardinalvet.Run(context.Background(), cardinalvet.Options{SkipScan: true}, seededPkg)
+	result, err := worldvet.Run(context.Background(), worldvet.Options{SkipScan: true}, seededPkg)
 	require.NoError(t, err)
 
 	var want bytes.Buffer
@@ -208,7 +208,7 @@ func TestVetIsCleanOnTheTemplate(t *testing.T) {
 	out, err := vet(t, Cmd{Packages: []string{templatePkgs}, Enforce: true})
 	require.NoError(t, err, out)
 
-	assert.Contains(t, out, "cardinal vet: 2 packages, enforce mode\n")
+	assert.Contains(t, out, "world vet: 2 packages, enforce mode\n")
 	assert.Contains(t, out, "assembly scan: arm64, amd64/v3\n")
 	assert.Contains(t, out, "  total         0\nno findings\n")
 }

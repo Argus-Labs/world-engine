@@ -13,22 +13,22 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // queuedHooks returns the hooks waiting on the delayed event queue, oldest first.
-func queuedHooks(w *cardinaltest.World) cardinal.List[combat.DelayedHook] {
-	return cardinaltest.GetSingleton[combat.DelayedQueue](w).Hooks
+func queuedHooks(w *worldtest.World) world.List[combat.DelayedHook] {
+	return worldtest.GetSingleton[combat.DelayedQueue](w).Hooks
 }
 
 // queuedDeaths returns the enemy deaths waiting on the delayed event queue, oldest first.
-func queuedDeaths(w *cardinaltest.World) cardinal.List[combat.DelayedDeath] {
-	return cardinaltest.GetSingleton[combat.DelayedQueue](w).Deaths
+func queuedDeaths(w *worldtest.World) world.List[combat.DelayedDeath] {
+	return worldtest.GetSingleton[combat.DelayedQueue](w).Deaths
 }
 
-type eventStamps struct{ executeAt, createdAt cardinal.TickNum }
+type eventStamps struct{ executeAt, createdAt world.TickNum }
 
 func stampsOf(queue combat.DelayedQueue) [2]eventStamps {
 	hook, death := queue.Hooks.At(0), queue.Deaths.At(0)
@@ -61,7 +61,7 @@ func TestDelayedEventsExpireOneTickPastTheTTL(t *testing.T) {
 				// what runs below can only have come back from the snapshot.
 				snap := w.Snapshot()
 
-				cardinaltest.SetSingleton(w, combat.DelayedQueue{})
+				worldtest.SetSingleton(w, combat.DelayedQueue{})
 				w.Restore(snap)
 			}
 
@@ -69,14 +69,14 @@ func TestDelayedEventsExpireOneTickPastTheTTL(t *testing.T) {
 			for w.TickNum() < start+ttlTicks-1 {
 				w.Tick()
 				require.Empty(t, ranHooks(w), "a hook ran at tick %d, before it was due", w.TickNum())
-				require.Empty(t, cardinaltest.Events[combat.EnemyDeath](w),
+				require.Empty(t, worldtest.Events[combat.EnemyDeath](w),
 					"a death was sent at tick %d, before it was due", w.TickNum())
 			}
 
 			w.Tick()
 			require.Equal(t, start+ttlTicks, w.TickNum())
 			require.Equal(t, []combat.HookContext{dueHook}, ranHooks(w), "the hook due at its TTL did not run")
-			require.Equal(t, []combat.EnemyDeath{dueDeath}, cardinaltest.Events[combat.EnemyDeath](w),
+			require.Equal(t, []combat.EnemyDeath{dueDeath}, worldtest.Events[combat.EnemyDeath](w),
 				"the death due at its TTL was not sent")
 			require.Equal(t, 1, queuedHooks(w).Len(), "the hook not yet due expired at its TTL")
 			require.Equal(t, 1, queuedDeaths(w).Len(), "the death not yet due expired at its TTL")
@@ -85,7 +85,7 @@ func TestDelayedEventsExpireOneTickPastTheTTL(t *testing.T) {
 			require.Zero(t, queuedHooks(w).Len(), "the hook outlived its TTL")
 			require.Zero(t, queuedDeaths(w).Len(), "the death outlived its TTL")
 			require.Empty(t, ranHooks(w), "an expired hook ran")
-			require.Empty(t, cardinaltest.Events[combat.EnemyDeath](w), "an expired death was sent")
+			require.Empty(t, worldtest.Events[combat.EnemyDeath](w), "an expired death was sent")
 		})
 	}
 }
@@ -99,32 +99,32 @@ func TestDelayedEventQueueSystemDefersBothListsWhilePaused(t *testing.T) {
 	)
 
 	w := newCombatWorld(t, combat.Config{})
-	cardinaltest.SetSingleton(w, combat.GamePhase{Paused: true})
+	worldtest.SetSingleton(w, combat.GamePhase{Paused: true})
 
 	start := w.TickNum()
 	delay := float32(delayTicks) / float32(combat.ServerTickRateHz)
 	scheduleHook(w, delay, combat.HookContext{Spec: combat.HookSpec{Kind: combat.HookApplyDamage}})
 	scheduleEnemyDeath(w, delay, combat.EnemyDeath{Enemy: 7})
 
-	before := stampsOf(cardinaltest.GetSingleton[combat.DelayedQueue](w))
+	before := stampsOf(worldtest.GetSingleton[combat.DelayedQueue](w))
 
 	for range pausedTicks {
 		w.Tick()
 
-		if len(ranHooks(w)) != 0 || len(cardinaltest.Events[combat.EnemyDeath](w)) != 0 {
+		if len(ranHooks(w)) != 0 || len(worldtest.Events[combat.EnemyDeath](w)) != 0 {
 			t.Fatal("an event ran while paused")
 		}
 	}
 
-	const shift cardinal.TickNum = pausedTicks
+	const shift world.TickNum = pausedTicks
 
-	for i, got := range stampsOf(cardinaltest.GetSingleton[combat.DelayedQueue](w)) {
+	for i, got := range stampsOf(worldtest.GetSingleton[combat.DelayedQueue](w)) {
 		if want := (eventStamps{before[i].executeAt + shift, before[i].createdAt + shift}); got != want {
 			t.Fatalf("event %d stamps = %+v, want %+v", i, got, want)
 		}
 	}
 
-	cardinaltest.SetSingleton(w, combat.GamePhase{})
+	worldtest.SetSingleton(w, combat.GamePhase{})
 
 	due := start + pausedTicks + delayTicks
 	for tick := start + pausedTicks + 1; tick <= due+2; tick++ {
@@ -136,7 +136,7 @@ func TestDelayedEventQueueSystemDefersBothListsWhilePaused(t *testing.T) {
 			want = 1
 		}
 
-		hooks, deaths := ranHooks(w), cardinaltest.Events[combat.EnemyDeath](w)
+		hooks, deaths := ranHooks(w), worldtest.Events[combat.EnemyDeath](w)
 		require.Len(t, hooks, want, "hooks run at tick %d, due at %d", tick, due)
 		require.Len(t, deaths, want, "deaths sent at tick %d, due at %d", tick, due)
 	}

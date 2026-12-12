@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <RootNamespace>WorldEngine.World.Tests</RootNamespace>
+    <!-- One collector for the whole run keeps the allocation test's numbers free of GC noise. -->
+    <ServerGarbageCollector>false</ServerGarbageCollector>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>false</TieredPGO>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.0.1" />
+    <PackageReference Include="NUnit" Version="3.14.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
+    <!-- For the allocation comparison only: the runtime library and the generated code do not use it. -->
+    <PackageReference Include="Google.Protobuf" Version="3.31.1" />
+    <!-- For the live tests' gRPC-Web carrier: the session over HTTP/1.1, as a client without HTTP/2 has it. -->
+    <PackageReference Include="Grpc.Net.Client.Web" Version="2.71.0" />
+  </ItemGroup>
+
+  <!-- The frame classes stock protoc generates, which the allocation comparison decodes with. -->
+  <ItemGroup>
+    <Compile Include="../../../../proto/gen/csharp/WorldEngine/Proto/World/V2/Frame.cs" Link="Protoc/Frame.cs" />
+  </ItemGroup>
+
+  <!--
+    The bench the Unity sample runs in its IL2CPP player. The tests run the same file on .NET, so
+    that the two runtimes' numbers are of the same cases.
+  -->
+  <ItemGroup>
+    <Compile Include="../../unity/Assets/Sample/FrameBench.cs" Link="Unity/FrameBench.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/WorldEngine.World/WorldEngine.World.csproj" />
+    <ProjectReference Include="../../src/WorldEngine.World.Grpc/WorldEngine.World.Grpc.csproj" />
+    <ProjectReference Include="../../samples/WorldEngine.World.Samples/WorldEngine.World.Samples.csproj" />
+  </ItemGroup>
+
+  <!--
+    The tests read the golden corpus Go writes from clients/golden/corpus itself: see Corpus.cs.
+    The live tests (Live/, category "Live") build clients/golden/cmd/livehost with the Go toolchain
+    and run it: see Live/LiveHost.cs.
+    The Unity tests (Unity/, category "Unity") run a built player of clients/csharp/unity, which
+    WORLD_UNITY_PLAYER names, and are ignored without one: see Unity/UnityPlayerTests.cs.
+  -->
+
+</Project>

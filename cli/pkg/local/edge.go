@@ -68,7 +68,7 @@ func (r *Runtime) RefreshRoutes(ctx context.Context) error {
 				continue
 			}
 
-			port, err := r.docker.CardinalHostPort(ctx, c.Name)
+			port, err := r.docker.WorldHostPort(ctx, c.Name)
 			if err != nil {
 				continue
 			}
@@ -155,7 +155,7 @@ func (r *Runtime) StopEdge() {
 }
 
 type shardPortInspector interface {
-	CardinalHostPort(ctx context.Context, containerName string) (int, error)
+	WorldHostPort(ctx context.Context, containerName string) (int, error)
 }
 
 // CheckLayout refuses a reload whose world.toml no longer matches the running world. An
@@ -206,7 +206,7 @@ func collectShardPorts(
 			continue
 		}
 
-		port, err := inspector.CardinalHostPort(ctx, c.Name)
+		port, err := inspector.WorldHostPort(ctx, c.Name)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				return nil, err

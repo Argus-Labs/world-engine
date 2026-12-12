@@ -1,0 +1,17 @@
+{
+  "name": "WorldEngine.World.UnitySample",
+  "rootNamespace": "WorldEngine.World.UnitySample",
+  "references": [
+    "WorldEngine.World",
+    "WorldEngine.World.Grpc",
+    "WorldEngine.World.Samples",
+    "Cysharp.Net.Http.YetAnotherHttpHandler"
+  ],
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "Grpc.Core.Api.dll",
+    "Grpc.Net.Client.dll",
+    "Grpc.Net.Client.Web.dll"
+  ],
+  "autoReferenced": false
+}

@@ -129,20 +129,20 @@ func (c *Client) InspectContainer(ctx context.Context, containerName string) (co
 	return inspect.Container, nil
 }
 
-// CardinalHostPort returns the 127.0.0.1 port bound to a shard container's :8080,
+// WorldHostPort returns the 127.0.0.1 port bound to a shard container's :8080,
 // so callers never depend on the index formula. A stopped container has no live
 // NetworkSettings, so the binding it was created with is read from its HostConfig.
-func (c *Client) CardinalHostPort(ctx context.Context, containerName string) (int, error) {
+func (c *Client) WorldHostPort(ctx context.Context, containerName string) (int, error) {
 	inspect, err := c.InspectContainer(ctx, containerName)
 	if err != nil {
 		return 0, err
 	}
 
-	return cardinalHostPortFromInspect(containerName, inspect)
+	return worldHostPortFromInspect(containerName, inspect)
 }
 
-func cardinalHostPortFromInspect(containerName string, inspect container.InspectResponse) (int, error) {
-	debugPort := network.MustParsePort(strconv.Itoa(service.CardinalPort) + "/tcp")
+func worldHostPortFromInspect(containerName string, inspect container.InspectResponse) (int, error) {
+	debugPort := network.MustParsePort(strconv.Itoa(service.WorldPort) + "/tcp")
 
 	var bindings []network.PortBinding
 	if inspect.NetworkSettings != nil {

@@ -260,7 +260,7 @@ func TestResolveConfig_OptionsMergeAndValidation(t *testing.T) {
 		props := map[string]any{"project": "rampage"}
 
 		resolved, err := resolveConfig(baseEnv, Options{
-			ServiceName:           "cardinal",
+			ServiceName:           "world",
 			LogLevel:              "DEBUG",
 			LogFormat:             LogFormatPretty,
 			TraceSampleRate:       new(0.0),
@@ -270,7 +270,7 @@ func TestResolveConfig_OptionsMergeAndValidation(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		assert.Equal(t, "cardinal", resolved.serviceName)
+		assert.Equal(t, "world", resolved.serviceName)
 		assert.Equal(t, zerolog.DebugLevel, resolved.logLevel)
 		assert.Equal(t, LogFormatPretty, resolved.logFormat)
 		assert.InDelta(t, 0.0, resolved.traceSampleRate, 0)
@@ -288,20 +288,20 @@ func TestResolveConfig_OptionsMergeAndValidation(t *testing.T) {
 	})
 
 	t.Run("rejects invalid log level", func(t *testing.T) {
-		_, err := resolveConfig(baseEnv, Options{ServiceName: "cardinal", LogLevel: "loud"})
+		_, err := resolveConfig(baseEnv, Options{ServiceName: "world", LogLevel: "loud"})
 		require.ErrorContains(t, err, "invalid log level")
 	})
 
 	t.Run("rejects invalid env log format", func(t *testing.T) {
 		badEnv := baseEnv
 		badEnv.LogFormat = "xml"
-		_, err := resolveConfig(badEnv, Options{ServiceName: "cardinal", PosthogDistinctID: "rampage"})
+		_, err := resolveConfig(badEnv, Options{ServiceName: "world", PosthogDistinctID: "rampage"})
 		require.ErrorContains(t, err, "invalid log format")
 	})
 
 	t.Run("rejects invalid option log format", func(t *testing.T) {
 		_, err := resolveConfig(baseEnv, Options{
-			ServiceName:       "cardinal",
+			ServiceName:       "world",
 			LogFormat:         LogFormat(99),
 			PosthogDistinctID: "rampage",
 		})
@@ -311,7 +311,7 @@ func TestResolveConfig_OptionsMergeAndValidation(t *testing.T) {
 	t.Run("rejects out of range sample rate", func(t *testing.T) {
 		for _, rate := range []float64{-0.1, 1.5, math.NaN()} {
 			_, err := resolveConfig(baseEnv, Options{
-				ServiceName:       "cardinal",
+				ServiceName:       "world",
 				TraceSampleRate:   new(rate),
 				PosthogDistinctID: "rampage",
 			})
@@ -320,7 +320,7 @@ func TestResolveConfig_OptionsMergeAndValidation(t *testing.T) {
 	})
 
 	t.Run("rejects posthog api key without distinct ID", func(t *testing.T) {
-		_, err := resolveConfig(baseEnv, Options{ServiceName: "cardinal"})
+		_, err := resolveConfig(baseEnv, Options{ServiceName: "world"})
 		require.ErrorContains(t, err, "posthog distinctID is required")
 	})
 }

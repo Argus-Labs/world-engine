@@ -7,8 +7,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // TestCriticalStrikeRoll checks the one piece of combat the replay cannot: the critical strike roll.
@@ -48,9 +48,9 @@ func TestCriticalStrikeRoll(t *testing.T) {
 					}
 
 					sig := combat.ApplyDamageSignal{
-						Caster:    cardinal.Entity(hit.applied.get("SourceEntityID").u64()),
-						Target:    cardinal.Entity(hit.applied.get("TargetEntityID").u64()),
-						SourceDoT: cardinal.Entity(hit.request.get("SourceDoTEntity").u64()),
+						Caster:    world.Entity(hit.applied.get("SourceEntityID").u64()),
+						Target:    world.Entity(hit.applied.get("TargetEntityID").u64()),
+						SourceDoT: world.Entity(hit.request.get("SourceDoTEntity").u64()),
 						Damage:    hit.applied.get("DamageBeforeCrit").f32(),
 						IsDoT:     hit.request.get("IsDoT").boolean(),
 						IsHealing: hit.request.get("IsHealing").boolean(),
@@ -62,7 +62,7 @@ func TestCriticalStrikeRoll(t *testing.T) {
 						},
 					}
 
-					got := combat.ResolveCriticalStrike(cardinal.TickNum(tick.T), sig)
+					got := combat.ResolveCriticalStrike(world.TickNum(tick.T), sig)
 					want := hit.applied.get("IsCrit").boolean()
 
 					if want {

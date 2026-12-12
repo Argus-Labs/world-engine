@@ -4,8 +4,8 @@ import (
 	"math"
 	"slices"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/detmath"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/detmath"
 )
 
 // defaultEnemyBodyRadius is the radius of an enemy whose body has none of its own (Rampage's
@@ -22,20 +22,20 @@ const defaultEnemyBodyRadius = 0.5
 type MeleeContactSystem struct {
 	Physics PhysicsQuery
 
-	Phase      cardinal.ReadSingleton[GamePhase]
-	Contacts   cardinal.Recv[MeleeContactSignal]
-	Players    cardinal.Read[PlayerTag]
-	Enemies    cardinal.Read[EnemyTag]
-	Health     cardinal.Read[Health]
-	Positions  cardinal.Read[Position]
-	EnemyStats cardinal.Read[EnemyStats]
-	Histories  cardinal.Write[MeleeHistory]
-	HooksOut   cardinal.Send[ExecuteHookSignal]
+	Phase      world.ReadSingleton[GamePhase]
+	Contacts   world.Recv[MeleeContactSignal]
+	Players    world.Read[PlayerTag]
+	Enemies    world.Read[EnemyTag]
+	Health     world.Read[Health]
+	Positions  world.Read[Position]
+	EnemyStats world.Read[EnemyStats]
+	Histories  world.Write[MeleeHistory]
+	HooksOut   world.Send[ExecuteHookSignal]
 }
 
 // Run resolves the tick's contacts in the order they were sent. Melee belongs to manual combat:
 // outside a Combat Dungeon no contact is resolved (system.go:27).
-func (s MeleeContactSystem) Run(cardinal.Tick) {
+func (s MeleeContactSystem) Run(world.Tick) {
 	if s.Physics == nil || !s.Phase.Get().ManualCombat {
 		return
 	}
@@ -85,7 +85,7 @@ func (s MeleeContactSystem) resolveSwing(c MeleeContactSignal) {
 // candidates asks physics for the enemies in the box round the sweep, and returns them in entity
 // order, each once. The box is the square of the reach about the origin, or for a thrust the box
 // round the tip's path widened by the tip's radius (system.go:192).
-func (s MeleeContactSystem) candidates(g meleeSweep, origin Position) []cardinal.Entity {
+func (s MeleeContactSystem) candidates(g meleeSweep, origin Position) []world.Entity {
 	minX, minZ, maxX, maxZ := -g.reach, -g.reach, g.reach, g.reach
 	if g.pattern == MeleePatternThrust {
 		minX, minZ = math.Min(g.ax, g.bx)-g.radius, math.Min(g.az, g.bz)-g.radius
@@ -106,7 +106,7 @@ func (s MeleeContactSystem) touchedTargetPos(
 	c MeleeContactSignal,
 	sweep meleeSweep,
 	hist MeleeHistory,
-	enemy cardinal.Entity,
+	enemy world.Entity,
 ) (Position, bool) {
 	if !s.Enemies.Has(enemy) {
 		return Position{}, false
@@ -117,7 +117,7 @@ func (s MeleeContactSystem) touchedTargetPos(
 		return Position{}, false
 	}
 
-	if hist.Targets.ContainsFunc(func(e cardinal.Entity) bool { return e == enemy }) {
+	if hist.Targets.ContainsFunc(func(e world.Entity) bool { return e == enemy }) {
 		return Position{}, false
 	}
 
@@ -143,7 +143,7 @@ func (s MeleeContactSystem) touchedTargetPos(
 // move's delivery kind, the swing's origin as the caster's place and the enemy's place on the
 // ground, narrowed to float32 and with no altitude (Rampage's EmitMeleeHit,
 // internal/abilities/systems/manual_melee.go:83).
-func (s MeleeContactSystem) emitMeleeHits(c MeleeContactSignal, enemy cardinal.Entity, pos Position) {
+func (s MeleeContactSystem) emitMeleeHits(c MeleeContactSignal, enemy world.Entity, pos Position) {
 	for hook := range c.Kit.OnMeleeHit.Values() {
 		s.HooksOut.Send(ExecuteHookSignal{
 			Context: HookContext{

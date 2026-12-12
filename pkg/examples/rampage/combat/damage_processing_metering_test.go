@@ -19,9 +19,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 const (
@@ -50,7 +50,7 @@ type damageMeteringScenario struct {
 // metering signals of the tick.
 type damageMeteringResult struct {
 	target, caster             combat.Metric
-	targetEntity, casterEntity cardinal.Entity
+	targetEntity, casterEntity world.Entity
 	metered                    []combat.DamageAppliedSignal
 }
 
@@ -89,13 +89,13 @@ func runDamageMeteringWiring(t *testing.T, sc damageMeteringScenario) damageMete
 		event.Caster = 0
 	}
 
-	cardinaltest.SendSignal(w, event)
+	worldtest.SendSignal(w, event)
 	w.Tick()
 
-	targetMetric, ok := cardinaltest.Get[combat.Metric](w, target)
+	targetMetric, ok := worldtest.Get[combat.Metric](w, target)
 	require.True(t, ok, "target player must carry its combat metrics after the hit")
 
-	casterMetric, ok := cardinaltest.Get[combat.Metric](w, caster)
+	casterMetric, ok := worldtest.Get[combat.Metric](w, caster)
 	require.True(t, ok, "caster entity must carry its combat metrics after the hit")
 
 	require.Equal(t, meteringTargetHP-int(blastDamage), mustGet[combat.Health](t, w, target).HP,
@@ -106,7 +106,7 @@ func runDamageMeteringWiring(t *testing.T, sc damageMeteringScenario) damageMete
 		caster:       casterMetric,
 		targetEntity: target,
 		casterEntity: caster,
-		metered:      cardinaltest.Signals[combat.DamageAppliedSignal](w),
+		metered:      worldtest.Signals[combat.DamageAppliedSignal](w),
 	}
 }
 

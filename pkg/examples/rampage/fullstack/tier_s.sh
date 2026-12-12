@@ -7,7 +7,7 @@
 #
 # Two worlds are measured, each for TICKS ticks a round:
 #
-#   gate    BenchmarkTierSHost of pkg/cardinal/host: combat's own benchmark world behind a
+#   gate    BenchmarkTierSHost of pkg/world/host: combat's own benchmark world behind a
 #           host (200 mobs that stand still, ten ability hits a tick from a link). This is the
 #           world the 150 µs budget was set on. Its numbers are means over the measured ticks.
 #   arena   BenchmarkTierS of this package: the example's shard as its binary runs it (200 mobs
@@ -51,7 +51,7 @@ journal="${RAMPAGE_FULLSTACK_JOURNAL:-${TMPDIR:-/tmp}}"
 echo "# journal directory: $journal ($(stat -f -c %T "$journal"))"
 echo "# load average at the start: $(cut -d' ' -f1-3 /proc/loadavg)"
 
-go test -c -o "$work/host-after.test" ./pkg/cardinal/host
+go test -c -o "$work/host-after.test" ./pkg/world/host
 go test -c -o "$work/fullstack-after.test" ./pkg/examples/rampage/fullstack
 
 # The same memory cap the lanes run their tests under, where the machine has it.

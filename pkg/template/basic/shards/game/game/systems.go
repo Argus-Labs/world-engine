@@ -4,8 +4,8 @@ import (
 	"log/slog"
 	"strconv"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/transport"
 )
 
 const (
@@ -23,15 +23,15 @@ func DefaultPlayerName(i int) string {
 // SpawnDefaultPlayers builds the state a run starts from: DefaultPlayers players, owned by the
 // host.
 type SpawnDefaultPlayers struct {
-	World  cardinal.Entities
-	Tags   cardinal.Write[PlayerTag]
-	Health cardinal.Write[Health]
+	World  world.Entities
+	Tags   world.Write[PlayerTag]
+	Health world.Write[Health]
 }
 
 // Run implements the system.
-func (s SpawnDefaultPlayers) Run(cardinal.Tick) {
+func (s SpawnDefaultPlayers) Run(world.Tick) {
 	for i := range DefaultPlayers {
-		e := s.World.Spawn(cardinal.HostIdentity)
+		e := s.World.Spawn(world.HostIdentity)
 		s.Tags.Set(e, PlayerTag{Nickname: DefaultPlayerName(i)})
 		s.Health.Set(e, Health{HP: MaxHP})
 	}
@@ -39,14 +39,14 @@ func (s SpawnDefaultPlayers) Run(cardinal.Tick) {
 
 // TrackSessions keeps Presence from the session signals of transport.Module.
 type TrackSessions struct {
-	Connected    cardinal.Recv[transport.Connected]
-	Disconnected cardinal.Recv[transport.Disconnected]
-	Started      cardinal.Recv[transport.Started]
-	Presence     cardinal.WriteSingleton[Presence]
+	Connected    world.Recv[transport.Connected]
+	Disconnected world.Recv[transport.Disconnected]
+	Started      world.Recv[transport.Started]
+	Presence     world.WriteSingleton[Presence]
 }
 
 // Run implements the system.
-func (s TrackSessions) Run(cardinal.Tick) {
+func (s TrackSessions) Run(world.Tick) {
 	// No session survives a restart of the host, and none is reported as disconnected.
 	if s.Started.Len() > 0 {
 		s.Presence.Set(Presence{})
@@ -71,25 +71,25 @@ func (s TrackSessions) Run(cardinal.Tick) {
 
 // CreatePlayerSystem creates a player for every CreatePlayer command.
 type CreatePlayerSystem struct {
-	Commands cardinal.Cmds[CreatePlayer]
-	World    cardinal.Entities
-	Tags     cardinal.Write[PlayerTag]
-	Health   cardinal.Write[Health]
-	Created  cardinal.Emit[NewPlayer]
-	Log      cardinal.Log
+	Commands world.Cmds[CreatePlayer]
+	World    world.Entities
+	Tags     world.Write[PlayerTag]
+	Health   world.Write[Health]
+	Created  world.Emit[NewPlayer]
+	Log      world.Log
 }
 
 // Run implements the system.
-func (s CreatePlayerSystem) Run(cardinal.Tick) {
-	s.Commands.Each(func(cmd cardinal.Cmd[CreatePlayer]) error {
+func (s CreatePlayerSystem) Run(world.Tick) {
+	s.Commands.Each(func(cmd world.Cmd[CreatePlayer]) error {
 		nickname := cmd.Body.Nickname
 		if nickname == "" {
-			return cardinal.Reject("a player needs a nickname")
+			return world.Reject("a player needs a nickname")
 		}
 
 		for _, tag := range s.Tags.All() {
 			if tag.Nickname == nickname {
-				return cardinal.Rejectf("the nickname %q is taken", nickname)
+				return world.Rejectf("the nickname %q is taken", nickname)
 			}
 		}
 
@@ -106,11 +106,11 @@ func (s CreatePlayerSystem) Run(cardinal.Tick) {
 
 // RegenSystem gives every wounded entity one hit point back per tick.
 type RegenSystem struct {
-	Health cardinal.Write[Health]
+	Health world.Write[Health]
 }
 
 // Run implements the system.
-func (s RegenSystem) Run(cardinal.Tick) {
+func (s RegenSystem) Run(world.Tick) {
 	for e, health := range s.Health.All() {
 		if health.HP < MaxHP {
 			s.Health.Set(e, Health{HP: health.HP + 1})
@@ -121,26 +121,26 @@ func (s RegenSystem) Run(cardinal.Tick) {
 // AttackPlayerSystem applies every AttackPlayer command: the target loses the damage, and dies
 // when it has no health left.
 type AttackPlayerSystem struct {
-	Commands cardinal.Cmds[AttackPlayer]
-	World    cardinal.Entities
-	Tags     cardinal.Read[PlayerTag]
-	Health   cardinal.Write[Health]
-	Deaths   cardinal.Emit[PlayerDeath]
-	Died     cardinal.Send[PlayerDied]
-	Log      cardinal.Log
+	Commands world.Cmds[AttackPlayer]
+	World    world.Entities
+	Tags     world.Read[PlayerTag]
+	Health   world.Write[Health]
+	Deaths   world.Emit[PlayerDeath]
+	Died     world.Send[PlayerDied]
+	Log      world.Log
 }
 
 // Run implements the system.
-func (s AttackPlayerSystem) Run(cardinal.Tick) {
-	s.Commands.Each(func(cmd cardinal.Cmd[AttackPlayer]) error {
+func (s AttackPlayerSystem) Run(world.Tick) {
+	s.Commands.Each(func(cmd world.Cmd[AttackPlayer]) error {
 		target, found := s.find(cmd.Body.Target)
 		if !found {
-			return cardinal.Rejectf("no player is called %q", cmd.Body.Target)
+			return world.Rejectf("no player is called %q", cmd.Body.Target)
 		}
 
 		health := s.Health.Mut(target)
 		if health == nil {
-			return cardinal.Rejectf("%q cannot be damaged", cmd.Body.Target)
+			return world.Rejectf("%q cannot be damaged", cmd.Body.Target)
 		}
 
 		health.HP -= int(cmd.Body.Damage)
@@ -159,7 +159,7 @@ func (s AttackPlayerSystem) Run(cardinal.Tick) {
 	})
 }
 
-func (s AttackPlayerSystem) find(nickname string) (cardinal.Entity, bool) {
+func (s AttackPlayerSystem) find(nickname string) (world.Entity, bool) {
 	for e, tag := range s.Tags.All() {
 		if tag.Nickname == nickname {
 			return e, true
@@ -171,15 +171,15 @@ func (s AttackPlayerSystem) find(nickname string) (cardinal.Entity, bool) {
 
 // GraveyardSystem raises a gravestone for every player who died this tick.
 type GraveyardSystem struct {
-	Died   cardinal.Recv[PlayerDied]
-	World  cardinal.Entities
-	Graves cardinal.Write[Gravestone]
+	Died   world.Recv[PlayerDied]
+	World  world.Entities
+	Graves world.Write[Gravestone]
 }
 
 // Run implements the system.
-func (s GraveyardSystem) Run(t cardinal.Tick) {
+func (s GraveyardSystem) Run(t world.Tick) {
 	for died := range s.Died.All() {
-		e := s.World.Spawn(cardinal.HostIdentity)
+		e := s.World.Spawn(world.HostIdentity)
 		s.Graves.Set(e, Gravestone{Nickname: died.Nickname, DiedAt: t.Number})
 	}
 }

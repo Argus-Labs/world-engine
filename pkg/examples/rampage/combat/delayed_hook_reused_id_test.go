@@ -18,9 +18,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 const (
@@ -31,7 +31,7 @@ const (
 )
 
 // reusedIDMob spawns a mob that can cast a delayed hook and be hit by one.
-func reusedIDMob(w *cardinaltest.World) cardinal.Entity {
+func reusedIDMob(w *worldtest.World) world.Entity {
 	return spawnEnemy(w, "mob", reusedIDMobHP, combat.Position{})
 }
 
@@ -46,7 +46,7 @@ func reusedIDHook(ctx combat.HookContext) combat.HookContext {
 // killAndReuse models the two ticks: the entity dies at the end of one tick, and the next tick's
 // spawn takes its place before the queue runs. It returns the newcomer, which holds the dead
 // entity's slot under a new generation.
-func killAndReuse(t *testing.T, w *cardinaltest.World, dying cardinal.Entity) cardinal.Entity {
+func killAndReuse(t *testing.T, w *worldtest.World, dying world.Entity) world.Entity {
 	t.Helper()
 
 	w.Destroy(dying)

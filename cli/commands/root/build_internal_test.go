@@ -48,7 +48,7 @@ func (f *fakeShardBuilder) PullImages(_ context.Context, svcs []service.Service,
 	return f.pullErr
 }
 
-func (f *fakeShardBuilder) BuildCardinalImages(
+func (f *fakeShardBuilder) BuildWorldImages(
 	_ context.Context,
 	_ []service.Service,
 	_ func(docker.Progress),
@@ -56,7 +56,7 @@ func (f *fakeShardBuilder) BuildCardinalImages(
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.calls = append(f.calls, "BuildCardinalImages")
+	f.calls = append(f.calls, "BuildWorldImages")
 
 	return f.buildErr
 }
@@ -71,13 +71,13 @@ func (f *fakeShardBuilder) callOrder() []string {
 	return out
 }
 
-// testShardServices builds one Cardinal shard service for the "demo" project,
+// testShardServices builds one World shard service for the "demo" project,
 // matching what BuildCmd.Run produces for a single-shard world.toml.
 func testShardServices() []service.Service {
 	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}}
 
 	return []service.Service{
-		service.CardinalFromShard(
+		service.WorldFromShard(
 			cfg,
 			worldtoml.Shard{ID: "game", InstanceID: "game", Path: "shards/game"},
 			8081,
@@ -108,7 +108,7 @@ func TestBuildShards_ColdCachePullsBeforeBuild(t *testing.T) {
 
 	calls := fake.callOrder()
 	pullIdx := slices.Index(calls, "PullImages")
-	buildIdx := slices.Index(calls, "BuildCardinalImages")
+	buildIdx := slices.Index(calls, "BuildWorldImages")
 
 	require.GreaterOrEqual(t, pullIdx, 0, "pull must run on a cold cache")
 	require.GreaterOrEqual(t, buildIdx, 0, "build must run")
@@ -134,7 +134,7 @@ func TestBuildShards_WarmCacheSkipsPullStillBuilds(t *testing.T) {
 
 	calls := fake.callOrder()
 	assert.NotContains(t, calls, "PullImages", "pull must be skipped on a warm cache")
-	assert.Contains(t, calls, "BuildCardinalImages", "build must still run on a warm cache")
+	assert.Contains(t, calls, "BuildWorldImages", "build must still run on a warm cache")
 }
 
 // TestBuildShards_PullErrorPreventsBuild verifies that a pull failure stops the
@@ -159,7 +159,7 @@ func TestBuildShards_PullErrorPreventsBuild(t *testing.T) {
 	assert.Contains(t, err.Error(), "pull build dependencies")
 
 	calls := fake.callOrder()
-	assert.NotContains(t, calls, "BuildCardinalImages",
+	assert.NotContains(t, calls, "BuildWorldImages",
 		"build must not run after a pull failure")
 }
 
@@ -182,12 +182,12 @@ func TestBuildShards_BuildErrorPropagates(t *testing.T) {
 	err := buildShards(ctx, dash, fake, testShardServices())
 	require.Error(t, err)
 	assert.ErrorIs(t, err, buildErr)
-	assert.Contains(t, err.Error(), "Failed to build Cardinal images")
+	assert.Contains(t, err.Error(), "Failed to build World images")
 }
 
-// TestBuildShards_OnlyPullsCardinalServices verifies that non-Cardinal services
+// TestBuildShards_OnlyPullsWorldServices verifies that non-World services
 // (such as NATS) passed into buildShards are excluded from PullImages.
-func TestBuildShards_OnlyPullsCardinalServices(t *testing.T) {
+func TestBuildShards_OnlyPullsWorldServices(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -205,7 +205,7 @@ func TestBuildShards_OnlyPullsCardinalServices(t *testing.T) {
 	require.NoError(t, buildShards(ctx, dash, fake, mixed))
 
 	require.Len(t, fake.pulledSvcs, 1)
-	assert.True(t, docker.IsCardinalService(fake.pulledSvcs[0]))
+	assert.True(t, docker.IsWorldService(fake.pulledSvcs[0]))
 }
 
 // buildTestConfig is a world with one shard and one path-kind service, both built from source.

@@ -11,18 +11,18 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/journal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/arena"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/shard/game"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/journal"
+	"github.com/argus-labs/world-engine/pkg/world/transport"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
 // journaled is a shard of the game with what a journal needs of it.
 type journaled struct {
-	shard   *cardinal.Shard
+	shard   *world.Shard
 	catalog *wire.Catalog
 	cfg     arena.Config
 }
@@ -33,7 +33,7 @@ func newJournaled(tb testing.TB, cfg arena.Config) *journaled {
 	mods, err := game.Modules(cfg)
 	require.NoError(tb, err)
 
-	shard, catalog, err := game.Bind(cardinal.ShardOptions{}, mods)
+	shard, catalog, err := game.Bind(world.ShardOptions{}, mods)
 	require.NoError(tb, err)
 
 	return &journaled{shard: shard, catalog: catalog, cfg: cfg}
@@ -65,7 +65,7 @@ func (g *journaled) start(
 	return j, driver, recovery
 }
 
-func (g *journaled) rows(tb testing.TB, table string) []cardinal.Entity {
+func (g *journaled) rows(tb testing.TB, table string) []world.Entity {
 	tb.Helper()
 
 	view, ok := g.shard.View().TableByName(table)
@@ -75,7 +75,7 @@ func (g *journaled) rows(tb testing.TB, table string) []cardinal.Entity {
 }
 
 // position returns where an entity stands, or the origin for one that stands nowhere.
-func (g *journaled) position(tb testing.TB, e cardinal.Entity) combat.Position {
+func (g *journaled) position(tb testing.TB, e world.Entity) combat.Position {
 	tb.Helper()
 
 	view, ok := g.shard.View().TableByName("combat.Position")
@@ -89,7 +89,7 @@ func (g *journaled) position(tb testing.TB, e cardinal.Entity) combat.Position {
 }
 
 // heroOf returns the hero of an identity, or zero.
-func (g *journaled) heroOf(tb testing.TB, id cardinal.Identity) cardinal.Entity {
+func (g *journaled) heroOf(tb testing.TB, id world.Identity) world.Entity {
 	tb.Helper()
 
 	view, ok := g.shard.View().TableByName("combat.PlayerTag")
@@ -131,14 +131,14 @@ type planner struct {
 
 func (p *planner) name(i int) string { return fmt.Sprintf("player-%d", i) }
 
-func (p *planner) identity(i int) cardinal.Identity { return cardinal.PlayerIdentity(p.name(i)) }
+func (p *planner) identity(i int) world.Identity { return world.PlayerIdentity(p.name(i)) }
 
 // connects are the signals a host sends when every player opens a session.
-func (p *planner) connects() []cardinal.Input {
-	inputs := make([]cardinal.Input, 0, p.players)
+func (p *planner) connects() []world.Input {
+	inputs := make([]world.Input, 0, p.players)
 	for i := range p.players {
-		inputs = append(inputs, cardinal.Input{
-			Sender: cardinal.HostIdentity, Body: transport.Connected{Identity: p.identity(i)},
+		inputs = append(inputs, world.Input{
+			Sender: world.HostIdentity, Body: transport.Connected{Identity: p.identity(i)},
 		})
 	}
 
@@ -146,10 +146,10 @@ func (p *planner) connects() []cardinal.Input {
 }
 
 // inputs plans one tick of play on a shard: the players fight what is nearest to them.
-func (p *planner) inputs(tb testing.TB, g *journaled) []cardinal.Input {
+func (p *planner) inputs(tb testing.TB, g *journaled) []world.Input {
 	tb.Helper()
 
-	var inputs []cardinal.Input
+	var inputs []world.Input
 
 	mobs := g.rows(tb, "combat.EnemyTag")
 
@@ -157,7 +157,7 @@ func (p *planner) inputs(tb testing.TB, g *journaled) []cardinal.Input {
 		var body any
 
 		here := g.position(tb, g.heroOf(tb, p.identity(i)))
-		target, aim := cardinal.Entity(0), combat.Position{}
+		target, aim := world.Entity(0), combat.Position{}
 
 		for _, mob := range mobs {
 			at := g.position(tb, mob)
@@ -187,18 +187,18 @@ func (p *planner) inputs(tb testing.TB, g *journaled) []cardinal.Input {
 		case roll == 99 && p.r.IntN(4) == 0:
 			body = arena.Trip{}
 		case roll == 98 && p.r.IntN(4) == 0:
-			inputs = append(inputs, cardinal.Input{
-				Sender: cardinal.HostIdentity, Body: transport.Disconnected{Identity: p.identity(i)},
+			inputs = append(inputs, world.Input{
+				Sender: world.HostIdentity, Body: transport.Disconnected{Identity: p.identity(i)},
 			})
 		case roll == 97:
-			inputs = append(inputs, cardinal.Input{
-				Sender: cardinal.HostIdentity, Body: transport.Connected{Identity: p.identity(i)},
+			inputs = append(inputs, world.Input{
+				Sender: world.HostIdentity, Body: transport.Connected{Identity: p.identity(i)},
 			})
 		}
 
 		if body != nil {
 			p.seq++
-			inputs = append(inputs, cardinal.Input{Sender: p.identity(i), Seq: p.seq, Body: body})
+			inputs = append(inputs, world.Input{Sender: p.identity(i), Seq: p.seq, Body: body})
 		}
 	}
 
@@ -233,7 +233,7 @@ func TestJournalReplaysTheGame(t *testing.T) {
 
 	var (
 		digests = make([]uint64, ticks+1)
-		replies = make(map[cardinal.ReplyCode]int)
+		replies = make(map[world.ReplyCode]int)
 		aborted int
 		heroes  int
 		// slain counts the mobs killed in the runs that ended, and last is the count of the run
@@ -241,8 +241,8 @@ func TestJournalReplaysTheGame(t *testing.T) {
 		slain, last uint64
 	)
 
-	drive := func(g *journaled, driver *journal.Driver, inputs []cardinal.Input) {
-		res, err := driver.Tick(cardinal.TickInput{Inputs: inputs})
+	drive := func(g *journaled, driver *journal.Driver, inputs []world.Input) {
+		res, err := driver.Tick(world.TickInput{Inputs: inputs})
 		require.NoError(t, err)
 		require.Len(t, res.Replies, len(inputs))
 
@@ -252,7 +252,7 @@ func TestJournalReplaysTheGame(t *testing.T) {
 			replies[reply.Code]++
 
 			if _, tripped := inputs[i].Body.(arena.Trip); tripped {
-				require.Equal(t, cardinal.CodeInternal, reply.Code)
+				require.Equal(t, world.CodeInternal, reply.Code)
 
 				aborted++
 			}
@@ -291,13 +291,13 @@ func TestJournalReplaysTheGame(t *testing.T) {
 
 	j2, driver2, recovery := second.start(t, left)
 
-	require.Equal(t, cardinal.TickNum(crashAt), recovery.Tick)
+	require.Equal(t, world.TickNum(crashAt), recovery.Tick)
 	require.Zero(t, recovery.Unverified)
 	require.Positive(t, recovery.Replayed)
 	require.Equal(t, digests[crashAt], second.shard.Digest())
 	require.Equal(t, second.shard.Digest(), second.shard.RecomputeDigest())
 
-	restart := append([]cardinal.Input{{Sender: cardinal.HostIdentity, Body: transport.Started{StreamEpoch: 2}}},
+	restart := append([]world.Input{{Sender: world.HostIdentity, Body: transport.Started{StreamEpoch: 2}}},
 		plan.connects()...)
 	drive(second, driver2, restart)
 
@@ -316,15 +316,15 @@ func TestJournalReplaysTheGame(t *testing.T) {
 	require.Greater(t, slain, uint64(ticks/10), "the heroes did not fight")
 	require.Greater(t, second.wave(t).Run, uint32(2), "no run ended")
 	require.Equal(t, cfg.Seats, heroes)
-	require.Positive(t, replies[cardinal.CodeOK])
-	require.Positive(t, replies[cardinal.CodeRejected])
+	require.Positive(t, replies[world.CodeOK])
+	require.Positive(t, replies[world.CodeRejected])
 
 	// The replay, from the first tick and from the middle.
-	for _, from := range []cardinal.TickNum{1, 65, crashAt + 1, 800} {
+	for _, from := range []world.TickNum{1, 65, crashAt + 1, 800} {
 		replica := newJournaled(t, cfg)
 		seen := 0
 
-		err := j2.Replay(replica.shard, from, ticks, func(res cardinal.TickResult) {
+		err := j2.Replay(replica.shard, from, ticks, func(res world.TickResult) {
 			require.Equal(t, digests[res.Tick], res.Digest, "tick %d of the replay from %d", res.Tick, from)
 
 			seen++

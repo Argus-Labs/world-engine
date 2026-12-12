@@ -28,18 +28,18 @@ import (
 )
 
 // -------------------------------------------------------------------------------------------------
-// Cardinal shard client utilities (shared by every tool that dials a shard RPC)
+// World shard client utilities (shared by every tool that dials a shard RPC)
 // -------------------------------------------------------------------------------------------------
 
 const (
 	// defaultDevPlayerID is the default player ID used for dev auth.
 	defaultDevPlayerID = "mcp-dev-player"
-	// defaultCommandTimeout is the default timeout for Cardinal RPC requests.
+	// defaultCommandTimeout is the default timeout for World RPC requests.
 	defaultCommandTimeout = 30 * time.Second
 )
 
 // devAuthInterceptor implements connect.Interceptor to authenticate CardinalService
-// requests. Cardinal's dev auth middleware (AuthModeDev) identifies the caller by an
+// requests. World's dev auth middleware (AuthModeDev) identifies the caller by an
 // X-Player-Id header; an ARGUS world wants a bearer token instead.
 type devAuthInterceptor struct {
 	playerID string
@@ -57,7 +57,7 @@ func (i *devAuthInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc
 	}
 }
 
-// devPlayerIDHeader is the header cardinal's dev auth reads as the player identity.
+// devPlayerIDHeader is the header world's dev auth reads as the player identity.
 const devPlayerIDHeader = "X-Player-Id"
 
 // argusTokenEnv carries an Argus JWT for worlds whose world.toml sets auth.mode
@@ -126,7 +126,7 @@ type shardTarget struct {
 }
 
 // resolveShardTarget resolves how to reach a shard instance and the
-// project.serviceId address Cardinal validates the request against (serviceId
+// project.serviceId address World validates the request against (serviceId
 // is always the instance name, never the pool id). A pinned shardURL skips
 // instance lookup but not project resolution; pair it with the matching
 // instance_name or the shard rejects the address.
@@ -290,7 +290,7 @@ func declaredArgNames[T any]() map[string]struct{} {
 // World build lifecycle helper (shared by reload and world_lifecycle)
 // -------------------------------------------------------------------------------------------------
 
-// buildWorldImages pulls dependencies and builds the world's Cardinal shard images
+// buildWorldImages pulls dependencies and builds the world's World shard images
 // via Docker. An empty shardID builds every shard. withServices also builds
 // path-kind [[services]] and pre-pulls platform images (for start, not reload).
 // Touches no containers, so it runs outside the per-project lock.
@@ -336,8 +336,8 @@ func buildWorldImages(
 				return eris.Wrap(err, "failed to pull images")
 			}
 
-			if err := dockerClient.BuildCardinalImages(ctx, buildServices, nil); err != nil {
-				return eris.Wrap(err, "failed to build Cardinal images")
+			if err := dockerClient.BuildWorldImages(ctx, buildServices, nil); err != nil {
+				return eris.Wrap(err, "failed to build World images")
 			}
 
 			cfg = sc.WorldToml

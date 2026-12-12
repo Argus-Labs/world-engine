@@ -18,9 +18,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 const (
@@ -32,14 +32,14 @@ const (
 
 // authRun is the world of one test and the entities its seed creates.
 type authRun struct {
-	w *cardinaltest.World
+	w *worldtest.World
 
-	alice cardinal.Identity
+	alice world.Identity
 
-	aliceEntity cardinal.Entity
-	bobEntity   cardinal.Entity
-	botEntity   cardinal.Entity
-	mobEntity   cardinal.Entity
+	aliceEntity world.Entity
+	bobEntity   world.Entity
+	botEntity   world.Entity
+	mobEntity   world.Entity
 }
 
 // newAuthRun seeds two real players with distinct identities, an identity-less bot and a mob
@@ -48,7 +48,7 @@ func newAuthRun(t *testing.T) *authRun {
 	t.Helper()
 
 	w := newCombatWorld(t, combat.Config{})
-	cardinaltest.SetSingleton(w, combat.DebugFlags{EnableDebugCommands: true})
+	worldtest.SetSingleton(w, combat.DebugFlags{EnableDebugCommands: true})
 
 	r := &authRun{w: w, alice: w.Player(authPlayerAlice)}
 	r.aliceEntity = spawnPlayer(w, r.alice, "Alice", 100)
@@ -70,7 +70,7 @@ func newAuthRun(t *testing.T) *authRun {
 
 // authSendInflict sends a three-second stun as email's player and lets the world process it. It
 // returns the command's reply.
-func authSendInflict(r *authRun, sender cardinal.Identity, target cardinal.Entity, selector string) error {
+func authSendInflict(r *authRun, sender world.Identity, target world.Entity, selector string) error {
 	reply := r.w.Send(sender, combat.InflictStatusEffectCommand{
 		Target:          target,
 		TargetSelector:  selector,
@@ -84,8 +84,8 @@ func authSendInflict(r *authRun, sender cardinal.Identity, target cardinal.Entit
 }
 
 // authReadStun returns the tick e is stunned until, or 0 when it is not stunned.
-func authReadStun(r *authRun, e cardinal.Entity) cardinal.TickNum {
-	stunned, _ := cardinaltest.Get[combat.Stunned](r.w, e)
+func authReadStun(r *authRun, e world.Entity) world.TickNum {
+	stunned, _ := worldtest.Get[combat.Stunned](r.w, e)
 
 	return stunned.UntilTick
 }
@@ -110,7 +110,7 @@ func TestInflictStatusEffectCrossPlayerBlocked(t *testing.T) {
 	}
 
 	// The command, left with no target it may name, is rejected instead of silently dropped.
-	require.True(t, cardinal.IsRejection(err), "want a rejection, got %v", err)
+	require.True(t, world.IsRejection(err), "want a rejection, got %v", err)
 }
 
 // E8 — the "all_players" selector cannot reach another player.

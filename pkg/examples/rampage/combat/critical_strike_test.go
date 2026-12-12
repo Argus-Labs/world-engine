@@ -10,8 +10,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 func critEvent(damage float32) combat.ApplyDamageSignal {
@@ -25,10 +25,10 @@ func critEvent(damage float32) combat.ApplyDamageSignal {
 
 // findTick returns a tick whose roll produces wantCrit for the given event, so the
 // probabilistic tests below can assert on an exact damage value.
-func findTick(t *testing.T, event combat.ApplyDamageSignal, wantCrit bool) cardinal.TickNum {
+func findTick(t *testing.T, event combat.ApplyDamageSignal, wantCrit bool) world.TickNum {
 	t.Helper()
 
-	for tick := range cardinal.TickNum(10_000) {
+	for tick := range world.TickNum(10_000) {
 		if combat.ResolveCriticalStrike(tick, event).IsCrit == wantCrit {
 			return tick
 		}
@@ -60,7 +60,7 @@ func TestCriticalStrikeAppliesMultiplierOnHit(t *testing.T) {
 func TestCriticalStrikeGuaranteesExactlyOneTierAtFullChance(t *testing.T) {
 	event := critEvent(100)
 
-	for tick := range cardinal.TickNum(500) {
+	for tick := range world.TickNum(500) {
 		result := combat.ResolveCriticalStrike(tick, event)
 		if !result.IsCrit || result.Tiers != 1 {
 			t.Fatalf("tick %d: got tiers=%d isCrit=%v, want a guaranteed single crit",
@@ -83,7 +83,7 @@ func TestCriticalStrikeGuaranteesWholeMultiplesOfFullChance(t *testing.T) {
 		event := critEvent(100)
 		event.Crit.Chance = test.chance
 
-		for tick := range cardinal.TickNum(200) {
+		for tick := range world.TickNum(200) {
 			result := combat.ResolveCriticalStrike(tick, event)
 			if result.Tiers != test.wantTiers || result.Damage != test.wantDamage {
 				t.Fatalf("chance %v tick %d: got tiers=%d damage=%v, want tiers=%d damage=%v",
@@ -112,7 +112,7 @@ func TestCriticalStrikeRollsOnlyTheFractionAboveFullChance(t *testing.T) {
 
 		upgraded := 0
 
-		for tick := range cardinal.TickNum(samples) {
+		for tick := range world.TickNum(samples) {
 			switch tiers := combat.ResolveCriticalStrike(tick, event).Tiers; tiers {
 			case test.lowTier:
 			case test.lowTier + 1:
@@ -270,7 +270,7 @@ func TestCriticalStrikeIsDeterministicForSameInputs(t *testing.T) {
 	event := critEvent(100)
 	event.Crit.Chance = 0.5
 
-	for tick := range cardinal.TickNum(200) {
+	for tick := range world.TickNum(200) {
 		first := combat.ResolveCriticalStrike(tick, event)
 		if second := combat.ResolveCriticalStrike(tick, event); first != second {
 			t.Fatalf("tick %d: %+v then %+v", tick, first, second)
@@ -289,7 +289,7 @@ func TestCriticalStrikeIsDeterministicForSameInputs(t *testing.T) {
 func critVerdicts(event combat.ApplyDamageSignal) uint64 {
 	var verdicts uint64
 
-	for tick := range cardinal.TickNum(64) {
+	for tick := range world.TickNum(64) {
 		if combat.ResolveCriticalStrike(tick, event).IsCrit {
 			verdicts |= 1 << tick
 		}
@@ -308,7 +308,7 @@ func TestCriticalStrikeVariesAcrossTargetsWithinOneTick(t *testing.T) {
 
 	const targets = 40
 	for target := range targets {
-		event.Target = cardinal.Entity(200 + target)
+		event.Target = world.Entity(200 + target)
 		if combat.ResolveCriticalStrike(1234, event).IsCrit {
 			crits++
 		}
@@ -330,7 +330,7 @@ func TestCriticalStrikeVariesAcrossStackedDoTsOnOneTarget(t *testing.T) {
 
 	const stacks = 40
 	for stack := range stacks {
-		event.SourceDoT = cardinal.Entity(9000 + stack)
+		event.SourceDoT = world.Entity(9000 + stack)
 		if combat.ResolveCriticalStrike(4321, event).IsCrit {
 			crits++
 		}
@@ -351,7 +351,7 @@ func TestCriticalStrikeVariesAcrossTicksForOneDoT(t *testing.T) {
 	crits := 0
 
 	const ticks = 60
-	for tick := range cardinal.TickNum(ticks) {
+	for tick := range world.TickNum(ticks) {
 		if combat.ResolveCriticalStrike(tick, event).IsCrit {
 			crits++
 		}

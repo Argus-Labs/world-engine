@@ -6,14 +6,14 @@ using UnityEditor.Build.Reporting;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 
-namespace WorldEngine.Cardinal.UnitySample.Editor
+namespace WorldEngine.World.UnitySample.Editor
 {
     /// <summary>
     /// Builds the sample as a Linux standalone IL2CPP player, from the command line:
     /// <code>
     /// Unity -batchmode -nographics -quit -projectPath clients/csharp/unity -buildTarget StandaloneLinux64
-    ///     -executeMethod WorldEngine.Cardinal.UnitySample.Editor.PlayerBuild.Build
-    ///     -playerOutput /somewhere/cardinal-sample [-playerDevelopment true] [-playerCodeGeneration size]
+    ///     -executeMethod WorldEngine.World.UnitySample.Editor.PlayerBuild.Build
+    ///     -playerOutput /somewhere/world-sample [-playerDevelopment true] [-playerCodeGeneration size]
     /// </code>
     /// The project checks in no settings, so every setting the player depends on is set here.
     /// <c>-playerCodeGeneration size</c> asks IL2CPP for its smaller code, which shares one body
@@ -26,7 +26,7 @@ namespace WorldEngine.Cardinal.UnitySample.Editor
 
         public static void Build()
         {
-            string output = Argument("-playerOutput") ?? Path.GetFullPath("Build/cardinal-sample");
+            string output = Argument("-playerOutput") ?? Path.GetFullPath("Build/world-sample");
             bool development = Argument("-playerDevelopment") == "true";
             Il2CppCodeGeneration generation =
                 Argument("-playerCodeGeneration") == "size" ? Il2CppCodeGeneration.OptimizeSize : Il2CppCodeGeneration.OptimizeSpeed;
@@ -49,7 +49,7 @@ namespace WorldEngine.Cardinal.UnitySample.Editor
 
             // The player says in its log which build it is: its version is the build's description.
             PlayerSettings.companyName = "World Engine";
-            PlayerSettings.productName = "Cardinal Sample";
+            PlayerSettings.productName = "World Sample";
             PlayerSettings.bundleVersion = "IL2CPP " + generation + ", stripping Minimal, " + (development ? "development" : "release");
 
             var options = new BuildPlayerOptions
@@ -63,7 +63,7 @@ namespace WorldEngine.Cardinal.UnitySample.Editor
 
             BuildSummary summary = BuildPipeline.BuildPlayer(options).summary;
             Debug.Log(
-                "cardinal sample build: " + summary.result + ", " + summary.totalErrors + " errors, "
+                "world sample build: " + summary.result + ", " + summary.totalErrors + " errors, "
                 + summary.totalTime.TotalSeconds.ToString("F0") + " s, " + summary.totalSize + " bytes, "
                 + PlayerSettings.GetScriptingBackend(standalone) + " " + PlayerSettings.GetIl2CppCodeGeneration(standalone)
                 + ", stripping " + PlayerSettings.GetManagedStrippingLevel(standalone)

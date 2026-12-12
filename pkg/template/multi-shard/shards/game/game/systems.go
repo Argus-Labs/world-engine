@@ -4,8 +4,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/bridge"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 const (
@@ -16,8 +16,8 @@ const (
 )
 
 // avatar returns the avatar the identity owns.
-func avatar(world cardinal.Entities, players cardinal.Read[Player], id cardinal.Identity) (cardinal.Entity, bool) {
-	for e := range world.OwnedBy(id) {
+func avatar(entities world.Entities, players world.Read[Player], id world.Identity) (world.Entity, bool) {
+	for e := range entities.OwnedBy(id) {
 		if players.Has(e) {
 			return e, true
 		}
@@ -29,14 +29,14 @@ func avatar(world cardinal.Entities, players cardinal.Read[Player], id cardinal.
 // JoinSystem gives the sender of every Join command an avatar, and tells the chat shard where it
 // stands.
 type JoinSystem struct {
-	Commands cardinal.Cmds[Join]
-	World    cardinal.Entities
-	Players  cardinal.Write[Player]
-	Position cardinal.Write[Position]
-	Activity cardinal.Write[Activity]
-	Joined   cardinal.Emit[PlayerJoined]
-	ToChat   cardinal.Post[bridge.Moved]
-	Log      cardinal.Log
+	Commands world.Cmds[Join]
+	World    world.Entities
+	Players  world.Write[Player]
+	Position world.Write[Position]
+	Activity world.Write[Activity]
+	Joined   world.Emit[PlayerJoined]
+	ToChat   world.Post[bridge.Moved]
+	Log      world.Log
 
 	// Config is the shard's configuration. A field that is not a handle is set once, in the
 	// manifest, and never changes.
@@ -44,14 +44,14 @@ type JoinSystem struct {
 }
 
 // Run implements the system.
-func (s JoinSystem) Run(t cardinal.Tick) {
-	s.Commands.Each(func(cmd cardinal.Cmd[Join]) error {
+func (s JoinSystem) Run(t world.Tick) {
+	s.Commands.Each(func(cmd world.Cmd[Join]) error {
 		if cmd.Body.Nickname == "" {
-			return cardinal.Reject("a player needs a nickname")
+			return world.Reject("a player needs a nickname")
 		}
 
 		if _, joined := avatar(s.World, s.Players.Read, cmd.Sender); joined {
-			return cardinal.Reject("you are in the game already")
+			return world.Reject("you are in the game already")
 		}
 
 		e := s.World.Spawn(cmd.Sender)
@@ -76,24 +76,24 @@ func (s JoinSystem) Run(t cardinal.Tick) {
 
 // MoveSystem moves the avatar of the sender of every Move command, and tells the chat shard.
 type MoveSystem struct {
-	Commands cardinal.Cmds[Move]
-	World    cardinal.Entities
-	Players  cardinal.Read[Player]
-	Position cardinal.Write[Position]
-	Activity cardinal.Write[Activity]
-	Joined   cardinal.Emit[PlayerJoined]
-	Moved    cardinal.Emit[PlayerMoved]
-	ToChat   cardinal.Post[bridge.Moved]
+	Commands world.Cmds[Move]
+	World    world.Entities
+	Players  world.Read[Player]
+	Position world.Write[Position]
+	Activity world.Write[Activity]
+	Joined   world.Emit[PlayerJoined]
+	Moved    world.Emit[PlayerMoved]
+	ToChat   world.Post[bridge.Moved]
 
 	Config Config
 }
 
 // Run implements the system.
-func (s MoveSystem) Run(t cardinal.Tick) {
-	s.Commands.Each(func(cmd cardinal.Cmd[Move]) error {
+func (s MoveSystem) Run(t world.Tick) {
+	s.Commands.Each(func(cmd world.Cmd[Move]) error {
 		e, joined := avatar(s.World, s.Players, cmd.Sender)
 		if !joined {
-			return cardinal.Reject("join the game first")
+			return world.Reject("join the game first")
 		}
 
 		player, _ := s.Players.Get(e)
@@ -117,18 +117,18 @@ func (s MoveSystem) Run(t cardinal.Tick) {
 
 // LeaveSystem removes the avatar of the sender of every Leave command.
 type LeaveSystem struct {
-	Commands cardinal.Cmds[Leave]
-	World    cardinal.Entities
-	Players  cardinal.Read[Player]
-	Left     cardinal.Emit[PlayerLeft]
+	Commands world.Cmds[Leave]
+	World    world.Entities
+	Players  world.Read[Player]
+	Left     world.Emit[PlayerLeft]
 }
 
 // Run implements the system.
-func (s LeaveSystem) Run(cardinal.Tick) {
-	s.Commands.Each(func(cmd cardinal.Cmd[Leave]) error {
+func (s LeaveSystem) Run(world.Tick) {
+	s.Commands.Each(func(cmd world.Cmd[Leave]) error {
 		e, joined := avatar(s.World, s.Players, cmd.Sender)
 		if !joined {
-			return cardinal.Reject("you are not in the game")
+			return world.Reject("you are not in the game")
 		}
 
 		// Destroying the entity removes its rows with it.
@@ -141,13 +141,13 @@ func (s LeaveSystem) Run(cardinal.Tick) {
 
 // IdleSystem sets a player offline when it has sent nothing for IdleAfter.
 type IdleSystem struct {
-	World    cardinal.Entities
-	Activity cardinal.Write[Activity]
-	Left     cardinal.Emit[PlayerLeft]
+	World    world.Entities
+	Activity world.Write[Activity]
+	Left     world.Emit[PlayerLeft]
 }
 
 // Run implements the system.
-func (s IdleSystem) Run(t cardinal.Tick) {
+func (s IdleSystem) Run(t world.Tick) {
 	// A tick has no wall clock. Time is counted in ticks, which a replay counts the same way.
 	idle := t.Ticks(IdleAfter)
 
@@ -166,15 +166,15 @@ func (s IdleSystem) Run(t cardinal.Tick) {
 type HearChatSystem struct {
 	// Said is declared in the bridge module as a command that accepts shards. Its sender is the
 	// chat shard's identity, not a player's.
-	Commands cardinal.Cmds[bridge.Said]
-	World    cardinal.Entities
-	Players  cardinal.Read[Player]
-	Speech   cardinal.Write[Speech]
+	Commands world.Cmds[bridge.Said]
+	World    world.Entities
+	Players  world.Read[Player]
+	Speech   world.Write[Speech]
 }
 
 // Run implements the system.
-func (s HearChatSystem) Run(t cardinal.Tick) {
-	s.Commands.Each(func(cmd cardinal.Cmd[bridge.Said]) error {
+func (s HearChatSystem) Run(t world.Tick) {
+	s.Commands.Each(func(cmd world.Cmd[bridge.Said]) error {
 		// A player may chat without being in the game. That is no error: the reply to a message
 		// from another shard goes nowhere, and one that is not ok is only logged by the link.
 		if e, joined := avatar(s.World, s.Players, cmd.Body.Player); joined {
@@ -187,11 +187,11 @@ func (s HearChatSystem) Run(t cardinal.Tick) {
 
 // FadeSpeechSystem removes what a player said once it has been shown long enough.
 type FadeSpeechSystem struct {
-	Speech cardinal.Write[Speech]
+	Speech world.Write[Speech]
 }
 
 // Run implements the system.
-func (s FadeSpeechSystem) Run(t cardinal.Tick) {
+func (s FadeSpeechSystem) Run(t world.Tick) {
 	for e, speech := range s.Speech.All() {
 		if t.Number >= speech.Until {
 			s.Speech.Delete(e)

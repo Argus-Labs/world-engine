@@ -10,8 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 func TestHookExecutorPassesOnTheHooksOfSystemsOutsideCombat(t *testing.T) {
@@ -35,7 +35,7 @@ func TestHookExecutorPassesOnTheHooksOfSystemsOutsideCombat(t *testing.T) {
 		sendHook(w, combat.HookContext{Caster: caster, Target: caster, AbilityID: "dash", Spec: spec})
 		w.Tick()
 
-		dispatched := cardinaltest.Signals[combat.DispatchedHookSignal](w)
+		dispatched := worldtest.Signals[combat.DispatchedHookSignal](w)
 		require.Len(t, dispatched, 1, kind)
 		require.Equal(t, kind, dispatched[0].Kind)
 		require.True(t, sameSpec(spec, dispatched[0].Context.Spec), "%s is passed on as it came", kind)
@@ -56,6 +56,6 @@ func TestHookExecutorPassesOnTheHooksOfSystemsOutsideCombat(t *testing.T) {
 		sendHook(w, combat.HookContext{Caster: caster, Target: caster, Spec: combat.HookSpec{Kind: kind}})
 		w.Tick()
 
-		require.Empty(t, cardinaltest.Signals[combat.DispatchedHookSignal](w), "%q is dropped", kind)
+		require.Empty(t, worldtest.Signals[combat.DispatchedHookSignal](w), "%q is dropped", kind)
 	}
 }

@@ -139,7 +139,7 @@ func couldNotRun(target shardbin.Target, runErr, decodeErr error, stderr []byte)
 	case runErr != nil:
 		return eris.Wrapf(runErr, "world schedule could not run the schedule mode of %s", target.Package)
 	default:
-		return eris.Wrapf(decodeErr, "world schedule: %s printed no schedule; is the shard built on the Cardinal "+
+		return eris.Wrapf(decodeErr, "world schedule: %s printed no schedule; is the shard built on the World "+
 			"host (host.Main)?", target.Package)
 	}
 }

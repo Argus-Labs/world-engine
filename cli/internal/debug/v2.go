@@ -12,8 +12,8 @@ import (
 
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 
 	"github.com/argus-labs/world-engine/cli/internal/shardv2"
 )
@@ -129,20 +129,20 @@ func StepN(ctx context.Context, client cardinalv1connect.DebugServiceClient, tic
 // actions, written against v1, drive either. The v2 service keeps v1's names, its tick heights
 // and its "failed precondition" for a step on a running shard, so most methods only translate.
 type v2Client struct {
-	v2 cardinalv2connect.DebugServiceClient
+	v2 worldv2connect.DebugServiceClient
 }
 
 // NewV2Client returns a v1 debug client that drives a v2 shard. Its Introspect and GetState
 // answer "unimplemented": a v2 shard's description and state have shapes of their own, which
 // package shardv2 reads.
-func NewV2Client(v2 cardinalv2connect.DebugServiceClient) cardinalv1connect.DebugServiceClient {
+func NewV2Client(v2 worldv2connect.DebugServiceClient) cardinalv1connect.DebugServiceClient {
 	return &v2Client{v2: v2}
 }
 
 func (c *v2Client) Pause(
 	ctx context.Context, _ *connect.Request[cardinalv1.PauseRequest],
 ) (*connect.Response[cardinalv1.PauseResponse], error) {
-	res, err := c.v2.Pause(ctx, connect.NewRequest(&cardinalv2.PauseRequest{}))
+	res, err := c.v2.Pause(ctx, connect.NewRequest(&worldv2.PauseRequest{}))
 	if err != nil {
 		return nil, err //nolint:wrapcheck // the caller reads the Connect code off it
 	}
@@ -153,7 +153,7 @@ func (c *v2Client) Pause(
 func (c *v2Client) Resume(
 	ctx context.Context, _ *connect.Request[cardinalv1.ResumeRequest],
 ) (*connect.Response[cardinalv1.ResumeResponse], error) {
-	if _, err := c.v2.Resume(ctx, connect.NewRequest(&cardinalv2.ResumeRequest{})); err != nil {
+	if _, err := c.v2.Resume(ctx, connect.NewRequest(&worldv2.ResumeRequest{})); err != nil {
 		return nil, err //nolint:wrapcheck // the caller reads the Connect code off it
 	}
 
@@ -173,7 +173,7 @@ func (c *v2Client) Step(
 
 // StepTicks steps the shard a number of ticks in one request.
 func (c *v2Client) StepTicks(ctx context.Context, ticks uint32) (uint64, error) {
-	res, err := c.v2.Step(ctx, connect.NewRequest(&cardinalv2.StepRequest{Ticks: ticks}))
+	res, err := c.v2.Step(ctx, connect.NewRequest(&worldv2.StepRequest{Ticks: ticks}))
 	if err != nil {
 		return 0, err //nolint:wrapcheck // the caller reads the Connect code off it
 	}
@@ -191,7 +191,7 @@ func (c *v2Client) Reset(
 	ctx context.Context, _ *connect.Request[cardinalv1.ResetRequest],
 ) (*connect.Response[cardinalv1.ResetResponse], error) {
 	// A type no shard registers: the answer says whether the shard is paused and nothing more.
-	state, err := c.v2.GetState(ctx, connect.NewRequest(&cardinalv2.GetStateRequest{
+	state, err := c.v2.GetState(ctx, connect.NewRequest(&worldv2.GetStateRequest{
 		Types: []string{"debug.none"}, OmitJson: true, OmitEntities: true,
 	}))
 	if err != nil {
@@ -202,11 +202,11 @@ func (c *v2Client) Reset(
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("the shard is not paused"))
 	}
 
-	if _, err := c.v2.Reset(ctx, connect.NewRequest(&cardinalv2.ResetRequest{})); err != nil {
+	if _, err := c.v2.Reset(ctx, connect.NewRequest(&worldv2.ResetRequest{})); err != nil {
 		if connect.CodeOf(err) == connect.CodeUnimplemented {
 			return nil, connect.NewError(connect.CodeUnimplemented, fmt.Errorf(
 				"a reset needs host.DebugModule() among the game's modules, and an entry for it in "+
-					"cardinal.lock (world gen): %w", err))
+					"world.lock (world gen): %w", err))
 		}
 
 		return nil, err //nolint:wrapcheck // the caller reads the Connect code off it
@@ -258,7 +258,7 @@ func (a *autoClient) resolve(ctx context.Context) cardinalv1connect.DebugService
 	a.once.Do(func() {
 		v2 := shardv2.New(a.url)
 
-		_, err := v2.Debug.Introspect(ctx, connect.NewRequest(&cardinalv2.IntrospectRequest{}))
+		_, err := v2.Debug.Introspect(ctx, connect.NewRequest(&worldv2.IntrospectRequest{}))
 		if err == nil {
 			a.client = NewV2Client(v2.Debug)
 
@@ -279,7 +279,7 @@ func (a *autoClient) explain(err error) error {
 	}
 
 	return connect.NewError(connect.CodeOf(err), fmt.Errorf(
-		"%s serves no debug service (a shard on the new runtime serves one only with CARDINAL_DEBUG=true): %w",
+		"%s serves no debug service (a shard on the new runtime serves one only with WORLD_DEBUG=true): %w",
 		a.url, err))
 }
 

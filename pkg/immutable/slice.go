@@ -3,7 +3,7 @@
 //
 // Both are edited in place, like a Go slice and map, but their storage never changes once a value
 // holds it: an edit copies the small part it touches. Copying a Slice or Map is therefore free and
-// safe, which is what lets Cardinal pass them in and out of the world without copying them.
+// safe, which is what lets World pass them in and out of the world without copying them.
 package immutable
 
 import (
@@ -24,7 +24,7 @@ import (
 // It is the only variable-length list a component may hold.
 //
 // Edit it in place, the way you would a Go slice, and store the component that holds it with Set.
-// Here inventories is a Cardinal system's Write[Inventory] handle and e an entity:
+// Here inventories is a World system's Write[Inventory] handle and e an entity:
 //
 //	inv, _ := inventories.Get(e)
 //	inv.Items.Append(item)
@@ -34,7 +34,7 @@ import (
 // The storage underneath never changes once a Slice holds it: an edit copies only the small part it
 // touches and leaves every other Slice that shared it as it was. So copying a Slice is free and
 // always safe. d := inv.Items and then editing d never changes inv.Items, a loop over a Slice sees it
-// as it was when the loop started, and Cardinal hands Slices in and out of the world without copying
+// as it was when the loop started, and World hands Slices in and out of the world without copying
 // them. An edit reaches the world only through Set.
 //
 // Reading an element is a lookup in a tree of 32-element chunks: direct for the first 64 elements,
@@ -48,7 +48,7 @@ import (
 // [reflect.DeepEqual] compares Slices by their elements however they were built.
 //
 // The element type must be value-safe too: scalars, strings, fixed arrays, another Slice, a Map, or
-// structs of those. Slice does not check this. Cardinal does: it refuses to build a shard with a
+// structs of those. Slice does not check this. World does: it refuses to build a shard with a
 // type that holds a Slice of anything else, [time.Time] included, which holds a pointer.
 type Slice[T any] struct {
 	root  *vnode[T] // full chunks before the tail; nil when there are none
@@ -721,7 +721,7 @@ func (s *Slice[T]) DecodeMsgpack(dec *msgpack.Decoder) error {
 
 		items = append(items, zero)
 		// DecodeValue, not Decode: Decode handles basic types such as *float32 and *uint8 itself and
-		// skips decoders registered with msgpack.Register, such as cardinal's, which accepts a 64-bit
+		// skips decoders registered with msgpack.Register, such as the first Cardinal's, which accepts a 64-bit
 		// float into a float32 and rejects out-of-range integers.
 		if err := dec.DecodeValue(reflect.ValueOf(&items[len(items)-1]).Elem()); err != nil {
 			return eris.Wrap(err, "failed to decode immutable slice element")

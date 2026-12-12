@@ -15,9 +15,9 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/argus-labs/world-engine/clients/golden"
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden corpus instead of checking it")
@@ -161,11 +161,11 @@ type fixture struct {
 }
 
 func newFixture(
-	t *testing.T, name, lockText string, codecs []wire.Generated, modules ...cardinal.ModuleDef,
+	t *testing.T, name, lockText string, codecs []wire.Generated, modules ...world.ModuleDef,
 ) fixture {
 	t.Helper()
 
-	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, modules...)
+	shard, err := world.NewShard(world.ShardOptions{}, modules...)
 	require.NoError(t, err)
 
 	lock, err := wire.ParseLock(lockText)
@@ -202,25 +202,25 @@ func (f fixture) command(s *golden.Script, body any) {
 	require.NoError(f.t, s.Command(body))
 }
 
-func ent(index, generation uint32) cardinal.Entity {
-	return cardinal.Entity(uint64(index)<<32 | uint64(generation))
+func ent(index, generation uint32) world.Entity {
+	return world.Entity(uint64(index)<<32 | uint64(generation))
 }
 
 // row is one row of a table: the entity and its value. In a delete the value only names the
 // table.
 type row struct {
-	e cardinal.Entity
+	e world.Entity
 	v any
 }
 
 // upserts groups rows into TableUpserts. Consecutive rows of one type share an entry.
-func (f fixture) upserts(rows ...row) []*cardinalv2.TableUpserts {
-	var out []*cardinalv2.TableUpserts
+func (f fixture) upserts(rows ...row) []*worldv2.TableUpserts {
+	var out []*worldv2.TableUpserts
 
 	for _, r := range rows {
 		id, payload := f.enc(r.v)
 		if n := len(out); n == 0 || out[n-1].GetTypeId() != id {
-			out = append(out, &cardinalv2.TableUpserts{TypeId: id})
+			out = append(out, &worldv2.TableUpserts{TypeId: id})
 		}
 
 		last := out[len(out)-1]
@@ -233,13 +233,13 @@ func (f fixture) upserts(rows ...row) []*cardinalv2.TableUpserts {
 }
 
 // deletes groups rows into TableDeletes. Consecutive rows of one type share an entry.
-func (f fixture) deletes(rows ...row) []*cardinalv2.TableDeletes {
-	var out []*cardinalv2.TableDeletes
+func (f fixture) deletes(rows ...row) []*worldv2.TableDeletes {
+	var out []*worldv2.TableDeletes
 
 	for _, r := range rows {
 		id := f.typeID(r.v)
 		if n := len(out); n == 0 || out[n-1].GetTypeId() != id {
-			out = append(out, &cardinalv2.TableDeletes{TypeId: id})
+			out = append(out, &worldv2.TableDeletes{TypeId: id})
 		}
 
 		last := out[len(out)-1]
@@ -251,13 +251,13 @@ func (f fixture) deletes(rows ...row) []*cardinalv2.TableDeletes {
 }
 
 // events groups events into batches. Consecutive events of one type share a batch.
-func (f fixture) events(values ...any) []*cardinalv2.EventBatch {
-	var out []*cardinalv2.EventBatch
+func (f fixture) events(values ...any) []*worldv2.EventBatch {
+	var out []*worldv2.EventBatch
 
 	for _, v := range values {
 		id, payload := f.enc(v)
 		if n := len(out); n == 0 || out[n-1].GetTypeId() != id {
-			out = append(out, &cardinalv2.EventBatch{TypeId: id})
+			out = append(out, &worldv2.EventBatch{TypeId: id})
 		}
 
 		out[len(out)-1].Payloads = append(out[len(out)-1].Payloads, payload)
@@ -266,19 +266,19 @@ func (f fixture) events(values ...any) []*cardinalv2.EventBatch {
 	return out
 }
 
-func (f fixture) singletons(values ...any) []*cardinalv2.SingletonUpsert {
-	out := make([]*cardinalv2.SingletonUpsert, 0, len(values))
+func (f fixture) singletons(values ...any) []*worldv2.SingletonUpsert {
+	out := make([]*worldv2.SingletonUpsert, 0, len(values))
 
 	for _, v := range values {
 		id, payload := f.enc(v)
-		out = append(out, &cardinalv2.SingletonUpsert{TypeId: id, Value: payload})
+		out = append(out, &worldv2.SingletonUpsert{TypeId: id, Value: payload})
 	}
 
 	return out
 }
 
-func reply(seq uint64, code cardinalv2.ReplyCode, message string) *cardinalv2.Reply {
-	return &cardinalv2.Reply{Seq: seq, Code: code, Message: message}
+func reply(seq uint64, code worldv2.ReplyCode, message string) *worldv2.Reply {
+	return &worldv2.Reply{Seq: seq, Code: code, Message: message}
 }
 
 // marshal encodes a message the one way a stock encoder does.
@@ -303,26 +303,26 @@ func (f fixture) hello(streamEpoch uint64, tickRate uint32) []byte {
 func (f fixture) helloIn(streamEpoch uint64, tickRate uint32, token string) []byte {
 	hash := f.cat.SchemaHash()
 
-	return f.helloWith(&cardinalv2.ServerHello{
+	return f.helloWith(&worldv2.ServerHello{
 		ProtocolEpoch:  f.cat.Epoch(),
 		SchemaHash:     hash[:],
 		StreamEpoch:    streamEpoch,
-		Status:         cardinalv2.HelloStatus_HELLO_STATUS_OK,
+		Status:         worldv2.HelloStatus_HELLO_STATUS_OK,
 		TickRate:       tickRate,
 		ReconnectToken: []byte(token),
 	})
 }
 
-func (f fixture) helloWith(hello *cardinalv2.ServerHello) []byte {
-	return marshal(f.t, &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Hello{Hello: hello}})
+func (f fixture) helloWith(hello *worldv2.ServerHello) []byte {
+	return marshal(f.t, &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Hello{Hello: hello}})
 }
 
-func (f fixture) baseline(b *cardinalv2.Baseline) []byte {
-	return marshal(f.t, &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Baseline{Baseline: b}})
+func (f fixture) baseline(b *worldv2.Baseline) []byte {
+	return marshal(f.t, &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Baseline{Baseline: b}})
 }
 
-func (f fixture) tick(frame *cardinalv2.TickFrame) []byte {
-	return marshal(f.t, &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Tick{Tick: frame}})
+func (f fixture) tick(frame *worldv2.TickFrame) []byte {
+	return marshal(f.t, &worldv2.ServerMessage{Kind: &worldv2.ServerMessage_Tick{Tick: frame}})
 }
 
 // The helpers below write protobuf by hand, for the encodings FRAME.md allows and a stock
@@ -395,8 +395,8 @@ func (f fixture) nums(typeName string) map[string]protowire.Number {
 }
 
 // rawUpserts is one row whose payload is written by hand, of the table of v's type.
-func (f fixture) rawUpserts(v any, e cardinal.Entity, payload []byte) []*cardinalv2.TableUpserts {
-	return []*cardinalv2.TableUpserts{{
+func (f fixture) rawUpserts(v any, e world.Entity, payload []byte) []*worldv2.TableUpserts {
+	return []*worldv2.TableUpserts{{
 		TypeId:      f.typeID(v),
 		Indexes:     []uint32{e.Index()},
 		Generations: []uint32{e.Generation()},

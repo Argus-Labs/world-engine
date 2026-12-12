@@ -13,9 +13,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // The shipped aura_heal stacks one aura_heal_effect heal per aura on enter and removes that tag on
@@ -59,11 +59,11 @@ func TestAuraExitRemovesOnlyTheLeavingOwnersHeal(t *testing.T) {
 			w := newRemoveDoTWorld(t)
 
 			target := seedDoTTarget(w)
-			owners := []cardinal.Entity{spawnCaster(w), spawnCaster(w), spawnCaster(w)}
+			owners := []world.Entity{spawnCaster(w), spawnCaster(w), spawnCaster(w)}
 
 			// ownersOf turns a case's list of owners into their entities.
-			ownersOf := func(indexes []int) []cardinal.Entity {
-				var out []cardinal.Entity
+			ownersOf := func(indexes []int) []world.Entity {
+				var out []world.Entity
 				for _, i := range indexes {
 					out = append(out, owners[i])
 				}
@@ -86,7 +86,7 @@ func TestAuraExitRemovesOnlyTheLeavingOwnersHeal(t *testing.T) {
 
 // newRemoveDoTWorld is the world of the apply and removal path: the test runs those systems one at
 // a time, and no other.
-func newRemoveDoTWorld(t *testing.T) *cardinaltest.World {
+func newRemoveDoTWorld(t *testing.T) *worldtest.World {
 	t.Helper()
 
 	return newCrossCasterDoTWorld(t)
@@ -111,32 +111,32 @@ func shippedAuraHealHooks(t *testing.T) (combat.HookSpec, combat.HookSpec) {
 // hook's caster, and runs the systems Rampage's world registers for it: ApplyDotHookSystem for the
 // heal, RemoveDotHookSystem and then DotRemovalSystem, with the removals the first asked for, for
 // the exit.
-func runAuraHook(w *cardinaltest.World, hook combat.HookSpec, target, owner cardinal.Entity) {
-	cardinaltest.SendSignal(w, combat.DispatchedHookSignal{
+func runAuraHook(w *worldtest.World, hook combat.HookSpec, target, owner world.Entity) {
+	worldtest.SendSignal(w, combat.DispatchedHookSignal{
 		Kind:    hook.Kind,
 		Context: combat.HookContext{Caster: owner, Target: target, AbilityID: "aura_heal", Spec: hook},
 	})
 
 	if hook.Kind == combat.HookApplyDot {
-		cardinaltest.RunSystem[combat.ApplyDotHookSystem](w)
+		worldtest.RunSystem[combat.ApplyDotHookSystem](w)
 
 		return
 	}
 
-	cardinaltest.RunSystem[combat.RemoveDotHookSystem](w)
+	worldtest.RunSystem[combat.RemoveDotHookSystem](w)
 
-	for _, removal := range cardinaltest.Signals[combat.RemoveDoTSignal](w) {
-		cardinaltest.SendSignal(w, removal)
+	for _, removal := range worldtest.Signals[combat.RemoveDoTSignal](w) {
+		worldtest.SendSignal(w, removal)
 	}
 
-	cardinaltest.RunSystem[combat.DotRemovalSystem](w)
+	worldtest.RunSystem[combat.DotRemovalSystem](w)
 }
 
 // healSources lists the owner of each heal on target, in the order they were applied.
-func healSources(t *testing.T, w *cardinaltest.World, target cardinal.Entity) []cardinal.Entity {
+func healSources(t *testing.T, w *worldtest.World, target world.Entity) []world.Entity {
 	t.Helper()
 
-	var sources []cardinal.Entity
+	var sources []world.Entity
 	for _, id := range targetDoTIDs(t, w, target) {
 		sources = append(sources, loadDoT(t, w, id).Source)
 	}

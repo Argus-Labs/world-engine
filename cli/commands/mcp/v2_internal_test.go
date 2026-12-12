@@ -14,8 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
+	"github.com/argus-labs/world-engine/pkg/world"
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
 
@@ -168,7 +168,7 @@ func TestV2ShardThroughTheTools(t *testing.T) {
 	require.Len(t, state.Entities, game.DefaultPlayers)
 
 	first := state.Entities[0]
-	assert.Equal(t, string(cardinal.HostIdentity), first.Owner)
+	assert.Equal(t, string(world.HostIdentity), first.Owner)
 	assert.Empty(t, first.Parent)
 	assert.Len(t, first.Components, 2)
 	assert.Equal(t, map[string]any{"Nickname": "default-0"}, component(t, first, "game.PlayerTag"))
@@ -213,7 +213,7 @@ func TestV2ShardThroughTheTools(t *testing.T) {
 	require.Equal(t, 1, ada.Matched)
 	assert.False(t, ada.IsPaused)
 	assert.Equal(t, game.DefaultPlayers+1, ada.EntityCount)
-	assert.Equal(t, string(cardinal.PlayerIdentity("tester")), ada.Entities[0].Owner)
+	assert.Equal(t, string(world.PlayerIdentity("tester")), ada.Entities[0].Owner)
 
 	// The same again is a second command, which the game's system rejects: the reply says why.
 	taken := v.send("CreatePlayer", `{"Nickname": "ada"}`)
@@ -387,7 +387,7 @@ func TestV2SendCommandRefusals(t *testing.T) {
 
 	bob := v.state(GetStateInput{Where: `game.PlayerTag.Nickname == "bob"`})
 	require.Equal(t, 1, bob.Matched)
-	assert.Equal(t, string(cardinal.PlayerIdentity(defaultDevPlayerID)), bob.Entities[0].Owner)
+	assert.Equal(t, string(world.PlayerIdentity(defaultDevPlayerID)), bob.Entities[0].Owner)
 }
 
 // firstCardinalDebug is the debug service of a shard of the first Cardinal.
@@ -437,7 +437,7 @@ func TestProtocolChoice(t *testing.T) {
 	// Forced to v2 on a shard that is not one, the call says what it expected.
 	_, err := control(v1.URL, "v2")
 	require.ErrorContains(t, err, "did not answer as a shard on the new runtime")
-	require.ErrorContains(t, err, "CARDINAL_DEBUG=true")
+	require.ErrorContains(t, err, "WORLD_DEBUG=true")
 
 	// Forced to v1 on a v2 shard, the first Cardinal's service is not there to answer.
 	_, err = control(v.shard.URL, "v1")

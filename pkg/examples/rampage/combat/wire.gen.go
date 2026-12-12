@@ -5,14 +5,14 @@ package combat
 import (
 	_ "embed"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
-//go:embed cardinal.lock
+//go:embed world.lock
 var wireLock string
 
-// WireLock returns the text of the cardinal.lock these codecs were generated from. A host passes it to
+// WireLock returns the text of the world.lock these codecs were generated from. A host passes it to
 // wire.BindText, which refuses to start a shard whose types the lock does not pin.
 func WireLock() string {
 	return wireLock
@@ -848,7 +848,7 @@ func wireDecodeAbilityCooldownReduced(r *wire.Reader, v *AbilityCooldownReduced)
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Owner = wire.ReadFixed64[cardinal.Entity](r)
+			v.Owner = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			v.AbilityID = wire.ReadString[string](r)
 		case 3:
@@ -863,7 +863,7 @@ func wireDecodeAbilityInstance(r *wire.Reader, v *AbilityInstance) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Owner = wire.ReadFixed64[cardinal.Entity](r)
+			v.Owner = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			sub := r.Message()
 			wireDecodeAbilityKit(&sub, &v.Kit)
@@ -947,7 +947,7 @@ func wireDecodeAbilityRuntime(r *wire.Reader, v *AbilityRuntime) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.OwnerEntity = wire.ReadFixed64[cardinal.Entity](r)
+			v.OwnerEntity = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			v.IsAutoCast = wire.ReadBool[bool](r)
 		case 3:
@@ -974,7 +974,7 @@ func wireDecodeActiveAbilityCooldownFinished(r *wire.Reader, v *ActiveAbilityCoo
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Owner = wire.ReadFixed64[cardinal.Entity](r)
+			v.Owner = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			v.AbilityID = wire.ReadString[string](r)
 		default:
@@ -1001,7 +1001,7 @@ func wireDecodeActiveContacts(r *wire.Reader, v *ActiveContacts) {
 }
 
 func wireDecodeAoEZone(r *wire.Reader, v *AoEZone) {
-	var items2 []cardinal.Entity
+	var items2 []world.Entity
 
 	for r.Next() {
 		switch r.Num() {
@@ -1023,9 +1023,9 @@ func wireDecodeApplyDamageSignal(r *wire.Reader, v *ApplyDamageSignal) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Target = wire.ReadFixed64[cardinal.Entity](r)
+			v.Target = wire.ReadFixed64[world.Entity](r)
 		case 2:
-			v.Caster = wire.ReadFixed64[cardinal.Entity](r)
+			v.Caster = wire.ReadFixed64[world.Entity](r)
 		case 3:
 			v.Damage = wire.ReadFloat32[float32](r)
 		case 4:
@@ -1061,9 +1061,9 @@ func wireDecodeApplyDamageSignal(r *wire.Reader, v *ApplyDamageSignal) {
 		case 17:
 			v.IsHealing = wire.ReadBool[bool](r)
 		case 18:
-			v.SourceDoT = wire.ReadFixed64[cardinal.Entity](r)
+			v.SourceDoT = wire.ReadFixed64[world.Entity](r)
 		case 19:
-			v.Projectile = wire.ReadFixed64[cardinal.Entity](r)
+			v.Projectile = wire.ReadFixed64[world.Entity](r)
 		case 20:
 			v.UseProjBudget = wire.ReadBool[bool](r)
 		case 21:
@@ -1091,7 +1091,7 @@ func wireDecodeBossDeath(r *wire.Reader, v *BossDeath) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Boss = wire.ReadFixed64[cardinal.Entity](r)
+			v.Boss = wire.ReadFixed64[world.Entity](r)
 		default:
 			r.Skip()
 		}
@@ -1102,7 +1102,7 @@ func wireDecodeBossHealthUpdate(r *wire.Reader, v *BossHealthUpdate) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Boss = wire.ReadFixed64[cardinal.Entity](r)
+			v.Boss = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			v.BossID = wire.ReadString[string](r)
 		case 3:
@@ -1142,7 +1142,7 @@ func wireDecodeBuff(r *wire.Reader, v *Buff) {
 		case 2:
 			v.ModifierAmount = wire.ReadFloat32[float32](r)
 		case 3:
-			v.ExpiresAtTick = wire.ReadUint[cardinal.TickNum](r)
+			v.ExpiresAtTick = wire.ReadUint[world.TickNum](r)
 		case 4:
 			v.DurationSec = wire.ReadFloat32[float32](r)
 		case 5:
@@ -1150,9 +1150,9 @@ func wireDecodeBuff(r *wire.Reader, v *Buff) {
 		case 6:
 			v.Tag = wire.ReadString[string](r)
 		case 7:
-			v.Source = wire.ReadFixed64[cardinal.Entity](r)
+			v.Source = wire.ReadFixed64[world.Entity](r)
 		case 8:
-			v.Target = wire.ReadFixed64[cardinal.Entity](r)
+			v.Target = wire.ReadFixed64[world.Entity](r)
 		default:
 			r.Skip()
 		}
@@ -1180,7 +1180,7 @@ func wireDecodeConstructHealthUpdate(r *wire.Reader, v *ConstructHealthUpdate) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Construct = wire.ReadFixed64[cardinal.Entity](r)
+			v.Construct = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			v.CurrentHP = wire.ReadSint[int](r)
 		case 3:
@@ -1225,11 +1225,11 @@ func wireDecodeContactHit(r *wire.Reader, v *ContactHit) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Player = wire.ReadFixed64[cardinal.Entity](r)
+			v.Player = wire.ReadFixed64[world.Entity](r)
 		case 2:
-			v.Enemy = wire.ReadFixed64[cardinal.Entity](r)
+			v.Enemy = wire.ReadFixed64[world.Entity](r)
 		case 3:
-			v.Tick = wire.ReadUint[cardinal.TickNum](r)
+			v.Tick = wire.ReadUint[world.TickNum](r)
 		default:
 			r.Skip()
 		}
@@ -1240,9 +1240,9 @@ func wireDecodeContactPair(r *wire.Reader, v *ContactPair) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.EntityA = wire.ReadFixed64[cardinal.Entity](r)
+			v.EntityA = wire.ReadFixed64[world.Entity](r)
 		case 2:
-			v.EntityB = wire.ReadFixed64[cardinal.Entity](r)
+			v.EntityB = wire.ReadFixed64[world.Entity](r)
 		case 3:
 			v.CategoryA = wire.ReadUint[uint32](r)
 		case 4:
@@ -1274,9 +1274,9 @@ func wireDecodeDamageApplied(r *wire.Reader, v *DamageApplied) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Target = wire.ReadFixed64[cardinal.Entity](r)
+			v.Target = wire.ReadFixed64[world.Entity](r)
 		case 2:
-			v.Source = wire.ReadFixed64[cardinal.Entity](r)
+			v.Source = wire.ReadFixed64[world.Entity](r)
 		case 3:
 			v.Damage = wire.ReadSint[int](r)
 		case 4:
@@ -1325,9 +1325,9 @@ func wireDecodeDelayedDeath(r *wire.Reader, v *DelayedDeath) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.ExecuteAt = wire.ReadUint[cardinal.TickNum](r)
+			v.ExecuteAt = wire.ReadUint[world.TickNum](r)
 		case 2:
-			v.CreatedAt = wire.ReadUint[cardinal.TickNum](r)
+			v.CreatedAt = wire.ReadUint[world.TickNum](r)
 		case 3:
 			sub := r.Message()
 			wireDecodeEnemyDeath(&sub, &v.Event)
@@ -1342,9 +1342,9 @@ func wireDecodeDelayedHook(r *wire.Reader, v *DelayedHook) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.ExecuteAt = wire.ReadUint[cardinal.TickNum](r)
+			v.ExecuteAt = wire.ReadUint[world.TickNum](r)
 		case 2:
-			v.CreatedAt = wire.ReadUint[cardinal.TickNum](r)
+			v.CreatedAt = wire.ReadUint[world.TickNum](r)
 		case 3:
 			v.SkipDelay = wire.ReadBool[bool](r)
 		case 4:
@@ -1399,9 +1399,9 @@ func wireDecodeDoT(r *wire.Reader, v *DoT) {
 		case 6:
 			v.IsInfinite = wire.ReadBool[bool](r)
 		case 7:
-			v.Source = wire.ReadFixed64[cardinal.Entity](r)
+			v.Source = wire.ReadFixed64[world.Entity](r)
 		case 8:
-			v.Target = wire.ReadFixed64[cardinal.Entity](r)
+			v.Target = wire.ReadFixed64[world.Entity](r)
 		case 9:
 			v.SourceAbilityID = wire.ReadString[string](r)
 		case 10:
@@ -1430,7 +1430,7 @@ func wireDecodeDownedState(r *wire.Reader, v *DownedState) {
 		case 1:
 			v.IsDowned = wire.ReadBool[bool](r)
 		case 2:
-			v.DownedAtTick = wire.ReadUint[cardinal.TickNum](r)
+			v.DownedAtTick = wire.ReadUint[world.TickNum](r)
 		case 3:
 			v.ConsecutiveDownedCount = wire.ReadSint[int](r)
 		case 4:
@@ -1445,7 +1445,7 @@ func wireDecodeEnemyDeath(r *wire.Reader, v *EnemyDeath) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Enemy = wire.ReadFixed64[cardinal.Entity](r)
+			v.Enemy = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			sub := r.Message()
 			wireDecodePosition(&sub, &v.Pos)
@@ -1460,7 +1460,7 @@ func wireDecodeEnemyHealthUpdate(r *wire.Reader, v *EnemyHealthUpdate) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Enemy = wire.ReadFixed64[cardinal.Entity](r)
+			v.Enemy = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			v.HP = wire.ReadSint[int](r)
 		case 3:
@@ -1552,7 +1552,7 @@ func wireDecodeHealthIntent(r *wire.Reader, v *HealthIntent) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Player = wire.ReadFixed64[cardinal.Entity](r)
+			v.Player = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			v.DeltaHP = wire.ReadSint[int](r)
 		default:
@@ -1565,7 +1565,7 @@ func wireDecodeHealthUpdate(r *wire.Reader, v *HealthUpdate) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Entity = wire.ReadFixed64[cardinal.Entity](r)
+			v.Entity = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			v.Nickname = wire.ReadString[string](r)
 		case 3:
@@ -1590,9 +1590,9 @@ func wireDecodeHookContext(r *wire.Reader, v *HookContext) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Caster = wire.ReadFixed64[cardinal.Entity](r)
+			v.Caster = wire.ReadFixed64[world.Entity](r)
 		case 2:
-			v.Target = wire.ReadFixed64[cardinal.Entity](r)
+			v.Target = wire.ReadFixed64[world.Entity](r)
 		case 3:
 			sub := r.Message()
 			wireDecodePosition(&sub, &v.CasterPos)
@@ -1620,7 +1620,7 @@ func wireDecodeHookContext(r *wire.Reader, v *HookContext) {
 		case 13:
 			v.IsReturning = wire.ReadBool[bool](r)
 		case 14:
-			v.AuraEntity = wire.ReadFixed64[cardinal.Entity](r)
+			v.AuraEntity = wire.ReadFixed64[world.Entity](r)
 		case 15:
 			v.AoETag = wire.ReadString[string](r)
 		case 16:
@@ -1632,7 +1632,7 @@ func wireDecodeHookContext(r *wire.Reader, v *HookContext) {
 		case 19:
 			v.DamageMult = wire.ReadFloat32[float32](r)
 		case 20:
-			v.Projectile = wire.ReadFixed64[cardinal.Entity](r)
+			v.Projectile = wire.ReadFixed64[world.Entity](r)
 		case 21:
 			v.UseProjBudget = wire.ReadBool[bool](r)
 		case 22:
@@ -1754,7 +1754,7 @@ func wireDecodeInflictStatusEffectCommand(r *wire.Reader, v *InflictStatusEffect
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Target = wire.ReadFixed64[cardinal.Entity](r)
+			v.Target = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			v.TargetSelector = wire.ReadString[string](r)
 		case 3:
@@ -1781,7 +1781,7 @@ func wireDecodeInvulnerable(r *wire.Reader, v *Invulnerable) {
 		case 1:
 			v.Source = wire.ReadString[InvulnerableSource](r)
 		case 2:
-			v.ExpiresAtTick = wire.ReadUint[cardinal.TickNum](r)
+			v.ExpiresAtTick = wire.ReadUint[world.TickNum](r)
 		default:
 			r.Skip()
 		}
@@ -1820,7 +1820,7 @@ func wireDecodeMeleeContactSignal(r *wire.Reader, v *MeleeContactSignal) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Owner = wire.ReadFixed64[cardinal.Entity](r)
+			v.Owner = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			v.Sequence = wire.ReadUint[uint32](r)
 		case 3:
@@ -1858,7 +1858,7 @@ func wireDecodeMeleeContactSignal(r *wire.Reader, v *MeleeContactSignal) {
 }
 
 func wireDecodeMeleeHistory(r *wire.Reader, v *MeleeHistory) {
-	var items3 []cardinal.Entity
+	var items3 []world.Entity
 
 	for r.Next() {
 		switch r.Num() {
@@ -1911,9 +1911,9 @@ func wireDecodeMobAbilityState(r *wire.Reader, v *MobAbilityState) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.CastLockUntilTick = wire.ReadUint[cardinal.TickNum](r)
+			v.CastLockUntilTick = wire.ReadUint[world.TickNum](r)
 		case 2:
-			v.CastLockDurationTicks = wire.ReadUint[cardinal.TickNum](r)
+			v.CastLockDurationTicks = wire.ReadUint[world.TickNum](r)
 		default:
 			r.Skip()
 		}
@@ -1941,7 +1941,7 @@ func wireDecodePlayerDowned(r *wire.Reader, v *PlayerDowned) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Player = wire.ReadFixed64[cardinal.Entity](r)
+			v.Player = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			v.Nickname = wire.ReadString[string](r)
 		case 3:
@@ -1960,7 +1960,7 @@ func wireDecodePlayerTag(r *wire.Reader, v *PlayerTag) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Owner = wire.ReadString[cardinal.Identity](r)
+			v.Owner = wire.ReadString[world.Identity](r)
 		case 2:
 			v.Nickname = wire.ReadString[string](r)
 		case 3:
@@ -2023,7 +2023,7 @@ func wireDecodeRendMark(r *wire.Reader, v *RendMark) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.UntilTick = wire.ReadUint[cardinal.TickNum](r)
+			v.UntilTick = wire.ReadUint[world.TickNum](r)
 		default:
 			r.Skip()
 		}
@@ -2078,7 +2078,7 @@ func wireDecodeShieldStateChanged(r *wire.Reader, v *ShieldStateChanged) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Owner = wire.ReadFixed64[cardinal.Entity](r)
+			v.Owner = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			v.VisualPetID = wire.ReadString[string](r)
 		case 3:
@@ -2097,7 +2097,7 @@ func wireDecodeSpeedBoostApplied(r *wire.Reader, v *SpeedBoostApplied) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Target = wire.ReadFixed64[cardinal.Entity](r)
+			v.Target = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			v.ModifierAmount = wire.ReadFloat32[float32](r)
 		case 3:
@@ -2118,11 +2118,11 @@ func wireDecodeStackEntry(r *wire.Reader, v *StackEntry) {
 		case 1:
 			v.Key = wire.ReadString[string](r)
 		case 2:
-			v.Owner = wire.ReadFixed64[cardinal.Entity](r)
+			v.Owner = wire.ReadFixed64[world.Entity](r)
 		case 3:
 			v.Count = wire.ReadSint[int](r)
 		case 4:
-			v.UntilTick = wire.ReadUint[cardinal.TickNum](r)
+			v.UntilTick = wire.ReadUint[world.TickNum](r)
 		case 5:
 			v.SlowPerStep = wire.ReadFloat32[float32](r)
 		case 6:
@@ -2154,11 +2154,11 @@ func wireDecodeStacksChanged(r *wire.Reader, v *StacksChanged) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Target = wire.ReadFixed64[cardinal.Entity](r)
+			v.Target = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			v.StackKey = wire.ReadString[string](r)
 		case 3:
-			v.Owner = wire.ReadFixed64[cardinal.Entity](r)
+			v.Owner = wire.ReadFixed64[world.Entity](r)
 		case 4:
 			v.Count = wire.ReadSint[int](r)
 		case 5:
@@ -2196,7 +2196,7 @@ func wireDecodeStatusEffectApplied(r *wire.Reader, v *StatusEffectApplied) {
 		case 1:
 			v.EffectID = wire.ReadString[string](r)
 		case 2:
-			v.Target = wire.ReadFixed64[cardinal.Entity](r)
+			v.Target = wire.ReadFixed64[world.Entity](r)
 		case 3:
 			v.StatusKind = wire.ReadString[string](r)
 		case 4:
@@ -2213,7 +2213,7 @@ func wireDecodeStatusEffectRemoved(r *wire.Reader, v *StatusEffectRemoved) {
 		case 1:
 			v.EffectID = wire.ReadString[string](r)
 		case 2:
-			v.Target = wire.ReadFixed64[cardinal.Entity](r)
+			v.Target = wire.ReadFixed64[world.Entity](r)
 		case 3:
 			v.StatusKind = wire.ReadString[string](r)
 		default:
@@ -2226,7 +2226,7 @@ func wireDecodeStunned(r *wire.Reader, v *Stunned) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.UntilTick = wire.ReadUint[cardinal.TickNum](r)
+			v.UntilTick = wire.ReadUint[world.TickNum](r)
 		case 2:
 			v.EffectID = wire.ReadString[string](r)
 		default:
@@ -2256,9 +2256,9 @@ func wireDecodeVFXSpawned(r *wire.Reader, v *VFXSpawned) {
 		case 1:
 			v.VFXID = wire.ReadString[string](r)
 		case 2:
-			v.Source = wire.ReadFixed64[cardinal.Entity](r)
+			v.Source = wire.ReadFixed64[world.Entity](r)
 		case 3:
-			v.Target = wire.ReadFixed64[cardinal.Entity](r)
+			v.Target = wire.ReadFixed64[world.Entity](r)
 		case 4:
 			sub := r.Message()
 			wireDecodePosition(&sub, &v.Pos)
@@ -2788,7 +2788,7 @@ func wireEqualVelocity(a, b *Velocity) bool {
 		wire.EqualFloat64(a.Y, b.Y)
 }
 
-func wireFieldListOfContactHit(b []byte, num uint32, v *cardinal.List[ContactHit]) []byte {
+func wireFieldListOfContactHit(b []byte, num uint32, v *world.List[ContactHit]) []byte {
 	var s0 int
 
 	for e := range v.Values() {
@@ -2800,7 +2800,7 @@ func wireFieldListOfContactHit(b []byte, num uint32, v *cardinal.List[ContactHit
 	return b
 }
 
-func wireFieldListOfContactPair(b []byte, num uint32, v *cardinal.List[ContactPair]) []byte {
+func wireFieldListOfContactPair(b []byte, num uint32, v *world.List[ContactPair]) []byte {
 	var s0 int
 
 	for e := range v.Values() {
@@ -2812,7 +2812,7 @@ func wireFieldListOfContactPair(b []byte, num uint32, v *cardinal.List[ContactPa
 	return b
 }
 
-func wireFieldListOfDelayedDeath(b []byte, num uint32, v *cardinal.List[DelayedDeath]) []byte {
+func wireFieldListOfDelayedDeath(b []byte, num uint32, v *world.List[DelayedDeath]) []byte {
 	var s0 int
 
 	for e := range v.Values() {
@@ -2824,7 +2824,7 @@ func wireFieldListOfDelayedDeath(b []byte, num uint32, v *cardinal.List[DelayedD
 	return b
 }
 
-func wireFieldListOfDelayedHook(b []byte, num uint32, v *cardinal.List[DelayedHook]) []byte {
+func wireFieldListOfDelayedHook(b []byte, num uint32, v *world.List[DelayedHook]) []byte {
 	var s0 int
 
 	for e := range v.Values() {
@@ -2836,7 +2836,7 @@ func wireFieldListOfDelayedHook(b []byte, num uint32, v *cardinal.List[DelayedHo
 	return b
 }
 
-func wireFieldListOfEntity(b []byte, num uint32, v *cardinal.List[cardinal.Entity]) []byte {
+func wireFieldListOfEntity(b []byte, num uint32, v *world.List[world.Entity]) []byte {
 	var s0 int
 
 	if v.Len() == 0 {
@@ -2851,7 +2851,7 @@ func wireFieldListOfEntity(b []byte, num uint32, v *cardinal.List[cardinal.Entit
 	return wire.EndMessage(b, s0)
 }
 
-func wireFieldListOfHookSpec(b []byte, num uint32, v *cardinal.List[HookSpec]) []byte {
+func wireFieldListOfHookSpec(b []byte, num uint32, v *world.List[HookSpec]) []byte {
 	var s0 int
 
 	for e := range v.Values() {
@@ -2863,7 +2863,7 @@ func wireFieldListOfHookSpec(b []byte, num uint32, v *cardinal.List[HookSpec]) [
 	return b
 }
 
-func wireFieldListOfScalingRule(b []byte, num uint32, v *cardinal.List[ScalingRule]) []byte {
+func wireFieldListOfScalingRule(b []byte, num uint32, v *world.List[ScalingRule]) []byte {
 	var s0 int
 
 	for e := range v.Values() {
@@ -2875,7 +2875,7 @@ func wireFieldListOfScalingRule(b []byte, num uint32, v *cardinal.List[ScalingRu
 	return b
 }
 
-func wireFieldListOfStackEntry(b []byte, num uint32, v *cardinal.List[StackEntry]) []byte {
+func wireFieldListOfStackEntry(b []byte, num uint32, v *world.List[StackEntry]) []byte {
 	var s0 int
 
 	for e := range v.Values() {
@@ -2887,7 +2887,7 @@ func wireFieldListOfStackEntry(b []byte, num uint32, v *cardinal.List[StackEntry
 	return b
 }
 
-func wireFieldListOfString(b []byte, num uint32, v *cardinal.List[string]) []byte {
+func wireFieldListOfString(b []byte, num uint32, v *world.List[string]) []byte {
 	for e := range v.Values() {
 		b = wire.PutString(b, num, e)
 	}
@@ -2985,7 +2985,7 @@ func wireSameDelayedHook(x, y DelayedHook) bool {
 	return wireEqualDelayedHook(&x, &y)
 }
 
-func wireSameEntity(x, y cardinal.Entity) bool {
+func wireSameEntity(x, y world.Entity) bool {
 	return x == y
 }
 

@@ -8,8 +8,8 @@ import (
 	"cmp"
 	"log/slog"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/immutable"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 type Item struct {
@@ -38,26 +38,26 @@ func NewInventory() Inventory {
 
 // InventoryModule registers the types and the system. Each is named after the module and itself:
 // "inventory.Pickup".
-func InventoryModule() cardinal.ModuleDef {
-	return cardinal.Module("inventory",
-		cardinal.Component[Inventory](),
-		cardinal.Command[Pickup](),
-		cardinal.Event[InventoryChanged](),
-		cardinal.System[InventorySystem](),
+func InventoryModule() world.ModuleDef {
+	return world.Module("inventory",
+		world.Component[Inventory](),
+		world.Command[Pickup](),
+		world.Event[InventoryChanged](),
+		world.System[InventorySystem](),
 	)
 }
 
 type InventorySystem struct {
-	Pickups     cardinal.Cmds[Pickup]
-	Inventories cardinal.Write[Inventory]
-	Changed     cardinal.Emit[InventoryChanged]
-	Log         cardinal.Log
+	Pickups     world.Cmds[Pickup]
+	Inventories world.Write[Inventory]
+	Changed     world.Emit[InventoryChanged]
+	Log         world.Log
 }
 
-func (s InventorySystem) Run(cardinal.Tick) {
+func (s InventorySystem) Run(world.Tick) {
 	var pickups []Item
 
-	s.Pickups.Each(func(cmd cardinal.Cmd[Pickup]) error {
+	s.Pickups.Each(func(cmd world.Cmd[Pickup]) error {
 		pickups = append(pickups, cmd.Body.Item)
 
 		return nil

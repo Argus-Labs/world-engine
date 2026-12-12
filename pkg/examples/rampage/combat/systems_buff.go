@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 const (
@@ -23,17 +23,17 @@ const (
 // longer does is scan the table again for each target that lost a buff: recomputeBuffList reads
 // the target's children.
 type BuffManagerSystem struct {
-	Phase        cardinal.ReadSingleton[GamePhase]
-	Health       cardinal.Read[Health]
-	Buffs        cardinal.Write[Buff]
-	BuffLists    cardinal.Write[BuffList]
-	World        cardinal.Entities
-	SpeedEvents  cardinal.Emit[SpeedBoostApplied]
-	StatusEvents cardinal.Emit[StatusEffectRemoved]
+	Phase        world.ReadSingleton[GamePhase]
+	Health       world.Read[Health]
+	Buffs        world.Write[Buff]
+	BuffLists    world.Write[BuffList]
+	World        world.Entities
+	SpeedEvents  world.Emit[SpeedBoostApplied]
+	StatusEvents world.Emit[StatusEffectRemoved]
 }
 
 type expiredBuffTarget struct {
-	target     cardinal.Entity
+	target     world.Entity
 	buffTypes  []string
 	statusInfo []expiredBuffStatus
 }
@@ -44,7 +44,7 @@ type expiredBuffStatus struct {
 }
 
 // Run delays timed buffs on pause, or expires due buffs and recomputes target BuffLists.
-func (s BuffManagerSystem) Run(t cardinal.Tick) {
+func (s BuffManagerSystem) Run(t world.Tick) {
 	if s.Phase.Get().Paused {
 		s.delayTimedBuffs()
 		return
@@ -62,7 +62,7 @@ func (s BuffManagerSystem) delayTimedBuffs() {
 	}
 }
 
-func (s BuffManagerSystem) collectExpired(tick cardinal.TickNum) []expiredBuffTarget {
+func (s BuffManagerSystem) collectExpired(tick world.TickNum) []expiredBuffTarget {
 	var affected []expiredBuffTarget
 
 	for e, b := range s.Buffs.All() {
@@ -120,7 +120,7 @@ func (s BuffManagerSystem) recomputeAndEmit(affected []expiredBuffTarget) {
 	}
 }
 
-func findOrAppendAffected(affected *[]expiredBuffTarget, target cardinal.Entity) *expiredBuffTarget {
+func findOrAppendAffected(affected *[]expiredBuffTarget, target world.Entity) *expiredBuffTarget {
 	for i := range *affected {
 		if (*affected)[i].target == target {
 			return &(*affected)[i]
@@ -136,9 +136,9 @@ func findOrAppendAffected(affected *[]expiredBuffTarget, target cardinal.Entity)
 // target, so the fold reads the target's children, oldest first, and costs nothing in the size of
 // the Buff table.
 func recomputeBuffList(
-	buffs cardinal.Read[Buff],
-	buffLists cardinal.Write[BuffList],
-	target cardinal.Entity,
+	buffs world.Read[Buff],
+	buffLists world.Write[BuffList],
+	target world.Entity,
 ) BuffList {
 	bl := SumBuffs(func(yield func(Buff) bool) {
 		for _, b := range buffs.Of(target) {
@@ -160,19 +160,19 @@ func recomputeBuffList(
 // ApplyStatBoostHookSystem applies buffs/debuffs with duration-aware merging, rend/wildcard slow
 // scaling, BuffTypeStackingDamage per-source stacking, and no-op event suppression.
 type ApplyStatBoostHookSystem struct {
-	Hooks       cardinal.Recv[DispatchedHookSignal]
-	Health      cardinal.Read[Health]
-	Wildcards   cardinal.Read[PlayerWildcards]
-	Buffs       cardinal.Write[Buff]
-	BuffLists   cardinal.Write[BuffList]
-	World       cardinal.Entities
-	SpeedEvents cardinal.Emit[SpeedBoostApplied]
-	AppliedEvts cardinal.Emit[StatusEffectApplied]
-	RemovedEvts cardinal.Emit[StatusEffectRemoved]
+	Hooks       world.Recv[DispatchedHookSignal]
+	Health      world.Read[Health]
+	Wildcards   world.Read[PlayerWildcards]
+	Buffs       world.Write[Buff]
+	BuffLists   world.Write[BuffList]
+	World       world.Entities
+	SpeedEvents world.Emit[SpeedBoostApplied]
+	AppliedEvts world.Emit[StatusEffectApplied]
+	RemovedEvts world.Emit[StatusEffectRemoved]
 }
 
 // Run applies every dispatched apply_buff hook.
-func (s ApplyStatBoostHookSystem) Run(t cardinal.Tick) {
+func (s ApplyStatBoostHookSystem) Run(t world.Tick) {
 	for evt := range s.Hooks.All() {
 		if evt.Kind != HookApplyBuff {
 			continue
@@ -182,7 +182,7 @@ func (s ApplyStatBoostHookSystem) Run(t cardinal.Tick) {
 	}
 }
 
-func (s ApplyStatBoostHookSystem) applyOne(tick cardinal.TickNum, ctx HookContext) {
+func (s ApplyStatBoostHookSystem) applyOne(tick world.TickNum, ctx HookContext) {
 	buffType := ctx.Spec.BuffType
 	mod := ctx.Spec.ModifierAmount
 
@@ -245,9 +245,9 @@ func (s ApplyStatBoostHookSystem) scaleModifier(ctx HookContext, buffType string
 }
 
 func buildIncomingBuff(
-	tick cardinal.TickNum,
+	tick world.TickNum,
 	ctx HookContext,
-	target cardinal.Entity,
+	target world.Entity,
 	buffType string,
 	mod float32,
 ) Buff {
@@ -262,7 +262,7 @@ func buildIncomingBuff(
 
 	infinite := ctx.Spec.DurationSec < 0 || ctx.Spec.IsInfinite
 
-	var expiresAt cardinal.TickNum
+	var expiresAt world.TickNum
 	if !infinite {
 		expiresAt = tick + buffLifetimeTicks(ctx.Spec.DurationSec)
 	}
@@ -281,7 +281,7 @@ func buildIncomingBuff(
 
 // mergeBuff refreshes the buff on the target that incoming duplicates, or creates incoming as a
 // new child entity of the target. The target is alive: applyOne checked that it has Health.
-func (s ApplyStatBoostHookSystem) mergeBuff(tick cardinal.TickNum, incoming Buff) (bool, string) {
+func (s ApplyStatBoostHookSystem) mergeBuff(tick world.TickNum, incoming Buff) (bool, string) {
 	for e, existing := range s.Buffs.Of(incoming.Target) {
 		if existing.BuffType != incoming.BuffType {
 			continue
@@ -324,7 +324,7 @@ func (s ApplyStatBoostHookSystem) mergeBuff(tick cardinal.TickNum, incoming Buff
 
 // buffShouldRefresh compares the time the two buffs have left, in seconds as Rampage does: an
 // existing buff's duration less the time since it started, against the new buff's whole duration.
-func buffShouldRefresh(existing, incoming Buff, tick cardinal.TickNum) bool {
+func buffShouldRefresh(existing, incoming Buff, tick world.TickNum) bool {
 	return shouldRefreshMatchingBuff(
 		remainingDurationSeconds(existing, tick),
 		remainingDurationSeconds(incoming, tick),
@@ -334,21 +334,21 @@ func buffShouldRefresh(existing, incoming Buff, tick cardinal.TickNum) bool {
 // RemoveStatusEffectHookSystem removes statuses (stun, slow, attack_debuff, burning) by EffectID
 // or StatusKind, honoring overlapping AoE zones and recomputing BuffList sums once.
 type RemoveStatusEffectHookSystem struct {
-	Hooks       cardinal.Recv[DispatchedHookSignal]
-	Health      cardinal.Read[Health]
-	AoEs        cardinal.Read[AoEZone]
-	Dots        cardinal.Read[DoT]
-	Stunned     cardinal.Write[Stunned]
-	Buffs       cardinal.Write[Buff]
-	BuffLists   cardinal.Write[BuffList]
-	World       cardinal.Entities
-	RemoveDoT   cardinal.Send[RemoveDoTSignal]
-	RemovedEvts cardinal.Emit[StatusEffectRemoved]
-	SpeedEvts   cardinal.Emit[SpeedBoostApplied]
+	Hooks       world.Recv[DispatchedHookSignal]
+	Health      world.Read[Health]
+	AoEs        world.Read[AoEZone]
+	Dots        world.Read[DoT]
+	Stunned     world.Write[Stunned]
+	Buffs       world.Write[Buff]
+	BuffLists   world.Write[BuffList]
+	World       world.Entities
+	RemoveDoT   world.Send[RemoveDoTSignal]
+	RemovedEvts world.Emit[StatusEffectRemoved]
+	SpeedEvts   world.Emit[SpeedBoostApplied]
 }
 
 // Run processes every dispatched remove_status_effect hook.
-func (s RemoveStatusEffectHookSystem) Run(cardinal.Tick) {
+func (s RemoveStatusEffectHookSystem) Run(world.Tick) {
 	for evt := range s.Hooks.All() {
 		if evt.Kind != HookRemoveStatus {
 			continue
@@ -389,7 +389,7 @@ func (s RemoveStatusEffectHookSystem) removeOne(ctx HookContext) {
 	}
 }
 
-func (s RemoveStatusEffectHookSystem) heldByAnotherZone(ctx HookContext, target cardinal.Entity) bool {
+func (s RemoveStatusEffectHookSystem) heldByAnotherZone(ctx HookContext, target world.Entity) bool {
 	if ctx.Trigger != TriggerOnExit {
 		return false
 	}
@@ -404,7 +404,7 @@ func (s RemoveStatusEffectHookSystem) heldByAnotherZone(ctx HookContext, target 
 }
 
 func (s RemoveStatusEffectHookSystem) removeECSStatuses(
-	target cardinal.Entity,
+	target world.Entity,
 	kind, effectID string,
 ) []StatusEffectRemoved {
 	if effectID != "" {
@@ -417,7 +417,7 @@ func (s RemoveStatusEffectHookSystem) removeECSStatuses(
 // removeByEffectID removes the one status that effectID names: the stun, or else the first buff
 // whose tag is the ID, with or without the prefix of the kind asked for.
 func (s RemoveStatusEffectHookSystem) removeByEffectID(
-	target cardinal.Entity,
+	target world.Entity,
 	kind, effectID string,
 ) []StatusEffectRemoved {
 	if kind == "" || kind == StatusKindStunned {
@@ -472,7 +472,7 @@ func buffNamedBy(buff Buff, kind, effectID string) (string, bool) {
 
 // removeByKind removes every status of kind on target, or every one when kind is empty: the stun,
 // and the buffs that slow it or weaken its attack.
-func (s RemoveStatusEffectHookSystem) removeByKind(target cardinal.Entity, kind string) []StatusEffectRemoved {
+func (s RemoveStatusEffectHookSystem) removeByKind(target world.Entity, kind string) []StatusEffectRemoved {
 	var removed []StatusEffectRemoved
 
 	if kind == "" || kind == StatusKindStunned {
@@ -510,7 +510,7 @@ func (s RemoveStatusEffectHookSystem) removeByKind(target cardinal.Entity, kind 
 	return removed
 }
 
-func (s RemoveStatusEffectHookSystem) queueBurningDoTRemovals(target cardinal.Entity, effectID string) {
+func (s RemoveStatusEffectHookSystem) queueBurningDoTRemovals(target world.Entity, effectID string) {
 	for e, dot := range s.Dots.Of(target) {
 		if dot.StatusKind != StatusKindBurning {
 			continue

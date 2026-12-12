@@ -1,0 +1,278 @@
+# world.lock pins this shard's wire schema: the type ID of every registered type and the
+# number of every field. Neither is ever reused. `world gen` writes this file: commit it and
+# review its diffs, but do not edit it by hand.
+version 1
+epoch 1
+
+public component rampagesim.Altitude = 1 {
+  Height double = 1
+}
+
+component rampagesim.Brain = 2 {
+  Target entity = 1
+  Timer uint32 = 2
+}
+
+owner component rampagesim.Cooldowns = 3 {
+  Remaining array<4,uint32> = 1
+}
+
+public component rampagesim.CoopPacing = 4 {
+  Round sint64 = 1
+  Phase string = 2
+  ElapsedFightingTicks uint64 = 3
+  FeaturedEnemyID entity = 4
+}
+
+public component rampagesim.EnemyFacing = 5 {
+  AppliedDirX double = 1
+  AppliedDirZ double = 2
+}
+
+public component rampagesim.EnemyTag = 6 {
+  Type string = 1
+  Role string = 2
+  IsElite bool = 3
+  IsBoss bool = 4
+  DebugXPOverride sint64 = 5
+}
+
+event rampagesim.Ev00 = 7 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev01 = 8 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev02 = 9 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev03 = 10 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev04 = 11 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev05 = 12 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev06 = 13 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev07 = 14 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev08 = 15 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev09 = 16 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev10 = 17 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev11 = 18 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev12 = 19 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev13 = 20 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev14 = 21 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev15 = 22 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev16 = 23 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev17 = 24 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev18 = 25 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev19 = 26 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev20 = 27 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev21 = 28 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev22 = 29 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev23 = 30 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev24 = 31 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev25 = 32 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev26 = 33 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev27 = 34 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev28 = 35 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev29 = 36 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev30 = 37 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev31 = 38 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev32 = 39 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev33 = 40 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev34 = 41 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev35 = 42 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev36 = 43 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev37 = 44 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev38 = 45 {
+  Body bytes = 1
+}
+
+event rampagesim.Ev39 = 46 {
+  Body bytes = 1
+}
+
+public component rampagesim.Health = 47 {
+  HP sint64 = 1
+  MaxHP sint64 = 2
+  BaseMaxHP sint64 = 3
+}
+
+event rampagesim.Hit = 48 {
+  Target entity = 1
+  Source entity = 2
+  Amount sint64 = 3
+  Crit bool = 4
+}
+
+command rampagesim.Move = 49 {
+  X double = 1
+  Y double = 2
+  Seq uint32 = 3
+}
+
+event rampagesim.Notice = 50 {
+  Dst uint32 = 1
+  Code uint32 = 2
+}
+
+public component rampagesim.PlayerInputAck = 51 {
+  LastProcessedInputSeq uint32 = 1
+}
+
+public component rampagesim.PlayerTag = 52 {
+  Nickname string = 1
+  PlayerID string = 2
+  CharacterID string = 3
+  VisualPetID string = 4
+}
+
+public component rampagesim.Projectile = 53 {
+  OwnerEntityID entity = 1
+  CurrentScale float = 2
+}
+
+public component rampagesim.ProjectileKind = 54 {
+  ProjectileID string = 1
+  AbilityID string = 2
+}
+
+event rampagesim.To0 = 55 {
+  Dst uint32 = 1
+  Body bytes = 2
+}
+
+event rampagesim.To1 = 56 {
+  Dst uint32 = 1
+  Body bytes = 2
+}
+
+event rampagesim.To2 = 57 {
+  Dst uint32 = 1
+  Body bytes = 2
+}
+
+event rampagesim.To3 = 58 {
+  Dst uint32 = 1
+  Body bytes = 2
+}
+
+public component rampagesim.Transform2D = 59 {
+  Position rampagesim.Vec2 = 1
+  Rotation double = 2
+}
+
+struct rampagesim.Vec2 {
+  X double = 1
+  Y double = 2
+}
+
+public component rampagesim.Velocity2D = 60 {
+  Linear rampagesim.Vec2 = 1
+  Angular double = 2
+}

@@ -122,13 +122,13 @@ func TestScheduleThatCouldNotRunExitsWithUsage(t *testing.T) {
 			name:  "the host refuses the manifest",
 			shard: "./shards/arena",
 			binary: canned{
-				stderr: "wire: the schema does not match cardinal.lock: run `world gen`\nexit status 2\n",
+				stderr: "wire: the schema does not match world.lock: run `world gen`\nexit status 2\n",
 				err:    errors.New("go run: exit status 1"),
 			},
-			want: "the schema does not match cardinal.lock",
+			want: "the schema does not match world.lock",
 		},
 		{
-			name:   "a binary that is not a Cardinal host",
+			name:   "a binary that is not a World host",
 			shard:  "./shards/arena",
 			binary: canned{stdout: "hello\n"},
 			want:   "printed no schedule",

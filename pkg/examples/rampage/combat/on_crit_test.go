@@ -18,16 +18,16 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 const (
 	// The caster and projectile are IDs of nothing, as in Rampage's test: the contexts only
 	// carry them.
-	onCritCaster     cardinal.Entity = 12
-	onCritProjectile cardinal.Entity = 77
+	onCritCaster     world.Entity = 12
+	onCritProjectile world.Entity = 77
 )
 
 // onCritTargetPos is Rampage's target position (X 3, altitude 4, Z 5).
@@ -35,7 +35,7 @@ func onCritTargetPos() combat.Position { return combat.Position{X: 3, Y: 5, Alti
 
 // onCritContexts ticks once and returns the contexts of the hooks the tick's damage left on the
 // delayed queue.
-func onCritContexts(w *cardinaltest.World) []combat.HookContext {
+func onCritContexts(w *worldtest.World) []combat.HookContext {
 	w.Tick()
 
 	return queuedPostDamageHooks(w)
@@ -47,11 +47,11 @@ func TestOnCritBuildsAuthoredHookContexts(t *testing.T) {
 	kit := combat.AbilityKit{
 		AbilityID: "crit_test",
 		Crit:      combat.CritConfig{Chance: 1, Multiplier: 2, HealingCanCrit: true},
-		OnCrit: cardinal.ListOf(
+		OnCrit: world.ListOf(
 			combat.HookSpec{Kind: "playVFX"},
 			combat.HookSpec{Kind: combat.HookApplyDamage, Damage: 2},
 		),
-		OnKill: cardinal.ListOf(combat.HookSpec{Kind: "playSound"}),
+		OnKill: world.ListOf(combat.HookSpec{Kind: "playSound"}),
 	}
 
 	// event is the hit of Rampage's test, short of its amount and of whether it crits.
@@ -80,7 +80,7 @@ func TestOnCritBuildsAuthoredHookContexts(t *testing.T) {
 
 	contexts := onCritContexts(w)
 
-	damage := cardinaltest.Signals[combat.ApplyDamageSignal](w)
+	damage := worldtest.Signals[combat.ApplyDamageSignal](w)
 	if len(damage) != 1 || !damage[0].HasKit || damage[0].Kit.OnCrit.Len() == 0 || damage[0].Kit.OnKill.Len() == 0 {
 		t.Fatal("the damage snapshot lost an authored trigger")
 	}
@@ -108,12 +108,12 @@ func TestOnCritBuildsAuthoredHookContexts(t *testing.T) {
 
 	healWorld := newCombatWorld(t, combat.Config{})
 	healed := spawnPlayer(healWorld, healWorld.Player("healed"), "Healed", 100)
-	cardinaltest.Set(healWorld, healed, onCritTargetPos())
+	worldtest.Set(healWorld, healed, onCritTargetPos())
 
 	heal := event
 	heal.Target, heal.EntityType = healed, combat.EntityTypePlayer
 	heal.Damage, heal.IsHealing, heal.Crit = -11.5, true, kit.Crit
-	cardinaltest.SendSignal(healWorld, heal)
+	worldtest.SendSignal(healWorld, heal)
 
 	healingContexts := onCritContexts(healWorld)
 	if len(healingContexts) != 2 || healingContexts[0].ContextDamage != -23 {
@@ -144,14 +144,14 @@ func TestOnCritBuildsAuthoredHookContexts(t *testing.T) {
 				hit.Crit = kit.Crit
 			}
 
-			cardinaltest.SendSignal(hitWorld, hit)
+			worldtest.SendSignal(hitWorld, hit)
 
 			got := onCritContexts(hitWorld)
 			if len(got) != 0 {
 				t.Fatalf("emitted %d hooks", len(got))
 			}
 
-			applied := cardinaltest.Events[combat.DamageApplied](hitWorld)
+			applied := worldtest.Events[combat.DamageApplied](hitWorld)
 			if len(applied) != 1 || applied[0].IsCrit != test.crit || applied[0].Damage != test.wantAmount {
 				t.Fatalf("the hit resolved as %+v, want crit %v for %d", applied, test.crit, test.wantAmount)
 			}
@@ -173,8 +173,8 @@ func TestOnCritBuildsAuthoredHookContexts(t *testing.T) {
 		struck := spawnEnemy(snapWorld, "mob", 1000, onCritTargetPos())
 
 		live := kit
-		live.OnStackThreshold = cardinal.ListOf(combat.HookSpec{Kind: combat.HookApplyDamage, StackKey: "mark"})
-		live.OnMeleeHit = cardinal.ListOf(combat.HookSpec{Kind: combat.HookApplyDamage})
+		live.OnStackThreshold = world.ListOf(combat.HookSpec{Kind: combat.HookApplyDamage, StackKey: "mark"})
+		live.OnMeleeHit = world.ListOf(combat.HookSpec{Kind: combat.HookApplyDamage})
 
 		sendHook(snapWorld, combat.HookContext{
 			Caster:     caster,
@@ -205,13 +205,13 @@ func TestOnCritBuildsAuthoredHookContexts(t *testing.T) {
 		// deals its 2, not a critical 4.
 		snapWorld.Tick()
 
-		followUp := cardinaltest.Signals[combat.ApplyDamageSignal](snapWorld)
+		followUp := worldtest.Signals[combat.ApplyDamageSignal](snapWorld)
 		require.Len(t, followUp, 1)
 		require.Equal(t, struck, followUp[0].Target)
 		require.Equal(t, combat.CritConfig{}, followUp[0].Crit, "a follow-up's damage must not be able to crit")
 		require.InDelta(t, 2, followUp[0].Damage, 1e-6)
 
-		applied := cardinaltest.Events[combat.DamageApplied](snapWorld)
+		applied := worldtest.Events[combat.DamageApplied](snapWorld)
 		require.Len(t, applied, 1)
 		require.False(t, applied[0].IsCrit, "the follow-up's damage crit")
 		require.Equal(t, 2, applied[0].Damage)

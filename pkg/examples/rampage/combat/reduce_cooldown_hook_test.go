@@ -17,9 +17,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 const (
@@ -55,7 +55,7 @@ func cutCooldown(runtime *combat.AbilityRuntime, fraction float32) {
 }
 
 // spawnCoolingAbility spawns a caster and its ability with the given runtime.
-func spawnCoolingAbility(w *cardinaltest.World, runtime combat.AbilityRuntime) (cardinal.Entity, cardinal.Entity) {
+func spawnCoolingAbility(w *worldtest.World, runtime combat.AbilityRuntime) (world.Entity, world.Entity) {
 	caster := spawnPlayer(w, w.Player("caster"), "Caster", 100)
 
 	return caster, spawnAbility(w, caster, combat.AbilityKit{AbilityID: cooldownTestAbility}, runtime)
@@ -89,10 +89,10 @@ func TestReduceCooldownTellsTheClientOncePerTick(t *testing.T) {
 	require.False(t, again, "a cut is sent once")
 
 	// The same through the whole cooldown pass, which first spends its own tick of the cooldown.
-	cardinaltest.Set(w, ability, cut)
-	cardinaltest.RunSystem[combat.AbilityCooldownSystem](w)
+	worldtest.Set(w, ability, cut)
+	worldtest.RunSystem[combat.AbilityCooldownSystem](w)
 
-	events := cardinaltest.Events[combat.AbilityCooldownReduced](w)
+	events := worldtest.Events[combat.AbilityCooldownReduced](w)
 	require.Len(t, events, 1, "two cuts in one tick reach the client as one event")
 	require.Equal(t, caster, events[0].Owner)
 	require.Equal(t, cooldownTestAbility, events[0].AbilityID)
@@ -100,8 +100,8 @@ func TestReduceCooldownTellsTheClientOncePerTick(t *testing.T) {
 	require.False(t, mustGet[combat.AbilityRuntime](t, w, ability).CooldownReducedUnsent)
 
 	// Events reports the latest tick only, so this pass sending nothing means the cut went out once.
-	cardinaltest.RunSystem[combat.AbilityCooldownSystem](w)
-	require.Empty(t, cardinaltest.Events[combat.AbilityCooldownReduced](w), "a cut is sent once")
+	worldtest.RunSystem[combat.AbilityCooldownSystem](w)
+	require.Empty(t, worldtest.Events[combat.AbilityCooldownReduced](w), "a cut is sent once")
 }
 
 // A cooldown that ran out before the cut was sent needs no event; finishing it already tells the client.
@@ -119,13 +119,13 @@ func TestFinishedCooldownSendsNoCut(t *testing.T) {
 
 	// Through the whole cooldown pass: a cooldown that was cut and runs out in this pass is finished,
 	// not reported as cut.
-	cardinaltest.Set(w, ability, combat.AbilityRuntime{
+	worldtest.Set(w, ability, combat.AbilityRuntime{
 		OwnerEntity: caster, CooldownStarted: true, CooldownRemaining: 0.04, CooldownReducedUnsent: true,
 	})
-	cardinaltest.RunSystem[combat.AbilityCooldownSystem](w)
+	worldtest.RunSystem[combat.AbilityCooldownSystem](w)
 
-	require.Empty(t, cardinaltest.Events[combat.AbilityCooldownReduced](w))
+	require.Empty(t, worldtest.Events[combat.AbilityCooldownReduced](w))
 	require.False(t, mustGet[combat.AbilityRuntime](t, w, ability).CooldownReducedUnsent)
-	require.Len(t, cardinaltest.Events[combat.ActiveAbilityCooldownFinished](w), 1,
+	require.Len(t, worldtest.Events[combat.ActiveAbilityCooldownFinished](w), 1,
 		"finishing the cooldown tells the client")
 }

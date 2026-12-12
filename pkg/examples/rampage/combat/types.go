@@ -4,7 +4,7 @@ import (
 	"iter"
 	"math"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // SourceKind labels how a hit was delivered, for the wildcard multipliers scoped to a delivery and
@@ -167,27 +167,27 @@ type Stats struct {
 
 // Stunned is stored sparsely: a row exists ONLY while the entity is actively stunned.
 type Stunned struct {
-	UntilTick cardinal.TickNum
+	UntilTick world.TickNum
 	EffectID  string
 }
 
 // RendMark is stored sparsely: a row exists ONLY while an outbound projectile has marked the target.
 type RendMark struct {
-	UntilTick cardinal.TickNum
+	UntilTick world.TickNum
 }
 
 // Invulnerable is stored sparsely when active (or with a permanent base source).
 type Invulnerable struct {
 	Source        InvulnerableSource
-	ExpiresAtTick cardinal.TickNum // 0 = permanent until explicitly cleared
+	ExpiresAtTick world.TickNum // 0 = permanent until explicitly cleared
 }
 
 // StackEntry is one stack counter carried on an enemy.
 type StackEntry struct {
 	Key          string
-	Owner        cardinal.Entity // 0 for shared stacks; caster entity for private stacks
+	Owner        world.Entity // 0 for shared stacks; caster entity for private stacks
 	Count        int
-	UntilTick    cardinal.TickNum
+	UntilTick    world.TickNum
 	SlowPerStep  float32
 	SlowStepSize int
 }
@@ -195,10 +195,10 @@ type StackEntry struct {
 // StackApplication describes one applyStacks hook firing on a target.
 type StackApplication struct {
 	Key                string
-	Owner              cardinal.Entity
+	Owner              world.Entity
 	Count              int
 	MaxStacks          int
-	DurationTicks      cardinal.TickNum
+	DurationTicks      world.TickNum
 	Threshold          int
 	ConsumeOnThreshold bool
 	SlowPerStep        float32
@@ -210,14 +210,14 @@ type StackApplyResult struct {
 	Count             int
 	CountAtThreshold  int
 	ThresholdsReached int
-	UntilTick         cardinal.TickNum
+	UntilTick         world.TickNum
 }
 
 // StackState holds active stacks on a target. Stored sparsely: deleted when Entries becomes empty.
 //
 //nolint:recvcheck // Live/SlowMultiplier take value receivers; mutators take pointers.
 type StackState struct {
-	Entries cardinal.List[StackEntry]
+	Entries world.List[StackEntry]
 }
 
 const (
@@ -226,7 +226,7 @@ const (
 )
 
 // Apply adds stacks from app and reports how many thresholds were crossed.
-func (s *StackState) Apply(app StackApplication, tick cardinal.TickNum) StackApplyResult {
+func (s *StackState) Apply(app StackApplication, tick world.TickNum) StackApplyResult {
 	i := s.Entries.IndexFunc(func(e StackEntry) bool {
 		return e.Key == app.Key && e.Owner == app.Owner
 	})
@@ -281,7 +281,7 @@ func (s *StackState) Apply(app StackApplication, tick cardinal.TickNum) StackApp
 }
 
 // Consume removes a live stack for (key, owner) if its count meets minimum and returns its count.
-func (s *StackState) Consume(key string, owner cardinal.Entity, minimum int, tick cardinal.TickNum) int {
+func (s *StackState) Consume(key string, owner world.Entity, minimum int, tick world.TickNum) int {
 	for i, e := range s.Entries.All() {
 		if e.Key == key && e.Owner == owner && e.UntilTick > tick && e.Count >= max(minimum, 1) {
 			s.Entries.Delete(i, i+1)
@@ -293,7 +293,7 @@ func (s *StackState) Consume(key string, owner cardinal.Entity, minimum int, tic
 }
 
 // TakeExpired removes and returns every stack whose deadline has elapsed by tick.
-func (s *StackState) TakeExpired(tick cardinal.TickNum) []StackEntry {
+func (s *StackState) TakeExpired(tick world.TickNum) []StackEntry {
 	var expired []StackEntry
 
 	for e := range s.Entries.Values() {
@@ -310,7 +310,7 @@ func (s *StackState) TakeExpired(tick cardinal.TickNum) []StackEntry {
 }
 
 // Delay shifts every stack's expiration deadline forward by ticks during gameplay pause.
-func (s *StackState) Delay(ticks cardinal.TickNum) {
+func (s *StackState) Delay(ticks world.TickNum) {
 	s.Entries.UpdateFunc(func(_ int, e StackEntry) StackEntry {
 		e.UntilTick += ticks
 		return e
@@ -318,7 +318,7 @@ func (s *StackState) Delay(ticks cardinal.TickNum) {
 }
 
 // Live returns the live count of (key, owner), or 0 if absent or expired.
-func (s StackState) Live(key string, owner cardinal.Entity, tick cardinal.TickNum) int {
+func (s StackState) Live(key string, owner world.Entity, tick world.TickNum) int {
 	for e := range s.Entries.Values() {
 		if e.Key == key && e.Owner == owner && e.UntilTick > tick {
 			return e.Count
@@ -329,7 +329,7 @@ func (s StackState) Live(key string, owner cardinal.Entity, tick cardinal.TickNu
 }
 
 // SlowMultiplier computes the combined multiplicative movement speed factor from all live stacks.
-func (s StackState) SlowMultiplier(tick cardinal.TickNum) float64 {
+func (s StackState) SlowMultiplier(tick world.TickNum) float64 {
 	multiplier := 1.0
 
 	for e := range s.Entries.Values() {
@@ -372,7 +372,7 @@ type HookSpec struct {
 	// Tags are the hook's own tags. A scaling rule of the hook's ability applies to it when the
 	// hook carries the rule's tag. A hook travels with its tags: binding a hook to a context is
 	// one assignment of Spec, as Rampage's SetHook binds parameters and tags together.
-	Tags cardinal.List[string]
+	Tags world.List[string]
 
 	// Optional gates enforced by HookExecutorSystem.
 	OnlyEntityType     string
@@ -429,29 +429,29 @@ type HookSpec struct {
 type AbilityKit struct {
 	AbilityID        string
 	Crit             CritConfig
-	OnProjectileHit  cardinal.List[HookSpec]
-	OnMeleeHit       cardinal.List[HookSpec]
-	OnKill           cardinal.List[HookSpec]
-	OnCrit           cardinal.List[HookSpec]
-	OnStackThreshold cardinal.List[HookSpec]
-	OnCast           cardinal.List[HookSpec]
+	OnProjectileHit  world.List[HookSpec]
+	OnMeleeHit       world.List[HookSpec]
+	OnKill           world.List[HookSpec]
+	OnCrit           world.List[HookSpec]
+	OnStackThreshold world.List[HookSpec]
+	OnCast           world.List[HookSpec]
 
 	// Scaling are the ability's stat-scaling rules: HookExecutorSystem rescales the tagged
 	// parameters of each of its hooks from the owner's current stats before it dispatches the hook.
-	Scaling cardinal.List[ScalingRule]
+	Scaling world.List[ScalingRule]
 }
 
 // AbilityInstance is an entity component representing one owned ability on a player or mob. The
 // entity is spawned as a child of Owner, so it is destroyed with its owner.
 type AbilityInstance struct {
-	Owner         cardinal.Entity
+	Owner         world.Entity
 	Kit           AbilityKit
 	NumberOfCasts int
 }
 
 // AbilityRuntime tracks cooldown countdown and phase state for one AbilityInstance entity.
 type AbilityRuntime struct {
-	OwnerEntity           cardinal.Entity
+	OwnerEntity           world.Entity
 	IsAutoCast            bool
 	Suspended             bool
 	Phase                 AbilityPhase
@@ -476,8 +476,8 @@ type DoT struct {
 	TickInterval        uint32
 	ElapsedTickInterval uint32
 	IsInfinite          bool
-	Source              cardinal.Entity
-	Target              cardinal.Entity
+	Source              world.Entity
+	Target              world.Entity
 	SourceAbilityID     string
 	Kit                 AbilityKit
 	Tag                 string
@@ -494,12 +494,12 @@ type DoT struct {
 type Buff struct {
 	BuffType       string
 	ModifierAmount float32
-	ExpiresAtTick  cardinal.TickNum
+	ExpiresAtTick  world.TickNum
 	DurationSec    float32
 	Infinite       bool
 	Tag            string
-	Source         cardinal.Entity
-	Target         cardinal.Entity
+	Source         world.Entity
+	Target         world.Entity
 }
 
 // BuffList is the cached modifier fold stored on an entity with active buffs.
@@ -593,7 +593,7 @@ func clampFloat64(v, lo, hi float64) float64 {
 type MeleeHistory struct {
 	Sequence uint32
 	Index    uint32
-	Targets  cardinal.List[cardinal.Entity]
+	Targets  world.List[world.Entity]
 	HasTip   bool
 	Tip      Vec2
 }
@@ -618,8 +618,8 @@ func TargetPointOf(pos Position) TargetPoint {
 
 // HookContext carries runtime context through the hook execution pipeline.
 type HookContext struct {
-	Caster          cardinal.Entity
-	Target          cardinal.Entity
+	Caster          world.Entity
+	Target          world.Entity
 	CasterPos       Position
 	TargetPos       TargetPoint
 	AbilityID       string
@@ -631,13 +631,13 @@ type HookContext struct {
 	EntityType      string
 	SourceKind      SourceKind
 	IsReturning     bool
-	AuraEntity      cardinal.Entity
+	AuraEntity      world.Entity
 	AoETag          string
 	AoEFalloff      float32
 	KineticMult     float32
 	OnHitEffectMult float32
 	DamageMult      float32
-	Projectile      cardinal.Entity
+	Projectile      world.Entity
 	UseProjBudget   bool
 	ProjBudget      float32
 	OverkillEnabled bool
@@ -648,44 +648,44 @@ type HookContext struct {
 
 // DelayedHook is a hook waiting on the persistent delayed queue.
 type DelayedHook struct {
-	ExecuteAt cardinal.TickNum
-	CreatedAt cardinal.TickNum
+	ExecuteAt world.TickNum
+	CreatedAt world.TickNum
 	SkipDelay bool
 	Context   HookContext
 }
 
 // DelayedDeath holds an EnemyDeath client event delayed by 1 tick so lethal hit numbers anchor cleanly.
 type DelayedDeath struct {
-	ExecuteAt cardinal.TickNum
-	CreatedAt cardinal.TickNum
+	ExecuteAt world.TickNum
+	CreatedAt world.TickNum
 	Event     EnemyDeath
 }
 
 // DelayedQueue is the persistent singleton for delayed hooks and delayed enemy death broadcasts.
 // Replaces Rampage's DelayedEvents singleton + DelayedEventQueueInitSystem + StaleRefs systems.
 type DelayedQueue struct {
-	Hooks  cardinal.List[DelayedHook]
-	Deaths cardinal.List[DelayedDeath]
+	Hooks  world.List[DelayedHook]
+	Deaths world.List[DelayedDeath]
 }
 
 // HealthIntent asks PlayerHealthSystem to apply DeltaHP to Player. Intents wait in a
-// cardinal.Queue, which is state: they persist across ticks and pauses until PlayerHealthSystem
+// world.Queue, which is state: they persist across ticks and pauses until PlayerHealthSystem
 // drains them (replacing Rampage's pkg/queue[HealthIntent]).
 type HealthIntent struct {
-	Player  cardinal.Entity
+	Player  world.Entity
 	DeltaHP int
 }
 
 // ContactHit records when Enemy last dealt contact damage to Player.
 type ContactHit struct {
-	Player cardinal.Entity
-	Enemy  cardinal.Entity
-	Tick   cardinal.TickNum
+	Player world.Entity
+	Enemy  world.Entity
+	Tick   world.TickNum
 }
 
 // ContactCooldowns is the persistent singleton tracking per-(player, enemy) contact cooldowns.
 type ContactCooldowns struct {
-	Hits cardinal.List[ContactHit]
+	Hits world.List[ContactHit]
 }
 
 // --- Intra-tick Signals (ephemeral, auto-cleared every tick) ---
@@ -704,8 +704,8 @@ type DispatchedHookSignal struct {
 
 // ApplyDamageSignal is the single damage/heal convergence stream into DamageProcessingSystem.
 type ApplyDamageSignal struct {
-	Target          cardinal.Entity
-	Caster          cardinal.Entity
+	Target          world.Entity
+	Caster          world.Entity
 	Damage          float32
 	DamageBefore    float32
 	Tag             string
@@ -721,42 +721,42 @@ type ApplyDamageSignal struct {
 	CritTiers       int
 	IsDoT           bool
 	IsHealing       bool
-	SourceDoT       cardinal.Entity
-	Projectile      cardinal.Entity
+	SourceDoT       world.Entity
+	Projectile      world.Entity
 	UseProjBudget   bool
 	OverkillEnabled bool
 }
 
 // RemoveDoTSignal asks DotRemovalSystem to tear down a DoT entity.
 type RemoveDoTSignal struct {
-	DoT    cardinal.Entity
-	Target cardinal.Entity
+	DoT    world.Entity
+	Target world.Entity
 }
 
 // EnemyDeathSignal notifies cleanup, explosion, and metrics systems when an enemy dies.
 type EnemyDeathSignal struct {
-	Enemy           cardinal.Entity
+	Enemy           world.Entity
 	EnemyType       string
 	IsElite         bool
-	KilledBy        cardinal.Entity
+	KilledBy        world.Entity
 	Pos             Position
 	SourceAbilityID string
 }
 
 // BossDeathSignal notifies cleanup and metrics systems when a boss dies.
 type BossDeathSignal struct {
-	Boss            cardinal.Entity
+	Boss            world.Entity
 	BossID          string
 	Featured        bool
-	KilledBy        cardinal.Entity
+	KilledBy        world.Entity
 	Pos             Position
 	SourceAbilityID string
 }
 
 // DamageAppliedSignal feeds CombatMetricTrackingSystem after DamageProcessingSystem resolves a hit.
 type DamageAppliedSignal struct {
-	Source          cardinal.Entity
-	Target          cardinal.Entity
+	Source          world.Entity
+	Target          world.Entity
 	Amount          int
 	EffectiveAmount int
 	OverkillAmount  int
@@ -770,8 +770,8 @@ type DamageAppliedSignal struct {
 
 // ProjectileDamageResolvedSignal reports base-damage budget consumption back to projectile systems.
 type ProjectileDamageResolvedSignal struct {
-	Projectile       cardinal.Entity
-	Target           cardinal.Entity
+	Projectile       world.Entity
+	Target           world.Entity
 	TargetType       string
 	TargetHPBefore   int
 	TargetResistance float32
@@ -784,7 +784,7 @@ type ProjectileDamageResolvedSignal struct {
 
 // HealthUpdateRequestSignal feeds HealthUpdateEmitterSystem to mint unique per-tick event IDs.
 type HealthUpdateRequestSignal struct {
-	Entity        cardinal.Entity
+	Entity        world.Entity
 	Nickname      string
 	CurrentHP     int
 	MaxHP         int
@@ -806,7 +806,7 @@ const (
 // MeleeContactSystem resolves it into hits (Rampage's combatmove Contact,
 // internal/combatmove/events/intent.go:22).
 type MeleeContactSignal struct {
-	Owner    cardinal.Entity
+	Owner    world.Entity
 	Sequence uint32
 	Index    uint32
 	Origin   Position
@@ -839,7 +839,7 @@ type AttackPlayerCommand struct {
 
 // InflictStatusEffectCommand inflicts a status effect on a single entity or selector ("all_mobs"/"all_players").
 type InflictStatusEffectCommand struct {
-	Target              cardinal.Entity
+	Target              world.Entity
 	TargetSelector      string // "all_mobs", "all_players", or ""
 	StatusKind          string
 	DurationSeconds     float32
@@ -853,8 +853,8 @@ type InflictStatusEffectCommand struct {
 
 // DamageApplied notifies clients of resolved damage or healing numbers.
 type DamageApplied struct {
-	Target             cardinal.Entity
-	Source             cardinal.Entity
+	Target             world.Entity
+	Source             world.Entity
 	Damage             int
 	Tag                string
 	IsCrit             bool
@@ -863,7 +863,7 @@ type DamageApplied struct {
 
 // EnemyHealthUpdate broadcasts enemy HP delta.
 type EnemyHealthUpdate struct {
-	Enemy  cardinal.Entity
+	Enemy  world.Entity
 	HP     int
 	MaxHP  int
 	Damage int
@@ -871,13 +871,13 @@ type EnemyHealthUpdate struct {
 
 // EnemyDeath broadcasts enemy death (after 1-tick anchor delay).
 type EnemyDeath struct {
-	Enemy cardinal.Entity
+	Enemy world.Entity
 	Pos   Position
 }
 
 // BossHealthUpdate broadcasts boss HP delta.
 type BossHealthUpdate struct {
-	Boss      cardinal.Entity
+	Boss      world.Entity
 	BossID    string
 	CurrentHP int
 	MaxHP     int
@@ -887,12 +887,12 @@ type BossHealthUpdate struct {
 
 // BossDeath broadcasts boss defeat.
 type BossDeath struct {
-	Boss cardinal.Entity
+	Boss world.Entity
 }
 
 // ConstructHealthUpdate broadcasts non-lethal construct HP delta.
 type ConstructHealthUpdate struct {
-	Construct cardinal.Entity
+	Construct world.Entity
 	CurrentHP int
 	MaxHP     int
 	Change    int
@@ -900,7 +900,7 @@ type ConstructHealthUpdate struct {
 
 // HealthUpdate is the deduplicated client health update emitted by HealthUpdateEmitterSystem.
 type HealthUpdate struct {
-	Entity        cardinal.Entity
+	Entity        world.Entity
 	Nickname      string
 	CurrentHP     int
 	MaxHP         int
@@ -912,7 +912,7 @@ type HealthUpdate struct {
 
 // PlayerDowned notifies clients when a player enters downed state.
 type PlayerDowned struct {
-	Player           cardinal.Entity
+	Player           world.Entity
 	Nickname         string
 	Pos              Position
 	BleedoutDuration float64
@@ -921,7 +921,7 @@ type PlayerDowned struct {
 // StatusEffectApplied notifies clients to render a status icon/VFX.
 type StatusEffectApplied struct {
 	EffectID        string
-	Target          cardinal.Entity
+	Target          world.Entity
 	StatusKind      string
 	DurationSeconds float32
 }
@@ -929,13 +929,13 @@ type StatusEffectApplied struct {
 // StatusEffectRemoved notifies clients to tear down a status icon/VFX.
 type StatusEffectRemoved struct {
 	EffectID   string
-	Target     cardinal.Entity
+	Target     world.Entity
 	StatusKind string
 }
 
 // SpeedBoostApplied notifies clients of movement speed modifier changes.
 type SpeedBoostApplied struct {
-	Target         cardinal.Entity
+	Target         world.Entity
 	ModifierAmount float32
 	Duration       float32
 	TotalModifier  float32
@@ -944,9 +944,9 @@ type SpeedBoostApplied struct {
 
 // StacksChanged notifies clients of a stack counter update (Count == 0 means ended).
 type StacksChanged struct {
-	Target           cardinal.Entity
+	Target           world.Entity
 	StackKey         string
-	Owner            cardinal.Entity
+	Owner            world.Entity
 	Count            int
 	ExpiresInSeconds float32
 	Threshold        int
@@ -954,7 +954,7 @@ type StacksChanged struct {
 
 // ShieldStateChanged broadcasts pet shield absorb state changes.
 type ShieldStateChanged struct {
-	Owner           cardinal.Entity
+	Owner           world.Entity
 	VisualPetID     string
 	Active          bool
 	RemainingAbsorb int
@@ -963,13 +963,13 @@ type ShieldStateChanged struct {
 
 // ActiveAbilityCooldownFinished notifies clients an active ability is ready.
 type ActiveAbilityCooldownFinished struct {
-	Owner     cardinal.Entity
+	Owner     world.Entity
 	AbilityID string
 }
 
 // AbilityCooldownReduced notifies clients an active cooldown was reduced.
 type AbilityCooldownReduced struct {
-	Owner             cardinal.Entity
+	Owner             world.Entity
 	AbilityID         string
 	CooldownRemaining float32
 }
@@ -977,8 +977,8 @@ type AbilityCooldownReduced struct {
 // VFXSpawned notifies clients of a combat VFX spawn (e.g. DoT tick fire).
 type VFXSpawned struct {
 	VFXID  string
-	Source cardinal.Entity
-	Target cardinal.Entity
+	Source world.Entity
+	Target world.Entity
 	Pos    Position
 	Tag    string
 }

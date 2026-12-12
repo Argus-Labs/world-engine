@@ -18,12 +18,12 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/argus-labs/world-engine/clients/golden"
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/replica"
-	"github.com/argus-labs/world-engine/pkg/cardinal/replica/replicatest"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/replica"
+	"github.com/argus-labs/world-engine/pkg/world/replica/replicatest"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 var update = flag.Bool("update", false, "record the session again and rewrite the corpus file")
@@ -32,7 +32,7 @@ var update = flag.Bool("update", false, "record the session again and rewrite th
 // clients/golden/corpus: that directory holds what the scenarios of package golden write, and
 // its test removes every file no scenario wrote. A recording of a real run is not something a
 // scenario can write again.
-const corpusFile = "../../../../clients/csharp/tests/WorldEngine.Cardinal.Tests/fullstack-rampage.golden"
+const corpusFile = "../../../../clients/csharp/tests/WorldEngine.World.Tests/fullstack-rampage.golden"
 
 // corpusSchema is the name by which a client's test finds its generated code for the frames:
 // the code generated from combat's lock.
@@ -43,7 +43,7 @@ const corpusSchema = "rampage"
 func combatOnly(tb testing.TB) (*wire.Catalog, *wire.Lock) {
 	tb.Helper()
 
-	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, combat.Module(combat.Config{}), combat.ProjectileStub())
+	shard, err := world.NewShard(world.ShardOptions{}, combat.Module(combat.Config{}), combat.ProjectileStub())
 	require.NoError(tb, err)
 
 	lock, err := wire.ParseLock(combat.WireLock())
@@ -145,7 +145,7 @@ func TestRecordedSession(t *testing.T) {
 			message, err := hex.DecodeString(rest)
 			require.NoError(t, err, "line %d", n)
 
-			var carried cardinalv2.ClientMessage
+			var carried worldv2.ClientMessage
 
 			require.NoError(t, proto.Unmarshal(message, &carried), "line %d", n)
 
@@ -292,7 +292,7 @@ func recordSession(t *testing.T) []byte {
 	// The reference, as in the other tests: the journal, replayed here.
 	var want replicatest.State
 
-	replay := replayJournal(t, s, dir, func(res cardinal.TickResult, shard *cardinal.Shard) {
+	replay := replayJournal(t, s, dir, func(res world.TickResult, shard *world.Shard) {
 		if res.Tick == last {
 			want = visible(shard, catalog, recorded)
 		}

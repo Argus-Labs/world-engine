@@ -16,17 +16,17 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/host"
-	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/host"
+	"github.com/argus-labs/world-engine/pkg/world/transport"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 )
 
 // TickRate is the tick rate of a test shard: fast, so that a test covers hundreds of ticks in a
-// second or two. A replay of its journal by a shard binary needs CARDINAL_TICK_RATE set to it.
+// second or two. A replay of its journal by a shard binary needs WORLD_TICK_RATE set to it.
 const TickRate = 200
 
 // Timeout bounds every wait of a test on a shard. It is long because the machine is shared.
@@ -39,9 +39,9 @@ const pollEvery = 5 * time.Millisecond
 type Options struct {
 	// JournalDir is the shard's journal directory. Empty means a temporary one.
 	JournalDir string
-	// Modules, Lock and Codecs are the game: its manifest, the text of its cardinal.lock and its
+	// Modules, Lock and Codecs are the game: its manifest, the text of its world.lock and its
 	// generated codecs. With no modules they are the basic template's.
-	Modules []cardinal.ModuleDef
+	Modules []world.ModuleDef
 	Lock    string
 	Codecs  []wire.Generated
 	// Resettable adds the host's debug module to the template's game, which lets the debug
@@ -67,7 +67,7 @@ type Shard struct {
 	// JournalDir is the shard's journal directory.
 	JournalDir string
 
-	debug  cardinalv2connect.DebugServiceClient
+	debug  worldv2connect.DebugServiceClient
 	cancel context.CancelFunc
 	done   chan error
 	once   sync.Once
@@ -127,7 +127,7 @@ func Start(tb testing.TB, opts Options) *Shard {
 	}
 
 	httpClient, closeClient := transport.NewH2CClient()
-	s.debug = cardinalv2connect.NewDebugServiceClient(httpClient, s.URL)
+	s.debug = worldv2connect.NewDebugServiceClient(httpClient, s.URL)
 
 	go func() { s.done <- h.Serve(ctx) }()
 
@@ -142,10 +142,10 @@ func Start(tb testing.TB, opts Options) *Shard {
 
 // GrowLock returns the lock of a game whose manifest has gained modules since lock was written:
 // lock, with the types the modules add numbered after its own.
-func GrowLock(tb testing.TB, lock string, mods []cardinal.ModuleDef) string {
+func GrowLock(tb testing.TB, lock string, mods []world.ModuleDef) string {
 	tb.Helper()
 
-	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, mods...)
+	shard, err := world.NewShard(world.ShardOptions{}, mods...)
 	require.NoError(tb, err)
 
 	schema, err := wire.Reflect(shard.Schema())
@@ -190,7 +190,7 @@ func (s *Shard) Tick() (uint64, bool) {
 	defer cancel()
 
 	// A type no shard registers: the answer carries the tick and nothing of the state.
-	res, err := s.debug.GetState(ctx, connect.NewRequest(&cardinalv2.GetStateRequest{
+	res, err := s.debug.GetState(ctx, connect.NewRequest(&worldv2.GetStateRequest{
 		Types: []string{"shardtest.none"}, OmitJson: true, OmitEntities: true,
 	}))
 	require.NoError(s.tb, err)

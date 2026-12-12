@@ -13,8 +13,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // TestAoEAppliesDamageToConstructHP wires the hook-execution chain (the on-hit hook of an AoE →
@@ -50,7 +50,7 @@ func TestAoEAppliesDamageToConstructHP(t *testing.T) {
 	})
 	w.Tick()
 
-	updates := cardinaltest.Events[combat.ConstructHealthUpdate](w)
+	updates := worldtest.Events[combat.ConstructHealthUpdate](w)
 	require.Len(t, updates, 1, "the construct's damage is broadcast on the tick of the hit")
 	require.Equal(t, combat.ConstructHealthUpdate{Construct: construct, CurrentHP: 150, MaxHP: 200, Change: -50},
 		updates[0])

@@ -6,14 +6,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/arena"
 	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // tableLen returns how many rows a table has.
-func tableLen(tb testing.TB, w *cardinaltest.World, table string) int {
+func tableLen(tb testing.TB, w *worldtest.World, table string) int {
 	tb.Helper()
 
 	view, ok := w.Shard().View().TableByName(table)
@@ -60,19 +60,19 @@ func TestArenaStaysBusy(t *testing.T) {
 			switch err := c.result.Err(); {
 			case err == nil:
 				accepted[c.kind]++
-			case cardinal.IsRejection(err):
+			case world.IsRejection(err):
 				rejected[c.kind]++
 			default:
 				require.NoError(t, err, "a %s command at tick %d", c.kind, tick)
 			}
 		}
 
-		downs += len(cardinaltest.Events[combat.PlayerDowned](w))
-		revives += len(cardinaltest.Events[arena.HeroRevived](w))
-		joined += len(cardinaltest.Events[arena.Welcome](w))
-		damage += len(cardinaltest.Events[combat.DamageApplied](w))
-		deaths += len(cardinaltest.Events[combat.EnemyDeath](w))
-		effects += len(cardinaltest.Events[combat.StatusEffectApplied](w))
+		downs += len(worldtest.Events[combat.PlayerDowned](w))
+		revives += len(worldtest.Events[arena.HeroRevived](w))
+		joined += len(worldtest.Events[arena.Welcome](w))
+		damage += len(worldtest.Events[combat.DamageApplied](w))
+		deaths += len(worldtest.Events[combat.EnemyDeath](w))
+		effects += len(worldtest.Events[combat.StatusEffectApplied](w))
 
 		maxSlots = max(maxSlots, w.Shard().View().EntitySlots())
 		maxDots = max(maxDots, tableLen(t, w, "combat.DoT"))
@@ -87,7 +87,7 @@ func TestArenaStaysBusy(t *testing.T) {
 		require.LessOrEqual(t, mobs, cfg.Mobs+1, "tick %d", tick)
 
 		if (tick+1)%window == 0 {
-			wave := cardinaltest.GetSingleton[arena.Wave](w)
+			wave := worldtest.GetSingleton[arena.Wave](w)
 
 			// Something died and something was spawned in every window, the last as the first.
 			require.Greater(t, wave.Slain, slainBefore+10, "ticks %d to %d", tick+1-window, tick)
@@ -97,7 +97,7 @@ func TestArenaStaysBusy(t *testing.T) {
 		}
 	}
 
-	wave := cardinaltest.GetSingleton[arena.Wave](w)
+	wave := worldtest.GetSingleton[arena.Wave](w)
 
 	t.Logf("%d ticks: %d spawned, %d slain (%d bosses); %d downs, %d revives; %d damage events, %d death "+
 		"events, %d status effects; at most %d entity slots and %d DoTs, at least %d mobs alive",
@@ -139,9 +139,9 @@ func TestArenaIsDeterministic(t *testing.T) {
 
 	aborted := 0
 
-	cardinaltest.RequireDeterministic(t, 1200,
-		func() *cardinaltest.World { return newWorld(t, cfg) },
-		func(w *cardinaltest.World, tick int) {
+	worldtest.RequireDeterministic(t, 1200,
+		func() *worldtest.World { return newWorld(t, cfg) },
+		func(w *worldtest.World, tick int) {
 			tripped := false
 
 			for _, c := range play.step(t, w, tick) {
@@ -154,7 +154,7 @@ func TestArenaIsDeterministic(t *testing.T) {
 			// before it.
 			if tripped {
 				_, err := w.TickErr()
-				require.ErrorIs(t, err, cardinal.ErrTickAborted)
+				require.ErrorIs(t, err, world.ErrTickAborted)
 
 				aborted++
 			}

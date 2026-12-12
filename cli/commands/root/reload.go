@@ -16,7 +16,7 @@ import (
 	"github.com/argus-labs/world-engine/cli/pkg/local"
 )
 
-// ReloadCmd rebuilds one or more Cardinal shards and recreates their containers
+// ReloadCmd rebuilds one or more World shards and recreates their containers
 // in the running world. Inner-loop alternative to `world stop` + `world start`.
 type ReloadCmd struct {
 	Instances []string `arg:"" optional:"" help:"Instance IDs to reload; a pool reloads as a whole, so naming one instance restarts its siblings too. Defaults to every instance"`
@@ -25,7 +25,7 @@ type ReloadCmd struct {
 }
 
 func (c *ReloadCmd) Run(ctx context.Context) error {
-	telemetry.PosthogCaptureEvent("reload-cardinal-command", map[string]any{
+	telemetry.PosthogCaptureEvent("reload-world-command", map[string]any{
 		"instances": c.Instances,
 	})
 
@@ -86,7 +86,7 @@ func reloadShards(
 type shardBuilder interface {
 	ImagesToPull(ctx context.Context, services []service.Service) []string
 	PullImages(ctx context.Context, services []service.Service, progress func(docker.Progress)) error
-	BuildCardinalImages(ctx context.Context, services []service.Service, progress func(docker.Progress)) error
+	BuildWorldImages(ctx context.Context, services []service.Service, progress func(docker.Progress)) error
 }
 
 // pullBuildDeps pulls any missing or :latest images required by services in one "Image Pull" box.
@@ -122,11 +122,11 @@ func pullBuildDeps(
 
 // buildShardImages builds every shard image in box; run pullBuildDeps first.
 func buildShardImages(box *phasebox.Box, dockerClient shardBuilder, dockerServices []service.Service) error {
-	imageNames := docker.CardinalBuildImageNames(dockerServices)
+	imageNames := docker.WorldBuildImageNames(dockerServices)
 
 	return box.Run(
 		func(ctx context.Context, sess phasebox.Session) error {
-			return dockerClient.BuildCardinalImages(ctx, dockerServices, phasebox.BuildProgress(sess, imageNames))
+			return dockerClient.BuildWorldImages(ctx, dockerServices, phasebox.BuildProgress(sess, imageNames))
 		},
 		func(elapsed time.Duration) string {
 			// Pooled instances share an image, so count images, not services.
