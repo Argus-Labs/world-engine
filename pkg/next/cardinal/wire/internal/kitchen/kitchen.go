@@ -238,7 +238,8 @@ type Cook struct {
 // how a test puts messages in the outbox; the cook computes nothing else.
 func (c Cook) Run(cardinal.Tick) {
 	for bell := range c.Bells.All() {
-		c.Parcels.To(ParcelOf(bell))
+		// A kitchen's shard sets no outbox limits, so a post is never refused.
+		_ = c.Parcels.To(ParcelOf(bell))
 	}
 }
 

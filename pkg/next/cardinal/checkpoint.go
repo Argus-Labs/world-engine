@@ -122,6 +122,10 @@ func (s *Shard) restore(c *Checkpoint) {
 		c.outboxes[i].restore(box)
 	}
 
+	if s.limit != nil {
+		s.limit.recount(s.outboxes)
+	}
+
 	s.tickNum = c.tick
 	s.initPending = c.initPending
 	s.digest = c.digest
