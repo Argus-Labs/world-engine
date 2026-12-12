@@ -275,6 +275,76 @@ namespace WorldEngine.Cardinal.Tests.Live
             Assert.That(stats["replayed"], Is.EqualTo(1ul));
         }
 
+        // A game that stops polling, as on a loading screen, holds a bounded backlog: while its queue
+        // is full the transport stops reading. Once what waits is older than the budget allows, the
+        // session ends the stream and drops it, applying none of it, and the next stream brings a
+        // new baseline and the answer to the command that waited.
+        [Test]
+        public void AStalledGameHoldsABoundedBacklogAndComesBackWithANewBaseline()
+        {
+            const int Bytes = 32;
+            TimeSpan maxAge = TimeSpan.FromSeconds(2);
+            LiveClient alice = Client("alice");
+            alice.Session.InboundBudget = new InboundBudget(Bytes, maxAge, 64);
+            alice.GoLive(_host.Address);
+            Entity target = alice.Health.Entities[0];
+            ulong tick = alice.Shard.State.Tick;
+
+            // The shard runs the command, and the game stops polling before it reads the reply.
+            Task<Result> attack = alice.Shard.Combat.Attack(target, 10);
+            WaitForTheShardToHold("{\"Current\":90,\"Max\":100}");
+
+            // A frame a tick goes on arriving. The reader stops once the queue is full, and waits
+            // with one message in hand.
+            InboundQueue inbound = alice.Transport.Inbound;
+            int mostHeld = 0;
+            long mostBytes = 0;
+            var clock = Stopwatch.StartNew();
+            while (clock.Elapsed < TimeSpan.FromMilliseconds(500) || inbound.Held == 0)
+            {
+                mostHeld = Math.Max(mostHeld, inbound.Held);
+                mostBytes = Math.Max(mostBytes, alice.Session.InboundMessages > 1 ? alice.Session.InboundBytes : 0);
+                Assert.That(clock.Elapsed, Is.LessThan(LiveClient.Patience), "the queue never filled");
+                Thread.Sleep(5);
+            }
+
+            Assert.That(mostHeld, Is.EqualTo(1), "a reader that waits holds back one message at most");
+            Assert.That(mostBytes, Is.LessThanOrEqualTo(Bytes), "the queue held more than its budget");
+            Assert.That(alice.Session.Status, Is.EqualTo(SessionStatus.Live));
+
+            // What waits grows older than the budget allows: the next Poll ends the stream.
+            while (alice.Session.InboundAge <= maxAge)
+            {
+                Assert.That(clock.Elapsed, Is.LessThan(LiveClient.Patience), "nothing waited");
+                Thread.Sleep(10);
+            }
+
+            Assert.That(alice.Session.Poll(), Is.EqualTo(0), "nothing of what waited is applied");
+            Assert.That(alice.Session.FellBehind, Is.True);
+            Assert.That(alice.Session.Status, Is.EqualTo(SessionStatus.Disconnected));
+            Assert.That(alice.Session.LastStreamEnd, Is.EqualTo(StreamEnd.Unavailable));
+            Assert.That(alice.Session.MayReconnect, Is.True);
+            Assert.That(inbound.Held, Is.EqualTo(0), "the reader was let go");
+            Assert.That(alice.Shard.State.Tick, Is.EqualTo(tick), "the state is as of the last frame applied");
+            Assert.That(attack.IsCompleted, Is.False, "the command waits for the next stream");
+
+            // A new stream: a new baseline, and the command's answer from the shard's memory.
+            int baselines = 0;
+            alice.Session.BaselineApplied += () => baselines++;
+            alice.Connect(_host.Address);
+            Assert.That(alice.Session.FellBehind, Is.False);
+
+            Result result = alice.Await(attack);
+            Assert.That(result.Ok, Is.True, result.ToString());
+            alice.PollUntil(() => alice.Session.Status == SessionStatus.Live, "the session to be live again");
+            Assert.That(baselines, Is.EqualTo(1));
+            Assert.That(HealthOf(alice, target), Is.EqualTo(90), "one hit, not two");
+
+            Dictionary<string, ulong> stats = _host.Stats();
+            Assert.That(stats["admitted"], Is.EqualTo(1ul));
+            Assert.That(stats["duplicate"], Is.EqualTo(1ul));
+        }
+
         [Test]
         public void ACommandThatNeverReachedTheShardRunsOnceOnTheNextStream()
         {
