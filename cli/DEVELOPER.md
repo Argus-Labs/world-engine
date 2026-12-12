@@ -122,17 +122,14 @@ The World CLI uses the following libraries for terminal user interface developme
 
 ### Docker Services
 
-The CLI manages several Docker services:
+`world start` runs these containers for a project (`pkg/docker/service` defines them):
 
-1. **Cardinal**: Core game shard service
-2. **Cardinal Editor**: Development tool for Cardinal
-3. **Nakama**: Game server for multiplayer functionality
-4. **NakamaDB**: Database for Nakama
-5. **Redis**: In-memory data store
-6. **EVM**: Ethereum Virtual Machine chain
-7. **Celestia DevNet**: Data Availability layer for EVM
-8. **Jaeger**: Distributed tracing (optional)
-9. **Prometheus**: Metrics collection (optional)
+1. **Shards**: One container per shard instance, built from the project's source with `pkg/docker/cardinal.Dockerfile`
+2. **NATS**: Carries the messages shards send each other
+3. **Postgres**: The project database, unless a `[[services]]` entry with `config_db = true` provides it
+4. **Services**: The `[[services]]` entries of `world.toml`
+
+The edge proxy is not a container: it runs inside `world start` and serves every shard at `http://localhost:8080/<project>/<instance>`.
 
 ## Troubleshooting
 
