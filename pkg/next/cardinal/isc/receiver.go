@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"sync"
+	"sync/atomic"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -66,6 +67,9 @@ const (
 	// verdictSkip: the message has no sender and ID that can be trusted, and is already a dead
 	// letter. Admit nothing and move no mark.
 	verdictSkip
+	// verdictBuried: the message is at or below its sender's mark, Inbox owes its dead letter,
+	// and the broker has that dead letter now. Admit the Buried signal alone.
+	verdictBuried
 )
 
 // delivery is one message from the broker on its way through the link.
@@ -86,10 +90,17 @@ type delivery struct {
 
 	// inputs is how many inputs Admit appended for it.
 	inputs int
-	// dead is set by Committed when the tick showed that the message cannot be applied: its dead
-	// letter is published before its acknowledgement.
+	// dead is set by Committed when the tick showed that the message cannot be applied, and by
+	// Admit for a repeat whose dead letter Inbox owes: its dead letter is published before its
+	// acknowledgement.
 	dead   DeadReason
 	detail string
+	// owed is set when Inbox records that dead letter as owed. The delivery then goes back to the
+	// tick loop once the broker has the dead letter, as verdictBuried, and is acknowledged after
+	// the tick that admitted its Buried signal is durable.
+	owed bool
+	// buried is the Buried signal of a verdictBuried delivery.
+	buried *Buried
 }
 
 var (
@@ -362,7 +373,7 @@ func (l *Link) examine(ctx context.Context, msg jetstream.Msg) *delivery {
 	}
 
 	if reason == "" {
-		d.verdict = verdictTake
+		d.verdict, d.signal.Command = verdictTake, true
 
 		return d
 	}
@@ -480,8 +491,17 @@ func (l *Link) acknowledge(ctx context.Context) {
 // acknowledgeReady deals with the deliveries handed over and reports whether ctx is still live.
 func (l *Link) acknowledgeReady(ctx context.Context, ready []*delivery) bool {
 	for _, d := range ready {
-		if d.dead != "" && !l.bury(ctx, d.msg, d.key.String()+"/"+d.id.String(), d.dead, d.detail) {
+		if d.dead != "" && !l.bury(ctx, d.msg, owedKey(d.key, d.id), d.dead, d.detail) {
 			return false
+		}
+
+		// Inbox still records this dead letter as owed. The message stays in the stream until a
+		// durable tick has forgotten the debt: a crash before that finds the debt in state and the
+		// message in the stream, and publishes the dead letter again under the same broker ID.
+		if d.owed {
+			l.returned.push(d)
+
+			continue
 		}
 
 		// An acknowledgement that is lost, or that is for a consumer that is gone, leaves the
@@ -492,4 +512,36 @@ func (l *Link) acknowledgeReady(ctx context.Context, ready []*delivery) bool {
 	}
 
 	return ctx.Err() == nil
+}
+
+// returned carries deliveries whose owed dead letter the broker has accepted from the
+// acknowledger back to the tick loop, which admits a Buried signal for each.
+type returned struct {
+	mu    sync.Mutex
+	list  []*delivery
+	count atomic.Int64
+}
+
+func (r *returned) push(d *delivery) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	d.verdict, d.inputs, d.dead, d.detail, d.owed = verdictBuried, 0, "", "", false
+	d.buried = &Buried{Sender: d.key.sender, History: d.key.history, Tick: uint64(d.id.Tick), Seq: d.id.Seq}
+
+	r.list = append(r.list, d)
+	r.count.Add(1)
+}
+
+// take appends what was handed back to dst.
+func (r *returned) take(dst []*delivery) []*delivery {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	dst = append(dst, r.list...)
+	clear(r.list)
+	r.list = r.list[:0]
+	r.count.Store(0)
+
+	return dst
 }

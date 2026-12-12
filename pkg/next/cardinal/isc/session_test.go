@@ -243,7 +243,7 @@ func TestBatchOfATickThatNeverCommittedIsOfferedAgain(t *testing.T) {
 	first := append([]cardinal.Input(nil), p.west.link.Admit(nil)...)
 	again := p.west.link.Admit(nil)
 
-	require.Len(t, first, 10, "five commands and five signals")
+	require.Len(t, first, 11, "five commands, five signals and the tick's Batch")
 	require.Equal(t, first, again, "the deliveries of the lost tick were not offered again, in order")
 
 	// The tick loop goes on from there as if the lost Admit had not been.
@@ -263,9 +263,9 @@ func TestInboundBudget(t *testing.T) {
 
 	p.arrive(t, 5, 100)
 
-	for _, want := range []int{4, 4, 2, 0} {
+	for _, want := range []int{5, 5, 3, 0} {
 		res := p.west.step()
-		require.Len(t, res.Replies, want, "a command and a signal for each message taken")
+		require.Len(t, res.Replies, want, "a command and a signal for each message taken, and a Batch")
 	}
 
 	p.settle(t)

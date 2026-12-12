@@ -168,10 +168,19 @@ type admitted struct {
 	// items are the deliveries the Admit dealt with, in order. One with inputs set has that many
 	// inputs after the acknowledgements: the command and its signal, or the signal alone.
 	items []*delivery
+	// batch is set when the Admit added a Batch, the last of its inputs, because it added a
+	// command.
+	batch bool
 }
 
 func (a *admitted) empty() bool {
 	return len(a.acks) == 0 && len(a.items) == 0
+}
+
+// owedID names a message whose dead letter Inbox records as owed.
+type owedID struct {
+	key markKey
+	id  cardinal.OutboxID
 }
 
 // settledAt is a delivery and the tick whose commit settled it.
@@ -228,6 +237,10 @@ type Link struct {
 	carry []*delivery
 	// pending holds the marks the batch raises. They join marks when the tick commits.
 	pending map[markKey]cardinal.OutboxID
+	// owed is a copy of Inbox.Owed as of the last committed tick.
+	owed map[owedID]Debt
+	// batchBody is the body of the Batch input.
+	batchBody Batch
 	// settled holds, in tick order, the deliveries waiting for their tick to be durable.
 	settled []settledAt
 	// releaseAtCommit makes the link publish what a tick posted as soon as it commits. It is the
@@ -246,7 +259,9 @@ type Link struct {
 	session atomic.Uint64
 	send    sender
 	acks    acknowledger
-	count   counters
+	// returned brings deliveries whose owed dead letter is published back to the tick loop.
+	returned returned
+	count    counters
 	// unregister removes the metrics callback.
 	unregister metric.Registration
 }
@@ -278,6 +293,7 @@ func New(opts Options) (*Link, error) {
 		unacked:  make(map[cardinal.OutboxID]struct{}),
 		routes:   make(map[cardinal.Address]*destination),
 		pending:  make(map[markKey]cardinal.OutboxID),
+		owed:     make(map[owedID]Debt),
 		marks:    make(map[markKey]cardinal.OutboxID),
 		queue:    make(chan *delivery, opts.QueueSize),
 		drain:    make(chan struct{}),
@@ -344,7 +360,8 @@ func (l *Link) Recovered(shard *cardinal.Shard, history uint64, durable cardinal
 	l.wg.Go(func() { l.acknowledge(ctx) })
 
 	l.log.Info().Uint64("history", history).Uint64("tick", uint64(l.tick)).
-		Int("outbox", len(l.unacked)).Int("senders", len(l.marks)).Msg("inter-shard link started")
+		Int("outbox", len(l.unacked)).Int("senders", len(l.marks)).Int("dead_letters_owed", len(l.owed)).
+		Msg("inter-shard link started")
 
 	return nil
 }
@@ -389,7 +406,8 @@ func (l *Link) bind(shard *cardinal.Shard) error {
 	return nil
 }
 
-// loadMarks replaces the link's copy of the marks with what the shard's Inbox holds.
+// loadMarks replaces the link's copies of the marks and of the dead letters owed with what the
+// shard's Inbox holds.
 func (l *Link) loadMarks(shard *cardinal.Shard) error {
 	inbox, _ := cardinal.GetSingleton[Inbox](shard)
 
@@ -404,9 +422,31 @@ func (l *Link) loadMarks(shard *cardinal.Shard) error {
 		marks[key] = mark.ID()
 	}
 
+	if err := l.loadOwed(inbox); err != nil {
+		return err
+	}
+
 	l.mu.Lock()
 	l.marks = marks
 	l.mu.Unlock()
+
+	return nil
+}
+
+// loadOwed replaces the link's copy of the dead letters owed with what inbox holds.
+func (l *Link) loadOwed(inbox Inbox) error {
+	clear(l.owed)
+
+	for text, debt := range inbox.Owed.All() {
+		key, id, ok := parseOwedKey(text)
+		if !ok {
+			return fmt.Errorf("%w: owed dead letter %q", ErrState, text)
+		}
+
+		l.owed[owedID{key: key, id: id}] = debt
+	}
+
+	l.count.owed.Store(int64(len(l.owed)))
 
 	return nil
 }
@@ -560,6 +600,12 @@ func (l *Link) Admit(dst []cardinal.Input) []cardinal.Input {
 		dst = l.admitAcks(dst)
 	}
 
+	// Dead letters the broker now has, whose debts a tick can forget. Their order among the
+	// deliveries does not matter: a Buried signal moves no mark.
+	if l.returned.count.Load() > 0 {
+		l.carry = l.returned.take(l.carry)
+	}
+
 	if len(l.carry) > 0 || len(l.queue) > 0 {
 		dst = l.admitDeliveries(dst)
 	}
@@ -639,8 +685,20 @@ func (l *Link) admitDeliveries(dst []cardinal.Input) []cardinal.Input {
 
 		l.batch.items = append(l.batch.items, d)
 
-		if d.verdict == verdictSkip || d.verdict == verdictRepeat {
+		switch d.verdict {
+		case verdictSkip:
 			continue
+		case verdictRepeat:
+			l.owes(d)
+
+			continue
+		case verdictBuried:
+			dst = append(dst, cardinal.Input{Sender: cardinal.HostIdentity, Seq: d.stream, Body: d.buried})
+			d.inputs++
+			budget--
+
+			continue
+		case verdictTake, verdictMark:
 		}
 
 		mark, raised := l.pending[d.key]
@@ -650,6 +708,7 @@ func (l *Link) admitDeliveries(dst []cardinal.Input) []cardinal.Input {
 
 		if d.id.Compare(mark) <= 0 {
 			d.verdict = verdictRepeat
+			l.owes(d)
 
 			continue
 		}
@@ -659,6 +718,7 @@ func (l *Link) admitDeliveries(dst []cardinal.Input) []cardinal.Input {
 		if d.verdict == verdictTake {
 			dst = append(dst, cardinal.Input{Sender: d.sender, Seq: d.stream, Body: d.body})
 			d.inputs++
+			l.batch.batch = true
 		}
 
 		dst = append(dst, cardinal.Input{Sender: cardinal.HostIdentity, Seq: d.stream, Body: d.signal})
@@ -666,7 +726,25 @@ func (l *Link) admitDeliveries(dst []cardinal.Input) []cardinal.Input {
 		budget--
 	}
 
+	// The Batch goes last, so that the replies to the deliveries' inputs keep their places.
+	if l.batch.batch {
+		dst = append(dst, cardinal.Input{Sender: cardinal.HostIdentity, Body: &l.batchBody})
+	}
+
 	return dst
+}
+
+// owes notes, for a repeat, whether Inbox owes its dead letter: the tick that took it lost its
+// command, and the process ended before a tick forgot the debt. The dead letter then goes out
+// again, under the broker ID it had, before the message is acknowledged.
+func (l *Link) owes(d *delivery) {
+	debt, owed := l.owed[owedID{key: d.key, id: d.id}]
+	if !owed {
+		return
+	}
+
+	d.owed, d.dead = true, DeadReason(debt.Reason)
+	d.detail = fmt.Sprintf("owed since tick %d of this shard, which took the message and lost its command", debt.Tick)
 }
 
 // Committed reports the result of the tick that ran the inputs of the last Admit. replies are
@@ -710,35 +788,24 @@ func (l *Link) Committed(res *cardinal.TickResult, replies []cardinal.Reply) {
 func (l *Link) settle(tick cardinal.TickNum, replies []cardinal.Reply) {
 	l.checkAcks()
 
-	at := len(l.batch.acks)
+	cur := replyCursor{replies: replies, at: len(l.batch.acks)}
 	intact := true
 
-	reply := func() *cardinal.Reply {
-		if at >= len(replies) {
-			return nil
-		}
-
-		at++
-
-		return &replies[at-1]
-	}
+	// debts is set when the tick may have changed Inbox.Owed: it took messages whose commands it
+	// lost, or forgot debts.
+	debts := false
 
 	for _, d := range l.batch.items {
-		if d.inputs == 2 {
-			l.judge(d, reply())
-		}
-
-		if d.inputs > 0 {
-			l.count.admitted.Add(1)
-
-			if r := reply(); r == nil || !r.OK() {
-				intact = false
-			}
-		} else if d.verdict == verdictRepeat {
-			l.count.duplicates.Add(1)
-		}
+		ok, owes := l.settleOne(d, &cur)
+		intact, debts = intact && ok, debts || owes
 
 		l.settled = append(l.settled, settledAt{tick: tick, d: d})
+	}
+
+	// The Batch's reply says nothing the deliveries' replies do not: in a tick run again without
+	// its commands it is internal, like theirs.
+	if l.batch.batch {
+		cur.next()
 	}
 
 	l.raiseMarks()
@@ -752,10 +819,83 @@ func (l *Link) settle(tick cardinal.TickNum, replies []cardinal.Reply) {
 		if err := l.loadMarks(l.shard); err != nil {
 			l.log.Error().Err(err).Msg("the marks cannot be read from state")
 		}
+
+		l.markDebts()
+	} else if debts {
+		l.readDebts()
 	}
 
 	clear(l.batch.items)
-	l.batch.acks, l.batch.items = l.batch.acks[:0], l.batch.items[:0]
+	l.batch.acks, l.batch.items, l.batch.batch = l.batch.acks[:0], l.batch.items[:0], false
+}
+
+// replyCursor walks the replies to the link's inputs in the order Admit appended them.
+type replyCursor struct {
+	replies []cardinal.Reply
+	at      int
+}
+
+// next returns the next reply, or nil when there is none.
+func (c *replyCursor) next() *cardinal.Reply {
+	if c.at >= len(c.replies) {
+		return nil
+	}
+
+	c.at++
+
+	return &c.replies[c.at-1]
+}
+
+// settleOne reads the replies to one delivery's inputs. It reports whether its signal was
+// accepted, and whether the tick may have changed the dead letters Inbox owes because of it.
+func (l *Link) settleOne(d *delivery, cur *replyCursor) (bool, bool) {
+	debts := false
+
+	if d.inputs == 2 {
+		l.judge(d, cur.next())
+		debts = d.dead == DeadAborted
+	}
+
+	switch {
+	case d.inputs == 0:
+		if d.verdict == verdictRepeat {
+			l.count.duplicates.Add(1)
+		}
+
+		return true, debts
+	case d.verdict == verdictBuried:
+		debts = true
+	default:
+		l.count.admitted.Add(1)
+	}
+
+	r := cur.next()
+
+	return r != nil && r.OK(), debts
+}
+
+// readDebts reads Inbox.Owed after a tick that changed it, and marks the batch's deliveries whose
+// dead letters it now records as owed.
+func (l *Link) readDebts() {
+	inbox, _ := cardinal.GetSingleton[Inbox](l.shard)
+	if err := l.loadOwed(inbox); err != nil {
+		l.log.Error().Err(err).Msg("the dead letters owed cannot be read from state")
+
+		return
+	}
+
+	l.markDebts()
+}
+
+// markDebts marks the deliveries of the batch whose dead letters Inbox records as owed. One that
+// is not recorded, which a tick that lost its commands always records, is dead-lettered and
+// acknowledged as before the debts existed.
+func (l *Link) markDebts() {
+	for _, d := range l.batch.items {
+		if d.dead == DeadAborted {
+			_, d.owed = l.owed[owedID{key: d.key, id: d.id}]
+		}
+	}
 }
 
 // checkAcks looks at the acknowledgements of the batch after their tick. One that removed
@@ -801,7 +941,8 @@ func (l *Link) judge(d *delivery, reply *cardinal.Reply) {
 	switch reply.Code {
 	case cardinal.CodeInternal:
 		// The journal ran the tick again without its commands because a system panicked. The
-		// mark moved all the same, so this is the last anyone hears of the message.
+		// mark moved all the same, and the module recorded the dead letter as owed in the same
+		// tick: see Batch.
 		if errors.Is(reply.Err, cardinal.ErrTickAborted) {
 			d.dead = DeadAborted
 		}

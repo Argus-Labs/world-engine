@@ -47,3 +47,9 @@ func (l *Link) PublishAtCommit() {
 func (l *Link) AcksWaiting() int {
 	return int(l.send.accepted.Load())
 }
+
+// Returned returns how many deliveries wait to have their Buried signal admitted: their owed dead
+// letters are in the broker.
+func (l *Link) Returned() int {
+	return int(l.returned.count.Load())
+}

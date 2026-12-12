@@ -108,8 +108,9 @@ drops a message whose session is over unless it already admitted it.
 
 **Applied record.** `isc.Module()` adds to the game: the singleton `Inbox` (per shard, so a reset
 of the run keeps it), which maps `<sender address>/<history>` to the ID of the last message
-taken from that sender; the External signal `Arrived{Sender, History, ID}`; and one system that
-raises the mark to the signal's ID. The link admits `Arrived` in the same tick as the command.
+taken from that sender, and holds the dead letters the shard owes (section 6); the External
+signals `Arrived{Sender, History, ID, Command}` and `Buried{Sender, History, ID}`; the host
+command `Batch`; and one system that raises the mark to the signal's ID. The link admits `Arrived` in the same tick as the command.
 The link keeps a copy of the marks in memory, read from state in `Recovered` and raised in
 `Committed`, and decides with it: a message whose ID is not above its sender's mark is a
 duplicate and is not admitted.
@@ -169,7 +170,9 @@ keeps the signal and loses the command (J3): the mark moves and the message is n
 
 **R3. The broker is told only about durable ticks.** A delivery is acknowledged after
 `Durable(through)` covers the tick whose `Committed` settled it: the tick that took the message,
-or, for a duplicate, a tick no earlier than the one that set the mark it was compared with.
+or, for a duplicate, a tick no earlier than the one that set the mark it was compared with. A
+message whose dead letter `Inbox` owes is acknowledged only after a durable tick has forgotten the
+debt (D1, section 6).
 
 ### Exactly once, from the invariants
 
@@ -251,12 +254,16 @@ machine crash run JetStream with `sync_interval: always` or three replicas.
 **W6. A tick that takes inbound messages panics.**
 The journal runs it again without its commands (J3). Every `Arrived` signal stays, so every
 mark moves; every inbound command of that tick is answered `internal` with `ErrTickAborted`.
-The link dead-letters each of them with reason `tick aborted`: the one that caused the panic and
-the innocent ones beside it, because the journal cannot tell them apart and neither can the
-link. None is redelivered, ever. If the retry panics as well the shard halts, nothing commits,
-and the messages stay in the stream for the next start. The acknowledgements admitted with that
-tick removed nothing either: their messages are still in the outbox, and the next start
-publishes them again (W2). *Test: `TestPoisonMessage`.*
+The `Batch` command the link admits beside them is gone too, so the module's system knows, in
+the retried tick, that the commands of the messages it takes did not run, and records a dead
+letter owed for each in `Inbox.Owed` (section 6). The link dead-letters each of them with reason
+`tick aborted`: the one that caused the panic and the innocent ones beside it, because the
+journal cannot tell them apart and neither can the link. None is redelivered to a system, ever.
+If the retry panics as well the shard halts, nothing commits, and the messages stay in the stream
+for the next start. The acknowledgements admitted with that tick removed nothing either: their
+messages are still in the outbox, and the next start publishes them again (W2).
+*Tests: `TestPoisonMessage`, `TestPoisonMessageIsNotRedeliveredForEver`,
+`TestOwedDeadLettersAfterTheBrokerHasThem`.*
 
 **W7. The link itself loses its place** (reconnect, pull error, a redelivery after `AckWait`).
 It starts a new session. Deliveries of the old one that were not admitted are dropped and come
@@ -288,19 +295,50 @@ the receiver crashing. `ISC_SEEDS` sets how many seeds they run.
 |---|---|---|---|
 | Envelope does not decode; subject's sender is not the envelope's; not addressed to this shard | reader | no (no trustworthy sender or ID) | before the acknowledgement |
 | Receiver has no such type; type is not a command; command does not accept `Shards`; body does not decode | reader | yes, signal alone | **before** the signal is admitted |
-| Tick aborted (W6); core answered `unhandled`, `forbidden` or `unknown` | `Committed` | yes, it already has | after the tick; broker ack waits for it |
+| Tick aborted (W6) | the module's system, in the retried tick | yes, in the same tick, which also records the dead letter as owed | after the tick is durable; the debt is forgotten by a later tick, and the broker ack waits until that tick is durable |
+| Core answered `unhandled`, `forbidden` or `unknown` | `Committed` | yes, it already has | after the tick; broker ack waits for it |
 | A posted message's address is not `<project>.<shard>` | sender | n/a | to the sender's own dead-letter stream, then `OutboxAck` |
 
 Dead letters go to `ISC_DEAD_<project>_<shard>` on `<to>.dead.<from>`, with the original bytes
 and headers naming the reason. The order "publish the dead letter, then move the mark" in the
 second row is what makes that row lossless: once the mark has moved, a redelivery is a
-duplicate and is dropped without a second look. The third row cannot have that order, since
-the mark moves inside the tick that reveals the problem: a crash between that tick becoming
-durable and the dead letter's PubAck loses the dead letter (the journal's record of the tick
-still holds the inputs). The duplicate check runs before validation, so a redelivered dead
-letter is not published twice.
+duplicate and is dropped without a second look. The duplicate check runs before validation, so a
+redelivered dead letter is not published twice.
+
+The third row cannot have that order, since the mark moves inside the tick that reveals the
+problem. It is lossless by a debt instead:
+
+**D1. From the tick that takes a message whose command it lost until a durable tick forgets
+it, `Inbox.Owed` records the message's dead letter as owed, and the message is in the stream.**
+The retried tick records the debt beside the mark (W6), so the two commit together (J2) and are
+in every snapshot and replay. The link forgets a debt only by admitting `Buried` for it, and does
+that only after the broker has accepted the dead letter; it acknowledges the delivery only after
+`Durable` covers the tick with `Buried`. So whatever a crash keeps:
+
+- the debt and not the dead letter: the message comes again, is found a repeat, and the link
+  sees the debt in its copy of `Inbox.Owed` (read at `Recovered`): it publishes the dead letter,
+  admits `Buried`, and acknowledges after that tick is durable;
+- the debt and the dead letter: the same, and the dead letter goes out again under the broker ID
+  it had (`dead/<sender>/<history>/<tick>/<seq>`): the broker drops it inside the duplicate
+  window, and the stream keeps a second copy outside it. Dead letters are at least once;
+- neither the debt nor the message: the tick with `Buried` was durable before the
+  acknowledgement, and the dead letter is in the broker.
+
+*Tests: `TestPoisonMessageIsNotRedeliveredForEver` (a crash after the retried tick is durable
+and before anything reaches the broker) and `TestOwedDeadLettersAfterTheBrokerHasThem` (after
+the dead letters are in the broker and before the tick with `Buried` is durable), each with both
+kinds of crash.*
+
+The fourth row, `unhandled` (a system that holds the command did not call `Each` that tick) and
+`forbidden` or `unknown` (which the reader's own checks make unreachable), keeps the old order and
+its hole: the verdict is known only from the tick's replies, after the mark has moved, and a
+crash between that tick becoming durable and the dead letter's PubAck loses the dead letter (the
+journal's record of the tick still holds the inputs). Closing it needs the verdict inside the
+tick, which the core does not give a system (section 8).
+
 *Tests: `TestDeadLetters`, `TestPoisonMessage`, `TestPoisonMessageIsNotRedeliveredForEver`,
-`TestInboundRepliesThatAreNotOK`, `TestUnroutableAddress`.*
+`TestOwedDeadLettersAfterTheBrokerHasThem`, `TestInboundRepliesThatAreNotOK`,
+`TestUnroutableAddress`.*
 
 A reply to an inbound command goes nowhere in v1. A reply that is not `ok` is logged and counted.
 A receiver that owes the sender an answer posts one (section 1.1).
@@ -358,4 +396,7 @@ and schema hash; they are logged with every dead letter.
   (`BenchmarkThroughput`). A destination that cannot be reached holds up only its own queue.
 - `Inbox` keeps one mark per sender and history, for ever.
 - A poison tick dead-letters every inbound message admitted in it (W6).
+- A dead letter for an inbound command that its system did not reach (`unhandled`) is lost if the
+  receiver crashes after the tick is durable and before the broker has the dead letter (section
+  6). A tick that panicked owes its dead letters in state and loses none.
 - The outbox is unbounded; the link reports its depth and the age of its oldest message.

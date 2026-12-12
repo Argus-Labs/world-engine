@@ -319,7 +319,7 @@ func TestDependentOperationsInOneTickThroughTheBroker(t *testing.T) {
 	pump(t, func() bool { return bank.link.Stats().Queued == 3 }, "the three operations to reach the bank", payer)
 
 	res := bank.step()
-	require.Len(t, res.Replies, 6, "three commands and their signals, in one tick")
+	require.Len(t, res.Replies, 7, "three commands and their signals, and the Batch, in one tick")
 
 	for i, reply := range res.Replies {
 		require.True(t, reply.OK(), "input %d: %+v", i, reply)

@@ -37,6 +37,19 @@ type Inbox struct {
 	// taken in the order it posted them, so every ID at or below the mark has been taken and
 	// every ID above it has not.
 	Marks cardinal.Map[string, Mark]
+	// Owed holds the dead letters the shard owes: messages it took in a tick that panicked, whose
+	// marks moved and whose commands never ran. Each is recorded in that tick, beside the mark,
+	// and stays until a tick admits [Buried] for it, which the link does only once the broker has
+	// the dead letter. The key is the message's broker ID, "<project>.<shard>/<history>/<tick>/<seq>".
+	Owed cardinal.Map[string, Debt]
+}
+
+// Debt is a dead letter a shard owes for a message it took.
+type Debt struct {
+	// Reason is the dead letter's [DeadReason].
+	Reason string
+	// Tick is the tick of this shard that took the message.
+	Tick uint64
 }
 
 // Arrived is the signal a [Link] admits for every message it takes from another shard, in the
@@ -50,6 +63,26 @@ type Arrived struct {
 	// Tick and Seq are the message's outbox ID.
 	Tick uint64
 	Seq  uint32
+	// Command is set when the message's command is an input of the same tick. It is not set for
+	// a message the link has already dead-lettered, which moves the mark alone.
+	Command bool
+}
+
+// Batch is the command a [Link] admits once in every tick in which it admits commands from other
+// shards. It carries nothing. Because it is a command, a tick that the journal runs again without
+// its commands after a panic loses it together with theirs, while the [Arrived] signals stay: so
+// the module's system knows, in that very tick, that the commands of the messages it is taking
+// did not run, and records the dead letters it owes for them in [Inbox]. Only the host can send it.
+type Batch struct{}
+
+// Buried is the signal a [Link] admits once the broker has accepted the dead letter of a message
+// that [Inbox] says is owed: the module's system then forgets the debt. Only the host can send it.
+type Buried struct {
+	// Sender, History, Tick and Seq name the message as [Arrived] does.
+	Sender  string
+	History uint64
+	Tick    uint64
+	Seq     uint32
 }
 
 // markKey names one sender in one life of its journal.
@@ -91,15 +124,61 @@ func parseMarkKey(s string) (markKey, bool) {
 	return markKey{sender: s[:at], history: history}, true
 }
 
-// arrivals raises the marks of Inbox to the IDs the tick's Arrived signals name.
+// owedKey returns the key of Inbox.Owed for a message: its broker ID.
+func owedKey(key markKey, id cardinal.OutboxID) string {
+	return key.String() + "/" + id.String()
+}
+
+// parseOwedKey reads a key of Inbox.Owed.
+func parseOwedKey(s string) (markKey, cardinal.OutboxID, bool) {
+	seqAt := strings.LastIndexByte(s, '/')
+	if seqAt <= 0 {
+		return markKey{}, cardinal.OutboxID{}, false
+	}
+
+	tickAt := strings.LastIndexByte(s[:seqAt], '/')
+	if tickAt <= 0 {
+		return markKey{}, cardinal.OutboxID{}, false
+	}
+
+	id, err := cardinal.ParseOutboxID(s[tickAt+1:])
+	if err != nil {
+		return markKey{}, cardinal.OutboxID{}, false
+	}
+
+	key, ok := parseMarkKey(s[:tickAt])
+
+	return key, id, ok
+}
+
+// arrivals raises the marks of Inbox to the IDs the tick's Arrived signals name, records the
+// dead letters a tick that lost its commands owes, and forgets those the Buried signals name.
 type arrivals struct {
 	Arrived cardinal.Recv[Arrived]
+	Buried  cardinal.Recv[Buried]
+	Batches cardinal.Cmds[Batch]
 	Inbox   cardinal.WriteSingleton[Inbox]
 }
 
 // Run implements the system. A mark is only ever raised, so the order the signals come in and a
 // signal that names an ID already taken change nothing.
-func (s arrivals) Run(cardinal.Tick) {
+func (s arrivals) Run(tick cardinal.Tick) {
+	// The link admits a Batch in every tick in which it admits a command. A tick that has Arrived
+	// signals with commands and no Batch is one the journal runs again without its commands.
+	lost := s.Batches.Len() == 0
+	if !lost {
+		s.Batches.Each(func(cardinal.Cmd[Batch]) error { return nil })
+	}
+
+	if s.Buried.Len() > 0 {
+		inbox := s.Inbox.Mut()
+
+		for buried := range s.Buried.All() {
+			key := markKey{sender: buried.Sender, history: buried.History}
+			inbox.Owed.Delete(owedKey(key, cardinal.OutboxID{Tick: cardinal.TickNum(buried.Tick), Seq: buried.Seq}))
+		}
+	}
+
 	if s.Arrived.Len() == 0 {
 		return
 	}
@@ -139,6 +218,10 @@ func (s arrivals) Run(cardinal.Tick) {
 		if id.Compare(mark.ID()) > 0 {
 			mark, dirty = markOf(id), true
 		}
+
+		if arrived.Command && lost {
+			inbox.Owed.Set(owedKey(key, id), Debt{Reason: string(DeadAborted), Tick: uint64(tick.Number)})
+		}
 	}
 
 	flush()
@@ -159,8 +242,9 @@ func InStage(name cardinal.StageName) ModuleOption {
 }
 
 // Module returns the module every shard that uses a [Link] adds to its manifest. It holds the
-// record of what the shard has taken from other shards ([Inbox]), the signal the link feeds it
-// with ([Arrived]) and the system that keeps it. [Link.Recovered] fails on a shard without it.
+// record of what the shard has taken from other shards and of the dead letters it owes
+// ([Inbox]), the inputs the link feeds it with ([Arrived], [Batch], [Buried]) and the system
+// that keeps it. [Link.Recovered] fails on a shard without it.
 func Module(opts ...ModuleOption) cardinal.ModuleDef {
 	var cfg moduleConfig
 	for _, opt := range opts {
@@ -175,6 +259,8 @@ func Module(opts ...ModuleOption) cardinal.ModuleDef {
 	return cardinal.Module(ModuleName,
 		cardinal.Singleton[Inbox](cardinal.PerShard),
 		cardinal.Signal[Arrived](cardinal.External),
+		cardinal.Signal[Buried](cardinal.External),
+		cardinal.Command[Batch](cardinal.From(cardinal.Host)),
 		system,
 	)
 }

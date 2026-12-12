@@ -457,6 +457,14 @@ const (
 	processCrash crashKind = true
 )
 
+func (k crashKind) String() string {
+	if k == processCrash {
+		return "process crash"
+	}
+
+	return "machine crash"
+}
+
 type node struct {
 	t       testing.TB
 	broker  *broker

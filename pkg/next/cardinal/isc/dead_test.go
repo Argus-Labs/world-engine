@@ -2,6 +2,8 @@ package isc_test
 
 import (
 	"context"
+	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -113,6 +115,29 @@ func marks(t *testing.T, n *node) map[string]cardinal.OutboxID {
 	}
 
 	return out
+}
+
+// owed returns the keys of the dead letters a node's Inbox records as owed.
+func owed(t *testing.T, n *node) []string {
+	t.Helper()
+
+	inbox, ok := cardinal.GetSingleton[isc.Inbox](n.shard)
+	require.True(t, ok)
+
+	return slices.Sorted(inbox.Owed.Keys())
+}
+
+// owedKeys returns the keys Inbox gives the dead letters of messages first to first+count-1 of
+// one tick of a sender.
+func owedKeys(sender *node, tick uint64, count uint32) []string {
+	keys := make([]string, 0, count)
+
+	for seq := range count {
+		keys = append(keys, markKey(sender.addr, sender.history)+"/"+strconv.FormatUint(tick, 10)+"/"+
+			strconv.FormatUint(uint64(seq), 10))
+	}
+
+	return keys
 }
 
 // drained ticks a node until its inbox stream holds nothing.
@@ -231,7 +256,7 @@ func TestPoisonMessage(t *testing.T) {
 	p.west.durable()
 
 	for _, reply := range res.Replies {
-		if reply.Code == cardinal.CodeInternal {
+		if _, shard := reply.Sender.Shard(); shard && reply.Code == cardinal.CodeInternal {
 			aborts++
 		}
 	}
@@ -242,12 +267,18 @@ func TestPoisonMessage(t *testing.T) {
 	key := markKey(p.east.addr, p.east.history)
 	require.Contains(t, marks(t, p.west), key, "the marks did not move with the retried tick")
 
+	// The retried tick itself recorded the three dead letters as owed, beside the marks.
+	posted := uint64(p.east.shard.TickNum())
+	require.Equal(t, owedKeys(p.east, posted, 3), owed(t, p.west))
+
 	drained(t, p.js, p.west)
 
 	require.Equal(t, []isc.DeadReason{isc.DeadAborted, isc.DeadAborted, isc.DeadAborted}, deadLetters(t, p.js, p.west))
+	pump(t, func() bool { return len(owed(t, p.west)) == 0 }, "the debts to be forgotten", p.west)
 
 	stats := p.west.link.Stats()
 	require.Equal(t, uint64(3), stats.DeadLetters)
+	require.Zero(t, stats.DeadLettersOwed)
 	require.Equal(t, uint64(3), stats.RepliesNotOK)
 	require.Equal(t, uint64(3), stats.Admitted)
 	require.Zero(t, stats.Applied)
@@ -279,34 +310,103 @@ func TestPoisonMessage(t *testing.T) {
 
 // TestPoisonMessageIsNotRedeliveredForEver crashes the receiver between the poison tick becoming
 // durable and anything being told to the broker. The messages come again, are found below the
-// mark and are dropped: the mark, which is state, is what stops the loop.
+// mark and are not offered to the shard again: the mark, which is state, is what stops the loop.
+// Their dead letters, which the poison tick recorded as owed, go out in the next life.
 func TestPoisonMessageIsNotRedeliveredForEver(t *testing.T) {
 	t.Parallel()
 
 	const poison = 501
 
-	p := newPair(t, func(_, west *node) { west.mail.poison = poison })
+	for _, kind := range []crashKind{machineCrash, processCrash} {
+		t.Run(kind.String(), func(t *testing.T) {
+			t.Parallel()
 
-	p.arrive(t, 3, poison-1)
-	p.west.tick()
-	p.west.sync()
+			p := newPair(t, func(_, west *node) { west.mail.poison = poison })
 
-	require.Zero(t, p.west.link.Stats().BrokerAcks)
-	require.Equal(t, uint64(3), p.inbox(t).Msgs)
+			p.arrive(t, 3, poison-1)
+			p.west.tick()
+			p.west.sync()
 
-	p.west.crash(machineCrash)
-	p.west.start()
+			require.Zero(t, p.west.link.Stats().BrokerAcks)
+			require.Equal(t, uint64(3), p.inbox(t).Msgs)
+			require.Len(t, owed(t, p.west), 3)
 
-	drained(t, p.js, p.west)
+			p.west.crash(kind)
+			p.west.start()
 
-	stats := p.west.link.Stats()
-	require.Equal(t, uint64(3), stats.Duplicates)
-	require.Zero(t, stats.Admitted, "a message of the poison tick was offered to the shard again")
-	require.Zero(t, p.west.gotFrom(p.east).Count)
+			require.Equal(t, 3, p.west.link.Stats().DeadLettersOwed, "the debts are state")
 
-	// The dead letters of that tick were owed when the process died, and the next life cannot
-	// know: DESIGN.md, section 6, third row. The inputs are in the journal's record of the tick.
-	require.Empty(t, deadLetters(t, p.js, p.west))
+			drained(t, p.js, p.west)
+
+			stats := p.west.link.Stats()
+			require.Equal(t, uint64(3), stats.Duplicates)
+			require.Zero(t, stats.Admitted, "a message of the poison tick was offered to the shard again")
+			require.Zero(t, p.west.gotFrom(p.east).Count)
+
+			require.Equal(t, []isc.DeadReason{isc.DeadAborted, isc.DeadAborted, isc.DeadAborted},
+				deadLetters(t, p.js, p.west))
+			require.Empty(t, owed(t, p.west))
+			require.Zero(t, p.west.link.Stats().DeadLettersOwed)
+		})
+	}
+}
+
+// TestOwedDeadLettersAfterTheBrokerHasThem crashes the receiver after the dead letters of a poison
+// tick are in the broker and before the tick that forgets their debts is durable. A crash that
+// loses that tick finds the debts again and publishes the same dead letters under the same broker
+// IDs, which the broker drops as duplicates; one that keeps it finds no debt, and the messages are
+// plain repeats. Either way there are three dead letters, once each, and nothing owed.
+func TestOwedDeadLettersAfterTheBrokerHasThem(t *testing.T) {
+	t.Parallel()
+
+	const poison = 501
+
+	for _, kind := range []crashKind{machineCrash, processCrash} {
+		t.Run(kind.String(), func(t *testing.T) {
+			t.Parallel()
+
+			p := newPair(t, func(_, west *node) { west.mail.poison = poison })
+
+			p.arrive(t, 3, poison-1)
+			p.west.tick()
+			p.west.sync()
+			p.west.durable()
+
+			// The dead letters are in the broker, and the link hands their deliveries back to the
+			// tick loop: the messages stay in the stream until the debts are forgotten durably.
+			await(t, func() bool { return p.west.link.Returned() == 3 }, "the three dead letters")
+			require.Len(t, deadLetters(t, p.js, p.west), 3)
+			require.Equal(t, uint64(3), p.inbox(t).Msgs)
+
+			// The tick that forgets the debts is written and not synced.
+			p.west.storage.hold()
+
+			res := p.west.tick()
+			p.west.storage.waitBlocked()
+			p.west.durable()
+
+			require.Len(t, res.Replies, 3, "a Buried signal for each")
+			require.Empty(t, owed(t, p.west))
+			require.Zero(t, p.west.link.Stats().BrokerAcks)
+
+			p.west.crash(kind)
+			p.west.start()
+
+			if kind == machineCrash {
+				require.Len(t, owed(t, p.west), 3, "the tick that forgot the debts was lost")
+			} else {
+				require.Empty(t, owed(t, p.west), "the tick that forgot the debts was kept")
+			}
+
+			drained(t, p.js, p.west)
+
+			require.Equal(t, []isc.DeadReason{isc.DeadAborted, isc.DeadAborted, isc.DeadAborted},
+				deadLetters(t, p.js, p.west))
+			require.Empty(t, owed(t, p.west))
+			require.Zero(t, p.west.link.Stats().Admitted)
+			require.Zero(t, p.west.gotFrom(p.east).Count)
+		})
+	}
 }
 
 // TestInboundRepliesThatAreNotOK covers the replies a system or the shard gives an inbound

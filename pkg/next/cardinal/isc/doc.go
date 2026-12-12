@@ -58,7 +58,9 @@
 // delivered again. That covers a type the receiver does not have, a body that does not decode,
 // a command that does not accept shards, and a message taken by a tick that panicked: the
 // journal runs such a tick again without its commands, so every inbound message of that tick
-// is dead-lettered, the one that caused the panic and the others with it.
+// is dead-lettered, the one that caused the panic and the others with it. That tick records the
+// dead letters it owes in [Inbox], beside the marks it moves, and a crash before the broker has
+// them publishes them in the next life.
 //
 // A body that does not decode includes one from a newer build. Widening an integer field is
 // compatible for the lock, but a receiver still on a build from before the change refuses a value

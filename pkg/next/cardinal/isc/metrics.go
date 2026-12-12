@@ -25,6 +25,7 @@ const (
 	metricInboxApplied = "cardinal.isc.inbox.applied"
 	metricInboxDups    = "cardinal.isc.inbox.duplicates"
 	metricInboxDead    = "cardinal.isc.inbox.dead_letters"
+	metricInboxOwed    = "cardinal.isc.inbox.dead_letters_owed"
 	metricInboxRefused = "cardinal.isc.inbox.replies_not_ok"
 	metricInboxQueued  = "cardinal.isc.inbox.queued"
 	metricSessions     = "cardinal.isc.inbox.sessions"
@@ -69,6 +70,10 @@ type Stats struct {
 	Duplicates uint64
 	// DeadLetters counts the messages dead-lettered, for any reason.
 	DeadLetters uint64
+	// DeadLettersOwed is how many dead letters the shard's Inbox records as owed: messages a tick
+	// took and lost the commands of, whose dead letters a tick has not yet seen accepted. It is
+	// state, read at Recovered and after every tick that changes it.
+	DeadLettersOwed int
 	// RepliesNotOK counts the inbound commands answered with anything but ok.
 	RepliesNotOK uint64
 	// Stale counts the deliveries dropped because their session had ended. They come again.
@@ -103,6 +108,7 @@ type counters struct {
 	stale      atomic.Uint64
 	brokerAcks atomic.Uint64
 	sessions   atomic.Uint64
+	owed       atomic.Int64
 }
 
 // Stats returns the link's counters. It may be called from any goroutine.
@@ -111,26 +117,27 @@ func (l *Link) Stats() Stats {
 	oldest := cardinal.TickNum(c.oldest.Load())
 
 	stats := Stats{
-		OutboxDepth:   int(c.depth.Load()),
-		OutboxOldest:  oldest,
-		Posted:        c.posted.Load(),
-		Released:      c.released.Load(),
-		Published:     c.published.Load(),
-		Republished:   c.republish.Load(),
-		PublishErrors: c.pubErrors.Load(),
-		Unroutable:    c.unroutable.Load(),
-		AcksAdmitted:  c.ackIn.Load(),
-		AcksCommitted: c.ackDone.Load(),
-		Received:      c.received.Load(),
-		Admitted:      c.admitted.Load(),
-		Applied:       c.applied.Load(),
-		Duplicates:    c.duplicates.Load(),
-		DeadLetters:   c.dead.Load(),
-		RepliesNotOK:  c.notOK.Load(),
-		Stale:         c.stale.Load(),
-		BrokerAcks:    c.brokerAcks.Load(),
-		Sessions:      c.sessions.Load(),
-		Queued:        len(l.queue),
+		OutboxDepth:     int(c.depth.Load()),
+		OutboxOldest:    oldest,
+		Posted:          c.posted.Load(),
+		Released:        c.released.Load(),
+		Published:       c.published.Load(),
+		Republished:     c.republish.Load(),
+		PublishErrors:   c.pubErrors.Load(),
+		Unroutable:      c.unroutable.Load(),
+		AcksAdmitted:    c.ackIn.Load(),
+		AcksCommitted:   c.ackDone.Load(),
+		Received:        c.received.Load(),
+		Admitted:        c.admitted.Load(),
+		Applied:         c.applied.Load(),
+		Duplicates:      c.duplicates.Load(),
+		DeadLetters:     c.dead.Load(),
+		DeadLettersOwed: int(c.owed.Load()),
+		RepliesNotOK:    c.notOK.Load(),
+		Stale:           c.stale.Load(),
+		BrokerAcks:      c.brokerAcks.Load(),
+		Sessions:        c.sessions.Load(),
+		Queued:          len(l.queue),
 	}
 
 	if tick := cardinal.TickNum(c.tick.Load()); oldest != 0 && tick > oldest {
@@ -178,6 +185,8 @@ func (l *Link) register() error {
 	applied := counter(metricInboxApplied, "{message}", "Messages from other shards a system accepted.")
 	dups := counter(metricInboxDups, "{message}", "Deliveries of a message that was already taken.")
 	dead := counter(metricInboxDead, "{message}", "Messages dead-lettered instead of applied.")
+	owed := gauge(metricInboxOwed, "{message}",
+		"Dead letters the shard's state records as owed and no tick has yet seen the broker accept.")
 	refused := counter(metricInboxRefused, "{message}", "Inbound commands answered with anything but ok.")
 	sessions := counter(metricSessions, "{session}",
 		"Times the reader started over at the oldest unacknowledged message.")
@@ -204,6 +213,7 @@ func (l *Link) register() error {
 		o.ObserveInt64(applied, signed(stats.Applied), attrs)
 		o.ObserveInt64(dups, signed(stats.Duplicates), attrs)
 		o.ObserveInt64(dead, signed(stats.DeadLetters), attrs)
+		o.ObserveInt64(owed, int64(stats.DeadLettersOwed), attrs)
 		o.ObserveInt64(refused, signed(stats.RepliesNotOK), attrs)
 		o.ObserveInt64(sessions, signed(stats.Sessions), attrs)
 
