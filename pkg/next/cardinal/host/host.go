@@ -14,7 +14,6 @@ import (
 
 	"connectrpc.com/connect"
 	"connectrpc.com/otelconnect"
-	"connectrpc.com/validate"
 	"github.com/rs/zerolog"
 
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
@@ -23,7 +22,6 @@ import (
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/transport"
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
 	"github.com/argus-labs/world-engine/pkg/telemetry"
-	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
 )
 
 // Host is one running shard: the shard, its journal, its session service and the loop that ticks
@@ -49,6 +47,12 @@ type Host struct {
 	auth     *transport.ArgusAuthenticator
 	listener net.Listener
 	server   *http.Server
+
+	// debugServer and debugListener are the debug service's, which has a listener of its own.
+	// debugDone closes when debugServer has stopped serving.
+	debugServer   *http.Server
+	debugListener net.Listener
+	debugDone     chan struct{}
 
 	metrics  *metrics
 	observer *observer
@@ -425,18 +429,8 @@ func (h *Host) openSessions() error {
 	mux := http.NewServeMux()
 	mux.Handle(h.sessions.Handler())
 
-	if h.opts.Debug {
-		// Anyone who reaches the listener reaches the debug service, so its requests are bounded
-		// like the sessions' ones. The largest, a GetState that names types, is far smaller.
-		mux.Handle(cardinalv2connect.NewDebugServiceHandler(
-			&debugService{host: h},
-			connect.WithInterceptors(interceptor, validate.NewInterceptor()),
-			connect.WithReadMaxBytes(transport.DefaultMaxMessageBytes),
-		))
-		h.log.Warn().Msg("the debug service is mounted beside the session service, with no authentication")
-	}
-
 	h.server = transport.NewHTTPServer(mux)
+	h.openDebug(interceptor)
 
 	return nil
 }
@@ -472,7 +466,7 @@ func (h *Host) listen() error {
 
 	h.listener = listener
 
-	return nil
+	return h.listenDebug()
 }
 
 // Addr returns the address the shard listens on, which is how a caller that asked for port 0
@@ -528,12 +522,18 @@ func (h *Host) Serve(ctx context.Context) error {
 
 	go func() { serverDone <- h.server.Serve(h.listener) }()
 
+	h.serveDebug()
+
 	loopDone := make(chan error, 1)
 
 	go func() { loopDone <- h.run(ctx) }()
 
-	h.log.Info().Str("address", h.listener.Addr().String()).Int("tick_rate", h.opts.TickRate).
-		Uint64("tick", uint64(h.recovery.Tick)).Msg("the shard is serving")
+	serving := h.log.Info().Str("address", h.listener.Addr().String())
+	if debug := h.DebugAddr(); debug != nil {
+		serving = serving.Str("debug_address", debug.String())
+	}
+
+	serving.Int("tick_rate", h.opts.TickRate).Uint64("tick", uint64(h.recovery.Tick)).Msg("the shard is serving")
 
 	var err error
 
@@ -569,6 +569,11 @@ func (h *Host) shutdown() error {
 	defer cancelSessions()
 
 	var errs []error
+
+	// The debug service has nothing left to do once the loop has stopped.
+	if err := h.stopDebug(drain); err != nil {
+		errs = append(errs, err)
+	}
 
 	// The sessions first: each gets the frames still queued for it, and then the end of its
 	// stream. The server can only shut down once they are gone.
@@ -623,6 +628,12 @@ func (h *Host) release() error {
 	if h.listener != nil {
 		// Closing a listener the server has already closed is the usual case after Serve.
 		if err := h.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			errs = append(errs, err)
+		}
+	}
+
+	if h.debugListener != nil {
+		if err := h.debugListener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			errs = append(errs, err)
 		}
 	}

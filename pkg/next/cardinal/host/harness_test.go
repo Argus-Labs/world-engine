@@ -150,6 +150,7 @@ func options(tb testing.TB, dir string, mods []cardinal.ModuleDef) host.Options 
 		ShardID:       "one",
 		TickRate:      testTickRate,
 		Listen:        "127.0.0.1:0",
+		DebugListen:   "127.0.0.1:0", // Used when a test sets Debug. No test binds the default.
 		JournalDir:    dir,
 		Lock:          lockFor(tb, mods),
 		Codecs:        combat.WireCodecs(),

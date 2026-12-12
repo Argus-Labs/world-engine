@@ -23,11 +23,16 @@ import (
 )
 
 // debugClient returns a client of a host's debug service, and the function that closes its
-// connections.
-func debugClient(r *running) (cardinalv2connect.DebugServiceClient, func()) {
+// connections. For a host that serves no debug service it is a client of the session listener.
+func debugClient(r *running, opts ...connect.ClientOption) (cardinalv2connect.DebugServiceClient, func()) {
 	httpClient, closeIdle := transport.NewH2CClient()
 
-	return cardinalv2connect.NewDebugServiceClient(httpClient, r.url), closeIdle
+	url := r.url
+	if addr := r.host.DebugAddr(); addr != nil {
+		url = "http://" + addr.String()
+	}
+
+	return cardinalv2connect.NewDebugServiceClient(httpClient, url, opts...), closeIdle
 }
 
 func request[T any](msg *T) *connect.Request[T] { return connect.NewRequest(msg) }

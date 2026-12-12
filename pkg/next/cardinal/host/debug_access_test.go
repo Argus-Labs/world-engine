@@ -1,0 +1,270 @@
+package host_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/argus-labs/world-engine/pkg/next/cardinal/host"
+	"github.com/argus-labs/world-engine/pkg/next/cardinal/transport"
+	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+)
+
+// bearer returns an interceptor that sends the operator's token with every request.
+func bearer(token string) connect.Interceptor {
+	return connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
+		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+			req.Header().Set("Authorization", "Bearer "+token)
+
+			return next(ctx, req)
+		}
+	})
+}
+
+// TestDebugServiceHasItsOwnListener: the debug service is served on its own listener, never on
+// the session listener that players reach (review F17). The session listener still serves the
+// sessions, and a host without Options.Debug listens on nothing more.
+func TestDebugServiceHasItsOwnListener(t *testing.T) {
+	t.Parallel()
+
+	mods := game(1)
+	opts := options(t, t.TempDir(), mods)
+	opts.Debug = true
+
+	r := serve(t, opts, mods)
+	require.NotNil(t, r.host.DebugAddr())
+	require.NotEqual(t, r.host.Addr().String(), r.host.DebugAddr().String())
+
+	// On the session listener the debug service is not found.
+	httpClient, closeIdle := transport.NewH2CClient()
+	defer closeIdle()
+
+	public := cardinalv2connect.NewDebugServiceClient(httpClient, r.url)
+
+	_, err := public.Pause(t.Context(), request(&cardinalv2.PauseRequest{}))
+	requireCode(t, connect.CodeUnimplemented, err)
+
+	_, err = public.GetState(t.Context(), request(&cardinalv2.GetStateRequest{}))
+	requireCode(t, connect.CodeUnimplemented, err)
+
+	// On its own listener, which is on the loopback interface and has no token, it is served.
+	debug, closeDebug := debugClient(r)
+	defer closeDebug()
+
+	_, err = debug.Introspect(t.Context(), request(&cardinalv2.IntrospectRequest{}))
+	require.NoError(t, err)
+
+	// The sessions are where they were.
+	p := newPlayer(t, 0, r.url, r.host.Catalog())
+	l, err := p.open(nil)
+	require.NoError(t, err)
+
+	t.Cleanup(p.closeIdle)
+
+	require.Eventually(t, func() bool { return l.tick() >= 1 }, 30*time.Second, time.Millisecond)
+
+	// Without Options.Debug there is no debug listener.
+	off := serve(t, options(t, t.TempDir(), mods), mods)
+	assert.Nil(t, off.host.DebugAddr())
+}
+
+// TestDebugListenDefaultsToLoopback: the debug service listens on the loopback interface unless it
+// is told otherwise, and an address on the loopback interface needs no token.
+func TestDebugListenDefaultsToLoopback(t *testing.T) {
+	t.Parallel()
+
+	mods := game(1)
+	opts := options(t, t.TempDir(), mods)
+	opts.Debug = true
+	opts.DebugListen = ""
+
+	got, err := host.Normalized(opts)
+	require.NoError(t, err)
+	assert.Equal(t, host.DefaultDebugListen, got.DebugListen)
+	assert.Equal(t, "127.0.0.1:5001", got.DebugListen)
+	assert.Equal(t, host.DefaultDebugStateLimit, got.DebugStateLimit)
+
+	for _, address := range []string{"127.0.0.1:0", "127.0.0.2:5001", "localhost:5001", "[::1]:5001"} {
+		opts.DebugListen = address
+
+		_, err := host.Normalized(opts)
+		require.NoError(t, err, address)
+	}
+
+	// A name, rather than an address, is served on loopback as well.
+	opts.DebugListen = "localhost:0"
+	r := serve(t, opts, mods)
+
+	debug, closeDebug := debugClient(r)
+	defer closeDebug()
+
+	_, err = debug.Pause(t.Context(), request(&cardinalv2.PauseRequest{}))
+	require.NoError(t, err)
+}
+
+// TestDebugListenOffLoopbackNeedsAToken: a shard told to serve the debug service on an address
+// other machines may reach, and given no token, does not start. It is refused before it takes its
+// journal directory or binds anything.
+func TestDebugListenOffLoopbackNeedsAToken(t *testing.T) {
+	t.Parallel()
+
+	mods := game(1)
+	dir := t.TempDir()
+
+	for _, address := range []string{":0", ":5001", "0.0.0.0:0", "[::]:0", "10.1.2.3:5001", "shard.example:5001"} {
+		opts := options(t, dir, mods)
+		opts.Debug = true
+		opts.DebugListen = address
+
+		_, err := host.New(opts, mods...)
+		require.ErrorContains(t, err, "not a loopback address", address)
+		require.ErrorContains(t, err, "CARDINAL_DEBUG_TOKEN", address)
+
+		// With a token it would start: the address is the operator's call.
+		opts.DebugToken = "a-long-random-operator-token"
+
+		_, err = host.Normalized(opts)
+		require.NoError(t, err, address)
+	}
+
+	opts := options(t, dir, mods)
+	opts.Debug = true
+	opts.DebugListen = "no port"
+
+	_, err := host.New(opts, mods...)
+	require.ErrorContains(t, err, "not a host:port")
+
+	// Without Options.Debug the address is not used, and needs nothing.
+	opts.Debug = false
+	opts.DebugListen = "0.0.0.0:0"
+
+	_, err = host.Normalized(opts)
+	require.NoError(t, err)
+
+	// Nothing kept the directory: a shard starts on it.
+	opts = options(t, dir, mods)
+	opts.Debug = true
+
+	h, err := host.New(opts, mods...)
+	require.NoError(t, err)
+	require.NoError(t, h.Close())
+}
+
+// TestDebugTokenIsCheckedOnEveryRequest: with a token, every debug request must carry it, before
+// anything of the request is acted on.
+func TestDebugTokenIsCheckedOnEveryRequest(t *testing.T) {
+	t.Parallel()
+
+	const token = "a-long-random-operator-token"
+
+	mods := game(1)
+	opts := options(t, t.TempDir(), mods)
+	opts.Debug = true
+	opts.DebugToken = token
+
+	r := serve(t, opts, mods)
+
+	debug, closeDebug := debugClient(r)
+	defer closeDebug()
+
+	ctx := t.Context()
+
+	withToken := func(value string) *connect.Request[cardinalv2.PauseRequest] {
+		req := request(&cardinalv2.PauseRequest{})
+		if value != "" {
+			req.Header().Set("Authorization", value)
+		}
+
+		return req
+	}
+
+	for _, header := range []string{"", "Bearer", "Bearer wrong", "Basic " + token, token, "Bearer " + token + "x"} {
+		_, err := debug.Pause(ctx, withToken(header))
+		requireCode(t, connect.CodeUnauthenticated, err)
+		require.ErrorContains(t, err, "CARDINAL_DEBUG_TOKEN")
+	}
+
+	_, err := debug.GetState(ctx, request(&cardinalv2.GetStateRequest{}))
+	requireCode(t, connect.CodeUnauthenticated, err)
+
+	_, err = debug.Introspect(ctx, request(&cardinalv2.IntrospectRequest{}))
+	requireCode(t, connect.CodeUnauthenticated, err)
+
+	// None of them paused the shard: with the token, Pause is the first.
+	_, err = debug.Pause(ctx, withToken("Bearer "+token))
+	require.NoError(t, err)
+
+	authorized, closeAuthorized := debugClient(r, connect.WithInterceptors(bearer(token)))
+	defer closeAuthorized()
+
+	got, err := authorized.GetState(ctx, request(&cardinalv2.GetStateRequest{OmitJson: true}))
+	require.NoError(t, err)
+	assert.True(t, got.Msg.GetIsPaused())
+
+	_, err = authorized.Pause(ctx, request(&cardinalv2.PauseRequest{}))
+	require.NoError(t, err, "a second Pause is no error")
+}
+
+// TestDebugStateIsCapped: a GetState whose state is larger than Options.DebugStateLimit is refused
+// with CodeResourceExhausted and says how to ask for less, and the tick loop goes on. A request
+// within the limit is served.
+func TestDebugStateIsCapped(t *testing.T) {
+	t.Parallel()
+
+	mods := game(4)
+	opts := options(t, t.TempDir(), mods)
+	opts.Debug = true
+
+	r := serve(t, opts, mods)
+
+	debug, closeDebug := debugClient(r)
+	defer closeDebug()
+
+	ctx := t.Context()
+
+	whole, err := debug.GetState(ctx, request(&cardinalv2.GetStateRequest{}))
+	require.NoError(t, err, "the whole state is within the default limit")
+
+	small := &cardinalv2.GetStateRequest{Types: []string{"combat.DebugFlags"}, OmitEntities: true}
+
+	one, err := debug.GetState(ctx, request(small))
+	require.NoError(t, err)
+	require.Len(t, one.Msg.GetSingletons(), 1)
+
+	// A limit between the two: the small request is served, the whole state is not.
+	limited := options(t, t.TempDir(), mods)
+	limited.Debug = true
+	limited.DebugStateLimit = 256
+
+	require.Less(t, len(one.Msg.GetSingletons()[0].GetJson())+len(one.Msg.GetSingletons()[0].GetPayload()),
+		limited.DebugStateLimit)
+	require.Greater(t, len(whole.Msg.GetTables()), 1)
+
+	lr := serve(t, limited, mods)
+
+	capped, closeCapped := debugClient(lr)
+	defer closeCapped()
+
+	for _, req := range []*cardinalv2.GetStateRequest{{}, {OmitJson: true}, {OmitJson: true, OmitEntities: true}} {
+		_, err = capped.GetState(ctx, request(req))
+		requireCode(t, connect.CodeResourceExhausted, err)
+		require.ErrorContains(t, err, "CARDINAL_DEBUG_STATE_LIMIT, 256 bytes")
+		require.ErrorContains(t, err, "name fewer types")
+	}
+
+	before, err := capped.GetState(ctx, request(small))
+	require.NoError(t, err)
+
+	// The loop was not held: it goes on ticking.
+	require.Eventually(t, func() bool {
+		now, err := capped.GetState(ctx, request(small))
+		require.NoError(t, err)
+
+		return now.Msg.GetTickHeight() > before.Msg.GetTickHeight()
+	}, 30*time.Second, time.Millisecond)
+}

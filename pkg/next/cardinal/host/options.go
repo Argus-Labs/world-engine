@@ -84,9 +84,21 @@ type Options struct {
 	ArgusAuthURL    string
 	ArgusAuthGameID string
 
-	// Debug mounts the debug service beside the session service, with no authentication. It is
-	// for development.
+	// Debug serves the debug service, which pauses, steps and resets the shard and reads its
+	// state, on a listener of its own at DebugListen. The session listener, which players reach,
+	// never serves it. See the package documentation's Debugging section.
 	Debug bool
+	// DebugListen is the TCP address of the debug service. Empty means DefaultDebugListen, on the
+	// loopback interface. The host refuses to start with an address that is not a loopback one
+	// (an empty host, 0.0.0.0, a host name) unless DebugToken is set.
+	DebugListen string
+	// DebugToken, when set, is the operator's bearer token: every debug request must carry it in
+	// an "Authorization: Bearer <token>" header, on any address.
+	DebugToken string
+	// DebugStateLimit bounds the bytes one GetState renders, values and their JSON: a larger state
+	// is refused with CodeResourceExhausted, before the request holds the tick loop for longer.
+	// Zero means DefaultDebugStateLimit.
+	DebugStateLimit int
 
 	// Links connect the tick loop to the world outside the shard, in this order: see Link.
 	Links []Link
@@ -151,7 +163,12 @@ type envOptions struct {
 	// "true" lets a shard's external effects (its links) run with "none".
 	UnsyncedEffects bool `env:"CARDINAL_UNSYNCED_EFFECTS"`
 
-	Debug           bool   `env:"CARDINAL_DEBUG"`
+	Debug       bool   `env:"CARDINAL_DEBUG"`
+	DebugListen string `env:"CARDINAL_DEBUG_LISTEN"`
+	DebugToken  string `env:"CARDINAL_DEBUG_TOKEN"`
+	// Bytes one GetState may render.
+	DebugStateLimit int `env:"CARDINAL_DEBUG_STATE_LIMIT"`
+
 	AuthMode        string `env:"CARDINAL_AUTH_MODE"          envDefault:"DEV"`
 	ArgusAuthURL    string `env:"CARDINAL_ARGUS_AUTH_URL"`
 	ArgusAuthGameID string `env:"CARDINAL_ARGUS_AUTH_GAME_ID"`
@@ -193,6 +210,9 @@ func fromEnv() (Options, error) {
 		SnapshotEvery:   cfg.SnapshotRate,
 		KeepSnapshots:   cfg.KeepSnapshots,
 		Debug:           cfg.Debug,
+		DebugListen:     cfg.DebugListen,
+		DebugToken:      cfg.DebugToken,
+		DebugStateLimit: cfg.DebugStateLimit,
 		ArgusAuthURL:    cfg.ArgusAuthURL,
 		ArgusAuthGameID: cfg.ArgusAuthGameID,
 		ShutdownTimeout: cfg.ShutdownTimeout,
@@ -360,7 +380,7 @@ func (o *Options) normalize() error {
 		o.ShutdownTimeout = DefaultShutdownTimeout
 	}
 
-	return nil
+	return o.normalizeDebug()
 }
 
 // errUnsyncedEffects refuses a shard whose links would publish and acknowledge on ticks the

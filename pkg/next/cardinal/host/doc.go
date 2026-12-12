@@ -120,7 +120,11 @@
 //	CARDINAL_UNSYNCED_EFFECTS    "true" lets a shard's external effects, what its links publish
 //	                             and acknowledge, run with "none", and a crash of the machine
 //	                             take back ticks they acted on (default false)
-//	CARDINAL_DEBUG               "true" mounts the debug service, unauthenticated (default false)
+//	CARDINAL_DEBUG               "true" serves the debug service on its own listener (default false)
+//	CARDINAL_DEBUG_LISTEN        TCP address of the debug service (default "127.0.0.1:5001"); one
+//	                             that is not a loopback address needs CARDINAL_DEBUG_TOKEN
+//	CARDINAL_DEBUG_TOKEN         bearer token every debug request must carry (default none)
+//	CARDINAL_DEBUG_STATE_LIMIT   bytes one GetState may render (default 16777216)
 //	CARDINAL_AUTH_MODE           "DEV" trusts the X-Player-Id header, "ARGUS" verifies Argus ID
 //	                             player tokens (default "DEV")
 //	CARDINAL_ARGUS_AUTH_URL      Argus Auth URL, for ARGUS
@@ -255,8 +259,43 @@
 //
 // # Debugging
 //
-// With [Options.Debug] the host also serves the v2 debug service, with no authentication: Pause
-// stops the loop at a tick boundary and keeps the sessions, Step runs ticks on a paused shard,
-// Resume starts the loop again, GetState reads the shard's state between two ticks, Introspect
-// describes its schema and schedule, and Reset ends the run when the game includes [DebugModule].
+// With [Options.Debug] the host also serves the v2 debug service: Pause stops the loop at a tick
+// boundary and keeps the sessions, Step runs ticks on a paused shard, Resume starts the loop
+// again, GetState reads the shard's state between two ticks, Introspect describes its schema and
+// schedule, and Reset ends the run when the game includes [DebugModule].
+//
+// It is an operator's service, and it has a listener of its own, [Options.DebugListen]: the
+// session listener, which players reach, never serves it, whatever the player authentication is.
+// The default, [DefaultDebugListen], is 127.0.0.1:5001, on the loopback interface: on a developer's
+// machine the CLI reaches it and nothing else does. Two shards on one machine each need their own
+// CARDINAL_DEBUG_LISTEN, as they need their own CARDINAL_LISTEN; port 0 picks a free one. The
+// "the shard is serving" log line carries the listener's address as debug_address, and
+// [Host.DebugAddr] returns it.
+//
+// Off the loopback interface the service needs the operator's authorization: the host does not
+// start with a CARDINAL_DEBUG_LISTEN that is not a loopback address (an empty host as in ":5001",
+// 0.0.0.0, a host name) unless CARDINAL_DEBUG_TOKEN is set. With a token, on any address, every
+// request must carry it in an "Authorization: Bearer <token>" header, and one that does not is
+// refused with CodeUnauthenticated before it is read. Use a long random secret.
+//
+// Every request runs between two ticks, on the tick loop's goroutine. A GetState renders at most
+// CARDINAL_DEBUG_STATE_LIMIT bytes of values and their JSON; a larger state is refused with
+// CodeResourceExhausted, as soon as the rendering passes the limit, and is read in parts by naming
+// a few types in the request, or with omit_json and omit_entities. A Step runs at most 10,000
+// ticks.
+//
+// A tool that drives the service, such as the world CLI, connects to the debug listener and not
+// to the session address, and sends the token when there is one:
+//
+//   - A shard the CLI runs as a process on the developer's machine listens on the default, or on
+//     the address the CLI gives it in CARDINAL_DEBUG_LISTEN, and needs no token.
+//   - A shard in a container (world start): the container's loopback interface is not the host
+//     machine's, so a debug service on 127.0.0.1 inside it cannot be reached from the CLI. The CLI
+//     sets CARDINAL_DEBUG_LISTEN=0.0.0.0:5001 inside the container, generates a token for each run
+//     and sets it in CARDINAL_DEBUG_TOKEN, publishes the container's port 5001 on the host
+//     machine's loopback interface only (127.0.0.1:<host port>:5001, never 0.0.0.0), and sends
+//     the token with every request. A local edge that routes debug requests to the shards sends
+//     them to that port, not to the session port.
+//   - A hosted shard keeps the default, or serves the debug service on a private network with a
+//     token from the deployment's secrets. It is never exposed on the public ingress.
 package host

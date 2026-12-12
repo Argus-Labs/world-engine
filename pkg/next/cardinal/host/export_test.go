@@ -50,3 +50,10 @@ func (h *Host) TickRate() int {
 func (h *Host) Between(ctx context.Context, f func()) error {
 	return h.between(ctx, f)
 }
+
+// Normalized returns opts with the defaults New fills in, or the error New would refuse them with.
+func Normalized(opts Options) (Options, error) {
+	err := opts.normalize()
+
+	return opts, err
+}

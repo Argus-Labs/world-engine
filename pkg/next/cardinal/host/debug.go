@@ -51,7 +51,7 @@ func DebugModule() cardinal.ModuleDef {
 }
 
 // debugService is the v2 debug service: it steers the tick loop and reads the shard's state. It is
-// mounted when Options.Debug is set, with no authentication.
+// served when Options.Debug is set, on the debug listener (see openDebug).
 type debugService struct {
 	host *Host
 }
@@ -287,7 +287,10 @@ func (d *debugService) GetState(
 		return nil, err
 	}
 
-	if failed != nil {
+	switch {
+	case errors.Is(failed, errStateTooLarge):
+		return nil, connect.NewError(connect.CodeResourceExhausted, failed)
+	case failed != nil:
 		return nil, connect.NewError(connect.CodeInternal, failed)
 	}
 
@@ -305,10 +308,18 @@ func hasDebugModule(schema []cardinal.SchemaEntry) bool {
 // State
 // -------------------------------------------------------------------------------------------------
 
-// state renders the shard's state. It runs on the tick loop's goroutine, between ticks.
+// rowCost is what the state limit charges for one entity, row, singleton or item besides its
+// bytes: its IDs, and the response's framing of it.
+const rowCost = 16
+
+// state renders the shard's state. It runs on the tick loop's goroutine, between ticks, and stops
+// as soon as what it rendered passes Options.DebugStateLimit, which bounds how long it holds the
+// loop.
 func (h *Host) state(req *cardinalv2.GetStateRequest) (*cardinalv2.GetStateResponse, error) {
 	view := h.shard.View()
-	render := stateRenderer{catalog: h.catalog, json: !req.GetOmitJson(), only: req.GetTypes()}
+	render := stateRenderer{
+		catalog: h.catalog, json: !req.GetOmitJson(), only: req.GetTypes(), limit: h.opts.DebugStateLimit,
+	}
 
 	resp := &cardinalv2.GetStateResponse{
 		IsPaused:   h.loop.paused,
@@ -316,25 +327,47 @@ func (h *Host) state(req *cardinalv2.GetStateRequest) (*cardinalv2.GetStateRespo
 		Digest:     h.shard.Digest(),
 	}
 
-	if !req.GetOmitEntities() {
-		for i := range view.EntitySlots() {
-			slot := view.EntitySlot(i)
-			if !slot.Alive {
-				continue
-			}
+	if !req.GetOmitEntities() && !render.entities(view, resp) {
+		return nil, render.err
+	}
 
-			resp.Entities = append(resp.Entities, &cardinalv2.DebugEntity{
-				Id:     uint64(i)<<32 | uint64(slot.Generation),
-				Owner:  string(slot.Owner),
-				Parent: uint64(slot.Parent),
-			})
+	if !render.tables(view, resp) || !render.singletons(view, resp) || !render.queues(view, resp) ||
+		!render.outboxes(view, resp) {
+		return nil, render.err
+	}
+
+	return resp, render.err
+}
+
+// entities renders every live entity. It reports false when the state is over the limit.
+func (r *stateRenderer) entities(view cardinal.StateView, resp *cardinalv2.GetStateResponse) bool {
+	for i := range view.EntitySlots() {
+		slot := view.EntitySlot(i)
+		if !slot.Alive {
+			continue
+		}
+
+		resp.Entities = append(resp.Entities, &cardinalv2.DebugEntity{
+			Id:     uint64(i)<<32 | uint64(slot.Generation),
+			Owner:  string(slot.Owner),
+			Parent: uint64(slot.Parent),
+		})
+
+		if !r.spend(rowCost + len(slot.Owner)) {
+			return false
 		}
 	}
 
+	return true
+}
+
+// tables renders the component tables asked for. It reports false when the state is over the
+// limit.
+func (r *stateRenderer) tables(view cardinal.StateView, resp *cardinalv2.GetStateResponse) bool {
 	for i := range view.Tables() {
 		table := view.Table(i)
 
-		entry, ok := render.wants(table.Entry())
+		entry, ok := r.wants(table.Entry())
 		if !ok {
 			continue
 		}
@@ -345,38 +378,49 @@ func (h *Host) state(req *cardinalv2.GetStateRequest) (*cardinalv2.GetStateRespo
 
 		for row := range table.Len() {
 			entity, ptr := table.Row(row)
-			payload, text := render.value(entry, ptr)
+			payload, text := r.value(entry, ptr)
 			out.Rows = append(out.Rows, &cardinalv2.DebugRow{Entity: uint64(entity), Payload: payload, Json: text})
+
+			if !r.spend(rowCost + len(payload) + len(text)) {
+				return false
+			}
 		}
 
 		resp.Tables = append(resp.Tables, out)
 	}
 
+	return true
+}
+
+// singletons renders the singletons asked for. It reports false when the state is over the limit.
+func (r *stateRenderer) singletons(view cardinal.StateView, resp *cardinalv2.GetStateResponse) bool {
 	for i := range view.Singletons() {
 		schema, ptr := view.Singleton(i)
 
-		entry, ok := render.wants(schema)
+		entry, ok := r.wants(schema)
 		if !ok {
 			continue
 		}
 
-		payload, text := render.value(entry, ptr)
+		payload, text := r.value(entry, ptr)
 		resp.Singletons = append(resp.Singletons, &cardinalv2.DebugSingleton{
 			TypeId: entry.ID, Name: entry.Name, Payload: payload, Json: text, Visibility: schema.Visibility.String(),
 		})
+
+		if !r.spend(rowCost + len(payload) + len(text)) {
+			return false
+		}
 	}
 
-	h.queues(view, &render, resp)
-
-	return resp, render.err
+	return true
 }
 
-// queues renders the queues and the outboxes.
-func (h *Host) queues(view cardinal.StateView, render *stateRenderer, resp *cardinalv2.GetStateResponse) {
+// queues renders the queues asked for. It reports false when the state is over the limit.
+func (r *stateRenderer) queues(view cardinal.StateView, resp *cardinalv2.GetStateResponse) bool {
 	for i := range view.Queues() {
 		queue := view.Queue(i)
 
-		entry, ok := render.wants(queue.Entry())
+		entry, ok := r.wants(queue.Entry())
 		if !ok {
 			continue
 		}
@@ -384,17 +428,26 @@ func (h *Host) queues(view cardinal.StateView, render *stateRenderer, resp *card
 		out := &cardinalv2.DebugQueue{TypeId: entry.ID, Name: entry.Name}
 
 		for item := range queue.Len() {
-			payload, text := render.value(entry, queue.Item(item))
+			payload, text := r.value(entry, queue.Item(item))
 			out.Items = append(out.Items, &cardinalv2.DebugItem{Payload: payload, Json: text})
+
+			if !r.spend(rowCost + len(payload) + len(text)) {
+				return false
+			}
 		}
 
 		resp.Queues = append(resp.Queues, out)
 	}
 
+	return true
+}
+
+// outboxes renders the outboxes asked for. It reports false when the state is over the limit.
+func (r *stateRenderer) outboxes(view cardinal.StateView, resp *cardinalv2.GetStateResponse) bool {
 	for i := range view.Outboxes() {
 		outbox := view.Outbox(i)
 
-		entry, ok := render.wants(outbox.Entry())
+		entry, ok := r.wants(outbox.Entry())
 		if !ok {
 			continue
 		}
@@ -403,14 +456,20 @@ func (h *Host) queues(view cardinal.StateView, render *stateRenderer, resp *card
 
 		for at := range outbox.Len() {
 			msg := outbox.Message(at)
-			payload, text := render.value(entry, msg.Body)
+			payload, text := r.value(entry, msg.Body)
 			out.Messages = append(out.Messages, &cardinalv2.DebugOutboxMessage{
 				Tick: uint64(msg.ID.Tick), Seq: msg.ID.Seq, To: string(msg.To), Payload: payload, Json: text,
 			})
+
+			if !r.spend(rowCost + len(msg.To) + len(payload) + len(text)) {
+				return false
+			}
 		}
 
 		resp.Outboxes = append(resp.Outboxes, out)
 	}
+
+	return true
 }
 
 // stateRenderer encodes values for a state response: each as its wire bytes, which are exact, and
@@ -420,7 +479,28 @@ type stateRenderer struct {
 	json    bool
 	// only lists the wire names asked for. Empty means every type.
 	only []string
-	err  error
+	// limit is the most the response may hold, in bytes, and spent what it holds so far.
+	limit, spent int
+	err          error
+}
+
+// spend charges n bytes to the response, and reports false once they pass the limit, with the
+// error that says so.
+func (r *stateRenderer) spend(n int) bool {
+	r.spent += n
+	if r.spent <= r.limit {
+		return true
+	}
+
+	if !errors.Is(r.err, errStateTooLarge) {
+		r.err = errors.Join(r.err, fmt.Errorf(
+			"%w (CARDINAL_DEBUG_STATE_LIMIT, %d bytes): name fewer types in GetStateRequest.types, "+
+				"or set omit_json or omit_entities",
+			errStateTooLarge, r.limit,
+		))
+	}
+
+	return false
 }
 
 // wants returns the catalog entry of a type the response should include.
