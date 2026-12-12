@@ -268,6 +268,94 @@ namespace WorldEngine.Cardinal.Tests
             Assert.That(transport.End, Is.EqualTo(end));
         }
 
+        /// <summary>
+        /// A goodbye that arrives while the session's queue is full waits with the reader, like any
+        /// message: the transport answers it once Poll has made room for it, and the session then
+        /// applies it.
+        /// </summary>
+        [Test]
+        public void AGoodbyeBehindAFullQueueIsAnsweredOncePollMakesRoom()
+        {
+            var calls = new GoodbyeCalls(Frame.GoodbyeReason.Lagged);
+            var shard = new CombatShard();
+
+            // One message at a time: the next one waits with the reader.
+            shard.Session.InboundBudget = new InboundBudget(1, TimeSpan.FromSeconds(30), 64);
+            using var transport = new GrpcTransport(calls, GrpcSessionMode.Bidirectional);
+            shard.Session.Connect(transport);
+            GoLive(shard);
+            Task<Result> waiting = shard.Combat.Attack(Ann, 1);
+            Await(() => calls.Written == 2, "the command to be written");
+
+            calls.SayTick(11);
+            calls.SayGoodbye();
+            Await(() => transport.Inbound.Held == 1, "the goodbye to wait with the reader");
+            Assert.That(transport.Goodbye?.Reason, Is.EqualTo(GoodbyeReason.Lagged), "the transport keeps a goodbye as soon as it reads it");
+            Thread.Sleep(100);
+            Assert.That(calls.HalfClosed, Is.False, "the transport answered a goodbye the session's queue had not taken");
+
+            // Taking the frame makes room for the goodbye, which the same Poll applies.
+            Assert.That(shard.Session.Poll(), Is.EqualTo(2), "the frame and the goodbye");
+            Await(() => calls.HalfClosed, "the request half to be closed");
+            Assert.That(shard.Session.LastGoodbye?.Reason, Is.EqualTo(GoodbyeReason.Lagged));
+            Assert.That(shard.Session.LastStreamEnd, Is.EqualTo(StreamEnd.Unavailable));
+            Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Disconnected));
+            Assert.That(shard.Session.FellBehind, Is.False);
+            Assert.That(waiting.IsCompleted, Is.False, "the command waits for the next stream");
+        }
+
+        /// <summary>
+        /// A session that falls behind drops what waits, a goodbye the reader holds among it: the
+        /// goodbye never reaches the session, and the stream ends as for any session that fell
+        /// behind. The transport kept the goodbye, though, and a session the shard replaced ends as
+        /// <see cref="SessionStatus.Superseded"/> all the same: it must not come back by itself and
+        /// replace its successor.
+        /// </summary>
+        [TestCase(Frame.GoodbyeReason.Replaced, StreamEnd.Superseded, SessionStatus.Superseded)]
+        [TestCase(Frame.GoodbyeReason.Lagged, StreamEnd.Unavailable, SessionStatus.Disconnected)]
+        [TestCase(Frame.GoodbyeReason.Flooded, StreamEnd.Unavailable, SessionStatus.Disconnected)]
+        public void AGoodbyeDroppedWithTheBacklogOfASessionThatFellBehindStillEndsAReplacedOne(
+            Frame.GoodbyeReason reason, StreamEnd end, SessionStatus status)
+        {
+            TimeSpan maxAge = TimeSpan.FromMilliseconds(200);
+            var calls = new GoodbyeCalls(reason);
+            var shard = new CombatShard();
+            shard.Session.InboundBudget = new InboundBudget(1, maxAge, 64);
+            using var transport = new GrpcTransport(calls, GrpcSessionMode.Bidirectional);
+            shard.Session.Connect(transport);
+            GoLive(shard);
+            Task<Result> waiting = shard.Combat.Attack(Ann, 1);
+
+            // The game stops polling: a frame waits, and the goodbye after it waits with the reader.
+            calls.SayTick(11);
+            calls.SayGoodbye();
+            Await(() => transport.Inbound.Held == 1, "the goodbye to wait with the reader");
+            Await(() => shard.Session.InboundAge > maxAge, "the frame to wait longer than the budget allows");
+
+            Assert.That(shard.Session.Poll(), Is.EqualTo(0), "nothing of what waited is applied");
+            Assert.That(shard.Session.FellBehind, Is.True);
+            Assert.That(shard.Session.LastGoodbye, Is.Null, "the session read a goodbye it dropped");
+            Assert.That(shard.Session.LastStreamEnd, Is.EqualTo(end));
+            Assert.That(shard.Session.Status, Is.EqualTo(status));
+            Assert.That(shard.Session.MayReconnect, Is.EqualTo(end == StreamEnd.Unavailable));
+            Assert.That(transport.Goodbye?.Reason, Is.EqualTo((GoodbyeReason)reason), "the transport keeps the goodbye it read");
+            Assert.That(transport.Inbound.Held, Is.EqualTo(0), "the reader was let go");
+            Assert.That(calls.HalfClosed, Is.False, "the transport answered a goodbye the session dropped");
+            Assert.That(waiting.IsCompleted, Is.EqualTo(status == SessionStatus.Superseded));
+            if (status == SessionStatus.Superseded)
+            {
+                Assert.That(waiting.Result.Code, Is.EqualTo(ResultCode.Superseded));
+            }
+        }
+
+        private static void GoLive(CombatShard shard) => Await(
+            () =>
+            {
+                shard.Session.Poll();
+                return shard.Session.Status == SessionStatus.Live;
+            },
+            "the session to be live");
+
         private static Status? EndOf(string then)
         {
             switch (then)
@@ -348,6 +436,8 @@ namespace WorldEngine.Cardinal.Tests
             public int Written { get; private set; }
 
             public void SayGoodbye() => Enqueue(_goodbye);
+
+            public void SayTick(ulong tick) => Enqueue(new Frame.ServerMessage { Tick = new Frame.TickFrame { Tick = tick } }.ToByteArray());
 
             private void Enqueue(byte[] message)
             {

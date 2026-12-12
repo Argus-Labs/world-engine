@@ -278,7 +278,9 @@ namespace WorldEngine.Cardinal
         /// What the shard said when it ended the last stream, if it said goodbye: why it ended the
         /// session. Null while a stream is open, before the first, and after a stream the shard
         /// ended without one (it refused the session, or the client ended it) or that the network
-        /// ended. When it is set, <see cref="LastStreamEnd"/> is what it means, whatever the transport reported.
+        /// ended. Null too after a session that fell behind (<see cref="FellBehind"/>): it drops what
+        /// waited, a goodbye among it, unread. When it is set, <see cref="LastStreamEnd"/> is what it
+        /// means, whatever the transport reported.
         /// </summary>
         public Goodbye? LastGoodbye { get; private set; }
 
@@ -350,7 +352,10 @@ namespace WorldEngine.Cardinal
         /// the goodbye for how its stream ended (<see cref="LastGoodbye"/>,
         /// <see cref="LastStreamEnd"/>), and right after the handlers return its status changes and
         /// the commands that wait are dealt with as for any end of that kind. Nothing more is
-        /// applied from the stream, and nothing more is sent on it.
+        /// applied from the stream, and nothing more is sent on it. A handler that throws changes
+        /// none of that: the goodbye carries no state to leave half applied, so the session ends
+        /// the stream by the goodbye all the same, and the exception comes out of the call that
+        /// applied the goodbye afterwards, with what the observers of that end threw.
         /// </summary>
         public event Action<Goodbye>? GoodbyeReceived;
 
@@ -468,8 +473,9 @@ namespace WorldEngine.Cardinal
         /// <see cref="StreamEnd.Unavailable"/> and the state as of the last frame applied. The
         /// commands that wait keep waiting for the next stream, as for any stream that ended.
         /// Connect again for a new baseline. A stream the transport already knew the shard ended
-        /// for a newer session of the same identity ends as <see cref="SessionStatus.Superseded"/>
-        /// all the same, behind or not, and fails the commands that wait.
+        /// for a newer session of the same identity, by its status or by a goodbye the transport
+        /// read and the session dropped, ends as <see cref="SessionStatus.Superseded"/> all the
+        /// same, behind or not, and fails the commands that wait.
         /// </remarks>
         public int Poll()
         {
@@ -517,6 +523,17 @@ namespace WorldEngine.Cardinal
         /// </summary>
         private void StreamEnded(StreamEnd end)
         {
+            List<Exception>? errors = null;
+            StreamEnded(end, ref errors);
+            Rethrow(errors);
+        }
+
+        /// <summary>
+        /// <see cref="StreamEnded(StreamEnd)"/>, for a caller that throws what the observers threw
+        /// itself, once it is done: it adds them to <paramref name="errors"/>.
+        /// </summary>
+        private void StreamEnded(StreamEnd end, ref List<Exception>? errors)
+        {
             if (end == StreamEnd.None)
             {
                 end = StreamEnd.Closed;
@@ -526,11 +543,19 @@ namespace WorldEngine.Cardinal
 
             if (LastStreamEnd != StreamEnd.Superseded)
             {
-                SetStatus(SessionStatus.Disconnected);
+                try
+                {
+                    SetStatus(SessionStatus.Disconnected);
+                }
+                catch (Exception e)
+                {
+                    Note(ref errors, e);
+                }
+
                 return;
             }
 
-            EndStream(SessionStatus.Superseded, ResultCode.Superseded, "a newer session of the same identity replaced this one");
+            EndStream(SessionStatus.Superseded, ResultCode.Superseded, "a newer session of the same identity replaced this one", ref errors);
         }
 
         private bool Open =>
@@ -1094,14 +1119,24 @@ namespace WorldEngine.Cardinal
         {
             Goodbye goodbye = Goodbye.Read(body);
             LastGoodbye = goodbye;
-            GoodbyeReceived?.Invoke(goodbye);
+            try
+            {
+                GoodbyeReceived?.Invoke(goodbye);
+            }
+            catch (Exception e)
+            {
+                // The stream ends by the goodbye whatever a handler does: Receive throws this once
+                // the session is done with it.
+                Note(ref _deferred, e);
+            }
+
             if (Interrupted)
             {
                 // A handler connected again, or closed the session: the end is the application's.
                 return;
             }
 
-            StreamEnded(goodbye.End);
+            StreamEnded(goodbye.End, ref _deferred);
         }
 
         private void ApplyHello(ReadOnlySpan<byte> hello)

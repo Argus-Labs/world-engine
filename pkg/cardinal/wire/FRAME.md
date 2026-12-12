@@ -387,6 +387,12 @@ message of the stream:
   is over, and then the stream as the shard ends it: whatever the client still sends after that
   meets a closed stream, and the reset that answers it can come ahead of the status again, as
   described at the top of this section.
+- **A client that has stopped reading,** because what it holds for the game is full, reads the
+  goodbye, and answers it, once it reads again: the shard's wait below may run out first. A client
+  that gives such a stream up as too far behind drops what it had not applied, a goodbye among
+  it, and has ended the stream as one that fell behind ("unavailable": a new stream at once),
+  except after a `REPLACED` goodbye its transport had read: a replaced session does not come back
+  by itself, whether the game saw the goodbye or not.
 - **The shard, once it has said goodbye,** sends nothing more, and ends nothing, until the client
   has closed its half of the stream or a few seconds have passed (a shard option, five by
   default; no longer than the shard's teardown grace, a second by default, when the session
