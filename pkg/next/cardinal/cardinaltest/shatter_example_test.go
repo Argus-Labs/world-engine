@@ -59,19 +59,22 @@ type ApplyDamage struct {
 
 func (s ApplyDamage) Run(cardinal.Tick) {
 	s.Attacks.Each(func(c cardinal.Cmd[Attack]) error {
-		hp := s.Health.Mut(c.Body.Target)
-		if hp == nil {
+		// Get, edit, Set: a command copies the row once. A pointer from Mut would be saved again by
+		// every later command's savepoint.
+		hp, ok := s.Health.Get(c.Body.Target)
+		if !ok {
 			return cardinal.Reject("no such target")
 		}
 
 		dmg, shattered := c.Body.Amount, false
-		if m, ok := s.Marks.Get(c.Body.Target); ok {
+		if m, marked := s.Marks.Get(c.Body.Target); marked {
 			dmg, shattered = dmg*m.Percent/100, true
 
 			s.Marks.Delete(c.Body.Target)
 		}
 
 		hp.Current -= dmg
+		s.Health.Set(c.Body.Target, hp)
 		s.Dealt.Send(DamageDealt{Target: c.Body.Target, Amount: dmg, Shattered: shattered})
 
 		if hp.Current <= 0 {

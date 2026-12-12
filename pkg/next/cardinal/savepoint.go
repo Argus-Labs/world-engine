@@ -42,6 +42,9 @@ type txState struct {
 	inSavepoint bool
 	// inEach is set while Cmds.Each runs, to refuse a nested Each.
 	inEach bool
+	// updating counts the Write.Update callbacks running, to refuse an Each inside one: its
+	// pointer would then live across savepoints that never saved its row.
+	updating int
 	// track is set while a system that holds Cmds runs: rows it takes through Mut are remembered
 	// in sysMut, because a later savepoint must be able to restore them.
 	track bool
@@ -54,6 +57,13 @@ type txState struct {
 
 	// deadWrites counts Set calls dropped because the entity was not alive.
 	deadWrites uint64
+	// rowImages counts the row values savepoints have saved, over the shard's life. It is not
+	// state: tests read it to pin what a pattern of writes costs.
+	rowImages uint64
+}
+
+func (tx *txState) endUpdate() {
+	tx.updating--
 }
 
 func (tx *txState) logUndo(kind undoKind, owner uint16, at uint32) {

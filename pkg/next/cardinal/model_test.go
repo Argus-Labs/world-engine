@@ -62,6 +62,11 @@ const (
 	opStateWrite
 	opUrgentA
 	opPanic
+	// The Update kinds come last, so the kinds above keep their values and the fuzz corpus, which
+	// fzKinds decodes, means what it meant before they existed.
+	opUpdateA      // Update fzA: set V
+	opUpdateB      // Update fzB: what opMutB does, through a pointer that dies with the callback
+	opUpdateNested // Update fzA, and inside it Update fzB and fzA of the same entity again
 )
 
 const (
@@ -367,6 +372,15 @@ func (m *fzModel) setA(e cardinal.Entity, v int64) {
 
 	row.v = v
 	m.a.set(e, row)
+}
+
+// growB is what opMutB and opUpdateB do to a fzB row, when there is one.
+func (m *fzModel) growB(e cardinal.Entity, v int64) {
+	if row, ok := m.b.rows[e]; ok {
+		row.items = append(slices.Clone(row.items), int32(v))
+		row.name += "+"
+		m.b.rows[e] = row
+	}
 }
 
 func (m *fzModel) setB(e cardinal.Entity, v mB) {

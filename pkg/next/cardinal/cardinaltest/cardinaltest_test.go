@@ -41,12 +41,10 @@ type htAddSystem struct {
 
 func (s htAddSystem) Run(cardinal.Tick) {
 	s.Cmds.Each(func(c cardinal.Cmd[htAdd]) error {
-		score := s.Scores.Mut(c.Body.Target)
-		if score == nil {
+		if !s.Scores.Update(c.Body.Target, func(score *htScore) { score.Points += c.Body.Points }) {
 			return cardinal.Reject("no score to add to")
 		}
 
-		score.Points += c.Body.Points
 		s.Out.Send(htScored{Who: c.Body.Target, Points: c.Body.Points})
 
 		return nil

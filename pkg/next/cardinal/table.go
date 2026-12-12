@@ -308,6 +308,30 @@ func (t *table[T]) mut(e Entity) *T {
 	return p
 }
 
+// update calls f with a pointer to e's row and reports whether e has one. The row is saved the
+// way set saves it, not the way mut does: the pointer dies when f returns, so the savepoints of
+// later commands need not save the row again, and a command loop pays one image per row it writes
+// instead of one per row per command.
+func (t *table[T]) update(e Entity, f func(*T)) bool {
+	d := t.find(e)
+	if d < 0 {
+		return false
+	}
+
+	p := t.ptr(d)
+	if fl := t.flags[d]; fl&rowTouched == 0 || (fl&rowSysMut == 0 && t.tx.inSavepoint) {
+		t.noteWrite(d, p, false)
+	}
+
+	// Deferred, so that a panic the system recovers from does not leave Each refused.
+	t.tx.updating++
+	defer t.tx.endUpdate()
+
+	f(p)
+
+	return true
+}
+
 // noteWrite is called before the row at d is written. The first write of a tick copies the row
 // into the shadow log. Inside a command the row's current value is saved for rollback, unless the
 // savepoint already holds it. handOut says the caller is about to give out a pointer, which a
@@ -343,6 +367,7 @@ func (t *table[T]) pushImage(d int32, p *T) {
 	}
 
 	t.images = append(t.images, *p)
+	t.tx.rowImages++
 	t.tx.logUndo(undoImage, t.index, uint32(d)) //nolint:gosec // G115: d is a dense index.
 }
 
@@ -748,8 +773,24 @@ type Write[T any] struct {
 // Mut returns a pointer to e's row, valid until the system returns, or nil if e has no row.
 // Calling Mut does not by itself mark the row changed: a row is reported in the tick's ChangeSet
 // only if its value at commit differs from its value when the tick started.
+//
+// In a system that holds [Cmds], the savepoint of every command saves a copy of each row the
+// system has taken through Mut so far, because the system may still write through the pointer.
+// A command loop that takes Mut on a different row in each command therefore copies rows in
+// proportion to the square of the number of commands. Use [Write.Update], or Get and Set, there.
 func (w Write[T]) Mut(e Entity) *T {
 	return w.tbl.mut(e)
+}
+
+// Update calls f with a pointer to e's row and reports whether e has a row; when it has none, f
+// is not called. The pointer is good only until f returns: keep no copy of it.
+//
+// Inside a command, Update saves the row once for the command's savepoint, as Set does, and the
+// savepoints of later commands do not save it again: in a command loop it costs what Get and Set
+// cost, not what Mut costs. A rejected command undoes what f wrote, like any other write. Calling
+// [Cmds.Each] from f panics.
+func (w Write[T]) Update(e Entity, f func(row *T)) bool {
+	return w.tbl.update(e, f)
 }
 
 // Set inserts or replaces e's row. If e is not alive, Set does nothing.

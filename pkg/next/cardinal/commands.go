@@ -82,13 +82,22 @@ type Cmds[T any] struct {
 // earlier command. The error becomes the command's reply: an error from Reject is shown to the
 // client, any other is reported to it as an internal error.
 //
+// Inside f, write a row with Get and Set, or with Update. A pointer taken from Mut is saved again by
+// the savepoint of every later command, so a batch that takes Mut on a new row in each command
+// costs the square of its length (see the package documentation, Writing rows).
+//
 // A command the system never passes to f is replied to with ErrUnhandled. Each panics if called
-// from inside f. A panic in f is not a rejection: it aborts the tick.
+// from inside f or from inside an Update callback. A panic in f is not a rejection: it aborts the
+// tick.
 func (c Cmds[T]) Each(f func(Cmd[T]) error) {
 	shard := c.ctx.shard
 
 	if shard.tx.inEach {
 		panic("cardinal: Cmds.Each called inside Cmds.Each")
+	}
+
+	if shard.tx.updating > 0 {
+		panic("cardinal: Cmds.Each called inside Write.Update")
 	}
 
 	shard.tx.inEach = true

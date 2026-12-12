@@ -412,6 +412,7 @@ func (s *Shard) abort() {
 
 	tx := s.tx
 	tx.inSavepoint, tx.inEach, tx.track = false, false, false
+	tx.updating = 0
 	tx.log = tx.log[:0]
 	tx.sysMut = tx.sysMut[:0]
 	tx.imaged = tx.imaged[:0]

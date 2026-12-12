@@ -121,8 +121,7 @@ func (h *fzHandles) apply(op fzOp, locals *fzLocals) {
 		h.B.Set(op.E, bValue(op.V))
 	case opMutB:
 		if row := h.B.Mut(op.E); row != nil {
-			row.Items.Append(int32(op.V))
-			row.Name += "+"
+			growB(row, op.V)
 		}
 	case opTakeA:
 		locals.ptrs[op.P] = h.A.Mut(op.E)
@@ -148,7 +147,23 @@ func (h *fzHandles) apply(op fzOp, locals *fzLocals) {
 		h.A.Urgent(op.E)
 	case opPanic:
 		panic("fuzz: op panic")
+	case opUpdateA:
+		h.A.Update(op.E, func(row *fzA) { row.V = op.V })
+	case opUpdateB:
+		h.B.Update(op.E, func(row *fzB) { growB(row, op.V) })
+	case opUpdateNested:
+		h.A.Update(op.E, func(outer *fzA) {
+			outer.V = op.V
+			h.B.Update(op.E, func(row *fzB) { growB(row, op.V) })
+			h.A.Update(op.E, func(inner *fzA) { inner.V++ })
+		})
 	}
+}
+
+// growB is the edit opMutB and the Update kinds make to a fzB row.
+func growB(row *fzB, v int64) {
+	row.Items.Append(int32(v))
+	row.Name += "+"
 }
 
 // expect checks what the system can read against what the model says it should read right now.
@@ -263,6 +278,8 @@ type fzDriver struct {
 	ptrs   [fzPtrSlots]mPtr
 	state  bool // the running system holds a pointer to the fzState singleton
 	abort  bool // the tick being built will panic
+	// updates makes decode draw Write.Update operations too: see updateMode.
+	updates bool
 }
 
 // entity picks an entity: half the time one of the recent ones, otherwise any that ever existed.
@@ -297,9 +314,25 @@ var fzKinds = [...]uint8{
 	opSetA, opMutB,
 }
 
+// fzUpdateKinds is fzKinds with Write.Update operations added, for an input in update mode.
+var fzUpdateKinds = append(fzKinds[:len(fzKinds):len(fzKinds)],
+	opUpdateA, opUpdateA, opUpdateA, opUpdateB, opUpdateB, opUpdateB, opUpdateNested, opUpdateNested)
+
+// updateMode reports whether a fuzz input, by its first byte, draws Write.Update operations too:
+// when bit 7 is set and bit 6 clear. No input in testdata/fuzz that predates Update has that
+// pattern, so every one of them decodes as it did before.
+func updateMode(first byte) bool {
+	return first>>6 == 0b10
+}
+
 // decode reads one operation and its arguments from the fuzz bytes.
 func (d *fzDriver) decode() fzOp {
-	op := fzOp{Kind: fzKinds[int(d.r.byte())%len(fzKinds)]}
+	kinds := fzKinds[:]
+	if d.updates {
+		kinds = fzUpdateKinds
+	}
+
+	op := fzOp{Kind: kinds[int(d.r.byte())%len(kinds)]}
 
 	switch op.Kind {
 	case opSpawn, opPanic, opStateTake:
@@ -309,7 +342,7 @@ func (d *fzDriver) decode() fzOp {
 		op.P, op.V = d.r.byte()%fzPtrSlots, d.value()
 	case opDestroy, opDeleteA, opDeleteB, opUrgentA:
 		op.E = d.entity()
-	case opSetA, opSetB, opMutB, opEmit:
+	case opSetA, opSetB, opMutB, opEmit, opUpdateA, opUpdateB, opUpdateNested:
 		op.E, op.V = d.entity(), d.value()
 	default:
 		op.V = d.value()
@@ -403,11 +436,19 @@ func (d *fzDriver) apply(op *fzOp) bool {
 		m.setA(op.E, op.V)
 	case opSetB:
 		m.setB(op.E, modelB(bValue(op.V)))
-	case opMutB:
-		if row, ok := m.b.rows[op.E]; ok {
-			row.items = append(slices.Clone(row.items), int32(op.V))
-			row.name += "+"
-			m.b.rows[op.E] = row
+	case opMutB, opUpdateB:
+		m.growB(op.E, op.V)
+	case opUpdateA:
+		if row, ok := m.a.rows[op.E]; ok {
+			row.v = op.V
+			m.a.rows[op.E] = row
+		}
+	case opUpdateNested:
+		if row, ok := m.a.rows[op.E]; ok {
+			m.growB(op.E, op.V)
+
+			row.v = op.V + 1
+			m.a.rows[op.E] = row
 		}
 	case opDeleteA:
 		m.a.del(op.E)
@@ -832,7 +873,10 @@ func runShardVsModel(t *testing.T, data []byte) {
 	t.Helper()
 
 	h := newFzHarness(t, data)
-	h.prefill(t, [...]int{0, 5, 24, 70}[h.d.r.byte()&3])
+
+	first := h.d.r.byte()
+	h.d.updates = updateMode(first)
+	h.prefill(t, [...]int{0, 5, 24, 70}[first&3])
 
 	for range 24 {
 		if !h.d.r.more() {
@@ -1090,6 +1134,31 @@ func TestShardVsModelRandom(t *testing.T) {
 		for j := range data {
 			data[j] = byte(rng.Uint32())
 		}
+
+		runShardVsModel(t, data)
+	}
+}
+
+// TestShardVsModelScopedUpdate runs the fuzz harness over pseudo-random inputs in update mode:
+// Write.Update among the operations, inside commands that are accepted, rejected or panic, beside
+// Mut pointers held across commands, in the second command system, and nested.
+func TestShardVsModelScopedUpdate(t *testing.T) {
+	t.Parallel()
+
+	rng := rand.New(rand.NewPCG(13, 17))
+	rounds := 400
+
+	if testing.Short() {
+		rounds = 40
+	}
+
+	for range rounds {
+		data := make([]byte, 32+rng.IntN(480))
+		for j := range data {
+			data[j] = byte(rng.Uint32())
+		}
+
+		data[0] = data[0]&^0xc0 | 0x80
 
 		runShardVsModel(t, data)
 	}
