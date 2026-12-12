@@ -19,7 +19,10 @@ const frameworkPath = "github.com/argus-labs/world-engine/pkg/next/cardinal"
 // included. The list is the framework's set of binder types; TestHandleTypesAreTheFrameworkBinders
 // keeps the two equal.
 func handleTypes() []string {
-	return []string{"Cmds", "Emit", "Entities", "Read", "ReadSingleton", "Recv", "Send", "Write", "WriteSingleton"}
+	return []string{
+		"Cmds", "Drain", "Emit", "Entities", "Log", "Post", "Push", "Read", "ReadSingleton", "Recv",
+		"Removed", "Res", "Reset", "Send", "Write", "WriteSingleton",
+	}
 }
 
 // newSysStateAnalyzer reports a write to a field of a system from one of its own methods, when

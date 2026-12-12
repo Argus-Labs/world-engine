@@ -103,7 +103,7 @@ func build(decls []Decl, nameAnonymous bool) (Schema, error) {
 	}
 
 	schema := Schema{Types: make([]Type, 0, len(b.types))}
-	for _, t := range b.types {
+	for _, t := range b.types { //cardinal:allow maprange collected, then sorted by name, which is the key
 		schema.Types = append(schema.Types, *t)
 	}
 
