@@ -20,8 +20,20 @@ namespace WorldEngine.Cardinal
         /// <summary>The state is complete and tick frames keep it up to date.</summary>
         Live,
 
-        /// <summary>The stream ended. The state is kept; connect again to resume.</summary>
+        /// <summary>
+        /// The stream ended. The state and the commands that wait for a reply are kept; connect
+        /// again to resume. <see cref="ShardSession.LastStreamEnd"/> says what the transport knows
+        /// of why.
+        /// </summary>
         Disconnected,
+
+        /// <summary>
+        /// The shard ended the stream because a newer session of the same identity replaced this
+        /// one: another device, or another instance of the application. The commands that waited
+        /// have failed. Do not connect again without the user asking for it: two instances that
+        /// both did would replace each other for ever.
+        /// </summary>
+        Superseded,
 
         /// <summary>The shard refused the session. See <see cref="ShardSession.HelloStatus"/>.</summary>
         Refused,
@@ -70,33 +82,58 @@ namespace WorldEngine.Cardinal
     /// date, the events, and the commands waiting for a reply. It follows FRAME.md.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// A session is driven from one thread and starts none. <see cref="Poll"/> takes the messages
     /// the transport has and applies them, as many as its <see cref="InboundBudget"/> allows; every
     /// handler, and every continuation of an awaited command when there is no synchronization
     /// context, runs inside that call. A handler may send commands, watch and unwatch, and
     /// subscribe; it may not call <see cref="Poll"/> or <see cref="Receive"/>.
+    /// </para>
+    /// <para>
+    /// A command waits for its reply across the end of its stream. When the next stream's hello
+    /// shows the stream epoch and the reconnect token the session held, the shard still remembers
+    /// the session's sequence numbers: the session sends every waiting command again, oldest
+    /// first, under the number it had, and the shard runs the ones it never took and answers the
+    /// others from memory. So a command runs at most once and gets exactly one outcome, however
+    /// often the stream breaks. Another token fails the waiting commands
+    /// (<see cref="ResultCode.SequenceLost"/>) and another stream epoch does too
+    /// (<see cref="ResultCode.StreamEpochChanged"/>): the shard cannot say whether they ran.
+    /// </para>
     /// <para>
     /// A handler that throws while a message is applied leaves the session
     /// <see cref="SessionStatus.Faulted"/>, and its exception comes out of the call that applied the
-    /// message. Whatever a handler throws, every command that waits still gets its outcome: the
-    /// session completes a command's task even when its <see cref="CommandCompleted"/> observer
-    /// throws, and when it ends a stream it sets its status and fails every command that waits
-    /// before it throws what <see cref="StatusChanged"/> and <see cref="CommandCompleted"/> observers
-    /// threw on the way. Those observers do not stop the message they are called for or end the
-    /// stream: a frame's other replies are still applied, and what they threw comes out once the
-    /// message is whole. One exception comes out as it was thrown, more than one in an
+    /// message. Whatever a handler throws, every command still gets its outcome: the session
+    /// completes a command's task even when its <see cref="CommandCompleted"/> observer throws, and
+    /// when it fails the commands that wait (it closes, faults, is refused or superseded, or the
+    /// shard forgot their numbers) it sets its status and fails every one of them before it throws
+    /// what <see cref="StatusChanged"/> and <see cref="CommandCompleted"/> observers threw on the
+    /// way. Those observers do not stop the message they are called for or end the stream: a
+    /// frame's other replies are still applied, and what they threw comes out once the message is
+    /// whole. One exception comes out as it was thrown, more than one in an
     /// <see cref="AggregateException"/>, a handler's first.
     /// </para>
     /// </remarks>
     public sealed class ShardSession : IDisposable
     {
+        /// <summary>
+        /// How far the session's sequence numbers may run ahead of its oldest command without a
+        /// reply. A shard remembers that many numbers back, so a session that keeps inside the
+        /// window can always send a waiting command again and be told its outcome. A command that
+        /// would step outside is not sent: see <see cref="ResultCode.Backlog"/>.
+        /// </summary>
+        public const int Window = 128;
+
         private const uint HelloOk = 1;
 
         private static readonly Task<Result> NotConnected =
             Task.FromResult(new Result(ResultCode.NotConnected, "the session is not connected"));
 
+        private static readonly Task<Result> Backlogged =
+            Task.FromResult(new Result(ResultCode.Backlog, "too many commands wait for a reply"));
+
         private readonly Dictionary<uint, EventStream> _events = new Dictionary<uint, EventStream>();
-        private readonly Dictionary<ulong, TaskCompletionSource<Result>> _pending = new Dictionary<ulong, TaskCompletionSource<Result>>();
+        private readonly Dictionary<ulong, Pending> _pending = new Dictionary<ulong, Pending>();
+        private readonly Stack<byte[]> _buffers = new Stack<byte[]>();
         private readonly WireWriter _writer = new WireWriter();
 
         private ITransport? _transport;
@@ -116,9 +153,22 @@ namespace WorldEngine.Cardinal
         private int _stream;
         private int _applied;
         private bool _haveStreamEpoch;
+        private byte[] _token = Array.Empty<byte>();
         private ulong _nextSeq = 1;
+
+        // No command with a number below _oldest waits for a reply. It only ever lags behind the
+        // oldest one that does, and Backlog moves it up.
+        private ulong _oldest = 1;
         private uint[] _indexes = new uint[64];
         private uint[] _generations = new uint[64];
+
+        /// <summary>A command that waits for its reply: who awaits it, and the message that carried it.</summary>
+        private struct Pending
+        {
+            public TaskCompletionSource<Result> Waiting;
+            public byte[] Message;
+            public int Length;
+        }
 
         public ShardSession(Schema schema)
         {
@@ -182,6 +232,29 @@ namespace WorldEngine.Cardinal
         /// </summary>
         public bool UpdateRequired => Status == SessionStatus.Refused && HelloStatus == 2;
 
+        /// <summary>
+        /// The reconnect token of the last accepted handshake: the shard's name for the sequence
+        /// space this session's commands are counted in. It means nothing to a client beyond
+        /// being equal or not to the one before.
+        /// </summary>
+        public ReadOnlySpan<byte> ReconnectToken => _token;
+
+        /// <summary>
+        /// Why the last stream ended, as far as its transport could tell:
+        /// <see cref="StreamEnd.None"/> while a stream is open or before the first.
+        /// </summary>
+        public StreamEnd LastStreamEnd { get; private set; }
+
+        /// <summary>
+        /// Whether the stream ended in a way a new stream may cure, so that the application can open
+        /// one without asking anybody: the network failed, the shard stopped or found the client too
+        /// far behind. It is false for a session a newer one replaced, which must not come back by
+        /// itself, and for one the shard turned away for who it is or what it sent.
+        /// </summary>
+        public bool MayReconnect =>
+            Status == SessionStatus.Disconnected
+            && (LastStreamEnd == StreamEnd.Closed || LastStreamEnd == StreamEnd.Unavailable);
+
         /// <summary>How many commands are waiting for a reply.</summary>
         public int PendingCommands => _pending.Count;
 
@@ -205,8 +278,9 @@ namespace WorldEngine.Cardinal
         /// <summary>
         /// Whether the session ended the last stream because it fell behind it: a message waited
         /// longer than <see cref="InboundBudget"/> allows. What waited was dropped, and the state is
-        /// as of the last frame applied. Connect again for a new baseline. <see cref="Connect"/>
-        /// sets it false.
+        /// as of the last frame applied. Connect again for a new baseline, unless the session is
+        /// <see cref="SessionStatus.Superseded"/>: the shard had ended the stream for a newer session
+        /// as well. <see cref="Connect"/> sets it false.
         /// </summary>
         public bool FellBehind { get; private set; }
 
@@ -240,6 +314,13 @@ namespace WorldEngine.Cardinal
         /// </summary>
         public event Action? StreamEpochChanged;
 
+        /// <summary>
+        /// Raised when the shard started another sequence space for this session inside the same
+        /// stream epoch, after the waiting commands have failed. The state is kept: only the
+        /// sequence numbers start again.
+        /// </summary>
+        public event Action? SequenceSpaceChanged;
+
         /// <summary>Raised for every event of a known type, before its typed handlers.</summary>
         public event EventObserver? EventReceived;
 
@@ -248,6 +329,12 @@ namespace WorldEngine.Cardinal
         /// when an observer throws.
         /// </summary>
         public event CommandObserver? CommandCompleted;
+
+        /// <summary>
+        /// Raised when the session has sent a waiting command again on a new stream, with the
+        /// command's sequence number.
+        /// </summary>
+        public event Action<ulong>? CommandResent;
 
         /// <summary>Returns the stream of the events of one type.</summary>
         public EventStream<T> Events<T>(EventType<T> type)
@@ -264,8 +351,10 @@ namespace WorldEngine.Cardinal
         /// <summary>
         /// Starts a stream on the transport: gives its <see cref="ITransport.Inbound"/> queue the
         /// session's <see cref="InboundBudget"/> and sends the client's hello, with the stream epoch
-        /// the session last saw. Any earlier transport is closed. Commands still waiting stay waiting
-        /// until the shard's hello says whether their stream epoch survived.
+        /// and the reconnect token the session last saw. A session that has seen none sends the
+        /// token field with no bytes in it, which asks the shard for a sequence space of its own.
+        /// Any earlier transport is closed. Commands still waiting stay waiting until the shard's
+        /// hello says whether it still knows their numbers.
         /// </summary>
         public void Connect(ITransport transport)
         {
@@ -289,6 +378,7 @@ namespace WorldEngine.Cardinal
             _helloSeen = false;
             _baselineOpen = false;
             FellBehind = false;
+            LastStreamEnd = StreamEnd.None;
             transport.Inbound.Budget = _budget;
 
             WireWriter writer = RentWriter();
@@ -298,6 +388,10 @@ namespace WorldEngine.Cardinal
                 writer.AppendUInt32(1, Schema.ProtocolEpoch);
                 writer.AppendBytes(2, Schema.SchemaHash);
                 writer.AppendUInt64(3, _haveStreamEpoch ? StreamEpoch : 0);
+
+                // The token field is always there, empty or not: a hello without it is one of a
+                // client from before the token, which the shard serves another way.
+                writer.PutBytes(4, _token);
                 writer.EndMessage(hello);
                 transport.Send(writer.Written);
             }
@@ -319,9 +413,12 @@ namespace WorldEngine.Cardinal
         /// A session whose oldest waiting message has waited longer than
         /// <see cref="InboundBudget.MaxAge"/> has fallen behind (<see cref="FellBehind"/>): Poll
         /// applies none of what waits. It ends the stream and drops what waited, and the session
-        /// is <see cref="SessionStatus.Disconnected"/>, with the state as of the last frame
-        /// applied. The commands that wait fail with <see cref="ResultCode.Disconnected"/>, as for
-        /// any stream that ended. Connect again for a new baseline.
+        /// is <see cref="SessionStatus.Disconnected"/>, with <see cref="LastStreamEnd"/>
+        /// <see cref="StreamEnd.Unavailable"/> and the state as of the last frame applied. The
+        /// commands that wait keep waiting for the next stream, as for any stream that ended.
+        /// Connect again for a new baseline. A stream the transport already knew the shard ended
+        /// for a newer session of the same identity ends as <see cref="SessionStatus.Superseded"/>
+        /// all the same, behind or not, and fails the commands that wait.
         /// </remarks>
         public int Poll()
         {
@@ -352,10 +449,37 @@ namespace WorldEngine.Cardinal
 
             if (ReferenceEquals(transport, _transport) && Open && transport.IsClosed)
             {
-                EndStream(SessionStatus.Disconnected, ResultCode.Disconnected, "the stream ended before a reply arrived");
+                StreamEnded(transport.End);
             }
 
             return applied;
+        }
+
+        /// <summary>
+        /// Notices the end of the stream. The commands that wait go on waiting for the next stream,
+        /// unless the shard ended this one for a newer session of the same identity: the session
+        /// will not open another by itself then, so nothing would ever answer them. A session that
+        /// fell behind ended the stream itself and dropped what came after, the shard's reason with
+        /// it: the stream ended as <see cref="StreamEnd.Unavailable"/>, which a new stream cures.
+        /// When the transport already knew that the shard had ended the stream for a newer session,
+        /// that stands, behind or not: a replaced session must not come back by itself.
+        /// </summary>
+        private void StreamEnded(StreamEnd end)
+        {
+            if (end == StreamEnd.None)
+            {
+                end = StreamEnd.Closed;
+            }
+
+            LastStreamEnd = FellBehind && end != StreamEnd.Superseded ? StreamEnd.Unavailable : end;
+
+            if (LastStreamEnd != StreamEnd.Superseded)
+            {
+                SetStatus(SessionStatus.Disconnected);
+                return;
+            }
+
+            EndStream(SessionStatus.Superseded, ResultCode.Superseded, "a newer session of the same identity replaced this one");
         }
 
         private bool Open =>
@@ -441,6 +565,12 @@ namespace WorldEngine.Cardinal
         /// that frame's state changes are applied, or when the session learns no reply will come.
         /// It never faults: a failure is a <see cref="Result"/> that is not <see cref="Result.Ok"/>.
         /// </summary>
+        /// <remarks>
+        /// Two results mean the command was not sent and its sequence number not spent:
+        /// <see cref="ResultCode.NotConnected"/> before the shard has accepted the session, and
+        /// <see cref="ResultCode.Backlog"/> when <see cref="Window"/> numbers have gone out since
+        /// the oldest command that still waits.
+        /// </remarks>
         public Task<Result> Send<T>(CommandType<T> type, in T body)
             where T : struct
         {
@@ -453,6 +583,11 @@ namespace WorldEngine.Cardinal
             if (transport == null || (Status != SessionStatus.Syncing && Status != SessionStatus.Live))
             {
                 return NotConnected;
+            }
+
+            if (Backlog())
+            {
+                return Backlogged;
             }
 
             WireWriter writer = RentWriter();
@@ -482,6 +617,11 @@ namespace WorldEngine.Cardinal
             if (transport == null || (Status != SessionStatus.Syncing && Status != SessionStatus.Live))
             {
                 return NotConnected;
+            }
+
+            if (Backlog())
+            {
+                return Backlogged;
             }
 
             WireWriter writer = RentWriter();
@@ -520,10 +660,97 @@ namespace WorldEngine.Cardinal
         {
             // The command is whole: only now is its sequence number spent.
             _nextSeq = seq + 1;
+
+            // The message is kept until the command has its outcome, to go again on the next stream.
+            ReadOnlySpan<byte> message = writer.Written;
+            byte[] kept = RentBuffer(message.Length);
+            message.CopyTo(kept);
+
             var waiting = new TaskCompletionSource<Result>();
-            _pending.Add(seq, waiting);
-            transport.Send(writer.Written);
+            _pending.Add(seq, new Pending { Waiting = waiting, Message = kept, Length = message.Length });
+            transport.Send(message);
             return waiting.Task;
+        }
+
+        /// <summary>
+        /// Whether the next sequence number is <see cref="Window"/> or more above that of the oldest
+        /// command without a reply.
+        /// </summary>
+        private bool Backlog()
+        {
+            while (_oldest < _nextSeq && !_pending.ContainsKey(_oldest))
+            {
+                _oldest++;
+            }
+
+            return _nextSeq - _oldest >= Window;
+        }
+
+        private byte[] RentBuffer(int length)
+        {
+            if (_buffers.Count > 0)
+            {
+                byte[] buffer = _buffers.Pop();
+                if (buffer.Length >= length)
+                {
+                    return buffer;
+                }
+            }
+
+            int size = 64;
+            while (size < length)
+            {
+                size *= 2;
+            }
+
+            return new byte[size];
+        }
+
+        /// <summary>
+        /// Sends every command that waits for a reply again, oldest first, under the number it had:
+        /// the shard has just said it still knows this session's numbers.
+        /// </summary>
+        private void ResendPending()
+        {
+            ITransport? transport = _transport;
+            if (transport == null || _pending.Count == 0)
+            {
+                return;
+            }
+
+            var seqs = new ulong[_pending.Count];
+            _pending.Keys.CopyTo(seqs, 0);
+            Array.Sort(seqs);
+
+            foreach (ulong seq in seqs)
+            {
+                if (Interrupted)
+                {
+                    return;
+                }
+
+                if (_pending.TryGetValue(seq, out Pending pending))
+                {
+                    transport.Send(new ReadOnlySpan<byte>(pending.Message, 0, pending.Length));
+                    CommandResent?.Invoke(seq);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Gives up every command that waits for a reply: each fails with
+        /// <see cref="ResultCode.Disconnected"/>, and none is sent again. It is what an application
+        /// does that will not wait for the next stream. A command given up may still have run.
+        /// </summary>
+        /// <remarks>
+        /// Every command fails whatever a <see cref="CommandCompleted"/> observer throws; what they
+        /// threw comes out afterwards.
+        /// </remarks>
+        public void AbandonPending()
+        {
+            List<Exception>? errors = null;
+            FailPending(ResultCode.Disconnected, "the application gave the command up", ref errors);
+            Rethrow(errors);
         }
 
         /// <summary>Closes the stream and fails the commands still waiting. The state is kept.</summary>
@@ -652,14 +879,14 @@ namespace WorldEngine.Cardinal
             var result = new Result(code, message);
             foreach (ulong seq in seqs)
             {
-                if (!_pending.Remove(seq, out TaskCompletionSource<Result>? waiting))
+                if (!_pending.Remove(seq, out Pending pending))
                 {
                     continue;
                 }
 
                 try
                 {
-                    Complete(seq, waiting, result);
+                    Complete(seq, pending, result);
                 }
                 catch (Exception e)
                 {
@@ -672,15 +899,16 @@ namespace WorldEngine.Cardinal
         /// Tells the observers a command's outcome and completes its task. The task completes even
         /// when an observer throws; the exception then goes on to the caller.
         /// </summary>
-        private void Complete(ulong seq, TaskCompletionSource<Result> waiting, Result result)
+        private void Complete(ulong seq, Pending pending, Result result)
         {
+            _buffers.Push(pending.Message);
             try
             {
                 CommandCompleted?.Invoke(seq, result);
             }
             finally
             {
-                waiting.TrySetResult(result);
+                pending.Waiting.TrySetResult(result);
             }
         }
 
@@ -767,6 +995,7 @@ namespace WorldEngine.Cardinal
             uint tickRate = 0;
             string text = "";
             ReadOnlySpan<byte> hash = default;
+            ReadOnlySpan<byte> token = default;
 
             var reader = new WireReader(hello);
             while (reader.Next())
@@ -790,6 +1019,9 @@ namespace WorldEngine.Cardinal
                         break;
                     case 6:
                         tickRate = reader.ReadUInt32();
+                        break;
+                    case 8:
+                        token = reader.ReadSpan();
                         break;
                     default:
                         reader.Skip();
@@ -818,9 +1050,15 @@ namespace WorldEngine.Cardinal
             }
 
             bool epochChanged = _haveStreamEpoch && streamEpoch != StreamEpoch;
+            bool spaceChanged = _haveStreamEpoch && !epochChanged && !token.SequenceEqual(_token);
             StreamEpoch = streamEpoch;
             _haveStreamEpoch = true;
             TickRate = tickRate;
+
+            if (!token.SequenceEqual(_token))
+            {
+                _token = token.ToArray();
+            }
 
             if (epochChanged)
             {
@@ -829,6 +1067,7 @@ namespace WorldEngine.Cardinal
                 State.Ready = false;
                 State.Tick = 0;
                 _nextSeq = 1;
+                _oldest = 1;
                 State.Clear();
                 State.ForgetWatches();
                 FailPending(ResultCode.StreamEpochChanged, "the shard came back with a new stream epoch", ref _deferred);
@@ -842,6 +1081,33 @@ namespace WorldEngine.Cardinal
                 {
                     return;
                 }
+            }
+            else if (spaceChanged)
+            {
+                // Another sequence space: the shard does not remember this session's numbers. The
+                // state is still of this history, and the baseline that follows replaces it as ever.
+                _nextSeq = 1;
+                _oldest = 1;
+                FailPending(ResultCode.SequenceLost, "the shard no longer remembers the command's sequence number", ref _deferred);
+                if (Interrupted)
+                {
+                    return;
+                }
+
+                SequenceSpaceChanged?.Invoke();
+                if (Interrupted)
+                {
+                    return;
+                }
+            }
+
+            // The shard remembers the numbers of the commands that still wait, or there are none.
+            // They go again before the session reports that it can send, so that no new command of a
+            // handler gets ahead of them.
+            ResendPending();
+            if (Interrupted)
+            {
+                return;
             }
 
             SetStatus(SessionStatus.Syncing);
@@ -879,6 +1145,12 @@ namespace WorldEngine.Cardinal
             }
 
             bool first = !_baselineOpen;
+            if (!first && tick != State.Tick)
+            {
+                throw new WireException(
+                    "a baseline has a part of tick " + State.Tick + " and one of tick " + tick + ": its parts are of one tick");
+            }
+
             _baselineOpen = true;
             State.Ready = false;
             State.Tick = tick;
@@ -1073,6 +1345,12 @@ namespace WorldEngine.Cardinal
                     continue;
                 }
 
+                if (_generations[row] == 0)
+                {
+                    // Generations start at 1: a key with generation 0 names no entity.
+                    throw new WireException("a row of type " + typeId + " has a key with generation 0");
+                }
+
                 var payload = new WireReader(reader.ReadSpan());
                 table.Upsert(new Entity(_indexes[row], _generations[row]), ref payload);
                 row++;
@@ -1246,7 +1524,9 @@ namespace WorldEngine.Cardinal
                 code = (int)ResultCode.Unspecified;
             }
 
-            if (!_pending.Remove(seq, out TaskCompletionSource<Result>? waiting))
+            // Replies are told apart by their sequence number, whatever order they come in. One
+            // nobody waits for is the second answer to a command that went out on two streams.
+            if (!_pending.Remove(seq, out Pending pending))
             {
                 return;
             }
@@ -1255,7 +1535,7 @@ namespace WorldEngine.Cardinal
             // answer. Receive throws it once the frame is whole, and the stream goes on.
             try
             {
-                Complete(seq, waiting, new Result((ResultCode)code, text));
+                Complete(seq, pending, new Result((ResultCode)code, text));
             }
             catch (Exception e)
             {

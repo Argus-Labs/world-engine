@@ -1,0 +1,98 @@
+name: CI (clients)
+
+# The client runtimes under clients/ are tested against golden frames the Go side writes
+# (clients/golden/corpus): a change to the frame format, to a generated codec or to a runtime
+# that breaks one of them fails here. The C# job also runs the client over gRPC against a real
+# shard host, which the tests build with the Go toolchain and serve on loopback.
+#
+# The Unity player tests need a licensed editor and are ignored here: see clients/csharp/moon.yml.
+
+# Both triggers are needed, and the two path lists are duplicated, for the reasons given in
+# box2d-determinism.yaml.
+on:
+  push:
+    paths:
+      - 'clients/**'
+      - 'pkg/next/**'
+      - 'proto/**'
+      - 'cli/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.moon/**'
+      - '**/moon.yml'
+      - '.prototools'
+      - '.github/workflows/clients-ci.yaml'
+  pull_request:
+    paths:
+      - 'clients/**'
+      - 'pkg/next/**'
+      - 'proto/**'
+      - 'cli/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.moon/**'
+      - '**/moon.yml'
+      - '.prototools'
+      - '.github/workflows/clients-ci.yaml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: 1.27.4
+  DOTNET_VERSION: 10.0.x
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+permissions:
+  contents: read
+
+jobs:
+  golden:
+    name: Golden frames (Go)
+    runs-on: nscloud-ubuntu-24.04-amd64-4x8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # moon resolves the base revision in CI
+
+      - name: Install moon and golangci-lint
+        uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0
+        with:
+          auto-install: true # Everything pinned in .prototools
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      # The corpus and the generated code of the sample shards are what the Go side writes now.
+      - name: Check the golden corpus
+        run: moon run client-csharp:golden
+
+      - name: Lint the Go code under clients/
+        run: moon run client-csharp:golden-lint
+
+  csharp:
+    name: C# client
+    runs-on: nscloud-ubuntu-24.04-amd64-4x8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # moon resolves the base revision in CI
+
+      - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0
+
+      # The live tests build clients/golden/cmd/livehost.
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      # Restores and builds first: the golden corpus, the session rules, the allocation
+      # measurement and the live tests.
+      - name: Run the C# client tests
+        run: moon run client-csharp:test

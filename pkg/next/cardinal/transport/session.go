@@ -32,6 +32,9 @@ var (
 	errClosing = errors.New("the shard is shutting down")
 	// errClientGone ends a session whose client closed or broke its stream. Nobody sees it.
 	errClientGone = errors.New("the client ended the stream")
+	// errOtherSpace refuses a Send whose caller names another sequence space than the one its
+	// identity's session counts in. Clients see it as CodeFailedPrecondition.
+	errOtherSpace = errors.New("the caller's session belongs to another instance of its identity")
 )
 
 // session is one open session stream: the queue of what the shard has for the client, and the
@@ -44,6 +47,9 @@ type session struct {
 	serial   uint64
 	identity cardinal.Identity
 	srv      *Server
+	// space names the sequence space the session's command numbers are counted in: the reconnect
+	// token of its ServerHello. It is set when the session is registered and never changes.
+	space uint64
 
 	ctx    context.Context //nolint:containedctx // the session's own lifetime, not a request's
 	cancel context.CancelCauseFunc

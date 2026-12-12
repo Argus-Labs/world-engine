@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -423,6 +424,32 @@ type clientOptions struct {
 	hash *[]byte
 	// lastStream is the stream epoch the client says it held.
 	lastStream uint64
+	// hello, when set, is the hello the client sends: the one a mirror gives, which carries the
+	// reconnect token. Without it the client is one from before the token and sends none.
+	hello *cardinalv2.ClientHello
+}
+
+// fresh is the options of a client instance that has just started: its hello asks for a sequence
+// space of its own.
+func (h *harness) fresh() clientOptions {
+	return clientOptions{hello: replica.NewMirror(h.catalog).Hello()}
+}
+
+// again is the options of the same client instance opening another session: its hello carries the
+// stream epoch and the reconnect token of the hello it was sent.
+func (c *client) again() clientOptions {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return clientOptions{hello: c.mirror.Hello()}
+}
+
+// token returns the reconnect token of the session's ServerHello.
+func (c *client) token() []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return slices.Clone(c.mirror.ReconnectToken())
 }
 
 // open opens a session for player and starts applying its messages to a mirror.
@@ -481,6 +508,10 @@ func (h *harness) tryOpen(player string, opts clientOptions) (*client, error) {
 	hash := h.catalog.SchemaHash()
 	hello := &cardinalv2.ClientHello{
 		ProtocolEpoch: h.catalog.Epoch(), SchemaHash: hash[:], StreamEpoch: opts.lastStream,
+	}
+
+	if opts.hello != nil {
+		hello = opts.hello
 	}
 
 	if opts.epoch != nil {

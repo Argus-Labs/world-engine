@@ -9,9 +9,12 @@
 // A session belongs to one authenticated identity. A shard keeps one session per identity: opening
 // a session while the identity has one ends the older one with the Connect code "aborted".
 // A session whose client does not read fast enough ends with "unavailable"; the client opens a new
-// one and gets a new baseline. A message larger than the shard takes (1 MiB unless the shard is
-// configured otherwise, measured encoded and again once inflated) is refused with "resource
-// exhausted"; on an Open stream that also ends the session.
+// one and gets a new baseline. A client whose session ended with "aborted" was replaced, by a
+// newer session of its own or by another instance of its identity. It must not open a new session
+// by itself for that reason alone: two instances that both did would replace each other for ever.
+// A message larger than the shard takes (1 MiB unless the shard is configured otherwise, measured
+// encoded and again once inflated) is refused with "resource exhausted"; on an Open stream that
+// also ends the session.
 //
 // Compatibility: this file is append-only, like frame.proto.
 package cardinalv2connect

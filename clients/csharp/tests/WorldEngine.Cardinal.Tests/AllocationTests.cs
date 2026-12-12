@@ -248,31 +248,92 @@ namespace WorldEngine.Cardinal.Tests
             Assert.That(bytes, Is.GreaterThan(Rows * 40.0));
         }
 
-        // A command costs its task: the price of an awaitable call.
+        /// <summary>A tick frame that carries nothing but the reply "OK" to one command.</summary>
+        private byte[] ReplyTo(ulong seq)
+        {
+            var reply = new WireWriter();
+            reply.AppendUInt64(1, seq);
+            reply.AppendUInt32(2, 1);
+
+            var frame = new WireWriter();
+            frame.AppendUInt64(1, ++_tick);
+            frame.AppendBytes(6, reply.Written);
+
+            var message = new WireWriter();
+            message.AppendBytes(3, frame.Written);
+            return message.Written.ToArray();
+        }
+
+        // A command costs its task: the price of an awaitable call. The message the session keeps,
+        // to send again should the stream break, is in a buffer it uses again once the command has
+        // its reply, so a game that sends and is answered pays for the buffer once.
         [Test]
         public void ACommandAllocatesItsTask()
         {
             ShardSession session = Live();
             var command = new Combat.AttackPlayerCommand("Ann", 5);
-            Task<Result> last = session.Send(Combat.CombatSchema.AttackPlayerCommand, command);
 
+            var replies = new byte[WarmUp + Measured][];
+            for (int i = 0; i < replies.Length; i++)
+            {
+                replies[i] = ReplyTo((ulong)i + 1);
+            }
+
+            Task<Result> last = Task.FromResult(default(Result));
             for (int i = 0; i < WarmUp; i++)
             {
                 last = session.Send(Combat.CombatSchema.AttackPlayerCommand, command);
+                session.Receive(replies[i]);
             }
 
             long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < Measured; i++)
+            for (int i = WarmUp; i < replies.Length; i++)
             {
                 last = session.Send(Combat.CombatSchema.AttackPlayerCommand, command);
+                session.Receive(replies[i]);
             }
 
             double bytes = (double)(GC.GetAllocatedBytesForCurrentThread() - before) / Measured;
 
-            TestContext.Progress.WriteLine("allocation: one command sent (task, pending entry, the bytes the in-memory transport keeps): "
+            TestContext.Progress.WriteLine(
+                "allocation: one command sent and answered (task, pending entry, the bytes the in-memory transport keeps): "
+                + bytes.ToString("F1") + " B");
+            Assert.That(last.IsCompleted && last.Result.Ok, Is.True);
+            Assert.That(session.PendingCommands, Is.EqualTo(0));
+            Assert.That(bytes, Is.LessThan(400));
+        }
+
+        // A command that goes out while others still wait cannot use their buffers: it pays for
+        // one of its own, which later commands then use. The window bounds how many there can be.
+        [Test]
+        public void ACommandSentWhileOthersWaitAllocatesItsBufferToo()
+        {
+            ShardSession session = Live();
+            var command = new Combat.AttackPlayerCommand("Ann", 5);
+
+            // Warm the code up on a command that is answered, which leaves one buffer behind.
+            for (int i = 0; i < WarmUp; i++)
+            {
+                session.Send(Combat.CombatSchema.AttackPlayerCommand, command);
+                session.Receive(ReplyTo((ulong)i + 1));
+            }
+
+            const int waiting = ShardSession.Window - 1;
+            Task<Result> last = Task.FromResult(default(Result));
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < waiting; i++)
+            {
+                last = session.Send(Combat.CombatSchema.AttackPlayerCommand, command);
+            }
+
+            double bytes = (double)(GC.GetAllocatedBytesForCurrentThread() - before) / waiting;
+
+            TestContext.Progress.WriteLine(
+                "allocation: one command sent while " + waiting + " wait (the above and a buffer for its message): "
                 + bytes.ToString("F1") + " B");
             Assert.That(last.IsCompleted, Is.False);
-            Assert.That(bytes, Is.LessThan(400));
+            Assert.That(session.PendingCommands, Is.EqualTo(waiting));
+            Assert.That(bytes, Is.LessThan(600));
         }
     }
 }

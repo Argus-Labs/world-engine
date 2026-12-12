@@ -291,16 +291,25 @@ func marshal(t *testing.T, m proto.Message) []byte {
 	return b
 }
 
-// hello is an accepting ServerHello for the fixture's own schema.
+// hello is an accepting ServerHello for the fixture's own schema, with no reconnect token: the
+// hello of a shard from before the token, which a client reads as the one sequence space its
+// identity ever had.
 func (f fixture) hello(streamEpoch uint64, tickRate uint32) []byte {
+	return f.helloIn(streamEpoch, tickRate, "")
+}
+
+// helloIn is an accepting ServerHello whose reconnect token names the sequence space the shard
+// counts the client's commands in.
+func (f fixture) helloIn(streamEpoch uint64, tickRate uint32, token string) []byte {
 	hash := f.cat.SchemaHash()
 
 	return f.helloWith(&cardinalv2.ServerHello{
-		ProtocolEpoch: f.cat.Epoch(),
-		SchemaHash:    hash[:],
-		StreamEpoch:   streamEpoch,
-		Status:        cardinalv2.HelloStatus_HELLO_STATUS_OK,
-		TickRate:      tickRate,
+		ProtocolEpoch:  f.cat.Epoch(),
+		SchemaHash:     hash[:],
+		StreamEpoch:    streamEpoch,
+		Status:         cardinalv2.HelloStatus_HELLO_STATUS_OK,
+		TickRate:       tickRate,
+		ReconnectToken: []byte(token),
 	})
 }
 

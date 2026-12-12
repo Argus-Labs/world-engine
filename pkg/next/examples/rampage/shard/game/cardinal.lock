@@ -1,0 +1,670 @@
+# cardinal.lock pins this shard's wire schema: the type ID of every registered type and the
+# number of every field. Neither is ever reused. `world gen` writes this file: commit it and
+# review its diffs, but do not edit it by hand.
+#
+# The revision lines at the end are its history, one for each run of `world gen` that changed it:
+# an ID chained over the revision before, the protocol epoch and the schema hash. Never merge two
+# locks: on a conflict here, take the lock of the branch you merge into and run `world gen` again.
+version 1
+epoch 2
+
+command arena.Cast = 1000 {
+  Slot uint32 = 1
+  Target entity = 2
+}
+
+singleton arena.Director = 1001 {
+  Hi uint64 = 1
+  Lo uint64 = 2
+}
+
+public component arena.Heading = 1002 {
+  X float = 1
+  Y float = 2
+}
+
+owner component arena.Hero = 1003 {
+  Seat uint32 = 1
+  CastReadyAt uint64 = 2
+  SwingReadyAt uint64 = 3
+  Casts uint32 = 4
+  Swings uint32 = 5
+}
+
+event arena.HeroRevived = 1004 {
+  Hero entity = 1
+  HP sint64 = 2
+}
+
+component arena.Intent = 1005 {
+  X double = 1
+  Y double = 2
+  Away bool = 3
+}
+
+component arena.Mob = 1006 {
+  Target entity = 1
+  Speed double = 2
+  Reach double = 3
+}
+
+command arena.Move = 1007 {
+  X double = 1
+  Y double = 2
+}
+
+singleton arena.Roster = 1008 {
+  Present list<string> = 1
+  Runs uint32 = 2
+}
+
+event arena.RunOver = 1009 {
+  Run uint32 = 1
+  Slain uint64 = 2
+}
+
+command arena.Swing = 1010 {
+  X double = 1
+  Y double = 2
+  Thrust bool = 3
+}
+
+command arena.Trip = 1011 {
+}
+
+public singleton arena.Wave = 1012 {
+  Run uint32 = 1
+  StartedAt uint64 = 2
+  Seated bool = 3
+  Spawned uint64 = 4
+  Slain uint64 = 5
+  BossAlive bool = 6
+  BossDueAt uint64 = 7
+  BossSlain uint32 = 8
+}
+
+event arena.Welcome = 1013 {
+  Identity string = 1
+  Hero entity = 2
+  Seat uint32 = 3
+}
+
+event combat.AbilityCooldownReduced = 1 {
+  Owner entity = 1
+  AbilityID string = 2
+  CooldownRemaining float = 3
+}
+
+component combat.AbilityInstance = 2 {
+  Owner entity = 1
+  Kit combat.AbilityKit = 2
+  NumberOfCasts sint64 = 3
+}
+
+struct combat.AbilityKit {
+  AbilityID string = 1
+  Crit combat.CritConfig = 2
+  OnProjectileHit list<combat.HookSpec> = 3
+  OnMeleeHit list<combat.HookSpec> = 4
+  OnKill list<combat.HookSpec> = 5
+  OnCrit list<combat.HookSpec> = 6
+  OnStackThreshold list<combat.HookSpec> = 7
+  OnCast list<combat.HookSpec> = 8
+  Scaling list<combat.ScalingRule> = 9
+}
+
+owner component combat.AbilityRuntime = 3 {
+  OwnerEntity entity = 1
+  IsAutoCast bool = 2
+  Suspended bool = 3
+  Phase uint8 = 4
+  CooldownRemaining float = 5
+  CooldownStarted bool = 6
+  CooldownReducedUnsent bool = 7
+  HasTarget bool = 8
+  RemainingCasts sint64 = 9
+}
+
+event combat.ActiveAbilityCooldownFinished = 4 {
+  Owner entity = 1
+  AbilityID string = 2
+}
+
+singleton combat.ActiveContacts = 5 {
+  Pairs list<combat.ContactPair> = 1
+}
+
+component combat.AoEZone = 6 {
+  AbilityID string = 1
+  Members list<entity> = 2
+}
+
+signal combat.ApplyDamageSignal = 7 {
+  Target entity = 1
+  Caster entity = 2
+  Damage float = 3
+  DamageBefore float = 4
+  Tag string = 5
+  EntityType string = 6
+  SourceAbilityID string = 7
+  SourceKind uint8 = 8
+  SourceBossID string = 9
+  SourceDmgMult float = 10
+  Kit combat.AbilityKit = 11
+  HasKit bool = 12
+  Crit combat.CritConfig = 13
+  IsCrit bool = 14
+  CritTiers sint64 = 15
+  IsDoT bool = 16
+  IsHealing bool = 17
+  SourceDoT entity = 18
+  Projectile entity = 19
+  UseProjBudget bool = 20
+  OverkillEnabled bool = 21
+  reserved 22 ManualAttack
+}
+
+command combat.AttackPlayerCommand = 8 {
+  TargetNickname string = 1
+  Damage uint32 = 2
+}
+
+event combat.BossDeath = 9 {
+  Boss entity = 1
+}
+
+event combat.BossHealthUpdate = 10 {
+  Boss entity = 1
+  BossID string = 2
+  CurrentHP sint64 = 3
+  MaxHP sint64 = 4
+  Change sint64 = 5
+  Reason string = 6
+}
+
+public component combat.BossMetadata = 11 {
+  BossID string = 1
+  DefenseMultiplier float = 2
+  Featured bool = 3
+}
+
+component combat.Buff = 12 {
+  BuffType string = 1
+  ModifierAmount float = 2
+  ExpiresAtTick uint64 = 3
+  DurationSec float = 4
+  Infinite bool = 5
+  Tag string = 6
+  Source entity = 7
+  Target entity = 8
+}
+
+public component combat.BuffList = 13 {
+  MovementSpeedModifierSum float = 1
+  DamageModifierSum float = 2
+  CooldownModifierSum float = 3
+  PickupRangeModifierSum float = 4
+}
+
+event combat.ConstructHealthUpdate = 14 {
+  Construct entity = 1
+  CurrentHP sint64 = 2
+  MaxHP sint64 = 3
+  Change sint64 = 4
+}
+
+public component combat.ConstructTag = 15 {
+  IsAlive bool = 1
+}
+
+singleton combat.ContactCooldowns = 16 {
+  Hits list<combat.ContactHit> = 1
+}
+
+struct combat.ContactHit {
+  Player entity = 1
+  Enemy entity = 2
+  Tick uint64 = 3
+}
+
+struct combat.ContactPair {
+  EntityA entity = 1
+  EntityB entity = 2
+  CategoryA uint32 = 3
+  CategoryB uint32 = 4
+}
+
+struct combat.CritConfig {
+  Chance float = 1
+  Multiplier float = 2
+  DotsCanCrit bool = 3
+  HealingCanCrit bool = 4
+}
+
+event combat.DamageApplied = 17 {
+  Target entity = 1
+  Source entity = 2
+  Damage sint64 = 3
+  Tag string = 4
+  IsCrit bool = 5
+  IsStatusEffectTick bool = 6
+}
+
+public component combat.DashState = 18 {
+  IsDashing bool = 1
+  DamageTakenMultiplier float = 2
+}
+
+singleton combat.DebugFlags = 19 {
+  EnableDebugCommands bool = 1
+  InvulnerabilityEnabled bool = 2
+  ImmortalPlayers bool = 3
+  PlayerDamageMultiplier float = 4
+}
+
+struct combat.DelayedDeath {
+  ExecuteAt uint64 = 1
+  CreatedAt uint64 = 2
+  Event combat.EnemyDeath = 3
+}
+
+struct combat.DelayedHook {
+  ExecuteAt uint64 = 1
+  CreatedAt uint64 = 2
+  SkipDelay bool = 3
+  Context combat.HookContext = 4
+}
+
+singleton combat.DelayedQueue = 20 {
+  Hooks list<combat.DelayedHook> = 1
+  Deaths list<combat.DelayedDeath> = 2
+}
+
+component combat.DoT = 21 {
+  DamagePerTick sint64 = 1
+  DurationSec float = 2
+  DurationTicks uint32 = 3
+  TickInterval uint32 = 4
+  ElapsedTickInterval uint32 = 5
+  IsInfinite bool = 6
+  Source entity = 7
+  Target entity = 8
+  SourceAbilityID string = 9
+  Kit combat.AbilityKit = 10
+  Tag string = 11
+  StackBehavior string = 12
+  StatusKind string = 13
+  Crit combat.CritConfig = 14
+}
+
+public component combat.DownedState = 22 {
+  IsDowned bool = 1
+  DownedAtTick uint64 = 2
+  ConsecutiveDownedCount sint64 = 3
+  BleedoutDuration double = 4
+}
+
+event combat.EnemyDeath = 23 {
+  Enemy entity = 1
+  Pos combat.Position = 2
+}
+
+event combat.EnemyHealthUpdate = 24 {
+  Enemy entity = 1
+  HP sint64 = 2
+  MaxHP sint64 = 3
+  Damage sint64 = 4
+}
+
+component combat.EnemyStats = 25 {
+  ContactDamage float = 1
+  PierceValue sint64 = 2
+  BodyRadius double = 3
+}
+
+public component combat.EnemyTag = 26 {
+  Type string = 1
+  IsElite bool = 2
+  IsBoss bool = 3
+}
+
+signal combat.ExecuteHookSignal = 27 {
+  SkipDelay bool = 1
+  Context combat.HookContext = 2
+}
+
+public singleton combat.GamePhase = 28 {
+  Paused bool = 1
+  TowerMode bool = 2
+  ManualCombat bool = 3
+}
+
+public component combat.Health = 29 {
+  HP sint64 = 1
+  MaxHP sint64 = 2
+  BaseMaxHP sint64 = 3
+}
+
+queue combat.HealthIntent = 30 {
+  Player entity = 1
+  DeltaHP sint64 = 2
+}
+
+event combat.HealthUpdate = 31 {
+  Entity entity = 1
+  Nickname string = 2
+  CurrentHP sint64 = 3
+  MaxHP sint64 = 4
+  Change sint64 = 5
+  DisplayChange sint64 = 6
+  Reason string = 7
+  EventID string = 8
+}
+
+struct combat.HookContext {
+  Caster entity = 1
+  Target entity = 2
+  CasterPos combat.Position = 3
+  reserved 4 TargetPos
+  AbilityID string = 5
+  Kit combat.AbilityKit = 6
+  HasKit bool = 7
+  Spec combat.HookSpec = 8
+  ContextDamage double = 9
+  Trigger string = 10
+  EntityType string = 11
+  SourceKind uint8 = 12
+  IsReturning bool = 13
+  AuraEntity entity = 14
+  AoETag string = 15
+  AoEFalloff float = 16
+  KineticMult float = 17
+  OnHitEffectMult float = 18
+  DamageMult float = 19
+  Projectile entity = 20
+  UseProjBudget bool = 21
+  ProjBudget float = 22
+  OverkillEnabled bool = 23
+  HitsOnTarget sint64 = 24
+  UniqueTargets sint64 = 25
+  StackCount sint64 = 26
+  TargetPos combat.TargetPoint = 27
+}
+
+struct combat.HookSpec {
+  Kind string = 1
+  OnlyEntityType string = 2
+  OnlyTriggerType string = 3
+  OnlyAoETag string = 4
+  AoEZone string = 5
+  OnlyDamageKind string = 6
+  HitsOnTarget sint64 = 7
+  MinUniqueTargets sint64 = 8
+  ExcludeMobPrefix string = 9
+  PreExecuteDelaySec float = 10
+  TargetSelf bool = 11
+  Damage float = 12
+  ModifierAmount float = 13
+  DamageMultiplier float = 14
+  DamageFalloff float = 15
+  RoundDamage bool = 16
+  CritInnerRadiusOnly bool = 17
+  Tag string = 18
+  StatusKind string = 19
+  EffectID string = 20
+  DurationSec float = 21
+  TickIntervalSec float = 22
+  Potency float = 23
+  StackBehavior string = 24
+  IsInfinite bool = 25
+  RemoveAllDots bool = 26
+  BuffType string = 27
+  ReturnMarkAmplifier float = 28
+  StackKey string = 29
+  StackCount sint64 = 30
+  MaxStacks sint64 = 31
+  StackThreshold sint64 = 32
+  ConsumeOnThreshold bool = 33
+  PrivateStack bool = 34
+  SlowPerStep float = 35
+  SlowStepSize sint64 = 36
+  BlastDamageOnDetonate float = 37
+  Tags list<string> = 38
+  LaunchVFXID string = 39
+  SourceAbilityID string = 40
+}
+
+command combat.InflictStatusEffectCommand = 32 {
+  Target entity = 1
+  TargetSelector string = 2
+  StatusKind string = 3
+  DurationSeconds float = 4
+  DPS float = 5
+  MovementSpeedFactor float = 6
+  AttackDamageFactor float = 7
+  StackBehavior string = 8
+}
+
+public component combat.Invulnerable = 33 {
+  Source string = 1
+  ExpiresAtTick uint64 = 2
+}
+
+component combat.LastHit = 34 {
+  Type string = 1
+  EnemyType string = 2
+  AbilityID string = 3
+  Tag string = 4
+}
+
+owner component combat.LevelUpMode = 35 {
+  Protected bool = 1
+}
+
+signal combat.MeleeContactSignal = 36 {
+  Owner entity = 1
+  Sequence uint32 = 2
+  Index uint32 = 3
+  Origin combat.Position = 4
+  Reach double = 5
+  Kit combat.AbilityKit = 6
+  Direction combat.Vec2 = 7
+  Pattern string = 8
+  ArcDegrees double = 9
+  Radius double = 10
+  From double = 11
+  To double = 12
+  SourceKind uint8 = 13
+}
+
+component combat.MeleeHistory = 37 {
+  Sequence uint32 = 1
+  Index uint32 = 2
+  Targets list<entity> = 3
+  HasTip bool = 4
+  Tip combat.Vec2 = 5
+}
+
+public component combat.Metric = 38 {
+  DamageDealt sint64 = 1
+  BossDamageDealt sint64 = 2
+  DamageReceived sint64 = 3
+  HealingDone sint64 = 4
+  MobsDefeated sint64 = 5
+  EliteKills sint64 = 6
+  Deaths sint64 = 7
+}
+
+component combat.MobAbilityState = 39 {
+  CastLockUntilTick uint64 = 1
+  CastLockDurationTicks uint64 = 2
+}
+
+public component combat.PetShield = 40 {
+  Active bool = 1
+  VisualPetID string = 2
+  RemainingAbsorb sint64 = 3
+  MaxAbsorb sint64 = 4
+}
+
+event combat.PlayerDowned = 41 {
+  Player entity = 1
+  Nickname string = 2
+  Pos combat.Position = 3
+  BleedoutDuration double = 4
+}
+
+public component combat.PlayerTag = 42 {
+  Owner string = 1
+  Nickname string = 2
+  IsBot bool = 3
+  Level sint64 = 4
+}
+
+owner component combat.PlayerWildcards = 43 {
+  DamageMultiplier float = 1
+  DoTDamageMultiplier float = 2
+  ProjectileDamageMultiplier float = 3
+  ArcDamageMultiplier float = 4
+  AoEDamageMultiplier float = 5
+  NonCritDamageMultiplier float = 6
+  CritDamageBonus float = 7
+  DoTTickRate float = 8
+  DoTDuration float = 9
+  SlowMultiplier float = 10
+  FocusMultiplier float = 11
+}
+
+public component combat.Position = 44 {
+  X double = 1
+  Y double = 2
+  Altitude double = 3
+}
+
+public component combat.RendMark = 45 {
+  UntilTick uint64 = 1
+}
+
+component combat.RoomBound = 46 {
+  RoomID sint64 = 1
+  Active bool = 2
+}
+
+struct combat.ScalingRule {
+  Tag string = 1
+  Stat string = 2
+  Target string = 3
+  Operation string = 4
+  Baseline float = 5
+  PerPoint float = 6
+  RoundUp bool = 7
+  Min float = 8
+  Max float = 9
+  HasMin bool = 10
+  HasMax bool = 11
+}
+
+event combat.ShieldStateChanged = 47 {
+  Owner entity = 1
+  VisualPetID string = 2
+  Active bool = 3
+  RemainingAbsorb sint64 = 4
+  MaxAbsorb sint64 = 5
+}
+
+event combat.SpeedBoostApplied = 48 {
+  Target entity = 1
+  ModifierAmount float = 2
+  Duration float = 3
+  TotalModifier float = 4
+  Tag string = 5
+}
+
+struct combat.StackEntry {
+  Key string = 1
+  Owner entity = 2
+  Count sint64 = 3
+  UntilTick uint64 = 4
+  SlowPerStep float = 5
+  SlowStepSize sint64 = 6
+}
+
+public component combat.StackState = 49 {
+  Entries list<combat.StackEntry> = 1
+}
+
+event combat.StacksChanged = 50 {
+  Target entity = 1
+  StackKey string = 2
+  Owner entity = 3
+  Count sint64 = 4
+  ExpiresInSeconds float = 5
+  Threshold sint64 = 6
+}
+
+component combat.Stats = 51 {
+  Power float = 1
+  Focus float = 2
+  OffensivePotency float = 3
+  SupportivePotency float = 4
+  DamageDealtMultiplier float = 5
+}
+
+event combat.StatusEffectApplied = 52 {
+  EffectID string = 1
+  Target entity = 2
+  StatusKind string = 3
+  DurationSeconds float = 4
+}
+
+event combat.StatusEffectRemoved = 53 {
+  EffectID string = 1
+  Target entity = 2
+  StatusKind string = 3
+}
+
+public component combat.Stunned = 54 {
+  UntilTick uint64 = 1
+  EffectID string = 2
+}
+
+struct combat.TargetPoint {
+  X float = 1
+  Y float = 2
+  Altitude float = 3
+}
+
+event combat.VFXSpawned = 55 {
+  VFXID string = 1
+  Source entity = 2
+  Target entity = 3
+  Pos combat.Position = 4
+  Tag string = 5
+}
+
+struct combat.Vec2 {
+  X double = 1
+  Y double = 2
+}
+
+public component combat.Velocity = 56 {
+  X double = 1
+  Y double = 2
+}
+
+signal session.Connected = 2000 {
+  Identity string = 1
+}
+
+signal session.Disconnected = 2001 {
+  Identity string = 1
+}
+
+signal session.Started = 2002 {
+  StreamEpoch uint64 = 1
+}
+
+retired 999 arena.TypeIDsStartAt1000
+retired 1999 game.TypeIDsStartAt2000
+
+revision 7f9d00bb91fd0f6b259f653654f78c6ff749ed136ac52e70d3e9154e425781eb epoch 2 schema e4d56d1b1f3dce155f09d1595c63a52742a62c8815b8bfa12d5b8ecd55f7c0a3

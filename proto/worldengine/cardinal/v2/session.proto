@@ -7,9 +7,12 @@ syntax = "proto3";
 // A session belongs to one authenticated identity. A shard keeps one session per identity: opening
 // a session while the identity has one ends the older one with the Connect code "aborted".
 // A session whose client does not read fast enough ends with "unavailable"; the client opens a new
-// one and gets a new baseline. A message larger than the shard takes (1 MiB unless the shard is
-// configured otherwise, measured encoded and again once inflated) is refused with "resource
-// exhausted"; on an Open stream that also ends the session.
+// one and gets a new baseline. A client whose session ended with "aborted" was replaced, by a
+// newer session of its own or by another instance of its identity. It must not open a new session
+// by itself for that reason alone: two instances that both did would replace each other for ever.
+// A message larger than the shard takes (1 MiB unless the shard is configured otherwise, measured
+// encoded and again once inflated) is refused with "resource exhausted"; on an Open stream that
+// also ends the session.
 //
 // Compatibility: this file is append-only, like frame.proto.
 package worldengine.cardinal.v2;
@@ -62,6 +65,14 @@ message SendRequest {
     min_items: 1
     max_items: 256
   }];
+
+  // The reconnect token of the ServerHello of the session the commands are for. The caller's
+  // open session is found by its identity alone, so a client that was replaced by another
+  // instance of its identity would otherwise put its commands, with its numbers, in that
+  // instance's session. With the token the shard refuses them instead, with "failed
+  // precondition", when the caller's open session counts in another sequence space. A client
+  // from before the token leaves it empty and is served as before.
+  bytes reconnect_token = 2;
 }
 
 // SendResponse is empty: replies travel on the session's stream.

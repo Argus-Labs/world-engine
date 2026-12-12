@@ -23,6 +23,18 @@ namespace WorldEngine.Cardinal.Tests
             /// <summary>The stream ends and Poll notices.</summary>
             StreamEnd,
 
+            /// <summary>The shard ends the stream for a newer session of the same identity.</summary>
+            Superseded,
+
+            /// <summary>
+            /// The shard ends the stream for a newer session of the same identity, and the session
+            /// has fallen behind it.
+            /// </summary>
+            SupersededBehind,
+
+            /// <summary>The application gives up the commands that wait.</summary>
+            Abandon,
+
             /// <summary>The application closes the session.</summary>
             Close,
 
@@ -34,6 +46,9 @@ namespace WorldEngine.Cardinal.Tests
 
             /// <summary>The next stream's hello has another stream epoch.</summary>
             NewStreamEpoch,
+
+            /// <summary>The next stream's hello has the same stream epoch and another reconnect token.</summary>
+            NewToken,
         }
 
         public enum Thrower
@@ -45,8 +60,11 @@ namespace WorldEngine.Cardinal.Tests
         [SetUp]
         public void NoSynchronizationContext() => SynchronizationContext.SetSynchronizationContext(null);
 
-        [TestCase(Ending.StreamEnd, Thrower.CommandCompleted, SessionStatus.Disconnected, new[] { ResultCode.Disconnected, ResultCode.Disconnected, ResultCode.Disconnected })]
-        [TestCase(Ending.StreamEnd, Thrower.StatusChanged, SessionStatus.Disconnected, new[] { ResultCode.Disconnected, ResultCode.Disconnected, ResultCode.Disconnected })]
+        [TestCase(Ending.Superseded, Thrower.CommandCompleted, SessionStatus.Superseded, new[] { ResultCode.Superseded, ResultCode.Superseded, ResultCode.Superseded })]
+        [TestCase(Ending.Superseded, Thrower.StatusChanged, SessionStatus.Superseded, new[] { ResultCode.Superseded, ResultCode.Superseded, ResultCode.Superseded })]
+        [TestCase(Ending.SupersededBehind, Thrower.CommandCompleted, SessionStatus.Superseded, new[] { ResultCode.Superseded, ResultCode.Superseded, ResultCode.Superseded })]
+        [TestCase(Ending.SupersededBehind, Thrower.StatusChanged, SessionStatus.Superseded, new[] { ResultCode.Superseded, ResultCode.Superseded, ResultCode.Superseded })]
+        [TestCase(Ending.Abandon, Thrower.CommandCompleted, SessionStatus.Live, new[] { ResultCode.Disconnected, ResultCode.Disconnected, ResultCode.Disconnected })]
         [TestCase(Ending.Close, Thrower.CommandCompleted, SessionStatus.Closed, new[] { ResultCode.Closed, ResultCode.Closed, ResultCode.Closed })]
         [TestCase(Ending.Close, Thrower.StatusChanged, SessionStatus.Closed, new[] { ResultCode.Closed, ResultCode.Closed, ResultCode.Closed })]
         [TestCase(Ending.Fault, Thrower.CommandCompleted, SessionStatus.Faulted, new[] { ResultCode.Disconnected, ResultCode.Disconnected, ResultCode.Disconnected })]
@@ -54,9 +72,11 @@ namespace WorldEngine.Cardinal.Tests
         [TestCase(Ending.Refusal, Thrower.CommandCompleted, SessionStatus.Refused, new[] { ResultCode.Refused, ResultCode.Refused, ResultCode.Refused })]
         [TestCase(Ending.Refusal, Thrower.StatusChanged, SessionStatus.Refused, new[] { ResultCode.Refused, ResultCode.Refused, ResultCode.Refused })]
         [TestCase(Ending.NewStreamEpoch, Thrower.CommandCompleted, SessionStatus.Syncing, new[] { ResultCode.StreamEpochChanged, ResultCode.StreamEpochChanged, ResultCode.StreamEpochChanged })]
+        [TestCase(Ending.NewToken, Thrower.CommandCompleted, SessionStatus.Syncing, new[] { ResultCode.SequenceLost, ResultCode.SequenceLost, ResultCode.SequenceLost })]
         public void AThrowingObserverLeavesNoCommandWaiting(Ending ending, Thrower thrower, SessionStatus status, ResultCode[] codes)
         {
-            var shard = new FakeShard();
+            var clock = new Clock();
+            var shard = new FakeShard(() => clock.Now);
             shard.GoLive(10, (Ann, 100, 100));
             Task<Result>[] tasks =
             {
@@ -65,7 +85,7 @@ namespace WorldEngine.Cardinal.Tests
                 shard.Client.Combat.Attack(Ann, 3),
             };
 
-            if (ending == Ending.Refusal || ending == Ending.NewStreamEpoch)
+            if (ending == Ending.Refusal || ending == Ending.NewStreamEpoch || ending == Ending.NewToken)
             {
                 // A new stream: the commands wait for its hello to say what became of them.
                 shard.Connect();
@@ -95,7 +115,7 @@ namespace WorldEngine.Cardinal.Tests
                 };
             }
 
-            Exception? thrown = Catch(() => End(shard, ending));
+            Exception? thrown = Catch(() => End(shard, ending, clock));
 
             for (int i = 0; i < tasks.Length; i++)
             {
@@ -115,6 +135,46 @@ namespace WorldEngine.Cardinal.Tests
             shard.Session.Close();
             Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Closed));
             Assert.That(shard.Session.PendingCommands, Is.EqualTo(0));
+        }
+
+        // A stream that ends is not the end of its commands: they wait for the next stream, whatever a
+        // StatusChanged observer throws, and go again on it.
+        [Test]
+        public void AThrowingObserverOfAStreamEndLeavesTheCommandsWaitingForTheNextStream()
+        {
+            var shard = new FakeShard();
+            shard.GoLive(10, (Ann, 100, 100));
+            Task<Result>[] tasks =
+            {
+                shard.Client.Combat.Attack(Ann, 1),
+                shard.Client.Combat.Attack(Ann, 2),
+                shard.Client.Combat.Attack(Ann, 3),
+            };
+            var failure = new InvalidOperationException("the game's observer failed");
+            shard.Session.StatusChanged += changed =>
+            {
+                if (changed == SessionStatus.Disconnected)
+                {
+                    throw failure;
+                }
+            };
+
+            Assert.That(Catch(() => End(shard, Ending.StreamEnd, new Clock())), Is.SameAs(failure));
+            Assert.That(tasks.Any(task => task.IsCompleted), Is.False, "a command failed with its stream");
+            Assert.That(shard.Session.PendingCommands, Is.EqualTo(3));
+            Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Disconnected));
+            Assert.That(shard.Session.MayReconnect, Is.True);
+
+            shard.Connect();
+            shard.Hello();
+            Assert.That(shard.CommandSeqs(), Is.EqualTo(new ulong[] { 1, 2, 3 }), "the commands that waited go again");
+            shard.Baseline(20, false, FakeShard.Health((Ann, 94, 100)));
+            var frame = new Frame.TickFrame { Tick = 21 };
+            frame.Replies.Add(FakeShard.Reply(1));
+            frame.Replies.Add(FakeShard.Reply(2));
+            frame.Replies.Add(FakeShard.Reply(3));
+            shard.Tick(frame);
+            Assert.That(tasks.Select(task => task.Result.Code), Is.EqualTo(new[] { ResultCode.Ok, ResultCode.Ok, ResultCode.Ok }));
         }
 
         // An observer that throws for one reply neither stops the frame nor ends the stream: the other
@@ -259,13 +319,30 @@ namespace WorldEngine.Cardinal.Tests
             Assert.That(waiting.IsCompleted && waiting.Result.Code == ResultCode.Disconnected, Is.True);
         }
 
-        private static void End(FakeShard shard, Ending ending)
+        /// <summary>The time the queue of a test's session measures waiting by.</summary>
+        private sealed class Clock
+        {
+            public TimeSpan Now;
+        }
+
+        private static void End(FakeShard shard, Ending ending, Clock clock)
         {
             switch (ending)
             {
                 case Ending.StreamEnd:
-                    shard.Transport.Close();
-                    shard.Session.Poll();
+                    shard.End();
+                    break;
+                case Ending.Superseded:
+                    shard.End(StreamEnd.Superseded);
+                    break;
+                case Ending.SupersededBehind:
+                    // A frame waits unpolled past the budget's age when the shard ends the stream.
+                    shard.TickUnpolled(new Frame.TickFrame { Tick = 11 });
+                    clock.Now += InboundBudget.Default.MaxAge + TimeSpan.FromSeconds(1);
+                    shard.End(StreamEnd.Superseded);
+                    break;
+                case Ending.Abandon:
+                    shard.Session.AbandonPending();
                     break;
                 case Ending.Close:
                     shard.Session.Close();
@@ -283,6 +360,9 @@ namespace WorldEngine.Cardinal.Tests
                     break;
                 case Ending.NewStreamEpoch:
                     shard.Hello(streamEpoch: 2);
+                    break;
+                case Ending.NewToken:
+                    shard.Hello(token: "another");
                     break;
             }
         }
