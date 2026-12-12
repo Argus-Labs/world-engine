@@ -8,8 +8,10 @@ import (
 	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 )
 
-// Verbatim port of ideal/combat/{types,systems,module,combat_test}.go
-// with only the import path changed to pkg/spike/cardinal and pkg/spike/cardinaltest.
+// A combat module written and tested the way a game's is, with package cardinal and package
+// cardinaltest as imported above: a shatter mark that doubles the next hit on its target, an
+// attack that consumes it, and a system that expires it. The tests drive it with cardinaltest's
+// manual clock. It is the design spike's combat example, kept as a compiling example of the API.
 
 type Health struct{ Current, Max int32 }
 
