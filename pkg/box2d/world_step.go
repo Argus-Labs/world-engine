@@ -13,9 +13,6 @@
 //     World.taskContexts and is bit-OR merged into slot 0 before the serial
 //     state scan, matching upstream's merge in b2Collide; bit-OR is
 //     order-free, so the merged set is identical for every worker count.
-//   - DETERMINISM: the b2Profile timing fields stay zero — upstream fills
-//     them with wall-clock timings (b2GetTicks), which this port forbids.
-//     Opt-in timing arrives with stage E13.
 //   - The sensor pass (b2OverlapSensors) keeps its upstream position: after
 //     the solve and before the end-event buffer swap, so sensor end events
 //     land in the buffer the next SensorEvents call reads. See sensor.go.
@@ -440,10 +437,6 @@ func (w *World) Step(timeStep float64, subStepCount int) {
 	w.contactBeginEvents = w.contactBeginEvents[:0]
 	w.contactHitEvents = w.contactHitEvents[:0]
 	w.jointEvents = w.jointEvents[:0]
-
-	// DETERMINISM: upstream fills b2Profile with wall-clock timings. The
-	// timing fields stay zero in this port; opt-in timing arrives with E13.
-	w.profile = Profile{}
 
 	if timeStep == 0.0 {
 		// Swap end event array buffers

@@ -56,16 +56,18 @@ type shape struct {
 // chainShape is the internal chain shape representation
 // (upstream b2ChainShape).
 //
-// Deviation from upstream: the pointer+count pairs (shapeIndices/count and
-// materials/materialCount) become slices; use len to recover the counts.
+// Deviation from upstream: shapeIndices/count becomes a slice, and
+// materialCount replaces the upstream materials slice because segment shapes
+// own their SurfaceMaterial and SetChainSurfaceMaterial only needs the count
+// to distinguish single-material fan-out from per-segment updates.
 type chainShape struct {
 	id          int
 	bodyID      int
 	nextChainID int
 
-	shapeIndices []int
-	materials    []SurfaceMaterial
-	generation   uint16
+	shapeIndices  []int
+	materialCount int
+	generation    uint16
 }
 
 // shapeExtent holds min/max extents of a shape relative to a local center
@@ -483,7 +485,7 @@ func (w *World) CreateChain(bodyID BodyID, def *ChainDef) ChainID {
 	chain.generation++
 
 	materialCount := len(def.Materials)
-	chain.materials = make([]SurfaceMaterial, materialCount)
+	chain.materialCount = materialCount
 
 	for i := range materialCount {
 		material := &def.Materials[i]
@@ -491,8 +493,6 @@ func (w *World) CreateChain(bodyID BodyID, def *ChainDef) ChainID {
 		assert(IsValidFloat(material.Restitution) && material.Restitution >= 0.0)
 		assert(IsValidFloat(material.RollingResistance) && material.RollingResistance >= 0.0)
 		assert(IsValidFloat(material.TangentSpeed))
-
-		chain.materials[i] = *material
 	}
 
 	b.headChainID = chainID
@@ -595,11 +595,11 @@ func (w *World) CreateChain(bodyID BodyID, def *ChainDef) ChainID {
 	return ChainID{index1: int32(chainID + 1), world0: w.worldID, generation: chain.generation}
 }
 
-// freeChainData releases the shape index and material arrays of a chain
+// freeChainData releases the shape index slice of a chain
 // (upstream b2FreeChainData).
 func freeChainData(chain *chainShape) {
 	chain.shapeIndices = nil
-	chain.materials = nil
+	chain.materialCount = 0
 }
 
 // DestroyChain destroys a chain shape (upstream b2DestroyChain).
@@ -1145,13 +1145,14 @@ func (w *World) SetChainSurfaceMaterial(chainID ChainID, material SurfaceMateria
 	}
 
 	chain := w.getChainShape(chainID)
-	assert(0 <= materialIndex && materialIndex < len(chain.materials))
-	chain.materials[materialIndex] = material
+	if materialIndex < 0 || materialIndex >= chain.materialCount {
+		panic("box2d: chain material index out of range")
+	}
 
-	assert(len(chain.materials) == 1 || len(chain.materials) == len(chain.shapeIndices))
+	assert(chain.materialCount == 1 || chain.materialCount == len(chain.shapeIndices))
 	count := len(chain.shapeIndices)
 
-	if len(chain.materials) == 1 {
+	if chain.materialCount == 1 {
 		for i := range count {
 			shapeID := chain.shapeIndices[i]
 			s := &w.shapes[shapeID]

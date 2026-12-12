@@ -788,10 +788,9 @@ func TestOracleSleepingSetMergeOnJointCreate(t *testing.T) {
 	}
 }
 
-// TestOracleProfileAndCounters: b2World_GetProfile and b2World_GetCounters
-// report simulation statistics (physics_world.c). This port keeps the timing
-// fields at zero deterministically; the counters must match the scene.
-func TestOracleProfileAndCounters(t *testing.T) {
+// TestOracleCounters: b2World_GetCounters reports simulation statistics
+// (physics_world.c); the counters must match the scene.
+func TestOracleCounters(t *testing.T) {
 	t.Parallel()
 
 	w := wboNewWorld(t)

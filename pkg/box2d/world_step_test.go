@@ -739,3 +739,62 @@ func TestFellAsleepReportedAfterAwakeSetRoundTrip(t *testing.T) {
 	require.True(t, events[0].FellAsleep,
 		"fellAsleep must still be reported for a move event that is still live")
 }
+
+// TestStepCanonicalizesNegZeroAngularVelocity pins upstream IEEE-754 parity in
+// integrateVelocitiesTask: the `h * invInertia * torque + angularDamping * w`
+// addition canonicalizes a negative-zero angular velocity (whether seeded via
+// BodyDef, SetBodyAngularVelocity, or damping underflow) to positive zero
+// after Step.
+func TestStepCanonicalizesNegZeroAngularVelocity(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		av       float64
+		damping  float64
+		setAfter bool
+	}{
+		{name: "BodyDef_neg_zero", av: math.Copysign(0, -1)},
+		{name: "SetBodyAngularVelocity_neg_zero", av: math.Copysign(0, -1), setAfter: true},
+		{name: "damping_underflow", av: -math.SmallestNonzeroFloat64, damping: 1000},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			wd := box2d.DefaultWorldDef()
+			wd.Gravity = box2d.Vec2{}
+			w := box2d.NewWorld(&wd)
+			t.Cleanup(w.Destroy)
+
+			bd := box2d.DefaultBodyDef()
+			bd.Type = box2d.DynamicBody
+			bd.AngularDamping = tc.damping
+
+			if !tc.setAfter {
+				bd.AngularVelocity = tc.av
+			}
+
+			id := w.CreateBody(&bd)
+
+			sd := box2d.DefaultShapeDef()
+			c := box2d.Circle{Radius: 0.5}
+			w.CreateCircleShape(id, &sd, &c)
+
+			if tc.setAfter {
+				w.SetBodyAngularVelocity(id, tc.av)
+			}
+
+			w.Step(stepDT, stepSubSteps)
+
+			av := w.BodyAngularVelocity(id)
+			require.Equal(t, uint64(0), math.Float64bits(av),
+				"angular velocity must canonicalize -0 to +0 after Step, got bits %016x", math.Float64bits(av))
+
+			q := w.BodyRotation(id)
+			require.Equal(t, uint64(0), math.Float64bits(q.S),
+				"rotation sine must not carry -0 after Step, got bits %016x", math.Float64bits(q.S))
+		})
+	}
+}
