@@ -646,6 +646,143 @@ func TestSetChainSurfaceMaterialOutOfRangePanics(t *testing.T) {
 	}
 }
 
+// TestSetChainSurfaceMaterialIndexesSolidSegments pins the setter's index
+// space: materialIndex is a solid-segment index in ChainSegments order. An
+// open chain of n points gets n materials but only n-3 solid segments
+// (segment i takes Materials[i+1]; the end materials belong to ghosts), so the
+// valid range is [0, ChainSegmentCount), or {0} for a single-material chain.
+// It runs in both builds: before the fix the open per-point case tripped the
+// box2d_asserts invariant on every call and hit a runtime index panic, rather
+// than the range panic, in the default build.
+func TestSetChainSurfaceMaterialIndexesSolidSegments(t *testing.T) {
+	t.Parallel()
+
+	const outOfRange = "box2d: chain material index out of range"
+
+	points := []Vec2{{X: -3, Y: 0}, {X: -1, Y: 0}, {X: 1, Y: 1}, {X: 3, Y: 0}, {X: 4, Y: -1}}
+
+	// seededFriction gives point material i a friction CreateChain cannot
+	// confuse with the replacement value or the default material.
+	seededFriction := func(i int) float64 { return float64(i+1) / 10 }
+
+	tests := []struct {
+		name   string
+		isLoop bool
+		single bool
+		// wantSeed is the friction CreateChain gives solid segment i.
+		wantSeed func(i int) float64
+		segments int
+	}{
+		{
+			name:     "open chain with per-point materials",
+			wantSeed: func(i int) float64 { return seededFriction(i + 1) },
+			segments: len(points) - 3,
+		},
+		{
+			name:     "loop with per-point materials",
+			isLoop:   true,
+			wantSeed: seededFriction,
+			segments: len(points),
+		},
+		{
+			name:     "open chain with one material",
+			single:   true,
+			wantSeed: func(int) float64 { return seededFriction(0) },
+			segments: len(points) - 3,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			newChain := func(t *testing.T) (*World, ChainID, []ShapeID) {
+				t.Helper()
+
+				worldDef := DefaultWorldDef()
+				w := NewWorld(&worldDef)
+				t.Cleanup(w.Destroy)
+
+				bodyDef := DefaultBodyDef()
+				body := w.CreateBody(&bodyDef)
+
+				chainDef := DefaultChainDef()
+				chainDef.Points = points
+				chainDef.IsLoop = tc.isLoop
+
+				materialCount := len(points)
+				if tc.single {
+					materialCount = 1
+				}
+
+				chainDef.Materials = make([]SurfaceMaterial, materialCount)
+				for i := range chainDef.Materials {
+					chainDef.Materials[i] = DefaultSurfaceMaterial()
+					chainDef.Materials[i].Friction = seededFriction(i)
+				}
+
+				chainID := w.CreateChain(body, &chainDef)
+				require.True(t, w.IsChainValid(chainID))
+
+				segments := make([]ShapeID, w.ChainSegmentCount(chainID))
+				require.Equal(t, tc.segments, w.ChainSegments(chainID, segments))
+
+				for i, segment := range segments {
+					require.InDelta(t, tc.wantSeed(i), w.ShapeFriction(segment), 1e-12,
+						"CreateChain seed for segment %d", i)
+				}
+
+				return w, chainID, segments
+			}
+
+			replacement := DefaultSurfaceMaterial()
+			replacement.Friction = 0.95
+
+			validIndices := tc.segments
+			if tc.single {
+				validIndices = 1
+			}
+
+			for index := range validIndices {
+				w, chainID, segments := newChain(t)
+
+				require.NotPanics(t, func() {
+					w.SetChainSurfaceMaterial(chainID, replacement, index)
+				}, "materialIndex=%d is a valid solid-segment index", index)
+
+				for i, segment := range segments {
+					want := tc.wantSeed(i)
+					if tc.single || i == index {
+						want = replacement.Friction
+					}
+
+					tassert.InDelta(t, want, w.ShapeFriction(segment), 1e-12,
+						"segment %d after SetChainSurfaceMaterial(%d)", i, index)
+				}
+			}
+
+			w, chainID, segments := newChain(t)
+
+			// len(points)-1 is the last ChainDef.Materials index; on an open
+			// chain it is a ghost placeholder, not a solid segment.
+			for _, index := range []int{-1, validIndices, len(points) - 1, len(points)} {
+				if index < validIndices && index >= 0 {
+					continue
+				}
+
+				require.PanicsWithValue(t, outOfRange, func() {
+					w.SetChainSurfaceMaterial(chainID, replacement, index)
+				}, "materialIndex=%d is outside [0, %d)", index, validIndices)
+			}
+
+			for i, segment := range segments {
+				tassert.InDelta(t, tc.wantSeed(i), w.ShapeFriction(segment), 1e-12,
+					"rejected SetChainSurfaceMaterial must not mutate segment %d", i)
+			}
+		})
+	}
+}
+
 // TestDestroyShapeRejectsChainSegment pins the upstream b2DestroyShape guard
 // (src/shape.c) that rejects destroying a chain segment which still has a
 // parent chain shape. Without the guard the segment is freed out from under
