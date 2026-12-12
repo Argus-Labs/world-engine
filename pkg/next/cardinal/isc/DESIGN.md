@@ -33,6 +33,19 @@ section 7, and each names what breaks without it.
 | A4 | `history` is the same for every recovery of one journal, different for a journal started from nothing, and never zero. |
 | A5 | Both shards declare the message type under the same wire name, with field numbers that agree. |
 
+**Which property needs which assumption.** The claim is several properties, and each rests on a
+different part of the list. A deployment that gives up an assumption gives up the properties in
+its row, and keeps the others.
+
+| Assumption | Properties that need it | Without it |
+|---|---|---|
+| `SyncBatch` on both shards (A1) | No phantom: a published message is one a surviving tick posted (S1, S2). No loss at the receiver: a delivery is acknowledged only after a tick that survives settled it (R3). The dead letters a panicking tick owes survive (D1). | Under `SyncNone` a machine crash can lose a tick after its posts were published, so that the same ID later names other content, or after its deliveries were acknowledged, so that they are gone. Process crashes keep every property. |
+| The same build for every recovery of a journal (A1) | No phantom (S2): a durable tick is never run again with another outcome. D1: a replay of a panicking tick records the same debts. | A recovery under another build reruns durable, published ticks with its own logic: a message the receiver took can be replaced, under the same ID, by different content that the receiver drops as a repeat. The journal's `Options.Strict` refuses such a recovery; without it the ticks are replayed and counted as unverified. |
+| A single active process per address (A2) | At most once and in order at the receiver: one reader, one session, one state holding the marks (R1, R2). One publisher per destination per sender life (S3). | Two processes on one address read one inbox and delete each other's consumer: a message can be taken into a state that is later abandoned, or into both. The journal's directory lock stops two processes on one directory; two directories with one address are not detected. |
+| Consistent bridge locks (A5) | The receiver applies the fields the sender meant. | Nothing checks field numbers per message. A type the receiver lacks, or a body it cannot decode, is dead-lettered; same-shaped fields numbered differently are applied silently, swapped. |
+| Durable broker storage (A3) | At least once after a PubAck: the sender forgets a message once the broker has it. | A broker that loses acknowledged messages (one node under the default two-minute fsync, a wiped store) loses them for good. Nothing is duplicated or reordered: marks stay valid and later messages flow (W5). Run JetStream with `sync_interval: always` or three replicas. |
+| A fresh history per journal (A4) | A new life of a sender is a new sender to every receiver. | A reused history puts the new life's IDs under the old marks, and the receivers drop its messages as repeats. |
+
 ## 1.1 The order of effects
 
 Taking a message is not running it. The link admits a message as a command in some tick, and the
