@@ -8,27 +8,35 @@ package shards_test
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/nats-io/nats-server/v2/server"
 	natstest "github.com/nats-io/nats-server/v2/test"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/metric"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
 	"github.com/argus-labs/world-engine/pkg/cardinal/host"
+	"github.com/argus-labs/world-engine/pkg/cardinal/isc"
 	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
 	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/bridge"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/shardlink"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/chat"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/game/game"
+	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
 )
 
 const (
@@ -293,38 +301,44 @@ type shardOptions struct {
 	config  []byte
 	modules []cardinal.ModuleDef
 	probe   *probe
+	// meter receives the host's metrics, the link's among them. Nil means the global provider.
+	meter metric.MeterProvider
 }
 
-// serve boots a shard the way its main does, with a file journal, and serves it on a port the
-// system picks until the returned function is called, which stops it cleanly.
-func serve(t *testing.T, opts shardOptions) func() {
+// served is a shard that serve runs.
+type served struct {
+	host *host.Host
+	// stop stops the shard cleanly, once.
+	stop func()
+}
+
+// serve boots a shard the way its main does, with a file journal and the link shardlink attaches,
+// and serves it on ports the system picks until stop is called.
+func serve(t *testing.T, opts shardOptions) served {
 	t.Helper()
 
 	log := zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.WarnLevel)
 
-	h, err := host.New(host.Options{
-		Project:      project,
-		ShardID:      opts.name,
-		TickRate:     tickRate,
-		Listen:       "127.0.0.1:0", // never the default port: other things run on this machine
-		JournalDir:   opts.journal,
-		Lock:         opts.lock,
-		Codecs:       opts.codecs,
-		ModuleConfig: opts.config,
-		AuthMode:     transport.AuthModeDev,
-		Links: []host.Link{
-			shardlink.New(shardlink.Options{
-				Address:  cardinal.ShardAddress(project, opts.name),
-				URL:      opts.nats,
-				Lock:     opts.lock,
-				Codecs:   opts.codecs,
-				TickRate: tickRate,
-				Log:      log,
-			}),
-			opts.probe,
-		},
-		Log: log,
-	}, opts.modules...)
+	hostOpts := host.Options{
+		Project:    project,
+		ShardID:    opts.name,
+		TickRate:   tickRate,
+		Listen:     "127.0.0.1:0", // never the default ports: other things run on this machine
+		JournalDir: opts.journal,
+		Lock:       opts.lock,
+		Codecs:     opts.codecs,
+		// The link's operations are served on the management listener.
+		ManagementListen: "127.0.0.1:0",
+		ModuleConfig:     opts.config,
+		AuthMode:         transport.AuthModeDev,
+		MeterProvider:    opts.meter,
+		Log:              log,
+	}
+
+	shardlink.Attach(&hostOpts, opts.nats, log)
+	hostOpts.Links = append(hostOpts.Links, opts.probe)
+
+	h, err := host.New(hostOpts, opts.modules...)
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -349,7 +363,7 @@ func serve(t *testing.T, opts shardOptions) func() {
 
 	t.Cleanup(stop)
 
-	return stop
+	return served{host: h, stop: stop}
 }
 
 func gameShard(journal, nats string, p *probe) shardOptions {
@@ -437,7 +451,7 @@ func TestTheShardsTalkThroughNATS(t *testing.T) {
 	gameJournal, chatJournal := t.TempDir(), t.TempDir()
 	gameProbe, chatProbe := &probe{watch: watchGame}, &probe{watch: watchChat}
 
-	stopGame := serve(t, gameShard(gameJournal, nats, gameProbe))
+	stopGame := serve(t, gameShard(gameJournal, nats, gameProbe)).stop
 	serve(t, chatShard(chatJournal, nats, chatProbe))
 
 	// A player joins and moves in the game shard, and the chat shard hears of both, in order.
@@ -519,5 +533,113 @@ func TestAShardServesWithoutTheBroker(t *testing.T) {
 		return saw.avatars == 1 && saw.owedByGame == 1
 	}, timeout, 5*time.Millisecond, "the game shard did not take the player in, or did not keep its message")
 
+	assert.Empty(t, p.refused())
+}
+
+// TestAttachBoundsTheOutboxAndOffersTheLinkToOperators: Attach measures a message as the link
+// publishes it and caps one at the broker's max_payload, keeps a cap the environment set, and
+// adds a link the host can serve to operators, which has parked nothing before it starts.
+func TestAttachBoundsTheOutboxAndOffersTheLinkToOperators(t *testing.T) {
+	t.Parallel()
+
+	opts := host.Options{Project: project, ShardID: bridge.GameShard, Lock: game.WireLock(), Codecs: game.WireCodecs()}
+	shardlink.Attach(&opts, "", zerolog.Nop())
+
+	require.NotNil(t, opts.Outbox.Size, "a byte budget (CARDINAL_OUTBOX_BYTES) needs a measure")
+	assert.Equal(t, isc.DefaultMaxPayload, opts.Outbox.MessageBytes)
+
+	require.Len(t, opts.Links, 1)
+
+	link, ok := opts.Links[0].(host.OperableLink)
+	require.True(t, ok, "the host serves no operations of a link that is not an OperableLink")
+	assert.Empty(t, link.Parked())
+	require.ErrorIs(t, link.Retry(bridge.Chat(project)), isc.ErrNotParked)
+	require.ErrorIs(t, link.Drop(bridge.Chat(project)), isc.ErrNotParked)
+
+	// CARDINAL_OUTBOX_MESSAGE_BYTES is read before Configure runs, and stays.
+	capped := host.Options{
+		Project: project, ShardID: bridge.GameShard, Lock: game.WireLock(), Codecs: game.WireCodecs(),
+		Outbox: cardinal.OutboxLimits{MessageBytes: 4096},
+	}
+	shardlink.Attach(&capped, "", zerolog.Nop())
+	assert.Equal(t, 4096, capped.Outbox.MessageBytes)
+}
+
+// TestAnOperatorReachesTheGameShardsLink serves the game shard with its link to a NATS server:
+// the shard's management listener serves the link service, which lists no parked destination and
+// refuses to retry one that is not parked, and the link's metrics reach the host's meter
+// provider.
+func TestAnOperatorReachesTheGameShardsLink(t *testing.T) {
+	t.Parallel()
+
+	nats := startBroker(t)
+	alice := cardinal.PlayerIdentity("alice")
+
+	var saw seen
+
+	p := &probe{watch: func(shard *cardinal.Shard, _ *cardinal.TickResult) {
+		saw.mu.Lock()
+		defer saw.mu.Unlock()
+
+		saw.owedByGame = len(cardinal.OutboxOf[bridge.Moved](shard))
+		saw.avatars = 0
+
+		for range shard.OwnedBy(alice) {
+			saw.avatars++
+		}
+	}}
+
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+
+	options := gameShard(t.TempDir(), nats, p)
+	options.meter = provider
+	shard := serve(t, options)
+
+	// The join posts to the chat shard. No chat shard runs, so its inbox stream does not exist,
+	// and the message waits in the outbox: the broker answers, and refuses nothing for good.
+	p.send(alice, game.Join{Nickname: "Alice"})
+
+	require.Eventually(t, func() bool {
+		saw.mu.Lock()
+		defer saw.mu.Unlock()
+
+		return saw.avatars == 1 && saw.owedByGame == 1
+	}, timeout, 5*time.Millisecond, "the game shard did not take the player in, or did not keep its message")
+
+	management := shard.host.ManagementAddr()
+	require.NotNil(t, management, "the game shard serves no management listener")
+
+	links := cardinalv2connect.NewLinkServiceClient(http.DefaultClient, "http://"+management.String())
+
+	parked, err := links.Parked(t.Context(), connect.NewRequest(&cardinalv2.ParkedRequest{}))
+	require.NoError(t, err)
+	assert.Empty(t, parked.Msg.GetDestinations())
+
+	retry := &cardinalv2.RetryRequest{Address: string(bridge.Chat(project))}
+
+	_, err = links.Retry(t.Context(), connect.NewRequest(retry))
+	require.Equal(t, connect.CodeNotFound, connect.CodeOf(err), "retry of a destination that is not parked: %v", err)
+
+	var collected metricdata.ResourceMetrics
+
+	require.NoError(t, reader.Collect(t.Context(), &collected))
+
+	var names []string
+
+	for _, scope := range collected.ScopeMetrics {
+		if scope.Scope.Name != isc.MeterName {
+			continue
+		}
+
+		for _, m := range scope.Metrics {
+			names = append(names, m.Name)
+		}
+	}
+
+	assert.Contains(t, names, "cardinal.isc.outbox.depth", "the link's metrics are not on the host's meter provider")
+	assert.Contains(t, names, "cardinal.isc.outbox.parked")
 	assert.Empty(t, p.refused())
 }
