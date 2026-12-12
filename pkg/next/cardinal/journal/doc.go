@@ -128,6 +128,13 @@
 // to change builds without an unchecked tick is to stop cleanly: the last snapshot is then all the
 // next build needs.
 //
+// Every tick a recovery or a replay runs is counted once, by how it was checked ([Checks]):
+// verified against the outcome the log records, reconstructed when the log ends before its last
+// tick's commit record and holds no outcome to check, or unverified when another build wrote it.
+// [Recovery] carries the counts, and [Journal.Audit] returns them for a replay, with the open tail
+// it ran: a replay or a recovery that returns no error has not checked every tick unless both
+// other counts are zero.
+//
 // # Storage
 //
 // [MemStorage] is for tests, and models what a crash keeps. [FileStorage] keeps segments and

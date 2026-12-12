@@ -105,7 +105,7 @@ func TestRecoverAfterKill(t *testing.T) {
 	assert.Equal(t, cardinal.TickNum(107), recovery.Tick)
 	assert.Equal(t, 11, recovery.Replayed)
 	assert.False(t, recovery.Rerun)
-	assert.Zero(t, recovery.Unverified)
+	assert.Equal(t, journal.Checks{Verified: 11}, recovery.Checks)
 	assert.Equal(t, first.shard.Digest(), second.shard.Digest())
 	require.NoError(t, j2.Close(testContext(t)))
 
@@ -118,6 +118,7 @@ func TestRecoverAfterKill(t *testing.T) {
 	assert.Equal(t, cardinal.TickNum(107), recovery.Tick)
 	assert.Equal(t, 11, recovery.Replayed)
 	assert.True(t, recovery.Rerun)
+	assert.Equal(t, journal.Checks{Verified: 10, Reconstructed: 1}, recovery.Checks)
 	assert.Equal(t, first.shard.Digest(), third.shard.Digest())
 	require.NoError(t, j3.Close(testContext(t)))
 	require.NoError(t, j.Close(testContext(t)))

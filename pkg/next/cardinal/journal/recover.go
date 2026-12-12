@@ -33,6 +33,9 @@ var (
 
 // Recovery is what Recover found and did.
 type Recovery struct {
+	// Checks says how each replayed tick was checked: the counts add up to Replayed.
+	Checks
+
 	// Fresh is set when the storage held nothing: no snapshot and no record. The shard keeps the
 	// state it came with, and a snapshot of that state is the first thing in storage.
 	Fresh bool
@@ -43,11 +46,8 @@ type Recovery struct {
 	Migrated bool
 	// Tick is the tick the shard is at.
 	Tick cardinal.TickNum
-	// Replayed is how many ticks were run again from the log.
+	// Replayed is how many ticks were run again from the log, the rerun included.
 	Replayed int
-	// Unverified is how many of them could not be checked against the log's digests, because
-	// another build wrote their records.
-	Unverified int
 	// Rerun is set when the log's last record was logged and run again: the log had the record and
 	// not its commit record, so the crash may have come before its tick finished.
 	Rerun bool
@@ -58,6 +58,28 @@ type Recovery struct {
 	// Halt is set when the last tick in the log aborted twice. The shard is at the tick before
 	// it and is ready to be driven again; the inputs here are the ones that could not be run.
 	Halt *Halt
+}
+
+// Checks counts the ticks a recovery or a replay ran by how each was checked against the log.
+// Every tick it ran is in exactly one of them; a tick that diverged is in none, since the run
+// stops there.
+type Checks struct {
+	// Verified ticks were run by the build that wrote them, and reached the digest the log records
+	// for the state after them: the tick's commit record's, or the next record's.
+	Verified int
+	// Reconstructed ticks were run by the build that wrote them, and the log holds no outcome to
+	// check them against: the log's last record when the process that wrote it stopped before
+	// its commit record. A recovery runs such a tick again as a live tick (Recovery.Rerun).
+	Reconstructed int
+	// Unverified ticks were written by another build, one with another schema hash or config
+	// hash, and were run without checking their digests: the digests of another build's state are
+	// not this build's to compare. Options.Strict refuses them instead.
+	Unverified int
+}
+
+// Ticks returns how many ticks were run: the three counts together.
+func (c Checks) Ticks() int {
+	return c.Verified + c.Reconstructed + c.Unverified
 }
 
 // SkippedSnapshot is a stored snapshot that could not be loaded.
@@ -97,9 +119,10 @@ type replayer struct {
 	config [32]byte
 	inputs []cardinal.Input
 
-	replayed   int
-	unverified int
-	skipped    []SkippedSnapshot
+	// checks counts the ticks run from countFrom on.
+	checks    Checks
+	countFrom cardinal.TickNum
+	skipped   []SkippedSnapshot
 	// lastRecord is the highest tick of the records a recovery read, committed or not.
 	lastRecord uint64
 }
@@ -287,19 +310,32 @@ func (p *replayer) step(g *group) (cardinal.TickResult, bool, error) {
 		return res, committed, err
 	}
 
-	p.replayed++
+	checked := g.hasPost && p.verifies(g.header) && p.verifies(g.postHeader)
 
-	if !p.sameBuild(g.header) {
-		p.unverified++
-	}
-
-	if g.hasPost && p.verifies(g.header) && p.verifies(g.postHeader) && res.Digest != g.post {
+	if checked && res.Digest != g.post {
 		return res, true, &DivergenceError{
 			Tick: res.Tick, Want: g.post, Got: res.Digest, Reason: "the state after the tick differs",
 		}
 	}
 
+	if res.Tick >= p.countFrom {
+		p.count(g, checked)
+	}
+
 	return res, true, nil
+}
+
+// count counts a tick that ran from a group: checked says whether its outcome was compared with
+// the log's.
+func (p *replayer) count(g *group, checked bool) {
+	switch {
+	case !p.sameBuild(g.header):
+		p.checks.Unverified++
+	case checked:
+		p.checks.Verified++
+	default:
+		p.checks.Reconstructed++
+	}
 }
 
 // Recover brings a shard to the newest state the storage holds, and makes the journal ready to
@@ -318,8 +354,10 @@ func (p *replayer) step(g *group) (cardinal.TickResult, bool, error) {
 // header that does not start with one is refused too, with ErrCorrupt: only a segment shorter
 // than a header is taken for one whose creation a crash cut short.
 //
-// Records another build wrote (a different schema hash or config hash) are replayed without the
-// digest check and counted in Recovery.Unverified, unless Options.Strict refuses them. A snapshot
+// Recovery.Checks says how each tick was checked. Records another build wrote (a different schema
+// hash or config hash) are replayed without the digest check and counted in Recovery.Unverified,
+// unless Options.Strict refuses them. A rerun is counted as reconstructed, or as unverified when
+// another build logged it. A snapshot
 // written under an earlier cardinal.lock is loaded through wire.DecodeStateFrom.
 func (j *Journal) Recover(shard *cardinal.Shard) (Recovery, error) {
 	var rec Recovery
@@ -358,7 +396,7 @@ func (j *Journal) Recover(shard *cardinal.Shard) (Recovery, error) {
 
 	err = j.recover(p, w, &rec)
 	rec.Tick = shard.TickNum()
-	rec.Replayed, rec.Unverified, rec.SkippedSnapshots = p.replayed, p.unverified, p.skipped
+	rec.Checks, rec.Replayed, rec.SkippedSnapshots = p.checks, p.checks.Ticks(), p.skipped
 
 	return rec, err
 }
@@ -661,7 +699,9 @@ func (j *Journal) rerun(p *replayer, g *group, rec *Recovery) error {
 	}
 
 	if err == nil && committed {
-		p.replayed++
+		// Its outcome is this build's, whichever build logged it: reconstructed when that was this
+		// build, unverified when it was another.
+		p.count(g, false)
 
 		j.recovered(res)
 	}
@@ -679,23 +719,52 @@ func (j *Journal) rerun(p *replayer, g *group, rec *Recovery) error {
 // one. onTick has then been called for that tick and for none after it. A result is valid until
 // onTick returns.
 //
+// A nil error does not say that every tick was checked: Audit does. Replay is Audit without the
+// report.
+//
 // Replay only reads the storage. It returns ErrPruned when the storage no longer holds what the
 // range needs, and ErrPastEnd when the log ends before to.
 func (j *Journal) Replay(
 	shard *cardinal.Shard, from, to cardinal.TickNum, onTick func(cardinal.TickResult),
 ) error {
+	_, err := j.Audit(shard, from, to, onTick)
+
+	return err
+}
+
+// Audit is what a Replay found: how each tick it ran was checked, and whether it ran the log's
+// open tail.
+type Audit struct {
+	// Checks counts the ticks from from on by how each was checked. A replay that verified every
+	// tick has Reconstructed and Unverified zero.
+	Checks
+
+	// OpenTail is the log's last tick when the replay ran it and the log does not say how it
+	// ended: its record is the last thing in the log, with no commit record after it, because the
+	// process that wrote it stopped before it got there, or is still running it. The replay could
+	// not check it, and counted it as reconstructed. Zero otherwise.
+	OpenTail cardinal.TickNum
+}
+
+// Audit replays as Replay does, and reports how each tick was checked against the log: verified
+// against the outcome the log records; reconstructed, when the log ends before the outcome of its
+// last tick; or unverified, when another build wrote the tick's record (see Checks). The report
+// counts the ticks from from on, the one that diverged excluded, and is valid with any error.
+func (j *Journal) Audit(
+	shard *cardinal.Shard, from, to cardinal.TickNum, onTick func(cardinal.TickResult),
+) (Audit, error) {
 	from = max(from, 1)
 	if to < from {
-		return fmt.Errorf("%w: replay from tick %d to tick %d", ErrOptions, from, to)
+		return Audit{}, fmt.Errorf("%w: replay from tick %d to tick %d", ErrOptions, from, to)
 	}
 
 	if shard == j.shard {
-		return fmt.Errorf("%w: Replay needs a shard of its own, not the one the journal drives", ErrOptions)
+		return Audit{}, fmt.Errorf("%w: Replay needs a shard of its own, not the one the journal drives", ErrOptions)
 	}
 
 	types, err := newInputTable(shard.Schema(), j.catalog)
 	if err != nil {
-		return err
+		return Audit{}, err
 	}
 
 	muted := shard.Replaying()
@@ -704,26 +773,43 @@ func (j *Journal) Replay(
 	defer shard.SetReplaying(muted)
 
 	p := j.replayer(shard, types)
+	p.countFrom = from
 
 	view, err := j.view()
 	if err != nil {
-		return err
+		return Audit{}, err
 	}
 
 	env, _, found, err := p.loadSnapshot(uint64(from)-1, true)
 	if err != nil {
-		return err
+		return Audit{}, err
 	}
 
 	if !found {
-		return fmt.Errorf("%w: no snapshot at or before tick %d", ErrPruned, from-1)
+		return Audit{}, fmt.Errorf("%w: no snapshot at or before tick %d", ErrPruned, from-1)
 	}
 
-	return p.replayRange(view, env.tick, from, to, onTick)
+	var audit Audit
+
+	err = p.replayRange(view, env.tick, from, to, &audit, onTick)
+	audit.Checks = p.checks
+
+	return audit, err
+}
+
+// ran hands a tick a replay ran to onTick, and notes it when it was the log's open tail.
+func (a *Audit) ran(g *group, res cardinal.TickResult, onTick func(cardinal.TickResult)) {
+	if g.last() && g.unfinished() {
+		a.OpenTail = res.Tick
+	}
+
+	if onTick != nil {
+		onTick(res)
+	}
 }
 
 func (p *replayer) replayRange(
-	view *logView, snapshot uint64, from, to cardinal.TickNum, onTick func(cardinal.TickResult),
+	view *logView, snapshot uint64, from, to cardinal.TickNum, audit *Audit, onTick func(cardinal.TickResult),
 ) error {
 	start, err := view.start(snapshot)
 	if err != nil {
@@ -754,8 +840,8 @@ func (p *replayer) replayRange(
 		first = false
 
 		res, committed, err := p.step(g)
-		if committed && res.Tick >= from && onTick != nil {
-			onTick(res)
+		if committed && res.Tick >= from {
+			audit.ran(g, res, onTick)
 		}
 
 		if err != nil {
