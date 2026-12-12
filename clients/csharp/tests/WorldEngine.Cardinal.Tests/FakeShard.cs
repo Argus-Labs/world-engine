@@ -13,8 +13,12 @@ namespace WorldEngine.Cardinal.Tests
     /// </summary>
     internal sealed class FakeShard
     {
-        public FakeShard()
+        private readonly Func<TimeSpan>? _clock;
+
+        /// <param name="clock">What the transports' queues measure age by: the machine's clock by default.</param>
+        public FakeShard(Func<TimeSpan>? clock = null)
         {
+            _clock = clock;
             Client = new CombatShard();
         }
 
@@ -28,7 +32,7 @@ namespace WorldEngine.Cardinal.Tests
         /// <summary>Opens a new stream, as a client does at start and after it lost the last one.</summary>
         public void Connect()
         {
-            Transport = new InMemoryTransport();
+            Transport = new InMemoryTransport(_clock);
             Session.Connect(Transport);
         }
 
@@ -70,6 +74,9 @@ namespace WorldEngine.Cardinal.Tests
         }
 
         public void Tick(Frame.TickFrame frame) => Send(new Frame.ServerMessage { Tick = frame });
+
+        /// <summary>Delivers a tick frame and does not poll: a client whose main thread is busy.</summary>
+        public void TickUnpolled(Frame.TickFrame frame) => Transport.Deliver(new Frame.ServerMessage { Tick = frame }.ToByteArray());
 
         /// <summary>The sequence numbers of the commands the session has sent on this stream, oldest first.</summary>
         public List<ulong> CommandSeqs()

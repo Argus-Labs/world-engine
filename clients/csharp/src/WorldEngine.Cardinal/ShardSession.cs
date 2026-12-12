@@ -71,10 +71,10 @@ namespace WorldEngine.Cardinal
     /// </summary>
     /// <remarks>
     /// A session is driven from one thread and starts none. <see cref="Poll"/> takes the messages
-    /// the transport has and applies them; every handler, and every continuation of an awaited
-    /// command when there is no synchronization context, runs inside that call. A handler may send
-    /// commands, watch and unwatch, and subscribe; it may not call <see cref="Poll"/> or
-    /// <see cref="Receive"/>.
+    /// the transport has and applies them, as many as its <see cref="InboundBudget"/> allows; every
+    /// handler, and every continuation of an awaited command when there is no synchronization
+    /// context, runs inside that call. A handler may send commands, watch and unwatch, and
+    /// subscribe; it may not call <see cref="Poll"/> or <see cref="Receive"/>.
     /// <para>
     /// A handler that throws while a message is applied leaves the session
     /// <see cref="SessionStatus.Faulted"/>, and its exception comes out of the call that applied the
@@ -100,6 +100,7 @@ namespace WorldEngine.Cardinal
         private readonly WireWriter _writer = new WireWriter();
 
         private ITransport? _transport;
+        private InboundBudget _budget = InboundBudget.Default;
         private bool _writerBusy;
         private bool _applying;
 
@@ -177,6 +178,40 @@ namespace WorldEngine.Cardinal
         /// <summary>How many commands are waiting for a reply.</summary>
         public int PendingCommands => _pending.Count;
 
+        /// <summary>
+        /// The limits on what a stream may leave waiting for <see cref="Poll"/>. Every transport the
+        /// session connects takes it, the current one at once.
+        /// </summary>
+        public InboundBudget InboundBudget
+        {
+            get => _budget;
+            set
+            {
+                _budget = value ?? throw new ArgumentNullException(nameof(value));
+                if (_transport != null)
+                {
+                    _transport.Inbound.Budget = value;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Whether the session ended the last stream because it fell behind it: a message waited
+        /// longer than <see cref="InboundBudget"/> allows. What waited was dropped, and the state is
+        /// as of the last frame applied. Connect again for a new baseline. <see cref="Connect"/>
+        /// sets it false.
+        /// </summary>
+        public bool FellBehind { get; private set; }
+
+        /// <summary>How many messages have arrived on the stream and wait for <see cref="Poll"/>.</summary>
+        public int InboundMessages => _transport?.Inbound.Count ?? 0;
+
+        /// <summary>How many bytes the messages that wait for <see cref="Poll"/> hold.</summary>
+        public long InboundBytes => _transport?.Inbound.Bytes ?? 0;
+
+        /// <summary>How long the oldest message that waits for <see cref="Poll"/> has waited.</summary>
+        public TimeSpan InboundAge => _transport?.Inbound.OldestAge ?? TimeSpan.Zero;
+
         /// <summary>Raised when <see cref="Status"/> changes.</summary>
         public event Action<SessionStatus>? StatusChanged;
 
@@ -220,8 +255,9 @@ namespace WorldEngine.Cardinal
         }
 
         /// <summary>
-        /// Starts a stream on the transport: sends the client's hello, with the stream epoch the
-        /// session last saw. Any earlier transport is closed. Commands still waiting stay waiting
+        /// Starts a stream on the transport: gives its <see cref="ITransport.Inbound"/> queue the
+        /// session's <see cref="InboundBudget"/> and sends the client's hello, with the stream epoch
+        /// the session last saw. Any earlier transport is closed. Commands still waiting stay waiting
         /// until the shard's hello says whether their stream epoch survived.
         /// </summary>
         public void Connect(ITransport transport)
@@ -238,13 +274,15 @@ namespace WorldEngine.Cardinal
 
             if (_transport != null && !ReferenceEquals(_transport, transport))
             {
-                _transport.Close();
+                GiveUp(_transport);
             }
 
             _transport = transport;
             _stream++;
             _helloSeen = false;
             _baselineOpen = false;
+            FellBehind = false;
+            transport.Inbound.Budget = _budget;
 
             WireWriter writer = RentWriter();
             try
@@ -265,9 +303,19 @@ namespace WorldEngine.Cardinal
         }
 
         /// <summary>
-        /// Applies every message the transport has, in order, and notices the end of the stream.
-        /// Call it once per frame of the game. It returns how many messages it applied.
+        /// Applies the messages that have arrived, in order, at most
+        /// <see cref="InboundBudget.MaxMessagesPerPoll"/> of them, and notices the end of the stream
+        /// once nothing is left. What it does not apply waits for the next call. Call it once per
+        /// frame of the game. It returns how many messages it applied.
         /// </summary>
+        /// <remarks>
+        /// A session whose oldest waiting message has waited longer than
+        /// <see cref="InboundBudget.MaxAge"/> has fallen behind (<see cref="FellBehind"/>): Poll
+        /// applies none of what waits. It ends the stream and drops what waited, and the session
+        /// is <see cref="SessionStatus.Disconnected"/>, with the state as of the last frame
+        /// applied. The commands that wait fail with <see cref="ResultCode.Disconnected"/>, as for
+        /// any stream that ended. Connect again for a new baseline.
+        /// </remarks>
         public int Poll()
         {
             ITransport? transport = _transport;
@@ -276,11 +324,23 @@ namespace WorldEngine.Cardinal
                 return 0;
             }
 
+            InboundQueue inbound = transport.Inbound;
             int applied = 0;
-            while (ReferenceEquals(transport, _transport) && Open && transport.TryReceive(out ReadOnlyMemory<byte> message))
+            if (Open && inbound.Overflowed)
             {
-                Receive(message.Span);
-                applied++;
+                // Behind: the stream ends here, and is noticed below like any other that ended.
+                FellBehind = true;
+                transport.Close();
+                inbound.Clear();
+            }
+            else
+            {
+                int budget = _budget.MaxMessagesPerPoll;
+                while (applied < budget && ReferenceEquals(transport, _transport) && Open && inbound.TryTake(out ReadOnlyMemory<byte> message))
+                {
+                    Receive(message.Span);
+                    applied++;
+                }
             }
 
             if (ReferenceEquals(transport, _transport) && Open && transport.IsClosed)
@@ -296,8 +356,10 @@ namespace WorldEngine.Cardinal
 
         /// <summary>
         /// Applies one <c>ServerMessage</c>. <see cref="Poll"/> calls it; a host that gets its
-        /// messages some other way may call it directly. A malformed message, or one that breaks the
-        /// protocol, closes the stream and leaves the session <see cref="SessionStatus.Faulted"/>.
+        /// messages some other way may call it directly, and then keeps its own budget:
+        /// <see cref="InboundBudget"/> holds for the transport and Poll only. A malformed message,
+        /// or one that breaks the protocol, closes the stream and leaves the session
+        /// <see cref="SessionStatus.Faulted"/>.
         /// </summary>
         public void Receive(ReadOnlySpan<byte> message)
         {
@@ -466,7 +528,7 @@ namespace WorldEngine.Cardinal
             }
 
             _stream++;
-            _transport?.Close();
+            GiveUp(_transport);
             EndStream(SessionStatus.Closed, ResultCode.Closed, "the session was closed");
         }
 
@@ -500,6 +562,21 @@ namespace WorldEngine.Cardinal
             }
         }
 
+        /// <summary>
+        /// Closes a transport the session is done with and drops what waits in its queue, so that a
+        /// reader held back by a full queue is let go.
+        /// </summary>
+        private static void GiveUp(ITransport? transport)
+        {
+            if (transport == null)
+            {
+                return;
+            }
+
+            transport.Close();
+            transport.Inbound.Release();
+        }
+
         private void SetStatus(SessionStatus status)
         {
             if (Status == status)
@@ -518,7 +595,7 @@ namespace WorldEngine.Cardinal
         private List<Exception>? Fault(string reason)
         {
             FaultReason = reason;
-            _transport?.Close();
+            GiveUp(_transport);
             List<Exception>? errors = null;
             EndStream(SessionStatus.Faulted, ResultCode.Disconnected, "the stream was closed: " + reason, ref errors);
             return errors;
@@ -722,7 +799,7 @@ namespace WorldEngine.Cardinal
             if (status != HelloOk)
             {
                 // Any status but OK is a refusal, whether this client knows it or not.
-                _transport?.Close();
+                GiveUp(_transport);
                 EndStream(SessionStatus.Refused, ResultCode.Refused, text, ref _deferred);
                 return;
             }
