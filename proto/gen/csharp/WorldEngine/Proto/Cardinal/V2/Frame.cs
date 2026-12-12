@@ -108,8 +108,10 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     /// </summary>
     [pbr::OriginalName("HELLO_STATUS_OK")] Ok = 1,
     /// <summary>
-    /// The client's protocol epoch is not the shard's: the client must be updated. The server
-    /// sends nothing else and ends the stream.
+    /// The shard cannot serve the client: its protocol epoch is not the shard's, or its schema hash
+    /// is not one the shard accepts (see ClientHello.schema_hash). The client, or the shard when the
+    /// client is the newer of the two, must be updated; the message says which case it is. The
+    /// server sends nothing else and ends the stream.
     /// </summary>
     [pbr::OriginalName("HELLO_STATUS_UPDATE_REQUIRED")] UpdateRequired = 2,
   }
@@ -888,9 +890,13 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     public const int SchemaHashFieldNumber = 2;
     private pb::ByteString schemaHash_ = pb::ByteString.Empty;
     /// <summary>
-    /// The schema hash of that cardinal.lock, as the generator emitted it. Opaque: compare it for
-    /// equality and nothing else. Within one protocol epoch a client and a shard with different
-    /// hashes still interoperate, because schema changes inside an epoch are additions only.
+    /// The schema hash of that cardinal.lock, as the generator emitted it: 32 bytes. Opaque: compare
+    /// it for equality and nothing else. The shard serves a client whose hash is that of its own
+    /// lock or of a lock its lock descends from at the same protocol epoch, which it reads from its
+    /// lock's history: inside one epoch a lock only adds to what its ancestors pinned. It refuses any
+    /// other hash, empty included: two locks generated separately from one ancestor (siblings) can
+    /// give one type ID to two different types at the same epoch, and so can a newer revision of the
+    /// shard's lock.
     /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
@@ -1179,7 +1185,8 @@ namespace WorldEngine.Proto.Cardinal.V2 {
     public const int SchemaHashFieldNumber = 2;
     private pb::ByteString schemaHash_ = pb::ByteString.Empty;
     /// <summary>
-    /// The schema hash of the shard's cardinal.lock.
+    /// The schema hash of the shard's cardinal.lock. A client the shard served has this hash or that
+    /// of an ancestor of the shard's lock.
     /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
