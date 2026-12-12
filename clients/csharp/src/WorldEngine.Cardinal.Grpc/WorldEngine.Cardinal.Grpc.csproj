@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The Cardinal client's transport over gRPC: SessionService of session.proto, on Grpc.Net.Client.
+    It is an assembly of its own so that the runtime keeps referencing nothing outside the BCL: a
+    game that brings another transport, or replays recorded frames, does not carry gRPC.
+    Like the runtime it targets netstandard2.1 and C# 9, so that Unity can take it as source.
+  -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <RootNamespace>WorldEngine.Cardinal.Grpc</RootNamespace>
+    <AssemblyName>WorldEngine.Cardinal.Grpc</AssemblyName>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Grpc.Net.Client" Version="2.71.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../WorldEngine.Cardinal/WorldEngine.Cardinal.csproj" />
+  </ItemGroup>
+
+</Project>

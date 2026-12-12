@@ -1,0 +1,7 @@
+{
+  "name": "WorldEngine.Cardinal",
+  "rootNamespace": "WorldEngine.Cardinal",
+  "references": [],
+  "noEngineReferences": true,
+  "autoReferenced": false
+}

@@ -21,7 +21,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file worldengine/cardinal/v2/frame.proto.
  */
 export const file_worldengine_cardinal_v2_frame: GenFile = /*@__PURE__*/
-  fileDesc("CiN3b3JsZGVuZ2luZS9jYXJkaW5hbC92Mi9mcmFtZS5wcm90bxIXd29ybGRlbmdpbmUuY2FyZGluYWwudjIigwEKDUNsaWVudE1lc3NhZ2USNQoFaGVsbG8YASABKAsyJC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5DbGllbnRIZWxsb0gAEjMKB2NvbW1hbmQYAiABKAsyIC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5Db21tYW5kSABCBgoEa2luZCK5AQoNU2VydmVyTWVzc2FnZRI1CgVoZWxsbxgBIAEoCzIkLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlNlcnZlckhlbGxvSAASNQoIYmFzZWxpbmUYAiABKAsyIS53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5CYXNlbGluZUgAEjIKBHRpY2sYAyABKAsyIi53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5UaWNrRnJhbWVIAEIGCgRraW5kIlYKC0NsaWVudEhlbGxvEhYKDnByb3RvY29sX2Vwb2NoGAEgASgNEhMKC3NjaGVtYV9oYXNoGAIgASgMEhQKDHN0cmVhbV9lcG9jaBgDIAEoBEoECAQQBSK2AQoLU2VydmVySGVsbG8SFgoOcHJvdG9jb2xfZXBvY2gYASABKA0SEwoLc2NoZW1hX2hhc2gYAiABKAwSFAoMc3RyZWFtX2Vwb2NoGAMgASgEEjQKBnN0YXR1cxgEIAEoDjIkLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLkhlbGxvU3RhdHVzEg8KB21lc3NhZ2UYBSABKAkSEQoJdGlja19yYXRlGAYgASgNSgQIBxAISgQICBAJIjgKB0NvbW1hbmQSCwoDc2VxGAEgASgEEg8KB3R5cGVfaWQYAiABKA0SDwoHcGF5bG9hZBgDIAEoDCKbAQoIQmFzZWxpbmUSDAoEdGljaxgBIAEoBBI1CgZ0YWJsZXMYAiADKAsyJS53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5UYWJsZVVwc2VydHMSPAoKc2luZ2xldG9ucxgDIAMoCzIoLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlNpbmdsZXRvblVwc2VydBIMCgRtb3JlGAQgASgIIrwCCglUaWNrRnJhbWUSDAoEdGljaxgBIAEoBBI2Cgd1cHNlcnRzGAIgAygLMiUud29ybGRlbmdpbmUuY2FyZGluYWwudjIuVGFibGVVcHNlcnRzEjwKCnNpbmdsZXRvbnMYAyADKAsyKC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5TaW5nbGV0b25VcHNlcnQSMwoGZXZlbnRzGAQgAygLMiMud29ybGRlbmdpbmUuY2FyZGluYWwudjIuRXZlbnRCYXRjaBI2CgdkZWxldGVzGAUgAygLMiUud29ybGRlbmdpbmUuY2FyZGluYWwudjIuVGFibGVEZWxldGVzEi8KB3JlcGxpZXMYBiADKAsyHi53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5SZXBseRINCgVyZXNldBgHIAEoCCJTCgxUYWJsZVVwc2VydHMSDwoHdHlwZV9pZBgBIAEoDRIPCgdpbmRleGVzGAIgAygNEhMKC2dlbmVyYXRpb25zGAMgAygNEgwKBHJvd3MYBCADKAwiMQoPU2luZ2xldG9uVXBzZXJ0Eg8KB3R5cGVfaWQYASABKA0SDQoFdmFsdWUYAiABKAwiLwoKRXZlbnRCYXRjaBIPCgd0eXBlX2lkGAEgASgNEhAKCHBheWxvYWRzGAIgAygMIkUKDFRhYmxlRGVsZXRlcxIPCgd0eXBlX2lkGAEgASgNEg8KB2luZGV4ZXMYAiADKA0SEwoLZ2VuZXJhdGlvbnMYAyADKA0iVwoFUmVwbHkSCwoDc2VxGAEgASgEEjAKBGNvZGUYAiABKA4yIi53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5SZXBseUNvZGUSDwoHbWVzc2FnZRgDIAEoCSpiCgtIZWxsb1N0YXR1cxIcChhIRUxMT19TVEFUVVNfVU5TUEVDSUZJRUQQABITCg9IRUxMT19TVEFUVVNfT0sQARIgChxIRUxMT19TVEFUVVNfVVBEQVRFX1JFUVVJUkVEEAIq0gEKCVJlcGx5Q29kZRIaChZSRVBMWV9DT0RFX1VOU1BFQ0lGSUVEEAASEQoNUkVQTFlfQ09ERV9PSxABEhcKE1JFUExZX0NPREVfUkVKRUNURUQQAhIXChNSRVBMWV9DT0RFX0lOVEVSTkFMEAMSGAoUUkVQTFlfQ09ERV9VTkhBTkRMRUQQBBIYChRSRVBMWV9DT0RFX0ZPUkJJRERFThAFEhYKElJFUExZX0NPREVfVU5LTk9XThAGEhgKFFJFUExZX0NPREVfTUFMRk9STUVEEAdCdFpSZ2l0aHViLmNvbS9hcmd1cy1sYWJzL3dvcmxkLWVuZ2luZS9wcm90by9nZW4vZ28vd29ybGRlbmdpbmUvY2FyZGluYWwvdjI7Y2FyZGluYWx2MqoCHVdvcmxkRW5naW5lLlByb3RvLkNhcmRpbmFsLlYyYgZwcm90bzM");
+  fileDesc("CiN3b3JsZGVuZ2luZS9jYXJkaW5hbC92Mi9mcmFtZS5wcm90bxIXd29ybGRlbmdpbmUuY2FyZGluYWwudjIigwEKDUNsaWVudE1lc3NhZ2USNQoFaGVsbG8YASABKAsyJC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5DbGllbnRIZWxsb0gAEjMKB2NvbW1hbmQYAiABKAsyIC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5Db21tYW5kSABCBgoEa2luZCK5AQoNU2VydmVyTWVzc2FnZRI1CgVoZWxsbxgBIAEoCzIkLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlNlcnZlckhlbGxvSAASNQoIYmFzZWxpbmUYAiABKAsyIS53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5CYXNlbGluZUgAEjIKBHRpY2sYAyABKAsyIi53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5UaWNrRnJhbWVIAEIGCgRraW5kIoIBCgtDbGllbnRIZWxsbxIWCg5wcm90b2NvbF9lcG9jaBgBIAEoDRITCgtzY2hlbWFfaGFzaBgCIAEoDBIUCgxzdHJlYW1fZXBvY2gYAyABKAQSHAoPcmVjb25uZWN0X3Rva2VuGAQgASgMSACIAQFCEgoQX3JlY29ubmVjdF90b2tlbiLJAQoLU2VydmVySGVsbG8SFgoOcHJvdG9jb2xfZXBvY2gYASABKA0SEwoLc2NoZW1hX2hhc2gYAiABKAwSFAoMc3RyZWFtX2Vwb2NoGAMgASgEEjQKBnN0YXR1cxgEIAEoDjIkLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLkhlbGxvU3RhdHVzEg8KB21lc3NhZ2UYBSABKAkSEQoJdGlja19yYXRlGAYgASgNEhcKD3JlY29ubmVjdF90b2tlbhgIIAEoDEoECAcQCCI4CgdDb21tYW5kEgsKA3NlcRgBIAEoBBIPCgd0eXBlX2lkGAIgASgNEg8KB3BheWxvYWQYAyABKAwimwEKCEJhc2VsaW5lEgwKBHRpY2sYASABKAQSNQoGdGFibGVzGAIgAygLMiUud29ybGRlbmdpbmUuY2FyZGluYWwudjIuVGFibGVVcHNlcnRzEjwKCnNpbmdsZXRvbnMYAyADKAsyKC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5TaW5nbGV0b25VcHNlcnQSDAoEbW9yZRgEIAEoCCK8AgoJVGlja0ZyYW1lEgwKBHRpY2sYASABKAQSNgoHdXBzZXJ0cxgCIAMoCzIlLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlRhYmxlVXBzZXJ0cxI8CgpzaW5nbGV0b25zGAMgAygLMigud29ybGRlbmdpbmUuY2FyZGluYWwudjIuU2luZ2xldG9uVXBzZXJ0EjMKBmV2ZW50cxgEIAMoCzIjLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLkV2ZW50QmF0Y2gSNgoHZGVsZXRlcxgFIAMoCzIlLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlRhYmxlRGVsZXRlcxIvCgdyZXBsaWVzGAYgAygLMh4ud29ybGRlbmdpbmUuY2FyZGluYWwudjIuUmVwbHkSDQoFcmVzZXQYByABKAgiUwoMVGFibGVVcHNlcnRzEg8KB3R5cGVfaWQYASABKA0SDwoHaW5kZXhlcxgCIAMoDRITCgtnZW5lcmF0aW9ucxgDIAMoDRIMCgRyb3dzGAQgAygMIjEKD1NpbmdsZXRvblVwc2VydBIPCgd0eXBlX2lkGAEgASgNEg0KBXZhbHVlGAIgASgMIi8KCkV2ZW50QmF0Y2gSDwoHdHlwZV9pZBgBIAEoDRIQCghwYXlsb2FkcxgCIAMoDCJFCgxUYWJsZURlbGV0ZXMSDwoHdHlwZV9pZBgBIAEoDRIPCgdpbmRleGVzGAIgAygNEhMKC2dlbmVyYXRpb25zGAMgAygNIlcKBVJlcGx5EgsKA3NlcRgBIAEoBBIwCgRjb2RlGAIgASgOMiIud29ybGRlbmdpbmUuY2FyZGluYWwudjIuUmVwbHlDb2RlEg8KB21lc3NhZ2UYAyABKAkqYgoLSGVsbG9TdGF0dXMSHAoYSEVMTE9fU1RBVFVTX1VOU1BFQ0lGSUVEEAASEwoPSEVMTE9fU1RBVFVTX09LEAESIAocSEVMTE9fU1RBVFVTX1VQREFURV9SRVFVSVJFRBACKoQCCglSZXBseUNvZGUSGgoWUkVQTFlfQ09ERV9VTlNQRUNJRklFRBAAEhEKDVJFUExZX0NPREVfT0sQARIXChNSRVBMWV9DT0RFX1JFSkVDVEVEEAISFwoTUkVQTFlfQ09ERV9JTlRFUk5BTBADEhgKFFJFUExZX0NPREVfVU5IQU5ETEVEEAQSGAoUUkVQTFlfQ09ERV9GT1JCSURERU4QBRIWChJSRVBMWV9DT0RFX1VOS05PV04QBhIYChRSRVBMWV9DT0RFX01BTEZPUk1FRBAHEhgKFFJFUExZX0NPREVfVEhST1RUTEVEEAgSFgoSUkVQTFlfQ09ERV9FWFBJUkVEEAlCdFpSZ2l0aHViLmNvbS9hcmd1cy1sYWJzL3dvcmxkLWVuZ2luZS9wcm90by9nZW4vZ28vd29ybGRlbmdpbmUvY2FyZGluYWwvdjI7Y2FyZGluYWx2MqoCHVdvcmxkRW5naW5lLlByb3RvLkNhcmRpbmFsLlYyYgZwcm90bzM");
 
 /**
  * ClientMessage is one message from a client to a shard on a session stream.
@@ -138,6 +138,19 @@ export type ClientHello = Message<"worldengine.cardinal.v2.ClientHello"> & {
    * @generated from field: uint64 stream_epoch = 3;
    */
   streamEpoch: bigint;
+
+  /**
+   * The reconnect token from that ServerHello: it names the sequence space the client's command
+   * numbers are counted in. A client that holds none, because it has just started, sends the
+   * field with no bytes in it: the shard then starts a sequence space for it, so its numbers can
+   * begin at 1 whatever an earlier instance of the same identity sent.
+   *
+   * A client from before the token does not send the field at all. The shard serves it as it
+   * always did: its numbers go on in the sequence space its identity has.
+   *
+   * @generated from field: optional bytes reconnect_token = 4;
+   */
+  reconnectToken?: Uint8Array;
 };
 
 /**
@@ -197,6 +210,18 @@ export type ServerHello = Message<"worldengine.cardinal.v2.ServerHello"> & {
    * @generated from field: uint32 tick_rate = 6;
    */
   tickRate: number;
+
+  /**
+   * Names the sequence space the shard counts this session's command numbers in. Opaque: a
+   * client keeps it with the stream epoch, sends both in its next ClientHello, and compares what
+   * comes back for equality. Equal means the shard still remembers the client's recent numbers:
+   * the client sends its unanswered commands again, with their numbers, and goes on counting.
+   * Different, inside one stream epoch, means the shard has started a new sequence space: the
+   * client fails its unanswered commands, whose outcome it cannot learn, and counts from 1 again.
+   *
+   * @generated from field: bytes reconnect_token = 8;
+   */
+  reconnectToken: Uint8Array;
 };
 
 /**
@@ -214,8 +239,11 @@ export const ServerHelloSchema: GenMessage<ServerHello> = /*@__PURE__*/
 export type Command = Message<"worldengine.cardinal.v2.Command"> & {
   /**
    * The client's sequence number for this command, echoed in its Reply. A client starts at 1,
-   * counts up by 1, and never reuses a number for a different command under the same identity
-   * inside one stream epoch.
+   * counts up by 1, and never reuses a number for a different command inside one sequence space
+   * (see ServerHello.reconnect_token). After a reconnect into the same sequence space it sends
+   * a command that has no reply yet again, under the number it had. It never sends a number 128
+   * or more above that of its oldest command without a reply: the shard remembers that many
+   * numbers back, and no further.
    *
    * @generated from field: uint64 seq = 1;
    */
@@ -630,6 +658,23 @@ export enum ReplyCode {
    * @generated from enum value: REPLY_CODE_MALFORMED = 7;
    */
   MALFORMED = 7,
+
+  /**
+   * The shard did not take the command: its sender is over the rate limit. The command did not
+   * run and its number is spent: send it again later, under a new number.
+   *
+   * @generated from enum value: REPLY_CODE_THROTTLED = 8;
+   */
+  THROTTLED = 8,
+
+  /**
+   * The command's number is older than the numbers the shard remembers of its sender. The shard
+   * did not run it now and cannot say whether it ran before. A client that keeps its numbers
+   * within 128 of its oldest unanswered command never gets this.
+   *
+   * @generated from enum value: REPLY_CODE_EXPIRED = 9;
+   */
+  EXPIRED = 9,
 }
 
 /**

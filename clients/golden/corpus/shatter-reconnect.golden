@@ -1,0 +1,141 @@
+# Cardinal golden frame corpus. Do not edit: clients/golden/doc.go describes the format,
+# and `go test ./clients/golden -run TestCorpus -update` writes the files.
+schema shatter
+
+# A client that has just started holds no reconnect token: its hello carries the field with no
+# bytes in it. The shard's hello names the sequence space its commands are counted in.
+connect 0a2608011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f22200
+want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
+recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d41
+want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
+recv 121c080512180804120201021a020101220608c80110c801220408641064
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["add combat.Health 4294967297","add combat.Health 8589934593","status live","baseline"],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+
+# Three commands, and a frame that answers the second alone: replies are told apart by their
+# sequence number, whatever order they come in.
+command 1211080110011a0b0901000000020000001002
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":[],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+command 1211080210011a0b0901000000020000001004
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1","2"],"trace":[],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+command 1211080310011a0b0901000000020000001006
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1","2","3"],"trace":[],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+recv 1a080806320408021001
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1","3"],"trace":["done 2 1 \"\"","frame 6 skipped 0"],"state":{"ready":true,"tick":"6","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+
+# The stream ends. The two commands without a reply go on waiting.
+close
+want {"status":"disconnected","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1","3"],"trace":["status disconnected"],"state":{"ready":true,"tick":"6","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+
+# The next stream: the client's hello carries the stream epoch and the token it holds, and the
+# shard's hello has the same token. The shard still knows the client's numbers, so the client
+# sends the waiting commands again, oldest first, under the numbers they had.
+connect 0a2f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d41
+want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1","3"],"trace":["status connecting"],"state":{"ready":true,"tick":"6","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d41
+send 1211080110011a0b0901000000020000001002
+send 1211080310011a0b0901000000020000001006
+want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1","3"],"trace":["resend 1","resend 3","status syncing"],"state":{"ready":true,"tick":"6","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+recv 121c081412180804120201021a020101220608c80110c801220408641064
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1","3"],"trace":["remove combat.Health 4294967297","remove combat.Health 8589934593","add combat.Health 4294967297","add combat.Health 8589934593","status live","baseline"],"state":{"ready":true,"tick":"20","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+
+# The shard answers them, in its own order. The reply to the second command comes once more,
+# as it can when a command was sent on two streams, and nobody is waiting for it now.
+recv 1a2408153204080210013214080310021a0e6e6f207375636820746172676574320408011001
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["done 3 2 \"no such target\"","done 1 1 \"\"","frame 21 skipped 0"],"state":{"ready":true,"tick":"21","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+
+# A stream opened over one that is still open is the same: the waiting command goes again.
+command 120f080410021a09090100000001000000
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["4"],"trace":[],"state":{"ready":true,"tick":"21","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+connect 0a2f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d41
+want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["4"],"trace":["status connecting"],"state":{"ready":true,"tick":"21","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d41
+send 120f080410021a09090100000001000000
+want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["4"],"trace":["resend 4","status syncing"],"state":{"ready":true,"tick":"21","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+recv 121c081e12180804120201021a020101220608c80110c801220408641064
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["4"],"trace":["remove combat.Health 4294967297","remove combat.Health 8589934593","add combat.Health 4294967297","add combat.Health 8589934593","status live","baseline"],"state":{"ready":true,"tick":"30","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+
+# The stream ends, and the next hello has another token in the same stream epoch: the shard
+# forgot the client, or another instance of its identity took its place. The client cannot
+# learn what became of the command that waits, fails it with its own code, and counts from 1
+# again. The state is still of this stream epoch: nothing is dropped.
+close
+want {"status":"disconnected","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["4"],"trace":["status disconnected"],"state":{"ready":true,"tick":"30","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+connect 0a2f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d41
+want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["4"],"trace":["status connecting"],"state":{"ready":true,"tick":"30","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d42
+want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["done 4 -6","space","status syncing"],"state":{"ready":true,"tick":"30","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+recv 121c082812180804120201021a020101220608c80110c801220408641064
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["remove combat.Health 4294967297","remove combat.Health 8589934593","add combat.Health 4294967297","add combat.Health 8589934593","status live","baseline"],"state":{"ready":true,"tick":"40","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+command 1211080110011a0b0901000000010000001008
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":[],"state":{"ready":true,"tick":"40","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+
+# A reply under a number of the sequence space that is gone answers nothing.
+recv 1a0e0829320408041001320408011001
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["done 1 1 \"\"","frame 41 skipped 0"],"state":{"ready":true,"tick":"41","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+
+# A refusal fails the commands that wait: the stream after it could be of any shard.
+command 1211080210011a0b090100000001000000100a
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["2"],"trace":[],"state":{"ready":true,"tick":"41","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+close
+want {"status":"disconnected","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["2"],"trace":["status disconnected"],"state":{"ready":true,"tick":"41","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+connect 0a2f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d42
+want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["2"],"trace":["status connecting"],"state":{"ready":true,"tick":"41","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+recv 0a17080220022a117570646174652074686520636c69656e74
+want {"status":"refused","streamEpoch":"41","tickRate":20,"helloStatus":2,"pending":[],"trace":["status refused","done 2 -4"],"state":{"ready":true,"tick":"41","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+
+# The application is started again: a new client, which holds nothing. Its hello names no
+# stream epoch and carries no token, the shard starts a sequence space for it, and its first
+# command is number 1 whatever the instance before it sent.
+session
+want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
+connect 0a2608011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f22200
+want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
+recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d43
+want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
+recv 121c083212180804120201021a020101220608c80110c801220408641064
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["add combat.Health 4294967297","add combat.Health 8589934593","status live","baseline"],"state":{"ready":true,"tick":"50","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+command 1211080110011a0b090100000002000000100c
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":[],"state":{"ready":true,"tick":"50","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+recv 1a080833320408011001
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["done 1 1 \"\"","frame 51 skipped 0"],"state":{"ready":true,"tick":"51","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+
+# Another instance of the same identity opens a session, and the shard ends this one and says
+# so. The client fails the command that waits, with its own code, and does not connect again
+# by itself: two instances that both did would replace each other for ever.
+command 1211080210011a0b0901000000020000001010
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["2"],"trace":[],"state":{"ready":true,"tick":"51","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+superseded
+want {"status":"superseded","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status superseded","done 2 -8"],"state":{"ready":true,"tick":"51","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+
+# Its user asks for it back. The other instance was given a sequence space of its own, so the
+# shard starts one more for this client, which counts from 1 again.
+connect 0a2f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d43
+want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status connecting"],"state":{"ready":true,"tick":"51","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d44
+want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["space","status syncing"],"state":{"ready":true,"tick":"51","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+recv 121c083712180804120201021a020101220608c80110c801220408641064
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["remove combat.Health 4294967297","remove combat.Health 8589934593","add combat.Health 4294967297","add combat.Health 8589934593","status live","baseline"],"state":{"ready":true,"tick":"55","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+command 1211080110011a0b0901000000020000001012
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":[],"state":{"ready":true,"tick":"55","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+recv 1a080838320408011001
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["done 1 1 \"\"","frame 56 skipped 0"],"state":{"ready":true,"tick":"56","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+
+# A shard from before the token sends none, on this stream and on the next: no token twice is
+# the same sequence space, the one the identity always had.
+session
+want {"status":"idle","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":[],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
+connect 0a2608011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f22200
+want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
+recv 0a2a08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014
+want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
+recv 121c083c12180804120201021a020101220608c80110c801220408641064
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["add combat.Health 4294967297","add combat.Health 8589934593","status live","baseline"],"state":{"ready":true,"tick":"60","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+command 1211080110011a0b090100000002000000100e
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":[],"state":{"ready":true,"tick":"60","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+close
+want {"status":"disconnected","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":["status disconnected"],"state":{"ready":true,"tick":"60","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+connect 0a2808011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f218292200
+want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":["status connecting"],"state":{"ready":true,"tick":"60","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+recv 0a2a08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014
+send 1211080110011a0b090100000002000000100e
+want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":["resend 1","status syncing"],"state":{"ready":true,"tick":"60","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}

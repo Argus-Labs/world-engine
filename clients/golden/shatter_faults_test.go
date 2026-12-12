@@ -159,6 +159,27 @@ func shatterFaults(t *testing.T) *golden.Script {
 	short[0].Generations = short[0].GetGenerations()[:1]
 	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 5, Tables: short}))
 
+	s.Comment("A baseline whose second part is of another tick than its first: the parts of one baseline")
+	s.Comment("are of one tick.")
+	s.Session()
+	s.Connect()
+	s.Recv(f.hello(41, 20))
+	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 5, More: true, Tables: one}))
+	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 6, Tables: f.upserts(row{bob, combat.Health{Current: 4, Max: 4}})}))
+
+	live("A row whose key has generation 0. Generations start at 1: the key names no entity.")
+	s.Recv(f.tick(&cardinalv2.TickFrame{
+		Tick: 6, Upserts: f.upserts(row{ent(bob.Index(), 0), combat.Health{Current: 4, Max: 4}}),
+	}))
+
+	s.Comment("A delete with generation 0 names no row the client can hold, and is ignored like any other")
+	s.Comment("delete of a row it does not hold.")
+	s.Session()
+	s.Connect()
+	s.Recv(f.hello(41, 20))
+	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 5, Tables: one}))
+	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 6, Deletes: f.deletes(row{ent(alice.Index(), 0), combat.Health{}})}))
+
 	s.Comment("A message with nothing in it, and one that is not protobuf at all.")
 	s.Session()
 	s.Connect()

@@ -3,6 +3,7 @@ package golden
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -88,10 +89,41 @@ func (s *Script) Command(body any) error {
 	return nil
 }
 
+// Ask is the step in which the application asks for a command and the client does not send it,
+// because its number would be Window or more above the oldest command without a reply. It fails
+// when the client would have sent the command.
+func (s *Script) Ask(body any) error {
+	message, err := s.client.Would(body)
+	if err != nil {
+		return err
+	}
+
+	if _, err = s.client.Send(body); !errors.Is(err, ErrBacklog) {
+		return fmt.Errorf("golden: the client did not hold the command back: %w", err)
+	}
+
+	s.step("ask", message)
+
+	return nil
+}
+
 // Close is the step in which the stream ends.
 func (s *Script) Close() {
 	s.client.Close()
 	s.step("close", nil)
+}
+
+// Superseded is the step in which the shard ends the stream because a newer session of the same
+// identity replaced this one.
+func (s *Script) Superseded() {
+	s.client.Superseded()
+	s.step("superseded", nil)
+}
+
+// Abandon is the step in which the application gives up the commands that wait for a reply.
+func (s *Script) Abandon() {
+	s.client.Abandon()
+	s.step("abandon", nil)
 }
 
 func (s *Script) step(verb string, message []byte) {
@@ -101,6 +133,11 @@ func (s *Script) step(verb string, message []byte) {
 
 	if message != nil {
 		s.text.WriteString(" " + hex.EncodeToString(message))
+	}
+
+	// What the client sent by itself because of the step: the commands it sends again.
+	for _, sent := range s.client.Sent() {
+		s.text.WriteString("\nsend " + hex.EncodeToString(sent))
 	}
 
 	want := s.client.Want()

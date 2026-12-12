@@ -419,3 +419,74 @@ func TestMirrorHello(t *testing.T) {
 	assert.False(t, m.Ready())
 	assert.Zero(t, m.Tick())
 }
+
+// TestMirrorHelloBeginsASession: a mirror kept across sessions does not show the events and
+// replies of the last frame of one session as those of the next, and it carries the reconnect
+// token from each ServerHello to the ClientHello that opens the session after it.
+func TestMirrorHelloBeginsASession(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+
+	hello := func(h *cardinalv2.ServerHello) []byte {
+		return marshal(t, &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Hello{Hello: h}})
+	}
+
+	const statusOK = cardinalv2.HelloStatus_HELLO_STATUS_OK
+
+	// A client that has just started asks for a sequence space of its own: the token field is in
+	// its hello, with no bytes in it. A client from before the token would not send the field.
+	first := replica.NewMirror(w.catalog).Hello()
+	hash := w.catalog.SchemaHash()
+
+	assert.Equal(t, w.catalog.Epoch(), first.GetProtocolEpoch())
+	assert.Equal(t, hash[:], first.GetSchemaHash())
+	assert.Zero(t, first.GetStreamEpoch())
+	assert.NotNil(t, first.GetReconnectToken())
+	assert.Empty(t, first.GetReconnectToken())
+
+	m := readyMirror(t, w)
+	assert.Nil(t, m.ReconnectToken())
+
+	require.NoError(t, m.Apply(hello(&cardinalv2.ServerHello{
+		Status: statusOK, StreamEpoch: 7, ReconnectToken: []byte("token-1"),
+	})))
+	assert.Equal(t, []byte("token-1"), m.ReconnectToken())
+
+	next := m.Hello()
+	assert.Equal(t, uint64(7), next.GetStreamEpoch())
+	assert.Equal(t, []byte("token-1"), next.GetReconnectToken())
+
+	require.NoError(t, m.Apply(marshal(t, frameMsg(&cardinalv2.TickFrame{
+		Tick:    11,
+		Events:  []*cardinalv2.EventBatch{{TypeId: typeID[Shout](w), Payloads: [][]byte{encode(w, Shout{})}}},
+		Replies: []*cardinalv2.Reply{{Seq: 1, Code: cardinalv2.ReplyCode_REPLY_CODE_OK}},
+		Reset_:  true,
+	}))))
+	require.Len(t, m.Events(), 1)
+	require.Len(t, m.Replies(), 1)
+	require.True(t, m.WasReset())
+
+	// The next session's hello, in the same stream epoch: the state stays, and what the last frame
+	// of the session before it delivered is not delivered again.
+	require.NoError(t, m.Apply(hello(&cardinalv2.ServerHello{
+		Status: statusOK, StreamEpoch: 7, ReconnectToken: []byte("token-2"),
+	})))
+	assert.Empty(t, m.Events())
+	assert.Empty(t, m.Replies())
+	assert.False(t, m.WasReset())
+	assert.Zero(t, m.Skipped())
+	assert.True(t, m.Ready())
+	assert.Equal(t, cardinal.TickNum(11), m.Tick())
+	assert.Equal(t, []byte("token-2"), m.ReconnectToken())
+
+	// A refusal changes nothing, the token included.
+	require.ErrorIs(t, m.Apply(hello(&cardinalv2.ServerHello{ReconnectToken: []byte("token-3")})), replica.ErrRefused)
+	assert.Equal(t, []byte("token-2"), m.ReconnectToken())
+
+	// A shard from before the token sends none, and the client's next hello says so.
+	require.NoError(t, m.Apply(hello(&cardinalv2.ServerHello{Status: statusOK, StreamEpoch: 7})))
+	assert.Empty(t, m.ReconnectToken())
+	assert.NotNil(t, m.Hello().GetReconnectToken())
+	assert.Empty(t, m.Hello().GetReconnectToken())
+}

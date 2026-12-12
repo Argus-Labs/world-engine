@@ -1,0 +1,498 @@
+using System;
+using System.Buffers;
+using System.Collections.Concurrent;
+using System.Threading;
+using System.Threading.Tasks;
+using Grpc.Core;
+
+namespace WorldEngine.Cardinal.Grpc
+{
+    /// <summary>Which RPCs of SessionService carry a session.</summary>
+    public enum GrpcSessionMode
+    {
+        /// <summary>
+        /// <c>Open</c>: one bidirectional stream. It needs HTTP/2 end to end, which means a handler
+        /// that speaks it under the channel.
+        /// </summary>
+        Bidirectional,
+
+        /// <summary>
+        /// <c>Subscribe</c> and <c>Send</c>: a server stream for what the shard sends, and unary
+        /// calls for the commands. It is the same session, for a client that cannot send on a
+        /// stream it is reading: gRPC-Web, and so HTTP/1.1, carries it.
+        /// </summary>
+        ServerStreamAndUnary,
+    }
+
+    /// <summary>
+    /// A session's stream over gRPC: <c>worldengine.cardinal.v2.SessionService</c>, as session.proto
+    /// defines it, on any <see cref="CallInvoker"/>. The messages travel as the bytes the session
+    /// reads and writes; nothing is decoded into message classes on the way, so the assembly needs
+    /// no protobuf runtime.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The session calls <see cref="Send"/> and takes from <see cref="Inbound"/> on the thread that
+    /// drives it, and neither waits: the calls run on the thread pool, and what arrives waits in
+    /// the session's <see cref="InboundQueue"/> for its next <see cref="ShardSession.Poll"/>; while
+    /// that queue is full the transport stops reading. A transport is one stream:
+    /// when it has ended, make a new one and hand it to <see cref="ShardSession.Connect"/>, unless
+    /// <see cref="ShardSession.MayReconnect"/> says not to.
+    /// </para>
+    /// <para>
+    /// The stream ends for the transport when the call ends. A peer that vanished without saying so
+    /// ends it only when the HTTP handler notices, so configure the handler's keep-alive pings.
+    /// </para>
+    /// </remarks>
+    public sealed class GrpcTransport : ITransport, IDisposable
+    {
+        private const string Service = "worldengine.cardinal.v2.SessionService";
+
+        // SendRequest takes at most this many commands.
+        private const int MaxBatch = 256;
+
+        // How long a refused Send waits for the stream to say why it ended before the transport
+        // gives up on it.
+        private static readonly TimeSpan RefusalGrace = TimeSpan.FromSeconds(2);
+
+        private static readonly Marshaller<Raw> Bytes = Marshallers.Create<Raw>(Raw.Serialize, Raw.Deserialize);
+
+        private static readonly Method<Raw, Raw> OpenMethod =
+            new Method<Raw, Raw>(MethodType.DuplexStreaming, Service, "Open", Bytes, Bytes);
+
+        private static readonly Method<Raw, Raw> SubscribeMethod =
+            new Method<Raw, Raw>(MethodType.ServerStreaming, Service, "Subscribe", Bytes, Bytes);
+
+        private static readonly Method<Raw, Raw> SendMethod =
+            new Method<Raw, Raw>(MethodType.Unary, Service, "Send", Bytes, Bytes);
+
+        private readonly CallInvoker _invoker;
+        private readonly Metadata? _headers;
+        private readonly CancellationTokenSource _cancel = new CancellationTokenSource();
+        private readonly InboundQueue _incoming = new InboundQueue();
+        private readonly ConcurrentQueue<Raw> _outgoing = new ConcurrentQueue<Raw>();
+        private readonly SemaphoreSlim _wake = new SemaphoreSlim(0);
+        private readonly object _gate = new object();
+
+        // What follows is the sending task's alone.
+        private readonly WireWriter _batch = new WireWriter();
+        private IClientStreamWriter<Raw>? _requests;
+        private Task? _receiving;
+        private bool _started;
+
+        private byte[] _token = Array.Empty<byte>();
+        private StreamEnd _end;
+        private Status _endStatus;
+        private bool _ended;
+
+        /// <summary>
+        /// Makes a transport for one stream. Nothing is sent until the session's hello, which
+        /// <see cref="ShardSession.Connect"/> writes.
+        /// </summary>
+        /// <param name="invoker">Where the calls go: <c>channel.CreateCallInvoker()</c>.</param>
+        /// <param name="mode">Which RPCs carry the session.</param>
+        /// <param name="headers">
+        /// The caller's credentials, sent with every call: an <c>authorization</c> bearer token, or
+        /// <c>x-player-id</c> for a shard in DEV auth mode.
+        /// </param>
+        public GrpcTransport(CallInvoker invoker, GrpcSessionMode mode = GrpcSessionMode.Bidirectional, Metadata? headers = null)
+        {
+            _invoker = invoker ?? throw new ArgumentNullException(nameof(invoker));
+            _headers = headers;
+            Mode = mode;
+
+            // Off the caller's context: under Unity it is the main thread's, and the session's
+            // stream must not wait for a frame of the game to get a message onto the wire.
+            Task.Run(SendLoop);
+        }
+
+        /// <summary>Makes a transport for one stream on a channel.</summary>
+        public GrpcTransport(ChannelBase channel, GrpcSessionMode mode = GrpcSessionMode.Bidirectional, Metadata? headers = null)
+            : this((channel ?? throw new ArgumentNullException(nameof(channel))).CreateCallInvoker(), mode, headers)
+        {
+        }
+
+        public GrpcSessionMode Mode { get; }
+
+        public InboundQueue Inbound => _incoming;
+
+        public bool IsClosed => Volatile.Read(ref _ended) && _incoming.IsEmpty;
+
+        public StreamEnd End
+        {
+            get
+            {
+                if (!IsClosed)
+                {
+                    return StreamEnd.None;
+                }
+
+                lock (_gate)
+                {
+                    return _end;
+                }
+            }
+        }
+
+        /// <summary>
+        /// The gRPC status the stream ended with, for logs: <see cref="End"/> is what a client acts
+        /// on. It is the default status until the stream has ended.
+        /// </summary>
+        public Status EndStatus
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _endStatus;
+                }
+            }
+        }
+
+        public void Send(ReadOnlySpan<byte> message)
+        {
+            if (Volatile.Read(ref _ended))
+            {
+                return;
+            }
+
+            _outgoing.Enqueue(Raw.CopyOf(message));
+            _wake.Release();
+        }
+
+        /// <summary>Ends the stream. What has arrived can still be received.</summary>
+        public void Close() => Finish(StreamEnd.Closed, new Status(StatusCode.Cancelled, "the client closed the stream"));
+
+        public void Dispose() => Close();
+
+        private CallOptions Options => new CallOptions(_headers, cancellationToken: _cancel.Token);
+
+        /// <summary>Records why the stream ended, the first time, and stops both tasks.</summary>
+        private void Finish(StreamEnd end, Status status)
+        {
+            lock (_gate)
+            {
+                if (_end == StreamEnd.None)
+                {
+                    _end = end;
+                    _endStatus = status;
+                }
+            }
+
+            Volatile.Write(ref _ended, true);
+
+            try
+            {
+                _cancel.Cancel();
+            }
+            catch (AggregateException)
+            {
+                // A call that fails to dispose has nothing more to tell.
+            }
+        }
+
+        private async Task SendLoop()
+        {
+            try
+            {
+                while (true)
+                {
+                    await _wake.WaitAsync(_cancel.Token).ConfigureAwait(false);
+
+                    while (_outgoing.TryDequeue(out Raw? message))
+                    {
+                        if (!_started)
+                        {
+                            _started = true;
+                            await StartAsync(message).ConfigureAwait(false);
+                        }
+                        else if (Mode == GrpcSessionMode.Bidirectional)
+                        {
+                            await _requests!.WriteAsync(message).ConfigureAwait(false);
+                            message.Return();
+                        }
+                        else
+                        {
+                            await SendCommandsAsync(message).ConfigureAwait(false);
+                        }
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // The stream has ended, and whoever ended it said why.
+            }
+            catch (Exception e) when (e is RpcException || e is InvalidOperationException || e is System.IO.IOException)
+            {
+                // A write on a call that is over. The receiving task ends with the call's status;
+                // when there is none yet, the stream never started.
+                if (_receiving == null)
+                {
+                    Finish(StreamEnd.Closed, new Status(StatusCode.Unknown, e.Message));
+                }
+            }
+        }
+
+        /// <summary>Starts the call with the session's first message, its hello.</summary>
+        private async Task StartAsync(Raw hello)
+        {
+            if (Mode == GrpcSessionMode.Bidirectional)
+            {
+                AsyncDuplexStreamingCall<Raw, Raw> call = _invoker.AsyncDuplexStreamingCall(OpenMethod, null, Options);
+                _cancel.Token.Register(call.Dispose);
+                _requests = call.RequestStream;
+                _receiving = Task.Run(() => ReceiveLoop(call.ResponseStream));
+                await _requests.WriteAsync(hello).ConfigureAwait(false);
+                return;
+            }
+
+            // SubscribeRequest holds the hello under field 1, as ClientMessage does: the session's
+            // first message is the request as it stands.
+            AsyncServerStreamingCall<Raw> stream = _invoker.AsyncServerStreamingCall(SubscribeMethod, null, Options, hello);
+            _cancel.Token.Register(stream.Dispose);
+            _receiving = Task.Run(() => ReceiveLoop(stream.ResponseStream));
+        }
+
+        /// <summary>
+        /// Sends the command the message holds, and the ones queued behind it, in one SendRequest:
+        /// one call at a time, so that the shard takes the commands in the session's order.
+        /// </summary>
+        private async Task SendCommandsAsync(Raw first)
+        {
+            Raw? request = Batch(first);
+            if (request == null)
+            {
+                return;
+            }
+
+            try
+            {
+                await _invoker.AsyncUnaryCall(SendMethod, null, Options, request).ResponseAsync.ConfigureAwait(false);
+            }
+            catch (RpcException e) when (e.StatusCode != StatusCode.Cancelled)
+            {
+                await SendRefusedAsync(e.Status).ConfigureAwait(false);
+            }
+            finally
+            {
+                request.Return();
+            }
+        }
+
+        /// <summary>
+        /// Writes a SendRequest with the command the message holds and the ones queued behind it, or
+        /// returns null when they hold none.
+        /// </summary>
+        private Raw? Batch(Raw first)
+        {
+            _batch.Reset();
+
+            int count = 0;
+            for (Raw? message = first; message != null; message = count < MaxBatch && _outgoing.TryDequeue(out Raw? more) ? more : null)
+            {
+                // ClientMessage.command is field 2; SendRequest.commands is field 1.
+                var reader = new WireReader(message.Memory.Span);
+                while (reader.Next())
+                {
+                    if (reader.Field == 2)
+                    {
+                        _batch.PutBytes(1, reader.ReadSpan());
+                        count++;
+                    }
+                    else
+                    {
+                        reader.Skip();
+                    }
+                }
+
+                message.Return();
+            }
+
+            if (count == 0)
+            {
+                return null;
+            }
+
+            // The session of this identity the commands are numbered for: a shard that holds
+            // another's refuses them.
+            _batch.AppendBytes(2, Volatile.Read(ref _token));
+
+            return Raw.CopyOf(_batch.Written);
+        }
+
+        /// <summary>
+        /// The shard did not take the commands. They are still the session's, to send again on its
+        /// next stream; this stream is of no more use to it.
+        /// </summary>
+        private async Task SendRefusedAsync(Status status)
+        {
+            if (status.StatusCode == StatusCode.FailedPrecondition && _receiving != null)
+            {
+                // The shard has no session of ours, or one of another instance: the stream is ending
+                // or has ended, and its own status says which (a replaced session ends "aborted").
+                await Task.WhenAny(_receiving, Task.Delay(RefusalGrace, _cancel.Token)).ConfigureAwait(false);
+                Finish(StreamEnd.Closed, status);
+                return;
+            }
+
+            Finish(Map(status.StatusCode), status);
+        }
+
+        private async Task ReceiveLoop(IAsyncStreamReader<Raw> stream)
+        {
+            StreamEnd end = StreamEnd.Closed;
+            Status status = Status.DefaultSuccess;
+
+            try
+            {
+                while (await stream.MoveNext(_cancel.Token).ConfigureAwait(false))
+                {
+                    Raw message = stream.Current;
+                    if (Mode == GrpcSessionMode.ServerStreamAndUnary)
+                    {
+                        NoteToken(message.Memory.Span);
+                    }
+
+                    Task<bool> added = _incoming.Add(message.Memory.Span);
+                    message.Return();
+                    if (!await added.ConfigureAwait(false))
+                    {
+                        // The session fell behind (it ends the stream at its next Poll), or gave
+                        // the stream up.
+                        status = new Status(StatusCode.Cancelled, "the client fell behind the stream");
+                        break;
+                    }
+                }
+            }
+            catch (RpcException e)
+            {
+                status = e.Status;
+                end = Map(e.StatusCode);
+            }
+            catch (OperationCanceledException)
+            {
+                status = new Status(StatusCode.Cancelled, "the stream was cancelled");
+            }
+            catch (Exception e) when (e is InvalidOperationException || e is System.IO.IOException)
+            {
+                status = new Status(StatusCode.Unknown, e.Message);
+            }
+
+            Finish(end, status);
+        }
+
+        /// <summary>
+        /// Keeps the reconnect token of the shard's hello, which SendRequest names. A message that
+        /// does not parse is the session's to refuse.
+        /// </summary>
+        private void NoteToken(ReadOnlySpan<byte> message)
+        {
+            if (message.Length == 0 || message[0] != 0x0a)
+            {
+                return;
+            }
+
+            try
+            {
+                var outer = new WireReader(message);
+                while (outer.Next())
+                {
+                    if (outer.Field != 1)
+                    {
+                        outer.Skip();
+                        continue;
+                    }
+
+                    byte[] token = Array.Empty<byte>();
+                    WireReader hello = outer.ReadMessage();
+                    while (hello.Next())
+                    {
+                        if (hello.Field == 8)
+                        {
+                            token = hello.ReadSpan().ToArray();
+                        }
+                        else
+                        {
+                            hello.Skip();
+                        }
+                    }
+
+                    Volatile.Write(ref _token, token);
+                }
+            }
+            catch (WireException)
+            {
+            }
+        }
+
+        /// <summary>What the status a call ended with means for the session.</summary>
+        private static StreamEnd Map(StatusCode code)
+        {
+            switch (code)
+            {
+                case StatusCode.Aborted:
+                    return StreamEnd.Superseded;
+                case StatusCode.Unavailable:
+                    return StreamEnd.Unavailable;
+                case StatusCode.Unauthenticated:
+                case StatusCode.PermissionDenied:
+                case StatusCode.ResourceExhausted:
+                case StatusCode.InvalidArgument:
+                case StatusCode.FailedPrecondition:
+                case StatusCode.NotFound:
+                case StatusCode.Unimplemented:
+                    return StreamEnd.Failed;
+                default:
+                    // A deadline, a cancellation, a connection that broke: nothing a new stream may
+                    // not cure.
+                    return StreamEnd.Closed;
+            }
+        }
+
+        /// <summary>
+        /// One message as its bytes, in an array of the shared pool. It is a class, not a struct, so
+        /// that an ahead-of-time compiler (IL2CPP) shares one instantiation of gRPC's generic call
+        /// types for it instead of needing one per value type.
+        /// </summary>
+        private sealed class Raw
+        {
+            private byte[]? _array;
+            private int _length;
+
+            public ReadOnlyMemory<byte> Memory => new ReadOnlyMemory<byte>(_array, 0, _length);
+
+            public static Raw CopyOf(ReadOnlySpan<byte> bytes)
+            {
+                byte[] array = ArrayPool<byte>.Shared.Rent(bytes.Length);
+                bytes.CopyTo(array);
+                return new Raw { _array = array, _length = bytes.Length };
+            }
+
+            /// <summary>Gives the array back. The message must not be read after.</summary>
+            public void Return()
+            {
+                byte[]? array = Interlocked.Exchange(ref _array, null);
+                if (array != null)
+                {
+                    ArrayPool<byte>.Shared.Return(array);
+                }
+            }
+
+            public static void Serialize(Raw message, SerializationContext context)
+            {
+                context.SetPayloadLength(message._length);
+                IBufferWriter<byte> writer = context.GetBufferWriter();
+                writer.Write(message.Memory.Span);
+                context.Complete();
+            }
+
+            public static Raw Deserialize(DeserializationContext context)
+            {
+                int length = context.PayloadLength;
+                byte[] array = ArrayPool<byte>.Shared.Rent(length);
+                context.PayloadAsReadOnlySequence().CopyTo(array);
+                return new Raw { _array = array, _length = length };
+            }
+        }
+    }
+}

@@ -3,6 +3,38 @@ using System.Collections.Generic;
 
 namespace WorldEngine.Cardinal
 {
+    /// <summary>Why a stream ended, as far as its transport can tell.</summary>
+    public enum StreamEnd
+    {
+        /// <summary>The stream has not ended, or there is none.</summary>
+        None,
+
+        /// <summary>
+        /// The stream ended and the transport cannot say why: the network, or the client closed it.
+        /// A new stream may be opened.
+        /// </summary>
+        Closed,
+
+        /// <summary>
+        /// The shard ended the stream because a newer session of the same identity replaced it (the
+        /// status "aborted"). The client must not open a new stream by itself for this reason: two
+        /// instances that both did would replace each other for ever.
+        /// </summary>
+        Superseded,
+
+        /// <summary>
+        /// The shard ended the stream and a new one may be opened at once: the client fell behind,
+        /// or the shard is stopping (the status "unavailable").
+        /// </summary>
+        Unavailable,
+
+        /// <summary>
+        /// The shard refused the stream, or ended it, for a reason a new stream will not cure by
+        /// itself: the caller is not who it says it is, or sent more than the shard takes.
+        /// </summary>
+        Failed,
+    }
+
     /// <summary>
     /// The seam between a session and the network: one stream of whole messages each way. A
     /// <see cref="ShardSession"/> writes <c>ClientMessage</c> bytes to it and takes
@@ -37,6 +69,12 @@ namespace WorldEngine.Cardinal
         /// </summary>
         bool IsClosed { get; }
 
+        /// <summary>
+        /// Why the stream ended. It is <see cref="StreamEnd.None"/> until <see cref="IsClosed"/> is
+        /// true, and does not change after.
+        /// </summary>
+        StreamEnd End { get; }
+
         /// <summary>Ends the stream. Closing twice is harmless.</summary>
         void Close();
     }
@@ -48,7 +86,7 @@ namespace WorldEngine.Cardinal
     public sealed class InMemoryTransport : ITransport
     {
         private readonly List<byte[]> _sent = new List<byte[]>();
-        private bool _ended;
+        private StreamEnd _end;
 
         /// <summary>Makes a transport whose queue measures age by the machine's monotonic clock.</summary>
         public InMemoryTransport()
@@ -67,7 +105,9 @@ namespace WorldEngine.Cardinal
 
         public InboundQueue Inbound { get; }
 
-        public bool IsClosed => _ended && Inbound.IsEmpty;
+        public bool IsClosed => _end != StreamEnd.None && Inbound.IsEmpty;
+
+        public StreamEnd End => IsClosed ? _end : StreamEnd.None;
 
         /// <summary>
         /// Delivers one <c>ServerMessage</c> to the session's queue. While the queue is full the
@@ -86,13 +126,22 @@ namespace WorldEngine.Cardinal
 
         public void Send(ReadOnlySpan<byte> message)
         {
-            if (!_ended)
+            if (_end == StreamEnd.None)
             {
                 _sent.Add(message.ToArray());
             }
         }
 
         /// <summary>Ends the stream. Messages already delivered can still be received.</summary>
-        public void Close() => _ended = true;
+        public void Close() => Close(StreamEnd.Closed);
+
+        /// <summary>Ends the stream as the shard does, for a reason. The first reason given stands.</summary>
+        public void Close(StreamEnd reason)
+        {
+            if (_end == StreamEnd.None)
+            {
+                _end = reason == StreamEnd.None ? StreamEnd.Closed : reason;
+            }
+        }
     }
 }

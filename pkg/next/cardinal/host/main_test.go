@@ -370,6 +370,18 @@ func TestMainReplay(t *testing.T) {
 	assert.Equal(t, host.ExitUsage, mismatch.code)
 	assert.Empty(t, mismatch.stdout)
 
+	// Under another module configuration the journal's records are another build's too: they are
+	// replayed without the digest check and counted as unverified, never as verified.
+	changed := opts
+	changed.ModuleConfig = []byte("another configuration")
+
+	reconfigured := runMain(changed, mods, "replay", "--journal", dir)
+	require.Equal(t, host.ExitUnverified, reconfigured.code, reconfigured.stderr)
+
+	r := replayUnverified.FindStringSubmatch(reconfigured.stdout)
+	require.NotNil(t, r, "stdout: %q", reconfigured.stdout)
+	assert.Equal(t, []string{"0", "0", strconv.FormatUint(ticks, 10)}, r[4:7], "verified, reconstructed, unverified")
+
 	// A journal a host is serving is refused, and left alone.
 	live, err := host.New(opts, mods...)
 	require.NoError(t, err)

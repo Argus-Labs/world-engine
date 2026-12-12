@@ -250,6 +250,7 @@ func (m *metrics) observe(
 		duplicate, stale, limited = with(attrRejectReason, "duplicate"), with(attrRejectReason, "stale"),
 			with(attrRejectReason, "rate_limited")
 		unknown, malformed = with(attrRejectReason, "unknown"), with(attrRejectReason, "malformed")
+		orphaned           = with(attrRejectReason, "orphaned")
 		superseded, lagged = with(attrDropReason, "superseded"), with(attrDropReason, "lagged")
 		flooded            = with(attrDropReason, "flooded")
 	)
@@ -270,6 +271,7 @@ func (m *metrics) observe(
 		o.ObserveInt64(rejected, count(stats.RateLimited), limited)
 		o.ObserveInt64(rejected, count(stats.Unknown), unknown)
 		o.ObserveInt64(rejected, count(stats.Malformed), malformed)
+		o.ObserveInt64(rejected, count(stats.Orphaned), orphaned)
 		o.ObserveInt64(dropped, count(stats.Superseded), superseded)
 		o.ObserveInt64(dropped, count(stats.Lagged), lagged)
 		o.ObserveInt64(dropped, count(stats.Flooded), flooded)
@@ -302,6 +304,15 @@ func (m *metrics) close() {
 
 // observer times each system and each commit of the live ticks, and opens their spans. The shard
 // calls it on the tick loop's goroutine.
+//
+// It does not record what it measures while the tick runs. A histogram's Record takes a lock and
+// walks the collector's own memory, once per system: cheap on a processor that has just done the
+// same, and several times dearer at a game's tick rate, where the processor has gone on to other
+// things between two ticks. For a shard of some forty systems at 20 Hz that was measured at about
+// 15 µs of a tick's median, more on a busy machine, and it stood between a tick's inputs and its
+// frames. So the observer keeps the durations, and the tick loop records them, with flush, once
+// the tick's frames are with the sessions: the same values, in the same tick's span, a moment
+// later.
 type observer struct {
 	m *metrics
 	// live is set by the tick loop while it runs live ticks. The ticks a recovery replays are not
@@ -322,6 +333,18 @@ type observer struct {
 	// spent in runs since the tick loop last cleared it: a tick that aborts runs twice.
 	tickBegan time.Time
 	inTick    time.Duration
+
+	// pending holds what the systems and the commits took since the last flush, in the order
+	// they ended. bind gives it room for a tick that runs twice, so that keeping a duration
+	// allocates nothing.
+	pending []measured
+}
+
+// measured is one duration the observer has measured and not yet recorded: a system's, with the
+// options that name the system, or a commit's, with none.
+type measured struct {
+	seconds float64
+	system  []metric.RecordOption
 }
 
 // observed is one system as the observer reports it.
@@ -351,6 +374,25 @@ func (o *observer) bind(shard *cardinal.Shard) {
 
 	o.systems = describe(shard.Schedule(), "update")
 	o.inits = describe(shard.InitSchedule(), "init")
+
+	// A tick runs every system once and commits once, with the Init systems before it when a run
+	// begins; a tick that aborts runs again.
+	o.pending = make([]measured, 0, 2*(len(o.systems)+len(o.inits)+1))
+}
+
+// flush records what the observer has measured since it was last called. The tick loop calls it
+// once per tick, after the tick's frames are queued and while the tick's span is still open.
+func (o *observer) flush() {
+	for i := range o.pending {
+		if p := &o.pending[i]; p.system != nil {
+			o.m.systemDuration.Record(o.ctx, p.seconds, p.system...)
+		} else {
+			o.m.commitDuration.Record(o.ctx, p.seconds)
+		}
+	}
+
+	clear(o.pending)
+	o.pending = o.pending[:0]
 }
 
 func (o *observer) system(index int, init bool) *observed {
@@ -403,7 +445,7 @@ func (o *observer) SystemEnd(index int, init bool) {
 	}
 
 	if sys := o.system(index, init); sys != nil {
-		o.m.systemDuration.Record(o.ctx, elapsed.Seconds(), sys.record...)
+		o.pending = append(o.pending, measured{seconds: elapsed.Seconds(), system: sys.record})
 	}
 }
 
@@ -433,7 +475,7 @@ func (o *observer) CommitEnd() {
 		o.span = nil
 	}
 
-	o.m.commitDuration.Record(o.ctx, elapsed.Seconds())
+	o.pending = append(o.pending, measured{seconds: elapsed.Seconds()})
 }
 
 // TickEnd implements cardinal.Observer.

@@ -9,9 +9,12 @@
 // A session belongs to one authenticated identity. A shard keeps one session per identity: opening
 // a session while the identity has one ends the older one with the Connect code "aborted".
 // A session whose client does not read fast enough ends with "unavailable"; the client opens a new
-// one and gets a new baseline. A message larger than the shard takes (1 MiB unless the shard is
-// configured otherwise, measured encoded and again once inflated) is refused with "resource
-// exhausted"; on an Open stream that also ends the session.
+// one and gets a new baseline. A client whose session ended with "aborted" was replaced, by a
+// newer session of its own or by another instance of its identity. It must not open a new session
+// by itself for that reason alone: two instances that both did would replace each other for ever.
+// A message larger than the shard takes (1 MiB unless the shard is configured otherwise, measured
+// encoded and again once inflated) is refused with "resource exhausted"; on an Open stream that
+// also ends the session.
 //
 // Compatibility: this file is append-only, like frame.proto.
 
@@ -26,7 +29,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file worldengine/cardinal/v2/session.proto.
  */
 export const file_worldengine_cardinal_v2_session: GenFile = /*@__PURE__*/
-  fileDesc("CiV3b3JsZGVuZ2luZS9jYXJkaW5hbC92Mi9zZXNzaW9uLnByb3RvEhd3b3JsZGVuZ2luZS5jYXJkaW5hbC52MiJPChBTdWJzY3JpYmVSZXF1ZXN0EjsKBWhlbGxvGAEgASgLMiQud29ybGRlbmdpbmUuY2FyZGluYWwudjIuQ2xpZW50SGVsbG9CBrpIA8gBASJOCgtTZW5kUmVxdWVzdBI/Cghjb21tYW5kcxgBIAMoCzIgLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLkNvbW1hbmRCC7pICJIBBQgBEIACIg4KDFNlbmRSZXNwb25zZTKjAgoOU2Vzc2lvblNlcnZpY2USWgoET3BlbhImLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLkNsaWVudE1lc3NhZ2UaJi53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5TZXJ2ZXJNZXNzYWdlKAEwARJgCglTdWJzY3JpYmUSKS53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5TdWJzY3JpYmVSZXF1ZXN0GiYud29ybGRlbmdpbmUuY2FyZGluYWwudjIuU2VydmVyTWVzc2FnZTABElMKBFNlbmQSJC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5TZW5kUmVxdWVzdBolLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlNlbmRSZXNwb25zZUJ0WlJnaXRodWIuY29tL2FyZ3VzLWxhYnMvd29ybGQtZW5naW5lL3Byb3RvL2dlbi9nby93b3JsZGVuZ2luZS9jYXJkaW5hbC92MjtjYXJkaW5hbHYyqgIdV29ybGRFbmdpbmUuUHJvdG8uQ2FyZGluYWwuVjJiBnByb3RvMw", [file_buf_validate_validate, file_worldengine_cardinal_v2_frame]);
+  fileDesc("CiV3b3JsZGVuZ2luZS9jYXJkaW5hbC92Mi9zZXNzaW9uLnByb3RvEhd3b3JsZGVuZ2luZS5jYXJkaW5hbC52MiJPChBTdWJzY3JpYmVSZXF1ZXN0EjsKBWhlbGxvGAEgASgLMiQud29ybGRlbmdpbmUuY2FyZGluYWwudjIuQ2xpZW50SGVsbG9CBrpIA8gBASJnCgtTZW5kUmVxdWVzdBI/Cghjb21tYW5kcxgBIAMoCzIgLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLkNvbW1hbmRCC7pICJIBBQgBEIACEhcKD3JlY29ubmVjdF90b2tlbhgCIAEoDCIOCgxTZW5kUmVzcG9uc2UyowIKDlNlc3Npb25TZXJ2aWNlEloKBE9wZW4SJi53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5DbGllbnRNZXNzYWdlGiYud29ybGRlbmdpbmUuY2FyZGluYWwudjIuU2VydmVyTWVzc2FnZSgBMAESYAoJU3Vic2NyaWJlEikud29ybGRlbmdpbmUuY2FyZGluYWwudjIuU3Vic2NyaWJlUmVxdWVzdBomLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlNlcnZlck1lc3NhZ2UwARJTCgRTZW5kEiQud29ybGRlbmdpbmUuY2FyZGluYWwudjIuU2VuZFJlcXVlc3QaJS53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5TZW5kUmVzcG9uc2VCdFpSZ2l0aHViLmNvbS9hcmd1cy1sYWJzL3dvcmxkLWVuZ2luZS9wcm90by9nZW4vZ28vd29ybGRlbmdpbmUvY2FyZGluYWwvdjI7Y2FyZGluYWx2MqoCHVdvcmxkRW5naW5lLlByb3RvLkNhcmRpbmFsLlYyYgZwcm90bzM", [file_buf_validate_validate, file_worldengine_cardinal_v2_frame]);
 
 /**
  * SubscribeRequest opens a session whose commands arrive through Send.
@@ -61,6 +64,18 @@ export type SendRequest = Message<"worldengine.cardinal.v2.SendRequest"> & {
    * @generated from field: repeated worldengine.cardinal.v2.Command commands = 1;
    */
   commands: Command[];
+
+  /**
+   * The reconnect token of the ServerHello of the session the commands are for. The caller's
+   * open session is found by its identity alone, so a client that was replaced by another
+   * instance of its identity would otherwise put its commands, with its numbers, in that
+   * instance's session. With the token the shard refuses them instead, with "failed
+   * precondition", when the caller's open session counts in another sequence space. A client
+   * from before the token leaves it empty and is served as before.
+   *
+   * @generated from field: bytes reconnect_token = 2;
+   */
+  reconnectToken: Uint8Array;
 };
 
 /**

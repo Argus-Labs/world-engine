@@ -1,0 +1,26 @@
+# What Unity writes for itself: its caches, its build output, the settings it makes up for a
+# project that names none (the build script sets every setting the player depends on), and the
+# lock file it resolves Packages/manifest.json to.
+/Library/
+/Temp/
+/Logs/
+/UserSettings/
+/Build/
+/ProjectSettings/*
+!/ProjectSettings/ProjectVersion.txt
+/Packages/packages-lock.json
+
+# Unity puts a .meta file beside every asset, to give it a GUID. Nothing here names an asset by
+# GUID: assemblies name each other by name, and the build script makes the one scene.
+*.meta
+
+# What `moon run client-csharp:unity-sync` copies in: the sources of the runtime, of the gRPC
+# transport and of the generated sample shards, and the NuGet libraries the transport needs.
+# The copies are not edited here; the assembly definitions beside them are checked in.
+/Assets/Cardinal/Runtime/*.cs
+/Assets/Cardinal/Grpc/*.cs
+/Assets/Cardinal/Shards/*/
+/Assets/Cardinal/Plugins/
+
+# The empty scene the build script makes.
+/Assets/Generated/

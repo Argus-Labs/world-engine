@@ -5,7 +5,7 @@ schema shapes
 # Scalars: fields nobody knows, of every wire type; a field twice, where the last one counts;
 # explicit zeros; varints longer than they need be; a bool that is neither 0 nor 1; NaNs that
 # are not the one NaN the shard writes.
-connect 0a2408011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd
+connect 0a2608011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd2200
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}
 recv 0a2a08011220889582f86e4c8bb77230c5db84a5dcd8c97b2d3df7efa8cb14a4a88644aeddbd18072001303c
 want {"status":"syncing","streamEpoch":"7","tickRate":60,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"depot.Stock":{"Value":0},"shapes.Heat":{"Value":"f64:0000000000000000"},"shapes.Round":{"Number":0,"Best":{"X":"f64:0000000000000000","Y":"f64:0000000000000000"},"Board":{},"Grid":[0,0,0,0]}}}}

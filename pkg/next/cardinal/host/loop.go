@@ -36,6 +36,9 @@ type loop struct {
 	ends     []int
 	// durable is the watermark the links were last told.
 	durable cardinal.TickNum
+	// frameSizes are the sizes of the frames of the tick being run, which are recorded once the
+	// tick is done.
+	frameSizes []int64
 }
 
 // run is the tick loop. It returns when ctx ends, or with the error that stopped the shard.
@@ -147,6 +150,10 @@ func (h *Host) tick(start time.Time) {
 
 	defer func() { h.observer.ctx, h.observer.traced = context.Background(), false }()
 
+	// What the observer measured of the tick's systems is recorded when the tick is over, however
+	// it ends, and before the observer lets go of the tick's context.
+	defer h.observer.flush()
+
 	// Admit: the sessions' inputs first, in arrival order, then each link's, in link order.
 	inputs := h.sessions.Inputs(l.inputs[:0])
 	fromSessions := len(inputs)
@@ -211,6 +218,18 @@ func (h *Host) tick(start time.Time) {
 	m.tickPhase.Record(ctx, built.Sub(ran).Seconds(), m.phaseBuild...)
 	m.tickPhase.Record(ctx, done.Sub(built).Seconds(), m.phaseWrite...)
 	m.tickDuration.Record(ctx, done.Sub(start).Seconds())
+
+	// The sizes of the frames, which publish left here: like the phases, they are recorded after
+	// the tick's last timestamp, so that no session waits for a collector.
+	total := int64(0)
+
+	for _, size := range l.frameSizes {
+		total += size
+
+		m.sessionFrame.Record(ctx, size)
+	}
+
+	m.tickFrame.Record(ctx, total)
 	m.linkInputs.Add(int64(len(inputs) - l.fromHost))
 	m.lagTicks.Store(int64(res.Tick - l.durable)) //nolint:gosec // a small difference
 }
@@ -237,16 +256,10 @@ func (h *Host) publish(ctx context.Context, res *cardinal.TickResult, fromSessio
 	// overwrites. The session service copies them here.
 	h.sessions.Publish(frames)
 
-	total := 0
-
+	l.frameSizes = l.frameSizes[:0]
 	for i := range frames {
-		size := frames[i].Len()
-		total += size
-
-		m.sessionFrame.Record(ctx, int64(size))
+		l.frameSizes = append(l.frameSizes, int64(frames[i].Len()))
 	}
-
-	m.tickFrame.Record(ctx, int64(total))
 
 	replies := res.Replies
 	if len(replies) != len(l.inputs) {

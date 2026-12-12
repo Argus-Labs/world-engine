@@ -356,11 +356,11 @@ namespace WorldEngine.Cardinal.Tests
             shard.Session.StreamEpochChanged += () => epochs++;
             Task<Result> waiting = shard.Client.Combat.Attack(Ann, 1);
 
-            // The stream ends: the command fails, the state stays.
+            // The stream ends: the command waits for the next stream, the state stays.
             shard.Transport.Close();
             shard.Session.Poll();
             Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Disconnected));
-            Assert.That(waiting.Result.Code, Is.EqualTo(ResultCode.Disconnected));
+            Assert.That(waiting.IsCompleted, Is.False, "the next stream decides");
             Assert.That(shard.Client.State.Table<Health>().Count, Is.EqualTo(1));
 
             // The same stream epoch: the client says which one it holds, and keeps its watches.
@@ -369,19 +369,22 @@ namespace WorldEngine.Cardinal.Tests
             Assert.That(hello.StreamEpoch, Is.EqualTo(1ul));
 
             shard.Hello(streamEpoch: 1);
+            Assert.That(shard.CommandSeqs(), Is.EqualTo(new ulong[] { 1 }), "the waiting command goes again");
             shard.Baseline(30, false, FakeShard.Health((Ann, 80, 100)));
             Task<Result> second = shard.Client.Combat.Attack(Ann, 1);
-            Assert.That(shard.CommandSeqs(), Is.EqualTo(new ulong[] { 2 }), "sequence numbers go on inside one stream epoch");
+            Assert.That(shard.CommandSeqs(), Is.EqualTo(new ulong[] { 1, 2 }), "sequence numbers go on inside one stream epoch");
             Assert.That(seen, Is.EqualTo(new[] { 100, 80 }));
             Assert.That(epochs, Is.EqualTo(0));
 
             // Another stream epoch: the shard lost ticks. State, watches and waiting commands go.
             shard.Connect();
-            Assert.That(second.IsCompleted, Is.False, "the hello decides");
+            Assert.That(waiting.IsCompleted || second.IsCompleted, Is.False, "the hello decides");
             shard.Hello(streamEpoch: 2);
 
             Assert.That(epochs, Is.EqualTo(1));
+            Assert.That(waiting.Result.Code, Is.EqualTo(ResultCode.StreamEpochChanged));
             Assert.That(second.Result.Code, Is.EqualTo(ResultCode.StreamEpochChanged));
+            Assert.That(shard.CommandSeqs(), Is.Empty, "a command of the old stream epoch is not sent again");
             Assert.That(shard.Client.State.Table<Health>().Count, Is.EqualTo(0));
             Assert.That(shard.Client.State.Ready, Is.False);
             Assert.That(shard.Session.StreamEpoch, Is.EqualTo(2ul));

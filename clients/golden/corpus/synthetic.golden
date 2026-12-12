@@ -1,7 +1,7 @@
 # Cardinal golden frame corpus. Do not edit: clients/golden/doc.go describes the format,
 # and `go test ./clients/golden -run TestCorpus -update` writes the files.
 schema synthetic
-connect 0a240801122044ba4ede8e66aa48a87d05e5d2a64ace20f09f010721765cfdc37e6327e8dddf
+connect 0a260801122044ba4ede8e66aa48a87d05e5d2a64ace20f09f010721765cfdc37e6327e8dddf2200
 want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"combat.DebugFlags":{"Enabled":false},"combat.Roster":{"Names":[]}}}}
 recv 0a2a0801122044ba4ede8e66aa48a87d05e5d2a64ace20f09f010721765cfdc37e6327e8dddf180320013014
 want {"status":"syncing","streamEpoch":"3","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"combat.DebugFlags":{"Enabled":false},"combat.Roster":{"Names":[]}}}}

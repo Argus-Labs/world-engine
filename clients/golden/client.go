@@ -1,6 +1,7 @@
 package golden
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -21,6 +22,16 @@ import (
 // accepted its hello.
 var ErrNotSent = errors.New("golden: the client is not connected")
 
+// ErrBacklog reports a command the reference client did not send, because its number would be
+// Window or more above that of its oldest command without a reply.
+var ErrBacklog = errors.New("golden: too many commands wait for a reply")
+
+// Window is how far a client's sequence numbers may run ahead of its oldest unanswered command:
+// it never sends a number Window or more above that command's. A shard remembers that many
+// numbers back, so a client that keeps the rule can send any unanswered command again after a
+// reconnect and be told its outcome.
+const Window = 128
+
 // The states of a client's session, as the corpus spells them.
 const (
 	statusIdle         = "idle"
@@ -30,14 +41,28 @@ const (
 	statusDisconnected = "disconnected"
 	statusRefused      = "refused"
 	statusFaulted      = "faulted"
+	statusSuperseded   = "superseded"
 )
 
 // How a client reports a command that got no reply. The codes are the client's own and never
 // travel: a reply code from the shard is never negative.
 const (
-	codeDisconnected       = -2
+	// The stream was closed for a fault, or the application gave the command up.
+	codeDisconnected = -2
+	// The shard came back with another stream epoch.
 	codeStreamEpochChanged = -3
-	codeRefused            = -4
+	// The shard refused the handshake.
+	codeRefused = -4
+	// -5 is a client's code for a session its application closed, which no scenario does.
+	//
+	// The shard started another sequence space for the client: it no longer remembers the
+	// command's number.
+	codeSequenceLost = -6
+	// The command was not sent: the client's numbers had run Window ahead of its oldest unanswered
+	// command.
+	codeBacklog = -7
+	// The shard ended the stream because a newer session of the same identity replaced it.
+	codeSuperseded = -8
 )
 
 // Client is the reference client. It applies the messages of a session the way FRAME.md says and
@@ -54,13 +79,31 @@ const (
 //	set <type>                   a singleton got a value
 //	event <type> <json>          an event arrived
 //	done <seq> <code> [<json>]   a command got its outcome; the shard's message follows a reply code
+//	unsent <code>                the client did not send a command it was asked for
+//	resend <seq>                 the client sent a command again, on a new stream
 //	reset                        a tick frame carried a reset of the run
 //	epoch                        the shard came back with a new stream epoch
+//	space                        the shard started another sequence space for the client
 //	baseline                     a baseline is complete
 //	frame <tick> skipped <n>     a tick frame is applied; n ticks passed without one
 //
 // Rows removed because a baseline or a new stream epoch clears the state are reported table by
 // table in type-ID order and, inside a table, in ascending entity order.
+//
+// # Commands across streams
+//
+// A command waits for its reply across the end of its stream. When the next stream's hello shows
+// the stream epoch and the reconnect token the client held, the shard still remembers the
+// client's numbers: the client sends every waiting command again, oldest first, under the number
+// it had, and the shard runs the ones it never took and answers the others from memory. Another
+// token fails the waiting commands (code -6) and starts the numbers at 1 again; another stream
+// epoch does the same with code -3, and drops the state too. A refusal, a fault, and the
+// application giving up fail them as well.
+//
+// One end of a stream is not like the others: the shard ends a session that a newer session of
+// the same identity replaced, and says so. The client then fails its waiting commands (code -8),
+// because it must not open a stream again by itself: two instances that both did would replace
+// each other for ever. The application may connect it again when its user asks.
 type Client struct {
 	cat  *wire.Catalog
 	lock *wire.Lock
@@ -75,6 +118,8 @@ type Client struct {
 	streamEpoch  uint64
 	tickRate     uint32
 	helloStatus  int32
+	// token is the reconnect token of the last accepted hello.
+	token []byte
 
 	ready      bool
 	tick       uint64
@@ -82,8 +127,11 @@ type Client struct {
 	singletons map[uint32]string
 
 	nextSeq uint64
-	pending map[uint64]struct{}
-	trace   []string
+	// pending holds the ClientMessage of every command that waits for a reply, by its number.
+	pending map[uint64][]byte
+	// sent holds the messages the client sent by itself since Sent was last called.
+	sent  [][]byte
+	trace []string
 }
 
 // NewClient returns a client generated, so to speak, from the lock the catalog was bound to: it
@@ -104,7 +152,7 @@ func NewClient(cat *wire.Catalog, lock *wire.Lock) *Client {
 		tables:     make(map[uint32]map[cardinal.Entity]string),
 		singletons: make(map[uint32]string),
 		nextSeq:    1,
-		pending:    make(map[uint64]struct{}),
+		pending:    make(map[uint64][]byte),
 	}
 
 	for _, entry := range cat.Entries() {
@@ -178,15 +226,18 @@ func (c *Client) open() bool {
 }
 
 // Connect opens a stream and returns the ClientMessage the client sends first: its hello, with
-// the stream epoch it last saw.
+// the stream epoch and the reconnect token it last saw. A client that has seen none sends the
+// token field with no bytes in it, which asks the shard for a sequence space of its own. The
+// commands that wait for a reply go on waiting.
 func (c *Client) Connect() []byte {
 	c.helloSeen, c.baselineOpen = false, false
 
 	hash := c.cat.SchemaHash()
-	hello := &cardinalv2.ClientHello{ProtocolEpoch: c.cat.Epoch(), SchemaHash: hash[:]}
+	hello := &cardinalv2.ClientHello{ProtocolEpoch: c.cat.Epoch(), SchemaHash: hash[:], ReconnectToken: []byte{}}
 
 	if c.haveEpoch {
 		hello.StreamEpoch = c.streamEpoch
+		hello.ReconnectToken = append(hello.ReconnectToken, c.token...)
 	}
 
 	c.setStatus(statusConnecting)
@@ -194,7 +245,10 @@ func (c *Client) Connect() []byte {
 	return marshal(&cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Hello{Hello: hello}})
 }
 
-// Send sends a command and returns the ClientMessage that carries it.
+// Send sends a command and returns the ClientMessage that carries it. It returns ErrNotSent
+// before the shard has accepted the client's hello, and ErrBacklog when the command's number
+// would be Window or more above that of the oldest command without a reply: the client sends
+// nothing then, the number is not spent, and the trace says so.
 func (c *Client) Send(body any) ([]byte, error) {
 	if c.status != statusSyncing && c.status != statusLive {
 		return nil, ErrNotSent
@@ -205,23 +259,79 @@ func (c *Client) Send(body any) ([]byte, error) {
 		return nil, err
 	}
 
+	if c.backlogged() {
+		c.notef("unsent %d", codeBacklog)
+
+		return nil, ErrBacklog
+	}
+
 	seq := c.nextSeq
 	c.nextSeq++
-	c.pending[seq] = struct{}{}
 
 	command := &cardinalv2.Command{Seq: seq, TypeId: id, Payload: payload}
+	message := marshal(&cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Command{Command: command}})
+	c.pending[seq] = message
+
+	return message, nil
+}
+
+// backlogged reports whether the next number is Window or more above the oldest unanswered one.
+func (c *Client) backlogged() bool {
+	if len(c.pending) == 0 {
+		return false
+	}
+
+	return c.nextSeq-slices.Min(slices.Collect(maps.Keys(c.pending))) >= Window
+}
+
+// Would returns the ClientMessage Send would send for body now, without sending it: what a
+// scenario writes down for a command the client must refuse.
+func (c *Client) Would(body any) ([]byte, error) {
+	id, payload, err := Encode(c.cat, body)
+	if err != nil {
+		return nil, err
+	}
+
+	command := &cardinalv2.Command{Seq: c.nextSeq, TypeId: id, Payload: payload}
 
 	return marshal(&cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Command{Command: command}}), nil
 }
 
-// Close ends the stream, as the shard or the network does.
+// Close ends the stream, as the shard or the network does. The commands that wait for a reply go
+// on waiting: the next stream says whether the shard still knows them.
 func (c *Client) Close() {
 	if !c.open() {
 		return
 	}
 
 	c.setStatus(statusDisconnected)
+}
+
+// Superseded ends the stream the way the shard does for a session that a newer session of the
+// same identity replaced. The commands that wait for a reply fail: this client will not open
+// another stream by itself, so nothing would ever answer them.
+func (c *Client) Superseded() {
+	if !c.open() {
+		return
+	}
+
+	c.setStatus(statusSuperseded)
+	c.failPending(codeSuperseded)
+}
+
+// Abandon gives up every command that waits for a reply, as an application does that will not
+// wait for the next stream: each fails with the client's own code, and none is sent again.
+func (c *Client) Abandon() {
 	c.failPending(codeDisconnected)
+}
+
+// Sent returns the messages the client has sent by itself since the last call: the commands it
+// sent again after a hello.
+func (c *Client) Sent() [][]byte {
+	sent := c.sent
+	c.sent = nil
+
+	return sent
 }
 
 // Receive applies one ServerMessage.
@@ -285,15 +395,34 @@ func (c *Client) hello(hello *cardinalv2.ServerHello) bool {
 		return false
 	}
 
-	changed := c.haveEpoch && hello.GetStreamEpoch() != c.streamEpoch
-	c.streamEpoch, c.haveEpoch, c.tickRate = hello.GetStreamEpoch(), true, hello.GetTickRate()
+	held := c.haveEpoch
+	changed := held && hello.GetStreamEpoch() != c.streamEpoch
+	moved := held && !changed && !bytes.Equal(hello.GetReconnectToken(), c.token)
 
-	if changed {
+	c.streamEpoch, c.haveEpoch, c.tickRate = hello.GetStreamEpoch(), true, hello.GetTickRate()
+	c.token = bytes.Clone(hello.GetReconnectToken())
+
+	switch {
+	case changed:
 		// Another history of the shard: nothing the client holds belongs to it.
 		c.clear()
 		c.ready, c.tick, c.nextSeq = false, 0, 1
 		c.failPending(codeStreamEpochChanged)
 		c.notef("epoch")
+	case moved:
+		// Another sequence space: the shard does not remember this client's numbers. The state is
+		// still of this history, and the baseline that follows replaces it as ever.
+		c.nextSeq = 1
+		c.failPending(codeSequenceLost)
+		c.notef("space")
+	}
+
+	// The shard remembers the numbers of the commands that still wait, or the client has none:
+	// each goes again, oldest first, under the number it had. They go before the client reports
+	// that it can send, so that no new command can get ahead of them.
+	for _, seq := range slices.Sorted(maps.Keys(c.pending)) {
+		c.sent = append(c.sent, c.pending[seq])
+		c.notef("resend %d", seq)
 	}
 
 	c.setStatus(statusSyncing)
@@ -320,6 +449,11 @@ func (c *Client) clear() {
 
 func (c *Client) baseline(b *cardinalv2.Baseline) bool {
 	if c.status != statusSyncing && c.status != statusLive {
+		return false
+	}
+
+	// The parts of one baseline are of one tick.
+	if c.baselineOpen && b.GetTick() != c.tick {
 		return false
 	}
 
@@ -383,6 +517,11 @@ func (c *Client) upserts(tables []*cardinalv2.TableUpserts) bool {
 		}
 
 		for i, row := range t.GetRows() {
+			// Generations start at 1: a key with generation 0 names no entity.
+			if t.GetGenerations()[i] == 0 {
+				return false
+			}
+
 			text, err := c.decode(entry, row)
 			if err != nil {
 				return false
