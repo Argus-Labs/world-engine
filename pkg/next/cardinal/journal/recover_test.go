@@ -54,10 +54,14 @@ func TestLogIsMutedWhileRecoveringAndReplaying(t *testing.T) {
 	require.Equal(t, int64(ticks), liveLog.records.Load(), "the lab logs once a tick")
 	require.NoError(t, j.Sync(ctx))
 
-	// A recovery replays six ticks, the last of them as a live tick, and logs none of them.
+	// A recovery replays six ticks, the last of them as a live tick since the crash cut its commit
+	// record off, and logs none of them.
+	left := storage.Clone()
+	require.Equal(t, cardinal.TickNum(ticks), cutLastCommit(t, left))
+
 	recoveredLog := &countingLog{}
 	recovered := newLabWith(t, labConfig{log: recoveredLog})
-	j2, driver2, recovery := recovered.start(t, storage.Clone(), recovered.options())
+	j2, driver2, recovery := recovered.start(t, left, recovered.options())
 
 	require.Equal(t, 6, recovery.Replayed)
 	require.True(t, recovery.Rerun)
@@ -198,11 +202,13 @@ func TestRecoverUnderOtherOptions(t *testing.T) {
 	require.ErrorIs(t, err, journal.ErrConfigMismatch)
 
 	// Another module configuration is another build as far as the journal can tell. Here the
-	// systems are in fact the same, so the replay arrives at the same state, unchecked.
+	// systems are in fact the same, so the replay arrives at the same state, unchecked. The last
+	// tick's commit record is in the log, so no tick is run as a live tick.
 	recovery, err = recoverWith(func(o *journal.Options) { o.ModuleConfig = []byte("difficulty=2") })
 	require.NoError(t, err)
 	assert.Equal(t, 5, recovery.Replayed)
-	assert.Equal(t, 4, recovery.Unverified, "every replayed tick but the last, which is run as a live tick")
+	assert.Equal(t, 5, recovery.Unverified)
+	assert.False(t, recovery.Rerun)
 
 	_, err = recoverWith(func(o *journal.Options) {
 		o.ModuleConfig = []byte("difficulty=2")

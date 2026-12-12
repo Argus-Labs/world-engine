@@ -121,7 +121,8 @@ func TestAbortedTickIsJournaledAndRetriedWithoutItsCommands(t *testing.T) {
 	assert.Equal(t, uint64(1), warmth(t, l.shard))
 
 	require.NoError(t, j.Sync(testContext(t)))
-	assert.Equal(t, []string{"record", "abort"}, logKinds(t, storage, 6))
+	// The retry committed, and its commit record says with what digest.
+	assert.Equal(t, []string{"record", "abort", "commit"}, logKinds(t, storage, 6))
 
 	h := hasher{catalog: l.catalog}
 	want := h.outcomeOf(t, res)

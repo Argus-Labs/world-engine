@@ -96,17 +96,49 @@ func TestRecoverAfterKill(t *testing.T) {
 
 	left := storage.Crash()
 
+	// The last tick's commit record is in the log: every tick is replayed and checked, and none is
+	// run again as a live tick.
 	second := newLab(t)
-	j2, _, recovery := second.start(t, left, second.options())
+	j2, _, recovery := second.start(t, left.Clone(), second.options())
 
 	assert.Equal(t, cardinal.TickNum(96), recovery.Snapshot)
 	assert.Equal(t, cardinal.TickNum(107), recovery.Tick)
 	assert.Equal(t, 11, recovery.Replayed)
-	assert.True(t, recovery.Rerun)
+	assert.False(t, recovery.Rerun)
 	assert.Zero(t, recovery.Unverified)
 	assert.Equal(t, first.shard.Digest(), second.shard.Digest())
 	require.NoError(t, j2.Close(testContext(t)))
+
+	// Without it, the last tick is run again as a live tick, and logged again.
+	require.Equal(t, cardinal.TickNum(107), cutLastCommit(t, left))
+
+	third := newLab(t)
+	j3, _, recovery := third.start(t, left, third.options())
+
+	assert.Equal(t, cardinal.TickNum(107), recovery.Tick)
+	assert.Equal(t, 11, recovery.Replayed)
+	assert.True(t, recovery.Rerun)
+	assert.Equal(t, first.shard.Digest(), third.shard.Digest())
+	require.NoError(t, j3.Close(testContext(t)))
 	require.NoError(t, j.Close(testContext(t)))
+}
+
+// lastLogged returns the tick of the last record a storage holds, synced or not.
+func lastLogged(t *testing.T, storage journal.Storage) uint64 {
+	t.Helper()
+
+	entries, err := journal.ReadLog(testContext(t), storage)
+	require.NoError(t, err)
+
+	last := uint64(0)
+
+	for _, e := range entries {
+		if e.Kind == "record" {
+			last = e.Tick
+		}
+	}
+
+	return last
 }
 
 // recoveredTick returns the tick a new lab recovers to from a storage.
@@ -147,8 +179,12 @@ func TestRecoverAfterKillThenMachineCrash(t *testing.T) {
 	drive(t, first, driver, r, labMix{}, labEvery, &ran)
 	require.NoError(t, j.Sync(testContext(t)))
 	drive(t, first, driver, r, labMix{}, killedAt-labEvery, &ran)
-	// Without syncing, a tick is durable as far as the journal can say once it is written.
-	require.Eventually(t, func() bool { return driver.Durable() == killedAt }, time.Minute, time.Millisecond)
+	// Without syncing, a tick is durable as far as the journal can say once it is written, its
+	// commit record with it. The last tick's commit record goes with the next tick's record, so it
+	// may not be written yet; the last record is.
+	require.Eventually(t, func() bool {
+		return driver.Durable() >= killedAt-1 && lastLogged(t, storage) == killedAt
+	}, time.Minute, time.Millisecond)
 
 	killed := storage.Clone()
 	require.Less(t, int(recoveredTick(t, storage.Crash(), first.options())), killedAt,

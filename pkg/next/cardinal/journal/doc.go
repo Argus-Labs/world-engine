@@ -22,8 +22,10 @@
 // # What is logged
 //
 // A [TickRecord] is appended before its tick runs: the tick's number, its inputs, and the shard's
-// digest before it. The digest of the state after tick N is therefore in the record of tick N+1,
-// and a replay checks every tick against it.
+// digest before it. A commit record follows once the tick has committed, with the digest the tick
+// left: the tick's outcome. A replay checks every tick against its commit record, and against the
+// digest the next record was written at. The log's last tick has no next record, and is checked
+// all the same; and a recovery that finds a tick's commit record knows that the tick finished.
 //
 // Markers follow a record when something other than the inputs shaped what came next:
 //
@@ -72,9 +74,10 @@
 // from damage, and stops until it is removed.
 //
 // Every run of the process starts a segment of its own, and a new segment starts after every
-// snapshot and when one grows past [Options.SegmentBytes]. The last record of a log that was not
-// stopped cleanly may or may not have finished its tick, so a recovery logs it again in the new
-// segment and runs it as a live tick; the earlier copy is passed over by every later reader.
+// snapshot and when one grows past [Options.SegmentBytes]. A recovery replays the log to its end.
+// When the log's last record has no commit record after it, the process stopped before it wrote
+// one, and may or may not have finished the tick: the recovery logs the record again in the new
+// segment and runs it as a live tick, and the earlier copy is passed over by every later reader.
 //
 // # Snapshots
 //
@@ -94,11 +97,15 @@
 //
 // Appending does not wait for storage. One goroutine writes: it takes everything appended since
 // it last looked, writes it and, under [SyncBatch], which is the default, syncs it. One sync
-// covers every tick that ran during the sync before it. [Journal.Durable] is the tick through
-// which everything is synced; what must not leave the shard before its tick is durable, such as
-// an outbox entry, waits for it. A recovery after any crash, of the process or of the machine,
-// reaches at least that tick. Under [SyncNone] the watermark is the tick through which everything
-// is written, which a crash of the process keeps and a crash of the machine may not.
+// covers every tick that ran during the sync before it. A tick's commit record does not wake the
+// writer: it goes to storage with the next tick's record, so that a tick costs one sync and not
+// two. [Journal.Durable] is the tick through which everything is synced, commit records included,
+// so it trails the last tick by one while the shard runs, and catches up when it stops or a Sync
+// runs. What must not leave the shard before its tick is durable, such as an outbox entry, waits
+// for it. A recovery after any crash, of the process or of the machine, reaches at least that
+// tick, and checks every tick up to it against the outcome its commit record holds. Under
+// [SyncNone] the watermark is the tick through which everything is written, which a crash of the
+// process keeps and a crash of the machine may not.
 //
 // The log is synced through a snapshot's tick before the snapshot is written, under every policy.
 // A recovery syncs the last segment it read before it writes anything that continues from it.

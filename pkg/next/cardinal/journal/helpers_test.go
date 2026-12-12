@@ -294,3 +294,37 @@ func replayOnto(tb testing.TB, storage *journal.MemStorage, events []tapeEvent, 
 
 	return storage
 }
+
+// cutLastCommit removes the commit record that ends the storage's last segment and returns its
+// tick. The storage is then as a crash leaves it that comes after a tick's record was written and
+// before its commit record was, which waits for the next tick's batch: the log does not say how
+// the last tick ended.
+func cutLastCommit(tb testing.TB, storage *journal.MemStorage) cardinal.TickNum {
+	tb.Helper()
+
+	ctx := testContext(tb)
+
+	ids, err := storage.Segments(ctx)
+	require.NoError(tb, err)
+	require.NotEmpty(tb, ids)
+
+	id := ids[len(ids)-1]
+
+	data, err := storage.ReadSegment(ctx, id)
+	require.NoError(tb, err)
+
+	ends, payloads := journal.FrameEnds(data), journal.Payloads(data)
+	require.GreaterOrEqual(tb, len(payloads), 2, "segment %d holds nothing after its header", id)
+
+	last := payloads[len(payloads)-1]
+	require.Equal(tb, journal.CommitKind, last[0], "segment %d does not end with a commit record", id)
+
+	tick, n := binary.Uvarint(last[1:])
+	require.Positive(tb, n)
+
+	require.NoError(tb, storage.RemoveSegment(ctx, id))
+	require.NoError(tb, storage.AppendSegment(ctx, id, data[:ends[len(ends)-2]]))
+	require.NoError(tb, storage.SyncSegment(ctx, id))
+
+	return cardinal.TickNum(tick)
+}

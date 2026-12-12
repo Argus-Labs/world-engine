@@ -200,9 +200,10 @@ func TestRecoverAcrossASchemaChange(t *testing.T) {
 	assert.True(t, recovery.Migrated)
 	assert.Equal(t, cardinal.TickNum(evolveOldTicks), recovery.Tick)
 	assert.Equal(t, evolveOldTicks-2*evolveEvery, recovery.Replayed)
-	// Every replayed tick but the last, which is run again as a live tick and logged anew.
-	assert.Equal(t, evolveOldTicks-2*evolveEvery-1, recovery.Unverified)
-	assert.True(t, recovery.Rerun)
+	// Every replayed tick. The last tick's commit record is in the log, so none is run again as a
+	// live tick.
+	assert.Equal(t, evolveOldTicks-2*evolveEvery, recovery.Unverified)
+	assert.False(t, recovery.Rerun)
 
 	// The rows are what the awards make them: the old build's points, kept; a streak that counts
 	// only the awards the new build replayed; a badge for whoever crossed the line in those.
@@ -279,7 +280,7 @@ func TestRecoverAcrossASchemaChange(t *testing.T) {
 	assert.Equal(t, cardinal.TickNum(2*evolveEvery), recovery.Snapshot)
 	assert.True(t, recovery.Migrated)
 	assert.Equal(t, evolveNewTicks-2*evolveEvery, recovery.Replayed)
-	assert.Equal(t, evolveOldTicks-2*evolveEvery-1, recovery.Unverified)
+	assert.Equal(t, evolveOldTicks-2*evolveEvery, recovery.Unverified)
 	assert.Equal(t, recovered.shard.Digest(), across.shard.Digest())
 	require.NoError(t, j4.Close(ctx))
 

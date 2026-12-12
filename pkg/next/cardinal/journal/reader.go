@@ -140,11 +140,14 @@ type group struct {
 	marks int
 
 	// post is the digest the log records for the state after the tick, when it records one: the
-	// next record's, or an on-demand snapshot marker's. postHeader is the header it was written
-	// under.
+	// tick's commit record's, the next record's, or an on-demand snapshot marker's. postHeader is
+	// the header it was written under.
 	post       uint64
 	postHeader *segmentHeader
 	hasPost    bool
+	// commit is set when the log holds the tick's commit record: the tick finished, and post is
+	// the digest it left.
+	commit bool
 
 	// nextTick is the tick of the record after this one, when there is one.
 	nextTick uint64
@@ -160,6 +163,12 @@ func (g *group) poison() bool {
 // recovery that followed wrote the record anew and ran it. Only the later copy counts.
 func (g *group) superseded() bool {
 	return g.hasNext && g.nextTick == g.tick && !g.poison()
+}
+
+// unfinished reports whether the log holds nothing that says how the tick ended: neither its
+// commit record nor the markers of a halt.
+func (g *group) unfinished() bool {
+	return !g.commit && !g.poison()
 }
 
 // last reports whether nothing follows the group in the log.
@@ -218,7 +227,7 @@ func (r *groupReader) read() (*group, error) {
 		}
 
 		g.nextTick, g.hasNext = e.tick, true
-		if e.tick == g.tick+1 {
+		if e.tick == g.tick+1 && !g.commit {
 			g.post, g.postHeader, g.hasPost = e.digest, &r.seg.header, true
 		}
 
@@ -238,7 +247,7 @@ func (r *groupReader) attach(e *entry) error {
 		g.marks++
 
 		// The marker was written between ticks, so its digest is the state its tick left.
-		if e.tick == g.tick && !g.poison() {
+		if e.tick == g.tick && !g.poison() && !g.commit {
 			g.post, g.postHeader, g.hasPost = e.digest, &r.seg.header, true
 		}
 
@@ -256,6 +265,9 @@ func (r *groupReader) attach(e *entry) error {
 		g.halt = true
 	case kindReset:
 		g.reset = true
+	case kindCommit:
+		g.commit = true
+		g.post, g.postHeader, g.hasPost = e.digest, &r.seg.header, true
 	case kindHeader, kindRecord, kindSnapshot:
 	}
 

@@ -125,13 +125,22 @@ func (w *writer) take() (batch, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
-	for len(j.pending) == 0 && !j.snap.has && j.syncDone >= j.syncReq {
+	// A commit record alone does not start a batch: it waits for the record of the next tick, so
+	// that a tick costs one write and one sync. A pending log at its limit is taken whatever it
+	// holds, and so is what is left when the journal closes.
+	for !j.wake && !j.snap.has && j.syncDone >= j.syncReq && len(j.pending) < j.opts.PendingBytes {
 		if j.closing {
-			return batch{}, false
+			if len(j.pending) == 0 {
+				return batch{}, false
+			}
+
+			break
 		}
 
 		j.work.Wait()
 	}
+
+	j.wake = false
 
 	b := batch{
 		log: j.pending, cuts: j.cuts, seq: j.pendingSeq, snap: j.snap,

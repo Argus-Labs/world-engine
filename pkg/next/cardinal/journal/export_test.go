@@ -55,6 +55,14 @@ func (d *Driver) TakeSnapshot() error {
 	return d.eng.snapshot()
 }
 
+// Commit appends a commit record, as the driver does after a tick commits.
+func (j *Journal) Commit(tick cardinal.TickNum, digest uint64) error {
+	return j.commit(tick, digest)
+}
+
+// CommitKind is the first byte of a commit record's payload.
+const CommitKind = byte(kindCommit)
+
 // SegmentHeaderLen returns the length the journal takes a segment header's frame to have, and the
 // length of one.
 func SegmentHeaderLen() (int, int) {
@@ -127,7 +135,7 @@ func ReadLog(ctx context.Context, storage Storage) ([]LogEntry, error) {
 
 	names := map[entryKind]string{
 		kindHeader: "header", kindRecord: "record", kindAbort: "abort", kindHalt: "halt", kindReset: "reset",
-		kindSnapshot: "snapshot",
+		kindSnapshot: "snapshot", kindCommit: "commit",
 	}
 
 	var entries []LogEntry

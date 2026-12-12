@@ -93,9 +93,9 @@ type Options struct {
 	// means DefaultIOTimeout.
 	IOTimeout time.Duration
 	// OnRecoveredTick, when set, is called by Recover with the result of every tick it runs again,
-	// in order: the ticks replayed from the log, and the last one, which is run as a live tick. A
-	// host that derives something from results, such as an outbox, rebuilds it from these. A
-	// result is valid until the call returns.
+	// in order: the ticks replayed from the log, and the last one, which is run as a live tick when
+	// the log has no commit record for it. A host that derives something from results, such as an
+	// outbox, rebuilds it from these. A result is valid until the call returns.
 	OnRecoveredTick func(res cardinal.TickResult)
 	// OnAbort, when set, is called by the driver on its own goroutine with every abort of a live
 	// tick: the *cardinal.AbortError, with the system's name and the stack.
@@ -185,8 +185,9 @@ func ConfigHash(shard *cardinal.Shard, moduleConfig []byte) [sha256.Size]byte {
 	return sum
 }
 
-// TickRecord is what the log holds about one tick: its number, its inputs and the shard's digest
-// before it. It is appended before the tick runs.
+// TickRecord is what the log holds about one tick before it runs: its number, its inputs and the
+// shard's digest before it. It is appended before the tick runs; the tick's outcome follows it in
+// a commit record, which the driver appends once the tick has committed.
 type TickRecord struct {
 	Tick cardinal.TickNum
 	// PrevDigest is the shard's digest when the record was written, which is its digest after the
@@ -266,6 +267,9 @@ type Journal struct {
 	pending    []byte
 	pendingSeq uint64
 	cuts       []cut
+	// wake is set when pending holds an entry that the writer is to take at once: anything but a
+	// commit record, which waits for the next one.
+	wake bool
 	// snap is the snapshot waiting for the writer. A newer one replaces it.
 	snap     snapshotJob
 	snapReq  uint64
@@ -364,6 +368,7 @@ func (j *Journal) Append(rec TickRecord) error {
 
 	endFrame(b, start)
 	j.pending = b
+	j.wake = true
 	j.seq++
 	j.pendingSeq = j.seq
 	j.segBytes += len(b) - before
@@ -388,6 +393,7 @@ func (j *Journal) mark(kind entryKind, tick cardinal.TickNum, digest uint64) err
 
 	before := len(j.pending)
 	j.pending = appendMarker(j.pending, kind, uint64(tick), digest)
+	j.wake = true
 	j.seq++
 	j.pendingSeq = j.seq
 	j.segBytes += len(j.pending) - before
@@ -395,6 +401,29 @@ func (j *Journal) mark(kind entryKind, tick cardinal.TickNum, digest uint64) err
 
 	j.mu.Unlock()
 	j.work.Signal()
+
+	return nil
+}
+
+// commit appends the commit record of a tick that has just committed: its number and the digest
+// it left. Unlike the other entries it does not wake the writer: it rides in the batch the next
+// record starts, which every tick's record does, so a tick costs one sync and not two. A Sync, a
+// snapshot or a halt takes it along as well. The tick is durable once its commit record is: see
+// Durable.
+func (j *Journal) commit(tick cardinal.TickNum, digest uint64) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	if err := j.waitForSpace(); err != nil {
+		return err
+	}
+
+	before := len(j.pending)
+	j.pending = appendMarker(j.pending, kindCommit, uint64(tick), digest)
+	j.seq++
+	j.pendingSeq = j.seq
+	j.segBytes += len(j.pending) - before
+	j.stats.Bytes += uint64(len(j.pending) - before) //nolint:gosec // a slice grew
 
 	return nil
 }
@@ -535,10 +564,10 @@ func (j *Journal) recycle(buf []byte) {
 // log entries have all been written: a recovery after a crash of the process reaches it, and a
 // crash of the machine can lose ticks below it.
 //
-// The record of a tick is all the log needs to hold about a tick that committed at its first
-// attempt, so the watermark can reach a tick whose digest is in no record yet. A recovery runs
-// that tick again from its record, and arrives where the live run did because a tick is a
-// function of the state before it and its inputs.
+// A tick is durable once its commit record is, which goes to storage with the next tick's record
+// or with a Sync: the watermark trails the last tick by one while the shard runs. A recovery
+// replays every durable tick and checks it against the digest its commit record holds; it never
+// runs one again as a live tick.
 func (j *Journal) Durable() cardinal.TickNum {
 	j.advanceDurable()
 

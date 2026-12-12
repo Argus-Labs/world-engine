@@ -85,8 +85,9 @@ type known struct {
 	// marks is how many on-demand snapshots the log says were taken after the tick.
 	marks int
 	// closed is set when the log holds everything about the tick: the engine reproduces it and
-	// writes nothing. It is false for a live tick, and for the last tick of a log being recovered,
-	// whose outcome the crash may have cut off.
+	// writes nothing. It is false for a live tick, and for the last tick of a log being recovered
+	// when the crash cut its outcome off: when the log has the tick's record and not its commit
+	// record.
 	closed bool
 	// every is the snapshot interval the tick ran under.
 	every uint64
@@ -247,6 +248,14 @@ func (e *engine) commit(res cardinal.TickResult, k known) (cardinal.TickResult, 
 		}
 	}
 
+	// The tick's outcome, which a replay checks the tick against, and without which a recovery
+	// cannot know that the tick finished.
+	if !k.closed {
+		if err := e.j.commit(res.Tick, res.Digest); err != nil {
+			return res, true, err
+		}
+	}
+
 	// A snapshot tick is decided by the tick number alone, and the invalidation happens whether
 	// or not a snapshot is written: a replay has no other way to know where the live run lost its
 	// resources.
@@ -340,7 +349,10 @@ func NewDriver(j *Journal, shard *cardinal.Shard) (*Driver, error) {
 // Tick runs one tick.
 //
 // The tick's record goes to the journal first, and is written behind the tick loop's back: Tick
-// does not wait for storage unless the writer has fallen far behind (see Journal.Append).
+// does not wait for storage unless the writer has fallen far behind (see Journal.Append). Once the
+// tick has committed its commit record follows, with the digest the tick left. That record goes to
+// storage with the next tick's, so the tick is durable (Journal.Durable) only once the next tick's
+// batch is, or a Sync has run.
 //
 // If a system panics, the abort is logged and the tick runs again without its commands, each of
 // which is answered with CodeInternal. External signals stay in. The result is that second

@@ -48,8 +48,8 @@ type Recovery struct {
 	// Unverified is how many of them could not be checked against the log's digests, because
 	// another build wrote their records.
 	Unverified int
-	// Rerun is set when the log's last record was logged and run again: the crash may have come
-	// before its tick finished, so what the log said of its outcome was not relied on.
+	// Rerun is set when the log's last record was logged and run again: the log had the record and
+	// not its commit record, so the crash may have come before its tick finished.
 	Rerun bool
 	// TornBytes is how many bytes at the end of segments were dropped: frames the crash cut short.
 	TornBytes int
@@ -306,10 +306,11 @@ func (p *replayer) step(g *group) (cardinal.TickResult, bool, error) {
 // be appended to. It runs once, before anything else is done with the journal.
 //
 // It loads the newest snapshot that can be loaded and replays the log from there to its end,
-// checking the shard's digest against every record's. The shard's Log handles are muted
-// meanwhile. A frame the crash cut short ends the log. The last record is logged again and run as
-// a live tick would be, because the crash may have come before its outcome was written: an abort
-// while replaying it is handled like an abort of a live tick.
+// checking every tick against the outcome the log records: its commit record, or the digest the
+// next record was written at. The shard's Log handles are muted meanwhile. A frame the crash cut
+// short ends the log. A last record without its commit record is logged again and run as a live
+// tick would be, because the crash may have come before the tick finished: an abort while
+// replaying it is handled like an abort of a live tick.
 //
 // A storage that holds nothing is started: the shard's state as it is becomes the first snapshot.
 // A storage whose snapshots all fail to load is not one that holds nothing: Recover returns
@@ -557,7 +558,8 @@ func (j *Journal) dropCorruptSnapshots(skipped []SkippedSnapshot) {
 }
 
 // replayLog replays the log from the state after tick to its end. It returns the last group
-// without running it when that group's outcome may be missing from the log.
+// without running it when that group's outcome is missing from the log: its record is there, and
+// neither its commit record nor the markers of a halt.
 func (p *replayer) replayLog(view *logView, tick uint64, rec *Recovery) (*group, error) {
 	from, err := view.start(tick)
 	if err != nil {
@@ -578,25 +580,34 @@ func (p *replayer) replayLog(view *logView, tick uint64, rec *Recovery) (*group,
 			continue
 		}
 
-		if g.last() && !g.poison() {
+		if g.last() && g.unfinished() {
 			return g, nil
 		}
 
-		res, committed, err := p.step(g)
-		if err != nil {
+		if err := p.recoverStep(g, rec); err != nil {
 			return nil, err
 		}
+	}
+}
 
-		if committed {
-			p.j.recovered(res)
-		}
+// recoverStep replays one group of a recovery, and reports the halt the log ends with.
+func (p *replayer) recoverStep(g *group, rec *Recovery) error {
+	res, committed, err := p.step(g)
+	if err != nil {
+		return err
+	}
 
-		if g.last() {
-			if rec.Halt, err = p.halted(g); err != nil {
-				return nil, err
-			}
+	if committed {
+		p.j.recovered(res)
+	}
+
+	if g.last() && g.poison() {
+		if rec.Halt, err = p.halted(g); err != nil {
+			return err
 		}
 	}
+
+	return nil
 }
 
 // halted returns the halt a group records: the tick that aborted twice, and its inputs.
@@ -617,7 +628,8 @@ func (j *Journal) recovered(res cardinal.TickResult) {
 }
 
 // rerun logs the log's last record again, in this run's segment, and runs it the way a live tick
-// runs. An abort the log already recorded is kept: that attempt is not made again.
+// runs. It is the record of a tick whose commit record the crash cut off: the tick may or may not
+// have finished. An abort the log already recorded is kept: that attempt is not made again.
 func (j *Journal) rerun(p *replayer, g *group, rec *Recovery) error {
 	inputs, err := p.prepare(g)
 	if err != nil {

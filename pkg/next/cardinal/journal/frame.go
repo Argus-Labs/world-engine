@@ -39,6 +39,9 @@ const (
 	// kindSnapshot says a snapshot was asked for after its tick, outside the fixed interval, and
 	// the shard's resources were invalidated there.
 	kindSnapshot
+	// kindCommit says its tick committed, and carries the shard's digest after it: the tick's
+	// outcome, which a replay checks the tick against.
+	kindCommit
 )
 
 func checksum(b []byte) uint32 {
@@ -179,8 +182,8 @@ type rawInput struct {
 type entry struct {
 	kind entryKind
 	tick uint64
-	// digest is the shard's digest before the tick, for a record, and when the marker was
-	// written, for a marker.
+	// digest is the shard's digest before the tick, for a record, after the tick, for a commit
+	// record, and when the marker was written, for any other marker.
 	digest uint64
 	inputs []rawInput
 }
@@ -236,7 +239,7 @@ func decodeEntry(payload []byte) (entry, error) {
 	e := entry{kind: entryKind(d.byte())}
 
 	switch e.kind {
-	case kindRecord, kindAbort, kindHalt, kindReset, kindSnapshot:
+	case kindRecord, kindAbort, kindHalt, kindReset, kindSnapshot, kindCommit:
 	case kindHeader:
 		return e, fmt.Errorf("%w: a segment header in the middle of a segment", ErrCorrupt)
 	default:

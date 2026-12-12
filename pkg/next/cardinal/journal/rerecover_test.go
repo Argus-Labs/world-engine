@@ -52,22 +52,37 @@ func TestRecoverFromEveryPrefixOfARecovery(t *testing.T) {
 			// The second process goes straight on, or takes a snapshot first: the log then has a
 			// marker between the first process's last record and the second's first.
 			for _, marks := range []bool{false, true} {
-				name := fmt.Sprintf("killed at tick %d, %s", stop, tail)
-				if marks {
-					name += ", snapshot at the restart"
+				// The first process was killed with its last tick's commit record synced, or
+				// before that record, which waits for the next tick's, was written: the second
+				// then logs the last record again and runs it as a live tick. A halt leaves no
+				// commit record to lose, and a snapshot tick's goes to storage before its
+				// snapshot does.
+				for _, open := range []bool{false, true} {
+					if open && (tail == tailHalted || stop%labEvery == 0) {
+						continue
+					}
+
+					name := fmt.Sprintf("killed at tick %d, %s", stop, tail)
+					if marks {
+						name += ", snapshot at the restart"
+					}
+
+					if open {
+						name += ", commit record lost"
+					}
+
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+
+						recoverFromEveryPrefixOfARecovery(t, stop, tail, marks, open)
+					})
 				}
-
-				t.Run(name, func(t *testing.T) {
-					t.Parallel()
-
-					recoverFromEveryPrefixOfARecovery(t, stop, tail, marks)
-				})
 			}
 		}
 	}
 }
 
-func recoverFromEveryPrefixOfARecovery(t *testing.T, stop int, tail tailKind, marks bool) {
+func recoverFromEveryPrefixOfARecovery(t *testing.T, stop int, tail tailKind, marks, open bool) {
 	t.Helper()
 
 	const more = 3
@@ -128,6 +143,10 @@ func recoverFromEveryPrefixOfARecovery(t *testing.T, stop int, tail tailKind, ma
 
 	require.NoError(t, j1.Close(ctx))
 
+	if open {
+		require.Equal(t, cardinal.TickNum(stop), cutLastCommit(t, left))
+	}
+
 	// The second process recovers and runs on. Its writes are taped.
 	tp := &tape{MemStorage: left.Clone()}
 	second := newLab(t)
@@ -136,6 +155,7 @@ func recoverFromEveryPrefixOfARecovery(t *testing.T, stop int, tail tailKind, ma
 	require.Equal(t, cardinal.TickNum(stop), recovery.Tick)
 	require.Equal(t, digests[recovery.Tick], second.shard.Digest())
 	require.Equal(t, tail == tailHalted, recovery.Halt != nil)
+	require.Equal(t, open, recovery.Rerun)
 
 	if marks {
 		require.NoError(t, d2.Snapshot())
