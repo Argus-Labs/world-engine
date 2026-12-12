@@ -21,6 +21,14 @@ import (
 // the caller did not say that is intended.
 var ErrBreaking = errors.New("wiregen: the change breaks the wire protocol")
 
+// ErrOldLock reports a cardinal.lock where world.lock belongs: the lock under its name from before
+// the framework was called World. The generator does not read it. Without this error it would
+// start a new lock and renumber every type.
+var ErrOldLock = errors.New("wiregen: found cardinal.lock where world.lock belongs")
+
+// oldLockFileName is the name the lock had before the framework was called World.
+const oldLockFileName = "cardinal.lock"
+
 // Options say what to generate and where.
 type Options struct {
 	// Dir is the directory the package patterns are resolved from. Empty is the current one.
@@ -231,6 +239,12 @@ func readLock(path string) (*wire.Lock, error) {
 
 	switch {
 	case errors.Is(err, os.ErrNotExist):
+		dir := filepath.Dir(path)
+		if _, oldErr := os.Stat(filepath.Join(dir, oldLockFileName)); oldErr == nil {
+			return nil, fmt.Errorf("%w: %s has %s and no %s; rename it first: git mv %s %s",
+				ErrOldLock, dir, oldLockFileName, filepath.Base(path), oldLockFileName, filepath.Base(path))
+		}
+
 		return nil, nil //nolint:nilnil // no lock yet is not an error, and a nil lock is an empty one
 	case err != nil:
 		return nil, fmt.Errorf("%w: %w", ErrSource, err)

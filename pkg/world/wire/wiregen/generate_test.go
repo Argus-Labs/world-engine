@@ -252,6 +252,28 @@ func TestGenerateDetectsDrift(t *testing.T) {
 	assert.ElementsMatch(t, []string{"world.lock", "evolve.proto", "wire.gen.go"}, e.stale())
 }
 
+// TestGenerateRefusesTheOldLockName: a package with a cardinal.lock and no world.lock is one whose
+// lock predates the rename. Generating refuses and says how to move it, so a check fails too and a
+// run writes nothing; after the move the lock is the one read.
+func TestGenerateRefusesTheOldLockName(t *testing.T) {
+	t.Parallel()
+
+	e := newEvolving(t)
+	e.write(wiregen.Options{})
+	lock := e.read("world.lock")
+	require.NoError(t, os.Rename(e.path("world.lock"), e.path("cardinal.lock")))
+
+	result, err := e.generate(wiregen.Options{})
+	require.ErrorIs(t, err, wiregen.ErrOldLock)
+	assert.Nil(t, result)
+	require.ErrorContains(t, err, "git mv cardinal.lock world.lock")
+	assert.NoFileExists(t, e.path("world.lock"))
+
+	require.NoError(t, os.Rename(e.path("cardinal.lock"), e.path("world.lock")))
+	e.current()
+	assert.Equal(t, lock, e.read("world.lock"))
+}
+
 // TestGenerateFollowsTheSchema walks a schema through the changes the lock classifies and checks
 // what the generator does with each.
 func TestGenerateFollowsTheSchema(t *testing.T) {
