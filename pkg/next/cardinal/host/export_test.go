@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"io"
 	"time"
 
@@ -43,4 +44,9 @@ func SessionsDrain(opts Options) time.Duration {
 // TickRate returns the tick rate the host runs at, its default filled in.
 func (h *Host) TickRate() int {
 	return h.opts.TickRate
+}
+
+// Between runs f on the tick loop's goroutine, between two ticks, and waits for it.
+func (h *Host) Between(ctx context.Context, f func()) error {
+	return h.between(ctx, f)
 }

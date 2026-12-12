@@ -179,6 +179,38 @@ func (c collected) histogram(t testing.TB, name, key string) map[string]series {
 	return out
 }
 
+// collectBetween collects the metrics of the host r serves between two of its ticks, with the
+// number of ticks the shard has run, which link counts, and the time since began.
+func collectBetween(
+	t *testing.T, r *running, reader *sdkmetric.ManualReader, link *recordingLink, began time.Time,
+) (uint64, collected, time.Duration) {
+	t.Helper()
+
+	var (
+		ticks   uint64
+		data    metricdata.ResourceMetrics
+		err     error
+		elapsed time.Duration
+	)
+
+	require.NoError(t, r.host.Between(context.Background(), func() {
+		ticks = uint64(link.committed())
+		err = reader.Collect(context.Background(), &data)
+		elapsed = time.Since(began)
+	}))
+	require.NoError(t, err)
+
+	out := collected{}
+
+	for _, scope := range data.ScopeMetrics {
+		for _, m := range scope.Metrics {
+			out[m.Name] = m
+		}
+	}
+
+	return ticks, out, elapsed
+}
+
 // snapshotsWritten returns how many snapshot writes the host has measured so far.
 func snapshotsWritten(t *testing.T, reader *sdkmetric.ManualReader) uint64 {
 	t.Helper()
@@ -216,6 +248,10 @@ func TestMetrics(t *testing.T) {
 	opts.Links = []host.Link{link}
 	// A tick that aborts is logged as an error, which this test causes on purpose.
 	opts.Log = zerolog.Nop()
+
+	// Every tick the shard runs is run after this, one at a time: their durations add up to less
+	// than the time from here to the collection, however busy the machine.
+	began := time.Now()
 
 	r := serve(t, opts, mods)
 	catalog := r.host.Catalog()
@@ -285,19 +321,23 @@ func TestMetrics(t *testing.T) {
 			replacement.tick() > 0 && snapshotsWritten(t, reader) >= 3
 	}, 60*time.Second, 5*time.Millisecond, "stats: %+v", r.host.SessionStats())
 
-	// The shard goes on ticking while the metrics are collected, so what was collected is of some
-	// tick between the two readings of the count, and the counts below are held to that.
-	ticks := uint64(link.committed())
-	got := collect(t, reader)
-	within := float64(uint64(link.committed())-ticks) + 5
+	// The metrics are collected between two ticks, with the count of ticks: every tick is in all
+	// of them, or in none. Collected while the shard ticks, a tick could be in some and not yet in
+	// others, and one slow tick would put the sums below out by more than any tolerance.
+	ticks, got, elapsed := collectBetween(t, r, reader, link, began)
 
-	// Durations: one value per tick, and a tick is far shorter than a second.
-	for _, name := range []string{host.MetricTickDuration, host.MetricCommitDuration} {
-		h := got.histogram(t, name, "")[""]
-		assert.InDelta(t, ticks, h.count, within, name)
+	// Durations: one value per tick, in seconds. The ticks ran one after another since began, and
+	// each commit within its tick.
+	tickDurations := got.histogram(t, host.MetricTickDuration, "")[""]
+	commits := got.histogram(t, host.MetricCommitDuration, "")[""]
+
+	for name, h := range map[string]series{host.MetricTickDuration: tickDurations, host.MetricCommitDuration: commits} {
+		assert.Equal(t, ticks, h.count, name)
 		assert.Positive(t, h.sum, name)
-		assert.Less(t, h.sum/float64(h.count), 0.5, "%s: the mean", name)
 	}
+
+	assert.Less(t, tickDurations.sum, elapsed.Seconds(), "the ticks took less than the time they ran in")
+	assert.Less(t, commits.sum, tickDurations.sum, "the commits are part of their ticks")
 
 	phases := got.histogram(t, host.MetricTickPhase, "cardinal.tick.phase")
 	require.Len(t, phases, 5)
@@ -305,15 +345,14 @@ func TestMetrics(t *testing.T) {
 	inPhases := 0.0
 
 	for _, phase := range []string{"admit", "tick", "journal", "build", "write"} {
-		assert.InDelta(t, ticks, phases[phase].count, within, phase)
+		assert.Equal(t, ticks, phases[phase].count, phase)
 		assert.Positive(t, phases[phase].sum, phase)
 
 		inPhases += phases[phase].sum
 	}
 
-	// The phases are the tick: they add up to its duration.
-	whole := got.histogram(t, host.MetricTickDuration, "")[""].sum
-	assert.InEpsilon(t, whole, inPhases, 0.05, "the phases of a tick add up to the tick")
+	// The phases are the tick: they add up to its duration, but for the rounding of the sums.
+	assert.InEpsilon(t, tickDurations.sum, inPhases, 1e-9, "the phases of a tick add up to the tick")
 
 	// One series per system of the schedule, one value per tick. The tick that aborted ran its
 	// systems up to the one that panicked, and then all of them again.
@@ -324,22 +363,25 @@ func TestMetrics(t *testing.T) {
 	want := shard.Schedule()
 	require.Len(t, systems, len(want))
 
+	inSystems := 0.0
+
 	for _, sys := range want {
 		require.Contains(t, systems, sys.Name)
-		assert.InDelta(t, ticks, systems[sys.Name].count, within+1, sys.Name)
+		assert.InDelta(t, ticks, systems[sys.Name].count, 1, sys.Name)
+
+		inSystems += systems[sys.Name].sum
 	}
+
+	assert.Less(t, inSystems, phases["tick"].sum, "the systems run within the shard's run of the tick")
 
 	// Frames: one per session per tick, and one total per tick.
 	perTick := got.histogram(t, host.MetricTickFrameSize, "")[""]
-	assert.InDelta(t, ticks, perTick.count, within)
+	assert.Equal(t, ticks, perTick.count)
 
 	perSession := got.histogram(t, host.MetricSessionFrameSize, "")[""]
 	assert.Greater(t, perSession.count, perTick.count, "three sessions get a frame each tick")
 	assert.LessOrEqual(t, perSession.count, (players+1)*perTick.count)
-	// The two were collected one after the other from a shard that goes on ticking, so they may
-	// differ by the frames of the ticks in between.
-	assert.InDelta(t, perTick.sum, perSession.sum, within*perTick.sum/float64(perTick.count),
-		"the frames of a tick add up to the tick's total")
+	assert.InDelta(t, perTick.sum, perSession.sum, 0, "the frames of a tick add up to the tick's total")
 	assert.Positive(t, perTick.sum)
 
 	// Sessions.
@@ -353,7 +395,7 @@ func TestMetrics(t *testing.T) {
 
 	admitted := got.counts(t, host.MetricInputsAdmitted, "cardinal.input.source")
 	assert.Equal(t, int64(players*hits+1), admitted["session"])
-	assert.InDelta(t, linkAdmits*ticks, admitted["link"], linkAdmits*within)
+	assert.Equal(t, int64(linkAdmits*ticks), admitted["link"])
 	// One Started, and a Connected for each identity: a replacement is not a new connection.
 	assert.Equal(t, int64(1+players), admitted["notice"])
 
@@ -367,7 +409,7 @@ func TestMetrics(t *testing.T) {
 	// so the test holds it only to the ticks that ran.
 	lag := got.counts(t, host.MetricJournalLagTicks, "")[""]
 	assert.GreaterOrEqual(t, lag, int64(0))
-	assert.LessOrEqual(t, float64(lag), float64(ticks)+within, "more ticks are not durable than ran")
+	assert.LessOrEqual(t, lag, int64(ticks), "more ticks are not durable than ran")
 	assert.GreaterOrEqual(t, got.counts(t, host.MetricJournalLagBytes, "")[""], int64(0))
 
 	snapshots := got.histogram(t, host.MetricSnapshotDuration, "")[""]
