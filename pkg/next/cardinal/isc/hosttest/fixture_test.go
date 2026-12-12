@@ -12,6 +12,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/host"
@@ -65,6 +67,7 @@ type ledgerReport struct {
 	Probes   tallyReport `json:"probes"`
 	Commands uint64      `json:"commands"`
 	First    uint64      `json:"first"`
+	Refused  uint64      `json:"refused"`
 }
 
 type tallyReport struct {
@@ -87,7 +90,7 @@ func reportTally(t Tally) tallyReport {
 func reportLedger(l *Ledger) ledgerReport {
 	out := ledgerReport{
 		Min: l.Min, Max: l.Max, Sent: reportTally(l.Sent), Probes: reportTally(l.Probes), Commands: l.Commands,
-		First: l.First,
+		First: l.First, Refused: l.Refused,
 	}
 
 	for from, tally := range l.Got.All() {
@@ -239,6 +242,8 @@ type fixtureOptions struct {
 	game    game
 	catalog *wire.Catalog
 	conn    *nats.Conn
+	// meter is where the link registers its metrics: the host's, from linkMeter.
+	meter metric.Meter
 	// tickRate is the shard's tick rate, and duplicates the inbox stream's duplicate window. Zero
 	// means the link's default.
 	tickRate   int
@@ -251,7 +256,7 @@ func newFixture(opts fixtureOptions) (*fixture, error) {
 	// Everything but the duplicate window is the link's default: these tests run what a game runs.
 	link, err := isc.New(isc.Options{
 		Address: opts.game.address(), Conn: opts.conn, Catalog: opts.catalog,
-		TickRate: opts.tickRate, Duplicates: opts.duplicates, Log: opts.log,
+		TickRate: opts.tickRate, Duplicates: opts.duplicates, Log: opts.log, Meter: opts.meter,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build the link: %w", err)
@@ -262,6 +267,32 @@ func newFixture(opts fixtureOptions) (*fixture, error) {
 	f.probe = &probe{f: f, salt: mix(uint64(time.Now().UnixNano())) | 1}
 
 	return f, nil
+}
+
+// limitOutbox is what the game registers with host.Configure for its outboxes, as isc's
+// documentation shows: a message is measured as the link publishes it, envelope and header, and
+// the largest the shard may post is the broker's default max_payload, unless the environment
+// (CARDINAL_OUTBOX_MESSAGE_BYTES) says otherwise. A post the broker would refuse is then refused
+// by Post.To in the tick that posts it. The host's replay mode needs the same limits as the
+// shard it replays: they are part of the config hash it checks the journal with.
+func limitOutbox(o *host.Options, addr cardinal.Address) {
+	o.Outbox.Size = isc.Sizer(addr, o.Lock, o.Codecs...)
+
+	if o.Outbox.MessageBytes == 0 {
+		o.Outbox.MessageBytes = isc.DefaultMaxPayload
+	}
+}
+
+// linkMeter is the meter the game gives its link: from the host's meter provider, which is
+// Options.MeterProvider or else the process's global one. host.Run installs the global provider
+// after Configure has run; a meter taken from it before then records to the one installed.
+func linkMeter(o *host.Options) metric.Meter {
+	provider := o.MeterProvider
+	if provider == nil {
+		provider = otel.GetMeterProvider()
+	}
+
+	return provider.Meter(isc.MeterName)
 }
 
 // killSelf kills the process the way nothing in it can catch or delay.

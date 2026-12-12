@@ -220,6 +220,7 @@ func serveMeasured(b *testing.B, w *world, linked bool, out uint32) *measuredSha
 
 		m.link, err = isc.New(isc.Options{
 			Address: s.game.address(), Conn: conn, Catalog: catalog, TickRate: opts.TickRate,
+			Meter: linkMeter(&opts),
 		})
 		require.NoError(b, err)
 

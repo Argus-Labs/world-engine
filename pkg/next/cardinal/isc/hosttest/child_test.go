@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/host"
 	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
@@ -119,22 +120,26 @@ func shardMain() {
 	host.Wire(lock)
 
 	// A replay serves nothing: it has no link, and nobody to report to.
-	var f *fixture
-	if len(os.Args) == 1 {
-		f = childFixture(g, catalog)
-	}
+	serving := len(os.Args) == 1
 
 	host.Configure(func(opts *host.Options) {
 		// Whatever the environment says, a test's server takes a port the system picks.
 		opts.Listen = "127.0.0.1:0"
 
-		if f != nil {
+		// In every mode: the limits are part of the config hash a replay checks the journal with.
+		limitOutbox(opts, g.address())
+
+		// The link is built here, where the host's meter provider is known.
+		var f *fixture
+
+		if serving {
+			f = childFixture(g, catalog, linkMeter(opts))
 			opts.Links = f.links()
 			opts.WrapStorage = f.wrapStorage
 		}
-	})
 
-	go control(os.Stdin, f)
+		go control(os.Stdin, f)
+	})
 
 	time.AfterFunc(childLifetime, func() { os.Exit(exitOrphaned) })
 
@@ -153,15 +158,16 @@ func connect(url, name string) (*nats.Conn, error) {
 	return conn, nil
 }
 
-// childFixture builds the fixture of a shard's process from its environment.
-func childFixture(g game, catalog *wire.Catalog) *fixture {
+// childFixture builds the fixture of a shard's process from its environment, with the meter its
+// link registers its metrics with.
+func childFixture(g game, catalog *wire.Catalog, meter metric.Meter) *fixture {
 	conn, err := connect(os.Getenv(envNATS), string(g.address()))
 	if err != nil {
 		refuse("the broker", err)
 	}
 
 	opts := fixtureOptions{
-		game: g, catalog: catalog, conn: conn,
+		game: g, catalog: catalog, conn: conn, meter: meter,
 		log:  zerolog.New(os.Stderr).With().Timestamp().Logger().Level(zerolog.InfoLevel),
 		emit: (&emitter{out: os.NewFile(reportFD, "reports")}).emit,
 	}

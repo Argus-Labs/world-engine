@@ -134,6 +134,10 @@ func (s *shard) onReport(r report) {
 		problems = append(problems, fmt.Sprintf("%d messages were applied out of turn: %+v", bad, r.Ledger.GotList))
 	}
 
+	if r.Ledger.Refused > 0 && !s.w.opts.refusals {
+		problems = append(problems, fmt.Sprintf("the outbox limits refused %d posts", r.Ledger.Refused))
+	}
+
 	if r.Ledger.Probes.Bad > 0 {
 		problems = append(problems, fmt.Sprintf("the probe's signals came out of turn: %+v", r.Ledger.Probes))
 	}
@@ -180,6 +184,10 @@ type worldOptions struct {
 	duplicates time.Duration
 	// rate is the tick rate of both shards. Zero means testTickRate.
 	rate int
+	// env is added to the environment of every shard's process, the replays' too.
+	env []string
+	// refusals is set when the test expects the outbox limits to refuse posts.
+	refusals bool
 }
 
 // world is what a scenario runs in: the broker, the two shards, and the test's own connection to
@@ -329,6 +337,8 @@ func (w *world) env(s *shard, kill string) []string {
 	if w.opts.duplicates > 0 {
 		env = append(env, envDuplicates+"="+w.opts.duplicates.String())
 	}
+
+	env = append(env, w.opts.env...)
 
 	if race := os.Getenv("GORACE"); race != "" {
 		env = append(env, "GORACE="+race)

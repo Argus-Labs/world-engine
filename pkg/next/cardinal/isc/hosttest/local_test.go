@@ -34,9 +34,9 @@ type local struct {
 }
 
 // hostOptions returns the options of a host of the shard in this process: what world.env gives
-// a child through its environment.
+// a child through its environment, and what the game's Configure adds.
 func (w *world) hostOptions(s *shard, lock string) host.Options {
-	return host.Options{
+	opts := host.Options{
 		Project:       projectName,
 		ShardID:       s.name(),
 		TickRate:      w.tickRate(),
@@ -48,6 +48,10 @@ func (w *world) hostOptions(s *shard, lock string) host.Options {
 		Authenticator: transport.DevAuthenticator{},
 		Log:           zerolog.New(zerolog.NewTestWriter(w.t)).Level(zerolog.WarnLevel),
 	}
+
+	limitOutbox(&opts, s.game.address())
+
+	return opts
 }
 
 // serveLocal starts a host on the shard's journal directory in this process, and does not wait
@@ -66,8 +70,8 @@ func (w *world) serveLocal(s *shard, rate *Rate) {
 	opts := w.hostOptions(s, lock)
 
 	f, err := newFixture(fixtureOptions{
-		game: s.game, catalog: catalog, conn: conn, tickRate: opts.TickRate, duplicates: w.opts.duplicates,
-		log: opts.Log, emit: s.onReport,
+		game: s.game, catalog: catalog, conn: conn, meter: linkMeter(&opts), tickRate: opts.TickRate,
+		duplicates: w.opts.duplicates, log: opts.Log, emit: s.onReport,
 	})
 	require.NoError(w.t, err)
 

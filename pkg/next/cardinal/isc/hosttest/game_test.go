@@ -108,6 +108,9 @@ type Ledger struct {
 	Commands uint64
 	// First is the tick that posted the shard's first message: the tick of that message's ID.
 	First uint64
+	// Refused counts the messages Post.To refused: the outbox limits the game configures (see
+	// limitOutbox) did not admit them, and they were not posted.
+	Refused uint64
 }
 
 // gotKey is the key of Ledger.Got for the messages of one life of the shard at addr.
@@ -193,8 +196,13 @@ func deliver[Out, In East | West](tick cardinal.Tick, cfg side, h handles[Out, I
 		n := ledger.Sent.Last + 1
 		nonce := mix(n*0x9E3779B97F4A7C15 ^ salt)
 
+		if err := h.out.To(cfg.Peer, Out(letter{Life: cfg.Life, N: n, Nonce: nonce})); err != nil {
+			ledger.Refused++
+
+			continue
+		}
+
 		ledger.Sent.add(n, nonce)
-		h.out.To(cfg.Peer, Out(letter{Life: cfg.Life, N: n, Nonce: nonce}))
 	}
 }
 

@@ -274,6 +274,16 @@
 // Each tick is a span, cardinal.tick, with a child span per system named after the system, one
 // for the commit, cardinal.commit, and one for the frames, cardinal.events.dispatch.
 //
+// A link records metrics of its own, with the meter the game gives it when it builds the link:
+// the host's meter provider, as package isc's documentation shows. An inter-shard link (isc)
+// records, among others, the two an operator watches for what waits on them:
+//
+//	cardinal.isc.outbox.parked              {destination} destinations whose oldest message the
+//	                                                      broker refuses for good, until an
+//	                                                      operator retries or drops it
+//	cardinal.isc.inbox.dead_letters_owed    {message}     dead letters the shard's state owes and
+//	                                                      the broker has not yet accepted
+//
 // # Management and debugging
 //
 // The operators' services have a listener of their own, the management listener, at
