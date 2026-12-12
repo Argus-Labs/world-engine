@@ -98,7 +98,8 @@ type Memory struct {
 }
 
 // NewMemory returns an empty memory that keeps window numbers of each identity, or
-// [DefaultDedupeWindow] for a window of zero. A server must be configured with the same window.
+// [DefaultDedupeWindow] for a window of zero. A server must be configured with the same window,
+// and refuses one below [MinDedupeWindow].
 func NewMemory(window int) *Memory {
 	if window <= 0 {
 		window = DefaultDedupeWindow

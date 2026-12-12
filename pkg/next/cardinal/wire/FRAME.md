@@ -132,7 +132,8 @@ the frame of the tick that ran it, or of the tick at which it was refused.
 | `EXPIRED` | 9 | `seq` is older than the shard remembers of this sender. It did not run now, and whether it ran before is forgotten. |
 
 A code the client does not know is a failure. The shard remembers the last 128 numbers of each
-sender with their replies. A number it has seen never runs a second time: when a client repeats
+sender with their replies, or more: never fewer, which is what makes the window rule below
+enough. A number it has seen never runs a second time: when a client repeats
 one, the shard sends the reply again if the session it was repeated on cannot have received it.
 
 A shard that keeps a journal remembers the numbers of the commands it ran for as long as it

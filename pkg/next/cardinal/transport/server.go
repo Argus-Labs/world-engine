@@ -44,9 +44,15 @@ const (
 	// DefaultMaxPending is how many commands of one session may wait for a tick before the
 	// session is ended as flooding.
 	DefaultMaxPending = 1024
+	// MinDedupeWindow is the fewest numbers of an identity a server may remember: the window of
+	// the protocol, how far a client's sequence numbers may run ahead of its oldest command
+	// without a reply (FRAME.md, "Stay inside the window"). A shard that remembered fewer could
+	// answer EXPIRED to a client that keeps that rule, for a command it sends again on a new
+	// session, so a server configured with fewer is refused.
+	MinDedupeWindow = 128
 	// DefaultDedupeWindow is how many of an identity's most recent command sequence numbers, and
 	// their replies, the shard remembers.
-	DefaultDedupeWindow = 128
+	DefaultDedupeWindow = MinDedupeWindow
 	// DefaultRetention is how long the shard remembers the sequence numbers of an identity that
 	// has no session.
 	DefaultRetention = 10 * time.Minute
@@ -141,7 +147,7 @@ type Options struct {
 	// MaxPending is how many commands of one session may wait for a tick. Zero means the default.
 	MaxPending int
 	// DedupeWindow is how many recent sequence numbers per identity are remembered with their
-	// replies. Zero means the default.
+	// replies. Zero means the default. A window below MinDedupeWindow is refused.
 	DedupeWindow int
 	// Retention is how long an identity with no session is remembered. Zero means the default.
 	Retention time.Duration
@@ -181,6 +187,12 @@ func (o *Options) normalize() error {
 	o.Retention = orDefault(o.Retention, DefaultRetention)
 	o.MaxMessageBytes = orDefault(o.MaxMessageBytes, DefaultMaxMessageBytes)
 	o.HeldBytes = orDefault(o.HeldBytes, DefaultHeldBytes)
+
+	if o.DedupeWindow < MinDedupeWindow {
+		return fmt.Errorf("transport: the dedupe window is %d numbers, and clients may have %d commands without "+
+			"a reply (FRAME.md): a window below %d could answer EXPIRED to a client that keeps the protocol",
+			o.DedupeWindow, MinDedupeWindow, MinDedupeWindow)
+	}
 
 	if o.Memory == nil {
 		o.Memory = NewMemory(o.DedupeWindow)

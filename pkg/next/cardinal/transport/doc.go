@@ -99,8 +99,9 @@
 // asked. So a client must not let its numbers run that far ahead of its oldest unanswered
 // command. Counting the unanswered commands is not enough: one command that stays unanswered,
 // across a few sessions of a client that is behind, falls out of the window while every later one
-// is answered. FRAME.md promises clients a window of 128, the default: a shard configured with
-// less breaks that promise.
+// is answered. FRAME.md promises clients a window of 128, the default and [MinDedupeWindow]: a
+// server is refused a window below it, which could answer EXPIRED to a client that keeps the
+// rule, and a shard may remember more.
 //
 // # Sequence spaces
 //

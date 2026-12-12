@@ -291,13 +291,17 @@ func TestRestartWithATokenTheJournalDoesNotHave(t *testing.T) {
 func TestRestartKeepsTheLastWindowOfNumbers(t *testing.T) {
 	t.Parallel()
 
+	// The narrowest window a server takes, and a snapshot written with twice as wide a one.
 	const (
-		window = 16
-		sent   = 40
+		window = transport.MinDedupeWindow
+		wide   = 2 * window
+		sent   = window + 40
 	)
 
-	mem := transport.NewMemory(0)
-	before := journaled(t, 77, mem, new(numbers), func(o *transport.Options) { o.CommandRate = -1 })
+	mem := transport.NewMemory(wide)
+	before := journaled(t, 77, mem, new(numbers), func(o *transport.Options) {
+		o.DedupeWindow, o.CommandRate = wide, -1
+	})
 
 	first := before.open("alice", before.fresh()).join()
 
@@ -325,7 +329,7 @@ func TestRestartKeepsTheLastWindowOfNumbers(t *testing.T) {
 	second := after.open("alice", first.again()).join()
 	assert.Equal(t, first.token(), second.token())
 
-	// Number 25 is the oldest of the sixteen, and 24 one older.
+	// Number 41 is the oldest of the 128, and 40 one older.
 	second.put(sent, 99)
 	second.put(sent-window+1, 99)
 	second.put(sent-window, 99)
@@ -341,9 +345,9 @@ func TestRestartKeepsTheLastWindowOfNumbers(t *testing.T) {
 	// A memory and a server must agree on the window.
 	_, err := transport.New(transport.Options{
 		Catalog: before.catalog, Builder: before.builder, Authenticator: transport.DevAuthenticator{},
-		StreamEpoch: 79, TickRate: testTickRate, Memory: narrow,
+		StreamEpoch: 79, TickRate: testTickRate, Memory: transport.NewMemory(wide),
 	})
-	require.ErrorContains(t, err, "the memory keeps 16 numbers")
+	require.ErrorContains(t, err, "the memory keeps 256 numbers")
 
 	// And a server of a journal has its sequence space numbers reserved in it: counted from the
 	// memory's highest, a number could be one that a client still holds the token of.
