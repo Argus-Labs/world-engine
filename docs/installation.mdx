@@ -10,9 +10,9 @@ Before you begin, make sure your local machine has the following installed:
 
     World Engine games are written in [Go](https://go.dev). This guide requires a minimum Go version of **`v1.27.4`**. To check that Go is installed on your computer, run `go version`.
 
-- **Docker**:
+- **Docker**, for `world start`:
 
-  The World Engine development server runs several local services inside containers. Follow the [official instructions](https://docs.docker.com/get-started/get-docker/) to install Docker.
+  The World Engine development server runs several local services inside containers. Follow the [official instructions](https://docs.docker.com/get-started/get-docker/) to install Docker. A shard also runs without Docker: see the [quickstart](/quickstart).
 
 <Tip>
   Alternatively, you can also use other Docker-compatible container runtimes. We recommend [OrbStack](https://orbstack.dev/) for macOS users and [Podman](https://podman.io/) for Linux users.
@@ -23,10 +23,15 @@ Before you begin, make sure your local machine has the following installed:
 The World CLI is the command-line tool for creating, managing, and deploying World Engine projects. It ships as a [Go tool](https://go.dev/doc/modules/managing-dependencies#tools) inside the World Engine module, so each project's CLI is the same version as its World Engine. Install the `world` command:
 
 ```bash
-go install github.com/argus-labs/world-engine/cli/cmd/world@latest
+go install github.com/argus-labs/world-engine/cli/cmd/world@main
 ```
 
 Make sure `$(go env GOPATH)/bin` is on your `PATH`. Inside a project, `world` runs the version the project pins.
+
+<Warning>
+  `@latest` installs the newest release, which is still the first Cardinal (World Engine v0.x).
+  Until a release carries the framework these pages describe, install from `main`.
+</Warning>
 
 ## Creating a Project
 

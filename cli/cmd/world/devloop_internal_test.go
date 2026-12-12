@@ -327,13 +327,24 @@ func scaffold(t *testing.T, template, project string) *devProject {
 	assert.Contains(t, readFile(t, filepath.Join(dir, "world.toml")), `project = "`+project+`"`)
 	assert.Empty(t, filesMentioning(t, dir, "pkg/template/"), "imports of the template were left behind")
 
-	// World Engine is this checkout, and its go.sum already holds the checksum of every module
-	// the project can need. The project's go.mod gets World Engine's requirements, which is what
-	// `go mod tidy` gives a scaffolded project, without tidy's lookups of modules that only other
-	// platforms build. Left to -mod=mod, the go command would complete it by loading the whole
-	// module graph, go.mod files of modules no build uses included, and with the network off a
-	// module cache that has only ever built World Engine (CI's) does not have them.
-	scaffolded, err := modfile.Parse("go.mod", []byte(goMod), nil)
+	buildAgainst(t, dir, engine)
+
+	return &devProject{dir: dir, env: devLoopEnv()}
+}
+
+// buildAgainst makes the project in dir build against the World Engine checkout engine, with no
+// network: what `go mod tidy` does for a scaffolded project.
+//
+// World Engine is this checkout, and its go.sum already holds the checksum of every module
+// the project can need. The project's go.mod gets World Engine's requirements, which is what
+// `go mod tidy` gives a scaffolded project, without tidy's lookups of modules that only other
+// platforms build. Left to -mod=mod, the go command would complete it by loading the whole
+// module graph, go.mod files of modules no build uses included, and with the network off a
+// module cache that has only ever built World Engine (CI's) does not have them.
+func buildAgainst(t *testing.T, dir, engine string) {
+	t.Helper()
+
+	scaffolded, err := modfile.Parse("go.mod", []byte(readFile(t, filepath.Join(dir, "go.mod"))), nil)
 	require.NoError(t, err)
 
 	engineMod, err := modfile.Parse("go.mod", []byte(readFile(t, filepath.Join(engine, "go.mod"))), nil)
@@ -352,8 +363,6 @@ func scaffold(t *testing.T, template, project string) *devProject {
 		t,
 		os.WriteFile(filepath.Join(dir, "go.sum"), []byte(readFile(t, filepath.Join(engine, "go.sum"))), 0o600),
 	)
-
-	return &devProject{dir: dir, env: devLoopEnv()}
 }
 
 // devLoopEnv returns the environment of the project's commands: this process's, without

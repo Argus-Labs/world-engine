@@ -16,7 +16,12 @@
         "groups": [
           {
             "group": "Getting Started",
-            "pages": ["introduction", "installation", "project-structure"]
+            "pages": ["introduction", "installation", "quickstart", "project-structure"]
+          },
+
+          {
+            "group": "Cardinal",
+            "pages": ["cardinal/systems", "cardinal/journal", "cardinal/clients", "cardinal/telemetry"]
           },
 
           {
