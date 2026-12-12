@@ -265,6 +265,10 @@ namespace WorldEngine.Cardinal.Tests
 
             Assert.That(shard.Session.LastGoodbye?.Reason, Is.EqualTo((GoodbyeReason)reason), "the session did not read the goodbye");
             Assert.That(shard.Session.LastStreamEnd, Is.EqualTo(end));
+
+            // The session can read the goodbye before the call has ended for the transport, whose
+            // End says nothing until then.
+            Await(() => transport.IsClosed, "the transport's end of the stream");
             Assert.That(transport.End, Is.EqualTo(end));
         }
 

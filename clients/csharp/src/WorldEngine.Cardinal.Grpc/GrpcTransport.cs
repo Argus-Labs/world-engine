@@ -168,7 +168,9 @@ namespace WorldEngine.Cardinal.Grpc
 
         /// <summary>
         /// The shard's goodbye, once it has arrived: why the shard ended the session. When it is
-        /// set, <see cref="End"/> is what it means, whatever the call ended with afterwards, and
+        /// set, <see cref="End"/> is what it means once the stream has ended for the transport
+        /// (<see cref="IsClosed"/>; until then End is <see cref="StreamEnd.None"/>, and the call
+        /// can end after the session has read the goodbye), whatever the call ended with, and
         /// <see cref="EndStatus"/> is still that status, for a log.
         /// </summary>
         /// <remarks>
