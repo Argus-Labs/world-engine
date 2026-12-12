@@ -28,9 +28,12 @@ var (
 	// errOversized ends a session whose client sent a message larger than
 	// Options.MaxMessageBytes. Clients see it as CodeResourceExhausted.
 	errOversized = errors.New("session ended: the client sent a message larger than the shard takes")
-	// errStalled ends a session whose frames were held for ticks the journal had not made durable
-	// until Options.HeldBytes of them waited. Clients see it as CodeUnavailable and reconnect.
-	errStalled = errors.New("session stalled: the shard's journal is behind, and its frames could not be kept")
+	// errStalled ends a session whose replies to durable commands were held for ticks the journal
+	// had not made durable until Options.HeldBytes of them waited. Clients see it as
+	// CodeUnavailable and reconnect.
+	errStalled = errors.New(
+		"session stalled: the shard's journal is behind, and the replies to its durable commands could not be kept",
+	)
 	// errClosing ends every session when the server shuts down. Clients see it as CodeUnavailable.
 	errClosing = errors.New("the shard is shutting down")
 	// errClientGone ends a session whose client closed or broke its stream. Nobody sees it.
@@ -110,24 +113,34 @@ func (s *session) close() {
 }
 
 // end ends the session with cause, which decides the status its stream ends with. The first cause
-// a session is given stands, and is the one counted.
+// a session is given stands, and is the one counted. It is counted before the session's context
+// ends, so that whatever sees the session end finds it in Stats: the call that ended it, the
+// session's writer, the handler. Counted after, the end could be seen before the count, and a
+// call that ended the session while another goroutine was ending it too could return with the
+// count still to come. A call that comes while another is ending the session waits for that one,
+// and returns with the session ended by the other's cause.
 func (s *session) end(cause error) {
-	s.cancel(cause)
-
 	if !s.counted.CompareAndSwap(false, true) {
+		<-s.ctx.Done()
+
 		return
 	}
 
-	switch stats := &s.srv.stats; {
-	case errors.Is(context.Cause(s.ctx), errSuperseded):
-		stats.superseded.Add(1)
-	case errors.Is(context.Cause(s.ctx), errLagged):
-		stats.lagged.Add(1)
-	case errors.Is(context.Cause(s.ctx), errFlooded):
-		stats.flooded.Add(1)
-	case errors.Is(context.Cause(s.ctx), errStalled):
-		stats.stalled.Add(1)
+	// A session whose request ended first has the request's cause, and is not counted.
+	if s.ctx.Err() == nil {
+		switch stats := &s.srv.stats; {
+		case errors.Is(cause, errSuperseded):
+			stats.superseded.Add(1)
+		case errors.Is(cause, errLagged):
+			stats.lagged.Add(1)
+		case errors.Is(cause, errFlooded):
+			stats.flooded.Add(1)
+		case errors.Is(cause, errStalled):
+			stats.stalled.Add(1)
+		}
 	}
+
+	s.cancel(cause)
 }
 
 // outbound is one message waiting to be written.

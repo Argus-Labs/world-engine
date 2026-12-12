@@ -147,6 +147,14 @@ spawns, events and signals, and becomes the command's reply. An error from `card
 command the system never passes to its function is answered as unhandled, and a panic aborts the
 whole tick: its state, its tick number and its digest stay as they were.
 
+`Durable()` marks a command whose reply must survive a crash, such as a purchase:
+`cardinal.Command[Buy](cardinal.Durable())`. Its sender is answered only once the tick that ran it
+is in the journal, which keeps the reply with the tick, so a client that holds the reply holds what
+the shard still has after a restart. The tick's state and events are not held back, and the reply
+comes up to about a tick interval later than it would otherwise. The mark changes nothing a tick
+computes: it is in no digest and no lock. See
+[What a client is told](/cardinal/journal#what-a-client-is-told).
+
 ### Writing rows
 
 Inside `Each`, read a row with `Get`, edit the copy, and write it back with `Set`:

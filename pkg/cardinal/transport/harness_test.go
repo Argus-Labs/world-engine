@@ -44,7 +44,13 @@ type Put struct {
 	Pad   string
 }
 
-// Applied counts the Put commands that ran, by value: a command that ran twice shows here.
+// Buy is the durable command the tests send: a Put whose sender is answered only once the tick
+// that ran it is durable. A negative value is rejected.
+type Buy struct {
+	Value int64
+}
+
+// Applied counts the Put and Buy commands that ran, by value: a command that ran twice shows here.
 type Applied struct {
 	Runs cardinal.Map[int64, uint32]
 }
@@ -76,31 +82,35 @@ func (s clockSystem) Run(cardinal.Tick) {
 
 type putSystem struct {
 	Puts     cardinal.Cmds[Put]
+	Buys     cardinal.Cmds[Buy]
 	Applied  cardinal.WriteSingleton[Applied]
 	Notes    cardinal.Write[Note]
 	Entities cardinal.Entities
 }
 
 func (s putSystem) Run(cardinal.Tick) {
-	s.Puts.Each(func(cmd cardinal.Cmd[Put]) error {
-		if cmd.Body.Value < 0 {
-			return cardinal.Reject("negative")
-		}
+	s.Puts.Each(func(cmd cardinal.Cmd[Put]) error { return s.put(cmd.Sender, cmd.Body.Value) })
+	s.Buys.Each(func(cmd cardinal.Cmd[Buy]) error { return s.put(cmd.Sender, cmd.Body.Value) })
+}
 
-		applied := s.Applied.Mut()
-		runs, _ := applied.Runs.Get(cmd.Body.Value)
-		applied.Runs.Set(cmd.Body.Value, runs+1)
+func (s putSystem) put(sender cardinal.Identity, value int64) error {
+	if value < 0 {
+		return cardinal.Reject("negative")
+	}
 
-		for e := range s.Entities.OwnedBy(cmd.Sender) {
-			s.Notes.Set(e, Note{Value: cmd.Body.Value})
+	applied := s.Applied.Mut()
+	runs, _ := applied.Runs.Get(value)
+	applied.Runs.Set(value, runs+1)
 
-			return nil
-		}
-
-		s.Notes.Set(s.Entities.Spawn(cmd.Sender), Note{Value: cmd.Body.Value})
+	for e := range s.Entities.OwnedBy(sender) {
+		s.Notes.Set(e, Note{Value: value})
 
 		return nil
-	})
+	}
+
+	s.Notes.Set(s.Entities.Spawn(sender), Note{Value: value})
+
+	return nil
 }
 
 type blastSystem struct {
@@ -145,6 +155,7 @@ func probeModule(extra ...cardinal.Part) cardinal.ModuleDef {
 		cardinal.Singleton[Seen](cardinal.Public),
 		cardinal.Component[Note](cardinal.Owner),
 		cardinal.Command[Put](),
+		cardinal.Command[Buy](cardinal.Durable()),
 		cardinal.Signal[Blast](cardinal.External),
 		cardinal.Event[Blob](),
 		cardinal.System[clockSystem](),
@@ -190,6 +201,7 @@ type harness struct {
 	srv     *transport.Server
 	http    *httptest.Server
 	putID   uint32
+	buyID   uint32
 	blobID  uint32
 
 	// behind, while set, keeps tick from telling the server that the tick it ran is durable: the
@@ -258,6 +270,7 @@ func newHarnessOf(t *testing.T, game harnessGame, tune func(*transport.Options))
 
 	opts := transport.Options{
 		Catalog:       catalog,
+		Schema:        shard.Schema(),
 		Builder:       builder,
 		Authenticator: transport.DevAuthenticator{},
 		StreamEpoch:   77,
@@ -279,10 +292,13 @@ func newHarnessOf(t *testing.T, game harnessGame, tune func(*transport.Options))
 	put, ok := catalog.ByName("probe.Put")
 	require.True(t, ok)
 
+	buy, ok := catalog.ByName("probe.Buy")
+	require.True(t, ok)
+
 	blob, ok := catalog.ByName("probe.Blob")
 	require.True(t, ok)
 
-	h.putID, h.blobID = put.ID, blob.ID
+	h.putID, h.buyID, h.blobID = put.ID, buy.ID, blob.ID
 
 	path, handler := srv.Handler()
 	mux := http.NewServeMux()
@@ -342,10 +358,12 @@ func (h *harness) tick() cardinal.TickNum {
 		h.logged = append(h.logged, cardinal.TickResult{Tick: res.Tick, Replies: slices.Clone(res.Replies)})
 	}
 
-	// The replies first: Committed puts the clients' own numbers in them, and the frames carry them.
-	h.srv.Committed(res.Tick, res.Replies[:fromSessions])
+	// The replies first: Committed puts the clients' own numbers in them and keeps the ones to
+	// durable commands for itself, and the frames carry what it returns.
+	framed := res
+	framed.Replies = h.srv.Committed(res.Tick, res.Replies[:fromSessions])
 
-	frames, err := h.builder.Build(res)
+	frames, err := h.builder.Build(framed)
 	require.NoError(h.t, err)
 
 	h.srv.Publish(res.Tick, frames)
@@ -436,6 +454,9 @@ type client struct {
 
 	mu      sync.Mutex
 	replies map[uint64][]replica.Reply
+	// early are the numbers of the replies that came in a reply batch before the frame of the
+	// tick that answered them: a reply the shard let go too soon.
+	early   []uint64
 	blobs   []uint64
 	applied int
 	err     error
@@ -589,6 +610,14 @@ func (h *harness) tryOpen(player string, opts clientOptions) (*client, error) {
 		replies: make(map[uint64][]replica.Reply), done: make(chan struct{}),
 	}
 
+	// Whatever the test is about: a reply in a batch follows the frame of the tick it is of.
+	h.t.Cleanup(func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+
+		require.Empty(h.t, c.early, "stream %s was sent replies ahead of the frames of their ticks", id)
+	})
+
 	go c.read()
 
 	return c, nil
@@ -639,6 +668,10 @@ func (c *client) read() {
 
 		for _, reply := range c.mirror.Replies() {
 			c.replies[reply.Seq] = append(c.replies[reply.Seq], reply)
+
+			if reply.Tick > c.mirror.Tick() {
+				c.early = append(c.early, reply.Seq)
+			}
 		}
 
 		for _, event := range c.mirror.Events() {
@@ -666,6 +699,16 @@ func (c *client) put(seq uint64, value int64) {
 	require.NoError(c.t, err)
 
 	require.NoError(c.t, c.sess.Send(seq, c.h.putID, codec.Append(nil, &Put{Value: value})))
+}
+
+// buy sends the durable command.
+func (c *client) buy(seq uint64, value int64) {
+	c.t.Helper()
+
+	codec, err := wire.CodecFor[Buy](c.h.catalog)
+	require.NoError(c.t, err)
+
+	require.NoError(c.t, c.sess.Send(seq, c.h.buyID, codec.Append(nil, &Buy{Value: value})))
 }
 
 // with runs f with the client's mirror and what it has collected, under the lock its reader

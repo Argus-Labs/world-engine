@@ -265,7 +265,7 @@ func introspectV2(shard *v2Shard) (IntrospectOutput, error) {
 			return IntrospectOutput{}, eris.Wrapf(err, "failed to describe %s", typ.GetName())
 		}
 
-		*list = append(*list, NamedSchema{Name: typ.GetName(), Schema: schema})
+		*list = append(*list, NamedSchema{Name: typ.GetName(), Schema: schema, Durable: typ.GetDurable()})
 	}
 
 	for _, sys := range shard.desc.GetSystems() {

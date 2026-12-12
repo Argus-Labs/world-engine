@@ -81,9 +81,9 @@ world debug resume --url http://127.0.0.1:5001
 A second shard on the same machine needs a `CARDINAL_MANAGEMENT_LISTEN` of its own. A listener off
 the loopback interface needs `CARDINAL_MANAGEMENT_TOKEN`. Other variables bound the outboxes
 (`CARDINAL_OUTBOX_MESSAGES`, `CARDINAL_OUTBOX_BYTES`, `CARDINAL_OUTBOX_MESSAGE_BYTES`), let a
-shard with links skip the disk sync (`CARDINAL_UNSYNCED_EFFECTS`), and pin the simulation version
-as a last resort (`CARDINAL_SIM_VERSION`). [Journal and upgrades](/cardinal/journal#running-a-shard)
-lists them all.
+shard with links or durable commands skip the disk sync (`CARDINAL_UNSYNCED_EFFECTS`), and pin the
+simulation version as a last resort (`CARDINAL_SIM_VERSION`).
+[Journal and upgrades](/cardinal/journal#running-a-shard) lists them all.
 
 Press <kbd>Ctrl+C</kbd> to stop it. It syncs the journal and takes a last snapshot. Keep
 `journal/` out of version control.
@@ -175,7 +175,7 @@ const ModuleName = "game"
 func Module() cardinal.ModuleDef {
 	return cardinal.Module(ModuleName,
 		cardinal.Component[Score](cardinal.Public),
-		cardinal.Command[Collect](),
+		cardinal.Command[Collect](cardinal.Durable()),
 		cardinal.Event[Scored](cardinal.To(func(e Scored) cardinal.Identity { return e.Player })),
 		cardinal.System[ScoreSystem](),
 	)
@@ -195,7 +195,9 @@ func Modules() []cardinal.ModuleDef {
   says otherwise.
 - `cardinal.To` routes each `Scored` event to the player it names. Without it, every client
   receives every event.
-- A command from a player needs no option: players are a command's default senders.
+- `cardinal.Durable` holds the reply to `Collect` until the tick that ran it is in the journal, so a
+  player whose `Collect` was answered keeps the point through a crash. The score and the `Scored`
+  event go out at once. Players are a command's default senders, which needs no option.
 
 ## 5. Test it with the manual clock
 
@@ -284,7 +286,8 @@ Run the shard again as in step 3, let it tick for a few seconds, and stop it wit
 world replay ./shards/game --journal ./journal
 ```
 
-`world replay` checks each tick's state digest against the one the journal logged. It exits 0
+`world replay` checks each tick's state digest against the one the journal logged, and the reply
+to each durable command, such as `Collect`, against the one the journal holds. It exits 0
 when every tick was verified, 1 when one diverged (it names the first), 2 when it could not run,
 and 3 when nothing diverged and some ticks were not verified because another build or
 configuration wrote them. A journal written by `go run` replays by the shard's package, as here,

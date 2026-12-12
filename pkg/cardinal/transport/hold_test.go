@@ -9,10 +9,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/cardinal/replica"
 	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
 )
 
-// held returns how many messages the server holds for ticks that are not durable, and their bytes.
+// held returns how many reply batches the server holds for ticks that are not durable, and their
+// bytes.
 func (h *harness) held() (int, int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -20,11 +22,39 @@ func (h *harness) held() (int, int) {
 	return h.srv.Held()
 }
 
-// TestFramesWaitForTheJournal: a session is sent nothing of a tick the journal does not have:
-// not the tick's state, not its events, not the reply to a command that ran in it, and not a
-// baseline that was taken at it. When the journal says how far it has got, what was held up to
-// there goes out in the order it was made, and nothing after it.
-func TestFramesWaitForTheJournal(t *testing.T) {
+// requireNoReply checks that a session is sent no reply to a command for a while, with the tick
+// loop looking at what arrived meanwhile.
+func requireNoReply(t *testing.T, c *client, seq uint64, why string) {
+	t.Helper()
+
+	require.Never(t, func() bool {
+		c.h.poll()
+
+		return len(c.repliesTo(seq)) > 0
+	}, 100*time.Millisecond, 5*time.Millisecond, why)
+}
+
+// awaitReply waits for the one reply a session is sent to a command, and returns it.
+func awaitReply(t *testing.T, c *client, seq uint64) replica.Reply {
+	t.Helper()
+
+	require.Eventually(t, func() bool {
+		c.h.poll()
+
+		return len(c.repliesTo(seq)) > 0
+	}, 10*time.Second, time.Millisecond, "stream %s got no reply to command %d", c.id, seq)
+
+	replies := c.repliesTo(seq)
+	require.Len(t, replies, 1, "replies to command %d", seq)
+
+	return replies[0]
+}
+
+// TestFramesDoNotWaitForTheJournal: a session is sent a tick when the tick has run, whether or
+// not the journal has it: its state, its events, the replies to the commands that are not
+// durable, and a baseline that was taken at it. Nothing of that is held. What a restart can take
+// back, a client may therefore hold: everything but the reply to a durable command.
+func TestFramesDoNotWaitForTheJournal(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t, nil)
@@ -40,142 +70,147 @@ func TestFramesWaitForTheJournal(t *testing.T) {
 	awaitStats(t, h, func(s transport.Stats) bool { return s.Admitted == 1 })
 
 	ran := h.tick()
-	h.blast(1, 100)
-	h.tick()
-
-	last := h.tick()
-
-	// A session that opens now has its baseline taken at a tick the journal does not have either.
-	second := h.open("bob", h.fresh())
-	awaitStats(t, h, func(s transport.Stats) bool { return s.Opened == 2 })
-
-	messages, bytes := h.held()
-	assert.GreaterOrEqual(t, messages, 4, "three frames of the first session and the baseline of the second")
-	assert.Positive(t, bytes)
-
-	nothingNew := func(after cardinal.TickNum) {
-		require.Never(t, func() bool { return first.tickNow() > after || second.ready() },
-			100*time.Millisecond, 5*time.Millisecond, "a session was sent a tick the journal does not have")
-	}
-
-	nothingNew(base)
-	requireReply(t, first, 1)
-	assert.Empty(t, first.blobNumbers())
-	assert.Equal(t, []uint32{1}, h.runs(5), "the tick loop did not wait: the command ran")
-
-	// The journal gets to the tick the command ran in.
-	h.durable(ran)
 	first.awaitTick(ran)
 	requireReply(t, first, 1, codeOK)
-	nothingNew(ran)
-	assert.Empty(t, first.blobNumbers())
+	assert.Zero(t, first.repliesTo(1)[0].Tick, "the reply came in the frame of its tick")
 
-	// And to the last tick: the rest goes out, the second session's baseline with it.
-	h.durable(last)
+	h.blast(1, 100)
+
+	last := h.tick()
 	first.awaitTick(last)
-	second.awaitTick(last)
 	assert.Equal(t, []uint64{1}, first.blobNumbers())
 
-	first.with(func() { assert.Zero(t, first.mirror.Gaps(), "no frame was left out") })
+	// A session that opens now has its baseline taken at a tick the journal does not have either.
+	second := h.open("bob", h.fresh()).join()
+	assert.Equal(t, last, second.tickNow())
 
-	messages, bytes = h.held()
-	assert.Zero(t, messages)
+	messages, bytes := h.held()
+	assert.Zero(t, messages, "nothing but the reply to a durable command waits for the journal")
 	assert.Zero(t, bytes)
 
-	// A watermark that is told again, or an older one, lets nothing go and takes nothing back.
-	h.durable(ran)
-
-	// The journal keeps up again: a tick's frames go out with the tick.
-	h.behind.Store(false)
+	// The journal catching up changes nothing for them.
+	h.durable(last)
 
 	next := h.tick()
 	first.awaitTick(next)
 	second.awaitTick(next)
+
+	first.with(func() { assert.Zero(t, first.mirror.Gaps(), "no frame was left out") })
+	assert.Equal(t, []uint32{1}, h.runs(5))
+	assert.Zero(t, h.srv.Stats().RepliesHeld)
 }
 
-// TestHeldFramesAreBounded: the tick loop does not wait for a journal that is behind, and does
-// not keep what the shard produces for its sessions without limit either. When the frames it
-// holds reach Options.HeldBytes, the sessions they are for are ended, told that the shard is
-// unavailable, and the frames are dropped. The commands those frames answered are not lost: a
-// client that comes back is answered from memory, and nothing runs twice.
-func TestHeldFramesAreBounded(t *testing.T) {
+// TestHeldRepliesAreBounded: the tick loop does not wait for a journal that is behind, and does
+// not keep the replies it holds for it without limit either. When they reach Options.HeldBytes,
+// the sessions that have a reply waiting are ended, told that the shard is unavailable, and what
+// was held is dropped. A session that has none is not touched: it goes on receiving frames. The
+// commands those replies answered are not lost: a client that comes back sends them again and is
+// answered from memory, and nothing runs twice.
+func TestHeldRepliesAreBounded(t *testing.T) {
 	t.Parallel()
 
-	const (
-		bound = 64 << 10
-		blast = 8 << 10
-	)
+	const bound = 2 << 10
 
 	h := newHarness(t, func(o *transport.Options) { o.HeldBytes = bound })
 
-	first := h.open("alice", h.fresh()).join()
+	buyer := h.open("alice", h.fresh()).join()
 	other := h.open("bob", h.fresh()).join()
 
 	base := h.tick()
-	first.awaitTick(base)
+	buyer.awaitTick(base)
 	other.awaitTick(base)
 
 	h.behind.Store(true)
 
-	first.put(1, 5)
+	// The other session sends a command that is not durable: nothing of its waits.
+	other.put(1, 5)
 	awaitStats(t, h, func(s transport.Stats) bool { return s.Admitted == 1 })
-	h.tick()
 
-	// Every tick has eight kibibytes for everyone, and the journal makes none of them durable.
-	// The bound is checked before a tick's frames are held, so what is held is never more than
-	// the bound and one tick.
-	most := 0
+	// A durable command a tick, and the journal makes none of the ticks durable. The bound is
+	// checked before a tick's replies are held, so what is held is never more than the bound and
+	// one batch.
+	var (
+		sent uint64
+		most int
+	)
 
-	for n := range 3 * bound / blast {
-		h.blast(uint64(n), blast)
+	for sent < 200 && h.srv.Stats().Stalled == 0 {
+		sent++
+		buyer.buy(sent, 100+int64(sent))
+		awaitStats(t, h, func(s transport.Stats) bool { return s.Admitted == 1+sent })
 		h.tick()
 
 		_, bytes := h.held()
 		most = max(most, bytes)
 	}
 
-	assert.Less(t, most, bound+2*blast, "the held frames went past their bound")
+	assert.Less(t, most, bound+256, "the held replies went past their bound")
 	assert.Greater(t, most, bound/2, "the test never got near the bound")
 
-	// Both sessions had frames among the ones that were dropped: both are over, as stalled.
-	for _, c := range []*client{first, other} {
-		err := c.ended()
-		requireCode(t, connect.CodeUnavailable, err)
-		require.ErrorContains(t, err, "stalled")
+	// The session with replies among the ones that were dropped is over, as stalled. It was sent
+	// none of them.
+	err := buyer.ended()
+	requireCode(t, connect.CodeUnavailable, err)
+	require.ErrorContains(t, err, "stalled")
+
+	awaitStats(t, h, func(s transport.Stats) bool { return s.Stalled == 1 && s.Closed == 1 })
+
+	for seq := uint64(1); seq <= sent; seq++ {
+		requireReply(t, buyer, seq)
 	}
 
-	awaitStats(t, h, func(s transport.Stats) bool { return s.Stalled == 2 && s.Closed == 2 })
-	assert.Equal(t, base, first.tickNow(), "nothing of the ticks the journal did not have was sent")
-	requireReply(t, first, 1)
-
-	// With no session there is nothing to hold, however long the journal stays behind.
-	h.tick()
-
-	last := h.tick()
-
 	messages, _ := h.held()
-	assert.Zero(t, messages)
+	assert.Zero(t, messages, "what was held is dropped, and nothing is held for a session that has ended")
+
+	// The session that had nothing waiting was not touched.
+	last := h.tick()
+	other.awaitTick(last)
+	assert.True(t, other.open())
+	requireReply(t, other, 1, codeOK)
+	assert.Equal(t, uint64(1), h.srv.Stats().Stalled)
 
 	// The journal catches up. The client comes back in the sequence space it had, sends its
-	// command again and is answered from memory.
+	// commands again and is answered from memory, each reply as of the tick that first gave it.
 	h.durable(last)
 	h.behind.Store(false)
 
-	back := h.open("alice", first.again()).join()
-	assert.Equal(t, first.token(), back.token())
+	back := h.open("alice", buyer.again()).join()
+	assert.Equal(t, buyer.token(), back.token())
 
-	back.put(1, 5)
-	awaitStats(t, h, func(s transport.Stats) bool { return s.Replayed == 1 })
-	back.awaitTick(h.tick())
+	values := make([]int64, 0, sent)
 
-	requireReply(t, back, 1, codeOK)
-	assert.Equal(t, []uint32{1}, h.runs(5))
+	for seq := uint64(1); seq <= sent; seq++ {
+		back.buy(seq, 100+int64(seq))
+
+		values = append(values, 100+int64(seq))
+	}
+
+	awaitStats(t, h, func(s transport.Stats) bool { return s.Replayed == sent })
+
+	for seq := uint64(1); seq <= sent; seq++ {
+		reply := awaitReply(t, back, seq)
+		assert.Equal(t, codeOK, reply.Code, "command %d", seq)
+		assert.Equal(t, base+cardinal.TickNum(seq), reply.Tick, "command %d", seq)
+	}
+
+	for i, runs := range h.runs(values...) {
+		assert.Equal(t, uint32(1), runs, "command %d", i+1)
+	}
+
+	// Each reply was held when its tick ran, but for the one that found the bound reached, and
+	// none of those was let go. What was asked for again was of ticks that were durable by then,
+	// and waited for nothing: many of them at once do not fill the bound.
+	stats := h.srv.Stats()
+	assert.Equal(t, sent-1, stats.RepliesHeld)
+	assert.Zero(t, stats.RepliesReleased)
+	assert.Equal(t, uint64(1), stats.Stalled)
+	assert.True(t, back.open())
 }
 
-// TestSessionOpenedWhileTheJournalIsStalledIsBoundedToo: clients that keep coming back while the
-// journal makes nothing durable are each owed a baseline, and those are held like frames and
-// count against the same bound.
-func TestSessionOpenedWhileTheJournalIsStalledIsBoundedToo(t *testing.T) {
+// TestSessionOpenedWhileTheJournalIsStalledGetsItsBaseline: clients that open sessions while the
+// journal makes nothing durable are each given a baseline and frames at once. Nothing of theirs
+// is held, so however many come, none is ended for the journal's sake.
+func TestSessionOpenedWhileTheJournalIsStalledGetsItsBaseline(t *testing.T) {
 	t.Parallel()
 
 	const bound = 4 << 10
@@ -185,42 +220,25 @@ func TestSessionOpenedWhileTheJournalIsStalledIsBoundedToo(t *testing.T) {
 	h.behind.Store(true)
 	h.tick()
 
-	// Each session is one more baseline and, with every tick, one more frame.
 	var all []*client
 
-	for n := range 200 {
-		c := h.open(string(rune('a'+n%26))+string(rune('a'+n/26)), h.fresh())
-		all = append(all, c)
+	for n := range 60 {
+		all = append(all, h.open(string(rune('a'+n%26))+string(rune('a'+n/26)), h.fresh()).join())
 
 		h.tick()
 
-		_, bytes := h.held()
-		require.Less(t, bytes, 2*bound+bound/2, "the held messages went past their bound")
-
-		if h.srv.Stats().Stalled > 0 {
-			break
-		}
+		messages, bytes := h.held()
+		require.Zero(t, messages)
+		require.Zero(t, bytes)
 	}
 
-	require.Positive(t, h.srv.Stats().Stalled, "two hundred sessions never filled four kibibytes")
-
-	stalled := 0
+	last := h.tick()
 
 	for _, c := range all {
-		if c.ready() {
-			require.Fail(t, "a session got a baseline of a tick the journal does not have")
-		}
-
-		select {
-		case <-c.done:
-			requireCode(t, connect.CodeUnavailable, c.ended())
-
-			stalled++
-		case <-time.After(10 * time.Millisecond):
-		}
+		c.awaitTick(last)
 	}
 
-	assert.Positive(t, stalled)
+	assert.Zero(t, h.srv.Stats().Stalled)
 }
 
 // TestPublishNeedsTheRepliesOfItsTick: the frames of a tick carry its replies under the numbers
@@ -250,7 +268,8 @@ func TestPublishNeedsTheRepliesOfItsTick(t *testing.T) {
 		h.srv.Publish(res.Tick, frames)
 	})
 
-	h.srv.Committed(res.Tick, res.Replies[:len(inputs)])
+	framed := h.srv.Committed(res.Tick, res.Replies[:len(inputs)])
+	assert.Len(t, framed, len(inputs), "no command of the tick is durable: every reply is for the frames")
 
 	require.Panics(t, func() { h.srv.Publish(res.Tick+1, frames) }, "the replies of another tick")
 	require.NotPanics(t, func() { h.srv.Publish(res.Tick, frames) })

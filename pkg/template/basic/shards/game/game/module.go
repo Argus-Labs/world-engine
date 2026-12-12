@@ -22,7 +22,9 @@ func Module() cardinal.ModuleDef {
 		cardinal.Component[Gravestone](cardinal.Public),
 		cardinal.Singleton[Presence](cardinal.Public),
 
-		cardinal.Command[CreatePlayer](),
+		// Durable: the reply to CreatePlayer waits until its tick is in the journal, so a client
+		// that is told its player exists never loses it to a crash. Other replies go out at once.
+		cardinal.Command[CreatePlayer](cardinal.Durable()),
 		cardinal.Command[AttackPlayer](),
 
 		cardinal.Event[NewPlayer](),

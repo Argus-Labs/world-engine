@@ -811,8 +811,10 @@ func (g *csGen) apiClass(w *csWriter, mod *csModule) {
 		w.lines(
 			"",
 			"/// <summary>",
-			"/// Sends the command "+cmd.t.Name+". The task completes when the shard's reply arrives, in the",
-			"/// frame that carries the command's effects.",
+			"/// Sends the command "+cmd.t.Name+". The task completes when the shard's reply arrives: in the",
+			"/// frame that carries the command's effects, or, for a command the game declared durable, in a",
+			"/// reply batch of its own once the tick that ran it is in the shard's journal. The effects of a",
+			"/// durable command can show in the state before its reply; only the reply confirms it.",
 			"/// </summary>",
 			fmt.Sprintf("public %sThreading.Tasks.Task<%sResult> %s(%s)",
 				csSystem, csRuntime, cmd.bare, strings.Join(params, ", ")),

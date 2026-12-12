@@ -120,6 +120,74 @@ func TestLinksNeedASyncedJournal(t *testing.T) {
 	}
 }
 
+// TestDurableCommandsNeedASyncedJournal is D5 of the review's F1 and F13: the reply to a durable
+// command is an external effect, as what a link publishes is. It is sent once its tick is
+// durable, which under CARDINAL_JOURNAL_SYNC=none is once it is written, and a crash of the
+// machine can take that tick back after the client was told the outcome. A shard that declares a
+// durable command does not start on such a journal, unless told to accept that loss, and writes
+// nothing to the directory; the modes that do not serve run, and so does the shard on a journal
+// that syncs, or without the mark.
+func TestDurableCommandsNeedASyncedJournal(t *testing.T) {
+	t.Parallel()
+
+	mods := game(1, transport.Module(), vaultModule(cardinal.Durable()))
+
+	dir := t.TempDir()
+	opts := options(t, dir, mods)
+	opts.Sync = journal.SyncNone
+
+	h, err := host.New(opts, mods...)
+	if h != nil {
+		require.NoError(t, h.Close(), "a host that should not have started")
+	}
+
+	require.ErrorContains(t, err, "CARDINAL_JOURNAL_SYNC=none")
+	require.ErrorContains(t, err, "vault.Deposit is")
+	require.ErrorContains(t, err, "CARDINAL_UNSYNCED_EFFECTS=true")
+
+	// The directory is locked while the shard is built, and nothing is written to it.
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+
+	for _, entry := range entries {
+		assert.Equal(t, "LOCK", entry.Name(), "only the lock: no host.json, no log, no snapshot")
+	}
+
+	// From the environment it is a configuration that cannot start.
+	got := runMain(opts, mods)
+	assert.Equal(t, host.ExitUsage, got.code, "%s", got.stderr)
+	assert.Contains(t, got.stderr, "CARDINAL_UNSYNCED_EFFECTS=true")
+
+	// The modes that do not serve send no reply.
+	for _, mode := range []string{"schedule", "version"} {
+		ran := runMain(opts, mods, mode)
+		assert.Equal(t, host.ExitOK, ran.code, "%s: %s", mode, ran.stderr)
+	}
+
+	// Told to accept the loss, it starts.
+	opts.UnsyncedEffects = true
+
+	h, err = host.New(opts, mods...)
+	require.NoError(t, err)
+	require.NoError(t, h.Close())
+
+	// So do a durable command on a journal that syncs, and a game with none on one that does not.
+	for _, tc := range []struct {
+		sync journal.SyncPolicy
+		mods []cardinal.ModuleDef
+	}{
+		{journal.SyncBatch, mods},
+		{journal.SyncNone, game(1, transport.Module(), vaultModule())},
+	} {
+		other := options(t, t.TempDir(), tc.mods)
+		other.Sync = tc.sync
+
+		started, err := host.New(other, tc.mods...)
+		require.NoError(t, err)
+		require.NoError(t, started.Close())
+	}
+}
+
 // TestSimVersionPinFromTheEnvironment: CARDINAL_SIM_VERSION pins the simulation version as
 // Options.SimVersion does, and the version mode prints the pin. It is parsed strictly: anything
 // but 64 hexadecimal digits, and the zero version, which would mean "derive one", is refused,

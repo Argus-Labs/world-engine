@@ -119,6 +119,26 @@ namespace WorldEngine.Cardinal
     /// whole. One exception comes out as it was thrown, more than one in an
     /// <see cref="AggregateException"/>, a handler's first.
     /// </para>
+    /// <para>
+    /// A shard does not wait for its journal before it sends a tick frame. One that is killed
+    /// starts again at the last tick its journal has, so the baseline after a new stream epoch can
+    /// be of a lower tick than the state the session dropped: <see cref="StateMirror.Tick"/> may go
+    /// down. The reply to a command arrives in the frame of the tick that ran it, and can
+    /// therefore be of a tick that such a restart takes back: the session was told the outcome,
+    /// <see cref="ResultCode.Ok"/> included, the command is in no tick the shard still has, and
+    /// the session does not send it again.
+    /// </para>
+    /// <para>
+    /// A game for which that is not good enough declares the command durable. The reply to a
+    /// durable command arrives in a reply batch, outside the tick frames, once the tick that
+    /// answered it is in the shard's journal: it is never of a tick a restart takes back. The
+    /// state is not held for it. The frame of that tick comes first, often with the frames of
+    /// later ticks, so the state can show what a durable command did before the command has its
+    /// reply, and a restart can take that state back: the command then still waits, goes again on
+    /// the next stream, and runs once in the ticks the shard keeps. A session is not told which
+    /// commands are durable. It completes a command by its sequence number, wherever the reply
+    /// arrives.
+    /// </para>
     /// </remarks>
     public sealed class ShardSession : IDisposable
     {
@@ -571,15 +591,26 @@ namespace WorldEngine.Cardinal
         }
 
         /// <summary>
-        /// Sends a command. The task completes when the shard's reply arrives in a tick frame, after
-        /// that frame's state changes are applied, or when the session learns no reply will come.
-        /// It never faults: a failure is a <see cref="Result"/> that is not <see cref="Result.Ok"/>.
+        /// Sends a command. The task completes when the shard's reply arrives, or when the session
+        /// learns no reply will come. The reply arrives in the tick frame of the tick that ran the
+        /// command, after that frame's state changes are applied. The reply to a command the game
+        /// declared durable arrives in a reply batch instead, once that tick is in the shard's
+        /// journal: after the frame that carried the command's effects, and often after later
+        /// frames. It never faults: a failure is a <see cref="Result"/> that is not
+        /// <see cref="Result.Ok"/>.
         /// </summary>
         /// <remarks>
+        /// <para>
         /// Two results mean the command was not sent and its sequence number not spent:
         /// <see cref="ResultCode.NotConnected"/> before the shard has accepted the session, and
         /// <see cref="ResultCode.Backlog"/> when <see cref="Window"/> numbers have gone out since
         /// the oldest command that still waits.
+        /// </para>
+        /// <para>
+        /// The state can show what a durable command did before its task completes. A reply to a
+        /// command that is not durable can be of a tick that a restart of the shard takes back:
+        /// see the remarks on <see cref="ShardSession"/>.
+        /// </para>
         /// </remarks>
         public Task<Result> Send<T>(CommandType<T> type, in T body)
             where T : struct
@@ -964,7 +995,7 @@ namespace WorldEngine.Cardinal
             var reader = new WireReader(message);
             while (reader.Next())
             {
-                if (reader.Field >= 1 && reader.Field <= 3)
+                if (reader.Field >= 1 && reader.Field <= 4)
                 {
                     kind = reader.Field;
                     body = reader.ReadSpan();
@@ -986,9 +1017,45 @@ namespace WorldEngine.Cardinal
                 case 3:
                     ApplyTick(body);
                     break;
+                case 4:
+                    ApplyReplies(body);
+                    break;
                 default:
                     // A kind of message this client does not know: skipped.
                     break;
+            }
+        }
+
+        /// <summary>
+        /// Applies a <c>ReplyBatch</c>: the replies to the session's durable commands, which the
+        /// shard sends outside the tick frames, each once the tick that answered its command is in
+        /// the shard's journal. A reply completes its command as a reply of a frame does. The batch
+        /// changes no state and is of no tick, and like a frame it may not come before the state is
+        /// complete.
+        /// </summary>
+        private void ApplyReplies(ReadOnlySpan<byte> batch)
+        {
+            if (Status != SessionStatus.Live)
+            {
+                throw new WireException("the shard sent a reply batch before a complete baseline");
+            }
+
+            var reader = new WireReader(batch);
+            while (reader.Next())
+            {
+                if (reader.Field != 1)
+                {
+                    reader.Skip();
+                    continue;
+                }
+
+                ApplyReply(reader.ReadSpan());
+
+                // A handler that ended the stream gave up what was left of its message.
+                if (Interrupted)
+                {
+                    return;
+                }
             }
         }
 

@@ -5,7 +5,8 @@ description: The clients that speak to a Cardinal shard, and the state of each.
 
 A client opens a **session** on a shard: one stream that carries the shard's state, then a frame
 for every tick that changes something the client may see, with the tick's events and the replies
-to the client's commands. The protocol is the `SessionService` of
+to the client's commands. A reply to a durable command comes in a batch of its own, once its tick
+is in the journal. The protocol is the `SessionService` of
 `proto/worldengine/cardinal/v2`. `pkg/cardinal/wire/FRAME.md` in the repository says what a client
 does with each message.
 

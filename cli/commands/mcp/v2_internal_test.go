@@ -136,6 +136,8 @@ func TestV2ShardThroughTheTools(t *testing.T) {
 	assert.Equal(t, "v2", intro.Protocol)
 	assert.Equal(t, uint32(shardtest.TickRate), intro.TickRate)
 	assert.Equal(t, []string{"game.AttackPlayer", "game.CreatePlayer"}, schemaNames(intro.Commands))
+	assert.False(t, intro.Commands[0].Durable, "AttackPlayer is not durable")
+	assert.True(t, intro.Commands[1].Durable, "the template marks CreatePlayer durable")
 	assert.Equal(t, []string{"game.Gravestone", "game.Health", "game.PlayerTag"}, schemaNames(intro.Components))
 	assert.Equal(t, []string{"game.NewPlayer", "game.PlayerDeath"}, schemaNames(intro.Events))
 	assert.Equal(t, []string{"game.Presence"}, schemaNames(intro.Singletons))

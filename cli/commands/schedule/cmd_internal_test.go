@@ -25,8 +25,9 @@ const staged = `{
     {
       "name": "arena.Steer", "module": "arena", "stage": "input", "wave": 0,
       "reads": ["arena.Pilot"], "writes": ["arena.Velocity"], "sends": [], "receives": [],
-      "commands": ["arena.Turn"], "emits": [], "pushes": ["arena.Shot"], "drains": [], "posts": [],
-      "resources": [], "entities": false, "reset": false
+      "commands": ["arena.Turn", "arena.Boost"], "durable": ["arena.Boost"], "emits": [],
+      "pushes": ["arena.Shot"], "drains": [], "posts": [], "resources": [], "entities": false,
+      "reset": false
     },
     {
       "name": "arena.Move", "module": "arena", "stage": "update", "wave": 1,
@@ -83,7 +84,7 @@ Init systems (run once, before the first tick)
 
 Tick systems (in the order they run)
   #  STAGE   WAVE  SYSTEM       READS           WRITES          ALSO
-  0  input   0     arena.Steer  arena.Pilot     arena.Velocity  commands arena.Turn; pushes arena.Shot
+  0  input   0     arena.Steer  arena.Pilot     arena.Velocity  commands arena.Turn, arena.Boost (durable); pushes arena.Shot
   1  update  1     arena.Move   arena.Velocity  arena.Position  drains arena.Shot; posts arena.Score; resources arena.Grid; can reset the run
 `, out.String())
 }

@@ -50,7 +50,8 @@ type Job struct {
 	Due cardinal.TickNum
 }
 
-// Bump adds to the tally. A bump of zero is rejected.
+// Bump adds to the tally. A bump of zero is rejected. It is the lab's durable command: the commit
+// record of every tick that runs one holds the reply.
 type Bump struct {
 	By   uint64
 	Note string
@@ -360,7 +361,7 @@ func labModule(cfg labConfig) cardinal.ModuleDef {
 		cardinal.Singleton[Runs](cardinal.PerShard),
 		cardinal.Component[Cell](),
 		cardinal.Queue[Job](),
-		cardinal.Command[Bump](),
+		cardinal.Command[Bump](cardinal.Durable()),
 		cardinal.Command[Tree](),
 		cardinal.Command[Poison](),
 		cardinal.Command[Spawn](),

@@ -30,6 +30,17 @@ func (h *Host) StartPaused() {
 	h.loop.paused = true
 }
 
+// Durable returns the tick through which the host's journal is durable: what a process started
+// on the journal directory as it is now would find, at least. The tick loop reads it, between two
+// ticks: no other goroutine may ask the journal.
+func (h *Host) Durable(ctx context.Context) (cardinal.TickNum, error) {
+	var tick cardinal.TickNum
+
+	err := h.between(ctx, func() { tick = h.journal.Durable() })
+
+	return tick, err
+}
+
 // Ticker returns a function that runs one tick boundary of a host that is not being served, on the
 // caller's goroutine, as the tick loop would: a benchmark's way to run the loop's own work without
 // its clock. The links are not told that the shard recovered.
@@ -60,7 +71,7 @@ func (h *Host) Between(ctx context.Context, f func()) error {
 }
 
 // Released returns the watermark the tick loop last let go of: the sessions have been handed the
-// frames of every tick up to it. Call it on the loop's goroutine, from Between.
+// held replies of every tick up to it. Call it on the loop's goroutine, from Between.
 func (h *Host) Released() cardinal.TickNum {
 	return h.loop.durable
 }

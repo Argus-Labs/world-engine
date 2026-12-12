@@ -185,8 +185,9 @@ type group struct {
 	postHeader *segmentHeader
 	hasPost    bool
 	// commit is set when the log holds the tick's commit record: the tick finished, and post is
-	// the digest it left.
-	commit bool
+	// the digest it left. replies are the replies to durable commands that the record holds.
+	commit  bool
+	replies []loggedReply
 
 	// nextTick is the tick of the record after this one, when there is one.
 	nextTick uint64
@@ -305,7 +306,7 @@ func (r *groupReader) attach(e *entry) error {
 	case kindReset:
 		g.reset = true
 	case kindCommit:
-		g.commit = true
+		g.commit, g.replies = true, e.replies
 		g.post, g.postHeader, g.hasPost = e.digest, &r.seg.header, true
 	case kindHeader, kindRecord, kindSnapshot:
 	}

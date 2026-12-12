@@ -49,11 +49,12 @@ func buildB(t *testing.T, version [32]byte) (*lab, journal.Options) {
 // build A syncs two ticks and is killed; a build B with the same schema, schedule and module
 // configuration, whose systems answer the same commands otherwise, recovers that log.
 //
-// B reaches every digest A logged, so no check of the log can tell the builds apart, and it
-// recovers its own answers to A's commands. Knowing its simulation version, B refuses the history
-// instead, says what to do and writes nothing. The way through works: A recovers and stops
-// cleanly, and B starts from A's last snapshot. A replay by B is not refused, and counts A's ticks
-// as unverified.
+// B reaches every digest A logged, so no check of the state can tell the builds apart. It used to
+// recover its own answers to A's commands; the commit records hold A's answers to the lab's
+// durable command, and B, as far as any check can tell A's build, diverges where it answers
+// otherwise. Knowing its simulation version, B refuses the history before that, says what to do
+// and writes nothing. The way through works: A recovers and stops cleanly, and B starts from A's
+// last snapshot. A replay by B is not refused, and counts A's ticks as unverified.
 func TestRecoverRefusesHistoryOfAnotherSimulationVersion(t *testing.T) {
 	t.Parallel()
 
@@ -72,17 +73,20 @@ func TestRecoverRefusesHistoryOfAnotherSimulationVersion(t *testing.T) {
 
 	require.NoError(t, ja.Close(ctx))
 
-	// B without a version: every digest matches, and the answers are B's.
+	// B without a version: no digest tells it from A, and its first answer does.
 	unknown, opts := buildB(t, [32]byte{})
 
-	var answers []string
+	j, err := journal.Open(killed.Clone(), opts)
+	require.NoError(t, err)
 
-	opts.OnRecoveredTick = func(res cardinal.TickResult) { answers = append(answers, res.Replies[0].Message) }
+	_, err = j.Recover(unknown.shard)
 
-	j, recovery := startOn(t, unknown, killed.Clone(), opts)
-	assert.Equal(t, journal.Checks{Verified: 2}, recovery.Checks)
-	assert.Equal(t, a.shard.Digest(), unknown.shard.Digest())
-	assert.Equal(t, []string{"a different answer", "a different answer"}, answers, "A said: nothing to add")
+	var diverged *journal.DivergenceError
+
+	require.ErrorAs(t, err, &diverged)
+	assert.Equal(t, cardinal.TickNum(1), diverged.Tick)
+	assert.Zero(t, diverged.Want, "every digest matches")
+	assert.Contains(t, diverged.Reason, `the log has rejected "nothing to add"`)
 	require.NoError(t, j.Close(ctx))
 
 	// B with its version refuses, whether or not the last commit record made it to storage.

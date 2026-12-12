@@ -137,7 +137,8 @@ func (m *Memory) top() uint32 {
 
 // Replay brings the memory forward by one tick a recovery ran again: every reply to a command of
 // a session is remembered as the live run remembered it. A host passes it the result its
-// journal's OnRecoveredTick gets.
+// journal's OnRecoveredTick gets, whose reply to a durable command is the one the tick's commit
+// record holds: the reply the live run sent, whichever build recovers.
 //
 // After a Restore that could not read its section, Replay remembers nothing, and neither does a
 // snapshot the recovery takes. The ticks after a snapshot hold only the end of what a sequence
