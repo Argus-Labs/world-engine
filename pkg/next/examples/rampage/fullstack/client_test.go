@@ -113,7 +113,8 @@ type field struct {
 	until atomic.Uint64
 	// players is how many players there are, for a player that names another. Zero means sixteen.
 	players int
-	// chaos lets the players send Trip.
+	// chaos lets the players send Trip: player 0 sends one on its tripAt-th act, so that every
+	// run with chaos aborts a tick, and every player may send more at random.
 	chaos bool
 	// calm keeps the players from the debug command that sets every mob alight at once, which is
 	// a few hundred entities made in one tick: a benchmark wants ticks that are alike.
@@ -157,8 +158,10 @@ type player struct {
 	sampleEvery cardinal.TickNum
 	// tape, when set, is given everything the player's sessions do and receive, in order.
 	tape func(step string, message []byte)
-	// r decides what the player does. Only the goroutine that plays it uses it.
-	r *rand.Rand
+	// r decides what the player does, and acts counts the times its mirror was ready to act on.
+	// Only the goroutine that plays it uses them.
+	r    *rand.Rand
+	acts int
 
 	mu sync.Mutex
 	// seq is the last sequence number used. pending holds the commands with no reply yet, and
@@ -497,6 +500,10 @@ func (p *player) closeIdle() {
 // What a player does
 // -------------------------------------------------------------------------------------------------
 
+// tripAt is the act on which player 0 of a field with chaos sends its deliberate Trip: late
+// enough that its session has seen the arena, early enough for the shortest run.
+const tripAt = 20
+
 // act decides, from what the player's mirror shows, what the player does now, as a client of the
 // game would: it fights the mob nearest to its hero. It returns false when it does nothing.
 func (p *player) act(l *stream) (order, bool) {
@@ -506,6 +513,11 @@ func (p *player) act(l *stream) (order, bool) {
 	m, o := l.mirror, p.f.orders
 	if !m.Ready() {
 		return order{}, false
+	}
+
+	// The deliberate Trip: the random ones below are rare enough that a whole run can send none.
+	if p.acts++; p.f.chaos && p.index == 0 && p.acts == tripAt {
+		return o.trip(&arena.Trip{}), true
 	}
 
 	// The player's own hero is the one row of the Owner table it is sent.
