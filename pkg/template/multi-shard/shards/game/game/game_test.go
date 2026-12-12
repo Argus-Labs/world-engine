@@ -1,6 +1,8 @@
 package game_test
 
 import (
+	"bytes"
+	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -259,4 +261,41 @@ func TestGameIsDeterministic(t *testing.T) {
 			w.Ack(posted.ID)
 		}
 	})
+}
+
+// TestAPlayerJoinsAndMovesWhenTheChatCannotBeTold: an outbox that holds all it may for the chat
+// shard refuses the posts, and the game goes on without them. The player joins and moves, and
+// the shard logs a warning for each message the chat does not get.
+func TestAPlayerJoinsAndMovesWhenTheChatCannotBeTold(t *testing.T) {
+	t.Parallel()
+
+	var logged bytes.Buffer
+
+	// The outbox holds one message for the chat shard, which no broker ever takes.
+	w := cardinaltest.NewWithOptions(t, cardinal.ShardOptions{
+		Outbox: cardinal.OutboxLimits{Messages: 1},
+		Log:    slog.NewTextHandler(&logged, nil),
+	}, modules()...)
+
+	alice, bob := w.Player("alice"), w.Player("bob")
+	join(t, w, alice)
+	require.Len(t, cardinaltest.Outbox[bridge.Moved](w), 1)
+
+	joined := w.Send(bob, game.Join{Nickname: "Bob", X: 5, Y: 6})
+	moved := w.Send(alice, game.Move{X: 3, Y: 4})
+	w.Tick()
+
+	require.NoError(t, joined.Err())
+	require.NoError(t, moved.Err())
+
+	position, _ := cardinaltest.Get[game.Position](w, avatar(t, w, bob))
+	assert.Equal(t, game.Position{X: 5, Y: 6}, position)
+	position, _ = cardinaltest.Get[game.Position](w, avatar(t, w, alice))
+	assert.Equal(t, game.Position{X: 3, Y: 4}, position)
+
+	assert.Empty(t, cardinaltest.Posted[bridge.Moved](w), "a refused post is not posted")
+	assert.Len(t, cardinaltest.Outbox[bridge.Moved](w), 1)
+	assert.Contains(t, logged.String(), "the chat shard is not told that a player joined")
+	assert.Contains(t, logged.String(), "the chat shard is not told that a player moved")
+	assert.Contains(t, logged.String(), cardinal.ErrOutboxFull.Error())
 }

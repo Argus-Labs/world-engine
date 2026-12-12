@@ -62,10 +62,16 @@ func (s JoinSystem) Run(t cardinal.Tick) {
 		s.Joined.Send(PlayerJoined{Player: cmd.Sender, Nickname: cmd.Body.Nickname, X: cmd.Body.X, Y: cmd.Body.Y})
 
 		// A posted message is kept until the chat shard has it: it leaves when this tick is
-		// durable, and again after a crash, until the broker has accepted it.
-		s.ToChat.To(s.Config.chat(), bridge.Moved{
+		// durable, and again after a crash, until the broker has accepted it. The outbox refuses a
+		// post when the chat shard has been away so long that its messages fill the outbox, or
+		// when the message is larger than the broker takes. The player still joins: the chat is
+		// told where the player stands with its next move.
+		if err := s.ToChat.To(s.Config.chat(), bridge.Moved{
 			Player: cmd.Sender, Nickname: cmd.Body.Nickname, X: cmd.Body.X, Y: cmd.Body.Y,
-		})
+		}); err != nil {
+			s.Log.Warn("the chat shard is not told that a player joined",
+				slog.String("player", string(cmd.Sender)), slog.String("error", err.Error()))
+		}
 
 		s.Log.Info("a player joined",
 			slog.String("nickname", cmd.Body.Nickname), slog.String("player", string(cmd.Sender)))
@@ -84,6 +90,7 @@ type MoveSystem struct {
 	Joined   cardinal.Emit[PlayerJoined]
 	Moved    cardinal.Emit[PlayerMoved]
 	ToChat   cardinal.Post[bridge.Moved]
+	Log      cardinal.Log
 
 	Config Config
 }
@@ -107,9 +114,14 @@ func (s MoveSystem) Run(t cardinal.Tick) {
 		s.Activity.Set(e, Activity{Online: true, LastActive: t.Number})
 
 		s.Moved.Send(PlayerMoved{Player: cmd.Sender, X: cmd.Body.X, Y: cmd.Body.Y})
-		s.ToChat.To(s.Config.chat(), bridge.Moved{
+
+		// A refused post (see JoinSystem) does not stop the move: the next one tells the chat.
+		if err := s.ToChat.To(s.Config.chat(), bridge.Moved{
 			Player: cmd.Sender, Nickname: player.Nickname, X: cmd.Body.X, Y: cmd.Body.Y,
-		})
+		}); err != nil {
+			s.Log.Warn("the chat shard is not told that a player moved",
+				slog.String("player", string(cmd.Sender)), slog.String("error", err.Error()))
+		}
 
 		return nil
 	})

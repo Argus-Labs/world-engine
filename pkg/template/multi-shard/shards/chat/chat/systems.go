@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"log/slog"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/bridge"
@@ -88,6 +89,7 @@ type SaySystem struct {
 	Log      cardinal.WriteSingleton[Log]
 	Spoke    cardinal.Emit[Spoke]
 	ToGame   cardinal.Post[bridge.Said]
+	Logger   cardinal.Log
 
 	// Config is the shard's configuration. A field that is not a handle is set once, in the
 	// manifest, and never changes.
@@ -118,8 +120,14 @@ func (s SaySystem) Run(t cardinal.Tick) {
 		log.write(t, cmd.Sender, author, text)
 
 		// A posted message is kept until the game shard has it: it leaves when this tick is
-		// durable, and again after a crash, until the broker has accepted it.
-		s.ToGame.To(s.Config.game(), bridge.Said{Player: cmd.Sender, Text: text})
+		// durable, and again after a crash, until the broker has accepted it. The outbox refuses a
+		// post when the game shard has been away so long that its messages fill the outbox, or
+		// when the message is larger than the broker takes. The line stays in the chat's log; the
+		// game does not show it.
+		if err := s.ToGame.To(s.Config.game(), bridge.Said{Player: cmd.Sender, Text: text}); err != nil {
+			s.Logger.Warn("the game shard is not told what a player said",
+				slog.String("player", string(cmd.Sender)), slog.String("error", err.Error()))
+		}
 
 		return nil
 	})

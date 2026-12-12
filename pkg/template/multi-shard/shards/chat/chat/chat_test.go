@@ -1,7 +1,9 @@
 package chat_test
 
 import (
+	"bytes"
 	"fmt"
+	"log/slog"
 	"slices"
 	"testing"
 
@@ -179,4 +181,39 @@ func TestChatIsDeterministic(t *testing.T) {
 			w.Ack(posted.ID)
 		}
 	})
+}
+
+// TestALineIsWrittenWhenTheGameCannotBeTold: an outbox that holds all it may for the game shard
+// refuses the post, and the chat goes on without it. The line is in the log, and the shard logs a
+// warning for the message the game does not get.
+func TestALineIsWrittenWhenTheGameCannotBeTold(t *testing.T) {
+	t.Parallel()
+
+	var logged bytes.Buffer
+
+	// The outbox holds one message for the game shard, which no broker ever takes.
+	w := cardinaltest.NewWithOptions(t, cardinal.ShardOptions{
+		Outbox: cardinal.OutboxLimits{Messages: 1},
+		Log:    slog.NewTextHandler(&logged, nil),
+	}, chat.Modules(chat.Config{Project: project})...)
+
+	alice := w.Player("alice")
+
+	first := w.Send(alice, chat.Say{Text: "hello"})
+	w.Tick()
+	require.NoError(t, first.Err())
+	require.Len(t, cardinaltest.Outbox[bridge.Said](w), 1)
+
+	second := w.Send(alice, chat.Say{Text: "anyone?"})
+	w.Tick()
+	require.NoError(t, second.Err())
+
+	log := lines(w, alice)
+	require.Len(t, log, 2)
+	assert.Equal(t, "anyone?", log[1].Text)
+
+	assert.Empty(t, cardinaltest.Posted[bridge.Said](w), "a refused post is not posted")
+	assert.Len(t, cardinaltest.Outbox[bridge.Said](w), 1)
+	assert.Contains(t, logged.String(), "the game shard is not told what a player said")
+	assert.Contains(t, logged.String(), cardinal.ErrOutboxFull.Error())
 }
