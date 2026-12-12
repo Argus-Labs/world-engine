@@ -31,7 +31,7 @@ Every metric is recorded by the host, under the instrumentation scope
 
 | Metric | Unit | What it measures |
 | --- | --- | --- |
-| `cardinal.tick.duration` | s | Each tick, from admitting its inputs to holding its frames |
+| `cardinal.tick.duration` | s | Each tick, from admitting its inputs to queueing its frames for the sessions |
 | `cardinal.tick.phase.duration` | s | The parts of a tick, by `cardinal.tick.phase` (below) |
 | `cardinal.system.duration` | s | Each run of a system, by `cardinal.system.name` |
 | `cardinal.commit.duration` | s | Each tick's commit: settling its changes and its digest |
@@ -44,10 +44,12 @@ Every metric is recorded by the host, under the instrumentation scope
 | `cardinal.inputs.admitted` | `{input}` | Inputs handed to ticks, by `cardinal.input.source`: `session`, `notice` or `link` |
 | `cardinal.inputs.rejected` | `{input}` | Commands not handed to a tick, by `cardinal.input.reason`: `duplicate`, `stale`, `rate_limited`, `unknown`, `malformed` or `orphaned` |
 | `cardinal.sessions` | `{session}` | Open sessions |
-| `cardinal.sessions.dropped` | `{session}` | Sessions the shard ended, by `cardinal.session.reason`: `superseded`, `lagged`, `flooded` or `stalled` |
+| `cardinal.sessions.dropped` | `{session}` | Sessions the shard ended, by `cardinal.session.reason`: `superseded`, `lagged`, `flooded` or `stalled` (its replies to durable commands waited for the journal past `CARDINAL_HELD_BYTES`) |
 | `cardinal.session.frame.size` | By | Each frame built for a session |
 | `cardinal.tick.frame.size` | By | All the frames of a tick together |
-| `cardinal.frames.held.duration` | s | Each tick's frames, from built to released: the wait for the journal |
+| `cardinal.replies.held.duration` | s | Each batch of replies to durable commands, from the tick that answered them to their release: the wait for the journal |
+| `cardinal.replies.held` | `{reply}` | Replies to durable commands held for the journal |
+| `cardinal.replies.released` | `{reply}` | Held replies queued for their sessions. The others wait, or were dropped with a session that ended |
 | `cardinal.journal.lag.ticks` | `{tick}` | Ticks that ran and are not durable yet: what a crash now would lose |
 | `cardinal.journal.lag.bytes` | By | Log waiting for the journal's writer |
 | `cardinal.snapshot.duration` | s | Each snapshot's write to storage |
@@ -55,9 +57,10 @@ Every metric is recorded by the host, under the instrumentation scope
 
 The phases of a tick, `cardinal.tick.phase`, add up to its duration: `admit` (taking the inputs),
 `tick` (the systems and the commit), `journal` (logging the tick, and encoding a snapshot when one
-is due), `build` (the frames) and `write` (handing out the replies and holding the frames). A sixth
-value, `release`, is no part of a tick: it is the loop's work each time the journal has made more
-ticks durable, queueing their frames for the sessions.
+is due), `build` (holding the replies to durable commands, and the frames) and `write` (handing out
+the replies and queueing the frames for the sessions). A sixth value, `release`, is no part of a
+tick: it is the loop's work each time the journal has made more ticks durable, queueing their held
+replies to durable commands for the sessions and telling the links.
 
 Counters that a healthy shard never adds to, such as `cardinal.tick.aborts`, start at zero, so a
 dashboard shows a zero rather than nothing.

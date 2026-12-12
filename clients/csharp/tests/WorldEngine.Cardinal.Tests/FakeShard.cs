@@ -125,6 +125,21 @@ namespace WorldEngine.Cardinal.Tests
         /// <summary>Delivers a tick frame and does not poll: a client whose main thread is busy.</summary>
         public void TickUnpolled(Frame.TickFrame frame) => Transport.Deliver(new Frame.ServerMessage { Tick = frame }.ToByteArray());
 
+        /// <summary>
+        /// Sends a reply batch: replies outside a tick frame, as the shard sends them for the
+        /// commands the game declared durable. See <see cref="Answer"/>.
+        /// </summary>
+        public void Replies(params Frame.Reply[] replies)
+        {
+            var batch = new Frame.ReplyBatch();
+            batch.Replies.Add(replies);
+            Send(new Frame.ServerMessage { Replies = batch });
+        }
+
+        /// <summary>A reply as a reply batch carries it: with the tick that answered its command.</summary>
+        public static Frame.Reply Answer(ulong seq, ulong tick, Frame.ReplyCode code = Frame.ReplyCode.Ok, string message = "") =>
+            new Frame.Reply { Seq = seq, Code = code, Message = message, Tick = tick };
+
         /// <summary>The sequence numbers of the commands the session has sent on this stream, oldest first.</summary>
         public List<ulong> CommandSeqs()
         {

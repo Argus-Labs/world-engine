@@ -568,3 +568,62 @@ func TestMirrorSequenceSpaceKept(t *testing.T) {
 		})
 	}
 }
+
+// TestMirrorReplyBatch: a reply batch (ServerMessage member 4) carries the replies to durable
+// commands outside the frames. It changes nothing but Replies, each of which names the tick that
+// answered its command, and it leaves the tick where it is. What the frame before it delivered is
+// not delivered again, and neither is the batch's by a message of a kind this build does not
+// know. Before a complete baseline a batch is refused like a frame, and changes nothing.
+func TestMirrorReplyBatch(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+
+	batch := func(replies ...*cardinalv2.Reply) []byte {
+		return marshal(t, &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Replies{
+			Replies: &cardinalv2.ReplyBatch{Replies: replies},
+		}})
+	}
+
+	ok, rejected := cardinalv2.ReplyCode_REPLY_CODE_OK, cardinalv2.ReplyCode_REPLY_CODE_REJECTED
+
+	// Before any baseline, and between the parts of one.
+	fresh := replica.NewMirror(w.catalog)
+	require.ErrorIs(t, fresh.Apply(batch(&cardinalv2.Reply{Seq: 1, Code: ok, Tick: 3})), replica.ErrNoBaseline)
+
+	require.NoError(t, fresh.Apply(marshal(t, baselineMsg(&cardinalv2.Baseline{Tick: 10, More: true}))))
+	require.ErrorIs(t, fresh.Apply(batch(&cardinalv2.Reply{Seq: 1, Code: ok, Tick: 3})), replica.ErrNoBaseline)
+	assert.Empty(t, fresh.Replies())
+	assert.False(t, fresh.Ready())
+
+	m := readyMirror(t, w)
+
+	require.NoError(t, m.Apply(marshal(t, frameMsg(&cardinalv2.TickFrame{
+		Tick:    11,
+		Upserts: []*cardinalv2.TableUpserts{pubRows(w, map[cardinal.Entity]Pub{e1: {N: 1}})},
+		Events:  []*cardinalv2.EventBatch{{TypeId: typeID[Shout](w), Payloads: [][]byte{encode(w, Shout{})}}},
+		Replies: []*cardinalv2.Reply{{Seq: 2, Code: ok}},
+		Reset_:  true,
+	}))))
+	require.Len(t, m.Events(), 1)
+	assert.Equal(t, []replica.Reply{{Seq: 2, Code: ok}}, m.Replies(), "a reply of a frame names no tick")
+
+	require.NoError(t, m.Apply(batch(
+		&cardinalv2.Reply{Seq: 1, Code: ok, Tick: 11},
+		&cardinalv2.Reply{Seq: 3, Code: rejected, Message: "sold out", Tick: 11},
+	)))
+
+	assert.Equal(t, []replica.Reply{
+		{Seq: 1, Code: ok, Tick: 11},
+		{Seq: 3, Code: rejected, Message: "sold out", Tick: 11},
+	}, m.Replies())
+	assert.Empty(t, m.Events(), "the frame's events are not the batch's")
+	assert.False(t, m.WasReset())
+	assert.Equal(t, cardinal.TickNum(11), m.Tick())
+	assert.True(t, replica.Has[Pub](m, e1))
+
+	// A kind this build does not know brings nothing, and takes the batch's replies with it.
+	require.NoError(t, m.Apply([]byte{15<<3 | 2, 0x00}))
+	assert.Empty(t, m.Replies())
+	assert.Equal(t, cardinal.TickNum(11), m.Tick())
+}

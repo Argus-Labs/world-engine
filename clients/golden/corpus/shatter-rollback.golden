@@ -1,0 +1,73 @@
+# Cardinal golden frame corpus. Do not edit: clients/golden/doc.go describes the format,
+# and `go test ./clients/golden -run TestCorpus -update` writes the files.
+schema shatter
+
+# The game declared CastShatter durable and Attack not. A cast, the frame of the tick that
+# ran it, and its reply in a batch: the shard's journal has tick 6, and with it the client's
+# sequence space.
+connect 0a2608011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f22200
+want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
+recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d41
+want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
+recv 121c080512180804120201021a020101220608c80110c801220408641064
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["add combat.Health 4294967297","add combat.Health 8589934593","status live","baseline"],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+command 120f080110021a09090100000001000000
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":[],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}}},"singletons":{}}}
+recv 1a130806120f08051201011a010122050890031042
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":["add combat.ShatterMark 4294967297","frame 6 skipped 0"],"state":{"ready":true,"tick":"6","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+recv 22080a06080110012006
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["done 1 1 \"\""],"state":{"ready":true,"tick":"6","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+
+# An attack, answered in the frame of the tick that ran it, tick 7. The shard does not wait
+# for its journal before it sends a frame: the client holds the reply, and the journal does
+# not have the tick yet.
+command 1211080210011a0b0901000000020000001014
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["2"],"trace":[],"state":{"ready":true,"tick":"6","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+recv 1a290807120e08041201021a0101220408501064220f0803120b0901000000020000001014320408021001
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["update combat.Health 8589934593","event combat.DamageDealt {\"Target\":\"8589934593\",\"Amount\":10,\"Shattered\":false}","done 2 1 \"\"","frame 7 skipped 0"],"state":{"ready":true,"tick":"7","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":40,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+
+# A second cast. The frame of tick 8 shows its mark and holds no reply, which waits for the
+# journal. The frame of tick 9 follows.
+command 120f080310021a09090100000002000000
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["3"],"trace":[],"state":{"ready":true,"tick":"7","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":40,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+recv 1a130808120f08051201021a010122050890031044
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["3"],"trace":["add combat.ShatterMark 8589934593","frame 8 skipped 0"],"state":{"ready":true,"tick":"8","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":40,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"66"},"8589934593":{"Percent":200,"ExpiresAt":"68"}}},"singletons":{}}}
+recv 1a250809121008041201011a0101220608be0110c801220f0803120b090100000001000000100a
+want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["3"],"trace":["update combat.Health 4294967297","event combat.DamageDealt {\"Target\":\"4294967297\",\"Amount\":5,\"Shattered\":false}","frame 9 skipped 0"],"state":{"ready":true,"tick":"9","tables":{"combat.Health":{"4294967297":{"Current":95,"Max":100},"8589934593":{"Current":40,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"66"},"8589934593":{"Percent":200,"ExpiresAt":"68"}}},"singletons":{}}}
+
+# The shard is killed. Its journal has tick 6 and nothing after it.
+close
+want {"status":"disconnected","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["3"],"trace":["status disconnected"],"state":{"ready":true,"tick":"9","tables":{"combat.Health":{"4294967297":{"Current":95,"Max":100},"8589934593":{"Current":40,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"66"},"8589934593":{"Percent":200,"ExpiresAt":"68"}}},"singletons":{}}}
+
+# It starts again from its journal: a new stream epoch, and the token the client held. The
+# client drops its state and sends again the one command it has no reply to, the second cast.
+# The attack has its outcome and does not go again.
+connect 0a2f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d41
+want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["3"],"trace":["status connecting"],"state":{"ready":true,"tick":"9","tables":{"combat.Health":{"4294967297":{"Current":95,"Max":100},"8589934593":{"Current":40,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"66"},"8589934593":{"Percent":200,"ExpiresAt":"68"}}},"singletons":{}}}
+recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182a20013014420773706163652d41
+send 120f080310021a09090100000002000000
+want {"status":"syncing","streamEpoch":"42","tickRate":20,"helloStatus":1,"pending":["3"],"trace":["remove combat.Health 4294967297","remove combat.Health 8589934593","remove combat.ShatterMark 4294967297","remove combat.ShatterMark 8589934593","epoch","resend 3","status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{}}}
+
+# The baseline is the state the journal kept, at tick 6: below tick 9, which the client's
+# state was of, and the client takes it. The first cast's mark is in it. The attack is in no
+# tick the shard still has, and bob has the health he had before it: the client was told OK
+# for a command that is gone. That is what a command that is not durable can lose.
+recv 122d080612180804120201021a020101220608c80110c801220408641064120f08051201011a010122050890031042
+want {"status":"live","streamEpoch":"42","tickRate":20,"helloStatus":1,"pending":["3"],"trace":["add combat.Health 4294967297","add combat.Health 8589934593","add combat.ShatterMark 4294967297","status live","baseline"],"state":{"ready":true,"tick":"6","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
+
+# The shard runs the second cast, for the first time in the ticks it keeps, at its new tick 7.
+# Ticks 7 and 8 come after the baseline's and not after tick 9: a client that held on to the
+# tick of the state it dropped would refuse them. The reply comes when the journal has tick 7.
+recv 1a130807120f08051201021a010122050890031043
+want {"status":"live","streamEpoch":"42","tickRate":20,"helloStatus":1,"pending":["3"],"trace":["add combat.ShatterMark 8589934593","frame 7 skipped 0"],"state":{"ready":true,"tick":"7","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"66"},"8589934593":{"Percent":200,"ExpiresAt":"67"}}},"singletons":{}}}
+recv 1a020808
+want {"status":"live","streamEpoch":"42","tickRate":20,"helloStatus":1,"pending":["3"],"trace":["frame 8 skipped 0"],"state":{"ready":true,"tick":"8","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"66"},"8589934593":{"Percent":200,"ExpiresAt":"67"}}},"singletons":{}}}
+recv 22080a06080310012007
+want {"status":"live","streamEpoch":"42","tickRate":20,"helloStatus":1,"pending":[],"trace":["done 3 1 \"\""],"state":{"ready":true,"tick":"8","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"66"},"8589934593":{"Percent":200,"ExpiresAt":"67"}}},"singletons":{}}}
+
+# The count goes on: the next command is number 4. The shard remembers numbers 1 and 3 and
+# has never seen number 2, which it takes for a hole in the client's numbers.
+command 1211080410011a0b0901000000020000001014
+want {"status":"live","streamEpoch":"42","tickRate":20,"helloStatus":1,"pending":["4"],"trace":[],"state":{"ready":true,"tick":"8","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":50,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"66"},"8589934593":{"Percent":200,"ExpiresAt":"67"}}},"singletons":{}}}
+recv 1a350809120e08041201021a01012204083c106422110803120d090100000002000000102818012a0808051201021a0101320408041001
+want {"status":"live","streamEpoch":"42","tickRate":20,"helloStatus":1,"pending":[],"trace":["update combat.Health 8589934593","event combat.DamageDealt {\"Target\":\"8589934593\",\"Amount\":20,\"Shattered\":true}","remove combat.ShatterMark 8589934593","done 4 1 \"\"","frame 9 skipped 0"],"state":{"ready":true,"tick":"9","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":30,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}

@@ -41,6 +41,9 @@ type NamedSchema struct {
 	Name        string                   `json:"name"`
 	Schema      map[string]any           `json:"schema"`
 	ArrayFields []*cardinalv1.ArrayField `json:"array_fields,omitempty"`
+	// Durable is set for a v2 command whose reply waits until the tick that ran it is in the
+	// shard's journal (cardinal.Durable).
+	Durable bool `json:"durable,omitempty" jsonschema_description:"v2 only: the command's reply is sent once its tick is in the journal"`
 }
 
 // registerIntrospectTool registers the introspect tool. It retrieves metadata

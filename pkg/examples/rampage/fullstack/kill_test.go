@@ -45,8 +45,8 @@ const (
 	// The process stays there for a while, as one whose disk is slow to sync does, with its tick
 	// loop running on, and then dies: the ticks it ran meanwhile are in no file.
 	killWritten = "written"
-	// killSynced: the sync has returned, and the journal has told nobody yet. No frame of the
-	// ticks it covers has left a shard that holds its frames until then.
+	// killSynced: the sync has returned, and the journal has told nobody yet. No reply to a
+	// durable command of the ticks it covers has left the shard, which holds them until then.
 	killSynced = "synced"
 	// killSnapshot: a snapshot is being written. The process dies a moment into the write, or
 	// just after it.
