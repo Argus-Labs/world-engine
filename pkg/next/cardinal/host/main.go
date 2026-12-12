@@ -132,6 +132,10 @@ func build(opts *Options, genesis time.Time, mods []cardinal.ModuleDef) (*cardin
 		return nil, nil, err
 	}
 
+	if err := opts.checkOutbox(); err != nil {
+		return nil, nil, err
+	}
+
 	shard, err := cardinal.NewShard(opts.shardOptions(genesis), mods...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("host: build the shard: %w", err)
@@ -216,7 +220,7 @@ func replayMode(args []string, stdout, stderr io.Writer, opts Options, mods []ca
 		Catalog:      catalog,
 		Lock:         opts.Lock,
 		Shard:        opts.shardOptions(genesis),
-		ModuleConfig: opts.ModuleConfig,
+		ModuleConfig: opts.moduleConfig(),
 		SimVersion:   version,
 	})
 	if err != nil {

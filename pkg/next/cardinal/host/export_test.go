@@ -57,3 +57,9 @@ func Normalized(opts Options) (Options, error) {
 
 	return opts, err
 }
+
+// State runs read on the tick loop's goroutine, between two ticks, with the shard, and waits for
+// it: a test's way to read the state of a shard being served.
+func (h *Host) State(ctx context.Context, read func(shard *cardinal.Shard)) error {
+	return h.between(ctx, func() { read(h.shard) })
+}

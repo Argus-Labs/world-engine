@@ -120,6 +120,13 @@
 //	CARDINAL_UNSYNCED_EFFECTS    "true" lets a shard's external effects, what its links publish
 //	                             and acknowledge, run with "none", and a crash of the machine
 //	                             take back ticks they acted on (default false)
+//	CARDINAL_OUTBOX_MESSAGES     messages the outboxes may hold for one destination (default 0,
+//	                             no limit)
+//	CARDINAL_OUTBOX_BYTES        bytes of messages the outboxes may hold for one destination, as
+//	                             Options.Outbox.Size measures them (default 0, no limit)
+//	CARDINAL_OUTBOX_MESSAGE_BYTES
+//	                             bytes of the largest message the shard may post, as
+//	                             Options.Outbox.Size measures it (default 0, no limit)
 //	CARDINAL_MANAGEMENT_LISTEN   TCP address of the management listener, which serves the
 //	                             operators' services (default "127.0.0.1:5001"); one that is not
 //	                             a loopback address needs CARDINAL_MANAGEMENT_TOKEN
@@ -176,6 +183,13 @@
 // instead). The schema and the configuration cannot tell two builds apart whose systems compute
 // different things; the executable can. The version is in the recovery's log line (sim_version,
 // and snapshot_sim_version for the snapshot it started from) and in the version mode's output.
+//
+// The config hash covers [Options.ModuleConfig] and the outbox limits, [Options.Outbox]: a limit
+// decides whether a post is accepted, which is what a tick computes. A change of limits, by
+// CARDINAL_OUTBOX_MESSAGES, CARDINAL_OUTBOX_BYTES or CARDINAL_OUTBOX_MESSAGE_BYTES or in code, is
+// therefore a change of simulation version, with the same binary: it is an upgrade like a new
+// build, and the steps below apply to it. A shard with no limits has the config hash it had
+// before limits existed.
 //
 // A start replays only the history its own version wrote. History is what the journal holds after
 // its last snapshot, and a clean stop leaves none: it writes a snapshot that the next start, of any

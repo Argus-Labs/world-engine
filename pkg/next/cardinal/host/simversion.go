@@ -61,7 +61,7 @@ func openExecutable() (*os.File, error) {
 // simVersion returns the simulation version of a shard built from opts: opts.SimVersion when it
 // is set, and otherwise the SHA-256 of the running executable's hash and the journal's config
 // hash. The executable holds the code of every system; the config hash adds the module
-// configuration, which the environment can change without a rebuild.
+// configuration and the outbox limits, which the environment can change without a rebuild.
 func simVersion(opts *Options, shard *cardinal.Shard) ([sha256.Size]byte, error) {
 	if opts.SimVersion != [sha256.Size]byte{} {
 		return opts.SimVersion, nil
@@ -72,7 +72,7 @@ func simVersion(opts *Options, shard *cardinal.Shard) ([sha256.Size]byte, error)
 		return [sha256.Size]byte{}, fmt.Errorf("host: derive the simulation version: %w", err)
 	}
 
-	config := journal.ConfigHash(shard, opts.ModuleConfig)
+	config := journal.ConfigHash(shard, opts.moduleConfig())
 
 	h := sha256.New()
 	h.Write([]byte("cardinal simulation version\x00"))

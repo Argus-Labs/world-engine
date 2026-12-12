@@ -60,8 +60,18 @@ type Options struct {
 	KeepSnapshots int
 	Sync          journal.SyncPolicy
 	// ModuleConfig is the journal's option of the same name: the host's encoding of the
-	// configuration the modules were built with.
+	// configuration the modules were built with. The host adds the outbox limits to it before
+	// the journal sees it: see Outbox.
 	ModuleConfig []byte
+	// Outbox bounds what the shard may post to each destination, as cardinal.ShardOptions.Outbox
+	// does: Post.To refuses a post that would pass a limit. The environment sets the counts
+	// (CARDINAL_OUTBOX_MESSAGES, CARDINAL_OUTBOX_BYTES, CARDINAL_OUTBOX_MESSAGE_BYTES); Size, which
+	// Bytes and MessageBytes need, is code, and the game sets it in a function registered with
+	// Configure: for a shard with an inter-shard link, isc.Sizer. The limits decide what a tick
+	// computes, so the host folds them into the journal's config hash, and a change of limits is a
+	// change of simulation version (see the package documentation: Builds and upgrades). The zero
+	// value limits nothing.
+	Outbox cardinal.OutboxLimits
 	// SimVersion is the journal's option of the same name: the name of the simulation this binary
 	// runs, which the journal records and which decides what history a start may replay. Zero,
 	// the default, derives it at boot from the SHA-256 of the running executable and of the
@@ -166,6 +176,11 @@ type envOptions struct {
 	JournalSync string `env:"CARDINAL_JOURNAL_SYNC"`
 	// "true" lets a shard's external effects (its links) run with "none".
 	UnsyncedEffects bool `env:"CARDINAL_UNSYNCED_EFFECTS"`
+	// Messages, bytes of messages and bytes of one message the outboxes may hold for one
+	// destination. Unset or 0 means no limit.
+	OutboxMessages     int `env:"CARDINAL_OUTBOX_MESSAGES"`
+	OutboxBytes        int `env:"CARDINAL_OUTBOX_BYTES"`
+	OutboxMessageBytes int `env:"CARDINAL_OUTBOX_MESSAGE_BYTES"`
 
 	ManagementListen string `env:"CARDINAL_MANAGEMENT_LISTEN"`
 	ManagementToken  string `env:"CARDINAL_MANAGEMENT_TOKEN"`
@@ -222,6 +237,9 @@ func fromEnv() (Options, error) {
 		ArgusAuthGameID:  cfg.ArgusAuthGameID,
 		ShutdownTimeout:  cfg.ShutdownTimeout,
 		UnsyncedEffects:  cfg.UnsyncedEffects,
+		Outbox: cardinal.OutboxLimits{
+			Messages: cfg.OutboxMessages, Bytes: cfg.OutboxBytes, MessageBytes: cfg.OutboxMessageBytes,
+		},
 		Sessions: transport.Options{
 			CommandRate:  cfg.CommandRate,
 			CommandBurst: cfg.CommandBurst,
@@ -362,6 +380,10 @@ func (o *Options) normalize() error {
 		return err
 	}
 
+	if err := o.checkOutbox(); err != nil {
+		return err
+	}
+
 	switch {
 	case o.JournalDir == "":
 		return errors.New("host: no journal directory: set Options.JournalDir or CARDINAL_JOURNAL_DIR")
@@ -410,9 +432,49 @@ func (o *Options) checkTickRate() error {
 	return nil
 }
 
-// shardOptions returns the options the shard is built with, apart from its log and observer.
+// checkOutbox refuses outbox limits the shard would refuse, before anything is opened, and says
+// which setting to change.
+func (o *Options) checkOutbox() error {
+	limits := &o.Outbox
+
+	switch {
+	case limits.Messages < 0 || limits.Bytes < 0 || limits.MessageBytes < 0:
+		return fmt.Errorf("host: Options.Outbox has a negative limit (messages %d, bytes %d, message bytes %d): "+
+			"CARDINAL_OUTBOX_MESSAGES, CARDINAL_OUTBOX_BYTES and CARDINAL_OUTBOX_MESSAGE_BYTES are 0 or more",
+			limits.Messages, limits.Bytes, limits.MessageBytes)
+	case (limits.Bytes != 0 || limits.MessageBytes != 0) && limits.Size == nil:
+		return errors.New("host: CARDINAL_OUTBOX_BYTES and CARDINAL_OUTBOX_MESSAGE_BYTES (Options.Outbox.Bytes " +
+			"and MessageBytes) need Options.Outbox.Size, which measures a message: the game sets it in a " +
+			"function registered with host.Configure, isc.Sizer for a shard with an inter-shard link")
+	}
+
+	return nil
+}
+
+// shardOptions returns the options the shard is built with, apart from its log and observer. Boot,
+// replay and the other modes all build the shard with it.
 func (o *Options) shardOptions(genesis time.Time) cardinal.ShardOptions {
-	return cardinal.ShardOptions{TickRate: o.TickRate, Stages: o.Stages, Genesis: genesis}
+	return cardinal.ShardOptions{TickRate: o.TickRate, Stages: o.Stages, Genesis: genesis, Outbox: o.Outbox}
+}
+
+// moduleConfig returns the journal's ModuleConfig: Options.ModuleConfig, and the outbox limits when
+// the shard has any. The limits decide what a tick computes, as the modules' configuration does: a
+// post one run refuses under them another run accepts. So they belong to the config hash, and
+// through it to the simulation version, and every site that opens a journal or derives a version
+// takes the module configuration from here. A shard with no limits keeps the config hash it has
+// always had.
+//
+// Size is code, not configuration: the executable's hash in the simulation version covers it.
+func (o *Options) moduleConfig() []byte {
+	limits := &o.Outbox
+	if limits.Messages == 0 && limits.Bytes == 0 && limits.MessageBytes == 0 {
+		return o.ModuleConfig
+	}
+
+	encoded := fmt.Appendf(nil, "cardinal outbox limits messages=%d bytes=%d message_bytes=%d module_config=%d\n",
+		limits.Messages, limits.Bytes, limits.MessageBytes, len(o.ModuleConfig))
+
+	return append(encoded, o.ModuleConfig...)
 }
 
 // shutdownBudget is what each step of a clean shutdown may take.

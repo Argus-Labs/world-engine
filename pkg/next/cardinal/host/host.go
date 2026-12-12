@@ -294,7 +294,7 @@ func (h *Host) recover(shardOpts cardinal.ShardOptions) error {
 		Catalog:       h.catalog,
 		Lock:          h.opts.Lock,
 		Shard:         shardOpts,
-		ModuleConfig:  h.opts.ModuleConfig,
+		ModuleConfig:  h.opts.moduleConfig(),
 		SimVersion:    h.simVersion,
 		SnapshotEvery: h.opts.SnapshotEvery,
 		KeepSnapshots: h.opts.KeepSnapshots,
