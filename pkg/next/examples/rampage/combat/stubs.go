@@ -105,6 +105,9 @@ type PlayerTag struct {
 	Owner    cardinal.Identity
 	Nickname string
 	IsBot    bool
+	// Level is the player's level, which a stat-scaling rule may read. Rampage keeps it in a
+	// component of its own; 0 reads as level 1.
+	Level int
 }
 
 // DashState stubs player movement dash protection and damage scaling.
@@ -138,6 +141,7 @@ type PlayerWildcards struct {
 	DoTTickRate                float32
 	DoTDuration                float32
 	SlowMultiplier             float32
+	FocusMultiplier            float32
 }
 
 // WildcardStat converts an unset (<= 0) wildcard multiplier to 1.0.

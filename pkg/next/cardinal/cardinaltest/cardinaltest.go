@@ -562,13 +562,16 @@ func Queued[T any](w *World) []T {
 	return cardinal.QueueItems[T](w.shard)
 }
 
-// SendSignal queues a value of an External signal for the next tick, as the host would inject it.
-// It is how a test drives one module in place of the modules that would feed it.
+// SendSignal queues a value of a signal for the next tick. For a signal declared External that is
+// what the host does, and it is how a test drives one module in place of the modules that would
+// feed it. A signal that is not External can be queued only for RunSystem, where it stands for
+// what an earlier system would have sent; Tick fails the test on one, because in a whole tick the
+// sender runs.
 func SendSignal[T any](w *World, v T) {
 	w.t.Helper()
 
-	if entry, ok := w.schema[reflect.TypeFor[T]()]; !ok || entry.Kind != cardinal.KindSignal || !entry.External {
-		w.t.Fatalf("cardinaltest.SendSignal[%T]: not a signal declared External", v)
+	if entry, ok := w.schema[reflect.TypeFor[T]()]; !ok || entry.Kind != cardinal.KindSignal {
+		w.t.Fatalf("cardinaltest.SendSignal[%T]: not a declared signal", v)
 	}
 
 	w.queue(cardinal.HostIdentity, v, true)

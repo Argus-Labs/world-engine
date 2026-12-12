@@ -1,6 +1,7 @@
 package combat
 
 import (
+	"math"
 	"strconv"
 
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
@@ -8,10 +9,10 @@ import (
 
 // Constants mirrored from Rampage's damage_processing.go and player_health.go.
 const (
-	enemyDeathEventDelayTicks cardinal.TickNum = 1 // 0.05s at 20 Hz
-	manualAttackDamageMult    float32          = 1.25
-	defaultBleedoutSec        float64          = 30.0
-	damageKindDoT                              = "dot"
+	enemyDeathEventDelaySeconds float32 = 0.05 // one tick at 20 Hz
+	manualAttackDamageMult      float32 = 1.25
+	defaultBleedoutSec          float64 = 30.0
+	damageKindDoT                       = "dot"
 )
 
 // ApplyDamageHookSystem consumes dispatched apply_damage hooks, scales raw damage by power,
@@ -38,7 +39,11 @@ func (s ApplyDamageHookSystem) Run(cardinal.Tick) {
 			tag = ctx.AbilityID
 		}
 
-		damage := resolveHookRawDamage(ctx, s.Stats, s.Buffs)
+		_, damage, _ := resolveHookRawDamage(ctx, s.owner(ctx.Caster))
+		if ctx.Trigger == TriggerOnMeleeHit {
+			damage = float32(math.Round(float64(damage)))
+		}
+
 		crit := ctx.Kit.Crit
 
 		if ctx.Spec.CritInnerRadiusOnly && !isFullStrengthAoEHit(ctx) {
@@ -53,7 +58,7 @@ func (s ApplyDamageHookSystem) Run(cardinal.Tick) {
 			EntityType:      ctx.EntityType,
 			SourceAbilityID: ctx.AbilityID,
 			SourceKind:      ctx.SourceKind,
-			Kit:             ctx.Kit,
+			Kit:             carriedKit(ctx.Kit),
 			HasKit:          ctx.HasKit,
 			Crit:            crit,
 			IsDoT:           false,
@@ -63,6 +68,21 @@ func (s ApplyDamageHookSystem) Run(cardinal.Tick) {
 			OverkillEnabled: ctx.OverkillEnabled,
 		})
 	}
+}
+
+// owner reads what a damage hook needs of its caster.
+func (s ApplyDamageHookSystem) owner(caster cardinal.Entity) hookOwner {
+	owner := hookOwner{attackMult: 1}
+
+	if cs, ok := s.Stats.Get(caster); ok {
+		owner.power, owner.hasStats = cs.Power, true
+	}
+
+	if bl, ok := s.Buffs.Get(caster); ok {
+		owner.attackMult = float32(bl.AttackDamageMultiplier())
+	}
+
+	return owner
 }
 
 func resolveHookTarget(ctx HookContext) cardinal.Entity {
@@ -241,12 +261,9 @@ func (s DamageProcessingSystem) applyToEnemy(t cardinal.Tick, evt ApplyDamageSig
 
 	if hp.HP <= 0 {
 		s.scheduleOnKillHooks(t.Number, evt, pos, EntityTypeEnemy, effective)
-		q := s.Delayed.Mut()
-		q.Deaths.Append(DelayedDeath{
-			ExecuteAt: t.Number + enemyDeathEventDelayTicks,
-			CreatedAt: t.Number,
-			Event:     EnemyDeath{Enemy: evt.Target, Pos: pos},
-		})
+		scheduleEnemyDeath(
+			s.Delayed.Mut(), t.Number, enemyDeathEventDelaySeconds, EnemyDeath{Enemy: evt.Target, Pos: pos},
+		)
 		s.EnemyDeaths.Send(EnemyDeathSignal{
 			Enemy:           evt.Target,
 			EnemyType:       enemyTag.Type,
@@ -259,12 +276,10 @@ func (s DamageProcessingSystem) applyToEnemy(t cardinal.Tick, evt ApplyDamageSig
 
 	s.emitDamageApplied(t.Number, evt, effective, EntityTypeEnemy, hpBefore)
 
-	pierce := DefaultPierceValue
-	if st, hasStats := s.EnemyStats.Get(evt.Target); hasStats && st.PierceValue > 0 {
-		pierce = st.PierceValue
-	}
+	// The enemy's own pierce value, as authored: Rampage substitutes no default for an enemy.
+	stats, _ := s.EnemyStats.Get(evt.Target)
 
-	s.emitProjResolved(evt, EntityTypeEnemy, hpBefore, 0, false, pierce)
+	s.emitProjResolved(evt, EntityTypeEnemy, hpBefore, 0, false, stats.PierceValue)
 }
 
 func (s DamageProcessingSystem) tryLightFuse(tick cardinal.TickNum, target cardinal.Entity, mobType string) bool {
@@ -568,6 +583,19 @@ func (s DamageProcessingSystem) emitDamageApplied(
 	}
 }
 
+// killSnapshotKit returns the kit an on_kill or on_crit follow-up runs on. Rampage rebuilds a
+// follow-up's ability instance from the hit's kill snapshot (KillTriggerSnapshot.ToAbilityInstance),
+// which keeps the ability's ID and the hook lists a follow-up hands on, and has no crit settings, no
+// stack payoffs and no melee hooks: a follow-up's own damage and DoTs cannot crit. The kit is
+// copied, not edited: its Lists are values.
+func killSnapshotKit(kit AbilityKit) AbilityKit {
+	kit.Crit = CritConfig{}
+	kit.OnMeleeHit.Reset()
+	kit.OnStackThreshold.Reset()
+
+	return kit
+}
+
 func (s DamageProcessingSystem) scheduleOnKillHooks(
 	tick cardinal.TickNum,
 	evt ApplyDamageSignal,
@@ -580,6 +608,7 @@ func (s DamageProcessingSystem) scheduleOnKillHooks(
 	}
 
 	casterPos, _ := s.Positions.Get(evt.Caster)
+	followUpKit := killSnapshotKit(evt.Kit)
 	q := s.Delayed.Mut()
 
 	for hook := range evt.Kit.OnKill.Values() {
@@ -587,25 +616,20 @@ func (s DamageProcessingSystem) scheduleOnKillHooks(
 			continue
 		}
 
-		q.Hooks.Append(DelayedHook{
-			ExecuteAt: tick,
-			CreatedAt: tick,
-			SkipDelay: true,
-			Context: HookContext{
-				Caster:        evt.Caster,
-				Target:        evt.Target,
-				CasterPos:     casterPos,
-				TargetPos:     pos,
-				AbilityID:     evt.Kit.AbilityID,
-				Kit:           evt.Kit,
-				HasKit:        true,
-				Spec:          hook,
-				ContextDamage: float64(actual),
-				Trigger:       TriggerOnKill,
-				EntityType:    targetType,
-				SourceKind:    evt.SourceKind,
-				Projectile:    evt.Projectile,
-			},
+		enqueuePostDamageHook(q, tick, HookContext{
+			Caster:        evt.Caster,
+			Target:        evt.Target,
+			CasterPos:     casterPos,
+			TargetPos:     pos,
+			AbilityID:     evt.Kit.AbilityID,
+			Kit:           followUpKit,
+			HasKit:        true,
+			Spec:          hook,
+			ContextDamage: float64(actual),
+			Trigger:       TriggerOnKill,
+			EntityType:    targetType,
+			SourceKind:    evt.SourceKind,
+			Projectile:    evt.Projectile,
 		})
 	}
 }
@@ -628,7 +652,7 @@ func (s DamageProcessingSystem) scheduleOnCritHooks(
 	casterPos, _ := s.Positions.Get(evt.Caster)
 	// Strip OnCrit from descendant kit to prevent recursive OnCrit loops. Assigning a kit copies
 	// it: its Lists are values.
-	descendantKit := evt.Kit
+	descendantKit := killSnapshotKit(evt.Kit)
 	descendantKit.OnCrit.Reset()
 
 	q := s.Delayed.Mut()
@@ -638,25 +662,20 @@ func (s DamageProcessingSystem) scheduleOnCritHooks(
 			continue
 		}
 
-		q.Hooks.Append(DelayedHook{
-			ExecuteAt: tick,
-			CreatedAt: tick,
-			SkipDelay: true,
-			Context: HookContext{
-				Caster:        evt.Caster,
-				Target:        evt.Target,
-				CasterPos:     casterPos,
-				TargetPos:     targetPos,
-				AbilityID:     evt.Kit.AbilityID,
-				Kit:           descendantKit,
-				HasKit:        true,
-				Spec:          hook,
-				ContextDamage: float64(actual),
-				Trigger:       TriggerOnCrit,
-				EntityType:    targetType,
-				SourceKind:    evt.SourceKind,
-				Projectile:    evt.Projectile,
-			},
+		enqueuePostDamageHook(q, tick, HookContext{
+			Caster:        evt.Caster,
+			Target:        evt.Target,
+			CasterPos:     casterPos,
+			TargetPos:     targetPos,
+			AbilityID:     evt.Kit.AbilityID,
+			Kit:           descendantKit,
+			HasKit:        true,
+			Spec:          hook,
+			ContextDamage: float64(actual),
+			Trigger:       TriggerOnCrit,
+			EntityType:    targetType,
+			SourceKind:    evt.SourceKind,
+			Projectile:    evt.Projectile,
 		})
 	}
 }

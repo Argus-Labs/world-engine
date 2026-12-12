@@ -7,12 +7,15 @@ import (
 	"strings"
 
 	"github.com/argus-labs/world-engine/pkg/next/cardinal"
+	"github.com/argus-labs/world-engine/pkg/next/cardinal/detmath"
 )
 
-// Stat-scaling baselines mirrored from Rampage's stat_scaling.go.
+// The stat baselines of Rampage's hook_utils.go: the Power, and the offensive or supportive potency,
+// at which a hook deals exactly what it authors. An owner above the baseline adds the hook's stat
+// term in proportion; one at or below it adds nothing.
 const (
-	PowerForBaseDamage   float32 = 100.0
-	PotencyForBaseEffect float32 = 100.0
+	PowerForBaseDamage   float32 = 500
+	PotencyForBaseEffect float32 = 500
 	aoeFalloffNone       float32 = 1.0
 )
 
@@ -114,18 +117,124 @@ func splitEffectiveDamage(actualDamage, targetHPBefore int) (int, int) {
 	return targetHPBefore, actualDamage - targetHPBefore
 }
 
-// SecondsToTicks converts a duration in seconds to whole ticks (minimum 1 for positive durations).
+// SecondsToTicks converts a duration in seconds to whole ticks, rounding down as Rampage's
+// SecondsToTicks does, with a minimum of 1 for a positive duration.
 func SecondsToTicks(sec float32) uint32 {
 	if sec <= 0 {
 		return 0
 	}
 
-	ticks := uint32(math.Round(float64(sec) * float64(ServerTickRateHz)))
+	ticks := detmath.ToUint32(float64(sec * float32(ServerTickRateHz)))
 	if ticks == 0 {
 		return 1
 	}
 
 	return ticks
+}
+
+// maxTimedTicks bounds every tick count computed from a duration in seconds, so that a deadline, the
+// current tick plus the count, cannot wrap however large the duration a hook carries. It is some
+// 1,700 years of ticks: a status that long never ends in practice, which is what Rampage's
+// arithmetic gives for such a duration where it is defined at all.
+const maxTimedTicks cardinal.TickNum = 1 << 40
+
+// wholeTicks is the number of whole ticks in sec seconds, rounded down and with no minimum. It is
+// what Rampage computes for the lifetime of a stun and of a rend mark. sec must not be negative.
+func wholeTicks(sec float32) cardinal.TickNum {
+	return min(cardinal.TickNum(detmath.ToUint64(float64(sec*float32(ServerTickRateHz)))), maxTimedTicks)
+}
+
+// tickMillis is the length of one tick in milliseconds.
+const tickMillis = 1000 / ServerTickRateHz
+
+// delayTicks is the number of ticks a hook delayed by sec seconds waits. Rampage stamps a delayed
+// event in whole milliseconds and runs it on the first tick at or past its stamp.
+func delayTicks(sec float32) cardinal.TickNum {
+	if sec <= 0 {
+		return 0
+	}
+
+	ms := detmath.ToUint64(float64(sec * 1000))
+
+	ticks := cardinal.TickNum(ms / tickMillis)
+	if ms%tickMillis != 0 {
+		ticks++
+	}
+
+	return min(ticks, maxTimedTicks)
+}
+
+// millisSeconds is ms milliseconds in seconds, computed the way Rampage computes a buff's elapsed
+// time from its millisecond clock.
+func millisSeconds(ms uint64) float64 {
+	return float64(ms) / 1000.0
+}
+
+// tickSeconds is the time n ticks take, in seconds.
+func tickSeconds(n cardinal.TickNum) float64 {
+	return millisSeconds(uint64(n) * tickMillis)
+}
+
+// buffRemainingSeconds is the time a buff of durationSec seconds has left elapsedMs milliseconds
+// after it began, never below 0. It reaches 0 exactly when the buff expires.
+func buffRemainingSeconds(durationSec float32, elapsedMs uint64) float64 {
+	remaining := float64(durationSec) - millisSeconds(elapsedMs)
+	if remaining < 0 {
+		return 0
+	}
+
+	return remaining
+}
+
+// buffLifetimeTicks is the number of ticks a buff of sec seconds lasts. Rampage's buff clock moves
+// 50 ms a tick and a buff ends on the first tick where its elapsed seconds reach its duration, so a
+// duration that is not a whole number of ticks lasts until the tick after it.
+func buffLifetimeTicks(sec float32) cardinal.TickNum {
+	if sec <= 0 {
+		return 0
+	}
+
+	// A duration that is not a number never compares as reached, so the buff never ends; one too
+	// long to count ends no sooner.
+	want := float64(sec)
+	if math.IsNaN(want) || want >= float64(maxTimedTicks)/ServerTickRateHz {
+		return maxTimedTicks
+	}
+
+	n := cardinal.TickNum(detmath.ToUint64(want * ServerTickRateHz))
+
+	for n > 0 && tickSeconds(n-1) >= want {
+		n--
+	}
+
+	for tickSeconds(n) < want {
+		n++
+	}
+
+	return n
+}
+
+// remainingDurationSeconds is the time buff has left at tick: +Inf for an infinite buff, else its
+// duration less the time since it started, never below 0.
+func remainingDurationSeconds(buff Buff, tick cardinal.TickNum) float64 {
+	if buff.Infinite {
+		return math.Inf(1)
+	}
+
+	// The ticks since the buff began: its lifetime less the ticks it still has. A pause moves the
+	// expiry tick, and with it the start.
+	var elapsed cardinal.TickNum
+	if lifetime := buffLifetimeTicks(buff.DurationSec); tick+lifetime > buff.ExpiresAtTick {
+		elapsed = tick + lifetime - buff.ExpiresAtTick
+	}
+
+	return buffRemainingSeconds(buff.DurationSec, uint64(elapsed)*tickMillis)
+}
+
+// shouldRefreshMatchingBuff reports whether a buff that duplicates one already on the target
+// replaces its timer: only when it would last longer.
+func shouldRefreshMatchingBuff(existingRemaining, newRemaining float64) bool {
+	return newRemaining > existingRemaining
 }
 
 // CriticalStrikeResult is the outcome of one crit roll.
@@ -240,6 +349,16 @@ func DoTEffectID(tag, statusKind string, dotEntity cardinal.Entity) string {
 	return fmt.Sprintf("%s_%d", statusKind, uint64(dotEntity))
 }
 
+// nextStatusEffectID names a status effect a system applies to target at tick, as Rampage's
+// NextStatusEffectID does: "se_<tick>_<target>_<site>_<kind>_<seq>". site keeps two systems'
+// counters apart and seq, which it advances, keeps two applications of one kind to one target in
+// one tick apart. A replay of the tick names the effect the same way.
+func nextStatusEffectID(tick cardinal.TickNum, site, kind string, target cardinal.Entity, seq *int) string {
+	*seq++
+
+	return fmt.Sprintf("se_%d_%d_%s_%s_%d", uint64(tick), uint64(target), site, kind, *seq)
+}
+
 func buildBuffIdentityTag(target cardinal.Entity, buffType string, modifierAmount float32) string {
 	kind := DeriveStatusKindFromBuffType(buffType, modifierAmount)
 	absMod := float32(math.Abs(float64(modifierAmount)))
@@ -256,49 +375,84 @@ func statBonusFraction(stat, baseline float32) float32 {
 	return (stat - baseline) / baseline
 }
 
+// carriedKit is the kit a damage event or a DoT carries for the hooks a kill or a crit runs later.
+// Only those hooks read the ability's scaling rules, so a kit with neither trigger carries none:
+// Rampage's kill trigger is empty for such an ability (CloneKillTriggerSnapshot).
+func carriedKit(kit AbilityKit) AbilityKit {
+	if kit.OnKill.Len() == 0 && kit.OnCrit.Len() == 0 {
+		kit.Scaling.Reset()
+	}
+
+	return kit
+}
+
 func isFullStrengthAoEHit(ctx HookContext) bool {
 	return ctx.AoEFalloff <= 0 || ctx.AoEFalloff >= aoeFalloffNone
 }
 
-func resolveHookRawDamage(
-	ctx HookContext,
-	stats cardinal.Read[Stats],
-	buffs cardinal.Read[BuffList],
-) float32 {
+// hookOwner is what a damage hook reads of its caster: its Power, when it has Stats, and the
+// outgoing-damage multiplier of its buffs, 1 when it has none.
+type hookOwner struct {
+	power      float32
+	hasStats   bool
+	attackMult float32
+}
+
+// resolveHookRawDamage returns an apply_damage hook's base damage, the raw damage it deals before
+// crits and resistance, and its Power coefficient. owner is the zero value when the caster is not
+// known, which leaves the base damage unscaled.
+func resolveHookRawDamage(ctx HookContext, owner hookOwner) (float32, float32, float32) {
 	kinetic := defaultOne(ctx.KineticMult)
 	effect := defaultOne(ctx.OnHitEffectMult)
 	falloff := defaultOne(ctx.AoEFalloff)
 
 	if ctx.UseProjBudget {
-		return ctx.ProjBudget * effect * falloff
+		budget := ctx.ProjBudget * effect * falloff
+
+		return budget, budget, 0
 	}
 
+	// A hook that leaves its damage out deals 10.
 	baseDamage := ctx.Spec.Damage
 	if baseDamage == 0 {
 		baseDamage = 10.0
 	}
 
 	damage := baseDamage
-
-	if ctx.Spec.ModifierAmount != 0 {
-		if cs, ok := stats.Get(ctx.Caster); ok {
-			damage += ctx.Spec.ModifierAmount * statBonusFraction(cs.Power, PowerForBaseDamage)
-		}
+	if ctx.Spec.ModifierAmount != 0 && owner.hasStats {
+		damage += ctx.Spec.ModifierAmount * statBonusFraction(owner.power, PowerForBaseDamage)
 	}
 
 	damage *= defaultOne(ctx.Spec.DamageMultiplier)
-	if bl, ok := buffs.Get(ctx.Caster); ok {
-		damage *= float32(bl.AttackDamageMultiplier())
+	if owner.attackMult != 0 {
+		damage *= owner.attackMult
 	}
 
-	damage *= defaultOne(ctx.DamageMult)
-	damage *= kinetic * effect * falloff
+	if ctx.DamageMult != 0 {
+		damage *= ctx.DamageMult
+	}
 
-	if ctx.Spec.RoundDamage || ctx.Trigger == TriggerOnMeleeHit {
+	// One factor at a time, in Rampage's order: the product of the three, taken first, rounds
+	// differently.
+	damage *= kinetic
+	damage *= effect
+	damage *= falloff
+
+	if ctx.Spec.RoundDamage {
 		damage = float32(math.Round(float64(damage)))
 	}
 
-	return damage
+	return baseDamage, damage, ctx.Spec.ModifierAmount
+}
+
+// scaleDoTDamage scales a DoT's damage per tick by multiplier, which counts only when it is
+// positive and not 1.
+func scaleDoTDamage(perTick, multiplier float32) float32 {
+	if multiplier <= 0 || multiplier == 1 {
+		return perTick
+	}
+
+	return perTick * multiplier
 }
 
 func defaultOne(v float32) float32 {

@@ -977,7 +977,7 @@ func (s *Snapshot) LoadTable(entry *cardinal.SchemaEntry, into *cardinal.TableLo
 	for i, row := range table.rows {
 		e := entityOf(table.indexes[i], table.generations[i])
 
-		if err := bound.Codec.decodeStored(row, into.Append(e)); err != nil {
+		if err := bound.Codec.DecodeStored(row, into.Append(e)); err != nil {
 			return fmt.Errorf("%w: table %s, row %d (%s): %w", ErrSnapshot, entry.Name, i, e, err)
 		}
 	}
@@ -997,7 +997,7 @@ func (s *Snapshot) LoadSingleton(entry *cardinal.SchemaEntry, into *cardinal.Sin
 		return nil
 	}
 
-	if err := bound.Codec.decodeStored(value, into.Ptr()); err != nil {
+	if err := bound.Codec.DecodeStored(value, into.Ptr()); err != nil {
 		return fmt.Errorf("%w: singleton %s: %w", ErrSnapshot, entry.Name, err)
 	}
 
@@ -1018,7 +1018,7 @@ func (s *Snapshot) LoadQueue(entry *cardinal.SchemaEntry, into *cardinal.QueueLo
 	}
 
 	for i, item := range queue.items {
-		if err := bound.Codec.decodeStored(item, into.Append()); err != nil {
+		if err := bound.Codec.DecodeStored(item, into.Append()); err != nil {
 			return fmt.Errorf("%w: queue %s, item %d: %w", ErrSnapshot, entry.Name, i, err)
 		}
 	}
@@ -1042,7 +1042,7 @@ func (s *Snapshot) LoadOutbox(entry *cardinal.SchemaEntry, into *cardinal.Outbox
 	for i, item := range queue.items {
 		id := cardinal.OutboxID{Tick: queue.ticks[i], Seq: queue.seqs[i]}
 
-		if err := bound.Codec.decodeStored(item, into.Append(id, queue.addresses[i])); err != nil {
+		if err := bound.Codec.DecodeStored(item, into.Append(id, queue.addresses[i])); err != nil {
 			return fmt.Errorf("%w: outbox %s, message %d (%s): %w", ErrSnapshot, entry.Name, i, id, err)
 		}
 	}

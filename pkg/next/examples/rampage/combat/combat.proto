@@ -27,6 +27,7 @@ message AbilityKit {
   repeated HookSpec OnCrit = 6;
   repeated HookSpec OnStackThreshold = 7;
   repeated HookSpec OnCast = 8;
+  repeated ScalingRule Scaling = 9;
 }
 
 // The component combat.AbilityRuntime, type ID 3.
@@ -282,6 +283,7 @@ message HookSpec {
   float SlowPerStep = 35;
   sint64 SlowStepSize = 36;
   float BlastDamageOnDetonate = 37;
+  repeated string Tags = 38;
 }
 
 // The command combat.InflictStatusEffectCommand, type ID 32.
@@ -349,6 +351,7 @@ message PlayerTag {
   string Owner = 1;
   string Nickname = 2;
   bool IsBot = 3;
+  sint64 Level = 4;
 }
 
 // The component combat.PlayerWildcards, type ID 43.
@@ -363,6 +366,7 @@ message PlayerWildcards {
   float DoTTickRate = 8;
   float DoTDuration = 9;
   float SlowMultiplier = 10;
+  float FocusMultiplier = 11;
 }
 
 // The component combat.Position, type ID 44.
@@ -375,6 +379,21 @@ message Position {
 // The component combat.RendMark, type ID 45.
 message RendMark {
   uint64 UntilTick = 1;
+}
+
+// The struct combat.ScalingRule.
+message ScalingRule {
+  string Tag = 1;
+  string Stat = 2;
+  string Target = 3;
+  string Operation = 4;
+  float Baseline = 5;
+  float PerPoint = 6;
+  bool RoundUp = 7;
+  float Min = 8;
+  float Max = 9;
+  bool HasMin = 10;
+  bool HasMax = 11;
 }
 
 // The event combat.ShieldStateChanged, type ID 47.

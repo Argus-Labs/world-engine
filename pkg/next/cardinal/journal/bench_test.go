@@ -255,16 +255,12 @@ func (w *combatWorld) options() journal.Options {
 }
 
 func (w *combatWorld) start(
-	tb testing.TB, storage journal.Storage, opts journal.Options, setup ...func(*journal.Journal),
+	tb testing.TB, storage journal.Storage, opts journal.Options,
 ) (*journal.Journal, *journal.Driver) {
 	tb.Helper()
 
 	j, err := journal.Open(storage, opts)
 	require.NoError(tb, err)
-
-	for _, f := range setup {
-		f(j)
-	}
 
 	_, err = j.Recover(w.shard)
 	require.NoError(tb, err)
@@ -311,8 +307,6 @@ type journaledTick struct {
 	// file writes to a file storage, and otherwise to one that discards.
 	file   bool
 	policy journal.SyncPolicy
-	// unverified turns off the writer's check that each record decodes again.
-	unverified bool
 	// paced makes the loop rest after every tick, as a loop that ticks twenty times a second does:
 	// every tick is then a batch of its own, with its own wake of the writer and its own sync.
 	paced bool
@@ -340,12 +334,7 @@ func (c journaledTick) run(b *testing.B) {
 	opts := world.options()
 	opts.Sync = c.policy
 
-	var setup []func(*journal.Journal)
-	if c.unverified {
-		setup = append(setup, (*journal.Journal).TrustInputs)
-	}
-
-	j, driver := world.start(b, storage, opts, setup...)
+	j, driver := world.start(b, storage, opts)
 	ctx := testContext(b)
 
 	var inAppend, inTick time.Duration
@@ -411,24 +400,22 @@ func (c journaledTick) run(b *testing.B) {
 // and with one. The difference between Bare and a Journal case is what the log costs a tick.
 //
 // The journal's work is in two places: the tick loop encodes the record and hands it over, and the
-// writer's goroutine checks it, writes it and syncs it. Every case waits for the writer before the
-// clock stops, so ns/op and allocs/op count both. With -cpu 1 the two share a processor and the
+// writer's goroutine writes it and syncs it. Every case waits for the writer before the clock
+// stops, so ns/op and allocs/op count both. With -cpu 1 the two share a processor and the
 // difference from Bare is the journal's whole cost; with more, the writer's part runs beside the
 // loop and the difference is what the loop is slowed by.
 //
 //   - JournalSink writes to a storage that discards, so the journal's own work is measured.
-//   - JournalSinkUnverified does the same without the writer's check that each record decodes
-//     again. The check is there only because the wire package exports no decoder that accepts every
-//     string the encoder writes; this is what the journal costs once it does.
 //   - JournalFile writes to a file and syncs every batch, which is the default policy.
 //   - JournalFileNoSync writes to a file and leaves syncing to the operating system.
 //
-// The tick loop's side of the journal allocates nothing (TestAppendAllocatesNothing). The writer's
-// goroutine allocates in two places, and allocs/op counts both. The check allocates for every
-// record: 69 times for this tick's fourteen inputs. And each call to the storage has a deadline,
-// which is a context of four allocations: eight for a batch that is written and synced, however
-// many records are in it. So allocs/op is Bare's eight, the check's 69, and eight divided by
-// records/batch.
+// The tick loop's side of the journal allocates nothing (TestAppendAllocatesNothing). The writer
+// decodes no record of this tick: none of the combat inputs is of a type that can nest without
+// limit (TestCombatInputsAreNotChecked). What the writer's goroutine does allocate is a deadline
+// for each call to the storage, a context of four allocations: eight for a batch that is written
+// and synced, four for one that is only written, however many records are in it. So allocs/op is
+// Bare's eight and eight divided by records/batch, or four divided by it in JournalFileNoSync;
+// in a Paced case, where every record is a batch, it is BarePaced's count and eight more.
 //
 // A loop that never rests hands the writer hundreds of ticks at a time, and one sync covers them
 // all. A shard at twenty ticks a second hands it one. The Paced cases do that: the loop rests after
@@ -485,7 +472,6 @@ func BenchmarkTierSCombatTick(b *testing.B) {
 		tick journaledTick
 	}{
 		{"JournalSink", journaledTick{}},
-		{"JournalSinkUnverified", journaledTick{unverified: true}},
 		{"JournalFile", journaledTick{file: true}},
 		{"JournalFileNoSync", journaledTick{file: true, policy: journal.SyncNone}},
 		{"JournalSinkPaced", journaledTick{paced: true}},

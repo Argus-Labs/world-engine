@@ -29,6 +29,7 @@ struct combat.AbilityKit {
   OnCrit list<combat.HookSpec> = 6
   OnStackThreshold list<combat.HookSpec> = 7
   OnCast list<combat.HookSpec> = 8
+  Scaling list<combat.ScalingRule> = 9
 }
 
 owner component combat.AbilityRuntime = 3 {
@@ -345,6 +346,7 @@ struct combat.HookSpec {
   SlowPerStep float = 35
   SlowStepSize sint64 = 36
   BlastDamageOnDetonate float = 37
+  Tags list<string> = 38
 }
 
 command combat.InflictStatusEffectCommand = 32 {
@@ -422,6 +424,7 @@ public component combat.PlayerTag = 42 {
   Owner string = 1
   Nickname string = 2
   IsBot bool = 3
+  Level sint64 = 4
 }
 
 owner component combat.PlayerWildcards = 43 {
@@ -435,6 +438,7 @@ owner component combat.PlayerWildcards = 43 {
   DoTTickRate float = 8
   DoTDuration float = 9
   SlowMultiplier float = 10
+  FocusMultiplier float = 11
 }
 
 public component combat.Position = 44 {
@@ -450,6 +454,20 @@ public component combat.RendMark = 45 {
 component combat.RoomBound = 46 {
   RoomID sint64 = 1
   Active bool = 2
+}
+
+struct combat.ScalingRule {
+  Tag string = 1
+  Stat string = 2
+  Target string = 3
+  Operation string = 4
+  Baseline float = 5
+  PerPoint float = 6
+  RoundUp bool = 7
+  Min float = 8
+  Max float = 9
+  HasMin bool = 10
+  HasMax bool = 11
 }
 
 event combat.ShieldStateChanged = 47 {
@@ -530,3 +548,4 @@ public component combat.Velocity = 56 {
 }
 
 revision 58332cb793203c54c04202249b1c973db4b9095f309fe3cbe1caaf97997b8c92 epoch 1 schema 4859a83afacfccfbe7d2b3764b83a26c3b887554dd548805d168ce44a020505d
+revision a9b82ec4ecf1e94234e6a5fd429f6f923bfc57304e22d6fa1bbb17e59d625d44 epoch 1 schema 5a4f709f2e65eafc69a7768b97c1c0493b6a34a9ecae4324000055629e7f01f8

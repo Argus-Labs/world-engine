@@ -1,0 +1,1139 @@
+package main
+
+import (
+	"bytes"
+	"cmp"
+	"compress/gzip"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"math"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+	"unsafe"
+
+	physics2dcomp "github.com/argus-labs/world-engine/pkg/plugin/physics2d/component"
+	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
+	"github.com/vmihailenco/msgpack/v5"
+	"github.com/vmihailenco/msgpack/v5/msgpcode"
+
+	defdata "github.com/argus-labs/rampage/pkg/datadef/data"
+	gametypes "github.com/argus-labs/rampage/pkg/datadef/types"
+	"github.com/argus-labs/rampage/pkg/iscqueue"
+	abilitysystem "github.com/argus-labs/rampage/shards/gameplay/internal/abilities/systems"
+	enemysystem "github.com/argus-labs/rampage/shards/gameplay/internal/enemies/systems"
+	"github.com/argus-labs/rampage/shards/gameplay/internal/gamedata"
+	"github.com/argus-labs/rampage/shards/gameplay/internal/gameplaytest"
+	playersystem "github.com/argus-labs/rampage/shards/gameplay/internal/player/systems"
+	gamesystem "github.com/argus-labs/rampage/shards/gameplay/system"
+)
+
+// TestCombatTrace plays one scripted run of TestDifferentialTrace on the production world and records
+// what crosses the combat boundary on every tick: the parity oracle of the pkg/next combat port
+// (world-engine, pkg/next/examples/rampage/combat/parity) replays the record through the port.
+//
+//	RAMPAGE_COMBATTRACE_OUT=<file>.jsonl.gz   the trace; without it the test is skipped
+//	RAMPAGE_COMBATTRACE_RUN=coop              a run of traceRuns
+//	RAMPAGE_COMBATTRACE_TICKS=<n>             the run's length; its own default otherwise
+//	RAMPAGE_COMBATTRACE_CLOCK=prod|stock      50 ms a tick (default), or TestWorld's 1 s a tick
+//	RAMPAGE_COMBATTRACE_DIGESTS=<dir>         also write TestDifferentialTrace's own record there
+//
+// Every system of the tick is wrapped. A combat system (combatSystems) gets a segment of its own: the
+// boundary state it changed, every system event and every client event it emitted. The systems between
+// two combat systems share one segment, a gap: the boundary state they changed and the system events
+// they emitted that a combat system reads. State is the raw component, MessagePack decoded to JSON
+// with no schema; the oracle maps it to the port's types.
+//
+// With CLOCK=stock and DIGESTS set, digests.tsv must equal TestDifferentialTrace's byte for byte: the
+// wrappers change nothing. The trace itself is recorded at 50 ms a tick, the production tick, because
+// buffs expire by the wall clock (system/buff_manager.go) and the port counts ticks at 20 Hz.
+func TestCombatTrace(t *testing.T) {
+	out := os.Getenv("RAMPAGE_COMBATTRACE_OUT")
+	if out == "" {
+		t.Skip("set RAMPAGE_COMBATTRACE_OUT to write a combat trace")
+	}
+
+	name := cmp.Or(os.Getenv("RAMPAGE_COMBATTRACE_RUN"), "coop")
+
+	run, ok := combatRuns()[name]
+	if !ok {
+		t.Fatalf("RAMPAGE_COMBATTRACE_RUN: unknown run %q", name)
+	}
+
+	ticks := run.ticks
+
+	if s := os.Getenv("RAMPAGE_COMBATTRACE_TICKS"); s != "" {
+		n, err := strconv.ParseUint(s, 10, 64)
+		if err != nil {
+			t.Fatalf("RAMPAGE_COMBATTRACE_TICKS: %v", err)
+		}
+
+		ticks = n
+	}
+
+	clock := cmp.Or(os.Getenv("RAMPAGE_COMBATTRACE_CLOCK"), "prod")
+	if clock != "prod" && clock != "stock" {
+		t.Fatalf("RAMPAGE_COMBATTRACE_CLOCK: %q, want prod or stock", clock)
+	}
+
+	gw := newGameWorld(t, "gameplay-1")
+	gw.link.BootID = traceBootID
+	gw.link.Build = "difftrace"
+
+	rec := newCombatRecorder(t, gw, out, name, ticks, clock)
+
+	var stock *trace
+	if dir := os.Getenv("RAMPAGE_COMBATTRACE_DIGESTS"); dir != "" {
+		stock = newTrace(t, dir)
+	}
+
+	gw.afterTick = func() {
+		rec.endTick()
+
+		if stock != nil {
+			stock.record(gw)
+		}
+	}
+
+	run.play(gw, ticks)
+	rec.close()
+
+	if stock != nil {
+		stock.close()
+	}
+}
+
+// combatTraceFormat names the trace's format; the oracle refuses any other.
+const combatTraceFormat = "rampage-combat-trace/2"
+
+// combatSystems are the systems the combat port covers, by the name Cardinal registers them under
+// ("%T"), in tick order. The recorder fails if one is missing or they run in another order.
+// "*system.System" is melee.ContactSystem.
+var combatSystems = []string{
+	"*system.System",
+	"*system.DelayedEventQueuePreSpawnStaleRefsSystem",
+	"*system.EnemyCollisionSystem",
+	"*system.AttackPlayerSystem",
+	"*system.StunExpirySystem",
+	"*system.StackExpirySystem",
+	"*system.BuffManagerSystem",
+	"*system.InvulnerabilityExpirySystem",
+	"*system.DoTTickSystem",
+	"*system.AbilityCooldownSystem",
+	"*system.InflictStatusEffectCommandSystem",
+	"*system.DelayedEventQueueSystem",
+	"*system.HookExecutorSystem",
+	"*system.RendHookSystem",
+	"*system.StackHookSystem",
+	"*system.ApplyDamageHookSystem",
+	"*system.ApplyStunHookSystem",
+	"*system.RemoveStatusEffectHookSystem",
+	"*system.ApplyStatBoostHookSystem",
+	"*system.ApplyDotHookSystem",
+	"*system.DotAddSystem",
+	"*system.RemoveDotHookSystem",
+	"*system.MobFuseDetonationSystem",
+	"*system.DamageProcessingSystem",
+	"*system.MobDeathExplosionSystem",
+	"*system.CombatMetricTrackingSystem",
+	"*system.PlayerHealthSystem",
+	"*system.HealthUpdateEmitterSystem",
+	"*system.DotRemovalSystem",
+	"*system.EnemyCleanupSystem",
+	"*system.DelayedEventQueueStaleRefsSystem",
+}
+
+// combatAnchors are the components that make an entity part of the boundary: an entity is recorded
+// while it holds at least one. combatCarried are recorded on such an entity and make none.
+var (
+	combatAnchors = []string{
+		"playertag", "enemytag", "boss_metadata", "construct", "health",
+		"dot", "buff", "ability_instance", "ability_runtime", "aoe",
+		"game_phase_state", "debug_flags", "active_contacts", "DelayedEvents", "ContactDamageCooldowns",
+		"queue_health_intent", "queue_melee_contact_interval", "buff_clock",
+	}
+	combatCarried = []string{
+		"transform_2d", "velocity_2d", "altitude", "spawn_serial",
+		"combat_stats", "stunned", "rend_mark", "invulnerable", "stack_state", "dot_entity_list", "buff_list",
+		"last_hit", "combat_metric", "downed_state", "dash_state", "level_up_mode", "player_wildcards", "level",
+		"enemy_stats", "enemy_room_bound", "mob_ability_state", "melee_strike_history", "visual_pet_state",
+		"activation_hits", "pet_tag", "bot_tag", "manual_melee_strike",
+	}
+)
+
+// combatSystemEvents are the system events recorded from the systems outside combat: the ones a
+// combat system reads. Every system event of a combat system is recorded whatever its name, and the
+// recorder fails when one of them is missing here, so a new one cannot go unseen on the way in.
+var combatSystemEvents = []string{
+	"execute_hook_system_event", "hook_system_event", "apply_damage_system_event",
+	"remove_dot_system_event", "add_dot_system_event", "enemy_death_system", "boss_death_system",
+	"damage_applied_system_event", "projectile_damage_resolved_system_event",
+	"health_update_request_system_event", "player_downed_system",
+	"apply_status_effect_request_system_event",
+}
+
+// combatRuns are the runs the recorder can play: every run of the differential trace, and one of its
+// own, which sends the two commands combat systems take.
+func combatRuns() map[string]traceRun {
+	runs := traceRuns()
+	runs["combat-commands"] = traceRun{ticks: combatCommandsTicks, play: playCombatCommands}
+
+	return runs
+}
+
+const combatCommandsTicks = 700
+
+// playCombatCommands plays the co-op match of playScriptedMatch and, on top of it, sends the two debug
+// commands combat takes: inflict_status_effect in each of its kinds, on mobs and on players, and
+// attack_player until a player goes down. No scripted run of the differential trace sends either,
+// so none reaches the stun, the buffs, a DoT a command applies, or a player downed by damage.
+func playCombatCommands(gw *gameWorld, ticks uint64) {
+	players := tracePlayers()
+	run := startScriptedRun(gw, players, gw.coopAssign(testSession, humanIDs(players)), spawnData)
+	withDebugCommands(gw.t)
+
+	inflict := func(c abilitysystem.InflictStatusEffectCommand) { gw.Command("alice", c) }
+
+	for gw.TickHeight() < ticks {
+		h := gw.TickHeight()
+		run.inputs(h, func(p scriptedPlayer) (physics2dcomp.Vec2, physics2dcomp.Vec2) {
+			return physics2dcomp.Vec2{X: math.Sin(float64(h)/25 + p.phase), Y: math.Cos(float64(h)/40 + p.phase)},
+				physics2dcomp.Vec2{X: 0, Y: 1}
+		})
+		run.leaveNearEnd(h, ticks)
+
+		switch h {
+		case 120:
+			inflict(abilitysystem.InflictStatusEffectCommand{
+				TargetSelector: "all_mobs", StatusKind: "stunned", DurationSeconds: 1.5,
+			})
+		case 150:
+			inflict(abilitysystem.InflictStatusEffectCommand{
+				TargetSelector: "all_mobs", StatusKind: "burning", DurationSeconds: 3, DPS: 4,
+			})
+		case 170:
+			inflict(abilitysystem.InflictStatusEffectCommand{
+				TargetSelector: "all_mobs", StatusKind: "burning", DurationSeconds: 2, DPS: 6, StackBehavior: "stack",
+			})
+		case 200:
+			inflict(abilitysystem.InflictStatusEffectCommand{
+				TargetSelector: "all_players", StatusKind: "slowed", DurationSeconds: 2, MovementSpeedFactor: 0.5,
+			})
+		case 220:
+			inflict(abilitysystem.InflictStatusEffectCommand{
+				TargetSelector: "all_players", StatusKind: "attack_debuff", DurationSeconds: 2.5, AttackDamageFactor: 0.7,
+			})
+		case 230:
+			inflict(abilitysystem.InflictStatusEffectCommand{
+				TargetSelector: "all_players", StatusKind: "slowed", DurationSeconds: 1, MovementSpeedFactor: 0.8,
+			})
+		case 260:
+			inflict(abilitysystem.InflictStatusEffectCommand{
+				TargetSelector: "all_players", StatusKind: "burning", DurationSeconds: 2, DPS: 10,
+			})
+		case 280:
+			inflict(abilitysystem.InflictStatusEffectCommand{
+				TargetSelector: "all_players", StatusKind: "stunned", DurationSeconds: 1,
+			})
+		case 320:
+			inflict(abilitysystem.InflictStatusEffectCommand{
+				TargetSelector: "all_mobs", StatusKind: "slowed", DurationSeconds: 2, MovementSpeedFactor: 0.6,
+			})
+		case 340, 360:
+			gw.Command("alice", playersystem.AttackPlayerCommand{Target: "nick-alice", Damage: 120})
+		case 380:
+			gw.Command("bob", playersystem.AttackPlayerCommand{Target: "nick-alice", Damage: 50}) // not hers: refused
+		case 400:
+			gw.Command("bob", playersystem.AttackPlayerCommand{Target: "nick-bob", Damage: 100000})
+		case 420:
+			gw.Command("bob", playersystem.AttackPlayerCommand{Target: "nick-bob", Damage: 10}) // already down
+		case 440:
+			inflict(abilitysystem.InflictStatusEffectCommand{
+				TargetSelector: "all_mobs", StatusKind: "stunned", DurationSeconds: 0.33,
+			})
+		}
+
+		gw.tick()
+		run.answer(h)
+	}
+}
+
+// combatDerived are the facts combat systems read that no component holds: what Rampage's own
+// predicates and process flags say when the boundary state is read. They are recorded as the
+// component derivedComponent of an entity no world has, derivedEntity.
+type combatDerived struct {
+	Paused          bool // gamesystem.IsGameplayPaused
+	TowerMode       bool // gamesystem.IsTowerMode
+	DebugCommands   bool // gamesystem.EnableDebugCommands
+	ImmortalPlayers bool // gamesystem.ImmortalPlayers
+}
+
+const (
+	derivedComponent        = "~derived"
+	derivedEntity    uint32 = math.MaxUint32
+)
+
+// entityState is one recorded entity: the incarnation that holds its ID, and its boundary components
+// as raw MessagePack.
+type entityState struct {
+	gen   uint64
+	comps map[string]string
+}
+
+type combatRecorder struct {
+	t  *testing.T
+	gw *gameWorld
+
+	file *os.File
+	zip  *gzip.Writer
+
+	prodClock bool
+	combat    map[string]int // combat system name -> its index in combatSystems
+	boundary  map[string]bool
+	anchor    map[string]bool
+	wanted    map[string]bool
+
+	// Entity incarnations: every creation of an ID takes the next number.
+	live    map[uint32]uint64
+	nextGen uint64
+
+	started  bool
+	ended    bool
+	tick     uint64
+	nextSlot int // the combat system expected next this tick
+	prev     map[uint32]entityState
+	model    map[uint32]entityState // prev rebuilt from the ops written, to check they add up
+	segs     []string
+	gapState string
+	gapEvs   []string
+	gapBy    []string
+	pending  []pendingEvents // client events of combat systems, by ordinal, resolved when the tick ends
+	ordinals []int           // the ordinal among all sends of each event the tick dispatched
+	sent     int             // events dispatched so far this tick, of every kind
+	cmds     string
+
+	stats map[string]int
+}
+
+// pendingEvents are the client events one combat system sent: the ordinals [from, to) among the
+// tick's sends, and where its segment is.
+type pendingEvents struct {
+	seg      int
+	from, to int
+}
+
+func newCombatRecorder(t *testing.T, gw *gameWorld, out, run string, ticks uint64, clock string) *combatRecorder {
+	t.Helper()
+
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := os.Create(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// No name and no time in the header, so two recordings are the same bytes.
+	zip, err := gzip.NewWriterLevel(f, gzip.BestCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r := &combatRecorder{
+		t: t, gw: gw, file: f, zip: zip, prodClock: clock == "prod",
+		combat: map[string]int{}, boundary: map[string]bool{}, anchor: map[string]bool{}, wanted: map[string]bool{},
+		live: map[uint32]uint64{}, prev: map[uint32]entityState{}, model: map[uint32]entityState{},
+		stats: map[string]int{},
+	}
+
+	for i, name := range combatSystems {
+		r.combat[name] = i
+	}
+
+	for _, c := range combatAnchors {
+		r.boundary[c], r.anchor[c] = true, true
+	}
+
+	for _, c := range combatCarried {
+		r.boundary[c] = true
+	}
+
+	for _, e := range combatSystemEvents {
+		r.wanted[e] = true
+	}
+
+	r.boundary[derivedComponent], r.anchor[derivedComponent] = true, true
+
+	header := fmt.Sprintf(
+		`{"format":%q,"run":%q,"ticks":%d,"tick_ms":%d,"systems":%s,"anchors":%s,"carried":%s,"system_events":%s,"static":%s}`,
+		combatTraceFormat, run, ticks, map[bool]int{true: 50, false: 1000}[r.prodClock],
+		jsonOf(combatSystems), jsonOf(combatAnchors), jsonOf(combatCarried), jsonOf(combatSystemEvents), r.static())
+	r.writeLine(header)
+	r.install()
+
+	return r
+}
+
+// static is the authored data combat reads from outside the world: the bleedout of the first eight
+// consecutive downs, and the blast ability of every mob type that explodes, as the instance
+// MobDeathExplosionSystem builds for it.
+func (r *combatRecorder) static() string {
+	const downs = 8
+
+	bleedout := make([]string, 0, downs)
+	for n := 1; n <= downs; n++ {
+		d := playersystem.BleedoutDurationFor(playersystem.GetResurrectionConfig(), n)
+		bleedout = append(bleedout, strconv.FormatFloat(d, 'g', -1, 64))
+	}
+
+	catalog, err := gamedata.Load(defdata.FS)
+	if err != nil {
+		r.t.Fatalf("combat trace: load the catalog: %v", err)
+	}
+
+	blast := "{}"
+
+	if def, ok := catalog.Ability(enemysystem.ExplodingMobBlastAbilityID); ok {
+		instance := abilitysystem.BuildAbilityInstance(&def, enemysystem.ExplodingMobBlastAbilityID, 0)
+
+		b, err := msgpack.Marshal(instance)
+		if err != nil {
+			r.t.Fatalf("combat trace: encode the blast ability: %v", err)
+		}
+
+		blast = fmt.Sprintf(`{%q:{"ability":%q,"instance":%s}}`,
+			enemysystem.ExplodingMobType, enemysystem.ExplodingMobBlastAbilityID, msgpackJSON(b))
+	}
+
+	return fmt.Sprintf(`{"bleedout":[%s],"blast":%s,"fuse_ability":%q}`,
+		strings.Join(bleedout, ","), blast, enemysystem.ExplodingMobFuseAbilityID)
+}
+
+func jsonOf(v any) string {
+	var b bytes.Buffer
+
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+
+	if err := enc.Encode(v); err != nil {
+		panic(err)
+	}
+
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+func (r *combatRecorder) writeLine(s string) {
+	if _, err := r.zip.Write([]byte(s + "\n")); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *combatRecorder) close() {
+	if err := r.zip.Close(); err != nil {
+		r.t.Fatal(err)
+	}
+
+	if err := r.file.Close(); err != nil {
+		r.t.Fatal(err)
+	}
+
+	keys := slices.Sorted(maps.Keys(r.stats))
+	for _, k := range keys {
+		r.t.Logf("combat trace: %s = %d", k, r.stats[k])
+	}
+}
+
+// unexported returns a settable view of struct v's unexported field name.
+func unexported(v reflect.Value, name string) reflect.Value {
+	f := v.FieldByName(name)
+	if !f.IsValid() {
+		panic(fmt.Sprintf("combat trace: %s has no field %q", v.Type(), name))
+	}
+
+	return reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem()
+}
+
+func (r *combatRecorder) world() reflect.Value { return reflect.ValueOf(r.gw.World).Elem() }
+
+func (r *combatRecorder) ecs() reflect.Value { return unexported(r.world(), "world") }
+
+func (r *combatRecorder) testWorld() reflect.Value { return reflect.ValueOf(r.gw.TestWorld).Elem() }
+
+// install wraps every system of the tick and both event handlers.
+func (r *combatRecorder) install() {
+	systems := unexported(r.ecs().Elem(), "systems")
+	found := map[string]bool{}
+
+	const tickHooks = 3 // PreUpdate, Update, PostUpdate: the hooks a tick runs, in order
+
+	for hook := range tickHooks {
+		list := systems.Index(hook)
+		for i := range list.Len() {
+			meta := list.Index(i)
+			name := unexported(meta, "name").String()
+
+			slot := -1
+			if s, ok := r.combat[name]; ok && hook == 1 {
+				if found[name] {
+					r.t.Fatalf("combat trace: two systems are named %s", name)
+				}
+
+				found[name], slot = true, s
+			}
+
+			fn := unexported(meta, "fn")
+			orig, _ := reflect.TypeAssert[func()](fn)
+			fn.Set(reflect.ValueOf(func() { r.around(name, slot, orig) }))
+		}
+	}
+
+	for _, name := range combatSystems {
+		if !found[name] {
+			r.t.Fatalf("combat trace: no Update system is named %s", name)
+		}
+	}
+
+	// Events leave in the order they were sent, at the end of the tick. Counting them as they leave
+	// gives each client event its ordinal among all sends, which is how a system's sends are found.
+	handlers := unexported(unexported(r.world(), "events"), "handlers")
+	for kind := range 2 {
+		h := handlers.Index(kind)
+		orig := reflect.ValueOf(h.Interface())
+		isDefault := kind == 0
+		h.Set(reflect.MakeFunc(h.Type(), func(args []reflect.Value) []reflect.Value {
+			if isDefault {
+				r.ordinals = append(r.ordinals, r.sent)
+			}
+
+			r.sent++
+
+			return orig.Call(args)
+		}))
+	}
+}
+
+func (r *combatRecorder) pendingSends() int {
+	mgr := unexported(r.world(), "events")
+	return unexported(mgr, "channel").Len() + unexported(mgr, "buffer").Len()
+}
+
+// trackLife gives every entity created since the last call a new incarnation.
+func (r *combatRecorder) trackLife() {
+	ids := r.ecs().MethodByName("LiveEntityIDs").Call(nil)[0]
+
+	seen := make(map[uint32]bool, ids.Len())
+	for i := range ids.Len() {
+		id := uint32(ids.Index(i).Uint())
+		seen[id] = true
+
+		if _, ok := r.live[id]; !ok {
+			r.nextGen++
+			r.live[id] = r.nextGen
+		}
+	}
+
+	for id := range r.live {
+		if !seen[id] {
+			delete(r.live, id)
+		}
+	}
+}
+
+// snapshot reads the boundary state: every entity that holds an anchor, with its boundary components.
+func (r *combatRecorder) snapshot() map[uint32]entityState {
+	res := r.ecs().MethodByName("ToProto").Call(nil)
+	if err, _ := reflect.TypeAssert[error](res[1]); err != nil {
+		r.t.Fatalf("combat trace: snapshot: %v", err)
+	}
+
+	ws, _ := reflect.TypeAssert[*cardinalv1.WorldState](res[0])
+	names := ws.GetComponents()
+	out := make(map[uint32]entityState, len(ws.GetEntities()))
+
+	for _, e := range ws.GetEntities() {
+		anchored := false
+
+		for _, c := range e.GetComponents() {
+			if r.anchor[names[c]] {
+				anchored = true
+				break
+			}
+		}
+
+		if !anchored {
+			continue
+		}
+
+		comps := make(map[string]string, len(e.GetComponents()))
+
+		for i, c := range e.GetComponents() {
+			if r.boundary[names[c]] {
+				comps[names[c]] = string(e.GetPayloads()[i])
+			}
+		}
+
+		gen, ok := r.live[e.GetId()]
+		if !ok {
+			r.t.Fatalf("combat trace: entity %d has no incarnation", e.GetId())
+		}
+
+		out[e.GetId()] = entityState{gen: gen, comps: comps}
+	}
+
+	phase := gamesystem.GamePhaseSingleton(r.gw.World)
+	if _, err := phase.Iter().Single(); err == nil {
+		derived, err := msgpack.Marshal(combatDerived{
+			Paused:          gamesystem.IsGameplayPaused(phase),
+			TowerMode:       gamesystem.IsTowerMode(phase),
+			DebugCommands:   gamesystem.EnableDebugCommands,
+			ImmortalPlayers: gamesystem.ImmortalPlayers,
+		})
+		if err != nil {
+			r.t.Fatalf("combat trace: encode the derived facts: %v", err)
+		}
+
+		out[derivedEntity] = entityState{comps: map[string]string{derivedComponent: string(derived)}}
+	}
+
+	return out
+}
+
+// diff writes the ops that turn from into to, entities by ID and components by name, and applies
+// them to the model.
+func (r *combatRecorder) diff(from, to map[uint32]entityState) string {
+	var ops []string
+
+	ids := slices.Collect(maps.Keys(from))
+	for id := range to {
+		if _, ok := from[id]; !ok {
+			ids = append(ids, id)
+		}
+	}
+
+	slices.Sort(ids)
+
+	for _, id := range ids {
+		old, had := from[id]
+		cur, has := to[id]
+
+		if had && (!has || old.gen != cur.gen || r.reborn(old, cur)) {
+			ops = append(ops, fmt.Sprintf(`["gone",%d]`, id))
+			delete(r.model, id)
+
+			had = false
+		}
+
+		if !has {
+			continue
+		}
+
+		if !had {
+			ops = append(ops, fmt.Sprintf(`["new",%d]`, id))
+			r.model[id] = entityState{gen: cur.gen, comps: map[string]string{}}
+			old = entityState{}
+		}
+
+		for _, c := range slices.Sorted(maps.Keys(cur.comps)) {
+			if ov, ok := old.comps[c]; ok && ov == cur.comps[c] {
+				continue
+			}
+
+			ops = append(ops, fmt.Sprintf(`["set",%d,%q,%s]`, id, c, msgpackJSON([]byte(cur.comps[c]))))
+			r.model[id].comps[c] = cur.comps[c]
+		}
+
+		for _, c := range slices.Sorted(maps.Keys(old.comps)) {
+			if _, ok := cur.comps[c]; !ok {
+				ops = append(ops, fmt.Sprintf(`["del",%d,%q]`, id, c))
+				delete(r.model[id].comps, c)
+			}
+		}
+	}
+
+	r.stats["state ops"] += len(ops)
+
+	return strings.Join(ops, ",")
+}
+
+// reborn reports whether cur is another entity than old under the same ID and incarnation: a system
+// that destroys an entity and creates one in the same run can hand the ID straight back, which the
+// per-system liveness check cannot see. A changed spawn serial says so, and so does holding none of
+// the anchors it held.
+func (r *combatRecorder) reborn(old, cur entityState) bool {
+	if a, ok := old.comps["spawn_serial"]; ok {
+		if b, ok := cur.comps["spawn_serial"]; ok && a != b {
+			return true
+		}
+	}
+
+	for c := range old.comps {
+		if _, ok := cur.comps[c]; ok && r.anchor[c] {
+			return false
+		}
+	}
+
+	return true
+}
+
+// around runs one system of the tick. A combat system closes the gap before it and gets its own
+// segment; any other system adds to the gap.
+func (r *combatRecorder) around(name string, slot int, orig func()) {
+	h := r.gw.TickHeight()
+	if !r.started || h != r.tick {
+		r.beginTick(h)
+	}
+
+	emitted := unexported(r.testWorld(), "emitted")
+	emittedBefore := emitted.Len()
+	sendsBefore := r.pendingSends()
+
+	if slot < 0 {
+		orig()
+		r.trackLife()
+
+		emitted = unexported(r.testWorld(), "emitted")
+		took := false
+
+		for i := emittedBefore; i < emitted.Len(); i++ {
+			m, ok := emitted.Index(i).Interface().(iscqueue.Message)
+			if !ok || !r.wanted[m.Name()] {
+				continue
+			}
+
+			r.gapEvs = append(r.gapEvs, fmt.Sprintf(`[%q,%q,%s]`, m.Name(), name, r.wire(m)))
+			took = true
+		}
+
+		if took && !slices.Contains(r.gapBy, name) {
+			r.gapBy = append(r.gapBy, name)
+		}
+
+		return
+	}
+
+	if slot < r.nextSlot {
+		r.t.Fatalf("combat trace: tick %d: %s ran out of order", h, name)
+	}
+
+	r.nextSlot = slot + 1
+
+	before := r.snapshot()
+	r.closeGap(slot, before)
+
+	orig()
+	r.trackLife()
+
+	after := r.snapshot()
+	state := r.diff(before, after)
+	r.prev = after
+
+	var evs []string
+
+	emitted = unexported(r.testWorld(), "emitted")
+	for i := emittedBefore; i < emitted.Len(); i++ {
+		m, ok := emitted.Index(i).Interface().(iscqueue.Message)
+		if !ok {
+			r.t.Fatalf("combat trace: system event %T has no name", emitted.Index(i).Interface())
+		}
+
+		if !r.wanted[m.Name()] {
+			r.t.Fatalf("combat trace: %s emitted %s, which combatSystemEvents does not list", name, m.Name())
+		}
+
+		evs = append(evs, fmt.Sprintf(`[%q,%s]`, m.Name(), r.wire(m)))
+	}
+
+	sendsAfter := r.pendingSends()
+	if state == "" && len(evs) == 0 && sendsAfter == sendsBefore {
+		return
+	}
+
+	seg := fmt.Sprintf(`{"p":%d`, slot)
+	if state != "" {
+		seg += `,"st":[` + state + `]`
+	}
+
+	if len(evs) > 0 {
+		seg += `,"se":[` + strings.Join(evs, ",") + `]`
+		r.stats["system events out"] += len(evs)
+	}
+
+	if sendsAfter > sendsBefore {
+		r.pending = append(r.pending, pendingEvents{seg: len(r.segs), from: sendsBefore, to: sendsAfter})
+	}
+
+	r.segs = append(r.segs, seg)
+}
+
+func (r *combatRecorder) wire(m iscqueue.Message) string {
+	b, err := iscqueue.Payload(m)
+	if err != nil {
+		r.t.Fatalf("combat trace: encode %s: %v", m.Name(), err)
+	}
+
+	return msgpackJSON(b)
+}
+
+// closeGap writes the segment of the systems that ran since the last combat system, if they changed
+// the boundary state or emitted a system event combat reads. slot is the combat system that runs
+// next, len(combatSystems) after the last.
+func (r *combatRecorder) closeGap(slot int, now map[uint32]entityState) {
+	state := r.diff(r.prev, now)
+	r.prev = now
+
+	if state == "" && len(r.gapEvs) == 0 && r.cmds == "" {
+		return
+	}
+
+	seg := fmt.Sprintf(`{"g":%d`, slot)
+	if r.cmds != "" {
+		seg += `,"cmd":[` + r.cmds + `]`
+		r.cmds = ""
+	}
+
+	if state != "" {
+		seg += `,"st":[` + state + `]`
+	}
+
+	if len(r.gapEvs) > 0 {
+		seg += `,"se":[` + strings.Join(r.gapEvs, ",") + `],"by":` + jsonOf(r.gapBy)
+		r.stats["system events in"] += len(r.gapEvs)
+	}
+
+	r.segs = append(r.segs, seg)
+	r.gapEvs, r.gapBy = nil, nil
+}
+
+func (r *combatRecorder) beginTick(h uint64) {
+	if r.started && (h != r.tick+1 || !r.ended) {
+		r.t.Fatalf("combat trace: tick %d follows tick %d (ended %v): a step ran outside gameWorld.tick", h, r.tick, r.ended)
+	}
+
+	r.ended = false
+
+	r.started, r.tick, r.nextSlot = true, h, 0
+	r.segs, r.pending, r.ordinals, r.sent = nil, nil, nil, 0
+
+	if r.prodClock {
+		ts := unexported(unexported(r.world(), "currentTick"), "timestamp")
+		ts.Set(reflect.ValueOf(time.Unix(0, int64(h)*int64(50*time.Millisecond)))) //nolint:gosec // far below int64 max
+	}
+
+	r.trackLife()
+	r.cmds = r.commands()
+}
+
+// commands reads the two commands combat systems take, as queued for this tick.
+func (r *combatRecorder) commands() string {
+	var out []string
+
+	for c := range r.gw.Commands[playersystem.AttackPlayerCommand]() {
+		out = append(out, fmt.Sprintf(`[%q,%q,%s]`, c.Payload.Name(), c.Sender(), r.wire(c.Payload)))
+	}
+
+	for c := range r.gw.Commands[abilitysystem.InflictStatusEffectCommand]() {
+		out = append(out, fmt.Sprintf(`[%q,%q,%s]`, c.Payload.Name(), c.Sender(), r.wire(c.Payload)))
+	}
+
+	r.stats["commands"] += len(out)
+
+	return strings.Join(out, ",")
+}
+
+// endTick writes the tick's line: the last gap, then every segment with its client events filled in.
+func (r *combatRecorder) endTick() {
+	if !r.started || r.gw.TickHeight() != r.tick+1 {
+		r.t.Fatalf("combat trace: tick %d ended at height %d", r.tick, r.gw.TickHeight())
+	}
+
+	r.trackLife()
+
+	final := r.snapshot()
+	r.closeGap(len(combatSystems), final)
+	r.checkModel(final)
+
+	var events []gameplaytest.Output
+
+	for _, o := range gameplaytest.Outputs(r.t, r.gw.TestWorld) {
+		if o.Kind == gameplaytest.OutputEvent {
+			events = append(events, o)
+		}
+	}
+
+	if len(events) != len(r.ordinals) {
+		r.t.Fatalf("combat trace: tick %d dispatched %d events, saw %d", r.tick, len(events), len(r.ordinals))
+	}
+
+	for _, p := range r.pending {
+		var evs []string
+
+		for i, ord := range r.ordinals {
+			if ord >= p.from && ord < p.to {
+				evs = append(evs, fmt.Sprintf(`[%q,%q,%s]`, events[i].Name, events[i].To, msgpackJSON(events[i].Wire)))
+			}
+		}
+
+		if len(evs) > 0 {
+			r.segs[p.seg] += `,"ev":[` + strings.Join(evs, ",") + `]`
+			r.stats["client events out"] += len(evs)
+		}
+	}
+
+	var line strings.Builder
+
+	fmt.Fprintf(&line, `{"t":%d,"seg":[`, r.tick)
+
+	for i, seg := range r.segs {
+		if i > 0 {
+			line.WriteByte(',')
+		}
+
+		line.WriteString(seg + "}")
+	}
+
+	line.WriteString("]}")
+	r.writeLine(line.String())
+	r.stats["ticks"]++
+	r.ended = true
+}
+
+// checkModel fails unless the ops written so far rebuild the boundary state exactly.
+func (r *combatRecorder) checkModel(final map[uint32]entityState) {
+	if len(r.model) != len(final) {
+		r.t.Fatalf("combat trace: tick %d: ops rebuild %d entities, the world has %d", r.tick, len(r.model), len(final))
+	}
+
+	for id, want := range final {
+		got, ok := r.model[id]
+		if !ok || got.gen != want.gen || !maps.Equal(got.comps, want.comps) {
+			r.t.Fatalf("combat trace: tick %d: ops do not rebuild entity %d", r.tick, id)
+		}
+	}
+}
+
+// combatParamNames is Rampage's table of hook parameter names, by the key ability JSON uses. The
+// package does not export it and offers no way from a ParameterName back to its key.
+//
+//go:linkname combatParamNames github.com/argus-labs/rampage/pkg/datadef/types.parameterNameLookup
+var combatParamNames map[string]gametypes.ParameterName
+
+// combatParamKeys is the JSON key that stands for each hook parameter. Several keys can name one
+// parameter (an alias, or a key scoped to one hook with a dot): the shortest undotted one stands for
+// it, the first in order among equals.
+var combatParamKeys map[gametypes.ParameterName]string
+
+func paramKey(name gametypes.ParameterName) string {
+	if combatParamKeys == nil {
+		combatParamKeys = map[gametypes.ParameterName]string{}
+
+		for _, k := range slices.Sorted(maps.Keys(combatParamNames)) {
+			if strings.Contains(k, ".") {
+				continue
+			}
+
+			if cur, ok := combatParamKeys[combatParamNames[k]]; !ok || len(k) < len(cur) {
+				combatParamKeys[combatParamNames[k]] = k
+			}
+		}
+	}
+
+	if k, ok := combatParamKeys[name]; ok {
+		return k
+	}
+
+	return "#" + strconv.Itoa(int(name))
+}
+
+// parametersJSON renders a hook's ParametersArray as the object ability JSON holds: each set
+// parameter under its key, in the array's order. The array stores names as numbers and strings as
+// indexes into a table of the process, which mean nothing outside it.
+func parametersJSON(raw []byte) (string, bool) {
+	dec := msgpack.NewDecoder(bytes.NewReader(raw))
+
+	n, err := dec.DecodeMapLen()
+	if err != nil || n != reflect.TypeFor[gametypes.ParametersArray]().NumField() {
+		return "", false
+	}
+
+	if first, err := dec.DecodeString(); err != nil || first != "Entries" {
+		return "", false
+	}
+
+	var params gametypes.ParametersArray
+	if err := msgpack.Unmarshal(raw, &params); err != nil {
+		return "", false
+	}
+
+	var s strings.Builder
+
+	s.WriteByte('{')
+
+	first := true
+	for name, entry := range params.All {
+		if !first {
+			s.WriteByte(',')
+		}
+
+		first = false
+
+		s.WriteString(jsonOf(paramKey(name)) + ":")
+
+		switch entry.Kind {
+		case gametypes.ParamKindNumber:
+			s.WriteString(`"~` + strconv.FormatFloat(float64(entry.Num), 'g', -1, 32) + `"`)
+		case gametypes.ParamKindBool:
+			s.WriteString(strconv.FormatBool(entry.Num != 0))
+		case gametypes.ParamKindInterned, gametypes.ParamKindLiteral:
+			s.WriteString(jsonOf(escapeTilde(params.String(name, ""))))
+		case gametypes.ParamKindUnset:
+			s.WriteString("null")
+		}
+	}
+
+	s.WriteByte('}')
+
+	return s.String(), true
+}
+
+func escapeTilde(v string) string {
+	if strings.HasPrefix(v, "~") {
+		return "~" + v
+	}
+
+	return v
+}
+
+// msgpackJSON renders MessagePack as JSON, keeping what the oracle needs to rebuild the exact value.
+// A struct is a map keyed by field name, in field order. A float64 is a JSON number in its shortest
+// form that parses back to the same bits. A float32 is the string "~" and its shortest form, so the
+// reader knows its width. A float64 that is not finite is "~d" and NaN, +Inf or -Inf; bytes are "~x"
+// and hex; a time is "~t" and RFC 3339. A string that itself starts with "~" gets a second one.
+// A hook's parameters are the one value not rendered as stored: see parametersJSON.
+func msgpackJSON(b []byte) string {
+	var s strings.Builder
+
+	rd := bytes.NewReader(b)
+	if err := writeJSON(msgpack.NewDecoder(rd), &s); err != nil || rd.Len() > 0 {
+		return jsonOf("~x" + hex.EncodeToString(b))
+	}
+
+	return s.String()
+}
+
+func writeJSON(dec *msgpack.Decoder, s *strings.Builder) error {
+	c, err := dec.PeekCode()
+	if err != nil {
+		return err
+	}
+
+	switch {
+	case msgpcode.IsFixedMap(c) || c == msgpcode.Map16 || c == msgpcode.Map32:
+		raw, err := dec.DecodeRaw()
+		if err != nil {
+			return err
+		}
+
+		if params, ok := parametersJSON(raw); ok {
+			s.WriteString(params)
+			return nil
+		}
+
+		sub := msgpack.NewDecoder(bytes.NewReader(raw))
+
+		n, err := sub.DecodeMapLen()
+		if err != nil {
+			return err
+		}
+
+		s.WriteByte('{')
+
+		for i := range n {
+			if i > 0 {
+				s.WriteByte(',')
+			}
+
+			key, err := sub.DecodeInterface()
+			if err != nil {
+				return err
+			}
+
+			s.WriteString(jsonOf(fmt.Sprint(key)))
+			s.WriteByte(':')
+
+			if err := writeJSON(sub, s); err != nil {
+				return err
+			}
+		}
+
+		s.WriteByte('}')
+	case msgpcode.IsFixedArray(c) || c == msgpcode.Array16 || c == msgpcode.Array32:
+		n, err := dec.DecodeArrayLen()
+		if err != nil {
+			return err
+		}
+
+		s.WriteByte('[')
+
+		for i := range n {
+			if i > 0 {
+				s.WriteByte(',')
+			}
+
+			if err := writeJSON(dec, s); err != nil {
+				return err
+			}
+		}
+
+		s.WriteByte(']')
+	case c == msgpcode.Float:
+		f, err := dec.DecodeFloat32()
+		if err != nil {
+			return err
+		}
+
+		s.WriteString(`"~` + strconv.FormatFloat(float64(f), 'g', -1, 32) + `"`)
+	case c == msgpcode.Double:
+		f, err := dec.DecodeFloat64()
+		if err != nil {
+			return err
+		}
+
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			s.WriteString(`"~d` + strconv.FormatFloat(f, 'g', -1, 64) + `"`)
+		} else {
+			s.WriteString(strconv.FormatFloat(f, 'g', -1, 64))
+		}
+	default:
+		v, err := dec.DecodeInterface()
+		if err != nil {
+			return err
+		}
+
+		switch v := v.(type) {
+		case nil:
+			s.WriteString("null")
+		case bool:
+			s.WriteString(strconv.FormatBool(v))
+		case string:
+			s.WriteString(jsonOf(escapeTilde(v)))
+		case []byte:
+			s.WriteString(jsonOf("~x" + hex.EncodeToString(v)))
+		case time.Time:
+			s.WriteString(jsonOf("~t" + v.UTC().Format(time.RFC3339Nano)))
+		case int8, int16, int32, int64, int, uint8, uint16, uint32, uint64, uint:
+			fmt.Fprint(s, v)
+		default:
+			return fmt.Errorf("combat trace: cannot render %T", v)
+		}
+	}
+
+	return nil
+}

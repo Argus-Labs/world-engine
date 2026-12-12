@@ -1,0 +1,14 @@
+# Known divergences of the combat port from Rampage in the run "coop".
+#
+# TestParity reads this file. The two lines below say how the replays went. Every line after them is
+# one field and the ticks at which the port, resynced to Rampage after every tick, differed from
+# Rampage on it. A divergence not listed here fails the test; so does a listed one that is gone.
+# DIVERGENCES.md explains each field. To rewrite the file after a change to the port:
+#
+#   PARITY_GATE=write go test ./pkg/next/examples/rampage/combat/parity/ -run TestParity
+
+left to itself: 1199 ticks, 549 match exactly, first divergence at tick 530
+resynced: 1199 ticks, 1195 match exactly, first divergence at tick 530, 3 ticks unjudged
+
+forced: critical strike roll: 530 799 1080
+entity AbilityInstance (only in Rampage): 600
