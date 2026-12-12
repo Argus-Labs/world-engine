@@ -5,8 +5,8 @@ import (
 
 	"github.com/argus-labs/world-engine/clients/golden"
 	"github.com/argus-labs/world-engine/clients/golden/shatter/combat"
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	"github.com/argus-labs/world-engine/pkg/world"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // Durable commands: the replies that travel in a ReplyBatch, outside the frames, and what a shard
@@ -15,19 +15,19 @@ import (
 // command is durable: a client learns it only from where the reply arrives.
 
 // answer is a reply as a ReplyBatch carries it: with the tick that answered its command.
-func answer(seq uint64, code cardinalv2.ReplyCode, message string, tick uint64) *cardinalv2.Reply {
-	return &cardinalv2.Reply{Seq: seq, Code: code, Message: message, Tick: tick}
+func answer(seq uint64, code worldv2.ReplyCode, message string, tick uint64) *worldv2.Reply {
+	return &worldv2.Reply{Seq: seq, Code: code, Message: message, Tick: tick}
 }
 
 // batch is a ReplyBatch: replies outside a tick frame.
-func (f fixture) batch(replies ...*cardinalv2.Reply) []byte {
-	return marshal(f.t, &cardinalv2.ServerMessage{
-		Kind: &cardinalv2.ServerMessage_Replies{Replies: &cardinalv2.ReplyBatch{Replies: replies}},
+func (f fixture) batch(replies ...*worldv2.Reply) []byte {
+	return marshal(f.t, &worldv2.ServerMessage{
+		Kind: &worldv2.ServerMessage_Replies{Replies: &worldv2.ReplyBatch{Replies: replies}},
 	})
 }
 
 // marked is the ShatterMark a cast sets, with the tick it expires at.
-func marked(expiresAt cardinal.TickNum) combat.ShatterMark {
+func marked(expiresAt world.TickNum) combat.ShatterMark {
 	return combat.ShatterMark{Percent: 200, ExpiresAt: expiresAt}
 }
 
@@ -38,10 +38,10 @@ func shatterDurable(t *testing.T) *golden.Script {
 	t.Helper()
 
 	const (
-		ok        = cardinalv2.ReplyCode_REPLY_CODE_OK
-		rejected  = cardinalv2.ReplyCode_REPLY_CODE_REJECTED
-		internal  = cardinalv2.ReplyCode_REPLY_CODE_INTERNAL
-		throttled = cardinalv2.ReplyCode_REPLY_CODE_THROTTLED
+		ok        = worldv2.ReplyCode_REPLY_CODE_OK
+		rejected  = worldv2.ReplyCode_REPLY_CODE_REJECTED
+		internal  = worldv2.ReplyCode_REPLY_CODE_INTERNAL
+		throttled = worldv2.ReplyCode_REPLY_CODE_THROTTLED
 	)
 
 	f := shatterFixture(t)
@@ -53,7 +53,7 @@ func shatterDurable(t *testing.T) *golden.Script {
 	s.Comment("it only from where the reply arrives.")
 	s.Connect()
 	s.Recv(f.helloIn(41, 20, "space-A"))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 5, Tables: f.upserts(
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 5, Tables: f.upserts(
 		row{alice, combat.Health{Current: 100, Max: 100}},
 		row{bob, combat.Health{Current: 50, Max: 50}},
 	)}))
@@ -62,16 +62,16 @@ func shatterDurable(t *testing.T) *golden.Script {
 	s.Comment("the reply to the attack alone: the mark the cast set is in the state, and the cast waits.")
 	f.command(s, combat.CastShatter{Target: bob})
 	f.command(s, combat.Attack{Target: alice, Amount: 10})
-	s.Recv(f.tick(&cardinalv2.TickFrame{
+	s.Recv(f.tick(&worldv2.TickFrame{
 		Tick:    6,
 		Upserts: f.upserts(row{alice, combat.Health{Current: 90, Max: 100}}, row{bob, marked(66)}),
 		Events:  f.events(combat.DamageDealt{Target: alice, Amount: 10}),
-		Replies: []*cardinalv2.Reply{reply(2, ok, "")},
+		Replies: []*worldv2.Reply{reply(2, ok, "")},
 	}))
 
 	s.Comment("The frames of later ticks, while the shard's journal takes tick 6. The cast goes on waiting.")
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 7}))
-	s.Recv(f.tick(&cardinalv2.TickFrame{
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 7}))
+	s.Recv(f.tick(&worldv2.TickFrame{
 		Tick:    8,
 		Upserts: f.upserts(row{alice, combat.Health{Current: 85, Max: 100}}),
 		Events:  f.events(combat.DamageDealt{Target: alice, Amount: 5}),
@@ -81,7 +81,7 @@ func shatterDurable(t *testing.T) *golden.Script {
 	s.Comment("names the tick that answered the command. The batch changes no state and is of no tick: the")
 	s.Comment("state is still as of tick 8, and the next frame follows as if no batch had come between.")
 	s.Recv(f.batch(answer(1, ok, "", 6)))
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 9}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 9}))
 
 	s.Comment("Three casts, and one batch that answers them in the shard's order, each with the outcome its")
 	s.Comment("tick gave it: rejected by the game, with the game's text, accepted, and failed with its tick.")
@@ -89,8 +89,8 @@ func shatterDurable(t *testing.T) *golden.Script {
 	f.command(s, combat.CastShatter{Target: alice})
 	f.command(s, combat.CastShatter{Target: nobody})
 	f.command(s, combat.CastShatter{Target: bob})
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 10, Upserts: f.upserts(row{alice, marked(70)})}))
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 11}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 10, Upserts: f.upserts(row{alice, marked(70)})}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 11}))
 	s.Recv(f.batch(
 		answer(4, rejected, "target cannot be damaged", 10),
 		answer(3, ok, "", 10),
@@ -106,7 +106,7 @@ func shatterDurable(t *testing.T) *golden.Script {
 	s.Comment("the command's type: this cast came from a sender over its rate limit. No journal holds such a")
 	s.Comment("refusal, so it waits for none.")
 	f.command(s, combat.CastShatter{Target: alice})
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 12, Replies: []*cardinalv2.Reply{
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 12, Replies: []*worldv2.Reply{
 		reply(6, throttled, "transport: rate limit exceeded"),
 	}}))
 
@@ -115,32 +115,32 @@ func shatterDurable(t *testing.T) *golden.Script {
 	s.Comment("counts.")
 	f.command(s, combat.CastShatter{Target: nobody})
 	f.command(s, combat.CastShatter{Target: bob})
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 13, Upserts: f.upserts(row{bob, marked(73)})}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 13, Upserts: f.upserts(row{bob, marked(73)})}))
 	s.Recv(shatterOddBatch(f, 7, 8, 13))
 
 	s.Comment("A baseline on a stream that is live, while a cast waits for its reply. The baseline replaces")
 	s.Comment("the state, the cast goes on waiting, and the batch that answers it comes once the baseline")
 	s.Comment("is complete. It names a tick before the baseline's: the state is the baseline's all the same.")
 	f.command(s, combat.CastShatter{Target: alice})
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 14, Upserts: f.upserts(row{alice, marked(74)})}))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 20, More: true, Tables: f.upserts(
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 14, Upserts: f.upserts(row{alice, marked(74)})}))
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 20, More: true, Tables: f.upserts(
 		row{alice, combat.Health{Current: 85, Max: 100}},
 		row{bob, combat.Health{Current: 50, Max: 50}},
 	)}))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 20, Tables: f.upserts(row{alice, marked(74)}, row{bob, marked(73)})}))
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 20, Tables: f.upserts(row{alice, marked(74)}, row{bob, marked(73)})}))
 	s.Recv(f.batch(answer(9, ok, "", 14)))
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 21}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 21}))
 
 	s.Comment("The stream ends before the reply to a cast: the reply that waited for the journal went with")
 	s.Comment("the stream. The cast waits for the next stream like any other command and goes again under")
 	s.Comment("its number. The shard does not run it a second time: it answers from memory, in a batch,")
 	s.Comment("after the baseline.")
 	f.command(s, combat.CastShatter{Target: bob})
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 22, Upserts: f.upserts(row{bob, marked(82)})}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 22, Upserts: f.upserts(row{bob, marked(82)})}))
 	s.Close()
 	s.Connect()
 	s.Recv(f.helloIn(41, 20, "space-A"))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 30, Tables: f.upserts(
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 30, Tables: f.upserts(
 		row{alice, combat.Health{Current: 85, Max: 100}},
 		row{bob, combat.Health{Current: 50, Max: 50}},
 		row{alice, marked(74)},
@@ -156,8 +156,8 @@ func shatterDurable(t *testing.T) *golden.Script {
 // given tick.
 func shatterOddBatch(f fixture, first, second, tick uint64) []byte {
 	const (
-		ok       = cardinalv2.ReplyCode_REPLY_CODE_OK
-		rejected = cardinalv2.ReplyCode_REPLY_CODE_REJECTED
+		ok       = worldv2.ReplyCode_REPLY_CODE_OK
+		rejected = worldv2.ReplyCode_REPLY_CODE_REJECTED
 	)
 
 	// The first reply: its fields in reverse order, fields nobody knows among them, and its code
@@ -186,7 +186,7 @@ func shatterOddBatch(f fixture, first, second, tick uint64) []byte {
 func shatterDurableFaults(t *testing.T) *golden.Script {
 	t.Helper()
 
-	const ok = cardinalv2.ReplyCode_REPLY_CODE_OK
+	const ok = worldv2.ReplyCode_REPLY_CODE_OK
 
 	f := shatterFixture(t)
 	s := f.script()
@@ -201,14 +201,14 @@ func shatterDurableFaults(t *testing.T) *golden.Script {
 	s.Recv(f.helloIn(41, 20, "space-A"))
 	f.command(s, cast)
 	s.Recv(f.batch(answer(1, ok, "", 6)))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 5, Tables: one}))
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 5, Tables: one}))
 
 	s.Comment("A reply batch while the baseline is still arriving.")
 	s.Session()
 	s.Connect()
 	s.Recv(f.helloIn(41, 20, "space-A"))
 	f.command(s, cast)
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 5, More: true, Tables: one}))
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 5, More: true, Tables: one}))
 	s.Recv(f.batch(answer(1, ok, "", 5)))
 
 	s.Comment("A reply batch between two parts of a baseline on a stream that was live. The state is not")
@@ -216,10 +216,10 @@ func shatterDurableFaults(t *testing.T) *golden.Script {
 	s.Session()
 	s.Connect()
 	s.Recv(f.helloIn(41, 20, "space-A"))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 5, Tables: one}))
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 5, Tables: one}))
 	f.command(s, cast)
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 6, Upserts: f.upserts(row{alice, marked(66)})}))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 9, More: true, Tables: one}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 6, Upserts: f.upserts(row{alice, marked(66)})}))
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 9, More: true, Tables: one}))
 	s.Recv(f.batch(answer(1, ok, "", 6)))
 
 	s.Comment("A reply batch before the hello, on the stream a client opens while a command of its last")
@@ -228,7 +228,7 @@ func shatterDurableFaults(t *testing.T) *golden.Script {
 	s.Session()
 	s.Connect()
 	s.Recv(f.helloIn(41, 20, "space-A"))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 5, Tables: one}))
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 5, Tables: one}))
 	f.command(s, cast)
 	s.Close()
 	s.Connect()
@@ -249,7 +249,7 @@ func shatterDurableFaults(t *testing.T) *golden.Script {
 	s.Session()
 	s.Connect()
 	s.Recv(f.helloIn(41, 20, "space-A"))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 5, Tables: one}))
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 5, Tables: one}))
 	f.command(s, cast)
 	s.Recv(field(nil, 4, field(nil, 1, []byte{0x08})))
 
@@ -257,10 +257,10 @@ func shatterDurableFaults(t *testing.T) *golden.Script {
 	s.Session()
 	s.Connect()
 	s.Recv(f.helloIn(41, 20, "space-A"))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 5, Tables: one}))
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 5, Tables: one}))
 	f.command(s, cast)
 
-	whole := f.batch(answer(1, cardinalv2.ReplyCode_REPLY_CODE_REJECTED, "target cannot be damaged", 6))
+	whole := f.batch(answer(1, worldv2.ReplyCode_REPLY_CODE_REJECTED, "target cannot be damaged", 6))
 	s.Recv(whole[:len(whole)-3])
 
 	return s
@@ -274,7 +274,7 @@ func shatterDurableFaults(t *testing.T) *golden.Script {
 func shatterRollback(t *testing.T) *golden.Script {
 	t.Helper()
 
-	const ok = cardinalv2.ReplyCode_REPLY_CODE_OK
+	const ok = worldv2.ReplyCode_REPLY_CODE_OK
 
 	f := shatterFixture(t)
 	s := f.script()
@@ -293,27 +293,27 @@ func shatterRollback(t *testing.T) *golden.Script {
 	s.Comment("sequence space.")
 	s.Connect()
 	s.Recv(f.helloIn(41, 20, "space-A"))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 5, Tables: f.upserts(both(100, 50)...)}))
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 5, Tables: f.upserts(both(100, 50)...)}))
 	f.command(s, combat.CastShatter{Target: alice})
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 6, Upserts: f.upserts(row{alice, marked(66)})}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 6, Upserts: f.upserts(row{alice, marked(66)})}))
 	s.Recv(f.batch(answer(1, ok, "", 6)))
 
 	s.Comment("An attack, answered in the frame of the tick that ran it, tick 7. The shard does not wait")
 	s.Comment("for its journal before it sends a frame: the client holds the reply, and the journal does")
 	s.Comment("not have the tick yet.")
 	f.command(s, combat.Attack{Target: bob, Amount: 10})
-	s.Recv(f.tick(&cardinalv2.TickFrame{
+	s.Recv(f.tick(&worldv2.TickFrame{
 		Tick:    7,
 		Upserts: f.upserts(row{bob, combat.Health{Current: 40, Max: 50}}),
 		Events:  f.events(combat.DamageDealt{Target: bob, Amount: 10}),
-		Replies: []*cardinalv2.Reply{reply(2, ok, "")},
+		Replies: []*worldv2.Reply{reply(2, ok, "")},
 	}))
 
 	s.Comment("A second cast. The frame of tick 8 shows its mark and holds no reply, which waits for the")
 	s.Comment("journal. The frame of tick 9 follows.")
 	f.command(s, combat.CastShatter{Target: bob})
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 8, Upserts: f.upserts(row{bob, marked(68)})}))
-	s.Recv(f.tick(&cardinalv2.TickFrame{
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 8, Upserts: f.upserts(row{bob, marked(68)})}))
+	s.Recv(f.tick(&worldv2.TickFrame{
 		Tick:    9,
 		Upserts: f.upserts(row{alice, combat.Health{Current: 95, Max: 100}}),
 		Events:  f.events(combat.DamageDealt{Target: alice, Amount: 5}),
@@ -332,7 +332,7 @@ func shatterRollback(t *testing.T) *golden.Script {
 	s.Comment("state was of, and the client takes it. The first cast's mark is in it. The attack is in no")
 	s.Comment("tick the shard still has, and bob has the health he had before it: the client was told OK")
 	s.Comment("for a command that is gone. That is what a command that is not durable can lose.")
-	s.Recv(f.baseline(&cardinalv2.Baseline{
+	s.Recv(f.baseline(&worldv2.Baseline{
 		Tick:   6,
 		Tables: f.upserts(append(both(100, 50), row{alice, marked(66)})...),
 	}))
@@ -340,19 +340,19 @@ func shatterRollback(t *testing.T) *golden.Script {
 	s.Comment("The shard runs the second cast, for the first time in the ticks it keeps, at its new tick 7.")
 	s.Comment("Ticks 7 and 8 come after the baseline's and not after tick 9: a client that held on to the")
 	s.Comment("tick of the state it dropped would refuse them. The reply comes when the journal has tick 7.")
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 7, Upserts: f.upserts(row{bob, marked(67)})}))
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 8}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 7, Upserts: f.upserts(row{bob, marked(67)})}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 8}))
 	s.Recv(f.batch(answer(3, ok, "", 7)))
 
 	s.Comment("The count goes on: the next command is number 4. The shard remembers numbers 1 and 3 and")
 	s.Comment("has never seen number 2, which it takes for a hole in the client's numbers.")
 	f.command(s, combat.Attack{Target: bob, Amount: 10})
-	s.Recv(f.tick(&cardinalv2.TickFrame{
+	s.Recv(f.tick(&worldv2.TickFrame{
 		Tick:    9,
 		Upserts: f.upserts(row{bob, combat.Health{Current: 30, Max: 50}}),
 		Events:  f.events(combat.DamageDealt{Target: bob, Amount: 20, Shattered: true}),
 		Deletes: f.deletes(row{bob, combat.ShatterMark{}}),
-		Replies: []*cardinalv2.Reply{reply(4, ok, "")},
+		Replies: []*worldv2.Reply{reply(4, ok, "")},
 	}))
 
 	return s

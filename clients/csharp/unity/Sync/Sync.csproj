@@ -9,16 +9,16 @@
 
         dotnet build clients/csharp/unity/Sync        (moon run client-csharp:unity-sync)
 
-    The package versions are those of src/WorldEngine.Cardinal.Grpc and of the tests.
+    The package versions are those of src/WorldEngine.World.Grpc and of the tests.
   -->
   <PropertyGroup>
     <TargetFramework>netstandard2.1</TargetFramework>
-    <AssemblyName>WorldEngine.Cardinal.UnitySync</AssemblyName>
+    <AssemblyName>WorldEngine.World.UnitySync</AssemblyName>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
     <!-- CS2008: there are no sources to compile, on purpose. -->
     <NoWarn>$(NoWarn);CS2008</NoWarn>
-    <UnityAssets>$(MSBuildThisFileDirectory)../Assets/Cardinal/</UnityAssets>
+    <UnityAssets>$(MSBuildThisFileDirectory)../Assets/World/</UnityAssets>
     <ClientRoot>$(MSBuildThisFileDirectory)../../</ClientRoot>
   </PropertyGroup>
 
@@ -30,11 +30,15 @@
   </ItemGroup>
 
   <Target Name="SyncUnitySample" AfterTargets="Build">
+    <!-- Before the framework was called World the copies went to Assets/Cardinal. Git ignores what
+         is left there no longer, and Unity would compile it beside Assets/World: stop and say so. -->
+    <Error Condition="Exists('$(MSBuildThisFileDirectory)../Assets/Cardinal/Runtime') or Exists('$(MSBuildThisFileDirectory)../Assets/Cardinal/Plugins')"
+           Text="Assets/Cardinal holds copies synced before the rename to World. Delete Assets/Cardinal and Assets/Cardinal.meta, then sync again." />
     <ItemGroup>
-      <RuntimeSource Include="$(ClientRoot)src/WorldEngine.Cardinal/*.cs" />
-      <GrpcSource Include="$(ClientRoot)src/WorldEngine.Cardinal.Grpc/*.cs" />
-      <ShatterMarkSource Include="$(ClientRoot)samples/WorldEngine.Cardinal.Samples/ShatterMark/*.cs" />
-      <SyntheticSource Include="$(ClientRoot)samples/WorldEngine.Cardinal.Samples/Synthetic/*.cs" />
+      <RuntimeSource Include="$(ClientRoot)src/WorldEngine.World/*.cs" />
+      <GrpcSource Include="$(ClientRoot)src/WorldEngine.World.Grpc/*.cs" />
+      <ShatterMarkSource Include="$(ClientRoot)samples/WorldEngine.World.Samples/ShatterMark/*.cs" />
+      <SyntheticSource Include="$(ClientRoot)samples/WorldEngine.World.Samples/Synthetic/*.cs" />
 
       <!--
         The libraries of the packages and of what they depend on, but for the System.* ones that

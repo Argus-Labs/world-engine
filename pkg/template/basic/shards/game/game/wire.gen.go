@@ -5,14 +5,14 @@ package game
 import (
 	_ "embed"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
-//go:embed cardinal.lock
+//go:embed world.lock
 var wireLock string
 
-// WireLock returns the text of the cardinal.lock these codecs were generated from. A host passes it to
+// WireLock returns the text of the world.lock these codecs were generated from. A host passes it to
 // wire.BindText, which refuses to start a shard whose types the lock does not pin.
 func WireLock() string {
 	return wireLock
@@ -114,7 +114,7 @@ func wireDecodeGravestone(r *wire.Reader, v *Gravestone) {
 		case 1:
 			v.Nickname = wire.ReadString[string](r)
 		case 2:
-			v.DiedAt = wire.ReadUint[cardinal.TickNum](r)
+			v.DiedAt = wire.ReadUint[world.TickNum](r)
 		default:
 			r.Skip()
 		}
@@ -149,7 +149,7 @@ func wireDecodePlayerDeath(r *wire.Reader, v *PlayerDeath) {
 		case 1:
 			v.Nickname = wire.ReadString[string](r)
 		case 2:
-			v.Killer = wire.ReadString[cardinal.Identity](r)
+			v.Killer = wire.ReadString[world.Identity](r)
 		default:
 			r.Skip()
 		}

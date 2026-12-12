@@ -20,12 +20,12 @@ on:
       - '**/.golangci.yaml'
       - '.ko.yaml'
       - '.github/workflows/common-go-ci.yaml'
-      - '**/cardinal.lock'
+      - '**/world.lock'
       - '!**.md'
       - '!docs/**'
       # Pages that tests read: the dev loop runs the quickstart, the host checks the metrics table.
       - 'docs/quickstart.mdx'
-      - 'docs/cardinal/telemetry.mdx'
+      - 'docs/world/telemetry.mdx'
   pull_request:
     paths:
       - '**.go'
@@ -37,12 +37,12 @@ on:
       - '**/.golangci.yaml'
       - '.ko.yaml'
       - '.github/workflows/common-go-ci.yaml'
-      - '**/cardinal.lock'
+      - '**/world.lock'
       - '!**.md'
       - '!docs/**'
       # Pages that tests read: the dev loop runs the quickstart, the host checks the metrics table.
       - 'docs/quickstart.mdx'
-      - 'docs/cardinal/telemetry.mdx'
+      - 'docs/world/telemetry.mdx'
 
 # A newer push to the same branch supersedes the running checks. Each main run
 # gets its own group, because GitHub drops a queued run when another joins its
@@ -171,7 +171,7 @@ jobs:
       - name: Run CLI tests
         run: moon run cli:test-ci
 
-      # Every cardinal.lock must descend from the lock main has: two branches that each generated
+      # Every world.lock must descend from the lock main has: two branches that each generated
       # from one lock are siblings, and may give one type ID to two types. On a push to main this
       # would compare main with itself, so it runs for pull requests, which fetch-depth 0 gives
       # origin/main.

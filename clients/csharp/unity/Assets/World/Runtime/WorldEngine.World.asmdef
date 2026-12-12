@@ -1,0 +1,7 @@
+{
+  "name": "WorldEngine.World",
+  "rootNamespace": "WorldEngine.World",
+  "references": [],
+  "noEngineReferences": true,
+  "autoReferenced": false
+}

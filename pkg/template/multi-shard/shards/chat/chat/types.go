@@ -1,6 +1,6 @@
 package chat
 
-import "github.com/argus-labs/world-engine/pkg/cardinal"
+import "github.com/argus-labs/world-engine/pkg/world"
 
 // -------------------------------------------------------------------------------------------------
 // State
@@ -22,7 +22,7 @@ type Line struct {
 	Author string
 	Text   string
 	// At is the tick the line was written in.
-	At cardinal.TickNum
+	At world.TickNum
 }
 
 // Log counts the lines the shard has written. The newest MaxLines of them are kept.

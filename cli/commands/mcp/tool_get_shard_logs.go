@@ -104,7 +104,7 @@ func (s *mcpServer) registerGetShardLogsTool(srv *server.MCPServer) {
 	getShardLogsTool := mcp.NewTool(
 		"get_shard_logs",
 		mcp.WithDescription(
-			"Fetch recent logs for a Cardinal shard's container(s). Requires a running world. "+
+			"Fetch recent logs for a World shard's container(s). Requires a running world. "+
 				"Without instance_name it reads every instance of the shard in order; with more than one "+
 				"container, each block starts with '=== <container> ==='. An instance removed since the "+
 				"status check is noted in place, and instances not reached before the call's time limit "+

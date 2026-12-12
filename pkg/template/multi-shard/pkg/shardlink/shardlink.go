@@ -1,6 +1,6 @@
-//cardinal:allow nondet this package wires a shard to its broker and is not part of the simulation
+//world:allow nondet this package wires a shard to its broker and is not part of the simulation
 
-// Package shardlink connects a shard of the project to the others: it gives the Cardinal host
+// Package shardlink connects a shard of the project to the others: it gives the World host
 // the inter-shard link (isc) that publishes what the shard's systems post and feeds it what the
 // other shards post to it, over the project's NATS server.
 //
@@ -15,22 +15,22 @@
 //
 // Configure also bounds the shard's outboxes, so that Post.To refuses a message the broker would
 // refuse, in the tick that posts it, and gives the link the host's meter provider for its
-// metrics (cardinal.isc.*).
+// metrics (world.isc.*).
 //
 // # Operators
 //
 // A message the broker refuses all the same parks its destination: nothing more goes there until
 // an operator retries it or drops the refused message. The link offers those operations to the
 // host, which serves them, with the debug service, on the shard's management listener
-// (CARDINAL_MANAGEMENT_LISTEN, 127.0.0.1:5001 by default). Every shard has one, so two shards run
-// by hand on one machine need a CARDINAL_MANAGEMENT_LISTEN each, as they need a CARDINAL_LISTEN
+// (WORLD_MANAGEMENT_LISTEN, 127.0.0.1:5001 by default). Every shard has one, so two shards run
+// by hand on one machine need a WORLD_MANAGEMENT_LISTEN each, as they need a WORLD_LISTEN
 // each. `world start` gives every shard its own.
 //
 // # Environment
 //
-//	CARDINAL_PROJECT   the project the shard belongs to (default "local"); `world start` sets it
+//	WORLD_PROJECT   the project the shard belongs to (default "local"); `world start` sets it
 //	                   from world.toml
-//	CARDINAL_SHARD_ID  the shard's name in the project (default: the name its main passes)
+//	WORLD_SHARD_ID  the shard's name in the project (default: the name its main passes)
 //	NATS_URL           the project's NATS server (default nats://127.0.0.1:4222, where
 //	                   `world start` publishes it)
 //
@@ -60,22 +60,22 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/host"
-	"github.com/argus-labs/world-engine/pkg/cardinal/isc"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/host"
+	"github.com/argus-labs/world-engine/pkg/world/isc"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
-// DefaultProject is the project of a shard that is run with no CARDINAL_PROJECT, by hand.
+// DefaultProject is the project of a shard that is run with no WORLD_PROJECT, by hand.
 const DefaultProject = "local"
 
 // reconnectWait is the pause between two attempts to reach the broker.
 const reconnectWait = time.Second
 
-// Project returns the project the shard belongs to: CARDINAL_PROJECT, or DefaultProject. The
+// Project returns the project the shard belongs to: WORLD_PROJECT, or DefaultProject. The
 // address of every shard starts with it, so a shard's main hands it to the game's configuration.
 func Project() string {
-	if project := os.Getenv("CARDINAL_PROJECT"); project != "" {
+	if project := os.Getenv("WORLD_PROJECT"); project != "" {
 		return project
 	}
 
@@ -106,7 +106,7 @@ func Configure(shard string) func(*host.Options) {
 //
 //   - The outbox limits. A message is measured as the link publishes it (isc.Sizer), and the
 //     largest the shard may post is the broker's default max_payload, unless
-//     CARDINAL_OUTBOX_MESSAGE_BYTES says otherwise. Post.To then refuses a message the broker
+//     WORLD_OUTBOX_MESSAGE_BYTES says otherwise. Post.To then refuses a message the broker
 //     would refuse, and the systems see it in the tick that posts it, where it would otherwise
 //     park its destination. The limits are part of the journal's config hash, so every mode of
 //     the binary needs them, replay's too: a main that calls Attach in host.Configure has them.
@@ -115,7 +115,7 @@ func Configure(shard string) func(*host.Options) {
 //
 // url is the NATS server's URL (empty means nats.DefaultURL), and log receives the link's log.
 func Attach(opts *host.Options, url string, log zerolog.Logger) {
-	addr := cardinal.ShardAddress(opts.Project, opts.ShardID)
+	addr := world.ShardAddress(opts.Project, opts.ShardID)
 
 	opts.Outbox.Size = isc.Sizer(addr, opts.Lock, opts.Codecs...)
 	if opts.Outbox.MessageBytes == 0 {
@@ -141,14 +141,14 @@ func Attach(opts *host.Options, url string, log zerolog.Logger) {
 // Options says which shard a link belongs to and how it reaches the others.
 type Options struct {
 	// Address is the shard's own address: "<project>.<shard>".
-	Address cardinal.Address
+	Address world.Address
 	// URL is the NATS server's URL. Empty means nats.DefaultURL.
 	URL string
 	// Lock and Codecs are the game's wire lock and generated codecs, as host.Wire takes them:
 	// message bodies are encoded and decoded with them.
 	Lock   string
 	Codecs []wire.Generated
-	// TickRate is the shard's tick rate. Zero means cardinal.DefaultTickRate.
+	// TickRate is the shard's tick rate. Zero means world.DefaultTickRate.
 	TickRate int
 	// Meter receives the link's metrics. Nil means the process's global meter provider's.
 	Meter metric.Meter
@@ -174,7 +174,7 @@ func New(opts Options) *Link {
 
 // Recovered implements host.Link: it binds the wire catalog to the recovered shard, starts
 // connecting to the broker, and starts the isc link.
-func (l *Link) Recovered(shard *cardinal.Shard, history uint64, durable cardinal.TickNum) error {
+func (l *Link) Recovered(shard *world.Shard, history uint64, durable world.TickNum) error {
 	catalog, err := wire.BindText(shard.Schema(), l.opts.Lock, l.opts.Codecs...)
 	if err != nil {
 		return fmt.Errorf("shardlink: bind the wire catalog: %w", err)
@@ -233,7 +233,7 @@ func (l *Link) Recovered(shard *cardinal.Shard, history uint64, durable cardinal
 }
 
 // Admit implements host.Link.
-func (l *Link) Admit(dst []cardinal.Input) []cardinal.Input {
+func (l *Link) Admit(dst []world.Input) []world.Input {
 	if l.inner == nil {
 		return dst
 	}
@@ -242,14 +242,14 @@ func (l *Link) Admit(dst []cardinal.Input) []cardinal.Input {
 }
 
 // Committed implements host.Link.
-func (l *Link) Committed(res *cardinal.TickResult, replies []cardinal.Reply) {
+func (l *Link) Committed(res *world.TickResult, replies []world.Reply) {
 	if l.inner != nil {
 		l.inner.Committed(res, replies)
 	}
 }
 
 // Durable implements host.Link.
-func (l *Link) Durable(through cardinal.TickNum) {
+func (l *Link) Durable(through world.TickNum) {
 	if l.inner != nil {
 		l.inner.Durable(through)
 	}
@@ -283,7 +283,7 @@ func (l *Link) Parked() []host.ParkedDestination {
 }
 
 // Retry implements host.OperableLink.
-func (l *Link) Retry(to cardinal.Address) error {
+func (l *Link) Retry(to world.Address) error {
 	if l.inner == nil {
 		return fmt.Errorf("shardlink: retry %s: %w", to, isc.ErrNotParked)
 	}
@@ -296,7 +296,7 @@ func (l *Link) Retry(to cardinal.Address) error {
 }
 
 // Drop implements host.OperableLink.
-func (l *Link) Drop(to cardinal.Address) error {
+func (l *Link) Drop(to world.Address) error {
 	if l.inner == nil {
 		return fmt.Errorf("shardlink: drop the refused message of %s: %w", to, isc.ErrNotParked)
 	}

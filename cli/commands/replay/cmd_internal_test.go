@@ -444,7 +444,7 @@ func TestReplayThatCouldNotRunExitsWithUsage(t *testing.T) {
 			want:   "executable file not found",
 		},
 		{
-			name:   "a binary that is not a Cardinal host",
+			name:   "a binary that is not a World host",
 			binary: canned{stdout: "hello\n"},
 			want:   "printed no result",
 		},
@@ -643,7 +643,7 @@ func journalOf(instance string) docker.ShardJournal {
 	return docker.ShardJournal{
 		Project: "demo", Instance: instance, Container: "demo-" + instance + "-shard",
 		Volume: "demo-" + instance + "-shard-journal", Image: "sha256:0123456789abcdef0123",
-		ImageName: "demo-game:latest", Env: []string{"CARDINAL_PROJECT=demo"},
+		ImageName: "demo-game:latest", Env: []string{"WORLD_PROJECT=demo"},
 	}
 }
 
@@ -753,7 +753,7 @@ func TestReplayOfAWorldStartJournalThatCouldNotRun(t *testing.T) {
 // "replay ok", and exits with 3; --allow-unverified accepts it. Not parallel: it sets the tick
 // rate the binary reads from the environment.
 func TestReplayOfAJournalAnotherBuildWrote(t *testing.T) {
-	t.Setenv("CARDINAL_TICK_RATE", strconv.Itoa(shardtest.TickRate))
+	t.Setenv("WORLD_TICK_RATE", strconv.Itoa(shardtest.TickRate))
 
 	shard := shardtest.Start(t, shardtest.Options{})
 	at := shard.WaitForTick(120)
@@ -818,7 +818,7 @@ func TestReplayOfAJournalAnotherBuildWrote(t *testing.T) {
 // template's binary is that binary's own, and its replay checks every tick against the outcome
 // the journal records. Not parallel: it sets the tick rate the binary reads from the environment.
 func TestReplayVerifiesAJournalItsBuildWrote(t *testing.T) {
-	t.Setenv("CARDINAL_TICK_RATE", strconv.Itoa(shardtest.TickRate))
+	t.Setenv("WORLD_TICK_RATE", strconv.Itoa(shardtest.TickRate))
 
 	version := shardtest.SimVersion(t, shardbin.Target{Dir: shardtest.TemplateDir(t), Package: "./shards/game"})
 

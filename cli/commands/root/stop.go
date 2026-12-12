@@ -22,7 +22,7 @@ type StopCmd struct{}
 
 // Run stops the project's containers; volumes stay so `world start` resumes with state.
 func (c *StopCmd) Run(ctx context.Context) error {
-	telemetry.PosthogCaptureEvent("stop-cardinal-command", map[string]any{})
+	telemetry.PosthogCaptureEvent("stop-world-command", map[string]any{})
 
 	err := withWorldRuntime(ctx, worldRuntimeOpts{
 		deps: []dependency.Dependency{dependency.Docker, dependency.DockerDaemon},

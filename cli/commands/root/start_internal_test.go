@@ -232,7 +232,7 @@ func TestBringUp_AFailedPullStopsNothing(t *testing.T) {
 	require.ErrorIs(t, err, pullErr)
 
 	assert.Equal(t, []string{"IsRunning"}, platform.callOrder())
-	assert.NotContains(t, builder.callOrder(), "BuildCardinalImages")
+	assert.NotContains(t, builder.callOrder(), "BuildWorldImages")
 }
 
 // A start that succeeds keeps what it started: the world is `world start`'s until it exits.

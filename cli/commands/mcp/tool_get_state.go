@@ -40,8 +40,8 @@ type GetStateInput struct {
 	MaxEntities   int      `json:"max_entities,omitempty"   jsonschema_description:"Maximum entities to return (default 100). Use a negative value to return every match."`
 	Organization  string   `json:"organization,omitempty"   jsonschema_description:"Ignored: since the organization left a shard's address, project alone identifies the world"`
 	Project       string   `json:"project,omitempty"        jsonschema_description:"Project (auto-derived from the running containers when omitted)"`
-	ShardURL      string   `json:"shard_url,omitempty"      jsonschema_description:"Cardinal shard API URL; auto-resolved per instance from the running containers when omitted. When set, pair it with instance_name; pass project too to skip the container lookup entirely."`
-	ManagementURL string   `json:"management_url,omitempty" jsonschema_description:"For a shard on the new runtime: its management listener, which serves its debug service and is not the address players reach: http:// and the management_address the shard logs (http://127.0.0.1:5001 by default). Not needed for a shard of the running world: without it such a shard is reached at the management listener its container publishes, with the token the container keeps. The token of a listener named here, when it has one, is read from CARDINAL_MANAGEMENT_TOKEN in the CLI's environment and sent to this machine only."`
+	ShardURL      string   `json:"shard_url,omitempty"      jsonschema_description:"World shard API URL; auto-resolved per instance from the running containers when omitted. When set, pair it with instance_name; pass project too to skip the container lookup entirely."`
+	ManagementURL string   `json:"management_url,omitempty" jsonschema_description:"For a shard on the new runtime: its management listener, which serves its debug service and is not the address players reach: http:// and the management_address the shard logs (http://127.0.0.1:5001 by default). Not needed for a shard of the running world: without it such a shard is reached at the management listener its container publishes, with the token the container keeps. The token of a listener named here, when it has one, is read from WORLD_MANAGEMENT_TOKEN in the CLI's environment and sent to this machine only."`
 	Protocol      string   `json:"protocol,omitempty"       jsonschema_description:"Debug service to speak: 'v2' for a shard built on the new runtime, 'v1' for the first Cardinal. 'auto' (the default) asks the shard. On a v2 shard component names are wire names ('game.Health'), in find and in where: write 'game.Health.HP > 50'; a missing component is nil ('game.Health == nil'), and '_owner' is the entity's owner beside '_id'. Numbers compare as numbers in where, although 64-bit ones are shown as decimal strings."                                                                                                                                                                                                                                                                                                                                                                                                                                    jsonschema:"enum=auto,enum=v1,enum=v2"`
 }
 
@@ -78,7 +78,7 @@ func (s *mcpServer) registerGetStateTool(srv *server.MCPServer) {
 	getStateTool := mcp.NewTool(
 		"get_state",
 		mcp.WithDescription(
-			"Read and query a Cardinal shard's world state: tick height, whether the world is paused, and "+
+			"Read and query a World shard's world state: tick height, whether the world is paused, and "+
 				"the entities with their component data. Filter with find/match (by component set) and "+
 				"where (an expr-lang predicate such as 'Health.HP > 50'). The shard hands over a whole "+
 				"snapshot and filtering happens here, so narrowing a query costs the shard nothing. "+

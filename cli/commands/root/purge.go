@@ -14,12 +14,12 @@ import (
 )
 
 type PurgeCmd struct {
-	Image bool `help:"Also remove the images world built for this project's shards and services."`
+	Image bool `help:"Also remove the images world built for this project's shards and services. Images built before the framework was called World (label world-cli=cardinal) are not removed: run 'docker image prune -a --filter label=world-cli=cardinal' once."`
 }
 
 // Run removes the project's containers, volumes and network.
 func (c *PurgeCmd) Run(ctx context.Context) error {
-	telemetry.PosthogCaptureEvent("purge-cardinal-command", map[string]any{
+	telemetry.PosthogCaptureEvent("purge-world-command", map[string]any{
 		"image": c.Image,
 	})
 

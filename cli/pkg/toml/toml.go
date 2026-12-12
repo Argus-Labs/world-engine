@@ -12,7 +12,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/world"
 
 	"github.com/argus-labs/world-engine/cli/pkg/dnslabel"
 )
@@ -101,7 +101,7 @@ func validateShards(cfg *Config) error {
 	}
 
 	// Expand pool_size > 1 into multiple shard entries. Naming mirrors
-	// the cardinal-shard chart: the first instance keeps the base ID, subsequent
+	// the world-shard chart: the first instance keeps the base ID, subsequent
 	// instances are numbered from 2 (e.g. "game", "game-2", "game-3").
 	expanded, err := expandPools(cfg.Shards)
 	if err != nil {
@@ -167,7 +167,7 @@ func validateShard(i int, shard *Shard, seen map[string]bool) error {
 	}
 
 	// The shard's host refuses a rate whose tick has no interval at boot: refuse it here first.
-	if _, err := cardinal.TickInterval(int(shard.TickRate)); err != nil {
+	if _, err := world.TickInterval(int(shard.TickRate)); err != nil {
 		return eris.Wrapf(err, "shards[%d].tick_rate", i)
 	}
 

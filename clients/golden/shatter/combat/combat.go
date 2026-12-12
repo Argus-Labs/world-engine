@@ -1,6 +1,6 @@
 // Package combat is the ShatterMark example of the API sketch as a package of its own, so that
 // `world gen` can read it: the types, systems and module of
-// pkg/cardinal/cardinaltest/shatter_example_test.go, unchanged. The golden corpus under
+// pkg/world/worldtest/shatter_example_test.go, unchanged. The golden corpus under
 // clients/golden/corpus holds frames of its types, and the C# client generated from it is the
 // one the sketch's Combat.g.cs describes.
 //
@@ -12,7 +12,7 @@ package combat
 import (
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // Health is how much damage an entity can still take.
@@ -21,37 +21,37 @@ type Health struct{ Current, Max int32 }
 // ShatterMark multiplies the next hit on its entity.
 type ShatterMark struct {
 	Percent   int32 // damage multiplier for the next hit
-	ExpiresAt cardinal.TickNum
+	ExpiresAt world.TickNum
 }
 
 // CastShatter is the command that marks a target.
-type CastShatter struct{ Target cardinal.Entity }
+type CastShatter struct{ Target world.Entity }
 
 // Attack is the command that hits a target.
 type Attack struct {
-	Target cardinal.Entity
+	Target world.Entity
 	Amount int32
 }
 
 // DamageDealt is the event of one hit.
 type DamageDealt struct {
-	Target    cardinal.Entity
+	Target    world.Entity
 	Amount    int32
 	Shattered bool
 }
 
 // CastShatterSystem marks the target of each CastShatter.
 type CastShatterSystem struct {
-	Casts  cardinal.Cmds[CastShatter]
-	Health cardinal.Read[Health]
-	Marks  cardinal.Write[ShatterMark]
+	Casts  world.Cmds[CastShatter]
+	Health world.Read[Health]
+	Marks  world.Write[ShatterMark]
 }
 
 // Run implements the system.
-func (s CastShatterSystem) Run(t cardinal.Tick) {
-	s.Casts.Each(func(c cardinal.Cmd[CastShatter]) error {
+func (s CastShatterSystem) Run(t world.Tick) {
+	s.Casts.Each(func(c world.Cmd[CastShatter]) error {
 		if !s.Health.Has(c.Body.Target) {
-			return cardinal.Reject("target cannot be damaged")
+			return world.Reject("target cannot be damaged")
 		}
 
 		s.Marks.Set(c.Body.Target, ShatterMark{Percent: 200, ExpiresAt: t.Plus(3 * time.Second)})
@@ -62,19 +62,19 @@ func (s CastShatterSystem) Run(t cardinal.Tick) {
 
 // ApplyDamage applies each Attack, and destroys a target that runs out of health.
 type ApplyDamage struct {
-	Attacks cardinal.Cmds[Attack]
-	Health  cardinal.Write[Health]
-	Marks   cardinal.Write[ShatterMark]
-	Dealt   cardinal.Emit[DamageDealt]
-	World   cardinal.Entities
+	Attacks world.Cmds[Attack]
+	Health  world.Write[Health]
+	Marks   world.Write[ShatterMark]
+	Dealt   world.Emit[DamageDealt]
+	World   world.Entities
 }
 
 // Run implements the system.
-func (s ApplyDamage) Run(cardinal.Tick) {
-	s.Attacks.Each(func(c cardinal.Cmd[Attack]) error {
+func (s ApplyDamage) Run(world.Tick) {
+	s.Attacks.Each(func(c world.Cmd[Attack]) error {
 		hp := s.Health.Mut(c.Body.Target)
 		if hp == nil {
-			return cardinal.Reject("no such target")
+			return world.Reject("no such target")
 		}
 
 		dmg, shattered := c.Body.Amount, false
@@ -97,11 +97,11 @@ func (s ApplyDamage) Run(cardinal.Tick) {
 
 // ExpireShatter removes the marks whose time is up.
 type ExpireShatter struct {
-	Marks cardinal.Write[ShatterMark]
+	Marks world.Write[ShatterMark]
 }
 
 // Run implements the system.
-func (s ExpireShatter) Run(t cardinal.Tick) {
+func (s ExpireShatter) Run(t world.Tick) {
 	for e, m := range s.Marks.All() {
 		if t.Number >= m.ExpiresAt {
 			s.Marks.Delete(e) // safe mid-iteration: deletes apply when the system returns
@@ -110,17 +110,17 @@ func (s ExpireShatter) Run(t cardinal.Tick) {
 }
 
 // Module declares the combat module.
-func Module() cardinal.ModuleDef {
-	return cardinal.Module("combat",
-		cardinal.Component[Health](cardinal.Public),
-		cardinal.Component[ShatterMark](cardinal.Public),
+func Module() world.ModuleDef {
+	return world.Module("combat",
+		world.Component[Health](world.Public),
+		world.Component[ShatterMark](world.Public),
 
-		cardinal.Command[CastShatter](),
-		cardinal.Command[Attack](),
-		cardinal.Event[DamageDealt](cardinal.About(func(d DamageDealt) cardinal.Entity { return d.Target })),
+		world.Command[CastShatter](),
+		world.Command[Attack](),
+		world.Event[DamageDealt](world.About(func(d DamageDealt) world.Entity { return d.Target })),
 
-		cardinal.System[CastShatterSystem](),
-		cardinal.System[ApplyDamage](),
-		cardinal.System[ExpireShatter](),
+		world.System[CastShatterSystem](),
+		world.System[ApplyDamage](),
+		world.System[ExpireShatter](),
 	)
 }

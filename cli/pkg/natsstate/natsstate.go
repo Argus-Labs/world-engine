@@ -1,6 +1,6 @@
 // Package natsstate wipes shard snapshot buckets in JetStream. A shard of the first Cardinal
 // (world-engine up to v0.18) snapshots into the bucket "<project>_<instance>_snapshot", named
-// by that release's pkg/cardinal/snapshot/storage_jetstream.go. A shard on the Cardinal host
+// by that release's pkg/cardinal/snapshot/storage_jetstream.go. A shard on the World host
 // keeps a journal on disk instead and has no bucket. Callers stop the shard before wiping.
 package natsstate
 

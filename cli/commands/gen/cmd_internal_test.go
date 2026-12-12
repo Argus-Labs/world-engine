@@ -11,17 +11,17 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire/wiregen"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
+	"github.com/argus-labs/world-engine/pkg/world/wire/wiregen"
 )
 
 // The packages the tests run the command on, relative to this directory.
 const (
-	kitchenPkg = "../../../pkg/cardinal/wire/internal/kitchen"
+	kitchenPkg = "../../../pkg/world/wire/internal/kitchen"
 	pantryPkg  = kitchenPkg + "/pantry"
 	combatPkg  = "../../../internal/testgame/combat"
 	// stalePkg has generated code that is out of date and no lock, and stays that way.
-	stalePkg = "../../../pkg/cardinal/wire/wiregen/testdata/stale"
+	stalePkg = "../../../pkg/world/wire/wiregen/testdata/stale"
 )
 
 func TestParseRenames(t *testing.T) {
@@ -148,9 +148,38 @@ func TestReleasedChecksTheLineage(t *testing.T) {
 
 	err = check(collect, "v1", "bank")
 	require.ErrorIs(t, err, wire.ErrLineage)
-	assert.ErrorContains(t, err, "--released bank:game/cardinal.lock")
+	assert.ErrorContains(t, err, "--released bank:game/world.lock")
 
 	err = check(collect, "no-such-revision")
 	require.ErrorIs(t, err, wiregen.ErrRevision)
 	assert.ErrorContains(t, err, "--released no-such-revision")
+}
+
+// TestRunRefusesTheOldLockName: where a cardinal.lock sits and no world.lock, `world gen` refuses
+// and says how to move the lock, rather than start a new one that renumbers every type.
+func TestRunRefusesTheOldLockName(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cardinal.lock"), []byte("epoch 1\n"), 0o600))
+
+	err := (&Cmd{Packages: []string{kitchenPkg, pantryPkg}, Lock: filepath.Join(dir, wire.LockFileName), Check: true}).Run()
+	require.ErrorIs(t, err, wiregen.ErrOldLock)
+	require.ErrorContains(t, err, "git mv cardinal.lock world.lock")
+}
+
+// TestRunRefusesALockPassedUnderItsOldName: --lock naming a cardinal.lock is refused in a check as
+// in a run, before the lock is read.
+func TestRunRefusesALockPassedUnderItsOldName(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	old := filepath.Join(dir, "cardinal.lock")
+	require.NoError(t, os.WriteFile(old, []byte("epoch 1\n"), 0o600))
+
+	for _, check := range []bool{true, false} {
+		err := (&Cmd{Packages: []string{kitchenPkg, pantryPkg}, Lock: old, Check: check}).Run()
+		require.ErrorIs(t, err, wiregen.ErrOldLock)
+		require.ErrorContains(t, err, "git mv cardinal.lock world.lock")
+	}
 }

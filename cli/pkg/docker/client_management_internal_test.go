@@ -22,7 +22,7 @@ func TestShardManagementReadsWhatWorldStartGaveTheContainer(t *testing.T) {
 		WorldToml:       worldtoml.Config{Project: "demo"},
 		ManagementToken: "t0k3n",
 	}
-	svc := service.CardinalFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game-2", Path: "shards/game"}, 1)
+	svc := service.WorldFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game-2", Path: "shards/game"}, 1)
 
 	// A stopped container keeps the bindings it was created with in its host config.
 	stopped := container.InspectResponse{
@@ -50,7 +50,7 @@ func TestShardManagementReadsWhatWorldStartGaveTheContainer(t *testing.T) {
 	}
 
 	// A container from before the listener was published: no binding and no token.
-	old := service.CardinalFromShard(
+	old := service.WorldFromShard(
 		&service.Config{WorldToml: cfg.WorldToml},
 		worldtoml.Shard{ID: "game", InstanceID: "game"},
 		0,

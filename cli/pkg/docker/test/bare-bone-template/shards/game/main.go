@@ -9,7 +9,7 @@ package main
 import (
 	"bare-bone-template/shards/game/game"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/host"
+	"github.com/argus-labs/world-engine/pkg/world/host"
 )
 
 func main() {

@@ -30,19 +30,19 @@ We provide end-to-end tooling designed for a smooth developer experience across 
 
 The ecosystem supports community plugins and preset shards for common game types. You can share components, extend existing shards, or build on top of what others have created.
 
-## The Cardinal Framework
+## The World Framework
 
-Cardinal is World Engine's framework for game shards, written in Go. A shard is a set of modules:
+World is World Engine's framework for game shards, written in Go. A shard is a set of modules:
 the game's state in tables keyed by entity, the commands and events it exchanges with players and
 other shards, and the systems that run over them once per tick. The core is deterministic, so the
 host logs every tick's inputs to a journal, recovers from it after a crash, and can replay it to
 prove that the code still computes what it did.
 
-If you've worked with engines like Unity, Unreal, or Bevy, Cardinal will feel familiar. It uses the
+If you've worked with engines like Unity, Unreal, or Bevy, World will feel familiar. It uses the
 same ECS architecture and tick-based execution model, so you can focus on building your game.
 
 Clients connect from Go and from C# (Unity). There is no JavaScript or TypeScript client for this
-framework yet: see [Clients](/cardinal/clients).
+framework yet: see [Clients](/world/clients).
 
 <Note>
   The World Engine v0.x releases shipped the first Cardinal, a different framework. Its

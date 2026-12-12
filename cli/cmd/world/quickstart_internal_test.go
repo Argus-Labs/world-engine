@@ -100,7 +100,7 @@ func TestDevLoopOnTheQuickstart(t *testing.T) {
 	defer cancel()
 
 	journal := filepath.Join(t.TempDir(), "journal")
-	shard := p.startShard(ctx, t, "./shards/game", "CARDINAL_JOURNAL_DIR="+journal, "CARDINAL_DEBUG=true")
+	shard := p.startShard(ctx, t, "./shards/game", "WORLD_JOURNAL_DIR="+journal, "WORLD_DEBUG=true")
 	client := shardv2.New(shard.url, shardv2.Management{URL: shard.management})
 
 	desc, err := client.Describe(ctx)

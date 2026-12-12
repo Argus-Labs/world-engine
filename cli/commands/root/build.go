@@ -14,7 +14,7 @@ import (
 	"github.com/argus-labs/world-engine/cli/pkg/local"
 )
 
-// BuildCmd builds Cardinal shard images without starting any containers.
+// BuildCmd builds World shard images without starting any containers.
 // Hidden from `world -h` because it exists for deployment CI, not interactive
 // use — `world start` is the supported user flow.
 type BuildCmd struct {
@@ -25,7 +25,7 @@ type BuildCmd struct {
 }
 
 func (c *BuildCmd) Run(ctx context.Context) error {
-	telemetry.PosthogCaptureEvent("build-cardinal-command", map[string]any{
+	telemetry.PosthogCaptureEvent("build-world-command", map[string]any{
 		"debug": c.Debug,
 		"shard": c.Shard,
 	})
@@ -59,13 +59,13 @@ func (c *BuildCmd) services(cfg *service.Config) ([]service.Service, error) {
 		dockerServices = append(service.ShardBuildServices(cfg), service.SourceGameServices(cfg)...)
 	}
 
-	if !slices.ContainsFunc(dockerServices, docker.IsCardinalService) {
-		return nil, eris.New("no Cardinal shards found in this project")
+	if !slices.ContainsFunc(dockerServices, docker.IsWorldService) {
+		return nil, eris.New("no World shards found in this project")
 	}
 
 	if c.LDFlags != "" {
 		for i := range dockerServices {
-			if docker.IsCardinalService(dockerServices[i]) {
+			if docker.IsWorldService(dockerServices[i]) {
 				dockerServices[i].BuildArgs[service.LDFlagsBuildArg] = c.LDFlags
 			}
 		}
@@ -77,7 +77,7 @@ func (c *BuildCmd) services(cfg *service.Config) ([]service.Service, error) {
 // buildShards pulls build dependencies then builds every shard image. BuildKit
 // needs the FROM images already cached, so the pull must precede the build —
 // on a cold Docker cache the build otherwise fails with "no active sessions".
-// Only Cardinal/source-built services get pulled, so NATS/image-kind platform
+// Only World/source-built services get pulled, so NATS/image-kind platform
 // services are never pre-pulled by the CI-only build command.
 func buildShards(
 	ctx context.Context,
@@ -86,14 +86,14 @@ func buildShards(
 	dockerServices []service.Service,
 ) error {
 	buildServices := slices.DeleteFunc(slices.Clone(dockerServices), func(s service.Service) bool {
-		return !docker.IsCardinalService(s)
+		return !docker.IsWorldService(s)
 	})
 	if err := pullBuildDeps(ctx, dash, b, buildServices); err != nil {
 		return err
 	}
 
 	if err := buildShardImages(dash.Open("Build"), b, dockerServices); err != nil {
-		return eris.Wrap(err, "Failed to build Cardinal images")
+		return eris.Wrap(err, "Failed to build World images")
 	}
 
 	return nil

@@ -555,7 +555,7 @@ type fakeInspector struct {
 	errs  map[string]error
 }
 
-func (f fakeInspector) CardinalHostPort(_ context.Context, name string) (int, error) {
+func (f fakeInspector) WorldHostPort(_ context.Context, name string) (int, error) {
 	if err, ok := f.errs[name]; ok {
 		return 0, err
 	}

@@ -154,7 +154,7 @@ func TestDebugCommandsOnAV2Shard(t *testing.T) {
 
 // TestDebugCommandsOnTheManagementListener: `world debug --url` reaches a shard on the new
 // runtime at its management listener and not at the address players reach, and takes the
-// listener's token from --token or from CARDINAL_MANAGEMENT_TOKEN; without it the shard refuses
+// listener's token from --token or from WORLD_MANAGEMENT_TOKEN; without it the shard refuses
 // it. Not parallel: it sets the variable.
 func TestDebugCommandsOnTheManagementListener(t *testing.T) {
 	t.Setenv(shardv2.TokenEnv, "")
@@ -242,7 +242,7 @@ id = "game"
 }
 
 // TestDebugOfAWorldsShardSaysWhyNothingAnswers: an instance whose management listener does not
-// answer, a shard that binds none without CARDINAL_DEBUG, is asked at its edge address as the
+// answer, a shard that binds none without WORLD_DEBUG, is asked at its edge address as the
 // first Cardinal's, and when that serves no debug service either the error says both.
 func TestDebugOfAWorldsShardSaysWhyNothingAnswers(t *testing.T) {
 	t.Parallel()
@@ -258,7 +258,7 @@ func TestDebugOfAWorldsShardSaysWhyNothingAnswers(t *testing.T) {
 
 	_, err := debug.Pause(t.Context(), client, "game")
 	require.ErrorContains(t, err, "the shard serves no debug service: its management listener at "+closed.ManagementURL)
-	require.ErrorContains(t, err, "CARDINAL_DEBUG=true")
+	require.ErrorContains(t, err, "WORLD_DEBUG=true")
 	assert.NotContains(t, err.Error(), at.Token, "an error prints no token")
 
 	// A container from before the listener was published: the edge address alone.

@@ -29,7 +29,7 @@ type Key interface {
 // Map is a sorted map with private storage, for component fields that look values up by key.
 //
 // Edit it in place, the way you would a Go map, and store the component that holds it with Set.
-// Here memories is a Cardinal system's Write[NPCMemory] handle and npc an entity:
+// Here memories is a World system's Write[NPCMemory] handle and npc an entity:
 //
 //	c, _ := memories.Get(npc)
 //	mem, _ := c.Players.Get(pid)
@@ -58,13 +58,13 @@ type Key interface {
 // The zero value is an empty Map, and every empty Map is the zero value.
 //
 // Don't key a Map by an entity ID unless the system that destroys those entities also removes their
-// keys. A Cardinal entity ID carries a generation, so a stale key never refers to another entity,
+// keys. A World entity ID carries a generation, so a stale key never refers to another entity,
 // but the Map keeps it until something deletes it; and after a reset of the run entity IDs start
 // again. Key long-lived data by an ID the game owns: a player ID, a database ID, or a counter the
 // game mints that never repeats.
 //
 // The value type must be value-safe, the same rule Slice elements follow. Map does not check this;
-// Cardinal refuses to build a shard with a type that holds such a Map.
+// World refuses to build a shard with a type that holds such a Map.
 type Map[K Key, V any] struct {
 	// Entries sorted by key, never written once held. A Map of one chunk keeps it in one, so an edit
 	// copies just that chunk; a Map of more indexes them under root, and one is nil.
@@ -698,7 +698,7 @@ func (m *Map[K, V]) DecodeMsgpack(dec *msgpack.Decoder) error {
 
 		e := &entries[len(entries)-1]
 		// DecodeValue, not Decode: Decode handles basic types such as *float32 and *uint8 itself and
-		// skips decoders registered with msgpack.Register, such as cardinal's, which accepts a 64-bit
+		// skips decoders registered with msgpack.Register, such as the first Cardinal's, which accepts a 64-bit
 		// float into a float32 and rejects out-of-range integers.
 		if err := dec.DecodeValue(reflect.ValueOf(&e.k).Elem()); err != nil {
 			return eris.Wrap(err, "failed to decode immutable map key")

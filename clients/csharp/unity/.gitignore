@@ -17,10 +17,10 @@
 # What `moon run client-csharp:unity-sync` copies in: the sources of the runtime, of the gRPC
 # transport and of the generated sample shards, and the NuGet libraries the transport needs.
 # The copies are not edited here; the assembly definitions beside them are checked in.
-/Assets/Cardinal/Runtime/*.cs
-/Assets/Cardinal/Grpc/*.cs
-/Assets/Cardinal/Shards/*/
-/Assets/Cardinal/Plugins/
+/Assets/World/Runtime/*.cs
+/Assets/World/Grpc/*.cs
+/Assets/World/Shards/*/
+/Assets/World/Plugins/
 
 # The empty scene the build script makes.
 /Assets/Generated/

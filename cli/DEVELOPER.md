@@ -124,7 +124,7 @@ The World CLI uses the following libraries for terminal user interface developme
 
 `world start` runs these containers for a project (`pkg/docker/service` defines them):
 
-1. **Shards**: One container per shard instance, built from the project's source with `pkg/docker/cardinal.Dockerfile`
+1. **Shards**: One container per shard instance, built from the project's source with `pkg/docker/world.Dockerfile`
 2. **NATS**: Carries the messages shards send each other
 3. **Postgres**: The project database, unless a `[[services]]` entry with `config_db = true` provides it
 4. **Services**: The `[[services]]` entries of `world.toml`

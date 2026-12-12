@@ -32,7 +32,7 @@ type LogsCmd struct {
 }
 
 func (c *LogsCmd) Run(ctx context.Context) error {
-	telemetry.PosthogCaptureEvent("logs-cardinal-command", nil)
+	telemetry.PosthogCaptureEvent("logs-world-command", nil)
 
 	return withWorldRuntime(ctx, worldRuntimeOpts{
 		deps:           []dependency.Dependency{dependency.Git, dependency.Docker, dependency.DockerDaemon},
@@ -234,7 +234,7 @@ func debugActions(rt *local.Runtime, cfg *service.Config, sel *logTarget) []logt
 
 // debugActionsAt returns the tail view's debug hotkeys for a shard instance, whose debug service
 // dial returns a client of. Each key asks the shard which debug service it speaks: the hotkeys
-// drive a shard on the Cardinal host and one of the first Cardinal alike, as `world debug` does.
+// drive a shard on the World host and one of the first Cardinal alike, as `world debug` does.
 func debugActionsAt(
 	dial func(ctx context.Context) cardinalv1connect.DebugServiceClient, instance string,
 ) []logtail.ExtraAction {

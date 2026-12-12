@@ -12,8 +12,8 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/dynamicpb"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire/wiregen"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
+	"github.com/argus-labs/world-engine/pkg/world/wire/wiregen"
 )
 
 // ErrUnknownType is returned for a wire name the shard's schema does not hold.
@@ -23,7 +23,7 @@ var ErrUnknownType = errors.New("the shard registers no such type")
 // package's own business: no name in it leaves the process.
 const protoPackage = "shard"
 
-// Schema is a shard's wire schema, built from the text of its cardinal.lock, which the debug
+// Schema is a shard's wire schema, built from the text of its world.lock, which the debug
 // service's Introspect returns. A value of a registered type is one protobuf message whose
 // fields have the Go field names, so the schema reads a payload into values and writes a payload
 // from JSON without the game's code.
@@ -34,11 +34,11 @@ type Schema struct {
 	names map[protoreflect.FullName]string
 }
 
-// ParseSchema builds the schema a cardinal.lock pins.
+// ParseSchema builds the schema a world.lock pins.
 func ParseSchema(lockText string) (*Schema, error) {
 	lock, err := wire.ParseLock(lockText)
 	if err != nil {
-		return nil, fmt.Errorf("parse the shard's cardinal.lock: %w", err)
+		return nil, fmt.Errorf("parse the shard's world.lock: %w", err)
 	}
 
 	described, err := wiregen.Proto(lock, protoPackage)

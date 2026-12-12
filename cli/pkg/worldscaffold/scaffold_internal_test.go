@@ -57,7 +57,7 @@ func (s *SetupCloneTestSuite) TestScaffold_DirectoryExists() {
 	tmpl := GameTemplate{
 		Name:        "Basic Example",
 		ShortName:   "basic",
-		Description: "Simple example demonstrating core Cardinal concepts",
+		Description: "Simple example demonstrating core World concepts",
 		URL:         "https://example.com/repo.git",
 		Subdir:      "",
 	}
@@ -194,7 +194,7 @@ func (s *SetupCloneTestSuite) TestRewriteImportsIn_RewritesExampleImports() {
 	src := `package x
 
 import (
-	c "github.com/argus-labs/world-engine/pkg/cardinal"
+	c "github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
 )
 `
@@ -212,7 +212,7 @@ import (
 
 import (
 	"example.com/mymod/shards/game/game"
-	c "github.com/argus-labs/world-engine/pkg/cardinal"
+	c "github.com/argus-labs/world-engine/pkg/world"
 )
 `, string(data))
 }
@@ -227,7 +227,7 @@ func (s *SetupCloneTestSuite) TestRewriteImportsIn_KeepsImportBlocksSorted() {
 import (
 	_ "embed"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/bridge"
 )
 
@@ -237,10 +237,10 @@ var _ = bridge.ModuleName + wire.Name
 	for module, want := range map[string]string{
 		// Sorts before the engine's path.
 		"arena": `	"arena/pkg/bridge"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 `,
 		// Sorts after it.
-		"mygame": `	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+		"mygame": `	"github.com/argus-labs/world-engine/pkg/world/wire"
 	"mygame/pkg/bridge"
 `,
 	} {

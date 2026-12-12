@@ -1,6 +1,6 @@
 ---
 name: world-local-dev
-description: Run, check and debug this World Engine game with the `world` CLI. Use for "start the game", "regenerate cardinal.lock", "world gen says out of date", "my shard won't come up", "show me the logs", "replay the journal", "reset the world state", "stop everything".
+description: Run, check and debug this World Engine game with the `world` CLI. Use for "start the game", "regenerate world.lock", "world gen says out of date", "my shard won't come up", "show me the logs", "replay the journal", "reset the world state", "stop everything".
 ---
 
 # World Engine local development
@@ -9,7 +9,7 @@ description: Run, check and debug this World Engine game with the `world` CLI. U
   to `world` if the project does not declare the tool.
 - A shard is a Go program under `shards/<shard>/`: `main.go` hands the game's modules to
   `host.Main`. The game itself (components, commands, events, systems) is the **game package**
-  below it, the directory that holds `cardinal.lock`: `shards/game/game` for the shard `game`.
+  below it, the directory that holds `world.lock`: `shards/game/game` for the shard `game`.
 - `world start` runs the game as Docker containers: one network, one NATS and one Postgres per
   project, and one container per shard instance. A reverse proxy inside the `world start`
   process serves every shard on `localhost:8080`.
@@ -20,12 +20,12 @@ Run these in the project directory. None of them needs Docker.
 
 | After | Run | Done when |
 |---|---|---|
-| Adding or changing a component, command, event, or any other type a module registers | `world gen <game package>`, e.g. `world gen ./shards/game/game` | It rewrites `cardinal.lock`, `wire.gen.go` and `<package>.proto` in the game package. `world gen --check <game package>` then exits 0 |
+| Adding or changing a component, command, event, or any other type a module registers | `world gen <game package>`, e.g. `world gen ./shards/game/game` | It rewrites `world.lock`, `wire.gen.go` and `<package>.proto` in the game package. `world gen --check <game package>` then exits 0 |
 | Any change to simulation code | `world vet --enforce` | Exit 0 with no findings. A finding names a determinism rule the code breaks |
 | Any change | `go test ./...` | All tests pass |
 | Adding, removing or reordering systems | `world schedule [shard]` | The stages list the systems in the order you intend |
 
-- **Generated files:** never edit `cardinal.lock`, `wire.gen.go` or the `.proto` file by hand.
+- **Generated files:** never edit `world.lock`, `wire.gen.go` or the `.proto` file by hand.
   Commit all three with the change that caused them.
 - **A breaking change:** `world gen` refuses a change that breaks the wire protocol (a removed or
   retyped field, a removed type). For a rename, pass `--rename FROM=TO`. Otherwise ask the user
@@ -57,17 +57,17 @@ project name would otherwise be a Docker built-in).
 ### One shard without Docker
 
 ```sh
-CARDINAL_LISTEN=127.0.0.1:5000 CARDINAL_MANAGEMENT_LISTEN=127.0.0.1:5001 \
-  CARDINAL_JOURNAL_DIR="$(mktemp -d)" CARDINAL_DEBUG=true go run ./shards/<shard>
+WORLD_LISTEN=127.0.0.1:5000 WORLD_MANAGEMENT_LISTEN=127.0.0.1:5001 \
+  WORLD_JOURNAL_DIR="$(mktemp -d)" WORLD_DEBUG=true go run ./shards/<shard>
 ```
 
 - The shard logs `the shard is serving` with its address, and its management listener as
   `management_address`. Ctrl+C stops it cleanly.
-- Without `CARDINAL_JOURNAL_DIR` the journal goes to `./journal`: keep it out of version control.
+- Without `WORLD_JOURNAL_DIR` the journal goes to `./journal`: keep it out of version control.
 - Drive it with `world debug pause --url http://127.0.0.1:5001` and the other debug commands: the
   debug service is on the management listener, never on the address players reach. A listener
-  started with `CARDINAL_MANAGEMENT_TOKEN` needs `--token` (or the same variable).
-- Two shards on one machine need a `CARDINAL_LISTEN` and a `CARDINAL_MANAGEMENT_LISTEN` each.
+  started with `WORLD_MANAGEMENT_TOKEN` needs `--token` (or the same variable).
+- Two shards on one machine need a `WORLD_LISTEN` and a `WORLD_MANAGEMENT_LISTEN` each.
 - A game with several shards needs the project's NATS to deliver messages between them. Without
   it each shard still serves its players and keeps what it posts until NATS is there.
 
@@ -104,7 +104,7 @@ digest with the logged one.
   world replay <shard>
   ```
 
-- **A journal from `go run`:** replay by the shard's package, with the same `CARDINAL_*` variables
+- **A journal from `go run`:** replay by the shard's package, with the same `WORLD_*` variables
   the run had: `world replay ./shards/<shard> --journal DIR`.
 - **Exit status:** 0 every tick verified; 1 a tick diverged (the report names the first); 2 the
   replay could not run; 3 nothing diverged and some ticks were not verified (`--allow-unverified`
@@ -150,7 +150,7 @@ guards, not player auth.
 
 | Message | Cause | Do |
 |---|---|---|
-| `the shard's types do not match cardinal.lock` at startup, or `out of date` from `world gen --check` | A registered type changed and the generated files did not | `world gen <game package>`, commit the result, `world reload` |
+| `the shard's types do not match world.lock` at startup, or `out of date` from `world gen --check` | A registered type changed and the generated files did not | `world gen <game package>`, commit the result, `world reload` |
 | `world gen` stops on a breaking change | A field or type was removed or retyped | See "A breaking change" above |
 | `a reset needs host.DebugModule()` from `world debug reset` | The game's modules do not include the debug module | Add `host.DebugModule()` to the modules and run `world gen`, or use `world reload --purge` |
 | `written by another build` in a `world replay` report (exit 3) | The replay ran on another build or configuration than the one that wrote the journal | Replay a `world start` journal with `world replay <shard>`, without `--journal`, and a `go run` journal by package, with the variables the run had |

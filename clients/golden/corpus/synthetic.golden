@@ -1,4 +1,4 @@
-# Cardinal golden frame corpus. Do not edit: clients/golden/doc.go describes the format,
+# World golden frame corpus. Do not edit: clients/golden/doc.go describes the format,
 # and `go test ./clients/golden -run TestCorpus -update` writes the files.
 schema synthetic
 connect 0a260801122044ba4ede8e66aa48a87d05e5d2a64ace20f09f010721765cfdc37e6327e8dddf2200

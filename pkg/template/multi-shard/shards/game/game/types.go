@@ -1,6 +1,6 @@
 package game
 
-import "github.com/argus-labs/world-engine/pkg/cardinal"
+import "github.com/argus-labs/world-engine/pkg/world"
 
 // -------------------------------------------------------------------------------------------------
 // State
@@ -21,13 +21,13 @@ type Position struct {
 // sends nothing for IdleAfter is set offline, and comes back with its next move.
 type Activity struct {
 	Online     bool
-	LastActive cardinal.TickNum
+	LastActive world.TickNum
 }
 
 // Speech is the last thing a player said in the chat shard, and the tick it fades at.
 type Speech struct {
 	Text  string
-	Until cardinal.TickNum
+	Until world.TickNum
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -52,7 +52,7 @@ type Leave struct{}
 
 // PlayerJoined is the event every client receives when a player joins or comes back online.
 type PlayerJoined struct {
-	Player   cardinal.Identity
+	Player   world.Identity
 	Nickname string
 	X        int32
 	Y        int32
@@ -60,12 +60,12 @@ type PlayerJoined struct {
 
 // PlayerMoved is the event every client receives when a player moves.
 type PlayerMoved struct {
-	Player cardinal.Identity
+	Player world.Identity
 	X      int32
 	Y      int32
 }
 
 // PlayerLeft is the event every client receives when a player leaves or goes offline.
 type PlayerLeft struct {
-	Player cardinal.Identity
+	Player world.Identity
 }

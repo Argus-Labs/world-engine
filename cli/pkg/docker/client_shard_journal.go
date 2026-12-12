@@ -58,7 +58,7 @@ type ShardJournal struct {
 // from the instance's container. The container must be stopped (ErrShardRunning): the shard
 // holds its journal while it runs.
 func (c *Client) ShardJournal(ctx context.Context, project, instance string) (ShardJournal, error) {
-	name := service.CardinalShardContainerName(project, instance)
+	name := service.WorldShardContainerName(project, instance)
 
 	res, err := c.client.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
 	if err != nil {
@@ -73,7 +73,7 @@ func (c *Client) ShardJournal(ctx context.Context, project, instance string) (Sh
 }
 
 func shardJournalFromInspect(project, instance string, inspect container.InspectResponse) (ShardJournal, error) {
-	name := service.CardinalShardContainerName(project, instance)
+	name := service.WorldShardContainerName(project, instance)
 
 	if s := inspect.State; s != nil && (s.Running || s.Paused || s.Restarting) {
 		return ShardJournal{}, eris.Wrapf(ErrShardRunning, "container %s", name)

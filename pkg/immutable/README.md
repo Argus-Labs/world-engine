@@ -1,6 +1,6 @@
 # immutable
 
-The collections a Cardinal component may hold: `Slice` for lists and `Map` for lookup tables.
+The collections a World component may hold: `Slice` for lists and `Map` for lookup tables.
 Written for AI agents and people writing game code. The source of truth is the Go doc in
 `slice.go` and `map.go`; this file is the short version. How they are stored and why is in
 [DESIGN.md](DESIGN.md).
@@ -10,11 +10,11 @@ Written for AI agents and people writing game code. The source of truth is the G
 ### When to use it
 
 A component may not hold a plain `[]T`, and neither may any other state or message type a module
-registers, such as a singleton, a command or an event: `cardinal.NewShard` fails with
-`cardinal.ErrNotValueClosed` and the path to the field. Use:
+registers, such as a singleton, a command or an event: `world.NewShard` fails with
+`world.ErrNotValueClosed` and the path to the field. Use:
 
 - `[N]T` plus a count field, when the list has a small, known upper bound.
-- `immutable.Slice[T]`, when it has no bound you can defend. `cardinal.List[T]` is the same type.
+- `immutable.Slice[T]`, when it has no bound you can defend. `world.List[T]` is the same type.
 
 ```go
 type Inventory struct {
@@ -24,12 +24,12 @@ type Inventory struct {
 
 Elements must be values: integers, floats, strings, bools, fixed arrays, another `immutable.Slice`,
 an `immutable.Map`, or structs of those with every field exported. No pointers, interfaces, Go
-slices or Go maps, and no `time.Time`, which holds a pointer: store the tick, a `cardinal.TickNum`.
+slices or Go maps, and no `time.Time`, which holds a pointer: store the tick, a `world.TickNum`.
 
 ### The one rule: edit, then `Set`
 
 Edit a Slice the way you would a Go slice, then store the component with `Set`. Here
-`s.Inventories` is the `cardinal.Write[Inventory]` handle of a system and `e` an entity.
+`s.Inventories` is the `world.Write[Inventory]` handle of a system and `e` an entity.
 
 ```go
 inv, _ := s.Inventories.Get(e)
@@ -167,7 +167,7 @@ import (
 	"cmp"
 	"log/slog"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/immutable"
 )
 
@@ -197,26 +197,26 @@ func NewInventory() Inventory {
 
 // InventoryModule registers the types and the system. Each is named after the module and itself:
 // "inventory.Pickup".
-func InventoryModule() cardinal.ModuleDef {
-	return cardinal.Module("inventory",
-		cardinal.Component[Inventory](),
-		cardinal.Command[Pickup](),
-		cardinal.Event[InventoryChanged](),
-		cardinal.System[InventorySystem](),
+func InventoryModule() world.ModuleDef {
+	return world.Module("inventory",
+		world.Component[Inventory](),
+		world.Command[Pickup](),
+		world.Event[InventoryChanged](),
+		world.System[InventorySystem](),
 	)
 }
 
 type InventorySystem struct {
-	Pickups     cardinal.Cmds[Pickup]
-	Inventories cardinal.Write[Inventory]
-	Changed     cardinal.Emit[InventoryChanged]
-	Log         cardinal.Log
+	Pickups     world.Cmds[Pickup]
+	Inventories world.Write[Inventory]
+	Changed     world.Emit[InventoryChanged]
+	Log         world.Log
 }
 
-func (s InventorySystem) Run(cardinal.Tick) {
+func (s InventorySystem) Run(world.Tick) {
 	var pickups []Item
 
-	s.Pickups.Each(func(cmd cardinal.Cmd[Pickup]) error {
+	s.Pickups.Each(func(cmd world.Cmd[Pickup]) error {
 		pickups = append(pickups, cmd.Body.Item)
 
 		return nil
@@ -325,11 +325,11 @@ instantiation" error rather than "undefined".
 ### When to use it
 
 A component may not hold a plain `map[K]V`, and neither may any other state or message type a
-module registers: `cardinal.NewShard` fails with `cardinal.ErrNotValueClosed` and the path to the
+module registers: `world.NewShard` fails with `world.ErrNotValueClosed` and the path to the
 field. Use:
 
 - a struct with one field per key, when the set of keys is fixed.
-- `immutable.Map[K, V]`, when it is not. `cardinal.Map[K, V]` is the same type.
+- `immutable.Map[K, V]`, when it is not. `world.Map[K, V]` is the same type.
 
 ```go
 type Threat struct {
@@ -377,7 +377,7 @@ end or to `lo` would cost O(n), where they go straight there in O(log n).
 
 To build from a Go map, use `immutable.MapFrom(maps.All(goMap))`. The result is the same whatever
 order the Go map yields. `world vet` reports every `maps.All` call all the same, so in simulation
-code put `//cardinal:allow maprange` and the reason on the line above, as the full example does.
+code put `//world:allow maprange` and the reason on the line above, as the full example does.
 
 ### Things to know
 
@@ -406,7 +406,7 @@ its own edits.
 entity, because entity IDs carry a generation, but the Map keeps it until something deletes it. Have
 the system that destroys those entities delete their keys, or key long-lived data by an ID the game
 owns, such as a player ID. The one exception is a reset of the run, after which entity IDs start
-again: do not key state declared `cardinal.PerShard`, which outlives the reset, by entity.
+again: do not key state declared `world.PerShard`, which outlives the reset, by entity.
 
 ### Common mistakes
 
@@ -415,7 +415,7 @@ again: do not key state declared `cardinal.PerShard`, which outlives the reset, 
 | editing `c.Table` in a copy from `Get` and never calling `Set` | `Set(e, c)` after editing |
 | relying on the order keys were added           | store the order in the value            |
 | `Set` in a loop to build thousands of keys     | `immutable.MapFrom(seq)`                |
-| keeping `cardinal.Entity` keys after destroying the entity | delete them in the destroying system |
+| keeping `world.Entity` keys after destroying the entity | delete them in the destroying system |
 
 ### Full example
 
@@ -427,7 +427,7 @@ import (
 	"log/slog"
 	"maps"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/immutable"
 )
 
@@ -448,33 +448,33 @@ type TopThreat struct {
 
 // NewThreat starts every boss ignoring the test accounts for the first 1000 ticks.
 func NewThreat() Threat {
-	//cardinal:allow maprange MapFrom sorts by key, so the order the Go map yields changes nothing
+	//world:allow maprange MapFrom sorts by key, so the order the Go map yields changes nothing
 	return Threat{Bans: immutable.MapFrom(maps.All(map[string]uint64{"tester-1": 1000, "tester-2": 1000}))} // MapFrom
 }
 
 // ThreatModule registers the types and the system.
-func ThreatModule() cardinal.ModuleDef {
-	return cardinal.Module("threat",
-		cardinal.Component[Threat](),
-		cardinal.Command[Hit](),
-		cardinal.Event[TopThreat](),
-		cardinal.System[ThreatSystem](),
+func ThreatModule() world.ModuleDef {
+	return world.Module("threat",
+		world.Component[Threat](),
+		world.Command[Hit](),
+		world.Event[TopThreat](),
+		world.System[ThreatSystem](),
 	)
 }
 
 type ThreatSystem struct {
-	Hits    cardinal.Cmds[Hit]
-	Threats cardinal.Write[Threat]
-	Top     cardinal.Emit[TopThreat]
-	Log     cardinal.Log
+	Hits    world.Cmds[Hit]
+	Threats world.Write[Threat]
+	Top     world.Emit[TopThreat]
+	Log     world.Log
 }
 
-func (s ThreatSystem) Run(tick cardinal.Tick) {
+func (s ThreatSystem) Run(tick world.Tick) {
 	now := uint64(tick.Number)
 
 	var hits []Hit
 
-	s.Hits.Each(func(cmd cardinal.Cmd[Hit]) error {
+	s.Hits.Each(func(cmd world.Cmd[Hit]) error {
 		hits = append(hits, cmd.Body)
 
 		return nil

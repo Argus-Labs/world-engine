@@ -20,8 +20,8 @@
           },
 
           {
-            "group": "Cardinal",
-            "pages": ["cardinal/systems", "cardinal/journal", "cardinal/clients", "cardinal/telemetry"]
+            "group": "World",
+            "pages": ["world/systems", "world/journal", "world/clients", "world/telemetry"]
           },
 
           {

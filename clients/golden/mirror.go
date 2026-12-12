@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/replica"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/replica"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
 // MirrorState returns what a [replica.Mirror] holds as canonical JSON, in the form of the
@@ -33,7 +33,7 @@ func MirrorState(cat *wire.Catalog, lock *wire.Lock, m *replica.Mirror) string {
 			continue
 		}
 
-		rows := make(map[cardinal.Entity]string)
+		rows := make(map[world.Entity]string)
 		for e, row := range m.Rows(entry.ID) {
 			rows[e] = valueJSON(lock, entry, reflect.NewAt(entry.Type, row).Elem())
 		}

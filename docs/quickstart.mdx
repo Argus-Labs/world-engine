@@ -53,7 +53,7 @@ my-game/
     └── game/                  # the game package
         ├── module.go          # what the shard keeps, takes and runs
         ├── game_test.go
-        ├── cardinal.lock      # generated: the wire schema, never edited by hand
+        ├── world.lock      # generated: the wire schema, never edited by hand
         ├── game.proto         # generated
         └── wire.gen.go        # generated
 ```
@@ -63,12 +63,12 @@ Inside the project, `world` runs the CLI version that `go.mod` pins.
 ## 3. Run it without Docker
 
 ```bash
-CARDINAL_LISTEN=127.0.0.1:5000 CARDINAL_JOURNAL_DIR=./journal CARDINAL_DEBUG=true go run ./shards/game
+WORLD_LISTEN=127.0.0.1:5000 WORLD_JOURNAL_DIR=./journal WORLD_DEBUG=true go run ./shards/game
 ```
 
 The shard logs `the shard is serving` and ticks 20 times a second. Every tick goes to the
 journal in `./journal`, which you can replay later. The debug service is on the shard's management
-listener, `127.0.0.1:5001` unless `CARDINAL_MANAGEMENT_LISTEN` names another address, and not on
+listener, `127.0.0.1:5001` unless `WORLD_MANAGEMENT_LISTEN` names another address, and not on
 the address players connect to. From another terminal, pause the shard, step it one tick at a
 time, and let it go:
 
@@ -78,12 +78,12 @@ world debug step --url http://127.0.0.1:5001
 world debug resume --url http://127.0.0.1:5001
 ```
 
-A second shard on the same machine needs a `CARDINAL_MANAGEMENT_LISTEN` of its own. A listener off
-the loopback interface needs `CARDINAL_MANAGEMENT_TOKEN`. Other variables bound the outboxes
-(`CARDINAL_OUTBOX_MESSAGES`, `CARDINAL_OUTBOX_BYTES`, `CARDINAL_OUTBOX_MESSAGE_BYTES`), let a
-shard with links or durable commands skip the disk sync (`CARDINAL_UNSYNCED_EFFECTS`), and pin the
-simulation version as a last resort (`CARDINAL_SIM_VERSION`).
-[Journal and upgrades](/cardinal/journal#running-a-shard) lists them all.
+A second shard on the same machine needs a `WORLD_MANAGEMENT_LISTEN` of its own. A listener off
+the loopback interface needs `WORLD_MANAGEMENT_TOKEN`. Other variables bound the outboxes
+(`WORLD_OUTBOX_MESSAGES`, `WORLD_OUTBOX_BYTES`, `WORLD_OUTBOX_MESSAGE_BYTES`), let a
+shard with links or durable commands skip the disk sync (`WORLD_UNSYNCED_EFFECTS`), and pin the
+simulation version as a last resort (`WORLD_SIM_VERSION`).
+[Journal and upgrades](/world/journal#running-a-shard) lists them all.
 
 Press <kbd>Ctrl+C</kbd> to stop it. It syncs the journal and takes a last snapshot. Keep
 `journal/` out of version control.
@@ -97,7 +97,7 @@ takes four things: a component (`Score`), a command (`Collect`), an event (`Scor
 ```go shards/game/game/score.go
 package game
 
-import "github.com/argus-labs/world-engine/pkg/cardinal"
+import "github.com/argus-labs/world-engine/pkg/world"
 
 // Score is the points a player has collected.
 type Score struct {
@@ -109,21 +109,21 @@ type Collect struct{}
 
 // Scored tells a player their new score.
 type Scored struct {
-	Player cardinal.Identity
+	Player world.Identity
 	Points uint32
 }
 
 // ScoreSystem gives the sender of every Collect a point.
 type ScoreSystem struct {
-	Commands cardinal.Cmds[Collect]
-	Entities cardinal.Entities
-	Scores   cardinal.Write[Score]
-	Scored   cardinal.Emit[Scored]
+	Commands world.Cmds[Collect]
+	Entities world.Entities
+	Scores   world.Write[Score]
+	Scored   world.Emit[Scored]
 }
 
 // Run implements the system.
-func (s ScoreSystem) Run(cardinal.Tick) {
-	s.Commands.Each(func(cmd cardinal.Cmd[Collect]) error {
+func (s ScoreSystem) Run(world.Tick) {
+	s.Commands.Each(func(cmd world.Cmd[Collect]) error {
 		for e := range s.Entities.OwnedBy(cmd.Sender) {
 			score, ok := s.Scores.Get(e)
 			if !ok {
@@ -152,50 +152,50 @@ A system is a struct of handles, and the handles are all it can touch: `Cmds` ha
 `Scored` events. Each command runs on its own: an error from it undoes what it did and becomes the
 command's reply. The system edits a copy of the row (`Get`, then `Set`) rather than a pointer from
 `Mut`, which inside `Each` costs more with every command (see
-[Modules and systems](/cardinal/systems#writing-rows)).
+[Modules and systems](/world/systems#writing-rows)).
 
 Then declare the types and the system in the module. Replace `shards/game/game/module.go`:
 
 ```go shards/game/game/module.go
 // Package game is the shard's game: a score that players collect points for.
 //
-// The wire schema of the declared types is pinned in cardinal.lock, and wire.gen.go holds their
+// The wire schema of the declared types is pinned in world.lock, and wire.gen.go holds their
 // codecs: run `world gen ./shards/game/game` after changing a type, and commit what it writes.
 package game
 
 import (
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/transport"
 )
 
 // ModuleName prefixes the wire name of every type the module declares: "game.Score".
 const ModuleName = "game"
 
 // Module declares the game: its tables, its messages, and its systems in the order they run.
-func Module() cardinal.ModuleDef {
-	return cardinal.Module(ModuleName,
-		cardinal.Component[Score](cardinal.Public),
-		cardinal.Command[Collect](cardinal.Durable()),
-		cardinal.Event[Scored](cardinal.To(func(e Scored) cardinal.Identity { return e.Player })),
-		cardinal.System[ScoreSystem](),
+func Module() world.ModuleDef {
+	return world.Module(ModuleName,
+		world.Component[Score](world.Public),
+		world.Command[Collect](world.Durable()),
+		world.Event[Scored](world.To(func(e Scored) world.Identity { return e.Player })),
+		world.System[ScoreSystem](),
 	)
 }
 
 // Modules is the shard's manifest: the game's own module, and the framework modules it uses.
 // transport.Module declares the signals with which the host tells the game about its sessions.
-func Modules() []cardinal.ModuleDef {
-	return []cardinal.ModuleDef{
+func Modules() []world.ModuleDef {
+	return []world.ModuleDef{
 		transport.Module(),
 		Module(),
 	}
 }
 ```
 
-- `cardinal.Public` sends the `Score` rows to clients. A table is private to the server unless it
+- `world.Public` sends the `Score` rows to clients. A table is private to the server unless it
   says otherwise.
-- `cardinal.To` routes each `Scored` event to the player it names. Without it, every client
+- `world.To` routes each `Scored` event to the player it names. Without it, every client
   receives every event.
-- `cardinal.Durable` holds the reply to `Collect` until the tick that ran it is in the journal, so a
+- `world.Durable` holds the reply to `Collect` until the tick that ran it is in the journal, so a
   player whose `Collect` was answered keeps the point through a crash. The score and the `Scored`
   event go out at once. Players are a command's default senders, which needs no option.
 
@@ -212,7 +212,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal/cardinaltest"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 
 	"my-game/shards/game/game"
 )
@@ -220,7 +220,7 @@ import (
 func TestCollectCountsPoints(t *testing.T) {
 	t.Parallel()
 
-	w := cardinaltest.New(t, game.Modules()...)
+	w := worldtest.New(t, game.Modules()...)
 	lee := w.Player("lee")
 
 	for want := uint32(1); want <= 3; want++ {
@@ -228,16 +228,16 @@ func TestCollectCountsPoints(t *testing.T) {
 		w.Tick()
 		require.NoError(t, reply.Err())
 
-		require.Equal(t, []game.Scored{{Player: lee, Points: want}}, cardinaltest.Events[game.Scored](w))
+		require.Equal(t, []game.Scored{{Player: lee, Points: want}}, worldtest.Events[game.Scored](w))
 
-		score, ok := cardinaltest.Get[game.Score](w, w.OwnedBy(lee)[0])
+		score, ok := worldtest.Get[game.Score](w, w.OwnedBy(lee)[0])
 		require.True(t, ok)
 		require.Equal(t, want, score.Points)
 	}
 }
 ```
 
-`cardinaltest` also runs a second copy of the shard beside the first and fails the test when the
+`worldtest` also runs a second copy of the shard beside the first and fails the test when the
 two disagree on anything a tick produces, which catches most ordering bugs on the first run.
 
 ```bash
@@ -245,7 +245,7 @@ go test ./...
 ```
 
 `TestCollectCountsPoints` passes. `TestLockMatchesTheGame`, which the template ships, fails, and
-names the three types it does not find in `cardinal.lock`. That test is the check the host runs
+names the three types it does not find in `world.lock`. That test is the check the host runs
 when it boots: a game whose generated files are stale passes its own tests and still does not
 start. The next step fixes it.
 
@@ -255,7 +255,7 @@ start. The next step fixes it.
 world gen ./shards/game/game
 ```
 
-`world gen` gives each new type an ID in `cardinal.lock`, writes the Go codecs to `wire.gen.go`
+`world gen` gives each new type an ID in `world.lock`, writes the Go codecs to `wire.gen.go`
 and the protobuf schema to `game.proto`, and prints what changed. IDs and field numbers are never
 reused: review the lock's diff, and commit the three files with the change that caused them.
 `go test ./...` passes now.
@@ -308,7 +308,7 @@ the shards; `world purge` deletes the project's state.
 Each shard keeps its journal in a Docker volume. To replay it, stop the world and replay the shard
 by its ID: `world replay game` runs the shard's own image on the journal. A shard stopped cleanly
 writes a snapshot that its next build starts from. After a crash, a rebuilt shard can refuse its
-journal: see [When a rebuilt shard refuses its journal](/cardinal/journal#when-a-rebuilt-shard-refuses-its-journal).
+journal: see [When a rebuilt shard refuses its journal](/world/journal#when-a-rebuilt-shard-refuses-its-journal).
 
 <Note>
   A project scaffolded with `--template-dir` builds against your checkout through a `replace`,
@@ -318,16 +318,16 @@ journal: see [When a rebuilt shard refuses its journal](/cardinal/journal#when-a
 ## Next steps
 
 <CardGroup cols={2}>
-  <Card title="Modules and systems" icon="cubes" href="/cardinal/systems">
+  <Card title="Modules and systems" icon="cubes" href="/world/systems">
     Tables, systems and their access, commands, events and the rules state follows
   </Card>
-  <Card title="Journal and upgrades" icon="clock-rotate-left" href="/cardinal/journal">
+  <Card title="Journal and upgrades" icon="clock-rotate-left" href="/world/journal">
     What a shard keeps, what a restart recovers, and how to change a running game
   </Card>
-  <Card title="Clients" icon="plug" href="/cardinal/clients">
+  <Card title="Clients" icon="plug" href="/world/clients">
     The Go and C# (Unity) clients, and what JavaScript has
   </Card>
-  <Card title="Telemetry" icon="chart-line" href="/cardinal/telemetry">
+  <Card title="Telemetry" icon="chart-line" href="/world/telemetry">
     The metrics and spans a shard exports
   </Card>
 </CardGroup>

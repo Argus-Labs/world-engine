@@ -43,11 +43,11 @@ import (
 
 	"github.com/argus-labs/world-engine/clients/golden"
 	"github.com/argus-labs/world-engine/clients/golden/shatter/combat"
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/host"
-	"github.com/argus-labs/world-engine/pkg/cardinal/replica"
-	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/host"
+	"github.com/argus-labs/world-engine/pkg/world/replica"
+	"github.com/argus-labs/world-engine/pkg/world/transport"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
 // callTimeout bounds one session the program opens for itself.
@@ -66,12 +66,12 @@ func main() {
 // Seed spawns the entities a client can hit: the run's starting state.
 type Seed struct {
 	Targets  int
-	Entities cardinal.Entities
-	Health   cardinal.Write[combat.Health]
+	Entities world.Entities
+	Health   world.Write[combat.Health]
 }
 
 // Run implements the system.
-func (s Seed) Run(cardinal.Tick) {
+func (s Seed) Run(world.Tick) {
 	for range s.Targets {
 		s.Health.Set(s.Entities.Spawn("world"), combat.Health{Current: 100, Max: 100})
 	}
@@ -80,7 +80,7 @@ func (s Seed) Run(cardinal.Tick) {
 // live is the host being served, and what it takes to boot the next one.
 type live struct {
 	opts    host.Options
-	mods    []cardinal.ModuleDef
+	mods    []world.ModuleDef
 	lock    *wire.Lock
 	targets int
 
@@ -129,9 +129,9 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 			Sessions:      transport.Options{MaxPending: *maxPending},
 			Log:           zerolog.New(errOut).Level(zerolog.WarnLevel),
 		},
-		mods: []cardinal.ModuleDef{
+		mods: []world.ModuleDef{
 			combat.Module(),
-			cardinal.Module("arena", cardinal.Init(Seed{Targets: *targets})),
+			world.Module("arena", world.Init(Seed{Targets: *targets})),
 		},
 		lock:    lock,
 		targets: *targets,
@@ -314,7 +314,7 @@ func (l *live) attack(ctx context.Context, out io.Writer, identity, target, amou
 		return fmt.Errorf("the amount: %w", err)
 	}
 
-	command := combat.Attack{Target: cardinal.Entity(entity), Amount: int32(points)}
+	command := combat.Attack{Target: world.Entity(entity), Amount: int32(points)}
 
 	id, payload, err := golden.Encode(l.host.Catalog(), command)
 	if err != nil {

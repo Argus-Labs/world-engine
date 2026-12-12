@@ -5,15 +5,15 @@ package chat
 import (
 	_ "embed"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/bridge"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
-//go:embed cardinal.lock
+//go:embed world.lock
 var wireLock string
 
-// WireLock returns the text of the cardinal.lock these codecs were generated from. A host passes it to
+// WireLock returns the text of the world.lock these codecs were generated from. A host passes it to
 // wire.BindText, which refuses to start a shard whose types the lock does not pin.
 func WireLock() string {
 	return wireLock
@@ -89,7 +89,7 @@ func wireDecodeBridgeMoved(r *wire.Reader, v *bridge.Moved) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Player = wire.ReadString[cardinal.Identity](r)
+			v.Player = wire.ReadString[world.Identity](r)
 		case 2:
 			v.Nickname = wire.ReadString[string](r)
 		case 3:
@@ -106,7 +106,7 @@ func wireDecodeBridgeSaid(r *wire.Reader, v *bridge.Said) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Player = wire.ReadString[cardinal.Identity](r)
+			v.Player = wire.ReadString[world.Identity](r)
 		case 2:
 			v.Text = wire.ReadString[string](r)
 		default:
@@ -125,7 +125,7 @@ func wireDecodeLine(r *wire.Reader, v *Line) {
 		case 3:
 			v.Text = wire.ReadString[string](r)
 		case 4:
-			v.At = wire.ReadUint[cardinal.TickNum](r)
+			v.At = wire.ReadUint[world.TickNum](r)
 		default:
 			r.Skip()
 		}

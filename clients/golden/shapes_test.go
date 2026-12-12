@@ -10,8 +10,8 @@ import (
 	"github.com/argus-labs/world-engine/clients/golden"
 	"github.com/argus-labs/world-engine/clients/golden/shapes"
 	"github.com/argus-labs/world-engine/clients/golden/shapes/depot"
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	"github.com/argus-labs/world-engine/pkg/world"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // The shapes fixture: a registered type of every kind and a field of every shape, so its
@@ -50,7 +50,7 @@ func shapesState(t *testing.T) *golden.Script {
 	s.Comment("not a struct is a message with the one field Value.")
 	s.Connect()
 	s.Recv(f.hello(7, 60))
-	s.Recv(f.baseline(&cardinalv2.Baseline{
+	s.Recv(f.baseline(&worldv2.Baseline{
 		Tick: 1,
 		More: true,
 		Tables: f.upserts(
@@ -65,7 +65,7 @@ func shapesState(t *testing.T) *golden.Script {
 			Grid:   shapes.Grid{0, 0, 0, 9},
 		}),
 	}))
-	s.Recv(f.baseline(&cardinalv2.Baseline{
+	s.Recv(f.baseline(&worldv2.Baseline{
 		Tick: 1,
 		Tables: f.upserts(
 			row{a, fullMeasures()}, row{b, shapes.Measures{}},
@@ -77,7 +77,7 @@ func shapesState(t *testing.T) *golden.Script {
 	}))
 
 	s.Comment("A frame that sets rows and singletons to zero, and zero rows to something.")
-	s.Recv(f.tick(&cardinalv2.TickFrame{
+	s.Recv(f.tick(&worldv2.TickFrame{
 		Tick: 2,
 		Upserts: f.upserts(
 			row{a, highScalars()}, row{b, shapes.Scalars{}},
@@ -91,7 +91,7 @@ func shapesState(t *testing.T) *golden.Script {
 	s.Comment("is told: the baseline itself is the news.")
 	s.Connect()
 	s.Recv(f.hello(7, 60))
-	s.Recv(f.baseline(&cardinalv2.Baseline{
+	s.Recv(f.baseline(&worldv2.Baseline{
 		Tick:       9,
 		Tables:     f.upserts(row{c, shapes.Grid{1, 2, 3, 4}}),
 		Singletons: f.singletons(shapes.Heat(negZero())),
@@ -111,14 +111,14 @@ func shapesCollections(t *testing.T) *golden.Script {
 	s.Comment("A row of every shape, and the same row with nothing in it: every array is then its zeros.")
 	s.Connect()
 	s.Recv(f.hello(7, 60))
-	s.Recv(f.baseline(&cardinalv2.Baseline{
+	s.Recv(f.baseline(&worldv2.Baseline{
 		Tick:   1,
 		Tables: f.upserts(row{a, shapes.Shapes{}}, row{b, fullShapes()}),
 	}))
 
 	s.Comment("An event that carries every shape, the same event with nothing in it, and events of two")
 	s.Comment("modules. The full row goes.")
-	s.Recv(f.tick(&cardinalv2.TickFrame{
+	s.Recv(f.tick(&worldv2.TickFrame{
 		Tick: 2,
 		Events: f.events(
 			shapes.Echo{All: fullEverything(), From: b},
@@ -134,16 +134,16 @@ func shapesCollections(t *testing.T) *golden.Script {
 	f.command(s, shapes.Submit{All: fullEverything(), Seq: math.MaxUint32})
 	f.command(s, shapes.Submit{})
 	f.command(s, shapes.Submit{All: shapes.Everything{Scalars: lowScalars(), Grid: shapes.Grid{-1, 0, 0, 0}}})
-	f.command(s, shapes.Order{Dish: "soup", Count: math.MaxUint16, Notes: cardinal.ListOf("hot", ""), For: b})
+	f.command(s, shapes.Order{Dish: "soup", Count: math.MaxUint16, Notes: world.ListOf("hot", ""), For: b})
 	f.command(s, shapes.Order{})
 	f.command(s, depot.Restock{Jar: someJar(), Count: 3, At: depot.Vec{X: 1, Y: 2, Z: 3}})
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 3, Replies: []*cardinalv2.Reply{
-		reply(1, cardinalv2.ReplyCode_REPLY_CODE_OK, ""),
-		reply(2, cardinalv2.ReplyCode_REPLY_CODE_OK, ""),
-		reply(3, cardinalv2.ReplyCode_REPLY_CODE_OK, ""),
-		reply(4, cardinalv2.ReplyCode_REPLY_CODE_REJECTED, "the kitchen is closed"),
-		reply(5, cardinalv2.ReplyCode_REPLY_CODE_OK, ""),
-		reply(6, cardinalv2.ReplyCode_REPLY_CODE_FORBIDDEN, ""),
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 3, Replies: []*worldv2.Reply{
+		reply(1, worldv2.ReplyCode_REPLY_CODE_OK, ""),
+		reply(2, worldv2.ReplyCode_REPLY_CODE_OK, ""),
+		reply(3, worldv2.ReplyCode_REPLY_CODE_OK, ""),
+		reply(4, worldv2.ReplyCode_REPLY_CODE_REJECTED, "the kitchen is closed"),
+		reply(5, worldv2.ReplyCode_REPLY_CODE_OK, ""),
+		reply(6, worldv2.ReplyCode_REPLY_CODE_FORBIDDEN, ""),
 	}}))
 
 	return s
@@ -164,8 +164,8 @@ func shapesLarge(t *testing.T) *golden.Script {
 	s.Comment("entries; then the same in a command.")
 	s.Connect()
 	s.Recv(f.hello(7, 60))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 1, Tables: f.upserts(row{a, large})}))
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 2, Deletes: f.deletes(row{a, shapes.Shapes{}})}))
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 1, Tables: f.upserts(row{a, large})}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 2, Deletes: f.deletes(row{a, shapes.Shapes{}})}))
 	f.command(s, shapes.Submit{All: shapes.Everything{Shapes: large}})
 
 	return s
@@ -187,7 +187,7 @@ func shapesDeep(t *testing.T) *golden.Script {
 	s.Comment("lists of lists. An entry and its value are two levels, and so are a wrapper and its element.")
 	s.Connect()
 	s.Recv(f.hello(7, 60))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 1, Tables: f.upserts(
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 1, Tables: f.upserts(
 		row{a, chain(deepest, viaKids)}, row{b, chain(deepest, viaMem)}, row{c, chain(deepest, viaRows)},
 	)}))
 
@@ -196,7 +196,7 @@ func shapesDeep(t *testing.T) *golden.Script {
 		s.Session()
 		s.Connect()
 		s.Recv(f.hello(7, 60))
-		s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 1, Tables: f.upserts(row{a, chain(deepest+1, hop)})}))
+		s.Recv(f.baseline(&worldv2.Baseline{Tick: 1, Tables: f.upserts(row{a, chain(deepest+1, hop)})}))
 	}
 
 	return s
@@ -216,16 +216,16 @@ func shapesOdd(t *testing.T) *golden.Script {
 	s.Comment("are not the one NaN the shard writes.")
 	s.Connect()
 	s.Recv(f.hello(7, 60))
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 1, Tables: f.rawUpserts(shapes.Scalars{}, a, oddScalars(f, b))}))
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 1, Tables: f.rawUpserts(shapes.Scalars{}, a, oddScalars(f, b))}))
 
 	s.Comment("Collections: lists unpacked, in pieces and with other fields between the pieces; arrays the")
 	s.Comment("same; bytes twice; map entries backwards, without a key, without a value, twice, and out of")
 	s.Comment("order; wrappers with fields nobody knows.")
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 2, Upserts: f.rawUpserts(shapes.Shapes{}, a, oddShapes(f, a, b))}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 2, Upserts: f.rawUpserts(shapes.Shapes{}, a, oddShapes(f, a, b))}))
 
 	s.Comment("A queue's item type and a signal have type IDs, and a client has no table for them: rows of")
 	s.Comment("theirs are skipped like those of a type nobody knows.")
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 3, Upserts: []*cardinalv2.TableUpserts{
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 3, Upserts: []*worldv2.TableUpserts{
 		{TypeId: f.typeID(shapes.Ticket{}), Indexes: []uint32{1}, Generations: []uint32{1}, Rows: [][]byte{{0xff}}},
 		{TypeId: f.typeID(shapes.Bell{}), Indexes: []uint32{1}, Generations: []uint32{1}, Rows: [][]byte{{0xff}}},
 	}}))
@@ -233,7 +233,7 @@ func shapesOdd(t *testing.T) *golden.Script {
 	return s
 }
 
-func oddScalars(f fixture, e cardinal.Entity) []byte {
+func oddScalars(f fixture, e world.Entity) []byte {
 	n := f.nums("shapes.Scalars")
 	overlong := func(b []byte, num protowire.Number, sevens ...byte) []byte {
 		return append(protowire.AppendTag(b, num, protowire.VarintType), sevens...)
@@ -264,7 +264,7 @@ func oddScalars(f fixture, e cardinal.Entity) []byte {
 	return unknowns(row, 200)
 }
 
-func oddShapes(f fixture, near, far cardinal.Entity) []byte {
+func oddShapes(f fixture, near, far world.Entity) []byte {
 	n := f.nums("shapes.Shapes")
 	f32, f64 := math.Float32bits, math.Float64bits
 	fixed64s := func(values ...uint64) []byte {
@@ -387,7 +387,7 @@ func shapesMalformed(t *testing.T) *golden.Script {
 	}
 	bad := func(why string, of any, payload []byte) {
 		start(why)
-		s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 1, Tables: f.rawUpserts(of, a, payload)}))
+		s.Recv(f.baseline(&worldv2.Baseline{Tick: 1, Tables: f.rawUpserts(of, a, payload)}))
 	}
 
 	scalars, all := shapes.Scalars{}, shapes.Shapes{}
@@ -440,13 +440,13 @@ func shapesMalformed(t *testing.T) *golden.Script {
 	bad("A registered array one element short.", shapes.Grid{}, field(nil, 1, packed(1, 2, 3)))
 
 	start("A singleton whose field has the wrong wire type.")
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 1, Singletons: []*cardinalv2.SingletonUpsert{
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 1, Singletons: []*worldv2.SingletonUpsert{
 		{TypeId: f.typeID(shapes.Round{}), Value: fixed32(nil, 1, 1)},
 	}}))
 
 	start("An event whose field has the wrong wire type.")
-	s.Recv(f.baseline(&cardinalv2.Baseline{Tick: 1}))
-	s.Recv(f.tick(&cardinalv2.TickFrame{Tick: 2, Events: []*cardinalv2.EventBatch{
+	s.Recv(f.baseline(&worldv2.Baseline{Tick: 1}))
+	s.Recv(f.tick(&worldv2.TickFrame{Tick: 2, Events: []*worldv2.EventBatch{
 		{TypeId: f.typeID(shapes.Served{}), Payloads: [][]byte{varint(nil, 1, 1)}},
 	}}))
 

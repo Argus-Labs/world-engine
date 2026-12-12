@@ -23,7 +23,7 @@ import (
 // instance game-2 of project demo, with a management token.
 func stoppedShard() container.InspectResponse {
 	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}, ManagementToken: "t0k3n"}
-	svc := service.CardinalFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game-2"}, 1)
+	svc := service.WorldFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game-2"}, 1)
 
 	return container.InspectResponse{
 		Image:      "sha256:0123456789abcdef",
@@ -52,16 +52,16 @@ func TestShardJournalIsWhatLastRanOnIt(t *testing.T) {
 	assert.Equal(t, inspect.Config.Image, got.ImageName)
 
 	assert.Contains(t, got.Env, "PATH=/bin")
-	assert.Contains(t, got.Env, "CARDINAL_PROJECT=demo")
-	assert.Contains(t, got.Env, "CARDINAL_SHARD_ID=game-2")
-	assert.Contains(t, got.Env, "CARDINAL_JOURNAL_DIR=/journal")
+	assert.Contains(t, got.Env, "WORLD_PROJECT=demo")
+	assert.Contains(t, got.Env, "WORLD_SHARD_ID=game-2")
+	assert.Contains(t, got.Env, "WORLD_JOURNAL_DIR=/journal")
 
 	for _, kv := range got.Env {
-		assert.False(t, strings.HasPrefix(kv, "CARDINAL_MANAGEMENT_"), kv)
+		assert.False(t, strings.HasPrefix(kv, "WORLD_MANAGEMENT_"), kv)
 	}
 
 	// The container's own environment is left as it was.
-	assert.Contains(t, inspect.Config.Env, "CARDINAL_MANAGEMENT_TOKEN=t0k3n")
+	assert.Contains(t, inspect.Config.Env, "WORLD_MANAGEMENT_TOKEN=t0k3n")
 }
 
 func TestShardJournalOfAShardThatCannotBeReplayed(t *testing.T) {

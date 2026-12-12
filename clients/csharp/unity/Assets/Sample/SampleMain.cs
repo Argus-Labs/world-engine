@@ -1,19 +1,19 @@
 using System;
 using UnityEngine;
 
-namespace WorldEngine.Cardinal.UnitySample
+namespace WorldEngine.World.UnitySample
 {
     /// <summary>
     /// Where the sample player starts. Its command line says what it does, so that a test can run
     /// it with no window (<c>-batchmode -nographics</c>) and read what it did from its log:
     /// <list type="bullet">
-    /// <item><c>-cardinalHost http://127.0.0.1:PORT [-cardinalPlayer NAME] [-cardinalStream open|subscribe]</c>
+    /// <item><c>-worldHost http://127.0.0.1:PORT [-worldPlayer NAME] [-worldStream open|subscribe]</c>
     /// connects to a shard that serves the ShatterMark sample, awaits a command and watches a table
     /// (<see cref="LiveSample"/>, which says what the two streams are).</item>
-    /// <item><c>-cardinalHost ... -cardinalEnd replaced|flooded</c> sends until the shard ends the
+    /// <item><c>-worldHost ... -worldEnd replaced|flooded</c> sends until the shard ends the
     /// session, and reports what the session and its transport made of the end
     /// (<see cref="EndedSample"/>).</item>
-    /// <item><c>-cardinalBench DIRECTORY</c> applies the recorded frames of the golden corpus in
+    /// <item><c>-worldBench DIRECTORY</c> applies the recorded frames of the golden corpus in
     /// that directory and reports what they allocate (<see cref="BenchRunner"/>).</item>
     /// </list>
     /// Every line it reports starts with SAMPLE or BENCH. It exits with 0 when all went as it
@@ -24,28 +24,28 @@ namespace WorldEngine.Cardinal.UnitySample
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void Start()
         {
-            string? bench = Argument("-cardinalBench");
-            string? host = Argument("-cardinalHost");
+            string? bench = Argument("-worldBench");
+            string? host = Argument("-worldHost");
 
             if (bench != null)
             {
                 Application.Quit(BenchRunner.Run(bench));
             }
-            else if (host != null && Argument("-cardinalEnd") is string end)
+            else if (host != null && Argument("-worldEnd") is string end)
             {
-                var sample = new GameObject("Cardinal ended sample");
+                var sample = new GameObject("World ended sample");
                 UnityEngine.Object.DontDestroyOnLoad(sample);
-                sample.AddComponent<EndedSample>().Begin(host, Argument("-cardinalPlayer") ?? "unity", Argument("-cardinalStream") != "subscribe", end);
+                sample.AddComponent<EndedSample>().Begin(host, Argument("-worldPlayer") ?? "unity", Argument("-worldStream") != "subscribe", end);
             }
             else if (host != null)
             {
-                var sample = new GameObject("Cardinal sample");
+                var sample = new GameObject("World sample");
                 UnityEngine.Object.DontDestroyOnLoad(sample);
-                sample.AddComponent<LiveSample>().Begin(host, Argument("-cardinalPlayer") ?? "unity", Argument("-cardinalStream") != "subscribe");
+                sample.AddComponent<LiveSample>().Begin(host, Argument("-worldPlayer") ?? "unity", Argument("-worldStream") != "subscribe");
             }
             else
             {
-                Say("SAMPLE nothing to do: start the player with -cardinalHost ADDRESS or -cardinalBench DIRECTORY");
+                Say("SAMPLE nothing to do: start the player with -worldHost ADDRESS or -worldBench DIRECTORY");
                 Application.Quit(2);
             }
         }

@@ -9,7 +9,7 @@ import (
 
 	"github.com/argus-labs/world-engine/clients/golden"
 	"github.com/argus-labs/world-engine/clients/golden/shatter/combat"
-	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
 // TestAReplyBatchCompletesItsCommandAndChangesNothingElse: a reply that travels outside the frames
@@ -24,7 +24,7 @@ func TestAReplyBatchCompletesItsCommandAndChangesNothingElse(t *testing.T) {
 	client := golden.NewClient(f.cat, f.lock)
 	client.Connect()
 	client.Receive(f.helloIn(41, 20, "space-A"))
-	client.Receive(f.baseline(&cardinalv2.Baseline{
+	client.Receive(f.baseline(&worldv2.Baseline{
 		Tick: 5, Tables: f.upserts(row{alice, combat.Health{Current: 100, Max: 100}}),
 	}))
 
@@ -32,14 +32,14 @@ func TestAReplyBatchCompletesItsCommandAndChangesNothingElse(t *testing.T) {
 	require.NoError(t, err)
 
 	// The frame of the tick that ran the command: what it did, and no reply.
-	client.Receive(f.tick(&cardinalv2.TickFrame{Tick: 6, Upserts: f.upserts(row{alice, marked(66)})}))
+	client.Receive(f.tick(&worldv2.TickFrame{Tick: 6, Upserts: f.upserts(row{alice, marked(66)})}))
 	client.Want()
-	client.Receive(f.tick(&cardinalv2.TickFrame{Tick: 7}))
+	client.Receive(f.tick(&worldv2.TickFrame{Tick: 7}))
 
 	before := client.Want()
 	require.Contains(t, before, `"pending":["1"],"trace":["frame 7 skipped 0"],"state":{"ready":true,"tick":"7",`)
 
-	client.Receive(f.batch(answer(1, cardinalv2.ReplyCode_REPLY_CODE_OK, "", 6)))
+	client.Receive(f.batch(answer(1, worldv2.ReplyCode_REPLY_CODE_OK, "", 6)))
 
 	// Nothing but the command's outcome: the same state, of the same tick.
 	want := strings.Replace(
@@ -64,8 +64,8 @@ func TestAReplyBatchBreaksTheProtocolWhereATickFrameDoes(t *testing.T) {
 	alice, _, _, _, _ := shatterCast()
 	one := f.upserts(row{alice, combat.Health{Current: 1, Max: 1}})
 	hello := f.helloIn(41, 20, "space-A")
-	whole := f.baseline(&cardinalv2.Baseline{Tick: 5, Tables: one})
-	part := f.baseline(&cardinalv2.Baseline{Tick: 5, More: true, Tables: one})
+	whole := f.baseline(&worldv2.Baseline{Tick: 5, Tables: one})
+	part := f.baseline(&worldv2.Baseline{Tick: 5, More: true, Tables: one})
 
 	cases := []struct {
 		name string
@@ -106,10 +106,10 @@ func TestAReplyBatchBreaksTheProtocolWhereATickFrameDoes(t *testing.T) {
 				return client.Want()
 			}
 
-			batch := play(f.batch(answer(1, cardinalv2.ReplyCode_REPLY_CODE_OK, "", 6)))
-			frame := play(f.tick(&cardinalv2.TickFrame{
+			batch := play(f.batch(answer(1, worldv2.ReplyCode_REPLY_CODE_OK, "", 6)))
+			frame := play(f.tick(&worldv2.TickFrame{
 				Tick:    6,
-				Replies: []*cardinalv2.Reply{reply(1, cardinalv2.ReplyCode_REPLY_CODE_OK, "")},
+				Replies: []*worldv2.Reply{reply(1, worldv2.ReplyCode_REPLY_CODE_OK, "")},
 			}))
 
 			if tc.broken {

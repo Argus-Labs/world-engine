@@ -5,14 +5,14 @@ package combat
 import (
 	_ "embed"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
-//go:embed cardinal.lock
+//go:embed world.lock
 var wireLock string
 
-// WireLock returns the text of the cardinal.lock these codecs were generated from. A host passes it to
+// WireLock returns the text of the world.lock these codecs were generated from. A host passes it to
 // wire.BindText, which refuses to start a shard whose types the lock does not pin.
 func WireLock() string {
 	return wireLock
@@ -156,9 +156,9 @@ func wireDecodeContactPair(r *wire.Reader, v *ContactPair) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.A = wire.ReadFixed64[cardinal.Entity](r)
+			v.A = wire.ReadFixed64[world.Entity](r)
 		case 2:
-			v.B = wire.ReadFixed64[cardinal.Entity](r)
+			v.B = wire.ReadFixed64[world.Entity](r)
 		default:
 			r.Skip()
 		}
@@ -180,7 +180,7 @@ func wireDecodeEnemyDeath(r *wire.Reader, v *EnemyDeath) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Enemy = wire.ReadFixed64[cardinal.Entity](r)
+			v.Enemy = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			sub := r.Message()
 			wireDecodePosition(&sub, &v.Pos)
@@ -221,7 +221,7 @@ func wireDecodeHealthIntent(r *wire.Reader, v *HealthIntent) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Player = wire.ReadFixed64[cardinal.Entity](r)
+			v.Player = wire.ReadFixed64[world.Entity](r)
 		case 2:
 			v.DeltaHP = wire.ReadSint[int](r)
 		default:
@@ -234,7 +234,7 @@ func wireDecodeHit(r *wire.Reader, v *Hit) {
 	for r.Next() {
 		switch r.Num() {
 		case 1:
-			v.Target = wire.ReadFixed64[cardinal.Entity](r)
+			v.Target = wire.ReadFixed64[world.Entity](r)
 		default:
 			r.Skip()
 		}
@@ -377,7 +377,7 @@ func wireEqualVelocity(a, b *Velocity) bool {
 		wire.EqualFloat64(a.Y, b.Y)
 }
 
-func wireFieldListOfString(b []byte, num uint32, v *cardinal.List[string]) []byte {
+func wireFieldListOfString(b []byte, num uint32, v *world.List[string]) []byte {
 	for e := range v.Values() {
 		b = wire.PutString(b, num, e)
 	}

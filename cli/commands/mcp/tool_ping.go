@@ -12,7 +12,7 @@ import (
 func registerPingTool(srv *server.MCPServer) {
 	pingTool := mcp.NewTool(
 		"ping",
-		mcp.WithDescription("Simple health check for the Cardinal MCP server"),
+		mcp.WithDescription("Simple health check for the World MCP server"),
 	)
 	srv.AddTool(pingTool, pingHandler)
 }
@@ -20,5 +20,5 @@ func registerPingTool(srv *server.MCPServer) {
 // pingHandler implements the "ping" tool. It is intentionally trivial and
 // just proves the MCP server is wired up correctly.
 func pingHandler(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return mcp.NewToolResultText("cardinal-mcp is running"), nil
+	return mcp.NewToolResultText("world-mcp is running"), nil
 }

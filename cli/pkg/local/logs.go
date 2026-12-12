@@ -53,7 +53,7 @@ func (r *Runtime) StreamShardLogs(
 	active := 0
 
 	for _, sh := range instances {
-		name := service.CardinalShardContainerName(r.project(), sh.InstanceID)
+		name := service.WorldShardContainerName(r.project(), sh.InstanceID)
 		active++
 
 		go func(name string) {
@@ -63,7 +63,7 @@ func (r *Runtime) StreamShardLogs(
 
 	byContainer := map[string]worldtoml.Shard{}
 	for _, sh := range instances {
-		byContainer[service.CardinalShardContainerName(r.project(), sh.InstanceID)] = sh
+		byContainer[service.WorldShardContainerName(r.project(), sh.InstanceID)] = sh
 	}
 
 	return pumpLogs(ctx, entries, errCh, active, false, func(e docker.LogEntry) {

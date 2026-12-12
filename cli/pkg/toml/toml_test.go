@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/world"
 
 	"github.com/argus-labs/world-engine/cli/pkg/toml"
 )
@@ -634,12 +634,12 @@ func TestLoad_TickRateWithNoInterval_ReturnsError(t *testing.T) {
 	tick_rate = %d
 	`
 
-	cfg, err := toml.Load(strings.NewReader(fmt.Sprintf(sample, cardinal.MaxTickRate)))
+	cfg, err := toml.Load(strings.NewReader(fmt.Sprintf(sample, world.MaxTickRate)))
 	require.NoError(t, err)
-	require.Equal(t, int32(cardinal.MaxTickRate), cfg.Shards[0].TickRate)
+	require.Equal(t, int32(world.MaxTickRate), cfg.Shards[0].TickRate)
 
-	_, err = toml.Load(strings.NewReader(fmt.Sprintf(sample, cardinal.MaxTickRate+1)))
-	require.ErrorIs(t, err, cardinal.ErrInvalidTickRate)
+	_, err = toml.Load(strings.NewReader(fmt.Sprintf(sample, world.MaxTickRate+1)))
+	require.ErrorIs(t, err, world.ErrInvalidTickRate)
 	require.ErrorContains(t, err, "shards[0].tick_rate")
 }
 
@@ -1258,18 +1258,18 @@ mode = "PRIMARY"
 	require.ErrorContains(t, err, "must be LEADER or FOLLOWER")
 }
 
-// Cardinal appends /auth/jwks to the URL string, so anything after the path is rejected
+// World appends /auth/jwks to the URL string, so anything after the path is rejected
 // and every trailing slash is dropped.
 func TestLoad_AuthURLShape(t *testing.T) {
-	const world = "organization = \"o\"\nproject = \"g\"\n[[shards]]\nid = \"a\"\npath = \"a\"\n[auth]\nmode = \"argus\"\n"
+	const worldToml = "organization = \"o\"\nproject = \"g\"\n[[shards]]\nid = \"a\"\npath = \"a\"\n[auth]\nmode = \"argus\"\n"
 	for _, bad := range []string{"https://api.argus.dev?x=1", "https://api.argus.dev/#frag", "https://api.argus.dev/?"} {
-		_, err := toml.Load(strings.NewReader(world + "url = \"" + bad + "\"\n"))
+		_, err := toml.Load(strings.NewReader(worldToml + "url = \"" + bad + "\"\n"))
 		if err == nil || !strings.Contains(err.Error(), "query or fragment") {
 			t.Errorf("%s: err = %v, want a query/fragment rejection", bad, err)
 		}
 	}
 
-	cfg, err := toml.Load(strings.NewReader(world + "url = \"https://api.argus.dev//\"\n"))
+	cfg, err := toml.Load(strings.NewReader(worldToml + "url = \"https://api.argus.dev//\"\n"))
 	if err != nil {
 		t.Fatal(err)
 	}

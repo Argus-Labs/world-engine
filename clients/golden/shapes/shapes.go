@@ -12,8 +12,8 @@ package shapes
 
 import (
 	"github.com/argus-labs/world-engine/clients/golden/shapes/depot"
-	"github.com/argus-labs/world-engine/pkg/cardinal"
-	"github.com/argus-labs/world-engine/pkg/cardinal/fixed"
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/fixed"
 )
 
 // Named scalars and arrays. On the wire each travels as its underlying type.
@@ -47,9 +47,9 @@ type Cell struct {
 type Leaf struct {
 	Name string
 	Heat Heat
-	Kids cardinal.List[Leaf]
-	Mem  cardinal.Map[string, Leaf]
-	Rows cardinal.List[cardinal.List[Leaf]]
+	Kids world.List[Leaf]
+	Mem  world.Map[string, Leaf]
+	Rows world.List[world.List[Leaf]]
 }
 
 // Scalars is a component with one field of every scalar type.
@@ -68,7 +68,7 @@ type Scalars struct {
 	F32   float32
 	F64   float64
 	S     string
-	E     cardinal.Entity
+	E     world.Entity
 	Fix   fixed.Fixed
 	Flag  Flag
 	Score Score
@@ -76,7 +76,7 @@ type Scalars struct {
 	Heat  Heat
 	Label Label
 	Level Level
-	Tick  cardinal.TickNum
+	Tick  world.TickNum
 }
 
 // Shapes is a component with one field of every shape that is not a scalar.
@@ -90,7 +90,7 @@ type Shapes struct {
 	Far    depot.Vec
 	Hash   Hash
 	Raw    [5]byte
-	Blob   cardinal.List[byte]
+	Blob   world.List[byte]
 	Grid   Grid
 	Vecs   [2]Vec
 	Cells  [3]Cell
@@ -98,64 +98,64 @@ type Shapes struct {
 	Heats  [3]Heat
 	Flags  [3]Flag
 	Levels [3]Level
-	Ents   [2]cardinal.Entity
+	Ents   [2]world.Entity
 
-	Ints    cardinal.List[int32]
-	Longs   cardinal.List[int64]
-	Narrow  cardinal.List[uint16]
-	Wide    cardinal.List[uint64]
-	Bools   cardinal.List[bool]
-	Ratios  cardinal.List[Ratio]
-	Doubles cardinal.List[float64]
-	Strs    cardinal.List[string]
-	VecList cardinal.List[Vec]
-	Cells2  cardinal.List[Cell]
-	Leaves  cardinal.List[Leaf]
-	Jars    cardinal.List[depot.Jar]
-	Targets cardinal.List[cardinal.Entity]
-	Hashes  cardinal.List[Hash]
-	Blobs   cardinal.List[cardinal.List[byte]]
-	Pairs   cardinal.List[[2]float32]
-	Nested  cardinal.List[cardinal.List[int32]]
-	Deep    cardinal.List[cardinal.List[cardinal.List[string]]]
-	Maps    cardinal.List[cardinal.Map[string, int]]
-	Lists   [2]cardinal.List[string]
+	Ints    world.List[int32]
+	Longs   world.List[int64]
+	Narrow  world.List[uint16]
+	Wide    world.List[uint64]
+	Bools   world.List[bool]
+	Ratios  world.List[Ratio]
+	Doubles world.List[float64]
+	Strs    world.List[string]
+	VecList world.List[Vec]
+	Cells2  world.List[Cell]
+	Leaves  world.List[Leaf]
+	Jars    world.List[depot.Jar]
+	Targets world.List[world.Entity]
+	Hashes  world.List[Hash]
+	Blobs   world.List[world.List[byte]]
+	Pairs   world.List[[2]float32]
+	Nested  world.List[world.List[int32]]
+	Deep    world.List[world.List[world.List[string]]]
+	Maps    world.List[world.Map[string, int]]
+	Lists   [2]world.List[string]
 	Grids   [2][3]int16
 
-	ByName  cardinal.Map[string, float32]
-	ByID    cardinal.Map[int16, Leaf]
-	ByLong  cardinal.Map[int64, uint32]
-	ByKey   cardinal.Map[uint64, cardinal.List[int64]]
-	ByLabel cardinal.Map[Label, [2]Vec]
-	ByEnt   cardinal.Map[cardinal.Entity, bool]
-	ByLevel cardinal.Map[Level, Cell]
-	OfMaps  cardinal.Map[string, cardinal.Map[int32, bool]]
-	OfBlobs cardinal.Map[string, cardinal.List[byte]]
-	OfHash  cardinal.Map[int8, Hash]
-	OfEnts  cardinal.Map[uint32, cardinal.Entity]
+	ByName  world.Map[string, float32]
+	ByID    world.Map[int16, Leaf]
+	ByLong  world.Map[int64, uint32]
+	ByKey   world.Map[uint64, world.List[int64]]
+	ByLabel world.Map[Label, [2]Vec]
+	ByEnt   world.Map[world.Entity, bool]
+	ByLevel world.Map[Level, Cell]
+	OfMaps  world.Map[string, world.Map[int32, bool]]
+	OfBlobs world.Map[string, world.List[byte]]
+	OfHash  world.Map[int8, Hash]
+	OfEnts  world.Map[uint32, world.Entity]
 }
 
 // Measures holds fixed-point numbers in every place a number can be.
 type Measures struct {
 	Weight   fixed.Fixed
 	Row      [3]fixed.Fixed
-	Weights  cardinal.List[fixed.Fixed]
-	ByName   cardinal.Map[string, fixed.Fixed]
-	ByWeight cardinal.Map[fixed.Fixed, string]
-	Tiers    cardinal.List[cardinal.List[fixed.Fixed]]
-	Steps    cardinal.List[[2]fixed.Fixed]
+	Weights  world.List[fixed.Fixed]
+	ByName   world.Map[string, fixed.Fixed]
+	ByWeight world.Map[fixed.Fixed, string]
+	Tiers    world.List[world.List[fixed.Fixed]]
+	Steps    world.List[[2]fixed.Fixed]
 }
 
 // Empty is a component with no fields.
 type Empty struct{}
 
 // The types below have the names of types a client's language or library already has. A field of
-// type cardinal.Entity beside a type named Entity is the case that matters most.
+// type world.Entity beside a type named Entity is the case that matters most.
 type (
-	// Entity is not cardinal.Entity.
+	// Entity is not world.Entity.
 	Entity struct {
-		ID    cardinal.Entity
-		Other cardinal.Entity
+		ID    world.Entity
+		Other world.Entity
 	}
 	// Result is what a client's library calls the outcome of a command.
 	Result struct {
@@ -172,7 +172,7 @@ type (
 		Entity Entity
 	}
 	// Table is what a client's library keeps rows in.
-	Table struct{ Rows cardinal.List[System] }
+	Table struct{ Rows world.List[System] }
 )
 
 // Words is a component whose fields have names a client's language reserves, or that every type
@@ -183,10 +183,10 @@ type Words struct {
 	In          uint8
 	Out         uint8
 	Ref         string
-	Params      cardinal.List[string]
+	Params      world.List[string]
 	Default     Vec
 	Lock        [2]int32
-	Object      cardinal.Map[string, int32]
+	Object      world.Map[string, int32]
 	String      string
 	Namespace   Label
 	Words       bool
@@ -214,16 +214,16 @@ type Everything struct {
 // Ticket is an item of a queue: state a client never sees.
 type Ticket struct {
 	Dish   Label
-	Due    cardinal.TickNum
+	Due    world.TickNum
 	Weight fixed.Fixed
-	Extras cardinal.List[string]
+	Extras world.List[string]
 }
 
 // Round is a singleton.
 type Round struct {
 	Number uint32
 	Best   Vec
-	Board  cardinal.Map[string, Score]
+	Board  world.Map[string, Score]
 	Grid   Grid
 }
 
@@ -231,8 +231,8 @@ type Round struct {
 type Order struct {
 	Dish  Label
 	Count uint16
-	Notes cardinal.List[string]
-	For   cardinal.Entity
+	Notes world.List[string]
+	For   world.Entity
 }
 
 // Submit is a command that carries every shape.
@@ -244,7 +244,7 @@ type Submit struct {
 // Served is a small event.
 type Served struct {
 	Dish Label
-	To   cardinal.Entity
+	To   world.Entity
 	Heat Heat
 	Jar  depot.Jar
 }
@@ -252,7 +252,7 @@ type Served struct {
 // Echo is an event that carries every shape.
 type Echo struct {
 	All  Everything
-	From cardinal.Entity
+	From world.Entity
 }
 
 // Bell is a signal the host injects: input a client never sees.
@@ -262,45 +262,45 @@ type Bell struct {
 }
 
 // Module declares the fixture's types.
-func Module() cardinal.ModuleDef {
-	return cardinal.Module("shapes",
-		cardinal.Component[Scalars](cardinal.Public),
-		cardinal.Component[Shapes](cardinal.Public),
-		cardinal.Component[Measures](cardinal.Public),
-		cardinal.Component[Empty](cardinal.Public),
-		cardinal.Component[Grid](cardinal.Public),
-		cardinal.Component[Leaf](cardinal.Public),
-		cardinal.Component[Words](cardinal.Public),
-		cardinal.Singleton[Round](cardinal.Public),
-		cardinal.Singleton[Heat](cardinal.Public),
-		cardinal.Queue[Ticket](),
-		cardinal.Command[Order](),
-		cardinal.Command[Submit](),
-		cardinal.Event[Served](),
-		cardinal.Event[Echo](),
-		cardinal.Signal[Bell](cardinal.External),
-		cardinal.System[Cook](),
-		cardinal.System[Waiter](),
+func Module() world.ModuleDef {
+	return world.Module("shapes",
+		world.Component[Scalars](world.Public),
+		world.Component[Shapes](world.Public),
+		world.Component[Measures](world.Public),
+		world.Component[Empty](world.Public),
+		world.Component[Grid](world.Public),
+		world.Component[Leaf](world.Public),
+		world.Component[Words](world.Public),
+		world.Singleton[Round](world.Public),
+		world.Singleton[Heat](world.Public),
+		world.Queue[Ticket](),
+		world.Command[Order](),
+		world.Command[Submit](),
+		world.Event[Served](),
+		world.Event[Echo](),
+		world.Signal[Bell](world.External),
+		world.System[Cook](),
+		world.System[Waiter](),
 	)
 }
 
 // Cook takes every input and may send every output, so that a shard with this module starts.
 type Cook struct {
-	Orders  cardinal.Cmds[Order]
-	Submits cardinal.Cmds[Submit]
-	Bells   cardinal.Recv[Bell]
-	Served  cardinal.Emit[Served]
-	Echoes  cardinal.Emit[Echo]
-	Tickets cardinal.Push[Ticket]
+	Orders  world.Cmds[Order]
+	Submits world.Cmds[Submit]
+	Bells   world.Recv[Bell]
+	Served  world.Emit[Served]
+	Echoes  world.Emit[Echo]
+	Tickets world.Push[Ticket]
 }
 
 // Run implements the system.
-func (Cook) Run(cardinal.Tick) {}
+func (Cook) Run(world.Tick) {}
 
 // Waiter holds the tickets without taking any.
 type Waiter struct {
-	Tickets cardinal.Drain[Ticket]
+	Tickets world.Drain[Ticket]
 }
 
 // Run implements the system.
-func (Waiter) Run(cardinal.Tick) {}
+func (Waiter) Run(world.Tick) {}
