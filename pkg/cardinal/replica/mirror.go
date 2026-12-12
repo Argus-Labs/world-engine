@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"unsafe"
 
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal"
@@ -136,6 +137,9 @@ type Mirror struct {
 	token    []byte
 	// kept says whether the last hello applied left the client in the space it was in.
 	kept bool
+
+	// goodbye is the goodbye the shard ended the session with, when it said one.
+	goodbye *cardinalv2.Goodbye
 
 	events  []Event
 	replies []Reply
@@ -286,8 +290,9 @@ func (m *Mirror) Hello() *cardinalv2.ClientHello {
 //
 // A hello with a status other than OK is ErrRefused. A hello whose stream epoch differs from the
 // one the mirror held drops the mirror's state. A baseline replaces the state; a tick frame
-// changes it, and must be newer than it. A reply batch changes nothing but Replies. A type ID the
-// catalog does not have, and a message kind this build does not know, are skipped.
+// changes it, and must be newer than it. A reply batch changes nothing but Replies. A goodbye
+// changes nothing the mirror holds and is kept for Goodbye to return. A type ID the catalog does
+// not have, and a message kind this build does not know, are skipped.
 //
 // A mirror holds the shard's whole catalog, which a generated client does not, and uses it as a
 // check on the shard: a type ID the catalog has as another kind than its section holds (an event's
@@ -309,6 +314,12 @@ func (m *Mirror) Apply(msg []byte) error {
 		return m.applyFrame(kind.Tick)
 	case *cardinalv2.ServerMessage_Replies:
 		return m.applyReplies(kind.Replies)
+	case *cardinalv2.ServerMessage_Goodbye:
+		// It brings nothing to read either: what the message before it brought is not read twice.
+		m.goodbye = proto.CloneOf(kind.Goodbye)
+		m.events, m.replies, m.reset, m.skipped = nil, nil, false, 0
+
+		return nil
 	default:
 		// A kind this build does not know brought nothing: what the message before it brought is
 		// not read a second time.
@@ -316,6 +327,72 @@ func (m *Mirror) Apply(msg []byte) error {
 
 		return nil
 	}
+}
+
+// Goodbye returns the goodbye the shard ended the session with, and whether it said one: the last
+// message of a session the shard ended, to a client whose hello said that it answers one. It is
+// the reason the session ended, whatever the stream then ended with: the table under "How a
+// stream ends" in FRAME.md says what a client does about each. The next hello the mirror applies
+// begins another session, which has none.
+func (m *Mirror) Goodbye() (*cardinalv2.Goodbye, bool) {
+	return m.goodbye, m.goodbye != nil
+}
+
+// serverMessageGoodbye is the field number of ServerMessage.goodbye, and serverMessageMembers the
+// highest field number of a member of the message's oneof.
+const (
+	serverMessageGoodbye = 5
+	serverMessageMembers = 5
+)
+
+// GoodbyeIn returns the goodbye an encoded ServerMessage carries, and whether it carries one. It
+// is for what holds a stream and must act on a goodbye the moment it arrives, before anything
+// applies the message: it reads the message's field numbers and decodes nothing but a goodbye,
+// so it costs a frame nothing. As for any oneof, the last member on the wire is the one that is
+// set. Bytes that are no message carry no goodbye: the mirror that applies them says what is
+// wrong with them.
+func GoodbyeIn(msg []byte) (*cardinalv2.Goodbye, bool) {
+	var member []byte
+
+	found := false
+
+	for len(msg) > 0 {
+		number, kind, n := protowire.ConsumeTag(msg)
+		if n < 0 {
+			return nil, false
+		}
+
+		msg = msg[n:]
+
+		if number > serverMessageMembers || kind != protowire.BytesType {
+			if n = protowire.ConsumeFieldValue(number, kind, msg); n < 0 {
+				return nil, false
+			}
+
+			msg = msg[n:]
+
+			continue
+		}
+
+		value, n := protowire.ConsumeBytes(msg)
+		if n < 0 {
+			return nil, false
+		}
+
+		msg = msg[n:]
+		member, found = value, number == serverMessageGoodbye
+	}
+
+	if !found {
+		return nil, false
+	}
+
+	goodbye := &cardinalv2.Goodbye{}
+	if err := proto.Unmarshal(member, goodbye); err != nil {
+		return nil, false
+	}
+
+	return goodbye, true
 }
 
 func (m *Mirror) applyHello(hello *cardinalv2.ServerHello) error {
@@ -336,8 +413,10 @@ func (m *Mirror) applyHello(hello *cardinalv2.ServerHello) error {
 	m.token = append(m.token[:0], hello.GetReconnectToken()...)
 
 	// A hello begins a session. The events and replies of the last frame of the session before it
-	// are not of this one: a caller that reads them after every Apply would count them twice.
+	// are not of this one: a caller that reads them after every Apply would count them twice. Nor
+	// is the goodbye that ended it.
 	m.events, m.replies, m.reset, m.skipped = nil, nil, false, 0
+	m.goodbye = nil
 
 	return nil
 }

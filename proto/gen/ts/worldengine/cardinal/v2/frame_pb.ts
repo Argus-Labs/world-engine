@@ -21,7 +21,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file worldengine/cardinal/v2/frame.proto.
  */
 export const file_worldengine_cardinal_v2_frame: GenFile = /*@__PURE__*/
-  fileDesc("CiN3b3JsZGVuZ2luZS9jYXJkaW5hbC92Mi9mcmFtZS5wcm90bxIXd29ybGRlbmdpbmUuY2FyZGluYWwudjIigwEKDUNsaWVudE1lc3NhZ2USNQoFaGVsbG8YASABKAsyJC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5DbGllbnRIZWxsb0gAEjMKB2NvbW1hbmQYAiABKAsyIC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5Db21tYW5kSABCBgoEa2luZCLxAQoNU2VydmVyTWVzc2FnZRI1CgVoZWxsbxgBIAEoCzIkLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlNlcnZlckhlbGxvSAASNQoIYmFzZWxpbmUYAiABKAsyIS53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5CYXNlbGluZUgAEjIKBHRpY2sYAyABKAsyIi53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5UaWNrRnJhbWVIABI2CgdyZXBsaWVzGAQgASgLMiMud29ybGRlbmdpbmUuY2FyZGluYWwudjIuUmVwbHlCYXRjaEgAQgYKBGtpbmQiggEKC0NsaWVudEhlbGxvEhYKDnByb3RvY29sX2Vwb2NoGAEgASgNEhMKC3NjaGVtYV9oYXNoGAIgASgMEhQKDHN0cmVhbV9lcG9jaBgDIAEoBBIcCg9yZWNvbm5lY3RfdG9rZW4YBCABKAxIAIgBAUISChBfcmVjb25uZWN0X3Rva2VuIskBCgtTZXJ2ZXJIZWxsbxIWCg5wcm90b2NvbF9lcG9jaBgBIAEoDRITCgtzY2hlbWFfaGFzaBgCIAEoDBIUCgxzdHJlYW1fZXBvY2gYAyABKAQSNAoGc3RhdHVzGAQgASgOMiQud29ybGRlbmdpbmUuY2FyZGluYWwudjIuSGVsbG9TdGF0dXMSDwoHbWVzc2FnZRgFIAEoCRIRCgl0aWNrX3JhdGUYBiABKA0SFwoPcmVjb25uZWN0X3Rva2VuGAggASgMSgQIBxAIIjgKB0NvbW1hbmQSCwoDc2VxGAEgASgEEg8KB3R5cGVfaWQYAiABKA0SDwoHcGF5bG9hZBgDIAEoDCKbAQoIQmFzZWxpbmUSDAoEdGljaxgBIAEoBBI1CgZ0YWJsZXMYAiADKAsyJS53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5UYWJsZVVwc2VydHMSPAoKc2luZ2xldG9ucxgDIAMoCzIoLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlNpbmdsZXRvblVwc2VydBIMCgRtb3JlGAQgASgIIrwCCglUaWNrRnJhbWUSDAoEdGljaxgBIAEoBBI2Cgd1cHNlcnRzGAIgAygLMiUud29ybGRlbmdpbmUuY2FyZGluYWwudjIuVGFibGVVcHNlcnRzEjwKCnNpbmdsZXRvbnMYAyADKAsyKC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5TaW5nbGV0b25VcHNlcnQSMwoGZXZlbnRzGAQgAygLMiMud29ybGRlbmdpbmUuY2FyZGluYWwudjIuRXZlbnRCYXRjaBI2CgdkZWxldGVzGAUgAygLMiUud29ybGRlbmdpbmUuY2FyZGluYWwudjIuVGFibGVEZWxldGVzEi8KB3JlcGxpZXMYBiADKAsyHi53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5SZXBseRINCgVyZXNldBgHIAEoCCJTCgxUYWJsZVVwc2VydHMSDwoHdHlwZV9pZBgBIAEoDRIPCgdpbmRleGVzGAIgAygNEhMKC2dlbmVyYXRpb25zGAMgAygNEgwKBHJvd3MYBCADKAwiMQoPU2luZ2xldG9uVXBzZXJ0Eg8KB3R5cGVfaWQYASABKA0SDQoFdmFsdWUYAiABKAwiLwoKRXZlbnRCYXRjaBIPCgd0eXBlX2lkGAEgASgNEhAKCHBheWxvYWRzGAIgAygMIkUKDFRhYmxlRGVsZXRlcxIPCgd0eXBlX2lkGAEgASgNEg8KB2luZGV4ZXMYAiADKA0SEwoLZ2VuZXJhdGlvbnMYAyADKA0iZQoFUmVwbHkSCwoDc2VxGAEgASgEEjAKBGNvZGUYAiABKA4yIi53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5SZXBseUNvZGUSDwoHbWVzc2FnZRgDIAEoCRIMCgR0aWNrGAQgASgEIj0KClJlcGx5QmF0Y2gSLwoHcmVwbGllcxgBIAMoCzIeLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlJlcGx5KmIKC0hlbGxvU3RhdHVzEhwKGEhFTExPX1NUQVRVU19VTlNQRUNJRklFRBAAEhMKD0hFTExPX1NUQVRVU19PSxABEiAKHEhFTExPX1NUQVRVU19VUERBVEVfUkVRVUlSRUQQAiqEAgoJUmVwbHlDb2RlEhoKFlJFUExZX0NPREVfVU5TUEVDSUZJRUQQABIRCg1SRVBMWV9DT0RFX09LEAESFwoTUkVQTFlfQ09ERV9SRUpFQ1RFRBACEhcKE1JFUExZX0NPREVfSU5URVJOQUwQAxIYChRSRVBMWV9DT0RFX1VOSEFORExFRBAEEhgKFFJFUExZX0NPREVfRk9SQklEREVOEAUSFgoSUkVQTFlfQ09ERV9VTktOT1dOEAYSGAoUUkVQTFlfQ09ERV9NQUxGT1JNRUQQBxIYChRSRVBMWV9DT0RFX1RIUk9UVExFRBAIEhYKElJFUExZX0NPREVfRVhQSVJFRBAJQnRaUmdpdGh1Yi5jb20vYXJndXMtbGFicy93b3JsZC1lbmdpbmUvcHJvdG8vZ2VuL2dvL3dvcmxkZW5naW5lL2NhcmRpbmFsL3YyO2NhcmRpbmFsdjKqAh1Xb3JsZEVuZ2luZS5Qcm90by5DYXJkaW5hbC5WMmIGcHJvdG8z");
+  fileDesc("CiN3b3JsZGVuZ2luZS9jYXJkaW5hbC92Mi9mcmFtZS5wcm90bxIXd29ybGRlbmdpbmUuY2FyZGluYWwudjIigwEKDUNsaWVudE1lc3NhZ2USNQoFaGVsbG8YASABKAsyJC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5DbGllbnRIZWxsb0gAEjMKB2NvbW1hbmQYAiABKAsyIC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5Db21tYW5kSABCBgoEa2luZCKmAgoNU2VydmVyTWVzc2FnZRI1CgVoZWxsbxgBIAEoCzIkLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlNlcnZlckhlbGxvSAASNQoIYmFzZWxpbmUYAiABKAsyIS53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5CYXNlbGluZUgAEjIKBHRpY2sYAyABKAsyIi53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5UaWNrRnJhbWVIABI2CgdyZXBsaWVzGAQgASgLMiMud29ybGRlbmdpbmUuY2FyZGluYWwudjIuUmVwbHlCYXRjaEgAEjMKB2dvb2RieWUYBSABKAsyIC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5Hb29kYnllSABCBgoEa2luZCKCAQoLQ2xpZW50SGVsbG8SFgoOcHJvdG9jb2xfZXBvY2gYASABKA0SEwoLc2NoZW1hX2hhc2gYAiABKAwSFAoMc3RyZWFtX2Vwb2NoGAMgASgEEhwKD3JlY29ubmVjdF90b2tlbhgEIAEoDEgAiAEBQhIKEF9yZWNvbm5lY3RfdG9rZW4iyQEKC1NlcnZlckhlbGxvEhYKDnByb3RvY29sX2Vwb2NoGAEgASgNEhMKC3NjaGVtYV9oYXNoGAIgASgMEhQKDHN0cmVhbV9lcG9jaBgDIAEoBBI0CgZzdGF0dXMYBCABKA4yJC53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5IZWxsb1N0YXR1cxIPCgdtZXNzYWdlGAUgASgJEhEKCXRpY2tfcmF0ZRgGIAEoDRIXCg9yZWNvbm5lY3RfdG9rZW4YCCABKAxKBAgHEAgiUgoHR29vZGJ5ZRI2CgZyZWFzb24YASABKA4yJi53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5Hb29kYnllUmVhc29uEg8KB21lc3NhZ2UYAiABKAkiOAoHQ29tbWFuZBILCgNzZXEYASABKAQSDwoHdHlwZV9pZBgCIAEoDRIPCgdwYXlsb2FkGAMgASgMIpsBCghCYXNlbGluZRIMCgR0aWNrGAEgASgEEjUKBnRhYmxlcxgCIAMoCzIlLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlRhYmxlVXBzZXJ0cxI8CgpzaW5nbGV0b25zGAMgAygLMigud29ybGRlbmdpbmUuY2FyZGluYWwudjIuU2luZ2xldG9uVXBzZXJ0EgwKBG1vcmUYBCABKAgivAIKCVRpY2tGcmFtZRIMCgR0aWNrGAEgASgEEjYKB3Vwc2VydHMYAiADKAsyJS53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5UYWJsZVVwc2VydHMSPAoKc2luZ2xldG9ucxgDIAMoCzIoLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlNpbmdsZXRvblVwc2VydBIzCgZldmVudHMYBCADKAsyIy53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5FdmVudEJhdGNoEjYKB2RlbGV0ZXMYBSADKAsyJS53b3JsZGVuZ2luZS5jYXJkaW5hbC52Mi5UYWJsZURlbGV0ZXMSLwoHcmVwbGllcxgGIAMoCzIeLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlJlcGx5Eg0KBXJlc2V0GAcgASgIIlMKDFRhYmxlVXBzZXJ0cxIPCgd0eXBlX2lkGAEgASgNEg8KB2luZGV4ZXMYAiADKA0SEwoLZ2VuZXJhdGlvbnMYAyADKA0SDAoEcm93cxgEIAMoDCIxCg9TaW5nbGV0b25VcHNlcnQSDwoHdHlwZV9pZBgBIAEoDRINCgV2YWx1ZRgCIAEoDCIvCgpFdmVudEJhdGNoEg8KB3R5cGVfaWQYASABKA0SEAoIcGF5bG9hZHMYAiADKAwiRQoMVGFibGVEZWxldGVzEg8KB3R5cGVfaWQYASABKA0SDwoHaW5kZXhlcxgCIAMoDRITCgtnZW5lcmF0aW9ucxgDIAMoDSJlCgVSZXBseRILCgNzZXEYASABKAQSMAoEY29kZRgCIAEoDjIiLndvcmxkZW5naW5lLmNhcmRpbmFsLnYyLlJlcGx5Q29kZRIPCgdtZXNzYWdlGAMgASgJEgwKBHRpY2sYBCABKAQiPQoKUmVwbHlCYXRjaBIvCgdyZXBsaWVzGAEgAygLMh4ud29ybGRlbmdpbmUuY2FyZGluYWwudjIuUmVwbHkqYgoLSGVsbG9TdGF0dXMSHAoYSEVMTE9fU1RBVFVTX1VOU1BFQ0lGSUVEEAASEwoPSEVMTE9fU1RBVFVTX09LEAESIAocSEVMTE9fU1RBVFVTX1VQREFURV9SRVFVSVJFRBACKrwBCg1Hb29kYnllUmVhc29uEh4KGkdPT0RCWUVfUkVBU09OX1VOU1BFQ0lGSUVEEAASGwoXR09PREJZRV9SRUFTT05fUkVQTEFDRUQQARIaChZHT09EQllFX1JFQVNPTl9GTE9PREVEEAISGQoVR09PREJZRV9SRUFTT05fTEFHR0VEEAMSGgoWR09PREJZRV9SRUFTT05fU1RBTExFRBAEEhsKF0dPT0RCWUVfUkVBU09OX1NUT1BQSU5HEAUqhAIKCVJlcGx5Q29kZRIaChZSRVBMWV9DT0RFX1VOU1BFQ0lGSUVEEAASEQoNUkVQTFlfQ09ERV9PSxABEhcKE1JFUExZX0NPREVfUkVKRUNURUQQAhIXChNSRVBMWV9DT0RFX0lOVEVSTkFMEAMSGAoUUkVQTFlfQ09ERV9VTkhBTkRMRUQQBBIYChRSRVBMWV9DT0RFX0ZPUkJJRERFThAFEhYKElJFUExZX0NPREVfVU5LTk9XThAGEhgKFFJFUExZX0NPREVfTUFMRk9STUVEEAcSGAoUUkVQTFlfQ09ERV9USFJPVFRMRUQQCBIWChJSRVBMWV9DT0RFX0VYUElSRUQQCUJ0WlJnaXRodWIuY29tL2FyZ3VzLWxhYnMvd29ybGQtZW5naW5lL3Byb3RvL2dlbi9nby93b3JsZGVuZ2luZS9jYXJkaW5hbC92MjtjYXJkaW5hbHYyqgIdV29ybGRFbmdpbmUuUHJvdG8uQ2FyZGluYWwuVjJiBnByb3RvMw");
 
 /**
  * ClientMessage is one message from a client to a shard on a session stream.
@@ -103,6 +103,14 @@ export type ServerMessage = Message<"worldengine.cardinal.v2.ServerMessage"> & {
      */
     value: ReplyBatch;
     case: "replies";
+  } | {
+    /**
+     * The shard is ending the session, and why. The last message of a stream: see Goodbye.
+     *
+     * @generated from field: worldengine.cardinal.v2.Goodbye goodbye = 5;
+     */
+    value: Goodbye;
+    case: "goodbye";
   } | { case: undefined; value?: undefined };
 };
 
@@ -240,6 +248,41 @@ export const ServerHelloSchema: GenMessage<ServerHello> = /*@__PURE__*/
   messageDesc(file_worldengine_cardinal_v2_frame, 3);
 
 /**
+ * Goodbye says that the shard is ending the session, and why. It is the last message of the
+ * stream: the shard sends nothing after it, and it neither runs nor answers a command that
+ * arrives after it.
+ *
+ * A client that has read a Goodbye knows how its stream ended, whatever its transport reports
+ * afterwards: the status of the RPC, a reset of the stream, or nothing at all. It must answer:
+ * stop sending on the stream at once and close its half of it. The shard ends its own half, with
+ * the status it ends such a stream with, when the client's half is closed or a few seconds have
+ * passed. A client that does not close its half waits those seconds for the status, behind which
+ * the stream may then be reset.
+ *
+ * @generated from message worldengine.cardinal.v2.Goodbye
+ */
+export type Goodbye = Message<"worldengine.cardinal.v2.Goodbye"> & {
+  /**
+   * @generated from field: worldengine.cardinal.v2.GoodbyeReason reason = 1;
+   */
+  reason: GoodbyeReason;
+
+  /**
+   * The shard's words for the reason, for a log. Not for parsing.
+   *
+   * @generated from field: string message = 2;
+   */
+  message: string;
+};
+
+/**
+ * Describes the message worldengine.cardinal.v2.Goodbye.
+ * Use `create(GoodbyeSchema)` to create a new message.
+ */
+export const GoodbyeSchema: GenMessage<Goodbye> = /*@__PURE__*/
+  messageDesc(file_worldengine_cardinal_v2_frame, 4);
+
+/**
  * Command is one input from a client.
  *
  * @generated from message worldengine.cardinal.v2.Command
@@ -277,7 +320,7 @@ export type Command = Message<"worldengine.cardinal.v2.Command"> & {
  * Use `create(CommandSchema)` to create a new message.
  */
 export const CommandSchema: GenMessage<Command> = /*@__PURE__*/
-  messageDesc(file_worldengine_cardinal_v2_frame, 4);
+  messageDesc(file_worldengine_cardinal_v2_frame, 5);
 
 /**
  * Baseline is a full copy of what the session may see at the end of tick `tick`. It replaces
@@ -324,7 +367,7 @@ export type Baseline = Message<"worldengine.cardinal.v2.Baseline"> & {
  * Use `create(BaselineSchema)` to create a new message.
  */
 export const BaselineSchema: GenMessage<Baseline> = /*@__PURE__*/
-  messageDesc(file_worldengine_cardinal_v2_frame, 5);
+  messageDesc(file_worldengine_cardinal_v2_frame, 6);
 
 /**
  * TickFrame is what one committed tick changed, as far as this session may see it.
@@ -397,7 +440,7 @@ export type TickFrame = Message<"worldengine.cardinal.v2.TickFrame"> & {
  * Use `create(TickFrameSchema)` to create a new message.
  */
 export const TickFrameSchema: GenMessage<TickFrame> = /*@__PURE__*/
-  messageDesc(file_worldengine_cardinal_v2_frame, 6);
+  messageDesc(file_worldengine_cardinal_v2_frame, 7);
 
 /**
  * TableUpserts holds rows of one table to insert or replace.
@@ -444,7 +487,7 @@ export type TableUpserts = Message<"worldengine.cardinal.v2.TableUpserts"> & {
  * Use `create(TableUpsertsSchema)` to create a new message.
  */
 export const TableUpsertsSchema: GenMessage<TableUpserts> = /*@__PURE__*/
-  messageDesc(file_worldengine_cardinal_v2_frame, 7);
+  messageDesc(file_worldengine_cardinal_v2_frame, 8);
 
 /**
  * SingletonUpsert replaces the value of one singleton.
@@ -472,7 +515,7 @@ export type SingletonUpsert = Message<"worldengine.cardinal.v2.SingletonUpsert">
  * Use `create(SingletonUpsertSchema)` to create a new message.
  */
 export const SingletonUpsertSchema: GenMessage<SingletonUpsert> = /*@__PURE__*/
-  messageDesc(file_worldengine_cardinal_v2_frame, 8);
+  messageDesc(file_worldengine_cardinal_v2_frame, 9);
 
 /**
  * EventBatch holds the events of one type, in the order the shard emitted them. The shard keeps
@@ -501,7 +544,7 @@ export type EventBatch = Message<"worldengine.cardinal.v2.EventBatch"> & {
  * Use `create(EventBatchSchema)` to create a new message.
  */
 export const EventBatchSchema: GenMessage<EventBatch> = /*@__PURE__*/
-  messageDesc(file_worldengine_cardinal_v2_frame, 9);
+  messageDesc(file_worldengine_cardinal_v2_frame, 10);
 
 /**
  * TableDeletes names rows of one table to remove. Entry i is the entity whose index is
@@ -538,7 +581,7 @@ export type TableDeletes = Message<"worldengine.cardinal.v2.TableDeletes"> & {
  * Use `create(TableDeletesSchema)` to create a new message.
  */
 export const TableDeletesSchema: GenMessage<TableDeletes> = /*@__PURE__*/
-  messageDesc(file_worldengine_cardinal_v2_frame, 10);
+  messageDesc(file_worldengine_cardinal_v2_frame, 11);
 
 /**
  * Reply is the outcome of one Command.
@@ -579,7 +622,7 @@ export type Reply = Message<"worldengine.cardinal.v2.Reply"> & {
  * Use `create(ReplySchema)` to create a new message.
  */
 export const ReplySchema: GenMessage<Reply> = /*@__PURE__*/
-  messageDesc(file_worldengine_cardinal_v2_frame, 11);
+  messageDesc(file_worldengine_cardinal_v2_frame, 12);
 
 /**
  * ReplyBatch carries replies outside a tick frame: the replies to the session's commands that the
@@ -604,7 +647,7 @@ export type ReplyBatch = Message<"worldengine.cardinal.v2.ReplyBatch"> & {
  * Use `create(ReplyBatchSchema)` to create a new message.
  */
 export const ReplyBatchSchema: GenMessage<ReplyBatch> = /*@__PURE__*/
-  messageDesc(file_worldengine_cardinal_v2_frame, 12);
+  messageDesc(file_worldengine_cardinal_v2_frame, 13);
 
 /**
  * HelloStatus is the outcome of the handshake.
@@ -640,6 +683,67 @@ export enum HelloStatus {
  */
 export const HelloStatusSchema: GenEnum<HelloStatus> = /*@__PURE__*/
   enumDesc(file_worldengine_cardinal_v2_frame, 0);
+
+/**
+ * GoodbyeReason says why a shard ends a session it had accepted.
+ *
+ * @generated from enum worldengine.cardinal.v2.GoodbyeReason
+ */
+export enum GoodbyeReason {
+  /**
+   * No reason this build has a name for. A client treats it, and any value it does not know, as
+   * an end after which it must not open a new stream by itself.
+   *
+   * @generated from enum value: GOODBYE_REASON_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * A newer session of the same identity replaced this one. The client fails its unanswered
+   * commands and does not open a new stream by itself: two instances that both did would replace
+   * each other for ever.
+   *
+   * @generated from enum value: GOODBYE_REASON_REPLACED = 1;
+   */
+  REPLACED = 1,
+
+  /**
+   * The client sent more than the shard takes: more of its commands waited for a tick than the
+   * shard holds for one session, or a message was larger than the shard reads. The client does
+   * not open a new stream by itself: it would do the same again.
+   *
+   * @generated from enum value: GOODBYE_REASON_FLOODED = 2;
+   */
+  FLOODED = 2,
+
+  /**
+   * The client did not read the stream fast enough. It may open a new stream at once.
+   *
+   * @generated from enum value: GOODBYE_REASON_LAGGED = 3;
+   */
+  LAGGED = 3,
+
+  /**
+   * The shard's journal fell behind, and the replies to the session's durable commands that waited
+   * for it could not be kept. The client may open a new stream at once.
+   *
+   * @generated from enum value: GOODBYE_REASON_STALLED = 4;
+   */
+  STALLED = 4,
+
+  /**
+   * The shard is stopping. The client may open a new stream at once.
+   *
+   * @generated from enum value: GOODBYE_REASON_STOPPING = 5;
+   */
+  STOPPING = 5,
+}
+
+/**
+ * Describes the enum worldengine.cardinal.v2.GoodbyeReason.
+ */
+export const GoodbyeReasonSchema: GenEnum<GoodbyeReason> = /*@__PURE__*/
+  enumDesc(file_worldengine_cardinal_v2_frame, 1);
 
 /**
  * ReplyCode classifies the outcome of one command. A client treats a code it does not know as a
@@ -725,5 +829,5 @@ export enum ReplyCode {
  * Describes the enum worldengine.cardinal.v2.ReplyCode.
  */
 export const ReplyCodeSchema: GenEnum<ReplyCode> = /*@__PURE__*/
-  enumDesc(file_worldengine_cardinal_v2_frame, 1);
+  enumDesc(file_worldengine_cardinal_v2_frame, 2);
 

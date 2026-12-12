@@ -87,6 +87,8 @@ const (
 //	space                        the shard started another sequence space for the client
 //	baseline                     a baseline is complete
 //	frame <tick> skipped <n>     a tick frame is applied; n ticks passed without one
+//	goodbye <reason> <end>       the shard ended the session and said why: the reason as a number,
+//	                             and what it means, superseded, unavailable or failed (see below)
 //
 // Rows removed because a baseline or a new stream epoch clears the state are reported table by
 // table in type-ID order and, inside a table, in ascending entity order.
@@ -130,6 +132,17 @@ const (
 // than the state the client dropped, and the reply a client holds to a command that is not
 // durable can be of a tick that is gone. The client keeps that outcome and does not send the
 // command again. A durable command is never in that case: without its reply it goes again.
+//
+// # Goodbyes
+//
+// A shard that ends a session it accepted says why in a last message, a Goodbye. The goodbye is
+// the verdict: the client ends the stream when it reads one, by the reason, and nothing that
+// follows on the stream changes that, not a message, not the stream's end. The table under "How a stream ends" in
+// FRAME.md says what each reason means: replaced is the end above (superseded, the waiting
+// commands fail); lagged, stalled and stopping are ends after which a new stream may be opened at
+// once (unavailable); flooded, no reason and a reason the client does not know are ends after
+// which it must not open one by itself (failed). After the last two the waiting commands wait,
+// as after any end but the first.
 type Client struct {
 	cat  *wire.Catalog
 	lock *wire.Lock
@@ -392,11 +405,45 @@ func (c *Client) Receive(message []byte) {
 		if ok = c.status == statusLive; ok {
 			c.replies(kind.Replies.GetReplies())
 		}
+	case *cardinalv2.ServerMessage_Goodbye:
+		c.goodbye(kind.Goodbye)
 	}
 
 	if !ok {
 		c.fault()
 	}
+}
+
+// The ends a goodbye's reason means, as the trace spells them: see "Goodbyes" under [Client].
+const (
+	endSuperseded  = "superseded"
+	endUnavailable = "unavailable"
+	endFailed      = "failed"
+)
+
+// goodbye ends the stream by the shard's reason: see "Goodbyes" under [Client].
+func (c *Client) goodbye(goodbye *cardinalv2.Goodbye) {
+	end := endFailed
+
+	//nolint:exhaustive // no reason, flooded, and every reason this client does not know, are failed
+	switch goodbye.GetReason() {
+	case cardinalv2.GoodbyeReason_GOODBYE_REASON_REPLACED:
+		end = endSuperseded
+	case cardinalv2.GoodbyeReason_GOODBYE_REASON_LAGGED, cardinalv2.GoodbyeReason_GOODBYE_REASON_STALLED,
+		cardinalv2.GoodbyeReason_GOODBYE_REASON_STOPPING:
+		end = endUnavailable
+	}
+
+	c.notef("goodbye %d %s", int32(goodbye.GetReason()), end)
+
+	if end == endSuperseded {
+		c.setStatus(statusSuperseded)
+		c.failPending(codeSuperseded)
+
+		return
+	}
+
+	c.setStatus(statusDisconnected)
 }
 
 // fault closes the stream after a message that is malformed or breaks the protocol.

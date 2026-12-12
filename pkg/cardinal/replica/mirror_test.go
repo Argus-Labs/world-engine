@@ -420,6 +420,57 @@ func TestMirrorHello(t *testing.T) {
 	assert.Zero(t, m.Tick())
 }
 
+// TestMirrorKeepsTheGoodbye: a goodbye changes nothing the mirror holds, and is there to be read
+// until the next hello begins another session.
+func TestMirrorKeepsTheGoodbye(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+	m := readyMirror(t, w)
+	require.NoError(t, m.Apply(marshal(t, frameMsg(&cardinalv2.TickFrame{
+		Tick: 11, Upserts: []*cardinalv2.TableUpserts{pubRows(w, map[cardinal.Entity]Pub{e1: {N: 1, Tag: "a"}})},
+		Replies: []*cardinalv2.Reply{{Seq: 1, Code: cardinalv2.ReplyCode_REPLY_CODE_OK}},
+	}))))
+	require.Len(t, m.Replies(), 1)
+
+	before := replicatest.Held(m, w.catalog)
+
+	_, said := m.Goodbye()
+	assert.False(t, said)
+
+	goodbye := &cardinalv2.Goodbye{Reason: cardinalv2.GoodbyeReason_GOODBYE_REASON_LAGGED, Message: "behind"}
+	require.NoError(
+		t,
+		m.Apply(marshal(t, &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Goodbye{Goodbye: goodbye}})),
+	)
+
+	got, said := m.Goodbye()
+	require.True(t, said)
+	assert.True(t, proto.Equal(goodbye, got))
+	assert.Empty(t, replicatest.Diff(w.catalog, before, replicatest.Held(m, w.catalog)), "a goodbye changed the state")
+	assert.True(t, m.Ready())
+	// It brings nothing to read: a caller that reads after every Apply does not see the frame's
+	// reply a second time.
+	assert.Empty(t, m.Replies())
+	assert.Empty(t, m.Events())
+
+	// A reason this build does not know is kept as it came.
+	require.NoError(t, m.Apply(marshal(t, &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Goodbye{
+		Goodbye: &cardinalv2.Goodbye{Reason: 99},
+	}})))
+
+	got, _ = m.Goodbye()
+	assert.Equal(t, cardinalv2.GoodbyeReason(99), got.GetReason())
+
+	// The next hello begins another session, which has said no goodbye.
+	require.NoError(t, m.Apply(marshal(t, &cardinalv2.ServerMessage{Kind: &cardinalv2.ServerMessage_Hello{
+		Hello: &cardinalv2.ServerHello{Status: cardinalv2.HelloStatus_HELLO_STATUS_OK, StreamEpoch: 7},
+	}})))
+
+	_, said = m.Goodbye()
+	assert.False(t, said)
+}
+
 // TestMirrorHelloBeginsASession: a mirror kept across sessions does not show the events and
 // replies of the last frame of one session as those of the next, and it carries the reconnect
 // token from each ServerHello to the ClientHello that opens the session after it.

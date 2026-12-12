@@ -4,10 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync"
+	"sync/atomic"
 
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/argus-labs/world-engine/pkg/cardinal/replica"
 	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
 )
@@ -18,7 +21,7 @@ import (
 // A program that wants the generated message types instead uses
 // cardinalv2connect.NewSessionServiceClient: both speak the same protocol.
 type Client struct {
-	open *connect.Client[Message, Message]
+	calls *connect.Client[Message, Message]
 }
 
 // NewClient returns a client of the shard at baseURL. A session is a bidirectional stream, which
@@ -27,7 +30,7 @@ func NewClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.Cl
 	opts = append([]connect.ClientOption{clientCodec()}, opts...)
 
 	return &Client{
-		open: connect.NewClient[Message, Message](
+		calls: connect.NewClient[Message, Message](
 			httpClient, baseURL+cardinalv2connect.SessionServiceOpenProcedure, opts...,
 		),
 	}
@@ -61,8 +64,12 @@ func NewH2CClient() (*http.Client, func()) {
 // A session that ends with the Connect code "aborted" was replaced by a newer session of the same
 // identity. The caller must not open another by itself for that reason: two programs that both
 // did would replace each other for ever.
+//
+// A shard that ends the session says why in a goodbye first, and the session answers it: it stops
+// sending and closes its half of the stream, so that the reason reaches the caller whatever
+// becomes of the stream: see [ClientSession.Receive] and [GoodbyeError].
 func (c *Client) Open(ctx context.Context, hello *cardinalv2.ClientHello, header http.Header) (*ClientSession, error) {
-	stream := c.open.CallBidiStream(ctx)
+	stream := c.calls.CallBidiStream(ctx)
 
 	for name, values := range header {
 		for _, value := range values {
@@ -98,6 +105,11 @@ type ClientSession struct {
 	stream *connect.BidiStreamForClient[Message, Message]
 	out    Message
 	stop   func() bool
+	// goodbye is the goodbye the shard said, once it has: nothing is sent after it.
+	goodbye atomic.Pointer[cardinalv2.Goodbye]
+	// sending is held while a message is written, and while the session's half of the stream is
+	// closed after a goodbye: the half is closed between two messages, never inside one.
+	sending sync.Mutex
 }
 
 // end closes both halves of the stream. Connect allows it beside a Send or a Receive.
@@ -118,6 +130,16 @@ func (s *ClientSession) Send(seq uint64, typeID uint32, payload []byte) error {
 }
 
 func (s *ClientSession) send(msg *cardinalv2.ClientMessage) error {
+	s.sending.Lock()
+	defer s.sending.Unlock()
+
+	// The shard takes nothing more on this stream, and what is sent after its goodbye could meet
+	// a stream it has closed.
+	if goodbye := s.goodbye.Load(); goodbye != nil {
+		return fmt.Errorf("transport: send on a session stream: %w",
+			&GoodbyeError{Reason: goodbye.GetReason(), Message: goodbye.GetMessage()})
+	}
+
 	data, err := proto.MarshalOptions{}.MarshalAppend(s.out.Data[:0], msg)
 	if err != nil {
 		return fmt.Errorf("transport: encode a client message: %w", err)
@@ -138,13 +160,44 @@ func (s *ClientSession) send(msg *cardinalv2.ClientMessage) error {
 // replaced, "unavailable" for one that lagged or whose shard is stopping, "unauthenticated" for a
 // caller the shard cannot name. [EndOf] says what the error means for a client that wants its
 // session back.
+//
+// A shard that ends the session says so in a goodbye, the last message Receive returns. The
+// session answers it before Receive returns it: from then on Send sends nothing and fails, and
+// the session's half of the stream is closed, which lets the shard end its own. The error the
+// next call returns is a [GoodbyeError] around whatever the stream ended with: the goodbye is why
+// the session ended, even when the stream broke before its status arrived.
 func (s *ClientSession) Receive() ([]byte, error) {
 	msg, err := s.stream.Receive()
 	if err != nil {
+		if goodbye := s.goodbye.Load(); goodbye != nil {
+			return nil, &GoodbyeError{Reason: goodbye.GetReason(), Message: goodbye.GetMessage(), Err: err}
+		}
+
 		return nil, err //nolint:wrapcheck // the caller reads the Connect code and io.EOF off it
 	}
 
+	if s.goodbye.Load() == nil {
+		if goodbye, ok := replica.GoodbyeIn(msg.Data); ok {
+			s.answer(goodbye)
+		}
+	}
+
 	return msg.Data, nil
+}
+
+// answer does what a client does when it has read a goodbye: nothing more is sent, and the
+// session's half of the stream is closed. A message that is being written is let through first,
+// on a goroutine of its own so that Receive does not wait for it: cutting it in two would leave
+// the shard with a stream that broke where one that ended was meant.
+func (s *ClientSession) answer(goodbye *cardinalv2.Goodbye) {
+	s.goodbye.Store(goodbye)
+
+	go func() {
+		s.sending.Lock()
+		defer s.sending.Unlock()
+
+		_ = s.stream.CloseRequest()
+	}()
 }
 
 // Close ends the session from the client's side.

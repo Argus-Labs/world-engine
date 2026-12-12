@@ -259,6 +259,8 @@ namespace WorldEngine.Cardinal.Tests
             _session.StreamEpochChanged += () => _trace.Add("epoch");
             _session.SequenceSpaceChanged += () => _trace.Add("space");
             _session.CommandResent += seq => _trace.Add("resend " + Number(seq));
+            _session.GoodbyeReceived += goodbye => _trace.Add(
+                "goodbye " + ((int)goodbye.Reason).ToString(CultureInfo.InvariantCulture) + " " + goodbye.End.ToString().ToLowerInvariant());
             _session.FrameApplied += frame => _trace.Add(
                 "frame " + Number(frame.Tick) + " skipped " + Number(frame.TicksSkipped));
             _session.EventReceived += (type, payload) =>

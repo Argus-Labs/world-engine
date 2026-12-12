@@ -2,6 +2,10 @@ package transport
 
 import "github.com/argus-labs/world-engine/pkg/cardinal"
 
+// GoodbyeDropBytes is how much the shard reads and drops of an Open stream from its session's end
+// on, with the default Options.MaxMessageBytes: an HTTP/2 stream's first window, and a message.
+const GoodbyeDropBytes = goodbyeDropBytes + DefaultMaxMessageBytes
+
 // Waiting returns how many arrivals the handlers have put in the inbox since the last Poll, so
 // that a test can wait for one without polling.
 func (s *Server) Waiting() int {

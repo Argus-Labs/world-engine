@@ -584,6 +584,12 @@ func (h *Host) SessionStats() transport.Stats {
 	return h.sessions.Stats()
 }
 
+// Goodbyes returns what became of the goodbyes the session service said since this start: see
+// transport.GoodbyeStats.
+func (h *Host) Goodbyes() transport.GoodbyeStats {
+	return h.sessions.Goodbyes()
+}
+
 // StreamEpoch returns the stream epoch of this start.
 func (h *Host) StreamEpoch() uint64 {
 	return h.meta.StreamEpoch

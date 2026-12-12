@@ -319,6 +319,8 @@ func (c *Client) Send(
 
 	sessions := cardinalv2connect.NewSessionServiceClient(c.streams, c.URL, opts...)
 
+	// The session answers a goodbye as a session on Subscribe can: it reads it as why the session
+	// ended, whatever the stream does after it.
 	sess, err := subscribe(ctx, sessions, &cardinalv2.ClientHello{
 		ProtocolEpoch: desc.GetProtocolEpoch(), SchemaHash: desc.GetSchemaHash(),
 		StreamEpoch: id.epoch, ReconnectToken: id.token,
@@ -469,6 +471,10 @@ func (c *Client) await(ctx context.Context, sess *session, seq uint64) (Reply, e
 	for {
 		select {
 		case msg := <-sess.messages:
+			if goodbye := msg.GetGoodbye(); goodbye != nil {
+				return Reply{}, fmt.Errorf("%w: %w", ErrNoReply, goodbyeError(goodbye))
+			}
+
 			// The reply is in the frame of the tick that ran the command, or, for a command the game
 			// declared durable, in a batch of replies once that tick is in the shard's journal. A
 			// reply of a batch names its tick itself.
@@ -499,4 +505,16 @@ func (c *Client) await(ctx context.Context, sess *session, seq uint64) (Reply, e
 			patience.Reset(replyPatience)
 		}
 	}
+}
+
+// ErrEnded is returned, beside ErrNoReply, when the shard ended the session and said why: a
+// newer session of the same identity replaced it, it sent more than the shard holds, it did not
+// read, or the shard is stopping.
+var ErrEnded = errors.New("the shard ended the session")
+
+// goodbyeError says why the shard ended the session, in the shard's words.
+func goodbyeError(goodbye *cardinalv2.Goodbye) error {
+	reason := strings.ToLower(strings.TrimPrefix(goodbye.GetReason().String(), "GOODBYE_REASON_"))
+
+	return fmt.Errorf("%w (%s): %s", ErrEnded, reason, goodbye.GetMessage())
 }

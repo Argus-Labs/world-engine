@@ -26,7 +26,7 @@ var (
 	// still waiting. Clients see it as CodeResourceExhausted.
 	errFlooded = errors.New("session flooded: too many commands are waiting for a tick")
 	// errOversized ends a session whose client sent a message larger than
-	// Options.MaxMessageBytes. Clients see it as CodeResourceExhausted.
+	// Options.MaxMessageBytes. Clients are told FLOODED, and see it as CodeResourceExhausted.
 	errOversized = errors.New("session ended: the client sent a message larger than the shard takes")
 	// errStalled ends a session whose replies to durable commands were held for ticks the journal
 	// had not made durable until Options.HeldBytes of them waited. Clients see it as
@@ -56,6 +56,11 @@ type session struct {
 	// space names the sequence space the session's command numbers are counted in: the reconnect
 	// token of its ServerHello says it. It is set when the session is registered and never changes.
 	space uint32
+	// retired is set once the session has left the registry and the tick loop has been told.
+	retired bool // Guarded by srv.mu.
+	// clientHalf is how the client's half of the stream ended, once it has: halfClosed and the
+	// values after it. The goroutine that reads the stream sets it before it returns.
+	clientHalf atomic.Uint32
 
 	ctx    context.Context //nolint:containedctx // the session's own lifetime, not a request's
 	cancel context.CancelCauseFunc
@@ -258,7 +263,11 @@ func (s *session) writeQueued(send func(*Message) error) error {
 		}
 
 		if out.final {
-			return connect.NewError(connect.CodeUnavailable, errClosing)
+			// Everything the shard had for the client is written: the session ends here, as one
+			// whose shard is stopping.
+			s.end(errClosing)
+
+			return endError(s.ctx)
 		}
 
 		if err := s.write(send, out); err != nil {

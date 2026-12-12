@@ -39,6 +39,7 @@ const (
 	MetricRepliesReleased  = "cardinal.replies.released"
 	MetricSessions         = "cardinal.sessions"
 	MetricSessionsDropped  = "cardinal.sessions.dropped"
+	MetricSessionGoodbyes  = "cardinal.sessions.goodbyes"
 	MetricInputsAdmitted   = "cardinal.inputs.admitted"
 	MetricInputsRejected   = "cardinal.inputs.rejected"
 	MetricJournalLagTicks  = "cardinal.journal.lag.ticks"
@@ -63,6 +64,7 @@ const (
 	attrInputSource  = attribute.Key("cardinal.input.source")
 	attrRejectReason = attribute.Key("cardinal.input.reason")
 	attrDropReason   = attribute.Key("cardinal.session.reason")
+	attrGoodbye      = attribute.Key("cardinal.goodbye.outcome")
 	attrHaltPhase    = attribute.Key("cardinal.halt.phase")
 )
 
@@ -252,6 +254,9 @@ func (m *metrics) observe(
 	released := counter(MetricRepliesReleased, "{reply}",
 		"Held replies to durable commands that were queued for their session. The others wait, or were "+
 			"dropped with a session that ended.")
+	goodbyes := counter(MetricSessionGoodbyes, "{session}",
+		"Sessions the shard ended and said goodbye to (said), and the streams it waited for after, by "+
+			"how they ended: answered, gone, unanswered, cut, unwritten.")
 
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("host: create the metrics: %w", err)
@@ -270,6 +275,7 @@ func (m *metrics) observe(
 		orphaned           = with(attrRejectReason, "orphaned")
 		superseded, lagged = with(attrDropReason, "superseded"), with(attrDropReason, "lagged")
 		flooded, stalled   = with(attrDropReason, "flooded"), with(attrDropReason, "stalled")
+		observeGoodbyes    = goodbyeObserver(goodbyes, sessions)
 	)
 
 	registration, err := meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
@@ -295,9 +301,10 @@ func (m *metrics) observe(
 		o.ObserveInt64(dropped, count(stats.Stalled), stalled)
 		o.ObserveInt64(held, count(stats.RepliesHeld))
 		o.ObserveInt64(released, count(stats.RepliesReleased))
+		observeGoodbyes(o)
 
 		return nil
-	}, open, behind, lagTicks, lagBytes, commands, admitted, rejected, dropped, held, released)
+	}, open, behind, lagTicks, lagBytes, commands, admitted, rejected, dropped, held, released, goodbyes)
 	if err != nil {
 		return fmt.Errorf("host: register the metrics callback: %w", err)
 	}
@@ -305,6 +312,27 @@ func (m *metrics) observe(
 	m.registration = registration
 
 	return nil
+}
+
+// goodbyeObserver returns what observes the session service's goodbyes on counter, one series per
+// outcome: the goodbyes said, and the streams waited for after them by how they ended.
+func goodbyeObserver(counter metric.Int64ObservableCounter, sessions *transport.Server) func(metric.Observer) {
+	outcome := func(value string) metric.ObserveOption {
+		return metric.WithAttributeSet(attribute.NewSet(attrGoodbye.String(value)))
+	}
+
+	said, answered, gone := outcome("said"), outcome("answered"), outcome("gone")
+	unanswered, cut, unwritten := outcome("unanswered"), outcome("cut"), outcome("unwritten")
+
+	return func(o metric.Observer) {
+		byes := sessions.Goodbyes()
+		o.ObserveInt64(counter, count(byes.Said), said)
+		o.ObserveInt64(counter, count(byes.Answered), answered)
+		o.ObserveInt64(counter, count(byes.Gone), gone)
+		o.ObserveInt64(counter, count(byes.Unanswered), unanswered)
+		o.ObserveInt64(counter, count(byes.Cut), cut)
+		o.ObserveInt64(counter, count(byes.Unwritten), unwritten)
+	}
 }
 
 func count(n uint64) int64 {

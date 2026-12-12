@@ -95,6 +95,10 @@ namespace WorldEngine.Cardinal.Tests
             });
         }
 
+        /// <summary>The shard ends the session and says why, in the last message of the stream.</summary>
+        public void Goodbye(Frame.GoodbyeReason reason, string message = "said the shard") =>
+            Send(new Frame.ServerMessage { Goodbye = new Frame.Goodbye { Reason = reason, Message = message } });
+
         /// <summary>The hello the session sent on this stream.</summary>
         public Frame.ClientHello ClientHello() => Frame.ClientMessage.Parser.ParseFrom(Transport.Sent[0]).Hello;
 

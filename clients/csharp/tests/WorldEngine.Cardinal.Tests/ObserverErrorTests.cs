@@ -10,7 +10,8 @@ namespace WorldEngine.Cardinal.Tests
 {
     /// <summary>
     /// An observer of the session that throws: <see cref="ShardSession.CommandCompleted"/> or
-    /// <see cref="ShardSession.StatusChanged"/>. Whatever path gives a command its outcome, every
+    /// <see cref="ShardSession.StatusChanged"/>, and at a goodbye
+    /// <see cref="ShardSession.GoodbyeReceived"/>. Whatever path gives a command its outcome, every
     /// one of them gets it, the session finishes what it was doing, and the observer's exception
     /// comes out of the call afterwards.
     /// </summary>
@@ -31,6 +32,9 @@ namespace WorldEngine.Cardinal.Tests
             /// has fallen behind it.
             /// </summary>
             SupersededBehind,
+
+            /// <summary>The shard says goodbye: a newer session of the same identity replaced this one.</summary>
+            GoodbyeReplaced,
 
             /// <summary>The application gives up the commands that wait.</summary>
             Abandon,
@@ -55,6 +59,7 @@ namespace WorldEngine.Cardinal.Tests
         {
             CommandCompleted,
             StatusChanged,
+            GoodbyeReceived,
         }
 
         [SetUp]
@@ -64,6 +69,9 @@ namespace WorldEngine.Cardinal.Tests
         [TestCase(Ending.Superseded, Thrower.StatusChanged, SessionStatus.Superseded, new[] { ResultCode.Superseded, ResultCode.Superseded, ResultCode.Superseded })]
         [TestCase(Ending.SupersededBehind, Thrower.CommandCompleted, SessionStatus.Superseded, new[] { ResultCode.Superseded, ResultCode.Superseded, ResultCode.Superseded })]
         [TestCase(Ending.SupersededBehind, Thrower.StatusChanged, SessionStatus.Superseded, new[] { ResultCode.Superseded, ResultCode.Superseded, ResultCode.Superseded })]
+        [TestCase(Ending.GoodbyeReplaced, Thrower.CommandCompleted, SessionStatus.Superseded, new[] { ResultCode.Superseded, ResultCode.Superseded, ResultCode.Superseded })]
+        [TestCase(Ending.GoodbyeReplaced, Thrower.StatusChanged, SessionStatus.Superseded, new[] { ResultCode.Superseded, ResultCode.Superseded, ResultCode.Superseded })]
+        [TestCase(Ending.GoodbyeReplaced, Thrower.GoodbyeReceived, SessionStatus.Superseded, new[] { ResultCode.Superseded, ResultCode.Superseded, ResultCode.Superseded })]
         [TestCase(Ending.Abandon, Thrower.CommandCompleted, SessionStatus.Live, new[] { ResultCode.Disconnected, ResultCode.Disconnected, ResultCode.Disconnected })]
         [TestCase(Ending.Close, Thrower.CommandCompleted, SessionStatus.Closed, new[] { ResultCode.Closed, ResultCode.Closed, ResultCode.Closed })]
         [TestCase(Ending.Close, Thrower.StatusChanged, SessionStatus.Closed, new[] { ResultCode.Closed, ResultCode.Closed, ResultCode.Closed })]
@@ -104,7 +112,7 @@ namespace WorldEngine.Cardinal.Tests
                     }
                 };
             }
-            else
+            else if (thrower == Thrower.StatusChanged)
             {
                 shard.Session.StatusChanged += changed =>
                 {
@@ -113,6 +121,10 @@ namespace WorldEngine.Cardinal.Tests
                         throw failure;
                     }
                 };
+            }
+            else
+            {
+                shard.Session.GoodbyeReceived += goodbye => throw failure;
             }
 
             Exception? thrown = Catch(() => End(shard, ending, clock));
@@ -175,6 +187,48 @@ namespace WorldEngine.Cardinal.Tests
             frame.Replies.Add(FakeShard.Reply(3));
             shard.Tick(frame);
             Assert.That(tasks.Select(task => task.Result.Code), Is.EqualTo(new[] { ResultCode.Ok, ResultCode.Ok, ResultCode.Ok }));
+        }
+
+        // A goodbye that does not end the session for good ends its stream by the shard's reason,
+        // whatever an observer of it throws: the commands wait for the next stream, the session may
+        // come back, and the observer's exception comes out of Poll afterwards.
+        [TestCase(Thrower.StatusChanged)]
+        [TestCase(Thrower.GoodbyeReceived)]
+        public void AThrowingObserverOfAGoodbyeLeavesTheCommandsWaitingForTheNextStream(Thrower thrower)
+        {
+            var shard = new FakeShard();
+            shard.GoLive(10, (Ann, 100, 100));
+            Task<Result>[] tasks =
+            {
+                shard.Client.Combat.Attack(Ann, 1),
+                shard.Client.Combat.Attack(Ann, 2),
+            };
+            var failure = new InvalidOperationException("the game's observer failed");
+            if (thrower == Thrower.StatusChanged)
+            {
+                shard.Session.StatusChanged += changed =>
+                {
+                    if (changed == SessionStatus.Disconnected)
+                    {
+                        throw failure;
+                    }
+                };
+            }
+            else
+            {
+                shard.Session.GoodbyeReceived += goodbye => throw failure;
+            }
+
+            Assert.That(Catch(() => shard.Goodbye(Frame.GoodbyeReason.Lagged)), Is.SameAs(failure));
+            Assert.That(tasks.Any(task => task.IsCompleted), Is.False, "a command failed with its stream");
+            Assert.That(shard.Session.Status, Is.EqualTo(SessionStatus.Disconnected));
+            Assert.That(shard.Session.LastStreamEnd, Is.EqualTo(StreamEnd.Unavailable));
+            Assert.That(shard.Session.LastGoodbye?.Reason, Is.EqualTo(GoodbyeReason.Lagged));
+            Assert.That(shard.Session.MayReconnect, Is.True);
+
+            shard.Connect();
+            shard.Hello();
+            Assert.That(shard.CommandSeqs(), Is.EqualTo(new ulong[] { 1, 2 }), "the commands that waited go again");
         }
 
         // An observer that throws for one reply neither stops the frame nor ends the stream: the other
@@ -340,6 +394,9 @@ namespace WorldEngine.Cardinal.Tests
                     shard.TickUnpolled(new Frame.TickFrame { Tick = 11 });
                     clock.Now += InboundBudget.Default.MaxAge + TimeSpan.FromSeconds(1);
                     shard.End(StreamEnd.Superseded);
+                    break;
+                case Ending.GoodbyeReplaced:
+                    shard.Goodbye(Frame.GoodbyeReason.Replaced);
                     break;
                 case Ending.Abandon:
                     shard.Session.AbandonPending();

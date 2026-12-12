@@ -45,6 +45,7 @@ Every metric is recorded by the host, under the instrumentation scope
 | `cardinal.inputs.rejected` | `{input}` | Commands not handed to a tick, by `cardinal.input.reason`: `duplicate`, `stale`, `rate_limited`, `unknown`, `malformed` or `orphaned` |
 | `cardinal.sessions` | `{session}` | Open sessions |
 | `cardinal.sessions.dropped` | `{session}` | Sessions the shard ended, by `cardinal.session.reason`: `superseded`, `lagged`, `flooded` or `stalled` (its replies to durable commands waited for the journal past `CARDINAL_HELD_BYTES`) |
+| `cardinal.sessions.goodbyes` | `{session}` | Sessions the shard ended with a goodbye, `said`, and the streams it waited for after one, by how they ended, in `cardinal.goodbye.outcome`: `answered` (the client closed its half), `gone` (it reset or lost the stream), `unanswered`, `cut` (not waited for to the end) or `unwritten` (the goodbye could not be written) |
 | `cardinal.session.frame.size` | By | Each frame built for a session |
 | `cardinal.tick.frame.size` | By | All the frames of a tick together |
 | `cardinal.replies.held.duration` | s | Each batch of replies to durable commands, from the tick that answered them to their release: the wait for the journal |

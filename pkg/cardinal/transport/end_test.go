@@ -67,6 +67,60 @@ func TestEndOfEveryStatus(t *testing.T) {
 	}
 }
 
+// TestEndOfEveryGoodbyeReason: the table under "The goodbye" in FRAME.md, reason by reason, and
+// the goodbye before every status of the table above: the goodbye is the verdict. The C# client's
+// Goodbye.EndOf holds the same table, and its GoodbyeTests the same rows.
+func TestEndOfEveryGoodbyeReason(t *testing.T) {
+	t.Parallel()
+
+	ends := map[cardinalv2.GoodbyeReason]transport.StreamEnd{
+		cardinalv2.GoodbyeReason_GOODBYE_REASON_UNSPECIFIED: transport.EndFailed,
+		cardinalv2.GoodbyeReason_GOODBYE_REASON_REPLACED:    transport.EndSuperseded,
+		cardinalv2.GoodbyeReason_GOODBYE_REASON_FLOODED:     transport.EndFailed,
+		cardinalv2.GoodbyeReason_GOODBYE_REASON_LAGGED:      transport.EndUnavailable,
+		cardinalv2.GoodbyeReason_GOODBYE_REASON_STALLED:     transport.EndUnavailable,
+		cardinalv2.GoodbyeReason_GOODBYE_REASON_STOPPING:    transport.EndUnavailable,
+		// A reason from after this build.
+		99: transport.EndFailed,
+	}
+
+	// Every reason there is has a row.
+	for number := range cardinalv2.GoodbyeReason_name {
+		_, ok := ends[cardinalv2.GoodbyeReason(number)]
+		require.True(t, ok, "no row for %s", cardinalv2.GoodbyeReason(number))
+	}
+
+	for reason, want := range ends {
+		assert.Equal(t, want, transport.EndOfGoodbye(reason), "%s", reason)
+
+		// Whatever the stream ended with after the goodbye.
+		for code := connect.CodeCanceled; code <= connect.CodeUnauthenticated; code++ {
+			err := &transport.GoodbyeError{
+				Reason:  reason,
+				Message: "said",
+				Err:     connect.NewError(code, errors.New("then")),
+			}
+			assert.Equal(
+				t,
+				want,
+				transport.EndOf(fmt.Errorf("receive on the session: %w", err)),
+				"%s, then %s",
+				reason,
+				code,
+			)
+			assert.Equal(t, code, connect.CodeOf(err), "the status is still there to be read")
+		}
+
+		assert.Equal(
+			t,
+			want,
+			transport.EndOf(&transport.GoodbyeError{Reason: reason, Err: io.ErrUnexpectedEOF}),
+			"%s, then a reset",
+			reason,
+		)
+	}
+}
+
 // caller makes the session service's calls as one player, or as nobody, through the generated
 // client, and returns what each call ended with.
 type caller struct {

@@ -1,6 +1,8 @@
 package host_test
 
 import (
+	"context"
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -9,12 +11,17 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/pkg/cardinal/host"
+	"github.com/argus-labs/world-engine/pkg/cardinal/replica"
+	"github.com/argus-labs/world-engine/pkg/cardinal/transport"
+	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
 )
 
 // TestSlowDrainLeavesTheJournalItsBudget: a client that stops reading holds its session's last
 // frames for as long as the shutdown lets it, which is the whole of the sessions' budget. The
 // journal's close has a budget of its own all the same: the shard stops cleanly, and the last
-// snapshot is written, so that the next start replays nothing.
+// snapshot is written, so that the next start replays nothing. Clients that read the shard's
+// goodbye and never answer it are let go well before the sessions are cut off.
 func TestSlowDrainLeavesTheJournalItsBudget(t *testing.T) {
 	t.Parallel()
 
@@ -77,6 +84,13 @@ func TestSlowDrainLeavesTheJournalItsBudget(t *testing.T) {
 	require.Zero(t, r.host.SessionStats().Lagged)
 	require.True(t, l.open())
 
+	// The clients that never answer a goodbye join once the slow reader is stuck: the frames
+	// counted above are its own.
+	silent := make([]*silentSession, 3)
+	for i := range silent {
+		silent[i] = openSilent(t, r, fmt.Sprintf("silent-%d", i))
+	}
+
 	start := time.Now()
 	stopped := r.stop()
 	took := time.Since(start)
@@ -89,6 +103,18 @@ func TestSlowDrainLeavesTheJournalItsBudget(t *testing.T) {
 	assert.GreaterOrEqual(t, took, host.SessionsDrain(opts))
 	assert.LessOrEqual(t, took, timeout)
 
+	// The clients that did not answer were told the shard is stopping, and were waited for no
+	// longer than the teardown grace: none of them was still waiting when the sessions were cut
+	// off. The slow reader's goodbye could not be written, or found the waits cut off.
+	for _, c := range silent {
+		assert.Equal(t, byeStopping, c.awaitGoodbye(t).GetReason(), "%s", c.name)
+	}
+
+	byes := r.host.Goodbyes()
+	t.Logf("goodbyes: %s", byes)
+	assert.Equal(t, uint64(len(silent)), byes.Unanswered, "goodbyes: %s", byes)
+	assert.Equal(t, uint64(1), byes.Unwritten+byes.Cut, "goodbyes: %s", byes)
+
 	// The next start finds the shutdown's snapshot at the last tick, and nothing to replay.
 	next := boot(t, options(t, dir, mods), mods)
 	rec := next.host.Recovery()
@@ -100,4 +126,120 @@ func TestSlowDrainLeavesTheJournalItsBudget(t *testing.T) {
 	assert.Zero(t, rec.Replayed)
 
 	require.NoError(t, stopped, "the shard did not stop cleanly")
+}
+
+// TestAShutdownWaitsBrieflyForClientsThatDoNotAnswer: a client that reads the shard's goodbye and
+// does not close its half of the stream is waited for no longer than the teardown grace when the
+// shard is stopping. It is told to come back, which is what a client that missed the goodbye does
+// too, so a longer wait would only delay the stop: with the default bound the shutdown is over
+// well before Options.GoodbyeWait.
+func TestAShutdownWaitsBrieflyForClientsThatDoNotAnswer(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	mods := game(1)
+
+	opts := options(t, dir, mods)
+	opts.ShutdownTimeout = host.DefaultShutdownTimeout
+
+	r := serve(t, opts, mods)
+
+	silent := make([]*silentSession, 3)
+	for i := range silent {
+		silent[i] = openSilent(t, r, fmt.Sprintf("silent-%d", i))
+	}
+
+	start := time.Now()
+	stopped := r.stop()
+	took := time.Since(start)
+
+	t.Logf("the shutdown took %v; goodbyes: %s", took, r.host.Goodbyes())
+
+	for _, c := range silent {
+		assert.Equal(t, byeStopping, c.awaitGoodbye(t).GetReason(), "%s", c.name)
+	}
+
+	assert.Less(t, took, transport.DefaultGoodbyeWait, "the shutdown waited out the goodbye wait")
+	assert.Equal(t, uint64(len(silent)), r.host.Goodbyes().Unanswered, "goodbyes: %s", r.host.Goodbyes())
+
+	next := boot(t, options(t, dir, mods), mods)
+	rec := next.host.Recovery()
+	require.NoError(t, next.host.Close())
+
+	assert.Equal(t, rec.Tick, rec.Snapshot, "the last snapshot was not written")
+	assert.Zero(t, rec.Replayed)
+
+	require.NoError(t, stopped, "the shard did not stop cleanly")
+}
+
+// byeStopping is the reason of the goodbye a stopping shard says.
+const byeStopping = cardinalv2.GoodbyeReason_GOODBYE_REASON_STOPPING
+
+// silentSession is a client that opens a session, reads everything the shard sends, and never
+// closes its half of the stream, not even after the shard's goodbye.
+type silentSession struct {
+	name    string
+	goodbye chan *cardinalv2.Goodbye
+}
+
+// openSilent opens a silent session as the named identity and waits for its baseline.
+func openSilent(t *testing.T, r *running, name string) *silentSession {
+	t.Helper()
+
+	httpClient, closeIdle := transport.NewH2CClient()
+	t.Cleanup(closeIdle)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	stream := cardinalv2connect.NewSessionServiceClient(httpClient, r.url).Open(ctx)
+	stream.RequestHeader().Set(transport.DevPlayerIDHeader, name)
+
+	hello := replica.NewMirror(r.host.Catalog()).Hello()
+	require.NoError(t, stream.Send(&cardinalv2.ClientMessage{Kind: &cardinalv2.ClientMessage_Hello{Hello: hello}}))
+
+	c := &silentSession{name: name, goodbye: make(chan *cardinalv2.Goodbye, 1)}
+	live := make(chan struct{})
+
+	go func() {
+		for received := 0; ; received++ {
+			msg, err := stream.Receive()
+			if err != nil {
+				return
+			}
+
+			// The hello, and then the baseline.
+			if received == 1 {
+				close(live)
+			}
+
+			if goodbye := msg.GetGoodbye(); goodbye != nil {
+				c.goodbye <- goodbye
+			}
+		}
+	}()
+
+	select {
+	case <-live:
+	case <-time.After(30 * time.Second):
+		require.FailNow(t, "the silent session never went live", name)
+	}
+
+	return c
+}
+
+// awaitGoodbye returns the goodbye the session read.
+func (c *silentSession) awaitGoodbye(t *testing.T) *cardinalv2.Goodbye {
+	t.Helper()
+
+	select {
+	case goodbye := <-c.goodbye:
+		c.goodbye <- goodbye
+
+		return goodbye
+	case <-time.After(30 * time.Second):
+		require.FailNow(t, "the shard said no goodbye", c.name)
+
+		return nil
+	}
 }
