@@ -122,7 +122,9 @@ func (s CastSystem) Run(t cardinal.Tick) {
 			return cardinal.Reject(RejectNoSlot)
 		}
 
-		state := s.Actor.Heroes.Mut(hero)
+		// A copy, set back below: in a command loop, every later command's savepoint saves again
+		// each row the system holds through Mut.
+		state, _ := s.Actor.Heroes.Get(hero)
 		if t.Number < state.CastReadyAt {
 			return cardinal.Reject(RejectCooldown)
 		}
@@ -147,6 +149,7 @@ func (s CastSystem) Run(t cardinal.Tick) {
 
 		state.CastReadyAt = t.Number + castCooldown
 		state.Casts++
+		s.Actor.Heroes.Set(hero, state)
 
 		entityType := combat.EntityTypeEnemy
 		if tag.IsBoss {
@@ -198,13 +201,14 @@ func (s SwingSystem) Run(t cardinal.Tick) {
 			return cardinal.Reject(RejectNoDirection)
 		}
 
-		state := s.Actor.Heroes.Mut(hero)
+		state, _ := s.Actor.Heroes.Get(hero)
 		if t.Number < state.SwingReadyAt {
 			return cardinal.Reject(RejectCooldown)
 		}
 
 		state.SwingReadyAt = t.Number + swingCooldown
 		state.Swings++
+		s.Actor.Heroes.Set(hero, state)
 
 		origin, _ := s.Positions.Get(hero)
 
