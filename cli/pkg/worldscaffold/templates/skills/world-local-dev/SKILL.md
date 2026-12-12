@@ -44,7 +44,7 @@ Run these in the project directory. None of them needs Docker.
 | Rebuild and roll shards | `world reload [instance…]` | Rebuilds the image and recreates the containers; state kept. Instances are `game`, `game-2`, …. Fails if a shard does not come back up, so a non-zero exit means check its logs |
 | Rebuild from a clean world | `world reload --purge [instance…]` | Removes the pool's containers, wipes the named instances' journals, recreates on the new image. The shards start again from tick 0 |
 | Logs | `world logs` | Picker over shards, NATS, project DB, `[[services]]` |
-| Pause, step, resume | `world debug pause`, `world debug step --ticks N`, `world debug resume` | Every shard of `world.toml`, or `--shards game,game-2`. For a shard outside `world start`, pass `--url` |
+| Pause, step, resume | `world debug pause`, `world debug step --ticks N`, `world debug resume` | Every shard of `world.toml`, or `--shards game,game-2`. For a shard outside `world start`, pass `--url` with its management listener |
 | Reset a shard to tick 0 | `world debug reset` | Works only when the game's modules include `host.DebugModule()` (add it in `Modules()`, then `world gen`). Otherwise use `world reload --purge` |
 | Stop, keep data | `world stop` | Stops all containers; volumes stay |
 | Delete the world | `world purge` | Removes containers, volumes and the network. `--image` also prunes the built images |
@@ -57,12 +57,17 @@ project name would otherwise be a Docker built-in).
 ### One shard without Docker
 
 ```sh
-CARDINAL_LISTEN=127.0.0.1:5000 CARDINAL_JOURNAL_DIR="$(mktemp -d)" CARDINAL_DEBUG=true go run ./shards/<shard>
+CARDINAL_LISTEN=127.0.0.1:5000 CARDINAL_MANAGEMENT_LISTEN=127.0.0.1:5001 \
+  CARDINAL_JOURNAL_DIR="$(mktemp -d)" CARDINAL_DEBUG=true go run ./shards/<shard>
 ```
 
-- The shard logs `the shard is serving` with its address. Ctrl+C stops it cleanly.
+- The shard logs `the shard is serving` with its address, and its management listener as
+  `management_address`. Ctrl+C stops it cleanly.
 - Without `CARDINAL_JOURNAL_DIR` the journal goes to `./journal`: keep it out of version control.
-- Drive it with `world debug pause --url http://127.0.0.1:5000` and the other debug commands.
+- Drive it with `world debug pause --url http://127.0.0.1:5001` and the other debug commands: the
+  debug service is on the management listener, never on the address players reach. A listener
+  started with `CARDINAL_MANAGEMENT_TOKEN` needs `--token` (or the same variable).
+- Two shards on one machine need a `CARDINAL_LISTEN` and a `CARDINAL_MANAGEMENT_LISTEN` each.
 - A game with several shards needs the project's NATS to deliver messages between them. Without
   it each shard still serves its players and keeps what it posts until NATS is there.
 
@@ -78,8 +83,12 @@ CARDINAL_LISTEN=127.0.0.1:5000 CARDINAL_JOURNAL_DIR="$(mktemp -d)" CARDINAL_DEBU
 - NATS: `nats://127.0.0.1:4222`. Project DB: `localhost:5432`, user/password `postgres`,
   database `<project>`. Created for every project unless a `[[services]]` entry sets
   `config_db = true` and brings its own.
-- The DebugService (pause, step, reset, state) is on the shard URL; `world debug` and the MCP
-  tools use it. `world start` enables it; `world start --no-debug` leaves it off.
+- Each shard's management listener is on `127.0.0.1:15001`, `15002`, … in `world.toml` order. It
+  serves the DebugService (pause, step, reset, state) and the operations of the links between
+  shards, never the shard URL, and requires a token that `world start` generates and keeps in the
+  container's environment. `world debug`, the log view's hotkeys and the MCP tools find the
+  listener and the token themselves. `world start` enables the DebugService;
+  `world start --no-debug` leaves it off.
 
 ## Replay a journal
 
@@ -120,7 +129,8 @@ tokens issued for `<organization>/<project>` (the game ID `world start` sets fro
 `world.toml`), so the game client signs in with its normal account. The shards must reach
 `url` at startup, and `send_command` then needs a token — `WORLD_ARGUS_TOKEN=<token>`
 makes the MCP tools send it, and only ever to a shard on this machine. `world debug`,
-`introspect` and `get_state` use the DebugService, which is unauthenticated either way.
+`introspect` and `get_state` use the DebugService on the management listener, which its token
+guards, not player auth.
 
 ## Rules for agents
 
@@ -130,7 +140,7 @@ makes the MCP tools send it, and only ever to a shard on this machine. `world de
   change `world.toml` and run `world reload`.
 - `world purge` and `world reload --purge` delete player and world state. Ask before running
   either unless the user said "reset" or "start over".
-- Ports 8080, 4222 and 5432 are per machine, so one project runs at a time.
+- Ports 8080, 4222, 5432, 8081… and 15001… are per machine, so one project runs at a time.
 
 ## When something fails
 

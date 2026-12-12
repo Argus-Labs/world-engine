@@ -31,6 +31,7 @@ import (
 	"github.com/argus-labs/world-engine/cli/commands/replay"
 	"github.com/argus-labs/world-engine/cli/commands/schedule"
 	"github.com/argus-labs/world-engine/cli/commands/vet"
+	"github.com/argus-labs/world-engine/cli/internal/shardbin"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
 	"github.com/argus-labs/world-engine/cli/internal/shardv2"
 	"github.com/argus-labs/world-engine/cli/pkg/worldscaffold"
@@ -219,12 +220,12 @@ func TestDevLoopOnAScaffoldedMultiShardProject(t *testing.T) {
 	tested, err := tests.CombinedOutput()
 	require.NoError(t, err, "go test ./... in the project:\n%s", tested)
 
-	// --- The game shard runs under the names `world start` gives it, with no broker to reach.
+	// --- The game shard runs under the names `world start` gives it (by its ID, as `world replay
+	// game` builds it), with no broker to reach.
 	journal := filepath.Join(t.TempDir(), "journal")
 
-	shard := p.startShard(ctx, t, "./shards/game",
-		"CARDINAL_PROJECT=arena", "CARDINAL_SHARD_ID=game", "NATS_URL=nats://127.0.0.1:1",
-		"CARDINAL_JOURNAL_DIR="+journal, "CARDINAL_DEBUG=true")
+	shard := p.startShard(ctx, t, "game",
+		"NATS_URL=nats://127.0.0.1:1", "CARDINAL_JOURNAL_DIR="+journal, "CARDINAL_DEBUG=true")
 	last := waitForTick(ctx, t, shardv2.New(shard.url, shardv2.Management{URL: shard.management}), 100)
 	shard.stop(ctx, t)
 
@@ -448,7 +449,7 @@ func (p *devProject) world(t *testing.T, args ...string) (string, int) {
 // The shard
 // -------------------------------------------------------------------------------------------------
 
-// runShard runs the project's shard as a developer does, with `go run ./shards/game`, with a file
+// runShard runs the project's shard with `go run`, as `world replay` builds it, with a file
 // journal in dir, and stops it after a few hundred ticks with SIGINT, as Ctrl-C does. While it
 // runs, `world debug` pauses, steps and resumes it, and a session sends one attack. It returns the
 // tick the attack ran in and the last tick the shard was seen at.
@@ -458,7 +459,8 @@ func (p *devProject) runShard(t *testing.T, dir string) (uint64, uint64) {
 	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)
 	defer cancel()
 
-	shard := p.startShard(ctx, t, "./shards/game", "CARDINAL_JOURNAL_DIR="+dir, "CARDINAL_DEBUG=true")
+	// The shard `world replay` replays with no shard named: the project's only one, by its ID.
+	shard := p.startShard(ctx, t, "game", "CARDINAL_JOURNAL_DIR="+dir, "CARDINAL_DEBUG=true")
 	url, management := shard.url, shard.management
 
 	require.NotEqual(t, url, management, "the shard serves its debug service where players reach it")
@@ -517,20 +519,26 @@ type shardProcess struct {
 	stopped bool
 }
 
-// startShard runs a shard of the project as a developer does, with `go run`, on 127.0.0.1:0 and
-// its management listener on a port of its own, with more variables in its environment, and
-// returns when the shard says that it serves. The test's end kills a shard that was not stopped.
+// startShard runs a shard of the project, named as `world replay` takes it, and built the way
+// `world replay` builds it: with `go run`, and for a shard ID of world.toml under the project,
+// shard ID and tick rate `world start` serves it with. A replay of its journal then runs the
+// binary that wrote it, under its configuration, and verifies every tick: the journal records
+// which binary and configuration wrote each tick (`go build` links another binary).
 //
-// `go run` builds the binary `world replay` builds, and the journal records which binary wrote
-// it: a replay checks only the ticks of its own build (`go build` links another binary).
-func (p *devProject) startShard(ctx context.Context, t *testing.T, pkg string, env ...string) *shardProcess {
+// The shard listens on 127.0.0.1:0 and its management listener on a port of its own, with more
+// variables in its environment, and startShard returns when the shard says that it serves. The
+// test's end kills a shard that was not stopped.
+func (p *devProject) startShard(ctx context.Context, t *testing.T, shard string, env ...string) *shardProcess {
 	t.Helper()
+
+	target, err := shardbin.Resolve(p.dir, shard)
+	require.NoError(t, err)
 
 	// The go command and the binary it runs are a process group of their own, which a signal to
 	// the group reaches whole: the go command leaves SIGINT to the binary, and exits once the
 	// binary has stopped.
 	s := &shardProcess{
-		cmd:    exec.Command("go", "run", pkg), // #nosec G204 -- a package of the project
+		cmd:    exec.Command("go", "run", target.Package), // #nosec G204 -- a package of the project
 		output: &shardOutput{serving: make(chan servedAt, 1)},
 		exited: make(chan error, 1),
 	}
@@ -539,8 +547,8 @@ func (p *devProject) startShard(ctx context.Context, t *testing.T, pkg string, e
 	s.cmd.WaitDelay = 10 * time.Second
 	s.cmd.Dir = p.dir
 	// The management listener's default, 127.0.0.1:5001, is one per machine.
-	s.cmd.Env = p.envWith(append([]string{"CARDINAL_LISTEN=127.0.0.1:0", "CARDINAL_MANAGEMENT_LISTEN=127.0.0.1:0"},
-		env...)...)
+	listen := []string{"CARDINAL_LISTEN=127.0.0.1:0", "CARDINAL_MANAGEMENT_LISTEN=127.0.0.1:0"}
+	s.cmd.Env = p.envWith(slices.Concat(listen, target.Env, env)...)
 	s.cmd.Stdout, s.cmd.Stderr = s.output, s.output
 
 	require.NoError(t, s.cmd.Start())

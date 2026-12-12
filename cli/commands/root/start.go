@@ -310,8 +310,15 @@ func endpointList(cfg *service.Config) []endpoint {
 		})
 	}
 
+	// The management listener's token stays in the container: `world debug`, the log view's
+	// hotkeys and the MCP tools read it from there, and nothing prints it.
 	for i, sh := range cfg.WorldToml.Shards {
-		eps = append(eps, endpoint{sh.InstanceID, fmt.Sprintf("127.0.0.1:%d (direct)", service.ShardHostPort(i))})
+		addr := fmt.Sprintf("127.0.0.1:%d (direct)", service.ShardHostPort(i))
+		if cfg.ManagementToken != "" {
+			addr += fmt.Sprintf(", management 127.0.0.1:%d", service.ManagementHostPort(i))
+		}
+
+		eps = append(eps, endpoint{sh.InstanceID, addr})
 	}
 
 	for _, gs := range cfg.WorldToml.Services {

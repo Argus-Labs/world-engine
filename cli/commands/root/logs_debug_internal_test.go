@@ -1,22 +1,29 @@
 package root
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
+
+	"github.com/argus-labs/world-engine/cli/internal/debug"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
 )
 
 // The tail view's debug hotkeys drive a shard on the Cardinal host: the shard `world start` runs
-// for a project of today's templates. They pause it, step it and resume it, and say that a reset
-// needs the host's debug module when the game has none.
+// for a project of today's templates, at the management listener its container publishes, with
+// its token. They pause it, step it and resume it, and say that a reset needs the host's debug
+// module when the game has none.
 func TestDebugHotkeysOnAShardOnTheCardinalHost(t *testing.T) {
 	t.Parallel()
 
-	shard := shardtest.Start(t, shardtest.Options{})
-	actions := debugActionsAt(shard.Management(), "game")
+	shard := shardtest.Start(t, shardtest.Options{ManagementToken: "c0nta1ner"})
+	actions := debugActionsAt(func(context.Context) cardinalv1connect.DebugServiceClient {
+		return debug.DialInstance(shard.Management(), shard.URL, debug.ProtocolAuto)
+	}, "game")
 
 	run := func(label string) (string, error) {
 		t.Helper()

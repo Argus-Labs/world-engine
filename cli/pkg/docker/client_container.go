@@ -167,6 +167,58 @@ func cardinalHostPortFromInspect(containerName string, inspect container.Inspect
 	return hostPort, nil
 }
 
+// ErrNoManagement reports a shard container whose management listener `world start` did not
+// publish: one created by a CLI from before the listener was published.
+var ErrNoManagement = eris.New("the shard container publishes no management listener")
+
+// ShardManagement returns where the management listener of a shard container is, as
+// http://127.0.0.1:<port>, and its bearer token: what the `world start` that created the
+// container gave it, read back from the container itself, so that any later CLI run finds them.
+// The token is a credential: never print it.
+func (c *Client) ShardManagement(ctx context.Context, containerName string) (string, string, error) {
+	inspect, err := c.InspectContainer(ctx, containerName)
+	if err != nil {
+		return "", "", err
+	}
+
+	return shardManagementFromInspect(containerName, inspect)
+}
+
+func shardManagementFromInspect(containerName string, inspect container.InspectResponse) (string, string, error) {
+	port := network.MustParsePort(strconv.Itoa(service.ManagementPort) + "/tcp")
+
+	var bindings []network.PortBinding
+	if inspect.NetworkSettings != nil {
+		bindings = inspect.NetworkSettings.Ports[port]
+	}
+
+	if len(bindings) == 0 && inspect.HostConfig != nil {
+		bindings = inspect.HostConfig.PortBindings[port]
+	}
+
+	var token string
+
+	if inspect.Config != nil {
+		for _, kv := range inspect.Config.Env {
+			if value, ok := strings.CutPrefix(kv, service.ManagementTokenEnvVar+"="); ok {
+				token = value
+			}
+		}
+	}
+
+	if len(bindings) == 0 || token == "" {
+		return "", "", eris.Wrapf(ErrNoManagement, "container %s", containerName)
+	}
+
+	hostPort, err := strconv.Atoi(bindings[0].HostPort)
+	if err != nil {
+		return "", "", eris.Wrapf(err, "container %s invalid host port %q for %s",
+			containerName, bindings[0].HostPort, port)
+	}
+
+	return "http://127.0.0.1:" + strconv.Itoa(hostPort), token, nil
+}
+
 // tailContainerLogs returns the last tailLines of demuxed stdout+stderr for one container.
 func (c *Client) tailContainerLogs(ctx context.Context, containerName string, tailLines int) (string, error) {
 	if containerName == "" {

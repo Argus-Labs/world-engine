@@ -22,6 +22,7 @@ import (
 
 	"github.com/argus-labs/world-engine/cli/internal/debug"
 	"github.com/argus-labs/world-engine/cli/internal/shardv2"
+	"github.com/argus-labs/world-engine/cli/pkg/local"
 )
 
 // -------------------------------------------------------------------------------------------------
@@ -47,9 +48,10 @@ type v2Shard struct {
 // first Cardinal's path, which then reports whatever is wrong with the call itself.
 //
 // A v2 shard serves its debug service on its management listener, never on the address players
-// reach, so the call names it in management_url, and nothing else is looked up. Without one the
-// call takes the v1 path, unless the caller forced v2. shard_url is then the shard's session
-// address, which only send_command needs.
+// reach. A call names it in management_url for a shard outside the running world, and nothing
+// else is looked up; shard_url is then the shard's session address, which only send_command
+// needs. A call that names neither is to an instance of the running world (dialWorld). A call
+// that names only shard_url takes the v1 path, unless the caller forced v2.
 func (w *worlds) dialV2(ctx context.Context, args debugTargetArgs, protocol string) (*v2Shard, error) {
 	want, err := debug.ParseProtocol(protocol)
 	if err != nil {
@@ -63,6 +65,10 @@ func (w *worlds) dialV2(ctx context.Context, args debugTargetArgs, protocol stri
 	shardID, err := requireShardID(args.shardID)
 	if err != nil {
 		return nil, err
+	}
+
+	if args.managementURL == "" && args.shardURL == "" {
+		return w.dialWorld(ctx, shardID, args, want)
 	}
 
 	if args.managementURL == "" {
@@ -94,6 +100,66 @@ func (w *worlds) dialV2(ctx context.Context, args debugTargetArgs, protocol stri
 	}
 
 	return &v2Shard{client: client, desc: desc, target: target}, nil
+}
+
+// dialWorld returns the instance of the running world a tool call names as a v2 shard: at the
+// management listener its container publishes, with the token the container keeps, and with its
+// address through the edge as its session address. It returns nil, for the first Cardinal's path,
+// when the instance's container publishes no management listener or the shard does not answer
+// there as a shard on the new runtime, unless the caller forced v2.
+func (w *worlds) dialWorld(
+	ctx context.Context, shardID string, args debugTargetArgs, want debug.Protocol,
+) (*v2Shard, error) {
+	refuse := func(err error) (*v2Shard, error) {
+		if want == debug.ProtocolV2 {
+			return nil, err
+		}
+
+		return nil, nil //nolint:nilnil // no v2 shard and no error: the v1 path reports what is wrong
+	}
+
+	project, err := w.resolveShardWorld(ctx, shardID, args.project)
+	if err != nil {
+		return refuse(err)
+	}
+
+	instance, err := w.resolveInstanceName(ctx, project, shardID, args.instanceName)
+	if err != nil {
+		return refuse(err)
+	}
+
+	at, err := w.shardManagement(ctx, project, instance)
+	if err != nil {
+		return refuse(eris.Wrapf(err, "shard %q: a shard on the new runtime serves its debug service on its "+
+			"management listener; restart the world with this CLI, or pass management_url", shardID))
+	}
+
+	target := shardTarget{instanceName: instance, shardURL: local.ShardAPIURL(project, instance)}
+	client := w.shards.client(target.shardURL, at)
+
+	desc, err := client.Describe(ctx)
+	if err != nil {
+		return refuse(eris.Wrapf(err, "shard %q did not answer at its management listener %s as a shard on the "+
+			"new runtime (it serves its debug service there only with CARDINAL_DEBUG=true)", shardID, at.URL))
+	}
+
+	return &v2Shard{client: client, desc: desc, target: target}, nil
+}
+
+// shardManagement reads an instance's management listener and token from its container, or
+// from w.management when a test sets it.
+func (w *worlds) shardManagement(ctx context.Context, project, instance string) (shardv2.Management, error) {
+	if w.management != nil {
+		return w.management(ctx, project, instance)
+	}
+
+	rt, done, err := w.reader(project)
+	if err != nil {
+		return shardv2.Management{}, err
+	}
+	defer done()
+
+	return rt.ShardManagement(ctx, instance)
 }
 
 // v2Clients holds one client per shard: per session address, management listener and token. A

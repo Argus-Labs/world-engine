@@ -165,7 +165,7 @@ func (r *Runtime) shardServices(shardID string) []service.Service {
 
 	for i, sh := range r.cfg.WorldToml.Shards {
 		if sh.ID == shardID {
-			out = append(out, service.CardinalFromShard(r.cfg, sh, service.ShardHostPort(i)))
+			out = append(out, service.CardinalFromShard(r.cfg, sh, i))
 		}
 	}
 
