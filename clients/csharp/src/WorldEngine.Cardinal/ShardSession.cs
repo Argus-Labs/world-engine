@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.ExceptionServices;
 using System.Threading.Tasks;
 
 namespace WorldEngine.Cardinal
@@ -74,6 +75,18 @@ namespace WorldEngine.Cardinal
     /// command when there is no synchronization context, runs inside that call. A handler may send
     /// commands, watch and unwatch, and subscribe; it may not call <see cref="Poll"/> or
     /// <see cref="Receive"/>.
+    /// <para>
+    /// A handler that throws while a message is applied leaves the session
+    /// <see cref="SessionStatus.Faulted"/>, and its exception comes out of the call that applied the
+    /// message. Whatever a handler throws, every command that waits still gets its outcome: the
+    /// session completes a command's task even when its <see cref="CommandCompleted"/> observer
+    /// throws, and when it ends a stream it sets its status and fails every command that waits
+    /// before it throws what <see cref="StatusChanged"/> and <see cref="CommandCompleted"/> observers
+    /// threw on the way. Those observers do not stop the message they are called for or end the
+    /// stream: a frame's other replies are still applied, and what they threw comes out once the
+    /// message is whole. One exception comes out as it was thrown, more than one in an
+    /// <see cref="AggregateException"/>, a handler's first.
+    /// </para>
     /// </remarks>
     public sealed class ShardSession : IDisposable
     {
@@ -89,6 +102,10 @@ namespace WorldEngine.Cardinal
         private ITransport? _transport;
         private bool _writerBusy;
         private bool _applying;
+
+        // What observers threw while the message being applied went on: a CommandCompleted observer
+        // of a reply, those of a refusal or of a new stream epoch. Thrown once the message is whole.
+        private List<Exception>? _deferred;
         private bool _helloSeen;
         private bool _baselineOpen;
 
@@ -184,7 +201,10 @@ namespace WorldEngine.Cardinal
         /// <summary>Raised for every event of a known type, before its typed handlers.</summary>
         public event EventObserver? EventReceived;
 
-        /// <summary>Raised when a command gets its outcome, before its task completes.</summary>
+        /// <summary>
+        /// Raised when a command gets its outcome, before its task completes. The task completes even
+        /// when an observer throws.
+        /// </summary>
         public event CommandObserver? CommandCompleted;
 
         /// <summary>Returns the stream of the events of one type.</summary>
@@ -265,8 +285,7 @@ namespace WorldEngine.Cardinal
 
             if (ReferenceEquals(transport, _transport) && Open && transport.IsClosed)
             {
-                SetStatus(SessionStatus.Disconnected);
-                FailPending(ResultCode.Disconnected, "the stream ended before a reply arrived");
+                EndStream(SessionStatus.Disconnected, ResultCode.Disconnected, "the stream ended before a reply arrived");
             }
 
             return applied;
@@ -294,24 +313,58 @@ namespace WorldEngine.Cardinal
 
             _applying = true;
             _applied = _stream;
+            _deferred = null;
+            List<Exception>? errors = null;
             try
             {
                 Apply(message);
             }
             catch (WireException e)
             {
-                Fault(e.Message);
+                if (Open)
+                {
+                    errors = Fault(e.Message);
+                }
             }
-            catch
+            catch (Exception e)
             {
-                // The message is half applied, so the state can no longer be trusted.
-                Fault("a handler threw while a message was being applied");
-                throw;
+                // The message is half applied, so the state can no longer be trusted. A stream that has
+                // already ended (a handler closed the session, or the shard refused it) stays as it is.
+                List<Exception>? drained = Open ? Fault("a handler threw while a message was being applied") : null;
+                if (drained == null && _deferred == null)
+                {
+                    throw;
+                }
+
+                var all = new List<Exception> { e };
+                List<Exception>? earlier = TakeDeferred();
+                if (earlier != null)
+                {
+                    all.AddRange(earlier);
+                }
+
+                if (drained != null)
+                {
+                    all.AddRange(drained);
+                }
+
+                throw new AggregateException(all);
             }
             finally
             {
                 _applying = false;
             }
+
+            List<Exception>? deferred = TakeDeferred();
+            Add(ref deferred, errors);
+            Rethrow(deferred);
+        }
+
+        private List<Exception>? TakeDeferred()
+        {
+            List<Exception>? deferred = _deferred;
+            _deferred = null;
+            return deferred;
         }
 
         /// <summary>
@@ -414,8 +467,7 @@ namespace WorldEngine.Cardinal
 
             _stream++;
             _transport?.Close();
-            SetStatus(SessionStatus.Closed);
-            FailPending(ResultCode.Closed, "the session was closed");
+            EndStream(SessionStatus.Closed, ResultCode.Closed, "the session was closed");
         }
 
         /// <summary>
@@ -459,15 +511,50 @@ namespace WorldEngine.Cardinal
             StatusChanged?.Invoke(status);
         }
 
-        private void Fault(string reason)
+        /// <summary>
+        /// Closes the stream for a malformed message or a handler's exception, and returns what
+        /// observers threw on the way, for the caller to throw.
+        /// </summary>
+        private List<Exception>? Fault(string reason)
         {
             FaultReason = reason;
             _transport?.Close();
-            SetStatus(SessionStatus.Faulted);
-            FailPending(ResultCode.Disconnected, "the stream was closed: " + reason);
+            List<Exception>? errors = null;
+            EndStream(SessionStatus.Faulted, ResultCode.Disconnected, "the stream was closed: " + reason, ref errors);
+            return errors;
         }
 
-        private void FailPending(ResultCode code, string message)
+        /// <summary>
+        /// Sets the status a stream ended with and fails every command that waits, whatever the
+        /// observers throw on the way, then throws what they threw.
+        /// </summary>
+        private void EndStream(SessionStatus status, ResultCode code, string message)
+        {
+            List<Exception>? errors = null;
+            EndStream(status, code, message, ref errors);
+            Rethrow(errors);
+        }
+
+        private void EndStream(SessionStatus status, ResultCode code, string message, ref List<Exception>? errors)
+        {
+            try
+            {
+                SetStatus(status);
+            }
+            catch (Exception e)
+            {
+                Note(ref errors, e);
+            }
+
+            FailPending(code, message, ref errors);
+        }
+
+        /// <summary>
+        /// Fails every command that waits, oldest first. Each task completes, and each observer is
+        /// called, whatever an observer before it threw: what they throw is added to
+        /// <paramref name="errors"/>.
+        /// </summary>
+        private void FailPending(ResultCode code, string message, ref List<Exception>? errors)
         {
             if (_pending.Count == 0)
             {
@@ -481,17 +568,69 @@ namespace WorldEngine.Cardinal
             var result = new Result(code, message);
             foreach (ulong seq in seqs)
             {
-                if (_pending.Remove(seq, out TaskCompletionSource<Result>? waiting))
+                if (!_pending.Remove(seq, out TaskCompletionSource<Result>? waiting))
+                {
+                    continue;
+                }
+
+                try
                 {
                     Complete(seq, waiting, result);
+                }
+                catch (Exception e)
+                {
+                    Note(ref errors, e);
                 }
             }
         }
 
+        /// <summary>
+        /// Tells the observers a command's outcome and completes its task. The task completes even
+        /// when an observer throws; the exception then goes on to the caller.
+        /// </summary>
         private void Complete(ulong seq, TaskCompletionSource<Result> waiting, Result result)
         {
-            CommandCompleted?.Invoke(seq, result);
-            waiting.TrySetResult(result);
+            try
+            {
+                CommandCompleted?.Invoke(seq, result);
+            }
+            finally
+            {
+                waiting.TrySetResult(result);
+            }
+        }
+
+        private static void Note(ref List<Exception>? errors, Exception e)
+        {
+            errors ??= new List<Exception>();
+            errors.Add(e);
+        }
+
+        private static void Add(ref List<Exception>? errors, List<Exception>? more)
+        {
+            if (more == null)
+            {
+                return;
+            }
+
+            errors ??= new List<Exception>();
+            errors.AddRange(more);
+        }
+
+        /// <summary>Throws what observers threw: one exception as it was thrown, more in an AggregateException.</summary>
+        private static void Rethrow(List<Exception>? errors)
+        {
+            if (errors == null)
+            {
+                return;
+            }
+
+            if (errors.Count == 1)
+            {
+                ExceptionDispatchInfo.Capture(errors[0]).Throw();
+            }
+
+            throw new AggregateException(errors);
         }
 
         private void Apply(ReadOnlySpan<byte> message)
@@ -584,8 +723,7 @@ namespace WorldEngine.Cardinal
             {
                 // Any status but OK is a refusal, whether this client knows it or not.
                 _transport?.Close();
-                SetStatus(SessionStatus.Refused);
-                FailPending(ResultCode.Refused, text);
+                EndStream(SessionStatus.Refused, ResultCode.Refused, text, ref _deferred);
                 return;
             }
 
@@ -609,7 +747,7 @@ namespace WorldEngine.Cardinal
                 _nextSeq = 1;
                 State.Clear();
                 State.ForgetWatches();
-                FailPending(ResultCode.StreamEpochChanged, "the shard came back with a new stream epoch");
+                FailPending(ResultCode.StreamEpochChanged, "the shard came back with a new stream epoch", ref _deferred);
                 if (Interrupted)
                 {
                     return;
@@ -1024,9 +1162,20 @@ namespace WorldEngine.Cardinal
                 code = (int)ResultCode.Unspecified;
             }
 
-            if (_pending.Remove(seq, out TaskCompletionSource<Result>? waiting))
+            if (!_pending.Remove(seq, out TaskCompletionSource<Result>? waiting))
+            {
+                return;
+            }
+
+            // An observer's error does not stop the frame: the other replies are its commands' only
+            // answer. Receive throws it once the frame is whole, and the stream goes on.
+            try
             {
                 Complete(seq, waiting, new Result((ResultCode)code, text));
+            }
+            catch (Exception e)
+            {
+                Note(ref _deferred, e);
             }
         }
     }
