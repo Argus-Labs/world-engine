@@ -1,6 +1,10 @@
 # cardinal.lock pins this shard's wire schema: the type ID of every registered type and the
 # number of every field. Neither is ever reused. `world gen` writes this file: commit it and
 # review its diffs, but do not edit it by hand.
+#
+# The revision lines at the end are its history, one for each run of `world gen` that changed it:
+# an ID chained over the revision before, the protocol epoch and the schema hash. Never merge two
+# locks: on a conflict here, take the lock of the branch you merge into and run `world gen` again.
 version 1
 epoch 1
 
@@ -28,3 +32,5 @@ public component combat.ShatterMark = 5 {
   Percent sint32 = 1
   ExpiresAt uint64 = 2
 }
+
+revision 62f0c521073ba0f2ac4638fb176281c6dc61163fb89cf1237cd3b4e1f6c04cae epoch 1 schema aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2
