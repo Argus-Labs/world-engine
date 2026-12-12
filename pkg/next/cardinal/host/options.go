@@ -1,6 +1,7 @@
 package host
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"reflect"
@@ -77,7 +78,10 @@ type Options struct {
 	// the default, derives it at boot from the SHA-256 of the running executable and of the
 	// journal's config hash, so every build of a game is a version of its own. Set it to give
 	// builds one version on purpose, or in a program that hosts a shard and is not one binary per
-	// game. See the package documentation: Builds and upgrades.
+	// game. A version that is set is the whole of it: neither the executable nor the config hash,
+	// the outbox limits included, changes it. CARDINAL_SIM_VERSION sets it from the environment,
+	// as 64 hexadecimal digits, which pins a build to the version of a log it must recover when
+	// the build that wrote the log is gone. See the package documentation: Builds and upgrades.
 	SimVersion [32]byte
 
 	// Lock is the text of the game's cardinal.lock and Codecs its generated codecs: what the
@@ -177,6 +181,8 @@ type envOptions struct {
 	JournalSync string `env:"CARDINAL_JOURNAL_SYNC"`
 	// "true" lets a shard's external effects (its links) run with "none".
 	UnsyncedEffects bool `env:"CARDINAL_UNSYNCED_EFFECTS"`
+	// The simulation version, 64 hexadecimal digits. Unset means the one derived at boot.
+	SimVersion string `env:"CARDINAL_SIM_VERSION"`
 	// Messages, bytes of messages and bytes of one message the outboxes may hold for one
 	// destination. Unset or 0 means no limit.
 	OutboxMessages     int `env:"CARDINAL_OUTBOX_MESSAGES"`
@@ -264,6 +270,15 @@ func fromEnv() (Options, error) {
 		opts.Genesis = genesis
 	}
 
+	if cfg.SimVersion != "" {
+		version, err := parseSimVersion(cfg.SimVersion)
+		if err != nil {
+			errs = append(errs, err)
+		}
+
+		opts.SimVersion = version
+	}
+
 	switch strings.ToLower(cfg.JournalSync) {
 	case "", "batch":
 		opts.Sync = journal.SyncBatch
@@ -281,6 +296,31 @@ func fromEnv() (Options, error) {
 	opts.AuthMode = mode
 
 	return registered(opts), errors.Join(errs...)
+}
+
+// parseSimVersion parses CARDINAL_SIM_VERSION: exactly 64 hexadecimal digits, the form the
+// recovery's log line, the version mode and the host's refusal print a version in, with nothing
+// around them. A zero version is refused: it is not a version, and Options.SimVersion takes it to
+// mean the derived one, which is not what pinning one asks for.
+func parseSimVersion(text string) ([32]byte, error) {
+	var version [32]byte
+
+	const digits = 2 * len(version)
+
+	if len(text) != digits {
+		return version, fmt.Errorf("host: CARDINAL_SIM_VERSION is %d characters long: want the %d hexadecimal "+
+			"digits of a simulation version, as sim_version prints them", len(text), digits)
+	}
+
+	if _, err := hex.Decode(version[:], []byte(text)); err != nil {
+		return [32]byte{}, fmt.Errorf("host: CARDINAL_SIM_VERSION is not %d hexadecimal digits: %w", digits, err)
+	}
+
+	if version == [32]byte{} {
+		return version, errors.New("host: CARDINAL_SIM_VERSION is zero, which is no simulation version")
+	}
+
+	return version, nil
 }
 
 // envError names the variables that did not parse: the library names the struct's fields, which

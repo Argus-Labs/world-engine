@@ -1,8 +1,10 @@
 package host_test
 
 import (
+	"encoding/hex"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -115,5 +117,59 @@ func TestLinksNeedASyncedJournal(t *testing.T) {
 		started, err := host.New(other, mods...)
 		require.NoError(t, err)
 		require.NoError(t, started.Close())
+	}
+}
+
+// TestSimVersionPinFromTheEnvironment: CARDINAL_SIM_VERSION pins the simulation version as
+// Options.SimVersion does, and the version mode prints the pin. It is parsed strictly: anything
+// but 64 hexadecimal digits, and the zero version, which would mean "derive one", is refused,
+// by New and by the modes of Main, and names the variable (review F1). Not parallel: it sets the
+// environment.
+func TestSimVersionPinFromTheEnvironment(t *testing.T) {
+	t.Cleanup(host.ResetRegistry)
+
+	mods, wired := combatOnly()
+	host.Wire(wired.Lock, wired.Codecs...)
+	host.Configure(func(o *host.Options) { o.Listen = "127.0.0.1:0" })
+
+	t.Setenv("CARDINAL_JOURNAL_DIR", t.TempDir())
+
+	const pin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	for _, text := range []string{pin, strings.ToUpper(pin)} {
+		t.Setenv("CARDINAL_SIM_VERSION", text)
+
+		opts := host.FromEnv()
+		assert.Equal(t, pin, hex.EncodeToString(opts.SimVersion[:]))
+
+		h, err := host.New(opts, mods...)
+		require.NoError(t, err)
+		assert.Equal(t, opts.SimVersion, h.SimVersion())
+		require.NoError(t, h.Close())
+
+		got := runMain(host.FromEnv(), mods, "version")
+		require.Equal(t, host.ExitOK, got.code, got.stderr)
+		assert.Contains(t, got.stdout, "\nsim_version="+pin+"\n")
+	}
+
+	for _, text := range []string{
+		"0123",
+		pin[:63],
+		pin + "0",
+		"0x" + pin[:62],
+		" " + pin[:63],
+		pin[:63] + "\n",
+		strings.Repeat("g", 64),
+		strings.Repeat("0", 64),
+	} {
+		t.Setenv("CARDINAL_SIM_VERSION", text)
+
+		_, err := host.New(host.FromEnv(), mods...)
+		require.ErrorContains(t, err, "CARDINAL_SIM_VERSION", "%q", text)
+
+		got := runMain(host.FromEnv(), mods, "version")
+		assert.Equal(t, host.ExitUsage, got.code, "%q", text)
+		assert.Empty(t, got.stdout, "%q", text)
+		assert.Contains(t, got.stderr, "CARDINAL_SIM_VERSION", "%q", text)
 	}
 }

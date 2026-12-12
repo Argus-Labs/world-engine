@@ -94,8 +94,8 @@
 // names), entities and reset (booleans).
 //
 // version prints the protocol epoch and the schema hash of the build, which decide whether a
-// client can talk to it, and its simulation version, which decides what history it may recover
-// (see Builds and upgrades):
+// client can talk to it, and its simulation version, which decides what history it may recover,
+// or the one CARDINAL_SIM_VERSION pins (see Builds and upgrades):
 //
 //	protocol_epoch=<number>
 //	schema_hash=<64 hex digits>
@@ -144,6 +144,9 @@
 //	CARDINAL_LAG_LIMIT           how long a frame may wait for a client, a duration (default 5s)
 //	CARDINAL_QUEUE_BYTES         bytes of frames that may wait for a client (default 4194304)
 //	CARDINAL_SHUTDOWN_TIMEOUT    bound on each part of a clean shutdown, a duration (default 15s)
+//	CARDINAL_SIM_VERSION         the simulation version, 64 hexadecimal digits: a last resort to
+//	                             recover history another build logged (see Builds and upgrades)
+//	                             (default: derived from the executable and the config hash)
 //
 // Telemetry is configured by the variables package telemetry reads (OTEL_EXPORTER_OTLP_ENDPOINT,
 // LOG_LEVEL and the rest).
@@ -194,10 +197,12 @@
 // A start replays only the history its own version wrote. History is what the journal holds after
 // its last snapshot, and a clean stop leaves none: it writes a snapshot that the next start, of any
 // version, starts from. Only a crash or a kill leaves some. When a binary finds history another
-// binary logged, it does not start: [New] returns an error that names the tick and both versions,
-// and [Main] exits with ExitUsage. The upgrade then goes the same way a clean one does:
+// version logged, another binary's or its own under another configuration, it does not start:
+// [New] returns an error that names the tick and both versions, and [Main] exits with ExitUsage.
+// The upgrade then goes the same way a clean one does:
 //
-//  1. start the binary that wrote the journal on the same directory, and let it recover;
+//  1. start the binary that wrote the journal on the same directory, with the configuration it
+//     wrote it under, and let it recover;
 //  2. stop it with SIGINT or SIGTERM, which writes the snapshot;
 //  3. start the new binary.
 //
@@ -206,6 +211,20 @@
 // binary starts from the snapshot. A crash, a SIGKILL, or a container stop that runs out of its
 // grace period and kills the shard, leaves history that only the old binary may replay: run it
 // once more and stop it cleanly, or remove the journal directory to start the shard afresh.
+//
+// When the binary that wrote the history is gone, a last resort is to pin the new binary to its
+// version: CARDINAL_SIM_VERSION set to the 64 hexadecimal digits of the logged version, which the
+// refusal prints whole ([Options.SimVersion] in code). The pinned binary then replays that
+// history as its own and serves what it computes. That is sound only for the binary that logged
+// the history, or one whose simulation is unchanged from it: the same systems computing the same
+// results from the same inputs. Any other binary serves outcomes the logged ones never had, which
+// a digest that still matches does not show: a command answered otherwise changes no state. The
+// configuration must be the logged one too, outbox limits included: under the logged config hash
+// each replayed tick's digest is checked, and under another the ticks are replayed unchecked, as
+// another build's, and the limits decide anew what the history's posts were. Remove the pin once
+// the binary has recovered and stopped cleanly, or it keeps naming every later build that
+// version. A pin replaces the whole version, the executable's part and the config hash's; the
+// version mode prints it.
 //
 // The replay mode replays history of any version, and counts the ticks another version wrote as
 // unverified.

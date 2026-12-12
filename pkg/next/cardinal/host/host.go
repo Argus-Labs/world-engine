@@ -315,12 +315,8 @@ func (h *Host) recover(shardOpts cardinal.ShardOptions) error {
 	h.storage = nil
 
 	if h.recovery, err = h.journal.Recover(h.shard); err != nil {
-		if errors.Is(err, journal.ErrSimVersion) {
-			return fmt.Errorf(
-				"host: the journal in %s holds ticks another build of the game logged after its last snapshot, "+
-					"which only that build may replay: start that build on the directory and stop it with SIGINT or "+
-					"SIGTERM, which writes a snapshot, and then start this one: %w",
-				h.opts.JournalDir, err)
+		if refused, ok := errors.AsType[*journal.SimVersionError](err); ok {
+			return h.refuseHistory(refused)
 		}
 
 		return fmt.Errorf("host: recover the shard from the journal: %w", err)
@@ -337,6 +333,30 @@ func (h *Host) recover(shardOpts cardinal.ShardOptions) error {
 	}
 
 	return nil
+}
+
+// refuseHistory is the error of a start on a journal whose history after its last snapshot
+// another simulation version logged: another build, or this one under another configuration (its
+// module configuration or outbox limits). It says how to go on: recover with that build and
+// configuration, which a clean stop then checkpoints, and start this one; and, only when that
+// build is gone, pin this one to the logged version, which is safe for that build itself or one
+// whose simulation is unchanged, under the configuration that logged the history.
+func (h *Host) refuseHistory(refused *journal.SimVersionError) error {
+	pin := "the build that logged it did not record its simulation version, and no version can be pinned to it"
+	if refused.Logged != [32]byte{} {
+		pin = fmt.Sprintf("as a last resort, when that build is gone, start this one with CARDINAL_SIM_VERSION=%x, "+
+			"the version that logged it, and the configuration that logged it: this build then replays that "+
+			"history as its own, which is sound only if it is that build, or a build whose simulation is "+
+			"unchanged from it (the same systems computing the same results); any other build, or other "+
+			"outbox limits, serves outcomes the logged ones never had", refused.Logged)
+	}
+
+	return fmt.Errorf(
+		"host: the journal in %s holds ticks another build of the game, or this build under another "+
+			"configuration, logged after its last snapshot, which only that build and configuration may replay. "+
+			"Recover with them: start that build on the directory and stop it with SIGINT or SIGTERM, which "+
+			"writes a snapshot; then upgrade, starting this one. Otherwise, %s: %w",
+		h.opts.JournalDir, pin, refused)
 }
 
 // logRecovery reports what the journal found: an operator reads a start that lost or reran

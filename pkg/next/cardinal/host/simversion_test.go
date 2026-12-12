@@ -202,7 +202,9 @@ type recoveryLine struct {
 // schedule and configuration and computes the same states, but answers the command otherwise: it
 // must not recover A's history as its own. It refuses to start, and says how to go on; its replay
 // of that history checks none of it, and fails unless told to allow that. The way on works: A
-// recovers its history and stops cleanly, and B starts from A's last snapshot.
+// recovers its history and stops cleanly, and B starts from A's last snapshot. The last resort the
+// refusal names works too: B pinned to A's version with CARDINAL_SIM_VERSION recovers A's history
+// (review F1).
 func TestABuildRefusesHistoryAnotherBuildLogged(t *testing.T) {
 	t.Parallel()
 
@@ -232,6 +234,31 @@ func TestABuildRefusesHistoryAnotherBuildLogged(t *testing.T) {
 	assert.Contains(t, said, "start that build on the directory and stop it with SIGINT or SIGTERM")
 	assert.NotContains(t, said, "the shard is serving")
 
+	// As a last resort it names the pin: A's version whole, which A's version mode prints too.
+	pin := regexp.MustCompile(`CARDINAL_SIM_VERSION=([0-9a-f]{64})`).FindStringSubmatch(said)
+	require.NotNil(t, pin, "the refusal names the pin: %s", said)
+	assert.Contains(t, said, "whose simulation is unchanged")
+
+	printed := runGame(ctx, t, a, dir, nil, "version")
+	require.Equal(t, host.ExitOK, printed.wait())
+	require.Contains(t, printed.out.String(), "sim_version="+pin[1]+"\n")
+
+	// Pinned to A's version, B starts on a copy of the journal, recovers A's history as its own and
+	// stops cleanly. The test's B computes the same states as A, which is what makes the pin sound;
+	// the rest of this test goes on from the original, which nothing has recovered.
+	copied := t.TempDir()
+	require.NoError(t, os.CopyFS(copied, os.DirFS(dir)))
+
+	pinned := runGame(ctx, t, b, copied, []string{"CARDINAL_SIM_VERSION=" + pin[1]})
+	recovery := pinned.serving()
+	assert.Positive(t, recovery.Replayed, "B replayed A's history")
+	assert.Equal(t, pin[1], recovery.SimVersion, "B runs as A's version")
+	pinned.stop()
+
+	version := runGame(ctx, t, b, copied, []string{"CARDINAL_SIM_VERSION=" + pin[1]}, "version")
+	require.Equal(t, host.ExitOK, version.wait())
+	assert.Contains(t, version.out.String(), "sim_version="+pin[1]+"\n")
+
 	// B's replay of A's history runs it and checks none of it, and says so.
 	unchecked := runGame(ctx, t, b, dir, nil, "replay", "--journal", dir)
 	require.Equal(t, host.ExitUnverified, unchecked.wait(), unchecked.out.String())
@@ -256,7 +283,7 @@ func TestABuildRefusesHistoryAnotherBuildLogged(t *testing.T) {
 
 	// A recovers what it wrote, and stops cleanly: its stop writes a snapshot.
 	recovered := runGame(ctx, t, a, dir, nil)
-	recovery := recovered.serving()
+	recovery = recovered.serving()
 	assert.Positive(t, recovery.Replayed)
 	recovered.stop()
 
@@ -278,7 +305,7 @@ func TestABuildRefusesHistoryAnotherBuildLogged(t *testing.T) {
 	assert.Equal(t, recovery.SimVersion, again.serving().SimVersion)
 	again.stop()
 
-	version := runGame(ctx, t, b, dir, nil, "version")
+	version = runGame(ctx, t, b, dir, nil, "version")
 	require.Equal(t, host.ExitOK, version.wait())
 	assert.Contains(t, version.out.String(), fmt.Sprintf("sim_version=%s\n", recovery.SimVersion))
 
