@@ -185,6 +185,11 @@ func (h *Host) boot(mods []cardinal.ModuleDef) error {
 	h.observer.bind(h.shard)
 	h.hasDebugModule = hasDebugModule(h.shard.Schema())
 
+	// Before anything is written: the schema says what the options must allow.
+	if err := h.opts.checkDurable(h.shard.Schema()); err != nil {
+		return err
+	}
+
 	// The boot check: a build whose types do not match the lock it ships with must not serve.
 	if h.catalog, err = wire.BindText(h.shard.Schema(), h.opts.Lock, h.opts.Codecs...); err != nil {
 		return fmt.Errorf("host: the shard's schema does not match its wire lock: %w", err)

@@ -77,14 +77,15 @@ func (durableOption) option() {}
 //
 // What it promises: the reply to a durable command reaches its client only once the tick that
 // answered it is in the journal as safely as the journal is set up to keep it. With a journal
-// that syncs every batch (CARDINAL_JOURNAL_SYNC=batch, the default) that is on disk; with one
-// that leaves the sync to the operating system (none) it is written, which a kill of the process
-// cannot take back and a loss of power can; a shard with no journal answers at once. So a client
-// that holds a reply to a durable command, whatever the reply says (accepted, rejected by the
-// game, not handled, or failed with its tick), holds the outcome the shard still has after a
-// crash, and the command is never run a second time. The journal holds the reply itself, with the
-// tick: a client that sends the command again after a crash is told that reply, and not one the
-// recovering build computes, which is the same or fails the recovery.
+// that syncs every batch (CARDINAL_JOURNAL_SYNC=batch, the default) that is on disk. A journal
+// that leaves the sync to the operating system (none) only writes it, which a kill of the process
+// cannot take back and a loss of power can: package host does not serve a durable command on
+// such a journal unless told to accept that (CARDINAL_UNSYNCED_EFFECTS). A shard with no journal
+// answers at once. So a client that holds a reply to a durable command, whatever the reply says
+// (accepted, rejected by the game, not handled, or failed with its tick), holds the outcome the
+// shard still has after a crash, and the command is never run a second time. The journal holds
+// the reply itself, with the tick: a client that sends the command again after a crash is told
+// that reply, and not one the recovering build computes, which is the same or fails the recovery.
 //
 // What it does not promise: the state and the events of the tick are not held back. An observer,
 // and the sender itself, may see what a durable command did before its reply arrives, and a

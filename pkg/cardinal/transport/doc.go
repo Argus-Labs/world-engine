@@ -72,8 +72,9 @@
 // next look at it: up to about a tick interval and a sync with package journal, which writes a
 // tick's commit record with the next tick's record. With a journal that only writes
 // (journal.SyncNone) "durable" is "written", which a kill of the process cannot take back and a
-// loss of power can. A server with no journal calls Release after every Publish: its durable
-// replies follow the frame of their tick.
+// loss of power can; package host serves durable commands on such a journal only when told to
+// (CARDINAL_UNSYNCED_EFFECTS). A server with no journal calls Release after every Publish: its
+// durable replies follow the frame of their tick.
 //
 // A reply the transport gives without handing the command to a tick (REPLY_CODE_MALFORMED,
 // REPLY_CODE_THROTTLED, REPLY_CODE_EXPIRED, and REPLY_CODE_UNKNOWN for a type ID the catalog does

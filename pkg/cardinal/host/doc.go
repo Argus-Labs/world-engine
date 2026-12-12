@@ -125,11 +125,13 @@
 //	CARDINAL_SNAPSHOT_RATE       ticks between snapshots (default 600)
 //	CARDINAL_SNAPSHOT_KEEP       snapshots to keep; negative keeps all (default 3)
 //	CARDINAL_JOURNAL_SYNC        "batch" syncs every batch of ticks, "none" leaves it to the
-//	                             operating system (default "batch"); a shard with links does not
-//	                             start with "none" unless CARDINAL_UNSYNCED_EFFECTS is "true"
+//	                             operating system (default "batch"); a shard with links, or one
+//	                             that declares a durable command, does not start with "none"
+//	                             unless CARDINAL_UNSYNCED_EFFECTS is "true"
 //	CARDINAL_UNSYNCED_EFFECTS    "true" lets a shard's external effects, what its links publish
-//	                             and acknowledge, run with "none", and a crash of the machine
-//	                             take back ticks they acted on (default false)
+//	                             and acknowledge and its replies to durable commands, run with
+//	                             "none", and a crash of the machine take back ticks they acted
+//	                             on (default false)
 //	CARDINAL_OUTBOX_MESSAGES     messages the outboxes may hold for one destination (default 0,
 //	                             no limit)
 //	CARDINAL_OUTBOX_BYTES        bytes of messages the outboxes may hold for one destination, as
@@ -171,13 +173,16 @@
 // acknowledges the deliveries it admitted, once the journal says the tick is durable, which
 // without a sync a crash of the machine can take back. It opens the journal directory, which
 // locks it: one process serves a journal at a time, and a second is refused with
-// [ErrJournalInUse]. It builds the shard and checks its schema against the wire lock, so a binary
-// whose lock is stale does not serve. It then recovers the shard from the journal and logs what
-// the recovery found: how many ticks were replayed and how many of them were verified,
-// reconstructed and unverified (as in the replay mode), whether the last tick was run again, how
-// many torn bytes were dropped, whether the snapshot was migrated. A last tick that had aborted
-// twice is logged as an error and counted, its inputs are dropped, and the shard goes on from the
-// tick before it.
+// [ErrJournalInUse]. It builds the shard, and refuses one that declares a durable command
+// (cardinal.Durable) on a journal that does not sync, unless [Options.UnsyncedEffects] accepts it,
+// for the same reason: the reply to a durable command is sent once its tick is durable. This check
+// needs the shard, and runs before anything is written to the directory. It checks the shard's
+// schema against the wire lock, so a binary whose lock is stale does not serve. It then recovers
+// the shard from the journal and logs what the recovery found: how many ticks were replayed and
+// how many of them were verified, reconstructed and unverified (as in the replay mode), whether
+// the last tick was run again, how many torn bytes were dropped, whether the snapshot was
+// migrated. A last tick that had aborted twice is logged as an error and counted, its inputs are
+// dropped, and the shard goes on from the tick before it.
 //
 // The recovery also brings back what the session service remembers of its clients' commands
 // ([transport.Memory]): for every identity, the sequence space its numbers are counted in and its
@@ -299,7 +304,8 @@
 // the same. A reply to another command can be of a lost tick, a lost acknowledgement (see package
 // transport, "Only durable replies wait for the journal"). No command runs twice either way. With
 // CARDINAL_JOURNAL_SYNC=none the watermark is what is written, not what is synced: enough against
-// a kill of the process, not against a loss of power.
+// a kill of the process, not against a loss of power, which is why a shard that declares a durable
+// command does not start on such a journal unless told to accept that (see Booting).
 //
 // Nothing in the loop waits for a client or for the disk: frames are queued for writers of their
 // own, and the journal writes behind the loop's back. A journal that falls behind makes the held
