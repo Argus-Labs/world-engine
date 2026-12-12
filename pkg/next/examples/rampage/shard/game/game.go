@@ -24,6 +24,11 @@
 //
 // The shard's protocol epoch goes up when either package's does.
 //
+// The lock keeps its history as a lock `world gen` writes does: each derivation continues the
+// history of the checked-in lock, adds a revision only when what the lock pins changed, and fails
+// unless the result descends from the checked-in lock. A client generated from an earlier version
+// of the shard's lock is then one of its ancestors', which the shard serves.
+//
 // The lock is checked in, and a test fails when it is not what the code gives. After `world gen`
 // changed a package's lock, rewrite it with:
 //
@@ -91,12 +96,19 @@ const (
 
 // DeriveLock returns the text of the lock of a shard built from mods: the types of combat's
 // checked-in lock and of the arena's, numbered as those locks number them, and the types the
-// rest of the shard declares.
+// rest of the shard declares. Its history is the checked-in lock's, with one more revision when
+// what the lock pins changed.
 //
 // It fails when a package's types are not what its own lock pins, which a change to the package
-// that was not followed by `world gen` does, and when a package's lock has left its block of
-// type IDs.
+// that was not followed by `world gen` does, when a package's lock has left its block of type
+// IDs, and when the result does not descend from the checked-in lock.
 func DeriveLock(mods []cardinal.ModuleDef) (string, error) {
+	return deriveLock(WireLock(), mods)
+}
+
+// deriveLock is DeriveLock from the lock text previous instead of the checked-in lock. An empty
+// previous, a shard with no lock yet, starts the history.
+func deriveLock(previous string, mods []cardinal.ModuleDef) (string, error) {
 	shard, err := cardinal.NewShard(cardinal.ShardOptions{}, mods...)
 	if err != nil {
 		return "", fmt.Errorf("game: build the shard: %w", err)
@@ -112,7 +124,7 @@ func DeriveLock(mods []cardinal.ModuleDef) (string, error) {
 		return "", err
 	}
 
-	whole, findings := both.Update(schema)
+	_, findings := both.Update(schema)
 
 	// Nothing the packages pin may differ from the code, and what is new is the framework's: a
 	// new type of combat or of the arena belongs in that package's lock, with a number of its
@@ -123,7 +135,65 @@ func DeriveLock(mods []cardinal.ModuleDef) (string, error) {
 		}
 	}
 
+	whole, err := continueLock(previous, both, schema)
+	if err != nil {
+		return "", err
+	}
+
 	return string(whole.Format()), nil
+}
+
+// continueLock returns the shard's lock for schema: the packages' types as both pins them, and
+// the shard's own types as the lock text previous numbered them, with a new number from
+// [ShardFirstID] on for each type it did not pin and a retired one for each it pinned that is
+// gone. Its history is previous's, with one more revision when what it pins differs. An empty
+// previous starts the history.
+func continueLock(previous string, both *wire.Lock, schema wire.Schema) (*wire.Lock, error) {
+	// Only Update extends a lock's history, from the history of the lock it is called on, and it
+	// numbers what is new after the largest number that lock ever handed out. So the shard's lock
+	// is the update, to the shard's schema, of a lock that holds previous's history and its own
+	// types, and the packages' types as they pin them now.
+	base := wire.Lock{Epoch: both.Epoch, Types: both.Types, Retired: both.Retired}
+
+	var before *wire.Lock
+
+	if previous != "" {
+		parsed, err := wire.ParseLock(previous)
+		if err != nil {
+			return nil, fmt.Errorf("game: the checked-in lock: %w", err)
+		}
+
+		before = parsed
+		base = *parsed
+		base.Epoch = max(parsed.Epoch, both.Epoch)
+		base.Types = slices.Clone(both.Types)
+		base.Retired = slices.Clone(both.Retired)
+
+		for _, t := range parsed.Types {
+			if _, pinned := both.Type(t.Name); !pinned && !ownedByAPackage(t.Name) {
+				base.Types = append(base.Types, t)
+			}
+		}
+
+		for _, r := range parsed.Retired {
+			if !slices.ContainsFunc(base.Retired, func(have wire.Retired) bool { return have.ID == r.ID }) {
+				base.Retired = append(base.Retired, r)
+			}
+		}
+
+		slices.SortFunc(base.Types, func(x, y wire.Type) int { return strings.Compare(x.Name, y.Name) })
+		slices.SortFunc(base.Retired, func(x, y wire.Retired) int { return cmp.Compare(x.ID, y.ID) })
+	}
+
+	next, _ := base.Update(schema)
+
+	if before != nil {
+		if err := next.CheckLineage(before); err != nil {
+			return nil, fmt.Errorf("game: the shard's lock would not descend from the checked-in lock: %w", err)
+		}
+	}
+
+	return next, nil
 }
 
 // ownedByAPackage reports whether a wire name is one a game package's own lock should pin.

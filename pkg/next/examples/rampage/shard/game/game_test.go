@@ -3,6 +3,7 @@ package game_test
 import (
 	"flag"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -58,6 +59,73 @@ func TestLockDoesNotDependOnTheTier(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, game.WireLock(), lock)
 	}
+}
+
+// Extra is a type only the shard declares, as a later version of the shard might.
+type Extra struct {
+	Note string
+}
+
+// withExtra returns mods and a module that declares Extra.
+func withExtra(mods []cardinal.ModuleDef) []cardinal.ModuleDef {
+	return append(slices.Clone(mods), cardinal.Module("extra", cardinal.Signal[Extra](cardinal.External)))
+}
+
+// TestADerivedLockContinuesItsHistory: the shard's lock keeps the history of the lock it was
+// derived from, as a lock `world gen` writes does. A derivation that changes nothing adds no
+// revision. One that adds a type adds one revision, chained onto the old lock's: the new lock
+// descends from the old one, and the shard serves a client generated from the old one. A type that
+// goes is retired, and its number is not handed out again. Before the fix every derivation started
+// the history afresh, and the lock of a changed shard did not descend from the lock before it.
+func TestADerivedLockContinuesItsHistory(t *testing.T) {
+	t.Parallel()
+
+	mods, err := game.Modules(arena.TierS())
+	require.NoError(t, err)
+
+	checkedIn, err := wire.ParseLock(game.WireLock())
+	require.NoError(t, err)
+
+	same, err := game.DeriveLockFrom(game.WireLock(), mods)
+	require.NoError(t, err)
+	assert.Equal(t, game.WireLock(), same, "nothing changed: no revision")
+
+	// The shard declares one more type.
+	text, err := game.DeriveLockFrom(game.WireLock(), withExtra(mods))
+	require.NoError(t, err)
+
+	grown, err := wire.ParseLock(text)
+	require.NoError(t, err)
+	assert.Equal(t, append(checkedIn.History(), grown.Revision()), grown.History(), "one revision more")
+	require.NoError(t, grown.CheckLineage(checkedIn), "the shard's lock descends from the one before it")
+	assert.Contains(t, grown.Accepted(), checkedIn.Revision(), "the shard serves a client of the lock before")
+
+	extra, ok := grown.Type("extra.Extra")
+	require.True(t, ok)
+	assert.Greater(t, extra.ID, uint32(game.ShardFirstID)-1)
+
+	again, err := game.DeriveLockFrom(text, withExtra(mods))
+	require.NoError(t, err)
+	assert.Equal(t, text, again, "derived again from the new lock, nothing changed")
+
+	// The type goes again: its number is retired, after one more revision.
+	text, err = game.DeriveLockFrom(text, mods)
+	require.NoError(t, err)
+
+	shrunk, err := wire.ParseLock(text)
+	require.NoError(t, err)
+	assert.Equal(t, append(grown.History(), shrunk.Revision()), shrunk.History())
+	require.NoError(t, shrunk.CheckLineage(grown))
+	assert.Contains(t, shrunk.Retired, wire.Retired{ID: extra.ID, Name: "extra.Extra"})
+
+	// A shard with no lock yet starts the history: one revision.
+	fresh, err := game.DeriveLockFrom("", mods)
+	require.NoError(t, err)
+
+	started, err := wire.ParseLock(fresh)
+	require.NoError(t, err)
+	assert.Len(t, started.History(), 1)
+	assert.Equal(t, checkedIn.Hash(), started.Hash(), "the same pins")
 }
 
 // TestShardBindsItsLockAndCodecs is the boot check a host makes, on the shard's own lock: the
