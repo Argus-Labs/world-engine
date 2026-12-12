@@ -412,6 +412,10 @@ func TestEverySessionTheShardEndsIsToldWhy(t *testing.T) {
 			h := newHarness(t, func(o *transport.Options) {
 				// Commands by the thousand, from one identity after another: not what is tested here.
 				o.CommandRate = -1
+				// Nor is the shard's patience. Under load a client can take longer than the default
+				// second to read its goodbye or to answer it; it must still count as told and as
+				// answering, not as a client that stopped reading.
+				o.TeardownGrace, o.GoodbyeWait = time.Minute, time.Minute
 
 				kind.tune(o)
 			})
@@ -597,7 +601,15 @@ func TestEverySessionTheShardEndsIsToldWhy(t *testing.T) {
 			}
 
 			// One goodbye per session the shard ended. Each of those on Open was waited for and
-			// answered; those on Subscribe have nothing to answer with.
+			// answered; those on Subscribe have nothing to answer with. The shard counts an answer
+			// on the stream's own goroutine once the client's half has ended, which can be after
+			// the client saw its end: wait until every stream on Open has an outcome.
+			require.Eventually(t, func() bool {
+				g := h.srv.Goodbyes()
+
+				return g.Unwritten+g.Answered+g.Gone+g.Unanswered+g.Cut >= uint64(answering)
+			}, time.Minute, time.Millisecond, "goodbyes: %s", h.srv.Goodbyes())
+
 			said := h.srv.Goodbyes()
 			t.Logf("%s while sending: goodbyes: %s", kind.name, said)
 			assert.Equal(t, transport.GoodbyeStats{Said: uint64(total), Answered: uint64(answering)}, said)
