@@ -45,10 +45,10 @@ func TestParseProtocol(t *testing.T) {
 }
 
 // nicknames returns the nicknames of the players a v2 shard holds, in table order.
-func nicknames(t *testing.T, url string) []string {
+func nicknames(t *testing.T, shard *shardtest.Shard) []string {
 	t.Helper()
 
-	res, err := shardv2.New(url).Debug.GetState(t.Context(), connect.NewRequest(&cardinalv2.GetStateRequest{
+	res, err := shard.Management().Debug().GetState(t.Context(), connect.NewRequest(&cardinalv2.GetStateRequest{
 		Types: []string{"game.PlayerTag"}, OmitEntities: true,
 	}))
 	require.NoError(t, err)
@@ -78,7 +78,7 @@ func TestActionsOnAV2Shard(t *testing.T) {
 	ctx := t.Context()
 
 	for _, protocol := range []debug.Protocol{debug.ProtocolAuto, debug.ProtocolV2} {
-		client := debug.Dial(shard.URL, protocol)
+		client := debug.Dial(shard.Management(), protocol)
 
 		msg, err := debug.Pause(ctx, client, "game")
 		require.NoError(t, err)
@@ -137,9 +137,9 @@ func TestResetOnAV2Shard(t *testing.T) {
 	t.Parallel()
 
 	shard := shardtest.Start(t, shardtest.Options{Resettable: true})
-	client := debug.Dial(shard.URL, debug.ProtocolAuto)
+	client := debug.Dial(shard.Management(), debug.ProtocolAuto)
 
-	v2 := shardv2.New(shard.URL)
+	v2 := shard.Client()
 
 	desc, err := v2.Describe(t.Context())
 	require.NoError(t, err)
@@ -148,7 +148,7 @@ func TestResetOnAV2Shard(t *testing.T) {
 		shardv2.AsPlayer("tester"))
 	require.NoError(t, err)
 	require.True(t, reply.OK(), "%+v", reply)
-	require.Contains(t, nicknames(t, shard.URL), "ada")
+	require.Contains(t, nicknames(t, shard), "ada")
 
 	msg, err := debug.Reset(t.Context(), client, "game")
 	require.NoError(t, err)
@@ -162,13 +162,13 @@ func TestResetOnAV2Shard(t *testing.T) {
 		want[i] = game.DefaultPlayerName(i)
 	}
 
-	assert.Equal(t, want, nicknames(t, shard.URL))
+	assert.Equal(t, want, nicknames(t, shard))
 
 	// Paused already: reset again, with no pause to make first.
 	msg, err = debug.Reset(t.Context(), client, "game")
 	require.NoError(t, err)
 	assert.Equal(t, `Reset instance "game"`, msg)
-	assert.Equal(t, want, nicknames(t, shard.URL))
+	assert.Equal(t, want, nicknames(t, shard))
 }
 
 // TestResetNeedsTheDebugModule: a game without the host's debug module cannot be reset, and the
@@ -178,7 +178,7 @@ func TestResetNeedsTheDebugModule(t *testing.T) {
 
 	shard := shardtest.Start(t, shardtest.Options{})
 
-	_, err := debug.Reset(t.Context(), debug.Dial(shard.URL, debug.ProtocolAuto), "game")
+	_, err := debug.Reset(t.Context(), debug.Dial(shard.Management(), debug.ProtocolAuto), "game")
 	require.ErrorContains(t, err, "host.DebugModule()")
 	assert.Equal(t, connect.CodeUnimplemented, connect.CodeOf(err))
 }
@@ -225,7 +225,7 @@ func TestDialFallsBackToTheFirstCardinal(t *testing.T) {
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 
-	client := debug.Dial(server.URL, debug.ProtocolAuto)
+	client := debug.Dial(shardv2.Management{URL: server.URL}, debug.ProtocolAuto)
 
 	assert.Zero(t, asked.Load(), "nothing is sent before the client is used")
 
@@ -243,11 +243,11 @@ func TestDialFallsBackToTheFirstCardinal(t *testing.T) {
 	assert.Equal(t, int32(1), asked.Load(), "the shard is asked once")
 
 	// Forced either way, nothing is asked.
-	_, err = debug.Pause(t.Context(), debug.Dial(server.URL, debug.ProtocolV1), "game")
+	_, err = debug.Pause(t.Context(), debug.Dial(shardv2.Management{URL: server.URL}, debug.ProtocolV1), "game")
 	require.NoError(t, err)
 	assert.Equal(t, int32(1), asked.Load())
 
-	_, err = debug.Pause(t.Context(), debug.Dial(server.URL, debug.ProtocolV2), "game")
+	_, err = debug.Pause(t.Context(), debug.Dial(shardv2.Management{URL: server.URL}, debug.ProtocolV2), "game")
 	require.Error(t, err)
 	assert.True(t, shardv2.NotServed(err), "%v", err)
 }
@@ -258,7 +258,7 @@ func TestForcedV1OnAV2Shard(t *testing.T) {
 
 	shard := shardtest.Start(t, shardtest.Options{})
 
-	_, err := debug.Pause(t.Context(), debug.Dial(shard.URL, debug.ProtocolV1), "game")
+	_, err := debug.Pause(t.Context(), debug.Dial(shard.Management(), debug.ProtocolV1), "game")
 	require.Error(t, err)
 
 	_, paused := shard.Tick()
@@ -272,14 +272,78 @@ func TestDialOfWhatServesNeitherService(t *testing.T) {
 	server := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(server.Close)
 
-	_, err := debug.Pause(t.Context(), debug.Dial(server.URL, debug.ProtocolAuto), "game")
+	_, err := debug.Pause(t.Context(), debug.Dial(shardv2.Management{URL: server.URL}, debug.ProtocolAuto), "game")
 	require.ErrorContains(t, err, "serves no debug service")
 	require.ErrorContains(t, err, "CARDINAL_DEBUG=true")
+	require.ErrorContains(t, err, "management listener")
 
 	// An address that does not answer is reported as the first Cardinal's client reports it.
 	server.Close()
 
-	_, err = debug.Pause(t.Context(), debug.Dial(server.URL, debug.ProtocolAuto), "game")
+	_, err = debug.Pause(t.Context(), debug.Dial(shardv2.Management{URL: server.URL}, debug.ProtocolAuto), "game")
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "serves no debug service")
+}
+
+// TestDebugIsReachedOnTheManagementListener: the debugger drives a shard through its management
+// listener. The address players reach serves no debug service, and the error of a client
+// pointed at it says where the service is; the shard keeps running.
+func TestDebugIsReachedOnTheManagementListener(t *testing.T) {
+	t.Parallel()
+
+	shard := shardtest.Start(t, shardtest.Options{})
+	require.NotEqual(t, shard.URL, shard.ManagementURL)
+
+	_, err := debug.Pause(t.Context(), debug.Dial(shardv2.Management{URL: shard.URL}, debug.ProtocolAuto), "game")
+	require.ErrorContains(t, err, "serves no debug service")
+	require.ErrorContains(t, err, "management listener")
+	require.ErrorContains(t, err, "management_address")
+
+	_, paused := shard.Tick()
+	assert.False(t, paused)
+
+	_, err = debug.Pause(t.Context(), debug.Dial(shardv2.Management{URL: shard.URL}, debug.ProtocolV2), "game")
+	require.Error(t, err)
+	assert.True(t, shardv2.NotServed(err), "%v", err)
+
+	msg, err := debug.Pause(t.Context(), debug.Dial(shard.Management(), debug.ProtocolAuto), "game")
+	require.NoError(t, err)
+	assert.Contains(t, msg, `Paused instance "game"`)
+
+	_, paused = shard.Tick()
+	assert.True(t, paused)
+}
+
+// TestDebugNeedsTheManagementToken: a shard started with a management token refuses the debugger
+// without it, whichever protocol the debugger was told, with an error that names the setting that
+// gives the CLI the token; auto does not take the refusal for a first Cardinal. With the token
+// the debugger drives the shard.
+func TestDebugNeedsTheManagementToken(t *testing.T) {
+	t.Parallel()
+
+	shard := shardtest.Start(t, shardtest.Options{ManagementToken: "s3cret"})
+	without := shardv2.Management{URL: shard.ManagementURL}
+
+	for _, protocol := range []debug.Protocol{debug.ProtocolAuto, debug.ProtocolV2} {
+		_, err := debug.Pause(t.Context(), debug.Dial(without, protocol), "game")
+		require.Error(t, err, protocol)
+		assert.Equal(t, connect.CodeUnauthenticated, connect.CodeOf(err), protocol)
+		require.ErrorContains(t, err, "needs the operator's token", protocol)
+		require.ErrorContains(t, err, shardv2.TokenEnv, protocol)
+		assert.NotContains(t, err.Error(), "serves no debug service", protocol)
+	}
+
+	_, paused := shard.Tick()
+	assert.False(t, paused)
+
+	_, err := debug.Pause(t.Context(), debug.Dial(shardv2.Management{URL: shard.ManagementURL, Token: "guess"},
+		debug.ProtocolAuto), "game")
+	require.ErrorContains(t, err, "refused the token it was sent")
+
+	msg, err := debug.StepTicks(4)(t.Context(), debug.Dial(shard.Management(), debug.ProtocolAuto), "game")
+	require.NoError(t, err)
+	assert.Contains(t, msg, `Paused and stepped instance "game" 4 ticks`)
+
+	_, paused = shard.Tick()
+	assert.True(t, paused)
 }

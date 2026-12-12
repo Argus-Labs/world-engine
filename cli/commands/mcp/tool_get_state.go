@@ -32,16 +32,17 @@ const (
 
 // GetStateInput is the structured input for the get_state tool.
 type GetStateInput struct {
-	ShardID      string   `json:"shard_id"                jsonschema_description:"ID of the shard to read state from"`
-	InstanceName string   `json:"instance_name,omitempty" jsonschema_description:"Specific pool instance; accepts variants like 'game-5', 'game 5', 'game5', or '5'. Defaults to the shard's first instance."`
-	Find         []string `json:"find,omitempty"          jsonschema_description:"Component names to filter on (e.g. ['Health','Position']). Names are the component's registered Name(), not the Go type. Omit to return every entity."`
-	Match        string   `json:"match,omitempty"         jsonschema_description:"How find is applied: 'contains' (entity has at least these components — the default) or 'exact' (entity has exactly these and nothing else)."`
-	Where        string   `json:"where,omitempty"         jsonschema_description:"expr-lang boolean expression filtering entities, e.g. 'Health.HP > 50'. Component names are the variables and '_id' is the entity ID, a decimal string exactly as get_state returns it in id, so quote it: '_id == \"4294967303\"'. Fields use the MessagePack field names advertised by introspect. A missing component is nil, so guards like 'Position == nil || Position.X > 0' and optional access like 'Position?.X == nil' evaluate as written; field reads are recognized by the identifier they start from ('Health' in 'Health.HP'), and if evaluation fails while any such identifier is not a component on the entity, the entity doesn't match, whichever operation failed. That includes local aliases: in 'let h = Health; h.HP > 0' the read starts from 'h', which no entity has, so every evaluation error drops the entity. Other evaluation errors are returned."`
-	MaxEntities  int      `json:"max_entities,omitempty"  jsonschema_description:"Maximum entities to return (default 100). Use a negative value to return every match."`
-	Organization string   `json:"organization,omitempty"  jsonschema_description:"Ignored: since the organization left a shard's address, project alone identifies the world"`
-	Project      string   `json:"project,omitempty"       jsonschema_description:"Project (auto-derived from the running containers when omitted)"`
-	ShardURL     string   `json:"shard_url,omitempty"     jsonschema_description:"Cardinal shard API URL; auto-resolved per instance from the running containers when omitted. When set, pair it with instance_name; pass project too to skip the container lookup entirely."`
-	Protocol     string   `json:"protocol,omitempty"      jsonschema_description:"Debug service to speak: 'v2' for a shard built on the new runtime, 'v1' for the first Cardinal. 'auto' (the default) asks the shard. On a v2 shard component names are wire names ('game.Health'), in find and in where: write 'game.Health.HP > 50'; a missing component is nil ('game.Health == nil'), and '_owner' is the entity's owner beside '_id'. Numbers compare as numbers in where, although 64-bit ones are shown as decimal strings."                                                                                                                                                                                                                                                                                                                                                                                                                                    jsonschema:"enum=auto,enum=v1,enum=v2"`
+	ShardID       string   `json:"shard_id"                 jsonschema_description:"ID of the shard to read state from"`
+	InstanceName  string   `json:"instance_name,omitempty"  jsonschema_description:"Specific pool instance; accepts variants like 'game-5', 'game 5', 'game5', or '5'. Defaults to the shard's first instance."`
+	Find          []string `json:"find,omitempty"           jsonschema_description:"Component names to filter on (e.g. ['Health','Position']). Names are the component's registered Name(), not the Go type. Omit to return every entity."`
+	Match         string   `json:"match,omitempty"          jsonschema_description:"How find is applied: 'contains' (entity has at least these components — the default) or 'exact' (entity has exactly these and nothing else)."`
+	Where         string   `json:"where,omitempty"          jsonschema_description:"expr-lang boolean expression filtering entities, e.g. 'Health.HP > 50'. Component names are the variables and '_id' is the entity ID, a decimal string exactly as get_state returns it in id, so quote it: '_id == \"4294967303\"'. Fields use the MessagePack field names advertised by introspect. A missing component is nil, so guards like 'Position == nil || Position.X > 0' and optional access like 'Position?.X == nil' evaluate as written; field reads are recognized by the identifier they start from ('Health' in 'Health.HP'), and if evaluation fails while any such identifier is not a component on the entity, the entity doesn't match, whichever operation failed. That includes local aliases: in 'let h = Health; h.HP > 0' the read starts from 'h', which no entity has, so every evaluation error drops the entity. Other evaluation errors are returned."`
+	MaxEntities   int      `json:"max_entities,omitempty"   jsonschema_description:"Maximum entities to return (default 100). Use a negative value to return every match."`
+	Organization  string   `json:"organization,omitempty"   jsonschema_description:"Ignored: since the organization left a shard's address, project alone identifies the world"`
+	Project       string   `json:"project,omitempty"        jsonschema_description:"Project (auto-derived from the running containers when omitted)"`
+	ShardURL      string   `json:"shard_url,omitempty"      jsonschema_description:"Cardinal shard API URL; auto-resolved per instance from the running containers when omitted. When set, pair it with instance_name; pass project too to skip the container lookup entirely."`
+	ManagementURL string   `json:"management_url,omitempty" jsonschema_description:"For a shard on the new runtime: its management listener, which serves its debug service and is not the address players reach: http:// and the management_address the shard logs (http://127.0.0.1:5001 by default). Required to reach such a shard. The listener's token, when it has one, is read from CARDINAL_MANAGEMENT_TOKEN in the CLI's environment and sent to this machine only."`
+	Protocol      string   `json:"protocol,omitempty"       jsonschema_description:"Debug service to speak: 'v2' for a shard built on the new runtime, 'v1' for the first Cardinal. 'auto' (the default) asks the shard. On a v2 shard component names are wire names ('game.Health'), in find and in where: write 'game.Health.HP > 50'; a missing component is nil ('game.Health == nil'), and '_owner' is the entity's owner beside '_id'. Numbers compare as numbers in where, although 64-bit ones are shown as decimal strings."                                                                                                                                                                                                                                                                                                                                                                                                                                    jsonschema:"enum=auto,enum=v1,enum=v2"`
 }
 
 // GetStateOutput is the structured output for the get_state tool.
@@ -82,8 +83,9 @@ func (s *mcpServer) registerGetStateTool(srv *server.MCPServer) {
 				"where (an expr-lang predicate such as 'Health.HP > 50'). The shard hands over a whole "+
 				"snapshot and filtering happens here, so narrowing a query costs the shard nothing. "+
 				"State is the last snapshot the tick loop published. Requires a running world. A shard "+
-				"built on the new runtime is recognised by asking it (see protocol): its state is read "+
-				"between two ticks and shown as its debug service renders it, singletons included.",
+				"built on the new runtime is reached at its management listener (management_url) and "+
+				"recognised by asking it (see protocol): its state is read between two ticks and shown as "+
+				"its debug service renders it, singletons included.",
 		),
 		mcp.WithInputSchema[GetStateInput](),
 		mcp.WithOutputSchema[GetStateOutput](),
@@ -107,10 +109,11 @@ func (s *mcpServer) getStateHandler(
 	defer cancel()
 
 	targetArgs := debugTargetArgs{
-		shardID:      args.ShardID,
-		instanceName: args.InstanceName,
-		project:      args.Project,
-		shardURL:     args.ShardURL,
+		shardID:       args.ShardID,
+		instanceName:  args.InstanceName,
+		project:       args.Project,
+		shardURL:      args.ShardURL,
+		managementURL: args.ManagementURL,
 	}
 
 	v2, err := s.worlds.dialV2(ctx, targetArgs, args.Protocol)

@@ -45,7 +45,7 @@ func TestDescribe(t *testing.T) {
 	t.Parallel()
 
 	shard := shardtest.Start(t, shardtest.Options{})
-	client := shardv2.New(shard.URL + "/")
+	client := shardv2.New(shard.URL+"/", shardv2.Management{URL: shard.ManagementURL + "/"})
 
 	desc, err := client.Describe(t.Context())
 	require.NoError(t, err)
@@ -69,7 +69,7 @@ func TestDescribeOfWhatIsNotSuchAShard(t *testing.T) {
 	other := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(other.Close)
 
-	_, err := shardv2.New(other.URL).Describe(t.Context())
+	_, err := shardv2.New("", shardv2.Management{URL: other.URL}).Describe(t.Context())
 	require.Error(t, err)
 	assert.True(t, shardv2.NotServed(err), "%v", err)
 
@@ -77,7 +77,7 @@ func TestDescribeOfWhatIsNotSuchAShard(t *testing.T) {
 	gone := httptest.NewServer(http.NotFoundHandler())
 	gone.Close()
 
-	_, err = shardv2.New(gone.URL).Describe(t.Context())
+	_, err = shardv2.New("", shardv2.Management{URL: gone.URL}).Describe(t.Context())
 	require.Error(t, err)
 	assert.False(t, shardv2.NotServed(err), "%v", err)
 }
@@ -88,7 +88,7 @@ func TestSendCommand(t *testing.T) {
 	t.Parallel()
 
 	shard := shardtest.Start(t, shardtest.Options{})
-	client := shardv2.New(shard.URL)
+	client := shard.Client()
 
 	desc, err := client.Describe(t.Context())
 	require.NoError(t, err)
@@ -132,7 +132,7 @@ func TestSendCommandToAPausedShard(t *testing.T) {
 	t.Parallel()
 
 	shard := shardtest.Start(t, shardtest.Options{})
-	client := shardv2.New(shard.URL)
+	client := shard.Client()
 
 	desc, err := client.Describe(t.Context())
 	require.NoError(t, err)
@@ -159,7 +159,7 @@ func TestSendWithoutAnIdentityTheShardAccepts(t *testing.T) {
 	t.Parallel()
 
 	shard := shardtest.Start(t, shardtest.Options{})
-	client := shardv2.New(shard.URL)
+	client := shard.Client()
 
 	desc, err := client.Describe(t.Context())
 	require.NoError(t, err)
@@ -167,4 +167,67 @@ func TestSendWithoutAnIdentityTheShardAccepts(t *testing.T) {
 	_, _, err = client.SendCommand(t.Context(), desc, "CreatePlayer", []byte(`{"Nickname": "eve"}`))
 	require.ErrorContains(t, err, "open a session on the shard")
 	assert.Equal(t, connect.CodeUnauthenticated, connect.CodeOf(err))
+}
+
+// TestTheDebugServiceIsOnTheManagementListener: the shard's debug service answers on its
+// management listener and not on the address players reach, which still takes the commands.
+func TestTheDebugServiceIsOnTheManagementListener(t *testing.T) {
+	t.Parallel()
+
+	shard := shardtest.Start(t, shardtest.Options{})
+	require.NotEqual(t, shard.URL, shard.ManagementURL)
+
+	_, err := shardv2.New(shard.URL, shardv2.Management{URL: shard.URL}).Describe(t.Context())
+	require.Error(t, err)
+	assert.True(t, shardv2.NotServed(err), "%v", err)
+
+	client := shardv2.New(shard.URL, shard.Management())
+
+	desc, err := client.Describe(t.Context())
+	require.NoError(t, err)
+
+	_, reply, err := client.SendCommand(t.Context(), desc, "CreatePlayer", []byte(`{"Nickname": "lin"}`),
+		shardv2.AsPlayer("tester"))
+	require.NoError(t, err)
+	assert.True(t, reply.OK(), "%+v", reply)
+
+	// A client of the management listener alone drives the debug service and sends nothing.
+	alone := shardv2.New("", shard.Management())
+
+	_, _, err = alone.SendCommand(t.Context(), desc, "CreatePlayer", []byte(`{"Nickname": "max"}`),
+		shardv2.AsPlayer("tester"))
+	require.ErrorIs(t, err, shardv2.ErrNoSessionAddress)
+	assert.NotContains(t, nicknames(t, alone), "max")
+}
+
+// TestTheManagementListenersToken: a shard started with a management token refuses a client that
+// does not send it, and the error says which setting gives the CLI the token; with the token the
+// client gets in.
+func TestTheManagementListenersToken(t *testing.T) {
+	t.Parallel()
+
+	shard := shardtest.Start(t, shardtest.Options{ManagementToken: "s3cret"})
+
+	_, err := shardv2.New(shard.URL, shardv2.Management{URL: shard.ManagementURL}).Describe(t.Context())
+	require.Error(t, err)
+	assert.Equal(t, connect.CodeUnauthenticated, connect.CodeOf(err))
+	assert.False(t, shardv2.NotServed(err), "a refusal is not an address that serves nothing")
+	require.ErrorContains(t, err, "needs the operator's token")
+	require.ErrorContains(t, err, shardv2.TokenEnv)
+	require.ErrorContains(t, err, "--token")
+
+	wrong := shardv2.Management{URL: shard.ManagementURL, Token: "guess"}
+	_, err = shardv2.New(shard.URL, wrong).Describe(t.Context())
+	assert.Equal(t, connect.CodeUnauthenticated, connect.CodeOf(err))
+	require.ErrorContains(t, err, "refused the token it was sent")
+	require.ErrorContains(t, err, shardv2.TokenEnv)
+	assert.NotContains(t, err.Error(), "guess", "the error does not repeat the token")
+
+	desc, err := shard.Client().Describe(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, uint32(shardtest.TickRate), desc.GetTickRate())
+
+	_, paused, err := shard.Client().Status(t.Context())
+	require.NoError(t, err)
+	assert.False(t, paused)
 }

@@ -2,6 +2,12 @@
 // its debug service, which describes, pauses, steps and reads the shard, and its session
 // service, which carries commands in and replies out. The shard's own description is all it
 // needs: no code of the game is linked.
+//
+// The two services are at two addresses. The session service is on the address players reach
+// (CARDINAL_LISTEN). The debug service is an operator's service, on the shard's management
+// listener (CARDINAL_MANAGEMENT_LISTEN, 127.0.0.1:5001 by default, logged as management_address),
+// which may require a bearer token (CARDINAL_MANAGEMENT_TOKEN). The session address never serves
+// it.
 package shardv2
 
 import (
@@ -33,27 +39,107 @@ const playerIDHeader = "X-Player-Id"
 // ErrNoReply is returned when a session ends before the reply to a command sent on it.
 var ErrNoReply = errors.New("the session ended before the command's reply")
 
+// ErrNoSessionAddress is returned by a send on a client that knows only the shard's management
+// listener.
+var ErrNoSessionAddress = errors.New("the shard's session address is not known")
+
+// TokenEnv is the variable a shard reads its management listener's token from. The CLI reads the
+// same variable for the token it sends.
+const TokenEnv = "CARDINAL_MANAGEMENT_TOKEN"
+
 // Client talks to one shard.
 type Client struct {
-	// URL is the base URL of the shard's services.
+	// URL is the base URL of the shard's session service: the address players reach.
 	URL string
-	// Debug is the shard's debug service. A shard serves it only when it runs with
-	// CARDINAL_DEBUG=true.
+	// Debug is the shard's debug service, on its management listener. A shard serves it only
+	// when it runs with CARDINAL_DEBUG=true.
 	Debug cardinalv2connect.DebugServiceClient
 
 	// streams carries the session streams, which no timeout may cut.
 	streams *http.Client
 }
 
-// New returns a client of the shard at url. Nothing is sent until a method is called.
-func New(url string) *Client {
-	url = strings.TrimRight(url, "/")
-
+// New returns a client of the shard whose session service is at url and whose management
+// listener is management. url may be empty for a client that only drives the debug service.
+// Nothing is sent until a method is called.
+func New(url string, management Management) *Client {
 	return &Client{
-		URL:     url,
-		Debug:   cardinalv2connect.NewDebugServiceClient(&http.Client{Timeout: RPCTimeout}, url),
+		URL:     strings.TrimRight(url, "/"),
+		Debug:   management.Debug(),
 		streams: &http.Client{},
 	}
+}
+
+// Management is how to reach a shard's management listener, which serves the operators'
+// services, the debug service among them.
+type Management struct {
+	// URL is the listener's base URL: http:// and the management_address the shard logs
+	// (CARDINAL_MANAGEMENT_LISTEN, 127.0.0.1:5001 by default).
+	URL string
+	// Token is the listener's bearer token (CARDINAL_MANAGEMENT_TOKEN), empty when the shard
+	// was started without one.
+	Token string
+}
+
+// Debug returns a client of the debug service on the management listener. It sends the token
+// with every request, and turns the listener's refusal into an error that says which token it
+// wants.
+func (m Management) Debug() cardinalv2connect.DebugServiceClient {
+	url := strings.TrimRight(m.URL, "/")
+
+	return cardinalv2connect.NewDebugServiceClient(&http.Client{Timeout: RPCTimeout}, url,
+		connect.WithInterceptors(operator{url: url, token: m.Token}))
+}
+
+// operator sends the operator's token to the management listener, and explains its refusal.
+type operator struct {
+	url, token string
+}
+
+func (o operator) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
+	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+		if o.token != "" {
+			req.Header().Set("Authorization", "Bearer "+o.token)
+		}
+
+		res, err := next(ctx, req)
+
+		return res, o.explain(err)
+	}
+}
+
+func (o operator) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
+	return func(ctx context.Context, spec connect.Spec) connect.StreamingClientConn {
+		conn := next(ctx, spec)
+		if o.token != "" {
+			conn.RequestHeader().Set("Authorization", "Bearer "+o.token)
+		}
+
+		return conn
+	}
+}
+
+func (o operator) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+	return next
+}
+
+// explain says what to do about a refusal of the management listener: give the CLI the token the
+// shard was started with.
+func (o operator) explain(err error) error {
+	refusal, ok := errors.AsType[*connect.Error](err)
+	if !ok || refusal.Code() != connect.CodeUnauthenticated {
+		return err
+	}
+
+	what := "needs the operator's token"
+	if o.token != "" {
+		what = "refused the token it was sent"
+	}
+
+	return connect.NewError(connect.CodeUnauthenticated, fmt.Errorf(
+		"the management listener at %s %s: set %s in the CLI's environment (or pass world debug --token) "+
+			"to the token the shard was started with (the shard says: %s)",
+		o.url, what, TokenEnv, refusal.Message()))
 }
 
 // Description is what a shard says about itself, with the schema its lock pins.
@@ -80,8 +166,8 @@ func (c *Client) Describe(ctx context.Context) (*Description, error) {
 }
 
 // NotServed reports whether err says that the address answered and does not serve the service:
-// a shard built on the first Cardinal, or one on the new runtime that runs without
-// CARDINAL_DEBUG=true.
+// a shard built on the first Cardinal, or an address of a shard on the new runtime that is not
+// its management listener, such as the address players reach.
 func NotServed(err error) bool {
 	code := connect.CodeOf(err)
 
@@ -186,6 +272,10 @@ func (c *Client) SendCommand(
 func (c *Client) Send(
 	ctx context.Context, desc *Description, typeID uint32, payload []byte, opts ...connect.ClientOption,
 ) (Reply, error) {
+	if c.URL == "" {
+		return Reply{}, ErrNoSessionAddress
+	}
+
 	sessions := cardinalv2connect.NewSessionServiceClient(c.streams, c.URL, opts...)
 
 	sess, err := subscribe(ctx, sessions, &cardinalv2.ClientHello{

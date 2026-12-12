@@ -358,11 +358,14 @@ func (p *devProject) runShard(t *testing.T, dir string) (uint64, uint64) {
 	built, err := build.CombinedOutput()
 	require.NoError(t, err, "go build ./shards/game in the project:\n%s", built)
 
-	output := &shardOutput{serving: make(chan string, 1)}
+	output := &shardOutput{serving: make(chan servedAt, 1)}
 
 	shard := exec.Command(shardBin) // #nosec G204 -- the binary built above
 	shard.Dir = p.dir
-	shard.Env = p.envWith("CARDINAL_LISTEN=127.0.0.1:0", "CARDINAL_JOURNAL_DIR="+dir, "CARDINAL_DEBUG=true")
+	// The debug service is on the management listener, on a port of its own: the default,
+	// 127.0.0.1:5001, is one per machine.
+	shard.Env = p.envWith("CARDINAL_LISTEN=127.0.0.1:0", "CARDINAL_JOURNAL_DIR="+dir, "CARDINAL_DEBUG=true",
+		"CARDINAL_MANAGEMENT_LISTEN=127.0.0.1:0")
 	shard.Stdout, shard.Stderr = output, output
 
 	require.NoError(t, shard.Start())
@@ -381,11 +384,11 @@ func (p *devProject) runShard(t *testing.T, dir string) (uint64, uint64) {
 		}
 	})
 
-	var url string
+	var url, management string
 
 	select {
-	case address := <-output.serving:
-		url = "http://" + address
+	case at := <-output.serving:
+		url, management = "http://"+at.address, "http://"+at.management
 	case err := <-exited:
 		stopped = true
 
@@ -394,20 +397,22 @@ func (p *devProject) runShard(t *testing.T, dir string) (uint64, uint64) {
 		require.FailNowf(t, "the shard did not say that it serves", "%s", output.String())
 	}
 
-	client := shardv2.New(url)
+	require.NotEqual(t, url, management, "the shard serves its debug service where players reach it")
+
+	client := shardv2.New(url, shardv2.Management{URL: management})
 
 	// The first snapshot is behind the command, so the replay crosses one before it reaches it.
 	waitForTick(ctx, t, client, 120)
 
 	// The debugger, through the CLI: paused, the shard runs exactly the ticks it is stepped.
-	out, status := p.world(t, "debug", "pause", "--url", url)
+	out, status := p.world(t, "debug", "pause", "--url", management)
 	require.Equal(t, 0, status, "world debug pause:\n%s", out)
 
 	pausedAt, paused, err := client.Status(ctx)
 	require.NoError(t, err)
 	require.True(t, paused, "world debug pause left the shard running")
 
-	out, status = p.world(t, "debug", "step", "--ticks", "5", "--url", url)
+	out, status = p.world(t, "debug", "step", "--ticks", "5", "--url", management)
 	require.Equal(t, 0, status, "world debug step:\n%s", out)
 
 	steppedTo, paused, err := client.Status(ctx)
@@ -415,7 +420,7 @@ func (p *devProject) runShard(t *testing.T, dir string) (uint64, uint64) {
 	require.True(t, paused, "world debug step left the shard running")
 	require.Equal(t, pausedAt+5, steppedTo)
 
-	out, status = p.world(t, "debug", "resume", "--url", url)
+	out, status = p.world(t, "debug", "resume", "--url", management)
 	require.Equal(t, 0, status, "world debug resume:\n%s", out)
 
 	// One command of a player, which the journal logs as an input.
@@ -467,14 +472,19 @@ func waitForTick(ctx context.Context, t *testing.T, client *shardv2.Client, tick
 	}
 }
 
-// shardOutput is what a shard process writes, read as it comes for the address it serves on.
+// shardOutput is what a shard process writes, read as it comes for the addresses it serves on.
 type shardOutput struct {
 	mu sync.Mutex
 	// all is everything written, for a failure's report, and line the line being written.
 	all, line bytes.Buffer
-	// serving receives the address from the host's "the shard is serving" log line, once.
-	serving chan string
+	// serving receives the addresses from the host's "the shard is serving" log line, once.
+	serving chan servedAt
 	found   bool
+}
+
+// servedAt is where a shard serves: the address players reach, and its management listener.
+type servedAt struct {
+	address, management string
 }
 
 func (o *shardOutput) Write(p []byte) (int, error) {
@@ -492,13 +502,14 @@ func (o *shardOutput) Write(p []byte) (int, error) {
 
 		// The host logs JSON lines.
 		var entry struct {
-			Message string `json:"message"`
-			Address string `json:"address"`
+			Message    string `json:"message"`
+			Address    string `json:"address"`
+			Management string `json:"management_address"`
 		}
 
 		if !o.found && json.Unmarshal(o.line.Bytes(), &entry) == nil && entry.Message == "the shard is serving" {
 			o.found = true
-			o.serving <- entry.Address
+			o.serving <- servedAt{address: entry.Address, management: entry.Management}
 		}
 
 		o.line.Reset()

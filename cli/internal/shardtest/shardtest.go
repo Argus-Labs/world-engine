@@ -1,6 +1,8 @@
 // Package shardtest runs a shard on the new runtime's host inside a test's own process: the
-// shard the CLI's commands for such a shard are tested against. It serves on 127.0.0.1:0, keeps
-// a file journal in a temporary directory, and mounts the debug service.
+// shard the CLI's commands for such a shard are tested against. It serves its sessions on
+// 127.0.0.1:0, keeps a file journal in a temporary directory, and serves the debug service on a
+// management listener of its own, also on 127.0.0.1:0: never on the default 127.0.0.1:5001,
+// which another shard of the machine may hold, and never on the session address.
 package shardtest
 
 import (
@@ -23,6 +25,8 @@ import (
 	"github.com/argus-labs/world-engine/pkg/template/next-basic/shards/game/game"
 	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2/cardinalv2connect"
+
+	"github.com/argus-labs/world-engine/cli/internal/shardv2"
 )
 
 // TickRate is the tick rate of a test shard: fast, so that a test covers hundreds of ticks in a
@@ -55,6 +59,9 @@ type Options struct {
 	KeepSnapshots int
 	// Links are the host's links.
 	Links []host.Link
+	// ManagementToken is the bearer token the shard's management listener requires; empty
+	// requires none.
+	ManagementToken string
 }
 
 // Shard is a shard being served for a test.
@@ -62,8 +69,12 @@ type Shard struct {
 	tb testing.TB
 	// Host is the running host.
 	Host *host.Host
-	// URL is the base URL of the shard's services.
+	// URL is the base URL of the shard's session service: the address players reach.
 	URL string
+	// ManagementURL is the base URL of the shard's management listener, which serves the debug
+	// service, and Token the token it requires.
+	ManagementURL string
+	Token         string
 	// JournalDir is the shard's journal directory.
 	JournalDir string
 
@@ -105,8 +116,11 @@ func Boot(tb testing.TB, opts Options) (*host.Host, string) {
 		Codecs:        opts.Codecs,
 		Authenticator: transport.DevAuthenticator{},
 		Debug:         true,
-		Links:         opts.Links,
-		Log:           zerolog.New(zerolog.NewTestWriter(tb)).Level(zerolog.WarnLevel),
+		// A port of its own: the default is one per machine, and tests run many shards at once.
+		ManagementListen: "127.0.0.1:0",
+		ManagementToken:  opts.ManagementToken,
+		Links:            opts.Links,
+		Log:              zerolog.New(zerolog.NewTestWriter(tb)).Level(zerolog.WarnLevel),
 	}, opts.Modules...)
 	require.NoError(tb, err)
 
@@ -123,21 +137,28 @@ func Start(tb testing.TB, opts Options) *Shard {
 
 	s := &Shard{
 		tb: tb, Host: h, URL: "http://" + h.Addr().String(), JournalDir: dir,
+		ManagementURL: "http://" + h.ManagementAddr().String(), Token: opts.ManagementToken,
 		cancel: cancel, done: make(chan error, 1),
 	}
 
-	httpClient, closeClient := transport.NewH2CClient()
-	s.debug = cardinalv2connect.NewDebugServiceClient(httpClient, s.URL)
+	s.debug = s.Management().Debug()
 
 	go func() { s.done <- h.Serve(ctx) }()
 
-	tb.Cleanup(func() {
-		_ = s.stop()
-
-		closeClient()
-	})
+	tb.Cleanup(func() { _ = s.stop() })
 
 	return s
+}
+
+// Management returns how to reach the shard's management listener, with its token.
+func (s *Shard) Management() shardv2.Management {
+	return shardv2.Management{URL: s.ManagementURL, Token: s.Token}
+}
+
+// Client returns the CLI's client of the shard: its sessions at URL, its debug service at its
+// management listener.
+func (s *Shard) Client() *shardv2.Client {
+	return shardv2.New(s.URL, s.Management())
 }
 
 // GrowLock returns the lock of a game whose manifest has gained modules since lock was written:

@@ -45,19 +45,22 @@ func ParseProtocol(s string) (Protocol, error) {
 	}
 }
 
-// Dial returns a client of the debug service of the shard at url, on which the actions of this
-// package run whichever runtime the shard is built on. With ProtocolAuto the shard is asked
-// once, when the client is first used: nothing is sent before that.
-func Dial(url string, protocol Protocol) cardinalv1connect.DebugServiceClient {
+// Dial returns a client of a shard's debug service, on which the actions of this package run
+// whichever runtime the shard is built on. at is where the service is: the management listener
+// of a shard on the new runtime, with its token, or the API of a shard of the first Cardinal,
+// whose service is sent no token. With ProtocolAuto the shard is asked once, when the client is
+// first used, and that question, sent before the answer is known, carries the token: nothing is
+// sent before it.
+func Dial(at shardv2.Management, protocol Protocol) cardinalv1connect.DebugServiceClient {
 	switch protocol {
 	case ProtocolV1:
-		return NewClient(url)
+		return NewClient(at.URL)
 	case ProtocolV2:
-		return NewV2Client(shardv2.New(url).Debug)
+		return NewV2Client(at.Debug())
 	case ProtocolAuto:
-		return &autoClient{url: url}
+		return &autoClient{at: at}
 	default:
-		return &autoClient{url: url}
+		return &autoClient{at: at}
 	}
 }
 
@@ -243,10 +246,11 @@ func errNotV1(what string) error {
 
 // autoClient is a debug client that finds out on its first use which service its shard speaks,
 // by asking it to describe itself as a v2 shard does. One answer decides for the client's life:
-// a shard that describes itself is driven as v2, and everything else, a shard of the first
-// Cardinal or an address that does not answer, is spoken to as v1 always was.
+// a shard that describes itself is driven as v2, and so is a management listener that wants the
+// operator's token, whose refusal says so; everything else, a shard of the first Cardinal or an
+// address that does not answer, is spoken to as v1 always was.
 type autoClient struct {
-	url string
+	at shardv2.Management
 
 	once   sync.Once
 	client cardinalv1connect.DebugServiceClient
@@ -256,17 +260,19 @@ type autoClient struct {
 
 func (a *autoClient) resolve(ctx context.Context) cardinalv1connect.DebugServiceClient {
 	a.once.Do(func() {
-		v2 := shardv2.New(a.url)
+		v2 := a.at.Debug()
 
-		_, err := v2.Debug.Introspect(ctx, connect.NewRequest(&cardinalv2.IntrospectRequest{}))
-		if err == nil {
-			a.client = NewV2Client(v2.Debug)
+		_, err := v2.Introspect(ctx, connect.NewRequest(&cardinalv2.IntrospectRequest{}))
+		if err == nil || connect.CodeOf(err) == connect.CodeUnauthenticated {
+			// A first Cardinal's API asks for no token: this is a management listener, and every
+			// request says which token it wants.
+			a.client = NewV2Client(v2)
 
 			return
 		}
 
 		a.notV2 = shardv2.NotServed(err)
-		a.client = NewClient(a.url)
+		a.client = NewClient(a.at.URL)
 	})
 
 	return a.client
@@ -279,8 +285,10 @@ func (a *autoClient) explain(err error) error {
 	}
 
 	return connect.NewError(connect.CodeOf(err), fmt.Errorf(
-		"%s serves no debug service (a shard on the new runtime serves one only with CARDINAL_DEBUG=true): %w",
-		a.url, err))
+		"%s serves no debug service: a shard on the new runtime serves it on its management listener, "+
+			"never on the address players reach, and only with CARDINAL_DEBUG=true; the shard logs the "+
+			"listener as management_address (CARDINAL_MANAGEMENT_LISTEN, 127.0.0.1:5001 by default): %w",
+		a.at.URL, err))
 }
 
 func (a *autoClient) Pause(

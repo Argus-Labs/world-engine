@@ -9,6 +9,7 @@ import (
 
 	"github.com/argus-labs/world-engine/cli/internal/debug"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
+	"github.com/argus-labs/world-engine/cli/internal/shardv2"
 )
 
 // parse reads a `world debug` command line.
@@ -40,7 +41,9 @@ func TestDebugFlags(t *testing.T) {
 		t,
 		"step",
 		"--url",
-		"http://127.0.0.1:5000",
+		"http://127.0.0.1:5001",
+		"--token",
+		"s3cret",
 		"--protocol",
 		"v2",
 		"--ticks",
@@ -49,13 +52,13 @@ func TestDebugFlags(t *testing.T) {
 		"game",
 	)
 	require.NoError(t, err)
-	assert.Equal(t, Connection{URL: "http://127.0.0.1:5000", Protocol: "v2"}, cmd.Step.Connection)
+	assert.Equal(t, Connection{URL: "http://127.0.0.1:5001", Token: "s3cret", Protocol: "v2"}, cmd.Step.Connection)
 	assert.Equal(t, uint32(40), cmd.Step.Ticks)
 	assert.Equal(t, []string{"game"}, cmd.Step.Instances)
 
 	// Every command takes the connection flags.
 	for _, verb := range []string{"pause", "resume", "reset"} {
-		_, err = parse(t, verb, "--url", "http://127.0.0.1:5000", "--protocol", "v1")
+		_, err = parse(t, verb, "--url", "http://127.0.0.1:5000", "--token", "s3cret", "--protocol", "v1")
 		require.NoError(t, err, verb)
 	}
 
@@ -89,14 +92,14 @@ func TestConnectionTargets(t *testing.T) {
 }
 
 // TestDebugCommandsOnAV2Shard: `world debug pause|step|resume|reset --url` drive a shard on the
-// new runtime, which the command finds out by asking it.
+// new runtime at its management listener, which the command finds out by asking it.
 func TestDebugCommandsOnAV2Shard(t *testing.T) {
 	t.Parallel()
 
 	shard := shardtest.Start(t, shardtest.Options{Resettable: true})
 
 	parsed := func(args ...string) *Cmd {
-		cmd, err := parse(t, append(args, "--url", shard.URL)...)
+		cmd, err := parse(t, append(args, "--url", shard.ManagementURL)...)
 		require.NoError(t, err)
 
 		return cmd
@@ -146,4 +149,58 @@ func TestDebugCommandsOnAV2Shard(t *testing.T) {
 
 	_, paused = shard.Tick()
 	assert.False(t, paused)
+}
+
+// TestDebugCommandsOnTheManagementListener: `world debug --url` reaches a shard on the new
+// runtime at its management listener and not at the address players reach, and takes the
+// listener's token from --token or from CARDINAL_MANAGEMENT_TOKEN; without it the shard refuses
+// it. Not parallel: it sets the variable.
+func TestDebugCommandsOnTheManagementListener(t *testing.T) {
+	t.Setenv(shardv2.TokenEnv, "")
+
+	shard := shardtest.Start(t, shardtest.Options{ManagementToken: "s3cret"})
+	ctx := t.Context()
+
+	pause := func(args ...string) error {
+		t.Helper()
+
+		cmd, err := parse(t, append([]string{"pause"}, args...)...)
+		require.NoError(t, err)
+
+		return cmd.Pause.run(ctx, cmd.Pause.Instances, "pause", debug.Pause)
+	}
+
+	paused := func() bool {
+		t.Helper()
+
+		_, paused := shard.Tick()
+
+		return paused
+	}
+
+	// The address players reach serves no debug service, with the token or without.
+	require.ErrorContains(t, pause("--url", shard.URL, "--token", "s3cret"), "1 of 1 instance(s) failed to pause")
+	require.False(t, paused())
+
+	// The management listener without the token, or with another, refuses.
+	require.ErrorContains(t, pause("--url", shard.ManagementURL), "1 of 1 instance(s) failed to pause")
+	require.ErrorContains(t, pause("--url", shard.ManagementURL, "--token", "guess"), "failed to pause")
+	require.False(t, paused())
+
+	require.NoError(t, pause("--url", shard.ManagementURL, "--token", "s3cret"))
+	require.True(t, paused())
+
+	cmd, err := parse(t, "resume", "--url", shard.ManagementURL, "--token", "s3cret")
+	require.NoError(t, err)
+	require.NoError(t, cmd.Resume.run(ctx, cmd.Resume.Instances, "resume", debug.Resume))
+	require.False(t, paused())
+
+	// The token from the environment, as the shard itself reads it.
+	t.Setenv(shardv2.TokenEnv, "s3cret")
+
+	cmd, err = parse(t, "pause", "--url", shard.ManagementURL)
+	require.NoError(t, err)
+	assert.Equal(t, "s3cret", cmd.Pause.Token)
+	require.NoError(t, cmd.Pause.run(ctx, cmd.Pause.Instances, "pause", debug.Pause))
+	require.True(t, paused())
 }

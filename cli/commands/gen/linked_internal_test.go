@@ -251,10 +251,10 @@ type linkedState struct {
 	Beacon string
 }
 
-func readLinkedState(t *testing.T, url string) linkedState {
+func readLinkedState(t *testing.T, shard *shardtest.Shard) linkedState {
 	t.Helper()
 
-	res, err := shardv2.New(url).Debug.GetState(t.Context(), connect.NewRequest(&cardinalv2.GetStateRequest{}))
+	res, err := shard.Management().Debug().GetState(t.Context(), connect.NewRequest(&cardinalv2.GetStateRequest{}))
 	require.NoError(t, err)
 
 	var state linkedState
@@ -340,7 +340,7 @@ func TestLinkedShardOnTheGeneratedLock(t *testing.T) {
 
 	// Runs: a session, whose signals the game counts, a command, and the messages.
 	send := func(shard *shardtest.Shard, payload string) {
-		client := shardv2.New(shard.URL)
+		client := shard.Client()
 
 		desc, err := client.Describe(t.Context())
 		require.NoError(t, err)
@@ -359,7 +359,7 @@ func TestLinkedShardOnTheGeneratedLock(t *testing.T) {
 		Inbox:  `{"Marks":[{"key":"world.lobby/7","value":{"Tick":"25","Seq":1}}],"Owed":[]}`,
 		Beacon: `{"Lit":true,"Switched":1}`,
 	}
-	assert.Equal(t, want, readLinkedState(t, first.URL))
+	assert.Equal(t, want, readLinkedState(t, first))
 
 	// Recovers from what a crash would leave: the ticks past the newest snapshot are run again
 	// from the log, and each is checked against the digest the log records.
@@ -384,14 +384,14 @@ func TestLinkedShardOnTheGeneratedLock(t *testing.T) {
 	assert.GreaterOrEqual(t, uint64(recovered.Tick), at)
 	assert.Equal(t, recovered.Tick, recovered.Snapshot)
 	assert.Zero(t, recovered.Replayed)
-	assert.Equal(t, want, readLinkedState(t, second.URL))
+	assert.Equal(t, want, readLinkedState(t, second))
 
 	send(second, `{"On": false}`)
 
 	last := second.WaitForTick(uint64(recovered.Tick) + 60)
 	assert.Equal(t, linkedState{
 		Visits: `{"Sessions":2}`, Inbox: want.Inbox, Beacon: `{"Lit":false,"Switched":2}`,
-	}, readLinkedState(t, second.URL))
+	}, readLinkedState(t, second))
 
 	second.Stop()
 

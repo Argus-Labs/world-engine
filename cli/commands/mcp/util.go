@@ -185,6 +185,8 @@ type debugTargetArgs struct {
 	instanceName string
 	project      string
 	shardURL     string
+	// managementURL is a v2 shard's management listener, which serves its debug service.
+	managementURL string
 }
 
 // newDebugServiceClient builds a DebugService client for an already-resolved

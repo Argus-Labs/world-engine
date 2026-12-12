@@ -45,8 +45,10 @@ type v2Shard struct {
 // dialV2 returns the shard of a tool call as a v2 shard, and nil when the call is to take the
 // first Cardinal's path, which then reports whatever is wrong with the call itself.
 //
-// With a shard_url the shard is asked at that address and nothing else is looked up: a v2 shard
-// has no project in its address. Without one the address is the running world's, as for v1.
+// A v2 shard serves its debug service on its management listener, never on the address players
+// reach, so the call names it in management_url, and nothing else is looked up. Without one the
+// call takes the v1 path, unless the caller forced v2. shard_url is then the shard's session
+// address, which only send_command needs.
 func (w *worlds) dialV2(ctx context.Context, args debugTargetArgs, protocol string) (*v2Shard, error) {
 	want, err := debug.ParseProtocol(protocol)
 	if err != nil {
@@ -62,45 +64,50 @@ func (w *worlds) dialV2(ctx context.Context, args debugTargetArgs, protocol stri
 		return nil, err
 	}
 
+	if args.managementURL == "" {
+		if want == debug.ProtocolV2 {
+			return nil, eris.Errorf("shard %q: a shard on the new runtime serves its debug service on its "+
+				"management listener, not on shard_url: pass management_url (http:// and the management_address "+
+				"the shard logs; http://127.0.0.1:5001 by default)", shardID)
+		}
+
+		return nil, nil //nolint:nilnil // no management listener named: the v1 path
+	}
+
 	target := shardTarget{instanceName: strings.TrimSpace(args.instanceName), shardURL: args.shardURL}
 	if target.instanceName == "" {
 		target.instanceName = shardID
 	}
 
-	if target.shardURL == "" {
-		target, err = w.runningTarget(ctx, shardID, args)
-		if err != nil {
-			if want == debug.ProtocolV2 {
-				return nil, err
-			}
-
-			return nil, nil //nolint:nilnil // the v1 path resolves the target again and reports it
-		}
+	at, err := managementAt(args.managementURL)
+	if err != nil {
+		return nil, err
 	}
 
-	client := shardv2.New(target.shardURL)
+	client := shardv2.New(target.shardURL, at)
 
 	desc, err := client.Describe(ctx)
 	if err != nil {
-		if want == debug.ProtocolV2 {
-			return nil, eris.Wrapf(err, "shard %q at %s did not answer as a shard on the new runtime "+
-				"(it serves its debug service only with CARDINAL_DEBUG=true)", shardID, target.shardURL)
-		}
-
-		return nil, nil //nolint:nilnil // not a v2 shard, or not reachable: the v1 path says which
+		return nil, eris.Wrapf(err, "shard %q did not answer at management_url %s as a shard on the new runtime "+
+			"(it serves its debug service there only with CARDINAL_DEBUG=true)", shardID, at.URL)
 	}
 
 	return &v2Shard{client: client, desc: desc, target: target}, nil
 }
 
-// runningTarget resolves a shard of the running world, as the v1 path does.
-func (w *worlds) runningTarget(ctx context.Context, shardID string, args debugTargetArgs) (shardTarget, error) {
-	project, err := w.resolveShardWorld(ctx, shardID, args.project)
-	if err != nil {
-		return shardTarget{}, err
+// managementAt returns how a tool reaches a v2 shard's management listener: the URL the caller
+// named, with the operator's token from the CLI's environment (CARDINAL_MANAGEMENT_TOKEN). As
+// with WORLD_ARGUS_TOKEN, the token is a credential and the URL is the caller's: the token goes
+// to a listener on this machine only, and a call that would send it elsewhere is refused rather
+// than sent without it.
+func managementAt(url string) (shardv2.Management, error) {
+	token := strings.TrimSpace(os.Getenv(shardv2.TokenEnv))
+	if token != "" && !isLocalShardURL(url) {
+		return shardv2.Management{}, eris.Errorf(
+			"refusing to send %s to %q: the token is only sent to shards on this machine", shardv2.TokenEnv, url)
 	}
 
-	return w.resolveShardTarget(ctx, shardID, args.instanceName, "", project)
+	return shardv2.Management{URL: url, Token: token}, nil
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -499,6 +506,10 @@ func (v *v2ReadVisitor) Visit(node *ast.Node) {
 // session of the caller's identity, and returns the shard's reply.
 func sendCommandV2(ctx context.Context, shard *v2Shard, args SendCommandInput) (SendCommandOutput, error) {
 	url := shard.target.shardURL
+	if url == "" {
+		return SendCommandOutput{}, eris.New("send_command on a shard on the new runtime needs shard_url, " +
+			"the address players reach, beside management_url")
+	}
 
 	// As on the v1 path: the token is a real credential and goes to this machine only.
 	if os.Getenv(argusTokenEnv) != "" && !isLocalShardURL(url) {

@@ -15,12 +15,13 @@ import (
 
 // IntrospectInput is the structured input for the introspect tool.
 type IntrospectInput struct {
-	ShardID      string `json:"shard_id"                jsonschema_description:"ID of the shard to introspect"`
-	InstanceName string `json:"instance_name,omitempty" jsonschema_description:"Specific pool instance; accepts variants like 'game-5', 'game 5', 'game5', or '5'. Defaults to the shard's first instance."`
-	Organization string `json:"organization,omitempty"  jsonschema_description:"Ignored: since the organization left a shard's address, project alone identifies the world"`
-	Project      string `json:"project,omitempty"       jsonschema_description:"Project (auto-derived from the running containers when omitted)"`
-	ShardURL     string `json:"shard_url,omitempty"     jsonschema_description:"Cardinal shard API URL; auto-resolved (per instance) from the running containers when omitted. When set, Docker is not contacted: pair it with instance_name (the exact instance, e.g. 'game-2'). Also pass project to skip the container lookup entirely; otherwise it is still auto-resolved from the containers."`
-	Protocol     string `json:"protocol,omitempty"      jsonschema_description:"Debug service to speak: 'v2' for a shard built on the new runtime, 'v1' for the first Cardinal. 'auto' (the default) asks the shard."                                                                                                                                                                                jsonschema:"enum=auto,enum=v1,enum=v2"`
+	ShardID       string `json:"shard_id"                 jsonschema_description:"ID of the shard to introspect"`
+	InstanceName  string `json:"instance_name,omitempty"  jsonschema_description:"Specific pool instance; accepts variants like 'game-5', 'game 5', 'game5', or '5'. Defaults to the shard's first instance."`
+	Organization  string `json:"organization,omitempty"   jsonschema_description:"Ignored: since the organization left a shard's address, project alone identifies the world"`
+	Project       string `json:"project,omitempty"        jsonschema_description:"Project (auto-derived from the running containers when omitted)"`
+	ShardURL      string `json:"shard_url,omitempty"      jsonschema_description:"Cardinal shard API URL; auto-resolved (per instance) from the running containers when omitted. When set, Docker is not contacted: pair it with instance_name (the exact instance, e.g. 'game-2'). Also pass project to skip the container lookup entirely; otherwise it is still auto-resolved from the containers."`
+	ManagementURL string `json:"management_url,omitempty" jsonschema_description:"For a shard on the new runtime: its management listener, which serves its debug service and is not the address players reach: http:// and the management_address the shard logs (http://127.0.0.1:5001 by default). Required to reach such a shard. The listener's token, when it has one, is read from CARDINAL_MANAGEMENT_TOKEN in the CLI's environment and sent to this machine only."`
+	Protocol      string `json:"protocol,omitempty"       jsonschema_description:"Debug service to speak: 'v2' for a shard built on the new runtime, 'v1' for the first Cardinal. 'auto' (the default) asks the shard."                                                                                                                                                                                                                                                      jsonschema:"enum=auto,enum=v1,enum=v2"`
 }
 
 // IntrospectOutput is the structured output for the introspect tool.
@@ -55,9 +56,9 @@ func (s *mcpServer) registerIntrospectTool(srv *server.MCPServer) {
 				"call it once and reuse it rather than re-calling before every command. It only goes stale "+
 				"when the shard is redeployed with changed types: after a reload (or start) that "+
 				"added, removed, or changed a command, component, or event, call it again. "+
-				"Requires a running world. A shard built on the new runtime is recognised by asking it "+
-				"(see protocol): its types go by wire name, such as 'game.Health', and its singletons, "+
-				"tick rate and schedule are returned too.",
+				"Requires a running world. A shard built on the new runtime is reached at its management "+
+				"listener (management_url) and recognised by asking it (see protocol): its types go by wire "+
+				"name, such as 'game.Health', and its singletons, tick rate and schedule are returned too.",
 		),
 		mcp.WithInputSchema[IntrospectInput](),
 		mcp.WithOutputSchema[IntrospectOutput](),
@@ -76,10 +77,11 @@ func (s *mcpServer) introspectHandler(
 	defer cancel()
 
 	target := debugTargetArgs{
-		shardID:      args.ShardID,
-		instanceName: args.InstanceName,
-		project:      args.Project,
-		shardURL:     args.ShardURL,
+		shardID:       args.ShardID,
+		instanceName:  args.InstanceName,
+		project:       args.Project,
+		shardURL:      args.ShardURL,
+		managementURL: args.ManagementURL,
 	}
 
 	v2, err := s.worlds.dialV2(ctx, target, args.Protocol)

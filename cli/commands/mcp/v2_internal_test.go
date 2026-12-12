@@ -20,6 +20,7 @@ import (
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
 
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
+	"github.com/argus-labs/world-engine/cli/internal/shardv2"
 )
 
 // v2Tools calls the shard tools on one shard of the new runtime.
@@ -39,7 +40,7 @@ func (v *v2Tools) control(op string, ticks int) DebugControlOutput {
 	v.t.Helper()
 
 	out, err := v.s.debugControlHandler(v.t.Context(), mcp.CallToolRequest{}, DebugControlInput{
-		ShardID: "game", Operation: op, Ticks: ticks, ShardURL: v.shard.URL,
+		ShardID: "game", Operation: op, Ticks: ticks, ShardURL: v.shard.URL, ManagementURL: v.shard.ManagementURL,
 	})
 	require.NoError(v.t, err)
 	assert.Equal(v.t, "v2", out.Protocol)
@@ -51,7 +52,7 @@ func (v *v2Tools) control(op string, ticks int) DebugControlOutput {
 func (v *v2Tools) state(args GetStateInput) GetStateOutput {
 	v.t.Helper()
 
-	args.ShardID, args.ShardURL = "game", v.shard.URL
+	args.ShardID, args.ShardURL, args.ManagementURL = "game", v.shard.URL, v.shard.ManagementURL
 
 	out, err := v.s.getStateHandler(v.t.Context(), mcp.CallToolRequest{}, args)
 	require.NoError(v.t, err)
@@ -66,7 +67,8 @@ func (v *v2Tools) send(command, payload string) SendCommandOutput {
 	v.t.Helper()
 
 	out, err := v.s.sendCommandHandler(v.t.Context(), mcp.CallToolRequest{}, SendCommandInput{
-		ShardID: "game", ShardURL: v.shard.URL, CommandName: command, Payload: payload, PlayerID: "tester",
+		ShardID: "game", ShardURL: v.shard.URL, ManagementURL: v.shard.ManagementURL, CommandName: command,
+		Payload: payload, PlayerID: "tester",
 	})
 	require.NoError(v.t, err)
 	assert.Equal(v.t, "v2", out.Protocol)
@@ -120,7 +122,7 @@ func TestV2ShardThroughTheTools(t *testing.T) {
 
 	// introspect: the shard's types by wire name, in type-ID order, with the JSON a command takes.
 	intro, err := v.s.introspectHandler(t.Context(), mcp.CallToolRequest{}, IntrospectInput{
-		ShardID: "game", ShardURL: v.shard.URL,
+		ShardID: "game", ManagementURL: v.shard.ManagementURL,
 	})
 	require.NoError(t, err)
 
@@ -228,7 +230,7 @@ func TestV2ShardThroughTheTools(t *testing.T) {
 
 	// reset: needs a paused shard, and leaves it paused on the state its Init systems build.
 	_, err = v.s.debugControlHandler(t.Context(), mcp.CallToolRequest{}, DebugControlInput{
-		ShardID: "game", Operation: debugOpReset, ShardURL: v.shard.URL,
+		ShardID: "game", Operation: debugOpReset, ManagementURL: v.shard.ManagementURL,
 	})
 	require.ErrorContains(t, err, "the shard is not paused")
 
@@ -289,7 +291,7 @@ func TestV2GetStateFilters(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			tt.args.ShardID, tt.args.ShardURL = "game", v.shard.URL
+			tt.args.ShardID, tt.args.ManagementURL = "game", v.shard.ManagementURL
 
 			out, err := v.s.getStateHandler(t.Context(), mcp.CallToolRequest{}, tt.args)
 			require.NoError(t, err)
@@ -303,12 +305,12 @@ func TestV2GetStateFilters(t *testing.T) {
 
 	// An error that is not a missing component is returned.
 	_, err := v.s.getStateHandler(t.Context(), mcp.CallToolRequest{}, GetStateInput{
-		ShardID: "game", ShardURL: v.shard.URL, Where: "game.Health.HP",
+		ShardID: "game", ManagementURL: v.shard.ManagementURL, Where: "game.Health.HP",
 	})
 	require.ErrorContains(t, err, "where clause")
 
 	_, err = v.s.getStateHandler(t.Context(), mcp.CallToolRequest{}, GetStateInput{
-		ShardID: "game", ShardURL: v.shard.URL, Where: `game.PlayerTag.Nickname.Nope == 1`,
+		ShardID: "game", ManagementURL: v.shard.ManagementURL, Where: `game.PlayerTag.Nickname.Nope == 1`,
 	})
 	require.ErrorContains(t, err, "failed to run where clause")
 }
@@ -331,7 +333,8 @@ func TestV2SendCommandRefusals(t *testing.T) {
 
 	send := func(command, payload string) error {
 		_, err := v.s.sendCommandHandler(t.Context(), mcp.CallToolRequest{}, SendCommandInput{
-			ShardID: "game", ShardURL: v.shard.URL, CommandName: command, Payload: payload,
+			ShardID: "game", ShardURL: v.shard.URL, ManagementURL: v.shard.ManagementURL,
+			CommandName: command, Payload: payload,
 		})
 
 		return err
@@ -343,7 +346,8 @@ func TestV2SendCommandRefusals(t *testing.T) {
 
 	// The default identity is the one the first Cardinal's path uses.
 	out, err := v.s.sendCommandHandler(t.Context(), mcp.CallToolRequest{}, SendCommandInput{
-		ShardID: "game", ShardURL: v.shard.URL, CommandName: "CreatePlayer", Payload: `{"Nickname": "bob"}`,
+		ShardID: "game", ShardURL: v.shard.URL, ManagementURL: v.shard.ManagementURL,
+		CommandName: "CreatePlayer", Payload: `{"Nickname": "bob"}`,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "ok", out.Reply)
@@ -390,6 +394,12 @@ func TestProtocolChoice(t *testing.T) {
 		})
 	}
 
+	controlAt := func(management, protocol string) (DebugControlOutput, error) {
+		return v.s.debugControlHandler(t.Context(), call, DebugControlInput{
+			ShardID: "game", Operation: debugOpPause, ManagementURL: management, Protocol: protocol,
+		})
+	}
+
 	// auto on a v1 shard: the v1 path, and its answer.
 	for _, protocol := range []string{"", "auto", "v1"} {
 		out, err := control(v1.URL, protocol)
@@ -397,9 +407,14 @@ func TestProtocolChoice(t *testing.T) {
 		assert.Equal(t, DebugControlOutput{Operation: debugOpPause, TickHeight: 42, Status: "paused at tick 42"}, out)
 	}
 
-	// Forced to v2 on a shard that is not one, the call says what it expected.
+	// Forced to v2 with no management listener named, the call says where a v2 shard's debug
+	// service is.
 	_, err := control(v1.URL, "v2")
-	require.ErrorContains(t, err, "did not answer as a shard on the new runtime")
+	require.ErrorContains(t, err, "pass management_url")
+
+	// Forced to v2 on a listener that is not one, the call says what it expected.
+	_, err = controlAt(v1.URL, "v2")
+	require.ErrorContains(t, err, "did not answer at management_url")
 	require.ErrorContains(t, err, "CARDINAL_DEBUG=true")
 
 	// Forced to v1 on a v2 shard, the first Cardinal's service is not there to answer.
@@ -409,7 +424,7 @@ func TestProtocolChoice(t *testing.T) {
 	_, paused := v.shard.Tick()
 	assert.False(t, paused)
 
-	out, err := control(v.shard.URL, "V2")
+	out, err := controlAt(v.shard.ManagementURL, "V2")
 	require.NoError(t, err)
 	assert.Equal(t, "v2", out.Protocol)
 
@@ -420,14 +435,14 @@ func TestProtocolChoice(t *testing.T) {
 	_, err = v.s.introspectHandler(
 		t.Context(),
 		call,
-		IntrospectInput{ShardID: "game", ShardURL: v.shard.URL, Protocol: "v3"},
+		IntrospectInput{ShardID: "game", ManagementURL: v.shard.ManagementURL, Protocol: "v3"},
 	)
 	require.ErrorContains(t, err, "protocol must be one of")
 
 	_, err = v.s.getStateHandler(
 		t.Context(),
 		call,
-		GetStateInput{ShardID: "game", ShardURL: v.shard.URL, Protocol: "v3"},
+		GetStateInput{ShardID: "game", ManagementURL: v.shard.ManagementURL, Protocol: "v3"},
 	)
 	require.ErrorContains(t, err, "protocol must be one of")
 
@@ -464,5 +479,78 @@ func TestV2ToolsAcceptTheirNewInputs(t *testing.T) {
 		"send_command":  declaredArgNames[SendCommandInput](),
 	} {
 		assert.Contains(t, declared, "protocol", name)
+		assert.Contains(t, declared, "management_url", name)
 	}
+}
+
+// TestV2ToolsReachTheManagementListener: the tools reach a v2 shard's debug service at its
+// management listener only. The address players reach does not serve it, and send_command needs
+// both addresses: its description from the management listener, its session at shard_url.
+func TestV2ToolsReachTheManagementListener(t *testing.T) {
+	t.Parallel()
+
+	v := newV2Tools(t, shardtest.Options{})
+	call := mcp.CallToolRequest{}
+
+	// The session address named as the management listener answers as no shard on the new
+	// runtime, and the shard keeps running.
+	_, err := v.s.debugControlHandler(t.Context(), call, DebugControlInput{
+		ShardID: "game", Operation: debugOpPause, ManagementURL: v.shard.URL,
+	})
+	require.ErrorContains(t, err, "did not answer at management_url")
+
+	_, paused := v.shard.Tick()
+	assert.False(t, paused)
+
+	_, err = v.s.getStateHandler(t.Context(), call, GetStateInput{
+		ShardID: "game", ShardURL: v.shard.URL, Protocol: "v2",
+	})
+	require.ErrorContains(t, err, "pass management_url")
+
+	_, err = v.s.sendCommandHandler(t.Context(), call, SendCommandInput{
+		ShardID: "game", ManagementURL: v.shard.ManagementURL, CommandName: "CreatePlayer",
+		Payload: `{"Nickname": "zed"}`,
+	})
+	require.ErrorContains(t, err, "needs shard_url")
+
+	none := v.state(GetStateInput{Where: `game.PlayerTag.Nickname == "zed"`})
+	assert.Zero(t, none.Matched)
+}
+
+// TestV2ToolsSendTheManagementToken: the tools send the operator's token from
+// CARDINAL_MANAGEMENT_TOKEN to a shard's management listener on this machine, a shard that
+// requires one refuses them without it with an error that names the setting, and the token is
+// never sent off the machine. Not parallel: it sets the variable.
+func TestV2ToolsSendTheManagementToken(t *testing.T) {
+	t.Setenv(shardv2.TokenEnv, "")
+
+	v := newV2Tools(t, shardtest.Options{ManagementToken: "s3cret"})
+	call := mcp.CallToolRequest{}
+
+	pause := func(management string) (DebugControlOutput, error) {
+		return v.s.debugControlHandler(t.Context(), call, DebugControlInput{
+			ShardID: "game", Operation: debugOpPause, ManagementURL: management,
+		})
+	}
+
+	_, err := pause(v.shard.ManagementURL)
+	require.ErrorContains(t, err, "needs the operator's token")
+	require.ErrorContains(t, err, shardv2.TokenEnv)
+
+	_, paused := v.shard.Tick()
+	require.False(t, paused)
+
+	t.Setenv(shardv2.TokenEnv, "s3cret")
+
+	out, err := pause(v.shard.ManagementURL)
+	require.NoError(t, err)
+	assert.Equal(t, "v2", out.Protocol)
+
+	_, paused = v.shard.Tick()
+	assert.True(t, paused)
+
+	// Another machine's listener is not sent the token: the call is refused before anything is
+	// sent.
+	_, err = pause("http://shard.example.com:5001")
+	require.ErrorContains(t, err, "refusing to send "+shardv2.TokenEnv)
 }
