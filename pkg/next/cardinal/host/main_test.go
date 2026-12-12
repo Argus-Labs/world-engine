@@ -2,6 +2,7 @@ package host_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"flag"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -70,11 +72,26 @@ func TestMainVersion(t *testing.T) {
 
 	hash := catalog.SchemaHash()
 
+	// The simulation version is the SHA-256 of the executable and of the journal's config hash.
+	exe, err := os.ReadFile("/proc/self/exe")
+	require.NoError(t, err)
+
+	exeHash, config := sha256.Sum256(exe), journal.ConfigHash(shard, opts.ModuleConfig)
+	derived := sha256.Sum256(slices.Concat([]byte("cardinal simulation version\x00"), exeHash[:], config[:]))
+
 	got := runMain(opts, mods, "version")
 	require.Equal(t, host.ExitOK, got.code, got.stderr)
-	assert.Equal(t,
-		fmt.Sprintf("protocol_epoch=%d\nschema_hash=%s\n", catalog.Epoch(), hex.EncodeToString(hash[:])), got.stdout)
+	assert.Equal(t, fmt.Sprintf("protocol_epoch=%d\nschema_hash=%s\nsim_version=%s\n",
+		catalog.Epoch(), hex.EncodeToString(hash[:]), hex.EncodeToString(derived[:])), got.stdout)
 	assert.Empty(t, got.stderr)
+
+	// One set in the options is the version.
+	pinned := opts
+	pinned.SimVersion = sha256.Sum256([]byte("pinned"))
+
+	got = runMain(pinned, mods, "version")
+	require.Equal(t, host.ExitOK, got.code, got.stderr)
+	assert.Contains(t, got.stdout, "\nsim_version="+hex.EncodeToString(pinned.SimVersion[:])+"\n")
 
 	// A build whose lock is stale has no version to speak of.
 	stale := opts

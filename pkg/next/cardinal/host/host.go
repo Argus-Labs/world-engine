@@ -42,6 +42,8 @@ type Host struct {
 	storage journal.Storage
 	// recovery is what the journal found at boot.
 	recovery journal.Recovery
+	// simVersion is the simulation version the journal records for this binary.
+	simVersion [32]byte
 
 	sessions *transport.Server
 	auth     *transport.ArgusAuthenticator
@@ -277,6 +279,10 @@ func (h *Host) nextMeta(empty bool) (meta, error) {
 func (h *Host) recover(shardOpts cardinal.ShardOptions) error {
 	var err error
 
+	if h.simVersion, err = simVersion(&h.opts, h.shard); err != nil {
+		return err
+	}
+
 	storage := h.storage
 
 	h.journal, err = journal.Open(storage, journal.Options{
@@ -284,6 +290,7 @@ func (h *Host) recover(shardOpts cardinal.ShardOptions) error {
 		Lock:          h.opts.Lock,
 		Shard:         shardOpts,
 		ModuleConfig:  h.opts.ModuleConfig,
+		SimVersion:    h.simVersion,
 		SnapshotEvery: h.opts.SnapshotEvery,
 		KeepSnapshots: h.opts.KeepSnapshots,
 		Sync:          h.opts.Sync,
@@ -303,6 +310,14 @@ func (h *Host) recover(shardOpts cardinal.ShardOptions) error {
 	h.storage = nil
 
 	if h.recovery, err = h.journal.Recover(h.shard); err != nil {
+		if errors.Is(err, journal.ErrSimVersion) {
+			return fmt.Errorf(
+				"host: the journal in %s holds ticks another build of the game logged after its last snapshot, "+
+					"which only that build may replay: start that build on the directory and stop it with SIGINT or "+
+					"SIGTERM, which writes a snapshot, and then start this one: %w",
+				h.opts.JournalDir, err)
+		}
+
 		return fmt.Errorf("host: recover the shard from the journal: %w", err)
 	}
 
@@ -333,6 +348,8 @@ func (h *Host) logRecovery() {
 		Bool("rerun", rec.Rerun).
 		Int("torn_bytes", rec.TornBytes).
 		Bool("migrated", rec.Migrated).
+		Hex("sim_version", h.simVersion[:]).
+		Hex("snapshot_sim_version", rec.SnapshotVersion[:]).
 		Int("skipped_snapshots", len(rec.SkippedSnapshots)).
 		Uint64("history", h.meta.History).
 		Uint64("stream_epoch", h.meta.StreamEpoch).
@@ -485,6 +502,12 @@ func (h *Host) History() uint64 {
 // Recovery returns what the journal found when the shard was booted.
 func (h *Host) Recovery() journal.Recovery {
 	return h.recovery
+}
+
+// SimVersion returns the simulation version the journal records for this binary: Options.SimVersion,
+// or the one derived from the executable.
+func (h *Host) SimVersion() [32]byte {
+	return h.simVersion
 }
 
 // Serve serves the shard and ticks it until ctx ends, then shuts it down cleanly. It returns nil

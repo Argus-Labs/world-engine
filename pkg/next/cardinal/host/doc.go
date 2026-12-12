@@ -64,10 +64,12 @@
 // names), entities and reset (booleans).
 //
 // version prints the protocol epoch and the schema hash of the build, which decide whether a
-// client can talk to it:
+// client can talk to it, and its simulation version, which decides what history it may recover
+// (see Builds and upgrades):
 //
 //	protocol_epoch=<number>
 //	schema_hash=<64 hex digits>
+//	sim_version=<64 hex digits>
 //
 // # Environment
 //
@@ -118,6 +120,33 @@
 //   - the stream epoch of the newest start. Every start takes a higher one, because what the
 //     session service remembers of its clients' commands is lost with the process: a client that
 //     sees a new stream epoch knows that its unanswered commands are gone.
+//
+// # Builds and upgrades
+//
+// The journal records which build wrote each tick: its simulation version, by default the SHA-256
+// of the running executable and of the journal's config hash ([Options.SimVersion] sets one
+// instead). The schema and the configuration cannot tell two builds apart whose systems compute
+// different things; the executable can. The version is in the recovery's log line (sim_version,
+// and snapshot_sim_version for the snapshot it started from) and in the version mode's output.
+//
+// A start replays only the history its own version wrote. History is what the journal holds after
+// its last snapshot, and a clean stop leaves none: it writes a snapshot that the next start, of any
+// version, starts from. Only a crash or a kill leaves some. When a binary finds history another
+// binary logged, it does not start: [New] returns an error that names the tick and both versions,
+// and [Main] exits with ExitUsage. The upgrade then goes the same way a clean one does:
+//
+//  1. start the binary that wrote the journal on the same directory, and let it recover;
+//  2. stop it with SIGINT or SIGTERM, which writes the snapshot;
+//  3. start the new binary.
+//
+// In the development loop every rebuild is a new version. A stop with Ctrl-C, SIGINT or SIGTERM,
+// and `world reload`, which stops the shard that way, leave nothing to replay, and the rebuilt
+// binary starts from the snapshot. A crash, a SIGKILL, or a container stop that runs out of its
+// grace period and kills the shard, leaves history that only the old binary may replay: run it
+// once more and stop it cleanly, or remove the journal directory to start the shard afresh.
+//
+// The replay mode replays history of any version, and counts the ticks another version wrote as
+// unverified.
 //
 // # The tick loop
 //

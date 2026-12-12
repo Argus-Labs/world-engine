@@ -61,6 +61,13 @@ type Options struct {
 	// ModuleConfig is the journal's option of the same name: the host's encoding of the
 	// configuration the modules were built with.
 	ModuleConfig []byte
+	// SimVersion is the journal's option of the same name: the name of the simulation this binary
+	// runs, which the journal records and which decides what history a start may replay. Zero,
+	// the default, derives it at boot from the SHA-256 of the running executable and of the
+	// journal's config hash, so every build of a game is a version of its own. Set it to give
+	// builds one version on purpose, or in a program that hosts a shard and is not one binary per
+	// game. See the package documentation: Builds and upgrades.
+	SimVersion [32]byte
 
 	// Lock is the text of the game's cardinal.lock and Codecs its generated codecs: what the
 	// game's generated WireLock and WireCodecs return. The host refuses to start a shard whose

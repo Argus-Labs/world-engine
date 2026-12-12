@@ -194,11 +194,18 @@ func replayMode(args []string, stdout, stderr io.Writer, opts Options, mods []ca
 		return fmt.Errorf("replay: open the journal directory: %w", err)
 	}
 
+	// Ticks another build logged are replayed, and counted as unverified.
+	version, err := simVersion(&opts, shard)
+	if err != nil {
+		return errors.Join(err, storage.Close())
+	}
+
 	log, err := journal.Open(storage, journal.Options{
 		Catalog:      catalog,
 		Lock:         opts.Lock,
 		Shard:        opts.shardOptions(genesis),
 		ModuleConfig: opts.ModuleConfig,
+		SimVersion:   version,
 	})
 	if err != nil {
 		return errors.Join(fmt.Errorf("replay: open the journal: %w", err), storage.Close())
@@ -421,7 +428,12 @@ func versionMode(args []string, stdout, _ io.Writer, opts Options, mods []cardin
 		return fmt.Errorf("version: unexpected argument %q", args[0])
 	}
 
-	_, catalog, err := build(&opts, opts.Genesis, mods)
+	shard, catalog, err := build(&opts, opts.Genesis, mods)
+	if err != nil {
+		return err
+	}
+
+	version, err := simVersion(&opts, shard)
 	if err != nil {
 		return err
 	}
@@ -430,6 +442,7 @@ func versionMode(args []string, stdout, _ io.Writer, opts Options, mods []cardin
 
 	fmt.Fprintf(stdout, "protocol_epoch=%d\n", catalog.Epoch())
 	fmt.Fprintf(stdout, "schema_hash=%x\n", hash)
+	fmt.Fprintf(stdout, "sim_version=%x\n", version)
 
 	return nil
 }
