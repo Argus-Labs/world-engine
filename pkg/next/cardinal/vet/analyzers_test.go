@@ -105,6 +105,15 @@ func TestSysStateAnalyzer(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), analyzer(t, vet.RuleSysState), "sysstate")
 }
 
+// TestSysStateKnowsTheFrameworkByPath runs the rule over a game package named like the framework,
+// the review's first probe: its own types are configuration, and its own Tick does not make a
+// system.
+func TestSysStateKnowsTheFrameworkByPath(t *testing.T) {
+	t.Parallel()
+
+	analysistest.Run(t, analysistest.TestData(), analyzer(t, vet.RuleSysState), "samename")
+}
+
 func TestDirectiveAnalyzer(t *testing.T) {
 	t.Parallel()
 

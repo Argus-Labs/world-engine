@@ -3,13 +3,24 @@ package vet
 import (
 	"go/ast"
 	"go/types"
+	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/analysis"
 )
 
-// frameworkPackage is the name of the package that declares Tick and the handle types. The
-// analyzer matches it by name, not by import path, so it keeps working when the framework moves.
-const frameworkPackage = "cardinal"
+// frameworkPath is the import path of the framework package, which declares Tick and the handle
+// types. A type is the framework's when its package has this path: a game package may have the
+// framework's name, and its own types are then still configuration.
+const frameworkPath = "github.com/argus-labs/world-engine/pkg/next/cardinal"
+
+// handleTypes are the framework types the framework binds in a system: its access to the shard.
+// Every other field of a system is configuration, framework values such as an Entity or a List
+// included. The list is the framework's set of binder types; TestHandleTypesAreTheFrameworkBinders
+// keeps the two equal.
+func handleTypes() []string {
+	return []string{"Cmds", "Emit", "Entities", "Read", "ReadSingleton", "Recv", "Send", "Write", "WriteSingleton"}
+}
 
 // newSysStateAnalyzer reports a write to a field of a system from one of its own methods, when
 // the field is not a handle.
@@ -22,7 +33,8 @@ const frameworkPackage = "cardinal"
 //
 // A write through a pointer receiver is reported whatever it reaches. A write through a value
 // receiver is reported only when it lands in memory the copies share: a slice element, a map
-// entry or something behind a pointer. Writes hidden behind a method call or an alias are not
+// entry or something behind a pointer. A plain field kept beside handles, in a struct that groups
+// them, is configuration like any other. Writes hidden behind a method call or an alias are not
 // found; the rule reports what it can prove.
 func newSysStateAnalyzer() *analysis.Analyzer {
 	return &analysis.Analyzer{
@@ -84,22 +96,33 @@ func isSystem(t types.Type) bool {
 // one type when it is not empty.
 func isFrameworkType(t types.Type, name string) bool {
 	named, ok := types.Unalias(t).(*types.Named)
-	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Name() != frameworkPackage {
+	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != frameworkPath {
 		return false
 	}
 
 	return name == "" || named.Obj().Name() == name
 }
 
-// holdsHandles reports whether a field of type t is bound by the framework: a framework type, or
-// a struct that has one somewhere inside.
-func holdsHandles(t types.Type, depth int) bool {
+// isHandle reports whether t, or the type t points to, is one of the framework's handle types.
+func isHandle(t types.Type) bool {
 	if ptr, ok := t.Underlying().(*types.Pointer); ok {
 		t = ptr.Elem()
 	}
 
-	if isFrameworkType(t, "") {
+	named, ok := types.Unalias(t).(*types.Named)
+
+	return ok && isFrameworkType(named, "") && slices.Contains(handleTypes(), named.Obj().Name())
+}
+
+// holdsHandles reports whether a field of type t is bound by the framework: a handle, or a struct
+// that has one somewhere inside.
+func holdsHandles(t types.Type, depth int) bool {
+	if isHandle(t) {
 		return true
+	}
+
+	if ptr, ok := t.Underlying().(*types.Pointer); ok {
+		t = ptr.Elem()
 	}
 
 	st, ok := t.Underlying().(*types.Struct)
@@ -125,12 +148,14 @@ const (
 // checkSystemWrites reports the assignments in body that write a non-handle field of recv.
 func checkSystemWrites(info *types.Info, rep *reporter, body *ast.BlockStmt, recv *types.Var, byPointer bool) {
 	check := func(target ast.Expr) {
-		field, shared := receiverField(info, target, recv)
-		if field == nil || holdsHandles(field.Type(), 4) || (!byPointer && !shared) {
+		fields, shared := receiverPath(info, target, recv)
+		if !byPointer && !shared {
 			return
 		}
 
-		rep.report(target, "system field "+field.Name()+writtenBySystem, keepStateElsewhere)
+		if name := configField(fields); name != "" {
+			rep.report(target, "system field "+name+writtenBySystem, keepStateElsewhere)
+		}
 	}
 
 	ast.Inspect(body, func(n ast.Node) bool {
@@ -147,11 +172,38 @@ func checkSystemWrites(info *types.Info, rep *reporter, body *ast.BlockStmt, rec
 	})
 }
 
-// receiverField resolves an assignment target of the form recv.field, recv.field.x, recv.field[i]
-// or *recv.field to the field of the receiver it starts from. shared reports whether the target
-// lies in memory that copies of the receiver share.
-func receiverField(info *types.Info, target ast.Expr, recv *types.Var) (*types.Var, bool) {
-	shared := false
+// configField names the configuration a write through fields lands in, as the path of field
+// names from the system to the first field that holds no handle: Tuning for s.Tuning.Scale, or
+// group.Weights for a slice kept in a struct beside handles. It returns "" when the write lands in
+// a handle, or replaces a whole struct of handles, which the framework binds.
+func configField(fields []*types.Var) string {
+	names := make([]string, 0, len(fields))
+
+	for _, field := range fields {
+		if isHandle(field.Type()) {
+			return ""
+		}
+
+		names = append(names, field.Name())
+
+		if !holdsHandles(field.Type(), 4) {
+			return strings.Join(names, ".")
+		}
+	}
+
+	return ""
+}
+
+// receiverPath resolves an assignment target of the form recv.field, recv.field.x, recv.field[i]
+// or *recv.field to the fields it goes through from the receiver, outermost first, with the
+// embedded fields a promoted selector passes through spelled out. shared reports whether the
+// target lies in memory that copies of the receiver share. It returns no fields when the target
+// does not start at the receiver.
+func receiverPath(info *types.Info, target ast.Expr, recv *types.Var) ([]*types.Var, bool) {
+	var (
+		selectors []*types.Selection
+		shared    bool
+	)
 
 	for {
 		switch expr := ast.Unparen(target).(type) {
@@ -161,14 +213,18 @@ func receiverField(info *types.Info, target ast.Expr, recv *types.Var) (*types.V
 				return nil, false
 			}
 
+			selectors = append(selectors, sel)
+
 			if root := rootIdent(expr.X); root != nil {
 				if info.Uses[root] != recv {
 					return nil, false
 				}
 
-				field, _ := sel.Obj().(*types.Var)
+				slices.Reverse(selectors)
 
-				return field, shared
+				fields, viaPointer := expandSelections(selectors)
+
+				return fields, shared || viaPointer
 			}
 
 			_, viaPointer := info.TypeOf(expr.X).Underlying().(*types.Pointer)
@@ -186,6 +242,38 @@ func receiverField(info *types.Info, target ast.Expr, recv *types.Var) (*types.V
 			return nil, false
 		}
 	}
+}
+
+// expandSelections lists the fields a chain of field selections goes through, including the
+// embedded fields of promoted ones. viaPointer reports whether one of those embedded fields is a
+// pointer, which puts what lies past it in memory the copies of the receiver share.
+func expandSelections(selectors []*types.Selection) ([]*types.Var, bool) {
+	var (
+		fields     []*types.Var
+		viaPointer bool
+	)
+
+	for _, sel := range selectors {
+		t := sel.Recv()
+
+		for i, index := range sel.Index() {
+			if ptr, ok := t.Underlying().(*types.Pointer); ok {
+				t = ptr.Elem()
+				viaPointer = viaPointer || i > 0
+			}
+
+			st, ok := t.Underlying().(*types.Struct)
+			if !ok {
+				return fields, viaPointer
+			}
+
+			field := st.Field(index)
+			fields = append(fields, field)
+			t = field.Type()
+		}
+	}
+
+	return fields, viaPointer
 }
 
 // rootIdent returns the identifier when expr is a plain name, written s or (*s), and nil when it

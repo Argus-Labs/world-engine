@@ -15,3 +15,9 @@ func DetmathFor(name string) string { return detmathFor(name) }
 
 // ConvertWith is convertWith.
 func ConvertWith(target types.Type) string { return convertWith(target) }
+
+// FrameworkPath is frameworkPath.
+const FrameworkPath = frameworkPath
+
+// HandleTypes is handleTypes.
+func HandleTypes() []string { return handleTypes() }

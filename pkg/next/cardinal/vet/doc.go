@@ -17,8 +17,10 @@
 //   - maprange: iteration in map order, unless the keys are provably sorted first.
 //   - nondet: the wall clock, global and crypto randomness, goroutines, channels and select,
 //     I/O, environment reads, scheduler state, addresses and cgo.
-//   - sysstate: writes to non-handle fields of a system from its own methods; such fields are
-//     immutable configuration.
+//   - sysstate: writes to non-handle fields of a system from its own methods, plain fields kept
+//     beside handles included; such fields are immutable configuration. The framework and its
+//     handle types are recognised by import path, so a game package may share the framework's
+//     name.
 //   - assembly: hand-written assembly files, which no check can see into.
 //   - directive: malformed escape hatch comments.
 //

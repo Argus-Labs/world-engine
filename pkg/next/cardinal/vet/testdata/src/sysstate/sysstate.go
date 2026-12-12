@@ -1,7 +1,7 @@
 // Package sysstate is the fixture of the sysstate analyzer.
 package sysstate
 
-import "cardinal"
+import "github.com/argus-labs/world-engine/pkg/next/cardinal"
 
 type Health struct{ HP int }
 
@@ -84,6 +84,54 @@ func (s ValueSystem) Run(cardinal.Tick) {
 	s.seen[2] = true   // want `system field seen is written by a method of the system`
 	s.last.HP = 4      // want `system field last is written by a method of the system`
 	*s.last = Health{} // want `system field last is written by a method of the system`
+}
+
+// group bundles handles with plain fields, the way a large system does. The plain fields are
+// configuration like any other.
+type group struct {
+	Health  cardinal.Write[Health]
+	Weights []int
+	Rate    int
+	*limits
+}
+
+type limits struct{ Max int }
+
+// GroupSystem embeds one handle group and names another.
+type GroupSystem struct {
+	group
+
+	Named group
+}
+
+func (s GroupSystem) Run(cardinal.Tick) {
+	s.Weights[0]++         // want `system field group.Weights is written by a method of the system`
+	s.Named.Weights[1] = 2 // want `system field Named.Weights is written by a method of the system`
+	s.Max = 3              // want `system field group.limits is written by a method of the system`
+
+	// These change the copy only: no diagnostics.
+	s.Rate = 4
+	s.Weights = nil
+	s.Named.Rate = 5
+}
+
+// PointerGroupSystem writes the same kind of fields through a pointer receiver, and fields of
+// framework value types: an Entity or a List in a system is configuration, not a handle.
+type PointerGroupSystem struct {
+	group
+
+	Target cardinal.Entity
+	Seen   cardinal.List[cardinal.Entity]
+}
+
+func (s *PointerGroupSystem) Run(cardinal.Tick) {
+	s.Rate = 1                                // want `system field group.Rate is written by a method of the system`
+	s.Target = 2                              // want `system field Target is written by a method of the system`
+	s.Seen = cardinal.List[cardinal.Entity]{} // want `system field Seen is written by a method of the system`
+
+	// Handles, and a whole group of them, are the framework's to bind: no diagnostics.
+	s.Health = cardinal.Write[Health]{}
+	s.group = group{}
 }
 
 // NotASystem has no Run(cardinal.Tick): its methods may write its fields.
