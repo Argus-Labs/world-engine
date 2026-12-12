@@ -7,8 +7,10 @@ argument first.
 ## 1. The claim
 
 A message a system posts with `Post[T].To(addr, v)` in a tick that becomes durable is applied by
-the shard at `addr` **exactly once, and in the order its sender posted it to that shard**,
-whatever crashes on either side and however often the broker restarts. "Applied" means one of:
+the shard at `addr` **exactly once**, whatever crashes on either side and however often the broker
+restarts, and the shard **takes** a sender's messages **in the order the sender posted them to
+it**: the record of what it has taken moves one message at a time, in posting order. In what
+order the *effects* of those messages run is section 1.1. "Applied" means one of:
 
 - the receiver's system ran the command, in one committed tick, and that tick is in the
   receiver's surviving history; or
@@ -26,6 +28,59 @@ section 7, and each names what breaks without it.
 | A3 | The broker keeps what it acknowledged: a PubAck'ed message stays in its stream until the stream's consumer acknowledges it. |
 | A4 | `history` is the same for every recovery of one journal, different for a journal started from nothing, and never zero. |
 | A5 | Both shards declare the message type under the same wire name, with field numbers that agree. |
+
+## 1.1 The order of effects
+
+Taking a message is not running it. The link admits a message as a command in some tick, and the
+receiver's systems run that tick's commands in the receiver's own order: the schedule's order
+between systems, and within one command type the order of its queue. How deliveries fall into
+ticks depends on the broker, the reader and `MaxInboundPerTick`, and nobody chooses it. So for the
+messages one sender posts to one receiver:
+
+- **Per command type: first in, first out.** Two messages of one type run in the order they were
+  posted: in an earlier tick, or in one tick in queue order. A tick's queue of a command type
+  holds its commands in input order, the link admits in stream order, and `Cmds.Each` runs a
+  queue in order.
+- **Across ticks: first in, first out.** A message taken in an earlier tick ran in that tick.
+- **Across command types within one tick: no order.** The schedule decides. A `Credit` and then a
+  `Spend` taken in two ticks run credit first; taken in one tick by a system that loops over
+  spends before credits, they run spend first, and the spend finds no funds.
+  *Test: `TestEffectOrderAcrossTypesFollowsTheSchedule`.*
+
+Messages from different senders have no order among them.
+
+**Dependent messages go as one command type.** When one message's effect depends on another's,
+the sender posts both as one type, an ordered operation envelope: a type with a field that says
+which operation it is (`BankOp{Kind, Units, Ref}`). The receiver runs that type in one loop, and
+the loop sees the operations in posting order however they were batched.
+*Tests: `TestOneCommandTypeKeepsDependentOperationsInOrder`, and through two links and a broker,
+`TestDependentOperationsInOneTickThroughTheBroker`.*
+
+It is a pattern, with no code in the link or the core, and it is the smallest of the ways to
+the same end:
+
+- A sequence of operations in one message body needs a collection in the body. A posted message
+  is state until it is acknowledged, and state holds no raw slice, so the sequence would be a
+  `cardinal.List`, and one message would bound how many operations go together.
+- An ordered drain, one loop over several command types in arrival order, needs the core to hand
+  one system the queues of several types interleaved. The core gives each command type exactly
+  one handler and one queue; the drain would be new core API for what one type already does.
+- Admitting at most one message per sender per tick would keep order across types for everyone,
+  and cost every sender a tick per message, dependent or not.
+
+**A business answer is a message of its own.** The reply to an inbound command goes nowhere
+(section 6). A receiver that must tell the sender something, such as a spend it did not carry out,
+posts the answer: an outbox type of its own, posted to `cmd.Sender.Address()`, which the sender
+declares as a command that accepts shards. Two rules come from the core:
+
+- The command returns nil after posting the answer. `Reject`, like any error, undoes everything
+  the command did, and the post is part of that. *Test:
+  `TestOneCommandTypeKeepsDependentOperationsInOrder/a_rejection_takes_the_answer_back`.*
+- The answer names the operation by a reference the sender put in the body. A receiving system
+  sees the sender and the body (`cardinal.Cmd`), not the message's ID.
+
+Two things are not in this layer: a channel on which the link would carry a non-ok reply back by
+itself, and the message's ID in `cardinal.Cmd`. Neither is needed for the pattern above.
 
 ## 2. The pieces
 
@@ -248,6 +303,7 @@ letter is not published twice.
 `TestInboundRepliesThatAreNotOK`, `TestUnroutableAddress`.*
 
 A reply to an inbound command goes nowhere in v1. A reply that is not `ok` is logged and counted.
+A receiver that owes the sender an answer posts one (section 1.1).
 
 ## 7. The assumptions, checked, and the holes found
 
@@ -296,6 +352,7 @@ and schema hash; they are logged with every dead letter.
 
 ## 8. Limits
 
+- Effects follow posting order per command type, not across types (section 1.1).
 - One message in flight per destination: throughput to one shard is one PubAck round trip per
   message, about twenty thousand messages a second through a broker in the same process
   (`BenchmarkThroughput`). A destination that cannot be reached holds up only its own queue.

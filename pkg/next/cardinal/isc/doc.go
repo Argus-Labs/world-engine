@@ -1,7 +1,9 @@
 // Package isc carries messages between shards: what a system posts with cardinal.Post in one
-// shard arrives as a command in another, exactly once in effect and in the order it was posted,
-// across crashes of either shard and restarts of the broker. DESIGN.md, beside this file, gives
-// the argument for that claim, crash window by crash window, and the assumptions it rests on.
+// shard arrives as a command in another, exactly once in effect, across crashes of either shard
+// and restarts of the broker. The receiver takes a sender's messages in the order they were
+// posted; its systems run them in that order within each command type, and across types in the
+// order of the receiver's own schedule (see Order, below). DESIGN.md, beside this file, gives the
+// argument for that claim, crash window by crash window, and the assumptions it rests on.
 //
 // # Use
 //
@@ -65,6 +67,28 @@
 //
 // A reply to an inbound command goes nowhere in this version. The link logs every reply that is
 // not ok and counts it; the sending shard is not told. A shard that wants an answer posts one.
+//
+// # Order
+//
+// For the messages one shard posts to another, a later message never runs before an earlier
+// one of the same command type, nor in an earlier tick. Across command types there is no order
+// within a tick: several messages may be taken in one tick, each type goes to its own queue, and
+// the receiver's systems run the queues in schedule order. Messages whose effects depend on one
+// another therefore go as one command type, with a field that says which operation each is:
+//
+//	type BankOp struct {
+//		Kind  uint8  // credit or spend
+//		Units int64
+//		Ref   uint64 // the sender's number for the operation, for an answer to name
+//	}
+//
+// The receiver's one loop over BankOp then sees a credit before the spend that needs it, however
+// the deliveries fell into ticks.
+//
+// A receiver answers by posting: an outbox type of its own, posted to cmd.Sender.Address(), which
+// the sender declares as a command from shards. The command returns nil after posting it: an
+// error, Reject included, undoes everything the command did, the post with it. The answer names
+// the operation by a reference in the body, since a system does not see a message's ID.
 //
 // # Back-pressure
 //
