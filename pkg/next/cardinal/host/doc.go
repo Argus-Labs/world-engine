@@ -31,14 +31,27 @@
 // ExitOK after a clean stop on SIGINT or SIGTERM, with ExitUsage when the shard could not start,
 // and with ExitFailed when it started and stopped by itself, which a shard that halted does.
 //
-// replay --journal <dir> [--from N] [--to N] [--digests] replays the ticks from N to N of the
-// journal in dir on a shard built from this binary, and checks each against the digest the
-// journal records. The range defaults to everything the journal can replay: from the tick after
-// its oldest snapshot to its last. The genesis is read from the journal's host.json, and the tick
-// rate and the stages from the environment, as when serving. The directory must not be in use by
-// a serving shard. It prints, with --digests, one line per tick replayed:
+// replay --journal <dir> [--from N] [--to N] [--digests | --json] [--allow-unverified] replays
+// the ticks from N to N of the journal in dir on a shard built from this binary, and checks each
+// against the outcome the journal records: the digest of the state the tick left. The range
+// defaults to everything the journal can replay: from the tick after its oldest snapshot to its
+// last. The genesis is read from the journal's host.json, and the tick rate and the stages from
+// the environment, as when serving. The directory must not be in use by a serving shard.
+//
+// Every tick replayed is counted once, by how it was checked: verified, when this build wrote it
+// and reached the digest the journal records; reconstructed, when the journal ends before the
+// tick's outcome, because the shard that wrote it stopped in that tick (a crash or a kill) or is
+// running it; or unverified, when another build wrote it (see Builds and upgrades) and its
+// digests are not this build's to compare. Only a replay that verified every tick checked the
+// journal.
+//
+// It prints, with --digests, one line per tick replayed:
 //
 //	tick=<number> digest=<16 hex digits>
+//
+// then, when the range ends at a tick whose outcome the journal does not hold, one line for it:
+//
+//	open tail tick=<number> reason="<text>"
 //
 // then, when a tick's outcome is not the logged one, one line for it, the first such tick:
 //
@@ -46,12 +59,29 @@
 //
 // and last a summary, one of:
 //
-//	replay ok journal=<dir> from=<number> to=<number> ticks=<count> digest=<16 hex digits>
+//	replay ok journal=<dir> from=<number> to=<number> <counts> digest=<16 hex digits>
+//	replay unverified journal=<dir> from=<number> to=<number> <counts> digest=<16 hex digits>
 //	replay ok journal=<dir> ticks=0
-//	replay diverged journal=<dir> from=<number> to=<number> ticks=<count> first_divergence=<number>
+//	replay diverged journal=<dir> from=<number> to=<number> <counts> first_divergence=<number>
 //
-// where ticks counts the ticks that reproduced, digest is the last one's, and the second form is
-// a journal with nothing to replay. It exits with ExitFailed on a divergence.
+// where <counts> is
+//
+//	ticks=<count> verified=<count> reconstructed=<count> unverified=<count>
+//
+// ticks counts the ticks that reproduced, the three counts after it add up to it, digest is the
+// last one's, and the third form is a journal with nothing to replay. "replay ok" means that
+// every tick was verified; "replay unverified" that none diverged and some were reconstructed or
+// unverified.
+//
+// With --json it prints none of those lines, and one JSON object instead, with the keys in this
+// order: result ("ok", "unverified" or "diverged"), journal, from, to, ticks, verified,
+// reconstructed, unverified, digest (left out when no tick reproduced), open_tail (an object with
+// tick and reason, left out when there is none) and divergence (an object with tick, want, got and
+// reason, left out when there is none).
+//
+// It exits with ExitOK when every tick was verified, with ExitFailed on a divergence, and with
+// ExitUnverified when none diverged and some were reconstructed or unverified; --allow-unverified
+// makes that last case ExitOK.
 //
 // schedule [--json] prints the order the shard runs its systems in. Without --json it prints one
 // line per system, the Init systems first:
@@ -105,9 +135,10 @@
 // a second is refused with [ErrJournalInUse]. It builds the shard and checks its schema against
 // the wire lock, so a binary whose lock is stale does not serve. It then recovers the shard from
 // the journal and logs what the recovery found: how many ticks were replayed and how many of them
-// unverified, whether the last tick was run again, how many torn bytes were dropped, whether the
-// snapshot was migrated. A last tick that had aborted twice is logged as an error and counted,
-// its inputs are dropped, and the shard goes on from the tick before it.
+// were verified, reconstructed and unverified (as in the replay mode), whether the last tick was
+// run again, how many torn bytes were dropped, whether the snapshot was migrated. A last tick that
+// had aborted twice is logged as an error and counted, its inputs are dropped, and the shard goes
+// on from the tick before it.
 //
 // Beside the journal the host keeps a file, host.json, with what the journal does not record:
 //

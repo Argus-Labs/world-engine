@@ -344,6 +344,8 @@ func (h *Host) logRecovery() {
 		Uint64("tick", uint64(rec.Tick)).
 		Uint64("snapshot", uint64(rec.Snapshot)).
 		Int("replayed", rec.Replayed).
+		Int("verified", rec.Verified).
+		Int("reconstructed", rec.Reconstructed).
 		Int("unverified", rec.Unverified).
 		Bool("rerun", rec.Rerun).
 		Int("torn_bytes", rec.TornBytes).

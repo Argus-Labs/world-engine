@@ -182,6 +182,11 @@ func (g *fixtureRun) stop() {
 	require.Equal(g.t, host.ExitOK, g.wait(), "a clean stop")
 }
 
+// replayCounts reads a replay's summary: the result, the ticks and how many were verified,
+// reconstructed and unverified.
+var replayCounts = regexp.MustCompile(
+	`replay (\w+) journal=\S+ from=\d+ to=\d+ ticks=(\d+) verified=(\d+) reconstructed=(\d+) unverified=(\d+) `)
+
 // recoveryLine is the part of the host's recovery log line the test reads.
 type recoveryLine struct {
 	Message            string `json:"message"`
@@ -195,8 +200,9 @@ type recoveryLine struct {
 // builds of one game that differ in nothing but a system's body, built from testdata/simversion.
 // Build A takes a command, its tick becomes durable, and it is killed. Build B has A's schema,
 // schedule and configuration and computes the same states, but answers the command otherwise: it
-// must not recover A's history as its own. It refuses to start, and says how to go on. That way
-// works: A recovers its history and stops cleanly, and B starts from A's last snapshot.
+// must not recover A's history as its own. It refuses to start, and says how to go on; its replay
+// of that history checks none of it, and fails unless told to allow that. The way on works: A
+// recovers its history and stops cleanly, and B starts from A's last snapshot.
 func TestABuildRefusesHistoryAnotherBuildLogged(t *testing.T) {
 	t.Parallel()
 
@@ -225,6 +231,28 @@ func TestABuildRefusesHistoryAnotherBuildLogged(t *testing.T) {
 	assert.Contains(t, said, "tick 1")
 	assert.Contains(t, said, "start that build on the directory and stop it with SIGINT or SIGTERM")
 	assert.NotContains(t, said, "the shard is serving")
+
+	// B's replay of A's history runs it and checks none of it, and says so.
+	unchecked := runGame(ctx, t, b, dir, nil, "replay", "--journal", dir)
+	require.Equal(t, host.ExitUnverified, unchecked.wait(), unchecked.out.String())
+
+	counts := replayCounts.FindStringSubmatch(unchecked.out.String())
+	require.NotNil(t, counts, "the summary: %s", unchecked.out.String())
+	assert.Equal(t, "unverified", counts[1])
+	assert.Equal(t, "0", counts[3], "verified")
+	assert.NotEqual(t, "0", counts[5], "unverified")
+
+	allowed := runGame(ctx, t, b, dir, nil, "replay", "--journal", dir, "--allow-unverified")
+	require.Equal(t, host.ExitOK, allowed.wait(), allowed.out.String())
+
+	// A's replay of the same ticks checks them.
+	checked := runGame(ctx, t, a, dir, nil, "replay", "--journal", dir, "--to", collected[1])
+	require.Equal(t, host.ExitOK, checked.wait(), checked.out.String())
+
+	counts = replayCounts.FindStringSubmatch(checked.out.String())
+	require.NotNil(t, counts, "the summary: %s", checked.out.String())
+	assert.Equal(t, "ok", counts[1])
+	assert.Equal(t, counts[2], counts[3], "every tick verified")
 
 	// A recovers what it wrote, and stops cleanly: its stop writes a snapshot.
 	recovered := runGame(ctx, t, a, dir, nil)

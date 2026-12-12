@@ -26,6 +26,10 @@ const (
 	// ExitUsage: the mode could not run. The arguments or the environment are wrong, the journal
 	// cannot be opened, the shard cannot be built.
 	ExitUsage = 2
+	// ExitUnverified: a replay found nothing wrong and could not check everything: some ticks were
+	// reconstructed, or written by another build, and none diverged. --allow-unverified makes it
+	// ExitOK.
+	ExitUnverified = 3
 )
 
 const usage = `usage: <game> [mode]
@@ -33,8 +37,8 @@ const usage = `usage: <game> [mode]
 With no mode the game serves its shard, configured from the environment, until it is told to stop.
 
 Modes:
-  replay --journal <dir> [--from N] [--to N] [--digests]
-        Replay the ticks of a journal and check each against the digest the journal records.
+  replay --journal <dir> [--from N] [--to N] [--digests | --json] [--allow-unverified]
+        Replay the ticks of a journal and check each against the outcome the journal records.
   schedule [--json]
         Print the order the shard runs its systems in.
   version
@@ -94,6 +98,9 @@ func run(args []string, stdout, stderr io.Writer, options func() Options, mods [
 	case errors.As(err, &diverged):
 		// Already on stdout, where the answer goes.
 		return ExitFailed
+	case errors.Is(err, errUnverified):
+		// So is this answer.
+		return ExitUnverified
 	case errors.Is(err, flag.ErrHelp):
 		return ExitOK
 	default:
@@ -150,6 +157,9 @@ func replayMode(args []string, stdout, stderr io.Writer, opts Options, mods []ca
 	from := flags.Uint64("from", 0, "the first tick to replay (default: the oldest the journal can)")
 	to := flags.Uint64("to", 0, "the last tick to replay (default: the journal's last)")
 	digests := flags.Bool("digests", false, "print the digest after every tick")
+	asJSON := flags.Bool("json", false, "print the result as one JSON object instead of lines")
+	allow := flags.Bool("allow-unverified", false,
+		"exit with 0 when ticks were reconstructed or written by another build and none diverged")
 
 	if err := flags.Parse(args); err != nil {
 		return err //nolint:wrapcheck // the flag package has already printed it
@@ -160,6 +170,8 @@ func replayMode(args []string, stdout, stderr io.Writer, opts Options, mods []ca
 		return fmt.Errorf("replay: unexpected argument %q", flags.Arg(0))
 	case *dir == "":
 		return errors.New("replay: --journal is required")
+	case *digests && *asJSON:
+		return errors.New("replay: --digests and --json do not go together")
 	}
 
 	if _, err := os.Stat(*dir); err != nil {
@@ -211,20 +223,69 @@ func replayMode(args []string, stdout, stderr io.Writer, opts Options, mods []ca
 		return errors.Join(fmt.Errorf("replay: open the journal: %w", err), storage.Close())
 	}
 
-	err = replay(stdout, log, shard, *dir, cardinal.TickNum(*from), cardinal.TickNum(*to), *digests)
+	out := replayOutput{stdout: stdout, digests: *digests, json: *asJSON, allowUnverified: *allow}
+	err = replay(out, log, shard, *dir, cardinal.TickNum(*from), cardinal.TickNum(*to))
 
 	return errors.Join(err, log.Close(context.Background()))
 }
 
-// replay replays a range of a journal and prints what it found.
+// errUnverified is what a replay returns when it found nothing wrong and could not check every
+// tick: Main exits with ExitUnverified. The answer is on stdout already.
+var errUnverified = errors.New("replay: some ticks could not be checked")
+
+// replayOutput is where a replay prints and how.
+type replayOutput struct {
+	stdout io.Writer
+	// digests prints a line per tick; json prints one object at the end and nothing else.
+	digests bool
+	json    bool
+	// allowUnverified makes a replay that checked less than every tick succeed.
+	allowUnverified bool
+}
+
+// replayJSON is what `replay --json` prints. Its field order is the output's.
+type replayJSON struct {
+	// Result is "ok", "unverified" or "diverged".
+	Result  string `json:"result"`
+	Journal string `json:"journal"`
+	From    uint64 `json:"from"`
+	To      uint64 `json:"to"`
+	// Ticks counts the ticks that reproduced, and the three counts after it say how each was
+	// checked.
+	Ticks         int `json:"ticks"`
+	Verified      int `json:"verified"`
+	Reconstructed int `json:"reconstructed"`
+	Unverified    int `json:"unverified"`
+	// Digest is the last reproduced tick's, empty when there is none.
+	Digest     string          `json:"digest,omitempty"`
+	OpenTail   *openTailJSON   `json:"open_tail,omitempty"`
+	Divergence *divergenceJSON `json:"divergence,omitempty"`
+}
+
+type openTailJSON struct {
+	Tick   uint64 `json:"tick"`
+	Reason string `json:"reason"`
+}
+
+type divergenceJSON struct {
+	Tick   uint64 `json:"tick"`
+	Want   string `json:"want"`
+	Got    string `json:"got"`
+	Reason string `json:"reason"`
+}
+
+// openTailReason is what the open tail line says of the journal's last tick when it has no outcome.
+const openTailReason = "the journal ends before the tick's outcome: the process that wrote it " +
+	"stopped in the tick or is running it, and the replay could not check it"
+
+// replay replays a range of a journal and prints what it found. It returns errUnverified when the
+// replay checked less than every tick and nothing diverged, unless that is allowed.
 func replay(
-	stdout io.Writer, log *journal.Journal, shard *cardinal.Shard, dir string, from, to cardinal.TickNum, digests bool,
+	out replayOutput, log *journal.Journal, shard *cardinal.Shard, dir string, from, to cardinal.TickNum,
 ) error {
 	first, last, err := log.Range(context.Background())
 	if errors.Is(err, journal.ErrEmpty) {
-		fmt.Fprintf(stdout, "replay ok journal=%s ticks=0\n", dir)
-
-		return nil
+		return out.summary(&replayJSON{Result: "ok", Journal: dir})
 	}
 
 	if err != nil {
@@ -239,35 +300,101 @@ func replay(
 		to = last
 	}
 
+	// The digest of the last tick that reproduced: a divergence hands its tick to onTick too.
 	var (
-		ticks  uint64
-		digest uint64
+		lastTick       cardinal.TickNum
+		digest, before uint64
 	)
 
-	err = log.Replay(shard, from, to, func(res cardinal.TickResult) {
-		ticks++
-		digest = res.Digest
+	audit, err := log.Audit(shard, from, to, func(res cardinal.TickResult) {
+		lastTick, before, digest = res.Tick, digest, res.Digest
 
-		if digests {
-			fmt.Fprintf(stdout, "tick=%d digest=%016x\n", res.Tick, res.Digest)
+		if out.digests {
+			fmt.Fprintf(out.stdout, "tick=%d digest=%016x\n", res.Tick, res.Digest)
 		}
 	})
 
-	if diverged, ok := errors.AsType[*journal.DivergenceError](err); ok {
-		fmt.Fprintf(stdout, "divergence tick=%d want=%016x got=%016x reason=%q\n",
-			diverged.Tick, diverged.Want, diverged.Got, divergenceReason(diverged))
-		// The diverging tick was run, and is not counted among the ticks that reproduced.
-		fmt.Fprintf(stdout, "replay diverged journal=%s from=%d to=%d ticks=%d first_divergence=%d\n",
-			dir, from, to, ticks-min(ticks, 1), diverged.Tick)
+	result := &replayJSON{
+		Journal: dir, From: uint64(from), To: uint64(to), Ticks: audit.Ticks(),
+		Verified: audit.Verified, Reconstructed: audit.Reconstructed, Unverified: audit.Unverified,
+	}
 
-		return err //nolint:wrapcheck // the caller reads the divergence off it
+	if audit.OpenTail != 0 {
+		result.OpenTail = &openTailJSON{Tick: uint64(audit.OpenTail), Reason: openTailReason}
+	}
+
+	diverged, ok := errors.AsType[*journal.DivergenceError](err)
+	if ok && diverged.Tick == lastTick {
+		digest = before
+	}
+
+	if audit.Ticks() > 0 {
+		result.Digest = fmt.Sprintf("%016x", digest)
+	}
+
+	if ok {
+		result.Result = "diverged"
+		result.Divergence = &divergenceJSON{
+			Tick: uint64(diverged.Tick), Want: fmt.Sprintf("%016x", diverged.Want),
+			Got: fmt.Sprintf("%016x", diverged.Got), Reason: divergenceReason(diverged),
+		}
+
+		return errors.Join(out.summary(result), err)
 	}
 
 	if err != nil {
 		return fmt.Errorf("replay: ticks %d to %d (the journal holds %d to %d): %w", from, to, first, last, err)
 	}
 
-	fmt.Fprintf(stdout, "replay ok journal=%s from=%d to=%d ticks=%d digest=%016x\n", dir, from, to, ticks, digest)
+	result.Result = "ok"
+	if audit.Reconstructed > 0 || audit.Unverified > 0 {
+		result.Result = "unverified"
+	}
+
+	if err := out.summary(result); err != nil {
+		return err
+	}
+
+	if result.Result != "ok" && !out.allowUnverified {
+		return errUnverified
+	}
+
+	return nil
+}
+
+// summary prints what a replay found: the open tail and the divergence lines and the summary, or
+// the JSON object.
+func (out replayOutput) summary(r *replayJSON) error {
+	if out.json {
+		data, err := json.Marshal(r)
+		if err != nil {
+			return fmt.Errorf("replay: encode: %w", err)
+		}
+
+		fmt.Fprintf(out.stdout, "%s\n", data)
+
+		return nil
+	}
+
+	if r.OpenTail != nil {
+		fmt.Fprintf(out.stdout, "open tail tick=%d reason=%q\n", r.OpenTail.Tick, r.OpenTail.Reason)
+	}
+
+	counts := fmt.Sprintf("ticks=%d verified=%d reconstructed=%d unverified=%d",
+		r.Ticks, r.Verified, r.Reconstructed, r.Unverified)
+
+	switch {
+	case r.Divergence != nil:
+		d := r.Divergence
+		fmt.Fprintf(out.stdout, "divergence tick=%d want=%s got=%s reason=%q\n", d.Tick, d.Want, d.Got, d.Reason)
+		fmt.Fprintf(out.stdout, "replay diverged journal=%s from=%d to=%d %s first_divergence=%d\n",
+			r.Journal, r.From, r.To, counts, d.Tick)
+	case r.To == 0:
+		fmt.Fprintf(out.stdout, "replay ok journal=%s ticks=0\n", r.Journal)
+	default:
+		fmt.Fprintf(out.stdout, "replay %s journal=%s from=%d to=%d %s digest=%s\n",
+			r.Result, r.Journal, r.From, r.To, counts, r.Digest)
+	}
 
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"hash/crc32"
@@ -240,10 +241,17 @@ func record(t *testing.T, dir string, ticks cardinal.TickNum) ([]cardinal.Module
 
 var (
 	replayOK = regexp.MustCompile(
-		`^replay ok journal=\S+ from=(\d+) to=(\d+) ticks=(\d+) digest=([0-9a-f]{16})\n$`,
+		`^replay ok journal=\S+ from=(\d+) to=(\d+) ticks=(\d+) verified=(\d+) reconstructed=0 unverified=0 ` +
+			`digest=([0-9a-f]{16})\n$`,
+	)
+	replayUnverified = regexp.MustCompile(
+		`^replay unverified journal=\S+ from=(\d+) to=(\d+) ticks=(\d+) verified=(\d+) reconstructed=(\d+) ` +
+			`unverified=(\d+) digest=([0-9a-f]{16})\n$`,
 	)
 	replayDiverged = regexp.MustCompile(
-		`^replay diverged journal=\S+ from=(\d+) to=(\d+) ticks=(\d+) first_divergence=(\d+)\n$`)
+		`^replay diverged journal=\S+ from=(\d+) to=(\d+) ticks=(\d+) verified=(\d+) reconstructed=(\d+) ` +
+			`unverified=(\d+) first_divergence=(\d+)\n$`)
+	openTailLine   = regexp.MustCompile(`^open tail tick=(\d+) reason="(.+)"$`)
 	divergenceLine = regexp.MustCompile(`^divergence tick=(\d+) want=([0-9a-f]{16}) got=([0-9a-f]{16}) reason="(.*)"$`)
 	digestLine     = regexp.MustCompile(`^tick=(\d+) digest=([0-9a-f]{16})$`)
 )
@@ -296,6 +304,30 @@ func TestMainReplay(t *testing.T) {
 	assert.Equal(t, uint64(1), from, "every snapshot is kept, so the whole history replays")
 	assert.GreaterOrEqual(t, to, uint64(200))
 	assert.Equal(t, to-from+1, ticks)
+	assert.Equal(t, ticks, number(t, m[4]), "a journal stopped cleanly is verified to its last tick")
+
+	// The same, as JSON.
+	asJSON := runMain(opts, mods, "replay", "--journal", dir, "--json")
+	require.Equal(t, host.ExitOK, asJSON.code, asJSON.stderr)
+	assert.JSONEq(t, fmt.Sprintf(`{"result":"ok","journal":%q,"from":%d,"to":%d,"ticks":%d,`+
+		`"verified":%d,"reconstructed":0,"unverified":0,"digest":%q}`, dir, from, to, ticks, ticks, m[5]),
+		asJSON.stdout)
+
+	// Another build's replay runs every tick, checks none, and says so.
+	another := opts
+	another.SimVersion = sha256.Sum256([]byte("another build"))
+
+	unchecked := runMain(another, mods, "replay", "--journal", dir)
+	require.Equal(t, host.ExitUnverified, unchecked.code, unchecked.stderr)
+
+	u := replayUnverified.FindStringSubmatch(unchecked.stdout)
+	require.NotNil(t, u, "stdout: %q", unchecked.stdout)
+	assert.Equal(t, []string{"0", "0", strconv.FormatUint(ticks, 10)}, u[4:7], "verified, reconstructed, unverified")
+	assert.Equal(t, m[5], u[7], "the same digest, unchecked")
+
+	allowed := runMain(another, mods, "replay", "--journal", dir, "--allow-unverified")
+	require.Equal(t, host.ExitOK, allowed.code, allowed.stderr)
+	assert.Equal(t, unchecked.stdout, allowed.stdout)
 
 	// With the digests: one line per tick, then the same summary.
 	listed := runMain(opts, mods, "replay", "--journal", dir, "--digests")
@@ -304,7 +336,10 @@ func TestMainReplay(t *testing.T) {
 	perTick, rest := digests(t, listed.stdout)
 	require.Len(t, perTick, int(ticks))
 	require.Equal(t, []string{strings.TrimSuffix(whole.stdout, "\n")}, rest)
-	assert.Equal(t, m[4], perTick[to], "the summary's digest is the last tick's")
+	assert.Equal(t, m[5], perTick[to], "the summary's digest is the last tick's")
+
+	both := runMain(opts, mods, "replay", "--journal", dir, "--digests", "--json")
+	assert.Equal(t, host.ExitUsage, both.code)
 
 	// A range of its own.
 	part := runMain(opts, mods, "replay", "--journal", dir, "--from", "70", "--to", "130", "--digests")
@@ -375,8 +410,9 @@ func TestMainReplayReportsTheFirstDivergingTick(t *testing.T) {
 	require.NotNil(t, summary, "summary line: %q", rest[1])
 
 	tick := number(t, line[1])
-	assert.Equal(t, tick, number(t, summary[4]))
+	assert.Equal(t, tick, number(t, summary[7]))
 	assert.Equal(t, tick-1, number(t, summary[3]), "the ticks before the divergence reproduced")
+	assert.Equal(t, tick-1, number(t, summary[4]), "and were verified")
 	assert.NotEqual(t, line[2], line[3], "the digests differ")
 	assert.NotEmpty(t, line[4])
 
@@ -391,6 +427,104 @@ func TestMainReplayReportsTheFirstDivergingTick(t *testing.T) {
 	assert.NotEqual(t, want[tick], replayed[tick], "the diverging tick")
 	assert.Equal(t, line[2], want[tick], "the digest the log wants is the clean run's")
 	assert.Equal(t, line[3], replayed[tick])
+}
+
+// TestMainReplayReportsAnOpenTail: a journal whose last tick has no outcome in it, which a shard
+// killed in a tick leaves, replays to that tick and cannot check it. The replay says so, in a
+// line of its own and in the counts, and does not exit with ExitOK unless told to allow it. Before
+// the review's fix it printed "replay ok" for a tick it had not checked.
+func TestMainReplayReportsAnOpenTail(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	mods, opts := record(t, dir, 100)
+	tail := openTheTail(t, dir)
+
+	got := runMain(opts, mods, "replay", "--journal", dir)
+	require.Equal(t, host.ExitUnverified, got.code, "stdout: %s\nstderr: %s", got.stdout, got.stderr)
+	assert.Empty(t, got.stderr)
+
+	lines := strings.Split(strings.TrimSuffix(got.stdout, "\n"), "\n")
+	require.Len(t, lines, 2, "the open tail and the summary: %q", lines)
+
+	open := openTailLine.FindStringSubmatch(lines[0])
+	require.NotNil(t, open, "open tail line: %q", lines[0])
+	assert.Equal(t, tail, number(t, open[1]))
+
+	summary := replayUnverified.FindStringSubmatch(lines[1] + "\n")
+	require.NotNil(t, summary, "summary line: %q", lines[1])
+	assert.Equal(t, tail, number(t, summary[2]), "the range ends at the open tail")
+	assert.Equal(t, number(t, summary[3])-1, number(t, summary[4]), "every tick but the last verified")
+	assert.Equal(t, "1", summary[5], "the last one reconstructed")
+	assert.Equal(t, "0", summary[6])
+
+	allowed := runMain(opts, mods, "replay", "--journal", dir, "--allow-unverified")
+	require.Equal(t, host.ExitOK, allowed.code, allowed.stderr)
+	assert.Equal(t, got.stdout, allowed.stdout)
+
+	var result struct {
+		Result        string `json:"result"`
+		Reconstructed int    `json:"reconstructed"`
+		OpenTail      struct {
+			Tick   uint64 `json:"tick"`
+			Reason string `json:"reason"`
+		} `json:"open_tail"`
+	}
+
+	asJSON := runMain(opts, mods, "replay", "--journal", dir, "--json")
+	require.Equal(t, host.ExitUnverified, asJSON.code, asJSON.stderr)
+	require.NoError(t, json.Unmarshal([]byte(asJSON.stdout), &result), asJSON.stdout)
+	assert.Equal(t, "unverified", result.Result)
+	assert.Equal(t, 1, result.Reconstructed)
+	assert.Equal(t, tail, result.OpenTail.Tick)
+	assert.Equal(t, open[2], result.OpenTail.Reason)
+
+	// A range that ends before the tail is verified to its end.
+	before := runMain(opts, mods, "replay", "--journal", dir, "--to", strconv.FormatUint(tail-1, 10))
+	require.Equal(t, host.ExitOK, before.code, before.stdout)
+	require.NotNil(t, replayOK.FindStringSubmatch(before.stdout), before.stdout)
+}
+
+// openTheTail leaves the journal in dir as a shard killed in its last tick would have left it:
+// that tick's record is the last thing in the log, with neither its commit record nor the clean
+// stop's snapshot marker after it, and the clean stop's snapshot is gone. It returns the tick.
+func openTheTail(t *testing.T, dir string) uint64 {
+	t.Helper()
+
+	const (
+		header     = 8 // A frame is a 4-byte length, a 4-byte CRC-32C of the payload, and the payload.
+		kindRecord = 2 // The first byte of a record's payload.
+	)
+
+	segments, err := filepath.Glob(filepath.Join(dir, "*.seg"))
+	require.NoError(t, err)
+	require.NotEmpty(t, segments)
+
+	path := segments[len(segments)-1]
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	end, tick := -1, uint64(0)
+
+	for at := 0; at+header <= len(data); {
+		n := int(binary.LittleEndian.Uint32(data[at:]))
+		payload := data[at+header : at+header+n]
+
+		if payload[0] == kindRecord {
+			end = at + header + n
+			tick, _ = binary.Uvarint(payload[1:])
+		}
+
+		at += header + n
+	}
+
+	require.Positive(t, end, "the last segment holds no record")
+	require.Less(t, end, len(data), "the record is not the last frame")
+	require.NoError(t, os.WriteFile(path, data[:end], 0o600))
+	require.NoError(t, os.Remove(filepath.Join(dir, fmt.Sprintf("%020d.snap", tick))))
+
+	return tick
 }
 
 // corruptOneInput changes one command in the journal's log: a hit on Hero0 becomes a hit on

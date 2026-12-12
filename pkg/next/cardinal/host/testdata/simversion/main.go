@@ -109,7 +109,7 @@ func main() {
 	go func() {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 
-		os.Exit(3)
+		os.Exit(host.ExitFailed)
 	}()
 
 	host.Main(mods...)
