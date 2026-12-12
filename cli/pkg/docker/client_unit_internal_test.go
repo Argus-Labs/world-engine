@@ -158,7 +158,7 @@ func TestIsCardinalService(t *testing.T) {
 	// build target, so the fixture has to carry one.
 	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}}
 
-	shard := service.CardinalFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game", Path: "shards/game"}, 8081)
+	shard := service.CardinalFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game", Path: "shards/game"}, 0)
 	if !IsCardinalService(shard) {
 		t.Fatalf("expected a shard to be built: %#v", shard)
 	}
@@ -242,8 +242,8 @@ func derefArgs(t *testing.T, args map[string]*string) map[string]string {
 func pooledShardServices(ldflags string) []service.Service {
 	cfg := &service.Config{WorldToml: worldtoml.Config{Project: "demo"}}
 	svcs := []service.Service{
-		service.CardinalFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game", Path: "shards/game"}, 8081),
-		service.CardinalFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game-2", Path: "shards/game"}, 8082),
+		service.CardinalFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game", Path: "shards/game"}, 0),
+		service.CardinalFromShard(cfg, worldtoml.Shard{ID: "game", InstanceID: "game-2", Path: "shards/game"}, 1),
 		service.NATS(cfg),
 	}
 
@@ -443,5 +443,20 @@ func TestItemErrReportsFalloutAsCanceled(t *testing.T) {
 
 	if got := itemErr(gctx, own); !errors.Is(got, context.Canceled) {
 		t.Fatalf("canceled group: want context.Canceled, got %v", got)
+	}
+}
+
+// TestStopOptionsOutlastAShardsCleanShutdown: a stop sends SIGINT and waits longer than a shard's
+// clean shutdown, two host bounds of 15 s, before Docker kills the container.
+func TestStopOptionsOutlastAShardsCleanShutdown(t *testing.T) {
+	t.Parallel()
+
+	opts := stopOptions()
+	if opts.Signal != "SIGINT" {
+		t.Fatalf("stop signal %q, want SIGINT", opts.Signal)
+	}
+
+	if opts.Timeout == nil || *opts.Timeout <= 2*15 {
+		t.Fatalf("stop timeout %v s: a shard needs more than 30 s, and none is Docker's 10 s", opts.Timeout)
 	}
 }

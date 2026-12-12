@@ -10,6 +10,7 @@ import (
 
 	"github.com/rotisserie/eris"
 
+	"github.com/argus-labs/world-engine/cli/internal/shardv2"
 	"github.com/argus-labs/world-engine/cli/pkg/docker"
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
 	"github.com/argus-labs/world-engine/cli/pkg/local"
@@ -50,6 +51,9 @@ type worlds struct {
 
 	// shards holds the clients of the shards on the new runtime that tool calls reached.
 	shards v2Clients
+	// management finds the management listener of an instance of a running world. Nil reads it
+	// from the instance's container.
+	management func(ctx context.Context, project, instance string) (shardv2.Management, error)
 }
 
 func newWorlds() *worlds {
@@ -163,8 +167,9 @@ func (w *worlds) reader(project string) (*local.Runtime, func(), error) {
 	}
 
 	cfg := &service.Config{
-		NATSURL:   service.NatsURL(project),
-		WorldToml: worldtoml.Config{Project: project},
+		NATSURL:         service.NatsURL(project),
+		WorldToml:       worldtoml.Config{Project: project},
+		ManagementToken: service.NewManagementToken(),
 	}
 
 	dc, err := docker.NewClient(cfg, &docker.ClientOptions{Logger: slog.Default()})
@@ -194,9 +199,10 @@ func refreshCachedRuntimeConfig(rt *local.Runtime) {
 
 	project := cur.WorldToml.Project
 	rt.SetConfig(&service.Config{
-		RootDir:   cur.RootDir,
-		NATSURL:   service.NatsURL(project),
-		WorldToml: worldtoml.Config{Project: project},
+		RootDir:         cur.RootDir,
+		NATSURL:         service.NatsURL(project),
+		WorldToml:       worldtoml.Config{Project: project},
+		ManagementToken: service.NewManagementToken(),
 	})
 }
 

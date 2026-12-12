@@ -18,7 +18,7 @@ namespace WorldEngine.Cardinal.Tests
     /// state, the trace and the bytes the reference has.
     /// </para>
     /// <para>
-    /// pkg/next/examples/rampage/fullstack records the file (TestRecordedSession, with -update) and
+    /// pkg/examples/rampage/fullstack records the file (TestRecordedSession, with -update) and
     /// checks it against the Go reference without.
     /// </para>
     /// </summary>

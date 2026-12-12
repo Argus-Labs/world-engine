@@ -16,20 +16,12 @@
         "groups": [
           {
             "group": "Getting Started",
-            "pages": ["introduction", "installation", "project-structure"]
+            "pages": ["introduction", "installation", "quickstart", "project-structure"]
           },
 
           {
             "group": "Cardinal",
-            "pages": [
-              "cardinal/ecs",
-              "cardinal/commands",
-              "cardinal/events",
-              "cardinal/system-events",
-              "cardinal/snapshots",
-              "cardinal/client-integration",
-              "cardinal/testing"
-            ]
+            "pages": ["cardinal/systems", "cardinal/journal", "cardinal/clients", "cardinal/telemetry"]
           },
 
           {
@@ -40,22 +32,29 @@
       },
 
       {
-        "dropdown": "JavaScript Client SDK",
-        "icon": "js",
+        "dropdown": "Cardinal v0 (first Cardinal)",
+        "icon": "clock-rotate-left",
         "groups": [
           {
-            "group": "Getting Started",
-            "pages": ["sdk/javascript/introduction", "sdk/javascript/installation"]
-          }
-        ]
-      },
+            "group": "Cardinal v0",
+            "pages": [
+              "cardinal-v0/ecs",
+              "cardinal-v0/commands",
+              "cardinal-v0/events",
+              "cardinal-v0/system-events",
+              "cardinal-v0/snapshots",
+              "cardinal-v0/client-integration",
+              "cardinal-v0/testing"
+            ]
+          },
 
-      {
-        "dropdown": "C# Client SDK",
-        "icon": "hashtag",
-        "groups": [
           {
-            "group": "Getting Started",
+            "group": "JavaScript Client SDK",
+            "pages": ["sdk/javascript/introduction", "sdk/javascript/installation"]
+          },
+
+          {
+            "group": "C# Client SDK",
             "pages": ["sdk/csharp/introduction", "sdk/csharp/installation"]
           }
         ]
@@ -93,6 +92,16 @@
       "href": "https://world.dev/quickstart"
     }
   },
+  "redirects": [
+    { "source": "/cardinal/ecs", "destination": "/cardinal-v0/ecs" },
+    { "source": "/cardinal/commands", "destination": "/cardinal-v0/commands" },
+    { "source": "/cardinal/events", "destination": "/cardinal-v0/events" },
+    { "source": "/cardinal/system-events", "destination": "/cardinal-v0/system-events" },
+    { "source": "/cardinal/snapshots", "destination": "/cardinal-v0/snapshots" },
+    { "source": "/cardinal/client-integration", "destination": "/cardinal-v0/client-integration" },
+    { "source": "/cardinal/testing", "destination": "/cardinal-v0/testing" },
+    { "source": "/cardinal/loop", "destination": "/cardinal-v0/loop" }
+  ],
   "footer": {
     "socials": {
       "x": "https://x.com/ArgusLabs_",

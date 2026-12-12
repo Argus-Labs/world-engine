@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/clients/golden"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal"
-	"github.com/argus-labs/world-engine/pkg/next/examples/rampage/combat"
+	"github.com/argus-labs/world-engine/pkg/cardinal"
+	"github.com/argus-labs/world-engine/pkg/examples/rampage/combat"
 	cardinalv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v2"
 )
 

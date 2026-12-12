@@ -11,17 +11,17 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire/wiregen"
+	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/cardinal/wire/wiregen"
 )
 
 // The packages the tests run the command on, relative to this directory.
 const (
-	kitchenPkg = "../../../pkg/next/cardinal/wire/internal/kitchen"
+	kitchenPkg = "../../../pkg/cardinal/wire/internal/kitchen"
 	pantryPkg  = kitchenPkg + "/pantry"
-	combatPkg  = "../../../pkg/next/examples/rampage/combat"
+	combatPkg  = "../../../pkg/examples/rampage/combat"
 	// stalePkg has generated code that is out of date and no lock, and stays that way.
-	stalePkg = "../../../pkg/next/cardinal/wire/wiregen/testdata/stale"
+	stalePkg = "../../../pkg/cardinal/wire/wiregen/testdata/stale"
 )
 
 func TestParseRenames(t *testing.T) {

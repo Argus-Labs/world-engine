@@ -23,6 +23,9 @@ on:
       - '**/cardinal.lock'
       - '!**.md'
       - '!docs/**'
+      # Pages that tests read: the dev loop runs the quickstart, the host checks the metrics table.
+      - 'docs/quickstart.mdx'
+      - 'docs/cardinal/telemetry.mdx'
   pull_request:
     paths:
       - '**.go'
@@ -37,6 +40,9 @@ on:
       - '**/cardinal.lock'
       - '!**.md'
       - '!docs/**'
+      # Pages that tests read: the dev loop runs the quickstart, the host checks the metrics table.
+      - 'docs/quickstart.mdx'
+      - 'docs/cardinal/telemetry.mdx'
 
 # A newer push to the same branch supersedes the running checks. Each main run
 # gets its own group, because GitHub drops a queued run when another joins its

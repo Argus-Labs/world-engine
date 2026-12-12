@@ -165,7 +165,7 @@ func (r *Runtime) shardServices(shardID string) []service.Service {
 
 	for i, sh := range r.cfg.WorldToml.Shards {
 		if sh.ID == shardID {
-			out = append(out, service.CardinalFromShard(r.cfg, sh, service.ShardHostPort(i)))
+			out = append(out, service.CardinalFromShard(r.cfg, sh, i))
 		}
 	}
 
@@ -215,13 +215,19 @@ func orphanedShard(shards []worldtoml.Shard) func(docker.ContainerSummary) bool 
 	}
 }
 
-// PurgeShardState wipes one instance's JetStream snapshot bucket. The instance must be undeployed.
+// PurgeShardState wipes one instance's state, wherever its runtime keeps it: the journal volume
+// of a shard on the Cardinal host, and the JetStream snapshot bucket of a shard of the first
+// Cardinal (world-engine up to v0.18). An instance has one of the two and the other is missing
+// or empty, which is fine. The instance must be undeployed: a volume in use is not removed.
 func (r *Runtime) PurgeShardState(ctx context.Context, instanceID string) error {
-	return natsstate.PurgeShard(ctx, NatsHostURL, r.project(), instanceID)
+	return errors.Join(
+		natsstate.PurgeShard(ctx, NatsHostURL, r.project(), instanceID),
+		r.docker.RemoveVolumes(ctx, []string{service.ShardJournalVolumeName(r.project(), instanceID)}),
+	)
 }
 
 // PurgeShard undeploys a shard's containers (so no replica can re-snapshot over
-// the wipe) and purges JetStream state for each named instance. onStep receives
+// the wipe) and purges the state of each named instance. onStep receives
 // progress labels and may be nil. Real wipe failures take precedence over a
 // sibling [context.Canceled] so Ctrl+C on a later instance never masks an earlier
 // real failure in callers that treat cancellation as silent.

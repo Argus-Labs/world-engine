@@ -13,7 +13,8 @@ on:
   push:
     paths:
       - 'clients/**'
-      - 'pkg/next/**'
+      - 'pkg/cardinal/**'
+      - 'pkg/examples/**'
       - 'proto/**'
       - 'cli/**'
       - 'go.mod'
@@ -25,7 +26,8 @@ on:
   pull_request:
     paths:
       - 'clients/**'
-      - 'pkg/next/**'
+      - 'pkg/cardinal/**'
+      - 'pkg/examples/**'
       - 'proto/**'
       - 'cli/**'
       - 'go.mod'

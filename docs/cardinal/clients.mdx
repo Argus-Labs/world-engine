@@ -1,0 +1,75 @@
+---
+title: Clients
+description: The clients that speak to a Cardinal shard, and the state of each.
+---
+
+A client opens a **session** on a shard: one stream that carries the shard's state, then a frame
+for every tick that changes something the client may see, with the tick's events and the replies
+to the client's commands. The protocol is the `SessionService` of
+`proto/worldengine/cardinal/v2`. `pkg/cardinal/wire/FRAME.md` in the repository says what a client
+does with each message.
+
+| Client | Status |
+| --- | --- |
+| Go | Supported: `pkg/cardinal/transport` and `pkg/cardinal/replica` |
+| C# and Unity | Supported: the runtime in `clients/csharp`, with code `world gen --csharp` writes for the game |
+| JavaScript and TypeScript | **None yet** for this framework. See [below](#javascript-and-typescript). |
+
+## Go
+
+A Go program, such as a bot, a load test or a tool, opens a session with `transport.Client` and
+applies what the shard sends with a `replica.Mirror`:
+
+- `transport.NewClient(httpClient, baseURL)` makes a client of a shard. A session needs HTTP/2:
+  for a shard without TLS, pass the client `transport.NewH2CClient` returns.
+- `Client.Open(ctx, hello, header)` opens a session. The header carries the player's
+  credentials: `X-Player-Id` for a shard in `DEV` auth mode, or a bearer token.
+- `replica.NewMirror(catalog)` applies each message `ClientSession.Receive` returns, and its
+  `Hello` writes the hello for `Open`. The catalog binds the game's types to its lock, as the
+  templates' `TestLockMatchesTheGame` does: pass the `Schema()` of
+  `cardinal.NewShard(cardinal.ShardOptions{}, game.Modules()...)`, `game.WireLock()` and
+  `game.WireCodecs()...` to `wire.BindText`.
+
+`go doc github.com/argus-labs/world-engine/pkg/cardinal/transport` and
+`go doc github.com/argus-labs/world-engine/pkg/cardinal/replica` document both.
+`pkg/examples/rampage/fullstack` drives a shard with them in its tests.
+
+## C# and Unity
+
+The C# client has two parts, both in `clients/csharp/src` and both `netstandard2.1` and C# 9, so
+that Unity can take them as source or as built assemblies:
+
+- `WorldEngine.Cardinal`, the runtime: `ShardSession`, the state it mirrors, events and command
+  results. It references nothing outside the base class library.
+- `WorldEngine.Cardinal.Grpc`, the transport, on `Grpc.Net.Client`.
+
+`world gen` writes the game's own C# code next to its Go code: the typed tables, events and
+commands of each module, and a class for the shard that holds its session.
+
+```bash
+world gen ./shards/game/game --csharp ../my-game-unity/Assets/Shard
+```
+
+`world gen --check` then covers the C# file too.
+
+The runtime is not published as a package yet. A game adds the sources of both projects, or their
+built assemblies, to its Unity project, with the libraries the transport needs. The Unity sample in
+`clients/csharp/unity` does exactly that with one command, `moon run client-csharp:unity-sync`, and
+its `LiveSample.cs` is a game client in its smallest form: it connects, polls the session once per
+frame, watches a row, and sends a command and awaits its reply. Unity's own HTTP handler does not
+carry HTTP/2, so the sample connects through Cysharp's YetAnotherHttpHandler, or through gRPC-Web
+over HTTP/1.1 on a platform without it.
+
+## JavaScript and TypeScript
+
+There is no JavaScript or TypeScript client for this framework yet, and `world gen` writes no
+TypeScript.
+
+- The published JavaScript SDK, `@argus-labs/sdk`, speaks the first Cardinal's protocol,
+  `worldengine.cardinal.v1`. It cannot open a session on a shard of this framework. Its pages are
+  under **Cardinal v0**.
+- `@argus-labs/proto`, the generated protobuf package in `proto/gen/ts`, exports the v1 messages
+  from its root. The v2 messages are in the same package, imported by path
+  (`@argus-labs/proto/worldengine/cardinal/v2/session_pb.js` and the others), but they are
+  messages only: a client built on them has to keep the state and apply the frames itself, as
+  `pkg/cardinal/wire/FRAME.md` describes.

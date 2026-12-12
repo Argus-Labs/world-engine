@@ -1,11 +1,13 @@
 // Engine-only benchmarks for the float64 port of Box2D v3.2.0 (pkg/box2d).
 // This file has no upstream counterpart.
 //
-// The scenes mirror the ECS-level suite in pkg/plugin/physics2d/test so the
-// engine swap PR can compare like for like: whatever those numbers show, the
-// difference against these is the wrapper overhead. Scene randomness reuses the
-// fuzzer's seeded xorshift64 source (fuzz_ops_test.go) so every scene is
-// reproducible and no benchmark depends on math/rand.
+// The scenes mirror the ECS-level suite in pkg/cardinal/physics2d
+// (BenchmarkStep, BenchmarkStepWorkers, BenchmarkRaycast, BenchmarkOverlapAABB
+// and BenchmarkCircleSweep in its bench_test.go) so the engine swap PR can
+// compare like for like: whatever those numbers show, the difference against
+// these is the wrapper overhead. Scene randomness reuses the fuzzer's seeded
+// xorshift64 source (fuzz_ops_test.go) so every scene is reproducible and no
+// benchmark depends on math/rand.
 
 package box2d_test
 

@@ -21,7 +21,7 @@ import (
 type ReloadCmd struct {
 	Instances []string `arg:"" optional:"" help:"Instance IDs to reload; a pool reloads as a whole, so naming one instance restarts its siblings too. Defaults to every instance"`
 	Debug     bool     `                   help:"Enable debug mode"                                                                                                               default:"true"  negatable:""`
-	Purge     bool     `                   help:"Wipe instance state (NATS JetStream) before reload"                                                                              default:"false" negatable:""`
+	Purge     bool     `                   help:"Wipe instance state (its journal; JetStream snapshots on the first Cardinal) before reload"                                      default:"false" negatable:""`
 }
 
 func (c *ReloadCmd) Run(ctx context.Context) error {
@@ -41,7 +41,7 @@ func (c *ReloadCmd) Run(ctx context.Context) error {
 
 // reloadShards builds the targeted shards and recreates their containers. Shared
 // by `world reload` and the log picker's hotkeys. instanceIDs empty means every
-// instance; purge wipes the targeted instances' JetStream state first.
+// instance; purge wipes the targeted instances' state first.
 func reloadShards(
 	ctx context.Context,
 	rt *local.Runtime,
@@ -150,7 +150,7 @@ func deployShardImages(
 	var purgeErr error
 
 	if purge {
-		// Instances have separate JetStream state even when they share a shard.
+		// Instances have separate state even when they share a shard.
 		instancesByShard := make(map[string][]string, len(targetIDs))
 
 		for _, instanceID := range targets.instanceIDs {

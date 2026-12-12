@@ -8,6 +8,9 @@ project = "project"
 # Shard definitions
 # Each shard's `id` must match its directory name under `shards/` (e.g., shards/game/).
 # If you need to use a different directory location, override with the `path` key.
+#
+# The two shards send each other messages by these ids (see pkg/bridge): rename one here and
+# there together.
 
 [[shards]]
 id = "chat"

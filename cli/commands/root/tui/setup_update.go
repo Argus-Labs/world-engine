@@ -154,8 +154,13 @@ func (m WorldSetupModel) handleStepStarted(msg stepStartedMsg) (tea.Model, tea.C
 			)
 		}
 
+		action := "Cloning " + m.selectedTemplate.Name + "..."
+		if m.templateDir != "" {
+			action = "Copying " + m.selectedTemplate.Name + " from " + m.templateDir + "..."
+		}
+
 		return m, tea.Sequence(
-			NewLogCmd(style.ChevronIcon.Render()+"Cloning "+m.selectedTemplate.Name+"..."),
+			NewLogCmd(style.ChevronIcon.Render()+action),
 			m.cloneTemplateCmd(),
 		)
 
@@ -197,7 +202,50 @@ func (m WorldSetupModel) handleCloneFinished(msg CloneFinishedMsg) (tea.Model, t
 		return m, m.steps.completeStepCmd(msg.Err)
 	}
 
+	for _, line := range originLines(msg.Origin) {
+		m.logs = append(m.logs, style.ChevronIcon.Render()+line)
+	}
+
 	return m, m.steps.completeStepCmd(nil)
+}
+
+// originLines says where the template came from and what the project builds against.
+func originLines(o worldscaffold.Origin) []string {
+	if o.Checkout != "" {
+		lines := []string{"Template: " + o.Template + " (local)"}
+
+		checkout := "Builds against the World Engine checkout " + o.Checkout
+		if o.Commit != "" {
+			checkout += " at commit " + shortCommit(o.Commit)
+		}
+
+		return append(lines,
+			checkout+", uncommitted changes included, through a replace in go.mod",
+			"`world start` builds the shards in Docker, which cannot see the checkout: "+
+				"run a shard with `go run ./shards/<shard>` instead, or drop the replace to use a release",
+		)
+	}
+
+	line := "Template: " + o.Template + ", commit " + shortCommit(o.Commit)
+	if o.Release {
+		return []string{line}
+	}
+
+	return []string{
+		line,
+		"This world CLI is not a release, so the template and World Engine come from that branch, at that commit. " +
+			"To scaffold a checkout's templates instead, pass --template-dir <checkout>",
+	}
+}
+
+// shortCommit abbreviates a commit hash for the log.
+func shortCommit(commit string) string {
+	const short = 12
+	if len(commit) > short {
+		return commit[:short]
+	}
+
+	return commit
 }
 
 func (m WorldSetupModel) handleTidyFinished(msg TidyFinishedMsg) (tea.Model, tea.Cmd) {
@@ -210,6 +258,13 @@ func (m WorldSetupModel) handleTidyFinished(msg TidyFinishedMsg) (tea.Model, tea
 
 		return m, m.steps.completeStepCmd(msg.Err)
 	}
+
+	engine := "World Engine: " + msg.Engine.Version
+	if msg.Engine.Replacement != "" {
+		engine += " => " + msg.Engine.Replacement
+	}
+
+	m.logs = append(m.logs, style.ChevronIcon.Render()+engine)
 
 	return m, m.steps.completeStepCmd(nil)
 }
@@ -259,18 +314,18 @@ func (m WorldSetupModel) displayDir() string {
 	return "./" + m.projectNameInput.Value()
 }
 
-// cloneTemplateCmd returns a tea.Cmd that performs the clone operation.
+// cloneTemplateCmd returns a tea.Cmd that clones the template, or copies it from the local
+// template root.
 func (m WorldSetupModel) cloneTemplateCmd() tea.Cmd {
 	return func() tea.Msg {
-		err := worldscaffold.InstantiateTemplate(
+		origin, err := worldscaffold.Instantiate(
 			context.Background(),
-			m.selectedTemplate.URL,
-			version.WorldEngine(),
+			*m.selectedTemplate,
+			worldscaffold.Source{Dir: m.templateDir, Ref: version.WorldEngine()},
 			m.targetDirectory(),
-			m.selectedTemplate.Subdir,
 		)
 
-		return CloneFinishedMsg{Err: err}
+		return CloneFinishedMsg{Err: err, Origin: origin}
 	}
 }
 
@@ -280,6 +335,11 @@ func (m WorldSetupModel) tidyCmd() tea.Cmd {
 		projectDir := m.targetDirectory()
 		err := worldscaffold.Tidy(context.Background(), projectDir)
 
+		var engine worldscaffold.Requirement
+		if err == nil {
+			engine, err = worldscaffold.EngineRequirement(projectDir)
+		}
+
 		removed := false
 		if err != nil {
 			// Match the editor: a failed tidy leaves nothing behind so the name is
@@ -287,6 +347,6 @@ func (m WorldSetupModel) tidyCmd() tea.Cmd {
 			removed = os.RemoveAll(projectDir) == nil
 		}
 
-		return TidyFinishedMsg{Err: err, Removed: removed}
+		return TidyFinishedMsg{Err: err, Removed: removed, Engine: engine}
 	}
 }

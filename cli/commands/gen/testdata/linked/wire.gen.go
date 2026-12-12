@@ -5,7 +5,7 @@ package linked
 import (
 	_ "embed"
 
-	"github.com/argus-labs/world-engine/pkg/next/cardinal/wire"
+	"github.com/argus-labs/world-engine/pkg/cardinal/wire"
 )
 
 //go:embed cardinal.lock

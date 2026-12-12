@@ -35,26 +35,23 @@ moon run cli:lint    # golangci-lint with cli/.golangci.yaml
 
 ### Project Structure
 
-The World CLI is organized around several core systems:
+The World CLI is one Go package per command group, with shared code under `internal/` and `pkg/`:
 
-- `cmd/world/` - Contains the main CLI command implementations
-  - `main.go` - Entry point for the CLI application
-  - `root/` - Root command and core commands like `create` and `doctor`
-  - `cardinal/` - Cardinal game shard management commands
-  - `evm/` - EVM-related commands
-- `common/` - Shared utility code used across the application
-  - `config/` - Configuration loading and management
-  - `docker/` - Docker client and service definitions
-  - `globalconfig/` - Global configuration persistence
-  - `logger/` - Logging utilities
-  - `teacmd/` - Terminal UI command utilities
-- `pkg/local/` - runs a world on Docker (containers, edge proxy, JetStream purge)
-- `tea/` - Terminal UI components using Bubble Tea framework
-  - `component/` - Reusable UI components
-  - `style/` - Terminal styling utilities
-- `telemetry/` - Telemetry integration for error tracking and analytics
+- `cmd/world/` - Entry point (`main.go`), and the hand-off to the CLI a project pins as a Go tool (`delegate*.go`)
+- `commands/` - The commands, one package per group:
+  - `root/` - The root command (`cmd.go`) and the project commands: `setup`, `docs`, `doctor`, `start`, `stop`, `purge`, `reload`, `logs` and the hidden `build`
+  - `gen/`, `vet/`, `replay/`, `schedule/` - `world gen`, `world vet`, `world replay` and `world schedule`
+  - `debugger/` - `world debug` (pause, step, resume, reset)
+  - `mcp/` - The MCP server for AI tools (hidden)
+- `internal/` - Code only the CLI uses: the TUI components (`tui/`), terminal output (`printer/`), logging, telemetry, dependency checks, and the clients of a running shard (`debug/`, `shardv2/`)
+- `pkg/` - Packages other programs import too:
+  - `toml/` - Loads and validates `world.toml`
+  - `docker/` - The Docker client and the service definitions (`service/`)
+  - `local/` - Runs a world on Docker (containers, edge proxy, state purge)
+  - `edge/` - The edge proxy that serves every shard at `/<project>/<instance>`
+  - `worldscaffold/` - The templates `world setup` scaffolds, and the skill it writes into a project
+  - `version/` - The World Engine version the CLI scaffolds and generates code for
 - `moon.yml` - Moon task definitions for building, testing, and installing World CLI
-- `example-world.toml` - Example configuration file
 
 ### Running the CLI from Source
 
@@ -75,22 +72,14 @@ Drop the `replace` before committing the game project.
 
 ## Configuration
 
-The World CLI uses a TOML configuration file to manage settings for various services. An example configuration file is provided in the repository: `example-world.toml`.
+A project is configured by the `world.toml` in its root. `pkg/toml` decodes it, warns about keys it does not know, and validates it. Every template ships one: [`pkg/template/basic/world.toml`](../pkg/template/basic/world.toml) is a commented example.
 
-Key sections in the configuration file include:
+The file holds:
 
-- `[cardinal]` - Settings for the Cardinal game shard
-- `[evm]` - Settings for the Ethereum Virtual Machine
-- `[common]` - Common settings shared across components
-- `[nakama]` - Settings for the Nakama game server
-
-Create a `world.toml` file in your project directory based on the example:
-
-```bash
-cp example-world.toml world.toml
-```
-
-Then customize the settings as needed for your development environment.
+- `organization` and `project` - The project's identifier. `world setup` sets `project` to the project's directory name
+- `[[shards]]` - One table per shard: `id` (required; the shard's code is in `shards/<id>/` unless `path` says otherwise), `path`, `pool_size`, `tick_rate`, `log_level`, `enable_otel`, `mode` and `resources`
+- `[auth]` - How the shards `world start` runs authenticate players: `mode` (`dev`, the default, or `argus`) and `url`
+- `[[services]]` - Other containers `world start` runs beside the shards, from an `image` or built from the project's Go source at `path`
 
 ## Testing
 
@@ -133,17 +122,14 @@ The World CLI uses the following libraries for terminal user interface developme
 
 ### Docker Services
 
-The CLI manages several Docker services:
+`world start` runs these containers for a project (`pkg/docker/service` defines them):
 
-1. **Cardinal**: Core game shard service
-2. **Cardinal Editor**: Development tool for Cardinal
-3. **Nakama**: Game server for multiplayer functionality
-4. **NakamaDB**: Database for Nakama
-5. **Redis**: In-memory data store
-6. **EVM**: Ethereum Virtual Machine chain
-7. **Celestia DevNet**: Data Availability layer for EVM
-8. **Jaeger**: Distributed tracing (optional)
-9. **Prometheus**: Metrics collection (optional)
+1. **Shards**: One container per shard instance, built from the project's source with `pkg/docker/cardinal.Dockerfile`
+2. **NATS**: Carries the messages shards send each other
+3. **Postgres**: The project database, unless a `[[services]]` entry with `config_db = true` provides it
+4. **Services**: The `[[services]]` entries of `world.toml`
+
+The edge proxy is not a container: it runs inside `world start` and serves every shard at `http://localhost:8080/<project>/<instance>`.
 
 ## Troubleshooting
 

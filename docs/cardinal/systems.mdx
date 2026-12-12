@@ -1,0 +1,203 @@
+---
+title: Modules and systems
+description: How a Cardinal game is declared and how its systems run each tick.
+---
+
+A Cardinal shard is a set of **modules**. A module declares the game's state (tables of rows keyed
+by entity, and singletons), the messages it takes and sends (commands, events, signals), and the
+**systems** that run over them once per tick, at a fixed rate. The core is deterministic: the
+next state is a function of the previous state, the tick's inputs and the modules, which is what
+lets the host log the inputs, replay them, and compare state digests.
+
+The [quickstart](/quickstart) builds a small module end to end. This page describes the parts.
+
+## Modules
+
+A module is a name and a list of parts. The name prefixes the wire name of every type the module
+declares, `game.Score` for `Score` in module `game`.
+
+```go
+func Module() cardinal.ModuleDef {
+	return cardinal.Module("game",
+		cardinal.Component[Score](cardinal.Public),
+		cardinal.Command[Collect](),
+		cardinal.Event[Scored](cardinal.To(func(e Scored) cardinal.Identity { return e.Player })),
+		cardinal.System[ScoreSystem](),
+	)
+}
+```
+
+| Part | Declares |
+| --- | --- |
+| `Component[T]` | A table of `T` rows keyed by entity. A row dies with its entity. |
+| `Singleton[T]` | One `T` value for the shard. |
+| `Command[T]` | A message the shard takes. Exactly one system handles it. |
+| `Event[T]` | A message the shard sends to clients, only if the tick commits. |
+| `Signal[T]` | A message from one system to the systems after it, inside one tick. |
+| `Queue[T]` | Work carried from one tick to the next. |
+| `Outbox[T]` | Messages to another shard. |
+| `System[S]` | A system that runs every tick. |
+| `Init[S]` | A system that builds the state a run starts from: it runs once when the shard is built, and again after a reset. |
+| `Stage(name, parts...)` | A group of systems in a shard-wide run order that cuts across modules. |
+
+A shard's manifest is the list of its modules, `Modules()` in the templates. It names the
+framework modules the game uses too, such as `transport.Module()`, which declares the signals
+the host sends when sessions open and close. `world gen` reads the manifest, and every type it
+names is pinned in the shard's `cardinal.lock`.
+
+## State
+
+### Entities
+
+An entity is an ID with an owner, the identity it belongs to, and possibly a parent. The
+`Entities` handle spawns and destroys them:
+
+| Method | Does |
+| --- | --- |
+| `Spawn(owner)` | A new entity owned by `owner`, a player's identity or `cardinal.HostIdentity`. |
+| `SpawnChild(parent)` | A new entity under `parent`, with the parent's owner, destroyed with it. |
+| `Destroy(e)` | Destroys `e`, everything under it, and every row they had. |
+| `OwnedBy(id)`, `Children(e)` | The entities an identity owns, or an entity's children, in the order they were spawned. |
+| `Alive(e)`, `Owner(e)`, `Parent(e)` | What the shard knows of `e`. |
+
+An entity ID is never reused inside a tick: a destroyed entity's slot is freed when the tick
+commits, with a new generation.
+
+### Visibility
+
+A component table or a singleton is `Private` unless it says otherwise: its rows never leave the
+server. `Public` rows go to every client that can see the entity, and `Owner` rows only to the
+identity that owns the entity. `SyncEvery(n)` sends a table at most every `n` ticks, latest value
+wins, and `Write.Urgent` marks the rows that must not wait.
+
+### What a type may hold
+
+State and message types are **value-closed**: no slices, maps, pointers, interfaces, channels or
+funcs at any depth, and no unexported fields. A list is a `cardinal.List[T]` and a lookup table a
+`cardinal.Map[K, V]`. Copying a value then copies everything it means, which is what makes a
+rollback, a snapshot and the second shard of a test plain copies.
+
+## Systems
+
+A system is a struct whose fields are **handles**, and a `Run(cardinal.Tick)` method. The shard
+binds the handles once, when it is built. They are the system's whole access to the shard, and
+they declare what it reads and writes.
+
+```go
+type ScoreSystem struct {
+	Commands cardinal.Cmds[Collect]
+	Entities cardinal.Entities
+	Scores   cardinal.Write[Score]
+	Scored   cardinal.Emit[Scored]
+}
+
+func (s ScoreSystem) Run(t cardinal.Tick) { /* ... */ }
+```
+
+| Handle | Gives |
+| --- | --- |
+| `Read[T]`, `Write[T]` | A component table: `Get`, `Has`, `All`, `Of`, `Len`; and `Set`, `Mut`, `Delete`, `Urgent` to write. |
+| `ReadSingleton[T]`, `WriteSingleton[T]` | A singleton: `Get`; and `Set`, `Mut`. |
+| `Entities` | Spawning, destroying and walking entities. |
+| `Cmds[T]` | The tick's commands of type `T`. |
+| `Emit[T]` | Sending events. |
+| `Send[T]`, `Recv[T]` | Sending and receiving a signal. |
+| `Push[T]`, `Drain[T]` | Adding to a queue, and taking from it. |
+| `Post[T]` | Posting a message to another shard. |
+| `Removed[T]` | The rows of a table deleted so far this tick. |
+| `Res[R]` | A derived resource: a cache built from state, which is not state. |
+| `Reset` | Ending the run when the tick commits. |
+| `Log` | Logging, with the system's name and the tick number on every record. |
+
+`cardinal.Tick` is the tick being run: its `Number`, its simulated `Time()`, and `Plus(d)`, the
+number of the tick a duration from now. A system reads no clock: `Time()` is the shard's genesis
+plus one tick's duration per tick, the same in every run and every replay.
+
+### Order
+
+Systems run one after another: by stage, then by module, then in manifest order. A write is
+visible at once to the systems after it. `world schedule` prints the order, what each system reads
+and writes, and the rest of its access:
+
+```text
+Tick systems (in the order they run)
+  #  STAGE  WAVE  SYSTEM            READS  WRITES      ALSO
+  0  -      0     game.ScoreSystem  -      game.Score  commands game.Collect; emits game.Scored; spawns or destroys entities
+```
+
+The **wave** groups adjacent systems whose access does not conflict: they read and write
+different things. It is an analysis of what could run side by side. The shard runs every system
+one after another, whatever its wave.
+
+## Commands
+
+A command is declared with `Command[T]` and handled by exactly one system, through `Cmds[T]`.
+Players send it unless `From` says otherwise: `From(cardinal.Shards)` takes it from other shards.
+
+```go
+s.Commands.Each(func(cmd cardinal.Cmd[Collect]) error {
+	// cmd.Sender is the verified identity that sent it; cmd.Body is the command.
+	return nil
+})
+```
+
+`Each` runs every command in a **savepoint**. An error undoes everything the call did, writes,
+spawns, events and signals, and becomes the command's reply. An error from `cardinal.Reject` or
+`cardinal.Rejectf` is shown to the client; any other is reported to it as an internal error. A
+command the system never passes to its function is answered as unhandled, and a panic aborts the
+whole tick: its state, its tick number and its digest stay as they were.
+
+### Writing rows
+
+Inside `Each`, read a row with `Get`, edit the copy, and write it back with `Set`:
+
+```go
+score, ok := s.Scores.Get(e)
+if !ok {
+	return cardinal.Reject("no score")
+}
+
+score.Points++
+s.Scores.Set(e, score)
+```
+
+`Mut` returns a pointer into the table instead, valid until the system returns. Every savepoint
+saves a copy of each row the system has taken with `Mut` so far, because the system may still
+write through those pointers. One `Mut` per command therefore costs a batch of N commands on N
+different rows N×(N−1)/2 row copies, where `Get` and `Set` cost none. Keep `Mut` for loops that
+run no commands, such as a pass over `All()`.
+
+A row is reported as changed only when its value at the end of the tick differs from its value
+when the tick started.
+
+## Events and signals
+
+An **event** goes to clients, and only if the tick commits. `Emit[T].Send` sends one. Who
+receives it is decided by its declaration:
+
+- `To(f)`: the sessions of the identity `f` returns.
+- `About(f)`: the sessions that can see the entity `f` returns.
+- neither: every session.
+
+A **signal** stays on the server, inside one tick: it is visible to the systems scheduled after
+the one that sent it, once that system has returned. A system receives it with `Recv[T]`, whose
+`All()` lists them in schedule order of the senders, then in the order each sent them. Reading
+consumes nothing: every receiver sees them all.
+
+## Determinism
+
+Every machine that runs the same ticks from the same state must compute the same next state. A
+system therefore takes nothing from outside the shard:
+
+- no map iteration in map order, unless the keys are sorted first;
+- no wall clock: `Tick.Time()` is the simulated time;
+- no randomness from outside the shard: a `cardinal.RNG` held in state is saved, restored and
+  rolled back with it;
+- no goroutines, channels, I/O or environment;
+- floats only through operations every CPU computes the same way: `pkg/cardinal/fixed` for
+  fixed-point state, `pkg/cardinal/detmath` for the math functions.
+
+`world vet --enforce` checks the game's packages against these rules, and a
+`//cardinal:allow <rule> <reason>` comment allows one where a finding is known to be harmless.
+`cardinaltest` runs a second shard beside every test world and fails the test when the two
+disagree on anything a tick produces.

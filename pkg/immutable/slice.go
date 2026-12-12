@@ -23,12 +23,13 @@ import (
 // Slice is a list with private storage, for component fields whose length is genuinely unbounded.
 // It is the only variable-length list a component may hold.
 //
-// Edit it in place, the way you would a Go slice, and store it with Set:
+// Edit it in place, the way you would a Go slice, and store the component that holds it with Set.
+// Here inventories is a Cardinal system's Write[Inventory] handle and e an entity:
 //
-//	inv := ref.Get()
+//	inv, _ := inventories.Get(e)
 //	inv.Items.Append(item)
 //	inv.Items.Set(0, other)
-//	ref.Set(inv)
+//	inventories.Set(e, inv)
 //
 // The storage underneath never changes once a Slice holds it: an edit copies only the small part it
 // touches and leaves every other Slice that shared it as it was. So copying a Slice is free and
@@ -46,9 +47,9 @@ import (
 // Every empty Slice is the zero value, and equal Slices have the same storage layout, so
 // [reflect.DeepEqual] compares Slices by their elements however they were built.
 //
-// The element type must be value-safe too: scalars, strings, fixed arrays, another Slice, a Map,
-// [time.Time], or structs of those. Slice does not check this, but registering a component that
-// holds a Slice of anything else fails.
+// The element type must be value-safe too: scalars, strings, fixed arrays, another Slice, a Map, or
+// structs of those. Slice does not check this. Cardinal does: it refuses to build a shard with a
+// type that holds a Slice of anything else, [time.Time] included, which holds a pointer.
 type Slice[T any] struct {
 	root  *vnode[T] // full chunks before the tail; nil when there are none
 	tail  []T       // the last ((n-1) mod 32)+1 elements; nil when empty

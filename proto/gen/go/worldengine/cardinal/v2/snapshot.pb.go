@@ -5,7 +5,7 @@
 // source: worldengine/cardinal/v2/snapshot.proto
 
 // The layout of a Cardinal v2 snapshot: a shard's whole state at a tick boundary, as
-// pkg/next/cardinal/wire writes it with EncodeState and reads it with DecodeState. Row and
+// pkg/cardinal/wire writes it with EncodeState and reads it with DecodeState. Row and
 // singleton values are opaque bytes in the game's generated encoding, as in frame.proto.
 //
 // A snapshot holds everything the shard's digest covers, because iteration order is state: tables

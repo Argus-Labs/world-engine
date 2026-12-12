@@ -187,7 +187,7 @@ func TestCardinalFromShardUsesLogicalIDForImageAndInstanceIDForContainer(t *test
 		ID:         "game",
 		InstanceID: "game-2",
 		Path:       "shards/game/",
-	}, ShardHostPortBase)
+	}, 0)
 
 	if svc.Name != "world-game-2-shard" {
 		t.Fatalf("expected container name %q, got %q", "world-game-2-shard", svc.Name)
@@ -199,6 +199,14 @@ func TestCardinalFromShardUsesLogicalIDForImageAndInstanceIDForContainer(t *test
 
 	if !slices.Contains(svc.Env, "CARDINAL_SHARD_ID=game-2") {
 		t.Fatalf("expected CARDINAL_SHARD_ID to use instance ID, got %#v", svc.Env)
+	}
+	// Every instance of a pool keeps a journal of its own, where the env says it is.
+	if !slices.Equal(svc.Binds, []string{"world-game-2-shard-journal:/journal"}) {
+		t.Fatalf("expected the instance's journal volume at /journal, got %#v", svc.Binds)
+	}
+
+	if !slices.Contains(svc.Env, "CARDINAL_JOURNAL_DIR=/journal") {
+		t.Fatalf("expected CARDINAL_JOURNAL_DIR to be the volume's mount point, got %#v", svc.Env)
 	}
 	// Cardinal shards build from source through the shared applySourceBuild;
 	// lock the build fields so the byte-identity refactor stays honest.
@@ -251,6 +259,7 @@ func TestBuildCardinalEnvContract(t *testing.T) {
 			Project:      "rampage",
 			Services:     []worldtoml.GameService{{ID: "meta", Path: "services/meta/cmd", DB: true}},
 		},
+		ManagementToken: "t0k3n",
 	}
 	got := envMap(t, buildCardinalEnv(cfg, worldtoml.Shard{ID: "gameplay", InstanceID: "gameplay-2", TickRate: 20}))
 
@@ -259,6 +268,8 @@ func TestBuildCardinalEnvContract(t *testing.T) {
 		"CARDINAL_PROJECT":               "rampage",
 		"LOG_LEVEL":                      "info",
 		"CARDINAL_SNAPSHOT_STORAGE_TYPE": "JETSTREAM",
+		"CARDINAL_LISTEN":                ":8080",
+		"CARDINAL_JOURNAL_DIR":           "/journal",
 		"CARDINAL_AUTH_MODE":             "DEV",
 		"NATS_URL":                       "nats://rampage-nats:4222",
 		"DB_DSN":                         "postgres://postgres:postgres@rampage-db:5432/rampage?sslmode=disable",
@@ -268,6 +279,8 @@ func TestBuildCardinalEnvContract(t *testing.T) {
 		"OTEL_EXPORTER_OTLP_ENDPOINT":    "",
 		"OTEL_RESOURCE_ATTRIBUTES":       "shard.id=gameplay,service.instance.id=gameplay-2",
 		"LOG_FORMAT":                     "pretty",
+		"CARDINAL_MANAGEMENT_LISTEN":     "0.0.0.0:5001",
+		"CARDINAL_MANAGEMENT_TOKEN":      "t0k3n",
 	}
 	if !maps.Equal(got, want) {
 		t.Fatalf("env mismatch:\n got %#v\nwant %#v", got, want)
@@ -280,7 +293,10 @@ func TestBuildCardinalEnvOmitsOptionalKeys(t *testing.T) {
 	cfg := &Config{NATSURL: NatsURL("g"), WorldToml: worldtoml.Config{Organization: "o", Project: "g"}}
 
 	got := envMap(t, buildCardinalEnv(cfg, worldtoml.Shard{ID: "a", InstanceID: "a"}))
-	for _, k := range []string{"CARDINAL_TICK_RATE", "OTEL_TRACE_SAMPLE_RATE"} {
+	// Without a token the shard keeps its management listener on the container's loopback.
+	for _, k := range []string{
+		"CARDINAL_TICK_RATE", "OTEL_TRACE_SAMPLE_RATE", "CARDINAL_MANAGEMENT_LISTEN", "CARDINAL_MANAGEMENT_TOKEN",
+	} {
 		if _, ok := got[k]; ok {
 			t.Fatalf("%s must be omitted when unset, got %#v", k, got)
 		}
@@ -305,19 +321,30 @@ func TestCardinalShardsBindLoopbackPorts(t *testing.T) {
 	cfg := &Config{NATSURL: NatsURL("g"), WorldToml: worldtoml.Config{
 		Organization: "o", Project: "g",
 		Shards: []worldtoml.Shard{{ID: "gameplay", InstanceID: "gameplay"}, {ID: "gameplay", InstanceID: "gameplay-2"}},
-	}}
+	}, ManagementToken: "t0k3n"}
 
 	svcs := CardinalShards(cfg)
 	if len(svcs) != 2 {
 		t.Fatalf("svcs = %d", len(svcs))
 	}
 
-	for i, want := range []string{"8081", "8082"} {
+	// Each instance publishes its API for the edge, and its management listener for the CLI, on
+	// 127.0.0.1 only.
+	for i, want := range []struct{ api, management string }{{"8081", "15001"}, {"8082", "15002"}} {
 		svc := svcs[i]
 
 		b := svc.PortBindings[network.MustParsePort("8080/tcp")]
-		if len(b) != 1 || b[0].HostPort != want || b[0].HostIP.String() != "127.0.0.1" {
+		if len(b) != 1 || b[0].HostPort != want.api || b[0].HostIP.String() != "127.0.0.1" {
 			t.Fatalf("instance %d bindings = %#v", i, b)
+		}
+
+		m := svc.PortBindings[network.MustParsePort("5001/tcp")]
+		if len(m) != 1 || m[0].HostPort != want.management || m[0].HostIP.String() != "127.0.0.1" {
+			t.Fatalf("instance %d management bindings = %#v", i, m)
+		}
+
+		if _, exposed := svc.ExposedPorts[network.MustParsePort("5001/tcp")]; !exposed || len(svc.PortBindings) != 2 {
+			t.Fatalf("instance %d ports = %#v %#v", i, svc.ExposedPorts, svc.PortBindings)
 		}
 
 		if svc.NetworkMode != "world-g" || svc.RestartPolicy.Name != "" {
