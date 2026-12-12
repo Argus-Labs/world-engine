@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	pkgerrors "github.com/argus-labs/world-engine/cli/internal/errors"
 	"github.com/argus-labs/world-engine/cli/internal/shardbin"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
+	"github.com/argus-labs/world-engine/cli/pkg/docker"
 )
 
 const (
@@ -569,6 +571,178 @@ func TestReplayJSON(t *testing.T) {
 		"reason": "the state after the tick differs",
 	}, document["divergence"])
 	assert.NotContains(t, document, "digest")
+}
+
+// worldOf is the Docker side of a project's world: the journal it keeps for each stopped
+// instance, and a shard image that prints what a test says. It remembers what it was asked.
+type worldOf struct {
+	journals map[string]docker.ShardJournal
+	running  map[string]bool
+	stdout   string
+	err      error
+
+	asked  []string
+	ran    docker.ShardJournal
+	mode   string
+	args   []string
+	closed bool
+}
+
+func (w *worldOf) open() (worldJournals, error) { return w, nil }
+
+func (w *worldOf) ShardJournal(_ context.Context, project, instance string) (docker.ShardJournal, error) {
+	w.asked = append(w.asked, project+"/"+instance)
+
+	if w.running[instance] {
+		return docker.ShardJournal{}, fmt.Errorf("container %s: %w", instance, docker.ErrShardRunning)
+	}
+
+	j, ok := w.journals[instance]
+	if !ok {
+		return docker.ShardJournal{}, fmt.Errorf("container %s: %w", instance, docker.ErrNoShardContainer)
+	}
+
+	return j, nil
+}
+
+func (w *worldOf) RunShardMode(
+	_ context.Context, j docker.ShardJournal, stdout, _ io.Writer, mode string, args ...string,
+) error {
+	w.ran, w.mode, w.args = j, mode, args
+	_, _ = io.WriteString(stdout, w.stdout)
+
+	return w.err
+}
+
+func (w *worldOf) Close() error {
+	w.closed = true
+
+	return nil
+}
+
+// worldProject writes a project whose world.toml declares a shard game and a pool lobby of two.
+func worldProject(t *testing.T) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "world.toml"), []byte(`organization = "org"
+project = "demo"
+
+[[shards]]
+id = "game"
+
+[[shards]]
+id = "lobby"
+pool_size = 2
+`), 0o600))
+
+	return dir
+}
+
+func journalOf(instance string) docker.ShardJournal {
+	return docker.ShardJournal{
+		Project: "demo", Instance: instance, Container: "demo-" + instance + "-shard",
+		Volume: "demo-" + instance + "-shard-journal", Image: "sha256:0123456789abcdef0123",
+		ImageName: "demo-game:latest", Env: []string{"CARDINAL_PROJECT=demo"},
+	}
+}
+
+// failingBinary is a go command that fails the test if it is run: a journal of `world start` is
+// replayed on the shard's image, never on a binary built here.
+func failingBinary(t *testing.T) shardbin.Runner {
+	t.Helper()
+
+	return func(context.Context, shardbin.Target, io.Writer, io.Writer, string, ...string) error {
+		t.Error("the shard was built here")
+
+		return errors.New("built here")
+	}
+}
+
+// TestReplayOfAWorldStartJournalRunsTheShardsImage: without --journal, a shard of world.toml is
+// replayed on the journal `world start` keeps for it, on the image that last ran on it, which
+// verifies what that build wrote.
+func TestReplayOfAWorldStartJournalRunsTheShardsImage(t *testing.T) {
+	t.Parallel()
+
+	world := &worldOf{journals: map[string]docker.ShardJournal{"game": journalOf("game")}, stdout: okOutput}
+	cmd := &Cmd{Shard: "game", Dir: worldProject(t), From: 40, run: failingBinary(t), world: world.open}
+
+	var out bytes.Buffer
+	require.NoError(t, cmd.replay(t.Context(), &out))
+
+	assert.Equal(t, []string{"demo/game"}, world.asked)
+	assert.Equal(t, journalOf("game"), world.ran)
+	assert.Equal(t, "replay", world.mode)
+	assert.Equal(t, []string{"--journal", "/journal", "--digests", "--from", "40"}, world.args)
+	assert.True(t, world.closed)
+
+	assert.Equal(t, "Replaying the journal of game (volume demo-game-shard-journal) on its image "+
+		"demo-game:latest (0123456789ab)\n"+
+		"✔ Replay verified all 2 ticks (1 to 2), final digest 00000000000000bb\n", out.String())
+
+	// The JSON result names the volume.
+	pool := &worldOf{journals: map[string]docker.ShardJournal{"lobby-2": journalOf("lobby-2")}, stdout: okOutput}
+	asJSON := &Cmd{Shard: "lobby-2", Dir: cmd.Dir, JSON: true, run: failingBinary(t), world: pool.open}
+
+	out.Reset()
+	require.NoError(t, asJSON.replay(t.Context(), &out))
+	assert.Equal(t, []string{"demo/lobby-2"}, pool.asked, "an instance of a pool, by its instance ID")
+
+	var got Result
+	require.NoError(t, json.Unmarshal(out.Bytes(), &got))
+	assert.Equal(t, "demo-lobby-2-shard-journal", got.Volume)
+	assert.Equal(t, "/j", got.Journal, "the directory the shard printed")
+}
+
+// TestReplayOfAWorldStartJournalItCannotReplay: a running shard, a shard `world start` never ran
+// and a shard named as a package without a journal are refused, each with what to do.
+func TestReplayOfAWorldStartJournalItCannotReplay(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		shard string
+		want  string
+	}{
+		{name: "running", shard: "game", want: "game is running and holds its journal: stop it first (world stop)"},
+		{name: "never started", shard: "lobby", want: "lobby has no container"},
+		{name: "a package", shard: "./shards/game", want: "name the journal directory to replay with --journal DIR"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			world := &worldOf{running: map[string]bool{"game": true}, stdout: okOutput}
+			cmd := &Cmd{Shard: tt.shard, Dir: worldProject(t), run: failingBinary(t), world: world.open}
+
+			var out bytes.Buffer
+
+			err := cmd.replay(t.Context(), &out)
+			require.ErrorContains(t, err, tt.want)
+			assert.Equal(t, pkgerrors.ExitUsage, pkgerrors.ExitCode(err))
+			assert.Empty(t, out.String())
+			assert.Empty(t, world.mode, "nothing ran")
+		})
+	}
+}
+
+// TestReplayOfAWorldStartJournalThatCouldNotRun: the image's replay mode refused the journal.
+// Its own words are the error, and the status is 2.
+func TestReplayOfAWorldStartJournalThatCouldNotRun(t *testing.T) {
+	t.Parallel()
+
+	world := &worldOf{
+		journals: map[string]docker.ShardJournal{"game": journalOf("game")},
+		err:      errors.New("the shard's replay mode exited with status 2"),
+	}
+	cmd := &Cmd{Shard: "game", Dir: worldProject(t), run: failingBinary(t), world: world.open}
+
+	err := cmd.replay(t.Context(), io.Discard)
+	require.ErrorContains(t, err, "exited with status 2")
+	assert.Equal(t, pkgerrors.ExitUsage, pkgerrors.ExitCode(err))
+	assert.True(t, world.closed)
 }
 
 // TestReplayOfAJournalAnotherBuildWrote runs the real thing on what the review's cli-replay.log

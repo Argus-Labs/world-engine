@@ -45,6 +45,11 @@ type Target struct {
 	// Env holds the variables set for the binary on top of the process's environment, as
 	// "KEY=value".
 	Env []string
+	// Project and Instance name the instance of world.toml the shard is, as `world start` runs
+	// it: the project's name and the instance's ID. Both are empty for a shard named as a Go
+	// package.
+	Project  string
+	Instance string
 }
 
 // Resolve finds the shard binary to run in the project at dir (empty is the current directory).
@@ -107,7 +112,7 @@ func Resolve(dir, shard string) (Target, error) {
 
 	declared := cfg.Shards[index]
 
-	target := Target{Dir: dir, Package: packageOf(declared)}
+	target := Target{Dir: dir, Package: packageOf(declared), Project: cfg.Project, Instance: declared.InstanceID}
 	target.Env = appendUnlessSet(target.Env, projectEnv, cfg.Project)
 	target.Env = appendUnlessSet(target.Env, shardIDEnv, declared.InstanceID)
 

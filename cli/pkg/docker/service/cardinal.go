@@ -30,9 +30,9 @@ const (
 	// ManagementTokenEnvVar is the variable that carries the management listener's bearer token
 	// into a shard container, where later CLI runs read it back (see docker.Client.ShardManagement).
 	ManagementTokenEnvVar = "CARDINAL_MANAGEMENT_TOKEN"
-	// managementListenEnvVar is where the shard binds the listener: every interface of the
+	// ManagementListenEnvVar is where the shard binds the listener: every interface of the
 	// container, which the token guards, so that the host's published port reaches it.
-	managementListenEnvVar = "CARDINAL_MANAGEMENT_LISTEN"
+	ManagementListenEnvVar = "CARDINAL_MANAGEMENT_LISTEN"
 
 	// DBDSNEnvVar carries the project Postgres DSN into shards and services.
 	DBDSNEnvVar = "DB_DSN"
@@ -55,11 +55,11 @@ const (
 	// Only a shard of the first Cardinal (world-engine up to v0.18) reads it.
 	snapshotStorageType = "JETSTREAM"
 
-	// shardJournalDir is where a shard on the Cardinal host keeps its journal inside the
+	// ShardJournalDir is where a shard on the Cardinal host keeps its journal inside the
 	// container. It is a named volume per instance (ShardJournalVolumeName), so the state
 	// survives the container being recreated and reload --purge has a volume to wipe.
 	// A shard of the first Cardinal leaves it empty.
-	shardJournalDir = "/journal"
+	ShardJournalDir = "/journal"
 )
 
 // CardinalShards returns one Service per pool-expanded instance, host ports ShardHostPort(i) and
@@ -164,7 +164,7 @@ func CardinalFromShard(cfg *Config, shard worldtoml.Shard, i int) Service {
 		Labels:       labels,
 		PortBindings: bindings,
 		NetworkMode:  container.NetworkMode(NetworkName(project)),
-		Binds:        []string{ShardJournalVolumeName(project, shard.InstanceID) + ":" + shardJournalDir},
+		Binds:        []string{ShardJournalVolumeName(project, shard.InstanceID) + ":" + ShardJournalDir},
 	}
 	applySourceBuild(&svc, shard.Path)
 
@@ -207,7 +207,7 @@ func buildCardinalEnv(cfg *Config, shard worldtoml.Shard) []string {
 		"LOG_LEVEL=" + logLevel,
 		"CARDINAL_SNAPSHOT_STORAGE_TYPE=" + snapshotStorageType,
 		"CARDINAL_LISTEN=:" + strconv.Itoa(CardinalPort),
-		"CARDINAL_JOURNAL_DIR=" + shardJournalDir,
+		"CARDINAL_JOURNAL_DIR=" + ShardJournalDir,
 		"CARDINAL_AUTH_MODE=" + shardAuthModeEnv(cfg.WorldToml),
 		"NATS_URL=" + cfg.NATSURL,
 		DBDSNEnvVar + "=" + ShardDBDSN(cfg.WorldToml),
@@ -242,7 +242,7 @@ func buildCardinalEnv(cfg *Config, shard worldtoml.Shard) []string {
 
 	if cfg.ManagementToken != "" {
 		env = append(env,
-			managementListenEnvVar+"=0.0.0.0:"+strconv.Itoa(ManagementPort),
+			ManagementListenEnvVar+"=0.0.0.0:"+strconv.Itoa(ManagementPort),
 			ManagementTokenEnvVar+"="+cfg.ManagementToken,
 		)
 	}

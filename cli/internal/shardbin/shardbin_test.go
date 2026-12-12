@@ -57,8 +57,10 @@ func TestResolve(t *testing.T) {
 			name:      "the only shard, by default, under the names world start serves it with",
 			worldTOML: oneShard,
 			want: shardbin.Target{
-				Package: "./shards/game",
-				Env:     []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=game"},
+				Package:  "./shards/game",
+				Env:      []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=game"},
+				Project:  "proj",
+				Instance: "game",
 			},
 		},
 		{
@@ -66,8 +68,10 @@ func TestResolve(t *testing.T) {
 			worldTOML: twoShards,
 			shard:     "game",
 			want: shardbin.Target{
-				Package: "./shards/game",
-				Env:     []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=game", "CARDINAL_TICK_RATE=30"},
+				Package:  "./shards/game",
+				Env:      []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=game", "CARDINAL_TICK_RATE=30"},
+				Project:  "proj",
+				Instance: "game",
 			},
 		},
 		{
@@ -75,8 +79,10 @@ func TestResolve(t *testing.T) {
 			worldTOML: twoShards,
 			shard:     "lobby",
 			want: shardbin.Target{
-				Package: "./services/lobby",
-				Env:     []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=lobby"},
+				Package:  "./services/lobby",
+				Env:      []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=lobby"},
+				Project:  "proj",
+				Instance: "lobby",
 			},
 		},
 		{
@@ -84,8 +90,10 @@ func TestResolve(t *testing.T) {
 			worldTOML: twoShards,
 			shard:     "lobby-2",
 			want: shardbin.Target{
-				Package: "./services/lobby",
-				Env:     []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=lobby-2"},
+				Package:  "./services/lobby",
+				Env:      []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=lobby-2"},
+				Project:  "proj",
+				Instance: "lobby-2",
 			},
 		},
 		{
@@ -126,7 +134,8 @@ func TestResolveLeavesATickRateOfTheEnvironmentAlone(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, shardbin.Target{
 		Dir: dir, Package: "./shards/game",
-		Env: []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=game"},
+		Env:     []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=game"},
+		Project: "proj", Instance: "game",
 	}, got)
 }
 
@@ -138,7 +147,11 @@ func TestResolveLeavesTheNamesOfTheEnvironmentAlone(t *testing.T) {
 
 	got, err := shardbin.Resolve(dir, "game")
 	require.NoError(t, err)
-	assert.Equal(t, shardbin.Target{Dir: dir, Package: "./shards/game", Env: []string{"CARDINAL_TICK_RATE=30"}}, got)
+	// The instance is still world.toml's: it names what `world start` runs.
+	assert.Equal(t, shardbin.Target{
+		Dir: dir, Package: "./shards/game", Env: []string{"CARDINAL_TICK_RATE=30"},
+		Project: "proj", Instance: "game",
+	}, got)
 }
 
 func TestResolveDefaultsToTheCurrentDirectory(t *testing.T) {
@@ -153,7 +166,8 @@ func TestResolveDefaultsToTheCurrentDirectory(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, shardbin.Target{
 		Dir: want, Package: "./shards/game",
-		Env: []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=game"},
+		Env:     []string{"CARDINAL_PROJECT=proj", "CARDINAL_SHARD_ID=game"},
+		Project: "proj", Instance: "game",
 	}, got)
 }
 

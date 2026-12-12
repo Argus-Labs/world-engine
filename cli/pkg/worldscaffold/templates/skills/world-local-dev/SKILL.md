@@ -92,25 +92,29 @@ CARDINAL_LISTEN=127.0.0.1:5000 CARDINAL_MANAGEMENT_LISTEN=127.0.0.1:5001 \
 
 ## Replay a journal
 
-`world replay <shard> --journal DIR` runs every logged tick again on the shard's own code and
-compares each tick's state digest with the logged one.
+`world replay` runs every logged tick again on the shard's code and compares each tick's state
+digest with the logged one.
 
-- **Exit status:** 0 every tick reproduced; 1 a tick diverged (the report names the first); 2 the
-  replay could not run.
-- **A divergence** means the code no longer does what it did when the journal was written, or a
-  system is not deterministic. Run `world vet --enforce` first.
-- **The journal must not be in use.** Stop the shard before replaying.
-- **A journal from `world start`** is in the instance's volume. Stop the world, copy it out, and
-  replay by the shard's ID, which builds the shard under the names `world start` gave it:
+- **A journal from `world start`:** stop the world, then replay by the shard's ID or instance ID.
+  The image that last ran on the journal replays it from the instance's volume, under the
+  container's environment, so the ticks that build wrote are verified:
 
   ```sh
   world stop
-  docker cp <project>-<instance>-shard:/journal ./journal-copy
-  world replay <shard> --journal ./journal-copy
+  world replay <shard>
   ```
 
-- **A journal from `go run`** replays by the shard's package: `world replay ./shards/<shard> --journal DIR`.
-  Pass the same `CARDINAL_*` variables the run had.
+- **A journal from `go run`:** replay by the shard's package, with the same `CARDINAL_*` variables
+  the run had: `world replay ./shards/<shard> --journal DIR`.
+- **Exit status:** 0 every tick verified; 1 a tick diverged (the report names the first); 2 the
+  replay could not run; 3 nothing diverged and some ticks were not verified (`--allow-unverified`
+  makes it 0).
+- **A divergence** means the code no longer does what it did when the journal was written, or a
+  system is not deterministic. Run `world vet --enforce` first.
+- **Ticks not verified** were written by another build or configuration than the one replaying, or
+  are the open tail of a shard killed mid-tick. Replay a `world start` journal without `--journal`
+  to replay it on its own build.
+- **The journal must not be in use.** Stop the shard before replaying.
 
 ## Signing in
 
@@ -149,7 +153,7 @@ guards, not player auth.
 | `the shard's types do not match cardinal.lock` at startup, or `out of date` from `world gen --check` | A registered type changed and the generated files did not | `world gen <game package>`, commit the result, `world reload` |
 | `world gen` stops on a breaking change | A field or type was removed or retyped | See "A breaking change" above |
 | `a reset needs host.DebugModule()` from `world debug reset` | The game's modules do not include the debug module | Add `host.DebugModule()` to the modules and run `world gen`, or use `world reload --purge` |
-| `journal: written by another build` from `world replay` | The shard was built under another configuration than the journal's | Replay a `world start` journal by shard ID and a `go run` journal by package, with the variables the run had |
+| `written by another build` in a `world replay` report (exit 3) | The replay ran on another build or configuration than the one that wrote the journal | Replay a `world start` journal with `world replay <shard>`, without `--journal`, and a `go run` journal by package, with the variables the run had |
 | `edge cannot listen on 127.0.0.1:8080` | Another process owns the port (an old `world start`, another proxy, or the k3d cluster an older CLI left behind) | `lsof -i :8080`; stop the other listener. For k3d: `k3d cluster delete world-engine` |
 | `port is already allocated` on 4222 / 5432 | A local NATS or Postgres, another project's containers, or an old k3d cluster | `lsof -i :<the port in the message>`; stop it, `world stop` the other project, or `k3d cluster delete world-engine` |
 | `the shard list in world.toml changed since world start` from `world reload` | An instance was added or moved; the proxy in `world start` routes from the list it started with | Stop and start the world again (Ctrl+C in the `world start` terminal, then `world start`) |

@@ -39,13 +39,14 @@
 // The project is part of each shard's configuration (it is in the address of the shard it posts
 // to), and a replay verifies only the ticks of the configuration and the build it runs:
 //
-//	world replay game --journal DIR            for a journal `world start` wrote: the shard is
-//	                                           built under world.toml's project
+//	world replay game                          for the journal `world start` keeps: the image
+//	                                           that wrote it replays it, under the container's
+//	                                           environment (stop the shard first)
 //	world replay ./shards/game --journal DIR   for a journal `go run ./shards/game` wrote: the
 //	                                           shard is built under the environment, as by hand
 //
-// The other of the two replays every tick and verifies none: `world replay` says so, and exits
-// with status 3.
+// A replay under another configuration or another build replays every tick and verifies none:
+// `world replay` says so, and exits with status 3.
 package shardlink
 
 import (
