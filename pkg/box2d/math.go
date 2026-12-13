@@ -12,9 +12,8 @@ import "math"
 // DELIBERATE DEVIATION: upstream writes `3.14159265359f`, a float32 literal
 // that actually evaluates to 3.14159274101257324; this float64 constant keeps
 // the decimal value, which is closer to real pi. Angle wrapping therefore
-// differs from the C by ~1.75e-7 per full turn (see the oracle_foundation
-// UnwindAngle divergence tests). Do not "fix" this to the float32 value
-// without regenerating every golden fixture.
+// differs from the C by ~1.75e-7 per full turn. Do not "fix" this to the
+// float32 value without regenerating every golden fixture.
 const Pi = 3.14159265359
 
 // Vec2 is a 2D vector. It can represent a point or a free vector.
@@ -73,40 +72,6 @@ func maxInt(a, b int) int {
 	}
 
 	return b
-}
-
-// absInt returns the absolute value of an integer (upstream b2AbsInt).
-//
-
-func absInt(a int) int {
-	if a < 0 {
-		return -a
-	}
-
-	return a
-}
-
-// clampInt clamps an integer between a lower and upper bound (upstream b2ClampInt).
-//
-
-func clampInt(a, lower, upper int) int {
-	if a < lower {
-		return lower
-	}
-
-	if a > upper {
-		return upper
-	}
-
-	return a
-}
-
-// ceilingInt returns ceil(numerator/denominator) for non-negative numerator
-// and positive denominator (upstream b2CeilingInt).
-//
-
-func ceilingInt(numerator, denominator int) int {
-	return (numerator + denominator - 1) / denominator
 }
 
 // minFloat returns the minimum of two floats (upstream b2MinFloat).
