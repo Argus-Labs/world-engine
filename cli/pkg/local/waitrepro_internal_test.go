@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
-	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
+	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
 )
 
 // startDeadListener binds an accept-and-close loop on a free local port,

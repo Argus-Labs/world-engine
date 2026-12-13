@@ -7,7 +7,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
-// WireCodecs returns the generated codec of every type this package's modules register. A host
+// WireCodecs returns the generated codec of every type this package's modules register. A server
 // passes them to wire.Bind, which uses each in place of the codec it would build from reflection.
 func WireCodecs() []wire.Generated {
 	return []wire.Generated{

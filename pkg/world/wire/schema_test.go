@@ -9,9 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/internal/kitchen"
+	"github.com/argus-labs/world-engine/pkg/world/internal/kitchen/pantry"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	"github.com/argus-labs/world-engine/pkg/world/wire/internal/kitchen"
-	"github.com/argus-labs/world-engine/pkg/world/wire/internal/kitchen/pantry"
 )
 
 // Generic is a generic struct: the wire needs a concrete, named type.
@@ -169,4 +169,29 @@ func TestReflectRefuses(t *testing.T) {
 	}
 
 	assert.Equal(t, "A B", strings.Join(names, " "))
+}
+
+func TestNestedStructNamespaces(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		path, pkg, want string
+	}{
+		{wire.CorePkgPath() + "/physics", "physics", "physics2d.Point"},
+		{wire.CorePkgPath() + "/intershard", "intershard", "isc.Point"},
+		{"example.org/game/physics", "physics", "physics.Point"},
+		{"example.org/game/intershard", "intershard", "intershard.Point"},
+	} {
+		point := &wire.TypeDesc{Kind: reflect.Struct, PkgPath: tc.path, PkgName: tc.pkg, Name: "Point"}
+		row := &wire.TypeDesc{
+			Kind:   reflect.Struct,
+			Name:   "Row",
+			Fields: []wire.FieldDesc{{Name: "Point", Exported: true, Type: point}},
+		}
+		schema, err := wire.Build([]wire.Decl{{Name: "game.Row", Kind: wire.KindComponent, Type: row}})
+		require.NoError(t, err)
+
+		_, ok := schema.Type(tc.want)
+		assert.True(t, ok, tc.path)
+	}
 }

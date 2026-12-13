@@ -8,7 +8,7 @@ import (
 
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
 
-	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
+	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
 )
 
 func TestGameServiceFromConfigImageKind(t *testing.T) {

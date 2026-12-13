@@ -7,8 +7,8 @@ import (
 
 	"github.com/rotisserie/eris"
 
+	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/dependency"
-	errorspkg "github.com/argus-labs/world-engine/cli/internal/errors"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 	"github.com/argus-labs/world-engine/cli/internal/tui/component/phasebox"
 	"github.com/argus-labs/world-engine/cli/pkg/docker"
@@ -176,7 +176,7 @@ func deployShardImages(
 					sess.UpsertRow(shardID, shardID, "", phasebox.Done)
 				}
 
-				return errorspkg.JoinFailures(errs...)
+				return clierr.JoinFailures(errs...)
 			},
 			func(elapsed time.Duration) string {
 				return fmt.Sprintf("purged %d shard(s) (%s)", len(targetIDs), elapsed.Round(time.Second))
@@ -198,7 +198,7 @@ func deployShardImages(
 		},
 	)
 	// Both halves' failures; a Ctrl+C'd half can't hide the other's.
-	return errorspkg.JoinFailures(eris.Wrap(purgeErr, "purge shard state"), shardsErr)
+	return clierr.JoinFailures(eris.Wrap(purgeErr, "purge shard state"), shardsErr)
 }
 
 // shardRoller is the subset of *local.Runtime that rollShards drives: pruning

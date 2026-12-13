@@ -15,7 +15,7 @@ import (
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 
-	"github.com/argus-labs/world-engine/cli/internal/shardv2"
+	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 )
 
 // Protocol names the debug service a shard speaks: the first Cardinal's (v1), or the one of a
@@ -51,7 +51,7 @@ func ParseProtocol(s string) (Protocol, error) {
 // whose service is sent no token. With ProtocolAuto the shard is asked once, when the client is
 // first used, and that question, sent before the answer is known, carries the token: nothing is
 // sent before it.
-func Dial(at shardv2.Management, protocol Protocol) cardinalv1connect.DebugServiceClient {
+func Dial(at shardclient.Management, protocol Protocol) cardinalv1connect.DebugServiceClient {
 	switch protocol {
 	case ProtocolV1:
 		return NewClient(at.URL)
@@ -71,7 +71,7 @@ func Dial(at shardv2.Management, protocol Protocol) cardinalv1connect.DebugServi
 // shard of the first Cardinal serves its debug service on. With ProtocolAuto the management
 // listener is asked first, and a shard that does not answer there as a shard on the new runtime
 // is spoken to at api as the first Cardinal's.
-func DialInstance(at shardv2.Management, api string, protocol Protocol) cardinalv1connect.DebugServiceClient {
+func DialInstance(at shardclient.Management, api string, protocol Protocol) cardinalv1connect.DebugServiceClient {
 	switch protocol {
 	case ProtocolV1:
 		return NewClient(api)
@@ -124,7 +124,7 @@ type v2Client struct {
 
 // NewV2Client returns a v1 debug client that drives a v2 shard. Its Introspect and GetState
 // answer "unimplemented": a v2 shard's description and state have shapes of their own, which
-// package shardv2 reads.
+// package shardclient reads.
 func NewV2Client(v2 worldv2connect.DebugServiceClient) cardinalv1connect.DebugServiceClient {
 	return &v2Client{v2: v2}
 }
@@ -195,7 +195,7 @@ func (c *v2Client) Reset(
 	if _, err := c.v2.Reset(ctx, connect.NewRequest(&worldv2.ResetRequest{})); err != nil {
 		if connect.CodeOf(err) == connect.CodeUnimplemented {
 			return nil, connect.NewError(connect.CodeUnimplemented, fmt.Errorf(
-				"a reset needs host.DebugModule() among the game's modules, and an entry for it in "+
+				"a reset needs server.DebugModule() among the game's modules, and an entry for it in "+
 					"world.lock (world gen): %w", err))
 		}
 
@@ -237,7 +237,7 @@ func errNotV1(what string) error {
 // operator's token, whose refusal says so; everything else, a shard of the first Cardinal or an
 // address that does not answer, is spoken to as v1 always was.
 type autoClient struct {
-	at shardv2.Management
+	at shardclient.Management
 	// v1 is where the first Cardinal's service is asked when the shard does not answer at at as a
 	// shard on the new runtime: an instance's address through the edge (DialInstance). Empty means
 	// at.URL.
@@ -271,7 +271,7 @@ func (a *autoClient) resolve(ctx context.Context) cardinalv1connect.DebugService
 			return
 		}
 
-		a.notV2, a.v2Err = shardv2.NotServed(err), err
+		a.notV2, a.v2Err = shardclient.NotServed(err), err
 
 		if a.v1 != "" {
 			a.client = NewClient(a.v1)
@@ -287,7 +287,7 @@ func (a *autoClient) resolve(ctx context.Context) cardinalv1connect.DebugService
 
 // explain adds, to the error of a shard that serves neither debug service, the likeliest cause.
 func (a *autoClient) explain(err error) error {
-	if err == nil || !shardv2.NotServed(err) {
+	if err == nil || !shardclient.NotServed(err) {
 		return err
 	}
 

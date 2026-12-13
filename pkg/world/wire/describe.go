@@ -37,7 +37,7 @@ type TypeDesc struct {
 	PkgPath string
 	Name    string
 	// PkgName is the name of the package a named type is declared in, as its package clause has
-	// it. A struct that registered types hold is named after it on the wire.
+	// it. This is the default namespace for nested structs.
 	PkgName string
 	// Len is an array's length.
 	Len int
@@ -349,7 +349,7 @@ func (b *schemaBuilder) structRef(d *TypeDesc, path string) (TypeRef, error) {
 }
 
 // structName returns the wire name of a struct that registered types hold: the name it was
-// registered under if it was, and otherwise its Go package name and type name.
+// registered under if it was, and otherwise its wire namespace and Go type name.
 func (b *schemaBuilder) structName(d *TypeDesc, path string) (string, error) {
 	if d.WireName != "" {
 		return d.WireName, nil
@@ -365,7 +365,7 @@ func (b *schemaBuilder) structName(d *TypeDesc, path string) (string, error) {
 	case strings.ContainsRune(d.Name, '['):
 		return "", fmt.Errorf("%w: %s is the generic type %s; declare a concrete type", ErrSchema, path, d.Name)
 	default:
-		name = d.PkgName + "." + d.Name
+		name = wireNamespace(d) + "." + d.Name
 	}
 
 	if !validWireName(name) {
@@ -381,6 +381,20 @@ func (b *schemaBuilder) structName(d *TypeDesc, path string) (string, error) {
 	d.WireName = name
 
 	return name, nil
+}
+
+// Nested structs have no module declaration. Keep their original namespaces
+// across framework package moves so existing world.lock files and snapshots
+// stay readable. Match the full path to leave same-named game packages alone.
+func wireNamespace(d *TypeDesc) string {
+	switch d.PkgPath {
+	case CorePkgPath() + "/intershard":
+		return "isc"
+	case CorePkgPath() + "/physics":
+		return "physics2d"
+	default:
+		return d.PkgName
+	}
 }
 
 // anonymousName names an anonymous struct after the place it was found, "combat.Health.Pos[]"

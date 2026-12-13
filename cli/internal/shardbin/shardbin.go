@@ -1,7 +1,7 @@
 // Package shardbin runs a shard's own binary from its project. A shard built on the World
-// host (host.Main) has modes beside serving: replay, schedule and version. The CLI does not link
+// host (server.Main) has modes beside serving: replay, schedule and version. The CLI does not link
 // the game: it runs `go run <shard package> <mode> ...` in the project and reads what the mode
-// prints, which the host package documents and keeps stable.
+// prints, which the server package documents and keeps stable.
 package shardbin
 
 import (
@@ -18,7 +18,7 @@ import (
 
 	"github.com/rotisserie/eris"
 
-	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
+	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
 )
 
 // The variables the host reads what `world start` gives a shard from world.toml: the project,

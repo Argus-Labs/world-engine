@@ -6,14 +6,14 @@ import (
 	_ "embed"
 
 	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/host"
+	"github.com/argus-labs/world-engine/pkg/world/server"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
 //go:embed world.lock
 var wireLock string
 
-// WireLock returns the text of the world.lock these codecs were generated from. A host passes it to
+// WireLock returns the text of the world.lock these codecs were generated from. A server passes it to
 // wire.BindText, which refuses to start a shard whose types the lock does not pin.
 func WireLock() string {
 	return wireLock
@@ -25,11 +25,11 @@ func WireCatalog(schema []world.SchemaEntry) (*wire.Catalog, error) {
 }
 
 // Definition binds the game manifest to its generated protocol.
-func Definition(configure ...func(*host.Options)) world.Definition {
-	return host.Define(Modules(), WireLock(), WireCodecs(), configure...)
+func Definition(configure ...func(*server.Options)) world.Definition {
+	return server.Define(Modules(), WireLock(), WireCodecs(), configure...)
 }
 
-// WireCodecs returns the generated codec of every type this package's modules register. A host
+// WireCodecs returns the generated codec of every type this package's modules register. A server
 // passes them to wire.Bind, which uses each in place of the codec it would build from reflection.
 func WireCodecs() []wire.Generated {
 	return []wire.Generated{

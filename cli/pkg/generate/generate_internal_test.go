@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	"github.com/argus-labs/world-engine/pkg/world/wire/wiregen"
+	"github.com/argus-labs/world-engine/pkg/world/wiregen"
 )
 
 func TestParseRenames(t *testing.T) {

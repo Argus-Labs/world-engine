@@ -12,7 +12,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/stretchr/testify/require"
 
-	errorspkg "github.com/argus-labs/world-engine/cli/internal/errors"
+	"github.com/argus-labs/world-engine/cli/internal/clierr"
 )
 
 // headless runs fn against a dashboard backed by a real program with no
@@ -74,7 +74,7 @@ func TestCanceledRunIsSilent(t *testing.T) {
 		)
 	})
 
-	require.True(t, errorspkg.IsSilent(runErr))
+	require.True(t, clierr.IsSilent(runErr))
 	require.Contains(t, m.View(), "✗ canceled")
 }
 

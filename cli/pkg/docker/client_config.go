@@ -7,7 +7,7 @@ import (
 	"github.com/rotisserie/eris"
 
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
-	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
+	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
 )
 
 // NewClientConfig builds a service.Config by reading world.toml from projectDir.

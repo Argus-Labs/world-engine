@@ -15,7 +15,7 @@ import (
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
 	"github.com/argus-labs/world-engine/cli/pkg/edge"
 	"github.com/argus-labs/world-engine/cli/pkg/natsstate"
-	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
+	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
 )
 
 // NatsHostURL is how the host (world reload --purge, clients) reaches the project's NATS.

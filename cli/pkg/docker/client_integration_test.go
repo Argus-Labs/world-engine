@@ -14,8 +14,8 @@ import (
 
 	"github.com/argus-labs/world-engine/cli/pkg/docker"
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
-	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
-	"github.com/argus-labs/world-engine/cli/pkg/worldscaffold"
+	"github.com/argus-labs/world-engine/cli/pkg/scaffold"
+	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
 )
 
 // TestBuildWorldImages_BareBoneTemplate builds the real starter against this checkout.
@@ -23,10 +23,10 @@ import (
 func TestBuildWorldImages_BareBoneTemplate(t *testing.T) {
 	root, err := filepath.Abs("../../..")
 	require.NoError(t, err)
-	bare, err := worldscaffold.GetTemplateByName("bare")
+	bare, err := scaffold.GetTemplateByName("bare")
 	require.NoError(t, err)
 	templateDir := filepath.Join(t.TempDir(), "test-world")
-	_, err = worldscaffold.Instantiate(t.Context(), *bare, worldscaffold.Source{Dir: root}, templateDir)
+	_, err = scaffold.Instantiate(t.Context(), *bare, scaffold.Source{Dir: root}, templateDir)
 	require.NoError(t, err)
 
 	for _, step := range []string{"tidy", "vendor"} {

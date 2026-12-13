@@ -12,10 +12,10 @@ import (
 
 	tuikeys "github.com/argus-labs/world-engine/cli/internal/tui/kit/keys"
 	"github.com/argus-labs/world-engine/cli/internal/tui/style"
-	"github.com/argus-labs/world-engine/cli/pkg/worldstatus"
+	"github.com/argus-labs/world-engine/cli/pkg/status"
 )
 
-type logLineMsg worldstatus.LogLine
+type logLineMsg status.LogLine
 
 type streamEndedMsg struct{ Err error }
 
@@ -86,7 +86,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleKey(msg)
 
 	case logLineMsg:
-		line := worldstatus.LogLine(msg)
+		line := status.LogLine(msg)
 
 		label := line.InstanceName
 		if label == "" {

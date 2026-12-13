@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	pkgerrors "github.com/argus-labs/world-engine/cli/internal/errors"
+	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/shardbin"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
 	"github.com/argus-labs/world-engine/cli/pkg/docker"
@@ -293,8 +293,8 @@ func TestReplayReportsTicksItCouldNotVerify(t *testing.T) {
 	err := command(t, binary).replay(t.Context(), &out)
 	require.ErrorIs(t, err, ErrUnverified)
 	require.ErrorContains(t, err, "4 of 4 ticks were not verified: 3 written by another build, 1 reconstructed")
-	assert.Equal(t, pkgerrors.ExitUnverified, pkgerrors.ExitCode(err))
-	assert.True(t, pkgerrors.IsSilent(err), "the report is printed already")
+	assert.Equal(t, clierr.ExitUnverified, clierr.ExitCode(err))
+	assert.True(t, clierr.IsSilent(err), "the report is printed already")
 	assert.Equal(t, report, out.String())
 
 	// Accepted: the same report, and the command succeeds, whatever the binary's status.
@@ -349,7 +349,7 @@ func TestReplayReportsAnOpenTailThatAborted(t *testing.T) {
 			require.ErrorIs(t, err, ErrUnverified)
 			require.ErrorContains(t, err, "the journal's last tick, 4, aborted")
 			assert.NotContains(t, err.Error(), "0 of", "no count is blamed for the tail")
-			assert.Equal(t, pkgerrors.ExitUnverified, pkgerrors.ExitCode(err))
+			assert.Equal(t, clierr.ExitUnverified, clierr.ExitCode(err))
 			assert.Equal(t, "Replaying /j on ./shards/game\n"+tt.report, out.String())
 
 			allowed := command(t, binary)
@@ -399,8 +399,8 @@ func TestReplayReportsTheFirstDivergingTick(t *testing.T) {
 	err := cmd.replay(t.Context(), &out)
 	require.ErrorIs(t, err, ErrDiverged)
 	require.ErrorContains(t, err, "at tick 7")
-	assert.Equal(t, pkgerrors.ExitFailed, pkgerrors.ExitCode(err))
-	assert.True(t, pkgerrors.IsSilent(err), "the report is printed already")
+	assert.Equal(t, clierr.ExitFailed, clierr.ExitCode(err))
+	assert.True(t, clierr.IsSilent(err), "the report is printed already")
 
 	assert.Contains(t, out.String(), "✖ Replay diverged at tick 7: the state after the tick differs\n")
 	assert.Contains(
@@ -458,9 +458,9 @@ func TestReplayThatCouldNotRunExitsWithUsage(t *testing.T) {
 
 			err := command(t, &tt.binary).replay(t.Context(), &out)
 			require.ErrorContains(t, err, tt.want)
-			assert.Equal(t, pkgerrors.ExitUsage, pkgerrors.ExitCode(err))
+			assert.Equal(t, clierr.ExitUsage, clierr.ExitCode(err))
 			assert.NotErrorIs(t, err, ErrDiverged)
-			assert.False(t, pkgerrors.IsSilent(err), "main prints why")
+			assert.False(t, clierr.IsSilent(err), "main prints why")
 			assert.NotContains(t, err.Error(), "exit status", "the go command's own line is noise")
 		})
 	}
@@ -474,7 +474,7 @@ func TestReplayOfAnUnknownShardExitsWithUsage(t *testing.T) {
 
 	err := cmd.replay(t.Context(), io.Discard)
 	require.ErrorContains(t, err, "world.toml")
-	assert.Equal(t, pkgerrors.ExitUsage, pkgerrors.ExitCode(err))
+	assert.Equal(t, clierr.ExitUsage, clierr.ExitCode(err))
 }
 
 // TestReplayShowsProgress: a long replay prints where it is every progressEvery ticks, and with
@@ -543,7 +543,7 @@ func TestReplayJSON(t *testing.T) {
 
 	err := unverified.replay(t.Context(), &out)
 	require.ErrorIs(t, err, ErrUnverified)
-	assert.Equal(t, pkgerrors.ExitUnverified, pkgerrors.ExitCode(err))
+	assert.Equal(t, clierr.ExitUnverified, clierr.ExitCode(err))
 
 	var counted map[string]any
 	require.NoError(t, json.Unmarshal(out.Bytes(), &counted))
@@ -561,7 +561,7 @@ func TestReplayJSON(t *testing.T) {
 
 	err = diverged.replay(t.Context(), &out)
 	require.ErrorIs(t, err, ErrDiverged)
-	assert.Equal(t, pkgerrors.ExitFailed, pkgerrors.ExitCode(err))
+	assert.Equal(t, clierr.ExitFailed, clierr.ExitCode(err))
 
 	var document map[string]any
 	require.NoError(t, json.Unmarshal(out.Bytes(), &document))
@@ -721,7 +721,7 @@ func TestReplayOfAWorldStartJournalItCannotReplay(t *testing.T) {
 
 			err := cmd.replay(t.Context(), &out)
 			require.ErrorContains(t, err, tt.want)
-			assert.Equal(t, pkgerrors.ExitUsage, pkgerrors.ExitCode(err))
+			assert.Equal(t, clierr.ExitUsage, clierr.ExitCode(err))
 			assert.Empty(t, out.String())
 			assert.Empty(t, world.mode, "nothing ran")
 		})
@@ -741,7 +741,7 @@ func TestReplayOfAWorldStartJournalThatCouldNotRun(t *testing.T) {
 
 	err := cmd.replay(t.Context(), io.Discard)
 	require.ErrorContains(t, err, "exited with status 2")
-	assert.Equal(t, pkgerrors.ExitUsage, pkgerrors.ExitCode(err))
+	assert.Equal(t, clierr.ExitUsage, clierr.ExitCode(err))
 	assert.True(t, world.closed)
 }
 
@@ -765,8 +765,8 @@ func TestReplayOfAJournalAnotherBuildWrote(t *testing.T) {
 
 	err := cmd.replay(t.Context(), &out)
 	require.ErrorIs(t, err, ErrUnverified, out.String())
-	assert.Equal(t, pkgerrors.ExitUnverified, pkgerrors.ExitCode(err))
-	assert.True(t, pkgerrors.IsSilent(err))
+	assert.Equal(t, clierr.ExitUnverified, clierr.ExitCode(err))
+	assert.True(t, clierr.IsSilent(err))
 
 	var got Result
 	require.NoError(t, json.Unmarshal(out.Bytes(), &got))
@@ -811,7 +811,7 @@ func TestReplayOfAJournalAnotherBuildWrote(t *testing.T) {
 	err = past.replay(t.Context(), io.Discard)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, ErrDiverged)
-	assert.Equal(t, pkgerrors.ExitUsage, pkgerrors.ExitCode(err))
+	assert.Equal(t, clierr.ExitUsage, clierr.ExitCode(err))
 }
 
 // TestReplayVerifiesAJournalItsBuildWrote: a journal logged under the simulation version of the

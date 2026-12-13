@@ -15,15 +15,15 @@ import (
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
 
 	"github.com/argus-labs/world-engine/cli/internal/debug"
-	"github.com/argus-labs/world-engine/cli/internal/shardv2"
+	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 	"github.com/argus-labs/world-engine/cli/pkg/docker"
 	"github.com/argus-labs/world-engine/cli/pkg/local"
-	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
+	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
 )
 
 // noManagement is a world whose shard containers publish no management listener.
-func noManagement(context.Context, string, string) (shardv2.Management, error) {
-	return shardv2.Management{}, docker.ErrNoManagement
+func noManagement(context.Context, string, string) (shardclient.Management, error) {
+	return shardclient.Management{}, docker.ErrNoManagement
 }
 
 // noContainers is the connection of the debug commands with no flags, in a world whose
@@ -58,12 +58,12 @@ func TestResolveTargets(t *testing.T) {
 		dir := dirWithToml(t, poolWorldToml)
 
 		// game-2's container publishes a management listener, meta's none.
-		lookup := func(_ context.Context, project, instance string) (shardv2.Management, error) {
+		lookup := func(_ context.Context, project, instance string) (shardclient.Management, error) {
 			if project == "test-project" && instance == "game-2" {
-				return shardv2.Management{URL: "http://127.0.0.1:15002", Token: "t0k3n"}, nil
+				return shardclient.Management{URL: "http://127.0.0.1:15002", Token: "t0k3n"}, nil
 			}
 
-			return shardv2.Management{}, docker.ErrNoManagement
+			return shardclient.Management{}, docker.ErrNoManagement
 		}
 
 		targets, err := resolveTargets(t.Context(), dir, []string{"game-2", "meta"}, lookup)
@@ -73,7 +73,7 @@ func TestResolveTargets(t *testing.T) {
 			{
 				instanceID: "game-2",
 				url:        "http://127.0.0.1:15002",
-				at:         shardv2.Management{URL: "http://127.0.0.1:15002", Token: "t0k3n"},
+				at:         shardclient.Management{URL: "http://127.0.0.1:15002", Token: "t0k3n"},
 				api:        local.ShardAPIURL("test-project", "game-2"),
 			},
 			{

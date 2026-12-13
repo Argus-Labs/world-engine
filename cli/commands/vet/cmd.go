@@ -16,7 +16,7 @@ import (
 
 	worldvet "github.com/argus-labs/world-engine/pkg/world/vet"
 
-	pkgerrors "github.com/argus-labs/world-engine/cli/internal/errors"
+	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 )
 
@@ -55,7 +55,7 @@ func (c *Cmd) run(ctx context.Context, stdout io.Writer) error {
 
 	result, err := worldvet.Run(ctx, worldvet.Options{Dir: c.Dir, Enforce: c.Enforce}, patterns...)
 	if err != nil {
-		return pkgerrors.WithExitCode(eris.Wrap(err, "world vet could not check the packages"), pkgerrors.ExitUsage)
+		return clierr.WithExitCode(eris.Wrap(err, "world vet could not check the packages"), clierr.ExitUsage)
 	}
 
 	if c.JSON {
@@ -65,14 +65,14 @@ func (c *Cmd) run(ctx context.Context, stdout io.Writer) error {
 	}
 
 	if err != nil {
-		return pkgerrors.WithExitCode(eris.Wrap(err, "world vet could not print its result"), pkgerrors.ExitUsage)
+		return clierr.WithExitCode(eris.Wrap(err, "world vet could not print its result"), clierr.ExitUsage)
 	}
 
 	if result.Err() != nil {
 		// The findings are on standard output already: main prints nothing more.
-		return pkgerrors.WithExitCode(
-			pkgerrors.NewSilent(fmt.Errorf("%w: %d findings", ErrFindings, len(result.Findings))),
-			pkgerrors.ExitFailed,
+		return clierr.WithExitCode(
+			clierr.NewSilent(fmt.Errorf("%w: %d findings", ErrFindings, len(result.Findings))),
+			clierr.ExitFailed,
 		)
 	}
 

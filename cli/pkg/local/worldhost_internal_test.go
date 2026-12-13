@@ -15,12 +15,12 @@ import (
 	cardinalv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1"
 
 	"github.com/argus-labs/world-engine/cli/internal/debug"
+	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
-	"github.com/argus-labs/world-engine/cli/internal/shardv2"
 	"github.com/argus-labs/world-engine/cli/pkg/edge"
 )
 
-// A shard on the World host (host.Main) is what `world start` runs for a project of today's
+// A shard on the World host (server.Main) is what `world start` runs for a project of today's
 // templates. Docker aside, two things of `world start` stand between a client and the shard: the
 // readiness probe, and the edge proxy that serves the shard at /<project>/<instance>. These
 // tests put a real host, in this process, behind both.
@@ -63,7 +63,7 @@ func TestTheEdgeCarriesAShardOnTheWorldHost(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	routed := srv.URL + "/demo/game"
-	client := shardv2.New(routed, shard.Management())
+	client := shardclient.New(routed, shard.Management())
 
 	desc, err := client.Describe(t.Context())
 	require.NoError(t, err)
@@ -72,7 +72,7 @@ func TestTheEdgeCarriesAShardOnTheWorldHost(t *testing.T) {
 	// A command goes out on a session stream and its reply comes back in the frame of the tick
 	// that ran it: the proxy must not hold the stream back.
 	name, reply, err := client.SendCommand(t.Context(), desc, "tester", "CreatePlayer",
-		[]byte(`{"Nickname": "ada"}`), shardv2.AsPlayer("tester"))
+		[]byte(`{"Nickname": "ada"}`), shardclient.AsPlayer("tester"))
 	require.NoError(t, err)
 	assert.Equal(t, "game.CreatePlayer", name)
 	assert.True(t, reply.OK(), "reply %s: %s", reply.CodeName(), reply.Message)

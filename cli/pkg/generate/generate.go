@@ -12,7 +12,7 @@ import (
 	"github.com/rotisserie/eris"
 
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	"github.com/argus-labs/world-engine/pkg/world/wire/wiregen"
+	"github.com/argus-labs/world-engine/pkg/world/wiregen"
 
 	"github.com/argus-labs/world-engine/cli/internal/shardbin"
 )

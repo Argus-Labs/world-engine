@@ -15,7 +15,7 @@ import (
 
 	"github.com/rotisserie/eris"
 
-	pkgerrors "github.com/argus-labs/world-engine/cli/internal/errors"
+	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/shardbin"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 )
@@ -85,7 +85,7 @@ func (c *Cmd) Run(ctx context.Context) error {
 // schedule is Run with the place the output goes.
 func (c *Cmd) schedule(ctx context.Context, stdout io.Writer) error {
 	if err := c.print(ctx, stdout); err != nil {
-		return pkgerrors.WithExitCode(err, pkgerrors.ExitUsage)
+		return clierr.WithExitCode(err, clierr.ExitUsage)
 	}
 
 	return nil
@@ -136,8 +136,8 @@ func couldNotRun(target shardbin.Target, runErr, decodeErr error, stderr []byte)
 	case runErr != nil:
 		return eris.Wrapf(runErr, "world schedule could not run the schedule mode of %s", target.Package)
 	default:
-		return eris.Wrapf(decodeErr, "world schedule: %s printed no schedule; is the shard built on the World "+
-			"host (host.Main)?", target.Package)
+		return eris.Wrapf(decodeErr, "world schedule: %s printed no schedule; does the shard start with "+
+			"world.Main or server.Main?", target.Package)
 	}
 }
 

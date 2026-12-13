@@ -9,8 +9,8 @@ package chat
 import (
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/bridge"
 	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/isc"
-	"github.com/argus-labs/world-engine/pkg/world/transport"
+	"github.com/argus-labs/world-engine/pkg/world/intershard"
+	"github.com/argus-labs/world-engine/pkg/world/session"
 )
 
 // Config is what the shard is told when it starts. It decides what the systems compute, so a
@@ -37,8 +37,8 @@ func (c Config) game() world.Address {
 //world:game
 func Modules(cfg Config) []world.ModuleDef {
 	return []world.ModuleDef{
-		transport.Module(),
-		isc.Module(),
+		session.Module(),
+		intershard.Module(),
 		world.Module(bridge.ModuleName,
 			world.Outbox[bridge.Said](),
 			world.Command[bridge.Moved](world.From(world.Shards)),

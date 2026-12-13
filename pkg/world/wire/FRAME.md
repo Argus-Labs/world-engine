@@ -110,7 +110,7 @@ inside a section are applied in the order they appear.
 - Ticks increase from frame to frame, and the first is after the baseline's. A frame whose
   `tick` is not greater than the tick the client's state is as of breaks the protocol. Do not
   assume ticks are consecutive: a gap is not an error, and a client need not know why there is
-  one. (A session of `pkg/world/transport` gets a frame for every tick; the format does
+  one. (A session of `pkg/world/session` gets a frame for every tick; the format does
   not promise it.)
 - A row is deleted both when it is gone and when this session may no longer see it. An upsert for
   a row the client already holds may carry an unchanged value.

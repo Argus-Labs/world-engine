@@ -8,7 +8,7 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
 	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/transport"
+	"github.com/argus-labs/world-engine/pkg/world/session"
 	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
@@ -167,17 +167,17 @@ func TestPresenceFollowsTheSessionSignals(t *testing.T) {
 	w := newWorld(t)
 	alice, bob := w.Player("alice"), w.Player("bob")
 
-	worldtest.SendSignal(w, transport.Connected{Identity: alice})
-	worldtest.SendSignal(w, transport.Connected{Identity: bob})
+	worldtest.SendSignal(w, session.Connected{Identity: alice})
+	worldtest.SendSignal(w, session.Connected{Identity: bob})
 	w.Tick()
 	assert.Equal(t, game.Presence{Online: 2}, worldtest.GetSingleton[game.Presence](w))
 
-	worldtest.SendSignal(w, transport.Disconnected{Identity: alice})
+	worldtest.SendSignal(w, session.Disconnected{Identity: alice})
 	w.Tick()
 	assert.Equal(t, game.Presence{Online: 1}, worldtest.GetSingleton[game.Presence](w))
 
 	// A restart of the host ends every session without a word.
-	worldtest.SendSignal(w, transport.Started{StreamEpoch: 2})
+	worldtest.SendSignal(w, session.Started{StreamEpoch: 2})
 	w.Tick()
 	assert.Equal(t, game.Presence{}, worldtest.GetSingleton[game.Presence](w))
 }
@@ -194,8 +194,8 @@ func TestGameIsDeterministic(t *testing.T) {
 
 		switch {
 		case tick == 0:
-			worldtest.SendSignal(w, transport.Started{StreamEpoch: 1})
-			worldtest.SendSignal(w, transport.Connected{Identity: attacker})
+			worldtest.SendSignal(w, session.Started{StreamEpoch: 1})
+			worldtest.SendSignal(w, session.Connected{Identity: attacker})
 		case tick%50 == 10:
 			w.Send(attacker, game.CreatePlayer{Nickname: "extra-" + game.DefaultPlayerName(tick)})
 		case tick%7 == 0:

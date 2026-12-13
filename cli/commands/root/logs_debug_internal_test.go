@@ -55,7 +55,7 @@ func TestDebugHotkeysOnAShardOnTheWorldHost(t *testing.T) {
 
 	// The template's game has no debug module: the reset says what is missing.
 	_, err = run("reset")
-	require.ErrorContains(t, err, "host.DebugModule()")
+	require.ErrorContains(t, err, "server.DebugModule()")
 
 	msg, err = run("resume")
 	require.NoError(t, err)

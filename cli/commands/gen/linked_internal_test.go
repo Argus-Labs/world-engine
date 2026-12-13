@@ -16,21 +16,21 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/host"
-	"github.com/argus-labs/world-engine/pkg/world/isc"
+	"github.com/argus-labs/world-engine/pkg/world/intershard"
 	"github.com/argus-labs/world-engine/pkg/world/journal"
+	"github.com/argus-labs/world-engine/pkg/world/server"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 
 	"github.com/argus-labs/world-engine/cli/commands/gen/testdata/linked"
 	"github.com/argus-labs/world-engine/cli/commands/replay"
 	"github.com/argus-labs/world-engine/cli/internal/shardbin"
+	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
-	"github.com/argus-labs/world-engine/cli/internal/shardv2"
 	"github.com/argus-labs/world-engine/cli/pkg/generate"
 )
 
-// linkedPkg is a game whose manifest includes transport.Module and isc.Module, with the lock
+// linkedPkg is a game whose manifest includes session.Module and intershard.Module, with the lock
 // `world gen` wrote for it checked in. linkedMain is its shard binary.
 const (
 	linkedPkg  = "./testdata/linked"
@@ -103,14 +103,14 @@ func TestCheckFailsWhenTheManifestGainsAFrameworkModule(t *testing.T) {
 	t.Parallel()
 
 	const (
-		iscImport = "\t\"github.com/argus-labs/world-engine/pkg/world/isc\"\n"
-		iscModule = "\t\tisc.Module(),\n"
+		intershardImport = "\t\"github.com/argus-labs/world-engine/pkg/world/intershard\"\n"
+		intershardModule = "\t\tintershard.Module(),\n"
 	)
 
 	linkedGame, err := os.ReadFile(filepath.Join(linkedPkg, "linked.go"))
 	require.NoError(t, err)
-	require.Equal(t, 1, strings.Count(string(linkedGame), iscImport))
-	require.Equal(t, 1, strings.Count(string(linkedGame), iscModule))
+	require.Equal(t, 1, strings.Count(string(linkedGame), intershardImport))
+	require.Equal(t, 1, strings.Count(string(linkedGame), intershardModule))
 
 	tests := []struct {
 		name string
@@ -120,18 +120,23 @@ func TestCheckFailsWhenTheManifestGainsAFrameworkModule(t *testing.T) {
 		had, gained []string
 	}{
 		{
-			name:    "isc.Module joins the linked game",
-			without: strings.Replace(strings.Replace(string(linkedGame), iscImport, "", 1), iscModule, "", 1),
-			with:    string(linkedGame),
-			had:     []string{"component linked.Beacon = ", "signal session.Connected = "},
-			gained:  []string{"singleton isc.Inbox = ", "signal isc.Arrived = ", "struct isc.Mark {"},
+			name: "intershard.Module joins the linked game",
+			without: strings.Replace(
+				strings.Replace(string(linkedGame), intershardImport, "", 1),
+				intershardModule,
+				"",
+				1,
+			),
+			with:   string(linkedGame),
+			had:    []string{"component linked.Beacon = ", "signal session.Connected = "},
+			gained: []string{"singleton isc.Inbox = ", "signal isc.Arrived = ", "struct isc.Mark {"},
 		},
 		{
-			name:    "transport.Module joins a game with no framework module",
+			name:    "session.Module joins a game with no framework module",
 			without: tinyGame,
 			with: strings.NewReplacer(
-				"//import\n", "\t\"github.com/argus-labs/world-engine/pkg/world/transport\"\n",
-				"//module\n", "\t\ttransport.Module(),\n",
+				"//import\n", "\t\"github.com/argus-labs/world-engine/pkg/world/session\"\n",
+				"//module\n", "\t\tsession.Module(),\n",
 			).Replace(tinyGame),
 			had: []string{"singleton tiny.Score = "},
 			gained: []string{
@@ -141,11 +146,11 @@ func TestCheckFailsWhenTheManifestGainsAFrameworkModule(t *testing.T) {
 		{
 			// The opt-in module that lets the debug service reset a run: its signal is logged as
 			// an input like any other.
-			name:    "host.DebugModule joins a game with no framework module",
+			name:    "server.DebugModule joins a game with no framework module",
 			without: tinyGame,
 			with: strings.NewReplacer(
-				"//import\n", "\t\"github.com/argus-labs/world-engine/pkg/world/host\"\n",
-				"//module\n", "\t\thost.DebugModule(),\n",
+				"//import\n", "\t\"github.com/argus-labs/world-engine/pkg/world/server\"\n",
+				"//module\n", "\t\tserver.DebugModule(),\n",
 			).Replace(tinyGame),
 			had:    []string{"singleton tiny.Score = "},
 			gained: []string{"signal debug.ResetRequested = "},
@@ -219,7 +224,7 @@ func TestCheckFailsWhenTheManifestGainsAFrameworkModule(t *testing.T) {
 }
 
 // neighbour is a link that feeds the shard what an inter-shard link feeds it for every message
-// it takes from another shard: the isc.Arrived signal, from the host. It stands in for isc.Link,
+// it takes from another shard: the intershard.Arrived signal, from the host. It stands in for intershard.Link,
 // which needs a message bus.
 type neighbour struct {
 	// messages is how many messages arrive, one per tick.
@@ -238,7 +243,7 @@ func (n *neighbour) Admit(dst []world.Input) []world.Input {
 
 	return append(dst, world.Input{
 		Sender: world.HostIdentity,
-		Body:   &isc.Arrived{Sender: "world.lobby", History: 7, Tick: n.arrived, Seq: 1},
+		Body:   &intershard.Arrived{Sender: "world.lobby", History: 7, Tick: n.arrived, Seq: 1},
 	})
 }
 
@@ -306,8 +311,8 @@ func crashRecovery(t *testing.T, dir string, opts func(string, *neighbour) shard
 	}
 }
 
-// TestLinkedShardOnTheGeneratedLock: a shard whose manifest includes transport.Module and
-// isc.Module boots through the host on the lock `world gen` wrote, runs with sessions and with
+// TestLinkedShardOnTheGeneratedLock: a shard whose manifest includes session.Module and
+// intershard.Module boots through the host on the lock `world gen` wrote, runs with sessions and with
 // messages arriving from another shard, snapshots, recovers after a crash and after a clean
 // stop, and replays, every tick reproducing. The framework's types have no generated codec: the
 // lock binds them to the codecs built from reflection.
@@ -327,7 +332,7 @@ func TestLinkedShardOnTheGeneratedLock(t *testing.T) {
 	opts := func(dir string, link *neighbour) shardtest.Options {
 		return shardtest.Options{
 			JournalDir: dir, Modules: linked.Modules(), Lock: linked.WireLock(), Codecs: linked.WireCodecs(),
-			SnapshotEvery: 40, KeepSnapshots: -1, Links: []host.Link{link}, SimVersion: version,
+			SnapshotEvery: 40, KeepSnapshots: -1, Links: []server.Link{link}, SimVersion: version,
 		}
 	}
 
@@ -353,7 +358,7 @@ func TestLinkedShardOnTheGeneratedLock(t *testing.T) {
 		require.NoError(t, err)
 
 		_, reply, err := client.SendCommand(t.Context(), desc, "tester", "Light", []byte(payload),
-			shardv2.AsPlayer("tester"))
+			shardclient.AsPlayer("tester"))
 		require.NoError(t, err)
 		require.True(t, reply.OK(), "%+v", reply)
 	}

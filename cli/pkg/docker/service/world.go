@@ -11,7 +11,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 
-	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
+	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
 )
 
 const (
@@ -185,7 +185,7 @@ func applySourceBuild(out *Service, shardPath string) {
 // The chart lives in monorepo (infra/k8s/apps/cardinal-shard); keep the two in step.
 //
 // One environment serves both runtimes, and each ignores the other's keys. A shard on the
-// World host (host.Main) reads the WORLD_* keys: it serves on WORLD_LISTEN, ":5000" unless
+// World host (server.Main) reads the WORLD_* keys: it serves on WORLD_LISTEN, ":5000" unless
 // told, and keeps its state in WORLD_JOURNAL_DIR. A shard of the first Cardinal (world-engine
 // up to v0.18) reads the CARDINAL_* keys, always serves on WorldPort and snapshots to
 // JetStream. The settings both read are set under both prefixes. The chart does not render

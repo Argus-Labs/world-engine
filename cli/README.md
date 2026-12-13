@@ -91,5 +91,5 @@ Read wide integers as strings and decode the `json` field on each row for its va
   divergence but could not verify every tick. Interrupting `world dev` returns 130.
   Standalone `world vet` reports findings without failing unless given `--enforce`.
 - Agents run the same commands as developers. Setup installs
-  [local development instructions](pkg/worldscaffold/templates/skills/world-local-dev/SKILL.md)
+  [local development instructions](pkg/scaffold/templates/skills/world-local-dev/SKILL.md)
   for agents in both `.agents/skills` and `.claude/skills`.

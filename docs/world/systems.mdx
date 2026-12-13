@@ -19,7 +19,7 @@ declares, `game.Score` for `Score` in module `game`.
 //world:game
 func Modules() []world.ModuleDef {
 	return []world.ModuleDef{
-		transport.Module(),
+		session.Module(),
 		world.Module("game",
 			world.Component[Score](world.Public),
 			world.Command[Collect](),
@@ -51,7 +51,7 @@ Give each part at most one option of each kind. For example, use
 `world.Command[Join](world.From(world.Players | world.Shards))` to accept both senders.
 Repeated options, an empty sender set and unknown sender bits fail with `world.ErrInvalidOption`.
 
-The starter declares the module list once. `transport.Module()` provides session signals, and
+The starter declares the module list once. `session.Module()` provides session signals, and
 `world.Module("game", ...)` declares your game. `world gen` reads the list to update `world.lock`.
 Mark one function returning `[]world.ModuleDef` with `//world:game`. Its name is up to you.
 The generator writes `Definition` in the same package and forwards the function’s arguments,

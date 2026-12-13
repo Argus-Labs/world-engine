@@ -24,14 +24,14 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
 	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/host"
-	"github.com/argus-labs/world-engine/pkg/world/transport"
+	"github.com/argus-labs/world-engine/pkg/world/server"
+	"github.com/argus-labs/world-engine/pkg/world/session"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
 
 	"github.com/argus-labs/world-engine/cli/internal/shardbin"
-	"github.com/argus-labs/world-engine/cli/internal/shardv2"
+	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 )
 
 // TickRate is the tick rate of a test shard: fast, so that a test covers hundreds of ticks in a
@@ -63,7 +63,7 @@ type Options struct {
 	SnapshotEvery uint64
 	KeepSnapshots int
 	// Links are the host's links.
-	Links []host.Link
+	Links []server.Link
 	// ManagementToken is the bearer token the shard's management listener requires; empty
 	// requires none.
 	ManagementToken string
@@ -77,7 +77,7 @@ type Options struct {
 type Shard struct {
 	tb testing.TB
 	// Host is the running host.
-	Host *host.Host
+	Host *server.Server
 	// URL is the base URL of the shard's session service: the address players reach.
 	URL string
 	// ManagementURL is the base URL of the shard's management listener, which serves the debug
@@ -97,14 +97,14 @@ type Shard struct {
 // Boot boots a shard's host and does not serve it: the journal directory is taken, the schema
 // checked against the lock, and the shard recovered. The caller serves the host or closes it.
 // It returns the journal directory beside the host.
-func Boot(tb testing.TB, opts Options) (*host.Host, string) {
+func Boot(tb testing.TB, opts Options) (*server.Server, string) {
 	tb.Helper()
 
 	if len(opts.Modules) == 0 {
 		opts.Modules, opts.Lock, opts.Codecs = game.Modules(), game.WireLock(), game.WireCodecs()
 
 		if opts.Resettable {
-			opts.Modules = append(opts.Modules, host.DebugModule())
+			opts.Modules = append(opts.Modules, server.DebugModule())
 			opts.Lock = GrowLock(tb, opts.Lock, opts.Modules)
 		}
 	}
@@ -113,7 +113,7 @@ func Boot(tb testing.TB, opts Options) (*host.Host, string) {
 		opts.JournalDir = tb.TempDir()
 	}
 
-	h, err := host.New(host.Options{
+	h, err := server.New(server.Options{
 		Project:       "test",
 		ShardID:       "game",
 		TickRate:      TickRate,
@@ -123,7 +123,7 @@ func Boot(tb testing.TB, opts Options) (*host.Host, string) {
 		KeepSnapshots: opts.KeepSnapshots,
 		Lock:          opts.Lock,
 		Codecs:        opts.Codecs,
-		Authenticator: transport.DevAuthenticator{},
+		Authenticator: session.DevAuthenticator{},
 		Debug:         true,
 		// A port of its own: the default is one per machine, and tests run many shards at once.
 		ManagementListen: "127.0.0.1:0",
@@ -194,14 +194,14 @@ func SimVersion(tb testing.TB, target shardbin.Target) [32]byte {
 }
 
 // Management returns how to reach the shard's management listener, with its token.
-func (s *Shard) Management() shardv2.Management {
-	return shardv2.Management{URL: s.ManagementURL, Token: s.Token}
+func (s *Shard) Management() shardclient.Management {
+	return shardclient.Management{URL: s.ManagementURL, Token: s.Token}
 }
 
 // Client returns the CLI's client of the shard: its sessions at URL, its debug service at its
 // management listener.
-func (s *Shard) Client() *shardv2.Client {
-	return shardv2.New(s.URL, s.Management())
+func (s *Shard) Client() *shardclient.Client {
+	return shardclient.New(s.URL, s.Management())
 }
 
 // GrowLock returns the lock of a game whose manifest has gained modules since lock was written:
@@ -285,7 +285,7 @@ func (s *Shard) WaitForTick(tick uint64) uint64 {
 func HTTPClient(tb testing.TB) *http.Client {
 	tb.Helper()
 
-	client, closeClient := transport.NewH2CClient()
+	client, closeClient := session.NewH2CClient()
 	tb.Cleanup(closeClient)
 
 	return client

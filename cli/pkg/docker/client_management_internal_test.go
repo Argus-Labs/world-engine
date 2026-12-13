@@ -9,7 +9,7 @@ import (
 	"github.com/moby/moby/api/types/network"
 
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
-	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
+	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
 )
 
 // TestShardManagementReadsWhatWorldStartGaveTheContainer: a later CLI run finds a shard's

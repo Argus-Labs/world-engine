@@ -9,7 +9,7 @@ import (
 
 	"github.com/moby/moby/api/types/network"
 
-	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
+	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
 )
 
 func TestConfigDBDSN(t *testing.T) {

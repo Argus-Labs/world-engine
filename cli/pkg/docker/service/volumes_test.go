@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
-	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
+	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
 )
 
 func TestVolumeNames(t *testing.T) {

@@ -52,7 +52,7 @@ tasks:
     description: 'Check that every world.lock descends from the one on origin/main'
     script: |
       set -e
-      go run ./cli/cmd/world gen --check --released origin/main ./pkg/world/wire/internal/kitchen ./pkg/world/wire/internal/kitchen/pantry
+      go run ./cli/cmd/world gen --check --released origin/main ./pkg/world/internal/kitchen ./pkg/world/internal/kitchen/pantry
       go run ./cli/cmd/world gen --check --released origin/main ./pkg/world/replica/internal/loadtest
       go run ./cli/cmd/world gen --check --released origin/main ./internal/testgame/combat
       go run ./cli/cmd/world gen --check --released origin/main ./clients/golden/shapes ./clients/golden/shapes/depot
@@ -87,7 +87,7 @@ tasks:
     description: 'Run the World golden tests: state digest, wire bytes, fixed point, physics traces (plain amd64 only)'
     script: |
       go test -count 1 -run Golden ./pkg/world/ ./pkg/world/wire/
-      go test -count 1 ./pkg/world/fixed/... ./pkg/world/physics2d/...
+      go test -count 1 ./pkg/world/fixed/... ./pkg/world/physics/...
   world-determinism-golden-v3:
     options:
       runInCI: true
@@ -96,7 +96,7 @@ tasks:
       GOAMD64: 'v3'
     script: |
       go test -count 1 -run Golden ./pkg/world/ ./pkg/world/wire/
-      go test -count 1 ./pkg/world/fixed/... ./pkg/world/physics2d/...
+      go test -count 1 ./pkg/world/fixed/... ./pkg/world/physics/...
   world-allocs:
     options:
       runInCI: true

@@ -17,8 +17,8 @@ import (
 
 	"github.com/argus-labs/world-engine/cli/pkg/docker"
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
-	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
-	"github.com/argus-labs/world-engine/cli/pkg/worldstatus"
+	"github.com/argus-labs/world-engine/cli/pkg/status"
+	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
 )
 
 func TestShardAPIURLMatchesChartPath(t *testing.T) {
@@ -29,14 +29,14 @@ func TestShardAPIURLMatchesChartPath(t *testing.T) {
 }
 
 func TestPoolPhase(t *testing.T) {
-	run := worldstatus.InstanceStatus{Phase: "running"}
-	exited := worldstatus.InstanceStatus{Phase: "exited"}
+	run := status.Instance{Phase: "running"}
+	exited := status.Instance{Phase: "exited"}
 
-	cases := map[string]worldstatus.PoolStatus{
+	cases := map[string]status.Pool{
 		"NotDeployed": {PoolSize: 2},
-		"Stopped":     {PoolSize: 1, Instances: []worldstatus.InstanceStatus{exited}},
-		"Running":     {PoolSize: 2, Instances: []worldstatus.InstanceStatus{run, run}},
-		"Partial":     {PoolSize: 2, Instances: []worldstatus.InstanceStatus{run, exited}},
+		"Stopped":     {PoolSize: 1, Instances: []status.Instance{exited}},
+		"Running":     {PoolSize: 2, Instances: []status.Instance{run, run}},
+		"Partial":     {PoolSize: 2, Instances: []status.Instance{run, exited}},
 	}
 	for want, p := range cases {
 		if got := poolPhase(p); got != want {

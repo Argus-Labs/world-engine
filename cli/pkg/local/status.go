@@ -10,7 +10,7 @@ import (
 
 	"github.com/argus-labs/world-engine/cli/pkg/docker"
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
-	"github.com/argus-labs/world-engine/cli/pkg/worldstatus"
+	"github.com/argus-labs/world-engine/cli/pkg/status"
 )
 
 const (
@@ -76,7 +76,7 @@ func shardInstancesFromContainers(cs []docker.ContainerSummary) []ShardInstanceI
 // NotDeployed) and any other shard container carrying the project label, so a
 // runtime opened without world.toml still sees
 // what is running.
-func (r *Runtime) Status(ctx context.Context) ([]worldstatus.PoolStatus, error) {
+func (r *Runtime) Status(ctx context.Context) ([]status.Pool, error) {
 	cs, err := r.docker.ListProjectContainers(ctx, r.project())
 	if err != nil {
 		return nil, err
@@ -84,10 +84,10 @@ func (r *Runtime) Status(ctx context.Context) ([]worldstatus.PoolStatus, error) 
 
 	now := time.Now()
 
-	var out []worldstatus.PoolStatus
+	var out []status.Pool
 
 	index := map[string]int{}
-	pool := func(shardID string) *worldstatus.PoolStatus {
+	pool := func(shardID string) *status.Pool {
 		if p, ok := index[shardID]; ok {
 			return &out[p]
 		}
@@ -95,7 +95,7 @@ func (r *Runtime) Status(ctx context.Context) ([]worldstatus.PoolStatus, error) 
 		index[shardID] = len(out)
 		out = append(
 			out,
-			worldstatus.PoolStatus{ShardID: shardID, Image: service.WorldShardImageName(r.project(), shardID)},
+			status.Pool{ShardID: shardID, Image: service.WorldShardImageName(r.project(), shardID)},
 		)
 
 		return &out[len(out)-1]
@@ -114,7 +114,7 @@ func (r *Runtime) Status(ctx context.Context) ([]worldstatus.PoolStatus, error) 
 
 		p := pool(c.Labels[service.ShardIDLabel])
 
-		inst := worldstatus.InstanceStatus{Name: c.Labels[service.InstanceLabel], Runtime: c.Name, Phase: c.State}
+		inst := status.Instance{Name: c.Labels[service.InstanceLabel], Runtime: c.Name, Phase: c.State}
 		if st, err := r.docker.ContainerState(ctx, c.Name); err == nil {
 			inst.RestartCount = int32(st.RestartCount)
 			if st.Running && !st.StartedAt.IsZero() {
@@ -138,7 +138,7 @@ func (r *Runtime) Status(ctx context.Context) ([]worldstatus.PoolStatus, error) 
 	return out, nil
 }
 
-func poolPhase(p worldstatus.PoolStatus) string {
+func poolPhase(p status.Pool) string {
 	if len(p.Instances) == 0 {
 		return "NotDeployed"
 	}

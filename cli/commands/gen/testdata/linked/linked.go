@@ -1,5 +1,5 @@
 // Package linked is a small game whose manifest includes two of the framework's own modules
-// beside its own: transport's, for the session signals, and isc's, for the record of what the
+// beside its own: session, for connection signals, and intershard, for the record of what the
 // shard has taken from other shards. `world gen ./cli/commands/gen/testdata/linked` wrote its
 // world.lock, which covers the types of all three; the tests of package gen boot the game on
 // that lock and check that the lock is current.
@@ -7,8 +7,8 @@ package linked
 
 import (
 	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/isc"
-	"github.com/argus-labs/world-engine/pkg/world/transport"
+	"github.com/argus-labs/world-engine/pkg/world/intershard"
+	"github.com/argus-labs/world-engine/pkg/world/session"
 )
 
 // ModuleName is the name of the game's own module.
@@ -42,9 +42,9 @@ func (s seed) Run(world.Tick) {
 	s.Beacons.Set(s.World.Spawn(world.HostIdentity), Beacon{})
 }
 
-// countVisits keeps Visits from the session signals of transport.Module.
+// countVisits keeps Visits from the session signals of session.Module.
 type countVisits struct {
-	Connected world.Recv[transport.Connected]
+	Connected world.Recv[session.Connected]
 	Visits    world.WriteSingleton[Visits]
 }
 
@@ -95,8 +95,8 @@ func Module() world.ModuleDef {
 //world:game
 func Modules() []world.ModuleDef {
 	return []world.ModuleDef{
-		transport.Module(),
-		isc.Module(),
+		session.Module(),
+		intershard.Module(),
 		Module(),
 	}
 }

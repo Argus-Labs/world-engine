@@ -31,9 +31,9 @@ import (
 	"github.com/argus-labs/world-engine/cli/commands/replay"
 	"github.com/argus-labs/world-engine/cli/commands/schedule"
 	"github.com/argus-labs/world-engine/cli/commands/vet"
+	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
-	"github.com/argus-labs/world-engine/cli/internal/shardv2"
-	"github.com/argus-labs/world-engine/cli/pkg/worldscaffold"
+	"github.com/argus-labs/world-engine/cli/pkg/scaffold"
 )
 
 // envRunCLI makes the test binary be the World CLI: main runs on the command line and exits the
@@ -182,7 +182,7 @@ func TestDevLoopOnAScaffoldedBasicProject(t *testing.T) {
 // a package of Go's standard library, which a package at the root of the project would clash
 // with.
 func TestDevLoopOnAScaffoldedMultiShardProject(t *testing.T) {
-	p := scaffold(t, "demo", "arena")
+	p := scaffoldProject(t, "demo", "arena")
 
 	assert.Contains(t, readFile(t, filepath.Join(p.dir, "shards", "game", "game", "wire.gen.go")), `"arena/pkg/bridge"`)
 
@@ -232,7 +232,7 @@ func TestDevLoopOnAScaffoldedMultiShardProject(t *testing.T) {
 
 	shard := p.startShard(ctx, t, "game",
 		"NATS_URL=nats://127.0.0.1:1", "WORLD_JOURNAL_DIR="+journal, "WORLD_DEBUG=true")
-	last := waitForTick(ctx, t, shardv2.New(shard.url, shardv2.Management{URL: shard.management}), 100)
+	last := waitForTick(ctx, t, shardclient.New(shard.url, shardclient.Management{URL: shard.management}), 100)
 	shard.stop(ctx, t)
 
 	// --- world replay: by the shard's ID the binary is built under world.toml's project, as it
@@ -276,7 +276,7 @@ type devProject struct {
 func scaffoldBasic(t *testing.T) *devProject {
 	t.Helper()
 
-	p := scaffold(t, "basic", "mygame")
+	p := scaffoldProject(t, "basic", "mygame")
 
 	for _, generated := range []string{"world.lock", "wire.gen.go", "game.proto"} {
 		assert.FileExists(t, filepath.Join(p.dir, "shards", "game", "game", generated))
@@ -285,18 +285,18 @@ func scaffoldBasic(t *testing.T) *devProject {
 	return p
 }
 
-// scaffold scaffolds a template, named as `world setup --template` names it, into a project
+// scaffoldProject scaffolds a template, named as `world setup --template` names it, into a project
 // directory of the given name, the way `world create` does: it clones the template out of a
 // repository at a release tag and instantiates it. The repository is a local one that holds
 // this checkout's copy of the template where World Engine's holds it, so nothing is fetched.
 // The project's go.mod then replaces World Engine with this checkout.
-func scaffold(t *testing.T, template, project string) *devProject {
+func scaffoldProject(t *testing.T, template, project string) *devProject {
 	t.Helper()
 
 	engine, err := filepath.Abs(shardtest.RepoRoot(t))
 	require.NoError(t, err)
 
-	tmpl, err := worldscaffold.GetTemplateByName(template)
+	tmpl, err := scaffold.GetTemplateByName(template)
 	require.NoError(t, err)
 
 	subdir := filepath.FromSlash(tmpl.Subdir)
@@ -323,7 +323,7 @@ func scaffold(t *testing.T, template, project string) *devProject {
 	dir := filepath.Join(t.TempDir(), project)
 	local := *tmpl
 	local.URL = source
-	_, err = worldscaffold.Instantiate(t.Context(), local, worldscaffold.Source{Ref: devLoopRelease}, dir)
+	_, err = scaffold.Instantiate(t.Context(), local, scaffold.Source{Ref: devLoopRelease}, dir)
 	require.NoError(t, err)
 
 	// What instantiation promises: a module named after the directory that requires World Engine
@@ -474,7 +474,7 @@ func (p *devProject) runShard(t *testing.T, dir string) (uint64, uint64) {
 
 	require.NotEqual(t, url, management, "the shard serves its debug service where players reach it")
 
-	client := shardv2.New(url, shardv2.Management{URL: management})
+	client := shardclient.New(url, shardclient.Management{URL: management})
 
 	// The first snapshot is behind the command, so the replay crosses one before it reaches it.
 	waitForTick(ctx, t, client, 120)
@@ -516,7 +516,7 @@ func (p *devProject) runShard(t *testing.T, dir string) (uint64, uint64) {
 	attack := fmt.Sprintf(`{"Target": %q, "Damage": 30}`, attacked)
 
 	_, reply, err := client.SendCommand(ctx, desc, "dev-loop", "game.AttackPlayer", []byte(attack),
-		shardv2.AsPlayer("dev-loop"))
+		shardclient.AsPlayer("dev-loop"))
 	require.NoError(t, err)
 	require.True(t, reply.OK(), "the attack was not taken: %s %s", reply.CodeName(), reply.Message)
 	require.Greater(t, reply.Tick, steppedTo)
@@ -611,7 +611,7 @@ func (s *shardProcess) stop(ctx context.Context, t *testing.T) {
 }
 
 // waitForTick waits until the shard has committed the tick, and returns the tick it is at.
-func waitForTick(ctx context.Context, t *testing.T, client *shardv2.Client, tick uint64) uint64 {
+func waitForTick(ctx context.Context, t *testing.T, client *shardclient.Client, tick uint64) uint64 {
 	t.Helper()
 
 	for {

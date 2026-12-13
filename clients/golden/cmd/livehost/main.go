@@ -17,7 +17,7 @@
 //	                                 replayed=<n> restarted=<n> orphaned=<n> stale=<n> closed=<n>
 //	                                 flooded=<n> lagged=<n> said=<n> answered=<n>
 //	                                 gone=<n> unanswered=<n> cut=<n> unwritten=<n> waiting=<n>
-//	                                 (the last seven are the goodbyes: transport.GoodbyeStats)
+//	                                 (the last seven are the goodbyes: session.GoodbyeStats)
 //	stop                             stops the host cleanly: stopped
 //
 // A line it cannot serve is answered "error <text>". The end of standard input stops it like
@@ -43,9 +43,9 @@ import (
 	"github.com/argus-labs/world-engine/clients/golden"
 	"github.com/argus-labs/world-engine/clients/golden/shatter/combat"
 	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/host"
 	"github.com/argus-labs/world-engine/pkg/world/replica"
-	"github.com/argus-labs/world-engine/pkg/world/transport"
+	"github.com/argus-labs/world-engine/pkg/world/server"
+	"github.com/argus-labs/world-engine/pkg/world/session"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
@@ -78,12 +78,12 @@ func (s Seed) Run(world.Tick) {
 
 // live is the host being served, and what it takes to boot the next one.
 type live struct {
-	opts    host.Options
+	opts    server.Options
 	mods    []world.ModuleDef
 	lock    *wire.Lock
 	targets int
 
-	host   *host.Host
+	host   *server.Server
 	cancel context.CancelFunc
 	done   chan error
 }
@@ -99,24 +99,24 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 		"commands of one session that may wait for a tick before the session is ended as flooding (0: the default)")
 
 	if err := flags.Parse(args); err != nil {
-		return host.ExitUsage
+		return server.ExitUsage
 	}
 
 	if *journalDir == "" {
 		fmt.Fprintln(errOut, "livehost: -journal is required")
 
-		return host.ExitUsage
+		return server.ExitUsage
 	}
 
 	lock, err := wire.ParseLock(combat.WireLock())
 	if err != nil {
 		fmt.Fprintln(errOut, "livehost:", err)
 
-		return host.ExitUsage
+		return server.ExitUsage
 	}
 
 	l := &live{
-		opts: host.Options{
+		opts: server.Options{
 			Project:       "golden",
 			ShardID:       "livehost",
 			TickRate:      *tickRate,
@@ -124,8 +124,8 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 			JournalDir:    *journalDir,
 			Lock:          combat.WireLock(),
 			Codecs:        combat.WireCodecs(),
-			Authenticator: transport.DevAuthenticator{},
-			Sessions:      transport.Options{MaxPending: *maxPending},
+			Authenticator: session.DevAuthenticator{},
+			Sessions:      session.Options{MaxPending: *maxPending},
 			Log:           zerolog.New(errOut).Level(zerolog.WarnLevel),
 		},
 		mods: []world.ModuleDef{
@@ -139,7 +139,7 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	if err = l.start(out); err != nil {
 		fmt.Fprintln(errOut, "livehost:", err)
 
-		return host.ExitUsage
+		return server.ExitUsage
 	}
 
 	lines := bufio.NewScanner(in)
@@ -161,17 +161,17 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	if err = l.stop(); err != nil {
 		fmt.Fprintln(errOut, "livehost:", err)
 
-		return host.ExitFailed
+		return server.ExitFailed
 	}
 
 	fmt.Fprintln(out, "stopped")
 
-	return host.ExitOK
+	return server.ExitOK
 }
 
 // start boots a host on the journal and serves it.
 func (l *live) start(out io.Writer) error {
-	h, err := host.New(l.opts, l.mods...)
+	h, err := server.New(l.opts, l.mods...)
 	if err != nil {
 		return fmt.Errorf("boot the host: %w", err)
 	}
@@ -235,21 +235,21 @@ func (l *live) serve(out io.Writer, fields []string) error {
 	return fmt.Errorf("unknown command %q", strings.Join(fields, " "))
 }
 
-// session is a session of the program's own, applied to a mirror.
-type session struct {
-	stream *transport.ClientSession
+// probeSession is a session of the program's own, applied to a mirror.
+type probeSession struct {
+	stream *session.ClientSession
 	mirror *replica.Mirror
 	close  func()
 }
 
 // open opens a session as the identity and applies it up to the end of its baseline.
-func (l *live) open(ctx context.Context, identity string) (*session, error) {
-	httpClient, closeIdle := transport.NewH2CClient()
+func (l *live) open(ctx context.Context, identity string) (*probeSession, error) {
+	httpClient, closeIdle := session.NewH2CClient()
 	ctx, cancel := context.WithCancel(ctx)
 	mirror := replica.NewMirror(l.host.Catalog())
 
-	stream, err := transport.NewClient(httpClient, "http://"+l.host.Addr().String()).
-		Open(ctx, mirror.Hello(), http.Header{transport.DevPlayerIDHeader: {identity}})
+	stream, err := session.NewClient(httpClient, "http://"+l.host.Addr().String()).
+		Open(ctx, mirror.Hello(), http.Header{session.DevPlayerIDHeader: {identity}})
 	if err != nil {
 		cancel()
 		closeIdle()
@@ -257,7 +257,7 @@ func (l *live) open(ctx context.Context, identity string) (*session, error) {
 		return nil, fmt.Errorf("open a session: %w", err)
 	}
 
-	s := &session{stream: stream, mirror: mirror, close: func() {
+	s := &probeSession{stream: stream, mirror: mirror, close: func() {
 		_ = stream.Close()
 
 		cancel()
@@ -276,7 +276,7 @@ func (l *live) open(ctx context.Context, identity string) (*session, error) {
 }
 
 // next applies the session's next message.
-func (s *session) next() error {
+func (s *probeSession) next() error {
 	message, err := s.stream.Receive()
 	if err != nil {
 		return fmt.Errorf("receive on the session: %w", err)

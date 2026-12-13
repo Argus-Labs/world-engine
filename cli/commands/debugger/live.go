@@ -13,8 +13,8 @@ import (
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 
-	pkgerrors "github.com/argus-labs/world-engine/cli/internal/errors"
-	"github.com/argus-labs/world-engine/cli/internal/shardv2"
+	"github.com/argus-labs/world-engine/cli/internal/clierr"
+	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 )
 
 // Live selects exactly one World shard. In particular, a send must never fan out.
@@ -24,7 +24,7 @@ type Live struct {
 	Instance string `help:"Docker instance ID, required when several are configured"`
 }
 
-func (c Live) client(ctx context.Context, api string) (*shardv2.Client, error) {
+func (c Live) client(ctx context.Context, api string) (*shardclient.Client, error) {
 	if c.Instance != "" && (c.Local || c.URL != "") {
 		return nil, errors.New("--instance selects a Docker shard and cannot be combined with --url or --local")
 	}
@@ -48,14 +48,14 @@ func (c Live) client(ctx context.Context, api string) (*shardv2.Client, error) {
 			return nil, fmt.Errorf("no management listener for %s; check world status", target.instanceID)
 		}
 
-		return shardv2.New(target.api, target.at), nil
+		return shardclient.New(target.api, target.at), nil
 	}
 
 	if c.Local && api == "" {
 		api = "http://127.0.0.1:5000"
 	}
 
-	return shardv2.New(api, shardv2.Management{URL: target.url, Token: c.Token}), nil
+	return shardclient.New(api, shardclient.Management{URL: target.url, Token: c.Token}), nil
 }
 
 // The protobuf JSON mapping preserves full-width entity IDs and tick heights.
@@ -140,7 +140,7 @@ type SendCmd struct {
 }
 
 func (c *SendCmd) Run(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, shardv2.RPCTimeout)
+	ctx, cancel := context.WithTimeout(ctx, shardclient.RPCTimeout)
 	defer cancel()
 
 	client, err := c.client(ctx, c.API)
@@ -163,7 +163,7 @@ func (c *SendCmd) Run(ctx context.Context) error {
 		c.Player,
 		c.Command,
 		[]byte(c.Payload),
-		shardv2.AsPlayer(c.Player),
+		shardclient.AsPlayer(c.Player),
 	)
 	if err != nil {
 		return err
@@ -195,7 +195,7 @@ func (c *SendCmd) Run(ctx context.Context) error {
 	}
 
 	if !reply.Queued && !reply.OK() {
-		return pkgerrors.NewSilent(fmt.Errorf("%s: %s", name, status))
+		return clierr.NewSilent(fmt.Errorf("%s: %s", name, status))
 	}
 
 	return nil

@@ -20,7 +20,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/immutable"
 	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	"github.com/argus-labs/world-engine/pkg/world/wire/wiregen"
+	"github.com/argus-labs/world-engine/pkg/world/wiregen"
 )
 
 // sameBytesf fails the test unless got holds the bytes of want. A nil and an empty slice are the

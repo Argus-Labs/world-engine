@@ -13,8 +13,8 @@ import (
 	"github.com/rotisserie/eris"
 	"golang.org/x/term"
 
+	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/dependency"
-	errorspkg "github.com/argus-labs/world-engine/cli/internal/errors"
 	"github.com/argus-labs/world-engine/cli/internal/printer"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 	"github.com/argus-labs/world-engine/cli/internal/tui/component/phasebox"
@@ -22,7 +22,7 @@ import (
 	"github.com/argus-labs/world-engine/cli/pkg/docker"
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
 	"github.com/argus-labs/world-engine/cli/pkg/local"
-	tomlpkg "github.com/argus-labs/world-engine/cli/pkg/toml"
+	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
 )
 
 type StartCmd struct {
@@ -44,7 +44,7 @@ func (c *StartCmd) Run(ctx context.Context) error {
 		warnConfigDBOverrides(cfg.WorldToml)
 
 		err := c.run(ctx, rt, cfg, dockerClient)
-		if err != nil && errorspkg.ShouldPrint(err) {
+		if err != nil && clierr.ShouldPrint(err) {
 			printer.Notificationln("(run `world purge` to clear local state)")
 		}
 
@@ -117,7 +117,7 @@ func (c *StartCmd) run(
 		select {
 		case edgeFailure := <-edgeErr:
 			if edgeFailure != nil {
-				err = errorspkg.JoinFailures(err, eris.Wrap(edgeFailure, "edge proxy stopped"))
+				err = clierr.JoinFailures(err, eris.Wrap(edgeFailure, "edge proxy stopped"))
 			}
 		default:
 		}
@@ -130,7 +130,7 @@ func (c *StartCmd) run(
 	}
 
 	if ctx.Err() != nil {
-		err = errorspkg.NewSilent(ctx.Err())
+		err = clierr.NewSilent(ctx.Err())
 	}
 
 	// Attached semantics: leaving world start stops the world, volumes stay.
@@ -140,7 +140,7 @@ func (c *StartCmd) run(
 	rt.StopEdge()
 
 	if stopErr := stopWorld(stopCtx, rt, cfg); stopErr != nil {
-		return errorspkg.JoinFailures(err, eris.Wrap(stopErr, "stop world"))
+		return clierr.JoinFailures(err, eris.Wrap(stopErr, "stop world"))
 	}
 
 	return err
@@ -230,7 +230,7 @@ func buildAndStartPlatform(
 
 	if platformErr != nil || buildErr != nil {
 		// They ran concurrently, so report both: the Build box only says "see error below".
-		return true, errorspkg.JoinFailures(platformErr, buildErr)
+		return true, clierr.JoinFailures(platformErr, buildErr)
 	}
 
 	return true, nil
@@ -381,7 +381,7 @@ func endpointsBox(eps []endpoint, termWidth int) string {
 // warnConfigDBOverrides notes any POSTGRES_* env a config_db service declares:
 // world start always overrides them with the shared-DB defaults, so a user's
 // values would otherwise be silently discarded.
-func warnConfigDBOverrides(cfg tomlpkg.Config) {
+func warnConfigDBOverrides(cfg worldtoml.Config) {
 	for _, svc := range cfg.Services {
 		if !svc.ConfigDB {
 			continue

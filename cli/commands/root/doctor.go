@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/dependency"
-	pkgerrors "github.com/argus-labs/world-engine/cli/internal/errors"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 )
 
@@ -55,5 +55,5 @@ func (c *DoctorCmd) Run() error {
 		}
 	}
 
-	return pkgerrors.NewSilent(err)
+	return clierr.NewSilent(err)
 }

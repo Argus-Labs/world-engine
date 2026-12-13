@@ -36,14 +36,14 @@ func frameworkScope() []gatedPackage {
 		{dir: "..", reportOnly: []string{vet.RuleMapRange}},
 		{dir: "../fixed"},
 		{dir: "../wire"},
-		{dir: "../physics2d"},
-		// isc is a hard gate on every rule. Its link publishes, reads and acknowledges on goroutines
+		{dir: "../physics"},
+		// intershard is a hard gate on every rule. Its link publishes, reads and acknowledges on goroutines
 		// of its own, outside the tick, and hands the tick what arrived through Admit, whose inputs
 		// the journal records: nondet flags those goroutines, channels, selects and timers and
 		// cannot judge them, so the three files that hold them (link.go, receiver.go, sender.go)
-		// allow nondet above their package clause, with the reason. The rest of isc, which runs
+		// allow nondet above their package clause, with the reason. The rest of intershard, which runs
 		// inside the tick, has no allowance.
-		{dir: "../isc"},
+		{dir: "../intershard"},
 	}
 }
 
@@ -52,11 +52,13 @@ func frameworkScope() []gatedPackage {
 func outOfScope() map[string]string {
 	return map[string]string{
 		"../worldtest": "test helpers: a game's tests import them, its simulation does not",
-		"../host":      "runs the process around the shard, outside ticks",
+		"../server":    "runs the process around the shard, outside ticks",
 		"../journal":   "records ticks and replays them; it calls the shard and runs outside ticks",
 		"../replica":   "a client's mirror of the state: it applies what the shard sent",
-		"../transport": "carries sessions and frames, outside ticks",
+		"../session":   "carries sessions and frames, outside ticks",
 		"../vet":       "this tool",
+		"../wiregen":   "generates code outside the simulation",
+		"../internal":  "shared wire test fixtures",
 		"../testdata":  "fixtures",
 	}
 }

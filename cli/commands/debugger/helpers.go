@@ -11,11 +11,11 @@ import (
 
 	"github.com/argus-labs/world-engine/cli/internal/debug"
 	"github.com/argus-labs/world-engine/cli/internal/printer"
-	"github.com/argus-labs/world-engine/cli/internal/shardv2"
+	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 	"github.com/argus-labs/world-engine/cli/pkg/docker"
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
 	"github.com/argus-labs/world-engine/cli/pkg/local"
-	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
+	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
 )
 
 // debugTarget is one shard instance and where its DebugService answers.
@@ -28,18 +28,18 @@ type debugTarget struct {
 	// at and api are set for an instance of the world: its management listener with the token its
 	// container keeps, and its address through the edge, where a shard of the first Cardinal
 	// serves the service.
-	at  shardv2.Management
+	at  shardclient.Management
 	api string
 }
 
 // managementLookup finds the management listener of an instance of a project's world.
-type managementLookup func(ctx context.Context, project, instance string) (shardv2.Management, error)
+type managementLookup func(ctx context.Context, project, instance string) (shardclient.Management, error)
 
 // dockerManagement reads an instance's management listener from its container.
-func dockerManagement(ctx context.Context, project, instance string) (shardv2.Management, error) {
+func dockerManagement(ctx context.Context, project, instance string) (shardclient.Management, error) {
 	dc, err := docker.NewClient(&service.Config{WorldToml: worldtoml.Config{Project: project}}, nil)
 	if err != nil {
-		return shardv2.Management{}, err
+		return shardclient.Management{}, err
 	}
 	defer dc.Close()
 
@@ -155,7 +155,7 @@ func (c Connection) run(ctx context.Context, instanceIDs []string, verb string, 
 	var wg sync.WaitGroup
 	for i, target := range targets {
 		wg.Go(func() {
-			client := debug.Dial(shardv2.Management{URL: target.url, Token: c.Token}, protocol)
+			client := debug.Dial(shardclient.Management{URL: target.url, Token: c.Token}, protocol)
 			if target.api != "" {
 				// An instance of the world: the token is its container's.
 				client = debug.DialInstance(target.at, target.api, protocol)

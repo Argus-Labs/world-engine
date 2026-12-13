@@ -11,17 +11,17 @@ does with each message.
 
 | Client | Status |
 | --- | --- |
-| Go | Supported: `pkg/world/transport` and `pkg/world/replica` |
+| Go | Supported: `pkg/world/session` and `pkg/world/replica` |
 | C# and Unity | Supported: the runtime in `clients/csharp`, with code `world gen --csharp` writes for the game |
 | JavaScript and TypeScript | **None yet** for this framework. See [below](#javascript-and-typescript). |
 
 ## Go
 
-A Go program, such as a bot, a load test or a tool, opens a session with `transport.Client` and
+A Go program, such as a bot, a load test or a tool, opens a session with `session.Client` and
 applies what the shard sends with a `replica.Mirror`:
 
-- `transport.NewClient(httpClient, baseURL)` makes a client of a shard. A session needs HTTP/2:
-  for a shard without TLS, pass the client `transport.NewH2CClient` returns.
+- `session.NewClient(httpClient, baseURL)` makes a client of a shard. A session needs HTTP/2:
+  for a shard without TLS, pass the client `session.NewH2CClient` returns.
 - `Client.Open(ctx, hello, header)` opens a session. The header carries the player's
   credentials: `X-Player-Id` for a shard in `DEV` auth mode, or a bearer token.
 - `replica.NewMirror(catalog)` applies each message `ClientSession.Receive` returns, and its
@@ -34,9 +34,9 @@ Lookups such as `entry, ok := catalog.ByName("game.Score")` return a value. Chec
 before using it. `ByID` and `ByType` work the same way. `Entries()` returns a copy in
 type-ID order, so call it once before indexing through a catalog.
 
-`go doc github.com/argus-labs/world-engine/pkg/world/transport` and
+`go doc github.com/argus-labs/world-engine/pkg/world/session` and
 `go doc github.com/argus-labs/world-engine/pkg/world/replica` document both.
-`pkg/world/host` exercises both in its integration tests.
+`pkg/world/server` exercises both in its integration tests.
 
 ## C# and Unity
 

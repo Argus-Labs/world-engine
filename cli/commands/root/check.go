@@ -11,7 +11,7 @@ import (
 
 	worldvet "github.com/argus-labs/world-engine/pkg/world/vet"
 
-	pkgerrors "github.com/argus-labs/world-engine/cli/internal/errors"
+	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/pkg/generate"
 )
 
@@ -75,7 +75,7 @@ func (c *CheckCmd) Run(ctx context.Context) error {
 		}
 	}
 
-	return pkgerrors.NewSilent(failure)
+	return clierr.NewSilent(failure)
 }
 
 func checkGeneration(ctx context.Context) (string, error) {
@@ -99,7 +99,7 @@ func checkTests(ctx context.Context) (string, error) {
 func checkDeterminism(ctx context.Context) (string, error) {
 	result, err := worldvet.Run(ctx, worldvet.Options{Enforce: true}, "./...")
 	if err != nil {
-		return "", pkgerrors.WithExitCode(err, pkgerrors.ExitUsage)
+		return "", clierr.WithExitCode(err, clierr.ExitUsage)
 	}
 
 	if err := result.Err(); err != nil {

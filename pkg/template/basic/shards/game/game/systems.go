@@ -5,7 +5,7 @@ import (
 	"strconv"
 
 	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/transport"
+	"github.com/argus-labs/world-engine/pkg/world/session"
 )
 
 const (
@@ -37,11 +37,11 @@ func (s SpawnDefaultPlayers) Run(world.Tick) {
 	}
 }
 
-// TrackSessions keeps Presence from the session signals of transport.Module.
+// TrackSessions keeps Presence from the session signals of session.Module.
 type TrackSessions struct {
-	Connected    world.Recv[transport.Connected]
-	Disconnected world.Recv[transport.Disconnected]
-	Started      world.Recv[transport.Started]
+	Connected    world.Recv[session.Connected]
+	Disconnected world.Recv[session.Disconnected]
+	Started      world.Recv[session.Started]
 	Presence     world.WriteSingleton[Presence]
 }
 

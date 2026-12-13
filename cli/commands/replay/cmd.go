@@ -18,12 +18,12 @@ import (
 
 	"github.com/rotisserie/eris"
 
-	pkgerrors "github.com/argus-labs/world-engine/cli/internal/errors"
+	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/shardbin"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 	"github.com/argus-labs/world-engine/cli/pkg/docker"
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
-	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
+	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
 )
 
 // ErrDiverged is returned by `world replay` when a tick's outcome is not the one the journal
@@ -178,12 +178,12 @@ func (c *Cmd) Execute(ctx context.Context, stdout io.Writer) error {
 func (c *Cmd) replay(ctx context.Context, stdout io.Writer) error {
 	target, args, err := c.plan()
 	if err != nil {
-		return pkgerrors.WithExitCode(err, pkgerrors.ExitUsage)
+		return clierr.WithExitCode(err, clierr.ExitUsage)
 	}
 
 	replayer, err := c.replayer(ctx, target)
 	if err != nil {
-		return pkgerrors.WithExitCode(err, pkgerrors.ExitUsage)
+		return clierr.WithExitCode(err, clierr.ExitUsage)
 	}
 	defer replayer.close()
 
@@ -214,30 +214,30 @@ func (c *Cmd) replay(ctx context.Context, stdout io.Writer) error {
 	// the same status, so the status says nothing about which answer it is.
 	switch {
 	case outcome.err != nil:
-		return pkgerrors.WithExitCode(eris.Wrap(outcome.err, "world replay"), pkgerrors.ExitUsage)
+		return clierr.WithExitCode(eris.Wrap(outcome.err, "world replay"), clierr.ExitUsage)
 	case outcome.result == nil:
-		return pkgerrors.WithExitCode(couldNotRun(runErr, stderr.Bytes()), pkgerrors.ExitUsage)
+		return clierr.WithExitCode(couldNotRun(runErr, stderr.Bytes()), clierr.ExitUsage)
 	}
 
 	result := outcome.result
 	result.Volume = replayer.volume
 
 	if err := c.report(stdout, result); err != nil {
-		return pkgerrors.WithExitCode(err, pkgerrors.ExitUsage)
+		return clierr.WithExitCode(err, clierr.ExitUsage)
 	}
 
 	// The answer is the result's, whatever --allow-unverified made the binary's exit status, and
 	// the report is on standard output already: main prints nothing more.
 	switch {
 	case result.Outcome == OutcomeDiverged:
-		return pkgerrors.WithExitCode(
-			pkgerrors.NewSilent(fmt.Errorf("%w at tick %d", ErrDiverged, result.Divergence.Tick)),
-			pkgerrors.ExitFailed,
+		return clierr.WithExitCode(
+			clierr.NewSilent(fmt.Errorf("%w at tick %d", ErrDiverged, result.Divergence.Tick)),
+			clierr.ExitFailed,
 		)
 	case result.Outcome == OutcomeUnverified && !c.AllowUnverified:
-		return pkgerrors.WithExitCode(
-			pkgerrors.NewSilent(fmt.Errorf("%w: %s", ErrUnverified, unverifiedSummary(result))),
-			pkgerrors.ExitUnverified,
+		return clierr.WithExitCode(
+			clierr.NewSilent(fmt.Errorf("%w: %s", ErrUnverified, unverifiedSummary(result))),
+			clierr.ExitUnverified,
 		)
 	default:
 		return nil
@@ -492,7 +492,7 @@ func couldNotRun(runErr error, stderr []byte) error {
 		return eris.Wrap(runErr, "world replay could not run the shard's replay mode")
 	default:
 		return eris.New("world replay: the shard's replay mode printed no result; " +
-			"is the shard built on the World host (host.Main)?")
+			"does the shard start with world.Main or server.Main?")
 	}
 }
 

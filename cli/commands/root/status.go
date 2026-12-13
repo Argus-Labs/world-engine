@@ -9,7 +9,7 @@ import (
 	"github.com/argus-labs/world-engine/cli/pkg/docker"
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
 	"github.com/argus-labs/world-engine/cli/pkg/local"
-	"github.com/argus-labs/world-engine/cli/pkg/worldstatus"
+	"github.com/argus-labs/world-engine/cli/pkg/status"
 )
 
 type StatusCmd struct {
@@ -28,9 +28,9 @@ func (c *StatusCmd) Run(ctx context.Context) error {
 
 			if c.JSON {
 				return json.NewEncoder(os.Stdout).Encode(struct {
-					Project      string                   `json:"project"`
-					Organization string                   `json:"organization"`
-					Pools        []worldstatus.PoolStatus `json:"pools"`
+					Project      string        `json:"project"`
+					Organization string        `json:"organization"`
+					Pools        []status.Pool `json:"pools"`
 				}{cfg.WorldToml.Project, cfg.WorldToml.Organization, pools})
 			}
 

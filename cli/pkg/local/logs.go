@@ -9,8 +9,8 @@ import (
 
 	"github.com/argus-labs/world-engine/cli/pkg/docker"
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
-	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
-	"github.com/argus-labs/world-engine/cli/pkg/worldstatus"
+	"github.com/argus-labs/world-engine/cli/pkg/status"
+	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
 )
 
 // ErrContainerNotFound is what a log stream ends with when LogsOpts.MissingIsError is set.
@@ -20,8 +20,8 @@ var ErrContainerNotFound = eris.New("container not found; is the world running?"
 // world.toml) into out. Follow keeps streaming until ctx ends.
 func (r *Runtime) StreamShardLogs(
 	ctx context.Context,
-	opts worldstatus.LogsOpts,
-	out chan<- worldstatus.LogLine,
+	opts status.LogsOpts,
+	out chan<- status.LogLine,
 ) error {
 	defer close(out)
 
@@ -61,7 +61,7 @@ func (r *Runtime) StreamShardLogs(
 
 	return pumpLogs(ctx, entries, errCh, active, opts.MissingIsError, func(e docker.LogEntry) {
 		sh := byContainer[e.Container]
-		line := worldstatus.LogLine{ShardID: sh.ID, InstanceName: sh.InstanceID, Source: e.Container, Line: e.Line}
+		line := status.LogLine{ShardID: sh.ID, InstanceName: sh.InstanceID, Source: e.Container, Line: e.Line}
 		emitLogLine(ctx, out, line, e)
 	})
 }
@@ -70,8 +70,8 @@ func (r *Runtime) StreamShardLogs(
 func (r *Runtime) StreamContainerLogs(
 	ctx context.Context,
 	name string,
-	opts worldstatus.LogsOpts,
-	out chan<- worldstatus.LogLine,
+	opts status.LogsOpts,
+	out chan<- status.LogLine,
 ) error {
 	defer close(out)
 
@@ -82,7 +82,7 @@ func (r *Runtime) StreamContainerLogs(
 	// Over the TUI a platform container that was never created (a [[service]] added since
 	// start) is an empty stream; a one-shot fetch asks for the error instead.
 	return pumpLogs(ctx, entries, errCh, 1, opts.MissingIsError, func(e docker.LogEntry) {
-		emitLogLine(ctx, out, worldstatus.LogLine{InstanceName: name, Source: name, Line: e.Line}, e)
+		emitLogLine(ctx, out, status.LogLine{InstanceName: name, Source: name, Line: e.Line}, e)
 	})
 }
 
@@ -139,7 +139,7 @@ func pumpLogs(
 }
 
 // emitLogLine sends line, stamped from e, unless ctx is over.
-func emitLogLine(ctx context.Context, out chan<- worldstatus.LogLine, line worldstatus.LogLine, e docker.LogEntry) {
+func emitLogLine(ctx context.Context, out chan<- status.LogLine, line status.LogLine, e docker.LogEntry) {
 	if !e.Timestamp.IsZero() {
 		line.Timestamp = e.Timestamp.Format(time.RFC3339Nano)
 	}

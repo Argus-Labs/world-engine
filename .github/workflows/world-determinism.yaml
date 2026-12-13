@@ -5,7 +5,7 @@ name: Determinism (World)
 # replayed on another of the same architecture.
 # The gate tests check the packages frameworkScope() lists in
 # pkg/world/vet/gate_test.go, the one place to extend it: today the
-# shard core, fixed, wire, physics2d and isc. Every check fails the
+# shard core, fixed, wire, physics and intershard. Every check fails the
 # gate, reading the files of the linux/arm64 and linux/amd64 builds, except
 # maprange on the core, which is logged. isc is gated on every rule: the three
 # files that hold its link's goroutines (link.go, receiver.go, sender.go)

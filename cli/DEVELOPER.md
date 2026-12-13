@@ -42,14 +42,15 @@ The World CLI is one Go package per command group, with shared code under `inter
   - `root/` - The root command (`cmd.go`) and the project commands: `setup`, `docs`, `doctor`, `start`, `stop`, `purge`, `reload`, `logs`, `status`, `dev`, `check` and `build`
   - `gen/`, `vet/`, `replay/`, `schedule/` - `world gen`, `world vet`, `world replay` and `world schedule`
   - `debugger/` - Tick controls, state, schema inspection and sending dev commands
-- `internal/` - Code only the CLI uses: the TUI components (`tui/`), terminal output (`printer/`), logging, telemetry, dependency checks, native shard execution (`shardbin/`), and the clients of a running shard (`debug/`, `shardv2/`)
+- `internal/` - Code only the CLI uses: the TUI components (`tui/`), terminal output (`printer/`), logging, telemetry, dependency checks, native shard execution (`shardbin/`), and the clients of a running shard (`debug/`, `shardclient/`)
 - `pkg/` - Packages other programs import too:
   - `generate/` - Schema selection, validation and writes shared by `world gen` and `world check`
-  - `toml/` - Loads and validates `world.toml`
+  - `worldtoml/` - Loads and validates `world.toml`
   - `docker/` - The Docker client and the service definitions (`service/`)
   - `local/` - Runs a world on Docker (containers, edge proxy, state purge)
   - `edge/` - The edge proxy that serves every shard at `/<project>/<instance>`
-  - `worldscaffold/` - The templates `world setup` scaffolds, and the skill it writes into a project
+  - `scaffold/` - The templates `world setup` scaffolds, and the skill it writes into a project
+  - `status/` - Pool status and log records shared by the CLI and the Docker runtime
   - `version/` - The World Engine version the CLI scaffolds and generates code for
 - `moon.yml` - Moon task definitions for building, testing, and installing World CLI
 
@@ -72,7 +73,7 @@ Drop the `replace` before committing the game project.
 
 ## Configuration
 
-A project is configured by the `world.toml` in its root. `pkg/toml` decodes it, warns about keys it does not know, and validates it. Every template ships one: [`pkg/template/basic/world.toml`](../pkg/template/basic/world.toml) is a commented example.
+A project is configured by the `world.toml` in its root. `pkg/worldtoml` decodes it, warns about keys it does not know, and validates it. Every template ships one: [`pkg/template/basic/world.toml`](../pkg/template/basic/world.toml) is a commented example.
 
 The file holds:
 

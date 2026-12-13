@@ -9,18 +9,18 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	"github.com/argus-labs/world-engine/pkg/world/wire/wiregen"
+	"github.com/argus-labs/world-engine/pkg/world/wiregen"
 
 	"github.com/argus-labs/world-engine/cli/pkg/generate"
 )
 
 // The packages the tests run the command on, relative to this directory.
 const (
-	kitchenPkg = "../../../pkg/world/wire/internal/kitchen"
+	kitchenPkg = "../../../pkg/world/internal/kitchen"
 	pantryPkg  = kitchenPkg + "/pantry"
 	combatPkg  = "../../../internal/testgame/combat"
 	// stalePkg has generated code that is out of date and no lock, and stays that way.
-	stalePkg = "../../../pkg/world/wire/wiregen/testdata/stale"
+	stalePkg = "../../../pkg/world/wiregen/testdata/stale"
 )
 
 // TestCheckPassesOnCheckedInOutputs: `world gen --check` succeeds on the packages whose generated

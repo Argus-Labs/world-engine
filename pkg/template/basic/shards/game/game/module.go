@@ -8,7 +8,7 @@ package game
 
 import (
 	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/transport"
+	"github.com/argus-labs/world-engine/pkg/world/session"
 )
 
 // Modules lists the modules that make up the world, in execution order.
@@ -16,7 +16,7 @@ import (
 //world:game
 func Modules() []world.ModuleDef {
 	return []world.ModuleDef{
-		transport.Module(),
+		session.Module(),
 		world.Module("game",
 			world.Component[PlayerTag](world.Public),
 			world.Component[Health](world.Public),

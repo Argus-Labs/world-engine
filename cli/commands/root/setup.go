@@ -10,8 +10,8 @@ import (
 
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 	"github.com/argus-labs/world-engine/cli/pkg/dnslabel"
+	"github.com/argus-labs/world-engine/cli/pkg/scaffold"
 	"github.com/argus-labs/world-engine/cli/pkg/version"
-	"github.com/argus-labs/world-engine/cli/pkg/worldscaffold"
 )
 
 type SetupCmd struct {
@@ -37,7 +37,7 @@ func (c *SetupCmd) Run(ctx context.Context) error {
 		)
 	}
 
-	tmpl, err := worldscaffold.GetTemplateByName(c.Template)
+	tmpl, err := scaffold.GetTemplateByName(c.Template)
 	if err != nil {
 		return err
 	}
@@ -47,10 +47,10 @@ func (c *SetupCmd) Run(ctx context.Context) error {
 		map[string]any{"template": tmpl.ShortName, "local_template": c.TemplateDir != ""},
 	)
 
-	origin, err := worldscaffold.Instantiate(
+	origin, err := scaffold.Instantiate(
 		ctx,
 		*tmpl,
-		worldscaffold.Source{Dir: c.TemplateDir, Ref: version.WorldEngine()},
+		scaffold.Source{Dir: c.TemplateDir, Ref: version.WorldEngine()},
 		c.Directory,
 	)
 	if err != nil {
@@ -95,10 +95,10 @@ func (c *SetupCmd) Run(ctx context.Context) error {
 	return nil
 }
 
-func prepareProject(ctx context.Context, dir string) (worldscaffold.Requirement, error) {
-	if err := worldscaffold.Tidy(ctx, dir); err != nil {
-		return worldscaffold.Requirement{}, err
+func prepareProject(ctx context.Context, dir string) (scaffold.Requirement, error) {
+	if err := scaffold.Tidy(ctx, dir); err != nil {
+		return scaffold.Requirement{}, err
 	}
 
-	return worldscaffold.EngineRequirement(dir)
+	return scaffold.EngineRequirement(dir)
 }

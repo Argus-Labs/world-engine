@@ -17,10 +17,10 @@ import (
 	"github.com/argus-labs/world-engine/internal/testgame/combat"
 	"github.com/argus-labs/world-engine/pkg/testutils"
 	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/internal/kitchen"
+	"github.com/argus-labs/world-engine/pkg/world/internal/kitchen/pantry"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	"github.com/argus-labs/world-engine/pkg/world/wire/internal/kitchen"
-	"github.com/argus-labs/world-engine/pkg/world/wire/internal/kitchen/pantry"
-	"github.com/argus-labs/world-engine/pkg/world/wire/wiregen"
+	"github.com/argus-labs/world-engine/pkg/world/wiregen"
 )
 
 // fixture is a shard with checked-in generated code, bound to its checked-in lock twice: once

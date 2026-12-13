@@ -14,7 +14,7 @@ import (
 
 	worldvet "github.com/argus-labs/world-engine/pkg/world/vet"
 
-	pkgerrors "github.com/argus-labs/world-engine/cli/internal/errors"
+	"github.com/argus-labs/world-engine/cli/internal/clierr"
 )
 
 // The packages the tests run the command on, relative to this directory.
@@ -144,7 +144,7 @@ func TestVetExitCodes(t *testing.T) {
 
 		_, err := vet(t, Cmd{Packages: []string{seededPkg}})
 		require.NoError(t, err)
-		assert.Zero(t, pkgerrors.ExitCode(err))
+		assert.Zero(t, clierr.ExitCode(err))
 	})
 
 	t.Run("enforce mode with findings", func(t *testing.T) {
@@ -152,8 +152,8 @@ func TestVetExitCodes(t *testing.T) {
 
 		out, err := vet(t, Cmd{Packages: []string{seededPkg}, Enforce: true})
 		require.ErrorIs(t, err, ErrFindings)
-		assert.Equal(t, pkgerrors.ExitFailed, pkgerrors.ExitCode(err))
-		assert.False(t, pkgerrors.ShouldPrint(err), "the report is the message")
+		assert.Equal(t, clierr.ExitFailed, clierr.ExitCode(err))
+		assert.False(t, clierr.ShouldPrint(err), "the report is the message")
 		assert.Contains(t, out, "enforce mode: findings fail the run")
 	})
 
@@ -162,7 +162,7 @@ func TestVetExitCodes(t *testing.T) {
 
 		out, err := vet(t, Cmd{Packages: []string{seededPkg}, Enforce: true, JSON: true})
 		require.ErrorIs(t, err, ErrFindings)
-		assert.Equal(t, pkgerrors.ExitFailed, pkgerrors.ExitCode(err))
+		assert.Equal(t, clierr.ExitFailed, clierr.ExitCode(err))
 
 		var report Report
 
@@ -180,8 +180,8 @@ func TestVetExitCodes(t *testing.T) {
 		out, err := vet(t, Cmd{Packages: []string{brokenPkg}})
 		require.Error(t, err)
 		require.NotErrorIs(t, err, ErrFindings)
-		assert.Equal(t, pkgerrors.ExitUsage, pkgerrors.ExitCode(err))
-		assert.True(t, pkgerrors.ShouldPrint(err))
+		assert.Equal(t, clierr.ExitUsage, clierr.ExitCode(err))
+		assert.True(t, clierr.ShouldPrint(err))
 		assert.Empty(t, out, "no report of a check that was not made")
 	})
 
@@ -190,7 +190,7 @@ func TestVetExitCodes(t *testing.T) {
 
 		_, err := vet(t, Cmd{Packages: []string{"./testdata/no-such-package"}, Enforce: true})
 		require.Error(t, err)
-		assert.Equal(t, pkgerrors.ExitUsage, pkgerrors.ExitCode(err))
+		assert.Equal(t, clierr.ExitUsage, clierr.ExitCode(err))
 	})
 }
 

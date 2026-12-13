@@ -28,6 +28,22 @@ The [quickstart](docs/quickstart.mdx) walks through a playable example. See
 [clients](docs/world/clients.mdx) for Go, C# and Unity. The framework is under
 active development and its APIs can change.
 
+## Go packages
+
+Start with [world](pkg/world) for modules, systems and ticks. Use
+[worldtest](pkg/world/worldtest) to run the same game under a manual clock.
+
+| Task | Package under `pkg/world` |
+| --- | --- |
+| Configure or embed a game server | [server](pkg/world/server) |
+| Connect players and handle session events | [session](pkg/world/session) |
+| Apply client state updates | [replica](pkg/world/replica) |
+| Send messages between shards | [intershard](pkg/world/intershard) |
+| Simulate 2D bodies and collisions | [physics](pkg/world/physics) |
+| Record and replay ticks | [journal](pkg/world/journal) |
+| Read wire schemas and codecs | [wire](pkg/world/wire) |
+| Generate schemas and client code | [wiregen](pkg/world/wiregen) |
+
 ## Development
 
 Install [proto](https://moonrepo.dev/docs/proto/install), then run `proto trust && proto install`

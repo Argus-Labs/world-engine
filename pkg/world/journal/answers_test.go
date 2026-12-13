@@ -9,7 +9,7 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/world/journal"
-	"github.com/argus-labs/world-engine/pkg/world/transport"
+	"github.com/argus-labs/world-engine/pkg/world/session"
 )
 
 // Old version 3 files may contain a saved reply. Preserve that reply when
@@ -18,7 +18,7 @@ func TestRecoveryAnswersWhatTheLogRecords(t *testing.T) {
 	t.Parallel()
 
 	// The number a session hands a command to the shard under: the client's number with its
-	// sequence space above it, as transport.Memory reads it back.
+	// sequence space above it, as session.Memory reads it back.
 	const seq = 1<<63 | 1<<32 | 1
 
 	ctx := testContext(t)
@@ -88,7 +88,7 @@ func TestRecoveryAnswersWhatTheLogRecords(t *testing.T) {
 		opts := l.options()
 		opts.ModuleConfig = []byte(config)
 
-		memory := transport.NewMemory(0)
+		memory := session.NewMemory(0)
 		answer := ""
 
 		opts.OnRecoveredTick = func(res world.TickResult) {

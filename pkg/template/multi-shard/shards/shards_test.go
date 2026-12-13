@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"github.com/nats-io/nats-server/v2/server"
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natstest "github.com/nats-io/nats-server/v2/test"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -30,9 +30,9 @@ import (
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/chat"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/game/game"
 	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/host"
-	"github.com/argus-labs/world-engine/pkg/world/isc"
-	"github.com/argus-labs/world-engine/pkg/world/transport"
+	"github.com/argus-labs/world-engine/pkg/world/intershard"
+	"github.com/argus-labs/world-engine/pkg/world/server"
+	"github.com/argus-labs/world-engine/pkg/world/session"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
 	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
@@ -204,7 +204,7 @@ func TestTheShardsAgreeOnTheMessagesTheyExchange(t *testing.T) {
 // The two shards as hosts
 // -------------------------------------------------------------------------------------------------
 
-// probe is a host.Link through which the test drives a shard: it admits the commands the test
+// probe is a server.Link through which the test drives a shard: it admits the commands the test
 // queues, as the session service admits a client's, and shows the test every tick the shard
 // committed. The host calls it from the goroutine that ticks the shard.
 type probe struct {
@@ -219,7 +219,7 @@ type probe struct {
 	rejected []string
 }
 
-var _ host.Link = (*probe)(nil)
+var _ server.Link = (*probe)(nil)
 
 // send queues a command for the shard's next tick.
 func (p *probe) send(from world.Identity, command any) {
@@ -278,7 +278,7 @@ func (*probe) Close(context.Context) error { return nil }
 func startBroker(t *testing.T) string {
 	t.Helper()
 
-	srv := natstest.RunServer(&server.Options{
+	srv := natstest.RunServer(&natsserver.Options{
 		Host: "127.0.0.1", Port: -1, NoLog: true, NoSigs: true,
 		JetStream: true, StoreDir: t.TempDir(),
 	})
@@ -307,7 +307,7 @@ type shardOptions struct {
 
 // served is a shard that serve runs.
 type served struct {
-	host *host.Host
+	host *server.Server
 	// stop stops the shard cleanly, once.
 	stop func()
 }
@@ -319,7 +319,7 @@ func serve(t *testing.T, opts shardOptions) served {
 
 	log := zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.WarnLevel)
 
-	hostOpts := host.Options{
+	hostOpts := server.Options{
 		Project:    project,
 		ShardID:    opts.name,
 		TickRate:   tickRate,
@@ -330,7 +330,7 @@ func serve(t *testing.T, opts shardOptions) served {
 		// The link's operations are served on the management listener.
 		ManagementListen: "127.0.0.1:0",
 		ModuleConfig:     opts.config,
-		AuthMode:         transport.AuthModeDev,
+		AuthMode:         session.AuthModeDev,
 		MeterProvider:    opts.meter,
 		Log:              log,
 	}
@@ -338,7 +338,7 @@ func serve(t *testing.T, opts shardOptions) served {
 	shardlink.Attach(&hostOpts, opts.nats, log)
 	hostOpts.Links = append(hostOpts.Links, opts.probe)
 
-	h, err := host.New(hostOpts, opts.modules...)
+	h, err := server.New(hostOpts, opts.modules...)
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -542,22 +542,27 @@ func TestAShardServesWithoutTheBroker(t *testing.T) {
 func TestAttachBoundsTheOutboxAndOffersTheLinkToOperators(t *testing.T) {
 	t.Parallel()
 
-	opts := host.Options{Project: project, ShardID: bridge.GameShard, Lock: game.WireLock(), Codecs: game.WireCodecs()}
+	opts := server.Options{
+		Project: project,
+		ShardID: bridge.GameShard,
+		Lock:    game.WireLock(),
+		Codecs:  game.WireCodecs(),
+	}
 	shardlink.Attach(&opts, "", zerolog.Nop())
 
 	require.NotNil(t, opts.Outbox.Size, "a byte budget (WORLD_OUTBOX_BYTES) needs a measure")
-	assert.Equal(t, isc.DefaultMaxPayload, opts.Outbox.MessageBytes)
+	assert.Equal(t, intershard.DefaultMaxPayload, opts.Outbox.MessageBytes)
 
 	require.Len(t, opts.Links, 1)
 
-	link, ok := opts.Links[0].(host.OperableLink)
+	link, ok := opts.Links[0].(server.OperableLink)
 	require.True(t, ok, "the host serves no operations of a link that is not an OperableLink")
 	assert.Empty(t, link.Parked())
-	require.ErrorIs(t, link.Retry(bridge.Chat(project)), isc.ErrNotParked)
-	require.ErrorIs(t, link.Drop(bridge.Chat(project)), isc.ErrNotParked)
+	require.ErrorIs(t, link.Retry(bridge.Chat(project)), intershard.ErrNotParked)
+	require.ErrorIs(t, link.Drop(bridge.Chat(project)), intershard.ErrNotParked)
 
 	// WORLD_OUTBOX_MESSAGE_BYTES is read before Configure runs, and stays.
-	capped := host.Options{
+	capped := server.Options{
 		Project: project, ShardID: bridge.GameShard, Lock: game.WireLock(), Codecs: game.WireCodecs(),
 		Outbox: world.OutboxLimits{MessageBytes: 4096},
 	}
@@ -630,7 +635,7 @@ func TestAnOperatorReachesTheGameShardsLink(t *testing.T) {
 	var names []string
 
 	for _, scope := range collected.ScopeMetrics {
-		if scope.Scope.Name != isc.MeterName {
+		if scope.Scope.Name != intershard.MeterName {
 			continue
 		}
 

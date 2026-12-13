@@ -8,8 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/argus-labs/world-engine/pkg/world/internal/kitchen"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	"github.com/argus-labs/world-engine/pkg/world/wire/internal/kitchen"
 )
 
 // benchRow is one value to encode, with both codecs for its type, its encoding and an equal value

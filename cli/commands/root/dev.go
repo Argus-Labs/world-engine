@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	pkgerrors "github.com/argus-labs/world-engine/cli/internal/errors"
+	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/shardbin"
 )
 
@@ -43,7 +43,7 @@ func (c *DevCmd) Run(ctx context.Context) error {
 	err = shardbin.Serve(ctx, target, os.Stdout, os.Stderr)
 	// go run exits 1 on interrupt even when the shard stopped cleanly.
 	if ctx.Err() != nil {
-		return pkgerrors.WithExitCode(ctx.Err(), 130)
+		return clierr.WithExitCode(ctx.Err(), 130)
 	}
 
 	return err

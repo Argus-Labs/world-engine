@@ -1,7 +1,7 @@
 package service
 
 import (
-	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
+	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
 )
 
 type Config struct {

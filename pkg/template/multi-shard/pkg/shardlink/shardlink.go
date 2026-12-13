@@ -1,7 +1,7 @@
 //world:allow nondet this package wires a shard to its broker and is not part of the simulation
 
 // Package shardlink connects a shard of the project to the others: it gives the World host
-// the inter-shard link (isc) that publishes what the shard's systems post and feeds it what the
+// the inter-shard link that publishes what the shard's systems post and feeds it what the
 // other shards post to it, over the project's NATS server.
 //
 // Configure configures the link and project used by both the game and its journal.
@@ -59,8 +59,8 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/host"
-	"github.com/argus-labs/world-engine/pkg/world/isc"
+	"github.com/argus-labs/world-engine/pkg/world/intershard"
+	"github.com/argus-labs/world-engine/pkg/world/server"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
@@ -81,8 +81,8 @@ func Project() string {
 
 // Configure attaches the link after the generated definition supplies its
 // protocol. The journal records the same configuration as the systems.
-func Configure(shard, project string, config []byte) func(*host.Options) {
-	return func(opts *host.Options) {
+func Configure(shard, project string, config []byte) func(*server.Options) {
+	return func(opts *server.Options) {
 		opts.Project = project
 		opts.ModuleConfig = config
 
@@ -96,24 +96,24 @@ func Configure(shard, project string, config []byte) func(*host.Options) {
 
 // Attach adds the inter-shard link of the shard opts names (Project and ShardID) to its links,
 // built with its wire lock, codecs and tick rate, and sets what the link needs of the host, as
-// package isc's documentation shows:
+// package intershard's documentation shows:
 //
-//   - The outbox limits. A message is measured as the link publishes it (isc.Sizer), and the
+//   - The outbox limits. A message is measured as the link publishes it (intershard.Sizer), and the
 //     largest the shard may post is the broker's default max_payload, unless
 //     WORLD_OUTBOX_MESSAGE_BYTES says otherwise. Post.To then refuses a message the broker
 //     would refuse, and the systems see it in the tick that posts it, where it would otherwise
 //     park its destination. The limits are part of the journal's config hash, so every mode of
-//     the binary needs them, including replay. Configure sets them before host.Main.
+//     the binary needs them, including replay. Configure sets them before server.Main.
 //   - The link's metrics, on the host's meter provider: Options.MeterProvider, or else the
-//     process's global one, which host.Run installs.
+//     process's global one, which server.Run installs.
 //
 // url is the NATS server's URL (empty means nats.DefaultURL), and log receives the link's log.
-func Attach(opts *host.Options, url string, log zerolog.Logger) {
+func Attach(opts *server.Options, url string, log zerolog.Logger) {
 	addr := world.ShardAddress(opts.Project, opts.ShardID)
 
-	opts.Outbox.Size = isc.Sizer(addr, opts.Lock, opts.Codecs...)
+	opts.Outbox.Size = intershard.Sizer(addr, opts.Lock, opts.Codecs...)
 	if opts.Outbox.MessageBytes == 0 {
-		opts.Outbox.MessageBytes = isc.DefaultMaxPayload
+		opts.Outbox.MessageBytes = intershard.DefaultMaxPayload
 	}
 
 	provider := opts.MeterProvider
@@ -127,7 +127,7 @@ func Attach(opts *host.Options, url string, log zerolog.Logger) {
 		Lock:     opts.Lock,
 		Codecs:   opts.Codecs,
 		TickRate: opts.TickRate,
-		Meter:    provider.Meter(isc.MeterName),
+		Meter:    provider.Meter(intershard.MeterName),
 		Log:      log,
 	}))
 }
@@ -150,24 +150,24 @@ type Options struct {
 	Log zerolog.Logger
 }
 
-// Link is a host.Link that connects to NATS and builds the isc link when the host calls
-// Recovered, which is the first moment the shard it serves exists. It is a host.OperableLink:
+// Link is a server.Link that connects to NATS and builds the inter-shard link when the host calls
+// Recovered, which is the first moment the shard it serves exists. It is a server.OperableLink:
 // the host serves its Parked, Retry and Drop to operators.
 type Link struct {
 	opts  Options
 	conn  *nats.Conn
-	inner *isc.Link
+	inner *intershard.Link
 }
 
-var _ host.OperableLink = (*Link)(nil)
+var _ server.OperableLink = (*Link)(nil)
 
 // New returns a link that has not connected to anything yet.
 func New(opts Options) *Link {
 	return &Link{opts: opts}
 }
 
-// Recovered implements host.Link: it binds the wire catalog to the recovered shard, starts
-// connecting to the broker, and starts the isc link.
+// Recovered implements server.Link: it binds the wire catalog to the recovered shard, starts
+// connecting to the broker, and starts the inter-shard link.
 func (l *Link) Recovered(shard *world.World, history uint64, durable world.TickNum) error {
 	catalog, err := wire.BindText(shard.Schema(), l.opts.Lock, l.opts.Codecs...)
 	if err != nil {
@@ -201,7 +201,7 @@ func (l *Link) Recovered(shard *world.World, history uint64, durable world.TickN
 		return fmt.Errorf("shardlink: connect to NATS at %s: %w", url, err)
 	}
 
-	inner, err := isc.New(isc.Options{
+	inner, err := intershard.New(intershard.Options{
 		Address:  l.opts.Address,
 		Conn:     conn,
 		Catalog:  catalog,
@@ -226,7 +226,7 @@ func (l *Link) Recovered(shard *world.World, history uint64, durable world.TickN
 	return nil
 }
 
-// Admit implements host.Link.
+// Admit implements server.Link.
 func (l *Link) Admit(dst []world.Input) []world.Input {
 	if l.inner == nil {
 		return dst
@@ -235,21 +235,21 @@ func (l *Link) Admit(dst []world.Input) []world.Input {
 	return l.inner.Admit(dst)
 }
 
-// Committed implements host.Link.
+// Committed implements server.Link.
 func (l *Link) Committed(res *world.TickResult, replies []world.Reply) {
 	if l.inner != nil {
 		l.inner.Committed(res, replies)
 	}
 }
 
-// Durable implements host.Link.
+// Durable implements server.Link.
 func (l *Link) Durable(through world.TickNum) {
 	if l.inner != nil {
 		l.inner.Durable(through)
 	}
 }
 
-// Close implements host.Link: it stops the isc link and then closes the connection. A link that
+// Close implements server.Link: it stops the inter-shard link and then closes the connection. A link that
 // never started has nothing to close.
 func (l *Link) Close(ctx context.Context) error {
 	if l.inner == nil {
@@ -266,9 +266,9 @@ func (l *Link) Close(ctx context.Context) error {
 	return nil
 }
 
-// Parked implements host.OperableLink: the destinations the isc link has parked. A link that
+// Parked implements server.OperableLink: the destinations the inter-shard link has parked. A link that
 // has not started has parked none.
-func (l *Link) Parked() []host.ParkedDestination {
+func (l *Link) Parked() []server.ParkedDestination {
 	if l.inner == nil {
 		return nil
 	}
@@ -276,10 +276,10 @@ func (l *Link) Parked() []host.ParkedDestination {
 	return l.inner.Parked()
 }
 
-// Retry implements host.OperableLink.
+// Retry implements server.OperableLink.
 func (l *Link) Retry(to world.Address) error {
 	if l.inner == nil {
-		return fmt.Errorf("shardlink: retry %s: %w", to, isc.ErrNotParked)
+		return fmt.Errorf("shardlink: retry %s: %w", to, intershard.ErrNotParked)
 	}
 
 	if err := l.inner.Retry(to); err != nil {
@@ -289,10 +289,10 @@ func (l *Link) Retry(to world.Address) error {
 	return nil
 }
 
-// Drop implements host.OperableLink.
+// Drop implements server.OperableLink.
 func (l *Link) Drop(to world.Address) error {
 	if l.inner == nil {
-		return fmt.Errorf("shardlink: drop the refused message of %s: %w", to, isc.ErrNotParked)
+		return fmt.Errorf("shardlink: drop the refused message of %s: %w", to, intershard.ErrNotParked)
 	}
 
 	if err := l.inner.Drop(to); err != nil {

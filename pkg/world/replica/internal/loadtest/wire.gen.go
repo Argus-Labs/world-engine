@@ -11,13 +11,13 @@ import (
 //go:embed world.lock
 var wireLock string
 
-// WireLock returns the text of the world.lock these codecs were generated from. A host passes it to
+// WireLock returns the text of the world.lock these codecs were generated from. A server passes it to
 // wire.BindText, which refuses to start a shard whose types the lock does not pin.
 func WireLock() string {
 	return wireLock
 }
 
-// WireCodecs returns the generated codec of every type this package's modules register. A host
+// WireCodecs returns the generated codec of every type this package's modules register. A server
 // passes them to wire.Bind, which uses each in place of the codec it would build from reflection.
 func WireCodecs() []wire.Generated {
 	return []wire.Generated{

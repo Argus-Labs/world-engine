@@ -15,9 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/cli/commands/replay"
+	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
-	"github.com/argus-labs/world-engine/cli/internal/shardv2"
-	"github.com/argus-labs/world-engine/cli/pkg/worldscaffold"
+	"github.com/argus-labs/world-engine/cli/pkg/scaffold"
 )
 
 // quickstartPage is the documentation page TestDevLoopOnTheQuickstart follows, from the
@@ -41,18 +41,18 @@ func TestDevLoopOnTheQuickstart(t *testing.T) {
 	files := quickstartFiles(t, filepath.Join(engine, filepath.FromSlash(quickstartPage)))
 
 	// --- world setup my-game -t bare --template-dir <checkout>
-	bare, err := worldscaffold.GetTemplateByName("bare")
+	bare, err := scaffold.GetTemplateByName("bare")
 	require.NoError(t, err)
 
 	dir := filepath.Join(t.TempDir(), "my-game")
-	origin, err := worldscaffold.Instantiate(t.Context(), *bare,
-		worldscaffold.Source{Dir: filepath.Join(engine, "pkg", "template")}, dir)
+	origin, err := scaffold.Instantiate(t.Context(), *bare,
+		scaffold.Source{Dir: filepath.Join(engine, "pkg", "template")}, dir)
 	require.NoError(t, err)
 	assert.Equal(t, engine, origin.Checkout)
 
-	req, err := worldscaffold.EngineRequirement(dir)
+	req, err := scaffold.EngineRequirement(dir)
 	require.NoError(t, err)
-	assert.Equal(t, worldscaffold.Requirement{Version: "v0.0.0", Replacement: engine}, req,
+	assert.Equal(t, scaffold.Requirement{Version: "v0.0.0", Replacement: engine}, req,
 		"a project from a local template builds against the checkout it came from")
 
 	buildAgainst(t, dir, engine)
@@ -92,7 +92,7 @@ func TestDevLoopOnTheQuickstart(t *testing.T) {
 
 	journal := filepath.Join(t.TempDir(), "journal")
 	shard := p.startShard(ctx, t, "game", "WORLD_JOURNAL_DIR="+journal, "WORLD_DEBUG=true")
-	client := shardv2.New(shard.url, shardv2.Management{URL: shard.management})
+	client := shardclient.New(shard.url, shardclient.Management{URL: shard.management})
 
 	out, status = p.world(t, "debug", "inspect", "game.Collect", "--url", shard.management, "--json")
 	require.Zero(t, status, out)

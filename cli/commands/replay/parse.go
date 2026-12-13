@@ -12,7 +12,7 @@ import (
 // counts is how the replay mode's summary says how each tick was checked.
 const counts = `ticks=(\d+) verified=(\d+) reconstructed=(\d+) unverified=(\d+)`
 
-// The lines the replay mode of a shard binary prints, which the host package documents and keeps
+// The lines the replay mode of a shard binary prints, which the server package documents and keeps
 // stable. The journal directory can hold anything a path can, spaces included, so each line is
 // matched whole and the directory is whatever stands between the fixed parts.
 var (

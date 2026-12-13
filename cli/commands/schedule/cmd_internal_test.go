@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	pkgerrors "github.com/argus-labs/world-engine/cli/internal/errors"
+	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/shardbin"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
 )
@@ -150,7 +150,7 @@ func TestScheduleThatCouldNotRunExitsWithUsage(t *testing.T) {
 
 			err := cmd.schedule(t.Context(), &out)
 			require.ErrorContains(t, err, tt.want)
-			assert.Equal(t, pkgerrors.ExitUsage, pkgerrors.ExitCode(err))
+			assert.Equal(t, clierr.ExitUsage, clierr.ExitCode(err))
 			assert.NotContains(t, err.Error(), "exit status")
 			assert.Empty(t, out.String())
 		})

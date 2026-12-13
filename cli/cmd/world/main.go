@@ -11,7 +11,7 @@ import (
 	"github.com/getsentry/sentry-go"
 
 	"github.com/argus-labs/world-engine/cli/commands/root"
-	pkgerrors "github.com/argus-labs/world-engine/cli/internal/errors"
+	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/logger"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 )
@@ -39,7 +39,7 @@ func run(args []string) int {
 	)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		return pkgerrors.ExitFailed
+		return clierr.ExitFailed
 	}
 
 	if args[0] == "post-installation" {
@@ -53,7 +53,7 @@ func run(args []string) int {
 	command, err := parser.Parse(args)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "world: %v\nRun 'world --help' for usage.\n", err)
-		return pkgerrors.ExitUsage
+		return clierr.ExitUsage
 	}
 
 	logger.SetVerboseMode(cli.Verbose)
@@ -76,10 +76,10 @@ func run(args []string) int {
 	command.BindTo(ctx, (*context.Context)(nil))
 
 	err = command.Run()
-	if err != nil && pkgerrors.ShouldPrint(err) {
+	if err != nil && clierr.ShouldPrint(err) {
 		sentry.CaptureException(err)
 		fmt.Fprintln(os.Stderr, "world:", err)
 	}
 
-	return pkgerrors.ExitCode(err)
+	return clierr.ExitCode(err)
 }

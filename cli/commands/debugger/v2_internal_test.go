@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/cli/internal/debug"
+	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
-	"github.com/argus-labs/world-engine/cli/internal/shardv2"
 )
 
 // parse reads a `world debug` command line.
@@ -157,7 +157,7 @@ func TestDebugCommandsOnAV2Shard(t *testing.T) {
 // listener's token from --token or from WORLD_MANAGEMENT_TOKEN; without it the shard refuses
 // it. Not parallel: it sets the variable.
 func TestDebugCommandsOnTheManagementListener(t *testing.T) {
-	t.Setenv(shardv2.TokenEnv, "")
+	t.Setenv(shardclient.TokenEnv, "")
 
 	shard := shardtest.Start(t, shardtest.Options{ManagementToken: "s3cret"})
 	ctx := t.Context()
@@ -197,7 +197,7 @@ func TestDebugCommandsOnTheManagementListener(t *testing.T) {
 	require.False(t, paused())
 
 	// The token from the environment, as the shard itself reads it.
-	t.Setenv(shardv2.TokenEnv, "s3cret")
+	t.Setenv(shardclient.TokenEnv, "s3cret")
 
 	cmd, err = parse(t, "pause", "--url", shard.ManagementURL)
 	require.NoError(t, err)
@@ -210,7 +210,7 @@ func TestDebugCommandsOnTheManagementListener(t *testing.T) {
 // world at the management listener its container publishes, with the token the container keeps,
 // and not through the edge, which a shard on the new runtime serves no debug service on.
 func TestDebugCommandsOnAWorldsShard(t *testing.T) {
-	t.Setenv(shardv2.TokenEnv, "")
+	t.Setenv(shardclient.TokenEnv, "")
 
 	shard := shardtest.Start(t, shardtest.Options{ManagementToken: "c0nta1ner"})
 	t.Chdir(dirWithToml(t, `organization = "o"
@@ -222,7 +222,7 @@ id = "game"
 
 	world := Connection{
 		Protocol: "auto",
-		management: func(_ context.Context, project, instance string) (shardv2.Management, error) {
+		management: func(_ context.Context, project, instance string) (shardclient.Management, error) {
 			require.Equal(t, "demo", project)
 			require.Equal(t, "game", instance)
 
@@ -253,7 +253,7 @@ func TestDebugOfAWorldsShardSaysWhyNothingAnswers(t *testing.T) {
 	closed := shardtest.Start(t, shardtest.Options{})
 	closed.Stop()
 
-	at := shardv2.Management{URL: closed.ManagementURL, Token: "s3cr3t-token"}
+	at := shardclient.Management{URL: closed.ManagementURL, Token: "s3cr3t-token"}
 	client := debug.DialInstance(at, shard.URL, debug.ProtocolAuto)
 
 	_, err := debug.Pause(t.Context(), client, "game")
@@ -262,7 +262,11 @@ func TestDebugOfAWorldsShardSaysWhyNothingAnswers(t *testing.T) {
 	assert.NotContains(t, err.Error(), at.Token, "an error prints no token")
 
 	// A container from before the listener was published: the edge address alone.
-	_, err = debug.Pause(t.Context(), debug.DialInstance(shardv2.Management{}, shard.URL, debug.ProtocolAuto), "game")
+	_, err = debug.Pause(
+		t.Context(),
+		debug.DialInstance(shardclient.Management{}, shard.URL, debug.ProtocolAuto),
+		"game",
+	)
 	require.ErrorContains(t, err, "its container publishes no management listener")
 
 	_, paused := shard.Tick()

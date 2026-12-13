@@ -12,18 +12,18 @@ import (
 
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
 
+	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/debug"
-	errorspkg "github.com/argus-labs/world-engine/cli/internal/errors"
 	"github.com/argus-labs/world-engine/cli/internal/printer"
-	"github.com/argus-labs/world-engine/cli/internal/shardv2"
+	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 	"github.com/argus-labs/world-engine/cli/internal/tui/component/logtail"
 	"github.com/argus-labs/world-engine/cli/internal/tui/component/phasebox"
-	tablepageselect "github.com/argus-labs/world-engine/cli/internal/tui/component/table_page_select"
+	"github.com/argus-labs/world-engine/cli/internal/tui/component/tableselect"
 	"github.com/argus-labs/world-engine/cli/pkg/docker"
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
 	"github.com/argus-labs/world-engine/cli/pkg/local"
-	"github.com/argus-labs/world-engine/cli/pkg/worldstatus"
+	"github.com/argus-labs/world-engine/cli/pkg/status"
 )
 
 // LogsCmd opens the picker only on an interactive terminal without a query.
@@ -50,7 +50,7 @@ func (c *LogsCmd) Run(ctx context.Context) error {
 
 		err := runLogSelectionEntry(ctx, rt, cfg, dockerClient)
 		if ctx.Err() != nil {
-			return errorspkg.NewSilent(ctx.Err())
+			return clierr.NewSilent(ctx.Err())
 		}
 
 		return err
@@ -62,7 +62,7 @@ func (c *LogsCmd) stream(ctx context.Context, rt *local.Runtime) error {
 		return eris.New("--tail must be between 1 and 2000")
 	}
 
-	opts := worldstatus.LogsOpts{TailLines: c.Tail, Follow: c.Follow, MissingIsError: true}
+	opts := status.LogsOpts{TailLines: c.Tail, Follow: c.Follow, MissingIsError: true}
 	if opts.TailLines == 0 {
 		opts.TailLines = 100
 	}
@@ -74,7 +74,7 @@ func (c *LogsCmd) stream(ctx context.Context, rt *local.Runtime) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	lines := make(chan worldstatus.LogLine)
+	lines := make(chan status.LogLine)
 	done := make(chan error, 1)
 
 	go func() {
@@ -99,7 +99,7 @@ func (c *LogsCmd) stream(ctx context.Context, rt *local.Runtime) error {
 
 		if err != nil {
 			cancel()
-			return errorspkg.JoinFailures(err, <-done)
+			return clierr.JoinFailures(err, <-done)
 		}
 	}
 
@@ -162,7 +162,7 @@ func runShardLogSelectionLoop(
 	for {
 		idx, hotkey, err := selectLogTarget(ctx, targets, true)
 		if err != nil {
-			return errorspkg.NewSilent(err)
+			return clierr.NewSilent(err)
 		}
 
 		// Index 0 is "All shards" when includeAll=true; 1..N is each target.
@@ -181,7 +181,7 @@ func runShardLogSelectionLoop(
 		err = logtail.Run(ctx, streamer, reloadFn, extras)
 		if err != nil {
 			if eris.Is(err, context.Canceled) {
-				return errorspkg.NewSilent(err)
+				return clierr.NewSilent(err)
 			}
 
 			return eris.Wrap(err, "tail logs")
@@ -239,11 +239,11 @@ func dispatchLogTarget(
 ) (logtail.StreamFn, func(context.Context, bool) error, []logtail.ExtraAction) {
 	if sel != nil && sel.IsPlatform() {
 		name := sel.Container
-		streamer := func(ctx context.Context, out chan<- worldstatus.LogLine) error {
+		streamer := func(ctx context.Context, out chan<- status.LogLine) error {
 			return rt.StreamContainerLogs(
 				ctx,
 				name,
-				worldstatus.LogsOpts{TailLines: logtail.HistoryLines, Follow: true},
+				status.LogsOpts{TailLines: logtail.HistoryLines, Follow: true},
 				out,
 			)
 		}
@@ -261,8 +261,8 @@ func dispatchLogTarget(
 		instanceIDsForReload = []string{sel.Instance}
 	}
 
-	streamer := func(ctx context.Context, out chan<- worldstatus.LogLine) error {
-		return rt.StreamShardLogs(ctx, worldstatus.LogsOpts{
+	streamer := func(ctx context.Context, out chan<- status.LogLine) error {
+		return rt.StreamShardLogs(ctx, status.LogsOpts{
 			InstanceNames: instanceNames,
 			Follow:        true,
 			TailLines:     logtail.HistoryLines,
@@ -289,7 +289,7 @@ func debugActions(rt *local.Runtime, cfg *service.Config, sel *logTarget) []logt
 	return debugActionsAt(func(ctx context.Context) cardinalv1connect.DebugServiceClient {
 		at, err := rt.ShardManagement(ctx, instance)
 		if err != nil {
-			at = shardv2.Management{}
+			at = shardclient.Management{}
 		}
 
 		return debug.DialInstance(at, api, debug.ProtocolAuto)
@@ -323,10 +323,10 @@ func debugActionsAt(
 // reloadExtraKeys binds the picker's reload hotkeys to their action tokens,
 // taking the bindings from the same definition the tail view uses so 'r' means
 // the same thing in both and the legend cannot drift from what is bound.
-func reloadExtraKeys() []tablepageselect.ExtraKey {
+func reloadExtraKeys() []tableselect.ExtraKey {
 	keys := logtail.DefaultReloadKeys()
 
-	return []tablepageselect.ExtraKey{
+	return []tableselect.ExtraKey{
 		{Binding: keys.Reload, Action: hotkeyReload},
 		{Binding: keys.PurgeReload, Action: hotkeyPurgeReload, Secondary: true},
 	}
@@ -357,7 +357,7 @@ func selectLogTarget(
 		rows = append(rows, []string{t.Instance})
 	}
 
-	return tablepageselect.RunWithHotkeys(
+	return tableselect.RunWithHotkeys(
 		ctx,
 		"Select instance to view logs",
 		[]string{"Logs"},

@@ -12,9 +12,9 @@ import (
 	"github.com/argus-labs/world-engine/internal/testgame/combat"
 	"github.com/argus-labs/world-engine/pkg/testutils"
 	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/internal/kitchen"
+	"github.com/argus-labs/world-engine/pkg/world/internal/kitchen/pantry"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	"github.com/argus-labs/world-engine/pkg/world/wire/internal/kitchen"
-	"github.com/argus-labs/world-engine/pkg/world/wire/internal/kitchen/pantry"
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 

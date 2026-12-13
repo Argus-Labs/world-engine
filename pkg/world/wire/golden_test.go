@@ -19,9 +19,9 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/world/fixed"
+	"github.com/argus-labs/world-engine/pkg/world/internal/kitchen"
+	"github.com/argus-labs/world-engine/pkg/world/internal/kitchen/pantry"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
-	"github.com/argus-labs/world-engine/pkg/world/wire/internal/kitchen"
-	"github.com/argus-labs/world-engine/pkg/world/wire/internal/kitchen/pantry"
 )
 
 var updateGolden = flag.Bool("update", false, "rewrite the golden files from what the codecs write now")
