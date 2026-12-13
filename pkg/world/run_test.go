@@ -20,7 +20,7 @@ func (s firstTick) Run(world.Tick) {
 func TestNewInMemory(t *testing.T) {
 	t.Parallel()
 
-	mod := world.Module("game", world.Singleton[counterSingleton](), world.Init[firstTick]())
+	mod := world.Module("game", world.Singleton[counterSingleton](), world.Init(firstTick{}))
 	w, err := world.New(world.Define(world.Options{}, []world.ModuleDef{mod}, func(...world.ModuleDef) {
 		t.Fatal("manual play started the server")
 	}))
@@ -112,7 +112,7 @@ func (failStartup) Run(world.Tick) { panic("startup failed") }
 func TestDefinitionDoesNotStartSimulationDuringInspection(t *testing.T) {
 	t.Parallel()
 
-	mod := world.Module("test", world.Init[failStartup]())
+	mod := world.Module("test", world.Init(failStartup{}))
 	def := world.Define(world.Options{}, []world.ModuleDef{mod}, func(...world.ModuleDef) {})
 	w, err := world.New(def)
 	require.NoError(t, err)
@@ -125,4 +125,53 @@ func TestDefinitionDoesNotStartSimulationDuringInspection(t *testing.T) {
 	require.ErrorIs(t, err, world.ErrInitFailed)
 	_, err = local.Tick()
 	require.ErrorIs(t, err, world.ErrInitFailed)
+}
+
+func TestStandaloneModuleRetainsItsDeclarations(t *testing.T) {
+	t.Parallel()
+
+	opts := []world.Option{world.Public}
+	parts := []world.Part{world.Singleton[counterSingleton](opts...)}
+	mod := world.Module("solo", parts...)
+	opts[0] = world.Private
+	parts[0] = nil
+
+	w, err := world.New(mod)
+	require.NoError(t, err)
+	require.Len(t, w.Schema(), 1)
+	assert.Equal(t, world.Public, w.Schema()[0].Visibility)
+	require.NoError(t, world.SetSingleton(w, counterSingleton{Value: 3}))
+
+	other, err := world.New(mod)
+	require.NoError(t, err)
+
+	value, ok := world.GetSingleton[counterSingleton](other)
+	require.True(t, ok)
+	assert.Zero(t, value.Value)
+}
+
+func TestManifestValidation(t *testing.T) {
+	t.Parallel()
+
+	for _, m := range []world.Manifest{nil, (*world.Definition)(nil), (*world.ModuleDef)(nil), world.Definition{}} {
+		_, err := world.New(m)
+		require.Error(t, err)
+
+		_, _, err = world.SimulationConfig(m)
+		require.Error(t, err)
+	}
+
+	mod := world.Module("game")
+	settings := world.Options{Stages: []world.StageName{"first"}}
+	def := world.Define(settings, []world.ModuleDef{mod}, func(...world.ModuleDef) {})
+	opts, mods, err := world.SimulationConfig(&def)
+	require.NoError(t, err)
+
+	opts.Stages[0] = "changed"
+	mods[0].Name = "changed"
+
+	opts, mods, err = world.SimulationConfig(def)
+	require.NoError(t, err)
+	assert.Equal(t, world.StageName("first"), opts.Stages[0])
+	assert.Equal(t, "game", mods[0].Name)
 }

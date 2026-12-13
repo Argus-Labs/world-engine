@@ -208,7 +208,7 @@ func newMatrixShard(t testing.TB, cfg matrixConfig) *world.World {
 		world.Module("before", world.Singleton[probedBefore](),
 			world.System(probeBeforeStep{GatherAlways: cfg.gatherAlways})),
 		physics.Module(physics.Config{Gravity: vec(0, -10), Workers: cfg.workers}),
-		world.Module("after", world.Singleton[probedAfter](), world.System[probeAfterStep]()),
+		world.Module("after", world.Singleton[probedAfter](), world.System(probeAfterStep{})),
 	)
 	require.NoError(t, err)
 

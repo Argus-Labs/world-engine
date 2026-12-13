@@ -76,9 +76,9 @@ func pingModule() world.ModuleDef {
 		world.Singleton[sigTrace](),
 		world.Signal[sigPing](),
 		world.Signal[sigExt](world.External),
-		world.System[pingFirst](),
-		world.System[pingMiddle](),
-		world.System[pingLast](),
+		world.System(pingFirst{}),
+		world.System(pingMiddle{}),
+		world.System(pingLast{}),
 	)
 }
 
@@ -148,7 +148,7 @@ func TestSignalStartupChecks(t *testing.T) {
 	t.Parallel()
 
 	build := func(parts ...world.Part) error {
-		_, err := world.NewWithOptions(world.Options{}, world.Module("sig", parts...))
+		_, err := world.New(world.Module("sig", parts...))
 		return err
 	}
 
@@ -158,7 +158,7 @@ func TestSignalStartupChecks(t *testing.T) {
 	t.Run("sent, never received", func(t *testing.T) {
 		t.Parallel()
 
-		err := build(ping, world.System[lonelySender]())
+		err := build(ping, world.System(lonelySender{}))
 		require.ErrorIs(t, err, world.ErrSignalNeverRead)
 		require.ErrorContains(t, err, "sig.sigPing")
 		require.ErrorContains(t, err, "sig.lonelySender")
@@ -168,14 +168,14 @@ func TestSignalStartupChecks(t *testing.T) {
 		t.Parallel()
 
 		// The receiver runs first, so it never sees what the sender sends.
-		err := build(ping, world.System[lonelyReceiver](), world.System[lonelySender]())
+		err := build(ping, world.System(lonelyReceiver{}), world.System(lonelySender{}))
 		require.ErrorIs(t, err, world.ErrSignalNeverSent)
 	})
 
 	t.Run("received, never sent", func(t *testing.T) {
 		t.Parallel()
 
-		err := build(ping, world.System[lonelyReceiver]())
+		err := build(ping, world.System(lonelyReceiver{}))
 		require.ErrorIs(t, err, world.ErrSignalNeverSent)
 		assert.ErrorContains(t, err, "sig.lonelyReceiver")
 	})
@@ -183,7 +183,7 @@ func TestSignalStartupChecks(t *testing.T) {
 	t.Run("a system is not its own receiver", func(t *testing.T) {
 		t.Parallel()
 
-		err := build(ping, world.System[lonelySender](), world.System[selfTalker]())
+		err := build(ping, world.System(lonelySender{}), world.System(selfTalker{}))
 		require.ErrorIs(t, err, world.ErrSignalNeverRead)
 		assert.ErrorContains(t, err, "sig.selfTalker")
 	})
@@ -191,13 +191,13 @@ func TestSignalStartupChecks(t *testing.T) {
 	t.Run("an External signal needs no sender", func(t *testing.T) {
 		t.Parallel()
 
-		require.NoError(t, build(ext, world.System[extReceiver]()))
+		require.NoError(t, build(ext, world.System(extReceiver{})))
 	})
 
 	t.Run("sender then receiver", func(t *testing.T) {
 		t.Parallel()
 
-		require.NoError(t, build(ping, world.System[lonelySender](), world.System[lonelyReceiver]()))
+		require.NoError(t, build(ping, world.System(lonelySender{}), world.System(lonelyReceiver{})))
 	})
 
 	t.Run("stages decide who is later", func(t *testing.T) {
@@ -205,8 +205,8 @@ func TestSignalStartupChecks(t *testing.T) {
 
 		// Declared receiver first, but its stage runs second.
 		mod := world.Module("sig", ping,
-			world.Stage("late", world.System[lonelyReceiver]()),
-			world.Stage("early", world.System[lonelySender]()),
+			world.Stage("late", world.System(lonelyReceiver{})),
+			world.Stage("early", world.System(lonelySender{})),
 		)
 
 		_, err := world.NewWithOptions(world.Options{Stages: []world.StageName{"early", "late"}}, mod)
@@ -248,15 +248,15 @@ func TestSenderPolicyAndReplies(t *testing.T) {
 		world.Command[openCmd](world.From(world.Players|world.Shards|world.Host)),
 		world.Signal[sigExt](world.External), // host only, the default
 		world.Signal[sigPing](),
-		world.System[lonelySender](),
-		world.System[lonelyReceiver](),
-		world.System[policySystem](),
+		world.System(lonelySender{}),
+		world.System(lonelyReceiver{}),
+		world.System(policySystem{}),
 	)
 
-	shard, err := world.NewWithOptions(world.Options{}, mod)
+	shard, err := world.New(mod)
 	require.NoError(t, err)
 
-	player, other := world.PlayerIdentity("alice"), world.ShardIdentity("proj.other")
+	player, other := world.PlayerIdentity("alice"), world.Address("proj.other").Identity()
 
 	inputs := []world.Input{
 		{Sender: player, Seq: 10, Body: policyCmd{}},
@@ -315,16 +315,16 @@ func TestIdentityKinds(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, "auth0|123", sub)
 
-	_, ok = player.Shard()
+	_, ok = player.Address()
 	assert.False(t, ok)
 	assert.False(t, player.IsHost())
 
-	other := world.ShardIdentity("example.lobby")
+	other := world.Address("example.lobby").Identity()
 	assert.Equal(t, world.Identity("s:example.lobby"), other)
 
-	addr, ok := other.Shard()
+	addr, ok := other.Address()
 	assert.True(t, ok)
-	assert.Equal(t, "example.lobby", addr)
+	assert.Equal(t, world.Address("example.lobby"), addr)
 
 	sub, ok = other.Player()
 	assert.False(t, ok)
@@ -343,7 +343,7 @@ func TestIdentityKinds(t *testing.T) {
 func TestTickSystemTakesAnySignalFromTheHost(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewWithOptions(world.Options{}, pingModule())
+	shard, err := world.New(pingModule())
 	require.NoError(t, err)
 
 	var nilPing *sigPing

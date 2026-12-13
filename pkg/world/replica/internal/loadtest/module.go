@@ -32,6 +32,6 @@ func Module(every int) world.ModuleDef {
 		world.Component[Point](world.Public, world.SyncEvery(every)),
 		world.Command[Step](),
 		world.Event[Moved](),
-		world.System[Advance](),
+		world.System(Advance{}),
 	)
 }

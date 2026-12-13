@@ -280,18 +280,18 @@ func TestReadme_WhatAShardRefuses(t *testing.T) {
 		{world.Singleton[readmePlainMap](), "readmePlainMap.Table is a raw map; use world.Map"},
 		{world.Component[readmePointers](), "readmePointers.Items[] is a pointer"},
 	} {
-		_, err := world.NewWithOptions(world.Options{}, world.Module("readme", tc.part))
+		_, err := world.New(world.Module("readme", tc.part))
 		require.ErrorIs(t, err, world.ErrNotValueClosed, tc.why)
 		require.ErrorContains(t, err, tc.why)
 	}
 
 	// time.Time holds a pointer behind fields no codec can read, and the unexported field is
 	// found first.
-	_, err := world.NewWithOptions(world.Options{}, world.Module("readme", world.Component[readmeTimes]()))
+	_, err := world.New(world.Module("readme", world.Component[readmeTimes]()))
 	require.ErrorIs(t, err, world.ErrUnexportedStateField)
 
 	// The same lists and tables as List and Map are accepted, under either name.
-	_, err = world.NewWithOptions(world.Options{}, world.Module("readme",
+	_, err = world.New(world.Module("readme",
 		world.Component[Inventory](),
 		world.Component[Threat](),
 		world.Singleton[world.List[Item]](),
@@ -342,7 +342,7 @@ func TestReadme_EditThenSet(t *testing.T) {
 
 	w := worldtest.New(t, world.Module("readme",
 		world.Component[Inventory](),
-		world.System[readmeEdits](),
+		world.System(readmeEdits{}),
 	))
 
 	rows := make(map[string]world.Entity)
@@ -437,9 +437,9 @@ func TestReadme_WhatIsSentIsSafe(t *testing.T) {
 		world.Signal[readmeNote](),
 		world.Queue[readmeJob](),
 		world.Outbox[readmeMail](),
-		world.System[readmeSender](),
-		world.System[readmeFirstReader](),
-		world.System[readmeSecondReader](),
+		world.System(readmeSender{}),
+		world.System(readmeFirstReader{}),
+		world.System(readmeSecondReader{}),
 	))
 
 	w.Tick()
@@ -449,7 +449,7 @@ func TestReadme_WhatIsSentIsSafe(t *testing.T) {
 	assert.Equal(t, []InventoryChanged{{IDs: sent}}, worldtest.Events[InventoryChanged](w))
 	assert.Equal(t, []readmeNote{{Tags: sent}}, worldtest.Signals[readmeNote](w))
 	assert.Equal(t, readmeSeen{Tags: sent}, worldtest.GetSingleton[readmeSeen](w))
-	assert.Equal(t, []readmeJob{{Tags: sent}}, worldtest.Queued[readmeJob](w))
+	assert.Equal(t, []readmeJob{{Tags: sent}}, worldtest.QueueItems[readmeJob](w))
 
 	posted := worldtest.Posted[readmeMail](w)
 	require.Len(t, posted, 1)

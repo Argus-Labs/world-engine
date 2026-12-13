@@ -14,6 +14,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/host"
 	"github.com/argus-labs/world-engine/pkg/world/journal"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
+	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
 // TestATickRateNeedsAnInterval is the review's F14: a host took a tick rate above a billion ticks
@@ -179,8 +180,8 @@ func TestDefinitionPreservesStageOrder(t *testing.T) {
 
 	stages := []world.StageName{"second", "first"}
 	mods := []world.ModuleDef{
-		world.Module("a", world.Stage("first", world.System[scheduled]())),
-		world.Module("b", world.Stage("second", world.System[scheduled]())),
+		world.Module("a", world.Stage("first", world.System(scheduled{}))),
+		world.Module("b", world.Stage("second", world.System(scheduled{}))),
 	}
 	game := host.Define(mods, "", nil, func(opts *host.Options) {
 		opts.Stages = stages
@@ -191,4 +192,6 @@ func TestDefinitionPreservesStageOrder(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, w.Schedule(), 2)
 	assert.Equal(t, world.StageName("second"), w.Schedule()[0].Stage)
+	h := worldtest.New(t, game)
+	assert.Equal(t, w.Schedule(), h.Schedule())
 }

@@ -290,8 +290,8 @@ func testModule() world.ModuleDef {
 			world.About(func(e Note) world.Entity { return e.Entity }),
 		),
 		world.Command[Do](),
-		world.Init[seed](),
-		world.System[runner](),
+		world.Init(seed{}),
+		world.System(runner{}),
 	)
 }
 
@@ -308,7 +308,7 @@ type testWorld struct {
 func newWorld(t testing.TB, opts ...replica.Option) *testWorld {
 	t.Helper()
 
-	shard, err := world.NewWithOptions(world.Options{}, testModule())
+	shard, err := world.New(testModule())
 	require.NoError(t, err)
 
 	schema, err := wire.Reflect(shard.Schema())

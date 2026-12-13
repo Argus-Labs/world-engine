@@ -24,7 +24,7 @@ func Modules() []world.ModuleDef {
 			world.Component[Score](world.Public),
 			world.Command[Collect](),
 			world.Event[Scored](world.To(func(e Scored) world.Identity { return e.Player })),
-			world.System[ScoreSystem](),
+			world.System(ScoreSystem{}),
 		),
 	}
 }
@@ -39,9 +39,17 @@ func Modules() []world.ModuleDef {
 | `Signal[T]` | A message from one system to the systems after it, inside one tick. |
 | `Queue[T]` | Work carried from one tick to the next. |
 | `Outbox[T]` | Messages to another shard. |
-| `System[S]` | A system that runs every tick. |
-| `Init[S]` | A system that builds the state a run starts from: it runs once when the world is built, and again after a reset. |
+| `System(S{})` | A system that runs every tick. |
+| `Init(S{})` | A system that builds the state a run starts from: it runs once when the world is built, and again after a reset. |
 | `Stage(name, parts...)` | A group of systems that run in the same stage across modules. |
+
+Pass one value to `world.System` or `world.Init`. Go infers its type. For example,
+`world.System(Move{})` uses the zero value and `world.System(Move{Speed: 5})` sets a
+configuration field. The world binds the system’s handles when it builds the schedule.
+
+Give each part at most one option of each kind. For example, use
+`world.Command[Join](world.From(world.Players | world.Shards))` to accept both senders.
+Repeated options, an empty sender set and unknown sender bits fail with `world.ErrInvalidOption`.
 
 The starter declares the module list once. `transport.Module()` provides session signals, and
 `world.Module("game", ...)` declares your game. `world gen` reads the list to update `world.lock`.
@@ -58,11 +66,23 @@ After checking the error you can inspect `w.Schema()` and `w.Schedule()` and sti
 | --- | --- |
 | Step a simulation in memory | `result, err := w.Tick()` |
 | Deliver several inputs in order | `result, err := w.Tick(inputs...)` |
-| Test with a manual clock and determinism checks | `worldtest.New(t, game.Modules()...)` |
+| Test with a manual clock and determinism checks | `worldtest.New(t, game.Definition())` |
 | [Run the server](/world/journal#running-a-shard) | `world.Main(game.Definition())` |
 
 The first tick or state access starts a local simulation. Calling `Run` after that returns
 `world.ErrWorldStarted`. Create another world from the same definition to serve it.
+
+### Running a module on its own
+
+For a self-contained module, pass the same value to `world.New(mod)` or
+`worldtest.New(t, mod)`. A standalone module uses the default settings and runs its
+initializers immediately. It has no server. Use the full definition when your module
+needs other modules or the game’s stage order.
+
+For a custom simulation, use `world.NewWithOptions(opts, mods...)` or
+`worldtest.NewWithOptions(t, opts, mods...)`. To change one setting from a game,
+start with `opts, mods, err := world.SimulationConfig(game.Definition())`. After
+checking the error, edit the returned options and pass them to either constructor.
 
 ## State
 
@@ -157,7 +177,9 @@ one after another, whatever its wave.
 ## Commands
 
 A command is declared with `Command[T]` and handled by exactly one system, through `Cmds[T]`.
-Players send it unless `From` says otherwise: `From(world.Shards)` takes it from other shards.
+By default only players can send a command. Use `world.From(world.Shards)` to accept it
+from other shards instead. Build a sender with `world.ShardAddress(project, shard).Identity()`.
+To reply, use `addr, ok := sender.Address()` and check `ok` before posting to that address.
 
 ```go
 s.Commands.Each(func(cmd world.Cmd[Collect]) error {
@@ -232,3 +254,6 @@ conversions need no special care.
 `worldtest.New` returns a `*worldtest.Harness`. It runs two copies of the world and fails the
 test if their outputs differ. Use `w.Tick()` to step both copies and `w.Schema()`,
 `w.Schedule()`, or `w.Owner(e)` to inspect them. All edits go through the harness.
+Use `worldtest.PushQueue(w, item)` to seed a queue and `worldtest.QueueItems[Job](w)` to
+read its contents. Save both copies with `cp := w.Checkpoint()` and restore them with
+`w.Restore(cp)`. Pending inputs stay queued across a restore.

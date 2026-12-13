@@ -317,8 +317,7 @@ func TestBootRefusesAChangedIntegerWidth(t *testing.T) {
 func counterSnapshot[T any](t *testing.T, v T) (*wire.Lock, []byte) {
 	t.Helper()
 
-	shard, err := world.NewWithOptions(world.Options{},
-		world.Module("game", world.Singleton[T](world.Public)))
+	shard, err := world.New(world.Module("game", world.Singleton[T](world.Public)))
 	require.NoError(t, err)
 	require.NoError(t, world.SetSingleton(shard, v))
 
@@ -336,8 +335,7 @@ func counterSnapshot[T any](t *testing.T, v T) (*wire.Lock, []byte) {
 func reloadCounter[T any](t *testing.T, written *wire.Lock, data []byte, finding string) T {
 	t.Helper()
 
-	shard, err := world.NewWithOptions(world.Options{},
-		world.Module("game", world.Singleton[T](world.Public)))
+	shard, err := world.New(world.Module("game", world.Singleton[T](world.Public)))
 	require.NoError(t, err)
 
 	_, err = wire.Bind(shard.Schema(), written)

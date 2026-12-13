@@ -81,18 +81,18 @@ type Origin struct {
 }
 
 // Scaffold creates a new project at targetDir from the given template: it clones
-// and instantiates the template (see InstantiateTemplate) at the World Engine
+// and instantiates the template (see Instantiate) at the World Engine
 // release this binary was built from, then tidies dependencies. It is the single entry point for
 // callers that don't manage the individual steps (e.g. the editor). On any
 // failure it leaves nothing behind — targetDir is removed so the name stays
 // retryable.
 func Scaffold(ctx context.Context, tmpl GameTemplate, targetDir string) error {
-	if err := InstantiateTemplate(ctx, tmpl.URL, version.WorldEngine(), targetDir, tmpl.Subdir); err != nil {
+	if _, err := Instantiate(ctx, tmpl, Source{Ref: version.WorldEngine()}, targetDir); err != nil {
 		return err
 	}
 
 	if err := Tidy(ctx, targetDir); err != nil {
-		// InstantiateTemplate created targetDir; drop it so a retry starts clean.
+		// Instantiate created targetDir; drop it so a retry starts clean.
 		removeAll(ctx, targetDir)
 		return err
 	}
@@ -100,23 +100,10 @@ func Scaffold(ctx context.Context, tmpl GameTemplate, targetDir string) error {
 	return nil
 }
 
-// InstantiateTemplate clones a git template and turns it into a ready-to-build
-// project named after targetDir's base: it writes a go.mod, rewrites example
-// imports to the module path, and sets world.toml's project field. On any failure
-// the partially-created targetDir is removed so the name stays retryable. All
-// paths are explicit — no [os.Chdir].
-//
-// The go.mod requires World Engine at the revision the template was cloned at: version itself
-// when it is a release tag, and otherwise (a branch, such as main) the commit the clone checked
-// out, so that the template and the module it builds against are one revision.
-func InstantiateTemplate(ctx context.Context, url, version, targetDir, subdir string) error {
-	_, err := Instantiate(ctx, GameTemplate{URL: url, Subdir: subdir}, Source{Ref: version}, targetDir)
-
-	return err
-}
-
-// Instantiate turns tmpl, taken from src, into a ready-to-build project at targetDir, as
-// InstantiateTemplate does, and says where the template came from.
+// Instantiate creates a project named after targetDir's base and returns its origin.
+// It rewrites imports, go.mod and world.toml and removes partial output on failure.
+// For git sources the module pins the release tag or the commit resolved from src.Ref.
+// Call Tidy after any further changes to the project dependencies.
 //
 // A template from a local template root (src.Dir) is copied from it, and the project's go.mod
 // requires World Engine at v0.0.0 with a replace directive to the World Engine checkout the root

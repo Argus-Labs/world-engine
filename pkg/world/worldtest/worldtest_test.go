@@ -94,9 +94,9 @@ func htModule() world.ModuleDef {
 		world.Signal[htBonus](world.External),
 		world.Signal[htNote](),
 		world.Event[htScored](),
-		world.System[htAddSystem](),
-		world.System[htBonusSystem](),
-		world.System[htTallySystem](),
+		world.System(htAddSystem{}),
+		world.System(htBonusSystem{}),
+		world.System(htTallySystem{}),
 	)
 }
 
@@ -292,7 +292,7 @@ func TestTwinCheckComparesEventsAsValues(t *testing.T) {
 
 	w := worldtest.New(t, world.Module("sensor",
 		world.Event[htReading](),
-		world.System[htSensorSystem](),
+		world.System(htSensorSystem{}),
 	))
 
 	w.TickN(3)
@@ -351,14 +351,14 @@ func TestRunSystem(t *testing.T) {
 	assert.Contains(t, msg, "no such system")
 }
 
-func TestSnapshotRestore(t *testing.T) {
+func TestCheckpointRestore(t *testing.T) {
 	t.Parallel()
 
 	w := worldtest.New(t, htModule())
 	a := w.Spawn("p:a", htScore{Points: 1})
 	w.TickN(2)
 
-	snap := w.Snapshot()
+	snap := w.Checkpoint()
 	digest := w.Digest()
 
 	replay := func() uint64 {
@@ -401,7 +401,7 @@ func (s htLeakySystem) Run(world.Tick) {
 }
 
 func htLeakyModule() world.ModuleDef {
-	return world.Module("leaky", world.Singleton[htTally](), world.System[htLeakySystem]())
+	return world.Module("leaky", world.Singleton[htTally](), world.System(htLeakySystem{}))
 }
 
 // TestHarnessCatchesHiddenState: every world runs its ticks on a second world too. A system that
@@ -500,7 +500,7 @@ func TestChildrenAndQueues(t *testing.T) {
 		world.Component[htItem](),
 		world.Queue[htOrder](),
 		world.Command[htTake](),
-		world.System[htPacker](),
+		world.System(htPacker{}),
 	))
 
 	alice := w.Player("alice")
@@ -511,9 +511,9 @@ func TestChildrenAndQueues(t *testing.T) {
 	assert.Equal(t, []world.Entity{sword}, w.Children(bag))
 	assert.Equal(t, []world.Entity{bag, sword}, w.OwnedBy(alice))
 
-	worldtest.Push(w, htOrder{Item: "shield"})
-	worldtest.Push(w, htOrder{Item: "potion"})
-	assert.Equal(t, []htOrder{{Item: "shield"}, {Item: "potion"}}, worldtest.Queued[htOrder](w))
+	worldtest.PushQueue(w, htOrder{Item: "shield"})
+	worldtest.PushQueue(w, htOrder{Item: "potion"})
+	assert.Equal(t, []htOrder{{Item: "shield"}, {Item: "potion"}}, worldtest.QueueItems[htOrder](w))
 
 	// A command may be sent as a pointer.
 	first := w.Send(alice, htTake{Bag: bag})
@@ -525,7 +525,7 @@ func TestChildrenAndQueues(t *testing.T) {
 	require.NoError(t, first.Err())
 	require.NoError(t, second.Err())
 	assert.True(t, world.IsRejection(third.Err()))
-	assert.Empty(t, worldtest.Queued[htOrder](w))
+	assert.Empty(t, worldtest.QueueItems[htOrder](w))
 
 	children := w.Children(bag)
 	require.Len(t, children, 3)
@@ -570,7 +570,7 @@ func TestPostedOutboxAndAck(t *testing.T) {
 	w := worldtest.New(t, world.Module("ht",
 		world.Outbox[htLetter](),
 		world.Command[htWrite](world.From(world.Shards)),
-		world.System[htScribe](),
+		world.System(htScribe{}),
 	))
 
 	lobby := world.ShardAddress("game", "lobby")
@@ -598,7 +598,7 @@ func TestPostedOutboxAndAck(t *testing.T) {
 	assert.Equal(t, []world.OutboxID{one.ID}, w.Changes().OutboxAcked)
 
 	// A snapshot holds the outbox too.
-	snap := w.Snapshot()
+	snap := w.Checkpoint()
 
 	w.Ack(two.ID)
 	w.Tick()
@@ -630,4 +630,22 @@ func TestHarnessInspectionDoesNotChangeEitherWorld(t *testing.T) {
 	score, ok := worldtest.Get[htScore](h, e)
 	require.True(t, ok)
 	assert.Equal(t, int32(12), score.Points)
+}
+
+type tickCounter struct{ ticks int }
+
+func (*tickCounter) TickBegin(world.TickNum)                    {}
+func (*tickCounter) SystemBegin(int, bool)                      {}
+func (*tickCounter) SystemEnd(int, bool)                        {}
+func (*tickCounter) CommitBegin()                               {}
+func (*tickCounter) CommitEnd()                                 {}
+func (c *tickCounter) TickEnd(world.TickNum, world.TickOutcome) { c.ticks++ }
+
+func TestShadowDoesNotReportAnotherTick(t *testing.T) {
+	t.Parallel()
+
+	counter := &tickCounter{}
+	w := worldtest.NewWithOptions(t, world.Options{Observer: counter}, world.Module("test"))
+	w.Tick()
+	assert.Equal(t, 1, counter.ticks)
 }

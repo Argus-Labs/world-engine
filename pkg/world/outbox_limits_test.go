@@ -96,7 +96,7 @@ func limShard(t *testing.T, limits world.OutboxLimits) *world.World {
 		world.Outbox[limNote](),
 		world.Command[limSend](),
 		world.Singleton[limTally](),
-		world.System[limPoster](),
+		world.System(limPoster{}),
 	))
 	require.NoError(t, err)
 
@@ -258,7 +258,7 @@ func TestOutboxLimitsAreChecked(t *testing.T) {
 	} {
 		_, err := world.NewWithOptions(world.Options{Outbox: limits}, world.Module("lim",
 			world.Outbox[limNote](), world.Command[limSend](), world.Singleton[limTally](),
-			world.System[limPoster](),
+			world.System(limPoster{}),
 		))
 		require.ErrorIs(t, err, world.ErrInvalidLimits, name)
 	}

@@ -1,8 +1,8 @@
 // Package worldtest is an in-process test harness for World simulations.
 //
 // A Harness drives a world with a manual clock. Tests seed state with Spawn, SpawnChild, Set and
-// Push, queue commands with Send and acknowledgements with Ack, step with Tick, and read back with
-// Get, Children, Queued, Events, Posted, Outbox and Changes.
+// PushQueue, queue commands with Send and acknowledgements with Ack, step with Tick, and read back with
+// Get, Children, QueueItems, Events, Posted, Outbox and Changes.
 //
 // The harness runs a second world with the same modules, edits and
 // inputs. After every tick the two must agree on everything a tick produces: the digest, every
@@ -42,11 +42,17 @@ type outcome struct {
 	settled bool
 }
 
-// New builds a world from modules with default options. Determinism checks run on every Tick.
-func New(t testing.TB, mods ...world.ModuleDef) *Harness {
+// New tests a single module or the same definition passed to world.New.
+// Each copy starts independently, without opening the server.
+func New(t testing.TB, def world.Manifest) *Harness {
 	t.Helper()
 
-	return NewWithOptions(t, world.Options{}, mods...)
+	opts, mods, err := world.SimulationConfig(def)
+	if err != nil {
+		t.Fatalf("worldtest.New: %v", err)
+	}
+
+	return NewWithOptions(t, opts, mods...)
 }
 
 // NewWithOptions builds a world from modules with the given world.Options.
@@ -58,9 +64,10 @@ func NewWithOptions(t testing.TB, opts world.Options, mods ...world.ModuleDef) *
 		t.Fatalf("worldtest.New: %v", err)
 	}
 
-	// The second world logs nothing: every record would be written twice.
+	// Only the primary world should emit logs and observer callbacks.
 	shadowOpts := opts
 	shadowOpts.Log = nil
+	shadowOpts.Observer = nil
 
 	shadow, err := world.NewWithOptions(shadowOpts, mods...)
 	if err != nil {
@@ -467,15 +474,15 @@ func (w *Harness) Changes() world.ChangeSet {
 	return w.last.Changes
 }
 
-// Snapshot is a copy of a world's state taken by [Harness.Snapshot].
-type Snapshot struct {
+// Checkpoint is a copy of a world's state taken by [Harness.Checkpoint].
+type Checkpoint struct {
 	main   *world.Checkpoint
 	shadow *world.Checkpoint
 }
 
-// Snapshot copies the world's whole state.
-func (w *Harness) Snapshot() *Snapshot {
-	snap := &Snapshot{main: w.primary.Checkpoint()}
+// Checkpoint copies the world's whole state.
+func (w *Harness) Checkpoint() *Checkpoint {
+	snap := &Checkpoint{main: w.primary.Checkpoint()}
 	if w.shadow != nil {
 		snap.shadow = w.shadow.Checkpoint()
 	}
@@ -484,8 +491,12 @@ func (w *Harness) Snapshot() *Snapshot {
 }
 
 // Restore puts the world back to a snapshot taken from it. Inputs still queued stay queued.
-func (w *Harness) Restore(snap *Snapshot) {
+func (w *Harness) Restore(snap *Checkpoint) {
 	w.t.Helper()
+
+	if snap == nil {
+		w.t.Fatal("worldtest.Restore: nil checkpoint")
+	}
 
 	if err := w.primary.Restore(snap.main); err != nil {
 		w.t.Fatalf("worldtest.Restore: %v", err)
@@ -555,20 +566,20 @@ func SetSingleton[T any](w *Harness, v T) {
 	})
 }
 
-// Push appends v at the back of queue T outside a tick, as a system holding Push[T] would inside
+// PushQueue appends v at the back of queue T outside a tick, as a system holding Push[T] would inside
 // one.
-func Push[T any](w *Harness, v T) {
+func PushQueue[T any](w *Harness, v T) {
 	w.t.Helper()
 
 	w.each(func(s *world.World) {
 		if err := world.PushQueue(s, v); err != nil {
-			w.t.Fatalf("worldtest.Push[%T]: %v", v, err)
+			w.t.Fatalf("worldtest.PushQueue[%T]: %v", v, err)
 		}
 	})
 }
 
-// Queued returns what queue T holds, front first.
-func Queued[T any](w *Harness) []T {
+// QueueItems returns what queue T holds, front first.
+func QueueItems[T any](w *Harness) []T {
 	return world.QueueItems[T](w.primary)
 }
 

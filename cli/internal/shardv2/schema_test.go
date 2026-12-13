@@ -285,7 +285,7 @@ func TestSchemaEncodesWhatTheGamesCodecDoes(t *testing.T) {
 	schema, err := shardv2.ParseSchema(game.WireLock())
 	require.NoError(t, err)
 
-	w, err := world.NewWithOptions(world.Options{}, game.Modules()...)
+	w, err := world.New(game.Definition())
 	require.NoError(t, err)
 
 	catalog, err := game.WireCatalog(w.Schema())

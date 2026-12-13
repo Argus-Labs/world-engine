@@ -58,6 +58,6 @@ func Module() world.ModuleDef {
 		world.Singleton[Stock](world.Public),
 		world.Command[Restock](),
 		world.Event[Restocked](),
-		world.System[Clerk](),
+		world.System(Clerk{}),
 	)
 }

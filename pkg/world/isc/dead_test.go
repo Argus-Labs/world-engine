@@ -256,7 +256,7 @@ func TestPoisonMessage(t *testing.T) {
 	p.west.durable()
 
 	for _, reply := range res.Replies {
-		if _, shard := reply.Sender.Shard(); shard && reply.Code == world.CodeInternal {
+		if _, shard := reply.Sender.Address(); shard && reply.Code == world.CodeInternal {
 			aborts++
 		}
 	}

@@ -95,11 +95,11 @@ func blobPair(t *testing.T, tune func(east *node)) *pair {
 	p := &pair{b: b, js: b.admin(t)}
 	p.east = newNode(t, b, "world.east", mail{extra: []world.Part{
 		world.Command[SendBlob](), world.Outbox[Blob](), world.Singleton[BlobLog](world.PerWorld),
-		world.System[blobSender](),
+		world.System(blobSender{}),
 	}})
 	p.west = newNode(t, b, "world.west", mail{west: true, extra: []world.Part{
 		world.Command[Blob](world.From(world.Shards)), world.Singleton[BlobLog](world.PerWorld),
-		world.System[blobReceiver](),
+		world.System(blobReceiver{}),
 	}})
 
 	if tune != nil {

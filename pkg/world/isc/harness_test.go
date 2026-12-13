@@ -225,10 +225,10 @@ func (l *Ledger) sent(to string, nonce uint64) uint64 {
 }
 
 func (l *Ledger) got(sender world.Identity, n, nonce uint64) {
-	from, _ := sender.Shard()
-	tally, _ := l.Got.Get(from)
+	from, _ := sender.Address()
+	tally, _ := l.Got.Get(string(from))
 	tally.add(n, nonce)
-	l.Got.Set(from, tally)
+	l.Got.Set(string(from), tally)
 }
 
 // eastSide is the mail system of the shard that posts East and takes West.

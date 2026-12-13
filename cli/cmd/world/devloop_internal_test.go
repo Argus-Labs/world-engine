@@ -321,7 +321,10 @@ func scaffold(t *testing.T, template, project string) *devProject {
 	require.NoError(t, err)
 
 	dir := filepath.Join(t.TempDir(), project)
-	require.NoError(t, worldscaffold.InstantiateTemplate(t.Context(), source, devLoopRelease, dir, tmpl.Subdir))
+	local := *tmpl
+	local.URL = source
+	_, err = worldscaffold.Instantiate(t.Context(), local, worldscaffold.Source{Ref: devLoopRelease}, dir)
+	require.NoError(t, err)
 
 	// What instantiation promises: a module named after the directory that requires World Engine
 	// at the release and pins its CLI, the template's imports rewritten to it, and the project's

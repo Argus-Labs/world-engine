@@ -202,7 +202,7 @@ func InventoryModule() world.ModuleDef {
 		world.Component[Inventory](),
 		world.Command[Pickup](),
 		world.Event[InventoryChanged](),
-		world.System[InventorySystem](),
+		world.System(InventorySystem{}),
 	)
 }
 
@@ -458,7 +458,7 @@ func ThreatModule() world.ModuleDef {
 		world.Component[Threat](),
 		world.Command[Hit](),
 		world.Event[TopThreat](),
-		world.System[ThreatSystem](),
+		world.System(ThreatSystem{}),
 	)
 }
 

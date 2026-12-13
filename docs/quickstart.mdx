@@ -177,7 +177,7 @@ func Modules() []world.ModuleDef {
 			world.Component[Score](world.Public),
 			world.Command[Collect](),
 			world.Event[Scored](world.To(func(e Scored) world.Identity { return e.Player })),
-			world.System[ScoreSystem](),
+			world.System(ScoreSystem{}),
 		),
 	}
 }
@@ -213,7 +213,7 @@ import (
 func TestCollectCountsPoints(t *testing.T) {
 	t.Parallel()
 
-	w := worldtest.New(t, game.Modules()...)
+	w := worldtest.New(t, game.Definition())
 	lee := w.Player("lee")
 
 	for want := uint32(1); want <= 3; want++ {

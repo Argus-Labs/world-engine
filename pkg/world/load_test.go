@@ -94,7 +94,7 @@ func TestLoadLeavesTheShardUnchangedWhenItFails(t *testing.T) {
 	require.Len(t, world.OutboxOf[fzParcel](h.first), 1)
 
 	// The state the failing loads would have brought in: other entities, rows and queue items.
-	other, err := world.NewWithOptions(world.Options{}, fuzzModule())
+	other, err := world.New(fuzzModule())
 	require.NoError(t, err)
 
 	for i := range 9 {
@@ -162,7 +162,7 @@ func TestLoadLeavesTheShardUnchangedWhenItFails(t *testing.T) {
 	unchanged(t, h.first.Load(panickySource{StateView: h.first.View()}))
 
 	// The view reads again once the Load is over, and the same source loads when it does not panic.
-	fresh, err := world.NewWithOptions(world.Options{}, fuzzModule())
+	fresh, err := world.New(fuzzModule())
 	require.NoError(t, err)
 	require.NoError(t, fresh.Load(h.first.View()))
 	require.Equal(t, digest, fresh.Digest())

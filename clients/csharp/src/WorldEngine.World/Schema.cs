@@ -179,25 +179,47 @@ namespace WorldEngine.World
     public sealed class Schema
     {
         private readonly byte[] _hash;
-        private readonly SchemaType[] _types;
         private readonly Dictionary<uint, SchemaType> _byId = new Dictionary<uint, SchemaType>();
 
         public Schema(uint protocolEpoch, ReadOnlySpan<byte> schemaHash, params SchemaType[] types)
         {
             ProtocolEpoch = protocolEpoch;
             _hash = schemaHash.ToArray();
-            _types = (SchemaType[])types.Clone();
-            Array.Sort(_types, (x, y) => x.Id.CompareTo(y.Id));
-
-            foreach (SchemaType type in _types)
+            if (types == null)
             {
-                if (_byId.ContainsKey(type.Id))
+                throw new ArgumentNullException(nameof(types));
+            }
+
+            var sorted = (SchemaType[])types.Clone();
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            var stateTypes = new HashSet<Type>();
+            foreach (SchemaType type in sorted)
+            {
+                if (type == null)
                 {
-                    throw new ArgumentException("two types have the type ID " + type.Id);
+                    throw new ArgumentException("a schema type is null", nameof(types));
                 }
 
-                _byId.Add(type.Id, type);
+                if (!_byId.TryAdd(type.Id, type))
+                {
+                    throw new ArgumentException("two types have the type ID " + type.Id, nameof(types));
+                }
+
+                if (!names.Add(type.Name))
+                {
+                    throw new ArgumentException("duplicate wire name " + type.Name, nameof(types));
+                }
+
+                // StateMirror looks up both tables and singletons by CLR type.
+                if ((type.Kind == SchemaKind.Component || type.Kind == SchemaKind.Singleton) &&
+                    !stateTypes.Add(type.ClrType))
+                {
+                    throw new ArgumentException("ambiguous state type " + type.ClrType, nameof(types));
+                }
             }
+
+            Array.Sort(sorted, (x, y) => x.Id.CompareTo(y.Id));
+            Types = Array.AsReadOnly(sorted);
         }
 
         /// <summary>
@@ -209,7 +231,7 @@ namespace WorldEngine.World
         public ReadOnlySpan<byte> SchemaHash => _hash;
 
         /// <summary>Every type, in ascending type-ID order.</summary>
-        public IReadOnlyList<SchemaType> Types => _types;
+        public IReadOnlyList<SchemaType> Types { get; }
 
         /// <summary>Returns the type with the given type ID.</summary>
         public bool TryGet(uint id, out SchemaType type) => _byId.TryGetValue(id, out type!);

@@ -144,7 +144,7 @@ func TestRegister_ContactListenerBeforeTheStepIsRefused(t *testing.T) {
 	t.Parallel()
 
 	def := physics.Module(physics.Config{})
-	listener := world.Module("listener", world.System[registerEarlyListener]())
+	listener := world.Module("listener", world.System(registerEarlyListener{}))
 
 	_, err := world.NewWithOptions(world.Options{}, listener, def)
 	require.ErrorIs(t, err, world.ErrSignalNeverSent)

@@ -221,29 +221,34 @@ func (c *Catalog) AcceptsClient(epoch uint32, schemaHash []byte) bool {
 	return ok
 }
 
-// Entries returns every registered type in ascending type-ID order. The slice is the catalog's
-// own: do not write to it.
+// Entries returns every registered type in ascending type-ID order. The caller owns the slice.
 func (c *Catalog) Entries() []Entry {
-	return c.entries
+	return slices.Clone(c.entries)
+}
+
+// Keep the indexes small while returning metadata callers can safely edit.
+func entryValue(entry *Entry) (Entry, bool) {
+	if entry == nil {
+		return Entry{}, false
+	}
+
+	return *entry, true
 }
 
 // ByID returns the type with the given type ID.
-func (c *Catalog) ByID(id uint32) (*Entry, bool) {
-	entry, ok := c.byID[id]
-	return entry, ok
+func (c *Catalog) ByID(id uint32) (Entry, bool) {
+	return entryValue(c.byID[id])
 }
 
 // ByName returns the type with the given wire name.
-func (c *Catalog) ByName(name string) (*Entry, bool) {
-	entry, ok := c.byName[name]
-	return entry, ok
+func (c *Catalog) ByName(name string) (Entry, bool) {
+	return entryValue(c.byName[name])
 }
 
 // ByType returns the entry of a registered Go type. An encoder that holds a
 // [world.SchemaEntry] looks its codec up with ByType(entry.Type).
-func (c *Catalog) ByType(t reflect.Type) (*Entry, bool) {
-	entry, ok := c.byType[t]
-	return entry, ok
+func (c *Catalog) ByType(t reflect.Type) (Entry, bool) {
+	return entryValue(c.byType[t])
 }
 
 // Fingerprint returns a hash of how the lock pins the named type and every struct it holds,

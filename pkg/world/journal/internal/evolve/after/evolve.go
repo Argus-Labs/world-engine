@@ -82,6 +82,6 @@ func Module() world.ModuleDef {
 		world.Component[Badge](),
 		world.Singleton[Clock](),
 		world.Command[Award](),
-		world.System[Scoring](),
+		world.System(Scoring{}),
 	)
 }

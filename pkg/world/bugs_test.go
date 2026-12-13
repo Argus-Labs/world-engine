@@ -27,7 +27,7 @@ func TestUnhandledCommandIsRejected(t *testing.T) {
 	mod := world.Module("m",
 		world.Component[hpComp](),
 		world.Command[neverReachedCmd](),
-		world.System[lazySystem](),
+		world.System(lazySystem{}),
 	)
 
 	w := worldtest.New(t, mod)
@@ -104,7 +104,7 @@ func TestSavepointRestoresMutPointerTakenBeforeEach(t *testing.T) {
 		world.Component[hpComp](world.Public),
 		world.Singleton[counterSingleton](),
 		world.Command[mutBeforeEachCmd](),
-		world.System[mutBeforeEachSystem](),
+		world.System(mutBeforeEachSystem{}),
 	)
 
 	w := worldtest.New(t, mod)

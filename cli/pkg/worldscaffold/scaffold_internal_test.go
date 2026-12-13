@@ -27,15 +27,15 @@ func TestSetupCloneTestSuite(t *testing.T) {
 // cloneTemplate
 // -----------------------------------------------------------------------------
 
-func (s *SetupCloneTestSuite) TestInstantiateTemplate_DirectoryExists() {
+func (s *SetupCloneTestSuite) TestInstantiate_DirectoryExists() {
 	t := s.T()
 
 	existingDir := filepath.Join(t.TempDir(), "exists")
 	require.NoError(t, os.MkdirAll(existingDir, 0o755))
 
 	// Will fail before git is called due to directory check
-	err := InstantiateTemplate(context.Background(),
-		"https://example.com/repo.git", "v0.0.1", existingDir, "")
+	tmpl := GameTemplate{URL: "https://example.com/repo.git"}
+	_, err := Instantiate(t.Context(), tmpl, Source{Ref: "v0.0.1"}, existingDir)
 
 	require.Error(t, err)
 	assert.Equal(t, "Project named '"+existingDir+"' already exists in this directory, "+
@@ -350,7 +350,7 @@ func (s *SetupCloneTestSuite) TestPrettifyGoToolError_SingleLine() {
 // target directory so the name stays retryable (uses a local git repo whose
 // template has no world.toml, so it fails at the world.toml step after the
 // directory has already been created).
-func (s *SetupCloneTestSuite) TestInstantiateTemplate_CleansUpPartialOnFailure() {
+func (s *SetupCloneTestSuite) TestInstantiate_CleansUpPartialOnFailure() {
 	t := s.T()
 
 	repoDir := t.TempDir()
@@ -371,7 +371,7 @@ func (s *SetupCloneTestSuite) TestInstantiateTemplate_CleansUpPartialOnFailure()
 	require.NoError(t, err)
 
 	target := filepath.Join(t.TempDir(), "proj")
-	err = InstantiateTemplate(context.Background(), repoDir, "v0.0.1", target, "tmpl")
+	_, err = Instantiate(t.Context(), GameTemplate{URL: repoDir, Subdir: "tmpl"}, Source{Ref: "v0.0.1"}, target)
 	require.Error(t, err) // no world.toml in the template
 	assert.Contains(t, err.Error(), "world.toml")
 	assert.NoDirExists(t, target) // partial output cleaned up

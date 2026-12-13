@@ -657,7 +657,7 @@ func TestBuilderNeedsTheShardsCatalog(t *testing.T) {
 
 	w := newWorld(t)
 
-	other, err := world.NewWithOptions(world.Options{}, world.Module("other",
+	other, err := world.New(world.Module("other",
 		world.Component[struct{ N int64 }](world.Public),
 	))
 	require.Error(t, err, "an unnamed type cannot be registered")
@@ -665,7 +665,7 @@ func TestBuilderNeedsTheShardsCatalog(t *testing.T) {
 
 	type Extra struct{ N int64 }
 
-	other, err = world.NewWithOptions(world.Options{}, world.Module("other",
+	other, err = world.New(world.Module("other",
 		world.Component[Extra](world.Public),
 	))
 	require.NoError(t, err)

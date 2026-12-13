@@ -851,6 +851,7 @@ func (s *scanner) visibility(call *ast.CallExpr) (wire.Visibility, error) {
 	}
 
 	visibility := wire.VisibilityPrivate
+	seen := false
 
 	for _, arg := range call.Args {
 		tv := s.pkg.TypesInfo.Types[arg]
@@ -871,6 +872,11 @@ func (s *scanner) visibility(call *ast.CallExpr) (wire.Visibility, error) {
 			return 0, fmt.Errorf("%w: %s: %s is not a visibility", ErrSource, s.position(arg.Pos()), tv.Value)
 		}
 
+		if seen {
+			return 0, fmt.Errorf("%w: %s: multiple visibility options", ErrSource, s.position(arg.Pos()))
+		}
+
+		seen = true
 		visibility = wire.Visibility(v)
 	}
 

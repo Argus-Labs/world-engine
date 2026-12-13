@@ -148,7 +148,7 @@ func BenchmarkTierSHost(b *testing.B) {
 }
 
 func tierSGame() ([]world.ModuleDef, *tierSLink) {
-	return game(tierSPlayers, world.Module("load", world.Init[SeedTierS]()), transport.Module()), &tierSLink{}
+	return game(tierSPlayers, world.Module("load", world.Init(SeedTierS{})), transport.Module()), &tierSLink{}
 }
 
 // BenchmarkTierSLoop is the tick loop alone at Tier S: a host with its file journal and its

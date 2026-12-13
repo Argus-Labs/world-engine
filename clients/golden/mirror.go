@@ -22,13 +22,13 @@ func MirrorState(cat *wire.Catalog, lock *wire.Lock, m *replica.Mirror) string {
 
 	fmt.Fprintf(&b, `{"ready":%t,"tick":"%d","tables":{`, m.Ready(), uint64(m.Tick()))
 
-	entries := slices.Clone(cat.Entries())
+	entries := cat.Entries()
 	slices.SortFunc(entries, func(a, b wire.Entry) int { return cmp.Compare(a.ID, b.ID) })
 
 	first := true
 
 	for i := range entries {
-		entry := &entries[i]
+		entry := entries[i]
 		if entry.Kind != wire.KindComponent {
 			continue
 		}
@@ -66,7 +66,7 @@ func MirrorState(cat *wire.Catalog, lock *wire.Lock, m *replica.Mirror) string {
 	first = true
 
 	for i := range entries {
-		entry := &entries[i]
+		entry := entries[i]
 		if entry.Kind != wire.KindSingleton {
 			continue
 		}
@@ -87,7 +87,7 @@ func MirrorState(cat *wire.Catalog, lock *wire.Lock, m *replica.Mirror) string {
 }
 
 // valueJSON returns the canonical JSON of a value of a registered type.
-func valueJSON(lock *wire.Lock, entry *wire.Entry, v reflect.Value) string {
+func valueJSON(lock *wire.Lock, entry wire.Entry, v reflect.Value) string {
 	t, _ := lock.Type(entry.Name)
 	w := &jsonWriter{lock: lock}
 

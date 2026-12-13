@@ -61,10 +61,10 @@ func obsModule() world.ModuleDef {
 	return world.Module("obs",
 		world.Singleton[obsCount](),
 		world.Command[obsCmd](),
-		world.Init[obsInit](),
-		world.System[obsA](),
-		world.System[obsB](),
-		world.System[obsC](),
+		world.Init(obsInit{}),
+		world.System(obsA{}),
+		world.System(obsB{}),
+		world.System(obsC{}),
 	)
 }
 
@@ -252,7 +252,7 @@ func TestObserverSilentOutsideTicks(t *testing.T) {
 	checkpoint := shard.Checkpoint()
 	require.NoError(t, shard.Restore(checkpoint))
 
-	other, err := world.NewWithOptions(world.Options{}, obsModule())
+	other, err := world.New(obsModule())
 	require.NoError(t, err)
 	require.NoError(t, shard.Load(other.View()))
 
@@ -358,7 +358,7 @@ func TestObserverPanicIsDropped(t *testing.T) {
 func TestObserverPanicLeavesTickResult(t *testing.T) {
 	t.Parallel()
 
-	plain, err := world.NewWithOptions(world.Options{}, obsModule())
+	plain, err := world.New(obsModule())
 	require.NoError(t, err)
 
 	// The observer also calls Tick on the shard it observes. A shard refuses a call made from

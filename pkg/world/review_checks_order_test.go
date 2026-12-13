@@ -67,7 +67,7 @@ func TestReviewCheck_CompactionAndSlotReuseOrderByHand(t *testing.T) {
 		world.Component[rvHP](),
 		world.Command[rvScript](),
 		world.Event[rvSpawned](),
-		world.System[rvScriptSystem](),
+		world.System(rvScriptSystem{}),
 	))
 
 	var e [6]world.Entity
@@ -157,8 +157,7 @@ type rvOrphan struct{ N int }
 func TestReviewCheck_ExternalSignalWithNoReaderIsAccepted(t *testing.T) {
 	t.Parallel()
 
-	s, err := world.NewWithOptions(world.Options{},
-		world.Module("rv", world.Signal[rvOrphan](world.External)))
+	s, err := world.New(world.Module("rv", world.Signal[rvOrphan](world.External)))
 	require.NoError(t, err)
 
 	res, err := s.Tick(world.Input{Sender: world.HostIdentity, Seq: 1, Body: rvOrphan{N: 1}})
@@ -211,7 +210,7 @@ func TestReviewCheck_ShrunkCollectionsAreCanonical(t *testing.T) {
 	t.Parallel()
 
 	mod := world.Module("rv",
-		world.Component[rvBytes](), world.Command[rvPutBytes](), world.System[rvPutBytesSystem]())
+		world.Component[rvBytes](), world.Command[rvPutBytes](), world.System(rvPutBytesSystem{}))
 
 	const top = 2200
 

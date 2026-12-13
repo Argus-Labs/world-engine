@@ -52,7 +52,7 @@ func remembered(id world.Identity) bool {
 		return false
 	}
 
-	_, shard := id.Shard()
+	_, shard := id.Address()
 
 	return !shard
 }

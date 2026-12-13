@@ -7,7 +7,7 @@ import (
 )
 
 // Option configures a manifest part. Each option applies to some kinds of part only; initialization
-// rejects one that does not apply.
+// rejects unknown or repeated options and options that do not apply.
 type Option interface {
 	option()
 }
@@ -57,7 +57,7 @@ func (fromOption) option() {}
 
 // From sets which kinds of sender may send a command or an external signal. A command accepts
 // Players by default and an external signal accepts Host. Tick rejects an input from any other
-// kind of sender.
+// kind of sender. Combine kinds with | in a single From call.
 func From(senders Senders) Option {
 	return fromOption{senders: senders}
 }
@@ -166,28 +166,36 @@ func (e *SchemaEntry) Same(a, b unsafe.Pointer) bool {
 
 // applyOptions folds opts into entry, rejecting any option that does not apply to entry.Kind.
 func applyOptions[T any](entry *SchemaEntry, opts []Option) error {
+	var hasVisibility bool
+
 	for _, opt := range opts {
 		ok := false
 
 		switch o := opt.(type) {
 		case Visibility:
 			// A singleton has no owner, so Owner on one could only ever mean "nobody".
-			ok = entry.Kind == KindComponent || (entry.Kind == KindSingleton && o != Owner)
+			if hasVisibility {
+				return fmt.Errorf("%w: multiple visibility options on %s", ErrInvalidOption, entry.Name)
+			}
+
+			hasVisibility = true
+			ok = o <= Owner && (entry.Kind == KindComponent || (entry.Kind == KindSingleton && o != Owner))
 			entry.Visibility = o
 		case fromOption:
-			ok = entry.Kind == KindCommand || entry.Kind == KindSignal
+			ok = entry.From == 0 && o.senders != 0 && o.senders&^(Players|Shards|Host) == 0 &&
+				(entry.Kind == KindCommand || entry.Kind == KindSignal)
 			entry.From = o.senders
 		case syncEveryOption:
-			ok = entry.Kind == KindComponent && o.n >= 1
+			ok = entry.Kind == KindComponent && o.n >= 1 && entry.SyncEvery == 0
 			entry.SyncEvery = o.n
 		case flagOption:
 			ok = applyFlag(entry, o)
 		case aboutOption[T]:
-			ok = entry.Kind == KindEvent && o.fn != nil
+			ok = entry.Kind == KindEvent && o.fn != nil && entry.About == nil
 			fn := o.fn
 			entry.About = func(ptr unsafe.Pointer) Entity { return fn(*(*T)(ptr)) }
 		case toOption[T]:
-			ok = entry.Kind == KindEvent && o.fn != nil
+			ok = entry.Kind == KindEvent && o.fn != nil && entry.To == nil
 			fn := o.fn
 			entry.To = func(ptr unsafe.Pointer) Identity { return fn(*(*T)(ptr)) }
 		}
@@ -207,10 +215,20 @@ func applyOptions[T any](entry *SchemaEntry, opts []Option) error {
 func applyFlag(entry *SchemaEntry, flag flagOption) bool {
 	switch flag {
 	case PerWorld:
+		if entry.PerWorld {
+			return false
+		}
+
 		entry.PerWorld = true
-		return entry.Kind == KindSingleton || entry.Kind == KindQueue || entry.Kind == KindOutbox
+
+		return entry.Kind == KindSingleton || entry.Kind == KindQueue
 	case External:
+		if entry.External {
+			return false
+		}
+
 		entry.External = true
+
 		return entry.Kind == KindSignal
 	default:
 		return false

@@ -257,7 +257,7 @@ func TestMutPointerStableAcrossTableGrowth(t *testing.T) {
 	mod := world.Module("grow",
 		world.Component[hpComp](world.Public),
 		world.Command[mutGrowCmd](),
-		world.System[mutGrowSystem](),
+		world.System(mutGrowSystem{}),
 	)
 
 	w := worldtest.New(t, mod)
@@ -277,7 +277,7 @@ func TestDeleteThenSetInSameSystem(t *testing.T) {
 	mod := world.Module("reset",
 		world.Component[hpComp](world.Public),
 		world.Command[deleteAndResetCmd](),
-		world.System[deleteResetSystem](),
+		world.System(deleteResetSystem{}),
 	)
 
 	w := worldtest.New(t, mod)
@@ -301,8 +301,8 @@ func TestCommandSavepointRollsBackEverything(t *testing.T) {
 		world.Signal[damageReq](),
 		world.Command[spawnAndFailCmd](),
 		world.Event[didDamage](),
-		world.System[spawnRollbackSystem](),
-		world.System[countReqSystem](),
+		world.System(spawnRollbackSystem{}),
+		world.System(countReqSystem{}),
 	)
 
 	w := worldtest.New(t, mod)
@@ -342,7 +342,7 @@ func TestCommandSavepointRollsBackSliceFields(t *testing.T) {
 	mod := world.Module("slices",
 		world.Component[listComp](world.Private),
 		world.Command[sliceMutCmd](),
-		world.System[sliceMutSystem](),
+		world.System(sliceMutSystem{}),
 	)
 
 	w := worldtest.New(t, mod)
@@ -367,9 +367,9 @@ func TestPanicRollsBackWholeTickAcrossSystems(t *testing.T) {
 		world.Command[spawnAndFailCmd](),
 		world.Command[panicCmd](),
 		world.Event[didDamage](),
-		world.System[spawnRollbackSystem](),
-		world.System[countReqSystem](),
-		world.System[panicSystem](),
+		world.System(spawnRollbackSystem{}),
+		world.System(countReqSystem{}),
+		world.System(panicSystem{}),
 	)
 
 	w := worldtest.New(t, mod)
@@ -410,10 +410,10 @@ func TestRegistrationErrors(t *testing.T) {
 		mod := world.Module("bad",
 			world.Component[posComp](),
 			// velComp missing from manifest
-			world.System[moveSystem](),
+			world.System(moveSystem{}),
 		)
 
-		_, err := world.NewWithOptions(world.Options{}, mod)
+		_, err := world.New(mod)
 		require.ErrorIs(t, err, world.ErrUndeclaredType)
 	})
 
@@ -436,27 +436,27 @@ func TestRegistrationErrors(t *testing.T) {
 	t.Run("unexported system handle field", func(t *testing.T) {
 		mod := world.Module("unexp",
 			world.Component[hpComp](),
-			world.System[badUnexportedSys](),
+			world.System(badUnexportedSys{}),
 		)
 
-		_, err := world.NewWithOptions(world.Options{}, mod)
+		_, err := world.New(mod)
 		require.ErrorIs(t, err, world.ErrUnexportedField)
 	})
 
 	t.Run("duplicate command handler", func(t *testing.T) {
 		mod := world.Module("dupcmd",
 			world.Command[panicCmd](),
-			world.System[panicSystem](),
-			world.System[secondPanicSystem](),
+			world.System(panicSystem{}),
+			world.System(secondPanicSystem{}),
 		)
 
-		_, err := world.NewWithOptions(world.Options{}, mod)
+		_, err := world.New(mod)
 		require.ErrorIs(t, err, world.ErrDuplicateCommandHandler)
 	})
 
 	t.Run("pointer component rejected", func(t *testing.T) {
 		mod := world.Module("ptr", world.Component[*hpComp]())
-		_, err := world.NewWithOptions(world.Options{}, mod)
+		_, err := world.New(mod)
 		require.ErrorIs(t, err, world.ErrInvalidType)
 	})
 }
@@ -487,8 +487,8 @@ func TestWaveAnalysisAndRepeatability(t *testing.T) {
 		world.Component[hpComp](world.Public),
 		world.Component[tagComp](world.Private),
 		world.Event[didDamage](),
-		world.System[moveSystem](),
-		world.System[regenSystem](),
+		world.System(moveSystem{}),
+		world.System(regenSystem{}),
 	)
 
 	first := worldtest.New(t, mod)
@@ -567,7 +567,7 @@ func TestDirtyChangeSetAndWireIdentity(t *testing.T) {
 		world.Component[hpComp](world.Public),
 		world.Component[tagComp](world.Owner),
 		world.Event[didDamage](),
-		world.System[regenSystem](),
+		world.System(regenSystem{}),
 	)
 
 	w := worldtest.New(t, mod)
@@ -641,13 +641,4 @@ func TestSystemConfigInjection(t *testing.T) {
 	hp, ok := worldtest.Get[hpComp](w, e)
 	require.True(t, ok)
 	assert.Equal(t, int32(21), hp.Current)
-
-	// Guard against passing more than one template.
-	bad := world.Module("badcfg",
-		world.Component[hpComp](),
-		world.System(configSys{Multiplier: 1}, configSys{Multiplier: 2}),
-	)
-	_, err := world.NewWithOptions(world.Options{}, bad)
-	require.ErrorIs(t, err, world.ErrInvalidSystem)
-	assert.NotErrorIs(t, err, world.ErrDuplicateType)
 }

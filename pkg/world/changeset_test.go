@@ -289,7 +289,7 @@ func TestDirtyRuleIsBitwise(t *testing.T) {
 		world.Component[floatComp](),
 		world.Component[roughComp](),
 		world.Command[floatCmd](),
-		world.System[floatSystem](),
+		world.System(floatSystem{}),
 	)
 
 	w := worldtest.New(t, mod)
@@ -352,11 +352,11 @@ func TestNaNsAreOneValueInTheDigest(t *testing.T) {
 	t.Parallel()
 
 	build := func(bits uint64) *world.World {
-		s, err := world.NewWithOptions(world.Options{}, world.Module("m",
+		s, err := world.New(world.Module("m",
 			world.Component[floatComp](),
 			world.Component[roughComp](),
 			world.Command[floatCmd](),
-			world.System[floatSystem](),
+			world.System(floatSystem{}),
 		))
 		require.NoError(t, err)
 

@@ -310,7 +310,7 @@ func Module(opts ...ModuleOption) world.ModuleDef {
 		opt(&cfg)
 	}
 
-	system := world.System[arrivals]()
+	system := world.System(arrivals{})
 	if cfg.stage != "" {
 		system = world.Stage(cfg.stage, system)
 	}

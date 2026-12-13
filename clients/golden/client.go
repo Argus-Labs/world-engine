@@ -186,7 +186,7 @@ func NewClient(cat *wire.Catalog, lock *wire.Lock) *Client {
 		case wire.KindComponent:
 			c.tables[entry.ID] = make(map[world.Entity]string)
 		case wire.KindSingleton:
-			c.singletons[entry.ID] = c.zero(&entry)
+			c.singletons[entry.ID] = c.zero(entry)
 		}
 	}
 
@@ -195,25 +195,25 @@ func NewClient(cat *wire.Catalog, lock *wire.Lock) *Client {
 
 // known returns the registered type with the given ID, when it is of the given kind. A client
 // has no other types: anything else in a frame is skipped.
-func (c *Client) known(id uint32, kind wire.Kind) (*wire.Entry, bool) {
+func (c *Client) known(id uint32, kind wire.Kind) (wire.Entry, bool) {
 	entry, ok := c.cat.ByID(id)
 	if !ok || entry.Kind != kind {
-		return nil, false
+		return wire.Entry{}, false
 	}
 
 	if _, sees := c.sees[entry.Name]; !sees {
-		return nil, false
+		return wire.Entry{}, false
 	}
 
 	return entry, true
 }
 
 // zero returns the canonical JSON of the zero value of a type.
-func (c *Client) zero(entry *wire.Entry) string {
+func (c *Client) zero(entry wire.Entry) string {
 	return c.json(entry, reflect.Zero(entry.Type))
 }
 
-func (c *Client) json(entry *wire.Entry, v reflect.Value) string {
+func (c *Client) json(entry wire.Entry, v reflect.Value) string {
 	t, _ := c.lock.Type(entry.Name)
 	w := &jsonWriter{lock: c.lock}
 
@@ -223,7 +223,7 @@ func (c *Client) json(entry *wire.Entry, v reflect.Value) string {
 }
 
 // decode returns the canonical JSON of a payload of a type.
-func (c *Client) decode(entry *wire.Entry, payload []byte) (string, error) {
+func (c *Client) decode(entry wire.Entry, payload []byte) (string, error) {
 	p := reflect.New(entry.Type)
 	if err := entry.Codec.Decode(payload, p.UnsafePointer()); err != nil {
 		return "", err

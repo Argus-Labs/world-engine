@@ -41,11 +41,11 @@ func gameV1(t *testing.T) *world.World {
 		Number uint32
 	}
 
-	shard, err := world.NewWithOptions(world.Options{}, world.Module("game",
+	shard, err := world.New(world.Module("game",
 		world.Component[Health](world.Public),
 		world.Component[Legacy](world.Public),
 		world.Singleton[Round](world.Public),
-		world.System[bootSystem](),
+		world.System(bootSystem{}),
 	))
 	require.NoError(t, err)
 
@@ -89,11 +89,11 @@ func gameV2(t *testing.T) (*world.World, func(e world.Entity) (int, int, int, bo
 		Number uint32
 	}
 
-	shard, err := world.NewWithOptions(world.Options{}, world.Module("game",
+	shard, err := world.New(world.Module("game",
 		world.Component[Mana](world.Public),
 		world.Component[Health](world.Public),
 		world.Singleton[Round](world.Public),
-		world.System[bootSystem](),
+		world.System(bootSystem{}),
 	))
 	require.NoError(t, err)
 
@@ -164,8 +164,7 @@ func TestBootRefusesAMismatchedLock(t *testing.T) {
 func TestBindUsesGeneratedCodecs(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewWithOptions(world.Options{},
-		world.Module("gen", world.Singleton[Pair](), world.Singleton[Leaf]()))
+	shard, err := world.New(world.Module("gen", world.Singleton[Pair](), world.Singleton[Leaf]()))
 	require.NoError(t, err)
 
 	lock, _ := bindShard(t, shard)
@@ -323,7 +322,7 @@ func TestDecodeStateRefusesAnotherSchema(t *testing.T) {
 	}
 
 	shardOf := func(module string, option world.Part, row any) (*world.World, *wire.Lock, *wire.Catalog) {
-		shard, err := world.NewWithOptions(world.Options{}, world.Module(module, option))
+		shard, err := world.New(world.Module(module, option))
 		require.NoError(t, err)
 
 		_, err = shard.Spawn("p:alice", row)
@@ -377,7 +376,7 @@ func TestDecodeStateRefusesAnotherSchema(t *testing.T) {
 		"other field count": {"bank", world.Component[Pouch](), false},
 	}
 	for name, other := range others {
-		shard, err := world.NewWithOptions(world.Options{}, world.Module(other.module, other.option))
+		shard, err := world.New(world.Module(other.module, other.option))
 		require.NoError(t, err, name)
 
 		lock, catalog := bindShard(t, shard)
@@ -513,4 +512,31 @@ func TestCompatibleChangesKeepDataReadable(t *testing.T) {
 				"run %d: a field changed on the way to the old code", run)
 		}
 	}
+}
+
+func TestCatalogLookupsReturnIndependentMetadata(t *testing.T) {
+	t.Parallel()
+
+	c := kitchenFixture(t).generated
+	all := c.Entries()
+	require.NotEmpty(t, all)
+	original := all[0]
+	all[0] = wire.Entry{}
+
+	byName, ok := c.ByName(original.Name)
+	require.True(t, ok)
+	require.Equal(t, original, byName)
+	byName.Name = "edited"
+
+	byID, ok := c.ByID(original.ID)
+	require.True(t, ok)
+	require.Equal(t, original, byID)
+	byID.ID = 0
+
+	byType, ok := c.ByType(original.Type)
+	require.True(t, ok)
+	require.Equal(t, original, byType)
+	byType.Codec = nil
+
+	assert.Equal(t, original, c.Entries()[0])
 }

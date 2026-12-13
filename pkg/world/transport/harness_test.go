@@ -149,10 +149,10 @@ func probeModule(extra ...world.Part) world.ModuleDef {
 		world.Command[Put](),
 		world.Signal[Blast](world.External),
 		world.Event[Blob](),
-		world.System[clockSystem](),
-		world.System[putSystem](),
-		world.System[blastSystem](),
-		world.System[seenSystem](),
+		world.System(clockSystem{}),
+		world.System(putSystem{}),
+		world.System(blastSystem{}),
+		world.System(seenSystem{}),
 	}
 
 	return world.Module("probe", append(parts, extra...)...)

@@ -29,7 +29,7 @@ func (s Count) Run(world.Tick) {
 func Module() world.ModuleDef {
 	return world.Module("framework",
 		world.Singleton[Score](),
-		world.System[Count](),
+		world.System(Count{}),
 	)
 }
 

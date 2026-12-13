@@ -46,8 +46,7 @@ func TestGeneratedCodecsDoNotAllocate(t *testing.T) {
 	for name, fx := range map[string]*fixture{"kitchen": kitchenFixture(t), "combat": combatFixture(t)} {
 		measured := 0
 
-		for i := range fx.generated.Entries() {
-			entry := &fx.generated.Entries()[i]
+		for _, entry := range fx.generated.Entries() {
 			codec := entry.Codec
 
 			for range 8 {

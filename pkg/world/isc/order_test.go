@@ -118,7 +118,7 @@ const (
 // delivered returns the inputs a link admits for one message: its command and its signal.
 func delivered(seq uint32, body any) []world.Input {
 	return []world.Input{
-		{Sender: world.ShardIdentity(bankSender), Seq: uint64(seq), Body: body},
+		{Sender: world.Address(bankSender).Identity(), Seq: uint64(seq), Body: body},
 		{
 			Sender: world.HostIdentity, Seq: uint64(seq),
 			Body: &isc.Arrived{Sender: bankSender, History: bankHistory, Tick: 1, Seq: seq},
@@ -149,7 +149,7 @@ func TestEffectOrderAcrossTypesFollowsTheSchedule(t *testing.T) {
 			world.Singleton[Balance](),
 			world.Command[Credit](world.From(world.Shards)),
 			world.Command[Spend](world.From(world.Shards)),
-			world.System[Bank](),
+			world.System(Bank{}),
 		))
 		require.NoError(t, err)
 
@@ -304,11 +304,11 @@ func TestDependentOperationsInOneTickThroughTheBroker(t *testing.T) {
 	payer := newNode(t, b, "world.east", mail{extra: []world.Part{
 		world.Command[Transfer](), world.Outbox[BankOp](),
 		world.Command[Refused](world.From(world.Shards)), world.Singleton[Heard](world.PerWorld),
-		world.System[Payer](),
+		world.System(Payer{}),
 	}}).start()
 	bank := newNode(t, b, "world.west", mail{west: true, extra: []world.Part{
 		world.Singleton[Balance](world.PerWorld), world.Command[BankOp](world.From(world.Shards)),
-		world.Outbox[Refused](), world.System[OrderedBank](),
+		world.Outbox[Refused](), world.System(OrderedBank{}),
 	}}).start()
 
 	await(t, func() bool { return bank.link.Stats().Sessions > 0 }, "the bank's first session")

@@ -202,7 +202,7 @@ func TestReviewFinding_PanicSwallowedBySystemLeavesSavepointOpen(t *testing.T) {
 		s := rvShard(t, world.Module("rv",
 			world.Component[rvHP](),
 			world.Command[rvHit](),
-			world.System[rvGuardedSystem](),
+			world.System(rvGuardedSystem{}),
 		))
 		e := rvSpawn(t, s, "p:rv", rvHP{V: 100})
 
@@ -235,8 +235,8 @@ func TestReviewFinding_PanicSwallowedBySystemLeavesSavepointOpen(t *testing.T) {
 			world.Component[rvHP](),
 			world.Command[rvTap](),
 			world.Command[rvHit](),
-			world.System[rvTapSystem](),
-			world.System[rvGuardedSystem](),
+			world.System(rvTapSystem{}),
+			world.System(rvGuardedSystem{}),
 		))
 		e := rvSpawn(t, s, "p:rv", rvHP{V: 100})
 
@@ -291,7 +291,7 @@ func TestReviewFinding_ChangeSetMissesWritesHiddenByUserEqual(t *testing.T) {
 		world.Component[rvRough](),
 		world.Singleton[rvRoughState](),
 		world.Command[rvNudge](),
-		world.System[rvNudgeSystem](),
+		world.System(rvNudgeSystem{}),
 	))
 	e := rvSpawn(t, s, "p:rv", rvRough{F: 1})
 	require.NoError(t, world.SetSingleton(s, rvRoughState{F: 1}))
@@ -364,7 +364,7 @@ func TestReviewFinding_PanicInUserEqualTearsTheCommit(t *testing.T) {
 		world.Component[rvHP](),
 		world.Component[rvTouchy](),
 		world.Command[rvPoke](),
-		world.System[rvPokeSystem](),
+		world.System(rvPokeSystem{}),
 	))
 	e := rvSpawn(t, s, "p:rv", rvHP{V: 1}, rvTouchy{V: 1})
 	before := rvStateOf(s)
@@ -497,7 +497,7 @@ func (s rvNilRejectSystem) Run(world.Tick) {
 func TestReviewFinding_TypedNilRejectionAbortsTheTick(t *testing.T) {
 	t.Parallel()
 
-	s := rvShard(t, world.Module("rv", world.Command[rvPing](), world.System[rvNilRejectSystem]()))
+	s := rvShard(t, world.Module("rv", world.Command[rvPing](), world.System(rvNilRejectSystem{})))
 
 	res, err := s.Tick(rvInputs(rvPing{})...)
 	require.NoError(t, err, "a returned error became a tick abort")
@@ -530,8 +530,7 @@ func TestReviewFinding_HandlesTheBinderCannotReach(t *testing.T) {
 		var err error
 
 		escaped := rvPanicOf(func() {
-			_, err = world.NewWithOptions(world.Options{},
-				world.Module("rv", world.Component[rvHP](), world.System[rvPtrHandleSystem]()))
+			_, err = world.New(world.Module("rv", world.Component[rvHP](), world.System(rvPtrHandleSystem{})))
 		})
 
 		assert.Nil(t, escaped, "New panicked")
@@ -544,8 +543,7 @@ func TestReviewFinding_HandlesTheBinderCannotReach(t *testing.T) {
 	t.Run("handle inside an array", func(t *testing.T) {
 		t.Parallel()
 
-		s, err := world.NewWithOptions(world.Options{},
-			world.Module("rv", world.Component[rvHP](), world.System[rvArrayHandleSystem]()))
+		s, err := world.New(world.Module("rv", world.Component[rvHP](), world.System(rvArrayHandleSystem{})))
 		if err != nil {
 			return // refused at startup: correct
 		}
@@ -585,11 +583,11 @@ func TestReviewFinding_WaveAnalysisIgnoresStreamOrder(t *testing.T) {
 		world.Signal[rvEcho](),
 		world.Event[rvSeen](),
 		world.Singleton[rvEchoLastLog](),
-		world.System[rvEchoFirst](),
-		world.System[rvSecondSender](),
-		world.System[rvFirstEmitter](),
-		world.System[rvSecondEmitter](),
-		world.System[rvEchoLast](),
+		world.System(rvEchoFirst{}),
+		world.System(rvSecondSender{}),
+		world.System(rvFirstEmitter{}),
+		world.System(rvSecondEmitter{}),
+		world.System(rvEchoLast{}),
 	))
 
 	waves := map[string]int{}
@@ -662,7 +660,7 @@ func TestReviewFinding_DigestAndDirtyRuleSeeNaNBits(t *testing.T) {
 		world.Component[rvFloats](),
 		world.Singleton[rvFloatState](),
 		world.Command[rvSetFloats](),
-		world.System[rvSetFloatsSystem](),
+		world.System(rvSetFloatsSystem{}),
 	)
 
 	a, b := rvShard(t, mod), rvShard(t, mod)

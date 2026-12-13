@@ -353,7 +353,7 @@ func (SlowTick) Run(world.Tick) { time.Sleep(5 * time.Millisecond) }
 func TestPauseAndStepMakeTheLastTickDurable(t *testing.T) {
 	t.Parallel()
 
-	mods := game(1, transport.Module(), host.DebugModule(), world.Module("slow", world.System[SlowTick]()))
+	mods := game(1, transport.Module(), host.DebugModule(), world.Module("slow", world.System(SlowTick{})))
 	ticker := &recordingLink{}
 
 	opts := options(t, t.TempDir(), mods)

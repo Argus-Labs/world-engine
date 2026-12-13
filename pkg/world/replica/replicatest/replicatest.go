@@ -61,7 +61,7 @@ func Visible(sim *world.World, catalog *wire.Catalog, viewer world.Identity, int
 	return state
 }
 
-func bound(catalog *wire.Catalog, schema *world.SchemaEntry) *wire.Entry {
+func bound(catalog *wire.Catalog, schema *world.SchemaEntry) wire.Entry {
 	entry, ok := catalog.ByType(schema.Type)
 	if !ok {
 		panic("replicatest: the catalog has no type " + schema.Name)
@@ -107,9 +107,7 @@ func Root(view world.StateView, e world.Entity) world.Entity {
 func Held(m *replica.Mirror, catalog *wire.Catalog) State {
 	state := State{Rows: map[Key][]byte{}, Singletons: map[uint32][]byte{}}
 
-	for i := range catalog.Entries() {
-		entry := &catalog.Entries()[i]
-
+	for _, entry := range catalog.Entries() {
 		switch entry.Kind {
 		case wire.KindComponent:
 			for e, ptr := range m.Rows(entry.ID) {

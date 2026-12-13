@@ -32,7 +32,7 @@ func marksOf(t *testing.T, shard *world.World) map[string]isc.Mark {
 func TestMarksOnlyRise(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewWithOptions(world.Options{}, isc.Module())
+	shard, err := world.New(isc.Module())
 	require.NoError(t, err)
 
 	tick := func(inputs ...world.Input) {
@@ -63,7 +63,7 @@ func TestMarksOnlyRise(t *testing.T) {
 
 	// Only the host may send the signal.
 	res, err := shard.Tick(world.Input{
-		Sender: world.ShardIdentity("a.one"), Body: isc.Arrived{Sender: "a.one", History: 7, Tick: 99},
+		Sender: world.Address("a.one").Identity(), Body: isc.Arrived{Sender: "a.one", History: 7, Tick: 99},
 	})
 	require.NoError(t, err)
 	require.Equal(t, world.CodeForbidden, res.Replies[0].Code)
@@ -91,7 +91,7 @@ func TestResetKeepsTheMarks(t *testing.T) {
 	t.Parallel()
 
 	p := newPair(t, func(_, west *node) {
-		west.mail.extra = []world.Part{world.Signal[Whistle](world.External), world.System[ender]()}
+		west.mail.extra = []world.Part{world.Signal[Whistle](world.External), world.System(ender{})}
 		west.tune = func(o *isc.Options) { o.Duplicates = shortWindow }
 	})
 
@@ -167,7 +167,7 @@ func TestRecoveredRefuses(t *testing.T) {
 	require.ErrorIs(t, fresh().Recovered(n.shard, 0, 0), isc.ErrHistory)
 
 	// A shard without the module has nowhere to keep what it has taken.
-	bare, err := world.NewWithOptions(world.Options{}, mail{}.modules()[0])
+	bare, err := world.New(mail{}.modules()[0])
 	require.NoError(t, err)
 	require.ErrorIs(t, fresh().Recovered(bare, 1, 0), isc.ErrNoModule)
 

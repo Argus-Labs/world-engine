@@ -56,7 +56,7 @@ const letterBytes = 100
 // mailer is the test game with the mailer in it.
 func mailer() []world.ModuleDef {
 	return game(0, world.Module("mailer",
-		world.Outbox[Letter](), world.Singleton[MailLog](), world.System[Mailer](),
+		world.Outbox[Letter](), world.Singleton[MailLog](), world.System(Mailer{}),
 	))
 }
 

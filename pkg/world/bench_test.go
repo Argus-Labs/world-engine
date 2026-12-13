@@ -96,7 +96,7 @@ func setupBenchShard(
 		world.System(benchDirectSys{Targets: entities, Op: op}),
 	)
 
-	shard, err := world.NewWithOptions(world.Options{}, mod)
+	shard, err := world.New(mod)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func (s benchMoveSys) Run(tick world.Tick) {
 func BenchmarkTableMutFloats(b *testing.B) {
 	entities := make([]world.Entity, benchEntities)
 
-	shard, err := world.NewWithOptions(world.Options{}, world.Module("bench",
+	shard, err := world.New(world.Module("bench",
 		world.Component[benchPos](world.Public),
 		world.System(benchMoveSys{Targets: entities}),
 	))
@@ -730,7 +730,7 @@ func BenchmarkSavepointMechanism(b *testing.B) {
 func cmdBenchShard(b *testing.B, mod world.ModuleDef, targets []world.Entity) *world.World {
 	b.Helper()
 
-	shard, err := world.NewWithOptions(world.Options{}, mod)
+	shard, err := world.New(mod)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -776,7 +776,7 @@ func BenchmarkCommandSavepointEndToEnd(b *testing.B) {
 		mod := world.Module("cmdbench",
 			world.Component[benchHealth](world.Public),
 			world.Command[benchCmd](),
-			world.System[benchCmdSys](),
+			world.System(benchCmdSys{}),
 		)
 
 		targets := make([]world.Entity, batchSize)
@@ -807,7 +807,7 @@ func BenchmarkCommandSavepointEndToEnd(b *testing.B) {
 		mod := world.Module("cmdbench5",
 			world.Component[benchHealth](world.Public),
 			world.Command[benchFiveWriteCmd](),
-			world.System[benchFiveWriteSys](),
+			world.System(benchFiveWriteSys{}),
 		)
 
 		var targets [5]world.Entity
@@ -842,7 +842,7 @@ func BenchmarkCommandSavepointScaling(b *testing.B) {
 				mod := world.Module("cmdscale",
 					world.Component[benchHealth](world.Public),
 					world.Command[benchCmd](),
-					world.System[benchCmdSys](),
+					world.System(benchCmdSys{}),
 				)
 
 				targets := make([]world.Entity, distinct)
@@ -931,7 +931,7 @@ func BenchmarkSubtreeCleanup(b *testing.B) {
 	run := func(b *testing.B, bystanders, children int, scan bool) {
 		b.Helper()
 
-		shard, err := world.NewWithOptions(world.Options{}, world.Module("bench",
+		shard, err := world.New(world.Module("bench",
 			world.Component[benchVictim](),
 			world.Component[benchEffect](),
 			world.Singleton[benchTally](),
@@ -1031,7 +1031,7 @@ func BenchmarkReadOf(b *testing.B) {
 				var parents []world.Entity
 
 				build := func() *world.World {
-					shard, err := world.NewWithOptions(world.Options{}, world.Module("bench",
+					shard, err := world.New(world.Module("bench",
 						world.Component[benchEffect](),
 						world.Singleton[benchTally](),
 						world.System(benchOfSys{Parents: parents, Scan: scan}),

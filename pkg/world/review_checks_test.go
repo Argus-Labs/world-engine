@@ -246,9 +246,9 @@ func rvChurnModule() world.ModuleDef {
 		world.Command[rvTrip](),
 		world.Event[rvChurned](),
 		world.Signal[rvPulse](),
-		world.System[rvChurnSystem](),
-		world.System[rvTallySystem](),
-		world.System[rvTripSystem](),
+		world.System(rvChurnSystem{}),
+		world.System(rvTallySystem{}),
+		world.System(rvTripSystem{}),
 	)
 }
 
@@ -628,8 +628,8 @@ func TestReviewCheck_ErrorAfterRecoveredNestedPanicRollsBack(t *testing.T) {
 		world.Command[rvInner](),
 		world.Signal[rvNote](),
 		world.Event[rvSeen](),
-		world.System[rvNestedSystem](),
-		world.System[rvNoteSink](),
+		world.System(rvNestedSystem{}),
+		world.System(rvNoteSink{}),
 	))
 	a := rvSpawn(t, s, "p:a", rvHP{V: 10})
 	b := rvSpawn(t, s, "p:b", rvHP{V: 20})
@@ -679,7 +679,7 @@ func (s rvPutSystem) Run(world.Tick) {
 func TestReviewCheck_EqualCollectionsBuiltDifferentlyAreUnchanged(t *testing.T) {
 	t.Parallel()
 
-	mod := world.Module("rv", world.Component[rvBag](), world.Command[rvPut](), world.System[rvPutSystem]())
+	mod := world.Module("rv", world.Component[rvBag](), world.Command[rvPut](), world.System(rvPutSystem{}))
 	r := rand.New(rand.NewPCG(11, 13))
 
 	for _, size := range []int{0, 1, 31, 32, 33, 64, 65, 200, 1100, 3000} {
@@ -808,7 +808,7 @@ func TestReviewCheck_PointerSurvivesDeleteAndSetInOneTick(t *testing.T) {
 		"rv",
 		world.Component[rvHP](),
 		world.Command[rvJuggle](),
-		world.System[rvJuggleSystem](),
+		world.System(rvJuggleSystem{}),
 	)
 	s := rvShard(t, mod)
 	other := rvSpawn(t, s, "p:a", rvHP{V: 1})
@@ -910,9 +910,9 @@ func TestReviewCheck_SystemThatSendsAndReceivesOneSignal(t *testing.T) {
 		world.Signal[rvEcho](world.External),
 		world.Singleton[rvEchoLog](),
 		world.Singleton[rvEchoLastLog](),
-		world.System[rvEchoFirst](),
-		world.System[rvEchoMiddle](),
-		world.System[rvEchoLast](),
+		world.System(rvEchoFirst{}),
+		world.System(rvEchoMiddle{}),
+		world.System(rvEchoLast{}),
 	))
 
 	in := []world.Input{
@@ -932,10 +932,10 @@ func TestReviewCheck_SystemThatSendsAndReceivesOneSignal(t *testing.T) {
 	middle, _ := world.GetSingleton[rvEchoLog](s)
 	assert.Equal(t, []int64{7, 1, 7, 1}, slices.Collect(middle.Seen.Values()), "signals do not cross ticks")
 
-	_, err := world.NewWithOptions(world.Options{}, world.Module("rv",
+	_, err := world.New(world.Module("rv",
 		world.Signal[rvEcho](world.External),
 		world.Singleton[rvEchoLog](),
-		world.System[rvEchoMiddle](),
+		world.System(rvEchoMiddle{}),
 	))
 	require.ErrorIs(t, err, world.ErrSignalNeverRead)
 }
@@ -981,13 +981,13 @@ func TestReviewCheck_ValueClosedCorners(t *testing.T) {
 		"a pointer in a blank field":       world.Event[rvHoldsBlankPtr](),
 		"a List registered with a pointer": world.Component[world.List[*int]](),
 	} {
-		_, err := world.NewWithOptions(world.Options{}, world.Module("rv", part))
+		_, err := world.New(world.Module("rv", part))
 		require.ErrorIs(t, err, world.ErrNotValueClosed, name)
 	}
 
 	// Accepted: a zero-size component, a type that reaches itself through a Map and an array, and
 	// a bare List as a component.
-	s, err := world.NewWithOptions(world.Options{}, world.Module("rv",
+	s, err := world.New(world.Module("rv",
 		world.Component[rvMark](),
 		world.Component[rvLoop](),
 		world.Component[rvLoopPair](),
@@ -1061,7 +1061,7 @@ func TestReviewCheck_ZeroSizeComponentAndEvent(t *testing.T) {
 		world.Component[rvMark](),
 		world.Command[rvMarkCmd](),
 		world.Event[rvMarked](),
-		world.System[rvMarkSystem](),
+		world.System(rvMarkSystem{}),
 	)
 	s := rvShard(t, mod)
 

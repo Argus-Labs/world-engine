@@ -16,7 +16,7 @@ import (
 func newWorld(t *testing.T) *worldtest.Harness {
 	t.Helper()
 
-	return worldtest.New(t, game.Modules()...)
+	return worldtest.New(t, game.Definition())
 }
 
 // player returns the entity of the player with the given nickname.

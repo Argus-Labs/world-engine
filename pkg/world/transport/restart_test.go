@@ -379,7 +379,7 @@ func TestMemorySectionRoundTrips(t *testing.T) {
 			{Sender: bob, Seq: sealed(3, 7), Code: world.CodeRejected, Message: "not now"},
 			// The host's own inputs and another shard's carry numbers of their own, and a signal none.
 			{Sender: world.HostIdentity, Seq: sealed(9, 1), Code: world.CodeOK},
-			{Sender: world.ShardIdentity("other"), Seq: 12, Code: world.CodeOK},
+			{Sender: world.Address("other").Identity(), Seq: 12, Code: world.CodeOK},
 			{Sender: alice, Seq: 0, Code: world.CodeOK},
 			{Sender: alice, Seq: 4, Code: world.CodeOK},
 		}},

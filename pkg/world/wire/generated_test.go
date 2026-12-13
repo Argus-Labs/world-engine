@@ -45,8 +45,7 @@ func newFixture(
 	generated, err := wire.Bind(shard.Schema(), lock, codecs...)
 	require.NoError(t, err)
 
-	for i := range generated.Entries() {
-		entry := &generated.Entries()[i]
+	for _, entry := range generated.Entries() {
 		require.True(t, entry.Codec.Generated(), "%s has no generated codec", entry.Name)
 
 		other, ok := reflected.ByID(entry.ID)
@@ -128,8 +127,7 @@ func checkGeneratedAgainstReflection(t *testing.T, fx *fixture, values int) {
 	fill := &filler{r: r, rawNaN: true}
 	rejected, accepted := 0, 0
 
-	for i := range fx.generated.Entries() {
-		entry := &fx.generated.Entries()[i]
+	for _, entry := range fx.generated.Entries() {
 		gen := entry.Codec
 
 		reflected, _ := fx.catalog.ByID(entry.ID)

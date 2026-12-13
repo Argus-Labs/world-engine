@@ -360,7 +360,7 @@ func (l *Link) examine(ctx context.Context, msg jetstream.Msg) *delivery {
 		return d
 	}
 
-	d.sender = world.ShardIdentity(string(from))
+	d.sender = from.Identity()
 	d.signal = &Arrived{Sender: string(from), History: env.History, Tick: uint64(env.ID.Tick), Seq: env.ID.Seq}
 
 	typ, known := l.inbound[env.Type]

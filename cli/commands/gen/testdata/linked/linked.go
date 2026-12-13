@@ -84,9 +84,9 @@ func Module() world.ModuleDef {
 		world.Component[Beacon](world.Public),
 		world.Singleton[Visits](world.Public),
 		world.Command[Light](),
-		world.Init[seed](),
-		world.System[countVisits](),
-		world.System[switchBeacons](),
+		world.Init(seed{}),
+		world.System(countVisits{}),
+		world.System(switchBeacons{}),
 	)
 }
 

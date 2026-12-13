@@ -119,8 +119,8 @@ func Module() world.ModuleDef {
 		world.Command[Attack](),
 		world.Event[DamageDealt](world.About(func(d DamageDealt) world.Entity { return d.Target })),
 
-		world.System[CastShatterSystem](),
-		world.System[ApplyDamage](),
-		world.System[ExpireShatter](),
+		world.System(CastShatterSystem{}),
+		world.System(ApplyDamage{}),
+		world.System(ExpireShatter{}),
 	)
 }

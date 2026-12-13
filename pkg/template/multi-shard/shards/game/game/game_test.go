@@ -27,7 +27,7 @@ func modules() []world.ModuleDef {
 func newWorld(t *testing.T) *worldtest.Harness {
 	t.Helper()
 
-	return worldtest.New(t, modules()...)
+	return worldtest.New(t, game.Definition(game.Config{Project: project}))
 }
 
 // avatar returns the avatar the identity owns.

@@ -92,19 +92,21 @@ namespace WorldEngine.World
                     Table table = type.CreateTable();
                     tables.Add(table);
                     _tableById.Add(type.Id, table);
-                    _byClrType[type.ClrType] = table;
+                    _byClrType.Add(type.ClrType, table);
                 }
                 else if (type.Kind == SchemaKind.Singleton)
                 {
                     Singleton singleton = type.CreateSingleton();
                     singletons.Add(singleton);
                     _singletonById.Add(type.Id, singleton);
-                    _byClrType[type.ClrType] = singleton;
+                    _byClrType.Add(type.ClrType, singleton);
                 }
             }
 
             _tables = tables.ToArray();
             _singletons = singletons.ToArray();
+            Tables = Array.AsReadOnly(_tables);
+            Singletons = Array.AsReadOnly(_singletons);
         }
 
         /// <summary>
@@ -117,10 +119,10 @@ namespace WorldEngine.World
         public ulong Tick { get; internal set; }
 
         /// <summary>Every table, in ascending type-ID order.</summary>
-        public IReadOnlyList<Table> Tables => _tables;
+        public IReadOnlyList<Table> Tables { get; }
 
         /// <summary>Every singleton, in ascending type-ID order.</summary>
-        public IReadOnlyList<Singleton> Singletons => _singletons;
+        public IReadOnlyList<Singleton> Singletons { get; }
 
         /// <summary>Returns the table of the component <typeparamref name="T"/>.</summary>
         public Table<T> Table<T>()

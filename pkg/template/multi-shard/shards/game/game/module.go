@@ -59,10 +59,10 @@ func Modules(cfg Config) []world.ModuleDef {
 
 			world.System(JoinSystem{Config: cfg}),
 			world.System(MoveSystem{Config: cfg}),
-			world.System[LeaveSystem](),
-			world.System[IdleSystem](),
-			world.System[HearChatSystem](),
-			world.System[FadeSpeechSystem](),
+			world.System(LeaveSystem{}),
+			world.System(IdleSystem{}),
+			world.System(HearChatSystem{}),
+			world.System(FadeSpeechSystem{}),
 		),
 	}
 }

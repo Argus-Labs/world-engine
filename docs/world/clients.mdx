@@ -30,6 +30,10 @@ applies what the shard sends with a `replica.Mirror`:
   `w, err := world.New(game.Definition())`. After checking the error, call
   `catalog, err := game.WireCatalog(w.Schema())`.
 
+Lookups such as `entry, ok := catalog.ByName("game.Score")` return a value. Check `ok`
+before using it. `ByID` and `ByType` work the same way. `Entries()` returns a copy in
+type-ID order, so call it once before indexing through a catalog.
+
 `go doc github.com/argus-labs/world-engine/pkg/world/transport` and
 `go doc github.com/argus-labs/world-engine/pkg/world/replica` document both.
 `pkg/world/host` exercises both in its integration tests.
@@ -51,6 +55,12 @@ world gen ./shards/game/game --csharp ../my-game-unity/Assets/Shard
 ```
 
 `world gen --check` then covers the C# file too.
+
+Use the generated command and event descriptors for the session’s schema. A descriptor from
+a different schema can have the same numeric ID and a different encoding. The session rejects
+it before sending. Tools with an encoded command can use `SendEncoded` to forward the payload
+as is or `Resend` to decode and re-encode it. Both require a known command ID and send a new
+command with a new sequence number.
 
 The runtime is not published as a package yet. A game adds the sources of both projects, or their
 built assemblies, to its Unity project, with the libraries the transport needs. The Unity sample in

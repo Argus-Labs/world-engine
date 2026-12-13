@@ -43,7 +43,7 @@ func InventoryModule() world.ModuleDef {
 		world.Component[Inventory](),
 		world.Command[Pickup](),
 		world.Event[InventoryChanged](),
-		world.System[InventorySystem](),
+		world.System(InventorySystem{}),
 	)
 }
 

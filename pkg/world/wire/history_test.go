@@ -39,7 +39,7 @@ func newSiblingShards(t *testing.T) siblingShards {
 	shard := func(parts ...world.Part) *world.World {
 		parts = append([]world.Part{world.Component[Points](world.Public)}, parts...)
 
-		s, err := world.NewWithOptions(world.Options{}, world.Module("game", parts...))
+		s, err := world.New(world.Module("game", parts...))
 		require.NoError(t, err)
 
 		return s
@@ -47,8 +47,8 @@ func newSiblingShards(t *testing.T) siblingShards {
 
 	return siblingShards{
 		parent:  shard(),
-		bank:    shard(world.Command[Bank](), world.System[bankSystem]()),
-		collect: shard(world.Command[Collect](), world.System[collectSystem]()),
+		bank:    shard(world.Command[Bank](), world.System(bankSystem{})),
+		collect: shard(world.Command[Collect](), world.System(collectSystem{})),
 	}
 }
 

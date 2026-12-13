@@ -81,7 +81,7 @@ func main() {
 		}
 	}
 
-	mods := []world.ModuleDef{world.Module("fixture", world.Command[Collect](), world.System[Collecting]())}
+	mods := []world.ModuleDef{world.Module("fixture", world.Command[Collect](), world.System(Collecting{}))}
 
 	w, err := world.NewWithOptions(world.Options{}, mods...)
 	if err != nil {

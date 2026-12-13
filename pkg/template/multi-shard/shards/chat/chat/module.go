@@ -52,9 +52,9 @@ func Modules(cfg Config) []world.ModuleDef {
 
 			world.Event[Spoke](),
 
-			world.System[HearGameSystem](),
+			world.System(HearGameSystem{}),
 			world.System(SaySystem{Config: cfg}),
-			world.System[TrimLogSystem](),
+			world.System(TrimLogSystem{}),
 		),
 	}
 }

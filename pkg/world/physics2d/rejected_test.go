@@ -95,7 +95,7 @@ func TestRejectedCommandLeavesNoBodyBehind(t *testing.T) {
 				world.Command[moveCmd](),
 				world.Command[probeCmd](),
 				world.Singleton[probeSeen](),
-				world.Stage(stageGame, world.System[mover]()),
+				world.Stage(stageGame, world.System(mover{})),
 			),
 			physics.Module(physics.Config{Stage: stagePhysics}),
 		)
@@ -629,7 +629,7 @@ func newPileShard(t *testing.T) (*world.World, []world.Entity) {
 			world.Command[pileWriteQueryCmd](),
 			world.Command[pileMoveCmd](),
 			world.Command[pileSpawnCmd](),
-			world.Stage(stageGame, world.System[piler]()),
+			world.Stage(stageGame, world.System(piler{})),
 		),
 		physics.Module(physics.Config{Stage: stagePhysics, Gravity: physics.Vec2{Y: -10}}),
 	)

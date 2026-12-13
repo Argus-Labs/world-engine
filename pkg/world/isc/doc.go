@@ -77,7 +77,7 @@
 // accepted it. A crash in between publishes the same ID again after recovery.
 //
 // The receiving link reads its inbox stream in order and admits each message as a command sent
-// by world.ShardIdentity of the sender's address, together with the signal [Arrived]. The
+// by the sender's Address.Identity(), together with the signal [Arrived]. The
 // module's system records the message in the singleton [Inbox], in the same tick, so the record
 // of what was applied commits with the application, is in every snapshot and is rebuilt by a
 // replay. A message at or below its sender's mark in Inbox is a repeat and is not admitted. The

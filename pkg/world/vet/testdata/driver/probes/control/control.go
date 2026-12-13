@@ -40,6 +40,6 @@ func Module() world.ModuleDef {
 		world.Singleton[Score](),
 		world.Singleton[Hash](),
 		world.System(Regen{Tuning: Tuning{Weights: []int{0}}}),
-		world.System[Draw](),
+		world.System(Draw{}),
 	)
 }

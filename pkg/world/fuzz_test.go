@@ -417,7 +417,7 @@ func fuzzModuleFor(nans int) world.ModuleDef {
 		world.Queue[fzJob](),
 		world.Queue[fzShardJob](world.PerWorld),
 		world.Outbox[fzMail](),
-		world.Outbox[fzParcel](world.PerWorld),
+		world.Outbox[fzParcel](),
 		world.Signal[fzPre](world.External),
 		world.Signal[fzPost](world.External),
 		world.Signal[fzPre2](world.External),
@@ -428,7 +428,7 @@ func fuzzModuleFor(nans int) world.ModuleDef {
 		world.Init(fzInit{NaNs: nans}),
 		world.System(fzSystem{H: fzHandles{NaNs: nans}}),
 		world.System(fzSecond{NaNs: nans}),
-		world.System[fzSink](),
+		world.System(fzSink{}),
 	)
 }
 
@@ -1145,7 +1145,7 @@ func newFzHarnessWith(t *testing.T, data []byte, opts world.Options) *fzHarness 
 	first, err := world.NewWithOptions(opts, fuzzModule())
 	require.NoError(t, err)
 
-	second, err := world.NewWithOptions(world.Options{}, fuzzModuleFor(1))
+	second, err := world.New(fuzzModuleFor(1))
 	require.NoError(t, err)
 
 	// A new shard has run its Init system.
@@ -1423,7 +1423,7 @@ func (h *fzHarness) check(t *testing.T) {
 func (h *fzHarness) finish(t *testing.T) {
 	t.Helper()
 
-	third, err := world.NewWithOptions(world.Options{}, fuzzModule())
+	third, err := world.New(fuzzModule())
 	require.NoError(t, err)
 	require.NoError(t, third.Load(h.first.View()))
 	require.Equal(t, h.first.Digest(), third.Digest(), "Load(View) did not reproduce the digest")

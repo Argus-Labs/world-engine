@@ -31,13 +31,13 @@ func Modules() []world.ModuleDef {
 
 			world.Signal[PlayerDied](),
 
-			world.Init[SpawnDefaultPlayers](),
+			world.Init(SpawnDefaultPlayers{}),
 
-			world.System[TrackSessions](),
-			world.System[CreatePlayerSystem](),
-			world.System[RegenSystem](),
-			world.System[AttackPlayerSystem](),
-			world.System[GraveyardSystem](),
+			world.System(TrackSessions{}),
+			world.System(CreatePlayerSystem{}),
+			world.System(RegenSystem{}),
+			world.System(AttackPlayerSystem{}),
+			world.System(GraveyardSystem{}),
 		),
 	}
 }

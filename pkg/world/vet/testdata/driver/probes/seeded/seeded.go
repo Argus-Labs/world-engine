@@ -20,5 +20,5 @@ func (s Draw) Run(world.Tick) {
 
 // Module is the probe's manifest.
 func Module() world.ModuleDef {
-	return world.Module("random", world.Singleton[Score](), world.System[Draw]())
+	return world.Module("random", world.Singleton[Score](), world.System(Draw{}))
 }

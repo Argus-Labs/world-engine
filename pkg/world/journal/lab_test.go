@@ -372,13 +372,13 @@ func labModule(cfg labConfig) world.ModuleDef {
 		world.Outbox[Parcel](),
 		world.Outbox[Receipt](),
 		world.Resource(func() *probeCache { return &probeCache{} }),
-		world.Init[Opening](),
-		world.System[Probe](),
+		world.Init(Opening{}),
+		world.System(Probe{}),
 		world.System(Counting{PerturbAt: cfg.perturbAt, Defused: cfg.defused, Refusal: cfg.refusal}),
-		world.System[Cells](),
-		world.System[Clerk](),
-		world.System[Foreman](),
-		world.System[Referee](),
+		world.System(Cells{}),
+		world.System(Clerk{}),
+		world.System(Foreman{}),
+		world.System(Referee{}),
 	)
 }
 

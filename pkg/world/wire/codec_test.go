@@ -60,9 +60,7 @@ func TestRoundTripRandomSchemas(t *testing.T) {
 	for s := range schemas {
 		b := bind(t, "rand", randomEntries(r, 3))
 
-		for i := range b.catalog.Entries() {
-			entry := &b.catalog.Entries()[i]
-
+		for _, entry := range b.catalog.Entries() {
 			for v := range values {
 				where := fmt.Sprintf("schema %d, %s, value %d", s, entry.Name, v)
 
@@ -119,9 +117,7 @@ func TestRoundTripAnyNaN(t *testing.T) {
 	for range 20 {
 		b := bind(t, "rand", randomEntries(r, 3))
 
-		for i := range b.catalog.Entries() {
-			entry := &b.catalog.Entries()[i]
-
+		for _, entry := range b.catalog.Entries() {
 			for range 20 {
 				val := reflect.New(entry.Type)
 				fill.fill(val.Elem())

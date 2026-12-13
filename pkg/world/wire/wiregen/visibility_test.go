@@ -180,6 +180,13 @@ func TestGenerateFollowsVisibility(t *testing.T) {
 		"const mine = world.Owner\n\nvar every = world.SyncEvery(2)")
 	e.current()
 
+	// A second visibility is ambiguous even when the first is the zero value.
+	e.edit("evolve.go", "world.Component[Legacy](every, mine)", "world.Component[Legacy](world.Private, mine)")
+	_, err = e.generate(wiregen.Options{})
+	require.ErrorIs(t, err, wiregen.ErrSource)
+	require.ErrorContains(t, err, "multiple visibility")
+	e.edit("evolve.go", "world.Component[Legacy](world.Private, mine)", "world.Component[Legacy](every, mine)")
+
 	// A visibility the generator cannot read from source is an error, not a guess.
 	e.edit("evolve.go", "const mine = world.Owner", "var mine = world.Owner")
 

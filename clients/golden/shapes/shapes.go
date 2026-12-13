@@ -279,8 +279,8 @@ func Module() world.ModuleDef {
 		world.Event[Served](),
 		world.Event[Echo](),
 		world.Signal[Bell](world.External),
-		world.System[Cook](),
-		world.System[Waiter](),
+		world.System(Cook{}),
+		world.System(Waiter{}),
 	)
 }
 

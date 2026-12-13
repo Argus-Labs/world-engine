@@ -110,9 +110,9 @@ func refereeModule() world.ModuleDef {
 		world.Singleton[RoundClock](),
 		world.Queue[Ticket](),
 		world.Queue[LedgerLine](world.PerWorld),
-		world.Init[Whistle](),
-		world.System[Referee](),
-		world.System[Clerk](),
+		world.Init(Whistle{}),
+		world.System(Referee{}),
+		world.System(Clerk{}),
 	)
 }
 
@@ -144,8 +144,7 @@ func refereedCatalog(t testing.TB) *wire.Catalog {
 	catalog, err := wire.Bind(shard.Schema(), extended, combat.WireCodecs()...)
 	require.NoError(t, err)
 
-	for i := range catalog.Entries() {
-		entry := &catalog.Entries()[i]
+	for _, entry := range catalog.Entries() {
 		_, inCombat := lock.Type(entry.Name)
 		require.Equal(t, inCombat, entry.Codec.Generated(), entry.Name)
 	}

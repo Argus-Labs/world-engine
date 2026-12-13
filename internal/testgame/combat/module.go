@@ -76,6 +76,6 @@ func Module() world.ModuleDef {
 		world.Event[EnemyDeath](),
 		world.Event[Hit](),
 		world.Signal[Pulse](world.External),
-		world.System[Adjust](),
+		world.System(Adjust{}),
 	)
 }

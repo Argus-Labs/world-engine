@@ -64,8 +64,8 @@ func newPair(t *testing.T) *pair {
 	t.Helper()
 
 	return &pair{
-		game: worldtest.New(t, game.Modules(game.Config{Project: project})...),
-		chat: worldtest.New(t, chat.Modules(chat.Config{Project: project})...),
+		game: worldtest.New(t, game.Definition(game.Config{Project: project})),
+		chat: worldtest.New(t, chat.Definition(chat.Config{Project: project})),
 	}
 }
 

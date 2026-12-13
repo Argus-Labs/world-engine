@@ -245,7 +245,7 @@ func (a Address) Split() (string, string, bool) {
 // Address returns the address of the shard id names and true when id is a shard identity, or ""
 // and false. A system uses it to post an answer back to the shard a command came from.
 func (id Identity) Address() (Address, bool) {
-	addr, ok := id.Shard()
+	addr, ok := cutPrefix(id, shardPrefix)
 	return Address(addr), ok
 }
 

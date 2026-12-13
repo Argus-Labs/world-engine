@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 )
 
 // Part is one entry in a module manifest.
@@ -23,7 +24,7 @@ type ModuleDef struct {
 func Module(name string, parts ...Part) ModuleDef {
 	return ModuleDef{
 		Name:  name,
-		parts: parts,
+		parts: slices.Clone(parts),
 	}
 }
 
@@ -116,7 +117,7 @@ func (p componentPart[T]) install(b *worldBuilder, module moduleRef, _ *StageNam
 // Component declares a table keyed by Entity. Rows die with their entity.
 // It takes a Visibility and SyncEvery.
 func Component[T any](opts ...Option) Part {
-	return componentPart[T]{opts: opts}
+	return componentPart[T]{opts: slices.Clone(opts)}
 }
 
 type singletonPart[T any] struct {
@@ -141,7 +142,7 @@ func (p singletonPart[T]) install(b *worldBuilder, module moduleRef, _ *StageNam
 // Singleton declares a single value, zero when the world starts. It takes a Visibility and
 // PerWorld; by default a reset of the run zeroes it.
 func Singleton[T any](opts ...Option) Part {
-	return singletonPart[T]{opts: opts}
+	return singletonPart[T]{opts: slices.Clone(opts)}
 }
 
 type signalPart[T any] struct {
@@ -171,7 +172,7 @@ func (p signalPart[T]) install(b *worldBuilder, module moduleRef, _ *StageName) 
 // Signal declares an intra-tick stream from systems to the systems scheduled after them. Signals
 // are never persisted and do not cross ticks. It takes External and, with it, From.
 func Signal[T any](opts ...Option) Part {
-	return signalPart[T]{opts: opts}
+	return signalPart[T]{opts: slices.Clone(opts)}
 }
 
 type queuePart[T any] struct {
@@ -198,22 +199,20 @@ func (p queuePart[T]) install(b *worldBuilder, module moduleRef, _ *StageName) e
 // digest, and survives from tick to tick until the draining system takes it. It takes PerWorld;
 // by default a reset of the run empties the queue.
 func Queue[T any](opts ...Option) Part {
-	return queuePart[T]{opts: opts}
+	return queuePart[T]{opts: slices.Clone(opts)}
 }
 
-type outboxPart[T any] struct {
-	opts []Option
-}
+type outboxPart[T any] struct{}
 
 func (outboxPart[T]) part() {}
 
 func (p outboxPart[T]) install(b *worldBuilder, module moduleRef, _ *StageName) error {
-	entry, plan, err := declare[T](b, module, KindOutbox, p.opts)
+	entry, plan, err := declare[T](b, module, KindOutbox, nil)
 	if err != nil {
 		return err
 	}
 
-	// An outbox belongs to the world whether or not the manifest says PerWorld: see Outbox.
+	// An outbox always belongs to the world.
 	entry.PerWorld = true
 
 	box := newOutbox[T](entry, plan)
@@ -232,12 +231,12 @@ func (p outboxPart[T]) install(b *worldBuilder, module moduleRef, _ *StageName) 
 // limits: see [OutboxLimits].
 //
 // Nothing but an acknowledgement removes a message. In particular a reset of the run does not:
-// an outbox always belongs to the world, and takes PerWorld only to say so. A message is owed to
+// an outbox always belongs to the world. A message is owed to
 // another shard, not to the run that posted it. If a reset dropped it, a host that crashed after
 // the reset was snapshotted and before the message was published would recover a world that no
 // longer knew the message existed.
-func Outbox[T any](opts ...Option) Part {
-	return outboxPart[T]{opts: opts}
+func Outbox[T any]() Part {
+	return outboxPart[T]{}
 }
 
 type commandPart[T any] struct {
@@ -264,7 +263,7 @@ func (p commandPart[T]) install(b *worldBuilder, module moduleRef, _ *StageName)
 // Command declares an inbound message. Exactly one system must hold Cmds[T] for it. It takes
 // From; the default is Players.
 func Command[T any](opts ...Option) Part {
-	return commandPart[T]{opts: opts}
+	return commandPart[T]{opts: slices.Clone(opts)}
 }
 
 type eventPart[T any] struct {
@@ -288,32 +287,23 @@ func (p eventPart[T]) install(b *worldBuilder, module moduleRef, _ *StageName) e
 
 // Event declares an outbound message, sent only if the tick commits. It takes About and To.
 func Event[T any](opts ...Option) Part {
-	return eventPart[T]{opts: opts}
+	return eventPart[T]{opts: slices.Clone(opts)}
 }
 
 type systemPart[S interface{ Run(Tick) }] struct {
-	templates []S
-	init      bool
+	template S
+	init     bool
 }
 
 func (systemPart[S]) part() {}
 
 func (p systemPart[S]) install(b *worldBuilder, module moduleRef, stage *StageName) error {
-	if len(p.templates) > 1 {
-		return fmt.Errorf("%w: a system takes at most one template value, got %d", ErrInvalidSystem, len(p.templates))
-	}
-
-	var template S
-	if len(p.templates) == 1 {
-		template = p.templates[0]
-	}
-
 	pending := pendingSystem{
 		module:   module,
 		manifest: len(b.pending),
 		init:     p.init,
 		bind: func(s *World, name string) (*registeredSystem, error) {
-			return bindSystem(s, name, template, p.init)
+			return bindSystem(s, name, p.template, p.init)
 		},
 	}
 
@@ -327,10 +317,10 @@ func (p systemPart[S]) install(b *worldBuilder, module moduleRef, stage *StageNa
 }
 
 // System registers a system. Its handle fields are its dependencies and its access set; any other
-// field is configuration, taken from the optional init value and never changed afterwards.
+// field is configuration, taken from the supplied value and never changed afterwards.
 // Systems run by stage, then module, then manifest order.
-func System[S interface{ Run(Tick) }](init ...S) Part {
-	return systemPart[S]{templates: init}
+func System[S interface{ Run(Tick) }](template S) Part {
+	return systemPart[S]{template: template}
 }
 
 // Init registers a system that builds the state a run starts from. Init systems run at
@@ -339,8 +329,8 @@ func System[S interface{ Run(Tick) }](init ...S) Part {
 // handles only: what it does is the run's starting state, and no one is there to receive a signal,
 // an event or a posted message from a world that is still being built. Init systems run in the
 // same order as systems do.
-func Init[S interface{ Run(Tick) }](init ...S) Part {
-	return systemPart[S]{templates: init, init: true}
+func Init[S interface{ Run(Tick) }](template S) Part {
+	return systemPart[S]{template: template, init: true}
 }
 
 type stagePart struct {
@@ -356,6 +346,10 @@ func (p stagePart) install(b *worldBuilder, module moduleRef, stage *StageName) 
 	}
 
 	for _, part := range p.parts {
+		if part == nil {
+			return fmt.Errorf("%w: nil part in stage %q", ErrInvalidOption, p.name)
+		}
+
 		if err := part.install(b, module, &p.name); err != nil {
 			return err
 		}
@@ -368,5 +362,5 @@ func (p stagePart) install(b *worldBuilder, module moduleRef, stage *StageName) 
 // run order, in Options.Stages; every system then runs by stage, then module, then manifest
 // order. Parts that are not systems are declared as if Stage were not there.
 func Stage(name StageName, parts ...Part) Part {
-	return stagePart{name: name, parts: parts}
+	return stagePart{name: name, parts: slices.Clone(parts)}
 }

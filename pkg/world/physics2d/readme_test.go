@@ -137,10 +137,10 @@ func (s readmeLandings) landed(e, other world.Entity, shape int) {
 func readmeGame() world.ModuleDef {
 	return world.Module("game",
 		world.Component[readmeHero](),
-		world.Init[readmeSpawn](),
-		world.System[readmeGrip](),
-		world.System[readmeGroundCheck](),
-		world.System[readmeLandings](),
+		world.Init(readmeSpawn{}),
+		world.System(readmeGrip{}),
+		world.System(readmeGroundCheck{}),
+		world.System(readmeLandings{}),
 	)
 }
 

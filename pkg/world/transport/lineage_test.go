@@ -50,10 +50,10 @@ func newSiblingLocks(t *testing.T) siblingLocks {
 
 	parent := wire.NewLock(schema())
 
-	bank, findings := parent.Update(schema(world.Command[Bank](), world.System[bankSystem]()))
+	bank, findings := parent.Update(schema(world.Command[Bank](), world.System(bankSystem{})))
 	require.False(t, wire.Breaking(findings))
 
-	collect, findings := parent.Update(schema(world.Command[Collect](), world.System[collectSystem]()))
+	collect, findings := parent.Update(schema(world.Command[Collect](), world.System(collectSystem{})))
 	require.False(t, wire.Breaking(findings))
 
 	// What makes them siblings: one type ID for two commands, at one epoch.
@@ -82,7 +82,7 @@ func TestSessionServesOnlyItsLocksLine(t *testing.T) {
 	locks := newSiblingLocks(t)
 
 	h := newHarnessOf(t, harnessGame{
-		extra: []world.Part{world.Command[Bank](), world.System[bankSystem]()},
+		extra: []world.Part{world.Command[Bank](), world.System(bankSystem{})},
 		lock: func(schema wire.Schema) *wire.Lock {
 			require.Empty(t, wire.Check(schema, locks.bank), "the shard is the bank sibling's")
 

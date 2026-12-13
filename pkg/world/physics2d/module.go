@@ -26,8 +26,8 @@ type Config struct {
 // among a game's systems.
 func Module(cfg Config) world.ModuleDef {
 	systems := []world.Part{
-		world.System[step](),
-		world.System[drain](),
+		world.System(step{}),
+		world.System(drain{}),
 	}
 	if cfg.Stage != "" {
 		systems = []world.Part{world.Stage(cfg.Stage, systems...)}

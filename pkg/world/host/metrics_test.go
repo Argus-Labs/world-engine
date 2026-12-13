@@ -56,7 +56,7 @@ func troubleModule() world.ModuleDef {
 	return world.Module("trouble",
 		world.Command[Boom](),
 		world.Signal[Poison](world.External),
-		world.System[TroubleSystem](),
+		world.System(TroubleSystem{}),
 	)
 }
 

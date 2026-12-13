@@ -378,7 +378,13 @@ namespace WorldEngine.World
         public EventStream<T> Events<T>(EventType<T> type)
             where T : struct
         {
-            if (_events.TryGetValue(type.Id, out EventStream? stream) && stream is EventStream<T> typed)
+            if (type == null)
+            {
+                throw new ArgumentNullException(nameof(type));
+            }
+
+            if (_events.TryGetValue(type.Id, out EventStream? stream) && stream is EventStream<T> typed &&
+                ReferenceEquals(stream.Type, type))
             {
                 return typed;
             }
@@ -649,39 +655,40 @@ namespace WorldEngine.World
                 throw new ArgumentNullException(nameof(type));
             }
 
-            ITransport? transport = _transport;
-            if (transport == null || FellBehind || (Status != SessionStatus.Syncing && Status != SessionStatus.Live))
+            if (!Schema.TryGet(type.Id, out SchemaType registered) || !ReferenceEquals(type, registered))
             {
-                return NotConnected;
+                throw new ArgumentException(type.Name + " is not a command of this session's schema", nameof(type));
             }
 
-            if (Backlog())
-            {
-                return Backlogged;
-            }
-
-            WireWriter writer = RentWriter();
-            try
-            {
-                ulong seq = _nextSeq;
-                int command = writer.BeginMessage(2);
-                writer.AppendUInt64(1, seq);
-                writer.AppendUInt32(2, type.Id);
-                int payload = writer.BeginMessage(3);
-                type.Write(writer, in body);
-                writer.EndField(3, payload);
-                writer.EndMessage(command);
-
-                return Dispatch(transport, writer, seq);
-            }
-            finally
-            {
-                ReturnWriter(writer);
-            }
+            return SendCommand(type.Id, type, in body, default);
         }
 
-        /// <summary>Sends a command whose body is already encoded.</summary>
+        /// <summary>Sends an encoded command payload unchanged, without decoding it.</summary>
         public Task<Result> SendEncoded(uint typeId, ReadOnlySpan<byte> payload)
+        {
+            RequireCommand(typeId);
+            return SendCommand<byte>(typeId, null, 0, payload);
+        }
+
+        /// <summary>
+        /// Decodes a recorded command and sends it through the generated encoder as a new command.
+        /// Unlike a reconnect retry, this spends a new sequence number.
+        /// </summary>
+        public Task<Result> Resend(uint typeId, ReadOnlySpan<byte> payload)
+            => RequireCommand(typeId).SendPayload(this, payload);
+
+        private SchemaType RequireCommand(uint typeId)
+        {
+            if (!Schema.TryGet(typeId, out SchemaType type) || type.Kind != SchemaKind.Command)
+            {
+                throw new ArgumentException("the schema has no command with type ID " + typeId, nameof(typeId));
+            }
+
+            return type;
+        }
+
+        private Task<Result> SendCommand<T>(uint typeId, CommandType<T>? type, in T body, ReadOnlySpan<byte> encoded)
+            where T : struct
         {
             ITransport? transport = _transport;
             if (transport == null || FellBehind || (Status != SessionStatus.Syncing && Status != SessionStatus.Live))
@@ -701,29 +708,24 @@ namespace WorldEngine.World
                 int command = writer.BeginMessage(2);
                 writer.AppendUInt64(1, seq);
                 writer.AppendUInt32(2, typeId);
-                writer.AppendBytes(3, payload);
-                writer.EndMessage(command);
+                if (type == null)
+                {
+                    writer.AppendBytes(3, encoded);
+                }
+                else
+                {
+                    int payload = writer.BeginMessage(3);
+                    type.Write(writer, in body);
+                    writer.EndField(3, payload);
+                }
 
+                writer.EndMessage(command);
                 return Dispatch(transport, writer, seq);
             }
             finally
             {
                 ReturnWriter(writer);
             }
-        }
-
-        /// <summary>
-        /// Decodes an encoded body of the command with the given type ID and sends it the way the
-        /// generated API would: what a tool that replays recorded commands needs.
-        /// </summary>
-        public Task<Result> Resend(uint typeId, ReadOnlySpan<byte> payload)
-        {
-            if (!Schema.TryGet(typeId, out SchemaType type) || type.Kind != SchemaKind.Command)
-            {
-                throw new ArgumentException("the schema has no command with type ID " + typeId);
-            }
-
-            return type.SendPayload(this, payload);
         }
 
         private Task<Result> Dispatch(ITransport transport, WireWriter writer, ulong seq)

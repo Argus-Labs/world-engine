@@ -158,7 +158,7 @@ func (t Tick) Ticks(d time.Duration) TickNum {
 
 	dt := t.Duration()
 	//nolint:gosec // G115: d > 0 and dt > 0 guarantee a positive quotient.
-	return TickNum((d + dt - 1) / dt)
+	return TickNum(1 + (d-1)/dt)
 }
 
 // Plus returns the tick number d from now, rounded up to whole ticks.
@@ -190,19 +190,9 @@ func PlayerIdentity(sub string) Identity {
 	return Identity(playerPrefix + sub)
 }
 
-// ShardIdentity returns the identity of the shard at the given "project.shard" address.
-func ShardIdentity(address string) Identity {
-	return Identity(shardPrefix + address)
-}
-
 // Player returns the player's subject and true when id is a player identity, or "" and false.
 func (id Identity) Player() (string, bool) {
 	return cutPrefix(id, playerPrefix)
-}
-
-// Shard returns the shard's address and true when id is a shard identity, or "" and false.
-func (id Identity) Shard() (string, bool) {
-	return cutPrefix(id, shardPrefix)
 }
 
 func cutPrefix(id Identity, prefix string) (string, bool) {

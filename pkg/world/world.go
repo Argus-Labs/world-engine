@@ -93,12 +93,17 @@ type World struct {
 	observerPanic  any
 }
 
-// New validates a game and prepares its schema and schedule. Run starts the
-// game using the server's journal. Tick and state access instead start an
-// independent in-memory simulation with the default clock.
-func New(def Definition) (*World, error) {
+// New validates the manifest and prepares its schema and schedule. A standalone
+// module starts in memory. For a game, either inspect the schedule and call Run
+// or access state to start the local simulation.
+func New(manifest Manifest) (*World, error) {
+	def, err := resolve(manifest)
+	if err != nil {
+		return nil, err
+	}
+
 	if def.run == nil {
-		return nil, fmt.Errorf("world: missing game definition")
+		return NewWithOptions(def.options, def.modules...)
 	}
 
 	s, err := prepare(def.options, def.modules)
@@ -218,6 +223,10 @@ func (b *worldBuilder) installModules(mods []ModuleDef) error {
 		seen[mod.Name] = struct{}{}
 
 		for _, part := range mod.parts {
+			if part == nil {
+				return fmt.Errorf("%w: nil part in module %q", ErrInvalidOption, mod.Name)
+			}
+
 			if err := part.install(b, moduleRef{name: mod.Name, index: i}, nil); err != nil {
 				return err
 			}

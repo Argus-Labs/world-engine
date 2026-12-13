@@ -33,7 +33,7 @@ var (
 // Event is one event a frame delivered.
 type Event struct {
 	// Type is the event's entry in the catalog.
-	Type *wire.Entry
+	Type wire.Entry
 
 	ptr unsafe.Pointer
 }
@@ -58,7 +58,7 @@ func (r Reply) OK() bool {
 // mirrorTable holds the rows of one table in the order they arrived, with the hole a delete
 // leaves filled by the last row.
 type mirrorTable struct {
-	entry *wire.Entry
+	entry wire.Entry
 	index map[world.Entity]int
 	ents  []world.Entity
 	rows  []unsafe.Pointer
@@ -105,7 +105,7 @@ type stagedRow struct {
 }
 
 type mirrorSingle struct {
-	entry *wire.Entry
+	entry wire.Entry
 	value unsafe.Pointer
 }
 
@@ -156,9 +156,7 @@ func NewMirror(catalog *wire.Catalog) *Mirror {
 		oneOf:   map[reflect.Type]*mirrorSingle{},
 	}
 
-	for i := range catalog.Entries() {
-		entry := &catalog.Entries()[i]
-
+	for _, entry := range catalog.Entries() {
 		switch entry.Kind {
 		case wire.KindComponent:
 			t := &mirrorTable{entry: entry, index: map[world.Entity]int{}}

@@ -46,7 +46,7 @@ func (s ResetSystem) Run(world.Tick) {
 func DebugModule() world.ModuleDef {
 	return world.Module(DebugModuleName,
 		world.Signal[ResetRequested](world.External),
-		world.System[ResetSystem](),
+		world.System(ResetSystem{}),
 	)
 }
 
@@ -518,22 +518,22 @@ func (r *stateRenderer) spend(n int) bool {
 }
 
 // wants returns the catalog entry of a type the response should include.
-func (r *stateRenderer) wants(schema *world.SchemaEntry) (*wire.Entry, bool) {
+func (r *stateRenderer) wants(schema *world.SchemaEntry) (wire.Entry, bool) {
 	if len(r.only) > 0 && !slices.Contains(r.only, schema.Name) {
-		return nil, false
+		return wire.Entry{}, false
 	}
 
 	entry, ok := r.catalog.ByName(schema.Name)
 	if !ok {
 		r.err = errors.Join(r.err, fmt.Errorf("host: %s is not in the wire catalog", schema.Name))
 
-		return nil, false
+		return wire.Entry{}, false
 	}
 
 	return entry, true
 }
 
-func (r *stateRenderer) value(entry *wire.Entry, ptr unsafe.Pointer) ([]byte, string) {
+func (r *stateRenderer) value(entry wire.Entry, ptr unsafe.Pointer) ([]byte, string) {
 	payload := entry.Codec.Append(nil, ptr)
 
 	if !r.json {

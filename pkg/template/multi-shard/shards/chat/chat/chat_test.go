@@ -24,7 +24,7 @@ const project = "test"
 func newWorld(t *testing.T) *worldtest.Harness {
 	t.Helper()
 
-	return worldtest.New(t, chat.Modules(chat.Config{Project: project})...)
+	return worldtest.New(t, chat.Definition(chat.Config{Project: project}))
 }
 
 // lines returns the chat log, oldest line first. The owners are the players who spoke and, for

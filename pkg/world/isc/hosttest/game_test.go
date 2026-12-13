@@ -161,13 +161,13 @@ func deliver[Out, In East | West](tick world.Tick, cfg side, h handles[Out, In])
 	}
 
 	h.in.Each(func(cmd world.Cmd[In]) error {
-		from, ok := cmd.Sender.Shard()
+		from, ok := cmd.Sender.Address()
 		if !ok {
 			return world.Reject("mail comes from shards")
 		}
 
 		got := letter(cmd.Body)
-		key := gotKey(from, got.Life)
+		key := gotKey(string(from), got.Life)
 
 		tally, _ := ledger.Got.Get(key)
 		tally.add(got.N, got.Nonce)

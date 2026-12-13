@@ -219,8 +219,8 @@ func parts() []world.Part {
 		world.Event[Served](),
 		world.Signal[Bell](world.External),
 		world.Signal[Whisper](),
-		world.System[Cook](),
-		world.System[Waiter](),
+		world.System(Cook{}),
+		world.System(Waiter{}),
 	}
 }
 

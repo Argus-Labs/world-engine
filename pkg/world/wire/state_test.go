@@ -520,7 +520,7 @@ func TestSnapshotRejectsMalformed(t *testing.T) {
 func TestEncodeStateNeedsItsOwnCatalog(t *testing.T) {
 	t.Parallel()
 
-	other, err := world.NewWithOptions(world.Options{}, world.Module("other", world.Singleton[Pair]()))
+	other, err := world.New(world.Module("other", world.Singleton[Pair]()))
 	require.NoError(t, err)
 
 	_, catalog := bindShard(t, other)

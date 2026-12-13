@@ -252,7 +252,7 @@ func appendTables(b []byte, c *Catalog, view world.StateView) ([]byte, error) {
 	for i := range view.Tables() {
 		table := view.Table(i)
 
-		entry, ok := c.ByType(table.Entry().Type)
+		entry, ok := c.byType[table.Entry().Type]
 		if !ok || entry.Kind != KindComponent {
 			return nil, fmt.Errorf("%w: table %s", ErrNotBound, table.Entry().Name)
 		}
@@ -311,7 +311,7 @@ func appendSingletons(b []byte, c *Catalog, view world.StateView) ([]byte, error
 	for i := range view.Singletons() {
 		schemaEntry, ptr := view.Singleton(i)
 
-		entry, ok := c.ByType(schemaEntry.Type)
+		entry, ok := c.byType[schemaEntry.Type]
 		if !ok || entry.Kind != KindSingleton {
 			return nil, fmt.Errorf("%w: singleton %s", ErrNotBound, schemaEntry.Name)
 		}
@@ -344,7 +344,7 @@ func appendQueues(b []byte, c *Catalog, view world.StateView) ([]byte, error) {
 	for i := range view.Queues() {
 		queue := view.Queue(i)
 
-		entry, ok := c.ByType(queue.Entry().Type)
+		entry, ok := c.byType[queue.Entry().Type]
 		if !ok || entry.Kind != KindQueue {
 			return nil, fmt.Errorf("%w: queue %s", ErrNotBound, queue.Entry().Name)
 		}
@@ -357,7 +357,7 @@ func appendQueues(b []byte, c *Catalog, view world.StateView) ([]byte, error) {
 	for i := range view.Outboxes() {
 		outbox := view.Outbox(i)
 
-		entry, ok := c.ByType(outbox.Entry().Type)
+		entry, ok := c.byType[outbox.Entry().Type]
 		if !ok || entry.Kind != KindOutbox {
 			return nil, fmt.Errorf("%w: outbox %s", ErrNotBound, outbox.Entry().Name)
 		}

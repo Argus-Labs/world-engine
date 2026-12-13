@@ -29,7 +29,7 @@ func TestLockMatchesTheGame(t *testing.T) {
 func TestTheWorldTicks(t *testing.T) {
 	t.Parallel()
 
-	w := worldtest.New(t, game.Modules()...)
+	w := worldtest.New(t, game.Definition())
 	w.TickN(3)
 
 	assert.Equal(t, world.TickNum(3), w.TickNum())

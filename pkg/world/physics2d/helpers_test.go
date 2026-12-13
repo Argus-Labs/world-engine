@@ -208,7 +208,7 @@ func (h *worldHelper) collect() {
 // every derived resource.
 func (h *worldHelper) invalidate() {
 	h.t.Helper()
-	h.w.Restore(h.w.Snapshot())
+	h.w.Restore(h.w.Checkpoint())
 }
 
 func (h *worldHelper) checkFinite() {

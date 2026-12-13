@@ -101,9 +101,9 @@ func queueModule(opts ...world.Option) world.ModuleDef {
 		world.Queue[qJob](opts...),
 		world.Singleton[qTrace](),
 		world.Signal[qPlan](world.External),
-		world.System[qEarly](),
-		world.System[qWorker](),
-		world.System[qLate](),
+		world.System(qEarly{}),
+		world.System(qWorker{}),
+		world.System(qLate{}),
 	)
 }
 
@@ -121,7 +121,7 @@ func queuedIDs(s *world.World) []int64 {
 func TestQueueOrderAndConsumption(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewWithOptions(world.Options{}, queueModule())
+	shard, err := world.New(queueModule())
 	require.NoError(t, err)
 
 	tick := func(plan qPlan) ([]int64, world.QueueChange) {
@@ -195,7 +195,7 @@ func TestQueueOrderAndConsumption(t *testing.T) {
 func TestQueueOutOfTick(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewWithOptions(world.Options{}, queueModule(world.PerWorld))
+	shard, err := world.New(queueModule(world.PerWorld))
 	require.NoError(t, err)
 
 	empty := shard.Digest()
@@ -230,7 +230,7 @@ func TestQueueOutOfTick(t *testing.T) {
 	// A queue that was filled and drained is the queue that was never filled: the digest follows
 	// what is queued, not how it got there. The second tick overwrites what the drainer recorded.
 	checkpoint := shard.Checkpoint()
-	twin, err := world.NewWithOptions(world.Options{}, queueModule(world.PerWorld))
+	twin, err := world.New(queueModule(world.PerWorld))
 	require.NoError(t, err)
 
 	for _, s := range []*world.World{shard, twin} {
@@ -275,36 +275,36 @@ func TestQueueStartupChecks(t *testing.T) {
 	t.Parallel()
 
 	build := func(parts ...world.Part) error {
-		_, err := world.NewWithOptions(world.Options{}, world.Module("q", parts...))
+		_, err := world.New(world.Module("q", parts...))
 		return err
 	}
 
-	require.NoError(t, build(world.Queue[qJob](), world.System[qPushOnly](), world.System[qTwin]()))
+	require.NoError(t, build(world.Queue[qJob](), world.System(qPushOnly{}), world.System(qTwin{})))
 
-	err := build(world.Queue[qJob](), world.System[qPushOnly]())
+	err := build(world.Queue[qJob](), world.System(qPushOnly{}))
 	require.ErrorIs(t, err, world.ErrQueueWithoutDrainer)
 	require.ErrorContains(t, err, "q.qJob")
 
-	err = build(world.Queue[qJob](), world.System[qTwin](), world.System[qOther]())
+	err = build(world.Queue[qJob](), world.System(qTwin{}), world.System(qOther{}))
 	require.ErrorIs(t, err, world.ErrDuplicateQueueDrainer)
 	require.ErrorContains(t, err, "q.qOther")
 
-	require.ErrorIs(t, build(world.System[qPushOnly]()), world.ErrUndeclaredType)
-	require.ErrorIs(t, build(world.System[qTwin]()), world.ErrUndeclaredType)
-	require.ErrorIs(t, build(world.Queue[qJob](), world.Queue[qJob](), world.System[qTwin]()),
+	require.ErrorIs(t, build(world.System(qPushOnly{})), world.ErrUndeclaredType)
+	require.ErrorIs(t, build(world.System(qTwin{})), world.ErrUndeclaredType)
+	require.ErrorIs(t, build(world.Queue[qJob](), world.Queue[qJob](), world.System(qTwin{})),
 		world.ErrDuplicateType)
 
 	// An Init system may fill a queue. It may not drain one: nothing would run it again.
-	require.NoError(t, build(world.Queue[qJob](), world.Init[qPushOnly](), world.System[qTwin]()))
-	require.ErrorIs(t, build(world.Queue[qJob](), world.Init[qTwin]()), world.ErrInvalidSystem)
+	require.NoError(t, build(world.Queue[qJob](), world.Init(qPushOnly{}), world.System(qTwin{})))
+	require.ErrorIs(t, build(world.Queue[qJob](), world.Init(qTwin{})), world.ErrInvalidSystem)
 
 	// Options that mean nothing for a queue are refused.
 	require.ErrorIs(
 		t,
-		build(world.Queue[qJob](world.Public), world.System[qTwin]()),
+		build(world.Queue[qJob](world.Public), world.System(qTwin{})),
 		world.ErrInvalidOption,
 	)
-	require.ErrorIs(t, build(world.Queue[*qJob](), world.System[qTwin]()), world.ErrInvalidType)
+	require.ErrorIs(t, build(world.Queue[*qJob](), world.System(qTwin{})), world.ErrInvalidType)
 }
 
 // TestQueueRollback: a rejected command puts back what it drained and loses what it pushed, and so

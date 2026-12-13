@@ -231,7 +231,7 @@ func BenchmarkTenMessages(b *testing.B) {
 		for i := range straight {
 			n := total - perTick + uint64(i) + 1
 			bodies[i] = East{N: n, Nonce: n}
-			straight[i] = world.Input{Sender: world.ShardIdentity(string(east.addr)), Seq: n, Body: &bodies[i]}
+			straight[i] = world.Input{Sender: east.addr.Identity(), Seq: n, Body: &bodies[i]}
 		}
 
 		direct.begin(counting)

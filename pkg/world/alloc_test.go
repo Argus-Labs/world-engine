@@ -163,10 +163,10 @@ func allocShardWith(tb testing.TB, opts world.Options) (*world.World, []world.In
 		world.Signal[allocHit](),
 		world.Event[allocDied](),
 		world.Command[allocCmd](),
-		world.System[allocMove](),
-		world.System[allocCombat](),
-		world.System[allocApply](),
-		world.System[allocChurn](),
+		world.System(allocMove{}),
+		world.System(allocCombat{}),
+		world.System(allocApply{}),
+		world.System(allocChurn{}),
 	)
 
 	shard, err := world.NewWithOptions(opts, mod)
@@ -305,7 +305,7 @@ func allocVariant() allocBag {
 func TestCollectionRowsDoNotAllocate(t *testing.T) {
 	skipWhenInstrumented(t)
 
-	shard, err := world.NewWithOptions(world.Options{}, world.Module("bags",
+	shard, err := world.New(world.Module("bags",
 		world.Component[allocBag](),
 		world.System(allocSwap{Variants: [2]allocBag{allocVariant(), allocVariant()}}),
 	))
@@ -435,13 +435,13 @@ func (s allocReaper) Run(world.Tick) {
 func TestRelationsAndQueuesDoNotAllocate(t *testing.T) {
 	skipWhenInstrumented(t)
 
-	shard, err := world.NewWithOptions(world.Options{}, world.Module("alloc",
+	shard, err := world.New(world.Module("alloc",
 		world.Component[allocNest](),
 		world.Component[allocEgg](world.Public),
 		world.Singleton[allocTally](),
 		world.Queue[allocJob](),
-		world.System[allocBrood](),
-		world.System[allocReaper](),
+		world.System(allocBrood{}),
+		world.System(allocReaper{}),
 	))
 	require.NoError(t, err)
 

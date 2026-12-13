@@ -115,19 +115,19 @@ func (s obGreeter) Run(world.Tick) {
 func obModule() world.ModuleDef {
 	return world.Module("ob",
 		world.Outbox[obNote](),
-		world.Outbox[obBill](world.PerWorld),
+		world.Outbox[obBill](),
 		world.Command[obSend](),
 		world.Command[obHello](world.From(world.Shards)),
 		world.Signal[obPulse](world.External),
-		world.System[obMailer](),
-		world.System[obGreeter](),
+		world.System(obMailer{}),
+		world.System(obGreeter{}),
 	)
 }
 
 func obShard(t *testing.T) *world.World {
 	t.Helper()
 
-	shard, err := world.NewWithOptions(world.Options{}, obModule())
+	shard, err := world.New(obModule())
 	require.NoError(t, err)
 
 	return shard
@@ -440,7 +440,7 @@ func TestOutboxAckIsTheHostsInput(t *testing.T) {
 	assert.Empty(t, res.Changes.OutboxAcked)
 	assert.Len(t, world.OutboxOf[obNote](shard), 1)
 
-	plain, err := world.NewWithOptions(world.Options{}, obsModule())
+	plain, err := world.New(obsModule())
 	require.NoError(t, err)
 
 	before := plain.Digest()
@@ -450,7 +450,7 @@ func TestOutboxAckIsTheHostsInput(t *testing.T) {
 	assert.True(t, res.Replies[0].OK())
 	assert.Empty(t, res.Changes.OutboxAcked)
 
-	never, err := world.NewWithOptions(world.Options{}, obsModule())
+	never, err := world.New(obsModule())
 	require.NoError(t, err)
 
 	_, err = never.Tick()
@@ -572,7 +572,7 @@ func TestOutboxIDsAreReproducible(t *testing.T) {
 }
 
 // TestOutboxSurvivesReset: a reset of the run removes no message, neither one posted before it
-// nor one posted by the resetting tick itself, whether or not the outbox is declared PerWorld.
+// nor one posted by the resetting tick itself.
 // Only an acknowledgement does.
 func TestOutboxSurvivesReset(t *testing.T) {
 	t.Parallel()
@@ -604,8 +604,8 @@ func TestOutboxSurvivesReset(t *testing.T) {
 		{ID: obID(2, 1), To: obAway, Body: obBill{Amount: 2}},
 	}
 
-	assert.Equal(t, wantNotes, world.OutboxOf[obNote](shard), "the outbox without PerWorld")
-	assert.Equal(t, wantBills, world.OutboxOf[obBill](shard), "the outbox with PerWorld")
+	assert.Equal(t, wantNotes, world.OutboxOf[obNote](shard))
+	assert.Equal(t, wantBills, world.OutboxOf[obBill](shard))
 
 	// The run after the reset still holds them, and acknowledges them like any others.
 	res = obTick(t, shard, obAck(1, 0), obAck(2, 1))
@@ -622,7 +622,7 @@ func TestInboundShardMessageIsACommand(t *testing.T) {
 	t.Parallel()
 
 	shard := obShard(t)
-	sender := world.ShardIdentity("game.away")
+	sender := world.Address("game.away").Identity()
 
 	require.Equal(t, obAway.Identity(), sender)
 
@@ -643,9 +643,9 @@ func TestInboundShardMessageIsACommand(t *testing.T) {
 	assert.Equal(t, sender, res.Replies[0].Sender)
 	assert.Equal(t, uint64(41), res.Replies[0].Seq)
 
-	to, ok := res.Replies[0].Sender.Shard()
+	to, ok := res.Replies[0].Sender.Address()
 	require.True(t, ok)
-	assert.Equal(t, "game.away", to, "what the host routes the reply by")
+	assert.Equal(t, world.Address("game.away"), to, "what the host routes the reply by")
 
 	assert.Equal(t, world.CodeForbidden, res.Replies[1].Code)
 	assert.Equal(t, world.CodeForbidden, res.Replies[2].Code)
@@ -668,31 +668,26 @@ func TestOutboxRegistration(t *testing.T) {
 	assert.Equal(t, []string{"ob.obNote"}, schedule[1].Posts)
 	assert.NotEqual(t, schedule[0].Wave, schedule[1].Wave, "two systems that post cannot run side by side")
 
-	_, err := world.NewWithOptions(world.Options{}, world.Module("bad",
-		world.System[obGreeter](),
+	_, err := world.New(world.Module("bad",
+		world.System(obGreeter{}),
 		world.Command[obHello](world.From(world.Shards)),
 	))
 	require.ErrorIs(t, err, world.ErrUndeclaredType)
 
-	_, err = world.NewWithOptions(world.Options{}, world.Module("bad",
-		world.Outbox[obNote](world.Public),
-	))
-	require.ErrorIs(t, err, world.ErrInvalidOption)
-
-	_, err = world.NewWithOptions(world.Options{}, world.Module("bad",
+	_, err = world.New(world.Module("bad",
 		world.Outbox[obNote](),
-		world.Init[obInitPoster](),
+		world.Init(obInitPoster{}),
 	))
 	require.ErrorIs(t, err, world.ErrInvalidSystem)
 
-	_, err = world.NewWithOptions(world.Options{}, world.Module("bad",
+	_, err = world.New(world.Module("bad",
 		world.Outbox[obNote](),
 		world.Event[obNote](),
 	))
 	require.ErrorIs(t, err, world.ErrDuplicateType)
 
 	// An outbox no system posts to is legal: nothing is lost by it.
-	_, err = world.NewWithOptions(world.Options{}, world.Module("quiet", world.Outbox[obNote]()))
+	_, err = world.New(world.Module("quiet", world.Outbox[obNote]()))
 	require.NoError(t, err)
 }
 
@@ -833,10 +828,10 @@ func TestOutboxLoadValidation(t *testing.T) {
 	t.Run("a shard with no outbox loads a source with none", func(t *testing.T) {
 		t.Parallel()
 
-		from, err := world.NewWithOptions(world.Options{}, obsModule())
+		from, err := world.New(obsModule())
 		require.NoError(t, err)
 
-		into, err := world.NewWithOptions(world.Options{}, obsModule())
+		into, err := world.New(obsModule())
 		require.NoError(t, err)
 		require.NoError(t, into.Load(obNoOutboxes{from.View()}))
 	})
@@ -883,7 +878,7 @@ func TestAddressAndOutboxIDText(t *testing.T) {
 
 	addr := world.ShardAddress("example", "gameplay-usw1-3")
 	assert.Equal(t, world.Address("example.gameplay-usw1-3"), addr)
-	assert.Equal(t, world.ShardIdentity("example.gameplay-usw1-3"), addr.Identity())
+	assert.Equal(t, world.Identity("s:example.gameplay-usw1-3"), addr.Identity())
 
 	project, shard, ok := addr.Split()
 	assert.True(t, ok)
@@ -942,7 +937,7 @@ func TestOutboxSteadyStateDoesNotAllocate(t *testing.T) {
 
 	const perTick = 16
 
-	shard, err := world.NewWithOptions(world.Options{}, world.Module("flood",
+	shard, err := world.New(world.Module("flood",
 		world.Outbox[obBill](),
 		world.System(obFlood{Count: perTick}),
 	))

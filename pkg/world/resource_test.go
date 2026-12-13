@@ -97,9 +97,9 @@ func resModule(index **resIndex) world.ModuleDef {
 			*index = &resIndex{}
 			return *index
 		}),
-		world.Init[resSeed](),
-		world.System[resUser](),
-		world.System[resPeer](),
+		world.Init(resSeed{}),
+		world.System(resUser{}),
+		world.System(resPeer{}),
 	)
 }
 
@@ -111,7 +111,7 @@ func TestDerivedResourceInvalidation(t *testing.T) {
 
 	var index *resIndex
 
-	shard, err := world.NewWithOptions(world.Options{}, resModule(&index))
+	shard, err := world.New(resModule(&index))
 	require.NoError(t, err)
 	require.NotNil(t, index)
 
@@ -166,7 +166,7 @@ func TestDerivedResourceInvalidation(t *testing.T) {
 
 	var otherIndex *resIndex
 
-	other, err := world.NewWithOptions(world.Options{}, resModule(&otherIndex))
+	other, err := world.New(resModule(&otherIndex))
 	require.NoError(t, err)
 	require.NotSame(t, index, otherIndex, "each shard has its own instance")
 	require.NoError(t, other.Load(shard.View()))
@@ -331,7 +331,7 @@ func TestResourceFirstBuiltInRejectedCommandIsInvalidated(t *testing.T) {
 
 		var index *resIndex
 
-		shard, err := world.NewWithOptions(world.Options{}, world.Module("res",
+		shard, err := world.New(world.Module("res",
 			world.Component[hpComp](),
 			world.Singleton[counterSingleton](),
 			world.Command[lazyCmd](),
@@ -339,7 +339,7 @@ func TestResourceFirstBuiltInRejectedCommandIsInvalidated(t *testing.T) {
 				index = &resIndex{}
 				return index
 			}),
-			world.Init[resSeed](),
+			world.Init(resSeed{}),
 			world.System(user),
 		))
 		require.NoError(t, err)
@@ -495,7 +495,7 @@ func TestDerivedResourceRegistration(t *testing.T) {
 
 	var index *resIndex
 
-	shard, err := world.NewWithOptions(world.Options{}, resModule(&index))
+	shard, err := world.New(resModule(&index))
 	require.NoError(t, err)
 
 	// A resource is not in the schema, and both of its users are in the schedule under its name.
@@ -511,7 +511,7 @@ func TestDerivedResourceRegistration(t *testing.T) {
 	assert.Equal(t, []string{"res.resIndex"}, shard.InitSchedule()[0].Resources)
 
 	build := func(parts ...world.Part) error {
-		_, buildErr := world.NewWithOptions(world.Options{}, world.Module("res", parts...))
+		_, buildErr := world.New(world.Module("res", parts...))
 		return buildErr
 	}
 
@@ -520,7 +520,7 @@ func TestDerivedResourceRegistration(t *testing.T) {
 	require.ErrorIs(t, build(world.Resource[*resIndex](nil)), world.ErrInvalidType)
 	require.ErrorIs(t, build(world.Resource(func() *resNil { return nil })), world.ErrInvalidType)
 	require.ErrorIs(t, build(world.Resource(newIndex), world.Resource(newIndex)), world.ErrDuplicateType)
-	require.ErrorIs(t, build(world.System[resPeer]()), world.ErrUndeclaredType)
+	require.ErrorIs(t, build(world.System(resPeer{})), world.ErrUndeclaredType)
 }
 
 // logRecorder is a [slog.Handler] that keeps what it is given.
@@ -557,7 +557,7 @@ func (s logSystem) Run(tick world.Tick) {
 }
 
 func logModule() world.ModuleDef {
-	return world.Module("log", world.Singleton[counterSingleton](), world.System[logSystem]())
+	return world.Module("log", world.Singleton[counterSingleton](), world.System(logSystem{}))
 }
 
 // TestLogHandle: a system's log records reach the host's handler with the system's name and the
@@ -571,7 +571,7 @@ func TestLogHandle(t *testing.T) {
 	shard, err := world.NewWithOptions(world.Options{Log: recorder}, logModule())
 	require.NoError(t, err)
 
-	quiet, err := world.NewWithOptions(world.Options{}, logModule())
+	quiet, err := world.New(logModule())
 	require.NoError(t, err)
 
 	tickBoth := func() {
@@ -624,7 +624,7 @@ func TestDiscardedLogDoesNotAllocate(t *testing.T) {
 		t.Skip("the race detector changes what escapes to the heap")
 	}
 
-	shard, err := world.NewWithOptions(world.Options{}, logModule())
+	shard, err := world.New(logModule())
 	require.NoError(t, err)
 
 	tick := func() {
