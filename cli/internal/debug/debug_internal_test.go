@@ -72,7 +72,10 @@ func TestStep_AutoPausesWhenRunning(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"step", "pause", "step"}, fake.calls)
-	assert.Equal(t, `Paused and stepped instance "game" to tick 8`, msg)
+	assert.True(t, msg.AutoPaused)
+	require.NotNil(t, msg.Tick)
+	assert.Equal(t, uint64(8), *msg.Tick)
+	assert.Equal(t, `Paused and stepped instance "game" to tick 8`, msg.Message)
 }
 
 // An already-paused shard steps directly, with no pause and no retry.
@@ -84,7 +87,7 @@ func TestStep_AlreadyPaused_DoesNotPause(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"step"}, fake.calls)
-	assert.Equal(t, `Stepped instance "game" to tick 8`, msg)
+	assert.Equal(t, `Stepped instance "game" to tick 8`, msg.Message)
 }
 
 func TestReset_AutoPausesWhenRunning(t *testing.T) {
@@ -95,7 +98,7 @@ func TestReset_AutoPausesWhenRunning(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"reset", "pause", "reset"}, fake.calls)
-	assert.Equal(t, `Paused and reset instance "game"`, msg)
+	assert.Equal(t, `Paused and reset instance "game"`, msg.Message)
 }
 
 func TestReset_AlreadyPaused_DoesNotPause(t *testing.T) {
@@ -106,7 +109,7 @@ func TestReset_AlreadyPaused_DoesNotPause(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"reset"}, fake.calls)
-	assert.Equal(t, `Reset instance "game"`, msg)
+	assert.Equal(t, `Reset instance "game"`, msg.Message)
 }
 
 func TestStep_DoesNotPauseForOtherErrors(t *testing.T) {

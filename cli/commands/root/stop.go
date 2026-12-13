@@ -22,7 +22,7 @@ type StopCmd struct{}
 
 // Run stops the project's containers; volumes stay so `world start` resumes with state.
 func (c *StopCmd) Run(ctx context.Context) error {
-	telemetry.PosthogCaptureEvent("stop-cardinal-command", map[string]any{})
+	telemetry.PosthogCaptureEvent("stop-world-command", map[string]any{})
 
 	err := withWorldRuntime(ctx, worldRuntimeOpts{
 		deps: []dependency.Dependency{dependency.Docker, dependency.DockerDaemon},
@@ -38,8 +38,13 @@ func (c *StopCmd) Run(ctx context.Context) error {
 	return nil
 }
 
+// worldStopper stops every container of a project. *local.Runtime satisfies it.
+type worldStopper interface {
+	Stop(ctx context.Context, progress func(docker.Progress)) error
+}
+
 // stopWorld stops every container of the project (volumes kept) in a one-row box.
-func stopWorld(ctx context.Context, rt *local.Runtime, cfg *service.Config) error {
+func stopWorld(ctx context.Context, rt worldStopper, cfg *service.Config) error {
 	return runSingleStep(ctx, cfg.WorldToml.Project, "stop", "Stopping containers", "stopped",
 		func(ctx context.Context) error { return rt.Stop(ctx, nil) })
 }
@@ -47,7 +52,7 @@ func stopWorld(ctx context.Context, rt *local.Runtime, cfg *service.Config) erro
 // progressForTerminal is the live box on a terminal and one line per section otherwise,
 // so a captured log gets no redraw frames.
 func progressForTerminal() phasebox.Progress {
-	if term.IsTerminal(int(os.Stdout.Fd())) {
+	if term.IsTerminal(int(os.Stdout.Fd())) && term.IsTerminal(int(os.Stdin.Fd())) {
 		return phasebox.TTY
 	}
 
@@ -56,7 +61,7 @@ func progressForTerminal() phasebox.Progress {
 
 // runSingleStep runs one lifecycle op (`world stop`, `world purge`) through a
 // one-row phasebox section labelled rowLabel; resultVerb + project becomes the
-// collapsed summary (e.g. "stopped — rampage (2s)").
+// collapsed summary (e.g. "stopped — example (2s)").
 func runSingleStep(
 	ctx context.Context,
 	project, rowID, rowLabel, resultVerb string,

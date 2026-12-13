@@ -1,0 +1,19 @@
+# World golden frame corpus. Do not edit: clients/golden/doc.go describes the format,
+# and `go test ./clients/golden -run TestCorpus -update` writes the files.
+schema synthetic
+connect 0a260801122044ba4ede8e66aa48a87d05e5d2a64ace20f09f010721765cfdc37e6327e8dddf2200
+want {"status":"connecting","streamEpoch":"0","tickRate":0,"helloStatus":0,"pending":[],"trace":["status connecting"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"combat.DebugFlags":{"Enabled":false},"combat.Roster":{"Names":[]}}}}
+recv 0a2a0801122044ba4ede8e66aa48a87d05e5d2a64ace20f09f010721765cfdc37e6327e8dddf180320013014
+want {"status":"syncing","streamEpoch":"3","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":false,"tick":"0","tables":{},"singletons":{"combat.DebugFlags":{"Enabled":false},"combat.Roster":{"Names":[]}}}}
+recv 12130801120d08091201011a010122030a01412001
+want {"status":"syncing","streamEpoch":"3","tickRate":20,"helloStatus":1,"pending":[],"trace":["add combat.PlayerTag 4294967297"],"state":{"ready":false,"tick":"1","tables":{"combat.PlayerTag":{"4294967297":{"Nickname":"A"}}},"singletons":{"combat.DebugFlags":{"Enabled":false},"combat.Roster":{"Names":[]}}}}
+recv 121708011213080a1201021a0101220909000000000000f03f
+want {"status":"live","streamEpoch":"3","tickRate":20,"helloStatus":1,"pending":[],"trace":["add combat.Position 8589934593","status live","baseline"],"state":{"ready":true,"tick":"1","tables":{"combat.PlayerTag":{"4294967297":{"Nickname":"A"}},"combat.Position":{"8589934593":{"X":"f64:3ff0000000000000","Y":"f64:0000000000000000","Altitude":"f64:0000000000000000"}}},"singletons":{"combat.DebugFlags":{"Enabled":false},"combat.Roster":{"Names":[]}}}}
+recv 1a0e08021a0a080c12060a01410a0142
+want {"status":"live","streamEpoch":"3","tickRate":20,"helloStatus":1,"pending":[],"trace":["set combat.Roster","frame 2 skipped 0"],"state":{"ready":true,"tick":"2","tables":{"combat.PlayerTag":{"4294967297":{"Nickname":"A"}},"combat.Position":{"8589934593":{"X":"f64:3ff0000000000000","Y":"f64:0000000000000000","Altitude":"f64:0000000000000000"}}},"singletons":{"combat.DebugFlags":{"Enabled":false},"combat.Roster":{"Names":["A","B"]}}}}
+recv 1a1708031213080a1201021a01012209110000000000000040
+want {"status":"live","streamEpoch":"3","tickRate":20,"helloStatus":1,"pending":[],"trace":["update combat.Position 8589934593","frame 3 skipped 0"],"state":{"ready":true,"tick":"3","tables":{"combat.PlayerTag":{"4294967297":{"Nickname":"A"}},"combat.Position":{"8589934593":{"X":"f64:0000000000000000","Y":"f64:4000000000000000","Altitude":"f64:0000000000000000"}}},"singletons":{"combat.DebugFlags":{"Enabled":false},"combat.Roster":{"Names":["A","B"]}}}}
+recv 1a110804220d08071209090100000002000000
+want {"status":"live","streamEpoch":"3","tickRate":20,"helloStatus":1,"pending":[],"trace":["event combat.Hit {\"Target\":\"8589934593\"}","frame 4 skipped 0"],"state":{"ready":true,"tick":"4","tables":{"combat.PlayerTag":{"4294967297":{"Nickname":"A"}},"combat.Position":{"8589934593":{"X":"f64:0000000000000000","Y":"f64:4000000000000000","Altitude":"f64:0000000000000000"}}},"singletons":{"combat.DebugFlags":{"Enabled":false},"combat.Roster":{"Names":["A","B"]}}}}
+recv 1a0c08052a08080a1201021a0101
+want {"status":"live","streamEpoch":"3","tickRate":20,"helloStatus":1,"pending":[],"trace":["remove combat.Position 8589934593","frame 5 skipped 0"],"state":{"ready":true,"tick":"5","tables":{"combat.PlayerTag":{"4294967297":{"Nickname":"A"}}},"singletons":{"combat.DebugFlags":{"Enabled":false},"combat.Roster":{"Names":["A","B"]}}}}

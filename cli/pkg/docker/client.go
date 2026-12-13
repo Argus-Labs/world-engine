@@ -76,31 +76,33 @@ func (c *Client) SetConfig(cfg *service.Config) {
 	c.cfg = cfg
 }
 
-// PruneCardinalImages removes the Docker images world built for THIS project, as
+// PruneWorldImages removes the Docker images world built for THIS project, as
 // well as old NATS images used by world start. This is intended to be called
 // after containers have been purged.
-func (c *Client) PruneCardinalImages(ctx context.Context) error {
-	return pruneCardinalImages(ctx, c.client, c.logger, c.cfg.WorldToml.Project, c.builtImageNames())
+func (c *Client) PruneWorldImages(ctx context.Context) error {
+	return pruneWorldImages(ctx, c.client, c.logger, c.cfg.WorldToml.Project, c.builtImageNames())
 }
 
-// pruneCardinalImages implements PruneCardinalImages against the injectable
+// pruneWorldImages implements PruneWorldImages against the injectable
 // dockerImageClient seam so the purge path can be unit-tested without a real
 // daemon. owned is the set of image names this project's world.toml builds (see
 // ownsBuiltImage). It is best-effort: a single image failing to remove is logged
 // and skipped rather than aborting the whole purge.
-func pruneCardinalImages(
+func pruneWorldImages(
 	ctx context.Context,
 	cli dockerImageClient,
 	logger *slog.Logger,
 	project string,
 	owned map[string]struct{},
 ) error {
-	// Every image world builds carries world-cli=cardinal. Listing on that alone and
+	// Every image world builds carries world-cli=world. Listing on that alone and
 	// filtering in Go, rather than ANDing a second label filter, is deliberate: the
 	// project label was added later, so an image an older CLI built carries only the
-	// first one and a two-label filter would silently stop reclaiming it.
+	// first one and a two-label filter would silently stop reclaiming it. Images built
+	// before the framework was called World carry world-cli=cardinal instead, and are
+	// not listed: they are removed once by hand (see the purge command's help).
 	filters := make(client.Filters).
-		Add("label", service.CardinalImageLabel+"="+service.CardinalImageValue)
+		Add("label", service.WorldImageLabel+"="+service.WorldImageValue)
 
 	images, err := cli.ImageList(ctx, client.ImageListOptions{
 		All:     true,
@@ -124,7 +126,7 @@ func pruneCardinalImages(
 		})
 		if removeErr != nil {
 			// Best-effort cleanup: log and continue.
-			logger.WarnContext(ctx, "failed to remove Cardinal image", "image", img.ID, "error", removeErr)
+			logger.WarnContext(ctx, "failed to remove World image", "image", img.ID, "error", removeErr)
 		}
 	}
 
@@ -180,7 +182,7 @@ func hasWorldImagePrefix(tag string, prefixes []string) bool {
 // builtImageNames is the set of image names this project's world.toml would build.
 func (c *Client) builtImageNames() map[string]struct{} {
 	built := append(service.ShardBuildServices(c.cfg), service.SourceGameServices(c.cfg)...)
-	names := CardinalBuildImageNames(built)
+	names := WorldBuildImageNames(built)
 
 	owned := make(map[string]struct{}, len(names))
 	for _, n := range names {
@@ -194,13 +196,14 @@ func (c *Client) builtImageNames() map[string]struct{} {
 // The project label is authoritative when present. Images from a CLI older than
 // that label fall back to the image name, which has always been project-scoped
 // ("<project>-<id>-shard" / "-service"), so purge still reclaims them without
-// ever matching another project's.
+// ever matching another project's. That covers images labeled world-cli=world only:
+// the listing above never returns the world-cli=cardinal ones.
 func ownsBuiltImage(labels map[string]string, project string, owned map[string]struct{}) bool {
 	if p, ok := labels[service.ProjectLabel]; ok {
 		return p == project
 	}
 
-	_, ok := owned[labels[service.CardinalImageNameLabel]]
+	_, ok := owned[labels[service.WorldImageNameLabel]]
 
 	return ok
 }

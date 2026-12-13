@@ -1,6 +1,7 @@
 package worldscaffold_test
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -29,6 +30,24 @@ func TestGetTemplateByName(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "Bare Bones", template.Name)
 		assert.Equal(t, "bare", template.ShortName)
+	})
+
+	t.Run("every template is a directory of the repository", func(t *testing.T) {
+		// The new runtime's basic template replaced the first Cardinal's: there is one, under
+		// the name it always had.
+		_, err := worldscaffold.GetTemplateByName("next-basic")
+		require.Error(t, err)
+
+		for short, subdir := range map[string]string{
+			"basic": "pkg/template/basic",
+			"demo":  "pkg/template/multi-shard",
+			"bare":  "pkg/template/bare-bone",
+		} {
+			template, err := worldscaffold.GetTemplateByName(short)
+			require.NoError(t, err)
+			assert.Equal(t, subdir, template.Subdir)
+			assert.DirExists(t, filepath.Join("..", "..", "..", filepath.FromSlash(subdir)))
+		}
 	})
 
 	t.Run("case insensitive matching", func(t *testing.T) {

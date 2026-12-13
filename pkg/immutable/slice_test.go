@@ -480,7 +480,7 @@ func TestSliceElem(t *testing.T) {
 // JSON
 // -------------------------------------------------------------------------------------------------
 
-// jsonLibs is every JSON library the engine decodes a Slice with: encoding/json in cardinal,
+// jsonLibs is every JSON library the engine decodes a Slice with: encoding/json in world,
 // goccy/go-json in physics2d's hand-written payloads. Both dispatch on the same method signatures,
 // so every rule below has to hold identically under each.
 var jsonLibs = []struct {

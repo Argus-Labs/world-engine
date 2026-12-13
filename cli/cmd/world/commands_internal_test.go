@@ -1,0 +1,128 @@
+//go:build !windows
+
+package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/argus-labs/world-engine/cli/internal/shardtest"
+)
+
+func TestNonInteractiveCLI(t *testing.T) {
+	t.Parallel()
+	p := &devProject{dir: t.TempDir(), env: devLoopEnv()}
+	out, status := p.world(t)
+	require.Zero(t, status)
+	assert.Contains(t, out, "world setup my-game")
+	assert.Contains(t, out, "world dev")
+	assert.NotContains(t, out, "World CLI Env")
+	assert.NotContains(t, out, "mcp")
+	out, status = p.world(t, "mcp")
+	require.Equal(t, 2, status)
+	assert.Empty(t, out)
+	out, status = p.world(t, "docs")
+	require.Zero(t, status)
+	assert.Equal(t, "https://world.dev\n", out)
+	out, status = p.world(t, "setup", "--json")
+	assert.Equal(t, 2, status)
+	assert.Empty(t, out)
+	out, status = p.world(t, "debug", "step", "--ticks", "0", "--local", "--json")
+	assert.NotZero(t, status)
+	assert.Empty(t, out)
+}
+
+func TestDoctorReportsMissingDependencies(t *testing.T) {
+	t.Parallel()
+	p := &devProject{dir: t.TempDir(), env: append(devLoopEnv(), "PATH=")}
+	out, status := p.world(t, "doctor", "--json", "--verbose")
+	require.Equal(t, 1, status)
+
+	var checks []struct {
+		Name string
+		OK   bool
+		Hint string
+	}
+	decodeOnly(t, out, &checks)
+	require.Len(t, checks, 2)
+
+	for _, check := range checks {
+		assert.False(t, check.OK)
+		assert.NotEmpty(t, check.Hint)
+	}
+}
+
+func TestSetupLeavesExistingDirectoriesAndCleansUpOnTidyFailure(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.Abs(shardtest.RepoRoot(t))
+	require.NoError(t, err)
+	p := &devProject{dir: t.TempDir(), env: append(devLoopEnv(), "PATH=")}
+	existing := filepath.Join(p.dir, "existing")
+	require.NoError(t, os.Mkdir(existing, 0o700))
+
+	for _, name := range []string{"existing", "BadName", "retryable"} {
+		out, status := p.world(t, "setup", name, "--template-dir", root, "--json")
+		require.NotZero(t, status)
+		assert.Empty(t, out)
+	}
+
+	assert.DirExists(t, existing)
+	assert.NoDirExists(t, filepath.Join(p.dir, "retryable"))
+	assert.NoDirExists(t, filepath.Join(p.dir, "BadName"))
+}
+
+// A snapshot must issue a finite logs request even when the platform has stopped.
+// Keep PATH empty to catch any dependence on the Docker or Git executables.
+func TestLogsFollowOnlyOnRequest(t *testing.T) {
+	t.Parallel()
+
+	for name, follow := range map[string]bool{"follow": true, "snapshot": false} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/_ping" {
+					w.Header().Set("Api-Version", "1.48")
+					return
+				}
+
+				assert.True(t, strings.HasSuffix(r.URL.Path, "/containers/arena-game-shard/logs"), r.URL.Path)
+				assert.Equal(t, "2", r.URL.Query().Get("tail"))
+				value := r.URL.Query().Get("follow")
+				assert.Equal(t, follow, value == "1" || value == "true")
+				// A single Docker stdout frame.
+				_, _ = w.Write([]byte("\x01\x00\x00\x00\x00\x00\x00\x03ok\n"))
+			}))
+			defer server.Close()
+
+			p := &devProject{
+				dir: t.TempDir(),
+				env: append(
+					devLoopEnv(),
+					"PATH=",
+					"DOCKER_TLS_VERIFY=",
+					"DOCKER_CERT_PATH=",
+					"DOCKER_API_VERSION=1.48",
+					"DOCKER_HOST=tcp://"+server.Listener.Addr().String(),
+				),
+			}
+
+			const config = "organization='org'\nproject='arena'\n[[shards]]\nid='game'\n"
+			require.NoError(t, os.WriteFile(filepath.Join(p.dir, "world.toml"), []byte(config), 0o600))
+
+			args := []string{"logs", "game", "--tail", "2", "--json"}
+			if follow {
+				args = append(args, "--follow")
+			}
+
+			out, status := p.world(t, args...)
+			require.Zero(t, status, out)
+			assert.JSONEq(t, `{"instance":"game","line":"ok","time":""}`, out)
+		})
+	}
+}

@@ -2,16 +2,23 @@ package root
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"slices"
 
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/rotisserie/eris"
 
+	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
+
 	"github.com/argus-labs/world-engine/cli/internal/debug"
-	"github.com/argus-labs/world-engine/cli/internal/dependency"
 	errorspkg "github.com/argus-labs/world-engine/cli/internal/errors"
 	"github.com/argus-labs/world-engine/cli/internal/printer"
+	"github.com/argus-labs/world-engine/cli/internal/shardv2"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 	"github.com/argus-labs/world-engine/cli/internal/tui/component/logtail"
+	"github.com/argus-labs/world-engine/cli/internal/tui/component/phasebox"
 	tablepageselect "github.com/argus-labs/world-engine/cli/internal/tui/component/table_page_select"
 	"github.com/argus-labs/world-engine/cli/pkg/docker"
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
@@ -19,23 +26,28 @@ import (
 	"github.com/argus-labs/world-engine/cli/pkg/worldstatus"
 )
 
-// LogsCmd shows the shard/platform log picker against an already-running world —
-// the same picker `world start` drops into. ENTER tails the highlighted target,
-// 'r' reloads the highlighted instance's shard, ctrl+r does the same but first
-// purges just that instance's state, Ctrl+C exits (the world keeps running;
-// the edge on :8080 belongs to `world start`).
+// LogsCmd opens the picker only on an interactive terminal without a query.
 type LogsCmd struct {
-	Debug bool `help:"Enable debug mode" default:"true" negatable:""`
+	Instance string `arg:"" optional:"" help:"Shard instance or platform container (default: all shards)"`
+	Tail     int32  `                   help:"Lines per container (default 100, max 2000)"`
+	Follow   bool   `                   help:"Keep streaming after the tail"                              short:"f"`
+	JSON     bool   `                   help:"Write one JSON object per line"                                       name:"json"`
+	Debug    bool   `                   help:"Enable debug mode"                                                                default:"true" negatable:""`
 }
 
 func (c *LogsCmd) Run(ctx context.Context) error {
-	telemetry.PosthogCaptureEvent("logs-cardinal-command", nil)
+	telemetry.PosthogCaptureEvent("logs-world-command", nil)
 
-	return withWorldRuntime(ctx, worldRuntimeOpts{
-		deps:           []dependency.Dependency{dependency.Git, dependency.Docker, dependency.DockerDaemon},
-		debug:          c.Debug,
-		requireRunning: true,
-	}, func(rt *local.Runtime, cfg *service.Config, dockerClient *docker.Client) error {
+	// A snapshot can read a stopped container. Only the interactive picker needs
+	// a running platform for its reload and debug actions.
+	picker := !c.JSON && !c.Follow && c.Instance == "" && c.Tail == 0 && progressForTerminal() == phasebox.TTY
+	opts := worldRuntimeOpts{debug: c.Debug, requireRunning: picker}
+
+	return withWorldRuntime(ctx, opts, func(rt *local.Runtime, cfg *service.Config, dockerClient *docker.Client) error {
+		if !picker {
+			return c.stream(ctx, rt)
+		}
+
 		err := runLogSelectionEntry(ctx, rt, cfg, dockerClient)
 		if ctx.Err() != nil {
 			return errorspkg.NewSilent(ctx.Err())
@@ -43,6 +55,55 @@ func (c *LogsCmd) Run(ctx context.Context) error {
 
 		return err
 	})
+}
+
+func (c *LogsCmd) stream(ctx context.Context, rt *local.Runtime) error {
+	if c.Tail < 0 || c.Tail > 2000 {
+		return eris.New("--tail must be between 1 and 2000")
+	}
+
+	opts := worldstatus.LogsOpts{TailLines: c.Tail, Follow: c.Follow, MissingIsError: true}
+	if opts.TailLines == 0 {
+		opts.TailLines = 100
+	}
+
+	if c.Instance != "" {
+		opts.InstanceNames = []string{c.Instance}
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	lines := make(chan worldstatus.LogLine)
+	done := make(chan error, 1)
+
+	go func() {
+		if slices.Contains(rt.PlatformContainers(), c.Instance) {
+			done <- rt.StreamContainerLogs(ctx, c.Instance, opts, lines)
+		} else {
+			done <- rt.StreamShardLogs(ctx, opts, lines)
+		}
+	}()
+
+	enc := json.NewEncoder(os.Stdout)
+
+	for line := range lines {
+		var err error
+		if c.JSON {
+			err = enc.Encode(
+				map[string]string{"instance": line.InstanceName, "time": line.Timestamp, "line": line.Line},
+			)
+		} else {
+			_, err = fmt.Fprintln(os.Stdout, line.InstanceName, line.Line)
+		}
+
+		if err != nil {
+			cancel()
+			return errorspkg.JoinFailures(err, <-done)
+		}
+	}
+
+	return <-done
 }
 
 // runLogSelectionEntry wires up the shard-reload callback and drops into the
@@ -179,7 +240,12 @@ func dispatchLogTarget(
 	if sel != nil && sel.IsPlatform() {
 		name := sel.Container
 		streamer := func(ctx context.Context, out chan<- worldstatus.LogLine) error {
-			return rt.StreamContainerLogs(ctx, name, worldstatus.LogsOpts{TailLines: logtail.HistoryLines}, out)
+			return rt.StreamContainerLogs(
+				ctx,
+				name,
+				worldstatus.LogsOpts{TailLines: logtail.HistoryLines, Follow: true},
+				out,
+			)
 		}
 
 		return streamer, nil, nil
@@ -198,6 +264,7 @@ func dispatchLogTarget(
 	streamer := func(ctx context.Context, out chan<- worldstatus.LogLine) error {
 		return rt.StreamShardLogs(ctx, worldstatus.LogsOpts{
 			InstanceNames: instanceNames,
+			Follow:        true,
 			TailLines:     logtail.HistoryLines,
 		}, out)
 	}
@@ -205,22 +272,42 @@ func dispatchLogTarget(
 		return onReload(rctx, instanceIDsForReload, purge)
 	}
 
-	return streamer, reloadFn, debugActions(cfg, sel)
+	return streamer, reloadFn, debugActions(rt, cfg, sel)
 }
 
-func debugActions(cfg *service.Config, sel *logTarget) []logtail.ExtraAction {
+func debugActions(rt *local.Runtime, cfg *service.Config, sel *logTarget) []logtail.ExtraAction {
 	if sel == nil {
 		// There is no single instance to control when tailing all shards.
 		return nil
 	}
 
-	url := local.ShardAPIURL(cfg.WorldToml.Project, sel.Instance)
-	client := debug.NewClient(url)
+	instance := sel.Instance
+	api := local.ShardAPIURL(cfg.WorldToml.Project, instance)
+
+	// Every key reads the instance's management listener and token from its container again: a
+	// reload recreates the container, with the token of the run that reloads it.
+	return debugActionsAt(func(ctx context.Context) cardinalv1connect.DebugServiceClient {
+		at, err := rt.ShardManagement(ctx, instance)
+		if err != nil {
+			at = shardv2.Management{}
+		}
+
+		return debug.DialInstance(at, api, debug.ProtocolAuto)
+	}, instance)
+}
+
+// debugActionsAt returns the tail view's debug hotkeys for a shard instance, whose debug service
+// dial returns a client of. Each key asks the shard which debug service it speaks: the hotkeys
+// drive a shard on the World host and one of the first Cardinal alike, as `world debug` does.
+func debugActionsAt(
+	dial func(ctx context.Context) cardinalv1connect.DebugServiceClient, instance string,
+) []logtail.ExtraAction {
 	bind := func(digit, label string, action debug.Action) logtail.ExtraAction {
 		return logtail.ExtraAction{
 			Binding: key.NewBinding(key.WithKeys(digit), key.WithHelp(digit, label)),
 			Run: func(ctx context.Context) (string, error) {
-				return action(ctx, client, sel.Instance)
+				result, err := action(ctx, dial(ctx), instance)
+				return result.Message, err
 			},
 		}
 	}
@@ -246,7 +333,7 @@ func reloadExtraKeys() []tablepageselect.ExtraKey {
 }
 
 // Picker hotkey action tokens returned by RunWithHotkeys. 'r' rolls the
-// shard keeping its state; ctrl+r wipes its JetStream state first — same
+// shard keeping its state; ctrl+r wipes its state first — same
 // split as the tail view's bindings.
 const (
 	hotkeyReload      = "reload"

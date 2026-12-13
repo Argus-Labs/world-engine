@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/WorldEngine.World/WorldEngine.World.csproj" />
+  <Project Path="src/WorldEngine.World.Grpc/WorldEngine.World.Grpc.csproj" />
+  <Project Path="samples/WorldEngine.World.Samples/WorldEngine.World.Samples.csproj" />
+  <Project Path="tests/WorldEngine.World.Tests/WorldEngine.World.Tests.csproj" />
+</Solution>

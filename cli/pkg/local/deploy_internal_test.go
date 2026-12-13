@@ -23,8 +23,8 @@ import (
 // both name their shard container "demo-game-api-shard". Deploying "demo" must
 // recreate its own container but leave the other project's alone.
 func TestDeployRecreatesOnlyItsOwnProjectsContainer(t *testing.T) {
-	name := service.CardinalShardContainerName("demo", "game-api")
-	require.Equal(t, service.CardinalShardContainerName("demo-game", "api"), name)
+	name := service.WorldShardContainerName("demo", "game-api")
+	require.Equal(t, service.WorldShardContainerName("demo-game", "api"), name)
 
 	cases := map[string]struct {
 		existingProject string // project label on the existing container; "" means none
@@ -87,7 +87,7 @@ func TestDeployRecreatesOnlyItsOwnProjectsContainer(t *testing.T) {
 // the stop. Deploy must stop and remove only the container it inspected, never the
 // newcomer that now answers to the name, and must fail rather than start it.
 func TestDeployKeepsContainerThatTakesTheNameAfterInspect(t *testing.T) {
-	name := service.CardinalShardContainerName("demo", "game-api")
+	name := service.WorldShardContainerName("demo", "game-api")
 
 	daemon := newFakeDaemon(t)
 	ownID := daemon.add(name, map[string]string{service.ProjectLabel: "demo"})
@@ -115,7 +115,7 @@ func TestDeployKeepsContainerThatTakesTheNameAfterInspect(t *testing.T) {
 // A container removed by someone else after the inspect is already gone, so Deploy
 // carries on and creates its own.
 func TestDeployToleratesContainerGoneAfterInspect(t *testing.T) {
-	name := service.CardinalShardContainerName("demo", "game-api")
+	name := service.WorldShardContainerName("demo", "game-api")
 
 	daemon := newFakeDaemon(t)
 	ownID := daemon.add(name, map[string]string{service.ProjectLabel: "demo"})

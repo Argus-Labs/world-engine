@@ -1,7 +1,15 @@
 name: CI (Go)
 
+# Pull requests run here, each on its head merged into its base, so a PR whose base is another
+# PR's branch gets its own run. Pushes run only for main, release branches and tags; a push to a
+# PR's branch is covered by the PR's run. Path filters are not applied to tag pushes.
 on:
   push:
+    branches:
+      - main
+      - 'release/**'
+    tags:
+      - '**'
     paths:
       - '**.go'
       - '**/go.mod'
@@ -12,8 +20,29 @@ on:
       - '**/.golangci.yaml'
       - '.ko.yaml'
       - '.github/workflows/common-go-ci.yaml'
+      - '**/world.lock'
       - '!**.md'
       - '!docs/**'
+      # Pages that tests read: the dev loop runs the quickstart, the host checks the metrics table.
+      - 'docs/quickstart.mdx'
+      - 'docs/world/telemetry.mdx'
+  pull_request:
+    paths:
+      - '**.go'
+      - '**/go.mod'
+      - '**/go.sum'
+      - '.moon/**'
+      - '**/moon.yml'
+      - '.prototools'
+      - '**/.golangci.yaml'
+      - '.ko.yaml'
+      - '.github/workflows/common-go-ci.yaml'
+      - '**/world.lock'
+      - '!**.md'
+      - '!docs/**'
+      # Pages that tests read: the dev loop runs the quickstart, the host checks the metrics table.
+      - 'docs/quickstart.mdx'
+      - 'docs/world/telemetry.mdx'
 
 # A newer push to the same branch supersedes the running checks. Each main run
 # gets its own group, because GitHub drops a queued run when another joins its
@@ -141,6 +170,14 @@ jobs:
 
       - name: Run CLI tests
         run: moon run cli:test-ci
+
+      # Every world.lock must descend from the lock main has: two branches that each generated
+      # from one lock are siblings, and may give one type ID to two types. On a push to main this
+      # would compare main with itself, so it runs for pull requests, which fetch-depth 0 gives
+      # origin/main.
+      - name: Check lock lineage against main
+        if: github.event_name == 'pull_request'
+        run: moon run world-engine:lock-lineage
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v5

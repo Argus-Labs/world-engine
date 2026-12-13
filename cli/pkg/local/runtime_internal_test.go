@@ -276,7 +276,7 @@ func TestNatsRunning(t *testing.T) {
 
 // isPlatformRunning ties the lister call to natsRunning: a stopped world's
 // container list yields not-running, a running NATS yields running, and a
-// daemon failure surfaces (the error the MCP guard wraps).
+// daemon failure surfaces.
 func TestIsPlatformRunning(t *testing.T) {
 	ctx := context.Background()
 	// A stopped world: containers present but NATS exited -> not running, no error.
@@ -313,8 +313,7 @@ func TestIsPlatformRunning(t *testing.T) {
 }
 
 // deadSocketDockerClient builds a Docker client aimed at a nonexistent socket, so any
-// daemon call fails with an error instead of needing a running Docker. Mirrors the
-// pattern in mcp_internal_test.go's TestResolveInstanceName_UnknownReturnsError.
+// daemon call fails with an error instead of needing a running Docker.
 func deadSocketDockerClient(t *testing.T) *docker.Client {
 	t.Helper()
 	t.Setenv("DOCKER_HOST", "unix:///nonexistent/docker.sock")
@@ -555,7 +554,7 @@ type fakeInspector struct {
 	errs  map[string]error
 }
 
-func (f fakeInspector) CardinalHostPort(_ context.Context, name string) (int, error) {
+func (f fakeInspector) WorldHostPort(_ context.Context, name string) (int, error) {
 	if err, ok := f.errs[name]; ok {
 		return 0, err
 	}

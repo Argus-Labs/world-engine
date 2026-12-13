@@ -16,7 +16,7 @@ func TestGameServiceFromConfigImageKind(t *testing.T) {
 
 	cfg := &service.Config{
 		NATSURL:   "nats://world-engine-nats:4222",
-		WorldToml: worldtoml.Config{Project: "rampage"},
+		WorldToml: worldtoml.Config{Project: "example"},
 	}
 	svc := service.GameServiceFromConfig(cfg, worldtoml.GameService{
 		ID:          "postgres",
@@ -27,8 +27,8 @@ func TestGameServiceFromConfigImageKind(t *testing.T) {
 		Healthcheck: []string{"CMD-SHELL", "pg_isready -U meta -d meta"},
 	})
 
-	if svc.Name != "rampage-postgres-service" {
-		t.Fatalf("expected container name %q, got %q", "rampage-postgres-service", svc.Name)
+	if svc.Name != "example-postgres-service" {
+		t.Fatalf("expected container name %q, got %q", "example-postgres-service", svc.Name)
 	}
 
 	if svc.Image != "postgres:16" {
@@ -44,12 +44,12 @@ func TestGameServiceFromConfigImageKind(t *testing.T) {
 		t.Fatalf("expected env %#v, got %#v", wantEnv, svc.Env)
 	}
 	// Named volume == container name, so purge's volume delete cleans it up.
-	wantBinds := []string{"rampage-postgres-service:/var/lib/postgresql/data"}
+	wantBinds := []string{"example-postgres-service:/var/lib/postgresql/data"}
 	if !slices.Equal(svc.Binds, wantBinds) {
 		t.Fatalf("expected binds %#v, got %#v", wantBinds, svc.Binds)
 	}
 
-	if svc.Labels[service.ProjectLabel] != "rampage" || svc.Labels[service.RoleLabel] != service.RoleService {
+	if svc.Labels[service.ProjectLabel] != "example" || svc.Labels[service.RoleLabel] != service.RoleService {
 		t.Fatalf("expected project/service labels, got %#v", svc.Labels)
 	}
 
@@ -72,22 +72,22 @@ func TestGameServiceFromConfigPathKind(t *testing.T) {
 
 	cfg := &service.Config{
 		NATSURL:   "nats://world-engine-nats:4222",
-		WorldToml: worldtoml.Config{Project: "rampage"},
+		WorldToml: worldtoml.Config{Project: "example"},
 	}
 	svc := service.GameServiceFromConfig(cfg, worldtoml.GameService{
 		ID:   "meta",
 		Path: "services/meta/cmd",
 		Env: map[string]string{
-			"DB_DSN": "postgres://meta:meta@rampage-postgres-service:5432/meta?sslmode=disable",
+			"DB_DSN": "postgres://meta:meta@example-postgres-service:5432/meta?sslmode=disable",
 		},
 	})
 
-	if svc.Name != "rampage-meta-service" {
-		t.Fatalf("expected container name %q, got %q", "rampage-meta-service", svc.Name)
+	if svc.Name != "example-meta-service" {
+		t.Fatalf("expected container name %q, got %q", "example-meta-service", svc.Name)
 	}
 	// Built kind images are tagged with the container name.
-	if svc.Image != "rampage-meta-service" {
-		t.Fatalf("expected image %q, got %q", "rampage-meta-service", svc.Image)
+	if svc.Image != "example-meta-service" {
+		t.Fatalf("expected image %q, got %q", "example-meta-service", svc.Image)
 	}
 
 	if svc.BuildTarget != "runtime" {
@@ -98,13 +98,13 @@ func TestGameServiceFromConfigPathKind(t *testing.T) {
 		t.Fatalf("unexpected build args: %#v", svc.BuildArgs)
 	}
 
-	if svc.Labels[service.ProjectLabel] != "rampage" || svc.Labels[service.RoleLabel] != service.RoleService {
+	if svc.Labels[service.ProjectLabel] != "example" || svc.Labels[service.RoleLabel] != service.RoleService {
 		t.Fatalf("expected project/service labels, got %#v", svc.Labels)
 	}
 
 	if !slices.Contains(
 		svc.Env,
-		"DB_DSN=postgres://meta:meta@rampage-postgres-service:5432/meta?sslmode=disable",
+		"DB_DSN=postgres://meta:meta@example-postgres-service:5432/meta?sslmode=disable",
 	) {
 		t.Fatalf("expected user env appended, got %#v", svc.Env)
 	}
@@ -127,7 +127,7 @@ func TestGameServiceFromConfigInjectsConfigDBCreds(t *testing.T) {
 
 	cfg := &service.Config{
 		NATSURL:   "nats://world-engine-nats:4222",
-		WorldToml: worldtoml.Config{Project: "rampage"},
+		WorldToml: worldtoml.Config{Project: "example"},
 	}
 	// world.toml sets no POSTGRES_* env; world-cli must inject its defaults so
 	// the config database initializes with creds matching the derived DSN.
@@ -140,7 +140,7 @@ func TestGameServiceFromConfigInjectsConfigDBCreds(t *testing.T) {
 
 	wantEnv := []string{
 		"NATS_URL=nats://world-engine-nats:4222",
-		"POSTGRES_DB=rampage",
+		"POSTGRES_DB=example",
 		"POSTGRES_PASSWORD=postgres",
 		"POSTGRES_USER=postgres",
 	}
@@ -154,7 +154,7 @@ func TestGameServiceFromConfigConfigDBCredsTakePrecedence(t *testing.T) {
 
 	cfg := &service.Config{
 		NATSURL:   "nats://world-engine-nats:4222",
-		WorldToml: worldtoml.Config{Project: "rampage"},
+		WorldToml: worldtoml.Config{Project: "example"},
 	}
 	// Even if world.toml tried to set its own POSTGRES_*, world-cli's injected
 	// defaults replace them in the merged env, so there are no duplicate keys and
@@ -168,7 +168,7 @@ func TestGameServiceFromConfigConfigDBCredsTakePrecedence(t *testing.T) {
 
 	wantEnv := []string{
 		"NATS_URL=nats://world-engine-nats:4222",
-		"POSTGRES_DB=rampage",
+		"POSTGRES_DB=example",
 		"POSTGRES_PASSWORD=postgres",
 		"POSTGRES_USER=postgres",
 	}
@@ -183,7 +183,7 @@ func TestGameServiceFromConfigInjectsDBDSN(t *testing.T) {
 	cfg := &service.Config{
 		NATSURL: "nats://world-engine-nats:4222",
 		WorldToml: worldtoml.Config{
-			Project:  "rampage",
+			Project:  "example",
 			Services: []worldtoml.GameService{{ID: "meta", Path: "services/meta/cmd", DB: true}},
 		},
 	}
@@ -191,7 +191,7 @@ func TestGameServiceFromConfigInjectsDBDSN(t *testing.T) {
 	// as the uniform DB_DSN, so world.toml need not hand-wire it.
 	svc := service.GameServiceFromConfig(cfg, cfg.WorldToml.Services[0])
 
-	wantDSN := "DB_DSN=postgres://postgres:postgres@rampage-db:5432/rampage?sslmode=disable"
+	wantDSN := "DB_DSN=postgres://postgres:postgres@example-db:5432/example?sslmode=disable"
 	if !slices.Contains(svc.Env, wantDSN) {
 		t.Fatalf("expected injected %q, got %#v", wantDSN, svc.Env)
 	}
@@ -208,7 +208,7 @@ func TestGameServiceFromConfigDBDSNOverridable(t *testing.T) {
 	}
 	cfg := &service.Config{
 		NATSURL:   "nats://world-engine-nats:4222",
-		WorldToml: worldtoml.Config{Project: "rampage", Services: []worldtoml.GameService{meta}},
+		WorldToml: worldtoml.Config{Project: "example", Services: []worldtoml.GameService{meta}},
 	}
 	// A world.toml DB_DSN wins: it's merged first and the injected default only
 	// fills the key when absent, so there's a single DB_DSN with the user value.
@@ -217,7 +217,7 @@ func TestGameServiceFromConfigDBDSNOverridable(t *testing.T) {
 		t.Fatalf("expected the user override DSN to win, got %#v", svc.Env)
 	}
 
-	if slices.Contains(svc.Env, "DB_DSN=postgres://postgres:postgres@rampage-db:5432/rampage?sslmode=disable") {
+	if slices.Contains(svc.Env, "DB_DSN=postgres://postgres:postgres@example-db:5432/example?sslmode=disable") {
 		t.Fatalf("expected no injected default DSN when world.toml sets DB_DSN, got %#v", svc.Env)
 	}
 }
@@ -227,14 +227,14 @@ func TestProjectDBService(t *testing.T) {
 
 	cfg := &service.Config{
 		WorldToml: worldtoml.Config{
-			Project:  "rampage",
+			Project:  "example",
 			Services: []worldtoml.GameService{{ID: "meta", Path: "services/meta/cmd", DB: true}},
 		},
 	}
 	svc := service.ProjectDBService(cfg)
 
-	if svc.Name != "rampage-db" {
-		t.Fatalf("expected container name %q, got %q", "rampage-db", svc.Name)
+	if svc.Name != "example-db" {
+		t.Fatalf("expected container name %q, got %q", "example-db", svc.Name)
 	}
 
 	if svc.Image != "postgres:18" {
@@ -244,13 +244,13 @@ func TestProjectDBService(t *testing.T) {
 	wantEnv := []string{
 		"POSTGRES_USER=postgres",
 		"POSTGRES_PASSWORD=postgres",
-		"POSTGRES_DB=rampage",
+		"POSTGRES_DB=example",
 	}
 	if !slices.Equal(svc.Env, wantEnv) {
 		t.Fatalf("expected env %#v, got %#v", wantEnv, svc.Env)
 	}
 
-	if svc.Labels[service.ProjectLabel] != "rampage" || svc.Labels[service.RoleLabel] != service.RoleDB {
+	if svc.Labels[service.ProjectLabel] != "example" || svc.Labels[service.RoleLabel] != service.RoleDB {
 		t.Fatalf("expected project/db labels, got %#v", svc.Labels)
 	}
 
@@ -258,12 +258,12 @@ func TestProjectDBService(t *testing.T) {
 		t.Fatalf("project db must be pull-only, got build target %q", svc.BuildTarget)
 	}
 
-	if !slices.Equal(svc.Binds, []string{"rampage-db-data:/var/lib/postgresql"}) {
+	if !slices.Equal(svc.Binds, []string{"example-db-data:/var/lib/postgresql"}) {
 		t.Fatalf("expected named volume bind, got %#v", svc.Binds)
 	}
 
 	hc := svc.Healthcheck
-	if hc == nil || !slices.Equal(hc.Test, []string{"CMD-SHELL", "pg_isready -U postgres -d rampage"}) {
+	if hc == nil || !slices.Equal(hc.Test, []string{"CMD-SHELL", "pg_isready -U postgres -d example"}) {
 		t.Fatalf("expected pg_isready healthcheck, got %#v", hc)
 	}
 }
@@ -273,7 +273,7 @@ func TestSourceGameServices(t *testing.T) {
 
 	cfg := &service.Config{
 		WorldToml: worldtoml.Config{
-			Project: "rampage",
+			Project: "example",
 			Services: []worldtoml.GameService{
 				{ID: "postgres", Image: "postgres:16"},
 				{ID: "meta", Path: "services/meta/cmd"},
@@ -283,7 +283,7 @@ func TestSourceGameServices(t *testing.T) {
 	}
 
 	svcs := service.SourceGameServices(cfg)
-	if len(svcs) != 2 || svcs[0].Name != "rampage-meta-service" || svcs[1].Name != "rampage-worker-service" {
+	if len(svcs) != 2 || svcs[0].Name != "example-meta-service" || svcs[1].Name != "example-worker-service" {
 		t.Fatalf("SourceGameServices = %#v", svcs)
 	}
 }
@@ -298,7 +298,7 @@ func TestPlatformServices(t *testing.T) {
 	}{
 		{
 			name: "shards only: NATS and the auto project DB",
-			want: []string{"rampage-nats", "rampage-db"},
+			want: []string{"example-nats", "example-db"},
 		},
 		{
 			name: "image-kind service included, source-built excluded",
@@ -306,7 +306,7 @@ func TestPlatformServices(t *testing.T) {
 				{ID: "redis", Image: "redis:7"},
 				{ID: "meta", Path: "services/meta/cmd"},
 			},
-			want: []string{"rampage-nats", "rampage-db", "rampage-redis-service"},
+			want: []string{"example-nats", "example-db", "example-redis-service"},
 		},
 		{
 			name: "config_db service replaces the auto project DB",
@@ -314,7 +314,7 @@ func TestPlatformServices(t *testing.T) {
 				{ID: "postgres", Image: "postgres:14", ConfigDB: true},
 				{ID: "meta", Path: "services/meta/cmd"},
 			},
-			want: []string{"rampage-nats", "rampage-postgres-service"},
+			want: []string{"example-nats", "example-postgres-service"},
 		},
 	}
 	for _, tc := range cases {
@@ -322,7 +322,7 @@ func TestPlatformServices(t *testing.T) {
 			t.Parallel()
 
 			cfg := &service.Config{
-				WorldToml: worldtoml.Config{Project: "rampage", Services: tc.services},
+				WorldToml: worldtoml.Config{Project: "example", Services: tc.services},
 			}
 			svcs := service.PlatformServices(cfg)
 

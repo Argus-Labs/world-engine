@@ -23,7 +23,7 @@ import (
 // no envelope, so any NATS client in any language can send or serve one:
 //
 //	subject  <to>.isc.<name>.<from>
-//	         rampage.gameplay-usw1-3.isc.plat_result.rampage.platform
+//	         example.gameplay-usw1-3.isc.plat_result.example.platform
 //	body     the command's protobuf encoding, verbatim; empty when no field is set
 //	headers  W3C trace context (traceparent, tracestate) when the sender is traced
 //	reply    no headers: the receiver accepted the command

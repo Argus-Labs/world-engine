@@ -84,11 +84,7 @@ func (c *Client) removeContainer(ctx context.Context, name string, keepVolumes b
 
 	// A container that disappears after the inspect is already gone, which is the goal.
 	id := res.Container.ID
-	if _, err := c.client.ContainerStop(
-		ctx,
-		id,
-		client.ContainerStopOptions{Signal: "SIGINT"},
-	); err != nil && !cerrdefs.IsNotFound(err) {
+	if _, err := c.client.ContainerStop(ctx, id, stopOptions()); err != nil && !cerrdefs.IsNotFound(err) {
 		return eris.Wrapf(err, "stop container %s", name)
 	}
 
@@ -129,20 +125,20 @@ func (c *Client) InspectContainer(ctx context.Context, containerName string) (co
 	return inspect.Container, nil
 }
 
-// CardinalHostPort returns the 127.0.0.1 port bound to a shard container's :8080,
+// WorldHostPort returns the 127.0.0.1 port bound to a shard container's :8080,
 // so callers never depend on the index formula. A stopped container has no live
 // NetworkSettings, so the binding it was created with is read from its HostConfig.
-func (c *Client) CardinalHostPort(ctx context.Context, containerName string) (int, error) {
+func (c *Client) WorldHostPort(ctx context.Context, containerName string) (int, error) {
 	inspect, err := c.InspectContainer(ctx, containerName)
 	if err != nil {
 		return 0, err
 	}
 
-	return cardinalHostPortFromInspect(containerName, inspect)
+	return worldHostPortFromInspect(containerName, inspect)
 }
 
-func cardinalHostPortFromInspect(containerName string, inspect container.InspectResponse) (int, error) {
-	debugPort := network.MustParsePort(strconv.Itoa(service.CardinalPort) + "/tcp")
+func worldHostPortFromInspect(containerName string, inspect container.InspectResponse) (int, error) {
+	debugPort := network.MustParsePort(strconv.Itoa(service.WorldPort) + "/tcp")
 
 	var bindings []network.PortBinding
 	if inspect.NetworkSettings != nil {
@@ -169,6 +165,58 @@ func cardinalHostPortFromInspect(containerName string, inspect container.Inspect
 	}
 
 	return hostPort, nil
+}
+
+// ErrNoManagement reports a shard container whose management listener `world start` did not
+// publish: one created by a CLI from before the listener was published.
+var ErrNoManagement = eris.New("the shard container publishes no management listener")
+
+// ShardManagement returns where the management listener of a shard container is, as
+// http://127.0.0.1:<port>, and its bearer token: what the `world start` that created the
+// container gave it, read back from the container itself, so that any later CLI run finds them.
+// The token is a credential: never print it.
+func (c *Client) ShardManagement(ctx context.Context, containerName string) (string, string, error) {
+	inspect, err := c.InspectContainer(ctx, containerName)
+	if err != nil {
+		return "", "", err
+	}
+
+	return shardManagementFromInspect(containerName, inspect)
+}
+
+func shardManagementFromInspect(containerName string, inspect container.InspectResponse) (string, string, error) {
+	port := network.MustParsePort(strconv.Itoa(service.ManagementPort) + "/tcp")
+
+	var bindings []network.PortBinding
+	if inspect.NetworkSettings != nil {
+		bindings = inspect.NetworkSettings.Ports[port]
+	}
+
+	if len(bindings) == 0 && inspect.HostConfig != nil {
+		bindings = inspect.HostConfig.PortBindings[port]
+	}
+
+	var token string
+
+	if inspect.Config != nil {
+		for _, kv := range inspect.Config.Env {
+			if value, ok := strings.CutPrefix(kv, service.ManagementTokenEnvVar+"="); ok {
+				token = value
+			}
+		}
+	}
+
+	if len(bindings) == 0 || token == "" {
+		return "", "", eris.Wrapf(ErrNoManagement, "container %s", containerName)
+	}
+
+	hostPort, err := strconv.Atoi(bindings[0].HostPort)
+	if err != nil {
+		return "", "", eris.Wrapf(err, "container %s invalid host port %q for %s",
+			containerName, bindings[0].HostPort, port)
+	}
+
+	return "http://127.0.0.1:" + strconv.Itoa(hostPort), token, nil
 }
 
 // tailContainerLogs returns the last tailLines of demuxed stdout+stderr for one container.
@@ -246,6 +294,20 @@ func (c *Client) startContainer(ctx context.Context, svc service.Service, fresh 
 	return nil
 }
 
+// stopGraceSeconds is how long a stop waits after SIGINT before Docker kills the container. A
+// shard's clean shutdown takes up to two of its host's shutdown bounds (15 s each by default):
+// the links, then the sessions' last frames and the journal's last snapshot. Docker's own default
+// of 10 s would kill it before the snapshot, and a shard killed that way refuses to start again
+// on a rebuilt image, which cannot recover history another build logged.
+const stopGraceSeconds = 35
+
+// stopOptions stops a container the way a shard stops cleanly: SIGINT, then stopGraceSeconds.
+func stopOptions() client.ContainerStopOptions {
+	grace := stopGraceSeconds
+
+	return client.ContainerStopOptions{Signal: "SIGINT", Timeout: &grace}
+}
+
 // stopContainer sends SIGINT and waits for exit; a missing container is a no-op.
 func (c *Client) stopContainer(ctx context.Context, name string) error {
 	exist, err := c.containerExists(ctx, name)
@@ -253,7 +315,7 @@ func (c *Client) stopContainer(ctx context.Context, name string) error {
 		return err
 	}
 
-	if _, err := c.client.ContainerStop(ctx, name, client.ContainerStopOptions{Signal: "SIGINT"}); err != nil {
+	if _, err := c.client.ContainerStop(ctx, name, stopOptions()); err != nil {
 		return eris.Wrapf(err, "stop container %s", name)
 	}
 

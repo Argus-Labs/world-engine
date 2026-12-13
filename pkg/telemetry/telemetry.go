@@ -18,7 +18,7 @@ type Telemetry struct {
 	serviceName string
 
 	// maxCommandLinks is the resolved OpenTelemetry span link limit (OTEL_SPAN_LINK_COUNT_LIMIT,
-	// default 128) the tracer provider enforces. Cardinal caps tick-span links at this value so the
+	// default 128) the tracer provider enforces. World caps tick-span links at this value so the
 	// cap and the provider share one source of truth and no link is built only to be dropped.
 	maxCommandLinks int
 

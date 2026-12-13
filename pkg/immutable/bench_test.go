@@ -11,7 +11,7 @@ import (
 	"github.com/vmihailenco/msgpack/v5"
 )
 
-// These benchmarks model how Cardinal uses the collections: a component is taken out of its column,
+// These benchmarks model how World uses the collections: a component is taken out of its column,
 // edited, and stored back, and the stored value must not change before it is stored. Each iteration
 // starts from the stored value, so every edit pays whatever a first edit costs.
 // The scenario names are stable so results can be compared across commits with benchstat.

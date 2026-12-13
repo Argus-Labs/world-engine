@@ -18,7 +18,7 @@ func TestVolumeNames(t *testing.T) {
 	}{
 		{
 			name: "shards only",
-			want: []string{"demo-nats-data", "demo-db-data"},
+			want: []string{"demo-nats-data", "demo-db-data", "demo-game-shard-journal", "demo-game-2-shard-journal"},
 		},
 		{
 			name: "image and path services with volumes, in declaration order",
@@ -26,7 +26,10 @@ func TestVolumeNames(t *testing.T) {
 				{ID: "meta", Image: "postgres:16", Volume: "/var/lib/postgresql/data"},
 				{ID: "chat", Path: "services/chat", Volume: "/data"},
 			},
-			want: []string{"demo-nats-data", "demo-db-data", "demo-meta-service", "demo-chat-service"},
+			want: []string{
+				"demo-nats-data", "demo-db-data", "demo-game-shard-journal", "demo-game-2-shard-journal",
+				"demo-meta-service", "demo-chat-service",
+			},
 		},
 		{
 			name: "service without a volume contributes nothing",
@@ -34,7 +37,10 @@ func TestVolumeNames(t *testing.T) {
 				{ID: "stateless", Image: "redis:7"},
 				{ID: "meta", Image: "postgres:16", Volume: "/data"},
 			},
-			want: []string{"demo-nats-data", "demo-db-data", "demo-meta-service"},
+			want: []string{
+				"demo-nats-data", "demo-db-data", "demo-game-shard-journal", "demo-game-2-shard-journal",
+				"demo-meta-service",
+			},
 		},
 		{
 			// The auto DB volume stays listed: it may predate the config_db service.
@@ -48,7 +54,10 @@ func TestVolumeNames(t *testing.T) {
 					Volume:   "/var/lib/postgresql/data",
 				},
 			},
-			want: []string{"demo-nats-data", "demo-db-data", "demo-postgres-service"},
+			want: []string{
+				"demo-nats-data", "demo-db-data", "demo-game-shard-journal", "demo-game-2-shard-journal",
+				"demo-postgres-service",
+			},
 		},
 	}
 	for _, tc := range cases {
@@ -56,8 +65,12 @@ func TestVolumeNames(t *testing.T) {
 			t.Parallel()
 
 			cfg := &service.Config{WorldToml: worldtoml.Config{
-				Project:  "demo",
-				Shards:   []worldtoml.Shard{{ID: "game", InstanceID: "game", Path: "shards/game"}},
+				Project: "demo",
+				// A pool of two: every instance has a journal of its own.
+				Shards: []worldtoml.Shard{
+					{ID: "game", InstanceID: "game", Path: "shards/game"},
+					{ID: "game", InstanceID: "game-2", Path: "shards/game"},
+				},
 				Services: tc.services,
 			}}
 

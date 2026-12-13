@@ -17,7 +17,7 @@ import (
 var ErrContainerNotFound = eris.New("container not found; is the world running?")
 
 // StreamShardLogs tails shards (opts.InstanceNames, else every instance in
-// world.toml) into out until ctx ends. Containers that do not exist yet are skipped.
+// world.toml) into out. Follow keeps streaming until ctx ends.
 func (r *Runtime) StreamShardLogs(
 	ctx context.Context,
 	opts worldstatus.LogsOpts,
@@ -41,32 +41,25 @@ func (r *Runtime) StreamShardLogs(
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	if opts.FollowWindow > 0 {
-		var stop context.CancelFunc
-
-		ctx, stop = context.WithTimeout(ctx, opts.FollowWindow)
-		defer stop()
-	}
-
 	entries := make(chan docker.LogEntry, 256)
 	errCh := make(chan error, len(instances))
 	active := 0
 
 	for _, sh := range instances {
-		name := service.CardinalShardContainerName(r.project(), sh.InstanceID)
+		name := service.WorldShardContainerName(r.project(), sh.InstanceID)
 		active++
 
 		go func(name string) {
-			errCh <- r.docker.StreamContainerLogs(ctx, name, int(opts.TailLines), true, entries)
+			errCh <- r.docker.StreamContainerLogs(ctx, name, int(opts.TailLines), opts.Follow, entries)
 		}(name)
 	}
 
 	byContainer := map[string]worldtoml.Shard{}
 	for _, sh := range instances {
-		byContainer[service.CardinalShardContainerName(r.project(), sh.InstanceID)] = sh
+		byContainer[service.WorldShardContainerName(r.project(), sh.InstanceID)] = sh
 	}
 
-	return pumpLogs(ctx, entries, errCh, active, false, func(e docker.LogEntry) {
+	return pumpLogs(ctx, entries, errCh, active, opts.MissingIsError, func(e docker.LogEntry) {
 		sh := byContainer[e.Container]
 		line := worldstatus.LogLine{ShardID: sh.ID, InstanceName: sh.InstanceID, Source: e.Container, Line: e.Line}
 		emitLogLine(ctx, out, line, e)
@@ -82,17 +75,10 @@ func (r *Runtime) StreamContainerLogs(
 ) error {
 	defer close(out)
 
-	if opts.FollowWindow > 0 {
-		var cancel context.CancelFunc
-
-		ctx, cancel = context.WithTimeout(ctx, opts.FollowWindow)
-		defer cancel()
-	}
-
 	entries := make(chan docker.LogEntry, 256)
 
 	errCh := make(chan error, 1)
-	go func() { errCh <- r.docker.StreamContainerLogs(ctx, name, int(opts.TailLines), true, entries) }()
+	go func() { errCh <- r.docker.StreamContainerLogs(ctx, name, int(opts.TailLines), opts.Follow, entries) }()
 	// Over the TUI a platform container that was never created (a [[service]] added since
 	// start) is an empty stream; a one-shot fetch asks for the error instead.
 	return pumpLogs(ctx, entries, errCh, 1, opts.MissingIsError, func(e docker.LogEntry) {

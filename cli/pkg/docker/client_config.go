@@ -27,9 +27,10 @@ func NewClientConfig(projectDir string, debug bool) (*service.Config, error) {
 	}
 
 	return &service.Config{
-		RootDir:   projectDir,
-		NATSURL:   service.NatsURL(worldToml.Project),
-		Debug:     debug,
-		WorldToml: worldToml,
+		RootDir:         projectDir,
+		NATSURL:         service.NatsURL(worldToml.Project),
+		Debug:           debug,
+		WorldToml:       worldToml,
+		ManagementToken: service.NewManagementToken(),
 	}, nil
 }

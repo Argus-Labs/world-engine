@@ -8,6 +8,7 @@ import (
 
 	"github.com/rotisserie/eris"
 
+	"github.com/argus-labs/world-engine/cli/internal/shardv2"
 	"github.com/argus-labs/world-engine/cli/pkg/docker"
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
 	"github.com/argus-labs/world-engine/cli/pkg/edge"
@@ -32,6 +33,30 @@ type edgeRun struct {
 // ShardAPIURL is the edge URL of one shard instance, the same path the chart routes on a cluster.
 func ShardAPIURL(project, instance string) string {
 	return APIEndpoint + "/" + edge.RouteKey(project, instance)
+}
+
+// ManagementReader reads where a shard container's management listener is and its token, as
+// docker.Client.ShardManagement does.
+type ManagementReader interface {
+	ShardManagement(ctx context.Context, containerName string) (url string, token string, err error)
+}
+
+// ShardManagement returns how to reach the management listener of a shard instance `world start`
+// runs, with its token, read from the instance's container: a shard on the new runtime serves its
+// debug service and its links' operations there, not at ShardAPIURL. The token is a credential:
+// never print it.
+func ShardManagement(ctx context.Context, dc ManagementReader, project, instance string) (shardv2.Management, error) {
+	url, token, err := dc.ShardManagement(ctx, service.WorldShardContainerName(project, instance))
+	if err != nil {
+		return shardv2.Management{}, eris.Wrapf(err, "the management listener of instance %q", instance)
+	}
+
+	return shardv2.Management{URL: url, Token: token}, nil
+}
+
+// ShardManagement is ShardManagement for an instance of the runtime's project.
+func (r *Runtime) ShardManagement(ctx context.Context, instance string) (shardv2.Management, error) {
+	return ShardManagement(ctx, r.docker, r.project(), instance)
 }
 
 // SetEdgeAddr overrides the address StartEdge binds, for tests that need a free port
@@ -68,7 +93,7 @@ func (r *Runtime) RefreshRoutes(ctx context.Context) error {
 				continue
 			}
 
-			port, err := r.docker.CardinalHostPort(ctx, c.Name)
+			port, err := r.docker.WorldHostPort(ctx, c.Name)
 			if err != nil {
 				continue
 			}
@@ -155,7 +180,7 @@ func (r *Runtime) StopEdge() {
 }
 
 type shardPortInspector interface {
-	CardinalHostPort(ctx context.Context, containerName string) (int, error)
+	WorldHostPort(ctx context.Context, containerName string) (int, error)
 }
 
 // CheckLayout refuses a reload whose world.toml no longer matches the running world. An
@@ -206,7 +231,7 @@ func collectShardPorts(
 			continue
 		}
 
-		port, err := inspector.CardinalHostPort(ctx, c.Name)
+		port, err := inspector.WorldHostPort(ctx, c.Name)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				return nil, err

@@ -23,11 +23,11 @@ import (
 )
 
 // TestMaxCommandLinksResolvesFromEnv verifies the span link limit threaded out of provider setup
-// mirrors OTEL_SPAN_LINK_COUNT_LIMIT (default 128). Cardinal caps tick-span links at this value so
+// mirrors OTEL_SPAN_LINK_COUNT_LIMIT (default 128). World caps tick-span links at this value so
 // the cap and the tracer provider share one source of truth: no link is built only to be dropped
 // by the SDK. An empty exporter endpoint disables the real exporter but still resolves the limit
 // from the same env source, so a caller that later installs its own provider reading the same env
-// stays in sync — this is exactly the path the cardinal trace tests take.
+// stays in sync — this is exactly the path the world trace tests take.
 func TestMaxCommandLinksResolvesFromEnv(t *testing.T) {
 	tests := []struct {
 		name     string

@@ -15,7 +15,8 @@ tasks:
   test-ci:
     description: 'Run World CLI unit tests with coverage'
     command: 'go test -coverprofile coverage.out -covermode atomic ./...'
-    inputs: ['**/*.go', '/go.mod', '/go.sum', 'moon.yml']
+    # /docs/quickstart.mdx: the dev loop test follows its steps.
+    inputs: ['**/*.go', '/go.mod', '/go.sum', '/docs/quickstart.mdx', 'moon.yml']
     outputs: ['coverage.out']
     options:
       runInCI: true

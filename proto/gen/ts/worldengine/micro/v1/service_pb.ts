@@ -23,7 +23,7 @@ export const file_worldengine_micro_v1_service: GenFile = /*@__PURE__*/
  * The ServiceAddress convention is as follows:
  * <project>.<service_id>.<endpoint>
  *
- * <project> groups related services (e.g., "rampage").
+ * <project> groups related services (e.g., "example").
  *
  * <service_id> is a unique identifier for the service instance. It must be unique within the project.
  * A deployment that runs a service in several places puts the place in the ID (e.g., "gameplay-usw1-3").
@@ -32,14 +32,14 @@ export const file_worldengine_micro_v1_service: GenFile = /*@__PURE__*/
  * An endpoint can contain . as a delimiter to leverage NATS routing.
  *
  * Examples:
- * - rampage.gameplay-usw1-3.ping
- * - rampage.gameplay-usw1-3.isc.plat_result.rampage.platform
+ * - example.gameplay-usw1-3.ping
+ * - example.gameplay-usw1-3.isc.plat_result.example.platform
  *
  * @generated from message worldengine.micro.v1.ServiceAddress
  */
 export type ServiceAddress = Message<"worldengine.micro.v1.ServiceAddress"> & {
   /**
-   * The project name that groups related services (e.g., "platform", "rampage").
+   * The project name that groups related services (e.g., "platform", "example").
    * Must contain only lowercase alphanumeric characters or hyphens. It has no underscore, so names
    * that join it to the service ID with one (e.g. snapshot buckets) stay unambiguous.
    *

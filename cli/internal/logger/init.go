@@ -1,4 +1,4 @@
-//nolint:reassign,forbidigo // customizing zerolog globals is safe and intentional for this CLI
+//nolint:reassign // customizing zerolog globals is safe and intentional for this CLI
 package logger
 
 import (
@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"sync"
 	"sync/atomic"
 
@@ -173,9 +174,9 @@ func PrintLogs() {
 	if verboseMode.Load() {
 		logs := logBuffer.String()
 		if len(logs) > 0 {
-			fmt.Println()
-			fmt.Println("----- Log -----")
-			fmt.Println(logs)
+			fmt.Fprintln(os.Stderr)
+			fmt.Fprintln(os.Stderr, "----- Log -----")
+			fmt.Fprintln(os.Stderr, logs)
 		}
 	}
 }

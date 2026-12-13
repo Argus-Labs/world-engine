@@ -14,8 +14,7 @@ import (
 )
 
 const (
-	// shardReadyTimeout bounds WaitForShardsReady so a crash-looping shard cannot hang
-	// a reload (or make an MCP call sit silently until its own deadline).
+	// shardReadyTimeout bounds WaitForShardsReady so a crash-looping shard cannot hang a reload.
 	shardReadyTimeout = 2 * time.Minute
 	// shardProbeTimeout bounds one readiness request.
 	shardProbeTimeout = 2 * time.Second
@@ -75,7 +74,7 @@ func shardInstancesFromContainers(cs []docker.ContainerSummary) []ShardInstanceI
 
 // Status reports every pool: those in world.toml (so undeployed ones show as
 // NotDeployed) and any other shard container carrying the project label, so a
-// runtime opened without world.toml (MCP given only a project name) still sees
+// runtime opened without world.toml still sees
 // what is running.
 func (r *Runtime) Status(ctx context.Context) ([]worldstatus.PoolStatus, error) {
 	cs, err := r.docker.ListProjectContainers(ctx, r.project())
@@ -96,7 +95,7 @@ func (r *Runtime) Status(ctx context.Context) ([]worldstatus.PoolStatus, error) 
 		index[shardID] = len(out)
 		out = append(
 			out,
-			worldstatus.PoolStatus{ShardID: shardID, Image: service.CardinalShardImageName(r.project(), shardID)},
+			worldstatus.PoolStatus{ShardID: shardID, Image: service.WorldShardImageName(r.project(), shardID)},
 		)
 
 		return &out[len(out)-1]
@@ -122,8 +121,8 @@ func (r *Runtime) Status(ctx context.Context) ([]worldstatus.PoolStatus, error) 
 				inst.Age = humanDuration(now.Sub(st.StartedAt))
 			}
 
-			if st.Running && st.CardinalHostPort > 0 {
-				inst.Ready = shardReady(ctx, st.CardinalHostPort)
+			if st.Running && st.WorldHostPort > 0 {
+				inst.Ready = shardReady(ctx, st.WorldHostPort)
 			}
 		}
 
