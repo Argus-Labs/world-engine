@@ -116,12 +116,11 @@ type Builder struct {
 	tape    tape
 }
 
-// NewBuilder returns a builder for shard, which encodes rows with the codecs of catalog: the one
-// wire.Bind returned for this shard. It fails when the catalog does not know one of the shard's
-// replicated types.
-func NewBuilder(shard *world.Shard, catalog *wire.Catalog, opts ...Option) (*Builder, error) {
+// NewBuilder encodes rows from sim using its bound wire catalog.
+// It fails if the catalog lacks a codec for any replicated type.
+func NewBuilder(sim *world.World, catalog *wire.Catalog, opts ...Option) (*Builder, error) {
 	b := &Builder{
-		view:     shard.View(),
+		view:     sim.View(),
 		catalog:  catalog,
 		chunk:    DefaultBaselineBytes,
 		byEntry:  map[*world.SchemaEntry]*table{},
@@ -148,7 +147,7 @@ func NewBuilder(shard *world.Shard, catalog *wire.Catalog, opts ...Option) (*Bui
 		}
 	}
 
-	for _, entry := range shard.Schema() {
+	for _, entry := range sim.Schema() {
 		if entry.Kind != world.KindEvent {
 			continue
 		}

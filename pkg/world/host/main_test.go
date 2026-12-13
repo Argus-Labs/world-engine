@@ -65,7 +65,7 @@ func TestMainVersion(t *testing.T) {
 
 	mods, opts := combatOnly()
 
-	shard, err := world.NewShard(world.ShardOptions{}, mods...)
+	shard, err := world.New(world.Options{}, mods...)
 	require.NoError(t, err)
 
 	catalog, err := wire.BindText(shard.Schema(), opts.Lock, opts.Codecs...)
@@ -135,7 +135,7 @@ func TestMainScheduleText(t *testing.T) {
 
 	mods, opts := combatOnly()
 
-	shard, err := world.NewShard(world.ShardOptions{}, mods...)
+	shard, err := world.New(world.Options{}, mods...)
 	require.NoError(t, err)
 
 	got := runMain(opts, mods, "schedule")

@@ -29,7 +29,7 @@ const (
 
 // stateCatalog binds a shard's schema to the first lock of that schema: what `world gen` writes
 // for a game that has no world.lock yet.
-func stateCatalog(t testing.TB, s *world.Shard) *wire.Catalog {
+func stateCatalog(t testing.TB, s *world.World) *wire.Catalog {
 	t.Helper()
 
 	schema, err := wire.Reflect(s.Schema())
@@ -42,7 +42,7 @@ func stateCatalog(t testing.TB, s *world.Shard) *wire.Catalog {
 }
 
 // encodeState returns the snapshot of a shard as a host writes it.
-func encodeState(t testing.TB, s *world.Shard) []byte {
+func encodeState(t testing.TB, s *world.World) []byte {
 	t.Helper()
 
 	data, err := wire.EncodeState(stateCatalog(t, s), s.View())
@@ -53,7 +53,7 @@ func encodeState(t testing.TB, s *world.Shard) []byte {
 }
 
 // loadState replaces the state of a shard with a snapshot, as a host does when it recovers.
-func loadState(t testing.TB, s *world.Shard, data []byte) {
+func loadState(t testing.TB, s *world.World, data []byte) {
 	t.Helper()
 
 	snapshot, err := wire.DecodeState(stateCatalog(t, s), data)
@@ -64,7 +64,7 @@ func loadState(t testing.TB, s *world.Shard, data []byte) {
 // tickRecorded runs n ticks and returns what an observer saw of each: the digest of the state,
 // the contact signals, and what the query battery of the matrix shard returned before and after
 // the step.
-func tickRecorded(t testing.TB, s *world.Shard, n int) []matrixRecord {
+func tickRecorded(t testing.TB, s *world.World, n int) []matrixRecord {
 	t.Helper()
 
 	records := make([]matrixRecord, 0, n)
@@ -93,7 +93,7 @@ type restoreRow struct {
 // a snapshot shows.
 type restoreScene struct {
 	t      testing.TB
-	s      *world.Shard
+	s      *world.World
 	labels []string
 	ids    map[string]world.Entity
 }
@@ -231,7 +231,7 @@ func (r *restoreScene) spawnFiltersAndSensors() {
 
 // rows reads the scene's bodies out of s, which holds the scene's entities: the scene's own
 // shard, or one that loaded its snapshot.
-func (r *restoreScene) rows(s *world.Shard) map[string]restoreRow {
+func (r *restoreScene) rows(s *world.World) map[string]restoreRow {
 	r.t.Helper()
 
 	rows := make(map[string]restoreRow, len(r.labels))
@@ -440,7 +440,7 @@ const (
 )
 
 // buildPile spawns a floor and a pyramid of crates at rest on it.
-func buildPile(t testing.TB, s *world.Shard) {
+func buildPile(t testing.TB, s *world.World) {
 	t.Helper()
 
 	still := physics.Velocity2D{}
@@ -461,7 +461,7 @@ func buildPile(t testing.TB, s *world.Shard) {
 }
 
 // awakeCrates counts the crates that are awake.
-func awakeCrates(t testing.TB, s *world.Shard) int {
+func awakeCrates(t testing.TB, s *world.World) int {
 	t.Helper()
 
 	awake := 0

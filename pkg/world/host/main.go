@@ -117,8 +117,8 @@ func isUsage(err error) bool {
 	return errors.Is(err, errUsage)
 }
 
-// build builds the shard of a mode that does not serve it, and binds it to the game's lock.
-func build(opts *Options, genesis time.Time, mods []world.ModuleDef) (*world.Shard, *wire.Catalog, error) {
+// build creates an in-memory world and binds its schema for replay, schedule and version.
+func build(opts *Options, genesis time.Time, mods []world.ModuleDef) (*world.World, *wire.Catalog, error) {
 	if opts.err != nil {
 		return nil, nil, opts.err
 	}
@@ -136,17 +136,17 @@ func build(opts *Options, genesis time.Time, mods []world.ModuleDef) (*world.Sha
 		return nil, nil, err
 	}
 
-	shard, err := world.NewShard(opts.shardOptions(genesis), mods...)
+	sim, err := world.New(opts.worldOptions(genesis), mods...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("host: build the shard: %w", err)
 	}
 
-	catalog, err := wire.BindText(shard.Schema(), opts.Lock, opts.Codecs...)
+	catalog, err := wire.BindText(sim.Schema(), opts.Lock, opts.Codecs...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("host: the shard's schema does not match its wire lock: %w", err)
 	}
 
-	return shard, catalog, nil
+	return sim, catalog, nil
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -193,7 +193,7 @@ func replayMode(args []string, stdout, stderr io.Writer, opts Options, mods []wo
 		genesis = time.Unix(0, saved.Genesis).UTC()
 	}
 
-	shard, catalog, err := build(&opts, genesis, mods)
+	sim, catalog, err := build(&opts, genesis, mods)
 	if err != nil {
 		return err
 	}
@@ -211,7 +211,7 @@ func replayMode(args []string, stdout, stderr io.Writer, opts Options, mods []wo
 	}
 
 	// Ticks another build logged are replayed, and counted as unverified.
-	version, err := simVersion(&opts, shard)
+	version, err := simVersion(&opts, sim)
 	if err != nil {
 		return errors.Join(err, storage.Close())
 	}
@@ -219,7 +219,7 @@ func replayMode(args []string, stdout, stderr io.Writer, opts Options, mods []wo
 	log, err := journal.Open(storage, journal.Options{
 		Catalog:      catalog,
 		Lock:         opts.Lock,
-		Shard:        opts.shardOptions(genesis),
+		World:        opts.worldOptions(genesis),
 		ModuleConfig: opts.moduleConfig(),
 		SimVersion:   version,
 	})
@@ -228,7 +228,7 @@ func replayMode(args []string, stdout, stderr io.Writer, opts Options, mods []wo
 	}
 
 	out := replayOutput{stdout: stdout, digests: *digests, json: *asJSON, allowUnverified: *allow}
-	err = replay(out, log, shard, *dir, world.TickNum(*from), world.TickNum(*to))
+	err = replay(out, log, sim, *dir, world.TickNum(*from), world.TickNum(*to))
 
 	return errors.Join(err, log.Close(context.Background()))
 }
@@ -285,7 +285,7 @@ const openTailReason = "the journal ends before the tick's outcome: the process 
 // replay replays a range of a journal and prints what it found. It returns errUnverified when the
 // replay checked less than every tick and nothing diverged, unless that is allowed.
 func replay(
-	out replayOutput, log *journal.Journal, shard *world.Shard, dir string, from, to world.TickNum,
+	out replayOutput, log *journal.Journal, sim *world.World, dir string, from, to world.TickNum,
 ) error {
 	first, last, err := log.Range(context.Background())
 	if errors.Is(err, journal.ErrEmpty) {
@@ -310,7 +310,7 @@ func replay(
 		digest, before uint64
 	)
 
-	audit, err := log.Audit(shard, from, to, func(res world.TickResult) {
+	audit, err := log.Audit(sim, from, to, func(res world.TickResult) {
 		lastTick, before, digest = res.Tick, digest, res.Digest
 
 		if out.digests {
@@ -331,7 +331,7 @@ func replay(
 	// nothing to diverge from, and nothing to check the tick against. The range ends at the tick
 	// before it, the last that reproduced, and the replay is unverified.
 	if errors.Is(err, journal.ErrOpenTail) {
-		result.To = uint64(shard.TickNum())
+		result.To = uint64(sim.TickNum())
 		result.OpenTail = &openTailJSON{Tick: uint64(audit.OpenTail), Reason: err.Error()}
 		err = nil
 	}
@@ -465,7 +465,7 @@ func scheduleMode(args []string, stdout, stderr io.Writer, opts Options, mods []
 		return fmt.Errorf("schedule: unexpected argument %q", flags.Arg(0))
 	}
 
-	shard, _, err := build(&opts, opts.Genesis, mods)
+	sim, _, err := build(&opts, opts.Genesis, mods)
 	if err != nil {
 		return err
 	}
@@ -473,8 +473,8 @@ func scheduleMode(args []string, stdout, stderr io.Writer, opts Options, mods []
 	out := scheduleJSON{
 		TickRate: opts.TickRate,
 		Stages:   make([]string, 0, len(opts.Stages)),
-		Init:     describeSystems(shard.InitSchedule()),
-		Systems:  describeSystems(shard.Schedule()),
+		Init:     describeSystems(sim.InitSchedule()),
+		Systems:  describeSystems(sim.Schedule()),
 	}
 
 	for _, stage := range opts.Stages {
@@ -568,12 +568,12 @@ func versionMode(args []string, stdout, _ io.Writer, opts Options, mods []world.
 		return fmt.Errorf("version: unexpected argument %q", args[0])
 	}
 
-	shard, catalog, err := build(&opts, opts.Genesis, mods)
+	sim, catalog, err := build(&opts, opts.Genesis, mods)
 	if err != nil {
 		return err
 	}
 
-	version, err := simVersion(&opts, shard)
+	version, err := simVersion(&opts, sim)
 	if err != nil {
 		return err
 	}

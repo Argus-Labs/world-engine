@@ -18,16 +18,16 @@ import (
 func TestLockMatchesTheGame(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewShard(world.ShardOptions{}, game.Modules()...)
+	w, err := world.New(world.Options{}, game.Modules()...)
 	require.NoError(t, err)
 
-	_, err = wire.BindText(shard.Schema(), game.WireLock(), game.WireCodecs()...)
+	_, err = wire.BindText(w.Schema(), game.WireLock(), game.WireCodecs()...)
 	require.NoError(t, err, "run `world gen ./shards/game/game` and commit what it writes")
 }
 
-// TestTheShardTicks runs the manifest in a test world, which is where a system test starts:
+// TestTheWorldTicks runs the manifest in a test world, which is where a system test starts:
 // seed state, send commands, tick, and read back.
-func TestTheShardTicks(t *testing.T) {
+func TestTheWorldTicks(t *testing.T) {
 	t.Parallel()
 
 	w := worldtest.New(t, game.Modules()...)

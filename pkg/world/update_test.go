@@ -90,10 +90,10 @@ func (s upSystem) add(e world.Entity) bool {
 
 // upShard builds a shard whose command system writes in style, with n rows and one command per
 // row.
-func upShard(tb testing.TB, style writeStyle, n int) (*world.Shard, []world.Entity, []world.Input) {
+func upShard(tb testing.TB, style writeStyle, n int) (*world.World, []world.Entity, []world.Input) {
 	tb.Helper()
 
-	shard, err := world.NewShard(world.ShardOptions{}, world.Module("up",
+	shard, err := world.New(world.Options{}, world.Module("up",
 		world.Component[upRow](world.Public),
 		world.Command[upCmd](),
 		world.System(upSystem{Style: style}),
@@ -115,7 +115,7 @@ func upShard(tb testing.TB, style writeStyle, n int) (*world.Shard, []world.Enti
 
 // imagesPerTick ticks the shard twice with inputs and returns the row images the second tick saved:
 // the first tick lets every buffer grow.
-func imagesPerTick(t *testing.T, shard *world.Shard, inputs []world.Input) uint64 {
+func imagesPerTick(t *testing.T, shard *world.World, inputs []world.Input) uint64 {
 	t.Helper()
 
 	in := world.TickInput{Inputs: inputs}
@@ -277,7 +277,7 @@ func (s eachInUpdate) Run(world.Tick) {
 func TestEachInsideUpdatePanics(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewShard(world.ShardOptions{}, world.Module("up",
+	shard, err := world.New(world.Options{}, world.Module("up",
 		world.Component[upRow](),
 		world.Command[upCmd](),
 		world.System[eachInUpdate](),
@@ -336,7 +336,7 @@ func (s recoverInUpdate) Run(world.Tick) {
 func TestEachAfterARecoveredPanicInUpdate(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewShard(world.ShardOptions{}, world.Module("up",
+	shard, err := world.New(world.Options{}, world.Module("up",
 		world.Component[upRow](),
 		world.Command[upCmd](),
 		world.System[recoverInUpdate](),

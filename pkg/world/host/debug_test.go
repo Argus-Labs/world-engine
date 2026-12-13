@@ -77,6 +77,31 @@ func heroHealth(t *testing.T, catalog *wire.Catalog, got *worldv2.GetStateRespon
 	return combat.Health{}
 }
 
+// World lifetime is still reported as per_shard to existing debug clients.
+func TestDebugReportsPerWorldScope(t *testing.T) {
+	t.Parallel()
+
+	mods := game(0, host.DebugModule(), world.Module("scope", world.Singleton[MailLog](world.PerWorld)))
+	opts := options(t, t.TempDir(), mods)
+	opts.Debug = true
+
+	debug, closeDebug := debugClient(serve(t, opts, mods))
+	defer closeDebug()
+
+	info, err := debug.Introspect(t.Context(), request(&worldv2.IntrospectRequest{}))
+	require.NoError(t, err)
+
+	scopes := make(map[string]bool)
+	for _, typ := range info.Msg.GetTypes() {
+		scopes[typ.GetName()] = typ.GetPerShard()
+	}
+
+	require.Contains(t, scopes, "scope.MailLog")
+	assert.True(t, scopes["scope.MailLog"])
+	require.Contains(t, scopes, "combat.DebugFlags")
+	assert.False(t, scopes["combat.DebugFlags"])
+}
+
 // TestDebugService drives a shard through the debug service: pause it, step it, read its state,
 // resume it. A session stays open through all of it.
 func TestDebugService(t *testing.T) {
@@ -119,10 +144,10 @@ func TestDebugService(t *testing.T) {
 	assert.Equal(t, opts.Lock, info.Msg.GetLock())
 	assert.Equal(t, r.host.StreamEpoch(), info.Msg.GetStreamEpoch())
 
-	shard, err := world.NewShard(world.ShardOptions{}, mods...)
+	sim, err := world.New(world.Options{}, mods...)
 	require.NoError(t, err)
 
-	schedule := shard.Schedule()
+	schedule := sim.Schedule()
 	require.Len(t, info.Msg.GetSystems(), len(schedule))
 
 	for i, sys := range schedule {
@@ -139,7 +164,7 @@ func TestDebugService(t *testing.T) {
 
 	// Every type of the schema is listed. The ones on the wire carry their ID; an internal
 	// signal, which never leaves the shard, has none.
-	require.Len(t, info.Msg.GetTypes(), len(shard.Schema()))
+	require.Len(t, info.Msg.GetTypes(), len(sim.Schema()))
 
 	onWire := 0
 

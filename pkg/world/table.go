@@ -152,7 +152,7 @@ func (t *tableBase) scratchRow() unsafe.Pointer {
 	return reflect.New(t.entry.Type).UnsafePointer()
 }
 
-// digest returns the table's part of the shard digest.
+// digest returns the table's part of the world digest.
 func (t *tableBase) digest() uint64 {
 	return fold(t.acc^fold(uint64(len(t.dense))^t.seed, hashK0), hashK3)
 }
@@ -815,7 +815,7 @@ func (r Read[T]) Of(parent Entity) iter.Seq2[Entity, T] {
 }
 
 func (Read[T]) bindField(b *systemBinder, field reflect.Value) error {
-	tbl, err := lookupTable[T](b.shard)
+	tbl, err := lookupTable[T](b.world)
 	if err != nil {
 		return err
 	}
@@ -872,7 +872,7 @@ func (w Write[T]) Urgent(e Entity) {
 }
 
 func (Write[T]) bindField(b *systemBinder, field reflect.Value) error {
-	tbl, err := lookupTable[T](b.shard)
+	tbl, err := lookupTable[T](b.world)
 	if err != nil {
 		return err
 	}
@@ -899,7 +899,7 @@ func (r Removed[T]) All() iter.Seq2[Entity, T] {
 }
 
 func (Removed[T]) bindField(b *systemBinder, field reflect.Value) error {
-	tbl, err := lookupTable[T](b.shard)
+	tbl, err := lookupTable[T](b.world)
 	if err != nil {
 		return err
 	}
@@ -910,7 +910,7 @@ func (Removed[T]) bindField(b *systemBinder, field reflect.Value) error {
 	return nil
 }
 
-func lookupTable[T any](s *Shard) (*table[T], error) {
+func lookupTable[T any](s *World) (*table[T], error) {
 	goType := reflect.TypeFor[T]()
 
 	raw, ok := s.tablesByType[goType]

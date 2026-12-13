@@ -32,11 +32,29 @@ The ecosystem supports community plugins and preset shards for common game types
 
 ## The World Framework
 
-World is World Engine's framework for game shards, written in Go. A shard is a set of modules:
-the game's state in tables keyed by entity, the commands and events it exchanges with players and
-other shards, and the systems that run over them once per tick. The core is deterministic, so the
-host logs every tick's inputs to a journal, recovers from it after a crash, and can replay it to
-prove that the code still computes what it did.
+A **world** is one game simulation. It owns the entities, state and systems that run each tick.
+In Go, `world.New` creates a `*world.World` in memory from your game’s modules. You can
+drive it directly in a program or test without starting a server.
+
+```go
+w, err := world.New(world.Options{TickRate: 30}, game.Modules()...)
+if err != nil {
+    return err
+}
+
+result, err := w.Tick(world.TickInput{})
+if err != nil {
+    return err
+}
+fmt.Println(result.Tick) // 1
+```
+
+Each successful call to `Tick` advances the simulation by one step. Here a step represents 1/30 of a
+second. The caller decides when to take it.
+
+To serve players, the **host** runs a world as a **shard**. The host schedules ticks, handles
+connections and journals inputs for recovery and replay. Most projects start with one shard.
+You can give chat or matchmaking its own shard when it needs to run independently.
 
 If you've worked with engines like Unity, Unreal, or Bevy, World will feel familiar. It uses the
 same ECS architecture and tick-based execution model, so you can focus on building your game.
@@ -53,4 +71,4 @@ framework yet: see [Clients](/world/clients).
 ## Next Steps
 
 Install the World CLI on the next page, then follow the [quickstart](/quickstart) to build, test
-and replay your first shard.
+and replay your first world.

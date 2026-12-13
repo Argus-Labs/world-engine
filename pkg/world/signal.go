@@ -24,7 +24,7 @@ type anySignal interface {
 }
 
 // signal is one intra-tick stream. Sends append to items; receivers see items[:visible]. The
-// shard moves visible forward when a sending system returns, so a signal reaches only the systems
+// world moves visible forward when a sending system returns, so a signal reaches only the systems
 // scheduled after its sender and a system never sees its own sends.
 type signal[T any] struct {
 	entry   *SchemaEntry
@@ -71,7 +71,7 @@ func (s Send[T]) Send(v T) {
 }
 
 func (Send[T]) bindField(b *systemBinder, field reflect.Value) error {
-	sig, err := lookupSignal[T](b.shard)
+	sig, err := lookupSignal[T](b.world)
 	if err != nil {
 		return err
 	}
@@ -106,7 +106,7 @@ func (r Recv[T]) Len() int {
 }
 
 func (Recv[T]) bindField(b *systemBinder, field reflect.Value) error {
-	sig, err := lookupSignal[T](b.shard)
+	sig, err := lookupSignal[T](b.world)
 	if err != nil {
 		return err
 	}
@@ -117,7 +117,7 @@ func (Recv[T]) bindField(b *systemBinder, field reflect.Value) error {
 	return nil
 }
 
-func lookupSignal[T any](s *Shard) (*signal[T], error) {
+func lookupSignal[T any](s *World) (*signal[T], error) {
 	goType := reflect.TypeFor[T]()
 
 	raw, ok := s.signalsByType[goType]
@@ -134,8 +134,8 @@ func lookupSignal[T any](s *Shard) (*signal[T], error) {
 }
 
 // SignalsOf returns the signals of type T sent during the most recent tick, in stream order. It is
-// for tests and debugging: a signal is not an output of the shard.
-func SignalsOf[T any](s *Shard) []T {
+// for tests and debugging: a signal is not an output of the world.
+func SignalsOf[T any](s *World) []T {
 	sig, err := lookupSignal[T](s)
 	if err != nil || len(sig.items) == 0 {
 		return nil

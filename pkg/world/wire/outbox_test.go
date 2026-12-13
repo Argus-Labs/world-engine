@@ -16,10 +16,10 @@ import (
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 )
 
-func newKitchen(t testing.TB) *world.Shard {
+func newKitchen(t testing.TB) *world.World {
 	t.Helper()
 
-	shard, err := world.NewShard(world.ShardOptions{}, kitchen.Module(), pantry.Module())
+	shard, err := world.New(world.Options{}, kitchen.Module(), pantry.Module())
 	require.NoError(t, err)
 
 	return shard
@@ -59,7 +59,7 @@ type kitchenOutcome struct {
 	held   []world.Posted[kitchen.Parcel]
 }
 
-func (s kitchenStep) run(t testing.TB, shard *world.Shard) kitchenOutcome {
+func (s kitchenStep) run(t testing.TB, shard *world.World) kitchenOutcome {
 	t.Helper()
 
 	res, err := shard.Tick(s.input())
@@ -205,7 +205,7 @@ func TestSnapshotRestoresTheOutbox(t *testing.T) {
 // kitchenSnapshot returns a kitchen that has run the first ticks of the script, with a ticket in
 // its queue and a row in a table, and its snapshot as protobuf-go reads it. After six ticks the
 // outbox holds five messages: 1/1, 3/0, 4/0, 4/2 and 6/0.
-func kitchenSnapshot(t *testing.T, fx *fixture, ticks int) (*world.Shard, []byte, *worldv2.Snapshot) {
+func kitchenSnapshot(t *testing.T, fx *fixture, ticks int) (*world.World, []byte, *worldv2.Snapshot) {
 	t.Helper()
 
 	shard := newKitchen(t)
@@ -570,7 +570,7 @@ func (s mailPosterV2) Run(world.Tick) {
 func TestSnapshotOutboxAcrossSchemaChanges(t *testing.T) {
 	t.Parallel()
 
-	ring := func(shard *world.Shard, to world.Address) world.TickResult {
+	ring := func(shard *world.World, to world.Address) world.TickResult {
 		res, err := shard.Tick(world.TickInput{Inputs: []world.Input{
 			{Sender: world.HostIdentity, Body: mailRing{To: to}},
 		}})
@@ -579,7 +579,7 @@ func TestSnapshotOutboxAcrossSchemaChanges(t *testing.T) {
 		return res
 	}
 
-	v1, err := world.NewShard(world.ShardOptions{}, world.Module("mail",
+	v1, err := world.New(world.Options{}, world.Module("mail",
 		world.Outbox[mailLetterV1](),
 		world.Outbox[mailFlyer](),
 		world.Signal[mailRing](world.External),
@@ -596,7 +596,7 @@ func TestSnapshotOutboxAcrossSchemaChanges(t *testing.T) {
 	old, err := wire.EncodeState(catalogV1, v1.View())
 	require.NoError(t, err)
 
-	v2, err := world.NewShard(world.ShardOptions{}, world.Module("mail",
+	v2, err := world.New(world.Options{}, world.Module("mail",
 		world.Outbox[mailReceipt](),
 		world.Outbox[mailLetterV2](),
 		world.Signal[mailRing](world.External),
@@ -649,7 +649,7 @@ func TestSnapshotOutboxAcrossSchemaChanges(t *testing.T) {
 	snapshot, err = wire.DecodeState(catalogV2, newer)
 	require.NoError(t, err)
 
-	fresh, err := world.NewShard(world.ShardOptions{}, world.Module("mail",
+	fresh, err := world.New(world.Options{}, world.Module("mail",
 		world.Outbox[mailReceipt](),
 		world.Outbox[mailLetterV2](),
 		world.Signal[mailRing](world.External),
@@ -675,7 +675,7 @@ func parcelIDsOf[T any](posted []world.Posted[T]) []world.OutboxID {
 func TestLoadOutboxNeedsItsOwnCatalog(t *testing.T) {
 	t.Parallel()
 
-	queued, err := world.NewShard(world.ShardOptions{}, world.Module("mail",
+	queued, err := world.New(world.Options{}, world.Module("mail",
 		world.Queue[mailFlyer](),
 		world.System[mailQueuer](),
 	))
@@ -690,7 +690,7 @@ func TestLoadOutboxNeedsItsOwnCatalog(t *testing.T) {
 	snapshot, err := wire.DecodeState(catalog, encoded)
 	require.NoError(t, err)
 
-	posting, err := world.NewShard(world.ShardOptions{}, world.Module("mail",
+	posting, err := world.New(world.Options{}, world.Module("mail",
 		world.Outbox[mailFlyer](),
 		world.Outbox[mailLetterV1](),
 		world.Signal[mailRing](world.External),

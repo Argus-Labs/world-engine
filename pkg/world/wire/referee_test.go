@@ -106,10 +106,10 @@ func (s Clerk) Run(tick world.Tick) {
 func refereeModule() world.ModuleDef {
 	return world.Module("referee",
 		world.Signal[MatchOver](world.External),
-		world.Singleton[MatchesPlayed](world.PerShard),
+		world.Singleton[MatchesPlayed](world.PerWorld),
 		world.Singleton[RoundClock](),
 		world.Queue[Ticket](),
-		world.Queue[LedgerLine](world.PerShard),
+		world.Queue[LedgerLine](world.PerWorld),
 		world.Init[Whistle](),
 		world.System[Referee](),
 		world.System[Clerk](),

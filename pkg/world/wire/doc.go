@@ -61,7 +61,7 @@
 // # Snapshots
 //
 // [EncodeState] writes a shard's whole state and [DecodeState] returns a source that
-// [world.Shard.Load] reads. The state is everything the shard's digest covers: the entity store
+// [world.World.Load] reads. The state is everything the shard's digest covers: the entity store
 // with each entity's owner, parent and spawn number, every table, singleton and queue, every
 // outbox's unacknowledged messages with their IDs and destinations, and whether the Init systems
 // are due. A snapshot names the schema hash of the lock it was written under,

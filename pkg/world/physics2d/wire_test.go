@@ -102,10 +102,10 @@ public component physics2d.Velocity2D = 4 {
 `
 
 // newWireShard returns a bare shard that runs the physics module with cfg, and nothing else.
-func newWireShard(t testing.TB, cfg physics.Config) *world.Shard {
+func newWireShard(t testing.TB, cfg physics.Config) *world.World {
 	t.Helper()
 
-	s, err := world.NewShard(world.ShardOptions{TickRate: tickRate}, physics.Module(cfg))
+	s, err := world.New(world.Options{TickRate: tickRate}, physics.Module(cfg))
 	require.NoError(t, err)
 
 	return s
@@ -114,7 +114,7 @@ func newWireShard(t testing.TB, cfg physics.Config) *world.Shard {
 // wireCatalog binds the shard's schema to wireLock, as a host does at boot. Bind refuses a schema
 // that differs from the lock in any way, so every test that asks for the catalog is also held to
 // the pinned names.
-func wireCatalog(t testing.TB, s *world.Shard) *wire.Catalog {
+func wireCatalog(t testing.TB, s *world.World) *wire.Catalog {
 	t.Helper()
 
 	catalog, err := wire.BindText(s.Schema(), wireLock)

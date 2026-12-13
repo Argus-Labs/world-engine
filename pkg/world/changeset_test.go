@@ -351,8 +351,8 @@ func TestDirtyRuleIsBitwise(t *testing.T) {
 func TestNaNsAreOneValueInTheDigest(t *testing.T) {
 	t.Parallel()
 
-	build := func(bits uint64) *world.Shard {
-		s, err := world.NewShard(world.ShardOptions{}, world.Module("m",
+	build := func(bits uint64) *world.World {
+		s, err := world.New(world.Options{}, world.Module("m",
 			world.Component[floatComp](),
 			world.Component[roughComp](),
 			world.Command[floatCmd](),
@@ -374,7 +374,7 @@ func TestNaNsAreOneValueInTheDigest(t *testing.T) {
 	assert.NotEqual(t, amd64.Digest(), build(math.Float64bits(math.Inf(-1))).Digest())
 	assert.NotEqual(t, build(0).Digest(), build(1<<63).Digest(), "-0 is not +0")
 
-	for _, s := range []*world.Shard{amd64, arm64} {
+	for _, s := range []*world.World{amd64, arm64} {
 		assert.Equal(t, s.RecomputeDigest(), s.Digest())
 	}
 }

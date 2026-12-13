@@ -58,7 +58,7 @@ func (h *Host) run(ctx context.Context) (err error) {
 	defer func() { err = errors.Join(err, h.finish(recovered)) }()
 
 	for i, link := range h.opts.Links {
-		if err := link.Recovered(h.shard, h.meta.History, l.durable); err != nil {
+		if err := link.Recovered(h.world, h.meta.History, l.durable); err != nil {
 			return fmt.Errorf("host: link %d could not recover: %w", i, err)
 		}
 
@@ -357,7 +357,7 @@ func (h *Host) finish(recovered int) error {
 	}
 
 	h.released(ctx, time.Now())
-	h.metrics.lagTicks.Store(int64(h.shard.TickNum() - h.loop.durable)) //nolint:gosec // a small difference
+	h.metrics.lagTicks.Store(int64(h.world.TickNum() - h.loop.durable)) //nolint:gosec // a small difference
 
 	for i, link := range h.opts.Links[:recovered] {
 		if err := link.Close(ctx); err != nil {

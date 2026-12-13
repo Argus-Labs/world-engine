@@ -130,7 +130,7 @@ func (w *testWorld) roots() map[world.Entity]world.Entity {
 // entity and of a phase that moves every few ticks: entities enter and leave it all the time. It
 // hands out the same storage on every call, as the Interest contract allows.
 type hashInterest struct {
-	shard *world.Shard
+	shard *world.World
 	salt  uint64
 	set   replica.EntitySet
 }

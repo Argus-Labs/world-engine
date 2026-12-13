@@ -40,7 +40,7 @@ type collector struct {
 	tick world.TickNum
 }
 
-func (c *collector) Recovered(*world.Shard, uint64, world.TickNum) error { return nil }
+func (c *collector) Recovered(*world.World, uint64, world.TickNum) error { return nil }
 
 func (c *collector) Admit(dst []world.Input) []world.Input {
 	if c.sent {
@@ -83,13 +83,13 @@ func main() {
 
 	mods := []world.ModuleDef{world.Module("fixture", world.Command[Collect](), world.System[Collecting]())}
 
-	shard, err := world.NewShard(world.ShardOptions{}, mods...)
+	w, err := world.New(world.Options{}, mods...)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(host.ExitUsage)
 	}
 
-	schema, err := wire.Reflect(shard.Schema())
+	schema, err := wire.Reflect(w.Schema())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(host.ExitUsage)

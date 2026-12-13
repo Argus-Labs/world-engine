@@ -126,7 +126,7 @@ func delivered(seq uint32, body any) []world.Input {
 	}
 }
 
-func balanceOf(t *testing.T, shard *world.Shard) int64 {
+func balanceOf(t *testing.T, shard *world.World) int64 {
 	t.Helper()
 
 	balance, ok := world.GetSingleton[Balance](shard)
@@ -142,10 +142,10 @@ func balanceOf(t *testing.T, shard *world.Shard) int64 {
 func TestEffectOrderAcrossTypesFollowsTheSchedule(t *testing.T) {
 	t.Parallel()
 
-	newBank := func(t *testing.T) *world.Shard {
+	newBank := func(t *testing.T) *world.World {
 		t.Helper()
 
-		shard, err := world.NewShard(world.ShardOptions{}, isc.Module(), world.Module("bank",
+		shard, err := world.New(world.Options{}, isc.Module(), world.Module("bank",
 			world.Singleton[Balance](),
 			world.Command[Credit](world.From(world.Shards)),
 			world.Command[Spend](world.From(world.Shards)),
@@ -199,10 +199,10 @@ func TestEffectOrderAcrossTypesFollowsTheSchedule(t *testing.T) {
 func TestOneCommandTypeKeepsDependentOperationsInOrder(t *testing.T) {
 	t.Parallel()
 
-	newBank := func(t *testing.T, bank OrderedBank) *world.Shard {
+	newBank := func(t *testing.T, bank OrderedBank) *world.World {
 		t.Helper()
 
-		shard, err := world.NewShard(world.ShardOptions{}, isc.Module(), world.Module("bank",
+		shard, err := world.New(world.Options{}, isc.Module(), world.Module("bank",
 			world.Singleton[Balance](),
 			world.Command[BankOp](world.From(world.Shards)),
 			world.Outbox[Refused](),
@@ -303,11 +303,11 @@ func TestDependentOperationsInOneTickThroughTheBroker(t *testing.T) {
 
 	payer := newNode(t, b, "world.east", mail{extra: []world.Part{
 		world.Command[Transfer](), world.Outbox[BankOp](),
-		world.Command[Refused](world.From(world.Shards)), world.Singleton[Heard](world.PerShard),
+		world.Command[Refused](world.From(world.Shards)), world.Singleton[Heard](world.PerWorld),
 		world.System[Payer](),
 	}}).start()
 	bank := newNode(t, b, "world.west", mail{west: true, extra: []world.Part{
-		world.Singleton[Balance](world.PerShard), world.Command[BankOp](world.From(world.Shards)),
+		world.Singleton[Balance](world.PerWorld), world.Command[BankOp](world.From(world.Shards)),
 		world.Outbox[Refused](), world.System[OrderedBank](),
 	}}).start()
 

@@ -62,7 +62,7 @@ func openExecutable() (*os.File, error) {
 // is set, and otherwise the SHA-256 of the running executable's hash and the journal's config
 // hash. The executable holds the code of every system; the config hash adds the module
 // configuration and the outbox limits, which the environment can change without a rebuild.
-func simVersion(opts *Options, shard *world.Shard) ([sha256.Size]byte, error) {
+func simVersion(opts *Options, sim *world.World) ([sha256.Size]byte, error) {
 	if opts.SimVersion != [sha256.Size]byte{} {
 		return opts.SimVersion, nil
 	}
@@ -72,7 +72,7 @@ func simVersion(opts *Options, shard *world.Shard) ([sha256.Size]byte, error) {
 		return [sha256.Size]byte{}, fmt.Errorf("host: derive the simulation version: %w", err)
 	}
 
-	config := journal.ConfigHash(shard, opts.moduleConfig())
+	config := journal.ConfigHash(sim, opts.moduleConfig())
 
 	h := sha256.New()
 	h.Write([]byte("world simulation version\x00"))

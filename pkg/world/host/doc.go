@@ -1,5 +1,5 @@
-// Package host makes a shard a running server: it builds the shard from a game's modules, opens
-// its journal, serves its sessions, and ticks it at a fixed rate until it is told to stop.
+// Package host runs a world as a shard. It builds the simulation from the game's modules,
+// opens its journal, serves client sessions and advances the world at a fixed tick rate.
 //
 // # A game's main
 //

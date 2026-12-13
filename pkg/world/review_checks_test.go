@@ -258,7 +258,7 @@ type rvReplica struct {
 	alive  map[world.Entity]bool
 }
 
-func rvReplicaOf(s *world.Shard) *rvReplica {
+func rvReplicaOf(s *world.World) *rvReplica {
 	r := &rvReplica{tables: map[string]map[world.Entity]any{}, alive: map[world.Entity]bool{}}
 	state := rvStateOf(s)
 
@@ -330,7 +330,7 @@ func (r *rvReplica) apply(t *testing.T, cs world.ChangeSet) {
 }
 
 // requireMatches checks the replica against the shard's own state.
-func (r *rvReplica) requireMatches(t *testing.T, s *world.Shard) {
+func (r *rvReplica) requireMatches(t *testing.T, s *world.World) {
 	t.Helper()
 
 	want := rvReplicaOf(s)
@@ -432,7 +432,7 @@ func TestReviewCheck_AbortLoadRestoreAreInvisible(t *testing.T) {
 			// so it must stay equal to the shard that ran and rolled back every one of them.
 			unbothered := rvShard(t, rvChurnModule())
 
-			for _, s := range []*world.Shard{straight, subject, unbothered} {
+			for _, s := range []*world.World{straight, subject, unbothered} {
 				require.NoError(t, world.SetSingleton(s, rvClock{RNG: world.NewRNG(seed, 7)}))
 
 				for i := range 70 {
@@ -932,7 +932,7 @@ func TestReviewCheck_SystemThatSendsAndReceivesOneSignal(t *testing.T) {
 	middle, _ := world.GetSingleton[rvEchoLog](s)
 	assert.Equal(t, []int64{7, 1, 7, 1}, slices.Collect(middle.Seen.Values()), "signals do not cross ticks")
 
-	_, err := world.NewShard(world.ShardOptions{}, world.Module("rv",
+	_, err := world.New(world.Options{}, world.Module("rv",
 		world.Signal[rvEcho](world.External),
 		world.Singleton[rvEchoLog](),
 		world.System[rvEchoMiddle](),
@@ -981,13 +981,13 @@ func TestReviewCheck_ValueClosedCorners(t *testing.T) {
 		"a pointer in a blank field":       world.Event[rvHoldsBlankPtr](),
 		"a List registered with a pointer": world.Component[world.List[*int]](),
 	} {
-		_, err := world.NewShard(world.ShardOptions{}, world.Module("rv", part))
+		_, err := world.New(world.Options{}, world.Module("rv", part))
 		require.ErrorIs(t, err, world.ErrNotValueClosed, name)
 	}
 
 	// Accepted: a zero-size component, a type that reaches itself through a Map and an array, and
 	// a bare List as a component.
-	s, err := world.NewShard(world.ShardOptions{}, world.Module("rv",
+	s, err := world.New(world.Options{}, world.Module("rv",
 		world.Component[rvMark](),
 		world.Component[rvLoop](),
 		world.Component[rvLoopPair](),
@@ -1111,7 +1111,7 @@ type rvWide struct{ W int64 }
 // rvLocalShard builds a shard whose one table has the wire name "rv.rvLocal". A type declared in
 // a function has the name of every other type so declared, so the two shards this returns give
 // one wire name to two Go types.
-func rvLocalShard(t *testing.T, text bool) *world.Shard {
+func rvLocalShard(t *testing.T, text bool) *world.World {
 	t.Helper()
 
 	if text {

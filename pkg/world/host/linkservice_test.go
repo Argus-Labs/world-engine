@@ -30,7 +30,7 @@ type operable struct {
 
 var _ host.OperableLink = (*operable)(nil)
 
-func (*operable) Recovered(*world.Shard, uint64, world.TickNum) error { return nil }
+func (*operable) Recovered(*world.World, uint64, world.TickNum) error { return nil }
 func (*operable) Admit(dst []world.Input) []world.Input               { return dst }
 func (*operable) Committed(*world.TickResult, []world.Reply)          {}
 func (*operable) Durable(world.TickNum)                               {}

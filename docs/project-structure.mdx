@@ -2,7 +2,10 @@
 title: Project Structure
 ---
 
-World projects are designed to support multiple shards within a single project. While the framework is unopinionated about folder structure, there are some defaults and common patterns.
+Your game logic lives in modules. `world.New` builds a world from those modules in memory.
+For a running server, the starter passes the same modules to `host.Main`. Each server has a
+shard ID in `world.toml`, so the CLI can start it and clients can address it. A project can
+have one shard or several.
 
 ## Minimal Structure
 

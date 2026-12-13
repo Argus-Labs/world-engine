@@ -460,7 +460,7 @@ type checked struct {
 
 	busy  atomic.Int32
 	phase int
-	shard *world.Shard
+	shard *world.World
 	// history is what Recovered was given.
 	history uint64
 	// tick is the last committed tick and durable the last one reported durable.
@@ -501,7 +501,7 @@ func (c *checked) enter(call string) func() {
 	return func() { c.busy.Add(-1) }
 }
 
-func (c *checked) Recovered(shard *world.Shard, history uint64, durable world.TickNum) error {
+func (c *checked) Recovered(shard *world.World, history uint64, durable world.TickNum) error {
 	defer c.enter("Recovered")()
 
 	c.calls.Recovered++
@@ -818,7 +818,7 @@ const statusEvery = 8
 // and it reports the shard's state after every tick.
 type probe struct {
 	f     *fixture
-	shard *world.Shard
+	shard *world.World
 	salt  uint64
 
 	// body and rate are the values the probe's inputs point at.
@@ -846,7 +846,7 @@ type statusKey struct {
 
 var _ host.Link = (*probe)(nil)
 
-func (p *probe) Recovered(shard *world.Shard, _ uint64, _ world.TickNum) error {
+func (p *probe) Recovered(shard *world.World, _ uint64, _ world.TickNum) error {
 	p.shard = shard
 
 	if ledger, ok := world.GetSingleton[Ledger](shard); ok {

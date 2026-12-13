@@ -13,12 +13,12 @@ import (
 // whenever the journal's synced watermark has moved, at least once per tick boundary.
 type Link interface {
 	// Recovered is called once, after journal recovery and before the first Admit, with the
-	// shard between ticks. The link reads what it needs from it (messages still in the
+	// world between ticks. The link reads what it needs from it (messages still in the
 	// outboxes, its own tables). history names the shard's durable history: it is the same
 	// on every restart and recovery of one journal, and another number for a journal started
 	// afresh (the host draws it at random when it starts a journal from nothing, and keeps it
 	// beside the journal). durable is the last tick known synced.
-	Recovered(shard *world.Shard, history uint64, durable world.TickNum) error
+	Recovered(sim *world.World, history uint64, durable world.TickNum) error
 	// Admit appends the inputs the link wants in the next tick to dst and returns it. They are
 	// logged with the tick like every other input.
 	Admit(dst []world.Input) []world.Input

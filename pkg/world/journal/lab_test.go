@@ -357,7 +357,7 @@ func labModule(cfg labConfig) world.ModuleDef {
 	return world.Module("lab",
 		world.Singleton[Tally](),
 		world.Singleton[Warmth](),
-		world.Singleton[Runs](world.PerShard),
+		world.Singleton[Runs](world.PerWorld),
 		world.Component[Cell](),
 		world.Queue[Job](),
 		world.Command[Bump](),
@@ -384,7 +384,7 @@ func labModule(cfg labConfig) world.ModuleDef {
 
 // lab is a lab shard with its wire catalog.
 type lab struct {
-	shard   *world.Shard
+	shard   *world.World
 	catalog *wire.Catalog
 	lock    string
 }
@@ -407,7 +407,7 @@ func newLabWith(tb testing.TB, cfg labConfig) *lab {
 }
 
 func buildLab(cfg labConfig) (*lab, error) {
-	shard, err := world.NewShard(world.ShardOptions{Log: cfg.log}, labModule(cfg))
+	shard, err := world.New(world.Options{Log: cfg.log}, labModule(cfg))
 	if err != nil {
 		return nil, err
 	}

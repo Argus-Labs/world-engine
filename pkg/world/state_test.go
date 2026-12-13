@@ -126,7 +126,7 @@ func TestValueClosedState(t *testing.T) {
 		{world.Component[vcInArray](), "world_test.vcInArray.Arr[].V", "an interface"},
 		{world.Queue[vcPtr](), "world_test.vcPtr.P", "a pointer"},
 	} {
-		_, err := world.NewShard(world.ShardOptions{}, world.Module("vc", tc.part))
+		_, err := world.New(world.Options{}, world.Module("vc", tc.part))
 		require.ErrorIs(t, err, world.ErrNotValueClosed, tc.path)
 		require.ErrorIs(t, err, world.ErrInvalidType, tc.path)
 		require.ErrorContains(t, err, tc.path+" is ")
@@ -147,7 +147,7 @@ func TestValueClosedState(t *testing.T) {
 		{world.Queue[vcHiddenEmbedded](), "world_test.vcHiddenEmbedded.vcEmbedded"},
 		{world.Component[vcTime](), "world_test.vcTime.When.wall"},
 	} {
-		_, err := world.NewShard(world.ShardOptions{}, world.Module("vc", tc.part))
+		_, err := world.New(world.Options{}, world.Module("vc", tc.part))
 		require.ErrorIs(t, err, world.ErrUnexportedStateField, tc.path)
 		require.ErrorIs(t, err, world.ErrInvalidType, tc.path)
 		require.NotErrorIs(t, err, world.ErrNotValueClosed, tc.path)
@@ -155,11 +155,11 @@ func TestValueClosedState(t *testing.T) {
 	}
 
 	// A blank field is padding, not state.
-	_, err := world.NewShard(world.ShardOptions{}, world.Module("vc", world.Component[vcBlank]()))
+	_, err := world.New(world.Options{}, world.Module("vc", world.Component[vcBlank]()))
 	require.NoError(t, err)
 
 	// Every allowed kind, in every role.
-	_, err = world.NewShard(world.ShardOptions{}, world.Module("vc",
+	_, err = world.New(world.Options{}, world.Module("vc",
 		world.Component[vcGood](),
 		world.Singleton[vcTree](),
 		world.Signal[vcNamedHolder](world.External),
@@ -168,11 +168,11 @@ func TestValueClosedState(t *testing.T) {
 	require.NoError(t, err)
 
 	// A registered type is a named value type.
-	_, err = world.NewShard(world.ShardOptions{}, world.Module("vc", world.Component[struct{ X int }]()))
+	_, err = world.New(world.Options{}, world.Module("vc", world.Component[struct{ X int }]()))
 	require.ErrorIs(t, err, world.ErrInvalidType)
 	require.ErrorContains(t, err, "named type")
 
-	_, err = world.NewShard(world.ShardOptions{}, world.Module("vc", world.Singleton[*vcGood]()))
+	_, err = world.New(world.Options{}, world.Module("vc", world.Singleton[*vcGood]()))
 	require.ErrorIs(t, err, world.ErrInvalidType)
 	require.NotErrorIs(t, err, world.ErrNotValueClosed)
 }
@@ -191,7 +191,7 @@ func TestOptions(t *testing.T) {
 		"External on a component":    world.Component[hpComp](world.External),
 		"SyncEvery(0)":               world.Component[hpComp](world.SyncEvery(0)),
 		"SyncEvery on a singleton":   world.Singleton[counterSingleton](world.SyncEvery(2)),
-		"PerShard on a component":    world.Component[hpComp](world.PerShard),
+		"PerWorld on a component":    world.Component[hpComp](world.PerWorld),
 		"visibility on a command":    world.Command[panicCmd](world.Public),
 		"Owner on a singleton":       world.Singleton[counterSingleton](world.Owner),
 		"visibility on an event":     world.Event[didDamage](world.Owner),
@@ -202,14 +202,14 @@ func TestOptions(t *testing.T) {
 		"To on a singleton":          world.Singleton[counterSingleton](to),
 		"a nil About":                world.Event[didDamage](world.About[didDamage](nil)),
 	} {
-		_, err := world.NewShard(world.ShardOptions{}, world.Module("opt", part))
+		_, err := world.New(world.Options{}, world.Module("opt", part))
 		require.ErrorIs(t, err, world.ErrInvalidOption, name)
 	}
 
-	shard, err := world.NewShard(world.ShardOptions{}, world.Module("opt",
+	shard, err := world.New(world.Options{}, world.Module("opt",
 		world.Component[hpComp](world.Owner, world.SyncEvery(4)),
 		world.Component[tagComp](),
-		world.Singleton[counterSingleton](world.Public, world.PerShard),
+		world.Singleton[counterSingleton](world.Public, world.PerWorld),
 		world.Signal[sigExt](world.External, world.From(world.Shards)),
 		world.Event[didDamage](about, to),
 	))
@@ -232,7 +232,7 @@ func TestOptions(t *testing.T) {
 
 	assert.Equal(t, world.KindSingleton, counter.Kind)
 	assert.Equal(t, world.Public, counter.Visibility)
-	assert.True(t, counter.PerShard)
+	assert.True(t, counter.PerWorld)
 
 	assert.Equal(t, world.KindSignal, ext.Kind)
 	assert.True(t, ext.External)
@@ -323,10 +323,10 @@ func goldRowFor(i int) goldRow {
 // child with a child of its own, large collections, a row that holds a NaN and a negative zero, a
 // queue that holds three items, and three ticks. With reversed set the types are registered in
 // the opposite order and the NaN has other bits; the state is the same.
-func goldShard(t *testing.T, reversed bool) *world.Shard {
+func goldShard(t *testing.T, reversed bool) *world.World {
 	t.Helper()
 
-	shard, err := world.NewShard(world.ShardOptions{}, goldModule(reversed))
+	shard, err := world.New(world.Options{}, goldModule(reversed))
 	require.NoError(t, err)
 
 	entities := make([]world.Entity, 5)
@@ -584,7 +584,7 @@ func loadModule() world.ModuleDef {
 func TestLoad(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewShard(world.ShardOptions{}, loadModule())
+	shard, err := world.New(world.Options{}, loadModule())
 	require.NoError(t, err)
 
 	// Something to be replaced.
@@ -660,12 +660,12 @@ func TestLoad(t *testing.T) {
 	assert.Equal(t, []world.Entity{ent(5, 2), ent(4, 1), ent(1, 2)}, slices.Collect(shard.Children(ent(0, 3))))
 
 	// A second shard loaded from the first one's view is the same shard, and stays the same.
-	twin, err := world.NewShard(world.ShardOptions{}, loadModule())
+	twin, err := world.New(world.Options{}, loadModule())
 	require.NoError(t, err)
 	require.NoError(t, twin.Load(shard.View()))
 	assert.Equal(t, shard.Digest(), twin.Digest())
 
-	for _, s := range []*world.Shard{shard, twin} {
+	for _, s := range []*world.World{shard, twin} {
 		spawned, spawnErr := s.Spawn("later", tagComp{Label: "x"})
 		require.NoError(t, spawnErr)
 		assert.Equal(t, ent(3, 5), spawned)
@@ -742,7 +742,7 @@ func TestLoadRejectsInvalidState(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			shard, err := world.NewShard(world.ShardOptions{}, loadModule())
+			shard, err := world.New(world.Options{}, loadModule())
 			require.NoError(t, err)
 
 			kept, err := shard.Spawn("keep", hpComp{Current: 7}, listComp{Items: world.ListOf(1, 2)})
@@ -810,7 +810,7 @@ func TestGenerationRetire(t *testing.T) {
 	src.slots[2].Generation = math.MaxUint32
 	src.rows["ld.hpComp"] = []fakeRow{{ent(2, math.MaxUint32), hpComp{Current: 2}}}
 
-	shard, err := world.NewShard(world.ShardOptions{}, loadModule())
+	shard, err := world.New(world.Options{}, loadModule())
 	require.NoError(t, err)
 	require.NoError(t, shard.Load(src))
 
@@ -835,7 +835,7 @@ func TestGenerationRetire(t *testing.T) {
 	}
 
 	// A retired slot survives a round trip.
-	twin, err := world.NewShard(world.ShardOptions{}, loadModule())
+	twin, err := world.New(world.Options{}, loadModule())
 	require.NoError(t, err)
 	require.NoError(t, twin.Load(shard.View()))
 	assert.True(t, twin.View().EntitySlot(2).Retired)
@@ -1019,7 +1019,7 @@ func (s deadWriteSystem) Run(world.Tick) {
 func TestWritesToDeadEntitiesAreDropped(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewShard(world.ShardOptions{},
+	shard, err := world.New(world.Options{},
 		world.Module("m", world.Component[hpComp](), world.System[deadWriteSystem]()))
 	require.NoError(t, err)
 
@@ -1054,7 +1054,7 @@ func TestWritesToDeadEntitiesAreDropped(t *testing.T) {
 func TestSchemaEntrySame(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewShard(world.ShardOptions{}, goldModule(false))
+	shard, err := world.New(world.Options{}, goldModule(false))
 	require.NoError(t, err)
 
 	var entry world.SchemaEntry

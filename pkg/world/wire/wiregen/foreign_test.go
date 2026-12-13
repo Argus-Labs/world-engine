@@ -256,7 +256,7 @@ func TestGenerateCoversFrameworkModules(t *testing.T) {
 	assert.Contains(t, lock, "struct isc.Mark {")
 
 	// The lock the generator wrote is the one a shard with that manifest boots on.
-	shard, err := world.NewShard(world.ShardOptions{}, framework.Module(), transport.Module(), isc.Module())
+	shard, err := world.New(world.Options{}, framework.Module(), transport.Module(), isc.Module())
 	require.NoError(t, err)
 
 	catalog, err := wire.BindText(shard.Schema(), lock)

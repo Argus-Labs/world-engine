@@ -216,7 +216,7 @@ type Link struct {
 	schema []byte
 
 	// The fields below are set by Recovered and constant afterwards.
-	shard    *world.Shard
+	shard    *world.World
 	history  uint64
 	inbound  map[string]*inboundType
 	outbound map[reflect.Type]*wire.RowCodec
@@ -322,21 +322,21 @@ func New(opts Options) (*Link, error) {
 // ticks. It reads the marks from the shard's Inbox and every message still in the outboxes,
 // which are the ones that may not have reached the broker, and starts publishing those whose
 // tick is at most durable. history names the life of the shard's journal: see ErrHistory.
-func (l *Link) Recovered(shard *world.Shard, history uint64, durable world.TickNum) error {
+func (l *Link) Recovered(sim *world.World, history uint64, durable world.TickNum) error {
 	switch {
 	case l.shard != nil:
 		return ErrStarted
-	case shard == nil:
+	case sim == nil:
 		return fmt.Errorf("%w: no shard", ErrOptions)
 	case history == 0:
 		return ErrHistory
 	}
 
-	if err := l.bind(shard); err != nil {
+	if err := l.bind(sim); err != nil {
 		return err
 	}
 
-	if err := l.loadMarks(shard); err != nil {
+	if err := l.loadMarks(sim); err != nil {
 		return err
 	}
 
@@ -345,15 +345,15 @@ func (l *Link) Recovered(shard *world.Shard, history uint64, durable world.TickN
 	l.cancel, l.send.ctx = cancel, ctx
 	l.acks.done = make(chan struct{})
 
-	l.shard, l.history = shard, history
-	l.tick, l.durable = shard.TickNum(), durable
+	l.shard, l.history = sim, history
+	l.tick, l.durable = sim.TickNum(), durable
 	l.count.tick.Store(uint64(l.tick))
 
 	// The outboxes hold their messages by type; the publishers need them in the order they were
 	// posted, which is ID order.
 	var held []world.OutboxMessage
 
-	view := shard.View()
+	view := sim.View()
 	for i := range view.Outboxes() {
 		box := view.Outbox(i)
 		for j := range box.Len() {
@@ -364,7 +364,7 @@ func (l *Link) Recovered(shard *world.Shard, history uint64, durable world.TickN
 	slices.SortFunc(held, func(a, b world.OutboxMessage) int { return a.ID.Compare(b.ID) })
 
 	l.post(held)
-	l.recallParked(shard)
+	l.recallParked(sim)
 	l.release(durable)
 	l.gauge()
 
@@ -382,8 +382,8 @@ func (l *Link) Recovered(shard *world.Shard, history uint64, durable world.TickN
 // once its messages are released: a broker that takes the message clears the record, and one
 // that still refuses it parks the destination again. A record with no message left behind it is
 // cleared at once.
-func (l *Link) recallParked(shard *world.Shard) {
-	outbound, _ := world.GetSingleton[Outbound](shard)
+func (l *Link) recallParked(sim *world.World) {
+	outbound, _ := world.GetSingleton[Outbound](sim)
 	if outbound.Parked.Len() == 0 {
 		return
 	}
@@ -413,10 +413,10 @@ func (l *Link) recallParked(shard *world.Shard) {
 }
 
 // bind finds the codec of every type the shard posts and of every type another shard may name.
-func (l *Link) bind(shard *world.Shard) error {
+func (l *Link) bind(sim *world.World) error {
 	var module bool
 
-	schema := shard.Schema()
+	schema := sim.Schema()
 	for i := range schema {
 		entry := &schema[i]
 
@@ -445,7 +445,7 @@ func (l *Link) bind(shard *world.Shard) error {
 		in.codec, in.shards = bound.Codec, entry.From&world.Shards != 0
 	}
 
-	if _, ok := world.GetSingleton[Inbox](shard); !ok || !module {
+	if _, ok := world.GetSingleton[Inbox](sim); !ok || !module {
 		return ErrNoModule
 	}
 
@@ -454,8 +454,8 @@ func (l *Link) bind(shard *world.Shard) error {
 
 // loadMarks replaces the link's copies of the marks and of the dead letters owed with what the
 // shard's Inbox holds.
-func (l *Link) loadMarks(shard *world.Shard) error {
-	inbox, _ := world.GetSingleton[Inbox](shard)
+func (l *Link) loadMarks(sim *world.World) error {
+	inbox, _ := world.GetSingleton[Inbox](sim)
 
 	marks := make(map[markKey]world.OutboxID)
 

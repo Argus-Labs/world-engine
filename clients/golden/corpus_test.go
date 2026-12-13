@@ -165,7 +165,7 @@ func newFixture(
 ) fixture {
 	t.Helper()
 
-	shard, err := world.NewShard(world.ShardOptions{}, modules...)
+	shard, err := world.New(world.Options{}, modules...)
 	require.NoError(t, err)
 
 	lock, err := wire.ParseLock(lockText)

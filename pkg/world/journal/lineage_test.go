@@ -23,23 +23,23 @@ type (
 
 // lineageBuild is a shard of the sibling scenario with its lock.
 type lineageBuild struct {
-	shard *world.Shard
+	shard *world.World
 	lock  *wire.Lock
 }
 
-func lineageShard(t *testing.T, parts ...world.Part) *world.Shard {
+func lineageShard(t *testing.T, parts ...world.Part) *world.World {
 	t.Helper()
 
 	parts = append([]world.Part{world.Component[Wallet]()}, parts...)
 
-	shard, err := world.NewShard(world.ShardOptions{}, world.Module("game", parts...))
+	shard, err := world.New(world.Options{}, world.Module("game", parts...))
 	require.NoError(t, err)
 
 	return shard
 }
 
 // derive returns a build of shard whose lock `world gen` made from parent's.
-func derive(t *testing.T, parent *wire.Lock, shard *world.Shard) lineageBuild {
+func derive(t *testing.T, parent *wire.Lock, shard *world.World) lineageBuild {
 	t.Helper()
 
 	schema, err := wire.Reflect(shard.Schema())
@@ -155,7 +155,7 @@ func TestSnapshotNamesItsLockRevision(t *testing.T) {
 }
 
 // rowsOf counts the rows of a shard's table.
-func rowsOf(t *testing.T, shard *world.Shard, table string) int {
+func rowsOf(t *testing.T, shard *world.World, table string) int {
 	t.Helper()
 
 	tbl, ok := shard.View().TableByName(table)

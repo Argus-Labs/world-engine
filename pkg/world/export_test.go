@@ -3,11 +3,11 @@ package world
 // Internals exposed to the external test package.
 
 // RowImages returns how many row values the shard's savepoints have saved so far.
-func RowImages(s *Shard) uint64 { return s.tx.rowImages }
+func RowImages(s *World) uint64 { return s.tx.rowImages }
 
 // OutboxUse returns what the shard's limiter counts for each destination: messages and bytes. It
 // returns nil for a shard without limits.
-func OutboxUse(s *Shard) map[Address][2]int {
+func OutboxUse(s *World) map[Address][2]int {
 	if s.limit == nil {
 		return nil
 	}

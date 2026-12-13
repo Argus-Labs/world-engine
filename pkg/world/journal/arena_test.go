@@ -173,7 +173,7 @@ func arenaModules() []world.ModuleDef {
 		world.Module("encore",
 			world.Signal[Intend](world.External),
 			world.Signal[MatchOver](world.External),
-			world.Singleton[MatchesPlayed](world.PerShard),
+			world.Singleton[MatchesPlayed](world.PerWorld),
 			world.System[Intents](),
 			world.System[Umpire](),
 		),
@@ -188,7 +188,7 @@ func arenaPlayer(i int) (string, world.Identity) {
 
 // arena is one shard running the arena, with the wire catalog every arena shares.
 type arena struct {
-	shard   *world.Shard
+	shard   *world.World
 	catalog *wire.Catalog
 	lock    string
 }
@@ -201,7 +201,7 @@ type arenaWire struct {
 }
 
 var arenaWireOnce = sync.OnceValues(func() (arenaWire, error) {
-	shard, err := world.NewShard(world.ShardOptions{}, arenaModules()...)
+	shard, err := world.New(world.Options{}, arenaModules()...)
 	if err != nil {
 		return arenaWire{}, err
 	}
@@ -237,7 +237,7 @@ func newArena(tb testing.TB) *arena {
 	bound, err := arenaWireOnce()
 	require.NoError(tb, err)
 
-	shard, err := world.NewShard(world.ShardOptions{}, arenaModules()...)
+	shard, err := world.New(world.Options{}, arenaModules()...)
 	require.NoError(tb, err)
 
 	return &arena{shard: shard, catalog: bound.catalog, lock: bound.lock}

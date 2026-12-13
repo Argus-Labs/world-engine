@@ -15,22 +15,22 @@ var (
 	// ErrInvalidOutboxID reports text that is not an OutboxID.
 	ErrInvalidOutboxID = errors.New("world: invalid outbox ID")
 	// ErrOutboxFull is what Post.To returns when the outboxes already hold as many messages, or as
-	// many bytes, for the destination as ShardOptions.Outbox allows. Nothing is posted.
+	// many bytes, for the destination as Options.Outbox allows. Nothing is posted.
 	ErrOutboxFull = errors.New("world: the outbox holds all it may for this destination")
 	// ErrMessageTooLarge is what Post.To returns for a message larger than
 	// OutboxLimits.MessageBytes. Nothing is posted.
 	ErrMessageTooLarge = errors.New("world: the message is larger than the outbox allows")
-	// ErrInvalidLimits reports OutboxLimits NewShard cannot use.
+	// ErrInvalidLimits reports OutboxLimits New cannot use.
 	ErrInvalidLimits = errors.New("world: invalid outbox limits")
 )
 
-// OutboxLimits bounds what a shard posts, destination by destination. A post that would pass a
+// OutboxLimits bounds what a world posts, destination by destination. A post that would pass a
 // limit is refused: Post.To returns ErrOutboxFull or ErrMessageTooLarge, posts nothing and takes
 // no ID, and the system goes on as it chooses. A post counts against its destination from the
 // moment it is made, so the tick's own posts count; a command that is rejected gives its posts'
 // share back, and an acknowledgement gives back its message's share when its tick commits.
 //
-// The limits decide what a tick computes, as the tick rate does: a shard run again on the same
+// The limits decide what a tick computes, as the tick rate does: a world run again on the same
 // inputs under other limits, or with a Size that measures differently, can refuse a post the
 // first run made. A host keeps them fixed for a journal's life, and covers them by the config hash
 // it gives the journal.
@@ -43,10 +43,10 @@ type OutboxLimits struct {
 	// Bytes is how many bytes of messages to one destination the outboxes may hold, as Size
 	// measures them. Zero means no limit.
 	Bytes int
-	// MessageBytes is the size, as Size measures it, of the largest message the shard may post.
+	// MessageBytes is the size, as Size measures it, of the largest message the world may post.
 	// Zero means no limit.
 	MessageBytes int
-	// Size measures messages as they will travel. NewShard calls it once, with the shard's
+	// Size measures messages as they will travel. New calls it once, with the world's
 	// schema, for the function that measures each post, and each message a Load brings in. That
 	// function must give the same size for the same message whenever and wherever it is called:
 	// it sees nothing else. Bytes and MessageBytes need it.
@@ -54,7 +54,7 @@ type OutboxLimits struct {
 }
 
 // OutboxSizer returns the function that measures a posted message for OutboxLimits, built for a
-// shard's schema. The function is called on the goroutine that ticks the shard.
+// world's schema. The function is called on the goroutine that ticks the world.
 type OutboxSizer func(schema []SchemaEntry) (func(msg OutboxMessage) int, error)
 
 func (l *OutboxLimits) enabled() bool {
@@ -62,7 +62,7 @@ func (l *OutboxLimits) enabled() bool {
 }
 
 // limiter keeps what the outboxes hold for each destination and refuses a post that would pass
-// a limit. A shard whose OutboxLimits are zero has none.
+// a limit. A world whose OutboxLimits are zero has none.
 type limiter struct {
 	limits OutboxLimits
 	size   func(OutboxMessage) int
@@ -296,7 +296,7 @@ func ParseOutboxID(s string) (OutboxID, error) {
 	return OutboxID{Tick: TickNum(tick), Seq: uint32(seq)}, nil
 }
 
-// OutboxAck is the input a host sends, as [HostIdentity], to tell the shard that the message with
+// OutboxAck is the input a host sends, as [HostIdentity], to tell the world that the message with
 // this ID has been handed to its destination and need not be kept. Like every input its body may
 // be the value or a pointer to it.
 //
@@ -307,10 +307,10 @@ func ParseOutboxID(s string) (OutboxID, error) {
 // send an acknowledgement again whenever it is unsure the first one took effect, and should: an
 // acknowledgement in a tick that aborts is lost with the tick, as is one in a tick a crash kept
 // from being logged. The message is acknowledged once its ID is in a [ChangeSet.OutboxAcked] or
-// gone from the shard's [StateView].
+// gone from the world's [StateView].
 //
 // Acknowledgements are inputs so that a journal records them: replaying the inputs removes the
-// same entries at the same ticks. Any shard accepts the input; one with no outbox ignores it.
+// same entries at the same ticks. Any world accepts the input; one with no outbox ignores it.
 type OutboxAck struct {
 	ID OutboxID
 }
@@ -323,7 +323,7 @@ type OutboxMessage struct {
 	// Entry is the schema entry of the message's type.
 	Entry *SchemaEntry
 	// Body points at the message, of type Entry.Type, for an encoder. It is for reading only, and
-	// is valid until the shard is next ticked, edited or loaded.
+	// is valid until the world is next ticked, edited or loaded.
 	Body unsafe.Pointer
 }
 
@@ -357,7 +357,7 @@ func PostedOf[T any](changes ChangeSet) []Posted[T] {
 
 // OutboxOf returns a copy of what outbox T holds: the messages posted and not yet acknowledged,
 // oldest first. It returns nil when T is not a registered outbox.
-func OutboxOf[T any](s *Shard) []Posted[T] {
+func OutboxOf[T any](s *World) []Posted[T] {
 	box, err := lookupOutbox[T](s)
 	if err != nil || len(box.items) == 0 {
 		return nil
@@ -408,14 +408,14 @@ type outboxBase struct {
 	count int
 }
 
-// digest returns the outbox's part of the shard digest. Every entry has an ID no other entry
+// digest returns the outbox's part of the world digest. Every entry has an ID no other entry
 // has, and the IDs fix the order, so a sum over the entries says everything about them.
 func (o *outboxBase) digest() uint64 {
 	//nolint:gosec // G115: a count is non-negative.
 	return fold(o.acc^fold(uint64(o.count)^o.seed, hashK1), hashK3)
 }
 
-// outboxItem is one posted message. size is what the shard's limiter measured it at, which an
+// outboxItem is one posted message. size is what the world's limiter measured it at, which an
 // acknowledgement gives back; it is zero without a limiter.
 type outboxItem[T any] struct {
 	id   OutboxID
@@ -585,7 +585,7 @@ func (o *outbox[T]) checkpoint() outboxCheckpoint {
 func (c *outboxCopy[T]) restore(raw anyOutbox) {
 	o, ok := raw.(*outbox[T])
 	if !ok {
-		panic("world: checkpoint does not match the shard's outboxes")
+		panic("world: checkpoint does not match the world's outboxes")
 	}
 
 	o.clearItems()
@@ -595,7 +595,7 @@ func (c *outboxCopy[T]) restore(raw anyOutbox) {
 
 // Post posts messages to other shards through an outbox.
 //
-// A posted message is a promise the shard keeps for the host: it becomes state when the tick
+// A posted message is a promise the world keeps for the host: it becomes state when the tick
 // commits and stays state until the host acknowledges it with an [OutboxAck]. The host publishes
 // it only once the tick is durable, so a message never leaves a shard whose log could still lose
 // the tick that posted it, and after a crash the recovered shard still holds every message that
@@ -611,10 +611,10 @@ type Post[T any] struct {
 // returns an error takes back what it posted, and takes back the IDs with it, so the tick's
 // messages are still numbered without a gap.
 //
-// It returns an error, and posts nothing, when the post would pass ShardOptions.Outbox:
+// It returns an error, and posts nothing, when the post would pass Options.Outbox:
 // ErrMessageTooLarge for a message larger than one may be, ErrOutboxFull for a destination whose
 // messages already fill the outbox. The answer depends on the state and the limits alone, so a
-// replay gives the same one. A shard without limits always posts.
+// replay gives the same one. A world without limits always posts.
 func (p Post[T]) To(addr Address, v T) error {
 	tx, box := p.tx, p.box
 	box.items = append(box.items, outboxItem[T]{id: OutboxID{Tick: tx.tick, Seq: tx.posted}, to: addr, body: v})
@@ -640,7 +640,7 @@ func (p Post[T]) To(addr Address, v T) error {
 }
 
 func (Post[T]) bindField(b *systemBinder, field reflect.Value) error {
-	box, err := lookupOutbox[T](b.shard)
+	box, err := lookupOutbox[T](b.world)
 	if err != nil {
 		return err
 	}
@@ -651,12 +651,12 @@ func (Post[T]) bindField(b *systemBinder, field reflect.Value) error {
 
 	b.access.addPost(box.entry)
 	b.addOut(box)
-	field.Set(reflect.ValueOf(Post[T]{box: box, tx: b.shard.tx, limit: b.shard.limit}))
+	field.Set(reflect.ValueOf(Post[T]{box: box, tx: b.world.tx, limit: b.world.limit}))
 
 	return nil
 }
 
-func lookupOutbox[T any](s *Shard) (*outbox[T], error) {
+func lookupOutbox[T any](s *World) (*outbox[T], error) {
 	goType := reflect.TypeFor[T]()
 
 	raw, ok := s.outboxesByType[goType]
@@ -675,7 +675,7 @@ func lookupOutbox[T any](s *Shard) (*outbox[T], error) {
 // ackTarget is where Tick delivers an OutboxAck. It only notes the ID: the entry is removed when
 // the tick commits, so an aborted tick removes nothing.
 type ackTarget struct {
-	shard *Shard
+	world *World
 }
 
 func (ackTarget) senders() Senders { return Host }
@@ -683,7 +683,7 @@ func (ackTarget) senders() Senders { return Host }
 func (a ackTarget) admit(_ Identity, body any, _ int) bool {
 	ack, ok := inputBody[OutboxAck](body)
 	if ok {
-		a.shard.acks = append(a.shard.acks, ack.ID)
+		a.world.acks = append(a.world.acks, ack.ID)
 	}
 
 	return ok
@@ -691,7 +691,7 @@ func (a ackTarget) admit(_ Identity, body any, _ int) bool {
 
 // commitOutboxes applies the tick's acknowledgements and keeps its posts, and lists both in cs
 // when it is not nil.
-func (s *Shard) commitOutboxes(cs *ChangeSet) {
+func (s *World) commitOutboxes(cs *ChangeSet) {
 	posted := int(s.tx.posted)
 	s.tx.posted = 0
 
@@ -720,7 +720,7 @@ func (s *Shard) commitOutboxes(cs *ChangeSet) {
 		s.limit.commit()
 	}
 
-	// Each outbox listed its own in ID order; the IDs are the shard's, so one order for all.
+	// Each outbox listed its own in ID order; the IDs are the world's, so one order for all.
 	if cs != nil && len(s.outboxes) > 1 {
 		slices.SortFunc(cs.OutboxAcked, OutboxID.Compare)
 	}
@@ -729,7 +729,7 @@ func (s *Shard) commitOutboxes(cs *ChangeSet) {
 }
 
 // abortOutboxes drops the tick's posts and forgets its acknowledgements.
-func (s *Shard) abortOutboxes() {
+func (s *World) abortOutboxes() {
 	for _, box := range s.outboxes {
 		box.abort()
 	}
@@ -767,9 +767,9 @@ func (o OutboxView) Message(i int) OutboxMessage {
 }
 
 // OutboxSource is the part of a [StateSource] that holds outboxes. It is a separate interface so
-// that a source written before outboxes existed still loads into a shard that has none. A shard
+// that a source written before outboxes existed still loads into a world that has none. A world
 // that has an outbox loads only from a source that implements it: a source that could not say
-// what the outboxes hold would silently drop messages the shard still owes.
+// what the outboxes hold would silently drop messages the world still owes.
 type OutboxSource interface {
 	// LoadOutbox appends the outbox's messages to into, in ID order. A source with no messages
 	// for the outbox appends nothing.
@@ -822,14 +822,14 @@ func (l *OutboxLoader) check(id OutboxID) {
 }
 
 // loadOutboxes replaces what every outbox holds with what src holds for it.
-func (s *Shard) loadOutboxes(src StateSource) error {
+func (s *World) loadOutboxes(src StateSource) error {
 	if len(s.outboxes) == 0 {
 		return nil
 	}
 
 	from, ok := src.(OutboxSource)
 	if !ok {
-		return fmt.Errorf("%w: the shard has outboxes and the source, a %T, is not an OutboxSource",
+		return fmt.Errorf("%w: the world has outboxes and the source, a %T, is not an OutboxSource",
 			ErrInvalidState, src)
 	}
 
@@ -863,9 +863,9 @@ func (s *Shard) loadOutboxes(src StateSource) error {
 	return nil
 }
 
-// checkOutboxIDs reports an ID two outboxes both hold. An ID is the shard's, not the outbox's: an
+// checkOutboxIDs reports an ID two outboxes both hold. An ID is the world's, not the outbox's: an
 // acknowledgement names a message by it alone.
-func (s *Shard) checkOutboxIDs(total int) error {
+func (s *World) checkOutboxIDs(total int) error {
 	if len(s.outboxes) < 2 {
 		return nil
 	}

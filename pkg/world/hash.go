@@ -6,7 +6,7 @@ import (
 	"unsafe"
 )
 
-// The digest must be the same in every process and on every machine a shard runs on, so it cannot
+// The digest must be the same in every process and on every machine a world runs on, so it cannot
 // use hash/maphash (seeded per process) or the runtime's memory hash (which differs by CPU). This
 // is a folded-multiply hash in the style of wyhash, written out so its output is fixed by this
 // file. It detects divergence; it does not resist an adversary.
@@ -69,7 +69,7 @@ func hashString(h uint64, s string) uint64 {
 	return hashBytes(h, unsafe.Pointer(unsafe.StringData(s)), uintptr(len(s)))
 }
 
-// nameSeed derives a table's or singleton's digest seed from its wire name, so the shard digest
+// nameSeed derives a table's or singleton's digest seed from its wire name, so the world digest
 // does not depend on registration order.
 func nameSeed(name string) uint64 {
 	return fold(hashString(hashK0, name)^hashK2, hashK3)

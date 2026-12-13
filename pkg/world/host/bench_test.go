@@ -48,7 +48,7 @@ type tierSLink struct {
 
 var _ host.Link = (*tierSLink)(nil)
 
-func (l *tierSLink) Recovered(*world.Shard, uint64, world.TickNum) error { return nil }
+func (l *tierSLink) Recovered(*world.World, uint64, world.TickNum) error { return nil }
 
 func (l *tierSLink) Admit(dst []world.Input) []world.Input {
 	for k := range l.hits {

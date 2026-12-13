@@ -25,14 +25,14 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
-// Host is one running shard: the shard, its journal, its session service and the loop that ticks
-// it. New boots it and Serve runs it.
+// Host runs one shard. It owns the world, journal, session service and tick loop.
+// [New] builds the host and [Host.Serve] runs it.
 type Host struct {
 	opts Options
 	log  zerolog.Logger
 
 	meta    meta
-	shard   *world.Shard
+	world   *world.World
 	catalog *wire.Catalog
 	journal *journal.Journal
 	driver  *journal.Driver
@@ -131,7 +131,7 @@ func serviceName(opts Options) string {
 // process or in another. It wraps journal.ErrLocked.
 var ErrJournalInUse = errors.New("host: the journal directory is in use by another host")
 
-// New boots a shard: it takes the journal directory, builds the shard from the modules, checks
+// New boots a shard: it takes the journal directory, builds the world from the modules, checks
 // the shard's schema against the game's wire lock, opens the journal and recovers the shard from
 // it, and binds the listener. Nothing ticks and nothing is served until Serve.
 //
@@ -174,19 +174,19 @@ func (h *Host) boot(mods []world.ModuleDef) error {
 
 	h.observer = &observer{m: h.metrics, ctx: context.Background()}
 
-	shardOpts := h.opts.shardOptions(time.Unix(0, next.Genesis).UTC())
-	shardOpts.Log = shardLog(h.log)
-	shardOpts.Observer = h.observer
+	worldOpts := h.opts.worldOptions(time.Unix(0, next.Genesis).UTC())
+	worldOpts.Log = shardLog(h.log)
+	worldOpts.Observer = h.observer
 
-	if h.shard, err = world.NewShard(shardOpts, mods...); err != nil {
+	if h.world, err = world.New(worldOpts, mods...); err != nil {
 		return fmt.Errorf("host: build the shard: %w", err)
 	}
 
-	h.observer.bind(h.shard)
-	h.hasDebugModule = hasDebugModule(h.shard.Schema())
+	h.observer.bind(h.world)
+	h.hasDebugModule = hasDebugModule(h.world.Schema())
 
 	// The boot check: a build whose types do not match the lock it ships with must not serve.
-	if h.catalog, err = wire.BindText(h.shard.Schema(), h.opts.Lock, h.opts.Codecs...); err != nil {
+	if h.catalog, err = wire.BindText(h.world.Schema(), h.opts.Lock, h.opts.Codecs...); err != nil {
 		return fmt.Errorf("host: the shard's schema does not match its wire lock: %w", err)
 	}
 
@@ -198,7 +198,7 @@ func (h *Host) boot(mods []world.ModuleDef) error {
 
 	h.meta, h.nextSpace = next, next.NextSpace
 
-	if err := h.recover(shardOpts); err != nil {
+	if err := h.recover(worldOpts); err != nil {
 		return err
 	}
 
@@ -292,10 +292,10 @@ func (h *Host) nextMeta(empty bool) (meta, error) {
 }
 
 // recover opens the journal and recovers the shard from it.
-func (h *Host) recover(shardOpts world.ShardOptions) error {
+func (h *Host) recover(worldOpts world.Options) error {
 	var err error
 
-	if h.simVersion, err = simVersion(&h.opts, h.shard); err != nil {
+	if h.simVersion, err = simVersion(&h.opts, h.world); err != nil {
 		return err
 	}
 
@@ -309,7 +309,7 @@ func (h *Host) recover(shardOpts world.ShardOptions) error {
 	h.journal, err = journal.Open(storage, journal.Options{
 		Catalog:       h.catalog,
 		Lock:          h.opts.Lock,
-		Shard:         shardOpts,
+		World:         worldOpts,
 		ModuleConfig:  h.opts.moduleConfig(),
 		SimVersion:    h.simVersion,
 		SnapshotEvery: h.opts.SnapshotEvery,
@@ -341,7 +341,7 @@ func (h *Host) recover(shardOpts world.ShardOptions) error {
 	// The journal owns the storage from here, and closes it.
 	h.storage = nil
 
-	if h.recovery, err = h.journal.Recover(h.shard); err != nil {
+	if h.recovery, err = h.journal.Recover(h.world); err != nil {
 		if refused, ok := errors.AsType[*journal.SimVersionError](err); ok {
 			return h.refuseHistory(refused)
 		}
@@ -351,11 +351,11 @@ func (h *Host) recover(shardOpts world.ShardOptions) error {
 
 	h.logRecovery()
 
-	if h.driver, err = journal.NewDriver(h.journal, h.shard); err != nil {
+	if h.driver, err = journal.NewDriver(h.journal, h.world); err != nil {
 		return fmt.Errorf("host: drive the shard: %w", err)
 	}
 
-	if h.builder, err = replica.NewBuilder(h.shard, h.catalog); err != nil {
+	if h.builder, err = replica.NewBuilder(h.world, h.catalog); err != nil {
 		return fmt.Errorf("host: build the replication of the shard: %w", err)
 	}
 
@@ -465,7 +465,7 @@ func (h *Host) openSessions() error {
 	sessions.Memory = h.memory
 	sessions.ReserveSpaces = h.reserveSpaces
 	sessions.TickRate = h.opts.TickRate
-	sessions.Notices = transport.HasModule(h.shard.Schema())
+	sessions.Notices = transport.HasModule(h.world.Schema())
 	sessions.Interest = h.opts.Interest
 	sessions.Interceptors = append([]connect.Interceptor{interceptor}, sessions.Interceptors...)
 	sessions.Log = h.log
@@ -691,7 +691,7 @@ func (h *Host) shutdown() error {
 		return err
 	}
 
-	h.log.Info().Uint64("tick", uint64(h.shard.TickNum())).Msg("the shard stopped cleanly")
+	h.log.Info().Uint64("tick", uint64(h.world.TickNum())).Msg("the shard stopped cleanly")
 
 	return nil
 }

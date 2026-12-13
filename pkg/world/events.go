@@ -87,7 +87,7 @@ func (e *eventStream[T]) batch() (EventBatch, bool) {
 	}, true
 }
 
-// Emit publishes outbound events. They leave the shard only if the tick commits.
+// Emit publishes outbound events. They leave the world only if the tick commits.
 type Emit[T any] struct {
 	stream *eventStream[T]
 }
@@ -100,7 +100,7 @@ func (e Emit[T]) Send(v T) {
 func (Emit[T]) bindField(b *systemBinder, field reflect.Value) error {
 	goType := reflect.TypeFor[T]()
 
-	raw, ok := b.shard.eventsByType[goType]
+	raw, ok := b.world.eventsByType[goType]
 	if !ok {
 		return fmt.Errorf("%w: event %s", ErrUndeclaredType, goType.String())
 	}

@@ -36,9 +36,9 @@ type recordingLink struct {
 	// failRecovery, when set, is what Recovered returns.
 	failRecovery error
 	// onCommitted, when set, is called from Committed, on the tick loop's goroutine.
-	onCommitted func(shard *world.Shard, res *world.TickResult)
+	onCommitted func(shard *world.World, res *world.TickResult)
 	// onClose, when set, is called from Close.
-	onClose func(shard *world.Shard)
+	onClose func(shard *world.World)
 
 	// busy counts the calls in progress: the host never makes two at once.
 	busy       atomic.Int32
@@ -46,7 +46,7 @@ type recordingLink struct {
 
 	mu      sync.Mutex
 	calls   []linkCall
-	shard   *world.Shard
+	shard   *world.World
 	history uint64
 	durable world.TickNum
 	// replies counts the replies handed to Committed, and wrong the ticks that brought another
@@ -71,7 +71,7 @@ func (l *recordingLink) enter(kind string, tick world.TickNum) func() {
 	return func() { l.busy.Add(-1) }
 }
 
-func (l *recordingLink) Recovered(shard *world.Shard, history uint64, durable world.TickNum) error {
+func (l *recordingLink) Recovered(shard *world.World, history uint64, durable world.TickNum) error {
 	defer l.enter("recovered", shard.TickNum())()
 
 	l.mu.Lock()

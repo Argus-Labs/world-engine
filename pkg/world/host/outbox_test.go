@@ -77,7 +77,7 @@ func mailFor(t *testing.T, opts host.Options, ticks world.TickNum) (MailLog, [32
 	require.Eventually(t, func() bool {
 		var now world.TickNum
 
-		require.NoError(t, r.host.State(t.Context(), func(shard *world.Shard) {
+		require.NoError(t, r.host.State(t.Context(), func(shard *world.World) {
 			now = shard.TickNum()
 			log, _ = world.GetSingleton[MailLog](shard)
 		}))

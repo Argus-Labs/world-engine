@@ -1,18 +1,18 @@
-// Package world is the deterministic core of a game shard: typed tables keyed by entity,
-// singletons, queues, intra-tick signals, commands, events, messages to other shards, and the
-// systems that run over them once per fixed tick.
+// Package world runs deterministic game simulations in memory.
 //
-// A game is a set of modules. A module's manifest names its state and message types and lists its
-// systems. A system is a struct whose handle fields ([Read], [Write], [Cmds], [Emit], and so on)
-// are its whole access to the shard; NewShard binds them once.
+// Build a [World] with [New] and one or more modules. A module declares state,
+// commands, events and systems. A system accesses the world through handles
+// such as [Read], [Write], [Cmds] and [Emit], bound once at construction.
 //
-// The core does no I/O and starts no goroutines. A host drives it: every tick it hands
-// [Shard.Tick] the admitted inputs and gets back the tick's [ChangeSet], the command replies and a
-// state digest. The next state is a function of the previous state, the inputs and the manifest,
-// so a host can log inputs, replay them, and compare digests. The core reads no clock either: a
-// host that wants to time a tick's systems gives the shard an [Observer].
+// Call [World.Tick] to advance the simulation by one fixed step. It returns
+// a [ChangeSet], command replies and a state digest. The world reads no clock,
+// performs no I/O and starts no goroutines. The same state, inputs and modules
+// produce the same next state.
 //
-// # State rules
+// For a networked game, the host runs a world as a shard. It drives the ticks,
+// accepts player connections and records inputs in a journal for replay.
+//
+// // # State rules
 //
 // State and message types are value-closed: no raw slices, maps, pointers, interfaces, channels or
 // funcs at any depth, and no unexported fields, which a codec could not read. Lists and lookup
@@ -33,15 +33,15 @@
 //
 // # Runs
 //
-// State belongs to the run unless its type is declared [PerShard]. [Reset.Request] ends the run
+// State belongs to the run unless its type is declared [PerWorld]. [Reset.Request] ends the run
 // when the tick commits: every entity, every row, and every singleton and queue of the run is
 // gone, entity IDs start again, and the [Init] systems run at the start of the next tick. What is
-// PerShard stays.
+// PerWorld stays.
 //
-// A derived resource ([Resource], [Res]) is a cache built from state. It is not state. The shard
+// A derived resource ([Resource], [Res]) is a cache built from state. It is not state. The world
 // tells it to forget what it holds on a Load, a Restore, an aborted tick and a reset, when a
 // command it was first built inside of is rejected, and whenever the host asks
-// ([Shard.InvalidateResources]); [Derived] says what that asks of an implementation.
+// ([World.InvalidateResources]); [Derived] says what that asks of an implementation.
 //
 // # Command replies
 //
@@ -61,7 +61,7 @@
 // commits. Every message has an [OutboxID], the tick that posted it and its number among that
 // tick's posts, which replaying the same inputs reproduces. A command that is rejected and a tick
 // that aborts post nothing and use up no ID. A reset of the run leaves the outboxes alone.
-// [ShardOptions].Outbox can bound how many messages, and how many bytes, the outboxes hold for
+// [Options].Outbox can bound how many messages, and how many bytes, the outboxes hold for
 // each destination and how large one message may be: [Post.To] then refuses a post that would
 // pass a limit, and the system sees the error in the same tick.
 //
@@ -82,7 +82,7 @@
 //   - A signal is visible to systems scheduled after its sender, once the sender has returned.
 //   - A queue ([Push], [Drain]) carries work across ticks. Its one draining system may take what
 //     was queued when it started; what it does not take stays queued, in order.
-//   - An input's body is a value of a registered type or a pointer to one. The shard copies what
+//   - An input's body is a value of a registered type or a pointer to one. The world copies what
 //     it needs before Tick returns, so a host may reuse the memory.
 //
 // # Writing rows

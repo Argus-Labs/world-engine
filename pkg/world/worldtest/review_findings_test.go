@@ -15,7 +15,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
-// rvRuns is state a system keeps outside the shard. It differs between the world's two shards on
+// rvRuns is state a system keeps outside the world. It differs between the harness's two worlds on
 // every tick, so anything a system derives from it is nondeterministic.
 var rvRuns int
 
@@ -97,9 +97,9 @@ func rvFatalMessage(t *testing.T, f func(tb testing.TB)) string {
 }
 
 // TestReviewFinding_TwinCheckIgnoresOutputs: the harness promises to catch "a system that depends
-// on anything but its inputs and the shard's state" by running a second shard, and the plan's
+// on anything but its inputs and the world's state" by running a second world, and the plan's
 // determinism rule is state(N) = F(state(N-1), input(N), config) for everything a tick produces.
-// step compares the two shards' digests only (worldtest.go step), and events, replies and the
+// step compares the two worlds' digests only (worldtest.go step), and events, replies and the
 // ChangeSet are not in the digest. A system whose events or replies depend on hidden state passes
 // every tick, although its two runs told clients different things.
 //
@@ -113,7 +113,7 @@ func TestReviewFinding_TwinCheckIgnoresOutputs(t *testing.T) {
 			w.Tick()
 		})
 
-		assert.NotEmpty(t, msg, "the two shards emitted different events and the harness said nothing")
+		assert.NotEmpty(t, msg, "the two worlds emitted different events and the harness said nothing")
 	})
 
 	t.Run("replies", func(t *testing.T) {
@@ -124,10 +124,10 @@ func TestReviewFinding_TwinCheckIgnoresOutputs(t *testing.T) {
 			res := w.Send(w.Player("a"), rvKnock{})
 			w.Tick()
 
-			// The first shard accepted the command and the second rejected it.
+			// The first world accepted the command and the second rejected it.
 			assert.NoError(t, res.Err())
 		})
 
-		assert.NotEmpty(t, msg, "one shard accepted a command the other rejected and the harness said nothing")
+		assert.NotEmpty(t, msg, "one world accepted a command the other rejected and the harness said nothing")
 	})
 }

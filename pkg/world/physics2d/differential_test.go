@@ -107,7 +107,7 @@ func TestSignalsMatchBox2DEvents(t *testing.T) {
 			events = slices.Compact(events)
 		})
 
-		require.Equal(t, events, signals, "tick %d", h.w.Shard().TickNum())
+		require.Equal(t, events, signals, "tick %d", h.w.World().TickNum())
 
 		total += len(signals)
 		repeated += listed - len(events)

@@ -34,8 +34,8 @@ type State struct {
 //   - every Public singleton.
 //
 // It panics when the catalog was not bound to the shard.
-func Visible(shard *world.Shard, catalog *wire.Catalog, viewer world.Identity, interest replica.EntitySet) State {
-	view := shard.View()
+func Visible(sim *world.World, catalog *wire.Catalog, viewer world.Identity, interest replica.EntitySet) State {
+	view := sim.View()
 	state := State{Rows: map[Key][]byte{}, Singletons: map[uint32][]byte{}}
 
 	for i := range view.Tables() {

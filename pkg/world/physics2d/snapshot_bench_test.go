@@ -34,7 +34,7 @@ const snapshotBenchWarmupTicks = 600
 func benchRestingScene(b *testing.B, n int) *benchShard {
 	b.Helper()
 
-	s := benchNewShard(b, physics.Module(physics.Config{}))
+	s := benchNewWorld(b, physics.Module(physics.Config{}))
 
 	floor := withFilter(withFriction(box(200, 1), 0.5), 0xFFFF, 0xFFFF, 0)
 	floor.Density = 0
@@ -136,7 +136,7 @@ func BenchmarkSnapshotEncode(b *testing.B) {
 // physics module keeps in lists inside them, which is every body's shapes and the pairs of
 // ActiveContacts. It is the size of the values as Go lays them out, not of any encoding of them:
 // a wire format would not carry the unused geometry of a shape, for one.
-func benchStateBytes(b *testing.B, shard *world.Shard) int {
+func benchStateBytes(b *testing.B, shard *world.World) int {
 	b.Helper()
 
 	view := shard.View()

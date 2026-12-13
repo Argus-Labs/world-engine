@@ -28,7 +28,7 @@ const (
 // Sizer returns the world.OutboxSizer of a shard at addr whose messages travel through a
 // [Link]: it measures a message as the link publishes it, the complete envelope and the header
 // that carries its broker ID, which is what the broker compares with its max_payload. Set it as
-// ShardOptions.Outbox.Size with MessageBytes at the broker's limit, and a message the broker would
+// world.Options.Outbox.Size with MessageBytes at the broker's limit, and a message the broker would
 // refuse is refused when it is posted instead, in the tick that posts it.
 //
 // lock is the text of the world.lock the shard's catalog is bound to, and codecs the generated

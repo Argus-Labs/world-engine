@@ -19,7 +19,7 @@ import (
 // load supplies one command per client and a grid of constantly changing points.
 type load struct {
 	tb      testing.TB
-	shard   *world.Shard
+	shard   *world.World
 	catalog *wire.Catalog
 	builder *replica.Builder
 	ids     []replica.SessionID
@@ -34,7 +34,7 @@ func newLoad(tb testing.TB, count, players int, matched bool) *load {
 		every = 4
 	}
 
-	shard, err := world.NewShard(world.ShardOptions{}, loadtest.Module(every))
+	shard, err := world.New(world.Options{}, loadtest.Module(every))
 	require.NoError(tb, err)
 	catalog, err := wire.BindText(shard.Schema(), loadtest.WireLock(), loadtest.WireCodecs()...)
 	require.NoError(tb, err)

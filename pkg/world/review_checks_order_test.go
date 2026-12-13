@@ -152,12 +152,12 @@ type rvOrphan struct{ N int }
 
 // TestReviewCheck_ExternalSignalWithNoReaderIsAccepted records current behaviour the review lists
 // as an observation, not a defect: the startup checks look at Send and Recv handles only, so an
-// External signal that no system receives passes NewShard, and a host input of it is replied to
+// External signal that no system receives passes New, and a host input of it is replied to
 // with "ok" and dropped.
 func TestReviewCheck_ExternalSignalWithNoReaderIsAccepted(t *testing.T) {
 	t.Parallel()
 
-	s, err := world.NewShard(world.ShardOptions{},
+	s, err := world.New(world.Options{},
 		world.Module("rv", world.Signal[rvOrphan](world.External)))
 	require.NoError(t, err)
 

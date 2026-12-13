@@ -279,7 +279,7 @@ func testModule() world.ModuleDef {
 		world.Component[OwnSlow](world.Owner, world.SyncEvery(ownSlowEvery)),
 		world.Component[Secret](world.Private),
 		world.Singleton[Score](world.Public),
-		world.Singleton[Season](world.Public, world.PerShard),
+		world.Singleton[Season](world.Public, world.PerWorld),
 		world.Singleton[Purse](world.Private),
 		world.Singleton[Vault](world.Private),
 		world.Event[Shout](),
@@ -298,7 +298,7 @@ func testModule() world.ModuleDef {
 // testWorld is a test shard with its catalog and a builder.
 type testWorld struct {
 	t       testing.TB
-	shard   *world.Shard
+	shard   *world.World
 	catalog *wire.Catalog
 	builder *replica.Builder
 	// seq is the next command sequence number of each identity.
@@ -308,7 +308,7 @@ type testWorld struct {
 func newWorld(t testing.TB, opts ...replica.Option) *testWorld {
 	t.Helper()
 
-	shard, err := world.NewShard(world.ShardOptions{}, testModule())
+	shard, err := world.New(world.Options{}, testModule())
 	require.NoError(t, err)
 
 	schema, err := wire.Reflect(shard.Schema())

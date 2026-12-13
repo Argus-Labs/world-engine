@@ -63,10 +63,10 @@ func join(t *testing.T, w *worldtest.World, id world.Identity) world.Entity {
 func TestLockMatchesTheGame(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewShard(world.ShardOptions{}, modules()...)
+	w, err := world.New(world.Options{}, modules()...)
 	require.NoError(t, err)
 
-	catalog, err := wire.BindText(shard.Schema(), game.WireLock(), game.WireCodecs()...)
+	catalog, err := wire.BindText(w.Schema(), game.WireLock(), game.WireCodecs()...)
 	require.NoError(t, err, "run `world gen ./shards/game/game` and commit what it writes")
 
 	// The messages between the shards are in the lock under the bridge module's name.
@@ -166,7 +166,7 @@ func TestAnIdlePlayerGoesOfflineAndComesBackWithAMove(t *testing.T) {
 	t.Parallel()
 
 	// One tick a second, so that the five minutes are 300 ticks.
-	w := worldtest.NewWithOptions(t, world.ShardOptions{TickRate: 1}, modules()...)
+	w := worldtest.NewWithOptions(t, world.Options{TickRate: 1}, modules()...)
 	alice := w.Player("alice")
 	e := join(t, w, alice)
 	joinedAt := w.TickNum()
@@ -203,7 +203,7 @@ func TestAnIdlePlayerGoesOfflineAndComesBackWithAMove(t *testing.T) {
 func TestWhatAPlayerSaysInChatShowsOverItsAvatar(t *testing.T) {
 	t.Parallel()
 
-	w := worldtest.NewWithOptions(t, world.ShardOptions{TickRate: 1}, modules()...)
+	w := worldtest.NewWithOptions(t, world.Options{TickRate: 1}, modules()...)
 	alice := w.Player("alice")
 	e := join(t, w, alice)
 
@@ -272,7 +272,7 @@ func TestAPlayerJoinsAndMovesWhenTheChatCannotBeTold(t *testing.T) {
 	var logged bytes.Buffer
 
 	// The outbox holds one message for the chat shard, which no broker ever takes.
-	w := worldtest.NewWithOptions(t, world.ShardOptions{
+	w := worldtest.NewWithOptions(t, world.Options{
 		Outbox: world.OutboxLimits{Messages: 1},
 		Log:    slog.NewTextHandler(&logged, nil),
 	}, modules()...)

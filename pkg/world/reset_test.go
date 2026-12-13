@@ -12,7 +12,7 @@ import (
 )
 
 // transplant is a state source made of two shards: the run's state comes from one, and what a
-// reset keeps comes from the other. What a reset keeps is the PerShard singletons and queues, and
+// reset keeps comes from the other. What a reset keeps is the PerWorld singletons and queues, and
 // the tick number, which only ever goes up.
 type transplant struct {
 	world.StateView
@@ -24,7 +24,7 @@ type transplant struct {
 func (s transplant) Tick() world.TickNum { return s.tick }
 
 func (s transplant) LoadSingleton(entry *world.SchemaEntry, into *world.SingletonLoader) error {
-	if entry.PerShard {
+	if entry.PerWorld {
 		return s.kept.LoadSingleton(entry, into)
 	}
 
@@ -32,7 +32,7 @@ func (s transplant) LoadSingleton(entry *world.SchemaEntry, into *world.Singleto
 }
 
 func (s transplant) LoadQueue(entry *world.SchemaEntry, into *world.QueueLoader) error {
-	if entry.PerShard {
+	if entry.PerWorld {
 		return s.kept.LoadQueue(entry, into)
 	}
 
@@ -45,7 +45,7 @@ func (s transplant) LoadQueue(entry *world.SchemaEntry, into *world.QueueLoader)
 // singleton and every queue, so nothing of the old run is left: no slot, no generation, no ID.
 //
 // Two things are not the run's and are carried over from the shard that reset to the new one
-// before comparing: the PerShard singletons and queues, which are declared to outlive a reset, and
+// before comparing: the PerWorld singletons and queues, which are declared to outlive a reset, and
 // the tick number, which a reset does not rewind. The control at the end shows the comparison
 // would fail without them, so they are really there.
 func TestResetEqualsFreshShard(t *testing.T) {
@@ -126,13 +126,13 @@ func TestResetEqualsFreshShard(t *testing.T) {
 	h.finish(t)
 
 	// A shard that was just built, given what the old one keeps.
-	fresh := func(kept world.StateView) *world.Shard {
+	fresh := func(kept world.StateView) *world.World {
 		t.Helper()
 
-		donor, buildErr := world.NewShard(world.ShardOptions{}, fuzzModule())
+		donor, buildErr := world.New(world.Options{}, fuzzModule())
 		require.NoError(t, buildErr)
 
-		shard, buildErr := world.NewShard(world.ShardOptions{}, fuzzModule())
+		shard, buildErr := world.New(world.Options{}, fuzzModule())
 		require.NoError(t, buildErr)
 		require.NoError(t, shard.Load(transplant{StateView: donor.View(), kept: kept, tick: h.first.TickNum()}))
 		require.Equal(t, shard.Digest(), shard.RecomputeDigest())
@@ -144,14 +144,14 @@ func TestResetEqualsFreshShard(t *testing.T) {
 	require.Equal(t, built.Digest(), reset.Digest(), "a reset shard is not the shard that was just built")
 	require.Equal(t, snapshotOf(t, built), snapshotOf(t, reset))
 
-	// Control: without the PerShard state the two differ, so the comparison above does include it.
-	bare, err := world.NewShard(world.ShardOptions{}, fuzzModule())
+	// Control: without the PerWorld state the two differ, so the comparison above does include it.
+	bare, err := world.New(world.Options{}, fuzzModule())
 	require.NoError(t, err)
 	require.NotEqual(t, fresh(bare.View()).Digest(), reset.Digest())
 
 	// The two run on in step: the same IDs for new entities, the same digests.
 	for round := range 5 {
-		for _, s := range []*world.Shard{reset, built} {
+		for _, s := range []*world.World{reset, built} {
 			parent, spawnErr := s.Spawn(fzOwner2, fzA{V: int64(round)})
 			require.NoError(t, spawnErr)
 
@@ -297,7 +297,7 @@ func (resetInit) Run(world.Tick) {}
 func TestResetInTheSchedule(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewShard(world.ShardOptions{}, fuzzModule())
+	shard, err := world.New(world.Options{}, fuzzModule())
 	require.NoError(t, err)
 
 	schedule := shard.Schedule()
@@ -309,6 +309,6 @@ func TestResetInTheSchedule(t *testing.T) {
 	assert.False(t, schedule[len(schedule)-1].Reset)
 
 	// An Init system builds a run; it cannot end one.
-	_, err = world.NewShard(world.ShardOptions{}, world.Module("m", world.Init[resetInit]()))
+	_, err = world.New(world.Options{}, world.Module("m", world.Init[resetInit]()))
 	require.ErrorIs(t, err, world.ErrInvalidSystem)
 }

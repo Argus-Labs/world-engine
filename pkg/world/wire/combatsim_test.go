@@ -12,7 +12,7 @@ import (
 )
 
 type combatShard struct {
-	shard   *world.Shard
+	shard   *world.World
 	players []world.Entity
 }
 
@@ -20,7 +20,7 @@ func newCombatShard(t testing.TB, more ...world.ModuleDef) *combatShard {
 	t.Helper()
 
 	mods := append([]world.ModuleDef{combat.Module()}, more...)
-	shard, err := world.NewShard(world.ShardOptions{}, mods...)
+	shard, err := world.New(world.Options{}, mods...)
 	require.NoError(t, err)
 
 	return &combatShard{shard: shard}

@@ -5,10 +5,10 @@ import (
 	"slices"
 )
 
-// Checkpoint is an in-memory copy of a shard's whole state. State is value-closed, so the copy is
+// Checkpoint is an in-memory copy of a world's whole state. State is value-closed, so the copy is
 // a plain copy of every row: it shares nothing a later tick could write.
 type Checkpoint struct {
-	shard       *Shard
+	world       *World
 	tick        TickNum
 	digest      uint64
 	initPending bool
@@ -30,26 +30,26 @@ func (c *Checkpoint) Tick() TickNum {
 	return c.tick
 }
 
-// Digest returns the shard's digest when the checkpoint was taken.
+// Digest returns the world's digest when the checkpoint was taken.
 func (c *Checkpoint) Digest() uint64 {
 	return c.digest
 }
 
-// Checkpoint copies the shard's current state. Restore puts it back.
-func (s *Shard) Checkpoint() *Checkpoint {
+// Checkpoint copies the world's current state. Restore puts it back.
+func (s *World) Checkpoint() *Checkpoint {
 	s.enter()
 	defer s.leave()
 
 	return s.checkpoint()
 }
 
-// Restore replaces the shard's state with a checkpoint taken from this same shard. Afterwards the
-// shard is exactly as it was when the checkpoint was taken: same rows in the same order, same
+// Restore replaces the world's state with a checkpoint taken from this same world. Afterwards the
+// world is exactly as it was when the checkpoint was taken: same rows in the same order, same
 // entity store, same queues and outboxes, same tick number and digest. Derived resources are not in a
-// checkpoint: every one is invalidated. To move state between shards, use View and Load.
-func (s *Shard) Restore(c *Checkpoint) error {
-	if c == nil || c.shard != s {
-		return fmt.Errorf("%w: the checkpoint was not taken from this shard", ErrInvalidState)
+// checkpoint: every one is invalidated. To move state between worlds, use View and Load.
+func (s *World) Restore(c *Checkpoint) error {
+	if c == nil || c.world != s {
+		return fmt.Errorf("%w: the checkpoint was not taken from this world", ErrInvalidState)
 	}
 
 	s.enter()
@@ -61,9 +61,9 @@ func (s *Shard) Restore(c *Checkpoint) error {
 	return nil
 }
 
-func (s *Shard) checkpoint() *Checkpoint {
+func (s *World) checkpoint() *Checkpoint {
 	c := &Checkpoint{
-		shard:       s,
+		world:       s,
 		tick:        s.tickNum,
 		digest:      s.digest,
 		initPending: s.initPending,
@@ -96,7 +96,7 @@ func (s *Shard) checkpoint() *Checkpoint {
 	return c
 }
 
-func (s *Shard) restore(c *Checkpoint) {
+func (s *World) restore(c *Checkpoint) {
 	es := s.ents
 	clear(es.slots)
 	es.slots = append(es.slots[:0], c.slots...)
@@ -166,7 +166,7 @@ func (t *table[T]) checkpoint() tableCheckpoint {
 func (c *tableCopy[T]) restore(raw anyTable) {
 	t, ok := raw.(*table[T])
 	if !ok {
-		panic("world: checkpoint does not match the shard's tables")
+		panic("world: checkpoint does not match the world's tables")
 	}
 
 	t.clearRows()
@@ -197,7 +197,7 @@ func (s *singleton[T]) checkpoint() singletonCheckpoint {
 func (c *singletonCopy[T]) restore(raw anySingleton) {
 	cell, ok := raw.(*singleton[T])
 	if !ok {
-		panic("world: checkpoint does not match the shard's singletons")
+		panic("world: checkpoint does not match the world's singletons")
 	}
 
 	cell.val = c.val

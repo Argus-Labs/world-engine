@@ -3,9 +3,8 @@ title: Modules and systems
 description: How a World game is declared and how its systems run each tick.
 ---
 
-A World shard is a set of **modules**. A module declares the game's state (tables of rows keyed
-by entity, and singletons), the messages it takes and sends (commands, events, signals), and the
-**systems** that run over them once per tick, at a fixed rate. The core is deterministic: the
+A **world** runs the **modules** that make up your game. Each module declares state,
+messages and the **systems** that run once per tick. The core is deterministic: the
 next state is a function of the previous state, the tick's inputs and the modules, which is what
 lets the host log the inputs, replay them, and compare state digests.
 
@@ -30,22 +29,28 @@ func Module() world.ModuleDef {
 | Part | Declares |
 | --- | --- |
 | `Component[T]` | A table of `T` rows keyed by entity. A row dies with its entity. |
-| `Singleton[T]` | One `T` value for the shard. |
-| `Command[T]` | A message the shard takes. Exactly one system handles it. |
-| `Event[T]` | A message the shard sends to clients, only if the tick commits. |
+| `Singleton[T]` | One `T` value for the world. |
+| `Command[T]` | A message the world takes. Exactly one system handles it. |
+| `Event[T]` | A message the world sends to clients, only if the tick commits. |
 | `Signal[T]` | A message from one system to the systems after it, inside one tick. |
 | `Queue[T]` | Work carried from one tick to the next. |
 | `Outbox[T]` | Messages to another shard. |
 | `System[S]` | A system that runs every tick. |
-| `Init[S]` | A system that builds the state a run starts from: it runs once when the shard is built, and again after a reset. |
-| `Stage(name, parts...)` | A group of systems in a shard-wide run order that cuts across modules. |
+| `Init[S]` | A system that builds the state a run starts from: it runs once when the world is built, and again after a reset. |
+| `Stage(name, parts...)` | A group of systems that run in the same stage across modules. |
 
-A shard's manifest is the list of its modules, `Modules()` in the templates. It names the
-framework modules the game uses too, such as `transport.Module()`, which declares the signals
+The templates list the world’s modules in `Modules()`. This list includes
+framework modules such as `transport.Module()`, which declares the signals
 the host sends when sessions open and close. `world gen` reads the manifest, and every type it
-names is pinned in the shard's `world.lock`.
+names is pinned in the world's `world.lock`.
 
 ## State
+
+A world can run several matches in sequence. Calling `Request()` on a `world.Reset` handle
+clears the current run’s entities, rows, singletons and queues when the tick commits.
+To keep a singleton or queue for the lifetime of the world, declare
+it with `world.PerWorld`, for example `world.Singleton[MatchesPlayed](world.PerWorld)`. Pending
+outbox messages always survive a reset.
 
 ### Entities
 
@@ -58,7 +63,7 @@ An entity is an ID with an owner, the identity it belongs to, and possibly a par
 | `SpawnChild(parent)` | A new entity under `parent`, with the parent's owner, destroyed with it. |
 | `Destroy(e)` | Destroys `e`, everything under it, and every row they had. |
 | `OwnedBy(id)`, `Children(e)` | The entities an identity owns, or an entity's children, in the order they were spawned. |
-| `Alive(e)`, `Owner(e)`, `Parent(e)` | What the shard knows of `e`. |
+| `Alive(e)`, `Owner(e)`, `Parent(e)` | What the world knows of `e`. |
 
 An entity ID is never reused inside a tick: a destroyed entity's slot is freed when the tick
 commits, with a new generation.
@@ -75,12 +80,12 @@ wins, and `Write.Urgent` marks the rows that must not wait.
 State and message types are **value-closed**: no slices, maps, pointers, interfaces, channels or
 funcs at any depth, and no unexported fields. A list is a `world.List[T]` and a lookup table a
 `world.Map[K, V]`. Copying a value then copies everything it means, which is what makes a
-rollback, a snapshot and the second shard of a test plain copies.
+rollback, a snapshot and the second world of a test plain copies.
 
 ## Systems
 
-A system is a struct whose fields are **handles**, and a `Run(world.Tick)` method. The shard
-binds the handles once, when it is built. They are the system's whole access to the shard, and
+A system is a struct whose fields are **handles**, and a `Run(world.Tick)` method. The world
+binds the handles once, when it is built. They are the system's whole access to the world, and
 they declare what it reads and writes.
 
 ```go
@@ -110,7 +115,7 @@ func (s ScoreSystem) Run(t world.Tick) { /* ... */ }
 | `Log` | Logging, with the system's name and the tick number on every record. |
 
 `world.Tick` is the tick being run: its `Number`, its simulated `Time()`, and `Plus(d)`, the
-number of the tick a duration from now. A system reads no clock: `Time()` is the shard's genesis
+number of the tick a duration from now. A system reads no clock: `Time()` is the world's genesis
 plus one tick's duration per tick, the same in every run and every replay.
 
 ### Order
@@ -126,7 +131,7 @@ Tick systems (in the order they run)
 ```
 
 The **wave** groups adjacent systems whose access does not conflict: they read and write
-different things. It is an analysis of what could run side by side. The shard runs every system
+different things. It is an analysis of what could run side by side. The world runs every system
 one after another, whatever its wave.
 
 ## Commands
@@ -147,7 +152,7 @@ spawns, events and signals, and becomes the command's reply. An error from `worl
 command the system never passes to its function is answered as unhandled, and a panic aborts the
 whole tick: its state, its tick number and its digest stay as they were.
 
-The shard sends the reply in the frame of the tick that ran the command. A crash can roll back
+The host sends the reply in the frame of the tick that ran the command. A crash can roll back
 a tick even after the client received its reply. See
 [What a client is told](/world/journal#what-a-client-is-told).
 
@@ -191,11 +196,11 @@ consumes nothing: every receiver sees them all.
 ## Determinism
 
 Every machine that runs the same build of a game over the same ticks from the same state must
-compute the same next state. A system therefore takes nothing from outside the shard:
+compute the same next state. A system therefore takes nothing from outside the world:
 
 - no map iteration in map order, unless the keys are sorted first;
 - no wall clock: `Tick.Time()` is the simulated time;
-- no randomness from outside the shard: a `world.RNG` held in state is saved, restored and
+- no randomness from outside the world: a `world.RNG` held in state is saved, restored and
   rolled back with it;
 - no goroutines, channels, I/O or environment.
 
@@ -204,5 +209,7 @@ conversions need no special care.
 
 `world vet --enforce` checks the game's packages against these rules, and a
 `//world:allow <rule> <reason>` comment allows one where a finding is known to be harmless.
-`worldtest` runs a second shard beside every test world and fails the test when the two
-disagree on anything a tick produces.
+`worldtest` runs a second copy of each test world and fails the test when the two
+disagree on anything a tick produces. For a test built with `w := worldtest.New(t, game.Modules()...)`,
+use `w.Tick()` to step both copies and `w.World()` to inspect the underlying simulation.
+Make edits through the test harness so both copies receive the same inputs.

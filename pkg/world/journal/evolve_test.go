@@ -25,7 +25,7 @@ const (
 
 // build is one build of the evolving shard with its lock and catalog.
 type build struct {
-	shard   *world.Shard
+	shard   *world.World
 	lock    *wire.Lock
 	catalog *wire.Catalog
 }
@@ -57,7 +57,7 @@ func (b *build) start(
 func oldBuild(t *testing.T) *build {
 	t.Helper()
 
-	shard, err := world.NewShard(world.ShardOptions{}, evolveold.Module())
+	shard, err := world.New(world.Options{}, evolveold.Module())
 	require.NoError(t, err)
 
 	schema, err := wire.Reflect(shard.Schema())
@@ -76,7 +76,7 @@ func oldBuild(t *testing.T) *build {
 func newBuild(t *testing.T, old *wire.Lock) *build {
 	t.Helper()
 
-	shard, err := world.NewShard(world.ShardOptions{}, evolvenew.Module())
+	shard, err := world.New(world.Options{}, evolvenew.Module())
 	require.NoError(t, err)
 
 	schema, err := wire.Reflect(shard.Schema())
@@ -136,7 +136,7 @@ func evolveOracle(ticks, carriedOver int) map[world.Identity]evolveRow {
 }
 
 // evolveRows reads every player's row out of a shard of the new build.
-func evolveRows(t *testing.T, shard *world.Shard) map[world.Identity]evolveRow {
+func evolveRows(t *testing.T, shard *world.World) map[world.Identity]evolveRow {
 	t.Helper()
 
 	scores, ok := shard.View().TableByName("evolve.Score")

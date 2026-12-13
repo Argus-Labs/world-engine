@@ -25,7 +25,7 @@ type singletonBase struct {
 	touched bool
 }
 
-// digest returns the singleton's part of the shard digest.
+// digest returns the singleton's part of the world digest.
 func (s *singletonBase) digest() uint64 {
 	return fold(s.hash^s.seed, hashK2)
 }
@@ -42,7 +42,7 @@ type anySingleton interface {
 	dropImage()
 	// commit settles whether the value changed this tick.
 	commit() bool
-	// commitReset zeroes the value, as a reset of the run does to a singleton that is not PerShard,
+	// commitReset zeroes the value, as a reset of the run does to a singleton that is not PerWorld,
 	// and reports whether that differs from the value when the tick started.
 	commitReset() bool
 	abort()
@@ -172,7 +172,7 @@ func (r ReadSingleton[T]) Get() T {
 }
 
 func (ReadSingleton[T]) bindField(b *systemBinder, field reflect.Value) error {
-	cell, err := lookupSingleton[T](b.shard)
+	cell, err := lookupSingleton[T](b.world)
 	if err != nil {
 		return err
 	}
@@ -201,7 +201,7 @@ func (w WriteSingleton[T]) Set(v T) {
 }
 
 func (WriteSingleton[T]) bindField(b *systemBinder, field reflect.Value) error {
-	cell, err := lookupSingleton[T](b.shard)
+	cell, err := lookupSingleton[T](b.world)
 	if err != nil {
 		return err
 	}
@@ -213,7 +213,7 @@ func (WriteSingleton[T]) bindField(b *systemBinder, field reflect.Value) error {
 	return nil
 }
 
-func lookupSingleton[T any](s *Shard) (*singleton[T], error) {
+func lookupSingleton[T any](s *World) (*singleton[T], error) {
 	goType := reflect.TypeFor[T]()
 
 	raw, ok := s.singletonsByType[goType]

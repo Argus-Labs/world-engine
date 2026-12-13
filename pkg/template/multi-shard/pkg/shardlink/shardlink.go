@@ -174,7 +174,7 @@ func New(opts Options) *Link {
 
 // Recovered implements host.Link: it binds the wire catalog to the recovered shard, starts
 // connecting to the broker, and starts the isc link.
-func (l *Link) Recovered(shard *world.Shard, history uint64, durable world.TickNum) error {
+func (l *Link) Recovered(shard *world.World, history uint64, durable world.TickNum) error {
 	catalog, err := wire.BindText(shard.Schema(), l.opts.Lock, l.opts.Codecs...)
 	if err != nil {
 		return fmt.Errorf("shardlink: bind the wire catalog: %w", err)

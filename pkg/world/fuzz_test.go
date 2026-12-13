@@ -413,11 +413,11 @@ func fuzzModuleFor(nans int) world.ModuleDef {
 		world.Component[fzB](world.Owner),
 		world.Singleton[fzState](world.Public),
 		world.Singleton[fzSigLog](),
-		world.Singleton[fzKeep](world.PerShard),
+		world.Singleton[fzKeep](world.PerWorld),
 		world.Queue[fzJob](),
-		world.Queue[fzShardJob](world.PerShard),
+		world.Queue[fzShardJob](world.PerWorld),
 		world.Outbox[fzMail](),
-		world.Outbox[fzParcel](world.PerShard),
+		world.Outbox[fzParcel](world.PerWorld),
 		world.Signal[fzPre](world.External),
 		world.Signal[fzPost](world.External),
 		world.Signal[fzPre2](world.External),
@@ -1125,7 +1125,7 @@ func (d *fzDriver) build(spec fzSpec) fzTick {
 // fzHarness is two shards and the model, all fed the same inputs. The second shard's systems write
 // every NaN with other bits than the first shard's do: the two must stay the same shard.
 type fzHarness struct {
-	first, second *world.Shard
+	first, second *world.World
 	d             *fzDriver
 	// families makes prefill spawn some of the population as children, and under a second owner.
 	families bool
@@ -1134,18 +1134,18 @@ type fzHarness struct {
 func newFzHarness(t *testing.T, data []byte) *fzHarness {
 	t.Helper()
 
-	return newFzHarnessWith(t, data, world.ShardOptions{})
+	return newFzHarnessWith(t, data, world.Options{})
 }
 
 // newFzHarnessWith builds the harness with the first shard under opts. The second shard always has
 // the default options, so whatever opts adds must change nothing a tick computes.
-func newFzHarnessWith(t *testing.T, data []byte, opts world.ShardOptions) *fzHarness {
+func newFzHarnessWith(t *testing.T, data []byte, opts world.Options) *fzHarness {
 	t.Helper()
 
-	first, err := world.NewShard(opts, fuzzModule())
+	first, err := world.New(opts, fuzzModule())
 	require.NoError(t, err)
 
-	second, err := world.NewShard(world.ShardOptions{}, fuzzModuleFor(1))
+	second, err := world.New(world.Options{}, fuzzModuleFor(1))
 	require.NoError(t, err)
 
 	// A new shard has run its Init system.
@@ -1198,7 +1198,7 @@ func (h *fzHarness) prefill(t *testing.T, count int) []world.Entity {
 			want = d.m.spawnAs(owner, 0)
 		}
 
-		for flavour, s := range []*world.Shard{h.first, h.second} {
+		for flavour, s := range []*world.World{h.first, h.second} {
 			var (
 				e   world.Entity
 				err error
@@ -1264,7 +1264,7 @@ func (h *fzHarness) setupEdit(t *testing.T, kind uint8, e world.Entity, v int64)
 	t.Helper()
 
 	m := h.d.m
-	shards := []*world.Shard{h.first, h.second}
+	shards := []*world.World{h.first, h.second}
 
 	switch kind {
 	case 0:
@@ -1423,7 +1423,7 @@ func (h *fzHarness) check(t *testing.T) {
 func (h *fzHarness) finish(t *testing.T) {
 	t.Helper()
 
-	third, err := world.NewShard(world.ShardOptions{}, fuzzModule())
+	third, err := world.New(world.Options{}, fuzzModule())
 	require.NoError(t, err)
 	require.NoError(t, third.Load(h.first.View()))
 	require.Equal(t, h.first.Digest(), third.Digest(), "Load(View) did not reproduce the digest")
@@ -1435,12 +1435,12 @@ func (h *fzHarness) finish(t *testing.T) {
 func runShardVsModel(t *testing.T, data []byte) {
 	t.Helper()
 
-	runShardVsModelWith(t, data, world.ShardOptions{})
+	runShardVsModelWith(t, data, world.Options{})
 }
 
 // runShardVsModelWith is runShardVsModel with the first shard built under opts, and returns that
 // shard.
-func runShardVsModelWith(t *testing.T, data []byte, opts world.ShardOptions) *world.Shard {
+func runShardVsModelWith(t *testing.T, data []byte, opts world.Options) *world.World {
 	t.Helper()
 
 	h := newFzHarnessWith(t, data, opts)
@@ -1504,7 +1504,7 @@ func checkReplies(t *testing.T, res world.TickResult, step fzTick) {
 // singletons, both queues in order, and both outboxes with every message's ID and destination. It
 // also checks the lists the shard derives from the slots, children and owned entities, against the
 // model's reading of the same slots.
-func checkState(t *testing.T, s *world.Shard, m *fzModel) {
+func checkState(t *testing.T, s *world.World, m *fzModel) {
 	t.Helper()
 
 	view := s.View()
@@ -1567,7 +1567,7 @@ func checkState(t *testing.T, s *world.Shard, m *fzModel) {
 }
 
 // checkOutboxes reads both outboxes through the view, and through OutboxOf, against the model.
-func checkOutboxes(t *testing.T, s *world.Shard, m *fzModel) {
+func checkOutboxes(t *testing.T, s *world.World, m *fzModel) {
 	t.Helper()
 
 	view := s.View()
@@ -1608,7 +1608,7 @@ func requireBody(t *testing.T, got world.OutboxMessage, want mPost) {
 	require.True(t, sameParcel(*(*fzParcel)(got.Body), want.v), "message %s", want.id)
 }
 
-func checkSingletons(t *testing.T, s *world.Shard, m *fzModel) {
+func checkSingletons(t *testing.T, s *world.World, m *fzModel) {
 	t.Helper()
 
 	state, _ := world.GetSingleton[fzState](s)
@@ -1620,11 +1620,11 @@ func checkSingletons(t *testing.T, s *world.Shard, m *fzModel) {
 		"signals received: want %v, got %v", m.sigLog, slices.Collect(sigLog.Seen.Values()))
 
 	keep, _ := world.GetSingleton[fzKeep](s)
-	require.Equal(t, fzKeep{N: m.keepN, Inits: m.inits}, keep, "the PerShard singleton")
+	require.Equal(t, fzKeep{N: m.keepN, Inits: m.inits}, keep, "the PerWorld singleton")
 }
 
 // checkQueues reads the run's queue through the view and the shard's through QueueItems.
-func checkQueues(t *testing.T, s *world.Shard, m *fzModel) {
+func checkQueues(t *testing.T, s *world.World, m *fzModel) {
 	t.Helper()
 
 	view := s.View()
@@ -1850,7 +1850,7 @@ func checkQueueChanges(t *testing.T, cs world.ChangeSet, before, after *fzModel,
 //   - a rejected or unreached command leaves no trace, and an aborted tick leaves the state, the
 //     tick number and the digest as they were: neither posts a message, uses up an ID or
 //     acknowledges anything;
-//   - a reset leaves what a new shard holds plus the PerShard state and the outboxes, and the next
+//   - a reset leaves what a new shard holds plus the PerWorld state and the outboxes, and the next
 //     tick starts with the Init system.
 //
 // Inside the tick, after every operation, the system checks what it reads against the model: the

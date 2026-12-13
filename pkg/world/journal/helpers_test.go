@@ -90,7 +90,7 @@ func (h *hasher) message(tb testing.TB, msg world.OutboxMessage) {
 }
 
 // outboxOf reduces what a shard's outboxes hold, and returns how many messages that is.
-func (h *hasher) outboxOf(tb testing.TB, shard *world.Shard) (uint64, int) {
+func (h *hasher) outboxOf(tb testing.TB, shard *world.World) (uint64, int) {
 	tb.Helper()
 
 	view := shard.View()

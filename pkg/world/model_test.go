@@ -38,14 +38,14 @@ type fzSigLog struct {
 	Seen world.List[int64]
 }
 
-// fzKeep is a PerShard singleton: a reset leaves it alone. Inits counts the runs of the Init
+// fzKeep is a PerWorld singleton: a reset leaves it alone. Inits counts the runs of the Init
 // system, the one at genesis included.
 type fzKeep struct {
 	N     int64
 	Inits int64
 }
 
-// fzJob is the item of the run's queue, fzShardJob of the PerShard one.
+// fzJob is the item of the run's queue, fzShardJob of the PerWorld one.
 type fzJob struct{ V int64 }
 
 type fzShardJob struct{ V int64 }

@@ -7,23 +7,23 @@ import (
 
 // Derived is a cache derived from tables that is too costly to rebuild every tick: a physics
 // world, a spatial index, a navigation mesh. It is not state. It is in no view, checkpoint,
-// snapshot or digest, so nothing it holds may outlive the tables it was built from, and a shard
+// snapshot or digest, so nothing it holds may outlive the tables it was built from, and a world
 // restored from a snapshot starts without it.
 //
-// That only works if a restored shard goes on to compute what the original computed, and a cache
+// That only works if a restored world goes on to compute what the original computed, and a cache
 // that has run for a thousand ticks is rarely bit-for-bit the cache rebuilt from tables: a solver
 // keeps warm-start impulses and sleep timers, a tree keeps the shape its history gave it. So the
-// shard makes losing the cache part of history instead of an accident of recovery. It calls
+// world makes losing the cache part of history instead of an accident of recovery. It calls
 // Invalidate:
 //
-//   - when the host calls [Shard.InvalidateResources], which it does on every tick it takes a
+//   - when the host calls [World.InvalidateResources], which it does on every tick it takes a
 //     snapshot of, in the live run as well as in a replay;
 //   - when a tick aborts, which the journal records so a replay invalidates at the same tick;
 //   - when a tick commits a [Reset];
-//   - on [Shard.Load] and [Shard.Restore];
+//   - on [World.Load] and [World.Restore];
 //   - when a command is rejected that the resource was first built inside of, whatever the command
 //     wrote: the resource may hold writes the rejection undoes, and even when it holds none, a
-//     shard that never got the command would not have built it then. A resource that was built
+//     world that never got the command would not have built it then. A resource that was built
 //     when the command started is kept.
 //
 // Then the live run and a run restored from any snapshot lose the cache at the same ticks, and
@@ -34,7 +34,7 @@ import (
 //   - Invalidate drops everything derived. It runs between systems, between ticks or between two
 //     commands of one [Cmds.Each], never while a system is using the resource. It must not read
 //     tables.
-//   - Built reports whether there is anything to drop. The shard asks when each command of a
+//   - Built reports whether there is anything to drop. The world asks when each command of a
 //     system that holds the resource starts, and again when one is rejected.
 //   - After Invalidate, the first system to use the resource rebuilds it from tables alone, into
 //     a brand-new instance of whatever it wraps. Reusing the old instance, even emptied, is not
@@ -64,7 +64,7 @@ type resourcePart[R Derived] struct {
 
 func (resourcePart[R]) part() {}
 
-func (p resourcePart[R]) install(b *shardBuilder, module moduleRef, _ *StageName) error {
+func (p resourcePart[R]) install(b *worldBuilder, module moduleRef, _ *StageName) error {
 	goType := reflect.TypeFor[R]()
 	name := module.name + "." + resourceName(goType)
 
@@ -72,7 +72,7 @@ func (p resourcePart[R]) install(b *shardBuilder, module moduleRef, _ *StageName
 		return fmt.Errorf("%w: resource %s has no constructor", ErrInvalidType, name)
 	}
 
-	s := b.shard
+	s := b.world
 	if _, dup := s.resourcesByType[goType]; dup {
 		return fmt.Errorf("%w: resource %s", ErrDuplicateType, goType.String())
 	}
@@ -103,8 +103,8 @@ func resourceName(t reflect.Type) string {
 }
 
 // Resource declares a derived resource: a value built from tables and kept between ticks, which
-// the shard may tell to forget what it holds at any tick boundary, and when a command that built
-// it is rejected. newR is called once, when the shard is built; R is usually a pointer type. See
+// the world may tell to forget what it holds at any tick boundary, and when a command that built
+// it is rejected. newR is called once, when the world is built; R is usually a pointer type. See
 // [Derived] for what an implementation owes.
 func Resource[R Derived](newR func() R) Part {
 	return resourcePart[R]{newR: newR}
@@ -116,7 +116,7 @@ type Res[R Derived] struct {
 	value R
 }
 
-// Get returns the resource: the one instance the shard holds, shared by every system that holds
+// Get returns the resource: the one instance the world holds, shared by every system that holds
 // Res[R].
 func (r Res[R]) Get() R {
 	return r.value
@@ -125,7 +125,7 @@ func (r Res[R]) Get() R {
 func (Res[R]) bindField(b *systemBinder, field reflect.Value) error {
 	goType := reflect.TypeFor[R]()
 
-	res, ok := b.shard.resourcesByType[goType]
+	res, ok := b.world.resourcesByType[goType]
 	if !ok {
 		return fmt.Errorf("%w: resource %s", ErrUndeclaredType, goType.String())
 	}
@@ -146,14 +146,14 @@ func (Res[R]) bindField(b *systemBinder, field reflect.Value) error {
 // InvalidateResources tells every derived resource to forget what it holds, so that each is
 // rebuilt from tables the next time a system uses it. A host calls it on every tick it snapshots,
 // and a replay calls it at the same ticks: see [Derived].
-func (s *Shard) InvalidateResources() {
+func (s *World) InvalidateResources() {
 	s.enter()
 	defer s.leave()
 
 	s.invalidateResources()
 }
 
-func (s *Shard) invalidateResources() {
+func (s *World) invalidateResources() {
 	for _, res := range s.resources {
 		res.value.Invalidate()
 	}

@@ -169,7 +169,7 @@ func TestWorldReadsAndWrites(t *testing.T) {
 	w.TickN(3)
 	assert.Equal(t, world.TickNum(3), w.TickNum())
 	assert.Equal(t, 13, worldtest.GetSingleton[htTally](w).Ticks)
-	assert.Equal(t, w.Shard().Digest(), w.Digest())
+	assert.Equal(t, w.World().Digest(), w.Digest())
 
 	// A command, its reply, its event and its ChangeSet.
 	ok1 := w.Send(alice, htAdd{Target: a, Points: 4})
@@ -285,8 +285,8 @@ func (s htSensorSystem) Run(tick world.Tick) {
 	s.Out.Send(htReading{Value: math.NaN(), Trail: world.ListOf(math.NaN(), float64(tick.Number))})
 }
 
-// TestTwinCheckComparesEventsAsValues: the twin check compares events the way the shard compares
-// state, so an event that holds a NaN is the same event on both shards. Compared with ==, as
+// TestTwinCheckComparesEventsAsValues: the twin check compares events the way the world compares
+// state, so an event that holds a NaN is the same event on both worlds. Compared with ==, as
 // [reflect.DeepEqual] does, no NaN equals another and every such tick would fail the check.
 func TestTwinCheckComparesEventsAsValues(t *testing.T) {
 	t.Parallel()
@@ -384,12 +384,12 @@ func TestSnapshotRestore(t *testing.T) {
 	got, _ := worldtest.Get[htScore](w, a)
 	assert.Equal(t, htScore{Points: 1}, got)
 
-	// The same inputs from the same snapshot end in the same state. The shadow shard was put back
+	// The same inputs from the same snapshot end in the same state. The shadow world was put back
 	// too: otherwise the next tick's determinism check would fail.
 	assert.Equal(t, first, replay())
 }
 
-// htHidden is state a system keeps outside the shard: the bug the harness exists to catch.
+// htHidden is state a system keeps outside the world: the bug the harness exists to catch.
 var htHidden int
 
 type htLeakySystem struct {
@@ -405,8 +405,8 @@ func htLeakyModule() world.ModuleDef {
 	return world.Module("leaky", world.Singleton[htTally](), world.System[htLeakySystem]())
 }
 
-// TestHarnessCatchesHiddenState: every world runs its ticks on a second shard too. A system that
-// depends on anything but its inputs and the shard's state makes the two disagree, and the test
+// TestHarnessCatchesHiddenState: every world runs its ticks on a second world too. A system that
+// depends on anything but its inputs and the world's state makes the two disagree, and the test
 // fails at that tick.
 func TestHarnessCatchesHiddenState(t *testing.T) {
 	msg := fatalMessage(t, func(tb testing.TB) {
@@ -445,7 +445,7 @@ func TestRequireDeterministic(t *testing.T) {
 	var target world.Entity
 
 	build := func() *worldtest.World {
-		w := worldtest.NewWithOptions(t, world.ShardOptions{TickRate: 30}, htModule())
+		w := worldtest.NewWithOptions(t, world.Options{TickRate: 30}, htModule())
 		target = w.Spawn("p:a", htScore{Points: 1})
 		w.Spawn("p:b", htScore{Points: 2})
 
@@ -492,7 +492,7 @@ func (s htPacker) Run(world.Tick) {
 	})
 }
 
-// TestChildrenAndQueues: the harness seeds children and queued items, on both of its shards, and
+// TestChildrenAndQueues: the harness seeds children and queued items, on both of its worlds, and
 // reads them back.
 func TestChildrenAndQueues(t *testing.T) {
 	t.Parallel()
@@ -543,7 +543,7 @@ type htLetter struct{ Text string }
 
 type htWrite struct{ Text string }
 
-// htScribe posts a letter for every htWrite command, to the shard the command came from.
+// htScribe posts a letter for every htWrite command, to the world the command came from.
 type htScribe struct {
 	Writes  world.Cmds[htWrite]
 	Letters world.Post[htLetter]
@@ -562,9 +562,9 @@ func (s htScribe) Run(world.Tick) {
 	})
 }
 
-// TestPostedOutboxAndAck: a test sends a command as another shard, reads what the tick posted
+// TestPostedOutboxAndAck: a test sends a command as another world, reads what the tick posted
 // with Posted and what is still owed with Outbox, and acknowledges a message with Ack. The second
-// shard checks every posted message on the way.
+// world checks every posted message on the way.
 func TestPostedOutboxAndAck(t *testing.T) {
 	t.Parallel()
 

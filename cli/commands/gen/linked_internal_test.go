@@ -227,7 +227,7 @@ type neighbour struct {
 	arrived  uint64
 }
 
-func (n *neighbour) Recovered(*world.Shard, uint64, world.TickNum) error { return nil }
+func (n *neighbour) Recovered(*world.World, uint64, world.TickNum) error { return nil }
 
 func (n *neighbour) Admit(dst []world.Input) []world.Input {
 	if n.arrived == n.messages {

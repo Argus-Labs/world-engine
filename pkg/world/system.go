@@ -7,7 +7,7 @@ import (
 	"slices"
 )
 
-// StageName names a stage. Stages give a shard-wide run order that cuts across modules.
+// StageName names a stage. Stages give a world-wide run order that cuts across modules.
 type StageName string
 
 // accessSet is what a system's handle fields say it touches.
@@ -81,9 +81,9 @@ type fieldBinder interface {
 	bindField(b *systemBinder, field reflect.Value) error
 }
 
-// systemCtx is what a running system's handles need from the shard.
+// systemCtx is what a running system's handles need from the world.
 type systemCtx struct {
-	shard *Shard
+	world *World
 	// hasCmds is set for a system that holds a Cmds handle, the only kind that opens savepoints.
 	hasCmds bool
 	// writeSingletons are the singletons a savepoint must be able to restore.
@@ -104,7 +104,7 @@ type systemCtx struct {
 }
 
 type systemBinder struct {
-	shard  *Shard
+	world  *World
 	name   string
 	access accessSet
 	ctx    *systemCtx
@@ -149,7 +149,7 @@ type registeredSystem struct {
 	stageIdx, moduleIdx, manifestIdx int
 }
 
-// ScheduledSystem describes one system in a shard's schedule.
+// ScheduledSystem describes one system in a world's schedule.
 type ScheduledSystem struct {
 	// Name is "<module>.<TypeName>".
 	Name   string
@@ -176,7 +176,7 @@ type ScheduledSystem struct {
 	// Reset is set when the system can request a reset of the run.
 	Reset bool
 
-	// Wave groups adjacent systems whose access sets do not conflict. The shard runs systems one
+	// Wave groups adjacent systems whose access sets do not conflict. The world runs systems one
 	// after another whatever the wave; this is an analysis of what could run side by side.
 	Wave int
 }
@@ -231,7 +231,7 @@ func describeSystems(systems []*registeredSystem) []ScheduledSystem {
 
 // bindSystem builds a registeredSystem from a system value: it copies the value, fills in every
 // handle field, and records what those fields touch.
-func bindSystem[S interface{ Run(Tick) }](s *Shard, module string, template S, init bool) (*registeredSystem, error) {
+func bindSystem[S interface{ Run(Tick) }](s *World, module string, template S, init bool) (*registeredSystem, error) {
 	sysType := reflect.TypeFor[S]()
 	if sysType.Kind() != reflect.Struct {
 		return nil, fmt.Errorf("%w: system %s must be a struct", ErrInvalidSystem, sysType.String())
@@ -242,8 +242,8 @@ func bindSystem[S interface{ Run(Tick) }](s *Shard, module string, template S, i
 		name = module + ".<anonymous>"
 	}
 
-	ctx := &systemCtx{shard: s}
-	binder := &systemBinder{shard: s, name: name, ctx: ctx, init: init}
+	ctx := &systemCtx{world: s}
+	binder := &systemBinder{world: s, name: name, ctx: ctx, init: init}
 
 	// An addressable copy, so reflection can set its handle fields.
 	bound := reflect.New(sysType)
@@ -366,7 +366,7 @@ func holdsHandles(t reflect.Type, binderIface reflect.Type) bool {
 }
 
 // runSystem runs one system and turns a panic into an AbortError.
-func (s *Shard) runSystem(sys *registeredSystem, tick Tick) error {
+func (s *World) runSystem(sys *registeredSystem, tick Tick) error {
 	var abort error
 
 	func() {

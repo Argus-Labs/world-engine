@@ -285,10 +285,10 @@ func TestSchemaEncodesWhatTheGamesCodecDoes(t *testing.T) {
 	schema, err := shardv2.ParseSchema(game.WireLock())
 	require.NoError(t, err)
 
-	shard, err := world.NewShard(world.ShardOptions{}, game.Modules()...)
+	w, err := world.New(world.Options{}, game.Modules()...)
 	require.NoError(t, err)
 
-	catalog, err := wire.BindText(shard.Schema(), game.WireLock(), game.WireCodecs()...)
+	catalog, err := wire.BindText(w.Schema(), game.WireLock(), game.WireCodecs()...)
 	require.NoError(t, err)
 
 	attacks, err := wire.CodecFor[game.AttackPlayer](catalog)

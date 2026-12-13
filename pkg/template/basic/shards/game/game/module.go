@@ -1,7 +1,7 @@
 // Package game is the example game: players with health who attack each other, and a graveyard
 // for the ones who lose.
 //
-// Everything the shard keeps and every message it takes or sends is declared in Module. The
+// Everything the world keeps and every message it takes or sends is declared in Module. The
 // wire schema of those types is pinned in world.lock, and wire.gen.go holds their codecs:
 // run `world gen` after changing a type, and commit what it writes.
 package game
@@ -40,7 +40,7 @@ func Module() world.ModuleDef {
 	)
 }
 
-// Modules is the shard's manifest: the game's own module, and the framework modules it uses.
+// Modules is the list of modules that make up the world.
 // transport.Module declares the signals with which the host tells the game about its sessions.
 //
 // `world gen` reads this function: a framework module named here gets its types into

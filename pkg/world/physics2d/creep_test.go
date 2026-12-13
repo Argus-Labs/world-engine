@@ -30,7 +30,7 @@ func creepGroups() []world.Identity {
 // buildCreepScene is a scene with nothing in it but things at rest: four stacks of ten boxes, a
 // pyramid eight boxes wide, balls on the ground, and boxes held by friction on a 15 degree ramp.
 // With sleep false no body in it ever falls asleep.
-func buildCreepScene(t testing.TB, s *world.Shard, sleep bool) {
+func buildCreepScene(t testing.TB, s *world.World, sleep bool) {
 	t.Helper()
 
 	resting := func(shape physics.ColliderShape) physics.PhysicsBody2D {
@@ -84,7 +84,7 @@ func buildCreepScene(t testing.TB, s *world.Shard, sleep bool) {
 
 type creepPose map[world.Entity]physics.Vec2
 
-func creepPoses(s *world.Shard) (creepPose, int) {
+func creepPoses(s *world.World) (creepPose, int) {
 	poses := make(creepPose)
 	awake := 0
 
@@ -126,7 +126,7 @@ type creepRun struct {
 func measureCreep(t *testing.T, run creepRun) (map[world.Identity]creepResult, int) {
 	t.Helper()
 
-	s, err := world.NewShard(world.ShardOptions{TickRate: run.hz},
+	s, err := world.New(world.Options{TickRate: run.hz},
 		physics.Module(physics.Config{Gravity: vec(0, -10)}))
 	require.NoError(t, err)
 	buildCreepScene(t, s, run.sleep)

@@ -124,7 +124,7 @@ type queueBase struct {
 	pushedAt       unsafe.Pointer
 }
 
-// digest returns the queue's part of the shard digest. pow stands for the length.
+// digest returns the queue's part of the world digest. pow stands for the length.
 func (q *queueBase) digest() uint64 {
 	return fold(q.hash^fold(q.pow^q.seed, hashK1), hashK3)
 }
@@ -339,7 +339,7 @@ func (q *queue[T]) checkpoint() queueCheckpoint {
 func (c *queueCopy[T]) restore(raw anyQueue) {
 	q, ok := raw.(*queue[T])
 	if !ok {
-		panic("world: checkpoint does not match the shard's queues")
+		panic("world: checkpoint does not match the world's queues")
 	}
 
 	q.clearItems()
@@ -362,7 +362,7 @@ func (p Push[T]) Push(v T) {
 }
 
 func (Push[T]) bindField(b *systemBinder, field reflect.Value) error {
-	q, err := lookupQueue[T](b.shard)
+	q, err := lookupQueue[T](b.world)
 	if err != nil {
 		return err
 	}
@@ -402,7 +402,7 @@ func (d Drain[T]) All() iter.Seq[T] {
 }
 
 func (Drain[T]) bindField(b *systemBinder, field reflect.Value) error {
-	q, err := lookupQueue[T](b.shard)
+	q, err := lookupQueue[T](b.world)
 	if err != nil {
 		return err
 	}
@@ -423,7 +423,7 @@ func (Drain[T]) bindField(b *systemBinder, field reflect.Value) error {
 	return nil
 }
 
-func lookupQueue[T any](s *Shard) (*queue[T], error) {
+func lookupQueue[T any](s *World) (*queue[T], error) {
 	goType := reflect.TypeFor[T]()
 
 	raw, ok := s.queuesByType[goType]

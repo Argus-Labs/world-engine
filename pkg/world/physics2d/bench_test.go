@@ -12,7 +12,7 @@ import (
 
 // The benchmarks of the physics module.
 //
-// They run on a raw world.Shard, driven the way a host drives it: one Tick call per tick. The
+// They run on a raw world.World, driven the way a host drives it: one Tick call per tick. The
 // worldtest harness the tests use runs every tick on two shards and compares them, which is
 // not what a game pays.
 //
@@ -77,7 +77,7 @@ func (s benchProbe) Run(world.Tick) {
 // benchShard is one shard running the physics module, and what a benchmark knows about its scene.
 type benchShard struct {
 	b     *testing.B
-	shard *world.Shard
+	shard *world.World
 	ask   *func(q physics.Query)
 
 	// spawned counts the bodies of the scene; moving lists the ones that are not static, whose
@@ -95,17 +95,17 @@ type benchShard struct {
 	resleep int
 }
 
-// benchNewShard builds a shard from mods, in that order, with the probe after them: a query the
+// benchNewWorld builds a shard from mods, in that order, with the probe after them: a query the
 // probe makes sees the world the step left.
-func benchNewShard(b *testing.B, mods ...world.ModuleDef) *benchShard {
+func benchNewWorld(b *testing.B, mods ...world.ModuleDef) *benchShard {
 	b.Helper()
 
 	s := &benchShard{b: b, ask: new(func(q physics.Query))}
 	mods = append(mods, world.Module("benchprobe", world.System(benchProbe{ask: s.ask})))
 
-	shard, err := world.NewShard(world.ShardOptions{TickRate: benchTickRate}, mods...)
+	shard, err := world.New(world.Options{TickRate: benchTickRate}, mods...)
 	if err != nil {
-		b.Fatalf("NewShard: %v", err)
+		b.Fatalf("New: %v", err)
 	}
 
 	s.shard = shard
@@ -357,7 +357,7 @@ func benchScene(b *testing.B, kind string, n int) *benchShard {
 		gravity = physics.Vec2{}
 	}
 
-	s := benchNewShard(b, physics.Module(physics.Config{Gravity: gravity}))
+	s := benchNewWorld(b, physics.Module(physics.Config{Gravity: gravity}))
 
 	switch kind {
 	case benchSparse:
@@ -536,7 +536,7 @@ func BenchmarkSteady600(b *testing.B) {
 func benchStepScene(b *testing.B, n, workers int) {
 	b.Helper()
 
-	s := benchNewShard(b, physics.Module(physics.Config{Gravity: vec(0, -10), Workers: workers}))
+	s := benchNewWorld(b, physics.Module(physics.Config{Gravity: vec(0, -10), Workers: workers}))
 
 	floor := withFilter(withFriction(box(200, 1), 0.5), 0xFFFF, 0xFFFF, 0)
 	floor.Density = 0
@@ -585,7 +585,7 @@ func BenchmarkStepWorkers(b *testing.B) {
 func benchQueryScene(b *testing.B, n int) *benchShard {
 	b.Helper()
 
-	s := benchNewShard(b, physics.Module(physics.Config{}))
+	s := benchNewWorld(b, physics.Module(physics.Config{}))
 
 	shape := withFilter(circle(1), 0xFFFF, 0xFFFF, 0)
 	shape.Density = 0

@@ -1,6 +1,6 @@
 # physics2d
 
-2D rigid-body physics for a World shard, on the Go port of Box2D v3 in
+2D rigid-body physics for World simulations, on the Go port of Box2D v3 in
 [`pkg/box2d`](../../box2d).
 
 The reference is the package documentation: `go doc ./pkg/world/physics2d`, or
@@ -14,19 +14,19 @@ run under names that start with `readme` (`Hero` here is `readmeHero` there).
 ## Adding the module
 
 ```go
-shard, err := world.NewShard(world.ShardOptions{TickRate: 60},
+w, err := world.New(world.Options{TickRate: 60},
 	physics2d.Module(physics2d.Config{Gravity: physics2d.Vec2{Y: -10}}),
 	game.Module(),
 )
 ```
 
-- `Config` has no tick rate to keep in step with the shard's: the step advances Box2D by one tick
-  of the shard, whatever its rate.
+- `Config` has no tick rate to keep in step with the world's: the step advances Box2D by one tick
+  of the world, whatever its rate.
 - Where the module stands in the list decides what runs before the step and what runs after it:
-  see "Where the step runs" in the package documentation. A shard that declares stages names the
+  see "Where the step runs" in the package documentation. A world that declares stages names the
   step's stage in `Config.Stage`.
-- A shard takes the module once. A `ModuleDef` holds no simulation state, so one value can be
-  given to several shards, and two shards in one process simulate independently.
+- A world takes the module once. A `ModuleDef` holds no simulation state, so one value can be
+  given to several worlds, and two worlds in one process simulate independently.
 
 ## Giving an entity a body
 
@@ -82,7 +82,7 @@ Two mistakes are easy to make here, and neither is reported:
 - A shape whose `CategoryBits` or `MaskBits` is zero collides with nothing, and passes
   `Validate`. Set both on every shape.
 
-A body whose numbers `Validate` refuses is different: it is logged once, through the shard's
+A body whose numbers `Validate` refuses is different: it is logged once, through the world's
 log, and left out of the simulation until its components change.
 
 ## Shapes
@@ -172,7 +172,7 @@ func (s groundCheck) Run(world.Tick) {
 }
 ```
 
-A query never finds "no world yet". If the shard dropped the Box2D world since the last step,
+A query never finds "no world yet". If the module dropped its Box2D world since the last step,
 the query builds it from the tables first: see "The Box2D world is a cache" in the package
 documentation.
 
@@ -181,7 +181,7 @@ A query leaves sensors out unless its filter sets `IncludeSensors`.
 ## Contact signals
 
 The step sends `ContactBegin`, `ContactEnd`, `TriggerBegin` and `TriggerEnd`. A system scheduled
-after the step receives them; one scheduled before it is refused when the shard is built. Each
+after the step receives them; one scheduled before it is refused when the world is built. Each
 carries both entities and both collider slots, so the shape that was hit can be looked up:
 
 ```go
@@ -224,7 +224,7 @@ func (s landings) landed(e, other world.Entity, shape int) {
 ## No access to the Box2D world
 
 The plugin this module replaces handed out its Box2D world (`Engine()`, `BodyID`, `ShapeIDs`) and
-had a `Reset`. The module has none of them. The Box2D world is a cache the shard drops and
+had a `Reset`. The module has none of them. The Box2D world is a cache the module drops and
 rebuilds, so nothing outside the module may hold it or an id from it, and a game never has to
 reset it: a state that is loaded or restored is simulated from its tables.
 

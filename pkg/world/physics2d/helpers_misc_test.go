@@ -284,7 +284,7 @@ func miscNewWorldLogged(t testing.TB, sink slog.Handler, opts ...worldOption) *w
 		nanReported: make(map[world.Entity]bool),
 	}
 
-	h.w = worldtest.NewWithOptions(t, world.ShardOptions{TickRate: cfg.tickRate, Log: sink},
+	h.w = worldtest.NewWithOptions(t, world.Options{TickRate: cfg.tickRate, Log: sink},
 		physics.Module(physics.Config{Gravity: cfg.gravity, SubSteps: cfg.subSteps, Workers: cfg.workers}),
 		probeModule(h.ask),
 	)

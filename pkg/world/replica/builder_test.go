@@ -437,7 +437,7 @@ func TestReset(t *testing.T) {
 	assert.Len(t, frame.GetEvents(), 1)
 	assert.Len(t, frame.GetReplies(), 1)
 
-	// A singleton set back to zero is an upsert with an empty value. The PerShard one is untouched.
+	// A singleton set back to zero is an upsert with an empty value. The PerWorld one is untouched.
 	require.Len(t, frame.GetSingletons(), 1)
 	assert.Equal(t, typeID[Score](w), frame.GetSingletons()[0].GetTypeId())
 	assert.Empty(t, frame.GetSingletons()[0].GetValue())
@@ -657,7 +657,7 @@ func TestBuilderNeedsTheShardsCatalog(t *testing.T) {
 
 	w := newWorld(t)
 
-	other, err := world.NewShard(world.ShardOptions{}, world.Module("other",
+	other, err := world.New(world.Options{}, world.Module("other",
 		world.Component[struct{ N int64 }](world.Public),
 	))
 	require.Error(t, err, "an unnamed type cannot be registered")
@@ -665,7 +665,7 @@ func TestBuilderNeedsTheShardsCatalog(t *testing.T) {
 
 	type Extra struct{ N int64 }
 
-	other, err = world.NewShard(world.ShardOptions{}, world.Module("other",
+	other, err = world.New(world.Options{}, world.Module("other",
 		world.Component[Extra](world.Public),
 	))
 	require.NoError(t, err)

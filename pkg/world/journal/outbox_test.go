@@ -14,7 +14,7 @@ import (
 )
 
 // held returns the IDs of the messages a shard's outboxes hold, in ID order.
-func held(shard *world.Shard) []world.OutboxID {
+func held(shard *world.World) []world.OutboxID {
 	view := shard.View()
 
 	var ids []world.OutboxID

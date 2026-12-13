@@ -154,7 +154,7 @@ func newWorld(t testing.TB, opts ...worldOption) *worldHelper {
 		nanReported: make(map[world.Entity]bool),
 	}
 
-	h.w = worldtest.NewWithOptions(t, world.ShardOptions{TickRate: cfg.tickRate},
+	h.w = worldtest.NewWithOptions(t, world.Options{TickRate: cfg.tickRate},
 		physics.Module(physics.Config{Gravity: cfg.gravity, SubSteps: cfg.subSteps, Workers: cfg.workers}),
 		probeModule(h.ask),
 	)

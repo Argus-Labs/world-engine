@@ -16,8 +16,8 @@ type Config struct {
 	// count, so this changes how long a step takes and nothing else. It pays off from several
 	// hundred awake bodies up.
 	Workers int
-	// Stage is the stage the step runs in. It must be set when the shard declares stages, and
-	// left empty when it does not: the step then runs where the module stands among the shard's
+	// Stage is the stage the step runs in. It must be set when the world declares stages, and
+	// left empty when it does not: the step then runs where the module stands among the world's
 	// modules.
 	Stage world.StageName
 }
@@ -42,7 +42,7 @@ func Module(cfg Config) world.ModuleDef {
 		world.Signal[ContactEnd](),
 		world.Signal[TriggerBegin](),
 		world.Signal[TriggerEnd](),
-		// A new engine for every shard built from this manifest: a test harness builds two.
+		// A new engine for every world built from this manifest: a test harness builds two.
 		world.Resource(func() *engine { return newEngine(cfg) }),
 	}
 

@@ -129,7 +129,7 @@
 // A destination that cannot be reached holds its messages in the sender's outbox, and holds up
 // no other destination. [Stats] and the link's metrics report how many messages the outbox holds
 // and how old the oldest is. The outbox is bounded per destination when the shard sets
-// world.ShardOptions.Outbox: with [Sizer] measuring messages as the link publishes them and
+// world.Options.Outbox: with [Sizer] measuring messages as the link publishes them and
 // MessageBytes at the broker's max_payload, Post.To refuses, in the tick that posts it, a message
 // the broker would refuse, and a post to a destination that holds its budget.
 //

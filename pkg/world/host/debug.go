@@ -92,15 +92,15 @@ func (d *debugService) Introspect(
 		SchemaHash:    hash[:],
 		Lock:          h.opts.Lock,
 		StreamEpoch:   h.meta.StreamEpoch,
-		InitSystems:   debugSystems(h.shard.InitSchedule()),
-		Systems:       debugSystems(h.shard.Schedule()),
+		InitSystems:   debugSystems(h.world.InitSchedule()),
+		Systems:       debugSystems(h.world.Schedule()),
 	}
 
 	for _, stage := range h.opts.Stages {
 		resp.Stages = append(resp.Stages, string(stage))
 	}
 
-	schema := h.shard.Schema()
+	schema := h.world.Schema()
 	for i := range schema {
 		entry := &schema[i]
 
@@ -110,7 +110,7 @@ func (d *debugService) Introspect(
 			SyncEvery: uint32(max(entry.SyncEvery, 0)), //nolint:gosec // a small interval
 			Senders:   senderNames(entry.From),
 			External:  entry.External,
-			PerShard:  entry.PerShard,
+			PerShard:  entry.PerWorld,
 		}
 
 		if entry.Kind == world.KindComponent || entry.Kind == world.KindSingleton {
@@ -181,7 +181,7 @@ func (d *debugService) Pause(
 
 	if err := d.between(ctx, func() {
 		h.loop.paused = true
-		tick = h.shard.TickNum()
+		tick = h.world.TickNum()
 		// No tick follows to carry the last tick's commit record to storage: hand it over now,
 		// so that the tick becomes durable, and its frames go out and the links are told when the
 		// writer wakes the loop.
@@ -250,7 +250,7 @@ func (d *debugService) Step(
 		// storage now, not with a next tick.
 		h.driver.Flush()
 
-		tick = h.shard.TickNum()
+		tick = h.world.TickNum()
 	}); err != nil {
 		return nil, err
 	}
@@ -330,7 +330,7 @@ const rowCost = 16
 // as soon as what it rendered passes Options.DebugStateLimit, which bounds how long it holds the
 // loop.
 func (h *Host) state(req *worldv2.GetStateRequest) (*worldv2.GetStateResponse, error) {
-	view := h.shard.View()
+	view := h.world.View()
 	render := stateRenderer{
 		catalog: h.catalog, json: !req.GetOmitJson(), only: req.GetTypes(), limit: h.opts.DebugStateLimit,
 	}
@@ -338,7 +338,7 @@ func (h *Host) state(req *worldv2.GetStateRequest) (*worldv2.GetStateResponse, e
 	resp := &worldv2.GetStateResponse{
 		IsPaused:   h.loop.paused,
 		TickHeight: uint64(view.Tick()),
-		Digest:     h.shard.Digest(),
+		Digest:     h.world.Digest(),
 	}
 
 	if !req.GetOmitEntities() && !render.entities(view, resp) {

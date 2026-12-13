@@ -29,7 +29,7 @@ type reference struct {
 	sampleEvery world.TickNum
 
 	mu      sync.Mutex
-	shard   *world.Shard
+	shard   *world.World
 	samples map[world.TickNum][]replicatest.State
 	// recovered is what the players may see of the state the shard came back with, at tick
 	// recoveredAt, and final what they may see of the state it stopped with.
@@ -50,7 +50,7 @@ func (r *reference) visible() []replicatest.State {
 	return out
 }
 
-func (r *reference) Recovered(shard *world.Shard, _ uint64, _ world.TickNum) error {
+func (r *reference) Recovered(shard *world.World, _ uint64, _ world.TickNum) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 

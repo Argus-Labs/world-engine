@@ -81,7 +81,7 @@ func game(players int, extra ...world.ModuleDef) []world.ModuleDef {
 // gameLock returns the wire lock of a game: combat's own lock, grown by what the extra modules
 // declare, the way `world gen` grows a game's lock when a module is added to it.
 func gameLock(mods []world.ModuleDef) (string, error) {
-	shard, err := world.NewShard(world.ShardOptions{}, mods...)
+	shard, err := world.New(world.Options{}, mods...)
 	if err != nil {
 		return "", fmt.Errorf("build the test game: %w", err)
 	}

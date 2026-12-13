@@ -32,7 +32,7 @@ func ImmutablePkgPath() string {
 	return reflect.TypeFor[immutable.Slice[int]]().PkgPath()
 }
 
-// Reflect derives the schema of a shard from the types it registered, as [world.Shard.Schema]
+// Reflect derives the schema of a shard from the types it registered, as [world.World.Schema]
 // lists them. Signals are left out unless they are External: only those cross the shard's edge.
 func Reflect(entries []world.SchemaEntry) (Schema, error) {
 	schema, _, err := reflectDecls(entries, false)

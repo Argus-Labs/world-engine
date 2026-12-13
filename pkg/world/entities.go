@@ -30,7 +30,7 @@ type entitySlot struct {
 	fresh bool
 	owner Identity
 	// seq is the entity's number in spawn order: every spawn takes the next one. It is what makes
-	// "in spawn order" a property of the state, so a restored shard iterates as the original did.
+	// "in spawn order" a property of the state, so a restored world iterates as the original did.
 	seq uint64
 	// parent is the slot of the entity this one was spawned as a child of. It never changes.
 	parent uint32
@@ -475,7 +475,7 @@ func (es *entityStore) release(idx uint32, report bool) {
 }
 
 // commitReset empties the store: no slots, no free list, spawn numbering back at the start. The
-// next entity spawned gets the ID the first entity of a new shard gets. With report set it lists
+// next entity spawned gets the ID the first entity of a new world gets. With report set it lists
 // every entity that was alive when the tick started as destroyed.
 func (es *entityStore) commitReset(report bool) {
 	if report {
@@ -572,7 +572,7 @@ func (es *entityStore) rebuildOwners() {
 	}
 }
 
-// digest returns the entity store's part of the shard digest.
+// digest returns the entity store's part of the world digest.
 func (es *entityStore) digest() uint64 {
 	h := fold(es.acc^fold(uint64(len(es.slots))^hashK0, hashK1), fold(uint64(len(es.free))^hashK2, hashK3))
 	return mix(h, es.seq)
@@ -617,7 +617,7 @@ func freeTerm(pos int, idx uint32) uint64 {
 
 // load replaces the entity store with the source's. It checks that the slots and the free list
 // agree (the free list holds exactly the slots that are neither alive nor retired, each once) and
-// that the parent links describe a forest a shard could have built: every parent is alive, was
+// that the parent links describe a forest a world could have built: every parent is alive, was
 // spawned before its child and has the same owner, and no two entities share a spawn number.
 func (es *entityStore) load(src StateSource) error {
 	n := src.EntitySlots()
@@ -750,7 +750,7 @@ func (en Entities) Spawn(owner Identity) Entity {
 //
 // If parent is not alive, SpawnChild spawns nothing and returns the zero Entity, which no table
 // accepts a row for: the effect a system meant to attach to a dead entity is dropped, and counted
-// in Shard.DroppedWrites.
+// in World.DroppedWrites.
 func (en Entities) SpawnChild(parent Entity) Entity {
 	return en.store.spawnChild(parent)
 }
@@ -780,7 +780,7 @@ func (en Entities) Parent(e Entity) Entity {
 }
 
 // Children yields the live children of e in the order they were spawned. It costs time in the
-// number of children e has, whatever the size of the shard. Destroying children during the loop
+// number of children e has, whatever the size of the world. Destroying children during the loop
 // is safe; children spawned during it are not visited.
 func (en Entities) Children(e Entity) iter.Seq[Entity] {
 	return en.store.children(e)
@@ -795,7 +795,7 @@ func (en Entities) OwnedBy(id Identity) iter.Seq[Entity] {
 //nolint:unparam // Implements fieldBinder.
 func (Entities) bindField(b *systemBinder, field reflect.Value) error {
 	b.access.entities = true
-	field.Set(reflect.ValueOf(Entities{store: b.shard.ents}))
+	field.Set(reflect.ValueOf(Entities{store: b.world.ents}))
 
 	return nil
 }

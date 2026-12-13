@@ -3,10 +3,10 @@
 //
 // # Using it
 //
-// Add the module to the shard, and give an entity a [Transform2D], a [Velocity2D] and a
+// Add the module to the world, and give an entity a [Transform2D], a [Velocity2D] and a
 // [PhysicsBody2D] to have it simulated:
 //
-//	shard, err := world.NewShard(opts,
+//	w, err := world.New(opts,
 //		physics2d.Module(physics2d.Config{Gravity: physics2d.Vec2{Y: -10}}),
 //		game.Module(),
 //	)
@@ -27,7 +27,7 @@
 // fails is logged once and left out of the simulation, as if it had no body, until its components
 // change. Validate holds every number to a range ([MaxCoordinate], [MaxExtent], [MinExtent],
 // [MaxSpeed] and the rest) inside which Box2D's arithmetic stays finite and its preconditions
-// hold: no component value makes the step panic, and a panic in a system stops the shard.
+// hold: no component value makes the step panic, and a panic in a system stops the world.
 //
 // The step holds what it writes to the same rule. A body the simulation carries past
 // MaxCoordinate, as one that falls out of the world is, gets its last pose written and is then
@@ -48,7 +48,7 @@
 // With stages, name the step's stage in [Config]. Without them, list the module between the
 // modules of the two groups. Whatever a system writes after the step is applied by the next
 // tick's step. A system that receives a contact signal and is scheduled before the step is
-// refused when the shard is built.
+// refused when the world is built.
 //
 // The four signals are not events: no client receives them. A game that wants clients to see a
 // hit emits an event of its own from the system that handles the signal. Signals of one type come
@@ -57,7 +57,7 @@
 // # The Box2D world is a cache
 //
 // The module keeps its Box2D world in a derived resource (world.Derived). It is not in a
-// snapshot, a checkpoint or the digest. The shard tells the module to drop it on every tick a
+// snapshot, a checkpoint or the digest. The simulation drops this cache on every tick a
 // snapshot is taken of, when a tick aborts, on a reset, and when state is loaded or restored; the
 // step of the next tick then builds a new Box2D world from the tables and steps it, in that same
 // tick. Because the live run drops the world on the same ticks a recovery would start from, a run
@@ -75,7 +75,7 @@
 // in between, as always. A world built by a query inside a command that is then rejected is
 // dropped with the command, whatever the command wrote, and the next query builds it again. It may
 // hold the command's writes; and even when it does not, the writes after it would reach Box2D
-// through the step's sync, where a shard that never got the command builds its world at the step
+// through the step's sync, where a simulation that never got the command builds its Box2D world
 // from the final tables, and the two are not the same. The cost: on the tick after the world was
 // dropped, each rejected command whose query builds the world builds it again. With 3,000 bodies,
 // 200 such commands take about a second (Argus-Labs/world-engine#1257).

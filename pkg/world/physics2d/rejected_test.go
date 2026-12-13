@@ -86,11 +86,11 @@ func TestRejectedCommandLeavesNoBodyBehind(t *testing.T) {
 		stagePhysics world.StageName = "physics"
 	)
 
-	newShard := func(t *testing.T) (*world.Shard, world.Entity) {
+	newShard := func(t *testing.T) (*world.World, world.Entity) {
 		t.Helper()
 
-		shard, err := world.NewShard(
-			world.ShardOptions{TickRate: 20, Stages: []world.StageName{stageGame, stagePhysics}},
+		shard, err := world.New(
+			world.Options{TickRate: 20, Stages: []world.StageName{stageGame, stagePhysics}},
 			world.Module("probe",
 				world.Command[moveCmd](),
 				world.Command[probeCmd](),
@@ -118,11 +118,11 @@ func TestRejectedCommandLeavesNoBodyBehind(t *testing.T) {
 
 	for _, drop := range []struct {
 		name string
-		drop func(t *testing.T, shard *world.Shard)
+		drop func(t *testing.T, shard *world.World)
 	}{
-		{"kept", func(*testing.T, *world.Shard) {}},
-		{"invalidated", func(_ *testing.T, shard *world.Shard) { shard.InvalidateResources() }},
-		{"restored", func(t *testing.T, shard *world.Shard) {
+		{"kept", func(*testing.T, *world.World) {}},
+		{"invalidated", func(_ *testing.T, shard *world.World) { shard.InvalidateResources() }},
+		{"restored", func(t *testing.T, shard *world.World) {
 			same, _ := newShard(t)
 			require.NoError(t, shard.Load(same.View()))
 		}},
@@ -203,7 +203,7 @@ func (s asker) Run(world.Tick) {
 
 // newAskShard is a shard with n sleeping circles 2 m apart along x and the asker before the step,
 // after the tick that built its first world. builds is what the asker last noted.
-func newAskShard(tb testing.TB, n int) (*world.Shard, *int) {
+func newAskShard(tb testing.TB, n int) (*world.World, *int) {
 	tb.Helper()
 
 	const (
@@ -213,8 +213,8 @@ func newAskShard(tb testing.TB, n int) (*world.Shard, *int) {
 
 	builds := new(int)
 
-	shard, err := world.NewShard(
-		world.ShardOptions{TickRate: 20, Stages: []world.StageName{stageGame, stagePhysics}},
+	shard, err := world.New(
+		world.Options{TickRate: 20, Stages: []world.StageName{stageGame, stagePhysics}},
 		world.Module("ask",
 			world.Command[askCmd](),
 			world.Singleton[probeSeen](),
@@ -402,7 +402,7 @@ func (s heldWriter) Run(world.Tick) {
 
 // newHeldWriteShard is a shard with one body asleep at the origin and the held writer before the
 // step, after the tick that built its first world.
-func newHeldWriteShard(t *testing.T) (*world.Shard, world.Entity) {
+func newHeldWriteShard(t *testing.T) (*world.World, world.Entity) {
 	t.Helper()
 
 	const (
@@ -412,8 +412,8 @@ func newHeldWriteShard(t *testing.T) (*world.Shard, world.Entity) {
 
 	target := new(world.Entity)
 
-	shard, err := world.NewShard(
-		world.ShardOptions{TickRate: 20, Stages: []world.StageName{stageGame, stagePhysics}},
+	shard, err := world.New(
+		world.Options{TickRate: 20, Stages: []world.StageName{stageGame, stagePhysics}},
 		world.Module("held",
 			world.Command[heldWriteCmd](),
 			world.Command[probeCmd](),
@@ -616,7 +616,7 @@ func (s piler) Run(world.Tick) {
 
 // newPileShard is a shard under gravity with a box far away in the lowest entity slot, the ground,
 // and a pile of twelve boxes on it, three ticks in. It returns the entities in that order.
-func newPileShard(t *testing.T) (*world.Shard, []world.Entity) {
+func newPileShard(t *testing.T) (*world.World, []world.Entity) {
 	t.Helper()
 
 	const (
@@ -624,8 +624,8 @@ func newPileShard(t *testing.T) (*world.Shard, []world.Entity) {
 		stagePhysics world.StageName = "physics"
 	)
 
-	shard, err := world.NewShard(
-		world.ShardOptions{TickRate: 20, Stages: []world.StageName{stageGame, stagePhysics}},
+	shard, err := world.New(
+		world.Options{TickRate: 20, Stages: []world.StageName{stageGame, stagePhysics}},
 		world.Module("pile",
 			world.Command[pileQueryCmd](),
 			world.Command[pileWriteQueryCmd](),
@@ -667,7 +667,7 @@ func newPileShard(t *testing.T) (*world.Shard, []world.Entity) {
 }
 
 // requireTwinFor120Ticks fails at the first of the next 120 ticks on which shard and twin differ.
-func requireTwinFor120Ticks(t *testing.T, shard, twin *world.Shard) {
+func requireTwinFor120Ticks(t *testing.T, shard, twin *world.World) {
 	t.Helper()
 
 	for i := range 120 {
@@ -714,7 +714,7 @@ func TestRejectedQueryLeavesNoTraceForLaterWrites(t *testing.T) {
 			twin, _ := newPileShard(t)
 
 			if c.freeSlot {
-				for _, s := range []*world.Shard{shard, twin} {
+				for _, s := range []*world.World{shard, twin} {
 					s.Destroy(ents[0])
 
 					_, err := s.Tick(world.TickInput{})

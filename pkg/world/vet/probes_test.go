@@ -22,7 +22,7 @@ func firstDigests(t *testing.T, mod world.ModuleDef) (uint64, uint64) {
 	var digests [2]uint64
 
 	for i := range digests {
-		shard, err := world.NewShard(world.ShardOptions{}, mod)
+		shard, err := world.New(world.Options{}, mod)
 		require.NoError(t, err)
 
 		res, err := shard.Tick(world.TickInput{})

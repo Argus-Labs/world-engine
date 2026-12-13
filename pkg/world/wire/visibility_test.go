@@ -28,7 +28,7 @@ func TestLockRecordsVisibility(t *testing.T) {
 		Move   struct{ N int }
 	)
 
-	shard, err := world.NewShard(world.ShardOptions{}, world.Module("game",
+	shard, err := world.New(world.Options{}, world.Module("game",
 		world.Component[Seen](world.Public),
 		world.Component[Mine](world.Owner),
 		world.Component[Hidden](),
@@ -357,8 +357,8 @@ func TestBootAcrossAVisibilityChange(t *testing.T) {
 
 	type Health struct{ HP int }
 
-	module := func(visibility world.Visibility) *world.Shard {
-		shard, err := world.NewShard(world.ShardOptions{},
+	module := func(visibility world.Visibility) *world.World {
+		shard, err := world.New(world.Options{},
 			world.Module("game", world.Component[Health](visibility), world.System[bootSystem]()))
 		require.NoError(t, err)
 

@@ -41,7 +41,7 @@ func (h *fzHarness) tree(t *testing.T) fzTree {
 		h.d.m.setA(h.d.born(want), v)
 		h.d.m.commitSetup()
 
-		for _, s := range []*world.Shard{h.first, h.second} {
+		for _, s := range []*world.World{h.first, h.second} {
 			var (
 				got world.Entity
 				err error
@@ -163,7 +163,7 @@ func TestChildrenKeepSpawnOrder(t *testing.T) {
 		[]world.Entity{tree.root, tree.a, tree.b, tree.b1, tree.a2, late},
 		slices.Collect(h.first.OwnedBy(fzOwner2)))
 
-	loaded, err := world.NewShard(world.ShardOptions{}, fuzzModule())
+	loaded, err := world.New(world.Options{}, fuzzModule())
 	require.NoError(t, err)
 	require.NoError(t, loaded.Load(h.first.View()))
 	assert.Equal(t, want, slices.Collect(loaded.Children(tree.a)))
@@ -180,7 +180,7 @@ func TestChildrenKeepSpawnOrder(t *testing.T) {
 func TestSpawnChildOutOfTick(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewShard(world.ShardOptions{}, fuzzModule())
+	shard, err := world.New(world.Options{}, fuzzModule())
 	require.NoError(t, err)
 
 	alice := world.PlayerIdentity("alice")
@@ -278,7 +278,7 @@ func (s remWatcher) Run(world.Tick) {
 func TestRemovedYieldsTheRowsDeletedThisTick(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewShard(world.ShardOptions{}, world.Module("rem",
+	shard, err := world.New(world.Options{}, world.Module("rem",
 		world.Component[remHP](),
 		world.Component[remTag](),
 		world.Singleton[remLog](),
@@ -428,7 +428,7 @@ func TestDigestCoversRelations(t *testing.T) {
 	load := func(src world.StateSource) uint64 {
 		t.Helper()
 
-		shard, err := world.NewShard(world.ShardOptions{}, fuzzModule())
+		shard, err := world.New(world.Options{}, fuzzModule())
 		require.NoError(t, err)
 		require.NoError(t, shard.Load(src))
 		require.Equal(t, shard.Digest(), shard.RecomputeDigest())
@@ -482,7 +482,7 @@ func TestDigestCoversRelations(t *testing.T) {
 	digests := make([]uint64, 2)
 
 	for i, order := range [][]int64{{1, 2}, {2, 1}} {
-		shard, err := world.NewShard(world.ShardOptions{}, fuzzModule())
+		shard, err := world.New(world.Options{}, fuzzModule())
 		require.NoError(t, err)
 
 		for _, v := range order {

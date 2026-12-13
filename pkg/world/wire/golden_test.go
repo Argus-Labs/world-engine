@@ -339,10 +339,10 @@ func goldenOutbox() []world.Posted[kitchen.Parcel] {
 // slot was taken again, a free slot, owners, children and a grandchild, singletons, a queue with
 // items, an outbox with messages, and a few ticks on the clock. The one thing a system computes is
 // what the outbox holds, since only a system can post: the cook posts a parcel for every bell.
-func goldenShard(t *testing.T) *world.Shard {
+func goldenShard(t *testing.T) *world.World {
 	t.Helper()
 
-	shard, err := world.NewShard(world.ShardOptions{}, kitchen.Module(), pantry.Module())
+	shard, err := world.New(world.Options{}, kitchen.Module(), pantry.Module())
 	require.NoError(t, err)
 
 	scalars, shapes := goldenScalars(), goldenShapes()
@@ -421,7 +421,7 @@ func goldenShard(t *testing.T) *world.Shard {
 }
 
 // requireGoldenOutbox checks that a shard holds the messages of the golden state.
-func requireGoldenOutbox(t *testing.T, shard *world.Shard) {
+func requireGoldenOutbox(t *testing.T, shard *world.World) {
 	t.Helper()
 
 	held := world.OutboxOf[kitchen.Parcel](shard)
@@ -582,7 +582,7 @@ func TestGoldenBytes(t *testing.T) {
 		"the snapshot does not end with the outbox's message IDs and destinations")
 
 	// The checked-in snapshot restores, and the restored state writes the same snapshot.
-	restored, err := world.NewShard(world.ShardOptions{}, kitchen.Module(), pantry.Module())
+	restored, err := world.New(world.Options{}, kitchen.Module(), pantry.Module())
 	require.NoError(t, err)
 
 	source, err := wire.DecodeState(fx.generated, golden["snapshot"])

@@ -201,10 +201,10 @@ type matrixConfig struct {
 	gatherAlways bool
 }
 
-func newMatrixShard(t testing.TB, cfg matrixConfig) *world.Shard {
+func newMatrixShard(t testing.TB, cfg matrixConfig) *world.World {
 	t.Helper()
 
-	s, err := world.NewShard(world.ShardOptions{TickRate: cfg.tickRate},
+	s, err := world.New(world.Options{TickRate: cfg.tickRate},
 		world.Module("before", world.Singleton[probedBefore](),
 			world.System(probeBeforeStep{GatherAlways: cfg.gatherAlways})),
 		physics.Module(physics.Config{Gravity: vec(0, -10), Workers: cfg.workers}),
@@ -216,7 +216,7 @@ func newMatrixShard(t testing.TB, cfg matrixConfig) *world.Shard {
 }
 
 func matrixSpawn(
-	t testing.TB, s *world.Shard, owner world.Identity, at, v physics.Vec2, pb physics.PhysicsBody2D,
+	t testing.TB, s *world.World, owner world.Identity, at, v physics.Vec2, pb physics.PhysicsBody2D,
 ) world.Entity {
 	t.Helper()
 
@@ -226,7 +226,7 @@ func matrixSpawn(
 	return e
 }
 
-func buildMatrixScene(t testing.TB, s *world.Shard, cfg matrixConfig) {
+func buildMatrixScene(t testing.TB, s *world.World, cfg matrixConfig) {
 	t.Helper()
 
 	seed := cfg.seed
@@ -273,11 +273,11 @@ func buildMatrixScene(t testing.TB, s *world.Shard, cfg matrixConfig) {
 	}
 }
 
-func matrixOwned(s *world.Shard, owner world.Identity) []world.Entity {
+func matrixOwned(s *world.World, owner world.Identity) []world.Entity {
 	return slices.Collect(s.OwnedBy(owner))
 }
 
-func matrixEdit[T any](t testing.TB, s *world.Shard, e world.Entity, edit func(*T)) {
+func matrixEdit[T any](t testing.TB, s *world.World, e world.Entity, edit func(*T)) {
 	t.Helper()
 
 	v, ok := world.Get[T](s, e)
@@ -290,7 +290,7 @@ func matrixEdit[T any](t testing.TB, s *world.Shard, e world.Entity, edit func(*
 // piles fall asleep, and then does to them the things a rebuild must not get wrong: it fires a
 // bullet at a stack, pulls a box out of one, edits a body on the tick after a rebuild boundary
 // (every interval the matrix uses divides 100), and asks a body to sleep.
-func driveQuiet(t testing.TB, s *world.Shard, seed uint64, tick world.TickNum) {
+func driveQuiet(t testing.TB, s *world.World, seed uint64, tick world.TickNum) {
 	t.Helper()
 
 	if tick%90 == 45 {
@@ -351,7 +351,7 @@ func driveQuiet(t testing.TB, s *world.Shard, seed uint64, tick world.TickNum) {
 
 // driveMatrix makes the host edits of one tick, before the tick runs. What it does depends on
 // the seed, the tick number and the shard's state, and on nothing else.
-func driveMatrix(t testing.TB, s *world.Shard, cfg matrixConfig, tick world.TickNum) {
+func driveMatrix(t testing.TB, s *world.World, cfg matrixConfig, tick world.TickNum) {
 	t.Helper()
 
 	seed := cfg.seed
@@ -476,7 +476,7 @@ func hashContact(b bitHash, c physics.Contact) {
 	b.flag(c.HasPoint)
 }
 
-func recordMatrixTick(t testing.TB, s *world.Shard, res world.TickResult) matrixRecord {
+func recordMatrixTick(t testing.TB, s *world.World, res world.TickResult) matrixRecord {
 	t.Helper()
 
 	rec := matrixRecord{Tick: res.Tick, Digest: res.Digest}
@@ -522,7 +522,7 @@ func recordMatrixTick(t testing.TB, s *world.Shard, res world.TickResult) matrix
 // runMatrix ticks s up to and including tick `to` and returns one record per tick. atBoundary is
 // called after each tick, once the live run's invalidation for it has happened.
 func runMatrix(
-	t testing.TB, s *world.Shard, cfg matrixConfig, to world.TickNum, atBoundary func(world.TickNum),
+	t testing.TB, s *world.World, cfg matrixConfig, to world.TickNum, atBoundary func(world.TickNum),
 ) []matrixRecord {
 	t.Helper()
 
@@ -583,7 +583,7 @@ func requireSameRecords(t testing.TB, want, got []matrixRecord, what string) {
 // touchingBodies lists the dynamic bodies in a touching pair of solid shapes that are awake, and
 // the ones that are asleep. The first are the bodies whose solver state a rebuild throws away; the
 // second are the ones a rebuild has to leave asleep and still keep track of.
-func touchingBodies(s *world.Shard) ([]world.Entity, []world.Entity) {
+func touchingBodies(s *world.World) ([]world.Entity, []world.Entity) {
 	contacts, _ := world.GetSingleton[physics.ActiveContacts](s)
 
 	var entities []world.Entity
@@ -615,7 +615,7 @@ func touchingBodies(s *world.Shard) ([]world.Entity, []world.Entity) {
 	return awake, asleep
 }
 
-func awakeTouching(s *world.Shard) int {
+func awakeTouching(s *world.World) int {
 	awake, _ := touchingBodies(s)
 
 	return len(awake)
@@ -650,7 +650,7 @@ func restoreMatrix(t *testing.T, cfg matrixConfig, ticks, span world.TickNum) ma
 
 	type restored struct {
 		from  world.TickNum
-		shard *world.Shard
+		shard *world.World
 	}
 
 	live := newMatrixShard(t, cfg)
@@ -848,7 +848,7 @@ func TestRestoreMatrixNegativeControl(t *testing.T) {
 		cfg := matrixConfig{seed: 0xC0FFEE + seed*7919, every: 100, tickRate: 60}
 
 		var (
-			fresh   *world.Shard
+			fresh   *world.World
 			touched int
 		)
 

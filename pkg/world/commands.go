@@ -56,7 +56,7 @@ func (q *cmdQueue[T]) admit(sender Identity, body any, reply int) bool {
 	return ok
 }
 
-// inputBody copies an input body out of the interface it arrived in. The shard found the target
+// inputBody copies an input body out of the interface it arrived in. The world found the target
 // by the body's type, so body is a T or a *T; it reports false for a nil *T.
 func inputBody[T any](body any) (T, bool) {
 	switch b := body.(type) {
@@ -112,17 +112,17 @@ type Cmds[T any] struct {
 // from inside f or from inside an Update callback. A panic in f is not a rejection: it aborts the
 // tick.
 func (c Cmds[T]) Each(f func(Cmd[T]) error) {
-	shard := c.ctx.shard
+	world := c.ctx.world
 
-	if shard.tx.inEach {
+	if world.tx.inEach {
 		panic("world: Cmds.Each called inside Cmds.Each")
 	}
 
-	if shard.tx.updating > 0 {
+	if world.tx.updating > 0 {
 		panic("world: Cmds.Each called inside Write.Update")
 	}
 
-	shard.tx.inEach = true
+	world.tx.inEach = true
 
 	for i := range c.queue.items {
 		item := &c.queue.items[i]
@@ -130,20 +130,20 @@ func (c Cmds[T]) Each(f func(Cmd[T]) error) {
 			continue
 		}
 
-		shard.openSavepoint(c.ctx)
+		world.openSavepoint(c.ctx)
 
 		err := f(item.cmd)
 		if err != nil {
-			shard.rollbackSavepoint(c.ctx)
-			shard.replyError(&shard.replies[item.reply], err)
+			world.rollbackSavepoint(c.ctx)
+			world.replyError(&world.replies[item.reply], err)
 		} else {
-			shard.closeSavepoint(c.ctx)
+			world.closeSavepoint(c.ctx)
 		}
 
 		item.done = true
 	}
 
-	shard.tx.inEach = false
+	world.tx.inEach = false
 }
 
 // Len returns how many commands of type T arrived this tick.
@@ -154,7 +154,7 @@ func (c Cmds[T]) Len() int {
 func (Cmds[T]) bindField(b *systemBinder, field reflect.Value) error {
 	goType := reflect.TypeFor[T]()
 
-	raw, ok := b.shard.cmdsByType[goType]
+	raw, ok := b.world.cmdsByType[goType]
 	if !ok {
 		return fmt.Errorf("%w: command %s", ErrUndeclaredType, goType.String())
 	}
@@ -224,8 +224,8 @@ func refuse(r *Reply, code ReplyCode, message string, err error) {
 
 // replyError turns the error a command's system returned into the command's reply: a rejection is
 // shown to the client, anything else is reported as an internal error with its text kept back.
-func (s *Shard) replyError(r *Reply, err error) {
-	// The target lives in the shard so that errors.As does not allocate one per rejection.
+func (s *World) replyError(r *Reply, err error) {
+	// The target lives in the world so that errors.As does not allocate one per rejection.
 	// A nil *RejectionError returned as an error is not a rejection: there is no message to show.
 	if errors.As(err, &s.rejection) && s.rejection != nil {
 		refuse(r, CodeRejected, s.rejection.Message, err)

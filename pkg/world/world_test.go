@@ -228,7 +228,7 @@ func TestGenerationalEntityIDsAndCascadeDestroy(t *testing.T) {
 	e1 := w.Spawn(alice, hpComp{Current: 100, Max: 100}, tagComp{Label: "first"})
 
 	assert.True(t, w.Alive(e1))
-	assert.Equal(t, alice, w.Shard().Owner(e1))
+	assert.Equal(t, alice, w.World().Owner(e1))
 
 	w.Destroy(e1)
 	assert.False(t, w.Alive(e1))
@@ -413,7 +413,7 @@ func TestRegistrationErrors(t *testing.T) {
 			world.System[moveSystem](),
 		)
 
-		_, err := world.NewShard(world.ShardOptions{}, mod)
+		_, err := world.New(world.Options{}, mod)
 		require.ErrorIs(t, err, world.ErrUndeclaredType)
 	})
 
@@ -421,7 +421,7 @@ func TestRegistrationErrors(t *testing.T) {
 		m1 := world.Module("m1", world.Component[hpComp]())
 		m2 := world.Module("m2", world.Component[hpComp]())
 
-		_, err := world.NewShard(world.ShardOptions{}, m1, m2)
+		_, err := world.New(world.Options{}, m1, m2)
 		require.ErrorIs(t, err, world.ErrDuplicateType)
 	})
 
@@ -429,7 +429,7 @@ func TestRegistrationErrors(t *testing.T) {
 		m1 := world.Module("dup", world.Component[hpComp]())
 		m2 := world.Module("dup", world.Component[tagComp]())
 
-		_, err := world.NewShard(world.ShardOptions{}, m1, m2)
+		_, err := world.New(world.Options{}, m1, m2)
 		require.ErrorIs(t, err, world.ErrDuplicateModule)
 	})
 
@@ -439,7 +439,7 @@ func TestRegistrationErrors(t *testing.T) {
 			world.System[badUnexportedSys](),
 		)
 
-		_, err := world.NewShard(world.ShardOptions{}, mod)
+		_, err := world.New(world.Options{}, mod)
 		require.ErrorIs(t, err, world.ErrUnexportedField)
 	})
 
@@ -450,13 +450,13 @@ func TestRegistrationErrors(t *testing.T) {
 			world.System[secondPanicSystem](),
 		)
 
-		_, err := world.NewShard(world.ShardOptions{}, mod)
+		_, err := world.New(world.Options{}, mod)
 		require.ErrorIs(t, err, world.ErrDuplicateCommandHandler)
 	})
 
 	t.Run("pointer component rejected", func(t *testing.T) {
 		mod := world.Module("ptr", world.Component[*hpComp]())
-		_, err := world.NewShard(world.ShardOptions{}, mod)
+		_, err := world.New(world.Options{}, mod)
 		require.ErrorIs(t, err, world.ErrInvalidType)
 	})
 }
@@ -494,7 +494,7 @@ func TestWaveAnalysisAndRepeatability(t *testing.T) {
 	first := worldtest.New(t, mod)
 	second := worldtest.New(t, mod)
 
-	schedule := first.Shard().Schedule()
+	schedule := first.World().Schedule()
 	require.Len(t, schedule, 2)
 	assert.Equal(t, "sim.moveSystem", schedule[0].Name)
 	assert.Equal(t, "sim.regenSystem", schedule[1].Name)
@@ -575,7 +575,7 @@ func TestDirtyChangeSetAndWireIdentity(t *testing.T) {
 	e2 := w.Spawn("bob", hpComp{Current: 20, Max: 20}, tagComp{Label: "full"})
 
 	// Check wire identity formatting.
-	schema := w.Shard().Schema()
+	schema := w.World().Schema()
 
 	names := make([]string, len(schema))
 	for i, s := range schema {
@@ -607,7 +607,7 @@ func TestDirtyChangeSetAndWireIdentity(t *testing.T) {
 
 func TestTickPlusRounding(t *testing.T) {
 	mod := world.Module("clock", world.Component[hpComp]())
-	_, err := world.NewShard(world.ShardOptions{TickRate: 20}, mod)
+	_, err := world.New(world.Options{TickRate: 20}, mod)
 	require.NoError(t, err)
 
 	tk := world.Tick{Number: 10}
@@ -647,7 +647,7 @@ func TestSystemConfigInjection(t *testing.T) {
 		world.Component[hpComp](),
 		world.System(configSys{Multiplier: 1}, configSys{Multiplier: 2}),
 	)
-	_, err := world.NewShard(world.ShardOptions{}, bad)
+	_, err := world.New(world.Options{}, bad)
 	require.ErrorIs(t, err, world.ErrInvalidSystem)
 	assert.NotErrorIs(t, err, world.ErrDuplicateType)
 }

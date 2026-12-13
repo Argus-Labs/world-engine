@@ -44,7 +44,7 @@ type Options struct {
 	// TickRate is the shard's fixed ticks per second, at most world.MaxTickRate. Zero means
 	// world.DefaultTickRate.
 	TickRate int
-	// Stages lists the shard's stages in run order, as in world.ShardOptions.
+	// Stages lists the shard's stages in run order, as in world.Options.
 	Stages []world.StageName
 	// Genesis is the simulated time of tick 0. Zero means the time of the journal's first start,
 	// which the host then keeps beside the journal. A journal has one genesis: starting an
@@ -65,7 +65,7 @@ type Options struct {
 	// configuration the modules were built with. The host adds the outbox limits to it before
 	// the journal sees it: see Outbox.
 	ModuleConfig []byte
-	// Outbox bounds what the shard may post to each destination, as world.ShardOptions.Outbox
+	// Outbox bounds what the shard may post to each destination, as world.Options.Outbox
 	// does: Post.To refuses a post that would pass a limit. The environment sets the counts
 	// (WORLD_OUTBOX_MESSAGES, WORLD_OUTBOX_BYTES, WORLD_OUTBOX_MESSAGE_BYTES); Size, which
 	// Bytes and MessageBytes need, is code, and the game sets it in a function registered with
@@ -562,10 +562,10 @@ func (o *Options) checkOutbox() error {
 	return nil
 }
 
-// shardOptions returns the options the shard is built with, apart from its log and observer. Boot,
+// worldOptions returns the options the world is built with, apart from its log and observer. Boot,
 // replay and the other modes all build the shard with it.
-func (o *Options) shardOptions(genesis time.Time) world.ShardOptions {
-	return world.ShardOptions{TickRate: o.TickRate, Stages: o.Stages, Genesis: genesis, Outbox: o.Outbox}
+func (o *Options) worldOptions(genesis time.Time) world.Options {
+	return world.Options{TickRate: o.TickRate, Stages: o.Stages, Genesis: genesis, Outbox: o.Outbox}
 }
 
 // moduleConfig returns the journal's ModuleConfig: Options.ModuleConfig, and the outbox limits when

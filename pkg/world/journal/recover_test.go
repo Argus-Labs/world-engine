@@ -152,8 +152,8 @@ func TestRecoverUnderOtherOptions(t *testing.T) {
 	live := newLab(t)
 
 	written := live.options()
-	written.Shard.TickRate = 30
-	written.Shard.Genesis = time.Unix(1_700_000_000, 0)
+	written.World.TickRate = 30
+	written.World.Genesis = time.Unix(1_700_000_000, 0)
 	written.ModuleConfig = []byte("difficulty=1")
 
 	j, driver, _ := live.start(t, storage, written)
@@ -171,7 +171,7 @@ func TestRecoverUnderOtherOptions(t *testing.T) {
 		l := newLab(t)
 
 		opts := l.options()
-		opts.Shard, opts.ModuleConfig = written.Shard, written.ModuleConfig
+		opts.World, opts.ModuleConfig = written.World, written.ModuleConfig
 		change(&opts)
 
 		again, err := journal.Open(left.Clone(), opts)
@@ -192,13 +192,13 @@ func TestRecoverUnderOtherOptions(t *testing.T) {
 	assert.Equal(t, 5, recovery.Replayed)
 	assert.Zero(t, recovery.Unverified)
 
-	_, err = recoverWith(func(o *journal.Options) { o.Shard.TickRate = 20 })
+	_, err = recoverWith(func(o *journal.Options) { o.World.TickRate = 20 })
 	require.ErrorIs(t, err, journal.ErrConfigMismatch)
 
-	_, err = recoverWith(func(o *journal.Options) { o.Shard.Genesis = o.Shard.Genesis.Add(time.Second) })
+	_, err = recoverWith(func(o *journal.Options) { o.World.Genesis = o.World.Genesis.Add(time.Second) })
 	require.ErrorIs(t, err, journal.ErrConfigMismatch)
 
-	_, err = recoverWith(func(o *journal.Options) { o.Shard.Genesis = time.Time{} })
+	_, err = recoverWith(func(o *journal.Options) { o.World.Genesis = time.Time{} })
 	require.ErrorIs(t, err, journal.ErrConfigMismatch)
 
 	// Another module configuration is another build as far as the journal can tell. Here the

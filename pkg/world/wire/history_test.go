@@ -15,7 +15,7 @@ import (
 // siblingShards are the shards of the review's sibling scenario (F3): one parent with a score,
 // and two projects that each started from its lock and added a different empty command.
 type siblingShards struct {
-	parent, bank, collect *world.Shard
+	parent, bank, collect *world.World
 }
 
 // The types of the sibling scenario. A type's wire name is its module's name and its Go name.
@@ -36,10 +36,10 @@ func (collectSystem) Run(world.Tick) {}
 func newSiblingShards(t *testing.T) siblingShards {
 	t.Helper()
 
-	shard := func(parts ...world.Part) *world.Shard {
+	shard := func(parts ...world.Part) *world.World {
 		parts = append([]world.Part{world.Component[Points](world.Public)}, parts...)
 
-		s, err := world.NewShard(world.ShardOptions{}, world.Module("game", parts...))
+		s, err := world.New(world.Options{}, world.Module("game", parts...))
 		require.NoError(t, err)
 
 		return s
@@ -52,7 +52,7 @@ func newSiblingShards(t *testing.T) siblingShards {
 	}
 }
 
-func reflectShard(t *testing.T, shard *world.Shard) wire.Schema {
+func reflectShard(t *testing.T, shard *world.World) wire.Schema {
 	t.Helper()
 
 	schema, err := wire.Reflect(shard.Schema())
@@ -120,7 +120,7 @@ func TestSiblingLocksAreToldApart(t *testing.T) {
 	parentHash, bankHash, collectHash := parent.Hash(), bank.Hash(), collect.Hash()
 
 	for _, tc := range []struct {
-		shard   *world.Shard
+		shard   *world.World
 		lock    *wire.Lock
 		serves  [][]byte
 		refuses [][]byte

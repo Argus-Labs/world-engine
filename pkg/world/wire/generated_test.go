@@ -32,7 +32,7 @@ type fixture struct {
 }
 
 func newFixture(
-	t testing.TB, pkg string, shard *world.Shard, lockText string, codecs ...wire.Generated,
+	t testing.TB, pkg string, shard *world.World, lockText string, codecs ...wire.Generated,
 ) *fixture {
 	t.Helper()
 
@@ -70,7 +70,7 @@ func newFixture(
 func kitchenFixture(t testing.TB) *fixture {
 	t.Helper()
 
-	shard, err := world.NewShard(world.ShardOptions{}, kitchen.Module(), pantry.Module())
+	shard, err := world.New(world.Options{}, kitchen.Module(), pantry.Module())
 	require.NoError(t, err)
 
 	return newFixture(t, "kitchen", shard, kitchen.WireLock(), append(kitchen.WireCodecs(), pantry.WireCodecs()...)...)

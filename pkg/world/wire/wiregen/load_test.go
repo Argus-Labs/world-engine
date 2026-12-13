@@ -18,7 +18,7 @@ const combatPkg = "github.com/argus-labs/world-engine/internal/testgame/combat"
 func reflected(t *testing.T, mods ...world.ModuleDef) wire.Schema {
 	t.Helper()
 
-	shard, err := world.NewShard(world.ShardOptions{}, mods...)
+	shard, err := world.New(world.Options{}, mods...)
 	require.NoError(t, err)
 
 	schema, err := wire.Reflect(shard.Schema())

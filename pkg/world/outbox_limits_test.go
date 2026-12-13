@@ -89,10 +89,10 @@ func limSize(schema []world.SchemaEntry) (func(world.OutboxMessage) int, error) 
 	}, nil
 }
 
-func limShard(t *testing.T, limits world.OutboxLimits) *world.Shard {
+func limShard(t *testing.T, limits world.OutboxLimits) *world.World {
 	t.Helper()
 
-	shard, err := world.NewShard(world.ShardOptions{Outbox: limits}, world.Module("lim",
+	shard, err := world.New(world.Options{Outbox: limits}, world.Module("lim",
 		world.Outbox[limNote](),
 		world.Command[limSend](),
 		world.Singleton[limTally](),
@@ -103,7 +103,7 @@ func limShard(t *testing.T, limits world.OutboxLimits) *world.Shard {
 	return shard
 }
 
-func limTick(t *testing.T, shard *world.Shard, bodies ...any) (world.TickResult, limTally) {
+func limTick(t *testing.T, shard *world.World, bodies ...any) (world.TickResult, limTally) {
 	t.Helper()
 
 	before, _ := world.GetSingleton[limTally](shard)
@@ -242,7 +242,7 @@ func TestOutboxLimitsFollowTheState(t *testing.T) {
 	require.Equal(t, [2]int{2, 30}, world.OutboxUse(shard)[limA])
 }
 
-// TestOutboxLimitsAreChecked: NewShard refuses limits it cannot keep.
+// TestOutboxLimitsAreChecked: New refuses limits it cannot keep.
 func TestOutboxLimitsAreChecked(t *testing.T) {
 	t.Parallel()
 
@@ -256,7 +256,7 @@ func TestOutboxLimitsAreChecked(t *testing.T) {
 		"message bytes alone": {MessageBytes: 10},
 		"size fails":          {Bytes: 10, Size: failing},
 	} {
-		_, err := world.NewShard(world.ShardOptions{Outbox: limits}, world.Module("lim",
+		_, err := world.New(world.Options{Outbox: limits}, world.Module("lim",
 			world.Outbox[limNote](), world.Command[limSend](), world.Singleton[limTally](),
 			world.System[limPoster](),
 		))
@@ -322,7 +322,7 @@ func TestOutboxLimitsCountWhatTheOutboxesHold(t *testing.T) {
 
 // counted returns, for each destination, how many messages the shard's outboxes hold and how many
 // bytes they measure.
-func counted(shard *world.Shard) map[world.Address][2]int {
+func counted(shard *world.World) map[world.Address][2]int {
 	out := make(map[world.Address][2]int)
 
 	view := shard.View()

@@ -488,7 +488,7 @@ func TestRangePassesOverDamagedSnapshots(t *testing.T) {
 	const otherRate = 77
 
 	same := func(*journal.Options) {}
-	other := func(o *journal.Options) { o.Shard.TickRate = otherRate }
+	other := func(o *journal.Options) { o.World.TickRate = otherRate }
 
 	// The first snapshot is cut short.
 	whole, err := left.ReadSnapshot(ctx, 0)

@@ -1,16 +1,16 @@
-// Package worldtest is an in-process test harness for world shards.
+// Package worldtest is an in-process test harness for World simulations.
 //
-// A World wraps a shard with a manual clock. Tests seed state with Spawn, SpawnChild, Set and
+// A World wraps a simulation with a manual clock. Tests seed state with Spawn, SpawnChild, Set and
 // Push, queue commands with Send and acknowledgements with Ack, step with Tick, and read back with
 // Get, Children, Queued, Events, Posted, Outbox and Changes.
 //
-// Every World also runs a second shard built from the same modules and fed the same edits and
+// The harness runs a second world with the same modules, edits and
 // inputs. After every tick the two must agree on everything a tick produces: the digest, every
-// reply, every event, every posted message, and what the ChangeSet lists as changed. Each shard's
+// reply, every event, every posted message, and what the ChangeSet lists as changed. Each world's
 // incremental digest must also equal one computed from scratch. Otherwise the test fails. Go
 // randomises map iteration, so most ordering bugs in a system show up on the first run, whether
 // the order reaches a table or only an event or a reply. A system that touches anything outside
-// the shard runs twice per tick under this check: call DisableShadow for such tests.
+// the world runs twice per tick under this check: call DisableShadow for such tests.
 package worldtest
 
 import (
@@ -22,12 +22,12 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world"
 )
 
-// World is an in-process shard with a manual clock.
+// World is a test harness for a simulation with a manual clock.
 type World struct {
-	t      testing.TB
-	shard  *world.Shard
-	shadow *world.Shard
-	schema map[reflect.Type]world.SchemaEntry
+	t       testing.TB
+	primary *world.World
+	shadow  *world.World
+	schema  map[reflect.Type]world.SchemaEntry
 
 	pending []world.Input
 	results []*outcome
@@ -42,48 +42,48 @@ type outcome struct {
 	settled bool
 }
 
-// New builds a shard from modules with default options. Determinism checks run on every Tick.
+// New builds a world from modules with default options. Determinism checks run on every Tick.
 func New(t testing.TB, mods ...world.ModuleDef) *World {
 	t.Helper()
 
-	return NewWithOptions(t, world.ShardOptions{}, mods...)
+	return NewWithOptions(t, world.Options{}, mods...)
 }
 
-// NewWithOptions builds a shard from modules with the given ShardOptions.
-func NewWithOptions(t testing.TB, opts world.ShardOptions, mods ...world.ModuleDef) *World {
+// NewWithOptions builds a world from modules with the given world.Options.
+func NewWithOptions(t testing.TB, opts world.Options, mods ...world.ModuleDef) *World {
 	t.Helper()
 
-	shard, err := world.NewShard(opts, mods...)
+	primary, err := world.New(opts, mods...)
 	if err != nil {
 		t.Fatalf("worldtest.New: %v", err)
 	}
 
-	// The second shard logs nothing: every record would be written twice.
+	// The second world logs nothing: every record would be written twice.
 	shadowOpts := opts
 	shadowOpts.Log = nil
 
-	shadow, err := world.NewShard(shadowOpts, mods...)
+	shadow, err := world.New(shadowOpts, mods...)
 	if err != nil {
-		t.Fatalf("worldtest.New: second shard: %v", err)
+		t.Fatalf("worldtest.New: second world: %v", err)
 	}
 
-	w := &World{t: t, shard: shard, shadow: shadow, schema: make(map[reflect.Type]world.SchemaEntry)}
-	for _, entry := range shard.Schema() {
+	w := &World{t: t, primary: primary, shadow: shadow, schema: make(map[reflect.Type]world.SchemaEntry)}
+	for _, entry := range primary.Schema() {
 		w.schema[entry.Type] = entry
 	}
 
 	return w
 }
 
-// DisableShadow turns off the second shard. Use it when a system has effects outside the shard,
+// DisableShadow turns off the second world. Use it when a system has effects outside the world,
 // such as a counter in the test, that must happen once per tick.
 func (w *World) DisableShadow() {
 	w.shadow = nil
 }
 
-// Shard returns the underlying Shard, for Schedule, Schema, View and the like.
-func (w *World) Shard() *world.Shard {
-	return w.shard
+// World returns the underlying simulation for inspecting its schedule, schema and state.
+func (w *World) World() *world.World {
+	return w.primary
 }
 
 // Player returns a signed-in client identity.
@@ -91,9 +91,9 @@ func (*World) Player(name string) world.Identity {
 	return world.PlayerIdentity(name)
 }
 
-// each runs edit on the shard and on its shadow.
-func (w *World) each(edit func(s *world.Shard)) {
-	edit(w.shard)
+// each runs edit on the world and on its shadow.
+func (w *World) each(edit func(s *world.World)) {
+	edit(w.primary)
 
 	if w.shadow != nil {
 		edit(w.shadow)
@@ -106,14 +106,14 @@ func (w *World) Spawn(owner world.Identity, components ...any) world.Entity {
 
 	var spawned world.Entity
 
-	w.each(func(s *world.Shard) {
+	w.each(func(s *world.World) {
 		e, err := s.Spawn(owner, components...)
 		if err != nil {
 			w.t.Fatalf("worldtest.Spawn: %v", err)
 		}
 
-		if s != w.shard && e != spawned {
-			w.t.Fatalf("worldtest.Spawn: the two shards disagree on the new entity: %s and %s", spawned, e)
+		if s != w.primary && e != spawned {
+			w.t.Fatalf("worldtest.Spawn: the two worlds disagree on the new entity: %s and %s", spawned, e)
 		}
 
 		spawned = e
@@ -129,14 +129,14 @@ func (w *World) SpawnChild(parent world.Entity, components ...any) world.Entity 
 
 	var spawned world.Entity
 
-	w.each(func(s *world.Shard) {
+	w.each(func(s *world.World) {
 		e, err := s.SpawnChild(parent, components...)
 		if err != nil {
 			w.t.Fatalf("worldtest.SpawnChild: %v", err)
 		}
 
-		if s != w.shard && e != spawned {
-			w.t.Fatalf("worldtest.SpawnChild: the two shards disagree on the new entity: %s and %s", spawned, e)
+		if s != w.primary && e != spawned {
+			w.t.Fatalf("worldtest.SpawnChild: the two worlds disagree on the new entity: %s and %s", spawned, e)
 		}
 
 		spawned = e
@@ -147,27 +147,27 @@ func (w *World) SpawnChild(parent world.Entity, components ...any) world.Entity 
 
 // Destroy removes e and every descendant of e, with all their component rows, at once.
 func (w *World) Destroy(e world.Entity) {
-	w.each(func(s *world.Shard) { s.Destroy(e) })
+	w.each(func(s *world.World) { s.Destroy(e) })
 }
 
 // Parent returns the entity e was spawned as a child of, or the zero Entity.
 func (w *World) Parent(e world.Entity) world.Entity {
-	return w.shard.Parent(e)
+	return w.primary.Parent(e)
 }
 
 // Children returns e's live children in spawn order.
 func (w *World) Children(e world.Entity) []world.Entity {
-	return slices.Collect(w.shard.Children(e))
+	return slices.Collect(w.primary.Children(e))
 }
 
 // OwnedBy returns the live entities id owns, in spawn order.
 func (w *World) OwnedBy(id world.Identity) []world.Entity {
-	return slices.Collect(w.shard.OwnedBy(id))
+	return slices.Collect(w.primary.OwnedBy(id))
 }
 
 // Alive reports whether e is currently live.
 func (w *World) Alive(e world.Entity) bool {
-	return w.shard.Alive(e)
+	return w.primary.Alive(e)
 }
 
 // Result is a pending command reply, filled in when the command's tick has run.
@@ -241,25 +241,25 @@ func (w *World) TickN(n int) {
 	}
 }
 
-// step runs one tick on the shard and its shadow, running only the named system when one is
+// step runs one tick on the world and its shadow, running only the named system when one is
 // given, and applies the determinism checks.
 func (w *World) step(system string) (world.TickResult, error) {
 	w.t.Helper()
 
 	in := world.TickInput{Inputs: w.pending}
-	before := w.shard.Digest()
+	before := w.primary.Digest()
 
-	res, err := run(w.shard, system, in)
+	res, err := run(w.primary, system, in)
 	if w.shadow != nil {
 		w.checkShadow(system, in, res, err)
 	}
 
-	if inc, scratch := w.shard.Digest(), w.shard.RecomputeDigest(); inc != scratch {
+	if inc, scratch := w.primary.Digest(), w.primary.RecomputeDigest(); inc != scratch {
 		w.t.Fatalf("worldtest: incremental digest %016x differs from the recomputed %016x at tick %d",
-			inc, scratch, w.shard.TickNum())
+			inc, scratch, w.primary.TickNum())
 	}
 
-	if err != nil && w.shard.Digest() != before {
+	if err != nil && w.primary.Digest() != before {
 		w.t.Fatalf("worldtest: an aborted tick changed the digest")
 	}
 
@@ -268,30 +268,30 @@ func (w *World) step(system string) (world.TickResult, error) {
 	return res, err
 }
 
-// checkShadow runs the tick the shard just ran on the shadow shard, and fails the test unless the
+// checkShadow runs the tick the world just ran on the shadow world, and fails the test unless the
 // two agree on whether it aborted, on everything it told the outside, and on the digest.
 func (w *World) checkShadow(system string, in world.TickInput, res world.TickResult, err error) {
 	w.t.Helper()
 
 	shadowRes, shadowErr := run(w.shadow, system, in)
 	if (err == nil) != (shadowErr == nil) {
-		w.t.Fatalf("worldtest: determinism check failed: one shard aborted (%v) and the other did not (%v)",
+		w.t.Fatalf("worldtest: determinism check failed: one world aborted (%v) and the other did not (%v)",
 			err, shadowErr)
 	}
 
 	if err == nil {
 		if diff := diffOutputs(res, shadowRes); diff != "" {
-			w.t.Fatalf("worldtest: determinism check failed at tick %d: %s", w.shard.TickNum(), diff)
+			w.t.Fatalf("worldtest: determinism check failed at tick %d: %s", w.primary.TickNum(), diff)
 		}
 	}
 
-	if a, b := w.shard.Digest(), w.shadow.Digest(); a != b {
+	if a, b := w.primary.Digest(), w.shadow.Digest(); a != b {
 		w.t.Fatalf("worldtest: determinism check failed at tick %d: digests %016x and %016x differ",
-			w.shard.TickNum(), a, b)
+			w.primary.TickNum(), a, b)
 	}
 }
 
-// diffOutputs says how what two shards told the outside differs: replies, events, and what the
+// diffOutputs says how what two worlds told the outside differs: replies, events, and what the
 // ChangeSet lists. Events, replies and urgent marks are not state, so the digest cannot show a
 // system that computes them from something that is not state. It returns "" when the two agree.
 func diffOutputs(a, b world.TickResult) string {
@@ -308,12 +308,12 @@ func diffOutputs(a, b world.TickResult) string {
 
 func diffReplies(a, b []world.Reply) string {
 	if len(a) != len(b) {
-		return "the two shards replied to a different number of inputs"
+		return "the two worlds replied to a different number of inputs"
 	}
 
 	for i := range a {
 		if a[i].Code != b[i].Code || a[i].Message != b[i].Message {
-			return fmt.Sprintf("reply %d is %s (%q) on one shard and %s (%q) on the other", i,
+			return fmt.Sprintf("reply %d is %s (%q) on one world and %s (%q) on the other", i,
 				a[i].Code, a[i].Message, b[i].Code, b[i].Message)
 		}
 	}
@@ -323,20 +323,20 @@ func diffReplies(a, b []world.Reply) string {
 
 func diffEvents(a, b []world.EventBatch) string {
 	if len(a) != len(b) {
-		return "the two shards emitted different event types"
+		return "the two worlds emitted different event types"
 	}
 
 	for i, batch := range a {
 		other := b[i]
 		if batch.Name != other.Name || batch.Count != other.Count {
-			return "the two shards emitted different " + batch.Name + " events"
+			return "the two worlds emitted different " + batch.Name + " events"
 		}
 
-		// Compared as the shard compares state, not with ==: an event that holds a NaN is the same
-		// event on both shards.
+		// Compared as the world compares state, not with ==: an event that holds a NaN is the same
+		// event on both worlds.
 		for j := range batch.Count {
 			if !batch.Entry.Same(batch.At(j), other.At(j)) {
-				return fmt.Sprintf("%s event %d differs between the two shards", batch.Name, j)
+				return fmt.Sprintf("%s event %d differs between the two worlds", batch.Name, j)
 			}
 		}
 	}
@@ -348,11 +348,11 @@ func diffEvents(a, b []world.EventBatch) string {
 // state, which the digest covers.
 func diffChanges(x, y world.ChangeSet) string {
 	if x.Reset != y.Reset || !slices.Equal(x.Spawned, y.Spawned) || !slices.Equal(x.Destroyed, y.Destroyed) {
-		return "the two shards spawned or destroyed different entities"
+		return "the two worlds spawned or destroyed different entities"
 	}
 
 	if len(x.Tables) != len(y.Tables) || len(x.Singletons) != len(y.Singletons) || len(x.Queues) != len(y.Queues) {
-		return "the two shards changed different tables, singletons or queues"
+		return "the two worlds changed different tables, singletons or queues"
 	}
 
 	for i, change := range x.Tables {
@@ -360,20 +360,20 @@ func diffChanges(x, y world.ChangeSet) string {
 		if change.Name != other.Name || !slices.Equal(rowEntities(change.Inserted), rowEntities(other.Inserted)) ||
 			!slices.Equal(rowEntities(change.Updated), rowEntities(other.Updated)) ||
 			!slices.Equal(change.Deleted, other.Deleted) || !slices.Equal(change.Urgent, other.Urgent) {
-			return "the two shards report different changes to " + change.Name
+			return "the two worlds report different changes to " + change.Name
 		}
 	}
 
 	for i, change := range x.Singletons {
 		if change.Name != y.Singletons[i].Name {
-			return "the two shards changed different singletons"
+			return "the two worlds changed different singletons"
 		}
 	}
 
 	for i, change := range x.Queues {
 		other := y.Queues[i]
 		if change.Name != other.Name || change.Popped != other.Popped || change.Pushed != other.Pushed {
-			return "the two shards report different changes to queue " + change.Name
+			return "the two worlds report different changes to queue " + change.Name
 		}
 	}
 
@@ -381,22 +381,22 @@ func diffChanges(x, y world.ChangeSet) string {
 }
 
 // diffOutbox compares what two ChangeSets list as posted to other shards and as acknowledged. A
-// posted message leaves the shard, so it is compared in full: ID, destination, type and body.
+// posted message leaves the world, so it is compared in full: ID, destination, type and body.
 func diffOutbox(x, y world.ChangeSet) string {
 	if len(x.Outbox) != len(y.Outbox) {
-		return "the two shards posted a different number of messages"
+		return "the two worlds posted a different number of messages"
 	}
 
 	for i, msg := range x.Outbox {
 		other := y.Outbox[i]
 		if msg.ID != other.ID || msg.To != other.To || msg.Entry.Type != other.Entry.Type ||
 			!msg.Entry.Same(msg.Body, other.Body) {
-			return fmt.Sprintf("posted message %s differs between the two shards", msg.ID)
+			return fmt.Sprintf("posted message %s differs between the two worlds", msg.ID)
 		}
 	}
 
 	if !slices.Equal(x.OutboxAcked, y.OutboxAcked) {
-		return "the two shards acknowledged different messages"
+		return "the two worlds acknowledged different messages"
 	}
 
 	return ""
@@ -411,7 +411,7 @@ func rowEntities(rows []world.Row) []world.Entity {
 	return out
 }
 
-func run(s *world.Shard, system string, in world.TickInput) (world.TickResult, error) {
+func run(s *world.World, system string, in world.TickInput) (world.TickResult, error) {
 	if system == "" {
 		return s.Tick(in)
 	}
@@ -443,12 +443,12 @@ func (w *World) settle(res world.TickResult, err error) {
 
 // TickNum returns the last committed tick number.
 func (w *World) TickNum() world.TickNum {
-	return w.shard.TickNum()
+	return w.primary.TickNum()
 }
 
-// Digest returns the shard's state digest.
+// Digest returns the world's state digest.
 func (w *World) Digest() uint64 {
-	return w.shard.Digest()
+	return w.primary.Digest()
 }
 
 // Changes returns the ChangeSet of the last tick, or an empty one if that tick aborted. Its
@@ -465,7 +465,7 @@ type Snapshot struct {
 
 // Snapshot copies the world's whole state.
 func (w *World) Snapshot() *Snapshot {
-	snap := &Snapshot{main: w.shard.Checkpoint()}
+	snap := &Snapshot{main: w.primary.Checkpoint()}
 	if w.shadow != nil {
 		snap.shadow = w.shadow.Checkpoint()
 	}
@@ -477,13 +477,13 @@ func (w *World) Snapshot() *Snapshot {
 func (w *World) Restore(snap *Snapshot) {
 	w.t.Helper()
 
-	if err := w.shard.Restore(snap.main); err != nil {
+	if err := w.primary.Restore(snap.main); err != nil {
 		w.t.Fatalf("worldtest.Restore: %v", err)
 	}
 
 	if w.shadow != nil {
 		if err := w.shadow.Restore(snap.shadow); err != nil {
-			w.t.Fatalf("worldtest.Restore: second shard: %v", err)
+			w.t.Fatalf("worldtest.Restore: second world: %v", err)
 		}
 	}
 
@@ -492,19 +492,19 @@ func (w *World) Restore(snap *Snapshot) {
 
 // Get reads component T on entity e.
 func Get[T any](w *World, e world.Entity) (T, bool) {
-	return world.Get[T](w.shard, e)
+	return world.Get[T](w.primary, e)
 }
 
 // Has reports whether entity e has component T.
 func Has[T any](w *World, e world.Entity) bool {
-	return world.Has[T](w.shard, e)
+	return world.Has[T](w.primary, e)
 }
 
 // Set writes component T on entity e outside a tick.
 func Set[T any](w *World, e world.Entity, v T) {
 	w.t.Helper()
 
-	w.each(func(s *world.Shard) {
+	w.each(func(s *world.World) {
 		if err := world.Set(s, e, v); err != nil {
 			w.t.Fatalf("worldtest.Set[%T]: %v", v, err)
 		}
@@ -515,7 +515,7 @@ func Set[T any](w *World, e world.Entity, v T) {
 func Delete[T any](w *World, e world.Entity) {
 	w.t.Helper()
 
-	w.each(func(s *world.Shard) {
+	w.each(func(s *world.World) {
 		if err := world.Delete[T](s, e); err != nil {
 			w.t.Fatalf("worldtest.Delete: %v", err)
 		}
@@ -526,7 +526,7 @@ func Delete[T any](w *World, e world.Entity) {
 func GetSingleton[T any](w *World) T {
 	w.t.Helper()
 
-	v, ok := world.GetSingleton[T](w.shard)
+	v, ok := world.GetSingleton[T](w.primary)
 	if !ok {
 		w.t.Fatalf("worldtest.GetSingleton[%T]: not registered", v)
 	}
@@ -538,7 +538,7 @@ func GetSingleton[T any](w *World) T {
 func SetSingleton[T any](w *World, v T) {
 	w.t.Helper()
 
-	w.each(func(s *world.Shard) {
+	w.each(func(s *world.World) {
 		if err := world.SetSingleton(s, v); err != nil {
 			w.t.Fatalf("worldtest.SetSingleton[%T]: %v", v, err)
 		}
@@ -550,7 +550,7 @@ func SetSingleton[T any](w *World, v T) {
 func Push[T any](w *World, v T) {
 	w.t.Helper()
 
-	w.each(func(s *world.Shard) {
+	w.each(func(s *world.World) {
 		if err := world.PushQueue(s, v); err != nil {
 			w.t.Fatalf("worldtest.Push[%T]: %v", v, err)
 		}
@@ -559,7 +559,7 @@ func Push[T any](w *World, v T) {
 
 // Queued returns what queue T holds, front first.
 func Queued[T any](w *World) []T {
-	return world.QueueItems[T](w.shard)
+	return world.QueueItems[T](w.primary)
 }
 
 // SendSignal queues a value of a signal for the next tick. For a signal declared External that is
@@ -580,7 +580,7 @@ func SendSignal[T any](w *World, v T) {
 // Signals returns the signals of type T sent during the last tick, in stream order. With
 // RunSystem it shows what one system sent.
 func Signals[T any](w *World) []T {
-	return world.SignalsOf[T](w.shard)
+	return world.SignalsOf[T](w.primary)
 }
 
 // Events returns the events of type T emitted by the last tick, or none if that tick aborted.
@@ -607,18 +607,18 @@ func Posted[T any](w *World) []world.Posted[T] {
 
 // Outbox returns what outbox T holds: the messages posted and not yet acknowledged, oldest first.
 func Outbox[T any](w *World) []world.Posted[T] {
-	return world.OutboxOf[T](w.shard)
+	return world.OutboxOf[T](w.primary)
 }
 
 // RunSystem runs one tick in which only system S runs, against the state the test prepared.
 // Queued commands and signals are delivered to it; read what it did with Get, Events and Signals.
-// It fails the test if S is not in the shard's schedule or if it panics.
+// It fails the test if S is not in the world's schedule or if it panics.
 func RunSystem[S interface{ Run(world.Tick) }](w *World) {
 	w.t.Helper()
 
 	want := reflect.TypeFor[S]()
 
-	for _, sys := range w.shard.Schedule() {
+	for _, sys := range w.primary.Schedule() {
 		if sys.Type != want {
 			continue
 		}

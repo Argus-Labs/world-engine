@@ -144,14 +144,14 @@ const (
 
 // allocShard builds a shard of plain-data tables with every kind of work in its tick, and one
 // tick's worth of inputs for it.
-func allocShard(tb testing.TB) (*world.Shard, world.TickInput) {
+func allocShard(tb testing.TB) (*world.World, world.TickInput) {
 	tb.Helper()
 
-	return allocShardWith(tb, world.ShardOptions{})
+	return allocShardWith(tb, world.Options{})
 }
 
 // allocShardWith is allocShard for a shard built with opts.
-func allocShardWith(tb testing.TB, opts world.ShardOptions) (*world.Shard, world.TickInput) {
+func allocShardWith(tb testing.TB, opts world.Options) (*world.World, world.TickInput) {
 	tb.Helper()
 
 	mod := world.Module("alloc",
@@ -169,7 +169,7 @@ func allocShardWith(tb testing.TB, opts world.ShardOptions) (*world.Shard, world
 		world.System[allocChurn](),
 	)
 
-	shard, err := world.NewShard(opts, mod)
+	shard, err := world.New(opts, mod)
 	require.NoError(tb, err)
 
 	player := world.PlayerIdentity("p")
@@ -305,7 +305,7 @@ func allocVariant() allocBag {
 func TestCollectionRowsDoNotAllocate(t *testing.T) {
 	skipWhenInstrumented(t)
 
-	shard, err := world.NewShard(world.ShardOptions{}, world.Module("bags",
+	shard, err := world.New(world.Options{}, world.Module("bags",
 		world.Component[allocBag](),
 		world.System(allocSwap{Variants: [2]allocBag{allocVariant(), allocVariant()}}),
 	))
@@ -435,7 +435,7 @@ func (s allocReaper) Run(world.Tick) {
 func TestRelationsAndQueuesDoNotAllocate(t *testing.T) {
 	skipWhenInstrumented(t)
 
-	shard, err := world.NewShard(world.ShardOptions{}, world.Module("alloc",
+	shard, err := world.New(world.Options{}, world.Module("alloc",
 		world.Component[allocNest](),
 		world.Component[allocEgg](world.Public),
 		world.Singleton[allocTally](),

@@ -108,12 +108,12 @@ func obsSystem(index int, init bool) string {
 	return fmt.Sprintf("system %d", index)
 }
 
-func obsShard(t *testing.T) (*world.Shard, *obsRecorder) {
+func obsShard(t *testing.T) (*world.World, *obsRecorder) {
 	t.Helper()
 
 	rec := &obsRecorder{}
 
-	shard, err := world.NewShard(world.ShardOptions{Observer: rec}, obsModule())
+	shard, err := world.New(world.Options{Observer: rec}, obsModule())
 	require.NoError(t, err)
 
 	return shard, rec
@@ -245,14 +245,14 @@ func TestObserverSilentOutsideTicks(t *testing.T) {
 	t.Parallel()
 
 	shard, rec := obsShard(t)
-	assert.Empty(t, rec.take(), "NewShard ran the Init systems unobserved")
+	assert.Empty(t, rec.take(), "New ran the Init systems unobserved")
 
 	require.NoError(t, world.SetSingleton(shard, obsCount{N: 5}))
 
 	checkpoint := shard.Checkpoint()
 	require.NoError(t, shard.Restore(checkpoint))
 
-	other, err := world.NewShard(world.ShardOptions{}, obsModule())
+	other, err := world.New(world.Options{}, obsModule())
 	require.NoError(t, err)
 	require.NoError(t, shard.Load(other.View()))
 
@@ -282,7 +282,7 @@ var obsCallbacks = [...]string{"TickBegin", "SystemBegin", "SystemEnd", "CommitB
 // shard, it also ticks it on every third call, which the shard refuses with a panic of its own.
 type obsPanicker struct {
 	on    string
-	shard **world.Shard
+	shard **world.World
 	calls int
 	// raised counts the panics its calls ended in.
 	raised uint64
@@ -342,7 +342,7 @@ func TestObserverPanicIsDropped(t *testing.T) {
 				}
 
 				panicker := &obsPanicker{on: on}
-				observed := runShardVsModelWith(t, data, world.ShardOptions{Observer: panicker})
+				observed := runShardVsModelWith(t, data, world.Options{Observer: panicker})
 
 				count, last := observed.ObserverPanics()
 				require.Equal(t, panicker.raised, count, "every panic was counted")
@@ -358,16 +358,16 @@ func TestObserverPanicIsDropped(t *testing.T) {
 func TestObserverPanicLeavesTickResult(t *testing.T) {
 	t.Parallel()
 
-	plain, err := world.NewShard(world.ShardOptions{}, obsModule())
+	plain, err := world.New(world.Options{}, obsModule())
 	require.NoError(t, err)
 
 	// The observer also calls Tick on the shard it observes. A shard refuses a call made from
 	// inside a tick by panicking, and that panic is dropped like the observer's own.
-	var observed *world.Shard
+	var observed *world.World
 
 	panicker := &obsPanicker{shard: &observed}
 
-	observed, err = world.NewShard(world.ShardOptions{Observer: panicker}, obsModule())
+	observed, err = world.New(world.Options{Observer: panicker}, obsModule())
 	require.NoError(t, err)
 
 	for i, cmd := range []obsCmd{{}, {Panic: true}, {}, {Reset: true}, {}, {Panic: true}, {}} {
@@ -413,7 +413,7 @@ func TestObservedTickDoesNotAllocate(t *testing.T) {
 	skipWhenInstrumented(t)
 
 	counter := &obsCounter{}
-	shard, in := allocShardWith(t, world.ShardOptions{Observer: counter})
+	shard, in := allocShardWith(t, world.Options{Observer: counter})
 
 	tick := func() {
 		if _, err := shard.Tick(in); err != nil {
@@ -434,7 +434,7 @@ func TestObservedTickDoesNotAllocate(t *testing.T) {
 // BenchmarkSteadyStateTickObserved is BenchmarkSteadyStateTick with an observer that only counts:
 // the difference between the two is what the hook itself costs.
 func BenchmarkSteadyStateTickObserved(b *testing.B) {
-	shard, in := allocShardWith(b, world.ShardOptions{Observer: &obsCounter{}})
+	shard, in := allocShardWith(b, world.Options{Observer: &obsCounter{}})
 
 	for range 8 {
 		if _, err := shard.Tick(in); err != nil {

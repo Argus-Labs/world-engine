@@ -107,7 +107,7 @@ type known struct {
 // log says aborted: it invalidates the shard's resources, which is all the abort left behind. A
 // replay therefore does not depend on the panic happening again.
 type engine struct {
-	shard *world.Shard
+	shard *world.World
 	types *inputTable
 	// j is where a live tick's markers and snapshots go. It is nil in a Replay, which only reads.
 	j *Journal
@@ -357,17 +357,17 @@ type Driver struct {
 	halted error
 }
 
-// NewDriver returns the driver of a shard that the journal has recovered.
-func NewDriver(j *Journal, shard *world.Shard) (*Driver, error) {
+// NewDriver drives the world that j recovered.
+func NewDriver(j *Journal, sim *world.World) (*Driver, error) {
 	if !j.started.Load() {
 		return nil, ErrNotRecovered
 	}
 
-	if j.shard != shard {
+	if j.shard != sim {
 		return nil, fmt.Errorf("%w: the journal recovered another shard", ErrOptions)
 	}
 
-	return &Driver{j: j, eng: engine{shard: shard, types: j.types, j: j}}, nil
+	return &Driver{j: j, eng: engine{shard: sim, types: j.types, j: j}}, nil
 }
 
 // Tick runs one tick.

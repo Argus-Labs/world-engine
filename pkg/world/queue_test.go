@@ -107,7 +107,7 @@ func queueModule(opts ...world.Option) world.ModuleDef {
 	)
 }
 
-func queuedIDs(s *world.Shard) []int64 {
+func queuedIDs(s *world.World) []int64 {
 	var out []int64
 	for _, job := range world.QueueItems[qJob](s) {
 		out = append(out, job.ID)
@@ -121,7 +121,7 @@ func queuedIDs(s *world.Shard) []int64 {
 func TestQueueOrderAndConsumption(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewShard(world.ShardOptions{}, queueModule())
+	shard, err := world.New(world.Options{}, queueModule())
 	require.NoError(t, err)
 
 	tick := func(plan qPlan) ([]int64, world.QueueChange) {
@@ -195,7 +195,7 @@ func TestQueueOrderAndConsumption(t *testing.T) {
 func TestQueueOutOfTick(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewShard(world.ShardOptions{}, queueModule(world.PerShard))
+	shard, err := world.New(world.Options{}, queueModule(world.PerWorld))
 	require.NoError(t, err)
 
 	empty := shard.Digest()
@@ -217,7 +217,7 @@ func TestQueueOutOfTick(t *testing.T) {
 	}
 
 	assert.Equal(t, world.KindQueue, entry.Kind)
-	assert.True(t, entry.PerShard)
+	assert.True(t, entry.PerWorld)
 
 	view := shard.View()
 	require.Equal(t, 1, view.Queues())
@@ -230,10 +230,10 @@ func TestQueueOutOfTick(t *testing.T) {
 	// A queue that was filled and drained is the queue that was never filled: the digest follows
 	// what is queued, not how it got there. The second tick overwrites what the drainer recorded.
 	checkpoint := shard.Checkpoint()
-	twin, err := world.NewShard(world.ShardOptions{}, queueModule(world.PerShard))
+	twin, err := world.New(world.Options{}, queueModule(world.PerWorld))
 	require.NoError(t, err)
 
-	for _, s := range []*world.Shard{shard, twin} {
+	for _, s := range []*world.World{shard, twin} {
 		_, err = s.Tick(
 			world.TickInput{Inputs: []world.Input{{Sender: world.HostIdentity, Body: qPlan{Take: -1}}}},
 		)
@@ -275,7 +275,7 @@ func TestQueueStartupChecks(t *testing.T) {
 	t.Parallel()
 
 	build := func(parts ...world.Part) error {
-		_, err := world.NewShard(world.ShardOptions{}, world.Module("q", parts...))
+		_, err := world.New(world.Options{}, world.Module("q", parts...))
 		return err
 	}
 

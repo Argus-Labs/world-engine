@@ -9,11 +9,11 @@ import (
 	"time"
 )
 
-// ShardOptions configures a Shard.
-type ShardOptions struct {
+// Options configures a [World]. The zero value uses the default tick rate and genesis time.
+type Options struct {
 	// TickRate is fixed ticks per second, at most MaxTickRate. Zero means DefaultTickRate.
 	TickRate int
-	// Stages lists the shard's stages in run order. Leave it empty for a shard whose systems use
+	// Stages lists the world's stages in run order. Leave it empty for a world whose systems use
 	// no Stage: they then run in plain manifest order.
 	Stages []StageName
 	// Genesis is the simulated time of tick 0, for Tick.Time. Zero means the Unix epoch.
@@ -23,20 +23,20 @@ type ShardOptions struct {
 	// Observer is told when each tick, each system and each commit begins and ends, so that the
 	// host can time them. Nil means no one is told, at no cost.
 	Observer Observer
-	// Outbox bounds what the shard may post to each destination: see OutboxLimits. The zero value
+	// Outbox bounds what the world may post to each destination: see OutboxLimits. The zero value
 	// bounds nothing.
 	Outbox OutboxLimits
 }
 
-// Shard is a deterministic in-memory game shard. It is not safe for concurrent use: one goroutine
-// drives it, one call at a time.
-type Shard struct {
+// World holds the state and systems of one deterministic simulation.
+// Use [New] to create a world and drive it from one goroutine at a time.
+type World struct {
 	dt      time.Duration
 	genesis int64
 	tickNum TickNum
 	digest  uint64
 	// initPending is set by a tick that reset the run: the next tick starts with the Init systems.
-	// It is state, so that a shard restored between the two ticks still runs them.
+	// It is state, so that a world restored between the two ticks still runs them.
 	initPending bool
 
 	tx   *txState
@@ -60,7 +60,7 @@ type Shard struct {
 	queuesByType     map[reflect.Type]anyQueue
 	outboxes         []anyOutbox
 	outboxesByType   map[reflect.Type]anyOutbox
-	// limit enforces ShardOptions.Outbox. It is nil when the options set no limit.
+	// limit enforces Options.Outbox. It is nil when the options set no limit.
 	limit *limiter
 	// acks are the IDs this tick's OutboxAck inputs named. The commit removes those entries.
 	acks            []OutboxID
@@ -77,7 +77,7 @@ type Shard struct {
 	replies []Reply
 	changes ChangeSet
 	busy    bool
-	// loading is set while Load reads its source, when a view of this shard must not be read.
+	// loading is set while Load reads its source, when a view of this world must not be read.
 	loading bool
 	// rejection is where replyError looks for a RejectionError in an error chain.
 	rejection *RejectionError
@@ -88,17 +88,17 @@ type Shard struct {
 	observerPanic  any
 }
 
-// NewShard builds a shard from module manifests. It validates every type, binds every system,
+// New builds a world from module manifests. It validates every type, binds every system,
 // fixes the schedule, checks that no signal can be lost, and runs the Init systems to produce the
 // genesis state.
-func NewShard(opts ShardOptions, mods ...ModuleDef) (*Shard, error) {
+func New(opts Options, mods ...ModuleDef) (*World, error) {
 	dt, err := TickInterval(opts.TickRate)
 	if err != nil {
 		return nil, err
 	}
 
 	tx := &txState{}
-	s := &Shard{
+	s := &World{
 		dt:               dt,
 		tx:               tx,
 		ents:             newEntityStore(tx),
@@ -121,11 +121,11 @@ func NewShard(opts ShardOptions, mods ...ModuleDef) (*Shard, error) {
 		s.genesis = opts.Genesis.UnixNano()
 	}
 
-	// Every shard takes acknowledgements, with or without an outbox: see OutboxAck.
-	s.inputs[reflect.TypeFor[OutboxAck]()] = ackTarget{shard: s}
-	s.inputs[reflect.TypeFor[*OutboxAck]()] = ackTarget{shard: s}
+	// Every world takes acknowledgements, with or without an outbox: see OutboxAck.
+	s.inputs[reflect.TypeFor[OutboxAck]()] = ackTarget{world: s}
+	s.inputs[reflect.TypeFor[*OutboxAck]()] = ackTarget{world: s}
 
-	b := &shardBuilder{shard: s, plans: newPlanBuilder()}
+	b := &worldBuilder{world: s, plans: newPlanBuilder()}
 	if err := b.installModules(mods); err != nil {
 		return nil, err
 	}
@@ -146,7 +146,7 @@ func NewShard(opts ShardOptions, mods ...ModuleDef) (*Shard, error) {
 	return s, nil
 }
 
-func (b *shardBuilder) installModules(mods []ModuleDef) error {
+func (b *worldBuilder) installModules(mods []ModuleDef) error {
 	seen := make(map[string]struct{}, len(mods))
 
 	for i, mod := range mods {
@@ -172,8 +172,8 @@ func (b *shardBuilder) installModules(mods []ModuleDef) error {
 
 // bindSystems binds the pending systems now that every type is known, orders them by stage, then
 // module, then manifest position, and runs the startup checks.
-func (b *shardBuilder) bindSystems(stages []StageName) error {
-	s := b.shard
+func (b *worldBuilder) bindSystems(stages []StageName) error {
+	s := b.world
 
 	for _, p := range b.pending {
 		sys, err := p.bind(s, p.module.name)
@@ -189,7 +189,7 @@ func (b *shardBuilder) bindSystems(stages []StageName) error {
 			sys.stageIdx = slices.Index(stages, p.stage)
 			if sys.stageIdx < 0 {
 				return fmt.Errorf(
-					"%w: %q, used by %s, is not in ShardOptions.Stages",
+					"%w: %q, used by %s, is not in Options.Stages",
 					ErrUnknownStage,
 					p.stage,
 					sys.name,
@@ -235,7 +235,7 @@ func compareSystems(a, b *registeredSystem) int {
 // runInit runs the Init systems as the genesis transaction. Their writes are the state at tick 0
 // and are not reported in any ChangeSet. After a reset they run again inside the next tick, where
 // their writes are reported like any system's.
-func (s *Shard) runInit() error {
+func (s *World) runInit() error {
 	tick := s.tickAt(0)
 
 	for _, sys := range s.inits {
@@ -250,38 +250,38 @@ func (s *Shard) runInit() error {
 	return nil
 }
 
-func (s *Shard) tickAt(n TickNum) Tick {
+func (s *World) tickAt(n TickNum) Tick {
 	return Tick{Number: n, dt: s.dt, genesis: s.genesis}
 }
 
-// TickNum returns the number of the most recently committed tick. A new shard is at tick 0.
-func (s *Shard) TickNum() TickNum {
+// TickNum returns the number of the most recently committed tick. A new world is at tick 0.
+func (s *World) TickNum() TickNum {
 	return s.tickNum
 }
 
-// Digest returns the digest of the shard's current state: the tick number, the entity store with
+// Digest returns the digest of the world's current state: the tick number, the entity store with
 // its generations, owners, parents, spawn order and free-list order, every table's rows in dense
 // order, every singleton, every queue's items in order, and every outbox's messages with their IDs
 // and destinations. Derived resources are not state and are not in it. It is a function of the
-// state alone, however the shard got there, and is the same in every process on the 64-bit
+// state alone, however the world got there, and is the same in every process on the 64-bit
 // little-endian platforms the engine runs on (amd64, arm64). It is kept up to date as ticks
 // commit, at a cost proportional to what changed.
-func (s *Shard) Digest() uint64 {
+func (s *World) Digest() uint64 {
 	return s.digest
 }
 
 // Schedule returns the systems in the order Tick runs them, with their stages and access sets.
-func (s *Shard) Schedule() []ScheduledSystem {
+func (s *World) Schedule() []ScheduledSystem {
 	return describeSystems(s.systems)
 }
 
-// InitSchedule returns the Init systems in the order NewShard ran them.
-func (s *Shard) InitSchedule() []ScheduledSystem {
+// InitSchedule returns the Init systems in the order New ran them.
+func (s *World) InitSchedule() []ScheduledSystem {
 	return describeSystems(s.inits)
 }
 
 // Schema returns every registered type, in manifest order, with the options it was declared with.
-func (s *Shard) Schema() []SchemaEntry {
+func (s *World) Schema() []SchemaEntry {
 	out := make([]SchemaEntry, len(s.schema))
 	for i, entry := range s.schema {
 		out[i] = *entry
@@ -292,14 +292,14 @@ func (s *Shard) Schema() []SchemaEntry {
 
 // Tick runs one tick: it delivers the inputs, runs every system in schedule order, and commits.
 //
-// If a system panics, Tick returns an *AbortError, which unwraps to ErrTickAborted, and the shard
+// If a system panics, Tick returns an *AbortError, which unwraps to ErrTickAborted, and the world
 // is exactly as it was before the call: same state, same tick number, same digest. Calling Tick
 // again is safe.
 //
 // What an aborted Tick does not keep is the previous TickResult. Every call, aborted or not, reuses
 // the buffers behind the last result's Replies and events: finish with the result of tick N before
 // calling Tick for N+1, on the retry path too.
-func (s *Shard) Tick(in TickInput) (TickResult, error) {
+func (s *World) Tick(in TickInput) (TickResult, error) {
 	return s.tick(in, s.systems, 0, false)
 }
 
@@ -309,7 +309,7 @@ func (s *Shard) Tick(in TickInput) (TickResult, error) {
 // Because the systems that would send it do not run, the input of a TickSystem tick may also hold,
 // from HostIdentity, a value of any declared signal, External or not: the named system receives it
 // as if an earlier system had sent it. Tick refuses such an input.
-func (s *Shard) TickSystem(name string, in TickInput) (TickResult, error) {
+func (s *World) TickSystem(name string, in TickInput) (TickResult, error) {
 	i := slices.IndexFunc(s.systems, func(sys *registeredSystem) bool { return sys.name == name })
 	if i < 0 {
 		return TickResult{}, fmt.Errorf("%w: %s", ErrUnknownSystem, name)
@@ -320,7 +320,7 @@ func (s *Shard) TickSystem(name string, in TickInput) (TickResult, error) {
 
 // tick runs one tick over systems, which start at index first of the schedule. With lone set the
 // tick is a TickSystem tick, whose inputs may hold signals that are not External.
-func (s *Shard) tick(in TickInput, systems []*registeredSystem, first int, lone bool) (TickResult, error) {
+func (s *World) tick(in TickInput, systems []*registeredSystem, first int, lone bool) (TickResult, error) {
 	s.enter()
 	defer s.leave()
 
@@ -394,20 +394,20 @@ func (s *Shard) tick(in TickInput, systems []*registeredSystem, first int, lone 
 }
 
 // enter refuses a call made from inside a system, where it would corrupt the running tick.
-func (s *Shard) enter() {
+func (s *World) enter() {
 	if s.busy {
-		panic("world: the shard was called from inside a system")
+		panic("world: the world was called from inside a system")
 	}
 
 	s.busy = true
 }
 
-func (s *Shard) leave() {
+func (s *World) leave() {
 	s.busy = false
 }
 
 // admit clears what the last tick left in the buffers and delivers this tick's inputs.
-func (s *Shard) admit(inputs []Input, lone bool) {
+func (s *World) admit(inputs []Input, lone bool) {
 	for _, sig := range s.signals {
 		sig.reset()
 	}
@@ -442,7 +442,7 @@ func (s *Shard) admit(inputs []Input, lone bool) {
 
 // loneSignal finds the stream of a signal that is not External for an input of a TickSystem tick.
 // Only the host may stand in for the system that would have sent it.
-func (s *Shard) loneSignal(in *Input) (inputTarget, bool) {
+func (s *World) loneSignal(in *Input) (inputTarget, bool) {
 	if in.Sender != HostIdentity || in.Body == nil {
 		return nil, false
 	}
@@ -470,7 +470,7 @@ func (hostOnly) senders() Senders { return Host }
 // drops drained queue items, removes acknowledged outbox entries and keeps posted ones, and builds
 // the ChangeSet and the digest. If a system requested a reset it then wipes the run instead: see
 // commitState.
-func (s *Shard) commit() {
+func (s *World) commit() {
 	cs := &s.changes
 	cs.Tick = s.tickNum
 	cs.Reset = s.tx.reset
@@ -501,12 +501,12 @@ func (s *Shard) commit() {
 // commitState commits the entity store, the tables, the singletons, the queues and the outboxes,
 // and lists what changed in cs when it is not nil.
 //
-// A tick that requested a reset commits to the state a new shard has before its Init systems run:
+// A tick that requested a reset commits to the state a new world has before its Init systems run:
 // no entities and no entity slots, empty tables, and every singleton and queue that is not
-// PerShard zero. The ones that are PerShard commit as in any tick, and so does every outbox: a
+// PerWorld zero. The ones that are PerWorld commit as in any tick, and so does every outbox: a
 // reset never drops a message. Derived resources are invalidated, and the next tick runs the Init
 // systems first.
-func (s *Shard) commitState(cs *ChangeSet) {
+func (s *World) commitState(cs *ChangeSet) {
 	report := cs != nil
 	reset := s.tx.reset
 
@@ -542,14 +542,14 @@ func (s *Shard) commitState(cs *ChangeSet) {
 
 // commitCells commits the singletons and the queues. A reset empties the ones that belong to the
 // run.
-func (s *Shard) commitCells(cs *ChangeSet, reset bool) {
+func (s *World) commitCells(cs *ChangeSet, reset bool) {
 	report := cs != nil
 
 	for _, cell := range s.singletons {
 		base := cell.base()
 
 		var changed bool
-		if reset && !base.entry.PerShard {
+		if reset && !base.entry.PerWorld {
 			changed = cell.commitReset()
 		} else {
 			changed = cell.commit()
@@ -566,7 +566,7 @@ func (s *Shard) commitCells(cs *ChangeSet, reset bool) {
 	for _, q := range s.queues {
 		base := q.base()
 
-		if reset && !base.entry.PerShard {
+		if reset && !base.entry.PerWorld {
 			q.commitReset(report)
 		} else {
 			q.commit(report)
@@ -580,7 +580,7 @@ func (s *Shard) commitCells(cs *ChangeSet, reset bool) {
 
 // commitSetup commits writes made outside a tick. It reports nothing, and leaves alone the lists
 // the last TickResult still points at.
-func (s *Shard) commitSetup() {
+func (s *World) commitSetup() {
 	s.commitState(nil)
 	s.digest = s.computeDigest()
 }
@@ -591,7 +591,7 @@ func (s *Shard) commitSetup() {
 // acknowledged, and the signal, event and command buffers are emptied. A requested reset is
 // forgotten; a pending run of the Init systems stays pending. The digest is untouched, because
 // only a commit changes it.
-func (s *Shard) abort() {
+func (s *World) abort() {
 	for _, tbl := range s.tables {
 		tbl.abort()
 	}
@@ -632,7 +632,7 @@ func (s *Shard) abort() {
 // computeDigest combines the parts of the digest. Each part is kept up to date by its owner, so
 // this costs one step per table and singleton, not per row. The parts are summed, each already
 // keyed by its wire name, so the result does not depend on the order types were registered in.
-func (s *Shard) computeDigest() uint64 {
+func (s *World) computeDigest() uint64 {
 	sum := s.ents.digest()
 
 	for _, tbl := range s.tables {
@@ -665,7 +665,7 @@ func finishDigest(tick TickNum, initPending bool, sum uint64) uint64 {
 
 // RecomputeDigest computes the digest from scratch, reading every row. It always equals Digest;
 // tests and fuzzers call it to check that the incremental digest has not drifted.
-func (s *Shard) RecomputeDigest() uint64 {
+func (s *World) RecomputeDigest() uint64 {
 	es := s.ents
 	saved := es.acc
 	es.acc = es.scratchAcc()
@@ -710,6 +710,6 @@ func (s *Shard) RecomputeDigest() uint64 {
 // DroppedWrites returns how many Set and SpawnChild calls were ignored because their entity was
 // not alive. It is a diagnostic counter, not state: it is in no digest, checkpoint or view. A
 // command that is rejected and a tick that aborts take back what they counted.
-func (s *Shard) DroppedWrites() uint64 {
+func (s *World) DroppedWrites() uint64 {
 	return s.tx.deadWrites
 }

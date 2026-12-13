@@ -10,7 +10,7 @@ Written for AI agents and people writing game code. The source of truth is the G
 ### When to use it
 
 A component may not hold a plain `[]T`, and neither may any other state or message type a module
-registers, such as a singleton, a command or an event: `world.NewShard` fails with
+registers, such as a singleton, a command or an event: `world.New` fails with
 `world.ErrNotValueClosed` and the path to the field. Use:
 
 - `[N]T` plus a count field, when the list has a small, known upper bound.
@@ -325,7 +325,7 @@ instantiation" error rather than "undefined".
 ### When to use it
 
 A component may not hold a plain `map[K]V`, and neither may any other state or message type a
-module registers: `world.NewShard` fails with `world.ErrNotValueClosed` and the path to the
+module registers: `world.New` fails with `world.ErrNotValueClosed` and the path to the
 field. Use:
 
 - a struct with one field per key, when the set of keys is fixed.
@@ -406,7 +406,7 @@ its own edits.
 entity, because entity IDs carry a generation, but the Map keeps it until something deletes it. Have
 the system that destroys those entities delete their keys, or key long-lived data by an ID the game
 owns, such as a player ID. The one exception is a reset of the run, after which entity IDs start
-again: do not key state declared `world.PerShard`, which outlives the reset, by entity.
+again: do not key state declared `world.PerWorld`, which outlives the reset, by entity.
 
 ### Common mistakes
 

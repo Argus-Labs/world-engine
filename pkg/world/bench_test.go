@@ -87,7 +87,7 @@ func (s benchDirectSys) Run(world.Tick) {
 func setupBenchShard(
 	b *testing.B,
 	op func(world.Write[benchHealth], []world.Entity),
-) *world.Shard {
+) *world.World {
 	b.Helper()
 
 	entities := make([]world.Entity, benchEntities)
@@ -96,7 +96,7 @@ func setupBenchShard(
 		world.System(benchDirectSys{Targets: entities, Op: op}),
 	)
 
-	shard, err := world.NewShard(world.ShardOptions{}, mod)
+	shard, err := world.New(world.Options{}, mod)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func (s benchMoveSys) Run(tick world.Tick) {
 func BenchmarkTableMutFloats(b *testing.B) {
 	entities := make([]world.Entity, benchEntities)
 
-	shard, err := world.NewShard(world.ShardOptions{}, world.Module("bench",
+	shard, err := world.New(world.Options{}, world.Module("bench",
 		world.Component[benchPos](world.Public),
 		world.System(benchMoveSys{Targets: entities}),
 	))
@@ -727,10 +727,10 @@ func BenchmarkSavepointMechanism(b *testing.B) {
 }
 
 // cmdBenchShard builds a shard for the command benchmarks, with one target entity per input.
-func cmdBenchShard(b *testing.B, mod world.ModuleDef, targets []world.Entity) *world.Shard {
+func cmdBenchShard(b *testing.B, mod world.ModuleDef, targets []world.Entity) *world.World {
 	b.Helper()
 
-	shard, err := world.NewShard(world.ShardOptions{}, mod)
+	shard, err := world.New(world.Options{}, mod)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -747,7 +747,7 @@ func cmdBenchShard(b *testing.B, mod world.ModuleDef, targets []world.Entity) *w
 
 // runCmdBench ticks the shard b.N times with the same batch of inputs. The inputs are built
 // once: boxing a command into Input.Body is the host's cost, not the tick's.
-func runCmdBench(b *testing.B, shard *world.Shard, inputs []world.Input, wantOK bool) {
+func runCmdBench(b *testing.B, shard *world.World, inputs []world.Input, wantOK bool) {
 	b.Helper()
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -768,11 +768,11 @@ func runCmdBench(b *testing.B, shard *world.Shard, inputs []world.Input, wantOK 
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*len(inputs)), "ns/cmd")
 }
 
-// BenchmarkCommandSavepointEndToEnd measures real Cmds[T].Each savepoint cost inside a Shard tick.
+// BenchmarkCommandSavepointEndToEnd measures real Cmds[T].Each savepoint cost inside a World tick.
 func BenchmarkCommandSavepointEndToEnd(b *testing.B) {
 	const batchSize = 10
 
-	oneWrite := func(fail bool) (*world.Shard, []world.Input) {
+	oneWrite := func(fail bool) (*world.World, []world.Input) {
 		mod := world.Module("cmdbench",
 			world.Component[benchHealth](world.Public),
 			world.Command[benchCmd](),
@@ -931,7 +931,7 @@ func BenchmarkSubtreeCleanup(b *testing.B) {
 	run := func(b *testing.B, bystanders, children int, scan bool) {
 		b.Helper()
 
-		shard, err := world.NewShard(world.ShardOptions{}, world.Module("bench",
+		shard, err := world.New(world.Options{}, world.Module("bench",
 			world.Component[benchVictim](),
 			world.Component[benchEffect](),
 			world.Singleton[benchTally](),
@@ -1030,8 +1030,8 @@ func BenchmarkReadOf(b *testing.B) {
 				// first, in a shard of the same shape: entity IDs are the same in both.
 				var parents []world.Entity
 
-				build := func() *world.Shard {
-					shard, err := world.NewShard(world.ShardOptions{}, world.Module("bench",
+				build := func() *world.World {
+					shard, err := world.New(world.Options{}, world.Module("bench",
 						world.Component[benchEffect](),
 						world.Singleton[benchTally](),
 						world.System(benchOfSys{Parents: parents, Scan: scan}),

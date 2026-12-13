@@ -13,7 +13,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
-// newWorld returns a test world running the shard's whole manifest.
+// newWorld returns a test world running the game's full manifest.
 func newWorld(t *testing.T) *worldtest.World {
 	t.Helper()
 
@@ -41,10 +41,10 @@ func player(t *testing.T, w *worldtest.World, owner world.Identity, nickname str
 func TestLockMatchesTheGame(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewShard(world.ShardOptions{}, game.Modules()...)
+	w, err := world.New(world.Options{}, game.Modules()...)
 	require.NoError(t, err)
 
-	catalog, err := wire.BindText(shard.Schema(), game.WireLock(), game.WireCodecs()...)
+	catalog, err := wire.BindText(w.Schema(), game.WireLock(), game.WireCodecs()...)
 	require.NoError(t, err, "run `world gen` and commit what it writes")
 
 	// The session signals come from the framework's module and are in the game's lock too.

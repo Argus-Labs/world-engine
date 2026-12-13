@@ -10,16 +10,16 @@ import (
 	"github.com/argus-labs/world-engine/pkg/immutable"
 )
 
-// DefaultTickRate is the fixed tick rate used when ShardOptions.TickRate is omitted.
+// DefaultTickRate is the fixed tick rate used when Options.TickRate is omitted.
 const DefaultTickRate = 20
 
-// MaxTickRate is the greatest tick rate a shard can have: a tick every nanosecond, the shortest
+// MaxTickRate is the greatest tick rate a world can have: a tick every nanosecond, the shortest
 // interval a [time.Duration] holds. At a greater rate a tick's interval would be zero.
 const MaxTickRate = int(time.Second)
 
 // TickInterval returns the fixed interval of a tick at rate ticks per second, zero meaning
 // DefaultTickRate. A rate that is negative or above MaxTickRate has no interval, and is an error
-// that wraps [ErrInvalidTickRate]: NewShard returns it, and a host or a tool that takes a rate
+// that wraps [ErrInvalidTickRate]: New returns it, and a host or a tool that takes a rate
 // checks it with this before it starts anything.
 func TickInterval(rate int) (time.Duration, error) {
 	switch {
@@ -33,7 +33,7 @@ func TickInterval(rate int) (time.Duration, error) {
 	return time.Second / time.Duration(rate), nil
 }
 
-// Registration errors, returned by NewShard.
+// Registration errors, returned by New.
 var (
 	ErrEmptyModuleName         = errors.New("world: module name must not be empty")
 	ErrDuplicateModule         = errors.New("world: duplicate module name")
@@ -50,7 +50,7 @@ var (
 	ErrDuplicateQueueDrainer   = errors.New("world: queue drained by more than one system")
 	ErrQueueWithoutDrainer     = errors.New("world: queue has no system holding Drain for it")
 	ErrUnknownStage            = errors.New("world: unknown stage")
-	ErrUnstagedSystem          = errors.New("world: system has no stage but the shard declares stages")
+	ErrUnstagedSystem          = errors.New("world: system has no stage but the world declares stages")
 	ErrSignalNeverRead         = errors.New("world: signal is sent but no later system receives it")
 	ErrSignalNeverSent         = errors.New("world: signal is received but no earlier system sends it")
 	ErrInitFailed              = errors.New("world: init system panicked")
@@ -77,7 +77,7 @@ var (
 	ErrUnregisteredSingleton = errors.New("world: singleton type is not registered")
 	// ErrUnregisteredQueue reports a setup edit naming a type that is not a registered queue.
 	ErrUnregisteredQueue = errors.New("world: queue type is not registered")
-	// ErrInvalidState reports a StateSource or Checkpoint that does not describe a valid shard state.
+	// ErrInvalidState reports a StateSource or Checkpoint that does not describe a valid world state.
 	ErrInvalidState = errors.New("world: invalid state")
 	// ErrUnknownSystem reports a TickSystem call naming a system that is not scheduled.
 	ErrUnknownSystem = errors.New("world: unknown system")
@@ -167,9 +167,9 @@ func (t Tick) Plus(d time.Duration) TickNum {
 }
 
 // Time returns the tick's simulated time, genesis + Number*Duration, in UTC. It depends only on
-// ShardOptions and the tick number, never on the wall clock, so it is safe to use in systems.
+// Options and the tick number, never on the wall clock, so it is safe to use in systems.
 func (t Tick) Time() time.Time {
-	//nolint:gosec // G115: a shard does not run for the 292 years it takes to overflow int64 nanoseconds.
+	//nolint:gosec // G115: a world does not run for the 292 years it takes to overflow int64 nanoseconds.
 	return time.Unix(0, t.genesis+int64(t.Number)*int64(t.Duration())).UTC()
 }
 

@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// logSink is where every Log handle of a shard writes.
+// logSink is where every Log handle of a world writes.
 type logSink struct {
 	handler slog.Handler
 	// replaying mutes the sink: a replayed tick already logged what it had to say.
@@ -16,11 +16,11 @@ type logSink struct {
 }
 
 // Log is a system's logger. Logging is a side effect, not state: nothing a system logs can change
-// what the shard computes, and a shard that is replaying logs nothing.
+// what the world computes, and a world that is replaying logs nothing.
 //
-// A record goes to the [slog.Handler] in ShardOptions.Log with the system's name and the tick number
+// A record goes to the [slog.Handler] in Options.Log with the system's name and the tick number
 // as its first attributes, and no time: a system has no wall clock, and the host's handler can add
-// one. When the shard has no handler, is replaying, or the handler does not want the level, a call
+// one. When the world has no handler, is replaying, or the handler does not want the level, a call
 // does nothing and allocates nothing as long as its attributes are built with slog's typed
 // constructors ([slog.Int], [slog.String] and so on; [slog.Any] boxes its value whatever happens).
 type Log struct {
@@ -74,18 +74,18 @@ func (l Log) emit(level slog.Level, msg string, attrs []slog.Attr) {
 
 //nolint:unparam // Implements fieldBinder.
 func (Log) bindField(b *systemBinder, field reflect.Value) error {
-	field.Set(reflect.ValueOf(Log{sink: b.shard.log, system: b.name}))
+	field.Set(reflect.ValueOf(Log{sink: b.world.log, system: b.name}))
 
 	return nil
 }
 
-// SetReplaying mutes or unmutes every Log handle of the shard. A journal sets it while it feeds
-// the shard ticks that already ran, so their log records are not written twice.
-func (s *Shard) SetReplaying(replaying bool) {
+// SetReplaying mutes or unmutes every Log handle of the world. A journal sets it while it feeds
+// the world ticks that already ran, so their log records are not written twice.
+func (s *World) SetReplaying(replaying bool) {
 	s.log.replaying = replaying
 }
 
-// Replaying reports whether the shard is muted by SetReplaying.
-func (s *Shard) Replaying() bool {
+// Replaying reports whether the world is muted by SetReplaying.
+func (s *World) Replaying() bool {
 	return s.log.replaying
 }

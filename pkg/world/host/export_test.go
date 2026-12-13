@@ -85,8 +85,8 @@ func Normalized(opts Options) (Options, error) {
 
 // State runs read on the tick loop's goroutine, between two ticks, with the shard, and waits for
 // it: a test's way to read the state of a shard being served.
-func (h *Host) State(ctx context.Context, read func(shard *world.Shard)) error {
-	return h.between(ctx, func() { read(h.shard) })
+func (h *Host) State(ctx context.Context, read func(shard *world.World)) error {
+	return h.between(ctx, func() { read(h.world) })
 }
 
 // CallLinkService calls the link service of a host directly, without its listener: a test's way

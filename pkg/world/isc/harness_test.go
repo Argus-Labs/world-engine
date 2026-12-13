@@ -336,7 +336,7 @@ const mailModule = "mail"
 
 func (m mail) modules() []world.ModuleDef {
 	parts := []world.Part{
-		world.Singleton[Ledger](world.PerShard),
+		world.Singleton[Ledger](world.PerWorld),
 		world.Command[Send](),
 	}
 
@@ -362,12 +362,12 @@ func (m mail) modules() []world.ModuleDef {
 	return []world.ModuleDef{world.Module(mailModule, parts...), isc.Module(opts...)}
 }
 
-func (m mail) shardOptions() world.ShardOptions {
+func (m mail) worldOptions() world.Options {
 	if m.stage == "" {
-		return world.ShardOptions{}
+		return world.Options{}
 	}
 
-	return world.ShardOptions{Stages: []world.StageName{m.stage}}
+	return world.Options{Stages: []world.StageName{m.stage}}
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -448,7 +448,7 @@ func (g *gate) waitBlocked() {
 // hostLink is the interface a host calls a link through, as the host declares it. The link does
 // not import the host, so this is what keeps the two from drifting apart unnoticed.
 type hostLink interface {
-	Recovered(shard *world.Shard, history uint64, durable world.TickNum) error
+	Recovered(shard *world.World, history uint64, durable world.TickNum) error
 	Admit(dst []world.Input) []world.Input
 	Committed(res *world.TickResult, replies []world.Reply)
 	Durable(through world.TickNum)
@@ -491,7 +491,7 @@ type node struct {
 
 	// The fields below belong to one life of the node's process.
 	nc       *nats.Conn
-	shard    *world.Shard
+	shard    *world.World
 	catalog  *wire.Catalog
 	journal  *journal.Journal
 	driver   *journal.Driver
@@ -521,22 +521,22 @@ func newNode(t testing.TB, b *broker, addr string, m mail) *node {
 func (n *node) start() *node {
 	n.t.Helper()
 
-	shardOpts := n.mail.shardOptions()
-	shardOpts.Outbox = n.limits
+	worldOpts := n.mail.worldOptions()
+	worldOpts.Outbox = n.limits
 
 	if n.sized {
 		// The sizer is built from the lock, which a host reads from its file before it builds the
 		// shard; here a first shard of the same modules gives it.
-		probe, err := world.NewShard(n.mail.shardOptions(), n.mail.modules()...)
+		probe, err := world.New(n.mail.worldOptions(), n.mail.modules()...)
 		require.NoError(n.t, err)
 
 		schema, err := wire.Reflect(probe.Schema())
 		require.NoError(n.t, err)
 
-		shardOpts.Outbox.Size = isc.Sizer(n.addr, string(wire.NewLock(schema).Format()))
+		worldOpts.Outbox.Size = isc.Sizer(n.addr, string(wire.NewLock(schema).Format()))
 	}
 
-	shard, err := world.NewShard(shardOpts, n.mail.modules()...)
+	shard, err := world.New(worldOpts, n.mail.modules()...)
 	require.NoError(n.t, err)
 
 	schema, err := wire.Reflect(shard.Schema())
@@ -548,7 +548,7 @@ func (n *node) start() *node {
 	require.NoError(n.t, err)
 
 	n.journal, err = journal.Open(n.storage, journal.Options{
-		Catalog: catalog, Lock: string(lock.Format()), SnapshotEvery: n.every, Shard: n.mail.shardOptions(),
+		Catalog: catalog, Lock: string(lock.Format()), SnapshotEvery: n.every, World: n.mail.worldOptions(),
 	})
 	require.NoError(n.t, err)
 

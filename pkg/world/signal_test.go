@@ -148,7 +148,7 @@ func TestSignalStartupChecks(t *testing.T) {
 	t.Parallel()
 
 	build := func(parts ...world.Part) error {
-		_, err := world.NewShard(world.ShardOptions{}, world.Module("sig", parts...))
+		_, err := world.New(world.Options{}, world.Module("sig", parts...))
 		return err
 	}
 
@@ -209,10 +209,10 @@ func TestSignalStartupChecks(t *testing.T) {
 			world.Stage("early", world.System[lonelySender]()),
 		)
 
-		_, err := world.NewShard(world.ShardOptions{Stages: []world.StageName{"early", "late"}}, mod)
+		_, err := world.New(world.Options{Stages: []world.StageName{"early", "late"}}, mod)
 		require.NoError(t, err)
 
-		_, err = world.NewShard(world.ShardOptions{Stages: []world.StageName{"late", "early"}}, mod)
+		_, err = world.New(world.Options{Stages: []world.StageName{"late", "early"}}, mod)
 		require.ErrorIs(t, err, world.ErrSignalNeverSent)
 	})
 }
@@ -253,7 +253,7 @@ func TestSenderPolicyAndReplies(t *testing.T) {
 		world.System[policySystem](),
 	)
 
-	shard, err := world.NewShard(world.ShardOptions{}, mod)
+	shard, err := world.New(world.Options{}, mod)
 	require.NoError(t, err)
 
 	player, other := world.PlayerIdentity("alice"), world.ShardIdentity("proj.other")
@@ -343,7 +343,7 @@ func TestIdentityKinds(t *testing.T) {
 func TestTickSystemTakesAnySignalFromTheHost(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewShard(world.ShardOptions{}, pingModule())
+	shard, err := world.New(world.Options{}, pingModule())
 	require.NoError(t, err)
 
 	var nilPing *sigPing

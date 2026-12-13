@@ -1,5 +1,4 @@
-// Package game is the shard's game. It starts empty: declare the game's state, its messages and
-// its systems in Module.
+// Package game defines the world. Declare state, messages and systems in Module.
 //
 // The wire schema of the declared types is pinned in world.lock, and wire.gen.go holds their
 // codecs: run `world gen ./shards/game/game` after changing a type, and commit what it writes.
@@ -22,7 +21,7 @@ func Module() world.ModuleDef {
 	return world.Module(ModuleName)
 }
 
-// Modules is the shard's manifest: the game's own module, and the framework modules it uses.
+// Modules is the list of modules that make up the world.
 // transport.Module declares the signals with which the host tells the game about its sessions.
 //
 // `world gen` reads this function: a framework module named here gets its types into

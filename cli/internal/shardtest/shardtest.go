@@ -209,10 +209,10 @@ func (s *Shard) Client() *shardv2.Client {
 func GrowLock(tb testing.TB, lock string, mods []world.ModuleDef) string {
 	tb.Helper()
 
-	shard, err := world.NewShard(world.ShardOptions{}, mods...)
+	w, err := world.New(world.Options{}, mods...)
 	require.NoError(tb, err)
 
-	schema, err := wire.Reflect(shard.Schema())
+	schema, err := wire.Reflect(w.Schema())
 	require.NoError(tb, err)
 
 	parsed, err := wire.ParseLock(lock)

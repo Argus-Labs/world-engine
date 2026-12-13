@@ -186,7 +186,7 @@ const testTickRate = 50
 // plays the tick loop: it calls tick, on its own goroutine, whenever it wants a tick to run.
 type harness struct {
 	t       *testing.T
-	shard   *world.Shard
+	shard   *world.World
 	catalog *wire.Catalog
 	builder *replica.Builder
 	srv     *transport.Server
@@ -232,7 +232,7 @@ type harnessGame struct {
 func newHarnessOf(t *testing.T, game harnessGame, tune func(*transport.Options)) *harness {
 	t.Helper()
 
-	shard, err := world.NewShard(world.ShardOptions{TickRate: testTickRate}, probeModule(game.extra...),
+	shard, err := world.New(world.Options{TickRate: testTickRate}, probeModule(game.extra...),
 		transport.Module())
 	require.NoError(t, err)
 

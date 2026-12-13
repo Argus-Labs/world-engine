@@ -107,7 +107,7 @@ func TestReadme_InventoryExample(t *testing.T) {
 
 	// The example says how its types are named.
 	names := make([]string, 0, 3)
-	for _, entry := range w.Shard().Schema() {
+	for _, entry := range w.World().Schema() {
 		names = append(names, entry.Name)
 	}
 
@@ -265,7 +265,7 @@ type readmePointers struct{ Items immutable.Slice[*Item] }
 type readmeTimes struct{ Seen immutable.Slice[time.Time] }
 
 // TestReadme_WhatAShardRefuses: the README's "When to use it" sections say a registered type may
-// not hold a plain slice or map, nor a Slice of something that is not a value, and that NewShard
+// not hold a plain slice or map, nor a Slice of something that is not a value, and that New
 // is what says so.
 func TestReadme_WhatAShardRefuses(t *testing.T) {
 	t.Parallel()
@@ -280,18 +280,18 @@ func TestReadme_WhatAShardRefuses(t *testing.T) {
 		{world.Singleton[readmePlainMap](), "readmePlainMap.Table is a raw map; use world.Map"},
 		{world.Component[readmePointers](), "readmePointers.Items[] is a pointer"},
 	} {
-		_, err := world.NewShard(world.ShardOptions{}, world.Module("readme", tc.part))
+		_, err := world.New(world.Options{}, world.Module("readme", tc.part))
 		require.ErrorIs(t, err, world.ErrNotValueClosed, tc.why)
 		require.ErrorContains(t, err, tc.why)
 	}
 
 	// time.Time holds a pointer behind fields no codec can read, and the unexported field is
 	// found first.
-	_, err := world.NewShard(world.ShardOptions{}, world.Module("readme", world.Component[readmeTimes]()))
+	_, err := world.New(world.Options{}, world.Module("readme", world.Component[readmeTimes]()))
 	require.ErrorIs(t, err, world.ErrUnexportedStateField)
 
 	// The same lists and tables as List and Map are accepted, under either name.
-	_, err = world.NewShard(world.ShardOptions{}, world.Module("readme",
+	_, err = world.New(world.Options{}, world.Module("readme",
 		world.Component[Inventory](),
 		world.Component[Threat](),
 		world.Singleton[world.List[Item]](),

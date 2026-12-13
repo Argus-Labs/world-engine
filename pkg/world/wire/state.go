@@ -428,7 +428,7 @@ func appendOutbox(b []byte, entry *Entry, outbox world.OutboxView) []byte {
 }
 
 // Snapshot is a decoded snapshot. It implements [world.StateSource] and
-// [world.OutboxSource]: pass it to [world.Shard.Load]. Rows, singleton values, queue items
+// [world.OutboxSource]: pass it to [world.World.Load]. Rows, singleton values, queue items
 // and outbox messages are decoded as Load asks for them, so an error in their bytes surfaces from
 // Load, which then leaves the shard as it was. Such an error wraps [ErrSnapshot] and names the
 // table, row and entity, the singleton, the queue and item, or the outbox and message. What Load

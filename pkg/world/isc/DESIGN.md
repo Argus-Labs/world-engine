@@ -401,7 +401,7 @@ refusal for good: the link never parks a destination for it (section 8.1).
 **A4.** `history` is a random non-zero number the host draws when it starts a journal from
 nothing, keeps beside the journal and passes unchanged on every later start; the host refuses to
 start an existing journal whose history is missing. It is not derived from the genesis time:
-`ShardOptions.Genesis` defaults to the Unix epoch, the journal then records genesis 0, and every
+`world.Options.Genesis` defaults to the Unix epoch, the journal then records genesis 0, and every
 journal would share history 0, so that after a wipe the new life's IDs would fall under the old
 marks and receivers would drop them silently. `Recovered` refuses `history == 0` (`ErrHistory`)
 for that reason. What the link cannot check is that the number is new for a new journal: two
@@ -426,12 +426,12 @@ and schema hash; they are logged with every dead letter.
 - A dead letter for an inbound command that its system did not reach (`unhandled`) is lost if the
   receiver crashes after the tick is durable and before the broker has the dead letter (section
   6). A tick that panicked owes its dead letters in state and loses none.
-- The outbox is bounded per destination only when the shard sets `ShardOptions.Outbox` (section
+- The outbox is bounded per destination only when the shard sets `world.Options.Outbox` (section
   8.1); the link reports its depth and the age of its oldest message either way.
 
 ### 8.1 Bounds, and a message the broker will never take
 
-**Bounds at the post.** `ShardOptions.Outbox` (`world.OutboxLimits`) bounds, for each
+**Bounds at the post.** `world.Options.Outbox` (`world.OutboxLimits`) bounds, for each
 destination, how many messages and how many bytes the outboxes may hold, and how large one
 message may be. `isc.Sizer(addr, lock)` measures a message as the link publishes it: the complete
 envelope and the header that carries its broker ID, which is what the broker compares with its

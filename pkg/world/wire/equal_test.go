@@ -47,7 +47,7 @@ type Everything struct {
 func TestEqualAgreesWithTheCore(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewShard(world.ShardOptions{}, world.Module("eq", world.Singleton[Everything]()))
+	shard, err := world.New(world.Options{}, world.Module("eq", world.Singleton[Everything]()))
 	require.NoError(t, err)
 
 	_, catalog := bindShard(t, shard)

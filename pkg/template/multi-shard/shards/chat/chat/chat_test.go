@@ -52,10 +52,10 @@ func lines(w *worldtest.World, owners ...world.Identity) []chat.Line {
 func TestLockMatchesTheGame(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewShard(world.ShardOptions{}, chat.Modules(chat.Config{Project: project})...)
+	w, err := world.New(world.Options{}, chat.Modules(chat.Config{Project: project})...)
 	require.NoError(t, err)
 
-	catalog, err := wire.BindText(shard.Schema(), chat.WireLock(), chat.WireCodecs()...)
+	catalog, err := wire.BindText(w.Schema(), chat.WireLock(), chat.WireCodecs()...)
 	require.NoError(t, err, "run `world gen ./shards/chat/chat` and commit what it writes")
 
 	// The messages between the shards are in the lock under the bridge module's name.
@@ -192,7 +192,7 @@ func TestALineIsWrittenWhenTheGameCannotBeTold(t *testing.T) {
 	var logged bytes.Buffer
 
 	// The outbox holds one message for the game shard, which no broker ever takes.
-	w := worldtest.NewWithOptions(t, world.ShardOptions{
+	w := worldtest.NewWithOptions(t, world.Options{
 		Outbox: world.OutboxLimits{Messages: 1},
 		Log:    slog.NewTextHandler(&logged, nil),
 	}, chat.Modules(chat.Config{Project: project})...)

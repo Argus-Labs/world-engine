@@ -209,9 +209,9 @@ func TestTheShardsAgreeOnTheMessagesTheyExchange(t *testing.T) {
 // committed. The host calls it from the goroutine that ticks the shard.
 type probe struct {
 	// watch is called after every committed tick with the shard between two ticks.
-	watch func(shard *world.Shard, res *world.TickResult)
+	watch func(shard *world.World, res *world.TickResult)
 
-	shard *world.Shard
+	shard *world.World
 
 	mu       sync.Mutex
 	queued   []world.Input
@@ -238,7 +238,7 @@ func (p *probe) refused() []string {
 	return slices.Clone(p.rejected)
 }
 
-func (p *probe) Recovered(shard *world.Shard, _ uint64, _ world.TickNum) error {
+func (p *probe) Recovered(shard *world.World, _ uint64, _ world.TickNum) error {
 	p.shard = shard
 
 	return nil
@@ -409,7 +409,7 @@ func TestTheShardsTalkThroughNATS(t *testing.T) {
 
 	var saw seen
 
-	watchGame := func(shard *world.Shard, _ *world.TickResult) {
+	watchGame := func(shard *world.World, _ *world.TickResult) {
 		saw.mu.Lock()
 		defer saw.mu.Unlock()
 
@@ -426,7 +426,7 @@ func TestTheShardsTalkThroughNATS(t *testing.T) {
 		saw.owedByGame = len(world.OutboxOf[bridge.Moved](shard))
 	}
 
-	watchChat := func(shard *world.Shard, res *world.TickResult) {
+	watchChat := func(shard *world.World, res *world.TickResult) {
 		saw.mu.Lock()
 		defer saw.mu.Unlock()
 
@@ -509,7 +509,7 @@ func TestAShardServesWithoutTheBroker(t *testing.T) {
 
 	var saw seen
 
-	p := &probe{watch: func(shard *world.Shard, _ *world.TickResult) {
+	p := &probe{watch: func(shard *world.World, _ *world.TickResult) {
 		saw.mu.Lock()
 		defer saw.mu.Unlock()
 
@@ -577,7 +577,7 @@ func TestAnOperatorReachesTheGameShardsLink(t *testing.T) {
 
 	var saw seen
 
-	p := &probe{watch: func(shard *world.Shard, _ *world.TickResult) {
+	p := &probe{watch: func(shard *world.World, _ *world.TickResult) {
 		saw.mu.Lock()
 		defer saw.mu.Unlock()
 

@@ -186,21 +186,21 @@ type replayer struct {
 	lastRecord uint64
 }
 
-func (j *Journal) replayer(shard *world.Shard, types *inputTable) *replayer {
+func (j *Journal) replayer(sim *world.World, types *inputTable) *replayer {
 	return &replayer{
 		j:     j,
-		eng:   engine{shard: shard, types: types, skip: j.hooks.skip},
-		hooks: j.hooks, schema: j.catalog.SchemaHash(), config: ConfigHash(shard, j.opts.ModuleConfig),
+		eng:   engine{shard: sim, types: types, skip: j.hooks.skip},
+		hooks: j.hooks, schema: j.catalog.SchemaHash(), config: ConfigHash(sim, j.opts.ModuleConfig),
 		simVersion: j.opts.SimVersion,
 	}
 }
 
 func (j *Journal) genesis() int64 {
-	if j.opts.Shard.Genesis.IsZero() {
+	if j.opts.World.Genesis.IsZero() {
 		return 0
 	}
 
-	return j.opts.Shard.Genesis.UnixNano()
+	return j.opts.World.Genesis.UnixNano()
 }
 
 // sameBuild reports whether a segment was written by a build that computes what this one does:
@@ -307,7 +307,7 @@ func (p *replayer) tryLoad(tick uint64) (envelope, bool, error) {
 		return env, false, fmt.Errorf("%w: the snapshot stored for tick %d is of tick %d", ErrCorrupt, tick, env.tick)
 	}
 
-	if int(env.tickRate) != p.j.opts.Shard.TickRate || env.genesis != p.j.genesis() {
+	if int(env.tickRate) != p.j.opts.World.TickRate || env.genesis != p.j.genesis() {
 		return env, false, ErrConfigMismatch
 	}
 
@@ -366,7 +366,7 @@ func (p *replayer) tryLoad(tick uint64) (envelope, bool, error) {
 
 // check refuses a group this build must not replay.
 func (p *replayer) check(g *group) error {
-	if int(g.header.tickRate) != p.j.opts.Shard.TickRate || g.header.genesis != p.j.genesis() {
+	if int(g.header.tickRate) != p.j.opts.World.TickRate || g.header.genesis != p.j.genesis() {
 		return fmt.Errorf("tick %d: %w", g.tick, ErrConfigMismatch)
 	}
 
@@ -500,7 +500,7 @@ func (p *replayer) count(g *group, checked bool) {
 	}
 }
 
-// Recover brings a shard to the newest state the storage holds, and makes the journal ready to
+// Recover restores sim to the latest recorded state and makes the journal ready to
 // be appended to. It runs once, before anything else is done with the journal.
 //
 // It loads the newest snapshot that can be loaded and replays the log from there to its end,
@@ -527,44 +527,44 @@ func (p *replayer) count(g *group, checked bool) {
 // commit records hold, and counted in Recovery.Unverified, unless Options.Strict refuses them. A
 // rerun is counted as reconstructed, or as unverified when another build logged it. A snapshot
 // written under an earlier world.lock is loaded through wire.DecodeStateFrom.
-func (j *Journal) Recover(shard *world.Shard) (Recovery, error) {
+func (j *Journal) Recover(sim *world.World) (Recovery, error) {
 	var rec Recovery
 
 	if j.shard != nil {
 		return rec, ErrRecovered
 	}
 
-	types, err := newInputTable(shard.Schema(), j.catalog, j.unbounded)
+	types, err := newInputTable(sim.Schema(), j.catalog, j.unbounded)
 	if err != nil {
 		return rec, err
 	}
 
-	writerTypes, err := newInputTable(shard.Schema(), j.catalog, j.unbounded)
+	writerTypes, err := newInputTable(sim.Schema(), j.catalog, j.unbounded)
 	if err != nil {
 		return rec, err
 	}
 
-	j.shard, j.types = shard, types
+	j.shard, j.types = sim, types
 	j.header = segmentHeader{
 		every:    j.opts.SnapshotEvery,
-		tickRate: uint32(j.opts.Shard.TickRate), //nolint:gosec // a tick rate
+		tickRate: uint32(j.opts.World.TickRate), //nolint:gosec // a tick rate
 		epoch:    j.catalog.Epoch(), genesis: j.genesis(),
-		schema: j.catalog.SchemaHash(), config: ConfigHash(shard, j.opts.ModuleConfig),
+		schema: j.catalog.SchemaHash(), config: ConfigHash(sim, j.opts.ModuleConfig),
 		simVersion: j.opts.SimVersion,
 	}
 
-	muted := shard.Replaying()
+	muted := sim.Replaying()
 
-	shard.SetReplaying(true)
-	defer shard.SetReplaying(muted)
+	sim.SetReplaying(true)
+	defer sim.SetReplaying(muted)
 
-	p := j.replayer(shard, types)
+	p := j.replayer(sim, types)
 	p.eng.j = j
 
 	w := &writer{j: j, types: writerTypes}
 
 	err = j.recover(p, w, &rec)
-	rec.Tick = shard.TickNum()
+	rec.Tick = sim.TickNum()
 	rec.Checks, rec.Replayed, rec.SkippedSnapshots = p.checks, p.checks.Ticks(), p.skipped
 
 	return rec, err
@@ -887,9 +887,9 @@ func (j *Journal) rerun(p *replayer, g *group, rec *Recovery) error {
 	return err
 }
 
-// Replay reproduces the ticks from through to on a shard of the caller's, which it loads from the
-// newest snapshot before from, and calls onTick with the result of each. The shard is one built
-// from the same modules as the shard the log is of, and not that shard: Replay replaces its state.
+// Replay runs ticks from through to in sim, starting from the latest snapshot before from.
+// It calls onTick with each result. Use a separate world built from the same modules as the
+// original because Replay replaces its state.
 // Its Log handles are muted meanwhile.
 //
 // Replay checks the recorded digest and any legacy replies. On a mismatch it returns a
@@ -908,9 +908,9 @@ func (j *Journal) rerun(p *replayer, g *group, rec *Recovery) error {
 // it, or is running it. Replay runs that tick like any other, and when the tick aborts it returns
 // ErrOpenTail and not a divergence. onTick has then been called for every tick before it.
 func (j *Journal) Replay(
-	shard *world.Shard, from, to world.TickNum, onTick func(world.TickResult),
+	sim *world.World, from, to world.TickNum, onTick func(world.TickResult),
 ) error {
-	_, err := j.Audit(shard, from, to, onTick)
+	_, err := j.Audit(sim, from, to, onTick)
 
 	return err
 }
@@ -936,28 +936,28 @@ type Audit struct {
 // counts the ticks from from on, the one that diverged and an open tail that aborted excluded, and
 // is valid with any error.
 func (j *Journal) Audit(
-	shard *world.Shard, from, to world.TickNum, onTick func(world.TickResult),
+	sim *world.World, from, to world.TickNum, onTick func(world.TickResult),
 ) (Audit, error) {
 	from = max(from, 1)
 	if to < from {
 		return Audit{}, fmt.Errorf("%w: replay from tick %d to tick %d", ErrOptions, from, to)
 	}
 
-	if shard == j.shard {
+	if sim == j.shard {
 		return Audit{}, fmt.Errorf("%w: Replay needs a shard of its own, not the one the journal drives", ErrOptions)
 	}
 
-	types, err := newInputTable(shard.Schema(), j.catalog, j.unbounded)
+	types, err := newInputTable(sim.Schema(), j.catalog, j.unbounded)
 	if err != nil {
 		return Audit{}, err
 	}
 
-	muted := shard.Replaying()
+	muted := sim.Replaying()
 
-	shard.SetReplaying(true)
-	defer shard.SetReplaying(muted)
+	sim.SetReplaying(true)
+	defer sim.SetReplaying(muted)
 
-	p := j.replayer(shard, types)
+	p := j.replayer(sim, types)
 	p.countFrom = from
 
 	view, err := j.view()

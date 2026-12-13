@@ -3,7 +3,7 @@ package world
 // An undo log exists only while Cmds.Each runs a command. Everything else relies on the tick-start
 // shadows: a write outside a command records nothing here.
 //
-// The log is one list for the whole shard, in the order the writes happened, so a rollback undoes
+// The log is one list for the whole world, in the order the writes happened, so a rollback undoes
 // them in exactly the reverse order whatever mix of tables, singletons and entities a command
 // touched. Destroy reaches tables the running system has no handle for, which is why the log
 // cannot be per table.
@@ -72,7 +72,7 @@ type txState struct {
 	// savepoint started and dead0 its value when the tick started, so a rejected command and an
 	// aborted tick leave no count behind either.
 	deadWrites, deadMark, dead0 uint64
-	// rowImages counts the row values savepoints have saved, over the shard's life. It is not
+	// rowImages counts the row values savepoints have saved, over the world's life. It is not
 	// state: tests read it to pin what a pattern of writes costs.
 	rowImages uint64
 }
@@ -89,7 +89,7 @@ func (tx *txState) logUndo(kind undoKind, owner uint16, at uint32) {
 // every row the system has already taken through Mut and of every singleton it can write: the
 // system may still hold those pointers and write through them inside the command. It notes which
 // of the system's derived resources are built, so that a rollback can drop one the command built.
-func (s *Shard) openSavepoint(ctx *systemCtx) {
+func (s *World) openSavepoint(ctx *systemCtx) {
 	tx := s.tx
 	tx.inSavepoint = true
 
@@ -119,7 +119,7 @@ func (s *Shard) openSavepoint(ctx *systemCtx) {
 }
 
 // rollbackSavepoint undoes everything since openSavepoint, newest first.
-func (s *Shard) rollbackSavepoint(ctx *systemCtx) {
+func (s *World) rollbackSavepoint(ctx *systemCtx) {
 	tx := s.tx
 
 	for _, entry := range slices.Backward(tx.log) {
@@ -166,7 +166,7 @@ func (s *Shard) rollbackSavepoint(ctx *systemCtx) {
 }
 
 // closeSavepoint ends a savepoint, keeping whatever state it is called with.
-func (s *Shard) closeSavepoint(ctx *systemCtx) {
+func (s *World) closeSavepoint(ctx *systemCtx) {
 	tx := s.tx
 
 	for _, index := range tx.imaged {
@@ -183,7 +183,7 @@ func (s *Shard) closeSavepoint(ctx *systemCtx) {
 }
 
 // endSystem forgets the rows the system took through Mut: its pointers are dead once it returns.
-func (s *Shard) endSystem() {
+func (s *World) endSystem() {
 	tx := s.tx
 
 	for _, ref := range tx.sysMut {

@@ -62,9 +62,9 @@ type Options struct {
 	// Lock is the text of the world.lock the catalog was bound to. It is stored inside every
 	// snapshot, so that a later build with a grown schema can still load it.
 	Lock string
-	// Shard is what the shard was built with. The journal records the tick rate and the genesis
-	// time, and refuses to recover a shard into a log written under others.
-	Shard world.ShardOptions
+	// World holds the simulation options. Recovery requires the same tick rate and
+	// genesis time as the recorded world.
+	World world.Options
 	// ModuleConfig is the host's encoding of everything, besides the inputs, that decides what
 	// the shard's systems compute: the configuration the modules were built with. It feeds the
 	// config hash: see ConfigHash.
@@ -156,8 +156,8 @@ func (o *Options) normalize() (*wire.Lock, error) {
 		return nil, fmt.Errorf("%w: Lock is not the lock the catalog was bound to", ErrOptions)
 	}
 
-	if o.Shard.TickRate <= 0 {
-		o.Shard.TickRate = world.DefaultTickRate
+	if o.World.TickRate <= 0 {
+		o.World.TickRate = world.DefaultTickRate
 	}
 
 	if o.SnapshotEvery == 0 {
@@ -189,7 +189,7 @@ func (o *Options) normalize() (*wire.Lock, error) {
 // the tick rate and the genesis time, which the headers carry beside it, it names everything
 // except the inputs that decides what the shard computes. Systems' configuration fields cannot be
 // read from outside the core, so the host supplies them: Options.ModuleConfig.
-func ConfigHash(shard *world.Shard, moduleConfig []byte) [sha256.Size]byte {
+func ConfigHash(sim *world.World, moduleConfig []byte) [sha256.Size]byte {
 	h := sha256.New()
 
 	write := func(s string) {
@@ -200,13 +200,13 @@ func ConfigHash(shard *world.Shard, moduleConfig []byte) [sha256.Size]byte {
 		h.Write([]byte(s))
 	}
 
-	for _, sys := range shard.InitSchedule() {
+	for _, sys := range sim.InitSchedule() {
 		write("init")
 		write(sys.Name)
 		write(string(sys.Stage))
 	}
 
-	for _, sys := range shard.Schedule() {
+	for _, sys := range sim.Schedule() {
 		write("system")
 		write(sys.Name)
 		write(string(sys.Stage))
@@ -276,7 +276,7 @@ type Journal struct {
 	history  [][32]byte
 
 	// The fields below are set by Recover and constant afterwards.
-	shard   *world.Shard
+	shard   *world.World
 	types   *inputTable
 	header  segmentHeader
 	started atomic.Bool

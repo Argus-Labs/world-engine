@@ -75,7 +75,7 @@ type fzSnapshot struct {
 	Parcels     []string
 }
 
-func snapshotOf(t *testing.T, s *world.Shard) fzSnapshot {
+func snapshotOf(t *testing.T, s *world.World) fzSnapshot {
 	t.Helper()
 
 	view := s.View()
@@ -415,7 +415,7 @@ func TestDroppedWritesCountOnlyWhatHappened(t *testing.T) {
 	}), false)
 	require.NoError(t, err)
 
-	for _, s := range []*world.Shard{h.first, h.second} {
+	for _, s := range []*world.World{h.first, h.second} {
 		assert.Equal(t, uint64(3), s.DroppedWrites())
 	}
 
@@ -430,7 +430,7 @@ func TestDroppedWritesCountOnlyWhatHappened(t *testing.T) {
 		_, err = h.run(t, step, false)
 		require.ErrorIs(t, err, world.ErrTickAborted)
 
-		for _, s := range []*world.Shard{h.first, h.second} {
+		for _, s := range []*world.World{h.first, h.second} {
 			assert.Equal(t, uint64(3), s.DroppedWrites())
 		}
 	}
@@ -445,7 +445,7 @@ func TestTwinShardsHoldDifferentNaNBits(t *testing.T) {
 	h := newFzHarness(t, nil)
 	e := h.prefill(t, 12)
 
-	bitsOf := func(s *world.Shard, entity world.Entity) uint64 {
+	bitsOf := func(s *world.World, entity world.Entity) uint64 {
 		row, ok := world.Get[fzB](s, entity)
 		require.True(t, ok, "fzB[%s]", entity)
 		require.True(t, math.IsNaN(row.F), "fzB[%s] holds %v", entity, row.F)

@@ -388,7 +388,7 @@ type observed struct {
 }
 
 // bind tells the observer the shard's systems, which exist only once the shard is built.
-func (o *observer) bind(shard *world.Shard) {
+func (o *observer) bind(sim *world.World) {
 	describe := func(systems []world.ScheduledSystem, hook string) []observed {
 		out := make([]observed, len(systems))
 		for i := range systems {
@@ -405,8 +405,8 @@ func (o *observer) bind(shard *world.Shard) {
 		return out
 	}
 
-	o.systems = describe(shard.Schedule(), "update")
-	o.inits = describe(shard.InitSchedule(), "init")
+	o.systems = describe(sim.Schedule(), "update")
+	o.inits = describe(sim.InitSchedule(), "init")
 
 	// A tick runs every system once and commits once, with the Init systems before it when a run
 	// begins; a tick that aborts runs again.

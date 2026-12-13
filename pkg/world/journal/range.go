@@ -68,7 +68,7 @@ func (j *Journal) Range(ctx context.Context) (world.TickNum, world.TickNum, erro
 		return 0, 0, fmt.Errorf("%w: the log's last record is of tick 0", ErrCorrupt)
 	}
 
-	if int(end.header.tickRate) != j.opts.Shard.TickRate || end.header.genesis != j.genesis() {
+	if int(end.header.tickRate) != j.opts.World.TickRate || end.header.genesis != j.genesis() {
 		return 0, 0, fmt.Errorf("journal: the record of tick %d: %w", end.tick, ErrConfigMismatch)
 	}
 
@@ -144,7 +144,7 @@ func (j *Journal) usableSnapshot(parent context.Context, tick uint64) (bool, err
 		return false, nil
 	}
 
-	if int(env.tickRate) != j.opts.Shard.TickRate || env.genesis != j.genesis() {
+	if int(env.tickRate) != j.opts.World.TickRate || env.genesis != j.genesis() {
 		return false, fmt.Errorf("journal: snapshot %d: %w", tick, ErrConfigMismatch)
 	}
 

@@ -38,7 +38,7 @@ type timed struct {
 
 var _ host.Link = (*timed)(nil)
 
-func (l *timed) Recovered(shard *world.Shard, history uint64, durable world.TickNum) error {
+func (l *timed) Recovered(shard *world.World, history uint64, durable world.TickNum) error {
 	return l.inner.Recovered(shard, history, durable) //nolint:wrapcheck // the link's own error, for the host
 }
 
@@ -77,7 +77,7 @@ func (l *timed) Close(ctx context.Context) error {
 // first tick, and nothing after. It also counts the ticks.
 type steer struct {
 	want  Rate
-	shard *world.Shard
+	shard *world.World
 	// set is true once the state holds the rate.
 	set   bool
 	ticks atomic.Int64
@@ -85,7 +85,7 @@ type steer struct {
 
 var _ host.Link = (*steer)(nil)
 
-func (l *steer) Recovered(shard *world.Shard, _ uint64, _ world.TickNum) error {
+func (l *steer) Recovered(shard *world.World, _ uint64, _ world.TickNum) error {
 	l.shard = shard
 
 	return nil

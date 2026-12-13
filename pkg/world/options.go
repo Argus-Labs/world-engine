@@ -6,14 +6,14 @@ import (
 	"unsafe"
 )
 
-// Option configures a manifest part. Each option applies to some kinds of part only; NewShard
+// Option configures a manifest part. Each option applies to some kinds of part only; New
 // rejects one that does not apply.
 type Option interface {
 	option()
 }
 
 // Visibility says which clients receive a component table's or singleton's state. A singleton is
-// Private or Public: it has no owner, and NewShard rejects Owner on one.
+// Private or Public: it has no owner, and New rejects Owner on one.
 type Visibility uint8
 
 func (Visibility) option() {}
@@ -79,10 +79,9 @@ type flagOption uint8
 func (flagOption) option() {}
 
 const (
-	// PerShard marks a singleton or a queue as surviving a reset of the run: it belongs to the
-	// shard, not to the run the shard is currently hosting. The default scope is the run. An
-	// outbox always belongs to the shard, with or without the option.
-	PerShard flagOption = iota + 1
+	// PerWorld keeps a singleton or queue across runs of the same world.
+	// By default, [Reset] clears both. Outboxes always survive a reset.
+	PerWorld flagOption = iota + 1
 	// External marks a signal the host may inject as an input, so a Recv with no earlier Send is legal.
 	External
 )
@@ -124,7 +123,7 @@ const (
 )
 
 // SchemaEntry describes one registered type and the options it was declared with. Entries are
-// fixed once NewShard returns; the pointers a ChangeSet carries stay valid for the shard's life.
+// fixed once New returns; the pointers a ChangeSet carries stay valid for the world's life.
 type SchemaEntry struct {
 	// Name is the wire name, "<module>.<TypeName>".
 	Name   string
@@ -136,9 +135,9 @@ type SchemaEntry struct {
 	Visibility Visibility
 	// SyncEvery is the replication interval in ticks for a component table; 0 or 1 means every tick.
 	SyncEvery int
-	// PerShard is set for a singleton or a queue that survives a reset of the run, and for every
+	// PerWorld is set for a singleton or a queue that survives a reset of the run, and for every
 	// outbox.
-	PerShard bool
+	PerWorld bool
 	// External is set for a signal the host may inject.
 	External bool
 	// From is the sender kinds accepted for a command or an external signal.
@@ -153,13 +152,13 @@ type SchemaEntry struct {
 }
 
 // Same reports whether the values at a and b, both of type e.Type, are the same value. It goes by
-// the rule the shard uses to decide whether a row changed and what the digest covers: field by
+// the rule the world uses to decide whether a row changed and what the digest covers: field by
 // field and bit for bit, except that every NaN is one value, and a List or a Map by what it holds
 // and not by how it is stored. It lets an encoder or a test compare two values of a registered
 // type without knowing the type. It allocates nothing.
 func (e *SchemaEntry) Same(a, b unsafe.Pointer) bool {
 	if e.plan == nil {
-		panic("world: SchemaEntry.Same on an entry no shard registered")
+		panic("world: SchemaEntry.Same on an entry no world registered")
 	}
 
 	return e.plan.equal(a, b)
@@ -207,8 +206,8 @@ func applyOptions[T any](entry *SchemaEntry, opts []Option) error {
 
 func applyFlag(entry *SchemaEntry, flag flagOption) bool {
 	switch flag {
-	case PerShard:
-		entry.PerShard = true
+	case PerWorld:
+		entry.PerWorld = true
 		return entry.Kind == KindSingleton || entry.Kind == KindQueue || entry.Kind == KindOutbox
 	case External:
 		entry.External = true

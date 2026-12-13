@@ -316,8 +316,8 @@ func Module(opts ...ModuleOption) world.ModuleDef {
 	}
 
 	return world.Module(ModuleName,
-		world.Singleton[Inbox](world.PerShard),
-		world.Singleton[Outbound](world.PerShard),
+		world.Singleton[Inbox](world.PerWorld),
+		world.Singleton[Outbound](world.PerWorld),
 		world.Signal[Arrived](world.External),
 		world.Signal[Buried](world.External),
 		world.Signal[Parking](world.External),

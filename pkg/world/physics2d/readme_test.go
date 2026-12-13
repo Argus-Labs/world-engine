@@ -147,7 +147,7 @@ func readmeGame() world.ModuleDef {
 func TestReadme(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewShard(world.ShardOptions{TickRate: 60},
+	w, err := world.New(world.Options{TickRate: 60},
 		physics2d.Module(physics2d.Config{Gravity: physics2d.Vec2{Y: -10}}),
 		readmeGame(),
 	)
@@ -155,8 +155,8 @@ func TestReadme(t *testing.T) {
 
 	heroes := make([]world.Entity, 0, 1)
 
-	for hero := range shard.OwnedBy(world.HostIdentity) {
-		if _, ok := world.Get[readmeHero](shard, hero); ok {
+	for hero := range w.OwnedBy(world.HostIdentity) {
+		if _, ok := world.Get[readmeHero](w, hero); ok {
 			heroes = append(heroes, hero)
 		}
 	}
@@ -165,15 +165,15 @@ func TestReadme(t *testing.T) {
 
 	ball := heroes[0]
 	state := func() (readmeHero, physics2d.Transform2D, physics2d.PhysicsBody2D) {
-		hero, _ := world.Get[readmeHero](shard, ball)
-		pose, _ := world.Get[physics2d.Transform2D](shard, ball)
-		pb, _ := world.Get[physics2d.PhysicsBody2D](shard, ball)
+		hero, _ := world.Get[readmeHero](w, ball)
+		pose, _ := world.Get[physics2d.Transform2D](w, ball)
+		pb, _ := world.Get[physics2d.PhysicsBody2D](w, ball)
 
 		return hero, pose, pb
 	}
 
 	for range 29 {
-		_, err := shard.Tick(world.TickInput{})
+		_, err := w.Tick(world.TickInput{})
 		require.NoError(t, err)
 	}
 
@@ -184,7 +184,7 @@ func TestReadme(t *testing.T) {
 	require.InDelta(t, 0.3, pb.Shapes.At(0).Friction, 0)
 
 	for range 211 {
-		_, err := shard.Tick(world.TickInput{})
+		_, err := w.Tick(world.TickInput{})
 		require.NoError(t, err)
 	}
 

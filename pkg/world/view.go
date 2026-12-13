@@ -18,32 +18,32 @@ type EntitySlot struct {
 	// Parent is the entity the live entity was spawned as a child of, or zero for a root. A parent
 	// is alive, was spawned before its child and has the same owner.
 	Parent Entity
-	// Seq is the live entity's number in spawn order: the shard numbers its spawns from 1, and no
+	// Seq is the live entity's number in spawn order: the world numbers its spawns from 1, and no
 	// two live entities share a number. Children and OwnedBy visit entities in ascending Seq.
 	Seq uint64
 }
 
-// StateView is read-only, type-erased access to a shard's whole state, for encoders: snapshots,
+// StateView is read-only, type-erased access to a world's whole state, for encoders: snapshots,
 // replication baselines, debuggers. Reading through it allocates nothing.
 //
-// A view reads the shard directly. It is valid between ticks, and what it returns is valid until
-// the shard is next ticked, edited or loaded.
+// A view reads the world directly. It is valid between ticks, and what it returns is valid until
+// the world is next ticked, edited or loaded.
 type StateView struct {
-	s *Shard
+	s *World
 }
 
-// View returns a view of the shard's state.
-func (s *Shard) View() StateView {
+// View returns a view of the world's state.
+func (s *World) View() StateView {
 	return StateView{s: s}
 }
 
-// source returns the shard for one of the calls Load makes on a StateSource. It panics while the
-// shard itself is being loaded: a source that is a view of the shard it is loaded into, or passes
+// source returns the world for one of the calls Load makes on a StateSource. It panics while the
+// world itself is being loaded: a source that is a view of the world it is loaded into, or passes
 // Load's calls on to one, would read state that is being replaced. Load turns the panic into its
 // error.
-func (v StateView) source() *Shard {
+func (v StateView) source() *World {
 	if v.s.loading {
-		panic("world: a view of the shard was read while the shard was being loaded")
+		panic("world: a view of the world was read while the world was being loaded")
 	}
 
 	return v.s
@@ -60,7 +60,7 @@ func (v StateView) InitPending() bool {
 	return v.source().initPending
 }
 
-// SpawnSeq returns how many spawn numbers the shard has issued. The next entity spawned gets
+// SpawnSeq returns how many spawn numbers the world has issued. The next entity spawned gets
 // SpawnSeq()+1 as its EntitySlot.Seq.
 func (v StateView) SpawnSeq() uint64 {
 	return v.source().ents.seq
@@ -91,7 +91,7 @@ func (v StateView) EntitySlot(i int) EntitySlot {
 }
 
 // FreeList returns the free slot indexes, in order. The last one is the next to be reused. The
-// order is state. The slice aliases the shard's: do not write to it.
+// order is state. The slice aliases the world's: do not write to it.
 func (v StateView) FreeList() []uint32 {
 	return v.source().ents.free
 }
@@ -319,9 +319,9 @@ func (q QueueView) Item(i int) unsafe.Pointer {
 	return unsafe.Add(first, uintptr(i)*q.q.base().plan.size)
 }
 
-// StateSource is a whole shard state that Load can read: a decoded snapshot, or another shard's
+// StateSource is a complete world state that Load can read: a decoded snapshot, or another world's
 // View. Load asks it for the entity store first, then for each registered table, singleton and
-// queue, and then, if the shard has outboxes, for each of those through [OutboxSource].
+// queue, and then, if the world has outboxes, for each of those through [OutboxSource].
 type StateSource interface {
 	Tick() TickNum
 	// InitPending reports whether the state is the one a reset tick left: the next tick runs the
@@ -432,15 +432,15 @@ func (l *QueueLoader) AppendCopy(src unsafe.Pointer) {
 	l.q.appendCopy(src)
 }
 
-// Load replaces the shard's whole state with src: tick number, entity store with its parent
+// Load replaces the world's whole state with src: tick number, entity store with its parent
 // links, every table in the source's dense order, every singleton, every queue and every outbox.
-// Afterwards the shard behaves exactly as the shard the state came from, and every derived
+// Afterwards the world behaves exactly as the world the state came from, and every derived
 // resource has been invalidated. If src is not a valid state, Load returns an error wrapping
-// ErrInvalidState and the shard is unchanged. That holds for a nil source, for a source that
-// panics part way, for a view of this same shard, bare or wrapped in another source, which cannot
-// be read while the shard is being replaced, and for a source that is not an [OutboxSource] when
-// the shard has outboxes.
-func (s *Shard) Load(src StateSource) (err error) {
+// ErrInvalidState and the world is unchanged. That holds for a nil source, for a source that
+// panics part way, for a view of this same world, bare or wrapped in another source, which cannot
+// be read while the world is being replaced, and for a source that is not an [OutboxSource] when
+// the world has outboxes.
+func (s *World) Load(src StateSource) (err error) {
 	s.enter()
 	defer s.leave()
 
@@ -449,7 +449,7 @@ func (s *Shard) Load(src StateSource) (err error) {
 	}
 
 	if own, ok := src.(StateView); ok && own.s == s {
-		return fmt.Errorf("%w: the source is a view of this shard", ErrInvalidState)
+		return fmt.Errorf("%w: the source is a view of this world", ErrInvalidState)
 	}
 
 	undo := s.checkpoint()
@@ -475,7 +475,7 @@ func (s *Shard) Load(src StateSource) (err error) {
 	return nil
 }
 
-func (s *Shard) load(src StateSource) error {
+func (s *World) load(src StateSource) error {
 	if err := s.ents.load(src); err != nil {
 		return err
 	}

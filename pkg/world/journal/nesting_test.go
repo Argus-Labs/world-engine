@@ -72,7 +72,7 @@ type NestLayers struct {
 func TestUnboundedTypes(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.NewShard(world.ShardOptions{}, world.Module("nest",
+	shard, err := world.New(world.Options{}, world.Module("nest",
 		world.Event[NestList](),
 		world.Event[NestPing](),
 		world.Event[NestHolder](),

@@ -32,7 +32,7 @@ func TestReviewFinding_DigestCollidesAcrossEntitySlots(t *testing.T) {
 	t.Run("two free slots 256 apart at other generations", func(t *testing.T) {
 		t.Parallel()
 
-		build := func(recycle bool) *world.Shard {
+		build := func(recycle bool) *world.World {
 			s := rvShard(t, rvPlainModule())
 
 			var first, last world.Entity
@@ -171,7 +171,7 @@ func TestReviewFinding_PanicSwallowedBySystemLeavesSavepointOpen(t *testing.T) {
 
 	// firstTick sends the command that panics and checks that it either aborted the tick or left
 	// no trace.
-	firstTick := func(t *testing.T, s *world.Shard, e world.Entity) {
+	firstTick := func(t *testing.T, s *world.World, e world.Entity) {
 		t.Helper()
 
 		before := rvStateOf(s)
@@ -355,7 +355,7 @@ func (s rvPokeSystem) Run(world.Tick) {
 // TestReviewFinding_PanicInUserEqualTearsTheCommit: Tick's contract is "If a system panics, Tick
 // returns an *AbortError ... and the shard is exactly as it was". A type's Equal method is game
 // code the core calls from commit, after s.tickNum was advanced and outside runSystem's recover
-// (shard.go tick: s.tickNum = tick.Number; s.commit()). A panic there escapes Tick and leaves the
+// (world.go tick: s.tickNum = tick.Number; s.commit()). A panic there escapes Tick and leaves the
 // shard half committed: tick number advanced, digest stale, the tables before it committed.
 func TestReviewFinding_PanicInUserEqualTearsTheCommit(t *testing.T) {
 	t.Parallel()
@@ -414,7 +414,7 @@ func TestReviewFinding_LoadOfOwnViewWipesTables(t *testing.T) {
 func TestReviewFinding_LoadPanicsOnMalformedSource(t *testing.T) {
 	t.Parallel()
 
-	build := func(t *testing.T) (*world.Shard, rvState) {
+	build := func(t *testing.T) (*world.World, rvState) {
 		t.Helper()
 
 		s := rvShard(t, rvPlainModule())
@@ -517,8 +517,8 @@ type rvArrayHandleSystem struct {
 
 func (s rvArrayHandleSystem) Run(world.Tick) { _ = s.HP[0].Len() }
 
-// TestReviewFinding_HandlesTheBinderCannotReach: NewShard "validates manifests, binds systems".
-// A handle the binder cannot fill must be a startup error. A pointer to a handle makes NewShard
+// TestReviewFinding_HandlesTheBinderCannotReach: New "validates manifests, binds systems".
+// A handle the binder cannot fill must be a startup error. A pointer to a handle makes New
 // panic (system.go bindHandleField calls a value method on the nil pointer [reflect.Zero] made). A
 // handle inside an array is silently left unbound, and the system then panics on every tick.
 func TestReviewFinding_HandlesTheBinderCannotReach(t *testing.T) {
@@ -530,11 +530,11 @@ func TestReviewFinding_HandlesTheBinderCannotReach(t *testing.T) {
 		var err error
 
 		escaped := rvPanicOf(func() {
-			_, err = world.NewShard(world.ShardOptions{},
+			_, err = world.New(world.Options{},
 				world.Module("rv", world.Component[rvHP](), world.System[rvPtrHandleSystem]()))
 		})
 
-		assert.Nil(t, escaped, "NewShard panicked")
+		assert.Nil(t, escaped, "New panicked")
 
 		if escaped == nil {
 			assert.Error(t, err)
@@ -544,14 +544,14 @@ func TestReviewFinding_HandlesTheBinderCannotReach(t *testing.T) {
 	t.Run("handle inside an array", func(t *testing.T) {
 		t.Parallel()
 
-		s, err := world.NewShard(world.ShardOptions{},
+		s, err := world.New(world.Options{},
 			world.Module("rv", world.Component[rvHP](), world.System[rvArrayHandleSystem]()))
 		if err != nil {
 			return // refused at startup: correct
 		}
 
 		_, err = s.Tick(world.TickInput{})
-		assert.NoError(t, err, "NewShard accepted the system and left its handle unbound")
+		assert.NoError(t, err, "New accepted the system and left its handle unbound")
 	})
 }
 

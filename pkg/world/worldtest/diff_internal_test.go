@@ -41,7 +41,7 @@ func (s diffBusy) Run(tick world.Tick) {
 	s.Jobs.Push(diffJob{V: int64(tick.Number)})
 	s.Jobs.Push(diffJob{V: -int64(tick.Number)})
 
-	// An event that holds a NaN: the same event on both shards, though no NaN is == to another.
+	// An event that holds a NaN: the same event on both worlds, though no NaN is == to another.
 	s.Notes.Send(diffNote{V: math.NaN()})
 	s.Notes.Send(diffNote{V: 2})
 
@@ -69,12 +69,12 @@ func (s diffTaker) Run(world.Tick) {
 	}
 }
 
-// diffResult runs two ticks of a busy shard and returns the second one's result. Two calls give
-// two shards that did the same thing.
+// diffResult runs two ticks of a busy world and returns the second one's result. Two calls give
+// two worlds that did the same thing.
 func diffResult(t *testing.T) world.TickResult {
 	t.Helper()
 
-	shard, err := world.NewShard(world.ShardOptions{}, world.Module("diff",
+	primary, err := world.New(world.Options{}, world.Module("diff",
 		world.Component[diffCell](),
 		world.Singleton[diffTotal](),
 		world.Queue[diffJob](),
@@ -87,14 +87,14 @@ func diffResult(t *testing.T) world.TickResult {
 
 	entities := make([]world.Entity, 4)
 	for i := range entities {
-		entities[i], err = shard.Spawn("p:a", diffCell{V: int64(i)})
+		entities[i], err = primary.Spawn("p:a", diffCell{V: int64(i)})
 		require.NoError(t, err)
 	}
 
-	_, err = shard.Tick(world.TickInput{})
+	_, err = primary.Tick(world.TickInput{})
 	require.NoError(t, err)
 
-	res, err := shard.Tick(world.TickInput{Inputs: []world.Input{
+	res, err := primary.Tick(world.TickInput{Inputs: []world.Input{
 		{Sender: "p:a", Seq: 1, Body: diffCmd{Bump: entities[0], Drop: entities[1], Kill: entities[2]}},
 		{Sender: "p:a", Seq: 2, Body: diffCmd{Fail: true}},
 	}})
@@ -120,7 +120,7 @@ func diffResult(t *testing.T) world.TickResult {
 	return res
 }
 
-// TestDiffOutputsSeesEveryOutput: the twin check's comparison of what two shards told the outside
+// TestDiffOutputsSeesEveryOutput: the twin check's comparison of what two worlds told the outside
 // notices a difference in each thing a tick reports, one at a time, and says nothing when the two
 // agree. Most of these cannot be produced by a system without also moving the digest, so they are
 // produced here by editing a copy of a real result.
@@ -128,7 +128,7 @@ func TestDiffOutputsSeesEveryOutput(t *testing.T) {
 	t.Parallel()
 
 	first, second := diffResult(t), diffResult(t)
-	require.Empty(t, diffOutputs(first, second), "two shards that did the same thing")
+	require.Empty(t, diffOutputs(first, second), "two worlds that did the same thing")
 	require.Empty(t, diffOutputs(second, first))
 
 	stranger := world.Entity(1<<40 | 77)
@@ -165,7 +165,7 @@ func TestDiffOutputsSeesEveryOutput(t *testing.T) {
 		require.NotEmpty(t, diffOutputs(edited, first), name)
 	}
 
-	// An event's value. The batch points into the shard, so the edit is made there and undone.
+	// An event's value. The batch points into the world, so the edit is made there and undone.
 	note := (*diffNote)(second.Changes.Events[0].At(1))
 	note.V = 3
 
@@ -220,21 +220,21 @@ func (s diffPoster) Run(tick world.Tick) {
 	s.Mail.To("diff.near", diffMail{V: math.NaN()})
 }
 
-// diffPostResult runs two ticks of a shard that posts, the second of which acknowledges what the
+// diffPostResult runs two ticks of a world that posts, the second of which acknowledges what the
 // first posted, and returns the second one's result.
 func diffPostResult(t *testing.T) world.TickResult {
 	t.Helper()
 
-	shard, err := world.NewShard(world.ShardOptions{}, world.Module("diff",
+	primary, err := world.New(world.Options{}, world.Module("diff",
 		world.Outbox[diffMail](),
 		world.System[diffPoster](),
 	))
 	require.NoError(t, err)
 
-	_, err = shard.Tick(world.TickInput{})
+	_, err = primary.Tick(world.TickInput{})
 	require.NoError(t, err)
 
-	res, err := shard.Tick(world.TickInput{Inputs: []world.Input{
+	res, err := primary.Tick(world.TickInput{Inputs: []world.Input{
 		{Sender: world.HostIdentity, Body: world.OutboxAck{ID: world.OutboxID{Tick: 1, Seq: 0}}},
 		{Sender: world.HostIdentity, Body: world.OutboxAck{ID: world.OutboxID{Tick: 1, Seq: 1}}},
 	}})
@@ -245,14 +245,14 @@ func diffPostResult(t *testing.T) world.TickResult {
 	return res
 }
 
-// TestDiffOutputsSeesTheOutbox: the twin check notices a difference in what two shards posted to
+// TestDiffOutputsSeesTheOutbox: the twin check notices a difference in what two worlds posted to
 // other shards, one field at a time, and in what they acknowledged, and says nothing when the two
 // agree.
 func TestDiffOutputsSeesTheOutbox(t *testing.T) {
 	t.Parallel()
 
 	first, second := diffPostResult(t), diffPostResult(t)
-	require.Empty(t, diffOutputs(first, second), "two shards that did the same thing")
+	require.Empty(t, diffOutputs(first, second), "two worlds that did the same thing")
 	require.Empty(t, diffOutputs(second, first))
 
 	other := diffResult(t).Changes.Events[0].Entry
@@ -274,7 +274,7 @@ func TestDiffOutputsSeesTheOutbox(t *testing.T) {
 		require.NotEmpty(t, diffOutputs(edited, first), name)
 	}
 
-	// A message's body. The ChangeSet points into the shard, so the edit is made there and undone.
+	// A message's body. The ChangeSet points into the world, so the edit is made there and undone.
 	mail := (*diffMail)(second.Changes.Outbox[0].Body)
 	mail.V = 99
 

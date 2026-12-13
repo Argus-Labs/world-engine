@@ -94,11 +94,11 @@ func blobPair(t *testing.T, tune func(east *node)) *pair {
 	b := startBrokerWith(t, smallPayload)
 	p := &pair{b: b, js: b.admin(t)}
 	p.east = newNode(t, b, "world.east", mail{extra: []world.Part{
-		world.Command[SendBlob](), world.Outbox[Blob](), world.Singleton[BlobLog](world.PerShard),
+		world.Command[SendBlob](), world.Outbox[Blob](), world.Singleton[BlobLog](world.PerWorld),
 		world.System[blobSender](),
 	}})
 	p.west = newNode(t, b, "world.west", mail{west: true, extra: []world.Part{
-		world.Command[Blob](world.From(world.Shards)), world.Singleton[BlobLog](world.PerShard),
+		world.Command[Blob](world.From(world.Shards)), world.Singleton[BlobLog](world.PerWorld),
 		world.System[blobReceiver](),
 	}})
 

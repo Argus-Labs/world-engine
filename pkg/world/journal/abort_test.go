@@ -15,7 +15,7 @@ func player(name string) world.Identity {
 	return world.PlayerIdentity(name)
 }
 
-func tally(t *testing.T, shard *world.Shard) Tally {
+func tally(t *testing.T, shard *world.World) Tally {
 	t.Helper()
 
 	got, ok := world.GetSingleton[Tally](shard)
@@ -24,7 +24,7 @@ func tally(t *testing.T, shard *world.Shard) Tally {
 	return got
 }
 
-func warmth(t *testing.T, shard *world.Shard) uint64 {
+func warmth(t *testing.T, shard *world.World) uint64 {
 	t.Helper()
 
 	got, ok := world.GetSingleton[Warmth](shard)

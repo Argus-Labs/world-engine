@@ -9,8 +9,8 @@ import (
 // Part is one entry in a module manifest.
 type Part interface {
 	part()
-	// install adds the part to the shard being built. stage is the enclosing Stage, if any.
-	install(b *shardBuilder, module moduleRef, stage *StageName) error
+	// install adds the part to the world being built. stage is the enclosing Stage, if any.
+	install(b *worldBuilder, module moduleRef, stage *StageName) error
 }
 
 // ModuleDef is a named bundle of state, messages, and systems.
@@ -27,7 +27,7 @@ func Module(name string, parts ...Part) ModuleDef {
 	}
 }
 
-// moduleRef is a module's name and its position among the shard's modules.
+// moduleRef is a module's name and its position among the world's modules.
 type moduleRef struct {
 	name  string
 	index int
@@ -40,18 +40,18 @@ type pendingSystem struct {
 	stage    StageName
 	staged   bool
 	init     bool
-	bind     func(s *Shard, module string) (*registeredSystem, error)
+	bind     func(s *World, module string) (*registeredSystem, error)
 }
 
-// shardBuilder collects a shard's manifests.
-type shardBuilder struct {
-	shard   *Shard
+// worldBuilder collects a world's manifests.
+type worldBuilder struct {
+	world   *World
 	plans   *planBuilder
 	pending []pendingSystem
 }
 
 // declare validates a state or message type and gives it a wire name.
-func declare[T any](b *shardBuilder, module moduleRef, kind Kind, opts []Option) (*SchemaEntry, *typePlan, error) {
+func declare[T any](b *worldBuilder, module moduleRef, kind Kind, opts []Option) (*SchemaEntry, *typePlan, error) {
 	goType := reflect.TypeFor[T]()
 	if err := validateRegistered(goType, kind); err != nil {
 		return nil, nil, err
@@ -71,7 +71,7 @@ func declare[T any](b *shardBuilder, module moduleRef, kind Kind, opts []Option)
 
 	entry.plan = plan
 
-	s := b.shard
+	s := b.world
 	if existing, dup := s.byType[goType]; dup {
 		return nil, nil, fmt.Errorf("%w: %s already registered as %s", ErrDuplicateType, goType.String(), existing.Name)
 	}
@@ -94,13 +94,13 @@ type componentPart[T any] struct {
 
 func (componentPart[T]) part() {}
 
-func (p componentPart[T]) install(b *shardBuilder, module moduleRef, _ *StageName) error {
+func (p componentPart[T]) install(b *worldBuilder, module moduleRef, _ *StageName) error {
 	entry, plan, err := declare[T](b, module, KindComponent, p.opts)
 	if err != nil {
 		return err
 	}
 
-	s := b.shard
+	s := b.world
 	if len(s.tables) >= math.MaxUint16 {
 		return fmt.Errorf("%w: too many component tables", ErrInvalidType)
 	}
@@ -125,21 +125,21 @@ type singletonPart[T any] struct {
 
 func (singletonPart[T]) part() {}
 
-func (p singletonPart[T]) install(b *shardBuilder, module moduleRef, _ *StageName) error {
+func (p singletonPart[T]) install(b *worldBuilder, module moduleRef, _ *StageName) error {
 	entry, plan, err := declare[T](b, module, KindSingleton, p.opts)
 	if err != nil {
 		return err
 	}
 
 	cell := newSingleton[T](entry, plan)
-	b.shard.singletons = append(b.shard.singletons, cell)
-	b.shard.singletonsByType[entry.Type] = cell
+	b.world.singletons = append(b.world.singletons, cell)
+	b.world.singletonsByType[entry.Type] = cell
 
 	return nil
 }
 
-// Singleton declares a single value, zero when the shard starts. It takes a Visibility and
-// PerShard; by default a reset of the run zeroes it.
+// Singleton declares a single value, zero when the world starts. It takes a Visibility and
+// PerWorld; by default a reset of the run zeroes it.
 func Singleton[T any](opts ...Option) Part {
 	return singletonPart[T]{opts: opts}
 }
@@ -150,19 +150,19 @@ type signalPart[T any] struct {
 
 func (signalPart[T]) part() {}
 
-func (p signalPart[T]) install(b *shardBuilder, module moduleRef, _ *StageName) error {
+func (p signalPart[T]) install(b *worldBuilder, module moduleRef, _ *StageName) error {
 	entry, _, err := declare[T](b, module, KindSignal, p.opts)
 	if err != nil {
 		return err
 	}
 
 	sig := &signal[T]{entry: entry}
-	b.shard.signals = append(b.shard.signals, sig)
-	b.shard.signalsByType[entry.Type] = sig
+	b.world.signals = append(b.world.signals, sig)
+	b.world.signalsByType[entry.Type] = sig
 
 	if entry.External {
-		b.shard.inputs[entry.Type] = sig
-		b.shard.inputs[reflect.PointerTo(entry.Type)] = sig
+		b.world.inputs[entry.Type] = sig
+		b.world.inputs[reflect.PointerTo(entry.Type)] = sig
 	}
 
 	return nil
@@ -180,22 +180,22 @@ type queuePart[T any] struct {
 
 func (queuePart[T]) part() {}
 
-func (p queuePart[T]) install(b *shardBuilder, module moduleRef, _ *StageName) error {
+func (p queuePart[T]) install(b *worldBuilder, module moduleRef, _ *StageName) error {
 	entry, plan, err := declare[T](b, module, KindQueue, p.opts)
 	if err != nil {
 		return err
 	}
 
 	q := newQueue[T](entry, plan)
-	b.shard.queues = append(b.shard.queues, q)
-	b.shard.queuesByType[entry.Type] = q
+	b.world.queues = append(b.world.queues, q)
+	b.world.queuesByType[entry.Type] = q
 
 	return nil
 }
 
 // Queue declares a persisted first-in, first-out queue of T. Any system may hold Push[T] for it;
 // exactly one system must hold Drain[T]. What is queued is state: it is in snapshots and the
-// digest, and survives from tick to tick until the draining system takes it. It takes PerShard;
+// digest, and survives from tick to tick until the draining system takes it. It takes PerWorld;
 // by default a reset of the run empties the queue.
 func Queue[T any](opts ...Option) Part {
 	return queuePart[T]{opts: opts}
@@ -207,18 +207,18 @@ type outboxPart[T any] struct {
 
 func (outboxPart[T]) part() {}
 
-func (p outboxPart[T]) install(b *shardBuilder, module moduleRef, _ *StageName) error {
+func (p outboxPart[T]) install(b *worldBuilder, module moduleRef, _ *StageName) error {
 	entry, plan, err := declare[T](b, module, KindOutbox, p.opts)
 	if err != nil {
 		return err
 	}
 
-	// An outbox belongs to the shard whether or not the manifest says PerShard: see Outbox.
-	entry.PerShard = true
+	// An outbox belongs to the world whether or not the manifest says PerWorld: see Outbox.
+	entry.PerWorld = true
 
 	box := newOutbox[T](entry, plan)
-	b.shard.outboxes = append(b.shard.outboxes, box)
-	b.shard.outboxesByType[entry.Type] = box
+	b.world.outboxes = append(b.world.outboxes, box)
+	b.world.outboxesByType[entry.Type] = box
 
 	return nil
 }
@@ -228,13 +228,13 @@ func (p outboxPart[T]) install(b *shardBuilder, module moduleRef, _ *StageName) 
 // it with an [OutboxAck]: it is in snapshots and the digest, and a [ChangeSet] lists it for the
 // host, which publishes it once the tick is durable.
 //
-// What the outboxes may hold for one destination is bounded by ShardOptions.Outbox, when it sets
+// What the outboxes may hold for one destination is bounded by Options.Outbox, when it sets
 // limits: see [OutboxLimits].
 //
 // Nothing but an acknowledgement removes a message. In particular a reset of the run does not:
-// an outbox always belongs to the shard, and takes PerShard only to say so. A message is owed to
+// an outbox always belongs to the world, and takes PerWorld only to say so. A message is owed to
 // another shard, not to the run that posted it. If a reset dropped it, a host that crashed after
-// the reset was snapshotted and before the message was published would recover a shard that no
+// the reset was snapshotted and before the message was published would recover a world that no
 // longer knew the message existed.
 func Outbox[T any](opts ...Option) Part {
 	return outboxPart[T]{opts: opts}
@@ -246,17 +246,17 @@ type commandPart[T any] struct {
 
 func (commandPart[T]) part() {}
 
-func (p commandPart[T]) install(b *shardBuilder, module moduleRef, _ *StageName) error {
+func (p commandPart[T]) install(b *worldBuilder, module moduleRef, _ *StageName) error {
 	entry, _, err := declare[T](b, module, KindCommand, p.opts)
 	if err != nil {
 		return err
 	}
 
 	q := &cmdQueue[T]{entry: entry}
-	b.shard.cmds = append(b.shard.cmds, q)
-	b.shard.cmdsByType[entry.Type] = q
-	b.shard.inputs[entry.Type] = q
-	b.shard.inputs[reflect.PointerTo(entry.Type)] = q
+	b.world.cmds = append(b.world.cmds, q)
+	b.world.cmdsByType[entry.Type] = q
+	b.world.inputs[entry.Type] = q
+	b.world.inputs[reflect.PointerTo(entry.Type)] = q
 
 	return nil
 }
@@ -273,15 +273,15 @@ type eventPart[T any] struct {
 
 func (eventPart[T]) part() {}
 
-func (p eventPart[T]) install(b *shardBuilder, module moduleRef, _ *StageName) error {
+func (p eventPart[T]) install(b *worldBuilder, module moduleRef, _ *StageName) error {
 	entry, _, err := declare[T](b, module, KindEvent, p.opts)
 	if err != nil {
 		return err
 	}
 
 	stream := &eventStream[T]{entry: entry}
-	b.shard.events = append(b.shard.events, stream)
-	b.shard.eventsByType[entry.Type] = stream
+	b.world.events = append(b.world.events, stream)
+	b.world.eventsByType[entry.Type] = stream
 
 	return nil
 }
@@ -298,7 +298,7 @@ type systemPart[S interface{ Run(Tick) }] struct {
 
 func (systemPart[S]) part() {}
 
-func (p systemPart[S]) install(b *shardBuilder, module moduleRef, stage *StageName) error {
+func (p systemPart[S]) install(b *worldBuilder, module moduleRef, stage *StageName) error {
 	if len(p.templates) > 1 {
 		return fmt.Errorf("%w: a system takes at most one template value, got %d", ErrInvalidSystem, len(p.templates))
 	}
@@ -312,7 +312,7 @@ func (p systemPart[S]) install(b *shardBuilder, module moduleRef, stage *StageNa
 		module:   module,
 		manifest: len(b.pending),
 		init:     p.init,
-		bind: func(s *Shard, name string) (*registeredSystem, error) {
+		bind: func(s *World, name string) (*registeredSystem, error) {
 			return bindSystem(s, name, template, p.init)
 		},
 	}
@@ -334,10 +334,10 @@ func System[S interface{ Run(Tick) }](init ...S) Part {
 }
 
 // Init registers a system that builds the state a run starts from. Init systems run inside
-// NewShard, where they see Tick number 0, and again at the start of the tick after a Reset, before
+// New, where they see Tick number 0, and again at the start of the tick after a Reset, before
 // that tick's systems. An Init system may hold table, singleton, Entities, Push, Res and Log
 // handles only: what it does is the run's starting state, and no one is there to receive a signal,
-// an event or a posted message from a shard that is still being built. Init systems run in the
+// an event or a posted message from a world that is still being built. Init systems run in the
 // same order as systems do.
 func Init[S interface{ Run(Tick) }](init ...S) Part {
 	return systemPart[S]{templates: init, init: true}
@@ -350,7 +350,7 @@ type stagePart struct {
 
 func (stagePart) part() {}
 
-func (p stagePart) install(b *shardBuilder, module moduleRef, stage *StageName) error {
+func (p stagePart) install(b *worldBuilder, module moduleRef, stage *StageName) error {
 	if stage != nil {
 		return fmt.Errorf("%w: stage %q is nested inside stage %q", ErrInvalidSystem, p.name, *stage)
 	}
@@ -364,8 +364,8 @@ func (p stagePart) install(b *shardBuilder, module moduleRef, stage *StageName) 
 	return nil
 }
 
-// Stage assigns the systems among parts to a named stage. A shard that uses stages lists them, in
-// run order, in ShardOptions.Stages; every system then runs by stage, then module, then manifest
+// Stage assigns the systems among parts to a named stage. A world that uses stages lists them, in
+// run order, in Options.Stages; every system then runs by stage, then module, then manifest
 // order. Parts that are not systems are declared as if Stage were not there.
 func Stage(name StageName, parts ...Part) Part {
 	return stagePart{name: name, parts: parts}

@@ -29,7 +29,7 @@ type rvState struct {
 	Singles map[string]any
 }
 
-func rvStateOf(s *world.Shard) rvState {
+func rvStateOf(s *world.World) rvState {
 	view := s.View()
 	out := rvState{
 		Tick:    view.Tick(),
@@ -67,16 +67,16 @@ func rvEnt(index, gen uint32) world.Entity {
 	return world.Entity(uint64(index)<<32 | uint64(gen))
 }
 
-func rvShard(t *testing.T, mods ...world.ModuleDef) *world.Shard {
+func rvShard(t *testing.T, mods ...world.ModuleDef) *world.World {
 	t.Helper()
 
-	s, err := world.NewShard(world.ShardOptions{}, mods...)
+	s, err := world.New(world.Options{}, mods...)
 	require.NoError(t, err)
 
 	return s
 }
 
-func rvSpawn(t *testing.T, s *world.Shard, owner world.Identity, comps ...any) world.Entity {
+func rvSpawn(t *testing.T, s *world.World, owner world.Identity, comps ...any) world.Entity {
 	t.Helper()
 
 	e, err := s.Spawn(owner, comps...)

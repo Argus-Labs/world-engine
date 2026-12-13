@@ -23,7 +23,7 @@ func tierR() tier { return tier{16, 1984} }
 
 type combatWorld struct {
 	tier    tier
-	shard   *world.Shard
+	shard   *world.World
 	catalog *wire.Catalog
 	lock    string
 }
@@ -31,7 +31,7 @@ type combatWorld struct {
 func newCombatWorld(tb testing.TB, size tier) *combatWorld {
 	tb.Helper()
 
-	shard, err := world.NewShard(world.ShardOptions{}, combat.Module())
+	shard, err := world.New(world.Options{}, combat.Module())
 	require.NoError(tb, err)
 	catalog, err := wire.BindText(shard.Schema(), combat.WireLock(), combat.WireCodecs()...)
 	require.NoError(tb, err)
