@@ -7,6 +7,7 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/bridge"
 	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/host"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
@@ -17,6 +18,16 @@ var wireLock string
 // wire.BindText, which refuses to start a shard whose types the lock does not pin.
 func WireLock() string {
 	return wireLock
+}
+
+// WireCatalog binds a world schema to the generated lock and codecs.
+func WireCatalog(schema []world.SchemaEntry) (*wire.Catalog, error) {
+	return wire.BindText(schema, WireLock(), WireCodecs()...)
+}
+
+// Definition binds the game manifest to its generated protocol.
+func Definition(arg0 Config, configure ...func(*host.Options)) world.Definition {
+	return host.Define(Modules(arg0), WireLock(), WireCodecs(), configure...)
 }
 
 // WireCodecs returns the generated codec of every type this package's modules register. A host

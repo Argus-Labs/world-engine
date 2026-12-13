@@ -169,3 +169,26 @@ func TestSimVersionPinFromTheEnvironment(t *testing.T) {
 		assert.Contains(t, got.stderr, "WORLD_SIM_VERSION", "%q", text)
 	}
 }
+
+type scheduled struct{}
+
+func (scheduled) Run(world.Tick) {}
+
+func TestDefinitionPreservesStageOrder(t *testing.T) {
+	t.Parallel()
+
+	stages := []world.StageName{"second", "first"}
+	mods := []world.ModuleDef{
+		world.Module("a", world.Stage("first", world.System[scheduled]())),
+		world.Module("b", world.Stage("second", world.System[scheduled]())),
+	}
+	game := host.Define(mods, "", nil, func(opts *host.Options) {
+		opts.Stages = stages
+	})
+	stages[0] = "changed"
+
+	w, err := world.New(game)
+	require.NoError(t, err)
+	require.Len(t, w.Schedule(), 2)
+	assert.Equal(t, world.StageName("second"), w.Schedule()[0].Stage)
+}

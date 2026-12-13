@@ -128,7 +128,7 @@ func TestOutboxAcksAreLoggedAndReplayed(t *testing.T) {
 			}
 		}
 
-		res, err := driver.Tick(world.TickInput{Inputs: inputs})
+		res, err := driver.Tick(inputs...)
 		require.NoError(t, err)
 		require.Len(t, res.Replies, len(inputs))
 
@@ -235,15 +235,13 @@ func TestSnapshotCarriesUnacknowledgedMessages(t *testing.T) {
 	hash := hasher{catalog: live.catalog}
 
 	for tick := 1; tick <= 7; tick++ {
-		_, err := driver.Tick(world.TickInput{Inputs: parcels(2)})
+		_, err := driver.Tick(parcels(2)...)
 		require.NoError(t, err)
 	}
 
 	// One from the middle is acknowledged, so the snapshot has to say which are left and not just
 	// how many.
-	res, err := driver.Tick(world.TickInput{Inputs: []world.Input{
-		hostAck(world.OutboxID{Tick: 3, Seq: 1}),
-	}})
+	res, err := driver.Tick(hostAck(world.OutboxID{Tick: 3, Seq: 1}))
 	require.NoError(t, err)
 	require.Equal(t, []world.OutboxID{{Tick: 3, Seq: 1}}, res.Changes.OutboxAcked)
 
@@ -287,9 +285,9 @@ func TestSnapshotCarriesUnacknowledgedMessages(t *testing.T) {
 	assert.Equal(t, labLedger, receipts.Message(0).To)
 
 	// The recovered shard takes an acknowledgement of a message it never posted itself.
-	res, err = driver2.Tick(world.TickInput{Inputs: []world.Input{
+	res, err = driver2.Tick([]world.Input{
 		hostAckPointer(world.OutboxID{Tick: 1, Seq: 0}), hostAck(receipts.Message(1).ID),
-	}})
+	}...)
 	require.NoError(t, err)
 	require.Equal(t, []world.OutboxID{{Tick: 1, Seq: 0}, {Tick: 6, Seq: 2}}, res.Changes.OutboxAcked)
 	require.Len(t, held(second.shard), len(want)-2+1, "two gone, and tick 9's receipt posted")
@@ -388,7 +386,7 @@ func TestRestoreWithUnacknowledgedMessages(t *testing.T) {
 				}
 
 				for tick := at + 1; tick <= ticks; tick++ {
-					res, err := driver2.Tick(world.TickInput{Inputs: ran.inputs[tick]})
+					res, err := driver2.Tick(ran.inputs[tick]...)
 					require.NoError(t, err)
 					require.Equal(t, ran.outcomes[tick], secondHash.outcomeOf(t, res),
 						"restored at %d, tick %d", at, tick)
@@ -446,7 +444,7 @@ func TestAckOnAnAbortedTick(t *testing.T) {
 	var outcomes []outcome
 
 	tick := func(inputs ...world.Input) world.TickResult {
-		res, err := driver.Tick(world.TickInput{Inputs: inputs})
+		res, err := driver.Tick(inputs...)
 		require.NoError(t, err)
 
 		outcomes = append(outcomes, hash.outcomeOf(t, res))
@@ -544,7 +542,7 @@ func TestAckOnAHaltedTick(t *testing.T) {
 	live := newLab(t)
 	j, driver, _ := live.start(t, storage, live.options())
 
-	_, err := driver.Tick(world.TickInput{Inputs: parcels(3)})
+	_, err := driver.Tick(parcels(3)...)
 	require.NoError(t, err)
 
 	before := held(live.shard)
@@ -559,7 +557,7 @@ func TestAckOnAHaltedTick(t *testing.T) {
 		{Sender: player("a"), Seq: 5, Body: &Bump{By: labParcelFrom, Note: "late"}},
 	}
 
-	_, err = driver.Tick(world.TickInput{Inputs: poison})
+	_, err = driver.Tick(poison...)
 
 	var halt *journal.HaltError
 
@@ -608,7 +606,7 @@ func TestAckOnAHaltedTick(t *testing.T) {
 		return melts
 	})
 
-	res, err := driver3.Tick(world.TickInput{Inputs: again})
+	res, err := driver3.Tick(again...)
 	require.NoError(t, err)
 	require.Equal(t, world.TickNum(2), res.Tick)
 	require.Equal(t, []world.OutboxID{first, third}, res.Changes.OutboxAcked)

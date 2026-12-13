@@ -178,17 +178,13 @@ func (h *Host) boot(mods []world.ModuleDef) error {
 	worldOpts.Log = shardLog(h.log)
 	worldOpts.Observer = h.observer
 
-	if h.world, err = world.NewWithOptions(worldOpts, mods...); err != nil {
-		return fmt.Errorf("host: build the shard: %w", err)
+	h.world, h.catalog, err = buildWorld(worldOpts, &h.opts, mods)
+	if err != nil {
+		return err
 	}
 
 	h.observer.bind(h.world)
 	h.hasDebugModule = hasDebugModule(h.world.Schema())
-
-	// The boot check: a build whose types do not match the lock it ships with must not serve.
-	if h.catalog, err = wire.BindText(h.world.Schema(), h.opts.Lock, h.opts.Codecs...); err != nil {
-		return fmt.Errorf("host: the shard's schema does not match its wire lock: %w", err)
-	}
 
 	// host.json is written before the journal writes anything, so that no crash leaves a log
 	// without it.

@@ -77,7 +77,7 @@ func TestReviewCheck_CompactionAndSlotReuseOrderByHand(t *testing.T) {
 	}
 
 	run := func(steps ...rvStep) (world.ChangeSet, []world.Entity) {
-		res, err := s.Tick(rvInputs(rvScript{Steps: world.ListOf(steps...)}))
+		res, err := s.Tick(rvInputs(rvScript{Steps: world.ListOf(steps...)})...)
 		require.NoError(t, err)
 		require.Equal(t, []world.ReplyCode{world.CodeOK}, rvCodes(res))
 		require.Equal(t, s.Digest(), s.RecomputeDigest())
@@ -161,9 +161,7 @@ func TestReviewCheck_ExternalSignalWithNoReaderIsAccepted(t *testing.T) {
 		world.Module("rv", world.Signal[rvOrphan](world.External)))
 	require.NoError(t, err)
 
-	res, err := s.Tick(world.TickInput{Inputs: []world.Input{
-		{Sender: world.HostIdentity, Seq: 1, Body: rvOrphan{N: 1}},
-	}})
+	res, err := s.Tick(world.Input{Sender: world.HostIdentity, Seq: 1, Body: rvOrphan{N: 1}})
 	require.NoError(t, err)
 	assert.Equal(t, []world.ReplyCode{world.CodeOK}, rvCodes(res))
 }
@@ -244,7 +242,7 @@ func TestReviewCheck_ShrunkCollectionsAreCanonical(t *testing.T) {
 
 		assert.Equal(t, a.Digest(), b.Digest(), "n=%d: the digest depends on how the collections were built", n)
 
-		res, err := a.Tick(rvInputs(rvPutBytes{Target: e, V: shrunk}))
+		res, err := a.Tick(rvInputs(rvPutBytes{Target: e, V: shrunk})...)
 		require.NoError(t, err)
 		assert.Empty(t, res.Changes.Tables, "n=%d: equal contents reported as a change", n)
 	}

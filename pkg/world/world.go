@@ -31,10 +31,10 @@ type Options struct {
 // World holds the state and systems of one deterministic simulation.
 // Use [New] to create a world and drive it from one goroutine at a time.
 type World struct {
-	// Only a fresh world can be run as a server. In-memory use consumes the
-	// manifest instead, so Run can never silently discard edits or ticks.
-	pending []ModuleDef
-	initErr error
+	// A definition can be inspected before choosing a server or a local
+	// simulation. Local state starts only after that choice.
+	definition *Definition
+	initErr    error
 
 	dt      time.Duration
 	genesis int64
@@ -93,80 +93,73 @@ type World struct {
 	observerPanic  any
 }
 
-// New creates a world. Call [World.Run] to serve it, or advance it in memory
-// with [World.Tick]. The first in-memory operation initializes the simulation
-// with default options. Tick and TickSystem return initialization errors.
-// Other state access panics on an invalid manifest. For explicit
-// validation before reading or editing state, use [NewWithOptions].
-func New(mods ...ModuleDef) *World {
-	return &World{pending: append([]ModuleDef{}, mods...)}
+// New validates a game and prepares its schema and schedule. Run starts the
+// game using the server's journal. Tick and state access instead start an
+// independent in-memory simulation with the default clock.
+func New(def Definition) (*World, error) {
+	if def.run == nil {
+		return nil, fmt.Errorf("world: missing game definition")
+	}
+
+	s, err := prepare(def.options, def.modules)
+	if err != nil {
+		return nil, err
+	}
+
+	s.definition = &def
+
+	return s, nil
 }
 
-// NewWithOptions builds and validates an in-memory world immediately. It
-// binds the systems, fixes the schedule and runs Init to produce genesis.
+// NewWithOptions creates a local simulation and runs its Init systems immediately.
 func NewWithOptions(opts Options, mods ...ModuleDef) (*World, error) {
-	s := &World{}
-	if err := s.build(opts, mods); err != nil {
+	s, err := prepare(opts, mods)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.runInit(); err != nil {
 		return nil, err
 	}
 
 	return s, nil
 }
 
-// Run is the game binary's entry point. It serves players until shutdown, or
-// handles the command-line mode (replay, schedule or version), then exits with
-// the corresponding status. Call it on a fresh world built with the game's
-// generated WireModules. In-memory worlds cannot be switched to serving.
-func (s *World) Run() {
-	if s.pending == nil {
-		panic("world: call Run on a fresh world before accessing the simulation")
+// Run serves the game or runs its command-line mode. Schema and schedule
+// inspection are safe before Run. Starting a local simulation precludes Run.
+func (s *World) Run() error {
+	if s.definition == nil {
+		return ErrWorldStarted
 	}
 
-	var run func(...ModuleDef)
+	Main(*s.definition)
 
-	for _, mod := range s.pending {
-		if mod.runServer == nil {
-			continue
-		}
-
-		if run != nil {
-			panic("world: multiple servers configured, use WireModules once for the whole game")
-		}
-
-		run = mod.runServer
-	}
-
-	if run == nil {
-		panic("world: no server configured, return WireModules(...) from the game's Modules function")
-	}
-
-	run(s.pending...)
+	return nil
 }
 
 func (s *World) initialize() error {
-	if s.pending != nil {
-		s.initErr = s.build(Options{}, s.pending)
+	if s.definition != nil {
+		s.definition = nil
+		s.initErr = s.runInit()
 	}
 
 	return s.initErr
 }
 
-// State accessors require a valid manifest. Build in place because the
-// registered systems and handles refer back to this exact world.
 func (s *World) ready() {
 	if err := s.initialize(); err != nil {
 		panic(err)
 	}
 }
 
-func (s *World) build(opts Options, mods []ModuleDef) error {
+func prepare(opts Options, mods []ModuleDef) (*World, error) {
 	dt, err := TickInterval(opts.TickRate)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	tx := &txState{}
-	*s = World{
+	s := &World{
 		dt:               dt,
 		tx:               tx,
 		ents:             newEntityStore(tx),
@@ -195,23 +188,19 @@ func (s *World) build(opts Options, mods []ModuleDef) error {
 
 	b := &worldBuilder{world: s, plans: newPlanBuilder()}
 	if err := b.installModules(mods); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Before the systems bind: a Post takes the limiter with it.
 	if s.limit, err = newLimiter(opts.Outbox, s.Schema()); err != nil {
-		return err
+		return nil, err
 	}
 
 	if err := b.bindSystems(opts.Stages); err != nil {
-		return err
+		return nil, err
 	}
 
-	if err := s.runInit(); err != nil {
-		return err
-	}
-
-	return nil
+	return s, nil
 }
 
 func (b *worldBuilder) installModules(mods []ModuleDef) error {
@@ -324,7 +313,6 @@ func (s *World) tickAt(n TickNum) Tick {
 
 // TickNum returns the number of the most recently committed tick. A new world is at tick 0.
 func (s *World) TickNum() TickNum {
-	s.ready()
 	return s.tickNum
 }
 
@@ -342,20 +330,16 @@ func (s *World) Digest() uint64 {
 
 // Schedule returns the systems in the order Tick runs them, with their stages and access sets.
 func (s *World) Schedule() []ScheduledSystem {
-	s.ready()
 	return describeSystems(s.systems)
 }
 
 // InitSchedule returns the Init systems in execution order.
 func (s *World) InitSchedule() []ScheduledSystem {
-	s.ready()
 	return describeSystems(s.inits)
 }
 
 // Schema returns every registered type, in manifest order, with the options it was declared with.
 func (s *World) Schema() []SchemaEntry {
-	s.ready()
-
 	out := make([]SchemaEntry, len(s.schema))
 	for i, entry := range s.schema {
 		out[i] = *entry
@@ -365,7 +349,7 @@ func (s *World) Schema() []SchemaEntry {
 }
 
 // Tick advances one step, running every system in schedule order. Call Tick()
-// for a step without inputs or pass one TickInput containing the batch.
+// for a step without inputs or pass the inputs in delivery order.
 //
 // If a system panics, Tick returns an *AbortError, which unwraps to ErrTickAborted, and the world
 // is exactly as it was before the call: same state, same tick number, same digest. Calling Tick
@@ -374,21 +358,8 @@ func (s *World) Schema() []SchemaEntry {
 // What an aborted Tick does not keep is the previous TickResult. Every call, aborted or not, reuses
 // the buffers behind the last result's Replies and events: finish with the result of tick N before
 // calling Tick for N+1, on the retry path too.
-func (s *World) Tick(inputs ...TickInput) (TickResult, error) {
-	if len(inputs) > 1 {
-		return TickResult{}, fmt.Errorf("world: Tick accepts at most one TickInput, got %d", len(inputs))
-	}
-
-	if err := s.initialize(); err != nil {
-		return TickResult{}, err
-	}
-
-	var in TickInput
-	if len(inputs) == 1 {
-		in = inputs[0]
-	}
-
-	return s.tick(in, s.systems, 0, false)
+func (s *World) Tick(inputs ...Input) (TickResult, error) {
+	return s.tick(inputs, s.systems, 0, false)
 }
 
 // TickSystem runs one tick in which only the named system runs. It is for tests that exercise a
@@ -397,11 +368,7 @@ func (s *World) Tick(inputs ...TickInput) (TickResult, error) {
 // Because the systems that would send it do not run, the input of a TickSystem tick may also hold,
 // from HostIdentity, a value of any declared signal, External or not: the named system receives it
 // as if an earlier system had sent it. Tick refuses such an input.
-func (s *World) TickSystem(name string, in TickInput) (TickResult, error) {
-	if err := s.initialize(); err != nil {
-		return TickResult{}, err
-	}
-
+func (s *World) TickSystem(name string, in ...Input) (TickResult, error) {
 	i := slices.IndexFunc(s.systems, func(sys *registeredSystem) bool { return sys.name == name })
 	if i < 0 {
 		return TickResult{}, fmt.Errorf("%w: %s", ErrUnknownSystem, name)
@@ -412,7 +379,11 @@ func (s *World) TickSystem(name string, in TickInput) (TickResult, error) {
 
 // tick runs one tick over systems, which start at index first of the schedule. With lone set the
 // tick is a TickSystem tick, whose inputs may hold signals that are not External.
-func (s *World) tick(in TickInput, systems []*registeredSystem, first int, lone bool) (TickResult, error) {
+func (s *World) tick(in []Input, systems []*registeredSystem, first int, lone bool) (TickResult, error) {
+	if err := s.initialize(); err != nil {
+		return TickResult{}, err
+	}
+
 	s.enter()
 	defer s.leave()
 
@@ -423,7 +394,7 @@ func (s *World) tick(in TickInput, systems []*registeredSystem, first int, lone 
 		s.observeTickBegin(tick.Number)
 	}
 
-	s.admit(in.Inputs, lone)
+	s.admit(in, lone)
 
 	s.log.tick = tick.Number
 	s.tx.tick = tick.Number

@@ -10,11 +10,12 @@ import (
 )
 
 // Modules lists the modules that make up the world, in execution order.
-// Run and Tick use the same modules. `world gen` supplies WireModules.
+//
+//world:game
 func Modules() []world.ModuleDef {
-	return WireModules(
+	return []world.ModuleDef{
 		transport.Module(),
 		// Add declarations after the name, e.g. world.Module("game", world.Component[Health]()).
 		world.Module("game"),
-	)
+	}
 }

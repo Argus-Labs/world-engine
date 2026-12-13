@@ -16,8 +16,9 @@ A module is a name and a list of parts. The name prefixes the wire name of every
 declares, `game.Score` for `Score` in module `game`.
 
 ```go
+//world:game
 func Modules() []world.ModuleDef {
-	return WireModules(
+	return []world.ModuleDef{
 		transport.Module(),
 		world.Module("game",
 			world.Component[Score](world.Public),
@@ -25,7 +26,7 @@ func Modules() []world.ModuleDef {
 			world.Event[Scored](world.To(func(e Scored) world.Identity { return e.Player })),
 			world.System[ScoreSystem](),
 		),
-	)
+	}
 }
 ```
 
@@ -44,15 +45,24 @@ func Modules() []world.ModuleDef {
 
 The starter declares the module list once. `transport.Module()` provides session signals, and
 `world.Module("game", ...)` declares your game. `world gen` reads the list to update `world.lock`.
-The generator also writes `WireModules` alongside the lock for a game with a
-`func Modules() []world.ModuleDef` manifest. It connects the server to your game’s
-protocol. You can use the same list for serving and testing.
+Mark one function returning `[]world.ModuleDef` with `//world:game`. Its name is up to you.
+The generator writes `Definition` in the same package and forwards the function’s arguments,
+so a game with `Modules(cfg Config)` uses `game.Definition(cfg)`. The definition owns the
+module list and the server’s protocol. Individual modules can be reused in other games.
+
+`w, err := world.New(game.Definition())` checks the manifest and schedule before returning.
+After checking the error you can inspect `w.Schema()` and `w.Schedule()` and still call
+`w.Run()`. In a game binary, `world.Main` handles startup directly.
 
 | Task | Call |
 | --- | --- |
-| Step a simulation in memory | `world.New(game.Modules()...).Tick()` |
-| Test it with a manual clock | `worldtest.New(t, game.Modules()...)` |
-| [Run the server](/world/journal#running-a-shard) | `world.New(game.Modules()...).Run()` |
+| Step a simulation in memory | `result, err := w.Tick()` |
+| Deliver several inputs in order | `result, err := w.Tick(inputs...)` |
+| Test with a manual clock and determinism checks | `worldtest.New(t, game.Modules()...)` |
+| [Run the server](/world/journal#running-a-shard) | `world.Main(game.Definition())` |
+
+The first tick or state access starts a local simulation. Calling `Run` after that returns
+`world.ErrWorldStarted`. Create another world from the same definition to serve it.
 
 ## State
 
@@ -220,5 +230,5 @@ conversions need no special care.
 `world vet --enforce` checks the game's packages against these rules, and a
 `//world:allow <rule> <reason>` comment allows one where a finding is known to be harmless.
 `worldtest.New` returns a `*worldtest.Harness`. It runs two copies of the world and fails the
-test if their outputs differ. Use `w.Tick()` to step both copies and `w.World()` to inspect
-the primary simulation. Make edits through the harness so both copies receive the same inputs.
+test if their outputs differ. Use `w.Tick()` to step both copies and `w.Schema()`,
+`w.Schedule()`, or `w.Owner(e)` to inspect them. All edits go through the harness.

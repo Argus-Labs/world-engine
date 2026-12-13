@@ -272,7 +272,7 @@ func TestSenderPolicyAndReplies(t *testing.T) {
 		{Sender: player, Seq: 20, Body: nil},
 	}
 
-	res, err := shard.Tick(world.TickInput{Inputs: inputs})
+	res, err := shard.Tick(inputs...)
 	require.NoError(t, err)
 	require.Len(t, res.Replies, len(inputs))
 
@@ -356,7 +356,7 @@ func TestTickSystemTakesAnySignalFromTheHost(t *testing.T) {
 		{Sender: world.HostIdentity, Seq: 5, Body: 42},
 	}
 
-	res, err := shard.TickSystem("sig.pingLast", world.TickInput{Inputs: inputs})
+	res, err := shard.TickSystem("sig.pingLast", inputs...)
 	require.NoError(t, err)
 
 	codes := make([]world.ReplyCode, 0, len(res.Replies))
@@ -372,7 +372,7 @@ func TestTickSystemTakesAnySignalFromTheHost(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, []string{"last 7", "last 8"}, slices.Collect(trace.Lines.Values()))
 
-	res, err = shard.Tick(world.TickInput{Inputs: inputs[:1]})
+	res, err = shard.Tick(inputs[:1]...)
 	require.NoError(t, err)
 	assert.Equal(t, world.CodeUnknown, res.Replies[0].Code, "a whole tick takes External signals only")
 }

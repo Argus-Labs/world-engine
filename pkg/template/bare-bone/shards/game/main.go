@@ -7,6 +7,5 @@ import (
 )
 
 func main() {
-	w := world.New(game.Modules()...)
-	w.Run()
+	world.Main(game.Definition())
 }

@@ -63,7 +63,7 @@ func gameV1(t *testing.T) *world.World {
 	require.NoError(t, world.SetSingleton(shard, Round{Number: 3}))
 
 	for range 4 {
-		_, err := shard.Tick(world.TickInput{})
+		_, err := shard.Tick()
 		require.NoError(t, err)
 	}
 

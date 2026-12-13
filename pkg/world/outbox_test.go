@@ -135,7 +135,7 @@ func obShard(t *testing.T) *world.World {
 
 // obIn builds a tick's inputs: an obSend comes from a player, an obHello from the away shard,
 // anything else from the host.
-func obIn(bodies ...any) world.TickInput {
+func obIn(bodies ...any) []world.Input {
 	inputs := make([]world.Input, len(bodies))
 
 	for i, body := range bodies {
@@ -151,13 +151,13 @@ func obIn(bodies ...any) world.TickInput {
 		inputs[i] = world.Input{Sender: sender, Seq: uint64(i), Body: body}
 	}
 
-	return world.TickInput{Inputs: inputs}
+	return inputs
 }
 
 func obTick(t *testing.T, shard *world.World, bodies ...any) world.TickResult {
 	t.Helper()
 
-	res, err := shard.Tick(obIn(bodies...))
+	res, err := shard.Tick(obIn(bodies...)...)
 	require.NoError(t, err)
 	require.Equal(t, shard.Digest(), shard.RecomputeDigest(), "the incremental digest drifted")
 
@@ -348,7 +348,7 @@ func TestOutboxAbortedTickPostsNothing(t *testing.T) {
 		obAck(1, 0),
 		obSend{To: obAway, Text: "x", Bill: 1},
 		obSend{To: obAway, Panic: true},
-	))
+	)...)
 	require.ErrorIs(t, err, world.ErrTickAborted)
 
 	assert.Equal(t, before, shard.Digest())
@@ -427,11 +427,11 @@ func TestOutboxAckIsTheHostsInput(t *testing.T) {
 	shard := obShard(t)
 	obTick(t, shard, obSend{To: obHome, Text: "hi"})
 
-	res, err := shard.Tick(world.TickInput{Inputs: []world.Input{
+	res, err := shard.Tick([]world.Input{
 		{Sender: obHuman, Seq: 1, Body: obAck(1, 0)},
 		{Sender: obAway.Identity(), Seq: 2, Body: obAck(1, 0)},
 		{Sender: world.HostIdentity, Seq: 3, Body: (*world.OutboxAck)(nil)},
-	}})
+	}...)
 	require.NoError(t, err)
 
 	assert.Equal(t, world.CodeForbidden, res.Replies[0].Code)
@@ -445,7 +445,7 @@ func TestOutboxAckIsTheHostsInput(t *testing.T) {
 
 	before := plain.Digest()
 
-	res, err = plain.Tick(obIn(obAck(1, 0)))
+	res, err = plain.Tick(obIn(obAck(1, 0))...)
 	require.NoError(t, err)
 	assert.True(t, res.Replies[0].OK())
 	assert.Empty(t, res.Changes.OutboxAcked)
@@ -453,7 +453,7 @@ func TestOutboxAckIsTheHostsInput(t *testing.T) {
 	never, err := world.NewWithOptions(world.Options{}, obsModule())
 	require.NoError(t, err)
 
-	_, err = never.Tick(world.TickInput{})
+	_, err = never.Tick()
 	require.NoError(t, err)
 	assert.Equal(t, never.Digest(), plain.Digest())
 	assert.NotEqual(t, before, plain.Digest(), "the tick ran")
@@ -489,7 +489,7 @@ func obRun(t *testing.T, shard *world.World, script [][]any) []obStep {
 	steps := make([]obStep, len(script))
 
 	for i, bodies := range script {
-		res, err := shard.Tick(obIn(bodies...))
+		res, err := shard.Tick(obIn(bodies...)...)
 		if err != nil {
 			require.ErrorIs(t, err, world.ErrTickAborted)
 
@@ -630,12 +630,12 @@ func TestInboundShardMessageIsACommand(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, obAway, from)
 
-	res, err := shard.Tick(world.TickInput{Inputs: []world.Input{
+	res, err := shard.Tick([]world.Input{
 		{Sender: sender, Seq: 41, Body: obHello{Text: "ping"}},
 		{Sender: obHuman, Seq: 42, Body: obHello{Text: "not a shard"}},
 		{Sender: world.HostIdentity, Seq: 43, Body: obHello{Text: "nor the host"}},
 		{Sender: sender, Seq: 44, Body: obSend{To: obHome, Text: "a player's command"}},
-	}})
+	}...)
 	require.NoError(t, err)
 
 	// The reply to the shard: accepted, and addressed.
@@ -964,7 +964,7 @@ func TestOutboxSteadyStateDoesNotAllocate(t *testing.T) {
 			acks[i].ID = world.OutboxID{Tick: last, Seq: uint32(perTick - 1 - i)}
 		}
 
-		res, tickErr := shard.Tick(world.TickInput{Inputs: inputs})
+		res, tickErr := shard.Tick(inputs...)
 		if tickErr != nil || len(res.Changes.Outbox) != perTick {
 			t.Fatal(tickErr, len(res.Changes.Outbox))
 		}

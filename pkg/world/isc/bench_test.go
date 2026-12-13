@@ -48,7 +48,7 @@ func BenchmarkIdleTick(b *testing.B) {
 			b.ReportAllocs()
 
 			for b.Loop() {
-				if _, err := shard.Tick(world.TickInput{}); err != nil {
+				if _, err := shard.Tick(); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -152,7 +152,7 @@ func (h *hookMeters) metered(n *node, counting bool, host ...world.Input) {
 
 	h.tick.begin(counting)
 
-	res, err := n.driver.Tick(world.TickInput{Inputs: n.inputs})
+	res, err := n.driver.Tick(n.inputs...)
 
 	h.tick.end()
 
@@ -236,7 +236,7 @@ func BenchmarkTenMessages(b *testing.B) {
 
 		direct.begin(counting)
 
-		_, err := solo.driver.Tick(world.TickInput{Inputs: straight})
+		_, err := solo.driver.Tick(straight...)
 
 		direct.end()
 

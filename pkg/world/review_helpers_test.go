@@ -98,11 +98,11 @@ func rvPanicOf(f func()) any {
 	return recovered
 }
 
-// rvInputs builds a TickInput of commands from one player.
-func rvInputs(bodies ...any) world.TickInput {
-	in := world.TickInput{}
+// rvInputs builds a batch of commands from one player.
+func rvInputs(bodies ...any) []world.Input {
+	in := []world.Input{}
 	for i, body := range bodies {
-		in.Inputs = append(in.Inputs, world.Input{Sender: "p:rv", Seq: uint64(i + 1), Body: body})
+		in = append(in, world.Input{Sender: "p:rv", Seq: uint64(i + 1), Body: body})
 	}
 
 	return in

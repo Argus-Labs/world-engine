@@ -228,7 +228,7 @@ func TestGenerationalEntityIDsAndCascadeDestroy(t *testing.T) {
 	e1 := w.Spawn(alice, hpComp{Current: 100, Max: 100}, tagComp{Label: "first"})
 
 	assert.True(t, w.Alive(e1))
-	assert.Equal(t, alice, w.World().Owner(e1))
+	assert.Equal(t, alice, w.Owner(e1))
 
 	w.Destroy(e1)
 	assert.False(t, w.Alive(e1))
@@ -494,7 +494,7 @@ func TestWaveAnalysisAndRepeatability(t *testing.T) {
 	first := worldtest.New(t, mod)
 	second := worldtest.New(t, mod)
 
-	schedule := first.World().Schedule()
+	schedule := first.Schedule()
 	require.Len(t, schedule, 2)
 	assert.Equal(t, "sim.moveSystem", schedule[0].Name)
 	assert.Equal(t, "sim.regenSystem", schedule[1].Name)
@@ -575,7 +575,7 @@ func TestDirtyChangeSetAndWireIdentity(t *testing.T) {
 	e2 := w.Spawn("bob", hpComp{Current: 20, Max: 20}, tagComp{Label: "full"})
 
 	// Check wire identity formatting.
-	schema := w.World().Schema()
+	schema := w.Schema()
 
 	names := make([]string, len(schema))
 	for i, s := range schema {

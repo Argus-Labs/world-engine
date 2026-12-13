@@ -169,7 +169,6 @@ func TestWorldReadsAndWrites(t *testing.T) {
 	w.TickN(3)
 	assert.Equal(t, world.TickNum(3), w.TickNum())
 	assert.Equal(t, 13, worldtest.GetSingleton[htTally](w).Ticks)
-	assert.Equal(t, w.World().Digest(), w.Digest())
 
 	// A command, its reply, its event and its ChangeSet.
 	ok1 := w.Send(alice, htAdd{Target: a, Points: 4})
@@ -607,4 +606,28 @@ func TestPostedOutboxAndAck(t *testing.T) {
 
 	w.Restore(snap)
 	assert.Equal(t, []world.Posted[htLetter]{two}, worldtest.Outbox[htLetter](w))
+}
+
+func TestHarnessInspectionDoesNotChangeEitherWorld(t *testing.T) {
+	t.Parallel()
+
+	h := worldtest.New(t, htModule())
+	id := h.Player("inspect")
+	e := h.Spawn(id, htScore{Points: 12})
+	assert.Equal(t, id, h.Owner(e))
+
+	schema := h.Schema()
+	require.NotEmpty(t, schema)
+	schema[0].Name = "modified"
+	assert.NotEqual(t, "modified", h.Schema()[0].Name)
+
+	schedule := h.Schedule()
+	require.NotEmpty(t, schedule)
+	schedule[0].Name = "modified"
+	assert.NotEqual(t, "modified", h.Schedule()[0].Name)
+
+	h.Tick()
+	score, ok := worldtest.Get[htScore](h, e)
+	require.True(t, ok)
+	assert.Equal(t, int32(12), score.Points)
 }

@@ -90,7 +90,7 @@ func TestAbortedTickIsJournaledAndRetriedWithoutItsCommands(t *testing.T) {
 		{Sender: player("a"), Seq: 6, Body: Nudge{By: 9}},
 	}
 
-	res, err := driver.Tick(world.TickInput{Inputs: inputs})
+	res, err := driver.Tick(inputs...)
 	require.NoError(t, err)
 	require.Equal(t, world.TickNum(6), res.Tick)
 	require.Equal(t, []world.TickNum{6}, aborts)
@@ -185,7 +185,7 @@ func TestSecondAbortHaltsWithThePoisonInputsInStorage(t *testing.T) {
 		{Sender: world.HostIdentity, Seq: 42, Body: &Meltdown{}},
 	}
 
-	_, err := driver.Tick(world.TickInput{Inputs: poison})
+	_, err := driver.Tick(poison...)
 	require.ErrorIs(t, err, world.ErrShardHalted)
 	require.ErrorIs(t, err, world.ErrTickAborted)
 
@@ -199,7 +199,7 @@ func TestSecondAbortHaltsWithThePoisonInputsInStorage(t *testing.T) {
 	assert.Equal(t, world.TickNum(21), l.shard.TickNum())
 	assert.Equal(t, state, l.shard.Digest())
 
-	_, err = driver.Tick(world.TickInput{})
+	_, err = driver.Tick()
 	require.ErrorIs(t, err, world.ErrShardHalted)
 	require.ErrorIs(t, driver.Snapshot(), world.ErrShardHalted)
 
@@ -228,7 +228,7 @@ func TestSecondAbortHaltsWithThePoisonInputsInStorage(t *testing.T) {
 	}, recovery.Halt.Inputs)
 
 	// The shard is ready to go on, and tick 22 can be run with other inputs.
-	res, err := driver2.Tick(world.TickInput{Inputs: poison[:1]})
+	res, err := driver2.Tick(poison[:1]...)
 	require.NoError(t, err)
 	assert.Equal(t, world.TickNum(22), res.Tick)
 	assert.Equal(t, world.CodeOK, res.Replies[0].Code)

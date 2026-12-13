@@ -134,7 +134,7 @@ func BenchmarkTableGet(b *testing.B) {
 		b.ResetTimer()
 
 		for range b.N {
-			if _, err := shard.Tick(world.TickInput{}); err != nil {
+			if _, err := shard.Tick(); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -213,7 +213,7 @@ func BenchmarkTableMut(b *testing.B) {
 		b.ResetTimer()
 
 		for range b.N {
-			if _, err := shard.Tick(world.TickInput{}); err != nil {
+			if _, err := shard.Tick(); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -303,7 +303,7 @@ func BenchmarkTableMutFloats(b *testing.B) {
 	b.ResetTimer()
 
 	for range b.N {
-		if _, tickErr := shard.Tick(world.TickInput{}); tickErr != nil {
+		if _, tickErr := shard.Tick(); tickErr != nil {
 			b.Fatal(tickErr)
 		}
 	}
@@ -322,7 +322,7 @@ func BenchmarkTableSet(b *testing.B) {
 		b.ResetTimer()
 
 		for range b.N {
-			if _, err := shard.Tick(world.TickInput{}); err != nil {
+			if _, err := shard.Tick(); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -384,7 +384,7 @@ func BenchmarkTableAll(b *testing.B) {
 		b.ResetTimer()
 
 		for range b.N {
-			if _, err := shard.Tick(world.TickInput{}); err != nil {
+			if _, err := shard.Tick(); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -752,10 +752,10 @@ func runCmdBench(b *testing.B, shard *world.World, inputs []world.Input, wantOK 
 	b.ReportAllocs()
 	b.ResetTimer()
 
-	in := world.TickInput{Inputs: inputs}
+	in := inputs
 
 	for range b.N {
-		res, err := shard.Tick(in)
+		res, err := shard.Tick(in...)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -951,14 +951,14 @@ func BenchmarkSubtreeCleanup(b *testing.B) {
 
 		// Let the buffers and the free list reach their steady size.
 		for range 4 {
-			_, err = shard.Tick(world.TickInput{})
+			_, err = shard.Tick()
 			require.NoError(b, err)
 		}
 
 		b.ReportAllocs()
 
 		for b.Loop() {
-			if _, tickErr := shard.Tick(world.TickInput{}); tickErr != nil {
+			if _, tickErr := shard.Tick(); tickErr != nil {
 				b.Fatal(tickErr)
 			}
 		}
@@ -1072,7 +1072,7 @@ func BenchmarkReadOf(b *testing.B) {
 				ticks := 0
 
 				for b.Loop() {
-					if _, err := shard.Tick(world.TickInput{}); err != nil {
+					if _, err := shard.Tick(); err != nil {
 						b.Fatal(err)
 					}
 

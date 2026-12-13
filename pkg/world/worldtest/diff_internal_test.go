@@ -91,13 +91,13 @@ func diffResult(t *testing.T) world.TickResult {
 		require.NoError(t, err)
 	}
 
-	_, err = primary.Tick(world.TickInput{})
+	_, err = primary.Tick()
 	require.NoError(t, err)
 
-	res, err := primary.Tick(world.TickInput{Inputs: []world.Input{
+	res, err := primary.Tick([]world.Input{
 		{Sender: "p:a", Seq: 1, Body: diffCmd{Bump: entities[0], Drop: entities[1], Kill: entities[2]}},
 		{Sender: "p:a", Seq: 2, Body: diffCmd{Fail: true}},
-	}})
+	}...)
 	require.NoError(t, err)
 
 	// The result has one of everything diffOutputs compares.
@@ -231,13 +231,13 @@ func diffPostResult(t *testing.T) world.TickResult {
 	))
 	require.NoError(t, err)
 
-	_, err = primary.Tick(world.TickInput{})
+	_, err = primary.Tick()
 	require.NoError(t, err)
 
-	res, err := primary.Tick(world.TickInput{Inputs: []world.Input{
+	res, err := primary.Tick([]world.Input{
 		{Sender: world.HostIdentity, Body: world.OutboxAck{ID: world.OutboxID{Tick: 1, Seq: 0}}},
 		{Sender: world.HostIdentity, Body: world.OutboxAck{ID: world.OutboxID{Tick: 1, Seq: 1}}},
-	}})
+	}...)
 	require.NoError(t, err)
 	require.Len(t, res.Changes.Outbox, 2)
 	require.Len(t, res.Changes.OutboxAcked, 2)

@@ -9,7 +9,7 @@
 //
 // The goroutine that ticks the shard drives the builder, between ticks:
 //
-//	result, err := shard.Tick(inputs)
+//	result, err := shard.Tick(inputs...)
 //	frames, err := builder.Build(result) // one frame per session; write or copy them now
 //	id, err := builder.Connect(identity, replica.Everything{})
 //	parts, err := builder.Baseline(id)   // the new session's first messages

@@ -80,7 +80,8 @@ type SourcePackage struct {
 	// Decls are the types this package's modules register, sorted by wire name.
 	Decls []wire.Decl
 
-	pkg *types.Package
+	pkg  *types.Package
+	game *types.Func
 }
 
 // registration is one world.Component[T]() call, or one of its siblings.
@@ -331,7 +332,12 @@ func (l *loader) readNamed(
 			return nil, nil, err
 		}
 
-		if len(out.Decls) > 0 {
+		out.game, err = s.gameFactory()
+		if err != nil {
+			return nil, nil, err
+		}
+
+		if len(out.Decls) > 0 || out.game != nil {
 			l.source.Packages = append(l.source.Packages, out)
 		}
 
@@ -494,6 +500,50 @@ func (s *scanner) walk(lenient bool) error {
 	}
 
 	return s.attribute(lenient)
+}
+
+// gameFactory finds the explicitly marked game, independent of the name of
+// its manifest function. Regular module packages need no server imports.
+func (s *scanner) gameFactory() (*types.Func, error) {
+	var game *types.Func
+
+	for fn, decl := range s.funcs {
+		if decl.Doc == nil {
+			continue
+		}
+
+		for _, comment := range decl.Doc.List {
+			if strings.TrimSpace(comment.Text) != "//world:game" {
+				continue
+			}
+
+			if game != nil {
+				return nil, fmt.Errorf("%w: %s: only one //world:game per schema", ErrSource, s.position(fn.Pos()))
+			}
+
+			sig := fn.Signature()
+			if sig.Recv() != nil || sig.TypeParams().Len() != 0 || sig.Variadic() ||
+				sig.Results().Len() != 1 || !isManifest(sig.Results().At(0).Type(), s.core) {
+				return nil, fmt.Errorf("%w: %s: //world:game requires a non-generic, non-variadic "+
+					"function returning []world.ModuleDef", ErrSource, s.position(fn.Pos()))
+			}
+
+			game = fn
+		}
+	}
+
+	return game, nil
+}
+
+func isManifest(t types.Type, core string) bool {
+	list, ok := types.Unalias(t).(*types.Slice)
+	if !ok {
+		return false
+	}
+
+	elem, ok := types.Unalias(list.Elem()).(*types.Named)
+
+	return ok && isModuleDef(elem, core)
 }
 
 // declare records the functions and package-level variables one declaration declares.

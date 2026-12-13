@@ -9,11 +9,8 @@ import (
 )
 
 func main() {
-	opts := shardlink.FromEnv(bridge.GameShard, game.WireLock(), game.WireCodecs())
-	cfg := game.Config{Project: opts.Project}
-	opts.ModuleConfig = cfg.Encode()
+	cfg := game.Config{Project: shardlink.Project()}
+	link := shardlink.Configure(bridge.GameShard, cfg.Project, cfg.Encode())
 
-	mods := shardlink.Modules(opts, game.Modules(cfg)...)
-	w := world.New(mods...)
-	w.Run()
+	world.Main(game.Definition(cfg, link))
 }

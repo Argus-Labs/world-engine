@@ -212,7 +212,7 @@ func TestTicksWaitWhenTheWriterIsFarBehind(t *testing.T) {
 		for range ticks {
 			inputs := labInputs(r, labMix{}, l.shard.TickNum()+1)
 
-			if _, err := driver.Tick(world.TickInput{Inputs: inputs}); err != nil {
+			if _, err := driver.Tick(inputs...); err != nil {
 				finished <- err
 
 				return
@@ -291,7 +291,7 @@ func TestStorageFailureStopsTheJournal(t *testing.T) {
 			for range 10_000 {
 				inputs := labInputs(r, labMix{}, l.shard.TickNum()+1)
 
-				if _, err = driver.Tick(world.TickInput{Inputs: inputs}); err != nil {
+				if _, err = driver.Tick(inputs...); err != nil {
 					break
 				}
 
@@ -302,7 +302,7 @@ func TestStorageFailureStopsTheJournal(t *testing.T) {
 			require.ErrorIs(t, j.Err(), journal.ErrFailed)
 			require.Equal(t, world.TickNum(5), driver.Durable(), "the watermark does not cover what was lost")
 
-			_, err = driver.Tick(world.TickInput{})
+			_, err = driver.Tick()
 			require.ErrorIs(t, err, journal.ErrFailed)
 			require.ErrorIs(t, j.Sync(testContext(t)), journal.ErrFailed)
 			require.ErrorIs(t, driver.Snapshot(), journal.ErrFailed)
@@ -537,11 +537,11 @@ func TestJournalLifecycle(t *testing.T) {
 	driver, err := journal.NewDriver(j, l.shard)
 	require.NoError(t, err)
 
-	_, err = driver.Tick(world.TickInput{})
+	_, err = driver.Tick()
 	require.NoError(t, err)
 	require.NoError(t, driver.Close(ctx))
 
-	_, err = driver.Tick(world.TickInput{})
+	_, err = driver.Tick()
 	require.ErrorIs(t, err, journal.ErrClosed)
 	require.ErrorIs(t, driver.Snapshot(), journal.ErrClosed)
 	require.ErrorIs(t, j.Sync(ctx), journal.ErrClosed)

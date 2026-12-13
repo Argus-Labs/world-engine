@@ -162,7 +162,7 @@ func (c journaledTick) run(b *testing.B) {
 		in := inputs[tick%len(inputs)]
 
 		if !c.paced {
-			if _, err := driver.Tick(world.TickInput{Inputs: in}); err != nil {
+			if _, err := driver.Tick(in...); err != nil {
 				b.Fatal(err)
 			}
 
@@ -182,7 +182,7 @@ func (c journaledTick) run(b *testing.B) {
 
 		appended := time.Now()
 
-		if _, err := shard.Tick(world.TickInput{Inputs: in}); err != nil {
+		if _, err := shard.Tick(in...); err != nil {
 			b.Fatal(err)
 		}
 
@@ -236,7 +236,7 @@ func BenchmarkTierSCombatTick(b *testing.B) {
 		b.ResetTimer()
 
 		for tick := range b.N {
-			if _, err := cw.shard.Tick(world.TickInput{Inputs: inputs[tick%len(inputs)]}); err != nil {
+			if _, err := cw.shard.Tick(inputs[tick%len(inputs)]...); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -254,7 +254,7 @@ func BenchmarkTierSCombatTick(b *testing.B) {
 		for tick := range b.N {
 			start := time.Now()
 
-			if _, err := cw.shard.Tick(world.TickInput{Inputs: inputs[tick%len(inputs)]}); err != nil {
+			if _, err := cw.shard.Tick(inputs[tick%len(inputs)]...); err != nil {
 				b.Fatal(err)
 			}
 

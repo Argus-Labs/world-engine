@@ -117,12 +117,12 @@ func TestDerivedResourceInvalidation(t *testing.T) {
 
 	alice := world.PlayerIdentity("alice")
 	tick := func(cmds ...resCmd) error {
-		in := world.TickInput{}
+		in := []world.Input{}
 		for i, cmd := range cmds {
-			in.Inputs = append(in.Inputs, world.Input{Sender: alice, Seq: uint64(i), Body: cmd})
+			in = append(in, world.Input{Sender: alice, Seq: uint64(i), Body: cmd})
 		}
 
-		_, tickErr := shard.Tick(in)
+		_, tickErr := shard.Tick(in...)
 
 		return tickErr
 	}
@@ -198,7 +198,7 @@ func TestDerivedResourceInvalidation(t *testing.T) {
 		other.InvalidateResources()
 		require.NoError(t, tick())
 
-		_, err = other.Tick(world.TickInput{})
+		_, err = other.Tick()
 		require.NoError(t, err)
 	}
 
@@ -345,7 +345,7 @@ func TestResourceFirstBuiltInRejectedCommandIsInvalidated(t *testing.T) {
 		require.NoError(t, err)
 
 		// The seed's row of 10, and nothing built yet.
-		_, err = shard.Tick(world.TickInput{})
+		_, err = shard.Tick()
 		require.NoError(t, err)
 
 		return shard, index
@@ -354,12 +354,12 @@ func TestResourceFirstBuiltInRejectedCommandIsInvalidated(t *testing.T) {
 	tick := func(t *testing.T, shard *world.World, cmds ...lazyCmd) {
 		t.Helper()
 
-		in := world.TickInput{}
+		in := []world.Input{}
 		for i, cmd := range cmds {
-			in.Inputs = append(in.Inputs, world.Input{Sender: alice, Seq: uint64(i), Body: cmd})
+			in = append(in, world.Input{Sender: alice, Seq: uint64(i), Body: cmd})
 		}
 
-		_, err := shard.Tick(in)
+		_, err := shard.Tick(in...)
 		require.NoError(t, err)
 	}
 
@@ -576,7 +576,7 @@ func TestLogHandle(t *testing.T) {
 
 	tickBoth := func() {
 		for _, s := range []*world.World{shard, quiet} {
-			_, tickErr := s.Tick(world.TickInput{})
+			_, tickErr := s.Tick()
 			require.NoError(t, tickErr)
 		}
 	}
@@ -628,7 +628,7 @@ func TestDiscardedLogDoesNotAllocate(t *testing.T) {
 	require.NoError(t, err)
 
 	tick := func() {
-		if _, tickErr := shard.Tick(world.TickInput{}); tickErr != nil {
+		if _, tickErr := shard.Tick(); tickErr != nil {
 			t.Fatal(tickErr)
 		}
 	}
@@ -643,7 +643,7 @@ func TestDiscardedLogDoesNotAllocate(t *testing.T) {
 	loud.SetReplaying(true)
 
 	tickLoud := func() {
-		if _, tickErr := loud.Tick(world.TickInput{}); tickErr != nil {
+		if _, tickErr := loud.Tick(); tickErr != nil {
 			t.Fatal(tickErr)
 		}
 	}

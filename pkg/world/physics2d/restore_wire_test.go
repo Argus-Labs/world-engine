@@ -70,7 +70,7 @@ func tickRecorded(t testing.TB, s *world.World, n int) []matrixRecord {
 	records := make([]matrixRecord, 0, n)
 
 	for range n {
-		res, err := s.Tick(world.TickInput{})
+		res, err := s.Tick()
 		require.NoError(t, err)
 
 		records = append(records, recordMatrixTick(t, s, res))

@@ -21,7 +21,10 @@ func TestNewInMemory(t *testing.T) {
 	t.Parallel()
 
 	mod := world.Module("game", world.Singleton[counterSingleton](), world.Init[firstTick]())
-	w := world.New(mod)
+	w, err := world.New(world.Define(world.Options{}, []world.ModuleDef{mod}, func(...world.ModuleDef) {
+		t.Fatal("manual play started the server")
+	}))
+	require.NoError(t, err)
 
 	// Reading state before the first step must expose the initialized world.
 	count, ok := world.GetSingleton[counterSingleton](w)
@@ -38,26 +41,30 @@ func TestNewInMemory(t *testing.T) {
 	assert.Equal(t, 5, count.Value)
 	assert.Equal(t, w.RecomputeDigest(), step.Digest)
 
-	_, err = w.Tick(world.TickInput{}, world.TickInput{})
-	require.Error(t, err)
-	assert.Equal(t, world.TickNum(1), w.TickNum())
+	step, err = w.Tick(world.Input{Seq: 4}, world.Input{Seq: 7})
+	require.NoError(t, err)
+	require.Len(t, step.Replies, 2)
+	assert.Equal(t, uint64(4), step.Replies[0].Seq)
+	assert.Equal(t, uint64(7), step.Replies[1].Seq)
 }
 
-func TestNewTickReportsInvalidManifest(t *testing.T) {
+func TestNewValidatesBeforeUse(t *testing.T) {
 	t.Parallel()
 
-	w := world.New(world.Module("dup"), world.Module("dup"))
+	mods := []world.ModuleDef{world.Module("dup"), world.Module("dup")}
+	def := world.Define(world.Options{}, mods, func(...world.ModuleDef) {})
+	w, err := world.New(def)
+	require.ErrorIs(t, err, world.ErrDuplicateModule)
+	assert.Nil(t, w)
 
-	for range 2 {
-		_, err := w.Tick()
-		require.ErrorIs(t, err, world.ErrDuplicateModule)
-	}
+	_, err = world.NewWithOptions(world.Options{}, mods...)
+	require.ErrorIs(t, err, world.ErrDuplicateModule)
 }
 
-func TestRunUsesOnlyThisWorldsServer(t *testing.T) {
+func TestDefinitionOwnsServerIndependentlyOfModules(t *testing.T) {
 	t.Parallel()
 
-	mods := []world.ModuleDef{world.Module("sessions"), world.Module("game")}
+	mods := []world.ModuleDef{world.Module("sessions"), world.Module("game", world.Singleton[counterSingleton]())}
 
 	var served []string
 
@@ -65,22 +72,57 @@ func TestRunUsesOnlyThisWorldsServer(t *testing.T) {
 		for _, mod := range all {
 			served = append(served, mod.Name)
 		}
+
+		all[0] = world.Module("changed")
 	}
 
-	bound := world.WithServer(server, mods...)
-	w := world.New(bound...)
-	bound[1] = world.Module("other")
+	def := world.Define(world.Options{}, mods, server)
+	mods[0] = world.Module("other")
+	def.Modules()[0] = world.Module("replaced")
 
-	w.Run()
-	assert.Equal(t, []string{"sessions", "game"}, served)
-	assert.Panics(t, world.New(mods...).Run)
+	for range 2 {
+		w, err := world.New(def)
+		require.NoError(t, err)
+		require.Len(t, w.Schema(), 1)
+		assert.Empty(t, w.Schedule())
+		assert.Empty(t, w.InitSchedule())
+		assert.Zero(t, w.TickNum())
+		require.NoError(t, w.Run())
+	}
 
-	// A manual tick does not start the server. Switching modes afterwards
-	// would silently throw that tick away.
-	manual := world.New(bound...)
-	_, err := manual.Tick()
+	assert.Equal(t, []string{"sessions", "game", "sessions", "game"}, served)
+
+	manual, err := world.New(def)
 	require.NoError(t, err)
-	assert.Panics(t, manual.Run)
-	assert.Panics(t, world.New(append(bound, bound...)...).Run)
-	assert.Equal(t, []string{"sessions", "game"}, served)
+	_, err = manual.Tick()
+	require.NoError(t, err)
+	require.ErrorIs(t, manual.Run(), world.ErrWorldStarted)
+
+	edited, err := world.New(def)
+	require.NoError(t, err)
+	require.NoError(t, world.SetSingleton(edited, counterSingleton{Value: 9}))
+	require.ErrorIs(t, edited.Run(), world.ErrWorldStarted)
+	assert.Len(t, served, 4)
+}
+
+type failStartup struct{}
+
+func (failStartup) Run(world.Tick) { panic("startup failed") }
+
+func TestDefinitionDoesNotStartSimulationDuringInspection(t *testing.T) {
+	t.Parallel()
+
+	mod := world.Module("test", world.Init[failStartup]())
+	def := world.Define(world.Options{}, []world.ModuleDef{mod}, func(...world.ModuleDef) {})
+	w, err := world.New(def)
+	require.NoError(t, err)
+	require.Len(t, w.InitSchedule(), 1)
+	require.NoError(t, w.Run())
+
+	local, err := world.New(def)
+	require.NoError(t, err)
+	_, err = local.Spawn(world.HostIdentity)
+	require.ErrorIs(t, err, world.ErrInitFailed)
+	_, err = local.Tick()
+	require.ErrorIs(t, err, world.ErrInitFailed)
 }

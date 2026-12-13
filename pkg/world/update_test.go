@@ -118,14 +118,14 @@ func upShard(tb testing.TB, style writeStyle, n int) (*world.World, []world.Enti
 func imagesPerTick(t *testing.T, shard *world.World, inputs []world.Input) uint64 {
 	t.Helper()
 
-	in := world.TickInput{Inputs: inputs}
+	in := inputs
 
-	_, err := shard.Tick(in)
+	_, err := shard.Tick(in...)
 	require.NoError(t, err)
 
 	before := world.RowImages(shard)
 
-	res, err := shard.Tick(in)
+	res, err := shard.Tick(in...)
 	require.NoError(t, err)
 
 	for _, reply := range res.Replies {
@@ -181,10 +181,10 @@ func TestUpdateTwiceInOneCommand(t *testing.T) {
 		inputs[i].Body = upCmd{Target: rows[i], Twice: true, Fail: i%2 == 1}
 	}
 
-	in := world.TickInput{Inputs: inputs}
+	in := inputs
 	before := world.RowImages(shard)
 
-	res, err := shard.Tick(in)
+	res, err := shard.Tick(in...)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(2*n), world.RowImages(shard)-before)
 
@@ -229,7 +229,7 @@ func TestCommandWriteStylesAgree(t *testing.T) {
 		}
 
 		for range 3 {
-			res, err := shard.Tick(world.TickInput{Inputs: inputs})
+			res, err := shard.Tick(inputs...)
 			require.NoError(t, err)
 
 			replies[style] = replies[style][:0]
@@ -288,10 +288,10 @@ func TestEachInsideUpdatePanics(t *testing.T) {
 	require.NoError(t, err)
 
 	digest := shard.Digest()
-	in := world.TickInput{Inputs: []world.Input{{Sender: world.PlayerIdentity("lee"), Body: upCmd{Target: e}}}}
+	in := []world.Input{{Sender: world.PlayerIdentity("lee"), Body: upCmd{Target: e}}}
 
 	for range 2 {
-		_, err = shard.Tick(in)
+		_, err = shard.Tick(in...)
 
 		var abort *world.AbortError
 
@@ -304,7 +304,7 @@ func TestEachInsideUpdatePanics(t *testing.T) {
 	}
 
 	// A tick without the command does not reach Each, and so commits.
-	res, err := shard.Tick(world.TickInput{})
+	res, err := shard.Tick()
 	require.NoError(t, err)
 	assert.Equal(t, world.TickNum(1), res.Tick)
 }
@@ -346,9 +346,7 @@ func TestEachAfterARecoveredPanicInUpdate(t *testing.T) {
 	e, err := shard.Spawn("world", upRow{})
 	require.NoError(t, err)
 
-	res, err := shard.Tick(world.TickInput{Inputs: []world.Input{
-		{Sender: world.PlayerIdentity("lee"), Body: upCmd{Target: e}},
-	}})
+	res, err := shard.Tick(world.Input{Sender: world.PlayerIdentity("lee"), Body: upCmd{Target: e}})
 	require.NoError(t, err)
 	require.True(t, res.Replies[0].OK())
 
@@ -369,7 +367,7 @@ func TestUpdateOfAMissingRow(t *testing.T) {
 	inputs[1].Body = upCmd{Target: rows[1]}
 	inputs[2].Body = upCmd{Target: rows[2]}
 
-	res, err := shard.Tick(world.TickInput{Inputs: inputs})
+	res, err := shard.Tick(inputs...)
 	require.NoError(t, err)
 
 	assert.True(t, res.Replies[0].OK())
@@ -383,10 +381,10 @@ func TestUpdateDoesNotAllocate(t *testing.T) {
 	skipWhenInstrumented(t)
 
 	shard, _, inputs := upShard(t, styleUpdate, 64)
-	in := world.TickInput{Inputs: inputs}
+	in := inputs
 
 	tick := func() {
-		if _, err := shard.Tick(in); err != nil {
+		if _, err := shard.Tick(in...); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -406,16 +404,16 @@ func BenchmarkCommandLoopWrites(b *testing.B) {
 		for _, style := range []writeStyle{styleGetSet, styleUpdate, styleMut} {
 			b.Run(fmt.Sprintf("%d/%s", n, style), func(b *testing.B) {
 				shard, _, inputs := upShard(b, style, n)
-				in := world.TickInput{Inputs: inputs}
+				in := inputs
 
-				res, err := shard.Tick(in)
+				res, err := shard.Tick(in...)
 				require.NoError(b, err)
 				require.True(b, res.Replies[0].OK())
 
 				b.ReportAllocs()
 
 				for b.Loop() {
-					if _, err = shard.Tick(in); err != nil {
+					if _, err = shard.Tick(in...); err != nil {
 						b.Fatal(err)
 					}
 				}

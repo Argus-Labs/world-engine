@@ -36,15 +36,15 @@ func kitchenBell(rings uint8) kitchen.Bell {
 	return kitchen.Bell{Rings: rings, At: kitchen.Vec{X: float64(rings) / 4, Y: -1}}
 }
 
-func (s kitchenStep) input() world.TickInput {
-	var in world.TickInput
+func (s kitchenStep) input() []world.Input {
+	var in []world.Input
 
 	for _, id := range s.acks {
-		in.Inputs = append(in.Inputs, world.Input{Sender: world.HostIdentity, Body: world.OutboxAck{ID: id}})
+		in = append(in, world.Input{Sender: world.HostIdentity, Body: world.OutboxAck{ID: id}})
 	}
 
 	for _, rings := range s.rings {
-		in.Inputs = append(in.Inputs, world.Input{Sender: world.HostIdentity, Body: kitchenBell(rings)})
+		in = append(in, world.Input{Sender: world.HostIdentity, Body: kitchenBell(rings)})
 	}
 
 	return in
@@ -62,7 +62,7 @@ type kitchenOutcome struct {
 func (s kitchenStep) run(t testing.TB, shard *world.World) kitchenOutcome {
 	t.Helper()
 
-	res, err := shard.Tick(s.input())
+	res, err := shard.Tick(s.input()...)
 	require.NoError(t, err)
 
 	for _, reply := range res.Replies {
@@ -439,7 +439,7 @@ func TestHostEncodesAPostedMessage(t *testing.T) {
 	shard := newKitchen(t)
 	rings := []uint8{3, 0, 8}
 
-	res, err := shard.Tick(kitchenStep{rings: rings}.input())
+	res, err := shard.Tick(kitchenStep{rings: rings}.input()...)
 	require.NoError(t, err)
 	require.Len(t, res.Changes.Outbox, len(rings))
 
@@ -571,9 +571,7 @@ func TestSnapshotOutboxAcrossSchemaChanges(t *testing.T) {
 	t.Parallel()
 
 	ring := func(shard *world.World, to world.Address) world.TickResult {
-		res, err := shard.Tick(world.TickInput{Inputs: []world.Input{
-			{Sender: world.HostIdentity, Body: mailRing{To: to}},
-		}})
+		res, err := shard.Tick(world.Input{Sender: world.HostIdentity, Body: mailRing{To: to}})
 		require.NoError(t, err)
 
 		return res
@@ -634,10 +632,10 @@ func TestSnapshotOutboxAcrossSchemaChanges(t *testing.T) {
 		world.PostedOf[mailReceipt](res.Changes))
 	assert.Equal(t, []world.OutboxID{obID(3, 1)}, parcelIDsOf(world.PostedOf[mailLetterV2](res.Changes)))
 
-	res, err = v2.Tick(world.TickInput{Inputs: []world.Input{
+	res, err = v2.Tick([]world.Input{
 		{Sender: world.HostIdentity, Body: world.OutboxAck{ID: obID(1, 0)}},
 		{Sender: world.HostIdentity, Body: world.OutboxAck{ID: obID(1, 1)}},
-	}})
+	}...)
 	require.NoError(t, err)
 	assert.Equal(t, []world.OutboxID{obID(1, 0)}, res.Changes.OutboxAcked,
 		"the flyer 1/1 went with its outbox: acknowledging it now does nothing")

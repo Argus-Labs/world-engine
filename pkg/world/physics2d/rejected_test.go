@@ -108,7 +108,7 @@ func TestRejectedCommandLeavesNoBodyBehind(t *testing.T) {
 		require.NoError(t, err)
 
 		// The first tick builds the world, with the body asleep at the origin.
-		_, err = shard.Tick(world.TickInput{})
+		_, err = shard.Tick()
 		require.NoError(t, err)
 
 		return shard, e
@@ -142,13 +142,13 @@ func TestRejectedCommandLeavesNoBodyBehind(t *testing.T) {
 				{Sender: player, Seq: 3, Body: probeCmd{X: 0, AtRest: true}},
 			}
 
-			res, err := shard.Tick(world.TickInput{Inputs: append([]world.Input{
+			res, err := shard.Tick(append([]world.Input{
 				{Sender: player, Seq: 1, Body: moveCmd{Target: e, X: 10, Reject: true}},
-			}, probes...)})
+			}, probes...)...)
 			require.NoError(t, err)
 			require.Equal(t, world.CodeRejected, res.Replies[0].Code)
 
-			_, err = twin.Tick(world.TickInput{Inputs: probes})
+			_, err = twin.Tick(probes...)
 			require.NoError(t, err)
 
 			seen, _ := world.GetSingleton[probeSeen](shard)
@@ -163,9 +163,9 @@ func TestRejectedCommandLeavesNoBodyBehind(t *testing.T) {
 			assert.Equal(t, twin.Digest(), shard.Digest(), "the rejected command left a trace")
 
 			for range 3 {
-				_, err = shard.Tick(world.TickInput{})
+				_, err = shard.Tick()
 				require.NoError(t, err)
-				_, err = twin.Tick(world.TickInput{})
+				_, err = twin.Tick()
 				require.NoError(t, err)
 			}
 
@@ -233,7 +233,7 @@ func newAskShard(tb testing.TB, n int) (*world.World, *int) {
 		require.NoError(tb, err)
 	}
 
-	_, err = shard.Tick(world.TickInput{})
+	_, err = shard.Tick()
 	require.NoError(tb, err)
 
 	return shard, builds
@@ -266,7 +266,7 @@ func TestRejectedQueriesRebuildAfterAnInvalidation(t *testing.T) {
 	shard.InvalidateResources()
 	twin.InvalidateResources()
 
-	res, err := shard.Tick(world.TickInput{Inputs: asks(50, 1)})
+	res, err := shard.Tick(asks(50, 1)...)
 	require.NoError(t, err)
 	require.Len(t, res.Replies, 50)
 
@@ -274,12 +274,12 @@ func TestRejectedQueriesRebuildAfterAnInvalidation(t *testing.T) {
 		require.Equal(t, world.CodeRejected, reply.Code)
 	}
 
-	_, err = twin.Tick(world.TickInput{})
+	_, err = twin.Tick()
 	require.NoError(t, err)
 	assert.Equal(t, twin.Digest(), shard.Digest(), "a rejected command that only asked left a trace")
 
 	// The next tick's asker sees what the last one built: the first world, and 51 more.
-	_, err = shard.Tick(world.TickInput{})
+	_, err = shard.Tick()
 	require.NoError(t, err)
 	assert.Equal(t, 52, *builds, "a rejected command kept the world its query built")
 }
@@ -293,7 +293,7 @@ func BenchmarkRejectedQueriesAfterInvalidation(b *testing.B) {
 	b.Cleanup(shard.InvalidateResources)
 
 	// A tick for the asker to note the first world.
-	if _, err := shard.Tick(world.TickInput{}); err != nil {
+	if _, err := shard.Tick(); err != nil {
 		b.Fatal(err)
 	}
 
@@ -305,7 +305,7 @@ func BenchmarkRejectedQueriesAfterInvalidation(b *testing.B) {
 	for range b.N {
 		shard.InvalidateResources()
 
-		if _, err := shard.Tick(world.TickInput{Inputs: asks(200, seq)}); err != nil {
+		if _, err := shard.Tick(asks(200, seq)...); err != nil {
 			b.Fatal(err)
 		}
 
@@ -314,7 +314,7 @@ func BenchmarkRejectedQueriesAfterInvalidation(b *testing.B) {
 
 	b.StopTimer()
 
-	if _, err := shard.Tick(world.TickInput{}); err != nil {
+	if _, err := shard.Tick(); err != nil {
 		b.Fatal(err)
 	}
 
@@ -430,7 +430,7 @@ func newHeldWriteShard(t *testing.T) (*world.World, world.Entity) {
 	*target, err = shard.Spawn(world.HostIdentity, physics.Transform2D{}, physics.Velocity2D{}, sleeper)
 	require.NoError(t, err)
 
-	_, err = shard.Tick(world.TickInput{})
+	_, err = shard.Tick()
 	require.NoError(t, err)
 
 	return shard, *target
@@ -472,13 +472,13 @@ func TestRejectedWriteToAHeldRowLeavesNoBodyBehind(t *testing.T) {
 				{Sender: player, Seq: 3, Body: probeCmd{X: 0, AtRest: true}},
 			}
 
-			res, err := shard.Tick(world.TickInput{Inputs: append([]world.Input{
+			res, err := shard.Tick(append([]world.Input{
 				{Sender: player, Seq: 1, Body: heldWriteCmd{Target: e, Via: write.via}},
-			}, probes...)})
+			}, probes...)...)
 			require.NoError(t, err)
 			require.Equal(t, world.CodeRejected, res.Replies[0].Code)
 
-			_, err = twin.Tick(world.TickInput{Inputs: probes})
+			_, err = twin.Tick(probes...)
 			require.NoError(t, err)
 
 			seen, _ := world.GetSingleton[probeSeen](shard)
@@ -490,9 +490,9 @@ func TestRejectedWriteToAHeldRowLeavesNoBodyBehind(t *testing.T) {
 			assert.Equal(t, twin.Digest(), shard.Digest(), "the rejected command left a trace")
 
 			for range 3 {
-				_, err = shard.Tick(world.TickInput{})
+				_, err = shard.Tick()
 				require.NoError(t, err)
-				_, err = twin.Tick(world.TickInput{})
+				_, err = twin.Tick()
 				require.NoError(t, err)
 			}
 
@@ -519,13 +519,11 @@ func TestRejectedWriteToAHeldRowLeavesNoTrace(t *testing.T) {
 			shard.InvalidateResources()
 			twin.InvalidateResources()
 
-			res, err := shard.Tick(world.TickInput{Inputs: []world.Input{
-				{Sender: player, Seq: 1, Body: heldWriteCmd{Target: e, Via: write.via}},
-			}})
+			res, err := shard.Tick(world.Input{Sender: player, Seq: 1, Body: heldWriteCmd{Target: e, Via: write.via}})
 			require.NoError(t, err)
 			require.Equal(t, world.CodeRejected, res.Replies[0].Code)
 
-			_, err = twin.Tick(world.TickInput{})
+			_, err = twin.Tick()
 			require.NoError(t, err)
 
 			pb, _ := world.Get[physics.PhysicsBody2D](shard, e)
@@ -533,9 +531,9 @@ func TestRejectedWriteToAHeldRowLeavesNoTrace(t *testing.T) {
 			assert.Equal(t, twin.Digest(), shard.Digest(), "the rejected command left a trace")
 
 			for range 3 {
-				_, err = shard.Tick(world.TickInput{})
+				_, err = shard.Tick()
 				require.NoError(t, err)
-				_, err = twin.Tick(world.TickInput{})
+				_, err = twin.Tick()
 				require.NoError(t, err)
 			}
 
@@ -659,7 +657,7 @@ func newPileShard(t *testing.T) (*world.World, []world.Entity) {
 	}
 
 	for range 3 {
-		_, err = shard.Tick(world.TickInput{})
+		_, err = shard.Tick()
 		require.NoError(t, err)
 	}
 
@@ -673,9 +671,9 @@ func requireTwinFor120Ticks(t *testing.T, shard, twin *world.World) {
 	for i := range 120 {
 		require.Equal(t, twin.Digest(), shard.Digest(), "the shard and its twin went apart %d ticks later", i)
 
-		_, err := shard.Tick(world.TickInput{})
+		_, err := shard.Tick()
 		require.NoError(t, err)
-		_, err = twin.Tick(world.TickInput{})
+		_, err = twin.Tick()
 		require.NoError(t, err)
 	}
 }
@@ -717,7 +715,7 @@ func TestRejectedQueryLeavesNoTraceForLaterWrites(t *testing.T) {
 				for _, s := range []*world.World{shard, twin} {
 					s.Destroy(ents[0])
 
-					_, err := s.Tick(world.TickInput{})
+					_, err := s.Tick()
 					require.NoError(t, err)
 				}
 			}
@@ -729,13 +727,13 @@ func TestRejectedQueryLeavesNoTraceForLaterWrites(t *testing.T) {
 
 			write := c.input(ents)
 
-			res, err := shard.Tick(world.TickInput{Inputs: []world.Input{
+			res, err := shard.Tick([]world.Input{
 				{Sender: player, Seq: 1, Body: pileQueryCmd{X: 0}}, write,
-			}})
+			}...)
 			require.NoError(t, err)
 			require.Equal(t, world.CodeRejected, res.Replies[0].Code)
 
-			_, err = twin.Tick(world.TickInput{Inputs: []world.Input{write}})
+			_, err = twin.Tick(write)
 			require.NoError(t, err)
 
 			requireTwinFor120Ticks(t, shard, twin)
@@ -767,13 +765,13 @@ func TestRejectedWriteAndQueryLeaveNoTrace(t *testing.T) {
 				twin.InvalidateResources()
 			}
 
-			res, err := shard.Tick(world.TickInput{Inputs: []world.Input{
-				{Sender: player, Seq: 1, Body: pileWriteQueryCmd{Target: ents[len(ents)-1], X: 0.2, Y: 0.6}},
-			}})
+			res, err := shard.Tick(
+				world.Input{Sender: player, Seq: 1, Body: pileWriteQueryCmd{Target: ents[len(ents)-1], X: 0.2, Y: 0.6}},
+			)
 			require.NoError(t, err)
 			require.Equal(t, world.CodeRejected, res.Replies[0].Code)
 
-			_, err = twin.Tick(world.TickInput{})
+			_, err = twin.Tick()
 			require.NoError(t, err)
 
 			requireTwinFor120Ticks(t, shard, twin)

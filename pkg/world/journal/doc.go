@@ -10,7 +10,7 @@
 //	recovery, err := j.Recover(shard) // the shard is at recovery.Tick
 //	driver, err := journal.NewDriver(j, shard)
 //	for {
-//		res, err := driver.Tick(world.TickInput{Inputs: inputs})
+//		res, err := driver.Tick(inputs...)
 //		...
 //	}
 //	err = driver.Close(ctx)

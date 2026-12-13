@@ -130,7 +130,7 @@ func TestQueueOrderAndConsumption(t *testing.T) {
 		var change world.QueueChange
 
 		res, tickErr := shard.Tick(
-			world.TickInput{Inputs: []world.Input{{Sender: world.HostIdentity, Body: plan}}},
+			world.Input{Sender: world.HostIdentity, Body: plan},
 		)
 		require.NoError(t, tickErr)
 		require.Equal(t, shard.Digest(), shard.RecomputeDigest())
@@ -235,11 +235,11 @@ func TestQueueOutOfTick(t *testing.T) {
 
 	for _, s := range []*world.World{shard, twin} {
 		_, err = s.Tick(
-			world.TickInput{Inputs: []world.Input{{Sender: world.HostIdentity, Body: qPlan{Take: -1}}}},
+			world.Input{Sender: world.HostIdentity, Body: qPlan{Take: -1}},
 		)
 		require.NoError(t, err)
 
-		_, err = s.Tick(world.TickInput{})
+		_, err = s.Tick()
 		require.NoError(t, err)
 	}
 

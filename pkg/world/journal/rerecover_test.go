@@ -106,7 +106,7 @@ func recoverFromEveryPrefixOfARecovery(t *testing.T, stop int, tail tailKind, ma
 
 	feed := func(l *lab, driver *journal.Driver, to int) {
 		for tick := int(l.shard.TickNum()) + 1; tick <= to; tick++ {
-			res, err := driver.Tick(world.TickInput{Inputs: inputs[tick]})
+			res, err := driver.Tick(inputs[tick]...)
 			require.NoError(t, err)
 
 			if want, ok := digests[res.Tick]; ok {
@@ -128,7 +128,7 @@ func recoverFromEveryPrefixOfARecovery(t *testing.T, stop int, tail tailKind, ma
 	if tail == tailHalted {
 		signal := world.Input{Sender: world.HostIdentity, Body: Meltdown{}}
 
-		_, err := d1.Tick(world.TickInput{Inputs: append(slices.Clone(inputs[stop+1]), signal)})
+		_, err := d1.Tick(append(slices.Clone(inputs[stop+1]), signal)...)
 
 		var halt *journal.HaltError
 

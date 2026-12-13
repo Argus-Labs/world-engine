@@ -176,7 +176,7 @@ func TestCombatInputsAreNotChecked(t *testing.T) {
 	inputs := cw.script()
 
 	for tick := range 3 * len(inputs) {
-		_, err := driver.Tick(world.TickInput{Inputs: inputs[tick%len(inputs)]})
+		_, err := driver.Tick(inputs[tick%len(inputs)]...)
 		require.NoError(t, err)
 	}
 

@@ -288,7 +288,7 @@ func TestSchemaEncodesWhatTheGamesCodecDoes(t *testing.T) {
 	w, err := world.NewWithOptions(world.Options{}, game.Modules()...)
 	require.NoError(t, err)
 
-	catalog, err := wire.BindText(w.Schema(), game.WireLock(), game.WireCodecs()...)
+	catalog, err := game.WireCatalog(w.Schema())
 	require.NoError(t, err)
 
 	attacks, err := wire.CodecFor[game.AttackPlayer](catalog)

@@ -26,7 +26,7 @@
 //	err = link.Recovered(shard, history, driver.Durable()) // after journal recovery
 //	for {
 //		inputs = link.Admit(inputs)
-//		res, err := driver.Tick(world.TickInput{Inputs: inputs})
+//		res, err := driver.Tick(inputs...)
 //		link.Committed(&res, res.Replies[own:]) // the replies to the link's inputs
 //		link.Durable(driver.Durable())
 //	}

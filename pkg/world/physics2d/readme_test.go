@@ -173,7 +173,7 @@ func TestReadme(t *testing.T) {
 	}
 
 	for range 29 {
-		_, err := w.Tick(world.TickInput{})
+		_, err := w.Tick()
 		require.NoError(t, err)
 	}
 
@@ -184,7 +184,7 @@ func TestReadme(t *testing.T) {
 	require.InDelta(t, 0.3, pb.Shapes.At(0).Friction, 0)
 
 	for range 211 {
-		_, err := w.Tick(world.TickInput{})
+		_, err := w.Tick()
 		require.NoError(t, err)
 	}
 

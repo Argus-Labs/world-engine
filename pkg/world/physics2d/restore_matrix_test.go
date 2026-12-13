@@ -531,7 +531,7 @@ func runMatrix(
 	for n := s.TickNum() + 1; n <= to; n++ {
 		driveMatrix(t, s, cfg, n)
 
-		res, err := s.Tick(world.TickInput{})
+		res, err := s.Tick()
 		require.NoError(t, err)
 		require.Equal(t, n, res.Tick)
 

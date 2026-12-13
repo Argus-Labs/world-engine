@@ -25,9 +25,7 @@ func refusedBumps(tb testing.TB, driver *journal.Driver, from uint64) {
 	tb.Helper()
 
 	for seq := from; seq < from+2; seq++ {
-		res, err := driver.Tick(world.TickInput{Inputs: []world.Input{
-			{Sender: player("lee"), Seq: seq, Body: Bump{By: 0}},
-		}})
+		res, err := driver.Tick(world.Input{Sender: player("lee"), Seq: seq, Body: Bump{By: 0}})
 		require.NoError(tb, err)
 		require.Equal(tb, world.CodeRejected, res.Replies[0].Code)
 	}
@@ -185,7 +183,7 @@ func TestHaltedTickLetsAnotherVersionThrough(t *testing.T) {
 	ja, da, _ := a.start(t, storage, optsA)
 	refusedBumps(t, da, 1)
 
-	_, err := da.Tick(world.TickInput{Inputs: []world.Input{{Sender: world.HostIdentity, Body: Meltdown{}}}})
+	_, err := da.Tick(world.Input{Sender: world.HostIdentity, Body: Meltdown{}})
 
 	var halt *journal.HaltError
 

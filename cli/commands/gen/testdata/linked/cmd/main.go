@@ -7,6 +7,5 @@ import (
 )
 
 func main() {
-	w := world.New(linked.Modules()...)
-	w.Run()
+	world.Main(linked.Definition())
 }

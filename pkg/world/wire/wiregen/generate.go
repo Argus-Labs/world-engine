@@ -37,8 +37,9 @@ type Options struct {
 	// None is the package in Dir. A shard built from several packages names them all: one lock
 	// pins the whole shard.
 	Patterns []string
-	// LockPath is the path of world.lock. Empty puts it in the directory of the first of the
-	// packages, in import-path order, that registers a type. A package in the lock's directory
+	// LockPath is the path of world.lock. A //world:game declaration places
+	// it in the game package. Otherwise the default is the first package in
+	// import-path order that registers a type. A package in the lock's directory
 	// embeds it, when the file is named world.lock. A lock under another name is the caller's
 	// own. It cannot displace a package's world.lock or cardinal.lock.
 	LockPath string
@@ -104,6 +105,17 @@ func Generate(opts Options) (*Result, error) {
 	}
 
 	home := source.Packages[0]
+	for _, pkg := range source.Packages {
+		if pkg.game == nil {
+			continue
+		}
+
+		if home.game != nil && home != pkg {
+			return nil, fmt.Errorf("%w: only one //world:game per schema (%s and %s)", ErrSource, home.Path, pkg.Path)
+		}
+
+		home = pkg
+	}
 
 	if opts.LockPath, err = pathOr(opts.Dir, opts.LockPath, filepath.Join(home.Dir, wire.LockFileName)); err != nil {
 		return nil, err
@@ -196,6 +208,10 @@ func generateFiles(opts Options, source *Source, lock *wire.Lock) ([]File, error
 	for _, pkg := range source.Packages {
 		embeds := filepath.Clean(pkg.Dir) == filepath.Dir(opts.LockPath) &&
 			filepath.Base(opts.LockPath) == wire.LockFileName
+
+		if pkg.game != nil && !embeds {
+			return nil, fmt.Errorf("%w: //world:game requires world.lock in %s", ErrSource, pkg.Dir)
+		}
 
 		code, err := source.goFile(pkg, lock, embeds)
 		if err != nil {

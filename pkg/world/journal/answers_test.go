@@ -30,15 +30,13 @@ func TestRecoveryAnswersWhatTheLogRecords(t *testing.T) {
 
 	ja, driver, _ := a.start(t, storage, written)
 
-	res, err := driver.Tick(world.TickInput{Inputs: []world.Input{
-		{Sender: player("lee"), Seq: seq, Body: Bump{}},
-	}})
+	res, err := driver.Tick(world.Input{Sender: player("lee"), Seq: seq, Body: Bump{}})
 	require.NoError(t, err)
 	require.Equal(t, "nothing to add", res.Replies[0].Message)
 
 	reply := res.Replies[0]
 
-	_, err = driver.Tick(world.TickInput{})
+	_, err = driver.Tick()
 	require.NoError(t, err)
 	require.NoError(t, ja.Sync(ctx))
 

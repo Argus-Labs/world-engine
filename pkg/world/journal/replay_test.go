@@ -114,7 +114,7 @@ func TestReplayWithoutAnInvalidationDiverges(t *testing.T) {
 			inputs = nil
 		}
 
-		_, err := driver.Tick(world.TickInput{Inputs: inputs})
+		_, err := driver.Tick(inputs...)
 		require.NoError(t, err)
 
 		if tick == snapshotAt {

@@ -30,7 +30,7 @@
 //
 //	server.Poll()                         // at every boundary, tick or no tick
 //	inputs = server.Inputs(inputs[:0])    // what the next tick runs
-//	result, err := driver.Tick(inputs)
+//	result, err := driver.Tick(inputs...)
 //	result.Replies = server.Committed(result.Tick, result.Replies)
 //	frames, err := builder.Build(result)
 //	server.Publish(result.Tick, frames)   // copies, queues, never blocks

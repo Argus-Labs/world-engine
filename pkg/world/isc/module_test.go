@@ -36,7 +36,7 @@ func TestMarksOnlyRise(t *testing.T) {
 	require.NoError(t, err)
 
 	tick := func(inputs ...world.Input) {
-		res, err := shard.Tick(world.TickInput{Inputs: inputs})
+		res, err := shard.Tick(inputs...)
 		require.NoError(t, err)
 
 		for _, reply := range res.Replies {
@@ -62,9 +62,9 @@ func TestMarksOnlyRise(t *testing.T) {
 	}, marksOf(t, shard))
 
 	// Only the host may send the signal.
-	res, err := shard.Tick(world.TickInput{Inputs: []world.Input{{
+	res, err := shard.Tick(world.Input{
 		Sender: world.ShardIdentity("a.one"), Body: isc.Arrived{Sender: "a.one", History: 7, Tick: 99},
-	}}})
+	})
 	require.NoError(t, err)
 	require.Equal(t, world.CodeForbidden, res.Replies[0].Code)
 	require.Equal(t, isc.Mark{Tick: 4}, marksOf(t, shard)["a.one/7"])

@@ -318,9 +318,7 @@ func TestRangeEndsBeforeAHaltedTick(t *testing.T) {
 
 	drive(t, live, driver, r, labMix{}, 4, &ran)
 
-	_, err := driver.Tick(world.TickInput{Inputs: []world.Input{
-		{Sender: world.HostIdentity, Body: Meltdown{}},
-	}})
+	_, err := driver.Tick(world.Input{Sender: world.HostIdentity, Body: Meltdown{}})
 	require.ErrorIs(t, err, world.ErrShardHalted)
 
 	// The log's last record is the halted tick's, with the marker that says so.
@@ -382,13 +380,11 @@ func TestRangeEndsBeforeAHaltedTick(t *testing.T) {
 	j4, driver4, _ := fourth.start(t, alone, opts)
 
 	for range 3 {
-		_, err = driver4.Tick(world.TickInput{})
+		_, err = driver4.Tick()
 		require.NoError(t, err)
 	}
 
-	_, err = driver4.Tick(world.TickInput{Inputs: []world.Input{
-		{Sender: world.HostIdentity, Body: Meltdown{}},
-	}})
+	_, err = driver4.Tick(world.Input{Sender: world.HostIdentity, Body: Meltdown{}})
 	require.ErrorIs(t, err, world.ErrShardHalted)
 
 	snapshots, err := alone.Snapshots(ctx)
@@ -411,7 +407,7 @@ func TestRangeOfALogNoJournalWrote(t *testing.T) {
 	l := newLab(t)
 	_, driver, _ := l.start(t, storage, l.options())
 
-	_, err := driver.Tick(world.TickInput{})
+	_, err := driver.Tick()
 	require.NoError(t, err)
 	require.NoError(t, driver.Close(ctx))
 

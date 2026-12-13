@@ -108,7 +108,7 @@ func TestSnapshotNamesItsLockRevision(t *testing.T) {
 	require.NoError(t, err)
 
 	for range 3 {
-		_, err := driver.Tick(world.TickInput{})
+		_, err := driver.Tick()
 		require.NoError(t, err)
 	}
 

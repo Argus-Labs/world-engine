@@ -1352,20 +1352,20 @@ func (h *fzHarness) run(t *testing.T, step fzTick, replay bool) (world.TickResul
 	t.Helper()
 
 	d := h.d
-	in := world.TickInput{Inputs: step.inputs}
+	in := step.inputs
 	digestBefore, tickBefore := h.first.Digest(), h.first.TickNum()
 
 	if replay {
 		checkpoint := h.first.Checkpoint()
-		_, _ = h.first.Tick(in)
+		_, _ = h.first.Tick(in...)
 
 		require.NoError(t, h.first.Restore(checkpoint))
 		require.Equal(t, digestBefore, h.first.Digest(), "restore did not bring the digest back")
 		checkState(t, h.first, d.start)
 	}
 
-	res, err := h.first.Tick(in)
-	_, errSecond := h.second.Tick(in)
+	res, err := h.first.Tick(in...)
+	_, errSecond := h.second.Tick(in...)
 
 	if step.abort {
 		require.ErrorIs(t, err, world.ErrTickAborted)

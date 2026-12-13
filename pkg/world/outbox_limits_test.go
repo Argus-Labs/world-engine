@@ -108,7 +108,7 @@ func limTick(t *testing.T, shard *world.World, bodies ...any) (world.TickResult,
 
 	before, _ := world.GetSingleton[limTally](shard)
 
-	res, err := shard.Tick(limIn(bodies...))
+	res, err := shard.Tick(limIn(bodies...)...)
 	require.NoError(t, err)
 	require.Equal(t, shard.Digest(), shard.RecomputeDigest(), "the incremental digest drifted")
 
@@ -124,7 +124,7 @@ func limAck(id world.OutboxID) world.OutboxAck {
 }
 
 // limIn builds a tick's inputs: a limSend comes from a player, anything else from the host.
-func limIn(bodies ...any) world.TickInput {
+func limIn(bodies ...any) []world.Input {
 	inputs := make([]world.Input, len(bodies))
 
 	for i, body := range bodies {
@@ -136,7 +136,7 @@ func limIn(bodies ...any) world.TickInput {
 		inputs[i] = world.Input{Sender: sender, Seq: uint64(i), Body: body}
 	}
 
-	return world.TickInput{Inputs: inputs}
+	return inputs
 }
 
 // TestOutboxLimitsRefuseAPostInItsOwnTick: with two messages allowed per destination, the third
@@ -205,7 +205,7 @@ func TestOutboxLimitsGiveBackWhatIsUndone(t *testing.T) {
 	panicking := limSendOf(limA, 2, 1)
 	panicking.Panic = true
 
-	_, err := shard.Tick(limIn(panicking))
+	_, err := shard.Tick(limIn(panicking)...)
 	require.ErrorIs(t, err, world.ErrTickAborted)
 	require.Empty(t, world.OutboxUse(shard), "the aborted tick's posts were given back")
 
@@ -303,7 +303,7 @@ func TestOutboxLimitsCountWhatTheOutboxesHold(t *testing.T) {
 				poison := limSendOf(addrs[0], 1, 1)
 				poison.Panic = true
 
-				_, err := shard.Tick(limIn(append(bodies, poison)...))
+				_, err := shard.Tick(limIn(append(bodies, poison)...)...)
 				require.ErrorIs(t, err, world.ErrTickAborted)
 			}
 

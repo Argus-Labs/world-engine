@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"reflect"
-	"slices"
 )
 
 // Part is one entry in a module manifest.
@@ -18,11 +17,6 @@ type Part interface {
 type ModuleDef struct {
 	Name  string
 	parts []Part
-
-	// runServer is set on one module by WithServer.
-	// Keeping it with the manifest lets each game supply its own server
-	// without importing networking code into the simulation.
-	runServer func(...ModuleDef)
 }
 
 // Module declares a module. Its name prefixes the wire name of every type and system it declares.
@@ -31,25 +25,6 @@ func Module(name string, parts ...Part) ModuleDef {
 		Name:  name,
 		parts: parts,
 	}
-}
-
-// WithServer binds a server entry point to a game's module list. Used by
-// generated code and custom server adapters. The caller retains its modules.
-func WithServer(run func(...ModuleDef), mods ...ModuleDef) []ModuleDef {
-	if len(mods) == 0 || run == nil {
-		panic("world: WithServer requires a server and at least one module")
-	}
-
-	for _, mod := range mods {
-		if mod.runServer != nil {
-			panic("world: the modules already have a server")
-		}
-	}
-
-	bound := slices.Clone(mods)
-	bound[0].runServer = run
-
-	return bound
 }
 
 // moduleRef is a module's name and its position among the world's modules.

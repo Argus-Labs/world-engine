@@ -132,7 +132,7 @@ func measureCreep(t *testing.T, run creepRun) (map[world.Identity]creepResult, i
 	buildCreepScene(t, s, run.sleep)
 
 	tick := func() {
-		_, err := s.Tick(world.TickInput{})
+		_, err := s.Tick()
 		require.NoError(t, err)
 	}
 

@@ -144,14 +144,14 @@ const (
 
 // allocShard builds a shard of plain-data tables with every kind of work in its tick, and one
 // tick's worth of inputs for it.
-func allocShard(tb testing.TB) (*world.World, world.TickInput) {
+func allocShard(tb testing.TB) (*world.World, []world.Input) {
 	tb.Helper()
 
 	return allocShardWith(tb, world.Options{})
 }
 
 // allocShardWith is allocShard for a shard built with opts.
-func allocShardWith(tb testing.TB, opts world.Options) (*world.World, world.TickInput) {
+func allocShardWith(tb testing.TB, opts world.Options) (*world.World, []world.Input) {
 	tb.Helper()
 
 	mod := world.Module("alloc",
@@ -195,7 +195,7 @@ func allocShardWith(tb testing.TB, opts world.Options) (*world.World, world.Tick
 		require.NoError(tb, spawnErr)
 	}
 
-	return shard, world.TickInput{Inputs: inputs}
+	return shard, inputs
 }
 
 // TestSteadyStateTickDoesNotAllocate: once its buffers have grown to size, a tick over plain-data
@@ -208,7 +208,7 @@ func TestSteadyStateTickDoesNotAllocate(t *testing.T) {
 	shard, in := allocShard(t)
 
 	tick := func() {
-		if _, err := shard.Tick(in); err != nil {
+		if _, err := shard.Tick(in...); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -226,7 +226,7 @@ func TestSteadyStateTickDoesNotAllocate(t *testing.T) {
 	require.Positive(t, clock.Hits)
 	require.Equal(t, shard.Digest(), shard.RecomputeDigest())
 
-	res, err := shard.Tick(in)
+	res, err := shard.Tick(in...)
 	require.NoError(t, err)
 	require.Len(t, res.Changes.Spawned, allocShortLived)
 	require.Len(t, res.Changes.Destroyed, allocShortLived)
@@ -248,7 +248,7 @@ func BenchmarkSteadyStateTick(b *testing.B) {
 	shard, in := allocShard(b)
 
 	for range 8 {
-		if _, err := shard.Tick(in); err != nil {
+		if _, err := shard.Tick(in...); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -256,7 +256,7 @@ func BenchmarkSteadyStateTick(b *testing.B) {
 	b.ReportAllocs()
 
 	for b.Loop() {
-		if _, err := shard.Tick(in); err != nil {
+		if _, err := shard.Tick(in...); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -318,7 +318,7 @@ func TestCollectionRowsDoNotAllocate(t *testing.T) {
 
 	changed := 0
 	tick := func() {
-		res, tickErr := shard.Tick(world.TickInput{})
+		res, tickErr := shard.Tick()
 		if tickErr != nil {
 			t.Fatal(tickErr)
 		}
@@ -452,7 +452,7 @@ func TestRelationsAndQueuesDoNotAllocate(t *testing.T) {
 	}
 
 	tick := func() {
-		if _, tickErr := shard.Tick(world.TickInput{}); tickErr != nil {
+		if _, tickErr := shard.Tick(); tickErr != nil {
 			t.Fatal(tickErr)
 		}
 	}
@@ -478,7 +478,7 @@ func TestRelationsAndQueuesDoNotAllocate(t *testing.T) {
 
 	// The tick did what it claims to: each nest has the eggs of the last two ticks, each egg has a
 	// chick, and every tick removed the rows of two eggs and two chicks per nest.
-	res, err := shard.Tick(world.TickInput{})
+	res, err := shard.Tick()
 	require.NoError(t, err)
 	require.Len(t, res.Changes.Spawned, allocNests*4+1)
 	require.Len(t, res.Changes.Destroyed, allocNests*4+1)

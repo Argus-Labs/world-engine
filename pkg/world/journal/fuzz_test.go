@@ -55,7 +55,7 @@ var fuzzCorpusOnce = sync.OnceValues(func() (*fuzzCorpus, error) {
 	for tick := 1; tick <= 3*labEvery; tick++ {
 		inputs := labInputs(r, labMix{poison: 150, whistle: 60}, l.shard.TickNum()+1)
 
-		_, err := driver.Tick(world.TickInput{Inputs: inputs})
+		_, err := driver.Tick(inputs...)
 		if err != nil {
 			return nil, err
 		}
@@ -165,7 +165,7 @@ func fuzzRecover(t *testing.T, storage *journal.MemStorage) {
 	driver, err := journal.NewDriver(j, l.shard)
 	require.NoError(t, err)
 
-	if _, err := driver.Tick(world.TickInput{}); err != nil {
+	if _, err := driver.Tick(); err != nil {
 		require.ErrorIs(t, err, world.ErrShardHalted)
 	}
 

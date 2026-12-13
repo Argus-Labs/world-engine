@@ -334,7 +334,7 @@ func (h *harness) tick() world.TickNum {
 	h.inputs = append(h.inputs, h.blasts...)
 	h.blasts = h.blasts[:0]
 
-	res, err := h.shard.Tick(world.TickInput{Inputs: h.inputs})
+	res, err := h.shard.Tick(h.inputs...)
 	require.NoError(h.t, err)
 
 	if h.logging {

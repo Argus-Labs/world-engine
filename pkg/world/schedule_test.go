@@ -43,7 +43,7 @@ func (s orderE) Run(world.Tick) { s.note("E") }
 func runOrder(t *testing.T, shard *world.World) string {
 	t.Helper()
 
-	_, err := shard.Tick(world.TickInput{})
+	_, err := shard.Tick()
 	require.NoError(t, err)
 
 	log, ok := world.GetSingleton[runLog](shard)
@@ -258,7 +258,7 @@ func TestInitBuildsGenesis(t *testing.T) {
 	assert.Equal(t, []string{"gen.orderA"}, systems)
 
 	// The first tick reports only what that tick did: the genesis rows are not news.
-	res, err := shard.Tick(world.TickInput{})
+	res, err := shard.Tick()
 	require.NoError(t, err)
 	assert.Empty(t, res.Changes.Tables)
 	assert.Empty(t, res.Changes.Spawned)
@@ -274,7 +274,7 @@ func TestInitBuildsGenesis(t *testing.T) {
 	other, err := world.NewWithOptions(world.Options{}, initModule(4))
 	require.NoError(t, err)
 
-	_, err = twin.Tick(world.TickInput{})
+	_, err = twin.Tick()
 	require.NoError(t, err)
 	assert.Equal(t, shard.Digest(), twin.Digest())
 	assert.NotEqual(t, shard.Digest(), other.Digest())
@@ -338,7 +338,7 @@ func TestTickTime(t *testing.T) {
 	require.NoError(t, err)
 
 	for range 3 {
-		_, err = shard.Tick(world.TickInput{})
+		_, err = shard.Tick()
 		require.NoError(t, err)
 	}
 
@@ -352,7 +352,7 @@ func TestTickTime(t *testing.T) {
 	shard, err = world.NewWithOptions(world.Options{}, mod)
 	require.NoError(t, err)
 
-	_, err = shard.Tick(world.TickInput{})
+	_, err = shard.Tick()
 	require.NoError(t, err)
 
 	log, _ = world.GetSingleton[clockLog](shard)
@@ -386,7 +386,7 @@ func TestTickRateHasAnInterval(t *testing.T) {
 		shard, err := world.NewWithOptions(world.Options{TickRate: tc.rate}, mod)
 		require.NoError(t, err)
 
-		_, err = shard.Tick(world.TickInput{})
+		_, err = shard.Tick()
 		require.NoError(t, err)
 
 		log, _ := world.GetSingleton[clockLog](shard)
@@ -430,7 +430,7 @@ type reentrantSystem struct {
 
 func (s reentrantSystem) Run(world.Tick) {
 	if s.HP.Len() > 0 {
-		_, _ = (*s.World).Tick(world.TickInput{})
+		_, _ = (*s.World).Tick()
 	}
 }
 
@@ -479,7 +479,7 @@ func TestMisuseAbortsTheTick(t *testing.T) {
 		_, err = shard.Spawn("p", hpComp{Current: 1})
 		require.NoError(t, err)
 
-		_, err = shard.Tick(world.TickInput{})
+		_, err = shard.Tick()
 		require.ErrorIs(t, err, world.ErrTickAborted)
 		require.ErrorContains(t, err, "called from inside a system")
 		assert.Equal(t, world.TickNum(0), shard.TickNum())
@@ -487,7 +487,7 @@ func TestMisuseAbortsTheTick(t *testing.T) {
 		// The guard is released: an ordinary edit and tick go through.
 		shard.Destroy(world.Entity(1))
 
-		_, err = shard.Tick(world.TickInput{})
+		_, err = shard.Tick()
 		require.NoError(t, err)
 	})
 }

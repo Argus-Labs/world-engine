@@ -385,7 +385,7 @@ func rvSummaryOf(res world.TickResult) rvSummary {
 	return out
 }
 
-func rvRandomInputs(r *rand.Rand) world.TickInput {
+func rvRandomInputs(r *rand.Rand) []world.Input {
 	var bodies []any
 
 	for range r.IntN(4) {
@@ -396,16 +396,16 @@ func rvRandomInputs(r *rand.Rand) world.TickInput {
 }
 
 // rvAccepted returns the commands of in that will succeed, and how many it left out.
-func rvAccepted(in world.TickInput) (world.TickInput, int) {
+func rvAccepted(in []world.Input) ([]world.Input, int) {
 	var bodies []any
 
-	for _, input := range in.Inputs {
+	for _, input := range in {
 		if churn, ok := input.Body.(rvChurn); ok && churn.Fail == rvOK {
 			bodies = append(bodies, churn)
 		}
 	}
 
-	return rvInputs(bodies...), len(in.Inputs) - len(bodies)
+	return rvInputs(bodies...), len(in) - len(bodies)
 }
 
 // TestReviewCheck_AbortLoadRestoreAreInvisible runs one shard straight through and a second one
@@ -450,16 +450,16 @@ func TestReviewCheck_AbortLoadRestoreAreInvisible(t *testing.T) {
 
 				switch r.IntN(8) {
 				case 0, 1: // an aborted tick: a panic inside a command, or in the last system
-					poisoned := world.TickInput{Inputs: slices.Clone(in.Inputs)}
+					poisoned := slices.Clone(in)
 
 					var body any = rvTrip{}
 					if r.IntN(2) == 0 {
 						body = rvChurn{Ops: 5, Fail: rvPanic}
 					}
 
-					poisoned.Inputs = append(poisoned.Inputs, world.Input{Sender: "p:rv", Seq: 99, Body: body})
+					poisoned = append(poisoned, world.Input{Sender: "p:rv", Seq: 99, Body: body})
 
-					_, err := subject.Tick(poisoned)
+					_, err := subject.Tick(poisoned...)
 					require.ErrorIs(t, err, world.ErrTickAborted)
 					require.Equal(t, before, rvStateOf(subject), "tick %d: an aborted tick changed the state", tick)
 					require.Equal(t, digest, subject.Digest())
@@ -468,7 +468,7 @@ func TestReviewCheck_AbortLoadRestoreAreInvisible(t *testing.T) {
 				case 2: // a tick that commits, then is taken back
 					checkpoint := subject.Checkpoint()
 
-					_, err := subject.Tick(rvRandomInputs(r))
+					_, err := subject.Tick(rvRandomInputs(r)...)
 					require.NoError(t, err)
 					require.NoError(t, subject.Restore(checkpoint))
 					require.Equal(t, before, rvStateOf(subject), "tick %d: Restore did not bring the state back", tick)
@@ -485,13 +485,13 @@ func TestReviewCheck_AbortLoadRestoreAreInvisible(t *testing.T) {
 					loads++
 				}
 
-				resStraight, err := straight.Tick(in)
+				resStraight, err := straight.Tick(in...)
 				require.NoError(t, err)
 
 				want := rvSummaryOf(resStraight)
 				replica.apply(t, resStraight.Changes)
 
-				resSubject, err := subject.Tick(in)
+				resSubject, err := subject.Tick(in...)
 				require.NoError(t, err)
 
 				require.Equal(t, want, rvSummaryOf(resSubject), "tick %d: the two shards reported differently", tick)
@@ -500,7 +500,7 @@ func TestReviewCheck_AbortLoadRestoreAreInvisible(t *testing.T) {
 				accepted, failed := rvAccepted(in)
 				failures += failed
 
-				resUnbothered, err := unbothered.Tick(accepted)
+				resUnbothered, err := unbothered.Tick(accepted...)
 				require.NoError(t, err)
 
 				wantQuiet, gotQuiet := want, rvSummaryOf(resUnbothered)
@@ -636,7 +636,7 @@ func TestReviewCheck_ErrorAfterRecoveredNestedPanicRollsBack(t *testing.T) {
 	before := rvStateOf(s)
 
 	for tick := range 2 {
-		res, err := s.Tick(rvInputs(rvOuter{Target: a}, rvInner{}, rvOuter{Target: b}))
+		res, err := s.Tick(rvInputs(rvOuter{Target: a}, rvInner{}, rvOuter{Target: b})...)
 		require.NoError(t, err)
 		assert.Equal(t,
 			[]world.ReplyCode{world.CodeInternal, world.CodeUnhandled, world.CodeInternal},
@@ -723,12 +723,12 @@ func TestReviewCheck_EqualCollectionsBuiltDifferentlyAreUnchanged(t *testing.T) 
 		require.Equal(t, e, rvSpawn(t, quiet, "p:a", one))
 		require.Equal(t, wrote.Digest(), quiet.Digest())
 
-		res, err := wrote.Tick(rvInputs(rvPut{Target: e, Bag: other}))
+		res, err := wrote.Tick(rvInputs(rvPut{Target: e, Bag: other})...)
 		require.NoError(t, err)
 		require.Equal(t, []world.ReplyCode{world.CodeOK}, rvCodes(res))
 		assert.Empty(t, res.Changes.Tables, "size %d: the same contents were reported as a change", size)
 
-		_, err = quiet.Tick(world.TickInput{})
+		_, err = quiet.Tick()
 		require.NoError(t, err)
 		assert.Equal(t, quiet.Digest(), wrote.Digest(), "size %d", size)
 		assert.Equal(t, wrote.Digest(), wrote.RecomputeDigest(), "size %d", size)
@@ -737,7 +737,7 @@ func TestReviewCheck_EqualCollectionsBuiltDifferentlyAreUnchanged(t *testing.T) 
 		direct := rvShard(t, mod)
 		rvSpawn(t, direct, "p:a", other)
 
-		_, err = direct.Tick(world.TickInput{})
+		_, err = direct.Tick()
 		require.NoError(t, err)
 		assert.Equal(t, quiet.Digest(), direct.Digest(), "size %d: the digest depends on how the value was built", size)
 
@@ -745,7 +745,7 @@ func TestReviewCheck_EqualCollectionsBuiltDifferentlyAreUnchanged(t *testing.T) 
 		if size > 0 {
 			other.Items.Set(size-1, -7)
 
-			res, err = wrote.Tick(rvInputs(rvPut{Target: e, Bag: other}))
+			res, err = wrote.Tick(rvInputs(rvPut{Target: e, Bag: other})...)
 			require.NoError(t, err)
 			require.Len(t, res.Changes.Tables, 1, "size %d", size)
 			assert.Len(t, res.Changes.Tables[0].Updated, 1)
@@ -819,7 +819,7 @@ func TestReviewCheck_PointerSurvivesDeleteAndSetInOneTick(t *testing.T) {
 		rvJuggle{Target: e, Fail: true},
 		rvJuggle{Target: e},
 		rvJuggle{Target: e, Fail: true},
-	))
+	)...)
 	require.NoError(t, err)
 	require.Equal(t,
 		[]world.ReplyCode{world.CodeRejected, world.CodeOK, world.CodeRejected},
@@ -845,7 +845,7 @@ func TestReviewCheck_PointerSurvivesDeleteAndSetInOneTick(t *testing.T) {
 	rvSpawn(t, plain, "p:a", rvHP{V: 6})
 	rvSpawn(t, plain, "p:a", rvHP{V: 3})
 
-	_, err = plain.Tick(world.TickInput{})
+	_, err = plain.Tick()
 	require.NoError(t, err)
 	assert.Equal(t, plain.Digest(), s.Digest())
 }
@@ -915,13 +915,13 @@ func TestReviewCheck_SystemThatSendsAndReceivesOneSignal(t *testing.T) {
 		world.System[rvEchoLast](),
 	))
 
-	in := world.TickInput{Inputs: []world.Input{
+	in := []world.Input{
 		{Sender: world.HostIdentity, Seq: 1, Body: rvEcho{N: 7}},
 		{Sender: "p:a", Seq: 2, Body: rvEcho{N: 8}}, // players may not inject it
-	}}
+	}
 
 	for range 2 {
-		res, err := s.Tick(in)
+		res, err := s.Tick(in...)
 		require.NoError(t, err)
 		require.Equal(t, []world.ReplyCode{world.CodeOK, world.CodeForbidden}, rvCodes(res))
 
@@ -1070,13 +1070,13 @@ func TestReviewCheck_ZeroSizeComponentAndEvent(t *testing.T) {
 		ents = append(ents, rvSpawn(t, s, "p:a"))
 	}
 
-	in := world.TickInput{}
+	in := []world.Input{}
 	for i, e := range ents {
-		in.Inputs = append(in.Inputs,
+		in = append(in,
 			world.Input{Sender: "p:a", Seq: uint64(i), Body: rvMarkCmd{Target: e, Fail: i%5 == 0}})
 	}
 
-	res, err := s.Tick(in)
+	res, err := s.Tick(in...)
 	require.NoError(t, err)
 	require.Len(t, res.Changes.Tables, 1)
 	assert.Len(t, res.Changes.Tables[0].Inserted, 104)
@@ -1090,7 +1090,7 @@ func TestReviewCheck_ZeroSizeComponentAndEvent(t *testing.T) {
 	marked := rvStateOf(s)
 
 	// The same commands again: the marked ones are unmarked, the failing ones stay unmarked.
-	res, err = s.Tick(in)
+	res, err = s.Tick(in...)
 	require.NoError(t, err)
 	require.Len(t, res.Changes.Tables, 1)
 	assert.Len(t, res.Changes.Tables[0].Deleted, 104)

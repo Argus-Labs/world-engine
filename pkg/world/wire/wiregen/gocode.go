@@ -137,7 +137,8 @@ const (
 	genWireLock   = "wireLock"
 	genWireLockFn = "WireLock"
 	genCodecsFn   = "WireCodecs"
-	genModulesFn  = "WireModules"
+	genDefinition = "Definition"
+	genCatalog    = "WireCatalog"
 	genPrefix     = "wire"
 )
 
@@ -240,22 +241,46 @@ func (s *Source) goFile(pkg *SourcePackage, lock *wire.Lock, embedLock bool) ([]
 	return g.file(codecs.String(), embedLock)
 }
 
-// server wires the default, parameterless game manifest. Reusable modules
-// and games with their own server configuration need no server imports.
-func (g *gen) server() string {
+// definition preserves the manifest's parameter types, including configuration
+// from another package. Parameter names are local to the generated file.
+func (g *gen) definition() string {
 	core := g.importName(wire.CorePkgPath(), "world")
 	host := g.importName(wire.CorePkgPath()+"/host", "host")
+	fn := g.pkg.game
 
-	return fmt.Sprintf(`// %[1]s connects the game's modules to the generated protocol for World.Run.
-func %[1]s(mods ...%[2]s.ModuleDef) []%[2]s.ModuleDef {
-	return %[2]s.WithServer(func(all ...%[2]s.ModuleDef) {
-		opts := %[3]s.FromEnv()
-		opts.Lock, opts.Codecs = %[4]s(), %[5]s()
-		%[3]s.Main(opts, all...)
-	}, mods...)
+	var params, args []string
+
+	for param := range fn.Signature().Params().Variables() {
+		name := fmt.Sprintf("arg%d", len(args))
+		if name == fn.Name() {
+			name += "_"
+		}
+
+		params = append(params, name+" "+types.TypeString(param.Type(), g.qualifier))
+		args = append(args, name)
+	}
+
+	config := "configure"
+	if config == fn.Name() {
+		config += "_"
+	}
+
+	params = append(params, config+" ...func(*"+host+".Options)")
+
+	catalog := fmt.Sprintf(`// %s binds a world schema to the generated lock and codecs.
+func %s(schema []%s.SchemaEntry) (*%s.Catalog, error) {
+	return %s.BindText(schema, %s(), %s()...)
 }
 
-`, genModulesFn, core, host, genWireLockFn, genCodecsFn)
+`, genCatalog, genCatalog, core, g.wire, g.wire, genWireLockFn, genCodecsFn)
+
+	return catalog + fmt.Sprintf(`// %s binds the game manifest to its generated protocol.
+func %s(%s) %s.Definition {
+	return %s.Define(%s(%s), %s(), %s(), %s...)
+}
+
+`, genDefinition, genDefinition, strings.Join(params, ", "), core, host, fn.Name(), strings.Join(args, ", "),
+		genWireLockFn, genCodecsFn, config)
 }
 
 // file assembles the generated file from its parts.
@@ -272,12 +297,11 @@ func (g *gen) file(codecs string, embedLock bool) ([]byte, error) {
 		declared = append(declared, genWireLock, genWireLockFn)
 	}
 
-	server := ""
+	definition := ""
 
-	fn, ok := g.pkg.pkg.Scope().Lookup("Modules").(*types.Func)
-	if embedLock && ok && fn.Signature().Params().Len() == 0 && yieldsModule(fn, wire.CorePkgPath()) {
-		declared = append(declared, genModulesFn)
-		server = g.server()
+	if g.pkg.game != nil {
+		declared = append(declared, genDefinition, genCatalog)
+		definition = g.definition()
 	}
 
 	for _, name := range declared {
@@ -322,7 +346,7 @@ func (g *gen) file(codecs string, embedLock bool) ([]byte, error) {
 		fmt.Fprintf(&b, "func %s() string {\nreturn %s\n}\n\n", genWireLockFn, genWireLock)
 	}
 
-	b.WriteString(server)
+	b.WriteString(definition)
 
 	fmt.Fprintf(
 		&b,
@@ -391,13 +415,15 @@ func (g *gen) goType(d *wire.TypeDesc) string {
 		return "any"
 	}
 
-	return types.TypeString(t, func(p *types.Package) string {
-		if p.Path() == g.pkg.Path {
-			return ""
-		}
+	return types.TypeString(t, g.qualifier)
+}
 
-		return g.importName(p.Path(), p.Name())
-	})
+func (g *gen) qualifier(p *types.Package) string {
+	if p.Path() == g.pkg.Path {
+		return ""
+	}
+
+	return g.importName(p.Path(), p.Name())
 }
 
 func (g *gen) fail(err error) {

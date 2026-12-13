@@ -93,7 +93,7 @@ func runArena(t *testing.T, seed uint64, ticks int) *arenaRun {
 	for tick := world.TickNum(1); tick <= run.ticks; tick++ {
 		inputs := script.inputs(t, a)
 
-		res, err := driver.Tick(world.TickInput{Inputs: inputs})
+		res, err := driver.Tick(inputs...)
 		require.NoError(t, err)
 
 		run.outcomes = append(run.outcomes, hash.outcomeOf(t, res))
@@ -221,7 +221,7 @@ func (run *arenaRun) follow(
 	hash := hasher{catalog: a.catalog}
 
 	for tick := a.shard.TickNum() + 1; tick <= until; tick++ {
-		res, err := driver.Tick(world.TickInput{Inputs: run.inputs[tick]})
+		res, err := driver.Tick(run.inputs[tick]...)
 		if err != nil {
 			// Only a shard that has left the run's path can halt: the run did not.
 			require.ErrorIs(t, err, world.ErrShardHalted)

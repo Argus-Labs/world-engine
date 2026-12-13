@@ -132,7 +132,13 @@ func build(opts *Options, genesis time.Time, mods []world.ModuleDef) (*world.Wor
 		return nil, nil, err
 	}
 
-	sim, err := world.NewWithOptions(opts.worldOptions(genesis), mods...)
+	return buildWorld(opts.worldOptions(genesis), opts, mods)
+}
+
+// buildWorld applies the same manifest and protocol checks in every mode.
+// Serving also supplies its logger and observer through the simulation options.
+func buildWorld(config world.Options, opts *Options, mods []world.ModuleDef) (*world.World, *wire.Catalog, error) {
+	sim, err := world.NewWithOptions(config, mods...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("host: build the shard: %w", err)
 	}

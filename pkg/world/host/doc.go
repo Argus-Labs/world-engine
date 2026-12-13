@@ -3,19 +3,18 @@
 //
 // # Custom server settings
 //
-// Most games call world.New(game.Modules()...).Run(). The generated
-// WireModules helper supplies the server entry point. For custom settings,
-// read [Options] once with [FromEnv], add the generated wire lock and codecs,
-// and pass the same options and modules to [Main] for every mode.
+// The generated game.Definition function supplies the module list, wire lock
+// and codecs together. Pass a configuration function to customize deployment.
 //
-//	func main() {
-//		opts := host.FromEnv()
-//		opts.Lock, opts.Codecs = game.WireLock(), game.WireCodecs()
-//
-//		host.Main(opts, game.Modules()...)
+//	def := game.Definition(func(opts *host.Options) {
+//		opts.Listen = "127.0.0.1:5000"
+//	})
+//	w, err := world.New(def)
+//	if err != nil {
+//		return err
 //	}
+//	return w.Run()
 //
-// Set stages, links and any other game-specific options directly on opts.
 // To manage the server lifecycle yourself, use [Run] or [New] and [Host.Serve].
 //
 // # Modes

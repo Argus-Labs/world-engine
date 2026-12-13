@@ -33,7 +33,7 @@ func registerTickN(t *testing.T, shard *world.World, n int) {
 	t.Helper()
 
 	for range n {
-		_, err := shard.Tick(world.TickInput{})
+		_, err := shard.Tick()
 		require.NoError(t, err)
 	}
 }

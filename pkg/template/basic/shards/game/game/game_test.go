@@ -9,7 +9,6 @@ import (
 	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
 	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
-	"github.com/argus-labs/world-engine/pkg/world/wire"
 	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
@@ -41,10 +40,10 @@ func player(t *testing.T, w *worldtest.Harness, owner world.Identity, nickname s
 func TestLockMatchesTheGame(t *testing.T) {
 	t.Parallel()
 
-	w, err := world.NewWithOptions(world.Options{}, game.Modules()...)
+	w, err := world.New(game.Definition())
 	require.NoError(t, err)
 
-	catalog, err := wire.BindText(w.Schema(), game.WireLock(), game.WireCodecs()...)
+	catalog, err := game.WireCatalog(w.Schema())
 	require.NoError(t, err, "run `world gen` and commit what it writes")
 
 	// The session signals come from the framework's module and are in the game's lock too.

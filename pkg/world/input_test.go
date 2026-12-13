@@ -68,7 +68,7 @@ func TestPointerInputBodies(t *testing.T) {
 	cmd, sig := &inCmd{N: 2}, &inSig{N: 4}
 	twice := &cmd
 
-	res, err := shard.Tick(world.TickInput{Inputs: []world.Input{
+	res, err := shard.Tick([]world.Input{
 		{Sender: alice, Seq: 0, Body: inCmd{N: 1}},
 		{Sender: alice, Seq: 1, Body: cmd},
 		{Sender: host, Seq: 2, Body: inSig{N: 3}},
@@ -79,7 +79,7 @@ func TestPointerInputBodies(t *testing.T) {
 		{Sender: alice, Seq: 7, Body: sig},       // an external signal from a player
 		{Sender: alice, Seq: 8, Body: twice},     // a pointer to a pointer is no registered type
 		{Sender: alice, Seq: 9, Body: &inSeen{}}, // nor is a pointer to a type that is not an input
-	}})
+	}...)
 	require.NoError(t, err)
 
 	codes := make([]world.ReplyCode, len(res.Replies))
@@ -107,9 +107,9 @@ func TestPointerInputBodies(t *testing.T) {
 
 	require.Equal(t, digest, shard.RecomputeDigest())
 
-	_, err = shard.Tick(world.TickInput{Inputs: []world.Input{
+	_, err = shard.Tick([]world.Input{
 		{Sender: alice, Body: cmd}, {Sender: host, Body: sig},
-	}})
+	}...)
 	require.NoError(t, err)
 
 	seen, _ = world.GetSingleton[inSeen](shard)
@@ -144,7 +144,7 @@ func TestPooledInputsDoNotAllocate(t *testing.T) {
 			cmds[i].N, sigs[i].N = round, -round
 		}
 
-		if _, err := shard.Tick(world.TickInput{Inputs: inputs}); err != nil {
+		if _, err := shard.Tick(inputs...); err != nil {
 			t.Fatal(err)
 		}
 	}

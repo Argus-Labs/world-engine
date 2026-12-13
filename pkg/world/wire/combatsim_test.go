@@ -71,7 +71,7 @@ func (c *combatShard) apply(t testing.TB, plan simPlan) ([]world.Entity, world.T
 		c.shard.Destroy(id)
 	}
 
-	result, err := c.shard.Tick(world.TickInput{Inputs: plan.inputs})
+	result, err := c.shard.Tick(plan.inputs...)
 	require.NoError(t, err)
 
 	for _, intent := range plan.intents {

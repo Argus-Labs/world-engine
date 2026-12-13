@@ -6,7 +6,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/world/transport"
 )
 
@@ -57,7 +56,7 @@ func TestPublishNeedsTheRepliesOfItsTick(t *testing.T) {
 
 	inputs := h.srv.Inputs(nil)
 
-	res, err := h.shard.Tick(world.TickInput{Inputs: inputs})
+	res, err := h.shard.Tick(inputs...)
 	require.NoError(t, err)
 
 	frames, err := h.builder.Build(res)

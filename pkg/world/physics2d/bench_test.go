@@ -133,7 +133,7 @@ func (s *benchShard) spawn(pos, vel physics.Vec2, pb physics.PhysicsBody2D) {
 }
 
 func (s *benchShard) tick() {
-	if _, err := s.shard.Tick(world.TickInput{}); err != nil {
+	if _, err := s.shard.Tick(); err != nil {
 		s.b.Fatalf("tick %d: %v", s.shard.TickNum()+1, err)
 	}
 }
@@ -152,7 +152,7 @@ func (s *benchShard) query(fn func(q physics.Query)) {
 	s.b.Helper()
 
 	*s.ask = fn
-	_, err := s.shard.TickSystem(benchProbeSystem, world.TickInput{})
+	_, err := s.shard.TickSystem(benchProbeSystem)
 	*s.ask = nil
 
 	if err != nil {

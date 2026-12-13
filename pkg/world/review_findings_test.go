@@ -176,7 +176,7 @@ func TestReviewFinding_PanicSwallowedBySystemLeavesSavepointOpen(t *testing.T) {
 
 		before := rvStateOf(s)
 
-		res, err := s.Tick(rvInputs(rvHit{Target: e, Amount: 5, Boom: true}))
+		res, err := s.Tick(rvInputs(rvHit{Target: e, Amount: 5, Boom: true})...)
 		if err != nil {
 			// The spec's outcome: the tick aborted and nothing happened.
 			require.ErrorIs(t, err, world.ErrTickAborted)
@@ -211,7 +211,7 @@ func TestReviewFinding_PanicSwallowedBySystemLeavesSavepointOpen(t *testing.T) {
 		start, _ := world.Get[rvHP](s, e)
 
 		for i := range 3 {
-			res, err := s.Tick(rvInputs(rvHit{Target: e, Amount: 1}))
+			res, err := s.Tick(rvInputs(rvHit{Target: e, Amount: 1})...)
 			require.NoError(t, err, "tick %d after the swallowed panic", i+2)
 			assert.Equal(
 				t,
@@ -242,7 +242,7 @@ func TestReviewFinding_PanicSwallowedBySystemLeavesSavepointOpen(t *testing.T) {
 
 		firstTick(t, s, e)
 
-		res, err := s.Tick(rvInputs(rvTap{}, rvHit{Target: e, Amount: 1}))
+		res, err := s.Tick(rvInputs(rvTap{}, rvHit{Target: e, Amount: 1})...)
 		require.NoError(t, err, "the tick after the swallowed panic aborted in a system that did nothing wrong")
 		assert.Equal(t, []world.ReplyCode{world.CodeOK, world.CodeOK}, rvCodes(res))
 	})
@@ -299,7 +299,7 @@ func TestReviewFinding_ChangeSetMissesWritesHiddenByUserEqual(t *testing.T) {
 	// The replica: what a client that applied every ChangeSet since this baseline holds.
 	replicaRow, replicaState := rvRough{F: 1}, rvRoughState{F: 1}
 
-	res, err := s.Tick(rvInputs(rvNudge{Target: e, F: 1.25}))
+	res, err := s.Tick(rvInputs(rvNudge{Target: e, F: 1.25})...)
 	require.NoError(t, err)
 	require.Equal(t, []world.ReplyCode{world.CodeOK}, rvCodes(res))
 
@@ -371,7 +371,7 @@ func TestReviewFinding_PanicInUserEqualTearsTheCommit(t *testing.T) {
 
 	var err error
 
-	escaped := rvPanicOf(func() { _, err = s.Tick(rvInputs(rvPoke{Target: e, V: -1})) })
+	escaped := rvPanicOf(func() { _, err = s.Tick(rvInputs(rvPoke{Target: e, V: -1})...) })
 
 	assert.Nil(t, escaped, "a panic in game code escaped Tick instead of aborting the tick")
 
@@ -499,7 +499,7 @@ func TestReviewFinding_TypedNilRejectionAbortsTheTick(t *testing.T) {
 
 	s := rvShard(t, world.Module("rv", world.Command[rvPing](), world.System[rvNilRejectSystem]()))
 
-	res, err := s.Tick(rvInputs(rvPing{}))
+	res, err := s.Tick(rvInputs(rvPing{})...)
 	require.NoError(t, err, "a returned error became a tick abort")
 	require.Len(t, res.Replies, 1)
 	assert.Contains(t, []world.ReplyCode{world.CodeRejected, world.CodeInternal}, res.Replies[0].Code)
@@ -550,7 +550,7 @@ func TestReviewFinding_HandlesTheBinderCannotReach(t *testing.T) {
 			return // refused at startup: correct
 		}
 
-		_, err = s.Tick(world.TickInput{})
+		_, err = s.Tick()
 		assert.NoError(t, err, "New accepted the system and left its handle unbound")
 	})
 }
@@ -684,7 +684,7 @@ func TestReviewFinding_DigestAndDirtyRuleSeeNaNBits(t *testing.T) {
 		"the same state, with the NaN each architecture generates, has two digests")
 
 	// One NaN over another is not a change the wire can carry.
-	res, err := a.Tick(rvInputs(rvSetFloats{Target: e, V: onARM}))
+	res, err := a.Tick(rvInputs(rvSetFloats{Target: e, V: onARM})...)
 	require.NoError(t, err)
 	require.Equal(t, []world.ReplyCode{world.CodeOK}, rvCodes(res))
 	assert.Empty(t, res.Changes.Tables, "a NaN written over a NaN was reported as a changed row")

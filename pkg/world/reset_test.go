@@ -162,7 +162,7 @@ func TestResetEqualsFreshShard(t *testing.T) {
 				s.Destroy(parent)
 			}
 
-			_, tickErr := s.Tick(world.TickInput{Inputs: []world.Input{
+			_, tickErr := s.Tick([]world.Input{
 				{
 					Sender: world.HostIdentity,
 					Body:   fzPre{Ops: world.ListOf(fzSetA(ent(0, 1), 3), fzSetB(ent(1, 1), 2))},
@@ -171,7 +171,7 @@ func TestResetEqualsFreshShard(t *testing.T) {
 					Sender: world.HostIdentity,
 					Body:   &fzPre2{Ops: world.ListOf(fzPush(0, 8), fzPush(1, 9), fzStateSet(4))},
 				},
-			}})
+			}...)
 			require.NoError(t, tickErr)
 		}
 

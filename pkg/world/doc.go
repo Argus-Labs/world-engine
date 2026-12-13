@@ -1,6 +1,6 @@
 // Package world builds and runs deterministic game simulations.
 //
-// Build a [World] with [New] and one or more modules. A module declares state,
+// Build a [World] with [New] and a generated [Definition]. Modules declare state,
 // commands, events and systems. A system accesses the world through handles
 // such as [Read], [Write], [Cmds] and [Emit], bound when the simulation starts.
 //
@@ -9,10 +9,10 @@
 // performs no I/O and starts no goroutines. The same state, inputs and modules
 // produce the same next state.
 //
-// Call [World.Run] on a fresh world to serve it as a shard. It drives ticks,
+// Use [Main] to run a game binary, or [World.Run] after inspection. It drives ticks,
 // accepts player connections and records inputs in a journal for replay.
 //
-// // # State rules
+// # State rules
 //
 // State and message types are value-closed: no raw slices, maps, pointers, interfaces, channels or
 // funcs at any depth, and no unexported fields, which a codec could not read. Lists and lookup

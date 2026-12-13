@@ -442,6 +442,10 @@ func (l *QueueLoader) AppendCopy(src unsafe.Pointer) {
 // be read while the world is being replaced, and for a source that is not an [OutboxSource] when
 // the world has outboxes.
 func (s *World) Load(src StateSource) (err error) {
+	if err := s.initialize(); err != nil {
+		return err
+	}
+
 	s.enter()
 	defer s.leave()
 

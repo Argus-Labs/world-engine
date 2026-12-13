@@ -107,7 +107,7 @@ func TestReadme_InventoryExample(t *testing.T) {
 
 	// The example says how its types are named.
 	names := make([]string, 0, 3)
-	for _, entry := range w.World().Schema() {
+	for _, entry := range w.Schema() {
 		names = append(names, entry.Name)
 	}
 

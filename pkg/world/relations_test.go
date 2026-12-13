@@ -307,12 +307,12 @@ func TestRemovedYieldsTheRowsDeletedThisTick(t *testing.T) {
 	tick := func(cmds ...remCmd) remLog {
 		t.Helper()
 
-		in := world.TickInput{}
+		in := []world.Input{}
 		for i, cmd := range cmds {
-			in.Inputs = append(in.Inputs, world.Input{Sender: alice, Seq: uint64(i), Body: cmd})
+			in = append(in, world.Input{Sender: alice, Seq: uint64(i), Body: cmd})
 		}
 
-		_, err = shard.Tick(in)
+		_, err = shard.Tick(in...)
 		require.NoError(t, err)
 
 		seen, _ := world.GetSingleton[remLog](shard)

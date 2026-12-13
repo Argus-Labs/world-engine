@@ -371,7 +371,7 @@ func goldShard(t *testing.T, reversed bool) *world.World {
 	require.NoError(t, world.SetSingleton(shard, counterSingleton{Value: -3}))
 
 	for range 3 {
-		_, err = shard.Tick(world.TickInput{})
+		_, err = shard.Tick()
 		require.NoError(t, err)
 	}
 
@@ -670,7 +670,7 @@ func TestLoad(t *testing.T) {
 		require.NoError(t, spawnErr)
 		assert.Equal(t, ent(3, 5), spawned)
 
-		_, tickErr := s.Tick(world.TickInput{})
+		_, tickErr := s.Tick()
 		require.NoError(t, tickErr)
 
 		// The loaded links work as built ones do: destroying the parent takes its three children.
@@ -760,7 +760,7 @@ func TestLoadRejectsInvalidState(t *testing.T) {
 			require.NoError(t, world.PushQueue(shard, loadJob{N: 1}))
 			require.NoError(t, world.PushQueue(shard, otherJob{N: 2}))
 
-			_, err = shard.Tick(world.TickInput{})
+			_, err = shard.Tick()
 			require.NoError(t, err)
 
 			digest := shard.Digest()
@@ -789,7 +789,7 @@ func TestLoadRejectsInvalidState(t *testing.T) {
 			assert.Equal(t, 5, counter.Value)
 
 			// And it still works: the links are whole, so a destroy still takes the subtree.
-			_, err = shard.Tick(world.TickInput{})
+			_, err = shard.Tick()
 			require.NoError(t, err)
 
 			shard.Destroy(kept)
@@ -1026,7 +1026,7 @@ func TestWritesToDeadEntitiesAreDropped(t *testing.T) {
 	e, err := shard.Spawn("p", hpComp{Current: 5})
 	require.NoError(t, err)
 
-	res, err := shard.Tick(world.TickInput{})
+	res, err := shard.Tick()
 	require.NoError(t, err)
 
 	assert.Equal(t, uint64(3), shard.DroppedWrites())

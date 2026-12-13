@@ -8,7 +8,6 @@ import (
 
 	"github.com/argus-labs/world-engine/pkg/template/bare-bone/shards/game/game"
 	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/wire"
 	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
@@ -18,10 +17,10 @@ import (
 func TestLockMatchesTheGame(t *testing.T) {
 	t.Parallel()
 
-	w, err := world.NewWithOptions(world.Options{}, game.Modules()...)
+	w, err := world.New(game.Definition())
 	require.NoError(t, err)
 
-	_, err = wire.BindText(w.Schema(), game.WireLock(), game.WireCodecs()...)
+	_, err = game.WireCatalog(w.Schema())
 	require.NoError(t, err, "run `world gen ./shards/game/game` and commit what it writes")
 }
 

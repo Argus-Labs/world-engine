@@ -19,13 +19,14 @@ func WireLock() string {
 	return wireLock
 }
 
-// WireModules connects the game's modules to the generated protocol for World.Run.
-func WireModules(mods ...world.ModuleDef) []world.ModuleDef {
-	return world.WithServer(func(all ...world.ModuleDef) {
-		opts := host.FromEnv()
-		opts.Lock, opts.Codecs = WireLock(), WireCodecs()
-		host.Main(opts, all...)
-	}, mods...)
+// WireCatalog binds a world schema to the generated lock and codecs.
+func WireCatalog(schema []world.SchemaEntry) (*wire.Catalog, error) {
+	return wire.BindText(schema, WireLock(), WireCodecs()...)
+}
+
+// Definition binds the game manifest to its generated protocol.
+func Definition(configure ...func(*host.Options)) world.Definition {
+	return host.Define(Modules(), WireLock(), WireCodecs(), configure...)
 }
 
 // WireCodecs returns the generated codec of every type this package's modules register. A host

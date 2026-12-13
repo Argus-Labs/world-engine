@@ -161,17 +161,17 @@ func FuzzDecodeState(f *testing.F) {
 		}
 
 		if step%6 == 3 {
-			in := world.TickInput{Inputs: []world.Input{
+			in := []world.Input{
 				fuzzHost(fuzzRing{To: world.ShardAddress("fuzz", owned.Name), Note: owned.Name}),
 				fuzzHost(fuzzRing{Note: "to no one"}),
-			}}
+			}
 
 			// Every other time the host acknowledges the oldest message but one.
 			if held := world.OutboxOf[fuzzMail](source); step%12 == 9 && len(held) > 1 {
-				in.Inputs = append(in.Inputs, fuzzHost(world.OutboxAck{ID: held[1].ID}))
+				in = append(in, fuzzHost(world.OutboxAck{ID: held[1].ID}))
 			}
 
-			_, err := source.Tick(in)
+			_, err := source.Tick(in...)
 			require.NoError(f, err)
 		}
 
@@ -222,13 +222,13 @@ func FuzzDecodeState(f *testing.F) {
 
 		// It posts, and gives up the oldest message it was loaded with when that is acknowledged.
 		held := world.OutboxOf[fuzzMail](shard)
-		in := world.TickInput{Inputs: []world.Input{fuzzHost(fuzzRing{To: "fuzz.next", Note: "after"})}}
+		in := []world.Input{fuzzHost(fuzzRing{To: "fuzz.next", Note: "after"})}
 
 		if len(held) > 0 {
-			in.Inputs = append(in.Inputs, fuzzHost(world.OutboxAck{ID: held[0].ID}))
+			in = append(in, fuzzHost(world.OutboxAck{ID: held[0].ID}))
 		}
 
-		_, err = shard.Tick(in)
+		_, err = shard.Tick(in...)
 		require.NoError(t, err)
 		require.Len(t, world.OutboxOf[fuzzMail](shard), max(len(held), 1))
 		require.Equal(t, shard.Digest(), shard.RecomputeDigest())

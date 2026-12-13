@@ -586,7 +586,7 @@ func (n *node) tick(host ...world.Input) world.TickResult {
 	n.inputs = append(n.inputs[:0], host...)
 	n.inputs = n.link.Admit(n.inputs)
 
-	res, err := n.driver.Tick(world.TickInput{Inputs: n.inputs})
+	res, err := n.driver.Tick(n.inputs...)
 	require.NoError(n.t, err)
 
 	n.link.Committed(&res, res.Replies[len(host):])

@@ -40,7 +40,7 @@ world setup my-game -t bare --template-dir ~/src/world-engine
 ```
 
 `world setup` prints where the template came from and the World Engine version the project
-requires. The **bare** template gives you an empty game module. Calling `w.Run()` serves your world
+requires. The **bare** template gives you an empty game module. Calling `world.Main` serves your world
 as a **shard**. This project has one shard, named `game`.
 
 ```text
@@ -48,7 +48,7 @@ my-game/
 ├── go.mod                     # requires World Engine; pins the world CLI as a Go tool
 ├── world.toml                 # the project and its shards
 └── shards/game/
-    ├── main.go                # creates the world and calls w.Run()
+    ├── main.go                # runs the game definition with world.Main
     └── game/                  # the game package
         ├── module.go          # the state, messages and systems of your world
         ├── game_test.go
@@ -168,9 +168,10 @@ import (
 )
 
 // Modules lists the modules that make up the world, in execution order.
-// Run and Tick use the same modules. `world gen` supplies WireModules.
+//
+//world:game
 func Modules() []world.ModuleDef {
-	return WireModules(
+	return []world.ModuleDef{
 		transport.Module(),
 		world.Module("game",
 			world.Component[Score](world.Public),
@@ -178,10 +179,12 @@ func Modules() []world.ModuleDef {
 			world.Event[Scored](world.To(func(e Scored) world.Identity { return e.Player })),
 			world.System[ScoreSystem](),
 		),
-	)
+	}
 }
 ```
 
+- `//world:game` marks the function that lists the game’s modules. Keep it in place so
+  `world gen` can generate `game.Definition()` for the server.
 - `world.Public` sends the `Score` rows to clients. A table is private to the server unless it
   says otherwise.
 - `world.To` routes each `Scored` event to the player it names. Without it, every client

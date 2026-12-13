@@ -173,7 +173,7 @@ func TestCrashChild(t *testing.T) {
 	for range crashEnvInt(t, crashEnvBudget) {
 		tick := l.shard.TickNum() + 1
 
-		res, err := driver.Tick(world.TickInput{Inputs: crashInputs(seed, tick, tick == defuse)})
+		res, err := driver.Tick(crashInputs(seed, tick, tick == defuse)...)
 		if errors.Is(err, world.ErrShardHalted) {
 			var halt *journal.HaltError
 
@@ -238,7 +238,7 @@ func (ref *crashReference) extend(t *testing.T, to world.TickNum) {
 	for world.TickNum(len(ref.digests)) <= to {
 		tick := world.TickNum(len(ref.digests))
 
-		res, err := ref.driver.Tick(world.TickInput{Inputs: crashInputs(ref.seed, tick, tick == ref.defuse)})
+		res, err := ref.driver.Tick(crashInputs(ref.seed, tick, tick == ref.defuse)...)
 		if errors.Is(err, world.ErrShardHalted) {
 			// The host stops, starts again and leaves the signal out.
 			require.NoError(t, ref.driver.Close(testContext(t)))
@@ -608,7 +608,7 @@ func crashAftermath(
 	r := rand.New(rand.NewPCG(ref.seed, 0xaf7e))
 
 	for range labEvery {
-		_, err := driver.Tick(world.TickInput{Inputs: labInputs(r, labMix{}, l.shard.TickNum()+1)})
+		_, err := driver.Tick(labInputs(r, labMix{}, l.shard.TickNum()+1)...)
 		require.NoError(t, err)
 	}
 

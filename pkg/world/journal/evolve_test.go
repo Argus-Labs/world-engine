@@ -177,9 +177,7 @@ func TestRecoverAcrossASchemaChange(t *testing.T) {
 	for tick := 1; tick <= evolveOldTicks; tick++ {
 		who, points, _ := evolveAward(tick)
 
-		res, err := driver.Tick(world.TickInput{Inputs: []world.Input{
-			{Sender: who, Seq: uint64(tick), Body: evolveold.Award{Points: points}},
-		}})
+		res, err := driver.Tick(world.Input{Sender: who, Seq: uint64(tick), Body: evolveold.Award{Points: points}})
 		require.NoError(t, err)
 
 		oldDigests = append(oldDigests, res.Digest)
@@ -245,9 +243,9 @@ func TestRecoverAcrossASchemaChange(t *testing.T) {
 	for tick := evolveOldTicks + 1; tick <= evolveNewTicks; tick++ {
 		who, points, bonus := evolveAward(tick)
 
-		_, err := driver2.Tick(world.TickInput{Inputs: []world.Input{
-			{Sender: who, Seq: uint64(tick), Body: evolvenew.Award{Points: points, Bonus: bonus}},
-		}})
+		_, err := driver2.Tick(
+			world.Input{Sender: who, Seq: uint64(tick), Body: evolvenew.Award{Points: points, Bonus: bonus}},
+		)
 		require.NoError(t, err)
 	}
 

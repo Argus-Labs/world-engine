@@ -188,7 +188,7 @@ func (h *Host) tick(start time.Time) {
 	h.observer.inTick = 0
 	admitted := time.Now()
 
-	res, err := h.driver.Tick(world.TickInput{Inputs: inputs})
+	res, err := h.driver.Tick(inputs...)
 	if err != nil {
 		h.fail(span, err)
 

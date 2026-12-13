@@ -45,10 +45,10 @@ func TestReplayOfALogCutOffInAnAbortingTick(t *testing.T) {
 
 	drive(t, l, driver, rand.New(rand.NewPCG(1, 1)), labMix{}, 5, &ran)
 
-	_, err := driver.Tick(world.TickInput{Inputs: []world.Input{
+	_, err := driver.Tick([]world.Input{
 		{Sender: player("a"), Seq: 1, Body: Poison{}},
 		{Sender: world.HostIdentity, Seq: 2, Body: Nudge{By: 2}},
-	}})
+	}...)
 	require.NoError(t, err)
 	require.NotNil(t, left, "the tick did not abort")
 	require.NoError(t, driver.Close(testContext(t)))

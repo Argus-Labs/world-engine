@@ -33,7 +33,8 @@ func (c Config) game() world.Address {
 }
 
 // Modules lists the modules that make up the world, in execution order.
-// The host, tests and `world gen` all use this list.
+//
+//world:game
 func Modules(cfg Config) []world.ModuleDef {
 	return []world.ModuleDef{
 		transport.Module(),

@@ -142,7 +142,7 @@ func (e *engine) run(inputs []world.Input, k known) (world.TickResult, bool, err
 
 	// First attempt: every input.
 	if k.aborts == 0 {
-		res, err := e.shard.Tick(world.TickInput{Inputs: inputs})
+		res, err := e.shard.Tick(inputs...)
 		if err == nil {
 			return e.commit(res, k)
 		}
@@ -166,7 +166,7 @@ func (e *engine) run(inputs []world.Input, k known) (world.TickResult, bool, err
 		return world.TickResult{}, false, nil
 	}
 
-	res, cause := e.shard.Tick(world.TickInput{Inputs: retry})
+	res, cause := e.shard.Tick(retry...)
 	if cause == nil {
 		res.Replies = e.merge(res.Replies)
 
@@ -387,19 +387,19 @@ func NewDriver(j *Journal, sim *world.World) (*Driver, error) {
 // them in the inputs it passed, and the next start gives them back in Recovery.Halt.
 //
 // As with the shard's own Tick, the result is valid until the next call.
-func (d *Driver) Tick(in world.TickInput) (world.TickResult, error) {
+func (d *Driver) Tick(in ...world.Input) (world.TickResult, error) {
 	if d.halted != nil {
 		return world.TickResult{}, d.halted
 	}
 
 	shard := d.eng.shard
 
-	err := d.j.Append(TickRecord{Tick: shard.TickNum() + 1, PrevDigest: shard.Digest(), Inputs: in.Inputs})
+	err := d.j.Append(TickRecord{Tick: shard.TickNum() + 1, PrevDigest: shard.Digest(), Inputs: in})
 	if err != nil {
 		return world.TickResult{}, err
 	}
 
-	res, _, err := d.eng.run(in.Inputs, known{every: d.j.opts.SnapshotEvery})
+	res, _, err := d.eng.run(in, known{every: d.j.opts.SnapshotEvery})
 	if err != nil {
 		if errors.Is(err, world.ErrShardHalted) {
 			d.halted = err

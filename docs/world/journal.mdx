@@ -15,18 +15,17 @@ loop*) and `go doc github.com/argus-labs/world-engine/pkg/world/journal`.
 
 ## Running a shard
 
-Create a world from your [modules](/world/systems#modules) and call `Run` in the game binary.
+Pass the [generated game definition](/world/systems#modules) to `world.Main` in the game binary.
 
 ```go
 func main() {
-    w := world.New(game.Modules()...)
-    w.Run()
+    world.Main(game.Definition())
 }
 ```
 
-`Run` reads deployment settings, uses the generated wire lock and codecs, and handles
+The definition captures deployment settings and the generated protocol. `world.Main` handles
 serving, replay, schedule and version. It owns the process and exits with the command’s
-status. Start with a fresh world so the journal can supply its original start time.
+status. The journal supplies its original start time before the simulation starts.
 For custom stages, links or lifecycle management, see *Custom server settings* in the
 host package documentation.
 

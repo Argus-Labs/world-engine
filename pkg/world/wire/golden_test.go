@@ -393,23 +393,23 @@ func goldenShard(t *testing.T) *world.World {
 	// and in the fourth acknowledges the first parcel of the second. The outbox is left holding
 	// messages 2/1, 3/0 and 5/0: an empty parcel for the empty address, one whose floats are the
 	// ones that are easy to get wrong, and a plain one.
-	host := func(bodies ...any) world.TickInput {
-		var in world.TickInput
+	host := func(bodies ...any) []world.Input {
+		var in []world.Input
 		for _, body := range bodies {
-			in.Inputs = append(in.Inputs, world.Input{Sender: world.HostIdentity, Body: body})
+			in = append(in, world.Input{Sender: world.HostIdentity, Body: body})
 		}
 
 		return in
 	}
 
-	for _, in := range []world.TickInput{
+	for _, in := range [][]world.Input{
 		{},
 		host(kitchen.Bell{Rings: 3}, kitchen.Bell{}),
 		host(kitchen.Bell{Rings: 4, At: kitchen.Vec{X: hardwareNaN(), Y: negativeZero()}}),
 		host(world.OutboxAck{ID: world.OutboxID{Tick: 2, Seq: 0}}),
 		host(kitchen.Bell{Rings: 5, At: kitchen.Vec{X: 0.5}}),
 	} {
-		res, err := shard.Tick(in)
+		res, err := shard.Tick(in...)
 		require.NoError(t, err)
 
 		for _, reply := range res.Replies {

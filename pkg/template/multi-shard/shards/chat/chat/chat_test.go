@@ -13,7 +13,6 @@ import (
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/pkg/bridge"
 	"github.com/argus-labs/world-engine/pkg/template/multi-shard/shards/chat/chat"
 	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/wire"
 	"github.com/argus-labs/world-engine/pkg/world/worldtest"
 )
 
@@ -52,10 +51,10 @@ func lines(w *worldtest.Harness, owners ...world.Identity) []chat.Line {
 func TestLockMatchesTheGame(t *testing.T) {
 	t.Parallel()
 
-	w, err := world.NewWithOptions(world.Options{}, chat.Modules(chat.Config{Project: project})...)
+	w, err := world.New(chat.Definition(chat.Config{Project: project}))
 	require.NoError(t, err)
 
-	catalog, err := wire.BindText(w.Schema(), chat.WireLock(), chat.WireCodecs()...)
+	catalog, err := chat.WireCatalog(w.Schema())
 	require.NoError(t, err, "run `world gen ./shards/chat/chat` and commit what it writes")
 
 	// The messages between the shards are in the lock under the bridge module's name.

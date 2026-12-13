@@ -449,8 +449,8 @@ func TestFileStorageLockRace(t *testing.T) {
 }
 
 // bumpTick is a tick with one command in it.
-func bumpTick(seq uint64) world.TickInput {
-	return world.TickInput{Inputs: []world.Input{{Sender: player("lock"), Seq: seq, Body: Bump{By: 2}}}}
+func bumpTick(seq uint64) []world.Input {
+	return []world.Input{{Sender: player("lock"), Seq: seq, Body: Bump{By: 2}}}
 }
 
 // TestJournalCloseFreesTheDirectory: the lock is the storage's, and a journal closes its storage,
@@ -478,7 +478,7 @@ func TestJournalCloseFreesTheDirectory(t *testing.T) {
 	first := newLab(t)
 	_, driver, _ := first.start(t, open(), first.options())
 
-	_, err := driver.Tick(bumpTick(1))
+	_, err := driver.Tick(bumpTick(1)...)
 	require.NoError(t, err)
 	locked("while the shard runs")
 	require.NoError(t, driver.Close(ctx))
@@ -490,7 +490,7 @@ func TestJournalCloseFreesTheDirectory(t *testing.T) {
 	require.Equal(t, first.shard.Digest(), second.shard.Digest())
 	require.Equal(t, first.shard.TickNum(), recovery.Tick)
 
-	_, err = driver.Tick(bumpTick(2))
+	_, err = driver.Tick(bumpTick(2)...)
 	require.NoError(t, err)
 	locked("after a recovery")
 	require.NoError(t, j.Close(ctx))
@@ -513,7 +513,7 @@ func TestJournalCloseFreesTheDirectory(t *testing.T) {
 
 	// The tick does not wait for storage. It reports the journal's failure only when the writer
 	// met it while the tick ran, and the tick's commit record could no longer be logged.
-	if _, err = driver.Tick(bumpTick(3)); err != nil {
+	if _, err = driver.Tick(bumpTick(3)...); err != nil {
 		require.ErrorIs(t, err, journal.ErrFailed)
 		require.ErrorIs(t, err, os.ErrClosed)
 	}

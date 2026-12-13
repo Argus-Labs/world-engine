@@ -185,8 +185,8 @@ func TestRebuildSeesPendingEdits(t *testing.T) {
 			kept, rebuilt := newSleeperScene(t), newSleeperScene(t)
 			require.Equal(t, kept.snapshot(), rebuilt.snapshot(), "the two scenes settle alike")
 
-			from := kept.h.w.World().TickNum()
-			require.Equal(t, from, rebuilt.h.w.World().TickNum())
+			from := kept.h.w.TickNum()
+			require.Equal(t, from, rebuilt.h.w.TickNum())
 
 			tc.edit(kept)
 			tc.edit(rebuilt)
@@ -201,7 +201,7 @@ func TestRebuildSeesPendingEdits(t *testing.T) {
 					name := kept.h.label(e)
 					require.Equal(t, a[i].alive, b[i].alive, name)
 					assert.Equal(t, a[i].awake, b[i].awake, "%s: awake, %d ticks after the edit",
-						name, kept.h.w.World().TickNum()-from)
+						name, kept.h.w.TickNum()-from)
 					assert.InDelta(t, a[i].at.X, b[i].at.X, 1e-2, "%s: x", name)
 					assert.InDelta(t, a[i].at.Y, b[i].at.Y, 1e-2, "%s: y", name)
 				}
@@ -393,7 +393,7 @@ func TestSleepingSceneIsUntouchedByRebuilds(t *testing.T) {
 		asleepSince := 0
 
 		for len(records) < 400 {
-			res, err := s.Tick(world.TickInput{})
+			res, err := s.Tick()
 			require.NoError(t, err)
 
 			if _, awake := creepPoses(s); awake > 0 {

@@ -2,8 +2,10 @@
 title: Project Structure
 ---
 
-Your game logic lives in modules. `world.New(game.Modules()...)` creates a world.
-Call `w.Tick()` to advance it in memory or `w.Run()` to serve players. Each server has a
+Your game logic lives in modules. `world gen` builds a game definition from the
+function marked `//world:game`. Create a world with `w, err := world.New(game.Definition())`.
+Check the error, then call `w.Tick()` to advance it in memory. The starter calls
+`world.Main(game.Definition())` to serve players. Each server has a
 shard ID in `world.toml`, so the CLI can start it and clients can address it. A project can
 have one shard or several.
 

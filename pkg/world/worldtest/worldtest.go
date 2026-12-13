@@ -81,9 +81,19 @@ func (w *Harness) DisableShadow() {
 	w.shadow = nil
 }
 
-// World returns the underlying simulation for inspecting its schedule, schema and state.
-func (w *Harness) World() *world.World {
-	return w.primary
+// Owner returns the entity's owner, or "" if it is not alive.
+func (w *Harness) Owner(e world.Entity) world.Identity {
+	return w.primary.Owner(e)
+}
+
+// Schedule returns the systems in execution order.
+func (w *Harness) Schedule() []world.ScheduledSystem {
+	return w.primary.Schedule()
+}
+
+// Schema returns a copy of the world's registered types.
+func (w *Harness) Schema() []world.SchemaEntry {
+	return w.primary.Schema()
 }
 
 // Player returns a signed-in client identity.
@@ -246,7 +256,7 @@ func (w *Harness) TickN(n int) {
 func (w *Harness) step(system string) (world.TickResult, error) {
 	w.t.Helper()
 
-	in := world.TickInput{Inputs: w.pending}
+	in := w.pending
 	before := w.primary.Digest()
 
 	res, err := run(w.primary, system, in)
@@ -270,7 +280,7 @@ func (w *Harness) step(system string) (world.TickResult, error) {
 
 // checkShadow runs the tick the world just ran on the shadow world, and fails the test unless the
 // two agree on whether it aborted, on everything it told the outside, and on the digest.
-func (w *Harness) checkShadow(system string, in world.TickInput, res world.TickResult, err error) {
+func (w *Harness) checkShadow(system string, in []world.Input, res world.TickResult, err error) {
 	w.t.Helper()
 
 	shadowRes, shadowErr := run(w.shadow, system, in)
@@ -411,12 +421,12 @@ func rowEntities(rows []world.Row) []world.Entity {
 	return out
 }
 
-func run(s *world.World, system string, in world.TickInput) (world.TickResult, error) {
+func run(s *world.World, system string, in []world.Input) (world.TickResult, error) {
 	if system == "" {
-		return s.Tick(in)
+		return s.Tick(in...)
 	}
 
-	return s.TickSystem(system, in)
+	return s.TickSystem(system, in...)
 }
 
 // settle hands each queued input its reply and remembers the tick's result.

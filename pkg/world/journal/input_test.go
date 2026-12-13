@@ -50,7 +50,7 @@ func TestInputsRoundTrip(t *testing.T) {
 		playersAck = 14
 	)
 
-	res, err := driver.Tick(world.TickInput{Inputs: inputs})
+	res, err := driver.Tick(inputs...)
 	require.NoError(t, err)
 	require.Len(t, res.Replies, len(inputs))
 	require.True(t, res.Replies[nilAck-2].OK() && res.Replies[nilAck-1].OK(), "the host's acknowledgements")
@@ -122,7 +122,7 @@ func TestInvalidUTF8IsLoggedAndReplayed(t *testing.T) {
 		{Sender: player("b"), Seq: 2, Body: &Bump{By: 1, Note: bad[:1]}},
 	}
 
-	res, err := driver.Tick(world.TickInput{Inputs: inputs})
+	res, err := driver.Tick(inputs...)
 	require.NoError(t, err)
 	require.Equal(t, world.CodeOK, res.Replies[0].Code)
 	require.Equal(t, world.CodeOK, res.Replies[1].Code)
@@ -214,7 +214,7 @@ func TestBodyNestedTooDeepIsNeverMadeDurable(t *testing.T) {
 	var wants []outcome
 
 	for range 4 {
-		res, err := driver.Tick(world.TickInput{Inputs: shallow})
+		res, err := driver.Tick(shallow...)
 		require.NoError(t, err)
 		require.Equal(t, world.CodeOK, res.Replies[0].Code)
 
@@ -222,7 +222,7 @@ func TestBodyNestedTooDeepIsNeverMadeDurable(t *testing.T) {
 	}
 
 	// A record with no tree in it is not one the writer decodes.
-	res, err := driver.Tick(world.TickInput{Inputs: shallow[3:]})
+	res, err := driver.Tick(shallow[3:]...)
 	require.NoError(t, err)
 
 	wants = append(wants, hash.outcomeOf(t, res))
@@ -241,10 +241,10 @@ func TestBodyNestedTooDeepIsNeverMadeDurable(t *testing.T) {
 	digest := live.shard.Digest()
 
 	// The shard takes a tree far deeper than that too: nothing in the core minds the depth.
-	res, err = driver.Tick(world.TickInput{Inputs: []world.Input{
+	res, err = driver.Tick([]world.Input{
 		{Sender: player("d"), Seq: 5, Body: Bump{By: 2}},
 		{Sender: player("a"), Seq: 6, Body: treeOf(wire.MaxDepth + wire.MaxDepth/2)},
-	}})
+	}...)
 	require.NoError(t, err)
 	require.Equal(t, world.CodeOK, res.Replies[1].Code)
 
@@ -254,7 +254,7 @@ func TestBodyNestedTooDeepIsNeverMadeDurable(t *testing.T) {
 	require.ErrorContains(t, j.Err(), "tick 6 input 1 (lab.Tree)")
 	require.Equal(t, world.TickNum(5), driver.Durable())
 
-	_, err = driver.Tick(world.TickInput{})
+	_, err = driver.Tick()
 	require.ErrorIs(t, err, journal.ErrMalformedInput)
 	require.ErrorIs(t, driver.Close(testContext(t)), journal.ErrMalformedInput)
 	require.NotEmpty(t, reported.all())

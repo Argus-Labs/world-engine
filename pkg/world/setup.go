@@ -26,6 +26,10 @@ func (s *World) SpawnChild(parent Entity, components ...any) (Entity, error) {
 }
 
 func (s *World) spawnWith(owner Identity, parent Entity, child bool, components []any) (Entity, error) {
+	if err := s.initialize(); err != nil {
+		return 0, err
+	}
+
 	s.enter()
 	defer s.leave()
 
@@ -127,7 +131,9 @@ func Has[T any](s *World, e Entity) bool {
 
 // Set inserts or replaces e's row of component T.
 func Set[T any](s *World, e Entity, v T) error {
-	s.ready()
+	if err := s.initialize(); err != nil {
+		return err
+	}
 
 	tbl, err := lookupTable[T](s)
 	if err != nil {
@@ -149,7 +155,9 @@ func Set[T any](s *World, e Entity, v T) error {
 
 // Delete removes e's row of component T, if it has one.
 func Delete[T any](s *World, e Entity) error {
-	s.ready()
+	if err := s.initialize(); err != nil {
+		return err
+	}
 
 	tbl, err := lookupTable[T](s)
 	if err != nil {
@@ -180,7 +188,9 @@ func GetSingleton[T any](s *World) (T, bool) {
 
 // SetSingleton replaces singleton T.
 func SetSingleton[T any](s *World, v T) error {
-	s.ready()
+	if err := s.initialize(); err != nil {
+		return err
+	}
 
 	cell, err := lookupSingleton[T](s)
 	if err != nil {
@@ -199,7 +209,9 @@ func SetSingleton[T any](s *World, v T) error {
 
 // PushQueue appends v at the back of queue T.
 func PushQueue[T any](s *World, v T) error {
-	s.ready()
+	if err := s.initialize(); err != nil {
+		return err
+	}
 
 	q, err := lookupQueue[T](s)
 	if err != nil {

@@ -15,11 +15,6 @@ type Input struct {
 	Body any
 }
 
-// TickInput is everything a tick is told. Inputs are the only way information enters a tick.
-type TickInput struct {
-	Inputs []Input
-}
-
 // TickResult is what a committed tick produced. Its slices, and the pointers inside them, are
 // reused by the next call to Tick, whether or not that call commits: a Tick that aborts has already
 // overwritten the Replies and emptied the event buffers of the result before it. Copy what must

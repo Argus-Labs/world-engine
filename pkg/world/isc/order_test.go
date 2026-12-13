@@ -163,11 +163,11 @@ func TestEffectOrderAcrossTypesFollowsTheSchedule(t *testing.T) {
 
 		shard := newBank(t)
 
-		res, err := shard.Tick(world.TickInput{Inputs: credit})
+		res, err := shard.Tick(credit...)
 		require.NoError(t, err)
 		require.True(t, res.Replies[0].OK())
 
-		res, err = shard.Tick(world.TickInput{Inputs: spend})
+		res, err = shard.Tick(spend...)
 		require.NoError(t, err)
 		require.True(t, res.Replies[0].OK(), "%+v", res.Replies[0])
 		require.Zero(t, balanceOf(t, shard))
@@ -178,7 +178,7 @@ func TestEffectOrderAcrossTypesFollowsTheSchedule(t *testing.T) {
 
 		shard := newBank(t)
 
-		res, err := shard.Tick(world.TickInput{Inputs: append(append([]world.Input{}, credit...), spend...)})
+		res, err := shard.Tick(append(append([]world.Input{}, credit...), spend...)...)
 		require.NoError(t, err)
 		require.True(t, res.Replies[0].OK(), "the credit")
 		require.Equal(t, world.CodeRejected, res.Replies[2].Code, "the spend ran before the credit")
@@ -227,7 +227,7 @@ func TestOneCommandTypeKeepsDependentOperationsInOrder(t *testing.T) {
 
 		shard := newBank(t, OrderedBank{})
 
-		res, err := shard.Tick(world.TickInput{Inputs: inputs()})
+		res, err := shard.Tick(inputs()...)
 		require.NoError(t, err)
 
 		for i, reply := range res.Replies {
@@ -247,7 +247,7 @@ func TestOneCommandTypeKeepsDependentOperationsInOrder(t *testing.T) {
 
 		shard := newBank(t, OrderedBank{RejectToo: true})
 
-		res, err := shard.Tick(world.TickInput{Inputs: inputs()})
+		res, err := shard.Tick(inputs()...)
 		require.NoError(t, err)
 		require.Equal(t, world.CodeRejected, res.Replies[4].Code)
 		require.Empty(t, world.PostedOf[Refused](res.Changes), "Reject undid the post")

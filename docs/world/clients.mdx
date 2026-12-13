@@ -26,9 +26,9 @@ applies what the shard sends with a `replica.Mirror`:
   credentials: `X-Player-Id` for a shard in `DEV` auth mode, or a bearer token.
 - `replica.NewMirror(catalog)` applies each message `ClientSession.Receive` returns, and its
   `Hello` writes the hello for `Open`. The catalog binds the game's types to its lock, as the
-  templates' `TestLockMatchesTheGame` does: pass the `Schema()` of
-  `world.New(game.Modules()...)`, `game.WireLock()` and
-  `game.WireCodecs()...` to `wire.BindText`.
+  templates' `TestLockMatchesTheGame` does. Create a world with
+  `w, err := world.New(game.Definition())`. After checking the error, call
+  `catalog, err := game.WireCatalog(w.Schema())`.
 
 `go doc github.com/argus-labs/world-engine/pkg/world/transport` and
 `go doc github.com/argus-labs/world-engine/pkg/world/replica` document both.

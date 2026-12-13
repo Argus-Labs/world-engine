@@ -68,7 +68,7 @@ func TestLogIsMutedWhileRecoveringAndReplaying(t *testing.T) {
 	require.Zero(t, recoveredLog.records.Load())
 	require.False(t, recovered.shard.Replaying(), "the shard is left as it was found")
 
-	_, err := driver2.Tick(world.TickInput{})
+	_, err := driver2.Tick()
 	require.NoError(t, err)
 	require.Equal(t, int64(1), recoveredLog.records.Load(), "a tick after the recovery logs")
 	require.NoError(t, j2.Close(ctx))

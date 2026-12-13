@@ -295,3 +295,23 @@ func TestBareShardKeepsItsLockInTheGamePackage(t *testing.T) {
 	assert.Equal(t, expected, result.LockPath)
 	assert.Empty(t, result.Stale())
 }
+
+// A game opts in explicitly, and its factory may take configuration. Changing
+// the function name must not affect generation or the schema on disk.
+func TestGenerateGameDefinition(t *testing.T) {
+	t.Parallel()
+
+	g := newFrameworkGame(t)
+	require.NoError(t, g.generate().Write())
+	before := g.read("world.lock")
+	g.edit("func Modules()", "//world:game\nfunc configure(_ world.TickNum)")
+	g.edit("type Score struct", "func check() world.Definition { return Definition(3) }\n\ntype Score struct")
+	require.NoError(t, g.generate().Write())
+	assert.Equal(t, before, g.read("world.lock"))
+	assert.Empty(t, g.stale())
+
+	g.edit("func Module()", "//world:game\nfunc Module()")
+
+	_, err := wiregen.Generate(wiregen.Options{Patterns: []string{"./" + filepath.ToSlash(g.dir)}})
+	require.ErrorIs(t, err, wiregen.ErrSource)
+}

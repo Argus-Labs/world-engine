@@ -69,7 +69,7 @@ func (l *load) step() world.TickResult {
 		l.inputs[i].Seq = uint64(l.shard.TickNum()) + 1
 	}
 
-	result, err := l.shard.Tick(world.TickInput{Inputs: l.inputs})
+	result, err := l.shard.Tick(l.inputs...)
 	if err != nil {
 		l.tb.Fatal(err)
 	}

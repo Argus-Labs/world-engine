@@ -119,8 +119,8 @@ func obsShard(t *testing.T) (*world.World, *obsRecorder) {
 	return shard, rec
 }
 
-func obsInput(cmd obsCmd) world.TickInput {
-	return world.TickInput{Inputs: []world.Input{{Sender: world.PlayerIdentity("o"), Body: cmd}}}
+func obsInput(cmd obsCmd) []world.Input {
+	return []world.Input{{Sender: world.PlayerIdentity("o"), Body: cmd}}
 }
 
 // TestObserverCallOrder: a committed tick is reported as tick begin, each system in schedule
@@ -134,7 +134,7 @@ func TestObserverCallOrder(t *testing.T) {
 	require.Len(t, schedule, 3)
 	require.Equal(t, "obs.obsB", schedule[1].Name, "the indexes below are indexes into Schedule")
 
-	_, err := shard.Tick(world.TickInput{})
+	_, err := shard.Tick()
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{
@@ -159,7 +159,7 @@ func TestObserverAbortedTick(t *testing.T) {
 
 	shard, rec := obsShard(t)
 
-	_, err := shard.Tick(obsInput(obsCmd{Panic: true}))
+	_, err := shard.Tick(obsInput(obsCmd{Panic: true})...)
 	require.ErrorIs(t, err, world.ErrTickAborted)
 
 	assert.Equal(t, []string{
@@ -169,7 +169,7 @@ func TestObserverAbortedTick(t *testing.T) {
 		"tick-end 1 aborted",
 	}, rec.take())
 
-	_, err = shard.Tick(world.TickInput{})
+	_, err = shard.Tick()
 	require.NoError(t, err)
 
 	calls := rec.take()
@@ -185,12 +185,12 @@ func TestObserverInitSystemsAfterReset(t *testing.T) {
 	shard, rec := obsShard(t)
 	require.Len(t, shard.InitSchedule(), 1)
 
-	_, err := shard.Tick(obsInput(obsCmd{Reset: true}))
+	_, err := shard.Tick(obsInput(obsCmd{Reset: true})...)
 	require.NoError(t, err)
 
 	rec.take()
 
-	_, err = shard.Tick(world.TickInput{})
+	_, err = shard.Tick()
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{
@@ -211,19 +211,19 @@ func TestObserverTickSystem(t *testing.T) {
 
 	shard, rec := obsShard(t)
 
-	_, err := shard.TickSystem("obs.obsC", world.TickInput{})
+	_, err := shard.TickSystem("obs.obsC")
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{
 		"tick-begin 1", "begin system 2", "end system 2", "commit-begin", "commit-end", "tick-end 1 committed",
 	}, rec.take())
 
-	_, err = shard.TickSystem("obs.obsB", obsInput(obsCmd{Reset: true}))
+	_, err = shard.TickSystem("obs.obsB", obsInput(obsCmd{Reset: true})...)
 	require.NoError(t, err)
 
 	rec.take()
 
-	_, err = shard.TickSystem("obs.obsA", world.TickInput{})
+	_, err = shard.TickSystem("obs.obsA")
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{
@@ -234,7 +234,7 @@ func TestObserverTickSystem(t *testing.T) {
 		"tick-end 3 committed",
 	}, rec.take())
 
-	_, err = shard.TickSystem("obs.nope", world.TickInput{})
+	_, err = shard.TickSystem("obs.nope")
 	require.ErrorIs(t, err, world.ErrUnknownSystem)
 	assert.Empty(t, rec.take(), "a tick that never started is not reported")
 }
@@ -269,7 +269,7 @@ func TestObserverCalledWhileReplaying(t *testing.T) {
 	shard, rec := obsShard(t)
 	shard.SetReplaying(true)
 
-	_, err := shard.Tick(world.TickInput{})
+	_, err := shard.Tick()
 	require.NoError(t, err)
 
 	assert.Len(t, rec.take(), 10)
@@ -294,7 +294,7 @@ func (p *obsPanicker) hit(name string) {
 	if p.shard != nil && p.calls%3 == 0 {
 		p.raised++
 
-		_, _ = (*p.shard).Tick(world.TickInput{})
+		_, _ = (*p.shard).Tick()
 	}
 
 	if p.on == "" || p.on == name {
@@ -371,8 +371,8 @@ func TestObserverPanicLeavesTickResult(t *testing.T) {
 	require.NoError(t, err)
 
 	for i, cmd := range []obsCmd{{}, {Panic: true}, {}, {Reset: true}, {}, {Panic: true}, {}} {
-		want, wantErr := plain.Tick(obsInput(cmd))
-		got, gotErr := observed.Tick(obsInput(cmd))
+		want, wantErr := plain.Tick(obsInput(cmd)...)
+		got, gotErr := observed.Tick(obsInput(cmd)...)
 
 		if wantErr != nil {
 			require.ErrorIs(t, gotErr, world.ErrTickAborted, "tick %d", i)
@@ -416,7 +416,7 @@ func TestObservedTickDoesNotAllocate(t *testing.T) {
 	shard, in := allocShardWith(t, world.Options{Observer: counter})
 
 	tick := func() {
-		if _, err := shard.Tick(in); err != nil {
+		if _, err := shard.Tick(in...); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -437,7 +437,7 @@ func BenchmarkSteadyStateTickObserved(b *testing.B) {
 	shard, in := allocShardWith(b, world.Options{Observer: &obsCounter{}})
 
 	for range 8 {
-		if _, err := shard.Tick(in); err != nil {
+		if _, err := shard.Tick(in...); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -445,7 +445,7 @@ func BenchmarkSteadyStateTickObserved(b *testing.B) {
 	b.ReportAllocs()
 
 	for b.Loop() {
-		if _, err := shard.Tick(in); err != nil {
+		if _, err := shard.Tick(in...); err != nil {
 			b.Fatal(err)
 		}
 	}

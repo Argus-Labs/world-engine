@@ -345,7 +345,7 @@ func (w *testWorld) do(sender world.Identity, ops ...Op) world.Input {
 func (w *testWorld) tick(inputs ...world.Input) world.TickResult {
 	w.t.Helper()
 
-	result, err := w.shard.Tick(world.TickInput{Inputs: inputs})
+	result, err := w.shard.Tick(inputs...)
 	require.NoError(w.t, err)
 
 	return result
