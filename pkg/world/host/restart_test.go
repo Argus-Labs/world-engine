@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -243,6 +244,9 @@ func startChild(t *testing.T, dir, stallFile string) (*child, started) {
 		"WORLD_JOURNAL_DIR=" + dir,
 		"WORLD_SNAPSHOT_RATE=100",
 		"WORLD_AUTH_MODE=DEV",
+		// Volleys can exceed the default rate on a fast runner. Every hit must reach
+		// the game so we can compare the recovered state with the acknowledged hits.
+		"WORLD_COMMAND_RATE=-1",
 		// The test asks the first process how far it has ticked while its disk hangs, on the
 		// management listener, at a port the system picks: no test binds the default.
 		"WORLD_DEBUG=true",
@@ -559,17 +563,18 @@ func TestKillAndRestart(t *testing.T) {
 	commands := 0
 
 	for i, p := range crowd {
+		require.NoError(t, p.settle())
+
 		p.mu.Lock()
-
-		for seq := uint64(1); seq <= p.seq; seq++ {
-			require.Equal(t, 1, p.replies[seq], "player %d: command %d", i, seq)
-		}
-
-		require.Len(t, p.codes, 1, "player %d was answered %v", i, p.codes)
-		require.Equal(t, int(p.seq), p.codes[worldv2.ReplyCode_REPLY_CODE_OK], "player %d", i)
-
-		commands += int(p.seq)
+		codes := maps.Clone(p.codes)
 		p.mu.Unlock()
+
+		require.Len(t, codes, 1, "player %d was answered %v", i, codes)
+
+		sent := int(p.sent())
+		require.Equal(t, sent, codes[worldv2.ReplyCode_REPLY_CODE_OK], "player %d", i)
+
+		commands += sent
 	}
 
 	// The second process is told to stop, and stops cleanly: the sessions get its last tick.
@@ -586,8 +591,9 @@ func TestKillAndRestart(t *testing.T) {
 		require.Equal(t, last, l.tick(), "player %d did not get the last tick", i)
 
 		l.mu.Lock()
-		require.Zero(t, l.mirror.Gaps(), "player %d missed a frame after the restart", i)
+		gaps := l.mirror.Gaps()
 		l.mu.Unlock()
+		require.Zero(t, gaps, "player %d missed a frame after the restart", i)
 	}
 
 	// The reference: the journal itself, opened by a third host in this process. The state it
@@ -603,10 +609,7 @@ func TestKillAndRestart(t *testing.T) {
 
 	// Every hit ran once except those in ticks the restart rolled back.
 	for i, p := range crowd {
-		p.mu.Lock()
-
-		hits := int64(p.seq)
-		p.mu.Unlock()
+		hits := int64(p.sent())
 		require.Equal(t, int64(heroHP)-(hits-lostHits[i]), health(t, third, i),
 			"player %d sent %d hits, and %d of them were acknowledged from ticks that are gone", i, hits, lostHits[i])
 	}
