@@ -798,3 +798,119 @@ func TestStepCanonicalizesNegZeroAngularVelocity(t *testing.T) {
 		})
 	}
 }
+
+// restingPreSolveBoxY is the initial center height of the dynamic unit box in
+// the resting-pair pre-solve scenes (overlapping the ground by 0.1 m).
+const restingPreSolveBoxY = 0.4
+
+// restingPreSolveScene builds a resting-pair pre-solve scene with zero gravity
+// and sleeping disabled so the dynamic body stays awake while overlapping the
+// static ground.
+func restingPreSolveScene(t *testing.T) (*box2d.World, box2d.BodyID) {
+	t.Helper()
+
+	def := box2d.DefaultWorldDef()
+	def.Gravity = box2d.Vec2Zero
+	def.EnableSleep = false
+	w := box2d.NewWorld(&def)
+	t.Cleanup(w.Destroy)
+
+	createGround(t, w)
+
+	bd := box2d.DefaultBodyDef()
+	bd.Type = box2d.DynamicBody
+	bd.Position = box2d.Vec2{X: 0.0, Y: restingPreSolveBoxY}
+	body := w.CreateBody(&bd)
+	box := box2d.MakeBox(0.5, 0.5)
+	sd := box2d.DefaultShapeDef()
+	sd.EnablePreSolveEvents = true
+	w.CreatePolygonShape(body, &sd, &box)
+
+	return w, body
+}
+
+// TestPreSolveToggleReEnablesContactWhileResting pins the disabled→enabled
+// direction of conditional collision filtering for resting pairs (e.g. one-way
+// platforms, per-step pre-solve logic). Its disabled phase also covers the
+// stationary-pair invariant: a pre-solve-disabled contact must be re-consulted
+// every step, not frozen by the recycling fast path (world_step.go collideTask).
+// The enabled→disabled resting-platform case is explicitly outside PreSolveFcn's
+// re-consult guarantee (see its godoc).
+func TestPreSolveToggleReEnablesContactWhileResting(t *testing.T) {
+	t.Parallel()
+
+	w, body := restingPreSolveScene(t)
+
+	const disabledSteps = 30
+
+	disable := true
+	calls := 0
+
+	w.SetPreSolveCallback(func(_, _ box2d.ShapeID, _, _ box2d.Vec2, _ any) bool {
+		calls++
+		return !disable
+	}, nil)
+
+	for range disabledSteps {
+		w.Step(stepDT, stepSubSteps)
+	}
+
+	require.Equal(t, disabledSteps, calls,
+		"pre-solve must fire every step during the disabled phase")
+	require.InDelta(t, restingPreSolveBoxY, w.BodyPosition(body).Y, 0.0,
+		"box must not move while the contact is disabled")
+
+	disable = false
+
+	w.Step(stepDT, stepSubSteps)
+	require.Equal(t, disabledSteps+1, calls,
+		"pre-solve must be re-consulted on the first step after the toggle to re-enable the contact")
+
+	for range disabledSteps - 1 {
+		w.Step(stepDT, stepSubSteps)
+	}
+
+	// With zero gravity, the solver can push the box beyond y=0.5, so check
+	// upward movement rather than a final resting height.
+	require.Greater(t, w.BodyPosition(body).Y, restingPreSolveBoxY+float64(4.0*box2d.LinearSlop),
+		"the re-enabled contact must push the overlapping box up")
+}
+
+// TestPreSolveDisabledContactRefreshesMaterialCallbacks checks that the
+// material-mixing callbacks advance every step while the resting pair stays
+// disabled. The test checks per-step increments because contact creation
+// also invokes material mixing.
+func TestPreSolveDisabledContactRefreshesMaterialCallbacks(t *testing.T) {
+	t.Parallel()
+
+	w, body := restingPreSolveScene(t)
+
+	frictionCalls := 0
+	restitutionCalls := 0
+
+	w.SetFrictionCallback(func(_ float64, _ uint64, _ float64, _ uint64) float64 {
+		frictionCalls++
+		return 0.0
+	})
+	w.SetRestitutionCallback(func(_ float64, _ uint64, _ float64, _ uint64) float64 {
+		restitutionCalls++
+		return 0.0
+	})
+	w.SetPreSolveCallback(func(_, _ box2d.ShapeID, _, _ box2d.Vec2, _ any) bool {
+		return false
+	}, nil)
+
+	const steps = 10
+	for range steps {
+		prevFriction, prevRestitution := frictionCalls, restitutionCalls
+
+		w.Step(stepDT, stepSubSteps)
+		require.Greater(t, frictionCalls, prevFriction,
+			"the friction callback must advance every step while the contact is disabled, not freeze after the first")
+		require.Greater(t, restitutionCalls, prevRestitution,
+			"the restitution callback must advance every step while the contact is disabled, not freeze after the first")
+	}
+
+	require.InDelta(t, restingPreSolveBoxY, w.BodyPosition(body).Y, 0.0,
+		"the disabled contact must not move the box")
+}
