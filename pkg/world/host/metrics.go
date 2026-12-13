@@ -35,9 +35,6 @@ const (
 	MetricCommitDuration   = "world.commit.duration"
 	MetricSessionFrameSize = "world.session.frame.size"
 	MetricTickFrameSize    = "world.tick.frame.size"
-	MetricRepliesHeld      = "world.replies.held.duration"
-	MetricRepliesHeldCount = "world.replies.held"
-	MetricRepliesReleased  = "world.replies.released"
 	MetricSessions         = "world.sessions"
 	MetricSessionsDropped  = "world.sessions.dropped"
 	MetricSessionGoodbyes  = "world.sessions.goodbyes"
@@ -100,7 +97,6 @@ type metrics struct {
 	commitDuration metric.Float64Histogram
 	sessionFrame   metric.Int64Histogram
 	tickFrame      metric.Int64Histogram
-	repliesHeld    metric.Float64Histogram
 	snapshotTime   metric.Float64Histogram
 	snapshotSize   metric.Int64Histogram
 	halts          metric.Int64Counter
@@ -175,11 +171,7 @@ func newMetrics(meters metric.MeterProvider, tracers trace.TracerProvider) (*met
 		"Wall time of each part of a tick on the tick loop: admit (taking the inputs), tick (systems and "+
 			"commit), journal (logging the tick, and encoding a snapshot when one is due), build (the frames), "+
 			"write (handing out the replies and queueing the frames for the sessions). And release, which is "+
-			"no part of a tick's duration: queueing the replies to durable commands of the ticks the journal "+
-			"has made durable for their sessions, and telling the links, whenever it has.")
-	m.repliesHeld = duration(MetricRepliesHeld,
-		"How long each batch of replies to durable commands waited for the journal: from the end of the "+
-			"tick that answered them to being queued for their session, once the tick was durable.")
+			"no part of a tick's duration: telling links how far the journal has synced.")
 	m.systemDuration = duration(MetricSystemDuration, "Wall time of each run of a system, by system.")
 	m.commitDuration = duration(MetricCommitDuration,
 		"Wall time of each tick's commit: settling its changes and its digest.")
@@ -249,12 +241,7 @@ func (m *metrics) observe(
 	rejected := counter(MetricInputsRejected, "{input}",
 		"Commands the session service answered itself or dropped, by reason.")
 	dropped := counter(MetricSessionsDropped, "{session}",
-		"Sessions the shard ended, by reason: superseded, lagged, flooded, stalled.")
-	held := counter(MetricRepliesHeldCount, "{reply}",
-		"Replies to durable commands that were held until their tick was durable.")
-	released := counter(MetricRepliesReleased, "{reply}",
-		"Held replies to durable commands that were queued for their session. The others wait, or were "+
-			"dropped with a session that ended.")
+		"Sessions the shard ended, by reason: superseded, lagged, flooded.")
 	goodbyes := counter(MetricSessionGoodbyes, "{session}",
 		"Sessions the shard ended and said goodbye to (said), and the streams it waited for after, by "+
 			"how they ended: answered, gone, unanswered, cut, unwritten.")
@@ -275,7 +262,7 @@ func (m *metrics) observe(
 		unknown, malformed = with(attrRejectReason, "unknown"), with(attrRejectReason, "malformed")
 		orphaned           = with(attrRejectReason, "orphaned")
 		superseded, lagged = with(attrDropReason, "superseded"), with(attrDropReason, "lagged")
-		flooded, stalled   = with(attrDropReason, "flooded"), with(attrDropReason, "stalled")
+		flooded            = with(attrDropReason, "flooded")
 		observeGoodbyes    = goodbyeObserver(goodbyes, sessions)
 	)
 
@@ -299,13 +286,10 @@ func (m *metrics) observe(
 		o.ObserveInt64(dropped, count(stats.Superseded), superseded)
 		o.ObserveInt64(dropped, count(stats.Lagged), lagged)
 		o.ObserveInt64(dropped, count(stats.Flooded), flooded)
-		o.ObserveInt64(dropped, count(stats.Stalled), stalled)
-		o.ObserveInt64(held, count(stats.RepliesHeld))
-		o.ObserveInt64(released, count(stats.RepliesReleased))
 		observeGoodbyes(o)
 
 		return nil
-	}, open, behind, lagTicks, lagBytes, commands, admitted, rejected, dropped, held, released, goodbyes)
+	}, open, behind, lagTicks, lagBytes, commands, admitted, rejected, dropped, goodbyes)
 	if err != nil {
 		return fmt.Errorf("host: register the metrics callback: %w", err)
 	}

@@ -58,8 +58,7 @@ namespace WorldEngine.World
         Lagged = 3,
 
         /// <summary>
-        /// The shard's journal fell behind, and the replies to the session's durable commands that
-        /// waited for it could not be kept.
+        /// An older server stalled. The session can reconnect.
         /// </summary>
         Stalled = 4,
 
@@ -223,6 +222,16 @@ namespace WorldEngine.World
 
         /// <summary>Ends the stream. Closing twice is harmless.</summary>
         void Close();
+    }
+
+    /// <summary>
+    /// A transport that can look for a replacement notice beyond a discarded backlog.
+    /// The session stops accepting commands and polls for IsClosed while the transport drains.
+    /// </summary>
+    public interface IBacklogDrain
+    {
+        /// <summary>Stop sending and close after a bounded wait for the stream's end.</summary>
+        void DrainAfterOverflow();
     }
 
     /// <summary>

@@ -352,6 +352,42 @@ namespace WorldEngine.World.Tests
             }
         }
 
+        [TestCase(GrpcSessionMode.Bidirectional, true)]
+        [TestCase(GrpcSessionMode.ServerStreamAndUnary, true)]
+        [TestCase(GrpcSessionMode.Bidirectional, false)]
+        public void FallingBehindChecksForReplacementBeyondTheHeldFrame(GrpcSessionMode mode, bool replaced)
+        {
+            TimeSpan maxAge = TimeSpan.FromMilliseconds(200);
+            var calls = new GoodbyeCalls(Frame.GoodbyeReason.Replaced);
+            var shard = new CombatShard();
+            shard.Session.InboundBudget = new InboundBudget(1, maxAge, 64);
+            using var transport = new GrpcTransport(calls, mode);
+            shard.Session.Connect(transport);
+            GoLive(shard);
+            Task<Result> waiting = shard.Combat.Attack(Ann, 1);
+
+            calls.SayTick(11);
+            calls.SayTick(12);
+            calls.SayTick(13);
+            if (replaced)
+            {
+                calls.SayGoodbye();
+            }
+
+            Await(() => transport.Inbound.Held == 1 && shard.Session.InboundAge > maxAge, "a stale backlog");
+            Assert.That(transport.Goodbye, Is.Null);
+            Await(() =>
+            {
+                Assert.That(shard.Session.Poll(), Is.Zero);
+                return transport.IsClosed && shard.Session.LastStreamEnd != StreamEnd.None;
+            }, "a bounded end even if the server stays silent");
+
+            Assert.That(shard.Session.LastStreamEnd, Is.EqualTo(replaced ? StreamEnd.Superseded : StreamEnd.Unavailable));
+            Assert.That(shard.Session.MayReconnect, Is.EqualTo(!replaced));
+            Assert.That(waiting.IsCompleted, Is.EqualTo(replaced));
+            Assert.That(shard.Session.LastGoodbye, Is.Null);
+        }
+
         private static void GoLive(CombatShard shard) => Await(
             () =>
             {

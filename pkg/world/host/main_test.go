@@ -152,49 +152,6 @@ func TestMainScheduleText(t *testing.T) {
 	}
 }
 
-// TestMainScheduleNamesDurableCommands: the schedule says which of a system's commands the game
-// declared durable, in the JSON and in the text, and says nothing of it for a system that has
-// none.
-func TestMainScheduleNamesDurableCommands(t *testing.T) {
-	t.Parallel()
-
-	mods := game(1, vaultModule(world.Durable()))
-	opts := host.Options{Lock: lockFor(t, mods)}
-
-	got := runMain(opts, mods, "schedule", "--json")
-	require.Equal(t, host.ExitOK, got.code, got.stderr)
-
-	var schedule struct {
-		Systems []map[string]json.RawMessage `json:"systems"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(got.stdout), &schedule))
-
-	marked := map[string][]string{}
-
-	for _, sys := range schedule.Systems {
-		var name string
-		require.NoError(t, json.Unmarshal(sys["name"], &name))
-
-		if field, ok := sys["durable"]; ok {
-			var durable []string
-			require.NoError(t, json.Unmarshal(field, &durable))
-
-			marked[name] = durable
-		}
-	}
-
-	assert.Equal(t, map[string][]string{"vault.VaultSystem": {"vault.Deposit"}}, marked)
-
-	text := runMain(opts, mods, "schedule")
-	require.Equal(t, host.ExitOK, text.code, text.stderr)
-	assert.Contains(
-		t,
-		text.stdout,
-		" vault.VaultSystem writes=vault.Vault commands=vault.Deposit durable=vault.Deposit\n",
-	)
-	assert.Equal(t, 1, strings.Count(text.stdout, "durable="), text.stdout)
-}
-
 // TestMainRefusesWhatItDoesNotKnow: a mode or a flag Main does not know is a usage error, and
 // prints nothing on stdout.
 func TestMainRefusesWhatItDoesNotKnow(t *testing.T) {
@@ -900,7 +857,7 @@ func TestRenamedEnv(t *testing.T) {
 	t.Parallel()
 
 	keys := host.EnvKeys()
-	require.Len(t, keys, 27, "the variables of the package documentation's Environment section")
+	require.Len(t, keys, 26, "the variables of the package documentation's Environment section")
 
 	for _, key := range keys {
 		require.True(t, strings.HasPrefix(key, "WORLD_"), key)

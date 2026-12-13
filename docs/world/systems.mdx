@@ -147,12 +147,8 @@ spawns, events and signals, and becomes the command's reply. An error from `worl
 command the system never passes to its function is answered as unhandled, and a panic aborts the
 whole tick: its state, its tick number and its digest stay as they were.
 
-`Durable()` marks a command whose reply must survive a crash, such as a purchase:
-`world.Command[Buy](world.Durable())`. Its sender is answered only once the tick that ran it
-is in the journal, which keeps the reply with the tick, so a client that holds the reply holds what
-the shard still has after a restart. The tick's state and events are not held back, and the reply
-comes up to about a tick interval later than it would otherwise. The mark changes nothing a tick
-computes: it is in no digest and no lock. See
+The shard sends the reply in the frame of the tick that ran the command. A crash can roll back
+a tick even after the client received its reply. See
 [What a client is told](/world/journal#what-a-client-is-told).
 
 ### Writing rows

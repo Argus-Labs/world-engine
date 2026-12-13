@@ -28,73 +28,70 @@ namespace WorldEngine.Proto.World.V2 {
             "bmUud29ybGQudjIijQEKDUNsaWVudE1lc3NhZ2USOQoFaGVsbG8YASABKAsy",
             "IS53b3JsZGVuZ2luZS53b3JsZC52Mi5DbGllbnRIZWxsb0gAUgVoZWxsbxI5",
             "Cgdjb21tYW5kGAIgASgLMh0ud29ybGRlbmdpbmUud29ybGQudjIuQ29tbWFu",
-            "ZEgAUgdjb21tYW5kQgYKBGtpbmQiwAIKDVNlcnZlck1lc3NhZ2USOQoFaGVs",
+            "ZEgAUgdjb21tYW5kQgYKBGtpbmQikQIKDVNlcnZlck1lc3NhZ2USOQoFaGVs",
             "bG8YASABKAsyIS53b3JsZGVuZ2luZS53b3JsZC52Mi5TZXJ2ZXJIZWxsb0gA",
             "UgVoZWxsbxI8CghiYXNlbGluZRgCIAEoCzIeLndvcmxkZW5naW5lLndvcmxk",
             "LnYyLkJhc2VsaW5lSABSCGJhc2VsaW5lEjUKBHRpY2sYAyABKAsyHy53b3Js",
-            "ZGVuZ2luZS53b3JsZC52Mi5UaWNrRnJhbWVIAFIEdGljaxI8CgdyZXBsaWVz",
-            "GAQgASgLMiAud29ybGRlbmdpbmUud29ybGQudjIuUmVwbHlCYXRjaEgAUgdy",
-            "ZXBsaWVzEjkKB2dvb2RieWUYBSABKAsyHS53b3JsZGVuZ2luZS53b3JsZC52",
-            "Mi5Hb29kYnllSABSB2dvb2RieWVCBgoEa2luZCK6AQoLQ2xpZW50SGVsbG8S",
-            "JQoOcHJvdG9jb2xfZXBvY2gYASABKA1SDXByb3RvY29sRXBvY2gSHwoLc2No",
-            "ZW1hX2hhc2gYAiABKAxSCnNjaGVtYUhhc2gSIQoMc3RyZWFtX2Vwb2NoGAMg",
-            "ASgEUgtzdHJlYW1FcG9jaBIsCg9yZWNvbm5lY3RfdG9rZW4YBCABKAxIAFIO",
-            "cmVjb25uZWN0VG9rZW6IAQFCEgoQX3JlY29ubmVjdF90b2tlbiKZAgoLU2Vy",
-            "dmVySGVsbG8SJQoOcHJvdG9jb2xfZXBvY2gYASABKA1SDXByb3RvY29sRXBv",
-            "Y2gSHwoLc2NoZW1hX2hhc2gYAiABKAxSCnNjaGVtYUhhc2gSIQoMc3RyZWFt",
-            "X2Vwb2NoGAMgASgEUgtzdHJlYW1FcG9jaBI5CgZzdGF0dXMYBCABKA4yIS53",
-            "b3JsZGVuZ2luZS53b3JsZC52Mi5IZWxsb1N0YXR1c1IGc3RhdHVzEhgKB21l",
-            "c3NhZ2UYBSABKAlSB21lc3NhZ2USGwoJdGlja19yYXRlGAYgASgNUgh0aWNr",
-            "UmF0ZRInCg9yZWNvbm5lY3RfdG9rZW4YCCABKAxSDnJlY29ubmVjdFRva2Vu",
-            "SgQIBxAIImAKB0dvb2RieWUSOwoGcmVhc29uGAEgASgOMiMud29ybGRlbmdp",
-            "bmUud29ybGQudjIuR29vZGJ5ZVJlYXNvblIGcmVhc29uEhgKB21lc3NhZ2UY",
-            "AiABKAlSB21lc3NhZ2UiTgoHQ29tbWFuZBIQCgNzZXEYASABKARSA3NlcRIX",
-            "Cgd0eXBlX2lkGAIgASgNUgZ0eXBlSWQSGAoHcGF5bG9hZBgDIAEoDFIHcGF5",
-            "bG9hZCK1AQoIQmFzZWxpbmUSEgoEdGljaxgBIAEoBFIEdGljaxI6CgZ0YWJs",
-            "ZXMYAiADKAsyIi53b3JsZGVuZ2luZS53b3JsZC52Mi5UYWJsZVVwc2VydHNS",
-            "BnRhYmxlcxJFCgpzaW5nbGV0b25zGAMgAygLMiUud29ybGRlbmdpbmUud29y",
-            "bGQudjIuU2luZ2xldG9uVXBzZXJ0UgpzaW5nbGV0b25zEhIKBG1vcmUYBCAB",
-            "KAhSBG1vcmUi6QIKCVRpY2tGcmFtZRISCgR0aWNrGAEgASgEUgR0aWNrEjwK",
-            "B3Vwc2VydHMYAiADKAsyIi53b3JsZGVuZ2luZS53b3JsZC52Mi5UYWJsZVVw",
-            "c2VydHNSB3Vwc2VydHMSRQoKc2luZ2xldG9ucxgDIAMoCzIlLndvcmxkZW5n",
-            "aW5lLndvcmxkLnYyLlNpbmdsZXRvblVwc2VydFIKc2luZ2xldG9ucxI4CgZl",
-            "dmVudHMYBCADKAsyIC53b3JsZGVuZ2luZS53b3JsZC52Mi5FdmVudEJhdGNo",
-            "UgZldmVudHMSPAoHZGVsZXRlcxgFIAMoCzIiLndvcmxkZW5naW5lLndvcmxk",
-            "LnYyLlRhYmxlRGVsZXRlc1IHZGVsZXRlcxI1CgdyZXBsaWVzGAYgAygLMhsu",
-            "d29ybGRlbmdpbmUud29ybGQudjIuUmVwbHlSB3JlcGxpZXMSFAoFcmVzZXQY",
-            "ByABKAhSBXJlc2V0IncKDFRhYmxlVXBzZXJ0cxIXCgd0eXBlX2lkGAEgASgN",
-            "UgZ0eXBlSWQSGAoHaW5kZXhlcxgCIAMoDVIHaW5kZXhlcxIgCgtnZW5lcmF0",
-            "aW9ucxgDIAMoDVILZ2VuZXJhdGlvbnMSEgoEcm93cxgEIAMoDFIEcm93cyJA",
-            "Cg9TaW5nbGV0b25VcHNlcnQSFwoHdHlwZV9pZBgBIAEoDVIGdHlwZUlkEhQK",
-            "BXZhbHVlGAIgASgMUgV2YWx1ZSJBCgpFdmVudEJhdGNoEhcKB3R5cGVfaWQY",
-            "ASABKA1SBnR5cGVJZBIaCghwYXlsb2FkcxgCIAMoDFIIcGF5bG9hZHMiYwoM",
-            "VGFibGVEZWxldGVzEhcKB3R5cGVfaWQYASABKA1SBnR5cGVJZBIYCgdpbmRl",
-            "eGVzGAIgAygNUgdpbmRleGVzEiAKC2dlbmVyYXRpb25zGAMgAygNUgtnZW5l",
-            "cmF0aW9ucyJ8CgVSZXBseRIQCgNzZXEYASABKARSA3NlcRIzCgRjb2RlGAIg",
-            "ASgOMh8ud29ybGRlbmdpbmUud29ybGQudjIuUmVwbHlDb2RlUgRjb2RlEhgK",
-            "B21lc3NhZ2UYAyABKAlSB21lc3NhZ2USEgoEdGljaxgEIAEoBFIEdGljayJD",
-            "CgpSZXBseUJhdGNoEjUKB3JlcGxpZXMYASADKAsyGy53b3JsZGVuZ2luZS53",
-            "b3JsZC52Mi5SZXBseVIHcmVwbGllcypiCgtIZWxsb1N0YXR1cxIcChhIRUxM",
-            "T19TVEFUVVNfVU5TUEVDSUZJRUQQABITCg9IRUxMT19TVEFUVVNfT0sQARIg",
-            "ChxIRUxMT19TVEFUVVNfVVBEQVRFX1JFUVVJUkVEEAIqvAEKDUdvb2RieWVS",
-            "ZWFzb24SHgoaR09PREJZRV9SRUFTT05fVU5TUEVDSUZJRUQQABIbChdHT09E",
-            "QllFX1JFQVNPTl9SRVBMQUNFRBABEhoKFkdPT0RCWUVfUkVBU09OX0ZMT09E",
-            "RUQQAhIZChVHT09EQllFX1JFQVNPTl9MQUdHRUQQAxIaChZHT09EQllFX1JF",
-            "QVNPTl9TVEFMTEVEEAQSGwoXR09PREJZRV9SRUFTT05fU1RPUFBJTkcQBSqE",
-            "AgoJUmVwbHlDb2RlEhoKFlJFUExZX0NPREVfVU5TUEVDSUZJRUQQABIRCg1S",
-            "RVBMWV9DT0RFX09LEAESFwoTUkVQTFlfQ09ERV9SRUpFQ1RFRBACEhcKE1JF",
-            "UExZX0NPREVfSU5URVJOQUwQAxIYChRSRVBMWV9DT0RFX1VOSEFORExFRBAE",
-            "EhgKFFJFUExZX0NPREVfRk9SQklEREVOEAUSFgoSUkVQTFlfQ09ERV9VTktO",
-            "T1dOEAYSGAoUUkVQTFlfQ09ERV9NQUxGT1JNRUQQBxIYChRSRVBMWV9DT0RF",
-            "X1RIUk9UVExFRBAIEhYKElJFUExZX0NPREVfRVhQSVJFRBAJQmtaTGdpdGh1",
-            "Yi5jb20vYXJndXMtbGFicy93b3JsZC1lbmdpbmUvcHJvdG8vZ2VuL2dvL3dv",
-            "cmxkZW5naW5lL3dvcmxkL3YyO3dvcmxkdjKqAhpXb3JsZEVuZ2luZS5Qcm90",
-            "by5Xb3JsZC5WMmIGcHJvdG8z"));
+            "ZGVuZ2luZS53b3JsZC52Mi5UaWNrRnJhbWVIAFIEdGljaxI5Cgdnb29kYnll",
+            "GAUgASgLMh0ud29ybGRlbmdpbmUud29ybGQudjIuR29vZGJ5ZUgAUgdnb29k",
+            "YnllQgYKBGtpbmRKBAgEEAVSB3JlcGxpZXMiugEKC0NsaWVudEhlbGxvEiUK",
+            "DnByb3RvY29sX2Vwb2NoGAEgASgNUg1wcm90b2NvbEVwb2NoEh8KC3NjaGVt",
+            "YV9oYXNoGAIgASgMUgpzY2hlbWFIYXNoEiEKDHN0cmVhbV9lcG9jaBgDIAEo",
+            "BFILc3RyZWFtRXBvY2gSLAoPcmVjb25uZWN0X3Rva2VuGAQgASgMSABSDnJl",
+            "Y29ubmVjdFRva2VuiAEBQhIKEF9yZWNvbm5lY3RfdG9rZW4imQIKC1NlcnZl",
+            "ckhlbGxvEiUKDnByb3RvY29sX2Vwb2NoGAEgASgNUg1wcm90b2NvbEVwb2No",
+            "Eh8KC3NjaGVtYV9oYXNoGAIgASgMUgpzY2hlbWFIYXNoEiEKDHN0cmVhbV9l",
+            "cG9jaBgDIAEoBFILc3RyZWFtRXBvY2gSOQoGc3RhdHVzGAQgASgOMiEud29y",
+            "bGRlbmdpbmUud29ybGQudjIuSGVsbG9TdGF0dXNSBnN0YXR1cxIYCgdtZXNz",
+            "YWdlGAUgASgJUgdtZXNzYWdlEhsKCXRpY2tfcmF0ZRgGIAEoDVIIdGlja1Jh",
+            "dGUSJwoPcmVjb25uZWN0X3Rva2VuGAggASgMUg5yZWNvbm5lY3RUb2tlbkoE",
+            "CAcQCCJgCgdHb29kYnllEjsKBnJlYXNvbhgBIAEoDjIjLndvcmxkZW5naW5l",
+            "LndvcmxkLnYyLkdvb2RieWVSZWFzb25SBnJlYXNvbhIYCgdtZXNzYWdlGAIg",
+            "ASgJUgdtZXNzYWdlIk4KB0NvbW1hbmQSEAoDc2VxGAEgASgEUgNzZXESFwoH",
+            "dHlwZV9pZBgCIAEoDVIGdHlwZUlkEhgKB3BheWxvYWQYAyABKAxSB3BheWxv",
+            "YWQitQEKCEJhc2VsaW5lEhIKBHRpY2sYASABKARSBHRpY2sSOgoGdGFibGVz",
+            "GAIgAygLMiIud29ybGRlbmdpbmUud29ybGQudjIuVGFibGVVcHNlcnRzUgZ0",
+            "YWJsZXMSRQoKc2luZ2xldG9ucxgDIAMoCzIlLndvcmxkZW5naW5lLndvcmxk",
+            "LnYyLlNpbmdsZXRvblVwc2VydFIKc2luZ2xldG9ucxISCgRtb3JlGAQgASgI",
+            "UgRtb3JlIukCCglUaWNrRnJhbWUSEgoEdGljaxgBIAEoBFIEdGljaxI8Cgd1",
+            "cHNlcnRzGAIgAygLMiIud29ybGRlbmdpbmUud29ybGQudjIuVGFibGVVcHNl",
+            "cnRzUgd1cHNlcnRzEkUKCnNpbmdsZXRvbnMYAyADKAsyJS53b3JsZGVuZ2lu",
+            "ZS53b3JsZC52Mi5TaW5nbGV0b25VcHNlcnRSCnNpbmdsZXRvbnMSOAoGZXZl",
+            "bnRzGAQgAygLMiAud29ybGRlbmdpbmUud29ybGQudjIuRXZlbnRCYXRjaFIG",
+            "ZXZlbnRzEjwKB2RlbGV0ZXMYBSADKAsyIi53b3JsZGVuZ2luZS53b3JsZC52",
+            "Mi5UYWJsZURlbGV0ZXNSB2RlbGV0ZXMSNQoHcmVwbGllcxgGIAMoCzIbLndv",
+            "cmxkZW5naW5lLndvcmxkLnYyLlJlcGx5UgdyZXBsaWVzEhQKBXJlc2V0GAcg",
+            "ASgIUgVyZXNldCJ3CgxUYWJsZVVwc2VydHMSFwoHdHlwZV9pZBgBIAEoDVIG",
+            "dHlwZUlkEhgKB2luZGV4ZXMYAiADKA1SB2luZGV4ZXMSIAoLZ2VuZXJhdGlv",
+            "bnMYAyADKA1SC2dlbmVyYXRpb25zEhIKBHJvd3MYBCADKAxSBHJvd3MiQAoP",
+            "U2luZ2xldG9uVXBzZXJ0EhcKB3R5cGVfaWQYASABKA1SBnR5cGVJZBIUCgV2",
+            "YWx1ZRgCIAEoDFIFdmFsdWUiQQoKRXZlbnRCYXRjaBIXCgd0eXBlX2lkGAEg",
+            "ASgNUgZ0eXBlSWQSGgoIcGF5bG9hZHMYAiADKAxSCHBheWxvYWRzImMKDFRh",
+            "YmxlRGVsZXRlcxIXCgd0eXBlX2lkGAEgASgNUgZ0eXBlSWQSGAoHaW5kZXhl",
+            "cxgCIAMoDVIHaW5kZXhlcxIgCgtnZW5lcmF0aW9ucxgDIAMoDVILZ2VuZXJh",
+            "dGlvbnMidAoFUmVwbHkSEAoDc2VxGAEgASgEUgNzZXESMwoEY29kZRgCIAEo",
+            "DjIfLndvcmxkZW5naW5lLndvcmxkLnYyLlJlcGx5Q29kZVIEY29kZRIYCgdt",
+            "ZXNzYWdlGAMgASgJUgdtZXNzYWdlSgQIBBAFUgR0aWNrKmIKC0hlbGxvU3Rh",
+            "dHVzEhwKGEhFTExPX1NUQVRVU19VTlNQRUNJRklFRBAAEhMKD0hFTExPX1NU",
+            "QVRVU19PSxABEiAKHEhFTExPX1NUQVRVU19VUERBVEVfUkVRVUlSRUQQAiq8",
+            "AQoNR29vZGJ5ZVJlYXNvbhIeChpHT09EQllFX1JFQVNPTl9VTlNQRUNJRklF",
+            "RBAAEhsKF0dPT0RCWUVfUkVBU09OX1JFUExBQ0VEEAESGgoWR09PREJZRV9S",
+            "RUFTT05fRkxPT0RFRBACEhkKFUdPT0RCWUVfUkVBU09OX0xBR0dFRBADEhoK",
+            "FkdPT0RCWUVfUkVBU09OX1NUQUxMRUQQBBIbChdHT09EQllFX1JFQVNPTl9T",
+            "VE9QUElORxAFKoQCCglSZXBseUNvZGUSGgoWUkVQTFlfQ09ERV9VTlNQRUNJ",
+            "RklFRBAAEhEKDVJFUExZX0NPREVfT0sQARIXChNSRVBMWV9DT0RFX1JFSkVD",
+            "VEVEEAISFwoTUkVQTFlfQ09ERV9JTlRFUk5BTBADEhgKFFJFUExZX0NPREVf",
+            "VU5IQU5ETEVEEAQSGAoUUkVQTFlfQ09ERV9GT1JCSURERU4QBRIWChJSRVBM",
+            "WV9DT0RFX1VOS05PV04QBhIYChRSRVBMWV9DT0RFX01BTEZPUk1FRBAHEhgK",
+            "FFJFUExZX0NPREVfVEhST1RUTEVEEAgSFgoSUkVQTFlfQ09ERV9FWFBJUkVE",
+            "EAlCa1pMZ2l0aHViLmNvbS9hcmd1cy1sYWJzL3dvcmxkLWVuZ2luZS9wcm90",
+            "by9nZW4vZ28vd29ybGRlbmdpbmUvd29ybGQvdjI7d29ybGR2MqoCGldvcmxk",
+            "RW5naW5lLlByb3RvLldvcmxkLlYyYgZwcm90bzM="));
       descriptor = pbr::FileDescriptor.FromGeneratedCode(descriptorData,
           new pbr::FileDescriptor[] { },
           new pbr::GeneratedClrTypeInfo(new[] {typeof(global::WorldEngine.Proto.World.V2.HelloStatus), typeof(global::WorldEngine.Proto.World.V2.GoodbyeReason), typeof(global::WorldEngine.Proto.World.V2.ReplyCode), }, null, new pbr::GeneratedClrTypeInfo[] {
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.World.V2.ClientMessage), global::WorldEngine.Proto.World.V2.ClientMessage.Parser, new[]{ "Hello", "Command" }, new[]{ "Kind" }, null, null, null),
-            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.World.V2.ServerMessage), global::WorldEngine.Proto.World.V2.ServerMessage.Parser, new[]{ "Hello", "Baseline", "Tick", "Replies", "Goodbye" }, new[]{ "Kind" }, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.World.V2.ServerMessage), global::WorldEngine.Proto.World.V2.ServerMessage.Parser, new[]{ "Hello", "Baseline", "Tick", "Goodbye" }, new[]{ "Kind" }, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.World.V2.ClientHello), global::WorldEngine.Proto.World.V2.ClientHello.Parser, new[]{ "ProtocolEpoch", "SchemaHash", "StreamEpoch", "ReconnectToken" }, new[]{ "ReconnectToken" }, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.World.V2.ServerHello), global::WorldEngine.Proto.World.V2.ServerHello.Parser, new[]{ "ProtocolEpoch", "SchemaHash", "StreamEpoch", "Status", "Message", "TickRate", "ReconnectToken" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.World.V2.Goodbye), global::WorldEngine.Proto.World.V2.Goodbye.Parser, new[]{ "Reason", "Message" }, null, null, null, null),
@@ -105,8 +102,7 @@ namespace WorldEngine.Proto.World.V2 {
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.World.V2.SingletonUpsert), global::WorldEngine.Proto.World.V2.SingletonUpsert.Parser, new[]{ "TypeId", "Value" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.World.V2.EventBatch), global::WorldEngine.Proto.World.V2.EventBatch.Parser, new[]{ "TypeId", "Payloads" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.World.V2.TableDeletes), global::WorldEngine.Proto.World.V2.TableDeletes.Parser, new[]{ "TypeId", "Indexes", "Generations" }, null, null, null, null),
-            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.World.V2.Reply), global::WorldEngine.Proto.World.V2.Reply.Parser, new[]{ "Seq", "Code", "Message", "Tick" }, null, null, null, null),
-            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.World.V2.ReplyBatch), global::WorldEngine.Proto.World.V2.ReplyBatch.Parser, new[]{ "Replies" }, null, null, null, null)
+            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.World.V2.Reply), global::WorldEngine.Proto.World.V2.Reply.Parser, new[]{ "Seq", "Code", "Message" }, null, null, null, null)
           }));
     }
     #endregion
@@ -157,8 +153,7 @@ namespace WorldEngine.Proto.World.V2 {
     /// </summary>
     [pbr::OriginalName("GOODBYE_REASON_LAGGED")] Lagged = 3,
     /// <summary>
-    /// The shard's journal fell behind, and the replies to the session's durable commands that waited
-    /// for it could not be kept. The client may open a new stream at once.
+    /// A previous server stalled. Retained for clients reconnecting to older servers.
     /// </summary>
     [pbr::OriginalName("GOODBYE_REASON_STALLED")] Stalled = 4,
     /// <summary>
@@ -174,8 +169,7 @@ namespace WorldEngine.Proto.World.V2 {
   public enum ReplyCode {
     [pbr::OriginalName("REPLY_CODE_UNSPECIFIED")] Unspecified = 0,
     /// <summary>
-    /// The command was accepted. Its effects are in this frame; for a reply in a ReplyBatch, in the
-    /// frame of Reply.tick, which the client was sent before the reply.
+    /// The command was accepted. Its effects are in this frame.
     /// </summary>
     [pbr::OriginalName("REPLY_CODE_OK")] Ok = 1,
     /// <summary>
@@ -525,8 +519,7 @@ namespace WorldEngine.Proto.World.V2 {
   /// ServerMessage is one message from a shard to a client on a session stream.
   ///
   /// After an OK hello the server sends one baseline (as one or more Baseline messages), and then
-  /// tick frames in increasing tick order. Between the frames it sends the replies to durable
-  /// commands, each batch once the tick that answered them is in the shard's journal.
+  /// tick frames in increasing tick order.
   /// </summary>
   [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
   public sealed partial class ServerMessage : pb::IMessage<ServerMessage>
@@ -572,9 +565,6 @@ namespace WorldEngine.Proto.World.V2 {
           break;
         case KindOneofCase.Tick:
           Tick = other.Tick.Clone();
-          break;
-        case KindOneofCase.Replies:
-          Replies = other.Replies.Clone();
           break;
         case KindOneofCase.Goodbye:
           Goodbye = other.Goodbye.Clone();
@@ -635,21 +625,6 @@ namespace WorldEngine.Proto.World.V2 {
       }
     }
 
-    /// <summary>Field number for the "replies" field.</summary>
-    public const int RepliesFieldNumber = 4;
-    /// <summary>
-    /// Replies that travel outside a tick frame: the replies to this session's durable commands.
-    /// </summary>
-    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
-    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public global::WorldEngine.Proto.World.V2.ReplyBatch Replies {
-      get { return kindCase_ == KindOneofCase.Replies ? (global::WorldEngine.Proto.World.V2.ReplyBatch) kind_ : null; }
-      set {
-        kind_ = value;
-        kindCase_ = value == null ? KindOneofCase.None : KindOneofCase.Replies;
-      }
-    }
-
     /// <summary>Field number for the "goodbye" field.</summary>
     public const int GoodbyeFieldNumber = 5;
     /// <summary>
@@ -672,7 +647,6 @@ namespace WorldEngine.Proto.World.V2 {
       Hello = 1,
       Baseline = 2,
       Tick = 3,
-      Replies = 4,
       Goodbye = 5,
     }
     private KindOneofCase kindCase_ = KindOneofCase.None;
@@ -707,7 +681,6 @@ namespace WorldEngine.Proto.World.V2 {
       if (!object.Equals(Hello, other.Hello)) return false;
       if (!object.Equals(Baseline, other.Baseline)) return false;
       if (!object.Equals(Tick, other.Tick)) return false;
-      if (!object.Equals(Replies, other.Replies)) return false;
       if (!object.Equals(Goodbye, other.Goodbye)) return false;
       if (KindCase != other.KindCase) return false;
       return Equals(_unknownFields, other._unknownFields);
@@ -720,7 +693,6 @@ namespace WorldEngine.Proto.World.V2 {
       if (kindCase_ == KindOneofCase.Hello) hash ^= Hello.GetHashCode();
       if (kindCase_ == KindOneofCase.Baseline) hash ^= Baseline.GetHashCode();
       if (kindCase_ == KindOneofCase.Tick) hash ^= Tick.GetHashCode();
-      if (kindCase_ == KindOneofCase.Replies) hash ^= Replies.GetHashCode();
       if (kindCase_ == KindOneofCase.Goodbye) hash ^= Goodbye.GetHashCode();
       hash ^= (int) kindCase_;
       if (_unknownFields != null) {
@@ -753,10 +725,6 @@ namespace WorldEngine.Proto.World.V2 {
         output.WriteRawTag(26);
         output.WriteMessage(Tick);
       }
-      if (kindCase_ == KindOneofCase.Replies) {
-        output.WriteRawTag(34);
-        output.WriteMessage(Replies);
-      }
       if (kindCase_ == KindOneofCase.Goodbye) {
         output.WriteRawTag(42);
         output.WriteMessage(Goodbye);
@@ -783,10 +751,6 @@ namespace WorldEngine.Proto.World.V2 {
         output.WriteRawTag(26);
         output.WriteMessage(Tick);
       }
-      if (kindCase_ == KindOneofCase.Replies) {
-        output.WriteRawTag(34);
-        output.WriteMessage(Replies);
-      }
       if (kindCase_ == KindOneofCase.Goodbye) {
         output.WriteRawTag(42);
         output.WriteMessage(Goodbye);
@@ -809,9 +773,6 @@ namespace WorldEngine.Proto.World.V2 {
       }
       if (kindCase_ == KindOneofCase.Tick) {
         size += 1 + pb::CodedOutputStream.ComputeMessageSize(Tick);
-      }
-      if (kindCase_ == KindOneofCase.Replies) {
-        size += 1 + pb::CodedOutputStream.ComputeMessageSize(Replies);
       }
       if (kindCase_ == KindOneofCase.Goodbye) {
         size += 1 + pb::CodedOutputStream.ComputeMessageSize(Goodbye);
@@ -846,12 +807,6 @@ namespace WorldEngine.Proto.World.V2 {
             Tick = new global::WorldEngine.Proto.World.V2.TickFrame();
           }
           Tick.MergeFrom(other.Tick);
-          break;
-        case KindOneofCase.Replies:
-          if (Replies == null) {
-            Replies = new global::WorldEngine.Proto.World.V2.ReplyBatch();
-          }
-          Replies.MergeFrom(other.Replies);
           break;
         case KindOneofCase.Goodbye:
           if (Goodbye == null) {
@@ -907,15 +862,6 @@ namespace WorldEngine.Proto.World.V2 {
             Tick = subBuilder;
             break;
           }
-          case 34: {
-            global::WorldEngine.Proto.World.V2.ReplyBatch subBuilder = new global::WorldEngine.Proto.World.V2.ReplyBatch();
-            if (kindCase_ == KindOneofCase.Replies) {
-              subBuilder.MergeFrom(Replies);
-            }
-            input.ReadMessage(subBuilder);
-            Replies = subBuilder;
-            break;
-          }
           case 42: {
             global::WorldEngine.Proto.World.V2.Goodbye subBuilder = new global::WorldEngine.Proto.World.V2.Goodbye();
             if (kindCase_ == KindOneofCase.Goodbye) {
@@ -969,15 +915,6 @@ namespace WorldEngine.Proto.World.V2 {
             }
             input.ReadMessage(subBuilder);
             Tick = subBuilder;
-            break;
-          }
-          case 34: {
-            global::WorldEngine.Proto.World.V2.ReplyBatch subBuilder = new global::WorldEngine.Proto.World.V2.ReplyBatch();
-            if (kindCase_ == KindOneofCase.Replies) {
-              subBuilder.MergeFrom(Replies);
-            }
-            input.ReadMessage(subBuilder);
-            Replies = subBuilder;
             break;
           }
           case 42: {
@@ -2781,9 +2718,8 @@ namespace WorldEngine.Proto.World.V2 {
         = pb::FieldCodec.ForMessage(50, global::WorldEngine.Proto.World.V2.Reply.Parser);
     private readonly pbc::RepeatedField<global::WorldEngine.Proto.World.V2.Reply> replies_ = new pbc::RepeatedField<global::WorldEngine.Proto.World.V2.Reply>();
     /// <summary>
-    /// The outcome of this session's commands that ran this tick, and of the ones the shard refused
-    /// without running them since the frame before. The reply to a command the game declared
-    /// durable is not here: it travels in a ReplyBatch, once this tick is in the shard's journal.
+    /// Outcomes of this session's commands that ran this tick and commands the shard refused
+    /// without running since the previous frame.
     /// </summary>
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
@@ -4130,7 +4066,6 @@ namespace WorldEngine.Proto.World.V2 {
       seq_ = other.seq_;
       code_ = other.code_;
       message_ = other.message_;
-      tick_ = other.tick_;
       _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
     }
 
@@ -4182,22 +4117,6 @@ namespace WorldEngine.Proto.World.V2 {
       }
     }
 
-    /// <summary>Field number for the "tick" field.</summary>
-    public const int TickFieldNumber = 4;
-    private ulong tick_;
-    /// <summary>
-    /// The tick that answered the command, in a reply that travels in a ReplyBatch. Zero in a reply
-    /// of a TickFrame, which is of the frame's tick or was given without one.
-    /// </summary>
-    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
-    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public ulong Tick {
-      get { return tick_; }
-      set {
-        tick_ = value;
-      }
-    }
-
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public override bool Equals(object other) {
@@ -4216,7 +4135,6 @@ namespace WorldEngine.Proto.World.V2 {
       if (Seq != other.Seq) return false;
       if (Code != other.Code) return false;
       if (Message != other.Message) return false;
-      if (Tick != other.Tick) return false;
       return Equals(_unknownFields, other._unknownFields);
     }
 
@@ -4227,7 +4145,6 @@ namespace WorldEngine.Proto.World.V2 {
       if (Seq != 0UL) hash ^= Seq.GetHashCode();
       if (Code != global::WorldEngine.Proto.World.V2.ReplyCode.Unspecified) hash ^= Code.GetHashCode();
       if (Message.Length != 0) hash ^= Message.GetHashCode();
-      if (Tick != 0UL) hash ^= Tick.GetHashCode();
       if (_unknownFields != null) {
         hash ^= _unknownFields.GetHashCode();
       }
@@ -4258,10 +4175,6 @@ namespace WorldEngine.Proto.World.V2 {
         output.WriteRawTag(26);
         output.WriteString(Message);
       }
-      if (Tick != 0UL) {
-        output.WriteRawTag(32);
-        output.WriteUInt64(Tick);
-      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(output);
       }
@@ -4284,10 +4197,6 @@ namespace WorldEngine.Proto.World.V2 {
         output.WriteRawTag(26);
         output.WriteString(Message);
       }
-      if (Tick != 0UL) {
-        output.WriteRawTag(32);
-        output.WriteUInt64(Tick);
-      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(ref output);
       }
@@ -4306,9 +4215,6 @@ namespace WorldEngine.Proto.World.V2 {
       }
       if (Message.Length != 0) {
         size += 1 + pb::CodedOutputStream.ComputeStringSize(Message);
-      }
-      if (Tick != 0UL) {
-        size += 1 + pb::CodedOutputStream.ComputeUInt64Size(Tick);
       }
       if (_unknownFields != null) {
         size += _unknownFields.CalculateSize();
@@ -4331,9 +4237,6 @@ namespace WorldEngine.Proto.World.V2 {
       if (other.Message.Length != 0) {
         Message = other.Message;
       }
-      if (other.Tick != 0UL) {
-        Tick = other.Tick;
-      }
       _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
     }
 
@@ -4365,10 +4268,6 @@ namespace WorldEngine.Proto.World.V2 {
             Message = input.ReadString();
             break;
           }
-          case 32: {
-            Tick = input.ReadUInt64();
-            break;
-          }
         }
       }
     #endif
@@ -4398,207 +4297,6 @@ namespace WorldEngine.Proto.World.V2 {
           }
           case 26: {
             Message = input.ReadString();
-            break;
-          }
-          case 32: {
-            Tick = input.ReadUInt64();
-            break;
-          }
-        }
-      }
-    }
-    #endif
-
-  }
-
-  /// <summary>
-  /// ReplyBatch carries replies outside a tick frame: the replies to the session's commands that the
-  /// game declared durable. A shard that keeps a journal sends the reply to such a command only once
-  /// the tick that answered it is in the journal, which is after that tick's frame and may be after
-  /// the frames of later ticks; it is in no TickFrame. A client completes the commands by seq, as it
-  /// does for the replies of a frame. A reply whose seq no command is waiting under is ignored.
-  /// </summary>
-  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
-  public sealed partial class ReplyBatch : pb::IMessage<ReplyBatch>
-  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
-      , pb::IBufferMessage
-  #endif
-  {
-    private static readonly pb::MessageParser<ReplyBatch> _parser = new pb::MessageParser<ReplyBatch>(() => new ReplyBatch());
-    private pb::UnknownFieldSet _unknownFields;
-    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
-    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public static pb::MessageParser<ReplyBatch> Parser { get { return _parser; } }
-
-    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
-    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public static pbr::MessageDescriptor Descriptor {
-      get { return global::WorldEngine.Proto.World.V2.FrameReflection.Descriptor.MessageTypes[13]; }
-    }
-
-    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
-    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    pbr::MessageDescriptor pb::IMessage.Descriptor {
-      get { return Descriptor; }
-    }
-
-    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
-    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public ReplyBatch() {
-      OnConstruction();
-    }
-
-    partial void OnConstruction();
-
-    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
-    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public ReplyBatch(ReplyBatch other) : this() {
-      replies_ = other.replies_.Clone();
-      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
-    }
-
-    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
-    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public ReplyBatch Clone() {
-      return new ReplyBatch(this);
-    }
-
-    /// <summary>Field number for the "replies" field.</summary>
-    public const int RepliesFieldNumber = 1;
-    private static readonly pb::FieldCodec<global::WorldEngine.Proto.World.V2.Reply> _repeated_replies_codec
-        = pb::FieldCodec.ForMessage(10, global::WorldEngine.Proto.World.V2.Reply.Parser);
-    private readonly pbc::RepeatedField<global::WorldEngine.Proto.World.V2.Reply> replies_ = new pbc::RepeatedField<global::WorldEngine.Proto.World.V2.Reply>();
-    /// <summary>
-    /// The replies, in the order the shard answered the commands.
-    /// </summary>
-    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
-    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public pbc::RepeatedField<global::WorldEngine.Proto.World.V2.Reply> Replies {
-      get { return replies_; }
-    }
-
-    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
-    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public override bool Equals(object other) {
-      return Equals(other as ReplyBatch);
-    }
-
-    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
-    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public bool Equals(ReplyBatch other) {
-      if (ReferenceEquals(other, null)) {
-        return false;
-      }
-      if (ReferenceEquals(other, this)) {
-        return true;
-      }
-      if(!replies_.Equals(other.replies_)) return false;
-      return Equals(_unknownFields, other._unknownFields);
-    }
-
-    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
-    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public override int GetHashCode() {
-      int hash = 1;
-      hash ^= replies_.GetHashCode();
-      if (_unknownFields != null) {
-        hash ^= _unknownFields.GetHashCode();
-      }
-      return hash;
-    }
-
-    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
-    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public override string ToString() {
-      return pb::JsonFormatter.ToDiagnosticString(this);
-    }
-
-    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
-    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public void WriteTo(pb::CodedOutputStream output) {
-    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
-      output.WriteRawMessage(this);
-    #else
-      replies_.WriteTo(output, _repeated_replies_codec);
-      if (_unknownFields != null) {
-        _unknownFields.WriteTo(output);
-      }
-    #endif
-    }
-
-    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
-    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
-    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
-      replies_.WriteTo(ref output, _repeated_replies_codec);
-      if (_unknownFields != null) {
-        _unknownFields.WriteTo(ref output);
-      }
-    }
-    #endif
-
-    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
-    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public int CalculateSize() {
-      int size = 0;
-      size += replies_.CalculateSize(_repeated_replies_codec);
-      if (_unknownFields != null) {
-        size += _unknownFields.CalculateSize();
-      }
-      return size;
-    }
-
-    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
-    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public void MergeFrom(ReplyBatch other) {
-      if (other == null) {
-        return;
-      }
-      replies_.Add(other.replies_);
-      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
-    }
-
-    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
-    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    public void MergeFrom(pb::CodedInputStream input) {
-    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
-      input.ReadRawMessage(this);
-    #else
-      uint tag;
-      while ((tag = input.ReadTag()) != 0) {
-      if ((tag & 7) == 4) {
-        // Abort on any end group tag.
-        return;
-      }
-      switch(tag) {
-          default:
-            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
-            break;
-          case 10: {
-            replies_.AddEntriesFrom(input, _repeated_replies_codec);
-            break;
-          }
-        }
-      }
-    #endif
-    }
-
-    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
-    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
-    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
-    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
-      uint tag;
-      while ((tag = input.ReadTag()) != 0) {
-      if ((tag & 7) == 4) {
-        // Abort on any end group tag.
-        return;
-      }
-      switch(tag) {
-          default:
-            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
-            break;
-          case 10: {
-            replies_.AddEntriesFrom(ref input, _repeated_replies_codec);
             break;
           }
         }

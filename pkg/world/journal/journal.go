@@ -15,9 +15,8 @@ import (
 )
 
 var (
-	// ErrFailed is returned once the journal has stopped because its storage failed, or because a
-	// tick's commit record could not be logged. The cause is wrapped with it. A failed journal
-	// accepts nothing more: the host stops the shard.
+	// ErrFailed is returned once the journal has stopped because its storage failed. The cause is
+	// wrapped with it. A failed journal accepts nothing more: the host stops the shard.
 	ErrFailed = errors.New("journal: the journal has failed")
 	// ErrClosed is returned by a journal that has been closed.
 	ErrClosed = errors.New("journal: the journal is closed")
@@ -92,8 +91,8 @@ type Options struct {
 	// is written into every segment header and every snapshot.
 	//
 	// When it is set, Recover refuses unapplied history that another version wrote (see
-	// ErrSimVersion), and a record of another version counts as written by another build: a
-	// replay runs it without checking its digests, and counts it unverified. The zero value means
+	// ErrSimVersion) or whose schema or config hash differs (ErrBuildMismatch). A
+	// replay counts another build’s records as unverified. The zero value means
 	// that the build does not know its version: nothing is refused for it, and the versions in the
 	// log are not compared.
 	SimVersion [32]byte
@@ -107,10 +106,7 @@ type Options struct {
 	// OnRecoveredTick, when set, is called by Recover with the result of every tick it runs again,
 	// in order: the ticks replayed from the log, and the last one, which is run as a live tick when
 	// the log has no commit record for it. A host that derives something from results, such as an
-	// outbox or what its sessions remember of their commands, rebuilds it from these. The reply of
-	// a replayed tick to a durable command is the one its commit record holds, which is what the
-	// command's sender was told (see the package documentation). A result is valid until the call
-	// returns.
+	// outbox, rebuilds it from these. A result is valid until the call returns.
 	OnRecoveredTick func(res world.TickResult)
 	// SnapshotExtra, when set, gives every snapshot a section of the host's: bytes the journal
 	// stores with the state and does not read. It is called on the goroutine that drives the
@@ -304,8 +300,6 @@ type Journal struct {
 	// lastRecord is the tick of the last record in the log, this run's or an earlier one's. It is
 	// the base of the next segment: see segmentHeader.
 	lastRecord uint64
-	// durableInputs is scratch for commit: the indexes of a tick's inputs that are durable commands.
-	durableInputs []int
 
 	// synced is the number of log entries the writer has made durable.
 	synced atomic.Uint64
@@ -479,32 +473,12 @@ func (j *Journal) mark(kind entryKind, tick world.TickNum, digest uint64) error 
 	return nil
 }
 
-// commit appends the commit record of a tick that has just committed: its number, the digest it
-// left, and the replies it gave to durable commands. inputs are the inputs of the tick's record
-// and replies the tick's replies, one per input. Unlike the other entries it does not wake the
-// writer: it rides in the batch the next record starts, which every tick's record does, so a tick
-// costs one sync and not two. A Sync, a snapshot or a halt takes it along as well. The tick is
-// durable once its commit record is: see Durable.
-//
-// A durable command's reply goes no further than the shard until its tick is durable, and so
-// until the commit record that holds it is: what the command's sender is told is what the log
-// says the command was answered, and what a recovery and a replay answer it.
-func (j *Journal) commit(
-	tick world.TickNum, digest uint64, inputs []world.Input, replies []world.Reply,
-) error {
-	durable := j.types.durableInputs(j.durableInputs[:0], inputs)
-	j.durableInputs = durable
-
-	if len(replies) < len(inputs) {
-		return j.stop(fmt.Errorf("journal: tick %d has %d replies for %d inputs", tick, len(replies), len(inputs)))
-	}
-
-	if n := commitLen(uint64(tick), durable, replies); n > maxFrameLen {
-		return j.stop(fmt.Errorf(
-			"journal: the commit record of tick %d would take %d bytes, more than the %d an entry of the log holds: "+
-				"the replies to its durable commands are too long", tick, n, maxFrameLen))
-	}
-
+// commit appends the commit record of a tick that has just committed: its number and the digest
+// it left. Unlike the other entries it does not wake the writer: it rides in the batch the next
+// record starts, which every tick's record does, so a tick costs one sync and not two. A Sync, a
+// snapshot or a halt takes it along as well. The tick is durable once its commit record is: see
+// Durable.
+func (j *Journal) commit(tick world.TickNum, digest uint64) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
@@ -513,26 +487,13 @@ func (j *Journal) commit(
 	}
 
 	before := len(j.pending)
-	j.pending = appendCommit(j.pending, uint64(tick), digest, durable, replies)
+	j.pending = appendMarker(j.pending, kindCommit, uint64(tick), digest)
 	j.seq++
 	j.pendingSeq = j.seq
 	j.segBytes += len(j.pending) - before
 	j.stats.Bytes += uint64(len(j.pending) - before) //nolint:gosec // a slice grew
 
 	return nil
-}
-
-// stop fails the journal with err, about a tick whose commit record cannot be logged, and returns
-// the journal's error. Nothing is logged after the tick's record, not even the snapshot a clean
-// close takes: that snapshot would hold the tick's effects without the replies the log could not.
-// A restart runs the tick again from its record.
-func (j *Journal) stop(err error) error {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-
-	j.fail(err)
-
-	return j.err
 }
 
 // Flush hands what is pending to the writer now instead of with the next tick's record, and

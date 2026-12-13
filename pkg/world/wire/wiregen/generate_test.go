@@ -318,15 +318,41 @@ func TestGenerateChecksTheLocksActualName(t *testing.T) {
 		e.current()
 	})
 
-	t.Run("a name of the caller's own has no old name", func(t *testing.T) {
+	t.Run("a custom path cannot remove the package's embedded lock", func(t *testing.T) {
 		t.Parallel()
 
 		e := newEvolving(t)
 		e.write(wiregen.Options{})
-		require.NoError(t, os.WriteFile(e.path("cardinal.lock"), []byte(e.read("world.lock")), 0o600))
 
+		for _, name := range []string{"custom.lock", "other/world.lock"} {
+			_, err := e.generate(wiregen.Options{LockPath: e.path(name)})
+			require.ErrorIs(t, err, wiregen.ErrSource)
+		}
+
+		require.NoError(t, os.Rename(e.path("world.lock"), e.path("cardinal.lock")))
 		_, err := e.generate(wiregen.Options{LockPath: e.path("custom.lock")})
+		require.ErrorIs(t, err, wiregen.ErrOldLock)
+	})
+
+	t.Run("a standalone custom lock still works", func(t *testing.T) {
+		t.Parallel()
+
+		e := newEvolving(t)
+		result, err := e.generate(wiregen.Options{LockPath: e.path("custom.lock")})
 		require.NoError(t, err)
+		require.NoError(t, result.Write())
+		assert.FileExists(t, e.path("custom.lock"))
+		assert.NotContains(t, e.read("wire.gen.go"), "//go:embed")
+	})
+
+	t.Run("outputs must have distinct paths", func(t *testing.T) {
+		t.Parallel()
+
+		e := newEvolving(t)
+		for _, name := range []string{"world.lock", "wire.gen.go"} {
+			_, err := e.generate(wiregen.Options{ProtoPath: e.path(name)})
+			require.ErrorIs(t, err, wiregen.ErrSource)
+		}
 	})
 
 	t.Run("a cardinal.lock that links to nothing is there", func(t *testing.T) {

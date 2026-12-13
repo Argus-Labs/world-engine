@@ -38,10 +38,9 @@ func bindShard(t testing.TB, shard *world.Shard) (*wire.Lock, *wire.Catalog) {
 // restored shard must have the same digest at that tick and on each of the following 200 ticks,
 // given the same inputs: restoring is invisible.
 //
-// The run has everything a snapshot carries. Abilities, DoTs and buffs are children of the entity
-// they act on; combat's queue of health intents and the referee's two queues hold items between
-// ticks; the match ends twice, which resets the run, and one snapshot is taken right after a
-// reset, when the Init systems are due.
+// Each player has a child entity. The health intent queue and both referee queues hold items
+// between ticks. The match ends twice. One snapshot is taken immediately after a reset, when
+// the Init systems are due.
 //
 // It runs once with the codecs built from reflection, and once under the checked-in combat lock
 // extended with the referee's types: combat's types then have their generated codecs, which is
@@ -300,7 +299,7 @@ func TestSnapshotIsTheSnapshotMessage(t *testing.T) {
 		}
 	}
 
-	assert.Positive(t, children, "the simulation's abilities are children of their player")
+	assert.Positive(t, children, "each player has a child with a position")
 
 	// Queues are in type-ID order and hold their items front first.
 	require.Len(t, msg.GetQueues(), 1)
@@ -395,7 +394,7 @@ func TestSnapshotRejectsMalformed(t *testing.T) {
 	require.Len(t, good.GetQueues(), 1)
 	require.GreaterOrEqual(t, len(good.GetQueues()[0].GetItems()), 2)
 
-	// A slot that holds a child: the simulation's abilities are children of their player.
+	// A slot that holds a child: each player has a child with a position.
 	child := slices.IndexFunc(good.GetEntities().GetParentGenerations(), func(g uint32) bool { return g != 0 })
 	require.GreaterOrEqual(t, child, 0)
 

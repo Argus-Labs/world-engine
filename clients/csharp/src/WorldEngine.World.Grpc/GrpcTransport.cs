@@ -44,7 +44,7 @@ namespace WorldEngine.World.Grpc
     /// ends it only when the HTTP handler notices, so configure the handler's keep-alive pings.
     /// </para>
     /// </remarks>
-    public sealed class GrpcTransport : ITransport, IDisposable
+    public sealed class GrpcTransport : ITransport, IBacklogDrain, IDisposable
     {
         private const string Service = "worldengine.world.v2.SessionService";
 
@@ -89,6 +89,7 @@ namespace WorldEngine.World.Grpc
         // The shard's goodbye, once it has arrived: written by the receiving task, under _gate.
         private Goodbye? _goodbye;
         private bool _saidGoodbye;
+        private int _draining;
 
         /// <summary>
         /// Makes a transport for one stream. Nothing is sent until the session's hello, which
@@ -204,7 +205,7 @@ namespace WorldEngine.World.Grpc
 
         public void Send(ReadOnlySpan<byte> message)
         {
-            if (Volatile.Read(ref _ended) || Volatile.Read(ref _saidGoodbye))
+            if (Volatile.Read(ref _ended) || Volatile.Read(ref _saidGoodbye) || Volatile.Read(ref _draining) != 0)
             {
                 return;
             }
@@ -217,6 +218,22 @@ namespace WorldEngine.World.Grpc
         public void Close() => Finish(StreamEnd.Closed, new Status(StatusCode.Cancelled, "the client closed the stream"));
 
         public void Dispose() => Close();
+
+        void IBacklogDrain.DrainAfterOverflow() => DrainAfterOverflow();
+
+        private void DrainAfterOverflow()
+        {
+            if (Goodbye.HasValue)
+            {
+                Close();
+            }
+            else if (Interlocked.Exchange(ref _draining, 1) == 0 && !Volatile.Read(ref _ended))
+            {
+                // Give buffered frames a chance to yield a replacement notice. A live stream
+                // may never send one. Cancellation also releases a blocked MoveNext.
+                _cancel.CancelAfter(TimeSpan.FromMilliseconds(250));
+            }
+        }
 
         private CallOptions Options => new CallOptions(_headers, cancellationToken: _cancel.Token);
 
@@ -255,7 +272,7 @@ namespace WorldEngine.World.Grpc
                 {
                     await _wake.WaitAsync(_cancel.Token).ConfigureAwait(false);
 
-                    while (!Volatile.Read(ref _saidGoodbye) && _outgoing.TryDequeue(out Raw? message))
+                    while (Volatile.Read(ref _draining) == 0 && !Volatile.Read(ref _saidGoodbye) && _outgoing.TryDequeue(out Raw? message))
                     {
                         if (!_started)
                         {
@@ -471,12 +488,16 @@ namespace WorldEngine.World.Grpc
                     // A goodbye is kept before it is queued: if the session falls behind and
                     // drops it, it still says why the stream ended (End).
                     bool goodbye = NoteGoodbye(message.Memory.Span);
-                    Task<bool> added = _incoming.Add(message.Memory.Span);
+                    Task<bool>? added = Volatile.Read(ref _draining) == 0 ? _incoming.Add(message.Memory.Span) : null;
                     message.Return();
-                    if (!await added.ConfigureAwait(false))
+                    if (added == null || !await added.ConfigureAwait(false))
                     {
-                        // The session fell behind (it ends the stream at its next Poll), or gave
-                        // the stream up.
+                        if (!goodbye && _incoming.Overflowed && !_cancel.IsCancellationRequested)
+                        {
+                            DrainAfterOverflow();
+                            continue;
+                        }
+
                         status = new Status(StatusCode.Cancelled, "the client fell behind the stream");
                         break;
                     }

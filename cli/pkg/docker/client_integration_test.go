@@ -1,38 +1,41 @@
 //go:build integration
 
-package docker
+package docker_test
 
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/argus-labs/world-engine/cli/pkg/docker"
 	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
 	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
+	"github.com/argus-labs/world-engine/cli/pkg/worldscaffold"
 )
 
-// TestBuildWorldImagesWithKo_BareBoneTemplate exercises the World image
-// build path using the bare-bone template world project embedded in this
-// repository and loads the resulting image into the local Docker daemon.
-func TestBuildWorldImagesWithKo_BareBoneTemplate(t *testing.T) {
-	t.Log("This test requires a running Docker daemon and network access.")
+// TestBuildWorldImages_BareBoneTemplate builds the real starter against this checkout.
+// Vendor in the disposable project because Docker cannot follow a local replace outside it.
+func TestBuildWorldImages_BareBoneTemplate(t *testing.T) {
+	root, err := filepath.Abs("../../..")
+	require.NoError(t, err)
+	bare, err := worldscaffold.GetTemplateByName("bare")
+	require.NoError(t, err)
+	templateDir := filepath.Join(t.TempDir(), "test-world")
+	_, err = worldscaffold.Instantiate(t.Context(), *bare, worldscaffold.Source{Dir: root}, templateDir)
+	require.NoError(t, err)
 
-	// Resolve the test template directory relative to this file.
-	_, filename, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed")
-	}
+	for _, step := range []string{"tidy", "vendor"} {
+		cmd := exec.CommandContext(t.Context(), "go", "mod", step)
+		cmd.Dir = templateDir
 
-	pkgDir := filepath.Dir(filename)
-	templateDir := filepath.Join(pkgDir, "test", "bare-bone-template")
-
-	// Skip if template directory doesn't exist
-	info, err := os.Stat(templateDir)
-	if err != nil || !info.IsDir() {
-		t.Skipf("bare-bone-template directory not found at %s: %v (skipping test)", templateDir, err)
+		cmd.Env = append(os.Environ(), "GOWORK=off")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "go mod %s: %s", step, out)
 	}
 
 	// Load the template world.toml.
@@ -48,7 +51,7 @@ func TestBuildWorldImagesWithKo_BareBoneTemplate(t *testing.T) {
 		WorldToml: worldCfg,
 	}
 
-	client, err := NewClient(cfg, nil)
+	client, err := docker.NewClient(cfg, nil)
 	if err != nil {
 		t.Skipf("skipping World integration test; Docker not available: %v", err)
 	}

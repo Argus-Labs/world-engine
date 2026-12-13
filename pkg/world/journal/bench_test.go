@@ -212,8 +212,8 @@ func (c journaledTick) run(b *testing.B) {
 	}
 }
 
-// BenchmarkTierSCombatTick is criterion 4's first half: the tier S combat tick without a journal
-// and with one. The difference between Bare and a Journal case is what the log costs a tick.
+// BenchmarkTierSCombatTick measures four player commands per tick on a shard with 200 extra
+// position rows. Compare Bare with the journal cases to measure the cost of logging.
 //
 // The journal's work is in two places: the tick loop encodes the record and hands it over, and the
 // writer's goroutine writes it and syncs it. Every case waits for the writer before the clock
@@ -225,25 +225,8 @@ func (c journaledTick) run(b *testing.B) {
 //   - JournalFile writes to a file and syncs every batch, which is the default policy.
 //   - JournalFileNoSync writes to a file and leaves syncing to the operating system.
 //
-// The tick loop's side of the journal allocates nothing (TestAppendAllocatesNothing). The writer
-// decodes no record of this tick: none of the combat inputs is of a type that can nest without
-// limit (TestCombatInputsAreNotChecked). What the writer's goroutine does allocate is a deadline
-// for each call to the storage, a context of four allocations: eight for a batch that is written
-// and synced, four for one that is only written, however many records are in it. So allocs/op is
-// Bare's eight and eight divided by records/batch, or four divided by it in JournalFileNoSync;
-// in a Paced case, where every record is a batch, it is BarePaced's count and eight more.
-//
-// A loop that never rests hands the writer hundreds of ticks at a time, and one sync covers them
-// all. A shard at twenty ticks a second hands it one. The Paced cases do that: the loop rests after
-// every tick, the writer is woken for every tick, and with a file every tick has a sync of its
-// own. Their ns/op is mostly the rest. append-ns/op is the time the tick loop spends handing the
-// record to the journal, which is all the journal costs the loop, and tick-ns/op the time in the
-// tick itself. Both are several times what they are in a loop that never rests, journal or no
-// journal, because the processor has gone on to other things in between: compare BarePaced's
-// tick-ns/op with Bare's ns/op. Run the Paced cases with -cpu 1 and with more: with one processor
-// JournalFilePaced's tick-ns/op has measured well above BarePaced's, and with six it has not.
-//
-// B/record is the size of one tick's record in the log.
+// The paced cases rest between ticks to give the writer time to finish each batch.
+// Compare records/batch and append-ns/op across the paced and unpaced cases.
 func BenchmarkTierSCombatTick(b *testing.B) {
 	b.Run("Bare", func(b *testing.B) {
 		cw := newCombatWorld(b, tierS())
@@ -297,7 +280,7 @@ func BenchmarkTierSCombatTick(b *testing.B) {
 	}
 }
 
-// BenchmarkTierRSnapshot is criterion 4's second half: what a snapshot of 2,000 entities costs.
+// BenchmarkTierRSnapshot measures the cost of a snapshot of 2,000 entities.
 //
 //   - Encode is wire.AppendState of the shard's state into a buffer that is reused.
 //   - Take is everything the tick loop does at a snapshot tick: the envelope, the same encoding,

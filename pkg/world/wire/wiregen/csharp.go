@@ -106,6 +106,11 @@ func (r *Result) AddCSharp(opts CSharpOptions) error {
 	}
 
 	r.Files = append(r.Files, file)
+	if err := distinctOutputs(r.Files); err != nil {
+		r.Files = r.Files[:len(r.Files)-1]
+
+		return err
+	}
 
 	return nil
 }

@@ -50,8 +50,7 @@ type Job struct {
 	Due world.TickNum
 }
 
-// Bump adds to the tally. A bump of zero is rejected. It is the lab's durable command: the commit
-// record of every tick that runs one holds the reply.
+// Bump adds to the tally. A bump of zero is rejected.
 type Bump struct {
 	By   uint64
 	Note string
@@ -361,7 +360,7 @@ func labModule(cfg labConfig) world.ModuleDef {
 		world.Singleton[Runs](world.PerShard),
 		world.Component[Cell](),
 		world.Queue[Job](),
-		world.Command[Bump](world.Durable()),
+		world.Command[Bump](),
 		world.Command[Tree](),
 		world.Command[Poison](),
 		world.Command[Spawn](),

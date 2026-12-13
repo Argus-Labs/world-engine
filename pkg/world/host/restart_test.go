@@ -56,10 +56,8 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// childGame is the game the child serves: combat, whose hits are not durable, and the vault, whose
-// deposits are.
 func childGame() []world.ModuleDef {
-	return game(childPlayers, transport.Module(), vaultModule(world.Durable()))
+	return game(childPlayers, transport.Module())
 }
 
 // childMain is the main function of a game, as a game writes it: its lock and codecs, what it
@@ -312,16 +310,13 @@ func (c *child) wait() error {
 // The test
 // -------------------------------------------------------------------------------------------------
 
-// volley sends rounds of commands for each player, a hit and a deposit a round, and waits until
-// every command a player has sent has its reply. The deposit is durable, and is the later of the
-// two: when a volley is over, the journal has every tick that ran one of its commands.
+// volley sends hits and waits for every reply.
 func volley(t *testing.T, crowd []*player, streams []*stream, rounds int) {
 	t.Helper()
 
 	for range rounds {
 		for i, p := range crowd {
 			p.hit(streams[i])
-			p.deposit(streams[i])
 		}
 	}
 
@@ -355,15 +350,8 @@ func playUntil(t *testing.T, crowd []*player, streams []*stream, until world.Tic
 // does not.
 //
 // While the journal's disk hangs the shard goes on ticking, and its sessions go on getting the
-// frames: the state of ticks the journal does not have, and in them the replies to the commands
-// that are not durable. The replies to the durable commands wait. So when the process is killed,
-// every client holds state and acknowledgements of ticks that are gone, and no client holds a
-// reply to a durable command of one. The shard comes back at the last tick its journal has, lower
-// than what the sessions had seen, under a new stream epoch, with the clients' sequence spaces as
-// they were. The clients send again what they have no reply to: the durable commands of the lost
-// ticks, which run now. The commands that were acknowledged from a lost tick are not sent again,
-// and are in no tick: lost acknowledgements, which is what a game gets for a command it does not
-// declare durable. No command of either kind runs twice.
+// frames and replies from ticks the process will lose. The new baseline rolls the clients
+// back, and already answered commands must not run again.
 //
 // It is not parallel: it shares its processors with a second process.
 func TestKillAndRestart(t *testing.T) {
@@ -427,14 +415,12 @@ func TestKillAndRestart(t *testing.T) {
 	// The journal's writer hung in a write no later than this tick.
 	hung := height()
 
-	// Commands that are sent now run in ticks the journal does not have: a hit and a deposit a
-	// round.
+	// These hits cannot reach the log.
 	const unlogged = 3
 
 	for range unlogged {
 		for i, p := range crowd {
 			p.hit(streams[i])
-			p.deposit(streams[i])
 		}
 	}
 
@@ -447,8 +433,6 @@ func TestKillAndRestart(t *testing.T) {
 		return ran >= hung+lost
 	}, time.Minute, 5*time.Millisecond, "the shard stopped ticking when its disk hung")
 
-	// Nor do the sessions: each has the frames of those ticks, and in them the replies to its
-	// hits. The replies to its deposits wait for a journal that does not answer.
 	seen := make([]world.TickNum, childPlayers)
 
 	for i, l := range streams {
@@ -456,7 +440,7 @@ func TestKillAndRestart(t *testing.T) {
 
 		require.Eventually(
 			t,
-			func() bool { return l.tick() >= hung+lost && p.unanswered() == unlogged },
+			func() bool { return l.tick() >= hung+lost && p.unanswered() == 0 },
 			time.Minute,
 			time.Millisecond,
 			"player %d: at tick %d with %d commands unanswered",
@@ -499,9 +483,8 @@ func TestKillAndRestart(t *testing.T) {
 	require.LessOrEqual(t, two.tick, hung, "the shard came back with a tick its journal could not have")
 	require.LessOrEqual(t, two.tick+lost, ran, "the shard came back with ticks it ran after its journal hung")
 
-	// What each client holds of the ticks that are gone, now that its stream has ended and nothing
-	// more can reach it: state, the acknowledgements of the hits it sent while the disk hung, and
-	// no reply to a deposit.
+	// Count every reply from after the recovered tick, including writes racing the stall.
+	lostHits := make([]int64, childPlayers)
 	lostAcks := 0
 
 	for i, p := range crowd {
@@ -511,30 +494,22 @@ func TestKillAndRestart(t *testing.T) {
 
 		acks := 0
 
-		for seq, how := range p.told {
-			if how.tick <= two.tick {
+		for _, tick := range p.told {
+			if tick <= two.tick {
 				continue
 			}
-
-			_, durable := p.slips[seq]
-
-			require.False(t, durable || how.batch,
-				"player %d: durable command %d was answered from tick %d, and the shard came back at %d",
-				i, seq, how.tick, two.tick)
 
 			acks++
 		}
 
 		unanswered := len(p.pending)
 
-		for seq := range p.pending {
-			require.Contains(t, p.slips, seq, "player %d: command %d, which is not durable, has no reply", i, seq)
-		}
-
 		p.mu.Unlock()
 
-		require.Equal(t, unlogged, acks, "player %d: acknowledgements of ticks that are gone", i)
-		require.Equal(t, unlogged, unanswered, "player %d: durable commands of ticks that are gone", i)
+		require.GreaterOrEqual(t, acks, unlogged)
+		require.Zero(t, unanswered)
+
+		lostHits[i] = int64(acks)
 
 		lostAcks += acks
 	}
@@ -572,36 +547,28 @@ func TestKillAndRestart(t *testing.T) {
 
 		require.True(t, kept, "player %d was not told the reconnect token it held", i)
 
-		// What had no reply when the process died goes out again, under the numbers it had: the
-		// deposits of the lost ticks. The hits of those ticks have their replies, and stay unsent.
 		resent += p.unanswered()
 
 		p.resend(l)
 	}
 
-	require.Equal(t, unlogged*childPlayers, resent)
+	require.Zero(t, resent)
 
 	playUntil(t, crowd, streams, two.tick+stretch)
 
-	// Every command was answered exactly once, by one process or the other: a deposit in a reply
-	// batch, a hit in a frame.
-	commands, deposits := 0, 0
+	commands := 0
 
 	for i, p := range crowd {
 		p.mu.Lock()
 
 		for seq := uint64(1); seq <= p.seq; seq++ {
 			require.Equal(t, 1, p.replies[seq], "player %d: command %d", i, seq)
-
-			_, durable := p.slips[seq]
-			require.Equal(t, durable, p.told[seq].batch, "player %d: command %d", i, seq)
 		}
 
 		require.Len(t, p.codes, 1, "player %d was answered %v", i, p.codes)
 		require.Equal(t, int(p.seq), p.codes[worldv2.ReplyCode_REPLY_CODE_OK], "player %d", i)
 
 		commands += int(p.seq)
-		deposits += len(p.slips)
 		p.mu.Unlock()
 	}
 
@@ -634,27 +601,14 @@ func TestKillAndRestart(t *testing.T) {
 
 	third := serve(t, opts, mods)
 
-	// No command ran twice, whichever process ran it. A deposit pays its slip in once, and every
-	// deposit ran: the ones of the lost ticks in the second process. A hit takes one point off
-	// the hero of the player that sent it, and every hit landed once but the ones acknowledged
-	// from the lost ticks, which are in no tick.
+	// Every hit ran once except those in ticks the restart rolled back.
 	for i, p := range crowd {
 		p.mu.Lock()
 
-		slips := make([]int64, 0, len(p.slips))
-		for _, slip := range p.slips {
-			slips = append(slips, slip)
-		}
-
-		hits := int64(p.seq) - int64(len(p.slips))
+		hits := int64(p.seq)
 		p.mu.Unlock()
-
-		for n, runs := range deposited(t, third, slips...) {
-			require.Equal(t, uint32(1), runs, "player %d: the deposit of slip %d ran %d times", i, slips[n], runs)
-		}
-
-		require.Equal(t, int64(heroHP)-(hits-unlogged), health(t, third, i),
-			"player %d sent %d hits, and %d of them were acknowledged from ticks that are gone", i, hits, unlogged)
+		require.Equal(t, int64(heroHP)-(hits-lostHits[i]), health(t, third, i),
+			"player %d sent %d hits, and %d of them were acknowledged from ticks that are gone", i, hits, lostHits[i])
 	}
 
 	require.NoError(t, third.stop())
@@ -671,11 +625,6 @@ func TestKillAndRestart(t *testing.T) {
 	replayed := runMain(options(t, dir, mods), mods, "replay", "--journal", dir)
 	require.Equal(t, host.ExitOK, replayed.code, "%s%s", replayed.stdout, replayed.stderr)
 
-	t.Logf("journal hung by tick %d; the shard ran on to tick %d; killed with the players at ticks %v; recovered at "+
-		"tick %d (%d ticks lost, all of them seen by the sessions); stream epoch %d, then %d; %d commands, %d of "+
-		"them durable; none ran twice; no durable command was answered from a lost tick; %d acknowledgements of "+
-		"commands that are not durable were lost with their ticks; %d durable commands were sent again after the "+
-		"restart and ran then; stopped at tick %d; %s",
-		hung, ran, seen, two.tick, ran-two.tick, one.streamEpoch, two.streamEpoch, commands, deposits, lostAcks,
-		resent, last, strings.TrimSpace(replayed.stdout))
+	t.Logf("recovered at %d, %d commands, %d replies from lost ticks, %s",
+		two.tick, commands, lostAcks, strings.TrimSpace(replayed.stdout))
 }

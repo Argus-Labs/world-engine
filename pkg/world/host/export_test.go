@@ -71,8 +71,7 @@ func (h *Host) Between(ctx context.Context, f func()) error {
 	return h.between(ctx, f)
 }
 
-// Released returns the watermark the tick loop last let go of: the sessions have been handed the
-// held replies of every tick up to it. Call it on the loop's goroutine, from Between.
+// Released returns the last watermark seen by the loop. Call it from Between.
 func (h *Host) Released() world.TickNum {
 	return h.loop.durable
 }

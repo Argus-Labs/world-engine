@@ -24,7 +24,6 @@ import (
 //	errFlooded           FLOODED               resource exhausted   EndFailed
 //	errOversized         FLOODED               resource exhausted   EndFailed
 //	errLagged            LAGGED                unavailable          EndUnavailable
-//	errStalled           STALLED               unavailable          EndUnavailable
 //	errClosing           STOPPING              unavailable          EndUnavailable
 //	                     UNSPECIFIED, unknown  any                  EndFailed
 //

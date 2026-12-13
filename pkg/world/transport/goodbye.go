@@ -274,8 +274,6 @@ func goodbyeFor(cause error) (worldv2.GoodbyeReason, bool) {
 		return worldv2.GoodbyeReason_GOODBYE_REASON_FLOODED, true
 	case errors.Is(cause, errLagged):
 		return worldv2.GoodbyeReason_GOODBYE_REASON_LAGGED, true
-	case errors.Is(cause, errStalled):
-		return worldv2.GoodbyeReason_GOODBYE_REASON_STALLED, true
 	case errors.Is(cause, errClosing):
 		return worldv2.GoodbyeReason_GOODBYE_REASON_STOPPING, true
 	default:

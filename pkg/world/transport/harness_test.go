@@ -44,13 +44,7 @@ type Put struct {
 	Pad   string
 }
 
-// Buy is the durable command the tests send: a Put whose sender is answered only once the tick
-// that ran it is durable. A negative value is rejected.
-type Buy struct {
-	Value int64
-}
-
-// Applied counts the Put and Buy commands that ran, by value: a command that ran twice shows here.
+// Applied counts the Put commands that ran, by value: a command that ran twice shows here.
 type Applied struct {
 	Runs world.Map[int64, uint32]
 }
@@ -82,7 +76,6 @@ func (s clockSystem) Run(world.Tick) {
 
 type putSystem struct {
 	Puts     world.Cmds[Put]
-	Buys     world.Cmds[Buy]
 	Applied  world.WriteSingleton[Applied]
 	Notes    world.Write[Note]
 	Entities world.Entities
@@ -90,7 +83,6 @@ type putSystem struct {
 
 func (s putSystem) Run(world.Tick) {
 	s.Puts.Each(func(cmd world.Cmd[Put]) error { return s.put(cmd.Sender, cmd.Body.Value) })
-	s.Buys.Each(func(cmd world.Cmd[Buy]) error { return s.put(cmd.Sender, cmd.Body.Value) })
 }
 
 func (s putSystem) put(sender world.Identity, value int64) error {
@@ -155,7 +147,6 @@ func probeModule(extra ...world.Part) world.ModuleDef {
 		world.Singleton[Seen](world.Public),
 		world.Component[Note](world.Owner),
 		world.Command[Put](),
-		world.Command[Buy](world.Durable()),
 		world.Signal[Blast](world.External),
 		world.Event[Blob](),
 		world.System[clockSystem](),
@@ -201,12 +192,8 @@ type harness struct {
 	srv     *transport.Server
 	http    *httptest.Server
 	putID   uint32
-	buyID   uint32
 	blobID  uint32
 
-	// behind, while set, keeps tick from telling the server that the tick it ran is durable: the
-	// test plays a journal that is behind, and says what is durable itself.
-	behind atomic.Bool
 	// logging makes tick keep what a journal would have of each tick, in logged: its number and
 	// its replies as the shard gave them, before the server put the clients' numbers in them.
 	logging bool
@@ -270,7 +257,6 @@ func newHarnessOf(t *testing.T, game harnessGame, tune func(*transport.Options))
 
 	opts := transport.Options{
 		Catalog:       catalog,
-		Schema:        shard.Schema(),
 		Builder:       builder,
 		Authenticator: transport.DevAuthenticator{},
 		StreamEpoch:   77,
@@ -292,13 +278,10 @@ func newHarnessOf(t *testing.T, game harnessGame, tune func(*transport.Options))
 	put, ok := catalog.ByName("probe.Put")
 	require.True(t, ok)
 
-	buy, ok := catalog.ByName("probe.Buy")
-	require.True(t, ok)
-
 	blob, ok := catalog.ByName("probe.Blob")
 	require.True(t, ok)
 
-	h.putID, h.buyID, h.blobID = put.ID, buy.ID, blob.ID
+	h.putID, h.blobID = put.ID, blob.ID
 
 	path, handler := srv.Handler()
 	mux := http.NewServeMux()
@@ -358,8 +341,6 @@ func (h *harness) tick() world.TickNum {
 		h.logged = append(h.logged, world.TickResult{Tick: res.Tick, Replies: slices.Clone(res.Replies)})
 	}
 
-	// The replies first: Committed puts the clients' own numbers in them and keeps the ones to
-	// durable commands for itself, and the frames carry what it returns.
 	framed := res
 	framed.Replies = h.srv.Committed(res.Tick, res.Replies[:fromSessions])
 
@@ -368,22 +349,7 @@ func (h *harness) tick() world.TickNum {
 
 	h.srv.Publish(res.Tick, frames)
 
-	// A harness has no journal: a tick is as durable as it gets when it has run, unless the test
-	// plays a journal that is behind.
-	if !h.behind.Load() {
-		h.srv.Release(res.Tick)
-	}
-
 	return res.Tick
-}
-
-// durable tells the server that the journal is durable through a tick, as a journal that was
-// behind does when it has caught up.
-func (h *harness) durable(through world.TickNum) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	h.srv.Release(through)
 }
 
 // poll lets the server see what arrived without running a tick, as a paused host does.
@@ -452,10 +418,6 @@ type client struct {
 	mirror *replica.Mirror
 	cancel context.CancelFunc
 
-	// early are the replies that came in a reply batch before the frame of the tick that answered
-	// them.
-	early *earlyReplies
-
 	mu      sync.Mutex
 	replies map[uint64][]replica.Reply
 	blobs   []uint64
@@ -465,29 +427,6 @@ type client struct {
 	done chan struct{}
 	// hold stops the reader between two messages while it is held.
 	hold sync.Mutex
-}
-
-// earlyReplies are the numbers of the replies a stream was sent in a reply batch before the frame
-// of the tick that answered them: replies the shard let go too soon. They are kept apart from the
-// client, so that the check at the end of the test keeps nothing else of the client alive: a test
-// that opens sessions by the thousand would otherwise hold every one's mirror until it ends.
-type earlyReplies struct {
-	mu   sync.Mutex
-	seqs []uint64
-}
-
-func (e *earlyReplies) add(seq uint64) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	e.seqs = append(e.seqs, seq)
-}
-
-func (e *earlyReplies) all() []uint64 {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	return slices.Clone(e.seqs)
 }
 
 type clientOptions struct {
@@ -629,16 +568,10 @@ func (h *harness) tryOpen(player string, opts clientOptions) (*client, error) {
 		return nil, err
 	}
 
-	early := &earlyReplies{}
 	c := &client{
 		t: h.t, h: h, id: id, sess: sess, mirror: replica.NewMirror(h.catalog), cancel: cancel,
-		early: early, replies: make(map[uint64][]replica.Reply), done: make(chan struct{}),
+		replies: make(map[uint64][]replica.Reply), done: make(chan struct{}),
 	}
-
-	// Whatever the test is about: a reply in a batch follows the frame of the tick it is of.
-	h.t.Cleanup(func() {
-		require.Empty(h.t, early.all(), "stream %s was sent replies ahead of the frames of their ticks", id)
-	})
 
 	go c.read()
 
@@ -690,10 +623,6 @@ func (c *client) read() {
 
 		for _, reply := range c.mirror.Replies() {
 			c.replies[reply.Seq] = append(c.replies[reply.Seq], reply)
-
-			if reply.Tick > c.mirror.Tick() {
-				c.early.add(reply.Seq)
-			}
 		}
 
 		for _, event := range c.mirror.Events() {
@@ -721,16 +650,6 @@ func (c *client) put(seq uint64, value int64) {
 	require.NoError(c.t, err)
 
 	require.NoError(c.t, c.sess.Send(seq, c.h.putID, codec.Append(nil, &Put{Value: value})))
-}
-
-// buy sends the durable command.
-func (c *client) buy(seq uint64, value int64) {
-	c.t.Helper()
-
-	codec, err := wire.CodecFor[Buy](c.h.catalog)
-	require.NoError(c.t, err)
-
-	require.NoError(c.t, c.sess.Send(seq, c.h.buyID, codec.Append(nil, &Buy{Value: value})))
 }
 
 // with runs f with the client's mirror and what it has collected, under the lock its reader

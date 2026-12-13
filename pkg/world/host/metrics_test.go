@@ -182,8 +182,7 @@ func (c collected) histogram(t testing.TB, name, key string) map[string]series {
 
 // between is what collectBetween found between two ticks.
 type between struct {
-	// ticks is the number of ticks the shard has run, and released the watermark the loop last
-	// told the sessions and the links: it has let go of the held replies of every tick up to it.
+	// ticks counts completed ticks. released is the last watermark the loop observed.
 	ticks, released uint64
 	got             collected
 	// elapsed is the time since the test began.
@@ -250,7 +249,7 @@ func TestMetrics(t *testing.T) {
 
 	t.Cleanup(func() { _ = meters.Shutdown(context.Background()) })
 
-	mods := game(players, transport.Module(), troubleModule(), vaultModule(world.Durable()))
+	mods := game(players, transport.Module(), troubleModule())
 	link := &recordingLink{admits: linkAdmits}
 
 	opts := options(t, t.TempDir(), mods)
@@ -290,15 +289,6 @@ func TestMetrics(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 
-	// Durable commands, on one session: their replies are held until the journal has their ticks.
-	const deposits = 12
-
-	for range deposits {
-		crowd[2].deposit(links[2])
-
-		time.Sleep(time.Millisecond)
-	}
-
 	// Commands that do not: a repeat, a type the shard does not have, a payload that does not
 	// decode. And one that aborts its tick.
 	first := crowd[0]
@@ -317,8 +307,8 @@ func TestMetrics(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, links[0].sess.Send(seq+3, boom.ID, boomCodec.Append(nil, &Boom{})))
 
-	// handed is how many commands were handed to a tick: the hits, the deposits, and the Boom.
-	const handed = players*hits + deposits + 1
+	// handed is how many commands were handed to a tick: the hits and the Boom.
+	const handed = players*hits + 1
 
 	// A session replaced by another of its identity, once the shard has every command above: what
 	// a session has sent and the shard has not yet taken is lost with it.
@@ -341,7 +331,7 @@ func TestMetrics(t *testing.T) {
 
 		return stats.Admitted == handed && stats.Unknown == 1 && stats.Malformed == 1 &&
 			stats.Duplicate == 1 && stats.Superseded == 1 && link.committed() >= 4*snapshotEvery &&
-			replacement.tick() > 0 && snapshotsWritten(t, reader) >= 3 && stats.RepliesReleased == deposits
+			replacement.tick() > 0 && snapshotsWritten(t, reader) >= 3
 	}, 60*time.Second, 5*time.Millisecond, "stats: %+v", r.host.SessionStats())
 
 	// The metrics are collected between two ticks, with the count of ticks: every tick is in all
@@ -378,8 +368,8 @@ func TestMetrics(t *testing.T) {
 	// The phases are the tick: they add up to its duration, but for the rounding of the sums.
 	assert.InEpsilon(t, tickDurations.sum, inPhases, 1e-9, "the phases of a tick add up to the tick")
 
-	// The sixth is no part of a tick: telling the sessions and the links how far the journal is
-	// durable, which happens whenever that has moved, and lets the replies to durable commands go.
+	// The sixth is no part of a tick: telling the links how far the journal is
+	// durable, which happens whenever that has moved.
 	// The loop does it once each time it finds the watermark moved, which a tick of its own got to:
 	// one release can cover several ticks, so there are at most as many releases as ticks let go.
 	require.Positive(t, at.released, "the loop let no tick go")
@@ -389,21 +379,6 @@ func TestMetrics(t *testing.T) {
 	assert.Positive(t, release.count)
 	assert.LessOrEqual(t, release.count, at.released)
 	assert.Positive(t, release.sum)
-
-	// The replies to the durable commands, and no others, were held until the journal had their
-	// ticks: each is counted when it is held and again when it is let go. How long they waited is
-	// measured once for each batch of them, and a session's replies of one tick are one batch.
-	assert.Equal(t, map[string]int64{"": deposits}, got.counts(t, host.MetricRepliesHeldCount, ""))
-	assert.Equal(t, map[string]int64{"": deposits}, got.counts(t, host.MetricRepliesReleased, ""))
-
-	held := got.histogram(t, host.MetricRepliesHeld, "")[""]
-	assert.Positive(t, held.count, host.MetricRepliesHeld)
-	assert.LessOrEqual(t, held.count, uint64(deposits), host.MetricRepliesHeld)
-
-	// Every hold began after the test did and ended before the collection: whatever the machine's
-	// load, no batch was held longer than the run.
-	assert.Positive(t, held.sum)
-	assert.LessOrEqual(t, held.sum, float64(held.count)*elapsed.Seconds(), "%s: the sum", host.MetricRepliesHeld)
 
 	// One series per system of the schedule, one value per tick. The tick that aborted ran its
 	// systems up to the one that panicked, and then all of them again.
@@ -439,7 +414,7 @@ func TestMetrics(t *testing.T) {
 	assert.Equal(t, map[string]int64{"": players}, got.counts(t, host.MetricSessions, ""))
 
 	dropped := got.counts(t, host.MetricSessionsDropped, "world.session.reason")
-	assert.Equal(t, map[string]int64{"superseded": 1, "lagged": 0, "flooded": 0, "stalled": 0}, dropped)
+	assert.Equal(t, map[string]int64{"superseded": 1, "lagged": 0, "flooded": 0}, dropped)
 
 	// The replaced session was said goodbye to, and its stream ended one way or another.
 	goodbyes := got.counts(t, host.MetricSessionGoodbyes, "world.goodbye.outcome")
@@ -501,8 +476,7 @@ func TestMetrics(t *testing.T) {
 		host.MetricCommitDuration, host.MetricSessionFrameSize, host.MetricTickFrameSize, host.MetricSessions,
 		host.MetricSessionsDropped, host.MetricSessionGoodbyes, host.MetricInputsAdmitted, host.MetricInputsRejected,
 		host.MetricJournalLagTicks, host.MetricJournalLagBytes, host.MetricSnapshotDuration,
-		host.MetricSnapshotSize, host.MetricShardHalts, host.MetricRepliesHeld, host.MetricRepliesHeldCount,
-		host.MetricRepliesReleased,
+		host.MetricSnapshotSize, host.MetricShardHalts,
 	}
 
 	for _, name := range named {

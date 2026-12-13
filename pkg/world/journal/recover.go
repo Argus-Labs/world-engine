@@ -18,9 +18,8 @@ var (
 	// ErrConfigMismatch reports a log or snapshot written under another tick rate or genesis
 	// time than the shard's. It is another shard's storage, or the shard's options changed.
 	ErrConfigMismatch = errors.New("journal: written under another tick rate or genesis time")
-	// ErrBuildMismatch reports, under Options.Strict, a record written under another schema hash,
-	// config hash or simulation version than the shard's: another build wrote it, and this one may
-	// not reproduce it.
+	// ErrBuildMismatch reports, under Options.Strict or during versioned recovery, a record from a build
+	// whose schema hash, config hash or simulation version differs from this one.
 	ErrBuildMismatch = errors.New("journal: written by another build")
 	// ErrDigest reports a snapshot that loaded into a state with another digest than the one it
 	// was written at: the snapshot does not hold the state its shard had.
@@ -50,11 +49,9 @@ var (
 	// recovery of the storage runs the tick again and logs how it ends. The error wraps the
 	// abort.
 	ErrOpenTail = errors.New("journal: the log's last tick aborts, and the log ends before saying how the tick ended")
-	// ErrLoggedReply is the Err of a reply that a recovery or a replay took from a commit record in
-	// place of the one the tick computed: a tick another build logged answered a durable command
-	// otherwise than the log says the command was answered (see Checks.Unverified). The reply's
-	// code and message are the log's. The error the logging build had for it is not in the log.
-	ErrLoggedReply = errors.New("journal: the reply the log holds for a durable command")
+	// ErrLoggedReply marks a reply restored from a legacy commit record when replaying
+	// another build's tick. The record carries the code and message but no Go error.
+	ErrLoggedReply = errors.New("journal: reply restored from a legacy commit record")
 )
 
 // SimVersionError is the error Recover returns when the history it would replay was written by
@@ -127,8 +124,7 @@ type Recovery struct {
 // stops there.
 type Checks struct {
 	// Verified ticks were run by the build that wrote them, and reached the digest the log records
-	// for the state after them, the tick's commit record's or the next record's, and gave the
-	// replies to durable commands that the commit record holds.
+	// for the state after them. Any replies saved in a legacy commit record matched too.
 	Verified int
 	// Reconstructed ticks were run by the build that wrote them, and the log holds no outcome to
 	// check them against: the log's last record when the process that wrote it stopped before
@@ -136,9 +132,8 @@ type Checks struct {
 	Reconstructed int
 	// Unverified ticks were written by another build, one with another schema hash, config hash or
 	// simulation version, and were run without checking their digests or their replies: another
-	// build's outcomes are not this build's to compare. What such a tick answered a durable command
-	// is what its commit record holds, which replaces the reply the run computed (ErrLoggedReply):
-	// that is the reply the command's sender was given. Options.Strict refuses them instead.
+	// build's outcomes are not this build's to compare. Legacy replies replace the computed
+	// replies (ErrLoggedReply). Options.Strict refuses these ticks instead.
 	Unverified int
 }
 
@@ -240,8 +235,15 @@ func (p *replayer) fence(view *logView, snapshot uint64) error {
 			return err
 		}
 
-		if g.tick <= snapshot || g.superseded() || g.poison() || g.header.simVersion == p.simVersion {
+		if g.tick <= snapshot || g.superseded() || g.poison() || p.sameBuild(g.header) {
 			continue
+		}
+
+		// A pin names the code. It cannot make a different schema or configuration safe
+		// to run. Check before recovery writes a segment, even for an unfinished tick.
+		if g.header.simVersion == p.simVersion {
+			return fmt.Errorf("tick %d: %w: the simulation version matches but the schema or configuration "+
+				"differs; recover with the original schema, module configuration and outbox limits", g.tick, ErrBuildMismatch)
 		}
 
 		return &SimVersionError{
@@ -446,11 +448,8 @@ func (p *replayer) step(g *group) (world.TickResult, bool, error) {
 	return res, true, nil
 }
 
-// answers holds a replayed tick to the replies its commit record holds, which are what the senders
-// of its durable commands were told. Run by the build that logged them, a tick that answers one
-// otherwise has diverged, as it has when it reaches another digest. Run by another build, whose
-// answers are not the log's to check, the tick gives the logged reply in place of its own: a
-// recovery remembers that one, and a client that sends the command again is told what it was told.
+// answers checks saved replies from older version 3 logs. On a different build, restore
+// the recorded answer so a repeated command gets the same reply after recovery.
 func (p *replayer) answers(g *group, res *world.TickResult) error {
 	if len(g.replies) == 0 {
 		return nil
@@ -474,7 +473,7 @@ func (p *replayer) answers(g *group, res *world.TickResult) error {
 		if checked {
 			return &DivergenceError{
 				Tick: res.Tick,
-				Reason: fmt.Sprintf("the durable command of input %d, number %d of %s, is answered %s %q, "+
+				Reason: fmt.Sprintf("the command of input %d, number %d of %s, is answered %s %q, "+
 					"and the log has %s %q", logged.input, r.Seq, r.Sender, r.Code, r.Message, logged.code, logged.message),
 			}
 		}
@@ -506,7 +505,7 @@ func (p *replayer) count(g *group, checked bool) {
 //
 // It loads the newest snapshot that can be loaded and replays the log from there to its end,
 // checking every tick against the outcome the log records: its commit record, with the digest and
-// the replies to durable commands, or the digest the next record was written at. The shard's Log
+// any legacy replies, or the digest the next record was written at. The shard's Log
 // handles are muted meanwhile. A frame the crash cut short ends the log. A last record without its
 // commit record is logged again and run as a live tick would be, because the crash may have come
 // before the tick finished: an abort while replaying it is handled like an abort of a live tick.
@@ -519,11 +518,12 @@ func (p *replayer) count(g *group, checked bool) {
 //
 // A build that knows its simulation version (Options.SimVersion) replays only history it wrote:
 // when a record after the snapshot was written by another version, Recover returns a
-// *SimVersionError, which matches ErrSimVersion, before it replays or writes anything. A snapshot
+// *SimVersionError, which matches ErrSimVersion. A matching version with a different schema or
+// config hash fails with ErrBuildMismatch. Both checks precede replay and writes. A snapshot
 // of another version may be loaded: that is how an upgrade starts.
 //
-// Recovery.Checks says how each tick was checked. Records another build wrote (a different schema
-// hash or config hash) are replayed without the checks, with the replies to durable commands their
+// Recovery.Checks says how each tick was checked. Without a version, records of another schema
+// hash or config hash are replayed without the checks, with any legacy replies their
 // commit records hold, and counted in Recovery.Unverified, unless Options.Strict refuses them. A
 // rerun is counted as reconstructed, or as unverified when another build logged it. A snapshot
 // written under an earlier world.lock is loaded through wire.DecodeStateFrom.
@@ -892,8 +892,7 @@ func (j *Journal) rerun(p *replayer, g *group, rec *Recovery) error {
 // from the same modules as the shard the log is of, and not that shard: Replay replaces its state.
 // Its Log handles are muted meanwhile.
 //
-// Every replayed tick is checked against the digest the log records, and against the replies to
-// durable commands its commit record holds. When one differs Replay stops and returns a
+// Replay checks the recorded digest and any legacy replies. On a mismatch it returns a
 // *DivergenceError naming it: the first tick whose outcome is not the logged one. onTick has then
 // been called for that tick and for none after it. A result is valid until onTick returns.
 //

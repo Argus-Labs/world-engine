@@ -18,8 +18,7 @@ type DivergenceError struct {
 	// Tick is the first tick whose outcome differs: every tick before it reproduced.
 	Tick world.TickNum
 	// Want and Got are the digest the log records after the tick and the one the replay reached.
-	// Both are zero when the difference is not one of state: a reset, an abort, or the reply to a
-	// durable command, which the tick's commit record holds.
+	// Both are zero when the difference is not one of state.
 	Want uint64
 	Got  uint64
 	// Reason says what differed.
@@ -145,7 +144,7 @@ func (e *engine) run(inputs []world.Input, k known) (world.TickResult, bool, err
 	if k.aborts == 0 {
 		res, err := e.shard.Tick(world.TickInput{Inputs: inputs})
 		if err == nil {
-			return e.commit(res, k, inputs)
+			return e.commit(res, k)
 		}
 
 		if err = e.aborted(tick, err, k); err != nil {
@@ -171,7 +170,7 @@ func (e *engine) run(inputs []world.Input, k known) (world.TickResult, bool, err
 	if cause == nil {
 		res.Replies = e.merge(res.Replies)
 
-		return e.commit(res, k, inputs)
+		return e.commit(res, k)
 	}
 
 	if err := e.aborted(tick, cause, k); err != nil {
@@ -240,9 +239,8 @@ func (e *engine) merge(replies []world.Reply) []world.Reply {
 	return e.replies
 }
 
-// commit does what follows a committed tick, live and replayed alike. inputs are the tick's, one
-// per reply of res in input order, the commands of a retried tick included.
-func (e *engine) commit(res world.TickResult, k known, inputs []world.Input) (world.TickResult, bool, error) {
+// commit does what follows a committed tick, live and replayed alike.
+func (e *engine) commit(res world.TickResult, k known) (world.TickResult, bool, error) {
 	if e.j != nil && !k.closed {
 		e.j.committed = res.Tick
 	}
@@ -252,9 +250,9 @@ func (e *engine) commit(res world.TickResult, k known, inputs []world.Input) (wo
 	}
 
 	// The tick's outcome, which a replay checks the tick against, and without which a recovery
-	// cannot know that the tick finished: the digest, and the replies to durable commands.
+	// cannot know that the tick finished.
 	if !k.closed {
-		if err := e.j.commit(res.Tick, res.Digest, inputs, res.Replies); err != nil {
+		if err := e.j.commit(res.Tick, res.Digest); err != nil {
 			return res, true, err
 		}
 	}

@@ -2,7 +2,6 @@ package journal
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"slices"
 
@@ -65,24 +64,9 @@ func (d *Driver) TakeSnapshot() error {
 	return d.eng.snapshot(nil)
 }
 
-// Commit appends a commit record of a tick that answered no durable command, as the driver does
-// after such a tick commits.
+// Commit appends the commit record following a tick.
 func (j *Journal) Commit(tick world.TickNum, digest uint64) error {
-	return j.commit(tick, digest, nil, nil)
-}
-
-// CommitTick appends the commit record of a tick that ran inputs and gave replies, as the driver
-// does after the tick commits.
-func (j *Journal) CommitTick(
-	tick world.TickNum, digest uint64, inputs []world.Input, replies []world.Reply,
-) error {
-	return j.commit(tick, digest, inputs, replies)
-}
-
-// CommitLen returns the length commitLen gives the payload of a commit record, and the length of
-// the payload appendCommit writes.
-func CommitLen(tick uint64, durable []int, replies []world.Reply) (int, int) {
-	return commitLen(tick, durable, replies), len(appendCommit(nil, tick, 0, durable, replies)) - frameHeaderLen
+	return j.commit(tick, digest)
 }
 
 // CommitKind is the first byte of a commit record's payload.
@@ -167,8 +151,6 @@ type LogEntry struct {
 	// outbox message and the ones logged as a body of a type the shard has not registered.
 	Acks    int
 	Unknown int
-	// Replies are a commit record's replies to durable commands, each as "input code message".
-	Replies []string
 }
 
 // ReadLog returns every whole frame the storage's segments hold, in order.
@@ -215,10 +197,6 @@ func ReadLog(ctx context.Context, storage Storage) ([]LogEntry, error) {
 			}
 
 			entry := LogEntry{Segment: id, Kind: names[e.kind], Tick: e.tick, Inputs: len(e.inputs)}
-
-			for _, r := range e.replies {
-				entry.Replies = append(entry.Replies, fmt.Sprintf("%d %s %s", r.input, r.code, r.message))
-			}
 
 			for i := range e.inputs {
 				switch in := &e.inputs[i]; {

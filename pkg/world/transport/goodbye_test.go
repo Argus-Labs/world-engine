@@ -26,7 +26,6 @@ const (
 	byeReplaced = worldv2.GoodbyeReason_GOODBYE_REASON_REPLACED
 	byeFlooded  = worldv2.GoodbyeReason_GOODBYE_REASON_FLOODED
 	byeLagged   = worldv2.GoodbyeReason_GOODBYE_REASON_LAGGED
-	byeStalled  = worldv2.GoodbyeReason_GOODBYE_REASON_STALLED
 	byeStopping = worldv2.GoodbyeReason_GOODBYE_REASON_STOPPING
 )
 
@@ -442,25 +441,6 @@ func TestEveryEndTheShardChoosesSaysGoodbye(t *testing.T) {
 
 				awaitStats(t, h, func(s transport.Stats) bool { return s.Lagged == 1 })
 				resume()
-			},
-		},
-		{
-			name: "stalled", reason: byeStalled, code: connect.CodeUnavailable, want: transport.EndUnavailable,
-			tune: func(o *transport.Options) { o.HeldBytes = 2 << 10 },
-			end: func(t *testing.T, h *harness, c *client) {
-				t.Helper()
-
-				// A journal that makes nothing durable while the ticks go on, and a durable command
-				// a tick, whose replies are held for it until there are more than the shard keeps.
-				h.behind.Store(true)
-
-				for seq := uint64(1); h.srv.Stats().Stalled == 0 && seq <= 200; seq++ {
-					c.buy(seq, int64(seq))
-					awaitStats(t, h, func(s transport.Stats) bool { return s.Admitted == seq })
-					h.tick()
-				}
-
-				require.Equal(t, uint64(1), h.srv.Stats().Stalled)
 			},
 		},
 		{

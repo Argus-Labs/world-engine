@@ -111,7 +111,6 @@ func (d *debugService) Introspect(
 			Senders:   senderNames(entry.From),
 			External:  entry.External,
 			PerShard:  entry.PerShard,
-			Durable:   entry.Durable,
 		}
 
 		if entry.Kind == world.KindComponent || entry.Kind == world.KindSingleton {

@@ -244,16 +244,16 @@ func TestCSharpFileIsNamedByItsPath(t *testing.T) {
 	assert.Contains(t, string(file.Content), "namespace Shard.Combat\n")
 
 	named, err := wiregen.CSharp(lock, wiregen.CSharpOptions{
-		Dir: dir, Path: "Client.cs", ProtoPackage: "combat", Namespace: "Example.Combat",
+		Dir: dir, Path: "Client.cs", ProtoPackage: "combat", Namespace: "Synthetic.Combat",
 	})
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(dir, "Client.cs"), named.Path)
-	assert.Contains(t, string(named.Content), "namespace Example.Combat\n")
+	assert.Contains(t, string(named.Content), "namespace Synthetic.Combat\n")
 
 	require.NoError(t, os.WriteFile(named.Path, named.Content, 0o600))
 
 	again, err := wiregen.CSharp(lock, wiregen.CSharpOptions{
-		Dir: dir, Path: "Client.cs", ProtoPackage: "combat", Namespace: "Example.Combat",
+		Dir: dir, Path: "Client.cs", ProtoPackage: "combat", Namespace: "Synthetic.Combat",
 	})
 	require.NoError(t, err)
 	assert.False(t, again.Stale)
@@ -261,7 +261,7 @@ func TestCSharpFileIsNamedByItsPath(t *testing.T) {
 	require.NoError(t, os.WriteFile(named.Path, append(named.Content, '\n'), 0o600))
 
 	edited, err := wiregen.CSharp(lock, wiregen.CSharpOptions{
-		Dir: dir, Path: "Client.cs", ProtoPackage: "combat", Namespace: "Example.Combat",
+		Dir: dir, Path: "Client.cs", ProtoPackage: "combat", Namespace: "Synthetic.Combat",
 	})
 	require.NoError(t, err)
 	assert.True(t, edited.Stale, "an edited file is stale")

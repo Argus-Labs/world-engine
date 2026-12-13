@@ -23,8 +23,7 @@ var (
 	ErrMalformed = errors.New("replica: malformed server message")
 	// ErrRefused reports a ServerHello whose status is not OK.
 	ErrRefused = errors.New("replica: the shard refused the session")
-	// ErrNoBaseline reports a tick frame, or a batch of replies, that arrived before a complete
-	// baseline.
+	// ErrNoBaseline reports a tick frame that arrived before a complete baseline.
 	ErrNoBaseline = errors.New("replica: a tick frame arrived before a complete baseline")
 	// ErrStaleFrame reports a tick frame whose tick is not after the state the mirror holds: a
 	// frame sent twice, or one the baseline already covers. The mirror is unchanged.
@@ -44,15 +43,11 @@ func (e Event) Value() any {
 	return reflect.NewAt(e.Type.Type, e.ptr).Elem().Interface()
 }
 
-// Reply is the outcome of one command, as a frame or a reply batch delivered it.
+// Reply is the outcome of one command, as a frame delivered it.
 type Reply struct {
 	Seq     uint64
 	Code    worldv2.ReplyCode
 	Message string
-	// Tick is the tick that answered the command, for a reply that came in a reply batch: the
-	// reply to a durable command, which the shard sends once that tick is in its journal. It is
-	// zero for a reply of a frame, which is of the frame's tick or was given without one.
-	Tick world.TickNum
 }
 
 // OK reports whether the command was accepted. A code the client does not know is a failure.
@@ -212,16 +207,14 @@ func (m *Mirror) Gaps() uint64 {
 }
 
 // Events returns the events of the last frame applied, in the frame's order. The slice is
-// replaced by the next Apply, and is empty after a hello, a baseline or a reply batch: a mirror
-// that is kept across sessions, and read after every Apply, sees each event once.
+// replaced by the next Apply, and is empty after a hello or a baseline: a mirror that is kept
+// across sessions, and read after every Apply, sees each event once.
 func (m *Mirror) Events() []Event {
 	return m.events
 }
 
-// Replies returns the command replies of the last message applied: the replies of a frame, or
-// the ones of a reply batch, which carries the replies to durable commands outside the frames.
-// It is empty after a hello or a baseline. A client reads it after every Apply, and not only
-// when the mirror's tick has moved: a reply batch leaves the tick where it is.
+// Replies returns the command replies of the last frame applied. Like Events, it is empty after
+// a hello or a baseline.
 func (m *Mirror) Replies() []Reply {
 	return m.replies
 }
@@ -290,7 +283,7 @@ func (m *Mirror) Hello() *worldv2.ClientHello {
 //
 // A hello with a status other than OK is ErrRefused. A hello whose stream epoch differs from the
 // one the mirror held drops the mirror's state. A baseline replaces the state; a tick frame
-// changes it, and must be newer than it. A reply batch changes nothing but Replies. A goodbye
+// changes it, and must be newer than it. A goodbye
 // changes nothing the mirror holds and is kept for Goodbye to return. A type ID the catalog does
 // not have, and a message kind this build does not know, are skipped.
 //
@@ -312,8 +305,6 @@ func (m *Mirror) Apply(msg []byte) error {
 		return m.applyBaseline(kind.Baseline)
 	case *worldv2.ServerMessage_Tick:
 		return m.applyFrame(kind.Tick)
-	case *worldv2.ServerMessage_Replies:
-		return m.applyReplies(kind.Replies)
 	case *worldv2.ServerMessage_Goodbye:
 		// It brings nothing to read either: what the message before it brought is not read twice.
 		m.goodbye = proto.CloneOf(kind.Goodbye)
@@ -321,10 +312,6 @@ func (m *Mirror) Apply(msg []byte) error {
 
 		return nil
 	default:
-		// A kind this build does not know brought nothing: what the message before it brought is
-		// not read a second time.
-		m.events, m.replies, m.reset, m.skipped = nil, nil, false, 0
-
 		return nil
 	}
 }
@@ -504,28 +491,6 @@ func (m *Mirror) applyFrame(frame *worldv2.TickFrame) error {
 	m.skipped = uint64(tick - m.tick - 1)
 	m.gaps += m.skipped
 	m.tick = tick
-
-	return nil
-}
-
-// applyReplies takes a batch of replies that travels outside a tick frame. It changes no state
-// and is of no tick of its own. A shard sends none before the session's baseline, and a mirror
-// holds it to that.
-func (m *Mirror) applyReplies(batch *worldv2.ReplyBatch) error {
-	if !m.ready {
-		return fmt.Errorf("%w: a reply batch", ErrNoBaseline)
-	}
-
-	m.replies = nil
-	for _, r := range batch.GetReplies() {
-		m.replies = append(m.replies, Reply{
-			Seq: r.GetSeq(), Code: r.GetCode(), Message: r.GetMessage(), Tick: world.TickNum(r.GetTick()),
-		})
-	}
-
-	// What the last frame brought is not this message's: a caller that reads after every Apply
-	// must not see it twice.
-	m.events, m.reset, m.skipped = nil, false, 0
 
 	return nil
 }

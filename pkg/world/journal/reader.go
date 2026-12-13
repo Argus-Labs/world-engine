@@ -185,7 +185,7 @@ type group struct {
 	postHeader *segmentHeader
 	hasPost    bool
 	// commit is set when the log holds the tick's commit record: the tick finished, and post is
-	// the digest it left. replies are the replies to durable commands that the record holds.
+	// the digest it left. replies holds any legacy replies in the record.
 	commit  bool
 	replies []loggedReply
 

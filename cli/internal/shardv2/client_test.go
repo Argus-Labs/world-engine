@@ -10,9 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
-	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/transport"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 
@@ -128,61 +125,6 @@ func TestSendCommand(t *testing.T) {
 		shardv2.AsPlayer("tester"))
 	require.ErrorContains(t, err, "the JSON is not a game.CreatePlayer")
 	assert.NotContains(t, nicknames(t, client), "bob")
-}
-
-// TestSendDurableCommand: the reply to a command the game declares durable comes outside the
-// frames, in a batch of replies, once the shard's journal has the tick that ran it. The command
-// line waits for it there, and says which tick ran the command. The mark is not in the lock: the
-// template's lock and codecs serve the game with it.
-func TestSendDurableCommand(t *testing.T) {
-	t.Parallel()
-
-	durable := world.Module(game.ModuleName,
-		world.Component[game.PlayerTag](world.Public),
-		world.Component[game.Health](world.Public),
-		world.Component[game.Gravestone](world.Public),
-		world.Singleton[game.Presence](world.Public),
-
-		world.Command[game.CreatePlayer](world.Durable()),
-		world.Command[game.AttackPlayer](),
-
-		world.Event[game.NewPlayer](),
-		world.Event[game.PlayerDeath](world.To(func(e game.PlayerDeath) world.Identity { return e.Killer })),
-
-		world.Signal[game.PlayerDied](),
-
-		world.Init[game.SpawnDefaultPlayers](),
-
-		world.System[game.TrackSessions](),
-		world.System[game.CreatePlayerSystem](),
-		world.System[game.RegenSystem](),
-		world.System[game.AttackPlayerSystem](),
-		world.System[game.GraveyardSystem](),
-	)
-
-	shard := shardtest.Start(t, shardtest.Options{
-		Modules: []world.ModuleDef{transport.Module(), durable}, Lock: game.WireLock(), Codecs: game.WireCodecs(),
-	})
-	client := shard.Client()
-
-	desc, err := client.Describe(t.Context())
-	require.NoError(t, err)
-
-	_, reply, err := client.SendCommand(t.Context(), desc, "tester", "CreatePlayer",
-		[]byte(`{"Nickname": "ada"}`), shardv2.AsPlayer("tester"))
-	require.NoError(t, err)
-
-	assert.True(t, reply.OK(), "%+v", reply)
-	assert.Positive(t, reply.Tick)
-	assert.Contains(t, nicknames(t, client), "ada")
-
-	now, _, err := client.Status(t.Context())
-	require.NoError(t, err)
-	assert.LessOrEqual(t, reply.Tick, now, "the reply names the tick that ran the command")
-
-	stats := shard.Host.SessionStats()
-	assert.Equal(t, uint64(1), stats.RepliesHeld, "the reply waited for the journal")
-	assert.Equal(t, uint64(1), stats.RepliesReleased)
 }
 
 // TestSendCommandToAPausedShard: a paused shard takes the command and runs no tick, so the send

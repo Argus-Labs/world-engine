@@ -83,16 +83,14 @@ func shatterGoodbye(t *testing.T) *golden.Script {
 	s.Recv(f.goodbye(worldv2.GoodbyeReason_GOODBYE_REASON_STOPPING, "the shard is stopping"))
 	s.Close()
 
-	s.Comment("A shard that started again. Its journal fell behind, the replies to durable commands that")
-	s.Comment("waited for it could not be kept, and it ends the stream for that: the client may come back")
-	s.Comment("at once.")
+	s.Comment("An older server sends STALLED. The client may reconnect at once.")
 	s.Connect()
 	s.Recv(f.helloIn(42, 20, "space-B"))
 	s.Recv(f.baseline(&worldv2.Baseline{Tick: 5, Tables: both}))
 	s.Recv(f.tick(&worldv2.TickFrame{Tick: 6, Replies: []*worldv2.Reply{reply(2, ok, "")}}))
 	s.Recv(f.goodbye(
 		worldv2.GoodbyeReason_GOODBYE_REASON_STALLED,
-		"session stalled: the shard's journal is behind, and the replies to its durable commands could not be kept",
+		"session stalled",
 	))
 
 	s.Comment("A reason this client does not know, then a status that says the client may come back. The")

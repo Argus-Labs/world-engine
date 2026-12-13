@@ -124,13 +124,11 @@ type Options struct {
 	Links []Link
 	// UnsyncedEffects lets a shard's external effects run on a journal that does not sync (Sync
 	// is journal.SyncNone). An external effect is what the host lets out of the shard once a tick
-	// is durable: what its links publish and acknowledge, and the replies to the commands the game
-	// declares durable (world.Durable). Without a sync a tick is durable once it is written, not
-	// once it is synced, so a crash of the machine can take the tick back after another shard has
-	// its messages, after a link acknowledged a delivery the shard no longer has, or after a client
-	// was told the outcome of a durable command that the shard no longer ran. Without
-	// UnsyncedEffects New refuses a shard on SyncNone that has links or declares a durable command.
-	// It is for development and tests.
+	// is durable: here, what its links publish and acknowledge. Without a sync a tick is durable
+	// once it is written, not once it is synced, so a crash of the machine can take the tick back
+	// after another shard has its messages, or after a link acknowledged a delivery the shard no
+	// longer has. Without UnsyncedEffects New refuses a shard with links and SyncNone. It is for
+	// development and tests.
 	UnsyncedEffects bool
 	// Interest returns the interest of an identity's sessions. Nil means every session sees the
 	// whole shard.
@@ -211,7 +209,6 @@ type envOptions struct {
 	// How long a frame may wait for a client, and how many bytes of frames may.
 	LagLimit   time.Duration `env:"WORLD_LAG_LIMIT"`
 	QueueBytes int           `env:"WORLD_QUEUE_BYTES"`
-	HeldBytes  int           `env:"WORLD_HELD_BYTES"`
 
 	ShutdownTimeout time.Duration `env:"WORLD_SHUTDOWN_TIMEOUT"`
 }
@@ -260,7 +257,6 @@ func fromEnv() (Options, error) {
 			CommandBurst: cfg.CommandBurst,
 			LagLimit:     cfg.LagLimit,
 			QueueBytes:   cfg.QueueBytes,
-			HeldBytes:    cfg.HeldBytes,
 		},
 	}
 
@@ -524,33 +520,6 @@ func (o *Options) normalize() error {
 
 	return o.normalizeManagement()
 }
-
-// checkDurable refuses a shard that declares a durable command on a journal that does not sync,
-// unless UnsyncedEffects accepts it, as normalize refuses one with links: the reply to a durable
-// command goes out once its tick is durable, which without a sync a crash of the machine can take
-// back. It needs the shard's schema, so New runs it once the shard is built, before anything is
-// written.
-func (o *Options) checkDurable(schema []world.SchemaEntry) error {
-	if o.Sync != journal.SyncNone || o.UnsyncedEffects {
-		return nil
-	}
-
-	for i := range schema {
-		if entry := &schema[i]; entry.Kind == world.KindCommand && entry.Durable {
-			return fmt.Errorf("%w (%s is)", errUnsyncedDurable, entry.Name)
-		}
-	}
-
-	return nil
-}
-
-// errUnsyncedDurable refuses a shard whose replies to durable commands would go out on ticks the
-// journal has not synced.
-var errUnsyncedDurable = errors.New("host: the journal does not sync (WORLD_JOURNAL_SYNC=none) " +
-	"and the game declares durable commands (world.Durable), whose replies would be sent on ticks a " +
-	"crash of the machine can take back: sync the journal (WORLD_JOURNAL_SYNC=batch, the default), " +
-	"or accept that loss for every external effect with WORLD_UNSYNCED_EFFECTS=true " +
-	"(Options.UnsyncedEffects)")
 
 // errUnsyncedEffects refuses a shard whose links would publish and acknowledge on ticks the
 // journal has not synced.

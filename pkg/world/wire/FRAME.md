@@ -18,7 +18,6 @@ it belongs to the transport and is not defined here.
 | 2 | server | `ServerHello` | `status` other than `OK`, known or not, is a refusal and the stream ends. `UPDATE_REQUIRED` is the refusal of a client the shard cannot serve: its `protocol_epoch` is older or newer than the shard's, its hello has no `schema_hash`, or the hash is neither that of the shard's lock nor that of an ancestor at the shard's epoch (the epoch rule below); `message` says which. An accepted hello names the `stream_epoch` and the `reconnect_token` of the session. |
 | 3 | server | `Baseline` (1 or more) | Full visible state at one tick, as this stream would hold it had it been connected all along (see the note on rate-limited tables below). |
 | 4 | server | `TickFrame` (many) | Deltas, increasing `tick`. |
-| any time after 3 | server | `ReplyBatch` | Replies to the session's durable commands, outside the frames. See [Durable commands](#durable-commands). |
 | any time after 2 | client | `Command` | `seq` starts at 1 and counts up by 1. See [Commands](#commands). |
 | last, after 2 | server | `Goodbye` | The shard ends the session, and says why. Nothing follows it but the end of the stream. The client answers it by closing its sending half (see [The goodbye](#the-goodbye)). |
 
@@ -54,8 +53,8 @@ it belongs to the transport and is not defined here.
   says "malformed" or "breaks the protocol") leave the client's state undefined: it closes the
   stream and fails its waiting commands. It may open a new stream, whose baseline replaces what
   it holds. The order of messages is part of the protocol: a second `ServerHello` on one stream, a
-  `Baseline`, `TickFrame` or `ReplyBatch` before the `ServerHello`, and a `TickFrame` or
-  `ReplyBatch` before a complete baseline each break it.
+  `Baseline` or `TickFrame` before the `ServerHello`, and a `TickFrame` before a complete baseline
+  each break it.
 
 ## Entity IDs
 
@@ -116,30 +115,15 @@ inside a section are applied in the order they appear.
 - A row is deleted both when it is gone and when this session may no longer see it. An upsert for
   a row the client already holds may carry an unchanged value.
 
-## Applying a `ReplyBatch`
-
-For each `Reply` in `replies`, in order: complete the pending command with that `seq`, exactly as
-for a reply of a frame. A reply whose `seq` no command is waiting under is ignored. A batch
-changes no state and has no tick of its own: the client's state stays as of the tick it was.
-
-- Each reply names, in `tick`, the tick that answered its command. The shard sends the batch
-  after that tick's frame, so the command's effects are in the state the client holds when the
-  reply completes it, unless a baseline has replaced that state since.
-- A `ReplyBatch` between the parts of a baseline, like one before the first baseline, breaks the
-  protocol.
-- A client that does not read this member never completes a durable command: its reply is in no
-  frame.
-
 ## Commands
 
-A command is identified by its sender and its `seq`. The shard answers it with one `Reply`: in
-the frame of the tick that ran it, in the next frame when the shard refused it without running
-it, or, for a command the game declared durable, in a `ReplyBatch` once the tick that answered it
-is in the shard's journal (see [Durable commands](#durable-commands)).
+A command is identified by its sender and its `seq`. The shard sends one `Reply` in the frame of
+the tick that ran it. If the shard refuses a command before running it, the reply comes in the
+next frame.
 
 | `ReplyCode` | Number | Meaning |
 |---|---|---|
-| `OK` | 1 | Accepted. Its effects are in this frame; for a reply in a `ReplyBatch`, in the frame of the reply's `tick`. |
+| `OK` | 1 | Accepted. Its effects are in this frame. |
 | `REJECTED` | 2 | The game rejected it. `message` is the game's text for the player. |
 | `INTERNAL` | 3 | It failed inside the shard. `message` says nothing about why. |
 | `UNHANDLED` | 4 | No system handled it this tick. |
@@ -160,55 +144,9 @@ remembers the ticks that ran them, so a restart does not make it forget them (se
 
 Such a shard does not wait for its journal before it sends a frame. A shard that is killed comes
 back at the last tick its journal has, which can be lower than the last frame a client was sent.
-What a client may then hold of a tick that is gone: its state, its events, and the replies to
-commands that are not durable. What it never holds of such a tick: the reply to a durable
-command. The baseline of the stream it opens next replaces the state. See
+The client can hold state, events and replies from a tick the shard lost. The baseline of
+the next stream replaces the state. See
 [What a restart takes back](#what-a-restart-takes-back).
-
-### Durable commands
-
-A game declares, per command type, whether the command is durable. The mark is the shard's own:
-it is not in `world.lock`, no message carries it, and a client needs to know nothing of it
-but where the reply arrives.
-
-- **The rule.** Every reply that a tick gave to a durable command waits until that tick is in
-  the shard's journal, as safely as the journal is set up to keep it, and then travels in a
-  `ReplyBatch`. It is in no `TickFrame`. A tick gives a reply to every command it was handed:
-  `OK`, `REJECTED`, `UNHANDLED`, `FORBIDDEN`, and `INTERNAL` for every command of a tick that
-  failed. All of them wait alike: each is the outcome the journal holds for the command.
-- **What does not wait.** A reply the shard gives without handing the command to a tick
-  (`MALFORMED`, `THROTTLED`, `EXPIRED`, and `UNKNOWN` for a type ID it does not have) travels in
-  the next frame, whatever the command's type. No tick ran the command, no journal holds the
-  refusal, and the client does not send the command again: there is nothing a restart could take
-  back.
-- **When.** The shard sends the batch as soon as its journal has the tick. A journal writes a
-  tick's outcome with the next tick's record and syncs the two together, so a durable reply comes
-  up to about one tick interval and one sync after the frame of its tick, and no later: the shard
-  does not wait for a tick of its own to find out. It always follows the frame of its tick, and
-  often the frames of later ticks. A shard with no journal sends it right after the frame.
-- **State is not held.** The frame of the tick goes out at once, to everyone, the sender
-  included: a client can see what its durable command did before the reply says so, and a
-  restart can take that state back. The command then has no reply, and the client sends it
-  again (see [Reconnecting](#reconnecting)): it runs once in the ticks the shard keeps.
-- **A repeat follows the rule.** A durable command sent again on a new stream is answered from
-  the shard's memory, in a `ReplyBatch`, and not before the tick that first answered it is in the
-  journal.
-- **The journal keeps the reply.** The shard's journal holds every reply to a durable command
-  with the tick that gave it, and has it before the reply goes out. A shard that started again
-  answers a repeat with that reply, the one the client was first given, and not with what its own
-  build would answer: one that would answer otherwise, and is the same build as far as the shard
-  can tell, refuses to start.
-- **A stream that ends** takes the replies that waited for it with it. The client sends the
-  commands again on its next stream and is answered then.
-- **The window still counts.** A durable command is unanswered for as long as the journal takes.
-  While it is the client's oldest unanswered command, the client may send 127 further numbers
-  and then holds back (rule 2 below). With a disk that works that is never felt: the wait is
-  about a tick. A shard whose disk hangs goes on sending frames and answering commands that are
-  not durable, and answers no durable one until the disk is back.
-- **A journal too far behind.** The shard bounds the replies it holds. When they fill the bound,
-  it ends the streams that have a reply waiting with "unavailable" and drops what it held. Those
-  clients open new streams and send the commands again. A stream with no durable command waiting
-  is not ended.
 
 **Rules for a client.**
 
@@ -279,8 +217,6 @@ The new `ServerHello` decides what the client holds on to:
   `MALFORMED`, `THROTTLED`) are in no journal. After a restart the shard has forgotten that it
   gave one, and a repeat of such a command is judged as if it were new: it may run, for the first
   time.
-- **A reply to a durable command** is sent again like any other, in a `ReplyBatch`: see
-  [Durable commands](#durable-commands).
 - **A session replaced by a newer one.** An identity has one session. A newer session of the
   same identity ends the older stream with the RPC status "aborted", after a `Goodbye` whose
   reason is `REPLACED` to a client that answers one. A client whose stream ends that way fails
@@ -303,8 +239,7 @@ the journal has, under a new stream epoch.
 | Of a tick that was lost, a client may hold | What becomes of it |
 |---|---|
 | State and events | Dropped with the stream epoch. The next baseline is the state the journal kept, and its `tick` can be lower than the tick the client's state was of. |
-| A reply to a command that is not durable | **A lost acknowledgement.** The client was told the outcome, `OK` included, and the command is in no tick the shard still has. The client does not send it again: it has its answer. A game for which that is not good enough declares the command durable. |
-| A reply to a durable command | Never. The shard sends it only once the journal has the tick. |
+| A command reply | **A lost acknowledgement.** The client received a reply, possibly `OK`, for a command absent from the recovered history. The client already has its answer and does not resend the command. |
 | No reply yet | The client sends the command again (third row of the table above) and it runs, once. |
 
 - **Nothing runs twice.** A number the shard's journal has seen never runs again. A number the
@@ -320,9 +255,7 @@ the journal has, under a new stream epoch.
   ran in a tick the journal kept. A client whose space was started after the last such tick is
   told another token after the restart (fourth row): it fails its unanswered commands, none of
   which ran in a tick that is still there, and counts from 1. What it loses beyond that are the
-  acknowledgements of the commands of the lost ticks, as above. A client that holds a reply to a
-  durable command is never in this case: that reply was sent only when the journal had the tick,
-  and with the tick the space.
+  acknowledgements of the commands of the lost ticks, as above.
 
 ## How a stream ends
 
@@ -372,7 +305,7 @@ message of the stream:
 | A newer session of the same identity replaced it. | `REPLACED` | "aborted" | Not by itself, only when the user asks. | Fail. |
 | More of its commands waited for a tick than the shard holds for one session, or it sent a message larger than the shard reads. | `FLOODED` | "resource exhausted" | Not by itself. | Wait for the stream the application opens. |
 | The client did not read the stream fast enough. | `LAGGED` | "unavailable" | At once. | Wait for the next stream. |
-| The shard's journal fell behind, and the replies to the session's durable commands that waited for it could not be kept. | `STALLED` | "unavailable" | At once. | Wait for the next stream. |
+| An older shard ended the stream because its journal fell behind. | `STALLED` | "unavailable" | At once. | Wait for the next stream. |
 | The shard is stopping. | `STOPPING` | "unavailable" | At once. | Wait for the next stream. |
 | A reason the client does not know, or `UNSPECIFIED`. | any other | any | Not by itself. | Wait for the stream the application opens. |
 
@@ -389,10 +322,9 @@ message of the stream:
   described at the top of this section.
 - **A client that has stopped reading,** because what it holds for the game is full, reads the
   goodbye, and answers it, once it reads again: the shard's wait below may run out first. A client
-  that gives such a stream up as too far behind drops what it had not applied, a goodbye among
-  it, and has ended the stream as one that fell behind ("unavailable": a new stream at once),
-  except after a `REPLACED` goodbye its transport had read: a replaced session does not come back
-  by itself, whether the game saw the goodbye or not.
+  that gives up the backlog drops unapplied frames. The C# gRPC transport reads and discards
+  frames for up to 250 ms to look for a goodbye. A known `REPLACED` goodbye or "aborted" status
+  prevents automatic reconnect. Otherwise the session reports "unavailable" once the drain ends.
 - **The shard, once it has said goodbye,** sends nothing more, and ends nothing, until the client
   has closed its half of the stream or a few seconds have passed (a shard option, five by
   default; no longer than the shard's teardown grace, a second by default, when the session
@@ -507,29 +439,17 @@ Additions for commands across a restart of the shard:
 - The third row of the table under [Reconnecting](#reconnecting), which used to be one row with
   the fourth: a new stream epoch failed every waiting command, although the shard's journal may
   have kept the ticks that ran them.
-- A shard that keeps a journal remembers its senders' numbers and replies across a restart, and
-  sends a frame only once its tick is in the journal. Before, a client could hold a reply, or
-  state, of a tick that a restart then took back, and a command sent again after a restart ran
-  again.
+- A shard that keeps a journal remembers its senders' numbers and replies across a restart
+  up to the last tick it recovers. See [What a restart takes back](#what-a-restart-takes-back).
 - `seq` above 4294967295 is answered `MALFORMED`, where any number but 0 used to be taken. The
   field is the `uint64` it was; the shard keeps the sequence space in the half of its own record
   of a command's number that this frees.
 - A `reconnect_token` is 12 bytes where it was 8. It was and is opaque: a client compares it and
   sends it back, and reads nothing in it.
 
-Additions for durable commands, which change what the paragraph before says of frames:
-
-- `ServerMessage.replies` (member 4), the message `ReplyBatch`, and `Reply.tick` (field 4): the
-  carrier of the replies to commands a game declares durable, and the section
-  [Durable commands](#durable-commands). A client reads the member, or its durable commands are
-  never completed. No client had shipped when it was added, so none is kept working without it:
-  a durable reply is not also put in a frame.
-- A shard no longer waits for its journal before it sends a frame. Only the replies to durable
-  commands wait. A client can therefore again hold state, events and replies to commands that
-  are not durable of a tick that a restart takes back, and the baseline after a restart can be
-  of a lower tick than the client's state:
-  [What a restart takes back](#what-a-restart-takes-back). What the journal remembers of the
-  senders' numbers is unchanged: a command still never runs twice.
+Field 4 is reserved in both `ServerMessage` and `Reply`. Older servers could send replies
+separately using those fields. Upgrade the server before deploying a client that reads replies
+only from frames.
 
 Ratified for callers the shard refuses, with no message changed:
 

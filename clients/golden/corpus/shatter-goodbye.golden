@@ -70,9 +70,7 @@ want {"status":"disconnected","streamEpoch":"41","tickRate":20,"helloStatus":1,"
 close
 want {"status":"disconnected","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["2"],"trace":[],"state":{"ready":true,"tick":"40","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":80,"Max":80}}},"singletons":{}}}
 
-# A shard that started again. Its journal fell behind, the replies to durable commands that
-# waited for it could not be kept, and it ends the stream for that: the client may come back
-# at once.
+# An older server sends STALLED. The client may reconnect at once.
 connect 0a2f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d42
 want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["2"],"trace":["status connecting"],"state":{"ready":true,"tick":"40","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":80,"Max":80}}},"singletons":{}}}
 recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182a20013014420773706163652d42
@@ -82,7 +80,7 @@ recv 121e0805121a0804120201021a020101220608c80110c801220608a00110a001
 want {"status":"live","streamEpoch":"42","tickRate":20,"helloStatus":1,"pending":["2"],"trace":["add combat.Health 4294967297","add combat.Health 8589934593","status live","baseline"],"state":{"ready":true,"tick":"5","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":80,"Max":80}}},"singletons":{}}}
 recv 1a080806320408021001
 want {"status":"live","streamEpoch":"42","tickRate":20,"helloStatus":1,"pending":[],"trace":["done 2 1 \"\"","frame 6 skipped 0"],"state":{"ready":true,"tick":"6","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":80,"Max":80}}},"singletons":{}}}
-recv 2a6d0804126973657373696f6e207374616c6c65643a207468652073686172642773206a6f75726e616c20697320626568696e642c20616e6420746865207265706c69657320746f206974732064757261626c6520636f6d6d616e647320636f756c64206e6f74206265206b657074
+recv 2a130804120f73657373696f6e207374616c6c6564
 want {"status":"disconnected","streamEpoch":"42","tickRate":20,"helloStatus":1,"pending":[],"trace":["goodbye 4 unavailable","status disconnected"],"state":{"ready":true,"tick":"6","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":80,"Max":80}}},"singletons":{}}}
 
 # A reason this client does not know, then a status that says the client may come back. The

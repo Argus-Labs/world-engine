@@ -55,7 +55,7 @@ type caller struct {
 	// mirror is kept across the client's sessions: its next hello is the mirror's.
 	mirror *replica.Mirror
 
-	attackID, boomID, depositID uint32
+	attackID, boomID uint32
 
 	mu sync.Mutex
 	// replies holds the replies the session that is open has had, by sequence number.
@@ -84,10 +84,6 @@ func newCaller(t *testing.T, index int, catalog *wire.Catalog) *caller {
 
 	if boom, has := catalog.ByName("trouble.Boom"); has {
 		c.boomID = boom.ID
-	}
-
-	if deposit, has := catalog.ByName("vault.Deposit"); has {
-		c.depositID = deposit.ID
 	}
 
 	return c
@@ -161,8 +157,7 @@ func (c *caller) read(sess *transport.ClientSession, done chan struct{}) {
 		case kind.GetHello() != nil:
 			c.hello, c.kept = true, c.mirror.SequenceSpaceKept()
 			c.token = append([]byte(nil), c.mirror.ReconnectToken()...)
-		case kind.GetTick() != nil, kind.GetReplies() != nil:
-			// A frame's replies, or a reply batch's: the replies to durable commands.
+		case kind.GetTick() != nil:
 			for _, reply := range c.mirror.Replies() {
 				c.replies[reply.Seq] = append(c.replies[reply.Seq], reply)
 			}

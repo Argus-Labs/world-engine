@@ -22,9 +22,7 @@ func Module() world.ModuleDef {
 		world.Component[Gravestone](world.Public),
 		world.Singleton[Presence](world.Public),
 
-		// Durable: the reply to CreatePlayer waits until its tick is in the journal, so a client
-		// that is told its player exists never loses it to a crash. Other replies go out at once.
-		world.Command[CreatePlayer](world.Durable()),
+		world.Command[CreatePlayer](),
 		world.Command[AttackPlayer](),
 
 		world.Event[NewPlayer](),

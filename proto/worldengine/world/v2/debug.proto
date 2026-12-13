@@ -80,6 +80,9 @@ message IntrospectResponse {
 
 // DebugType is one registered type.
 message DebugType {
+  reserved 9;
+  reserved "durable";
+
   // The type ID, from world.lock.
   uint32 type_id = 1;
 
@@ -104,10 +107,6 @@ message DebugType {
 
   // Set for a singleton, queue or outbox that survives a reset of the run.
   bool per_shard = 8;
-
-  // Set for a command declared durable: its sender is answered only once the tick that answered
-  // it is in the journal.
-  bool durable = 9;
 }
 
 // DebugSystem is one system of the schedule, with everything it reads and writes as wire names.

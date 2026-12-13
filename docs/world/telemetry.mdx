@@ -44,13 +44,10 @@ Every metric is recorded by the host, under the instrumentation scope
 | `world.inputs.admitted` | `{input}` | Inputs handed to ticks, by `world.input.source`: `session`, `notice` or `link` |
 | `world.inputs.rejected` | `{input}` | Commands not handed to a tick, by `world.input.reason`: `duplicate`, `stale`, `rate_limited`, `unknown`, `malformed` or `orphaned` |
 | `world.sessions` | `{session}` | Open sessions |
-| `world.sessions.dropped` | `{session}` | Sessions the shard ended, by `world.session.reason`: `superseded`, `lagged`, `flooded` or `stalled` (its replies to durable commands waited for the journal past `WORLD_HELD_BYTES`) |
+| `world.sessions.dropped` | `{session}` | Sessions the shard ended, by `world.session.reason`: `superseded`, `lagged` or `flooded` |
 | `world.sessions.goodbyes` | `{session}` | Sessions the shard ended with a goodbye, `said`, and the streams it waited for after one, by how they ended, in `world.goodbye.outcome`: `answered` (the client closed its half), `gone` (it reset or lost the stream), `unanswered`, `cut` (not waited for to the end) or `unwritten` (the goodbye could not be written) |
 | `world.session.frame.size` | By | Each frame built for a session |
 | `world.tick.frame.size` | By | All the frames of a tick together |
-| `world.replies.held.duration` | s | Each batch of replies to durable commands, from the tick that answered them to their release: the wait for the journal |
-| `world.replies.held` | `{reply}` | Replies to durable commands held for the journal |
-| `world.replies.released` | `{reply}` | Held replies queued for their sessions. The others wait, or were dropped with a session that ended |
 | `world.journal.lag.ticks` | `{tick}` | Ticks that ran and are not durable yet: what a crash now would lose |
 | `world.journal.lag.bytes` | By | Log waiting for the journal's writer |
 | `world.snapshot.duration` | s | Each snapshot's write to storage |
@@ -58,10 +55,8 @@ Every metric is recorded by the host, under the instrumentation scope
 
 The phases of a tick, `world.tick.phase`, add up to its duration: `admit` (taking the inputs),
 `tick` (the systems and the commit), `journal` (logging the tick, and encoding a snapshot when one
-is due), `build` (holding the replies to durable commands, and the frames) and `write` (handing out
-the replies and queueing the frames for the sessions). A sixth value, `release`, is no part of a
-tick: it is the loop's work each time the journal has made more ticks durable, queueing their held
-replies to durable commands for the sessions and telling the links.
+is due), `build` (building frames) and `write` (queueing frames and handing replies to links).
+The separate `release` phase measures time spent notifying links when the journal advances.
 
 Counters that a healthy shard never adds to, such as `world.tick.aborts`, start at zero, so a
 dashboard shows a zero rather than nothing.

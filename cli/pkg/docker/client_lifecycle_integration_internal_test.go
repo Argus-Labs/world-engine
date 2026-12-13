@@ -27,14 +27,17 @@ func TestWaitForReady_CrashLoopRealDaemon(t *testing.T) {
 	dc, err := NewClient(&service.Config{}, &ClientOptions{Logger: slog.New(slog.DiscardHandler)})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = dc.Close() })
+
 	pingCtx, pingCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer pingCancel()
+
 	if _, err := dc.client.Ping(pingCtx, client.PingOptions{}); err != nil {
 		t.Skipf("Docker not available: %v", err)
 	}
 
 	pullCtx, pullCancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer pullCancel()
+
 	require.NoError(t, dc.PullImages(pullCtx, []service.Service{{Image: "alpine:3"}}, nil))
 
 	unlessStopped := container.RestartPolicy{Name: "unless-stopped"}
@@ -111,11 +114,14 @@ func TestWaitForReady_CrashLoopRealDaemon(t *testing.T) {
 				ReadyURL:      tc.readyURL,
 			}
 			_ = dc.removeContainer(context.Background(), svc.Name, true)
+
 			t.Cleanup(func() { _ = dc.removeContainer(context.Background(), svc.Name, true) })
 
 			ctx, cancel := context.WithTimeout(context.Background(), tc.maxWait)
 			defer cancel()
+
 			startAt := time.Now()
+
 			require.NoError(t, dc.startContainer(ctx, svc, false), "start container")
 			t.Logf("startContainer took %s", time.Since(startAt))
 
@@ -131,6 +137,7 @@ func TestWaitForReady_CrashLoopRealDaemon(t *testing.T) {
 				assert.Contains(t, err.Error(), tc.wantErrSub)
 				assert.NotContains(t, err.Error(), "timeout waiting")
 			}
+
 			assert.Less(t, elapsed, tc.maxWait)
 		})
 	}

@@ -19,7 +19,6 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/transport"
 )
 
-// -------------------------------------------------------------------------------------------------
 // Synthetic workload of replicated positions and player commands.
 const (
 	tierSPlayers = 4
@@ -97,7 +96,6 @@ type tierSMeasured struct {
 	phases map[string]series
 	whole  series
 	frames series
-	held   series
 	cpu    time.Duration
 }
 
@@ -110,17 +108,10 @@ func measureTierS(tb testing.TB, reader *sdkmetric.ManualReader) tierSMeasured {
 
 	require.NoError(tb, syscall.Getrusage(syscall.RUSAGE_SELF, &usage))
 
-	// Combat declares no command durable: no reply is held, and nothing is recorded of it.
-	var held series
-	if _, ok := got[host.MetricRepliesHeld]; ok {
-		held = got.histogram(tb, host.MetricRepliesHeld, "")[""]
-	}
-
 	return tierSMeasured{
 		phases: got.histogram(tb, host.MetricTickPhase, "world.tick.phase"),
 		whole:  got.histogram(tb, host.MetricTickDuration, "")[""],
 		frames: got.histogram(tb, host.MetricTickFrameSize, "")[""],
-		held:   held,
 		cpu:    time.Duration(usage.Utime.Nano() + usage.Stime.Nano()),
 	}
 }
@@ -132,27 +123,21 @@ func measureTierS(tb testing.TB, reader *sdkmetric.ManualReader) tierSMeasured {
 // ticks, in nanoseconds a tick:
 //
 //   - admit-ns: taking what the sessions received and asking the link;
-//   - tick-ns: the shard's systems and commit, which is what combat's own benchmark measures;
+//   - tick-ns: the shard's systems and commit;
 //   - journal-ns: encoding the tick's record and handing it to the journal's writer, and on a
 //     snapshot tick encoding the snapshot;
 //   - build-ns: building the four sessions' frames;
 //   - write-ns: copying each frame to its session's queue and handing out the replies;
 //   - host-ns: the whole boundary, which is the sum of the five;
 //   - around-ns: host-ns less tick-ns, the cost of being a server;
-//   - release-ns: the loop's work when the journal has made ticks durable, a tick: queueing the
-//     held replies to durable commands for their sessions and telling the link. It is not in
-//     host-ns: it runs when the journal's writer says so, after the tick or between two ticks;
-//   - held-ns: how long the replies to durable commands waited for the journal, on average: a
-//     tick's commit record goes to storage with the next tick's record, so up to about a tick
-//     interval and a sync, and no work of the loop's. Combat declares no command durable, so this
-//     world reports none.
+//   - release-ns: the time per tick spent telling links about the journal watermark.
 //
 // These are the tick loop's goroutine alone. The sessions' writers put the frames on their sockets
 // and the journal's writer syncs the log on goroutines of their own: cpu-ns is the processor time
 // of the whole process a tick, which has those in it, and the four clients too, since they run in
 // the benchmark's process. frame-B is the size of a tick's four frames together.
 //
-// The 20Hz case is a paced shard: between two ticks the processor has gone on to
+// The 20Hz case is a paced shard. Between two ticks the processor has gone on to
 // other things, and every tick starts cold. The 2000Hz case leaves it no time to.
 //
 //	taskset -c 0-5 go test ./pkg/world/host -run '^$' -bench TierSHost -benchtime 600x
@@ -169,9 +154,7 @@ func tierSGame() ([]world.ModuleDef, *tierSLink) {
 // BenchmarkTierSLoop is the tick loop alone at Tier S: a host with its file journal and its
 // telemetry and no session, ticked back to back on the benchmark's goroutine. One iteration is one
 // tick boundary: taking the link's ten input signals, the tick through the journal's driver, a
-// frame build for nobody. Set beside combat's own benchmark of the tick, the difference is what
-// the loop adds when the processor is warm, and allocs/op what it allocates, with the journal's
-// writer, which runs beside it, counted in.
+// frame build with no connected clients. Allocation counts include the journal writer.
 //
 //   - NoExporter is a host whose process exports no metrics.
 //   - SDK is a host whose metrics are collected.
@@ -286,10 +269,6 @@ func benchTierSHost(b *testing.B, rate int) {
 	b.ReportMetric(whole, "host-ns/op")
 	b.ReportMetric(whole-perTick(after.phases["tick"], before.phases["tick"]), "around-ns/op")
 	b.ReportMetric(perTick(after.phases["release"], before.phases["release"]), "release-ns/op")
-
-	if released := after.held.count - before.held.count; released > 0 {
-		b.ReportMetric((after.held.sum-before.held.sum)*1e9/float64(released), "held-ns/op")
-	}
 
 	b.ReportMetric(float64(after.cpu-before.cpu)/ticks, "cpu-ns/op")
 	b.ReportMetric((after.frames.sum-before.frames.sum)/ticks, "frame-B/op")

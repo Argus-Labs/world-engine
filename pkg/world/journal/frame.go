@@ -5,9 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
-	"math/bits"
-
-	"github.com/argus-labs/world-engine/pkg/world"
 )
 
 // ErrCorrupt reports stored bytes that are not what a journal wrote: a frame that passes its
@@ -42,9 +39,7 @@ const (
 	// kindSnapshot says a snapshot was asked for after its tick, outside the fixed interval, and
 	// the shard's resources were invalidated there.
 	kindSnapshot
-	// kindCommit says its tick committed, and carries the shard's digest after it and the replies
-	// the tick gave to durable commands: the tick's outcome, which a replay checks the tick
-	// against. See appendCommit.
+	// kindCommit records the shard's digest after a successful tick.
 	kindCommit
 )
 
@@ -118,8 +113,7 @@ type segmentHeader struct {
 
 const (
 	segmentMagic = "CJL1"
-	// segmentVersion is 3 since a commit record carries the replies to durable commands, and was 2
-	// since the header carries the simulation version.
+	// Version 3 added a reply count to each commit. New writers always set it to zero.
 	segmentVersion = 3
 	// segmentHeaderLen is the length of a segment header's frame: every field is of a fixed size.
 	segmentHeaderLen = frameHeaderLen + 1 + len(segmentMagic) + 4 + 8 + 8 + 4 + 4 + 8 + 32 + 32 + 32
@@ -210,14 +204,11 @@ type entry struct {
 	// record, and when the marker was written, for any other marker.
 	digest uint64
 	inputs []rawInput
-	// replies are a commit record's: the replies the tick gave to durable commands.
+	// replies holds saved replies from older version 3 commit records.
 	replies []loggedReply
 }
 
-// loggedReply is a reply a commit record holds: the one a tick gave to the input at index input of
-// its record, a command the game declared durable (world.Durable). The input says whose command
-// it was and under which number, the record which tick answered it: with the code and the message,
-// that is the whole reply its sender was given.
+// loggedReply is a legacy reply indexed by position in the tick's input list.
 type loggedReply struct {
 	input int
 	// code and message alias the segment's bytes.
@@ -260,57 +251,18 @@ func endInput(b []byte, at int, isNil bool) {
 	binary.LittleEndian.PutUint32(b[at:], n)
 }
 
-// appendCommit appends a tick's commit record: its number, the digest it left, and the reply it
-// gave to every input of its record whose body is a command the game declared durable. durable
-// lists the indexes of those inputs, ascending, and replies holds the tick's replies, one per
-// input of the record. A reply is written as its input's index, its code and its message, the code
-// and the message each a length and its bytes.
-func appendCommit(b []byte, tick, digest uint64, durable []int, replies []world.Reply) []byte {
-	b, start := beginFrame(b)
-	b = append(b, byte(kindCommit))
-	b = binary.AppendUvarint(b, tick)
-	b = binary.LittleEndian.AppendUint64(b, digest)
-	b = binary.AppendUvarint(b, uint64(len(durable)))
-
-	for _, i := range durable {
-		r := &replies[i]
-		b = binary.AppendUvarint(b, uint64(i)) //nolint:gosec // an index
-		b = binary.AppendUvarint(b, uint64(len(r.Code)))
-		b = append(b, r.Code...)
-		b = binary.AppendUvarint(b, uint64(len(r.Message)))
-		b = append(b, r.Message...)
-	}
-
-	endFrame(b, start)
-
-	return b
-}
-
-// commitLen returns the length of the payload appendCommit writes, without writing it.
-func commitLen(tick uint64, durable []int, replies []world.Reply) int {
-	n := 1 + uvarintLen(tick) + 8 + uvarintLen(uint64(len(durable)))
-
-	for _, i := range durable {
-		r := &replies[i]
-		n += uvarintLen(uint64(i)) + //nolint:gosec // an index
-			uvarintLen(uint64(len(r.Code))) + len(r.Code) +
-			uvarintLen(uint64(len(r.Message))) + len(r.Message)
-	}
-
-	return n
-}
-
-// uvarintLen returns the length of x's encoding by [binary.AppendUvarint], which takes 7 bits a
-// byte.
-func uvarintLen(x uint64) int {
-	return (bits.Len64(x|1) + 6) / 7
-}
-
 func appendMarker(b []byte, kind entryKind, tick, digest uint64) []byte {
 	b, start := beginFrame(b)
 	b = append(b, byte(kind))
 	b = binary.AppendUvarint(b, tick)
+
 	b = binary.LittleEndian.AppendUint64(b, digest)
+	if kind == kindCommit {
+		// Version 3 commit records end with a reply count. Older logs may
+		// contain saved replies, but new records always have zero.
+		b = binary.AppendUvarint(b, 0)
+	}
+
 	endFrame(b, start)
 
 	return b
@@ -438,7 +390,7 @@ func (d *decoder) length() int {
 	return int(v) //nolint:gosec // at most len(d.b)
 }
 
-// replies reads the replies of a commit record: see appendCommit. The indexes must ascend.
+// replies reads legacy replies from a version 3 commit. The indexes must ascend.
 func (d *decoder) replies() []loggedReply {
 	// Every reply takes at least three bytes, which bounds the count a payload can honestly claim.
 	const minReplyLen = 3

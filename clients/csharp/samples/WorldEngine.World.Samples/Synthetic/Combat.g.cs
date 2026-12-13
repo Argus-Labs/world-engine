@@ -159,10 +159,8 @@ namespace Synthetic.Combat
         }
 
         /// <summary>
-        /// Sends the command combat.AttackPlayerCommand. The task completes when the shard's reply arrives: in the
-        /// frame that carries the command's effects, or, for a command the game declared durable, in a
-        /// reply batch of its own once the tick that ran it is in the shard's journal. The effects of a
-        /// durable command can show in the state before its reply; only the reply confirms it.
+        /// Sends the command combat.AttackPlayerCommand. The task completes when the shard's reply arrives, in the
+        /// frame that carries the command's effects.
         /// </summary>
         public global::System.Threading.Tasks.Task<global::WorldEngine.World.Result> AttackPlayerCommand(string targetNickname, uint damage)
         {

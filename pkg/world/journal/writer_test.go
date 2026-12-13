@@ -556,26 +556,10 @@ func TestJournalLifecycle(t *testing.T) {
 func appendAllocs(t *testing.T, inputs []world.Input) float64 {
 	t.Helper()
 
-	return logAllocs(t, inputs, nil)
-}
-
-// logAllocs is appendAllocs for a tick whose commit record follows its record, with replies, when
-// replies is not nil: one reply per input.
-func logAllocs(t *testing.T, inputs []world.Input, replies []world.Reply) float64 {
-	t.Helper()
-
 	storage := newGate()
 	l := newLab(t)
 	j, _, _ := l.start(t, storage, l.options())
 	rec := journal.TickRecord{Inputs: inputs}
-
-	log := func() error {
-		if err := j.Append(rec); err != nil || replies == nil {
-			return err
-		}
-
-		return j.CommitTick(rec.Tick, 0, inputs, replies)
-	}
 
 	const runs = 200
 
@@ -583,7 +567,7 @@ func logAllocs(t *testing.T, inputs []world.Input, replies []world.Reply) float6
 		for range runs + 1 {
 			rec.Tick++
 
-			require.NoError(t, log())
+			require.NoError(t, j.Append(rec))
 		}
 	}
 
@@ -605,13 +589,13 @@ func logAllocs(t *testing.T, inputs []world.Input, replies []world.Reply) float6
 
 	rec.Tick++
 
-	require.NoError(t, log())
+	require.NoError(t, j.Append(rec))
 	require.Equal(t, gateAppend, <-storage.entered)
 
 	allocs := testing.AllocsPerRun(runs, func() {
 		rec.Tick++
 
-		if err := log(); err != nil {
+		if err := j.Append(rec); err != nil {
 			panic(err)
 		}
 	})

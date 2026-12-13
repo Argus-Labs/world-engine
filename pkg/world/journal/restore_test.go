@@ -59,7 +59,7 @@ type arenaCoverage struct {
 func (c *arenaCoverage) require(t *testing.T) {
 	t.Helper()
 
-	assert.Greater(t, c.deaths, 50, "mob deaths")
+	assert.Greater(t, c.deaths, 50, "row removals")
 	assert.Greater(t, c.reused, 50, "entity slots reused")
 	assert.Greater(t, c.maxGeneration, uint32(2), "highest generation")
 	assert.Positive(t, c.rejected, "rejected commands")

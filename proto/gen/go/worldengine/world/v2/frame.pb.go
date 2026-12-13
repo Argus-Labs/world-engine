@@ -104,8 +104,7 @@ const (
 	GoodbyeReason_GOODBYE_REASON_FLOODED GoodbyeReason = 2
 	// The client did not read the stream fast enough. It may open a new stream at once.
 	GoodbyeReason_GOODBYE_REASON_LAGGED GoodbyeReason = 3
-	// The shard's journal fell behind, and the replies to the session's durable commands that waited
-	// for it could not be kept. The client may open a new stream at once.
+	// A previous server stalled. Retained for clients reconnecting to older servers.
 	GoodbyeReason_GOODBYE_REASON_STALLED GoodbyeReason = 4
 	// The shard is stopping. The client may open a new stream at once.
 	GoodbyeReason_GOODBYE_REASON_STOPPING GoodbyeReason = 5
@@ -164,8 +163,7 @@ type ReplyCode int32
 
 const (
 	ReplyCode_REPLY_CODE_UNSPECIFIED ReplyCode = 0
-	// The command was accepted. Its effects are in this frame; for a reply in a ReplyBatch, in the
-	// frame of Reply.tick, which the client was sent before the reply.
+	// The command was accepted. Its effects are in this frame.
 	ReplyCode_REPLY_CODE_OK ReplyCode = 1
 	// The game rejected the command. Reply.message is the game's message for the player.
 	ReplyCode_REPLY_CODE_REJECTED ReplyCode = 2
@@ -331,8 +329,7 @@ func (*ClientMessage_Command) isClientMessage_Kind() {}
 // ServerMessage is one message from a shard to a client on a session stream.
 //
 // After an OK hello the server sends one baseline (as one or more Baseline messages), and then
-// tick frames in increasing tick order. Between the frames it sends the replies to durable
-// commands, each batch once the tick that answered them is in the shard's journal.
+// tick frames in increasing tick order.
 type ServerMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Kind:
@@ -340,7 +337,6 @@ type ServerMessage struct {
 	//	*ServerMessage_Hello
 	//	*ServerMessage_Baseline
 	//	*ServerMessage_Tick
-	//	*ServerMessage_Replies
 	//	*ServerMessage_Goodbye
 	Kind          isServerMessage_Kind `protobuf_oneof:"kind"`
 	unknownFields protoimpl.UnknownFields
@@ -411,15 +407,6 @@ func (x *ServerMessage) GetTick() *TickFrame {
 	return nil
 }
 
-func (x *ServerMessage) GetReplies() *ReplyBatch {
-	if x != nil {
-		if x, ok := x.Kind.(*ServerMessage_Replies); ok {
-			return x.Replies
-		}
-	}
-	return nil
-}
-
 func (x *ServerMessage) GetGoodbye() *Goodbye {
 	if x != nil {
 		if x, ok := x.Kind.(*ServerMessage_Goodbye); ok {
@@ -448,11 +435,6 @@ type ServerMessage_Tick struct {
 	Tick *TickFrame `protobuf:"bytes,3,opt,name=tick,proto3,oneof"`
 }
 
-type ServerMessage_Replies struct {
-	// Replies that travel outside a tick frame: the replies to this session's durable commands.
-	Replies *ReplyBatch `protobuf:"bytes,4,opt,name=replies,proto3,oneof"`
-}
-
 type ServerMessage_Goodbye struct {
 	// The shard is ending the session, and why. The last message of a stream: see Goodbye.
 	Goodbye *Goodbye `protobuf:"bytes,5,opt,name=goodbye,proto3,oneof"`
@@ -463,8 +445,6 @@ func (*ServerMessage_Hello) isServerMessage_Kind() {}
 func (*ServerMessage_Baseline) isServerMessage_Kind() {}
 
 func (*ServerMessage_Tick) isServerMessage_Kind() {}
-
-func (*ServerMessage_Replies) isServerMessage_Kind() {}
 
 func (*ServerMessage_Goodbye) isServerMessage_Kind() {}
 
@@ -892,9 +872,8 @@ type TickFrame struct {
 	Events []*EventBatch `protobuf:"bytes,4,rep,name=events,proto3" json:"events,omitempty"`
 	// Rows removed, grouped by table.
 	Deletes []*TableDeletes `protobuf:"bytes,5,rep,name=deletes,proto3" json:"deletes,omitempty"`
-	// The outcome of this session's commands that ran this tick, and of the ones the shard refused
-	// without running them since the frame before. The reply to a command the game declared
-	// durable is not here: it travels in a ReplyBatch, once this tick is in the shard's journal.
+	// Outcomes of this session's commands that ran this tick and commands the shard refused
+	// without running since the previous frame.
 	Replies []*Reply `protobuf:"bytes,6,rep,name=replies,proto3" json:"replies,omitempty"`
 	// Set when the tick committed a reset of the run. The deletes of this frame remove every row
 	// the session held, and entity IDs start again from the first: an ID in a later frame names a
@@ -1245,10 +1224,7 @@ type Reply struct {
 	Seq  uint64    `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`
 	Code ReplyCode `protobuf:"varint,2,opt,name=code,proto3,enum=worldengine.world.v2.ReplyCode" json:"code,omitempty"`
 	// Text for the sender. Set for REJECTED; may be empty otherwise.
-	Message string `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
-	// The tick that answered the command, in a reply that travels in a ReplyBatch. Zero in a reply
-	// of a TickFrame, which is of the frame's tick or was given without one.
-	Tick          uint64 `protobuf:"varint,4,opt,name=tick,proto3" json:"tick,omitempty"`
+	Message       string `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1304,63 +1280,6 @@ func (x *Reply) GetMessage() string {
 	return ""
 }
 
-func (x *Reply) GetTick() uint64 {
-	if x != nil {
-		return x.Tick
-	}
-	return 0
-}
-
-// ReplyBatch carries replies outside a tick frame: the replies to the session's commands that the
-// game declared durable. A shard that keeps a journal sends the reply to such a command only once
-// the tick that answered it is in the journal, which is after that tick's frame and may be after
-// the frames of later ticks; it is in no TickFrame. A client completes the commands by seq, as it
-// does for the replies of a frame. A reply whose seq no command is waiting under is ignored.
-type ReplyBatch struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// The replies, in the order the shard answered the commands.
-	Replies       []*Reply `protobuf:"bytes,1,rep,name=replies,proto3" json:"replies,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ReplyBatch) Reset() {
-	*x = ReplyBatch{}
-	mi := &file_worldengine_world_v2_frame_proto_msgTypes[13]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ReplyBatch) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ReplyBatch) ProtoMessage() {}
-
-func (x *ReplyBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_worldengine_world_v2_frame_proto_msgTypes[13]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ReplyBatch.ProtoReflect.Descriptor instead.
-func (*ReplyBatch) Descriptor() ([]byte, []int) {
-	return file_worldengine_world_v2_frame_proto_rawDescGZIP(), []int{13}
-}
-
-func (x *ReplyBatch) GetReplies() []*Reply {
-	if x != nil {
-		return x.Replies
-	}
-	return nil
-}
-
 var File_worldengine_world_v2_frame_proto protoreflect.FileDescriptor
 
 const file_worldengine_world_v2_frame_proto_rawDesc = "" +
@@ -1369,14 +1288,13 @@ const file_worldengine_world_v2_frame_proto_rawDesc = "" +
 	"\rClientMessage\x129\n" +
 	"\x05hello\x18\x01 \x01(\v2!.worldengine.world.v2.ClientHelloH\x00R\x05hello\x129\n" +
 	"\acommand\x18\x02 \x01(\v2\x1d.worldengine.world.v2.CommandH\x00R\acommandB\x06\n" +
-	"\x04kind\"\xc0\x02\n" +
+	"\x04kind\"\x91\x02\n" +
 	"\rServerMessage\x129\n" +
 	"\x05hello\x18\x01 \x01(\v2!.worldengine.world.v2.ServerHelloH\x00R\x05hello\x12<\n" +
 	"\bbaseline\x18\x02 \x01(\v2\x1e.worldengine.world.v2.BaselineH\x00R\bbaseline\x125\n" +
-	"\x04tick\x18\x03 \x01(\v2\x1f.worldengine.world.v2.TickFrameH\x00R\x04tick\x12<\n" +
-	"\areplies\x18\x04 \x01(\v2 .worldengine.world.v2.ReplyBatchH\x00R\areplies\x129\n" +
+	"\x04tick\x18\x03 \x01(\v2\x1f.worldengine.world.v2.TickFrameH\x00R\x04tick\x129\n" +
 	"\agoodbye\x18\x05 \x01(\v2\x1d.worldengine.world.v2.GoodbyeH\x00R\agoodbyeB\x06\n" +
-	"\x04kind\"\xba\x01\n" +
+	"\x04kindJ\x04\b\x04\x10\x05R\areplies\"\xba\x01\n" +
 	"\vClientHello\x12%\n" +
 	"\x0eprotocol_epoch\x18\x01 \x01(\rR\rprotocolEpoch\x12\x1f\n" +
 	"\vschema_hash\x18\x02 \x01(\fR\n" +
@@ -1432,15 +1350,11 @@ const file_worldengine_world_v2_frame_proto_rawDesc = "" +
 	"\fTableDeletes\x12\x17\n" +
 	"\atype_id\x18\x01 \x01(\rR\x06typeId\x12\x18\n" +
 	"\aindexes\x18\x02 \x03(\rR\aindexes\x12 \n" +
-	"\vgenerations\x18\x03 \x03(\rR\vgenerations\"|\n" +
+	"\vgenerations\x18\x03 \x03(\rR\vgenerations\"t\n" +
 	"\x05Reply\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x123\n" +
 	"\x04code\x18\x02 \x01(\x0e2\x1f.worldengine.world.v2.ReplyCodeR\x04code\x12\x18\n" +
-	"\amessage\x18\x03 \x01(\tR\amessage\x12\x12\n" +
-	"\x04tick\x18\x04 \x01(\x04R\x04tick\"C\n" +
-	"\n" +
-	"ReplyBatch\x125\n" +
-	"\areplies\x18\x01 \x03(\v2\x1b.worldengine.world.v2.ReplyR\areplies*b\n" +
+	"\amessage\x18\x03 \x01(\tR\amessageJ\x04\b\x04\x10\x05R\x04tick*b\n" +
 	"\vHelloStatus\x12\x1c\n" +
 	"\x18HELLO_STATUS_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fHELLO_STATUS_OK\x10\x01\x12 \n" +
@@ -1477,7 +1391,7 @@ func file_worldengine_world_v2_frame_proto_rawDescGZIP() []byte {
 }
 
 var file_worldengine_world_v2_frame_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_worldengine_world_v2_frame_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_worldengine_world_v2_frame_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_worldengine_world_v2_frame_proto_goTypes = []any{
 	(HelloStatus)(0),        // 0: worldengine.world.v2.HelloStatus
 	(GoodbyeReason)(0),      // 1: worldengine.world.v2.GoodbyeReason
@@ -1495,7 +1409,6 @@ var file_worldengine_world_v2_frame_proto_goTypes = []any{
 	(*EventBatch)(nil),      // 13: worldengine.world.v2.EventBatch
 	(*TableDeletes)(nil),    // 14: worldengine.world.v2.TableDeletes
 	(*Reply)(nil),           // 15: worldengine.world.v2.Reply
-	(*ReplyBatch)(nil),      // 16: worldengine.world.v2.ReplyBatch
 }
 var file_worldengine_world_v2_frame_proto_depIdxs = []int32{
 	5,  // 0: worldengine.world.v2.ClientMessage.hello:type_name -> worldengine.world.v2.ClientHello
@@ -1503,24 +1416,22 @@ var file_worldengine_world_v2_frame_proto_depIdxs = []int32{
 	6,  // 2: worldengine.world.v2.ServerMessage.hello:type_name -> worldengine.world.v2.ServerHello
 	9,  // 3: worldengine.world.v2.ServerMessage.baseline:type_name -> worldengine.world.v2.Baseline
 	10, // 4: worldengine.world.v2.ServerMessage.tick:type_name -> worldengine.world.v2.TickFrame
-	16, // 5: worldengine.world.v2.ServerMessage.replies:type_name -> worldengine.world.v2.ReplyBatch
-	7,  // 6: worldengine.world.v2.ServerMessage.goodbye:type_name -> worldengine.world.v2.Goodbye
-	0,  // 7: worldengine.world.v2.ServerHello.status:type_name -> worldengine.world.v2.HelloStatus
-	1,  // 8: worldengine.world.v2.Goodbye.reason:type_name -> worldengine.world.v2.GoodbyeReason
-	11, // 9: worldengine.world.v2.Baseline.tables:type_name -> worldengine.world.v2.TableUpserts
-	12, // 10: worldengine.world.v2.Baseline.singletons:type_name -> worldengine.world.v2.SingletonUpsert
-	11, // 11: worldengine.world.v2.TickFrame.upserts:type_name -> worldengine.world.v2.TableUpserts
-	12, // 12: worldengine.world.v2.TickFrame.singletons:type_name -> worldengine.world.v2.SingletonUpsert
-	13, // 13: worldengine.world.v2.TickFrame.events:type_name -> worldengine.world.v2.EventBatch
-	14, // 14: worldengine.world.v2.TickFrame.deletes:type_name -> worldengine.world.v2.TableDeletes
-	15, // 15: worldengine.world.v2.TickFrame.replies:type_name -> worldengine.world.v2.Reply
-	2,  // 16: worldengine.world.v2.Reply.code:type_name -> worldengine.world.v2.ReplyCode
-	15, // 17: worldengine.world.v2.ReplyBatch.replies:type_name -> worldengine.world.v2.Reply
-	18, // [18:18] is the sub-list for method output_type
-	18, // [18:18] is the sub-list for method input_type
-	18, // [18:18] is the sub-list for extension type_name
-	18, // [18:18] is the sub-list for extension extendee
-	0,  // [0:18] is the sub-list for field type_name
+	7,  // 5: worldengine.world.v2.ServerMessage.goodbye:type_name -> worldengine.world.v2.Goodbye
+	0,  // 6: worldengine.world.v2.ServerHello.status:type_name -> worldengine.world.v2.HelloStatus
+	1,  // 7: worldengine.world.v2.Goodbye.reason:type_name -> worldengine.world.v2.GoodbyeReason
+	11, // 8: worldengine.world.v2.Baseline.tables:type_name -> worldengine.world.v2.TableUpserts
+	12, // 9: worldengine.world.v2.Baseline.singletons:type_name -> worldengine.world.v2.SingletonUpsert
+	11, // 10: worldengine.world.v2.TickFrame.upserts:type_name -> worldengine.world.v2.TableUpserts
+	12, // 11: worldengine.world.v2.TickFrame.singletons:type_name -> worldengine.world.v2.SingletonUpsert
+	13, // 12: worldengine.world.v2.TickFrame.events:type_name -> worldengine.world.v2.EventBatch
+	14, // 13: worldengine.world.v2.TickFrame.deletes:type_name -> worldengine.world.v2.TableDeletes
+	15, // 14: worldengine.world.v2.TickFrame.replies:type_name -> worldengine.world.v2.Reply
+	2,  // 15: worldengine.world.v2.Reply.code:type_name -> worldengine.world.v2.ReplyCode
+	16, // [16:16] is the sub-list for method output_type
+	16, // [16:16] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_worldengine_world_v2_frame_proto_init() }
@@ -1536,7 +1447,6 @@ func file_worldengine_world_v2_frame_proto_init() {
 		(*ServerMessage_Hello)(nil),
 		(*ServerMessage_Baseline)(nil),
 		(*ServerMessage_Tick)(nil),
-		(*ServerMessage_Replies)(nil),
 		(*ServerMessage_Goodbye)(nil),
 	}
 	file_worldengine_world_v2_frame_proto_msgTypes[2].OneofWrappers = []any{}
@@ -1546,7 +1456,7 @@ func file_worldengine_world_v2_frame_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_worldengine_world_v2_frame_proto_rawDesc), len(file_worldengine_world_v2_frame_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   14,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

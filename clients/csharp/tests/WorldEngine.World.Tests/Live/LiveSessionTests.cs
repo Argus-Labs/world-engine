@@ -353,6 +353,29 @@ namespace WorldEngine.World.Tests.Live
             Assert.That(stats["replayed"], Is.EqualTo(1ul));
         }
 
+        [Test]
+        public void AStalledGameDoesNotReplaceItsSuccessor()
+        {
+            LiveClient first = Client("alice");
+            first.GoLive(_host.Address);
+            TimeSpan maxAge = TimeSpan.FromMilliseconds(500);
+            first.Session.InboundBudget = new InboundBudget(1, maxAge, 64);
+            var clock = Stopwatch.StartNew();
+            while (first.Transport.Inbound.Held == 0 || first.Session.InboundAge <= maxAge)
+            {
+                Assert.That(clock.Elapsed, Is.LessThan(LiveClient.Patience), "no stale backlog");
+                Thread.Sleep(5);
+            }
+
+            LiveClient second = Client("alice");
+            second.GoLive(_host.Address);
+            Assert.That(first.Transport.Goodbye, Is.Null, "the reader is still blocked on a frame");
+            first.PollUntil(() => first.Session.LastStreamEnd != StreamEnd.None, "the end of the replaced stream");
+            Assert.That(first.Session.FellBehind, Is.True);
+            Assert.That(first.Session.Status, Is.EqualTo(SessionStatus.Superseded));
+            Assert.That(first.Session.MayReconnect, Is.False);
+        }
+
         // A game that stops polling, as on a loading screen, holds a bounded backlog: while its queue
         // is full the transport stops reading. Once what waits is older than the budget allows, the
         // session ends the stream and drops it, applying none of it, and the next stream brings a
@@ -390,7 +413,7 @@ namespace WorldEngine.World.Tests.Live
             Assert.That(mostBytes, Is.LessThanOrEqualTo(Bytes), "the queue held more than its budget");
             Assert.That(alice.Session.Status, Is.EqualTo(SessionStatus.Live));
 
-            // What waits grows older than the budget allows: the next Poll ends the stream.
+            // What waits grows older than the budget allows: the next Poll starts draining the stream.
             while (alice.Session.InboundAge <= maxAge)
             {
                 Assert.That(clock.Elapsed, Is.LessThan(LiveClient.Patience), "nothing waited");
@@ -399,7 +422,7 @@ namespace WorldEngine.World.Tests.Live
 
             Assert.That(alice.Session.Poll(), Is.EqualTo(0), "nothing of what waited is applied");
             Assert.That(alice.Session.FellBehind, Is.True);
-            Assert.That(alice.Session.Status, Is.EqualTo(SessionStatus.Disconnected));
+            alice.PollUntil(() => alice.Session.Status == SessionStatus.Disconnected, "the backlog drain to end");
             Assert.That(alice.Session.LastStreamEnd, Is.EqualTo(StreamEnd.Unavailable));
             Assert.That(alice.Session.MayReconnect, Is.True);
             Assert.That(inbound.Held, Is.EqualTo(0), "the reader was let go");

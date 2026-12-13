@@ -40,7 +40,7 @@ type Options struct {
 	// LockPath is the path of world.lock. Empty puts it in the directory of the first of the
 	// packages, in import-path order, that registers a type. A package in the lock's directory
 	// embeds it, when the file is named world.lock. A lock under another name is the caller's
-	// own: it is not embedded. The name cardinal.lock is refused: see ErrOldLock.
+	// own. It cannot displace a package's world.lock or cardinal.lock.
 	LockPath string
 	// ProtoPackage is the protobuf package of the .proto file. Empty is the Go name of that
 	// first package.
@@ -109,7 +109,7 @@ func Generate(opts Options) (*Result, error) {
 		return nil, err
 	}
 
-	if err := checkLockName(opts.LockPath); err != nil {
+	if err := checkLockName(opts.LockPath, source.Packages); err != nil {
 		return nil, err
 	}
 
@@ -211,11 +211,29 @@ func generateFiles(opts Options, source *Source, lock *wire.Lock) ([]File, error
 		plain[path] = bytes.Replace(code, []byte("//go:embed "+wire.LockFileName+"\n"), nil, 1)
 	}
 
+	if err := distinctOutputs(files); err != nil {
+		return nil, err
+	}
+
 	if err := compiles(opts.Dir, opts.Patterns, source.listed, plain); err != nil {
 		return nil, err
 	}
 
 	return files, nil
+}
+
+// distinctOutputs prevents one generated file from overwriting another in the same run.
+func distinctOutputs(files []File) error {
+	seen := make(map[string]bool, len(files))
+	for _, file := range files {
+		if seen[file.Path] {
+			return fmt.Errorf("%w: multiple outputs target %s", ErrSource, file.Path)
+		}
+
+		seen[file.Path] = true
+	}
+
+	return nil
 }
 
 // pathOr returns path made absolute from dir, or fallback when no path was given.
@@ -240,25 +258,42 @@ func absolute(dir, path string) (string, error) {
 	return abs, nil
 }
 
-// checkLockName refuses, before anything is read or written, a lock under the name it had before
-// the framework was called World, and a world.lock that is missing beside a cardinal.lock: in
-// either case the generator would start a new lock and renumber every type, or write code that no
-// longer embeds the lock. A lock under a name of the caller's own has no older name to migrate
-// from. Lstat finds a cardinal.lock that is a symbolic link to nothing, which is there all the same.
-func checkLockName(path string) error {
-	dir, base := filepath.Dir(path), filepath.Base(path)
-
-	if base == oldLockFileName {
+// A run replaces the codecs of every participating package. Redirecting the lock must
+// not silently strip WireLock or start a new numbering beside an existing lock.
+func checkLockName(path string, packages []*SourcePackage) error {
+	dir := filepath.Dir(path)
+	if filepath.Base(path) == oldLockFileName {
 		return fmt.Errorf("%w: %s; rename it first: git mv %s %s, and pass %s",
 			ErrOldLock, path, oldLockFileName, wire.LockFileName, filepath.Join(dir, wire.LockFileName))
 	}
 
-	if base != wire.LockFileName {
-		return nil
+	if err := checkLockDir(path, dir); err != nil {
+		return err
 	}
 
-	switch _, err := os.Lstat(path); {
+	for _, pkg := range packages {
+		if pkg.Dir != dir {
+			if err := checkLockDir(path, pkg.Dir); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+func checkLockDir(path, dir string) error {
+	current := filepath.Join(dir, wire.LockFileName)
+	switch _, err := os.Lstat(current); {
 	case err == nil:
+		if path != current {
+			return fmt.Errorf("%w: --lock %s would displace %s; use --lock %s", ErrSource, path, current, current)
+		}
+
+		if _, err := os.Stat(current); err != nil {
+			return fmt.Errorf("%w: %w", ErrSource, err)
+		}
+
 		return nil
 	case !errors.Is(err, os.ErrNotExist):
 		return fmt.Errorf("%w: %w", ErrSource, err)

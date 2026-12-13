@@ -125,13 +125,9 @@
 //	WORLD_SNAPSHOT_RATE       ticks between snapshots (default 600)
 //	WORLD_SNAPSHOT_KEEP       snapshots to keep; negative keeps all (default 3)
 //	WORLD_JOURNAL_SYNC        "batch" syncs every batch of ticks, "none" leaves it to the
-//	                             operating system (default "batch"); a shard with links, or one
-//	                             that declares a durable command, does not start with "none"
-//	                             unless WORLD_UNSYNCED_EFFECTS is "true"
-//	WORLD_UNSYNCED_EFFECTS    "true" lets a shard's external effects, what its links publish
-//	                             and acknowledge and its replies to durable commands, run with
-//	                             "none", and a crash of the machine take back ticks they acted
-//	                             on (default false)
+//	                             operating system (default "batch")
+//	WORLD_UNSYNCED_EFFECTS    allow "none" with links (default false). A machine crash may
+//	                             undo ticks whose messages links published or acknowledged.
 //	WORLD_OUTBOX_MESSAGES     messages the outboxes may hold for one destination (default 0,
 //	                             no limit)
 //	WORLD_OUTBOX_BYTES        bytes of messages the outboxes may hold for one destination, as
@@ -155,8 +151,6 @@
 //	WORLD_COMMAND_BURST       commands an identity may send at once (default 240)
 //	WORLD_LAG_LIMIT           how long a frame may wait for a client, a duration (default 5s)
 //	WORLD_QUEUE_BYTES         bytes of frames that may wait for a client (default 4194304)
-//	WORLD_HELD_BYTES          bytes of replies to durable commands that may wait for the
-//	                             journal (default 67108864)
 //	WORLD_SHUTDOWN_TIMEOUT    bound on each part of a clean shutdown, a duration (default 15s)
 //	WORLD_SIM_VERSION         the simulation version, 64 hexadecimal digits: a last resort to
 //	                             recover history another build logged (see Builds and upgrades)
@@ -182,10 +176,7 @@
 // acknowledges the deliveries it admitted, once the journal says the tick is durable, which
 // without a sync a crash of the machine can take back. It opens the journal directory, which
 // locks it: one process serves a journal at a time, and a second is refused with
-// [ErrJournalInUse]. It builds the shard, and refuses one that declares a durable command
-// (world.Durable) on a journal that does not sync, unless [Options.UnsyncedEffects] accepts it,
-// for the same reason: the reply to a durable command is sent once its tick is durable. This check
-// needs the shard, and runs before anything is written to the directory. It checks the shard's
+// [ErrJournalInUse]. It builds the shard and checks the shard's
 // schema against the wire lock, so a binary whose lock is stale does not serve. It then recovers
 // the shard from the journal and logs what the recovery found: how many ticks were replayed and
 // how many of them were verified, reconstructed and unverified (as in the replay mode), whether
@@ -262,12 +253,8 @@
 // the history, or one whose simulation is unchanged from it: the same systems computing the same
 // results from the same inputs. Any other binary serves outcomes the logged ones never had, which
 // a digest that still matches does not show: a command answered otherwise may change no state.
-// The replies to durable commands are the exception: the journal holds each with its tick, and a
-// pinned binary that answers one otherwise does not start, the recovery diverging at that tick.
-// The configuration must be the logged one too, outbox limits included: under the logged config
-// hash each replayed tick's digest and durable replies are checked, and under another the ticks
-// are replayed unchecked, as another build's, a durable command keeps the reply the journal holds
-// for it, and the limits decide anew what the history's posts were. Remove the pin once
+// Recovery also refuses a pinned version when the schema or configuration differs from the
+// logged one, including the outbox limits. Remove the pin once
 // the binary has recovered and stopped cleanly, or it keeps naming every later build that
 // version. A pin replaces the whole version, the executable's part and the config hash's; the
 // version mode prints it.
@@ -286,41 +273,16 @@
 //  3. runs the tick through the journal's driver, which logs it first. A tick that aborts is run
 //     again without its commands; one that aborts twice halts the shard, and Serve returns an
 //     error that matches world.ErrShardHalted;
-//  4. hands the session service the replies to its own inputs, which takes out and holds the
-//     replies to durable commands (world.Durable), builds the tick's frames from the rest and
-//     gives them to the session service, which queues them for the sessions at once, and hands
-//     each link its replies;
-//  5. lets go of what the journal has made durable: the session service queues the held replies
-//     to durable commands of every tick up to the journal's watermark for their sessions, and the
-//     links are told the watermark.
+//  4. remembers the commands' replies, builds and queues the tick's frames with those replies,
+//     and hands each link its replies.
+//  5. tells the links which ticks the journal has made durable.
 //
-// The fifth step is not only a tick boundary's. The journal's writer wakes the loop when a batch of
-// the log is written and synced, and the loop runs the step then, between two ticks. A tick is
-// durable once its commit record is, and that record goes to storage with the next tick's record
-// (see package journal, "Durability"): a durable reply waits up to about a tick interval, which at
-// twenty ticks a second is fifty milliseconds, and the sync of that batch, and not for the boundary
-// after the sync as well, which would be another interval. The step also runs right after a tick,
-// before the tick's own bookkeeping, and first thing at a boundary, before the tick's clock starts.
+// The journal's writer can also wake the loop between ticks to notify the links. Client frames
+// go out without waiting for the journal. A crash can therefore roll back a tick after a client
+// has seen its state, events and command replies. On reconnect the new baseline replaces the
+// client's state. See package transport for how the shard handles repeated commands.
 //
-// So a session is sent a tick's state, its events and the replies to commands that are not
-// durable as soon as the tick has run, and the reply to a durable command only once the journal
-// has the tick. A process that is killed may have sent its clients ticks the next process does
-// not have: it comes back at the last tick its journal has, which can be lower than what a client
-// saw, and the client's state is replaced by the baseline of its next stream. A reply a client
-// holds to a durable command is of a command the journal says ran, and is the reply the journal
-// holds: the tick's commit record carries it, and the memory a recovery rebuilds of the sessions'
-// commands takes it from there, so a client that sends the command again after a restart is told
-// the same. A reply to another command can be of a lost tick, a lost acknowledgement (see package
-// transport, "Only durable replies wait for the journal"). No command runs twice either way. With
-// WORLD_JOURNAL_SYNC=none the watermark is what is written, not what is synced: enough against
-// a kill of the process, not against a loss of power, which is why a shard that declares a durable
-// command does not start on such a journal unless told to accept that (see Booting).
-//
-// Nothing in the loop waits for a client or for the disk: frames are queued for writers of their
-// own, and the journal writes behind the loop's back. A journal that falls behind makes the held
-// replies grow, up to WORLD_HELD_BYTES; then the sessions they are for are ended, as stalled,
-// and come back to send their durable commands again and be answered from memory. The sessions
-// with no durable reply waiting are not touched. A loop that falls behind runs its ticks back to
+// A loop that falls behind runs its ticks back to
 // back until it has caught up, up to [Options.MaxCatchUp] ticks; beyond that the schedule slips,
 // and the slip is counted.
 //
@@ -355,12 +317,6 @@
 //	                                       world.goodbye.outcome (below)
 //	world.session.frame.size   By       each frame built for a session
 //	world.tick.frame.size      By       all the frames of a tick together
-//	world.replies.held.duration s       each batch of replies to durable commands, from the
-//	                                       tick that answered them to being let go: the wait for
-//	                                       the journal
-//	world.replies.held         {reply}  replies to durable commands held for the journal
-//	world.replies.released     {reply}  held replies queued for their sessions; the others
-//	                                       wait, or were dropped with a session that ended
 //	world.journal.lag.ticks    {tick}   ticks that ran and are not durable yet
 //	world.journal.lag.bytes    By       log waiting for the journal's writer
 //	world.snapshot.duration    s        each snapshot's write to storage
@@ -372,17 +328,12 @@
 // encoding the tick's record and handing it to the writer, and on a snapshot tick encoding the
 // snapshot), build (the frames), and write (copying each session's frame to its queue and
 // handing out the replies). The writes to the sockets and to the disk are not in them: the
-// sessions' and the journal's own goroutines do those. Taking out and holding the replies to
-// durable commands is in build, which begins with it.
+// sessions' and the journal's own goroutines do those.
 //
-// A sixth value of world.tick.phase is no part of a tick, and not in its duration: release,
-// the loop's work each time the journal's watermark has moved, which is queueing the held replies
-// to durable commands for their sessions and telling the links. One release can be for several
-// ticks, when one sync covered them, so there are at most as many as ticks.
+// The release phase measures time spent notifying links when the journal advances. It runs
+// outside tick duration and can cover several ticks.
 //
-// The reasons a session is dropped for are superseded, lagged, flooded and stalled: the last is a
-// session whose replies to durable commands waited for the journal until WORLD_HELD_BYTES was
-// reached.
+// The reasons a session is dropped are superseded, lagged and flooded.
 //
 // The outcomes of world.sessions.goodbyes: said, a goodbye the shard sent or meant to send as
 // the last message of a session it ended; then, for each stream it waited for after one, answered
@@ -438,8 +389,7 @@
 // two ticks, Introspect describes its schema and schedule, and Reset ends the run when the game
 // includes [DebugModule]. A tick's commit record goes to storage with the next tick's record, and
 // a paused shard runs no next tick: Pause, and Step after its last tick, hand that record to the
-// journal's writer, so that the last tick becomes durable, and its held replies to durable
-// commands go out and the links are told so when the writer wakes the loop.
+// journal's writer so the links can learn when the last tick becomes durable.
 //
 // Every debug request runs between two ticks, on the tick loop's goroutine. A GetState renders at
 // most WORLD_DEBUG_STATE_LIMIT bytes of values and their JSON; a larger state is refused with

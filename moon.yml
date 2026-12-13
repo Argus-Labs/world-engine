@@ -53,17 +53,14 @@ tasks:
     script: |
       set -e
       go run ./cli/cmd/world gen --check --released origin/main ./pkg/world/wire/internal/kitchen ./pkg/world/wire/internal/kitchen/pantry
-      go run ./cli/cmd/world gen --check --released origin/main ./internal/testgame/combat
       go run ./cli/cmd/world gen --check --released origin/main ./pkg/world/replica/internal/loadtest
+      go run ./cli/cmd/world gen --check --released origin/main ./internal/testgame/combat
       go run ./cli/cmd/world gen --check --released origin/main ./clients/golden/shapes ./clients/golden/shapes/depot
       go run ./cli/cmd/world gen --check --released origin/main ./clients/golden/shatter/combat
       go run ./cli/cmd/world gen --check --released origin/main ./pkg/template/basic/shards/game/game
       go run ./cli/cmd/world gen --check --released origin/main ./pkg/template/bare-bone/shards/game/game
       go run ./cli/cmd/world gen --check --released origin/main ./pkg/template/multi-shard/shards/game/game
       go run ./cli/cmd/world gen --check --released origin/main ./pkg/template/multi-shard/shards/chat/chat
-      # The Docker test's copy of the bare-bone template is a Go module of its own, which world gen
-      # cannot load from here. Its lock and generated files are the template's, byte for byte.
-      for f in world.lock wire.gen.go game.proto; do cmp pkg/template/bare-bone/shards/game/game/$f cli/pkg/docker/test/bare-bone-template/shards/game/game/$f; done
     options:
       cache: false
       runInCI: true

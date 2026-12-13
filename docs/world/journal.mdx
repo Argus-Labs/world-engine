@@ -34,8 +34,8 @@ built binary, it reads these variables, all optional:
 | `WORLD_TICK_RATE` | `20` | Ticks per second |
 | `WORLD_SNAPSHOT_RATE` | `600` | Ticks between snapshots |
 | `WORLD_SNAPSHOT_KEEP` | `3` | Snapshots to keep; negative keeps all |
-| `WORLD_JOURNAL_SYNC` | `batch` | `batch` syncs every batch of ticks to disk; `none` leaves it to the operating system, and a shard with links or durable commands needs `WORLD_UNSYNCED_EFFECTS` for it |
-| `WORLD_UNSYNCED_EFFECTS` | `false` | `true` lets a shard with links or durable commands run with `WORLD_JOURNAL_SYNC=none`: a crash of the machine can then take back ticks whose messages the links already published, or whose durable replies clients already hold |
+| `WORLD_JOURNAL_SYNC` | `batch` | `batch` syncs every batch of ticks to disk; `none` leaves it to the operating system, and a shard with links needs `WORLD_UNSYNCED_EFFECTS` for it |
+| `WORLD_UNSYNCED_EFFECTS` | `false` | `true` lets a shard with links run with `WORLD_JOURNAL_SYNC=none`: a crash of the machine can then take back ticks whose messages the links already published |
 | `WORLD_GENESIS` | the first start | Simulated time of tick 0, RFC 3339 |
 | `WORLD_OUTBOX_MESSAGES`, `WORLD_OUTBOX_BYTES` | `0`, no limit | Messages, and bytes of messages, the outboxes may hold for one destination |
 | `WORLD_OUTBOX_MESSAGE_BYTES` | `0`, no limit | Bytes of the largest message the shard may post |
@@ -48,14 +48,13 @@ built binary, it reads these variables, all optional:
 | `WORLD_PROJECT`, `WORLD_SHARD_ID` | | Names in logs and telemetry |
 | `WORLD_COMMAND_RATE`, `WORLD_COMMAND_BURST` | `120`, `240` | Commands an identity may send per second, and at once |
 | `WORLD_LAG_LIMIT`, `WORLD_QUEUE_BYTES` | `5s`, 4 MiB | How long, and how many bytes of frames, a client may fall behind |
-| `WORLD_HELD_BYTES` | 64 MiB | Bytes of replies to durable commands that may wait for the journal |
 | `WORLD_SHUTDOWN_TIMEOUT` | `15s` | Bound on each part of a clean shutdown |
 | `WORLD_SIM_VERSION` | derived from the build | Pins the simulation version: a last resort to recover history another build logged (see [When a rebuilt shard refuses its journal](#when-a-rebuilt-shard-refuses-its-journal)) |
 
 `world start` sets the project, shard ID, tick rate, journal directory, debug flag and management
 listener itself: it publishes each shard's management listener on `127.0.0.1` only, with a token it
 generates for the run and keeps in the container, which `world debug` and the log view read back.
-It leaves `WORLD_JOURNAL_SYNC` at `batch`, so shards with links or durable commands start.
+It leaves `WORLD_JOURNAL_SYNC` at `batch`, so shards with links start.
 
 The first Cardinal's storage settings, `CARDINAL_SNAPSHOT_STORAGE_TYPE` and the S3 and JetStream
 options, do not apply: the journal is a directory on the shard's disk.
@@ -67,28 +66,16 @@ value, does not start, and says which: a deployment that still sets only
 
 ## What a client is told
 
-A tick is logged before it runs. The state changes and events it produces, and its replies to most
-commands, go to the clients as soon as it has run. A reply to a **durable** command, one declared
-with `world.Durable()`, waits until the journal has the tick on disk, and the journal keeps that
-reply with the tick, in the tick's commit record.
+A command's reply travels with the state changes and events of the tick that ran it. The shard
+sends the frame without waiting for a disk sync. A crash can roll back a tick the client has
+already seen, including a command it saw succeed. Keep operations that require a permanent
+confirmation outside the simulation.
 
-So a shard that crashes may have sent its clients ticks the next process does not have: it comes
-back at the last tick its journal has, which can be lower than what a client saw, and each
-client's state is replaced by the baseline of its next stream. A reply a client holds to a durable
-command is for a command the journal says ran, and it is the reply the journal holds. A reply to
-any other command can be for a tick the crash took back. Mark a command durable when its reply
-must not be taken back, such as a purchase or a new player. Its reply comes later than the others
-would, by up to about one tick interval and one disk sync: a tick's commit record goes to disk with
-the next tick's record, and at 20 ticks a second a tick interval is 50 milliseconds.
-
-With `WORLD_JOURNAL_SYNC=none` the journal only writes the tick, which survives a crash of the
-process but not a loss of power. A shard that declares a durable command therefore does not start
-with it unless `WORLD_UNSYNCED_EFFECTS=true` accepts that loss.
-
-A command is never run twice. The shard remembers the last numbers of each client's commands, in
-its snapshots too, so a client that reconnects after a restart and sends a command again is given
-the reply it had, for a durable command the one the journal holds. A command whose tick the crash
-took back runs once, when the client sends it again.
+On reconnect, replace local state with the new baseline, even if its tick number is lower.
+Resend unanswered commands using their original sequence numbers within the same sequence
+space. The shard remembers recent commands in snapshots and rebuilds that history during
+replay. It can return a remembered reply without running the command again. If a crash erased
+the tick, a resent command can run against the recovered state.
 
 ## Restarting
 
@@ -108,8 +95,8 @@ journal. A journal that has a log and has lost its `host.json` does not start.
 
 ## Replaying
 
-`world replay` runs every logged tick again and compares each tick's state digest with the one the
-journal logged, and its replies to durable commands with the ones its commit record holds:
+`world replay` runs the logged ticks again and compares each tick's state digest with the one
+the journal recorded.
 
 ```bash
 world replay game                                # a journal from world start: by the shard's ID
@@ -123,6 +110,10 @@ world replay ./shards/game --journal ./journal   # a journal from go run: by the
 - **A journal from `go run`** is replayed on the shard's package, built by the go command. Set the
   `WORLD_*` variables the run had: the outbox limits and the module configuration are part of
   what a tick computes.
+- **A journal from a compiled binary** should be replayed with that same executable and
+  environment, for example `./game replay --journal ./journal`. The simulation version includes
+  the executable hash. Rebuilding the same source with `go run` can yield a different version
+  and leave every tick unverified.
 
 Each tick replayed is **verified** when the build replaying it wrote it and the digest matches,
 **reconstructed** when the journal ends before its outcome (the shard was killed in it), and
@@ -132,7 +123,7 @@ check. `world replay` exits with:
 | Status | Meaning |
 | --- | --- |
 | `0` | Every tick was verified |
-| `1` | A tick diverged: its digest, or a reply to a durable command, is not the logged one. The report names the first |
+| `1` | A tick diverged: its digest differs from the logged one. The report names the first |
 | `2` | The replay could not run: the shard does not build, or the journal is missing or in use |
 | `3` | Nothing diverged, and some ticks were not verified. `--allow-unverified` makes this `0` |
 
@@ -182,8 +173,9 @@ or remove the journal directory.
 When the old build is gone and the state matters, the last resort is to pin the new build to the
 logged version: set `WORLD_SIM_VERSION` to the 64 hex digits the error prints, on a shard you
 run yourself. The pinned build replays the history as its own and serves what it computes, which
-is sound only when its simulation is unchanged from the old build's. A pinned build that answers a
-durable command otherwise than the journal holds does not start. Remove the pin once the shard has
+is sound only when its simulation is unchanged from the old build's. A command can produce a
+different reply without changing the digest. The schema and configuration, including outbox limits,
+must also match the recorded hashes. Remove the pin once the shard has
 recovered and stopped cleanly. `world start` never sets it.
 
 Which builds the host lets continue a journal is the host's to say, and its documentation

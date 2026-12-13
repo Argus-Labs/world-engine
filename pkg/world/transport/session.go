@@ -28,12 +28,6 @@ var (
 	// errOversized ends a session whose client sent a message larger than
 	// Options.MaxMessageBytes. Clients are told FLOODED, and see it as CodeResourceExhausted.
 	errOversized = errors.New("session ended: the client sent a message larger than the shard takes")
-	// errStalled ends a session whose replies to durable commands were held for ticks the journal
-	// had not made durable until Options.HeldBytes of them waited. Clients see it as
-	// CodeUnavailable and reconnect.
-	errStalled = errors.New(
-		"session stalled: the shard's journal is behind, and the replies to its durable commands could not be kept",
-	)
 	// errClosing ends every session when the server shuts down. Clients see it as CodeUnavailable.
 	errClosing = errors.New("the shard is shutting down")
 	// errClientGone ends a session whose client closed or broke its stream. Nobody sees it.
@@ -140,8 +134,6 @@ func (s *session) end(cause error) {
 			stats.lagged.Add(1)
 		case errors.Is(cause, errFlooded):
 			stats.flooded.Add(1)
-		case errors.Is(cause, errStalled):
-			stats.stalled.Add(1)
 		}
 	}
 
@@ -320,7 +312,7 @@ func endError(ctx context.Context) error {
 	switch cause := context.Cause(ctx); {
 	case errors.Is(cause, errSuperseded):
 		return connect.NewError(connect.CodeAborted, cause)
-	case errors.Is(cause, errLagged), errors.Is(cause, errStalled), errors.Is(cause, errClosing):
+	case errors.Is(cause, errLagged), errors.Is(cause, errClosing):
 		return connect.NewError(connect.CodeUnavailable, cause)
 	case errors.Is(cause, errFlooded), errors.Is(cause, errOversized):
 		return connect.NewError(connect.CodeResourceExhausted, cause)

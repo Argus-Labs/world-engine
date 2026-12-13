@@ -758,10 +758,8 @@ namespace Shard.Shapes
         }
 
         /// <summary>
-        /// Sends the command depot.Restock. The task completes when the shard's reply arrives: in the
-        /// frame that carries the command's effects, or, for a command the game declared durable, in a
-        /// reply batch of its own once the tick that ran it is in the shard's journal. The effects of a
-        /// durable command can show in the state before its reply; only the reply confirms it.
+        /// Sends the command depot.Restock. The task completes when the shard's reply arrives, in the
+        /// frame that carries the command's effects.
         /// </summary>
         public global::System.Threading.Tasks.Task<global::WorldEngine.World.Result> Restock(depot_Jar jar, uint count, depot_Vec at)
         {
@@ -791,10 +789,8 @@ namespace Shard.Shapes
         }
 
         /// <summary>
-        /// Sends the command shapes.Order. The task completes when the shard's reply arrives: in the
-        /// frame that carries the command's effects, or, for a command the game declared durable, in a
-        /// reply batch of its own once the tick that ran it is in the shard's journal. The effects of a
-        /// durable command can show in the state before its reply; only the reply confirms it.
+        /// Sends the command shapes.Order. The task completes when the shard's reply arrives, in the
+        /// frame that carries the command's effects.
         /// </summary>
         public global::System.Threading.Tasks.Task<global::WorldEngine.World.Result> Order(string dish, uint count, global::WorldEngine.World.WorldList<string> notes, global::WorldEngine.World.Entity @for)
         {
@@ -802,10 +798,8 @@ namespace Shard.Shapes
         }
 
         /// <summary>
-        /// Sends the command shapes.Submit. The task completes when the shard's reply arrives: in the
-        /// frame that carries the command's effects, or, for a command the game declared durable, in a
-        /// reply batch of its own once the tick that ran it is in the shard's journal. The effects of a
-        /// durable command can show in the state before its reply; only the reply confirms it.
+        /// Sends the command shapes.Submit. The task completes when the shard's reply arrives, in the
+        /// frame that carries the command's effects.
         /// </summary>
         public global::System.Threading.Tasks.Task<global::WorldEngine.World.Result> Submit(Everything all, uint seq)
         {

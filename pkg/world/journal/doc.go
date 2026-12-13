@@ -27,24 +27,13 @@
 //
 // A [TickRecord] is appended before its tick runs: the tick's number, its inputs, and the shard's
 // digest before it. A commit record follows once the tick has committed, with the digest the tick
-// left and the replies it gave to durable commands: the tick's outcome. A replay checks every tick
-// against its commit record, and against the digest the next record was written at. The log's
-// last tick has no next record, and is checked all the same; and a recovery that finds a tick's
-// commit record knows that the tick finished.
+// left. Replay checks each tick against its commit record and the digest at the start of the next
+// tick. Even the final tick can be checked against its commit record, which also tells recovery
+// that the tick finished.
 //
-// A durable command is one the game declared with world.Durable: its sender is told the reply
-// only once the tick that answered it is durable, which is once the commit record holding the
-// reply is. Every reply such a command got from a tick is in the commit record: its code and its
-// message, under the index of its input in the record, which names the sender, the number and the
-// tick. So the log says what every sender of a durable command was told, and a recovery and a
-// replay give that answer back rather than the one they compute. Run by the build that logged
-// the tick, a tick that answers otherwise has diverged ([DivergenceError]), as one that reaches
-// another digest has. Run by another build, whose outcomes the log does not check (see "Other
-// builds"), the tick's reply is replaced by the logged one ([ErrLoggedReply]): a host that
-// rebuilds its sessions' memory from the recovered ticks then tells a client that sends the
-// command again what the client was first told. Which commands are durable is the game's to say
-// and in no hash: the commit record lists the replies it holds, and a build that marks other
-// commands durable replays it all the same.
+// New commit records store no command replies. Older version 3 records may include replies.
+// Replay checks those replies for matching builds. For unchecked history, recovery uses the
+// recorded replies when rebuilding sequence memory.
 //
 // An input is logged with its sender, its sequence number and its body, and a replay hands the
 // shard the same three. A body is a command or an External signal, encoded by the wire codec of
@@ -177,28 +166,28 @@
 // tick runs unlogged and nothing is dropped. A snapshot that waits while storage is busy gives way
 // to a newer one, since the log covers the gap.
 //
-// Failure: a log write or sync that fails, a storage that panics, or a commit record longer than
-// an entry of the log can be (the replies to a tick's durable commands come to more than 1 GiB)
-// stops the journal for good ([ErrFailed]), and the host stops the shard. A snapshot that cannot be written is reported
+// A failed log write or sync, or a storage panic, stops the journal for good ([ErrFailed]),
+// and the host stops the shard. A snapshot that cannot be written is reported
 // through [Options.OnError] and counted, and the journal goes on.
 //
 // # Other builds
 //
 // A log or snapshot written under another tick rate or genesis time is refused
-// ([ErrConfigMismatch]). Records written under another schema hash or config hash are replayed,
+// ([ErrConfigMismatch]). Without a simulation version, records with other schema or config hashes are replayed,
 // because the alternative is to lose them, but their digests and their replies cannot be checked:
-// the count is in [Recovery.Unverified], the replies to durable commands are the logged ones, and
+// the count is in [Recovery.Unverified], any legacy replies are taken from the log, and
 // [Options.Strict] refuses them instead ([ErrBuildMismatch]). The way
 // to change builds without an unchecked tick is to stop cleanly: the last snapshot is then all the
 // next build needs.
 //
 // The hashes do not see the code of a system: a build that changes only what a system does has
 // the schema hash and config hash of the build before it, and would replay that build's history
-// as its own, with its own outcomes, checked against the digests and the durable replies the log
-// holds and against nothing else. [Options.SimVersion] names the code. A build that knows its
+// as its own, checked against the recorded digests and any legacy replies.
+// [Options.SimVersion] names the code. A build that knows its
 // version replays only history that version wrote: [Journal.Recover] refuses a log whose records
 // after the snapshot it starts from another version wrote ([ErrSimVersion]), before it replays or
-// writes anything. Such records exist only after a crash or a kill, since a clean stop writes a
+// writes anything. A matching version still requires matching schema and config hashes
+// ([ErrBuildMismatch]). Such records exist only after a crash or a kill, since a clean stop writes a
 // snapshot after which there is nothing to replay. The upgrade is that stop: start the build that
 // wrote the log, let it recover and stop it cleanly, and then start the new build, which may start
 // from a snapshot of any version. A replay is not refused: it counts the records of another
