@@ -824,8 +824,12 @@ namespace Shard.Shapes
     /// <summary>
     /// A session with a shard of this schema: its state, and the API of each of its modules.
     /// </summary>
-    public sealed class ShapesShard
+    public sealed class ShapesShard : global::WorldEngine.World.IWorldShard
     {
+        public static global::WorldEngine.World.WorldProject Project { get; } = new global::WorldEngine.World.WorldProject("", "");
+        public string ShardId => "shapes";
+        string global::WorldEngine.World.IWorldShard.GameId => Project.GameId;
+
         public ShapesShard()
             : this(new global::WorldEngine.World.ShardSession(ShapesSchema.Schema))
         {

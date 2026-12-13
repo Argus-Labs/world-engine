@@ -4,6 +4,7 @@
   "references": [
     "WorldEngine.World",
     "WorldEngine.World.Grpc",
+    "WorldEngine.World.Unity",
     "WorldEngine.World.Samples",
     "Cysharp.Net.Http.YetAnotherHttpHandler"
   ],

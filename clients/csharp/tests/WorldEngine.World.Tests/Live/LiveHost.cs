@@ -37,6 +37,7 @@ namespace WorldEngine.World.Tests.Live
 
         /// <summary>The port the shard listens on now. A restart changes it.</summary>
         public int Port { get; private set; }
+        public string AuthUrl { get; private set; } = "";
 
         /// <summary>The stream epoch of the shard's current start.</summary>
         public ulong StreamEpoch { get; private set; }
@@ -255,6 +256,7 @@ namespace WorldEngine.World.Tests.Live
 
         private void ReadReady(Dictionary<string, string> ready)
         {
+            AuthUrl = ready["auth"];
             Port = int.Parse(ready["port"], CultureInfo.InvariantCulture);
             StreamEpoch = ulong.Parse(ready["stream_epoch"], CultureInfo.InvariantCulture);
         }

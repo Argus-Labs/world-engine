@@ -9,6 +9,7 @@ using System.Threading;
 using NUnit.Framework;
 using Shard.Combat;
 using WorldEngine.World.Tests.Live;
+using WorldEngine.World.Grpc;
 
 namespace WorldEngine.World.Tests.Unity
 {
@@ -255,6 +256,42 @@ namespace WorldEngine.World.Tests.Unity
             string state = lines.Single(line => line.StartsWith("SAMPLE state ", StringComparison.Ordinal)).Substring("SAMPLE state ".Length);
             Assert.That(LiveClient.WithoutTick(state), Is.EqualTo(LiveClient.WithoutTick(host.Mirror("unity").State)));
             Assert.That(LiveClient.WithoutTick(state), Is.EqualTo(bob.StateJson()));
+        }
+
+        [Test]
+        public void ThePlayerSignsInWithArgusBeforeConnecting()
+        {
+            string player = Player();
+            SynchronizationContext.SetSynchronizationContext(null);
+            using var host = LiveHost.Start(50, "-test-argus");
+            var project = new WorldProject("example/combat", host.AuthUrl);
+            using var other = new WorldClient(WorldAuth.Argus(project, _ => { }), host.Address);
+            other.SignInAsync().GetAwaiter().GetResult();
+            var ready = other.ConnectAsync<CombatShard>();
+            var timeout = Stopwatch.StartNew();
+            void Pump()
+            {
+                other.Poll();
+                if (timeout.Elapsed > Patience) Assert.Fail("Timed out waiting for the signed-in player.");
+                Thread.Sleep(1);
+            }
+
+            while (!ready.IsCompleted) Pump();
+            var shard = ready.GetAwaiter().GetResult();
+            Entity[] targets = shard.State.Table<Health>().Entities.ToArray();
+            Array.Sort(targets);
+
+            using var run = new Run(player, _scratch, "argus", "-worldHost", host.Address,
+                "-worldAuthUrl", host.AuthUrl, "-worldGameId", project.GameId);
+            while (!run.HasExited && !(shard.State.TryGet(targets[0], out Health row) && row.Current == 90))
+                Pump();
+            Assert.That(run.HasExited, Is.False, run.Everything());
+            var reply = shard.Combat.Attack(targets[1], 7);
+            while (!reply.IsCompleted) Pump();
+            Assert.That(reply.Result.Ok, Is.True);
+            Assert.That(run.Wait(), Is.Zero, run.Everything());
+            InOrder(run.Lines("SAMPLE"), run, "SAMPLE sign-in requested", "SAMPLE signed in as player-2",
+                "SAMPLE status Live", "SAMPLE reply: ok", "SAMPLE done");
         }
 
         // A caller the shard cannot name, once over each way the player can reach the shard: the

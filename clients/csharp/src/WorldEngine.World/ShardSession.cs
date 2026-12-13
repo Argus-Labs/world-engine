@@ -845,6 +845,22 @@ namespace WorldEngine.World
         /// </summary>
         private bool Interrupted => _stream != _applied;
 
+        /// <summary>Ends a login and drops its state, watches and reconnect token.</summary>
+        public void Forget()
+        {
+            try { Close(); }
+            finally
+            {
+                _transport = null;
+                _token = Array.Empty<byte>();
+                _buffers.Clear();
+                State.Ready = false;
+                State.Tick = 0;
+                State.ForgetWatches();
+                State.Clear(notify: false);
+            }
+        }
+
         public void Dispose() => Close();
 
         private WireWriter RentWriter()

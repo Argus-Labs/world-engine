@@ -62,7 +62,7 @@ namespace WorldEngine.World
         internal abstract void Remove(Entity entity);
 
         /// <summary>Removes every row, telling the handlers about each one in ascending entity order.</summary>
-        internal abstract void Clear();
+        internal abstract void Clear(bool notify = true);
 
         /// <summary>Forgets every watch: after a reset an entity ID names a new entity.</summary>
         internal abstract void ForgetWatches();
@@ -250,14 +250,14 @@ namespace WorldEngine.World
             Notify(entity, RowChange.Removed);
         }
 
-        internal override void Clear()
+        internal override void Clear(bool notify = true)
         {
             if (_count == 0)
             {
                 return;
             }
 
-            if (Removed == null && !Observed && _watchers == null)
+            if (!notify || (Removed == null && !Observed && _watchers == null))
             {
                 Array.Clear(_rows, 0, _count);
                 _index.Clear();

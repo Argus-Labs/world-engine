@@ -34,6 +34,10 @@ type CSharpOptions struct {
 	// Namespace is the C# namespace of the generated code. Empty is "Shard." followed by the
 	// protobuf package in PascalCase.
 	Namespace string
+	// Public project defaults supplied by the CLI. Without a project, ShardID defaults to ProtoPackage.
+	ShardID string
+	GameID  string
+	AuthURL string
 }
 
 // CSharpNamespace returns the C# namespace the generator uses for a protobuf package when none
@@ -66,7 +70,7 @@ func CSharp(lock *wire.Lock, opts CSharpOptions) (File, error) {
 		opts.Namespace = CSharpNamespace(opts.ProtoPackage)
 	}
 
-	content, err := CSharpSource(lock, opts.ProtoPackage, opts.Namespace)
+	content, err := csharpSource(lock, opts)
 	if err != nil {
 		return File{}, err
 	}
@@ -136,6 +140,15 @@ func (r *Result) protoPackage() string {
 
 // CSharpSource returns the text CSharp writes, for the given protobuf package and C# namespace.
 func CSharpSource(lock *wire.Lock, protoPackage, namespace string) ([]byte, error) {
+	return csharpSource(lock, CSharpOptions{ProtoPackage: protoPackage, Namespace: namespace})
+}
+
+func csharpSource(lock *wire.Lock, opts CSharpOptions) ([]byte, error) {
+	protoPackage, namespace := opts.ProtoPackage, opts.Namespace
+	if opts.ShardID == "" {
+		opts.ShardID = protoPackage
+	}
+
 	if !validPackage(protoPackage) {
 		return nil, fmt.Errorf("%w: %q is not a protobuf package name", ErrCSharp, protoPackage)
 	}
@@ -145,14 +158,15 @@ func CSharpSource(lock *wire.Lock, protoPackage, namespace string) ([]byte, erro
 	}
 
 	g := &csGen{
-		lock:   lock,
-		pkg:    protoPackage,
-		ns:     namespace,
-		prefix: csPascal(protoPackage),
-		byName: make(map[string]*csType),
-		taken:  make(map[string]string),
-		zeros:  make(map[string]string),
-		unwrap: make(map[string]string),
+		project: opts,
+		lock:    lock,
+		pkg:     protoPackage,
+		ns:      namespace,
+		prefix:  csPascal(protoPackage),
+		byName:  make(map[string]*csType),
+		taken:   make(map[string]string),
+		zeros:   make(map[string]string),
+		unwrap:  make(map[string]string),
 	}
 
 	if err := g.model(); err != nil {
@@ -164,9 +178,10 @@ func CSharpSource(lock *wire.Lock, protoPackage, namespace string) ([]byte, erro
 
 // csGen writes the C# file of one lock.
 type csGen struct {
-	lock *wire.Lock
-	pkg  string
-	ns   string
+	project CSharpOptions
+	lock    *wire.Lock
+	pkg     string
+	ns      string
 	// prefix starts the names of the classes the file declares for the whole lock.
 	prefix string
 
@@ -409,7 +424,8 @@ func (g *csGen) modelModules() error {
 
 	slices.SortFunc(g.modules, func(x, y *csModule) int { return strings.Compare(x.name, y.name) })
 
-	props := map[string]string{"Session": "the session", "State": "the state"}
+	props := map[string]string{"Session": "the session", "State": "the state",
+		"Project": "the project", "ShardId": "the shard ID"}
 
 	for _, mod := range g.modules {
 		if err := g.take(mod.api, "the API class of module "+mod.name); err != nil {

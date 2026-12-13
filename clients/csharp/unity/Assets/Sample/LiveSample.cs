@@ -1,21 +1,16 @@
 using System;
 using System.Globalization;
-using System.Net;
-using System.Net.Http;
 using System.Threading.Tasks;
-using Cysharp.Net.Http;
-using Grpc.Net.Client;
-using Grpc.Net.Client.Web;
 using Shard.Combat;
 using UnityEngine;
+using WorldEngine.World.Unity;
 using WorldEngine.World.Grpc;
 
 namespace WorldEngine.World.UnitySample
 {
     /// <summary>
-    /// A game's client in its smallest form: the generated ShatterMark client on a session, the
-    /// session on a <see cref="GrpcTransport"/>, and a <c>MonoBehaviour</c> that polls the session
-    /// once per frame. It connects, waits for the baseline, watches one row of the Health table,
+    /// The generated ShatterMark client on a <see cref="WorldRunner"/>. It signs in,
+    /// connects, waits for the baseline, watches one row of the Health table,
     /// attacks another target and awaits the reply, and is done once the watched row has changed
     /// under somebody else's hand.
     /// </summary>
@@ -23,8 +18,8 @@ namespace WorldEngine.World.UnitySample
     /// The session reaches the shard in one of the session service's two forms:
     /// <list type="bullet">
     /// <item><c>SessionService.Open</c>, one bidirectional stream, which needs HTTP/2. Unity's own
-    /// <see cref="HttpClientHandler"/> does not carry it, so the channel gets
-    /// <see cref="YetAnotherHttpHandler"/>, Cysharp's HTTP/2 client for Unity, which
+    /// <c>HttpClientHandler</c> does not carry it, so the channel gets
+    /// <c>YetAnotherHttpHandler</c>, Cysharp's HTTP/2 client for Unity, which
     /// Packages/manifest.json brings in and which works through a native library. This is what
     /// the sample does unless told otherwise. It has been run on Linux x64 without TLS only.</item>
     /// <item><c>Subscribe</c> and <c>Send</c> as gRPC-Web over HTTP/1.1, a server stream and unary
@@ -39,8 +34,7 @@ namespace WorldEngine.World.UnitySample
         private const float Patience = 45;
 
         private CombatShard _shard = null!;
-        private GrpcChannel _channel = null!;
-        private GrpcTransport _transport = null!;
+        private WorldClient _world = null!;
         private IDisposable? _watch;
         private float _deadline;
         private bool _playing;
@@ -55,74 +49,61 @@ namespace WorldEngine.World.UnitySample
         /// Connects to the shard at the address as the player: on the one bidirectional stream when
         /// <paramref name="open"/> is set, and by Subscribe and Send otherwise.
         /// </summary>
-        public void Begin(string address, string player, bool open)
+        public void Begin(string address, string player, bool open, WorldProject project)
         {
             // A batch-mode player draws nothing and would otherwise spin as fast as it can.
             Application.targetFrameRate = 60;
             Application.runInBackground = true;
-            _deadline = Time.realtimeSinceStartup + Patience;
+            _deadline = Time.realtimeSinceStartup + (project.AuthUrl.Length == 0 ? Patience : 180);
 
-            var options = new GrpcChannelOptions { MaxReceiveMessageSize = null, DisposeHttpClient = true };
-            if (open)
-            {
-                // The shard's port speaks HTTP/2 without TLS, which a handler has to be told.
-                options.HttpHandler = new YetAnotherHttpHandler { Http2Only = true };
-            }
-            else
-            {
-                options.HttpHandler = new GrpcWebHandler(GrpcWebMode.GrpcWeb, new HttpClientHandler());
-                options.HttpVersion = HttpVersion.Version11;
-            }
-
-            _channel = GrpcChannel.ForAddress(address, options);
-
-            // The development authenticator of the host takes the player's name from this header.
-            GrpcSessionMode mode = open ? GrpcSessionMode.Bidirectional : GrpcSessionMode.ServerStreamAndUnary;
-            _transport = new GrpcTransport(_channel, mode, SessionHeaders.DevPlayer(player));
-
-            _shard = new CombatShard();
-            _shard.Session.StatusChanged += status => SampleMain.Say("SAMPLE status " + status);
+            // The headless fixture completes its own handoff and needs no desktop browser.
+            Action<string>? browser = Application.isBatchMode ? _ => SampleMain.Say("SAMPLE sign-in requested") : null;
+            _world = gameObject.AddComponent<WorldRunner>().Create(project, _ => address, player,
+                grpcWeb: !open, openBrowser: browser);
+            _world.StatusChanged += (_, status) => SampleMain.Say("SAMPLE status " + status);
+            _world.ConnectionFailed += (_, error) => Fail(error.Message);
             SampleMain.Say("SAMPLE player: " + SampleMain.Player);
             SampleMain.Say(
                 "SAMPLE connecting to " + address + " as " + player + ", "
                 + (open ? "SessionService.Open on HTTP/2" : "SessionService.Subscribe and Send as gRPC-Web on HTTP/1.1"));
-            _shard.Session.Connect(_transport);
+            _ = StartGame();
+        }
+
+        private async Task StartGame()
+        {
+            try
+            {
+                var ct = destroyCancellationToken;
+                var account = await _world.SignInAsync(ct);
+                SampleMain.Say("SAMPLE signed in as " + account.Id);
+                _shard = await _world.ConnectAsync<CombatShard>(ct);
+                _playing = true;
+                _deadline = Time.realtimeSinceStartup + Patience;
+                Play();
+            }
+            catch (Exception error)
+            {
+                Fail(error.Message);
+            }
         }
 
         private void Update()
         {
-            if (_over)
+            if (_over) return;
+            if (!_playing)
             {
+                if (Time.realtimeSinceStartup > _deadline) Fail("timed out signing in or connecting");
                 return;
             }
-
             try
             {
-                // Everything the session does, it does here: frames are applied, handlers run and
-                // awaited commands complete on the main thread.
-                ShardSession session = _shard.Session;
-                session.Poll();
-
-                if (!_playing && session.Status == SessionStatus.Live)
-                {
-                    _playing = true;
-                    Play();
-                }
-
                 if (_answered && _watchedNow != _watchedAtFirst)
                 {
                     Finish();
                 }
-                else if (session.Status == SessionStatus.Faulted || session.Status == SessionStatus.Refused
-                    || session.Status == SessionStatus.Disconnected || session.Status == SessionStatus.Superseded)
-                {
-                    Fail("the session is " + session.Status + " (" + session.FaultReason + session.HelloMessage + "), the stream ended with "
-                        + _transport.End + " (" + _transport.EndStatus + ")");
-                }
                 else if (Time.realtimeSinceStartup > _deadline)
                 {
-                    Fail("waited " + Patience + " s; the session is " + session.Status + ", its state is of tick " + session.State.Tick
-                        + ", answered=" + _answered + ", the watched row holds " + _watchedNow);
+                    Fail("waited for the command reply or watched row; session " + _shard.Session.Status);
                 }
             }
             catch (Exception failure)
@@ -228,8 +209,7 @@ namespace WorldEngine.World.UnitySample
         {
             _over = true;
             _watch?.Dispose();
-            _shard.Session.Close();
-            _channel.Dispose();
+            _world.Dispose();
             Application.Quit(code);
         }
     }

@@ -91,6 +91,8 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	flags := flag.NewFlagSet("livehost", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 
+	lifetime := flags.Duration("token-lifetime", time.Hour, "lifetime of a test game token")
+	argus := flags.Bool("test-argus", false, "start the local test sign-in service")
 	journalDir := flags.String("journal", "", "journal directory (required)")
 	tickRate := flags.Int("tick-rate", defaultTickRate, "ticks per second")
 	targets := flags.Int("targets", defaultTargets, "entities with Health")
@@ -133,6 +135,15 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 		},
 		lock:    lock,
 		targets: *targets,
+	}
+
+	if *argus {
+		provider, loginErr := l.testLogin(*lifetime)
+		if loginErr != nil {
+			fmt.Fprintln(errOut, "livehost:", loginErr)
+			return server.ExitFailed
+		}
+		defer provider.Close()
 	}
 
 	if err = l.start(out); err != nil {
@@ -185,7 +196,14 @@ func (l *live) start(out io.Writer) error {
 		return fmt.Errorf("read the host's address: %w", err)
 	}
 
-	fmt.Fprintf(out, "ready port=%s stream_epoch=%d targets=%d\n", port, h.StreamEpoch(), l.targets)
+	fmt.Fprintf(
+		out,
+		"ready port=%s stream_epoch=%d targets=%d auth=%s\n",
+		port,
+		h.StreamEpoch(),
+		l.targets,
+		l.opts.ArgusAuthURL,
+	)
 
 	return nil
 }

@@ -170,11 +170,11 @@ namespace WorldEngine.World
         internal bool TryGetSingleton(uint typeId, out Singleton singleton) => _singletonById.TryGetValue(typeId, out singleton!);
 
         /// <summary>Clears every table and zeroes every singleton: what the first part of a baseline does.</summary>
-        internal void Clear()
+        internal void Clear(bool notify = true)
         {
             foreach (Table table in _tables)
             {
-                table.Clear();
+                table.Clear(notify);
             }
 
             foreach (Singleton singleton in _singletons)

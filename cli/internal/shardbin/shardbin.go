@@ -146,7 +146,7 @@ func projectTarget(dir, shard string, cfg worldtoml.Config) (Target, error) {
 
 	declared := cfg.Shards[index]
 
-	target := Target{Dir: dir, Package: packageOf(declared), Project: cfg.Project, Instance: declared.InstanceID}
+	target := Target{Dir: dir, Package: PackageOf(declared), Project: cfg.Project, Instance: declared.InstanceID}
 	target.Env = appendUnlessSet(target.Env, projectEnv, cfg.Project)
 	target.Env = appendUnlessSet(target.Env, shardIDEnv, declared.InstanceID)
 
@@ -172,8 +172,8 @@ func isPackage(shard string) bool {
 	return strings.ContainsAny(shard, `/\.`)
 }
 
-// packageOf returns the main package of a shard of world.toml: its path, or shards/<id>.
-func packageOf(shard worldtoml.Shard) string {
+// PackageOf returns the main package of a shard of world.toml: its path, or shards/<id>.
+func PackageOf(shard worldtoml.Shard) string {
 	path := shard.Path
 	if path == "" {
 		path = "shards/" + shard.ID
@@ -259,7 +259,7 @@ func Patterns(dir string) ([]string, error) {
 	var patterns []string
 
 	for _, shard := range cfg.Shards {
-		pattern := strings.TrimSuffix(packageOf(shard), "/") + "/..."
+		pattern := strings.TrimSuffix(PackageOf(shard), "/") + "/..."
 		if !slices.Contains(patterns, pattern) {
 			patterns = append(patterns, pattern)
 		}

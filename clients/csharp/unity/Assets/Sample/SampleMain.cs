@@ -1,5 +1,6 @@
 using System;
 using UnityEngine;
+using Shard.Combat;
 
 namespace WorldEngine.World.UnitySample
 {
@@ -41,7 +42,11 @@ namespace WorldEngine.World.UnitySample
             {
                 var sample = new GameObject("World sample");
                 UnityEngine.Object.DontDestroyOnLoad(sample);
-                sample.AddComponent<LiveSample>().Begin(host, Argument("-worldPlayer") ?? "unity", Argument("-worldStream") != "subscribe");
+                var project = Argument("-worldAuthUrl") is string authUrl
+                    ? new WorldProject(Argument("-worldGameId") ?? "", authUrl)
+                    : CombatShard.Project;
+                sample.AddComponent<LiveSample>().Begin(host, Argument("-worldPlayer") ?? "unity",
+                    Argument("-worldStream") != "subscribe", project);
             }
             else
             {

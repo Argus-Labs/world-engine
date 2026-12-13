@@ -107,3 +107,41 @@ func TestReleasedChecksTheLineage(t *testing.T) {
 	require.ErrorIs(t, err, wiregen.ErrRevision)
 	assert.ErrorContains(t, err, "--released no-such-revision")
 }
+
+func TestCSharpProjectProfiles(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	const settings = `organization = "studio"
+project = "arena"
+[auth]
+mode = "argus"
+url = "https://login.example/"
+[[shards]]
+id = "east"
+path = "servers/match"
+pool_size = 2
+[[shards]]
+id = "chat"
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "world.toml"), []byte(settings), 0o600))
+
+	opts := Options{Dir: dir, CSharp: t.TempDir()}
+	groups, err := opts.groups()
+	require.NoError(t, err)
+	require.Len(t, groups, 2)
+
+	for path, id := range map[string]string{"servers/match/play": "east", "shards/chat/chat": "chat"} {
+		profile, err := opts.clientOptions(filepath.Join(dir, path, "world.lock"))
+		require.NoError(t, err)
+		assert.Equal(t, "studio/arena", profile.GameID)
+		assert.Equal(t, "https://login.example", profile.AuthURL)
+		assert.Equal(t, id, profile.ShardID)
+	}
+
+	external, err := opts.clientOptions(filepath.Join(dir, "servers/matchmaking/world.lock"))
+	require.NoError(t, err)
+	assert.Empty(t, external.GameID)
+	assert.Empty(t, external.AuthURL)
+}

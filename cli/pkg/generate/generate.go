@@ -15,6 +15,7 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/wiregen"
 
 	"github.com/argus-labs/world-engine/cli/internal/shardbin"
+	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
 )
 
 // ErrDrift is returned by `world gen --check` when a generated file is missing or out of date.
@@ -116,7 +117,8 @@ func (c Options) groups() ([][]string, error) {
 	}
 
 	if len(patterns) > 1 &&
-		(c.Lock != "" || c.Proto != "" || c.ProtoPackage != "" || c.CSharp != "" || len(c.Rename) > 0 || c.AllowBreaking) {
+		(c.Lock != "" || c.Proto != "" || c.ProtoPackage != "" ||
+			strings.HasSuffix(c.CSharp, ".cs") || c.CSharpNS != "" || len(c.Rename) > 0 || c.AllowBreaking) {
 		return nil, errors.New(
 			"name one shard's packages for schema changes or custom output, e.g. world gen ./shards/game/... from the project root",
 		)
@@ -210,7 +212,12 @@ func (c Options) addCSharp(result *wiregen.Result) error {
 		return nil
 	}
 
-	err := result.AddCSharp(wiregen.CSharpOptions{Path: c.CSharp, ProtoPackage: c.ProtoPackage, Namespace: c.CSharpNS})
+	opts, err := c.clientOptions(result.LockPath)
+	if err != nil {
+		return err
+	}
+
+	err = result.AddCSharp(opts)
 	if err != nil {
 		return eris.Wrap(err, "world gen")
 	}
@@ -242,4 +249,50 @@ func parseRenames(notes []string) ([]wire.Rename, error) {
 	}
 
 	return renames, nil
+}
+
+// clientOptions matches the lock's directory to the nearest declared shard.
+// Generated bindings carry public auth defaults only. Shard addresses are deployment-specific.
+func (c Options) clientOptions(lockPath string) (wiregen.CSharpOptions, error) {
+	opts := wiregen.CSharpOptions{Path: c.CSharp, ProtoPackage: c.ProtoPackage, Namespace: c.CSharpNS}
+
+	cfg, err := worldtoml.LoadDir(c.Dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return opts, nil
+	}
+
+	if err != nil {
+		return opts, eris.Wrap(err, "read client project")
+	}
+
+	root, err := filepath.Abs(c.Dir)
+	if err != nil {
+		return opts, eris.Wrap(err, "resolve project path")
+	}
+
+	var closest string
+
+	for _, shard := range cfg.Shards {
+		dir := shardbin.PackageOf(shard)
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(root, dir)
+		}
+
+		rel, err := filepath.Rel(dir, lockPath)
+		if err != nil || !filepath.IsLocal(rel) || len(dir) <= len(closest) {
+			continue
+		}
+
+		closest = dir
+		opts.ShardID = shard.ID
+	}
+
+	if closest != "" {
+		opts.GameID = cfg.Organization + "/" + cfg.Project
+		if cfg.Auth.Mode == worldtoml.AuthModeArgus {
+			opts.AuthURL = cfg.Auth.URL
+		}
+	}
+
+	return opts, nil
 }

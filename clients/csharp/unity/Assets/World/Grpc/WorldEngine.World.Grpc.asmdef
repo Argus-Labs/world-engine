@@ -7,6 +7,7 @@
   "overrideReferences": true,
   "precompiledReferences": [
     "Grpc.Core.Api.dll",
+    "Newtonsoft.Json.dll",
     "Grpc.Net.Client.dll",
     "Grpc.Net.Common.dll"
   ],

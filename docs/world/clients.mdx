@@ -36,7 +36,7 @@ the expected game ID. Explicit `WORLD_AUTH_MODE`, `WORLD_ARGUS_AUTH_URL` and
 binary reads [server environment settings](/world/journal#running-a-shard).
 The server fetches the signing keys at startup from `/auth/jwks` under the service root.
 
-Pass the game token returned by your sign-in provider without a `Bearer ` prefix.
+When supplying headers directly, pass the game token without a `Bearer ` prefix.
 Use a current token when reconnecting. The bidirectional stream authenticates once
 when it opens. With Subscribe and Send, each Send is a separate authenticated request.
 
@@ -70,44 +70,96 @@ type-ID order, so call it once before indexing through a catalog.
 
 ## C# and Unity
 
-The C# client has two parts, both in `clients/csharp/src` and both `netstandard2.1` and C# 9, so
-that Unity can take them as source or as built assemblies:
-
-- `WorldEngine.World`, the runtime: `ShardSession`, the state it mirrors, events and command
-  results. It references nothing outside the base class library.
-- `WorldEngine.World.Grpc`, the transport, on `Grpc.Net.Client`.
-
-To connect a signed-in player, pass `SessionHeaders.Bearer(gameToken)` from
-`WorldEngine.World.Grpc` to the transport. After refreshing the token, create
-a new transport with the new headers.
-
-```csharp
-var headers = SessionHeaders.Bearer(gameToken);
-session.Connect(new GrpcTransport(channel, headers: headers));
-```
-
-`world gen` writes the game's own C# code next to its Go code: the typed tables, events and
-commands of each module, and a class for the shard that holds its session.
+Generate typed bindings from the project directory. Use the same output path in CI.
 
 ```bash
-world gen ./shards/game/game --csharp ../my-game-unity/Assets/Shard
+world gen --csharp ../my-game-unity/Assets/Shards
+world gen --check --csharp ../my-game-unity/Assets/Shards
 ```
 
-`world gen --check` then covers the C# file too.
+A directory works for a project with several shards. Each schema needs a distinct
+output name. For custom names, generate one schema at a time with an explicit package
+and `--csharp-namespace`. Regenerate after changing `world.toml` or your modules.
 
-Use the generated command and event descriptors for the session’s schema. A descriptor from
-a different schema can have the same numeric ID and a different encoding. The session rejects
-it before sending. Tools with an encoded command can use `SendEncoded` to forward the payload
-as is or `Resend` to decode and re-encode it. Both require a known command ID and send a new
-command with a new sequence number.
+The generated bindings include the logical shard ID, the game ID and, for Argus
+projects, the public auth service URL. The game chooses the server address at runtime.
+When several IDs share one package the binding defaults to the first ID. Choose the
+instance to contact in the address callback.
 
-The runtime is not published as a package yet. A game adds the sources of both projects, or their
-built assemblies, to its Unity project, with the libraries the transport needs. The Unity sample in
-`clients/csharp/unity` does exactly that with one command, `moon run client-csharp:unity-sync`, and
-its `LiveSample.cs` is a game client in its smallest form: it connects, polls the session once per
-frame, watches a row, and sends a command and awaits its reply. Unity's own HTTP handler does not
-carry HTTP/2, so the sample connects through Cysharp's YetAnotherHttpHandler, or through gRPC-Web
-over HTTP/1.1 on a platform without it.
+### Sign in and play in Unity
+
+Add a `WorldRunner` component to an active scene object. It owns one `WorldClient`,
+polls all its connections on Unity’s main thread and disposes the client when
+the object is destroyed. For the basic starter, import `Shard.Game`,
+`WorldEngine.World.Grpc` and `WorldEngine.World.Unity`.
+
+```csharp
+// During scene setup. Use your deployed address for an online game.
+var world = runner.Create(GameShard.Project, _ => "http://127.0.0.1:5000", devPlayer: "lee");
+
+// On the login screen.
+var account = await world.SignInAsync(ct);
+
+// On Play. The initial state is ready when this task completes.
+var shard = await world.ConnectAsync<GameShard>(ct);
+
+// Only when the player chooses to create a character.
+var result = await shard.Game.CreatePlayer("Lee");
+if (!result.Ok) Debug.LogWarning(result.Error);
+```
+
+Here `ct` is a cancellation token for the operation. Set a timeout if the game should
+stop waiting for an unavailable server. Keep the runner active while waiting. In the
+two-shard starter, pass a callback that maps each shard ID to its endpoint and call
+`world.ConnectAsync<ChatShard>(ct)` on the same client. The game and chat sessions
+share the account and have independent state.
+
+The development profile uses the supplied player name. The Argus profile opens the
+system browser and exchanges the completed handoff for a game token. Use an HTTPS
+Argus service root, or HTTP on loopback for a test provider. To switch environments
+at launch, pass a `WorldProject` with the game ID and auth URL for that environment
+in place of the generated defaults. An empty auth URL selects development mode.
+
+### Returning players and interruptions
+
+- The client keeps the login in memory by default. To restore it after restarting,
+  pass an `IWorldLoginStore` backed by your platform’s credential storage to
+  `runner.Create`. Scope each entry to both the auth origin and game ID. A null
+  session token means delete the entry.
+- Call `world.SignOut()` when changing accounts. It clears the saved login, cancels
+  pending connections, closes all shards and discards their state and reconnect tokens.
+  Disposing the client leaves a saved login available for the next launch.
+- Monitor `world.StatusChanged` for connection state and `world.ConnectionFailed`
+  for terminal errors. Await and handle errors from sign-in and initial connection.
+  Network interruptions reconnect automatically with backoff. Keep the existing
+  shard reference. A session replaced by another device stays stopped.
+- The client renews current credentials before expiry. A refusal for authentication
+  triggers one refresh and retry. If sign-in is needed again, return to the login screen.
+
+### Integration and lower-level access
+
+The sources live in `clients/csharp/src` and target .NET Standard 2.1 and C# 9.
+`WorldEngine.World` contains the session and state mirror and uses only the base
+class library. `WorldEngine.World.Grpc` adds `WorldClient`, Argus sign-in,
+`Grpc.Net.Client` and `Newtonsoft.Json`.
+
+Run `moon run client-csharp:unity-sync` to populate the sample under
+`clients/csharp/unity`. Its `Assets/World/Unity` folder contains the runner.
+The sample uses Cysharp’s YetAnotherHttpHandler for HTTP/2. Pass `grpcWeb: true`
+to use Subscribe and Send over HTTP/1.1 with Grpc.Net.Client.Web.
+`LiveSample.cs` demonstrates both profiles. The sample player accepts
+`-worldHost ADDRESS -worldPlayer lee` for development or
+`-worldHost ADDRESS -worldAuthUrl URL -worldGameId organization/project` for Argus.
+The batch-mode tests simulate the browser handoff with a local provider.
+
+Outside Unity, create a `WorldClient` with a `WorldAuth` provider and a server
+address or a channel factory. Call `world.Poll()` from your main loop, including
+while waiting for `ConnectAsync`. To supply a custom transport or existing credentials
+directly, use the generated shard’s `Session.Connect` and `Session.Poll` instead.
+
+For recorded commands, `SendEncoded` forwards the payload as is and `Resend`
+decodes and re-encodes it. Both require a known command ID and spend a new sequence
+number on successful dispatch.
 
 ## JavaScript and TypeScript
 

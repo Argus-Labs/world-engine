@@ -118,8 +118,12 @@ namespace Shard.Combat
     /// <summary>
     /// A session with a shard of this schema: its state, and the API of each of its modules.
     /// </summary>
-    public sealed class CombatShard
+    public sealed class CombatShard : global::WorldEngine.World.IWorldShard
     {
+        public static global::WorldEngine.World.WorldProject Project { get; } = new global::WorldEngine.World.WorldProject("", "");
+        public string ShardId => "combat";
+        string global::WorldEngine.World.IWorldShard.GameId => Project.GameId;
+
         public CombatShard()
             : this(new global::WorldEngine.World.ShardSession(CombatSchema.Schema))
         {

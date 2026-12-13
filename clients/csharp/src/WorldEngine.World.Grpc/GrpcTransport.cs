@@ -68,7 +68,7 @@ namespace WorldEngine.World.Grpc
             new Method<Raw, Raw>(MethodType.Unary, Service, "Send", Bytes, Bytes);
 
         private readonly CallInvoker _invoker;
-        private readonly Metadata? _headers;
+        private Metadata? _headers;
         private readonly CancellationTokenSource _cancel = new CancellationTokenSource();
         private readonly InboundQueue _incoming = new InboundQueue();
         private readonly ConcurrentQueue<Raw> _outgoing = new ConcurrentQueue<Raw>();
@@ -235,7 +235,9 @@ namespace WorldEngine.World.Grpc
             }
         }
 
-        private CallOptions Options => new CallOptions(_headers, cancellationToken: _cancel.Token);
+        internal void UpdateHeaders(Metadata headers) => Volatile.Write(ref _headers, headers);
+
+        private CallOptions Options => new CallOptions(Volatile.Read(ref _headers), cancellationToken: _cancel.Token);
 
         /// <summary>
         /// Records why the stream ended, the first time, and stops both tasks. After a goodbye the
