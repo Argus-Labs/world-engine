@@ -1,6 +1,6 @@
 ---
 name: file-pr
-description: Draft, file, or update a concise pull request using this repository's template, reviewed demo evidence, and AI attribution. Interviews the PR's creator on its premise first: the problem, its source, alternatives, and product sign-off.
+description: "Draft, file, or update a concise pull request using this repository's template, reviewed demo evidence, and AI attribution. Interviews the PR's creator on its premise first: the problem, its source, alternatives, and product sign-off."
 ---
 
 # File PR
