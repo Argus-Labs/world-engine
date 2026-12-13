@@ -475,7 +475,7 @@ func TestBuildWorldEnvArgusAuth(t *testing.T) {
 	requireNoLoneCardinalKey(t, got)
 }
 
-// An unparsed config (MCP reads by project name) must still produce a mode the shard accepts.
+// An unparsed config must still produce a mode the shard accepts.
 func TestBuildWorldEnvDefaultsToDevAuth(t *testing.T) {
 	t.Parallel()
 

@@ -31,7 +31,6 @@ import (
 	"github.com/argus-labs/world-engine/cli/commands/replay"
 	"github.com/argus-labs/world-engine/cli/commands/schedule"
 	"github.com/argus-labs/world-engine/cli/commands/vet"
-	"github.com/argus-labs/world-engine/cli/internal/shardbin"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
 	"github.com/argus-labs/world-engine/cli/internal/shardv2"
 	"github.com/argus-labs/world-engine/cli/pkg/worldscaffold"
@@ -76,7 +75,7 @@ func TestDevLoopOnAScaffoldedBasicProject(t *testing.T) {
 	p := scaffoldBasic(t)
 
 	// --- world gen --check: the scaffolded lock and codecs are current, and a changed type is drift.
-	out, status := p.world(t, "gen", "--check", "./shards/game/...")
+	out, status := p.world(t, "gen", "--check")
 	require.Equal(t, 0, status, "world gen --check on the fresh project:\n%s", out)
 	assert.Contains(t, out, "3 generated files are up to date")
 
@@ -87,9 +86,19 @@ func TestDevLoopOnAScaffoldedBasicProject(t *testing.T) {
 	require.NotEqual(t, original, edited, "the template's Health component was not found")
 	require.NoError(t, os.WriteFile(types, []byte(edited), 0o600))
 
-	out, status = p.world(t, "gen", "--check", "./shards/game/...")
-	require.Equal(t, 1, status, "world gen --check after a component gained a field:\n%s", out)
-	assert.Contains(t, out, "out of date")
+	out, status = p.world(t, "check", "--json")
+	require.Equal(t, 1, status)
+
+	var checks []struct {
+		Name   string
+		OK     bool
+		Detail string
+	}
+	decodeOnly(t, out, &checks)
+	require.Len(t, checks, 1)
+	assert.Equal(t, "gen", checks[0].Name)
+	assert.False(t, checks[0].OK)
+	assert.Contains(t, checks[0].Detail, "world.lock")
 
 	require.NoError(t, os.WriteFile(types, []byte(original), 0o600))
 
@@ -178,11 +187,9 @@ func TestDevLoopOnAScaffoldedMultiShardProject(t *testing.T) {
 	assert.Contains(t, readFile(t, filepath.Join(p.dir, "shards", "game", "game", "wire.gen.go")), `"arena/pkg/bridge"`)
 
 	// --- world gen --check: each shard's lock and codecs are current.
-	for _, shard := range []string{"game", "chat"} {
-		out, status := p.world(t, "gen", "--check", "./shards/"+shard+"/...")
-		require.Equal(t, 0, status, "world gen --check on the %s shard of the fresh project:\n%s", shard, out)
-		assert.Contains(t, out, "3 generated files are up to date")
-	}
+	generated, code := p.world(t, "gen", "--check", "--json", "-v")
+	require.Equal(t, 0, code)
+	assert.JSONEq(t, `{"files":6,"changed":[]}`, generated)
 
 	// --- world vet: both shards, and the packages they share.
 	var vetted vet.Report
@@ -477,13 +484,24 @@ func (p *devProject) runShard(t *testing.T, dir string) (uint64, uint64) {
 	require.NoError(t, err)
 	require.True(t, paused, "world debug pause left the shard running")
 
-	out, status = p.world(t, "debug", "step", "--ticks", "5", "--url", management)
+	out, status = p.world(t, "debug", "step", "--ticks", "5", "--url", management, "--json")
 	require.Equal(t, 0, status, "world debug step:\n%s", out)
+
+	var actions []struct {
+		Tick     uint64
+		Instance string
+		OK       bool
+	}
+	decodeOnly(t, out, &actions)
+	require.Len(t, actions, 1)
+	assert.Equal(t, management, actions[0].Instance)
+	assert.True(t, actions[0].OK)
 
 	steppedTo, paused, err := client.Status(ctx)
 	require.NoError(t, err)
 	require.True(t, paused, "world debug step left the shard running")
 	require.Equal(t, pausedAt+5, steppedTo)
+	assert.Equal(t, steppedTo, actions[0].Tick)
 
 	out, status = p.world(t, "debug", "resume", "--url", management)
 	require.Equal(t, 0, status, "world debug resume:\n%s", out)
@@ -518,26 +536,16 @@ type shardProcess struct {
 	stopped bool
 }
 
-// startShard runs a shard of the project, named as `world replay` takes it, and built the way
-// `world replay` builds it: with `go run`, and for a shard ID of world.toml under the project,
-// shard ID and tick rate `world start` serves it with. A replay of its journal then runs the
-// binary that wrote it, under its configuration, and verifies every tick: the journal records
-// which binary and configuration wrote each tick (`go build` links another binary).
-//
-// The shard listens on 127.0.0.1:0 and its management listener on a port of its own, with more
-// variables in its environment, and startShard returns when the shard says that it serves. The
-// test's end kills a shard that was not stopped.
+// startShard launches the actual dev command on ephemeral listeners. The replay
+// assertions below require both its configuration and build to match world replay.
 func (p *devProject) startShard(ctx context.Context, t *testing.T, shard string, env ...string) *shardProcess {
 	t.Helper()
 
-	target, err := shardbin.Resolve(p.dir, shard)
+	self, err := os.Executable()
 	require.NoError(t, err)
 
-	// The go command and the binary it runs are a process group of their own, which a signal to
-	// the group reaches whole: the go command leaves SIGINT to the binary, and exits once the
-	// binary has stopped.
 	s := &shardProcess{
-		cmd:    exec.Command("go", "run", target.Package), // #nosec G204 -- a package of the project
+		cmd:    exec.Command(self, "dev", shard), // #nosec G204 -- this test binary, run as the CLI
 		output: &shardOutput{serving: make(chan servedAt, 1)},
 		exited: make(chan error, 1),
 	}
@@ -547,7 +555,7 @@ func (p *devProject) startShard(ctx context.Context, t *testing.T, shard string,
 	s.cmd.Dir = p.dir
 	// The management listener's default, 127.0.0.1:5001, is one per machine.
 	listen := []string{"WORLD_LISTEN=127.0.0.1:0", "WORLD_MANAGEMENT_LISTEN=127.0.0.1:0"}
-	s.cmd.Env = p.envWith(slices.Concat(listen, target.Env, env)...)
+	s.cmd.Env = p.envWith(slices.Concat(listen, []string{envRunCLI + "=1", envDelegated + "=1"}, env)...)
 	s.cmd.Stdout, s.cmd.Stderr = s.output, s.output
 
 	require.NoError(t, s.cmd.Start())
@@ -556,8 +564,8 @@ func (p *devProject) startShard(ctx context.Context, t *testing.T, shard string,
 
 	t.Cleanup(func() {
 		if !s.stopped {
-			// The group: the binary would outlive the go command, and keep the journal locked.
-			_ = syscall.Kill(-s.cmd.Process.Pid, syscall.SIGKILL)
+			// Let world dev stop its separate go run group and release the journal.
+			_ = s.cmd.Process.Signal(os.Interrupt)
 
 			<-s.exited
 		}
@@ -578,9 +586,7 @@ func (p *devProject) startShard(ctx context.Context, t *testing.T, shard string,
 }
 
 // stop stops the shard with SIGINT, as Ctrl-C does, and cleanly: it syncs its journal, takes a
-// last snapshot and frees the journal directory. The go command waits for it, and exits with
-// status 1 after an interrupt whatever the binary's own: that is the "exit status" line the go
-// command prints for a binary that failed, which a clean stop leaves out.
+// last snapshot and frees the journal directory.
 func (s *shardProcess) stop(ctx context.Context, t *testing.T) {
 	t.Helper()
 
@@ -591,7 +597,8 @@ func (s *shardProcess) stop(ctx context.Context, t *testing.T) {
 		s.stopped = true
 
 		var exit *exec.ExitError
-		require.True(t, err == nil || errors.As(err, &exit), "the go command did not run: %v", err)
+		require.ErrorAs(t, err, &exit)
+		require.Equal(t, 130, exit.ExitCode(), s.output.String())
 	case <-ctx.Done():
 		require.FailNowf(t, "the shard did not stop", "%s", s.output.String())
 	}

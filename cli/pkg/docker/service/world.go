@@ -142,7 +142,7 @@ func ShardJournalVolumeName(project, instanceID string) string {
 //
 // The container publishes WorldPort on 127.0.0.1:ShardHostPort(i), for the edge, and, when
 // cfg has a management token, the management listener on 127.0.0.1:ManagementHostPort(i), for
-// the CLI's debug commands, log hotkeys and MCP tools. Neither is published on another interface.
+// the CLI's debug commands and log hotkeys. Neither is published on another interface.
 func WorldFromShard(cfg *Config, shard worldtoml.Shard, i int) Service {
 	project := cfg.WorldToml.Project
 	tcp := network.MustParsePort(strconv.Itoa(WorldPort) + "/tcp")
@@ -256,7 +256,7 @@ func buildWorldEnv(cfg *Config, shard worldtoml.Shard) []string {
 }
 
 // shardAuthMode is the world's auth mode. world.toml validation defaults it to dev;
-// callers that build a Config without parsing one (MCP reads by project name) get the
+// callers that build a Config without parsing one get the
 // same default rather than an empty value the shard would reject.
 func shardAuthMode(worldToml worldtoml.Config) string {
 	if worldToml.Auth.Mode == "" {

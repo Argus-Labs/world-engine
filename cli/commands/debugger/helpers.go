@@ -2,6 +2,8 @@ package debugger
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"sync"
 
@@ -88,13 +90,19 @@ func resolveTargets(
 	return targets, nil
 }
 
-// Connection is the flags every debug command shares: where the shard's debug service is, when
-// the shard is not one of the running world's, the token it wants, and which debug service it
-// speaks.
+// Connection selects the protocol used by the tick controls.
 type Connection struct {
-	URL      string `help:"Address of one shard's debug service, for a shard that runs outside the world started by 'world start'. For a shard on the new runtime it is the shard's management listener, not the address players reach: http://127.0.0.1:5001 unless WORLD_MANAGEMENT_LISTEN moves it (the shard logs it as management_address). For a shard of the first Cardinal it is its API (e.g. http://localhost:5000). Default: the shards of world.toml, each at the management listener its container publishes, with the token the container keeps, or for a shard of the first Cardinal through the local edge." name:"url"      placeholder:"URL"`
-	Token    string `help:"Bearer token of the shard's management listener, when the shard was started with one (WORLD_MANAGEMENT_TOKEN). It goes with every request to a shard on the new runtime and with the question --protocol auto asks first; the first Cardinal's service is sent none. Only with --url: the shards of world.toml use their containers' tokens."                                                                                                                                                                                                                                                     name:"token"    placeholder:"TOKEN" env:"WORLD_MANAGEMENT_TOKEN"`
-	Protocol string `help:"Debug service to speak: v2 for a shard built on the new runtime, v1 for the first Cardinal. auto asks the shard."                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 name:"protocol"                                                  default:"auto" enum:"auto,v1,v2"`
+	Endpoint `embed:""`
+
+	Protocol string `help:"Debug protocol (v1 for Cardinal)" default:"auto" enum:"auto,v1,v2"`
+}
+
+// Endpoint selects a management listener or the Docker project's instances.
+type Endpoint struct {
+	Local bool   `help:"Target world dev on 127.0.0.1:5001"                           xor:"destination"`
+	URL   string `help:"Target one management listener instead of the Docker project" xor:"destination" name:"url"  placeholder:"URL"`
+	Token string `help:"Management token for --url or --local"                                                                        env:"WORLD_MANAGEMENT_TOKEN"`
+	JSON  bool   `help:"Print machine-readable JSON"                                                    name:"json"`
 
 	// management finds an instance's management listener. Nil reads it from the instance's
 	// container.
@@ -103,7 +111,11 @@ type Connection struct {
 
 // targets returns the instances a command addresses: the selected shards of world.toml, or the
 // one shard at the URL.
-func (c Connection) targets(ctx context.Context, instanceIDs []string) ([]debugTarget, error) {
+func (c Endpoint) targets(ctx context.Context, instanceIDs []string) ([]debugTarget, error) {
+	if c.Local {
+		c.URL = "http://127.0.0.1:5001"
+	}
+
 	if c.URL == "" {
 		return resolveTargets(ctx, "", instanceIDs, c.management)
 	}
@@ -131,8 +143,14 @@ func (c Connection) run(ctx context.Context, instanceIDs []string, verb string, 
 		return err
 	}
 
-	msgs := make([]string, len(targets))
-	errs := make([]error, len(targets))
+	type result struct {
+		debug.Result
+
+		Instance string `json:"instance"`
+		OK       bool   `json:"ok"`
+	}
+
+	results := make([]result, len(targets))
 
 	var wg sync.WaitGroup
 	for i, target := range targets {
@@ -143,25 +161,39 @@ func (c Connection) run(ctx context.Context, instanceIDs []string, verb string, 
 				client = debug.DialInstance(target.at, target.api, protocol)
 			}
 
-			msgs[i], errs[i] = action(ctx, client, target.instanceID)
+			outcome, err := action(ctx, client, target.instanceID)
+			if err != nil {
+				outcome.Message = err.Error()
+			}
+
+			results[i] = result{Result: outcome, Instance: target.instanceID, OK: err == nil}
 		})
 	}
 
 	wg.Wait()
 
+	if c.JSON {
+		if err := json.NewEncoder(os.Stdout).Encode(results); err != nil {
+			return err
+		}
+	}
+
 	failures := 0
 
-	for i, target := range targets {
-		if errs[i] != nil {
+	for _, r := range results {
+		if !r.OK {
 			failures++
+		}
 
-			printer.Errorf("Failed to %s instance %q (%s): %v\n",
-				verb, target.instanceID, target.url, errs[i])
-
+		if c.JSON {
 			continue
 		}
 
-		printer.Successf("%s\n", msgs[i])
+		if r.OK {
+			printer.Successf("%s\n", r.Message)
+		} else {
+			fmt.Fprintf(os.Stderr, "Failed to %s instance %q: %s\n", verb, r.Instance, r.Message)
+		}
 	}
 
 	if failures > 0 {

@@ -85,7 +85,7 @@ func TestActionsOnAV2Shard(t *testing.T) {
 
 		at, paused := shard.Tick()
 		require.True(t, paused)
-		assert.Equal(t, fmt.Sprintf(`Paused instance "game" at tick %d`, at), msg)
+		assert.Equal(t, fmt.Sprintf(`Paused instance "game" at tick %d`, at), msg.Message)
 
 		// A paused shard stays where it is.
 		still, _ := shard.Tick()
@@ -93,11 +93,11 @@ func TestActionsOnAV2Shard(t *testing.T) {
 
 		msg, err = debug.StepTicks(25)(ctx, client, "game")
 		require.NoError(t, err)
-		assert.Equal(t, fmt.Sprintf(`Stepped instance "game" 25 ticks to tick %d`, at+25), msg)
+		assert.Equal(t, fmt.Sprintf(`Stepped instance "game" 25 ticks to tick %d`, at+25), msg.Message)
 
 		msg, err = debug.Step(ctx, client, "game")
 		require.NoError(t, err)
-		assert.Equal(t, fmt.Sprintf(`Stepped instance "game" to tick %d`, at+26), msg)
+		assert.Equal(t, fmt.Sprintf(`Stepped instance "game" to tick %d`, at+26), msg.Message)
 
 		stepped, paused := shard.Tick()
 		assert.Equal(t, at+26, stepped)
@@ -105,7 +105,7 @@ func TestActionsOnAV2Shard(t *testing.T) {
 
 		msg, err = debug.Resume(ctx, client, "game")
 		require.NoError(t, err)
-		assert.Equal(t, `Resumed instance "game"`, msg)
+		assert.Equal(t, `Resumed instance "game"`, msg.Message)
 
 		_, paused = shard.Tick()
 		assert.False(t, paused)
@@ -114,14 +114,14 @@ func TestActionsOnAV2Shard(t *testing.T) {
 		// A step of a running shard pauses it first, as on the first Cardinal.
 		msg, err = debug.Step(ctx, client, "game")
 		require.NoError(t, err)
-		assert.Contains(t, msg, `Paused and stepped instance "game" to tick `)
+		assert.Contains(t, msg.Message, `Paused and stepped instance "game" to tick `)
 
 		_, err = debug.Resume(ctx, client, "game")
 		require.NoError(t, err)
 
 		msg, err = debug.StepTicks(3)(ctx, client, "game")
 		require.NoError(t, err)
-		assert.Contains(t, msg, `Paused and stepped instance "game" 3 ticks to tick `)
+		assert.Contains(t, msg.Message, `Paused and stepped instance "game" 3 ticks to tick `)
 
 		_, paused = shard.Tick()
 		assert.True(t, paused)
@@ -152,7 +152,7 @@ func TestResetOnAV2Shard(t *testing.T) {
 
 	msg, err := debug.Reset(t.Context(), client, "game")
 	require.NoError(t, err)
-	assert.Equal(t, `Paused and reset instance "game"`, msg)
+	assert.Equal(t, `Paused and reset instance "game"`, msg.Message)
 
 	_, paused := shard.Tick()
 	assert.True(t, paused)
@@ -167,7 +167,7 @@ func TestResetOnAV2Shard(t *testing.T) {
 	// Paused already: reset again, with no pause to make first.
 	msg, err = debug.Reset(t.Context(), client, "game")
 	require.NoError(t, err)
-	assert.Equal(t, `Reset instance "game"`, msg)
+	assert.Equal(t, `Reset instance "game"`, msg.Message)
 	assert.Equal(t, want, nicknames(t, shard))
 }
 
@@ -231,12 +231,12 @@ func TestDialFallsBackToTheFirstCardinal(t *testing.T) {
 
 	msg, err := debug.Pause(t.Context(), client, "game")
 	require.NoError(t, err)
-	assert.Equal(t, `Paused instance "game" at tick 7`, msg)
+	assert.Equal(t, `Paused instance "game" at tick 7`, msg.Message)
 
 	// Many ticks on a service that steps one at a time.
 	msg, err = debug.StepTicks(3)(t.Context(), client, "game")
 	require.NoError(t, err)
-	assert.Equal(t, `Stepped instance "game" 3 ticks to tick 10`, msg)
+	assert.Equal(t, `Stepped instance "game" 3 ticks to tick 10`, msg.Message)
 
 	assert.Equal(t, int32(1), service.pauses.Load())
 	assert.Equal(t, int32(3), service.steps.Load())
@@ -308,7 +308,7 @@ func TestDebugIsReachedOnTheManagementListener(t *testing.T) {
 
 	msg, err := debug.Pause(t.Context(), debug.Dial(shard.Management(), debug.ProtocolAuto), "game")
 	require.NoError(t, err)
-	assert.Contains(t, msg, `Paused instance "game"`)
+	assert.Contains(t, msg.Message, `Paused instance "game"`)
 
 	_, paused = shard.Tick()
 	assert.True(t, paused)
@@ -342,7 +342,7 @@ func TestDebugNeedsTheManagementToken(t *testing.T) {
 
 	msg, err := debug.StepTicks(4)(t.Context(), debug.Dial(shard.Management(), debug.ProtocolAuto), "game")
 	require.NoError(t, err)
-	assert.Contains(t, msg, `Paused and stepped instance "game" 4 ticks`)
+	assert.Contains(t, msg.Message, `Paused and stepped instance "game" 4 ticks`)
 
 	_, paused = shard.Tick()
 	assert.True(t, paused)

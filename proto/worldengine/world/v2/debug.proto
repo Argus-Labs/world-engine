@@ -1,7 +1,7 @@
 syntax = "proto3";
 
 // The World v2 debug service: stop a shard's tick loop at a tick boundary, step it, and read
-// its whole state. It is for development tools (the world CLI's debugger, MCP tools) and
+// its whole state. It is for development tools such as the World CLI and
 // operators, and is served only when the shard runs with WORLD_DEBUG=true, on the shard's
 // management listener (WORLD_MANAGEMENT_LISTEN, by default 127.0.0.1:5001), never on the
 // session listener. When the shard has an operator token (WORLD_MANAGEMENT_TOKEN, required off

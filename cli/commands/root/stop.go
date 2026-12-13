@@ -52,7 +52,7 @@ func stopWorld(ctx context.Context, rt worldStopper, cfg *service.Config) error 
 // progressForTerminal is the live box on a terminal and one line per section otherwise,
 // so a captured log gets no redraw frames.
 func progressForTerminal() phasebox.Progress {
-	if term.IsTerminal(int(os.Stdout.Fd())) {
+	if term.IsTerminal(int(os.Stdout.Fd())) && term.IsTerminal(int(os.Stdin.Fd())) {
 		return phasebox.TTY
 	}
 

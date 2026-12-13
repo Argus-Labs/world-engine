@@ -15,13 +15,11 @@ import (
 )
 
 // BuildCmd builds World shard images without starting any containers.
-// Hidden from `world -h` because it exists for deployment CI, not interactive
-// use — `world start` is the supported user flow.
 type BuildCmd struct {
 	Debug    bool              `default:"true" help:"Enable debug mode"                                                                                        negatable:""`
 	Shard    string            `               help:"Build only the specified shard ID (defaults to all shards in world.toml)"`
-	Progress phasebox.Progress `default:"tty"  help:"How to show progress: tty (live box) or plain (one line per finished section, for CI logs)"                            enum:"tty,plain"`
-	LDFlags  string            `               help:"Flags passed to go build -ldflags for every source-built image (e.g. --ldflags='-X main.version=v1.2.3')"                               name:"ldflags"`
+	Progress phasebox.Progress `default:"auto" help:"How to show progress: tty (live box) or plain (one line per finished section, for CI logs)"                            enum:"auto,tty,plain"`
+	LDFlags  string            `               help:"Flags passed to go build -ldflags for every source-built image (e.g. --ldflags='-X main.version=v1.2.3')"                                    name:"ldflags"`
 }
 
 func (c *BuildCmd) Run(ctx context.Context) error {
@@ -39,7 +37,12 @@ func (c *BuildCmd) Run(ctx context.Context) error {
 			return err
 		}
 
-		dash := phasebox.Start(ctx, c.Progress)
+		progress := c.Progress
+		if progress == "auto" {
+			progress = progressForTerminal()
+		}
+
+		dash := phasebox.Start(ctx, progress)
 		defer dash.Complete()
 
 		return buildShards(ctx, dash, dockerClient, dockerServices)

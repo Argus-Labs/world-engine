@@ -27,6 +27,7 @@ import (
 	"github.com/argus-labs/world-engine/cli/internal/shardbin"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
 	"github.com/argus-labs/world-engine/cli/internal/shardv2"
+	"github.com/argus-labs/world-engine/cli/pkg/generate"
 )
 
 // linkedPkg is a game whose manifest includes transport.Module and isc.Module, with the lock
@@ -42,7 +43,7 @@ const (
 func TestLinkedLockCoversTheFrameworksModules(t *testing.T) {
 	t.Parallel()
 
-	require.NoError(t, (&Cmd{Packages: []string{linkedPkg}, Check: true}).Run())
+	require.NoError(t, (&Cmd{Packages: []string{linkedPkg}, Check: true}).Run(t.Context()))
 
 	lock, err := wire.ParseLock(linked.WireLock())
 	require.NoError(t, err)
@@ -174,8 +175,8 @@ func TestCheckFailsWhenTheManifestGainsAFrameworkModule(t *testing.T) {
 
 			// The game before, and the lock generated for it.
 			write(tt.without)
-			require.NoError(t, (&Cmd{Packages: []string{pkg}}).Run())
-			require.NoError(t, (&Cmd{Packages: []string{pkg}, Check: true}).Run())
+			require.NoError(t, (&Cmd{Packages: []string{pkg}}).Run(t.Context()))
+			require.NoError(t, (&Cmd{Packages: []string{pkg}, Check: true}).Run(t.Context()))
 
 			before := lock()
 			for _, line := range tt.had {
@@ -189,13 +190,13 @@ func TestCheckFailsWhenTheManifestGainsAFrameworkModule(t *testing.T) {
 			// The module joins the manifest: the lock no longer covers the shard.
 			write(tt.with)
 
-			err = (&Cmd{Packages: []string{pkg}, Check: true}).Run()
-			require.ErrorIs(t, err, ErrDrift)
+			err = (&Cmd{Packages: []string{pkg}, Check: true}).Run(t.Context())
+			require.ErrorIs(t, err, generate.ErrDrift)
 			assert.Equal(t, before, lock(), "a check writes nothing")
 
 			// Generated again, the lock covers the module.
-			require.NoError(t, (&Cmd{Packages: []string{pkg}}).Run())
-			require.NoError(t, (&Cmd{Packages: []string{pkg}, Check: true}).Run())
+			require.NoError(t, (&Cmd{Packages: []string{pkg}}).Run(t.Context()))
+			require.NoError(t, (&Cmd{Packages: []string{pkg}, Check: true}).Run(t.Context()))
 
 			after := lock()
 			for _, line := range append(tt.had, tt.gained...) {

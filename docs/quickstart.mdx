@@ -63,19 +63,19 @@ Inside the project, `world` runs the CLI version that `go.mod` pins.
 ## 3. Run it without Docker
 
 ```bash
-WORLD_LISTEN=127.0.0.1:5000 WORLD_JOURNAL_DIR=./journal WORLD_DEBUG=true go run ./shards/game
+world dev
 ```
 
 The shard logs `the shard is serving` and ticks 20 times a second. Every tick goes to the
-journal in `./journal`, which you can replay later. The debug service is on the shard's management
+journal in `./journal/game`, which you can replay later. The debug service is on the shard's management
 listener, `127.0.0.1:5001` unless `WORLD_MANAGEMENT_LISTEN` names another address, and not on
 the address players connect to. From another terminal, pause the shard, step it one tick at a
 time, and let it go:
 
 ```bash
-world debug pause --url http://127.0.0.1:5001
-world debug step --url http://127.0.0.1:5001
-world debug resume --url http://127.0.0.1:5001
+world debug pause --local
+world debug step --local
+world debug resume --local
 ```
 
 A second shard on the same machine needs a `WORLD_MANAGEMENT_LISTEN` of its own. A listener off
@@ -160,7 +160,7 @@ Then declare the types and the system in the module. Replace `shards/game/game/m
 // Package game is the shard's game: a score that players collect points for.
 //
 // The wire schema of the declared types is pinned in world.lock, and wire.gen.go holds their
-// codecs: run `world gen ./shards/game/game` after changing a type, and commit what it writes.
+// codecs: run `world gen` after changing a type, and commit what it writes.
 package game
 
 import (
@@ -251,7 +251,7 @@ start. The next step fixes it.
 ## 6. Generate the wire schema
 
 ```bash
-world gen ./shards/game/game
+world gen
 ```
 
 `world gen` gives each new type an ID in `world.lock`, writes the Go codecs to `wire.gen.go`
@@ -259,16 +259,19 @@ and the protobuf schema to `game.proto`, and prints what changed. IDs and field 
 reused: review the lock's diff, and commit the three files with the change that caused them.
 `go test ./...` passes now.
 
-In CI, `world gen --check ./shards/game/game` writes nothing and fails when a generated file is
+In CI, `world gen --check` writes nothing and fails when a generated file is
 out of date. `world gen` refuses a change that breaks the wire protocol, such as a removed or
 retyped field, until you say what it is: `--rename FROM=TO` for a rename, `--allow-breaking`
 otherwise.
 
-## 7. Check determinism
+## 7. Check the project
 
 ```bash
-world vet --enforce
+world check
 ```
+
+This checks the generated files, runs `go test ./...` and runs `world vet --enforce`.
+Use `world check --json` in automation. The report stops at the first failure.
 
 The shard's next state must follow from its last state and the tick's inputs alone, on every
 machine that runs the same build and in every replay. `world vet` reads the game's packages and
@@ -278,18 +281,19 @@ Without it, findings are reported and the exit status is 0.
 
 ## 8. Replay the journal
 
-Run the shard again as in step 3, let it tick for a few seconds, and stop it with
+Use `world dev --journal journal/score` to start a fresh journal for the new build.
+Let it tick for a few seconds and stop it with
 <kbd>Ctrl+C</kbd>. Then run every logged tick again on the shard's code:
 
 ```bash
-world replay ./shards/game --journal ./journal
+world replay --journal journal/score
 ```
 
 `world replay` compares each tick's state digest with the one the journal logged. It exits 0
 when every tick was verified, 1 when one diverged (it names the first), 2 when it could not run,
 and 3 when nothing diverged and some ticks were not verified because another build or
-configuration wrote them. A journal written by `go run` replays by the shard's package, as here,
-with the variables the run had. The journal must not be in use: stop the shard first.
+configuration wrote them. Use the same shard ID and environment for `world dev` and replay.
+Stop the shard before replaying its journal.
 
 ## 9. Run the project on Docker
 
@@ -310,7 +314,7 @@ journal: see [When a rebuilt shard refuses its journal](/world/journal#when-a-re
 
 <Note>
   A project scaffolded with `--template-dir` builds against your checkout through a `replace`,
-  which Docker's build cannot see. Run its shards with `go run` as in step 3. To use Docker,
+  which Docker's build cannot see. Run its shards with `world dev` as in step 3. To use Docker,
   run `go mod vendor` in the project first and repeat it after changing the checkout. This
   replaces the project's `vendor/` directory with a copy of the dependencies Docker needs.
 </Note>

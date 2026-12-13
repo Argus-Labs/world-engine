@@ -42,7 +42,7 @@ func TestShardReadyAcceptsAShardOnTheWorldHost(t *testing.T) {
 }
 
 // The edge speaks h2c to the shard and strips the route. Behind it the shard takes a command on a
-// session stream and answers it, with the clients `world debug` and the MCP tools use. The shard
+// session stream and answers it, with the clients used by `world debug`. The shard
 // is described, paused and resumed on its management listener, which the edge does not carry.
 func TestTheEdgeCarriesAShardOnTheWorldHost(t *testing.T) {
 	t.Parallel()

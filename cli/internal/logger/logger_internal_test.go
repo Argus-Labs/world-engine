@@ -14,20 +14,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// captureStdout captures [os.Stdout] output produced by fn and returns it as a string.
-func captureStdout(t *testing.T, fn func()) string {
+// captureStderr captures [os.Stderr] output produced by fn and returns it as a string.
+func captureStderr(t *testing.T, fn func()) string {
 	t.Helper()
 
-	orig := os.Stdout
+	orig := os.Stderr
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 
-	os.Stdout = w //nolint:reassign // need to capture stdout
+	os.Stderr = w //nolint:reassign // need to capture stderr
 
 	fn()
 
 	_ = w.Close()
-	os.Stdout = orig //nolint:reassign // restore stdout
+	os.Stderr = orig //nolint:reassign // restore stderr
 	buf, _ := io.ReadAll(r)
 	_ = r.Close()
 
@@ -42,14 +42,14 @@ func TestPrintLogs_NoOutputWhenNotVerboseOrEmpty(t *testing.T) {
 	SetVerboseMode(false)
 	logBuffer.Reset()
 
-	out := captureStdout(t, func() { PrintLogs() })
+	out := captureStderr(t, func() { PrintLogs() })
 	assert.Empty(t, out)
 
 	// Verbose on but buffer empty: no output
 	SetVerboseMode(true)
 	logBuffer.Reset()
 
-	out = captureStdout(t, func() { PrintLogs() })
+	out = captureStderr(t, func() { PrintLogs() })
 	assert.Empty(t, out)
 }
 
@@ -62,7 +62,7 @@ func TestPrintLogs_PrintsBufferedLogsWhenVerbose(t *testing.T) {
 	logBuffer.Reset()
 	Slog().ErrorContext(context.Background(), "hello logs")
 
-	out := captureStdout(t, func() {
+	out := captureStderr(t, func() {
 		PrintLogs()
 	})
 

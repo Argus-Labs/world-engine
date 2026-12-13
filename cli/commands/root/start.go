@@ -111,18 +111,26 @@ func (c *StartCmd) run(
 		printer.Errorf("%v\n", notReady)
 	}
 
-	err = runLogSelectionEntry(ctx, rt, cfg, dockerClient)
-	if ctx.Err() != nil {
-		err = errorspkg.NewSilent(ctx.Err()) // Ctrl+C is the normal way out
-	}
-	// The edge dying mid-session makes every client call fail with connection
-	// refused, which looks like a shard problem unless we say otherwise.
-	select {
-	case edgeFailure := <-edgeErr:
-		if edgeFailure != nil {
-			printer.Errorf("Edge proxy stopped: %v\n", edgeFailure)
+	if progressForTerminal() == phasebox.TTY {
+		err = runLogSelectionEntry(ctx, rt, cfg, dockerClient)
+
+		select {
+		case edgeFailure := <-edgeErr:
+			if edgeFailure != nil {
+				err = errorspkg.JoinFailures(err, eris.Wrap(edgeFailure, "edge proxy stopped"))
+			}
+		default:
 		}
-	default:
+	} else {
+		// No input device: keep the proxy alive until shutdown or a listener failure.
+		select {
+		case <-ctx.Done():
+		case err = <-edgeErr:
+		}
+	}
+
+	if ctx.Err() != nil {
+		err = errorspkg.NewSilent(ctx.Err())
 	}
 
 	// Attached semantics: leaving world start stops the world, volumes stay.
@@ -132,7 +140,7 @@ func (c *StartCmd) run(
 	rt.StopEdge()
 
 	if stopErr := stopWorld(stopCtx, rt, cfg); stopErr != nil {
-		printer.Errorf("Stop failed: %v\n", stopErr)
+		return errorspkg.JoinFailures(err, eris.Wrap(stopErr, "stop world"))
 	}
 
 	return err
@@ -310,8 +318,8 @@ func endpointList(cfg *service.Config) []endpoint {
 		})
 	}
 
-	// The management listener's token stays in the container: `world debug`, the log view's
-	// hotkeys and the MCP tools read it from there, and nothing prints it.
+	// The management listener's token stays in the container. `world debug` and the log view's
+	// hotkeys read it from there, and nothing prints it.
 	for i, sh := range cfg.WorldToml.Shards {
 		addr := fmt.Sprintf("127.0.0.1:%d (direct)", service.ShardHostPort(i))
 		if cfg.ManagementToken != "" {

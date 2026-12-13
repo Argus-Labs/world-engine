@@ -280,3 +280,18 @@ func TestGenerateCoversFrameworkModules(t *testing.T) {
 	_, err = wiregen.Generate(wiregen.Options{Patterns: []string{"./" + filepath.ToSlash(g.dir)}})
 	require.ErrorIs(t, err, wiregen.ErrBreaking)
 }
+
+// Before a game declares any types, the package that includes the transport module
+// owns the lock, even when generation starts at the shard executable.
+func TestBareShardKeepsItsLockInTheGamePackage(t *testing.T) {
+	t.Parallel()
+
+	const shard = "../../../template/bare-bone/shards/game"
+
+	result, err := wiregen.Generate(wiregen.Options{Patterns: []string{shard + "/..."}})
+	require.NoError(t, err)
+	expected, err := filepath.Abs(filepath.Join(shard, "game", "world.lock"))
+	require.NoError(t, err)
+	assert.Equal(t, expected, result.LockPath)
+	assert.Empty(t, result.Stale())
+}

@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/cli/commands/replay"
-	"github.com/argus-labs/world-engine/cli/commands/vet"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
 	"github.com/argus-labs/world-engine/cli/internal/shardv2"
 	"github.com/argus-labs/world-engine/cli/pkg/worldscaffold"
@@ -33,7 +32,7 @@ var quickstartFile = regexp.MustCompile("(?ms)^```go ([^\\s`]+\\.go)\\n(.*?)^```
 // with the Go files the page gives, so that the page's code compiles and its steps do what it
 // says they do: setup from a local template root (`world setup --template-dir`), a test that
 // fails on the stale lock until `world gen`, `world gen`, `go test`, `world vet --enforce`, a run
-// that takes a Collect command, and `world replay` of its journal by the shard's package. Not on
+// that takes a Collect command, and `world replay` of its journal by the shard's ID. Not on
 // Windows: it stops the shard with a signal to its process group.
 func TestDevLoopOnTheQuickstart(t *testing.T) {
 	engine, err := filepath.Abs(shardtest.RepoRoot(t))
@@ -77,48 +76,72 @@ func TestDevLoopOnTheQuickstart(t *testing.T) {
 	assert.NotContains(t, out, "--- FAIL: TestCollectCountsPoints")
 
 	// --- world gen, and then nothing is out of date.
-	out, status := p.world(t, "gen", "./shards/game/game")
+	out, status := p.world(t, "gen")
 	require.Equal(t, 0, status, "world gen:\n%s", out)
 
-	out, status = p.world(t, "gen", "--check", "./shards/game/game")
+	out, status = p.world(t, "gen", "--check")
 	require.Equal(t, 0, status, "world gen --check after world gen:\n%s", out)
 
-	out, err = p.goTest(t)
-	require.NoError(t, err, "go test after world gen:\n%s", out)
-
-	// --- world vet --enforce: the feature breaks no determinism rule.
-	var vetted vet.Report
-
-	out, status = p.world(t, "vet", "--enforce", "--json")
-	require.Equal(t, 0, status, "world vet --enforce:\n%s", out)
-	decodeOnly(t, out, &vetted)
-	assert.Contains(t, vetted.Packages, "my-game/shards/game/game")
-	assert.Zero(t, vetted.Total, "findings: %v", vetted.Findings)
+	out, status = p.world(t, "check", "--json")
+	require.Zero(t, status, out)
+	assert.JSONEq(t, `[{"name":"gen","ok":true},{"name":"test","ok":true},{"name":"vet","ok":true}]`, out)
 
 	// --- The shard runs with a journal and takes one Collect from a player.
 	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)
 	defer cancel()
 
 	journal := filepath.Join(t.TempDir(), "journal")
-	shard := p.startShard(ctx, t, "./shards/game", "WORLD_JOURNAL_DIR="+journal, "WORLD_DEBUG=true")
+	shard := p.startShard(ctx, t, "game", "WORLD_JOURNAL_DIR="+journal, "WORLD_DEBUG=true")
 	client := shardv2.New(shard.url, shardv2.Management{URL: shard.management})
 
-	desc, err := client.Describe(ctx)
-	require.NoError(t, err)
+	out, status = p.world(t, "debug", "inspect", "game.Collect", "--url", shard.management, "--json")
+	require.Zero(t, status, out)
+	assert.JSONEq(t, `{"type":"object","properties":{},"additionalProperties":false,"x-field-order":[]}`, out)
+	out, status = p.world(
+		t,
+		"debug",
+		"send",
+		"game.Collect",
+		"--player",
+		"lee",
+		"--url",
+		shard.management,
+		"--api",
+		shard.url,
+		"--json",
+	)
+	require.Zero(t, status, out)
 
-	_, reply, err := client.SendCommand(ctx, desc, "lee", "game.Collect", []byte(`{}`), shardv2.AsPlayer("lee"))
-	require.NoError(t, err)
-	require.True(t, reply.OK(), "the Collect was not taken: %s %s", reply.CodeName(), reply.Message)
+	var reply struct {
+		Status string
+		Tick   uint64
+	}
+	decodeOnly(t, out, &reply)
+	require.Equal(t, "ok", reply.Status)
+	out, status = p.world(t, "debug", "state", "game.Score", "--url", shard.management, "--json")
+	require.Zero(t, status, out)
+
+	var state struct {
+		Tables []struct {
+			Name string
+			Rows []struct{ JSON string }
+		}
+	}
+	decodeOnly(t, out, &state)
+	require.Len(t, state.Tables, 1)
+	require.Equal(t, "game.Score", state.Tables[0].Name)
+	require.Len(t, state.Tables[0].Rows, 1)
+	assert.JSONEq(t, `{"Points":1}`, state.Tables[0].Rows[0].JSON)
 
 	last := waitForTick(ctx, t, client, reply.Tick+20)
 	shard.stop(ctx, t)
 
-	// --- world replay ./shards/game --journal: every tick reproduces, the Collect's among them, and
+	// --- world replay --journal: every tick reproduces, the Collect's among them, and
 	// the binary that wrote them verifies each.
 	var clean replay.Result
 
-	out, status = p.world(t, "replay", "./shards/game", "--journal", journal, "--json")
-	require.Equal(t, 0, status, "world replay ./shards/game:\n%s", out)
+	out, status = p.world(t, "replay", "--journal", journal, "--json")
+	require.Equal(t, 0, status, "world replay:\n%s", out)
 	decodeOnly(t, out, &clean)
 	require.Equal(t, replay.OutcomeOK, clean.Outcome, "the replay: %+v", clean)
 	assert.Equal(t, clean.Ticks, clean.Verified, "a tick of the shard's own binary was not verified")

@@ -22,9 +22,8 @@
   The tool adds World CLI's dependencies to go.mod (a template game went from 91 to 254
   lines). The shard image still builds only the shard.
 - The `install.world.dev` scripts and `world update` install world-cli 2.5.1, the last
-  standalone release. It generates the same code as v0.18.0, but its `world mcp`
-  `get_state` cannot read v0.17 or later state (Tooling that reads world state). Those
-  scripts are deleted; install with `go install` only.
+  standalone release. Its state reader cannot read v0.17 or later state.
+  Install with `go install` only.
 
 ## From v0.17.x to v0.18.0
 
@@ -49,7 +48,7 @@ Snapshots, generated wire code, `.proto` output, client SDKs, `world.toml`, the 
 | Change                                                                                     | Action                                                                                                    |
 | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
 | `cardinal.User` and `UserFromContext` removed; `PlayerFromContext` returns `*Player{ID}`   | Rename callers. The name, email and JWT claim fields are gone                                             |
-| DEV auth reads `X-Player-Id` instead of `X-Email`; `RunE2E` and World CLI MCP send it      | Send `X-Player-Id` from dev tools. `X-Email` alone gets `Unauthenticated`                                 |
+| DEV auth reads `X-Player-Id` instead of `X-Email`; `RunE2E` sends it      | Send `X-Player-Id` from dev tools. `X-Email` alone gets `Unauthenticated`                                 |
 | ARGUS auth accepts only EdDSA game tokens with `aud` = `<org>/<project>`, `exp` and `sub`  | Upgrade clients to Unity SDK 0.5 together. Older login tokens get `Unauthenticated`                       |
 | `CommandContext.Persona` replaced by `Player()`, `Shard()`, and `Sender()` methods | Use `cmd.Player()` for player checks and `SendTo`; `cmd.Shard()` for shard senders; `cmd.Sender()` for logs |
 | Under ARGUS, the player ID is the token's `sub`, not the account `id` claim                | State keyed by old persona IDs does not carry over                                                        |
@@ -75,7 +74,6 @@ replace the `aud`, `CARDINAL_ORG` and `InterShardCommand` rows above.
 | `cmd.Shard()` returns `<project>.<shard_id>`                                                                                       | Update `AssignmentAuthority` and any stored sender address                                                                      |
 | ARGUS requires `CARDINAL_ARGUS_AUTH_GAME_ID` (`ArgusAuthGameID`); token `aud` must equal it                                        | Set it to the Argus Auth game ID, such as `argus/example`. Startup fails if it is empty or not `<owner>/<name>`                 |
 | Snapshot names: JetStream bucket `<project>_<shardID>_snapshot`, S3 key `<project>/<shardID>/snapshot` | A shard finds no snapshot at the new name and starts an empty world without an error. Copy each snapshot first if its state must survive. The lobby plugin component is now `lobby_v2`, so a copied lobby snapshot fails to restore |
-| World CLI MCP `send_command` drops its `region` argument                                                                           | Stop passing it                                                                                                                 |
 | `world.toml` keeps `organization`; only the local cluster uses it, Cardinal does not                                               | Keep it                                                                                                                         |
 
 ## Generated wire code
@@ -192,10 +190,9 @@ drop the field.
 
 The debug `GetState` response now carries a component name table plus entities instead of
 archetypes and columns. Tools built against v0.16.8 or earlier show an empty world against a
-v0.17 shard (`entity_count 0`): world-cli 2.5.1's `world mcp` `get_state`, and Cardinal
-Editor builds from before v0.17. The project-pinned World CLI reads it: run `world mcp`
-inside the project and call `get_state` with the shard ID. It returns every entity with
-decoded components.
+v0.17 shard (`entity_count 0`). This includes world-cli 2.5.1 and Cardinal Editor builds
+from before v0.17. Use a reader that matches the shard's protocol. After migrating to
+World v2, use `world debug state --json` for Docker or add `--local` for `world dev`.
 
 Game tools that read GetState walk the name table:
 

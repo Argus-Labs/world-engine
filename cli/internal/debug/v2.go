@@ -84,48 +84,15 @@ func DialInstance(at shardv2.Management, api string, protocol Protocol) cardinal
 	}
 }
 
-// StepTicks returns the action that advances an instance by a number of ticks, pausing it first
-// if necessary. One tick is Step.
-func StepTicks(ticks uint32) Action {
-	if ticks <= 1 {
-		return Step
-	}
-
-	return func(ctx context.Context, client cardinalv1connect.DebugServiceClient, instanceID string) (string, error) {
-		var tick uint64
-
-		autoPaused, err := runWithAutoPause(ctx, client, instanceID, func() error {
-			var err error
-
-			tick, err = StepN(ctx, client, ticks)
-
-			return err
-		})
-		if err != nil {
-			if autoPaused {
-				return "", eris.Wrapf(err, "instance %q was paused, but step failed", instanceID)
-			}
-
-			return "", err
-		}
-
-		if autoPaused {
-			return fmt.Sprintf("Paused and stepped instance %q %d ticks to tick %d", instanceID, ticks, tick), nil
-		}
-
-		return fmt.Sprintf("Stepped instance %q %d ticks to tick %d", instanceID, ticks, tick), nil
-	}
-}
-
 // manyStepper is a client whose shard steps several ticks in one request.
 type manyStepper interface {
 	StepTicks(ctx context.Context, ticks uint32) (uint64, error)
 }
 
-// StepN steps a paused shard a number of ticks and returns the tick it then stands at: in one
+// stepN steps a paused shard a number of ticks and returns the tick it then stands at: in one
 // request when the shard's service takes a count, which a v2 shard's does, and else one tick at
 // a time. The error is the service's own, with its code.
-func StepN(ctx context.Context, client cardinalv1connect.DebugServiceClient, ticks uint32) (uint64, error) {
+func stepN(ctx context.Context, client cardinalv1connect.DebugServiceClient, ticks uint32) (uint64, error) {
 	if many, ok := client.(manyStepper); ok {
 		return many.StepTicks(ctx, ticks)
 	}
@@ -380,7 +347,7 @@ func (a *autoClient) Step(
 
 // StepTicks steps the shard a number of ticks, in one request when its service takes a count.
 func (a *autoClient) StepTicks(ctx context.Context, ticks uint32) (uint64, error) {
-	tick, err := StepN(ctx, a.resolve(ctx), ticks)
+	tick, err := stepN(ctx, a.resolve(ctx), ticks)
 
 	return tick, a.explain(err)
 }

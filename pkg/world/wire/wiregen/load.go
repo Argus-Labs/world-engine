@@ -335,7 +335,14 @@ func (l *loader) readNamed(
 			l.source.Packages = append(l.source.Packages, out)
 		}
 
-		refs := s.references(nil)
+		// Only a reference outside the selected packages can supply foreign types.
+		// In a bare shard, main calls game.Modules and game includes transport.Module.
+		// The lock belongs to game even when the pattern also selects main.
+		refs := slices.DeleteFunc(s.references(nil), func(ref moduleRef) bool {
+			_, selected := named[ref.pkg]
+
+			return selected
+		})
 		if len(refs) > 0 && (holder == nil || pkg.PkgPath < holder.PkgPath) {
 			holder = pkg
 		}

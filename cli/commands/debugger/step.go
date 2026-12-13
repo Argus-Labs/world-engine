@@ -2,6 +2,7 @@ package debugger
 
 import (
 	"context"
+	"errors"
 
 	"github.com/argus-labs/world-engine/cli/internal/debug"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
@@ -15,6 +16,10 @@ type StepCmd struct {
 }
 
 func (c *StepCmd) Run(ctx context.Context) error {
+	if c.Ticks == 0 {
+		return errors.New("--ticks must be positive")
+	}
+
 	telemetry.PosthogCaptureEvent("step-world-command", map[string]any{
 		"instances": c.Instances,
 	})

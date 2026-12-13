@@ -39,12 +39,12 @@ The World CLI is one Go package per command group, with shared code under `inter
 
 - `cmd/world/` - Entry point (`main.go`), and the hand-off to the CLI a project pins as a Go tool (`delegate*.go`)
 - `commands/` - The commands, one package per group:
-  - `root/` - The root command (`cmd.go`) and the project commands: `setup`, `docs`, `doctor`, `start`, `stop`, `purge`, `reload`, `logs` and the hidden `build`
+  - `root/` - The root command (`cmd.go`) and the project commands: `setup`, `docs`, `doctor`, `start`, `stop`, `purge`, `reload`, `logs`, `status`, `dev`, `check` and `build`
   - `gen/`, `vet/`, `replay/`, `schedule/` - `world gen`, `world vet`, `world replay` and `world schedule`
-  - `debugger/` - `world debug` (pause, step, resume, reset)
-  - `mcp/` - The MCP server for AI tools (hidden)
-- `internal/` - Code only the CLI uses: the TUI components (`tui/`), terminal output (`printer/`), logging, telemetry, dependency checks, and the clients of a running shard (`debug/`, `shardv2/`)
+  - `debugger/` - Tick controls, state, schema inspection and sending dev commands
+- `internal/` - Code only the CLI uses: the TUI components (`tui/`), terminal output (`printer/`), logging, telemetry, dependency checks, native shard execution (`shardbin/`), and the clients of a running shard (`debug/`, `shardv2/`)
 - `pkg/` - Packages other programs import too:
+  - `generate/` - Schema selection, validation and writes shared by `world gen` and `world check`
   - `toml/` - Loads and validates `world.toml`
   - `docker/` - The Docker client and the service definitions (`service/`)
   - `local/` - Runs a world on Docker (containers, edge proxy, state purge)
@@ -138,7 +138,7 @@ The edge proxy is not a container: it runs inside `world start` and serves every
 The World CLI includes a `doctor` command to check your system for dependencies and configuration issues:
 
 ```bash
-world doctor
+world doctor --docker
 ```
 
 This command checks for required tools and services, and provides guidance on fixing any issues found.

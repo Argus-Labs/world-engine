@@ -10,7 +10,6 @@ import (
 
 	"github.com/argus-labs/world-engine/cli/commands/debugger"
 	"github.com/argus-labs/world-engine/cli/commands/gen"
-	"github.com/argus-labs/world-engine/cli/commands/mcp"
 	"github.com/argus-labs/world-engine/cli/commands/replay"
 	"github.com/argus-labs/world-engine/cli/commands/schedule"
 	"github.com/argus-labs/world-engine/cli/commands/vet"
@@ -33,23 +32,28 @@ var (
 )
 
 type Cmd struct {
-	Setup    *SetupCmd        `cmd:"" group:"Getting Started:"   help:"Setup a new World Engine project"`
-	Docs     *DocsCmd         `cmd:"" group:"Getting Started:"   help:"Open the World CLI documentation"`
-	Doctor   *DoctorCmd       `cmd:"" group:"Getting Started:"   help:"Check your development environment"`
-	Start    *StartCmd        `cmd:"" group:"World Commands:"    help:"Launch your World game environment"`
-	Stop     *StopCmd         `cmd:"" group:"World Commands:"    help:"Gracefully shut down your World game environment"`
-	Purge    *PurgeCmd        `cmd:"" group:"World Commands:"    help:"Reset your World game shard to a clean state by removing all data and containers"`
-	Reload   *ReloadCmd       `cmd:"" group:"World Commands:"    help:"Rebuild and roll World shards in the running world"`
-	Logs     *LogsCmd         `cmd:"" group:"World Commands:"    help:"View and tail logs for shards + platform components"`
-	Gen      *gen.Cmd         `cmd:"" group:"World Commands:"    help:"Generate world.lock, Go codecs and a .proto file from a shard's Go types"`
-	Vet      *vet.Cmd         `cmd:"" group:"World Commands:"    help:"Run the named determinism checks over a game's simulation packages (a clean run is not proof of replay)"`
-	Replay   *replay.Cmd      `cmd:"" group:"World Commands:"    help:"Replay a shard's journal, say how each tick was checked, and report the first that does not reproduce"`
-	Schedule *schedule.Cmd    `cmd:"" group:"World Commands:"    help:"Show a shard's stages, its systems in order, and what each reads and writes"`
-	Debug    *debugger.Cmd    `cmd:"" group:"Debugger Commands:" help:"Debug commands for World shards"                                                                         aliases:"db"`
-	Build    *BuildCmd        `cmd:""                            help:"Build World shard images without starting containers (CI use)"                                                        hidden:""`
-	MCP      *mcp.Cmd         `cmd:""                            help:"MCP server for AI tools (internal)"                                                                                   hidden:""`
-	Version  kong.VersionFlag `                                  help:"Show the version of the CLI"                                                                                                    name:"version"`
-	Verbose  bool             `                                  help:"Enable World CLI Debug logs"                                                                                                                   short:"v"`
+	Setup SetupCmd `cmd:"" group:"Develop" help:"Create a project from a template"`
+	Dev   DevCmd   `cmd:"" group:"Develop" help:"Run one shard locally without Docker"`
+	Gen   gen.Cmd  `cmd:"" group:"Develop" help:"Update wire locks, Go codecs and protobuf files"`
+	Check CheckCmd `cmd:"" group:"Develop" help:"Check generation, run tests and enforce determinism rules"`
+
+	Schedule schedule.Cmd `cmd:"" group:"Inspect" help:"Show system order and data access"`
+	Debug    debugger.Cmd `cmd:"" group:"Inspect" help:"Inspect and control live shards"                    aliases:"db"`
+	Replay   replay.Cmd   `cmd:"" group:"Inspect" help:"Replay a journal and report the first divergence"`
+	Vet      vet.Cmd      `cmd:"" group:"Inspect" help:"Analyze simulation code for determinism violations"`
+
+	Start  StartCmd  `cmd:"" group:"Docker" help:"Run the whole project until interrupted"`
+	Status StatusCmd `cmd:"" group:"Docker" help:"Show shard readiness and container state"`
+	Logs   LogsCmd   `cmd:"" group:"Docker" help:"Read shard or service logs"`
+	Reload ReloadCmd `cmd:"" group:"Docker" help:"Rebuild running shards, keeping state by default"`
+	Stop   StopCmd   `cmd:"" group:"Docker" help:"Stop containers and keep data"`
+	Purge  PurgeCmd  `cmd:"" group:"Docker" help:"Delete containers and all local Docker data for this project"`
+	Build  BuildCmd  `cmd:"" group:"Docker" help:"Build shard images without starting containers"`
+
+	Doctor  DoctorCmd        `cmd:"" group:"Tools" help:"Check local dependencies"`
+	Docs    DocsCmd          `cmd:"" group:"Tools" help:"Print the documentation link"`
+	Version kong.VersionFlag `                     help:"Print the CLI version"`
+	Verbose bool             `                     help:"Write diagnostic logs to stderr" short:"v"`
 }
 
 // GetEnv resolves runtime environment.

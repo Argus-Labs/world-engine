@@ -2,6 +2,7 @@ package golden_test
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/cli/commands/gen"
+	"github.com/argus-labs/world-engine/cli/pkg/generate"
 )
 
 // sample is one shard whose generated client code is checked in.
@@ -36,8 +37,13 @@ func samples() []sample {
 	}
 }
 
-func (s sample) command(csharp string, check bool) *gen.Cmd {
-	return &gen.Cmd{Packages: s.packages, Check: check, CSharp: csharp, CSharpNS: s.namespace}
+func (s sample) generate(ctx context.Context, csharp string, check bool) error {
+	_, err := generate.Run(
+		ctx,
+		generate.Options{Packages: s.packages, Check: check, CSharp: csharp, CSharpNS: s.namespace},
+	)
+
+	return err
 }
 
 // TestGenCheckCoversTheClientCode: `world gen --check --csharp` passes on every sample shard as
@@ -50,8 +56,8 @@ func TestGenCheckCoversTheClientCode(t *testing.T) {
 			t.Parallel()
 
 			// The directory and the file name the same output.
-			require.NoError(t, s.command(filepath.Dir(s.file), true).Run())
-			require.NoError(t, s.command(s.file, true).Run())
+			require.NoError(t, s.generate(t.Context(), filepath.Dir(s.file), true))
+			require.NoError(t, s.generate(t.Context(), s.file, true))
 		})
 	}
 }
@@ -70,16 +76,16 @@ func TestGenCheckFailsOnClientCodeDrift(t *testing.T) {
 	file := filepath.Join(dir, filepath.Base(s.file))
 
 	// Missing.
-	require.ErrorIs(t, s.command(dir, true).Run(), gen.ErrDrift)
+	require.ErrorIs(t, s.generate(t.Context(), dir, true), generate.ErrDrift)
 	require.NoDirExists(t, dir)
 
-	// Written by the command itself, deterministically: the same bytes as the checked-in file.
-	require.NoError(t, s.command(dir, false).Run())
+	// Written by the generator, deterministically: the same bytes as the checked-in file.
+	require.NoError(t, s.generate(t.Context(), dir, false))
 
 	written, err := os.ReadFile(file)
 	require.NoError(t, err)
 	assert.Equal(t, string(checkedIn), string(written))
-	require.NoError(t, s.command(dir, true).Run())
+	require.NoError(t, s.generate(t.Context(), dir, true))
 
 	// Edited by hand: one byte of a comment.
 	at := bytes.Index(written, []byte("<summary>"))
@@ -89,7 +95,7 @@ func TestGenCheckFailsOnClientCodeDrift(t *testing.T) {
 	edited[at+1] = 'S'
 
 	require.NoError(t, os.WriteFile(file, edited, 0o600))
-	require.ErrorIs(t, s.command(dir, true).Run(), gen.ErrDrift)
+	require.ErrorIs(t, s.generate(t.Context(), dir, true), generate.ErrDrift)
 
 	stillEdited, err := os.ReadFile(file)
 	require.NoError(t, err)

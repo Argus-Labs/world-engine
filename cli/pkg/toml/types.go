@@ -41,7 +41,7 @@ const (
 // runtime out-of-memory inside make() before validate can return a normal
 // config error. These caps keep the pre-allocation modest and turn an
 // oversized value into a field-naming error. They are deliberate over-estimates
-// for a local dev CLI (world start, the MCP server, the debugger).
+// for a local dev CLI (world start, the debugger).
 const (
 	// maxShardPoolSize is the largest pool_size accepted for a single shard.
 	maxShardPoolSize = 100

@@ -5,8 +5,10 @@ description: Run, check and debug this World Engine game with the `world` CLI. U
 
 # World Engine local development
 
-- Prefer the project's pinned CLI: run `go tool world …` in the project directory. It falls back
-  to `world` if the project does not declare the tool.
+- Run commands from the project root. `world` selects the project’s pinned CLI when declared.
+  Use `go tool world` directly if the global CLI is absent and the project pins the tool.
+- Use `world check --json` after edits. Read the exit status and the last step. On failure,
+  fix that step and rerun. Use `world vet --json` for individual findings.
 - A shard is a Go program under `shards/<shard>/`: `main.go` hands the game's modules to
   `host.Main`. The game itself (components, commands, events, systems) is the **game package**
   below it, the directory that holds `world.lock`: `shards/game/game` for the shard `game`.
@@ -18,13 +20,10 @@ description: Run, check and debug this World Engine game with the `world` CLI. U
 
 Run these in the project directory. None of them needs Docker.
 
-| After | Run | Done when |
-|---|---|---|
-| Adding or changing a component, command, event, or any other type a module registers | `world gen <game package>`, e.g. `world gen ./shards/game/game` | It rewrites `world.lock`, `wire.gen.go` and `<package>.proto` in the game package. `world gen --check <game package>` then exits 0 |
-| Any change to simulation code | `world vet --enforce` | Exit 0 with no findings. A finding names a determinism rule the code breaks |
-| Any change | `go test ./...` | All tests pass |
-| Adding, removing or reordering systems | `world schedule [shard]` | The stages list the systems in the order you intend |
-
+- When registered types change, run `world gen` and review the diff. It processes each shard’s
+  lock separately. Pass explicit packages to target one schema.
+- For system changes, inspect stage order with `world schedule [shard] --json`.
+- `world check` checks generated files, runs tests and enforces the determinism rules.
 - **Generated files:** never edit `world.lock`, `wire.gen.go` or the `.proto` file by hand.
   Commit all three with the change that caused them.
 - **A breaking change:** `world gen` refuses a change that breaks the wire protocol (a removed or
@@ -33,17 +32,17 @@ Run these in the project directory. None of them needs Docker.
   protocol epoch, and clients generated before it are refused; one to a private type does not,
   but the data the shard stored under the old type is still lost.
 - **Several shards:** name the shard in `world schedule` and `world replay`. A type that two
-  shards exchange is in both locks: run `world gen` for each shard.
+  shards exchange is in both locks: run `world gen` at the project root.
 
 ## Run it
 
 | Goal | Command | Notes |
 |---|---|---|
-| Check prerequisites | `world doctor` | Git, Go, Docker daemon |
-| Build and run everything | `world start` | Starts NATS + Postgres, builds `<project>-<shard>-shard` images, one container per `[[shards]]` instance, then opens the log picker. **Stays attached: Ctrl+C stops every container (data kept)** |
+| Check prerequisites | `world doctor --docker` | Git, Go, Docker daemon |
+| Build and run everything | `world start` | Starts NATS + Postgres, builds `<project>-<shard>-shard` images, one container per `[[shards]]` instance, then opens the log picker on a terminal. **Stays attached: Ctrl+C stops every container (data kept)** |
 | Rebuild and roll shards | `world reload [instance…]` | Rebuilds the image and recreates the containers; state kept. Instances are `game`, `game-2`, …. Fails if a shard does not come back up, so a non-zero exit means check its logs |
 | Rebuild from a clean world | `world reload --purge [instance…]` | Removes the pool's containers, wipes the named instances' journals, recreates on the new image. The shards start again from tick 0 |
-| Logs | `world logs` | Picker over shards, NATS, project DB, `[[services]]` |
+| Logs | `world logs [instance] --tail 100 --json` | One JSON object per line. Only add `--follow` when streaming is intended. |
 | Pause, step, resume | `world debug pause`, `world debug step --ticks N`, `world debug resume` | Every shard of `world.toml`, or `--shards game,game-2`. For a shard outside `world start`, pass `--url` with its management listener |
 | Reset a shard to tick 0 | `world debug reset` | Works only when the game's modules include `host.DebugModule()` (add it in `Modules()`, then `world gen`). Otherwise use `world reload --purge` |
 | Stop, keep data | `world stop` | Stops all containers; volumes stay |
@@ -57,13 +56,14 @@ project name would otherwise be a Docker built-in).
 ### One shard without Docker
 
 ```sh
-WORLD_LISTEN=127.0.0.1:5000 WORLD_MANAGEMENT_LISTEN=127.0.0.1:5001 \
-  WORLD_JOURNAL_DIR="$(mktemp -d)" WORLD_DEBUG=true go run ./shards/<shard>
+world dev <shard>
 ```
 
+- Omit the ID for a single shard. This stays attached. Wait for the serving log before debugging.
+- Use `world debug step --local --ticks 5 --json` on the default management port.
 - The shard logs `the shard is serving` with its address, and its management listener as
   `management_address`. Ctrl+C stops it cleanly.
-- Without `WORLD_JOURNAL_DIR` the journal goes to `./journal`: keep it out of version control.
+- The default journal is `journal/<instance>`: keep it out of version control.
 - Drive it with `world debug pause --url http://127.0.0.1:5001` and the other debug commands: the
   debug service is on the management listener, never on the address players reach. A listener
   started with `WORLD_MANAGEMENT_TOKEN` needs `--token` (or the same variable).
@@ -86,7 +86,7 @@ WORLD_LISTEN=127.0.0.1:5000 WORLD_MANAGEMENT_LISTEN=127.0.0.1:5001 \
 - Each shard's management listener is on `127.0.0.1:15001`, `15002`, … in `world.toml` order. It
   serves the DebugService (pause, step, reset, state) and the operations of the links between
   shards, never the shard URL, and requires a token that `world start` generates and keeps in the
-  container's environment. `world debug`, the log view's hotkeys and the MCP tools find the
+  container's environment. `world debug` and the log view’s hotkeys find the
   listener and the token themselves. `world start` enables the DebugService;
   `world start --no-debug` leaves it off.
 
@@ -104,6 +104,7 @@ digest with the logged one.
   world replay <shard>
   ```
 
+- **A journal from `world dev` by ID:** run `world replay <shard> --journal journal/<instance> --json` after stopping it. Use the actual path if `--journal` was set.
 - **A journal from `go run`:** replay by the shard's package, with the same `WORLD_*` variables
   the run had: `world replay ./shards/<shard> --journal DIR`.
 - **Exit status:** 0 every tick verified; 1 a tick diverged (the report names the first); 2 the
@@ -131,10 +132,23 @@ url = "https://api.argus.dev"  # required for argus; ignored for dev
 `argus` makes a local world behave like a hosted one: shards validate real Argus Auth
 tokens issued for `<organization>/<project>` (the game ID `world start` sets from
 `world.toml`), so the game client signs in with its normal account. The shards must reach
-`url` at startup, and `send_command` then needs a token — `WORLD_ARGUS_TOKEN=<token>`
-makes the MCP tools send it, and only ever to a shard on this machine. `world debug`,
-`introspect` and `get_state` use the DebugService on the management listener, which its token
-guards, not player auth.
+`url` at startup. `world debug send` uses dev player authentication. Inspection and tick
+controls use the management listener and its token.
+
+## Inspect a running World shard
+
+- For `world dev`, use `--local`. For Docker, run `world status --json` and select one
+  instance with `--instance ID`. On custom ports use `--url` for management and `--api`
+  for the player endpoint when sending.
+- Run `world debug inspect --local --json` for types and systems. Add a wire type
+  after `inspect` to get its JSON schema.
+- Read `world debug state --local --json` for `tick_height`, `is_paused` and values.
+  Name specific types after `state` to limit output. Decode each row’s `json` string.
+- To exercise a command in dev mode, run
+  `world debug send TYPE 'PAYLOAD' --player ID --local --json`. A `queued` result
+  waits for a tick. Step or resume before checking state. Each send opens a session.
+- Tick controls return a JSON array with `--json`. Check each instance’s `ok`.
+  Step and pause include `tick`. A step automatically pauses a running shard.
 
 ## Rules for agents
 
@@ -162,4 +176,4 @@ guards, not player auth.
 | An auth-header error from a client | The world runs dev auth and the client sent an Argus token | Send the dev header, or set `[auth] mode = "argus"` in `world.toml` |
 | `failed to create keyfunc` on startup | `[auth].url` is wrong or unreachable from the container | `curl <url>/auth/jwks`; it must answer 200 |
 | `build constraints exclude all Go files … cgo` | The shard needs cgo; `world start` builds with `CGO_ENABLED=0` | Not supported by `world start` yet |
-| `world is not running` from `world logs` / `world reload` | The project's NATS container is not running, so no world was started here | `world start` first |
+| `world is not running` from the log picker or `world reload` | The project's NATS container is not running, so no world was started here | `world start` first |

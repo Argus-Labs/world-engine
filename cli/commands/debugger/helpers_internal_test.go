@@ -14,6 +14,7 @@ import (
 
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
 
+	"github.com/argus-labs/world-engine/cli/internal/debug"
 	"github.com/argus-labs/world-engine/cli/internal/shardv2"
 	"github.com/argus-labs/world-engine/cli/pkg/docker"
 	"github.com/argus-labs/world-engine/cli/pkg/local"
@@ -105,13 +106,13 @@ func TestRunDebugAction(t *testing.T) {
 
 		action := func(
 			_ context.Context, _ cardinalv1connect.DebugServiceClient, instanceID string,
-		) (string, error) {
+		) (debug.Result, error) {
 			mu.Lock()
 
 			called = append(called, instanceID)
 			mu.Unlock()
 
-			return "OK", nil
+			return debug.Result{Message: "OK"}, nil
 		}
 
 		err := noContainers.run(context.Background(), []string{"game-2", "meta"}, "test", action)
@@ -125,9 +126,9 @@ func TestRunDebugAction(t *testing.T) {
 
 		action := func(
 			_ context.Context, _ cardinalv1connect.DebugServiceClient, _ string,
-		) (string, error) {
+		) (debug.Result, error) {
 			calls.Add(1)
-			return "", nil
+			return debug.Result{}, nil
 		}
 
 		err := noContainers.run(context.Background(), []string{"game", "nope"}, "pause", action)
@@ -145,17 +146,17 @@ func TestRunDebugAction(t *testing.T) {
 
 		action := func(
 			_ context.Context, _ cardinalv1connect.DebugServiceClient, instanceID string,
-		) (string, error) {
+		) (debug.Result, error) {
 			mu.Lock()
 
 			called = append(called, instanceID)
 			mu.Unlock()
 
 			if instanceID == "meta" {
-				return "", eris.New("timeout")
+				return debug.Result{}, eris.New("timeout")
 			}
 
-			return "OK", nil
+			return debug.Result{Message: "OK"}, nil
 		}
 
 		err := noContainers.run(context.Background(), nil, "step", action)

@@ -70,7 +70,7 @@ func TestDebugFlags(t *testing.T) {
 func TestConnectionTargets(t *testing.T) {
 	t.Parallel()
 
-	at := Connection{URL: "http://127.0.0.1:5000"}
+	at := Endpoint{URL: "http://127.0.0.1:5000"}
 
 	// A shard at a URL needs no world.toml: the test's directory has none.
 	targets, err := at.targets(t.Context(), nil)

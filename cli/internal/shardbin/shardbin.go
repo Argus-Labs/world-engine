@@ -153,6 +153,12 @@ func packageOf(shard worldtoml.Shard) string {
 	return "./" + path
 }
 
+// Serve runs a shard in its default serving mode. Ctrl+C must reach the shard
+// so it can sync its journal before the Go process exits.
+func Serve(ctx context.Context, t Target, stdout, stderr io.Writer) error {
+	return run(ctx, t, stdout, stderr)
+}
+
 // Run runs one mode of the shard binary and waits for it: `go run <package> <mode> <args>` in
 // the project directory. What the mode prints goes to stdout as it is printed. What it, and the
 // go command building it, write to standard error goes to stderr.
@@ -161,17 +167,36 @@ func packageOf(shard worldtoml.Shard) string {
 // built. `go run` exits with status 1 whatever status the binary exited with, so the caller
 // reads the mode's answer from what it printed, not from the error.
 func Run(ctx context.Context, t Target, stdout, stderr io.Writer, mode string, args ...string) error {
-	// #nosec G204 -- the package and the arguments are the user's own, from the command line
-	cmd := exec.CommandContext(ctx, "go", append([]string{"run", t.Package, mode}, args...)...)
-	cmd.Dir = t.Dir
-	cmd.Env = append(os.Environ(), t.Env...)
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	// A cancelled run kills the go command, not the binary it started, which holds the output
-	// open until it ends by itself. The wait gives up on it instead of hanging.
-	cmd.WaitDelay = waitDelay
+	return run(ctx, t, stdout, stderr, append([]string{mode}, args...)...)
+}
 
-	if err := cmd.Run(); err != nil {
+// Serving, schedule and replay must use exactly the same build. The journal
+// verifies the executable hash, including the Go command's link options.
+func run(ctx context.Context, t Target, stdout, stderr io.Writer, args ...string) error {
+	// #nosec G204 -- the package and arguments are selected by this project and its user.
+	cmd := exec.CommandContext(ctx, "go", append([]string{"run", t.Package}, args...)...)
+	cmd.Dir = t.Dir
+	cmd.Env = append(cmd.Environ(), t.Env...)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	serving := len(args) == 0
+	manageShard(cmd, serving)
+
+	if !serving {
+		cmd.WaitDelay = waitDelay
+	}
+
+	err := cmd.Run()
+
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	if err != nil {
+		mode := "serve"
+		if !serving {
+			mode = args[0]
+		}
+
 		return eris.Wrapf(err, "go run %s %s", t.Package, mode)
 	}
 
@@ -187,4 +212,28 @@ func Diagnostics(stderr []byte) string {
 	})
 
 	return string(bytes.TrimSpace(bytes.Join(lines, []byte("\n"))))
+}
+
+// Patterns returns one generation pattern per distinct shard directory. Replicas and
+// multiple IDs sharing a package use the same lock.
+func Patterns(dir string) ([]string, error) {
+	cfg, err := worldtoml.LoadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	var patterns []string
+
+	for _, shard := range cfg.Shards {
+		pattern := strings.TrimSuffix(packageOf(shard), "/") + "/..."
+		if !slices.Contains(patterns, pattern) {
+			patterns = append(patterns, pattern)
+		}
+	}
+
+	if len(patterns) == 0 {
+		return nil, eris.New("world.toml declares no shards")
+	}
+
+	return patterns, nil
 }
