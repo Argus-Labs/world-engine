@@ -15,14 +15,20 @@ loop*) and `go doc github.com/argus-labs/world-engine/pkg/world/journal`.
 
 ## Running a shard
 
-A shard is a Go program whose `main` hands the game's modules to the host:
+Use the same `game.Modules()` list in memory, in tests and on the server. For a server,
+read the deployment settings once, add the generated lock and codecs, and pass them to the host.
 
 ```go
 func main() {
-	host.Wire(game.WireLock(), game.WireCodecs()...)
-	host.Main(game.Modules()...)
+	opts := host.FromEnv()
+	opts.Lock, opts.Codecs = game.WireLock(), game.WireCodecs()
+
+	host.Main(opts, game.Modules()...)
 }
 ```
+
+`host.Main` uses these options to serve the game or run offline commands such as replay.
+If your game supplies stages or links, set them on `opts` before calling `host.Main`.
 
 `world start` runs it in Docker with everything set for you. Run by hand, with `go run` or the
 built binary, it reads these variables, all optional:

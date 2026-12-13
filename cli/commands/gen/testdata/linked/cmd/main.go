@@ -7,6 +7,8 @@ import (
 )
 
 func main() {
-	host.Wire(linked.WireLock(), linked.WireCodecs()...)
-	host.Main(linked.Modules()...)
+	opts := host.FromEnv()
+	opts.Lock, opts.Codecs = linked.WireLock(), linked.WireCodecs()
+
+	host.Main(opts, linked.Modules()...)
 }

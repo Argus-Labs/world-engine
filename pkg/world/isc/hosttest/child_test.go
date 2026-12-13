@@ -95,9 +95,7 @@ func (e *emitter) emit(r report) {
 	_, _ = e.out.Write(append(line, '\n'))
 }
 
-// shardMain is the main function of the game, as a game writes it: its lock, what it decides in
-// code, the link among it, and host.Main, which reads the rest from the environment and its mode
-// from the command line. It does not return.
+// shardMain runs the test game through the same host entry point as a deployed shard.
 func shardMain() {
 	g := game{west: os.Getenv(envSide) == westName, life: 1}
 
@@ -117,35 +115,34 @@ func shardMain() {
 		refuse("the game's wire lock", err)
 	}
 
-	host.Wire(lock)
+	opts := host.FromEnv()
+	opts.Lock = lock
 
 	// A replay serves nothing: it has no link, and nobody to report to.
 	serving := len(os.Args) == 1
 
-	host.Configure(func(opts *host.Options) {
-		// Whatever the environment says, a test's servers take ports the system picks: the link
-		// offers its operations, so the shard has a management listener too.
-		opts.Listen = "127.0.0.1:0"
-		opts.ManagementListen = "127.0.0.1:0"
+	// Whatever the environment says, a test's servers take ports the system picks: the link
+	// offers its operations, so the shard has a management listener too.
+	opts.Listen = "127.0.0.1:0"
+	opts.ManagementListen = "127.0.0.1:0"
 
-		// In every mode: the limits are part of the config hash a replay checks the journal with.
-		limitOutbox(opts, g.address())
+	// In every mode: the limits are part of the config hash a replay checks the journal with.
+	limitOutbox(&opts, g.address())
 
-		// The link is built here, where the host's meter provider is known.
-		var f *fixture
+	// The link is built here, where the host's meter provider is known.
+	var f *fixture
 
-		if serving {
-			f = childFixture(g, catalog, linkMeter(opts))
-			opts.Links = f.links()
-			opts.WrapStorage = f.wrapStorage
-		}
+	if serving {
+		f = childFixture(g, catalog, linkMeter(&opts))
+		opts.Links = f.links()
+		opts.WrapStorage = f.wrapStorage
+	}
 
-		go control(os.Stdin, f)
-	})
+	go control(os.Stdin, f)
 
 	time.AfterFunc(childLifetime, func() { os.Exit(exitOrphaned) })
 
-	host.Main(mods...)
+	host.Main(opts, mods...)
 }
 
 // connect connects to the broker at url, as a shard's process does: for as long as it takes, and

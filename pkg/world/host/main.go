@@ -45,20 +45,17 @@ Modes:
         Print the protocol epoch and the schema hash of this build.
 `
 
-// Main is a game's main: the game's binary calls it with its modules, after Wire and Configure.
-// It reads its mode from the command line and exits the process with one of the Exit codes.
-//
-// With no arguments it serves the shard: Run(FromEnv(), mods...). The other modes are documented
-// in the package documentation, with what each prints.
-func Main(mods ...world.ModuleDef) {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, FromEnv, mods))
+// Main runs the game binary with the supplied options and modules. With no
+// arguments it calls [Run]. Replay, schedule and version use the same configuration.
+// Main reads the command line and exits the process with one of the Exit codes.
+func Main(opts Options, mods ...world.ModuleDef) {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, opts, mods))
 }
 
-// run is Main without the process: the arguments after the program's name, where to print, and
-// where the options come from.
-func run(args []string, stdout, stderr io.Writer, options func() Options, mods []world.ModuleDef) int {
+// run is Main with explicit arguments and streams, returning the exit code.
+func run(args []string, stdout, stderr io.Writer, opts Options, mods []world.ModuleDef) int {
 	if len(args) == 0 {
-		if err := Run(options(), mods...); err != nil {
+		if err := Run(opts, mods...); err != nil {
 			fmt.Fprintln(stderr, err)
 
 			if isUsage(err) {
@@ -75,11 +72,11 @@ func run(args []string, stdout, stderr io.Writer, options func() Options, mods [
 
 	switch mode, rest := args[0], args[1:]; mode {
 	case "replay":
-		err = replayMode(rest, stdout, stderr, options(), mods)
+		err = replayMode(rest, stdout, stderr, opts, mods)
 	case "schedule":
-		err = scheduleMode(rest, stdout, stderr, options(), mods)
+		err = scheduleMode(rest, stdout, stderr, opts, mods)
 	case "version":
-		err = versionMode(rest, stdout, stderr, options(), mods)
+		err = versionMode(rest, stdout, stderr, opts, mods)
 	case "help", "-h", "-help", "--help":
 		fmt.Fprint(stdout, usage)
 
@@ -124,8 +121,7 @@ func build(opts *Options, genesis time.Time, mods []world.ModuleDef) (*world.Wor
 	}
 
 	if opts.Lock == "" {
-		return nil, nil, errors.New(
-			"host: no wire lock: call host.Wire with the game's WireLock and WireCodecs before host.Main")
+		return nil, nil, errMissingLock
 	}
 
 	if err := opts.checkTickRate(); err != nil {

@@ -167,25 +167,17 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/transport"
 )
 
-// ModuleName prefixes the wire name of every type the module declares: "game.Score".
-const ModuleName = "game"
-
-// Module declares the game: its tables, its messages, and its systems in the order they run.
-func Module() world.ModuleDef {
-	return world.Module(ModuleName,
-		world.Component[Score](world.Public),
-		world.Command[Collect](),
-		world.Event[Scored](world.To(func(e Scored) world.Identity { return e.Player })),
-		world.System[ScoreSystem](),
-	)
-}
-
-// Modules lists the modules that make up the world.
-// transport.Module declares the signals with which the host tells the game about its sessions.
+// Modules lists the modules that make up the world, in execution order.
+// The host, tests and `world gen` all use this list.
 func Modules() []world.ModuleDef {
 	return []world.ModuleDef{
 		transport.Module(),
-		Module(),
+		world.Module("game",
+			world.Component[Score](world.Public),
+			world.Command[Collect](),
+			world.Event[Scored](world.To(func(e Scored) world.Identity { return e.Player })),
+			world.System[ScoreSystem](),
+		),
 	}
 }
 ```

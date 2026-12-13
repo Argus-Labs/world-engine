@@ -14,14 +14,14 @@ import (
 )
 
 // newWorld returns a test world running the game's full manifest.
-func newWorld(t *testing.T) *worldtest.World {
+func newWorld(t *testing.T) *worldtest.Harness {
 	t.Helper()
 
 	return worldtest.New(t, game.Modules()...)
 }
 
 // player returns the entity of the player with the given nickname.
-func player(t *testing.T, w *worldtest.World, owner world.Identity, nickname string) world.Entity {
+func player(t *testing.T, w *worldtest.Harness, owner world.Identity, nickname string) world.Entity {
 	t.Helper()
 
 	for _, e := range w.OwnedBy(owner) {
@@ -188,9 +188,9 @@ func TestPresenceFollowsTheSessionSignals(t *testing.T) {
 func TestGameIsDeterministic(t *testing.T) {
 	t.Parallel()
 
-	build := func() *worldtest.World { return newWorld(t) }
+	build := func() *worldtest.Harness { return newWorld(t) }
 
-	worldtest.RequireDeterministic(t, 300, build, func(w *worldtest.World, tick int) {
+	worldtest.RequireDeterministic(t, 300, build, func(w *worldtest.Harness, tick int) {
 		attacker := w.Player("attacker")
 
 		switch {

@@ -56,8 +56,8 @@ const (
 // each shard what the other posted, as a command from the other shard, and acknowledges it, which
 // is what the link does through NATS.
 type pair struct {
-	game *worldtest.World
-	chat *worldtest.World
+	game *worldtest.Harness
+	chat *worldtest.Harness
 }
 
 func newPair(t *testing.T) *pair {

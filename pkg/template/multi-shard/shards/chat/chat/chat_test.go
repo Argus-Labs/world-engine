@@ -22,7 +22,7 @@ const project = "test"
 
 // newWorld returns a test world running the shard's whole manifest. No link carries its messages:
 // a test reads what the shard posted, and sends what the game shard would.
-func newWorld(t *testing.T) *worldtest.World {
+func newWorld(t *testing.T) *worldtest.Harness {
 	t.Helper()
 
 	return worldtest.New(t, chat.Modules(chat.Config{Project: project})...)
@@ -30,7 +30,7 @@ func newWorld(t *testing.T) *worldtest.World {
 
 // lines returns the chat log, oldest line first. The owners are the players who spoke and, for
 // the shard's own lines, the host.
-func lines(w *worldtest.World, owners ...world.Identity) []chat.Line {
+func lines(w *worldtest.Harness, owners ...world.Identity) []chat.Line {
 	var log []chat.Line
 
 	for _, owner := range append(owners, world.HostIdentity) {
@@ -163,10 +163,10 @@ func TestTheLogKeepsItsNewestLines(t *testing.T) {
 func TestChatIsDeterministic(t *testing.T) {
 	t.Parallel()
 
-	build := func() *worldtest.World { return newWorld(t) }
+	build := func() *worldtest.Harness { return newWorld(t) }
 	game := bridge.Game(project).Identity()
 
-	worldtest.RequireDeterministic(t, 400, build, func(w *worldtest.World, tick int) {
+	worldtest.RequireDeterministic(t, 400, build, func(w *worldtest.Harness, tick int) {
 		player := w.Player([]string{"alice", "bob", "carol"}[tick%3])
 
 		switch {

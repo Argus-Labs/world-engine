@@ -16,13 +16,16 @@ A module is a name and a list of parts. The name prefixes the wire name of every
 declares, `game.Score` for `Score` in module `game`.
 
 ```go
-func Module() world.ModuleDef {
-	return world.Module("game",
-		world.Component[Score](world.Public),
-		world.Command[Collect](),
-		world.Event[Scored](world.To(func(e Scored) world.Identity { return e.Player })),
-		world.System[ScoreSystem](),
-	)
+func Modules() []world.ModuleDef {
+	return []world.ModuleDef{
+		transport.Module(),
+		world.Module("game",
+			world.Component[Score](world.Public),
+			world.Command[Collect](),
+			world.Event[Scored](world.To(func(e Scored) world.Identity { return e.Player })),
+			world.System[ScoreSystem](),
+		),
+	}
 }
 ```
 
@@ -39,10 +42,15 @@ func Module() world.ModuleDef {
 | `Init[S]` | A system that builds the state a run starts from: it runs once when the world is built, and again after a reset. |
 | `Stage(name, parts...)` | A group of systems that run in the same stage across modules. |
 
-The templates list the world’s modules in `Modules()`. This list includes
-framework modules such as `transport.Module()`, which declares the signals
-the host sends when sessions open and close. `world gen` reads the manifest, and every type it
-names is pinned in the world's `world.lock`.
+The starter declares the module list once. `transport.Module()` provides session signals, and
+`world.Module("game", ...)` declares your game. `world gen` reads the list to update `world.lock`.
+Use that same list everywhere you run the simulation.
+
+| Task | Call |
+| --- | --- |
+| Step a simulation in memory | `world.New(world.Options{}, game.Modules()...)` |
+| Test it with a manual clock | `worldtest.New(t, game.Modules()...)` |
+| [Run the server](/world/journal#running-a-shard) | `host.Main(opts, game.Modules()...)` |
 
 ## State
 
@@ -209,7 +217,6 @@ conversions need no special care.
 
 `world vet --enforce` checks the game's packages against these rules, and a
 `//world:allow <rule> <reason>` comment allows one where a finding is known to be harmless.
-`worldtest` runs a second copy of each test world and fails the test when the two
-disagree on anything a tick produces. For a test built with `w := worldtest.New(t, game.Modules()...)`,
-use `w.Tick()` to step both copies and `w.World()` to inspect the underlying simulation.
-Make edits through the test harness so both copies receive the same inputs.
+`worldtest.New` returns a `*worldtest.Harness`. It runs two copies of the world and fails the
+test if their outputs differ. Use `w.Tick()` to step both copies and `w.World()` to inspect
+the primary simulation. Make edits through the harness so both copies receive the same inputs.

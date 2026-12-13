@@ -37,34 +37,34 @@
 // nothing and has kept beside it since. The inputs Admit appends are for the tick that follows:
 // their bodies point at values the link uses again at the next Admit.
 //
-// A game served by package host does not write that loop: it puts the link in the host's options,
-// with the outbox limits that keep a message the broker would refuse from being posted, and the
-// host's meter provider for the link's metrics, in a function it registers with host.Configure
-// before host.Main:
+// To serve the game, set the outbox limits and link on the same options you pass to host.Main.
+// The meter provider lets the link and host share metrics.
 //
-//	host.Configure(func(o *host.Options) {
-//		// Measure a message as the link publishes it; the largest is the broker's max_payload
-//		// unless WORLD_OUTBOX_MESSAGE_BYTES says otherwise.
-//		o.Outbox.Size = isc.Sizer(addr, o.Lock, o.Codecs...)
-//		if o.Outbox.MessageBytes == 0 {
-//			o.Outbox.MessageBytes = isc.DefaultMaxPayload
-//		}
+//	o := host.FromEnv()
+//	o.Lock, o.Codecs = game.WireLock(), game.WireCodecs()
 //
-//		provider := o.MeterProvider
-//		if provider == nil {
-//			provider = otel.GetMeterProvider() // the one host.Run installs
-//		}
+//	// Measure a message as the link publishes it; the largest is the broker's max_payload
+//	// unless WORLD_OUTBOX_MESSAGE_BYTES says otherwise.
+//	o.Outbox.Size = isc.Sizer(addr, o.Lock, o.Codecs...)
+//	if o.Outbox.MessageBytes == 0 {
+//		o.Outbox.MessageBytes = isc.DefaultMaxPayload
+//	}
 //
-//		link, err := isc.New(isc.Options{
-//			Address: addr, Conn: nc, Catalog: catalog, TickRate: o.TickRate,
-//			Meter: provider.Meter(isc.MeterName),
-//		})
-//		if err != nil {
-//			log.Fatal(err)
-//		}
+//	provider := o.MeterProvider
+//	if provider == nil {
+//		provider = otel.GetMeterProvider() // the one host.Run installs
+//	}
 //
-//		o.Links = append(o.Links, link)
+//	link, err := isc.New(isc.Options{
+//		Address: addr, Conn: nc, Catalog: catalog, TickRate: o.TickRate,
+//		Meter: provider.Meter(isc.MeterName),
 //	})
+//	if err != nil {
+//		log.Fatal(err)
+//	}
+//
+//	o.Links = append(o.Links, link)
+//	host.Main(o, game.Modules()...)
 //
 // The limits apply in every mode of host.Main, the replay's too: they are part of the journal's
 // config hash, and a replay under other limits checks nothing.

@@ -1,4 +1,4 @@
-// Package game defines the world. Declare state, messages and systems in Module.
+// Package game defines the world. Declare state, messages and systems in Modules.
 //
 // The wire schema of the declared types is pinned in world.lock, and wire.gen.go holds their
 // codecs: run `world gen ./shards/game/game` after changing a type, and commit what it writes.
@@ -9,26 +9,12 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/transport"
 )
 
-// ModuleName prefixes the wire name of every type the module declares: "game.Health".
-const ModuleName = "game"
-
-// Module declares the game: its tables, its messages, and its systems in the order they run.
-//
-//	world.Component[Health](world.Public),
-//	world.Command[Heal](),
-//	world.System[HealSystem](),
-func Module() world.ModuleDef {
-	return world.Module(ModuleName)
-}
-
-// Modules is the list of modules that make up the world.
-// transport.Module declares the signals with which the host tells the game about its sessions.
-//
-// `world gen` reads this function: a framework module named here gets its types into
-// world.lock, and `world gen --check` fails until it has.
+// Modules lists the modules that make up the world, in execution order.
+// The host, tests and `world gen` all use this list.
 func Modules() []world.ModuleDef {
 	return []world.ModuleDef{
 		transport.Module(),
-		Module(),
+		// Add declarations after the name, e.g. world.Module("game", world.Component[Health]()).
+		world.Module("game"),
 	}
 }

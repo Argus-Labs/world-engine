@@ -8,7 +8,7 @@
 //
 //	w, err := world.New(opts,
 //		physics2d.Module(physics2d.Config{Gravity: physics2d.Vec2{Y: -10}}),
-//		game.Module(),
+//		world.Module("game", world.Component[Hero]()),
 //	)
 //
 // The tables are the whole truth. The module's one system, the step, runs once a tick: it applies

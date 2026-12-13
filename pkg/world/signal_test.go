@@ -82,7 +82,7 @@ func pingModule() world.ModuleDef {
 	)
 }
 
-func traceLines(w *worldtest.World) []string {
+func traceLines(w *worldtest.Harness) []string {
 	return slices.Collect(worldtest.GetSingleton[sigTrace](w).Lines.Values())
 }
 

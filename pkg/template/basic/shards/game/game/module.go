@@ -1,7 +1,7 @@
 // Package game is the example game: players with health who attack each other, and a graveyard
 // for the ones who lose.
 //
-// Everything the world keeps and every message it takes or sends is declared in Module. The
+// Everything the world keeps and every message it takes or sends is declared in Modules. The
 // wire schema of those types is pinned in world.lock, and wire.gen.go holds their codecs:
 // run `world gen` after changing a type, and commit what it writes.
 package game
@@ -11,43 +11,32 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world/transport"
 )
 
-// ModuleName prefixes the wire name of every type the module declares: "game.Health".
-const ModuleName = "game"
-
-// Module declares the game: its tables, its messages, and its systems in the order they run.
-func Module() world.ModuleDef {
-	return world.Module(ModuleName,
-		world.Component[PlayerTag](world.Public),
-		world.Component[Health](world.Public),
-		world.Component[Gravestone](world.Public),
-		world.Singleton[Presence](world.Public),
-
-		world.Command[CreatePlayer](),
-		world.Command[AttackPlayer](),
-
-		world.Event[NewPlayer](),
-		world.Event[PlayerDeath](world.To(func(e PlayerDeath) world.Identity { return e.Killer })),
-
-		world.Signal[PlayerDied](),
-
-		world.Init[SpawnDefaultPlayers](),
-
-		world.System[TrackSessions](),
-		world.System[CreatePlayerSystem](),
-		world.System[RegenSystem](),
-		world.System[AttackPlayerSystem](),
-		world.System[GraveyardSystem](),
-	)
-}
-
-// Modules is the list of modules that make up the world.
-// transport.Module declares the signals with which the host tells the game about its sessions.
-//
-// `world gen` reads this function: a framework module named here gets its types into
-// world.lock, and `world gen --check` fails until it has.
+// Modules lists the modules that make up the world, in execution order.
+// The host, tests and `world gen` all use this list.
 func Modules() []world.ModuleDef {
 	return []world.ModuleDef{
 		transport.Module(),
-		Module(),
+		world.Module("game",
+			world.Component[PlayerTag](world.Public),
+			world.Component[Health](world.Public),
+			world.Component[Gravestone](world.Public),
+			world.Singleton[Presence](world.Public),
+
+			world.Command[CreatePlayer](),
+			world.Command[AttackPlayer](),
+
+			world.Event[NewPlayer](),
+			world.Event[PlayerDeath](world.To(func(e PlayerDeath) world.Identity { return e.Killer })),
+
+			world.Signal[PlayerDied](),
+
+			world.Init[SpawnDefaultPlayers](),
+
+			world.System[TrackSessions](),
+			world.System[CreatePlayerSystem](),
+			world.System[RegenSystem](),
+			world.System[AttackPlayerSystem](),
+			world.System[GraveyardSystem](),
+		),
 	}
 }

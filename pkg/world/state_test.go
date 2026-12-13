@@ -402,7 +402,7 @@ func TestDigestCoversState(t *testing.T) {
 
 	mod := world.Module("d", world.Component[hpComp](), world.Singleton[counterSingleton]())
 
-	build := func(edit func(w *worldtest.World, e []world.Entity)) uint64 {
+	build := func(edit func(w *worldtest.Harness, e []world.Entity)) uint64 {
 		w := worldtest.New(t, mod)
 		e := make([]world.Entity, 4)
 
@@ -415,19 +415,19 @@ func TestDigestCoversState(t *testing.T) {
 		return w.Digest()
 	}
 
-	base := build(func(*worldtest.World, []world.Entity) {})
-	assert.Equal(t, base, build(func(*worldtest.World, []world.Entity) {}), "the same state, the same digest")
+	base := build(func(*worldtest.Harness, []world.Entity) {})
+	assert.Equal(t, base, build(func(*worldtest.Harness, []world.Entity) {}), "the same state, the same digest")
 
-	cases := map[string]func(w *worldtest.World, e []world.Entity){
-		"a row's value": func(w *worldtest.World, e []world.Entity) {
+	cases := map[string]func(w *worldtest.Harness, e []world.Entity){
+		"a row's value": func(w *worldtest.Harness, e []world.Entity) {
 			worldtest.Set(w, e[2], hpComp{Current: 2, Max: 1})
 		},
-		"a singleton": func(w *worldtest.World, _ []world.Entity) {
+		"a singleton": func(w *worldtest.Harness, _ []world.Entity) {
 			worldtest.SetSingleton(w, counterSingleton{Value: 1})
 		},
-		"the tick number": func(w *worldtest.World, _ []world.Entity) { w.Tick() },
-		"a row removed":   func(w *worldtest.World, e []world.Entity) { worldtest.Delete[hpComp](w, e[3]) },
-		"an entity with no rows": func(w *worldtest.World, _ []world.Entity) {
+		"the tick number": func(w *worldtest.Harness, _ []world.Entity) { w.Tick() },
+		"a row removed":   func(w *worldtest.Harness, e []world.Entity) { worldtest.Delete[hpComp](w, e[3]) },
+		"an entity with no rows": func(w *worldtest.Harness, _ []world.Entity) {
 			w.Spawn("owner")
 		},
 	}
@@ -442,15 +442,15 @@ func TestDigestCoversState(t *testing.T) {
 	}
 
 	// Rows in another order: delete the first row, so the last takes its place, then put it back.
-	swapped := build(func(w *worldtest.World, e []world.Entity) {
+	swapped := build(func(w *worldtest.Harness, e []world.Entity) {
 		worldtest.Delete[hpComp](w, e[0])
 		worldtest.Set(w, e[0], hpComp{Current: 0})
 	})
 	assert.NotEqual(t, base, swapped, "the dense order is state")
 
 	// The free list in another order.
-	freeAB := build(func(w *worldtest.World, e []world.Entity) { w.Destroy(e[1]); w.Destroy(e[2]) })
-	freeBA := build(func(w *worldtest.World, e []world.Entity) { w.Destroy(e[2]); w.Destroy(e[1]) })
+	freeAB := build(func(w *worldtest.Harness, e []world.Entity) { w.Destroy(e[1]); w.Destroy(e[2]) })
+	freeBA := build(func(w *worldtest.Harness, e []world.Entity) { w.Destroy(e[2]); w.Destroy(e[1]) })
 	assert.NotEqual(t, freeAB, freeBA, "the free-list order is state: it decides the next ID")
 
 	// An owner: two worlds that differ only in who owns the last entity.
@@ -463,7 +463,7 @@ func TestDigestCoversState(t *testing.T) {
 	assert.NotEqual(t, owned("p:a"), owned("p:b"))
 
 	// A generation: a slot freed and taken again holds the same rows under a new ID.
-	regen := build(func(w *worldtest.World, e []world.Entity) {
+	regen := build(func(w *worldtest.Harness, e []world.Entity) {
 		w.Destroy(e[3])
 		again := w.Spawn("owner", hpComp{Current: 3})
 		require.Equal(t, e[3].Index(), again.Index())

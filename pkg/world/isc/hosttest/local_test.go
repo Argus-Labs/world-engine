@@ -34,7 +34,7 @@ type local struct {
 }
 
 // hostOptions returns the options of a host of the shard in this process: what world.env gives
-// a child through its environment, and what the game's Configure adds.
+// a child through its environment, and what the game adds in code.
 func (w *testWorld) hostOptions(s *shard, lock string) host.Options {
 	opts := host.Options{
 		Project:  projectName,

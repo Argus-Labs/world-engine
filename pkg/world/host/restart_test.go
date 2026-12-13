@@ -62,7 +62,7 @@ func childGame() []world.ModuleDef {
 }
 
 // childMain is the main function of a game, as a game writes it: its lock and codecs, what it
-// decides in code, and host.Main, which reads the rest from the environment. It does not return.
+// decides in code, and host.Main with the resulting options. It does not return.
 func childMain() {
 	mods := childGame()
 
@@ -72,14 +72,14 @@ func childMain() {
 		os.Exit(host.ExitUsage)
 	}
 
-	host.Wire(lock, combat.WireCodecs()...)
-	host.Configure(func(opts *host.Options) {
-		// Whatever the environment says, a test's server takes a port the system picks.
-		opts.Listen = "127.0.0.1:0"
-		opts.WrapStorage = func(inner journal.Storage) journal.Storage {
-			return &stallingStorage{Storage: inner, file: os.Getenv(stallEnv)}
-		}
-	})
+	opts := host.FromEnv()
+	opts.Lock, opts.Codecs = lock, combat.WireCodecs()
+
+	// Whatever the environment says, a test's server takes a port the system picks.
+	opts.Listen = "127.0.0.1:0"
+	opts.WrapStorage = func(inner journal.Storage) journal.Storage {
+		return &stallingStorage{Storage: inner, file: os.Getenv(stallEnv)}
+	}
 
 	// The parent holds the other end of stdin for as long as it lives. A child whose parent has
 	// gone, a test run that timed out say, has nobody to serve.
@@ -89,7 +89,7 @@ func childMain() {
 		os.Exit(childExitOrphaned)
 	}()
 
-	host.Main(mods...)
+	host.Main(opts, mods...)
 }
 
 // stallingStorage is a journal storage that hangs once a file exists, as a disk that stopped

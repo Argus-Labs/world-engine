@@ -271,7 +271,7 @@ func newFixture(opts fixtureOptions) (*fixture, error) {
 	return f, nil
 }
 
-// limitOutbox is what the game registers with host.Configure for its outboxes, as isc's
+// limitOutbox sets the game's outbox limits on the host options. As isc's
 // documentation shows: a message is measured as the link publishes it, envelope and header, and
 // the largest the shard may post is the broker's default max_payload, unless the environment
 // (WORLD_OUTBOX_MESSAGE_BYTES) says otherwise. A post the broker would refuse is then refused
@@ -287,7 +287,7 @@ func limitOutbox(o *host.Options, addr world.Address) {
 
 // linkMeter is the meter the game gives its link: from the host's meter provider, which is
 // Options.MeterProvider or else the process's global one. host.Run installs the global provider
-// after Configure has run; a meter taken from it before then records to the one installed.
+// after the options are built. A meter taken from it before then records to the one installed.
 func linkMeter(o *host.Options) metric.Meter {
 	provider := o.MeterProvider
 	if provider == nil {

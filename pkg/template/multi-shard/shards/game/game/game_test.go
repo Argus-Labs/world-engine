@@ -25,14 +25,14 @@ func modules() []world.ModuleDef {
 
 // newWorld returns a test world running the shard's whole manifest. No link carries its messages:
 // a test reads what the shard posted, and sends what the chat shard would.
-func newWorld(t *testing.T) *worldtest.World {
+func newWorld(t *testing.T) *worldtest.Harness {
 	t.Helper()
 
 	return worldtest.New(t, modules()...)
 }
 
 // avatar returns the avatar the identity owns.
-func avatar(t *testing.T, w *worldtest.World, id world.Identity) world.Entity {
+func avatar(t *testing.T, w *worldtest.Harness, id world.Identity) world.Entity {
 	t.Helper()
 
 	for _, e := range w.OwnedBy(id) {
@@ -47,7 +47,7 @@ func avatar(t *testing.T, w *worldtest.World, id world.Identity) world.Entity {
 }
 
 // join puts a player called Alice in the game.
-func join(t *testing.T, w *worldtest.World, id world.Identity) world.Entity {
+func join(t *testing.T, w *worldtest.Harness, id world.Identity) world.Entity {
 	t.Helper()
 
 	joined := w.Send(id, game.Join{Nickname: "Alice"})
@@ -239,10 +239,10 @@ func TestWhatAPlayerSaysInChatShowsOverItsAvatar(t *testing.T) {
 func TestGameIsDeterministic(t *testing.T) {
 	t.Parallel()
 
-	build := func() *worldtest.World { return newWorld(t) }
+	build := func() *worldtest.Harness { return newWorld(t) }
 	chat := bridge.Chat(project).Identity()
 
-	worldtest.RequireDeterministic(t, 400, build, func(w *worldtest.World, tick int) {
+	worldtest.RequireDeterministic(t, 400, build, func(w *worldtest.Harness, tick int) {
 		player := w.Player([]string{"alice", "bob", "carol"}[tick%3])
 
 		switch {

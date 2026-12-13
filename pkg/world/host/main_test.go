@@ -177,10 +177,10 @@ func TestMainRefusesWhatItDoesNotKnow(t *testing.T) {
 	assert.Equal(t, host.ExitOK, got.code)
 	assert.Contains(t, got.stdout, "replay --journal")
 
-	// No lock registered: every mode says so.
+	// Every mode reports a missing lock.
 	got = runMain(host.Options{}, mods, "version")
 	assert.Equal(t, host.ExitUsage, got.code)
-	assert.Contains(t, got.stderr, "host.Wire")
+	assert.Contains(t, got.stderr, "Options.Lock")
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -705,15 +705,10 @@ func corruptOneInput(t *testing.T, dir string) {
 }
 
 // -------------------------------------------------------------------------------------------------
-// The registry
+// Environment options
 // -------------------------------------------------------------------------------------------------
 
-// TestWireAndConfigureReachFromEnv: what a game registers before Main is in the options FromEnv
-// returns, on top of what the environment says. Not parallel: it sets the environment and the
-// process-wide registry.
-func TestWireAndConfigureReachFromEnv(t *testing.T) {
-	t.Cleanup(host.ResetRegistry)
-
+func TestHostOptionsAreLocalToEachGame(t *testing.T) {
 	dir := t.TempDir()
 
 	t.Setenv("WORLD_PROJECT", "example")
@@ -733,11 +728,15 @@ func TestWireAndConfigureReachFromEnv(t *testing.T) {
 
 	mods, wired := combatOnly()
 
-	host.Wire(wired.Lock, wired.Codecs...)
-	host.Configure(func(o *host.Options) { o.Listen = "127.0.0.1:0" })
-	host.Configure(func(o *host.Options) { o.Project += "!" })
-
 	opts := host.FromEnv()
+	opts.Lock, opts.Codecs = wired.Lock, wired.Codecs
+	opts.Listen = "127.0.0.1:0"
+	opts.Project += "!"
+
+	other := host.FromEnv()
+	assert.Equal(t, "example", other.Project)
+	assert.Empty(t, other.Lock)
+	assert.Empty(t, other.Codecs)
 
 	assert.Equal(t, "example!", opts.Project)
 	assert.Equal(t, "eu-1", opts.ShardID)
@@ -764,8 +763,8 @@ func TestWireAndConfigureReachFromEnv(t *testing.T) {
 	assert.NotNil(t, h.ManagementAddr())
 	require.NoError(t, h.Close())
 
-	// The same registry serves the modes of Main: FromEnv is what Main reads.
-	got := runMain(host.FromEnv(), mods, "version")
+	// Serving and offline modes share the same explicit options.
+	got := runMain(opts, mods, "version")
 	assert.Equal(t, host.ExitOK, got.code, got.stderr)
 
 	// What does not parse is reported when the options are used, not when they are read.
@@ -786,31 +785,36 @@ func TestWireAndConfigureReachFromEnv(t *testing.T) {
 	require.ErrorContains(t, err, "WORLD_TICK_RATE")
 }
 
+// combatFromEnv binds test listeners to ephemeral ports, including the management listener.
+func combatFromEnv() host.Options {
+	opts := host.FromEnv()
+	opts.Lock, opts.Codecs = combat.WireLock(), combat.WireCodecs()
+	opts.Listen = "127.0.0.1:0"
+	opts.ManagementListen = "127.0.0.1:0"
+
+	return opts
+}
+
 // TestArgusModeNeedsItsURLAndGameID: a shard told to authenticate with Argus does not start
 // without the provider's URL and the game the tokens must be for, as the first Cardinal's
-// TestNewWorld_ArgusAuthGameID has it. Not parallel: it sets the environment and the registry.
+// TestNewWorld_ArgusAuthGameID has it. Not parallel: it sets the environment.
 func TestArgusModeNeedsItsURLAndGameID(t *testing.T) {
-	t.Cleanup(host.ResetRegistry)
-
-	mods, wired := combatOnly()
-
-	host.Wire(wired.Lock, wired.Codecs...)
-	host.Configure(func(o *host.Options) { o.Listen = "127.0.0.1:0" })
+	mods, _ := combatOnly()
 
 	t.Setenv("WORLD_JOURNAL_DIR", t.TempDir())
 	t.Setenv("WORLD_AUTH_MODE", "ARGUS")
 
-	_, err := host.New(host.FromEnv(), mods...)
+	_, err := host.New(combatFromEnv(), mods...)
 	require.ErrorContains(t, err, "argus auth URL cannot be empty")
 
 	t.Setenv("WORLD_ARGUS_AUTH_URL", "https://auth.example")
 
-	_, err = host.New(host.FromEnv(), mods...)
+	_, err = host.New(combatFromEnv(), mods...)
 	require.ErrorContains(t, err, "argus auth game ID")
 
 	t.Setenv("WORLD_AUTH_MODE", "NONE")
 
-	_, err = host.New(host.FromEnv(), mods...)
+	_, err = host.New(combatFromEnv(), mods...)
 	require.ErrorContains(t, err, "WORLD_AUTH_MODE")
 }
 
@@ -884,19 +888,11 @@ func TestRenamedEnv(t *testing.T) {
 // TestHostRefusesTheOldEnvNames: a CARDINAL_* variable set without the WORLD_* variable the host
 // reads in its place stops the host, named under both names, so a deployment not yet renamed does
 // not start on defaults. Both names set to one value, as world start sets them, pass, and so do
-// the variables only the first Cardinal reads. Not parallel: it sets the environment and the
-// registry.
+// the variables only the first Cardinal reads. Not parallel: it sets the environment.
 func TestHostRefusesTheOldEnvNames(t *testing.T) {
-	t.Cleanup(host.ResetRegistry)
 	clearHostEnv(t)
 
-	mods, wired := combatOnly()
-
-	host.Wire(wired.Lock, wired.Codecs...)
-	host.Configure(func(o *host.Options) {
-		o.Listen = "127.0.0.1:0"
-		o.ManagementListen = "127.0.0.1:0" // No test binds the default.
-	})
+	mods, _ := combatOnly()
 
 	t.Setenv("WORLD_JOURNAL_DIR", t.TempDir())
 
@@ -909,9 +905,9 @@ func TestHostRefusesTheOldEnvNames(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("CARDINAL_"+name, "1")
 
-			requireRefused(t, host.FromEnv(), mods, "CARDINAL_"+name+" is set and WORLD_"+name+" is not")
+			requireRefused(t, combatFromEnv(), mods, "CARDINAL_"+name+" is set and WORLD_"+name+" is not")
 
-			got := runMain(host.FromEnv(), mods, "version")
+			got := runMain(combatFromEnv(), mods, "version")
 			assert.Equal(t, host.ExitUsage, got.code)
 			assert.Contains(t, got.stderr, "CARDINAL_"+name)
 		})
@@ -922,7 +918,7 @@ func TestHostRefusesTheOldEnvNames(t *testing.T) {
 		t.Setenv("CARDINAL_AUTH_MODE", "ARGUS")
 		t.Setenv("WORLD_TICK_RATE", "fast")
 
-		_, err := host.New(host.FromEnv(), mods...)
+		_, err := host.New(combatFromEnv(), mods...)
 		require.ErrorContains(t, err, "CARDINAL_PROJECT is set and WORLD_PROJECT is not")
 		require.ErrorContains(t, err, "CARDINAL_AUTH_MODE is set and WORLD_AUTH_MODE is not")
 		require.ErrorContains(t, err, "WORLD_TICK_RATE")
@@ -946,7 +942,7 @@ func TestHostRefusesTheOldEnvNames(t *testing.T) {
 		t.Setenv("CARDINAL_MODE", "PRODUCTION")
 		t.Setenv("CARDINAL_SNAPSHOT_STORAGE_TYPE", "NATS")
 
-		h, err := host.New(host.FromEnv(), mods...)
+		h, err := host.New(combatFromEnv(), mods...)
 		require.NoError(t, err)
 		require.NoError(t, h.Close())
 	})
@@ -954,26 +950,23 @@ func TestHostRefusesTheOldEnvNames(t *testing.T) {
 
 // TestHostAuthModeIsNeverAGuess: an auth mode left blank is refused rather than read as DEV, an
 // old and a new name that disagree are refused, and DEV chosen only by default serves on a
-// loopback address alone. Not parallel: it sets the environment and the registry.
+// loopback address alone. Not parallel: it sets the environment.
 func TestHostAuthModeIsNeverAGuess(t *testing.T) {
-	t.Cleanup(host.ResetRegistry)
 	clearHostEnv(t)
 
-	mods, wired := combatOnly()
-
-	host.Wire(wired.Lock, wired.Codecs...)
-
+	mods, _ := combatOnly()
 	listen := "127.0.0.1:0"
+	fromEnv := func() host.Options {
+		opts := combatFromEnv()
+		opts.Listen = listen
 
-	host.Configure(func(o *host.Options) {
-		o.Listen = listen
-		o.ManagementListen = "127.0.0.1:0" // No test binds the default.
-	})
+		return opts
+	}
 
 	t.Setenv("WORLD_JOURNAL_DIR", t.TempDir())
 
 	t.Run("absent, on loopback: DEV", func(t *testing.T) {
-		h, err := host.New(host.FromEnv(), mods...)
+		h, err := host.New(fromEnv(), mods...)
 		require.NoError(t, err)
 		require.NoError(t, h.Close())
 	})
@@ -981,21 +974,21 @@ func TestHostAuthModeIsNeverAGuess(t *testing.T) {
 	t.Run("blank", func(t *testing.T) {
 		t.Setenv("WORLD_AUTH_MODE", "")
 
-		requireRefused(t, host.FromEnv(), mods, "WORLD_AUTH_MODE is set and empty")
+		requireRefused(t, fromEnv(), mods, "WORLD_AUTH_MODE is set and empty")
 	})
 
 	t.Run("blank beside the old name", func(t *testing.T) {
 		t.Setenv("CARDINAL_AUTH_MODE", "ARGUS")
 		t.Setenv("WORLD_AUTH_MODE", "")
 
-		requireRefused(t, host.FromEnv(), mods, "CARDINAL_AUTH_MODE and WORLD_AUTH_MODE are set to different values")
+		requireRefused(t, fromEnv(), mods, "CARDINAL_AUTH_MODE and WORLD_AUTH_MODE are set to different values")
 	})
 
 	t.Run("the pair disagrees", func(t *testing.T) {
 		t.Setenv("CARDINAL_AUTH_MODE", "ARGUS")
 		t.Setenv("WORLD_AUTH_MODE", "DEV")
 
-		requireRefused(t, host.FromEnv(), mods, "CARDINAL_AUTH_MODE and WORLD_AUTH_MODE are set to different values")
+		requireRefused(t, fromEnv(), mods, "CARDINAL_AUTH_MODE and WORLD_AUTH_MODE are set to different values")
 	})
 
 	t.Run("the new name alone", func(t *testing.T) {
@@ -1003,7 +996,7 @@ func TestHostAuthModeIsNeverAGuess(t *testing.T) {
 		t.Setenv("WORLD_ARGUS_AUTH_URL", "https://auth.example")
 		t.Setenv("WORLD_ARGUS_AUTH_GAME_ID", "example")
 
-		opts := host.FromEnv()
+		opts := fromEnv()
 		assert.Equal(t, transport.AuthModeArgus, opts.AuthMode)
 	})
 
@@ -1011,14 +1004,14 @@ func TestHostAuthModeIsNeverAGuess(t *testing.T) {
 	listen = "0.0.0.0:0"
 
 	t.Run("absent, on every interface", func(t *testing.T) {
-		_, err := host.Normalized(host.FromEnv())
+		_, err := host.Normalized(fromEnv())
 		require.ErrorContains(t, err, "set WORLD_AUTH_MODE=DEV to serve on it that way")
 
-		requireRefused(t, host.FromEnv(), mods, "set WORLD_AUTH_MODE=DEV to serve on it that way")
+		requireRefused(t, fromEnv(), mods, "set WORLD_AUTH_MODE=DEV to serve on it that way")
 	})
 
 	t.Run("absent, on the default address", func(t *testing.T) {
-		opts := host.FromEnv()
+		opts := fromEnv()
 		opts.Listen = ""
 
 		_, err := host.Normalized(opts)
@@ -1028,7 +1021,7 @@ func TestHostAuthModeIsNeverAGuess(t *testing.T) {
 	t.Run("DEV said, on every interface", func(t *testing.T) {
 		t.Setenv("WORLD_AUTH_MODE", "DEV")
 
-		got, err := host.Normalized(host.FromEnv())
+		got, err := host.Normalized(fromEnv())
 		require.NoError(t, err)
 		assert.Equal(t, transport.AuthModeDev, got.AuthMode)
 	})

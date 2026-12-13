@@ -95,14 +95,14 @@ func main() {
 		os.Exit(host.ExitUsage)
 	}
 
-	host.Wire(string(wire.NewLock(schema).Format()))
-	host.Configure(func(opts *host.Options) {
-		opts.Listen = "127.0.0.1:0"
+	opts := host.FromEnv()
+	opts.Lock = string(wire.NewLock(schema).Format())
 
-		if os.Getenv("FIXTURE_COLLECT") == "kill" {
-			opts.Links = append(opts.Links, &collector{})
-		}
-	})
+	opts.Listen = "127.0.0.1:0"
+
+	if os.Getenv("FIXTURE_COLLECT") == "kill" {
+		opts.Links = append(opts.Links, &collector{})
+	}
 
 	// The test holds the other end of stdin for as long as it runs: a fixture whose test has gone
 	// has nobody to serve.
@@ -112,5 +112,5 @@ func main() {
 		os.Exit(host.ExitFailed)
 	}()
 
-	host.Main(mods...)
+	host.Main(opts, mods...)
 }

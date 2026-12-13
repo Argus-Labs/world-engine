@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
-	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/caarlos0/env/v11"
@@ -68,11 +66,9 @@ type Options struct {
 	// Outbox bounds what the shard may post to each destination, as world.Options.Outbox
 	// does: Post.To refuses a post that would pass a limit. The environment sets the counts
 	// (WORLD_OUTBOX_MESSAGES, WORLD_OUTBOX_BYTES, WORLD_OUTBOX_MESSAGE_BYTES); Size, which
-	// Bytes and MessageBytes need, is code, and the game sets it in a function registered with
-	// Configure: for a shard with an inter-shard link, isc.Sizer. The limits decide what a tick
-	// computes, so the host folds them into the journal's config hash, and a change of limits is a
-	// change of simulation version (see the package documentation: Builds and upgrades). The zero
-	// value limits nothing.
+	// Bytes and MessageBytes need, is set in code. Use isc.Sizer for an inter-shard link.
+	// The limits affect simulation results, so the host includes them in the journal's
+	// config hash. The zero value imposes no limits.
 	Outbox world.OutboxLimits
 	// SimVersion is the journal's option of the same name: the name of the simulation this binary
 	// runs, which the journal records and which decides what history a start may replay. Zero,
@@ -213,11 +209,9 @@ type envOptions struct {
 	ShutdownTimeout time.Duration `env:"WORLD_SHUTDOWN_TIMEOUT"`
 }
 
-// FromEnv returns the options the environment configures, with what Wire and Configure
-// registered applied on top. A variable that does not parse is reported by Run or New, not here,
-// so that FromEnv can be passed straight to Run.
-//
-// The variables are listed in the package documentation.
+// FromEnv reads a fresh set of host options. Set Lock and Codecs from the game's
+// generated code, then pass the options to [Main], [Run] or [New]. Each reports
+// any environment errors before starting the simulation.
 func FromEnv() Options {
 	opts, err := fromEnv()
 	opts.err = err
@@ -230,7 +224,7 @@ func fromEnv() (Options, error) {
 
 	var cfg envOptions
 	if err := env.Parse(&cfg); err != nil {
-		return registered(Options{}), errors.Join(renamed, envError(err))
+		return Options{}, errors.Join(renamed, envError(err))
 	}
 
 	opts := Options{
@@ -308,7 +302,7 @@ func fromEnv() (Options, error) {
 	opts.AuthMode = mode
 	opts.devByDefault = !authSet
 
-	return registered(opts), errors.Join(append([]error{renamed}, errs...)...)
+	return opts, errors.Join(append([]error{renamed}, errs...)...)
 }
 
 // renamedEnv reports each CARDINAL_* variable that is set while the WORLD_* variable the host
@@ -397,64 +391,6 @@ func envError(err error) error {
 }
 
 // -------------------------------------------------------------------------------------------------
-// What a game registers before Main
-// -------------------------------------------------------------------------------------------------
-
-// registry is what Wire and Configure were given. A game's main registers before it calls Main,
-// which has no parameter for it: the registry is how the two meet.
-type registry struct {
-	mu        sync.Mutex
-	lock      string
-	codecs    []wire.Generated
-	configure []func(*Options)
-}
-
-//nolint:gochecknoglobals // Main(mods...) is a fixed signature, and the game's lock has to reach it
-var global registry
-
-// Wire registers the game's wire lock and generated codecs, which FromEnv then puts in the
-// options. Call it before Main, with what the game's generated code returns:
-//
-//	host.Wire(game.WireLock(), game.WireCodecs()...)
-//
-// A game of several packages passes the lock of the whole shard, and every package's codecs.
-func Wire(lock string, codecs ...wire.Generated) {
-	global.mu.Lock()
-	defer global.mu.Unlock()
-
-	global.lock = lock
-	global.codecs = slices.Clone(codecs)
-}
-
-// Configure registers a function that edits the options FromEnv returns, after the environment
-// was read: the stages, the links, and whatever else is decided in code. Functions run in the
-// order they were registered. Call it before Main.
-func Configure(edit func(*Options)) {
-	global.mu.Lock()
-	defer global.mu.Unlock()
-
-	global.configure = append(global.configure, edit)
-}
-
-// registered applies what Wire and Configure registered to opts.
-func registered(opts Options) Options {
-	global.mu.Lock()
-	lock, codecs := global.lock, global.codecs
-	edits := slices.Clone(global.configure)
-	global.mu.Unlock()
-
-	if lock != "" {
-		opts.Lock, opts.Codecs = lock, codecs
-	}
-
-	for _, edit := range edits {
-		edit(&opts)
-	}
-
-	return opts
-}
-
-// -------------------------------------------------------------------------------------------------
 // Validation
 // -------------------------------------------------------------------------------------------------
 
@@ -497,9 +433,7 @@ func (o *Options) normalize() error {
 	case o.Sync == journal.SyncNone && len(o.Links) > 0 && !o.UnsyncedEffects:
 		return errUnsyncedEffects
 	case o.Lock == "":
-		return errors.New(
-			"host: no wire lock: call host.Wire with the game's WireLock and WireCodecs, or set Options.Lock",
-		)
+		return errMissingLock
 	}
 
 	if o.Listen == "" {
@@ -520,6 +454,8 @@ func (o *Options) normalize() error {
 
 	return o.normalizeManagement()
 }
+
+var errMissingLock = errors.New("host: no wire lock: set Options.Lock and Options.Codecs from WireLock and WireCodecs")
 
 // errUnsyncedEffects refuses a shard whose links would publish and acknowledge on ticks the
 // journal has not synced.
@@ -555,8 +491,7 @@ func (o *Options) checkOutbox() error {
 			limits.Messages, limits.Bytes, limits.MessageBytes)
 	case (limits.Bytes != 0 || limits.MessageBytes != 0) && limits.Size == nil:
 		return errors.New("host: WORLD_OUTBOX_BYTES and WORLD_OUTBOX_MESSAGE_BYTES (Options.Outbox.Bytes " +
-			"and MessageBytes) need Options.Outbox.Size, which measures a message: the game sets it in a " +
-			"function registered with host.Configure, isc.Sizer for a shard with an inter-shard link")
+			"and MessageBytes) need Options.Outbox.Size to measure messages. Use isc.Sizer for an inter-shard link")
 	}
 
 	return nil

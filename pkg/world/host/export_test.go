@@ -13,15 +13,7 @@ import (
 // RunMain is Main without the process: it takes the arguments and the options Main would read
 // from the command line and the environment, and returns the exit code.
 func RunMain(args []string, stdout, stderr io.Writer, opts Options, mods ...world.ModuleDef) int {
-	return run(args, stdout, stderr, func() Options { return opts }, mods)
-}
-
-// ResetRegistry forgets what Wire and Configure registered.
-func ResetRegistry() {
-	global.mu.Lock()
-	defer global.mu.Unlock()
-
-	global.lock, global.codecs, global.configure = "", nil, nil
+	return run(args, stdout, stderr, opts, mods)
 }
 
 // StartPaused makes a host that is not being served yet start its tick loop paused, as the debug

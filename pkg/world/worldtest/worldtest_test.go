@@ -423,8 +423,8 @@ func TestHarnessCatchesHiddenState(t *testing.T) {
 	assert.Empty(t, msg)
 
 	// RequireDeterministic compares two whole runs, shadow or not.
-	leaky := func(tb testing.TB) func() *worldtest.World {
-		return func() *worldtest.World {
+	leaky := func(tb testing.TB) func() *worldtest.Harness {
+		return func() *worldtest.Harness {
 			w := worldtest.New(tb, htLeakyModule())
 			w.DisableShadow()
 
@@ -444,7 +444,7 @@ func TestRequireDeterministic(t *testing.T) {
 
 	var target world.Entity
 
-	build := func() *worldtest.World {
+	build := func() *worldtest.Harness {
 		w := worldtest.NewWithOptions(t, world.Options{TickRate: 30}, htModule())
 		target = w.Spawn("p:a", htScore{Points: 1})
 		w.Spawn("p:b", htScore{Points: 2})
@@ -454,7 +454,7 @@ func TestRequireDeterministic(t *testing.T) {
 
 	steps := 0
 
-	worldtest.RequireDeterministic(t, 20, build, func(w *worldtest.World, tick int) {
+	worldtest.RequireDeterministic(t, 20, build, func(w *worldtest.Harness, tick int) {
 		steps++
 
 		w.Send("p:a", htAdd{Target: target, Points: int32(tick)})

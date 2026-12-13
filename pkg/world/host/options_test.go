@@ -126,11 +126,7 @@ func TestLinksNeedASyncedJournal(t *testing.T) {
 // by New and by the modes of Main, and names the variable (review F1). Not parallel: it sets the
 // environment.
 func TestSimVersionPinFromTheEnvironment(t *testing.T) {
-	t.Cleanup(host.ResetRegistry)
-
-	mods, wired := combatOnly()
-	host.Wire(wired.Lock, wired.Codecs...)
-	host.Configure(func(o *host.Options) { o.Listen = "127.0.0.1:0" })
+	mods, _ := combatOnly()
 
 	t.Setenv("WORLD_JOURNAL_DIR", t.TempDir())
 
@@ -139,7 +135,7 @@ func TestSimVersionPinFromTheEnvironment(t *testing.T) {
 	for _, text := range []string{pin, strings.ToUpper(pin)} {
 		t.Setenv("WORLD_SIM_VERSION", text)
 
-		opts := host.FromEnv()
+		opts := combatFromEnv()
 		assert.Equal(t, pin, hex.EncodeToString(opts.SimVersion[:]))
 
 		h, err := host.New(opts, mods...)
@@ -147,7 +143,7 @@ func TestSimVersionPinFromTheEnvironment(t *testing.T) {
 		assert.Equal(t, opts.SimVersion, h.SimVersion())
 		require.NoError(t, h.Close())
 
-		got := runMain(host.FromEnv(), mods, "version")
+		got := runMain(combatFromEnv(), mods, "version")
 		require.Equal(t, host.ExitOK, got.code, got.stderr)
 		assert.Contains(t, got.stdout, "\nsim_version="+pin+"\n")
 	}
@@ -164,10 +160,10 @@ func TestSimVersionPinFromTheEnvironment(t *testing.T) {
 	} {
 		t.Setenv("WORLD_SIM_VERSION", text)
 
-		_, err := host.New(host.FromEnv(), mods...)
+		_, err := host.New(combatFromEnv(), mods...)
 		require.ErrorContains(t, err, "WORLD_SIM_VERSION", "%q", text)
 
-		got := runMain(host.FromEnv(), mods, "version")
+		got := runMain(combatFromEnv(), mods, "version")
 		assert.Equal(t, host.ExitUsage, got.code, "%q", text)
 		assert.Empty(t, got.stdout, "%q", text)
 		assert.Contains(t, got.stderr, "WORLD_SIM_VERSION", "%q", text)

@@ -1,6 +1,6 @@
 // Package worldtest is an in-process test harness for World simulations.
 //
-// A World wraps a simulation with a manual clock. Tests seed state with Spawn, SpawnChild, Set and
+// A Harness drives a world with a manual clock. Tests seed state with Spawn, SpawnChild, Set and
 // Push, queue commands with Send and acknowledgements with Ack, step with Tick, and read back with
 // Get, Children, Queued, Events, Posted, Outbox and Changes.
 //
@@ -22,8 +22,8 @@ import (
 	"github.com/argus-labs/world-engine/pkg/world"
 )
 
-// World is a test harness for a simulation with a manual clock.
-type World struct {
+// Harness drives a [world.World] and checks its output against a second copy.
+type Harness struct {
 	t       testing.TB
 	primary *world.World
 	shadow  *world.World
@@ -43,14 +43,14 @@ type outcome struct {
 }
 
 // New builds a world from modules with default options. Determinism checks run on every Tick.
-func New(t testing.TB, mods ...world.ModuleDef) *World {
+func New(t testing.TB, mods ...world.ModuleDef) *Harness {
 	t.Helper()
 
 	return NewWithOptions(t, world.Options{}, mods...)
 }
 
 // NewWithOptions builds a world from modules with the given world.Options.
-func NewWithOptions(t testing.TB, opts world.Options, mods ...world.ModuleDef) *World {
+func NewWithOptions(t testing.TB, opts world.Options, mods ...world.ModuleDef) *Harness {
 	t.Helper()
 
 	primary, err := world.New(opts, mods...)
@@ -67,7 +67,7 @@ func NewWithOptions(t testing.TB, opts world.Options, mods ...world.ModuleDef) *
 		t.Fatalf("worldtest.New: second world: %v", err)
 	}
 
-	w := &World{t: t, primary: primary, shadow: shadow, schema: make(map[reflect.Type]world.SchemaEntry)}
+	w := &Harness{t: t, primary: primary, shadow: shadow, schema: make(map[reflect.Type]world.SchemaEntry)}
 	for _, entry := range primary.Schema() {
 		w.schema[entry.Type] = entry
 	}
@@ -77,22 +77,22 @@ func NewWithOptions(t testing.TB, opts world.Options, mods ...world.ModuleDef) *
 
 // DisableShadow turns off the second world. Use it when a system has effects outside the world,
 // such as a counter in the test, that must happen once per tick.
-func (w *World) DisableShadow() {
+func (w *Harness) DisableShadow() {
 	w.shadow = nil
 }
 
 // World returns the underlying simulation for inspecting its schedule, schema and state.
-func (w *World) World() *world.World {
+func (w *Harness) World() *world.World {
 	return w.primary
 }
 
 // Player returns a signed-in client identity.
-func (*World) Player(name string) world.Identity {
+func (*Harness) Player(name string) world.Identity {
 	return world.PlayerIdentity(name)
 }
 
 // each runs edit on the world and on its shadow.
-func (w *World) each(edit func(s *world.World)) {
+func (w *Harness) each(edit func(s *world.World)) {
 	edit(w.primary)
 
 	if w.shadow != nil {
@@ -101,7 +101,7 @@ func (w *World) each(edit func(s *world.World)) {
 }
 
 // Spawn creates an entity with the given components.
-func (w *World) Spawn(owner world.Identity, components ...any) world.Entity {
+func (w *Harness) Spawn(owner world.Identity, components ...any) world.Entity {
 	w.t.Helper()
 
 	var spawned world.Entity
@@ -124,7 +124,7 @@ func (w *World) Spawn(owner world.Identity, components ...any) world.Entity {
 
 // SpawnChild creates a child of parent with the given components. The child has parent's owner
 // and is destroyed with it.
-func (w *World) SpawnChild(parent world.Entity, components ...any) world.Entity {
+func (w *Harness) SpawnChild(parent world.Entity, components ...any) world.Entity {
 	w.t.Helper()
 
 	var spawned world.Entity
@@ -146,27 +146,27 @@ func (w *World) SpawnChild(parent world.Entity, components ...any) world.Entity 
 }
 
 // Destroy removes e and every descendant of e, with all their component rows, at once.
-func (w *World) Destroy(e world.Entity) {
+func (w *Harness) Destroy(e world.Entity) {
 	w.each(func(s *world.World) { s.Destroy(e) })
 }
 
 // Parent returns the entity e was spawned as a child of, or the zero Entity.
-func (w *World) Parent(e world.Entity) world.Entity {
+func (w *Harness) Parent(e world.Entity) world.Entity {
 	return w.primary.Parent(e)
 }
 
 // Children returns e's live children in spawn order.
-func (w *World) Children(e world.Entity) []world.Entity {
+func (w *Harness) Children(e world.Entity) []world.Entity {
 	return slices.Collect(w.primary.Children(e))
 }
 
 // OwnedBy returns the live entities id owns, in spawn order.
-func (w *World) OwnedBy(id world.Identity) []world.Entity {
+func (w *Harness) OwnedBy(id world.Identity) []world.Entity {
 	return slices.Collect(w.primary.OwnedBy(id))
 }
 
 // Alive reports whether e is currently live.
-func (w *World) Alive(e world.Entity) bool {
+func (w *Harness) Alive(e world.Entity) bool {
 	return w.primary.Alive(e)
 }
 
@@ -191,7 +191,7 @@ func (r Result) Err() error {
 }
 
 // Send queues a command for the next tick. cmd is a registered command or a pointer to one.
-func (w *World) Send(from world.Identity, cmd any) Result {
+func (w *Harness) Send(from world.Identity, cmd any) Result {
 	w.t.Helper()
 
 	cmdType := reflect.TypeOf(cmd)
@@ -206,7 +206,7 @@ func (w *World) Send(from world.Identity, cmd any) Result {
 	return Result{t: w.t, out: w.queue(from, cmd, false)}
 }
 
-func (w *World) queue(from world.Identity, body any, signal bool) *outcome {
+func (w *Harness) queue(from world.Identity, body any, signal bool) *outcome {
 	w.seq++
 	out := &outcome{signal: signal}
 
@@ -217,7 +217,7 @@ func (w *World) queue(from world.Identity, body any, signal bool) *outcome {
 }
 
 // Tick runs one tick. It fails the test if a system panics, naming the system.
-func (w *World) Tick() {
+func (w *Harness) Tick() {
 	w.t.Helper()
 
 	if _, err := w.step(""); err != nil {
@@ -226,14 +226,14 @@ func (w *World) Tick() {
 }
 
 // TickErr runs one tick and returns the error of an aborted tick instead of failing the test.
-func (w *World) TickErr() (world.TickResult, error) {
+func (w *Harness) TickErr() (world.TickResult, error) {
 	w.t.Helper()
 
 	return w.step("")
 }
 
 // TickN runs n consecutive ticks.
-func (w *World) TickN(n int) {
+func (w *Harness) TickN(n int) {
 	w.t.Helper()
 
 	for range n {
@@ -243,7 +243,7 @@ func (w *World) TickN(n int) {
 
 // step runs one tick on the world and its shadow, running only the named system when one is
 // given, and applies the determinism checks.
-func (w *World) step(system string) (world.TickResult, error) {
+func (w *Harness) step(system string) (world.TickResult, error) {
 	w.t.Helper()
 
 	in := world.TickInput{Inputs: w.pending}
@@ -270,7 +270,7 @@ func (w *World) step(system string) (world.TickResult, error) {
 
 // checkShadow runs the tick the world just ran on the shadow world, and fails the test unless the
 // two agree on whether it aborted, on everything it told the outside, and on the digest.
-func (w *World) checkShadow(system string, in world.TickInput, res world.TickResult, err error) {
+func (w *Harness) checkShadow(system string, in world.TickInput, res world.TickResult, err error) {
 	w.t.Helper()
 
 	shadowRes, shadowErr := run(w.shadow, system, in)
@@ -420,7 +420,7 @@ func run(s *world.World, system string, in world.TickInput) (world.TickResult, e
 }
 
 // settle hands each queued input its reply and remembers the tick's result.
-func (w *World) settle(res world.TickResult, err error) {
+func (w *Harness) settle(res world.TickResult, err error) {
 	w.t.Helper()
 
 	for i, out := range w.results {
@@ -442,29 +442,29 @@ func (w *World) settle(res world.TickResult, err error) {
 }
 
 // TickNum returns the last committed tick number.
-func (w *World) TickNum() world.TickNum {
+func (w *Harness) TickNum() world.TickNum {
 	return w.primary.TickNum()
 }
 
 // Digest returns the world's state digest.
-func (w *World) Digest() uint64 {
+func (w *Harness) Digest() uint64 {
 	return w.primary.Digest()
 }
 
 // Changes returns the ChangeSet of the last tick, or an empty one if that tick aborted. Its
 // contents are valid until the next tick.
-func (w *World) Changes() world.ChangeSet {
+func (w *Harness) Changes() world.ChangeSet {
 	return w.last.Changes
 }
 
-// Snapshot is a copy of a World's state taken by World.Snapshot.
+// Snapshot is a copy of a world's state taken by [Harness.Snapshot].
 type Snapshot struct {
 	main   *world.Checkpoint
 	shadow *world.Checkpoint
 }
 
 // Snapshot copies the world's whole state.
-func (w *World) Snapshot() *Snapshot {
+func (w *Harness) Snapshot() *Snapshot {
 	snap := &Snapshot{main: w.primary.Checkpoint()}
 	if w.shadow != nil {
 		snap.shadow = w.shadow.Checkpoint()
@@ -474,7 +474,7 @@ func (w *World) Snapshot() *Snapshot {
 }
 
 // Restore puts the world back to a snapshot taken from it. Inputs still queued stay queued.
-func (w *World) Restore(snap *Snapshot) {
+func (w *Harness) Restore(snap *Snapshot) {
 	w.t.Helper()
 
 	if err := w.primary.Restore(snap.main); err != nil {
@@ -491,17 +491,17 @@ func (w *World) Restore(snap *Snapshot) {
 }
 
 // Get reads component T on entity e.
-func Get[T any](w *World, e world.Entity) (T, bool) {
+func Get[T any](w *Harness, e world.Entity) (T, bool) {
 	return world.Get[T](w.primary, e)
 }
 
 // Has reports whether entity e has component T.
-func Has[T any](w *World, e world.Entity) bool {
+func Has[T any](w *Harness, e world.Entity) bool {
 	return world.Has[T](w.primary, e)
 }
 
 // Set writes component T on entity e outside a tick.
-func Set[T any](w *World, e world.Entity, v T) {
+func Set[T any](w *Harness, e world.Entity, v T) {
 	w.t.Helper()
 
 	w.each(func(s *world.World) {
@@ -512,7 +512,7 @@ func Set[T any](w *World, e world.Entity, v T) {
 }
 
 // Delete removes component T from entity e outside a tick.
-func Delete[T any](w *World, e world.Entity) {
+func Delete[T any](w *Harness, e world.Entity) {
 	w.t.Helper()
 
 	w.each(func(s *world.World) {
@@ -523,7 +523,7 @@ func Delete[T any](w *World, e world.Entity) {
 }
 
 // GetSingleton reads singleton T.
-func GetSingleton[T any](w *World) T {
+func GetSingleton[T any](w *Harness) T {
 	w.t.Helper()
 
 	v, ok := world.GetSingleton[T](w.primary)
@@ -535,7 +535,7 @@ func GetSingleton[T any](w *World) T {
 }
 
 // SetSingleton replaces singleton T outside a tick.
-func SetSingleton[T any](w *World, v T) {
+func SetSingleton[T any](w *Harness, v T) {
 	w.t.Helper()
 
 	w.each(func(s *world.World) {
@@ -547,7 +547,7 @@ func SetSingleton[T any](w *World, v T) {
 
 // Push appends v at the back of queue T outside a tick, as a system holding Push[T] would inside
 // one.
-func Push[T any](w *World, v T) {
+func Push[T any](w *Harness, v T) {
 	w.t.Helper()
 
 	w.each(func(s *world.World) {
@@ -558,7 +558,7 @@ func Push[T any](w *World, v T) {
 }
 
 // Queued returns what queue T holds, front first.
-func Queued[T any](w *World) []T {
+func Queued[T any](w *Harness) []T {
 	return world.QueueItems[T](w.primary)
 }
 
@@ -567,7 +567,7 @@ func Queued[T any](w *World) []T {
 // feed it. A signal that is not External can be queued only for RunSystem, where it stands for
 // what an earlier system would have sent; Tick fails the test on one, because in a whole tick the
 // sender runs.
-func SendSignal[T any](w *World, v T) {
+func SendSignal[T any](w *Harness, v T) {
 	w.t.Helper()
 
 	if entry, ok := w.schema[reflect.TypeFor[T]()]; !ok || entry.Kind != world.KindSignal {
@@ -579,12 +579,12 @@ func SendSignal[T any](w *World, v T) {
 
 // Signals returns the signals of type T sent during the last tick, in stream order. With
 // RunSystem it shows what one system sent.
-func Signals[T any](w *World) []T {
+func Signals[T any](w *Harness) []T {
 	return world.SignalsOf[T](w.primary)
 }
 
 // Events returns the events of type T emitted by the last tick, or none if that tick aborted.
-func Events[T any](w *World) []T {
+func Events[T any](w *Harness) []T {
 	events := world.EventsOf[T](w.last.Changes)
 	if len(events) == 0 {
 		return nil
@@ -595,25 +595,25 @@ func Events[T any](w *World) []T {
 
 // Ack queues, for the next tick, the host's acknowledgement of the posted message with this ID,
 // as a host sends it once the message has been published.
-func (w *World) Ack(id world.OutboxID) {
+func (w *Harness) Ack(id world.OutboxID) {
 	w.queue(world.HostIdentity, world.OutboxAck{ID: id}, true)
 }
 
 // Posted returns the messages of type T the last tick posted to other shards, in posting order,
 // or none if that tick aborted.
-func Posted[T any](w *World) []world.Posted[T] {
+func Posted[T any](w *Harness) []world.Posted[T] {
 	return world.PostedOf[T](w.last.Changes)
 }
 
 // Outbox returns what outbox T holds: the messages posted and not yet acknowledged, oldest first.
-func Outbox[T any](w *World) []world.Posted[T] {
+func Outbox[T any](w *Harness) []world.Posted[T] {
 	return world.OutboxOf[T](w.primary)
 }
 
 // RunSystem runs one tick in which only system S runs, against the state the test prepared.
 // Queued commands and signals are delivered to it; read what it did with Get, Events and Signals.
 // It fails the test if S is not in the world's schedule or if it panics.
-func RunSystem[S interface{ Run(world.Tick) }](w *World) {
+func RunSystem[S interface{ Run(world.Tick) }](w *Harness) {
 	w.t.Helper()
 
 	want := reflect.TypeFor[S]()
@@ -636,7 +636,7 @@ func RunSystem[S interface{ Run(world.Tick) }](w *World) {
 // RequireDeterministic runs a scenario twice, in two worlds built by build, and fails the test at
 // the first tick whose digests differ. step is called before each tick, with the tick's index
 // from 0, to queue that tick's inputs; it may be nil.
-func RequireDeterministic(t testing.TB, ticks int, build func() *World, step func(w *World, tick int)) {
+func RequireDeterministic(t testing.TB, ticks int, build func() *Harness, step func(w *Harness, tick int)) {
 	t.Helper()
 
 	a, b := build(), build()

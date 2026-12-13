@@ -16,7 +16,7 @@ run under names that start with `readme` (`Hero` here is `readmeHero` there).
 ```go
 w, err := world.New(world.Options{TickRate: 60},
 	physics2d.Module(physics2d.Config{Gravity: physics2d.Vec2{Y: -10}}),
-	game.Module(),
+	world.Module("game", world.Component[Hero]()),
 )
 ```
 

@@ -11,6 +11,8 @@ import (
 )
 
 func main() {
-	host.Wire(game.WireLock(), game.WireCodecs()...)
-	host.Main(game.Modules()...)
+	opts := host.FromEnv()
+	opts.Lock, opts.Codecs = game.WireLock(), game.WireCodecs()
+
+	host.Main(opts, game.Modules()...)
 }

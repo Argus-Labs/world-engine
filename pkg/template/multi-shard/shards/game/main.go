@@ -14,10 +14,12 @@ import (
 )
 
 func main() {
-	cfg := game.Config{Project: shardlink.Project()}
+	opts := host.FromEnv()
+	opts.Lock, opts.Codecs = game.WireLock(), game.WireCodecs()
+	shardlink.Configure(&opts, bridge.GameShard)
 
-	host.Wire(game.WireLock(), game.WireCodecs()...)
-	host.Configure(shardlink.Configure(bridge.GameShard))
-	host.Configure(func(opts *host.Options) { opts.ModuleConfig = cfg.Encode() })
-	host.Main(game.Modules(cfg)...)
+	cfg := game.Config{Project: opts.Project}
+	opts.ModuleConfig = cfg.Encode()
+
+	host.Main(opts, game.Modules(cfg)...)
 }

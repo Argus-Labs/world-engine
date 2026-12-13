@@ -14,10 +14,12 @@ import (
 )
 
 func main() {
-	cfg := chat.Config{Project: shardlink.Project()}
+	opts := host.FromEnv()
+	opts.Lock, opts.Codecs = chat.WireLock(), chat.WireCodecs()
+	shardlink.Configure(&opts, bridge.ChatShard)
 
-	host.Wire(chat.WireLock(), chat.WireCodecs()...)
-	host.Configure(shardlink.Configure(bridge.ChatShard))
-	host.Configure(func(opts *host.Options) { opts.ModuleConfig = cfg.Encode() })
-	host.Main(chat.Modules(cfg)...)
+	cfg := chat.Config{Project: opts.Project}
+	opts.ModuleConfig = cfg.Encode()
+
+	host.Main(opts, chat.Modules(cfg)...)
 }

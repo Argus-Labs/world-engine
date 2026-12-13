@@ -6,7 +6,7 @@
 //
 // A shard's main calls Configure before host.Main:
 //
-//	host.Configure(shardlink.Configure(bridge.GameShard))
+//	shardlink.Configure(&opts, bridge.GameShard)
 //
 // The link is built when the host has recovered the shard from its journal, so the binary's
 // other modes (replay, schedule, version) never open a connection. It does not wait for the
@@ -72,32 +72,18 @@ const DefaultProject = "local"
 // reconnectWait is the pause between two attempts to reach the broker.
 const reconnectWait = time.Second
 
-// Project returns the project the shard belongs to: WORLD_PROJECT, or DefaultProject. The
-// address of every shard starts with it, so a shard's main hands it to the game's configuration.
-func Project() string {
-	if project := os.Getenv("WORLD_PROJECT"); project != "" {
-		return project
+// Configure fills the local project and shard defaults, then attaches the link.
+// Set the game's lock and codecs first so the link can size its messages.
+func Configure(opts *host.Options, shard string) {
+	if opts.Project == "" {
+		opts.Project = DefaultProject
 	}
 
-	return DefaultProject
-}
-
-// Configure returns the function a shard's main registers with host.Configure. It names the
-// shard when the environment does not, and attaches the inter-shard link (see Attach), which
-// reaches the broker at NATS_URL and logs to the standard error. shard is the shard's name in
-// world.toml.
-func Configure(shard string) func(*host.Options) {
-	return func(opts *host.Options) {
-		if opts.Project == "" {
-			opts.Project = DefaultProject
-		}
-
-		if opts.ShardID == "" {
-			opts.ShardID = shard
-		}
-
-		Attach(opts, os.Getenv("NATS_URL"), zerolog.New(os.Stderr).With().Timestamp().Logger())
+	if opts.ShardID == "" {
+		opts.ShardID = shard
 	}
+
+	Attach(opts, os.Getenv("NATS_URL"), zerolog.New(os.Stderr).With().Timestamp().Logger())
 }
 
 // Attach adds the inter-shard link of the shard opts names (Project and ShardID) to its links,
@@ -109,7 +95,7 @@ func Configure(shard string) func(*host.Options) {
 //     WORLD_OUTBOX_MESSAGE_BYTES says otherwise. Post.To then refuses a message the broker
 //     would refuse, and the systems see it in the tick that posts it, where it would otherwise
 //     park its destination. The limits are part of the journal's config hash, so every mode of
-//     the binary needs them, replay's too: a main that calls Attach in host.Configure has them.
+//     the binary needs them, including replay. Configure sets them before host.Main.
 //   - The link's metrics, on the host's meter provider: Options.MeterProvider, or else the
 //     process's global one, which host.Run installs.
 //
@@ -144,7 +130,7 @@ type Options struct {
 	Address world.Address
 	// URL is the NATS server's URL. Empty means nats.DefaultURL.
 	URL string
-	// Lock and Codecs are the game's wire lock and generated codecs, as host.Wire takes them:
+	// Lock and Codecs are the game's wire lock and generated codecs:
 	// message bodies are encoded and decoded with them.
 	Lock   string
 	Codecs []wire.Generated

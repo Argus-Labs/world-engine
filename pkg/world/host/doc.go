@@ -3,21 +3,18 @@
 //
 // # A game's main
 //
-// A game's binary registers the wire lock and codecs its generated code returns, and hands its
-// modules to [Main]:
+// Read [Options] once with [FromEnv], add the generated wire lock and codecs,
+// and pass the same options and modules to [Main] for every mode.
 //
 //	func main() {
-//		host.Wire(game.WireLock(), game.WireCodecs()...)
-//		host.Main(game.Module())
+//		opts := host.FromEnv()
+//		opts.Lock, opts.Codecs = game.WireLock(), game.WireCodecs()
+//
+//		host.Main(opts, game.Modules()...)
 //	}
 //
-// What is decided in code and not in the environment, the stages, the links, an interest
-// provider, is set by a function registered with [Configure] before Main:
-//
-//	host.Configure(func(o *host.Options) { o.Stages = game.Stages })
-//
-// A program that embeds a shard instead builds [Options] itself and calls [Run], or [New] and
-// [Host.Serve].
+// Set stages, links and any other game-specific options directly on opts.
+// To manage the server lifecycle yourself, use [Run] or [New] and [Host.Serve].
 //
 // # Modes
 //
@@ -27,7 +24,7 @@
 // is the whole of it: errors and usage go to standard error, and logs go where telemetry sends
 // them.
 //
-// With no mode, Main serves the shard: Run(FromEnv(), mods...). It prints nothing, and exits with
+// With no mode, Main serves the shard: Run(opts, mods...). It prints nothing, and exits with
 // ExitOK after a clean stop on SIGINT or SIGTERM, with ExitUsage when the shard could not start,
 // and with ExitFailed when it started and stopped by itself, which a shard that halted does.
 //

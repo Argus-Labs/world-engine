@@ -93,19 +93,21 @@ func mailFor(t *testing.T, opts host.Options, ticks world.TickNum) (MailLog, [32
 
 // TestOutboxLimitsFromTheEnvironmentReachTheShard: WORLD_OUTBOX_MESSAGES,
 // WORLD_OUTBOX_BYTES and WORLD_OUTBOX_MESSAGE_BYTES bound what the shard's systems may
-// post, with the Size the game registers with Configure; bytes without a Size, and a negative
+// post, using the Size function in the host options. Byte limits without a Size and a negative
 // limit, are refused before anything is opened (review F12). Not parallel: it sets the
-// environment and the process-wide registry.
+// environment.
 func TestOutboxLimitsFromTheEnvironmentReachTheShard(t *testing.T) {
-	t.Cleanup(host.ResetRegistry)
-
 	mods := mailer()
 	base := options(t, t.TempDir(), mods)
 
-	host.Wire(base.Lock, base.Codecs...)
-	host.Configure(func(o *host.Options) {
-		o.TickRate, o.Listen, o.Authenticator, o.Log = base.TickRate, base.Listen, base.Authenticator, base.Log
-	})
+	fromEnv := func() host.Options {
+		opts := host.FromEnv()
+		opts.Lock, opts.Codecs = base.Lock, base.Codecs
+		opts.TickRate, opts.Listen = base.TickRate, base.Listen
+		opts.Authenticator, opts.Log = base.Authenticator, base.Log
+
+		return opts
+	}
 
 	const ticks = 40
 
@@ -120,7 +122,7 @@ func TestOutboxLimitsFromTheEnvironmentReachTheShard(t *testing.T) {
 
 		t.Setenv("WORLD_JOURNAL_DIR", t.TempDir())
 
-		opts := host.FromEnv()
+		opts := fromEnv()
 		if sized {
 			opts.Outbox.Size = sizeLetters
 		}
@@ -154,14 +156,14 @@ func TestOutboxLimitsFromTheEnvironmentReachTheShard(t *testing.T) {
 	t.Setenv("WORLD_OUTBOX_MESSAGE_BYTES", "")
 	t.Setenv("WORLD_OUTBOX_BYTES", "250")
 
-	_, err := host.New(host.FromEnv(), mods...)
+	_, err := host.New(fromEnv(), mods...)
 	require.ErrorContains(t, err, "WORLD_OUTBOX_BYTES")
 	require.ErrorContains(t, err, "Options.Outbox.Size")
 
 	t.Setenv("WORLD_OUTBOX_BYTES", "")
 	t.Setenv("WORLD_OUTBOX_MESSAGES", "-1")
 
-	_, err = host.New(host.FromEnv(), mods...)
+	_, err = host.New(fromEnv(), mods...)
 	require.ErrorContains(t, err, "negative")
 }
 

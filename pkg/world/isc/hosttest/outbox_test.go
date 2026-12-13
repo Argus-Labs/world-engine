@@ -8,10 +8,10 @@ import (
 
 // TestTheGamesOutboxLimitsReachItsShard runs a shard process whose environment sets the largest
 // message, WORLD_OUTBOX_MESSAGE_BYTES, below the size of every letter the game posts. The game's
-// Configure (limitOutbox) gives the host isc.Sizer, which measures a letter as the link would
+// limitOutbox function gives the host isc.Sizer, which measures a letter as the link would
 // publish it, so Post.To refuses every one in the tick that posts it: nothing is posted, nothing
 // waits in the outbox, and the shard goes on. Its replay, under the same environment and the same
-// Configure, checks every tick: the limits are in the config hash both sides compute (review F12).
+// options, checks every tick: the limits are in the config hash both sides compute (review F12).
 func TestTheGamesOutboxLimitsReachItsShard(t *testing.T) {
 	const ticks = 50
 

@@ -125,13 +125,13 @@ func withInit(fn func(*worldHelper)) worldOption {
 	return func(c *worldConfig) { c.initFn = fn }
 }
 
-// worldHelper wraps a worldtest.World that runs the physics module: terse entity builders,
+// worldHelper wraps a worldtest.Harness that runs the physics module: terse entity builders,
 // queries, a log of every contact signal, and a check after every tick that nothing went
 // non-finite. The harness runs every tick on two shards and compares them, so every test here is
 // also a test that the module computes the same thing twice.
 type worldHelper struct {
 	t           testing.TB
-	w           *worldtest.World
+	w           *worldtest.Harness
 	ask         *func(q physics.Query)
 	events      []loggedEvent
 	labels      map[world.Entity]string
