@@ -7,12 +7,9 @@ import (
 )
 
 func ExampleNew() {
-	w, err := world.New(world.Options{TickRate: 30}, world.Module("game"))
-	if err != nil {
-		panic(err)
-	}
+	w := world.New(world.Module("game"))
 
-	result, err := w.Tick(world.TickInput{})
+	result, err := w.Tick()
 	if err != nil {
 		panic(err)
 	}

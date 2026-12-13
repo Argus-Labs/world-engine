@@ -137,6 +137,7 @@ const (
 	genWireLock   = "wireLock"
 	genWireLockFn = "WireLock"
 	genCodecsFn   = "WireCodecs"
+	genModulesFn  = "WireModules"
 	genPrefix     = "wire"
 )
 
@@ -239,6 +240,24 @@ func (s *Source) goFile(pkg *SourcePackage, lock *wire.Lock, embedLock bool) ([]
 	return g.file(codecs.String(), embedLock)
 }
 
+// server wires the default, parameterless game manifest. Reusable modules
+// and games with their own server configuration need no server imports.
+func (g *gen) server() string {
+	core := g.importName(wire.CorePkgPath(), "world")
+	host := g.importName(wire.CorePkgPath()+"/host", "host")
+
+	return fmt.Sprintf(`// %[1]s connects the game's modules to the generated protocol for World.Run.
+func %[1]s(mods ...%[2]s.ModuleDef) []%[2]s.ModuleDef {
+	return %[2]s.WithServer(func(all ...%[2]s.ModuleDef) {
+		opts := %[3]s.FromEnv()
+		opts.Lock, opts.Codecs = %[4]s(), %[5]s()
+		%[3]s.Main(opts, all...)
+	}, mods...)
+}
+
+`, genModulesFn, core, host, genWireLockFn, genCodecsFn)
+}
+
 // file assembles the generated file from its parts.
 func (g *gen) file(codecs string, embedLock bool) ([]byte, error) {
 	names := make([]string, 0, len(g.funcs)+3)
@@ -251,6 +270,14 @@ func (g *gen) file(codecs string, embedLock bool) ([]byte, error) {
 	declared := append([]string{genCodecsFn}, names...)
 	if embedLock {
 		declared = append(declared, genWireLock, genWireLockFn)
+	}
+
+	server := ""
+
+	fn, ok := g.pkg.pkg.Scope().Lookup("Modules").(*types.Func)
+	if embedLock && ok && fn.Signature().Params().Len() == 0 && yieldsModule(fn, wire.CorePkgPath()) {
+		declared = append(declared, genModulesFn)
+		server = g.server()
 	}
 
 	for _, name := range declared {
@@ -294,6 +321,8 @@ func (g *gen) file(codecs string, embedLock bool) ([]byte, error) {
 		fmt.Fprintf(&b, "// %s.BindText, which refuses to start a shard whose types the lock does not pin.\n", g.wire)
 		fmt.Fprintf(&b, "func %s() string {\nreturn %s\n}\n\n", genWireLockFn, genWireLock)
 	}
+
+	b.WriteString(server)
 
 	fmt.Fprintf(
 		&b,

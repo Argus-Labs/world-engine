@@ -30,7 +30,7 @@ type hidden struct {
 func TestReflectMapsGoTypes(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.New(world.Options{}, kitchen.Module(), pantry.Module())
+	shard, err := world.NewWithOptions(world.Options{}, kitchen.Module(), pantry.Module())
 	require.NoError(t, err)
 
 	schema, err := wire.Reflect(shard.Schema())

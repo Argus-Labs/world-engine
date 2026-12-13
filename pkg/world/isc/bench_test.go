@@ -42,7 +42,7 @@ func BenchmarkIdleTick(b *testing.B) {
 		modules []world.ModuleDef
 	}{{"without the module", with[:1]}, {"with the module", with}} {
 		b.Run(c.name, func(b *testing.B) {
-			shard, err := world.New(world.Options{}, c.modules...)
+			shard, err := world.NewWithOptions(world.Options{}, c.modules...)
 			require.NoError(b, err)
 
 			b.ReportAllocs()

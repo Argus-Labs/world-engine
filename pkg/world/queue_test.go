@@ -121,7 +121,7 @@ func queuedIDs(s *world.World) []int64 {
 func TestQueueOrderAndConsumption(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.New(world.Options{}, queueModule())
+	shard, err := world.NewWithOptions(world.Options{}, queueModule())
 	require.NoError(t, err)
 
 	tick := func(plan qPlan) ([]int64, world.QueueChange) {
@@ -195,7 +195,7 @@ func TestQueueOrderAndConsumption(t *testing.T) {
 func TestQueueOutOfTick(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.New(world.Options{}, queueModule(world.PerWorld))
+	shard, err := world.NewWithOptions(world.Options{}, queueModule(world.PerWorld))
 	require.NoError(t, err)
 
 	empty := shard.Digest()
@@ -230,7 +230,7 @@ func TestQueueOutOfTick(t *testing.T) {
 	// A queue that was filled and drained is the queue that was never filled: the digest follows
 	// what is queued, not how it got there. The second tick overwrites what the drainer recorded.
 	checkpoint := shard.Checkpoint()
-	twin, err := world.New(world.Options{}, queueModule(world.PerWorld))
+	twin, err := world.NewWithOptions(world.Options{}, queueModule(world.PerWorld))
 	require.NoError(t, err)
 
 	for _, s := range []*world.World{shard, twin} {
@@ -275,7 +275,7 @@ func TestQueueStartupChecks(t *testing.T) {
 	t.Parallel()
 
 	build := func(parts ...world.Part) error {
-		_, err := world.New(world.Options{}, world.Module("q", parts...))
+		_, err := world.NewWithOptions(world.Options{}, world.Module("q", parts...))
 		return err
 	}
 

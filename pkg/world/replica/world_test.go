@@ -308,7 +308,7 @@ type testWorld struct {
 func newWorld(t testing.TB, opts ...replica.Option) *testWorld {
 	t.Helper()
 
-	shard, err := world.New(world.Options{}, testModule())
+	shard, err := world.NewWithOptions(world.Options{}, testModule())
 	require.NoError(t, err)
 
 	schema, err := wire.Reflect(shard.Schema())

@@ -201,7 +201,7 @@ type arenaWire struct {
 }
 
 var arenaWireOnce = sync.OnceValues(func() (arenaWire, error) {
-	shard, err := world.New(world.Options{}, arenaModules()...)
+	shard, err := world.NewWithOptions(world.Options{}, arenaModules()...)
 	if err != nil {
 		return arenaWire{}, err
 	}
@@ -237,7 +237,7 @@ func newArena(tb testing.TB) *arena {
 	bound, err := arenaWireOnce()
 	require.NoError(tb, err)
 
-	shard, err := world.New(world.Options{}, arenaModules()...)
+	shard, err := world.NewWithOptions(world.Options{}, arenaModules()...)
 	require.NoError(tb, err)
 
 	return &arena{shard: shard, catalog: bound.catalog, lock: bound.lock}

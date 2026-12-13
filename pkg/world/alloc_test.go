@@ -169,7 +169,7 @@ func allocShardWith(tb testing.TB, opts world.Options) (*world.World, world.Tick
 		world.System[allocChurn](),
 	)
 
-	shard, err := world.New(opts, mod)
+	shard, err := world.NewWithOptions(opts, mod)
 	require.NoError(tb, err)
 
 	player := world.PlayerIdentity("p")
@@ -305,7 +305,7 @@ func allocVariant() allocBag {
 func TestCollectionRowsDoNotAllocate(t *testing.T) {
 	skipWhenInstrumented(t)
 
-	shard, err := world.New(world.Options{}, world.Module("bags",
+	shard, err := world.NewWithOptions(world.Options{}, world.Module("bags",
 		world.Component[allocBag](),
 		world.System(allocSwap{Variants: [2]allocBag{allocVariant(), allocVariant()}}),
 	))
@@ -435,7 +435,7 @@ func (s allocReaper) Run(world.Tick) {
 func TestRelationsAndQueuesDoNotAllocate(t *testing.T) {
 	skipWhenInstrumented(t)
 
-	shard, err := world.New(world.Options{}, world.Module("alloc",
+	shard, err := world.NewWithOptions(world.Options{}, world.Module("alloc",
 		world.Component[allocNest](),
 		world.Component[allocEgg](world.Public),
 		world.Singleton[allocTally](),

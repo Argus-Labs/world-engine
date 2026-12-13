@@ -127,7 +127,7 @@ func obModule() world.ModuleDef {
 func obShard(t *testing.T) *world.World {
 	t.Helper()
 
-	shard, err := world.New(world.Options{}, obModule())
+	shard, err := world.NewWithOptions(world.Options{}, obModule())
 	require.NoError(t, err)
 
 	return shard
@@ -440,7 +440,7 @@ func TestOutboxAckIsTheHostsInput(t *testing.T) {
 	assert.Empty(t, res.Changes.OutboxAcked)
 	assert.Len(t, world.OutboxOf[obNote](shard), 1)
 
-	plain, err := world.New(world.Options{}, obsModule())
+	plain, err := world.NewWithOptions(world.Options{}, obsModule())
 	require.NoError(t, err)
 
 	before := plain.Digest()
@@ -450,7 +450,7 @@ func TestOutboxAckIsTheHostsInput(t *testing.T) {
 	assert.True(t, res.Replies[0].OK())
 	assert.Empty(t, res.Changes.OutboxAcked)
 
-	never, err := world.New(world.Options{}, obsModule())
+	never, err := world.NewWithOptions(world.Options{}, obsModule())
 	require.NoError(t, err)
 
 	_, err = never.Tick(world.TickInput{})
@@ -668,31 +668,31 @@ func TestOutboxRegistration(t *testing.T) {
 	assert.Equal(t, []string{"ob.obNote"}, schedule[1].Posts)
 	assert.NotEqual(t, schedule[0].Wave, schedule[1].Wave, "two systems that post cannot run side by side")
 
-	_, err := world.New(world.Options{}, world.Module("bad",
+	_, err := world.NewWithOptions(world.Options{}, world.Module("bad",
 		world.System[obGreeter](),
 		world.Command[obHello](world.From(world.Shards)),
 	))
 	require.ErrorIs(t, err, world.ErrUndeclaredType)
 
-	_, err = world.New(world.Options{}, world.Module("bad",
+	_, err = world.NewWithOptions(world.Options{}, world.Module("bad",
 		world.Outbox[obNote](world.Public),
 	))
 	require.ErrorIs(t, err, world.ErrInvalidOption)
 
-	_, err = world.New(world.Options{}, world.Module("bad",
+	_, err = world.NewWithOptions(world.Options{}, world.Module("bad",
 		world.Outbox[obNote](),
 		world.Init[obInitPoster](),
 	))
 	require.ErrorIs(t, err, world.ErrInvalidSystem)
 
-	_, err = world.New(world.Options{}, world.Module("bad",
+	_, err = world.NewWithOptions(world.Options{}, world.Module("bad",
 		world.Outbox[obNote](),
 		world.Event[obNote](),
 	))
 	require.ErrorIs(t, err, world.ErrDuplicateType)
 
 	// An outbox no system posts to is legal: nothing is lost by it.
-	_, err = world.New(world.Options{}, world.Module("quiet", world.Outbox[obNote]()))
+	_, err = world.NewWithOptions(world.Options{}, world.Module("quiet", world.Outbox[obNote]()))
 	require.NoError(t, err)
 }
 
@@ -833,10 +833,10 @@ func TestOutboxLoadValidation(t *testing.T) {
 	t.Run("a shard with no outbox loads a source with none", func(t *testing.T) {
 		t.Parallel()
 
-		from, err := world.New(world.Options{}, obsModule())
+		from, err := world.NewWithOptions(world.Options{}, obsModule())
 		require.NoError(t, err)
 
-		into, err := world.New(world.Options{}, obsModule())
+		into, err := world.NewWithOptions(world.Options{}, obsModule())
 		require.NoError(t, err)
 		require.NoError(t, into.Load(obNoOutboxes{from.View()}))
 	})
@@ -942,7 +942,7 @@ func TestOutboxSteadyStateDoesNotAllocate(t *testing.T) {
 
 	const perTick = 16
 
-	shard, err := world.New(world.Options{}, world.Module("flood",
+	shard, err := world.NewWithOptions(world.Options{}, world.Module("flood",
 		world.Outbox[obBill](),
 		world.System(obFlood{Count: perTick}),
 	))

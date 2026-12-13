@@ -20,7 +20,7 @@ func newCombatShard(t testing.TB, more ...world.ModuleDef) *combatShard {
 	t.Helper()
 
 	mods := append([]world.ModuleDef{combat.Module()}, more...)
-	shard, err := world.New(world.Options{}, mods...)
+	shard, err := world.NewWithOptions(world.Options{}, mods...)
 	require.NoError(t, err)
 
 	return &combatShard{shard: shard}

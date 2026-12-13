@@ -147,7 +147,7 @@ func readmeGame() world.ModuleDef {
 func TestReadme(t *testing.T) {
 	t.Parallel()
 
-	w, err := world.New(world.Options{TickRate: 60},
+	w, err := world.NewWithOptions(world.Options{TickRate: 60},
 		physics2d.Module(physics2d.Config{Gravity: physics2d.Vec2{Y: -10}}),
 		readmeGame(),
 	)

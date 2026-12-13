@@ -93,7 +93,7 @@ func (s upSystem) add(e world.Entity) bool {
 func upShard(tb testing.TB, style writeStyle, n int) (*world.World, []world.Entity, []world.Input) {
 	tb.Helper()
 
-	shard, err := world.New(world.Options{}, world.Module("up",
+	shard, err := world.NewWithOptions(world.Options{}, world.Module("up",
 		world.Component[upRow](world.Public),
 		world.Command[upCmd](),
 		world.System(upSystem{Style: style}),
@@ -277,7 +277,7 @@ func (s eachInUpdate) Run(world.Tick) {
 func TestEachInsideUpdatePanics(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.New(world.Options{}, world.Module("up",
+	shard, err := world.NewWithOptions(world.Options{}, world.Module("up",
 		world.Component[upRow](),
 		world.Command[upCmd](),
 		world.System[eachInUpdate](),
@@ -336,7 +336,7 @@ func (s recoverInUpdate) Run(world.Tick) {
 func TestEachAfterARecoveredPanicInUpdate(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.New(world.Options{}, world.Module("up",
+	shard, err := world.NewWithOptions(world.Options{}, world.Module("up",
 		world.Component[upRow](),
 		world.Command[upCmd](),
 		world.System[recoverInUpdate](),

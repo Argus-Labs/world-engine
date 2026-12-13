@@ -232,7 +232,7 @@ type harnessGame struct {
 func newHarnessOf(t *testing.T, game harnessGame, tune func(*transport.Options)) *harness {
 	t.Helper()
 
-	shard, err := world.New(world.Options{TickRate: testTickRate}, probeModule(game.extra...),
+	shard, err := world.NewWithOptions(world.Options{TickRate: testTickRate}, probeModule(game.extra...),
 		transport.Module())
 	require.NoError(t, err)
 

@@ -157,7 +157,7 @@ type rvOrphan struct{ N int }
 func TestReviewCheck_ExternalSignalWithNoReaderIsAccepted(t *testing.T) {
 	t.Parallel()
 
-	s, err := world.New(world.Options{},
+	s, err := world.NewWithOptions(world.Options{},
 		world.Module("rv", world.Signal[rvOrphan](world.External)))
 	require.NoError(t, err)
 

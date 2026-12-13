@@ -4,16 +4,14 @@
 // the inter-shard link (isc) that publishes what the shard's systems post and feeds it what the
 // other shards post to it, over the project's NATS server.
 //
-// A shard's main calls Configure before host.Main:
-//
-//	shardlink.Configure(&opts, bridge.GameShard)
+// FromEnv configures the link and project used by both the game and its journal.
 //
 // The link is built when the host has recovered the shard from its journal, so the binary's
 // other modes (replay, schedule, version) never open a connection. It does not wait for the
 // broker either: a shard started before NATS, or without it, serves its players as usual, keeps
 // what it posts in its outbox, and delivers when the broker is there.
 //
-// Configure also bounds the shard's outboxes, so that Post.To refuses a message the broker would
+// FromEnv also bounds the shard's outboxes, so that Post.To refuses a message the broker would
 // refuse, in the tick that posts it, and gives the link the host's meter provider for its
 // metrics (world.isc.*).
 //
@@ -72,9 +70,11 @@ const DefaultProject = "local"
 // reconnectWait is the pause between two attempts to reach the broker.
 const reconnectWait = time.Second
 
-// Configure fills the local project and shard defaults, then attaches the link.
-// Set the game's lock and codecs first so the link can size its messages.
-func Configure(opts *host.Options, shard string) {
+// FromEnv reads the deployment settings once and configures the link.
+func FromEnv(shard, lock string, codecs []wire.Generated) host.Options {
+	opts := host.FromEnv()
+	opts.Lock, opts.Codecs = lock, codecs
+
 	if opts.Project == "" {
 		opts.Project = DefaultProject
 	}
@@ -83,7 +83,16 @@ func Configure(opts *host.Options, shard string) {
 		opts.ShardID = shard
 	}
 
-	Attach(opts, os.Getenv("NATS_URL"), zerolog.New(os.Stderr).With().Timestamp().Logger())
+	Attach(&opts, os.Getenv("NATS_URL"), zerolog.New(os.Stderr).With().Timestamp().Logger())
+
+	return opts
+}
+
+// Modules runs the linked world with the same project settings that built its systems.
+func Modules(opts host.Options, mods ...world.ModuleDef) []world.ModuleDef {
+	return world.WithServer(func(all ...world.ModuleDef) {
+		host.Main(opts, all...)
+	}, mods...)
 }
 
 // Attach adds the inter-shard link of the shard opts names (Project and ShardID) to its links,
@@ -95,7 +104,7 @@ func Configure(opts *host.Options, shard string) {
 //     WORLD_OUTBOX_MESSAGE_BYTES says otherwise. Post.To then refuses a message the broker
 //     would refuse, and the systems see it in the tick that posts it, where it would otherwise
 //     park its destination. The limits are part of the journal's config hash, so every mode of
-//     the binary needs them, including replay. Configure sets them before host.Main.
+//     the binary needs them, including replay. FromEnv sets them before host.Main.
 //   - The link's metrics, on the host's meter provider: Options.MeterProvider, or else the
 //     process's global one, which host.Run installs.
 //

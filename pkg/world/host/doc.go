@@ -1,9 +1,11 @@
 // Package host runs a world as a shard. It builds the simulation from the game's modules,
 // opens its journal, serves client sessions and advances the world at a fixed tick rate.
 //
-// # A game's main
+// # Custom server settings
 //
-// Read [Options] once with [FromEnv], add the generated wire lock and codecs,
+// Most games call world.New(game.Modules()...).Run(). The generated
+// WireModules helper supplies the server entry point. For custom settings,
+// read [Options] once with [FromEnv], add the generated wire lock and codecs,
 // and pass the same options and modules to [Main] for every mode.
 //
 //	func main() {

@@ -19,7 +19,7 @@ import (
 func newKitchen(t testing.TB) *world.World {
 	t.Helper()
 
-	shard, err := world.New(world.Options{}, kitchen.Module(), pantry.Module())
+	shard, err := world.NewWithOptions(world.Options{}, kitchen.Module(), pantry.Module())
 	require.NoError(t, err)
 
 	return shard
@@ -579,7 +579,7 @@ func TestSnapshotOutboxAcrossSchemaChanges(t *testing.T) {
 		return res
 	}
 
-	v1, err := world.New(world.Options{}, world.Module("mail",
+	v1, err := world.NewWithOptions(world.Options{}, world.Module("mail",
 		world.Outbox[mailLetterV1](),
 		world.Outbox[mailFlyer](),
 		world.Signal[mailRing](world.External),
@@ -596,7 +596,7 @@ func TestSnapshotOutboxAcrossSchemaChanges(t *testing.T) {
 	old, err := wire.EncodeState(catalogV1, v1.View())
 	require.NoError(t, err)
 
-	v2, err := world.New(world.Options{}, world.Module("mail",
+	v2, err := world.NewWithOptions(world.Options{}, world.Module("mail",
 		world.Outbox[mailReceipt](),
 		world.Outbox[mailLetterV2](),
 		world.Signal[mailRing](world.External),
@@ -649,7 +649,7 @@ func TestSnapshotOutboxAcrossSchemaChanges(t *testing.T) {
 	snapshot, err = wire.DecodeState(catalogV2, newer)
 	require.NoError(t, err)
 
-	fresh, err := world.New(world.Options{}, world.Module("mail",
+	fresh, err := world.NewWithOptions(world.Options{}, world.Module("mail",
 		world.Outbox[mailReceipt](),
 		world.Outbox[mailLetterV2](),
 		world.Signal[mailRing](world.External),
@@ -675,7 +675,7 @@ func parcelIDsOf[T any](posted []world.Posted[T]) []world.OutboxID {
 func TestLoadOutboxNeedsItsOwnCatalog(t *testing.T) {
 	t.Parallel()
 
-	queued, err := world.New(world.Options{}, world.Module("mail",
+	queued, err := world.NewWithOptions(world.Options{}, world.Module("mail",
 		world.Queue[mailFlyer](),
 		world.System[mailQueuer](),
 	))
@@ -690,7 +690,7 @@ func TestLoadOutboxNeedsItsOwnCatalog(t *testing.T) {
 	snapshot, err := wire.DecodeState(catalog, encoded)
 	require.NoError(t, err)
 
-	posting, err := world.New(world.Options{}, world.Module("mail",
+	posting, err := world.NewWithOptions(world.Options{}, world.Module("mail",
 		world.Outbox[mailFlyer](),
 		world.Outbox[mailLetterV1](),
 		world.Signal[mailRing](world.External),

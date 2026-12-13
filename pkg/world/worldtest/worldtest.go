@@ -53,7 +53,7 @@ func New(t testing.TB, mods ...world.ModuleDef) *Harness {
 func NewWithOptions(t testing.TB, opts world.Options, mods ...world.ModuleDef) *Harness {
 	t.Helper()
 
-	primary, err := world.New(opts, mods...)
+	primary, err := world.NewWithOptions(opts, mods...)
 	if err != nil {
 		t.Fatalf("worldtest.New: %v", err)
 	}
@@ -62,7 +62,7 @@ func NewWithOptions(t testing.TB, opts world.Options, mods ...world.ModuleDef) *
 	shadowOpts := opts
 	shadowOpts.Log = nil
 
-	shadow, err := world.New(shadowOpts, mods...)
+	shadow, err := world.NewWithOptions(shadowOpts, mods...)
 	if err != nil {
 		t.Fatalf("worldtest.New: second world: %v", err)
 	}

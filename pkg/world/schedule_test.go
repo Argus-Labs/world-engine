@@ -72,7 +72,7 @@ func TestStageOrder(t *testing.T) {
 	t.Run("stage, then module, then manifest", func(t *testing.T) {
 		t.Parallel()
 
-		shard, err := world.New(world.Options{Stages: stages}, stagedX, stagedY)
+		shard, err := world.NewWithOptions(world.Options{Stages: stages}, stagedX, stagedY)
 		require.NoError(t, err)
 		assert.Equal(t, "BDACE", runOrder(t, shard))
 
@@ -88,12 +88,12 @@ func TestStageOrder(t *testing.T) {
 		)
 
 		// Module order is the order the modules were passed in.
-		shard, err = world.New(world.Options{Stages: stages}, stagedY, stagedX)
+		shard, err = world.NewWithOptions(world.Options{Stages: stages}, stagedY, stagedX)
 		require.NoError(t, err)
 		assert.Equal(t, "DBACE", runOrder(t, shard))
 
 		// The stage list, not the manifest, decides which stage is first.
-		shard, err = world.New(
+		shard, err = world.NewWithOptions(
 			world.Options{Stages: []world.StageName{"output", "sim", "input"}}, stagedX, stagedY)
 		require.NoError(t, err)
 		assert.Equal(t, "EACBD", runOrder(t, shard))
@@ -105,11 +105,11 @@ func TestStageOrder(t *testing.T) {
 		x := world.Module("x", world.Singleton[runLog](), world.System[orderB](), world.System[orderA]())
 		y := world.Module("y", world.System[orderC]())
 
-		shard, err := world.New(world.Options{}, x, y)
+		shard, err := world.NewWithOptions(world.Options{}, x, y)
 		require.NoError(t, err)
 		assert.Equal(t, "BAC", runOrder(t, shard))
 
-		shard, err = world.New(world.Options{}, y, x)
+		shard, err = world.NewWithOptions(world.Options{}, y, x)
 		require.NoError(t, err)
 		assert.Equal(t, "CBA", runOrder(t, shard))
 	})
@@ -118,7 +118,7 @@ func TestStageOrder(t *testing.T) {
 		t.Parallel()
 
 		// A stage the shard does not list.
-		_, err := world.New(
+		_, err := world.NewWithOptions(
 			world.Options{Stages: []world.StageName{"input", "sim"}},
 			stagedX,
 			stagedY,
@@ -128,12 +128,12 @@ func TestStageOrder(t *testing.T) {
 		require.ErrorContains(t, err, "y.orderE")
 
 		// Stages used, none listed.
-		_, err = world.New(world.Options{}, stagedX, stagedY)
+		_, err = world.NewWithOptions(world.Options{}, stagedX, stagedY)
 		require.ErrorIs(t, err, world.ErrUnknownStage)
 
 		// A system with no stage in a shard that has stages: its place would be a guess.
 		loose := world.Module("z", world.System[orderA]())
-		_, err = world.New(world.Options{Stages: stages}, stagedX, loose)
+		_, err = world.NewWithOptions(world.Options{Stages: stages}, stagedX, loose)
 		require.ErrorIs(t, err, world.ErrUnstagedSystem)
 		require.ErrorContains(t, err, "z.orderA")
 
@@ -141,7 +141,7 @@ func TestStageOrder(t *testing.T) {
 			world.Singleton[runLog](),
 			world.Stage("sim", world.Stage("input", world.System[orderA]())),
 		)
-		_, err = world.New(world.Options{Stages: stages}, nested)
+		_, err = world.NewWithOptions(world.Options{Stages: stages}, nested)
 		require.ErrorIs(t, err, world.ErrInvalidSystem)
 	})
 }
@@ -226,7 +226,7 @@ func initModule(count int) world.ModuleDef {
 func TestInitBuildsGenesis(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.New(world.Options{}, initModule(3))
+	shard, err := world.NewWithOptions(world.Options{}, initModule(3))
 	require.NoError(t, err)
 
 	assert.Equal(t, world.TickNum(0), shard.TickNum())
@@ -268,10 +268,10 @@ func TestInitBuildsGenesis(t *testing.T) {
 	assert.Equal(t, []string{"seed", "later", "A"}, slices.Collect(log.Lines.Values()), "Init ran once")
 
 	// Genesis is a function of the manifest: the same modules give the same state.
-	twin, err := world.New(world.Options{}, initModule(3))
+	twin, err := world.NewWithOptions(world.Options{}, initModule(3))
 	require.NoError(t, err)
 
-	other, err := world.New(world.Options{}, initModule(4))
+	other, err := world.NewWithOptions(world.Options{}, initModule(4))
 	require.NoError(t, err)
 
 	_, err = twin.Tick(world.TickInput{})
@@ -287,19 +287,19 @@ func TestInitBuildsGenesis(t *testing.T) {
 func TestInitErrors(t *testing.T) {
 	t.Parallel()
 
-	_, err := world.New(world.Options{}, world.Module("bad", world.Init[panicInit]()))
+	_, err := world.NewWithOptions(world.Options{}, world.Module("bad", world.Init[panicInit]()))
 	require.ErrorIs(t, err, world.ErrInitFailed)
 	require.ErrorIs(t, err, world.ErrTickAborted)
 	require.ErrorContains(t, err, "init boom")
 	require.ErrorContains(t, err, "bad.panicInit")
 
-	_, err = world.New(world.Options{}, world.Module("bad",
+	_, err = world.NewWithOptions(world.Options{}, world.Module("bad",
 		world.Command[panicCmd](),
 		world.Init[cmdInit](),
 	))
 	require.ErrorIs(t, err, world.ErrInvalidSystem)
 
-	_, err = world.New(world.Options{}, world.Module("bad",
+	_, err = world.NewWithOptions(world.Options{}, world.Module("bad",
 		world.Signal[sigPing](),
 		world.Init[sendInit](),
 		world.System[lonelyReceiver](),
@@ -334,7 +334,7 @@ func TestTickTime(t *testing.T) {
 	mod := world.Module("clock", world.Singleton[clockLog](), world.System[clockSystem]())
 	genesis := time.Date(2030, time.March, 4, 5, 6, 7, 0, time.FixedZone("somewhere", 3600))
 
-	shard, err := world.New(world.Options{TickRate: 50, Genesis: genesis}, mod)
+	shard, err := world.NewWithOptions(world.Options{TickRate: 50, Genesis: genesis}, mod)
 	require.NoError(t, err)
 
 	for range 3 {
@@ -349,7 +349,7 @@ func TestTickTime(t *testing.T) {
 	assert.Equal(t, uint64(53), log.PlusOne)
 
 	// The default: 20 ticks a second from the Unix epoch.
-	shard, err = world.New(world.Options{}, mod)
+	shard, err = world.NewWithOptions(world.Options{}, mod)
 	require.NoError(t, err)
 
 	_, err = shard.Tick(world.TickInput{})
@@ -383,7 +383,7 @@ func TestTickRateHasAnInterval(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, tc.want, interval, "rate %d", tc.rate)
 
-		shard, err := world.New(world.Options{TickRate: tc.rate}, mod)
+		shard, err := world.NewWithOptions(world.Options{TickRate: tc.rate}, mod)
 		require.NoError(t, err)
 
 		_, err = shard.Tick(world.TickInput{})
@@ -397,7 +397,7 @@ func TestTickRateHasAnInterval(t *testing.T) {
 		_, err := world.TickInterval(rate)
 		require.ErrorIs(t, err, world.ErrInvalidTickRate, "rate %d", rate)
 
-		_, err = world.New(world.Options{TickRate: rate}, mod)
+		_, err = world.NewWithOptions(world.Options{TickRate: rate}, mod)
 		require.ErrorIs(t, err, world.ErrInvalidTickRate, "rate %d", rate)
 		assert.ErrorContains(t, err, strconv.Itoa(rate))
 	}
@@ -473,7 +473,7 @@ func TestMisuseAbortsTheTick(t *testing.T) {
 			world.System(reentrantSystem{World: &shard}),
 		)
 
-		shard, err := world.New(world.Options{}, mod)
+		shard, err := world.NewWithOptions(world.Options{}, mod)
 		require.NoError(t, err)
 
 		_, err = shard.Spawn("p", hpComp{Current: 1})

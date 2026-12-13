@@ -6,14 +6,14 @@ import (
 	"unsafe"
 )
 
-// Option configures a manifest part. Each option applies to some kinds of part only; New
+// Option configures a manifest part. Each option applies to some kinds of part only; initialization
 // rejects one that does not apply.
 type Option interface {
 	option()
 }
 
 // Visibility says which clients receive a component table's or singleton's state. A singleton is
-// Private or Public: it has no owner, and New rejects Owner on one.
+// Private or Public: it has no owner, and initialization rejects Owner on one.
 type Visibility uint8
 
 func (Visibility) option() {}
@@ -123,7 +123,7 @@ const (
 )
 
 // SchemaEntry describes one registered type and the options it was declared with. Entries are
-// fixed once New returns; the pointers a ChangeSet carries stay valid for the world's life.
+// fixed at initialization; the pointers a ChangeSet carries stay valid for the world's life.
 type SchemaEntry struct {
 	// Name is the wire name, "<module>.<TypeName>".
 	Name   string

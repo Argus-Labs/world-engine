@@ -105,7 +105,7 @@ public component physics2d.Velocity2D = 4 {
 func newWireShard(t testing.TB, cfg physics.Config) *world.World {
 	t.Helper()
 
-	s, err := world.New(world.Options{TickRate: tickRate}, physics.Module(cfg))
+	s, err := world.NewWithOptions(world.Options{TickRate: tickRate}, physics.Module(cfg))
 	require.NoError(t, err)
 
 	return s

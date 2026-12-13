@@ -32,7 +32,7 @@ func lineageShard(t *testing.T, parts ...world.Part) *world.World {
 
 	parts = append([]world.Part{world.Component[Wallet]()}, parts...)
 
-	shard, err := world.New(world.Options{}, world.Module("game", parts...))
+	shard, err := world.NewWithOptions(world.Options{}, world.Module("game", parts...))
 	require.NoError(t, err)
 
 	return shard

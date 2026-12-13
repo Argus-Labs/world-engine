@@ -132,7 +132,7 @@ func build(opts *Options, genesis time.Time, mods []world.ModuleDef) (*world.Wor
 		return nil, nil, err
 	}
 
-	sim, err := world.New(opts.worldOptions(genesis), mods...)
+	sim, err := world.NewWithOptions(opts.worldOptions(genesis), mods...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("host: build the shard: %w", err)
 	}

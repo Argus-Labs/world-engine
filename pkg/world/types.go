@@ -19,7 +19,7 @@ const MaxTickRate = int(time.Second)
 
 // TickInterval returns the fixed interval of a tick at rate ticks per second, zero meaning
 // DefaultTickRate. A rate that is negative or above MaxTickRate has no interval, and is an error
-// that wraps [ErrInvalidTickRate]: New returns it, and a host or a tool that takes a rate
+// that wraps [ErrInvalidTickRate]: NewWithOptions returns it, and a host or a tool that takes a rate
 // checks it with this before it starts anything.
 func TickInterval(rate int) (time.Duration, error) {
 	switch {
@@ -33,7 +33,7 @@ func TickInterval(rate int) (time.Duration, error) {
 	return time.Second / time.Duration(rate), nil
 }
 
-// Registration errors, returned by New.
+// Registration errors, returned during world initialization.
 var (
 	ErrEmptyModuleName         = errors.New("world: module name must not be empty")
 	ErrDuplicateModule         = errors.New("world: duplicate module name")

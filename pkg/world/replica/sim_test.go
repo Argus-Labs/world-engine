@@ -34,7 +34,7 @@ func newLoad(tb testing.TB, count, players int, matched bool) *load {
 		every = 4
 	}
 
-	shard, err := world.New(world.Options{}, loadtest.Module(every))
+	shard, err := world.NewWithOptions(world.Options{}, loadtest.Module(every))
 	require.NoError(tb, err)
 	catalog, err := wire.BindText(shard.Schema(), loadtest.WireLock(), loadtest.WireCodecs()...)
 	require.NoError(tb, err)

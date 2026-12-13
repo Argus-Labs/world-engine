@@ -27,7 +27,7 @@ applies what the shard sends with a `replica.Mirror`:
 - `replica.NewMirror(catalog)` applies each message `ClientSession.Receive` returns, and its
   `Hello` writes the hello for `Open`. The catalog binds the game's types to its lock, as the
   templates' `TestLockMatchesTheGame` does: pass the `Schema()` of
-  `world.New(world.Options{}, game.Modules()...)`, `game.WireLock()` and
+  `world.New(game.Modules()...)`, `game.WireLock()` and
   `game.WireCodecs()...` to `wire.BindText`.
 
 `go doc github.com/argus-labs/world-engine/pkg/world/transport` and

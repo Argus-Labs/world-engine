@@ -383,7 +383,7 @@ func TestMetrics(t *testing.T) {
 	// One series per system of the schedule, one value per tick. The tick that aborted ran its
 	// systems up to the one that panicked, and then all of them again.
 	systems := got.histogram(t, host.MetricSystemDuration, "world.system.name")
-	shard, err := world.New(world.Options{}, mods...)
+	shard, err := world.NewWithOptions(world.Options{}, mods...)
 	require.NoError(t, err)
 
 	want := shard.Schedule()
@@ -563,7 +563,7 @@ func TestTickSpans(t *testing.T) {
 	require.Eventually(t, func() bool { return link.committed() >= 10 }, 30*time.Second, time.Millisecond)
 	require.NoError(t, r.stop())
 
-	shard, err := world.New(world.Options{}, mods...)
+	shard, err := world.NewWithOptions(world.Options{}, mods...)
 	require.NoError(t, err)
 
 	schedule := shard.Schedule()

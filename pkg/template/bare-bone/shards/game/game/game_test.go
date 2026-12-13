@@ -18,7 +18,7 @@ import (
 func TestLockMatchesTheGame(t *testing.T) {
 	t.Parallel()
 
-	w, err := world.New(world.Options{}, game.Modules()...)
+	w, err := world.NewWithOptions(world.Options{}, game.Modules()...)
 	require.NoError(t, err)
 
 	_, err = wire.BindText(w.Schema(), game.WireLock(), game.WireCodecs()...)

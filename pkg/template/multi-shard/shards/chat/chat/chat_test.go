@@ -52,7 +52,7 @@ func lines(w *worldtest.Harness, owners ...world.Identity) []chat.Line {
 func TestLockMatchesTheGame(t *testing.T) {
 	t.Parallel()
 
-	w, err := world.New(world.Options{}, chat.Modules(chat.Config{Project: project})...)
+	w, err := world.NewWithOptions(world.Options{}, chat.Modules(chat.Config{Project: project})...)
 	require.NoError(t, err)
 
 	catalog, err := wire.BindText(w.Schema(), chat.WireLock(), chat.WireCodecs()...)

@@ -41,7 +41,7 @@ func gameV1(t *testing.T) *world.World {
 		Number uint32
 	}
 
-	shard, err := world.New(world.Options{}, world.Module("game",
+	shard, err := world.NewWithOptions(world.Options{}, world.Module("game",
 		world.Component[Health](world.Public),
 		world.Component[Legacy](world.Public),
 		world.Singleton[Round](world.Public),
@@ -89,7 +89,7 @@ func gameV2(t *testing.T) (*world.World, func(e world.Entity) (int, int, int, bo
 		Number uint32
 	}
 
-	shard, err := world.New(world.Options{}, world.Module("game",
+	shard, err := world.NewWithOptions(world.Options{}, world.Module("game",
 		world.Component[Mana](world.Public),
 		world.Component[Health](world.Public),
 		world.Singleton[Round](world.Public),
@@ -164,7 +164,7 @@ func TestBootRefusesAMismatchedLock(t *testing.T) {
 func TestBindUsesGeneratedCodecs(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.New(world.Options{},
+	shard, err := world.NewWithOptions(world.Options{},
 		world.Module("gen", world.Singleton[Pair](), world.Singleton[Leaf]()))
 	require.NoError(t, err)
 
@@ -323,7 +323,7 @@ func TestDecodeStateRefusesAnotherSchema(t *testing.T) {
 	}
 
 	shardOf := func(module string, option world.Part, row any) (*world.World, *wire.Lock, *wire.Catalog) {
-		shard, err := world.New(world.Options{}, world.Module(module, option))
+		shard, err := world.NewWithOptions(world.Options{}, world.Module(module, option))
 		require.NoError(t, err)
 
 		_, err = shard.Spawn("p:alice", row)
@@ -377,7 +377,7 @@ func TestDecodeStateRefusesAnotherSchema(t *testing.T) {
 		"other field count": {"bank", world.Component[Pouch](), false},
 	}
 	for name, other := range others {
-		shard, err := world.New(world.Options{}, world.Module(other.module, other.option))
+		shard, err := world.NewWithOptions(world.Options{}, world.Module(other.module, other.option))
 		require.NoError(t, err, name)
 
 		lock, catalog := bindShard(t, shard)

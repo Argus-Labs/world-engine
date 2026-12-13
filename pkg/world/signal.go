@@ -136,6 +136,8 @@ func lookupSignal[T any](s *World) (*signal[T], error) {
 // SignalsOf returns the signals of type T sent during the most recent tick, in stream order. It is
 // for tests and debugging: a signal is not an output of the world.
 func SignalsOf[T any](s *World) []T {
+	s.ready()
+
 	sig, err := lookupSignal[T](s)
 	if err != nil || len(sig.items) == 0 {
 		return nil

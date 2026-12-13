@@ -352,7 +352,7 @@ func TestNaNsAreOneValueInTheDigest(t *testing.T) {
 	t.Parallel()
 
 	build := func(bits uint64) *world.World {
-		s, err := world.New(world.Options{}, world.Module("m",
+		s, err := world.NewWithOptions(world.Options{}, world.Module("m",
 			world.Component[floatComp](),
 			world.Component[roughComp](),
 			world.Command[floatCmd](),

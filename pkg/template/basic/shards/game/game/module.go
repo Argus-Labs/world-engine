@@ -12,9 +12,9 @@ import (
 )
 
 // Modules lists the modules that make up the world, in execution order.
-// The host, tests and `world gen` all use this list.
+// Run and Tick use the same modules. `world gen` supplies WireModules.
 func Modules() []world.ModuleDef {
-	return []world.ModuleDef{
+	return WireModules(
 		transport.Module(),
 		world.Module("game",
 			world.Component[PlayerTag](world.Public),
@@ -38,5 +38,5 @@ func Modules() []world.ModuleDef {
 			world.System[AttackPlayerSystem](),
 			world.System[GraveyardSystem](),
 		),
-	}
+	)
 }

@@ -19,7 +19,7 @@ func fuzzRand() *rand.Rand {
 // FuzzDecode feeds the row decoder arbitrary bytes. It must answer with a value or an error and
 // never panic, and a value it accepts must encode to bytes that decode to the same value.
 func FuzzDecode(f *testing.F) {
-	shard, err := world.New(world.Options{}, world.Module("fuzz", world.Singleton[Everything]()))
+	shard, err := world.NewWithOptions(world.Options{}, world.Module("fuzz", world.Singleton[Everything]()))
 	require.NoError(f, err)
 
 	_, catalog := bindShard(f, shard)
@@ -103,7 +103,7 @@ func fuzzHost(body any) world.Input {
 func newFuzzShard(t testing.TB) *world.World {
 	t.Helper()
 
-	shard, err := world.New(world.Options{}, world.Module("fuzz",
+	shard, err := world.NewWithOptions(world.Options{}, world.Module("fuzz",
 		world.Component[fuzzOwned](),
 		world.Component[Pair](),
 		world.Singleton[fuzzClock](),

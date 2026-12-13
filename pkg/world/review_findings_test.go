@@ -530,7 +530,7 @@ func TestReviewFinding_HandlesTheBinderCannotReach(t *testing.T) {
 		var err error
 
 		escaped := rvPanicOf(func() {
-			_, err = world.New(world.Options{},
+			_, err = world.NewWithOptions(world.Options{},
 				world.Module("rv", world.Component[rvHP](), world.System[rvPtrHandleSystem]()))
 		})
 
@@ -544,7 +544,7 @@ func TestReviewFinding_HandlesTheBinderCannotReach(t *testing.T) {
 	t.Run("handle inside an array", func(t *testing.T) {
 		t.Parallel()
 
-		s, err := world.New(world.Options{},
+		s, err := world.NewWithOptions(world.Options{},
 			world.Module("rv", world.Component[rvHP](), world.System[rvArrayHandleSystem]()))
 		if err != nil {
 			return // refused at startup: correct

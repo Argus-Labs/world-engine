@@ -126,7 +126,7 @@ type creepRun struct {
 func measureCreep(t *testing.T, run creepRun) (map[world.Identity]creepResult, int) {
 	t.Helper()
 
-	s, err := world.New(world.Options{TickRate: run.hz},
+	s, err := world.NewWithOptions(world.Options{TickRate: run.hz},
 		physics.Module(physics.Config{Gravity: vec(0, -10)}))
 	require.NoError(t, err)
 	buildCreepScene(t, s, run.sleep)

@@ -1,15 +1,15 @@
-// Package world runs deterministic game simulations in memory.
+// Package world builds and runs deterministic game simulations.
 //
 // Build a [World] with [New] and one or more modules. A module declares state,
 // commands, events and systems. A system accesses the world through handles
-// such as [Read], [Write], [Cmds] and [Emit], bound once at construction.
+// such as [Read], [Write], [Cmds] and [Emit], bound when the simulation starts.
 //
 // Call [World.Tick] to advance the simulation by one fixed step. It returns
-// a [ChangeSet], command replies and a state digest. The world reads no clock,
+// a [ChangeSet], command replies and a state digest. An in-memory simulation reads no clock,
 // performs no I/O and starts no goroutines. The same state, inputs and modules
 // produce the same next state.
 //
-// For a networked game, the host runs a world as a shard. It drives the ticks,
+// Call [World.Run] on a fresh world to serve it as a shard. It drives ticks,
 // accepts player connections and records inputs in a journal for replay.
 //
 // // # State rules

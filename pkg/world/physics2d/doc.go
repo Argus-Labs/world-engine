@@ -6,7 +6,7 @@
 // Add the module to the world, and give an entity a [Transform2D], a [Velocity2D] and a
 // [PhysicsBody2D] to have it simulated:
 //
-//	w, err := world.New(opts,
+//	w, err := world.NewWithOptions(opts,
 //		physics2d.Module(physics2d.Config{Gravity: physics2d.Vec2{Y: -10}}),
 //		world.Module("game", world.Component[Hero]()),
 //	)

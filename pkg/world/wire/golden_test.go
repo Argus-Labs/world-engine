@@ -342,7 +342,7 @@ func goldenOutbox() []world.Posted[kitchen.Parcel] {
 func goldenShard(t *testing.T) *world.World {
 	t.Helper()
 
-	shard, err := world.New(world.Options{}, kitchen.Module(), pantry.Module())
+	shard, err := world.NewWithOptions(world.Options{}, kitchen.Module(), pantry.Module())
 	require.NoError(t, err)
 
 	scalars, shapes := goldenScalars(), goldenShapes()
@@ -582,7 +582,7 @@ func TestGoldenBytes(t *testing.T) {
 		"the snapshot does not end with the outbox's message IDs and destinations")
 
 	// The checked-in snapshot restores, and the restored state writes the same snapshot.
-	restored, err := world.New(world.Options{}, kitchen.Module(), pantry.Module())
+	restored, err := world.NewWithOptions(world.Options{}, kitchen.Module(), pantry.Module())
 	require.NoError(t, err)
 
 	source, err := wire.DecodeState(fx.generated, golden["snapshot"])

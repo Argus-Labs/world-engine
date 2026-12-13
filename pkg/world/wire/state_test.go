@@ -520,7 +520,7 @@ func TestSnapshotRejectsMalformed(t *testing.T) {
 func TestEncodeStateNeedsItsOwnCatalog(t *testing.T) {
 	t.Parallel()
 
-	other, err := world.New(world.Options{}, world.Module("other", world.Singleton[Pair]()))
+	other, err := world.NewWithOptions(world.Options{}, world.Module("other", world.Singleton[Pair]()))
 	require.NoError(t, err)
 
 	_, catalog := bindShard(t, other)
@@ -539,7 +539,7 @@ func TestRestoreKeepsTheDigestOfFloats(t *testing.T) {
 	fx := kitchenFixture(t)
 
 	build := func(heat kitchen.Heat, best kitchen.Vec, ratios ...kitchen.Ratio) *world.World {
-		shard, err := world.New(world.Options{}, kitchen.Module(), pantry.Module())
+		shard, err := world.NewWithOptions(world.Options{}, kitchen.Module(), pantry.Module())
 		require.NoError(t, err)
 
 		_, err = shard.Spawn("p:alice",
@@ -560,7 +560,7 @@ func TestRestoreKeepsTheDigestOfFloats(t *testing.T) {
 		snapshot, err := wire.DecodeState(fx.generated, encoded)
 		require.NoError(t, err)
 
-		fresh, err := world.New(world.Options{}, kitchen.Module(), pantry.Module())
+		fresh, err := world.NewWithOptions(world.Options{}, kitchen.Module(), pantry.Module())
 		require.NoError(t, err)
 		require.NoError(t, fresh.Load(snapshot))
 

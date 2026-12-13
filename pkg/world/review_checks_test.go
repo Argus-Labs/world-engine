@@ -932,7 +932,7 @@ func TestReviewCheck_SystemThatSendsAndReceivesOneSignal(t *testing.T) {
 	middle, _ := world.GetSingleton[rvEchoLog](s)
 	assert.Equal(t, []int64{7, 1, 7, 1}, slices.Collect(middle.Seen.Values()), "signals do not cross ticks")
 
-	_, err := world.New(world.Options{}, world.Module("rv",
+	_, err := world.NewWithOptions(world.Options{}, world.Module("rv",
 		world.Signal[rvEcho](world.External),
 		world.Singleton[rvEchoLog](),
 		world.System[rvEchoMiddle](),
@@ -981,13 +981,13 @@ func TestReviewCheck_ValueClosedCorners(t *testing.T) {
 		"a pointer in a blank field":       world.Event[rvHoldsBlankPtr](),
 		"a List registered with a pointer": world.Component[world.List[*int]](),
 	} {
-		_, err := world.New(world.Options{}, world.Module("rv", part))
+		_, err := world.NewWithOptions(world.Options{}, world.Module("rv", part))
 		require.ErrorIs(t, err, world.ErrNotValueClosed, name)
 	}
 
 	// Accepted: a zero-size component, a type that reaches itself through a Map and an array, and
 	// a bare List as a component.
-	s, err := world.New(world.Options{}, world.Module("rv",
+	s, err := world.NewWithOptions(world.Options{}, world.Module("rv",
 		world.Component[rvMark](),
 		world.Component[rvLoop](),
 		world.Component[rvLoopPair](),

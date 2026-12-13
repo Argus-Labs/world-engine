@@ -9,8 +9,8 @@ description: Run, check and debug this World Engine game with the `world` CLI. U
   Use `go tool world` directly if the global CLI is absent and the project pins the tool.
 - Use `world check --json` after edits. Read the exit status and the last step. On failure,
   fix that step and rerun. Use `world vet --json` for individual findings.
-- A shard is a Go program under `shards/<shard>/`: `main.go` hands the game's modules to
-  `host.Main`. The game itself (components, commands, events, systems) is the **game package**
+- A shard is a Go program under `shards/<shard>/`: `main.go` creates a world and calls
+  `w.Run()`. The game itself (components, commands, events, systems) is the **game package**
   below it, the directory that holds `world.lock`: `shards/game/game` for the shard `game`.
 - `world start` runs the game as Docker containers: one network, one NATS and one Postgres per
   project, and one container per shard instance. A reverse proxy inside the `world start`

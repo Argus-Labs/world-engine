@@ -1142,10 +1142,10 @@ func newFzHarness(t *testing.T, data []byte) *fzHarness {
 func newFzHarnessWith(t *testing.T, data []byte, opts world.Options) *fzHarness {
 	t.Helper()
 
-	first, err := world.New(opts, fuzzModule())
+	first, err := world.NewWithOptions(opts, fuzzModule())
 	require.NoError(t, err)
 
-	second, err := world.New(world.Options{}, fuzzModuleFor(1))
+	second, err := world.NewWithOptions(world.Options{}, fuzzModuleFor(1))
 	require.NoError(t, err)
 
 	// A new shard has run its Init system.
@@ -1423,7 +1423,7 @@ func (h *fzHarness) check(t *testing.T) {
 func (h *fzHarness) finish(t *testing.T) {
 	t.Helper()
 
-	third, err := world.New(world.Options{}, fuzzModule())
+	third, err := world.NewWithOptions(world.Options{}, fuzzModule())
 	require.NoError(t, err)
 	require.NoError(t, third.Load(h.first.View()))
 	require.Equal(t, h.first.Digest(), third.Digest(), "Load(View) did not reproduce the digest")

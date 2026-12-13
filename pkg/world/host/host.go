@@ -178,7 +178,7 @@ func (h *Host) boot(mods []world.ModuleDef) error {
 	worldOpts.Log = shardLog(h.log)
 	worldOpts.Observer = h.observer
 
-	if h.world, err = world.New(worldOpts, mods...); err != nil {
+	if h.world, err = world.NewWithOptions(worldOpts, mods...); err != nil {
 		return fmt.Errorf("host: build the shard: %w", err)
 	}
 

@@ -38,7 +38,7 @@ func newSiblingLocks(t *testing.T) siblingLocks {
 	t.Helper()
 
 	schema := func(extra ...world.Part) wire.Schema {
-		shard, err := world.New(world.Options{TickRate: testTickRate}, probeModule(extra...),
+		shard, err := world.NewWithOptions(world.Options{TickRate: testTickRate}, probeModule(extra...),
 			transport.Module())
 		require.NoError(t, err)
 

@@ -83,7 +83,7 @@ func main() {
 
 	mods := []world.ModuleDef{world.Module("fixture", world.Command[Collect](), world.System[Collecting]())}
 
-	w, err := world.New(world.Options{}, mods...)
+	w, err := world.NewWithOptions(world.Options{}, mods...)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(host.ExitUsage)

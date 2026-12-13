@@ -111,7 +111,7 @@ func TestDerivedResourceInvalidation(t *testing.T) {
 
 	var index *resIndex
 
-	shard, err := world.New(world.Options{}, resModule(&index))
+	shard, err := world.NewWithOptions(world.Options{}, resModule(&index))
 	require.NoError(t, err)
 	require.NotNil(t, index)
 
@@ -166,7 +166,7 @@ func TestDerivedResourceInvalidation(t *testing.T) {
 
 	var otherIndex *resIndex
 
-	other, err := world.New(world.Options{}, resModule(&otherIndex))
+	other, err := world.NewWithOptions(world.Options{}, resModule(&otherIndex))
 	require.NoError(t, err)
 	require.NotSame(t, index, otherIndex, "each shard has its own instance")
 	require.NoError(t, other.Load(shard.View()))
@@ -331,7 +331,7 @@ func TestResourceFirstBuiltInRejectedCommandIsInvalidated(t *testing.T) {
 
 		var index *resIndex
 
-		shard, err := world.New(world.Options{}, world.Module("res",
+		shard, err := world.NewWithOptions(world.Options{}, world.Module("res",
 			world.Component[hpComp](),
 			world.Singleton[counterSingleton](),
 			world.Command[lazyCmd](),
@@ -495,7 +495,7 @@ func TestDerivedResourceRegistration(t *testing.T) {
 
 	var index *resIndex
 
-	shard, err := world.New(world.Options{}, resModule(&index))
+	shard, err := world.NewWithOptions(world.Options{}, resModule(&index))
 	require.NoError(t, err)
 
 	// A resource is not in the schema, and both of its users are in the schedule under its name.
@@ -511,7 +511,7 @@ func TestDerivedResourceRegistration(t *testing.T) {
 	assert.Equal(t, []string{"res.resIndex"}, shard.InitSchedule()[0].Resources)
 
 	build := func(parts ...world.Part) error {
-		_, buildErr := world.New(world.Options{}, world.Module("res", parts...))
+		_, buildErr := world.NewWithOptions(world.Options{}, world.Module("res", parts...))
 		return buildErr
 	}
 
@@ -568,10 +568,10 @@ func TestLogHandle(t *testing.T) {
 
 	recorder := &logRecorder{min: slog.LevelInfo}
 
-	shard, err := world.New(world.Options{Log: recorder}, logModule())
+	shard, err := world.NewWithOptions(world.Options{Log: recorder}, logModule())
 	require.NoError(t, err)
 
-	quiet, err := world.New(world.Options{}, logModule())
+	quiet, err := world.NewWithOptions(world.Options{}, logModule())
 	require.NoError(t, err)
 
 	tickBoth := func() {
@@ -624,7 +624,7 @@ func TestDiscardedLogDoesNotAllocate(t *testing.T) {
 		t.Skip("the race detector changes what escapes to the heap")
 	}
 
-	shard, err := world.New(world.Options{}, logModule())
+	shard, err := world.NewWithOptions(world.Options{}, logModule())
 	require.NoError(t, err)
 
 	tick := func() {
@@ -637,7 +637,7 @@ func TestDiscardedLogDoesNotAllocate(t *testing.T) {
 	require.Zero(t, testing.AllocsPerRun(100, tick))
 
 	// A replaying shard with a handler is as cheap.
-	loud, err := world.New(world.Options{Log: &logRecorder{}}, logModule())
+	loud, err := world.NewWithOptions(world.Options{Log: &logRecorder{}}, logModule())
 	require.NoError(t, err)
 
 	loud.SetReplaying(true)

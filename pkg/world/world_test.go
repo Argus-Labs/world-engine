@@ -413,7 +413,7 @@ func TestRegistrationErrors(t *testing.T) {
 			world.System[moveSystem](),
 		)
 
-		_, err := world.New(world.Options{}, mod)
+		_, err := world.NewWithOptions(world.Options{}, mod)
 		require.ErrorIs(t, err, world.ErrUndeclaredType)
 	})
 
@@ -421,7 +421,7 @@ func TestRegistrationErrors(t *testing.T) {
 		m1 := world.Module("m1", world.Component[hpComp]())
 		m2 := world.Module("m2", world.Component[hpComp]())
 
-		_, err := world.New(world.Options{}, m1, m2)
+		_, err := world.NewWithOptions(world.Options{}, m1, m2)
 		require.ErrorIs(t, err, world.ErrDuplicateType)
 	})
 
@@ -429,7 +429,7 @@ func TestRegistrationErrors(t *testing.T) {
 		m1 := world.Module("dup", world.Component[hpComp]())
 		m2 := world.Module("dup", world.Component[tagComp]())
 
-		_, err := world.New(world.Options{}, m1, m2)
+		_, err := world.NewWithOptions(world.Options{}, m1, m2)
 		require.ErrorIs(t, err, world.ErrDuplicateModule)
 	})
 
@@ -439,7 +439,7 @@ func TestRegistrationErrors(t *testing.T) {
 			world.System[badUnexportedSys](),
 		)
 
-		_, err := world.New(world.Options{}, mod)
+		_, err := world.NewWithOptions(world.Options{}, mod)
 		require.ErrorIs(t, err, world.ErrUnexportedField)
 	})
 
@@ -450,13 +450,13 @@ func TestRegistrationErrors(t *testing.T) {
 			world.System[secondPanicSystem](),
 		)
 
-		_, err := world.New(world.Options{}, mod)
+		_, err := world.NewWithOptions(world.Options{}, mod)
 		require.ErrorIs(t, err, world.ErrDuplicateCommandHandler)
 	})
 
 	t.Run("pointer component rejected", func(t *testing.T) {
 		mod := world.Module("ptr", world.Component[*hpComp]())
-		_, err := world.New(world.Options{}, mod)
+		_, err := world.NewWithOptions(world.Options{}, mod)
 		require.ErrorIs(t, err, world.ErrInvalidType)
 	})
 }
@@ -607,7 +607,7 @@ func TestDirtyChangeSetAndWireIdentity(t *testing.T) {
 
 func TestTickPlusRounding(t *testing.T) {
 	mod := world.Module("clock", world.Component[hpComp]())
-	_, err := world.New(world.Options{TickRate: 20}, mod)
+	_, err := world.NewWithOptions(world.Options{TickRate: 20}, mod)
 	require.NoError(t, err)
 
 	tk := world.Tick{Number: 10}
@@ -647,7 +647,7 @@ func TestSystemConfigInjection(t *testing.T) {
 		world.Component[hpComp](),
 		world.System(configSys{Multiplier: 1}, configSys{Multiplier: 2}),
 	)
-	_, err := world.New(world.Options{}, bad)
+	_, err := world.NewWithOptions(world.Options{}, bad)
 	require.ErrorIs(t, err, world.ErrInvalidSystem)
 	assert.NotErrorIs(t, err, world.ErrDuplicateType)
 }

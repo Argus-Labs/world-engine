@@ -70,7 +70,7 @@ func rvEnt(index, gen uint32) world.Entity {
 func rvShard(t *testing.T, mods ...world.ModuleDef) *world.World {
 	t.Helper()
 
-	s, err := world.New(world.Options{}, mods...)
+	s, err := world.NewWithOptions(world.Options{}, mods...)
 	require.NoError(t, err)
 
 	return s

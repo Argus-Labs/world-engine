@@ -377,9 +377,19 @@ func TestLinkedShardOnTheGeneratedLock(t *testing.T) {
 	assert.Zero(t, crashed.Unverified)
 	assert.Nil(t, crashed.Halt)
 
+	// A busy writer may replace a queued snapshot with a newer one. Wait for
+	// genesis and three periodic snapshots to reach disk, then advance beyond
+	// the latest one so a clean stop must write a distinct final snapshot.
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		files, err := filepath.Glob(filepath.Join(dir, "*.snap"))
+		assert.NoError(c, err)
+		assert.GreaterOrEqual(c, len(files), 4, files)
+	}, shardtest.Timeout, 10*time.Millisecond)
+
+	current, _ := first.Tick()
+	first.WaitForTick(current + 1)
 	first.Stop()
 
-	// Snapshots: one at the start, one every 40 ticks, and the last one of the clean stop.
 	snapshots, err := filepath.Glob(filepath.Join(dir, "*.snap"))
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, len(snapshots), 5, snapshots)

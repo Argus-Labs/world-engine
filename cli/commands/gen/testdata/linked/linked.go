@@ -92,9 +92,9 @@ func Module() world.ModuleDef {
 
 // Modules returns the shard's manifest: the framework's two modules and the game's own.
 func Modules() []world.ModuleDef {
-	return []world.ModuleDef{
+	return WireModules(
 		transport.Module(),
 		isc.Module(),
 		Module(),
-	}
+	)
 }

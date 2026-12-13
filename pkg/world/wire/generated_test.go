@@ -70,7 +70,7 @@ func newFixture(
 func kitchenFixture(t testing.TB) *fixture {
 	t.Helper()
 
-	shard, err := world.New(world.Options{}, kitchen.Module(), pantry.Module())
+	shard, err := world.NewWithOptions(world.Options{}, kitchen.Module(), pantry.Module())
 	require.NoError(t, err)
 
 	return newFixture(t, "kitchen", shard, kitchen.WireLock(), append(kitchen.WireCodecs(), pantry.WireCodecs()...)...)

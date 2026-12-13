@@ -74,7 +74,7 @@ func (s diffTaker) Run(world.Tick) {
 func diffResult(t *testing.T) world.TickResult {
 	t.Helper()
 
-	primary, err := world.New(world.Options{}, world.Module("diff",
+	primary, err := world.NewWithOptions(world.Options{}, world.Module("diff",
 		world.Component[diffCell](),
 		world.Singleton[diffTotal](),
 		world.Queue[diffJob](),
@@ -225,7 +225,7 @@ func (s diffPoster) Run(tick world.Tick) {
 func diffPostResult(t *testing.T) world.TickResult {
 	t.Helper()
 
-	primary, err := world.New(world.Options{}, world.Module("diff",
+	primary, err := world.NewWithOptions(world.Options{}, world.Module("diff",
 		world.Outbox[diffMail](),
 		world.System[diffPoster](),
 	))

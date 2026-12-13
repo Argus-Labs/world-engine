@@ -145,7 +145,7 @@ func TestEffectOrderAcrossTypesFollowsTheSchedule(t *testing.T) {
 	newBank := func(t *testing.T) *world.World {
 		t.Helper()
 
-		shard, err := world.New(world.Options{}, isc.Module(), world.Module("bank",
+		shard, err := world.NewWithOptions(world.Options{}, isc.Module(), world.Module("bank",
 			world.Singleton[Balance](),
 			world.Command[Credit](world.From(world.Shards)),
 			world.Command[Spend](world.From(world.Shards)),
@@ -202,7 +202,7 @@ func TestOneCommandTypeKeepsDependentOperationsInOrder(t *testing.T) {
 	newBank := func(t *testing.T, bank OrderedBank) *world.World {
 		t.Helper()
 
-		shard, err := world.New(world.Options{}, isc.Module(), world.Module("bank",
+		shard, err := world.NewWithOptions(world.Options{}, isc.Module(), world.Module("bank",
 			world.Singleton[Balance](),
 			world.Command[BankOp](world.From(world.Shards)),
 			world.Outbox[Refused](),

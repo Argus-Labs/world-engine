@@ -144,7 +144,7 @@ func TestDebugService(t *testing.T) {
 	assert.Equal(t, opts.Lock, info.Msg.GetLock())
 	assert.Equal(t, r.host.StreamEpoch(), info.Msg.GetStreamEpoch())
 
-	sim, err := world.New(world.Options{}, mods...)
+	sim, err := world.NewWithOptions(world.Options{}, mods...)
 	require.NoError(t, err)
 
 	schedule := sim.Schedule()

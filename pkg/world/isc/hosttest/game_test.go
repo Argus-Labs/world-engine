@@ -303,7 +303,7 @@ func (g game) modules() []world.ModuleDef {
 // The catalog is bound to a shard built here and thrown away. A link looks its codecs up by Go
 // type, so it serves the shard the host builds from the same modules.
 func wireOf(mods []world.ModuleDef) (string, *wire.Catalog, error) {
-	shard, err := world.New(world.Options{}, mods...)
+	shard, err := world.NewWithOptions(world.Options{}, mods...)
 	if err != nil {
 		return "", nil, fmt.Errorf("build the game: %w", err)
 	}

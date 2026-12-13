@@ -383,7 +383,7 @@ func TestSleepingSceneIsUntouchedByRebuilds(t *testing.T) {
 	t.Parallel()
 
 	run := func(every int) []matrixRecord {
-		s, err := world.New(world.Options{TickRate: tickRate},
+		s, err := world.NewWithOptions(world.Options{TickRate: tickRate},
 			physics.Module(physics.Config{Gravity: vec(0, -10)}))
 		require.NoError(t, err)
 		buildCreepScene(t, s, true)

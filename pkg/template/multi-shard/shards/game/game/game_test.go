@@ -63,7 +63,7 @@ func join(t *testing.T, w *worldtest.Harness, id world.Identity) world.Entity {
 func TestLockMatchesTheGame(t *testing.T) {
 	t.Parallel()
 
-	w, err := world.New(world.Options{}, modules()...)
+	w, err := world.NewWithOptions(world.Options{}, modules()...)
 	require.NoError(t, err)
 
 	catalog, err := wire.BindText(w.Schema(), game.WireLock(), game.WireCodecs()...)

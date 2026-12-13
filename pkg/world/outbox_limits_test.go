@@ -92,7 +92,7 @@ func limSize(schema []world.SchemaEntry) (func(world.OutboxMessage) int, error) 
 func limShard(t *testing.T, limits world.OutboxLimits) *world.World {
 	t.Helper()
 
-	shard, err := world.New(world.Options{Outbox: limits}, world.Module("lim",
+	shard, err := world.NewWithOptions(world.Options{Outbox: limits}, world.Module("lim",
 		world.Outbox[limNote](),
 		world.Command[limSend](),
 		world.Singleton[limTally](),
@@ -256,7 +256,7 @@ func TestOutboxLimitsAreChecked(t *testing.T) {
 		"message bytes alone": {MessageBytes: 10},
 		"size fails":          {Bytes: 10, Size: failing},
 	} {
-		_, err := world.New(world.Options{Outbox: limits}, world.Module("lim",
+		_, err := world.NewWithOptions(world.Options{Outbox: limits}, world.Module("lim",
 			world.Outbox[limNote](), world.Command[limSend](), world.Singleton[limTally](),
 			world.System[limPoster](),
 		))

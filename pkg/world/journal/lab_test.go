@@ -407,7 +407,7 @@ func newLabWith(tb testing.TB, cfg labConfig) *lab {
 }
 
 func buildLab(cfg labConfig) (*lab, error) {
-	shard, err := world.New(world.Options{Log: cfg.log}, labModule(cfg))
+	shard, err := world.NewWithOptions(world.Options{Log: cfg.log}, labModule(cfg))
 	if err != nil {
 		return nil, err
 	}

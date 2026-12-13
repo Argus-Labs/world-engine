@@ -204,7 +204,7 @@ type matrixConfig struct {
 func newMatrixShard(t testing.TB, cfg matrixConfig) *world.World {
 	t.Helper()
 
-	s, err := world.New(world.Options{TickRate: cfg.tickRate},
+	s, err := world.NewWithOptions(world.Options{TickRate: cfg.tickRate},
 		world.Module("before", world.Singleton[probedBefore](),
 			world.System(probeBeforeStep{GatherAlways: cfg.gatherAlways})),
 		physics.Module(physics.Config{Gravity: vec(0, -10), Workers: cfg.workers}),

@@ -103,7 +103,7 @@ func benchNewWorld(b *testing.B, mods ...world.ModuleDef) *benchShard {
 	s := &benchShard{b: b, ask: new(func(q physics.Query))}
 	mods = append(mods, world.Module("benchprobe", world.System(benchProbe{ask: s.ask})))
 
-	shard, err := world.New(world.Options{TickRate: benchTickRate}, mods...)
+	shard, err := world.NewWithOptions(world.Options{TickRate: benchTickRate}, mods...)
 	if err != nil {
 		b.Fatalf("New: %v", err)
 	}

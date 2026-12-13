@@ -43,7 +43,7 @@ func (o TickOutcome) String() string {
 // would have with no observer, because code that is not part of the simulation must not decide
 // what a tick computes. [World.ObserverPanics] counts the panics dropped.
 //
-// The world does not call the observer from New, where the Init systems build the genesis
+// The world does not call the observer during startup, when the Init systems build the genesis
 // state, from an edit made outside a tick, or from Checkpoint, Restore and Load. It does call it
 // for every tick a journal replays: a replayed tick is a tick like any other to the world, and the
 // host that set [World.SetReplaying] knows what to do with its timings.
@@ -68,6 +68,7 @@ type Observer interface {
 // ObserverPanics returns how many panics the world has recovered from its Observer and dropped,
 // and the value of the most recent one. It is a diagnostic, not state.
 func (s *World) ObserverPanics() (uint64, any) {
+	s.ready()
 	return s.observerPanics, s.observerPanic
 }
 

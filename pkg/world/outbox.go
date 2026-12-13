@@ -20,7 +20,7 @@ var (
 	// ErrMessageTooLarge is what Post.To returns for a message larger than
 	// OutboxLimits.MessageBytes. Nothing is posted.
 	ErrMessageTooLarge = errors.New("world: the message is larger than the outbox allows")
-	// ErrInvalidLimits reports OutboxLimits New cannot use.
+	// ErrInvalidLimits reports invalid OutboxLimits.
 	ErrInvalidLimits = errors.New("world: invalid outbox limits")
 )
 
@@ -46,7 +46,7 @@ type OutboxLimits struct {
 	// MessageBytes is the size, as Size measures it, of the largest message the world may post.
 	// Zero means no limit.
 	MessageBytes int
-	// Size measures messages as they will travel. New calls it once, with the world's
+	// Size measures messages as they will travel. Initialization calls it once, with the world's
 	// schema, for the function that measures each post, and each message a Load brings in. That
 	// function must give the same size for the same message whenever and wherever it is called:
 	// it sees nothing else. Bytes and MessageBytes need it.
@@ -358,6 +358,8 @@ func PostedOf[T any](changes ChangeSet) []Posted[T] {
 // OutboxOf returns a copy of what outbox T holds: the messages posted and not yet acknowledged,
 // oldest first. It returns nil when T is not a registered outbox.
 func OutboxOf[T any](s *World) []Posted[T] {
+	s.ready()
+
 	box, err := lookupOutbox[T](s)
 	if err != nil || len(box.items) == 0 {
 		return nil

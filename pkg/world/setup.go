@@ -75,31 +75,38 @@ func (s *World) Destroy(e Entity) {
 
 // Alive reports whether e is a live entity.
 func (s *World) Alive(e Entity) bool {
+	s.ready()
 	return s.ents.alive(e)
 }
 
 // Owner returns e's owner, or "" if e is not alive.
 func (s *World) Owner(e Entity) Identity {
+	s.ready()
 	return s.ents.owner(e)
 }
 
 // Parent returns the entity e was spawned as a child of, or zero if e is a root or is not alive.
 func (s *World) Parent(e Entity) Entity {
+	s.ready()
 	return s.ents.parent(e)
 }
 
 // Children yields e's live children in spawn order.
 func (s *World) Children(e Entity) iter.Seq[Entity] {
+	s.ready()
 	return s.ents.children(e)
 }
 
 // OwnedBy yields the live entities id owns, children included, in spawn order.
 func (s *World) OwnedBy(id Identity) iter.Seq[Entity] {
+	s.ready()
 	return s.ents.ownedBy(id)
 }
 
 // Get reads e's row of component T.
 func Get[T any](s *World, e Entity) (T, bool) {
+	s.ready()
+
 	tbl, err := lookupTable[T](s)
 	if err != nil {
 		var zero T
@@ -111,12 +118,17 @@ func Get[T any](s *World, e Entity) (T, bool) {
 
 // Has reports whether e has a row of component T.
 func Has[T any](s *World, e Entity) bool {
+	s.ready()
+
 	tbl, err := lookupTable[T](s)
+
 	return err == nil && tbl.find(e) >= 0
 }
 
 // Set inserts or replaces e's row of component T.
 func Set[T any](s *World, e Entity, v T) error {
+	s.ready()
+
 	tbl, err := lookupTable[T](s)
 	if err != nil {
 		return fmt.Errorf("%w: %s", ErrUnregisteredComponent, reflect.TypeFor[T]().String())
@@ -137,6 +149,8 @@ func Set[T any](s *World, e Entity, v T) error {
 
 // Delete removes e's row of component T, if it has one.
 func Delete[T any](s *World, e Entity) error {
+	s.ready()
+
 	tbl, err := lookupTable[T](s)
 	if err != nil {
 		return fmt.Errorf("%w: %s", ErrUnregisteredComponent, reflect.TypeFor[T]().String())
@@ -153,6 +167,8 @@ func Delete[T any](s *World, e Entity) error {
 
 // GetSingleton reads singleton T.
 func GetSingleton[T any](s *World) (T, bool) {
+	s.ready()
+
 	cell, err := lookupSingleton[T](s)
 	if err != nil {
 		var zero T
@@ -164,6 +180,8 @@ func GetSingleton[T any](s *World) (T, bool) {
 
 // SetSingleton replaces singleton T.
 func SetSingleton[T any](s *World, v T) error {
+	s.ready()
+
 	cell, err := lookupSingleton[T](s)
 	if err != nil {
 		return fmt.Errorf("%w: %s", ErrUnregisteredSingleton, reflect.TypeFor[T]().String())
@@ -181,6 +199,8 @@ func SetSingleton[T any](s *World, v T) error {
 
 // PushQueue appends v at the back of queue T.
 func PushQueue[T any](s *World, v T) error {
+	s.ready()
+
 	q, err := lookupQueue[T](s)
 	if err != nil {
 		return fmt.Errorf("%w: %s", ErrUnregisteredQueue, reflect.TypeFor[T]().String())
@@ -199,6 +219,8 @@ func PushQueue[T any](s *World, v T) error {
 // QueueItems returns a copy of what queue T holds, front first, or nil when T is not a registered
 // queue.
 func QueueItems[T any](s *World) []T {
+	s.ready()
+
 	q, err := lookupQueue[T](s)
 	if err != nil {
 		return nil

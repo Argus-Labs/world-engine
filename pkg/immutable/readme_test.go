@@ -280,18 +280,18 @@ func TestReadme_WhatAShardRefuses(t *testing.T) {
 		{world.Singleton[readmePlainMap](), "readmePlainMap.Table is a raw map; use world.Map"},
 		{world.Component[readmePointers](), "readmePointers.Items[] is a pointer"},
 	} {
-		_, err := world.New(world.Options{}, world.Module("readme", tc.part))
+		_, err := world.NewWithOptions(world.Options{}, world.Module("readme", tc.part))
 		require.ErrorIs(t, err, world.ErrNotValueClosed, tc.why)
 		require.ErrorContains(t, err, tc.why)
 	}
 
 	// time.Time holds a pointer behind fields no codec can read, and the unexported field is
 	// found first.
-	_, err := world.New(world.Options{}, world.Module("readme", world.Component[readmeTimes]()))
+	_, err := world.NewWithOptions(world.Options{}, world.Module("readme", world.Component[readmeTimes]()))
 	require.ErrorIs(t, err, world.ErrUnexportedStateField)
 
 	// The same lists and tables as List and Map are accepted, under either name.
-	_, err = world.New(world.Options{}, world.Module("readme",
+	_, err = world.NewWithOptions(world.Options{}, world.Module("readme",
 		world.Component[Inventory](),
 		world.Component[Threat](),
 		world.Singleton[world.List[Item]](),

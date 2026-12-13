@@ -34,6 +34,7 @@ type StateView struct {
 
 // View returns a view of the world's state.
 func (s *World) View() StateView {
+	s.ready()
 	return StateView{s: s}
 }
 

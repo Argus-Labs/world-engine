@@ -113,7 +113,7 @@ func obsShard(t *testing.T) (*world.World, *obsRecorder) {
 
 	rec := &obsRecorder{}
 
-	shard, err := world.New(world.Options{Observer: rec}, obsModule())
+	shard, err := world.NewWithOptions(world.Options{Observer: rec}, obsModule())
 	require.NoError(t, err)
 
 	return shard, rec
@@ -252,7 +252,7 @@ func TestObserverSilentOutsideTicks(t *testing.T) {
 	checkpoint := shard.Checkpoint()
 	require.NoError(t, shard.Restore(checkpoint))
 
-	other, err := world.New(world.Options{}, obsModule())
+	other, err := world.NewWithOptions(world.Options{}, obsModule())
 	require.NoError(t, err)
 	require.NoError(t, shard.Load(other.View()))
 
@@ -358,7 +358,7 @@ func TestObserverPanicIsDropped(t *testing.T) {
 func TestObserverPanicLeavesTickResult(t *testing.T) {
 	t.Parallel()
 
-	plain, err := world.New(world.Options{}, obsModule())
+	plain, err := world.NewWithOptions(world.Options{}, obsModule())
 	require.NoError(t, err)
 
 	// The observer also calls Tick on the shard it observes. A shard refuses a call made from
@@ -367,7 +367,7 @@ func TestObserverPanicLeavesTickResult(t *testing.T) {
 
 	panicker := &obsPanicker{shard: &observed}
 
-	observed, err = world.New(world.Options{Observer: panicker}, obsModule())
+	observed, err = world.NewWithOptions(world.Options{Observer: panicker}, obsModule())
 	require.NoError(t, err)
 
 	for i, cmd := range []obsCmd{{}, {Panic: true}, {}, {Reset: true}, {}, {Panic: true}, {}} {

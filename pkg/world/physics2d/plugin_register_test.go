@@ -55,12 +55,12 @@ func TestRegister_RejectedShardLeavesModuleDefUsable(t *testing.T) {
 
 	def := physics.Module(physics.Config{Gravity: vec(0, -10)})
 
-	_, err := world.New(world.Options{TickRate: tickRate},
+	_, err := world.NewWithOptions(world.Options{TickRate: tickRate},
 		world.Module("clash", world.Component[physics.Transform2D]()), def)
 	require.ErrorIs(t, err, world.ErrDuplicateType)
 	require.ErrorContains(t, err, "physics2d.Transform2D")
 
-	fresh, err := world.New(world.Options{TickRate: tickRate}, def)
+	fresh, err := world.NewWithOptions(world.Options{TickRate: tickRate}, def)
 	require.NoError(t, err)
 
 	ball := registerDropBall(t, fresh)
@@ -75,11 +75,11 @@ func TestRegister_DuplicateModuleFailsCleanly(t *testing.T) {
 
 	def := physics.Module(physics.Config{})
 
-	_, err := world.New(world.Options{}, def, def)
+	_, err := world.NewWithOptions(world.Options{}, def, def)
 	require.ErrorIs(t, err, world.ErrDuplicateModule)
 	require.ErrorContains(t, err, physics.ModuleName)
 
-	_, err = world.New(world.Options{}, def, physics.Module(physics.Config{Gravity: vec(0, -10)}))
+	_, err = world.NewWithOptions(world.Options{}, def, physics.Module(physics.Config{Gravity: vec(0, -10)}))
 	require.ErrorIs(t, err, world.ErrDuplicateModule)
 }
 
@@ -90,10 +90,10 @@ func TestRegister_OneModuleDefServesTwoShards(t *testing.T) {
 
 	def := physics.Module(physics.Config{Gravity: vec(0, -10)})
 
-	first, err := world.New(world.Options{TickRate: tickRate}, def)
+	first, err := world.NewWithOptions(world.Options{TickRate: tickRate}, def)
 	require.NoError(t, err)
 
-	second, err := world.New(world.Options{TickRate: tickRate}, def)
+	second, err := world.NewWithOptions(world.Options{TickRate: tickRate}, def)
 	require.NoError(t, err)
 
 	ballFirst := registerDropBall(t, first)
@@ -118,13 +118,13 @@ func TestRegister_StageConfig(t *testing.T) {
 
 	staged := world.Options{TickRate: tickRate, Stages: []world.StageName{"input", sim}}
 
-	_, err := world.New(staged, physics.Module(physics.Config{}))
+	_, err := world.NewWithOptions(staged, physics.Module(physics.Config{}))
 	require.ErrorIs(t, err, world.ErrUnstagedSystem, "a shard with stages needs Config.Stage")
 
-	_, err = world.New(world.Options{TickRate: tickRate}, physics.Module(physics.Config{Stage: sim}))
+	_, err = world.NewWithOptions(world.Options{TickRate: tickRate}, physics.Module(physics.Config{Stage: sim}))
 	require.ErrorIs(t, err, world.ErrUnknownStage, "Config.Stage must be one of the shard's stages")
 
-	shard, err := world.New(staged, physics.Module(physics.Config{Gravity: vec(0, -10), Stage: sim}))
+	shard, err := world.NewWithOptions(staged, physics.Module(physics.Config{Gravity: vec(0, -10), Stage: sim}))
 	require.NoError(t, err)
 
 	for _, sys := range shard.Schedule() {
@@ -146,9 +146,9 @@ func TestRegister_ContactListenerBeforeTheStepIsRefused(t *testing.T) {
 	def := physics.Module(physics.Config{})
 	listener := world.Module("listener", world.System[registerEarlyListener]())
 
-	_, err := world.New(world.Options{}, listener, def)
+	_, err := world.NewWithOptions(world.Options{}, listener, def)
 	require.ErrorIs(t, err, world.ErrSignalNeverSent)
 
-	_, err = world.New(world.Options{}, def, listener)
+	_, err = world.NewWithOptions(world.Options{}, def, listener)
 	require.NoError(t, err, "the same listener after the step is accepted")
 }

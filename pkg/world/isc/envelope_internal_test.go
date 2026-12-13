@@ -22,7 +22,7 @@ type parcel struct {
 func parcelCatalog(t *testing.T) (*wire.Catalog, *world.SchemaEntry) {
 	t.Helper()
 
-	shard, err := world.New(world.Options{}, world.Module("post", world.Outbox[parcel]()))
+	shard, err := world.NewWithOptions(world.Options{}, world.Module("post", world.Outbox[parcel]()))
 	require.NoError(t, err)
 
 	schema, err := wire.Reflect(shard.Schema())

@@ -33,28 +33,33 @@ The ecosystem supports community plugins and preset shards for common game types
 ## The World Framework
 
 A **world** is one game simulation. It owns the entities, state and systems that run each tick.
-In Go, `world.New` creates a `*world.World` in memory from your game’s modules. You can
-drive it directly in a program or test without starting a server.
+Use your game’s modules to create a world and run it.
 
 ```go
-w, err := world.New(world.Options{TickRate: 30}, game.Modules()...)
-if err != nil {
-    return err
+func main() {
+    w := world.New(game.Modules()...)
+    w.Run()
 }
+```
 
-result, err := w.Tick(world.TickInput{})
+`Run` serves the world as a **shard**. It schedules ticks, handles player connections
+and journals inputs for recovery and replay. Most projects start with one shard.
+You can give chat or matchmaking its own shard when it needs to run independently.
+
+For a test, create the same world and advance it yourself. Each call to `Tick` takes
+one step in memory, without opening a network listener or a journal.
+
+```go
+w := world.New(game.Modules()...)
+result, err := w.Tick()
 if err != nil {
     return err
 }
 fmt.Println(result.Tick) // 1
 ```
 
-Each successful call to `Tick` advances the simulation by one step. Here a step represents 1/30 of a
-second. The caller decides when to take it.
-
-To serve players, the **host** runs a world as a **shard**. The host schedules ticks, handles
-connections and journals inputs for recovery and replay. Most projects start with one shard.
-You can give chat or matchmaking its own shard when it needs to run independently.
+Use `world.NewWithOptions(world.Options{TickRate: 30}, game.Modules()...)` for
+an in-memory world with custom settings and immediate validation.
 
 If you've worked with engines like Unity, Unreal, or Bevy, World will feel familiar. It uses the
 same ECS architecture and tick-based execution model, so you can focus on building your game.

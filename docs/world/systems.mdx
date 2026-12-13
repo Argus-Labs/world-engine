@@ -17,7 +17,7 @@ declares, `game.Score` for `Score` in module `game`.
 
 ```go
 func Modules() []world.ModuleDef {
-	return []world.ModuleDef{
+	return WireModules(
 		transport.Module(),
 		world.Module("game",
 			world.Component[Score](world.Public),
@@ -25,7 +25,7 @@ func Modules() []world.ModuleDef {
 			world.Event[Scored](world.To(func(e Scored) world.Identity { return e.Player })),
 			world.System[ScoreSystem](),
 		),
-	}
+	)
 }
 ```
 
@@ -44,13 +44,15 @@ func Modules() []world.ModuleDef {
 
 The starter declares the module list once. `transport.Module()` provides session signals, and
 `world.Module("game", ...)` declares your game. `world gen` reads the list to update `world.lock`.
-Use that same list everywhere you run the simulation.
+The generator also writes `WireModules` alongside the lock for a game with a
+`func Modules() []world.ModuleDef` manifest. It connects the server to your game’s
+protocol. You can use the same list for serving and testing.
 
 | Task | Call |
 | --- | --- |
-| Step a simulation in memory | `world.New(world.Options{}, game.Modules()...)` |
+| Step a simulation in memory | `world.New(game.Modules()...).Tick()` |
 | Test it with a manual clock | `worldtest.New(t, game.Modules()...)` |
-| [Run the server](/world/journal#running-a-shard) | `host.Main(opts, game.Modules()...)` |
+| [Run the server](/world/journal#running-a-shard) | `world.New(game.Modules()...).Run()` |
 
 ## State
 

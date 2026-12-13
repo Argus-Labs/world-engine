@@ -44,7 +44,7 @@ func (s inSystem) Run(world.Tick) {
 func inputShard(t *testing.T) *world.World {
 	t.Helper()
 
-	shard, err := world.New(world.Options{}, world.Module("in",
+	shard, err := world.NewWithOptions(world.Options{}, world.Module("in",
 		world.Singleton[inSeen](),
 		world.Command[inCmd](),
 		world.Signal[inSig](world.External),

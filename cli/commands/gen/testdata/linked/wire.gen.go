@@ -5,6 +5,8 @@ package linked
 import (
 	_ "embed"
 
+	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/pkg/world/host"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
 )
 
@@ -15,6 +17,15 @@ var wireLock string
 // wire.BindText, which refuses to start a shard whose types the lock does not pin.
 func WireLock() string {
 	return wireLock
+}
+
+// WireModules connects the game's modules to the generated protocol for World.Run.
+func WireModules(mods ...world.ModuleDef) []world.ModuleDef {
+	return world.WithServer(func(all ...world.ModuleDef) {
+		opts := host.FromEnv()
+		opts.Lock, opts.Codecs = WireLock(), WireCodecs()
+		host.Main(opts, all...)
+	}, mods...)
 }
 
 // WireCodecs returns the generated codec of every type this package's modules register. A host

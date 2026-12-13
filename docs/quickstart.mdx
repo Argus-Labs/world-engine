@@ -40,15 +40,15 @@ world setup my-game -t bare --template-dir ~/src/world-engine
 ```
 
 `world setup` prints where the template came from and the World Engine version the project
-requires. The **bare** template gives you an empty game module. The host runs your world
-as a server called a **shard**. This project has one shard, named `game`.
+requires. The **bare** template gives you an empty game module. Calling `w.Run()` serves your world
+as a **shard**. This project has one shard, named `game`.
 
 ```text
 my-game/
 ├── go.mod                     # requires World Engine; pins the world CLI as a Go tool
 ├── world.toml                 # the project and its shards
 └── shards/game/
-    ├── main.go                # hands the game's modules to the host
+    ├── main.go                # creates the world and calls w.Run()
     └── game/                  # the game package
         ├── module.go          # the state, messages and systems of your world
         ├── game_test.go
@@ -65,7 +65,7 @@ Inside the project, `world` runs the CLI version that `go.mod` pins.
 world dev
 ```
 
-The host logs `the shard is serving` and advances the world 20 ticks per second. Every tick goes to the
+The server logs `the shard is serving` and advances the world 20 ticks per second. Every tick goes to the
 journal in `./journal/game`, which you can replay later. The debug service is on the shard's management
 listener, `127.0.0.1:5001` unless `WORLD_MANAGEMENT_LISTEN` names another address, and not on
 the address players connect to. From another terminal, pause the shard, step it one tick at a
@@ -168,9 +168,9 @@ import (
 )
 
 // Modules lists the modules that make up the world, in execution order.
-// The host, tests and `world gen` all use this list.
+// Run and Tick use the same modules. `world gen` supplies WireModules.
 func Modules() []world.ModuleDef {
-	return []world.ModuleDef{
+	return WireModules(
 		transport.Module(),
 		world.Module("game",
 			world.Component[Score](world.Public),
@@ -178,7 +178,7 @@ func Modules() []world.ModuleDef {
 			world.Event[Scored](world.To(func(e Scored) world.Identity { return e.Player })),
 			world.System[ScoreSystem](),
 		),
-	}
+	)
 }
 ```
 

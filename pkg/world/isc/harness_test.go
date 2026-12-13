@@ -527,7 +527,7 @@ func (n *node) start() *node {
 	if n.sized {
 		// The sizer is built from the lock, which a host reads from its file before it builds the
 		// shard; here a first shard of the same modules gives it.
-		probe, err := world.New(n.mail.worldOptions(), n.mail.modules()...)
+		probe, err := world.NewWithOptions(n.mail.worldOptions(), n.mail.modules()...)
 		require.NoError(n.t, err)
 
 		schema, err := wire.Reflect(probe.Schema())
@@ -536,7 +536,7 @@ func (n *node) start() *node {
 		worldOpts.Outbox.Size = isc.Sizer(n.addr, string(wire.NewLock(schema).Format()))
 	}
 
-	shard, err := world.New(worldOpts, n.mail.modules()...)
+	shard, err := world.NewWithOptions(worldOpts, n.mail.modules()...)
 	require.NoError(n.t, err)
 
 	schema, err := wire.Reflect(shard.Schema())

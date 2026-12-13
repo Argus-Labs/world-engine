@@ -15,20 +15,20 @@ loop*) and `go doc github.com/argus-labs/world-engine/pkg/world/journal`.
 
 ## Running a shard
 
-Use the same `game.Modules()` list in memory, in tests and on the server. For a server,
-read the deployment settings once, add the generated lock and codecs, and pass them to the host.
+Create a world from your [modules](/world/systems#modules) and call `Run` in the game binary.
 
 ```go
 func main() {
-	opts := host.FromEnv()
-	opts.Lock, opts.Codecs = game.WireLock(), game.WireCodecs()
-
-	host.Main(opts, game.Modules()...)
+    w := world.New(game.Modules()...)
+    w.Run()
 }
 ```
 
-`host.Main` uses these options to serve the game or run offline commands such as replay.
-If your game supplies stages or links, set them on `opts` before calling `host.Main`.
+`Run` reads deployment settings, uses the generated wire lock and codecs, and handles
+serving, replay, schedule and version. It owns the process and exits with the command’s
+status. Start with a fresh world so the journal can supply its original start time.
+For custom stages, links or lifecycle management, see *Custom server settings* in the
+host package documentation.
 
 `world start` runs it in Docker with everything set for you. Run by hand, with `go run` or the
 built binary, it reads these variables, all optional:

@@ -41,7 +41,7 @@ func player(t *testing.T, w *worldtest.Harness, owner world.Identity, nickname s
 func TestLockMatchesTheGame(t *testing.T) {
 	t.Parallel()
 
-	w, err := world.New(world.Options{}, game.Modules()...)
+	w, err := world.NewWithOptions(world.Options{}, game.Modules()...)
 	require.NoError(t, err)
 
 	catalog, err := wire.BindText(w.Schema(), game.WireLock(), game.WireCodecs()...)

@@ -89,7 +89,7 @@ func TestRejectedCommandLeavesNoBodyBehind(t *testing.T) {
 	newShard := func(t *testing.T) (*world.World, world.Entity) {
 		t.Helper()
 
-		shard, err := world.New(
+		shard, err := world.NewWithOptions(
 			world.Options{TickRate: 20, Stages: []world.StageName{stageGame, stagePhysics}},
 			world.Module("probe",
 				world.Command[moveCmd](),
@@ -213,7 +213,7 @@ func newAskShard(tb testing.TB, n int) (*world.World, *int) {
 
 	builds := new(int)
 
-	shard, err := world.New(
+	shard, err := world.NewWithOptions(
 		world.Options{TickRate: 20, Stages: []world.StageName{stageGame, stagePhysics}},
 		world.Module("ask",
 			world.Command[askCmd](),
@@ -412,7 +412,7 @@ func newHeldWriteShard(t *testing.T) (*world.World, world.Entity) {
 
 	target := new(world.Entity)
 
-	shard, err := world.New(
+	shard, err := world.NewWithOptions(
 		world.Options{TickRate: 20, Stages: []world.StageName{stageGame, stagePhysics}},
 		world.Module("held",
 			world.Command[heldWriteCmd](),
@@ -624,7 +624,7 @@ func newPileShard(t *testing.T) (*world.World, []world.Entity) {
 		stagePhysics world.StageName = "physics"
 	)
 
-	shard, err := world.New(
+	shard, err := world.NewWithOptions(
 		world.Options{TickRate: 20, Stages: []world.StageName{stageGame, stagePhysics}},
 		world.Module("pile",
 			world.Command[pileQueryCmd](),

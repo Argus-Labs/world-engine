@@ -57,7 +57,7 @@ func (b *build) start(
 func oldBuild(t *testing.T) *build {
 	t.Helper()
 
-	shard, err := world.New(world.Options{}, evolveold.Module())
+	shard, err := world.NewWithOptions(world.Options{}, evolveold.Module())
 	require.NoError(t, err)
 
 	schema, err := wire.Reflect(shard.Schema())
@@ -76,7 +76,7 @@ func oldBuild(t *testing.T) *build {
 func newBuild(t *testing.T, old *wire.Lock) *build {
 	t.Helper()
 
-	shard, err := world.New(world.Options{}, evolvenew.Module())
+	shard, err := world.NewWithOptions(world.Options{}, evolvenew.Module())
 	require.NoError(t, err)
 
 	schema, err := wire.Reflect(shard.Schema())

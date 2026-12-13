@@ -32,7 +32,7 @@ func marksOf(t *testing.T, shard *world.World) map[string]isc.Mark {
 func TestMarksOnlyRise(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.New(world.Options{}, isc.Module())
+	shard, err := world.NewWithOptions(world.Options{}, isc.Module())
 	require.NoError(t, err)
 
 	tick := func(inputs ...world.Input) {
@@ -121,7 +121,7 @@ func TestResetKeepsTheMarks(t *testing.T) {
 func TestStagedShard(t *testing.T) {
 	t.Parallel()
 
-	_, err := world.New(world.Options{Stages: []world.StageName{"sim"}}, isc.Module())
+	_, err := world.NewWithOptions(world.Options{Stages: []world.StageName{"sim"}}, isc.Module())
 	require.ErrorIs(t, err, world.ErrUnstagedSystem, "without InStage the module's system has no stage")
 
 	p := newPair(t, func(east, west *node) {
@@ -167,12 +167,12 @@ func TestRecoveredRefuses(t *testing.T) {
 	require.ErrorIs(t, fresh().Recovered(n.shard, 0, 0), isc.ErrHistory)
 
 	// A shard without the module has nowhere to keep what it has taken.
-	bare, err := world.New(world.Options{}, mail{}.modules()[0])
+	bare, err := world.NewWithOptions(world.Options{}, mail{}.modules()[0])
 	require.NoError(t, err)
 	require.ErrorIs(t, fresh().Recovered(bare, 1, 0), isc.ErrNoModule)
 
 	// A catalog bound to another shard does not hold this shard's types.
-	other, err := world.New(world.Options{}, mail{west: true, extra: []world.Part{
+	other, err := world.NewWithOptions(world.Options{}, mail{west: true, extra: []world.Part{
 		world.Outbox[Receipt](),
 	}}.modules()...)
 	require.NoError(t, err)

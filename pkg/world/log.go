@@ -82,10 +82,12 @@ func (Log) bindField(b *systemBinder, field reflect.Value) error {
 // SetReplaying mutes or unmutes every Log handle of the world. A journal sets it while it feeds
 // the world ticks that already ran, so their log records are not written twice.
 func (s *World) SetReplaying(replaying bool) {
+	s.ready()
 	s.log.replaying = replaying
 }
 
 // Replaying reports whether the world is muted by SetReplaying.
 func (s *World) Replaying() bool {
+	s.ready()
 	return s.log.replaying
 }

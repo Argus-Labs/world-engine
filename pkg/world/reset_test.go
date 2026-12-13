@@ -129,10 +129,10 @@ func TestResetEqualsFreshShard(t *testing.T) {
 	fresh := func(kept world.StateView) *world.World {
 		t.Helper()
 
-		donor, buildErr := world.New(world.Options{}, fuzzModule())
+		donor, buildErr := world.NewWithOptions(world.Options{}, fuzzModule())
 		require.NoError(t, buildErr)
 
-		shard, buildErr := world.New(world.Options{}, fuzzModule())
+		shard, buildErr := world.NewWithOptions(world.Options{}, fuzzModule())
 		require.NoError(t, buildErr)
 		require.NoError(t, shard.Load(transplant{StateView: donor.View(), kept: kept, tick: h.first.TickNum()}))
 		require.Equal(t, shard.Digest(), shard.RecomputeDigest())
@@ -145,7 +145,7 @@ func TestResetEqualsFreshShard(t *testing.T) {
 	require.Equal(t, snapshotOf(t, built), snapshotOf(t, reset))
 
 	// Control: without the PerWorld state the two differ, so the comparison above does include it.
-	bare, err := world.New(world.Options{}, fuzzModule())
+	bare, err := world.NewWithOptions(world.Options{}, fuzzModule())
 	require.NoError(t, err)
 	require.NotEqual(t, fresh(bare.View()).Digest(), reset.Digest())
 
@@ -297,7 +297,7 @@ func (resetInit) Run(world.Tick) {}
 func TestResetInTheSchedule(t *testing.T) {
 	t.Parallel()
 
-	shard, err := world.New(world.Options{}, fuzzModule())
+	shard, err := world.NewWithOptions(world.Options{}, fuzzModule())
 	require.NoError(t, err)
 
 	schedule := shard.Schedule()
@@ -309,6 +309,6 @@ func TestResetInTheSchedule(t *testing.T) {
 	assert.False(t, schedule[len(schedule)-1].Reset)
 
 	// An Init system builds a run; it cannot end one.
-	_, err = world.New(world.Options{}, world.Module("m", world.Init[resetInit]()))
+	_, err = world.NewWithOptions(world.Options{}, world.Module("m", world.Init[resetInit]()))
 	require.ErrorIs(t, err, world.ErrInvalidSystem)
 }
