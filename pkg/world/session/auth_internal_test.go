@@ -528,7 +528,7 @@ func requireEventuallyAccepted(t *testing.T, a Authenticator, token, subject str
 }
 
 // newAuthTestServer serves a JWKS with publicKey as "test-key", followed by extraKeys.
-func newAuthTestServer(t *testing.T, publicKey ed25519.PublicKey, extraKeys ...map[string]string) *httptest.Server {
+func newAuthTestServer(t testing.TB, publicKey ed25519.PublicKey, extraKeys ...map[string]string) *httptest.Server {
 	t.Helper()
 
 	keys := append([]map[string]string{{
@@ -552,12 +552,12 @@ func newAuthTestServer(t *testing.T, publicKey ed25519.PublicKey, extraKeys ...m
 	return server
 }
 
-func signGameToken(t *testing.T, privateKey ed25519.PrivateKey, claims jwt.RegisteredClaims) string {
+func signGameToken(t testing.TB, privateKey ed25519.PrivateKey, claims jwt.RegisteredClaims) string {
 	t.Helper()
 	return signGameTokenWithKID(t, privateKey, "test-key", claims)
 }
 
-func signGameTokenWithKID(t *testing.T, privateKey ed25519.PrivateKey, kid string, claims jwt.RegisteredClaims) string {
+func signGameTokenWithKID(t testing.TB, privateKey ed25519.PrivateKey, kid string, claims jwt.RegisteredClaims) string {
 	t.Helper()
 
 	token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
@@ -568,7 +568,7 @@ func signGameTokenWithKID(t *testing.T, privateKey ed25519.PrivateKey, kid strin
 	return signed
 }
 
-func requestWithBearer(t *testing.T, token string) *http.Request {
+func requestWithBearer(t testing.TB, token string) *http.Request {
 	t.Helper()
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -639,4 +639,46 @@ func (s *mutableJWKSServer) setKeys(keys ...map[string]string) {
 	s.mu.Lock()
 	s.keys = keys
 	s.mu.Unlock()
+}
+
+// A Subscribe client authenticates every Send against the same provider.
+func BenchmarkArgusAuthenticate(b *testing.B) {
+	public, private, err := ed25519.GenerateKey(nil)
+	require.NoError(b, err)
+	provider := newAuthTestServer(b, public)
+	auth, err := NewArgusAuthenticator(provider.URL, "argus/example", zerolog.Nop())
+	require.NoError(b, err)
+	b.Cleanup(auth.Close)
+
+	req := requestWithBearer(b, signGameToken(b, private, gameClaims("lee")))
+	b.ReportAllocs()
+
+	for b.Loop() {
+		if _, err := auth.Authenticate(b.Context(), req); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestConcurrentPlayerAuthentication(t *testing.T) {
+	t.Parallel()
+
+	public, private, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	provider := newAuthTestServer(t, public)
+	auth := startArgus(t, provider.URL+"/")
+
+	for i := range 16 {
+		subject := fmt.Sprintf("player-%d", i)
+		t.Run(subject, func(t *testing.T) {
+			t.Parallel()
+
+			token := signGameToken(t, private, gameClaims(subject))
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header = Bearer(token)
+			id, authErr := auth.Authenticate(t.Context(), req)
+			require.NoError(t, authErr)
+			require.Equal(t, world.PlayerIdentity(subject), id)
+		})
+	}
 }

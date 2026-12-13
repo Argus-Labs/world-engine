@@ -32,7 +32,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -249,7 +248,7 @@ func (l *live) open(ctx context.Context, identity string) (*probeSession, error)
 	mirror := replica.NewMirror(l.host.Catalog())
 
 	stream, err := session.NewClient(httpClient, "http://"+l.host.Addr().String()).
-		Open(ctx, mirror.Hello(), http.Header{session.DevPlayerIDHeader: {identity}})
+		Open(ctx, mirror.Hello(), session.DevPlayer(identity))
 	if err != nil {
 		cancel()
 		closeIdle()

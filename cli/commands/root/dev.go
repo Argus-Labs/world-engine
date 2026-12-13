@@ -20,7 +20,7 @@ type DevCmd struct {
 }
 
 func (c *DevCmd) Run(ctx context.Context) error {
-	target, err := shardbin.Resolve("", c.Shard)
+	target, err := shardbin.ResolveDev("", c.Shard)
 	if err != nil {
 		return err
 	}

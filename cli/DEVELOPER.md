@@ -79,7 +79,7 @@ The file holds:
 
 - `organization` and `project` - The project's identifier. `world setup` sets `project` to the project's directory name
 - `[[shards]]` - One table per shard: `id` (required; the shard's code is in `shards/<id>/` unless `path` says otherwise), `path`, `pool_size`, `tick_rate`, `log_level`, `enable_otel`, `mode` and `resources`
-- `[auth]` - How the shards `world start` runs authenticate players: `mode` (`dev`, the default, or `argus`) and `url`
+- `[auth]` - Player authentication for `world dev` and `world start` using `mode` (`dev`, the default, or `argus`) and `url`
 - `[[services]]` - Other containers `world start` runs beside the shards, from an `image` or built from the project's Go source at `path`
 
 ## Testing

@@ -15,6 +15,36 @@ does with each message.
 | C# and Unity | Supported: the runtime in `clients/csharp`, with code `world gen --csharp` writes for the game |
 | JavaScript and TypeScript | **None yet** for this framework. See [below](#javascript-and-typescript). |
 
+## Player sign-in
+
+A game receives a `world.Identity` in `cmd.Sender` and in the session signals.
+With Argus Auth, the verified token subject identifies the player. Use
+`subject, ok := cmd.Sender.Player()` when you need the account ID.
+
+For local play the default is `dev`. To sign in with Argus instead, add this section
+to `world.toml`, using the service root your shard can reach.
+
+```toml
+[auth]
+mode = "argus"
+url = "https://api.argus.dev"
+```
+
+Both `world dev` and `world start` use the project’s `organization/project` as
+the expected game ID. Explicit `WORLD_AUTH_MODE`, `WORLD_ARGUS_AUTH_URL` and
+`WORLD_ARGUS_AUTH_GAME_ID` values take precedence in `world dev`. A standalone
+binary reads [server environment settings](/world/journal#running-a-shard).
+The server fetches the signing keys at startup from `/auth/jwks` under the service root.
+
+Pass the game token returned by your sign-in provider without a `Bearer ` prefix.
+Use a current token when reconnecting. The bidirectional stream authenticates once
+when it opens. With Subscribe and Send, each Send is a separate authenticated request.
+
+| Client | Local development | Signed-in player |
+| --- | --- | --- |
+| Go | `session.DevPlayer("lee")` | `session.Bearer(gameToken)` |
+| C# and Unity | `SessionHeaders.DevPlayer("lee")` | `SessionHeaders.Bearer(gameToken)` |
+
 ## Go
 
 A Go program, such as a bot, a load test or a tool, opens a session with `session.Client` and
@@ -22,8 +52,8 @@ applies what the shard sends with a `replica.Mirror`:
 
 - `session.NewClient(httpClient, baseURL)` makes a client of a shard. A session needs HTTP/2:
   for a shard without TLS, pass the client `session.NewH2CClient` returns.
-- `Client.Open(ctx, hello, header)` opens a session. The header carries the player's
-  credentials: `X-Player-Id` for a shard in `DEV` auth mode, or a bearer token.
+- `client.Open(ctx, mirror.Hello(), session.Bearer(gameToken))` opens a signed-in session.
+  You can also pass an `http.Header` for a custom authenticator.
 - `replica.NewMirror(catalog)` applies each message `ClientSession.Receive` returns, and its
   `Hello` writes the hello for `Open`. The catalog binds the game's types to its lock, as the
   templates' `TestLockMatchesTheGame` does. Create a world with
@@ -46,6 +76,15 @@ that Unity can take them as source or as built assemblies:
 - `WorldEngine.World`, the runtime: `ShardSession`, the state it mirrors, events and command
   results. It references nothing outside the base class library.
 - `WorldEngine.World.Grpc`, the transport, on `Grpc.Net.Client`.
+
+To connect a signed-in player, pass `SessionHeaders.Bearer(gameToken)` from
+`WorldEngine.World.Grpc` to the transport. After refreshing the token, create
+a new transport with the new headers.
+
+```csharp
+var headers = SessionHeaders.Bearer(gameToken);
+session.Connect(new GrpcTransport(channel, headers: headers));
+```
 
 `world gen` writes the game's own C# code next to its Go code: the typed tables, events and
 commands of each module, and a class for the shard that holds its session.

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"strconv"
-	"strings"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
@@ -223,14 +222,9 @@ func buildWorldEnv(cfg *Config, shard worldtoml.Shard) []string {
 
 	both("SHARD_ID", shard.InstanceID)
 	both("PROJECT", cfg.WorldToml.Project)
-	both("AUTH_MODE", shardAuthModeEnv(cfg.WorldToml))
-	// An argus world validates real Argus Auth tokens, so it can be played with the
-	// same accounts as a hosted one. The game ID is the token audience the engine
-	// requires in this mode; "<organization>/<project>" is how Argus Auth names a game
-	// and what example derives when the variable is unset.
-	if shardAuthMode(cfg.WorldToml) == worldtoml.AuthModeArgus {
-		both("ARGUS_AUTH_URL", cfg.WorldToml.Auth.URL)
-		both("ARGUS_AUTH_GAME_ID", cfg.WorldToml.Organization+"/"+cfg.WorldToml.Project)
+
+	for name, value := range cfg.WorldToml.PlayerAuthEnv() {
+		both(name, value)
 	}
 
 	if shard.TickRate > 0 {
@@ -253,23 +247,6 @@ func buildWorldEnv(cfg *Config, shard worldtoml.Shard) []string {
 	}
 
 	return env
-}
-
-// shardAuthMode is the world's auth mode. world.toml validation defaults it to dev;
-// callers that build a Config without parsing one get the
-// same default rather than an empty value the shard would reject.
-func shardAuthMode(worldToml worldtoml.Config) string {
-	if worldToml.Auth.Mode == "" {
-		return worldtoml.AuthModeDev
-	}
-
-	return worldToml.Auth.Mode
-}
-
-// shardAuthModeEnv is the WORLD_AUTH_MODE and CARDINAL_AUTH_MODE value: both runtimes and the
-// chart's schema spell the modes in upper case, world.toml in lower.
-func shardAuthModeEnv(worldToml worldtoml.Config) string {
-	return strings.ToUpper(shardAuthMode(worldToml))
 }
 
 func ProjectDBContainerName(project string) string {

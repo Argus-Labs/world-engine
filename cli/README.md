@@ -34,6 +34,12 @@ stack is unreleased.
 - Run `world dev [shard]` to serve one shard on loopback. It runs in the foreground
   with debugging enabled. Restart after edits. Pass `--journal DIR` for a separate history.
 
+Both `world dev` and `world start` read `[auth]` from `world.toml`. To use Argus
+accounts, set `mode = "argus"` and `url` to your Argus service root. Both commands
+derive the game ID from `organization/project`. Explicit `WORLD_AUTH_MODE`,
+`WORLD_ARGUS_AUTH_URL` and `WORLD_ARGUS_AUTH_GAME_ID` values override these settings
+in `world dev`. See [player sign-in](../docs/world/clients.mdx#player-sign-in).
+
 In a second terminal, control the default management listener.
 
 ```sh

@@ -4,7 +4,6 @@ using System.Net;
 using System.Net.Http;
 using System.Threading.Tasks;
 using Cysharp.Net.Http;
-using Grpc.Core;
 using Grpc.Net.Client;
 using Grpc.Net.Client.Web;
 using Shard.Combat;
@@ -79,7 +78,7 @@ namespace WorldEngine.World.UnitySample
 
             // The development authenticator of the host takes the player's name from this header.
             GrpcSessionMode mode = open ? GrpcSessionMode.Bidirectional : GrpcSessionMode.ServerStreamAndUnary;
-            _transport = new GrpcTransport(_channel, mode, new Metadata { { "x-player-id", player } });
+            _transport = new GrpcTransport(_channel, mode, SessionHeaders.DevPlayer(player));
 
             _shard = new CombatShard();
             _shard.Session.StatusChanged += status => SampleMain.Say("SAMPLE status " + status);

@@ -7,6 +7,7 @@ package shardbin
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -66,6 +67,16 @@ type Target struct {
 // A shard named as a Go package gets none of the three: it is built the way `go run` builds it
 // by hand, which is how to replay a journal that a shard run by hand wrote.
 func Resolve(dir, shard string) (Target, error) {
+	return resolve(dir, shard, false)
+}
+
+// ResolveDev applies project authentication to a serving process, including
+// an explicit Go package. Offline commands need no player credentials.
+func ResolveDev(dir, shard string) (Target, error) {
+	return resolve(dir, shard, true)
+}
+
+func resolve(dir, shard string, serving bool) (Target, error) {
 	if dir == "" {
 		wd, err := os.Getwd()
 		if err != nil {
@@ -78,14 +89,37 @@ func Resolve(dir, shard string) (Target, error) {
 	cfg, err := worldtoml.LoadDir(dir)
 	if err != nil {
 		// A shard named as a package needs no world.toml.
-		if isPackage(shard) {
+		if isPackage(shard) && (!serving || errors.Is(err, os.ErrNotExist)) {
 			return Target{Dir: dir, Package: shard}, nil
+		}
+
+		if serving {
+			return Target{}, eris.Wrapf(err, "failed to load %s", worldtoml.FileName)
 		}
 
 		return Target{}, eris.Wrapf(err, "failed to load %s (name the shard's Go package to do without it)",
 			worldtoml.FileName)
 	}
 
+	target, err := projectTarget(dir, shard, cfg)
+	if err != nil {
+		return Target{}, err
+	}
+
+	// Leave implicit DEV unset. The server restricts that default to loopback.
+	if serving && cfg.Auth.Mode == worldtoml.AuthModeArgus {
+		for key, value := range cfg.PlayerAuthEnv() {
+			name := "WORLD_" + key
+			if _, set := os.LookupEnv(name); !set {
+				target.Env = append(target.Env, name+"="+value)
+			}
+		}
+	}
+
+	return target, nil
+}
+
+func projectTarget(dir, shard string, cfg worldtoml.Config) (Target, error) {
 	if shard == "" {
 		ids := cfg.ShardIDs()
 		if len(ids) != 1 {

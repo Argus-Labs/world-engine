@@ -130,9 +130,10 @@ url = "https://api.argus.dev"  # required for argus; ignored for dev
 ```
 
 `argus` makes a local world behave like a hosted one: shards validate real Argus Auth
-tokens issued for `<organization>/<project>` (the game ID `world start` sets from
-`world.toml`), so the game client signs in with its normal account. The shards must reach
-`url` at startup. `world debug send` uses dev player authentication. Inspection and tick
+tokens issued for `<organization>/<project>`. Both `world dev` and `world start` derive
+that game ID from `world.toml`. For `world dev`, check for overrides in `WORLD_AUTH_MODE`,
+`WORLD_ARGUS_AUTH_URL` and `WORLD_ARGUS_AUTH_GAME_ID` if the service or game ID differs
+from the project. The shards must reach `url` at startup. `world debug send` uses dev player authentication. Inspection and tick
 controls use the management listener and its token.
 
 ## Inspect a running World shard

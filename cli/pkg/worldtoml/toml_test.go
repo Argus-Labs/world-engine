@@ -1201,6 +1201,7 @@ func TestLoad_AuthRejectsBadSections(t *testing.T) {
 		"uppercase mode":    {"mode = \"ARGUS\"", `must be "argus" or "dev"`},
 		"argus without url": {"mode = \"argus\"", "url is required"},
 		"argus bad url":     {"mode = \"argus\"\nurl = \"api.argus.dev\"", "must be an http or https URL"},
+		"missing host":      {"mode = \"argus\"\nurl = \"https://:8080\"", "must be an http or https URL"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -1262,7 +1263,9 @@ mode = "PRIMARY"
 // and every trailing slash is dropped.
 func TestLoad_AuthURLShape(t *testing.T) {
 	const worldToml = "organization = \"o\"\nproject = \"g\"\n[[shards]]\nid = \"a\"\npath = \"a\"\n[auth]\nmode = \"argus\"\n"
-	for _, bad := range []string{"https://api.argus.dev?x=1", "https://api.argus.dev/#frag", "https://api.argus.dev/?"} {
+	for _, bad := range []string{
+		"https://api.argus.dev?x=1", "https://api.argus.dev/#frag", "https://api.argus.dev/?", "https://api.argus.dev/#",
+	} {
 		_, err := worldtoml.Load(strings.NewReader(worldToml + "url = \"" + bad + "\"\n"))
 		if err == nil || !strings.Contains(err.Error(), "query or fragment") {
 			t.Errorf("%s: err = %v, want a query/fragment rejection", bad, err)

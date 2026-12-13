@@ -1,13 +1,14 @@
 package worldtoml
 
 import (
-	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
 
 	"github.com/rotisserie/eris"
 	"github.com/rs/zerolog"
+
+	"github.com/argus-labs/world-engine/internal/playerauth"
 
 	"github.com/argus-labs/world-engine/cli/pkg/dnslabel"
 )
@@ -118,16 +119,12 @@ func validateAuth(auth *Auth) error {
 		return eris.Errorf("world.toml: [auth].url is required when mode = %q", AuthModeArgus)
 	}
 
-	u, err := url.Parse(auth.URL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return eris.Errorf("world.toml: [auth].url must be an http or https URL (got %q)", auth.URL)
-	}
-	// World appends /auth/jwks to the string, so a query or fragment would land inside the path.
-	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return eris.Errorf("world.toml: [auth].url must not carry a query or fragment (got %q)", auth.URL)
+	root, err := playerauth.BaseURL(auth.URL)
+	if err != nil {
+		return eris.Wrap(err, "world.toml: [auth].url")
 	}
 
-	auth.URL = strings.TrimRight(auth.URL, "/")
+	auth.URL = root
 
 	return nil
 }

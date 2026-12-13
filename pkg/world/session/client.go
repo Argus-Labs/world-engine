@@ -45,9 +45,20 @@ func NewH2CClient() (*http.Client, func()) {
 	return &http.Client{Transport: transport}, transport.CloseIdleConnections
 }
 
-// Open opens a session and sends hello. header carries the caller's credentials: the
-// X-Player-Id header for a shard in DEV auth mode, or an Authorization bearer token. The session
-// ends when ctx does.
+// DevPlayer returns the headers for a local player on a DEV server.
+func DevPlayer(id string) http.Header {
+	return http.Header{DevPlayerIDHeader: {id}}
+}
+
+// Bearer returns the headers for a signed-in player. Pass the game token
+// without the Bearer prefix. Obtain a current token before opening a new session.
+func Bearer(token string) http.Header {
+	return http.Header{"Authorization": {"Bearer " + token}}
+}
+
+// Open opens a session and sends hello. Pass [DevPlayer] or [Bearer] for
+// the built-in providers, or headers for a custom authenticator.
+// The session ends when ctx does.
 //
 // The hello says which sequence space the caller's command numbers are counted in, and the
 // caller is the one who knows. [replica.Mirror.Hello] writes the hello of a client that follows

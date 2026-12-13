@@ -248,3 +248,51 @@ func TestDiagnostics(t *testing.T) {
 	assert.Empty(t, shardbin.Diagnostics([]byte("exit status 1\n")))
 	assert.Equal(t, "first\nsecond", shardbin.Diagnostics([]byte("\nfirst\nsecond\nexit status 2\n\n")))
 }
+
+func TestDevUsesProjectAuth(t *testing.T) {
+	for _, key := range []string{"WORLD_AUTH_MODE", "WORLD_ARGUS_AUTH_URL", "WORLD_ARGUS_AUTH_GAME_ID"} {
+		t.Setenv(key, "")
+		require.NoError(t, os.Unsetenv(key))
+	}
+
+	dir := project(t, oneShard+`
+[auth]
+mode = "argus"
+url = "https://auth.example/game/"
+`)
+
+	for _, shard := range []string{"", "game", "./shards/game"} {
+		target, err := shardbin.ResolveDev(dir, shard)
+		require.NoError(t, err)
+		assert.Contains(t, target.Env, "WORLD_AUTH_MODE=ARGUS")
+		assert.Contains(t, target.Env, "WORLD_ARGUS_AUTH_URL=https://auth.example/game")
+		assert.Contains(t, target.Env, "WORLD_ARGUS_AUTH_GAME_ID=org/proj")
+	}
+
+	offline, err := shardbin.Resolve(dir, "game")
+	require.NoError(t, err)
+	assert.NotContains(t, offline.Env, "WORLD_AUTH_MODE=ARGUS")
+
+	t.Setenv("WORLD_ARGUS_AUTH_URL", "http://localhost:3000")
+	t.Setenv("WORLD_AUTH_MODE", "")
+
+	target, err := shardbin.ResolveDev(dir, "game")
+	require.NoError(t, err)
+	assert.NotContains(t, target.Env, "WORLD_ARGUS_AUTH_URL=https://auth.example/game")
+	assert.NotContains(t, target.Env, "WORLD_AUTH_MODE=ARGUS")
+	assert.Contains(t, target.Env, "WORLD_ARGUS_AUTH_GAME_ID=org/proj")
+}
+
+func TestDevPackageAuth(t *testing.T) {
+	const pkg = "./shards/game"
+
+	for _, dir := range []string{t.TempDir(), project(t, oneShard)} {
+		target, err := shardbin.ResolveDev(dir, pkg)
+		require.NoError(t, err)
+		assert.Empty(t, target.Env)
+	}
+
+	dir := project(t, oneShard+"\n[auth]\nmode = \"argus\"\n")
+	_, err := shardbin.ResolveDev(dir, pkg)
+	require.ErrorContains(t, err, "url is required")
+}

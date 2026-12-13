@@ -195,3 +195,20 @@ func TestDefinitionPreservesStageOrder(t *testing.T) {
 	h := worldtest.New(t, game)
 	assert.Equal(t, w.Schedule(), h.Schedule())
 }
+
+func TestInvalidPlayerAuthLeavesJournalUntouched(t *testing.T) {
+	t.Parallel()
+
+	mods, _ := combatOnly()
+	dir := t.TempDir()
+	opts := options(t, dir, mods)
+	opts.Authenticator = nil
+	opts.AuthMode = session.AuthModeArgus
+	opts.ArgusAuthURL = "https://auth.example"
+	_, err := server.New(opts, mods...)
+	require.ErrorContains(t, err, "argus auth game ID")
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+}

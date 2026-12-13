@@ -2,11 +2,27 @@ using System;
 using System.Collections.Generic;
 using NUnit.Framework;
 using Shard.Combat;
+using WorldEngine.World.Grpc;
 
 namespace WorldEngine.World.Tests
 {
     public class PublicApiTests
     {
+        [Test]
+        public void EachConnectionGetsItsOwnPlayerHeaders()
+        {
+            var dev = SessionHeaders.DevPlayer("lee");
+            var signedIn = SessionHeaders.Bearer("first");
+            var refreshed = SessionHeaders.Bearer("second");
+            Assert.That(dev.Count, Is.EqualTo(1));
+            Assert.That(dev[0].Key, Is.EqualTo("x-player-id"));
+            Assert.That(dev[0].Value, Is.EqualTo("lee"));
+            Assert.That(signedIn.Count, Is.EqualTo(1));
+            Assert.That(signedIn[0].Key, Is.EqualTo("authorization"));
+            Assert.That(signedIn[0].Value, Is.EqualTo("Bearer first"));
+            Assert.That(refreshed[0].Value, Is.EqualTo("Bearer second"));
+        }
+
         [Test]
         public void SchemaAndMirrorExposeReadOnlyCollections()
         {

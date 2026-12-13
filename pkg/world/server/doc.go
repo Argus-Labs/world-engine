@@ -172,7 +172,9 @@
 // would be shorter than a nanosecond is refused. So is a shard with links on a journal that does
 // not sync, unless [Options.UnsyncedEffects] accepts it: a link publishes a tick's messages, and
 // acknowledges the deliveries it admitted, once the journal says the tick is durable, which
-// without a sync a crash of the machine can take back. It opens the journal directory, which
+// without a sync a crash of the machine can take back. The server sets up player authentication
+// and, for Argus, fetches the initial signing keys before writing any game state.
+// It opens the journal directory, which
 // locks it: one process serves a journal at a time, and a second is refused with
 // [ErrJournalInUse]. It builds the shard and checks the shard's
 // schema against the wire lock, so a binary whose lock is stale does not serve. It then recovers

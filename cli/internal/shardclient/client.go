@@ -22,6 +22,7 @@ import (
 
 	"connectrpc.com/connect"
 
+	"github.com/argus-labs/world-engine/internal/playerauth"
 	"github.com/argus-labs/world-engine/pkg/world/wire"
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
@@ -33,9 +34,6 @@ const RPCTimeout = 30 * time.Second
 // replyPatience is how long a command's reply is waited for before the shard is asked whether
 // it has been paused meanwhile.
 const replyPatience = 2 * time.Second
-
-// playerIDHeader is the header a shard in DEV auth mode reads the caller's identity from.
-const playerIDHeader = "X-Player-Id"
 
 // ErrNoReply is returned when a session ends before the reply to a command sent on it.
 var ErrNoReply = errors.New("the session ended before the command's reply")
@@ -242,7 +240,7 @@ type playerID string
 
 func (p playerID) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-		req.Header().Set(playerIDHeader, string(p))
+		req.Header().Set(playerauth.DevPlayerIDHeader, string(p))
 
 		return next(ctx, req)
 	}
@@ -251,7 +249,7 @@ func (p playerID) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 func (p playerID) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
 	return func(ctx context.Context, spec connect.Spec) connect.StreamingClientConn {
 		conn := next(ctx, spec)
-		conn.RequestHeader().Set(playerIDHeader, string(p))
+		conn.RequestHeader().Set(playerauth.DevPlayerIDHeader, string(p))
 
 		return conn
 	}

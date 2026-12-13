@@ -350,8 +350,7 @@ func (p *player) open(mirror *replica.Mirror) (*stream, error) {
 	}
 	p.mu.Unlock()
 
-	header := http.Header{}
-	header.Set(session.DevPlayerIDHeader, playerName(p.index))
+	header := session.DevPlayer(playerName(p.index))
 
 	sess, err := session.NewClient(&http.Client{Transport: tr}, p.url).Open(ctx, hello, header)
 	if err != nil {

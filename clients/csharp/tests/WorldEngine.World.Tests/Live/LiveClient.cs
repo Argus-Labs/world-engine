@@ -99,7 +99,7 @@ namespace WorldEngine.World.Tests.Live
 
         /// <summary>The headers a caller of the identity sends with every call.</summary>
         public static Metadata Credentials(string? identity) =>
-            identity == null ? new Metadata() : new Metadata { { "x-player-id", identity } };
+            identity == null ? new Metadata() : SessionHeaders.DevPlayer(identity);
 
         /// <summary>A channel to the shard at the address, as the carrier has it.</summary>
         public static GrpcChannel Channel(Carrier carrier, string address)

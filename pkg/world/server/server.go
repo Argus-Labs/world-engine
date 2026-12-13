@@ -154,6 +154,10 @@ func New(opts Options, mods ...world.ModuleDef) (*Server, error) {
 }
 
 func (h *Server) boot(mods []world.ModuleDef) error {
+	if err := h.openAuth(); err != nil {
+		return err
+	}
+
 	var err error
 
 	if h.metrics, err = newMetrics(h.opts.MeterProvider, h.opts.TracerProvider); err != nil {
@@ -426,27 +430,33 @@ func (h *Server) logRecovery() {
 }
 
 // openSessions builds the session service.
-func (h *Server) openSessions() error {
-	authenticator := h.opts.Authenticator
-
-	if authenticator == nil {
-		switch h.opts.AuthMode {
-		case session.AuthModeDev:
-			authenticator = session.DevAuthenticator{}
-		case session.AuthModeArgus:
-			argus, err := session.NewArgusAuthenticator(h.opts.ArgusAuthURL, h.opts.ArgusAuthGameID, h.log)
-			if err != nil {
-				return fmt.Errorf("host: %w", err)
-			}
-
-			h.auth, authenticator = argus, argus
-		case session.AuthModeUndefined:
-			fallthrough
-		default:
-			return errors.New("host: no authenticator: set Options.Authenticator or Options.AuthMode")
-		}
+// openAuth resolves the player identity provider before the journal is touched.
+// Only a provider constructed here belongs to this server.
+func (h *Server) openAuth() error {
+	if h.opts.Authenticator != nil {
+		return nil
 	}
 
+	switch h.opts.AuthMode {
+	case session.AuthModeDev:
+		h.opts.Authenticator = session.DevAuthenticator{}
+	case session.AuthModeArgus:
+		argus, err := session.NewArgusAuthenticator(h.opts.ArgusAuthURL, h.opts.ArgusAuthGameID, h.log)
+		if err != nil {
+			return fmt.Errorf("host: %w", err)
+		}
+
+		h.auth, h.opts.Authenticator = argus, argus
+	case session.AuthModeUndefined:
+		fallthrough
+	default:
+		return errors.New("host: no authenticator: set Options.Authenticator or Options.AuthMode")
+	}
+
+	return nil
+}
+
+func (h *Server) openSessions() error {
 	interceptor, err := h.rpcTelemetry()
 	if err != nil {
 		return err
@@ -455,7 +465,7 @@ func (h *Server) openSessions() error {
 	sessions := h.opts.Sessions
 	sessions.Catalog = h.catalog
 	sessions.Builder = h.builder
-	sessions.Authenticator = authenticator
+	sessions.Authenticator = h.opts.Authenticator
 	sessions.StreamEpoch = h.meta.StreamEpoch
 	sessions.History = h.meta.History
 	sessions.Memory = h.memory

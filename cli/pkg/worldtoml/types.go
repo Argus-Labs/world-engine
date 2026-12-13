@@ -1,5 +1,10 @@
 package worldtoml
 
+import (
+	"iter"
+	"strings"
+)
+
 const FileName = "world.toml"
 
 type Config struct {
@@ -10,9 +15,7 @@ type Config struct {
 	Services     []GameService `toml:"services"     json:"services"`
 }
 
-// Auth configures how the shards `world start` runs authenticate players. Deployed shards
-// don't read world.toml; their deployment sets WORLD_AUTH_MODE and
-// WORLD_ARGUS_AUTH_URL instead.
+// Auth configures player authentication for world dev and world start.
 type Auth struct {
 	// Mode is AuthModeArgus (validate Argus Auth game tokens) or AuthModeDev (trust the
 	// dev header). validate sets it to AuthModeDev when world.toml leaves it out.
@@ -21,6 +24,25 @@ type Auth struct {
 	// URL is the Argus Auth service as the shards reach it. Required for AuthModeArgus;
 	// ignored for AuthModeDev, so switching modes doesn't mean deleting it.
 	URL string `toml:"url,omitempty" json:"url,omitempty"`
+}
+
+// PlayerAuthEnv yields the authentication settings of a validated project.
+// Callers add the environment prefix used by the target runtime.
+func (cfg Config) PlayerAuthEnv() iter.Seq2[string, string] {
+	return func(yield func(string, string) bool) {
+		mode := cfg.Auth.Mode
+		if mode == "" {
+			mode = AuthModeDev
+		}
+
+		if !yield("AUTH_MODE", strings.ToUpper(mode)) || mode != AuthModeArgus {
+			return
+		}
+
+		if yield("ARGUS_AUTH_URL", cfg.Auth.URL) {
+			yield("ARGUS_AUTH_GAME_ID", cfg.Organization+"/"+cfg.Project)
+		}
+	}
 }
 
 // Shard modes accepted in world.toml, matching the chart's values.schema.json enum.

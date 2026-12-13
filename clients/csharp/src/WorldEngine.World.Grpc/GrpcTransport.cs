@@ -98,8 +98,8 @@ namespace WorldEngine.World.Grpc
         /// <param name="invoker">Where the calls go: <c>channel.CreateCallInvoker()</c>.</param>
         /// <param name="mode">Which RPCs carry the session.</param>
         /// <param name="headers">
-        /// The caller's credentials, sent with every call: an <c>authorization</c> bearer token, or
-        /// <c>x-player-id</c> for a shard in DEV auth mode.
+        /// The caller's credentials, sent with every call. Use <see cref="SessionHeaders.Bearer"/>
+        /// or <see cref="SessionHeaders.DevPlayer"/> for the built-in providers.
         /// </param>
         public GrpcTransport(CallInvoker invoker, GrpcSessionMode mode = GrpcSessionMode.Bidirectional, Metadata? headers = null)
         {

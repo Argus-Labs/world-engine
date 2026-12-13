@@ -16,11 +16,12 @@ import (
 	"github.com/rs/zerolog"
 	"golang.org/x/time/rate"
 
+	"github.com/argus-labs/world-engine/internal/playerauth"
 	"github.com/argus-labs/world-engine/pkg/world"
 )
 
-// Authenticator names the sender of a request. A session is authenticated once, when its stream
-// opens; every command on it carries the identity returned then.
+// Authenticator names the player on each request. Open authenticates the stream
+// once. Subscribe and each separate Send request authenticate independently.
 type Authenticator interface {
 	// Authenticate returns the identity a request speaks for. It decides from the request's
 	// headers and must not read the body: the server reads that itself, when the answer is a
@@ -116,8 +117,8 @@ const (
 // Argus Auth's JWKS in the background so keys added or rotated after startup are trusted, and
 // keys retired from the JWKS stop being trusted. Close stops the background refresh goroutine.
 type ArgusAuthenticator struct {
-	audience string
-	keyfunc  keyfunc.Keyfunc
+	parser  *jwt.Parser
+	keyfunc keyfunc.Keyfunc
 	// refreshes paces the fetches set off by tokens with unknown key IDs: see
 	// unknownKIDRefreshEvery.
 	refreshes *rate.Limiter
@@ -157,14 +158,7 @@ func (a *ArgusAuthenticator) Authenticate(ctx context.Context, req *http.Request
 
 	lookup := &keyLookup{}
 	claims := &jwt.RegisteredClaims{}
-	token, err := jwt.ParseWithClaims(
-		jwtString,
-		claims,
-		a.key(ctx, lookup),
-		jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}),
-		jwt.WithAudience(a.audience),
-		jwt.WithExpirationRequired(),
-	)
+	token, err := a.parser.ParseWithClaims(jwtString, claims, a.key(ctx, lookup))
 
 	switch {
 	case err != nil && lookup.err != nil:
@@ -274,7 +268,12 @@ func newArgusAuthenticator(
 		every = opts.refreshUnknownKIDEvery
 	}
 
-	jwksURL := argusAuthURL + "/auth/jwks"
+	root, err := playerauth.BaseURL(argusAuthURL)
+	if err != nil {
+		return nil, fmt.Errorf("argus auth URL %w", err)
+	}
+
+	jwksURL := root + "/auth/jwks"
 	// NoErrorReturnFirstHTTPReq=false keeps fail-fast startup: the JWKS must be reachable to build
 	// the initial key set. NewDefaultOverrideCtx still launches the refresh goroutine before the
 	// first fetch, so the context below must be cancelled on error to avoid leaking that goroutine.
@@ -315,7 +314,11 @@ func newArgusAuthenticator(
 	}
 
 	return &ArgusAuthenticator{
-		audience:  gameID,
+		parser: jwt.NewParser(
+			jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}),
+			jwt.WithAudience(gameID),
+			jwt.WithExpirationRequired(),
+		),
 		keyfunc:   keyfn,
 		refreshes: rate.NewLimiter(rate.Every(every), 1),
 		log:       log,
@@ -328,7 +331,7 @@ func newArgusAuthenticator(
 // -------------------------------------------------------------------------------------------------
 
 // DevPlayerIDHeader names the caller's player ID in DEV auth mode.
-const DevPlayerIDHeader = "X-Player-Id"
+const DevPlayerIDHeader = playerauth.DevPlayerIDHeader
 
 // DevAuthenticator trusts the X-Player-Id header: whoever sends it is that player. It is for
 // development and tests, and must never face the internet.
