@@ -17,7 +17,7 @@ tasks:
     description: 'Regenerate the sample shards with world gen: world.lock, the .proto file, the Go codecs and the C# and TypeScript bindings'
     script: |
       go run ./cli/cmd/world gen ./tests/conformance/shatter/combat --csharp tests/conformance/csharp/WorldEngine.World.Samples/ShatterMark --typescript tests/conformance/typescript/generated/shatter &&
-      go run ./cli/cmd/world gen ./tests/conformance/shapes ./tests/conformance/shapes/depot --csharp tests/conformance/csharp/WorldEngine.World.Samples/Shapes &&
+      go run ./cli/cmd/world gen ./tests/conformance/shapes ./tests/conformance/shapes/depot --csharp tests/conformance/csharp/WorldEngine.World.Samples/Shapes --typescript tests/conformance/typescript/generated/shapes &&
       go run ./cli/cmd/world gen ./tests/fixtures/combat --csharp tests/conformance/csharp/WorldEngine.World.Samples/Synthetic --csharp-namespace Synthetic.Combat --typescript tests/conformance/typescript/generated/synthetic
     options:
       runFromWorkspaceRoot: true

@@ -22,11 +22,14 @@ public component game.Score = 1 {
 }
 
 component game.ServerOnly = 2 {
-  Internal string = 1
+  Internal array<99,sint8> = 1
 }
 
 command game.SetScore = 3 {
   Points uint64 = 1
+  Ranks array<4,uint8> = 2
+  Cells list<array<2,sint16>> = 3
+  Keys map<uint16,bytes<8>> = 4
 }
 `)
 	require.NoError(t, err)
@@ -42,6 +45,10 @@ command game.SetScore = 3 {
 	assert.Contains(t, source, `s.command<Payloads["game.SetScore"]>(3, 1)`)
 	assert.Contains(t, source, `shardId: "match", gameId: "studio/arcade"`)
 	assert.NotContains(t, source, "ServerOnly")
+	assert.NotContains(t, source, `"length":99`)
+	assert.Contains(t, source, `"2":{"length":4,"bits":8}`)
+	assert.Contains(t, source, `"game.SetScore.CellsItem":{"1":{"length":2,"bits":16}}`)
+	assert.Contains(t, source, `"4":{"bytes":8,"keyBits":16}`)
 	require.NoError(t, result.Write())
 	require.Error(t, result.AddTypeScript(dir, "game", project))
 	require.Len(t, result.Files, 1)

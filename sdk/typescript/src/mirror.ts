@@ -1,5 +1,5 @@
 import { create, fromBinary, type Message } from "@bufbuild/protobuf";
-import { messageDesc, type GenFile } from "@bufbuild/protobuf/codegenv2";
+import { messageDesc, type GenFile, type GenMessage } from "@bufbuild/protobuf/codegenv2";
 import type {
   Baseline,
   Reply,
@@ -8,6 +8,7 @@ import type {
   TableUpserts,
   TickFrame,
 } from "./proto/worldengine/world/v2/frame_pb.js";
+import { payloadChecks, payloadDepth, type Limits } from "./payload.js";
 
 export type Sample<T> = { previous: T; current: T; alpha: number };
 
@@ -132,10 +133,22 @@ export class Mirror {
 
   tickRate = 0;
   private frameTime = 0;
+  protected readonly checks: ReturnType<typeof payloadChecks>;
   constructor(
     readonly file: GenFile,
     private now = () => performance.now(),
-  ) {}
+    limits?: Limits,
+  ) {
+    this.checks = payloadChecks(limits);
+  }
+
+  private decoder<T extends Message>(schema: GenMessage<T>) {
+    const check = this.checks(schema);
+    return (data: Uint8Array) => {
+      check(data);
+      return fromBinary(schema, data, { recursionLimit: payloadDepth });
+    };
+  }
 
   elapsedTicks() {
     return Math.max(0, ((this.now() - this.frameTime) * this.tickRate) / 1000);
@@ -167,13 +180,13 @@ export class Mirror {
   }
 
   table<T extends Message>(id: number, index: number): TableView<T> {
-    const schema = messageDesc<T>(this.file, index);
+    const decode = this.decoder(messageDesc<T>(this.file, index));
     const rows = new Rows<T>(this);
     this.tables.set(id, {
       stage: (batch) => {
         const decoded = batch.rows.map((bytes, i) => {
           if (!batch.generations[i]) throw new Error("Invalid entity generation");
-          return fromBinary(schema, bytes);
+          return decode(bytes);
         });
         return () => {
           for (let i = 0; i < decoded.length; i++) rows.put(entity(batch, i), decoded[i]);
@@ -188,10 +201,11 @@ export class Mirror {
 
   singleton<T extends Message>(id: number, index: number) {
     const schema = messageDesc<T>(this.file, index);
+    const decode = this.decoder(schema);
     let value = create(schema);
     this.values.set(id, {
       stage: (bytes) => {
-        const decoded = fromBinary(schema, bytes);
+        const decoded = decode(bytes);
         return () => {
           value = decoded;
         };
@@ -204,10 +218,10 @@ export class Mirror {
   }
 
   event<T extends Message>(id: number, index: number) {
-    const schema = messageDesc<T>(this.file, index);
+    const decode = this.decoder(messageDesc<T>(this.file, index));
     const handlers = new Set<(value: T) => void>();
     this.events.set(id, (payloads) => {
-      const events = payloads.map((bytes) => fromBinary(schema, bytes));
+      const events = payloads.map(decode);
       return () => {
         for (const event of events) for (const handler of handlers) handler(event);
       };

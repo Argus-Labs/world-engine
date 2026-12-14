@@ -33,7 +33,12 @@ func samples() []sample {
 			typescript: "typescript/generated/shatter",
 			file:       samplesDir + "/ShatterMark/Combat.g.cs",
 		},
-		{name: "shapes", packages: []string{"./shapes", "./shapes/depot"}, file: samplesDir + "/Shapes/Shapes.g.cs"},
+		{
+			name:       "shapes",
+			packages:   []string{"./shapes", "./shapes/depot"},
+			typescript: "typescript/generated/shapes",
+			file:       samplesDir + "/Shapes/Shapes.g.cs",
+		},
 		{
 			name:       "synthetic",
 			packages:   []string{"../fixtures/combat"},
@@ -50,9 +55,7 @@ func (s sample) generate(ctx context.Context, csharp string, check bool) error {
 		args = append(args, "--check")
 	}
 
-	if s.typescript != "" {
-		args = append(args, "--typescript", s.typescript)
-	}
+	args = append(args, "--typescript", s.typescript)
 
 	if s.namespace != "" {
 		args = append(args, "--csharp-namespace", s.namespace)

@@ -310,6 +310,13 @@ throws if the assumption is violated. Use `get(entity)` for multiple rows. Read 
 The bindings preserve protobuf field names. Go `int` and other 64-bit values
 are `bigint`, and absent nested messages are `undefined`.
 
+After upgrading the SDK, run `world gen` to pick up any fixed array lengths
+and narrow integer widths in your Go types. An array can be empty for its
+zero value or have exactly its declared length. The client checks these
+constraints before sending a command and identifies the field in the error.
+A command that fails this check uses no sequence number. Malformed incoming
+payloads close the session without publishing a partial frame.
+
 - `connect` resolves after the full baseline arrives. It uses the page origin by
   default. Proxy `/worldengine.world.v2.SessionService/` to your shard without
   buffering the streaming response. See `examples/tools/dev.ts`. To use a

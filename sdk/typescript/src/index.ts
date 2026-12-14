@@ -6,6 +6,7 @@ import { createConnectTransport } from "@connectrpc/connect-web";
 import { SessionService } from "./proto/worldengine/world/v2/session_pb.js";
 import { GoodbyeReason, HelloStatus, ReplyCode, type Reply } from "./proto/worldengine/world/v2/frame_pb.js";
 import { Mirror } from "./mirror.js";
+import type { Limits } from "./payload.js";
 
 export type { Message };
 export type { Sample, TableView } from "./mirror.js";
@@ -30,7 +31,7 @@ export type ConnectOptions = {
     }
 );
 
-type Schema = { protocolEpoch: number; schemaHash: string; descriptor: string };
+type Schema = { protocolEpoch: number; schemaHash: string; descriptor: string; limits?: Limits };
 type Command = { typeId: number; payload: Uint8Array; seq: bigint };
 type Pending = { command: Command; resolve: () => void; reject: (error: Error) => void };
 
@@ -71,6 +72,7 @@ class Session extends Mirror {
 
   command<T extends Message>(typeId: number, index: number) {
     const schema = messageDesc<T>(this.file, index);
+    const check = this.checks(schema);
     return async (input: MessageInitShape<typeof schema>) => {
       if (this.stopped) throw this.stopped;
       if (!this.transport) throw new Error("Session reconnecting");
@@ -79,6 +81,7 @@ class Session extends Mirror {
         throw new Error("Waiting for earlier commands");
       if (this.sequence > 0xffffffffn) throw new Error("Reconnect to start a new command sequence");
       const payload = toBinary(schema, create(schema, input));
+      check(payload);
       const seq = this.sequence++;
       return new Promise<void>((resolve, reject) => {
         const command = { seq, typeId, payload };
@@ -206,7 +209,7 @@ export async function openShard<T extends object>(
     throw new RangeError("requestTimeoutMs must be an integer from 0 to 2147483647");
 
   const controller = new AbortController();
-  const session = new Session(fileDesc(schema.descriptor));
+  const session = new Session(fileDesc(schema.descriptor), undefined, schema.limits);
   const game = bind(session);
   let epoch = 0n;
   let token: Uint8Array | undefined;

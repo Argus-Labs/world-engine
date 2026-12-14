@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { connect as synthetic } from "./generated/synthetic/combat.gen.ts";
+import { connect as shapes } from "./generated/shapes/shapes.gen.ts";
 import { connect as shatter } from "./generated/shatter/combat.gen.ts";
 
 function frame(hex, flags = 0) {
@@ -24,8 +25,11 @@ function streams(name) {
     if (op !== "recv") continue;
     let next = i + 1;
     while (lines[next].startsWith("send ")) next++;
-    assert.match(lines[next], /^want /);
-    result.at(-1).push({ bytes: frame(hex), expected: JSON.parse(lines[next].slice(5)) });
+    // The two very large valid baselines carry only a hash of the full
+    // reference client. Check their contents explicitly instead.
+    assert.match(lines[next], /^want(?:-sha256)? /);
+    const expected = lines[next].startsWith("want ") ? JSON.parse(lines[next].slice(5)) : undefined;
+    result.at(-1).push({ bytes: frame(hex), expected });
   }
   return result;
 }
@@ -52,7 +56,7 @@ function state(game, encode) {
   return JSON.parse(JSON.stringify({ tick: game.tick, tables, singletons }, encode));
 }
 
-async function play(t, connect, connections) {
+async function play(t, connect, connections, inspect) {
   let stream = new TransformStream();
   let writer = stream.writable.getWriter();
   t.mock.method(globalThis, "fetch", () =>
@@ -91,23 +95,31 @@ async function play(t, connect, connections) {
       }
       for (const { bytes, expected } of steps) {
         await writer.write(bytes);
-        if (expected.status === "faulted" || expected.status === "refused") {
-          const error = await ended;
+        if (expected?.status === "faulted" || expected?.status === "refused") {
+          const error = await Promise.race([ended, applied.promise]);
           assert.ok(error instanceof Error);
-          if (game) assert.deepEqual(state(game, encode), last);
+          if (last) assert.deepEqual(state(game, encode), last);
           assert.deepEqual(events, []);
           return expected.status;
         }
         // An unknown message and an incomplete baseline publish no frame.
-        if (!expected.trace.some((line) => line === "baseline" || line.startsWith("frame "))) continue;
+        if (expected && !expected.trace.some((line) => line === "baseline" || line.startsWith("frame ")))
+          continue;
         const tick = await Promise.race([applied.promise, ended]);
-        assert.equal(tick, BigInt(expected.state.tick));
+        assert.equal(tick, expected ? BigInt(expected.state.tick) : 1n);
         applied = Promise.withResolvers();
         if (!game) {
           game = await ready;
           for (const [name, listen] of Object.entries(game.events)) {
-            listen((event) => events.push("event combat." + name + " " + JSON.stringify(event, encode)));
+            listen((event) =>
+              events.push(inspect ? name : "event combat." + name + " " + JSON.stringify(event, encode)),
+            );
           }
+        }
+        checked++;
+        if (inspect) {
+          inspect(game, events.splice(0));
+          continue;
         }
         const { tables, singletons } = expected.state;
         last = { tick: expected.state.tick, tables, singletons };
@@ -117,7 +129,6 @@ async function play(t, connect, connections) {
           events.splice(0),
           expected.trace.filter((line) => line.startsWith("event ")),
         );
-        checked++;
       }
     }
     assert.deepEqual(statuses, [
@@ -148,6 +159,73 @@ for (const name of ["shatter-faults", "shatter-refused"]) {
       const status = messages.at(-1).expected.status;
       if (status === "live") assert.ok(result > 0);
       else assert.equal(result, status);
+    });
+  }
+}
+
+for (const [name, count, inspect] of [
+  [
+    "state",
+    3,
+    (game) => {
+      if (game.tick === 1n) {
+        assert.equal(game.singletons.Round().Board.bob, -3n);
+        assert.equal(game.tables.depot_Jar.size, 2);
+      }
+      if (game.tick === 9n) {
+        assert.deepEqual(game.tables.Grid.only().Value, [1, 2, 3, 4]);
+        assert.ok(Object.is(game.singletons.Heat().Value, -0));
+      }
+    },
+  ],
+  [
+    "collections",
+    3,
+    (game, events) => {
+      if (game.tick === 1n) assert.equal(game.tables.Shapes.size, 2);
+      if (game.tick === 2n)
+        assert.deepEqual(events, ["Echo", "Echo", "Served", "depot_Restocked", "depot_Restocked"]);
+    },
+  ],
+  [
+    "odd",
+    3,
+    (game) => {
+      const value = game.tables.Scalars.only();
+      assert.equal(value.I64, -(2n ** 63n));
+      assert.equal(value.U64, 2n ** 64n - 1n);
+      assert.equal(value.U32, 0);
+      assert.equal(value.I32, -6);
+      if (game.tick === 2n) assert.deepEqual(game.tables.Shapes.only().Ints, [1, 2, 3, -4]);
+    },
+  ],
+  [
+    "large",
+    2,
+    (game) => {
+      if (game.tick !== 1n) return;
+      const row = game.tables.Shapes.only();
+      assert.equal(row.Ints.length, 1500);
+      assert.equal(row.Strs.length, 300);
+      assert.equal(row.Blob.length, 3000);
+      assert.equal(Object.keys(row.ByName).length, 600);
+      assert.equal(Object.keys(row.ByLong).length, 600);
+    },
+  ],
+]) {
+  test("shapes " + name, { timeout: 5000 }, async (t) => {
+    assert.equal(await play(t, shapes, streams("shapes-" + name), inspect), count);
+  });
+}
+
+for (const name of ["shapes-malformed", "shapes-deep"]) {
+  for (const [i, messages] of streams(name).entries()) {
+    test(name + " stream " + (i + 1), { timeout: 3000 }, async (t) => {
+      const valid = name === "shapes-deep" && i === 0;
+      const result = await play(t, shapes, [messages], (game) => {
+        if (valid) assert.equal(game.tables.Leaf.size, 3);
+      });
+      assert.equal(result, valid ? 1 : "faulted");
     });
   }
 }

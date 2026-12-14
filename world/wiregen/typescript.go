@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"github.com/goccy/go-json"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
 
@@ -61,9 +62,14 @@ export function connect(options: ConnectOptions) {
     protocolEpoch: %d,
     schemaHash: %q,
     descriptor: %q,
-  }, (s) => ({
 `, project.ShardID, project.GameID, project.AuthURL, r.Lock.Epoch,
 		base64.StdEncoding.EncodeToString(hash[:]), base64.StdEncoding.EncodeToString(raw))
+
+	if err := tsFieldLimits(&b, schema, r.Lock); err != nil {
+		return err
+	}
+
+	fmt.Fprintln(&b, "  }, (s) => ({")
 
 	for _, section := range []struct {
 		kind         wire.Kind
@@ -155,4 +161,71 @@ func tsType(t ProtoType) string {
 	default:
 		return "number"
 	}
+}
+
+// Protobuf describes arrays as repeated values, and narrow integers as
+// 32-bit fields. Carry just the missing information, keyed by message
+// name and field number. The protobuf descriptor supplies everything else.
+type tsLimits map[string]map[uint32]tsLimit
+
+type tsLimit struct {
+	Length  int `json:"length,omitempty"`
+	Bytes   int `json:"bytes,omitempty"`
+	Bits    int `json:"bits,omitempty"`
+	KeyBits int `json:"keyBits,omitempty"`
+}
+
+func tsFieldLimits(b *bytes.Buffer, schema *ProtoFile, lock *wire.Lock) error {
+	limits := tsLimits{}
+
+	for _, m := range schema.Messages {
+		t, _ := lock.Type(m.WireName)
+		for _, f := range t.Fields {
+			limits.add(schema.Package+"."+m.Name, f.Name, f.Number, f.Type)
+		}
+	}
+
+	if len(limits) == 0 {
+		return nil
+	}
+
+	data, err := json.Marshal(limits)
+	if err != nil {
+		return fmt.Errorf("encode field limits: %w", err)
+	}
+
+	fmt.Fprintf(b, "    limits: %s,\n", data)
+
+	return nil
+}
+
+func (limits tsLimits) add(message, name string, number uint32, ref wire.TypeRef) {
+	var limit tsLimit
+	if ref.Collection() {
+		limit.Length = ref.Len
+		if ref.Key != nil {
+			limit.KeyBits = ref.Key.Bits
+		}
+
+		ref = *ref.Elem
+		if ref.Collection() {
+			// The inner collection belongs to the generated wrapper's Items field.
+			limits.add(message+"."+name+wrapperSuffix, wrapperItems, 1, ref)
+		}
+	}
+
+	limit.Bits = ref.Bits
+	if ref.Kind == wire.RefBytes {
+		limit.Bytes = ref.Len
+	}
+
+	if limit == (tsLimit{}) {
+		return
+	}
+
+	if limits[message] == nil {
+		limits[message] = map[uint32]tsLimit{}
+	}
+
+	limits[message][number] = limit
 }

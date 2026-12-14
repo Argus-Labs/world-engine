@@ -24,6 +24,7 @@ import {
 const schema = {
   protocolEpoch: 1,
   schemaHash: "AQ==",
+  limits: { [CommandSchema.typeName]: { 2: { bits: 8 }, 3: { bytes: 2 } } },
   descriptor: base64Encode(toBinary(FileDescriptorProtoSchema, file.proto)),
 };
 
@@ -229,3 +230,18 @@ test(
     assert.equal(shard.requests.length, 0);
   },
 );
+
+test("invalid command fields consume no sequence number", { timeout: 2000 }, async (t) => {
+  const shard = server(t, { epoch: 1n, token: [1] });
+  const game = await connect({ devPlayer: "test", signal: t.signal });
+  await assert.rejects(game.send({ typeId: 256 }), /Command.type_id exceeds 8 bits/);
+  await assert.rejects(
+    game.send({ payload: new Uint8Array(1) }),
+    /Command.payload expects a byte array of length 2/,
+  );
+  const good = game.send({ typeId: 255, payload: new Uint8Array(2) });
+  assert.deepEqual(await shard.batch(), [1n]);
+  shard.reply(1n);
+  await good;
+  game.close();
+});
