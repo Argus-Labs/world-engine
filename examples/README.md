@@ -46,6 +46,26 @@ tick a disconnected player loses their seat.
 Run `world check -C examples/arena` or `world check -C examples/arcade` to
 also check generated clients, build the server and enforce determinism.
 
+## Measure Arcade under load
+
+After setup, run this from `examples/`.
+
+```sh
+npm run load:arcade -- --players 64 --seconds 60
+```
+
+The default is 32 players for 30 seconds. The command always starts an isolated
+shard and ignores `WORLD_URL`. All players join together. Each tries five
+commands per second, alternating between solving Night Bloom and steering in
+Sunskip. A rejected command, disconnect or incorrect game state fails the run.
+
+The JSON result includes time to join all players, completed commands,
+missed input slots and latency in milliseconds. Latency ends when the SDK
+applies the reply. A client waits for its previous command and skips late
+slots instead of sending a burst. Read `missed` alongside the percentiles.
+For a staging run, import [loadArcade](arcade/load.ts) and supply a connection
+factory with the staging address and a distinct test player per index.
+
 ## Add a browser game
 
 Create a project alongside `arcade/` with a `world.toml`, one Go shard and

@@ -65,6 +65,12 @@ Route new connections only when [readiness](/world/journal#health-checks)
 returns 200. Allow time for journal recovery before applying liveness checks.
 A paused process can be live while it is unready.
 
+With a streaming gateway, bound the time to connect to a backend and receive
+its response headers. Keep these timeouts shorter than the client's connection
+deadline. Leave the subscribed response open and flush frames as they arrive.
+During a rollout, test a period when the service has no ready endpoints.
+Check that clients can reconnect and send a command once the shard is back.
+
 ## Rehearse recovery
 
 Connect a player, change a visible value and record it. Stop the process with
@@ -95,6 +101,9 @@ Rehearse restoring a copy before switching builds.
   supports streaming responses and the transport your client uses.
 - **Measure capacity.** At 20 ticks per second, each tick has 50 ms.
   Test peak sessions, join bursts, slow readers and journal writes together.
+  For a starting workload, run `npm run load:arcade` in `examples/` after
+  `npm run setup`. Replace its moves and state checks with your game's rules.
+  Compare the number of scheduled and completed inputs as well as latency.
   Set `WORLD_MAX_SESSIONS` from those results. It defaults to unlimited.
   Tune pending commands and outgoing queues against the memory available.
 - **Observe the game.** Set a metrics endpoint and, if needed, a trace

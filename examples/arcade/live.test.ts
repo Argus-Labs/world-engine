@@ -4,6 +4,24 @@ import test from "node:test";
 import { CommandError, ReplyCode } from "@argus-labs/world";
 import { connect } from "./client/threejs/generated/game.gen.ts";
 import { startShard } from "../tools/shard.ts";
+import { loadArcade } from "./load.ts";
+
+test("the load run accounts for every scheduled input", { timeout: 30000 }, async (t) => {
+  const shard = await startShard("arcade");
+  t.after(() => shard.close());
+  const joined = new Set<number>();
+  const result = await loadArcade(4, 2, (i) => ({
+    baseUrl: shard.baseUrl,
+    devPlayer: "load-" + i,
+    signal: t.signal,
+    onStatus: () => joined.add(i),
+  }));
+  assert.equal(joined.size, 4);
+  assert.equal(result.commands + result.missed, 4 * 2 * 5);
+  assert.ok(result.commands >= 4);
+  assert.ok(result.latencyMs.p50 > 0);
+  assert.ok(result.latencyMs.p99 >= result.latencyMs.p50);
+});
 
 test("two browser clients on a real shard", { timeout: 30000 }, async (t) => {
   const shard = await startShard("arcade");
