@@ -110,19 +110,31 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 type project struct {
 	Options
 
+	root   string
 	config worldtoml.Config
 }
 
 // Resolve configured paths against the project even when invoked with -C.
 // Explicit destinations override only their own language.
 func loadProject(c Options) (project, error) {
-	cfg, err := worldtoml.LoadDir(c.Dir)
+	root, err := worldtoml.ProjectDir(c.Dir)
+	if err != nil {
+		return project{}, err
+	}
+
+	cfg, err := worldtoml.LoadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return project{Options: c}, nil
 	}
 
 	if err != nil {
 		return project{}, eris.Wrap(err, "read generation settings")
+	}
+
+	// Explicit package patterns are relative to the caller. The paths in
+	// world.toml (including client outputs) always belong to its directory.
+	if len(c.Packages) == 0 {
+		c.Dir = root
 	}
 
 	target := func(flag, path string) string {
@@ -134,12 +146,12 @@ func loadProject(c Options) (project, error) {
 			return path
 		}
 
-		return filepath.Join(c.Dir, path)
+		return filepath.Join(root, path)
 	}
 	c.TypeScript = target(c.TypeScript, cfg.Clients.TypeScript)
 	c.CSharp = target(c.CSharp, cfg.Clients.CSharp)
 
-	return project{Options: c, config: cfg}, nil
+	return project{Options: c, root: root, config: cfg}, nil
 }
 
 func (c project) groups() ([][]string, error) {
@@ -251,10 +263,7 @@ func (c project) addClients(result *wiregen.Result) error {
 		return nil
 	}
 
-	opts, err := c.clientOptions(result.LockPath)
-	if err != nil {
-		return err
-	}
+	opts := c.clientOptions(result.LockPath)
 
 	if c.CSharp != "" {
 		if err := result.AddCSharp(wiregen.CSharpOptions{
@@ -292,22 +301,17 @@ func parseRenames(notes []string) ([]wire.Rename, error) {
 
 // clientOptions matches the lock's directory to the nearest declared shard.
 // Generated bindings carry public auth defaults only. Shard addresses are deployment-specific.
-func (c project) clientOptions(lockPath string) (wiregen.ClientProject, error) {
+func (c project) clientOptions(lockPath string) wiregen.ClientProject {
 	var opts wiregen.ClientProject
 
 	cfg := c.config
-
-	root, err := filepath.Abs(c.Dir)
-	if err != nil {
-		return opts, eris.Wrap(err, "resolve project path")
-	}
 
 	var closest string
 
 	for _, shard := range cfg.Shards {
 		dir := shardbin.PackageOf(shard)
 		if !filepath.IsAbs(dir) {
-			dir = filepath.Join(root, dir)
+			dir = filepath.Join(c.root, dir)
 		}
 
 		rel, err := filepath.Rel(dir, lockPath)
@@ -326,5 +330,5 @@ func (c project) clientOptions(lockPath string) (wiregen.ClientProject, error) {
 		}
 	}
 
-	return opts, nil
+	return opts
 }

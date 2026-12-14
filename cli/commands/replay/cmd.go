@@ -49,10 +49,10 @@ const progressEvery = 1000
 
 // Cmd is the `world replay` command.
 //
-// Without --journal it replays the journal `world start` keeps for a shard of world.toml, in the
+// Without --local or --journal it replays the journal `world start` keeps for a shard of world.toml, in the
 // instance's Docker volume, on the binary of the image that last ran on it, under the
 // environment it ran with: the build and the configuration that wrote the journal, so that every
-// tick they wrote is verified. With --journal it replays a journal directory on the shard's
+// tick they wrote is verified. With --local (world dev) or --journal DIR it runs the shard's
 // binary, built here by the go command.
 //
 // Exit status: 0 when every tick of the range was verified; 1 when a tick diverged; 2 when the
@@ -61,13 +61,14 @@ const progressEvery = 1000
 // their outcome, or another build of the shard wrote them. --allow-unverified makes that last
 // case 0.
 type Cmd struct {
-	Shard   string `arg:"" optional:"" help:"Shard ID (defaults to the only shard), or a Go package with --journal"`
-	Journal string `                   help:"Replay a local journal, e.g. journal/game. Omit to replay the stopped Docker shard on its image" type:"path" placeholder:"DIR"`
-	From    uint64 `                   help:"The first tick to replay (default: the oldest the journal can replay)"                                       placeholder:"TICK"`
-	To      uint64 `                   help:"The last tick to replay (default: the journal's last)"                                                       placeholder:"TICK"`
+	Shard   string `arg:"" optional:"" help:"Shard ID (defaults to the only shard), or a Go package with --local or --journal"`
+	Local   bool   `                   help:"Replay the journal from world dev (default: journal/<instance>)"                   xor:"source"`
+	Journal string `                   help:"Replay this directory. Omit both --journal and --local for a stopped Docker shard" xor:"source" type:"path" placeholder:"DIR"`
+	From    uint64 `                   help:"The first tick to replay (default: the oldest the journal can replay)"                                      placeholder:"TICK"`
+	To      uint64 `                   help:"The last tick to replay (default: the journal's last)"                                                      placeholder:"TICK"`
 	Digests bool   `                   help:"Print the state digest after every tick"`
-	JSON    bool   `                   help:"Print the result as JSON instead of the progress and the report"                                                                name:"json"`
-	Dir     string `                   help:"The project directory (default: the current one)"                                                type:"path" placeholder:"DIR"              short:"C"`
+	JSON    bool   `                   help:"Print the result as JSON instead of the progress and the report"                                                               name:"json"`
+	Dir     string `                   help:"The project directory (default: the current one)"                                               type:"path" placeholder:"DIR"              short:"C"`
 
 	// AllowUnverified accepts a replay that found nothing wrong and could not check every tick.
 	AllowUnverified bool `help:"Accept unverified ticks (exit 0 instead of 3) if none diverge" name:"allow-unverified"`
@@ -254,6 +255,13 @@ func (c *Cmd) plan() (shardbin.Target, []string, error) {
 	target, err := shardbin.Resolve(c.Dir, c.Shard)
 	if err != nil {
 		return shardbin.Target{}, nil, err
+	}
+
+	if c.Local {
+		c.Journal = os.Getenv("WORLD_JOURNAL_DIR")
+		if c.Journal == "" {
+			c.Journal = target.DevJournal()
+		}
 	}
 
 	// The journal `world start` keeps is mounted where the shard's image keeps it.

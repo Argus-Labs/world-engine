@@ -18,6 +18,7 @@ import (
 
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
+	"github.com/argus-labs/world-engine/cli/internal/worldtoml"
 )
 
 // ErrFindings is returned by `world vet --enforce` when the packages break a determinism rule.
@@ -48,12 +49,17 @@ func (c *Cmd) Run(ctx context.Context) error {
 
 // run is Run with the place the report goes.
 func (c *Cmd) run(ctx context.Context, stdout io.Writer) error {
-	patterns := c.Packages
+	dir, patterns := c.Dir, c.Packages
 	if len(patterns) == 0 {
-		patterns = []string{"./..."}
+		root, err := worldtoml.ProjectDir(dir)
+		if err != nil {
+			return clierr.WithExitCode(err, clierr.ExitUsage)
+		}
+
+		dir, patterns = root, []string{"./..."}
 	}
 
-	result, err := worldvet.Run(ctx, worldvet.Options{Dir: c.Dir, Enforce: c.Enforce}, patterns...)
+	result, err := worldvet.Run(ctx, worldvet.Options{Dir: dir, Enforce: c.Enforce}, patterns...)
 	if err != nil {
 		return clierr.WithExitCode(eris.Wrap(err, "world vet could not check the packages"), clierr.ExitUsage)
 	}

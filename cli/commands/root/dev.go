@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
@@ -51,7 +50,7 @@ func (c *DevCmd) Run(ctx context.Context) (runErr error) {
 			}
 		}()
 	} else if journal == "" {
-		journal = filepath.Join(c.Dir, "journal", target.Instance)
+		journal = target.DevJournal()
 	}
 
 	target.Env = append(target.Env, "WORLD_LISTEN="+c.Listen, "WORLD_MANAGEMENT_LISTEN="+c.Management,

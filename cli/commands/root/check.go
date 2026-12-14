@@ -32,6 +32,13 @@ type step struct {
 }
 
 func (c *CheckCmd) Run(ctx context.Context) error {
+	dir, err := worldtoml.ProjectDir(c.Dir)
+	if err != nil {
+		return clierr.WithExitCode(err, clierr.ExitUsage)
+	}
+
+	c.Dir = dir
+
 	var (
 		steps   []step
 		failure error

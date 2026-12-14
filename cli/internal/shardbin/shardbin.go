@@ -53,6 +53,11 @@ type Target struct {
 	Instance string
 }
 
+// DevJournal is the default on-disk journal shared by dev and replay --local.
+func (t Target) DevJournal() string {
+	return filepath.Join(t.Dir, "journal", t.Instance)
+}
+
 // Resolve finds the shard binary to run in the project at dir (empty is the current directory).
 //
 // shard names it: the ID of a shard in the project's world.toml (or of one instance of a pool,
@@ -77,16 +82,17 @@ func ResolveDev(dir, shard string) (Target, error) {
 }
 
 func resolve(dir, shard string, serving bool) (Target, error) {
-	if dir == "" {
-		wd, err := os.Getwd()
-		if err != nil {
-			return Target{}, eris.Wrap(err, "failed to get current directory")
-		}
-
-		dir = wd
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return Target{}, eris.Wrap(err, "resolve working directory")
 	}
 
-	cfg, err := worldtoml.LoadDir(dir)
+	root, err := worldtoml.ProjectDir(dir)
+	if err != nil {
+		return Target{}, err
+	}
+
+	cfg, err := worldtoml.LoadDir(root)
 	if err != nil {
 		// A shard named as a package needs no world.toml.
 		if isPackage(shard) && (!serving || errors.Is(err, os.ErrNotExist)) {
@@ -101,9 +107,15 @@ func resolve(dir, shard string, serving bool) (Target, error) {
 			worldtoml.FileName)
 	}
 
-	target, err := projectTarget(dir, shard, cfg)
+	target, err := projectTarget(root, shard, cfg)
 	if err != nil {
 		return Target{}, err
+	}
+
+	// Go interprets an explicit package path relative to the invocation
+	// directory. It still inherits the enclosing project's authentication.
+	if target.Instance == "" {
+		target.Dir = dir
 	}
 
 	// Leave implicit DEV unset. The server restricts that default to loopback.

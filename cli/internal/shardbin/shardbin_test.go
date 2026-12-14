@@ -310,3 +310,22 @@ func TestPackagesAndPatternsShareDistinctShardRoots(t *testing.T) {
 	assert.Equal(t, []string{"./shards/chat", "./server/game"}, shardbin.Packages(cfg))
 	assert.Equal(t, []string{"./shards/chat/...", "./server/game/..."}, shardbin.Patterns(cfg))
 }
+
+func TestDevFromGamePackage(t *testing.T) {
+	t.Setenv("WORLD_ARGUS_AUTH_GAME_ID", "")
+	require.NoError(t, os.Unsetenv("WORLD_ARGUS_AUTH_GAME_ID"))
+	dir := project(t, oneShard+"\n[auth]\nmode='argus'\nurl='https://login.test'\n")
+	child := filepath.Join(dir, "shards", "game")
+	require.NoError(t, os.MkdirAll(child, 0o700))
+
+	byID, err := shardbin.ResolveDev(child, "game")
+	require.NoError(t, err)
+	assert.Equal(t, dir, byID.Dir)
+	assert.Equal(t, filepath.Join(dir, "journal", "game"), byID.DevJournal())
+
+	pkg, err := shardbin.ResolveDev(child, ".")
+	require.NoError(t, err)
+	assert.Equal(t, child, pkg.Dir)
+	assert.Equal(t, ".", pkg.Package)
+	assert.Contains(t, pkg.Env, "WORLD_ARGUS_AUTH_GAME_ID=org/proj")
+}

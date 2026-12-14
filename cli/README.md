@@ -1,6 +1,6 @@
 # World CLI
 
-Build, test and debug World Engine games from the project root. The single-shard loop
+Build, test and debug World Engine games. The single-shard loop
 needs Go 1.27.4 and Git. Use WSL2 on Windows.
 
 ## Try the rewrite from this checkout
@@ -44,9 +44,11 @@ stack is unreleased.
   For a disposable playtest, use `world dev --ephemeral`. It removes the temporary
   journal on exit. Leave `--journal` and `WORLD_JOURNAL_DIR` unset in that mode.
 
-To target a different project directory, pass `-C` to `check`, `dev`, `gen`,
-`vet`, `schedule` or `replay`. For example, run `world check -C examples/arena`
-from a checkout. With `world dev -C` the default journal belongs to the game.
+Run `check`, `dev`, `gen`, `vet`, `schedule` or `replay` from anywhere inside
+the game, or pass `-C DIR` to start there. The CLI finds the nearest `world.toml`
+within the same Go module, workspace and Git checkout. For example, `world check`
+in `server/game` checks the whole project, including configured clients.
+Explicit package paths such as `world vet .` are relative to the starting directory.
 An explicit `--journal` is relative to your current working directory.
 
 Both `world dev` and `world start` read `[auth]` from `world.toml`. To use Argus
@@ -64,7 +66,10 @@ world debug resume --local
 ```
 
 For a custom management address, use `--url http://HOST:PORT` instead of `--local`.
-Stop with Ctrl+C, then run `world replay --journal journal/game` for the default game.
+Stop with Ctrl+C, then run `world replay --local` to check the journal from `world dev`.
+This honors `WORLD_JOURNAL_DIR` and otherwise uses the project's `journal/<instance>`.
+If you chose a custom `--journal DIR`, pass the same flag to replay. Plain
+`world replay` uses the stopped Docker shard.
 Replay verifies the build and configuration that wrote the journal. Keep the same shard
 ID and environment. See the [quickstart](../docs/quickstart.mdx) for a complete feature.
 

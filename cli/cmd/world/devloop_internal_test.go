@@ -964,3 +964,61 @@ func TestCheckAndDevFromAnotherDirectory(t *testing.T) {
 	s.stop(ctx, t)
 	require.NoDirExists(t, filepath.Join(p.dir, "alternate"))
 }
+
+// A package-only check would miss both the configured clients and the main
+// package. All the default commands should see the same project from here.
+func TestNestedProjectLoop(t *testing.T) {
+	p := scaffoldBasic(t)
+	config := filepath.Join(p.dir, "world.toml")
+	settings := readFile(t, config) + "\n[clients]\ntypescript = 'client/generated'\n"
+	require.NoError(t, os.WriteFile(config, []byte(settings), 0o600))
+
+	game := devProject{dir: filepath.Join(p.dir, "server", "game"), env: p.env}
+	client := devProject{dir: filepath.Join(p.dir, "client", "generated"), env: p.env}
+
+	out, code := game.world(t, "gen", ".", "--json")
+	require.Zero(t, code, out)
+
+	binding := filepath.Join(client.dir, "game.gen.ts")
+	require.Contains(t, readFile(t, binding), "organization/mygame")
+	require.NoError(t, os.WriteFile(binding, []byte("// stale"), 0o600))
+
+	out, code = game.world(t, "check", "--json")
+	require.Equal(t, 1, code, out)
+	require.Contains(t, out, "game.gen.ts")
+
+	out, code = client.world(t, "gen", "--json")
+	require.Zero(t, code, out)
+	require.Contains(t, readFile(t, binding), "organization/mygame")
+
+	out, code = game.world(t, "vet", "--json")
+	require.Zero(t, code, out)
+
+	var report vet.Report
+	decodeOnly(t, out, &report)
+	require.Contains(t, report.Packages, "mygame/server")
+
+	out, code = game.world(t, "vet", ".", "--json")
+	require.Zero(t, code, out)
+	decodeOnly(t, out, &report)
+	require.Equal(t, []string{"mygame/server/game"}, report.Packages)
+
+	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)
+	defer cancel()
+
+	s := client.startDev(ctx, t, nil)
+	require.Equal(t, filepath.Join(p.dir, "journal", "game"), s.ready.Journal)
+	s.stop(ctx, t)
+
+	out, code = game.world(t, "replay", "--local", "--json")
+	require.Zero(t, code, out)
+
+	var result replay.Result
+	decodeOnly(t, out, &result)
+	require.Positive(t, result.Ticks)
+	require.Equal(t, result.Ticks, result.Verified)
+	require.NoDirExists(t, filepath.Join(client.dir, "journal"))
+
+	_, code = game.world(t, "replay", "--local", "--journal", s.ready.Journal)
+	require.Equal(t, 2, code)
+}

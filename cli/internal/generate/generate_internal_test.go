@@ -136,15 +136,13 @@ id = "chat"
 	require.Len(t, groups, 2)
 
 	for path, id := range map[string]string{"servers/match/play": "east", "shards/chat/chat": "chat"} {
-		profile, err := opts.clientOptions(filepath.Join(dir, path, "world.lock"))
-		require.NoError(t, err)
+		profile := opts.clientOptions(filepath.Join(dir, path, "world.lock"))
 		assert.Equal(t, "studio/arena", profile.GameID)
 		assert.Equal(t, "https://login.example", profile.AuthURL)
 		assert.Equal(t, id, profile.ShardID)
 	}
 
-	external, err := opts.clientOptions(filepath.Join(dir, "servers/matchmaking/world.lock"))
-	require.NoError(t, err)
+	external := opts.clientOptions(filepath.Join(dir, "servers/matchmaking/world.lock"))
 	assert.Empty(t, external.GameID)
 	assert.Empty(t, external.AuthURL)
 }
