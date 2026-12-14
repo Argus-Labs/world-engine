@@ -10,6 +10,7 @@ import (
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/replica"
 )
 
 // BenchmarkBuild times Builder.Build, and nothing else, on the workload load describes: the timer
@@ -132,6 +133,44 @@ func BenchmarkBaseline(b *testing.B) {
 			}
 
 			b.ReportMetric(float64(size), "B/baseline")
+		})
+	}
+}
+
+// BenchmarkMirror measures one client applying a baseline and the next
+// second of updates. The server prepares the messages outside the timer.
+func BenchmarkMirror(b *testing.B) {
+	for _, tier := range tiers() {
+		b.Run(tier.name, func(b *testing.B) {
+			l := newLoad(b, tier.mobs, tier.players, false)
+
+			messages, err := l.builder.Baseline(l.ids[0])
+			if err != nil {
+				b.Fatal(err)
+			}
+
+			for range 20 {
+				frames, buildErr := l.builder.Build(l.step())
+				if buildErr != nil {
+					b.Fatal(buildErr)
+				}
+
+				messages = append(messages, frames[0].AppendTo(nil))
+			}
+
+			mirror := replica.NewMirror(l.catalog)
+
+			b.ReportAllocs()
+
+			for b.Loop() {
+				for _, msg := range messages {
+					if err := mirror.Apply(msg); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+
+			l.requireMirror(l.inputs[0].Sender, mirror)
 		})
 	}
 }

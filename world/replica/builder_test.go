@@ -637,6 +637,11 @@ func TestABaselineInParts(t *testing.T) {
 	require.NoError(t, err)
 	require.Greater(t, len(parts), 2)
 
+	// Another session can join before the first writer sends any part.
+	// It must not overwrite the first session's baseline or its Owner rows.
+	other := w.connect(bob, nil)
+	w.requireExact(other)
+
 	mirror := replica.NewMirror(w.catalog)
 
 	for i, part := range parts {

@@ -25,7 +25,7 @@ func (b *Builder) Baseline(id SessionID) ([][]byte, error) {
 		return nil, ErrBuildPending
 	}
 
-	w := baselineWriter{tick: b.tick}
+	w := baselineWriter{tick: b.tick, body: b.baseline}
 	w.start()
 
 	for _, t := range b.tables {
@@ -56,6 +56,11 @@ func (b *Builder) Baseline(id SessionID) ([][]byte, error) {
 	}
 
 	w.cut(false)
+	// A single large row can exceed the part limit. Don't retain a
+	// one-off oversized allocation between connections.
+	if cap(w.body)/2 <= b.chunk {
+		b.baseline = w.body[:0]
+	}
 
 	return w.parts, nil
 }

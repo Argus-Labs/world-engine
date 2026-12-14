@@ -108,6 +108,8 @@ type Builder struct {
 	// sharedHead is where the head of the shared message starts in shared.
 	sharedHead int
 	stage      batch
+	// baseline is scratch for assembling one part. Baseline returns owned bytes.
+	baseline []byte
 	// open lists the identities that have a batch open for the table or event type in hand.
 	open []*identity
 	// touched lists the identities whose own bytes are not empty.

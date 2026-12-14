@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"iter"
 	"reflect"
+	"slices"
 	"unsafe"
 
 	"google.golang.org/protobuf/encoding/protowire"
@@ -144,7 +145,8 @@ type Mirror struct {
 	gaps    uint64
 	onEvent func(Event)
 
-	msg worldv2.ServerMessage
+	msg     worldv2.ServerMessage
+	scratch []stagedRow
 }
 
 // NewMirror returns an empty mirror for the types of catalog.
@@ -296,7 +298,7 @@ func (m *Mirror) Hello() *worldv2.ClientHello {
 // among the upserts, a table's among the events) is ErrMalformed here, where FRAME.md has a client
 // skip it as a type it has no table, singleton or event for.
 func (m *Mirror) Apply(msg []byte) error {
-	m.msg.Reset()
+	defer m.msg.Reset()
 
 	if err := proto.Unmarshal(msg, &m.msg); err != nil {
 		return fmt.Errorf("%w: %w", ErrMalformed, err)
@@ -423,12 +425,8 @@ func (m *Mirror) applyBaseline(baseline *worldv2.Baseline) error {
 		return fmt.Errorf("%w: a baseline part of tick %d follows one of tick %d", ErrMalformed, tick, m.tick)
 	}
 
-	staged, err := m.decodeUpserts(nil, baseline.GetTables())
+	staged, err := m.stage(baseline.GetTables(), baseline.GetSingletons())
 	if err != nil {
-		return err
-	}
-
-	if staged, err = m.decodeSingletons(staged, baseline.GetSingletons()); err != nil {
 		return err
 	}
 
@@ -454,12 +452,8 @@ func (m *Mirror) applyFrame(frame *worldv2.TickFrame) error {
 		return fmt.Errorf("%w: frame of tick %d, state of tick %d", ErrStaleFrame, tick, m.tick)
 	}
 
-	staged, err := m.decodeUpserts(nil, frame.GetUpserts())
+	staged, err := m.stage(frame.GetUpserts(), frame.GetSingletons())
 	if err != nil {
-		return err
-	}
-
-	if staged, err = m.decodeSingletons(staged, frame.GetSingletons()); err != nil {
 		return err
 	}
 
@@ -491,7 +485,8 @@ func (m *Mirror) applyFrame(frame *worldv2.TickFrame) error {
 		}
 	}
 
-	m.replies = nil
+	m.replies = slices.Grow([]Reply(nil), len(frame.GetReplies()))
+
 	for _, r := range frame.GetReplies() {
 		m.replies = append(m.replies, Reply{Seq: r.GetSeq(), Code: r.GetCode(), Message: r.GetMessage()})
 	}
@@ -514,6 +509,20 @@ func (m *Mirror) clear() {
 	}
 }
 
+// Decode into separate values until the entire message passes validation.
+// Only store returns the cleared workspace. A failure drops the partial batch.
+func (m *Mirror) stage(tables []*worldv2.TableUpserts, singles []*worldv2.SingletonUpsert) ([]stagedRow, error) {
+	buf := m.scratch
+	m.scratch = nil
+
+	staged, err := m.decodeUpserts(buf, tables)
+	if err != nil {
+		return nil, err
+	}
+
+	return m.decodeSingletons(staged, singles)
+}
+
 func (m *Mirror) store(staged []stagedRow) {
 	for _, row := range staged {
 		if row.single != nil {
@@ -522,6 +531,9 @@ func (m *Mirror) store(staged []stagedRow) {
 			row.table.put(row.entity, row.value)
 		}
 	}
+
+	clear(staged)
+	m.scratch = staged[:0]
 }
 
 // decodeUpserts decodes the rows of every table the catalog knows, and checks the ones it does
@@ -542,6 +554,8 @@ func (m *Mirror) decodeUpserts(staged []stagedRow, upserts []*worldv2.TableUpser
 
 			continue
 		}
+
+		staged = slices.Grow(staged, len(rows))
 
 		for i, row := range rows {
 			if gen[i] == 0 {
@@ -595,6 +609,8 @@ func (m *Mirror) decodeEvents(batches []*worldv2.EventBatch) ([]Event, error) {
 			return nil, fmt.Errorf("%w: type %d (%s) is sent as an event and is a %s",
 				ErrMalformed, entry.ID, entry.Name, entry.Kind)
 		}
+
+		events = slices.Grow(events, len(batch.GetPayloads()))
 
 		for _, payload := range batch.GetPayloads() {
 			value := reflect.New(entry.Type).UnsafePointer()
