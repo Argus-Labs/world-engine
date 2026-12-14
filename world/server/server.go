@@ -17,6 +17,7 @@ import (
 	"connectrpc.com/connect"
 	"connectrpc.com/otelconnect"
 	"github.com/rs/zerolog"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/argus-labs/world-engine/internal/telemetry"
 	"github.com/argus-labs/world-engine/world"
@@ -102,11 +103,17 @@ func runServer(opts Options, mods []world.ModuleDef, out serveOutput) error {
 		return fmt.Errorf("host: start telemetry: %w", err)
 	}
 
+	var finalMetrics metric.Registration
+
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
 		_ = tel.Shutdown(ctx)
+
+		if finalMetrics != nil {
+			_ = finalMetrics.Unregister()
+		}
 	}()
 
 	opts.Log = tel.GetLogger("host")
@@ -120,6 +127,13 @@ func runServer(opts Options, mods []world.ModuleDef, out serveOutput) error {
 		tel.CaptureException(ctx, err)
 
 		return fmt.Errorf("%w: %w", errUsage, err)
+	}
+
+	// The process owns the final OTLP collection. Keep the session and
+	// journal observers registered through that flush. Embedded servers
+	// and caller-provided meters still unregister when Serve returns.
+	if opts.MeterProvider == nil {
+		finalMetrics, h.metrics.registration = h.metrics.registration, nil
 	}
 
 	if err := h.serve(ctx, out.ready); err != nil {

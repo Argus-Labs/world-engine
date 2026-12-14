@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"net"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,8 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	collector "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
+	"google.golang.org/grpc"
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/world"
@@ -231,6 +234,63 @@ func snapshotsWritten(t *testing.T, reader *sdkmetric.ManualReader) uint64 {
 	}
 
 	return data.DataPoints[0].Count
+}
+
+type finalCollector struct {
+	collector.UnimplementedMetricsServiceServer
+
+	last atomic.Pointer[collector.ExportMetricsServiceRequest]
+}
+
+func (c *finalCollector) Export(
+	_ context.Context, req *collector.ExportMetricsServiceRequest,
+) (*collector.ExportMetricsServiceResponse, error) {
+	c.last.Store(req)
+
+	return &collector.ExportMetricsServiceResponse{}, nil
+}
+
+func TestShutdownExportsSessionAndJournalMetrics(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), fixtureTimeout)
+	defer cancel()
+
+	binary := buildFixture(ctx, t, t.TempDir(), "")
+	listener, err := new(net.ListenConfig).Listen(ctx, "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	sink := &finalCollector{}
+	receiver := grpc.NewServer()
+	collector.RegisterMetricsServiceServer(receiver, sink)
+
+	t.Cleanup(receiver.Stop)
+	go func() { _ = receiver.Serve(listener) }()
+
+	// No periodic export can mask a callback removed before the final flush.
+	process := runGame(ctx, t, binary, t.TempDir(), []string{
+		"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=http://" + listener.Addr().String(),
+		"OTEL_METRIC_EXPORT_INTERVAL=3600000",
+	})
+	process.serving()
+	process.stop()
+
+	report := sink.last.Load()
+	require.NotNil(t, report, "no metrics exported on shutdown")
+
+	var names []string
+
+	for _, resource := range report.GetResourceMetrics() {
+		for _, scope := range resource.GetScopeMetrics() {
+			for _, m := range scope.GetMetrics() {
+				names = append(names, m.GetName())
+			}
+		}
+	}
+
+	assert.Subset(t, names, []string{
+		server.MetricTickDuration, server.MetricTickCommands, server.MetricSessions, server.MetricJournalLagTicks,
+	})
 }
 
 // TestMetrics collects what a serving host exports and checks every metric the host names: that
@@ -549,6 +609,10 @@ func TestMetrics(t *testing.T) {
 	// nothing is left over for a tick that does not come. Every tick committed once. The tick
 	// that aborted ran its systems up to the one that panicked, and then all of them again.
 	final := collect(t, reader)
+	// This provider belongs to the caller. Future collections must not
+	// keep polling the stopped shard or retain its session and journal state.
+	assert.NotContains(t, final, server.MetricSessions)
+	assert.NotContains(t, final, server.MetricJournalLagTicks)
 	ran := final.histogram(t, server.MetricTickDuration, "")[""].count
 
 	assert.Equal(t, uint64(link.committed()), ran)
