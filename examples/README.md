@@ -25,7 +25,10 @@ after cloning or changing dependencies. After editing the SDK, rebuild it with
 
 For Gold Rush, run `npm run arena` and open the Vite URL in two tabs.
 To use Unity as the second player, follow the [arena setup](../docs/world/clients.mdx#shared-arena).
-Copy the [whole Unity folder](arena/client/unity) into Assets, including `Generated/`.
+Enable IMGUI, Physics and the legacy Input Manager or Both. Copy the
+[whole Unity folder](arena/client/unity) into Assets, including `Generated/`.
+Try restarting the shard with both players connected. Each client waits for
+its own seat before accepting movement again.
 
 Both launchers run `world dev --ephemeral --json` and wait for the first successful tick.
 The CLI cleans up the temporary journal when the game stops. To use an existing one, set

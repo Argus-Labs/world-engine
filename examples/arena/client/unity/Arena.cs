@@ -15,7 +15,7 @@ public sealed class Arena : MonoBehaviour
     private Material _material = null!;
     private GameObject _prize = null!;
     private string _status = "Connecting";
-    private int _side;
+    private bool _joining;
 
     private async void Start()
     {
@@ -27,10 +27,8 @@ public sealed class Arena : MonoBehaviour
             var client = runner.Create(GameShard.Project, _ => Address, Player);
             await client.SignInAsync(destroyCancellationToken);
             var game = await client.ConnectAsync<GameShard>(destroyCancellationToken);
-            var result = await game.Game.Join();
-            if (!result.Ok) throw new InvalidOperationException(result.Message);
-
-            _side = game.State.Table<Local>().Rows[0].Side;
+            var seats = game.State.Table<Local>();
+            bool IsMine(Racer row) => seats.Count != 0 && seats.Rows[0].Side == row.Side;
             var movement = new Prediction<int, int>(game.Game.Move, (x, step, _) => x + step);
             game.Session.BaselineApplied += movement.Reset;
             game.Session.RunReset += movement.Reset;
@@ -39,13 +37,14 @@ public sealed class Arena : MonoBehaviour
             var views = runner.Bind<Racer>(game, _ => Shape(PrimitiveType.Sphere, Color.white),
                 (obj, row) =>
                 {
-                    if (row.Side == _side) confirmedX = row.X;
-                    Paint(obj, row.Side == _side ? new Color(.25f, .95f, .8f) : new Color(1, .42f, .28f));
+                    bool mine = IsMine(row);
+                    if (mine) confirmedX = row.X;
+                    Paint(obj, mine ? new Color(.25f, .95f, .8f) : new Color(1, .42f, .28f));
                 });
             views.DelayTicks = 4;
             views.Interpolate = (obj, a, b, alpha) =>
             {
-                float x = b.Side == _side ? movement.Sample(confirmedX) : Mathf.Lerp(a.X, b.X, alpha);
+                float x = IsMine(b) ? movement.Sample(confirmedX) : Mathf.Lerp(a.X, b.X, alpha);
                 obj.transform.position = new Vector3(x, .55f, 0);
             };
             _movement = movement;
@@ -57,14 +56,31 @@ public sealed class Arena : MonoBehaviour
     private async void Update()
     {
         if (_game == null || _movement == null) return;
-        if (_game.Session.Status != SessionStatus.Live || _game.State.Table<Local>().Count == 0)
+        if (_game.Session.Status != SessionStatus.Live)
         {
             _status = _game.Session.Status.ToString();
             return;
         }
+        // Join only when a fresh baseline or a reset left us without a seat.
+        var seats = _game.State.Table<Local>();
+        if (seats.Count == 0)
+        {
+            if (_joining) return;
+            _joining = true;
+            _status = "Joining";
+            var result = await _game.Game.Join();
+            _joining = false;
+            if (!result.Ok && _game.Session.Status == SessionStatus.Live)
+            {
+                _status = result.Message;
+                _game.Session.Close();
+                _game = null;
+            }
+            return;
+        }
         int winner = _game.State.Singleton<Prize>().Value.Winner;
         _prize.SetActive(winner == 0);
-        string goal = winner == 0 ? "Take the gold" : winner == _side ? "You won" : "Rival won";
+        string goal = winner == 0 ? "Take the gold" : winner == seats.Rows[0].Side ? "You won" : "Rival won";
         _status = goal + "    /    You are mint    /    " + _game.State.Table<Racer>().Count + " in view";
         int direction = Input.GetKeyDown(KeyCode.LeftArrow) ? -1 : Input.GetKeyDown(KeyCode.RightArrow) ? 1 : 0;
         if (direction != 0) await _movement.Submit(_game.State.Tick, direction);

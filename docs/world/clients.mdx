@@ -410,7 +410,13 @@ then enter Play mode. Each instance needs a distinct development player.
 Move with the arrows. Mint is your avatar, coral is your opponent. The first
 player to reach the gold wins. A blocked move is corrected by the server.
 Move more than six steps apart and the other avatar leaves your view.
-Close both clients for five seconds to release the seats before a new race.
+
+The server holds a disconnected player's seat for five seconds of game time.
+Both clients check the private `Local` table when the connection is ready.
+If it has a row, movement can resume at the same position. If the grace period
+expired or the server restarted, the client sends `Join` once and waits for a
+new seat before accepting input. The player may return on the other side.
+Close both clients for five seconds to release both seats before a new race.
 
 - `examples/arena/server/game` gets the sender's entity from the session roster.
   Only its owner receives the Local component. Both players receive the Prize

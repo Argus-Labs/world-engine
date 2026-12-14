@@ -56,13 +56,26 @@ async function play() {
     },
   });
   try {
-    await game.commands.Join({});
     const movement = new Prediction<number, number>(
       (Direction) => game.commands.Move({ Direction }),
       (x, d) => x + d,
     );
     const local = game.tables.Local;
     const racers = game.tables.Racer;
+    let joining = false;
+    let joinError: unknown;
+    async function join() {
+      joining = true;
+      try {
+        await game.commands.Join({});
+      } catch (error) {
+        if (!live) return;
+        joinError = error;
+        game.close();
+      } finally {
+        joining = false;
+      }
+    }
     racers.watch((keys, reset) => {
       if (!keys || reset || !local.size) movement.reset();
     });
@@ -77,7 +90,7 @@ async function play() {
       },
     });
     function move(direction: number) {
-      if (!live) return;
+      if (!live || !local.size) return;
       movement.submit(game.tick, direction).catch((error: unknown) => {
         if (error instanceof Error && error.message === "blocked") return;
         goal.textContent = String(error);
@@ -97,7 +110,12 @@ async function play() {
       prize.visible = !winner;
       prize.rotation.y = time * 0.002;
       prize.position.y = 0.86 + Math.sin(time * 0.004) * 0.12;
-      if (live) {
+      // Short reconnects restore the seat. After a restart or a longer
+      // absence the session can be live again without a racer.
+      if (live && !local.size) {
+        status.textContent = "Joining";
+        if (!joining) void join();
+      } else if (live) {
         status.textContent = views.size + " in view";
         goal.textContent = winner
           ? winner === local.only()?.Side
@@ -110,6 +128,7 @@ async function play() {
     const error = await game.closed;
     renderer.setAnimationLoop(null);
     views.dispose();
+    if (joinError) throw joinError;
     if (error) throw error;
   } finally {
     game.close();
