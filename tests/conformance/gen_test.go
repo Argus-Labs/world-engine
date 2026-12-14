@@ -27,13 +27,18 @@ const samplesDir = "csharp/WorldEngine.World.Samples"
 
 func samples() []sample {
 	return []sample{
-		{name: "shatter", packages: []string{"./shatter/combat"}, file: samplesDir + "/ShatterMark/Combat.g.cs"},
+		{
+			name:       "shatter",
+			packages:   []string{"./shatter/combat"},
+			typescript: "typescript/generated/shatter",
+			file:       samplesDir + "/ShatterMark/Combat.g.cs",
+		},
 		{name: "shapes", packages: []string{"./shapes", "./shapes/depot"}, file: samplesDir + "/Shapes/Shapes.g.cs"},
 		{
 			name:       "synthetic",
 			packages:   []string{"../fixtures/combat"},
 			namespace:  "Synthetic.Combat",
-			typescript: "typescript/generated",
+			typescript: "typescript/generated/synthetic",
 			file:       samplesDir + "/Synthetic/Combat.g.cs",
 		},
 	}
@@ -89,6 +94,7 @@ func TestGenCheckFailsOnClientCodeDrift(t *testing.T) {
 
 	dir := filepath.Join(t.TempDir(), "not", "there", "yet")
 	file := filepath.Join(dir, filepath.Base(s.file))
+	s.typescript = filepath.Join(dir, "typescript")
 
 	// Missing.
 	require.ErrorContains(t, s.generate(t.Context(), dir, true), "out of date")
@@ -101,6 +107,13 @@ func TestGenCheckFailsOnClientCodeDrift(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, string(checkedIn), string(written))
 	require.NoError(t, s.generate(t.Context(), dir, true))
+
+	// Removing only the browser binding is drift too.
+	ts := filepath.Join(s.typescript, "combat.gen.ts")
+	require.NoError(t, os.Remove(ts))
+	require.ErrorContains(t, s.generate(t.Context(), dir, true), "combat.gen.ts")
+	require.NoFileExists(t, ts)
+	require.NoError(t, s.generate(t.Context(), dir, false))
 
 	// Edited by hand: one byte of a comment.
 	at := bytes.Index(written, []byte("<summary>"))

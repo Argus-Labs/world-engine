@@ -105,3 +105,75 @@ test("watch publishes complete frames and samples interpolate within one tick", 
   mirror.baseline(create(BaselineSchema, { tick: 7n, tables: [changed] }));
   assert.equal(rows.only()?.seq, 90n);
 });
+
+test("invalid frame sections leave the previous tick, rows, events and replies untouched", () => {
+  const mirror = new Mirror(file);
+  const rows = mirror.table<Command>(1, index);
+  const single = mirror.singleton<Command>(2, index);
+  let calls = 0;
+  const observe = () => {
+    calls++;
+  };
+  mirror.event<Command>(3, index)(observe);
+  mirror.baseline(
+    create(BaselineSchema, { tick: 1n, tables: [table], singletons: [{ typeId: 2, value: row }] }),
+  );
+  rows.watch(observe);
+  rows.sample();
+  const invalid = Uint8Array.of(0x08, 0x80);
+  const change = { ...table, rows: [new Uint8Array()] };
+  const okEvent = { typeId: 3, payloads: [row] };
+  const frame = {
+    tick: 2n,
+    upserts: [change],
+    singletons: [{ typeId: 2, value: new Uint8Array() }],
+    events: [okEvent],
+    replies: [{ seq: 7n }],
+  };
+  for (const bad of [
+    { upserts: [change, { ...table, rows: [invalid] }] },
+    { singletons: [{ typeId: 2, value: invalid }] },
+    { events: [okEvent, { typeId: 3, payloads: [invalid] }] },
+    { deletes: [{ typeId: 100, indexes: [2], generations: [] }] },
+  ]) {
+    assert.throws(() => mirror.frame(create(TickFrameSchema, { ...frame, ...bad }), observe));
+    assert.equal(mirror.tick, 1n);
+    assert.equal(rows.only()?.seq, 42n);
+    assert.equal(single().seq, 42n);
+    assert.equal(calls, 0);
+  }
+  mirror.frame(create(TickFrameSchema, frame), observe);
+  assert.equal(rows.sample()?.previous.seq, 42n);
+  assert.equal(single().seq, 0n);
+  assert.equal(calls, 3);
+});
+
+test("a torn replacement baseline and a reconnect cannot expose a partial table", () => {
+  const mirror = new Mirror(file);
+  const rows = mirror.table<Command>(1, index);
+  mirror.baseline(create(BaselineSchema, { tick: 17n, tables: [table] }));
+  let calls = 0;
+  rows.watch(() => {
+    calls++;
+  });
+  mirror.beginStream(false);
+  assert.equal(rows.tick, 17n);
+  assert.throws(() => mirror.frame(create(TickFrameSchema, { tick: 18n }), () => {}), /order/);
+  mirror.baseline(create(BaselineSchema, { tick: 18n, more: true, tables: [{ ...table, indexes: [2] }] }));
+  assert.throws(() =>
+    mirror.baseline(
+      create(BaselineSchema, {
+        tick: 18n,
+        tables: [{ ...table, rows: [Uint8Array.of(0x08, 0x80)] }],
+      }),
+    ),
+  );
+  assert.equal(calls, 0);
+  assert.equal(rows.tick, 17n);
+  assert.equal(rows.only()?.seq, 42n);
+  mirror.beginStream(false);
+  mirror.baseline(create(BaselineSchema, { tick: 19n }));
+  assert.equal(rows.tick, 19n);
+  assert.equal(rows.size, 0);
+  assert.equal(calls, 1);
+});

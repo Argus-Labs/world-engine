@@ -98,33 +98,36 @@ class Rows<T> extends Map<bigint, T> {
 export type TableView<T> = ReadonlyMap<bigint, T> &
   Pick<Rows<T>, "first" | "only" | "sample" | "watch" | "tick" | "elapsedTicks">;
 
-// Keep the map object stable when a new baseline replaces its contents.
+// Decode a whole message before changing the visible state. One deferred
+// write per batch keeps memory proportional to the delta, not the world.
+type Apply = () => void;
 type Table = {
-  put(key: bigint, bytes: Uint8Array): void;
+  stage(batch: TableUpserts): Apply;
   remove(key: bigint): void;
   begin(reset: boolean): void;
   publish(reset: boolean): void;
 };
+type Singleton = {
+  stage(bytes: Uint8Array): Apply;
+  clear(): void;
+};
 
-function applyRows(batch: TableUpserts | TableDeletes, table?: Table) {
-  const { indexes, generations } = batch;
-  if (indexes.length !== generations.length || ("rows" in batch && indexes.length !== batch.rows.length))
+function checkColumns({ indexes, generations }: TableUpserts | TableDeletes, count = indexes.length) {
+  if (indexes.length !== generations.length || indexes.length !== count)
     throw new Error("Mismatched entity columns");
-  if (!table) return;
-  for (let i = 0; i < indexes.length; i++) {
-    const key = (BigInt(indexes[i]) << 32n) | BigInt(generations[i]);
-    if ("rows" in batch) {
-      if (!generations[i]) throw new Error("Invalid entity generation");
-      table.put(key, batch.rows[i]);
-    } else table.remove(key);
-  }
+}
+
+function entity(batch: TableUpserts | TableDeletes, index: number) {
+  return (BigInt(batch.indexes[index]) << 32n) | BigInt(batch.generations[index]);
 }
 
 export class Mirror {
   private tables = new Map<number, Table>();
-  private values = new Map<number, (bytes: Uint8Array) => void>();
-  private events = new Map<number, (bytes: Uint8Array) => void>();
-  private parts: Baseline[] = [];
+  private values = new Map<number, Singleton>();
+  private events = new Map<number, (payloads: Uint8Array[]) => Apply>();
+  private baselineTick?: bigint;
+  private baselineWrites: Apply[] = [];
+  private waitingForBaseline = true;
   tick?: bigint;
 
   tickRate = 0;
@@ -144,9 +147,11 @@ export class Mirror {
 
   // A fresh stream must complete its own baseline before it can apply deltas.
   beginStream(changedEpoch: boolean) {
-    this.parts = [];
-    this.tick = undefined;
+    this.baselineTick = undefined;
+    this.baselineWrites.length = 0;
+    this.waitingForBaseline = true;
     if (changedEpoch) {
+      this.tick = undefined;
       this.clear();
       this.publish(true);
     }
@@ -154,7 +159,7 @@ export class Mirror {
 
   private clear() {
     for (const table of this.tables.values()) table.begin(true);
-    for (const set of this.values.values()) set(new Uint8Array());
+    for (const singleton of this.values.values()) singleton.clear();
   }
 
   private publish(reset = false) {
@@ -165,7 +170,15 @@ export class Mirror {
     const schema = messageDesc<T>(this.file, index);
     const rows = new Rows<T>(this);
     this.tables.set(id, {
-      put: (key, bytes) => rows.put(key, fromBinary(schema, bytes)),
+      stage: (batch) => {
+        const decoded = batch.rows.map((bytes, i) => {
+          if (!batch.generations[i]) throw new Error("Invalid entity generation");
+          return fromBinary(schema, bytes);
+        });
+        return () => {
+          for (let i = 0; i < decoded.length; i++) rows.put(entity(batch, i), decoded[i]);
+        };
+      },
       remove: (key) => rows.remove(key),
       begin: (reset) => rows.begin(reset),
       publish: (reset) => rows.publish(reset),
@@ -176,8 +189,16 @@ export class Mirror {
   singleton<T extends Message>(id: number, index: number) {
     const schema = messageDesc<T>(this.file, index);
     let value = create(schema);
-    this.values.set(id, (bytes) => {
-      value = fromBinary(schema, bytes);
+    this.values.set(id, {
+      stage: (bytes) => {
+        const decoded = fromBinary(schema, bytes);
+        return () => {
+          value = decoded;
+        };
+      },
+      clear: () => {
+        value = create(schema);
+      },
     });
     return () => value;
   }
@@ -185,9 +206,11 @@ export class Mirror {
   event<T extends Message>(id: number, index: number) {
     const schema = messageDesc<T>(this.file, index);
     const handlers = new Set<(value: T) => void>();
-    this.events.set(id, (bytes) => {
-      const value = fromBinary(schema, bytes);
-      for (const handler of handlers) handler(value);
+    this.events.set(id, (payloads) => {
+      const events = payloads.map((bytes) => fromBinary(schema, bytes));
+      return () => {
+        for (const event of events) for (const handler of handlers) handler(event);
+      };
     });
     return (handler: (value: T) => void) => {
       handlers.add(handler);
@@ -195,36 +218,65 @@ export class Mirror {
     };
   }
 
-  private upsert(rows: TableUpserts[], values: SingletonUpsert[]) {
-    for (const batch of rows) applyRows(batch, this.tables.get(batch.typeId));
-    for (const entry of values) this.values.get(entry.typeId)?.(entry.value);
+  private stage(rows: TableUpserts[], values: SingletonUpsert[]) {
+    const writes: Apply[] = [];
+    for (const batch of rows) {
+      checkColumns(batch, batch.rows.length);
+      const table = this.tables.get(batch.typeId);
+      if (table) writes.push(table.stage(batch));
+    }
+    for (const entry of values) {
+      const singleton = this.values.get(entry.typeId);
+      if (singleton) writes.push(singleton.stage(entry.value));
+    }
+    return writes;
   }
 
   baseline(part: Baseline) {
-    if (this.parts.length && this.parts[0].tick !== part.tick)
+    if (this.baselineTick !== undefined && this.baselineTick !== part.tick)
       throw new Error("Baseline tick changed between parts");
-    this.parts.push(part);
-    if (part.more) return;
+    const writes = this.stage(part.tables, part.singletons);
+    for (const apply of writes) this.baselineWrites.push(apply);
+    if (part.more) {
+      this.baselineTick = part.tick;
+      return;
+    }
+
     this.clear();
-    for (const p of this.parts) this.upsert(p.tables, p.singletons);
-    this.parts = [];
+    for (const apply of this.baselineWrites) apply();
+    this.baselineWrites.length = 0;
+    this.baselineTick = undefined;
+    this.waitingForBaseline = false;
     this.frameTime = this.now();
     this.tick = part.tick;
     this.publish();
   }
 
   frame(frame: TickFrame, reply: (value: Reply) => void) {
-    if (this.parts.length || this.tick === undefined || frame.tick <= this.tick)
+    if (
+      this.waitingForBaseline ||
+      this.baselineTick !== undefined ||
+      this.tick === undefined ||
+      frame.tick <= this.tick
+    )
       throw new Error("Out-of-order world frame");
+
+    const writes = this.stage(frame.upserts, frame.singletons);
+    for (const batch of frame.events) {
+      const stage = this.events.get(batch.typeId);
+      if (stage) writes.push(stage(batch.payloads));
+    }
+    for (const batch of frame.deletes) checkColumns(batch);
+
     this.frameTime = this.now();
     for (const table of this.tables.values()) table.begin(false);
     this.tick = frame.tick;
-    this.upsert(frame.upserts, frame.singletons);
-    for (const batch of frame.events) {
-      const dispatch = this.events.get(batch.typeId);
-      if (dispatch) for (const bytes of batch.payloads) dispatch(bytes);
+    // Event handlers see the upserts. Replies observe the deletions too.
+    for (const apply of writes) apply();
+    for (const batch of frame.deletes) {
+      const table = this.tables.get(batch.typeId);
+      if (table) for (let i = 0; i < batch.indexes.length; i++) table.remove(entity(batch, i));
     }
-    for (const batch of frame.deletes) applyRows(batch, this.tables.get(batch.typeId));
     for (const result of frame.replies) reply(result);
     this.publish(frame.reset);
   }

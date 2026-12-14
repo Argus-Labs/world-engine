@@ -24,10 +24,10 @@ try {
   const config = JSON.parse(readFileSync("../../examples/tsconfig.json", "utf8"));
   writeFileSync(join(game, "tsconfig.json"), JSON.stringify({ compilerOptions: config.compilerOptions }));
   npm(game, "install", "--no-audit", "--no-fund");
-  npm(game, "run", "build");
   cpSync("../../tests/conformance/typescript", join(game, "conformance"), { recursive: true });
-  cpSync("../../tests/conformance/corpus/synthetic.golden", join(game, "synthetic.golden"));
-  execFileSync(process.execPath, ["--test", "conformance/synthetic.test.mjs"], {
+  cpSync("../../tests/conformance/corpus", join(game, "corpus"), { recursive: true });
+  npm(game, "run", "build");
+  execFileSync(process.execPath, ["--test", "conformance/mirror.test.mjs"], {
     cwd: game,
     stdio: "inherit",
   });
