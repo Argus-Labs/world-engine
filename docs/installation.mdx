@@ -1,67 +1,70 @@
 ---
-title: 'Installation'
+title: Installation
+description: Install the World CLI from the same checkout as the game templates.
 ---
 
 ## Prerequisites
 
-Before you begin, make sure your local machine has the following installed:
+Install [Go](https://go.dev) 1.27.4 and Git. Check the tools with `go version`
+and `git --version`. Use WSL2 on Windows. A single shard runs directly with
+`world dev`. Install [Docker](https://docs.docker.com/get-started/get-docker/)
+if you want to run the whole local stack with `world start`.
 
-- **Go**:
+## Install the World CLI
 
-    World Engine games are written in [Go](https://go.dev). This guide requires a minimum Go version of **`v1.27.4`**. To check that Go is installed on your computer, run `go version`.
-
-- **Docker**:
-
-  The World Engine development server runs several local services inside containers. Follow the [official instructions](https://docs.docker.com/get-started/get-docker/) to install Docker.
-
-<Tip>
-  Alternatively, you can also use other Docker-compatible container runtimes. We recommend [OrbStack](https://orbstack.dev/) for macOS users and [Podman](https://podman.io/) for Linux users.
-</Tip>
-
-## Installing World CLI
-
-The World CLI is the command-line tool for creating, managing, and deploying World Engine projects. It ships as a [Go tool](https://go.dev/doc/modules/managing-dependencies#tools) inside the World Engine module, so each project's CLI is the same version as its World Engine. Install the `world` command:
+Start in the root of the World Engine checkout containing these docs. Install
+the CLI and put its binary directory on your shell's path.
 
 ```bash
-go install github.com/argus-labs/world-engine/cli/cmd/world@latest
+go install ./cli/cmd/world
+bin=$(go env GOBIN)
+export PATH="${bin:-$(go env GOPATH)/bin}:$PATH"
+world --help
 ```
 
-Make sure `$(go env GOPATH)/bin` is on your `PATH`. Inside a project, `world` runs the version the project pins.
+## Create a game
 
-## Creating a Project
-
-Now you are ready to create a new World Engine project. The `setup` command will launch an interactive tool to help you configure your project:
+Create a sibling project from the same checkout. Choose an unused directory name.
 
 ```bash
-world setup my-game
+world setup ../my-game
+cd ../my-game
+world check
+world dev --watch
 ```
 
-When prompted, select the **Basic** template.
+The basic starter includes players, health and commands. Use `-t bare` for
+the [quickstart](/quickstart), or `-t demo` for a game and chat running on
+separate shards. `world setup` prints the template source and engine version.
 
-<Danger>
-  TODO: Add an updated image of the selection UI
-</Danger>
+Add `--client typescript` or `--client csharp` to setup to generate
+[client bindings](/world/clients#keep-bindings-in-sync).
 
-The new project's `go.mod` declares the CLI as a tool, so `world` inside it runs the project's version. Start the local development server:
+Save a Go file to regenerate bindings and restart a fresh playtest.
+Press <kbd>Ctrl+C</kbd> to stop. To keep a run for replay, start it with
+`world dev` and run `world replay` after stopping.
 
-```bash
-cd my-game
-world start
-```
+## Keep versions together
 
-This command builds the game server and runs the World Engine stack. It will take some time during your first run to build the CLI and download the required container images.
+The project's `go.mod` pins the CLI as a Go tool. Inside the project,
+`world` selects that version. You can also run `go tool world check`.
+A local template uses a Go `replace` directive pointing to your checkout.
+Keep that path available while developing. For CI, check out both projects
+at matching revisions and use a relative replacement path, or pin a published
+engine version that contains the same API.
 
-To add the CLI to an existing project at its World Engine version, run:
+For a project already depending on this version of World Engine, add the tool
+once and commit the resulting module changes.
 
 ```bash
 go mod edit -tool=github.com/argus-labs/world-engine/cli/cmd/world
 go mod tidy
+go tool world check
 ```
 
-Upgrading World Engine upgrades the project's CLI with it.
-
-## Stopping the Server
-
-Press <kbd>Ctrl+C</kbd> to stop the server, or run `world stop` from another terminal.
-
-To reset the world state, run `world purge`. This removes all game data and restores the world to a clean state, which is useful when you want to start fresh during development.
+<Note>
+  A development CLI uses local templates at the World Engine repository root.
+  Elsewhere it fetches `main`. A release CLI uses its own tag. Pass
+  `--template-dir PATH` to select a checkout explicitly. Cardinal v0 tools
+  and clients use a different protocol.
+</Note>

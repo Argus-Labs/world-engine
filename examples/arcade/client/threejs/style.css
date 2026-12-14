@@ -1,0 +1,269 @@
+@import "@fontsource-variable/outfit/index.css";
+@import "@fontsource-variable/space-grotesk/index.css";
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  color: #fffdf0;
+  background: linear-gradient(#39469b, #ff846e 44%, #ffdd98 57%, #ac5685);
+  font:
+    600 17px "Outfit Variable",
+    sans-serif;
+  user-select: none;
+}
+body.night {
+  background: radial-gradient(ellipse at 50% 84%, #42658a, #2e2361 54%, #111134);
+}
+canvas {
+  display: block;
+  touch-action: none;
+}
+header,
+footer,
+main,
+#feedback {
+  position: fixed;
+  left: 0;
+  width: 100%;
+  text-align: center;
+}
+header {
+  top: 0;
+  padding: 24px 4vw;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+}
+strong,
+#score,
+#status {
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  font:
+    bold 14px "Space Grotesk Variable",
+    sans-serif;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+strong {
+  white-space: nowrap;
+}
+i {
+  width: 25px;
+  height: 25px;
+  border: 3px solid;
+  border-radius: 50%;
+  transform: rotate(-30deg);
+}
+i:before {
+  content: "";
+  display: block;
+  margin: 6px -8px;
+  height: 4px;
+  border-radius: 100%;
+  border: 2px solid;
+  background: #ffc268;
+}
+#status {
+  justify-self: end;
+  font-size: 12px;
+  min-width: 0;
+  max-width: 100%;
+}
+#status:before {
+  content: "";
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ffd899;
+}
+#status.live:before {
+  background: #91ffd6;
+  box-shadow: 0 0 12px #7effbf;
+}
+nav,
+footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+nav {
+  padding: 5px;
+  background: #110e354d;
+  border: 1px solid #ffffff33;
+  border-radius: 36px;
+}
+button {
+  cursor: pointer;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  white-space: nowrap;
+  padding: 10px 22px;
+  border-radius: 32px;
+  touch-action: manipulation;
+}
+button:hover {
+  background: #ffffff1c;
+}
+button[aria-pressed="true"] {
+  color: #201943;
+  background: #fff9ef;
+}
+button:active {
+  transform: translateY(2px);
+}
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+main {
+  top: max(100px, 14%);
+  pointer-events: none;
+  text-shadow: 0 3px 12px #36173f55;
+}
+h1 {
+  font-size: clamp(42px, 8.2vh, 100px);
+  line-height: 1;
+  letter-spacing: -0.055em;
+  margin: 0;
+  font-weight: 900;
+}
+#tip {
+  margin: 10px auto;
+  max-width: 90%;
+  text-wrap: balance;
+}
+#score {
+  justify-content: center;
+  font-size: clamp(13px, 1.7vh, 20px);
+}
+#score:not(:empty) {
+  margin: 0 auto 8px;
+}
+#feedback {
+  pointer-events: none;
+  bottom: 21%;
+  font-size: 24px;
+  text-shadow: 0 2px 6px #201943;
+}
+footer {
+  bottom: max(6%, env(safe-area-inset-bottom));
+  gap: 16px;
+}
+footer button {
+  box-shadow:
+    0 5px 0 #27173b77,
+    0 10px 30px #27173b44;
+  background: #211e49;
+  font-size: 26px;
+  padding: 10px;
+  width: 58px;
+  height: 58px;
+}
+footer button:hover {
+  background: #363066;
+}
+#play {
+  background: #fff6d5;
+  color: #251a45;
+  font-size: 19px;
+  width: 180px;
+}
+#play:hover {
+  background: white;
+}
+.night #left,
+.night #right {
+  display: none;
+}
+.night canvas {
+  cursor: pointer;
+}
+@media (max-width: 760px) {
+  header {
+    display: flex;
+    justify-content: space-between;
+    padding: 14px;
+  }
+  strong {
+    font-size: 0;
+    gap: 0;
+    margin-left: 5px;
+  }
+  nav {
+    gap: 2px;
+  }
+  nav button {
+    font-size: 14px;
+    padding: 9px 14px;
+  }
+  #status {
+    font-size: 0;
+    width: 24px;
+  }
+  main {
+    top: 12%;
+  }
+  h1 {
+    font-size: clamp(34px, 12vw, 64px);
+  }
+  #tip {
+    font-size: 15px;
+  }
+  footer {
+    gap: 10px;
+  }
+  #play {
+    width: 144px;
+  }
+}
+@media (max-height: 570px) {
+  header {
+    padding: 6px 16px;
+  }
+  main {
+    top: 64px;
+  }
+  h1 {
+    font-size: 28px;
+  }
+  #tip {
+    font-size: 13px;
+    margin: 3px auto;
+  }
+  footer {
+    bottom: 3%;
+    transform: scale(0.76);
+  }
+}
+.offline #left,
+.offline #right {
+  visibility: hidden;
+}
+h1,
+#score,
+#feedback,
+button {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+#tip {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 360px) {
+  footer {
+    gap: 4px;
+  }
+  nav button {
+    padding: 8px 10px;
+  }
+}

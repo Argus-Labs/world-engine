@@ -1,0 +1,11 @@
+organization = "examples"
+project = "arena"
+
+[clients]
+typescript = "client/threejs/generated"
+csharp = "client/unity/Generated"
+
+[[shards]]
+id = "arena"
+path = "server"
+tick_rate = 20

@@ -1,41 +1,78 @@
 ---
 title: Introduction
+description: Build a multiplayer game in Go, test its rules in memory and connect a client.
 ---
 
-<img className="block" src="/images/og.jpg" alt="Hero" style={{ borderRadius: '0.5rem' }} />
+<img className="block" src="/images/og.jpg" alt="World Engine" style={{ borderRadius: '0.5rem' }} />
 
-World Engine is a high-performance framework designed specifically for onchain, real-time games. It allows you to build games that run on their own dedicated "shards", giving you the speed and complexity of a traditional game engine, while keeping your game fully secure and verifiable on the blockchain.
+World Engine runs a multiplayer game on a Go server. The server owns game state.
+Players send commands, such as joining a race or moving one step. On each tick,
+the server runs the rules and sends each player the changes they can see.
 
-This architecture unlocks a new generation of onchain games. From real-time strategy to physics-heavy simulations, World Engine empowers you to build complex, persistent worlds that were previously impossible to run on general-purpose blockchains.
+Try the [quickstart](/quickstart) to build a scoring system, or
+[play the Three.js examples](/world/clients#play-the-threejs-examples) from a checkout.
 
-## Why World Engine?
+## A world and a shard
 
-Traditional blockchains are built around event-driven execution: a transaction arrives, the chain processes it, and only then does the state change. This model is too slow and too unpredictable for real-time games, where the world must update continuously and on a fixed schedule.
+A **world** is a simulation. It contains the entities and components that hold
+state and the systems that update them. A **shard** is a running server for
+one world. Most games start with one shard. Add another when part of the game
+needs an independent clock, state or deployment.
 
-World Engine takes a different approach. It introduces a tick-driven rollup protocol where the world updates on a fixed schedule, just like a real game engine. The world advances every tick, deterministically, regardless of how or when inputs arrive.
+Define the rules once in [Go modules](/world/systems). Run `world gen` to
+generate the game definition, wire schema, codecs and optional client bindings.
+The same definition supports different ways to run the game.
 
-This gives developers real-time performance without giving up security or verifiability. Games stay responsive because the protocol follows the same timing model as modern game engines.
+| Task | Entry point |
+| --- | --- |
+| Test a rule with a manual clock | `worldtest.New(t, game.Definition())` |
+| Advance a simulation in your program | `world.New(game.Definition())` and `w.Tick()` |
+| Start a development server | `world dev` in the project directory |
+| Serve the game as a standalone binary | `world.Main(game.Definition())` |
 
-## Key Features
+## Test a rule
 
-**Built for Games**
+A test queues commands and chooses exactly when to advance time. This example
+uses the basic starter's `CreatePlayer` command and `NewPlayer` event.
 
-World Engine is purpose-built for real-time games. It supports execution sharding and horizontal scalability, so your game can scale across multiple shards as needed.
+```go
+func TestJoin(t *testing.T) {
+    w := worldtest.New(t, game.Definition())
+    result := w.Send(w.Player("lee"), game.CreatePlayer{Nickname: "Lee"})
+    w.Tick()
 
-**Built for Developers**
+    require.NoError(t, result.Err())
+    require.Equal(t, []game.NewPlayer{{Nickname: "Lee"}}, worldtest.Events[game.NewPlayer](w))
+}
+```
 
-We provide end-to-end tooling designed for a smooth developer experience across the full cycle: building, testing, debugging, and deploying. With client SDKs, built-in auth, and managed deployment, everything is set up to help you iterate quickly.
+The test runs in memory without a port or journal. The harness advances a
+second copy of the world with the same inputs and checks that both agree.
 
-**Built for Collaboration**
+## Serve the same game
 
-The ecosystem supports community plugins and preset shards for common game types. You can share components, extend existing shards, or build on top of what others have created.
+The starter's `server/main.go` passes the generated definition to World.
 
-## The Cardinal Framework
+```go
+func main() {
+    world.Main(game.Definition())
+}
+```
 
-Cardinal is our first implementation of the World Engine protocol, written in Go. It's an ECS-based, tick-driven game server framework designed for writing high-performance, real-time games.
+The server handles connections, advances the world at a fixed tick rate and
+keeps a [journal](/world/journal) for recovery and replay. A crash can roll back
+ticks a client has already seen. Keep operations that require permanent
+confirmation outside the simulation.
 
-If you've worked with engines like Unity, Unreal, or Bevy, Cardinal will feel familiar. It uses the same ECS architecture and tick-based execution model, so you can focus on building your game rather than wrestling with blockchain mechanics. The rest of this documentation will guide you through Cardinal's core concepts and patterns.
+## Connect a client
 
-## Next Steps
+Use the [client guide](/world/clients) for Go, C# and Unity or the TypeScript
+browser preview with its Three.js adapter. The server and renderer start
+independently. See [project structure](/project-structure) for where to put the
+client and its generated files. Before shipping, follow the
+[release and restart checklist](/world/operations).
 
-Head over the the next page to learn how to install the World Engine and create your first game!
+<Note>
+  The Cardinal v0 releases use a different framework and client protocol.
+  Their documentation is under **Cardinal v0**.
+</Note>

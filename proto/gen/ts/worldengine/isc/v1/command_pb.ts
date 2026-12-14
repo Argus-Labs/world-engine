@@ -18,7 +18,7 @@ export const file_worldengine_isc_v1_command: GenFile = /*@__PURE__*/
 /**
  * Command represents the data payload of a command to trigger systems in a shard. It names no
  * sender: Cardinal takes a client's player ID from its auth token, and a shard's address from the
- * NATS subject the command arrived on (see pkg/micro/command.go).
+ * NATS subject the command arrived on (see internal/micro/command.go).
  *
  * @generated from message worldengine.isc.v1.Command
  */

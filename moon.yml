@@ -7,11 +7,11 @@ toolchains:
 tasks:
   lint:
     # Lint is deterministic for these inputs, so CI replays a passing result
-    # from moon's cache (Namespace remote cache in CI). pkg/ imports the
+    # from moon's cache (Namespace remote cache in CI). The runtime imports the
     # generated Go protos, and .prototools pins the linter version.
-    inputs: ['pkg/**/*', 'proto/gen/go/**/*', 'go.mod', 'go.sum', '.golangci.yaml', '.prototools', 'moon.yml']
+    inputs: ['world/**/*', 'pkg/**/*', 'templates/**/*', 'internal/**/*', 'tests/fixtures/**/*', 'tests/testutil/**/*', 'tools/**/*.go', 'proto/gen/go/**/*', 'go.mod', 'go.sum', '.golangci.yaml', '.prototools', 'moon.yml']
     description: 'Lint Go packages'
-    command: 'golangci-lint run --timeout 10m ./pkg/...'
+    command: 'golangci-lint run --timeout 10m ./world/... ./pkg/... ./internal/... ./tests/fixtures/... ./tests/testutil/... ./templates/... ./tools/...'
     options:
       cache: true
       runInCI: true
@@ -19,21 +19,33 @@ tasks:
     options:
       runInCI: false
     description: 'Lint Go packages and fix issues'
-    command: 'golangci-lint run --timeout 10m --fix ./pkg/...'
+    command: 'golangci-lint run --timeout 10m --fix ./world/... ./pkg/... ./internal/... ./tests/fixtures/... ./tests/testutil/... ./templates/... ./tools/...'
   test:
     options:
       runInCI: true
     description: 'Run all Go tests'
-    command: 'go tool gotestsum -- ./pkg/...'
+    command: 'go tool gotestsum -- ./world/... ./pkg/... ./internal/... ./tests/fixtures/... ./tests/testutil/... ./templates/... ./tools/...'
   test-ci:
-    inputs: ['pkg/**/*', 'go.mod', 'go.sum', '.golangci.yaml', '.prototools', 'moon.yml']
+    # docs/world/telemetry.mdx: the host's tests check its table of metrics.
+    inputs: ['world/**/*', 'pkg/**/*', 'templates/**/*', 'internal/**/*', 'tests/fixtures/**/*', 'tests/testutil/**/*', 'tools/**/*.go', 'docs/world/telemetry.mdx', 'go.mod', 'go.sum', '.golangci.yaml', '.prototools', 'moon.yml']
     description: 'Run Go tests with coverage and JUnit reports'
-    command: 'go tool gotestsum --junitfile junit.xml -- -coverprofile coverage.out -covermode atomic ./pkg/...'
+    command: 'go tool gotestsum --junitfile junit.xml -- -coverprofile coverage.out -covermode atomic ./world/... ./pkg/... ./internal/... ./tests/fixtures/... ./tests/testutil/... ./templates/... ./tools/...'
     outputs: ['coverage.out', 'junit.xml']
     options:
       runInCI: true
+  test-race:
+    description: 'Check concurrent sessions, replication, journals, shard links and the local runner'
+    command: 'go test -race -count 1 -timeout 20m ./world ./world/session ./world/server ./world/replica ./world/intershard ./world/journal ./cli/internal/local'
+    options:
+      runInCI: true
+  test-soak:
+    description: 'Exercise a live shard under sustained reconnects and measure retained memory'
+    script: |
+      WORLD_SOAK_DURATION="${WORLD_SOAK_DURATION:-15m}" go test -count 1 -run '^TestSoak$' -timeout "${WORLD_SOAK_TIMEOUT:-30m}" -v ./world/server
+    options:
+      runInCI: false
   test-release:
-    inputs: ['pkg/**/*', 'go.mod', 'go.sum', '.prototools', 'moon.yml']
+    inputs: ['world/**/*', 'pkg/**/*', 'templates/**/*', 'internal/**/*', 'tests/fixtures/**/*', 'tests/testutil/**/*', 'tools/**/*.go', 'go.mod', 'go.sum', '.prototools', 'moon.yml']
     description: 'Run immutable tests with assertions compiled out, as in a release build'
     command: 'go test -tags release -count 1 ./pkg/immutable/'
     options:
@@ -42,7 +54,31 @@ tasks:
     options:
       runInCI: true
     description: 'Build all Go packages'
-    command: 'go build ./pkg/...'
+    command: 'go build ./world/... ./pkg/... ./internal/... ./tests/fixtures/... ./tests/testutil/... ./templates/... ./tools/...'
+  lock-lineage:
+    # Every checked-in world.lock must descend from the one on main: a lock generated
+    # separately from an ancestor of it (a sibling) may give one type ID to two types. The result
+    # depends on a git ref and not only on files, so it is never cached. Add each shard's
+    # packages here when it gets a lock.
+    description: 'Check that every world.lock descends from the one on origin/main'
+    script: |
+      set -e
+      go run ./cli/cmd/world gen --check --released origin/main ./tests/fixtures/kitchen ./tests/fixtures/kitchen/pantry
+      go run ./cli/cmd/world gen --check --released origin/main ./world/replica/testdata/loadtest
+      go run ./cli/cmd/world gen --check --released origin/main ./tests/fixtures/combat
+      go run ./cli/cmd/world gen --check --released origin/main ./tests/conformance/shapes ./tests/conformance/shapes/depot
+      go run ./cli/cmd/world gen --check --released origin/main ./tests/conformance/shatter/combat
+      for manifest in examples/*/world.toml; do
+        go run ./cli/cmd/world gen --check --released origin/main -C "$(dirname "$manifest")"
+      done
+      go run ./cli/cmd/world gen --check --released origin/main ./cli/commands/gen/testdata/linked
+      go run ./cli/cmd/world gen --check --released origin/main ./templates/basic/server/game
+      go run ./cli/cmd/world gen --check --released origin/main ./templates/bare-bone/server/game
+      go run ./cli/cmd/world gen --check --released origin/main ./templates/multi-shard/server/game/game
+      go run ./cli/cmd/world gen --check --released origin/main ./templates/multi-shard/server/chat/chat
+    options:
+      cache: false
+      runInCI: true
   proto-gen:
     description: 'Regenerate the Go, TypeScript and C# clients from proto/ with buf.gen.yaml'
     command: 'buf generate'
@@ -51,6 +87,41 @@ tasks:
     script: |
       rm -f coverage.out junit.xml
       go clean -cache -testcache
+  # World. The framework packages must give the same bits on every machine that runs the same
+  # build; games opt in with `world vet --enforce`. The gate also runs inside `test` and
+  # `test-ci`; these tasks exist so .github/workflows/world-determinism.yaml can name each step
+  # and run the goldens per architecture.
+  world-determinism-gate:
+    options:
+      runInCI: true
+    description: 'Assert the World framework packages break no determinism source rule'
+    command: "go test ./world/vet/ -run '^TestFramework' -count 1 -v"
+  world-determinism-golden:
+    options:
+      runInCI: true
+    description: 'Run the World golden tests: state digest, wire bytes, fixed point, physics traces (plain amd64 only)'
+    script: |
+      go test -count 1 -run Golden ./world/ ./world/wire/
+      go test -count 1 ./world/fixed/... ./world/physics/...
+  world-determinism-golden-v3:
+    options:
+      runInCI: true
+    description: 'Run the World golden tests compiled for GOAMD64=v3, where amd64 can fuse a multiply-add'
+    env:
+      GOAMD64: 'v3'
+    script: |
+      go test -count 1 -run Golden ./world/ ./world/wire/
+      go test -count 1 ./world/fixed/... ./world/physics/...
+  world-allocs:
+    options:
+      runInCI: true
+    description: 'Assert the World hot paths allocate nothing, in a plain build: race and coverage builds skip some of these tests'
+    command: "go test -count 1 -run Allocat ./world/..."
+  world-fuzz:
+    options:
+      runInCI: true
+    description: 'Fuzz the World shard against its reference model for ten minutes'
+    command: "go test ./world/ -run '^$' -fuzz '^FuzzShardVsModel$' -fuzztime 10m"
   determinism-fma:
     options:
       runInCI: true

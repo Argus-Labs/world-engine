@@ -1,0 +1,101 @@
+// Package game is a two-seat race to the center of a track.
+package game
+
+import (
+	"time"
+
+	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/session"
+)
+
+//world:game
+func Modules() []world.ModuleDef {
+	return []world.ModuleDef{session.Module(), session.Players(5 * time.Second), world.Module("game",
+		world.Component[Racer](world.Public), world.Component[Local](world.Owner),
+		world.Singleton[Prize](world.Public), world.Command[Join](), world.Command[Move](), world.System(Race{}),
+	)}
+}
+
+type Racer struct{ Side, X int32 }
+type Local struct{ Side int32 }
+type Prize struct{ Winner int32 }
+type Join struct{}
+type Move struct{ Direction int32 }
+
+type Race struct {
+	Racers world.Write[Racer]
+	Local  world.Write[Local]
+	Prize  world.WriteSingleton[Prize]
+	Joins  session.PlayerCmds[Join]
+	Moves  session.PlayerCmds[Move]
+}
+
+func (s Race) Run(world.Tick) {
+	s.Joins.Each(s.join)
+	s.Moves.Each(s.move)
+}
+
+func (s Race) join(e world.Entity, _ Join) error {
+	if s.Racers.Has(e) {
+		return nil
+	}
+
+	if s.Racers.Len() >= 2 {
+		return world.Reject("both seats taken")
+	}
+
+	side := int32(-1)
+
+	if s.Racers.Len() == 0 {
+		s.Prize.Set(Prize{})
+	}
+
+	for _, other := range s.Racers.All() {
+		side = -other.Side
+	}
+
+	x := side * 3
+	if s.occupied(x) {
+		x = side * 4
+	}
+
+	s.Racers.Set(e, Racer{Side: side, X: x})
+	s.Local.Set(e, Local{Side: side})
+
+	return nil
+}
+
+func (s Race) move(e world.Entity, move Move) error {
+	racer, ok := s.Racers.Get(e)
+	if !ok {
+		return world.Reject("join first")
+	}
+
+	d := move.Direction
+	if d != 1 && d != -1 {
+		return world.Reject("move one step")
+	}
+
+	racer.X += d
+	if racer.X < -8 || racer.X > 8 || s.occupied(racer.X) {
+		return world.Reject("blocked")
+	}
+
+	s.Racers.Set(e, racer)
+
+	if racer.X == 0 && s.Prize.Get().Winner == 0 {
+		s.Prize.Set(Prize{Winner: racer.Side})
+	}
+
+	return nil
+}
+
+func (s Race) occupied(x int32) bool {
+	for _, racer := range s.Racers.All() {
+		if racer.X == x {
+			return true
+		}
+	}
+
+	return false
+}

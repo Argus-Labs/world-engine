@@ -62,11 +62,6 @@ jobs:
             ~/.cache/go-build
             ~/.cache/golangci-lint
 
-      # NOTE: common-go-ci.yaml's `Setup envtest` / KUBEBUILDER_ASSETS steps are
-      # deliberately not mirrored here. Nothing outside .github references
-      # envtest or KUBEBUILDER_ASSETS, and controller-runtime is not even a
-      # dependency -- the step is vestigial and downloads ~150 MB per run.
-
       - name: Run Claude Code
         id: claude
         uses: anthropics/claude-code-action@v1

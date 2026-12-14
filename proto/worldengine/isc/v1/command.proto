@@ -10,7 +10,7 @@ option go_package = "github.com/argus-labs/world-engine/proto/gen/go/worldengine
 
 // Command represents the data payload of a command to trigger systems in a shard. It names no
 // sender: Cardinal takes a client's player ID from its auth token, and a shard's address from the
-// NATS subject the command arrived on (see pkg/micro/command.go).
+// NATS subject the command arrived on (see internal/micro/command.go).
 message Command {
   reserved 3;
   reserved "persona";

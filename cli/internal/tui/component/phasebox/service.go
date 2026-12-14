@@ -13,7 +13,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	errorspkg "github.com/argus-labs/world-engine/cli/internal/errors"
+	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/logger"
 	"github.com/argus-labs/world-engine/cli/internal/tui/kit/program"
 	"github.com/argus-labs/world-engine/cli/internal/tui/style"
@@ -151,7 +151,7 @@ func (b *Box) Run(
 	}
 
 	if isCanceled(opErr) {
-		return errorspkg.NewSilent(opErr)
+		return clierr.NewSilent(opErr)
 	}
 
 	return opErr

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <title>World Arcade</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <canvas aria-label="Game board"></canvas>
+    <header>
+      <strong><i></i>WORLD ARCADE</strong>
+      <nav>
+        <button id="sun" aria-pressed="true">Sunskip</button
+        ><button id="bloom" aria-pressed="false">Night Bloom</button>
+      </nav>
+      <span id="status" role="status">Connecting</span>
+    </header>
+    <main>
+      <div id="score"></div>
+      <h1>Sunskip</h1>
+      <p id="tip">Fly through eight rings before you miss three.</p>
+    </main>
+    <div id="feedback" aria-live="polite"></div>
+    <footer>
+      <button id="left" aria-label="Steer left">←</button>
+      <button id="play" disabled>Start flight</button>
+      <button id="right" aria-label="Steer right">→</button>
+    </footer>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

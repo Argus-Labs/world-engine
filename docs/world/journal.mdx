@@ -1,0 +1,233 @@
+---
+title: Journal and upgrades
+description: What a shard keeps on disk, what a restart recovers, and how to change a running game.
+---
+
+A World shard keeps its world in memory. What survives a restart is its **journal**: the
+inputs of every tick, logged before the tick runs, and snapshots of the world taken every few
+hundred ticks. A shard that starts again loads its latest snapshot and runs the logged ticks after
+it once more. Because the core is deterministic, that rebuilds the world it had.
+
+The host package's documentation is the reference for this page: what the journal records, what
+a restart checks, and which builds may continue a journal another build wrote. Read it with
+`go doc github.com/argus-labs/world-engine/world/server` (sections *Booting* and *The tick
+loop*) and `go doc github.com/argus-labs/world-engine/world/journal`.
+
+## Running a shard
+
+Pass the [generated game definition](/world/systems#modules) to `world.Main` in the game binary.
+
+```go
+func main() {
+    world.Main(game.Definition())
+}
+```
+
+The definition captures deployment settings and the generated protocol. `world.Main` handles
+serving, replay, schedule and version. It owns the process and exits with the command’s
+status. The journal supplies its original start time before the simulation starts.
+For custom stages, links or lifecycle management, see *Custom server settings* in the
+host package documentation.
+
+`world start` runs it in Docker with everything set for you. Run by hand, with `go run` or the
+built binary, it reads these variables, all optional:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WORLD_LISTEN` | `:5000` | TCP address to serve on |
+| `WORLD_JOURNAL_DIR` | `journal` | Journal directory |
+| `WORLD_TICK_RATE` | `20` | Ticks per second |
+| `WORLD_SNAPSHOT_RATE` | `600` | Ticks between snapshots |
+| `WORLD_SNAPSHOT_KEEP` | `3` | Snapshots to keep; negative keeps all |
+| `WORLD_JOURNAL_SYNC` | `batch` | `batch` syncs every batch of ticks to disk; `none` leaves it to the operating system, and a shard with links needs `WORLD_UNSYNCED_EFFECTS` for it |
+| `WORLD_UNSYNCED_EFFECTS` | `false` | `true` lets a shard with links run with `WORLD_JOURNAL_SYNC=none`: a crash of the machine can then take back ticks whose messages the links already published |
+| `WORLD_GENESIS` | the first start | Simulated time of tick 0, RFC 3339 |
+| `WORLD_OUTBOX_MESSAGES`, `WORLD_OUTBOX_BYTES` | `0`, no limit | Messages, and bytes of messages, the outboxes may hold for one destination |
+| `WORLD_OUTBOX_MESSAGE_BYTES` | `0`, no limit | Bytes of the largest message the shard may post |
+| `WORLD_MANAGEMENT_LISTEN` | `127.0.0.1:5001` | TCP address of the management listener, which serves the debug service and the links' operations. An address off the loopback interface needs a token |
+| `WORLD_MANAGEMENT_TOKEN` | none | Bearer token every request to the management listener must carry |
+| `WORLD_DEBUG` | `false` | `true` serves the debug service (pause, step, state) on the management listener |
+| `WORLD_DEBUG_STATE_LIMIT` | 16 MiB | Bytes of state one `GetState` may return |
+| `WORLD_AUTH_MODE` | `DEV`, on a loopback `WORLD_LISTEN` only | `DEV` trusts the `X-Player-Id` header; `ARGUS` verifies Argus ID player tokens. Left out, it is `DEV` only where the shard serves on a loopback address: elsewhere the shard does not start until it says `DEV` or `ARGUS`. Set and empty, it is refused |
+| `WORLD_ARGUS_AUTH_URL`, `WORLD_ARGUS_AUTH_GAME_ID` | | Argus Auth, for `ARGUS` |
+| `WORLD_PROJECT`, `WORLD_SHARD_ID` | | Names in logs and telemetry |
+| `WORLD_MAX_SESSIONS` | `0` (unlimited) | Maximum connected player identities per shard |
+| `WORLD_MAX_PENDING` | `1024` | Commands per session waiting for a tick |
+| `WORLD_MAX_MESSAGE_BYTES` | 1 MiB | Limit per inbound message, both encoded and decompressed |
+| `WORLD_COMMAND_RATE`, `WORLD_COMMAND_BURST` | `120`, `240` | Commands an identity may send per second, and at once |
+| `WORLD_LAG_LIMIT`, `WORLD_QUEUE_BYTES` | `5s`, 4 MiB | How long, and how many bytes of frames, a client may fall behind |
+| `WORLD_SHUTDOWN_TIMEOUT` | `15s` | Bound on each part of a clean shutdown |
+| `WORLD_SIM_VERSION` | derived from the build | Pins the simulation version: a last resort to recover history another build logged (see [When a rebuilt shard refuses its journal](#when-a-rebuilt-shard-refuses-its-journal)) |
+
+`world start` sets the project, shard ID, tick rate, journal directory, debug flag and management
+listener itself: it publishes each shard's management listener on `127.0.0.1` only, with a token it
+generates for the run and keeps in the container. The live commands with `--docker` and
+the log view read it from there.
+It leaves `WORLD_JOURNAL_SYNC` at `batch`, so shards with links start.
+
+The first Cardinal's storage settings, `CARDINAL_SNAPSHOT_STORAGE_TYPE` and the S3 and JetStream
+options, do not apply: the journal is a directory on the shard's disk.
+
+The host reads none of the `CARDINAL_*` names these variables had before the framework was
+called World. A shard on which one of them is set, without its `WORLD_*` name or with another
+value, does not start, and says which: a deployment that still sets only
+`CARDINAL_AUTH_MODE=ARGUS` would otherwise run in `DEV` mode.
+
+## Player capacity
+
+Set `WORLD_MAX_SESSIONS` to a player count you have tested at your target
+tick rate. The limit applies to each running shard separately. An additional
+identity receives `ResourceExhausted`. A player replacing their own stream
+can still connect. A disconnected player releases the slot even if the game
+keeps their entity through a reconnect grace period.
+
+Monitor `world.sessions` and `world.sessions.refused` alongside
+[`world.tick.duration`](/world/telemetry#metrics). At capacity the process
+can still serve current players, so readiness stays independent of seat count.
+Per-session limits do not bound the total process memory. Include replication
+queues, retained command replies and game state in your load test.
+
+## Health checks
+
+Point your load balancer and process supervisor at the **player** port. Each
+probe accepts GET or HEAD and returns an empty 200 or 503 with caching disabled.
+
+| Path | Use | When it returns 503 |
+| --- | --- | --- |
+| `/readyz` | Route new players | Before the first successful tick, while paused, during shutdown or after five seconds without progress |
+| `/livez` | Detect a stuck process | After thirty seconds without progress in the simulation loop |
+
+Allow startup time for recovery before applying liveness checks. The listener
+opens after journal recovery. A paused loop continues polling sessions and stays
+live. Once resumed, the next successful tick restores readiness. A probe never
+waits for the tick it is checking. Neither probe checks an external broker.
+
+## What a client is told
+
+A command's reply travels with the state changes and events of the tick that ran it. The shard
+sends the frame without waiting for a disk sync. A crash can roll back a tick the client has
+already seen, including a command it saw succeed. Keep operations that require a permanent
+confirmation outside the simulation.
+
+On reconnect, replace local state with the new baseline, even if its tick number is lower.
+Resend unanswered commands using their original sequence numbers within the same sequence
+space. The shard remembers recent commands in snapshots and rebuilds that history during
+replay. It can return a remembered reply without running the command again. If a crash erased
+the tick, a resent command can run against the recovered state.
+
+## Restarting
+
+On start, the host opens the journal directory and locks it: one process serves a journal at a
+time. It checks the game's types against `world.lock`, so a binary whose generated files are
+stale does not serve. It then loads the latest snapshot, runs the logged ticks after it, and logs
+what it found: how many ticks it ran again, whether the last tick was run again, how many torn
+bytes it dropped. A clean stop (<kbd>Ctrl+C</kbd>, `SIGTERM`) takes a last snapshot, so the next
+start has nothing to run again.
+
+A tick whose system panics aborts: its state, tick number and digest stay as they were, and it
+runs again without its commands. A tick that aborts twice stops the shard.
+
+Next to the journal, `host.json` holds what the log does not: the simulated time of tick 0, an ID
+that names this journal to other shards, and the numbering clients' sessions use. Keep it with the
+journal. A journal that has a log and has lost its `host.json` does not start.
+
+## Replaying
+
+`world replay` runs the logged ticks again and compares each tick's state digest with the one
+the journal recorded.
+
+```bash
+world replay                                     # the local journal from world dev
+world replay game --docker                       # a stopped shard from world start
+world replay ./shards/game --journal ./journal   # a journal from go run: by the shard's package
+```
+
+- **A journal from `world dev`** lives under `journal/<instance>` by default. Stop the
+  server before replaying. Use the same `--journal DIR` or `WORLD_JOURNAL_DIR` if you
+  changed the directory. Both `--watch` and `--ephemeral` discard the journal on exit.
+- **A journal from `world start`** is in the Docker volume of the shard's container. Stop the
+  shard first (`world stop`). `world replay game --docker` runs the image that last ran on the journal, in a
+  container of its own with the container's environment and no network, so the ticks that build
+  and configuration wrote are verified.
+- **A journal from `go run`** is replayed on the shard's package, built by the go command. Set the
+  `WORLD_*` variables the run had: the outbox limits and the module configuration are part of
+  what a tick computes.
+- **A journal from a compiled binary** should be replayed with that same executable and
+  environment, for example `./game replay --journal ./journal`. The simulation version includes
+  the executable hash. Rebuilding the same source with `go run` can yield a different version
+  and leave every tick unverified.
+
+Each tick replayed is **verified** when the build replaying it wrote it and the digest matches,
+**reconstructed** when the journal ends before its outcome (the shard was killed in it), and
+**unverified** when another build or configuration wrote it: its digest is not this build's to
+check. `world replay` exits with:
+
+| Status | Meaning |
+| --- | --- |
+| `0` | Every tick was verified |
+| `1` | A tick diverged: its digest differs from the logged one. The report names the first |
+| `2` | The replay could not run: the shard does not build, or the journal is missing or in use |
+| `3` | Nothing diverged, and some ticks were not verified. `--allow-unverified` makes this `0` |
+
+## Changing a running game
+
+### Types
+
+The types a shard declares are its wire protocol, pinned in `world.lock`. `world gen` updates
+the lock and the generated code when a type changes:
+
+- Adding a type or a field is compatible: the protocol epoch stays the same, and the shard still
+  accepts clients generated before the change.
+- Removing or retyping one is breaking. `world gen` refuses it until you say what it is:
+  `--rename FROM=TO` keeps a renamed type's or field's number, and `--allow-breaking` accepts the
+  change. A breaking change to a type clients receive also raises the **protocol epoch**, and the
+  shard refuses clients generated before it. A breaking change to a private type does not, but the
+  rows stored under the old type are lost.
+
+Review the lock's diff like code. Before releasing a game, fetch the last release
+tag and run `world check --released <tag> --race --json`. The generation step
+checks each current lock against the released one. The CLI then builds each
+shard, runs the tests and checks determinism. Two branches can add fields independently with the same number.
+A lock must descend from the one clients have already received.
+
+The report calls out paths that had no previous lock. Check those for moves.
+For a moved schema, use `world gen --check --released <tag>:<old-path> ./server/...`
+to name both the old lock and the current shard packages. A missing explicit
+path or unknown revision fails the check. The generation step writes nothing.
+
+### Systems
+
+Every build is its own **simulation version**: a hash of the shard's executable and of its
+configuration, the module configuration and the outbox limits. The journal records the version of
+every tick. A build verifies only the ticks its own version wrote, and a change of outbox limits
+is an upgrade just as a new build is.
+
+A clean stop (<kbd>Ctrl+C</kbd>, `SIGTERM`, `world stop`, `world reload`) writes a snapshot, and
+the next build starts from it, whatever its version. A crash or a kill leaves ticks after the
+snapshot that only the build that wrote them may run again.
+
+### When a rebuilt shard refuses its journal
+
+A shard that finds ticks another version logged does not start. Its error names the tick and both
+versions. Recover with the build that wrote them:
+
+1. Run the old build on the journal, with the configuration it had, and let it recover. For a
+   shard of `world start`, check out the code that wrote the journal and run `world start` with
+   the same `world` CLI. The rebuild is the old build only when it is the same binary: the same
+   source, Go toolchain and dependencies. Otherwise the shard refuses the journal again.
+2. Stop it cleanly (<kbd>Ctrl+C</kbd> or `world stop`). It writes a snapshot.
+3. Start the new build. It starts from the snapshot.
+
+When the old state does not matter, start afresh instead: `world reload --purge` for `world start`,
+or remove the journal directory.
+
+When the old build is gone and the state matters, the last resort is to pin the new build to the
+logged version: set `WORLD_SIM_VERSION` to the 64 hex digits the error prints, on a shard you
+run yourself. The pinned build replays the history as its own and serves what it computes, which
+is sound only when its simulation is unchanged from the old build's. A command can produce a
+different reply without changing the digest. The schema and configuration, including outbox limits,
+must also match the recorded hashes. Remove the pin once the shard has
+recovered and stopped cleanly. `world start` never sets it.
+
+Which builds the host lets continue a journal is the host's to say, and its documentation
+(`go doc github.com/argus-labs/world-engine/world/server`) is where that rule is written down.

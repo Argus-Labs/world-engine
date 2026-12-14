@@ -1,92 +1,76 @@
 ---
-title: Project Structure
+title: Project structure
+description: Where server code, clients and generated bindings live in a World game.
 ---
 
-Cardinal projects are designed to support multiple shards within a single project. While the framework is unopinionated about folder structure, there are some defaults and common patterns.
+A game has one `world.toml` at its root. Start with the Go server and add clients
+as you need them. The [quickstart](/quickstart) builds a game without a renderer.
+The [shared arena](/world/clients#shared-arena) runs Three.js and Unity against the same server.
 
-## Minimal Structure
+## One shard
 
-Here is the minimal structure for a Cardinal project:
+The basic and bare starters put the entry point in `server/main.go`. It calls
+`world.Main(game.Definition())`. The game package declares the modules and systems.
+Use the same definition with `world.New` for tests or an in-memory simulation.
 
 ```text
-.
-├── shards/
-│   └── <shard-id>/
-│       └── main.go
+my-game/
 ├── go.mod
-└── world.toml
+├── world.toml
+├── server/
+│   ├── main.go
+│   └── game/
+│       ├── module.go
+│       ├── world.lock
+│       ├── game.proto
+│       └── wire.gen.go
+└── client/                       optional
+    ├── threejs/generated/
+    └── unity/Generated/
 ```
 
-| File / Directory            | Description                       |
-| --------------------------- | --------------------------------- |
-| `shards/`                   | Source code for your game shards. |
-| `shards/<shard-id>/main.go` | The entry point for the shard.    |
-| `world.toml`                | Project configuration.            |
-| `go.mod`                    | Go dependency definition.         |
+Paths in the following configuration are relative to `world.toml`. Omit
+`[clients]` for a server-only project or include just the language you need.
 
-## Registering Shards
+```toml
+organization = "studio"
+project = "my-game"
 
-To include a shard in your project, you must define it in the `world.toml` file. The World CLI only builds and runs shards that are explicitly listed in this configuration.
+[clients]
+typescript = "client/threejs/generated"
+csharp = "client/unity/Generated"
 
-By default, the framework looks for a shard's source code in `shards/<shard-id>`. You can override this location by specifying the `path` key (relative to the project root).
-
-```toml world.toml
 [[shards]]
-id = "gameplay" # Defaults to: shards/gameplay/
+id = "game"
+path = "server"
+tick_rate = 20
+```
+
+Change types in Go and run `world gen`. Commit the lock, protocol, Go codecs and
+[client bindings](/world/clients#keep-bindings-in-sync) together. Run `world check`
+to catch stale output, build each shard, run tests and check determinism. `world dev` starts the
+server. Launch each renderer with its own tools.
+
+## Multiple shards
+
+The demo starter (`world setup my-game --template demo`) gives game and chat
+their own entry points and schemas. They share message definitions through
+`server/bridge` and transport setup through `server/shardlink`.
+
+```toml
+organization = "studio"
+project = "my-game"
 
 [[shards]]
-id = "matchmaking"
-path = "./custom-path/to-your-shard" # Override default shards/matchmaking/ location, instead looks in: shards/custom-path/to-your-shard/
+id = "game"
+path = "server/game"
+
+[[shards]]
+id = "chat"
+path = "server/chat"
 ```
 
-<Danger>TODO: Fix the link below.</Danger>
-
-For a complete reference of available configuration options, see the [Configuration Reference](#).
-
-## Examples
-
-### Organization by Concept
-
-In this structure, code within a shard is organized by Cardinal concepts: components, systems, events, etc.
-
-```text
-.
-├── pkg/                 # Shared libraries
-├── shards/
-│   ├── gameplay/        # Gameplay shard
-│   │    ├── component/  # - Component definitions
-│   │    ├── event/      # - Event definitions
-│   │    ├── system/     # - Systems logic
-│   │    └── main.go
-│   └── matchmaking/     # Matchmaking shard
-├── go.mod
-└── world.toml
-```
-
-This approach groups code by its architectural role (e.g., all components in one place). It is the recommended starting point for most projects as it provides a clear separation between data and logic.
-
-### Organization by Domain
-
-For larger, more complex projects, you may prefer a domain-driven approach where code is grouped by feature (e.g., combat, movement).
-
-```text
-.
-├── pkg/                   # Shared libraries
-├── shards/
-│   ├── gameplay/          # Gameplay shard
-│   │    ├── types/        # - Public type aliases
-│   │    ├── internal/     # - Private implementation logic
-│   │    │    ├── combat/
-│   │    │    └── movement/
-│   │    └── main.go
-│   └── matchmaking/       # Matchmaking shard
-├── go.mod
-└── world.toml
-```
-
-In this layout:
-
-- **`internal/`**: Contains the domain logic and definitions. The special `internal` directory name prevents these packages from being imported by other shards, as enforced by [Go's internal packages](https://pkg.go.dev/cmd/go#hdr-Internal_Directories) rule.
-- **`types/`**: Contains type aliases to the definitions in the `internal` domain packages. This acts as the public API for the shard.
-
-By exporting only specific types via aliases in `types/`, you allow other shards to interact with your data without exposing your internal logic or creating direct dependencies on your implementation packages.
+Use `world dev game` to run one shard. Give each running shard separate player
+and management addresses. Run `world gen` at the project root when changing
+a shared type. Without an explicit `path`, the CLI still looks in
+`shards/<id>/`, so existing layouts keep working.

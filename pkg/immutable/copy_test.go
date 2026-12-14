@@ -122,7 +122,7 @@ func TestCopy_StructEmbeddingASlice(t *testing.T) {
 	require.Equal(t, 1, orig.List.At(0), "the Slice beside it is copied")
 }
 
-// A value held in an interface, as Cardinal holds commands and events, is unchanged by edits to a copy
+// A value held in an interface, as World holds commands and events, is unchanged by edits to a copy
 // taken out of it.
 func TestCopy_OutOfAnInterface(t *testing.T) {
 	t.Parallel()

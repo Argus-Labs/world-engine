@@ -1,0 +1,481 @@
+---
+title: Clients
+description: The clients that speak to a World shard, and the state of each.
+---
+
+A client opens a **session** on a shard: one stream that carries the shard's state, then a frame
+for every tick that changes something the client may see, with the tick's events and the replies
+to the client's commands. The protocol is the `SessionService` of
+`proto/worldengine/world/v2`. `world/wire/FRAME.md` in the repository says what a client
+does with each message.
+
+| Client | Status |
+| --- | --- |
+| Go | Supported: `world/session` and `world/replica` |
+| C# and Unity | Supported: the runtime in `sdk/csharp`, with code `world gen --csharp` writes for the game |
+| JavaScript and TypeScript | [Browser preview](#javascript-and-typescript) in `sdk/typescript`, with `world gen --typescript` |
+
+## Keep bindings in sync
+
+For a new project, choose one or both languages during setup. The CLI generates
+bindings for every shard and saves the output folders in `world.toml`.
+
+```bash
+world setup ../my-game --client typescript,csharp
+```
+
+This example runs from a World Engine checkout. You can also pass just
+`--client typescript` or `--client csharp`. The defaults are
+`client/typescript/generated` and `client/csharp/generated`.
+
+To add a client later or move the output, edit `world.toml`. Both keys are optional.
+Paths are relative to the project, even when you run `world gen` from a subdirectory.
+
+```toml
+[clients]
+typescript = "client/threejs/generated"
+csharp = "client/unity/Generated"
+```
+
+Run `world gen` after changing a schema and commit the generated files.
+`world dev --watch` runs this step automatically before each playtest.
+Both `world gen --check` and `world check` report missing or stale bindings.
+A command-line output path overrides that language for one run. Server-only
+projects can omit the section. The CLI leaves renderer startup to your game.
+
+For clients in separate repositories, generate into a tracked folder in the
+server repository. In a clean CI checkout, package the checked bindings by
+commit. This example expects both outputs under `generated/`.
+
+```bash
+world gen --check
+rev=$(git rev-parse HEAD)
+git archive -o "bindings-$rev.zip" "$rev" -- generated
+sha256sum "bindings-$rev.zip" > "bindings-$rev.zip.sha256"
+```
+
+Pin the revision and checksum in each game's build, verify with
+`sha256sum -c "bindings-$rev.zip.sha256"`, then unpack and compare the
+generated files with the copies the game compiles. No Go checkout is needed
+on the game side. The bindings include the protocol epoch and schema hash.
+
+## Player sign-in
+
+A game receives a `world.Identity` in `cmd.Sender` and in the session signals.
+With Argus Auth, the verified token subject identifies the player. Use
+`subject, ok := cmd.Sender.Player()` when you need the account ID.
+
+For local play the default is `dev`. To sign in with Argus instead, add this section
+to `world.toml`, using the service root your shard can reach.
+
+```toml
+[auth]
+mode = "argus"
+url = "https://api.argus.dev"
+```
+
+Both `world dev` and `world start` use the project’s `organization/project` as
+the expected game ID. Explicit `WORLD_AUTH_MODE`, `WORLD_ARGUS_AUTH_URL` and
+`WORLD_ARGUS_AUTH_GAME_ID` values take precedence in `world dev`. A standalone
+binary reads [server environment settings](/world/journal#running-a-shard).
+The server fetches the signing keys at startup from `/auth/jwks` under the service root.
+
+When supplying headers directly, pass the game token without a `Bearer ` prefix.
+Use a current token when reconnecting. The bidirectional stream authenticates once
+when it opens. With Subscribe and Send, each Send is a separate authenticated request.
+
+| Client | Local development | Signed-in player |
+| --- | --- | --- |
+| Browser | `{ devPlayer: "lee" }` | `{ gameToken }` |
+| Go | `session.DevPlayer("lee")` | `session.Bearer(gameToken)` |
+| C# and Unity | `SessionHeaders.DevPlayer("lee")` | `SessionHeaders.Bearer(gameToken)` |
+
+## Go
+
+A Go program, such as a bot, a load test or a tool, opens a session with `session.Client` and
+applies what the shard sends with a `replica.Mirror`:
+
+- `session.NewClient(httpClient, baseURL)` makes a client of a shard. A session needs HTTP/2:
+  for a shard without TLS, pass the client `session.NewH2CClient` returns.
+- `client.Open(ctx, mirror.Hello(), session.Bearer(gameToken))` opens a signed-in session.
+  You can also pass an `http.Header` for a custom authenticator.
+- `replica.NewMirror(catalog)` applies each message `ClientSession.Receive` returns, and its
+  `Hello` writes the hello for `Open`. The catalog binds the game's types to its lock, as the
+  templates' `TestLockMatchesTheGame` does. Create a world with
+  `w, err := world.New(game.Definition())`. After checking the error, call
+  `catalog, err := game.WireCatalog(w.Schema())`.
+
+Lookups such as `entry, ok := catalog.ByName("game.Score")` return a value. Check `ok`
+before using it. `ByID` and `ByType` work the same way. `Entries()` returns a copy in
+type-ID order, so call it once before indexing through a catalog.
+
+`go doc github.com/argus-labs/world-engine/world/session` and
+`go doc github.com/argus-labs/world-engine/world/replica` document both.
+`world/server` exercises both in its integration tests.
+
+## C# and Unity
+
+Build a Unity Package Manager tarball with Python 3 and the .NET 10 SDK.
+Run `python3 pack.py` in `sdk/unity`.
+The tarball contains the runtime, gRPC transport, Unity adapter and their
+managed libraries. Sample scenes and game bindings stay separate.
+
+In the Unity 6 game's `Packages/manifest.json`, add the pinned HTTP/2 handler
+and the tarball to `dependencies`. Place the archive beside the manifest.
+Unity resolves Newtonsoft.Json through its registry. Use one copy of each
+assembly. Remove any previously synced World runtime before importing.
+
+```json
+{
+  "com.cysharp.yetanotherhttphandler": "https://github.com/Cysharp/YetAnotherHttpHandler.git?path=src/YetAnotherHttpHandler#c386c1cc48d2e56711c15286cf2769353fdccf07",
+  "com.arguslabs.world": "file:com.arguslabs.world-0.1.0.tgz"
+}
+```
+
+Generate the game bindings into Assets. With no configured destination, run
+the following in the Go project.
+
+```bash
+world gen --csharp ../my-game-unity/Assets/Shards
+world gen --check --csharp ../my-game-unity/Assets/Shards
+```
+
+A directory works for a project with several shards. Each schema needs a distinct
+output name. For custom names, generate one schema at a time with an explicit package
+and `--csharp-namespace`. Regenerate after changing `world.toml` or your modules.
+
+The generated bindings include the logical shard ID, the game ID and, for Argus
+projects, the public auth service URL. The game chooses the server address at runtime.
+When several IDs share one package the binding defaults to the first ID. Choose the
+instance to contact in the address callback.
+
+### Sign in and play in Unity
+
+Add a `WorldRunner` component to an active scene object. It owns one `WorldClient`,
+polls all its connections on Unity’s main thread and disposes the client when
+the object is destroyed. For the basic starter, import `Shard.Game`,
+`WorldEngine.World.Grpc` and `WorldEngine.World.Unity`.
+
+```csharp
+// During scene setup. Use your deployed address for an online game.
+var world = runner.Create(GameShard.Project, _ => "http://127.0.0.1:5000", devPlayer: "lee");
+
+// On the login screen.
+var account = await world.SignInAsync(ct);
+
+// On Play. The initial state is ready when this task completes.
+var shard = await world.ConnectAsync<GameShard>(ct);
+
+// Only when the player chooses to create a character.
+var result = await shard.Game.CreatePlayer("Lee");
+if (!result.Ok) Debug.LogWarning(result.Error);
+```
+
+Here `ct` is a cancellation token for the operation. Set a timeout if the game should
+stop waiting for an unavailable server. Keep the runner active while waiting. In the
+two-shard starter, pass a callback that maps each shard ID to its endpoint and call
+`world.ConnectAsync<ChatShard>(ct)` on the same client. The game and chat sessions
+share the account and have independent state.
+
+The development profile uses the supplied player name. The Argus profile opens the
+system browser and exchanges the completed handoff for a game token. Use an HTTPS
+Argus service root, or HTTP on loopback for a test provider. To switch environments
+at launch, pass a `WorldProject` with the game ID and auth URL for that environment
+in place of the generated defaults. An empty auth URL selects development mode.
+
+### Bind Unity prefabs to entities
+
+Use `WorldRunner.Bind<T>` after connecting. The basic starter exposes a
+`Health` component with an `HP` field. Give each health bar a left pivot,
+and keep the binding if you want to look up or remove its objects.
+
+```csharp
+var bars = runner.Bind<Health>(shard, healthBarPrefab, (view, health) =>
+{
+    float fraction = Mathf.Clamp01(health.HP / 100f);
+    view.transform.localScale = new Vector3(fraction, 1, 1);
+});
+```
+
+The prefab is cloned under the runner for each visible entity. For pooling,
+pass a factory and a release callback instead, for example
+`runner.Bind<Health>(shard, id => pool.Get(), ApplyHealth, pool.Release)`.
+Use `bars.Get(entity)` to find a view. It returns null when the view is absent.
+
+The binding draws an already live table immediately. Subsequent changes arrive
+in `LateUpdate` after polling, once per changed entity. For smooth motion set
+`bars.Interpolate` to a callback accepting the object, previous row, current
+row and a blend weight. This optional callback runs every render frame.
+An entity leaving the table releases its object. A reset or a new stream epoch
+invalidates all old objects, even when an ID is reused.
+
+Call `bars.Dispose()` to unbind early. Sign-out and runner destruction also
+release the views. The sample player's `-worldHost ADDRESS -worldViews` mode
+demonstrates creation, updates, removal and sign-out against the ShatterMark
+sample shard. Its health rows use `Current` and `Max`.
+
+### Returning players and interruptions
+
+- The client keeps the login in memory by default. To restore it after restarting,
+  pass an `IWorldLoginStore` backed by your platform’s credential storage to
+  `runner.Create`. Scope each entry to both the auth origin and game ID. A null
+  session token means delete the entry.
+- Call `world.SignOut()` when changing accounts. It clears the saved login, cancels
+  pending connections, closes all shards and discards their state and reconnect tokens.
+  Disposing the client leaves a saved login available for the next launch.
+- Monitor `world.StatusChanged` for connection state and `world.ConnectionFailed`
+  for terminal errors. Await and handle errors from sign-in and initial connection.
+  Network interruptions reconnect automatically with backoff. Keep the existing
+  shard reference. A session replaced by another device stays stopped.
+- The client renews current credentials before expiry. A refusal for authentication
+  triggers one refresh and retry. If sign-in is needed again, return to the login screen.
+
+### Integration and lower-level access
+
+The sources live in `sdk/csharp/src` and target .NET Standard 2.1 and C# 9.
+`WorldEngine.World` contains the session and state mirror and uses only the base
+class library. `WorldEngine.World.Grpc` adds `WorldClient`, Argus sign-in,
+`Grpc.Net.Client` and `Newtonsoft.Json`.
+
+Run `moon run unity-tests:prepare` to install the UPM tarball and stage
+the generated test bindings in `tests/unity`. The runner lives in
+`sdk/unity/Runtime/Unity`.
+The sample uses Cysharp’s YetAnotherHttpHandler for HTTP/2. Pass `grpcWeb: true`
+to use Subscribe and Send over HTTP/1.1 with Grpc.Net.Client.Web.
+`LiveSample.cs` demonstrates both profiles. The sample player accepts
+`-worldHost ADDRESS -worldPlayer lee` for development or
+`-worldHost ADDRESS -worldAuthUrl URL -worldGameId organization/project` for Argus.
+The batch-mode tests simulate the browser handoff with a local provider.
+
+Outside Unity, create a `WorldClient` with a `WorldAuth` provider and a server
+address or a channel factory. Call `world.Poll()` from your main loop, including
+while waiting for `ConnectAsync`. To supply a custom transport or existing credentials
+directly, use the generated shard’s `Session.Connect` and `Session.Poll` instead.
+
+For recorded commands, `SendEncoded` forwards the payload as is and `Resend`
+decodes and re-encodes it. Both require a known command ID and spend a new sequence
+number on successful dispatch.
+
+## JavaScript and TypeScript
+
+### Play the Three.js examples
+
+From a World Engine checkout with Go and Node 24 installed, run the arcade.
+
+```bash
+cd examples
+npm run setup
+npm run arcade
+```
+
+Open the printed URL. **Sunskip** uses arrow keys or taps to steer through rings.
+**Night Bloom** flips adjacent flowers until all nine are open. The Go shard runs
+both games at 20 ticks per second. Each tab has its own development player.
+The arcade command starts a fresh shard on loopback and proxies the session RPCs
+through Vite. Stop it with Ctrl+C.
+
+To develop the client and shard independently, run `world dev` from
+`examples/arcade`. In another terminal in `examples` run
+`WORLD_URL=http://127.0.0.1:5000 npm run arcade`. Vite proxies to the supplied
+address and leaves that shard running when Vite exits. The shortcut that
+launches both processes belongs to this example. The CLI only runs the shard.
+
+### Connect your own game
+
+Run `npm ci && npm pack` in `sdk/typescript` to build the browser SDK.
+Copy the resulting tarball into the web app and run
+`npm install ./argus-labs-world-0.1.0.tgz`. It contains ES modules, declarations
+and the protocol. Use a bundler with BigInt support. The core SDK works without
+Three.js. For the adapter, install `three` and the matching `@types/three`.
+See `examples/tools/proxy.ts` for a Vite streaming proxy that propagates
+an interrupted upstream connection to the SDK.
+
+From your Go project, generate one file per schema. Use the same folder in CI.
+
+```bash
+world gen --typescript ../web/src/generated
+world gen --check --typescript ../web/src/generated
+```
+
+For the basic starter, the browser code looks like this.
+
+```ts
+import { connect } from "./generated/game.gen";
+
+const game = await connect({ devPlayer: "lee" });
+const unsubscribe = game.events.NewPlayer(({ Nickname }) => showWelcome(Nickname));
+
+await game.commands.CreatePlayer({ Nickname: "Lee" });
+for (const [entity, tag] of game.tables.PlayerTag) {
+  drawPlayer(tag.Nickname, game.tables.Health.get(entity)?.HP);
+}
+
+// When leaving the game
+unsubscribe();
+game.close();
+```
+
+The example uses your own `showWelcome` and `drawPlayer` functions. A table is a
+read-only map keyed by the full `bigint` entity ID. Use `table.only()` for a table
+with at most one visible row. It returns `undefined` for an empty table and
+throws if the assumption is violated. Use `get(entity)` for multiple rows. Read a singleton with `game.singletons.Presence()`.
+The bindings preserve protobuf field names. Go `int` and other 64-bit values
+are `bigint`, and absent nested messages are `undefined`.
+
+After upgrading the SDK, run `world gen` to pick up any fixed array lengths
+and narrow integer widths in your Go types. An array can be empty for its
+zero value or have exactly its declared length. The client checks these
+constraints before sending a command and identifies the field in the error.
+A command that fails this check uses no sequence number. Malformed incoming
+payloads close the session without publishing a partial frame.
+
+- `connect` resolves after the full baseline arrives. It uses the page origin by
+  default. Proxy `/worldengine.world.v2.SessionService/` to your shard without
+  buffering the streaming response. See `examples/tools/dev.ts`. To use a
+  different origin, pass `baseUrl` and configure CORS on your gateway.
+- Pass a game token as a string or supply a function for long sessions, such as
+  `gameToken: (signal) => auth.currentGameToken(signal)`. The SDK asks the
+  function before each subscription, reconnect and command batch. Your app
+  handles sign-in, caches the token and renews it before expiry. Return a token
+  for the same player every time. Close the game before switching accounts.
+- `requestTimeoutMs` defaults to 15,000. It covers the first complete baseline
+  on each connection and the receipt of each command batch, including time
+  spent waiting on the token provider. It does not limit idle play or impose
+  a deadline on the simulation's reply. Set it to `0` to disable the timer.
+- Use `onFrame(tick, reset)` in the connection options for frame notifications.
+  Discard cached visuals for old entity IDs when `reset` is true. This includes
+  the first complete baseline after the shard changes stream epoch.
+  Read the latest rows from your render loop independently of the tick rate.
+- `table.watch(render)` returns an unsubscribe function. It calls `render` once
+  after a complete baseline, an update, or a reset. The callback can take two
+  arguments. The first is the set of changed entity IDs, or `null` for a whole
+  table replacement. Read the set inside the callback, as the client reuses it.
+  The second is true when old entity IDs are invalid. Read initial state when
+  `connect` resolves.
+- `table.sample(entity)` returns `{ previous, current, alpha }` or `undefined`
+  for an absent row. Omit the entity for a single-row table. Sampling enables
+  history on that table. The weight advances from zero to one over one server
+  tick using `game.tickRate`. Blend positions in your renderer and use current
+  values directly for discrete changes like a new gate in Sunskip.
+- A command resolves after its effects have been applied. A refusal rejects with
+  a `CommandError` from `@argus-labs/world`. The client batches commands and rejects
+  new submissions when the oldest unanswered sequence is 128 commands behind.
+- Pass an `AbortSignal` as `signal` to cancel, or call `game.close()`.
+  `await game.closed` returns an error on interruption and `undefined` on intentional
+  close. Pending commands fail when the session ends.
+- Set `reconnect: true` to retry transient interruptions after the first baseline.
+  The client makes up to six attempts with increasing delays. Use
+  `onStatus` to pause input while reconnecting. The client keeps table references
+  stable. For the same stream epoch the last complete state stays visible until
+  the next baseline. A new epoch clears the old state immediately.
+  Pending commands are sent again only when the shard recognizes the previous sequence space. Otherwise pending
+  commands fail with unknown outcomes. Check the new state before retrying.
+  A replaced session stays closed. Your game controls how long player state
+  survives a disconnect through the [session roster](/world/systems#session-roster).
+
+The published `@argus-labs/sdk` speaks the earlier Cardinal v1 protocol.
+The browser preview uses World v2 with Connect Subscribe and Send.
+
+### Bind Three.js objects to entities
+
+Install `three` and its TypeScript definitions in your app. The optional
+`@argus-labs/world/three` entry point uses your scene and animation loop.
+For the basic starter, clone a health bar mesh per visible row.
+
+```ts
+import { bindTable } from "@argus-labs/world/three";
+
+const bars = bindTable(game.tables.Health, scene, {
+  create: () => healthBar.clone(),
+  update: (view, health) => {
+    view.scale.x = Math.max(0, Number(health.HP) / 100);
+  },
+});
+game.closed.then(bars.dispose);
+```
+
+Call `bars.render()` before `renderer.render(scene, camera)` in your existing
+loop. The initial objects are available immediately. Subsequent renders create,
+update or detach objects for changed IDs. Use `bars.get(entity)` to position
+a bar relative to another object. For a moving component, supply
+`interpolate(view, { previous, current, alpha }, entity)`. It runs every frame
+after updates. See `examples/arcade/client/threejs/scene.ts` for an example.
+
+Return a distinct object per entity from `create(entity, row)`. The binding
+detaches objects on removal and on `bars.dispose()`. Supply `release(view, entity)`
+to recycle them or dispose resources owned exclusively by a view. Shared meshes,
+textures and materials remain the game's responsibility. Dispose on scene exit
+if your connection outlives the scene.
+
+## Shared arena
+
+Run `npm run setup && npm run arena` in `examples` with Go and Node 24
+installed. Open the Vite URL in two tabs, or use one tab and a Unity player.
+To use a running arena shard, set `WORLD_URL` before starting Vite.
+
+In a blank Unity 6 project with the package installed, copy
+`examples/arena/client/unity` into Assets. Enable the built-in IMGUI and Physics
+modules and the legacy Input Manager (or Both). Attach `Arena` to an empty
+object, set Address to the **Shard address** printed by the command,
+then enter Play mode. Each instance needs a distinct development player.
+
+Move with the arrows. Mint is your avatar, coral is your opponent. The first
+player to reach the gold wins. A blocked move is corrected by the server.
+Move more than six steps apart and the other avatar leaves your view.
+
+The server holds a disconnected player's seat for five seconds of game time.
+Both clients check the private `Local` table when the connection is ready.
+If it has a row, movement can resume at the same position. If the grace period
+expired or the server restarted, the client sends `Join` once and waits for a
+new seat before accepting input. The player may return on the other side.
+Close both clients for five seconds to release both seats before a new race.
+
+- `examples/arena/server/game` gets the sender's entity from the session roster.
+  Only its owner receives the Local component. Both players receive the Prize
+  singleton, even when the racers are out of sight.
+- `examples/arena/server/main.go` sets `server.Options.Interest` to a factory taking
+  the current `*world.World`. Read it only during `Visible(viewer)`.
+  The viewer ID is passed there. Return root entities to include their
+  children. This example scans two seats. Larger games can use a spatial index.
+- `examples/tools/network.ts` simulates seeded one-way delay, jitter
+  and stream loss. The arena test checks each client's actual tables, cuts
+  the connection through Vite and verifies the same seat and winner on return.
+
+### Local prediction and remote motion
+
+Use `Prediction` for a small, pure movement rule. Each submission records the
+latest observed server tick and sends one generated command. Its reply retires
+that input on success or rejection. Sample after polling or in the render loop.
+Sampling replays only pending steps on the latest authoritative position.
+Keep score changes and one-time effects on the server. Reset pending visuals
+on a replacement baseline, world reset or change of actor. This model does
+not run the entire Go simulation locally or schedule a command at a future tick.
+
+```ts
+import { Prediction } from "@argus-labs/world";
+
+const motion = new Prediction<number, number>(
+  Direction => game.commands.Move({ Direction }),
+  (x, direction) => x + direction,
+);
+const reply = motion.submit(game.tick, 1);
+const predictedX = motion.sample(confirmedX);
+```
+
+```csharp
+var motion = new Prediction<int, int>(game.Game.Move, (x, direction, tick) => x + direction);
+var reply = motion.Submit(game.State.Tick, 1);
+var predictedX = motion.Sample(confirmedX);
+```
+
+Handle the reply separately. The browser promise rejects for blocked moves.
+In Unity check the result's `Ok` property. See `examples/arena/client/threejs/main.ts`
+and `examples/arena/client/unity/Arena.cs` for complete examples.
+
+For remote movement, set `delayTicks: 4` on `bindTable` or `views.DelayTicks = 4`
+in Unity for rows sent every four ticks. The adapters keep up to 32 samples
+per entity and interpolate by source tick. Choose 1–30 ticks of delay to cover
+the expected update interval and jitter. At 20 Hz, four ticks add 200 ms of
+presentation delay. After a teleport, call `views.snap(id)` or `views.Snap(id)`.
+Omit the delay for the original one-tick blend. Read discrete state directly
+from the current row.

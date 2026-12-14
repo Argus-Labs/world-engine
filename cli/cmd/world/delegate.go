@@ -8,8 +8,7 @@ import (
 
 	gomod "golang.org/x/mod/modfile"
 
-	"github.com/argus-labs/world-engine/cli/pkg/modfile"
-	"github.com/argus-labs/world-engine/cli/pkg/version"
+	"github.com/argus-labs/world-engine/cli/internal/version"
 )
 
 const (
@@ -47,7 +46,7 @@ func delegateToProjectTool(args []string) {
 // that is the workspace's world-engine. A replaced world-engine counts as other: its effective version is
 // unknown.
 func projectPinsOtherCLI(dir, running string, env []string) bool {
-	mod, ok := modfile.FindModule(dir, env)
+	mod, ok := findModule(dir, env)
 	if !ok {
 		return false
 	}
@@ -73,7 +72,7 @@ func projectPinsOtherCLI(dir, running string, env []string) bool {
 // A local world-engine (a workspace module, or a replace of every version) decides from the files alone.
 // Otherwise it asks `go list -m` for the selected version, which a dependency of any workspace module can
 // raise. Only `world` runs inside a workspace pay for that second go process.
-func workspacePinsOther(mod modfile.Module, running string, env []string) (bool, bool) {
+func workspacePinsOther(mod goModule, running string, env []string) (bool, bool) {
 	data, err := os.ReadFile(mod.WorkFile)
 	if err != nil {
 		return false, false
@@ -121,7 +120,7 @@ func workspacePinsOther(mod modfile.Module, running string, env []string) (bool,
 		return true, true
 	}
 
-	selected, ok := modfile.SelectModule(mod.Root, worldEngineModule, env)
+	selected, ok := selectModule(mod.Root, worldEngineModule, env)
 	if !ok {
 		return false, false
 	}

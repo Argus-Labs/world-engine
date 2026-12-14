@@ -7,11 +7,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	errorspkg "github.com/argus-labs/world-engine/cli/internal/errors"
-	"github.com/argus-labs/world-engine/cli/pkg/docker"
-	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
-	"github.com/argus-labs/world-engine/cli/pkg/local"
-	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
+	"github.com/argus-labs/world-engine/cli/internal/clierr"
+	"github.com/argus-labs/world-engine/cli/internal/docker"
+	"github.com/argus-labs/world-engine/cli/internal/docker/service"
+	"github.com/argus-labs/world-engine/cli/internal/local"
+	"github.com/argus-labs/world-engine/cli/internal/worldtoml"
 )
 
 // deadSocketSetup builds a Runtime aimed at a nonexistent Docker socket, so any
@@ -67,7 +67,7 @@ func TestCancelSilencedByGate(t *testing.T) {
 			require.Error(t, err)
 			require.ErrorIs(t, err, context.Canceled,
 				"the call must surface the wrapped context.Canceled")
-			assert.False(t, errorspkg.ShouldPrint(err),
+			assert.False(t, clierr.ShouldPrint(err),
 				"a canceled call must not be printed or Sentry-captured")
 		})
 	}
@@ -79,5 +79,5 @@ func TestReloadShards_NonCancelErrorPrinted(t *testing.T) {
 	err := reloadShards(context.Background(), rt, dc, cfg, nil, false)
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, context.Canceled, "dead socket must not produce context.Canceled")
-	assert.True(t, errorspkg.ShouldPrint(err), "a real Docker error must still be printed and Sentry-captured")
+	assert.True(t, clierr.ShouldPrint(err), "a real Docker error must still be printed and Sentry-captured")
 }

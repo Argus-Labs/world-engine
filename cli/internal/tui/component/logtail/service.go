@@ -6,10 +6,10 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/rotisserie/eris"
 
-	errorspkg "github.com/argus-labs/world-engine/cli/internal/errors"
+	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/printer"
+	"github.com/argus-labs/world-engine/cli/internal/status"
 	"github.com/argus-labs/world-engine/cli/internal/tui/kit/program"
-	"github.com/argus-labs/world-engine/cli/pkg/worldstatus"
 )
 
 // HistoryLines is the default history replay count on initial connect
@@ -18,7 +18,7 @@ const HistoryLines = 200
 
 // StreamFn opens one log stream into out; out is closed by the streamer
 // when the stream ends. Returns when the stream terminates or ctx is canceled.
-type StreamFn func(ctx context.Context, out chan<- worldstatus.LogLine) error
+type StreamFn func(ctx context.Context, out chan<- status.LogLine) error
 
 // Run runs the interactive tail view against any streamer (shard logs, platform logs, ...).
 // Returns when the user presses ENTER or ctx is canceled. On 'r' (reload) or
@@ -39,7 +39,7 @@ func Run(
 	for {
 		tailCtx, cancel := context.WithCancel(ctx)
 
-		linesCh := make(chan worldstatus.LogLine, 256)
+		linesCh := make(chan status.LogLine, 256)
 
 		streamErrCh := make(chan error, 1)
 		go func() {
@@ -78,7 +78,7 @@ func Run(
 			}
 
 			if rerr != nil {
-				if errorspkg.ShouldPrint(rerr) {
+				if clierr.ShouldPrint(rerr) {
 					printer.Errorf("Reload failed: %v\n", rerr)
 				}
 			} else {
@@ -95,7 +95,7 @@ func Run(
 // until the stream closes it, then delivers the stream's terminal error.
 // Safe to keep running past prog.Run() returning: Program.Send becomes a
 // no-op once the Program has exited.
-func pumpLogLines(prog *tea.Program, linesCh <-chan worldstatus.LogLine, streamErrCh <-chan error) {
+func pumpLogLines(prog *tea.Program, linesCh <-chan status.LogLine, streamErrCh <-chan error) {
 	for line := range linesCh {
 		prog.Send(logLineMsg(line))
 	}

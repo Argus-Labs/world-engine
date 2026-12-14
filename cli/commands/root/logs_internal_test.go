@@ -5,9 +5,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
-	"github.com/argus-labs/world-engine/cli/pkg/local"
-	worldtoml "github.com/argus-labs/world-engine/cli/pkg/toml"
+	"github.com/argus-labs/world-engine/cli/internal/docker/service"
+	"github.com/argus-labs/world-engine/cli/internal/local"
+	"github.com/argus-labs/world-engine/cli/internal/worldtoml"
 )
 
 // TestBuildLogTargets is the contract the unified picker depends on: each
@@ -74,13 +74,13 @@ func TestBuildLogTargets(t *testing.T) {
 			t.Parallel()
 
 			cfg := &service.Config{
-				WorldToml: worldtoml.Config{Project: "rampage", Shards: tt.shards},
+				WorldToml: worldtoml.Config{Project: "example", Shards: tt.shards},
 			}
 			rt := local.New(nil, cfg)
 			got := buildLogTargets(rt, cfg)
 
 			platforms := rt.PlatformContainers()
-			require.Equal(t, []string{"rampage-nats", "rampage-db"}, platforms)
+			require.Equal(t, []string{"example-nats", "example-db"}, platforms)
 			require.Len(t, got, len(tt.wantShard)+len(platforms), "row count")
 
 			for i, want := range tt.wantShard {

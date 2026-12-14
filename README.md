@@ -1,20 +1,20 @@
 <div align="center"> <!-- markdownlint-disable-line first-line-heading -->
   <img alt="World Engine" src="https://i.imgur.com/P6YpZCT.png" width=250 />
   <br/>
-  The world’s first Gamechain SDK that utilizes Argus Labs’ novel sharded rollup architecture.
+  Build multiplayer games in Go with a server that runs the simulation and generates typed clients.
   <br/>
   <br/>
   <a href="https://codecov.io/gh/Argus-Labs/world-engine" >
     <img alt="Code Coverage" src="https://codecov.io/gh/Argus-Labs/world-engine/branch/main/graph/badge.svg?token=XMH4P082HZ"/>
   </a>
-  <a href="https://goreportcard.com/report/pkg.world.dev/world-engine/cardinal">
-    <img src="https://goreportcard.com/badge/pkg.world.dev/world-engine/cardinal" alt="Go Report Card">
+  <a href="https://goreportcard.com/report/github.com/argus-labs/world-engine">
+    <img src="https://goreportcard.com/badge/github.com/argus-labs/world-engine" alt="Go Report Card">
   </a>
   <a href="https://t.me/worldengine_dev" target="_blank">
     <img alt="Telegram Chat" src="https://img.shields.io/endpoint?color=neon&logo=telegram&label=chat&url=https%3A%2F%2Ftg.sumanjay.workers.dev%2Fworldengine_dev">
   </a>
-  <a href="https://pkg.go.dev/pkg.world.dev/world-engine/cardinal" target="_blank">
-    <img src="https://pkg.go.dev/badge/pkg.world.dev/world-engine/cardinal.svg" alt="Go Reference">
+  <a href="https://pkg.go.dev/github.com/argus-labs/world-engine/world" target="_blank">
+    <img src="https://pkg.go.dev/badge/github.com/argus-labs/world-engine/world.svg" alt="Go Reference">
   </a>
   <a href="https://x.com/WorldEngineGG" target="_blank">
     <img alt="Twitter Follow" src="https://img.shields.io/twitter/follow/WorldEngineGG">
@@ -23,11 +23,62 @@
 
 ## ⚠️ Work in Progress
 
-Hey there!
+The [quickstart](docs/quickstart.mdx) walks through a playable example. See
+[modules and systems](docs/world/systems.mdx) for the Go API and
+[clients](docs/world/clients.mdx) for Go, TypeScript, Three.js and Unity.
+Follow the [release and recovery checklist](docs/world/operations.mdx) to test
+a deployment. The framework is under active development and its APIs can change.
 
-We're in the process of rewriting the World Engine from the ground up.
+## Run your first game
 
-Stay tuned!
+From this checkout with Go 1.27.4 and Git, create a game in a new sibling
+directory. The project pins its own CLI and uses this checkout of World Engine.
+
+```sh
+go run ./cli/cmd/world setup ../my-game --client typescript
+cd ../my-game
+go tool world dev --watch
+```
+
+After `Ready`, run `go tool world inspect` in a second terminal
+inside the game. Edit a Go file to regenerate bindings and start a fresh
+playtest. Run your graphical client separately. Use `--client csharp` or
+`--client typescript,csharp` for other bindings, or omit it for a server-only game.
+
+Run `go tool world check` to verify the project. To record a session for replay,
+start `go tool world dev` and run `go tool world replay` after stopping it.
+
+## Repository map
+
+| To work on | Start here |
+| --- | --- |
+| A game | [Examples](examples/README.md) or a [starter](templates/) |
+| Go runtime and simulation | [World](world/) |
+| Client SDKs | [TypeScript and Three.js](sdk/typescript/), [C#](sdk/csharp/), [Unity](sdk/unity/) |
+| Project tools | [CLI](cli/README.md) |
+| Protocol and compatibility | [Protocol](proto/), [conformance](tests/conformance/), [Unity player tests](tests/unity/) |
+
+Go consumers moving from `pkg/world` should follow the [import migration](tools/migrate-world/README.md).
+Keep helpers with the code that uses them. Use `internal/` and `cli/internal/` when Go
+should restrict imports across the repository or CLI boundary. Keep local fixtures in
+`testdata/` and shared test games in [tests/fixtures](tests/fixtures/).
+The standalone [Box2D](pkg/box2d/) and [immutable](pkg/immutable/) libraries keep their import paths.
+
+## Go packages
+
+Start with [world](world) for modules, systems and ticks. Use
+[worldtest](world/worldtest) to run the same game under a manual clock.
+
+| Task | Package under `world` |
+| --- | --- |
+| Configure or embed a game server | [server](world/server) |
+| Connect players and handle session events | [session](world/session) |
+| Apply client state updates | [replica](world/replica) |
+| Send messages between shards | [intershard](world/intershard) |
+| Simulate 2D bodies and collisions | [physics](world/physics) |
+| Record and replay ticks | [journal](world/journal) |
+| Read wire schemas and codecs | [wire](world/wire) |
+| Generate schemas and client code | [wiregen](world/wiregen) |
 
 ## Development
 
@@ -41,8 +92,10 @@ moon tasks                          # List project tasks
 moon run world-engine:build          # Build Go packages
 moon run world-engine:lint           # Lint with the pinned linter
 moon run world-engine:lint-fix       # Apply lint fixes
-moon run world-engine:test           # Run all Go tests
+moon run world-engine:test           # Run runtime and library tests
 moon run world-engine:test-ci        # Write coverage.out and junit.xml
+moon run world-engine:test-race      # Check multiplayer concurrency
+moon run world-engine:test-soak      # Run a live shard under churn for 15 minutes
 TEST_SEED=123 moon run world-engine:test  # Replay a test seed
 ```
 
@@ -50,7 +103,25 @@ gotestsum runs through `go tool`. Failing tests log a seed for reproduction. Tes
 aren't cached so randomized tests run each time.
 Go's own compilation and test caches remain enabled.
 
-Generated clients have separate projects:
+The soak test checks final client state, goroutines, memory after garbage
+collection and reconnect behavior. To run longer, set `WORLD_SOAK_DURATION=1h`
+and `WORLD_SOAK_TIMEOUT=90m`. Set `WORLD_SOAK_PROFILES` to a directory to
+save heap and goroutine profiles for comparison. The workload uses a small
+test game with accelerated ticks. Load-test your own game at its target tick rate.
+
+The [playable examples](examples/README.md) each keep their Go server, clients
+and generated bindings together. With Node 24 and Go installed, run
+`cd examples && npm run setup` once. Then run `npm run arcade` for Sunskip
+and Night Bloom, or `npm run arena` to race another browser or Unity player.
+
+Run `moon run examples:check examples:build examples:test` to check the generated
+bindings, build the browser games and play against temporary shards. Run
+`moon run conformance:test` to compare the shared protocol fixtures. SDK tasks live
+under `sdk-typescript`, `sdk-csharp` and `sdk-unity`. With Unity 6 installed,
+set `UNITY_EDITOR` to the editor executable, run `moon run unity-tests:build`, then
+`WORLD_UNITY_PLAYER="$PWD/tests/unity/Build/world-sample" moon run sdk-csharp:test`.
+
+The transport bindings have separate projects.
 
 - `moon run world-engine:proto-gen` regenerates the Go, TypeScript and C# clients from
   `proto/` using `buf.gen.yaml`. It needs Buf and the local `protoc-gen-go` and

@@ -1,0 +1,32 @@
+$schema: 'https://moonrepo.dev/schemas/project.json'
+
+toolchains:
+  default: 'system'
+
+tasks:
+  setup:
+    command: 'npm ci'
+    deps: ['sdk-typescript:build']
+    options:
+      runInCI: true
+  gen:
+    command: 'npm run gen'
+  check:
+    command: 'npm run gen -- --check'
+    options:
+      runInCI: true
+  build:
+    command: 'npm run build'
+    deps: ['setup']
+    options:
+      runInCI: true
+  test:
+    command: 'npm test'
+    deps: ['setup']
+    options:
+      runInCI: true
+  lint:
+    command: 'golangci-lint run --timeout 10m ./examples/...'
+    options:
+      runFromWorkspaceRoot: true
+      runInCI: true

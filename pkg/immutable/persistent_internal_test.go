@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/argus-labs/world-engine/pkg/testutils"
+	"github.com/argus-labs/world-engine/tests/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -41,7 +41,7 @@ func TestSlice_LayoutDependsOnlyOnContents(t *testing.T) {
 }
 
 func testSliceLayout[T comparable](t *testing.T, wrap func(int) T, unwrap func(T) int) {
-	r := testutils.NewRand(t)
+	r := testutil.NewRand(t)
 
 	var (
 		s     Slice[T]
@@ -203,7 +203,7 @@ func TestSlice_PopKeepsLayout(t *testing.T) {
 }
 
 func testPopLayout[T any](t *testing.T, wrap func(int) T) {
-	r := testutils.NewRand(t)
+	r := testutil.NewRand(t)
 
 	items := make([]T, 3*chunkSize*chunkSize+5)
 	for i := range items {
@@ -237,7 +237,7 @@ func TestMap_LayoutDependsOnlyOnContents(t *testing.T) {
 // testMapLayout edits a Map at random for the given number of steps and requires the index to have
 // reached minPeak levels.
 func testMapLayout[V comparable](t *testing.T, steps, minPeak int, wrap func(int) V, unwrap func(V) int) {
-	r := testutils.NewRand(t)
+	r := testutil.NewRand(t)
 
 	var m Map[int, V]
 
@@ -405,7 +405,7 @@ func checkIndex[K Key, V any](t *testing.T, m Map[K, V]) int {
 
 func TestMap_EqualFuncWalksTheIndex(t *testing.T) {
 	t.Parallel()
-	r := testutils.NewRand(t)
+	r := testutil.NewRand(t)
 
 	model := map[int]int{}
 	for len(model) < 5000 {
@@ -486,7 +486,7 @@ func requireKeyOrderReads[V any](t *testing.T, r *rand.Rand, m Map[int, V], mode
 // carry their original position, so many tie and any instability shows.
 func TestSortStable_MatchesGoStableSort(t *testing.T) {
 	t.Parallel()
-	r := testutils.NewRand(t)
+	r := testutil.NewRand(t)
 
 	type item struct{ key, pos int }
 

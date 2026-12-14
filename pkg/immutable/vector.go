@@ -10,7 +10,7 @@ import (
 // elements in a separate tail. No node or tail is ever written once a Slice holds it. An edit copies
 // the tail, or the nodes on the path to the element, and the edited Slice points at the copies, so
 // every other Slice sharing the old nodes is unchanged. That is what makes assigning a Slice, and
-// Cardinal handing one across the world boundary, free and safe.
+// World handing one across the world boundary, free and safe.
 //
 // 32 trades read depth against edit size: each level is a dependent memory load, and each edit copies
 // one 32-wide node per level. 16 adds a level for most sizes; 64 removes at most one, for some sizes

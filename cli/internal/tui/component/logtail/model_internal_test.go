@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/cli/pkg/worldstatus"
+	"github.com/argus-labs/world-engine/cli/internal/status"
 )
 
 func mustQuit(t *testing.T, cmd tea.Cmd) {
@@ -95,7 +95,7 @@ func TestTailModel_LogLine_ReturnsNonNilCmd(t *testing.T) {
 	t.Parallel()
 
 	m := newModel(context.Background(), true, nil)
-	_, cmd := m.Update(logLineMsg(worldstatus.LogLine{InstanceName: "gameplay-2", Line: "hello"}))
+	_, cmd := m.Update(logLineMsg(status.LogLine{InstanceName: "gameplay-2", Line: "hello"}))
 	require.NotNil(t, cmd, "a log line must schedule a print")
 }
 
@@ -230,7 +230,7 @@ func TestRun_ReturnsPromptlyOnCancelAfterStreamEnds(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		done <- Run(ctx, func(_ context.Context, out chan<- worldstatus.LogLine) error {
+		done <- Run(ctx, func(_ context.Context, out chan<- status.LogLine) error {
 			close(out)
 			close(ended)
 

@@ -11,7 +11,7 @@ import (
 	gojson "github.com/goccy/go-json"
 
 	"github.com/argus-labs/world-engine/pkg/immutable"
-	"github.com/argus-labs/world-engine/pkg/testutils"
+	"github.com/argus-labs/world-engine/tests/testutil"
 	"github.com/stretchr/testify/require"
 	"github.com/vmihailenco/msgpack/v5"
 )
@@ -308,7 +308,7 @@ func TestSlice_EmptyIsZeroValue(t *testing.T) {
 // TestSlice_ModelMatchesPlainSlice runs random edits against a plain []int doing the same thing.
 func TestSlice_ModelMatchesPlainSlice(t *testing.T) {
 	t.Parallel()
-	r := testutils.NewRand(t)
+	r := testutil.NewRand(t)
 
 	var (
 		s     immutable.Slice[int]
@@ -480,7 +480,7 @@ func TestSliceElem(t *testing.T) {
 // JSON
 // -------------------------------------------------------------------------------------------------
 
-// jsonLibs is every JSON library the engine decodes a Slice with: encoding/json in cardinal,
+// jsonLibs is every JSON library the engine decodes a Slice with: encoding/json in world,
 // goccy/go-json in physics2d's hand-written payloads. Both dispatch on the same method signatures,
 // so every rule below has to hold identically under each.
 var jsonLibs = []struct {
@@ -673,7 +673,7 @@ func TestSlice_UpdateFunc(t *testing.T) {
 // tail, in one leaf, or crosses leaves and levels of the tree.
 func TestSlice_Range(t *testing.T) {
 	t.Parallel()
-	r := testutils.NewRand(t)
+	r := testutil.NewRand(t)
 
 	type pair struct {
 		I, V int

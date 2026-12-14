@@ -1,0 +1,25 @@
+$schema: 'https://moonrepo.dev/schemas/project.json'
+
+toolchains:
+  default: 'system'
+
+tasks:
+  setup:
+    command: 'npm ci'
+    options:
+      runInCI: true
+  build:
+    command: 'npm run build'
+    deps: ['setup']
+    options:
+      runInCI: true
+  test:
+    command: 'npm test'
+    deps: ['setup']
+    options:
+      runInCI: true
+  pack:
+    command: 'npm pack'
+    deps: ['setup']
+    options:
+      runInCI: true

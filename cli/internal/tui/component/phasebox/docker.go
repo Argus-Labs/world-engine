@@ -1,7 +1,7 @@
 package phasebox
 
 import (
-	"github.com/argus-labs/world-engine/cli/pkg/docker"
+	"github.com/argus-labs/world-engine/cli/internal/docker"
 )
 
 // PullProgress adapts docker.Client.PullImages' progress into row updates:
@@ -20,7 +20,7 @@ func PullProgress(sess Session) func(docker.Progress) {
 	}
 }
 
-// BuildProgress adapts docker.Client.BuildCardinalImages' progress
+// BuildProgress adapts docker.Client.BuildWorldImages' progress
 // callback. imageNames pre-seeds every row as Pending ("queued") before its
 // first Progress event, so not-yet-started builds show immediately instead
 // of popping in late.

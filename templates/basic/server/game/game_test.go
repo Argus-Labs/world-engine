@@ -1,0 +1,195 @@
+package game_test
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/argus-labs/world-engine/templates/basic/server/game"
+	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/session"
+	"github.com/argus-labs/world-engine/world/worldtest"
+)
+
+// newWorld returns a test world running the game's full manifest.
+func newWorld(t *testing.T) *worldtest.Harness {
+	t.Helper()
+
+	return worldtest.New(t, game.Definition())
+}
+
+// player returns the entity of the player with the given nickname.
+func player(t *testing.T, w *worldtest.Harness, owner world.Identity, nickname string) world.Entity {
+	t.Helper()
+
+	for _, e := range w.OwnedBy(owner) {
+		if tag, ok := worldtest.Get[game.PlayerTag](w, e); ok && tag.Nickname == nickname {
+			return e
+		}
+	}
+
+	require.FailNow(t, "no such player", "%s owns no player called %q", owner, nickname)
+
+	return 0
+}
+
+// TestLockMatchesTheGame is the host's boot check: the types the manifest registers are the ones
+// world.lock pins, and the generated codecs were generated from that lock. It fails when a
+// type changed and `world gen` was not run.
+func TestLockMatchesTheGame(t *testing.T) {
+	t.Parallel()
+
+	w, err := world.New(game.Definition())
+	require.NoError(t, err)
+
+	catalog, err := game.WireCatalog(w.Schema())
+	require.NoError(t, err, "run `world gen` and commit what it writes")
+
+	// The session signals come from the framework's module and are in the game's lock too.
+	_, ok := catalog.ByName("session.Connected")
+	assert.True(t, ok)
+}
+
+func TestRunStartsWithTheDefaultPlayers(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+
+	players := w.OwnedBy(world.HostIdentity)
+	require.Len(t, players, game.DefaultPlayers)
+
+	for i, e := range players {
+		tag, ok := worldtest.Get[game.PlayerTag](w, e)
+		require.True(t, ok)
+		assert.Equal(t, game.DefaultPlayerName(i), tag.Nickname)
+
+		health, ok := worldtest.Get[game.Health](w, e)
+		require.True(t, ok)
+		assert.Equal(t, game.MaxHP, health.HP)
+	}
+}
+
+func TestCreatePlayer(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+	alice, bob := w.Player("alice"), w.Player("bob")
+
+	require.NoError(t, w.SendAndTick(alice, game.CreatePlayer{Nickname: "ally"}))
+
+	e := player(t, w, alice, "ally")
+	health, ok := worldtest.Get[game.Health](w, e)
+	require.True(t, ok)
+	assert.Equal(t, game.MaxHP, health.HP)
+	assert.Equal(t, []game.NewPlayer{{Nickname: "ally"}}, worldtest.Events[game.NewPlayer](w))
+
+	// A nickname names one player, and a player needs one.
+	taken := w.Send(bob, game.CreatePlayer{Nickname: "ally"})
+	unnamed := w.Send(bob, game.CreatePlayer{})
+	w.Tick()
+
+	require.ErrorContains(t, taken.Err(), "taken")
+	assert.True(t, world.IsRejection(taken.Err()))
+	require.Error(t, unnamed.Err())
+	assert.Empty(t, w.OwnedBy(bob), "a rejected command leaves no trace")
+	assert.Empty(t, worldtest.Events[game.NewPlayer](w))
+}
+
+func TestAttackWoundsAndRegenHeals(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+	alice := w.Player("alice")
+	target := player(t, w, world.HostIdentity, game.DefaultPlayerName(3))
+
+	require.NoError(t, w.SendAndTick(alice, game.AttackPlayer{Target: game.DefaultPlayerName(3), Damage: 30}))
+
+	// Regeneration runs before the attack in a tick, so the wound is whole at the tick's end.
+	health, _ := worldtest.Get[game.Health](w, target)
+	assert.Equal(t, game.MaxHP-30, health.HP)
+
+	w.TickN(10)
+
+	health, _ = worldtest.Get[game.Health](w, target)
+	assert.Equal(t, game.MaxHP-20, health.HP)
+
+	// It stops at full health.
+	w.TickN(100)
+
+	health, _ = worldtest.Get[game.Health](w, target)
+	assert.Equal(t, game.MaxHP, health.HP)
+
+	err := w.SendAndTick(alice, game.AttackPlayer{Target: "nobody", Damage: 1})
+	require.True(t, world.IsRejection(err))
+}
+
+func TestKillRaisesAGravestone(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+	alice := w.Player("alice")
+	name := game.DefaultPlayerName(0)
+	victim := player(t, w, world.HostIdentity, name)
+
+	require.NoError(t, w.SendAndTick(alice, game.AttackPlayer{Target: name, Damage: game.MaxHP}))
+
+	assert.False(t, w.Alive(victim))
+	assert.Equal(t, []game.PlayerDeath{{Nickname: name, Killer: alice}}, worldtest.Events[game.PlayerDeath](w))
+
+	var graves []game.Gravestone
+
+	for _, e := range w.OwnedBy(world.HostIdentity) {
+		if grave, ok := worldtest.Get[game.Gravestone](w, e); ok {
+			graves = append(graves, grave)
+		}
+	}
+
+	assert.Equal(t, []game.Gravestone{{Nickname: name, DiedAt: w.TickNum()}}, graves)
+
+	// The dead cannot be attacked again.
+	require.Error(t, w.SendAndTick(alice, game.AttackPlayer{Target: name, Damage: 1}))
+}
+
+func TestPresenceFollowsTheSessionSignals(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+	alice, bob := w.Player("alice"), w.Player("bob")
+
+	worldtest.SendSignal(w, session.Connected{Identity: alice})
+	worldtest.SendSignal(w, session.Connected{Identity: bob})
+	w.Tick()
+	assert.Equal(t, game.Presence{Online: 2}, worldtest.GetSingleton[game.Presence](w))
+
+	worldtest.SendSignal(w, session.Disconnected{Identity: alice})
+	w.Tick()
+	assert.Equal(t, game.Presence{Online: 1}, worldtest.GetSingleton[game.Presence](w))
+
+	// A restart of the host ends every session without a word.
+	worldtest.SendSignal(w, session.Started{StreamEpoch: 2})
+	w.Tick()
+	assert.Equal(t, game.Presence{}, worldtest.GetSingleton[game.Presence](w))
+}
+
+// TestGameIsDeterministic runs one scripted game in two worlds and compares their digests after
+// every tick: the property a replay of the shard's journal relies on.
+func TestGameIsDeterministic(t *testing.T) {
+	t.Parallel()
+
+	build := func() *worldtest.Harness { return newWorld(t) }
+
+	worldtest.RequireDeterministic(t, 300, build, func(w *worldtest.Harness, tick int) {
+		attacker := w.Player("attacker")
+
+		switch {
+		case tick == 0:
+			worldtest.SendSignal(w, session.Started{StreamEpoch: 1})
+			worldtest.SendSignal(w, session.Connected{Identity: attacker})
+		case tick%50 == 10:
+			w.Send(attacker, game.CreatePlayer{Nickname: "extra-" + game.DefaultPlayerName(tick)})
+		case tick%7 == 0:
+			w.Send(attacker, game.AttackPlayer{Target: game.DefaultPlayerName(tick % game.DefaultPlayers), Damage: 40})
+		}
+	})
+}

@@ -8,13 +8,13 @@ import (
 )
 
 type PauseCmd struct {
-	Instances []string `name:"shards" aliases:"shard-id,instances" help:"Shard IDs to pause, e.g. game or game-2. Repeatable or comma-separated; pauses every shard if omitted."`
+	Connection `embed:""`
 }
 
 func (c *PauseCmd) Run(ctx context.Context) error {
-	telemetry.PosthogCaptureEvent("pause-cardinal-command", map[string]any{
+	telemetry.PosthogCaptureEvent("pause-world-command", map[string]any{
 		"instances": c.Instances,
 	})
 
-	return runDebugAction(ctx, c.Instances, "pause", debug.Pause)
+	return c.run(ctx, "pause", debug.Pause)
 }

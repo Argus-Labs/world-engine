@@ -1,0 +1,98 @@
+---
+title: Telemetry
+description: The logs, metrics and traces a World shard exports.
+---
+
+The server writes logs to standard output. Both OpenTelemetry metrics and
+traces are opt-in and use OTLP over gRPC. A system logs through its `Log` handle.
+The server times each system and handles export outside the simulation.
+
+## Configuration
+
+The host reads the variables of package `internal/telemetry`:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | none | Where metrics go. Metrics are exported only when it is set, and never to the traces endpoint. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | none | Trace collector. Leave both trace endpoints unset to disable export. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | none | A non-empty value overrides the generic trace endpoint. |
+| `OTEL_EXPORTER_OTLP_HEADERS` | | Headers for the collector, such as an ingestion key |
+| `OTEL_TRACE_SAMPLE_RATE` | `1.0` | The share of ticks traced, from `0.0` to `1.0` |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
+| `LOG_FORMAT` | `json` | `json`, or `pretty` for a terminal |
+
+If you previously relied on the default in-cluster collector, set the trace
+endpoint explicitly before upgrading. Metrics still need their own endpoint.
+
+An endpoint is a `host:port`, sent in plaintext, or a URL. `https://` turns on TLS.
+`OTEL_EXPORTER_OTLP_INSECURE`, and its `_TRACES_` and `_METRICS_` forms, choose plaintext or TLS for
+a `host:port`. `world start` turns tracing off and logs in the `pretty` format.
+`world dev` sends traces only if you supply a collector. With `world dev --json`,
+the ready event goes to stdout and logs go to stderr.
+
+## Metrics
+
+Every metric is recorded by the host, under the instrumentation scope
+`github.com/argus-labs/world-engine/pkg/world/host`.
+
+| Metric | Unit | What it measures |
+| --- | --- | --- |
+| `world.tick.duration` | s | Each tick, from admitting its inputs to queueing its frames for the sessions |
+| `world.tick.phase.duration` | s | The parts of a tick, by `world.tick.phase` (below) |
+| `world.system.duration` | s | Each run of a system, by `world.system.name` |
+| `world.commit.duration` | s | Each tick's commit: settling its changes and its digest |
+| `world.tick.overruns` | `{tick}` | Ticks that took longer than the tick interval |
+| `world.tick.behind` | `{tick}` | Ticks the loop is behind its schedule now |
+| `world.tick.slipped` | `{tick}` | Ticks the schedule gave up making up for |
+| `world.tick.aborts` | `{tick}` | Ticks that aborted because a system panicked |
+| `world.shard.halts` | `{halt}` | Ticks that aborted twice and stopped the shard, by `world.halt.phase`: `recovery` or `live` |
+| `world.tick.commands` | `{command}` | Commands handed to ticks |
+| `world.inputs.admitted` | `{input}` | Inputs handed to ticks, by `world.input.source`: `session`, `notice` or `link` |
+| `world.inputs.rejected` | `{input}` | Commands not handed to a tick, by `world.input.reason`: `duplicate`, `stale`, `rate_limited`, `unknown`, `malformed` or `orphaned` |
+| `world.sessions` | `{session}` | Open sessions |
+| `world.sessions.refused` | `{session}` | New sessions refused, by `world.session.reason`. `capacity` means the shard is full. `schema` means the client needs a compatible build. |
+| `world.sessions.dropped` | `{session}` | Sessions the shard ended, by `world.session.reason`: `superseded`, `lagged` or `flooded` |
+| `world.sessions.goodbyes` | `{session}` | Sessions the shard ended with a goodbye, `said`, and the streams it waited for after one, by how they ended, in `world.goodbye.outcome`: `answered` (the client closed its half), `gone` (it reset or lost the stream), `unanswered`, `cut` (not waited for to the end) or `unwritten` (the goodbye could not be written) |
+| `world.session.frame.size` | By | Each frame built for a session |
+| `world.tick.frame.size` | By | All the frames of a tick together |
+| `world.journal.lag.ticks` | `{tick}` | Ticks that ran and are not durable yet: what a crash now would lose |
+| `world.journal.lag.bytes` | By | Log waiting for the journal's writer |
+| `world.snapshot.duration` | s | Each snapshot's write to storage |
+| `world.snapshot.size` | By | Each snapshot written |
+
+The phases of a tick, `world.tick.phase`, add up to its duration: `admit` (taking the inputs),
+`tick` (the systems and the commit), `journal` (logging the tick, and encoding a snapshot when one
+is due), `build` (building frames) and `write` (queueing frames and handing replies to links).
+The separate `release` phase measures time spent notifying links when the journal advances.
+
+Counters that a healthy shard never adds to, such as `world.tick.aborts`, start at zero, so a
+dashboard shows a zero rather than nothing.
+
+On a graceful stop, the standalone server keeps the session and journal
+counters registered for the final export. A forced stop can lose all
+measurements since the last export. When embedding a server with
+your own meter provider, collect these metrics while the server is running.
+
+<Note>
+  Dashboards built for the first Cardinal key on `cardinal.tick.duration`, `cardinal.tick.overruns`
+  and `cardinal.tick.commands`. Here they are `world.tick.duration`, `world.tick.overruns` and
+  `world.tick.commands`, renamed with the `world` prefix. `world.tick.commands` has no
+  `cardinal.command.name` attribute, and `cardinal.events.sent` is gone.
+</Note>
+
+## Traces
+
+Each tick is one trace, rooted at a span named `world.tick` with the attributes
+`world.tick.height` (the tick number) and `world.tick.commands` (its inputs). Its children
+are one span per system, named after the system and carrying `world.system.name` and
+`world.system.hook`, a
+`world.commit` span for the commit, and a `world.events.dispatch` span for the frames.
+
+## Logs
+
+The host logs JSON lines to standard output by default. `WORLD_PROJECT` and
+`WORLD_SHARD_ID` name the shard in its telemetry: its service name is
+`world.<project>.<shard>`, or `world` when neither is set. A record from a system's `Log`
+handle carries the system's name and the tick number. A tick logs once: a shard that is replaying
+ticks, in a restart or in `world replay`, logs nothing for them, and nor does the second shard of a
+test world.

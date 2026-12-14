@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/argus-labs/world-engine/pkg/immutable"
-	"github.com/argus-labs/world-engine/pkg/testutils"
+	"github.com/argus-labs/world-engine/tests/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/vmihailenco/msgpack/v5"
@@ -361,7 +361,7 @@ func TestMap_EqualFunc(t *testing.T) {
 // and after every edit each must still be a valid Map, even though it shares storage.
 func TestMap_ModelMatchesGoMap(t *testing.T) {
 	t.Parallel()
-	r := testutils.NewRand(t)
+	r := testutil.NewRand(t)
 
 	var m immutable.Map[int, int]
 
@@ -468,7 +468,7 @@ func requireValidMap[K immutable.Key, V any](t *testing.T, m immutable.Map[K, V]
 // were built, encode to the same bytes.
 func TestMap_EncodingIgnoresInsertOrder(t *testing.T) {
 	t.Parallel()
-	r := testutils.NewRand(t)
+	r := testutil.NewRand(t)
 
 	want := map[string]memory{}
 	for i := range 50 {
