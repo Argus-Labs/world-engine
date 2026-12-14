@@ -19,9 +19,10 @@ import (
 )
 
 type CheckCmd struct {
-	Released []string `help:"Check each wire lock against a released git revision. Repeat for multiple releases" placeholder:"REV[:PATH]"`
+	Dir      string   `help:"Project directory"                                                                  type:"path" placeholder:"DIR"        short:"C"`
+	Released []string `help:"Check each wire lock against a released git revision. Repeat for multiple releases"             placeholder:"REV[:PATH]"`
 	Race     bool     `help:"Run Go tests with the race detector"`
-	JSON     bool     `help:"Print one report including the first failing step"                                                           name:"json"`
+	JSON     bool     `help:"Print one report including the first failing step"                                                                                 name:"json"`
 }
 
 type step struct {
@@ -41,9 +42,9 @@ func (c *CheckCmd) Run(ctx context.Context) error {
 		run  func(context.Context) (string, error)
 	}{
 		{"gen", c.checkGeneration},
-		{"build", checkBuild},
+		{"build", c.checkBuild},
 		{"test", c.checkTests},
-		{"vet", checkDeterminism},
+		{"vet", c.checkDeterminism},
 	} {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -85,7 +86,7 @@ func (c *CheckCmd) Run(ctx context.Context) error {
 }
 
 func (c *CheckCmd) checkGeneration(ctx context.Context) (string, error) {
-	report, err := generate.Run(ctx, generate.Options{Check: true, Released: c.Released})
+	report, err := generate.Run(ctx, generate.Options{Dir: c.Dir, Check: true, Released: c.Released})
 	if errors.Is(err, wiregen.ErrRevision) {
 		return "", clierr.WithExitCode(err, clierr.ExitUsage)
 	}
@@ -99,8 +100,8 @@ func (c *CheckCmd) checkGeneration(ctx context.Context) (string, error) {
 
 // go test links its own entry point. A package can pass all of its tests
 // while the executable that world dev would start cannot be built.
-func checkBuild(ctx context.Context) (string, error) {
-	cfg, err := worldtoml.LoadDir("")
+func (c *CheckCmd) checkBuild(ctx context.Context) (string, error) {
+	cfg, err := worldtoml.LoadDir(c.Dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
@@ -112,7 +113,7 @@ func checkBuild(ctx context.Context) (string, error) {
 	} else {
 		args := []string{"list", "-find", "-f", `{{if ne .Name "main"}}{{.ImportPath}}{{end}}`, "--"}
 
-		nonMain, err := goOutput(ctx, append(args, packages...)...)
+		nonMain, err := c.goOutput(ctx, append(args, packages...)...)
 		if err != nil {
 			return nonMain, err
 		}
@@ -122,7 +123,7 @@ func checkBuild(ctx context.Context) (string, error) {
 		}
 	}
 
-	return goOutput(ctx, append([]string{"build", "-o", os.DevNull, "--"}, packages...)...)
+	return c.goOutput(ctx, append([]string{"build", "-o", os.DevNull, "--"}, packages...)...)
 }
 
 func (c *CheckCmd) checkTests(ctx context.Context) (string, error) {
@@ -131,7 +132,7 @@ func (c *CheckCmd) checkTests(ctx context.Context) (string, error) {
 		args = append(args, "-race")
 	}
 
-	if detail, err := goOutput(ctx, append(args, "./...")...); err != nil {
+	if detail, err := c.goOutput(ctx, append(args, "./...")...); err != nil {
 		return detail, err
 	}
 
@@ -143,8 +144,9 @@ func (c *CheckCmd) checkTests(ctx context.Context) (string, error) {
 }
 
 // Keep successful list output separate from downloads and warnings on stderr.
-func goOutput(ctx context.Context, args ...string) (string, error) {
+func (c *CheckCmd) goOutput(ctx context.Context, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "go", args...) // #nosec G204 -- fixed Go subcommands with package arguments.
+	cmd.Dir = c.Dir
 	out, err := cmd.Output()
 
 	if ctx.Err() != nil {
@@ -158,8 +160,8 @@ func goOutput(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-func checkDeterminism(ctx context.Context) (string, error) {
-	result, err := worldvet.Run(ctx, worldvet.Options{Enforce: true}, "./...")
+func (c *CheckCmd) checkDeterminism(ctx context.Context) (string, error) {
+	result, err := worldvet.Run(ctx, worldvet.Options{Dir: c.Dir, Enforce: true}, "./...")
 	if err != nil {
 		return "", clierr.WithExitCode(err, clierr.ExitUsage)
 	}

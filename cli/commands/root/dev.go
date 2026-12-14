@@ -13,15 +13,16 @@ import (
 )
 
 type DevCmd struct {
-	Shard string `arg:"" optional:"" help:"Shard ID or main package (default: the only shard)"`
+	Dir   string `help:"Project directory"                                  type:"path" placeholder:"DIR" short:"C"`
+	Shard string `help:"Shard ID or main package (default: the only shard)"                                         arg:"" optional:""`
 
 	Listen     string `help:"Player address"               default:"127.0.0.1:5000" env:"WORLD_LISTEN"`
 	Management string `help:"Debug and management address" default:"127.0.0.1:5001" env:"WORLD_MANAGEMENT_LISTEN"`
 	Debug      bool   `help:"Enable the debug service"     default:"true"           env:"WORLD_DEBUG"             negatable:""`
 
-	Journal   string `help:"Journal directory (default: journal/<instance>)"                   env:"WORLD_JOURNAL_DIR"`
+	Journal   string `help:"Journal directory (default: journal/<instance>)"                   env:"WORLD_JOURNAL_DIR" type:"path"`
 	Ephemeral bool   `help:"Use a fresh temporary journal and remove it when the server stops"`
-	JSON      bool   `help:"Print one JSON ready event on stdout and send logs to stderr"                              name:"json"`
+	JSON      bool   `help:"Print one JSON ready event on stdout and send logs to stderr"                                          name:"json"`
 }
 
 func (c *DevCmd) Run(ctx context.Context) (runErr error) {
@@ -32,7 +33,7 @@ func (c *DevCmd) Run(ctx context.Context) (runErr error) {
 		)
 	}
 
-	target, err := shardbin.ResolveDev("", c.Shard)
+	target, err := shardbin.ResolveDev(c.Dir, c.Shard)
 	if err != nil {
 		return err
 	}
@@ -50,7 +51,7 @@ func (c *DevCmd) Run(ctx context.Context) (runErr error) {
 			}
 		}()
 	} else if journal == "" {
-		journal = filepath.Join("journal", target.Instance)
+		journal = filepath.Join(c.Dir, "journal", target.Instance)
 	}
 
 	// A local game has no cluster collector unless the developer supplies one.

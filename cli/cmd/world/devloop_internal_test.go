@@ -941,3 +941,26 @@ func TestCheckRequiresExecutableShards(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckAndDevFromAnotherDirectory(t *testing.T) {
+	p := scaffoldBasic(t)
+	caller := devProject{dir: t.TempDir(), env: p.env}
+
+	out, status := caller.world(t, "check", "-C", p.dir, "--json")
+	require.Zero(t, status, out)
+	require.Contains(t, out, `"name":"vet","ok":true`)
+
+	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)
+	defer cancel()
+
+	s := caller.startDev(ctx, t, []string{"-C", p.dir})
+	require.Equal(t, "game", s.ready.Shard)
+	require.Equal(t, filepath.Join(p.dir, "journal", "game"), s.ready.Journal)
+	s.stop(ctx, t)
+	require.NoDirExists(t, filepath.Join(caller.dir, "journal"))
+
+	s = caller.startDev(ctx, t, []string{"--dir", p.dir, "--journal", "alternate"})
+	require.Equal(t, filepath.Join(caller.dir, "alternate"), s.ready.Journal)
+	s.stop(ctx, t)
+	require.NoDirExists(t, filepath.Join(p.dir, "alternate"))
+}

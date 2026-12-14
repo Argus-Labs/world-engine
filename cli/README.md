@@ -44,6 +44,11 @@ stack is unreleased.
   For a disposable playtest, use `world dev --ephemeral`. It removes the temporary
   journal on exit. Leave `--journal` and `WORLD_JOURNAL_DIR` unset in that mode.
 
+To target a different project directory, pass `-C` to `check`, `dev`, `gen`,
+`vet`, `schedule` or `replay`. For example, run `world check -C examples/arena`
+from a checkout. With `world dev -C` the default journal belongs to the game.
+An explicit `--journal` is relative to your current working directory.
+
 Both `world dev` and `world start` read `[auth]` from `world.toml`. To use Argus
 accounts, set `mode = "argus"` and `url` to your Argus service root. Both commands
 derive the game ID from `organization/project`. Explicit `WORLD_AUTH_MODE`,
