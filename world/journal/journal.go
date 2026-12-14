@@ -344,8 +344,9 @@ type boundary struct {
 
 // cut is a place in the pending log where a new segment starts.
 type cut struct {
-	off  int
-	base uint64
+	off   int
+	base  uint64
+	prior int // bytes in the preceding segment, including earlier batches
 }
 
 // snapshotJob is one snapshot on its way to storage.
@@ -413,7 +414,7 @@ func (j *Journal) Append(rec TickRecord) error {
 	before := len(j.pending)
 
 	if j.rotate || j.segBytes >= j.opts.SegmentBytes {
-		j.cuts = append(j.cuts, cut{off: before, base: j.lastRecord})
+		j.cuts = append(j.cuts, cut{off: before, base: j.lastRecord, prior: j.segBytes})
 		j.rotate, j.segBytes = false, 0
 	}
 
@@ -628,6 +629,7 @@ func (j *Journal) submitSnapshot(tick world.TickNum, buf []byte, res *world.Tick
 	}
 
 	if j.snap.has {
+		j.dropSnapshotCut()
 		j.stats.SnapshotsSuperseded++
 		j.snapDone++
 		j.recycle(j.snap.data)
@@ -644,6 +646,23 @@ func (j *Journal) submitSnapshot(tick world.TickNum, buf []byte, res *world.Tick
 	j.snapTick, j.hasSnap = uint64(tick), true
 
 	return nil
+}
+
+// A snapshot replaced before the writer takes it needs no segment for
+// retention. Fold its pending cut back into the previous segment only
+// when both fit. Cuts taken by the writer or required by size stay put.
+func (j *Journal) dropSnapshotCut() {
+	if len(j.cuts) == 0 {
+		return
+	}
+
+	last := len(j.cuts) - 1
+
+	c := j.cuts[last]
+	if c.base == j.snap.tick && c.prior <= j.opts.SegmentBytes-j.segBytes {
+		j.cuts = j.cuts[:last]
+		j.segBytes += c.prior
+	}
 }
 
 // recycle keeps a snapshot buffer for the next snapshot. The caller holds j.mu.

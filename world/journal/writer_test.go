@@ -388,9 +388,28 @@ func TestSnapshotFailureIsNotFatal(t *testing.T) {
 func TestWaitingSnapshotGivesWayToANewerOne(t *testing.T) {
 	t.Parallel()
 
+	t.Run("snapshot boundaries", func(t *testing.T) {
+		t.Parallel()
+
+		waitingSnapshot(t, labEvery, journal.DefaultSegmentBytes, 1)
+	})
+	t.Run("size boundaries", func(t *testing.T) {
+		t.Parallel()
+
+		// Every cut is both a snapshot boundary and a size boundary.
+		waitingSnapshot(t, 1, 1, 2)
+	})
+}
+
+func waitingSnapshot(t *testing.T, interval uint32, limit, newSegments int) {
+	t.Helper()
+
 	storage := newGate()
 	l := newLab(t)
-	j, driver, _ := l.start(t, storage, l.options())
+	opts := l.options()
+	opts.SegmentBytes = limit
+	opts.SnapshotEvery = uint64(interval)
+	j, driver, _ := l.start(t, storage, opts)
 	r := rand.New(rand.NewPCG(5, 5))
 
 	var ran history
@@ -399,9 +418,11 @@ func TestWaitingSnapshotGivesWayToANewerOne(t *testing.T) {
 
 	// The writer starts on the snapshot of the first snapshot tick and is held there. The next
 	// two snapshot ticks pass meanwhile.
-	drive(t, l, driver, r, labMix{}, labEvery, &ran)
+	drive(t, l, driver, r, labMix{}, int(interval), &ran)
 	require.Equal(t, gateSnapshot, <-storage.entered)
-	drive(t, l, driver, r, labMix{}, 2*labEvery, &ran)
+	before, err := storage.Segments(testContext(t))
+	require.NoError(t, err)
+	drive(t, l, driver, r, labMix{}, 2*int(interval), &ran)
 
 	require.Equal(t, uint64(1), j.Stats().SnapshotsSuperseded)
 
@@ -410,12 +431,18 @@ func TestWaitingSnapshotGivesWayToANewerOne(t *testing.T) {
 
 	snapshots, err := storage.Snapshots(testContext(t))
 	require.NoError(t, err)
-	require.Equal(t, []uint64{0, labEvery, 3 * labEvery}, snapshots)
-	require.Equal(t, world.TickNum(3*labEvery), j.Stats().LastSnapshot)
+	require.Equal(t, []uint64{0, opts.SnapshotEvery, 3 * opts.SnapshotEvery}, snapshots)
+	require.Equal(t, world.TickNum(3*interval), j.Stats().LastSnapshot)
+
+	// Keep the rotation for the snapshot being written. A superseded one
+	// needs no segment of its own, but a size-based cut still stands.
+	after, err := storage.Segments(testContext(t))
+	require.NoError(t, err)
+	assert.Len(t, after, len(before)+newSegments)
 
 	// The ticks of the snapshot that gave way are in the log all the same.
 	replica := newLab(t)
-	require.NoError(t, j.Replay(replica.shard, labEvery+1, 3*labEvery, nil))
+	require.NoError(t, j.Replay(replica.shard, world.TickNum(interval+1), world.TickNum(3*interval), nil))
 	require.Equal(t, l.shard.Digest(), replica.shard.Digest())
 	require.NoError(t, j.Close(testContext(t)))
 }

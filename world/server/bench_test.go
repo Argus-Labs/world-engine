@@ -178,7 +178,7 @@ func BenchmarkTierSLoop(b *testing.B) {
 			h, err := server.New(opts, mods...)
 			require.NoError(b, err)
 
-			b.Cleanup(func() { _ = h.Close() })
+			b.Cleanup(func() { require.NoError(b, h.Close()) })
 
 			tick := h.Ticker()
 
