@@ -35,18 +35,18 @@ From this checkout with Go 1.27.4 and Git, create a game in a new sibling
 directory. The project pins its own CLI and uses this checkout of World Engine.
 
 ```sh
-go run ./cli/cmd/world setup ../my-game --template-dir . --client typescript
+go run ./cli/cmd/world setup ../my-game --client typescript
 cd ../my-game
 go tool world dev --watch
 ```
 
-After `Ready`, run `go tool world debug inspect --local` in a second terminal
+After `Ready`, run `go tool world inspect` in a second terminal
 inside the game. Edit a Go file to regenerate bindings and start a fresh
 playtest. Run your graphical client separately. Use `--client csharp` or
 `--client typescript,csharp` for other bindings, or omit it for a server-only game.
 
 Run `go tool world check` to verify the project. To record a session for replay,
-start `go tool world dev` and run `go tool world replay --local` after stopping it.
+start `go tool world dev` and run `go tool world replay` after stopping it.
 
 ## Repository map
 

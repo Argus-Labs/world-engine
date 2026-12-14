@@ -16,7 +16,6 @@ Start in the root of the World Engine checkout containing these docs. Install
 the CLI and put its binary directory on your shell's path.
 
 ```bash
-engine="$PWD"
 go install ./cli/cmd/world
 bin=$(go env GOBIN)
 export PATH="${bin:-$(go env GOPATH)/bin}:$PATH"
@@ -28,9 +27,8 @@ world --help
 Create a sibling project from the same checkout. Choose an unused directory name.
 
 ```bash
-cd ..
-world setup my-game -t basic --template-dir "$engine"
-cd my-game
+world setup ../my-game
+cd ../my-game
 world check
 world dev --watch
 ```
@@ -44,7 +42,7 @@ Add `--client typescript` or `--client csharp` to setup to generate
 
 Save a Go file to regenerate bindings and restart a fresh playtest.
 Press <kbd>Ctrl+C</kbd> to stop. To keep a run for replay, start it with
-`world dev` and run `world replay --local` after stopping.
+`world dev` and run `world replay` after stopping.
 
 ## Keep versions together
 
@@ -65,7 +63,8 @@ go tool world check
 ```
 
 <Note>
-  A CLI built from source without `--template-dir` fetches templates from
-  `main`. Use the local checkout when trying an unreleased API. Cardinal v0
-  tools and clients use a different protocol.
+  A development CLI uses local templates at the World Engine repository root.
+  Elsewhere it fetches `main`. A release CLI uses its own tag. Pass
+  `--template-dir PATH` to select a checkout explicitly. Cardinal v0 tools
+  and clients use a different protocol.
 </Note>

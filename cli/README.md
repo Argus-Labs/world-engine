@@ -6,7 +6,7 @@ needs Go 1.27.4 and Git. Use WSL2 on Windows.
 ## Start a game from this checkout
 
 ```sh
-go run ./cli/cmd/world setup ../my-game --template-dir .
+go run ./cli/cmd/world setup ../my-game
 cd ../my-game
 go tool world check
 go tool world dev --watch
@@ -18,10 +18,11 @@ the engine checkout and put your Go binary directory on `PATH`. Inside a game,
 throughout.
 
 Setup requires a new directory. It defaults to the basic example. Use `-t bare` for
-an empty module or `-t demo` for two shards. A local template uses a Go module
-replacement pointing at your checkout. Without `--template-dir`, setup clones the
-CLI release tag, or main for a development build. Use the local option while this
-stack is unreleased.
+an empty module or `-t demo` for two shards. A development build uses the local
+templates at the World Engine repository root and fetches `main` elsewhere.
+A release build uses the matching release tag. Pass `--template-dir PATH` to
+choose a checkout explicitly. Local templates add a Go module replacement
+pointing at the checkout.
 
 For typed client bindings, add `--client typescript`, `--client csharp` or
 `--client typescript,csharp` to setup. This generates each shard's bindings under
@@ -31,7 +32,7 @@ run it separately. Omit `--client` for a server-only project.
 
 ## Edit and verify
 
-- Run `world dev --watch [shard]` for a loopback playtest. It runs `world gen`
+- Run `world dev --watch [shard]` (or `world dev -w`) for a loopback playtest. It runs `world gen`
   for the project, builds the selected shard and starts it. Save a Go source file
   to repeat that sequence. Each successful restart disconnects players and starts
   a fresh temporary journal. Generation or build errors leave the last working
@@ -77,20 +78,24 @@ derive the game ID from `organization/project`. Explicit `WORLD_AUTH_MODE`,
 `WORLD_ARGUS_AUTH_URL` and `WORLD_ARGUS_AUTH_GAME_ID` values override these settings
 in `world dev`. See [player sign-in](../docs/world/clients.mdx#player-sign-in).
 
-After the first tick, `world dev` shows the player URL and a debug command
-for the actual management address. In a second terminal, control the default listener.
+After the first tick, `world dev` prints the player URL and a working `world inspect`
+command. In a second terminal, try the tick controls.
 
 ```sh
-world debug pause --local
-world debug step --local --ticks 5
-world debug resume --local
+world pause
+world step
+world step 5
+world resume
 ```
 
-For a custom management address, use `--url http://HOST:PORT` instead of `--local`.
-Stop with Ctrl+C, then run `world replay --local` to check the journal from `world dev`.
-This honors `WORLD_JOURNAL_DIR` and otherwise uses the project's `journal/<instance>`.
-If you chose a custom `--journal DIR`, pass the same flag to replay. Plain
-`world replay` uses the stopped Docker shard.
+`world step` advances one tick and stays paused. It pauses a running shard first,
+so you can skip `world pause`. To reset to tick zero, `world reset` requires the
+game's debug module.
+
+Stop a recorded `world dev` run with Ctrl+C, then run `world replay`.
+It honors `WORLD_JOURNAL_DIR` and otherwise uses the project's `journal/<instance>`.
+If you chose a custom `--journal DIR`, pass the same flag to replay.
+For a stopped Docker shard use `world replay game --docker`.
 Replay verifies the build and configuration that wrote the journal. Keep the same shard
 ID and environment. See the [quickstart](../docs/quickstart.mdx) for a complete feature.
 
@@ -137,23 +142,36 @@ containers and preserves data. **`world purge` deletes Docker state for the proj
 For the basic template running under `world dev`, try these from another terminal.
 
 ```sh
-world debug inspect --local
-world debug inspect game.AttackPlayer --local
-world debug send game.AttackPlayer '{"Target":"default-3","Damage":5}' --player lee --local
-world debug state game.Health --local
+world inspect
+world inspect AttackPlayer
+world send AttackPlayer '{"Target":"default-3","Damage":5}'
+world state Health
 ```
 
 `inspect` lists registered types and systems in execution order. Pass a type name
 for its JSON schema. `state` shows the current tick and row values alongside entity
 IDs, owners and parents. Pass one or more types to focus the output.
 
-These World v2 operations target one instance. For Docker, use
-`world status --json` to list instances and replace
-`--local` with `--instance game`. For a custom management address, pass `--url`
-and supply the player endpoint with `--api` when sending.
+Use short names when unique, or qualify them as `game.Health`. `world send`
+uses dev player authentication and opens a session per invocation. The default
+player is `dev`. Choose another with `-p lee` or `--player lee`. An omitted
+payload means `{}`. A queued command runs on the next tick. A rejection returns
+a nonzero exit code.
 
-`send` uses dev player authentication. A queued command runs on the next tick.
-A rejection returns a nonzero exit code. Each invocation opens its own session.
+### Choose the server
+
+- By default, live commands use `world dev`. If both terminals share
+  `WORLD_MANAGEMENT_LISTEN` and `WORLD_LISTEN`, the CLI follows those local
+  ports. For a custom server or an OS-assigned port, use `--url http://HOST:PORT`
+  for management. Also pass `--api http://HOST:PORT` for the player endpoint when sending.
+- For `world start`, use `world status` to list instances. Choose one with
+  `--instance game`. The tick controls also accept `--instance game,game-2`.
+  `--docker` without an ID controls **every** instance for pause, step, resume
+  and reset. Inspect, state and send always require a single target.
+- Existing `world debug` and `world db` commands still default to Docker.
+  The old `--local` and `--ticks` flags continue to work. Scripts replaying
+  a Docker volume must now add `--docker`.
+
 For scripts, add `--json`. Unfiltered inspection includes the full lock and
 system access lists. State uses protobuf JSON with the original field names,
 binary payloads and wide integers as strings. Decode each row's `json` field for its value.

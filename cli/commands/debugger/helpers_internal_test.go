@@ -26,9 +26,9 @@ func noManagement(context.Context, string, string) (shardclient.Management, erro
 	return shardclient.Management{}, docker.ErrNoManagement
 }
 
-// noContainers is the connection of the debug commands with no flags, in a world whose
+// noContainers is a connection to a Docker project whose
 // containers publish no management listener: no test reaches Docker.
-var noContainers = Connection{management: noManagement}
+var noContainers = Connection{Docker: true, management: noManagement}
 
 const poolWorldToml = `organization = "test-org"
 project = "test-project"
@@ -48,6 +48,96 @@ func dirWithToml(t *testing.T, content string) string {
 	require.NoError(t, err)
 
 	return dir
+}
+
+func TestLocalServerAddresses(t *testing.T) {
+	const env = "WORLD_MANAGEMENT_LISTEN"
+
+	for address, want := range map[string]string{
+		"":               "http://127.0.0.1:5001",
+		"127.0.0.1:6001": "http://127.0.0.1:6001",
+		"localhost:7001": "http://localhost:7001",
+		"[::1]:8081":     "http://[::1]:8081",
+		":9001":          "http://127.0.0.1:9001",
+		"0.0.0.0:10001":  "http://127.0.0.1:10001",
+		"[::]:11001":     "http://[::1]:11001",
+	} {
+		t.Setenv(env, address)
+
+		var local Endpoint
+
+		targets, err := local.targets(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, []debugTarget{{instanceID: want, url: want}}, targets)
+	}
+
+	for _, address := range []string{"bad", "localhost:0", "localhost:65536", "example.com:5001", "192.0.2.1:5001"} {
+		t.Setenv(env, address)
+
+		var local Endpoint
+
+		_, err := local.targets(t.Context())
+		require.ErrorContains(t, err, "--url", address)
+	}
+
+	custom := Endpoint{URL: "http://localhost:6001"}
+	targets, err := custom.targets(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, custom.URL, targets[0].url)
+}
+
+func TestPlayerURLFollowsOnlyLocalListeners(t *testing.T) {
+	t.Setenv("WORLD_LISTEN", "")
+
+	var send SendCmd
+
+	url, err := send.playerURL()
+	require.NoError(t, err)
+	assert.Equal(t, "http://127.0.0.1:5000", url)
+
+	t.Setenv("WORLD_LISTEN", "192.0.2.1:6000")
+
+	_, err = send.playerURL()
+	require.ErrorContains(t, err, "--api")
+
+	send.URL = "http://localhost:9001"
+	_, err = send.playerURL()
+	require.ErrorContains(t, err, "pass --api")
+
+	send.API = "http://localhost:9000"
+	url, err = send.playerURL()
+	require.NoError(t, err)
+	assert.Equal(t, send.API, url)
+
+	send = SendCmd{Docker: true, API: send.API}
+	_, err = send.playerURL()
+	require.ErrorContains(t, err, "Docker")
+}
+
+func TestSendingToMultipleShardsFailsBeforeConnecting(t *testing.T) {
+	t.Parallel()
+
+	cmd, err := parse(t, "send", "Collect", "--instance", "game,game-2")
+	require.NoError(t, err)
+	require.ErrorContains(t, cmd.Send.Run(t.Context()), "select one Docker shard")
+}
+
+func TestExplicitInstanceFindsDockerProjectFromSubdirectory(t *testing.T) {
+	dir := dirWithToml(t, poolWorldToml)
+	child := filepath.Join(dir, "client")
+	require.NoError(t, os.Mkdir(child, 0o700))
+	t.Chdir(child)
+
+	cmd, err := parse(t, "pause", "--instance", "game-2")
+	require.NoError(t, err)
+
+	cmd.Pause.management = noManagement
+
+	targets, err := cmd.Pause.targets(t.Context())
+	require.NoError(t, err)
+	require.Len(t, targets, 1)
+	assert.Equal(t, "game-2", targets[0].instanceID)
+	assert.Equal(t, local.ShardAPIURL("test-project", "game-2"), targets[0].api)
 }
 
 func TestResolveTargets(t *testing.T) {
@@ -115,7 +205,10 @@ func TestRunDebugAction(t *testing.T) {
 			return debug.Result{Message: "OK"}, nil
 		}
 
-		err := noContainers.run(context.Background(), []string{"game-2", "meta"}, "test", action)
+		world := noContainers
+		world.Instances = []string{"game-2", "meta"}
+
+		err := world.run(t.Context(), "test", action)
 
 		require.NoError(t, err)
 		assert.ElementsMatch(t, []string{"game-2", "meta"}, called)
@@ -131,7 +224,10 @@ func TestRunDebugAction(t *testing.T) {
 			return debug.Result{}, nil
 		}
 
-		err := noContainers.run(context.Background(), []string{"game", "nope"}, "pause", action)
+		world := noContainers
+		world.Instances = []string{"game", "nope"}
+
+		err := world.run(t.Context(), "pause", action)
 
 		require.Error(t, err)
 		assert.ErrorContains(t, err, `"nope"`)
@@ -159,7 +255,7 @@ func TestRunDebugAction(t *testing.T) {
 			return debug.Result{Message: "OK"}, nil
 		}
 
-		err := noContainers.run(context.Background(), nil, "step", action)
+		err := noContainers.run(t.Context(), "step", action)
 
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "1 of 3")

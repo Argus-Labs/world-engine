@@ -15,8 +15,8 @@ func TestDevReadyOutput(t *testing.T) {
 		debug         bool
 		address, want string
 	}{
-		{true, "127.0.0.1:5001", "world debug inspect --local"},
-		{true, "127.0.0.1:5101", "world debug inspect --url http://127.0.0.1:5101"},
+		{true, "127.0.0.1:5001", "world inspect"},
+		{true, "127.0.0.1:5101", "world inspect --url http://127.0.0.1:5101"},
 		{false, "127.0.0.1:5101", ""},
 		{true, "", ""},
 	} {
@@ -27,9 +27,9 @@ func TestDevReadyOutput(t *testing.T) {
 		require.Contains(t, out.String(), "arena  http://[::1]:5432  (30 ticks/s)")
 
 		if tc.want != "" {
-			require.Contains(t, out.String(), tc.want)
+			require.Contains(t, out.String(), "Debug  "+tc.want+"\n")
 		} else {
-			require.NotContains(t, out.String(), "world debug")
+			require.NotContains(t, out.String(), "world inspect")
 		}
 	}
 }

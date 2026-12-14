@@ -13,7 +13,7 @@ import (
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
 )
 
-// parse reads a `world debug` command line.
+// parse reads the live command line without the world prefix.
 func parse(t *testing.T, args ...string) (*Cmd, error) {
 	t.Helper()
 
@@ -30,12 +30,11 @@ func parse(t *testing.T, args ...string) (*Cmd, error) {
 func TestDebugFlags(t *testing.T) {
 	t.Parallel()
 
-	// With no flags a command addresses the shards of world.toml and asks each what it speaks,
-	// and a step is one tick.
+	// With no flags the live commands target world dev, and a step is one tick.
 	cmd, err := parse(t, "step")
 	require.NoError(t, err)
 	assert.Equal(t, Connection{Protocol: "auto"}, cmd.Step.Connection)
-	assert.Equal(t, uint32(1), cmd.Step.Ticks)
+	assert.Equal(t, uint32(1), cmd.Step.count())
 	assert.Empty(t, cmd.Step.Instances)
 
 	cmd, err = parse(
@@ -49,13 +48,15 @@ func TestDebugFlags(t *testing.T) {
 		"v2",
 		"--ticks",
 		"40",
-		"--shards",
-		"game",
 	)
 	require.NoError(t, err)
-	assert.Equal(t, Connection{URL: "http://127.0.0.1:5001", Token: "s3cret", Protocol: "v2"}, cmd.Step.Connection)
-	assert.Equal(t, uint32(40), cmd.Step.Ticks)
-	assert.Equal(t, []string{"game"}, cmd.Step.Instances)
+	assert.Equal(
+		t,
+		Connection{URL: "http://127.0.0.1:5001", Token: "s3cret", Protocol: "v2"},
+		cmd.Step.Connection,
+	)
+	assert.Equal(t, uint32(40), cmd.Step.count())
+	assert.Empty(t, cmd.Step.Instances)
 
 	// Every command takes the connection flags.
 	for _, verb := range []string{"pause", "resume", "reset"} {
@@ -73,26 +74,28 @@ func TestConnectionTargets(t *testing.T) {
 	at := Endpoint{URL: "http://127.0.0.1:5000"}
 
 	// A shard at a URL needs no world.toml: the test's directory has none.
-	targets, err := at.targets(t.Context(), nil)
+	targets, err := at.targets(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, []debugTarget{{instanceID: "http://127.0.0.1:5000", url: "http://127.0.0.1:5000"}}, targets)
 
 	// One name is how the result is reported.
-	targets, err = at.targets(t.Context(), []string{"game"})
+	at.Instances = []string{"game"}
+	targets, err = at.targets(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, []debugTarget{{instanceID: "game", url: "http://127.0.0.1:5000"}}, targets)
 
-	_, err = at.targets(t.Context(), []string{"game", "lobby"})
+	at.Instances = []string{"game", "lobby"}
+	_, err = at.targets(t.Context())
 	require.ErrorContains(t, err, "--url addresses one shard, and 2 were named")
 
 	// Without a URL the shards are the ones world.toml declares.
-	_, err = noContainers.targets(t.Context(), nil)
+	_, err = noContainers.targets(t.Context())
 	require.ErrorContains(t, err, "world.toml")
 
-	require.ErrorContains(t, Connection{Protocol: "v3"}.run(t.Context(), nil, "pause", debug.Pause), "protocol must be")
+	require.ErrorContains(t, Connection{Protocol: "v3"}.run(t.Context(), "pause", debug.Pause), "protocol must be")
 }
 
-// TestDebugCommandsOnAV2Shard: `world debug pause|step|resume|reset --url` drive a shard on the
+// TestDebugCommandsOnAV2Shard: `world pause|step|resume|reset --url` drive a shard on the
 // new runtime at its management listener, which the command finds out by asking it.
 func TestDebugCommandsOnAV2Shard(t *testing.T) {
 	t.Parallel()
@@ -109,32 +112,32 @@ func TestDebugCommandsOnAV2Shard(t *testing.T) {
 	ctx := t.Context()
 
 	pause := parsed("pause").Pause
-	require.NoError(t, pause.run(ctx, pause.Instances, "pause", debug.Pause))
+	require.NoError(t, pause.run(ctx, "pause", debug.Pause))
 
 	at, paused := shard.Tick()
 	require.True(t, paused)
 
-	step := parsed("step", "--ticks", "40").Step
-	require.NoError(t, step.run(ctx, step.Instances, "step", debug.StepTicks(step.Ticks)))
+	step := parsed("step", "40").Step
+	require.NoError(t, step.run(ctx, "step", debug.StepTicks(step.count())))
 
 	stepped, paused := shard.Tick()
 	assert.Equal(t, at+40, stepped)
 	assert.True(t, paused)
 
 	one := parsed("step", "--protocol", "v2").Step
-	require.NoError(t, one.run(ctx, one.Instances, "step", debug.StepTicks(one.Ticks)))
+	require.NoError(t, one.run(ctx, "step", debug.StepTicks(one.count())))
 
 	stepped, _ = shard.Tick()
 	assert.Equal(t, at+41, stepped)
 
 	reset := parsed("reset").Reset
-	require.NoError(t, reset.run(ctx, reset.Instances, "reset", debug.Reset))
+	require.NoError(t, reset.run(ctx, "reset", debug.Reset))
 
 	_, paused = shard.Tick()
 	assert.True(t, paused, "a reset leaves the shard paused")
 
 	resume := parsed("resume").Resume
-	require.NoError(t, resume.run(ctx, resume.Instances, "resume", debug.Resume))
+	require.NoError(t, resume.run(ctx, "resume", debug.Resume))
 
 	running, paused := shard.Tick()
 	assert.False(t, paused)
@@ -144,7 +147,7 @@ func TestDebugCommandsOnAV2Shard(t *testing.T) {
 	wrong := parsed("pause", "--protocol", "v1").Pause
 	require.ErrorContains(
 		t,
-		wrong.run(ctx, wrong.Instances, "pause", debug.Pause),
+		wrong.run(ctx, "pause", debug.Pause),
 		"1 of 1 instance(s) failed to pause",
 	)
 
@@ -152,7 +155,7 @@ func TestDebugCommandsOnAV2Shard(t *testing.T) {
 	assert.False(t, paused)
 }
 
-// TestDebugCommandsOnTheManagementListener: `world debug --url` reaches a shard on the new
+// TestDebugCommandsOnTheManagementListener: `world pause --url` reaches a shard on the new
 // runtime at its management listener and not at the address players reach, and takes the
 // listener's token from --token or from WORLD_MANAGEMENT_TOKEN; without it the shard refuses
 // it. Not parallel: it sets the variable.
@@ -168,7 +171,7 @@ func TestDebugCommandsOnTheManagementListener(t *testing.T) {
 		cmd, err := parse(t, append([]string{"pause"}, args...)...)
 		require.NoError(t, err)
 
-		return cmd.Pause.run(ctx, cmd.Pause.Instances, "pause", debug.Pause)
+		return cmd.Pause.run(ctx, "pause", debug.Pause)
 	}
 
 	paused := func() bool {
@@ -193,7 +196,7 @@ func TestDebugCommandsOnTheManagementListener(t *testing.T) {
 
 	cmd, err := parse(t, "resume", "--url", shard.ManagementURL, "--token", "s3cret")
 	require.NoError(t, err)
-	require.NoError(t, cmd.Resume.run(ctx, cmd.Resume.Instances, "resume", debug.Resume))
+	require.NoError(t, cmd.Resume.run(ctx, "resume", debug.Resume))
 	require.False(t, paused())
 
 	// The token from the environment, as the shard itself reads it.
@@ -202,11 +205,11 @@ func TestDebugCommandsOnTheManagementListener(t *testing.T) {
 	cmd, err = parse(t, "pause", "--url", shard.ManagementURL)
 	require.NoError(t, err)
 	assert.Equal(t, "s3cret", cmd.Pause.Token)
-	require.NoError(t, cmd.Pause.run(ctx, cmd.Pause.Instances, "pause", debug.Pause))
+	require.NoError(t, cmd.Pause.run(ctx, "pause", debug.Pause))
 	require.True(t, paused())
 }
 
-// TestDebugCommandsOnAWorldsShard: with no --url, `world debug` reaches an instance of the
+// TestDebugCommandsOnAWorldsShard: with --docker the CLI reaches an instance of the
 // world at the management listener its container publishes, with the token the container keeps,
 // and not through the edge, which a shard on the new runtime serves no debug service on.
 func TestDebugCommandsOnAWorldsShard(t *testing.T) {
@@ -221,6 +224,7 @@ id = "game"
 `))
 
 	world := Connection{
+		Docker:   true,
 		Protocol: "auto",
 		management: func(_ context.Context, project, instance string) (shardclient.Management, error) {
 			require.Equal(t, "demo", project)
@@ -230,12 +234,13 @@ id = "game"
 		},
 	}
 
-	require.NoError(t, world.run(t.Context(), nil, "pause", debug.Pause))
+	require.NoError(t, world.run(t.Context(), "pause", debug.Pause))
 
 	_, paused := shard.Tick()
-	require.True(t, paused, "world debug pause left the shard running")
+	require.True(t, paused, "world pause --docker left the shard running")
 
-	require.NoError(t, world.run(t.Context(), []string{"game"}, "resume", debug.Resume))
+	world.Instances = []string{"game"}
+	require.NoError(t, world.run(t.Context(), "resume", debug.Resume))
 
 	_, paused = shard.Tick()
 	require.False(t, paused)

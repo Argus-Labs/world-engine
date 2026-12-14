@@ -37,7 +37,7 @@ func TestDevLoopOnTheQuickstart(t *testing.T) {
 
 	files := quickstartFiles(t, filepath.Join(engine, filepath.FromSlash(quickstartPage)))
 
-	// --- world setup my-game -t bare --template-dir <checkout>
+	// --- world setup ../my-game -t bare from the engine checkout
 	bare, err := scaffold.GetTemplateByName("bare")
 	require.NoError(t, err)
 
@@ -87,60 +87,82 @@ func TestDevLoopOnTheQuickstart(t *testing.T) {
 		out,
 	)
 
-	// --- The shard runs with a journal and takes one Collect from a player.
+	// --- Play from another terminal with the same listener settings as world dev.
 	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)
 	defer cancel()
 
 	shard := p.startShard(ctx, t, "game", "WORLD_DEBUG=true")
 	client := shardclient.New(shard.url, shardclient.Management{URL: shard.management})
 
-	out, status = p.world(t, "debug", "inspect", "game.Collect", "--url", shard.management, "--json")
-	require.Zero(t, status, out)
-	assert.JSONEq(t, `{"type":"object","properties":{},"additionalProperties":false,"x-field-order":[]}`, out)
-	out, status = p.world(
-		t,
-		"debug",
-		"send",
-		"game.Collect",
-		"--player",
-		"lee",
-		"--url",
-		shard.management,
-		"--api",
-		shard.url,
-		"--json",
-	)
-	require.Zero(t, status, out)
+	p.env = p.envWith("WORLD_LISTEN="+shard.ready.Address, "WORLD_MANAGEMENT_LISTEN="+shard.ready.Management)
+	world := func(args ...string) string {
+		t.Helper()
+		out, status := p.world(t, append(args, "--json")...)
+		require.Zero(t, status, "world %s:\n%s", strings.Join(args, " "), out)
+
+		return out
+	}
+
+	assert.JSONEq(t, `{"type":"object","properties":{},"additionalProperties":false,"x-field-order":[]}`,
+		world("inspect", "Collect"))
 
 	var reply struct {
-		Status string
-		Tick   uint64
+		Command string
+		Status  string
+		Tick    uint64
 	}
-	decodeOnly(t, out, &reply)
+	decodeOnly(t, world("send", "Collect"), &reply)
+	require.Equal(t, "game.Collect", reply.Command)
 	require.Equal(t, "ok", reply.Status)
-	out, status = p.world(t, "debug", "state", "game.Score", "--url", shard.management, "--json")
-	require.Zero(t, status, out)
 
 	var state struct {
-		Tables []struct {
+		Entities []struct{ Owner string }
+		Tables   []struct {
 			Name string
 			Rows []struct{ JSON string }
 		}
 	}
-	decodeOnly(t, out, &state)
+	decodeOnly(t, world("state", "Score"), &state)
 	require.Len(t, state.Tables, 1)
 	require.Equal(t, "game.Score", state.Tables[0].Name)
 	require.Len(t, state.Tables[0].Rows, 1)
 	assert.JSONEq(t, `{"Points":1}`, state.Tables[0].Rows[0].JSON)
+	require.Len(t, state.Entities, 1)
+	assert.Equal(t, "p:dev", state.Entities[0].Owner)
+
+	// Reusing the default player updates the same row. Another player gets a new one.
+	world("send", "Collect")
+	world("send", "Collect", "-p", "lee")
+	decodeOnly(t, world("state", "game.Score"), &state)
+	require.Len(t, state.Tables, 1)
+	require.Len(t, state.Tables[0].Rows, 2)
+	assert.JSONEq(t, `{"Points":2}`, state.Tables[0].Rows[0].JSON)
+	assert.JSONEq(t, `{"Points":1}`, state.Tables[0].Rows[1].JSON)
+	require.Len(t, state.Entities, 2)
+	assert.Equal(t, "p:lee", state.Entities[1].Owner)
+
+	world("pause")
+
+	at, paused, err := client.Status(ctx)
+	require.NoError(t, err)
+	require.True(t, paused)
+	world("step")
+	world("step", "5")
+
+	stepped, paused, err := client.Status(ctx)
+	require.NoError(t, err)
+	require.True(t, paused)
+	require.Equal(t, at+6, stepped)
+	world("resume")
 
 	last := waitForTick(ctx, t, client, reply.Tick+20)
 	shard.stop(ctx, t)
 
-	// --- world replay --local: every tick reproduces, the Collect's among them, and
+	// --- world replay: every tick reproduces, the Collect's among them, and
 	// the binary that wrote them verifies each.
 	var clean replay.Result
 
-	out, status = p.world(t, "replay", "--local", "--json")
+	out, status = p.world(t, "replay", "--json")
 	require.Equal(t, 0, status, "world replay:\n%s", out)
 	decodeOnly(t, out, &clean)
 	require.Equal(t, replay.OutcomeOK, clean.Outcome, "the replay: %+v", clean)

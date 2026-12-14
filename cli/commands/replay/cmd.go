@@ -6,6 +6,7 @@ package replay
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,11 +50,9 @@ const progressEvery = 1000
 
 // Cmd is the `world replay` command.
 //
-// Without --local or --journal it replays the journal `world start` keeps for a shard of world.toml, in the
-// instance's Docker volume, on the binary of the image that last ran on it, under the
-// environment it ran with: the build and the configuration that wrote the journal, so that every
-// tick they wrote is verified. With --local (world dev) or --journal DIR it runs the shard's
-// binary, built here by the go command.
+// By default replay uses the local journal from world dev and the same go run
+// build. With --docker it uses the stopped instance's volume, image and
+// environment, so it can verify the ticks recorded by world start.
 //
 // Exit status: 0 when every tick of the range was verified; 1 when a tick diverged; 2 when the
 // replay could not be run (the shard does not build, the journal cannot be opened, it is in use
@@ -61,14 +60,15 @@ const progressEvery = 1000
 // their outcome, or another build of the shard wrote them. --allow-unverified makes that last
 // case 0.
 type Cmd struct {
-	Shard   string `arg:"" optional:"" help:"Shard ID (defaults to the only shard), or a Go package with --local or --journal"`
-	Local   bool   `                   help:"Replay the journal from world dev (default: journal/<instance>)"                   xor:"source"`
-	Journal string `                   help:"Replay this directory. Omit both --journal and --local for a stopped Docker shard" xor:"source" type:"path" placeholder:"DIR"`
-	From    uint64 `                   help:"The first tick to replay (default: the oldest the journal can replay)"                                      placeholder:"TICK"`
-	To      uint64 `                   help:"The last tick to replay (default: the journal's last)"                                                      placeholder:"TICK"`
+	Shard   string `arg:"" optional:"" help:"Shard ID (default: the only shard), or a local Go package"`
+	Docker  bool   `                   help:"Replay a stopped Docker shard using its image and volume"              xor:"source"`
+	Local   bool   `                   help:"Use the journal from world dev"                                        xor:"source" hidden:""`
+	Journal string `                   help:"Journal directory (default: journal/<instance> or WORLD_JOURNAL_DIR)"  xor:"source"           type:"path" placeholder:"DIR"`
+	From    uint64 `                   help:"The first tick to replay (default: the oldest the journal can replay)"                                    placeholder:"TICK"`
+	To      uint64 `                   help:"The last tick to replay (default: the journal's last)"                                                    placeholder:"TICK"`
 	Digests bool   `                   help:"Print the state digest after every tick"`
-	JSON    bool   `                   help:"Print the result as JSON instead of the progress and the report"                                                               name:"json"`
-	Dir     string `                   help:"The project directory (default: the current one)"                                               type:"path" placeholder:"DIR"              short:"C"`
+	JSON    bool   `                   help:"Print the result as JSON instead of the progress and the report"                                                             name:"json"`
+	Dir     string `                   help:"The project directory (default: the current one)"                                             type:"path" placeholder:"DIR"              short:"C"`
 
 	// AllowUnverified accepts a replay that found nothing wrong and could not check every tick.
 	AllowUnverified bool `help:"Accept unverified ticks (exit 0 instead of 3) if none diverge" name:"allow-unverified"`
@@ -177,12 +177,7 @@ func (c *Cmd) Execute(ctx context.Context, stdout io.Writer) error {
 }
 
 func (c *Cmd) replay(ctx context.Context, stdout io.Writer) error {
-	target, args, err := c.plan()
-	if err != nil {
-		return clierr.WithExitCode(err, clierr.ExitUsage)
-	}
-
-	replayer, err := c.replayer(ctx, target)
+	replayer, err := c.replayer(ctx)
 	if err != nil {
 		return clierr.WithExitCode(err, clierr.ExitUsage)
 	}
@@ -207,7 +202,7 @@ func (c *Cmd) replay(ctx context.Context, stdout io.Writer) error {
 
 	var stderr bytes.Buffer
 
-	runErr := replayer.run(ctx, writer, &stderr, args...)
+	runErr := replayer.run(ctx, writer, &stderr, c.args(replayer.journal)...)
 	_ = writer.Close()
 	outcome := <-parsed
 
@@ -250,37 +245,7 @@ type parseOutcome struct {
 	err    error
 }
 
-// plan resolves the shard binary and builds the arguments of its replay mode.
-func (c *Cmd) plan() (shardbin.Target, []string, error) {
-	target, err := shardbin.Resolve(c.Dir, c.Shard)
-	if err != nil {
-		return shardbin.Target{}, nil, err
-	}
-
-	if c.Local {
-		c.Journal = os.Getenv("WORLD_JOURNAL_DIR")
-		if c.Journal == "" {
-			c.Journal = target.DevJournal()
-		}
-	}
-
-	// The journal `world start` keeps is mounted where the shard's image keeps it.
-	journal := service.ShardJournalDir
-
-	switch {
-	case c.Journal != "":
-		// The binary runs in the project directory, which need not be where the path was written.
-		if journal, err = filepath.Abs(c.Journal); err != nil {
-			return shardbin.Target{}, nil, eris.Wrap(err, "resolve the journal directory")
-		}
-
-		c.Journal = journal
-	case target.Instance == "":
-		return shardbin.Target{}, nil, eris.Errorf(
-			"name the journal directory to replay with --journal DIR: %s is a Go package, and only a shard of "+
-				"%s has a journal that 'world start' keeps", target.Package, worldtoml.FileName)
-	}
-
+func (c *Cmd) args(journal string) []string {
 	// Always with the per-tick lines: they are the progress.
 	args := []string{"--journal", journal, "--digests"}
 
@@ -296,35 +261,52 @@ func (c *Cmd) plan() (shardbin.Target, []string, error) {
 		args = append(args, "--allow-unverified")
 	}
 
-	return target, args, nil
+	return args
 }
 
 // replayer is how the shard's replay mode runs, and what a person is told it replays.
 type replayer struct {
-	what string
+	what    string
+	journal string
 	// volume is the Docker volume that holds the journal, when it is one `world start` keeps.
 	volume string
 	run    func(ctx context.Context, stdout, stderr io.Writer, args ...string) error
 	close  func()
 }
 
-// replayer returns how to run the shard's replay mode: with --journal, on the shard's binary,
-// built here by the go command; without it, on the image of the shard's container, on the journal
-// `world start` keeps in the instance's volume.
-func (c *Cmd) replayer(ctx context.Context, target shardbin.Target) (replayer, error) {
-	if c.Journal != "" {
+// replayer pairs each journal with the binary that recorded it.
+func (c *Cmd) replayer(ctx context.Context) (replayer, error) {
+	target, err := shardbin.Resolve(c.Dir, c.Shard)
+	if err != nil {
+		return replayer{}, err
+	}
+
+	if !c.Docker {
+		journal, err := c.localJournal(target)
+		if err != nil {
+			return replayer{}, err
+		}
+
 		run := c.run
 		if run == nil {
 			run = shardbin.Run
 		}
 
 		return replayer{
-			what: fmt.Sprintf("%s on %s", c.Journal, target.Package),
+			what:    fmt.Sprintf("%s on %s", journal, target.Package),
+			journal: journal,
 			run: func(ctx context.Context, stdout, stderr io.Writer, args ...string) error {
 				return run(ctx, target, stdout, stderr, "replay", args...)
 			},
 			close: func() {},
 		}, nil
+	}
+
+	if target.Instance == "" {
+		return replayer{}, eris.Errorf(
+			"--docker needs a shard from %s. Use --journal DIR for the Go package %s",
+			worldtoml.FileName, target.Package,
+		)
 	}
 
 	open := c.world
@@ -347,12 +329,28 @@ func (c *Cmd) replayer(ctx context.Context, target shardbin.Target) (replayer, e
 	return replayer{
 		what: fmt.Sprintf("the journal of %s (volume %s) on its image %s (%s)",
 			target.Instance, journal.Volume, journal.ImageName, shortImageID(journal.Image)),
-		volume: journal.Volume,
+		volume:  journal.Volume,
+		journal: service.ShardJournalDir,
 		run: func(ctx context.Context, stdout, stderr io.Writer, args ...string) error {
 			return world.RunShardMode(ctx, journal, stdout, stderr, "replay", args...)
 		},
 		close: func() { _ = world.Close() },
 	}, nil
+}
+
+func (c *Cmd) localJournal(target shardbin.Target) (string, error) {
+	if dir := cmp.Or(c.Journal, os.Getenv("WORLD_JOURNAL_DIR")); dir != "" {
+		// The binary can run in a different directory from the caller.
+		return filepath.Abs(dir)
+	}
+
+	dir := target.DevJournal()
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return "", eris.Errorf("no local journal at %s. Record a run with 'world dev' without --watch or --ephemeral. "+
+			"For a stopped Docker shard, add --docker to 'world replay'", dir)
+	}
+
+	return dir, nil
 }
 
 // worldJournalError says why the journal `world start` keeps for an instance cannot be replayed,

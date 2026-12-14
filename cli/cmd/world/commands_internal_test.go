@@ -23,6 +23,12 @@ func TestNonInteractiveCLI(t *testing.T) {
 	require.Zero(t, status)
 	assert.Contains(t, out, "world setup my-game")
 	assert.Contains(t, out, "world dev --watch")
+
+	for _, name := range []string{"inspect", "send", "state", "pause", "step", "resume", "reset"} {
+		assert.Contains(t, out, "\n  "+name+" ")
+	}
+
+	assert.NotContains(t, out, "debug (db)")
 	assert.NotContains(t, out, "World CLI Env")
 	assert.NotContains(t, out, "mcp")
 	out, status = p.world(t, "mcp")
@@ -40,6 +46,51 @@ func TestNonInteractiveCLI(t *testing.T) {
 	assert.Empty(t, out)
 	out, status = p.world(t, "debug", "step", "--ticks", "0", "--local", "--json")
 	assert.NotZero(t, status)
+	assert.Empty(t, out)
+}
+
+func TestLiveHelpShowsTargetScope(t *testing.T) {
+	t.Parallel()
+	p := &devProject{dir: t.TempDir(), env: devLoopEnv()}
+
+	send, status := p.world(t, "send", "--help")
+	require.Zero(t, status)
+	assert.Contains(t, send, "only Docker instance")
+	assert.Contains(t, send, "--player")
+	assert.NotContains(t, send, "--local")
+
+	step, status := p.world(t, "step", "--help")
+	require.Zero(t, status)
+	assert.Contains(t, step, "[<count>]")
+	assert.Contains(t, step, "every Docker instance")
+	assert.NotContains(t, step, "--ticks")
+}
+
+func TestLocalCommandErrors(t *testing.T) {
+	t.Parallel()
+
+	// Close the temporary listener before calling the CLI.
+	server := httptest.NewServer(http.NotFoundHandler())
+	address := server.Listener.Addr().String()
+	server.Close()
+
+	p := &devProject{dir: t.TempDir(), env: append(devLoopEnv(), "WORLD_MANAGEMENT_LISTEN="+address)}
+	out, status := p.world(t, "step", "--json")
+	require.Equal(t, 1, status)
+
+	var report []struct {
+		OK      bool
+		Message string
+	}
+	decodeOnly(t, out, &report)
+	require.Len(t, report, 1)
+	assert.False(t, report[0].OK)
+	assert.Contains(t, report[0].Message, "world dev")
+	assert.Contains(t, report[0].Message, "--instance")
+
+	// The CLI must not guess a player endpoint for a custom management URL.
+	out, status = p.world(t, "send", "Collect", "--url", server.URL, "--json")
+	assert.Equal(t, 2, status)
 	assert.Empty(t, out)
 }
 

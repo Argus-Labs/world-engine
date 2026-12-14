@@ -192,7 +192,7 @@ The debug `GetState` response now carries a component name table plus entities i
 archetypes and columns. Tools built against v0.16.8 or earlier show an empty world against a
 v0.17 shard (`entity_count 0`). This includes world-cli 2.5.1 and Cardinal Editor builds
 from before v0.17. Use a reader that matches the shard's protocol. After migrating to
-World v2, use `world debug state --json` for Docker or add `--local` for `world dev`.
+World v2, use `world state --json` for `world dev` or add `--instance ID` for Docker.
 
 Game tools that read GetState walk the name table:
 

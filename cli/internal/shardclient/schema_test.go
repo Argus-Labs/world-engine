@@ -76,6 +76,36 @@ func TestParseSchemaRefusesWhatIsNotALock(t *testing.T) {
 	require.ErrorIs(t, err, wire.ErrLockSyntax)
 }
 
+func TestInspectAndStateNames(t *testing.T) {
+	t.Parallel()
+
+	schema := arena(t)
+	want, err := schema.JSONSchema("lobby.Seat")
+	require.NoError(t, err)
+	got, err := schema.JSONSchema("Seat")
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+
+	_, err = schema.JSONSchema("Build")
+	require.ErrorIs(t, err, shardclient.ErrUnknownType)
+	require.ErrorContains(t, err, "arena.Build, lobby.Build")
+
+	name, err := schema.ResolveState("Seat")
+	require.NoError(t, err)
+	assert.Equal(t, "lobby.Seat", name)
+
+	_, err = schema.ResolveState("Leave")
+	require.ErrorContains(t, err, "no state type")
+	require.ErrorContains(t, err, "lobby.Seat")
+
+	ambiguous, err := shardclient.ParseSchema(arenaLock + "component arena.Seat = 5 {\n}\n")
+	require.NoError(t, err)
+	_, err = ambiguous.ResolveState("Seat")
+	require.ErrorIs(t, err, shardclient.ErrUnknownType)
+	require.ErrorContains(t, err, "arena.Seat")
+	require.ErrorContains(t, err, "lobby.Seat")
+}
+
 func TestSchemaResolve(t *testing.T) {
 	t.Parallel()
 

@@ -157,7 +157,7 @@ func (o operator) explain(err error) error {
 	}
 
 	return connect.NewError(connect.CodeUnauthenticated, fmt.Errorf(
-		"the management listener at %s %s: set %s in the CLI's environment (or pass world debug --token) "+
+		"the management listener at %s %s: set %s in the CLI's environment (or pass --token) "+
 			"to the token the shard was started with (the shard says: %s)",
 		o.url, what, TokenEnv, refusal.Message()))
 }

@@ -12,9 +12,8 @@ const Nats = "2.12.2"
 
 const worldEngineModule = "github.com/argus-labs/world-engine"
 
-// devWorldEngine is the World Engine ref for builds without a release: templates are cloned from the
-// main branch, and go mod tidy resolves a main requirement to its canonical version.
-const devWorldEngine = "main"
+// DevWorldEngine is the remote template ref for builds without a release.
+const DevWorldEngine = "main"
 
 // WorldEngine returns the World Engine release this binary was built from. The CLI ships in the
 // world-engine module, so this is the CLI's own version and the release it scaffolds and generates
@@ -22,7 +21,7 @@ const devWorldEngine = "main"
 func WorldEngine() string {
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
-		return devWorldEngine
+		return DevWorldEngine
 	}
 
 	return worldEngineFrom(info)
@@ -37,5 +36,5 @@ func worldEngineFrom(info *debug.BuildInfo) string {
 		}
 	}
 
-	return devWorldEngine
+	return DevWorldEngine
 }

@@ -19,9 +19,9 @@ import (
 type SetupCmd struct {
 	Directory   string   `arg:"" type:"path"        help:"New directory, e.g. my-game"`
 	Template    string   `                          help:"basic (sample game), bare (empty module) or demo (two shards)"                                                      short:"t" default:"basic"`
-	TemplateDir string   `       type:"existingdir" help:"Use a World Engine checkout or its templates directory"`
-	Clients     []string `                          help:"Generate bindings under client/ and save the paths in world.toml (typescript, csharp or both separated by a comma)"                           name:"client" optional:"" enum:"typescript,csharp" placeholder:"LANG"`
-	JSON        bool     `                          help:"Print project and source details as JSON"                                                                                                     name:"json"`
+	TemplateDir string   `       type:"existingdir" help:"Use a specific World Engine checkout or templates directory"                                                                                  placeholder:"DIR"`
+	Clients     []string `                          help:"Generate bindings under client/ and save the paths in world.toml (typescript, csharp or both separated by a comma)"                           placeholder:"LANG" name:"client" optional:"" enum:"typescript,csharp"`
+	JSON        bool     `                          help:"Print project and source details as JSON"                                                                                                                        name:"json"`
 }
 
 type project struct {
@@ -46,17 +46,13 @@ func (c *SetupCmd) Run(ctx context.Context) error {
 		return err
 	}
 
+	source := scaffold.SetupSource(c.TemplateDir, version.WorldEngine())
 	telemetry.PosthogCaptureEvent(
 		"setup-command",
-		map[string]any{"template": tmpl.ShortName, "local_template": c.TemplateDir != ""},
+		map[string]any{"template": tmpl.ShortName, "local_template": source.Dir != ""},
 	)
 
-	origin, err := scaffold.Instantiate(
-		ctx,
-		*tmpl,
-		scaffold.Source{Dir: c.TemplateDir, Ref: version.WorldEngine()},
-		c.Directory,
-	)
+	origin, err := scaffold.Instantiate(ctx, *tmpl, source, c.Directory)
 	if err != nil {
 		return err
 	}

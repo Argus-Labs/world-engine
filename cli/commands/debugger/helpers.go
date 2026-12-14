@@ -3,12 +3,18 @@ package debugger
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 
+	"github.com/alecthomas/kong"
 	"github.com/rotisserie/eris"
 
+	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/debug"
 	"github.com/argus-labs/world-engine/cli/internal/docker"
 	"github.com/argus-labs/world-engine/cli/internal/docker/service"
@@ -52,16 +58,12 @@ func dockerManagement(ctx context.Context, project, instance string) (shardclien
 func resolveTargets(
 	ctx context.Context, dir string, instanceIDs []string, lookup managementLookup,
 ) ([]debugTarget, error) {
-	if dir == "" {
-		wd, err := os.Getwd()
-		if err != nil {
-			return nil, eris.Wrap(err, "failed to get current directory")
-		}
-
-		dir = wd
+	root, err := worldtoml.ProjectDir(dir)
+	if err != nil {
+		return nil, err
 	}
 
-	cfg, err := worldtoml.LoadDir(dir)
+	cfg, err := worldtoml.LoadDir(root)
 	if err != nil {
 		return nil, eris.Wrapf(err, "failed to load %s", worldtoml.FileName)
 	}
@@ -92,53 +94,141 @@ func resolveTargets(
 
 // Connection selects the protocol used by the tick controls.
 type Connection struct {
-	Endpoint `embed:""`
+	Endpoint `embed:"" set:"dockerScope=Use every Docker instance in this project"`
 
 	Protocol string `help:"Debug protocol (v1 for Cardinal)" default:"auto" enum:"auto,v1,v2"`
 }
 
 // Endpoint selects a management listener or the Docker project's instances.
 type Endpoint struct {
-	Local bool   `help:"Target world dev on 127.0.0.1:5001"                           xor:"destination"`
-	URL   string `help:"Target one management listener instead of the Docker project" xor:"destination" name:"url"  placeholder:"URL"`
-	Token string `help:"Management token for --url or --local"                                                                        env:"WORLD_MANAGEMENT_TOKEN"`
-	JSON  bool   `help:"Print machine-readable JSON"                                                    name:"json"`
+	Docker    bool     `help:"${dockerScope=Use the only Docker instance in this project}" xor:"destination"`
+	Instances []string `help:"Target a Docker instance by ID"                                                name:"instance" aliases:"shards,shard-id,instances" placeholder:"ID"    sep:"none"`
+	Local     bool     `help:"Use the local dev server"                                    xor:"destination"                                                                                    hidden:""`
+	URL       string   `help:"Management URL for a custom server"                          xor:"destination" name:"url"                                          placeholder:"URL"`
+	Token     string   `help:"Management token for a local or custom server"                                                                                     placeholder:"TOKEN"                      env:"WORLD_MANAGEMENT_TOKEN"`
+	JSON      bool     `help:"Print machine-readable JSON"                                                   name:"json"`
 
 	// management finds an instance's management listener. Nil reads it from the instance's
 	// container.
 	management managementLookup
 }
 
-// targets returns the instances a command addresses: the selected shards of world.toml, or the
-// one shard at the URL.
-func (c Endpoint) targets(ctx context.Context, instanceIDs []string) ([]debugTarget, error) {
-	if c.Local {
-		c.URL = "http://127.0.0.1:5001"
+// AfterApply preserves the Docker default of debug and db after Kong has
+// checked the explicit targets. Only legacy tick controls may label a URL.
+func (c *Endpoint) AfterApply(vars kong.Vars, ctx *kong.Context) error {
+	for _, arg := range ctx.Path {
+		if arg.Flag == nil || arg.Resolved {
+			continue
+		}
+
+		switch arg.Flag.Name {
+		case "url", "api", "player":
+			if value, ok := ctx.FlagValue(arg.Flag).(string); ok && strings.TrimSpace(value) == "" {
+				return eris.Errorf("--%s needs a value", arg.Flag.Name)
+			}
+		}
 	}
 
-	if c.URL == "" {
-		return resolveTargets(ctx, "", instanceIDs, c.management)
+	// Kong drops empty comma-separated values. An empty --instance must
+	// never turn a targeted reset into a reset of every Docker instance.
+	if len(c.Instances) > 0 {
+		c.Instances = strings.Split(strings.Join(c.Instances, ","), ",")
+		for i, id := range c.Instances {
+			c.Instances[i] = strings.TrimSpace(id)
+			if c.Instances[i] == "" {
+				return eris.New("--instance needs a Docker instance ID")
+			}
+		}
 	}
 
-	// A URL is one shard. Its name is only how the result is reported.
-	switch len(instanceIDs) {
-	case 0:
-		return []debugTarget{{instanceID: c.URL, url: c.URL}}, nil
-	case 1:
-		return []debugTarget{{instanceID: instanceIDs[0], url: c.URL}}, nil
+	legacy := vars["legacyDebug"] == "true"
+	if c.Local || c.URL != "" {
+		if len(c.Instances) > 0 && !legacy {
+			return eris.New("--instance selects a Docker shard and cannot be combined with --url or --local")
+		}
+	} else if legacy || len(c.Instances) > 0 {
+		c.Docker = true
+	}
+
+	return nil
+}
+
+// devURL accepts the same loopback listeners as world dev. Never turn an
+// implicit local command into a remote request, even with a shared shell env.
+func devURL(key, fallback, flag string) (string, error) {
+	address := os.Getenv(key)
+	if address == "" {
+		return "http://" + fallback, nil
+	}
+
+	host, port, err := net.SplitHostPort(address)
+
+	number, portErr := strconv.ParseUint(port, 10, 16)
+	if err != nil || portErr != nil || number == 0 {
+		return "", fmt.Errorf("%s needs a fixed port. Pass %s with the URL printed by world dev", key, flag)
+	}
+
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	case "localhost":
 	default:
-		return nil, eris.Errorf("--url addresses one shard, and %d were named", len(instanceIDs))
+		if !net.ParseIP(host).IsLoopback() {
+			return "", fmt.Errorf("%s is not a loopback listener. Pass %s explicitly", key, flag)
+		}
 	}
+
+	return "http://" + net.JoinHostPort(host, port), nil
+}
+
+// targets never falls back to another server when the selected one is unavailable.
+func (c *Endpoint) targets(ctx context.Context) ([]debugTarget, error) {
+	if c.Docker {
+		return resolveTargets(ctx, "", c.Instances, c.management)
+	}
+
+	url := c.URL
+	if url == "" {
+		var err error
+
+		url, err = devURL("WORLD_MANAGEMENT_LISTEN", "127.0.0.1:5001", "--url")
+		if err != nil {
+			return nil, clierr.WithExitCode(err, clierr.ExitUsage)
+		}
+	}
+
+	// Legacy tick controls accepted one instance name as a label for a URL.
+	if len(c.Instances) > 1 {
+		return nil, eris.Errorf("--url addresses one shard, and %d were named", len(c.Instances))
+	}
+
+	id := url
+	if len(c.Instances) == 1 {
+		id = c.Instances[0]
+	}
+
+	return []debugTarget{{instanceID: id, url: url}}, nil
+}
+
+// A local connection failure is often the first command in a new terminal.
+func (c *Endpoint) managementError(err error) error {
+	if op, ok := errors.AsType[*net.OpError](err); ok && op.Op == "dial" && !c.Docker && c.URL == "" {
+		return fmt.Errorf("%w. Start 'world dev' or choose a Docker shard with --instance ID", err)
+	}
+
+	return err
 }
 
 // run runs action in parallel on the command's shards and reports results in target order.
-func (c Connection) run(ctx context.Context, instanceIDs []string, verb string, action debug.Action) error {
+func (c Connection) run(ctx context.Context, verb string, action debug.Action) error {
 	protocol, err := debug.ParseProtocol(c.Protocol)
 	if err != nil {
 		return err
 	}
 
-	targets, err := c.targets(ctx, instanceIDs)
+	targets, err := c.targets(ctx)
 	if err != nil {
 		return err
 	}
@@ -163,7 +253,7 @@ func (c Connection) run(ctx context.Context, instanceIDs []string, verb string, 
 
 			outcome, err := action(ctx, client, target.instanceID)
 			if err != nil {
-				outcome.Message = err.Error()
+				outcome.Message = c.managementError(err).Error()
 			}
 
 			results[i] = result{Result: outcome, Instance: target.instanceID, OK: err == nil}

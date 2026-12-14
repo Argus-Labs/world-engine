@@ -66,6 +66,18 @@ type Source struct {
 	Ref string
 }
 
+// SetupSource keeps a development CLI and its starter on the same revision
+// when run at the engine root. An explicit path or a release takes precedence.
+func SetupSource(dir, ref string) Source {
+	if dir == "" && ref == version.DevWorldEngine {
+		if data, err := os.ReadFile("go.mod"); err == nil && modfile.ModulePath(data) == worldEngineModule {
+			dir = "."
+		}
+	}
+
+	return Source{Dir: dir, Ref: ref}
+}
+
 // Origin says where a scaffolded project's template came from, for `world setup` to show.
 type Origin struct {
 	// Template is where the template was taken from: the repository and the ref it was cloned
@@ -86,7 +98,7 @@ type Origin struct {
 // tidies the project's dependencies. It removes partial output on failure.
 // Use [Instantiate] to choose a source or edit dependencies before [Tidy].
 func Create(ctx context.Context, tmpl GameTemplate, targetDir string) error {
-	if _, err := Instantiate(ctx, tmpl, Source{Ref: version.WorldEngine()}, targetDir); err != nil {
+	if _, err := Instantiate(ctx, tmpl, SetupSource("", version.WorldEngine()), targetDir); err != nil {
 		return err
 	}
 

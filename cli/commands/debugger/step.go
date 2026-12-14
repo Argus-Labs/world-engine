@@ -11,18 +11,38 @@ import (
 type StepCmd struct {
 	Connection `embed:""`
 
-	Instances []string `name:"shards" aliases:"shard-id,instances" help:"Shard IDs to step, e.g. game or game-2. Repeatable or comma-separated; steps every shard if omitted."`
-	Ticks     uint32   `name:"ticks"                               help:"How many ticks to run"                                                                                default:"1"`
+	Count *uint32 `arg:"" optional:"" help:"Number of ticks (default 1)"`
+	Ticks *uint32 `                   help:"Number of ticks (default 1)" name:"ticks" hidden:""`
+}
+
+func (c *StepCmd) count() uint32 {
+	if c.Count != nil {
+		return *c.Count
+	}
+
+	if c.Ticks != nil {
+		return *c.Ticks
+	}
+
+	return 1
+}
+
+func (c *StepCmd) Validate() error {
+	if c.Count != nil && c.Ticks != nil {
+		return errors.New("give the tick count once, either as an argument or with --ticks")
+	}
+
+	if c.count() == 0 {
+		return errors.New("tick count must be positive")
+	}
+
+	return nil
 }
 
 func (c *StepCmd) Run(ctx context.Context) error {
-	if c.Ticks == 0 {
-		return errors.New("--ticks must be positive")
-	}
-
 	telemetry.PosthogCaptureEvent("step-world-command", map[string]any{
 		"instances": c.Instances,
 	})
 
-	return c.run(ctx, c.Instances, "step", debug.StepTicks(c.Ticks))
+	return c.run(ctx, "step", debug.StepTicks(c.count()))
 }

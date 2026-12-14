@@ -18,10 +18,10 @@ type DevCmd struct {
 	Management string `help:"Debug and management address" default:"127.0.0.1:5001" env:"WORLD_MANAGEMENT_LISTEN"`
 	Debug      bool   `help:"Enable the debug service"     default:"true"           env:"WORLD_DEBUG"             negatable:""`
 
-	Journal   string `help:"Journal directory (default: journal/<instance>)"                            env:"WORLD_JOURNAL_DIR" type:"path"`
+	Journal   string `help:"Journal directory (default: journal/<instance>)"                            env:"WORLD_JOURNAL_DIR" type:"path" placeholder:"DIR"`
 	Ephemeral bool   `help:"Use a fresh temporary journal and remove it when the server stops"`
-	Watch     bool   `help:"Regenerate bindings and restart on Go edits with a fresh temporary journal"`
-	JSON      bool   `help:"Print a JSON ready event per start on stdout and send logs to stderr"                                           name:"json"`
+	Watch     bool   `help:"Regenerate bindings and restart on Go edits with a fresh temporary journal"                                                       short:"w"`
+	JSON      bool   `help:"Print a JSON ready event per start on stdout and send logs to stderr"                                                                       name:"json"`
 }
 
 func (c *DevCmd) Run(ctx context.Context) (runErr error) {

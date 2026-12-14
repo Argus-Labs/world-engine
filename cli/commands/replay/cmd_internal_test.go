@@ -228,6 +228,31 @@ func TestParseRefusesALineTooLongToHold(t *testing.T) {
 	require.ErrorContains(t, err, "read the replay's output")
 }
 
+func TestReplayDefaultsToTheDevJournal(t *testing.T) {
+	t.Setenv("WORLD_JOURNAL_DIR", "")
+
+	binary := &canned{stdout: okOutput}
+	cmd := &Cmd{Shard: "game", Dir: worldProject(t), run: binary.run}
+	err := cmd.Execute(t.Context(), io.Discard)
+	require.ErrorContains(t, err, "world dev")
+	require.ErrorContains(t, err, "--docker")
+	assert.Empty(t, binary.mode)
+
+	require.NoError(t, os.MkdirAll(filepath.Join(cmd.Dir, "journal", "game"), 0o700))
+	require.NoError(t, cmd.Execute(t.Context(), io.Discard))
+	assert.Equal(t, []string{"--journal", filepath.Join(cmd.Dir, "journal", "game"), "--digests"}, binary.args)
+
+	// Changing the environment between calls must not reuse an earlier default.
+	custom := t.TempDir()
+	t.Setenv("WORLD_JOURNAL_DIR", custom)
+	require.NoError(t, cmd.Execute(t.Context(), io.Discard))
+	assert.Equal(t, []string{"--journal", custom, "--digests"}, binary.args)
+
+	cmd.Journal = t.TempDir()
+	require.NoError(t, cmd.Execute(t.Context(), io.Discard))
+	assert.Equal(t, []string{"--journal", cmd.Journal, "--digests"}, binary.args)
+}
+
 // TestReplayRunsTheShardsReplayMode: the command runs the replay mode of the shard's binary in
 // the project, on the journal as an absolute path, with the range it was given.
 func TestReplayRunsTheShardsReplayMode(t *testing.T) {
@@ -659,14 +684,14 @@ func failingBinary(t *testing.T) shardbin.Runner {
 	}
 }
 
-// TestReplayOfAWorldStartJournalRunsTheShardsImage: without --journal, a shard of world.toml is
+// TestReplayOfAWorldStartJournalRunsTheShardsImage: with --docker, a shard of world.toml is
 // replayed on the journal `world start` keeps for it, on the image that last ran on it, which
 // verifies what that build wrote.
 func TestReplayOfAWorldStartJournalRunsTheShardsImage(t *testing.T) {
 	t.Parallel()
 
 	world := &worldOf{journals: map[string]docker.ShardJournal{"game": journalOf("game")}, stdout: okOutput}
-	cmd := &Cmd{Shard: "game", Dir: worldProject(t), From: 40, run: failingBinary(t), world: world.open}
+	cmd := &Cmd{Docker: true, Shard: "game", Dir: worldProject(t), From: 40, run: failingBinary(t), world: world.open}
 
 	var out bytes.Buffer
 	require.NoError(t, cmd.replay(t.Context(), &out))
@@ -683,7 +708,7 @@ func TestReplayOfAWorldStartJournalRunsTheShardsImage(t *testing.T) {
 
 	// The JSON result names the volume.
 	pool := &worldOf{journals: map[string]docker.ShardJournal{"lobby-2": journalOf("lobby-2")}, stdout: okOutput}
-	asJSON := &Cmd{Shard: "lobby-2", Dir: cmd.Dir, JSON: true, run: failingBinary(t), world: pool.open}
+	asJSON := &Cmd{Docker: true, Shard: "lobby-2", Dir: cmd.Dir, JSON: true, run: failingBinary(t), world: pool.open}
 
 	out.Reset()
 	require.NoError(t, asJSON.replay(t.Context(), &out))
@@ -707,7 +732,7 @@ func TestReplayOfAWorldStartJournalItCannotReplay(t *testing.T) {
 	}{
 		{name: "running", shard: "game", want: "game is running and holds its journal: stop it first (world stop)"},
 		{name: "never started", shard: "lobby", want: "lobby has no container"},
-		{name: "a package", shard: "./shards/game", want: "name the journal directory to replay with --journal DIR"},
+		{name: "a package", shard: "./shards/game", want: "--docker needs a shard from world.toml"},
 	}
 
 	for _, tt := range tests {
@@ -715,7 +740,7 @@ func TestReplayOfAWorldStartJournalItCannotReplay(t *testing.T) {
 			t.Parallel()
 
 			world := &worldOf{running: map[string]bool{"game": true}, stdout: okOutput}
-			cmd := &Cmd{Shard: tt.shard, Dir: worldProject(t), run: failingBinary(t), world: world.open}
+			cmd := &Cmd{Docker: true, Shard: tt.shard, Dir: worldProject(t), run: failingBinary(t), world: world.open}
 
 			var out bytes.Buffer
 
@@ -737,7 +762,7 @@ func TestReplayOfAWorldStartJournalThatCouldNotRun(t *testing.T) {
 		journals: map[string]docker.ShardJournal{"game": journalOf("game")},
 		err:      errors.New("the shard's replay mode exited with status 2"),
 	}
-	cmd := &Cmd{Shard: "game", Dir: worldProject(t), run: failingBinary(t), world: world.open}
+	cmd := &Cmd{Docker: true, Shard: "game", Dir: worldProject(t), run: failingBinary(t), world: world.open}
 
 	err := cmd.replay(t.Context(), io.Discard)
 	require.ErrorContains(t, err, "exited with status 2")

@@ -37,7 +37,7 @@
 // The project is part of each shard's configuration (it is in the address of the shard it posts
 // to), and a replay verifies only the ticks of the configuration and the build it runs:
 //
-//	world replay game                          for the journal `world start` keeps: the image
+//	world replay game --docker                 for the journal `world start` keeps: the image
 //	                                           that wrote it replays it, under the container's
 //	                                           environment (stop the shard first)
 //	world replay ./server/game --journal DIR   for a journal `go run ./server/game` wrote: the

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"google.golang.org/protobuf/encoding/protojson"
@@ -66,12 +67,12 @@ func (s *Schema) Type(wireName string) (*wire.Type, bool) {
 	return s.lock.Type(wireName)
 }
 
-// Names returns the wire names of the registered types of a kind, in wire-name order.
-func (s *Schema) Names(kind wire.Kind) []string {
+// Names returns wire names in order, optionally restricted to the given kinds.
+func (s *Schema) Names(kinds ...wire.Kind) []string {
 	var names []string
 
 	for i := range s.lock.Types {
-		if s.lock.Types[i].Kind == kind {
+		if len(kinds) == 0 || slices.Contains(kinds, s.lock.Types[i].Kind) {
 			names = append(names, s.lock.Types[i].Name)
 		}
 	}
@@ -83,11 +84,20 @@ func (s *Schema) Names(kind wire.Kind) []string {
 // itself when it is a wire name ("game.CreatePlayer"), or the type it is the bare name of
 // ("CreatePlayer") when exactly one module has such a type.
 func (s *Schema) Resolve(kind wire.Kind, name string) (string, error) {
-	if t, ok := s.lock.Type(name); ok && t.Kind == kind {
+	return s.resolve(name, string(kind), kind)
+}
+
+// ResolveState searches only types that GetState can actually return.
+func (s *Schema) ResolveState(name string) (string, error) {
+	return s.resolve(name, "state type", wire.KindComponent, wire.KindSingleton, wire.KindQueue, wire.KindOutbox)
+}
+
+func (s *Schema) resolve(name, label string, kinds ...wire.Kind) (string, error) {
+	if t, ok := s.lock.Type(name); ok && (len(kinds) == 0 || slices.Contains(kinds, t.Kind)) {
 		return name, nil
 	}
 
-	all := s.Names(kind)
+	all := s.Names(kinds...)
 
 	var matches []string
 
@@ -102,7 +112,7 @@ func (s *Schema) Resolve(kind wire.Kind, name string) (string, error) {
 		return matches[0], nil
 	case 0:
 		return "", fmt.Errorf("%w: no %s is named %q; the shard has: %s",
-			ErrUnknownType, kind, name, strings.Join(all, ", "))
+			ErrUnknownType, label, name, strings.Join(all, ", "))
 	default:
 		return "", fmt.Errorf("%w: %q could be any of %s; give the whole name",
 			ErrUnknownType, name, strings.Join(matches, ", "))
@@ -250,7 +260,12 @@ func wrapper(md protoreflect.MessageDescriptor) (protoreflect.FieldDescriptor, b
 
 // JSONSchema describes the JSON that Encode takes for the named type, as a JSON Schema. The
 // struct types it holds are under "$defs", by wire name.
-func (s *Schema) JSONSchema(wireName string) (map[string]any, error) {
+func (s *Schema) JSONSchema(name string) (map[string]any, error) {
+	wireName, err := s.resolve(name, "type")
+	if err != nil {
+		return nil, err
+	}
+
 	md, err := s.message(wireName)
 	if err != nil {
 		return nil, err

@@ -54,7 +54,7 @@ type Target struct {
 	Instance string
 }
 
-// DevJournal is the default on-disk journal shared by dev and replay --local.
+// DevJournal is the default on-disk journal shared by dev and replay.
 func (t Target) DevJournal() string {
 	return filepath.Join(t.Dir, "journal", t.Instance)
 }

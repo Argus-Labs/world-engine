@@ -318,7 +318,7 @@ func endpointList(cfg *service.Config) []endpoint {
 		})
 	}
 
-	// The management listener's token stays in the container. `world debug` and the log view's
+	// The management listener's token stays in the container. Live commands and the log view's
 	// hotkeys read it from there, and nothing prints it.
 	for i, sh := range cfg.WorldToml.Shards {
 		addr := fmt.Sprintf("127.0.0.1:%d (direct)", service.ShardHostPort(i))

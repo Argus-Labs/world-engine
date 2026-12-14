@@ -37,10 +37,11 @@ type Cmd struct {
 	Gen   gen.Cmd  `cmd:"" group:"Develop" help:"Update wire locks, Go codecs, protobuf files and client bindings"`
 	Check CheckCmd `cmd:"" group:"Develop" help:"Check generation, build shards, run tests and enforce determinism rules"`
 
-	Schedule schedule.Cmd `cmd:"" group:"Inspect" help:"Show system order and data access"`
-	Debug    debugger.Cmd `cmd:"" group:"Inspect" help:"Inspect and control live shards"                    aliases:"db"`
-	Replay   replay.Cmd   `cmd:"" group:"Inspect" help:"Replay a journal and report the first divergence"`
-	Vet      vet.Cmd      `cmd:"" group:"Inspect" help:"Analyze simulation code for determinism violations"`
+	Live debugger.Cmd `embed:"" group:"Live (world dev by default)"`
+
+	Schedule schedule.Cmd `cmd:"" group:"Analyze" help:"Show system order and data access"`
+	Replay   replay.Cmd   `cmd:"" group:"Analyze" help:"Verify a local journal or a stopped Docker shard"`
+	Vet      vet.Cmd      `cmd:"" group:"Analyze" help:"Analyze simulation code for determinism violations"`
 
 	Start  StartCmd  `cmd:"" group:"Docker" help:"Run the whole project until interrupted"`
 	Status StatusCmd `cmd:"" group:"Docker" help:"Show shard readiness and container state"`
@@ -49,6 +50,9 @@ type Cmd struct {
 	Stop   StopCmd   `cmd:"" group:"Docker" help:"Stop containers and keep data"`
 	Purge  PurgeCmd  `cmd:"" group:"Docker" help:"Delete containers and all local Docker data for this project"`
 	Build  BuildCmd  `cmd:"" group:"Docker" help:"Build shard images without starting containers"`
+
+	// Keep the original command paths and Docker default for existing scripts.
+	Debug debugger.Cmd `cmd:"" hidden:"" aliases:"db" group:"Docker" set:"legacyDebug=true" help:"Control Docker shards or use --local for world dev"`
 
 	Doctor  DoctorCmd        `cmd:"" group:"Tools" help:"Check local dependencies"`
 	Docs    DocsCmd          `cmd:"" group:"Tools" help:"Print the documentation link"`

@@ -14,7 +14,6 @@ Start in the World Engine checkout containing this guide. Keep this shell
 open for the next step so the template and the CLI come from the same revision.
 
 ```bash
-engine="$PWD"
 go install ./cli/cmd/world
 bin=$(go env GOBIN)
 export PATH="${bin:-$(go env GOPATH)/bin}:$PATH"
@@ -24,9 +23,8 @@ Create a new game beside the checkout. Its `go.mod` points back to this checkout
 See [installation](/installation) for version pinning and other starters.
 
 ```bash
-cd ..
-world setup my-game -t bare --template-dir "$engine"
-cd my-game
+world setup ../my-game -t bare
+cd ../my-game
 ```
 
 The **bare** template gives you an empty game module and one server instance,
@@ -56,14 +54,17 @@ world dev --watch
 
 Wait for `Ready`. The server runs at 20 ticks per second. By default, players connect
 to `http://127.0.0.1:5000` and debug commands use `http://127.0.0.1:5001`.
-Leave this terminal running. In another terminal inside the game, inspect the server and step through a tick.
+Leave this terminal running. In another terminal inside the game, inspect the server
+and step through a tick.
 
 ```bash
-world debug inspect --local
-world debug pause --local
-world debug step --local
-world debug resume --local
+world inspect
+world step
+world resume
 ```
+
+`world step` pauses the server and advances one tick. Use `world step 5` for five
+ticks or `world pause` to stop at the current tick.
 
 Saving Go code regenerates the schema and any configured client bindings.
 Each successful restart resets the world and disconnects existing clients.
@@ -163,20 +164,22 @@ func Modules() []world.ModuleDef {
 
 ## 4. Play from the terminal
 
-Wait for the next `Ready`, then give Lee a point in the second terminal.
+Wait for the next `Ready`, then give the default player a point in the second terminal.
 
 ```bash
-world debug send game.Collect --player lee --local
-world debug state game.Score --local
+world send Collect
+world state Score
 ```
 
 Look for `Points` equal to 1. Send the command again and check that the same
-row now holds 2. To inspect a command's JSON schema, run
-`world debug inspect game.Collect --local`.
+row now holds 2. The player defaults to `dev`. Run `world send Collect -p lee`
+to give a second player a point. Run `world inspect Collect` for the command's
+JSON schema. If two modules share a name, qualify it as `game.Collect`.
 
 ## 5. Test the game in memory
 
-Create `server/game/score_test.go`. The test runs its own copy of the world.
+Create `server/game/score_test.go`. If you chose another project name, replace
+`my-game` in the import with the module name from `go.mod`. The test runs its own copy of the world.
 `SendAndTick` queues a command, advances the clock one tick and returns that command's error.
 
 ```go server/game/score_test.go
@@ -241,11 +244,11 @@ Stop the disposable playtest with <kbd>Ctrl+C</kbd>. Start a recorded run.
 world dev
 ```
 
-Send another `game.Collect` from the second terminal. Stop the server with
+Run `world send Collect` from the second terminal. Stop the server with
 <kbd>Ctrl+C</kbd> so it finishes writing `journal/game`. Replay that run with the same build.
 
 ```bash
-world replay --local
+world replay
 ```
 
 Replay checks every tick's state digest against the journal. Keep the same
@@ -259,7 +262,8 @@ This game serves at `http://localhost:8080/my-game/game`. A local template
 build stages its dependencies from the checkout. If you maintain a `vendor/`
 directory, refresh it after dependency changes.
 
-Press <kbd>Ctrl+C</kbd> to stop and keep the data. Run `world replay game`
+Use `world state Score --instance game` to inspect the Docker shard.
+Press <kbd>Ctrl+C</kbd> to stop and keep the data. Run `world replay game --docker`
 to replay the stopped shard's Docker volume with the image that wrote it.
 See [journal and upgrades](/world/journal#running-a-shard) for configuration,
 restarts and recovery.

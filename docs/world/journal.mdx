@@ -61,7 +61,8 @@ built binary, it reads these variables, all optional:
 
 `world start` sets the project, shard ID, tick rate, journal directory, debug flag and management
 listener itself: it publishes each shard's management listener on `127.0.0.1` only, with a token it
-generates for the run and keeps in the container, which `world debug` and the log view read back.
+generates for the run and keeps in the container. The live commands with `--docker` and
+the log view read it from there.
 It leaves `WORLD_JOURNAL_SYNC` at `batch`, so shards with links start.
 
 The first Cardinal's storage settings, `CARDINAL_SNAPSHOT_STORAGE_TYPE` and the S3 and JetStream
@@ -136,12 +137,16 @@ journal. A journal that has a log and has lost its `host.json` does not start.
 the journal recorded.
 
 ```bash
-world replay game                                # a journal from world start: by the shard's ID
+world replay                                     # the local journal from world dev
+world replay game --docker                       # a stopped shard from world start
 world replay ./shards/game --journal ./journal   # a journal from go run: by the shard's package
 ```
 
+- **A journal from `world dev`** lives under `journal/<instance>` by default. Stop the
+  server before replaying. Use the same `--journal DIR` or `WORLD_JOURNAL_DIR` if you
+  changed the directory. Both `--watch` and `--ephemeral` discard the journal on exit.
 - **A journal from `world start`** is in the Docker volume of the shard's container. Stop the
-  shard first (`world stop`). `world replay game` runs the image that last ran on the journal, in a
+  shard first (`world stop`). `world replay game --docker` runs the image that last ran on the journal, in a
   container of its own with the container's environment and no network, so the ticks that build
   and configuration wrote are verified.
 - **A journal from `go run`** is replayed on the shard's package, built by the go command. Set the

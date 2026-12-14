@@ -1142,7 +1142,7 @@ func TestDevPrintsWorkingDebugCommand(t *testing.T) {
 	p := scaffoldBasic(t)
 	s := p.launchDev(t, nil, []string{"--ephemeral"}, "LOG_LEVEL=error")
 
-	const hint = "Debug  world debug inspect --url "
+	const hint = "Debug  world inspect --url "
 
 	require.Eventuallyf(t, func() bool {
 		_, command, ok := strings.Cut(s.output.String(), hint)
@@ -1154,12 +1154,12 @@ func TestDevPrintsWorkingDebugCommand(t *testing.T) {
 	_, command, _ := strings.Cut(status, hint)
 	url, _, _ := strings.Cut(command, "\n")
 
-	out, code := p.world(t, "debug", "inspect", "--url", url)
+	out, code := p.world(t, "inspect", "--url", url)
 	require.Zero(t, code)
 	require.Contains(t, out, "game.Health")
 	require.Contains(t, out, "game.CreatePlayerSystem")
 	require.NotContains(t, out, "world.lock")
-	out, code = p.world(t, "debug", "state", "game.Health", "--url", url)
+	out, code = p.world(t, "state", "Health", "--url", url)
 	require.Zero(t, code)
 	require.Contains(t, out, `"HP":`)
 	require.NotContains(t, out, `"payload":`)

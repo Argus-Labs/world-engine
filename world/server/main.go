@@ -166,12 +166,12 @@ func (e readyEvent) print(w io.Writer, debug bool) error {
 		return nil
 	}
 
-	target := "--local"
-	if e.Management != "127.0.0.1:5001" {
-		target = "--url http://" + e.Management
+	command := "world inspect"
+	if e.Management != DefaultManagementListen {
+		command += " --url http://" + e.Management
 	}
 
-	_, err := fmt.Fprintln(w, "Debug  world debug inspect", target)
+	_, err := fmt.Fprintln(w, "Debug ", command)
 
 	return err
 }

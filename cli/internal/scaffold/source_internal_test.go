@@ -128,6 +128,24 @@ func fakeCheckout(t *testing.T) string {
 	return root
 }
 
+func TestSetupSourceAtTheEngineRoot(t *testing.T) {
+	checkout := fakeCheckout(t)
+	t.Chdir(checkout)
+	assert.Equal(t, Source{Dir: ".", Ref: "main"}, SetupSource("", "main"))
+	assert.Equal(t, Source{Dir: "another", Ref: "main"}, SetupSource("another", "main"))
+	assert.Equal(t, Source{Ref: "v1.2.3"}, SetupSource("", "v1.2.3"))
+
+	// A game or a directory with similarly named templates must not acquire
+	// an absolute replacement pointing at the wrong module.
+	game := t.TempDir()
+	writeFiles(t, game, map[string]string{
+		"go.mod":                     "module my-game\n",
+		"templates/basic/world.toml": "",
+	})
+	t.Chdir(game)
+	assert.Equal(t, Source{Ref: "main"}, SetupSource("", "main"))
+}
+
 // A local template is copied from the checkout, or from its templates directory, and the
 // project builds against that checkout: World Engine is required at v0.0.0 and replaced with it.
 func TestInstantiate_ALocalTemplateBuildsAgainstItsCheckout(t *testing.T) {

@@ -1,7 +1,5 @@
 // Package debug drives a World shard's tick controls over DebugService.
-// It lives here rather than in the debugger command because the log viewer runs
-// the same operations from its hotkeys — one definition means a hotkey and
-// `world debug <op>` cannot diverge.
+// The CLI commands and the log viewer's hotkeys share the same operations.
 package debug
 
 import (
