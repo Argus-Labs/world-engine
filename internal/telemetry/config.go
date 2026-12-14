@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"io"
 	"net/url"
 	"os"
 	"strings"
@@ -15,6 +16,7 @@ import (
 // environment variables; non-zero fields here override those defaults where applicable.
 type Options struct {
 	ServiceName           string            // Name of the service for telemetry (required)
+	LogOutput             io.Writer         // Defaults to stdout
 	LogLevel              string            // Overrides LOG_LEVEL when non-empty
 	LogFormat             LogFormat         // Overrides LOG_FORMAT when non-zero
 	TraceSampleRate       *float64          // Overrides OTEL_TRACE_SAMPLE_RATE when non-nil
@@ -93,6 +95,7 @@ type resolvedConfig struct {
 	traces          exporterTarget
 	metrics         exporterTarget
 	traceSampleRate float64
+	logOutput       io.Writer
 	logLevel        zerolog.Level
 	logFormat       LogFormat
 	sentry          sentryOptions
@@ -165,6 +168,7 @@ func resolveConfig(envCfg envConfig, opts Options) (resolvedConfig, error) {
 		traces:          traces,
 		metrics:         metrics,
 		traceSampleRate: sampleRate,
+		logOutput:       opts.LogOutput,
 		logLevel:        logLevel,
 		logFormat:       logFormat,
 		sentry: sentryOptions{

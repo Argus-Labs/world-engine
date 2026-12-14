@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -88,8 +89,13 @@ type Server struct {
 // journal its last snapshot. It returns nil after a clean stop, and an error when the shard could
 // not start or stopped by itself, which a shard that halted on a tick that aborted twice does.
 func Run(opts Options, mods ...world.ModuleDef) error {
+	return runServer(opts, mods, serveOutput{})
+}
+
+func runServer(opts Options, mods []world.ModuleDef, out serveOutput) error {
 	tel, err := telemetry.New(telemetry.Options{
 		ServiceName: serviceName(opts),
+		LogOutput:   out.logs,
 		SentryTags:  map[string]string{"project": opts.Project, "shard_id": opts.ShardID},
 	})
 	if err != nil {
@@ -116,7 +122,7 @@ func Run(opts Options, mods ...world.ModuleDef) error {
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}
 
-	if err := h.Serve(ctx); err != nil {
+	if err := h.serve(ctx, out.ready); err != nil {
 		opts.Log.Error().Err(err).Msg("the shard stopped")
 		tel.CaptureException(context.Background(), err)
 
@@ -618,6 +624,10 @@ func (h *Server) SimVersion() [32]byte {
 // twice, which matches world.ErrShardHalted, a journal that failed, a link that could not
 // recover. A host is served once.
 func (h *Server) Serve(ctx context.Context) error {
+	return h.serve(ctx, nil)
+}
+
+func (h *Server) serve(ctx context.Context, ready io.Writer) error {
 	if !h.lifecycle.CompareAndSwap(serverBooted, serverServing) {
 		if h.lifecycle.Load() == serverClosed {
 			return errors.New("host: the shard is closed")
@@ -638,24 +648,38 @@ func (h *Server) Serve(ctx context.Context) error {
 
 	loopDone := make(chan error, 1)
 
-	go func() { loopDone <- h.run(ctx) }()
-
-	line := h.log.Info().Str("address", h.listener.Addr().String())
-	if management := h.ManagementAddr(); management != nil {
-		line = line.Str("management_address", management.String())
-	}
-
-	line.Int("tick_rate", h.opts.TickRate).Uint64("tick", uint64(h.recovery.Tick)).Msg("the shard is serving")
+	first := make(chan struct{})
+	go func() { loopDone <- h.run(ctx, first) }()
 
 	var err error
 
-	select {
-	case err = <-loopDone:
-	case serverErr := <-serverDone:
-		// The server only returns when it is closed, and nothing has closed it yet.
-		cancel()
+	for {
+		select {
+		case <-first:
+			// Output belongs to the serving goroutine. A slow log or pipe
+			// must never hold the simulation between two ticks.
+			first = nil
 
-		err = errors.Join(fmt.Errorf("host: the HTTP server stopped: %w", serverErr), <-loopDone)
+			if ctx.Err() != nil {
+				continue
+			}
+
+			if err = h.announce(ready); err == nil {
+				continue
+			}
+
+			cancel()
+
+			err = errors.Join(err, <-loopDone)
+		case err = <-loopDone:
+		case serverErr := <-serverDone:
+			// Nothing has closed the HTTP server yet.
+			cancel()
+
+			err = errors.Join(fmt.Errorf("host: the HTTP server stopped: %w", serverErr), <-loopDone)
+		}
+
+		break
 	}
 
 	if err != nil {
@@ -663,6 +687,23 @@ func (h *Server) Serve(ctx context.Context) error {
 	}
 
 	return errors.Join(err, h.shutdown())
+}
+
+func (h *Server) announce(ready io.Writer) error {
+	if ready != nil {
+		if err := h.reportReady(ready); err != nil {
+			return err
+		}
+	}
+
+	line := h.log.Info().Str("address", h.Addr().String())
+	if management := h.ManagementAddr(); management != nil {
+		line = line.Str("management_address", management.String())
+	}
+
+	line.Int("tick_rate", h.opts.TickRate).Uint64("tick", uint64(h.recovery.Tick)).Msg("the shard is serving")
+
+	return nil
 }
 
 // shutdown ends the sessions, the server and the journal, once the tick loop has stopped.

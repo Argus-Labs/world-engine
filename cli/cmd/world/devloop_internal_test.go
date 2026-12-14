@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -538,6 +539,50 @@ func (p *devProject) runShard(t *testing.T, dir string) (uint64, uint64) {
 	return reply.Tick, last
 }
 
+// Isolated runs leave the project alone and report readiness even when
+// log formatting changes. Explicit journals must never become disposable.
+func TestEphemeralDev(t *testing.T) {
+	p := scaffoldBasic(t)
+	temp := t.TempDir()
+	p.env = p.envWith("TMPDIR="+temp, "LOG_FORMAT=pretty")
+
+	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)
+	defer cancel()
+
+	s := p.startDev(ctx, t, []string{"--ephemeral", "--no-debug"})
+	require.Equal(t, "mygame", s.ready.Project)
+	require.Equal(t, "game", s.ready.Shard)
+	require.Equal(t, devLoopTickRate, s.ready.TickRate)
+	require.Empty(t, s.ready.Management)
+	require.Equal(t, temp, filepath.Dir(s.ready.Journal))
+	require.FileExists(t, filepath.Join(s.ready.Journal, "host.json"))
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.url+"/readyz", nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	s.stop(ctx, t)
+	require.NoDirExists(t, s.ready.Journal)
+	require.NoDirExists(t, filepath.Join(p.dir, "journal"))
+
+	out, code := p.world(t, "dev", "--ephemeral", "--journal", p.dir, "--json")
+	require.Equal(t, 2, code)
+	require.Empty(t, out)
+	require.FileExists(t, filepath.Join(p.dir, "world.toml"))
+
+	// A boot error emits no ready event and also removes the temporary journal.
+	p.env = p.envWith("WORLD_LISTEN=not-an-address")
+	out, code = p.world(t, "dev", "--ephemeral", "--json")
+	require.NotZero(t, code)
+	require.Empty(t, out)
+
+	left, err := filepath.Glob(filepath.Join(temp, "world-dev-*"))
+	require.NoError(t, err)
+	require.Empty(t, left)
+}
+
 // shardProcess is a shard of the project, serving: the go command and the binary it runs.
 type shardProcess struct {
 	// url is the base URL of the shard's services, and management its management listener's.
@@ -545,6 +590,8 @@ type shardProcess struct {
 
 	cmd     *exec.Cmd
 	output  *shardOutput
+	stdout  *shardOutput
+	ready   servedAt
 	exited  chan error
 	stopped bool
 }
@@ -554,12 +601,20 @@ type shardProcess struct {
 func (p *devProject) startShard(ctx context.Context, t *testing.T, shard string, env ...string) *shardProcess {
 	t.Helper()
 
+	return p.startDev(ctx, t, []string{shard}, env...)
+}
+
+func (p *devProject) startDev(ctx context.Context, t *testing.T, args []string, env ...string) *shardProcess {
+	t.Helper()
+
 	self, err := os.Executable()
 	require.NoError(t, err)
 
+	line := make(chan string, 1)
 	s := &shardProcess{
-		cmd:    exec.Command(self, "dev", shard), // #nosec G204 -- this test binary, run as the CLI
-		output: &shardOutput{serving: make(chan servedAt, 1)},
+		cmd:    exec.Command(self, append([]string{"dev", "--json"}, args...)...), // #nosec G204 -- this test binary
+		stdout: &shardOutput{line: line},
+		output: &shardOutput{},
 		exited: make(chan error, 1),
 	}
 
@@ -569,7 +624,7 @@ func (p *devProject) startShard(ctx context.Context, t *testing.T, shard string,
 	// The management listener's default, 127.0.0.1:5001, is one per machine.
 	listen := []string{"WORLD_LISTEN=127.0.0.1:0", "WORLD_MANAGEMENT_LISTEN=127.0.0.1:0"}
 	s.cmd.Env = p.envWith(slices.Concat(listen, []string{envRunCLI + "=1", envDelegated + "=1"}, env)...)
-	s.cmd.Stdout, s.cmd.Stderr = s.output, s.output
+	s.cmd.Stdout, s.cmd.Stderr = s.stdout, s.output
 
 	require.NoError(t, s.cmd.Start())
 
@@ -585,8 +640,15 @@ func (p *devProject) startShard(ctx context.Context, t *testing.T, shard string,
 	})
 
 	select {
-	case at := <-s.output.serving:
-		s.url, s.management = "http://"+at.address, "http://"+at.management
+	case out := <-line:
+		decodeOnly(t, out, &s.ready)
+		require.Equal(t, "ready", s.ready.Event)
+		require.NotEmpty(t, s.ready.Address)
+
+		s.url = "http://" + s.ready.Address
+		if s.ready.Management != "" {
+			s.management = "http://" + s.ready.Management
+		}
 	case err := <-s.exited:
 		s.stopped = true
 
@@ -616,6 +678,9 @@ func (s *shardProcess) stop(ctx context.Context, t *testing.T) {
 		require.FailNowf(t, "the shard did not stop", "%s", s.output.String())
 	}
 
+	var got servedAt
+	decodeOnly(t, s.stdout.String(), &got)
+	assert.Equal(t, s.ready, got)
 	assert.Contains(t, s.output.String(), "the shard stopped cleanly")
 	assert.NotContains(t, s.output.String(), "exit status", "the shard's binary failed")
 }
@@ -639,19 +704,21 @@ func waitForTick(ctx context.Context, t *testing.T, client *shardclient.Client, 
 	}
 }
 
-// shardOutput is what a shard process writes, read as it comes for the addresses it serves on.
-type shardOutput struct {
-	mu sync.Mutex
-	// all is everything written, for a failure's report, and line the line being written.
-	all, line bytes.Buffer
-	// serving receives the addresses from the host's "the shard is serving" log line, once.
-	serving chan servedAt
-	found   bool
+// A launcher reads a single ready event independently of any log output.
+type servedAt struct {
+	Event      string `json:"event"`
+	Address    string `json:"address"`
+	Management string `json:"management_address"`
+	Project    string `json:"project"`
+	Shard      string `json:"shard"`
+	TickRate   int    `json:"tick_rate"`
+	Journal    string `json:"journal"`
 }
 
-// servedAt is where a shard serves: the address players reach, and its management listener.
-type servedAt struct {
-	address, management string
+type shardOutput struct {
+	mu   sync.Mutex
+	all  bytes.Buffer
+	line chan<- string
 }
 
 func (o *shardOutput) Write(p []byte) (int, error) {
@@ -660,26 +727,10 @@ func (o *shardOutput) Write(p []byte) (int, error) {
 
 	o.all.Write(p)
 
-	for _, b := range p {
-		if b != '\n' {
-			o.line.WriteByte(b)
+	if o.line != nil && bytes.IndexByte(p, '\n') >= 0 {
+		o.line <- o.all.String()
 
-			continue
-		}
-
-		// The host logs JSON lines.
-		var entry struct {
-			Message    string `json:"message"`
-			Address    string `json:"address"`
-			Management string `json:"management_address"`
-		}
-
-		if !o.found && json.Unmarshal(o.line.Bytes(), &entry) == nil && entry.Message == "the shard is serving" {
-			o.found = true
-			o.serving <- servedAt{address: entry.Address, management: entry.Management}
-		}
-
-		o.line.Reset()
+		o.line = nil
 	}
 
 	return len(p), nil

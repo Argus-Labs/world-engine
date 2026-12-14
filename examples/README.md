@@ -27,7 +27,8 @@ For Gold Rush, run `npm run arena` and open the Vite URL in two tabs.
 To use Unity as the second player, follow the [arena setup](../docs/world/clients.mdx#shared-arena).
 Copy the [whole Unity folder](arena/client/unity) into Assets, including `Generated/`.
 
-Both launchers start a temporary local shard. To use an existing one, set
+Both launchers run `world dev --ephemeral --json` and wait for the first successful tick.
+The CLI cleans up the temporary journal when the game stops. To use an existing one, set
 `WORLD_URL` to its address. For example, run `world dev` in `arcade/` and
 `WORLD_URL=http://127.0.0.1:5000 npm run arcade` in this folder.
 

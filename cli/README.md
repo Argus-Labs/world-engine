@@ -33,6 +33,8 @@ stack is unreleased.
   Use `world vet --json` for structured findings and `world schedule` for system order.
 - Run `world dev [shard]` to serve one shard on loopback. It runs in the foreground
   with debugging enabled. Restart after edits. Pass `--journal DIR` for a separate history.
+  For a disposable playtest, use `world dev --ephemeral`. It removes the temporary
+  journal on exit. Leave `--journal` and `WORLD_JOURNAL_DIR` unset in that mode.
 
 Both `world dev` and `world start` read `[auth]` from `world.toml`. To use Argus
 accounts, set `mode = "argus"` and `url` to your Argus service root. Both commands
@@ -52,6 +54,27 @@ For a custom management address, use `--url http://HOST:PORT` instead of `--loca
 Stop with Ctrl+C, then run `world replay --journal journal/game` for the default game.
 Replay verifies the build and configuration that wrote the journal. Keep the same shard
 ID and environment. See the [quickstart](../docs/quickstart.mdx) for a complete feature.
+
+## Start a shard from a test or client launcher
+
+```sh
+world dev --ephemeral --json --listen 127.0.0.1:0 --management 127.0.0.1:0
+```
+
+Read one line from stdout while the process stays running. After the first successful
+tick the CLI reports `event: "ready"`, the actual `address`, `tick_rate`, and `journal`
+directory. A configured project adds `project` and `shard`. The optional
+`management_address` is present only if that listener is running. Both addresses
+include the port. The launcher can now connect its client to `http://<address>`.
+See the [example launcher](../examples/tools/shard.ts).
+
+Logs go to stderr at any log level or format. Keep game output on stderr too.
+If the process exits before readiness, read stderr for the failure. Send SIGINT
+or SIGTERM and wait for exit to finish cleanup.
+
+For ongoing [health checks](../docs/world/journal.mdx#health-checks), use the
+player port's `/readyz` and `/livez`. Docker status and reload check `/readyz`
+and also accept 404 from older shards without this endpoint.
 
 ## Run the whole project
 

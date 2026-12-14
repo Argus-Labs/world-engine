@@ -60,7 +60,12 @@ project name would otherwise be a Docker built-in).
 world dev <shard>
 ```
 
-- Omit the ID for a single shard. This stays attached. Wait for the serving log before debugging.
+- Omit the ID for a single shard. This stays attached.
+- For an isolated test, use `world dev --ephemeral --json --listen 127.0.0.1:0 --management 127.0.0.1:0`
+  with `WORLD_JOURNAL_DIR` unset. Read the first stdout line for the ready event, `address`
+  and `management_address`. The temporary journal is removed on exit.
+- Probe `/readyz` on the player port before connecting. A paused shard stays live at `/livez` and
+  returns 503 at `/readyz` until a tick runs after resume.
 - Use `world debug step --local --ticks 5 --json` on the default management port.
 - The shard logs `the shard is serving` with its address, and its management listener as
   `management_address`. Ctrl+C stops it cleanly.

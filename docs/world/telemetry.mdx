@@ -23,6 +23,8 @@ The host reads the variables of package `internal/telemetry`:
 An endpoint is a `host:port`, sent in plaintext, or a URL: `https://` turns on TLS.
 `OTEL_EXPORTER_OTLP_INSECURE`, and its `_TRACES_` and `_METRICS_` forms, choose plaintext or TLS for
 a `host:port`. `world start` turns tracing off and logs in the `pretty` format.
+`world dev` sends traces only if you supply a collector. With `world dev --json`,
+the ready event goes to stdout and logs go to stderr.
 
 ## Metrics
 

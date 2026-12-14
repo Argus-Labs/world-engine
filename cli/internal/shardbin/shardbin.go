@@ -189,8 +189,12 @@ func PackageOf(shard worldtoml.Shard) string {
 
 // Serve runs a shard in its default serving mode. Ctrl+C must reach the shard
 // so it can sync its journal before the Go process exits.
-func Serve(ctx context.Context, t Target, stdout, stderr io.Writer) error {
-	return run(ctx, t, stdout, stderr)
+func Serve(ctx context.Context, t Target, stdout, stderr io.Writer, asJSON bool) error {
+	if asJSON {
+		return run(ctx, t, stdout, stderr, true, "--json")
+	}
+
+	return run(ctx, t, stdout, stderr, true)
 }
 
 // Run runs one mode of the shard binary and waits for it: `go run <package> <mode> <args>` in
@@ -201,18 +205,17 @@ func Serve(ctx context.Context, t Target, stdout, stderr io.Writer) error {
 // built. `go run` exits with status 1 whatever status the binary exited with, so the caller
 // reads the mode's answer from what it printed, not from the error.
 func Run(ctx context.Context, t Target, stdout, stderr io.Writer, mode string, args ...string) error {
-	return run(ctx, t, stdout, stderr, append([]string{mode}, args...)...)
+	return run(ctx, t, stdout, stderr, false, append([]string{mode}, args...)...)
 }
 
 // Serving, schedule and replay must use exactly the same build. The journal
 // verifies the executable hash, including the Go command's link options.
-func run(ctx context.Context, t Target, stdout, stderr io.Writer, args ...string) error {
+func run(ctx context.Context, t Target, stdout, stderr io.Writer, serving bool, args ...string) error {
 	// #nosec G204 -- the package and arguments are selected by this project and its user.
 	cmd := exec.CommandContext(ctx, "go", append([]string{"run", t.Package}, args...)...)
 	cmd.Dir = t.Dir
 	cmd.Env = append(cmd.Environ(), t.Env...)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	serving := len(args) == 0
 	manageShard(cmd, serving)
 
 	if !serving {

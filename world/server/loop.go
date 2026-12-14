@@ -45,7 +45,7 @@ type loop struct {
 }
 
 // run is the tick loop. It returns when ctx ends, or with the error that stopped the shard.
-func (h *Server) run(ctx context.Context) (err error) {
+func (h *Server) run(ctx context.Context, first chan<- struct{}) (err error) {
 	l := &h.loop
 
 	defer close(l.stopped)
@@ -91,6 +91,11 @@ func (h *Server) run(ctx context.Context) (err error) {
 			if l.failed == nil {
 				h.health.progress()
 				h.health.playing.Store(!l.paused)
+
+				if first != nil && !l.paused {
+					close(first)
+					first = nil
+				}
 			}
 
 			next = h.schedule(timer, next, interval)

@@ -3,7 +3,6 @@ package telemetry
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"runtime/debug"
 	"sync"
@@ -259,16 +258,18 @@ func newTracerProvider(
 
 // newLogger creates a logger with the validated level and format from cfg.
 func newLogger(cfg resolvedConfig) zerolog.Logger {
-	var writer io.Writer
+	writer := cfg.logOutput
+	if writer == nil {
+		writer = os.Stdout
+	}
 
 	switch cfg.logFormat {
 	case LogFormatPretty:
 		writer = zerolog.ConsoleWriter{
-			Out:        os.Stdout,
+			Out:        writer,
 			TimeFormat: time.RFC3339,
 		}
-	case LogFormatJSON:
-		writer = os.Stdout
+	case LogFormatJSON: // Write directly to the configured stream.
 	case LogFormatUndefined:
 		assert.That(false, "unreachable")
 	}

@@ -161,6 +161,7 @@ func TestMainRefusesWhatItDoesNotKnow(t *testing.T) {
 
 	for _, args := range [][]string{
 		{"serve"},
+		{"--json", "extra"},
 		{"schedule", "--yaml"},
 		{"schedule", "extra"},
 		{"version", "extra"},

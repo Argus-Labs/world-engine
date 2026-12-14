@@ -66,7 +66,9 @@ world dev
 ```
 
 The server logs `the shard is serving` and advances the world 20 ticks per second. Every tick goes to the
-journal in `./journal/game`, which you can replay later. The debug service is on the shard's management
+journal in `./journal/game`, which you can replay later. For a throwaway playtest,
+`world dev --ephemeral` uses a separate temporary journal and removes it on exit.
+The debug service is on the shard's management
 listener, `127.0.0.1:5001` unless `WORLD_MANAGEMENT_LISTEN` names another address, and not on
 the address players connect to. From another terminal, pause the shard, step it one tick at a
 time, and let it go:
@@ -323,7 +325,7 @@ journal: see [When a rebuilt shard refuses its journal](/world/journal#when-a-re
     What a shard keeps, what a restart recovers, and how to change a running game
   </Card>
   <Card title="Clients" icon="plug" href="/world/clients">
-    The Go and C# (Unity) clients, and what JavaScript has
+    Go, TypeScript, Three.js and Unity clients
   </Card>
   <Card title="Telemetry" icon="chart-line" href="/world/telemetry">
     The metrics and spans a shard exports

@@ -25,7 +25,11 @@
 // is the whole of it: errors and usage go to standard error, and logs go where telemetry sends
 // them.
 //
-// With no mode, Main serves the shard: Run(opts, mods...). It prints nothing, and exits with
+// With no mode, Main serves the shard. With --json it sends logs to stderr and prints
+// one JSON line after the first successful tick. It contains event ("ready"), address,
+// tick_rate, journal and, when set, project, shard and management_address. Both
+// addresses are host:port after binding. Keep stdout free of other output in this mode.
+// Without --json the usual logging destination applies. The process exits with
 // ExitOK after a clean stop on SIGINT or SIGTERM, with ExitUsage when the shard could not start,
 // and with ExitFailed when it started and stopped by itself, which a shard that halted does.
 //

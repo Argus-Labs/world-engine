@@ -32,9 +32,11 @@ const (
 	ExitUnverified = 3
 )
 
-const usage = `usage: <game> [mode]
+const usage = `usage: <game> [--json | mode]
 
 With no mode the game serves its shard, configured from the environment, until it is told to stop.
+
+With --json it prints one ready event after the first tick and writes logs to stderr.
 
 Modes:
   replay --journal <dir> [--from N] [--to N] [--digests | --json] [--allow-unverified]
@@ -54,8 +56,13 @@ func Main(opts Options, mods ...world.ModuleDef) {
 
 // run is Main with explicit arguments and streams, returning the exit code.
 func run(args []string, stdout, stderr io.Writer, opts Options, mods []world.ModuleDef) int {
-	if len(args) == 0 {
-		if err := Run(opts, mods...); err != nil {
+	if len(args) == 0 || (len(args) == 1 && (args[0] == "--json" || args[0] == "-json")) {
+		var out serveOutput
+		if len(args) > 0 {
+			out = serveOutput{ready: stdout, logs: stderr}
+		}
+
+		if err := runServer(opts, mods, out); err != nil {
 			fmt.Fprintln(stderr, err)
 
 			if isUsage(err) {
@@ -105,6 +112,36 @@ func run(args []string, stdout, stderr io.Writer, opts Options, mods []world.Mod
 
 		return ExitUsage
 	}
+}
+
+// A zero serveOutput uses the normal logging destination. In JSON mode
+// stdout belongs to the launcher, independently of logging format or level.
+type serveOutput struct {
+	ready, logs io.Writer
+}
+
+func (h *Server) reportReady(w io.Writer) error {
+	report := struct {
+		Event      string `json:"event"`
+		Project    string `json:"project,omitempty"`
+		Shard      string `json:"shard,omitempty"`
+		Address    string `json:"address"`
+		Management string `json:"management_address,omitempty"`
+		TickRate   int    `json:"tick_rate"`
+		Journal    string `json:"journal"`
+	}{
+		Event: "ready", Project: h.opts.Project, Shard: h.opts.ShardID,
+		Address: h.Addr().String(), TickRate: h.opts.TickRate, Journal: h.opts.JournalDir,
+	}
+	if management := h.ManagementAddr(); management != nil {
+		report.Management = management.String()
+	}
+
+	if err := json.NewEncoder(w).Encode(report); err != nil {
+		return fmt.Errorf("host: report shard readiness: %w", err)
+	}
+
+	return nil
 }
 
 // errUsage marks an error of configuration, as opposed to a shard that started and then stopped.

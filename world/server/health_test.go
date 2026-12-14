@@ -120,15 +120,21 @@ func TestClosedServerCannotBeServed(t *testing.T) {
 
 func TestServeAndCloseHaveOneOwner(t *testing.T) {
 	t.Parallel()
+
 	mods := game(1)
+
 	opts := options(t, t.TempDir(), mods)
 	for range 8 {
 		h := boot(t, opts, mods).host
 		ctx, cancel := context.WithCancel(t.Context())
+
 		done := make(chan error, 1)
 		go func() { done <- h.Serve(ctx) }()
+
 		closeErr := h.Close()
+
 		cancel()
+
 		serveErr := <-done
 		if closeErr == nil {
 			require.ErrorContains(t, serveErr, "closed")
