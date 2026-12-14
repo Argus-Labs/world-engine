@@ -32,15 +32,19 @@ cd ..
 world setup my-game -t basic --template-dir "$engine"
 cd my-game
 world check
-world dev --ephemeral
+world dev --watch
 ```
 
 The basic starter includes players, health and commands. Use `-t bare` for
 the [quickstart](/quickstart), or `-t demo` for a game and chat running on
 separate shards. `world setup` prints the template source and engine version.
 
-Press <kbd>Ctrl+C</kbd> to stop. A run with `--ephemeral` removes its temporary
-journal on exit. Use `world dev` without that flag to keep the journal for replay.
+Add `--client typescript` or `--client csharp` to setup to generate
+[client bindings](/world/clients#keep-bindings-in-sync).
+
+Save a Go file to regenerate bindings and restart a fresh playtest.
+Press <kbd>Ctrl+C</kbd> to stop. To keep a run for replay, start it with
+`world dev` and run `world replay --local` after stopping.
 
 ## Keep versions together
 

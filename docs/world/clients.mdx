@@ -38,6 +38,7 @@ csharp = "client/unity/Generated"
 ```
 
 Run `world gen` after changing a schema and commit the generated files.
+`world dev --watch` runs this step automatically before each playtest.
 Both `world gen --check` and `world check` report missing or stale bindings.
 A command-line output path overrides that language for one run. Server-only
 projects can omit the section. The CLI leaves renderer startup to your game.

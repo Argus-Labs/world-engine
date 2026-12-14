@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -199,14 +200,52 @@ func PackageOf(shard worldtoml.Shard) string {
 	return "./" + path
 }
 
-// Serve runs a shard in its default serving mode. Ctrl+C must reach the shard
-// so it can sync its journal before the Go process exits.
-func Serve(ctx context.Context, t Target, stdout, stderr io.Writer, asJSON bool) error {
-	if asJSON {
-		return run(ctx, t, stdout, stderr, true, "--json")
+// BuildDev compiles a disposable playtest before stopping the previous one.
+// A persistent journal needs the exact go run build that replay uses.
+func BuildDev(ctx context.Context, t Target, dir string, stderr io.Writer) (string, error) {
+	binary := filepath.Join(dir, "game")
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
 	}
 
-	return run(ctx, t, stdout, stderr, true)
+	// #nosec G204 -- the project selects the same package as go run.
+	cmd := exec.CommandContext(ctx, "go", "build", "-o", binary, "--", t.Package)
+	cmd.Dir, cmd.Stderr = t.Dir, stderr
+	manageShard(cmd, false)
+
+	if err := cmd.Run(); err != nil {
+		return "", eris.Wrapf(err, "go build %s", t.Package)
+	}
+
+	// Building a non-main package can succeed but produces an archive.
+	if _, err := exec.LookPath(binary); err != nil {
+		return "", eris.Errorf("shard %s must point to a package main", t.Package)
+	}
+
+	return binary, nil
+}
+
+// Serve runs the playtest built by BuildDev, or go run when binary is empty.
+func Serve(ctx context.Context, t Target, binary string, stdout, stderr io.Writer, asJSON bool) error {
+	var args []string
+	if asJSON {
+		args = []string{"--json"}
+	}
+
+	if binary == "" {
+		return run(ctx, t, stdout, stderr, true, args...)
+	}
+
+	// #nosec G204 -- BuildDev produced this executable in our temporary directory.
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.WaitDelay = waitDelay
+	// Windows only delivers console interrupts. Keep CommandContext's
+	// default kill for restarts of a disposable, directly launched child.
+	if runtime.GOOS != "windows" {
+		manageShard(cmd, true)
+	}
+
+	return execute(ctx, t, cmd, stdout, stderr)
 }
 
 // Run runs one mode of the shard binary and waits for it: `go run <package> <mode> <args>` in
@@ -220,27 +259,22 @@ func Run(ctx context.Context, t Target, stdout, stderr io.Writer, mode string, a
 	return run(ctx, t, stdout, stderr, false, append([]string{mode}, args...)...)
 }
 
-// Serving, schedule and replay must use exactly the same build. The journal
+// Persistent serving, schedule and replay must use exactly the same build. The journal
 // verifies the executable hash, including the Go command's link options.
 func run(ctx context.Context, t Target, stdout, stderr io.Writer, serving bool, args ...string) error {
 	// #nosec G204 -- the package and arguments are selected by this project and its user.
 	cmd := exec.CommandContext(ctx, "go", append([]string{"run", t.Package}, args...)...)
-	cmd.Dir = t.Dir
-	cmd.Env = append(cmd.Environ(), t.Env...)
-	cmd.Stdout, cmd.Stderr = stdout, stderr
 	manageShard(cmd, serving)
 
 	if !serving {
 		cmd.WaitDelay = waitDelay
 	}
 
-	err := cmd.Run()
+	if err := execute(ctx, t, cmd, stdout, stderr); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-
-	if err != nil {
 		mode := "serve"
 		if !serving {
 			mode = args[0]
@@ -250,6 +284,19 @@ func run(ctx context.Context, t Target, stdout, stderr io.Writer, serving bool, 
 	}
 
 	return nil
+}
+
+func execute(ctx context.Context, t Target, cmd *exec.Cmd, stdout, stderr io.Writer) error {
+	cmd.Dir = t.Dir
+	cmd.Env = append(cmd.Environ(), t.Env...)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	err := cmd.Run()
+
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	return err
 }
 
 // Diagnostics returns what a run wrote to standard error, without the line the go command adds

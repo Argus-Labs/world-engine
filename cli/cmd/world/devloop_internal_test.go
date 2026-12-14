@@ -665,6 +665,18 @@ func (p *devProject) startDev(ctx context.Context, t *testing.T, args []string, 
 func (s *shardProcess) stop(ctx context.Context, t *testing.T) {
 	t.Helper()
 
+	s.interrupt(ctx, t)
+
+	var got servedAt
+	decodeOnly(t, s.stdout.String(), &got)
+	assert.Equal(t, s.ready, got)
+	assert.Contains(t, s.output.String(), "the shard stopped cleanly")
+	assert.NotContains(t, s.output.String(), "exit status", "the shard's binary failed")
+}
+
+func (s *shardProcess) interrupt(ctx context.Context, t *testing.T) {
+	t.Helper()
+
 	require.NoError(t, syscall.Kill(-s.cmd.Process.Pid, syscall.SIGINT))
 
 	select {
@@ -677,12 +689,6 @@ func (s *shardProcess) stop(ctx context.Context, t *testing.T) {
 	case <-ctx.Done():
 		require.FailNowf(t, "the shard did not stop", "%s", s.output.String())
 	}
-
-	var got servedAt
-	decodeOnly(t, s.stdout.String(), &got)
-	assert.Equal(t, s.ready, got)
-	assert.Contains(t, s.output.String(), "the shard stopped cleanly")
-	assert.NotContains(t, s.output.String(), "exit status", "the shard's binary failed")
 }
 
 // waitForTick waits until the shard has committed the tick, and returns the tick it is at.
@@ -1021,4 +1027,87 @@ func TestNestedProjectLoop(t *testing.T) {
 
 	_, code = game.world(t, "replay", "--local", "--journal", s.ready.Journal)
 	require.Equal(t, 2, code)
+}
+
+func TestDevWatch(t *testing.T) {
+	p := scaffoldBasic(t)
+	dir := t.TempDir()
+	p.env = p.envWith("TMPDIR=" + dir)
+	settings := filepath.Join(p.dir, "world.toml")
+	config := readFile(t, settings) + "\n[clients]\ntypescript = 'client/web'\ncsharp = 'client/unity'\n"
+	require.NoError(t, os.WriteFile(settings, []byte(config), 0o600))
+
+	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)
+	defer cancel()
+
+	s := p.startDev(ctx, t, []string{"--watch"})
+	require.FileExists(t, filepath.Join(p.dir, "client/web/game.gen.ts"))
+	require.FileExists(t, filepath.Join(p.dir, "client/unity/Game.g.cs"))
+
+	types := filepath.Join(p.dir, "server/game/types.go")
+	source := readFile(t, types)
+	write := func(file, content string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(file, []byte(content), 0o600))
+	}
+	waitFor := func(test func() bool) {
+		t.Helper()
+		require.Eventuallyf(t, test, time.Minute, 20*time.Millisecond, "watch output: %s", s.output)
+	}
+	alive := func(event servedAt) {
+		t.Helper()
+
+		client := shardclient.New("http://"+event.Address, shardclient.Management{URL: "http://" + event.Management})
+		_, _, err := client.Status(ctx)
+		require.NoError(t, err)
+	}
+
+	// Failed generation or compilation must not evict a working playtest.
+	write(types, source+"\nvar _ = doesNotExist\n")
+	waitFor(func() bool { return strings.Contains(s.output.String(), "Waiting for edits.") })
+	require.Contains(t, s.output.String(), "doesNotExist")
+	alive(s.ready)
+	require.FileExists(t, filepath.Join(s.ready.Journal, "host.json"))
+
+	write(types, strings.Replace(source, "HP int", "HP int\n\tBonus int", 1))
+	waitFor(func() bool { return strings.Count(s.stdout.String(), "\n") >= 2 })
+
+	events := strings.Split(strings.TrimSpace(s.stdout.String()), "\n")
+	require.Len(t, events, 2)
+
+	var next servedAt
+	decodeOnly(t, events[1], &next)
+	require.Equal(t, "ready", next.Event)
+	require.NotEqual(t, s.ready.Journal, next.Journal)
+	require.NoDirExists(t, s.ready.Journal)
+	require.Contains(t, readFile(t, filepath.Join(p.dir, "client/web/game.gen.ts")), "Bonus")
+	require.Contains(t, readFile(t, filepath.Join(p.dir, "client/unity/Game.g.cs")), "Bonus")
+
+	// Removing the new field requires an explicit protocol decision.
+	write(types, source)
+	waitFor(func() bool { return strings.Contains(s.output.String(), "BREAKING") })
+	alive(next)
+	s.interrupt(ctx, t)
+	require.Equal(t, 2, strings.Count(s.stdout.String(), "\n"))
+	require.NoDirExists(t, filepath.Join(p.dir, "journal"))
+	left, err := filepath.Glob(filepath.Join(dir, "world-dev-*"))
+	require.NoError(t, err)
+	require.Empty(t, left)
+}
+
+func TestDevWatchRejectsPersistentStorageAndUndeclaredPackages(t *testing.T) {
+	t.Parallel()
+	p := scaffoldBasic(t)
+
+	for _, args := range [][]string{{"--journal", "saved"}, {"./server"}} {
+		out, code := p.world(t, append([]string{"dev", "--watch", "--json"}, args...)...)
+		require.Equal(t, 2, code)
+		require.Empty(t, out)
+	}
+
+	p.env = p.envWith("WORLD_JOURNAL_DIR=saved")
+	out, code := p.world(t, "dev", "--watch", "--json")
+	require.Equal(t, 2, code)
+	require.Empty(t, out)
+	require.NoDirExists(t, filepath.Join(p.dir, "saved"))
 }

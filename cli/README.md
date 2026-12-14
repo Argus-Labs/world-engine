@@ -10,7 +10,7 @@ go install ./cli/cmd/world
 world setup my-game --template-dir .
 cd my-game
 world check
-world dev
+world dev --watch
 ```
 
 Put `$(go env GOPATH)/bin` on your PATH. Inside a game, `world` selects the version
@@ -30,6 +30,17 @@ run it separately. Omit `--client` for a server-only project.
 
 ## Edit and verify
 
+- Run `world dev --watch [shard]` for a loopback playtest. It runs `world gen`
+  for the project, builds the selected shard and starts it. Save a Go source file
+  to repeat that sequence. Each successful restart disconnects players and starts
+  a fresh temporary journal. Generation or build errors leave the last working
+  process running. Fix the error and save again. Review the generated diff before
+  committing. A breaking schema edit still needs an explicit `world gen` decision.
+- Watch mode requires a shard declared in `world.toml`. It watches the project
+  tree for Go sources, module files, `world.toml` and wire locks. It ignores tests,
+  generated Go codecs, `client/`, hidden files, dependencies and journal directories.
+  Run your client separately. Restart manually for changes outside the project
+  tree, embedded assets or environment variables.
 - Run `world gen` after changing registered types. Review and commit the generated
   lock, Go codecs and protobuf schema. The command checks each shard tree in
   `world.toml` separately. Pass packages explicitly for a custom layout, for example
@@ -45,10 +56,11 @@ run it separately. Omit `--client` for a server-only project.
   the locks it compared and flags new paths without a previous lock. For a moved
   lock, give the old path explicitly, such as `--released v1:server/game/world.lock`.
   A missing explicit path fails the check.
-- Run `world dev [shard]` to serve one shard on loopback. It runs in the foreground
+- Run `world dev [shard]` to keep the journal for replay. It runs in the foreground
   with debugging enabled. Restart after edits. Pass `--journal DIR` for a separate history.
   For a disposable playtest, use `world dev --ephemeral`. It removes the temporary
-  journal on exit. Leave `--journal` and `WORLD_JOURNAL_DIR` unset in that mode.
+  journal on exit. Leave `--journal` and `WORLD_JOURNAL_DIR` unset with either
+  `--ephemeral` or `--watch`.
 
 Run `check`, `dev`, `gen`, `vet`, `schedule` or `replay` from anywhere inside
 the game, or pass `-C DIR` to start there. The CLI finds the nearest `world.toml`
@@ -63,7 +75,8 @@ derive the game ID from `organization/project`. Explicit `WORLD_AUTH_MODE`,
 `WORLD_ARGUS_AUTH_URL` and `WORLD_ARGUS_AUTH_GAME_ID` values override these settings
 in `world dev`. See [player sign-in](../docs/world/clients.mdx#player-sign-in).
 
-In a second terminal, control the default management listener.
+After the first tick, `world dev` shows the player URL and a debug command
+for the actual management address. In a second terminal, control the default listener.
 
 ```sh
 world debug pause --local
@@ -91,6 +104,9 @@ directory. A configured project adds `project` and `shard`. The optional
 `management_address` is present only if that listener is running. Both addresses
 include the port. The launcher can now connect its client to `http://<address>`.
 See the [example launcher](../examples/tools/shard.ts).
+
+With `--watch --json`, read one JSON line per successful start. Reconnect after
+each ready event. With port zero, the new process can have different addresses.
 
 Logs go to stderr at any log level or format. Keep game output on stderr too.
 If the process exits before readiness, read stderr for the failure. Send SIGINT
