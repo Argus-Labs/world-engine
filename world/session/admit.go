@@ -199,7 +199,7 @@ type sender struct {
 	// of the identity the tick loop has seen open, or, in a memory that a recovery has rebuilt,
 	// the one of the last command of the identity that ran. Zero until there is one.
 	space uint32
-	// ring holds the most recent sequence numbers, each at index seq modulo its length.
+	// ring holds the most recent sequence numbers, indexed modulo the configured window.
 	ring []answer
 	// high is the highest sequence number taken.
 	high uint64
@@ -338,10 +338,6 @@ func (t *tickSide) attach(sess *session, now time.Time) {
 
 	// A session that ended before the tick loop saw it never existed, as far as the shard goes.
 	if sess.ctx.Err() != nil {
-		if st.idle == 0 && t.live[sess.identity] == nil {
-			st.idle = t.polls
-		}
-
 		return
 	}
 
@@ -430,6 +426,9 @@ func (t *tickSide) sender(id world.Identity) *sender {
 	st := t.mem.senders[id]
 	if st == nil {
 		st = t.mem.sender(id)
+		// A failed or cancelled opening has no replica to detach. Count a
+		// new identity as idle until it has actually attached.
+		st.idle = t.polls
 		st.tokens, st.refilled = float64(t.srv.opts.CommandBurst), t.polls
 	}
 
@@ -505,7 +504,7 @@ func (t *tickSide) admit(a *arrival) {
 		return
 	}
 
-	slot := &st.ring[a.seq%uint64(len(st.ring))]
+	slot := t.mem.slot(st, a.seq)
 
 	switch {
 	case slot.seq == a.seq:
@@ -514,7 +513,7 @@ func (t *tickSide) admit(a *arrival) {
 		t.repeat(st, slot, a)
 
 		return
-	case a.seq+uint64(len(st.ring)) <= st.high:
+	case a.seq+t.mem.window <= st.high:
 		// Too old to say whether it ran, so it does not run now. A client that keeps its numbers
 		// within the window of its oldest unanswered command never sends one.
 		a.sess.pending.Add(-1)
@@ -585,7 +584,7 @@ func (t *tickSide) reply(st *sender, seq uint64, code worldv2.ReplyCode, message
 	}
 
 	if seq != 0 {
-		st.ring[seq%uint64(len(st.ring))] = answer{seq: seq, state: answerLocal, to: to, code: code, message: message}
+		*t.mem.slot(st, seq) = answer{seq: seq, state: answerLocal, to: to, code: code, message: message}
 	}
 }
 
@@ -747,7 +746,7 @@ func (s *Server) Committed(tick world.TickNum, replies []world.Reply) []world.Re
 
 			// An answer is remembered in the sequence space its command was counted in, and nowhere else.
 			if in.space == in.from.space {
-				slot := &in.from.ring[seq%uint64(len(in.from.ring))]
+				slot := t.mem.slot(in.from, seq)
 				if slot.seq == seq {
 					*slot = answer{
 						seq: seq, state: answerShard, tick: tick,

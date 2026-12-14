@@ -215,7 +215,7 @@ func (o *Options) normalize() error {
 		o.History = processHistory()
 	}
 
-	if o.Memory.window != o.DedupeWindow {
+	if o.Memory.window != uint64(o.DedupeWindow) {
 		return fmt.Errorf("transport: the memory keeps %d numbers of an identity, and the server is configured for %d",
 			o.Memory.window, o.DedupeWindow)
 	}

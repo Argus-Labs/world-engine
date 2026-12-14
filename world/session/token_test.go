@@ -518,3 +518,32 @@ func TestSendNamesItsSequenceSpace(t *testing.T) {
 	requireReply(t, other, 2, codeOK)
 	assert.Equal(t, []uint32{1, 0, 1, 1}, h.runs(3, 4, 5, 6))
 }
+
+func TestSweepForgetsFailedAttachment(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, nil)
+	_, err := h.builder.Connect(world.PlayerIdentity("bob"), nil)
+	require.NoError(t, err)
+
+	// The new tick has not been handed to the builder. The next opening
+	// will fail before a replica is attached, so there is nothing to detach.
+	_, err = h.shard.Tick()
+	require.NoError(t, err)
+
+	c := h.open("alice", h.fresh())
+	h.poll()
+	require.Error(t, c.ended())
+	awaitStats(t, h, func(s session.Stats) bool { return s.Closed == 1 })
+
+	senders, tokens := h.srv.Remembered()
+	require.Equal(t, 1, senders)
+	require.Equal(t, 1, tokens)
+
+	h.poll()
+	h.srv.Age(1 << 30)
+	h.srv.Sweep()
+	senders, tokens = h.srv.Remembered()
+	assert.Zero(t, senders)
+	assert.Zero(t, tokens)
+}

@@ -88,7 +88,7 @@ const memoryVersion = 1
 // has it judged anew. The identities of the host and of other shards are not remembered: see the
 // links of package server.
 type Memory struct {
-	window  int
+	window  uint64
 	senders map[world.Identity]*sender
 	// sorted is scratch for AppendSnapshot.
 	sorted []*sender
@@ -105,18 +105,33 @@ func NewMemory(window int) *Memory {
 		window = DefaultDedupeWindow
 	}
 
-	return &Memory{window: window, senders: make(map[world.Identity]*sender)}
+	return &Memory{window: uint64(window), senders: make(map[world.Identity]*sender)}
 }
 
 // sender returns what is remembered of id, which is nothing yet for an identity not seen before.
 func (m *Memory) sender(id world.Identity) *sender {
 	st := m.senders[id]
 	if st == nil {
-		st = &sender{identity: id, ring: make([]answer, m.window)}
+		st = &sender{identity: id}
 		m.senders[id] = st
 	}
 
 	return st
+}
+
+// slot grows the reply history on demand. A spectator needs none, and most
+// short visits use only the first few slots. Always take the modulus against
+// the configured window so growth preserves both indexes and snapshot order.
+func (m *Memory) slot(st *sender, seq uint64) *answer {
+	index := seq % m.window
+	if index >= uint64(len(st.ring)) {
+		n := min(m.window, max(16, index+1, 2*uint64(len(st.ring))))
+		ring := make([]answer, n)
+		copy(ring, st.ring)
+		st.ring = ring
+	}
+
+	return &st.ring[index]
 }
 
 // Identities returns how many identities the memory holds something of.
@@ -175,7 +190,7 @@ func (m *Memory) record(tick world.TickNum, replies []world.Reply) {
 			st.high, st.space = 0, space
 		}
 
-		slot := &st.ring[seq%uint64(len(st.ring))]
+		slot := m.slot(st, seq)
 		if slot.seq > seq {
 			// The number is older than the window: a newer one has its place.
 			continue
@@ -308,7 +323,7 @@ func (m *Memory) restore(section []byte) error {
 		st := m.sender(id)
 		st.space, st.high = uint32(space), high
 
-		if err := restoreAnswers(&d, st); err != nil {
+		if err := m.restoreAnswers(&d, st); err != nil {
 			return err
 		}
 	}
@@ -321,7 +336,7 @@ func (m *Memory) restore(section []byte) error {
 }
 
 // restoreAnswers reads the answers a section holds for one identity into its ring.
-func restoreAnswers(d *sectionReader, st *sender) error {
+func (m *Memory) restoreAnswers(d *sectionReader, st *sender) error {
 	for range d.count() {
 		a := answer{state: answerShard}
 		a.seq = d.uvarint()
@@ -340,11 +355,11 @@ func restoreAnswers(d *sectionReader, st *sender) error {
 
 		// A memory written with a larger window than this one keeps what still fits: the numbers
 		// within this window of the highest.
-		if a.seq+uint64(len(st.ring)) <= st.high {
+		if a.seq+m.window <= st.high {
 			continue
 		}
 
-		if slot := &st.ring[a.seq%uint64(len(st.ring))]; slot.seq < a.seq {
+		if slot := m.slot(st, a.seq); slot.seq < a.seq {
 			*slot = a
 		}
 	}
