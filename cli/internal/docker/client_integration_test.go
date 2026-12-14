@@ -19,7 +19,7 @@ import (
 )
 
 // TestBuildWorldImages_BareBoneTemplate builds the real starter against this checkout.
-// Vendor in the disposable project because Docker cannot follow a local replace outside it.
+// The build must package the local replacement without touching the project.
 func TestBuildWorldImages_BareBoneTemplate(t *testing.T) {
 	root, err := filepath.Abs("../../..")
 	require.NoError(t, err)
@@ -29,14 +29,11 @@ func TestBuildWorldImages_BareBoneTemplate(t *testing.T) {
 	_, err = scaffold.Instantiate(t.Context(), *bare, scaffold.Source{Dir: root}, templateDir)
 	require.NoError(t, err)
 
-	for _, step := range []string{"tidy", "vendor"} {
-		cmd := exec.CommandContext(t.Context(), "go", "mod", step)
-		cmd.Dir = templateDir
-
-		cmd.Env = append(os.Environ(), "GOWORK=off")
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "go mod %s: %s", step, out)
-	}
+	cmd := exec.CommandContext(t.Context(), "go", "mod", "tidy")
+	cmd.Dir = templateDir
+	cmd.Env = append(os.Environ(), "GOWORK=off")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "go mod tidy: %s", out)
 
 	// Load the template world.toml.
 	worldCfg, err := worldtoml.LoadDir(templateDir)
@@ -67,4 +64,5 @@ func TestBuildWorldImages_BareBoneTemplate(t *testing.T) {
 	if err := client.BuildWorldImages(ctx, worldServices, nil); err != nil {
 		t.Fatalf("BuildWorldImages failed for bare-bone template: %v", err)
 	}
+	require.NoDirExists(t, filepath.Join(templateDir, "vendor"))
 }

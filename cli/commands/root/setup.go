@@ -85,9 +85,6 @@ func (c *SetupCmd) Run(ctx context.Context) error {
 	next := "world dev"
 	if tmpl.ShortName == "demo" {
 		next = "world start"
-		if p.Replacement != "" {
-			next = "world check  # Run go mod vendor before world start with this local checkout"
-		}
 	}
 
 	fmt.Fprintf(os.Stdout, "\n\n  cd %q\n  %s\n", p.Directory, next)

@@ -78,8 +78,11 @@ and also accept 404 from older shards without this endpoint.
 
 ## Run the whole project
 
-Run `world doctor --docker` before `world start`. Docker builds with a checkout
-replacement need `go mod vendor` first. Repeat that step after changing the checkout.
+Run `world doctor --docker` before `world start`. With a local checkout replacement
+in `go.mod`, start and reload automatically stage dependencies in the Docker build
+context. They leave your project unchanged. An existing `vendor/` directory takes
+precedence. If you maintain one, refresh it with `go mod vendor` after dependency
+edits so the project CLI and the Docker build see the same version.
 
 Start keeps the edge proxy attached and serves shards at
 `http://localhost:8080/<project>/<instance>`. In a terminal it opens the log picker.

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -25,6 +26,7 @@ import (
 	"github.com/moby/patternmatcher/ignorefile"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/rotisserie/eris"
+	"golang.org/x/mod/modfile"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/argus-labs/world-engine/cli/internal/docker/service"
@@ -45,6 +47,8 @@ func defaultBuildIgnores() []string {
 	return []string{
 		".git",
 		".git/**",
+		"journal",
+		"journal/**",
 		"node_modules",
 		"**/node_modules",
 		"dist",
@@ -312,11 +316,15 @@ func bufferedBuildContext(
 	dfContent []byte,
 	dfName string,
 ) ([]byte, error) {
-	src, err := tarWithEmbeddedDockerfile(rootDir, ignorePatterns, dfContent, dfName)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	src, err := archive.TarWithOptions(rootDir, &archive.TarOptions{ExcludePatterns: ignorePatterns})
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = src.Close() }()
+	defer src.Close()
 
 	var buf bytes.Buffer
 
@@ -325,7 +333,16 @@ func bufferedBuildContext(
 		return nil, err
 	}
 
-	if _, err := io.Copy(gz, ctxReader{ctx, src}); err != nil {
+	tw := tar.NewWriter(contextWriter{ctx, gz})
+	if err := writeBuildContextTar(tw, src, dfContent, dfName); err != nil {
+		return nil, err
+	}
+
+	if err := addLocalDependencies(ctx, tw, rootDir); err != nil {
+		return nil, err
+	}
+
+	if err := tw.Close(); err != nil {
 		return nil, err
 	}
 
@@ -336,60 +353,71 @@ func bufferedBuildContext(
 	return buf.Bytes(), nil
 }
 
-// ctxReader stops a long read once ctx is cancelled, so Ctrl+C does not wait for a large
-// context to finish packing.
-type ctxReader struct {
-	ctx context.Context //nolint:containedctx // scoped to one io.Copy
-	r   io.Reader
+// Ctrl+C interrupts both project files and any generated dependencies.
+type contextWriter struct {
+	ctx context.Context //nolint:containedctx // Scoped to one build.
+	w   io.Writer
 }
 
-func (c ctxReader) Read(p []byte) (int, error) {
-	if err := c.ctx.Err(); err != nil {
+func (w contextWriter) Write(p []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
 		return 0, err
 	}
 
-	return c.r.Read(p)
+	return w.w.Write(p)
 }
 
-// tarWithEmbeddedDockerfile streams a tar archive of rootDir filtered by
-// ignorePatterns, with dfContent injected at dfName. The injected entry takes
-// precedence over any same-named entry in the source tree. The caller MUST
-// fully read or close the returned ReadCloser; otherwise the producer
-// goroutine leaks blocked on pw.Write.
-func tarWithEmbeddedDockerfile(
-	rootDir string,
-	ignorePatterns []string,
-	dfContent []byte,
-	dfName string,
-) (io.ReadCloser, error) {
-	src, err := archive.TarWithOptions(rootDir, &archive.TarOptions{
-		ExcludePatterns: ignorePatterns,
-	})
-	if err != nil {
-		return nil, err
+// When a local replacement points outside the context, Docker cannot follow
+// it. Add a fresh dependency snapshot to this build only. Writing it into the
+// project would also pin the developer's CLI to a stale copy. An explicit
+// vendor directory remains authoritative.
+func addLocalDependencies(ctx context.Context, tw *tar.Writer, root string) error {
+	if _, err := os.Lstat(filepath.Join(root, "vendor")); !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 
-	pr, pw := io.Pipe()
+	path := filepath.Join(root, "go.mod")
 
-	go func() {
-		defer src.Close()
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 
-		tw := tar.NewWriter(pw)
+	if err != nil {
+		return eris.Wrap(err, "read project go.mod")
+	}
 
-		err := writeBuildContextTar(tw, src, dfContent, dfName)
-		if cerr := tw.Close(); err == nil {
-			err = cerr
+	mod, err := modfile.Parse(path, data, nil)
+	if err != nil {
+		return eris.Wrap(err, "parse project go.mod")
+	}
+
+	if !slices.ContainsFunc(mod.Replace, func(r *modfile.Replace) bool {
+		return r.New.Version == "" && !filepath.IsLocal(r.New.Path)
+	}) {
+		return nil
+	}
+
+	stage, err := os.MkdirTemp("", "world-build-*")
+	if err != nil {
+		return eris.Wrap(err, "create temporary build directory")
+	}
+	defer os.RemoveAll(stage)
+
+	// #nosec G204 -- the only variable argument is a new temporary directory owned by this build.
+	cmd := exec.CommandContext(ctx, "go", "mod", "vendor", "-o", filepath.Join(stage, "vendor"))
+	cmd.Dir = root
+
+	cmd.Env = append(cmd.Environ(), "GOWORK=off")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 
-		if err != nil {
-			pw.CloseWithError(err)
-			return
-		}
+		return eris.Wrapf(err, "go mod vendor for Docker: %s", strings.TrimSpace(string(out)))
+	}
 
-		_ = pw.Close()
-	}()
-
-	return pr, nil
+	return tw.AddFS(os.DirFS(stage))
 }
 
 // writeBuildContextTar writes the embedded Dockerfile entry first, then copies

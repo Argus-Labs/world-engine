@@ -16,6 +16,8 @@ import (
 	"testing"
 
 	"github.com/moby/moby/client"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const testDockerfileName = "__test.Dockerfile"
@@ -195,4 +197,77 @@ func TestBufferedBuildContextStopsOnCancel(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
+}
+
+// A replacement outside the module tree has to reach Docker without
+// changing which CLI or sources the Go command sees in the project.
+func TestLocalReplacementBuildContext(t *testing.T) {
+	t.Setenv("GOPROXY", "off")
+	t.Setenv("GOWORK", "off")
+	root := t.TempDir()
+	game := filepath.Join(root, "game")
+	write := func(name, contents string) {
+		t.Helper()
+
+		path := filepath.Join(root, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+	}
+
+	const mod = "module example.test/game\n\ngo 1.27.4\n\nrequire example.test/engine v0.0.0\n\nreplace example.test/engine => ../engine\n"
+	write("game/go.mod", mod)
+	write("game/main.go", "package main\nimport _ \"example.test/engine\"\nfunc main() {}\n")
+	write("game/journal/game/host.json", "local state")
+	write("engine/go.mod", "module example.test/engine\n\ngo 1.27.4\n")
+	write("engine/game.go", "package engine\n")
+	write("engine/unused/other.go", "package unused\n")
+
+	pack := func() []string {
+		t.Helper()
+		packed, err := bufferedBuildContext(
+			t.Context(),
+			game,
+			defaultBuildIgnores(),
+			[]byte("FROM scratch\n"),
+			testDockerfileName,
+		)
+		require.NoError(t, err)
+		names, _ := readContext(t, bytes.NewReader(packed))
+
+		return names
+	}
+	first := pack()
+	assert.Contains(t, first, "vendor/modules.txt")
+	assert.Contains(t, first, "vendor/example.test/engine/game.go")
+	assert.NotContains(t, first, "vendor/example.test/engine/unused/other.go")
+	assert.NotContains(t, first, "journal/game/host.json")
+	write("engine/change.go", "package engine\n")
+	assert.Contains(t, pack(), "vendor/example.test/engine/change.go")
+	require.NoDirExists(t, filepath.Join(game, "vendor"))
+	after, err := os.ReadFile(filepath.Join(game, "go.mod"))
+	require.NoError(t, err)
+	assert.Equal(t, mod, string(after))
+
+	write("game/vendor/modules.txt", "explicit vendor tree\n")
+	write("game/vendor/kept.go", "package kept\n")
+
+	existing := pack()
+	assert.Contains(t, existing, "vendor/kept.go")
+	assert.NotContains(t, existing, "vendor/example.test/engine/game.go")
+}
+
+func TestLocalReplacementBuildReportsMissingModule(t *testing.T) {
+	t.Setenv("GOPROXY", "off")
+	root := t.TempDir()
+
+	const mod = "module example.test/game\n\ngo 1.27.4\n\nrequire example.test/engine v0.0.0\n\nreplace example.test/engine => ../missing\n"
+	require.NoError(t, os.WriteFile(filepath.Join(root, "go.mod"), []byte(mod), 0o600))
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(root, "game.go"), []byte("package game\nimport _ \"example.test/engine\"\n"), 0o600),
+	)
+	_, err := bufferedBuildContext(t.Context(), root, nil, nil, testDockerfileName)
+	require.ErrorContains(t, err, "go mod vendor")
+	require.ErrorContains(t, err, "missing")
+	require.NoDirExists(t, filepath.Join(root, "vendor"))
 }

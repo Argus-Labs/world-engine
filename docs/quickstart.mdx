@@ -309,10 +309,9 @@ writes a snapshot that its next build starts from. After a crash, a rebuilt shar
 journal: see [When a rebuilt shard refuses its journal](/world/journal#when-a-rebuilt-shard-refuses-its-journal).
 
 <Note>
-  A project scaffolded with `--template-dir` builds against your checkout through a `replace`,
-  which Docker's build cannot see. Run its shards with `world dev` as in step 3. To use Docker,
-  run `go mod vendor` in the project first and repeat it after changing the checkout. This
-  replaces the project's `vendor/` directory with a copy of the dependencies Docker needs.
+  With `--template-dir`, `world start` and `world reload` copy dependencies from your
+  local checkout into the Docker build. The project stays unchanged. If your project
+  already has a `vendor/` directory, Go uses that copy. Refresh it yourself after edits.
 </Note>
 
 ## Next steps
