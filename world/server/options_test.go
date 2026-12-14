@@ -212,3 +212,30 @@ func TestInvalidPlayerAuthLeavesJournalUntouched(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, entries)
 }
+
+func TestInvalidSessionLimitsLeaveJournalAlone(t *testing.T) {
+	clearHostEnv(t)
+
+	mods, _ := combatOnly()
+
+	for key, value := range map[string]string{
+		"WORLD_MAX_SESSIONS":      "-1",
+		"WORLD_MAX_PENDING":       "2147483647",
+		"WORLD_MAX_MESSAGE_BYTES": "-1",
+		"WORLD_LAG_LIMIT":         "-1s",
+		"WORLD_QUEUE_BYTES":       "-1",
+		"WORLD_COMMAND_BURST":     "-1",
+		"WORLD_COMMAND_RATE":      "NaN",
+	} {
+		t.Run(key, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("WORLD_JOURNAL_DIR", dir)
+			t.Setenv(key, value)
+			requireRefused(t, combatFromEnv(), mods, key)
+
+			entries, err := os.ReadDir(dir)
+			require.NoError(t, err)
+			assert.Empty(t, entries)
+		})
+	}
+}

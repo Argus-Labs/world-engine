@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"reflect"
 	"strings"
@@ -130,7 +131,7 @@ type Options struct {
 	// inside Visible, on the tick loop. Nil makes the entire shard visible.
 	Interest func(*world.World) replica.Interest
 
-	// Sessions tunes the session service: its lag policy, command rate limit, dedupe window and
+	// Sessions tunes the session service: its capacity, lag policy, command rate limit, dedupe window and
 	// message size limit. The host fills in the rest.
 	Sessions session.Options
 
@@ -199,6 +200,10 @@ type envOptions struct {
 	ArgusAuthURL    string `env:"WORLD_ARGUS_AUTH_URL"`
 	ArgusAuthGameID string `env:"WORLD_ARGUS_AUTH_GAME_ID"`
 
+	MaxSessions     int `env:"WORLD_MAX_SESSIONS"`
+	MaxPending      int `env:"WORLD_MAX_PENDING"`
+	MaxMessageBytes int `env:"WORLD_MAX_MESSAGE_BYTES"`
+
 	// Commands per second an identity may send, and how many at once.
 	CommandRate  float64 `env:"WORLD_COMMAND_RATE"`
 	CommandBurst int     `env:"WORLD_COMMAND_BURST"`
@@ -247,10 +252,13 @@ func fromEnv() (Options, error) {
 			Messages: cfg.OutboxMessages, Bytes: cfg.OutboxBytes, MessageBytes: cfg.OutboxMessageBytes,
 		},
 		Sessions: session.Options{
-			CommandRate:  cfg.CommandRate,
-			CommandBurst: cfg.CommandBurst,
-			LagLimit:     cfg.LagLimit,
-			QueueBytes:   cfg.QueueBytes,
+			MaxSessions:     cfg.MaxSessions,
+			MaxPending:      cfg.MaxPending,
+			MaxMessageBytes: cfg.MaxMessageBytes,
+			CommandRate:     cfg.CommandRate,
+			CommandBurst:    cfg.CommandBurst,
+			LagLimit:        cfg.LagLimit,
+			QueueBytes:      cfg.QueueBytes,
 		},
 	}
 
@@ -412,6 +420,31 @@ func (o *Options) checkDevByDefault() error {
 			"%s is not a loopback address, so set WORLD_AUTH_MODE=DEV to serve on it that way, or ARGUS", o.Listen)
 }
 
+// A bad deployment setting should fail before authentication, journal
+// recovery or port binding. Zero selects each transport default.
+func (o *Options) checkSessionLimits() error {
+	s := &o.Sessions
+
+	switch {
+	case s.MaxSessions < 0:
+		return errors.New("host: WORLD_MAX_SESSIONS cannot be negative")
+	case s.MaxPending < 0 || s.MaxPending >= math.MaxInt32:
+		return errors.New("host: WORLD_MAX_PENDING must be between 0 and 2147483646")
+	case s.MaxMessageBytes < 0 || s.MaxMessageBytes > math.MaxInt32:
+		return errors.New("host: WORLD_MAX_MESSAGE_BYTES must be between 0 and 2147483647")
+	case math.IsNaN(s.CommandRate) || math.IsInf(s.CommandRate, 0):
+		return errors.New("host: WORLD_COMMAND_RATE must be finite")
+	case s.CommandBurst < 0:
+		return errors.New("host: WORLD_COMMAND_BURST cannot be negative")
+	case s.QueueBytes < 0:
+		return errors.New("host: WORLD_QUEUE_BYTES cannot be negative")
+	case s.LagLimit < 0:
+		return errors.New("host: WORLD_LAG_LIMIT cannot be negative")
+	}
+
+	return nil
+}
+
 // normalize fills the defaults in and reports what is missing.
 func (o *Options) normalize() error {
 	if o.err != nil {
@@ -424,6 +457,10 @@ func (o *Options) normalize() error {
 	}
 
 	if err := o.checkOutbox(); err != nil {
+		return err
+	}
+
+	if err := o.checkSessionLimits(); err != nil {
 		return err
 	}
 

@@ -149,6 +149,9 @@
 //	                             player tokens (default "DEV")
 //	WORLD_ARGUS_AUTH_URL      Argus Auth URL, for ARGUS
 //	WORLD_ARGUS_AUTH_GAME_ID  game the tokens are issued for, for ARGUS
+//	WORLD_MAX_SESSIONS        connected identities allowed at once (default 0, unlimited)
+//	WORLD_MAX_PENDING         pending commands per session (default 1024)
+//	WORLD_MAX_MESSAGE_BYTES   bytes per inbound message (default 1048576)
 //	WORLD_COMMAND_RATE        commands per second an identity may send (default 120)
 //	WORLD_COMMAND_BURST       commands an identity may send at once (default 240)
 //	WORLD_LAG_LIMIT           how long a frame may wait for a client, a duration (default 5s)
@@ -315,6 +318,7 @@
 //	world.inputs.admitted      {input}  inputs handed to ticks, by world.input.source
 //	world.inputs.rejected      {input}  commands not handed to a tick, by world.input.reason
 //	world.sessions             {session} open sessions
+//	world.sessions.refused     {session} session opens refused, by world.session.reason
 //	world.sessions.dropped     {session} sessions the shard ended, by world.session.reason
 //	world.sessions.goodbyes    {session} sessions the shard ended with a goodbye, and the
 //	                                       streams it waited for after one, by
@@ -337,6 +341,7 @@
 // The release phase measures time spent notifying links when the journal advances. It runs
 // outside tick duration and can cover several ticks.
 //
+// A session can be refused at capacity or for an incompatible schema (capacity, schema).
 // The reasons a session is dropped are superseded, lagged and flooded.
 //
 // The outcomes of world.sessions.goodbyes: said, a goodbye the shard sent or meant to send as

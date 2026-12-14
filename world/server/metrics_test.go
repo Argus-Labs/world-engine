@@ -254,6 +254,7 @@ func TestMetrics(t *testing.T) {
 
 	opts := options(t, t.TempDir(), mods)
 	opts.MeterProvider = meters
+	opts.Sessions.MaxSessions = players
 	opts.SnapshotEvery = snapshotEvery
 	opts.Links = []server.Link{link}
 	// A tick that aborts is logged as an error, which this test causes on purpose.
@@ -309,6 +310,17 @@ func TestMetrics(t *testing.T) {
 
 	// handed is how many commands were handed to a tick: the hits and the Boom.
 	const handed = players*hits + 1
+
+	// A distinct identity is refused, while replacing an existing one still works.
+	extra := newPlayer(t, players, r.url, catalog)
+	t.Cleanup(extra.closeIdle)
+
+	overflow, err := extra.open(nil)
+	if err == nil {
+		err = overflow.ended()
+	}
+
+	require.Equal(t, connect.CodeResourceExhausted, connect.CodeOf(err))
 
 	// A session replaced by another of its identity, once the shard has every command above: what
 	// a session has sent and the shard has not yet taken is lost with it.
@@ -416,6 +428,8 @@ func TestMetrics(t *testing.T) {
 	// Sessions.
 	assert.Equal(t, map[string]int64{"": players}, got.counts(t, server.MetricSessions, ""))
 
+	refused := got.counts(t, server.MetricSessionsRefused, "world.session.reason")
+	assert.Equal(t, map[string]int64{"capacity": 1, "schema": 0}, refused)
 	dropped := got.counts(t, server.MetricSessionsDropped, "world.session.reason")
 	assert.Equal(t, map[string]int64{"superseded": 1, "lagged": 0, "flooded": 0}, dropped)
 
@@ -487,6 +501,7 @@ func TestMetrics(t *testing.T) {
 		server.MetricTickFrameSize,
 		server.MetricSessions,
 		server.MetricSessionsDropped,
+		server.MetricSessionsRefused,
 		server.MetricSessionGoodbyes,
 		server.MetricInputsAdmitted,
 		server.MetricInputsRejected,

@@ -38,6 +38,7 @@ const (
 	MetricTickFrameSize    = "world.tick.frame.size"
 	MetricSessions         = "world.sessions"
 	MetricSessionsDropped  = "world.sessions.dropped"
+	MetricSessionsRefused  = "world.sessions.refused"
 	MetricSessionGoodbyes  = "world.sessions.goodbyes"
 	MetricInputsAdmitted   = "world.inputs.admitted"
 	MetricInputsRejected   = "world.inputs.rejected"
@@ -55,16 +56,16 @@ const (
 	spanCommit   = "world.commit"
 	spanDispatch = "world.events.dispatch"
 
-	attrTickHeight   = attribute.Key("world.tick.height")
-	attrTickInputs   = attribute.Key("world.tick.commands")
-	attrTickPhase    = attribute.Key("world.tick.phase")
-	attrSystemName   = attribute.Key("world.system.name")
-	attrSystemHook   = attribute.Key("world.system.hook")
-	attrInputSource  = attribute.Key("world.input.source")
-	attrRejectReason = attribute.Key("world.input.reason")
-	attrDropReason   = attribute.Key("world.session.reason")
-	attrGoodbye      = attribute.Key("world.goodbye.outcome")
-	attrHaltPhase    = attribute.Key("world.halt.phase")
+	attrTickHeight    = attribute.Key("world.tick.height")
+	attrTickInputs    = attribute.Key("world.tick.commands")
+	attrTickPhase     = attribute.Key("world.tick.phase")
+	attrSystemName    = attribute.Key("world.system.name")
+	attrSystemHook    = attribute.Key("world.system.hook")
+	attrInputSource   = attribute.Key("world.input.source")
+	attrRejectReason  = attribute.Key("world.input.reason")
+	attrSessionReason = attribute.Key("world.session.reason")
+	attrGoodbye       = attribute.Key("world.goodbye.outcome")
+	attrHaltPhase     = attribute.Key("world.halt.phase")
 )
 
 // durationBuckets resolve a tick's parts, from a system of a few microseconds to a tick that
@@ -243,6 +244,7 @@ func (m *metrics) observe(
 		"Commands the session service answered itself or dropped, by reason.")
 	dropped := counter(MetricSessionsDropped, "{session}",
 		"Sessions the shard ended, by reason: superseded, lagged, flooded.")
+	refused := counter(MetricSessionsRefused, "{session}", "New sessions refused by reason: capacity or schema.")
 	goodbyes := counter(MetricSessionGoodbyes, "{session}",
 		"Sessions the shard ended and said goodbye to (said), and the streams it waited for after, by "+
 			"how they ended: answered, gone, unanswered, cut, unwritten.")
@@ -262,8 +264,9 @@ func (m *metrics) observe(
 			with(attrRejectReason, "rate_limited")
 		unknown, malformed = with(attrRejectReason, "unknown"), with(attrRejectReason, "malformed")
 		orphaned           = with(attrRejectReason, "orphaned")
-		superseded, lagged = with(attrDropReason, "superseded"), with(attrDropReason, "lagged")
-		flooded            = with(attrDropReason, "flooded")
+		superseded, lagged = with(attrSessionReason, "superseded"), with(attrSessionReason, "lagged")
+		flooded            = with(attrSessionReason, "flooded")
+		capacity, schema   = with(attrSessionReason, "capacity"), with(attrSessionReason, "schema")
 		observeGoodbyes    = goodbyeObserver(goodbyes, sessions)
 	)
 
@@ -287,10 +290,12 @@ func (m *metrics) observe(
 		o.ObserveInt64(dropped, count(stats.Superseded), superseded)
 		o.ObserveInt64(dropped, count(stats.Lagged), lagged)
 		o.ObserveInt64(dropped, count(stats.Flooded), flooded)
+		o.ObserveInt64(refused, count(stats.AtCapacity), capacity)
+		o.ObserveInt64(refused, count(stats.Refused), schema)
 		observeGoodbyes(o)
 
 		return nil
-	}, open, behind, lagTicks, lagBytes, commands, admitted, rejected, dropped, goodbyes)
+	}, open, behind, lagTicks, lagBytes, commands, admitted, rejected, dropped, refused, goodbyes)
 	if err != nil {
 		return fmt.Errorf("host: register the metrics callback: %w", err)
 	}

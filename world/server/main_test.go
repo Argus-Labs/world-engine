@@ -724,6 +724,9 @@ func TestHostOptionsAreLocalToEachGame(t *testing.T) {
 	t.Setenv("WORLD_MANAGEMENT_LISTEN", "127.0.0.1:0") // No test binds the default.
 	t.Setenv("WORLD_MANAGEMENT_TOKEN", "operator-token")
 	t.Setenv("WORLD_DEBUG_STATE_LIMIT", "4096")
+	t.Setenv("WORLD_MAX_SESSIONS", "32")
+	t.Setenv("WORLD_MAX_PENDING", "128")
+	t.Setenv("WORLD_MAX_MESSAGE_BYTES", "32768")
 	t.Setenv("WORLD_COMMAND_RATE", "7.5")
 	t.Setenv("WORLD_LAG_LIMIT", "3s")
 
@@ -753,6 +756,9 @@ func TestHostOptionsAreLocalToEachGame(t *testing.T) {
 	assert.Equal(t, "operator-token", opts.ManagementToken)
 	assert.Equal(t, 4096, opts.DebugStateLimit)
 	assert.Equal(t, session.AuthModeDev, opts.AuthMode)
+	assert.Equal(t, 32, opts.Sessions.MaxSessions)
+	assert.Equal(t, 128, opts.Sessions.MaxPending)
+	assert.Equal(t, 32768, opts.Sessions.MaxMessageBytes)
 	assert.InDelta(t, 7.5, opts.Sessions.CommandRate, 0)
 	assert.Equal(t, 3*time.Second, opts.Sessions.LagLimit)
 	assert.Equal(t, wired.Lock, opts.Lock)
@@ -862,7 +868,7 @@ func TestRenamedEnv(t *testing.T) {
 	t.Parallel()
 
 	keys := server.EnvKeys()
-	require.Len(t, keys, 26, "the variables of the package documentation's Environment section")
+	require.Len(t, keys, 29, "the variables of the package documentation's Environment section")
 
 	for _, key := range keys {
 		require.True(t, strings.HasPrefix(key, "WORLD_"), key)

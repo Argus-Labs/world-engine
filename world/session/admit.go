@@ -45,14 +45,17 @@ type arrival struct {
 
 // Stats are a server's counters since it started, for the host's metrics. They are cumulative.
 type Stats struct {
-	// Opened and Closed count sessions. Superseded, Lagged, Flooded and Refused count the ones
-	// that ended, or never began, for that reason.
+	// Opened and Closed count sessions. Superseded, Lagged and Flooded
+	// count sessions that ended for those reasons.
 	Opened     uint64
 	Closed     uint64
 	Superseded uint64
 	Lagged     uint64
 	Flooded    uint64
+	// Refused counts incompatible clients. AtCapacity counts new identities
+	// turned away by Options.MaxSessions. Neither opens a session.
 	Refused    uint64
+	AtCapacity uint64
 	// Unnamed counts the requests whose caller the authenticator did not name, for a session or
 	// for a Send: each was refused before any handler ran.
 	Unnamed uint64
@@ -89,10 +92,10 @@ func (s Stats) Rejected() uint64 {
 }
 
 type counters struct {
-	opened, closed, superseded, lagged, flooded, refused atomic.Uint64
-	admitted, duplicate, replayed, stale                 atomic.Uint64
-	rateLimited, unknown, malformed, notices, frameBytes atomic.Uint64
-	restarted, orphaned, unnamed                         atomic.Uint64
+	opened, closed, superseded, lagged, flooded, refused, atCapacity atomic.Uint64
+	admitted, duplicate, replayed, stale                             atomic.Uint64
+	rateLimited, unknown, malformed, notices, frameBytes             atomic.Uint64
+	restarted, orphaned, unnamed                                     atomic.Uint64
 }
 
 // Stats returns the server's counters. It may be called from any goroutine.
@@ -106,7 +109,7 @@ func (s *Server) Stats() Stats {
 		Stale: c.stale.Load(), RateLimited: c.rateLimited.Load(), Unknown: c.unknown.Load(),
 		Malformed: c.malformed.Load(), Notices: c.notices.Load(), FrameBytes: c.frameBytes.Load(),
 		Restarted: c.restarted.Load(), Orphaned: c.orphaned.Load(),
-		Unnamed: c.unnamed.Load(),
+		Unnamed: c.unnamed.Load(), AtCapacity: c.atCapacity.Load(),
 	}
 }
 

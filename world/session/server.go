@@ -123,6 +123,11 @@ type Options struct {
 	// whole shard.
 	Interest func(id world.Identity) replica.Interest
 
+	// MaxSessions caps distinct connected identities. Zero leaves the shard
+	// uncapped. A new stream for a connected identity replaces its old one
+	// even at capacity. Other arrivals receive CodeResourceExhausted.
+	MaxSessions int
+
 	// QueueBytes, LagLimit and TeardownGrace are the lag policy. Zero means the default.
 	QueueBytes    int
 	LagLimit      time.Duration
@@ -168,6 +173,8 @@ type Options struct {
 
 func (o *Options) normalize() error {
 	switch {
+	case o.MaxSessions < 0:
+		return errors.New("transport: MaxSessions cannot be negative")
 	case o.Catalog == nil:
 		return errors.New("transport: no catalog")
 	case o.Builder == nil:
@@ -752,6 +759,15 @@ func (s *Server) register(sess *session, hello *worldv2.ClientHello) error {
 			s.mu.Unlock()
 
 			return connect.NewError(connect.CodeUnavailable, errClosing)
+		}
+
+		// Check under the registry lock, including after a reservation
+		// released it. A refusal must not spend or replace a sequence space.
+		if limit := s.opts.MaxSessions; limit > 0 && len(s.sessions) >= limit && s.sessions[sess.identity] == nil {
+			s.stats.atCapacity.Add(1)
+			s.mu.Unlock()
+
+			return connect.NewError(connect.CodeResourceExhausted, errors.New("shard is at player capacity"))
 		}
 
 		if space, ok := s.spaceFor(sess.identity, hello); ok {

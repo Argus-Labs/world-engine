@@ -51,6 +51,9 @@ built binary, it reads these variables, all optional:
 | `WORLD_AUTH_MODE` | `DEV`, on a loopback `WORLD_LISTEN` only | `DEV` trusts the `X-Player-Id` header; `ARGUS` verifies Argus ID player tokens. Left out, it is `DEV` only where the shard serves on a loopback address: elsewhere the shard does not start until it says `DEV` or `ARGUS`. Set and empty, it is refused |
 | `WORLD_ARGUS_AUTH_URL`, `WORLD_ARGUS_AUTH_GAME_ID` | | Argus Auth, for `ARGUS` |
 | `WORLD_PROJECT`, `WORLD_SHARD_ID` | | Names in logs and telemetry |
+| `WORLD_MAX_SESSIONS` | `0` (unlimited) | Maximum connected player identities per shard |
+| `WORLD_MAX_PENDING` | `1024` | Commands per session waiting for a tick |
+| `WORLD_MAX_MESSAGE_BYTES` | 1 MiB | Limit per inbound message, both encoded and decompressed |
 | `WORLD_COMMAND_RATE`, `WORLD_COMMAND_BURST` | `120`, `240` | Commands an identity may send per second, and at once |
 | `WORLD_LAG_LIMIT`, `WORLD_QUEUE_BYTES` | `5s`, 4 MiB | How long, and how many bytes of frames, a client may fall behind |
 | `WORLD_SHUTDOWN_TIMEOUT` | `15s` | Bound on each part of a clean shutdown |
@@ -68,6 +71,20 @@ The host reads none of the `CARDINAL_*` names these variables had before the fra
 called World. A shard on which one of them is set, without its `WORLD_*` name or with another
 value, does not start, and says which: a deployment that still sets only
 `CARDINAL_AUTH_MODE=ARGUS` would otherwise run in `DEV` mode.
+
+## Player capacity
+
+Set `WORLD_MAX_SESSIONS` to a player count you have tested at your target
+tick rate. The limit applies to each running shard separately. An additional
+identity receives `ResourceExhausted`. A player replacing their own stream
+can still connect. A disconnected player releases the slot even if the game
+keeps their entity through a reconnect grace period.
+
+Monitor `world.sessions` and `world.sessions.refused` alongside
+[`world.tick.duration`](/world/telemetry#metrics). At capacity the process
+can still serve current players, so readiness stays independent of seat count.
+Per-session limits do not bound the total process memory. Include replication
+queues, retained command replies and game state in your load test.
 
 ## Health checks
 
