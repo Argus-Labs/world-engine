@@ -55,7 +55,7 @@ func TestWatchFiles(t *testing.T) {
 
 	before, err := watchFiles(dir)
 	require.NoError(t, err)
-	require.Len(t, before, len(inputs))
+	require.Len(t, before.game, len(inputs))
 
 	for _, file := range []string{
 		".git/main.go", "vendor/io/io.go", "node_modules/go/main.go", "client/game.go", "journal/data.go",
@@ -66,14 +66,16 @@ func TestWatchFiles(t *testing.T) {
 
 	ignored, err := watchFiles(dir)
 	require.NoError(t, err)
-	require.Equal(t, before, ignored)
+	require.True(t, before.same(ignored, false))
+	require.False(t, before.same(ignored, true))
+	require.Len(t, ignored.tests, 1)
 
 	write("server/new/spawn.go")
 	require.NoError(t, os.Remove(filepath.Join(dir, "server/main.go")))
 	after, err := watchFiles(dir)
 	require.NoError(t, err)
-	require.Contains(t, after, filepath.Join(dir, "server/new/spawn.go"))
-	require.NotContains(t, after, filepath.Join(dir, "server/main.go"))
+	require.Contains(t, after.game, filepath.Join(dir, "server/new/spawn.go"))
+	require.NotContains(t, after.game, filepath.Join(dir, "server/main.go"))
 
 	_, err = watchFiles(filepath.Join(dir, "missing"))
 	require.ErrorIs(t, err, os.ErrNotExist)

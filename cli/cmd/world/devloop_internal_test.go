@@ -1083,12 +1083,26 @@ func TestDevWatch(t *testing.T) {
 	require.Contains(t, readFile(t, filepath.Join(p.dir, "client/web/game.gen.ts")), "Bonus")
 	require.Contains(t, readFile(t, filepath.Join(p.dir, "client/unity/Game.g.cs")), "Bonus")
 
+	// A broken test's package clause can block Go even outside go test.
+	// Repairing just that file has to retry the failed build.
+	testFile := filepath.Join(p.dir, "server/game/session_test.go")
+	write(testFile, "broken package declaration")
+	write(types, readFile(t, types)+"\n// saved while editing tests\n")
+	waitFor(func() bool { return strings.Count(s.output.String(), "Waiting for edits.") >= 2 })
+	alive(next)
+	write(testFile, "package game_test\n")
+	waitFor(func() bool { return strings.Count(s.stdout.String(), "\n") >= 3 })
+
+	events = strings.Split(strings.TrimSpace(s.stdout.String()), "\n")
+	require.Len(t, events, 3)
+	decodeOnly(t, events[2], &next)
+
 	// Removing the new field requires an explicit protocol decision.
 	write(types, source)
 	waitFor(func() bool { return strings.Contains(s.output.String(), "BREAKING") })
 	alive(next)
 	s.interrupt(ctx, t)
-	require.Equal(t, 2, strings.Count(s.stdout.String(), "\n"))
+	require.Equal(t, 3, strings.Count(s.stdout.String(), "\n"))
 	require.NoDirExists(t, filepath.Join(p.dir, "journal"))
 	left, err := filepath.Glob(filepath.Join(dir, "world-dev-*"))
 	require.NoError(t, err)

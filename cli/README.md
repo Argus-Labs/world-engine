@@ -37,7 +37,8 @@ run it separately. Omit `--client` for a server-only project.
   process running. Fix the error and save again. Review the generated diff before
   committing. A breaking schema edit still needs an explicit `world gen` decision.
 - Watch mode requires a shard declared in `world.toml`. It watches the project
-  tree for Go sources, module files, `world.toml` and wire locks. It ignores tests,
+  tree for Go sources, module files, `world.toml` and wire locks. A test-only edit
+  retries a failed build and leaves a healthy playtest alone. The watcher ignores
   generated Go codecs, `client/`, hidden files, dependencies and journal directories.
   Run your client separately. Restart manually for changes outside the project
   tree, embedded assets or environment variables.

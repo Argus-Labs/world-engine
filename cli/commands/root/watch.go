@@ -41,8 +41,13 @@ func (c *DevCmd) watch(ctx context.Context, target shardbin.Target) (runErr erro
 			return err
 		}
 
-		if err := c.rebuild(ctx, target.Dir, before, &live); err != nil && ctx.Err() == nil {
-			fmt.Fprintln(os.Stderr, "Build failed:", err)
+		if !c.JSON {
+			fmt.Fprintln(os.Stderr, "Building", target.Instance)
+		}
+
+		buildErr := c.rebuild(ctx, target.Dir, before.game, &live)
+		if buildErr != nil && ctx.Err() == nil {
+			fmt.Fprintln(os.Stderr, "Build failed:", buildErr)
 
 			if live.done != nil {
 				fmt.Fprintln(os.Stderr, "The last successful build is still running.")
@@ -51,7 +56,7 @@ func (c *DevCmd) watch(ctx context.Context, target shardbin.Target) (runErr erro
 			fmt.Fprintln(os.Stderr, "Waiting for edits.")
 		}
 
-		if err := waitForEdit(ctx, target.Dir, before, live.done); err != nil {
+		if err := waitForEdit(ctx, target.Dir, before, live.done, buildErr != nil); err != nil {
 			return err
 		}
 	}
@@ -126,7 +131,7 @@ func (c *DevCmd) rebuild(ctx context.Context, root string, before sources, live 
 		return err
 	}
 
-	if !maps.Equal(before, after) || ctx.Err() != nil {
+	if !maps.Equal(before, after.game) || ctx.Err() != nil {
 		return os.RemoveAll(dir)
 	}
 
@@ -150,7 +155,7 @@ func (c *DevCmd) rebuild(ctx context.Context, root string, before sources, live 
 // Poll only server inputs. Waiting for a stable sample coalesces editor
 // renames and multi-file saves. Compare against the sample from before the
 // build, so a save made while Go was linking never gets lost.
-func waitForEdit(ctx context.Context, root string, before sources, done <-chan error) error {
+func waitForEdit(ctx context.Context, root string, before watchInputs, done <-chan error, retry bool) error {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -176,7 +181,7 @@ func waitForEdit(ctx context.Context, root string, before sources, done <-chan e
 				return err
 			}
 
-			if !maps.Equal(before, next) {
+			if !before.same(next, retry) {
 				changed, before = true, next
 			} else if changed {
 				return nil
@@ -208,8 +213,18 @@ func (s sources) record(path string) error {
 	return nil
 }
 
-func watchFiles(root string) (sources, error) {
-	files := make(sources)
+type watchInputs struct {
+	game, tests sources
+}
+
+// Test-only edits leave a healthy game alone. Go still reads package declarations
+// in test files, so a malformed one can block a build until it is corrected.
+func (s watchInputs) same(other watchInputs, retry bool) bool {
+	return maps.Equal(s.game, other.game) && (!retry || maps.Equal(s.tests, other.tests))
+}
+
+func watchFiles(root string) (watchInputs, error) {
+	files := watchInputs{game: make(sources), tests: make(sources)}
 
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if path != root && errors.Is(err, fs.ErrNotExist) {
@@ -234,16 +249,20 @@ func watchFiles(root string) (sources, error) {
 			return nil
 		}
 
-		goSource := strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") &&
-			name != wiregen.GenFileName
-		if goSource || name == wire.LockFileName || name == worldtoml.FileName || name == "go.mod" || name == "go.sum" {
-			return files.record(path)
+		if strings.HasSuffix(name, "_test.go") {
+			return files.tests.record(path)
+		}
+
+		goSource := strings.HasSuffix(name, ".go") && name != wiregen.GenFileName
+		if goSource || name == wire.LockFileName || name == worldtoml.FileName ||
+			name == "go.mod" || name == "go.sum" || name == "go.work" || name == "go.work.sum" {
+			return files.game.record(path)
 		}
 
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("watch project: %w", err)
+		return watchInputs{}, fmt.Errorf("watch project: %w", err)
 	}
 
 	return files, nil
