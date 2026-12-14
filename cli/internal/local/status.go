@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/argus-labs/world-engine/cli/internal/docker"
@@ -24,7 +25,10 @@ const (
 // replaced would answer for its successor.
 //
 //nolint:gochecknoglobals // a stateless client shared by every readiness probe
-var probeClient = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+var probeClient = &http.Client{
+	Transport:     &http.Transport{DisableKeepAlives: true},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 // ShardInstanceInfo is lightweight shard container metadata from a single docker ps
 // call (no per-container inspect, no HTTP readiness probe).
@@ -107,6 +111,8 @@ func (r *Runtime) Status(ctx context.Context) ([]status.Pool, error) {
 		pool(sh.ID)
 	}
 
+	ports := make(map[string]int)
+
 	for _, c := range cs {
 		if c.Labels[service.RoleLabel] != service.RoleShard {
 			continue
@@ -122,14 +128,21 @@ func (r *Runtime) Status(ctx context.Context) ([]status.Pool, error) {
 			}
 
 			if st.Running && st.WorldHostPort > 0 {
-				inst.Ready = shardReady(ctx, st.WorldHostPort)
+				ports[inst.Runtime] = st.WorldHostPort
 			}
 		}
 
 		p.Instances = append(p.Instances, inst)
 	}
 
+	ready := probeInstances(ctx, ports)
+
 	for i := range out {
+		for j := range out[i].Instances {
+			inst := &out[i].Instances[j]
+			inst.Ready = ready[inst.Runtime]
+		}
+
 		sort.Slice(out[i].Instances, func(a, b int) bool { return out[i].Instances[a].Name < out[i].Instances[b].Name })
 		out[i].PoolSize = max(declared[out[i].ShardID], int32(len(out[i].Instances)))
 		out[i].Phase = poolPhase(out[i])
@@ -180,7 +193,7 @@ func shardReady(ctx context.Context, port int) bool {
 	ctx, cancel := context.WithTimeout(ctx, shardProbeTimeout)
 	defer cancel()
 
-	url := "http://127.0.0.1:" + strconv.Itoa(port) + "/"
+	url := "http://127.0.0.1:" + strconv.Itoa(port) + "/readyz"
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -194,7 +207,50 @@ func shardReady(ctx context.Context, port int) bool {
 
 	_ = resp.Body.Close()
 
-	return true
+	// Older shards have no probe endpoint and answer 404 on every unknown
+	// path. A redirect or an explicit refusal never signals readiness.
+	return resp.StatusCode == http.StatusNotFound || resp.StatusCode/100 == 2
+}
+
+// Probe independent instances concurrently. One stalled shard should not
+// spend the entire wait budget ahead of healthy siblings in a large pool.
+func probeInstances(ctx context.Context, ports map[string]int) map[string]bool {
+	const parallelism = 16
+
+	var wg sync.WaitGroup
+
+	jobs := make(chan string, len(ports))
+
+	results := make(chan string, len(ports))
+	for name := range ports {
+		jobs <- name
+	}
+
+	close(jobs)
+
+	for range min(parallelism, len(ports)) {
+		wg.Go(func() {
+			for name := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+
+				if shardReady(ctx, ports[name]) {
+					results <- name
+				}
+			}
+		})
+	}
+
+	wg.Wait()
+	close(results)
+
+	ready := make(map[string]bool, len(results))
+	for name := range results {
+		ready[name] = true
+	}
+
+	return ready
 }
 
 // WaitForShardsReady polls until the named instances serve, ctx ends, or
@@ -209,17 +265,15 @@ func (r *Runtime) WaitForShardsReady(
 		want[id] = true
 	}
 
-	ports := make([]int, 0, len(r.cfg.WorldToml.Shards))
+	ports := make(map[string]int, len(r.cfg.WorldToml.Shards))
 	for i, sh := range r.cfg.WorldToml.Shards {
 		if len(want) == 0 || want[sh.InstanceID] {
-			ports = append(ports, r.probeHostPort(i))
+			ports[sh.InstanceID] = r.probeHostPort(i)
 		}
 	}
 
 	expected := len(ports)
 
-	// The probes use the caller's context, not the deadline's: a probe cancelled by the
-	// deadline would report every instance down and overwrite a true count with 0.
 	deadline, cancel := context.WithTimeout(ctx, shardReadyTimeout)
 	defer cancel()
 
@@ -229,15 +283,8 @@ func (r *Runtime) WaitForShardsReady(
 	defer ticker.Stop()
 
 	for {
-		ready := 0
-
-		for _, port := range ports {
-			if shardReady(ctx, port) {
-				ready++
-			}
-		}
-
-		if ctx.Err() != nil {
+		ready := len(probeInstances(deadline, ports))
+		if deadline.Err() != nil {
 			// Cancelled mid-round: every probe failed at once, so this round says nothing
 			// about the shards. Report the last complete one instead of a false zero.
 			return max(last, 0), expected

@@ -69,6 +69,21 @@ called World. A shard on which one of them is set, without its `WORLD_*` name or
 value, does not start, and says which: a deployment that still sets only
 `CARDINAL_AUTH_MODE=ARGUS` would otherwise run in `DEV` mode.
 
+## Health checks
+
+Point your load balancer and process supervisor at the **player** port. Each
+probe accepts GET or HEAD and returns an empty 200 or 503 with caching disabled.
+
+| Path | Use | When it returns 503 |
+| --- | --- | --- |
+| `/readyz` | Route new players | Before the first successful tick, while paused, during shutdown or after five seconds without progress |
+| `/livez` | Detect a stuck process | After thirty seconds without progress in the simulation loop |
+
+Allow startup time for recovery before applying liveness checks. The listener
+opens after journal recovery. A paused loop continues polling sessions and stays
+live. Once resumed, the next successful tick restores readiness. A probe never
+waits for the tick it is checking. Neither probe checks an external broker.
+
 ## What a client is told
 
 A command's reply travels with the state changes and events of the tick that ran it. The shard

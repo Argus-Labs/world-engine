@@ -354,6 +354,14 @@
 //	world.isc.inbox.dead_letters_owed    {message}     dead letters the shard's state owes and
 //	                                                      the broker has not yet accepted
 //
+// # Health checks
+//
+// The player listener answers GET and HEAD on /readyz and /livez with an empty,
+// non-cacheable 200 or 503. Readiness starts after the first successful tick,
+// ends on pause or shutdown, and expires after five seconds without progress.
+// Liveness tolerates startup, debug pauses and transient stalls, and fails after
+// thirty seconds without a tick boundary. Probes never wait on the tick loop.
+//
 // # Management and debugging
 //
 // The operators' services have a listener of their own, the management listener, at

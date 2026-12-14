@@ -56,6 +56,7 @@ func (h *Server) run(ctx context.Context) (err error) {
 	// Every link that recovered is closed, whatever happens next.
 	recovered := 0
 	defer func() { err = errors.Join(err, h.finish(recovered)) }()
+	defer h.health.playing.Store(false)
 
 	for i, link := range h.opts.Links {
 		if err := link.Recovered(h.world, h.meta.History, l.durable); err != nil {
@@ -86,6 +87,11 @@ func (h *Server) run(ctx context.Context) (err error) {
 			h.released(context.Background(), time.Now())
 		case <-timer.C:
 			h.boundary(interval)
+
+			if l.failed == nil {
+				h.health.progress()
+				h.health.playing.Store(!l.paused)
+			}
 
 			next = h.schedule(timer, next, interval)
 		}

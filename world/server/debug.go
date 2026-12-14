@@ -181,6 +181,7 @@ func (d *debugService) Pause(
 
 	if err := d.between(ctx, func() {
 		h.loop.paused = true
+		h.health.playing.Store(false)
 		tick = h.world.TickNum()
 		// No tick follows to carry the last tick's commit record to storage: hand it over now,
 		// so that the tick becomes durable, and its frames go out and the links are told when the
@@ -244,6 +245,8 @@ func (d *debugService) Step(
 			if failed = h.loop.failed; failed != nil {
 				break
 			}
+
+			h.health.progress()
 		}
 
 		// The shard stays paused after the step: the last stepped tick's commit record goes to

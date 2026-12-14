@@ -25,6 +25,13 @@ import (
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
+// Only the caller that claims a freshly booted server may release it.
+const (
+	serverBooted uint32 = iota
+	serverServing
+	serverClosed
+)
+
 // Server runs one shard. It owns the world, journal, session service and tick loop.
 // [New] builds the server and [Server.Serve] runs it.
 type Server struct {
@@ -70,8 +77,8 @@ type Server struct {
 	// hasDebugModule is set when the shard's manifest includes DebugModule.
 	hasDebugModule bool
 
-	serving atomic.Bool
-	closed  atomic.Bool
+	lifecycle atomic.Uint32
+	health    health
 
 	loop loop
 }
@@ -490,6 +497,8 @@ func (h *Server) openSessions() error {
 
 	mux := http.NewServeMux()
 	mux.Handle(h.sessions.Handler())
+	mux.HandleFunc("GET /livez", h.health.probe)
+	mux.HandleFunc("GET /readyz", h.health.probe)
 
 	h.server = session.NewHTTPServer(mux)
 	h.openManagement(interceptor)
@@ -609,13 +618,18 @@ func (h *Server) SimVersion() [32]byte {
 // twice, which matches world.ErrShardHalted, a journal that failed, a link that could not
 // recover. A host is served once.
 func (h *Server) Serve(ctx context.Context) error {
-	if !h.serving.CompareAndSwap(false, true) {
+	if !h.lifecycle.CompareAndSwap(serverBooted, serverServing) {
+		if h.lifecycle.Load() == serverClosed {
+			return errors.New("host: the shard is closed")
+		}
+
 		return errors.New("host: the shard is already served")
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	h.health.start, h.health.done = time.Now(), ctx.Done()
 	serverDone := make(chan error, 1)
 
 	go func() { serverDone <- h.server.Serve(h.listener) }()
@@ -626,12 +640,12 @@ func (h *Server) Serve(ctx context.Context) error {
 
 	go func() { loopDone <- h.run(ctx) }()
 
-	serving := h.log.Info().Str("address", h.listener.Addr().String())
+	line := h.log.Info().Str("address", h.listener.Addr().String())
 	if management := h.ManagementAddr(); management != nil {
-		serving = serving.Str("management_address", management.String())
+		line = line.Str("management_address", management.String())
 	}
 
-	serving.Int("tick_rate", h.opts.TickRate).Uint64("tick", uint64(h.recovery.Tick)).Msg("the shard is serving")
+	line.Int("tick_rate", h.opts.TickRate).Uint64("tick", uint64(h.recovery.Tick)).Msg("the shard is serving")
 
 	var err error
 
@@ -709,7 +723,11 @@ func (h *Server) shutdown() error {
 // Close releases what a host that was booted and never served holds. Serve does the same when it
 // returns.
 func (h *Server) Close() error {
-	if h.serving.Load() {
+	if !h.lifecycle.CompareAndSwap(serverBooted, serverClosed) {
+		if h.lifecycle.Load() == serverClosed {
+			return nil
+		}
+
 		return errors.New("host: the shard is served: end Serve's context instead")
 	}
 
@@ -718,9 +736,7 @@ func (h *Server) Close() error {
 
 // release gives up everything boot acquired and shutdown has not already closed.
 func (h *Server) release() error {
-	if !h.closed.CompareAndSwap(false, true) {
-		return nil
-	}
+	h.lifecycle.Store(serverClosed)
 
 	var errs []error
 

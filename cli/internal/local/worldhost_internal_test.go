@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/stretchr/testify/assert"
@@ -25,8 +26,7 @@ import (
 // readiness probe, and the edge proxy that serves the shard at /<project>/<instance>. These
 // tests put a real host, in this process, behind both.
 
-// The probe is a plain GET of "/", which no service of the host answers: the host must still
-// reply, or `world start` would wait out its timeout on a healthy shard.
+// The probe is only healthy once the simulation has completed a tick.
 func TestShardReadyAcceptsAShardOnTheWorldHost(t *testing.T) {
 	t.Parallel()
 
@@ -38,7 +38,7 @@ func TestShardReadyAcceptsAShardOnTheWorldHost(t *testing.T) {
 	n, err := strconv.Atoi(port)
 	require.NoError(t, err)
 
-	assert.True(t, shardReady(t.Context(), n), "a serving host must count as ready")
+	require.Eventually(t, func() bool { return shardReady(t.Context(), n) }, 5*time.Second, 5*time.Millisecond)
 }
 
 // The edge speaks h2c to the shard and strips the route. Behind it the shard takes a command on a
