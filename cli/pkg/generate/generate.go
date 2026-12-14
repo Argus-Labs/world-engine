@@ -32,6 +32,7 @@ type Options struct {
 	Rename        []string
 	AllowBreaking bool
 	Released      []string
+	TypeScript    string
 	CSharp        string
 	CSharpNS      string
 }
@@ -94,6 +95,14 @@ func Run(ctx context.Context, c Options) (Report, error) {
 	}
 
 	for _, result := range results {
+		for _, file := range result.Files {
+			if file.Stale {
+				if err := os.MkdirAll(filepath.Dir(file.Path), 0o755); err != nil {
+					return report, eris.Wrap(err, "create output directory")
+				}
+			}
+		}
+
 		if err := result.Write(); err != nil {
 			return Report{}, eris.Wrap(err, "write generated files")
 		}
@@ -166,7 +175,7 @@ func (c Options) prepare(ctx context.Context, packages []string, report *Report)
 		return nil, eris.Wrap(err, "world gen")
 	}
 
-	if err := c.addCSharp(result); err != nil {
+	if err := c.addClients(result); err != nil {
 		return nil, err
 	}
 
@@ -205,10 +214,9 @@ func (c Options) checkReleased(ctx context.Context, result *wiregen.Result, repo
 	return nil
 }
 
-// addCSharp adds the C# client code to the files of the run when --csharp asks for it, so that
-// --check and the write below treat it as they treat the other generated files.
-func (c Options) addCSharp(result *wiregen.Result) error {
-	if c.CSharp == "" {
+// addClients includes each requested binding in the same drift and collision checks.
+func (c Options) addClients(result *wiregen.Result) error {
+	if c.CSharp == "" && c.TypeScript == "" {
 		return nil
 	}
 
@@ -217,19 +225,19 @@ func (c Options) addCSharp(result *wiregen.Result) error {
 		return err
 	}
 
-	err = result.AddCSharp(opts)
-	if err != nil {
-		return eris.Wrap(err, "world gen")
+	if c.CSharp != "" {
+		if err := result.AddCSharp(wiregen.CSharpOptions{
+			Path: c.CSharp, ProtoPackage: c.ProtoPackage, Namespace: c.CSharpNS,
+			GameID: opts.GameID, ShardID: opts.ShardID, AuthURL: opts.AuthURL,
+		}); err != nil {
+			return eris.Wrap(err, "generate C# client")
+		}
 	}
 
-	if c.Check {
-		return nil
-	}
-
-	// The C# file usually goes into another tree, whose directory may not be there yet.
-	dir := filepath.Dir(result.Files[len(result.Files)-1].Path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return eris.Wrap(err, "create the C# output directory")
+	if c.TypeScript != "" {
+		if err := result.AddTypeScript(c.TypeScript, c.ProtoPackage, opts); err != nil {
+			return eris.Wrap(err, "generate TypeScript client")
+		}
 	}
 
 	return nil
@@ -253,8 +261,8 @@ func parseRenames(notes []string) ([]wire.Rename, error) {
 
 // clientOptions matches the lock's directory to the nearest declared shard.
 // Generated bindings carry public auth defaults only. Shard addresses are deployment-specific.
-func (c Options) clientOptions(lockPath string) (wiregen.CSharpOptions, error) {
-	opts := wiregen.CSharpOptions{Path: c.CSharp, ProtoPackage: c.ProtoPackage, Namespace: c.CSharpNS}
+func (c Options) clientOptions(lockPath string) (wiregen.ClientProject, error) {
+	var opts wiregen.ClientProject
 
 	cfg, err := worldtoml.LoadDir(c.Dir)
 	if errors.Is(err, os.ErrNotExist) {

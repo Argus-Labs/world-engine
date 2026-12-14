@@ -1,0 +1,28 @@
+{
+  "name": "@argus-labs/world",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "build": "tsc --noEmit && vite build arcade",
+    "test": "tsx --test test/*.test.ts",
+    "dev": "tsx dev.ts",
+    "gen": "go run ../../cli/cmd/world gen --typescript arcade ./arcade/game"
+  },
+  "dependencies": {
+    "@argus-labs/proto": "file:../../proto/gen/ts",
+    "@bufbuild/protobuf": "^2.10.0",
+    "@connectrpc/connect": "^2.1.0",
+    "@connectrpc/connect-web": "^2.1.0"
+  },
+  "devDependencies": {
+    "@fontsource-variable/outfit": "^5.3.1",
+    "@fontsource-variable/space-grotesk": "^5.3.1",
+    "@types/node": "^24",
+    "@types/three": "^0.180.0",
+    "three": "^0.180.0",
+    "tsx": "^4",
+    "typescript": "^5.9",
+    "vite": "^7"
+  }
+}

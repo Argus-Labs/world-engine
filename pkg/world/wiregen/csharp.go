@@ -1,10 +1,8 @@
 package wiregen
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -84,16 +82,7 @@ func CSharp(lock *wire.Lock, opts CSharpOptions) (File, error) {
 		path = filepath.Join(path, csPascal(opts.ProtoPackage)+csFileSuffix)
 	}
 
-	file := File{Path: path, Content: content, Stale: true}
-
-	switch onDisk, err := os.ReadFile(path); {
-	case err == nil:
-		file.Stale = !bytes.Equal(onDisk, content)
-	case !errors.Is(err, os.ErrNotExist):
-		return File{}, fmt.Errorf("%w: %w", ErrSource, err)
-	}
-
-	return file, nil
+	return clientFile(path, content)
 }
 
 // AddCSharp adds the C# client code to the files of a run, so that Stale and Write cover it the
@@ -109,33 +98,7 @@ func (r *Result) AddCSharp(opts CSharpOptions) error {
 		return err
 	}
 
-	r.Files = append(r.Files, file)
-	if err := distinctOutputs(r.Files); err != nil {
-		r.Files = r.Files[:len(r.Files)-1]
-
-		return err
-	}
-
-	return nil
-}
-
-// protoPackage reads the protobuf package back from the .proto file among the run's files.
-func (r *Result) protoPackage() string {
-	const clause = "package "
-
-	for _, f := range r.Files {
-		if !strings.HasSuffix(f.Path, protoSuffix) {
-			continue
-		}
-
-		for line := range strings.SplitSeq(string(f.Content), "\n") {
-			if rest, ok := strings.CutPrefix(line, clause); ok {
-				return strings.TrimSuffix(strings.TrimSpace(rest), ";")
-			}
-		}
-	}
-
-	return ""
+	return r.addClient(file)
 }
 
 // CSharpSource returns the text CSharp writes, for the given protobuf package and C# namespace.

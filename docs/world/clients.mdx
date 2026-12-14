@@ -13,7 +13,7 @@ does with each message.
 | --- | --- |
 | Go | Supported: `pkg/world/session` and `pkg/world/replica` |
 | C# and Unity | Supported: the runtime in `clients/csharp`, with code `world gen --csharp` writes for the game |
-| JavaScript and TypeScript | **None yet** for this framework. See [below](#javascript-and-typescript). |
+| JavaScript and TypeScript | [Browser preview](#javascript-and-typescript) in `clients/typescript`, with `world gen --typescript` |
 
 ## Player sign-in
 
@@ -42,6 +42,7 @@ when it opens. With Subscribe and Send, each Send is a separate authenticated re
 
 | Client | Local development | Signed-in player |
 | --- | --- | --- |
+| Browser | `{ devPlayer: "lee" }` | `{ gameToken }` |
 | Go | `session.DevPlayer("lee")` | `session.Bearer(gameToken)` |
 | C# and Unity | `SessionHeaders.DevPlayer("lee")` | `SessionHeaders.Bearer(gameToken)` |
 
@@ -163,14 +164,77 @@ number on successful dispatch.
 
 ## JavaScript and TypeScript
 
-There is no JavaScript or TypeScript client for this framework yet, and `world gen` writes no
-TypeScript.
+### Play the Three.js examples
 
-- The published JavaScript SDK, `@argus-labs/sdk`, speaks the first Cardinal's protocol,
-  `worldengine.cardinal.v1`. It cannot open a session on a shard of this framework. Its pages are
-  under **Cardinal v0**.
-- `@argus-labs/proto`, the generated protobuf package in `proto/gen/ts`, exports the v1 messages
-  from its root. The v2 messages are in the same package, imported by path
-  (`@argus-labs/proto/worldengine/world/v2/session_pb.js` and the others), but they are
-  messages only: a client built on them has to keep the state and apply the frames itself, as
-  `pkg/world/wire/FRAME.md` describes.
+From a World Engine checkout with Go and Node 24 installed, run the arcade.
+
+```bash
+cd clients/typescript
+npm ci
+npm run dev
+```
+
+Open the printed URL. **Sunskip** uses arrow keys or taps to steer through rings.
+**Night Bloom** flips adjacent flowers until all nine are open. The Go shard runs
+both games at 20 ticks per second. Each tab has its own development player.
+The dev command starts a fresh shard on loopback and proxies the session RPCs
+through Vite. Stop it with Ctrl+C.
+
+### Connect your own game
+
+The browser client is a local TypeScript package. Run `npm ci` in the checkout's
+`clients/typescript` directory first. In your web app, use
+`npm install /path/to/world-engine/clients/typescript` to link the package.
+Use a bundler such as Vite with BigInt support.
+
+From your Go project, generate one file per schema. Use the same folder in CI.
+
+```bash
+world gen --typescript ../web/src/generated
+world gen --check --typescript ../web/src/generated
+```
+
+For the basic starter, the browser code looks like this.
+
+```ts
+import { connect } from "./generated/game.gen";
+
+const game = await connect({ devPlayer: "lee" });
+const unsubscribe = game.events.NewPlayer(({ Nickname }) => showWelcome(Nickname));
+
+await game.commands.CreatePlayer({ Nickname: "Lee" });
+for (const [entity, tag] of game.tables.PlayerTag) {
+  drawPlayer(tag.Nickname, game.tables.Health.get(entity)?.HP);
+}
+
+// When leaving the game
+unsubscribe();
+game.close();
+```
+
+The example uses your own `showWelcome` and `drawPlayer` functions. A table is a
+read-only map keyed by the full `bigint` entity ID. Use `table.first()` when a
+player sees only one row. Read a singleton with `game.singletons.Presence()`.
+The bindings preserve protobuf field names. Go `int` and other 64-bit values
+are `bigint`, and absent nested messages are `undefined`.
+
+- `connect` resolves after the full baseline arrives. It uses the page origin by
+  default. Proxy `/worldengine.world.v2.SessionService/` to your shard without
+  buffering the streaming response. See `clients/typescript/dev.ts`. To use a
+  different origin, pass `baseUrl` and configure CORS on your gateway.
+- Pass `{ gameToken }` for an authenticated session. Your app obtains the game
+  token and supplies a fresh one when it reconnects. The browser preview does
+  not implement the Argus sign-in UI or token renewal.
+- Use `onFrame(tick, reset)` in the connection options for frame notifications.
+  A reset means you should discard cached visuals for old entity IDs.
+  Read the latest rows from your render loop independently of the tick rate.
+- A command resolves after its effects have been applied. A refusal rejects with
+  a `CommandError` from `@argus-labs/world`. The client batches commands and rejects
+  new submissions when the oldest unanswered sequence is 128 commands behind.
+- Pass an `AbortSignal` as `signal` to cancel, or call `game.close()`.
+  `await game.closed` returns an error on interruption and `undefined` on intentional
+  close. Pending commands fail. Reconnecting starts a fresh session. A lost reply
+  does not tell you whether the command ran, so check state before trying again.
+
+The published `@argus-labs/sdk` speaks the earlier Cardinal v1 protocol.
+The browser preview uses World v2 with Connect Subscribe and Send.

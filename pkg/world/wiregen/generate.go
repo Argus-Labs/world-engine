@@ -438,3 +438,46 @@ func (r *Result) Summary() string {
 
 	return b.String()
 }
+
+func clientFile(path string, content []byte) (File, error) {
+	file := File{Path: path, Content: content, Stale: true}
+
+	switch onDisk, err := os.ReadFile(path); {
+	case err == nil:
+		file.Stale = !bytes.Equal(onDisk, content)
+	case !errors.Is(err, os.ErrNotExist):
+		return File{}, fmt.Errorf("%w: %w", ErrSource, err)
+	}
+
+	return file, nil
+}
+
+func (r *Result) addClient(file File) error {
+	r.Files = append(r.Files, file)
+	if err := distinctOutputs(r.Files); err != nil {
+		r.Files = r.Files[:len(r.Files)-1]
+
+		return err
+	}
+
+	return nil
+}
+
+// protoPackage reads the protobuf package back from the .proto file among the run's files.
+func (r *Result) protoPackage() string {
+	const clause = "package "
+
+	for _, f := range r.Files {
+		if !strings.HasSuffix(f.Path, protoSuffix) {
+			continue
+		}
+
+		for line := range strings.SplitSeq(string(f.Content), "\n") {
+			if rest, ok := strings.CutPrefix(line, clause); ok {
+				return strings.TrimSuffix(strings.TrimSpace(rest), ";")
+			}
+		}
+	}
+
+	return ""
+}

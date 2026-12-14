@@ -100,3 +100,22 @@ jobs:
       # measurement and the live tests.
       - name: Run the C# client tests
         run: moon run client-csharp:test
+
+  typescript:
+    name: Browser client and Three.js arcade
+    runs-on: nscloud-ubuntu-24.04-amd64-4x8
+    defaults:
+      run:
+        working-directory: clients/typescript
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run gen -- --check
+      - run: npm run build
+      - run: npm test

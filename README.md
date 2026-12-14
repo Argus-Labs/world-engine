@@ -65,6 +65,12 @@ gotestsum runs through `go tool`. Failing tests log a seed for reproduction. Tes
 aren't cached so randomized tests run each time.
 Go's own compilation and test caches remain enabled.
 
+To play the two [Three.js examples](docs/world/clients.mdx#javascript-and-typescript),
+run `cd clients/typescript && npm ci && npm run dev` with Node 24 and Go installed.
+The command starts the local shard and web app together. In that directory,
+`npm test` exercises the client against a real shard and `npm run build` type-checks
+the project and bundles the arcade.
+
 Generated clients have separate projects:
 
 - `moon run world-engine:proto-gen` regenerates the Go, TypeScript and C# clients from
