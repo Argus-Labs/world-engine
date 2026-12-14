@@ -7,11 +7,11 @@ import (
 	"github.com/rotisserie/eris"
 
 	"github.com/argus-labs/world-engine/cli/internal/dependency"
+	"github.com/argus-labs/world-engine/cli/internal/docker"
+	"github.com/argus-labs/world-engine/cli/internal/docker/service"
+	"github.com/argus-labs/world-engine/cli/internal/local"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 	"github.com/argus-labs/world-engine/cli/internal/tui/component/phasebox"
-	"github.com/argus-labs/world-engine/cli/pkg/docker"
-	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
-	"github.com/argus-labs/world-engine/cli/pkg/local"
 )
 
 // BuildCmd builds World shard images without starting any containers.

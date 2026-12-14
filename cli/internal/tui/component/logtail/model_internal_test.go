@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/cli/pkg/status"
+	"github.com/argus-labs/world-engine/cli/internal/status"
 )
 
 func mustQuit(t *testing.T, cmd tea.Cmd) {

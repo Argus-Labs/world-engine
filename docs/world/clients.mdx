@@ -6,14 +6,14 @@ description: The clients that speak to a World shard, and the state of each.
 A client opens a **session** on a shard: one stream that carries the shard's state, then a frame
 for every tick that changes something the client may see, with the tick's events and the replies
 to the client's commands. The protocol is the `SessionService` of
-`proto/worldengine/world/v2`. `pkg/world/wire/FRAME.md` in the repository says what a client
+`proto/worldengine/world/v2`. `world/wire/FRAME.md` in the repository says what a client
 does with each message.
 
 | Client | Status |
 | --- | --- |
-| Go | Supported: `pkg/world/session` and `pkg/world/replica` |
-| C# and Unity | Supported: the runtime in `clients/csharp`, with code `world gen --csharp` writes for the game |
-| JavaScript and TypeScript | [Browser preview](#javascript-and-typescript) in `clients/typescript`, with `world gen --typescript` |
+| Go | Supported: `world/session` and `world/replica` |
+| C# and Unity | Supported: the runtime in `sdk/csharp`, with code `world gen --csharp` writes for the game |
+| JavaScript and TypeScript | [Browser preview](#javascript-and-typescript) in `sdk/typescript`, with `world gen --typescript` |
 
 ## Keep bindings in sync
 
@@ -97,14 +97,14 @@ Lookups such as `entry, ok := catalog.ByName("game.Score")` return a value. Chec
 before using it. `ByID` and `ByType` work the same way. `Entries()` returns a copy in
 type-ID order, so call it once before indexing through a catalog.
 
-`go doc github.com/argus-labs/world-engine/pkg/world/session` and
-`go doc github.com/argus-labs/world-engine/pkg/world/replica` document both.
-`pkg/world/server` exercises both in its integration tests.
+`go doc github.com/argus-labs/world-engine/world/session` and
+`go doc github.com/argus-labs/world-engine/world/replica` document both.
+`world/server` exercises both in its integration tests.
 
 ## C# and Unity
 
 Build a Unity Package Manager tarball with Python 3 and the .NET 10 SDK.
-Run `python3 pack.py` in `clients/csharp/unity`.
+Run `python3 pack.py` in `sdk/unity`.
 The tarball contains the runtime, gRPC transport, Unity adapter and their
 managed libraries. Sample scenes and game bindings stay separate.
 
@@ -220,13 +220,14 @@ sample shard. Its health rows use `Current` and `Max`.
 
 ### Integration and lower-level access
 
-The sources live in `clients/csharp/src` and target .NET Standard 2.1 and C# 9.
+The sources live in `sdk/csharp/src` and target .NET Standard 2.1 and C# 9.
 `WorldEngine.World` contains the session and state mirror and uses only the base
 class library. `WorldEngine.World.Grpc` adds `WorldClient`, Argus sign-in,
 `Grpc.Net.Client` and `Newtonsoft.Json`.
 
-Run `moon run client-csharp:unity-sync` to populate the sample under
-`clients/csharp/unity`. Its `Assets/World/Unity` folder contains the runner.
+Run `moon run unity-tests:prepare` to install the UPM tarball and stage
+the generated test bindings in `tests/unity`. The runner lives in
+`sdk/unity/Runtime/Unity`.
 The sample uses Cysharp’s YetAnotherHttpHandler for HTTP/2. Pass `grpcWeb: true`
 to use Subscribe and Send over HTTP/1.1 with Grpc.Net.Client.Web.
 `LiveSample.cs` demonstrates both profiles. The sample player accepts
@@ -269,7 +270,7 @@ launches both processes belongs to this example. The CLI only runs the shard.
 
 ### Connect your own game
 
-Run `npm ci && npm pack` in `clients/typescript` to build the browser SDK.
+Run `npm ci && npm pack` in `sdk/typescript` to build the browser SDK.
 Copy the resulting tarball into the web app and run
 `npm install ./argus-labs-world-0.1.0.tgz`. It contains ES modules, declarations
 and the protocol. Use a bundler with BigInt support. The core SDK works without
@@ -388,7 +389,7 @@ To use a running arena shard, set `WORLD_URL` before starting Vite.
 In a blank Unity 6 project with the package installed, copy
 `examples/arena/client/unity` into Assets. Enable the built-in IMGUI and Physics
 modules and the legacy Input Manager (or Both). Attach `Arena` to an empty
-object, set Address to the **Unity shard address** printed by the command,
+object, set Address to the **Shard address** printed by the command,
 then enter Play mode. Each instance needs a distinct development player.
 
 Move with the arrows. Mint is your avatar, coral is your opponent. The first

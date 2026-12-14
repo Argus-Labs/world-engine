@@ -5,9 +5,9 @@ package game
 import (
 	_ "embed"
 
-	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/server"
-	"github.com/argus-labs/world-engine/pkg/world/wire"
+	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/server"
+	"github.com/argus-labs/world-engine/world/wire"
 )
 
 //go:embed world.lock

@@ -23,9 +23,9 @@ import (
 	"connectrpc.com/connect"
 
 	"github.com/argus-labs/world-engine/internal/playerauth"
-	"github.com/argus-labs/world-engine/pkg/world/wire"
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	"github.com/argus-labs/world-engine/world/wire"
 )
 
 // RPCTimeout bounds one request to a shard that is not a stream.

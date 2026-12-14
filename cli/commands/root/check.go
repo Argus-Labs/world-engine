@@ -9,10 +9,10 @@ import (
 	"os/exec"
 	"strings"
 
-	worldvet "github.com/argus-labs/world-engine/pkg/world/vet"
+	worldvet "github.com/argus-labs/world-engine/world/vet"
 
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
-	"github.com/argus-labs/world-engine/cli/pkg/generate"
+	"github.com/argus-labs/world-engine/cli/internal/generate"
 )
 
 type CheckCmd struct {

@@ -15,19 +15,19 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/intershard"
-	"github.com/argus-labs/world-engine/pkg/world/journal"
-	"github.com/argus-labs/world-engine/pkg/world/server"
-	"github.com/argus-labs/world-engine/pkg/world/wire"
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/intershard"
+	"github.com/argus-labs/world-engine/world/journal"
+	"github.com/argus-labs/world-engine/world/server"
+	"github.com/argus-labs/world-engine/world/wire"
 
 	"github.com/argus-labs/world-engine/cli/commands/gen/testdata/linked"
 	"github.com/argus-labs/world-engine/cli/commands/replay"
+	"github.com/argus-labs/world-engine/cli/internal/generate"
 	"github.com/argus-labs/world-engine/cli/internal/shardbin"
 	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
-	"github.com/argus-labs/world-engine/cli/pkg/generate"
 )
 
 // linkedPkg is a game whose manifest includes session.Module and intershard.Module, with the lock
@@ -78,7 +78,7 @@ const tinyGame = `// Package tiny is a game a test of package gen writes and rem
 package tiny
 
 import (
-	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/world"
 //import
 )
 
@@ -103,7 +103,7 @@ func TestCheckFailsWhenTheManifestGainsAFrameworkModule(t *testing.T) {
 	t.Parallel()
 
 	const (
-		intershardImport = "\t\"github.com/argus-labs/world-engine/pkg/world/intershard\"\n"
+		intershardImport = "\t\"github.com/argus-labs/world-engine/world/intershard\"\n"
 		intershardModule = "\t\tintershard.Module(),\n"
 	)
 
@@ -135,7 +135,7 @@ func TestCheckFailsWhenTheManifestGainsAFrameworkModule(t *testing.T) {
 			name:    "session.Module joins a game with no framework module",
 			without: tinyGame,
 			with: strings.NewReplacer(
-				"//import\n", "\t\"github.com/argus-labs/world-engine/pkg/world/session\"\n",
+				"//import\n", "\t\"github.com/argus-labs/world-engine/world/session\"\n",
 				"//module\n", "\t\tsession.Module(),\n",
 			).Replace(tinyGame),
 			had: []string{"singleton tiny.Score = "},
@@ -149,7 +149,7 @@ func TestCheckFailsWhenTheManifestGainsAFrameworkModule(t *testing.T) {
 			name:    "server.DebugModule joins a game with no framework module",
 			without: tinyGame,
 			with: strings.NewReplacer(
-				"//import\n", "\t\"github.com/argus-labs/world-engine/pkg/world/server\"\n",
+				"//import\n", "\t\"github.com/argus-labs/world-engine/world/server\"\n",
 				"//module\n", "\t\tserver.DebugModule(),\n",
 			).Replace(tinyGame),
 			had:    []string{"singleton tiny.Score = "},

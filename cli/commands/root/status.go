@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/argus-labs/world-engine/cli/pkg/docker"
-	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
-	"github.com/argus-labs/world-engine/cli/pkg/local"
-	"github.com/argus-labs/world-engine/cli/pkg/status"
+	"github.com/argus-labs/world-engine/cli/internal/docker"
+	"github.com/argus-labs/world-engine/cli/internal/docker/service"
+	"github.com/argus-labs/world-engine/cli/internal/local"
+	"github.com/argus-labs/world-engine/cli/internal/status"
 )
 
 type StatusCmd struct {

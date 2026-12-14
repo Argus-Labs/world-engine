@@ -8,9 +8,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
-	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/wire"
+	"github.com/argus-labs/world-engine/templates/basic/server/game"
+	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/wire"
 
 	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 )

@@ -9,7 +9,7 @@ import (
 	"maps"
 
 	"github.com/argus-labs/world-engine/pkg/immutable"
-	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/world"
 )
 
 type Threat struct {

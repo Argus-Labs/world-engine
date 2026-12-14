@@ -6,18 +6,16 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 // The dev server and the integration tests each get a fresh local game.
-export async function startShard(game: "arcade" | "arena") {
+export async function startShard(game: string) {
   const dir = mkdtempSync(join(tmpdir(), `world-${game}-`));
-  const binary = join(dir, process.platform === "win32" ? "server.exe" : "server");
+  const binary = join(dir, process.platform === "win32" ? "world.exe" : "world");
   try {
-    execFileSync("go", ["build", "-o", binary, `./${game}/server`], { stdio: "inherit" });
-    const child = spawn(binary, [], {
+    execFileSync("go", ["build", "-o", binary, "../cli/cmd/world"], { stdio: "inherit" });
+    // Use the same validated world.toml, package resolution and tick rate as the CLI.
+    const child = spawn(binary, ["dev", "--no-debug"], {
+      cwd: game,
       env: {
         ...process.env,
-        WORLD_PROJECT: game,
-        WORLD_SHARD_ID: game === "arcade" ? "game" : "arena",
-        WORLD_AUTH_MODE: "DEV",
-        WORLD_TICK_RATE: "20",
         WORLD_LISTEN: "127.0.0.1:0",
         WORLD_MANAGEMENT_LISTEN: "127.0.0.1:0",
         WORLD_JOURNAL_DIR: join(dir, "journal"),
@@ -30,7 +28,7 @@ export async function startShard(game: "arcade" | "arena") {
     const done = once(child, "close");
     const stop = () => child.kill();
     process.once("exit", stop);
-    const timeout = setTimeout(stop, 15000);
+    const timeout = setTimeout(stop, 30000);
     const lines = createInterface({ input: child.stdout });
     for await (const line of lines) {
       if (!line.includes("shard is serving")) continue;

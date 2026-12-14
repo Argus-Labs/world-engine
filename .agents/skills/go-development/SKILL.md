@@ -14,8 +14,9 @@ project-wide lint rule, or package reorganization. For command or terminal work,
 
 Infer the product and module boundaries from `go.mod`, `go.work`, and the existing layout.
 Use `cmd/<name>` and private `internal/...` packages in single-project repositories. In a
-monorepo, keep deployables under its established application or service boundary. Reserve
-`pkg/...` for intentionally shared code.
+monorepo, keep deployables under its established application or service boundary. Place CLI helpers under
+`cli/internal/` and shared private Go helpers under `internal/`. Keep the public game
+API in `world/`. Reserve `pkg/` for standalone libraries such as Box2D and immutable.
 
 Prefer concrete types and small exported APIs. Introduce interfaces at consumer boundaries
 for real alternatives or testing needs. Convert generated, transport, persistence, and

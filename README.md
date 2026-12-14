@@ -13,8 +13,8 @@
   <a href="https://t.me/worldengine_dev" target="_blank">
     <img alt="Telegram Chat" src="https://img.shields.io/endpoint?color=neon&logo=telegram&label=chat&url=https%3A%2F%2Ftg.sumanjay.workers.dev%2Fworldengine_dev">
   </a>
-  <a href="https://pkg.go.dev/github.com/argus-labs/world-engine/pkg/world" target="_blank">
-    <img src="https://pkg.go.dev/badge/github.com/argus-labs/world-engine/pkg/world.svg" alt="Go Reference">
+  <a href="https://pkg.go.dev/github.com/argus-labs/world-engine/world" target="_blank">
+    <img src="https://pkg.go.dev/badge/github.com/argus-labs/world-engine/world.svg" alt="Go Reference">
   </a>
   <a href="https://x.com/WorldEngineGG" target="_blank">
     <img alt="Twitter Follow" src="https://img.shields.io/twitter/follow/WorldEngineGG">
@@ -28,21 +28,35 @@ The [quickstart](docs/quickstart.mdx) walks through a playable example. See
 [clients](docs/world/clients.mdx) for Go, TypeScript, Three.js and Unity. The framework is under
 active development and its APIs can change.
 
+## Repository map
+
+| To work on | Start here |
+| --- | --- |
+| A game | [Examples](examples/README.md) or a [starter](templates/) |
+| Go runtime and simulation | [World](world/) |
+| Client SDKs | [TypeScript and Three.js](sdk/typescript/), [C#](sdk/csharp/), [Unity](sdk/unity/) |
+| Project tools | [CLI](cli/README.md) |
+| Protocol and compatibility | [Protocol](proto/), [conformance](tests/conformance/), [Unity player tests](tests/unity/) |
+
+Go consumers moving from `pkg/world` should follow the [import migration](tools/migrate-world/README.md).
+Implementation details live under `internal/` or their owner's `internal/` directory.
+The standalone [Box2D](pkg/box2d/) and [immutable](pkg/immutable/) libraries keep their import paths.
+
 ## Go packages
 
-Start with [world](pkg/world) for modules, systems and ticks. Use
-[worldtest](pkg/world/worldtest) to run the same game under a manual clock.
+Start with [world](world) for modules, systems and ticks. Use
+[worldtest](world/worldtest) to run the same game under a manual clock.
 
-| Task | Package under `pkg/world` |
+| Task | Package under `world` |
 | --- | --- |
-| Configure or embed a game server | [server](pkg/world/server) |
-| Connect players and handle session events | [session](pkg/world/session) |
-| Apply client state updates | [replica](pkg/world/replica) |
-| Send messages between shards | [intershard](pkg/world/intershard) |
-| Simulate 2D bodies and collisions | [physics](pkg/world/physics) |
-| Record and replay ticks | [journal](pkg/world/journal) |
-| Read wire schemas and codecs | [wire](pkg/world/wire) |
-| Generate schemas and client code | [wiregen](pkg/world/wiregen) |
+| Configure or embed a game server | [server](world/server) |
+| Connect players and handle session events | [session](world/session) |
+| Apply client state updates | [replica](world/replica) |
+| Send messages between shards | [intershard](world/intershard) |
+| Simulate 2D bodies and collisions | [physics](world/physics) |
+| Record and replay ticks | [journal](world/journal) |
+| Read wire schemas and codecs | [wire](world/wire) |
+| Generate schemas and client code | [wiregen](world/wiregen) |
 
 ## Development
 
@@ -70,7 +84,14 @@ and generated bindings together. With Node 24 and Go installed, run
 `cd examples && npm run setup` once. Then run `npm run arcade` for Sunskip
 and Night Bloom, or `npm run arena` to race another browser or Unity player.
 
-Generated clients have separate projects:
+Run `moon run examples:check examples:build examples:test` to check the generated
+bindings, build the browser games and play against temporary shards. Run
+`moon run conformance:test` to compare the shared protocol fixtures. SDK tasks live
+under `sdk-typescript`, `sdk-csharp` and `sdk-unity`. With Unity 6 installed,
+set `UNITY_EDITOR` to the editor executable, run `moon run unity-tests:build`, then
+`WORLD_UNITY_PLAYER="$PWD/tests/unity/Build/world-sample" moon run sdk-csharp:test`.
+
+The transport bindings have separate projects.
 
 - `moon run world-engine:proto-gen` regenerates the Go, TypeScript and C# clients from
   `proto/` using `buf.gen.yaml`. It needs Buf and the local `protoc-gen-go` and

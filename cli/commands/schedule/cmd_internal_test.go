@@ -203,7 +203,7 @@ func TestScheduleOfTheTemplate(t *testing.T) {
 	table := &Cmd{Shard: "game", Dir: shardtest.TemplateDir(t)}
 	require.NoError(t, table.schedule(t.Context(), &out))
 
-	assert.Contains(t, out.String(), "Schedule of ./shards/game\n")
+	assert.Contains(t, out.String(), "Schedule of ./server\n")
 	assert.Contains(t, out.String(), "Stages:    none declared")
 	assert.Regexp(
 		t,

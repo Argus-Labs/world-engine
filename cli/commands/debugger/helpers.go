@@ -10,12 +10,12 @@ import (
 	"github.com/rotisserie/eris"
 
 	"github.com/argus-labs/world-engine/cli/internal/debug"
+	"github.com/argus-labs/world-engine/cli/internal/docker"
+	"github.com/argus-labs/world-engine/cli/internal/docker/service"
+	"github.com/argus-labs/world-engine/cli/internal/local"
 	"github.com/argus-labs/world-engine/cli/internal/printer"
 	"github.com/argus-labs/world-engine/cli/internal/shardclient"
-	"github.com/argus-labs/world-engine/cli/pkg/docker"
-	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
-	"github.com/argus-labs/world-engine/cli/pkg/local"
-	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
+	"github.com/argus-labs/world-engine/cli/internal/worldtoml"
 )
 
 // debugTarget is one shard instance and where its DebugService answers.

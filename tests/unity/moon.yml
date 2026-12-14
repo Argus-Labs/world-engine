@@ -1,0 +1,13 @@
+$schema: 'https://moonrepo.dev/schemas/project.json'
+
+toolchains:
+  default: 'system'
+
+tasks:
+  prepare:
+    description: 'Install the packaged client and copy the fixture bindings'
+    command: 'python3 prepare.py'
+  build:
+    description: 'Build the Unity sample as a Linux standalone IL2CPP player, in batch mode with no window'
+    script: '"${UNITY_EDITOR:?name the Unity 6000.6.7f1 editor binary}" -batchmode -nographics -quit -projectPath "$(pwd)" -buildTarget StandaloneLinux64 -executeMethod WorldEngine.World.UnitySample.Editor.PlayerBuild.Build -playerOutput "${WORLD_UNITY_PLAYER:-$(pwd)/Build/world-sample}" -playerDevelopment "${WORLD_UNITY_DEVELOPMENT:-false}" -playerCodeGeneration "${WORLD_UNITY_CODE_GENERATION:-speed}" -logFile -'
+    deps: ['prepare']

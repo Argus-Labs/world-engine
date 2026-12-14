@@ -8,16 +8,16 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/argus-labs/world-engine/cli/internal/dnslabel"
+	"github.com/argus-labs/world-engine/cli/internal/scaffold"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
-	"github.com/argus-labs/world-engine/cli/pkg/dnslabel"
-	"github.com/argus-labs/world-engine/cli/pkg/scaffold"
-	"github.com/argus-labs/world-engine/cli/pkg/version"
+	"github.com/argus-labs/world-engine/cli/internal/version"
 )
 
 type SetupCmd struct {
 	Directory   string `arg:"" type:"path"        help:"New directory, e.g. my-game"`
 	Template    string `                          help:"basic (sample game), bare (empty module) or demo (two shards)" short:"t" default:"basic"`
-	TemplateDir string `       type:"existingdir" help:"Use a World Engine checkout or its pkg/template directory"`
+	TemplateDir string `       type:"existingdir" help:"Use a World Engine checkout or its templates directory"`
 	JSON        bool   `                          help:"Print project and source details as JSON"                                                name:"json"`
 }
 

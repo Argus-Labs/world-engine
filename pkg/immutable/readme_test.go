@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/argus-labs/world-engine/pkg/immutable"
-	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/worldtest"
+	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/worldtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

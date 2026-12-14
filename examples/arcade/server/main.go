@@ -3,7 +3,7 @@ package main
 
 import (
 	"github.com/argus-labs/world-engine/examples/arcade/server/game"
-	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/world"
 )
 
 func main() { world.Main(game.Definition()) }

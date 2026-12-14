@@ -9,11 +9,11 @@ import (
 
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/dependency"
+	"github.com/argus-labs/world-engine/cli/internal/docker"
+	"github.com/argus-labs/world-engine/cli/internal/docker/service"
+	"github.com/argus-labs/world-engine/cli/internal/local"
 	"github.com/argus-labs/world-engine/cli/internal/telemetry"
 	"github.com/argus-labs/world-engine/cli/internal/tui/component/phasebox"
-	"github.com/argus-labs/world-engine/cli/pkg/docker"
-	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
-	"github.com/argus-labs/world-engine/cli/pkg/local"
 )
 
 // ReloadCmd rebuilds one or more World shards and recreates their containers

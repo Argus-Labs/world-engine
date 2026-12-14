@@ -15,10 +15,10 @@ import (
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/cardinal/v1/cardinalv1connect"
 
 	"github.com/argus-labs/world-engine/cli/internal/debug"
+	"github.com/argus-labs/world-engine/cli/internal/docker"
+	"github.com/argus-labs/world-engine/cli/internal/local"
 	"github.com/argus-labs/world-engine/cli/internal/shardclient"
-	"github.com/argus-labs/world-engine/cli/pkg/docker"
-	"github.com/argus-labs/world-engine/cli/pkg/local"
-	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
+	"github.com/argus-labs/world-engine/cli/internal/worldtoml"
 )
 
 // noManagement is a world whose shard containers publish no management listener.

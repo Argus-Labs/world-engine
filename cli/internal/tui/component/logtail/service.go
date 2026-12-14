@@ -8,8 +8,8 @@ import (
 
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/printer"
+	"github.com/argus-labs/world-engine/cli/internal/status"
 	"github.com/argus-labs/world-engine/cli/internal/tui/kit/program"
-	"github.com/argus-labs/world-engine/cli/pkg/status"
 )
 
 // HistoryLines is the default history replay count on initial connect

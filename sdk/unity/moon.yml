@@ -1,0 +1,11 @@
+$schema: 'https://moonrepo.dev/schemas/project.json'
+
+toolchains:
+  default: 'system'
+
+tasks:
+  pack:
+    description: 'Build the Unity Package Manager archive'
+    command: 'python3 pack.py'
+    options:
+      runInCI: true

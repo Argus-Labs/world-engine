@@ -17,11 +17,11 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
-	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/replica"
-	"github.com/argus-labs/world-engine/pkg/world/session"
-	"github.com/argus-labs/world-engine/pkg/world/wire"
+	"github.com/argus-labs/world-engine/templates/basic/server/game"
+	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/replica"
+	"github.com/argus-labs/world-engine/world/session"
+	"github.com/argus-labs/world-engine/world/wire"
 )
 
 // A project with Argus enabled must deliver the signed-in player to game code

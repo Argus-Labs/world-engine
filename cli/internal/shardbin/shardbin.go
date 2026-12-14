@@ -19,7 +19,7 @@ import (
 
 	"github.com/rotisserie/eris"
 
-	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
+	"github.com/argus-labs/world-engine/cli/internal/worldtoml"
 )
 
 // The variables the host reads what `world start` gives a shard from world.toml: the project,

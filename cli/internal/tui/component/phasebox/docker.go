@@ -1,7 +1,7 @@
 package phasebox
 
 import (
-	"github.com/argus-labs/world-engine/cli/pkg/docker"
+	"github.com/argus-labs/world-engine/cli/internal/docker"
 )
 
 // PullProgress adapts docker.Client.PullImages' progress into row updates:

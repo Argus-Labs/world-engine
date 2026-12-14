@@ -3,7 +3,7 @@
 /* eslint-disable */
 
 // The layout of a World v2 snapshot: a shard's whole state at a tick boundary, as
-// pkg/world/wire writes it with EncodeState and reads it with DecodeState. Row and
+// world/wire writes it with EncodeState and reads it with DecodeState. Row and
 // singleton values are opaque bytes in the game's generated encoding, as in frame.proto.
 //
 // A snapshot holds everything the shard's digest covers, because iteration order is state: tables

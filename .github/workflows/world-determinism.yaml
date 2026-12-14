@@ -4,7 +4,7 @@ name: Determinism (World)
 # machine that runs the same build: a journal recorded on one machine is
 # replayed on another of the same architecture.
 # The gate tests check the packages frameworkScope() lists in
-# pkg/world/vet/gate_test.go, the one place to extend it: today the
+# world/vet/gate_test.go, the one place to extend it: today the
 # shard core, fixed, wire, physics and intershard. Every check fails the
 # gate, reading the files of the linux/arm64 and linux/amd64 builds, except
 # maprange on the core, which is logged. isc is gated on every rule: the three
@@ -29,8 +29,8 @@ name: Determinism (World)
 on:
   push:
     paths:
-      - 'pkg/world/**'
-      - 'internal/testgame/**'
+      - 'world/**'
+      - 'internal/**'
       - 'pkg/box2d/**'
       - 'pkg/immutable/**'
       - 'go.mod'
@@ -41,8 +41,8 @@ on:
       - '.github/workflows/world-determinism.yaml'
   pull_request:
     paths:
-      - 'pkg/world/**'
-      - 'internal/testgame/**'
+      - 'world/**'
+      - 'internal/**'
       - 'pkg/box2d/**'
       - 'pkg/immutable/**'
       - 'go.mod'

@@ -15,9 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/cli/commands/replay"
+	"github.com/argus-labs/world-engine/cli/internal/scaffold"
 	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
-	"github.com/argus-labs/world-engine/cli/pkg/scaffold"
 )
 
 // quickstartPage is the documentation page TestDevLoopOnTheQuickstart follows, from the
@@ -25,7 +25,7 @@ import (
 const quickstartPage = "docs/quickstart.mdx"
 
 // quickstartFile matches a fenced Go block whose title is the path of a file of the project,
-// "```go shards/game/game/score.go", up to the fence that closes it.
+// "```go server/game/score.go", up to the fence that closes it.
 var quickstartFile = regexp.MustCompile("(?ms)^```go ([^\\s`]+\\.go)\\n(.*?)^```$")
 
 // TestDevLoopOnTheQuickstart follows docs/quickstart.mdx on a project scaffolded the way it says,
@@ -46,7 +46,7 @@ func TestDevLoopOnTheQuickstart(t *testing.T) {
 
 	dir := filepath.Join(t.TempDir(), "my-game")
 	origin, err := scaffold.Instantiate(t.Context(), *bare,
-		scaffold.Source{Dir: filepath.Join(engine, "pkg", "template")}, dir)
+		scaffold.Source{Dir: filepath.Join(engine, "templates")}, dir)
 	require.NoError(t, err)
 	assert.Equal(t, engine, origin.Checkout)
 
@@ -164,7 +164,7 @@ func quickstartFiles(t *testing.T, page string) map[string]string {
 
 	// What the test relies on: the feature, the manifest that declares it, and its test.
 	for _, name := range []string{
-		"shards/game/game/score.go", "shards/game/game/module.go", "shards/game/game/score_test.go",
+		"server/game/score.go", "server/game/module.go", "server/game/score_test.go",
 	} {
 		require.Contains(t, files, name, "%s gives no %s", page, name)
 	}

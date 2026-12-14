@@ -3,10 +3,10 @@ package main
 
 import (
 	"github.com/argus-labs/world-engine/examples/arena/server/game"
-	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/replica"
-	"github.com/argus-labs/world-engine/pkg/world/server"
-	"github.com/argus-labs/world-engine/pkg/world/session"
+	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/replica"
+	"github.com/argus-labs/world-engine/world/server"
+	"github.com/argus-labs/world-engine/world/session"
 )
 
 func main() {

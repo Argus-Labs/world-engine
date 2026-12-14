@@ -27,7 +27,7 @@ stack is unreleased.
 - Run `world gen` after changing registered types. Review and commit the generated
   lock, Go codecs and protobuf schema. The command checks each shard tree in
   `world.toml` separately. Pass packages explicitly for a custom layout, for example
-  `world gen ./shards/game/...`. An explicit list shares a single lock.
+  `world gen ./server/...`. An explicit list shares a single lock.
 - Run `world check` to check generated files without rewriting them, run
   `go test ./...` and enforce determinism rules. It stops at the first failure.
   Use `world vet --json` for structured findings and `world schedule` for system order.
@@ -97,5 +97,5 @@ Read wide integers as strings and decode the `json` field on each row for its va
   divergence but could not verify every tick. Interrupting `world dev` returns 130.
   Standalone `world vet` reports findings without failing unless given `--enforce`.
 - Agents run the same commands as developers. Setup installs
-  [local development instructions](pkg/scaffold/templates/skills/world-local-dev/SKILL.md)
+  [local development instructions](internal/scaffold/templates/skills/world-local-dev/SKILL.md)
   for agents in both `.agents/skills` and `.claude/skills`.

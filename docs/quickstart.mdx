@@ -47,7 +47,7 @@ as a **shard**. This project has one shard, named `game`.
 my-game/
 ├── go.mod                     # requires World Engine; pins the world CLI as a Go tool
 ├── world.toml                 # the project and its shards
-└── shards/game/
+└── server/
     ├── main.go                # runs the game definition with world.Main
     └── game/                  # the game package
         ├── module.go          # the state, messages and systems of your world
@@ -91,12 +91,12 @@ Press <kbd>Ctrl+C</kbd> to stop it. It syncs the journal and takes a last snapsh
 
 When a player sends `Collect`, the world adds a point and returns the new score. That
 takes four things: a component (`Score`), a command (`Collect`), an event (`Scored`) and a system
-(`ScoreSystem`). Create `shards/game/game/score.go`:
+(`ScoreSystem`). Create `server/game/score.go`:
 
-```go shards/game/game/score.go
+```go server/game/score.go
 package game
 
-import "github.com/argus-labs/world-engine/pkg/world"
+import "github.com/argus-labs/world-engine/world"
 
 // Score is the points a player has collected.
 type Score struct {
@@ -153,9 +153,9 @@ command's reply. The system edits a copy of the row (`Get`, then `Set`) rather t
 `Mut`, which inside `Each` costs more with every command (see
 [Modules and systems](/world/systems#writing-rows)).
 
-Then declare the types and the system in the module. Replace `shards/game/game/module.go`:
+Then declare the types and the system in the module. Replace `server/game/module.go`:
 
-```go shards/game/game/module.go
+```go server/game/module.go
 // Package game tracks the points each player collects.
 //
 // The wire schema of the declared types is pinned in world.lock, and wire.gen.go holds their
@@ -163,8 +163,8 @@ Then declare the types and the system in the module. Replace `shards/game/game/m
 package game
 
 import (
-	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/session"
+	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/session"
 )
 
 // Modules lists the modules that make up the world, in execution order.
@@ -195,9 +195,9 @@ func Modules() []world.ModuleDef {
 ## 5. Test it with the manual clock
 
 A test world runs the module in-process. Nothing ticks until the test says so. Create
-`shards/game/game/score_test.go`:
+`server/game/score_test.go`:
 
-```go shards/game/game/score_test.go
+```go server/game/score_test.go
 package game_test
 
 import (
@@ -205,9 +205,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/world/worldtest"
+	"github.com/argus-labs/world-engine/world/worldtest"
 
-	"my-game/shards/game/game"
+	"my-game/server/game"
 )
 
 func TestCollectCountsPoints(t *testing.T) {

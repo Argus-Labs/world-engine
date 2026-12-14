@@ -5,9 +5,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/cli/pkg/docker/service"
-	"github.com/argus-labs/world-engine/cli/pkg/local"
-	"github.com/argus-labs/world-engine/cli/pkg/worldtoml"
+	"github.com/argus-labs/world-engine/cli/internal/docker/service"
+	"github.com/argus-labs/world-engine/cli/internal/local"
+	"github.com/argus-labs/world-engine/cli/internal/worldtoml"
 )
 
 // TestBuildLogTargets is the contract the unified picker depends on: each

@@ -17,9 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
+	"github.com/argus-labs/world-engine/cli/internal/docker"
 	"github.com/argus-labs/world-engine/cli/internal/shardbin"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
-	"github.com/argus-labs/world-engine/cli/pkg/docker"
 )
 
 const (
@@ -820,7 +820,7 @@ func TestReplayOfAJournalAnotherBuildWrote(t *testing.T) {
 func TestReplayVerifiesAJournalItsBuildWrote(t *testing.T) {
 	t.Setenv("WORLD_TICK_RATE", strconv.Itoa(shardtest.TickRate))
 
-	version := shardtest.SimVersion(t, shardbin.Target{Dir: shardtest.TemplateDir(t), Package: "./shards/game"})
+	version := shardtest.SimVersion(t, shardbin.Target{Dir: shardtest.TemplateDir(t), Package: "./server"})
 
 	shard := shardtest.Start(t, shardtest.Options{SimVersion: version})
 	at := shard.WaitForTick(120)

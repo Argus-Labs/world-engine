@@ -1,22 +1,23 @@
 name: CI (clients)
 
-# The client runtimes under clients/ are tested against golden frames the Go side writes
-# (clients/golden/corpus): a change to the frame format, to a generated codec or to a runtime
+# The client runtimes under sdk/ are tested against golden frames the Go side writes
+# (tests/conformance/corpus): a change to the frame format, to a generated codec or to a runtime
 # that breaks one of them fails here. The C# job also runs the client over gRPC against a real
 # shard host, which the tests build with the Go toolchain and serve on loopback.
 #
-# The Unity player tests need a licensed editor and are ignored here: see clients/csharp/moon.yml.
+# The Unity player tests need a licensed editor and are ignored here: see tests/unity/moon.yml.
 
 # Both triggers are needed, and the two path lists are duplicated, for the reasons given in
 # box2d-determinism.yaml.
 on:
   push:
     paths:
-      - 'clients/**'
+      - 'sdk/**'
+      - 'tests/**'
+      - 'pkg/**'
       - 'examples/**'
-      - 'pkg/world/**'
-      - 'internal/testgame/**'
-      - 'internal/playerauth/**'
+      - 'world/**'
+      - 'internal/**'
       - 'proto/**'
       - 'cli/**'
       - 'go.mod'
@@ -27,11 +28,12 @@ on:
       - '.github/workflows/clients-ci.yaml'
   pull_request:
     paths:
-      - 'clients/**'
+      - 'sdk/**'
+      - 'tests/**'
+      - 'pkg/**'
       - 'examples/**'
-      - 'pkg/world/**'
-      - 'internal/testgame/**'
-      - 'internal/playerauth/**'
+      - 'world/**'
+      - 'internal/**'
       - 'proto/**'
       - 'cli/**'
       - 'go.mod'
@@ -55,7 +57,7 @@ permissions:
   contents: read
 
 jobs:
-  golden:
+  conformance:
     name: Golden frames (Go)
     runs-on: nscloud-ubuntu-24.04-amd64-4x8
     steps:
@@ -74,10 +76,10 @@ jobs:
 
       # The corpus and the generated code of the sample shards are what the Go side writes now.
       - name: Check the golden corpus
-        run: moon run client-csharp:golden
+        run: moon run conformance:test
 
       - name: Lint the clients and examples
-        run: moon run client-csharp:golden-lint
+        run: moon run conformance:lint examples:lint
 
   csharp:
     name: C# client
@@ -89,7 +91,7 @@ jobs:
 
       - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0
 
-      # The live tests build clients/golden/cmd/livehost.
+      # The live tests build tests/conformance/cmd/livehost.
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -101,16 +103,16 @@ jobs:
       # Restores and builds first: the golden corpus, the session rules, the allocation
       # measurement and the live tests.
       - name: Run the C# client tests
-        run: moon run client-csharp:test
+        run: moon run sdk-csharp:test
       - name: Build the Unity package
-        run: python3 clients/csharp/unity/pack.py
+        run: moon run sdk-unity:pack
 
   typescript:
-    name: Browser SDK and playable examples
+    name: Browser SDK
     runs-on: nscloud-ubuntu-24.04-amd64-4x8
     defaults:
       run:
-        working-directory: clients/typescript
+        working-directory: sdk/typescript
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -121,11 +123,24 @@ jobs:
           node-version: 24
       - run: npm ci
       - run: npm test
-      - run: npm pack --dry-run
-      - name: Check generated bindings and run both games against live shards
+      - run: npm run test:package
+
+  examples:
+    name: Playable examples
+    runs-on: nscloud-ubuntu-24.04-amd64-4x8
+    defaults:
+      run:
         working-directory: examples
-        run: |
-          npm ci
-          npm run gen -- --check
-          npm run build
-          npm test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm run setup
+      - run: npm run gen -- --check
+      - run: npm run build
+      - run: go test ./...
+      - run: npm test

@@ -6,9 +6,9 @@
 package linked
 
 import (
-	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/intershard"
-	"github.com/argus-labs/world-engine/pkg/world/session"
+	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/intershard"
+	"github.com/argus-labs/world-engine/world/session"
 )
 
 // ModuleName is the name of the game's own module.

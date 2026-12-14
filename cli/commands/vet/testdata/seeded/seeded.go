@@ -7,7 +7,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/world"
 )
 
 // Body is a component.

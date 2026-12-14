@@ -3,7 +3,7 @@ package main
 
 import (
 	"github.com/argus-labs/world-engine/cli/commands/gen/testdata/linked"
-	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/world"
 )
 
 func main() {

@@ -10,9 +10,9 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/rotisserie/eris"
 
+	"github.com/argus-labs/world-engine/cli/internal/status"
 	tuikeys "github.com/argus-labs/world-engine/cli/internal/tui/kit/keys"
 	"github.com/argus-labs/world-engine/cli/internal/tui/style"
-	"github.com/argus-labs/world-engine/cli/pkg/status"
 )
 
 type logLineMsg status.LogLine

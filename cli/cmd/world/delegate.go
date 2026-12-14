@@ -8,8 +8,8 @@ import (
 
 	gomod "golang.org/x/mod/modfile"
 
-	"github.com/argus-labs/world-engine/cli/pkg/modfile"
-	"github.com/argus-labs/world-engine/cli/pkg/version"
+	"github.com/argus-labs/world-engine/cli/internal/modfile"
+	"github.com/argus-labs/world-engine/cli/internal/version"
 )
 
 const (

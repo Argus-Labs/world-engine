@@ -1,8 +1,8 @@
 # Playable World Engine examples
 
 Each game directory is a World project. Its `world.toml` points to the Go server and
-the generated files each client imports. The games use the [TypeScript SDK](../clients/typescript)
-and the [Unity package](../clients/csharp/unity) from this checkout.
+the generated files each client imports. The games use the [TypeScript SDK](../sdk/typescript)
+and the [Unity package](../sdk/unity) from this checkout.
 
 | Project | Game | Server | Clients |
 | --- | --- | --- | --- |
@@ -21,7 +21,7 @@ npm run arcade
 
 Setup installs the example dependencies and builds the local SDK. Run it once
 after cloning or changing dependencies. After editing the SDK, rebuild it with
-`npm --prefix ../clients/typescript run build` from this folder.
+`npm --prefix ../sdk/typescript run build` from this folder.
 
 For Gold Rush, run `npm run arena` and open the Vite URL in two tabs.
 To use Unity as the second player, follow the [arena setup](../docs/world/clients.mdx#shared-arena).
@@ -30,6 +30,14 @@ Copy the [whole Unity folder](arena/client/unity) into Assets, including `Genera
 Both launchers start a temporary local shard. To use an existing one, set
 `WORLD_URL` to its address. For example, run `world dev` in `arcade/` and
 `WORLD_URL=http://127.0.0.1:5000 npm run arcade` in this folder.
+
+## Add a browser game
+
+Create a project alongside `arcade/` with a `world.toml`, one Go shard and
+`client/threejs/index.html`. Set `[clients].typescript` to `"client/threejs/generated"`.
+Run `npm run gen` here, then `npm run dev -- <directory>`. The launcher uses
+`world dev` for the project's shard settings. Set `WORLD_URL` to use a separate
+server. The build discovers every Three.js entry point automatically.
 
 ## Change the game
 

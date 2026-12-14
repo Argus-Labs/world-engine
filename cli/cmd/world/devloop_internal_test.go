@@ -31,9 +31,9 @@ import (
 	"github.com/argus-labs/world-engine/cli/commands/replay"
 	"github.com/argus-labs/world-engine/cli/commands/schedule"
 	"github.com/argus-labs/world-engine/cli/commands/vet"
+	"github.com/argus-labs/world-engine/cli/internal/scaffold"
 	"github.com/argus-labs/world-engine/cli/internal/shardclient"
 	"github.com/argus-labs/world-engine/cli/internal/shardtest"
-	"github.com/argus-labs/world-engine/cli/pkg/scaffold"
 )
 
 // envRunCLI makes the test binary be the World CLI: main runs on the command line and exits the
@@ -79,7 +79,7 @@ func TestDevLoopOnAScaffoldedBasicProject(t *testing.T) {
 	require.Equal(t, 0, status, "world gen --check on the fresh project:\n%s", out)
 	assert.Contains(t, out, "3 generated files are up to date")
 
-	types := filepath.Join(p.dir, "shards", "game", "game", "types.go")
+	types := filepath.Join(p.dir, "server", "game", "types.go")
 	original := readFile(t, types)
 
 	edited := strings.Replace(original, "type Health struct {\n", "type Health struct {\n\tShield int\n", 1)
@@ -108,7 +108,7 @@ func TestDevLoopOnAScaffoldedBasicProject(t *testing.T) {
 	out, status = p.world(t, "vet", "--enforce", "--json")
 	require.Equal(t, 0, status, "world vet --enforce:\n%s", out)
 	decodeOnly(t, out, &vetted)
-	assert.Contains(t, vetted.Packages, "mygame/shards/game/game")
+	assert.Contains(t, vetted.Packages, "mygame/server/game")
 	assert.Zero(t, vetted.Total, "findings: %v", vetted.Findings)
 
 	// --- world schedule --json: one JSON document, the schedule of the project's shard.
@@ -184,7 +184,11 @@ func TestDevLoopOnAScaffoldedBasicProject(t *testing.T) {
 func TestDevLoopOnAScaffoldedMultiShardProject(t *testing.T) {
 	p := scaffoldProject(t, "demo", "arena")
 
-	assert.Contains(t, readFile(t, filepath.Join(p.dir, "shards", "game", "game", "wire.gen.go")), `"arena/pkg/bridge"`)
+	assert.Contains(
+		t,
+		readFile(t, filepath.Join(p.dir, "server", "game", "game", "wire.gen.go")),
+		`"arena/internal/bridge"`,
+	)
 
 	// --- world gen --check: each shard's lock and codecs are current.
 	generated, code := p.world(t, "gen", "--check", "--json", "-v")
@@ -197,8 +201,8 @@ func TestDevLoopOnAScaffoldedMultiShardProject(t *testing.T) {
 	out, status := p.world(t, "vet", "--enforce", "--json")
 	require.Equal(t, 0, status, "world vet --enforce:\n%s", out)
 	decodeOnly(t, out, &vetted)
-	assert.Contains(t, vetted.Packages, "arena/shards/game/game")
-	assert.Contains(t, vetted.Packages, "arena/shards/chat/chat")
+	assert.Contains(t, vetted.Packages, "arena/server/game/game")
+	assert.Contains(t, vetted.Packages, "arena/server/chat/chat")
 	assert.Zero(t, vetted.Total, "findings: %v", vetted.Findings)
 
 	// --- world schedule: with two shards one must be named, and each shard takes the other's
@@ -251,8 +255,8 @@ func TestDevLoopOnAScaffoldedMultiShardProject(t *testing.T) {
 	// replay says so with its own exit status.
 	var other replay.Result
 
-	out, status = p.world(t, "replay", "./shards/game", "--journal", journal, "--json")
-	require.Equal(t, 3, status, "world replay ./shards/game of a journal world.toml's project wrote:\n%s", out)
+	out, status = p.world(t, "replay", "./server/game", "--journal", journal, "--json")
+	require.Equal(t, 3, status, "world replay ./server/game of a journal world.toml's project wrote:\n%s", out)
 	decodeOnly(t, out, &other)
 	assert.Equal(t, replay.OutcomeUnverified, other.Outcome)
 	assert.Zero(t, other.Verified, "a tick of another configuration was verified")
@@ -279,7 +283,7 @@ func scaffoldBasic(t *testing.T) *devProject {
 	p := scaffoldProject(t, "basic", "mygame")
 
 	for _, generated := range []string{"world.lock", "wire.gen.go", "game.proto"} {
-		assert.FileExists(t, filepath.Join(p.dir, "shards", "game", "game", generated))
+		assert.FileExists(t, filepath.Join(p.dir, "server", "game", generated))
 	}
 
 	return p
@@ -333,9 +337,15 @@ func scaffoldProject(t *testing.T, template, project string) *devProject {
 	assert.Contains(t, goMod, "module "+project+"\n")
 	assert.Contains(t, goMod, "require github.com/argus-labs/world-engine "+devLoopRelease+"\n")
 	assert.Contains(t, goMod, "tool github.com/argus-labs/world-engine/cli/cmd/world\n")
-	assert.Contains(t, readFile(t, filepath.Join(dir, "shards", "game", "main.go")), `"`+project+`/shards/game/game"`)
+
+	entry := "server"
+	if template == "demo" {
+		entry = "server/game"
+	}
+
+	assert.Contains(t, readFile(t, filepath.Join(dir, entry, "main.go")), `"`+project+"/"+entry+`/game"`)
 	assert.Contains(t, readFile(t, filepath.Join(dir, "world.toml")), `project = "`+project+`"`)
-	assert.Empty(t, filesMentioning(t, dir, "pkg/template/"), "imports of the template were left behind")
+	assert.Empty(t, filesMentioning(t, dir, "templates/"), "imports of the template were left behind")
 
 	buildAgainst(t, dir, engine)
 

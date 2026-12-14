@@ -47,7 +47,7 @@ namespace WorldEngine.Proto.Isc.V1 {
   /// <summary>
   /// Command represents the data payload of a command to trigger systems in a shard. It names no
   /// sender: Cardinal takes a client's player ID from its auth token, and a shard's address from the
-  /// NATS subject the command arrived on (see pkg/micro/command.go).
+  /// NATS subject the command arrived on (see internal/micro/command.go).
   /// </summary>
   [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
   public sealed partial class Command : pb::IMessage<Command>

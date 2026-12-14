@@ -25,7 +25,7 @@ const (
 
 // Command represents the data payload of a command to trigger systems in a shard. It names no
 // sender: Cardinal takes a client's player ID from its auth token, and a shard's address from the
-// NATS subject the command arrived on (see pkg/micro/command.go).
+// NATS subject the command arrived on (see internal/micro/command.go).
 type Command struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The name of the command.

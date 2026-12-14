@@ -10,8 +10,8 @@ it once more. Because the core is deterministic, that rebuilds the world it had.
 
 The host package's documentation is the reference for this page: what the journal records, what
 a restart checks, and which builds may continue a journal another build wrote. Read it with
-`go doc github.com/argus-labs/world-engine/pkg/world/server` (sections *Booting* and *The tick
-loop*) and `go doc github.com/argus-labs/world-engine/pkg/world/journal`.
+`go doc github.com/argus-labs/world-engine/world/server` (sections *Booting* and *The tick
+loop*) and `go doc github.com/argus-labs/world-engine/world/journal`.
 
 ## Running a shard
 
@@ -184,4 +184,4 @@ must also match the recorded hashes. Remove the pin once the shard has
 recovered and stopped cleanly. `world start` never sets it.
 
 Which builds the host lets continue a journal is the host's to say, and its documentation
-(`go doc github.com/argus-labs/world-engine/pkg/world/server`) is where that rule is written down.
+(`go doc github.com/argus-labs/world-engine/world/server`) is where that rule is written down.

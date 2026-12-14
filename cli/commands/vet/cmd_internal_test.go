@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	worldvet "github.com/argus-labs/world-engine/pkg/world/vet"
+	worldvet "github.com/argus-labs/world-engine/world/vet"
 
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
 )
@@ -25,7 +25,7 @@ const (
 	// brokenPkg does not type-check.
 	brokenPkg = "./testdata/broken"
 	// templatePkgs is the game the `basic` template ships.
-	templatePkgs = "../../../pkg/template/basic/..."
+	templatePkgs = "../../../templates/basic/..."
 )
 
 // seededRules are the rules the fixture breaks once each, with the comment that marks the line
@@ -211,7 +211,7 @@ func TestVetIsCleanOnTheTemplate(t *testing.T) {
 func TestVetDefaultsToEveryPackageOfTheDirectory(t *testing.T) {
 	t.Parallel()
 
-	out, err := vet(t, Cmd{Dir: filepath.FromSlash("../../../pkg/template/basic"), JSON: true})
+	out, err := vet(t, Cmd{Dir: filepath.FromSlash("../../../templates/basic"), JSON: true})
 	require.NoError(t, err)
 
 	var report Report

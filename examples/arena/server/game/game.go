@@ -4,8 +4,8 @@ package game
 import (
 	"time"
 
-	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/session"
+	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/session"
 )
 
 //world:game

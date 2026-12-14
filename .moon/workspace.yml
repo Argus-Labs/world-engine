@@ -3,7 +3,12 @@ $schema: 'https://moonrepo.dev/schemas/workspace.json'
 projects:
   world-engine: '.'
   cli: 'cli'
-  client-csharp: 'clients/csharp'
+  sdk-csharp: 'sdk/csharp'
+  sdk-typescript: 'sdk/typescript'
+  sdk-unity: 'sdk/unity'
+  unity-tests: 'tests/unity'
+  conformance: 'tests/conformance'
+  examples: 'examples'
   proto-csharp: 'proto/gen/csharp'
   proto-ts: 'proto/gen/ts'
 

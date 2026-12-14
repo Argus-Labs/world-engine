@@ -22,13 +22,13 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/pkg/template/basic/shards/game/game"
-	"github.com/argus-labs/world-engine/pkg/world"
-	"github.com/argus-labs/world-engine/pkg/world/server"
-	"github.com/argus-labs/world-engine/pkg/world/session"
-	"github.com/argus-labs/world-engine/pkg/world/wire"
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
+	"github.com/argus-labs/world-engine/templates/basic/server/game"
+	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/server"
+	"github.com/argus-labs/world-engine/world/session"
+	"github.com/argus-labs/world-engine/world/wire"
 
 	"github.com/argus-labs/world-engine/cli/internal/shardbin"
 	"github.com/argus-labs/world-engine/cli/internal/shardclient"
@@ -303,9 +303,9 @@ func RepoRoot(tb testing.TB) string {
 }
 
 // TemplateDir returns the directory of the basic template in the repository: a project
-// directory, with a world.toml and the shard under shards/game.
+// directory, with a world.toml and the shard under server/.
 func TemplateDir(tb testing.TB) string {
 	tb.Helper()
 
-	return filepath.Join(RepoRoot(tb), "pkg", "template", "basic")
+	return filepath.Join(RepoRoot(tb), "templates", "basic")
 }

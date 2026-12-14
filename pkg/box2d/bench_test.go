@@ -1,7 +1,7 @@
 // Engine-only benchmarks for the float64 port of Box2D v3.2.0 (pkg/box2d).
 // This file has no upstream counterpart.
 //
-// The scenes mirror the ECS-level suite in pkg/world/physics
+// The scenes mirror the ECS-level suite in world/physics
 // (BenchmarkStep, BenchmarkStepWorkers, BenchmarkRaycast, BenchmarkOverlapAABB
 // and BenchmarkCircleSweep in its bench_test.go) so the engine swap PR can
 // compare like for like: whatever those numbers show, the difference against

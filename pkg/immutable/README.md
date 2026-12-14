@@ -167,7 +167,7 @@ import (
 	"cmp"
 	"log/slog"
 
-	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/pkg/immutable"
 )
 
@@ -427,7 +427,7 @@ import (
 	"log/slog"
 	"maps"
 
-	"github.com/argus-labs/world-engine/pkg/world"
+	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/pkg/immutable"
 )
 

@@ -35,7 +35,7 @@ moon run cli:lint    # golangci-lint with cli/.golangci.yaml
 
 ### Project Structure
 
-The World CLI is one Go package per command group, with shared code under `internal/` and `pkg/`:
+The World CLI is one Go package per command group, with supporting code under `internal/`.
 
 - `cmd/world/` - Entry point (`main.go`), and the hand-off to the CLI a project pins as a Go tool (`delegate*.go`)
 - `commands/` - The commands, one package per group:
@@ -43,7 +43,6 @@ The World CLI is one Go package per command group, with shared code under `inter
   - `gen/`, `vet/`, `replay/`, `schedule/` - `world gen`, `world vet`, `world replay` and `world schedule`
   - `debugger/` - Tick controls, state, schema inspection and sending dev commands
 - `internal/` - Code only the CLI uses: the TUI components (`tui/`), terminal output (`printer/`), logging, telemetry, dependency checks, native shard execution (`shardbin/`), and the clients of a running shard (`debug/`, `shardclient/`)
-- `pkg/` - Packages other programs import too:
   - `generate/` - Schema selection, validation and writes shared by `world gen` and `world check`
   - `worldtoml/` - Loads and validates `world.toml`
   - `docker/` - The Docker client and the service definitions (`service/`)
@@ -73,7 +72,7 @@ Drop the `replace` before committing the game project.
 
 ## Configuration
 
-A project is configured by the `world.toml` in its root. `pkg/worldtoml` decodes it, warns about keys it does not know, and validates it. Every template ships one: [`pkg/template/basic/world.toml`](../pkg/template/basic/world.toml) is a commented example.
+A project is configured by the `world.toml` in its root. `internal/worldtoml` decodes it, warns about keys it does not know, and validates it. Every template ships one: [`templates/basic/world.toml`](../templates/basic/world.toml) is a commented example.
 
 The file holds:
 
@@ -123,9 +122,9 @@ The World CLI uses the following libraries for terminal user interface developme
 
 ### Docker Services
 
-`world start` runs these containers for a project (`pkg/docker/service` defines them):
+`world start` runs these containers for a project (`internal/docker/service` defines them):
 
-1. **Shards**: One container per shard instance, built from the project's source with `pkg/docker/world.Dockerfile`
+1. **Shards**: One container per shard instance, built from the project's source with `internal/docker/world.Dockerfile`
 2. **NATS**: Carries the messages shards send each other
 3. **Postgres**: The project database, unless a `[[services]]` entry with `config_db = true` provides it
 4. **Services**: The `[[services]]` entries of `world.toml`

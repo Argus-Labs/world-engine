@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Stage only the assemblies the Unity package needs beyond the Unity 6 profile. -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>WorldEngine.World.UnityDependencies</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <!-- CS2008: there are no sources to compile, on purpose. -->
+    <NoWarn>$(NoWarn);CS2008</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Grpc.Net.Client" Version="2.71.0" />
+    <PackageReference Include="Grpc.Net.Client.Web" Version="2.71.0" />
+    <!-- For YetAnotherHttpHandler, the HTTP/2 handler Packages/manifest.json names: Unity compiles it and it needs this. -->
+    <PackageReference Include="System.IO.Pipelines" Version="8.0.0" />
+  </ItemGroup>
+
+  <Target Name="StagePlugins" AfterTargets="Build" Condition="'$(PluginsDir)' != ''">
+    <ItemGroup>
+      <Library Include="@(ReferenceCopyLocalPaths)"
+               Condition="'%(Extension)' == '.dll' and (!$([System.String]::Copy('%(Filename)').StartsWith('System.')) or '%(Filename)' == 'System.IO.Pipelines')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(Library)" DestinationFolder="$(PluginsDir)" />
+  </Target>
+</Project>

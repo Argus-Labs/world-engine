@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/argus-labs/world-engine/cli/internal/generate"
 	"github.com/argus-labs/world-engine/cli/internal/printer"
-	"github.com/argus-labs/world-engine/cli/pkg/generate"
 )
 
 // Cmd is the `world gen` command.

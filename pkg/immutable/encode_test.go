@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/argus-labs/world-engine/internal/testutil"
 	"github.com/argus-labs/world-engine/pkg/immutable"
-	"github.com/argus-labs/world-engine/pkg/testutils"
 	"github.com/stretchr/testify/require"
 	"github.com/vmihailenco/msgpack/v5"
 )
@@ -50,7 +50,7 @@ type encodeItem struct {
 // each element with Encode gives, for every kind of element and with any encoder settings.
 func TestEncodeMsgpack_SameBytesAsEncodingEachElement(t *testing.T) {
 	t.Parallel()
-	r := testutils.NewRand(t)
+	r := testutil.NewRand(t)
 
 	ints := []int64{0, 1, -1, 127, 128, -32, -33, 255, 256, math.MaxInt32, math.MinInt32, math.MaxInt64, math.MinInt64}
 	floats := []float64{0, math.Copysign(0, -1), 1.5, -2.25, math.NaN(), math.Inf(1), math.Inf(-1), 1e300}
