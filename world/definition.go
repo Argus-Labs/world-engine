@@ -21,15 +21,25 @@ func (Definition) manifest() {}
 type Definition struct {
 	modules []ModuleDef
 	options Options
-	run     func(...ModuleDef)
+	main    func(...ModuleDef)
+	run     func(...ModuleDef) error
 }
 
-// Define binds a server to the complete game. Generated games provide this
-// binding so modules can be shared between games and used in isolation.
-func Define(opts Options, modules []ModuleDef, run func(...ModuleDef)) Definition {
+// Define binds an entry point to the complete game. By default both [Main]
+// and [World.Run] call it. Use [Definition.WithRunner] for a separate
+// error-returning runner. Generated games supply both bindings.
+func Define(opts Options, modules []ModuleDef, main func(...ModuleDef)) Definition {
 	opts.Stages = slices.Clone(opts.Stages)
 
-	return Definition{modules: slices.Clone(modules), options: opts, run: run}
+	return Definition{modules: slices.Clone(modules), options: opts, main: main}
+}
+
+// WithRunner returns a copy that calls run from [World.Run]. The process
+// entry point for [Main] is unchanged.
+func (d Definition) WithRunner(run func(...ModuleDef) error) Definition {
+	d.run = run
+
+	return d
 }
 
 // Modules returns a copy of the manifest in execution order.
@@ -58,7 +68,7 @@ func resolve(m Manifest) (Definition, error) {
 			return resolve(*v)
 		}
 	case Definition:
-		if v.run != nil {
+		if v.main != nil {
 			return v, nil
 		}
 	case *Definition:
@@ -74,9 +84,9 @@ func resolve(m Manifest) (Definition, error) {
 // the journal's genesis before building the simulation, and owns the process
 // exit status. Use [New] for inspection or in-memory simulation.
 func Main(def Definition) {
-	if def.run == nil {
+	if def.main == nil {
 		panic("world.Main requires a generated game definition")
 	}
 
-	def.run(def.Modules()...)
+	def.main(def.Modules()...)
 }

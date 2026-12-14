@@ -175,3 +175,26 @@ func TestManifestValidation(t *testing.T) {
 	assert.Equal(t, world.StageName("first"), opts.Stages[0])
 	assert.Equal(t, "game", mods[0].Name)
 }
+
+func TestMainAndRunUseSeparateEntryPoints(t *testing.T) {
+	t.Parallel()
+
+	var called bool
+
+	def := world.Define(world.Options{}, []world.ModuleDef{world.Module("game")}, func(mods ...world.ModuleDef) {
+		require.Equal(t, "game", mods[0].Name)
+
+		called = true
+	}).WithRunner(func(mods ...world.ModuleDef) error {
+		mods[0] = world.Module("other")
+
+		return world.ErrInvalidOption
+	})
+	w, err := world.New(def)
+	require.NoError(t, err)
+	require.ErrorIs(t, w.Run(), world.ErrInvalidOption)
+	require.False(t, called)
+
+	world.Main(def)
+	require.True(t, called)
+}

@@ -24,5 +24,7 @@ func Define(
 
 	return world.Define(world.Options{Stages: opts.Stages}, mods, func(all ...world.ModuleDef) {
 		Main(opts, all...)
+	}).WithRunner(func(all ...world.ModuleDef) error {
+		return Run(opts, all...)
 	})
 }

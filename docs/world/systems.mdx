@@ -60,7 +60,9 @@ module list and the server’s protocol. Individual modules can be reused in oth
 
 `w, err := world.New(game.Definition())` checks the manifest and schedule before returning.
 After checking the error you can inspect `w.Schema()` and `w.Schedule()` and still call
-`w.Run()`. In a game binary, `world.Main` handles startup directly.
+`w.Run()`. This serves until SIGINT or SIGTERM and returns errors to your program.
+Use `world.Main(game.Definition())` in a standalone game binary to handle command-line
+modes such as `replay` and `schedule` and set the process exit code.
 
 | Task | Call |
 | --- | --- |

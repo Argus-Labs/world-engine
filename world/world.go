@@ -102,7 +102,7 @@ func New(manifest Manifest) (*World, error) {
 		return nil, err
 	}
 
-	if def.run == nil {
+	if def.main == nil {
 		return NewWithOptions(def.options, def.modules...)
 	}
 
@@ -130,11 +130,17 @@ func NewWithOptions(opts Options, mods ...ModuleDef) (*World, error) {
 	return s, nil
 }
 
-// Run serves the game or runs its command-line mode. Schema and schedule
-// inspection are safe before Run. Starting a local simulation precludes Run.
+// Run serves a generated game until SIGINT or SIGTERM and returns startup or
+// shutdown errors to the caller. Use [Main] for command-line modes and exit
+// codes. Schema and schedule inspection are safe before Run. Starting a local
+// simulation precludes Run.
 func (s *World) Run() error {
 	if s.definition == nil {
 		return ErrWorldStarted
+	}
+
+	if run := s.definition.run; run != nil {
+		return run(s.definition.Modules()...)
 	}
 
 	Main(*s.definition)

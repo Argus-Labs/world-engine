@@ -239,3 +239,18 @@ func TestInvalidSessionLimitsLeaveJournalAlone(t *testing.T) {
 		})
 	}
 }
+
+func TestWorldRunReturnsStartupErrorsToCaller(t *testing.T) {
+	clearHostEnv(t)
+
+	// Run must ignore this test process's flags. Only world.Main owns
+	// argument parsing and the process exit code.
+	t.Setenv("WORLD_JOURNAL_DIR", t.TempDir())
+	t.Setenv("WORLD_TICK_RATE", "invalid")
+
+	game := server.Define([]world.ModuleDef{world.Module("game")}, "", nil)
+
+	w, err := world.New(game)
+	require.NoError(t, err)
+	require.ErrorContains(t, w.Run(), "WORLD_TICK_RATE")
+}
