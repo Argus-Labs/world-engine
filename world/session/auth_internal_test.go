@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"connectrpc.com/connect"
@@ -278,6 +279,67 @@ func TestArgusAuthenticatorPeriodicRefreshRetiresKeys(t *testing.T) {
 	}, 2*time.Second, 20*time.Millisecond, "key-a should be rejected after the background refresh retires it")
 	_, err = authenticator.Authenticate(context.Background(), requestWithBearer(t, tokA))
 	requireUnauthenticated(t, err)
+}
+
+func TestRepeatedPlayerRequestsFollowKeyReplacement(t *testing.T) {
+	t.Parallel()
+
+	first, oldSigner, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	second, newSigner, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+
+	server := newMutableJWKSServer(t, ed25519JWK("test-key", first))
+	auth, err := newArgusAuthenticator(server.URL, "argus/example", zerolog.Nop(), refreshOptions{
+		refreshInterval: 50 * time.Millisecond,
+	})
+	require.NoError(t, err)
+	t.Cleanup(auth.Close)
+
+	claims := gameClaims("player")
+	oldRequest := requestWithBearer(t, signGameToken(t, oldSigner, claims))
+	newRequest := requestWithBearer(t, signGameToken(t, newSigner, claims))
+
+	for range 2 {
+		_, err = auth.Authenticate(t.Context(), oldRequest)
+		require.NoError(t, err)
+		_, err = auth.Authenticate(t.Context(), newRequest)
+		requireInvalidToken(t, err)
+	}
+
+	// Same key ID, same player and claims. Only the public key changed.
+	server.setKeys(ed25519JWK("test-key", second))
+	require.Eventually(t, func() bool {
+		_, authErr := auth.Authenticate(t.Context(), newRequest)
+		return authErr == nil
+	}, 2*time.Second, 20*time.Millisecond)
+
+	_, err = auth.Authenticate(t.Context(), oldRequest)
+	requireInvalidToken(t, err)
+}
+
+func TestRepeatedPlayerRequestsCheckExpiration(t *testing.T) {
+	t.Parallel()
+
+	public, private, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	auth := startArgus(t, newAuthTestServer(t, public).URL)
+
+	synctest.Test(t, func(t *testing.T) {
+		claims := gameClaims("player")
+		claims.ExpiresAt = jwt.NewNumericDate(time.Now().Add(2 * time.Second))
+		req := requestWithBearer(t, signGameToken(t, private, claims))
+
+		for range 2 {
+			_, err := auth.Authenticate(t.Context(), req)
+			require.NoError(t, err)
+		}
+
+		time.Sleep(time.Until(claims.ExpiresAt.Time))
+
+		_, err := auth.Authenticate(t.Context(), req)
+		requireInvalidToken(t, err)
+	})
 }
 
 // The caller learns only that its token is invalid; the shard's log says why.
@@ -650,13 +712,26 @@ func BenchmarkArgusAuthenticate(b *testing.B) {
 	require.NoError(b, err)
 	b.Cleanup(auth.Close)
 
-	req := requestWithBearer(b, signGameToken(b, private, gameClaims("lee")))
-	b.ReportAllocs()
+	for _, players := range []int{1, 256, 1024} {
+		b.Run(fmt.Sprintf("players=%d", players), func(b *testing.B) {
+			requests := make([]*http.Request, players)
+			for i := range requests {
+				claims := gameClaims(fmt.Sprintf("player-%d", i))
+				requests[i] = requestWithBearer(b, signGameToken(b, private, claims))
+			}
 
-	for b.Loop() {
-		if _, err := auth.Authenticate(b.Context(), req); err != nil {
-			b.Fatal(err)
-		}
+			b.ReportAllocs()
+
+			i := 0
+
+			for b.Loop() {
+				if _, err := auth.Authenticate(b.Context(), requests[i]); err != nil {
+					b.Fatal(err)
+				}
+
+				i = (i + 1) % len(requests)
+			}
+		})
 	}
 }
 
@@ -676,9 +751,12 @@ func TestConcurrentPlayerAuthentication(t *testing.T) {
 			token := signGameToken(t, private, gameClaims(subject))
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
 			req.Header = Bearer(token)
-			id, authErr := auth.Authenticate(t.Context(), req)
-			require.NoError(t, authErr)
-			require.Equal(t, world.PlayerIdentity(subject), id)
+
+			for range 4 {
+				id, authErr := auth.Authenticate(t.Context(), req)
+				require.NoError(t, authErr)
+				require.Equal(t, world.PlayerIdentity(subject), id)
+			}
 		})
 	}
 }

@@ -118,9 +118,10 @@ const (
 // Argus Auth's JWKS in the background so keys added or rotated after startup are trusted, and
 // keys retired from the JWKS stop being trusted. Close stops the background refresh goroutine.
 type ArgusAuthenticator struct {
-	parser  *jwt.Parser
-	keyfunc keyfunc.Keyfunc
-	refresh func(context.Context) error
+	parser     *jwt.Parser
+	keyfunc    keyfunc.Keyfunc
+	refresh    func(context.Context) error
+	signatures *signatureCache
 	// refreshes paces the fetches set off by tokens with unknown key IDs: see
 	// unknownKIDRefreshEvery.
 	refreshes *rate.Limiter
@@ -187,6 +188,12 @@ func (a *ArgusAuthenticator) key(ctx context.Context) jwt.Keyfunc {
 	local := a.keyfunc.KeyfuncCtx(ctx)
 
 	return func(token *jwt.Token) (any, error) {
+		// The parser has already selected the allowed algorithm. Wrap only
+		// this token's verifier, leaving the process-wide registry alone.
+		if token.Method == jwt.SigningMethodEdDSA {
+			token.Method = a.signatures
+		}
+
 		key, err := local(token)
 		if !errors.Is(err, jwkset.ErrKeyNotFound) {
 			return key, err
@@ -269,11 +276,12 @@ func newArgusAuthenticator(
 			jwt.WithAudience(gameID),
 			jwt.WithExpirationRequired(),
 		),
-		keyfunc:   keyfn,
-		refresh:   refresh,
-		refreshes: rate.NewLimiter(rate.Every(every), 1),
-		log:       log,
-		cancel:    cancel,
+		keyfunc:    keyfn,
+		signatures: new(signatureCache),
+		refresh:    refresh,
+		refreshes:  rate.NewLimiter(rate.Every(every), 1),
+		log:        log,
+		cancel:     cancel,
 	}, nil
 }
 
