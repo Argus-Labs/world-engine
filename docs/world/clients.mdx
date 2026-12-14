@@ -15,6 +15,38 @@ does with each message.
 | C# and Unity | Supported: the runtime in `clients/csharp`, with code `world gen --csharp` writes for the game |
 | JavaScript and TypeScript | [Browser preview](#javascript-and-typescript) in `clients/typescript`, with `world gen --typescript` |
 
+## Keep bindings in sync
+
+Set the client output folders once in `world.toml`. Both keys are optional.
+Paths are relative to the project, even when you run `world gen -C path/to/project`.
+
+```toml
+[clients]
+typescript = "web/src/generated"
+csharp = "unity/Assets/Shards"
+```
+
+Run `world gen` after changing a schema and commit the generated files.
+Both `world gen --check` and `world check` report missing or stale bindings.
+A command-line output path overrides that language for one run. Server-only
+projects can omit the section. The CLI leaves renderer startup to your game.
+
+For clients in separate repositories, generate into a tracked folder in the
+server repository. In a clean CI checkout, package the checked bindings by
+commit. This example expects both outputs under `generated/`.
+
+```bash
+world gen --check
+rev=$(git rev-parse HEAD)
+git archive -o "bindings-$rev.zip" "$rev" -- generated
+sha256sum "bindings-$rev.zip" > "bindings-$rev.zip.sha256"
+```
+
+Pin the revision and checksum in each game's build, verify with
+`sha256sum -c "bindings-$rev.zip.sha256"`, then unpack and compare the
+generated files with the copies the game compiles. No Go checkout is needed
+on the game side. The bindings include the protocol epoch and schema hash.
+
 ## Player sign-in
 
 A game receives a `world.Identity` in `cmd.Sender` and in the session signals.
@@ -71,7 +103,25 @@ type-ID order, so call it once before indexing through a catalog.
 
 ## C# and Unity
 
-Generate typed bindings from the project directory. Use the same output path in CI.
+Build a Unity Package Manager tarball with Python 3 and the .NET 10 SDK.
+Run `python3 pack.py` in `clients/csharp/unity`.
+The tarball contains the runtime, gRPC transport, Unity adapter and their
+managed libraries. Sample scenes and game bindings stay separate.
+
+In the Unity 6 game's `Packages/manifest.json`, add the pinned HTTP/2 handler
+and the tarball to `dependencies`. Place the archive beside the manifest.
+Unity resolves Newtonsoft.Json through its registry. Use one copy of each
+assembly. Remove any previously synced World runtime before importing.
+
+```json
+{
+  "com.cysharp.yetanotherhttphandler": "https://github.com/Cysharp/YetAnotherHttpHandler.git?path=src/YetAnotherHttpHandler#c386c1cc48d2e56711c15286cf2769353fdccf07",
+  "com.arguslabs.world": "file:com.arguslabs.world-0.1.0.tgz"
+}
+```
+
+Generate the game bindings into Assets. With no configured destination, run
+the following in the Go project.
 
 ```bash
 world gen --csharp ../my-game-unity/Assets/Shards
@@ -219,10 +269,13 @@ launches both processes belongs to this example. The CLI only runs the shard.
 
 ### Connect your own game
 
-The browser client is a local TypeScript package. Run `npm ci` in the checkout's
-`clients/typescript` directory first. In your web app, use
-`npm install /path/to/world-engine/clients/typescript` to link the package.
-Use a bundler such as Vite with BigInt support.
+Run `npm ci && npm pack` in `clients/typescript` to build the browser SDK.
+Copy the resulting tarball into the web app and run
+`npm install ./argus-labs-world-0.1.0.tgz`. It contains ES modules, declarations
+and the protocol. Use a bundler with BigInt support. The core SDK works without
+Three.js. For the adapter, install `three` and the matching `@types/three`.
+See `clients/typescript/proxy.ts` for a Vite streaming proxy that propagates
+an interrupted upstream connection to the SDK.
 
 From your Go project, generate one file per schema. Use the same folder in CI.
 
@@ -325,3 +378,70 @@ detaches objects on removal and on `bars.dispose()`. Supply `release(view, entit
 to recycle them or dispose resources owned exclusively by a view. Shared meshes,
 textures and materials remain the game's responsibility. Dispose on scene exit
 if your connection outlives the scene.
+
+## Shared arena
+
+Run `npm ci && npm run arena` in `clients/typescript` with Go and Node 24
+installed. Open the Vite URL in two tabs, or use one tab and a Unity player.
+To use a running arena shard, set `WORLD_URL` before starting Vite.
+
+In a blank Unity 6 project with the package installed, copy
+`clients/arena/unity` into Assets. Enable the built-in IMGUI and Physics
+modules and the legacy Input Manager (or Both). Attach `Arena` to an empty
+object, set Address to the **Unity shard address** printed by the command,
+then enter Play mode. Each instance needs a distinct development player.
+
+Move with the arrows. Mint is your avatar, coral is your opponent. The first
+player to reach the gold wins. A blocked move is corrected by the server.
+Move more than six steps apart and the other avatar leaves your view.
+Close both clients for five seconds to release the seats before a new race.
+
+- `clients/arena/game` gets the sender's entity from the session roster.
+  Only its owner receives the Local component. Both players receive the Prize
+  singleton, even when the racers are out of sight.
+- `clients/arena/main.go` sets `server.Options.Interest` to a factory taking
+  the current `*world.World`. Read it only during `Visible(viewer)`.
+  The viewer ID is passed there. Return root entities to include their
+  children. This example scans two seats. Larger games can use a spatial index.
+- `clients/typescript/test/network.ts` simulates seeded one-way delay, jitter
+  and stream loss. The arena test checks each client's actual tables, cuts
+  the connection through Vite and verifies the same seat and winner on return.
+
+### Local prediction and remote motion
+
+Use `Prediction` for a small, pure movement rule. Each submission records the
+latest observed server tick and sends one generated command. Its reply retires
+that input on success or rejection. Sample after polling or in the render loop.
+Sampling replays only pending steps on the latest authoritative position.
+Keep score changes and one-time effects on the server. Reset pending visuals
+on a replacement baseline, world reset or change of actor. This model does
+not run the entire Go simulation locally or schedule a command at a future tick.
+
+```ts
+import { Prediction } from "@argus-labs/world";
+
+const motion = new Prediction<number, number>(
+  Direction => game.commands.Move({ Direction }),
+  (x, direction) => x + direction,
+);
+const reply = motion.submit(game.tick, 1);
+const predictedX = motion.sample(confirmedX);
+```
+
+```csharp
+var motion = new Prediction<int, int>(game.Game.Move, (x, direction, tick) => x + direction);
+var reply = motion.Submit(game.State.Tick, 1);
+var predictedX = motion.Sample(confirmedX);
+```
+
+Handle the reply separately. The browser promise rejects for blocked moves.
+In Unity check the result's `Ok` property. See `clients/typescript/arena/main.ts`
+and `clients/arena/unity/Arena.cs` for complete examples.
+
+For remote movement, set `delayTicks: 4` on `bindTable` or `views.DelayTicks = 4`
+in Unity for rows sent every four ticks. The adapters keep up to 32 samples
+per entity and interpolate by source tick. Choose 1–30 ticks of delay to cover
+the expected update interval and jitter. At 20 Hz, four ticks add 200 ms of
+presentation delay. After a teleport, call `views.snap(id)` or `views.Snap(id)`.
+Omit the delay for the original one-tick blend. Read discrete state directly
+from the current row.

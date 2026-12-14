@@ -8,5 +8,5 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true
   },
-  "include": ["*.ts", "src", "test", "arcade/*.ts"]
+  "include": ["*.ts", "src", "test", "arcade/*.ts", "arena/*.ts"]
 }

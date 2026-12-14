@@ -471,8 +471,12 @@ func (h *Server) openSessions() error {
 	sessions.Memory = h.memory
 	sessions.ReserveSpaces = h.reserveSpaces
 	sessions.TickRate = h.opts.TickRate
+
 	sessions.Notices = session.HasModule(h.world.Schema())
-	sessions.Interest = h.opts.Interest
+	if h.opts.Interest != nil {
+		sessions.Interest = func(world.Identity) replica.Interest { return h.opts.Interest(h.world) }
+	}
+
 	sessions.Interceptors = append([]connect.Interceptor{interceptor}, sessions.Interceptors...)
 	sessions.Log = h.log
 

@@ -1,1 +1,4 @@
 /journal/
+/src/proto/
+/dist/
+/*.tgz

@@ -250,12 +250,7 @@ func Diagnostics(stderr []byte) string {
 
 // Patterns returns one generation pattern per distinct shard directory. Replicas and
 // multiple IDs sharing a package use the same lock.
-func Patterns(dir string) ([]string, error) {
-	cfg, err := worldtoml.LoadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-
+func Patterns(cfg worldtoml.Config) []string {
 	var patterns []string
 
 	for _, shard := range cfg.Shards {
@@ -265,9 +260,5 @@ func Patterns(dir string) ([]string, error) {
 		}
 	}
 
-	if len(patterns) == 0 {
-		return nil, eris.New("world.toml declares no shards")
-	}
-
-	return patterns, nil
+	return patterns
 }

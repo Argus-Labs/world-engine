@@ -1,19 +1,21 @@
 {
   "name": "@argus-labs/world",
-  "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./three": "./src/three.ts"
+    ".": "./dist/index.js",
+    "./three": "./dist/three.js"
   },
   "scripts": {
-    "build": "tsc --noEmit && vite build arcade",
-    "test": "tsx --test test/*.test.ts",
-    "dev": "tsx dev.ts",
-    "gen": "go run ../../cli/cmd/world gen --typescript arcade ./arcade/game"
+    "build": "npm run sdk && tsc --noEmit && vite build arcade && vite build arena",
+    "test": "npm run sdk && tsx --test test/*.test.ts",
+    "dev": "npm run sdk && tsx dev.ts",
+    "gen": "go run ../../cli/cmd/world gen",
+    "gen:arena": "go run ../../cli/cmd/world gen -C ../arena",
+    "sdk": "node sdk.mjs && tsc -p tsconfig.sdk.json",
+    "prepack": "npm run sdk",
+    "arena": "npm run sdk && tsx dev.ts --arena"
   },
   "dependencies": {
-    "@argus-labs/proto": "file:../../proto/gen/ts",
     "@bufbuild/protobuf": "^2.10.0",
     "@connectrpc/connect": "^2.1.0",
     "@connectrpc/connect-web": "^2.1.0"
@@ -27,5 +29,17 @@
     "tsx": "^4",
     "typescript": "^5.9",
     "vite": "^7"
+  },
+  "version": "0.1.0",
+  "files": [
+    "dist"
+  ],
+  "peerDependencies": {
+    "three": ">=0.180.0"
+  },
+  "peerDependenciesMeta": {
+    "three": {
+      "optional": true
+    }
   }
 }

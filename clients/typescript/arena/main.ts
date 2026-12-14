@@ -1,0 +1,122 @@
+import * as T from "three";
+import { Prediction } from "@argus-labs/world";
+import { bindTable } from "@argus-labs/world/three";
+import { connect } from "./game.gen.ts";
+
+const scene = new T.Scene();
+const camera = new T.OrthographicCamera(-10, 10, 5, -5, 0.1, 100);
+camera.position.set(0, 7, 11);
+camera.lookAt(0, 0, 0);
+const renderer = new T.WebGLRenderer({
+  canvas: document.querySelector("canvas")!,
+  antialias: true,
+  alpha: true,
+});
+function resize() {
+  const aspect = innerWidth / innerHeight;
+  camera.right = Math.max(9.5, 4 * aspect);
+  camera.left = -camera.right;
+  camera.top = camera.right / aspect;
+  camera.bottom = -camera.top;
+  camera.updateProjectionMatrix();
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setSize(innerWidth, innerHeight);
+}
+resize();
+window.addEventListener("resize", resize);
+const sun = new T.DirectionalLight(0xfff4de, 2.5);
+sun.position.set(-4, 8, 4);
+scene.add(sun, new T.HemisphereLight(0xffffff, 0x7368ed, 1.9));
+const pad = new T.BoxGeometry(0.92, 0.38, 1.5);
+const surface = new T.MeshStandardMaterial({ color: 0x515590 });
+for (let x = -8; x <= 8; x++) {
+  const tile = new T.Mesh(pad, surface);
+  tile.position.set(x, -0.2, 0);
+  scene.add(tile);
+}
+const prize = new T.Mesh(
+  new T.OctahedronGeometry(0.55),
+  new T.MeshStandardMaterial({ color: 0xffbd24, emissive: 0x8a4800, flatShading: true }),
+);
+scene.add(prize);
+const ball = new T.SphereGeometry(0.48);
+const mint = new T.MeshStandardMaterial({ color: 0x3eeebf });
+const coral = new T.MeshStandardMaterial({ color: 0xff6947 });
+const status = document.getElementById("status")!;
+const goal = document.getElementById("goal")!;
+let live = false;
+
+async function play() {
+  const game = await connect({
+    devPlayer: "web-" + crypto.getRandomValues(new Uint32Array(1))[0],
+    reconnect: true,
+    onStatus(s) {
+      live = s === "connected";
+      if (!live) status.textContent = "Reconnecting";
+    },
+  });
+  try {
+    await game.commands.Join({});
+    const movement = new Prediction<number, number>(
+      (Direction) => game.commands.Move({ Direction }),
+      (x, d) => x + d,
+    );
+    const local = game.tables.Local;
+    const racers = game.tables.Racer;
+    racers.watch((keys, reset) => {
+      if (!keys || reset || !local.size) movement.reset();
+    });
+    const views = bindTable(racers, scene, {
+      delayTicks: 4,
+      create: (id) => new T.Mesh(ball, local.has(id) ? mint : coral),
+      interpolate: (obj, { previous, current, alpha }, id) => {
+        obj.position.x = local.has(id)
+          ? movement.sample(racers.get(id)!.X)
+          : T.MathUtils.lerp(previous.X, current.X, alpha);
+        obj.position.y = 0.55;
+      },
+    });
+    function move(direction: number) {
+      if (!live) return;
+      movement.submit(game.tick, direction).catch((error: unknown) => {
+        if (error instanceof Error && error.message === "blocked") return;
+        goal.textContent = String(error);
+      });
+    }
+    const [left, right] = document.querySelectorAll("button");
+    left.onclick = () => move(-1);
+    right.onclick = () => move(1);
+    window.onkeydown = (e) => {
+      if (e.repeat) return;
+      if (e.key === "ArrowLeft") move(-1);
+      if (e.key === "ArrowRight") move(1);
+    };
+    renderer.setAnimationLoop((time) => {
+      views.render();
+      const winner = game.singletons.Prize().Winner;
+      prize.visible = !winner;
+      prize.rotation.y = time * 0.002;
+      prize.position.y = 0.86 + Math.sin(time * 0.004) * 0.12;
+      if (live) {
+        status.textContent = views.size + " in view";
+        goal.textContent = winner
+          ? winner === local.only()?.Side
+            ? "You won the gold!"
+            : "Your rival won the gold."
+          : "Reach the gold before your rival.";
+      }
+      renderer.render(scene, camera);
+    });
+    const error = await game.closed;
+    renderer.setAnimationLoop(null);
+    views.dispose();
+    if (error) throw error;
+  } finally {
+    game.close();
+  }
+}
+play().catch((error: unknown) => {
+  live = false;
+  status.textContent = "Offline";
+  goal.textContent = String(error);
+});

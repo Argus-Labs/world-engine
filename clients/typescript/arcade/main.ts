@@ -126,7 +126,7 @@ function steer(Direction: number) {
     if (!flight || flight.Done) void start(false);
   }
   // The shard runs Play before Steer, even when both arrive in one tick.
-  game.commands.Steer({ Direction }).catch((error) => message(String(error)));
+  scene?.steering.submit(game.tick, { Direction }).catch((error) => message(String(error)));
 }
 
 sun.onclick = () => {

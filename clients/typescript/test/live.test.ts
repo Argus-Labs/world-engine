@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { createServer, request } from "node:http";
-import { once } from "node:events";
+import { network } from "./network.ts";
 import test from "node:test";
 import { CommandError, ReplyCode } from "@argus-labs/world";
 import { connect } from "../arcade/game.gen.ts";
@@ -62,41 +61,11 @@ test("two browser clients on a real shard", { timeout: 30000 }, async (t) => {
 test("a dropped reply recovers the board and completes a move once", { timeout: 30000 }, async (t) => {
   const shard = await startShard();
   t.after(() => shard.close());
-  let sever = false;
-  let sends = 0;
-  const proxy = createServer((req, res) => {
-    const subscription = req.url?.endsWith("/Subscribe");
-    if (!subscription) sends++;
-    const upstream = request(
-      shard.baseUrl + req.url,
-      { headers: req.headers, method: req.method },
-      (response) => {
-        res.writeHead(response.statusCode ?? 500, response.headers);
-        response.on("data", (chunk) => {
-          if (subscription && sever && sends >= 2) {
-            sever = false;
-            res.destroy();
-          } else res.write(chunk);
-        });
-        response.on("end", () => res.end());
-        response.on("error", () => res.destroy());
-      },
-    );
-    upstream.on("error", () => res.destroy());
-    res.on("close", () => upstream.destroy());
-    req.pipe(upstream);
-  });
-  proxy.listen(0, "127.0.0.1");
-  await once(proxy, "listening");
-  t.after(() => {
-    proxy.closeAllConnections();
-    proxy.close();
-  });
-  const address = proxy.address();
-  assert.ok(address && typeof address === "object");
+  const proxy = await network(shard.baseUrl);
+  t.after(() => proxy.close());
   const statuses: string[] = [];
   const game = await connect({
-    baseUrl: "http://127.0.0.1:" + address.port,
+    baseUrl: proxy.baseUrl,
     devPlayer: "lee",
     signal: t.signal,
     reconnect: true,
@@ -106,10 +75,10 @@ test("a dropped reply recovers the board and completes a move once", { timeout: 
   await game.commands.Play({ Puzzle: true });
   const table = game.tables.Garden;
   const id = table.keys().next().value;
-  sever = true;
+  proxy.dropAfterNextSend();
   await game.commands.Tap({ Cell: 0 });
   assert.deepEqual(statuses, ["connected", "reconnecting", "connected"]);
-  assert.equal(sends, 3);
+  assert.equal(proxy.sends, 3);
   assert.equal(table.keys().next().value, id);
   assert.equal(table.only()?.Moves, 1);
   await game.commands.Tap({ Cell: 1 });

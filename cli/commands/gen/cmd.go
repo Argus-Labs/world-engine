@@ -16,7 +16,7 @@ import (
 type Cmd struct {
 	JSON          bool     `name:"json"             help:"Print the generation report as JSON"`
 	Packages      []string `                        help:"Packages sharing one lock. Defaults to each shard tree in world.toml, or . outside a project."                                                   arg:"" optional:""`
-	Check         bool     `                        help:"Write nothing; exit non-zero if world.lock, the Go codecs or the .proto file are missing or out of date"`
+	Check         bool     `                        help:"Write nothing; exit non-zero if any generated files (including configured clients) are missing or out of date"`
 	Lock          string   `                        help:"Path of world.lock (default: in the first package's directory)"                                                                                                     type:"path"`
 	ProtoPackage  string   `                        help:"Protobuf package of the .proto file (default: the first package's Go name)"`
 	Proto         string   `                        help:"Path of the .proto file (default: <proto-package>.proto next to world.lock)"                                                                                        type:"path"`

@@ -24,3 +24,4 @@
 
 # The empty scene the build script makes.
 /Assets/Generated/
+*.tgz

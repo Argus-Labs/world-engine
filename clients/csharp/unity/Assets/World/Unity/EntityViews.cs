@@ -35,6 +35,9 @@ namespace WorldEngine.World.Unity
         private readonly Action<GameObject> _release;
         private readonly Dictionary<Entity, View> _views = new();
         private readonly HashSet<Entity> _dirty = new();
+        private readonly Dictionary<Entity, MotionBuffer<T>> _motion = new();
+        private int _delay;
+        private double _frameTime;
         private bool _clear;
         private bool _baseline;
         private bool _disposed;
@@ -53,6 +56,7 @@ namespace WorldEngine.World.Unity
             _session.RunReset += Invalidate;
             _session.StreamEpochChanged += Invalidate;
             _session.BaselineApplied += Baseline;
+            _session.FrameApplied += Frame;
             _owner.RenderViews += Draw;
             _owner.DisposeViews += Dispose;
             foreach (Entity entity in _table.Entities) _dirty.Add(entity);
@@ -72,9 +76,64 @@ namespace WorldEngine.World.Unity
         /// <summary>The object for a visible entity, or null if there is no view.</summary>
         public GameObject? Get(Entity entity) => _views.TryGetValue(entity, out View view) ? view.Object : null;
 
-        private void Changed(Table table, Entity entity, RowChange change) => _dirty.Add(entity);
+        /// <summary>Buffer sparse motion by 1–30 server ticks. Zero restores single-tick interpolation.</summary>
+        public int DelayTicks
+        {
+            get => _delay;
+            set
+            {
+                if (value < 0 || value > 30) throw new ArgumentOutOfRangeException(nameof(value));
+                if (_delay == value) return;
+                _delay = value;
+                Reseed();
+            }
+        }
+
+        /// <summary>Snap a teleported object to its latest confirmed position.</summary>
+        public void Snap(Entity entity)
+        {
+            _motion.Remove(entity);
+            Record(entity);
+        }
+
+        private void Reseed()
+        {
+            _motion.Clear();
+            if (_delay == 0 || _disposed) return;
+            foreach (Entity entity in _table.Entities) Record(entity);
+        }
+
+        private void Record(Entity entity)
+        {
+            if (_delay == 0 || _disposed) return;
+            if (!_table.TryGet(entity, out T row))
+            {
+                _motion.Remove(entity);
+                return;
+            }
+            if (!_motion.TryGetValue(entity, out var buffer))
+                _motion[entity] = buffer = new MotionBuffer<T>(_delay);
+            buffer.Push(_session.State.Tick, row);
+        }
+
+        private void Changed(Table table, Entity entity, RowChange change)
+        {
+            _dirty.Add(entity);
+            Record(entity);
+        }
+
+        private void Frame(FrameInfo frame)
+        {
+            _frameTime = Time.unscaledTimeAsDouble;
+            if (frame.Reset) Reseed();
+        }
         private void Invalidate() => _clear = true;
-        private void Baseline() => _baseline = true;
+        private void Baseline()
+        {
+            _baseline = true;
+            _frameTime = Time.unscaledTimeAsDouble;
+            Reseed();
+        }
 
         // Keep scene callbacks out of the session's frame handlers. A broken view
         // must not close a healthy network connection or stop other bindings.
@@ -87,8 +146,16 @@ namespace WorldEngine.World.Unity
                 var render = Interpolate;
                 if (render == null || _disposed) return;
                 double now = Time.unscaledTimeAsDouble;
-                foreach (View view in _views.Values)
+                foreach (var pair in _views)
                 {
+                    View view = pair.Value;
+                    if (_motion.TryGetValue(pair.Key, out var buffer))
+                    {
+                        var point = buffer.Sample(_session.State.Tick, (now - _frameTime) * _session.TickRate);
+                        render(view.Object, point.Previous, point.Current, point.Alpha);
+                        if (_disposed) return;
+                        continue;
+                    }
                     float alpha = _session.TickRate == 0 ? 1 :
                         Mathf.Clamp01((float)((now - view.ChangedAt) * _session.TickRate));
                     render(view.Object, view.Previous, view.Current, alpha);
@@ -170,6 +237,8 @@ namespace WorldEngine.World.Unity
             _session.RunReset -= Invalidate;
             _session.StreamEpochChanged -= Invalidate;
             _session.BaselineApplied -= Baseline;
+            _session.FrameApplied -= Frame;
+            _motion.Clear();
             Interpolate = null;
             _dirty.Clear();
             Clear();

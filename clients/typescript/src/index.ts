@@ -3,13 +3,13 @@ import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
 import { base64Decode } from "@bufbuild/protobuf/wire";
 import { Code, ConnectError, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-web";
-import { SessionService } from "@argus-labs/proto/worldengine/world/v2/session_pb.js";
+import { SessionService } from "./proto/worldengine/world/v2/session_pb.js";
 import {
   GoodbyeReason,
   HelloStatus,
   ReplyCode,
   type Reply,
-} from "@argus-labs/proto/worldengine/world/v2/frame_pb.js";
+} from "./proto/worldengine/world/v2/frame_pb.js";
 import { Mirror } from "./mirror.js";
 
 export type { Message };
@@ -282,3 +282,5 @@ export async function openShard<T extends object>(
     closed,
   };
 }
+
+export { Prediction } from "./prediction.js";

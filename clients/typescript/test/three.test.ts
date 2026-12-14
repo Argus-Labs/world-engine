@@ -9,7 +9,7 @@ import {
   file_worldengine_world_v2_frame as file,
   TickFrameSchema,
   type Command,
-} from "@argus-labs/proto/worldengine/world/v2/frame_pb.js";
+} from "../src/proto/worldengine/world/v2/frame_pb.js";
 import { Mirror } from "../src/mirror.js";
 
 const key = 0xffffffff00000001n;
@@ -119,4 +119,37 @@ test("a failing scene callback detaches its objects without interrupting replica
   assert.throws(() => views.render(), /bad view/);
   assert.equal(scene.children.length, 0);
   assert.equal(table.size, 2);
+});
+
+test("delayed motion spans sparse ticks, snaps teleports and discards old baselines", () => {
+  const { mirror, table, scene, advance } = setup();
+  const views = bindTable(table, scene, {
+    create: () => new Group(),
+    delayTicks: 4,
+    interpolate: (view, { previous, current, alpha }) => {
+      view.position.x = Number(previous.seq) + Number(current.seq - previous.seq) * alpha;
+    },
+  });
+  const position = () => {
+    views.render();
+    return views.get(key)?.position.x;
+  };
+  mirror.frame(create(TickFrameSchema, { tick: 4n, upserts: [batch(1, 5n)] }), () => {});
+  advance(25);
+  assert.equal(position(), 1.5);
+  advance(75);
+  assert.equal(position(), 3);
+  mirror.frame(create(TickFrameSchema, { tick: 5n }), () => {});
+  assert.equal(position(), 3);
+  mirror.frame(create(TickFrameSchema, { tick: 8n, upserts: [batch(1, 9n)] }), () => {});
+  advance(50);
+  assert.equal(position(), 6);
+  views.snap(key);
+  assert.equal(position(), 9);
+  mirror.baseline(create(BaselineSchema, { tick: 1n, tables: [batch(1, 42n)] }));
+  assert.equal(position(), 42);
+  mirror.frame(create(TickFrameSchema, { tick: 2n, deletes: [batch(1, 0n)] }), () => {});
+  mirror.frame(create(TickFrameSchema, { tick: 3n, upserts: [batch(1, 10n)] }), () => {});
+  assert.equal(position(), 10);
+  views.dispose();
 });

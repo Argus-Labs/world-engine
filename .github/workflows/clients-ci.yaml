@@ -100,6 +100,8 @@ jobs:
       # measurement and the live tests.
       - name: Run the C# client tests
         run: moon run client-csharp:test
+      - name: Build the Unity package
+        run: python3 clients/csharp/unity/pack.py
 
   typescript:
     name: Browser client and Three.js arcade
@@ -117,5 +119,7 @@ jobs:
           node-version: 24
       - run: npm ci
       - run: npm run gen -- --check
+      - run: npm run gen:arena -- --check
+      - run: npm pack --dry-run
       - run: npm run build
       - run: npm test

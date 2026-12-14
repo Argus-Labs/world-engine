@@ -25,7 +25,7 @@
 
 The [quickstart](docs/quickstart.mdx) walks through a playable example. See
 [modules and systems](docs/world/systems.mdx) for the Go API and
-[clients](docs/world/clients.mdx) for Go, C# and Unity. The framework is under
+[clients](docs/world/clients.mdx) for Go, TypeScript, Three.js and Unity. The framework is under
 active development and its APIs can change.
 
 ## Go packages
@@ -69,7 +69,8 @@ To play the two [Three.js examples](docs/world/clients.mdx#javascript-and-typesc
 run `cd clients/typescript && npm ci && npm run dev` with Node 24 and Go installed.
 The command starts the local shard and web app together. In that directory,
 `npm test` exercises the client against a real shard and `npm run build` type-checks
-the project and bundles the arcade.
+the project and bundles the games. Run `npm run arena` to race a second tab
+or a Unity player on the [same shard](docs/world/clients.mdx#shared-arena).
 
 Generated clients have separate projects:
 

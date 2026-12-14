@@ -127,7 +127,8 @@ id = "chat"
 `
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "world.toml"), []byte(settings), 0o600))
 
-	opts := Options{Dir: dir, CSharp: t.TempDir()}
+	opts, err := loadProject(Options{Dir: dir, CSharp: t.TempDir()})
+	require.NoError(t, err)
 	groups, err := opts.groups()
 	require.NoError(t, err)
 	require.Len(t, groups, 2)
@@ -144,4 +145,29 @@ id = "chat"
 	require.NoError(t, err)
 	assert.Empty(t, external.GameID)
 	assert.Empty(t, external.AuthURL)
+}
+
+func TestClientDefaults(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c, err := loadProject(Options{Dir: dir})
+	require.NoError(t, err)
+	assert.Empty(t, c.TypeScript)
+	assert.Empty(t, c.CSharp)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "world.toml"), []byte(`organization = "studio"
+project = "arena"
+[clients]
+typescript = "../web"
+csharp = "Assets/Game"
+[[shards]]
+id = "game"
+`), 0o600))
+	c, err = loadProject(Options{Dir: dir})
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "../web"), c.TypeScript)
+	assert.Equal(t, filepath.Join(dir, "Assets/Game"), c.CSharp)
+	override, err := loadProject(Options{Dir: dir, CSharp: "out.cs"})
+	require.NoError(t, err)
+	assert.Equal(t, "out.cs", override.CSharp)
+	assert.Equal(t, c.TypeScript, override.TypeScript)
 }

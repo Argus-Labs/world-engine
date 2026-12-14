@@ -7,7 +7,7 @@ import {
   file_worldengine_world_v2_frame,
   TickFrameSchema,
   type Command,
-} from "@argus-labs/proto/worldengine/world/v2/frame_pb.js";
+} from "../src/proto/worldengine/world/v2/frame_pb.js";
 import { Mirror } from "../src/mirror.js";
 
 // Reuse a v2 message as the game payload to exercise the same descriptor path as world gen.

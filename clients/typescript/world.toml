@@ -1,6 +1,9 @@
 organization = "examples"
 project = "arcade"
 
+[clients]
+typescript = "arcade"
+
 [[shards]]
 id = "game"
 path = "arcade"

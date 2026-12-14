@@ -1,5 +1,5 @@
 import { bindTable } from "@argus-labs/world/three";
-import type { Sample } from "@argus-labs/world";
+import { Prediction, type Sample } from "@argus-labs/world";
 import * as T from "three";
 import type { connect, Payloads } from "./game.gen.ts";
 
@@ -222,10 +222,10 @@ sky.add(preview);
 let time = 0;
 let dt = 0;
 
-function position(view: FlightView, sample?: Sample<Payloads["game.Flight"]>) {
+function position(view: FlightView, sample?: Sample<Payloads["game.Flight"]>, lane?: number) {
   const { ship: glider, gate: ring } = view;
   const flight = sample?.current;
-  const x = (flight?.Lane ?? 0) * 2.45;
+  const x = (lane ?? flight?.Lane ?? 0) * 2.45;
   glider.position.x = T.MathUtils.damp(glider.position.x, x, 15, dt);
   glider.rotation.z = (glider.position.x - x) * 0.22;
   glider.position.y = 1.38 + Math.sin(time * 0.003) * 0.065;
@@ -240,9 +240,16 @@ function position(view: FlightView, sample?: Sample<Payloads["game.Flight"]>) {
 
 type Game = Awaited<ReturnType<typeof connect>>;
 export function bindScene(game: Game) {
+  const steering = new Prediction<number, { Direction: number }>(
+    game.commands.Steer,
+    (lane, { Direction }) => T.MathUtils.clamp(lane + Direction, -1, 1),
+  );
+  game.tables.Flight.watch((keys, reset) => {
+    if (!keys || reset || !game.tables.Flight.size) steering.reset();
+  });
   const flights = bindTable(game.tables.Flight, sky, {
     create: () => new FlightView(),
-    interpolate: position,
+    interpolate: (view, sample) => position(view, sample, steering.sample(sample.current.Lane)),
   });
   // Each session owns at most one board. Reuse its nine platforms across games.
   const gardens = bindTable(game.tables.Garden, night, {
@@ -256,7 +263,7 @@ export function bindScene(game: Game) {
     flights.dispose();
     gardens.dispose();
   });
-  return { flights, gardens, game };
+  return { flights, gardens, game, steering };
 }
 
 export function draw(now: number, scene?: ReturnType<typeof bindScene>) {

@@ -434,3 +434,41 @@ func TestLinkedShardOnTheGeneratedLock(t *testing.T) {
 	assert.Equal(t, result.To, result.Ticks, "every tick from the first reproduced")
 	assert.Equal(t, result.Ticks, result.Verified, "every tick was checked against the journal")
 }
+
+func TestProjectCheckIncludesConfiguredClients(t *testing.T) {
+	t.Parallel()
+	//nolint:usetesting // The temporary Go package must belong to this module.
+	dir, err := os.MkdirTemp("testdata", "bindings-")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, os.RemoveAll(dir)) })
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "game.go"), []byte(tinyGame), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "world.toml"), []byte(`organization="example"
+project="arena"
+[clients]
+typescript="browser"
+csharp="unity"
+[[shards]]
+id="arena"
+path="."
+`), 0o600))
+	opts := generate.Options{Dir: dir}
+	_, err = generate.Run(t.Context(), opts)
+	require.NoError(t, err)
+
+	stale := []string{filepath.Join(dir, "browser", "tiny.gen.ts"), filepath.Join(dir, "unity", "Tiny.g.cs")}
+	for _, file := range stale {
+		require.NoError(t, os.Remove(file))
+	}
+
+	opts.Check = true
+	report, err := generate.Run(t.Context(), opts)
+	require.ErrorIs(t, err, generate.ErrDrift)
+
+	for i, file := range stale {
+		require.NoFileExists(t, file)
+		stale[i], err = filepath.Abs(file)
+		require.NoError(t, err)
+	}
+
+	assert.ElementsMatch(t, stale, report.Changed)
+}

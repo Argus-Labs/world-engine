@@ -1,0 +1,99 @@
+@import "@fontsource-variable/outfit/index.css";
+body {
+  margin: 0;
+  color: #fff;
+  background: radial-gradient(ellipse at 50% 57%, #37376b, #10132a 72%);
+  font:
+    550 clamp(16px, 2vw, 22px) "Outfit Variable",
+    sans-serif;
+  user-select: none;
+}
+canvas {
+  display: block;
+}
+header,
+footer,
+main {
+  position: fixed;
+  left: 0;
+  width: 100%;
+  text-align: center;
+}
+header {
+  top: 4%;
+  display: flex;
+  justify-content: space-between;
+  box-sizing: border-box;
+  padding: 0 5%;
+  gap: 16px;
+  font-size: 14px;
+  color: #b4bbe7;
+}
+b {
+  letter-spacing: 0.16em;
+  flex-shrink: 0;
+}
+#status,
+h1 {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+main {
+  top: 16%;
+}
+h1 {
+  font-size: clamp(44px, min(10vw, 10vh), 104px);
+  margin: 0;
+  line-height: 1;
+  letter-spacing: -0.055em;
+  color: #ffdf79;
+  font-weight: 850;
+}
+p {
+  margin: 0.65em 1em 1.1em;
+}
+footer {
+  bottom: 9%;
+}
+strong {
+  color: #56f7cc;
+  margin-right: 1em;
+}
+footer span {
+  color: #ff8764;
+}
+button {
+  cursor: pointer;
+  font: 600 32px sans-serif;
+  width: min(36vw, 144px);
+  padding: 0.4em 0;
+  border-radius: 20px;
+  margin: 0 5px;
+  color: white;
+  background: #414675;
+  border: 1px solid #727bae;
+  box-shadow: 0 5px #272855;
+  touch-action: manipulation;
+}
+button:active {
+  transform: translateY(4px);
+  box-shadow: none;
+}
+@media (max-height: 530px) {
+  header {
+    display: none;
+  }
+  main {
+    top: 4%;
+  }
+  footer {
+    bottom: 5%;
+  }
+  footer p {
+    margin: 0.35em;
+  }
+  button {
+    padding: 0;
+  }
+}

@@ -47,7 +47,12 @@ type Report struct {
 
 // Run validates all locks before writing any of them. An explicit package
 // list always names a single schema, even when the project has multiple shards.
-func Run(ctx context.Context, c Options) (Report, error) {
+func Run(ctx context.Context, opts Options) (Report, error) {
+	c, err := loadProject(opts)
+	if err != nil {
+		return Report{}, err
+	}
+
 	groups, err := c.groups()
 	if err != nil {
 		return Report{}, err
@@ -111,18 +116,49 @@ func Run(ctx context.Context, c Options) (Report, error) {
 	return report, nil
 }
 
-func (c Options) groups() ([][]string, error) {
+type project struct {
+	Options
+
+	config worldtoml.Config
+}
+
+// Resolve configured paths against the project even when invoked with -C.
+// Explicit destinations override only their own language.
+func loadProject(c Options) (project, error) {
+	cfg, err := worldtoml.LoadDir(c.Dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return project{Options: c}, nil
+	}
+
+	if err != nil {
+		return project{}, eris.Wrap(err, "read generation settings")
+	}
+
+	target := func(flag, path string) string {
+		if flag != "" || path == "" {
+			return flag
+		}
+
+		if filepath.IsAbs(path) {
+			return path
+		}
+
+		return filepath.Join(c.Dir, path)
+	}
+	c.TypeScript = target(c.TypeScript, cfg.Clients.TypeScript)
+	c.CSharp = target(c.CSharp, cfg.Clients.CSharp)
+
+	return project{Options: c, config: cfg}, nil
+}
+
+func (c project) groups() ([][]string, error) {
 	if len(c.Packages) > 0 {
 		return [][]string{c.Packages}, nil
 	}
 
-	patterns, err := shardbin.Patterns(c.Dir)
-	if errors.Is(err, os.ErrNotExist) {
+	patterns := shardbin.Patterns(c.config)
+	if len(patterns) == 0 {
 		return [][]string{{"."}}, nil
-	}
-
-	if err != nil {
-		return nil, err
 	}
 
 	if len(patterns) > 1 &&
@@ -141,7 +177,7 @@ func (c Options) groups() ([][]string, error) {
 	return groups, nil
 }
 
-func (c Options) prepare(ctx context.Context, packages []string, report *Report) (*wiregen.Result, error) {
+func (c project) prepare(ctx context.Context, packages []string, report *Report) (*wiregen.Result, error) {
 	renames, err := parseRenames(c.Rename)
 	if err != nil {
 		return nil, err
@@ -215,7 +251,7 @@ func (c Options) checkReleased(ctx context.Context, result *wiregen.Result, repo
 }
 
 // addClients includes each requested binding in the same drift and collision checks.
-func (c Options) addClients(result *wiregen.Result) error {
+func (c project) addClients(result *wiregen.Result) error {
 	if c.CSharp == "" && c.TypeScript == "" {
 		return nil
 	}
@@ -261,17 +297,10 @@ func parseRenames(notes []string) ([]wire.Rename, error) {
 
 // clientOptions matches the lock's directory to the nearest declared shard.
 // Generated bindings carry public auth defaults only. Shard addresses are deployment-specific.
-func (c Options) clientOptions(lockPath string) (wiregen.ClientProject, error) {
+func (c project) clientOptions(lockPath string) (wiregen.ClientProject, error) {
 	var opts wiregen.ClientProject
 
-	cfg, err := worldtoml.LoadDir(c.Dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return opts, nil
-	}
-
-	if err != nil {
-		return opts, eris.Wrap(err, "read client project")
-	}
+	cfg := c.config
 
 	root, err := filepath.Abs(c.Dir)
 	if err != nil {

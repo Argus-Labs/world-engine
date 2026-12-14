@@ -126,9 +126,9 @@ type Options struct {
 	// longer has. Without UnsyncedEffects New refuses a shard with links and SyncNone. It is for
 	// development and tests.
 	UnsyncedEffects bool
-	// Interest returns the interest of an identity's sessions. Nil means every session sees the
-	// whole shard.
-	Interest func(id world.Identity) replica.Interest
+	// Interest creates a visibility filter for each session. Read the current world only
+	// inside Visible, on the tick loop. Nil makes the entire shard visible.
+	Interest func(*world.World) replica.Interest
 
 	// Sessions tunes the session service: its lag policy, command rate limit, dedupe window and
 	// message size limit. The host fills in the rest.

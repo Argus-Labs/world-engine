@@ -11,8 +11,15 @@ type Config struct {
 	Organization string        `toml:"organization" json:"organization"`
 	Project      string        `toml:"project"      json:"project"`
 	Auth         Auth          `toml:"auth"         json:"auth"`
+	Clients      Clients       `toml:"clients"      json:"clients"`
 	Shards       []Shard       `toml:"shards"       json:"shards"`
 	Services     []GameService `toml:"services"     json:"services"`
+}
+
+// Clients declares optional binding destinations relative to world.toml.
+type Clients struct {
+	TypeScript string `toml:"typescript" json:"typescript"`
+	CSharp     string `toml:"csharp"     json:"csharp"`
 }
 
 // Auth configures player authentication for world dev and world start.

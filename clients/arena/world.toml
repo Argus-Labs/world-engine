@@ -1,0 +1,11 @@
+organization = "examples"
+project = "arena"
+
+[clients]
+typescript = "../typescript/arena"
+csharp = "unity"
+
+[[shards]]
+id = "arena"
+path = "."
+tick_rate = 20

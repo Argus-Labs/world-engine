@@ -7,7 +7,7 @@ import type {
   TableDeletes,
   TableUpserts,
   TickFrame,
-} from "@argus-labs/proto/worldengine/world/v2/frame_pb.js";
+} from "./proto/worldengine/world/v2/frame_pb.js";
 
 export type Sample<T> = { previous: T; current: T; alpha: number };
 
@@ -22,6 +22,13 @@ class Rows<T> extends Map<bigint, T> {
   private replaced = false;
   constructor(private clock: Mirror) {
     super();
+  }
+
+  get tick() {
+    return this.clock.tick ?? 0n;
+  }
+  get elapsedTicks() {
+    return this.clock.elapsedTicks();
   }
 
   first(): T | undefined {
@@ -88,7 +95,8 @@ class Rows<T> extends Map<bigint, T> {
   }
 }
 
-export type TableView<T> = ReadonlyMap<bigint, T> & Pick<Rows<T>, "first" | "only" | "sample" | "watch">;
+export type TableView<T> = ReadonlyMap<bigint, T> &
+  Pick<Rows<T>, "first" | "only" | "sample" | "watch" | "tick" | "elapsedTicks">;
 
 // Keep the map object stable when a new baseline replaces its contents.
 type Table = {
@@ -126,10 +134,12 @@ export class Mirror {
     private now = () => performance.now(),
   ) {}
 
+  elapsedTicks() {
+    return Math.max(0, ((this.now() - this.frameTime) * this.tickRate) / 1000);
+  }
+
   alpha() {
-    return this.tickRate > 0
-      ? Math.min(1, Math.max(0, ((this.now() - this.frameTime) * this.tickRate) / 1000))
-      : 1;
+    return this.tickRate > 0 ? Math.min(1, this.elapsedTicks()) : 1;
   }
 
   // A fresh stream must complete its own baseline before it can apply deltas.
@@ -198,6 +208,7 @@ export class Mirror {
     this.clear();
     for (const p of this.parts) this.upsert(p.tables, p.singletons);
     this.parts = [];
+    this.frameTime = this.now();
     this.tick = part.tick;
     this.publish();
   }
