@@ -51,6 +51,7 @@ type tableBase struct {
 
 	held       []int32 // dense indexes taken through Mut by this command system
 	contiguous bool    // held is a single run in dense order
+	vacant     []int32 // held slots freed by rollback, highest index first
 
 	tombs  []Entity // rows deleted this tick, each once, in the order they were first deleted
 	urgent []int32  // rows marked urgent this tick
@@ -151,6 +152,7 @@ func (t *tableBase) clearSysMut() {
 	}
 
 	t.held = t.held[:0]
+	t.vacant = t.vacant[:0]
 }
 
 // scratchRow returns a pointer to a zero row that belongs to no table.
@@ -223,7 +225,7 @@ func (t *tableBase) change() (TableChange, bool) {
 type anyTable interface {
 	base() *tableBase
 	captureHeld()
-	restoreHeld() bool
+	restoreHeld()
 	undo(kind undoKind, d int32)
 	dropImages()
 	commit(report bool)
@@ -413,16 +415,23 @@ func (t *table[T]) noteWrite(d int32, p *T, handOut bool) {
 	}
 
 	if handOut && tx.track {
-		if len(t.held) == 0 {
+		if len(t.held) == 0 && len(t.vacant) == 0 {
 			tx.sysMut = append(tx.sysMut, t.index)
-			t.contiguous = true
-		} else if d != t.held[len(t.held)-1]+1 {
-			t.contiguous = false
 		}
 
-		t.flags[d] = f | rowSysMut
-		t.held = append(t.held, d)
+		t.hold(d)
 	}
+}
+
+func (t *tableBase) hold(d int32) {
+	if len(t.held) == 0 {
+		t.contiguous = true
+	} else if d != t.held[len(t.held)-1]+1 {
+		t.contiguous = false
+	}
+
+	t.flags[d] |= rowSysMut
+	t.held = append(t.held, d)
 }
 
 func (t *table[T]) pushImage(d int32, p *T) {
@@ -439,6 +448,10 @@ func (t *table[T]) pushImage(d int32, p *T) {
 // Their dense indexes are stable until commit, so the held list itself is
 // their undo log. Only writes made inside the command need individual entries.
 func (t *table[T]) captureHeld() {
+	if len(t.held) == 0 {
+		return
+	}
+
 	t.tx.imaged = append(t.tx.imaged, t.index)
 	t.tx.rowImages += uint64(len(t.held))
 	t.images = slices.Grow(t.images, len(t.held))[:len(t.held)]
@@ -462,9 +475,9 @@ func (t *table[T]) captureHeld() {
 }
 
 // After undoing the command's writes, the images left are exactly those
-// taken at entry. Pointers acquired later survive too, except for inserts
-// the rollback removed.
-func (t *table[T]) restoreHeld() bool {
+// taken at entry. Slots freed by undoInsert are tracked separately until
+// another insert reuses their address.
+func (t *table[T]) restoreHeld() {
 	for i := range t.images {
 		*t.ptr(t.held[i]) = t.images[i]
 	}
@@ -473,8 +486,6 @@ func (t *table[T]) restoreHeld() bool {
 	n := len(t.images)
 	later := slices.DeleteFunc(t.held[n:], func(d int32) bool { return int(d) >= len(t.dense) })
 	t.held = t.held[:n+len(later)]
-
-	return len(t.held) != 0
 }
 
 func (t *table[T]) dropImages() {
@@ -534,6 +545,13 @@ func (t *table[T]) insert(e Entity, v T) {
 
 	d := t.appendSlot(e)
 	t.flags[d] = rowTouched
+
+	// A pointer to an undone insert can still reach this address.
+	if n := len(t.vacant); n > 0 && t.vacant[n-1] == d {
+		t.vacant = t.vacant[:n-1]
+		t.hold(d)
+	}
+
 	*t.ptr(d) = v
 	t.dirty = true
 
@@ -579,6 +597,12 @@ func (t *table[T]) undo(kind undoKind, d int32) {
 			clear(t.images[last : last+1])
 		}
 	case undoInsert:
+		// Inserts unwind in reverse dense order, so the first address
+		// that can be reused is always on top of this stack.
+		if t.flags[d]&rowSysMut != 0 {
+			t.vacant = append(t.vacant, d)
+		}
+
 		t.truncate(int(d))
 	case undoTombstone:
 		t.flags[d] &^= rowTomb | rowListed
@@ -795,6 +819,7 @@ func (t *table[T]) abort() {
 
 	t.dropImages()
 	t.held = t.held[:0]
+	t.vacant = t.vacant[:0]
 	t.live = t.live0
 	t.endTick()
 }

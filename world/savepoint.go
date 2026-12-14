@@ -127,11 +127,10 @@ func (s *World) rollbackSavepoint(ctx *systemCtx) {
 		}
 	}
 
-	// The pointers already held at entry predate every logged write. Drop
-	// tables whose only pointers were into inserts that just rolled back.
-	tx.sysMut = slices.DeleteFunc(tx.sysMut, func(index uint16) bool {
-		return !s.tables[index].restoreHeld()
-	})
+	// The pointers already held at entry predate every logged write.
+	for _, index := range tx.sysMut {
+		s.tables[index].restoreHeld()
+	}
 
 	// A singleton has one image per savepoint, so it needs no place in the log.
 	for _, cell := range ctx.writeSingletons {

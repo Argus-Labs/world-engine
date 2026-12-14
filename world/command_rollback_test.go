@@ -431,3 +431,61 @@ func TestSavepointAcrossPagesAndUndoneInserts(t *testing.T) {
 	require.NoError(t, err)
 	h.finish(t)
 }
+
+type reuseSlotCmd struct {
+	Target world.Entity
+	Keep   bool
+}
+
+type reuseSlotSystem struct {
+	Cmds world.Cmds[reuseSlotCmd]
+	HP   world.Write[hpComp]
+}
+
+func (s reuseSlotSystem) Run(world.Tick) {
+	var retained *hpComp
+
+	s.Cmds.Each(func(c world.Cmd[reuseSlotCmd]) error {
+		if c.Body.Target.IsZero() {
+			retained.Current++
+			return world.Reject("rollback")
+		}
+
+		s.HP.Set(c.Body.Target, hpComp{Current: 10})
+
+		if c.Body.Keep {
+			return nil
+		}
+
+		retained = s.HP.Mut(c.Body.Target)
+
+		return world.Reject("rollback")
+	})
+}
+
+func TestRejectedWriteThroughReusedSlot(t *testing.T) {
+	t.Parallel()
+
+	w := worldtest.New(t, world.Module("slots",
+		world.Component[hpComp](world.Public),
+		world.Command[reuseSlotCmd](),
+		world.System(reuseSlotSystem{}),
+	))
+	player := w.Player("alice")
+	first, next := w.Spawn(player), w.Spawn(player)
+
+	// The first insert rolls back. Another row can occupy its address
+	// while the system still holds the original pointer. A later rejected
+	// command must leave the replacement untouched.
+	r1 := w.Send(player, reuseSlotCmd{Target: first})
+	r2 := w.Send(player, reuseSlotCmd{Target: next, Keep: true})
+	r3 := w.Send(player, reuseSlotCmd{})
+	w.Tick()
+	require.True(t, world.IsRejection(r1.Err()))
+	require.NoError(t, r2.Err())
+	require.True(t, world.IsRejection(r3.Err()))
+
+	got, ok := worldtest.Get[hpComp](w, next)
+	require.True(t, ok)
+	assert.Equal(t, hpComp{Current: 10}, got)
+}
