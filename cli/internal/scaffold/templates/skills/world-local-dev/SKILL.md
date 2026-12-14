@@ -5,8 +5,9 @@ description: Run, check and debug this World Engine game with the `world` CLI. U
 
 # World Engine local development
 
-- Run commands from the project root. `world` selects the project’s pinned CLI when declared.
-  Use `go tool world` directly if the global CLI is absent and the project pins the tool.
+- Use the project’s pinned CLI. Inside the module, run `world` or `go tool world`.
+  Local game commands find the nearest `world.toml` within the module. Run Docker
+  commands from the project root.
 - Use `world check --json` after edits. Read the exit status and the last step. On failure,
   fix that step and rerun. Use `world vet --json` for individual findings.
 - Read each shard's `path` in `world.toml` to find its `main.go`. The default is `shards/<id>`.
@@ -21,15 +22,16 @@ description: Run, check and debug this World Engine game with the `world` CLI. U
 
 Run these in the project directory. None of them needs Docker.
 
-- When registered types change, run `world gen` and review the diff. It processes each shard’s
-  lock separately. Pass explicit packages to target one schema.
+- When registered types change, run `world gen` or wait for `world dev --watch` to
+  regenerate. Review the diff including any bindings configured under `[clients]`.
+  Pass explicit packages to `world gen` to target one schema.
 - Before a release, use `world check --race --released <tag> --json` on a platform with cgo
   and Go race detection. Confirm the report compared each existing lock. For a moved lock
   pass `--released <tag>:<old-path>` with the corresponding shard packages to `world gen --check`.
 - For system changes, inspect stage order with `world schedule [shard] --json`.
 - `world check` checks generated files, builds each shard, runs tests and enforces determinism.
-- **Generated files:** never edit `world.lock`, `wire.gen.go` or the `.proto` file by hand.
-  Commit all three with the change that caused them.
+- Generate `world.lock`, `wire.gen.go`, the `.proto` file and client bindings together.
+  Never edit them by hand. Commit them with the change that caused them.
 - **A breaking change:** `world gen` refuses a change that breaks the wire protocol (a removed or
   retyped field, a removed type). For a rename, pass `--rename FROM=TO`. Otherwise ask the user
   before passing `--allow-breaking`. A breaking change to a type clients receive raises the
@@ -63,16 +65,18 @@ project name would otherwise be a Docker built-in).
 world dev <shard>
 ```
 
-- Omit the ID for a single shard. This stays attached.
+- Omit the ID for a single shard. This stays attached. Wait for `Ready` before connecting.
+- For edits, run `world dev <shard> --watch` with `WORLD_JOURNAL_DIR` unset. Every successful
+  rebuild starts a fresh playtest. A failed build leaves the old one running. Wait for
+  the next ready event before testing the change. Launch any graphical client separately.
 - For an isolated test, use `world dev --ephemeral --json --listen 127.0.0.1:0 --management 127.0.0.1:0`
   with `WORLD_JOURNAL_DIR` unset. Read the first stdout line for the ready event, `address`
   and `management_address`. The temporary journal is removed on exit.
 - Probe `/readyz` on the player port before connecting. A paused shard stays live at `/livez` and
   returns 503 at `/readyz` until a tick runs after resume.
 - Use `world debug step --local --ticks 5 --json` on the default management port.
-- The shard logs `the shard is serving` with its address, and its management listener as
-  `management_address`. Ctrl+C stops it cleanly.
-- The default journal is `journal/<instance>`: keep it out of version control.
+- Stop with Ctrl+C. Keep the default `journal/<instance>` out of version control.
+  Both `--watch` and `--ephemeral` discard their temporary journals on exit.
 - Drive it with `world debug pause --url http://127.0.0.1:5001` and the other debug commands: the
   debug service is on the management listener, never on the address players reach. A listener
   started with `WORLD_MANAGEMENT_TOKEN` needs `--token` (or the same variable).
@@ -113,9 +117,10 @@ digest with the logged one.
   world replay <shard>
   ```
 
-- **A journal from `world dev` by ID:** run `world replay <shard> --journal journal/<instance> --json` after stopping it. Use the actual path if `--journal` was set.
+- After stopping `world dev`, run `world replay <shard> --local --json` with the same
+  environment. If you passed `--journal DIR` to dev, pass that flag in place of `--local`.
 - **A journal from `go run`:** replay by the shard's package, with the same `WORLD_*` variables
-  the run had: `world replay <shard-id> --journal DIR`.
+  the run had, for example `world replay ./server --journal DIR`.
 - **Exit status:** 0 every tick verified; 1 a tick diverged (the report names the first); 2 the
   replay could not run; 3 nothing diverged and some ticks were not verified (`--allow-unverified`
   makes it 0).

@@ -17,14 +17,10 @@ func TestSwitchGamesOnOneConnection(t *testing.T) {
 	lee := w.Player("lee")
 	worldtest.SendSignal(w, session.Connected{Identity: lee})
 
-	play := w.Send(lee, game.Play{Puzzle: true})
-	w.Tick()
-	require.NoError(t, play.Err())
+	require.NoError(t, w.SendAndTick(lee, game.Play{Puzzle: true}))
 
 	player := worldtest.GetSingleton[session.Roster](w).Entity(lee)
-	tap := w.Send(lee, game.Tap{Cell: 4})
-	w.Tick()
-	require.NoError(t, tap.Err())
+	require.NoError(t, w.SendAndTick(lee, game.Tap{Cell: 4}))
 
 	board, ok := worldtest.Get[game.Garden](w, player)
 	require.True(t, ok)

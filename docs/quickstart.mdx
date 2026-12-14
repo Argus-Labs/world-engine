@@ -3,15 +3,12 @@ title: Quickstart
 description: Build a world, run it without Docker, add a feature, test it, and replay its journal.
 ---
 
-Build a **world** where players collect points. You’ll run the simulation, add a scoring
-system, test it in memory and replay its inputs. Only the last step needs Docker.
+Give a player one point per command. You'll playtest changes on save, send commands
+from the terminal, test the game in memory and replay a recorded run.
 
-## Prerequisites
+You'll need Go 1.27.4 and Git. Only the optional Docker section needs Docker.
 
-- **Go 1.27.4** and Git. Check with `go version` and `git --version`.
-- **Docker**, only for `world start`, the last step.
-
-## 1. Install the World CLI
+## 1. Create a game
 
 Start in the World Engine checkout containing this guide. Keep this shell
 open for the next step so the template and the CLI come from the same revision.
@@ -23,11 +20,8 @@ bin=$(go env GOBIN)
 export PATH="${bin:-$(go env GOPATH)/bin}:$PATH"
 ```
 
-## 2. Create a project
-
-Make a sibling directory for the game. The new project's `go.mod` points
-at this checkout through a `replace` directive. See [installation](/installation)
-for version pinning and other starters.
+Create a new game beside the checkout. Its `go.mod` points back to this checkout.
+See [installation](/installation) for version pinning and other starters.
 
 ```bash
 cd ..
@@ -35,9 +29,10 @@ world setup my-game -t bare --template-dir "$engine"
 cd my-game
 ```
 
-`world setup` prints where the template came from and the World Engine version the project
-requires. The **bare** template gives you an empty game module. Calling `world.Main` serves your world
-as a **shard**. This project has one shard, named `game`.
+The **bare** template gives you an empty game module and one server instance,
+called the `game` shard. Inside the project, `world` uses the CLI pinned in `go.mod`.
+For a [typed client](/world/clients#keep-bindings-in-sync), add `--client typescript`
+or `--client csharp` to setup. This walkthrough uses the CLI as the client.
 
 ```text
 my-game/
@@ -53,43 +48,32 @@ my-game/
         └── wire.gen.go        # generated
 ```
 
-Inside the project, `world` runs the CLI version that `go.mod` pins.
-
-## 3. Run it without Docker
+## 2. Start a playtest
 
 ```bash
-world dev
+world dev --watch
 ```
 
-The server logs `the shard is serving` and advances the world 20 ticks per second. Every tick goes to the
-journal in `./journal/game`, which you can replay later. For a throwaway playtest,
-`world dev --ephemeral` uses a separate temporary journal and removes it on exit.
-The debug service is on the shard's management
-listener, `127.0.0.1:5001` unless `WORLD_MANAGEMENT_LISTEN` names another address, and not on
-the address players connect to. From another terminal, pause the shard, step it one tick at a
-time, and let it go:
+Wait for `Ready`. The server runs at 20 ticks per second. By default, players connect
+to `http://127.0.0.1:5000` and debug commands use `http://127.0.0.1:5001`.
+Leave this terminal running. In another terminal inside the game, inspect the server and step through a tick.
 
 ```bash
+world debug inspect --local
 world debug pause --local
 world debug step --local
 world debug resume --local
 ```
 
-A second shard on the same machine needs a `WORLD_MANAGEMENT_LISTEN` of its own. A listener off
-the loopback interface needs `WORLD_MANAGEMENT_TOKEN`. Other variables bound the outboxes
-(`WORLD_OUTBOX_MESSAGES`, `WORLD_OUTBOX_BYTES`, `WORLD_OUTBOX_MESSAGE_BYTES`), let a
-shard with links skip the disk sync (`WORLD_UNSYNCED_EFFECTS`), and pin the
-simulation version as a last resort (`WORLD_SIM_VERSION`).
-[Journal and upgrades](/world/journal#running-a-shard) lists them all.
+Saving Go code regenerates the schema and any configured client bindings.
+Each successful restart resets the world and disconnects existing clients.
+If generation or compilation fails, the previous build stays up. Fix the error
+and save again. Run any graphical client separately.
 
-Press <kbd>Ctrl+C</kbd> to stop it. It syncs the journal and takes a last snapshot. Keep
-`journal/` out of version control.
+## 3. Add scoring
 
-## 4. Add a feature
-
-When a player sends `Collect`, the world adds a point and returns the new score. That
-takes four things: a component (`Score`), a command (`Collect`), an event (`Scored`) and a system
-(`ScoreSystem`). Create `server/game/score.go`:
+When a player sends `Collect`, the system adds a point to their `Score` and sends
+a private `Scored` event. Create `server/game/score.go`.
 
 ```go server/game/score.go
 package game
@@ -121,37 +105,24 @@ type ScoreSystem struct {
 // Run implements the system.
 func (s ScoreSystem) Run(world.Tick) {
 	s.Commands.Each(func(cmd world.Cmd[Collect]) error {
-		for e := range s.Entities.OwnedBy(cmd.Sender) {
-			score, ok := s.Scores.Get(e)
-			if !ok {
-				continue
-			}
-
-			score.Points++
-			s.Scores.Set(e, score)
-			s.Scored.Send(Scored{Player: cmd.Sender, Points: score.Points})
-
-			return nil
+		e, score, found := s.Scores.FirstOwnedBy(cmd.Sender)
+		if !found {
+			e = s.Entities.Spawn(cmd.Sender)
 		}
-
-		// The player's first point: an entity of their own holds their score.
-		e := s.Entities.Spawn(cmd.Sender)
-		s.Scores.Set(e, Score{Points: 1})
-		s.Scored.Send(Scored{Player: cmd.Sender, Points: 1})
-
+		score.Points++
+		s.Scores.Set(e, score)
+		s.Scored.Send(Scored{Player: cmd.Sender, Points: score.Points})
 		return nil
 	})
 }
 ```
 
-A system is a struct of handles, and the handles are all it can touch: `Cmds` hands it the tick's
-`Collect` commands, `Entities` spawns, `Write` reads and writes the `Score` table, and `Emit` sends
-`Scored` events. Each command runs on its own: an error from it undoes what it did and becomes the
-command's reply. The system edits a copy of the row (`Get`, then `Set`) rather than a pointer from
-`Mut`, which inside `Each` costs more with every command (see
-[Modules and systems](/world/systems#writing-rows)).
+`FirstOwnedBy` finds the first entity the sender owns with a score, in spawn order.
+The first command creates one. Each later command updates the same row.
+Returning an error from the handler rolls back that command's changes.
+See [writing rows](/world/systems#writing-rows) for how updates work inside a command.
 
-Then declare the types and the system in the module. Replace `server/game/module.go`:
+Register the three types and the system in `server/game/module.go`. Replace the file with the following.
 
 ```go server/game/module.go
 // Package game tracks the points each player collects.
@@ -190,10 +161,23 @@ func Modules() []world.ModuleDef {
 - Players can send `Collect` by default. The reply arrives in the same frame as the score change
   and the `Scored` event when the command succeeds.
 
-## 5. Test it with the manual clock
+## 4. Play from the terminal
 
-A test world runs the module in-process. Nothing ticks until the test says so. Create
-`server/game/score_test.go`:
+Wait for the next `Ready`, then give Lee a point in the second terminal.
+
+```bash
+world debug send game.Collect --player lee --local
+world debug state game.Score --local
+```
+
+Look for `Points` equal to 1. Send the command again and check that the same
+row now holds 2. To inspect a command's JSON schema, run
+`world debug inspect game.Collect --local`.
+
+## 5. Test the game in memory
+
+Create `server/game/score_test.go`. The test runs its own copy of the world.
+`SendAndTick` queues a command, advances the clock one tick and returns that command's error.
 
 ```go server/game/score_test.go
 package game_test
@@ -215,103 +199,70 @@ func TestCollectCountsPoints(t *testing.T) {
 	lee := w.Player("lee")
 
 	for want := uint32(1); want <= 3; want++ {
-		reply := w.Send(lee, game.Collect{})
-		w.Tick()
-		require.NoError(t, reply.Err())
+		require.NoError(t, w.SendAndTick(lee, game.Collect{}))
 
 		require.Equal(t, []game.Scored{{Player: lee, Points: want}}, worldtest.Events[game.Scored](w))
 
-		score, ok := worldtest.Get[game.Score](w, w.OwnedBy(lee)[0])
+		owned := w.OwnedBy(lee)
+		require.Len(t, owned, 1)
+		score, ok := worldtest.Get[game.Score](w, owned[0])
 		require.True(t, ok)
 		require.Equal(t, want, score.Points)
 	}
 }
 ```
 
-`worldtest` runs a second copy of the world and fails the test when the
-two disagree on anything a tick produces, which catches most ordering bugs on the first run.
+To send several commands in the same tick, queue them with `w.Send`, call
+`w.Tick()` once and read each reply's `Err()`. The harness runs a second copy
+of the simulation and compares its outputs after each tick.
 
-```bash
-go test ./...
-```
-
-`TestCollectCountsPoints` passes. `TestLockMatchesTheGame`, which the template ships, fails, and
-names the three types it does not find in `world.lock`. That test is the check the host runs
-when it boots: a game whose generated files are stale passes its own tests and still does not
-start. The next step fixes it.
-
-## 6. Generate the wire schema
-
-```bash
-world gen
-```
-
-`world gen` gives each new type an ID in `world.lock`, writes the Go codecs to `wire.gen.go`
-and the protobuf schema to `game.proto`, and prints what changed. IDs and field numbers are never
-reused: review the lock's diff, and commit the three files with the change that caused them.
-`go test ./...` passes now.
-
-In CI, `world gen --check` writes nothing and fails when a generated file is
-out of date. `world gen` refuses a change that breaks the wire protocol, such as a removed or
-retyped field, until you say what it is: `--rename FROM=TO` for a rename, `--allow-breaking`
-otherwise.
-
-## 7. Check the project
+## 6. Check the project
 
 ```bash
 world check
 ```
 
-This checks the generated files, builds each shard, runs `go test ./...` and enforces determinism with `world vet --enforce`.
-Use `world check --json` in automation. The report stops at the first failure.
-For a game that has shipped, run `world check --race --released v1.0.0` with
-your last release tag. This also checks [wire compatibility](/world/journal#types)
-and runs the tests with Go’s race detector on a supported platform with cgo enabled.
+This checks generated files, builds the shards, runs `go test ./...` and enforces
+the determinism rules. You can run it from a subdirectory such as `server/game`.
 
-The world's next state must follow from its last state and the tick's inputs alone, on every
-machine that runs the same build and in every replay. `world vet` reads the game's packages and
-reports what would break that: iteration in map order, the wall clock, randomness from outside the
-world, goroutines and I/O. With `--enforce` a finding fails the run, which is what CI wants.
-Without it, findings are reported and the exit status is 0.
+- Outside watch mode, run `world gen` first after changing registered types.
+  Review and commit `world.lock`, `wire.gen.go`, the protobuf schema and any
+  generated bindings with the change.
+- A wire rename needs `world gen --rename FROM=TO` to keep its number.
+  Review [compatibility](/world/journal#types) before accepting a breaking change.
+- In CI, use `world check --json`. Before a release, add `--race --released v1.0.0`
+  using your last release tag and a platform with cgo and Go race detection.
 
-## 8. Replay the journal
+## 7. Record and replay
 
-Use `world dev --journal journal/score` to start a fresh journal for the new build.
-Let it tick for a few seconds and stop it with
-<kbd>Ctrl+C</kbd>. Then run every logged tick again on the shard's code:
+Stop the disposable playtest with <kbd>Ctrl+C</kbd>. Start a recorded run.
 
 ```bash
-world replay --journal journal/score
+world dev
 ```
 
-`world replay` compares each tick's state digest with the one the journal logged. It exits 0
-when every tick was verified, 1 when one diverged (it names the first), 2 when it could not run,
-and 3 when nothing diverged and some ticks were not verified because another build or
-configuration wrote them. Use the same shard ID and environment for `world dev` and replay.
-Stop the shard before replaying its journal.
-
-## 9. Run the project on Docker
+Send another `game.Collect` from the second terminal. Stop the server with
+<kbd>Ctrl+C</kbd> so it finishes writing `journal/game`. Replay that run with the same build.
 
 ```bash
-world start
+world replay --local
 ```
 
-`world start` runs NATS, Postgres and one container per shard, builds the shards in Docker, and
-serves each shard at `http://localhost:8080/<project>/<instance>`: here
-`http://localhost:8080/my-game/game`. It stays attached:
-<kbd>Ctrl+C</kbd> stops the containers and keeps their data. `world reload` rebuilds and restarts
-the shards; `world purge` deletes the project's state.
+Replay checks every tick's state digest against the journal. Keep the same
+build and configuration. If you chose `world dev --journal DIR`, pass
+`--journal DIR` to replay. Keep `journal/` out of version control.
 
-Each shard keeps its journal in a Docker volume. To replay it, stop the world and replay the shard
-by its ID: `world replay game` runs the shard's own image on the journal. A shard stopped cleanly
-writes a snapshot that its next build starts from. After a crash, a rebuilt shard can refuse its
-journal: see [When a rebuilt shard refuses its journal](/world/journal#when-a-rebuilt-shard-refuses-its-journal).
+## Optional Docker stack
 
-<Note>
-  With `--template-dir`, `world start` and `world reload` copy dependencies from your
-  local checkout into the Docker build. The project stays unchanged. If your project
-  already has a `vendor/` directory, Go uses that copy. Refresh it yourself after edits.
-</Note>
+`world start` builds the game and runs the shards, NATS and Postgres.
+This game serves at `http://localhost:8080/my-game/game`. A local template
+build stages its dependencies from the checkout. If you maintain a `vendor/`
+directory, refresh it after dependency changes.
+
+Press <kbd>Ctrl+C</kbd> to stop and keep the data. Run `world replay game`
+to replay the stopped shard's Docker volume with the image that wrote it.
+See [journal and upgrades](/world/journal#running-a-shard) for configuration,
+restarts and recovery.
 
 ## Next steps
 

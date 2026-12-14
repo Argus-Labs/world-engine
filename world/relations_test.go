@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/world"
+	"github.com/argus-labs/world-engine/world/worldtest"
 )
 
 // fzTree builds this tree out of tick, with an fzA row on every node, and returns its nodes:
@@ -207,6 +208,51 @@ func TestSpawnChildOutOfTick(t *testing.T) {
 	assert.NotEqual(t, before, shard.Digest())
 	assert.Empty(t, slices.Collect(shard.OwnedBy(alice)))
 	assert.Empty(t, slices.Collect(shard.OwnedBy("")), "the empty identity owns nothing")
+}
+
+type ownedRow struct{ Value int }
+
+type ownedResult struct {
+	Entity world.Entity
+	Row    ownedRow
+	Found  bool
+}
+
+type findOwned struct {
+	Rows   world.Read[ownedRow]
+	Result world.WriteSingleton[ownedResult]
+}
+
+func (s findOwned) Run(world.Tick) {
+	e, row, found := s.Rows.FirstOwnedBy(world.PlayerIdentity("lee"))
+	s.Result.Set(ownedResult{e, row, found})
+}
+
+func TestFirstOwnedBy(t *testing.T) {
+	t.Parallel()
+	w := worldtest.New(t, world.Module("owned",
+		world.Component[ownedRow](), world.Singleton[ownedResult](), world.System(findOwned{}),
+	))
+	lee := w.Player("lee")
+	w.Spawn(w.Player("other"), ownedRow{1})
+	parent := w.Spawn(lee)
+	child := w.SpawnChild(parent, ownedRow{2})
+	next := w.Spawn(lee, ownedRow{3})
+
+	check := func(want ownedResult) {
+		t.Helper()
+		w.Tick()
+		require.Equal(t, want, worldtest.GetSingleton[ownedResult](w))
+	}
+	check(ownedResult{child, ownedRow{2}, true})
+
+	// A row added later to an older entity takes precedence over dense order.
+	worldtest.Set(w, parent, ownedRow{4})
+	check(ownedResult{parent, ownedRow{4}, true})
+	w.Destroy(parent)
+	check(ownedResult{next, ownedRow{3}, true})
+	worldtest.Delete[ownedRow](w, next)
+	check(ownedResult{})
 }
 
 type remHP struct{ V int64 }

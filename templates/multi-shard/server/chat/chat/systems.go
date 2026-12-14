@@ -17,17 +17,6 @@ const (
 	MaxText = 280
 )
 
-// member returns the entity that holds what the chat knows of the identity.
-func member(entities world.Entities, members world.Read[Member], id world.Identity) (world.Entity, bool) {
-	for e := range entities.OwnedBy(id) {
-		if members.Has(e) {
-			return e, true
-		}
-	}
-
-	return 0, false
-}
-
 // scribe is the handles a system needs to write a line of the log.
 type scribe struct {
 	entities world.Entities
@@ -66,7 +55,7 @@ func (s HearGameSystem) Run(t world.Tick) {
 	s.Commands.Each(func(cmd world.Cmd[bridge.Moved]) error {
 		moved := cmd.Body
 
-		e, known := member(s.World, s.Members.Read, moved.Player)
+		e, _, known := s.Members.FirstOwnedBy(moved.Player)
 		if !known {
 			e = s.World.Spawn(moved.Player)
 		}
@@ -112,8 +101,7 @@ func (s SaySystem) Run(t world.Tick) {
 
 		// A player the game shard has not reported yet speaks under its identity.
 		author := string(cmd.Sender)
-		if e, known := member(s.World, s.Members, cmd.Sender); known {
-			m, _ := s.Members.Get(e)
+		if _, m, known := s.Members.FirstOwnedBy(cmd.Sender); known {
 			author = m.Nickname
 		}
 

@@ -27,14 +27,10 @@ func TestReconnectKeepsASeatUntilGraceExpires(t *testing.T) {
 	require.NoError(t, b.Err())
 
 	root := worldtest.GetSingleton[session.Roster](w).Entity(left)
-	move := w.Send(left, game.Move{Direction: 1})
-	w.Tick()
-	require.NoError(t, move.Err())
+	require.NoError(t, w.SendAndTick(left, game.Move{Direction: 1}))
 
 	worldtest.SendSignal(w, session.Disconnected{Identity: left})
-	blocked := w.Send(next, game.Join{})
-	w.Tick()
-	require.ErrorContains(t, blocked.Err(), "both seats taken")
+	require.ErrorContains(t, w.SendAndTick(next, game.Join{}), "both seats taken")
 
 	// Returning before the deadline restores the same racer and position.
 	worldtest.SendSignal(w, session.Connected{Identity: left})
@@ -49,8 +45,6 @@ func TestReconnectKeepsASeatUntilGraceExpires(t *testing.T) {
 	w.Tick()
 	w.TickN(5*world.DefaultTickRate - 1)
 	require.True(t, w.Alive(root))
-	join := w.Send(next, game.Join{})
-	w.Tick()
-	require.NoError(t, join.Err())
+	require.NoError(t, w.SendAndTick(next, game.Join{}))
 	require.False(t, w.Alive(root))
 }

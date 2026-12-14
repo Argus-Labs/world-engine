@@ -893,6 +893,21 @@ func (r Read[T]) Of(parent Entity) iter.Seq2[Entity, T] {
 	return r.tbl.of(parent)
 }
 
+// FirstOwnedBy returns the first live entity owned by id with a row in this
+// table, the row, and whether one was found. Like [Entities.OwnedBy], it
+// follows spawn order, includes children and only visits this owner's entities.
+func (r Read[T]) FirstOwnedBy(id Identity) (Entity, T, bool) {
+	for e := range r.tbl.ents.ownedBy(id) {
+		if row, ok := r.Get(e); ok {
+			return e, row, true
+		}
+	}
+
+	var zero T
+
+	return 0, zero, false
+}
+
 func (Read[T]) bindField(b *systemBinder, field reflect.Value) error {
 	tbl, err := lookupTable[T](b.world)
 	if err != nil {

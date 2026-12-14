@@ -126,13 +126,15 @@ For the arcade project, this starts a puzzle.
 w := worldtest.New(t, game.Definition())
 lee := w.Player("lee")
 worldtest.SendSignal(w, session.Connected{Identity: lee})
-play := w.Send(lee, game.Play{Puzzle: true})
-w.Tick()
-require.NoError(t, play.Err())
+require.NoError(t, w.SendAndTick(lee, game.Play{Puzzle: true}))
 
 player := worldtest.GetSingleton[session.Roster](w).Entity(lee)
 require.True(t, worldtest.Has[game.Garden](w, player))
 ```
+
+`SendAndTick` processes all pending inputs, including the connection, in one tick.
+To test several commands in the same tick, queue them with `w.Send`, call `w.Tick()`
+once and check each result with `Err()`.
 
 Use `session.Disconnected{Identity: lee}` to simulate leaving. Call
 `w.TickN(n)` to exercise a reconnect deadline without waiting on a real clock.
@@ -206,7 +208,7 @@ func (s ScoreSystem) Run(t world.Tick) { /* ... */ }
 
 | Handle | Gives |
 | --- | --- |
-| `Read[T]`, `Write[T]` | A component table: `Get`, `Has`, `All`, `Of`, `Len`; and `Set`, `Mut`, `Delete`, `Urgent` to write. |
+| `Read[T]`, `Write[T]` | Read rows with `Get`, `Has`, `All`, `Of`, `FirstOwnedBy` and `Len`. Write with `Set`, `Update`, `Mut`, `Delete` and `Urgent`. |
 | `ReadSingleton[T]`, `WriteSingleton[T]` | A singleton: `Get`; and `Set`, `Mut`. |
 | `Entities` | Spawning, destroying and walking entities. |
 | `Cmds[T]` | The tick's commands of type `T`. |
@@ -222,6 +224,12 @@ func (s ScoreSystem) Run(t world.Tick) { /* ... */ }
 `world.Tick` is the tick being run: its `Number`, its simulated `Time()`, and `Plus(d)`, the
 number of the tick a duration from now. A system reads no clock: `Time()` is the world's genesis
 plus one tick's duration per tick, the same in every run and every replay.
+
+To look up one component by player, use
+`entity, player, found := s.Players.FirstOwnedBy(cmd.Sender)`. It searches only
+that owner's live entities, including children, in spawn order. If several can
+match and you need all of them, iterate `s.Entities.OwnedBy(cmd.Sender)` and
+read each row with `s.Players.Get(entity)`.
 
 ### Order
 

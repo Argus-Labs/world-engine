@@ -76,9 +76,7 @@ func TestCreatePlayer(t *testing.T) {
 	w := newWorld(t)
 	alice, bob := w.Player("alice"), w.Player("bob")
 
-	created := w.Send(alice, game.CreatePlayer{Nickname: "ally"})
-	w.Tick()
-	require.NoError(t, created.Err())
+	require.NoError(t, w.SendAndTick(alice, game.CreatePlayer{Nickname: "ally"}))
 
 	e := player(t, w, alice, "ally")
 	health, ok := worldtest.Get[game.Health](w, e)
@@ -105,9 +103,7 @@ func TestAttackWoundsAndRegenHeals(t *testing.T) {
 	alice := w.Player("alice")
 	target := player(t, w, world.HostIdentity, game.DefaultPlayerName(3))
 
-	hit := w.Send(alice, game.AttackPlayer{Target: game.DefaultPlayerName(3), Damage: 30})
-	w.Tick()
-	require.NoError(t, hit.Err())
+	require.NoError(t, w.SendAndTick(alice, game.AttackPlayer{Target: game.DefaultPlayerName(3), Damage: 30}))
 
 	// Regeneration runs before the attack in a tick, so the wound is whole at the tick's end.
 	health, _ := worldtest.Get[game.Health](w, target)
@@ -124,10 +120,8 @@ func TestAttackWoundsAndRegenHeals(t *testing.T) {
 	health, _ = worldtest.Get[game.Health](w, target)
 	assert.Equal(t, game.MaxHP, health.HP)
 
-	missed := w.Send(alice, game.AttackPlayer{Target: "nobody", Damage: 1})
-	w.Tick()
-	require.Error(t, missed.Err())
-	assert.True(t, world.IsRejection(missed.Err()))
+	err := w.SendAndTick(alice, game.AttackPlayer{Target: "nobody", Damage: 1})
+	require.True(t, world.IsRejection(err))
 }
 
 func TestKillRaisesAGravestone(t *testing.T) {
@@ -138,9 +132,7 @@ func TestKillRaisesAGravestone(t *testing.T) {
 	name := game.DefaultPlayerName(0)
 	victim := player(t, w, world.HostIdentity, name)
 
-	kill := w.Send(alice, game.AttackPlayer{Target: name, Damage: game.MaxHP})
-	w.Tick()
-	require.NoError(t, kill.Err())
+	require.NoError(t, w.SendAndTick(alice, game.AttackPlayer{Target: name, Damage: game.MaxHP}))
 
 	assert.False(t, w.Alive(victim))
 	assert.Equal(t, []game.PlayerDeath{{Nickname: name, Killer: alice}}, worldtest.Events[game.PlayerDeath](w))
@@ -156,9 +148,7 @@ func TestKillRaisesAGravestone(t *testing.T) {
 	assert.Equal(t, []game.Gravestone{{Nickname: name, DiedAt: w.TickNum()}}, graves)
 
 	// The dead cannot be attacked again.
-	again := w.Send(alice, game.AttackPlayer{Target: name, Damage: 1})
-	w.Tick()
-	require.Error(t, again.Err())
+	require.Error(t, w.SendAndTick(alice, game.AttackPlayer{Target: name, Damage: 1}))
 }
 
 func TestPresenceFollowsTheSessionSignals(t *testing.T) {

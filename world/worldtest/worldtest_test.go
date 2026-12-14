@@ -139,6 +139,27 @@ func fatalMessage(t *testing.T, f func(tb testing.TB)) string {
 	return rec.message
 }
 
+func TestSendAndTick(t *testing.T) {
+	t.Parallel()
+	w := worldtest.New(t, htModule())
+	lee := w.Player("lee")
+	target := w.Spawn(lee, htScore{})
+	before := w.TickNum()
+	queued := w.Send(lee, htAdd{Target: target, Points: 3})
+
+	err := w.SendAndTick(lee, htAdd{})
+	require.True(t, world.IsRejection(err))
+	require.NoError(t, queued.Err())
+	require.Equal(t, before+1, w.TickNum())
+	require.Equal(t, []htScored{{Who: target, Points: 3}}, worldtest.Events[htScored](w))
+
+	require.NoError(t, w.SendAndTick(lee, &htAdd{Target: target, Points: 2}))
+	require.Equal(t, before+2, w.TickNum())
+	row, ok := worldtest.Get[htScore](w, target)
+	require.True(t, ok)
+	require.Equal(t, htScore{Points: 5}, row)
+}
+
 func TestWorldReadsAndWrites(t *testing.T) {
 	t.Parallel()
 

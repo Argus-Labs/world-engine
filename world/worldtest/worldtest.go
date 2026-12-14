@@ -1,7 +1,8 @@
 // Package worldtest is an in-process test harness for World simulations.
 //
-// A Harness drives a world with a manual clock. Tests seed state with Spawn, SpawnChild, Set and
-// PushQueue, queue commands with Send and acknowledgements with Ack, step with Tick, and read back with
+// A Harness drives a world with a manual clock. Use [Harness.SendAndTick] for a
+// single command, or queue several with [Harness.Send] before [Harness.Tick].
+// Tests seed state with Spawn, SpawnChild, Set and PushQueue and read back with
 // Get, Children, QueueItems, Events, Posted, Outbox and Changes.
 //
 // The harness runs a second world with the same modules, edits and
@@ -221,6 +222,18 @@ func (w *Harness) Send(from world.Identity, cmd any) Result {
 	}
 
 	return Result{t: w.t, out: w.queue(from, cmd, false)}
+}
+
+// SendAndTick queues cmd, runs one tick including any inputs already queued,
+// and returns this command's reply error. An aborted tick fails the test as
+// [Harness.Tick] does. Use [Harness.Send] and [Harness.TickErr] to test aborts.
+func (w *Harness) SendAndTick(from world.Identity, cmd any) error {
+	w.t.Helper()
+
+	reply := w.Send(from, cmd)
+	w.Tick()
+
+	return reply.Err()
 }
 
 func (w *Harness) queue(from world.Identity, body any, signal bool) *outcome {

@@ -15,17 +15,6 @@ const (
 	SpeechLasts = 10 * time.Second
 )
 
-// avatar returns the avatar the identity owns.
-func avatar(entities world.Entities, players world.Read[Player], id world.Identity) (world.Entity, bool) {
-	for e := range entities.OwnedBy(id) {
-		if players.Has(e) {
-			return e, true
-		}
-	}
-
-	return 0, false
-}
-
 // JoinSystem gives the sender of every Join command an avatar, and tells the chat shard where it
 // stands.
 type JoinSystem struct {
@@ -50,7 +39,7 @@ func (s JoinSystem) Run(t world.Tick) {
 			return world.Reject("a player needs a nickname")
 		}
 
-		if _, joined := avatar(s.World, s.Players.Read, cmd.Sender); joined {
+		if _, _, joined := s.Players.FirstOwnedBy(cmd.Sender); joined {
 			return world.Reject("you are in the game already")
 		}
 
@@ -83,7 +72,6 @@ func (s JoinSystem) Run(t world.Tick) {
 // MoveSystem moves the avatar of the sender of every Move command, and tells the chat shard.
 type MoveSystem struct {
 	Commands world.Cmds[Move]
-	World    world.Entities
 	Players  world.Read[Player]
 	Position world.Write[Position]
 	Activity world.Write[Activity]
@@ -98,12 +86,10 @@ type MoveSystem struct {
 // Run implements the system.
 func (s MoveSystem) Run(t world.Tick) {
 	s.Commands.Each(func(cmd world.Cmd[Move]) error {
-		e, joined := avatar(s.World, s.Players, cmd.Sender)
+		e, player, joined := s.Players.FirstOwnedBy(cmd.Sender)
 		if !joined {
 			return world.Reject("join the game first")
 		}
-
-		player, _ := s.Players.Get(e)
 
 		// A player who was set offline is back with its first move.
 		if activity, _ := s.Activity.Get(e); !activity.Online {
@@ -138,7 +124,7 @@ type LeaveSystem struct {
 // Run implements the system.
 func (s LeaveSystem) Run(world.Tick) {
 	s.Commands.Each(func(cmd world.Cmd[Leave]) error {
-		e, joined := avatar(s.World, s.Players, cmd.Sender)
+		e, _, joined := s.Players.FirstOwnedBy(cmd.Sender)
 		if !joined {
 			return world.Reject("you are not in the game")
 		}
@@ -179,7 +165,6 @@ type HearChatSystem struct {
 	// Said is declared in the bridge module as a command that accepts shards. Its sender is the
 	// chat shard's identity, not a player's.
 	Commands world.Cmds[bridge.Said]
-	World    world.Entities
 	Players  world.Read[Player]
 	Speech   world.Write[Speech]
 }
@@ -189,7 +174,7 @@ func (s HearChatSystem) Run(t world.Tick) {
 	s.Commands.Each(func(cmd world.Cmd[bridge.Said]) error {
 		// A player may chat without being in the game. That is no error: the reply to a message
 		// from another shard goes nowhere, and one that is not ok is only logged by the link.
-		if e, joined := avatar(s.World, s.Players, cmd.Body.Player); joined {
+		if e, _, joined := s.Players.FirstOwnedBy(cmd.Body.Player); joined {
 			s.Speech.Set(e, Speech{Text: cmd.Body.Text, Until: t.Plus(SpeechLasts)})
 		}
 

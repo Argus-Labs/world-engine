@@ -29,11 +29,8 @@ const quickstartPage = "docs/quickstart.mdx"
 var quickstartFile = regexp.MustCompile("(?ms)^```go ([^\\s`]+\\.go)\\n(.*?)^```$")
 
 // TestDevLoopOnTheQuickstart follows docs/quickstart.mdx on a project scaffolded the way it says,
-// with the Go files the page gives, so that the page's code compiles and its steps do what it
-// says they do: setup from a local template root (`world setup --template-dir`), a test that
-// fails on the stale lock until `world gen`, `world gen`, `go test`, `world vet --enforce`, a run
-// that takes a Collect command, and `world replay` of its journal by the shard's ID. Not on
-// Windows: it stops the shard with a signal to its process group.
+// with the Go files from the page. Also check the stale lock diagnostic when
+// editing outside watch mode. TestDevWatch exercises regeneration on save.
 func TestDevLoopOnTheQuickstart(t *testing.T) {
 	engine, err := filepath.Abs(shardtest.RepoRoot(t))
 	require.NoError(t, err)
@@ -94,8 +91,7 @@ func TestDevLoopOnTheQuickstart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)
 	defer cancel()
 
-	journal := filepath.Join(t.TempDir(), "journal")
-	shard := p.startShard(ctx, t, "game", "WORLD_JOURNAL_DIR="+journal, "WORLD_DEBUG=true")
+	shard := p.startShard(ctx, t, "game", "WORLD_DEBUG=true")
 	client := shardclient.New(shard.url, shardclient.Management{URL: shard.management})
 
 	out, status = p.world(t, "debug", "inspect", "game.Collect", "--url", shard.management, "--json")
@@ -140,11 +136,11 @@ func TestDevLoopOnTheQuickstart(t *testing.T) {
 	last := waitForTick(ctx, t, client, reply.Tick+20)
 	shard.stop(ctx, t)
 
-	// --- world replay --journal: every tick reproduces, the Collect's among them, and
+	// --- world replay --local: every tick reproduces, the Collect's among them, and
 	// the binary that wrote them verifies each.
 	var clean replay.Result
 
-	out, status = p.world(t, "replay", "--journal", journal, "--json")
+	out, status = p.world(t, "replay", "--local", "--json")
 	require.Equal(t, 0, status, "world replay:\n%s", out)
 	decodeOnly(t, out, &clean)
 	require.Equal(t, replay.OutcomeOK, clean.Outcome, "the replay: %+v", clean)
