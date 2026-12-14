@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -136,7 +135,7 @@ func runServer(opts Options, mods []world.ModuleDef, out serveOutput) error {
 		finalMetrics, h.metrics.registration = h.metrics.registration, nil
 	}
 
-	if err := h.serve(ctx, out.ready); err != nil {
+	if err := h.serve(ctx, out); err != nil {
 		opts.Log.Error().Err(err).Msg("the shard stopped")
 		tel.CaptureException(context.Background(), err)
 
@@ -638,10 +637,10 @@ func (h *Server) SimVersion() [32]byte {
 // twice, which matches world.ErrShardHalted, a journal that failed, a link that could not
 // recover. A host is served once.
 func (h *Server) Serve(ctx context.Context) error {
-	return h.serve(ctx, nil)
+	return h.serve(ctx, serveOutput{})
 }
 
-func (h *Server) serve(ctx context.Context, ready io.Writer) error {
+func (h *Server) serve(ctx context.Context, out serveOutput) error {
 	if !h.lifecycle.CompareAndSwap(serverBooted, serverServing) {
 		if h.lifecycle.Load() == serverClosed {
 			return errors.New("host: the shard is closed")
@@ -678,7 +677,7 @@ func (h *Server) serve(ctx context.Context, ready io.Writer) error {
 				continue
 			}
 
-			if err = h.announce(ready); err == nil {
+			if err = h.announce(out); err == nil {
 				continue
 			}
 
@@ -703,9 +702,9 @@ func (h *Server) serve(ctx context.Context, ready io.Writer) error {
 	return errors.Join(err, h.shutdown())
 }
 
-func (h *Server) announce(ready io.Writer) error {
-	if ready != nil {
-		if err := h.reportReady(ready); err != nil {
+func (h *Server) announce(out serveOutput) error {
+	if out.ready != nil {
+		if err := h.reportReady(out); err != nil {
 			return err
 		}
 	}

@@ -58,8 +58,14 @@ func Main(opts Options, mods ...world.ModuleDef) {
 func run(args []string, stdout, stderr io.Writer, opts Options, mods []world.ModuleDef) int {
 	if len(args) == 0 || (len(args) == 1 && (args[0] == "--json" || args[0] == "-json")) {
 		var out serveOutput
-		if len(args) > 0 {
+
+		switch {
+		case len(args) > 0:
 			out = serveOutput{ready: stdout, logs: stderr}
+		case os.Getenv("WORLD_CLI_DEV") == "1":
+			// world dev requests a terminal summary without passing arguments
+			// to games that parse their own command line.
+			out = serveOutput{ready: stderr, logs: stderr, dev: true}
 		}
 
 		if err := runServer(opts, mods, out); err != nil {
@@ -118,18 +124,21 @@ func run(args []string, stdout, stderr io.Writer, opts Options, mods []world.Mod
 // stdout belongs to the launcher, independently of logging format or level.
 type serveOutput struct {
 	ready, logs io.Writer
+	dev         bool
 }
 
-func (h *Server) reportReady(w io.Writer) error {
-	report := struct {
-		Event      string `json:"event"`
-		Project    string `json:"project,omitempty"`
-		Shard      string `json:"shard,omitempty"`
-		Address    string `json:"address"`
-		Management string `json:"management_address,omitempty"`
-		TickRate   int    `json:"tick_rate"`
-		Journal    string `json:"journal"`
-	}{
+type readyEvent struct {
+	Event      string `json:"event"`
+	Project    string `json:"project,omitempty"`
+	Shard      string `json:"shard,omitempty"`
+	Address    string `json:"address"`
+	Management string `json:"management_address,omitempty"`
+	TickRate   int    `json:"tick_rate"`
+	Journal    string `json:"journal"`
+}
+
+func (h *Server) reportReady(out serveOutput) error {
+	report := readyEvent{
 		Event: "ready", Project: h.opts.Project, Shard: h.opts.ShardID,
 		Address: h.Addr().String(), TickRate: h.opts.TickRate, Journal: h.opts.JournalDir,
 	}
@@ -137,11 +146,34 @@ func (h *Server) reportReady(w io.Writer) error {
 		report.Management = management.String()
 	}
 
-	if err := json.NewEncoder(w).Encode(report); err != nil {
+	if out.dev {
+		return report.print(out.ready, h.opts.Debug)
+	}
+
+	if err := json.NewEncoder(out.ready).Encode(report); err != nil {
 		return fmt.Errorf("host: report shard readiness: %w", err)
 	}
 
 	return nil
+}
+
+func (e readyEvent) print(w io.Writer, debug bool) error {
+	if _, err := fmt.Fprintf(w, "\nReady  %s  http://%s  (%d ticks/s)\n", e.Shard, e.Address, e.TickRate); err != nil {
+		return err
+	}
+
+	if !debug || e.Management == "" {
+		return nil
+	}
+
+	target := "--local"
+	if e.Management != "127.0.0.1:5001" {
+		target = "--url http://" + e.Management
+	}
+
+	_, err := fmt.Fprintln(w, "Debug  world debug inspect", target)
+
+	return err
 }
 
 // errUsage marks an error of configuration, as opposed to a shard that started and then stopped.

@@ -130,3 +130,34 @@ func TestLogsFollowOnlyOnRequest(t *testing.T) {
 		})
 	}
 }
+
+// A hand-written entry point can parse its own flags. Plain world dev must
+// preserve its arguments and output, even when the game prints JSON.
+func TestDevPreservesCustomMain(t *testing.T) {
+	t.Parallel()
+
+	p := &devProject{dir: t.TempDir(), env: devLoopEnv()}
+	for name, content := range map[string]string{
+		"go.mod":     "module custom\n",
+		"world.toml": "organization='studio'\nproject='custom'\n[[shards]]\nid='game'\npath='.'\n",
+		"main.go": `package main
+
+import (
+	"flag"
+	"fmt"
+)
+
+func main() {
+	flag.Parse()
+	fmt.Println("{\"event\":\"ready\",\"address\":\"my-game\"}")
+	fmt.Print("playing")
+}
+`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(p.dir, name), []byte(content), 0o600))
+	}
+
+	out, status := p.world(t, "dev", "--ephemeral")
+	require.Zero(t, status)
+	require.Equal(t, "{\"event\":\"ready\",\"address\":\"my-game\"}\nplaying", out)
+}

@@ -604,15 +604,14 @@ func (p *devProject) startShard(ctx context.Context, t *testing.T, shard string,
 	return p.startDev(ctx, t, []string{shard}, env...)
 }
 
-func (p *devProject) startDev(ctx context.Context, t *testing.T, args []string, env ...string) *shardProcess {
+func (p *devProject) launchDev(t *testing.T, line chan<- string, args []string, env ...string) *shardProcess {
 	t.Helper()
 
 	self, err := os.Executable()
 	require.NoError(t, err)
 
-	line := make(chan string, 1)
 	s := &shardProcess{
-		cmd:    exec.Command(self, append([]string{"dev", "--json"}, args...)...), // #nosec G204 -- this test binary
+		cmd:    exec.Command(self, append([]string{"dev"}, args...)...), // #nosec G204 -- this test binary
 		stdout: &shardOutput{line: line},
 		output: &shardOutput{},
 		exited: make(chan error, 1),
@@ -638,6 +637,15 @@ func (p *devProject) startDev(ctx context.Context, t *testing.T, args []string, 
 			<-s.exited
 		}
 	})
+
+	return s
+}
+
+func (p *devProject) startDev(ctx context.Context, t *testing.T, args []string, env ...string) *shardProcess {
+	t.Helper()
+
+	line := make(chan string, 1)
+	s := p.launchDev(t, line, append([]string{"--json"}, args...), env...)
 
 	select {
 	case out := <-line:
@@ -1124,4 +1132,41 @@ func TestDevWatchRejectsPersistentStorageAndUndeclaredPackages(t *testing.T) {
 	require.Equal(t, 2, code)
 	require.Empty(t, out)
 	require.NoDirExists(t, filepath.Join(p.dir, "saved"))
+}
+
+// The player and management ports are both selected by the OS. Exercise the
+// exact inspection command printed to a person using world dev.
+func TestDevPrintsWorkingDebugCommand(t *testing.T) {
+	t.Parallel()
+
+	p := scaffoldBasic(t)
+	s := p.launchDev(t, nil, []string{"--ephemeral"}, "LOG_LEVEL=error")
+
+	const hint = "Debug  world debug inspect --url "
+
+	require.Eventuallyf(t, func() bool {
+		_, command, ok := strings.Cut(s.output.String(), hint)
+		return ok && strings.Contains(command, "\n")
+	}, time.Minute, 20*time.Millisecond, "server output: %s", s.output)
+
+	status := s.output.String()
+	require.Contains(t, status, "Ready  game  http://127.0.0.1:")
+	_, command, _ := strings.Cut(status, hint)
+	url, _, _ := strings.Cut(command, "\n")
+
+	out, code := p.world(t, "debug", "inspect", "--url", url)
+	require.Zero(t, code)
+	require.Contains(t, out, "game.Health")
+	require.Contains(t, out, "game.CreatePlayerSystem")
+	require.NotContains(t, out, "world.lock")
+	out, code = p.world(t, "debug", "state", "game.Health", "--url", url)
+	require.Zero(t, code)
+	require.Contains(t, out, `"HP":`)
+	require.NotContains(t, out, `"payload":`)
+
+	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)
+	defer cancel()
+
+	s.interrupt(ctx, t)
+	require.Empty(t, s.stdout.String())
 }

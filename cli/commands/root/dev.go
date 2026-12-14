@@ -1,12 +1,9 @@
 package root
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
@@ -74,87 +71,13 @@ func (c *DevCmd) serve(ctx context.Context, target shardbin.Target, journal, bin
 		target.Env = append(target.Env, "LOG_FORMAT=pretty")
 	}
 
-	// An arbitrary main package may not implement server.Main's ready protocol.
-	if target.Instance == "" {
-		return shardbin.Serve(ctx, target, binary, os.Stdout, os.Stderr, false)
-	}
+	// Ask world.Main to announce its actual listeners after the first tick.
+	// Custom entry points keep their own arguments and stdout.
+	target.Env = append(target.Env, "WORLD_CLI_DEV=1")
 
 	if !c.Watch && !c.Ephemeral {
 		fmt.Fprintln(os.Stderr, "Journal ", journal)
 	}
 
-	// Read the same ready event as a launcher, so even port 0 and custom
-	// listeners are reported accurately and only after the first tick.
-	output := &devOutput{stdout: os.Stdout, status: os.Stderr, debug: c.Debug}
-
-	err := shardbin.Serve(ctx, target, binary, output, os.Stderr, true)
-	if len(output.pending) != 0 {
-		_, _ = os.Stdout.Write(output.pending)
-	}
-
-	return err
-}
-
-// Preserve game output around the one line reserved for readiness. os/exec
-// can split that line across writes or combine it with another message.
-type devOutput struct {
-	stdout, status io.Writer
-	pending        []byte
-	debug, ready   bool
-}
-
-func (o *devOutput) Write(p []byte) (int, error) {
-	if o.ready {
-		return o.stdout.Write(p)
-	}
-
-	n := len(p)
-
-	o.pending = append(o.pending, p...)
-	for len(o.pending) > 0 {
-		end := bytes.IndexByte(o.pending, '\n')
-		if !o.ready && end < 0 && len(o.pending) < 64*1024 {
-			break
-		}
-
-		if end < 0 || o.ready {
-			end = len(o.pending) - 1
-		}
-
-		line := o.pending[:end+1]
-
-		o.pending = o.pending[end+1:]
-		if !o.ready && o.report(line) {
-			o.ready = true
-		} else if _, err := o.stdout.Write(line); err != nil {
-			return 0, err
-		}
-	}
-
-	return n, nil
-}
-
-func (o *devOutput) report(line []byte) bool {
-	var info struct {
-		Event      string `json:"event"`
-		Address    string `json:"address"`
-		Shard      string `json:"shard"`
-		Management string `json:"management_address"`
-		TickRate   int    `json:"tick_rate"`
-	}
-	if json.Unmarshal(line, &info) != nil || info.Event != "ready" || info.Address == "" {
-		return false
-	}
-
-	fmt.Fprintf(o.status, "\nReady  %s  http://%s  (%d ticks/s)\n", info.Shard, info.Address, info.TickRate)
-
-	if o.debug && info.Management != "" {
-		if info.Management == "127.0.0.1:5001" {
-			fmt.Fprintln(o.status, "Debug  world debug inspect --local")
-		} else {
-			fmt.Fprintf(o.status, "Debug  world debug inspect --url http://%s\n", info.Management)
-		}
-	}
-
-	return true
+	return shardbin.Serve(ctx, target, binary, os.Stdout, os.Stderr, false)
 }
