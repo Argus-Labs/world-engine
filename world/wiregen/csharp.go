@@ -82,7 +82,7 @@ func CSharp(lock *wire.Lock, opts CSharpOptions) (File, error) {
 		path = filepath.Join(path, csPascal(opts.ProtoPackage)+csFileSuffix)
 	}
 
-	return clientFile(path, content)
+	return outputFile(path, content)
 }
 
 // AddCSharp adds the C# client code to the files of a run, so that Stale and Write cover it the

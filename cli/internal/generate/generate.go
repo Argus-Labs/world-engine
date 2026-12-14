@@ -58,7 +58,7 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		return Report{}, err
 	}
 
-	var results []*wiregen.Result
+	var files wiregen.Files
 
 	report := Report{Changed: []string{}}
 	outputs := map[string]bool{}
@@ -82,11 +82,12 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		}
 
 		report.Summaries = append(report.Summaries, strings.TrimSpace(result.Summary()))
-		report.Files += len(result.Files)
-		report.Changed = append(report.Changed, result.Stale()...)
-		results = append(results, result)
+		files = append(files, result.Files...)
 	}
 
+	report.Files = len(files)
+
+	report.Changed = append(report.Changed, files.Stale()...)
 	if c.Check {
 		if len(report.Changed) > 0 {
 			return report, ErrDrift
@@ -99,18 +100,8 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		return Report{}, err
 	}
 
-	for _, result := range results {
-		for _, file := range result.Files {
-			if file.Stale {
-				if err := os.MkdirAll(filepath.Dir(file.Path), 0o755); err != nil {
-					return report, eris.Wrap(err, "create output directory")
-				}
-			}
-		}
-
-		if err := result.Write(); err != nil {
-			return Report{}, eris.Wrap(err, "write generated files")
-		}
+	if err := files.Write(); err != nil {
+		return Report{}, eris.Wrap(err, "write generated files")
 	}
 
 	return report, nil

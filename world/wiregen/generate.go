@@ -68,15 +68,15 @@ type File struct {
 
 // Result is what one run of the generator produces. Nothing is on disk until Write.
 type Result struct {
+	// Files includes the lock, protocol, Go codecs and any requested client bindings.
+	Files
+
 	// Lock is the lock the files were generated from.
 	Lock *wire.Lock
 	// LockPath is the path of world.lock.
 	LockPath string
 	// Findings are the differences between the Go types and the lock found on disk.
 	Findings []wire.Finding
-	// Files are the lock, the .proto file for clients, and one Go file per package that registers
-	// a type.
-	Files []File
 	// Foreign are the packages outside the named ones whose modules the shard includes, each
 	// with the types those modules register: see Source.Foreign. The lock pins those types, and
 	// no file is generated for them: a host codes them with the codec wire.Bind builds from
@@ -140,15 +140,11 @@ func Generate(opts Options) (*Result, error) {
 
 	result.Foreign = source.Foreign
 
-	for i := range result.Files {
-		f := &result.Files[i]
-
-		onDisk, err := os.ReadFile(f.Path)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("%w: %w", ErrSource, err)
+	for i, f := range result.Files {
+		result.Files[i], err = outputFile(f.Path, f.Content)
+		if err != nil {
+			return nil, err
 		}
-
-		f.Stale = err != nil || !bytes.Equal(onDisk, f.Content)
 	}
 
 	return result, nil
@@ -377,35 +373,6 @@ func compiles(dir string, patterns []string, listed *listing, generated map[stri
 	return nil
 }
 
-// Stale returns the paths of the files that are missing from disk or out of date.
-func (r *Result) Stale() []string {
-	var paths []string
-
-	for _, f := range r.Files {
-		if f.Stale {
-			paths = append(paths, f.Path)
-		}
-	}
-
-	return paths
-}
-
-// Write writes the files that are missing or out of date.
-func (r *Result) Write() error {
-	for _, f := range r.Files {
-		if !f.Stale {
-			continue
-		}
-
-		//nolint:gosec // G306: these are source files, readable like the ones beside them
-		if err := os.WriteFile(f.Path, f.Content, 0o644); err != nil {
-			return fmt.Errorf("%w: %w", ErrSource, err)
-		}
-	}
-
-	return nil
-}
-
 // Summary describes the run in a few lines, for the command to print.
 func (r *Result) Summary() string {
 	var b strings.Builder
@@ -439,7 +406,7 @@ func (r *Result) Summary() string {
 	return b.String()
 }
 
-func clientFile(path string, content []byte) (File, error) {
+func outputFile(path string, content []byte) (File, error) {
 	file := File{Path: path, Content: content, Stale: true}
 
 	switch onDisk, err := os.ReadFile(path); {

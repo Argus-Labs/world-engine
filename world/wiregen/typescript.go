@@ -101,7 +101,7 @@ export function connect(options: ConnectOptions) {
 		return err
 	}
 
-	file, err := clientFile(path, b.Bytes())
+	file, err := outputFile(path, b.Bytes())
 	if err != nil {
 		return err
 	}
