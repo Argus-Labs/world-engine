@@ -68,6 +68,11 @@ The separate `release` phase measures time spent notifying links when the journa
 Counters that a healthy shard never adds to, such as `world.tick.aborts`, start at zero, so a
 dashboard shows a zero rather than nothing.
 
+On a graceful stop, the standalone server keeps the session and journal
+counters registered for the final export. A forced stop can lose all
+measurements since the last export. When embedding a server with
+your own meter provider, collect these metrics while the server is running.
+
 <Note>
   Dashboards built for the first Cardinal key on `cardinal.tick.duration`, `cardinal.tick.overruns`
   and `cardinal.tick.commands`. Here they are `world.tick.duration`, `world.tick.overruns` and

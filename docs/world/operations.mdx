@@ -92,6 +92,26 @@ upgrading. Only one process can own it. An upgrade following a crash may need
 [the old executable to finish recovery](/world/journal#when-a-rebuilt-shard-refuses-its-journal).
 Rehearse restoring a copy before switching builds.
 
+### Verify a journal that spans an upgrade
+
+Save each release's executable, settings and last committed tick. After a
+clean stop, the replay report's `to` field gives the last tick. A newer
+executable can start from that snapshot but cannot verify the old build's
+digests.
+
+If you upgraded after tick 12000 and the journal still contains ticks from
+both releases, replay each range with the settings that wrote it. The bounds
+are inclusive.
+
+```bash
+./bin/game-v1 replay --journal "$WORLD_JOURNAL_DIR" --to 12000 --json
+./bin/game-v2 replay --journal "$WORLD_JOURNAL_DIR" --from 12001 --json
+```
+
+Check that the ranges cover every retained tick without gaps and that
+`verified` equals `ticks` in each report. Keep the original binaries until
+their ticks have aged out of the journals and backups you need to verify.
+
 ## Before opening the server to players
 
 - **Identify players.** The loopback example uses development identities.
