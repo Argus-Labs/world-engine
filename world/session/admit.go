@@ -132,8 +132,8 @@ type tickSide struct {
 	staged   []stagedInput
 	inflight []stagedInput
 	types    map[uint32]*commandType
-	// shared finds a piece of this tick's frames that was already copied for another session.
-	shared map[span][]byte
+	// shared indexes public bodies by their last byte during Publish.
+	shared map[*byte][]byte
 	polls  uint64
 	// refill is how many commands an identity's budget regains per poll, or zero for no limit.
 	refill float64
@@ -141,16 +141,6 @@ type tickSide struct {
 	// settled is the tick whose replies Committed took last, once it has taken any.
 	settled    world.TickNum
 	hasSettled bool
-}
-
-// span identifies a piece of the builder's buffers: where it starts and how long it is.
-type span struct {
-	at *byte
-	n  int
-}
-
-func spanOf(b []byte) span {
-	return span{at: unsafe.SliceData(b), n: len(b)}
 }
 
 // stagedInput is one input waiting for a tick, with what its reply is recorded under.
@@ -255,7 +245,7 @@ func (t *tickSide) init(srv *Server) {
 	t.byReplica = make(map[replica.SessionID]*session)
 	t.mem = srv.opts.Memory
 	t.types = make(map[uint32]*commandType)
-	t.shared = make(map[span][]byte)
+	t.shared = make(map[*byte][]byte)
 
 	entries := srv.opts.Catalog.Entries()
 	for i := range entries {
@@ -806,9 +796,9 @@ func (s *Server) Publish(tick world.TickNum, frames []replica.Frame) {
 
 	now := time.Now()
 
-	// One allocation holds every frame of the tick. The sessions' writers hold slices of it, and
-	// it is freed when the last of them has written.
-	arena := make([]byte, 0, t.distinctBytes(frames))
+	arena := t.copyPublic(frames)
+
+	var sent uint64
 
 	for i := range frames {
 		sess := t.byReplica[frames[i].Session]
@@ -816,52 +806,73 @@ func (s *Server) Publish(tick world.TickNum, frames []replica.Frame) {
 			continue
 		}
 
-		var pieces [4][]byte
+		parts := frames[i].Parts()
+		shared := publicIndex(parts)
 
-		for j, part := range frames[i].Parts() {
-			if len(part) == 0 {
-				continue
+		for j, part := range parts {
+			switch {
+			case len(part) == 0:
+				parts[j] = nil
+			case j == shared:
+				body := t.shared[&part[len(part)-1]]
+				parts[j] = body[len(body)-len(part):]
+			default:
+				n := copy(arena, part)
+				parts[j] = arena[:n:n]
+				arena = arena[n:]
 			}
-
-			key := spanOf(part)
-
-			copied := t.shared[key]
-			if copied == nil {
-				at := len(arena)
-				arena = append(arena, part...)
-				copied = arena[at:len(arena):len(arena)]
-				t.shared[key] = copied
-			}
-
-			pieces[j] = copied
 		}
 
-		msg := Message{Data: pieces[0], rest: [3][]byte{pieces[1], pieces[2], pieces[3]}}
-		s.stats.frameBytes.Add(uint64(msg.size())) //nolint:gosec // a size
+		msg := Message{Data: parts[0], rest: [3][]byte{parts[1], parts[2], parts[3]}}
+		sent += uint64(msg.size()) //nolint:gosec // a size
 
 		sess.enqueue(msg, now, queueFrame)
 	}
 
+	s.stats.frameBytes.Add(sent)
 	clear(t.shared)
 }
 
-// distinctBytes returns the size of a tick's frames with each piece they share counted once. It
-// leaves every piece in t.shared, with no copy yet.
-func (t *tickSide) distinctBytes(frames []replica.Frame) int {
+// publicIndex selects the part shared by viewers of the same public data.
+// A complete frame fits in part 0. When split, part 0 is the session's
+// header and part 1 is the public body. Every other part is copied as is.
+func publicIndex(parts [4][]byte) int {
+	if len(parts[1]) == 0 {
+		return 0
+	}
+
+	return 1
+}
+
+// copyPublic takes one owned copy of all public frames and returns the
+// space for private headers and replies. A shared frame and its body end
+// at the same byte, so the longest such piece serves every reader.
+func (t *tickSide) copyPublic(frames []replica.Frame) []byte {
 	total := 0
 
 	for i := range frames {
-		for _, part := range frames[i].Parts() {
-			if len(part) == 0 {
-				continue
-			}
+		parts := frames[i].Parts()
+		body := parts[publicIndex(parts)]
+		total += frames[i].Len() - len(body)
 
-			if _, ok := t.shared[spanOf(part)]; !ok {
-				t.shared[spanOf(part)] = nil
-				total += len(part)
-			}
+		if len(body) == 0 {
+			continue
+		}
+
+		end := &body[len(body)-1]
+		if n := len(t.shared[end]); n < len(body) {
+			t.shared[end] = body
+			total += len(body) - n
 		}
 	}
 
-	return total
+	arena := make([]byte, total)
+
+	for end, part := range t.shared {
+		n := copy(arena, part)
+		t.shared[end] = arena[:n:n]
+		arena = arena[n:]
+	}
+
+	return arena
 }
