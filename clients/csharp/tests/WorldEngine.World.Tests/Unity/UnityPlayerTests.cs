@@ -186,6 +186,19 @@ namespace WorldEngine.World.Tests.Unity
             }
         }
 
+        [Test]
+        public void EntityViewsFollowTheShardAndReleaseObjectsOnSignOut()
+        {
+            string player = Player();
+            SynchronizationContext.SetSynchronizationContext(null);
+            using LiveHost host = LiveHost.Start();
+            using var run = new Run(player, _scratch, "views", "-worldHost", host.Address, "-worldViews");
+            int exitCode = run.Wait();
+            Assert.That(exitCode, Is.Zero, run.Everything());
+            InOrder(run.Lines("SAMPLE"), run, "SAMPLE views created 3", "SAMPLE views updated",
+                "SAMPLE views removed", "SAMPLE views released");
+        }
+
         // Once over each way the player can reach the shard: the fallback on Unity's own HTTP stack,
         // and the one bidirectional stream on an HTTP/2 handler.
         [TestCase("subscribe", "SessionService.Subscribe and Send as gRPC-Web on HTTP/1.1")]

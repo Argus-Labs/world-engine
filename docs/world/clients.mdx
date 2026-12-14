@@ -121,6 +121,37 @@ Argus service root, or HTTP on loopback for a test provider. To switch environme
 at launch, pass a `WorldProject` with the game ID and auth URL for that environment
 in place of the generated defaults. An empty auth URL selects development mode.
 
+### Bind Unity prefabs to entities
+
+Use `WorldRunner.Bind<T>` after connecting. The basic starter exposes a
+`Health` component with an `HP` field. Give each health bar a left pivot,
+and keep the binding if you want to look up or remove its objects.
+
+```csharp
+var bars = runner.Bind<Health>(shard, healthBarPrefab, (view, health) =>
+{
+    float fraction = Mathf.Clamp01(health.HP / 100f);
+    view.transform.localScale = new Vector3(fraction, 1, 1);
+});
+```
+
+The prefab is cloned under the runner for each visible entity. For pooling,
+pass a factory and a release callback instead, for example
+`runner.Bind<Health>(shard, id => pool.Get(), ApplyHealth, pool.Release)`.
+Use `bars.Get(entity)` to find a view. It returns null when the view is absent.
+
+The binding draws an already live table immediately. Subsequent changes arrive
+in `LateUpdate` after polling, once per changed entity. For smooth motion set
+`bars.Interpolate` to a callback accepting the object, previous row, current
+row and a blend weight. This optional callback runs every render frame.
+An entity leaving the table releases its object. A reset or a new stream epoch
+invalidates all old objects, even when an ID is reused.
+
+Call `bars.Dispose()` to unbind early. Sign-out and runner destruction also
+release the views. The sample player's `-worldHost ADDRESS -worldViews` mode
+demonstrates creation, updates, removal and sign-out against the ShatterMark
+sample shard. Its health rows use `Current` and `Max`.
+
 ### Returning players and interruptions
 
 - The client keeps the login in memory by default. To restore it after restarting,
@@ -236,8 +267,11 @@ are `bigint`, and absent nested messages are `undefined`.
   A reset means you should discard cached visuals for old entity IDs.
   Read the latest rows from your render loop independently of the tick rate.
 - `table.watch(render)` returns an unsubscribe function. It calls `render` once
-  after a complete baseline or a frame that updates the table. Read the initial
-  state when `connect` resolves.
+  after a complete baseline, an update, or a reset. The callback can take two
+  arguments. The first is the set of changed entity IDs, or `null` for a whole
+  table replacement. Read the set inside the callback, as the client reuses it.
+  The second is true when old entity IDs are invalid. Read initial state when
+  `connect` resolves.
 - `table.sample(entity)` returns `{ previous, current, alpha }` or `undefined`
   for an absent row. Omit the entity for a single-row table. Sampling enables
   history on that table. The weight advances from zero to one over one server
@@ -260,3 +294,34 @@ are `bigint`, and absent nested messages are `undefined`.
 
 The published `@argus-labs/sdk` speaks the earlier Cardinal v1 protocol.
 The browser preview uses World v2 with Connect Subscribe and Send.
+
+### Bind Three.js objects to entities
+
+Install `three` and its TypeScript definitions in your app. The optional
+`@argus-labs/world/three` entry point uses your scene and animation loop.
+For the basic starter, clone a health bar mesh per visible row.
+
+```ts
+import { bindTable } from "@argus-labs/world/three";
+
+const bars = bindTable(game.tables.Health, scene, {
+  create: () => healthBar.clone(),
+  update: (view, health) => {
+    view.scale.x = Math.max(0, Number(health.HP) / 100);
+  },
+});
+game.closed.then(bars.dispose);
+```
+
+Call `bars.render()` before `renderer.render(scene, camera)` in your existing
+loop. The initial objects are available immediately. Subsequent renders create,
+update or detach objects for changed IDs. Use `bars.get(entity)` to position
+a bar relative to another object. For a moving component, supply
+`interpolate(view, { previous, current, alpha }, entity)`. It runs every frame
+after updates. See `clients/typescript/arcade/scene.ts` for an example.
+
+Return a distinct object per entity from `create(entity, row)`. The binding
+detaches objects on removal and on `bars.dispose()`. Supply `release(view, entity)`
+to recycle them or dispose resources owned exclusively by a view. Shared meshes,
+textures and materials remain the game's responsibility. Dispose on scene exit
+if your connection outlives the scene.

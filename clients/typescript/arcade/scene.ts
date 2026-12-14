@@ -1,6 +1,7 @@
+import { bindTable } from "@argus-labs/world/three";
 import type { Sample } from "@argus-labs/world";
 import * as T from "three";
-import type { Payloads } from "./game.gen.ts";
+import type { connect, Payloads } from "./game.gen.ts";
 
 export const canvas = document.querySelector("canvas")!;
 const renderer = new T.WebGLRenderer({ canvas, alpha: true, antialias: true });
@@ -83,7 +84,7 @@ const streaks = Array.from({ length: 60 }, (_, i) => {
 });
 const scenery = [...cliffs, ...streaks];
 const glider = new T.Group();
-sky.add(glider);
+
 for (const side of [-1, 1]) {
   const wing = new T.BufferGeometry();
   wing.setAttribute(
@@ -121,7 +122,7 @@ for (const side of [-1, 1]) {
 orb(glider, 0xf95237, 0, 0.05, 0, 0.28, 0.24, 1.21);
 orb(glider, 0x293061, 0, 0.22, -0.2, 0.19, 0.2, 0.52);
 const ring = new T.Group();
-sky.add(ring);
+
 for (const [radius, width, color] of [
   [1.45, 0.17, 0xff812d],
   [1.45, 0.09, 0xfffaab],
@@ -148,9 +149,10 @@ stars.setAttribute(
   ),
 );
 night.add(new T.Points(stars, new T.PointsMaterial({ color: 0xdedfff, size: 2 })));
+const board = new T.Group();
 const tiles = Array.from({ length: 9 }, (_, i) => {
   const pod = new T.Group();
-  night.add(pod);
+  board.add(pod);
   pod.position.set(((i % 3) - 1) * 2, 0, (Math.floor(i / 3) - 1) * 2);
   mesh(pod, new T.CylinderGeometry(0.94, 0.46, 0.68, 8), 0x494076, 0, -0.35, 0);
   mesh(pod, new T.CylinderGeometry(0.97, 0.96, 0.1, 8), 0x9e85cd, 0, -0.05, 0);
@@ -177,7 +179,7 @@ const tiles = Array.from({ length: 9 }, (_, i) => {
   }
   orb(flower, 0xfff8b8, 0, 0.56, 0, 0.27, 0.17, 0.27, false);
   const bud = orb(pod, 0xb5a5ff, 0, 0.38, 0, 0.27, 0.4, 0.27);
-  return { pod, flower, bud };
+  return { pod, flower, bud, open: false };
 });
 
 export function pick(x: number, y: number) {
@@ -186,7 +188,7 @@ export function pick(x: number, y: number) {
   const hit = ray.intersectObjects(tiles.map((t) => t.pod))[0];
   if (!hit) return -1;
   let root = hit.object;
-  while (root.parent && root.parent !== night) root = root.parent;
+  while (root.parent && root.parent !== board) root = root.parent;
   return tiles.findIndex((t) => t.pod === root);
 }
 
@@ -205,25 +207,23 @@ function resize() {
 resize();
 window.addEventListener("resize", resize);
 
-let last = 0;
-export function draw(
-  time: number,
-  garden?: Payloads["game.Garden"],
-  sample?: Sample<Payloads["game.Flight"]>,
-  tickRate = 20,
-) {
-  const dt = Math.min(0.06, (time - last) / 1000);
-  last = time;
-  if (garden) {
-    tiles.forEach(({ pod, flower, bud }, i) => {
-      const open = (garden.Bloom & (1 << i)) !== 0;
-      pod.position.y = Math.sin(time * 0.002 + i) * 0.045;
-      flower.scale.setScalar(T.MathUtils.damp(flower.scale.x, open ? 1 : 0.001, 18, dt));
-      bud.scale.set(0.27, 0.4, 0.27).multiplyScalar(1 - flower.scale.x);
-    });
-    renderer.render(night, overhead);
-    return;
+// The idle preview and the live objects share their geometry and materials.
+class FlightView extends T.Group {
+  ship = glider.clone();
+  gate = ring.clone();
+  constructor() {
+    super();
+    this.add(this.ship, this.gate);
   }
+}
+
+const preview = new FlightView();
+sky.add(preview);
+let time = 0;
+let dt = 0;
+
+function position(view: FlightView, sample?: Sample<Payloads["game.Flight"]>) {
+  const { ship: glider, gate: ring } = view;
   const flight = sample?.current;
   const x = (flight?.Lane ?? 0) * 2.45;
   glider.position.x = T.MathUtils.damp(glider.position.x, x, 15, dt);
@@ -236,6 +236,47 @@ export function draw(
   }
   ring.position.set((flight?.Target ?? 0) * 2.45, 1.38, -18 * (1 - progress / 100));
   ring.rotation.z = time * 0.00055;
+}
+
+type Game = Awaited<ReturnType<typeof connect>>;
+export function bindScene(game: Game) {
+  const flights = bindTable(game.tables.Flight, sky, {
+    create: () => new FlightView(),
+    interpolate: position,
+  });
+  // Each session owns at most one board. Reuse its nine platforms across games.
+  const gardens = bindTable(game.tables.Garden, night, {
+    create: () => board,
+    update: (_, garden) =>
+      tiles.forEach((tile, i) => {
+        tile.open = (garden.Bloom & (1 << i)) !== 0;
+      }),
+  });
+  game.closed.then(() => {
+    flights.dispose();
+    gardens.dispose();
+  });
+  return { flights, gardens, game };
+}
+
+export function draw(now: number, scene?: ReturnType<typeof bindScene>) {
+  dt = Math.min(0.06, (now - time) / 1000);
+  time = now;
+  scene?.gardens.render();
+  scene?.flights.render();
+  if (scene?.gardens.size) {
+    tiles.forEach(({ pod, flower, bud, open }, i) => {
+      pod.position.y = Math.sin(time * 0.002 + i) * 0.045;
+      flower.scale.setScalar(T.MathUtils.damp(flower.scale.x, open ? 1 : 0.001, 18, dt));
+      bud.scale.set(0.27, 0.4, 0.27).multiplyScalar(1 - flower.scale.x);
+    });
+    renderer.render(night, overhead);
+    return;
+  }
+  preview.visible = !scene?.flights.size;
+  if (preview.visible) position(preview);
+  const flight = scene?.game.tables.Flight.only();
+  const tickRate = scene?.game.tickRate ?? 20;
   const speed = flight && !flight.Done ? ((2 + Math.floor(flight.Score / 3)) * tickRate * 18) / 100 : 1;
   for (const part of scenery) {
     part.position.z += speed * dt;

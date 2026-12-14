@@ -11,10 +11,15 @@ import type {
 
 export type Sample<T> = { previous: T; current: T; alpha: number };
 
+// A null set means the entire table was replaced. The set is borrowed for
+// the duration of the callback. A reset invalidates even matching IDs.
+type Watcher = (changed: ReadonlySet<bigint> | null, reset: boolean) => void;
+
 class Rows<T> extends Map<bigint, T> {
-  private watchers = new Set<() => void>();
+  private watchers = new Set<Watcher>();
+  private changed = new Set<bigint>();
   private previous?: Map<bigint, T>;
-  private dirty = false;
+  private replaced = false;
   constructor(private clock: Mirror) {
     super();
   }
@@ -47,7 +52,7 @@ class Rows<T> extends Map<bigint, T> {
     };
   }
 
-  watch(handler: () => void) {
+  watch(handler: Watcher) {
     this.watchers.add(handler);
     return () => this.watchers.delete(handler);
   }
@@ -56,7 +61,7 @@ class Rows<T> extends Map<bigint, T> {
     this.previous?.clear();
     if (reset) {
       this.clear();
-      this.dirty = true;
+      this.replaced = true;
     }
   }
 
@@ -64,18 +69,22 @@ class Rows<T> extends Map<bigint, T> {
     const old = this.get(key);
     if (this.previous && old !== undefined && !this.previous.has(key)) this.previous.set(key, old);
     this.set(key, value);
-    this.dirty = true;
+    if (!this.replaced && this.watchers.size) this.changed.add(key);
   }
 
   remove(key: bigint) {
-    if (this.delete(key)) this.dirty = true;
+    if (this.delete(key) && !this.replaced && this.watchers.size) this.changed.add(key);
     this.previous?.delete(key);
   }
 
-  publish() {
-    if (!this.dirty) return;
-    this.dirty = false;
-    for (const watcher of this.watchers) watcher();
+  publish(reset: boolean) {
+    if (!this.replaced && !this.changed.size && !reset) return;
+    try {
+      for (const watcher of this.watchers) watcher(this.replaced ? null : this.changed, reset);
+    } finally {
+      this.changed.clear();
+      this.replaced = false;
+    }
   }
 }
 
@@ -86,7 +95,7 @@ type Table = {
   put(key: bigint, bytes: Uint8Array): void;
   remove(key: bigint): void;
   begin(reset: boolean): void;
-  publish(): void;
+  publish(reset: boolean): void;
 };
 
 function applyRows(batch: TableUpserts | TableDeletes, table?: Table) {
@@ -127,7 +136,10 @@ export class Mirror {
   beginStream(changedEpoch: boolean) {
     this.parts = [];
     this.tick = undefined;
-    if (changedEpoch) this.clear();
+    if (changedEpoch) {
+      this.clear();
+      this.publish(true);
+    }
   }
 
   private clear() {
@@ -135,8 +147,8 @@ export class Mirror {
     for (const set of this.values.values()) set(new Uint8Array());
   }
 
-  private publish() {
-    for (const table of this.tables.values()) table.publish();
+  private publish(reset = false) {
+    for (const table of this.tables.values()) table.publish(reset);
   }
 
   table<T extends Message>(id: number, index: number): TableView<T> {
@@ -146,7 +158,7 @@ export class Mirror {
       put: (key, bytes) => rows.put(key, fromBinary(schema, bytes)),
       remove: (key) => rows.remove(key),
       begin: (reset) => rows.begin(reset),
-      publish: () => rows.publish(),
+      publish: (reset) => rows.publish(reset),
     });
     return rows;
   }
@@ -203,6 +215,6 @@ export class Mirror {
     }
     for (const batch of frame.deletes) applyRows(batch, this.tables.get(batch.typeId));
     for (const result of frame.replies) reply(result);
-    this.publish();
+    this.publish(frame.reset);
   }
 }

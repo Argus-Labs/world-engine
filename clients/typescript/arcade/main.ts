@@ -1,5 +1,5 @@
 import { connect } from "./game.gen.ts";
-import { canvas, draw, pick } from "./scene.ts";
+import { bindScene, canvas, draw, pick } from "./scene.ts";
 
 const button = (id: string) => document.querySelector<HTMLButtonElement>("#" + id)!;
 const play = button("play");
@@ -11,6 +11,7 @@ const title = document.querySelector("h1")!;
 const status = document.getElementById("status")!;
 const feedback = document.getElementById("feedback")!;
 let game: Awaited<ReturnType<typeof connect>> | undefined;
+let scene: ReturnType<typeof bindScene> | undefined;
 let notice: number;
 let pending: "garden" | "flight" | undefined;
 let reconnecting = false;
@@ -24,6 +25,7 @@ function message(text: string) {
 }
 
 function stopped() {
+  scene = undefined;
   game = undefined;
   reconnecting = false;
   status.classList.remove("live");
@@ -53,6 +55,7 @@ async function join() {
         else message("");
       },
     });
+    scene = bindScene(game);
     document.body.classList.remove("offline");
     game.closed.then((error) => {
       if (error) stopped();
@@ -153,10 +156,7 @@ canvas.addEventListener("pointerdown", (e) => {
 });
 
 function render(time: number) {
-  const garden = game?.tables.Garden.only();
-  const flight = game?.tables.Flight.sample();
-
-  draw(time, garden, flight, game?.tickRate);
+  draw(time, scene);
   requestAnimationFrame(render);
 }
 requestAnimationFrame(render);

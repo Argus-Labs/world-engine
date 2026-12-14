@@ -40,7 +40,31 @@ namespace WorldEngine.World.Unity
             return GrpcChannel.ForAddress(address, options);
         }
 
+        internal event Action? RenderViews;
+        internal event Action? DisposeViews;
+
+        /// <summary>Instantiate a prefab under this runner for each visible row of T.</summary>
+        public EntityViews<T> Bind<T>(IWorldShard shard, GameObject prefab, Action<GameObject, T> update)
+            where T : struct
+        {
+            if (!prefab) throw new ArgumentNullException(nameof(prefab));
+            return Bind(shard, _ => Instantiate(prefab, transform, false), update);
+        }
+
+        /// <summary>Build views with a factory. Supply release to return them to a pool instead of destroying them.</summary>
+        public EntityViews<T> Bind<T>(IWorldShard shard, Func<Entity, GameObject> create,
+            Action<GameObject, T> update, Action<GameObject>? release = null) where T : struct
+        {
+            if (shard == null) throw new ArgumentNullException(nameof(shard));
+            return new EntityViews<T>(this, shard.Session, create, update, release ?? Destroy);
+        }
+
         private void Update() => _client?.Poll();
-        private void OnDestroy() => _client?.Dispose();
+        private void LateUpdate() => RenderViews?.Invoke();
+        private void OnDestroy()
+        {
+            try { DisposeViews?.Invoke(); }
+            finally { _client?.Dispose(); }
+        }
     }
 }

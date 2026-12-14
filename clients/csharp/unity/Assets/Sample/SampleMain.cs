@@ -32,6 +32,10 @@ namespace WorldEngine.World.UnitySample
             {
                 Application.Quit(BenchRunner.Run(bench));
             }
+            else if (host != null && Array.IndexOf(Environment.GetCommandLineArgs(), "-worldViews") >= 0)
+            {
+                new GameObject("World views").AddComponent<ViewSample>().Begin(host);
+            }
             else if (host != null && Argument("-worldEnd") is string end)
             {
                 var sample = new GameObject("World ended sample");
