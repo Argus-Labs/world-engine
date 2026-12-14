@@ -431,6 +431,234 @@ func TestRevoluteJointLimit(t *testing.T) {
 	require.InDelta(t, -0.25, w.RevoluteJointAngle(jointID), 0.03)
 }
 
+// jointTestBoxBody creates a body carrying one 0.5x0.5 box (density 1, mass 0.25).
+func jointTestBoxBody(
+	w *box2d.World,
+	bodyType box2d.BodyType,
+	pos box2d.Vec2,
+	rot box2d.Rot,
+) box2d.BodyID {
+	bd := box2d.DefaultBodyDef()
+	bd.Type = bodyType
+	bd.Position = pos
+	bd.Rotation = rot
+	bodyID := w.CreateBody(&bd)
+
+	sd := box2d.DefaultShapeDef()
+	box := box2d.MakeBox(0.25, 0.25)
+	w.CreatePolygonShape(bodyID, &sd, &box)
+
+	return bodyID
+}
+
+// jointTestRevolutePendulum builds a hinge at the world origin with a dynamic
+// box arm whose centre sits one metre to the +x side, so frame B on the arm
+// coincides with frame A on the static anchor.
+func jointTestRevolutePendulum(
+	t *testing.T,
+	gravity box2d.Vec2,
+	tune func(*box2d.RevoluteJointDef),
+) (*box2d.World, box2d.BodyID, box2d.JointID) {
+	t.Helper()
+
+	w := jointTestWorld(gravity)
+	t.Cleanup(w.Destroy)
+
+	anchor := jointTestBoxBody(w, box2d.StaticBody, box2d.Vec2Zero, box2d.RotIdentity)
+	arm := jointTestBoxBody(w, box2d.DynamicBody, box2d.Vec2{X: 1.0, Y: 0.0}, box2d.RotIdentity)
+
+	def := box2d.DefaultRevoluteJointDef()
+	def.Base.BodyIDA = anchor
+	def.Base.BodyIDB = arm
+	def.Base.LocalFrameB.P = box2d.Vec2{X: -1.0, Y: 0.0}
+
+	if tune != nil {
+		tune(&def)
+	}
+
+	jointID := w.CreateRevoluteJoint(&def)
+
+	return w, arm, jointID
+}
+
+func TestRevoluteJointLimitClamp(t *testing.T) {
+	t.Parallel()
+
+	t.Run("LimitsClampOutOfRangeToSolverBand", func(t *testing.T) {
+		t.Parallel()
+
+		// Box2D v3.2.0 clamps the min/max-swapped limits to ±0.99*pi in both
+		// b2RevoluteJoint_SetLimits and b2CreateRevoluteJoint, and the port
+		// follows v3.2.0 here. solveRevoluteJoint compares them against the
+		// joint angle from RotGetAngle, whose range is [-pi, pi], so a limit
+		// stored outside the band can never engage. Clamping ensures the
+		// documented "Minimum of -0.99*pi / Maximum of 0.99*pi" contract in
+		// types.go holds in every build, including default builds where
+		// B2_ASSERT is compiled out.
+		const band = 0.99 * box2d.Pi
+
+		// CreateRevoluteJoint clamps the definition's out-of-range limits.
+		world, _, jointID := jointTestRevolutePendulum(t, box2d.Vec2Zero,
+			func(def *box2d.RevoluteJointDef) {
+				def.EnableLimit = true
+				def.LowerAngle = -2 * box2d.Pi
+				def.UpperAngle = 2 * box2d.Pi
+			})
+		require.InDelta(t, -band, world.RevoluteJointLowerLimit(jointID), 0)
+		require.InDelta(t, band, world.RevoluteJointUpperLimit(jointID), 0)
+
+		// SetRevoluteJointLimits clamps too: the ±pi boundary and the
+		// multi-turn case both collapse to the band.
+		world.SetRevoluteJointLimits(jointID, -box2d.Pi, box2d.Pi)
+		require.InDelta(t, -band, world.RevoluteJointLowerLimit(jointID), 0)
+		require.InDelta(t, band, world.RevoluteJointUpperLimit(jointID), 0)
+
+		world.SetRevoluteJointLimits(jointID, -2*box2d.Pi, 2*box2d.Pi)
+		require.InDelta(t, -band, world.RevoluteJointLowerLimit(jointID), 0)
+		require.InDelta(t, band, world.RevoluteJointUpperLimit(jointID), 0)
+
+		// A "locked" joint whose single limit sits beyond the band clamps
+		// both sides to the edge of the band.
+		world.SetRevoluteJointLimits(jointID, 1.5*box2d.Pi, 1.5*box2d.Pi)
+		require.InDelta(t, band, world.RevoluteJointLowerLimit(jointID), 0)
+		require.InDelta(t, band, world.RevoluteJointUpperLimit(jointID), 0)
+
+		// In-range limits pass through unchanged (min/max swap only, no
+		// clamping), preserving the round-trip contract.
+		world.SetRevoluteJointLimits(jointID, -0.4, 0.9)
+		require.InDelta(t, -0.4, world.RevoluteJointLowerLimit(jointID), 0)
+		require.InDelta(t, 0.9, world.RevoluteJointUpperLimit(jointID), 0)
+	})
+
+	t.Run("SetLimitsIsANoOpWhenUnchangedOutOfRange", func(t *testing.T) {
+		t.Parallel()
+
+		// The change guard must compare the normalized, clamped pair — not the
+		// raw arguments — against the stored pair. A pendulum created with the
+		// out-of-band pair (-0.05, Pi) stores the effective pair (-0.05, 0.99*Pi);
+		// re-issuing that same out-of-band request must therefore be a no-op
+		// and preserve the accumulated limit impulses/torque instead of
+		// clearing them.
+		world, _, jointID := jointTestRevolutePendulum(t, box2d.Vec2{X: 0.0, Y: -10.0},
+			func(def *box2d.RevoluteJointDef) {
+				def.EnableLimit = true
+				def.LowerAngle = -0.05
+				def.UpperAngle = box2d.Pi
+			})
+
+		require.InDelta(t, -0.05, world.RevoluteJointLowerLimit(jointID), 0)
+		require.InDelta(t, 0.99*box2d.Pi, world.RevoluteJointUpperLimit(jointID), 0)
+
+		for range 60 {
+			world.Step(jointTimeStep, 4)
+		}
+
+		loaded := world.JointConstraintTorque(jointID)
+		require.Greater(t, math.Abs(loaded), 0.0)
+
+		// Re-issuing the identical out-of-band request is a no-op: the
+		// effective pair is unchanged, so the impulses are preserved.
+		world.SetRevoluteJointLimits(jointID, -0.05, box2d.Pi)
+		require.InDelta(t, loaded, world.JointConstraintTorque(jointID), 0)
+
+		require.InDelta(t, -0.05, world.RevoluteJointLowerLimit(jointID), 0)
+		require.InDelta(t, 0.99*box2d.Pi, world.RevoluteJointUpperLimit(jointID), 0)
+	})
+
+	t.Run("ClampedOutOfRangeLimitsEngageAtSolverBand", func(t *testing.T) {
+		t.Parallel()
+
+		// Clamping multi-turn requests such as ±2*pi to ±0.99*pi lets the
+		// upper limit stop the motor at the band instead of letting it spin
+		// past RotGetAngle's [-pi, pi] wrap point indefinitely.
+		const band = 0.99 * box2d.Pi
+
+		world, arm, jointID := jointTestRevolutePendulum(t, box2d.Vec2Zero,
+			func(def *box2d.RevoluteJointDef) {
+				def.EnableLimit = true
+				def.LowerAngle = -2 * box2d.Pi
+				def.UpperAngle = 2 * box2d.Pi
+				def.EnableMotor = true
+				def.MotorSpeed = 2.0
+				def.MaxMotorTorque = 5.0
+			})
+
+		// The stored upper limit is clamped to the band.
+		require.InDelta(t, band, world.RevoluteJointUpperLimit(jointID), 0)
+
+		// Unconstrained, three seconds at 2 rad/s would pass 0.99*pi
+		// (~3.11 rad) and keep going; the clamped upper limit must halt it
+		// at the band and park it there. (A modest max torque keeps the
+		// approach below the ±pi wrap edge so the limit holds cleanly —
+		// the band sits only ~0.03 rad below pi, a margin a strong motor
+		// can overshoot, which is a wrap-edge fragility independent of the
+		// clamp fix.)
+		for range 180 {
+			world.Step(jointTimeStep, 4)
+		}
+
+		angle := world.RevoluteJointAngle(jointID)
+		require.LessOrEqual(t, angle, band+0.05)
+		require.Greater(t, angle, band-0.1)
+
+		// The arm is parked at the limit, not still spinning through the
+		// wrap point as the unclamped ±2*pi limits (which never engage)
+		// would let it.
+		require.InDelta(t, 0.0, world.BodyAngularVelocity(arm), 0.1)
+	})
+
+	t.Run("ClampedLockedLimitHoldsAgainstGravity", func(t *testing.T) {
+		t.Parallel()
+
+		// A "locked" revolute joint (lower == upper) requested beyond the band
+		// (1.5*pi) collapses to 0.99*pi so the lower and upper impulses
+		// together hold the joint there instead of letting gravity swing the
+		// arm past the ±pi wrap point.
+		const (
+			band = 0.99 * box2d.Pi
+			// Documented accuracy of b2Atan2 (~0.0023 degrees).
+			atan2Tolerance = 0.0023 * math.Pi / 180.0
+		)
+
+		world := jointTestWorld(box2d.Vec2{X: 0.0, Y: -10.0})
+		t.Cleanup(world.Destroy)
+
+		anchor := jointTestBoxBody(world, box2d.StaticBody, box2d.Vec2Zero, box2d.RotIdentity)
+		// Start the arm already at the locked angle so the limit only has
+		// to hold it, not haul it in. With frame B at the arm's local
+		// (-1, 0), the hinge stays at the origin when the arm centre sits
+		// at (cos(band), sin(band)) and the arm is rotated by band.
+		// Use exact double-precision cos/sin rather than MakeRot's polynomial
+		// approximation so the initial angle matches band within atan2Tolerance.
+		armPos := box2d.Vec2{X: math.Cos(band), Y: math.Sin(band)}
+		armRot := box2d.Rot{C: math.Cos(band), S: math.Sin(band)}
+		arm := jointTestBoxBody(world, box2d.DynamicBody, armPos, armRot)
+
+		def := box2d.DefaultRevoluteJointDef()
+		def.Base.BodyIDA = anchor
+		def.Base.BodyIDB = arm
+		def.Base.LocalFrameB.P = box2d.Vec2{X: -1.0, Y: 0.0}
+		def.EnableLimit = true
+		def.LowerAngle = 1.5 * box2d.Pi
+		def.UpperAngle = 1.5 * box2d.Pi
+		jointID := world.CreateRevoluteJoint(&def)
+
+		// The locked limit clamps to the band on both sides, and the joint
+		// starts at the band.
+		require.InDelta(t, band, world.RevoluteJointLowerLimit(jointID), 0)
+		require.InDelta(t, band, world.RevoluteJointUpperLimit(jointID), 0)
+		require.InDelta(t, band, world.RevoluteJointAngle(jointID), atan2Tolerance)
+
+		// Gravity swings the arm counterclockwise (its centre sits just
+		// above the -x axis) past the band toward the ±pi wrap point. The
+		// clamped lock must hold the joint at the band for the whole run.
+		for range 180 {
+			world.Step(jointTimeStep, 4)
+			require.InDelta(t, band, world.RevoluteJointAngle(jointID), 0.05)
+		}
+	})
+}
+
 func TestRevoluteJointMotor(t *testing.T) {
 	w := jointTestWorld(box2d.Vec2Zero)
 	defer w.Destroy()
