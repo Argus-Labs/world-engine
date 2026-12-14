@@ -4,12 +4,7 @@ import { base64Decode } from "@bufbuild/protobuf/wire";
 import { Code, ConnectError, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-web";
 import { SessionService } from "./proto/worldengine/world/v2/session_pb.js";
-import {
-  GoodbyeReason,
-  HelloStatus,
-  ReplyCode,
-  type Reply,
-} from "./proto/worldengine/world/v2/frame_pb.js";
+import { GoodbyeReason, HelloStatus, ReplyCode, type Reply } from "./proto/worldengine/world/v2/frame_pb.js";
 import { Mirror } from "./mirror.js";
 
 export type { Message };
@@ -20,11 +15,20 @@ export type ConnectOptions = {
   /** Defaults to the browser origin, with the session service behind a streaming proxy. */
   baseUrl?: string;
   signal?: AbortSignal;
+  /** Time to receive a complete initial baseline or acknowledge a Send batch. Default 15s, 0 disables. */
+  requestTimeoutMs?: number;
   /** Retry interrupted sessions after the first complete baseline. */
   reconnect?: boolean;
   onStatus?: (status: "connected" | "reconnecting") => void;
   onFrame?: (tick: bigint, reset: boolean) => void;
-} & ({ devPlayer: string; gameToken?: never } | { gameToken: string; devPlayer?: never });
+} & (
+  | { devPlayer: string; gameToken?: never }
+  | {
+      /** A token or a provider called before each Subscribe and Send. Keep the same player throughout. */
+      gameToken: string | ((signal: AbortSignal) => string | Promise<string>);
+      devPlayer?: never;
+    }
+);
 
 type Schema = { protocolEpoch: number; schemaHash: string; descriptor: string };
 type Command = { typeId: number; payload: Uint8Array; seq: bigint };
@@ -134,8 +138,52 @@ function pause(ms: number, signal: AbortSignal) {
   });
 }
 
-function sameToken(a: Uint8Array | undefined, b: Uint8Array) {
-  return !!a?.length && a.length === b.length && a.every((value, i) => value === b[i]);
+function keepsSequence(a: Uint8Array, b: Uint8Array, changedEpoch: boolean) {
+  return (!changedEpoch || a.length > 0) && a.length === b.length && a.every((value, i) => value === b[i]);
+}
+
+async function request(options: ConnectOptions, signal: AbortSignal) {
+  const headers = new Headers();
+  if (options.gameToken !== undefined) {
+    const source = options.gameToken;
+    const value = typeof source === "function" ? await source(signal) : source;
+    if (!value?.trim()) throw new Error("A non-empty game token is required");
+    headers.set("Authorization", "Bearer " + value);
+  } else if (options.devPlayer) {
+    headers.set("X-Player-Id", options.devPlayer);
+  } else throw new Error("A dev player or game token is required");
+  signal.throwIfAborted();
+  return { headers, signal };
+}
+
+// A Subscribe is ready only after the entire baseline, not the response
+// headers. After that, at most one Send is in flight. An idle game needs
+// no timer. A stalled token provider must not keep the attempt alive.
+function streamAttempt(timeoutMs: number) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const clearDeadline = () => clearTimeout(timer);
+  const aborted = new Promise<never>((_, reject) => {
+    signal.addEventListener(
+      "abort",
+      () => {
+        clearDeadline();
+        reject(signal.reason);
+      },
+      { once: true },
+    );
+  });
+  function deadline(error?: Error) {
+    clearDeadline();
+    if (timeoutMs) {
+      timer = setTimeout(
+        () => controller.abort(error ?? new ConnectError("World request timed out", Code.DeadlineExceeded)),
+        timeoutMs,
+      );
+    }
+  }
+  return { signal, aborted, deadline, clearDeadline, abort: (reason?: unknown) => controller.abort(reason) };
 }
 
 // Used by world gen. Resolves only when all parts of the initial baseline are available.
@@ -153,17 +201,17 @@ export async function openShard<T extends object>(
       useBinaryFormat: true,
     }),
   );
-  const headers = new Headers();
-  if (options.gameToken) headers.set("Authorization", "Bearer " + options.gameToken);
-  else if (options.devPlayer) headers.set("X-Player-Id", options.devPlayer);
-  else throw new Error("A dev player or game token is required");
+  const timeoutMs = options.requestTimeoutMs ?? 15_000;
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 0x7fffffff)
+    throw new RangeError("requestTimeoutMs must be an integer from 0 to 2147483647");
 
   const controller = new AbortController();
   const session = new Session(fileDesc(schema.descriptor));
   const game = bind(session);
   let epoch = 0n;
   let token: Uint8Array | undefined;
-  let attempt: AbortController | undefined;
+  let resetAtBaseline = false;
+  let attempt: ReturnType<typeof streamAttempt> | undefined;
   let finish!: (error?: Error) => void;
   const closed = new Promise<Error | undefined>((resolve) => {
     finish = resolve;
@@ -188,8 +236,9 @@ export async function openShard<T extends object>(
   let connected = false;
   let failures = 0;
 
-  async function receive(stream: AbortController) {
-    const call = { headers, signal: stream.signal };
+  async function receive(stream: ReturnType<typeof streamAttempt>) {
+    stream.deadline();
+    const call = await request(options, stream.signal);
     const hello = {
       protocolEpoch: schema.protocolEpoch,
       schemaHash: base64Decode(schema.schemaHash),
@@ -199,13 +248,19 @@ export async function openShard<T extends object>(
     let accepted = false;
     let live = false;
     async function send(commands: Command[]) {
+      stream.deadline();
       try {
-        await client.send({ commands, reconnectToken: token }, call);
+        const sendCall = await request(options, stream.signal);
+        await client.send({ commands, reconnectToken: token }, sendCall);
+        stream.clearDeadline();
       } catch (error) {
         if (stream.signal.aborted) return;
-        // The stream carries the verdict for a lost or replaced session.
-        if (error instanceof ConnectError && error.code === Code.FailedPrecondition) return;
         session.detach();
+        // Give Subscribe time to distinguish a replaced session from a lost one.
+        if (error instanceof ConnectError && error.code === Code.FailedPrecondition) {
+          stream.deadline(error);
+          return;
+        }
         stream.abort(error);
       }
     }
@@ -216,8 +271,10 @@ export async function openShard<T extends object>(
         const h = kind.value;
         if (accepted || h.status !== HelloStatus.OK || h.protocolEpoch !== schema.protocolEpoch)
           throw new Error(h.message || "Incompatible world schema");
-        if (token && !sameToken(token, h.reconnectToken)) session.resetSequence();
-        session.beginStream(epoch !== h.streamEpoch);
+        const changedEpoch = epoch !== h.streamEpoch;
+        if (token && !keepsSequence(token, h.reconnectToken, changedEpoch)) session.resetSequence();
+        if (connected && changedEpoch) resetAtBaseline = true;
+        session.beginStream(changedEpoch);
         session.tickRate = h.tickRate;
         epoch = h.streamEpoch;
         token = h.reconnectToken;
@@ -237,6 +294,7 @@ export async function openShard<T extends object>(
         stream.signal.throwIfAborted();
         if (kind.value.more) continue;
         if (!live) {
+          stream.clearDeadline();
           session.attach(send);
           failures = 0;
           live = true;
@@ -245,16 +303,17 @@ export async function openShard<T extends object>(
           options.onStatus?.("connected");
         }
       } else session.frame(kind.value, (result) => session.reply(result));
-      options.onFrame?.(kind.value.tick, kind.case === "tick" && kind.value.reset);
+      options.onFrame?.(kind.value.tick, kind.case === "tick" ? kind.value.reset : resetAtBaseline);
+      resetAtBaseline = false;
     }
     throw new ConnectError("World stream ended", Code.Unavailable);
   }
 
   async function run() {
     while (!controller.signal.aborted) {
-      attempt = new AbortController();
+      attempt = streamAttempt(timeoutMs);
       try {
-        await receive(attempt);
+        await Promise.race([receive(attempt), attempt.aborted]);
       } catch (cause) {
         if (controller.signal.aborted) return;
         const error = attempt.signal.aborted ? attempt.signal.reason : cause;

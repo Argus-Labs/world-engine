@@ -314,11 +314,18 @@ are `bigint`, and absent nested messages are `undefined`.
   default. Proxy `/worldengine.world.v2.SessionService/` to your shard without
   buffering the streaming response. See `examples/tools/dev.ts`. To use a
   different origin, pass `baseUrl` and configure CORS on your gateway.
-- Pass `{ gameToken }` for an authenticated session. Your app obtains the game
-  token. Automatic retries reuse that token. On expiry, supply a fresh one to `connect`. The browser preview does
-  not implement the Argus sign-in UI or token renewal.
+- Pass a game token as a string or supply a function for long sessions, such as
+  `gameToken: (signal) => auth.currentGameToken(signal)`. The SDK asks the
+  function before each subscription, reconnect and command batch. Your app
+  handles sign-in, caches the token and renews it before expiry. Return a token
+  for the same player every time. Close the game before switching accounts.
+- `requestTimeoutMs` defaults to 15,000. It covers the first complete baseline
+  on each connection and the receipt of each command batch, including time
+  spent waiting on the token provider. It does not limit idle play or impose
+  a deadline on the simulation's reply. Set it to `0` to disable the timer.
 - Use `onFrame(tick, reset)` in the connection options for frame notifications.
-  A reset means you should discard cached visuals for old entity IDs.
+  Discard cached visuals for old entity IDs when `reset` is true. This includes
+  the first complete baseline after the shard changes stream epoch.
   Read the latest rows from your render loop independently of the tick rate.
 - `table.watch(render)` returns an unsubscribe function. It calls `render` once
   after a complete baseline, an update, or a reset. The callback can take two
@@ -339,9 +346,10 @@ are `bigint`, and absent nested messages are `undefined`.
   close. Pending commands fail when the session ends.
 - Set `reconnect: true` to retry transient interruptions after the first baseline.
   The client makes up to six attempts with increasing delays. Use
-  `onStatus` to pause input while reconnecting. The client retains table references,
-  replaces their contents from the new baseline and resends pending commands
-  only when the shard recognizes the previous sequence space. Otherwise pending
+  `onStatus` to pause input while reconnecting. The client keeps table references
+  stable. For the same stream epoch the last complete state stays visible until
+  the next baseline. A new epoch clears the old state immediately.
+  Pending commands are sent again only when the shard recognizes the previous sequence space. Otherwise pending
   commands fail with unknown outcomes. Check the new state before retrying.
   A replaced session stays closed. Your game controls how long player state
   survives a disconnect through the [session roster](/world/systems#session-roster).
