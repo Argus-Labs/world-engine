@@ -135,20 +135,26 @@ containers and preserves data. **`world purge` deletes Docker state for the proj
 For the basic template running under `world dev`, try these from another terminal.
 
 ```sh
-world debug inspect game.AttackPlayer --local --json
-world debug send game.AttackPlayer '{"Target":"default-3","Damage":5}' --player lee --local --json
-world debug state game.Health --local --json
+world debug inspect --local
+world debug inspect game.AttackPlayer --local
+world debug send game.AttackPlayer '{"Target":"default-3","Damage":5}' --player lee --local
+world debug state game.Health --local
 ```
 
-Omit the type to see the whole schema or state. These World v2 operations target
-one instance. For Docker, use `world status --json` to list instances and replace
+`inspect` lists registered types and systems in execution order. Pass a type name
+for its JSON schema. `state` shows the current tick and row values alongside entity
+IDs, owners and parents. Pass one or more types to focus the output.
+
+These World v2 operations target one instance. For Docker, use
+`world status --json` to list instances and replace
 `--local` with `--instance game`. For a custom management address, pass `--url`
 and supply the player endpoint with `--api` when sending.
 
 `send` uses dev player authentication. A queued command runs on the next tick.
 A rejection returns a nonzero exit code. Each invocation opens its own session.
-State and schema inspection use protobuf JSON with the original field names.
-Read wide integers as strings and decode the `json` field on each row for its value.
+For scripts, add `--json`. Unfiltered inspection includes the full lock and
+system access lists. State uses protobuf JSON with the original field names,
+binary payloads and wide integers as strings. Decode each row's `json` field for its value.
 
 ## Scripts and agents
 

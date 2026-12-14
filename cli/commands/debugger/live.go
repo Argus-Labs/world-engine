@@ -59,8 +59,8 @@ func (c Live) client(ctx context.Context, api string) (*shardclient.Client, erro
 }
 
 // The protobuf JSON mapping preserves full-width entity IDs and tick heights.
-func (c Live) printMessage(msg proto.Message) error {
-	opts := protojson.MarshalOptions{UseProtoNames: true, EmitDefaultValues: true, Multiline: !c.JSON}
+func printJSON(msg proto.Message) error {
+	opts := protojson.MarshalOptions{UseProtoNames: true, EmitDefaultValues: true}
 
 	data, err := opts.Marshal(msg)
 	if err != nil {
@@ -90,7 +90,11 @@ func (c *InspectCmd) Run(ctx context.Context) error {
 	}
 
 	if c.Type == "" {
-		return c.printMessage(desc.IntrospectResponse)
+		if c.JSON {
+			return printJSON(desc.IntrospectResponse)
+		}
+
+		return printOverview(os.Stdout, desc.IntrospectResponse)
 	}
 
 	schema, err := desc.Schema.JSONSchema(c.Type)
@@ -127,7 +131,11 @@ func (c *StateCmd) Run(ctx context.Context) error {
 		return fmt.Errorf("read shard state: %w", err)
 	}
 
-	return c.printMessage(state.Msg)
+	if c.JSON {
+		return printJSON(state.Msg)
+	}
+
+	return printState(os.Stdout, state.Msg, len(c.Types) > 0)
 }
 
 type SendCmd struct {
