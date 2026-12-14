@@ -15,7 +15,11 @@ import (
 	"github.com/argus-labs/world-engine/pkg/box2d"
 )
 
-const jointTimeStep = 1.0 / 60.0
+const (
+	jointTimeStep = 1.0 / 60.0
+	// Documented accuracy of b2Atan2 (~0.0023 degrees).
+	jointAtan2Tolerance = 0.0023 * math.Pi / 180.0
+)
 
 // jointTestWorld creates a world with the given gravity.
 func jointTestWorld(gravity box2d.Vec2) *box2d.World {
@@ -23,6 +27,26 @@ func jointTestWorld(gravity box2d.Vec2) *box2d.World {
 	def.Gravity = gravity
 
 	return box2d.NewWorld(&def)
+}
+
+// jointTestBoxBody creates a body carrying one 0.5x0.5 box (density 1, mass 0.25).
+func jointTestBoxBody(
+	w *box2d.World,
+	bodyType box2d.BodyType,
+	pos box2d.Vec2,
+	rot box2d.Rot,
+) box2d.BodyID {
+	bd := box2d.DefaultBodyDef()
+	bd.Type = bodyType
+	bd.Position = pos
+	bd.Rotation = rot
+	bodyID := w.CreateBody(&bd)
+
+	sd := box2d.DefaultShapeDef()
+	box := box2d.MakeBox(0.25, 0.25)
+	w.CreatePolygonShape(bodyID, &sd, &box)
+
+	return bodyID
 }
 
 // jointTestCircleBody creates a dynamic circle body (radius 0.25, density 1).
@@ -362,6 +386,181 @@ func TestDistanceJointMotor(t *testing.T) {
 	require.True(t, box2d.IsValidFloat(w.DistanceJointMotorForce(jointID)))
 }
 
+// jointTestHangingDistance builds a loaded rigid distance joint carrying
+// gravity tension so its stored constraint impulse is non-zero.
+func jointTestHangingDistance(t *testing.T) (*box2d.World, box2d.JointID) {
+	t.Helper()
+
+	w := jointTestWorld(box2d.Vec2{X: 0.0, Y: -10.0})
+	t.Cleanup(w.Destroy)
+
+	anchor := jointTestBoxBody(w, box2d.StaticBody, box2d.Vec2Zero, box2d.RotIdentity)
+	load := jointTestBoxBody(w, box2d.DynamicBody, box2d.Vec2{X: 0.0, Y: -1.0}, box2d.RotIdentity)
+
+	def := box2d.DefaultDistanceJointDef()
+	def.Base.BodyIDA = anchor
+	def.Base.BodyIDB = load
+	def.Length = 1.0
+	jointID := w.CreateDistanceJoint(&def)
+
+	for range 20 {
+		w.Step(jointTimeStep, 4)
+	}
+
+	return w, jointID
+}
+
+func TestDistanceJointAccessors(t *testing.T) {
+	t.Parallel()
+
+	t.Run("SetLengthClampsToLinearSlopAndHuge", func(t *testing.T) {
+		t.Parallel()
+
+		w := jointTestWorld(box2d.Vec2Zero)
+		t.Cleanup(w.Destroy)
+
+		anchor := jointTestBoxBody(w, box2d.StaticBody, box2d.Vec2Zero, box2d.RotIdentity)
+		load := jointTestBoxBody(w, box2d.DynamicBody, box2d.Vec2{X: 2.0, Y: 0.0}, box2d.RotIdentity)
+		def := box2d.DefaultDistanceJointDef()
+		def.Base.BodyIDA = anchor
+		def.Base.BodyIDB = load
+		jointID := w.CreateDistanceJoint(&def)
+
+		w.SetDistanceJointLength(jointID, -5.0)
+		require.InDelta(t, box2d.LinearSlop, w.DistanceJointLength(jointID), 0)
+
+		w.SetDistanceJointLength(jointID, 0.0)
+		require.InDelta(t, box2d.LinearSlop, w.DistanceJointLength(jointID), 0)
+
+		w.SetDistanceJointLength(jointID, 4.0*box2d.Huge)
+		require.InDelta(t, box2d.Huge, w.DistanceJointLength(jointID), 0)
+
+		w.SetDistanceJointLength(jointID, 2.5)
+		require.InDelta(t, 2.5, w.DistanceJointLength(jointID), 0)
+	})
+
+	t.Run("SetLengthZeroesConstraintImpulses", func(t *testing.T) {
+		t.Parallel()
+
+		w, jointID := jointTestHangingDistance(t)
+		require.Greater(t, box2d.Length(w.JointConstraintForce(jointID)), 0.1)
+
+		w.SetDistanceJointLength(jointID, 1.0)
+		force := w.JointConstraintForce(jointID)
+		require.InDelta(t, 0.0, force.X, 0)
+		require.InDelta(t, 0.0, force.Y, 0)
+		require.InDelta(t, 0.0, w.JointConstraintTorque(jointID), 0)
+	})
+
+	t.Run("SetLengthRangeClampsThenOrders", func(t *testing.T) {
+		t.Parallel()
+
+		w := jointTestWorld(box2d.Vec2Zero)
+		t.Cleanup(w.Destroy)
+
+		anchor := jointTestBoxBody(w, box2d.StaticBody, box2d.Vec2Zero, box2d.RotIdentity)
+		load := jointTestBoxBody(w, box2d.DynamicBody, box2d.Vec2{X: 2.0, Y: 0.0}, box2d.RotIdentity)
+		def := box2d.DefaultDistanceJointDef()
+		def.Base.BodyIDA = anchor
+		def.Base.BodyIDB = load
+		jointID := w.CreateDistanceJoint(&def)
+
+		w.SetDistanceJointLengthRange(jointID, 0.5, 3.0)
+		require.InDelta(t, 0.5, w.DistanceJointMinLength(jointID), 0)
+		require.InDelta(t, 3.0, w.DistanceJointMaxLength(jointID), 0)
+
+		// Reversed arguments are ordered after clamping.
+		w.SetDistanceJointLengthRange(jointID, 3.0, 0.5)
+		require.InDelta(t, 0.5, w.DistanceJointMinLength(jointID), 0)
+		require.InDelta(t, 3.0, w.DistanceJointMaxLength(jointID), 0)
+
+		// Both bounds clamp before ordering.
+		w.SetDistanceJointLengthRange(jointID, -1.0, 4.0*box2d.Huge)
+		require.InDelta(t, box2d.LinearSlop, w.DistanceJointMinLength(jointID), 0)
+		require.InDelta(t, box2d.Huge, w.DistanceJointMaxLength(jointID), 0)
+	})
+
+	t.Run("SetLengthRangeZeroesConstraintImpulses", func(t *testing.T) {
+		t.Parallel()
+
+		w, jointID := jointTestHangingDistance(t)
+		require.Greater(t, box2d.Length(w.JointConstraintForce(jointID)), 0.1)
+
+		w.SetDistanceJointLengthRange(jointID, 0.5, 2.0)
+		force := w.JointConstraintForce(jointID)
+		require.InDelta(t, 0.0, force.X, 0)
+		require.InDelta(t, 0.0, force.Y, 0)
+	})
+
+	t.Run("SpringLimitAndMotorAccessors", func(t *testing.T) {
+		t.Parallel()
+
+		w := jointTestWorld(box2d.Vec2{X: 0.0, Y: -10.0})
+		t.Cleanup(w.Destroy)
+
+		anchor := jointTestBoxBody(w, box2d.StaticBody, box2d.Vec2Zero, box2d.RotIdentity)
+		load := jointTestBoxBody(w, box2d.DynamicBody, box2d.Vec2{X: 0.0, Y: -1.0}, box2d.RotIdentity)
+		def := box2d.DefaultDistanceJointDef()
+		def.Base.BodyIDA = anchor
+		def.Base.BodyIDB = load
+		def.Length = 1.0
+		jointID := w.CreateDistanceJoint(&def)
+
+		require.False(t, w.IsDistanceJointLimitEnabled(jointID))
+		w.EnableDistanceJointLimit(jointID, true)
+		require.True(t, w.IsDistanceJointLimitEnabled(jointID))
+		w.EnableDistanceJointLimit(jointID, false)
+		require.False(t, w.IsDistanceJointLimitEnabled(jointID))
+
+		require.False(t, w.IsDistanceJointSpringEnabled(jointID))
+		w.EnableDistanceJointSpring(jointID, true)
+		require.True(t, w.IsDistanceJointSpringEnabled(jointID))
+
+		w.SetDistanceJointSpringHertz(jointID, 3.5)
+		w.SetDistanceJointSpringDampingRatio(jointID, 0.25)
+		require.InDelta(t, 3.5, w.DistanceJointSpringHertz(jointID), 0)
+		require.InDelta(t, 0.25, w.DistanceJointSpringDampingRatio(jointID), 0)
+
+		lower, upper := w.DistanceJointSpringForceRange(jointID)
+		require.InDelta(t, -math.MaxFloat32, lower, 0)
+		require.InDelta(t, math.MaxFloat32, upper, 0)
+
+		w.SetDistanceJointSpringForceRange(jointID, -12.0, 34.0)
+		lower, upper = w.DistanceJointSpringForceRange(jointID)
+		require.InDelta(t, -12.0, lower, 0)
+		require.InDelta(t, 34.0, upper, 0)
+
+		w.SetDistanceJointSpringHertz(jointID, 0.0)
+		w.SetDistanceJointMotorSpeed(jointID, 0.0)
+		w.SetDistanceJointMaxMotorForce(jointID, 50.0)
+		require.InDelta(t, 0.0, w.DistanceJointMotorSpeed(jointID), 0)
+		require.InDelta(t, 50.0, w.DistanceJointMaxMotorForce(jointID), 0)
+
+		w.EnableDistanceJointMotor(jointID, true)
+		require.True(t, w.IsDistanceJointMotorEnabled(jointID))
+
+		for range 10 {
+			w.Step(jointTimeStep, 4)
+		}
+
+		running := w.DistanceJointMotorForce(jointID)
+		require.Greater(t, math.Abs(running), 0.0)
+
+		// Re-enabling an already enabled motor preserves the impulse; disabling clears it.
+		w.EnableDistanceJointMotor(jointID, true)
+		require.InDelta(t, running, w.DistanceJointMotorForce(jointID), 0)
+
+		w.EnableDistanceJointMotor(jointID, false)
+		require.False(t, w.IsDistanceJointMotorEnabled(jointID))
+		require.InDelta(t, 0.0, w.DistanceJointMotorForce(jointID), 0)
+
+		w.SetDistanceJointMotorSpeed(jointID, -4.25)
+		w.SetDistanceJointMaxMotorForce(jointID, 17.5)
+		require.InDelta(t, -4.25, w.DistanceJointMotorSpeed(jointID), 0)
+		require.InDelta(t, 17.5, w.DistanceJointMaxMotorForce(jointID), 0)
+	})
+}
+
 // jointTestPendulum builds a revolute pendulum: a dynamic circle attached to
 // a static anchor at the origin with arm length 1.
 func jointTestPendulum(w *box2d.World, def *box2d.RevoluteJointDef, bobPos box2d.Vec2) (box2d.BodyID, box2d.JointID) {
@@ -429,26 +628,6 @@ func TestRevoluteJointLimit(t *testing.T) {
 
 	// Gravity holds the pendulum against the lower limit at steady state.
 	require.InDelta(t, -0.25, w.RevoluteJointAngle(jointID), 0.03)
-}
-
-// jointTestBoxBody creates a body carrying one 0.5x0.5 box (density 1, mass 0.25).
-func jointTestBoxBody(
-	w *box2d.World,
-	bodyType box2d.BodyType,
-	pos box2d.Vec2,
-	rot box2d.Rot,
-) box2d.BodyID {
-	bd := box2d.DefaultBodyDef()
-	bd.Type = bodyType
-	bd.Position = pos
-	bd.Rotation = rot
-	bodyID := w.CreateBody(&bd)
-
-	sd := box2d.DefaultShapeDef()
-	box := box2d.MakeBox(0.25, 0.25)
-	w.CreatePolygonShape(bodyID, &sd, &box)
-
-	return bodyID
 }
 
 // jointTestRevolutePendulum builds a hinge at the world origin with a dynamic
@@ -614,11 +793,7 @@ func TestRevoluteJointLimitClamp(t *testing.T) {
 		// (1.5*pi) collapses to 0.99*pi so the lower and upper impulses
 		// together hold the joint there instead of letting gravity swing the
 		// arm past the ±pi wrap point.
-		const (
-			band = 0.99 * box2d.Pi
-			// Documented accuracy of b2Atan2 (~0.0023 degrees).
-			atan2Tolerance = 0.0023 * math.Pi / 180.0
-		)
+		const band = 0.99 * box2d.Pi
 
 		world := jointTestWorld(box2d.Vec2{X: 0.0, Y: -10.0})
 		t.Cleanup(world.Destroy)
@@ -629,7 +804,7 @@ func TestRevoluteJointLimitClamp(t *testing.T) {
 		// (-1, 0), the hinge stays at the origin when the arm centre sits
 		// at (cos(band), sin(band)) and the arm is rotated by band.
 		// Use exact double-precision cos/sin rather than MakeRot's polynomial
-		// approximation so the initial angle matches band within atan2Tolerance.
+		// approximation so the initial angle matches band within jointAtan2Tolerance.
 		armPos := box2d.Vec2{X: math.Cos(band), Y: math.Sin(band)}
 		armRot := box2d.Rot{C: math.Cos(band), S: math.Sin(band)}
 		arm := jointTestBoxBody(world, box2d.DynamicBody, armPos, armRot)
@@ -647,7 +822,7 @@ func TestRevoluteJointLimitClamp(t *testing.T) {
 		// starts at the band.
 		require.InDelta(t, band, world.RevoluteJointLowerLimit(jointID), 0)
 		require.InDelta(t, band, world.RevoluteJointUpperLimit(jointID), 0)
-		require.InDelta(t, band, world.RevoluteJointAngle(jointID), atan2Tolerance)
+		require.InDelta(t, band, world.RevoluteJointAngle(jointID), jointAtan2Tolerance)
 
 		// Gravity swings the arm counterclockwise (its centre sits just
 		// above the -x axis) past the band toward the ±pi wrap point. The
@@ -656,6 +831,91 @@ func TestRevoluteJointLimitClamp(t *testing.T) {
 			world.Step(jointTimeStep, 4)
 			require.InDelta(t, band, world.RevoluteJointAngle(jointID), 0.05)
 		}
+	})
+}
+
+func TestRevoluteJointAccessors(t *testing.T) {
+	t.Parallel()
+
+	t.Run("SpringAndMotorParametersRoundTrip", func(t *testing.T) {
+		t.Parallel()
+
+		w, _, jointID := jointTestRevolutePendulum(t, box2d.Vec2Zero, nil)
+
+		require.False(t, w.IsRevoluteJointSpringEnabled(jointID))
+		w.EnableRevoluteJointSpring(jointID, true)
+		require.True(t, w.IsRevoluteJointSpringEnabled(jointID))
+		w.EnableRevoluteJointSpring(jointID, true)
+		require.True(t, w.IsRevoluteJointSpringEnabled(jointID))
+		w.EnableRevoluteJointSpring(jointID, false)
+		require.False(t, w.IsRevoluteJointSpringEnabled(jointID))
+
+		w.SetRevoluteJointSpringHertz(jointID, 4.0)
+		w.SetRevoluteJointSpringDampingRatio(jointID, 0.8)
+		require.InDelta(t, 4.0, w.RevoluteJointSpringHertz(jointID), 0)
+		require.InDelta(t, 0.8, w.RevoluteJointSpringDampingRatio(jointID), 0)
+
+		w.SetRevoluteJointTargetAngle(jointID, 0.75)
+		require.InDelta(t, 0.75, w.RevoluteJointTargetAngle(jointID), 0)
+		w.SetRevoluteJointTargetAngle(jointID, -0.75)
+		require.InDelta(t, -0.75, w.RevoluteJointTargetAngle(jointID), 0)
+
+		w.SetRevoluteJointMotorSpeed(jointID, -3.25)
+		require.InDelta(t, -3.25, w.RevoluteJointMotorSpeed(jointID), 0)
+		w.SetRevoluteJointMaxMotorTorque(jointID, 22.5)
+		require.InDelta(t, 22.5, w.RevoluteJointMaxMotorTorque(jointID), 0)
+		require.InDelta(t, 0.0, w.RevoluteJointMotorTorque(jointID), 0)
+	})
+
+	t.Run("EnableLimitZeroesLimitImpulsesOnChangeOnly", func(t *testing.T) {
+		t.Parallel()
+
+		w, _, jointID := jointTestRevolutePendulum(t, box2d.Vec2{X: 0.0, Y: -10.0},
+			func(def *box2d.RevoluteJointDef) {
+				def.EnableLimit = true
+				def.LowerAngle = -0.05
+				def.UpperAngle = 0.05
+			})
+
+		for range 60 {
+			w.Step(jointTimeStep, 4)
+		}
+
+		loaded := w.JointConstraintTorque(jointID)
+		require.Greater(t, math.Abs(loaded), 0.0)
+
+		w.EnableRevoluteJointLimit(jointID, true)
+		require.InDelta(t, loaded, w.JointConstraintTorque(jointID), 0)
+
+		w.EnableRevoluteJointLimit(jointID, false)
+		require.False(t, w.IsRevoluteJointLimitEnabled(jointID))
+		require.InDelta(t, 0.0, w.JointConstraintTorque(jointID), 0)
+	})
+
+	t.Run("EnableMotorZeroesMotorImpulseOnChangeOnly", func(t *testing.T) {
+		t.Parallel()
+
+		w, _, jointID := jointTestRevolutePendulum(t, box2d.Vec2{X: 0.0, Y: -10.0},
+			func(def *box2d.RevoluteJointDef) {
+				def.EnableMotor = true
+				def.MotorSpeed = 0.0
+				def.MaxMotorTorque = 100.0
+			})
+		require.True(t, w.IsRevoluteJointMotorEnabled(jointID))
+
+		for range 30 {
+			w.Step(jointTimeStep, 4)
+		}
+
+		running := w.RevoluteJointMotorTorque(jointID)
+		require.Greater(t, math.Abs(running), 0.0)
+
+		w.EnableRevoluteJointMotor(jointID, true)
+		require.InDelta(t, running, w.RevoluteJointMotorTorque(jointID), 0)
+
+		w.EnableRevoluteJointMotor(jointID, false)
+		require.False(t, w.IsRevoluteJointMotorEnabled(jointID))
+		require.InDelta(t, 0.0, w.RevoluteJointMotorTorque(jointID), 0)
 	})
 }
 
@@ -707,6 +967,89 @@ func TestRevoluteJointReactions(t *testing.T) {
 	weight := 10.0 * mass
 	require.InDelta(t, weight, box2d.Length(force), 0.25*weight)
 	require.InDelta(t, 0.0, w.JointAngularSeparation(jointID), 1e-9)
+}
+
+func TestJointAngularSeparation(t *testing.T) {
+	t.Parallel()
+
+	const relativeAngle = 0.5
+
+	makeStaticPair := func(t *testing.T, posB box2d.Vec2, angleB float64) (*box2d.World, box2d.BodyID, box2d.BodyID) {
+		t.Helper()
+
+		w := jointTestWorld(box2d.Vec2Zero)
+		t.Cleanup(w.Destroy)
+
+		rotB := box2d.Rot{C: math.Cos(angleB), S: math.Sin(angleB)}
+		bodyA := jointTestBoxBody(w, box2d.StaticBody, box2d.Vec2Zero, box2d.RotIdentity)
+		bodyB := jointTestBoxBody(w, box2d.StaticBody, posB, rotB)
+
+		return w, bodyA, bodyB
+	}
+
+	t.Run("PrismaticReportsRelativeAngle", func(t *testing.T) {
+		t.Parallel()
+
+		w, bodyA, bodyB := makeStaticPair(t, box2d.Vec2{X: 1.0, Y: 0.0}, relativeAngle)
+		def := box2d.DefaultPrismaticJointDef()
+		def.Base.BodyIDA = bodyA
+		def.Base.BodyIDB = bodyB
+		jointID := w.CreatePrismaticJoint(&def)
+
+		require.InDelta(t, relativeAngle, w.JointAngularSeparation(jointID), jointAtan2Tolerance)
+	})
+
+	t.Run("RevoluteReportsLimitViolationOnly", func(t *testing.T) {
+		t.Parallel()
+
+		w, bodyA, bodyB := makeStaticPair(t, box2d.Vec2Zero, relativeAngle)
+		def := box2d.DefaultRevoluteJointDef()
+		def.Base.BodyIDA = bodyA
+		def.Base.BodyIDB = bodyB
+		jointID := w.CreateRevoluteJoint(&def)
+
+		// Limit disabled: the free rotation is admissible.
+		require.InDelta(t, 0.0, w.JointAngularSeparation(jointID), 0)
+
+		// Over the upper limit by 0.4.
+		w.EnableRevoluteJointLimit(jointID, true)
+		w.SetRevoluteJointLimits(jointID, -0.1, 0.1)
+		require.InDelta(t, relativeAngle-0.1, w.JointAngularSeparation(jointID), jointAtan2Tolerance)
+
+		// Inside the limits.
+		w.SetRevoluteJointLimits(jointID, -1.0, 1.0)
+		require.InDelta(t, 0.0, w.JointAngularSeparation(jointID), 0)
+
+		// Under the lower limit by 0.4.
+		w.SetRevoluteJointLimits(jointID, 0.9, 1.0)
+		require.InDelta(t, 0.9-relativeAngle, w.JointAngularSeparation(jointID), jointAtan2Tolerance)
+
+		// Negative relative angle below a symmetric limit range.
+		mirrored, mirroredA, mirroredB := makeStaticPair(t, box2d.Vec2Zero, -relativeAngle)
+		mirroredDef := box2d.DefaultRevoluteJointDef()
+		mirroredDef.Base.BodyIDA = mirroredA
+		mirroredDef.Base.BodyIDB = mirroredB
+		mirroredDef.EnableLimit = true
+		mirroredDef.LowerAngle = -0.1
+		mirroredDef.UpperAngle = 0.1
+		mirroredJoint := mirrored.CreateRevoluteJoint(&mirroredDef)
+		require.InDelta(t, relativeAngle-0.1, mirrored.JointAngularSeparation(mirroredJoint), jointAtan2Tolerance)
+	})
+
+	t.Run("WeldDependsOnAngularHertz", func(t *testing.T) {
+		t.Parallel()
+
+		w, bodyA, bodyB := makeStaticPair(t, box2d.Vec2{X: 1.0, Y: 0.0}, relativeAngle)
+		def := box2d.DefaultWeldJointDef()
+		def.Base.BodyIDA = bodyA
+		def.Base.BodyIDB = bodyB
+		jointID := w.CreateWeldJoint(&def)
+
+		require.InDelta(t, relativeAngle, w.JointAngularSeparation(jointID), jointAtan2Tolerance)
+
+		w.SetWeldJointAngularHertz(jointID, 2.0)
+		require.InDelta(t, 0.0, w.JointAngularSeparation(jointID), 0)
+	})
 }
 
 func TestJointEvents(t *testing.T) {
