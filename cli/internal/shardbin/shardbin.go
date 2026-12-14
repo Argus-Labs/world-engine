@@ -251,16 +251,26 @@ func Diagnostics(stderr []byte) string {
 	return string(bytes.TrimSpace(bytes.Join(lines, []byte("\n"))))
 }
 
-// Patterns returns one generation pattern per distinct shard directory. Replicas and
-// multiple IDs sharing a package use the same lock.
-func Patterns(cfg worldtoml.Config) []string {
-	var patterns []string
+// Packages returns the distinct entry points in declaration order. Replicas
+// and multiple IDs sharing a directory build the same executable.
+func Packages(cfg worldtoml.Config) []string {
+	var packages []string
 
 	for _, shard := range cfg.Shards {
-		pattern := strings.TrimSuffix(PackageOf(shard), "/") + "/..."
-		if !slices.Contains(patterns, pattern) {
-			patterns = append(patterns, pattern)
+		name := PackageOf(shard)
+		if !slices.Contains(packages, name) {
+			packages = append(packages, name)
 		}
+	}
+
+	return packages
+}
+
+// Patterns returns one generation pattern per distinct shard directory.
+func Patterns(cfg worldtoml.Config) []string {
+	patterns := Packages(cfg)
+	for i, name := range patterns {
+		patterns[i] = strings.TrimSuffix(name, "/") + "/..."
 	}
 
 	return patterns

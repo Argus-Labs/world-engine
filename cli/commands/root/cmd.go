@@ -35,7 +35,7 @@ type Cmd struct {
 	Setup SetupCmd `cmd:"" group:"Develop" help:"Create a project from a template"`
 	Dev   DevCmd   `cmd:"" group:"Develop" help:"Run one shard locally without Docker"`
 	Gen   gen.Cmd  `cmd:"" group:"Develop" help:"Update wire locks, Go codecs and protobuf files"`
-	Check CheckCmd `cmd:"" group:"Develop" help:"Check generation, run tests and enforce determinism rules"`
+	Check CheckCmd `cmd:"" group:"Develop" help:"Check generation, build shards, run tests and enforce determinism rules"`
 
 	Schedule schedule.Cmd `cmd:"" group:"Inspect" help:"Show system order and data access"`
 	Debug    debugger.Cmd `cmd:"" group:"Inspect" help:"Inspect and control live shards"                    aliases:"db"`

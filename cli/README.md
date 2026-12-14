@@ -28,8 +28,10 @@ stack is unreleased.
   lock, Go codecs and protobuf schema. The command checks each shard tree in
   `world.toml` separately. Pass packages explicitly for a custom layout, for example
   `world gen ./server/...`. An explicit list shares a single lock.
-- Run `world check` to check generated files without rewriting them, run
-  `go test ./...` and enforce determinism rules. It stops at the first failure.
+- Run `world check` to check generated files, build each shard without leaving
+  binaries behind, run `go test ./...` and enforce determinism rules. It stops
+  at the first failure. The JSON report names these steps `gen`, `build`, `test`
+  and `vet`. Match on the step name when parsing a report.
   Use `world vet --json` for structured findings and `world schedule` for system order.
 - For a release, use `world check --race --released origin/main --json`. Fetch the
   revision first. The race detector needs a supported platform with cgo enabled.

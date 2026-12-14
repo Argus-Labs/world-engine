@@ -27,7 +27,7 @@ Run these in the project directory. None of them needs Docker.
   and Go race detection. Confirm the report compared each existing lock. For a moved lock
   pass `--released <tag>:<old-path>` with the corresponding shard packages to `world gen --check`.
 - For system changes, inspect stage order with `world schedule [shard] --json`.
-- `world check` checks generated files, runs tests and enforces the determinism rules.
+- `world check` checks generated files, builds each shard, runs tests and enforces determinism.
 - **Generated files:** never edit `world.lock`, `wire.gen.go` or the `.proto` file by hand.
   Commit all three with the change that caused them.
 - **A breaking change:** `world gen` refuses a change that breaks the wire protocol (a removed or

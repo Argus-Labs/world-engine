@@ -84,7 +84,11 @@ func TestDevLoopOnTheQuickstart(t *testing.T) {
 
 	out, status = p.world(t, "check", "--json")
 	require.Zero(t, status, out)
-	assert.JSONEq(t, `[{"name":"gen","ok":true},{"name":"test","ok":true},{"name":"vet","ok":true}]`, out)
+	assert.JSONEq(
+		t,
+		`[{"name":"gen","ok":true},{"name":"build","ok":true},{"name":"test","ok":true},{"name":"vet","ok":true}]`,
+		out,
+	)
 
 	// --- The shard runs with a journal and takes one Collect from a player.
 	ctx, cancel := context.WithTimeout(t.Context(), devLoopCommandTimeout)

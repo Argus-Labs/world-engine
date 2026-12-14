@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/cli/internal/shardbin"
+	"github.com/argus-labs/world-engine/cli/internal/worldtoml"
 )
 
 // project writes a project directory with the given world.toml and returns it.
@@ -295,4 +296,17 @@ func TestDevPackageAuth(t *testing.T) {
 	dir := project(t, oneShard+"\n[auth]\nmode = \"argus\"\n")
 	_, err := shardbin.ResolveDev(dir, pkg)
 	require.ErrorContains(t, err, "url is required")
+}
+
+func TestPackagesAndPatternsShareDistinctShardRoots(t *testing.T) {
+	t.Parallel()
+
+	cfg := worldtoml.Config{Shards: []worldtoml.Shard{
+		{ID: "chat"},
+		{ID: "game", Path: "server/game"},
+		{ID: "match", Path: "./server/game/"},
+		{ID: "chat"},
+	}}
+	assert.Equal(t, []string{"./shards/chat", "./server/game"}, shardbin.Packages(cfg))
+	assert.Equal(t, []string{"./shards/chat/...", "./server/game/..."}, shardbin.Patterns(cfg))
 }

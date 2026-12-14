@@ -894,7 +894,8 @@ func TestCheckReleased(t *testing.T) {
 		Detail string
 	}
 	decodeOnly(t, out, &checks)
-	require.Len(t, checks, 3)
+	require.Len(t, checks, 4)
+	require.Equal(t, "build", checks[1].Name)
 	require.Equal(t, "gen", checks[0].Name)
 	require.True(t, checks[0].OK)
 	assert.Equal(t, 2, strings.Count(checks[0].Detail, "descends from HEAD:"+lock))
@@ -905,4 +906,38 @@ func TestCheckReleased(t *testing.T) {
 	require.Len(t, checks, 1)
 	assert.False(t, checks[0].OK)
 	assert.Contains(t, checks[0].Detail, "unknown-revision")
+}
+
+func TestCheckRequiresExecutableShards(t *testing.T) {
+	p := scaffoldBasic(t)
+	main := filepath.Join(p.dir, "server", "main.go")
+	src := readFile(t, main)
+
+	for _, tc := range []struct {
+		name, from, to, want string
+	}{
+		{"library", "package main", "package library", "package main"},
+		{"missing main", "func main()", "func unfinished()", "main"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			replacement := strings.Replace(src, tc.from, tc.to, 1)
+			require.NotEqual(t, src, replacement)
+			require.NoError(t, os.WriteFile(main, []byte(replacement), 0o600))
+			out, code := p.world(t, "check", "--json")
+			require.Equal(t, 1, code, out)
+
+			var checks []struct {
+				Name   string
+				OK     bool
+				Detail string
+			}
+
+			decodeOnly(t, out, &checks)
+			require.Len(t, checks, 2, out)
+			require.True(t, checks[0].OK)
+			require.Equal(t, "build", checks[1].Name)
+			require.False(t, checks[1].OK)
+			assert.Contains(t, checks[1].Detail, tc.want)
+		})
+	}
 }

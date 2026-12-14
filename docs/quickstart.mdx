@@ -266,7 +266,7 @@ otherwise.
 world check
 ```
 
-This checks the generated files, runs `go test ./...` and runs `world vet --enforce`.
+This checks the generated files, builds each shard, runs `go test ./...` and enforces determinism with `world vet --enforce`.
 Use `world check --json` in automation. The report stops at the first failure.
 For a game that has shipped, run `world check --race --released v1.0.0` with
 your last release tag. This also checks [wire compatibility](/world/journal#types)

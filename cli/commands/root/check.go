@@ -14,6 +14,8 @@ import (
 
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/generate"
+	"github.com/argus-labs/world-engine/cli/internal/shardbin"
+	"github.com/argus-labs/world-engine/cli/internal/worldtoml"
 )
 
 type CheckCmd struct {
@@ -39,6 +41,7 @@ func (c *CheckCmd) Run(ctx context.Context) error {
 		run  func(context.Context) (string, error)
 	}{
 		{"gen", c.checkGeneration},
+		{"build", checkBuild},
 		{"test", c.checkTests},
 		{"vet", checkDeterminism},
 	} {
@@ -94,21 +97,42 @@ func (c *CheckCmd) checkGeneration(ctx context.Context) (string, error) {
 	return strings.Join(report.Notes, "\n"), err
 }
 
+// go test links its own entry point. A package can pass all of its tests
+// while the executable that world dev would start cannot be built.
+func checkBuild(ctx context.Context) (string, error) {
+	cfg, err := worldtoml.LoadDir("")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+
+	packages := shardbin.Packages(cfg)
+	if len(packages) == 0 {
+		// A package-only project has no declared entry points.
+		packages = []string{"./..."}
+	} else {
+		args := []string{"list", "-find", "-f", `{{if ne .Name "main"}}{{.ImportPath}}{{end}}`, "--"}
+
+		nonMain, err := goOutput(ctx, append(args, packages...)...)
+		if err != nil {
+			return nonMain, err
+		}
+
+		if nonMain != "" {
+			return "", fmt.Errorf("shard %s in world.toml must point to a package main", nonMain)
+		}
+	}
+
+	return goOutput(ctx, append([]string{"build", "-o", os.DevNull, "--"}, packages...)...)
+}
+
 func (c *CheckCmd) checkTests(ctx context.Context) (string, error) {
 	args := []string{"test"}
 	if c.Race {
 		args = append(args, "-race")
 	}
 
-	cmd := exec.CommandContext(ctx, "go", append(args, "./...")...) // #nosec G204 -- fixed Go test flags.
-	out, err := cmd.CombinedOutput()
-
-	if ctx.Err() != nil {
-		return "", ctx.Err()
-	}
-
-	if err != nil {
-		return strings.TrimSpace(string(out)), err
+	if detail, err := goOutput(ctx, append(args, "./...")...); err != nil {
+		return detail, err
 	}
 
 	if c.Race {
@@ -116,6 +140,22 @@ func (c *CheckCmd) checkTests(ctx context.Context) (string, error) {
 	}
 
 	return "", nil
+}
+
+// Keep successful list output separate from downloads and warnings on stderr.
+func goOutput(ctx context.Context, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "go", args...) // #nosec G204 -- fixed Go subcommands with package arguments.
+	out, err := cmd.Output()
+
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		out = append(out, exit.Stderr...)
+	}
+
+	return strings.TrimSpace(string(out)), err
 }
 
 func checkDeterminism(ctx context.Context) (string, error) {

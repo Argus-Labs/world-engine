@@ -181,8 +181,8 @@ the lock and the generated code when a type changes:
 
 Review the lock's diff like code. Before releasing a game, fetch the last release
 tag and run `world check --released <tag> --race --json`. The generation step
-checks each current lock against the released one, then tests and determinism
-checks run. Two branches can add fields independently with the same number.
+checks each current lock against the released one. The CLI then builds each
+shard, runs the tests and checks determinism. Two branches can add fields independently with the same number.
 A lock must descend from the one clients have already received.
 
 The report calls out paths that had no previous lock. Check those for moves.
