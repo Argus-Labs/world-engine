@@ -78,16 +78,29 @@ For games with one temporary entity per connected player, put
 `session.Players(5 * time.Second)` after `session.Module()` and before the
 game module. Run `world gen` to include the private roster in the lock.
 
-Give a system a `Players world.ReadSingleton[session.Roster]` field. Inside
-a command handler, look up the sender's entity before attaching gameplay state.
+Use `session.PlayerCmds[T]` in place of `world.Cmds[T]` when a command needs
+the sender’s connected player entity. Declare the command as usual with
+`world.Command[T]()`. The system receives the entity and the typed body directly.
 
 ```go
-e := s.Players.Get().Entity(cmd.Sender)
-if e.IsZero() {
-    return world.Reject("session ended")
+type Lobby struct {
+    Plays   session.PlayerCmds[Play]
+    Flights world.Write[Flight]
 }
-s.Flights.Set(e, Flight{Target: -1})
+
+func (s Lobby) Run(world.Tick) {
+    s.Plays.Each(func(player world.Entity, play Play) error {
+        s.Flights.Set(player, Flight{Target: play.Lane})
+        return nil
+    })
+}
 ```
+
+Each command still has its own rollback point. If the sender has no connected
+entity when the system runs, the command gets a `session ended` rejection and
+the callback never runs. Use `world.Cmds[T]` when a command needs only an
+identity. Systems that need to look up other players can read
+`world.ReadSingleton[session.Roster]` and call `roster.Get().Entity(id)`.
 
 The roster creates the root on connection. It owns that root and its children.
 Leave characters or other entities with independent lifetimes on separate roots.

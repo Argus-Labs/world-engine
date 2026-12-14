@@ -20,20 +20,14 @@ func Modules() []world.ModuleDef {
 
 type Play struct{ Puzzle bool }
 type Lobby struct {
-	Players world.ReadSingleton[session.Roster]
-	Joined  world.Cmds[Play]
+	Joined  session.PlayerCmds[Play]
 	Flights world.Write[Flight]
 	Gardens world.Write[Garden]
 }
 
 func (s Lobby) Run(world.Tick) {
-	s.Joined.Each(func(cmd world.Cmd[Play]) error {
-		e := s.Players.Get().Entity(cmd.Sender)
-		if e.IsZero() {
-			return world.Reject("session ended")
-		}
-
-		if cmd.Body.Puzzle {
+	s.Joined.Each(func(e world.Entity, play Play) error {
+		if play.Puzzle {
 			s.Flights.Delete(e)
 			s.Gardens.Set(e, newGarden())
 		} else {
@@ -58,21 +52,18 @@ type Gate struct {
 	Caught bool
 }
 type Fly struct {
-	Players world.ReadSingleton[session.Roster]
 	World   world.Entities
-	Turns   world.Cmds[Steer]
+	Turns   session.PlayerCmds[Steer]
 	Flights world.Write[Flight]
 	Gates   world.Emit[Gate]
 }
 
 func (s Fly) Run(world.Tick) {
-	s.Turns.Each(func(cmd world.Cmd[Steer]) error {
-		d := cmd.Body.Direction
+	s.Turns.Each(func(e world.Entity, steer Steer) error {
+		d := steer.Direction
 		if d != 1 && d != -1 {
 			return world.Reject("steer left or right")
 		}
-
-		e := s.Players.Get().Entity(cmd.Sender)
 
 		f, ok := s.Flights.Get(e)
 		if !ok || f.Done {
@@ -116,8 +107,7 @@ func (s Fly) Run(world.Tick) {
 type Garden struct{ Bloom, Moves uint32 }
 type Tap struct{ Cell uint32 }
 type Grow struct {
-	Players world.ReadSingleton[session.Roster]
-	Taps    world.Cmds[Tap]
+	Taps    session.PlayerCmds[Tap]
 	Gardens world.Write[Garden]
 }
 
@@ -143,19 +133,17 @@ func cross(cell uint32) uint32 {
 }
 
 func (s Grow) Run(world.Tick) {
-	s.Taps.Each(func(cmd world.Cmd[Tap]) error {
-		if cmd.Body.Cell >= 9 {
+	s.Taps.Each(func(e world.Entity, tap Tap) error {
+		if tap.Cell >= 9 {
 			return world.Reject("pick a flower on the board")
 		}
-
-		e := s.Players.Get().Entity(cmd.Sender)
 
 		g, ok := s.Gardens.Get(e)
 		if !ok || g.Bloom == full {
 			return world.Reject("start a garden first")
 		}
 
-		g.Bloom ^= cross(cmd.Body.Cell)
+		g.Bloom ^= cross(tap.Cell)
 		g.Moves++
 		s.Gardens.Set(e, g)
 

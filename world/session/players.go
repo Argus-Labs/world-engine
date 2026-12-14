@@ -39,6 +39,28 @@ func (r Roster) Entity(id world.Identity) world.Entity {
 	return e
 }
 
+// PlayerCmds handles commands for the sender's connected player entity.
+// Declare it as a system field in a module that runs after [Players]. Use
+// [world.Cmds] directly for commands that can run without a player entity.
+type PlayerCmds[T any] struct {
+	Commands world.Cmds[T]
+	Roster   world.ReadSingleton[Roster]
+}
+
+// Each resolves the sender through the current roster, rejecting a command
+// without a connected player. The handler runs in the command's savepoint,
+// with the same ordering and rollback rules as [world.Cmds.Each].
+func (c PlayerCmds[T]) Each(handle func(player world.Entity, body T) error) {
+	c.Commands.Each(func(cmd world.Cmd[T]) error {
+		player := c.Roster.Get().Entity(cmd.Sender)
+		if player.IsZero() {
+			return world.Reject("session ended")
+		}
+
+		return handle(player, cmd.Body)
+	})
+}
+
 // Reset clears entities but keeps connections. Replace every old ID before gameplay resumes.
 type resetPlayers struct {
 	World  world.Entities

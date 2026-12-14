@@ -23,12 +23,11 @@ type Join struct{}
 type Move struct{ Direction int32 }
 
 type Race struct {
-	Players world.ReadSingleton[session.Roster]
-	Racers  world.Write[Racer]
-	Local   world.Write[Local]
-	Prize   world.WriteSingleton[Prize]
-	Joins   world.Cmds[Join]
-	Moves   world.Cmds[Move]
+	Racers world.Write[Racer]
+	Local  world.Write[Local]
+	Prize  world.WriteSingleton[Prize]
+	Joins  session.PlayerCmds[Join]
+	Moves  session.PlayerCmds[Move]
 }
 
 func (s Race) Run(world.Tick) {
@@ -36,12 +35,7 @@ func (s Race) Run(world.Tick) {
 	s.Moves.Each(s.move)
 }
 
-func (s Race) join(cmd world.Cmd[Join]) error {
-	e := s.Players.Get().Entity(cmd.Sender)
-	if e.IsZero() {
-		return world.Reject("session ended")
-	}
-
+func (s Race) join(e world.Entity, _ Join) error {
 	if s.Racers.Has(e) {
 		return nil
 	}
@@ -71,15 +65,13 @@ func (s Race) join(cmd world.Cmd[Join]) error {
 	return nil
 }
 
-func (s Race) move(cmd world.Cmd[Move]) error {
-	e := s.Players.Get().Entity(cmd.Sender)
-
+func (s Race) move(e world.Entity, move Move) error {
 	racer, ok := s.Racers.Get(e)
 	if !ok {
 		return world.Reject("join first")
 	}
 
-	d := cmd.Body.Direction
+	d := move.Direction
 	if d != 1 && d != -1 {
 		return world.Reject("move one step")
 	}

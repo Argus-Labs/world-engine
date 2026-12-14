@@ -123,3 +123,79 @@ func TestPlayersReconnectGrace(t *testing.T) {
 	assert.False(t, w.Alive(root))
 	assert.Empty(t, w.OwnedBy(id))
 }
+
+type Add struct{ Amount int }
+type Score struct{ Points int }
+
+type scoreSystem struct {
+	Adds   session.PlayerCmds[Add]
+	Scores world.Write[Score]
+}
+
+func (s scoreSystem) Run(world.Tick) {
+	s.Adds.Each(func(e world.Entity, add Add) error {
+		score, _ := s.Scores.Get(e)
+		score.Points += add.Amount
+		s.Scores.Set(e, score)
+
+		if add.Amount < 0 {
+			return world.Reject("positive points only")
+		}
+
+		return nil
+	})
+}
+
+func TestPlayerCmds(t *testing.T) {
+	t.Parallel()
+
+	game := world.Module("game", world.Component[Score](), world.Command[Add](), world.System(scoreSystem{}))
+	w := worldtest.NewWithOptions(t, world.Options{}, session.Module(), session.Players(time.Second), game)
+	alice, bob := w.Player("alice"), w.Player("bob")
+	other := w.Spawn(alice)
+	worldtest.SendSignal(w, session.Connected{Identity: alice})
+	first := w.Send(alice, Add{Amount: 10})
+	rejected := w.Send(alice, Add{Amount: -5})
+	last := w.Send(alice, Add{Amount: 2})
+	offline := w.Send(bob, Add{Amount: 10})
+	w.Tick()
+
+	require.NoError(t, first.Err())
+	require.ErrorContains(t, rejected.Err(), "positive points only")
+	require.NoError(t, last.Err())
+	require.ErrorContains(t, offline.Err(), "session ended")
+	require.False(t, worldtest.Has[Score](w, other))
+	root := worldtest.GetSingleton[session.Roster](w).Entity(alice)
+	require.False(t, root.IsZero())
+	score, ok := worldtest.Get[Score](w, root)
+	require.True(t, ok)
+	assert.Equal(t, 12, score.Points)
+
+	worldtest.SendSignal(w, session.Disconnected{Identity: alice})
+	away := w.Send(alice, Add{Amount: 99})
+	w.Tick()
+	require.ErrorContains(t, away.Err(), "session ended")
+	require.True(t, w.Alive(root))
+
+	worldtest.SendSignal(w, session.Connected{Identity: alice})
+	back := w.Send(alice, Add{Amount: 3})
+	w.Tick()
+	require.NoError(t, back.Err())
+
+	score, ok = worldtest.Get[Score](w, root)
+	require.True(t, ok)
+	assert.Equal(t, 15, score.Points)
+
+	// The grouped fields still appear in the schedule and take part in
+	// duplicate handler and missing module checks.
+	schedule := w.Schedule()
+	sys := schedule[len(schedule)-1]
+	assert.Contains(t, sys.Reads, "players.Roster")
+	assert.Contains(t, sys.Commands, "game.Add")
+
+	_, err := world.New(game)
+	require.ErrorIs(t, err, world.ErrUndeclaredType)
+	_, err = world.NewWithOptions(world.Options{}, session.Module(), session.Players(0), game,
+		world.Module("duplicate", world.System(scoreSystem{})))
+	require.ErrorIs(t, err, world.ErrDuplicateCommandHandler)
+}
