@@ -7,12 +7,6 @@ Before drafting, filing, or updating a pull request, read and follow
 include reviewed screenshots or recordings when feasible (otherwise explain why),
 and record the premise, verification, caveats, AI authorship, and human contributions.
 
-## Go skills
-
-- Before designing, editing, or reviewing Go code, read and follow [go-development](.agents/skills/go-development/SKILL.md).
-- For Go command-line or terminal UI work, also read and follow [go-cli](.agents/skills/go-cli/SKILL.md).
-- Existing repository conventions take precedence over the skills' defaults. Keep changes scoped to the request.
-
 ## Development and verification
 
 Use the toolchain versions pinned in `.prototools` and `go.mod`. See [README.md](README.md#development) for setup. Moon task definitions live in [moon.yml](moon.yml).

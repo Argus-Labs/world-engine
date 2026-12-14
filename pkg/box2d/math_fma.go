@@ -35,9 +35,6 @@ package box2d
 // mulAdd returns a*b + c, rounding the product and the addend (no FMA).
 func mulAdd(a, b, c float64) float64 { return float64(a*b) + float64(c) }
 
-// mulSub returns a*b - c, rounding the product and the subtrahend (no FMA).
-func mulSub(a, b, c float64) float64 { return float64(a*b) - float64(c) }
-
 // dot2 returns a*b + c*d with both products rounded (no FMA).
 func dot2(a, b, c, d float64) float64 { return float64(a*b) + float64(c*d) }
 
