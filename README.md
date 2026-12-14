@@ -25,8 +25,9 @@
 
 The [quickstart](docs/quickstart.mdx) walks through a playable example. See
 [modules and systems](docs/world/systems.mdx) for the Go API and
-[clients](docs/world/clients.mdx) for Go, TypeScript, Three.js and Unity. The framework is under
-active development and its APIs can change.
+[clients](docs/world/clients.mdx) for Go, TypeScript, Three.js and Unity.
+Follow the [release and recovery checklist](docs/world/operations.mdx) to test
+a deployment. The framework is under active development and its APIs can change.
 
 ## Repository map
 

@@ -8,35 +8,31 @@ system, test it in memory and replay its inputs. Only the last step needs Docker
 
 ## Prerequisites
 
-- **Go 1.27.4** or later. Check with `go version`.
+- **Go 1.27.4** and Git. Check with `go version` and `git --version`.
 - **Docker**, only for `world start`, the last step.
 
 ## 1. Install the World CLI
 
-```bash
-go install github.com/argus-labs/world-engine/cli/cmd/world@main
-```
+Start in the World Engine checkout containing this guide. Keep this shell
+open for the next step so the template and the CLI come from the same revision.
 
-<Warning>
-  `@latest` installs the newest release, which is still the first Cardinal (World Engine v0.x,
-  documented under **Cardinal v0**). Until a release carries the framework this page describes,
-  install from `main`. A CLI that is not a release scaffolds from `main` too, pinned to the commit
-  it cloned.
-</Warning>
+```bash
+engine="$PWD"
+go install ./cli/cmd/world
+bin=$(go env GOBIN)
+export PATH="${bin:-$(go env GOPATH)/bin}:$PATH"
+```
 
 ## 2. Create a project
 
+Make a sibling directory for the game. The new project's `go.mod` points
+at this checkout through a `replace` directive. See [installation](/installation)
+for version pinning and other starters.
+
 ```bash
-world setup my-game -t bare
+cd ..
+world setup my-game -t bare --template-dir "$engine"
 cd my-game
-```
-
-To scaffold from a World Engine checkout instead, such as a branch you are working on, pass its
-directory: `world setup` then copies the template from it, and the project builds against that
-checkout through a `replace` in its `go.mod`.
-
-```bash
-world setup my-game -t bare --template-dir ~/src/world-engine
 ```
 
 `world setup` prints where the template came from and the World Engine version the project

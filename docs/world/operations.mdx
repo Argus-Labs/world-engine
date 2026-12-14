@@ -1,0 +1,109 @@
+---
+title: Release and recovery
+description: Check a game, build its server and rehearse a restart before accepting players.
+---
+
+Rehearse with the exact executable, game settings and storage you plan to
+deploy. These commands use a single-shard starter. For a project with several
+shards, build each entry point and give every running instance its own journal.
+
+## Check the release
+
+Run from the game directory. The first release has no previous wire lock.
+
+```bash
+world check --race --json
+```
+
+For subsequent releases, fetch your last release tag and pass it with
+`--released`. For example, `world check --race --released v1.0.0 --json`
+compares the current schemas to those in `v1.0.0`. Repeat the flag for
+other supported releases. A new path may mean a moved lock. Review
+[the generation report](/world/journal#types) before treating a schema as new.
+
+The report stops on the first failure. Check the exit status and read the
+step's `detail`.
+
+| Step | What it checks |
+| --- | --- |
+| `gen` | Generated schemas, Go codecs, configured client files and requested lock history |
+| `build` | Every declared shard is a main package that links successfully |
+| `test` | The project's Go tests, with the race detector when requested |
+| `vet` | Determinism rules for simulation code |
+
+Race detection needs cgo and a supported platform. Build and test the actual
+clients separately. Try two players, interrupted commands, a reconnect and a
+restart with a previously released client.
+
+## Build a single artifact
+
+`world.toml` configures the CLI. A standalone server reads
+[environment variables](/world/journal#running-a-shard). Keep the executable,
+its version output and the corresponding settings together.
+
+```bash
+mkdir -p bin
+go build -trimpath -o bin/game ./server
+export WORLD_PROJECT=my-game WORLD_SHARD_ID=game WORLD_TICK_RATE=20
+export WORLD_LISTEN=127.0.0.1:5000
+export WORLD_JOURNAL_DIR="$PWD/journal/rehearsal"
+./bin/game version
+./bin/game schedule --json
+./bin/game --json
+```
+
+Use a new journal directory for the first rehearsal. Wait for a single
+`ready` event on stdout. The process keeps running and sends logs to stderr.
+From a second terminal, check the player listener.
+
+```bash
+curl --fail --head http://127.0.0.1:5000/readyz
+curl --fail --head http://127.0.0.1:5000/livez
+```
+
+Route new connections only when [readiness](/world/journal#health-checks)
+returns 200. Allow time for journal recovery before applying liveness checks.
+A paused process can be live while it is unready.
+
+## Rehearse recovery
+
+Connect a player, change a visible value and record it. Stop the process with
+<kbd>Ctrl+C</kbd> or SIGTERM and wait for a clean exit. In the original shell,
+with the same settings, replay the stopped journal.
+
+```bash
+./bin/game replay --journal "$WORLD_JOURNAL_DIR" --json
+```
+
+Expect exit code 0, a nonzero tick count and every tick verified. A result of
+`unverified` needs investigation even when no digest diverged. Run
+`./bin/game --json` again, reconnect and confirm the value is still there.
+Test an interrupted shutdown separately on disposable storage. A client may
+have seen a later tick than the one the server recovered.
+
+Keep a copy of the complete stopped journal, including `host.json`, before
+upgrading. Only one process can own it. An upgrade following a crash may need
+[the old executable to finish recovery](/world/journal#when-a-rebuilt-shard-refuses-its-journal).
+Rehearse restoring a copy before switching builds.
+
+## Before opening the server to players
+
+- **Identify players.** The loopback example uses development identities.
+  Configure `WORLD_AUTH_MODE=ARGUS`, `WORLD_ARGUS_AUTH_URL` and
+  `WORLD_ARGUS_AUTH_GAME_ID` for [signed-in players](/world/clients#player-sign-in),
+  or supply your own authenticator. Leave debugging off. Use a gateway that
+  supports streaming responses and the transport your client uses.
+- **Measure capacity.** At 20 ticks per second, each tick has 50 ms.
+  Test peak sessions, join bursts, slow readers and journal writes together.
+  Set `WORLD_MAX_SESSIONS` from those results. It defaults to unlimited.
+  Tune pending commands and outgoing queues against the memory available.
+- **Observe the game.** Set a metrics endpoint and, if needed, a trace
+  endpoint. Watch [tick duration, overruns, journal lag, session refusals
+  and shard halts](/world/telemetry#metrics). Test your alerts with the
+  same deployment settings.
+- **Allow time to stop.** Remove the instance from routing and send SIGTERM.
+  Allow for two phases of up to `WORLD_SHUTDOWN_TIMEOUT` each, plus telemetry
+  shutdown and a margin. Measure under load before setting the supervisor's
+  termination deadline.
+- **Choose what may roll back.** Client replies can arrive before disk sync.
+  Keep actions that need permanent confirmation outside the simulation.
