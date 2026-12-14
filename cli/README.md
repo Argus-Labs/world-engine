@@ -3,18 +3,19 @@
 Build, test and debug World Engine games. The single-shard loop
 needs Go 1.27.4 and Git. Use WSL2 on Windows.
 
-## Try the rewrite from this checkout
+## Start a game from this checkout
 
 ```sh
-go install ./cli/cmd/world
-world setup my-game --template-dir .
-cd my-game
-world check
-world dev --watch
+go run ./cli/cmd/world setup ../my-game --template-dir .
+cd ../my-game
+go tool world check
+go tool world dev --watch
 ```
 
-Put `$(go env GOPATH)/bin` on your PATH. Inside a game, `world` selects the version
-pinned by its Go module. You can also call it directly with `go tool world`.
+For the shorter `world` commands below, run `go install ./cli/cmd/world` from
+the engine checkout and put your Go binary directory on `PATH`. Inside a game,
+`world` selects the version pinned in `go.mod`. You can also use `go tool world`
+throughout.
 
 Setup requires a new directory. It defaults to the basic example. Use `-t bare` for
 an empty module or `-t demo` for two shards. A local template uses a Go module

@@ -108,12 +108,12 @@ func (c *SetupCmd) Run(ctx context.Context) error {
 		fmt.Fprint(os.Stdout, "\nC# bindings: ", p.Clients.CSharp)
 	}
 
-	next := "world dev"
+	next := "dev --watch"
 	if tmpl.ShortName == "demo" {
-		next = "world start"
+		next = "start"
 	}
 
-	fmt.Fprintf(os.Stdout, "\n\n  cd %q\n  %s\n", p.Directory, next)
+	fmt.Fprintf(os.Stdout, "\n\n  cd %q\n  go tool world %s\n", p.Directory, next)
 
 	return nil
 }

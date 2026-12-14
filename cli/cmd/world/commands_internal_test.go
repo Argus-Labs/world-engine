@@ -22,7 +22,7 @@ func TestNonInteractiveCLI(t *testing.T) {
 	out, status := p.world(t)
 	require.Zero(t, status)
 	assert.Contains(t, out, "world setup my-game")
-	assert.Contains(t, out, "world dev")
+	assert.Contains(t, out, "world dev --watch")
 	assert.NotContains(t, out, "World CLI Env")
 	assert.NotContains(t, out, "mcp")
 	out, status = p.world(t, "mcp")

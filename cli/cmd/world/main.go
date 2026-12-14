@@ -31,9 +31,12 @@ func run(args []string) int {
 		args = []string{"--help"}
 	}
 
-	parser, err := kong.New(&cli,
+	parser, err := kong.New(
+		&cli,
 		kong.Name("world"),
-		kong.Description("Build and run World Engine games.\n\n  world setup my-game && cd my-game\n  world dev"),
+		kong.Description(
+			"Build and run World Engine games.\n\n  world setup my-game && cd my-game\n  world dev --watch",
+		),
 		kong.ConfigureHelp(kong.HelpOptions{Compact: true, Summary: true, NoExpandSubcommands: true, FlagsLast: true}),
 		kong.Vars{"version": version},
 	)

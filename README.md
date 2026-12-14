@@ -29,6 +29,25 @@ The [quickstart](docs/quickstart.mdx) walks through a playable example. See
 Follow the [release and recovery checklist](docs/world/operations.mdx) to test
 a deployment. The framework is under active development and its APIs can change.
 
+## Run your first game
+
+From this checkout with Go 1.27.4 and Git, create a game in a new sibling
+directory. The project pins its own CLI and uses this checkout of World Engine.
+
+```sh
+go run ./cli/cmd/world setup ../my-game --template-dir . --client typescript
+cd ../my-game
+go tool world dev --watch
+```
+
+After `Ready`, run `go tool world debug inspect --local` in a second terminal
+inside the game. Edit a Go file to regenerate bindings and start a fresh
+playtest. Run your graphical client separately. Use `--client csharp` or
+`--client typescript,csharp` for other bindings, or omit it for a server-only game.
+
+Run `go tool world check` to verify the project. To record a session for replay,
+start `go tool world dev` and run `go tool world replay --local` after stopping it.
+
 ## Repository map
 
 | To work on | Start here |
