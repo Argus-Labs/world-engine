@@ -11,6 +11,7 @@ import (
 
 	"connectrpc.com/authn"
 	"connectrpc.com/connect"
+	"github.com/MicahParks/jwkset"
 	"github.com/MicahParks/keyfunc/v3"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/rs/zerolog"
@@ -119,6 +120,7 @@ const (
 type ArgusAuthenticator struct {
 	parser  *jwt.Parser
 	keyfunc keyfunc.Keyfunc
+	refresh func(context.Context) error
 	// refreshes paces the fetches set off by tokens with unknown key IDs: see
 	// unknownKIDRefreshEvery.
 	refreshes *rate.Limiter
@@ -156,13 +158,12 @@ func (a *ArgusAuthenticator) Authenticate(ctx context.Context, req *http.Request
 		return "", authn.Errorf("Authorization header must be in format: 'Bearer <JWT>'")
 	}
 
-	lookup := &keyLookup{}
 	claims := &jwt.RegisteredClaims{}
-	token, err := a.parser.ParseWithClaims(jwtString, claims, a.key(ctx, lookup))
+	token, err := a.parser.ParseWithClaims(jwtString, claims, a.key(ctx))
 
 	switch {
-	case err != nil && lookup.err != nil:
-		a.log.Debug().Err(lookup.err).Msg("a token's signing key could not be looked up")
+	case errors.Is(err, errKeysUnavailable):
+		a.log.Debug().Err(err).Msg("a token's signing key could not be looked up")
 		return "", connect.NewError(connect.CodeUnavailable, errors.New("tokens cannot be checked now"))
 	case err == nil && !token.Valid:
 		err = errors.New("the token is not valid")
@@ -178,32 +179,32 @@ func (a *ArgusAuthenticator) Authenticate(ctx context.Context, req *http.Request
 	return world.PlayerIdentity(claims.Subject), nil
 }
 
-// keyLookup is why the signing key of one request's token could not be looked up, when it could
-// not. It is written on the goroutine that parses the token.
-type keyLookup struct {
-	err error
-}
+var errKeysUnavailable = errors.New("signing keys unavailable")
 
-// keyLookupKey is the context key of the request's keyLookup, which the JWKS fetch it sets off
-// reports a failure to.
-type keyLookupKey struct{}
-
-// key returns the jwt.Keyfunc of one request. A token with a key ID the shard does not hold
-// waits its turn for a JWKS fetch, for up to keyWait: see unknownKIDRefreshEvery. The fetch is
-// bound to the request's context, so a client that goes away does not leave it running.
-func (a *ArgusAuthenticator) key(ctx context.Context, lookup *keyLookup) jwt.Keyfunc {
-	ctx = context.WithValue(ctx, keyLookupKey{}, lookup)
-	key := a.keyfunc.KeyfuncCtx(ctx)
+// Read one key from the local set. Only a missing ID needs a fetch. Another
+// request or the periodic refresh may have installed it while we waited.
+func (a *ArgusAuthenticator) key(ctx context.Context) jwt.Keyfunc {
+	local := a.keyfunc.KeyfuncCtx(ctx)
 
 	return func(token *jwt.Token) (any, error) {
-		if kid, ok := token.Header["kid"].(string); ok && !a.holds(ctx, kid) {
-			if err := a.awaitFetch(ctx); err != nil {
-				lookup.err = fmt.Errorf("no JWKS fetch for key ID %q within %v: %w", kid, keyWait, err)
-				return nil, lookup.err
-			}
+		key, err := local(token)
+		if !errors.Is(err, jwkset.ErrKeyNotFound) {
+			return key, err
 		}
 
-		return key(token)
+		if err := a.awaitFetch(ctx); err != nil {
+			return nil, fmt.Errorf("%w: waiting for a refresh: %w", errKeysUnavailable, err)
+		}
+
+		if key, err = local(token); !errors.Is(err, jwkset.ErrKeyNotFound) {
+			return key, err
+		}
+
+		if err := a.refresh(ctx); err != nil {
+			return nil, fmt.Errorf("%w: %w", errKeysUnavailable, err)
+		}
+
+		return local(token)
 	}
 }
 
@@ -216,29 +217,12 @@ func (a *ArgusAuthenticator) awaitFetch(ctx context.Context) error {
 	return a.refreshes.Wait(ctx)
 }
 
-// holds reports whether the shard holds a key with the given ID, without fetching the JWKS.
-func (a *ArgusAuthenticator) holds(ctx context.Context, kid string) bool {
-	keys, err := a.keyfunc.Storage().KeyReadAll(ctx)
-	if err != nil {
-		return false
-	}
-
-	for _, key := range keys {
-		if key.Marshal().KID == kid {
-			return true
-		}
-	}
-
-	return false
-}
-
 // refreshOptions tunes the JWKS refresh behavior of an ArgusAuthenticator. The zero value is the
 // production behavior: keyfunc's hourly background refresh, and a fetch every
 // unknownKIDRefreshEvery at most when tokens with unknown key IDs arrive. Tests pass short
 // durations to exercise refresh promptly.
 type refreshOptions struct {
-	// refreshInterval is the period between background JWKS refreshes. Zero means the library
-	// default of one hour.
+	// refreshInterval is the period between background JWKS refreshes. Zero means one hour.
 	refreshInterval time.Duration
 	// refreshUnknownKIDEvery is the minimum interval between on-demand re-fetches triggered by a
 	// token whose key ID is not in the local key set. Zero means unknownKIDRefreshEvery.
@@ -248,8 +232,6 @@ type refreshOptions struct {
 // newArgusAuthenticator is the constructor behind NewArgusAuthenticator (called with the default
 // options) and is also used by tests with short refresh intervals. It preserves fail-fast startup:
 // if the first JWKS fetch fails, it returns an error instead of starting with an empty key set.
-// NewDefaultOverrideCtx launches the refresh goroutine before the first fetch, so the context is
-// cancelled on error to avoid leaking that goroutine.
 func newArgusAuthenticator(
 	argusAuthURL, gameID string, log zerolog.Logger, opts refreshOptions,
 ) (*ArgusAuthenticator, error) {
@@ -273,41 +255,9 @@ func newArgusAuthenticator(
 		return nil, fmt.Errorf("argus auth URL %w", err)
 	}
 
-	jwksURL := root + "/auth/jwks"
-	// NoErrorReturnFirstHTTPReq=false keeps fail-fast startup: the JWKS must be reachable to build
-	// the initial key set. NewDefaultOverrideCtx still launches the refresh goroutine before the
-	// first fetch, so the context below must be cancelled on error to avoid leaking that goroutine.
-	noErrFirstReq := false
-
-	override := keyfunc.Override{
-		Client:      &http.Client{Timeout: jwksTimeout},
-		HTTPTimeout: jwksTimeout,
-		// keyfunc runs the fetch a token with an unknown key ID sets off under this deadline.
-		RateLimitWaitMax:          jwksTimeout,
-		NoErrorReturnFirstHTTPReq: &noErrFirstReq,
-		// The authenticator paces those fetches itself (see key), so that it can tell a token it
-		// had no fetch for from one whose key the JWKS does not have. Nil would mean keyfunc's
-		// own limit of one per five minutes.
-		RefreshUnknownKID: rate.NewLimiter(rate.Inf, 1),
-		RefreshErrorHandlerFunc: func(string) func(context.Context, error) {
-			return func(ctx context.Context, err error) {
-				log.Warn().Err(err).Str("url", jwksURL).
-					Msg("Argus Auth's JWKS could not be fetched: the shard keeps the keys it has")
-
-				// A fetch that a token set off reports to its request.
-				if lookup, ok := ctx.Value(keyLookupKey{}).(*keyLookup); ok {
-					lookup.err = err
-				}
-			}
-		},
-	}
-	if opts.refreshInterval > 0 {
-		override.RefreshInterval = opts.refreshInterval
-	}
-
 	ctx, cancel := context.WithCancel(context.Background())
 
-	keyfn, err := keyfunc.NewDefaultOverrideCtx(ctx, []string{jwksURL}, override)
+	keyfn, refresh, err := argusKeys(ctx, root+"/auth/jwks", log, opts.refreshInterval)
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("failed to create keyfunc: %w", err)
@@ -320,10 +270,59 @@ func newArgusAuthenticator(
 			jwt.WithExpirationRequired(),
 		),
 		keyfunc:   keyfn,
+		refresh:   refresh,
 		refreshes: rate.NewLimiter(rate.Every(every), 1),
 		log:       log,
 		cancel:    cancel,
 	}, nil
+}
+
+// Startup, periodic refresh and on-demand refresh replace the same in-memory
+// set. A one-off fetch uses the request context and starts no background work.
+func argusKeys(
+	ctx context.Context, url string, log zerolog.Logger, interval time.Duration,
+) (keyfunc.Keyfunc, func(context.Context) error, error) {
+	if interval <= 0 {
+		interval = time.Hour
+	}
+
+	opts := jwkset.HTTPClientStorageOptions{
+		Client:      &http.Client{Timeout: jwksTimeout},
+		HTTPTimeout: jwksTimeout,
+		Storage:     jwkset.NewMemoryStorage(),
+		RefreshErrorHandler: func(_ context.Context, err error) {
+			log.Warn().Err(err).Str("url", url).
+				Msg("Argus Auth's JWKS could not be fetched: the shard keeps the keys it has")
+		},
+	}
+
+	fetch := func(ctx context.Context, every time.Duration) error {
+		cfg := opts
+		cfg.Ctx, cfg.RefreshInterval = ctx, every
+		_, err := jwkset.NewStorageFromHTTP(url, cfg)
+
+		return err
+	}
+
+	if err := fetch(ctx, interval); err != nil {
+		return nil, nil, err
+	}
+
+	keys, err := keyfunc.New(keyfunc.Options{Ctx: ctx, Storage: opts.Storage})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	refresh := func(ctx context.Context) error {
+		err := fetch(ctx, 0)
+		if err != nil {
+			opts.RefreshErrorHandler(ctx, err)
+		}
+
+		return err
+	}
+
+	return keys, refresh, nil
 }
 
 // -------------------------------------------------------------------------------------------------
