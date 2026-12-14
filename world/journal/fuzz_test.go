@@ -65,10 +65,13 @@ var fuzzCorpusOnce = sync.OnceValues(func() (*fuzzCorpus, error) {
 				return nil, err
 			}
 		}
-	}
 
-	if err := j.Sync(ctx); err != nil {
-		return nil, err
+		// Keep every snapshot boundary in the seed corpus. Without a
+		// flush, the writer can merge superseded cuts, so different fuzz
+		// workers would see different segments for the same seed number.
+		if err := j.Sync(ctx); err != nil {
+			return nil, err
+		}
 	}
 
 	corpus := &fuzzCorpus{}
