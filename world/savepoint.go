@@ -31,12 +31,6 @@ type undoEntry struct {
 	at    uint32
 }
 
-// rowRef names a row by table and dense index. Dense indexes do not move during a tick.
-type rowRef struct {
-	table uint16
-	dense int32
-}
-
 // txState is the write-tracking state every table, singleton and the entity store share.
 type txState struct {
 	// inSavepoint is set while a command runs: writes log their undo.
@@ -51,8 +45,8 @@ type txState struct {
 	track bool
 
 	log []undoEntry
-	// sysMut is every row the running system has taken through Mut so far.
-	sysMut []rowRef
+	// sysMut lists the tables the running system holds Mut pointers into.
+	sysMut []uint16
 	// imaged lists the tables whose image stack is not empty.
 	imaged []uint16
 
@@ -93,8 +87,8 @@ func (s *World) openSavepoint(ctx *systemCtx) {
 	tx := s.tx
 	tx.inSavepoint = true
 
-	for _, ref := range tx.sysMut {
-		s.tables[ref.table].captureImage(ref.dense)
+	for _, index := range tx.sysMut {
+		s.tables[index].captureHeld()
 	}
 
 	for _, cell := range ctx.writeSingletons {
@@ -132,6 +126,12 @@ func (s *World) rollbackSavepoint(ctx *systemCtx) {
 			s.ents.undoDestroy(entry.at)
 		}
 	}
+
+	// The pointers already held at entry predate every logged write. Drop
+	// tables whose only pointers were into inserts that just rolled back.
+	tx.sysMut = slices.DeleteFunc(tx.sysMut, func(index uint16) bool {
+		return !s.tables[index].restoreHeld()
+	})
 
 	// A singleton has one image per savepoint, so it needs no place in the log.
 	for _, cell := range ctx.writeSingletons {
@@ -186,8 +186,8 @@ func (s *World) closeSavepoint(ctx *systemCtx) {
 func (s *World) endSystem() {
 	tx := s.tx
 
-	for _, ref := range tx.sysMut {
-		s.tables[ref.table].base().clearSysMut(ref.dense)
+	for _, index := range tx.sysMut {
+		s.tables[index].base().clearSysMut()
 	}
 
 	tx.sysMut = tx.sysMut[:0]

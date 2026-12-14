@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"iter"
 	"reflect"
+	"slices"
 	"unsafe"
 )
 
@@ -47,6 +48,9 @@ type tableBase struct {
 	rowHash     []uint64 // each row's value hash as of the last commit
 	slotToDense []int32  // by entity index; -1 when the entity has no row
 	pagePtrs    []unsafe.Pointer
+
+	held       []int32 // dense indexes taken through Mut by this command system
+	contiguous bool    // held is a single run in dense order
 
 	tombs  []Entity // rows deleted this tick, each once, in the order they were first deleted
 	urgent []int32  // rows marked urgent this tick
@@ -141,10 +145,12 @@ func (t *tableBase) markUrgent(e Entity) {
 	}
 }
 
-func (t *tableBase) clearSysMut(d int32) {
-	if int(d) < len(t.flags) {
+func (t *tableBase) clearSysMut() {
+	for _, d := range t.held {
 		t.flags[d] &^= rowSysMut
 	}
+
+	t.held = t.held[:0]
 }
 
 // scratchRow returns a pointer to a zero row that belongs to no table.
@@ -216,8 +222,8 @@ func (t *tableBase) change() (TableChange, bool) {
 // anyTable is a table whose row type the caller does not know.
 type anyTable interface {
 	base() *tableBase
-	// captureImage saves the row at d for the savepoint that is opening.
-	captureImage(d int32)
+	captureHeld()
+	restoreHeld() bool
 	undo(kind undoKind, d int32)
 	dropImages()
 	commit(report bool)
@@ -407,8 +413,15 @@ func (t *table[T]) noteWrite(d int32, p *T, handOut bool) {
 	}
 
 	if handOut && tx.track {
+		if len(t.held) == 0 {
+			tx.sysMut = append(tx.sysMut, t.index)
+			t.contiguous = true
+		} else if d != t.held[len(t.held)-1]+1 {
+			t.contiguous = false
+		}
+
 		t.flags[d] = f | rowSysMut
-		tx.sysMut = append(tx.sysMut, rowRef{table: t.index, dense: d})
+		t.held = append(t.held, d)
 	}
 }
 
@@ -422,11 +435,46 @@ func (t *table[T]) pushImage(d int32, p *T) {
 	t.tx.logUndo(undoImage, t.index, uint32(d)) //nolint:gosec // G115: d is a dense index.
 }
 
-func (t *table[T]) captureImage(d int32) {
-	// A row inserted by a command that was rolled back is gone, but stays in the system's list.
-	if int(d) < len(t.dense) {
-		t.pushImage(d, t.ptr(d))
+// The images of rows held at command entry form the bottom of the stack.
+// Their dense indexes are stable until commit, so the held list itself is
+// their undo log. Only writes made inside the command need individual entries.
+func (t *table[T]) captureHeld() {
+	t.tx.imaged = append(t.tx.imaged, t.index)
+	t.tx.rowImages += uint64(len(t.held))
+	t.images = slices.Grow(t.images, len(t.held))[:len(t.held)]
+
+	// A system walking a table in order can copy a page at a time. A
+	// single row is cheaper to assign directly.
+	if t.contiguous && len(t.held) > 1 {
+		dst := t.images
+		for d := int(t.held[0]); len(dst) != 0; {
+			n := copy(dst, t.pages[d>>pageShift][d&pageMask:])
+			dst = dst[n:]
+			d += n
+		}
+
+		return
 	}
+
+	for i, d := range t.held {
+		t.images[i] = *t.ptr(d)
+	}
+}
+
+// After undoing the command's writes, the images left are exactly those
+// taken at entry. Pointers acquired later survive too, except for inserts
+// the rollback removed.
+func (t *table[T]) restoreHeld() bool {
+	for i := range t.images {
+		*t.ptr(t.held[i]) = t.images[i]
+	}
+
+	// Only pointers taken inside this command can refer to an undone insert.
+	n := len(t.images)
+	later := slices.DeleteFunc(t.held[n:], func(d int32) bool { return int(d) >= len(t.dense) })
+	t.held = t.held[:n+len(later)]
+
+	return len(t.held) != 0
 }
 
 func (t *table[T]) dropImages() {
@@ -741,6 +789,7 @@ func (t *table[T]) abort() {
 	}
 
 	t.dropImages()
+	t.held = t.held[:0]
 	t.live = t.live0
 	t.endTick()
 }

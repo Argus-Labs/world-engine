@@ -395,3 +395,39 @@ func TestSavepointRestoresMutPointerTakenBeforeEach(t *testing.T) {
 	assert.Equal(t, hpComp{Current: 6, Max: 20}, gotB)
 	assert.Equal(t, 4, worldtest.GetSingleton[counterSingleton](w).Value)
 }
+
+// Take pointers in a run starting inside a page and ending two pages later.
+// The first rejection also takes pointers to a new row and an existing one.
+// Only the existing row survives, and the next insert reuses the vacant slot.
+func TestSavepointAcrossPagesAndUndoneInserts(t *testing.T) {
+	t.Parallel()
+
+	h := newFzHarness(t, nil)
+	e := h.prefill(t, 220)
+
+	var pre []fzOp
+
+	for i := 10; i < 210; i++ {
+		if i%3 != 0 { // prefill leaves every third entity without an A row.
+			pre = append(pre, fzTakeA(0, e[i]))
+		}
+	}
+
+	step := h.d.build(fzSpec{
+		pre: pre,
+		cmds: []fzCmdSpec{
+			fzReject(
+				fzSetA(e[10], 500), fzSetA(e[100], 501), fzWriteA(0, 502),
+				fzSetA(e[0], 503), fzTakeA(1, e[0]), fzTakeA(2, e[1]),
+				fzSetB(e[4], 504), fzMutB(e[4], 505),
+			),
+			fzAccept(fzSetA(e[3], 600), fzTakeA(1, e[3]), fzWriteA(2, 601), fzMutB(e[1], 602)),
+			fzReject(fzWriteA(0, 700), fzWriteA(1, 701), fzWriteA(2, 702), fzDestroy(e[1])),
+			fzAccept(fzWriteA(1, 800), fzWriteA(2, 801)),
+		},
+	})
+
+	_, err := h.run(t, step, true)
+	require.NoError(t, err)
+	h.finish(t)
+}
