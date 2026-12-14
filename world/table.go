@@ -641,15 +641,19 @@ func (t *table[T]) commit(report bool) {
 		}
 	}
 
-	if report {
-		t.reportDeleted()
-	}
+	// Inserts and updates already know their addresses. Only swap-remove
+	// can move them before the change set goes out.
+	if len(t.tombs) > 0 {
+		if report {
+			t.reportDeleted()
+		}
 
-	t.compact()
+		t.compact()
 
-	if report {
-		t.resolvePtrs(t.inserted)
-		t.resolvePtrs(t.updated)
+		if report {
+			t.resolvePtrs(t.inserted)
+			t.resolvePtrs(t.updated)
+		}
 	}
 
 	t.endTick()
@@ -678,13 +682,14 @@ func (t *table[T]) commitReset(report bool) {
 func (t *table[T]) commitNew(report bool) {
 	for d := t.len0; d < len(t.dense); d++ {
 		e := t.dense[d]
-		h := t.plan.hash(hashK0, unsafe.Pointer(t.ptr(int32(d)))) //nolint:gosec // G115: d is a dense index.
+		ptr := unsafe.Pointer(t.ptr(int32(d))) //nolint:gosec // G115: d is a dense index.
+		h := t.plan.hash(hashK0, ptr)
 		t.rowHash[d] = h
 		t.acc += rowTerm(rowKey(t.seed, d, e), h)
 		t.flags[d] &= rowTomb
 
 		if report && t.flags[d] == 0 {
-			t.inserted = append(t.inserted, Row{Entity: e})
+			t.inserted = append(t.inserted, Row{Entity: e, Ptr: ptr})
 		}
 	}
 }
@@ -714,7 +719,7 @@ func (t *table[T]) commitShadowed(report bool) {
 		t.rowHash[d] = h
 
 		if report {
-			t.updated = append(t.updated, Row{Entity: e})
+			t.updated = append(t.updated, Row{Entity: e, Ptr: unsafe.Pointer(cur)})
 		}
 	}
 
