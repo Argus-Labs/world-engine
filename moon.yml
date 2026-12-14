@@ -57,6 +57,8 @@ tasks:
       go run ./cli/cmd/world gen --check --released origin/main ./internal/testgame/combat
       go run ./cli/cmd/world gen --check --released origin/main ./clients/golden/shapes ./clients/golden/shapes/depot
       go run ./cli/cmd/world gen --check --released origin/main ./clients/golden/shatter/combat
+      go run ./cli/cmd/world gen --check --released origin/main -C examples/arcade
+      go run ./cli/cmd/world gen --check --released origin/main -C examples/arena
       go run ./cli/cmd/world gen --check --released origin/main ./pkg/template/basic/shards/game/game
       go run ./cli/cmd/world gen --check --released origin/main ./pkg/template/bare-bone/shards/game/game
       go run ./cli/cmd/world gen --check --released origin/main ./pkg/template/multi-shard/shards/game/game

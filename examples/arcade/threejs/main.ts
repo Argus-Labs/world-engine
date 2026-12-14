@@ -1,4 +1,4 @@
-import { connect } from "./game.gen.ts";
+import { connect } from "./generated/game.gen.ts";
 import { bindScene, canvas, draw, pick } from "./scene.ts";
 
 const button = (id: string) => document.querySelector<HTMLButtonElement>("#" + id)!;

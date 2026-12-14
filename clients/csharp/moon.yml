@@ -61,13 +61,13 @@ tasks:
     deps: ['build']
   golden:
     description: 'Check that the golden corpus and the generated code of the sample shards are what the Go side writes'
-    command: 'go test -count 1 ./clients/...'
+    command: 'go test -count 1 ./clients/... ./examples/...'
     options:
       runFromWorkspaceRoot: true
       runInCI: true
   golden-lint:
-    description: 'Lint the Go code under clients/, which world-engine:lint (./pkg/...) does not reach'
-    command: 'golangci-lint run --timeout 10m ./clients/...'
+    description: 'Lint the Go code under clients/ and examples/, which world-engine:lint (./pkg/...) does not reach'
+    command: 'golangci-lint run --timeout 10m ./clients/... ./examples/...'
     options:
       runFromWorkspaceRoot: true
       runInCI: true

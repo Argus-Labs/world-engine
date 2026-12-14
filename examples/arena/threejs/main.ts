@@ -1,7 +1,7 @@
 import * as T from "three";
 import { Prediction } from "@argus-labs/world";
 import { bindTable } from "@argus-labs/world/three";
-import { connect } from "./game.gen.ts";
+import { connect } from "./generated/game.gen.ts";
 
 const scene = new T.Scene();
 const camera = new T.OrthographicCamera(-10, 10, 5, -5, 0.1, 100);

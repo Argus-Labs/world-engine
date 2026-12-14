@@ -250,20 +250,20 @@ number on successful dispatch.
 From a World Engine checkout with Go and Node 24 installed, run the arcade.
 
 ```bash
-cd clients/typescript
-npm ci
-npm run dev
+cd examples
+npm run setup
+npm run arcade
 ```
 
 Open the printed URL. **Sunskip** uses arrow keys or taps to steer through rings.
 **Night Bloom** flips adjacent flowers until all nine are open. The Go shard runs
 both games at 20 ticks per second. Each tab has its own development player.
-The dev command starts a fresh shard on loopback and proxies the session RPCs
+The arcade command starts a fresh shard on loopback and proxies the session RPCs
 through Vite. Stop it with Ctrl+C.
 
 To develop the client and shard independently, run `world dev` from
-`clients/typescript`. In another terminal in the same folder run
-`WORLD_URL=http://127.0.0.1:5000 npm run dev`. Vite proxies to the supplied
+`examples/arcade`. In another terminal in `examples` run
+`WORLD_URL=http://127.0.0.1:5000 npm run arcade`. Vite proxies to the supplied
 address and leaves that shard running when Vite exits. The shortcut that
 launches both processes belongs to this example. The CLI only runs the shard.
 
@@ -274,7 +274,7 @@ Copy the resulting tarball into the web app and run
 `npm install ./argus-labs-world-0.1.0.tgz`. It contains ES modules, declarations
 and the protocol. Use a bundler with BigInt support. The core SDK works without
 Three.js. For the adapter, install `three` and the matching `@types/three`.
-See `clients/typescript/proxy.ts` for a Vite streaming proxy that propagates
+See `examples/tools/proxy.ts` for a Vite streaming proxy that propagates
 an interrupted upstream connection to the SDK.
 
 From your Go project, generate one file per schema. Use the same folder in CI.
@@ -311,7 +311,7 @@ are `bigint`, and absent nested messages are `undefined`.
 
 - `connect` resolves after the full baseline arrives. It uses the page origin by
   default. Proxy `/worldengine.world.v2.SessionService/` to your shard without
-  buffering the streaming response. See `clients/typescript/dev.ts`. To use a
+  buffering the streaming response. See `examples/tools/dev.ts`. To use a
   different origin, pass `baseUrl` and configure CORS on your gateway.
 - Pass `{ gameToken }` for an authenticated session. Your app obtains the game
   token. Automatic retries reuse that token. On expiry, supply a fresh one to `connect`. The browser preview does
@@ -371,7 +371,7 @@ loop. The initial objects are available immediately. Subsequent renders create,
 update or detach objects for changed IDs. Use `bars.get(entity)` to position
 a bar relative to another object. For a moving component, supply
 `interpolate(view, { previous, current, alpha }, entity)`. It runs every frame
-after updates. See `clients/typescript/arcade/scene.ts` for an example.
+after updates. See `examples/arcade/threejs/scene.ts` for an example.
 
 Return a distinct object per entity from `create(entity, row)`. The binding
 detaches objects on removal and on `bars.dispose()`. Supply `release(view, entity)`
@@ -381,12 +381,12 @@ if your connection outlives the scene.
 
 ## Shared arena
 
-Run `npm ci && npm run arena` in `clients/typescript` with Go and Node 24
+Run `npm run setup && npm run arena` in `examples` with Go and Node 24
 installed. Open the Vite URL in two tabs, or use one tab and a Unity player.
 To use a running arena shard, set `WORLD_URL` before starting Vite.
 
 In a blank Unity 6 project with the package installed, copy
-`clients/arena/unity` into Assets. Enable the built-in IMGUI and Physics
+`examples/arena/unity` into Assets. Enable the built-in IMGUI and Physics
 modules and the legacy Input Manager (or Both). Attach `Arena` to an empty
 object, set Address to the **Unity shard address** printed by the command,
 then enter Play mode. Each instance needs a distinct development player.
@@ -396,14 +396,14 @@ player to reach the gold wins. A blocked move is corrected by the server.
 Move more than six steps apart and the other avatar leaves your view.
 Close both clients for five seconds to release the seats before a new race.
 
-- `clients/arena/game` gets the sender's entity from the session roster.
+- `examples/arena/server/game` gets the sender's entity from the session roster.
   Only its owner receives the Local component. Both players receive the Prize
   singleton, even when the racers are out of sight.
-- `clients/arena/main.go` sets `server.Options.Interest` to a factory taking
+- `examples/arena/server/main.go` sets `server.Options.Interest` to a factory taking
   the current `*world.World`. Read it only during `Visible(viewer)`.
   The viewer ID is passed there. Return root entities to include their
   children. This example scans two seats. Larger games can use a spatial index.
-- `clients/typescript/test/network.ts` simulates seeded one-way delay, jitter
+- `examples/tools/network.ts` simulates seeded one-way delay, jitter
   and stream loss. The arena test checks each client's actual tables, cuts
   the connection through Vite and verifies the same seat and winner on return.
 
@@ -435,8 +435,8 @@ var predictedX = motion.Sample(confirmedX);
 ```
 
 Handle the reply separately. The browser promise rejects for blocked moves.
-In Unity check the result's `Ok` property. See `clients/typescript/arena/main.ts`
-and `clients/arena/unity/Arena.cs` for complete examples.
+In Unity check the result's `Ok` property. See `examples/arena/threejs/main.ts`
+and `examples/arena/unity/Arena.cs` for complete examples.
 
 For remote movement, set `delayTicks: 4` on `bindTable` or `views.DelayTicks = 4`
 in Unity for rows sent every four ticks. The adapters keep up to 32 samples

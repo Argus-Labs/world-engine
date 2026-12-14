@@ -2,7 +2,7 @@
 package main
 
 import (
-	"github.com/argus-labs/world-engine/clients/arena/game"
+	"github.com/argus-labs/world-engine/examples/arena/server/game"
 	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/world/replica"
 	"github.com/argus-labs/world-engine/pkg/world/server"

@@ -2,10 +2,10 @@ organization = "examples"
 project = "arena"
 
 [clients]
-typescript = "../typescript/arena"
-csharp = "unity"
+typescript = "threejs/generated"
+csharp = "unity/Generated"
 
 [[shards]]
 id = "arena"
-path = "."
+path = "server"
 tick_rate = 20

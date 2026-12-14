@@ -65,12 +65,10 @@ gotestsum runs through `go tool`. Failing tests log a seed for reproduction. Tes
 aren't cached so randomized tests run each time.
 Go's own compilation and test caches remain enabled.
 
-To play the two [Three.js examples](docs/world/clients.mdx#javascript-and-typescript),
-run `cd clients/typescript && npm ci && npm run dev` with Node 24 and Go installed.
-The command starts the local shard and web app together. In that directory,
-`npm test` exercises the client against a real shard and `npm run build` type-checks
-the project and bundles the games. Run `npm run arena` to race a second tab
-or a Unity player on the [same shard](docs/world/clients.mdx#shared-arena).
+The [playable examples](examples/README.md) each keep their Go server, clients
+and generated bindings together. With Node 24 and Go installed, run
+`cd examples && npm run setup` once. Then run `npm run arcade` for Sunskip
+and Night Bloom, or `npm run arena` to race another browser or Unity player.
 
 Generated clients have separate projects:
 

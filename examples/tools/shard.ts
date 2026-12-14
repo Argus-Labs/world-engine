@@ -6,16 +6,16 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 // The dev server and the integration tests each get a fresh local game.
-export async function startShard(arena = false) {
-  const dir = mkdtempSync(join(tmpdir(), "world-arcade-"));
-  const binary = join(dir, process.platform === "win32" ? "arcade.exe" : "arcade");
+export async function startShard(game: "arcade" | "arena") {
+  const dir = mkdtempSync(join(tmpdir(), `world-${game}-`));
+  const binary = join(dir, process.platform === "win32" ? "server.exe" : "server");
   try {
-    execFileSync("go", ["build", "-o", binary, arena ? "../arena" : "./arcade"], { stdio: "inherit" });
+    execFileSync("go", ["build", "-o", binary, `./${game}/server`], { stdio: "inherit" });
     const child = spawn(binary, [], {
       env: {
         ...process.env,
-        WORLD_PROJECT: arena ? "arena" : "arcade",
-        WORLD_SHARD_ID: arena ? "arena" : "game",
+        WORLD_PROJECT: game,
+        WORLD_SHARD_ID: game === "arcade" ? "game" : "arena",
         WORLD_AUTH_MODE: "DEV",
         WORLD_TICK_RATE: "20",
         WORLD_LISTEN: "127.0.0.1:0",
@@ -48,7 +48,7 @@ export async function startShard(arena = false) {
       };
     }
     clearTimeout(timeout);
-    throw new Error("The arcade shard did not start");
+    throw new Error(`The ${game} shard did not start`);
   } catch (error) {
     rmSync(dir, { recursive: true, force: true });
     throw error;

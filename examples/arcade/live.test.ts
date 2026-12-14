@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { network } from "./network.ts";
+import { network } from "../tools/network.ts";
 import test from "node:test";
 import { CommandError, ReplyCode } from "@argus-labs/world";
-import { connect } from "../arcade/game.gen.ts";
-import { startShard } from "../shard.ts";
+import { connect } from "./threejs/generated/game.gen.ts";
+import { startShard } from "../tools/shard.ts";
 
 test("two browser clients on a real shard", { timeout: 30000 }, async (t) => {
-  const shard = await startShard();
+  const shard = await startShard("arcade");
   t.after(() => shard.close());
   const join = (devPlayer: string) =>
     connect({ baseUrl: shard.baseUrl, devPlayer, reconnect: true, signal: t.signal });
@@ -59,7 +59,7 @@ test("two browser clients on a real shard", { timeout: 30000 }, async (t) => {
 // Cut the streaming response after a Tap reaches the shard, before delivering
 // the frame that acknowledges it. The client must replay the same sequence.
 test("a dropped reply recovers the board and completes a move once", { timeout: 30000 }, async (t) => {
-  const shard = await startShard();
+  const shard = await startShard("arcade");
   t.after(() => shard.close());
   const proxy = await network(shard.baseUrl);
   t.after(() => proxy.close());

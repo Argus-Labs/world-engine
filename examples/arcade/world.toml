@@ -2,9 +2,9 @@ organization = "examples"
 project = "arcade"
 
 [clients]
-typescript = "arcade"
+typescript = "threejs/generated"
 
 [[shards]]
 id = "game"
-path = "arcade"
+path = "server"
 tick_rate = 20

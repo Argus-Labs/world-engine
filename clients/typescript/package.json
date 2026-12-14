@@ -6,14 +6,9 @@
     "./three": "./dist/three.js"
   },
   "scripts": {
-    "build": "npm run sdk && tsc --noEmit && vite build arcade && vite build arena",
-    "test": "npm run sdk && tsx --test test/*.test.ts",
-    "dev": "npm run sdk && tsx dev.ts",
-    "gen": "go run ../../cli/cmd/world gen",
-    "gen:arena": "go run ../../cli/cmd/world gen -C ../arena",
-    "sdk": "node sdk.mjs && tsc -p tsconfig.sdk.json",
-    "prepack": "npm run sdk",
-    "arena": "npm run sdk && tsx dev.ts --arena"
+    "build": "node sdk.mjs && tsc -p tsconfig.sdk.json",
+    "test": "npm run build && tsc --noEmit && tsx --test test/*.test.ts",
+    "prepack": "npm run build"
   },
   "dependencies": {
     "@bufbuild/protobuf": "^2.10.0",
@@ -21,14 +16,11 @@
     "@connectrpc/connect-web": "^2.1.0"
   },
   "devDependencies": {
-    "@fontsource-variable/outfit": "^5.3.1",
-    "@fontsource-variable/space-grotesk": "^5.3.1",
     "@types/node": "^24",
     "@types/three": "^0.180.0",
     "three": "^0.180.0",
     "tsx": "^4",
-    "typescript": "^5.9",
-    "vite": "^7"
+    "typescript": "^5.9"
   },
   "version": "0.1.0",
   "files": [

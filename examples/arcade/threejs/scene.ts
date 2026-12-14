@@ -1,7 +1,7 @@
 import { bindTable } from "@argus-labs/world/three";
 import { Prediction, type Sample } from "@argus-labs/world";
 import * as T from "three";
-import type { connect, Payloads } from "./game.gen.ts";
+import type { connect, Payloads } from "./generated/game.gen.ts";
 
 export const canvas = document.querySelector("canvas")!;
 const renderer = new T.WebGLRenderer({ canvas, alpha: true, antialias: true });

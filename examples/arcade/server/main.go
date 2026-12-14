@@ -2,7 +2,7 @@
 package main
 
 import (
-	"github.com/argus-labs/world-engine/clients/typescript/arcade/game"
+	"github.com/argus-labs/world-engine/examples/arcade/server/game"
 	"github.com/argus-labs/world-engine/pkg/world"
 )
 

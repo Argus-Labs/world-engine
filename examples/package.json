@@ -1,0 +1,28 @@
+{
+  "name": "world-engine-examples",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "setup": "npm --prefix ../clients/typescript ci && npm --prefix ../clients/typescript run build && npm ci",
+    "arcade": "node tools/dev.ts arcade",
+    "arena": "node tools/dev.ts arena",
+    "gen": "node tools/gen.mjs",
+    "build": "tsc --noEmit && vite build arcade/threejs && vite build arena/threejs",
+    "test": "node --test */live.test.ts"
+  },
+  "dependencies": {
+    "@argus-labs/world": "file:../clients/typescript",
+    "@fontsource-variable/outfit": "^5.3.1",
+    "@fontsource-variable/space-grotesk": "^5.3.1",
+    "three": "^0.180.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "@types/three": "^0.180.0",
+    "typescript": "^5.9",
+    "vite": "^7"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

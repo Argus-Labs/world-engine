@@ -1,0 +1,44 @@
+# Playable World Engine examples
+
+Each game directory is a World project. Its `world.toml` points to the Go server and
+the generated files each client imports. The games use the [TypeScript SDK](../clients/typescript)
+and the [Unity package](../clients/csharp/unity) from this checkout.
+
+| Project | Game | Server | Clients |
+| --- | --- | --- | --- |
+| [Arcade](arcade/world.toml) | Sunskip and Night Bloom share one shard. Each player has their own glider or board. | [Go](arcade/server/game/game.go) | [Three.js](arcade/threejs/main.ts) |
+| [Arena](arena/world.toml) | Two players race for the same prize in Gold Rush. | [Go](arena/server/game/game.go) | [Three.js](arena/threejs/main.ts) · [Unity](arena/unity/Arena.cs) |
+
+## Run a game
+
+With Go and Node 24 installed, run these commands from the repository root.
+
+```sh
+cd examples
+npm run setup
+npm run arcade
+```
+
+Setup installs the example dependencies and builds the local SDK. Run it once
+after cloning or changing dependencies. After editing the SDK, rebuild it with
+`npm --prefix ../clients/typescript run build` from this folder.
+
+For Gold Rush, run `npm run arena` and open the Vite URL in two tabs.
+To use Unity as the second player, follow the [arena setup](../docs/world/clients.mdx#shared-arena).
+Copy the [whole Unity folder](arena/unity) into Assets, including `Generated/`.
+
+Both launchers start a temporary local shard. To use an existing one, set
+`WORLD_URL` to its address. For example, run `world dev` in `arcade/` and
+`WORLD_URL=http://127.0.0.1:5000 npm run arcade` in this folder.
+
+## Change the game
+
+Edit the Go types in the game's `server/game/`. Run `world gen` beside its
+`world.toml` or `npm run gen` here to regenerate both projects. Commit the
+updated lock, protocol, Go codecs and bindings together. Each game owns its
+`threejs/generated/` directory. Arena also writes `unity/Generated/`.
+
+From this folder, `npm run gen -- --check` checks for drift without writing,
+`npm run build` type-checks and bundles both games, and `npm test` runs each
+project's `live.test.ts` against a fresh Go shard. The launchers, streaming
+proxy and network simulator live in [tools](tools/).

@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { Prediction } from "@argus-labs/world";
-import { connect } from "../arena/game.gen.ts";
-import { startShard } from "../shard.ts";
+import { connect } from "./threejs/generated/game.gen.ts";
+import { startShard } from "../tools/shard.ts";
 import { createServer } from "vite";
-import { sessionProxy } from "../proxy.ts";
-import { network } from "./network.ts";
+import { sessionProxy } from "../tools/proxy.ts";
+import { network } from "../tools/network.ts";
 
 async function until(condition: () => boolean) {
   for (let n = 0; n < 200 && !condition(); n++) await wait(20);
@@ -14,7 +14,7 @@ async function until(condition: () => boolean) {
 }
 
 test("two seats, one winner, visibility, delayed input and reconnection", { timeout: 30000 }, async (t) => {
-  const shard = await startShard(true);
+  const shard = await startShard("arena");
   t.after(() => shard.close());
   const link = await network(shard.baseUrl, { delay: 50, jitter: 9, seed: 7 });
   t.after(() => link.close());

@@ -13,6 +13,7 @@ on:
   push:
     paths:
       - 'clients/**'
+      - 'examples/**'
       - 'pkg/world/**'
       - 'internal/testgame/**'
       - 'internal/playerauth/**'
@@ -27,6 +28,7 @@ on:
   pull_request:
     paths:
       - 'clients/**'
+      - 'examples/**'
       - 'pkg/world/**'
       - 'internal/testgame/**'
       - 'internal/playerauth/**'
@@ -74,7 +76,7 @@ jobs:
       - name: Check the golden corpus
         run: moon run client-csharp:golden
 
-      - name: Lint the Go code under clients/
+      - name: Lint the clients and examples
         run: moon run client-csharp:golden-lint
 
   csharp:
@@ -104,7 +106,7 @@ jobs:
         run: python3 clients/csharp/unity/pack.py
 
   typescript:
-    name: Browser client and Three.js arcade
+    name: Browser SDK and playable examples
     runs-on: nscloud-ubuntu-24.04-amd64-4x8
     defaults:
       run:
@@ -118,8 +120,12 @@ jobs:
         with:
           node-version: 24
       - run: npm ci
-      - run: npm run gen -- --check
-      - run: npm run gen:arena -- --check
-      - run: npm pack --dry-run
-      - run: npm run build
       - run: npm test
+      - run: npm pack --dry-run
+      - name: Check generated bindings and run both games against live shards
+        working-directory: examples
+        run: |
+          npm ci
+          npm run gen -- --check
+          npm run build
+          npm test
