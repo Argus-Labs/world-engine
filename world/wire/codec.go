@@ -3,6 +3,7 @@ package wire
 import (
 	"fmt"
 	"reflect"
+	"sync"
 	"unsafe"
 )
 
@@ -41,9 +42,7 @@ func (c *RowCodec) Append(b []byte, p unsafe.Pointer) []byte {
 // of the type and returns an error wrapping [ErrMalformed] for anything else; the value at p is
 // then unspecified. Strings and collections in the result are copies: b may be reused.
 func (c *RowCodec) Decode(b []byte, p unsafe.Pointer) error {
-	r := NewReader(b)
-
-	return c.decodeFrom(&r, p)
+	return c.decodeFrom(NewReader(b), p)
 }
 
 // DecodeStored is Decode for bytes this package's encoder wrote and something kept: a snapshot's
@@ -54,16 +53,29 @@ func (c *RowCodec) Decode(b []byte, p unsafe.Pointer) error {
 //
 // It is not for bytes from outside the process: what a client sends goes through Decode.
 func (c *RowCodec) DecodeStored(b []byte, p unsafe.Pointer) error {
-	r := newLaxReader(b)
-
-	return c.decodeFrom(&r, p)
+	return c.decodeFrom(newLaxReader(b), p)
 }
 
-func (c *RowCodec) decodeFrom(r *Reader, p unsafe.Pointer) error {
+// Provide a reader to the indirect decode call without a heap allocation
+// for every scalar row. Release the payload and any error before reuse.
+var readers sync.Pool //nolint:gochecknoglobals // scratch shared by all codecs
+
+func (c *RowCodec) decodeFrom(src Reader, p unsafe.Pointer) error {
+	r, ok := readers.Get().(*Reader)
+	if !ok {
+		r = new(Reader)
+	}
+
+	*r = src
+
 	c.zero(p)
 	c.decode(r, p)
 
-	return r.Err()
+	err := r.Err()
+	*r = Reader{}
+	readers.Put(r)
+
+	return err
 }
 
 // Equal reports whether the values at a and b are the same, as the core compares rows: bit for
@@ -117,7 +129,8 @@ type Generated struct {
 
 // GeneratedCodec wraps the functions `world gen` emitted for the registered type T. fingerprint
 // is the lock's fingerprint of the type when the code was generated: Bind refuses a codec whose
-// fingerprint is not the lock's, which is how stale generated code is caught.
+// fingerprint is not the lock's, which is how stale generated code is caught. The decoder
+// borrows its reader for the duration of the call.
 func GeneratedCodec[T any](
 	fingerprint uint64,
 	appendTo func(b []byte, v *T) []byte,

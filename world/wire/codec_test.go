@@ -223,6 +223,12 @@ func TestStrings(t *testing.T) {
 
 		require.NoError(t, codec.Row().DecodeStored(encoded, unsafe.Pointer(&decoded)), name)
 		assert.True(t, codec.Equal(&value, &decoded), name)
+
+		// A stored row must not relax the next live decode, and a failed
+		// decode must not leave an error or a partial value in the next one.
+		require.ErrorIs(t, codec.Decode(encoded, &decoded), wire.ErrMalformed, name)
+		require.NoError(t, codec.Decode(nil, &decoded), name)
+		assert.Equal(t, named{}, decoded, name)
 	}
 }
 
