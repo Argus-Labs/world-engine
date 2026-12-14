@@ -475,6 +475,13 @@ func (s *soak) sample(
 		if err := p.settle(); err != nil {
 			return soakSample{}, err
 		}
+
+		// Retained map capacity in a load generator would otherwise
+		// count as server heap, even after the replies have been cleared.
+		p.mu.Lock()
+		p.replies = make(map[uint64]int)
+		p.told = make(map[uint64]world.TickNum)
+		p.mu.Unlock()
 	}
 
 	// The shard has the steady sessions and no other.
