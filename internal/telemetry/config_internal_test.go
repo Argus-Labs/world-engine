@@ -136,15 +136,21 @@ func TestResolveConfig_ExporterTargetFromEnv(t *testing.T) {
 		wantInsecure bool
 	}{
 		{
-			name:         "no variables use the in-cluster groundcover default",
+			name:         "unset endpoints disable trace export",
 			env:          map[string]string{},
-			wantEndpoint: defaultEndpoint,
+			wantEndpoint: "",
 			wantInsecure: true,
 		},
 		{
 			name:         "an explicitly empty endpoint disables tracing",
 			env:          map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": ""},
 			wantEndpoint: "",
+			wantInsecure: true,
+		},
+		{
+			name:         "only the signal-specific endpoint is set",
+			env:          map[string]string{"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "traces:4317"},
+			wantEndpoint: "traces:4317",
 			wantInsecure: true,
 		},
 		{

@@ -17,7 +17,6 @@ import (
 	"github.com/argus-labs/world-engine/world/session"
 )
 
-// Keep the original instrumentation scope so existing telemetry filters still match.
 // Preserve the instrumentation scope used by deployed dashboards.
 const scopeName = "github.com/argus-labs/world-engine/pkg/world/host"
 

@@ -3,7 +3,6 @@ package telemetry
 import (
 	"io"
 	"net/url"
-	"os"
 	"strings"
 
 	"github.com/caarlos0/env/v11"
@@ -26,14 +25,8 @@ type Options struct {
 }
 
 type envConfig struct {
-	// Endpoint is the OTLP gRPC collector endpoint, either a bare host:port or a URL with a scheme.
-	// The default targets the groundcover sensor inside a Kubernetes cluster. A bare host:port is
-	// sent in plaintext unless OTEL_EXPORTER_OTLP_INSECURE says otherwise; an https:// URL enables
-	// TLS with the host's root CAs, which is what groundcover's BYOC ingestion endpoint needs.
-	// Auth headers such as groundcover's ingestion key come from the standard
-	// OTEL_EXPORTER_OTLP_HEADERS variable (for example "apikey=<ingestion-key>"). Setting the
-	// variable to an empty string disables tracing; the default is applied in loadEnvConfig because
-	// the env parser would otherwise substitute it for an explicitly empty value.
+	// Endpoint is an optional OTLP trace collector. An unset or empty
+	// endpoint disables export unless TracesEndpoint names a collector.
 	Endpoint string `env:"OTEL_EXPORTER_OTLP_ENDPOINT"`
 
 	// TracesEndpoint is the signal-specific OTLP endpoint; when set it takes precedence over Endpoint.
@@ -74,16 +67,10 @@ type envConfig struct {
 	PosthogAPIKey string `env:"POSTHOG_API_KEY"`
 }
 
-const defaultEndpoint = "groundcover-sensor.groundcover.svc.cluster.local:4317"
-
 func loadEnvConfig() (envConfig, error) {
 	var cfg envConfig
 	if err := env.Parse(&cfg); err != nil {
 		return envConfig{}, eris.Wrap(err, "failed to parse telemetry config")
-	}
-
-	if _, set := os.LookupEnv("OTEL_EXPORTER_OTLP_ENDPOINT"); !set {
-		cfg.Endpoint = defaultEndpoint
 	}
 
 	return cfg, nil
@@ -217,7 +204,7 @@ func (t exporterTarget) validate() error {
 
 // tracesExporterTarget resolves the endpoint and transport security for the trace exporter following the
 // OTel SDK environment variable spec, with one deliberate deviation: a bare host:port defaults to plaintext
-// (the spec defaults to TLS) because the default endpoint and in-cluster collectors speak plaintext gRPC.
+// (the spec defaults to TLS) for compatibility with existing in-cluster collectors.
 //
 //   - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT wins over OTEL_EXPORTER_OTLP_ENDPOINT.
 //   - A URL endpoint is secure iff its scheme is https; the insecure flags are ignored.

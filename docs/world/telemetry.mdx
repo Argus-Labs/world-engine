@@ -3,9 +3,9 @@ title: Telemetry
 description: The logs, metrics and traces a World shard exports.
 ---
 
-The host exports OpenTelemetry metrics and traces over OTLP gRPC, and writes its logs to standard
-output. The game's systems do not export anything themselves: the core reads no clock and does no
-I/O. A system logs through its `Log` handle, and the host times every system for it.
+The server writes logs to standard output. Both OpenTelemetry metrics and
+traces are opt-in and use OTLP over gRPC. A system logs through its `Log` handle.
+The server times each system and handles export outside the simulation.
 
 ## Configuration
 
@@ -14,13 +14,17 @@ The host reads the variables of package `internal/telemetry`:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | none | Where metrics go. Metrics are exported only when it is set, and never to the traces endpoint. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | `groundcover-sensor.groundcover.svc.cluster.local:4317` | Where traces go. An empty value turns tracing off. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | none | Trace collector. Leave both trace endpoints unset to disable export. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | none | A non-empty value overrides the generic trace endpoint. |
 | `OTEL_EXPORTER_OTLP_HEADERS` | | Headers for the collector, such as an ingestion key |
 | `OTEL_TRACE_SAMPLE_RATE` | `1.0` | The share of ticks traced, from `0.0` to `1.0` |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 | `LOG_FORMAT` | `json` | `json`, or `pretty` for a terminal |
 
-An endpoint is a `host:port`, sent in plaintext, or a URL: `https://` turns on TLS.
+If you previously relied on the default in-cluster collector, set the trace
+endpoint explicitly before upgrading. Metrics still need their own endpoint.
+
+An endpoint is a `host:port`, sent in plaintext, or a URL. `https://` turns on TLS.
 `OTEL_EXPORTER_OTLP_INSECURE`, and its `_TRACES_` and `_METRICS_` forms, choose plaintext or TLS for
 a `host:port`. `world start` turns tracing off and logs in the `pretty` format.
 `world dev` sends traces only if you supply a collector. With `world dev --json`,

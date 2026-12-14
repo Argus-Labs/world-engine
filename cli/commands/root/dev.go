@@ -54,11 +54,6 @@ func (c *DevCmd) Run(ctx context.Context) (runErr error) {
 		journal = filepath.Join(c.Dir, "journal", target.Instance)
 	}
 
-	// A local game has no cluster collector unless the developer supplies one.
-	if _, set := os.LookupEnv("OTEL_EXPORTER_OTLP_ENDPOINT"); !set {
-		target.Env = append(target.Env, "OTEL_EXPORTER_OTLP_ENDPOINT=")
-	}
-
 	target.Env = append(target.Env, "WORLD_LISTEN="+c.Listen, "WORLD_MANAGEMENT_LISTEN="+c.Management,
 		"WORLD_JOURNAL_DIR="+journal, fmt.Sprintf("WORLD_DEBUG=%t", c.Debug))
 	if !c.JSON {
