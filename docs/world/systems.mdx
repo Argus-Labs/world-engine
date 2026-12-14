@@ -115,6 +115,28 @@ A run reset creates fresh roots for connected players. A server restart clears
 the old roster. Games that manage their own entities can use the signals
 from `session.Module()` alone.
 
+### Test a connected player
+
+`w.Player("lee")` gives the test an identity. To exercise a handler that
+needs a connected entity, queue the same connection signal the server
+delivers. Both the signal and the command take effect on the next tick.
+For the arcade project, this starts a puzzle.
+
+```go
+w := worldtest.New(t, game.Definition())
+lee := w.Player("lee")
+worldtest.SendSignal(w, session.Connected{Identity: lee})
+play := w.Send(lee, game.Play{Puzzle: true})
+w.Tick()
+require.NoError(t, play.Err())
+
+player := worldtest.GetSingleton[session.Roster](w).Entity(lee)
+require.True(t, worldtest.Has[game.Garden](w, player))
+```
+
+Use `session.Disconnected{Identity: lee}` to simulate leaving. Call
+`w.TickN(n)` to exercise a reconnect deadline without waiting on a real clock.
+
 ### Running a module on its own
 
 For a self-contained module, pass the same value to `world.New(mod)` or

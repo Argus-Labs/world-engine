@@ -32,6 +32,17 @@ The CLI cleans up the temporary journal when the game stops. To use an existing 
 `WORLD_URL` to its address. For example, run `world dev` in `arcade/` and
 `WORLD_URL=http://127.0.0.1:5000 npm run arcade` in this folder.
 
+## Test a game rule
+
+From the repository root, run `go test ./examples/...` with Go alone.
+The [arcade test](arcade/server/game/game_test.go) switches games in one tick
+while an input from the previous game is still pending. The
+[arena test](arena/server/game/game_test.go) advances the clock to the exact
+tick a disconnected player loses their seat.
+
+Run `world check -C examples/arena` or `world check -C examples/arcade` to
+also check generated clients, build the server and enforce determinism.
+
 ## Add a browser game
 
 Create a project alongside `arcade/` with a `world.toml`, one Go shard and
