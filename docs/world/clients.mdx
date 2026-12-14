@@ -17,13 +17,24 @@ does with each message.
 
 ## Keep bindings in sync
 
-Set the client output folders once in `world.toml`. Both keys are optional.
-Paths are relative to the project, even when you run `world gen -C path/to/project`.
+For a new project, choose one or both languages during setup. The CLI generates
+bindings for every shard and saves the output folders in `world.toml`.
+
+```bash
+world setup my-game --client typescript,csharp --template-dir .
+```
+
+This example runs from a World Engine checkout. You can also pass just
+`--client typescript` or `--client csharp`. The defaults are
+`client/typescript/generated` and `client/csharp/generated`.
+
+To add a client later or move the output, edit `world.toml`. Both keys are optional.
+Paths are relative to the project, even when you run `world gen` from a subdirectory.
 
 ```toml
 [clients]
-typescript = "web/src/generated"
-csharp = "unity/Assets/Shards"
+typescript = "client/threejs/generated"
+csharp = "client/unity/Generated"
 ```
 
 Run `world gen` after changing a schema and commit the generated files.

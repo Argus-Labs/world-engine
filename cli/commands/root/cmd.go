@@ -32,9 +32,9 @@ var (
 )
 
 type Cmd struct {
-	Setup SetupCmd `cmd:"" group:"Develop" help:"Create a project from a template"`
+	Setup SetupCmd `cmd:"" group:"Develop" help:"Create a game with optional client bindings"`
 	Dev   DevCmd   `cmd:"" group:"Develop" help:"Run one shard locally without Docker"`
-	Gen   gen.Cmd  `cmd:"" group:"Develop" help:"Update wire locks, Go codecs and protobuf files"`
+	Gen   gen.Cmd  `cmd:"" group:"Develop" help:"Update wire locks, Go codecs, protobuf files and client bindings"`
 	Check CheckCmd `cmd:"" group:"Develop" help:"Check generation, build shards, run tests and enforce determinism rules"`
 
 	Schedule schedule.Cmd `cmd:"" group:"Inspect" help:"Show system order and data access"`

@@ -18,8 +18,8 @@ type Config struct {
 
 // Clients declares optional binding destinations relative to world.toml.
 type Clients struct {
-	TypeScript string `toml:"typescript" json:"typescript"`
-	CSharp     string `toml:"csharp"     json:"csharp"`
+	TypeScript string `toml:"typescript,omitempty" json:"typescript,omitempty"`
+	CSharp     string `toml:"csharp,omitempty"     json:"csharp,omitempty"`
 }
 
 // Auth configures player authentication for world dev and world start.

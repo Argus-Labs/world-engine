@@ -132,3 +132,28 @@ func TestWriteProject_RejectsSymlinkOutsideProject(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, templateWorldTOML, string(data))
 }
+
+func TestAddClients(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, worldtoml.FileName)
+	require.NoError(t, os.WriteFile(path, []byte(templateWorldTOML), 0o600))
+
+	clients := worldtoml.Clients{TypeScript: "client/my game/generated"}
+	require.NoError(t, worldtoml.AddClients(dir, clients))
+	cfg, err := worldtoml.LoadDir(dir)
+	require.NoError(t, err)
+	require.Equal(t, clients, cfg.Clients)
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(string(data), templateWorldTOML))
+	require.NotContains(t, string(data), "csharp")
+
+	require.Error(t, worldtoml.AddClients(dir, worldtoml.Clients{CSharp: "other"}))
+
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, data, after)
+}

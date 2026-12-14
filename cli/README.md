@@ -22,6 +22,12 @@ replacement pointing at your checkout. Without `--template-dir`, setup clones th
 CLI release tag, or main for a development build. Use the local option while this
 stack is unreleased.
 
+For typed client bindings, add `--client typescript`, `--client csharp` or
+`--client typescript,csharp` to setup. This generates each shard's bindings under
+`client/<language>/generated` and records the destinations in `world.toml`.
+Change those paths to match your client layout. You choose the renderer and
+run it separately. Omit `--client` for a server-only project.
+
 ## Edit and verify
 
 - Run `world gen` after changing registered types. Review and commit the generated

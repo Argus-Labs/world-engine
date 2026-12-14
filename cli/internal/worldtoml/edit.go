@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/BurntSushi/toml"
 	"github.com/rotisserie/eris"
 )
 
@@ -33,6 +34,23 @@ func SetProject(content, project string) string {
 // is missing or the edit yields an invalid world.toml (e.g. there was no project
 // line to set).
 func WriteProject(path, project string) error {
+	return edit(path, func(content string) string { return SetProject(content, project) })
+}
+
+// AddClients appends the selected binding destinations to a new project. A
+// template that already owns [clients] fails validation before anything is written.
+func AddClients(dir string, clients Clients) error {
+	var section strings.Builder
+	if err := toml.NewEncoder(&section).Encode(map[string]Clients{"clients": clients}); err != nil {
+		return eris.Wrap(err, "encode client settings")
+	}
+
+	return edit(filepath.Join(dir, FileName), func(content string) string {
+		return strings.TrimRight(content, "\r\n") + "\n\n" + section.String()
+	})
+}
+
+func edit(path string, update func(string) string) error {
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return eris.Wrap(err, "failed to open project directory")
@@ -46,12 +64,10 @@ func WriteProject(path, project string) error {
 		return eris.Wrap(err, "failed to read world.toml")
 	}
 
-	updated := SetProject(string(data), project)
+	updated := update(string(data))
 
-	// Validate before committing: catches a project we failed to set, rather than
-	// writing a placeholder or otherwise invalid world.toml.
 	if _, err := Load(strings.NewReader(updated)); err != nil {
-		return eris.Wrap(err, "world.toml is invalid after setting project")
+		return eris.Wrap(err, "world.toml is invalid after editing")
 	}
 
 	// 0600 satisfies gosec G306; world.toml is not sensitive, but stricter perms
