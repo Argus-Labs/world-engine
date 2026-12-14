@@ -38,12 +38,12 @@ export type Payloads = {
   };
 };
 
-export const project = { shardId: "game", gameId: "", authUrl: "" };
+export const project = { shardId: "game", gameId: "examples/arcade", authUrl: "" };
 
 export function connect(options: ConnectOptions) {
   return openShard(options, {
     protocolEpoch: 1,
-    schemaHash: "Jqa/+ES/w5+rZzmfCMx6EKAiJkGWq7Wpatr7sZCxqW4=",
+    schemaHash: "4qgggHYzoS0D1KmcWLDqtGtKooYNzvdL8hEeBKUh+lA=",
     descriptor: "CgpnYW1lLnByb3RvEgRnYW1lIpIBCgZGbGlnaHQSEgoETGFuZRgBIAEoEVIETGFuZRIWCgZUYXJnZXQYAiABKBFSBlRhcmdldBIaCghQcm9ncmVzcxgDIAEoDVIIUHJvZ3Jlc3MSFAoFU2NvcmUYBCABKA1SBVNjb3JlEhYKBk1pc3NlcxgFIAEoDVIGTWlzc2VzEhIKBERvbmUYBiABKAhSBERvbmUiNAoGR2FyZGVuEhQKBUJsb29tGAEgASgNUgVCbG9vbRIUCgVNb3ZlcxgCIAEoDVIFTW92ZXMiNgoER2F0ZRIWCgZQbGF5ZXIYASABKAlSBlBsYXllchIWCgZDYXVnaHQYAiABKAhSBkNhdWdodCIeCgRQbGF5EhYKBlB1enpsZRgBIAEoCFIGUHV6emxlIiUKBVN0ZWVyEhwKCURpcmVjdGlvbhgBIAEoEVIJRGlyZWN0aW9uIhkKA1RhcBISCgRDZWxsGAEgASgNUgRDZWxsIi8KEXNlc3Npb25fQ29ubmVjdGVkEhoKCElkZW50aXR5GAEgASgJUghJZGVudGl0eSIyChRzZXNzaW9uX0Rpc2Nvbm5lY3RlZBIaCghJZGVudGl0eRgBIAEoCVIISWRlbnRpdHkiMwoPc2Vzc2lvbl9TdGFydGVkEiAKC1N0cmVhbUVwb2NoGAEgASgEUgtTdHJlYW1FcG9jaGIGcHJvdG8z",
   }, (s) => ({
     tables: {

@@ -1,0 +1,7 @@
+organization = "examples"
+project = "arcade"
+
+[[shards]]
+id = "game"
+path = "arcade"
+tick_rate = 20

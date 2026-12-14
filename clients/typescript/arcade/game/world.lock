@@ -39,6 +39,11 @@ command game.Tap = 6 {
   Cell uint32 = 1
 }
 
+singleton players.Roster = 10 {
+  Members map<string,entity> = 1
+  AwayUntil map<string,uint64> = 2
+}
+
 signal session.Connected = 7 {
   Identity string = 1
 }
@@ -52,3 +57,4 @@ signal session.Started = 9 {
 }
 
 revision ea5f44a7d7176f982e6e13766413387c7fdf94749b67f599a15fd186a74f9c97 epoch 1 schema 26a6bff844bfc39fab67399f08cc7a10a022264196abb5a96adafbb190b1a96e
+revision f42579c325988501143f232a8834a63ca47f6bb5994a9d05c3b7c2d91bc139e1 epoch 1 schema e2a820807633a12d03d4a99c58b0eab46b4aa2860dcef74bf2111e04a521fa50

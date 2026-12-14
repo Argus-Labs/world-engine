@@ -180,6 +180,12 @@ both games at 20 ticks per second. Each tab has its own development player.
 The dev command starts a fresh shard on loopback and proxies the session RPCs
 through Vite. Stop it with Ctrl+C.
 
+To develop the client and shard independently, run `world dev` from
+`clients/typescript`. In another terminal in the same folder run
+`WORLD_URL=http://127.0.0.1:5000 npm run dev`. Vite proxies to the supplied
+address and leaves that shard running when Vite exits. The shortcut that
+launches both processes belongs to this example. The CLI only runs the shard.
+
 ### Connect your own game
 
 The browser client is a local TypeScript package. Run `npm ci` in the checkout's
@@ -213,8 +219,9 @@ game.close();
 ```
 
 The example uses your own `showWelcome` and `drawPlayer` functions. A table is a
-read-only map keyed by the full `bigint` entity ID. Use `table.first()` when a
-player sees only one row. Read a singleton with `game.singletons.Presence()`.
+read-only map keyed by the full `bigint` entity ID. Use `table.only()` for a table
+with at most one visible row. It returns `undefined` for an empty table and
+throws if the assumption is violated. Use `get(entity)` for multiple rows. Read a singleton with `game.singletons.Presence()`.
 The bindings preserve protobuf field names. Go `int` and other 64-bit values
 are `bigint`, and absent nested messages are `undefined`.
 
@@ -223,18 +230,33 @@ are `bigint`, and absent nested messages are `undefined`.
   buffering the streaming response. See `clients/typescript/dev.ts`. To use a
   different origin, pass `baseUrl` and configure CORS on your gateway.
 - Pass `{ gameToken }` for an authenticated session. Your app obtains the game
-  token and supplies a fresh one when it reconnects. The browser preview does
+  token. Automatic retries reuse that token. On expiry, supply a fresh one to `connect`. The browser preview does
   not implement the Argus sign-in UI or token renewal.
 - Use `onFrame(tick, reset)` in the connection options for frame notifications.
   A reset means you should discard cached visuals for old entity IDs.
   Read the latest rows from your render loop independently of the tick rate.
+- `table.watch(render)` returns an unsubscribe function. It calls `render` once
+  after a complete baseline or a frame that updates the table. Read the initial
+  state when `connect` resolves.
+- `table.sample(entity)` returns `{ previous, current, alpha }` or `undefined`
+  for an absent row. Omit the entity for a single-row table. Sampling enables
+  history on that table. The weight advances from zero to one over one server
+  tick using `game.tickRate`. Blend positions in your renderer and use current
+  values directly for discrete changes like a new gate in Sunskip.
 - A command resolves after its effects have been applied. A refusal rejects with
   a `CommandError` from `@argus-labs/world`. The client batches commands and rejects
   new submissions when the oldest unanswered sequence is 128 commands behind.
 - Pass an `AbortSignal` as `signal` to cancel, or call `game.close()`.
   `await game.closed` returns an error on interruption and `undefined` on intentional
-  close. Pending commands fail. Reconnecting starts a fresh session. A lost reply
-  does not tell you whether the command ran, so check state before trying again.
+  close. Pending commands fail when the session ends.
+- Set `reconnect: true` to retry transient interruptions after the first baseline.
+  The client makes up to six attempts with increasing delays. Use
+  `onStatus` to pause input while reconnecting. The client retains table references,
+  replaces their contents from the new baseline and resends pending commands
+  only when the shard recognizes the previous sequence space. Otherwise pending
+  commands fail with unknown outcomes. Check the new state before retrying.
+  A replaced session stays closed. Your game controls how long player state
+  survives a disconnect through the [session roster](/world/systems#session-roster).
 
 The published `@argus-labs/sdk` speaks the earlier Cardinal v1 protocol.
 The browser preview uses World v2 with Connect Subscribe and Send.

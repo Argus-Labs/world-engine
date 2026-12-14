@@ -12,7 +12,8 @@ const status = document.getElementById("status")!;
 const feedback = document.getElementById("feedback")!;
 let game: Awaited<ReturnType<typeof connect>> | undefined;
 let notice: number;
-let pending = false;
+let pending: "garden" | "flight" | undefined;
+let reconnecting = false;
 
 function message(text: string) {
   clearTimeout(notice);
@@ -24,6 +25,7 @@ function message(text: string) {
 
 function stopped() {
   game = undefined;
+  reconnecting = false;
   status.classList.remove("live");
   status.textContent = "Offline";
   title.textContent = "Disconnected";
@@ -39,17 +41,27 @@ async function join() {
   play.disabled = true;
   try {
     const random = crypto.getRandomValues(new Uint32Array(2)).join("-");
-    game = await connect({ devPlayer: "guest-" + random });
+    game = await connect({
+      devPlayer: "guest-" + random,
+      reconnect: true,
+      onStatus(state) {
+        reconnecting = state === "reconnecting";
+        status.classList.toggle("live", !reconnecting);
+        status.textContent = reconnecting ? "Reconnecting" : "Live";
+        play.disabled = !!pending || reconnecting;
+        if (reconnecting) message("Reconnecting…");
+        else message("");
+      },
+    });
     document.body.classList.remove("offline");
     game.closed.then((error) => {
       if (error) stopped();
     });
     game.events.Gate(({ Caught }) => {
       message(Caught ? "+1 ring" : "Miss");
-      update();
     });
-    status.classList.add("live");
-    status.textContent = "Live";
+    game.tables.Garden.watch(update);
+    game.tables.Flight.watch(update);
     play.disabled = false;
     update();
   } catch {
@@ -59,8 +71,8 @@ async function join() {
 
 function update() {
   if (!game) return;
-  const garden = game.tables.Garden.first();
-  const flight = game.tables.Flight.first();
+  const garden = game.tables.Garden.only();
+  const flight = game.tables.Flight.only();
   document.body.classList.toggle("night", !!garden);
   sun.setAttribute("aria-pressed", String(!garden));
   bloom.setAttribute("aria-pressed", String(!!garden));
@@ -89,27 +101,29 @@ function update() {
 }
 
 async function start(puzzle: boolean) {
-  if (!game || pending) return;
-  pending = true;
+  if (!game || pending || reconnecting) return;
+  pending = puzzle ? "garden" : "flight";
   play.disabled = true;
   message("");
   try {
     await game.commands.Play({ Puzzle: puzzle });
-    update();
   } catch (error) {
     message(String(error));
   } finally {
-    pending = false;
-    play.disabled = false;
+    pending = undefined;
+    play.disabled = reconnecting;
   }
 }
 
-async function steer(Direction: number) {
-  if (pending || !game) return;
-  const flight = game.tables.Flight.first();
-  if (!flight || flight.Done) await start(false);
-  if (game?.tables.Flight.first()?.Done === false)
-    game.commands.Steer({ Direction }).catch((error) => message(String(error)));
+function steer(Direction: number) {
+  if (!game || reconnecting || pending === "garden") return;
+  if (!pending) {
+    if (game.tables.Garden.size) return;
+    const flight = game.tables.Flight.only();
+    if (!flight || flight.Done) void start(false);
+  }
+  // The shard runs Play before Steer, even when both arrive in one tick.
+  game.commands.Steer({ Direction }).catch((error) => message(String(error)));
 }
 
 sun.onclick = () => {
@@ -122,30 +136,27 @@ play.onclick = () => (game ? void start(!!game.tables.Garden.size) : void join()
 button("left").onclick = () => steer(-1);
 button("right").onclick = () => steer(1);
 window.addEventListener("keydown", (e) => {
-  if (e.repeat || game?.tables.Garden.size) return;
+  if (e.repeat) return;
   if (e.key === "ArrowLeft" || e.key === "a") steer(-1);
   if (e.key === "ArrowRight" || e.key === "d") steer(1);
 });
 canvas.addEventListener("pointerdown", (e) => {
-  if (!game) return;
-  const garden = game.tables.Garden.first();
-  if (!garden) {
+  if (!game || reconnecting) return;
+  const garden = game.tables.Garden.only();
+  if (!garden || pending === "flight") {
     steer(e.clientX < innerWidth / 2 ? -1 : 1);
     return;
   }
   const Cell = pick(e.clientX, e.clientY);
   if (Cell >= 0 && garden.Bloom !== 511)
-    game.commands
-      .Tap({ Cell })
-      .then(update)
-      .catch((error) => message(String(error)));
+    game.commands.Tap({ Cell }).catch((error) => message(String(error)));
 });
 
 function render(time: number) {
-  const garden = game?.tables.Garden.first();
-  const flight = game?.tables.Flight.first();
+  const garden = game?.tables.Garden.only();
+  const flight = game?.tables.Flight.sample();
 
-  draw(time, garden, flight);
+  draw(time, garden, flight, game?.tickRate);
   requestAnimationFrame(render);
 }
 requestAnimationFrame(render);

@@ -1,3 +1,4 @@
+import type { Sample } from "@argus-labs/world";
 import * as T from "three";
 import type { Payloads } from "./game.gen.ts";
 
@@ -205,7 +206,12 @@ resize();
 window.addEventListener("resize", resize);
 
 let last = 0;
-export function draw(time: number, garden?: Payloads["game.Garden"], flight?: Payloads["game.Flight"]) {
+export function draw(
+  time: number,
+  garden?: Payloads["game.Garden"],
+  sample?: Sample<Payloads["game.Flight"]>,
+  tickRate = 20,
+) {
   const dt = Math.min(0.06, (time - last) / 1000);
   last = time;
   if (garden) {
@@ -218,17 +224,19 @@ export function draw(time: number, garden?: Payloads["game.Garden"], flight?: Pa
     renderer.render(night, overhead);
     return;
   }
+  const flight = sample?.current;
   const x = (flight?.Lane ?? 0) * 2.45;
   glider.position.x = T.MathUtils.damp(glider.position.x, x, 15, dt);
   glider.rotation.z = (glider.position.x - x) * 0.22;
   glider.position.y = 1.38 + Math.sin(time * 0.003) * 0.065;
-  const depth = -18 * (1 - (flight?.Progress ?? 37) / 100);
-  ring.position.x = (flight?.Target ?? 0) * 2.45;
-  ring.position.y = 1.38;
-  // Smooth the 20 Hz approach without interpolating between different gates.
-  ring.position.z = depth < ring.position.z ? depth : T.MathUtils.damp(ring.position.z, depth, 32, dt);
+  // Only interpolate motion within one gate. A lower progress starts a new ring.
+  let progress = flight?.Progress ?? 37;
+  if (sample && sample.previous.Progress <= progress) {
+    progress = T.MathUtils.lerp(sample.previous.Progress, progress, sample.alpha);
+  }
+  ring.position.set((flight?.Target ?? 0) * 2.45, 1.38, -18 * (1 - progress / 100));
   ring.rotation.z = time * 0.00055;
-  const speed = flight && !flight.Done ? (2 + Math.floor(flight.Score / 3)) * 3.6 : 1;
+  const speed = flight && !flight.Done ? ((2 + Math.floor(flight.Score / 3)) * tickRate * 18) / 100 : 1;
   for (const part of scenery) {
     part.position.z += speed * dt;
     if (part.position.z > 10) part.position.z -= 60;

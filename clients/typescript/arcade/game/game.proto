@@ -7,6 +7,9 @@ syntax = "proto3";
 
 package game;
 
+// Private components and singletons, and the structs only they hold, are left out: no client
+// receives them.
+
 // The component game.Flight, type ID 1.
 message Flight {
   sint32 Lane = 1;

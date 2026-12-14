@@ -2,13 +2,15 @@
 package game
 
 import (
+	"time"
+
 	"github.com/argus-labs/world-engine/pkg/world"
 	"github.com/argus-labs/world-engine/pkg/world/session"
 )
 
 //world:game
 func Modules() []world.ModuleDef {
-	return []world.ModuleDef{session.Module(), world.Module("game",
+	return []world.ModuleDef{session.Module(), session.Players(5 * time.Second), world.Module("game",
 		world.Component[Flight](world.Owner), world.Component[Garden](world.Owner),
 		world.Command[Play](), world.Command[Steer](), world.Command[Tap](),
 		world.Event[Gate](world.To(func(g Gate) world.Identity { return g.Player })),
@@ -18,47 +20,29 @@ func Modules() []world.ModuleDef {
 
 type Play struct{ Puzzle bool }
 type Lobby struct {
-	World   world.Entities
+	Players world.ReadSingleton[session.Roster]
 	Joined  world.Cmds[Play]
-	Left    world.Recv[session.Disconnected]
-	Started world.Recv[session.Started]
 	Flights world.Write[Flight]
 	Gardens world.Write[Garden]
 }
 
 func (s Lobby) Run(world.Tick) {
-	if s.Started.Len() > 0 {
-		for e := range s.Flights.All() {
-			s.World.Destroy(e)
-		}
-
-		for e := range s.Gardens.All() {
-			s.World.Destroy(e)
-		}
-	}
-
-	for signal := range s.Left.All() {
-		s.clear(signal.Identity)
-	}
-
 	s.Joined.Each(func(cmd world.Cmd[Play]) error {
-		s.clear(cmd.Sender)
+		e := s.Players.Get().Entity(cmd.Sender)
+		if e.IsZero() {
+			return world.Reject("session ended")
+		}
 
-		e := s.World.Spawn(cmd.Sender)
 		if cmd.Body.Puzzle {
+			s.Flights.Delete(e)
 			s.Gardens.Set(e, newGarden())
 		} else {
+			s.Gardens.Delete(e)
 			s.Flights.Set(e, Flight{Target: -1})
 		}
 
 		return nil
 	})
-}
-
-func (s Lobby) clear(owner world.Identity) {
-	for e := range s.World.OwnedBy(owner) {
-		s.World.Destroy(e)
-	}
 }
 
 // Sunskip. Catch eight before missing three.
@@ -74,6 +58,7 @@ type Gate struct {
 	Caught bool
 }
 type Fly struct {
+	Players world.ReadSingleton[session.Roster]
 	World   world.Entities
 	Turns   world.Cmds[Steer]
 	Flights world.Write[Flight]
@@ -87,16 +72,17 @@ func (s Fly) Run(world.Tick) {
 			return world.Reject("steer left or right")
 		}
 
-		for e := range s.World.OwnedBy(cmd.Sender) {
-			if f, ok := s.Flights.Get(e); ok && !f.Done {
-				f.Lane = max(-1, min(1, f.Lane+d))
-				s.Flights.Set(e, f)
+		e := s.Players.Get().Entity(cmd.Sender)
 
-				return nil
-			}
+		f, ok := s.Flights.Get(e)
+		if !ok || f.Done {
+			return world.Reject("start a flight first")
 		}
 
-		return world.Reject("start a flight first")
+		f.Lane = max(-1, min(1, f.Lane+d))
+		s.Flights.Set(e, f)
+
+		return nil
 	})
 
 	for e, f := range s.Flights.All() {
@@ -130,7 +116,7 @@ func (s Fly) Run(world.Tick) {
 type Garden struct{ Bloom, Moves uint32 }
 type Tap struct{ Cell uint32 }
 type Grow struct {
-	World   world.Entities
+	Players world.ReadSingleton[session.Roster]
 	Taps    world.Cmds[Tap]
 	Gardens world.Write[Garden]
 }
@@ -162,16 +148,17 @@ func (s Grow) Run(world.Tick) {
 			return world.Reject("pick a flower on the board")
 		}
 
-		for e := range s.World.OwnedBy(cmd.Sender) {
-			if g, ok := s.Gardens.Get(e); ok && g.Bloom != full {
-				g.Bloom ^= cross(cmd.Body.Cell)
-				g.Moves++
-				s.Gardens.Set(e, g)
+		e := s.Players.Get().Entity(cmd.Sender)
 
-				return nil
-			}
+		g, ok := s.Gardens.Get(e)
+		if !ok || g.Bloom == full {
+			return world.Reject("start a garden first")
 		}
 
-		return world.Reject("start a garden first")
+		g.Bloom ^= cross(cmd.Body.Cell)
+		g.Moves++
+		s.Gardens.Set(e, g)
+
+		return nil
 	})
 }

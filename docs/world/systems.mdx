@@ -72,6 +72,34 @@ After checking the error you can inspect `w.Schema()` and `w.Schedule()` and sti
 The first tick or state access starts a local simulation. Calling `Run` after that returns
 `world.ErrWorldStarted`. Create another world from the same definition to serve it.
 
+### Session roster
+
+For games with one temporary entity per connected player, put
+`session.Players(5 * time.Second)` after `session.Module()` and before the
+game module. Run `world gen` to include the private roster in the lock.
+
+Give a system a `Players world.ReadSingleton[session.Roster]` field. Inside
+a command handler, look up the sender's entity before attaching gameplay state.
+
+```go
+e := s.Players.Get().Entity(cmd.Sender)
+if e.IsZero() {
+    return world.Reject("session ended")
+}
+s.Flights.Set(e, Flight{Target: -1})
+```
+
+The roster creates the root on connection. It owns that root and its children.
+Leave characters or other entities with independent lifetimes on separate roots.
+Switching games can replace components on the same root.
+
+On disconnect the player immediately becomes unavailable to `Entity`. The root
+remains in the simulation during the grace period, so systems can keep updating
+it. A reconnect before expiry reuses it. Pass zero for immediate cleanup.
+A run reset creates fresh roots for connected players. A server restart clears
+the old roster. Games that manage their own entities can use the signals
+from `session.Module()` alone.
+
 ### Running a module on its own
 
 For a self-contained module, pass the same value to `world.New(mod)` or

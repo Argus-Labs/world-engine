@@ -9,19 +9,84 @@ import type {
   TickFrame,
 } from "@argus-labs/proto/worldengine/world/v2/frame_pb.js";
 
+export type Sample<T> = { previous: T; current: T; alpha: number };
+
 class Rows<T> extends Map<bigint, T> {
+  private watchers = new Set<() => void>();
+  private previous?: Map<bigint, T>;
+  private dirty = false;
+  constructor(private clock: Mirror) {
+    super();
+  }
+
   first(): T | undefined {
     return this.values().next().value;
   }
+
+  private singleKey() {
+    if (this.size > 1) throw new Error("Expected at most one row. Select an entity ID instead.");
+    return this.keys().next().value;
+  }
+
+  only(): T | undefined {
+    const key = this.singleKey();
+    return key === undefined ? undefined : this.get(key);
+  }
+
+  // Allocate history only for tables the renderer samples.
+  sample(key = this.singleKey()): Sample<T> | undefined {
+    this.previous ??= new Map();
+    if (key === undefined) return;
+    const current = this.get(key);
+    if (current === undefined) return;
+    const previous = this.previous.get(key);
+    return {
+      previous: previous ?? current,
+      current,
+      alpha: previous === undefined ? 1 : this.clock.alpha(),
+    };
+  }
+
+  watch(handler: () => void) {
+    this.watchers.add(handler);
+    return () => this.watchers.delete(handler);
+  }
+
+  begin(reset: boolean) {
+    this.previous?.clear();
+    if (reset) {
+      this.clear();
+      this.dirty = true;
+    }
+  }
+
+  put(key: bigint, value: T) {
+    const old = this.get(key);
+    if (this.previous && old !== undefined && !this.previous.has(key)) this.previous.set(key, old);
+    this.set(key, value);
+    this.dirty = true;
+  }
+
+  remove(key: bigint) {
+    if (this.delete(key)) this.dirty = true;
+    this.previous?.delete(key);
+  }
+
+  publish() {
+    if (!this.dirty) return;
+    this.dirty = false;
+    for (const watcher of this.watchers) watcher();
+  }
 }
 
-export type TableView<T> = ReadonlyMap<bigint, T> & Pick<Rows<T>, "first">;
+export type TableView<T> = ReadonlyMap<bigint, T> & Pick<Rows<T>, "first" | "only" | "sample" | "watch">;
 
 // Keep the map object stable when a new baseline replaces its contents.
 type Table = {
   put(key: bigint, bytes: Uint8Array): void;
   remove(key: bigint): void;
-  clear(): void;
+  begin(reset: boolean): void;
+  publish(): void;
 };
 
 function applyRows(batch: TableUpserts | TableDeletes, table?: Table) {
@@ -45,15 +110,43 @@ export class Mirror {
   private parts: Baseline[] = [];
   tick?: bigint;
 
-  constructor(readonly file: GenFile) {}
+  tickRate = 0;
+  private frameTime = 0;
+  constructor(
+    readonly file: GenFile,
+    private now = () => performance.now(),
+  ) {}
+
+  alpha() {
+    return this.tickRate > 0
+      ? Math.min(1, Math.max(0, ((this.now() - this.frameTime) * this.tickRate) / 1000))
+      : 1;
+  }
+
+  // A fresh stream must complete its own baseline before it can apply deltas.
+  beginStream(changedEpoch: boolean) {
+    this.parts = [];
+    this.tick = undefined;
+    if (changedEpoch) this.clear();
+  }
+
+  private clear() {
+    for (const table of this.tables.values()) table.begin(true);
+    for (const set of this.values.values()) set(new Uint8Array());
+  }
+
+  private publish() {
+    for (const table of this.tables.values()) table.publish();
+  }
 
   table<T extends Message>(id: number, index: number): TableView<T> {
     const schema = messageDesc<T>(this.file, index);
-    const rows = new Rows<T>();
+    const rows = new Rows<T>(this);
     this.tables.set(id, {
-      put: (key, bytes) => rows.set(key, fromBinary(schema, bytes)),
-      remove: (key) => rows.delete(key),
-      clear: () => rows.clear(),
+      put: (key, bytes) => rows.put(key, fromBinary(schema, bytes)),
+      remove: (key) => rows.remove(key),
+      begin: (reset) => rows.begin(reset),
+      publish: () => rows.publish(),
     });
     return rows;
   }
@@ -90,16 +183,18 @@ export class Mirror {
       throw new Error("Baseline tick changed between parts");
     this.parts.push(part);
     if (part.more) return;
-    for (const table of this.tables.values()) table.clear();
-    for (const set of this.values.values()) set(new Uint8Array());
+    this.clear();
     for (const p of this.parts) this.upsert(p.tables, p.singletons);
     this.parts = [];
     this.tick = part.tick;
+    this.publish();
   }
 
   frame(frame: TickFrame, reply: (value: Reply) => void) {
     if (this.parts.length || this.tick === undefined || frame.tick <= this.tick)
       throw new Error("Out-of-order world frame");
+    this.frameTime = this.now();
+    for (const table of this.tables.values()) table.begin(false);
     this.tick = frame.tick;
     this.upsert(frame.upserts, frame.singletons);
     for (const batch of frame.events) {
@@ -108,5 +203,6 @@ export class Mirror {
     }
     for (const batch of frame.deletes) applyRows(batch, this.tables.get(batch.typeId));
     for (const result of frame.replies) reply(result);
+    this.publish();
   }
 }

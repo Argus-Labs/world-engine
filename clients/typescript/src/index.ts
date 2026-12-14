@@ -1,7 +1,7 @@
 import { create, toBinary, type Message, type MessageInitShape } from "@bufbuild/protobuf";
 import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
 import { base64Decode } from "@bufbuild/protobuf/wire";
-import { createClient } from "@connectrpc/connect";
+import { Code, ConnectError, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-web";
 import { SessionService } from "@argus-labs/proto/worldengine/world/v2/session_pb.js";
 import {
@@ -13,18 +13,22 @@ import {
 import { Mirror } from "./mirror.js";
 
 export type { Message };
+export type { Sample, TableView } from "./mirror.js";
 export { ReplyCode };
 
 export type ConnectOptions = {
   /** Defaults to the browser origin, with the session service behind a streaming proxy. */
   baseUrl?: string;
   signal?: AbortSignal;
+  /** Retry interrupted sessions after the first complete baseline. */
+  reconnect?: boolean;
+  onStatus?: (status: "connected" | "reconnecting") => void;
   onFrame?: (tick: bigint, reset: boolean) => void;
 } & ({ devPlayer: string; gameToken?: never } | { gameToken: string; devPlayer?: never });
 
 type Schema = { protocolEpoch: number; schemaHash: string; descriptor: string };
 type Command = { typeId: number; payload: Uint8Array; seq: bigint };
-type Pending = { resolve: () => void; reject: (error: Error) => void };
+type Pending = { command: Command; resolve: () => void; reject: (error: Error) => void };
 
 export class CommandError extends Error {
   constructor(
@@ -42,19 +46,30 @@ class Session extends Mirror {
   private queued: Command[] = [];
   private sending = false;
   private stopped?: Error;
+  private transport?: (commands: Command[]) => Promise<void>;
 
-  constructor(
-    schema: Schema,
-    private send: (commands: Command[]) => Promise<void>,
-    private fail: (error: Error) => void,
-  ) {
-    super(fileDesc(schema.descriptor));
+  attach(send: (commands: Command[]) => Promise<void>) {
+    this.transport = send;
+    this.queued = Array.from(this.pending.values(), (p) => p.command);
+    this.schedule();
+  }
+
+  detach() {
+    this.transport = undefined;
+    this.sending = false;
+    this.queued = [];
+  }
+
+  resetSequence() {
+    this.sequence = 1n;
+    this.rejectPending(new Error("The shard forgot the session. Command outcome is unknown."));
   }
 
   command<T extends Message>(typeId: number, index: number) {
     const schema = messageDesc<T>(this.file, index);
     return async (input: MessageInitShape<typeof schema>) => {
       if (this.stopped) throw this.stopped;
+      if (!this.transport) throw new Error("Session reconnecting");
       const oldest = this.pending.keys().next().value;
       if (oldest !== undefined && this.sequence - oldest >= 128n)
         throw new Error("Waiting for earlier commands");
@@ -62,24 +77,22 @@ class Session extends Mirror {
       const payload = toBinary(schema, create(schema, input));
       const seq = this.sequence++;
       return new Promise<void>((resolve, reject) => {
-        this.pending.set(seq, { resolve, reject });
-        this.queued.push({ seq, typeId, payload });
-        if (!this.sending) {
-          this.sending = true;
-          queueMicrotask(() => this.flush());
-        }
+        const command = { seq, typeId, payload };
+        this.pending.set(seq, { command, resolve, reject });
+        this.queued.push(command);
+        this.schedule();
       });
     };
   }
 
-  private async flush() {
-    try {
-      while (this.queued.length) await this.send(this.queued.splice(0));
-    } catch (error) {
-      this.fail(error instanceof Error ? error : new Error(String(error)));
-    } finally {
-      this.sending = false;
-    }
+  private schedule() {
+    const send = this.transport;
+    if (!send || this.sending || !this.queued.length) return;
+    this.sending = true;
+    queueMicrotask(async () => {
+      while (this.transport === send && this.queued.length) await send(this.queued.splice(0));
+      if (this.transport === send) this.sending = false;
+    });
   }
 
   reply(result: Reply) {
@@ -91,10 +104,38 @@ class Session extends Mirror {
 
   stop(error: Error) {
     this.stopped = error;
+    this.detach();
+    this.rejectPending(error);
+  }
+
+  private rejectPending(error: Error) {
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
     this.queued = [];
   }
+}
+
+function retryable(error: unknown) {
+  return (
+    error instanceof ConnectError &&
+    [Code.Unavailable, Code.Unknown, Code.DeadlineExceeded, Code.Canceled].includes(error.code)
+  );
+}
+
+function pause(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    }
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+function sameToken(a: Uint8Array | undefined, b: Uint8Array) {
+  return !!a?.length && a.length === b.length && a.every((value, i) => value === b[i]);
 }
 
 // Used by world gen. Resolves only when all parts of the initial baseline are available.
@@ -118,69 +159,126 @@ export async function openShard<T extends object>(
   else throw new Error("A dev player or game token is required");
 
   const controller = new AbortController();
-  const call = { headers, signal: controller.signal };
+  const session = new Session(fileDesc(schema.descriptor));
+  const game = bind(session);
+  let epoch = 0n;
   let token: Uint8Array | undefined;
+  let attempt: AbortController | undefined;
   let finish!: (error?: Error) => void;
   const closed = new Promise<Error | undefined>((resolve) => {
     finish = resolve;
   });
-  const session = new Session(
-    schema,
-    async (commands) => {
-      await client.send({ commands, reconnectToken: token }, call);
-    },
-    stop,
-  );
-  const game = bind(session);
   const close = () => stop();
   function stop(error?: Error) {
     if (controller.signal.aborted) return;
     options.signal?.removeEventListener("abort", close);
     controller.abort();
+    attempt?.abort();
     session.stop(error ?? new Error("Session closed"));
     finish(error);
   }
-
   options.signal?.throwIfAborted();
   options.signal?.addEventListener("abort", close, { once: true });
-  return new Promise<T & { readonly tick: bigint; close: () => void; closed: typeof closed }>(
-    (resolve, reject) => {
-      closed.then((error) => reject(error ?? new Error("Connection cancelled")));
-      async function receive() {
-        const hello = { protocolEpoch: schema.protocolEpoch, schemaHash: base64Decode(schema.schemaHash) };
-        for await (const { kind } of client.subscribe({ hello }, call)) {
-          if (controller.signal.aborted) return;
-          if (kind.case === undefined) continue;
-          if (kind.case === "hello") {
-            if (
-              token ||
-              kind.value.status !== HelloStatus.OK ||
-              kind.value.protocolEpoch !== schema.protocolEpoch
-            )
-              throw new Error(kind.value.message || "Incompatible world schema");
-            token = kind.value.reconnectToken;
-            continue;
-          }
-          if (!token) throw new Error("Expected a server hello");
-          if (kind.case === "goodbye")
-            throw new Error(kind.value.message || GoodbyeReason[kind.value.reason] || "Session ended");
-          if (kind.case === "baseline") {
-            session.baseline(kind.value);
-            if (kind.value.more) continue;
-            resolve({
-              ...game,
-              get tick() {
-                return session.tick ?? 0n;
-              },
-              close,
-              closed,
-            });
-          } else session.frame(kind.value, (result) => session.reply(result));
-          options.onFrame?.(kind.value.tick, kind.case === "tick" && kind.value.reset);
-        }
-        throw new Error("World stream ended");
+
+  let ready!: () => void;
+  const initial = new Promise<void>((resolve, reject) => {
+    ready = resolve;
+    closed.then((error) => reject(error ?? new Error("Connection cancelled")));
+  });
+  let connected = false;
+  let failures = 0;
+
+  async function receive(stream: AbortController) {
+    const call = { headers, signal: stream.signal };
+    const hello = {
+      protocolEpoch: schema.protocolEpoch,
+      schemaHash: base64Decode(schema.schemaHash),
+      streamEpoch: epoch,
+      reconnectToken: token,
+    };
+    let accepted = false;
+    let live = false;
+    async function send(commands: Command[]) {
+      try {
+        await client.send({ commands, reconnectToken: token }, call);
+      } catch (error) {
+        if (stream.signal.aborted) return;
+        // The stream carries the verdict for a lost or replaced session.
+        if (error instanceof ConnectError && error.code === Code.FailedPrecondition) return;
+        session.detach();
+        stream.abort(error);
       }
-      receive().catch(stop);
+    }
+    for await (const { kind } of client.subscribe({ hello }, call)) {
+      stream.signal.throwIfAborted();
+      if (kind.case === undefined) continue;
+      if (kind.case === "hello") {
+        const h = kind.value;
+        if (accepted || h.status !== HelloStatus.OK || h.protocolEpoch !== schema.protocolEpoch)
+          throw new Error(h.message || "Incompatible world schema");
+        if (token && !sameToken(token, h.reconnectToken)) session.resetSequence();
+        session.beginStream(epoch !== h.streamEpoch);
+        session.tickRate = h.tickRate;
+        epoch = h.streamEpoch;
+        token = h.reconnectToken;
+        accepted = true;
+        continue;
+      }
+      if (!accepted) throw new Error("Expected a server hello");
+      if (kind.case === "goodbye") {
+        const { reason, message } = kind.value;
+        const why = message || GoodbyeReason[reason] || "Session ended";
+        if ([GoodbyeReason.LAGGED, GoodbyeReason.STALLED, GoodbyeReason.STOPPING].includes(reason))
+          throw new ConnectError(why, Code.Unavailable);
+        throw new Error(why);
+      }
+      if (kind.case === "baseline") {
+        session.baseline(kind.value);
+        stream.signal.throwIfAborted();
+        if (kind.value.more) continue;
+        if (!live) {
+          session.attach(send);
+          failures = 0;
+          live = true;
+          connected = true;
+          ready();
+          options.onStatus?.("connected");
+        }
+      } else session.frame(kind.value, (result) => session.reply(result));
+      options.onFrame?.(kind.value.tick, kind.case === "tick" && kind.value.reset);
+    }
+    throw new ConnectError("World stream ended", Code.Unavailable);
+  }
+
+  async function run() {
+    while (!controller.signal.aborted) {
+      attempt = new AbortController();
+      try {
+        await receive(attempt);
+      } catch (cause) {
+        if (controller.signal.aborted) return;
+        const error = attempt.signal.aborted ? attempt.signal.reason : cause;
+        if (!connected || !options.reconnect || !retryable(error) || failures >= 6) throw error;
+      } finally {
+        session.detach();
+        attempt.abort();
+      }
+      if (controller.signal.aborted) return;
+      if (failures === 0) options.onStatus?.("reconnecting");
+      if (!controller.signal.aborted) await pause(250 * 2 ** failures++, controller.signal);
+    }
+  }
+  run().catch(stop);
+  await initial;
+  return {
+    ...game,
+    get tick() {
+      return session.tick ?? 0n;
     },
-  );
+    get tickRate() {
+      return session.tickRate;
+    },
+    close,
+    closed,
+  };
 }
