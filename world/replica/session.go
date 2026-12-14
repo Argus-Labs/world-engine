@@ -33,8 +33,9 @@ type session struct {
 	// set is what interest held after the last tick, and so what decides which public rows the
 	// session holds. next is where the set of the tick in hand is read into.
 	set, next EntitySet
-	// public is this tick's public part of a session that is not all.
-	public []byte
+	// public is this tick's filtered body. It can belong to another session.
+	// Only buffer may be overwritten when this session builds its next frame.
+	public, buffer []byte
 
 	// queued holds the replies the transport made itself, for the next frame; sending holds the
 	// ones the frame in hand carries.

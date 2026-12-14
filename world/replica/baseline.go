@@ -31,19 +31,12 @@ func (b *Builder) Baseline(id SessionID) ([][]byte, error) {
 	for _, t := range b.tables {
 		b.stage.reset()
 
-		for i := range t.view.Len() {
-			e, ptr := t.view.Row(i)
+		for i, e := range t.view.Entities() {
 			if !b.sees(s, t, e) {
 				continue
 			}
 
-			b.stage.key(e)
-
-			if held, ok := t.syncValue(e); ok {
-				b.stage.raw(tagTableRows, held)
-			} else {
-				b.stage.encode(tagTableRows, t.codec, ptr)
-			}
+			b.stageVisible(t, e, i)
 
 			if len(w.body)+len(b.stage.rows) >= b.chunk {
 				w.body = appendTable(w.body, tagBaselineTables, t.typeID, &b.stage)
@@ -67,13 +60,21 @@ func (b *Builder) Baseline(id SessionID) ([][]byte, error) {
 	return w.parts, nil
 }
 
-// syncValue returns the value clients hold for e's row of a SyncEvery table.
-func (t *table) syncValue(e world.Entity) ([]byte, bool) {
-	if t.sync == nil {
-		return nil, false
+// A baseline and an entering row both start at the last value sent,
+// including when a newer value is waiting for the next SyncEvery flush.
+func (b *Builder) stageVisible(t *table, e world.Entity, index int) {
+	b.stage.key(e)
+
+	if t.sync != nil {
+		if held, ok := t.sync.value(e); ok {
+			b.stage.raw(tagTableRows, held)
+
+			return
+		}
 	}
 
-	return t.sync.value(e)
+	_, ptr := t.view.Row(index)
+	b.stage.encode(tagTableRows, t.codec, ptr)
 }
 
 // sees reports whether the session holds e's row of table t.

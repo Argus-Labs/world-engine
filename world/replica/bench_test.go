@@ -1,6 +1,7 @@
 package replica_test
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -42,6 +43,61 @@ type tier struct {
 
 func tiers() []tier {
 	return []tier{{"TierR", 1984, 16}, {"TierS", 200, 4}}
+}
+
+// BenchmarkInterest measures a grid tick and its frames for 128 viewers.
+// Each viewer sees a 128-row window and alternately gains and loses one
+// more root. Rooms are interleaved in connection order.
+func BenchmarkInterest(b *testing.B) {
+	const viewers, width = 128, 128
+
+	for _, rooms := range []int{1, 8, viewers} {
+		b.Run(fmt.Sprintf("rooms=%d", rooms), func(b *testing.B) {
+			l := newLoad(b, 2048, 0, false)
+			roots := l.shard.View().Table(0).Entities()
+			lists := make([]listInterest, rooms)
+
+			stride := (len(roots) - width) / rooms
+
+			for i := range lists {
+				start := i * stride
+				lists[i].show(roots[start : start+width]...)
+			}
+
+			for i := range viewers {
+				id := world.PlayerIdentity(fmt.Sprintf("viewer%d", i))
+				if _, err := l.builder.Connect(id, &lists[i%rooms]); err != nil {
+					b.Fatal(err)
+				}
+			}
+
+			tick := func() {
+				for i := range lists {
+					extra := roots[i*stride+width]
+					if l.shard.TickNum()%2 == 0 {
+						lists[i].set.Add(extra)
+					} else {
+						lists[i].set.Remove(extra)
+					}
+				}
+
+				frames, err := l.builder.Build(l.step())
+				if err != nil || len(frames) != viewers {
+					b.Fatalf("%d frames, %v", len(frames), err)
+				}
+			}
+
+			for range 4 {
+				tick()
+			}
+
+			b.ReportAllocs()
+
+			for b.Loop() {
+				tick()
+			}
+		})
+	}
 }
 
 // BenchmarkBaseline times the baseline of one session that joins the workload of BenchmarkBuild at

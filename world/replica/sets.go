@@ -4,18 +4,18 @@ import (
 	"github.com/argus-labs/world-engine/world"
 )
 
-// This file is the slower path of a session whose interest is not Everything. Such a session
-// cannot be handed the shared body: its public part is put together from the same encoded rows,
-// one session at a time, by what its interest held before the tick and holds after it.
+// A viewer with a custom interest receives the public rows selected by the
+// roots it saw before the tick and the roots it sees now.
 
 type span struct {
 	from, to int
 }
 
-// taped is one row or event in the shared body: the entity that decides who may see it, and where
-// its bytes are. For an event with no About the entity is zero.
+// Resolve the root once while recording an item. Every viewer filters by
+// that root, and a delete still needs the original entity as its key.
 type taped struct {
 	entity world.Entity
+	root   world.Entity
 	at     span
 }
 
@@ -38,6 +38,13 @@ type tape struct {
 	events  []tapedGroup
 	// singles is where the shared body holds the tick's singleton changes.
 	singles span
+	// views indexes candidate public bodies by the extent of their new set.
+	// Collisions only cost another build. Both sets must match before sharing.
+	views map[int]*session
+
+	// Scratch for deletes caused by a change of interest.
+	leaving batch
+	removed []byte
 }
 
 func (t *tape) reset() {
@@ -45,15 +52,22 @@ func (t *tape) reset() {
 	t.singles = span{}
 }
 
-// table records the staged rows or keys of a Public table, which now end at end in the shared
-// body.
-func (t *tape) table(tbl *table, tag byte, stage *batch, end int) {
+// recordTable records the staged rows or keys of a Public table in the shared body.
+func (b *Builder) recordTable(tbl *table, tag byte) {
+	t, stage := &b.tape, &b.stage
 	first := len(t.items)
-	base := end - len(stage.rows)
+	base := len(b.shared) - len(stage.rows)
 	rows := len(stage.ends) > 0
 
 	for i, idx := range stage.idx {
-		item := taped{entity: entityOf(idx, stage.gen[i])}
+		e := entityOf(idx, stage.gen[i])
+
+		info := b.info(e)
+		if info == nil {
+			continue
+		}
+
+		item := taped{entity: e, root: info.root}
 		if rows {
 			item.at = span{base + stage.start(i), base + stage.ends[i]}
 		}
@@ -69,16 +83,22 @@ func (t *tape) table(tbl *table, tag byte, stage *batch, end int) {
 	}
 }
 
-// emitted records the staged events of one type, which now end at end in the shared body.
-func (t *tape) emitted(typeID uint32, events *world.EventBatch, stage *batch, end int) {
+// recordEvents records the staged events of one type in the shared body.
+func (b *Builder) recordEvents(typeID uint32, events *world.EventBatch) {
+	t, stage := &b.tape, &b.stage
 	first := len(t.items)
-	base := end - len(stage.rows)
+	base := len(b.shared) - len(stage.rows)
 	about := events.Entry.About
 
 	for i := range stage.ends {
 		item := taped{at: span{base + stage.start(i), base + stage.ends[i]}}
 		if about != nil {
-			item.entity = about(events.At(i))
+			info := b.info(about(events.At(i)))
+			if info == nil {
+				continue
+			}
+
+			item.root = info.root
 		}
 
 		t.items = append(t.items, item)
@@ -89,22 +109,28 @@ func (t *tape) emitted(typeID uint32, events *world.EventBatch, stage *batch, en
 
 // buildSets builds the public part of every session whose interest is not Everything.
 func (b *Builder) buildSets(cs *world.ChangeSet) {
+	if b.tape.views == nil {
+		b.tape.views = make(map[int]*session)
+	}
+
 	for _, s := range b.sessions {
 		if s.all {
 			continue
 		}
 
-		visible := s.interest.Visible(s.ident.id)
-		s.next.copyFrom(visible)
+		s.next.copyFrom(s.interest.Visible(s.ident.id))
 
-		b.buildSet(s, cs)
-
-		s.set, s.next = s.next, s.set
-		// Entity IDs start again after a reset: nothing the set names is the same entity any more.
-		if cs.Reset {
-			s.set.Clear()
+		key := len(s.next.gens)
+		if other := b.tape.views[key]; other != nil && other.set.same(&s.set) && other.next.same(&s.next) {
+			s.public = other.public
+			continue
 		}
+
+		s.public = b.buildSet(s, cs)
+		b.tape.views[key] = s
 	}
+
+	clear(b.tape.views)
 }
 
 // buildSet writes one session's public part. With before the set its interest held when the tick
@@ -114,16 +140,16 @@ func (b *Builder) buildSets(cs *world.ChangeSet) {
 //   - is told to delete every row whose root is in before only, and every row that is gone whose
 //     root was in before;
 //   - is sent an event with About when the entity's root is in either set.
-func (b *Builder) buildSet(s *session, cs *world.ChangeSet) {
+func (b *Builder) buildSet(s *session, cs *world.ChangeSet) []byte {
 	changed := !s.next.same(&s.set)
 
-	buf := appendVarint(s.public[:0], tagFrameTick, uint64(cs.Tick))
+	buf := appendVarint(s.buffer[:0], tagFrameTick, uint64(cs.Tick))
 	if cs.Reset {
 		buf = appendVarint(buf, tagFrameReset, 1)
 	}
 
 	if changed {
-		buf = b.entering(s, buf)
+		buf = b.changeInterest(s, buf)
 	}
 
 	buf = b.copyRows(s, buf)
@@ -132,66 +158,53 @@ func (b *Builder) buildSet(s *session, cs *world.ChangeSet) {
 	buf = b.copyDeletes(s, buf)
 
 	if changed {
-		buf = b.leaving(s, buf)
+		buf = append(buf, b.tape.removed...)
 	}
 
-	s.public = buf
+	s.buffer = buf
+
+	return buf
 }
 
-// entering sends the rows of every entity whose root the session's interest now holds and did
-// not hold before, with the value clients hold.
-func (b *Builder) entering(s *session, buf []byte) []byte {
+// changeInterest scans each table once for both newly visible and departing
+// rows. Keep the deletes until after events so a client observes them last.
+func (b *Builder) changeInterest(s *session, buf []byte) []byte {
+	leaving := &b.tape.leaving
+	b.tape.removed = b.tape.removed[:0]
+
 	for _, t := range b.tables {
 		if t.owner {
 			continue
 		}
 
 		b.stage.reset()
+		leaving.reset()
 
-		for i := range t.view.Len() {
-			e, ptr := t.view.Row(i)
-
+		for i, e := range t.view.Entities() {
 			info := b.info(e)
-			if info == nil || !s.next.Has(info.root) || s.set.Has(info.root) {
+			if info == nil {
 				continue
 			}
 
-			b.stage.key(e)
-
-			if held, ok := t.syncValue(e); ok {
-				b.stage.raw(tagTableRows, held)
-			} else {
-				b.stage.encode(tagTableRows, t.codec, ptr)
+			before, after := s.set.Has(info.root), s.next.Has(info.root)
+			if before == after {
+				continue
 			}
+
+			if before {
+				leaving.key(e)
+				continue
+			}
+
+			b.stageVisible(t, e, i)
 		}
 
 		if !b.stage.empty() {
 			buf = appendTable(buf, tagFrameUpserts, t.typeID, &b.stage)
 		}
-	}
 
-	return buf
-}
-
-// leaving deletes the rows of every entity whose root the session's interest held and no longer
-// holds. A row inserted this tick is listed too; the client ignores a delete for a row it does
-// not hold.
-func (b *Builder) leaving(s *session, buf []byte) []byte {
-	for _, t := range b.tables {
-		if t.owner {
-			continue
-		}
-
-		b.stage.reset()
-
-		for _, e := range t.view.Entities() {
-			if info := b.info(e); info != nil && s.set.Has(info.root) && !s.next.Has(info.root) {
-				b.stage.key(e)
-			}
-		}
-
-		if !b.stage.empty() {
-			buf = appendTable(buf, tagFrameDeletes, t.typeID, &b.stage)
+		if !leaving.empty() {
+			b.tape.removed = appendTable(b.tape.removed, tagFrameDeletes, t.typeID, leaving)
 		}
 	}
 
@@ -199,13 +212,13 @@ func (b *Builder) leaving(s *session, buf []byte) []byte {
 }
 
 // copyRows copies the tick's public rows whose root the session saw before the tick and sees
-// after it. Rows whose root it sees only now are sent by entering.
+// after it. Rows whose root it sees only now are sent by changeInterest.
 func (b *Builder) copyRows(s *session, buf []byte) []byte {
 	for _, group := range b.tape.upserts {
 		b.stage.reset()
 
 		for _, item := range b.tape.items[group.items.from:group.items.to] {
-			if info := b.info(item.entity); info != nil && s.set.Has(info.root) && s.next.Has(info.root) {
+			if s.set.Has(item.root) && s.next.Has(item.root) {
 				b.stage.key(item.entity)
 				b.stage.frame(b.shared[item.at.from:item.at.to])
 			}
@@ -226,7 +239,7 @@ func (b *Builder) copyDeletes(s *session, buf []byte) []byte {
 		b.stage.reset()
 
 		for _, item := range b.tape.items[group.items.from:group.items.to] {
-			if info := b.info(item.entity); info != nil && s.set.Has(info.root) {
+			if s.set.Has(item.root) {
 				b.stage.key(item.entity)
 			}
 		}
@@ -248,11 +261,8 @@ func (b *Builder) copyEvents(s *session, buf []byte) []byte {
 		b.stage.reset()
 
 		for _, item := range b.tape.items[group.items.from:group.items.to] {
-			if group.about {
-				info := b.info(item.entity)
-				if info == nil || (!s.set.Has(info.root) && !s.next.Has(info.root)) {
-					continue
-				}
+			if group.about && !s.set.Has(item.root) && !s.next.Has(item.root) {
+				continue
 			}
 
 			b.stage.frame(b.shared[item.at.from:item.at.to])

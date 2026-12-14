@@ -99,6 +99,57 @@ func TestInterestDecidesPublicRowsOnly(t *testing.T) {
 	assert.Equal(t, int64(5), own.N)
 }
 
+func TestViewersSplitAndRejoin(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+	a := newWatcher(w, alice, freeRoot, aliceRoot)
+	b := newWatcher(w, bob, freeRoot, aliceRoot)
+
+	// The public changes match, but only Alice gets the Owner row and
+	// reply. Only Bob gets the addressed event.
+	frames := w.step(w.do(alice,
+		Op{Kind: opSetPub, Entity: freeChild, N: 5},
+		Op{Kind: opSetOwn, Entity: aliceKid, N: 6},
+		Op{Kind: opWhisper, Who: string(bob), N: 7},
+	))
+	a.apply(frames, alice)
+	b.apply(frames, bob)
+	assert.Len(t, a.mirror.Replies(), 1)
+	assert.Empty(t, b.mirror.Replies())
+	assert.Empty(t, replica.EventsOf[Whisper](a.mirror))
+	assert.Len(t, replica.EventsOf[Whisper](b.mirror), 1)
+
+	// Same highest index, different membership. Bob must lose the root
+	// without overwriting Alice's frame, even if they shared the last one.
+	b.list.show(aliceRoot)
+
+	frames = w.step(w.do(alice, Op{Kind: opSetPub, Entity: freeChild, N: 8}))
+	a.apply(frames, alice)
+	b.apply(frames, bob)
+
+	// Matching final sets are insufficient. Only Bob needs the entering rows.
+	b.list.show(freeRoot, aliceRoot)
+
+	frames = w.step()
+	a.apply(frames, alice)
+	b.apply(frames, bob)
+	assert.Empty(t, upserted[Pub](w, frameFor(t, w, frames, a.id)))
+	assert.Len(t, upserted[Pub](w, frameFor(t, w, frames, b.id)), 2)
+
+	// Both views now change together, including the about-to-leave event.
+	a.list.show(aliceRoot)
+	b.list.show(aliceRoot)
+
+	frames = w.step(w.do(alice, Op{Kind: opSeen, Entity: freeChild, N: 9}))
+	a.apply(frames, alice)
+	b.apply(frames, bob)
+
+	for _, x := range []*watcher{a, b} {
+		assert.Equal(t, []Seen{{Entity: freeChild, N: 9}}, replica.EventsOf[Seen](x.mirror))
+	}
+}
+
 func TestEnteringSendsRowsAndLeavingDeletesThem(t *testing.T) {
 	t.Parallel()
 

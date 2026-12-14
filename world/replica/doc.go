@@ -52,8 +52,9 @@
 //
 // The public part of a tick is encoded once and shared by every session whose interest is
 // Everything; such a session costs a few words per tick unless it has rows of its own. What only
-// one identity gets (Owner rows, To events, replies) is encoded once per identity. A session with
-// another interest has its public part copied together from the shared encoding, row by row.
+// one identity gets (Owner rows, To events, replies) is encoded once per identity. For a custom
+// interest the builder filters the shared encoding by root. Viewers with the same sets of roots
+// before and after the tick can share that filtered public part too.
 // Building a tick's frames allocates nothing once the builder's buffers have grown to the size of
 // the shard's ticks, provided the catalog's codecs are generated ones.
 package replica

@@ -251,7 +251,7 @@ func (b *Builder) Build(result world.TickResult) ([]Frame, error) {
 	b.destroyed(cs.Destroyed)
 	b.tick = result.Tick
 
-	return b.assemble(), nil
+	return b.assemble(cs.Reset), nil
 }
 
 // begin empties what the last tick left and starts the shared frame body.
@@ -347,7 +347,7 @@ func (b *Builder) route(t *table, tag byte) {
 		b.shared = appendTable(b.shared, tag, t.typeID, &b.stage)
 
 		if b.sets > 0 {
-			b.tape.table(t, tag, &b.stage, len(b.shared))
+			b.recordTable(t, tag)
 		}
 
 		return
@@ -420,7 +420,7 @@ func (b *Builder) emitted(cs *world.ChangeSet) {
 		b.shared = appendEvents(b.shared, ev.typeID, &b.stage)
 
 		if b.sets > 0 {
-			b.tape.emitted(ev.typeID, batch, &b.stage, len(b.shared))
+			b.recordEvents(ev.typeID, batch)
 		}
 	}
 }
@@ -528,7 +528,7 @@ func (b *Builder) touch(id *identity) {
 }
 
 // assemble closes the shared message and gives every session its frame.
-func (b *Builder) assemble() []Frame {
+func (b *Builder) assemble(reset bool) []Frame {
 	body := b.shared[headRoom:]
 
 	var head [headRoom]byte
@@ -545,6 +545,11 @@ func (b *Builder) assemble() []Frame {
 		public := body
 		if !s.all {
 			public = s.public
+			s.set, s.next = s.next, s.set
+			// IDs start again after a reset. The old set names different entities now.
+			if reset {
+				s.set.Clear()
+			}
 		}
 
 		own := s.ident.own
