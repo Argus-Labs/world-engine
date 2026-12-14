@@ -1,8 +1,10 @@
 package session_test
 
 import (
+	"bytes"
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -63,6 +65,97 @@ const (
 // tokenLen is the length of the reconnect tokens the server makes: eight bytes that name the
 // history of its journal and four that number the sequence space. A client must not rely on it.
 const tokenLen = 12
+
+func TestCanceledSubscriptionDoesNotDisplacePlayerDuringReservation(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var reservations uint32
+
+	h := newHarness(t, func(o *session.Options) {
+		o.ReserveSpaces = func(from uint32) (uint32, uint32, error) {
+			reservations++
+			if reservations == 2 {
+				// The gateway drops the second request during the disk write.
+				cancel()
+			}
+
+			return from + reservations - 1, 1, nil
+		}
+	})
+	live := h.open("alice", h.fresh()).join()
+
+	body := enveloped(t, &worldv2.SubscribeRequest{Hello: freshHello(h)})
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost,
+		worldv2connect.SessionServiceSubscribeProcedure, bytes.NewReader(body))
+	request.Header.Set(connectVersion, "1")
+	request.Header.Set("Content-Type", connectStreamContent)
+	request.Header.Set(session.DevPlayerIDHeader, "alice")
+
+	_, handler := h.srv.Handler()
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.Equal(t, uint64(1), h.srv.Stats().Opened)
+	require.Zero(t, h.srv.Stats().Superseded)
+	live.put(1, 42)
+	awaitStats(t, h, func(s session.Stats) bool { return s.Admitted == 1 })
+	live.awaitTick(h.tick())
+	requireReply(t, live, 1, codeOK)
+}
+
+func TestLateReconnectDoesNotReplaceANewerStream(t *testing.T) {
+	t.Parallel()
+
+	for _, forgotten := range []bool{false, true} {
+		name := "retained"
+		if forgotten {
+			name = "forgotten"
+		}
+
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, func(o *session.Options) { o.MaxSessions = 1 })
+			first := h.open("alice", h.fresh()).join()
+			late, retry := first.again(), first.again()
+			require.Equal(t, uint64(1), late.hello.GetReconnectAttempt())
+			require.Equal(t, uint64(2), retry.hello.GetReconnectAttempt())
+
+			if forgotten {
+				// A new shard can give the retry a different token. The
+				// delayed request still carries the one the retry presented.
+				h = newHarness(t, func(o *session.Options) { o.MaxSessions = 1 })
+			}
+
+			live := h.open("alice", retry).join()
+			for _, req := range []clientOptions{late, retry} {
+				stale := h.open("alice", req)
+				require.False(t, stale.open(), "delayed reconnect became the active stream")
+				requireCode(t, connect.CodeAborted, stale.ended())
+			}
+
+			require.True(t, live.open())
+			live.put(1, 42)
+			awaitStats(t, h, func(s session.Stats) bool { return s.Admitted == 1 })
+			live.awaitTick(h.tick())
+			requireReply(t, live, 1, codeOK)
+			assert.Equal(t, []uint32{1}, h.runs(42))
+
+			// A new client instance may still take over, as can a
+			// legacy client that does not number attempts.
+			legacy := live.again()
+			legacy.hello.ReconnectAttempt = 0
+			older := h.open("alice", legacy).join()
+
+			requireCode(t, connect.CodeAborted, live.ended())
+			h.open("alice", h.fresh()).join()
+			requireCode(t, connect.CodeAborted, older.ended())
+		})
+	}
+}
 
 // TestCommandOlderThanTheWindowIsAnsweredExpired: a command whose number the shard no longer
 // remembers does not run and is not dropped in silence: it is answered REPLY_CODE_EXPIRED, on the

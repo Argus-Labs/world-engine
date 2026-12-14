@@ -291,7 +291,7 @@ want {"status":"live","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending"
 # again, and still may not send number 130.
 close
 want {"status":"disconnected","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["2"],"trace":["status disconnected"],"state":{"ready":true,"tick":"7","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100}}},"singletons":{}}}
-connect 0a2f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d41
+connect 0a3108011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d412801
 want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["2"],"trace":["status connecting"],"state":{"ready":true,"tick":"7","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100}}},"singletons":{}}}
 recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d41
 send 1211080210011a0b0901000000010000001002

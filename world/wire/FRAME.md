@@ -217,6 +217,15 @@ The new `ServerHello` decides what the client holds on to:
   `MALFORMED`, `THROTTLED`) are in no journal. After a restart the shard has forgotten that it
   gave one, and a repeat of such a command is judged as if it were new: it may run, for the first
   time.
+- **Ordering retries.** For each non-empty token, send `ClientHello.reconnect_attempt`
+  starting at 1. Increment it on every attempt, including retries that timed out
+  before a hello arrived. Keep counting across a change of stream epoch if the
+  token stays the same. A new token starts a new count. When the active session
+  and an incoming request presented the same token, the shard refuses an equal
+  or lower attempt with "aborted" and keeps the active stream. This prevents a
+  request delayed by a gateway from replacing its successful retry. With no token,
+  a different token or either count zero, arrival order applies. Older shards
+  ignore the count. It never affects command numbering.
 - **A session replaced by a newer one.** An identity has one session. A newer session of the
   same identity ends the older stream with the RPC status "aborted", after a `Goodbye` whose
   reason is `REPLACED` to a client that answers one. A client whose stream ends that way fails

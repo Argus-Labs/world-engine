@@ -416,6 +416,7 @@ type client struct {
 	id     string
 	sess   *session.ClientSession
 	mirror *replica.Mirror
+	hello  *worldv2.ClientHello
 	cancel context.CancelFunc
 
 	mu      sync.Mutex
@@ -463,7 +464,15 @@ func (c *client) again() clientOptions {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	return clientOptions{hello: c.mirror.Hello()}
+	hello := c.mirror.Hello()
+	// This harness keeps a separate reader and mirror per stream so it
+	// can observe both sides of a replacement. Carry the instance's count
+	// forward when the server kept its token.
+	if slices.Equal(hello.GetReconnectToken(), c.hello.GetReconnectToken()) {
+		hello.ReconnectAttempt += c.hello.GetReconnectAttempt()
+	}
+
+	return clientOptions{hello: hello}
 }
 
 // token returns the reconnect token of the session's ServerHello.
@@ -569,7 +578,7 @@ func (h *harness) tryOpen(player string, opts clientOptions) (*client, error) {
 	}
 
 	c := &client{
-		t: h.t, h: h, id: id, sess: sess, mirror: replica.NewMirror(h.catalog), cancel: cancel,
+		t: h.t, h: h, id: id, sess: sess, mirror: replica.NewMirror(h.catalog), hello: hello, cancel: cancel,
 		replies: make(map[uint64][]replica.Reply), done: make(chan struct{}),
 	}
 

@@ -213,6 +213,7 @@ export async function openShard<T extends object>(
   const game = bind(session);
   let epoch = 0n;
   let token: Uint8Array | undefined;
+  let reconnectAttempt = 0n;
   let resetAtBaseline = false;
   let attempt: ReturnType<typeof streamAttempt> | undefined;
   let finish!: (error?: Error) => void;
@@ -247,6 +248,7 @@ export async function openShard<T extends object>(
       schemaHash: base64Decode(schema.schemaHash),
       streamEpoch: epoch,
       reconnectToken: token,
+      reconnectAttempt: token?.length ? ++reconnectAttempt : 0n,
     };
     let accepted = false;
     let live = false;
@@ -275,7 +277,10 @@ export async function openShard<T extends object>(
         if (accepted || h.status !== HelloStatus.OK || h.protocolEpoch !== schema.protocolEpoch)
           throw new Error(h.message || "Incompatible world schema");
         const changedEpoch = epoch !== h.streamEpoch;
-        if (token && !keepsSequence(token, h.reconnectToken, changedEpoch)) session.resetSequence();
+        if (token && !keepsSequence(token, h.reconnectToken, changedEpoch)) {
+          reconnectAttempt = 0n;
+          session.resetSequence();
+        }
         if (connected && changedEpoch) resetAtBaseline = true;
         session.beginStream(changedEpoch);
         session.tickRate = h.tickRate;

@@ -752,6 +752,11 @@ func refusal(catalog *wire.Catalog, hello *worldv2.ClientHello) string {
 // ServerHello that says so, as the session's first message: the tick loop learns of the session,
 // and can queue its baseline, only from the inbox entry made here.
 func (s *Server) register(sess *session, hello *worldv2.ClientHello) error {
+	if token := hello.GetReconnectToken(); len(token) == tokenLen {
+		sess.retryToken = [tokenLen]byte(token)
+		sess.attempt = hello.GetReconnectAttempt()
+	}
+
 	s.mu.Lock()
 
 	for {
@@ -761,9 +766,23 @@ func (s *Server) register(sess *session, hello *worldv2.ClientHello) error {
 			return connect.NewError(connect.CodeUnavailable, errClosing)
 		}
 
-		// Check under the registry lock, including after a reservation
-		// released it. A refusal must not spend or replace a sequence space.
-		if limit := s.opts.MaxSessions; limit > 0 && len(s.sessions) >= limit && s.sessions[sess.identity] == nil {
+		// Recheck after a reservation released the lock. A cancelled or
+		// delayed handshake must not spend a space or end the active stream.
+		if err := sess.ctx.Err(); err != nil {
+			s.mu.Unlock()
+
+			return connect.NewError(connect.CodeCanceled, err)
+		}
+
+		previous := s.sessions[sess.identity]
+		if previous != nil && sess.attempt != 0 && sess.attempt <= previous.attempt &&
+			sess.retryToken == previous.retryToken {
+			s.mu.Unlock()
+
+			return connect.NewError(connect.CodeAborted, errSuperseded)
+		}
+
+		if limit := s.opts.MaxSessions; limit > 0 && len(s.sessions) >= limit && previous == nil {
 			s.stats.atCapacity.Add(1)
 			s.mu.Unlock()
 

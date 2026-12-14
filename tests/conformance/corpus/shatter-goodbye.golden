@@ -24,7 +24,7 @@ want {"status":"superseded","streamEpoch":"41","tickRate":20,"helloStatus":1,"pe
 # Its user asks for it back. The client is too slow to read its stream, and the shard ends it
 # for that: it may come back at once, and its command waits for the next stream, which goes on
 # in its sequence space. The stream then breaks, which says nothing more.
-connect 0a2f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d41
+connect 0a3108011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d412801
 want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["status connecting"],"state":{"ready":true,"tick":"10","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":80,"Max":80}}},"singletons":{}}}
 recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d42
 want {"status":"syncing","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":[],"trace":["space","status syncing"],"state":{"ready":true,"tick":"10","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":80,"Max":80}}},"singletons":{}}}
@@ -36,7 +36,7 @@ recv 2a380803123473657373696f6e206c61676765643a2074686520636c69656e74206973206e6
 want {"status":"disconnected","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":["goodbye 3 unavailable","status disconnected"],"state":{"ready":true,"tick":"20","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":80,"Max":80}}},"singletons":{}}}
 close
 want {"status":"disconnected","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":[],"state":{"ready":true,"tick":"20","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":80,"Max":80}}},"singletons":{}}}
-connect 0a2f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d42
+connect 0a3108011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d422801
 want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["1"],"trace":["status connecting"],"state":{"ready":true,"tick":"20","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":80,"Max":80}}},"singletons":{}}}
 recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d42
 send 1211080110011a0b090100000002000000100c
@@ -58,7 +58,7 @@ want {"status":"disconnected","streamEpoch":"41","tickRate":20,"helloStatus":1,"
 
 # Its user asks for it back, and the command goes again on the new stream. The shard is
 # stopping, and ends this one: the client may come back at once.
-connect 0a2f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d42
+connect 0a3108011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d422802
 want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["2"],"trace":["status connecting"],"state":{"ready":true,"tick":"31","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":80,"Max":80}}},"singletons":{}}}
 recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182920013014420773706163652d42
 send 1211080210011a0b090100000002000000100e
@@ -71,7 +71,7 @@ close
 want {"status":"disconnected","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["2"],"trace":[],"state":{"ready":true,"tick":"40","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":80,"Max":80}}},"singletons":{}}}
 
 # An older server sends STALLED. The client may reconnect at once.
-connect 0a2f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d42
+connect 0a3108011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d422803
 want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["2"],"trace":["status connecting"],"state":{"ready":true,"tick":"40","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":80,"Max":80}}},"singletons":{}}}
 recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182a20013014420773706163652d42
 send 1211080210011a0b090100000002000000100e
@@ -86,7 +86,7 @@ want {"status":"disconnected","streamEpoch":"42","tickRate":20,"helloStatus":1,"
 # A reason this client does not know, then a status that says the client may come back. The
 # client stays away: a reason it does not know is one after which it does not come back by
 # itself, and the goodbye, not the status, says why the stream ended.
-connect 0a2f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182a220773706163652d42
+connect 0a3108011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182a220773706163652d422804
 want {"status":"connecting","streamEpoch":"42","tickRate":20,"helloStatus":1,"pending":[],"trace":["status connecting"],"state":{"ready":true,"tick":"6","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":80,"Max":80}}},"singletons":{}}}
 recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182a20013014420773706163652d42
 want {"status":"syncing","streamEpoch":"42","tickRate":20,"helloStatus":1,"pending":[],"trace":["status syncing"],"state":{"ready":true,"tick":"6","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":80,"Max":80}}},"singletons":{}}}
@@ -100,7 +100,7 @@ close
 want {"status":"disconnected","streamEpoch":"42","tickRate":20,"helloStatus":1,"pending":["3"],"trace":[],"state":{"ready":true,"tick":"7","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":80,"Max":80}}},"singletons":{}}}
 
 # No reason at all, with fields nobody knows around it: the same.
-connect 0a2f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182a220773706163652d42
+connect 0a3108011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182a220773706163652d422805
 want {"status":"connecting","streamEpoch":"42","tickRate":20,"helloStatus":1,"pending":["3"],"trace":["status connecting"],"state":{"ready":true,"tick":"7","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":80,"Max":80}}},"singletons":{}}}
 recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182a20013014420773706163652d42
 send 1211080310011a0b0901000000010000001002
@@ -112,7 +112,7 @@ want {"status":"disconnected","streamEpoch":"42","tickRate":20,"helloStatus":1,"
 
 # A goodbye that is not the last member on the wire is not one: the message is the tick frame
 # that comes after it.
-connect 0a2f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182a220773706163652d42
+connect 0a3108011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182a220773706163652d422806
 want {"status":"connecting","streamEpoch":"42","tickRate":20,"helloStatus":1,"pending":["3"],"trace":["status connecting"],"state":{"ready":true,"tick":"8","tables":{"combat.Health":{"4294967297":{"Current":100,"Max":100},"8589934593":{"Current":80,"Max":80}}},"singletons":{}}}
 recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182a20013014420773706163652d42
 send 1211080310011a0b0901000000010000001002

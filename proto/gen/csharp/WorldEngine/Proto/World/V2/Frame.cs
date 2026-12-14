@@ -34,11 +34,12 @@ namespace WorldEngine.Proto.World.V2 {
             "LnYyLkJhc2VsaW5lSABSCGJhc2VsaW5lEjUKBHRpY2sYAyABKAsyHy53b3Js",
             "ZGVuZ2luZS53b3JsZC52Mi5UaWNrRnJhbWVIAFIEdGljaxI5Cgdnb29kYnll",
             "GAUgASgLMh0ud29ybGRlbmdpbmUud29ybGQudjIuR29vZGJ5ZUgAUgdnb29k",
-            "YnllQgYKBGtpbmRKBAgEEAVSB3JlcGxpZXMiugEKC0NsaWVudEhlbGxvEiUK",
+            "YnllQgYKBGtpbmRKBAgEEAVSB3JlcGxpZXMi5wEKC0NsaWVudEhlbGxvEiUK",
             "DnByb3RvY29sX2Vwb2NoGAEgASgNUg1wcm90b2NvbEVwb2NoEh8KC3NjaGVt",
             "YV9oYXNoGAIgASgMUgpzY2hlbWFIYXNoEiEKDHN0cmVhbV9lcG9jaBgDIAEo",
             "BFILc3RyZWFtRXBvY2gSLAoPcmVjb25uZWN0X3Rva2VuGAQgASgMSABSDnJl",
-            "Y29ubmVjdFRva2VuiAEBQhIKEF9yZWNvbm5lY3RfdG9rZW4imQIKC1NlcnZl",
+            "Y29ubmVjdFRva2VuiAEBEisKEXJlY29ubmVjdF9hdHRlbXB0GAUgASgEUhBy",
+            "ZWNvbm5lY3RBdHRlbXB0QhIKEF9yZWNvbm5lY3RfdG9rZW4imQIKC1NlcnZl",
             "ckhlbGxvEiUKDnByb3RvY29sX2Vwb2NoGAEgASgNUg1wcm90b2NvbEVwb2No",
             "Eh8KC3NjaGVtYV9oYXNoGAIgASgMUgpzY2hlbWFIYXNoEiEKDHN0cmVhbV9l",
             "cG9jaBgDIAEoBFILc3RyZWFtRXBvY2gSOQoGc3RhdHVzGAQgASgOMiEud29y",
@@ -92,7 +93,7 @@ namespace WorldEngine.Proto.World.V2 {
           new pbr::GeneratedClrTypeInfo(new[] {typeof(global::WorldEngine.Proto.World.V2.HelloStatus), typeof(global::WorldEngine.Proto.World.V2.GoodbyeReason), typeof(global::WorldEngine.Proto.World.V2.ReplyCode), }, null, new pbr::GeneratedClrTypeInfo[] {
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.World.V2.ClientMessage), global::WorldEngine.Proto.World.V2.ClientMessage.Parser, new[]{ "Hello", "Command" }, new[]{ "Kind" }, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.World.V2.ServerMessage), global::WorldEngine.Proto.World.V2.ServerMessage.Parser, new[]{ "Hello", "Baseline", "Tick", "Goodbye" }, new[]{ "Kind" }, null, null, null),
-            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.World.V2.ClientHello), global::WorldEngine.Proto.World.V2.ClientHello.Parser, new[]{ "ProtocolEpoch", "SchemaHash", "StreamEpoch", "ReconnectToken" }, new[]{ "ReconnectToken" }, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.World.V2.ClientHello), global::WorldEngine.Proto.World.V2.ClientHello.Parser, new[]{ "ProtocolEpoch", "SchemaHash", "StreamEpoch", "ReconnectToken", "ReconnectAttempt" }, new[]{ "ReconnectToken" }, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.World.V2.ServerHello), global::WorldEngine.Proto.World.V2.ServerHello.Parser, new[]{ "ProtocolEpoch", "SchemaHash", "StreamEpoch", "Status", "Message", "TickRate", "ReconnectToken" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.World.V2.Goodbye), global::WorldEngine.Proto.World.V2.Goodbye.Parser, new[]{ "Reason", "Message" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::WorldEngine.Proto.World.V2.Command), global::WorldEngine.Proto.World.V2.Command.Parser, new[]{ "Seq", "TypeId", "Payload" }, null, null, null, null),
@@ -975,6 +976,7 @@ namespace WorldEngine.Proto.World.V2 {
       schemaHash_ = other.schemaHash_;
       streamEpoch_ = other.streamEpoch_;
       reconnectToken_ = other.reconnectToken_;
+      reconnectAttempt_ = other.reconnectAttempt_;
       _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
     }
 
@@ -1070,6 +1072,25 @@ namespace WorldEngine.Proto.World.V2 {
       reconnectToken_ = null;
     }
 
+    /// <summary>Field number for the "reconnect_attempt" field.</summary>
+    public const int ReconnectAttemptFieldNumber = 5;
+    private ulong reconnectAttempt_;
+    /// <summary>
+    /// Count each new stream opened with this token, starting at 1. A retry must
+    /// use a higher number even if no ServerHello arrived. When two requests for
+    /// one identity present the same non-empty token, the later attempt wins
+    /// even if a gateway delivers it first. Zero preserves arrival ordering for
+    /// clients without this field. This is independent of command sequence numbers.
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ulong ReconnectAttempt {
+      get { return reconnectAttempt_; }
+      set {
+        reconnectAttempt_ = value;
+      }
+    }
+
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public override bool Equals(object other) {
@@ -1089,6 +1110,7 @@ namespace WorldEngine.Proto.World.V2 {
       if (SchemaHash != other.SchemaHash) return false;
       if (StreamEpoch != other.StreamEpoch) return false;
       if (ReconnectToken != other.ReconnectToken) return false;
+      if (ReconnectAttempt != other.ReconnectAttempt) return false;
       return Equals(_unknownFields, other._unknownFields);
     }
 
@@ -1100,6 +1122,7 @@ namespace WorldEngine.Proto.World.V2 {
       if (SchemaHash.Length != 0) hash ^= SchemaHash.GetHashCode();
       if (StreamEpoch != 0UL) hash ^= StreamEpoch.GetHashCode();
       if (HasReconnectToken) hash ^= ReconnectToken.GetHashCode();
+      if (ReconnectAttempt != 0UL) hash ^= ReconnectAttempt.GetHashCode();
       if (_unknownFields != null) {
         hash ^= _unknownFields.GetHashCode();
       }
@@ -1134,6 +1157,10 @@ namespace WorldEngine.Proto.World.V2 {
         output.WriteRawTag(34);
         output.WriteBytes(ReconnectToken);
       }
+      if (ReconnectAttempt != 0UL) {
+        output.WriteRawTag(40);
+        output.WriteUInt64(ReconnectAttempt);
+      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(output);
       }
@@ -1160,6 +1187,10 @@ namespace WorldEngine.Proto.World.V2 {
         output.WriteRawTag(34);
         output.WriteBytes(ReconnectToken);
       }
+      if (ReconnectAttempt != 0UL) {
+        output.WriteRawTag(40);
+        output.WriteUInt64(ReconnectAttempt);
+      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(ref output);
       }
@@ -1181,6 +1212,9 @@ namespace WorldEngine.Proto.World.V2 {
       }
       if (HasReconnectToken) {
         size += 1 + pb::CodedOutputStream.ComputeBytesSize(ReconnectToken);
+      }
+      if (ReconnectAttempt != 0UL) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt64Size(ReconnectAttempt);
       }
       if (_unknownFields != null) {
         size += _unknownFields.CalculateSize();
@@ -1205,6 +1239,9 @@ namespace WorldEngine.Proto.World.V2 {
       }
       if (other.HasReconnectToken) {
         ReconnectToken = other.ReconnectToken;
+      }
+      if (other.ReconnectAttempt != 0UL) {
+        ReconnectAttempt = other.ReconnectAttempt;
       }
       _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
     }
@@ -1241,6 +1278,10 @@ namespace WorldEngine.Proto.World.V2 {
             ReconnectToken = input.ReadBytes();
             break;
           }
+          case 40: {
+            ReconnectAttempt = input.ReadUInt64();
+            break;
+          }
         }
       }
     #endif
@@ -1274,6 +1315,10 @@ namespace WorldEngine.Proto.World.V2 {
           }
           case 34: {
             ReconnectToken = input.ReadBytes();
+            break;
+          }
+          case 40: {
+            ReconnectAttempt = input.ReadUInt64();
             break;
           }
         }

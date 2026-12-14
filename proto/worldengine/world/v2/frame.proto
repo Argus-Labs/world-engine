@@ -74,6 +74,13 @@ message ClientHello {
   // begin at 1 whatever an earlier instance of the same identity sent. A hello without the field
   // is taken the same way: the field's presence means nothing.
   optional bytes reconnect_token = 4;
+
+  // Count each new stream opened with this token, starting at 1. A retry must
+  // use a higher number even if no ServerHello arrived. When two requests for
+  // one identity present the same non-empty token, the later attempt wins
+  // even if a gateway delivers it first. Zero preserves arrival ordering for
+  // clients without this field. This is independent of command sequence numbers.
+  uint64 reconnect_attempt = 5;
 }
 
 // HelloStatus is the outcome of the handshake.

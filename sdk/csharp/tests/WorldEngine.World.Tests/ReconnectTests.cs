@@ -35,6 +35,27 @@ namespace WorldEngine.World.Tests
         }
 
         [Test]
+        public void RetryNumbersCountUnansweredHellosAndResetOnlyOnANewToken()
+        {
+            FakeShard shard = Live("space-1");
+            Assert.That(shard.ClientHello().ReconnectAttempt, Is.Zero);
+            shard.End();
+            shard.Connect();
+            Assert.That(shard.ClientHello().ReconnectAttempt, Is.EqualTo(1ul));
+            shard.End();
+            shard.Connect();
+            Assert.That(shard.ClientHello().ReconnectAttempt, Is.EqualTo(2ul));
+            shard.Hello(streamEpoch: 9, token: "space-1");
+            shard.End();
+            shard.Connect();
+            Assert.That(shard.ClientHello().ReconnectAttempt, Is.EqualTo(3ul));
+            shard.Hello(streamEpoch: 9, token: "space-2");
+            shard.End();
+            shard.Connect();
+            Assert.That(shard.ClientHello().ReconnectAttempt, Is.EqualTo(1ul));
+        }
+
+        [Test]
         public void TheHelloCarriesTheTokenTheSessionHolds()
         {
             var shard = new FakeShard();

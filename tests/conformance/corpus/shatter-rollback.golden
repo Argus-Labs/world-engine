@@ -35,7 +35,7 @@ want {"status":"disconnected","streamEpoch":"41","tickRate":20,"helloStatus":1,"
 # It starts again from its journal: a new stream epoch, and the token the client held. The
 # client drops its state and sends again the one command it has no reply to, the second cast.
 # The attack has its outcome and does not go again.
-connect 0a2f08011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d41
+connect 0a3108011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f21829220773706163652d412801
 want {"status":"connecting","streamEpoch":"41","tickRate":20,"helloStatus":1,"pending":["3"],"trace":["status connecting"],"state":{"ready":true,"tick":"9","tables":{"combat.Health":{"4294967297":{"Current":95,"Max":100},"8589934593":{"Current":40,"Max":50}},"combat.ShatterMark":{"4294967297":{"Percent":200,"ExpiresAt":"66"}}},"singletons":{}}}
 recv 0a3308011220aa8f4f87ff9c0e4cd9d130c8873fb909bc43f8207ab79ecb2b9ac964700522f2182a20013014420773706163652d41
 send 120f080310021a09090100000002000000

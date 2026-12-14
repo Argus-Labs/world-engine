@@ -130,6 +130,7 @@ type Mirror struct {
 	hasEpoch bool
 	tickRate uint32
 	token    []byte
+	attempt  uint64
 	// kept says whether the last hello applied left the client in the space it was in.
 	kept bool
 
@@ -260,7 +261,7 @@ func (m *Mirror) SequenceSpaceKept() bool {
 // catalog's protocol epoch and schema hash, and the stream epoch and reconnect token of the last
 // ServerHello applied. A mirror that has applied none says so with a zero epoch and a token with
 // no bytes in it, which is how a client that has just started asks for a sequence space of its
-// own.
+// own. Call Hello once per attempt, even when the previous dial timed out.
 func (m *Mirror) Hello() *worldv2.ClientHello {
 	hash := m.catalog.SchemaHash()
 
@@ -269,11 +270,16 @@ func (m *Mirror) Hello() *worldv2.ClientHello {
 		token = append(token, m.token...)
 	}
 
+	if len(token) != 0 {
+		m.attempt++
+	}
+
 	return &worldv2.ClientHello{
-		ProtocolEpoch:  m.catalog.Epoch(),
-		SchemaHash:     hash[:],
-		StreamEpoch:    m.epoch,
-		ReconnectToken: token,
+		ProtocolEpoch:    m.catalog.Epoch(),
+		SchemaHash:       hash[:],
+		StreamEpoch:      m.epoch,
+		ReconnectToken:   token,
+		ReconnectAttempt: m.attempt,
 	}
 }
 
@@ -394,7 +400,12 @@ func (m *Mirror) applyHello(hello *worldv2.ServerHello) error {
 	}
 
 	m.kept = sameToken && (sameEpoch || len(m.token) != 0)
+
 	m.epoch, m.hasEpoch, m.tickRate = hello.GetStreamEpoch(), true, hello.GetTickRate()
+	if !sameToken {
+		m.attempt = 0
+	}
+
 	m.token = append(m.token[:0], hello.GetReconnectToken()...)
 
 	// A hello begins a session. The events and replies of the last frame of the session before it

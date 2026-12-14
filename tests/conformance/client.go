@@ -141,7 +141,8 @@ type Client struct {
 	tickRate     uint32
 	helloStatus  int32
 	// token is the reconnect token of the last accepted hello.
-	token []byte
+	token   []byte
+	attempt uint64
 
 	ready      bool
 	tick       uint64
@@ -264,6 +265,11 @@ func (c *Client) Connect() []byte {
 	if c.haveEpoch {
 		hello.StreamEpoch = c.streamEpoch
 		hello.ReconnectToken = append(hello.ReconnectToken, c.token...)
+	}
+
+	if len(c.token) != 0 {
+		c.attempt++
+		hello.ReconnectAttempt = c.attempt
 	}
 
 	c.setStatus(statusConnecting)
@@ -466,6 +472,10 @@ func (c *Client) hello(hello *worldv2.ServerHello) bool {
 	kept := sameToken && (sameEpoch || len(c.token) != 0)
 
 	c.streamEpoch, c.haveEpoch, c.tickRate = hello.GetStreamEpoch(), true, hello.GetTickRate()
+	if !sameToken {
+		c.attempt = 0
+	}
+
 	c.token = bytes.Clone(hello.GetReconnectToken())
 
 	switch {

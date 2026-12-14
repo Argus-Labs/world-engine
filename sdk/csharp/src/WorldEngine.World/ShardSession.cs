@@ -166,6 +166,7 @@ namespace WorldEngine.World
         private int _applied;
         private bool _haveStreamEpoch;
         private byte[] _token = Array.Empty<byte>();
+        private ulong _reconnectAttempt;
         private ulong _nextSeq = 1;
 
         // No command with a number below _oldest waits for a reply. It only ever lags behind the
@@ -439,6 +440,7 @@ namespace WorldEngine.World
 
                 // The token the session holds, or the field with no bytes in it.
                 writer.PutBytes(4, _token);
+                if (_token.Length != 0) writer.AppendUInt64(5, ++_reconnectAttempt);
                 writer.EndMessage(hello);
                 transport.Send(writer.Written);
             }
@@ -853,6 +855,7 @@ namespace WorldEngine.World
             {
                 _transport = null;
                 _token = Array.Empty<byte>();
+                _reconnectAttempt = 0;
                 _buffers.Clear();
                 State.Ready = false;
                 State.Tick = 0;
@@ -1187,6 +1190,7 @@ namespace WorldEngine.World
 
             if (!token.SequenceEqual(_token))
             {
+                _reconnectAttempt = 0;
                 _token = token.ToArray();
             }
 

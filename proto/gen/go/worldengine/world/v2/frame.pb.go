@@ -471,8 +471,14 @@ type ClientHello struct {
 	// begin at 1 whatever an earlier instance of the same identity sent. A hello without the field
 	// is taken the same way: the field's presence means nothing.
 	ReconnectToken []byte `protobuf:"bytes,4,opt,name=reconnect_token,json=reconnectToken,proto3,oneof" json:"reconnect_token,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Count each new stream opened with this token, starting at 1. A retry must
+	// use a higher number even if no ServerHello arrived. When two requests for
+	// one identity present the same non-empty token, the later attempt wins
+	// even if a gateway delivers it first. Zero preserves arrival ordering for
+	// clients without this field. This is independent of command sequence numbers.
+	ReconnectAttempt uint64 `protobuf:"varint,5,opt,name=reconnect_attempt,json=reconnectAttempt,proto3" json:"reconnect_attempt,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *ClientHello) Reset() {
@@ -531,6 +537,13 @@ func (x *ClientHello) GetReconnectToken() []byte {
 		return x.ReconnectToken
 	}
 	return nil
+}
+
+func (x *ClientHello) GetReconnectAttempt() uint64 {
+	if x != nil {
+		return x.ReconnectAttempt
+	}
+	return 0
 }
 
 // ServerHello answers ClientHello. A client treats any status other than OK, including one it
@@ -1294,13 +1307,14 @@ const file_worldengine_world_v2_frame_proto_rawDesc = "" +
 	"\bbaseline\x18\x02 \x01(\v2\x1e.worldengine.world.v2.BaselineH\x00R\bbaseline\x125\n" +
 	"\x04tick\x18\x03 \x01(\v2\x1f.worldengine.world.v2.TickFrameH\x00R\x04tick\x129\n" +
 	"\agoodbye\x18\x05 \x01(\v2\x1d.worldengine.world.v2.GoodbyeH\x00R\agoodbyeB\x06\n" +
-	"\x04kindJ\x04\b\x04\x10\x05R\areplies\"\xba\x01\n" +
+	"\x04kindJ\x04\b\x04\x10\x05R\areplies\"\xe7\x01\n" +
 	"\vClientHello\x12%\n" +
 	"\x0eprotocol_epoch\x18\x01 \x01(\rR\rprotocolEpoch\x12\x1f\n" +
 	"\vschema_hash\x18\x02 \x01(\fR\n" +
 	"schemaHash\x12!\n" +
 	"\fstream_epoch\x18\x03 \x01(\x04R\vstreamEpoch\x12,\n" +
-	"\x0freconnect_token\x18\x04 \x01(\fH\x00R\x0ereconnectToken\x88\x01\x01B\x12\n" +
+	"\x0freconnect_token\x18\x04 \x01(\fH\x00R\x0ereconnectToken\x88\x01\x01\x12+\n" +
+	"\x11reconnect_attempt\x18\x05 \x01(\x04R\x10reconnectAttemptB\x12\n" +
 	"\x10_reconnect_token\"\x99\x02\n" +
 	"\vServerHello\x12%\n" +
 	"\x0eprotocol_epoch\x18\x01 \x01(\rR\rprotocolEpoch\x12\x1f\n" +

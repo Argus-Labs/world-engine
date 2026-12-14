@@ -38,7 +38,7 @@ type Hello = { epoch: bigint; token: number[] };
 
 // Use Connect's real serialization, including the distinction between
 // the streaming Subscribe request and the unary Send batches.
-function server(t: TestContext, ...hellos: Hello[]) {
+function server(t: TestContext, ...hellos: (Hello | undefined)[]) {
   let stream: ReadableStreamDefaultController<Uint8Array>;
   const headers: (string | null)[] = [];
   const requests: SubscribeRequest[] = [];
@@ -167,6 +167,29 @@ test(
     assert.ok(signals.every((signal) => signal.aborted));
   },
 );
+
+test("retries count timed-out subscriptions and start over with a new token", { timeout: 5000 }, async (t) => {
+  const one = { epoch: 1n, token: [1] };
+  const two = { epoch: 2n, token: [2] };
+  const shard = server(t, one, undefined, { ...one, epoch: 2n }, two, two);
+  let ready = Promise.withResolvers<void>();
+  const game = await connect({
+    devPlayer: "lee",
+    reconnect: true,
+    requestTimeoutMs: 100,
+    signal: t.signal,
+    onStatus: (status) => {
+      if (status === "connected") ready.resolve();
+    },
+  });
+  for (let i = 0; i < 3; i++) {
+    ready = Promise.withResolvers<void>();
+    shard.interrupt();
+    await ready.promise;
+  }
+  assert.deepEqual(shard.requests.map((r) => r.hello?.reconnectAttempt), [0n, 1n, 2n, 3n, 1n]);
+  game.close();
+});
 
 test("a replaced player never starts a reconnect loop", { timeout: 2000 }, async (t) => {
   const shard = server(t, { epoch: 1n, token: [1] });

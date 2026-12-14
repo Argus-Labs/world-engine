@@ -50,6 +50,10 @@ type session struct {
 	// space names the sequence space the session's command numbers are counted in: the reconnect
 	// token of its ServerHello says it. It is set when the session is registered and never changes.
 	space uint32
+	// Order retries by the token the client presented. A restart may have
+	// forgotten it and issued a different token in the ServerHello.
+	retryToken [tokenLen]byte
+	attempt    uint64
 	// retired is set once the session has left the registry and the tick loop has been told.
 	retired bool // Guarded by srv.mu.
 	// clientHalf is how the client's half of the stream ended, once it has: halfClosed and the
