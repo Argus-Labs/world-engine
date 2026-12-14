@@ -77,10 +77,39 @@ export function payloadChecks(limits?: Limits) {
 
   return (schema: DescMessage) => {
     const rules = fields(schema);
+    const widths = new Uint8Array(128);
+    for (const [id, rule] of rules) {
+      if (id >= 16 || rule.packed) continue;
+      const tag = (id << 3) | rule.wire;
+      if (rule.wire === WireType.Varint) widths[tag] = Math.floor((rule.bits ?? 64) / 7);
+      if (rule.wire === WireType.Bit32) widths[tag] = 4;
+      if (rule.wire === WireType.Bit64) widths[tag] = 8;
+    }
     return (data: Uint8Array) => {
-      if (data.length) check(new BinaryReader(data), data, rules, data.length, 1);
+      if (!smallScalars(data, widths)) check(new BinaryReader(data), data, rules, data.length, 1);
     };
   };
+}
+
+// A scalar with a one-byte tag can often be checked without a second
+// protobuf reader. Count only whole groups of seven bits. A longer integer
+// might still fit, so leave it and all other cases to the full checker.
+function smallScalars(data: Uint8Array, widths: Uint8Array) {
+  let pos = 0;
+  while (pos < data.length) {
+    const tag = data[pos++];
+    const width = widths[tag];
+    if (!width) return false;
+    if ((tag & 7) === WireType.Varint) {
+      const stop = Math.min(pos + width, data.length);
+      do {
+        if (pos === stop) return false;
+      } while (data[pos++] >= 128);
+    } else {
+      pos += width;
+    }
+  }
+  return pos === data.length;
 }
 
 // The protobuf reader narrows oversized values. Inspect the high bits before

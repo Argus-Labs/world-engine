@@ -177,3 +177,33 @@ test("a torn replacement baseline and a reconnect cannot expose a partial table"
   assert.equal(rows.size, 0);
   assert.equal(calls, 1);
 });
+
+test("interpolation keeps only the first previous value for one tick", () => {
+  const mirror = new Mirror(file, () => 0);
+  mirror.tickRate = 20;
+  const rows = mirror.table<Command>(1, index);
+  const update = (seq: bigint) => ({
+    ...table,
+    rows: [toBinary(CommandSchema, create(CommandSchema, { seq }))],
+  });
+  const frame = (tick: bigint, ...upserts: (typeof table)[]) =>
+    mirror.frame(create(TickFrameSchema, { tick, upserts }), () => {});
+
+  mirror.baseline(create(BaselineSchema, { tick: 1n, tables: [table] }));
+  rows.sample();
+  frame(2n, update(5n), update(6n));
+  assert.equal(rows.sample()?.previous.seq, 42n);
+  assert.equal(rows.sample()?.current.seq, 6n);
+  frame(3n);
+  assert.equal(rows.sample()?.previous.seq, 6n);
+  assert.equal(rows.sample()?.alpha, 1);
+  frame(4n, update(7n));
+  assert.equal(rows.sample()?.previous.seq, 6n);
+  mirror.frame(create(TickFrameSchema, { tick: 5n, upserts: [update(8n)], deletes: [keys] }), () => {});
+  frame(6n, update(9n));
+  assert.equal(rows.sample()?.previous.seq, 9n);
+  frame(7n, update(10n));
+  mirror.baseline(create(BaselineSchema, { tick: 8n, tables: [table] }));
+  assert.equal(rows.sample()?.previous.seq, 42n);
+  assert.equal(rows.sample()?.alpha, 1);
+});

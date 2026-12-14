@@ -16,10 +16,13 @@ export type Sample<T> = { previous: T; current: T; alpha: number };
 // the duration of the callback. A reset invalidates even matching IDs.
 type Watcher = (changed: ReadonlySet<bigint> | null, reset: boolean) => void;
 
+type HistoryEntry<T> = { value?: T };
+
 class Rows<T> extends Map<bigint, T> {
   private watchers = new Set<Watcher>();
   private changed = new Set<bigint>();
-  private previous?: Map<bigint, T>;
+  private previous?: Map<bigint, HistoryEntry<T>>;
+  private recorded: HistoryEntry<T>[] = [];
   private replaced = false;
   constructor(private clock: Mirror) {
     super();
@@ -52,7 +55,7 @@ class Rows<T> extends Map<bigint, T> {
     if (key === undefined) return;
     const current = this.get(key);
     if (current === undefined) return;
-    const previous = this.previous.get(key);
+    const previous = this.previous.get(key)?.value;
     return {
       previous: previous ?? current,
       current,
@@ -66,23 +69,45 @@ class Rows<T> extends Map<bigint, T> {
   }
 
   begin(reset: boolean) {
-    this.previous?.clear();
+    // Keep the lookup slots for moving entities. Drop just the previous
+    // tick's values, even when this frame doesn't touch the table.
+    for (const entry of this.recorded) entry.value = undefined;
+    this.recorded.length = 0;
     if (reset) {
+      this.previous?.clear();
       this.clear();
       this.replaced = true;
     }
   }
 
-  put(key: bigint, value: T) {
+  // Multiple upserts for the same entity share the pre-frame value.
+  private remember(key: bigint) {
+    if (!this.previous) return;
     const old = this.get(key);
-    if (this.previous && old !== undefined && !this.previous.has(key)) this.previous.set(key, old);
+    if (old === undefined) return;
+    let entry = this.previous.get(key);
+    if (!entry) {
+      entry = {};
+      this.previous.set(key, entry);
+    }
+    if (entry.value !== undefined) return;
+    entry.value = old;
+    this.recorded.push(entry);
+  }
+
+  put(key: bigint, value: T) {
+    this.remember(key);
     this.set(key, value);
     if (!this.replaced && this.watchers.size) this.changed.add(key);
   }
 
   remove(key: bigint) {
     if (this.delete(key) && !this.replaced && this.watchers.size) this.changed.add(key);
-    this.previous?.delete(key);
+    const entry = this.previous?.get(key);
+    if (entry) {
+      entry.value = undefined;
+      this.previous?.delete(key);
+    }
   }
 
   publish(reset: boolean) {
