@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { network } from "../tools/network.ts";
 import test from "node:test";
 import { CommandError, ReplyCode } from "@argus-labs/world";
-import { connect } from "./threejs/generated/game.gen.ts";
+import { connect } from "./client/threejs/generated/game.gen.ts";
 import { startShard } from "../tools/shard.ts";
 
 test("two browser clients on a real shard", { timeout: 30000 }, async (t) => {

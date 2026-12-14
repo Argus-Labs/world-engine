@@ -12,7 +12,7 @@ const target = shard?.baseUrl ?? address;
 if (!target) throw new Error("Missing shard URL");
 try {
   const server = await createServer({
-    root: `${game}/threejs`,
+    root: `${game}/client/threejs`,
     server: { host: "127.0.0.1", proxy: sessionProxy(target) },
     plugins: shard ? [{ name: "example-shard", closeBundle: shard.close }] : [],
   });

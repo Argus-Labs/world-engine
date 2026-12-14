@@ -7,7 +7,7 @@
     "arcade": "node tools/dev.ts arcade",
     "arena": "node tools/dev.ts arena",
     "gen": "node tools/gen.mjs",
-    "build": "tsc --noEmit && vite build arcade/threejs && vite build arena/threejs",
+    "build": "tsc --noEmit && vite build arcade/client/threejs && vite build arena/client/threejs",
     "test": "node --test */live.test.ts"
   },
   "dependencies": {

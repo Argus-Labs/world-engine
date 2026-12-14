@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { Prediction } from "@argus-labs/world";
-import { connect } from "./threejs/generated/game.gen.ts";
+import { connect } from "./client/threejs/generated/game.gen.ts";
 import { startShard } from "../tools/shard.ts";
 import { createServer } from "vite";
 import { sessionProxy } from "../tools/proxy.ts";

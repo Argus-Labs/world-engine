@@ -2,8 +2,8 @@ organization = "examples"
 project = "arena"
 
 [clients]
-typescript = "threejs/generated"
-csharp = "unity/Generated"
+typescript = "client/threejs/generated"
+csharp = "client/unity/Generated"
 
 [[shards]]
 id = "arena"

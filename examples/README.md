@@ -6,8 +6,8 @@ and the [Unity package](../clients/csharp/unity) from this checkout.
 
 | Project | Game | Server | Clients |
 | --- | --- | --- | --- |
-| [Arcade](arcade/world.toml) | Sunskip and Night Bloom share one shard. Each player has their own glider or board. | [Go](arcade/server/game/game.go) | [Three.js](arcade/threejs/main.ts) |
-| [Arena](arena/world.toml) | Two players race for the same prize in Gold Rush. | [Go](arena/server/game/game.go) | [Three.js](arena/threejs/main.ts) · [Unity](arena/unity/Arena.cs) |
+| [Arcade](arcade/world.toml) | Sunskip and Night Bloom share one shard. Each player has their own glider or board. | [Go](arcade/server/game/game.go) | [Three.js](arcade/client/threejs/main.ts) |
+| [Arena](arena/world.toml) | Two players race for the same prize in Gold Rush. | [Go](arena/server/game/game.go) | [Three.js](arena/client/threejs/main.ts) · [Unity](arena/client/unity/Arena.cs) |
 
 ## Run a game
 
@@ -25,7 +25,7 @@ after cloning or changing dependencies. After editing the SDK, rebuild it with
 
 For Gold Rush, run `npm run arena` and open the Vite URL in two tabs.
 To use Unity as the second player, follow the [arena setup](../docs/world/clients.mdx#shared-arena).
-Copy the [whole Unity folder](arena/unity) into Assets, including `Generated/`.
+Copy the [whole Unity folder](arena/client/unity) into Assets, including `Generated/`.
 
 Both launchers start a temporary local shard. To use an existing one, set
 `WORLD_URL` to its address. For example, run `world dev` in `arcade/` and
@@ -36,7 +36,7 @@ Both launchers start a temporary local shard. To use an existing one, set
 Edit the Go types in the game's `server/game/`. Run `world gen` beside its
 `world.toml` or `npm run gen` here to regenerate both projects. Commit the
 updated lock, protocol, Go codecs and bindings together. Each game owns its
-`threejs/generated/` directory. Arena also writes `unity/Generated/`.
+`client/threejs/generated/` directory. Arena also writes `client/unity/Generated/`.
 
 From this folder, `npm run gen -- --check` checks for drift without writing,
 `npm run build` type-checks and bundles both games, and `npm test` runs each

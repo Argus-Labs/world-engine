@@ -371,7 +371,7 @@ loop. The initial objects are available immediately. Subsequent renders create,
 update or detach objects for changed IDs. Use `bars.get(entity)` to position
 a bar relative to another object. For a moving component, supply
 `interpolate(view, { previous, current, alpha }, entity)`. It runs every frame
-after updates. See `examples/arcade/threejs/scene.ts` for an example.
+after updates. See `examples/arcade/client/threejs/scene.ts` for an example.
 
 Return a distinct object per entity from `create(entity, row)`. The binding
 detaches objects on removal and on `bars.dispose()`. Supply `release(view, entity)`
@@ -386,7 +386,7 @@ installed. Open the Vite URL in two tabs, or use one tab and a Unity player.
 To use a running arena shard, set `WORLD_URL` before starting Vite.
 
 In a blank Unity 6 project with the package installed, copy
-`examples/arena/unity` into Assets. Enable the built-in IMGUI and Physics
+`examples/arena/client/unity` into Assets. Enable the built-in IMGUI and Physics
 modules and the legacy Input Manager (or Both). Attach `Arena` to an empty
 object, set Address to the **Unity shard address** printed by the command,
 then enter Play mode. Each instance needs a distinct development player.
@@ -435,8 +435,8 @@ var predictedX = motion.Sample(confirmedX);
 ```
 
 Handle the reply separately. The browser promise rejects for blocked moves.
-In Unity check the result's `Ok` property. See `examples/arena/threejs/main.ts`
-and `examples/arena/unity/Arena.cs` for complete examples.
+In Unity check the result's `Ok` property. See `examples/arena/client/threejs/main.ts`
+and `examples/arena/client/unity/Arena.cs` for complete examples.
 
 For remote movement, set `delayTicks: 4` on `bindTable` or `views.DelayTicks = 4`
 in Unity for rows sent every four ticks. The adapters keep up to 32 samples

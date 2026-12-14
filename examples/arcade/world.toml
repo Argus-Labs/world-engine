@@ -2,7 +2,7 @@ organization = "examples"
 project = "arcade"
 
 [clients]
-typescript = "threejs/generated"
+typescript = "client/threejs/generated"
 
 [[shards]]
 id = "game"
