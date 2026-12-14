@@ -213,8 +213,8 @@ func (c project) prepare(ctx context.Context, packages []string, report *Report)
 	return result, nil
 }
 
-// checkReleased requires the lock to descend from each released lock. A revision with no lock at
-// the path is reported and skipped: nothing was released there.
+// A revision alone permits a newly introduced shard. An explicit old path
+// asks for a particular lock, so a typo must not silently skip the comparison.
 func (c Options) checkReleased(ctx context.Context, result *wiregen.Result, report *Report) error {
 	for _, spec := range c.Released {
 		released, where, err := wiregen.ReleasedLock(ctx, c.Dir, result.LockPath, spec)
@@ -223,6 +223,10 @@ func (c Options) checkReleased(ctx context.Context, result *wiregen.Result, repo
 		}
 
 		if released == nil {
+			if strings.Contains(spec, ":") {
+				return fmt.Errorf("--released %s: no lock at the specified path", where)
+			}
+
 			report.Notes = append(
 				report.Notes,
 				fmt.Sprintf("! %s does not exist: nothing released there to check the lineage against", where),

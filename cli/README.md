@@ -31,6 +31,12 @@ stack is unreleased.
 - Run `world check` to check generated files without rewriting them, run
   `go test ./...` and enforce determinism rules. It stops at the first failure.
   Use `world vet --json` for structured findings and `world schedule` for system order.
+- For a release, use `world check --race --released origin/main --json`. Fetch the
+  revision first. The race detector needs a supported platform with cgo enabled.
+  Repeat `--released` to check more than one release. The generation step lists
+  the locks it compared and flags new paths without a previous lock. For a moved
+  lock, give the old path explicitly, such as `--released v1:server/game/world.lock`.
+  A missing explicit path fails the check.
 - Run `world dev [shard]` to serve one shard on loopback. It runs in the foreground
   with debugging enabled. Restart after edits. Pass `--journal DIR` for a separate history.
   For a disposable playtest, use `world dev --ephemeral`. It removes the temporary

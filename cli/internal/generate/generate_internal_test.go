@@ -88,7 +88,7 @@ func TestReleasedChecksTheLineage(t *testing.T) {
 	}
 
 	check := func(lock *wire.Lock, released ...string) error {
-		return (Options{Released: released}).checkReleased(
+		return (Options{Dir: dir, Released: released}).checkReleased(
 			t.Context(),
 			&wiregen.Result{Lock: lock, LockPath: lockPath},
 			&Report{},
@@ -98,6 +98,8 @@ func TestReleasedChecksTheLineage(t *testing.T) {
 	require.NoError(t, check(collect, "v1"))
 	require.NoError(t, check(bank, "v1", "bank"))
 	require.NoError(t, check(collect, "empty"), "nothing released there")
+	require.ErrorContains(t, check(collect, "v1:wrong/world.lock"), "no lock at the specified path")
+	require.NoError(t, check(collect, "v1:game/world.lock"))
 
 	err = check(collect, "v1", "bank")
 	require.ErrorIs(t, err, wire.ErrLineage)

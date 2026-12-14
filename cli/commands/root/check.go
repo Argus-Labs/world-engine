@@ -10,13 +10,16 @@ import (
 	"strings"
 
 	worldvet "github.com/argus-labs/world-engine/world/vet"
+	"github.com/argus-labs/world-engine/world/wiregen"
 
 	"github.com/argus-labs/world-engine/cli/internal/clierr"
 	"github.com/argus-labs/world-engine/cli/internal/generate"
 )
 
 type CheckCmd struct {
-	JSON bool `name:"json" help:"Print one report including the first failing step"`
+	Released []string `help:"Check each wire lock against a released git revision. Repeat for multiple releases" placeholder:"REV[:PATH]"`
+	Race     bool     `help:"Run Go tests with the race detector"`
+	JSON     bool     `help:"Print one report including the first failing step"                                                           name:"json"`
 }
 
 type step struct {
@@ -35,8 +38,8 @@ func (c *CheckCmd) Run(ctx context.Context) error {
 		name string
 		run  func(context.Context) (string, error)
 	}{
-		{"gen", checkGeneration},
-		{"test", checkTests},
+		{"gen", c.checkGeneration},
+		{"test", c.checkTests},
 		{"vet", checkDeterminism},
 	} {
 		if ctx.Err() != nil {
@@ -78,19 +81,38 @@ func (c *CheckCmd) Run(ctx context.Context) error {
 	return clierr.NewSilent(failure)
 }
 
-func checkGeneration(ctx context.Context) (string, error) {
-	report, err := generate.Run(ctx, generate.Options{Check: true})
+func (c *CheckCmd) checkGeneration(ctx context.Context) (string, error) {
+	report, err := generate.Run(ctx, generate.Options{Check: true, Released: c.Released})
+	if errors.Is(err, wiregen.ErrRevision) {
+		return "", clierr.WithExitCode(err, clierr.ExitUsage)
+	}
+
 	if errors.Is(err, generate.ErrDrift) && len(report.Changed) > 0 {
 		return strings.Join(report.Changed, "\n") + "\nRun world gen to update generated files.", err
 	}
 
-	return "", err
+	return strings.Join(report.Notes, "\n"), err
 }
 
-func checkTests(ctx context.Context) (string, error) {
-	out, err := exec.CommandContext(ctx, "go", "test", "./...").CombinedOutput()
+func (c *CheckCmd) checkTests(ctx context.Context) (string, error) {
+	args := []string{"test"}
+	if c.Race {
+		args = append(args, "-race")
+	}
+
+	cmd := exec.CommandContext(ctx, "go", append(args, "./...")...) // #nosec G204 -- fixed Go test flags.
+	out, err := cmd.CombinedOutput()
+
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+
 	if err != nil {
 		return strings.TrimSpace(string(out)), err
+	}
+
+	if c.Race {
+		return "go test -race ./...", nil
 	}
 
 	return "", nil

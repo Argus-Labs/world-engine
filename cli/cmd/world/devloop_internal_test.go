@@ -869,3 +869,40 @@ func filesMentioning(t *testing.T, dir, text string) []string {
 
 	return found
 }
+
+func TestCheckReleased(t *testing.T) {
+	p := scaffoldBasic(t)
+	repo, err := gogit.PlainInit(p.dir, false)
+	require.NoError(t, err)
+	tree, err := repo.Worktree()
+	require.NoError(t, err)
+
+	lock := "server/game/world.lock"
+	_, err = tree.Add(lock)
+	require.NoError(t, err)
+	_, err = tree.Commit("published game", &gogit.CommitOptions{
+		Author: &object.Signature{Name: "test", Email: "test@example.com", When: time.Now()},
+	})
+	require.NoError(t, err)
+
+	out, code := p.world(t, "check", "--released", "HEAD", "--released", "HEAD:"+lock, "--json")
+	require.Equal(t, 0, code, out)
+
+	var checks []struct {
+		Name   string
+		OK     bool
+		Detail string
+	}
+	decodeOnly(t, out, &checks)
+	require.Len(t, checks, 3)
+	require.Equal(t, "gen", checks[0].Name)
+	require.True(t, checks[0].OK)
+	assert.Equal(t, 2, strings.Count(checks[0].Detail, "descends from HEAD:"+lock))
+
+	out, code = p.world(t, "check", "--released", "unknown-revision", "--json")
+	require.Equal(t, 2, code, out)
+	decodeOnly(t, out, &checks)
+	require.Len(t, checks, 1)
+	assert.False(t, checks[0].OK)
+	assert.Contains(t, checks[0].Detail, "unknown-revision")
+}

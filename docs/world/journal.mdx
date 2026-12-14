@@ -179,7 +179,16 @@ the lock and the generated code when a type changes:
   shard refuses clients generated before it. A breaking change to a private type does not, but the
   rows stored under the old type are lost.
 
-Review the lock's diff like code, and run `world gen --check` in CI.
+Review the lock's diff like code. Before releasing a game, fetch the last release
+tag and run `world check --released <tag> --race --json`. The generation step
+checks each current lock against the released one, then tests and determinism
+checks run. Two branches can add fields independently with the same number.
+A lock must descend from the one clients have already received.
+
+The report calls out paths that had no previous lock. Check those for moves.
+For a moved schema, use `world gen --check --released <tag>:<old-path> ./server/...`
+to name both the old lock and the current shard packages. A missing explicit
+path or unknown revision fails the check. The generation step writes nothing.
 
 ### Systems
 
