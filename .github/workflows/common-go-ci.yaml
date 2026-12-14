@@ -21,8 +21,12 @@ on:
       - '.ko.yaml'
       - '.github/workflows/common-go-ci.yaml'
       - '**/world.lock'
+      - '**/world.toml'
+      - 'cli/internal/docker/**'
+      - '**/*.proto'
       - '!**.md'
       - '!docs/**'
+      - 'cli/internal/scaffold/templates/**'
       # Pages that tests read: the dev loop runs the quickstart, the host checks the metrics table.
       - 'docs/quickstart.mdx'
       - 'docs/world/telemetry.mdx'
@@ -38,8 +42,12 @@ on:
       - '.ko.yaml'
       - '.github/workflows/common-go-ci.yaml'
       - '**/world.lock'
+      - '**/world.toml'
+      - 'cli/internal/docker/**'
+      - '**/*.proto'
       - '!**.md'
       - '!docs/**'
+      - 'cli/internal/scaffold/templates/**'
       # Pages that tests read: the dev loop runs the quickstart, the host checks the metrics table.
       - 'docs/quickstart.mdx'
       - 'docs/world/telemetry.mdx'
@@ -109,8 +117,10 @@ jobs:
             echo "NSC_REMOTE_CACHE_TOKEN=$token"
           } >> "$GITHUB_ENV"
 
-      - name: Run Go linter
-        run: moon run world-engine:lint
+      - name: Lint the runtime and CLI
+        run: |
+          moon run world-engine:lint
+          moon run cli:lint
 
   test:
     name: Test
@@ -140,36 +150,17 @@ jobs:
             ~/.cache/go-build
             ~/.cache/golangci-lint
 
-      - name: Setup envtest
-        id: setup-envtest
-        run: |
-          go install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
-          mkdir -p bin
-          setup-envtest use 1.31.0 --bin-dir=bin
-          KUBEBUILDER_ASSETS_PATH=$(setup-envtest use 1.31.0 --bin-dir=bin -p path)
-          KUBEBUILDER_ASSETS_ABSOLUTE=$(realpath "$KUBEBUILDER_ASSETS_PATH")
-          echo "kubebuilder-assets=$KUBEBUILDER_ASSETS_ABSOLUTE" >> $GITHUB_OUTPUT
-
-      - name: Verify envtest setup
-        run: |
-          echo "KUBEBUILDER_ASSETS: ${{ steps.setup-envtest.outputs.kubebuilder-assets }}"
-          echo "Directory listing:"
-          ls -la "${{ steps.setup-envtest.outputs.kubebuilder-assets }}"
-          echo "Checking for etcd binary:"
-          ls -la "${{ steps.setup-envtest.outputs.kubebuilder-assets }}/etcd" || echo "etcd not found"
-        env:
-          KUBEBUILDER_ASSETS: ${{ steps.setup-envtest.outputs.kubebuilder-assets }}
-      
       - name: Run Go CI tests
         run: moon run world-engine:test-ci
-        env:
-          KUBEBUILDER_ASSETS: ${{ steps.setup-envtest.outputs.kubebuilder-assets }}
 
       - name: Run release-build tests
         run: moon run world-engine:test-release
 
       - name: Run CLI tests
         run: moon run cli:test-ci
+
+      - name: Check the multiplayer runtime for data races
+        run: moon run world-engine:test-race
 
       # Every world.lock must descend from the lock main has: two branches that each generated
       # from one lock are siblings, and may give one type ID to two types. On a push to main this
@@ -183,7 +174,6 @@ jobs:
         uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          slug: Argus-Labs/monorepo
           files: |
             **/coverage.out
 

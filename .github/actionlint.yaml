@@ -1,0 +1,9 @@
+# Namespace runner labels used by the CI workflows.
+self-hosted-runner:
+  labels:
+    - nscloud-ubuntu-24.04-amd64-4x8
+    - nscloud-ubuntu-24.04-arm64-4x8
+    - namespace-profile-linux-2vcpu-4gb-cached
+    - namespace-profile-linux-4vcpu-8gb-cached
+    - namespace-profile-linux-4vcpu-8gb-cached;overrides.cache-tag=world-engine-go
+    - namespace-profile-linux-8vcpu-16gb-cached;overrides.cache-tag=world-engine-go

@@ -33,6 +33,17 @@ tasks:
     outputs: ['coverage.out', 'junit.xml']
     options:
       runInCI: true
+  test-race:
+    description: 'Check concurrent sessions, replication, journals, shard links and the local runner'
+    command: 'go test -race -count 1 -timeout 20m ./world ./world/session ./world/server ./world/replica ./world/intershard ./world/journal ./cli/internal/local'
+    options:
+      runInCI: true
+  test-soak:
+    description: 'Exercise a live shard under sustained reconnects and measure retained memory'
+    script: |
+      WORLD_SOAK_DURATION="${WORLD_SOAK_DURATION:-15m}" go test -count 1 -run '^TestSoak$' -timeout "${WORLD_SOAK_TIMEOUT:-30m}" -v ./world/server
+    options:
+      runInCI: false
   test-release:
     inputs: ['world/**/*', 'pkg/**/*', 'templates/**/*', 'internal/**/*', 'tests/fixtures/**/*', 'tests/testutil/**/*', 'tools/**/*.go', 'go.mod', 'go.sum', '.prototools', 'moon.yml']
     description: 'Run immutable tests with assertions compiled out, as in a release build'

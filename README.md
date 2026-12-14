@@ -1,7 +1,7 @@
 <div align="center"> <!-- markdownlint-disable-line first-line-heading -->
   <img alt="World Engine" src="https://i.imgur.com/P6YpZCT.png" width=250 />
   <br/>
-  The world’s first Gamechain SDK that utilizes Argus Labs’ novel sharded rollup architecture.
+  Build multiplayer games in Go with a server that runs the simulation and generates typed clients.
   <br/>
   <br/>
   <a href="https://codecov.io/gh/Argus-Labs/world-engine" >
@@ -72,14 +72,22 @@ moon tasks                          # List project tasks
 moon run world-engine:build          # Build Go packages
 moon run world-engine:lint           # Lint with the pinned linter
 moon run world-engine:lint-fix       # Apply lint fixes
-moon run world-engine:test           # Run all Go tests
+moon run world-engine:test           # Run runtime and library tests
 moon run world-engine:test-ci        # Write coverage.out and junit.xml
+moon run world-engine:test-race      # Check multiplayer concurrency
+moon run world-engine:test-soak      # Run a live shard under churn for 15 minutes
 TEST_SEED=123 moon run world-engine:test  # Replay a test seed
 ```
 
 gotestsum runs through `go tool`. Failing tests log a seed for reproduction. Test tasks
 aren't cached so randomized tests run each time.
 Go's own compilation and test caches remain enabled.
+
+The soak test checks final client state, goroutines, memory after garbage
+collection and reconnect behavior. To run longer, set `WORLD_SOAK_DURATION=1h`
+and `WORLD_SOAK_TIMEOUT=90m`. Set `WORLD_SOAK_PROFILES` to a directory to
+save heap and goroutine profiles for comparison. The workload uses a small
+test game with accelerated ticks. Load-test your own game at its target tick rate.
 
 The [playable examples](examples/README.md) each keep their Go server, clients
 and generated bindings together. With Node 24 and Go installed, run
