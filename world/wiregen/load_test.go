@@ -6,13 +6,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/internal/testgame/combat"
+	"github.com/argus-labs/world-engine/tests/fixtures/combat"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/wire"
 	"github.com/argus-labs/world-engine/world/wiregen"
 )
 
-const combatPkg = "github.com/argus-labs/world-engine/internal/testgame/combat"
+const combatPkg = "github.com/argus-labs/world-engine/tests/fixtures/combat"
 
 // reflected returns the schema of a running shard built from the given modules.
 func reflected(t *testing.T, mods ...world.ModuleDef) wire.Schema {

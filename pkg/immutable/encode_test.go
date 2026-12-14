@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/argus-labs/world-engine/internal/testutil"
 	"github.com/argus-labs/world-engine/pkg/immutable"
+	"github.com/argus-labs/world-engine/tests/testutil"
 	"github.com/stretchr/testify/require"
 	"github.com/vmihailenco/msgpack/v5"
 )

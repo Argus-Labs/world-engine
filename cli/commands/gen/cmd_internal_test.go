@@ -16,9 +16,9 @@ import (
 
 // The packages the tests run the command on, relative to this directory.
 const (
-	kitchenPkg = "../../../world/internal/kitchen"
+	kitchenPkg = "../../../tests/fixtures/kitchen"
 	pantryPkg  = kitchenPkg + "/pantry"
-	combatPkg  = "../../../internal/testgame/combat"
+	combatPkg  = "../../../tests/fixtures/combat"
 	// stalePkg has generated code that is out of date and no lock, and stays that way.
 	stalePkg = "../../../world/wiregen/testdata/stale"
 )

@@ -18,8 +18,8 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/internal/testgame/combat"
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/tests/fixtures/combat"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/replica"
 	"github.com/argus-labs/world-engine/world/replica/replicatest"

@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/argus-labs/world-engine/internal/testutil"
+	"github.com/argus-labs/world-engine/tests/testutil"
 	"github.com/stretchr/testify/require"
 )
 

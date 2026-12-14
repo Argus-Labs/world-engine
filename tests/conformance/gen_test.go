@@ -31,7 +31,7 @@ func samples() []sample {
 		{name: "shapes", packages: []string{"./shapes", "./shapes/depot"}, file: samplesDir + "/Shapes/Shapes.g.cs"},
 		{
 			name:       "synthetic",
-			packages:   []string{"../../internal/testgame/combat"},
+			packages:   []string{"../fixtures/combat"},
 			namespace:  "Synthetic.Combat",
 			typescript: "typescript/generated",
 			file:       samplesDir + "/Synthetic/Combat.g.cs",

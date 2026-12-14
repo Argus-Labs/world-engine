@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/templates/multi-shard/internal/bridge"
+	"github.com/argus-labs/world-engine/templates/multi-shard/server/bridge"
 	"github.com/argus-labs/world-engine/templates/multi-shard/server/game/game"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/worldtest"

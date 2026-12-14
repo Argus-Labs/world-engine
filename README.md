@@ -39,7 +39,9 @@ active development and its APIs can change.
 | Protocol and compatibility | [Protocol](proto/), [conformance](tests/conformance/), [Unity player tests](tests/unity/) |
 
 Go consumers moving from `pkg/world` should follow the [import migration](tools/migrate-world/README.md).
-Implementation details live under `internal/` or their owner's `internal/` directory.
+Keep helpers with the code that uses them. Use `internal/` and `cli/internal/` when Go
+should restrict imports across the repository or CLI boundary. Keep local fixtures in
+`testdata/` and shared test games in [tests/fixtures](tests/fixtures/).
 The standalone [Box2D](pkg/box2d/) and [immutable](pkg/immutable/) libraries keep their import paths.
 
 ## Go packages

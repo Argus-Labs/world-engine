@@ -13,7 +13,7 @@ import (
 	"go.opentelemetry.io/otel/metric/noop"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
-	"github.com/argus-labs/world-engine/internal/testgame/combat"
+	"github.com/argus-labs/world-engine/tests/fixtures/combat"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/session"

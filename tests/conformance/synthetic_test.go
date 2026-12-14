@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/argus-labs/world-engine/internal/testgame/combat"
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/tests/conformance"
+	"github.com/argus-labs/world-engine/tests/fixtures/combat"
 	"github.com/argus-labs/world-engine/world"
 )
 

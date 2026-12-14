@@ -35,9 +35,10 @@ moon run cli:lint    # golangci-lint with cli/.golangci.yaml
 
 ### Project Structure
 
-The World CLI is one Go package per command group, with supporting code under `internal/`.
+Keep command-specific helpers beside the command. Use `cli/internal/` for private packages shared
+by commands and services.
 
-- `cmd/world/` - Entry point (`main.go`), and the hand-off to the CLI a project pins as a Go tool (`delegate*.go`)
+- `cmd/world/` - Entry point (`main.go`), module discovery (`module.go`) and hand-off to the CLI a project pins as a Go tool (`delegate*.go`)
 - `commands/` - The commands, one package per group:
   - `root/` - The root command (`cmd.go`) and the project commands: `setup`, `docs`, `doctor`, `start`, `stop`, `purge`, `reload`, `logs`, `status`, `dev`, `check` and `build`
   - `gen/`, `vet/`, `replay/`, `schedule/` - `world gen`, `world vet`, `world replay` and `world schedule`

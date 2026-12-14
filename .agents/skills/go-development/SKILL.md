@@ -13,10 +13,12 @@ project-wide lint rule, or package reorganization. For command or terminal work,
 ## Package ownership
 
 Infer the product and module boundaries from `go.mod`, `go.work`, and the existing layout.
-Use `cmd/<name>` and private `internal/...` packages in single-project repositories. In a
-monorepo, keep deployables under its established application or service boundary. Place CLI helpers under
-`cli/internal/` and shared private Go helpers under `internal/`. Keep the public game
-API in `world/`. Reserve `pkg/` for standalone libraries such as Box2D and immutable.
+
+- Keep helpers in the package that owns them. Split out a package when it has a distinct responsibility.
+- Use `internal/` only when Go should restrict who can import a package. Reuse the repository
+  or CLI boundary for private code shared across packages.
+- Put package-specific fixtures in `testdata/` and shared test games in `tests/fixtures/`.
+- Keep the public game API in `world/`. Reserve `pkg/` for standalone libraries such as Box2D and immutable.
 
 Prefer concrete types and small exported APIs. Introduce interfaces at consumer boundaries
 for real alternatives or testing needs. Convert generated, transport, persistence, and

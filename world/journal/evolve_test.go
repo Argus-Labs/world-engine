@@ -9,8 +9,8 @@ import (
 
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/journal"
-	evolvenew "github.com/argus-labs/world-engine/world/journal/internal/evolve/after"
-	evolveold "github.com/argus-labs/world-engine/world/journal/internal/evolve/before"
+	evolvenew "github.com/argus-labs/world-engine/world/journal/testdata/evolve/after"
+	evolveold "github.com/argus-labs/world-engine/world/journal/testdata/evolve/before"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 

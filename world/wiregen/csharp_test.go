@@ -10,8 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/internal/testgame/combat"
-	"github.com/argus-labs/world-engine/world/internal/kitchen"
+	"github.com/argus-labs/world-engine/tests/fixtures/combat"
+	"github.com/argus-labs/world-engine/tests/fixtures/kitchen"
 	"github.com/argus-labs/world-engine/world/wire"
 	"github.com/argus-labs/world-engine/world/wiregen"
 )

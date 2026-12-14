@@ -13,7 +13,6 @@ import (
 const (
 	boundaryModule    = "github.com/argus-labs/world-engine"
 	boundaryCore      = boundaryModule + "/world"
-	boundaryInternal  = boundaryCore + "/internal/"
 	boundaryImmutable = boundaryModule + "/pkg/immutable"
 )
 
@@ -39,9 +38,8 @@ func nonStandardDeps(t *testing.T, pkg string) []string {
 }
 
 // TestCoreImportsOnlyStdlibAndImmutable keeps the deterministic core free of I/O and third-party
-// code: what it needs to build is the standard library, pkg/immutable (with whatever
-// pkg/immutable itself needs), and the core's own internal packages. The packages around the core
-// (journal, transport, host and the rest) are free to import more; the core is not.
+// code. It may depend on the standard library and pkg/immutable with its dependencies.
+// The packages around the core (journal, transport, host and the rest) can import more.
 func TestCoreImportsOnlyStdlibAndImmutable(t *testing.T) {
 	t.Parallel()
 
@@ -54,7 +52,7 @@ func TestCoreImportsOnlyStdlibAndImmutable(t *testing.T) {
 	require.NotEmpty(t, deps)
 
 	for _, dep := range deps {
-		if _, ok := allowed[dep]; ok || strings.HasPrefix(dep, boundaryInternal) {
+		if _, ok := allowed[dep]; ok {
 			continue
 		}
 

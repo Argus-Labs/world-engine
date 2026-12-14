@@ -6,7 +6,7 @@
 //
 // Regenerate with, from the repository root:
 //
-//	go run ./cli/cmd/world gen ./world/internal/kitchen ./world/internal/kitchen/pantry
+//	go run ./cli/cmd/world gen ./tests/fixtures/kitchen ./tests/fixtures/kitchen/pantry
 //	go test ./world/wire -run TestGoldenBytes -update
 //
 // The second command rewrites the golden bytes, which hold this shard's schema hash.
@@ -15,9 +15,9 @@ package kitchen
 import (
 	"strconv"
 
+	"github.com/argus-labs/world-engine/tests/fixtures/kitchen/pantry"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/fixed"
-	"github.com/argus-labs/world-engine/world/internal/kitchen/pantry"
 )
 
 // Named scalars and arrays. On the wire each travels as its underlying type.

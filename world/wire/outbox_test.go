@@ -10,9 +10,9 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
+	"github.com/argus-labs/world-engine/tests/fixtures/kitchen"
+	"github.com/argus-labs/world-engine/tests/fixtures/kitchen/pantry"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/internal/kitchen"
-	"github.com/argus-labs/world-engine/world/internal/kitchen/pantry"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 

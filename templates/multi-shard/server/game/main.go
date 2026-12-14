@@ -2,9 +2,9 @@
 package main
 
 import (
-	"github.com/argus-labs/world-engine/templates/multi-shard/internal/bridge"
-	"github.com/argus-labs/world-engine/templates/multi-shard/internal/shardlink"
+	"github.com/argus-labs/world-engine/templates/multi-shard/server/bridge"
 	"github.com/argus-labs/world-engine/templates/multi-shard/server/game/game"
+	"github.com/argus-labs/world-engine/templates/multi-shard/server/shardlink"
 	"github.com/argus-labs/world-engine/world"
 )
 

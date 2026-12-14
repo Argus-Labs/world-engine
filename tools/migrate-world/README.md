@@ -16,7 +16,8 @@ import migration alone should leave `world.lock` unchanged. Existing projects
 using `shards/<id>` need no directory changes.
 
 Imports of `pkg/box2d` and `pkg/immutable` stay valid. The old CLI helpers
-under `cli/pkg` and the engine's assert, telemetry, micro and testutils
-packages are now internal. Downstream code importing those directly needs
+under `cli/pkg` and the engine's assert, telemetry and micro packages are now
+internal. The repository's test helpers moved from `pkg/testutils` to
+`tests/testutil`. Downstream code importing those directly needs
 a manual migration. Use the CLI for project operations, the server configuration
 for telemetry and the public `world/intershard` package for shard messaging.

@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/world/internal/kitchen"
+	"github.com/argus-labs/world-engine/tests/fixtures/kitchen"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 

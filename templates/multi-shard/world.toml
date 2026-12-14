@@ -8,7 +8,7 @@ project = "project"
 # Shard definitions
 # Paths are relative to this file. Without a path the CLI looks in shards/<id>.
 #
-# The two shards send each other messages by these ids (see internal/bridge): rename one here and
+# The two shards send each other messages by these ids (see server/bridge): rename one here and
 # there together.
 
 [[shards]]

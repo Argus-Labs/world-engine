@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/argus-labs/world-engine/internal/telemetry"
-	"github.com/argus-labs/world-engine/internal/testutil"
 	microv1 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/micro/v1"
+	"github.com/argus-labs/world-engine/tests/testutil"
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"

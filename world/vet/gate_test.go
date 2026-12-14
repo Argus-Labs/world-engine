@@ -58,7 +58,6 @@ func outOfScope() map[string]string {
 		"../session":   "carries sessions and frames, outside ticks",
 		"../vet":       "this tool",
 		"../wiregen":   "generates code outside the simulation",
-		"../internal":  "shared wire test fixtures",
 		"../testdata":  "fixtures",
 	}
 }

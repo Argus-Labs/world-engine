@@ -7,7 +7,7 @@
 package chat
 
 import (
-	"github.com/argus-labs/world-engine/templates/multi-shard/internal/bridge"
+	"github.com/argus-labs/world-engine/templates/multi-shard/server/bridge"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/intershard"
 	"github.com/argus-labs/world-engine/world/session"

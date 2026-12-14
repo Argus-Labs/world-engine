@@ -187,7 +187,7 @@ func TestDevLoopOnAScaffoldedMultiShardProject(t *testing.T) {
 	assert.Contains(
 		t,
 		readFile(t, filepath.Join(p.dir, "server", "game", "game", "wire.gen.go")),
-		`"arena/internal/bridge"`,
+		`"arena/server/bridge"`,
 	)
 
 	// --- world gen --check: each shard's lock and codecs are current.

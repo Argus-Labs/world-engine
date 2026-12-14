@@ -228,7 +228,7 @@ import (
 	_ "embed"
 
 	"github.com/argus-labs/world-engine/world/wire"
-	"github.com/argus-labs/world-engine/templates/multi-shard/internal/bridge"
+	"github.com/argus-labs/world-engine/templates/multi-shard/server/bridge"
 )
 
 var _ = bridge.ModuleName + wire.Name
@@ -236,12 +236,12 @@ var _ = bridge.ModuleName + wire.Name
 
 	for module, want := range map[string]string{
 		// Sorts before the engine's path.
-		"arena": `	"arena/internal/bridge"
+		"arena": `	"arena/server/bridge"
 	"github.com/argus-labs/world-engine/world/wire"
 `,
 		// Sorts after it.
 		"mygame": `	"github.com/argus-labs/world-engine/world/wire"
-	"mygame/internal/bridge"
+	"mygame/server/bridge"
 `,
 	} {
 		dir := t.TempDir()

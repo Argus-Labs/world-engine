@@ -1,4 +1,4 @@
-package modfile
+package main
 
 import (
 	"context"
@@ -14,16 +14,16 @@ import (
 
 const goCommandTimeout = 30 * time.Second
 
-// Module is where the go command finds the module for a directory and the workspace it builds in.
-type Module struct {
+// goModule is where the go command finds the module for a directory and the workspace it builds in.
+type goModule struct {
 	// Root is the directory containing the module's go.mod.
 	Root string
 	// WorkFile is the active go.work file, or "" when the go command is not in workspace mode.
 	WorkFile string
 }
 
-// Selected is the version of a module that the go command builds.
-type Selected struct {
+// selectedModule is the version of a module that the go command builds.
+type selectedModule struct {
 	// Version is the selected version. It is empty for a workspace module.
 	Version string
 	// Replaced reports whether a replace directive substitutes the selected version.
@@ -32,17 +32,17 @@ type Selected struct {
 	Main bool
 }
 
-// FindModule resolves the Go module and active workspace for startDir using `go env GOMOD GOWORK`, so it
+// findModule resolves the Go module and active workspace for startDir using `go env GOMOD GOWORK`, so it
 // honours GOWORK (including "off") and finds go.work the way the go command does. env is the environment
 // for the go command; nil uses this process's environment.
-func FindModule(startDir string, env []string) (Module, bool) {
+func findModule(startDir string, env []string) (goModule, bool) {
 	if startDir == "" {
-		return Module{}, false
+		return goModule{}, false
 	}
 
 	out, err := goOutput(startDir, env, "env", "GOMOD", "GOWORK")
 	if err != nil {
-		return Module{}, false
+		return goModule{}, false
 	}
 
 	modPath, workPath, _ := strings.Cut(string(out), "\n")
@@ -50,22 +50,22 @@ func FindModule(startDir string, env []string) (Module, bool) {
 	workPath = strings.TrimSpace(workPath)
 
 	if modPath == "" || modPath == "N/A" || modPath == "off" {
-		return Module{}, false
+		return goModule{}, false
 	}
 
 	if filepath.Clean(modPath) == filepath.Clean(os.DevNull) {
-		return Module{}, false
+		return goModule{}, false
 	}
 
 	if filepath.Base(modPath) != "go.mod" {
-		return Module{}, false
+		return goModule{}, false
 	}
 
 	if _, err := os.Stat(modPath); err != nil {
-		return Module{}, false
+		return goModule{}, false
 	}
 
-	mod := Module{Root: filepath.Dir(modPath)}
+	mod := goModule{Root: filepath.Dir(modPath)}
 	if workPath != "" && workPath != "off" {
 		mod.WorkFile = workPath
 	}
@@ -73,13 +73,13 @@ func FindModule(startDir string, env []string) (Module, bool) {
 	return mod, true
 }
 
-// SelectModule reports the version of module path that the go command selects when building in dir, using
-// `go list -m`. It loads the module graph, so it costs more than FindModule and can download go.mod files
-// missing from the module cache. env is as for FindModule.
-func SelectModule(dir, path string, env []string) (Selected, bool) {
+// selectModule reports the version of module path that the go command selects when building in dir, using
+// `go list -m`. It loads the module graph, so it costs more than findModule and can download go.mod files
+// missing from the module cache. env is as for findModule.
+func selectModule(dir, path string, env []string) (selectedModule, bool) {
 	out, err := goOutput(dir, env, "list", "-m", "-json", path)
 	if err != nil {
-		return Selected{}, false
+		return selectedModule{}, false
 	}
 
 	var m struct {
@@ -88,10 +88,10 @@ func SelectModule(dir, path string, env []string) (Selected, bool) {
 		Replace *struct{}
 	}
 	if err := json.Unmarshal(out, &m); err != nil {
-		return Selected{}, false
+		return selectedModule{}, false
 	}
 
-	return Selected{Version: m.Version, Replaced: m.Replace != nil, Main: m.Main}, true
+	return selectedModule{Version: m.Version, Replaced: m.Replace != nil, Main: m.Main}, true
 }
 
 // goOutput runs the go command in dir with env (nil for this process's environment) and returns its

@@ -31,6 +31,8 @@ on:
     paths:
       - 'world/**'
       - 'internal/**'
+      - 'tests/fixtures/**'
+      - 'tests/testutil/**'
       - 'pkg/box2d/**'
       - 'pkg/immutable/**'
       - 'go.mod'
@@ -43,6 +45,8 @@ on:
     paths:
       - 'world/**'
       - 'internal/**'
+      - 'tests/fixtures/**'
+      - 'tests/testutil/**'
       - 'pkg/box2d/**'
       - 'pkg/immutable/**'
       - 'go.mod'

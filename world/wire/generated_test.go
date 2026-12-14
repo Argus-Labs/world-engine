@@ -14,11 +14,11 @@ import (
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoregistry"
 
-	"github.com/argus-labs/world-engine/internal/testgame/combat"
-	"github.com/argus-labs/world-engine/internal/testutil"
+	"github.com/argus-labs/world-engine/tests/fixtures/combat"
+	"github.com/argus-labs/world-engine/tests/fixtures/kitchen"
+	"github.com/argus-labs/world-engine/tests/fixtures/kitchen/pantry"
+	"github.com/argus-labs/world-engine/tests/testutil"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/internal/kitchen"
-	"github.com/argus-labs/world-engine/world/internal/kitchen/pantry"
 	"github.com/argus-labs/world-engine/world/wire"
 	"github.com/argus-labs/world-engine/world/wiregen"
 )

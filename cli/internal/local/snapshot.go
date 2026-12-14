@@ -1,8 +1,4 @@
-// Package natsstate wipes shard snapshot buckets in JetStream. A shard of the first Cardinal
-// (world-engine up to v0.18) snapshots into the bucket "<project>_<instance>_snapshot", named
-// by that release's pkg/cardinal/snapshot/storage_jetstream.go. A shard on the World host
-// keeps a journal on disk instead and has no bucket. Callers stop the shard before wiping.
-package natsstate
+package local
 
 import (
 	"context"
@@ -16,24 +12,27 @@ import (
 
 const snapshotBucketSuffix = "_snapshot"
 
-// SnapshotBucket is the object store a shard instance snapshots into.
-func SnapshotBucket(project, instanceID string) string {
+// snapshotBucket is the object store a shard instance snapshots into.
+func snapshotBucket(project, instanceID string) string {
 	return fmt.Sprintf("%s_%s%s", project, instanceID, snapshotBucketSuffix)
 }
 
-// PurgeShard deletes one instance's snapshot bucket; a missing bucket is fine.
-func PurgeShard(ctx context.Context, natsURL, project, instanceID string) error {
+// purgeSnapshot deletes a legacy JetStream bucket if present. A shard of the first Cardinal
+// (world-engine up to v0.18) snapshots into the bucket "<project>_<instance>_snapshot", named
+// by that release's pkg/cardinal/snapshot/storage_jetstream.go. A shard on the World host
+// keeps a journal on disk instead and has no bucket. Callers stop the shard before wiping.
+func purgeSnapshot(ctx context.Context, natsURL, project, instanceID string) error {
 	if project == "" || instanceID == "" {
 		return eris.New("PurgeShard: project and instanceID are required")
 	}
 
-	js, done, err := connect(natsURL)
+	js, done, err := connectJetStream(natsURL)
 	if err != nil {
 		return err
 	}
 	defer done()
 
-	bucket := SnapshotBucket(project, instanceID)
+	bucket := snapshotBucket(project, instanceID)
 	if err := js.DeleteObjectStore(ctx, bucket); err != nil && !errors.Is(err, jetstream.ErrBucketNotFound) {
 		return eris.Wrapf(err, "delete snapshot bucket %s", bucket)
 	}
@@ -41,7 +40,7 @@ func PurgeShard(ctx context.Context, natsURL, project, instanceID string) error 
 	return nil
 }
 
-func connect(natsURL string) (jetstream.JetStream, func(), error) {
+func connectJetStream(natsURL string) (jetstream.JetStream, func(), error) {
 	nc, err := nats.Connect(natsURL)
 	if err != nil {
 		return nil, nil, eris.Wrapf(err, "connect to NATS at %s", natsURL)

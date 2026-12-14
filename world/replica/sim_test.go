@@ -11,8 +11,8 @@ import (
 
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/replica"
-	"github.com/argus-labs/world-engine/world/replica/internal/loadtest"
 	"github.com/argus-labs/world-engine/world/replica/replicatest"
+	"github.com/argus-labs/world-engine/world/replica/testdata/loadtest"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 

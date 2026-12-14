@@ -5,7 +5,7 @@ package game
 import (
 	_ "embed"
 
-	"github.com/argus-labs/world-engine/templates/multi-shard/internal/bridge"
+	"github.com/argus-labs/world-engine/templates/multi-shard/server/bridge"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/wire"

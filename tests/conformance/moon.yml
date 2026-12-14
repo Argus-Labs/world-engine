@@ -18,7 +18,7 @@ tasks:
     script: |
       go run ./cli/cmd/world gen ./tests/conformance/shatter/combat --csharp tests/conformance/csharp/WorldEngine.World.Samples/ShatterMark &&
       go run ./cli/cmd/world gen ./tests/conformance/shapes ./tests/conformance/shapes/depot --csharp tests/conformance/csharp/WorldEngine.World.Samples/Shapes &&
-      go run ./cli/cmd/world gen ./internal/testgame/combat --csharp tests/conformance/csharp/WorldEngine.World.Samples/Synthetic --csharp-namespace Synthetic.Combat --typescript tests/conformance/typescript/generated
+      go run ./cli/cmd/world gen ./tests/fixtures/combat --csharp tests/conformance/csharp/WorldEngine.World.Samples/Synthetic --csharp-namespace Synthetic.Combat --typescript tests/conformance/typescript/generated
     options:
       runFromWorkspaceRoot: true
   update:

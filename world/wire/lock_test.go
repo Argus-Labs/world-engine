@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/argus-labs/world-engine/internal/testutil"
+	"github.com/argus-labs/world-engine/tests/testutil"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 

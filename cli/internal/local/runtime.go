@@ -14,7 +14,6 @@ import (
 	"github.com/argus-labs/world-engine/cli/internal/docker"
 	"github.com/argus-labs/world-engine/cli/internal/docker/service"
 	"github.com/argus-labs/world-engine/cli/internal/edge"
-	"github.com/argus-labs/world-engine/cli/internal/natsstate"
 	"github.com/argus-labs/world-engine/cli/internal/worldtoml"
 )
 
@@ -221,7 +220,7 @@ func orphanedShard(shards []worldtoml.Shard) func(docker.ContainerSummary) bool 
 // or empty, which is fine. The instance must be undeployed: a volume in use is not removed.
 func (r *Runtime) PurgeShardState(ctx context.Context, instanceID string) error {
 	return errors.Join(
-		natsstate.PurgeShard(ctx, NatsHostURL, r.project(), instanceID),
+		purgeSnapshot(ctx, NatsHostURL, r.project(), instanceID),
 		r.docker.RemoveVolumes(ctx, []string{service.ShardJournalVolumeName(r.project(), instanceID)}),
 	)
 }
