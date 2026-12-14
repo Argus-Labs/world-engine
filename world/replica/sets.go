@@ -32,6 +32,7 @@ type tapedGroup struct {
 // session with an interest of its own can copy the ones it may see without encoding them again.
 // It is recorded only while such a session is connected.
 type tape struct {
+	index   batchIndex
 	items   []taped
 	upserts []tapedGroup
 	deletes []tapedGroup
@@ -52,16 +53,39 @@ func (t *tape) reset() {
 	t.singles = span{}
 }
 
+// Only the shared batch needs an index, and only for filtered viewers.
+// A key identifies a row or a delete. An end marks a row or event payload.
+type batchIndex struct {
+	keys []world.Entity
+	ends []int
+}
+
+func (ix *batchIndex) start(i int) int {
+	if i == 0 {
+		return 0
+	}
+
+	return ix.ends[i-1]
+}
+
+func (b *Builder) startBatch() {
+	b.stage.reset()
+
+	if b.sets > 0 {
+		ix := &b.tape.index
+		ix.keys, ix.ends = ix.keys[:0], ix.ends[:0]
+		b.stage.index = ix
+	}
+}
+
 // recordTable records the staged rows or keys of a Public table in the shared body.
 func (b *Builder) recordTable(tbl *table, tag byte) {
-	t, stage := &b.tape, &b.stage
+	t, ix := &b.tape, &b.tape.index
 	first := len(t.items)
-	base := len(b.shared) - len(stage.rows)
-	rows := len(stage.ends) > 0
+	base := len(b.shared) - len(b.stage.rows)
+	rows := len(ix.ends) > 0
 
-	for i, idx := range stage.idx {
-		e := entityOf(idx, stage.gen[i])
-
+	for i, e := range ix.keys {
 		info := b.info(e)
 		if info == nil {
 			continue
@@ -69,7 +93,7 @@ func (b *Builder) recordTable(tbl *table, tag byte) {
 
 		item := taped{entity: e, root: info.root}
 		if rows {
-			item.at = span{base + stage.start(i), base + stage.ends[i]}
+			item.at = span{base + ix.start(i), base + ix.ends[i]}
 		}
 
 		t.items = append(t.items, item)
@@ -85,13 +109,13 @@ func (b *Builder) recordTable(tbl *table, tag byte) {
 
 // recordEvents records the staged events of one type in the shared body.
 func (b *Builder) recordEvents(typeID uint32, events *world.EventBatch) {
-	t, stage := &b.tape, &b.stage
+	t, ix := &b.tape, &b.tape.index
 	first := len(t.items)
-	base := len(b.shared) - len(stage.rows)
+	base := len(b.shared) - len(b.stage.rows)
 	about := events.Entry.About
 
-	for i := range stage.ends {
-		item := taped{at: span{base + stage.start(i), base + stage.ends[i]}}
+	for i := range ix.ends {
+		item := taped{at: span{base + ix.start(i), base + ix.ends[i]}}
 		if about != nil {
 			info := b.info(about(events.At(i)))
 			if info == nil {

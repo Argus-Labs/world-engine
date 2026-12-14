@@ -1,6 +1,7 @@
 package replica
 
 import (
+	"cmp"
 	"slices"
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
@@ -15,12 +16,19 @@ type SessionID uint64
 type identity struct {
 	id       world.Identity
 	sessions int
+	link     *connection
 	// own holds this tick's TickFrame fields that only this identity gets.
 	own   []byte
 	dirty bool
 	// batch gathers this identity's part of the table or event type in hand.
 	batch  batch
 	opened bool
+}
+
+// A connection lets all the owner's entities forget their cached route
+// at once. After disconnect they can retain only this empty link.
+type connection struct {
+	online *identity
 }
 
 type session struct {
@@ -51,8 +59,7 @@ type entityInfo struct {
 	gen   uint32
 	root  world.Entity
 	owner world.Identity
-	// ident is the owner's identity while it has a session.
-	ident *identity
+	link  *connection
 }
 
 // Connect adds a session for identity and returns its ID. The session's first message is the
@@ -100,7 +107,12 @@ func (b *Builder) Disconnect(id SessionID) error {
 	}
 
 	delete(b.byID, id)
-	b.sessions = slices.DeleteFunc(b.sessions, func(o *session) bool { return o == s })
+
+	// IDs increase with connection order, which Build must preserve.
+	pos, _ := slices.BinarySearchFunc(b.sessions, id, func(other *session, want SessionID) int {
+		return cmp.Compare(other.id, want)
+	})
+	b.sessions = slices.Delete(b.sessions, pos, pos+1)
 
 	if !s.all {
 		b.sets--
@@ -109,16 +121,19 @@ func (b *Builder) Disconnect(id SessionID) error {
 	if s.ident.sessions--; s.ident.sessions == 0 {
 		delete(b.idents, s.ident.id)
 
-		for i := range b.ents {
-			if b.ents[i].ident == s.ident {
-				b.ents[i].ident = nil
-			}
+		if s.ident.link != nil {
+			s.ident.link.online = nil
 		}
 	}
 
 	// With nobody connected there is nothing to keep up to date: the next Connect rereads the shard.
 	if len(b.sessions) == 0 {
 		b.synced = false
+		// There may be no next Build to release the last private frames.
+		// Keep the caller's view of the previous Build intact.
+		b.frames = nil
+		clear(b.touched)
+		b.touched = b.touched[:0]
 	}
 
 	return nil
@@ -209,16 +224,11 @@ func (b *Builder) identityOf(id world.Identity) *identity {
 	created := &identity{id: id}
 	b.idents[id] = created
 
-	for i := range b.ents {
-		if info := &b.ents[i]; info.gen != 0 && info.owner == id {
-			info.ident = created
-		}
-	}
-
 	return created
 }
 
-// track records a live entity: its root, its owner, and the owner's identity if it is connected.
+// track records the root and owner, which stay the same for the entity's
+// lifetime. Resolve the owner's connection only when routing an Owner row.
 func (b *Builder) track(e world.Entity) {
 	idx := int(e.Index())
 	if idx >= len(b.ents) {
@@ -232,12 +242,7 @@ func (b *Builder) track(e world.Entity) {
 		root = parent
 	}
 
-	info := entityInfo{gen: e.Generation(), root: root, owner: slot.Owner}
-	if slot.Owner != "" {
-		info.ident = b.idents[slot.Owner]
-	}
-
-	b.ents[idx] = info
+	b.ents[idx] = entityInfo{gen: e.Generation(), root: root, owner: slot.Owner}
 }
 
 func (b *Builder) spawned(entities []world.Entity) {
@@ -264,11 +269,26 @@ func (b *Builder) info(e world.Entity) *entityInfo {
 	return &b.ents[idx]
 }
 
-// ownerOf returns the connected identity that owns e, or nil.
+// ownerOf resolves the owner lazily, so login and logout need no walks of
+// the entity table. Entities never change owner during their lifetime.
 func (b *Builder) ownerOf(e world.Entity) *identity {
-	if info := b.info(e); info != nil {
-		return info.ident
+	info := b.info(e)
+	if info == nil {
+		return nil
 	}
 
-	return nil
+	if info.link != nil && info.link.online != nil {
+		return info.link.online
+	}
+
+	id := b.idents[info.owner]
+	if id != nil {
+		if id.link == nil {
+			id.link = &connection{online: id}
+		}
+
+		info.link = id.link
+	}
+
+	return id
 }

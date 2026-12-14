@@ -263,6 +263,7 @@ func (b *Builder) begin(cs *world.ChangeSet) {
 		id.dirty = false
 	}
 
+	clear(b.touched)
 	b.touched = b.touched[:0]
 	b.tape.reset()
 
@@ -283,7 +284,7 @@ func (b *Builder) upserts(cs *world.ChangeSet) {
 			continue
 		}
 
-		b.stage.reset()
+		b.startBatch()
 
 		if t.sync != nil {
 			b.stageSync(t, ch, cs.Tick)
@@ -292,9 +293,7 @@ func (b *Builder) upserts(cs *world.ChangeSet) {
 			b.stageRows(t, ch.Updated)
 		}
 
-		if !b.stage.empty() {
-			b.route(t, tagFrameUpserts)
-		}
+		b.finishTable(t, tagFrameUpserts)
 	}
 
 	// A SyncEvery table nothing touched this tick is not in the ChangeSet, and may still have rows
@@ -306,19 +305,19 @@ func (b *Builder) upserts(cs *world.ChangeSet) {
 			continue
 		}
 
-		b.stage.reset()
+		b.startBatch()
 		b.stageSync(t, &untouched, cs.Tick)
 
-		if !b.stage.empty() {
-			b.route(t, tagFrameUpserts)
-		}
+		b.finishTable(t, tagFrameUpserts)
 	}
 }
 
 func (b *Builder) stageRows(t *table, rows []world.Row) {
 	for _, row := range rows {
-		b.stage.key(row.Entity)
-		b.stage.encode(tagTableRows, t.codec, row.Ptr)
+		if dst := b.destination(t, row.Entity); dst != nil {
+			dst.key(row.Entity)
+			dst.encode(tagTableRows, t.codec, row.Ptr)
+		}
 	}
 }
 
@@ -332,22 +331,51 @@ func (b *Builder) deletes(cs *world.ChangeSet) {
 			continue
 		}
 
-		b.stage.reset()
+		b.startBatch()
 
 		for _, e := range ch.Deleted {
-			b.stage.key(e)
+			if dst := b.destination(t, e); dst != nil {
+				dst.key(e)
+			}
 		}
 
-		b.route(t, tagFrameDeletes)
+		b.finishTable(t, tagFrameDeletes)
 	}
 }
 
-// route sends the staged rows or keys of table t where its visibility says: a Public table to the
-// shared body, an Owner table to each row's owner.
-func (b *Builder) route(t *table, tag byte) {
+// destination chooses a row's batch before encoding it. An Owner row with
+// no connected owner needs no frame, even when other sessions are open.
+func (b *Builder) destination(t *table, e world.Entity) *batch {
 	if !t.owner {
-		b.shared = appendTable(b.shared, tag, t.typeID, &b.stage)
+		return &b.stage
+	}
 
+	return b.ownerBatch(t, e)
+}
+
+// SyncEvery needs the last flushed value even for an offline owner. Use
+// the otherwise idle public batch as scratch, without sending that row.
+func (b *Builder) ownerBatch(t *table, e world.Entity) *batch {
+	if id := b.ownerOf(e); id != nil {
+		return b.openFor(id)
+	}
+
+	if t.sync == nil {
+		return nil
+	}
+
+	b.stage.reset()
+
+	return &b.stage
+}
+
+func (b *Builder) finishTable(t *table, tag byte) {
+	if !t.owner {
+		if b.stage.empty() {
+			return
+		}
+
+		b.shared = appendTable(b.shared, tag, t.typeID, &b.stage)
 		if b.sets > 0 {
 			b.recordTable(t, tag)
 		}
@@ -355,30 +383,15 @@ func (b *Builder) route(t *table, tag byte) {
 		return
 	}
 
-	rows := len(b.stage.ends) > 0
-
-	for i, idx := range b.stage.idx {
-		e := entityOf(idx, b.stage.gen[i])
-
-		id := b.ownerOf(e)
-		if id == nil {
-			continue
-		}
-
-		dst := b.openFor(id)
-		dst.key(e)
-
-		if rows {
-			dst.frame(b.stage.element(i))
-		}
-	}
-
 	for _, id := range b.open {
-		id.own = appendTable(id.own, tag, t.typeID, &id.batch)
 		id.opened = false
-		b.touch(id)
+		if !id.batch.empty() {
+			id.own = appendTable(id.own, tag, t.typeID, &id.batch)
+			b.touch(id)
+		}
 	}
 
+	clear(b.open)
 	b.open = b.open[:0]
 }
 
@@ -413,7 +426,7 @@ func (b *Builder) emitted(cs *world.ChangeSet) {
 			continue
 		}
 
-		b.stage.reset()
+		b.startBatch()
 
 		for j := range batch.Count {
 			b.stage.encode(tagEventPayloads, ev.codec, batch.At(j))
@@ -447,6 +460,7 @@ func (b *Builder) addressed(ev *event, batch *world.EventBatch) {
 		b.touch(id)
 	}
 
+	clear(b.open)
 	b.open = b.open[:0]
 }
 
@@ -538,6 +552,11 @@ func (b *Builder) assemble(reset bool) []Frame {
 	h := appendHead(head[:0], tagMessageTick, len(body))
 	b.sharedHead = headRoom - len(h)
 	copy(b.shared[b.sharedHead:], h)
+
+	// A smaller batch must not pin private buffers from departed sessions.
+	if len(b.frames) > len(b.sessions) {
+		clear(b.frames[len(b.sessions):])
+	}
 
 	b.frames = b.frames[:0]
 

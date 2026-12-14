@@ -90,7 +90,7 @@ func (b *Builder) sees(s *session, t *table, e world.Entity) bool {
 	}
 
 	if t.owner {
-		return info.ident == s.ident
+		return info.owner == s.ident.id
 	}
 
 	return s.all || s.set.Has(info.root)

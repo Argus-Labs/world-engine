@@ -61,25 +61,28 @@ const headRoom = 1 + 10
 // batch gathers what one destination receives of one table or one event type: the key columns
 // and the encoded values, each already framed as an element of its repeated bytes field.
 type batch struct {
-	idx  []uint32
-	gen  []uint32
-	rows []byte
-	// ends[i] is where element i ends in rows.
-	ends []int
+	idx, gen, rows []byte
+	index          *batchIndex
 }
 
 func (s *batch) reset() {
-	s.idx, s.gen, s.rows, s.ends = s.idx[:0], s.gen[:0], s.rows[:0], s.ends[:0]
+	s.idx, s.gen, s.rows = s.idx[:0], s.gen[:0], s.rows[:0]
+	s.index = nil
 }
 
 func (s *batch) empty() bool {
-	return len(s.ends) == 0 && len(s.idx) == 0
+	return len(s.rows) == 0 && len(s.idx) == 0
 }
 
-// key adds e to the key columns.
+// key packs both columns as we go. The byte lengths are then known
+// without having to traverse all the keys again before writing a table.
 func (s *batch) key(e world.Entity) {
-	s.idx = append(s.idx, e.Index())
-	s.gen = append(s.gen, e.Generation())
+	s.idx = protowire.AppendVarint(s.idx, uint64(e.Index()))
+
+	s.gen = protowire.AppendVarint(s.gen, uint64(e.Generation()))
+	if ix := s.index; ix != nil {
+		ix.keys = append(ix.keys, e)
+	}
 }
 
 // encode appends the value at p as one element of the repeated bytes field tag and returns its
@@ -89,8 +92,11 @@ func (s *batch) encode(tag byte, codec *wire.RowCodec, p unsafe.Pointer) []byte 
 	start := len(s.rows)
 	s.rows = codec.Append(s.rows, p)
 	n := len(s.rows) - start
+
 	s.rows = wire.EndMessage(s.rows, start)
-	s.ends = append(s.ends, len(s.rows))
+	if ix := s.index; ix != nil {
+		ix.ends = append(ix.ends, len(s.rows))
+	}
 
 	return s.rows[len(s.rows)-n:]
 }
@@ -98,36 +104,19 @@ func (s *batch) encode(tag byte, codec *wire.RowCodec, p unsafe.Pointer) []byte 
 // raw appends an already encoded value as one element of the repeated bytes field tag.
 func (s *batch) raw(tag byte, value []byte) {
 	s.rows = appendBytes(s.rows, tag, value)
-	s.ends = append(s.ends, len(s.rows))
 }
 
 // frame appends bytes that already hold one whole element: its tag, its length and its value.
 func (s *batch) frame(element []byte) {
 	s.rows = append(s.rows, element...)
-	s.ends = append(s.ends, len(s.rows))
 }
 
-// drop removes the last element and its key.
-func (s *batch) drop() {
-	last := len(s.ends) - 1
-	s.rows = s.rows[:s.start(last)]
-	s.ends = s.ends[:last]
-	s.idx = s.idx[:len(s.idx)-1]
-	s.gen = s.gen[:len(s.gen)-1]
-}
-
-// start returns where element i starts in rows.
-func (s *batch) start(i int) int {
-	if i == 0 {
-		return 0
+// drop retracts a value that turned out to be unchanged, before adding its key.
+func (s *batch) drop(start int) {
+	s.rows = s.rows[:start]
+	if ix := s.index; ix != nil {
+		ix.ends = ix.ends[:len(ix.ends)-1]
 	}
-
-	return s.ends[i-1]
-}
-
-// element returns element i whole: its tag, its length and its value.
-func (s *batch) element(i int) []byte {
-	return s.rows[s.start(i):s.ends[i]]
 }
 
 func appendVarint(b []byte, tag byte, v uint64) []byte {
@@ -140,38 +129,19 @@ func appendBytes(b []byte, tag byte, v []byte) []byte {
 	return append(b, v...)
 }
 
-func packedSize(col []uint32) int {
-	n := 0
-	for _, v := range col {
-		n += protowire.SizeVarint(uint64(v))
-	}
-
-	return n
-}
-
-func appendPacked(b []byte, tag byte, col []uint32, size int) []byte {
-	b = protowire.AppendVarint(append(b, tag), uint64(size)) //nolint:gosec // G115: a size is not negative
-
-	for _, v := range col {
-		b = protowire.AppendVarint(b, uint64(v))
-	}
-
-	return b
-}
-
 // appendTable appends one TableUpserts or TableDeletes message as field tag of the enclosing
 // message. A TableDeletes is a batch without rows.
 func appendTable(b []byte, tag byte, typeID uint32, s *batch) []byte {
-	idxSize, genSize := packedSize(s.idx), packedSize(s.gen)
+	idxSize, genSize := len(s.idx), len(s.gen)
 	body := 1 + protowire.SizeVarint(uint64(typeID)) +
-		1 + protowire.SizeVarint(uint64(idxSize)) + idxSize + //nolint:gosec // G115: a size is not negative
-		1 + protowire.SizeVarint(uint64(genSize)) + genSize + //nolint:gosec // G115: a size is not negative
+		1 + protowire.SizeVarint(uint64(idxSize)) + idxSize +
+		1 + protowire.SizeVarint(uint64(genSize)) + genSize +
 		len(s.rows)
 
 	b = protowire.AppendVarint(append(b, tag), uint64(body)) //nolint:gosec // G115: a size is not negative
 	b = appendVarint(b, tagTableType, uint64(typeID))
-	b = appendPacked(b, tagTableIndexes, s.idx, idxSize)
-	b = appendPacked(b, tagTableGenerations, s.gen, genSize)
+	b = appendBytes(b, tagTableIndexes, s.idx)
+	b = appendBytes(b, tagTableGenerations, s.gen)
 
 	return append(b, s.rows...)
 }

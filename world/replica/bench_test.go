@@ -101,6 +101,33 @@ func BenchmarkInterest(b *testing.B) {
 	}
 }
 
+// BenchmarkReconnect replaces one of 128 connections while the other
+// sessions keep playing. It excludes encoding the new player's baseline.
+func BenchmarkReconnect(b *testing.B) {
+	for _, rows := range []int{128, 8192, 65536} {
+		b.Run(fmt.Sprintf("rows=%d", rows), func(b *testing.B) {
+			l := newLoad(b, rows, 128, false)
+			i := 0
+
+			b.ReportAllocs()
+
+			for b.Loop() {
+				if err := l.builder.Disconnect(l.ids[i]); err != nil {
+					b.Fatal(err)
+				}
+
+				id, err := l.builder.Connect(l.inputs[i].Sender, nil)
+				if err != nil {
+					b.Fatal(err)
+				}
+
+				l.ids[i] = id
+				i = (i + 1) % len(l.ids)
+			}
+		})
+	}
+}
+
 // BenchmarkBaseline times the baseline of one session that joins the workload of BenchmarkBuild at
 // the matched rates, where a baseline is written from the values last sent. B/baseline is its
 // size, all parts together.

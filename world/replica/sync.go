@@ -172,8 +172,9 @@ func (b *Builder) stageSync(t *table, ch *world.TableChange, tick world.TickNum)
 	}
 
 	for _, row := range ch.Inserted {
-		b.stage.key(row.Entity)
-		st.sent(row.Entity, b.stage.encode(tagTableRows, t.codec, row.Ptr))
+		dst := b.destination(t, row.Entity)
+		dst.key(row.Entity)
+		st.sent(row.Entity, dst.encode(tagTableRows, t.codec, row.Ptr))
 	}
 
 	if uint64(tick)%st.every != 0 {
@@ -223,12 +224,14 @@ func (b *Builder) stageLatest(t *table, e world.Entity) {
 func (b *Builder) stageIfChanged(t *table, row world.Row) {
 	st := t.sync
 
-	b.stage.key(row.Entity)
+	dst := b.destination(t, row.Entity)
+	start := len(dst.rows)
 
-	if value := b.stage.encode(tagTableRows, t.codec, row.Ptr); st.differs(row.Entity, value) {
+	if value := dst.encode(tagTableRows, t.codec, row.Ptr); st.differs(row.Entity, value) {
+		dst.key(row.Entity)
 		st.sent(row.Entity, value)
 	} else {
-		b.stage.drop()
+		dst.drop(start)
 		st.settle(row.Entity)
 	}
 }

@@ -416,3 +416,45 @@ func TestSyncEveryKeepsRowsOfAnyLength(t *testing.T) {
 	want := map[world.Entity]OwnSlow{e: {Mark: ownMark(long), N: 1}}
 	assert.Equal(t, want, upserted[OwnSlow](w, w.tickFrame(frames, c)))
 }
+
+func TestOwnerUpdatesAcrossReconnects(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(t)
+	first, other, second := w.connect(alice, nil), w.connect(bob, nil), w.connect(alice, nil)
+
+	update := func(n int64) []replica.Frame {
+		return w.step(w.do(alice,
+			Op{Kind: opSetOwn, Entity: aliceRoot, N: n},
+			Op{Kind: opSetOwnSlow, Entity: aliceRoot, N: n},
+		))
+	}
+
+	w.deliver(update(10), first, other, second)
+	require.NoError(t, w.builder.Disconnect(first.id))
+	w.deliver(update(20), other, second)
+	row, ok := replica.Get[Own](second.mirror, aliceRoot)
+	require.True(t, ok)
+	assert.Equal(t, int64(20), row.N)
+	require.NoError(t, w.builder.Disconnect(second.id))
+
+	// Alice is offline at the tick 3 flush. Her tick 4 baseline must
+	// include the current ordinary row and the earlier flushed slow row.
+	w.deliver(update(30), other)
+	w.deliver(update(40), other)
+	w.requireExact(other)
+
+	back := w.connect(alice, nil)
+	row, ok = replica.Get[Own](back.mirror, aliceRoot)
+	require.True(t, ok)
+	assert.Equal(t, int64(40), row.N)
+
+	slowRow, ok := replica.Get[OwnSlow](back.mirror, aliceRoot)
+	require.True(t, ok)
+	assert.Equal(t, int64(30), slowRow.N)
+
+	w.deliver(update(50), other, back)
+	w.deliver(w.step(), other, back)
+	w.requireExact(other)
+	w.requireExact(back)
+}
