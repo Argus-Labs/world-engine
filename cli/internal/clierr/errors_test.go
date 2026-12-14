@@ -60,18 +60,26 @@ func TestShouldPrint_SilentInsideKongJoin(t *testing.T) {
 	assert.False(t, clierr.ShouldPrint(errors.Join(s, nil)))
 }
 
-// ShouldPrint uses [errors.Is], which walks every branch of an [errors.Join], so a
-// join carrying both a real failure and a cancel is suppressed wholesale. This
-// differs from JoinFailures, which classifies whole arguments: a cancel passed as
-// its own argument is dropped while a real failure passed separately is kept, but
-// a single [errors.Join] of the two is treated as cancellation there too.
-func TestShouldPrint_MixedJoinSuppressesWholeJoin(t *testing.T) {
+func TestInterruptDoesNotHideShutdownFailure(t *testing.T) {
 	t.Parallel()
 
-	realErr := eris.New("cluster failed")
-	joined := errors.Join(realErr, context.Canceled)
-	assert.False(t, clierr.ShouldPrint(joined),
-		"a join carrying a cancel is suppressed even with a real failure")
+	cancel := eris.Wrap(context.Canceled, "stop requested")
+	assert.Equal(t, clierr.ExitInterrupted, clierr.ExitCode(errors.Join(cancel, nil)))
+	assert.Equal(t, clierr.ExitInterrupted, clierr.ExitCode(clierr.NewSilent(cancel)))
+
+	failed := errors.New("stop failed")
+	for _, err := range []error{
+		clierr.JoinFailures(cancel, failed),
+		errors.Join(failed, cancel),
+		eris.Wrap(errors.Join(clierr.NewSilent(cancel), failed), "shutdown"),
+		clierr.JoinFailures(errors.Join(failed, cancel), clierr.NewSilent(cancel)),
+	} {
+		require.ErrorIs(t, err, failed)
+		assert.True(t, clierr.ShouldPrint(err))
+		assert.Equal(t, clierr.ExitFailed, clierr.ExitCode(err))
+	}
+
+	assert.False(t, clierr.ShouldPrint(clierr.NewSilent(errors.Join(failed, cancel))))
 }
 
 func TestJoinFailures(t *testing.T) {

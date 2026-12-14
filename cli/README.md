@@ -117,7 +117,8 @@ Read wide integers as strings and decode the `json` field on each row for its va
   unless you add `--follow`. Plain piped logs also finish by default.
 - Check the exit status. Zero means success. One means failure, two indicates
   invalid usage or a check that could not run, and three means replay found no
-  divergence but could not verify every tick. Interrupting `world dev` returns 130.
+  divergence but could not verify every tick. Interrupting `world dev` or
+  `world start` returns 130. A shutdown failure still reports an error.
   Standalone `world vet` reports findings without failing unless given `--enforce`.
 - Agents run the same commands as developers. Setup installs
   [local development instructions](internal/scaffold/templates/skills/world-local-dev/SKILL.md)

@@ -130,7 +130,7 @@ func (c *StartCmd) run(
 	}
 
 	if ctx.Err() != nil {
-		err = clierr.NewSilent(ctx.Err())
+		err = clierr.JoinFailures(ctx.Err(), err)
 	}
 
 	// Attached semantics: leaving world start stops the world, volumes stay.

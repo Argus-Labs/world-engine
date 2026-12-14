@@ -3,6 +3,7 @@ package clierr
 import (
 	"context"
 	"errors"
+	"slices"
 )
 
 // SilentError wraps an error to indicate it should not be printed to the user.
@@ -44,23 +45,25 @@ func IsSilent(err error) bool {
 	return errors.As(err, &silentErr)
 }
 
-// ShouldPrint reports whether main should print and capture err. Silent errors
-// and errors matching [context.Canceled] suppress the whole error, including
-// mixed joins. Verbose logging happens separately.
+// ShouldPrint reports whether any failure still needs a diagnostic. A silent
+// wrapper covers its whole error. In a join, each branch decides independently.
 func ShouldPrint(err error) bool {
-	return !isSilentOrCancel(err)
+	switch e := err.(type) { //nolint:errorlint // Inspect one wrapper at a time so a quiet sibling cannot hide a failure.
+	case nil, *SilentError:
+		return false
+	case interface{ Unwrap() []error }:
+		return slices.ContainsFunc(e.Unwrap(), ShouldPrint)
+	case interface{ Unwrap() error }:
+		if cause := e.Unwrap(); cause != nil {
+			return ShouldPrint(cause)
+		}
+	}
+
+	return !errors.Is(err, context.Canceled)
 }
 
-func isSilentOrCancel(err error) bool {
-	return IsSilent(err) || errors.Is(err, context.Canceled)
-}
-
-// JoinFailures joins separately supplied real failures. A cancel (Ctrl+C) or
-// silent error supplied as its own argument isn't a real failure, so it can't
-// hide one; it's returned only if nothing failed. A single [errors.Join] of a
-// real error and a cancel is classified wholesale by isSilentOrCancel, so the
-// real error is discarded in that form — pass failures as separate arguments
-// to preserve them.
+// JoinFailures keeps real failures ahead of cancellations and previously
+// reported errors. With no real failures it preserves the first quiet exit.
 func JoinFailures(errs ...error) error {
 	var (
 		failures []error
@@ -70,7 +73,7 @@ func JoinFailures(errs ...error) error {
 	for _, err := range errs {
 		switch {
 		case err == nil:
-		case isSilentOrCancel(err):
+		case !ShouldPrint(err):
 			if canceled == nil {
 				canceled = err
 			}

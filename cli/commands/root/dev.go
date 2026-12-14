@@ -70,11 +70,5 @@ func (c *DevCmd) Run(ctx context.Context) (runErr error) {
 		}
 	}
 
-	err = shardbin.Serve(ctx, target, os.Stdout, os.Stderr, c.JSON)
-	// go run exits 1 on interrupt even when the shard stopped cleanly.
-	if ctx.Err() != nil {
-		return clierr.WithExitCode(ctx.Err(), 130)
-	}
-
-	return err
+	return shardbin.Serve(ctx, target, os.Stdout, os.Stderr, c.JSON)
 }
