@@ -274,7 +274,9 @@ namespace WorldEngine.World.Grpc
                 {
                     await _wake.WaitAsync(_cancel.Token).ConfigureAwait(false);
 
-                    while (Volatile.Read(ref _draining) == 0 && !Volatile.Read(ref _saidGoodbye) && _outgoing.TryDequeue(out Raw? message))
+                    while (!Volatile.Read(ref _ended) && !_cancel.IsCancellationRequested
+                        && Volatile.Read(ref _draining) == 0 && !Volatile.Read(ref _saidGoodbye)
+                        && _outgoing.TryDequeue(out Raw? message))
                     {
                         if (!_started)
                         {
@@ -378,9 +380,19 @@ namespace WorldEngine.World.Grpc
             {
                 await _invoker.AsyncUnaryCall(SendMethod, null, Options, request).ResponseAsync.ConfigureAwait(false);
             }
-            catch (RpcException e) when (e.StatusCode != StatusCode.Cancelled)
+            catch (Exception) when (_cancel.IsCancellationRequested)
             {
+                // Local shutdown already owns the end, including backlog-drain cancellation.
+            }
+            catch (RpcException e)
+            {
+                // Send and Subscribe are independent calls: even Cancelled need not mean that
+                // Subscribe ended. A failed Send must end this transport so the session retries.
                 await SendRefusedAsync(e.Status).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is InvalidOperationException || e is System.IO.IOException || e is OperationCanceledException)
+            {
+                await SendRefusedAsync(new Status(StatusCode.Unknown, e.Message)).ConfigureAwait(false);
             }
             finally
             {
