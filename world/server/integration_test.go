@@ -453,3 +453,63 @@ func TestSixteenClients(t *testing.T) {
 	assert.Equal(t, uint64(last), number(t, m[3]))
 	t.Log(strings.TrimSpace(replayed.stdout))
 }
+
+// TeamNote is a row an entity owned by a group has.
+type TeamNote struct{ N int64 }
+
+// SeedTeamNote spawns one entity, owned by the group red, with a TeamNote.
+type SeedTeamNote struct {
+	Entities world.Entities
+	Notes    world.Write[TeamNote]
+}
+
+// Run implements the system.
+func (s SeedTeamNote) Run(world.Tick) {
+	s.Notes.Set(s.Entities.Spawn(world.GroupIdentity("red")), TeamNote{N: 1})
+}
+
+// redTeam puts player 0 in the group red, and nobody else in any group.
+type redTeam struct{}
+
+func (redTeam) Groups(viewer world.Identity) []world.Identity {
+	if viewer == playerIdentity(0) {
+		return []world.Identity{world.GroupIdentity("red")}
+	}
+
+	return nil
+}
+
+// A player in a group receives the rows the group owns; a player outside it does not.
+func TestMembershipReachesTheSessions(t *testing.T) {
+	t.Parallel()
+
+	mods := game(2, world.Module("team", world.Component[TeamNote](world.Owner), world.Init(SeedTeamNote{})))
+	opts := options(t, t.TempDir(), mods)
+	opts.Membership = func(*world.World) replica.Membership { return redTeam{} }
+
+	r := serve(t, opts, mods)
+	catalog := r.host.Catalog()
+	entry, ok := catalog.ByName("team.TeamNote")
+	require.True(t, ok)
+
+	notes := func(index int) int {
+		p := newPlayer(t, index, r.url, catalog)
+		l, err := p.open(nil)
+		require.NoError(t, err)
+		t.Cleanup(p.closeIdle)
+		require.Eventually(t, l.live, 30*time.Second, time.Millisecond)
+
+		n := 0
+
+		for key := range l.held().Rows {
+			if key.Type == entry.ID {
+				n++
+			}
+		}
+
+		return n
+	}
+
+	assert.Equal(t, 1, notes(0), "player 0 hears red")
+	assert.Zero(t, notes(1), "player 1 hears no group")
+}

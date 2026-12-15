@@ -381,7 +381,12 @@ func (h *Server) recover(worldOpts world.Options) error {
 		return fmt.Errorf("host: drive the shard: %w", err)
 	}
 
-	if h.builder, err = replica.NewBuilder(h.world, h.catalog); err != nil {
+	var replicaOpts []replica.Option
+	if h.opts.Membership != nil {
+		replicaOpts = append(replicaOpts, replica.WithMembership(h.opts.Membership(h.world)))
+	}
+
+	if h.builder, err = replica.NewBuilder(h.world, h.catalog, replicaOpts...); err != nil {
 		return fmt.Errorf("host: build the replication of the shard: %w", err)
 	}
 

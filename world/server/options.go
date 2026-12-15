@@ -130,6 +130,9 @@ type Options struct {
 	// Interest creates a visibility filter for each session. Read the current world only
 	// inside Visible, on the tick loop. Nil makes the entire shard visible.
 	Interest func(*world.World) replica.Interest
+	// Membership says which groups each player hears. Read the current world only inside Groups,
+	// on the tick loop. Nil means nobody hears a group.
+	Membership func(*world.World) replica.Membership
 
 	// Sessions tunes the session service: its capacity, lag policy, command rate limit, dedupe window and
 	// message size limit. The host fills in the rest.
