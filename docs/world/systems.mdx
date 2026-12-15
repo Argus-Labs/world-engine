@@ -182,6 +182,10 @@ server. `Public` rows go to every client that can see the entity, and `Owner` ro
 identity that owns the entity. `SyncEvery(n)` sends a table at most every `n` ticks, latest value
 wins, and `Write.Urgent` marks the rows that must not wait.
 
+To send to a team, spawn the entity with a group as its owner, `world.GroupIdentity("red")`, or
+send an event `To` the group. `server.Options.Membership` says which groups each player hears.
+Every player who hears a group gets its `Owner` rows and its events.
+
 ### What a type may hold
 
 State and message types are **value-closed**: no slices, maps, pointers, interfaces, channels or
