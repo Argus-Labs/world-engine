@@ -8,29 +8,29 @@ package box2d
 
 // The solver set type by index (upstream enum b2SolverSetType).
 const (
-	// staticSet is the set for static bodies and joints between static bodies.
+	// staticSet is the set for static bodies.
 	staticSet = 0
 
-	// disabledSet is the set for disabled bodies and their joints.
+	// disabledSet is the set for disabled bodies.
 	disabledSet = 1
 
 	// awakeSet is the set for awake bodies and awake non-touching contacts.
-	// Awake touching contacts and awake joints live in the constraint graph.
+	// Awake touching contacts live in the constraint graph.
 	awakeSet = 2
 
 	// firstSleepingSet is the index of the first sleeping set. Each island
-	// that goes to sleep is put into a sleeping set. This holds all bodies,
-	// contacts, and joints from the sleeping island. A separate set for each
+	// that goes to sleep is put into a sleeping set. This holds all bodies
+	// and contacts from the sleeping island. A separate set for each
 	// sleeping island makes it very efficient to wake a single island.
 	firstSleepingSet = 3
 )
 
 // solverSet holds solver set data (upstream b2SolverSet). The following sets
 // are used:
-//   - static set for all static bodies and joints between static bodies
-//   - active set for all active bodies with body states (no contacts or joints)
-//   - disabled set for disabled bodies and their joints
-//   - all further sets are sleeping island sets along with their contacts and joints
+//   - static set for all static bodies
+//   - active set for all active bodies with body states (no touching contacts)
+//   - disabled set for disabled bodies and sleeping non-touching contacts
+//   - all further sets are sleeping island sets along with their touching contacts
 //
 // The purpose of solver sets is to achieve high memory locality.
 // https://www.youtube.com/watch?v=nZNd5FjSquk
@@ -41,24 +41,18 @@ type solverSet struct {
 	// Body state only exists for active set.
 	bodyStates []bodyState
 
-	// This holds sleeping/disabled joints. Empty for static/active set.
-	jointSims []jointSim
-
 	// This holds all contacts for sleeping sets.
 	// This holds non-touching contacts for the awake set.
 	contactSims []contactSim
 
-	// The awake set has an array of islands. Sleeping sets normally have a
-	// single island. However, joints created between sleeping sets cause the
-	// sets to merge, leaving them with multiple islands. These sleeping
-	// islands will be naturally merged when the set is woken.
+	// The awake set has an array of islands. Sleeping sets have a single island.
 	// The static and disabled sets have no islands.
 	// Islands live in the solver sets to limit the number of islands that
 	// need to be considered for sleeping.
 	islandSims []islandSim
 
 	// Aligns with World.solverSetIDPool. Used to create a stable id for
-	// body/contact/joint/islands.
+	// body/contact/islands.
 	setIndex int
 }
 
@@ -86,7 +80,6 @@ func (w *World) destroySolverSet(setIndex int) {
 	set.bodySims = nil
 	set.bodyStates = nil
 	set.contactSims = nil
-	set.jointSims = nil
 	set.islandSims = nil
 
 	freeID(&w.solverSetIDPool, setIndex)
@@ -179,22 +172,7 @@ func (w *World) wakeSolverSet(setIndex int) {
 		}
 	}
 
-	// transfer joints from sleeping set to awake set
-	{
-		jointCount := len(set.jointSims)
-		for i := range jointCount {
-			jointSim := &set.jointSims[i]
-			j := &w.joints[jointSim.jointID]
-			assert(j.setIndex == setIndex)
-			w.addJointToGraph(jointSim, j)
-			j.setIndex = awakeSet
-		}
-	}
-
 	// transfer island from sleeping set to awake set
-	// Usually a sleeping set has only one island, but it is possible
-	// that joints are created between sleeping islands and they
-	// are moved to the same sleeping set.
 	{
 		islandCount := len(set.islandSims)
 		for i := range islandCount {
@@ -249,7 +227,6 @@ func (w *World) trySleepIsland(islandID int) {
 	sleepSet.setIndex = sleepSetID
 	sleepSet.bodySims = make([]bodySim, 0, len(isl.bodies))
 	sleepSet.contactSims = make([]contactSim, 0, len(isl.contacts))
-	sleepSet.jointSims = make([]jointSim, 0, len(isl.joints))
 
 	// move awake bodies to sleeping set
 	// this shuffles around bodies in the awake set
@@ -271,7 +248,7 @@ func (w *World) trySleepIsland(islandID int) {
 				// post-step window, which is exactly when upstream reports
 				// fellAsleep — so it must NOT be blanket-invalidated on every
 				// awake-set exit. It CAN dangle, though: a SetBodyType /
-				// DisableBody / joint-driven transfer out of the awake set
+				// DisableBody transfer out of the awake set
 				// leaves an index into a buffer that a later step reslices
 				// shorter or refills for a different body. Upstream indexes it
 				// unchecked and reads out of bounds (found by the E14
@@ -401,48 +378,6 @@ func (w *World) trySleepIsland(islandID int) {
 		}
 	}
 
-	// move joints
-	// this shuffles joints in the awake set
-	{
-		for i := range isl.joints {
-			link := &isl.joints[i]
-			j := &w.joints[link.jointID]
-			assert(j.setIndex == awakeSet)
-			assert(j.islandID == islandID)
-			colorIndex := j.colorIndex
-			localIndex := j.localIndex
-
-			assert(0 <= colorIndex && colorIndex < GraphColorCount)
-
-			color := &w.constraintGraph.colors[colorIndex]
-
-			awakeJointSim := &color.jointSims[localIndex]
-
-			if colorIndex != overflowIndex {
-				// might clear a bit for a static body, but this has no effect
-				clearBit(&color.bodySet, uint32(j.edges[0].bodyID))
-				clearBit(&color.bodySet, uint32(j.edges[1].bodyID))
-			}
-
-			sleepJointIndex := len(sleepSet.jointSims)
-			sleepSet.jointSims = append(sleepSet.jointSims, *awakeJointSim)
-
-			movedIndex := removeSwap(&color.jointSims, localIndex)
-			if movedIndex != NullIndex {
-				// fix moved element
-				movedJointSim := &color.jointSims[localIndex]
-				movedID := movedJointSim.jointID
-				movedJoint := &w.joints[movedID]
-				assert(movedJoint.localIndex == movedIndex)
-				movedJoint.localIndex = localIndex
-			}
-
-			j.setIndex = sleepSetID
-			j.colorIndex = NullIndex
-			j.localIndex = sleepJointIndex
-		}
-	}
-
 	// move island struct
 	{
 		assert(isl.setIndex == awakeSet)
@@ -468,94 +403,6 @@ func (w *World) trySleepIsland(islandID int) {
 	if w.splitIslandID == islandID {
 		w.splitIslandID = NullIndex
 	}
-
-	w.validateSolverSets()
-}
-
-// mergeSolverSets merges set 2 into set 1 then destroys set 2
-// (upstream b2MergeSolverSets).
-// This is called when joints are created between sets. It allows the sets to
-// continue sleeping if both are asleep. Otherwise one set is woken. Islands
-// get merged when the set is woken.
-//
-// Warning: any pointers into these sets will be orphaned.
-func (w *World) mergeSolverSets(setID1, setID2 int) {
-	assert(setID1 >= firstSleepingSet)
-	assert(setID2 >= firstSleepingSet)
-
-	set1 := &w.solverSets[setID1]
-	set2 := &w.solverSets[setID2]
-
-	// Move the fewest number of bodies
-	if len(set1.bodySims) < len(set2.bodySims) {
-		set1, set2 = set2, set1
-		setID1, setID2 = setID2, setID1
-	}
-
-	// transfer bodies
-	{
-		bodies := w.bodies
-
-		bodyCount := len(set2.bodySims)
-		for i := range bodyCount {
-			simSrc := &set2.bodySims[i]
-
-			b := &bodies[simSrc.bodyID]
-			assert(b.setIndex == setID2)
-			b.setIndex = setID1
-			b.localIndex = len(set1.bodySims)
-
-			set1.bodySims = append(set1.bodySims, *simSrc)
-		}
-	}
-
-	// transfer contacts
-	{
-		contactCount := len(set2.contactSims)
-		for i := range contactCount {
-			contactSrc := &set2.contactSims[i]
-
-			c := &w.contacts[contactSrc.contactID]
-			assert(c.setIndex == setID2)
-			c.setIndex = setID1
-			c.localIndex = len(set1.contactSims)
-
-			set1.contactSims = append(set1.contactSims, *contactSrc)
-		}
-	}
-
-	// transfer joints
-	{
-		jointCount := len(set2.jointSims)
-		for i := range jointCount {
-			jointSrc := &set2.jointSims[i]
-
-			j := &w.joints[jointSrc.jointID]
-			assert(j.setIndex == setID2)
-			j.setIndex = setID1
-			j.localIndex = len(set1.jointSims)
-
-			set1.jointSims = append(set1.jointSims, *jointSrc)
-		}
-	}
-
-	// transfer islands
-	{
-		islandCount := len(set2.islandSims)
-		for i := range islandCount {
-			islandSrc := set2.islandSims[i]
-			islandID := islandSrc.islandID
-
-			isl := &w.islands[islandID]
-			isl.setIndex = setID1
-			isl.localIndex = len(set1.islandSims)
-
-			set1.islandSims = append(set1.islandSims, islandSrc)
-		}
-	}
-
-	// destroy the merged set
-	w.destroySolverSet(setID2)
 
 	w.validateSolverSets()
 }
@@ -589,55 +436,4 @@ func (w *World) transferBody(targetSet, sourceSet *solverSet, b *body) {
 
 	b.setIndex = targetSet.setIndex
 	b.localIndex = targetIndex
-}
-
-// transferJoint moves a joint sim between solver sets
-// (upstream b2TransferJoint).
-func (w *World) transferJoint(targetSet, sourceSet *solverSet, j *joint) {
-	if targetSet == sourceSet {
-		return
-	}
-
-	localIndex := j.localIndex
-	colorIndex := j.colorIndex
-
-	// Retrieve source.
-	var sourceSim *jointSim
-
-	if sourceSet.setIndex == awakeSet {
-		assert(0 <= colorIndex && colorIndex < GraphColorCount)
-		color := &w.constraintGraph.colors[colorIndex]
-
-		sourceSim = &color.jointSims[localIndex]
-	} else {
-		assert(colorIndex == NullIndex)
-
-		sourceSim = &sourceSet.jointSims[localIndex]
-	}
-
-	// Create target and copy. Fix joint.
-	if targetSet.setIndex == awakeSet {
-		w.addJointToGraph(sourceSim, j)
-		j.setIndex = awakeSet
-	} else {
-		j.setIndex = targetSet.setIndex
-		j.localIndex = len(targetSet.jointSims)
-		j.colorIndex = NullIndex
-
-		targetSet.jointSims = append(targetSet.jointSims, *sourceSim)
-	}
-
-	// Destroy source.
-	if sourceSet.setIndex == awakeSet {
-		w.removeJointFromGraph(j.edges[0].bodyID, j.edges[1].bodyID, colorIndex, localIndex)
-	} else {
-		movedIndex := removeSwap(&sourceSet.jointSims, localIndex)
-		if movedIndex != NullIndex {
-			// fix swapped element
-			movedJointSim := &sourceSet.jointSims[localIndex]
-			movedID := movedJointSim.jointID
-			movedJoint := &w.joints[movedID]
-			movedJoint.localIndex = localIndex
-		}
-	}
 }

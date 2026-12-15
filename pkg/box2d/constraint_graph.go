@@ -1,6 +1,6 @@
 // Ported to Go from Box2D v3.2.0 (https://github.com/erincatto/box2d) — file src/constraint_graph.h, src/constraint_graph.c.
 //
-// Contact add/remove is ported (E6); joint add/remove is ported (E8).
+// Contact add/remove is ported (E6).
 //
 // Deviations from upstream:
 //   - The transient per-color constraint pointers (upstream a union of
@@ -31,7 +31,6 @@ type graphColor struct {
 
 	// cache friendly arrays
 	contactSims []contactSim
-	jointSims   []jointSim
 
 	// constraints is the transient scalar constraint sub-slice for this
 	// color, valid only during World.solve (upstream wideConstraints /
@@ -40,7 +39,7 @@ type graphColor struct {
 	constraints []contactConstraint
 }
 
-// constraintGraph is the graph coloring used to solve contacts and joints
+// constraintGraph is the graph coloring used to solve contacts
 // without synchronization (upstream b2ConstraintGraph).
 type constraintGraph struct {
 	// including overflow at the end
@@ -68,7 +67,6 @@ func destroyGraph(graph *constraintGraph) {
 		color := &graph.colors[i]
 		destroyBitSet(&color.bodySet)
 		color.contactSims = nil
-		color.jointSims = nil
 		color.constraints = nil
 	}
 }
@@ -215,117 +213,5 @@ func (w *World) removeContactFromGraph(bodyIDA, bodyIDB, colorIndex, localIndex 
 		assert(movedContact.colorIndex == colorIndex)
 		assert(movedContact.localIndex == movedIndex)
 		movedContact.localIndex = localIndex
-	}
-}
-
-// assignJointColor finds a graph color for a joint and claims the body bits
-// (upstream static b2AssignJointColor).
-//
-// Notice that a joint cannot share the same color as a contact between the
-// same two bodies. This means upstream can solve contacts and joints in
-// parallel with each other within each color.
-func assignJointColor(graph *constraintGraph, bodyIDA, bodyIDB int, typeA, typeB BodyType) int {
-	assert(typeA == DynamicBody || typeB == DynamicBody)
-
-	// Upstream B2_FORCE_OVERFLOW is 0, so the color search is always active.
-	switch {
-	case typeA == DynamicBody && typeB == DynamicBody:
-		// Dynamic constraint colors cannot encroach on colors reserved for
-		// static constraints
-		for i := range dynamicColorCount {
-			color := &graph.colors[i]
-			if getBit(&color.bodySet, uint32(bodyIDA)) || getBit(&color.bodySet, uint32(bodyIDB)) {
-				continue
-			}
-
-			setBitGrow(&color.bodySet, uint32(bodyIDA))
-			setBitGrow(&color.bodySet, uint32(bodyIDB))
-
-			return i
-		}
-	case typeA == DynamicBody:
-		// Static constraint colors build from the end to get higher priority
-		// than dyn-dyn constraints
-		for i := overflowIndex - 1; i >= 1; i-- {
-			color := &graph.colors[i]
-			if getBit(&color.bodySet, uint32(bodyIDA)) {
-				continue
-			}
-
-			setBitGrow(&color.bodySet, uint32(bodyIDA))
-
-			return i
-		}
-	case typeB == DynamicBody:
-		// Static constraint colors build from the end to get higher priority
-		// than dyn-dyn constraints
-		for i := overflowIndex - 1; i >= 1; i-- {
-			color := &graph.colors[i]
-			if getBit(&color.bodySet, uint32(bodyIDB)) {
-				continue
-			}
-
-			setBitGrow(&color.bodySet, uint32(bodyIDB))
-
-			return i
-		}
-	default:
-	}
-
-	return overflowIndex
-}
-
-// createJointInGraph assigns a joint to a graph color and returns the new
-// zero-valued joint sim in that color (upstream b2CreateJointInGraph). The
-// returned pointer is valid until the color's jointSims array grows.
-func (w *World) createJointInGraph(j *joint) *jointSim {
-	graph := &w.constraintGraph
-
-	bodyIDA := j.edges[0].bodyID
-	bodyIDB := j.edges[1].bodyID
-	bodyA := &w.bodies[bodyIDA]
-	bodyB := &w.bodies[bodyIDB]
-
-	colorIndex := assignJointColor(graph, bodyIDA, bodyIDB, bodyA.bodyType, bodyB.bodyType)
-
-	graph.colors[colorIndex].jointSims = append(graph.colors[colorIndex].jointSims, jointSim{})
-
-	j.colorIndex = colorIndex
-	j.localIndex = len(graph.colors[colorIndex].jointSims) - 1
-
-	return &graph.colors[colorIndex].jointSims[j.localIndex]
-}
-
-// addJointToGraph copies an existing joint sim into a graph color
-// (upstream b2AddJointToGraph).
-func (w *World) addJointToGraph(jointSim *jointSim, j *joint) {
-	jointDst := w.createJointInGraph(j)
-	*jointDst = *jointSim
-}
-
-// removeJointFromGraph removes a joint from its graph color
-// (upstream b2RemoveJointFromGraph).
-func (w *World) removeJointFromGraph(bodyIDA, bodyIDB, colorIndex, localIndex int) {
-	graph := &w.constraintGraph
-
-	assert(0 <= colorIndex && colorIndex < GraphColorCount)
-	color := &graph.colors[colorIndex]
-
-	if colorIndex != overflowIndex {
-		// May clear static bodies, no effect
-		clearBit(&color.bodySet, uint32(bodyIDA))
-		clearBit(&color.bodySet, uint32(bodyIDB))
-	}
-
-	movedIndex := removeSwap(&color.jointSims, localIndex)
-	if movedIndex != NullIndex {
-		// Fix moved joint
-		movedJointSim := &color.jointSims[localIndex]
-		movedID := movedJointSim.jointID
-		movedJoint := &w.joints[movedID]
-		assert(movedJoint.setIndex == awakeSet)
-		assert(movedJoint.colorIndex == colorIndex)
-		assert(movedJoint.localIndex == movedIndex)
-		movedJoint.localIndex = localIndex
 	}
 }

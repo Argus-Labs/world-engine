@@ -201,85 +201,6 @@ func buildBenchMixedRainScene(bodyCount, workerCount int) *box2d.World {
 	return world
 }
 
-// buildBenchJointedScene builds a 100-link revolute chain hanging from a static
-// anchor plus 50 distance springs tying every other link back to the anchor
-// body.
-func buildBenchJointedScene(workerCount int) *box2d.World {
-	const (
-		linkCount   = 100
-		springCount = 50
-		linkHalf    = 0.4
-		linkSpacing = 1.0
-	)
-
-	world := newBenchWorld(workerCount)
-
-	anchorDef := box2d.DefaultBodyDef()
-	anchorDef.Position = box2d.Vec2{X: 0.0, Y: 0.0}
-	anchor := world.CreateBody(&anchorDef)
-
-	shapeDef := box2d.DefaultShapeDef()
-	shapeDef.Density = 1.0
-	shapeDef.Material.Friction = 0.2
-	// The links must not collide with each other; a single negative group
-	// index disables the whole chain's self-collision.
-	shapeDef.Filter.GroupIndex = -1
-	link := box2d.MakeBox(linkHalf, 0.125)
-
-	links := make([]box2d.BodyID, 0, linkCount)
-	previous := anchor
-
-	for i := range linkCount {
-		bodyDef := box2d.DefaultBodyDef()
-		bodyDef.Type = box2d.DynamicBody
-		bodyDef.Position = box2d.Vec2{X: linkSpacing*float64(i) + linkHalf, Y: 0.0}
-		bodyID := world.CreateBody(&bodyDef)
-		world.CreatePolygonShape(bodyID, &shapeDef, &link)
-
-		pivot := box2d.Vec2{X: linkSpacing * float64(i), Y: 0.0}
-		revolute := box2d.DefaultRevoluteJointDef()
-		revolute.Base.BodyIDA = previous
-		revolute.Base.BodyIDB = bodyID
-		revolute.Base.LocalFrameA = box2d.Transform{
-			P: world.BodyLocalPoint(previous, pivot),
-			Q: box2d.RotIdentity,
-		}
-		revolute.Base.LocalFrameB = box2d.Transform{
-			P: world.BodyLocalPoint(bodyID, pivot),
-			Q: box2d.RotIdentity,
-		}
-		world.CreateRevoluteJoint(&revolute)
-
-		links = append(links, bodyID)
-		previous = bodyID
-	}
-
-	for k := range springCount {
-		bodyID := links[2*k]
-		attach := box2d.Vec2{X: linkSpacing * float64(2*k), Y: 4.0}
-
-		spring := box2d.DefaultDistanceJointDef()
-		spring.Base.BodyIDA = anchor
-		spring.Base.BodyIDB = bodyID
-		spring.Base.LocalFrameA = box2d.Transform{
-			P: world.BodyLocalPoint(anchor, attach),
-			Q: box2d.RotIdentity,
-		}
-		spring.Base.LocalFrameB = box2d.Transform{P: box2d.Vec2{}, Q: box2d.RotIdentity}
-		spring.Length = 4.0
-		spring.EnableSpring = true
-		spring.Hertz = 2.0
-		spring.DampingRatio = 0.5
-		world.CreateDistanceJoint(&spring)
-	}
-
-	for range benchSettleSteps {
-		world.Step(benchTimeStep, benchSubStepCount)
-	}
-
-	return world
-}
-
 // buildBenchQueryScene lays out benchQueryShapeCount static circles on a grid,
 // matching the physics gridSpawnSystem layout (radius 1, spacing 3).
 func buildBenchQueryScene() *box2d.World {
@@ -357,26 +278,6 @@ func BenchmarkStepMixedRain(b *testing.B) {
 						world.Step(benchTimeStep, benchSubStepCount)
 					}
 				})
-			}
-		})
-	}
-}
-
-// BenchmarkStepJointed measures the joint solver on a 100-link revolute chain
-// carrying 50 distance springs, at WorkerCount 1 and the machine's core
-// count.
-func BenchmarkStepJointed(b *testing.B) {
-	for _, workerCount := range benchWorkerCounts() {
-		b.Run(fmt.Sprintf("Workers_%d", workerCount), func(b *testing.B) {
-			b.ReportAllocs()
-
-			world := buildBenchJointedScene(workerCount)
-			defer world.Destroy()
-
-			b.ResetTimer()
-
-			for range b.N {
-				world.Step(benchTimeStep, benchSubStepCount)
 			}
 		})
 	}

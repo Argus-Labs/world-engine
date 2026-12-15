@@ -12,12 +12,12 @@
 // Because the world is the receiver rather than something looked up from the
 // id, the id itself must carry proof of ownership: each World takes a distinct
 // owner token from nextWorldToken at creation and stamps it into the world0
-// field of every BodyID/ShapeID/ChainID/JointID/ContactID it hands out. Every
+// field of every BodyID/ShapeID/ChainID/ContactID it hands out. Every
 // validator (IsBodyValid and friends) and every internal full-id lookup
 // compares id.world0 against the world's own token in addition to the index,
 // generation and inUse checks, so applying world A's id to world B is rejected
 // instead of silently addressing an unrelated slot in B. The destructive entry
-// points (DestroyBody/DestroyShape/DestroyChain/DestroyJoint) reject foreign
+// points (DestroyBody/DestroyShape/DestroyChain) reject foreign
 // ids at runtime, not only under debugAsserts, because destroying the wrong
 // object is unrecoverable.
 //
@@ -121,13 +121,6 @@ type World struct {
 	// disabled sims. The remaining sets are sleeping islands.
 	solverSets []solverSet
 
-	// Used to create stable ids for joints.
-	jointIDPool idPool
-
-	// This is a sparse array that maps joint ids to the joint data stored in
-	// the constraint graph or in the solver sets.
-	joints []joint
-
 	// Used to create stable ids for contacts.
 	contactIDPool idPool
 
@@ -164,7 +157,6 @@ type World struct {
 	endEventArrayIndex int
 
 	contactHitEvents []ContactHitEvent
-	jointEvents      []JointEvent
 
 	// Per-worker solver scratch (upstream b2TaskContext array), one slot per
 	// worker; len == workerCount. Worker 0 is the Step goroutine and the
@@ -336,9 +328,6 @@ func NewWorld(def *WorldDef) *World {
 	w.contactIDPool = createIDPool()
 	w.contacts = make([]contact, 0, 16)
 
-	w.jointIDPool = createIDPool()
-	w.joints = make([]joint, 0, 16)
-
 	w.islandIDPool = createIDPool()
 	w.islands = make([]island, 0, 8)
 
@@ -352,7 +341,6 @@ func NewWorld(def *WorldDef) *World {
 	w.contactEndEvents[0] = make([]ContactEndTouchEvent, 0, 4)
 	w.contactEndEvents[1] = make([]ContactEndTouchEvent, 0, 4)
 	w.contactHitEvents = make([]ContactHitEvent, 0, 4)
-	w.jointEvents = make([]JointEvent, 0, 4)
 	w.endEventArrayIndex = 0
 
 	w.stepIndex = 0
@@ -457,7 +445,6 @@ func (w *World) Destroy() {
 	w.contactEndEvents[0] = nil
 	w.contactEndEvents[1] = nil
 	w.contactHitEvents = nil
-	w.jointEvents = nil
 
 	chainCapacity := len(w.chainShapes)
 	for i := range chainCapacity {
@@ -483,12 +470,10 @@ func (w *World) Destroy() {
 	w.shapes = nil
 	w.chainShapes = nil
 	w.contacts = nil
-	w.joints = nil
 
 	for i := range w.islands {
 		w.islands[i].bodies = nil
 		w.islands[i].contacts = nil
-		w.islands[i].joints = nil
 	}
 
 	w.islands = nil
@@ -511,7 +496,6 @@ func (w *World) Destroy() {
 	destroyIDPool(&w.shapeIDPool)
 	destroyIDPool(&w.chainIDPool)
 	destroyIDPool(&w.contactIDPool)
-	destroyIDPool(&w.jointIDPool)
 	destroyIDPool(&w.islandIDPool)
 	destroyIDPool(&w.solverSetIDPool)
 
@@ -670,30 +654,6 @@ func (w *World) IsChainValid(id ChainID) bool {
 	return id.generation == chain.generation
 }
 
-// IsJointValid reports whether a joint id is valid in this world
-// (upstream b2Joint_IsValid).
-func (w *World) IsJointValid(id JointID) bool {
-	if w.worldID != id.world0 || !w.inUse {
-		// id was minted by a different world, or this world is destroyed
-		return false
-	}
-
-	jointID := int(id.index1) - 1
-	if jointID < 0 || len(w.joints) <= jointID {
-		return false
-	}
-
-	j := &w.joints[jointID]
-	if j.jointID == NullIndex {
-		// joint is free
-		return false
-	}
-
-	assert(j.jointID == jointID)
-
-	return id.generation == j.generation
-}
-
 // IsContactValid reports whether a contact id is valid in this world
 // (upstream b2Contact_IsValid).
 func (w *World) IsContactValid(id ContactID) bool {
@@ -725,7 +685,6 @@ func (w *World) Counters() Counters {
 	s.BodyCount = getIDCount(&w.bodyIDPool)
 	s.ShapeCount = getIDCount(&w.shapeIDPool)
 	s.ContactCount = getIDCount(&w.contactIDPool)
-	s.JointCount = getIDCount(&w.jointIDPool)
 	s.IslandCount = getIDCount(&w.islandIDPool)
 
 	staticTree := &w.broadPhase.trees[StaticBody]
@@ -740,7 +699,7 @@ func (w *World) Counters() Counters {
 	s.TaskCount = w.taskCount
 
 	for i := range GraphColorCount {
-		s.ColorCounts[i] = len(w.constraintGraph.colors[i].contactSims) + len(w.constraintGraph.colors[i].jointSims)
+		s.ColorCounts[i] = len(w.constraintGraph.colors[i].contactSims)
 	}
 
 	return s

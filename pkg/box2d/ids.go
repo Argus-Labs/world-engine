@@ -29,13 +29,6 @@ type ChainID struct {
 	generation uint16
 }
 
-// JointID references a joint instance (upstream b2JointId).
-type JointID struct {
-	index1     int32
-	world0     uint16
-	generation uint16
-}
-
 // ContactID references a contact instance (upstream b2ContactId).
 type ContactID struct {
 	index1     int32
@@ -57,12 +50,6 @@ func PackContactID(id ContactID) [3]uint32 {
 
 // IsNull reports whether the id is null (upstream B2_IS_NULL).
 func (id ShapeID) IsNull() bool { return id.index1 == 0 }
-
-// IsNull reports whether the id is null (upstream B2_IS_NULL).
-func (id JointID) IsNull() bool { return id.index1 == 0 }
-
-// IsNonNull reports whether the id is non-null (upstream B2_IS_NON_NULL).
-func (id JointID) IsNonNull() bool { return id.index1 != 0 }
 
 // PackBodyID stores a body id into a uint64 (upstream b2StoreBodyId).
 func PackBodyID(id BodyID) uint64 {
@@ -95,18 +82,4 @@ func UnpackShapeID(x uint64) ShapeID {
 // PackChainID stores a chain id into a uint64 (upstream b2StoreChainId).
 func PackChainID(id ChainID) uint64 {
 	return (uint64(uint32(id.index1)) << 32) | (uint64(id.world0) << 16) | uint64(id.generation)
-}
-
-// PackJointID stores a joint id into a uint64 (upstream b2StoreJointId).
-func PackJointID(id JointID) uint64 {
-	return (uint64(uint32(id.index1)) << 32) | (uint64(id.world0) << 16) | uint64(id.generation)
-}
-
-// UnpackJointID loads a uint64 into a joint id (upstream b2LoadJointId).
-func UnpackJointID(x uint64) JointID {
-	return JointID{
-		index1:     int32(x >> 32),
-		world0:     uint16(x >> 16),
-		generation: uint16(x),
-	}
 }

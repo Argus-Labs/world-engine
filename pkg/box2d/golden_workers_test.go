@@ -72,50 +72,35 @@ func TestGoldenContinuousWorkers(t *testing.T) {
 	runGoldenWorkerMatrix(t, "golden_continuous.json", computeGoldenContinuousWorkers)
 }
 
-func TestGoldenJointWorkers(t *testing.T) {
-	runGoldenWorkerMatrix(t, "golden_joint.json", computeGoldenJointWorkers)
-}
-
-func TestGoldenJoint2Workers(t *testing.T) {
-	runGoldenWorkerMatrix(t, "golden_joint2.json", computeGoldenJoint2Workers)
-}
-
-func TestGoldenJoint3Workers(t *testing.T) {
-	runGoldenWorkerMatrix(t, "golden_joint3.json", computeGoldenJoint3Workers)
-}
-
 // buildWorkerStressScene builds a scene big enough to push every dispatch in
 // World.Step that runs at the body or HEAVY per-color grain past its inline
 // threshold at 8 workers, so those parallel code paths genuinely execute (the
 // golden scenes are small and mostly run inline): a 20-row pyramid (210
 // boxes — awake bodies > the body grain, hundreds of contacts across the graph
-// colors), 80 independent pendulums (80 body-disjoint revolute joints landing
-// in one color, with force thresholds so the joint-event bookkeeping runs), 40
-// sensors starting inside the pyramid (40/sensorMinRange 16 = 2 engaged
-// workers under capped engagement), and 6 bullets fired through the sensors
-// (bullet gather + serial bullet stage + continuous sensor hits).
+// colors), 40 sensors starting inside the pyramid (40/sensorMinRange 16 = 2
+// engaged workers under capped engagement), and 6 bullets fired through the
+// sensors (bullet gather + serial bullet stage + continuous sensor hits).
 //
-// It does NOT reach the five LIGHT per-color stages, which dispatch at
+// It does NOT reach the four LIGHT per-color stages, which dispatch at
 // solverLightColorGrain and need thousands of items in one color; that is what
 // BuildLightStageColorScene (solver_light_stage_internal_test.go) is for.
 func buildWorkerStressScene(w *box2d.World) []box2d.BodyID {
-	return buildWorkerScene(w, 20, 80, 40, 6)
+	return buildWorkerScene(w, 20, 40, 6)
 }
 
 // buildWorkerScene is the shared parallel-dispatch scene builder used by the
 // worker stress tests and, at a smaller size, as the fuzz harness base scene
-// (fuzz_ops_test.go): a rows-row box pyramid on a wide ground, pendulumCount
-// body-disjoint revolute pendulums, sensorCount static sensors and
-// bulletCount bullets fired through them. It returns EVERY body it creates
-// (statics included) so callers can hash the full scene or feed the ids to
-// the op interpreter's tally.
+// (fuzz_ops_test.go): a rows-row box pyramid on a wide ground, sensorCount
+// static sensors and bulletCount bullets fired through them. It returns EVERY
+// body it creates (statics included) so callers can hash the full scene or feed
+// the ids to the op interpreter's tally.
 //
 // The pyramid boxes and bullets enable pre-solve events and custom filtering
 // so worlds that install those callbacks (installWorkerStressCallbacks)
 // invoke them from the parallel collide and pair-find dispatches; with no
 // callback installed the flags are behaviorally inert, so flag-on with no
 // callback is identical to the pre-flag scene.
-func buildWorkerScene(w *box2d.World, rows, pendulumCount, sensorCount, bulletCount int) []box2d.BodyID {
+func buildWorkerScene(w *box2d.World, rows, sensorCount, bulletCount int) []box2d.BodyID {
 	var bodies []box2d.BodyID
 
 	gd := box2d.DefaultBodyDef()
@@ -147,36 +132,6 @@ func buildWorkerScene(w *box2d.World, rows, pendulumCount, sensorCount, bulletCo
 			w.CreatePolygonShape(body, &sd, &box)
 			bodies = append(bodies, body)
 		}
-	}
-
-	// Independent pendulums: disjoint bodies, so the joints share one graph
-	// color and exceed the per-color grain.
-	for i := range pendulumCount {
-		fi := float64(i)
-		anchorPos := box2d.Vec2{X: -60.0 + float64(1.5*fi), Y: 30.0}
-
-		ad := box2d.DefaultBodyDef()
-		ad.Position = anchorPos
-		anchor := w.CreateBody(&ad)
-		bodies = append(bodies, anchor)
-
-		bd := box2d.DefaultBodyDef()
-		bd.Type = box2d.DynamicBody
-		bd.Position = box2d.Vec2{X: anchorPos.X + 1.0, Y: anchorPos.Y}
-		bob := w.CreateBody(&bd)
-		circle := box2d.Circle{Center: box2d.Vec2Zero, Radius: 0.25}
-		sd := box2d.DefaultShapeDef()
-		sd.Density = 1.0
-		w.CreateCircleShape(bob, &sd, &circle)
-		bodies = append(bodies, bob)
-
-		jd := box2d.DefaultRevoluteJointDef()
-		jd.Base.BodyIDA = anchor
-		jd.Base.BodyIDB = bob
-		jd.Base.LocalFrameB.P = box2d.Vec2{X: 1.0, Y: 0.0}
-		// Low threshold so the joint-event bit set path runs.
-		jd.Base.ForceThreshold = 1.0
-		w.CreateRevoluteJoint(&jd)
 	}
 
 	// Static sensors inside and around the pyramid.
@@ -266,7 +221,7 @@ func installWorkerStressCallbacks(w *box2d.World) {
 }
 
 // foldWorkerEventStreams folds the FULL CONTENTS of every event stream the
-// world exposes — body move, contact begin/end/hit, sensor begin/end, joint —
+// world exposes — body move, contact begin/end/hit, sensor begin/end —
 // into the signature hash, field by field, so any cross-worker-count event
 // divergence (content OR order, not just count) fails loudly. Only existing
 // values are hashed (float bit patterns via [math.Float64bits]); no arithmetic
@@ -354,15 +309,6 @@ func foldWorkerEventStreams(hash uint64, w *box2d.World) uint64 {
 		foldShapeID(e.VisitorShapeID)
 	}
 
-	jointEvents := w.JointEvents().JointEvents
-
-	hash = djb2Fold(hash, uint64(len(jointEvents)))
-	for i := range jointEvents {
-		e := &jointEvents[i]
-		hash = djb2Fold(hash, box2d.PackJointID(e.JointID)&^worldTokenMask)
-		hash = djb2Fold(hash, e.UserData)
-	}
-
 	return hash
 }
 
@@ -399,7 +345,7 @@ func workerStressSignature(workerCount, stepCount int, withCallbacks bool) []uin
 // enough that every body-grain and heavy per-color stage actually dispatches
 // to the pool (see buildWorkerStressScene), including the event streams — the
 // golden scenes alone cannot show this because most of their dispatches fall
-// below the grain thresholds and run inline. The five light per-color stages
+// below the grain thresholds and run inline. The four light per-color stages
 // are covered by TestWorkerStressLightStageColorMatchesSerial below. Run with
 // -race to prove the dispatches are race-clean.
 func TestWorkerStressSceneMatchesSerial(t *testing.T) {
@@ -472,21 +418,21 @@ func lightStageColorSignature(workerCount, stepCount int) []uint64 {
 }
 
 // TestWorkerStressLightStageColorMatchesSerial is the byte-identity gate for
-// the five LIGHT per-color solver stages — prepare joints, prepare contacts,
-// warm start, apply restitution, store impulses. They dispatch at
+// the four LIGHT per-color solver stages — prepare contacts, warm start, apply
+// restitution, store impulses. They dispatch at
 // solverLightColorGrain, which no other scene in the suite comes close to, so
 // without this test their parallel path never runs at all: every other suite
 // executes them inline on the dispatching goroutine.
 //
-// The scene puts >= 2*solverLightColorGrain joints AND >= 2*solverLightColorGrain
-// contacts into a single graph color; that premise is asserted separately by
-// TestLightStageColorSceneEngagesMultipleWorkers (internal test, which can read
-// the per-color joint/contact split the public Counters cannot show). workers=8
-// additionally fans warm start out to 4 workers.
+// The scene puts >= 4*solverLightColorGrain contacts into a single graph color;
+// that premise is asserted separately by
+// TestLightStageColorSceneEngagesMultipleWorkers (internal test, which reads
+// the constraint graph directly). workers=8 fans all four light stages out to
+// 4 workers.
 //
 // The name is deliberately prefixed TestWorkerStress so CI's -race pattern
 // picks it up without a workflow edit. Step count is kept low because the scene
-// is ~6.6k bodies.
+// is ~4.2k bodies.
 func TestWorkerStressLightStageColorMatchesSerial(t *testing.T) {
 	const stepCount = 30
 
