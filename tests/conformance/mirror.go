@@ -9,15 +9,15 @@ import (
 	"strings"
 
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
+	"github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
-// MirrorState returns what a [replica.Mirror] holds as canonical JSON, in the form of the
+// MirrorState returns what a [sync.Mirror] holds as canonical JSON, in the form of the
 // "state" member of a corpus expectation: ready, tick, the tables that have rows and every
 // singleton. A client in another language that writes its state the same way can be compared
 // with a Go mirror of the same session byte for byte.
-func MirrorState(cat *wire.Catalog, lock *wire.Lock, m *replica.Mirror) string {
+func MirrorState(cat *wire.Catalog, lock *wire.Lock, m *sync.Mirror) string {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, `{"ready":%t,"tick":"%d","tables":{`, m.Ready(), uint64(m.Tick()))

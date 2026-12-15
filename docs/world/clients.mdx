@@ -11,7 +11,7 @@ does with each message.
 
 | Client | Status |
 | --- | --- |
-| Go | Supported: `world/session` and `world/replica` |
+| Go | Supported: `world/session` and `world/sync` |
 | C# and Unity | Supported: the runtime in `sdk/csharp`, with code `world gen --csharp` writes for the game |
 | JavaScript and TypeScript | [Browser preview](#javascript-and-typescript) in `sdk/typescript`, with `world gen --typescript` |
 
@@ -92,14 +92,16 @@ when it opens. With Subscribe and Send, each Send is a separate authenticated re
 
 ## Go
 
-A Go program, such as a bot, a load test or a tool, opens a session with `session.Client` and
-applies what the shard sends with a `replica.Mirror`:
+A Go client opens a session with `session.Client` and applies the shard's updates with a
+`sync.Mirror`. Import `github.com/argus-labs/world-engine/world/sync` for the mirror.
+If the same file imports Go's standard `sync` package, alias the World package as
+`worldsync` and call `worldsync.NewMirror(catalog)`.
 
 - `session.NewClient(httpClient, baseURL)` makes a client of a shard. A session needs HTTP/2:
   for a shard without TLS, pass the client `session.NewH2CClient` returns.
 - `client.Open(ctx, mirror.Hello(), session.Bearer(gameToken))` opens a signed-in session.
   You can also pass an `http.Header` for a custom authenticator.
-- `replica.NewMirror(catalog)` applies each message `ClientSession.Receive` returns, and its
+- `sync.NewMirror(catalog)` applies each message `ClientSession.Receive` returns, and its
   `Hello` writes the hello for `Open`. The catalog binds the game's types to its lock, as the
   templates' `TestLockMatchesTheGame` does. Create a world with
   `w, err := world.New(game.Definition())`. After checking the error, call
@@ -110,7 +112,7 @@ before using it. `ByID` and `ByType` work the same way. `Entries()` returns a co
 type-ID order, so call it once before indexing through a catalog.
 
 `go doc github.com/argus-labs/world-engine/world/session` and
-`go doc github.com/argus-labs/world-engine/world/replica` document both.
+`go doc github.com/argus-labs/world-engine/world/sync` document both.
 `world/server` exercises both in its integration tests.
 
 ## C# and Unity

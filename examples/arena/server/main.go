@@ -4,24 +4,24 @@ package main
 import (
 	"github.com/argus-labs/world-engine/examples/arena/server/game"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
 	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/session"
+	"github.com/argus-labs/world-engine/world/sync"
 )
 
 func main() {
 	world.Main(game.Definition(func(opts *server.Options) {
-		opts.Interest = func(w *world.World) replica.Interest { return &track{world: w} }
+		opts.Interest = func(w *world.World) sync.Interest { return &track{world: w} }
 	}))
 }
 
 type track struct {
 	world   *world.World
-	visible replica.EntitySet
+	visible sync.EntitySet
 }
 
 // Only nearby racers are public. The private seat and shared prize don't need filtering.
-func (t *track) Visible(viewer world.Identity) replica.EntitySet {
+func (t *track) Visible(viewer world.Identity) sync.EntitySet {
 	t.visible.Clear()
 	roster, _ := world.GetSingleton[session.Roster](t.world)
 	// A reconnect baseline precedes the next Connected signal during the grace period.

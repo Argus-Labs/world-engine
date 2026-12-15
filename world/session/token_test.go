@@ -620,7 +620,7 @@ func TestSweepForgetsFailedAttachment(t *testing.T) {
 	require.NoError(t, err)
 
 	// The new tick has not been handed to the builder. The next opening
-	// will fail before a replica is attached, so there is nothing to detach.
+	// will fail before the session attaches to the builder, so there is nothing to detach.
 	_, err = h.shard.Tick()
 	require.NoError(t, err)
 

@@ -9,7 +9,7 @@ import (
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
+	"github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -123,8 +123,8 @@ type tickSide struct {
 	// live is each identity's session as the tick loop has seen the registry so far. It trails
 	// the registry by at most one poll.
 	live map[world.Identity]*session
-	// byReplica finds a frame's session.
-	byReplica map[replica.SessionID]*session
+	// bySyncID finds a frame's session.
+	bySyncID map[sync.SessionID]*session
 	// mem is what admission remembers of each identity.
 	mem *Memory
 	// staged are the inputs waiting for a tick, in arrival order, and inflight the ones the tick
@@ -242,7 +242,7 @@ const (
 func (t *tickSide) init(srv *Server) {
 	t.srv = srv
 	t.live = make(map[world.Identity]*session)
-	t.byReplica = make(map[replica.SessionID]*session)
+	t.bySyncID = make(map[sync.SessionID]*session)
 	t.mem = srv.opts.Memory
 	t.types = make(map[uint32]*commandType)
 	t.shared = make(map[*byte][]byte)
@@ -333,7 +333,7 @@ func (t *tickSide) attach(sess *session, now time.Time) {
 
 	opts := &t.srv.opts
 
-	var interest replica.Interest
+	var interest sync.Interest
 	if opts.Interest != nil {
 		interest = opts.Interest(sess.identity)
 	}
@@ -356,8 +356,8 @@ func (t *tickSide) attach(sess *session, now time.Time) {
 		return
 	}
 
-	sess.replica, sess.attached, sess.baselineTick = id, true, opts.Builder.Tick()
-	t.byReplica[id] = sess
+	sess.syncID, sess.attached, sess.baselineTick = id, true, opts.Builder.Tick()
+	t.bySyncID[id] = sess
 
 	previous := t.live[sess.identity]
 	t.live[sess.identity] = sess
@@ -382,9 +382,9 @@ func (t *tickSide) detach(sess *session) {
 	}
 
 	sess.attached = false
-	delete(t.byReplica, sess.replica)
+	delete(t.bySyncID, sess.syncID)
 
-	if err := t.srv.opts.Builder.Disconnect(sess.replica); err != nil {
+	if err := t.srv.opts.Builder.Disconnect(sess.syncID); err != nil {
 		t.srv.opts.Log.Error().Err(err).Msg("could not detach a session")
 	}
 
@@ -416,7 +416,7 @@ func (t *tickSide) sender(id world.Identity) *sender {
 	st := t.mem.senders[id]
 	if st == nil {
 		st = t.mem.sender(id)
-		// A failed or cancelled opening has no replica to detach. Count a
+		// A failed or cancelled opening has no builder session to detach. Count a
 		// new identity as idle until it has actually attached.
 		st.idle = t.polls
 		st.tokens, st.refilled = float64(t.srv.opts.CommandBurst), t.polls
@@ -593,7 +593,7 @@ func (t *tickSide) send(sess *session, seq uint64, code worldv2.ReplyCode, messa
 		return
 	}
 
-	if err := t.srv.opts.Builder.Reply(sess.replica, seq, code, message); err != nil {
+	if err := t.srv.opts.Builder.Reply(sess.syncID, seq, code, message); err != nil {
 		t.srv.opts.Log.Error().Err(err).Msg("could not queue a reply")
 	}
 }
@@ -783,7 +783,7 @@ func replyCode(code world.ReplyCode) worldv2.ReplyCode {
 // here: once for everything the sessions share, and once more for what is a session's own.
 //
 // Call Committed first so replies use the sequence numbers the client expects.
-func (s *Server) Publish(tick world.TickNum, frames []replica.Frame) {
+func (s *Server) Publish(tick world.TickNum, frames []sync.Frame) {
 	t := &s.tick
 
 	if !t.hasSettled || t.settled != tick {
@@ -801,7 +801,7 @@ func (s *Server) Publish(tick world.TickNum, frames []replica.Frame) {
 	var sent uint64
 
 	for i := range frames {
-		sess := t.byReplica[frames[i].Session]
+		sess := t.bySyncID[frames[i].Session]
 		if sess == nil || sess.ctx.Err() != nil {
 			continue
 		}
@@ -847,7 +847,7 @@ func publicIndex(parts [4][]byte) int {
 // copyPublic takes one owned copy of all public frames and returns the
 // space for private headers and replies. A shared frame and its body end
 // at the same byte, so the longest such piece serves every reader.
-func (t *tickSide) copyPublic(frames []replica.Frame) []byte {
+func (t *tickSide) copyPublic(frames []sync.Frame) []byte {
 	total := 0
 
 	for i := range frames {

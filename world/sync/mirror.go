@@ -1,4 +1,4 @@
-package replica
+package sync
 
 import (
 	"bytes"
@@ -21,14 +21,14 @@ var (
 	// ErrMalformed reports a server message that is not a valid frame: bytes that do not parse, key
 	// and row columns of different lengths, a row its type cannot decode. The mirror is unchanged;
 	// the stream must be closed.
-	ErrMalformed = errors.New("replica: malformed server message")
+	ErrMalformed = errors.New("sync: malformed server message")
 	// ErrRefused reports a ServerHello whose status is not OK.
-	ErrRefused = errors.New("replica: the shard refused the session")
+	ErrRefused = errors.New("sync: the shard refused the session")
 	// ErrNoBaseline reports a tick frame that arrived before a complete baseline.
-	ErrNoBaseline = errors.New("replica: a tick frame arrived before a complete baseline")
+	ErrNoBaseline = errors.New("sync: a tick frame arrived before a complete baseline")
 	// ErrStaleFrame reports a tick frame whose tick is not after the state the mirror holds: a
 	// frame sent twice, or one the baseline already covers. The mirror is unchanged.
-	ErrStaleFrame = errors.New("replica: a tick frame is not newer than the state the mirror holds")
+	ErrStaleFrame = errors.New("sync: a tick frame is not newer than the state the mirror holds")
 )
 
 // Event is one event a frame delivered.

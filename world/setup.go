@@ -12,7 +12,7 @@ import (
 //
 // An edit takes effect at once, through the same commit path a tick uses, so the digest stays
 // right and a destroyed entity's slot is freed immediately. An edit is not an input: it is in no
-// ChangeSet, a journal does not see it, and a replica learns of it only from a new baseline.
+// ChangeSet, a journal does not see it, and a mirror learns of it only from a new baseline.
 
 // Spawn creates an entity owned by owner and gives it the listed component values.
 func (s *World) Spawn(owner Identity, components ...any) (Entity, error) {

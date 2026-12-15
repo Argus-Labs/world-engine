@@ -1,4 +1,4 @@
-package replica_test
+package sync_test
 
 import (
 	"testing"
@@ -6,7 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
+	"github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -300,12 +300,12 @@ type testWorld struct {
 	t       testing.TB
 	shard   *world.World
 	catalog *wire.Catalog
-	builder *replica.Builder
+	builder *sync.Builder
 	// seq is the next command sequence number of each identity.
 	seq map[world.Identity]uint64
 }
 
-func newWorld(t testing.TB, opts ...replica.Option) *testWorld {
+func newWorld(t testing.TB, opts ...sync.Option) *testWorld {
 	t.Helper()
 
 	shard, err := world.New(testModule())
@@ -317,7 +317,7 @@ func newWorld(t testing.TB, opts ...replica.Option) *testWorld {
 	catalog, err := wire.Bind(shard.Schema(), wire.NewLock(schema))
 	require.NoError(t, err)
 
-	builder, err := replica.NewBuilder(shard, catalog, opts...)
+	builder, err := sync.NewBuilder(shard, catalog, opts...)
 	require.NoError(t, err)
 
 	return &testWorld{t: t, shard: shard, catalog: catalog, builder: builder, seq: make(map[world.Identity]uint64)}
@@ -352,7 +352,7 @@ func (w *testWorld) tick(inputs ...world.Input) world.TickResult {
 }
 
 // step runs one tick and builds its frames.
-func (w *testWorld) step(inputs ...world.Input) []replica.Frame {
+func (w *testWorld) step(inputs ...world.Input) []sync.Frame {
 	w.t.Helper()
 
 	frames, err := w.builder.Build(w.tick(inputs...))

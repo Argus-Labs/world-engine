@@ -14,10 +14,10 @@ import (
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
-	"github.com/argus-labs/world-engine/world/replica/replicatest"
 	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/session"
+	worldsync "github.com/argus-labs/world-engine/world/sync"
+	"github.com/argus-labs/world-engine/world/sync/synctest"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -30,21 +30,21 @@ type reference struct {
 
 	mu      sync.Mutex
 	shard   *world.World
-	samples map[world.TickNum][]replicatest.State
+	samples map[world.TickNum][]synctest.State
 	// recovered is what the players may see of the state the shard came back with, at tick
 	// recoveredAt, and final what they may see of the state it stopped with.
-	recovered   []replicatest.State
+	recovered   []synctest.State
 	recoveredAt world.TickNum
-	final       []replicatest.State
+	final       []synctest.State
 	last        world.TickNum
 }
 
 var _ server.Link = (*reference)(nil)
 
-func (r *reference) visible() []replicatest.State {
-	out := make([]replicatest.State, r.players)
+func (r *reference) visible() []synctest.State {
+	out := make([]synctest.State, r.players)
 	for i := range out {
-		out[i] = replicatest.Visible(r.shard, r.catalog, playerIdentity(i), replica.AllEntities())
+		out[i] = synctest.Visible(r.shard, r.catalog, playerIdentity(i), worldsync.AllEntities())
 	}
 
 	return out
@@ -55,7 +55,7 @@ func (r *reference) Recovered(shard *world.World, _ uint64, _ world.TickNum) err
 	defer r.mu.Unlock()
 
 	r.shard, r.last = shard, shard.TickNum()
-	r.samples = map[world.TickNum][]replicatest.State{}
+	r.samples = map[world.TickNum][]synctest.State{}
 	r.recovered, r.recoveredAt = r.visible(), shard.TickNum()
 
 	return nil
@@ -392,7 +392,7 @@ func TestSixteenClients(t *testing.T) {
 		require.Equal(t, last, res.final.tick(), "player %d did not get the last tick", i)
 
 		// The end: the mirror holds what the player is entitled to see, and nothing else.
-		diff := replicatest.Diff(p.catalog, ref.final[i], res.final.held())
+		diff := synctest.Diff(p.catalog, ref.final[i], res.final.held())
 		require.Empty(t, diff, "player %d at the end (tick %d)", i, last)
 
 		// On the way: the same at every sampled tick any of its sessions was at.
@@ -403,7 +403,7 @@ func TestSixteenClients(t *testing.T) {
 			require.True(t, ok, "player %d has a sample of tick %d the reference does not", i, tick)
 
 			for _, state := range held {
-				require.Empty(t, replicatest.Diff(p.catalog, want[i], state), "player %d at tick %d", i, tick)
+				require.Empty(t, synctest.Diff(p.catalog, want[i], state), "player %d at tick %d", i, tick)
 
 				compared++
 			}

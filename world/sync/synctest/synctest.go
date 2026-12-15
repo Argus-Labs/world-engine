@@ -1,7 +1,7 @@
-// Package replicatest is the reference a replication test compares a client mirror with. Visible
-// reads straight from a shard what a viewer is entitled to see, by the rules package replica
-// documents and with none of its code, and Held reads what a mirror holds, in the same form.
-package replicatest
+// Package synctest compares a client mirror with the state that viewer should see.
+// Visible computes the expected rows directly from the shard, independently of the
+// sync builder. Held reads the mirror in the same format.
+package synctest
 
 import (
 	"bytes"
@@ -10,7 +10,7 @@ import (
 	"slices"
 
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
+	"github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -34,7 +34,7 @@ type State struct {
 //   - every Public singleton.
 //
 // It panics when the catalog was not bound to the shard.
-func Visible(sim *world.World, catalog *wire.Catalog, viewer world.Identity, interest replica.EntitySet) State {
+func Visible(sim *world.World, catalog *wire.Catalog, viewer world.Identity, interest sync.EntitySet) State {
 	view := sim.View()
 	state := State{Rows: map[Key][]byte{}, Singletons: map[uint32][]byte{}}
 
@@ -64,7 +64,7 @@ func Visible(sim *world.World, catalog *wire.Catalog, viewer world.Identity, int
 func bound(catalog *wire.Catalog, schema *world.SchemaEntry) wire.Entry {
 	entry, ok := catalog.ByType(schema.Type)
 	if !ok {
-		panic("replicatest: the catalog has no type " + schema.Name)
+		panic("synctest: the catalog has no type " + schema.Name)
 	}
 
 	return entry
@@ -75,7 +75,7 @@ func entitled(
 	visibility world.Visibility,
 	e world.Entity,
 	viewer world.Identity,
-	interest *replica.EntitySet,
+	interest *sync.EntitySet,
 ) bool {
 	switch visibility {
 	case world.Public:
@@ -104,7 +104,7 @@ func Root(view world.StateView, e world.Entity) world.Entity {
 
 // Held returns what a mirror holds: every row of every table and the value of every singleton of
 // the catalog. A singleton no message has set is held as its zero value.
-func Held(m *replica.Mirror, catalog *wire.Catalog) State {
+func Held(m *sync.Mirror, catalog *wire.Catalog) State {
 	state := State{Rows: map[Key][]byte{}, Singletons: map[uint32][]byte{}}
 
 	for _, entry := range catalog.Entries() {

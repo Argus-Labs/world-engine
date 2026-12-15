@@ -1,4 +1,4 @@
-package replica_test
+package sync_test
 
 import (
 	"maps"
@@ -8,19 +8,19 @@ import (
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
-	"github.com/argus-labs/world-engine/world/replica/replicatest"
+	"github.com/argus-labs/world-engine/world/sync"
+	"github.com/argus-labs/world-engine/world/sync/synctest"
 )
 
 // client is one session with the mirror that applies its messages.
 type client struct {
-	id       replica.SessionID
+	id       sync.SessionID
 	identity world.Identity
-	mirror   *replica.Mirror
+	mirror   *sync.Mirror
 	// interest is nil for a client that sees the whole shard.
 	interest *hashInterest
 	// before is the set the client's interest held when the tick in hand started.
-	before replica.EntitySet
+	before sync.EntitySet
 }
 
 // connect opens a session, applies its baseline to a new mirror and returns the client.
@@ -28,13 +28,13 @@ func (w *testWorld) connect(identity world.Identity, interest *hashInterest) *cl
 	w.t.Helper()
 
 	c := &client{
-		identity: identity, mirror: replica.NewMirror(w.catalog), interest: interest,
-		before: replica.AllEntities(),
+		identity: identity, mirror: sync.NewMirror(w.catalog), interest: interest,
+		before: sync.AllEntities(),
 	}
 
 	var err error
 	if interest == nil {
-		c.id, err = w.builder.Connect(identity, replica.Everything{})
+		c.id, err = w.builder.Connect(identity, sync.Everything{})
 	} else {
 		c.id, err = w.builder.Connect(identity, interest)
 		c.before = interest.compute()
@@ -63,7 +63,7 @@ func (w *testWorld) baseline(c *client) {
 }
 
 // deliver applies each frame to the mirror of the client it is for. Every client must get one.
-func (w *testWorld) deliver(frames []replica.Frame, clients ...*client) {
+func (w *testWorld) deliver(frames []sync.Frame, clients ...*client) {
 	w.t.Helper()
 
 	require.Len(w.t, frames, len(clients))
@@ -81,13 +81,13 @@ func (w *testWorld) deliver(frames []replica.Frame, clients ...*client) {
 }
 
 // visible returns what the client is entitled to see now.
-func (w *testWorld) visible(c *client) replicatest.State {
-	set := replica.AllEntities()
+func (w *testWorld) visible(c *client) synctest.State {
+	set := sync.AllEntities()
 	if c.interest != nil {
 		set = c.interest.compute()
 	}
 
-	return replicatest.Visible(w.shard, w.catalog, c.identity, set)
+	return synctest.Visible(w.shard, w.catalog, c.identity, set)
 }
 
 // requireExact fails unless the client's mirror holds exactly what it is entitled to see, every
@@ -95,7 +95,7 @@ func (w *testWorld) visible(c *client) replicatest.State {
 func (w *testWorld) requireExact(c *client) {
 	w.t.Helper()
 
-	diff := replicatest.Diff(w.catalog, w.visible(c), replicatest.Held(c.mirror, w.catalog))
+	diff := synctest.Diff(w.catalog, w.visible(c), synctest.Held(c.mirror, w.catalog))
 	require.Empty(w.t, diff, "client %s at tick %d", c.identity, w.shard.TickNum())
 }
 
@@ -120,7 +120,7 @@ func (w *testWorld) roots() map[world.Entity]world.Entity {
 	out := map[world.Entity]world.Entity{}
 
 	for _, e := range w.alive() {
-		out[e] = replicatest.Root(view, e)
+		out[e] = synctest.Root(view, e)
 	}
 
 	return out
@@ -132,10 +132,10 @@ func (w *testWorld) roots() map[world.Entity]world.Entity {
 type hashInterest struct {
 	shard *world.World
 	salt  uint64
-	set   replica.EntitySet
+	set   sync.EntitySet
 }
 
-func (h *hashInterest) Visible(world.Identity) replica.EntitySet {
+func (h *hashInterest) Visible(world.Identity) sync.EntitySet {
 	h.set.Clear()
 	h.fill(&h.set)
 
@@ -143,15 +143,15 @@ func (h *hashInterest) Visible(world.Identity) replica.EntitySet {
 }
 
 // compute returns the set in storage of its own.
-func (h *hashInterest) compute() replica.EntitySet {
-	var set replica.EntitySet
+func (h *hashInterest) compute() sync.EntitySet {
+	var set sync.EntitySet
 
 	h.fill(&set)
 
 	return set
 }
 
-func (h *hashInterest) fill(set *replica.EntitySet) {
+func (h *hashInterest) fill(set *sync.EntitySet) {
 	view := h.shard.View()
 	phase := uint64(view.Tick()) / 3
 
@@ -180,7 +180,7 @@ func mix(vals ...uint64) uint64 {
 }
 
 // wantReplies returns the replies a tick result holds for one identity, as a frame carries them.
-func wantReplies(result world.TickResult, identity world.Identity) []replica.Reply {
+func wantReplies(result world.TickResult, identity world.Identity) []sync.Reply {
 	codes := map[world.ReplyCode]worldv2.ReplyCode{
 		world.CodeOK:        worldv2.ReplyCode_REPLY_CODE_OK,
 		world.CodeRejected:  worldv2.ReplyCode_REPLY_CODE_REJECTED,
@@ -190,11 +190,11 @@ func wantReplies(result world.TickResult, identity world.Identity) []replica.Rep
 		world.CodeUnknown:   worldv2.ReplyCode_REPLY_CODE_UNKNOWN,
 	}
 
-	var out []replica.Reply
+	var out []sync.Reply
 
 	for _, r := range result.Replies {
 		if r.Sender == identity {
-			out = append(out, replica.Reply{Seq: r.Seq, Code: codes[r.Code], Message: r.Message})
+			out = append(out, sync.Reply{Seq: r.Seq, Code: codes[r.Code], Message: r.Message})
 		}
 	}
 
@@ -215,7 +215,7 @@ type wantEvents struct {
 func expectEvents(
 	result world.TickResult,
 	c *client,
-	after *replica.EntitySet,
+	after *sync.EntitySet,
 	rootsBefore, rootsAfter map[world.Entity]world.Entity,
 ) wantEvents {
 	var want wantEvents
@@ -253,12 +253,12 @@ func expectEvents(
 	return want
 }
 
-func gotEvents(m *replica.Mirror) wantEvents {
+func gotEvents(m *sync.Mirror) wantEvents {
 	return wantEvents{
-		shouts:   replica.EventsOf[Shout](m),
-		seen:     replica.EventsOf[Seen](m),
-		whispers: replica.EventsOf[Whisper](m),
-		notes:    replica.EventsOf[Note](m),
+		shouts:   sync.EventsOf[Shout](m),
+		seen:     sync.EventsOf[Seen](m),
+		whispers: sync.EventsOf[Whisper](m),
+		notes:    sync.EventsOf[Note](m),
 	}
 }
 
@@ -267,14 +267,14 @@ func gotEvents(m *replica.Mirror) wantEvents {
 type syncHistory struct {
 	w      *testWorld
 	every  map[uint32]uint64
-	values map[replicatest.Key]map[string]struct{}
+	values map[synctest.Key]map[string]struct{}
 }
 
 func newSyncHistory(w *testWorld) *syncHistory {
 	h := &syncHistory{
 		w:      w,
 		every:  map[uint32]uint64{typeID[Slow](w): slowEvery, typeID[OwnSlow](w): ownSlowEvery},
-		values: map[replicatest.Key]map[string]struct{}{},
+		values: map[synctest.Key]map[string]struct{}{},
 	}
 	h.record()
 
@@ -284,7 +284,7 @@ func newSyncHistory(w *testWorld) *syncHistory {
 // record notes the committed value of every SyncEvery row and forgets the rows that are gone.
 func (h *syncHistory) record() {
 	view := h.w.shard.View()
-	seen := map[replicatest.Key]struct{}{}
+	seen := map[synctest.Key]struct{}{}
 
 	for i := range view.Tables() {
 		table := view.Table(i)
@@ -296,7 +296,7 @@ func (h *syncHistory) record() {
 
 		for j := range table.Len() {
 			e, ptr := table.Row(j)
-			key := replicatest.Key{Type: entry.ID, Entity: e}
+			key := synctest.Key{Type: entry.ID, Entity: e}
 			seen[key] = struct{}{}
 
 			if h.values[key] == nil {
@@ -307,7 +307,7 @@ func (h *syncHistory) record() {
 		}
 	}
 
-	maps.DeleteFunc(h.values, func(key replicatest.Key, _ map[string]struct{}) bool {
+	maps.DeleteFunc(h.values, func(key synctest.Key, _ map[string]struct{}) bool {
 		_, ok := seen[key]
 		return !ok
 	})
@@ -317,10 +317,10 @@ func (h *syncHistory) record() {
 // singletons must equal the visible state. A SyncEvery table must hold exactly the visible rows;
 // each row equals the visible value on a flush tick and when it is in urgent, and otherwise is
 // one of the values the server has had for it.
-func (h *syncHistory) check(c *client, urgent map[replicatest.Key]struct{}) {
+func (h *syncHistory) check(c *client, urgent map[synctest.Key]struct{}) {
 	h.w.t.Helper()
 
-	want, got := h.w.visible(c), replicatest.Held(c.mirror, h.w.catalog)
+	want, got := h.w.visible(c), synctest.Held(c.mirror, h.w.catalog)
 	tick := uint64(h.w.shard.TickNum())
 
 	for key, held := range got.Rows {
@@ -346,5 +346,5 @@ func (h *syncHistory) check(c *client, urgent map[replicatest.Key]struct{}) {
 		want.Rows[key] = held
 	}
 
-	require.Empty(h.w.t, replicatest.Diff(h.w.catalog, want, got), "client %s at tick %d", c.identity, tick)
+	require.Empty(h.w.t, synctest.Diff(h.w.catalog, want, got), "client %s at tick %d", c.identity, tick)
 }

@@ -21,8 +21,8 @@ import (
 	"github.com/argus-labs/world-engine/internal/telemetry"
 	"github.com/argus-labs/world-engine/world"
 	"github.com/argus-labs/world-engine/world/journal"
-	"github.com/argus-labs/world-engine/world/replica"
 	"github.com/argus-labs/world-engine/world/session"
+	worldsync "github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -44,7 +44,7 @@ type Server struct {
 	catalog *wire.Catalog
 	journal *journal.Journal
 	driver  *journal.Driver
-	builder *replica.Builder
+	builder *worldsync.Builder
 	// storage is the journal's storage until the journal is opened on it.
 	storage journal.Storage
 	// recovery is what the journal found at boot.
@@ -381,7 +381,7 @@ func (h *Server) recover(worldOpts world.Options) error {
 		return fmt.Errorf("host: drive the shard: %w", err)
 	}
 
-	if h.builder, err = replica.NewBuilder(h.world, h.catalog); err != nil {
+	if h.builder, err = worldsync.NewBuilder(h.world, h.catalog); err != nil {
 		return fmt.Errorf("host: build the replication of the shard: %w", err)
 	}
 
@@ -500,7 +500,7 @@ func (h *Server) openSessions() error {
 
 	sessions.Notices = session.HasModule(h.world.Schema())
 	if h.opts.Interest != nil {
-		sessions.Interest = func(world.Identity) replica.Interest { return h.opts.Interest(h.world) }
+		sessions.Interest = func(world.Identity) worldsync.Interest { return h.opts.Interest(h.world) }
 	}
 
 	sessions.Interceptors = append([]connect.Interceptor{interceptor}, sessions.Interceptors...)

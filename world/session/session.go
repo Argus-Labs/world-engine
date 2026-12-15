@@ -11,7 +11,7 @@ import (
 	"connectrpc.com/connect"
 
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
+	worldsync "github.com/argus-labs/world-engine/world/sync"
 )
 
 // The causes a session's context is cancelled with. Each decides the status its stream ends with.
@@ -82,8 +82,8 @@ type session struct {
 
 	// The rest belongs to the tick loop's goroutine.
 
-	// replica is the session's ID in the builder, valid while attached is set.
-	replica  replica.SessionID
+	// syncID is the session's ID in the builder, valid while attached is set.
+	syncID   worldsync.SessionID
 	attached bool
 	// baselineTick is the tick the session's baseline was taken at: its frames start after it.
 	baselineTick world.TickNum

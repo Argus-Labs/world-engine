@@ -8,8 +8,8 @@ import (
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
-	"github.com/argus-labs/world-engine/world/replica/testdata/loadtest"
+	"github.com/argus-labs/world-engine/world/sync"
+	"github.com/argus-labs/world-engine/world/sync/testdata/loadtest"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -27,7 +27,7 @@ func publishGrid(tb testing.TB, players int) (*Server, *world.World, []*session)
 		require.NoError(tb, err)
 	}
 
-	builder, err := replica.NewBuilder(sim, catalog)
+	builder, err := sync.NewBuilder(sim, catalog)
 	require.NoError(tb, err)
 	srv, err := New(Options{Catalog: catalog, Builder: builder, TickRate: 20, Authenticator: DevAuthenticator{}})
 	require.NoError(tb, err)
@@ -41,8 +41,8 @@ func publishGrid(tb testing.TB, players int) (*Server, *world.World, []*session)
 
 		client := srv.newSession(tb.Context(), id)
 		tb.Cleanup(client.close)
-		client.replica = key
-		srv.tick.byReplica[key] = client
+		client.syncID = key
+		srv.tick.bySyncID[key] = client
 		clients[i] = client
 	}
 
@@ -64,7 +64,7 @@ func TestPublishOwnsQueuedFrames(t *testing.T) {
 	for i, client := range clients {
 		res, err := sim.Tick(world.Input{Sender: client.identity, Body: loadtest.Step{Amount: i + 1}})
 		require.NoError(t, err)
-		require.NoError(t, builder.Reply(client.replica, 12, worldv2.ReplyCode_REPLY_CODE_REJECTED, "late"))
+		require.NoError(t, builder.Reply(client.syncID, 12, worldv2.ReplyCode_REPLY_CODE_REJECTED, "late"))
 
 		res.Replies = srv.Committed(res.Tick, res.Replies)
 		frames, err := builder.Build(res)

@@ -14,8 +14,8 @@ import (
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2/worldv2connect"
-	"github.com/argus-labs/world-engine/world/replica"
 	"github.com/argus-labs/world-engine/world/session"
+	"github.com/argus-labs/world-engine/world/sync"
 )
 
 // TestEndOfEveryStatus: the table under "How a stream ends" in FRAME.md, status by status. The C#
@@ -57,7 +57,7 @@ func TestEndOfEveryStatus(t *testing.T) {
 	assert.Equal(t, session.EndClosed, session.EndOf(context.DeadlineExceeded))
 
 	// A hello that refused the session is the mirror's error, whatever the stream ended with.
-	assert.Equal(t, session.EndFailed, session.EndOf(fmt.Errorf("apply a server message: %w", replica.ErrRefused)))
+	assert.Equal(t, session.EndFailed, session.EndOf(fmt.Errorf("apply a server message: %w", sync.ErrRefused)))
 
 	for end, may := range map[session.StreamEnd]bool{
 		session.EndClosed: true, session.EndUnavailable: true,
@@ -150,7 +150,7 @@ func (c caller) subscribe(hello *worldv2.ClientHello) error {
 
 	for stream.Receive() {
 		if status := stream.Msg().GetHello().GetStatus(); status != worldv2.HelloStatus_HELLO_STATUS_OK {
-			return fmt.Errorf("%w: %s", replica.ErrRefused, status)
+			return fmt.Errorf("%w: %s", sync.ErrRefused, status)
 		}
 	}
 
@@ -286,7 +286,7 @@ func TestHowAStreamBegins(t *testing.T) {
 			require.Error(t, err)
 
 			if tc.code == 0 {
-				require.ErrorIs(t, err, replica.ErrRefused)
+				require.ErrorIs(t, err, sync.ErrRefused)
 			} else {
 				require.Equal(t, tc.code, connect.CodeOf(err), "%v", err)
 			}

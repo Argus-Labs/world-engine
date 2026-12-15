@@ -21,10 +21,10 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
-	"github.com/argus-labs/world-engine/world/replica/replicatest"
 	"github.com/argus-labs/world-engine/world/server"
 	"github.com/argus-labs/world-engine/world/session"
+	worldsync "github.com/argus-labs/world-engine/world/sync"
+	"github.com/argus-labs/world-engine/world/sync/synctest"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -150,7 +150,7 @@ func await(cond func() bool, within time.Duration) bool {
 }
 
 // session opens a session for p and waits for its first frames.
-func (s *soak) session(p *player, mirror *replica.Mirror) (*stream, error) {
+func (s *soak) session(p *player, mirror *worldsync.Mirror) (*stream, error) {
 	var (
 		l   *stream
 		err error
@@ -703,7 +703,7 @@ func TestSoak(t *testing.T) {
 	for i, l := range s.streams {
 		require.True(t, l.endsWithin(soakWait), "player %d's stream outlived the shard", i)
 		require.Equal(t, ref.tick(), l.tick(), "player %d did not get the last tick", i)
-		require.Empty(t, replicatest.Diff(s.catalog, ref.final[i], l.held()), "player %d at the end", i)
+		require.Empty(t, synctest.Diff(s.catalog, ref.final[i], l.held()), "player %d at the end", i)
 
 		s.players[i].closeIdle()
 	}

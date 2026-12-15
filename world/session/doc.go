@@ -24,7 +24,7 @@
 //
 // # The tick loop's side
 //
-// The handlers never touch the shard or the [replica.Builder]. They put what arrives in an inbox,
+// The handlers never touch the shard or the [sync.Builder]. They put what arrives in an inbox,
 // and the goroutine that ticks the shard drives the rest, through four methods, in this order
 // around each tick:
 //

@@ -277,7 +277,7 @@ namespace WorldEngine.World.Tests.Live
 
         /// <summary>
         /// Opens a session as the identity from Go, which ends any other session it has, and returns
-        /// what a Go <c>replica.Mirror</c> holds after its baseline: the tick, and the state as
+        /// what a Go <c>sync.Mirror</c> holds after its baseline: the tick, and the state as
         /// canonical JSON.
         /// </summary>
         public (ulong Tick, string State) Mirror(string identity)

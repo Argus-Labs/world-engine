@@ -12,7 +12,7 @@ name: Determinism (World)
 # allow nondet with a file-level `//world:allow nondet` and its reason, and
 # the rest of isc has no allowance. The test log prints the scope and each
 # package's report. The packages that run outside ticks (host, journal,
-# transport, replica) are not scanned; TestFrameworkScopeIsComplete makes a new
+# transport, sync) are not scanned; TestFrameworkScopeIsComplete makes a new
 # package a choice between the two lists.
 #
 # Games are not gated here. A game opts in with `world vet --enforce`, which

@@ -1,5 +1,5 @@
 //go:build !race
 
-package replica_test
+package sync_test
 
 const raceEnabled = false

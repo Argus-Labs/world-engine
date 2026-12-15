@@ -19,8 +19,8 @@ import (
 
 	worldv2 "github.com/argus-labs/world-engine/proto/gen/go/worldengine/world/v2"
 	"github.com/argus-labs/world-engine/world"
-	"github.com/argus-labs/world-engine/world/replica"
 	"github.com/argus-labs/world-engine/world/session"
+	worldsync "github.com/argus-labs/world-engine/world/sync"
 	"github.com/argus-labs/world-engine/world/wire"
 )
 
@@ -188,7 +188,7 @@ type harness struct {
 	t       *testing.T
 	shard   *world.World
 	catalog *wire.Catalog
-	builder *replica.Builder
+	builder *worldsync.Builder
 	srv     *session.Server
 	http    *httptest.Server
 	putID   uint32
@@ -247,7 +247,7 @@ func newHarnessOf(t *testing.T, game harnessGame, tune func(*session.Options)) *
 	catalog, err := wire.Bind(shard.Schema(), lock)
 	require.NoError(t, err)
 
-	builder, err := replica.NewBuilder(shard, catalog)
+	builder, err := worldsync.NewBuilder(shard, catalog)
 	require.NoError(t, err)
 
 	// The interceptor a host puts in front of the handlers, so that the tests run them as a host
@@ -415,12 +415,12 @@ type client struct {
 	h      *harness
 	id     string
 	sess   *session.ClientSession
-	mirror *replica.Mirror
+	mirror *worldsync.Mirror
 	hello  *worldv2.ClientHello
 	cancel context.CancelFunc
 
 	mu      sync.Mutex
-	replies map[uint64][]replica.Reply
+	replies map[uint64][]worldsync.Reply
 	blobs   []uint64
 	applied int
 	err     error
@@ -455,7 +455,7 @@ type clientOptions struct {
 // fresh is the options of a client instance that has just started: its hello asks for a sequence
 // space of its own.
 func (h *harness) fresh() clientOptions {
-	return clientOptions{hello: replica.NewMirror(h.catalog).Hello()}
+	return clientOptions{hello: worldsync.NewMirror(h.catalog).Hello()}
 }
 
 // again is the options of the same client instance opening another session: its hello carries the
@@ -578,8 +578,8 @@ func (h *harness) tryOpen(player string, opts clientOptions) (*client, error) {
 	}
 
 	c := &client{
-		t: h.t, h: h, id: id, sess: sess, mirror: replica.NewMirror(h.catalog), hello: hello, cancel: cancel,
-		replies: make(map[uint64][]replica.Reply), done: make(chan struct{}),
+		t: h.t, h: h, id: id, sess: sess, mirror: worldsync.NewMirror(h.catalog), hello: hello, cancel: cancel,
+		replies: make(map[uint64][]worldsync.Reply), done: make(chan struct{}),
 	}
 
 	go c.read()
@@ -684,11 +684,11 @@ func (c *client) ready() bool {
 	return c.mirror.Ready()
 }
 
-func (c *client) repliesTo(seq uint64) []replica.Reply {
+func (c *client) repliesTo(seq uint64) []worldsync.Reply {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	return append([]replica.Reply(nil), c.replies[seq]...)
+	return append([]worldsync.Reply(nil), c.replies[seq]...)
 }
 
 func (c *client) blobNumbers() []uint64 {

@@ -54,7 +54,7 @@ func outOfScope() map[string]string {
 		"../worldtest": "test helpers: a game's tests import them, its simulation does not",
 		"../server":    "runs the process around the shard, outside ticks",
 		"../journal":   "records ticks and replays them; it calls the shard and runs outside ticks",
-		"../replica":   "a client's mirror of the state: it applies what the shard sent",
+		"../sync":      "a client's mirror of the state: it applies what the shard sent",
 		"../session":   "carries sessions and frames, outside ticks",
 		"../vet":       "this tool",
 		"../wiregen":   "generates code outside the simulation",
