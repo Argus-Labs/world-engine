@@ -24,6 +24,8 @@ type load struct {
 	builder *replica.Builder
 	ids     []replica.SessionID
 	inputs  []world.Input
+	// teams is the load's membership, or nil when it has no teams.
+	teams *teamOf
 }
 
 func newLoad(tb testing.TB, count, players int, matched bool) *load {
@@ -33,6 +35,50 @@ func newLoad(tb testing.TB, count, players int, matched bool) *load {
 	if matched {
 		every = 4
 	}
+
+	return buildLoad(tb, count, players, every, nil)
+}
+
+// newTeamLoad is newLoad, every table sent every tick, with teams as well: count entities more,
+// each with a Stat owned by one of the teams' groups in turn, and viewer i on team i%teams.
+func newTeamLoad(tb testing.TB, count, players, teams int) *load {
+	tb.Helper()
+
+	m := &teamOf{team: make(map[world.Identity]int)}
+	for t := range teams {
+		m.groups = append(m.groups, []world.Identity{world.GroupIdentity(fmt.Sprintf("team/%d", t))})
+	}
+
+	for i := range players {
+		m.team[world.PlayerIdentity(fmt.Sprintf("viewer%d", i))] = i % teams
+	}
+
+	return buildLoad(tb, count, players, 1, m)
+}
+
+// teamOf puts each viewer in its team's group. Its answers are made once, so asking allocates
+// nothing.
+type teamOf struct {
+	groups [][]world.Identity
+	team   map[world.Identity]int
+}
+
+func (m *teamOf) Groups(viewer world.Identity) []world.Identity {
+	t, ok := m.team[viewer]
+	if !ok {
+		return nil
+	}
+
+	return m.groups[t]
+}
+
+// switchTeam moves viewer to the next team, between ticks.
+func (m *teamOf) switchTeam(viewer world.Identity) {
+	m.team[viewer] = (m.team[viewer] + 1) % len(m.groups)
+}
+
+func buildLoad(tb testing.TB, count, players, every int, teams *teamOf) *load {
+	tb.Helper()
 
 	shard, err := world.New(loadtest.Module(every))
 	require.NoError(tb, err)
@@ -48,9 +94,20 @@ func newLoad(tb testing.TB, count, players int, matched bool) *load {
 		require.NoError(tb, err)
 	}
 
-	builder, err := replica.NewBuilder(shard, catalog)
+	var opts []replica.Option
+
+	if teams != nil {
+		opts = append(opts, replica.WithMembership(teams))
+
+		for i := range count {
+			_, err = shard.Spawn(teams.groups[i%len(teams.groups)][0], loadtest.Stat{N: i})
+			require.NoError(tb, err)
+		}
+	}
+
+	builder, err := replica.NewBuilder(shard, catalog, opts...)
 	require.NoError(tb, err)
-	l := &load{tb: tb, shard: shard, catalog: catalog, builder: builder}
+	l := &load{tb: tb, shard: shard, catalog: catalog, builder: builder, teams: teams}
 
 	for i := range players {
 		viewer := world.PlayerIdentity(fmt.Sprintf("viewer%d", i))
@@ -77,9 +134,34 @@ func (l *load) step() world.TickResult {
 	return result
 }
 
+// mirrors returns a mirror per viewer, each holding its viewer's baseline.
+func (l *load) mirrors(t *testing.T) []*replica.Mirror {
+	t.Helper()
+
+	mirrors := make([]*replica.Mirror, len(l.ids))
+
+	for p, id := range l.ids {
+		parts, err := l.builder.Baseline(id)
+		require.NoError(t, err)
+
+		mirrors[p] = replica.NewMirror(l.catalog)
+		for _, part := range parts {
+			require.NoError(t, mirrors[p].Apply(part))
+		}
+	}
+
+	return mirrors
+}
+
 func (l *load) requireMirror(viewer world.Identity, m *replica.Mirror) {
 	l.tb.Helper()
-	want := replicatest.Visible(l.shard, l.catalog, viewer, replica.AllEntities())
+
+	var heard []world.Identity
+	if l.teams != nil {
+		heard = l.teams.Groups(viewer)
+	}
+
+	want := replicatest.Visible(l.shard, l.catalog, viewer, replica.AllEntities(), heard...)
 	require.Empty(l.tb, replicatest.Diff(l.catalog, want, replicatest.Held(m, l.catalog)), "viewer %s", viewer)
 }
 
@@ -95,17 +177,7 @@ func TestLoadIsReplicated(t *testing.T) {
 			const mobs, players = 120, 4
 
 			l := newLoad(t, mobs, players, matched)
-			mirrors := make([]*replica.Mirror, players)
-
-			for p, id := range l.ids {
-				parts, err := l.builder.Baseline(id)
-				require.NoError(t, err)
-
-				mirrors[p] = replica.NewMirror(l.catalog)
-				for _, part := range parts {
-					require.NoError(t, mirrors[p].Apply(part))
-				}
-			}
+			mirrors := l.mirrors(t)
 
 			for range 100 {
 				result := l.step()
@@ -128,6 +200,32 @@ func TestLoadIsReplicated(t *testing.T) {
 	}
 }
 
+// TestTeamLoadIsReplicated: with teams, every client holds its own team's Stat rows and no
+// other's, including right after a viewer switches team.
+func TestTeamLoadIsReplicated(t *testing.T) {
+	t.Parallel()
+
+	const mobs, players, teams = 60, 4, 2
+
+	l := newTeamLoad(t, mobs, players, teams)
+	mirrors := l.mirrors(t)
+
+	for tick := range 40 {
+		if tick%5 == 4 {
+			l.teams.switchTeam(l.inputs[tick%players].Sender)
+		}
+
+		frames, err := l.builder.Build(l.step())
+		require.NoError(t, err)
+
+		for p, id := range l.ids {
+			require.NoError(t, mirrors[p].Apply(frameBytes(t, frames, id)))
+			require.Equal(t, mobs/teams, replica.Len[loadtest.Stat](mirrors[p]), "one team's stats")
+			l.requireMirror(l.inputs[p].Sender, mirrors[p])
+		}
+	}
+}
+
 // TestBuildAllocatesNothing: once its buffers have grown to the size of the shard's ticks, a
 // builder with generated codecs builds a tick's frames without allocating. The test is not
 // parallel, so that no other test allocates while it counts, and it asks for the tick that
@@ -138,9 +236,15 @@ func TestBuildAllocatesNothing(t *testing.T) {
 		t.Skip("the race detector changes what escapes to the heap")
 	}
 
-	for name, matched := range map[string]bool{"20Hz": false, "Matched": true} {
+	loads := map[string]func(testing.TB) *load{
+		"20Hz":    func(tb testing.TB) *load { return newLoad(tb, 200, 4, false) },
+		"Matched": func(tb testing.TB) *load { return newLoad(tb, 200, 4, true) },
+		"Teams":   func(tb testing.TB) *load { return newTeamLoad(tb, 200, 4, 2) },
+	}
+
+	for name, start := range loads {
 		t.Run(name, func(t *testing.T) {
-			l := newLoad(t, 200, 4, matched)
+			l := start(t)
 
 			least := uint64(math.MaxUint64)
 

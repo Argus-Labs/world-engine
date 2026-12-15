@@ -17,8 +17,13 @@ public component loadtest.Point = 2 {
   Y double = 2
 }
 
+owner component loadtest.Stat = 4 {
+  N sint64 = 1
+}
+
 command loadtest.Step = 3 {
   Amount sint64 = 1
 }
 
 revision 4aef3dd7423f13f70c90df98452d557242f124b908582470521ae5790ddbc3c4 epoch 1 schema dcf01aabc564fb01843eaabaa3c350029687f5ed4eb934878ca50973e691c68e
+revision ebc9cfcc2ea4186584b96124d68b5843973db6cd955a743cfa92073a8300878d epoch 1 schema 00328c14274f859926584486570eda2e3a20ae9112cf267947c17e76fad1e539

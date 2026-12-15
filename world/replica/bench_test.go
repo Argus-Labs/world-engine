@@ -202,6 +202,46 @@ func BenchmarkMirror(b *testing.B) {
 	}
 }
 
+// BenchmarkTeams times Builder.Build with two teams that each own half of 200 entities. Switch
+// moves one viewer to the other team every tick.
+func BenchmarkTeams(b *testing.B) {
+	for _, switching := range []bool{false, true} {
+		name := "Steady"
+		if switching {
+			name = "Switch"
+		}
+
+		b.Run(name, func(b *testing.B) {
+			l := newTeamLoad(b, 200, 4, 2)
+
+			for range 40 {
+				if _, err := l.builder.Build(l.step()); err != nil {
+					b.Fatal(err)
+				}
+			}
+
+			b.ReportAllocs()
+			b.ResetTimer()
+
+			for i := range b.N {
+				b.StopTimer()
+
+				if switching {
+					l.teams.switchTeam(l.inputs[i%len(l.inputs)].Sender)
+				}
+
+				result := l.step()
+
+				b.StartTimer()
+
+				if _, err := l.builder.Build(result); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func benchBuild(b *testing.B, mobs, players int, matched bool) {
 	b.Helper()
 

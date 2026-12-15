@@ -18,6 +18,11 @@ message Point {
   double Y = 2;
 }
 
+// The component loadtest.Stat, type ID 4.
+message Stat {
+  sint64 N = 1;
+}
+
 // The command loadtest.Step, type ID 3.
 message Step {
   sint64 Amount = 1;

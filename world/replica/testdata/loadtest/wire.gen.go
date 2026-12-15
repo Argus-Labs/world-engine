@@ -23,6 +23,7 @@ func WireCodecs() []wire.Generated {
 	return []wire.Generated{
 		wire.GeneratedCodec(0x3ae6e898092cd363, wireAppendMoved, wireDecodeMoved, wireEqualMoved), // loadtest.Moved
 		wire.GeneratedCodec(0xf6b6cfa5f6f5720e, wireAppendPoint, wireDecodePoint, wireEqualPoint), // loadtest.Point
+		wire.GeneratedCodec(0x9a7a1f50b5dcb133, wireAppendStat, wireDecodeStat, wireEqualStat),    // loadtest.Stat
 		wire.GeneratedCodec(0xb5b4e5fc77562e33, wireAppendStep, wireDecodeStep, wireEqualStep),    // loadtest.Step
 	}
 }
@@ -36,6 +37,12 @@ func wireAppendMoved(b []byte, v *Moved) []byte {
 func wireAppendPoint(b []byte, v *Point) []byte {
 	b = wire.AppendFloat64(b, 1, v.X)
 	b = wire.AppendFloat64(b, 2, v.Y)
+
+	return b
+}
+
+func wireAppendStat(b []byte, v *Stat) []byte {
+	b = wire.AppendSint(b, 1, v.N)
 
 	return b
 }
@@ -70,6 +77,17 @@ func wireDecodePoint(r *wire.Reader, v *Point) {
 	}
 }
 
+func wireDecodeStat(r *wire.Reader, v *Stat) {
+	for r.Next() {
+		switch r.Num() {
+		case 1:
+			v.N = wire.ReadSint[int](r)
+		default:
+			r.Skip()
+		}
+	}
+}
+
 func wireDecodeStep(r *wire.Reader, v *Step) {
 	for r.Next() {
 		switch r.Num() {
@@ -88,6 +106,10 @@ func wireEqualMoved(a, b *Moved) bool {
 func wireEqualPoint(a, b *Point) bool {
 	return wire.EqualFloat64(a.X, b.X) &&
 		wire.EqualFloat64(a.Y, b.Y)
+}
+
+func wireEqualStat(a, b *Stat) bool {
+	return *a == *b
 }
 
 func wireEqualStep(a, b *Step) bool {
